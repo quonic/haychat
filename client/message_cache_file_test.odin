@@ -189,7 +189,7 @@ messageCacheTestLookup :: proc(
 	if result != .Found {
 		return
 	}
-	plaintext, foundHeader, err := common.openRoomMessageEvidence(
+	plaintext, err := common.openRoomMessageEvidence(
 		found.message.evidence,
 		{
 			test.serverKey,
@@ -197,11 +197,13 @@ messageCacheTestLookup :: proc(
 			found.message.senderUserID,
 			found.message.clientMessageID,
 		},
+		found.message.identityKey,
 		found.message.messageKey,
 		context.temp_allocator,
 	)
 	assert(err == .None, "expected the evidence opened")
-	assert(foundHeader == header, "expected the message's own chain position")
+	sealed, _ := common.decodeSealedRoomMessage(found.message.evidence)
+	assert(sealed.header == header, "expected the message's own chain position")
 	assert(found.message.timeUS == MESSAGE_CACHE_TEST_NOW + i64(number), "expected its time")
 	assert(found.message.identityKey == test.publicKey, "expected its identity key")
 	return result, plaintext.content, found.hidden

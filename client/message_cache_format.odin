@@ -101,7 +101,7 @@ MessageCacheRecordKind :: enum u8 {
 MessageCacheEvidenceKind :: enum u8 {
 	RoomMessage = 1,
 	DirectV1    = 2, // A whole version 1 envelope
-	DirectCore  = 3, // A version 2 envelope's core
+	DirectCore  = 3, // The signed core of a version 2 or 3 envelope
 	// 4 to 6 are kept for messages signed by a device (design 4.3).
 }
 

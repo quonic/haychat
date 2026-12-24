@@ -31,7 +31,8 @@ The window opens at once; connecting happens in the background.
 The gear in the selected server's sidebar header (or **Server settings** in the server button's
 right-click menu) opens that server's own settings in the main pane; switching rooms, servers or
 conversations closes them again. They apply to that server only and are kept in this profile's
-`config.json`, so they are not synced between devices.
+`config.json`. Nothing syncs them to your other computers; a
+[settings file](#exporting-and-importing-settings) carries them there.
 
 - **Profile:** a display name for this server only; empty uses the global one. Saving a new one
   renames your account on this server and reconnects only this server. When somebody who may
@@ -51,6 +52,48 @@ conversations closes them again. They apply to that server only and are kept in 
   connection even if anyone may sign up there. It changes nothing once you have an account.
 - **Admin** (admins, and accounts whose roles allow managing rooms, invites, sign-ups, people or
   roles): see [Administration](#administration).
+
+### Exporting and Importing Settings
+
+At the end of Settings → **General**, **Export settings…** writes your preferences to one file
+(`haychat-settings-DATE.json`), and **Import settings…** takes them from one: to set up HayChat
+on another computer, or to go back to how it was.
+
+- **What is in it.** The voice and video settings, your display names, and your servers, each with
+  its address, its key, your labels, and the volumes and mutes you gave people there. It is plain
+  text that you can read. **Anybody who has the file sees which servers you use and whom you muted
+  there**, and it has no passphrase, so do not post it.
+- **What is not in it.** Your account and everything secret: no keys, no contacts you verified, no
+  messages. Your microphone, speakers and camera are left out too: their names belong to this
+  computer, and another one has its own. So is Settings → **Files**: whether photos lose their
+  details stays your choice on each computer, and no file can switch it off.
+- **It is not the key backup.** The [key backup](#backing-up-your-keys) is your account; the
+  settings file is how you like HayChat. For a second computer you want both: restore the key
+  backup first, which also brings your servers, then import the settings file.
+- **Importing.** Choose the file, or drop it on the General page. HayChat lists every change with
+  the value you have now, and changes nothing before you click **Import**; **Cancel** leaves
+  everything as it is. It names the people the file mutes, unmutes or makes louder or quieter (the
+  first twenty, when they are many); on a server that is not connected it can only say their
+  number there ("user 7"). The changes apply
+  at once, also while you are in voice. What the file does not mention stays: people you muted on
+  this computer stay muted.
+- **Servers you do not have** are listed with their address and key, and are added only if you
+  tick **Add these servers and connect to them**. HayChat then trusts the key in the file for that
+  address, or, when the file has none, the first key it sees there. So tick it only for a file you
+  made yourself, and look at the addresses first. What stands in quotation marks at the end of the
+  line is only what the file calls the server.
+- **Names** are taken only if you tick **Take these names**. A new name renames your account. If
+  this computer has an account of its own (no key backup restored), leave the box alone: the
+  server gave your name to the other account and would not let this one in under it.
+- **Servers you have on both sides** are recognised by their key, not by their address, so nobody
+  else is muted because a server moved or was replaced. HayChat never changes the address or the
+  key of a server you already have. When it cannot tell whether two servers are the same, it
+  leaves the server out and says why; "Connect to it once, then import again" means that this
+  computer has not seen the server's key yet.
+- **A file that is damaged**, was edited to a value HayChat does not take, or comes from a newer
+  version is refused as a whole, with the reason, and nothing changes. That includes a name with a
+  space at an end, two spaces in a row, or characters that do not show. An export refuses such a
+  name too and says which one to change.
 
 ## Connection Status and Reconnecting
 
@@ -119,7 +162,8 @@ An invite link (`haychat://HOST:PORT/invite/CODE?key=…`) holds the server's ad
 and the server's identity key. Opening one (HayChat registers itself as the handler for
 `haychat://` links when it starts; see
 [client configuration](client-configuration.md#haychat-links)) hands it to the running window,
-or starts HayChat, which asks first: **Sign up on SERVER with an invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
+which comes to the front, or starts HayChat, which asks first: **Sign up on SERVER with an
+invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
 server if it is new, pins the link's key, switches to it and opens the sign-up screen with the
 code filled in; you still press **Sign up**. A link that names another key than the one already
 pinned for that address is refused, because it may not lead to the real server. A link for a
@@ -228,7 +272,7 @@ Enter picks, and Esc or a click outside closes it (that click does nothing else)
 | Channel | Mark as read (when it has unread messages, including ones not loaded yet), Join voice or Leave voice (not in a text-only room), Copy room name, Members… (invite rooms; every room for admins), Leave room… (invite rooms; "Click again to leave", for an encrypted room "Click again to leave and delete its messages here", then you leave); admins and holders of **Manage rooms** also get Edit room… and Delete room… (the room form opens with **Confirm delete** armed, so one more click deletes) |
 | Direct Messages and Members rows, sender names above messages | Send message, Mark as read (for an existing conversation with unread messages), Copy name, Verify encryption… (for someone else, see [Encryption keys](#encryption-keys)), Invite to room… (for someone else, when you may add people to a room: it lists those rooms) |
 | Voice participant in the channel list | Send message and Copy name, Invite to room… (as above), and for anyone but you **Mute for me** / **Unmute for me** and a volume slider (0 to 200 %, kept like the Voice section of Server settings) |
-| Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and with the [Manage messages](#deleting-messages) permission **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). A deleted message offers only Copy name |
+| Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and with the [Manage messages](#deleting-messages) permission **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). For other people's messages **Report message…** (see [Reporting a message](#reporting-a-message)); a message whose sender your client could not verify shows it greyed out as "Report message (not verified)". A deleted message offers only Copy name |
 | Server button in the rail | Server settings, Retry now (while not connected), Copy address, Remove server… (the entry turns into "Click again to remove", with the size of the messages kept on this device; the second click removes it and them) |
 | Text fields (the composer and the Settings fields) | Cut, Copy, Paste, Select all |
 
@@ -289,6 +333,33 @@ room messages.
   (see [Encryption keys](#encryption-keys)) can be deleted all at once by the server's operator,
   in rooms and in direct conversations, with their files. They then read **Removed by the
   server** too. Your client cannot bring them back.
+
+## Reporting a Message
+
+If someone sends you something the people who run the server should know about, right-click it
+and pick **Report message…**. This works in every room and every direct conversation, encrypted or
+not.
+
+- **What you send.** That one message with its files, your name, and a **Reason** if you give one
+  (up to 500 bytes). Nothing around the message is sent, so say in the reason what the message
+  alone does not show.
+- **Who gets it.** The server's admins. For a message in a room also that room's moderators:
+  members whose role has **Manage messages** there and ranks above the person you report. That
+  person is not told, and never sees the report, also when they are an admin or a moderator.
+- **Encrypted messages.** A report hands over the key to this one message. From then on the server
+  and everyone who handles reports can read it, and open its files. All other messages stay
+  encrypted. The dialog says so before you send.
+- **Edited messages.** A report is about one version. It starts with the one you see; **‹ Older**
+  and **Newer ›** choose another. The files belong to the original, so choose that to report them.
+- **It proves who wrote it.** The sender signed the message, and whoever reads the report checks
+  that signature with their own copy of HayChat. Nobody can make up a message in someone else's
+  name this way. That is also why a message your client could not verify cannot be reported.
+- **Deleting does not undo it.** The report keeps its own copy of the text, so it stays readable
+  when the sender deletes the message afterwards. The files go with the message. You cannot report
+  a message that is already deleted; if it is deleted while the dialog is open, you still can.
+- **Afterwards** you see "Thank you. The report was filed. You are not told what becomes of it."
+  You can report the same version again once your first report of it is closed. There is a limit
+  of 10 reports in an hour and 50 open ones.
 
 ## Files
 
@@ -380,7 +451,9 @@ and you open it yourself.
   That line (or the reason a save failed) goes once you have seen it and moved on to another
   conversation; a failure stays until it was in view for ten seconds.
   HayChat writes to `NAME.part` next to the file and renames it only after checking every byte
-  against what the sender signed or sealed.
+  against what the sender signed or sealed. A file of more than 4 MiB that you saved from an
+  encrypted room or an encrypted direct message with an older version of HayChat may have extra
+  zeros at its end: save it again.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
   sent are not the ones the sender sent; nothing is kept. "Attachment unavailable" means the
   server has no such file for you (it answered "Attachment not found"), also when the file is
@@ -658,6 +731,9 @@ people you mean.
   what is wrong and where, and leaves the file as it is, so that your keys are still in it. Correct
   the file, put a copy of it back, or move it away and restore a key backup (see
   [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)).
+- **"This profile was used by a newer HayChat."** An older HayChat does not start on a
+  `config.json` that a newer one has changed in a way the older one would damage. Nothing is lost:
+  start the newer HayChat, or update the older one.
 
 ### Backing Up Your Keys
 
@@ -677,8 +753,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   servers with each server's key, and for every server the people whose keys you pinned, whom
   you verified, which conversations are encrypted, and the state of your encrypted rooms' member
   lists. No messages and no files: those are on the servers, and the restored keys open them. The
-  [messages kept on this device](#messages-kept-on-this-device) are not in it either, nor voice,
-  video or volume settings.
+  [messages kept on this device](#messages-kept-on-this-device) are not in it either, and no
+  voice, video or volume settings: those go in a
+  [settings file](#exporting-and-importing-settings).
 - **When to make a new one.** Your keys do not change, so an old backup still gives you your
   account and your old messages back. Make a new one after you joined a server or verified
   someone, so a restore knows them too.
@@ -732,6 +809,10 @@ you have no backup, nobody can give the account back, not even the server's admi
   from the server. Your message goes out by itself.": you need not send it again. The same goes for
   encrypted rooms ("Still waiting for encryption keys from the server…") and for adding someone to
   one. Messages that are still waiting when you close HayChat are not sent.
+- **"Not sent: the server keeps refusing your encryption key."** You see this in an encrypted room
+  when your account is open in two copies of HayChat that have different encryption keys, and both
+  keep handing out their own. HayChat tries for about two minutes, then puts your message back
+  into the input. Close the other copy, wait a minute and send again.
 - **When encryption is not possible.** If the other person has not set up encryption yet (they
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a
@@ -775,6 +856,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   client trusts: it was changed, sealed for someone else, sent under another key, or repeated by
   the server. The client never tries it again with other keys. "Opening encrypted message…"
   means the client is still fetching the sender's key.
+- **"This message was sealed to a key this device no longer has."** Nothing is wrong with the
+  message. It was written for another encryption key of yours, and only that key opens it: an
+  earlier one that `config.json` lost, or a newer one than the one in a backup you restored.
 
 ### Messages Kept on This Device
 
@@ -827,8 +911,8 @@ Admins are accounts holding the server's `admin` role; how to get the first one 
 [deploy/README.md "First-Time Setup"](../deploy/README.md#first-time-setup). Admins can also
 give other accounts **roles** that let them manage rooms or room members, create invite codes,
 approve sign-ups, kick, ban or rename people, manage lower roles, or delete other people's messages
-(see [Roles](#roles)); such an account gets the matching controls below and, for all but the last,
-a smaller Admin section.
+(see [Roles](#roles)); such an account gets the matching controls below and a smaller
+Admin section.
 Every other account sees none of these controls, and the server checks the permission for every
 request. The rules the server enforces are in
 [rooms-and-accounts.md](rooms-and-accounts.md#admin-actions).
@@ -933,9 +1017,9 @@ An account that is not an admin sees only the parts its roles are for: the room 
 rooms** or **Manage room members**, with the buttons these allow; the parts in
 [Sign-up and Invites](#sign-up-and-invites) with **Create invites** or **Approve sign-ups**; the
 accounts with **Kick people**, **Ban people**, **Rename people** or **Manage roles**, with the
-buttons for these (others are not shown at all); and the [roles](#roles) with **Manage roles**. A
-line at the top names its highest role: a button is greyed out for everyone, and every role, that
-does not rank below it.
+buttons for these (others are not shown at all); and the [roles](#roles) with **Manage roles**;
+and the [reports](#reports) of its rooms with **Manage messages**. A line at the top names its
+highest role: a button is greyed out for everyone, and every role, that does not rank below it.
 
 ### Moderation Log
 
@@ -948,6 +1032,9 @@ the encrypted rooms that could not be changed and still listed the person, also 
 made the ban: ban them again to retry. **Load more** goes back further; nothing is ever deleted
 from it. What it covers is in
 [rooms-and-accounts.md](rooms-and-accounts.md#moderation-log).
+
+The number beside the gear counts what waits for you: open reports and, if you approve sign-ups,
+pending requests.
 
 ### Deleting Messages
 
@@ -962,7 +1049,42 @@ holders are in, or on one room's [Permissions](#room-permissions) page for that 
 holders get **Delete message…** in the same menu, at once and without reconnecting, for other
 people's messages they can read. They can delete the messages of people who [rank](#roles) below
 them, so never an admin's or those of someone of their own rank, and the permission lets them do
-nothing else: not edit a message, not remove a single file, not see the Admin section.
+nothing else but handle the [reports](#reports) on such messages: not edit a message, not
+remove a single file.
+
+### Reports
+
+**Reports** in Server settings → Admin, after the sign-up requests, lists the messages people
+[reported](#reporting-a-message), newest first: **Open** ones and **Closed** ones, with **Load
+more** for older ones. New ones appear by themselves. Admins get all of them, except those about
+themselves; an account with **Manage messages** gets those on messages it could delete: in its
+rooms, by people who [rank](#roles) below it, and no direct messages.
+
+- **What you see.** The room or "Direct message", who wrote the message, who reported it and when,
+  the message with its files, when that version was sent, whether it was deleted since, and the
+  reason.
+- **What is checked.** Your own HayChat checks the sender's signature and says what came of it:
+  - **Verified**: the person named wrote exactly this. "You have not compared keys with them"
+    means that, as for any message, their key came from the server and you have not checked it
+    with them (see [Encryption keys](#encryption-keys)).
+  - **Not verified**: the signature is missing or does not match, the key does not open the
+    message, or it is another version than the report says. The text is not shown. Do not act on
+    it.
+  - **Cannot be checked**: your client has no key of this person. The text is not shown.
+- **What a verified report does not tell you:** when the message was sent (the time is the
+  server's word), who else got it, and what was said before and after. It may be a quotation, or
+  half of a story.
+- **What you can do.** **Save…** a file while it is still there; **Delete message…** (a second
+  click deletes it for everyone in the room; the report keeps its copy); **Kick…** and **Ban…**
+  the writer, if your role has those permissions (as in the Members list, a ban by anyone but an
+  admin needs a reason, and both are written to the moderation log); and as an admin **Remove…**
+  a file. Direct messages cannot be deleted by others. On a report that is not verified, the
+  confirmation to delete, kick or ban also says: "This report could not be checked: the message
+  may not say what the report claims."
+- **Close report…** when it is dealt with, with an optional note for the others who handle reports.
+  They see who closed it, when, and the note. A closed report cannot be opened again; if needed
+  the message can be reported again. It is deleted 90 days after it was closed, with its copy of
+  the message.
 
 ### Removing Files and Storage
 

@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "core:crypto/mlkem"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -28,6 +29,11 @@ BannedActorTestAccount :: struct {
 	userID:     int,
 	privateKey: common.IdentityPrivateKeyBytes,
 	publicKey:  common.IdentityPublicKeyBytes,
+	// Published, so that what is sealed to them is stored. The parsed ML-KEM key does not last as
+	// long as the world (bannedActorTestKEMKey).
+	encryption: common.EncryptionPublicKeyBytes,
+	kem:        common.KEMPublicKeyBytes,
+	keyID:      common.EncryptionKeyID,
 }
 
 @(private = "file")
@@ -57,7 +63,7 @@ BannedActorTestWorld :: struct {
 	// Between each actor and regular: the actor's own, plaintext and sealed, and regular's answer.
 	directs:        [BannedActorTestKind]BannedActorTestMessage,
 	sealedDirects:  [BannedActorTestKind]BannedActorTestMessage,
-	answers:        [BannedActorTestKind]int,
+	answers:        [BannedActorTestKind]BannedActorTestMessage,
 	regularMessage: int, // regular's message in the room
 	regularID:      common.ClientMessageID,
 	blob:           common.AttachmentBlobID, // regular's file, uploaded to the room
@@ -65,6 +71,7 @@ BannedActorTestWorld :: struct {
 	ownInvite:      int, // The moderator's
 	orphanInvite:   int, // Of an account that is gone
 	application:    int, // A pending sign-up request
+	report:         int, // About another message of regular's in the room (#267)
 }
 
 @(private = "file")
@@ -77,13 +84,22 @@ BannedActorTestRow :: struct {
 	// Part of the refused answer, for the requests that ask for no permission: which of the
 	// refusals that clients know it is.
 	refusal: string,
-	// A direct message request about its other side, regular: a ban of that one changes nothing.
+	// A request about regular, as the other side of a direct message or the author of a reported
+	// one: a ban of that account changes nothing.
 	peer:    bool,
 }
 
 @(private = "file")
 bannedActorTestNext :: proc(kind: BannedActorTestKind) -> BannedActorTestKind {
 	return BannedActorTestKind((int(kind) + 1) % len(BannedActorTestKind))
+}
+
+@(private = "file")
+bannedActorTestKEMKey :: proc(account: BannedActorTestAccount) -> ^mlkem.Encapsulation_Key {
+	bytes := account.kem
+	key := new(mlkem.Encapsulation_Key, context.temp_allocator)
+	assert(mlkem.encapsulation_key_set_bytes(key, .ML_KEM_768, bytes[:]), "expected an ML-KEM key")
+	return key
 }
 
 // A direct message sealed by sender to recipient, in the temp allocator.
@@ -93,9 +109,6 @@ bannedActorTestSeal :: proc(
 	sender, recipient: BannedActorTestAccount,
 	clientMessageID: common.ClientMessageID,
 ) -> []u8 {
-	senderKeys, senderOK := common.generateEncryptionKeyPair()
-	recipientKeys, recipientOK := common.generateEncryptionKeyPair()
-	assert(senderOK && recipientOK, "expected test encryption keys")
 	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	n, err := common.sealDirectMessage(
 		common.DirectMessageAADFields {
@@ -107,10 +120,10 @@ bannedActorTestSeal :: proc(
 			clientMessageID = clientMessageID,
 		},
 		"sealed",
-		senderKeys.publicKey,
-		serverTestKEMKey(),
-		recipientKeys.publicKey,
-		serverTestKEMKey(),
+		sender.encryption,
+		bannedActorTestKEMKey(sender),
+		recipient.encryption,
+		bannedActorTestKEMKey(recipient),
 		sender.privateKey,
 		buffer,
 	)
@@ -161,8 +174,8 @@ bannedActorTestChain :: proc(kind: BannedActorTestKind) -> common.ChainID {
 	return {0 = u8(kind) + 1}
 }
 
-// An envelope of the vault for one recipient, in the temp allocator. The statement reads neither
-// the core nor the wrap: the router checked them.
+// An envelope of the vault for one recipient, in the temp allocator. The statement reads of it only
+// whom and which key the wrap names: the router checked the rest.
 @(private = "file")
 bannedActorTestEnvelope :: proc(
 	w: ^BannedActorTestWorld,
@@ -171,14 +184,17 @@ bannedActorTestEnvelope :: proc(
 	forwarderID := 0,
 ) -> common.DatabaseStoreRoomKeyEnvelopeRequest {
 	CORE :: 40
+	account := w.actors[recipient]
 	recipients := make([dynamic]int, 0, 1, context.temp_allocator)
-	append(&recipients, w.actors[recipient].userID)
+	append(&recipients, account.userID)
+	envelope := make([]u8, CORE + common.ENVELOPE_V3_WRAP_SIZE, context.temp_allocator)
+	serverTestWrapV3(envelope[CORE:], account.userID, account.keyID, 0)
 	return {
 		senderId = w.actors[sender].userID,
 		roomId = w.vault,
 		epoch = w.vaultVersion,
 		chainId = chainID,
-		envelope = make([]u8, CORE + common.ENVELOPE_V2_WRAP_SIZE, context.temp_allocator),
+		envelope = envelope,
 		coreLength = CORE,
 		recipientUserIDs = recipients,
 		forwarderId = forwarderID,
@@ -207,6 +223,11 @@ bannedActorTestAccount :: proc(
 			account.userID,
 		),
 	)
+	keys := serverTestKeys()
+	databaseTestPublishKeys(conn, account.userID, keys)
+	account.encryption = keys.encryption.publicKey
+	account.kem = keys.kemPublicKey
+	account.keyID = keys.keyID
 	return
 }
 
@@ -405,7 +426,7 @@ bannedActorTestWorld :: proc(conn: pg.Conn) -> (w: BannedActorTestWorld) {
 		w.envelopes[kind] = result.stored.id
 		w.directs[kind] = bannedActorTestPostDirect(conn, &w, account, w.regular)
 		w.sealedDirects[kind] = bannedActorTestPostDirect(conn, &w, account, w.regular, true)
-		w.answers[kind] = bannedActorTestPostDirect(conn, &w, w.regular, account).id
+		w.answers[kind] = bannedActorTestPostDirect(conn, &w, w.regular, account)
 	}
 
 	invite :: proc(conn: pg.Conn, code: int, creator: string) -> int {
@@ -431,7 +452,38 @@ bannedActorTestWorld :: proc(conn: pg.Conn) -> (w: BannedActorTestWorld) {
 			w.invite,
 		),
 	)
+
+	reported: BannedActorTestMessage
+	reported.id, reported.clientMessageID = bannedActorTestPost(conn, w.room, w.regular.userID)
+	filed := bannedActorTestRun(
+		conn,
+		"a report",
+		bannedActorTestReport(&w, .Member, .Room, w.room, reported),
+	)
+	defer IPC__database_query_response_deinit(filed)
+	w.report = filed.result.(common.DatabaseReportMessageResult).reportId
+	assert(w.report > 0, "expected the world's report filed")
 	return
+}
+
+// reporter's report of a plaintext message, whose text and signature the server has itself.
+@(private = "file")
+bannedActorTestReport :: proc(
+	w: ^BannedActorTestWorld,
+	reporter: BannedActorTestKind,
+	kind: common.MessageEditsKind,
+	conversation: int,
+	message: BannedActorTestMessage,
+) -> common.DatabaseReportMessageRequest {
+	return {
+		reporterId = w.actors[reporter].userID,
+		kind = kind,
+		conversationId = conversation,
+		messageId = message.id,
+		originalClientMessageId = message.clientMessageID,
+		clientMessageId = message.clientMessageID,
+		serverIdentityPublicKey = w.serverKey,
+	}
 }
 
 // Every request that acts for its account, from the actor of kind.
@@ -592,6 +644,17 @@ bannedActorTestRows :: proc(
 		Change{action = .DeleteRoom, actorUserId = id, roomId = w.room,
 			messageId = w.regularMessage, originalClientMessageId = w.regularID,
 			moderation = true})
+	open(&rows, "report a room's message", "NotFound",
+		bannedActorTestReport(w, kind, .Room, w.room, {w.regularMessage, w.regularID}),
+		peer = true)
+	open(&rows, "report a direct message", "NotFound",
+		bannedActorTestReport(w, kind, .Direct, regular, w.answers[kind]), peer = true)
+	add(&rows, "list the reports", ROLES,
+		common.DatabaseListMessageReportsRequest{actorUserId = id}, true)
+	add(&rows, "count the reports", ROLES,
+		common.DatabaseListMessageReportsRequest{actorUserId = id, countOnly = true}, true)
+	add(&rows, "close a report", ROLES,
+		common.DatabaseCloseMessageReportRequest{actorUserId = id, reportId = w.report})
 	open(&rows, "delete one's own message", "NotMember",
 		Change{action = .DeleteRoom, actorUserId = id, roomId = w.room,
 			messageId = w.messages[kind], originalClientMessageId = w.messageIDs[kind],
@@ -641,14 +704,14 @@ bannedActorTestRows :: proc(
 			recipientUserId = regular, size = 100, maxBytes = 1_000_000}, peer = true)
 	open(&rows, "mark a conversation read", "allowed = false",
 		common.DatabaseMarkReadRequest{userId = id, kind = .Direct, conversationId = regular,
-			messageId = w.answers[kind]}, peer = true)
+			messageId = w.answers[kind].id}, peer = true)
 	open(&rows, "mark a room read", "allowed = false",
 		common.DatabaseMarkReadRequest{userId = id, kind = .Room, conversationId = w.room,
 			messageId = w.regularMessage})
 
 	// Keys.
 	open(&rows, "publish an encryption key", "stored = false",
-		common.DatabasePublishEncryptionKeyRequest{userId = id, createdAt = 1,
+		common.DatabasePublishEncryptionKeyRequest{userId = id, createdAt = 1_800_000_000,
 			kemAlgorithm = .MLKEM768})
 	next := bannedActorTestNext(kind)
 	open(&rows, "send a room key", "NotMember",

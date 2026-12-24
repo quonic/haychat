@@ -451,6 +451,8 @@ schemeHandler :: proc(url: string) -> (handedOff: bool) {
 	if !linkOtherInstanceRunning() {
 		return false
 	}
+	// Before the link: the window takes it, and comes to the front with its question, at once.
+	windowRaiseAllow(linkHandoffDir(context.temp_allocator))
 	if !writeLinkHandoff(url) {
 		fmt.eprintln("[Warning] Could not pass the link to the running HayChat window")
 		return false

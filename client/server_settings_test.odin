@@ -356,20 +356,34 @@ testServerSettingsVoiceRows :: proc(t: ^testing.T) {
 	_ = t
 }
 
-// The short label made from a label is one that Server settings takes, and one from before, when a
-// name of four words made four letters, is made again when the config is loaded.
+// The short label made from a label is one that Server settings takes, of whole characters as the
+// reader sees them.
 @(test)
 testShortLabelsAreShortEnough :: proc(t: ^testing.T) {
+	family :: "👨\u200d👩\u200d👧"
 	cases := [][2]string {
 		{"Home", "Ho"},
-		{"Family Chat", "FC"},
+		{"H", "H"},
+		{" Family  Chat ", "FC"},
 		{"My Old Family", "MOF"},
 		{"The Old Family Chat", "TOF"},
 		{"a b c d e f", "abc"},
 		{"Über Öl Ähre Übel", "ÜÖÄ"},
+		{"E\u0301cole Bleue", "E\u0301B"},
 		{"🦀 🦀 🦀 🦀", "🦀🦀"}, // 8 bytes
 		{"🦀🦀🦀", "🦀🦀"},
+		{"🇩🇪 Server", "🇩🇪"}, // 8 bytes
+		{"🇩🇪🇫🇷", "🇩🇪"},
+		{"❤\ufe0f Home Alone", "❤\ufe0fH"},
+		{"❤\ufe0fHome", "❤\ufe0fH"},
+		// Longer than a label: the word is skipped, or the first person stands for all.
+		{family + " Server", "S"},
+		{"The " + family + " Server", "TS"},
+		{family + "Home", "Ho"},
+		{family + "Home Server", "S"},
+		{family, "👨"},
 		{"  ", "?"},
+		{"", "?"},
 	}
 	for entry in cases {
 		short := getShortServerName(entry[0], context.temp_allocator)
@@ -377,15 +391,37 @@ testShortLabelsAreShortEnough :: proc(t: ^testing.T) {
 		_, problem := validateServerSettings("", "", short, "home.example", "")
 		testing.expectf(t, problem == "", "%q: %s", entry[0], problem)
 	}
+}
 
-	config := testConfigWithServers(
-		{
-			Server{id = 1, name = "The Old Family Chat", short_name = "TOFC", host = "a.example"},
-			Server{id = 2, name = "Chosen", short_name = "XYZ", host = "b.example"},
-		},
-	)
-	defer Config_deinit(&config)
-	Config_validateServers(&config)
-	testing.expect_value(t, config.servers[0].short_name, "TOF")
-	testing.expect_value(t, config.servers[1].short_name, "XYZ")
+// A short label from the config file: an automatic one of an older version is made again, one that
+// is too long is cut between two characters, and any other stays.
+@(test)
+testShortLabelsOfAConfig :: proc(t: ^testing.T) {
+	// The name, the short label in the file, and the one it becomes.
+	cases := [][3]string {
+		{"The Old Family Chat", "TOFC", "TOF"},
+		{"The Old Family Chat", "TOF", "TOF"},
+		{"🇩🇪 Server", "🇩S", "🇩🇪"},
+		{"❤\ufe0f Home", "❤H", "❤\ufe0fH"},
+		{"👨\u200d👩\u200d👧", "👨\u200d", "👨"},
+		{"Home", "HOME", "HOM"},
+		{"Home", "Ho", "Ho"},
+		{"The Old Family Chat", "FAMILY", "FAM"},
+		{"Home", "AB CD", "AB"},
+		{"Home", "🦀🦀🦀", "🦀🦀"},
+		{"Home", "A🇩🇪", "A"}, // 9 bytes
+		{"Home", "ABE\u0301", "AB"},
+		{"Home", "👨\u200d👩\u200d👧", "Ho"}, // nothing of it fits
+		{"Home", "XYZ", "XYZ"},
+		{"Home", "🇩🇪", "🇩🇪"},
+	}
+	for entry in cases {
+		config := testConfigWithServers(
+			{Server{id = 1, name = entry[0], short_name = entry[1], host = "a.example"}},
+		)
+		defer Config_deinit(&config)
+		Config_validateServers(&config)
+		testing.expect_value(t, config.servers[0].short_name, entry[2])
+	}
+	testing.expect_value(t, shortLabelForConfig("Home", ""), "")
 }

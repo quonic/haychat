@@ -564,6 +564,11 @@ viewServerSettings :: proc(
 		state.serverSettings.error = strings.clone(roomLogError)
 	}
 	runVideoAdminAction(state, videoAdminAction)
+	if reportsError := runMessageReportsAction(state, ctx, serverID, adminAction.reports);
+	   len(reportsError) > 0 {
+		delete(state.serverSettings.error)
+		state.serverSettings.error = strings.clone(reportsError)
+	}
 	if adminAction.registration.kind != .None {
 		runRegistrationAdminAction(
 			state,
@@ -689,6 +694,7 @@ AdminSectionActionKind :: enum u8 {
 @(private = "file")
 AdminSectionAction :: struct {
 	registration: RegistrationAdminAction,
+	reports:      MessageReportsAction,
 	kind:        AdminSectionActionKind,
 	confirmKind: AdminConfirmKind,
 	userID:      int,
@@ -766,6 +772,21 @@ viewAdminSection :: proc(
 		line := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT))
 		adminBadge(ctx, &line, pendingBadgeText(view.pendingCount), ctx.theme.danger)
 		ui.label(ctx, line, "Sign-up requests are waiting below.", ctx.theme.fgMuted)
+	}
+	// #267: drawn at every count, so a report that comes in moves no control under the pointer.
+	if view.reportsLine {
+		line := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT))
+		text := "No reports are waiting."
+		if view.openReports > 0 {
+			adminBadge(
+				ctx,
+				&line,
+				messageReportsBadgeText(view.openReports),
+				ctx.theme.danger,
+			)
+			text = "Reported messages are waiting below."
+		}
+		ui.label(ctx, line, text, ctx.theme.fgMuted)
 	}
 	serverSettingsWrapped(ctx, column, view.note, ctx.theme.fgMuted)
 	statusOnRow := view.statusOnRoles
@@ -981,7 +1002,15 @@ viewAdminSection :: proc(
 		action = {registration = registrationAction}
 	}
 
+	// #267: the list grows and shrinks while it is on screen, so it comes after the members,
+	// whose controls act at the first click and must not move because of it.
+	if view.reportsLine {
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	}
+	reportsAction := viewMessageReports(state, ctx, column, serverID, area, scrollID)
+
 	if !view.showRooms {
+		action.reports = reportsAction
 		return
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
@@ -1072,6 +1101,7 @@ viewAdminSection :: proc(
 	if len(view.rooms) == 0 {
 		serverSettingsWrapped(ctx, column, "No rooms yet.", ctx.theme.fgMuted)
 	}
+	action.reports = reportsAction
 	return
 }
 
@@ -1667,9 +1697,8 @@ viewAdminStatus :: proc(
 }
 
 // Scrolls the screen so the member row starting at rowTop (screen y) and its confirmation,
-// ending at bottom, are in view, or likewise a role and its form, and clears pending once they
-// are or the area cannot scroll further.
-@(private = "file")
+// ending at bottom, are in view, or likewise a role and its form or a report and its note, and
+// clears pending once they are or the area cannot scroll further.
 adminScrollIntoView :: proc(
 	ctx: ^ui.Context,
 	form: ^ServerSettingsForm,

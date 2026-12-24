@@ -207,6 +207,8 @@ version below therefore needs clients and servers rebuilt together.
 | 45 | Deleting other people's room messages as a permission (#154): `ServerPermission.ManageMessages` (9, [assignable](#roles-and-server-permissions-protocol-23)) and `RoomPermission.ManageMessages` (7, [for roles only](#room-permissions-and-role-rooms-protocol-24)); a [moderation delete](#editing-and-deleting-messages-protocol-30) is an admin's or a holder's. No new message type and no schema migration |
 | 46 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-46)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
 | 47 | Role hierarchy (#113, [below](#role-hierarchy-and-moderation-log-protocol-47)): `RoleSummary.position` is the role's rank, `ServerPermission` ManageRoles 4, KickMembers 6, BanMembers 7 and RenameMembers 8 can be given to roles, `ClientAdminMoveRole` (`AdminAction.MoveRole` 14; `ClientAdminSaveRole` lost `position`), `ClientAdminListModerationLog`/`ServerAdminModerationLog` and `ClientAdminListBans`/`ServerAdminBans` (wire values 250 to 254), with schema migration 25 |
+| 48 | Reporting a message to those who moderate, with the sender's signature as proof (#267, [below](#message-reports-protocol-48)): `ClientReportMessage`, `ServerMessageReportResult`, `ClientListMessageReports`, `ServerMessageReports`, `ClientCloseMessageReport` and `ServerMessageReportChanged` (wire values 255 to 260), with schema migration 26 (`message_reports`, `message_report_files`) |
+| 49 | Named encryption keys (#85, forward secrecy package F0, [below](#named-keys-and-envelope-version-3-protocol-49)): every new envelope is version 3, whose wraps name the encryption key they were made for, whose signed core holds a hash tree root over the wraps instead of a directory, and a commitment to the message key; every new sealed room message is version 2, with the same commitment. The server refuses an envelope with a wrap for an outdated key with `ServerSealRefused{clientMessageId, roomId, epoch, chainId, userIds}` (wire value 261), and the client seals again. `RoomKeyEnvelope` and `ServerVoiceKeyPayload` gain `wrapPosition` and `wrapPath`. Changing an encryption key is limited per account. Schema migration 27. Stored version 1 and 2 envelopes and version 1 room messages keep opening |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -652,6 +654,123 @@ which one it was about.
   distributed: it waits for a new chain in the first case and goes back to the draft in the
   second. Messages in flight, in those rooms or in others, stay in flight, so none is sent twice.
 
+## Message reports (protocol 48)
+
+Issue #267. A reader hands one message to the people who moderate, who can check for themselves
+who wrote it, also when it was encrypted and they were never in the conversation. Every message
+is signed by its sender, and neither the reporter nor the server can make that signature, so a
+report needs no new cryptography: it carries the signed bytes and, for a sealed message, the key
+that opens them (`common/message_reports.odin`).
+
+**One version of one message.** A report is about the original text or about one edit, named by
+its client message ID (`originalClientMessageId` is the message's, `clientMessageId` the
+version's; they are equal for the original). It holds:
+
+| | Plaintext version | Sealed version |
+| --- | --- | --- |
+| Signed bytes | `content` and `signature` | A room's `SealedRoomMessage`; a direct message's envelope, version 1 as it is, versions 2 and 3 without their wraps (`directMessageEvidence`) |
+| Key | None | `messageKey`, 32 bytes |
+
+- **What the key opens.** In a room, the message key of one index of a sender chain: the chain
+  key, and so every other index, does not follow from it (`deriveSenderMessageKey` is one-way). In
+  a direct message, the random key of that one envelope. An edit has its own index or envelope,
+  so the key of an edit does not open the original, nor the other way round. The one thing that
+  goes with it is the message's files: their keys are inside the original's plaintext.
+- **Where the bytes come from.** The server copies them, the version's time and the file list from
+  its own rows. The reporter's client sends the bytes it has as well; the server looks at them
+  only when its row holds none, because the message was deleted in the meantime, and stores them
+  only after checking the sender's signature, the client message ID and, for a sealed room
+  message, the position on the sender chain that the row still holds. The server never opens a
+  message and does not check the key.
+
+**Filing.** `ClientReportMessage{kind, conversationId, messageId, originalClientMessageId,
+clientMessageId, messageKey, reason, content, signature, sealed}`, with `conversationId` the room
+or the peer. The answer is `ServerMessageReportResult{kind, conversationId, messageId,
+clientMessageId, status, noHandler}`, to the asking session only. The router refuses a malformed
+one as `Invalid`; everything else one statement decides, in this order:
+
+| Status | Meaning |
+| --- | --- |
+| `OwnMessage` (4) | The reporter sent it |
+| `NotFound` (3) | No such message or version, or none this account can read: a member of the room past the From join cut, or a side of the direct conversation |
+| `AlreadyReported` (5) | This account has an open report on this version |
+| `TooMany` (6) | 10 reports in 60 minutes (`MESSAGE_REPORTS_PER_HOUR`) |
+| `TooManyOpen` (7) | 50 open reports (`MESSAGE_REPORTS_OPEN_MAX`) |
+| `NoEvidence` (8) | The message is deleted and the bytes sent along are not what its sender signed |
+| `Invalid` (2) | A key for a plaintext version, or none for a sealed one |
+| `Filed` (1) | Stored. `noHandler` says that nobody can read it as things are, because it is about the server's only admin (a banned one does not count) |
+
+The reason is optional: at most 500 bytes of UTF-8 without control characters.
+
+**Who handles a report.** One rule (`DATABASE_HANDLES_REPORT_SQL`) decides who lists it, closes
+it, downloads its files and is told about it, each time from the roles and memberships of that
+moment:
+
+- never the account the report is about, admin or not;
+- never a banned account, whose request may still be waiting when the ban goes through (it cannot
+  file a report then either: `NotFound`);
+- an admin every other report;
+- a holder of [Manage messages](#room-permissions-and-role-rooms-protocol-24) in the message's
+  room those on messages it could delete: it is a member, the message is past its From join cut,
+  and it [outranks](#role-hierarchy-and-moderation-log-protocol-47) the sender.
+
+So the admins handle the reports about each other, two moderators of the same rank not those about
+each other, and reports on direct messages, and on messages of a room deleted since, are for
+admins only.
+
+- `ClientListMessageReports{closed, beforeId, countOnly}` is answered by
+  `ServerMessageReports{closed, beforeId, countOnly, entries, hasMore, openCount}`: at most 20
+  `MessageReportEntry`, newest first, paged by report ID like history. `countOnly` asks for
+  `openCount` alone, for a badge. An account that handles nothing gets an empty page and 0, not a
+  refusal.
+- `ClientCloseMessageReport{reportId, note}` closes an open report. It is refused with "Report not
+  found" (also for one this account does not handle), "This report is already closed" or "The note
+  must be at most 500 bytes, without control characters". A closed report stays closed; the
+  message can be reported again.
+- `ServerMessageReportChanged{reportId, closed, closedById, closedAt, note}` goes to every session
+  of the accounts that handle the report when it is filed and when it is closed. It moves their
+  open count by one. Nobody else is told: the reported account hears of no message, no count and
+  no change to its message, and the reporter hears nothing after the answer.
+- After the server lost its database connection and has it back (#276), it sends every session a
+  `ServerMessageReports` with `countOnly` that nobody asked for: 0 for an account that handles
+  nothing, the reported one included.
+- A handler may download the files of a reported original while the report and the files exist,
+  through the ordinary `ClientAttachmentDownloadBegin`; the download check has this as one more
+  case. A sealed file opens with the key inside the message.
+
+**Checking.** The handler's client runs `checkMessageReport` with its own pin of the sender's
+identity key and the pinned server key. A sender it has not met is fetched and pinned as for any
+message. Nothing the server says replaces a step of this:
+
+1. The signature. It covers the server, the room or both sides of a direct conversation, the
+   sender, the client message ID, a plaintext message's files, a plaintext edit's original and,
+   in a room's sealed message, its epoch, chain and index. If it does not verify, the report is
+   `NotSigned`.
+2. For a sealed version, the disclosed key must fit the key commitment inside the signed bytes
+   (since protocol 49) and then open the body, else `WrongKey`. A direct message's envelope of
+   version 3 comes without its wraps, so its signature alone says whose conversation it is.
+3. A sealed edit names its original in its `"replaces"`: that must be the original the report
+   names, and an original must have none, else `WrongVersion`.
+4. Only then is it `Verified` and its text shown. The text of any other report is never shown,
+   and neither is that of a report whose sender's key the client cannot get.
+
+**How often.** The limits above count reports that were filed. Besides them, a session has 60
+requests about reports (`ClientReportMessage`, `ClientListMessageReports` and
+`ClientCloseMessageReport` together, refused ones included; `MESSAGE_REPORT_REQUESTS_BURST`), and
+gets one back every second. Without one left, a request is refused unread with a
+`ServerProtocolError` "Too many report requests; try again in a minute". The session stays.
+
+A verified report does not prove when the message was sent, that others received it, that the
+sender was still a member then, or what was said around it; and the reporter's name and both
+times are the server's word. Nor does a report of a message from before protocol 49 prove that
+everybody read the same text
+([History](#named-keys-and-envelope-version-3-protocol-49)).
+
+**How long it is kept.** Until a handler closes it, then 90 days; the hourly pass then deletes the
+row with the copied bytes and the key. Deleting the message or the room does not touch the report.
+Deleting the reported account deletes the reports about it; the reports an account filed or closed
+stay without its name.
+
 ## Roles and server permissions (protocol 23)
 
 The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permissions).
@@ -710,8 +829,8 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   rank and is in no room for the statement that carries it out, which refuses the change like one
   from an account that never had them. Requests that need no permission are refused as well: a
   direct message ("Unknown direct message recipient"), its edit or delete ("Message not found", or
-  "Invalid encrypted direct message" for a sealed edit), an upload to an account, a read marker
-  and a room key; an encryption key and the rejection of a room key are dropped without an answer.
+  "Invalid encrypted direct message" for a sealed edit), a report (`NotFound`), an upload to an
+  account, a read marker and a room key; an encryption key and the rejection of a room key are dropped without an answer.
 - **Roles.** `ClientAdminSaveRole` creates a role below every other and never moves one.
   `ClientAdminMoveRole{roleId, belowRoleId}` puts a role just below another (the ID of `admin`: at
   the top), answered by `ServerAdminActionResult{MoveRole, roleId}`; a move that changes the order
@@ -1113,6 +1232,10 @@ Measurements are in [e2ee-measurements.md](e2ee-measurements.md#sign-in-with-pin
 
 ### Sealed envelope version 2 (protocol 40)
 
+Since protocol 49 clients seal [version 3](#named-keys-and-envelope-version-3-protocol-49) and
+the server takes nothing older. What follows still holds for stored envelopes and, except for the
+points listed there, for version 3.
+
 The third part of the post-quantum plan ([plan/2026-12-04-post-quantum.md](plan/2026-12-04-post-quantum.md),
 sections 2 and 5, #247). Message keys are now wrapped with ML-KEM-768 and X25519 together, so a
 recording of today's traffic stays closed to a later quantum computer unless both break.
@@ -1160,6 +1283,101 @@ recording of today's traffic stays closed to a later quantum computer unless bot
   so clients show "Removed by the server"; sealed edits of the same age go, their IDs reserved
   as after any delete ([deploy/README.md](../deploy/README.md#deleting-encrypted-history-from-before-protocol-40)).
 
+### Named keys and envelope version 3 (protocol 49)
+
+Package F0 of the forward secrecy plan
+([plan/2026-12-24-forward-secrecy.md](plan/2026-12-24-forward-secrecy.md), section 7.1, #85). A
+contact who makes a new encryption key can no longer be sent messages sealed to the old one: every
+wrap names the key it was made for, and the server refuses an outdated name.
+
+- **Key ID.** An encryption key is named by the first 8 bytes of `SHA-256("haychat-e2ee-key-id-v1"
+  ‖ X25519 public key ‖ SHA-256(ML-KEM-768 public key))` (`encryptionKeyID`). A client computes it
+  from its pin, the server has it as the generated column `user_encryption_keys.key_id`. It names
+  the keys, not the bundle: the same keys signed again with a newer `createdAt` keep their ID.
+- **Envelope layout.** Version 3 keeps version 2's core and wraps (above) with four changes. A
+  wrap starts with `recipient user ID (8) ‖ key ID (8)` and is 1152 bytes long. The wraps are in
+  ascending order of the two, no pair twice. The core has a 32-byte root in place of the
+  directory: the RFC 9162 hash tree over all wraps (leaf `SHA-256(0x00 ‖ wrap)`, node
+  `SHA-256(0x01 ‖ left ‖ right)`). After the root comes the key commitment. The core is `version 3 ‖
+  kind ‖ kemAlgorithm ‖ ephemeral X25519 key (32) ‖ wrapCount (u16) ‖ root (32) ‖ key
+  commitment (32) ‖ nonce (24) ‖ ciphertextLength (u32) ‖ ciphertext ‖ signature (64)`, signed
+  under `"haychat-e2ee-envelope-v3"`. The wrap keys are derived as in version 2, with its label. An
+  account has one key today, but nothing in the format or in the server's check says so.
+- **Key commitment.** `HKDF-SHA256(ikm = message key, no salt, info =
+  "haychat-e2ee-key-commitment-v1")`, 32 bytes, inside the signed bytes. XChaCha20-Poly1305 alone
+  does not bind a ciphertext to one key, so whoever holds a message key compares it with the
+  commitment before opening the body and refuses the message if they differ. All readers of one
+  signed message therefore read the same text, and so does anyone who is given its key later.
+- **Room messages.** `SealedRoomMessage` version 2 has the commitment to its own message key after
+  the index (`version 2 ‖ epoch ‖ chainId ‖ index ‖ key commitment (32) ‖ nonce ‖ length ‖
+  ciphertext ‖ signature`; the label stays `"haychat-room-message-v1"`), because one chain travels
+  in several envelopes. The server takes only version 2. File keys and hashes are inside the sealed
+  text; voice and video frames are not kept. Neither needs a commitment of its own.
+- **Split delivery.** Room keys and voice keys still go out as the core and the recipient's own
+  wrap, now with `wrapPosition` (an unsigned integer from 0) and `wrapPath` (one byte string: the
+  32-byte hashes from the wrap's leaf to the root, the leaf's neighbour first, at most 224 bytes
+  for 100 wraps). The recipient checks the signature, the kind, the path and then the commitment.
+  A path of any other length than the position and `wrapCount` ask for is refused. The server
+  stores the leaf hashes (`room_key_envelopes.wrap_hashes`) and each wrap's `position` and
+  `key_id` (`room_key_envelope_wraps`), so a rejected wrap can be deleted and the other paths stay
+  right. Direct messages travel whole; the recipient computes the root.
+- **Server checks.** The router checks the structure and the root without any key
+  (`checkEnvelopeV3Structure`) and refuses versions 1 and 2. The statement that stores a direct
+  message, a direct message edit, a chain, an answer to a key request or a forward stores nothing
+  unless every wrap names a current key of its account, the sender's own included. A stored wrap
+  counts as "this member already holds the chain" only if it names a current key.
+- **`ServerSealRefused`** is the answer then. It names a direct message or an edit (the edit's own
+  ID) by `clientMessageId`, or else a chain by `roomId`, `epoch` and `chainId`, and in `userIds`
+  the accounts with an outdated name, ascending. The client fetches their bundles and decides by
+  the rules it always follows:
+
+  | What the fetch brings | What the client does |
+  | --- | --- |
+  | A newer bundle it accepts, or the pinned one again | Seals the same message (same client message ID), edit or chain again |
+  | A bundle it refuses, or none | A direct message or edit goes back to where it was typed, with the reason. A chain goes out without a wrap for that member, and the room says so |
+  | Its own account was named | Publishes its own bundle again and seals again |
+
+  There are three tries for each message and edit (`SEAL_TRIES_MAX`). After that it goes back too.
+  While it waits, a message keeps its place in the queue, also over a lost connection. A refused
+  answer to a key request or forward is dropped after three tries, and the other side asks again.
+- **A refused chain** counts the tries for each account. One named for the third time, or named at
+  all once the chain was sealed nine times, gets no wrap in the next envelope and asks for the key
+  later, so one member cannot stop a room. The sender's own account always gets its wrap, because
+  the messages wait for the sender's own copy of the envelope to come back. While the server keeps
+  refusing that one (two profiles of one account that publish different keys can use up the
+  allowance below), the chain waits a minute, publishes the bundle and is sealed again, at most
+  twice. Then the messages go back to where they were typed, with the reason.
+- **Opening.** The wrap's key ID says which key opens it, and no other is tried. A wrap for a key
+  that this profile does not have is a failure of its own: a direct message reads "This message was
+  sealed to a key this device no longer has.", a room key is asked for from its sender, and a voice
+  key is asked for once more. Such a room key is **not** rejected at the server
+  ([below](#rejecting-a-key-envelope-protocol-34)), since another copy of the profile may have the
+  key.
+- **Voice keys** stay in router memory, and the router does not know the accounts' keys, so an
+  outdated wrap is not refused there. Instead, every participant makes a new voice key when the
+  encryption key (its ID) of another participant changes, at most once every 10 seconds. A voice
+  key is never stored, so a listener refuses one in an older envelope (`openVoiceKey`).
+- **Publishing.** An account may change its encryption key 10 times, and gets one change back per
+  minute (`ENCRYPTION_KEY_CHANGES_MAX`, in memory). The bundle a client publishes again at every
+  sign-in costs nothing. Past that the server refuses with "Too many encryption key changes; try
+  again in a minute", and the client publishes again a minute later by itself.
+- **Sizes.** A short direct message is 2769 bytes, as in version 2. A recipient downloads at most
+  `1617 + 32 × ⌈log2 n⌉` bytes of an envelope with n wraps: 1841 for 100, where version 2 had
+  5545. A short room message grows from 393 to 425 bytes. Measurements are in
+  [e2ee-measurements.md](e2ee-measurements.md#f0-envelope-v3).
+- **History.** Nothing stored is sealed again. Version 1 and 2 envelopes name no key; they open
+  with the profile's own key, as before. They and version 1 room messages have no commitment.
+
+  That a *new* message has one is enforced by the server only: it takes nothing but version 3
+  envelopes and version 2 room messages, while a client that gets an older version cannot tell
+  whether it is history, and opens it. "All readers of one message read the same text" therefore
+  holds for every message with a commitment, and for new messages in general as long as the server
+  keeps to the rule. A report of a message in an old version proves that the sender signed exactly
+  these bytes, and that the text shown is one that the disclosed key opens. It does not prove that
+  another reader's key opens the same text. If two keys open them, only the sender can have made
+  them that way: nobody else can sign for that sender. So nobody can be blamed for words that
+  somebody else put there.
+
 ## Encrypted direct messages (protocol 17)
 
 The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.md), sections
@@ -1167,20 +1385,21 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
 
 - **Sealing.** The sender's client encrypts a message whenever it has a pinned, unchanged key
   for the peer (since protocol 40 also the pinned ML-KEM key, loaded this session: see
-  [Sealed envelope version 2](#sealed-envelope-version-2-protocol-40)). It picks 16 random bytes as the message's client message ID and seals the
-  text with `sealDirectMessage` (`common/e2ee.odin`): one random message key, wrapped for the
-  sender's and the recipient's encryption keys, the body padded to 256-byte steps, and the
-  envelope signed by the sender's identity key. The envelope's AAD binds the server's identity
-  key, both user IDs, both pinned identity keys and the client message ID, so it opens in no
-  other conversation and on no other server. While the peer's key is still being fetched the
-  message waits ("Setting up encryption…") and goes out as soon as the key arrives. A key the
-  client kept in memory over a reconnect is not sealed to before the new session's digest or
-  bundle confirms it (#285).
+  [Sealed envelope version 2](#sealed-envelope-version-2-protocol-40)). It picks 16 random bytes as
+  the message's client message ID and seals the text with `sealDirectMessage` (`common/e2ee.odin`):
+  one random message key, wrapped for the sender's and the recipient's encryption keys, the body
+  padded to 256-byte steps, and the envelope signed by the sender's identity key. The envelope's AAD
+  binds the server's identity key, both user IDs, both pinned identity keys and the client message
+  ID, so it opens in no other conversation and on no other server. While the peer's key is still
+  being fetched the message waits ("Setting up encryption…") and goes out as soon as the key
+  arrives. A key the client kept in memory over a reconnect is not sealed to before the new
+  session's digest or bundle confirms it (#285).
 - **The server.** `ClientSealedDirectMessage` carries the recipient, the client message ID and
-  the envelope (at most 8192 bytes; 16 KiB and version 2 only since protocol 40). The server
+  the envelope (at most 16 KiB; version 3 only since protocol 49). The server
   checks its structure, then verifies its signature (`verifyDirectMessageEnvelope`) against the
   session's identity key and the recipient's identity key from its database, and stores it byte
-  for byte with an empty content, only while the recipient still has that key. It refuses an
+  for byte with an empty content, only while the recipient still has that key and both wraps name
+  current encryption keys (`ServerSealRefused` otherwise, protocol 49). It refuses an
   envelope that does not verify ("Invalid encrypted direct message") and a client message ID the
   sender used before ("Duplicate direct message"); a refusal names its message ([Refused
   messages](#refused-messages-protocol-42)). The stored message goes to every session of both
@@ -1188,7 +1407,8 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
   envelope, and the sender reads its own messages through its own wrap.
 - **Opening.** A client opens an envelope only with the pinned identity key of its sender (its
   own for its own messages) and its own encryption key. One that does not open shows "This
-  message could not be decrypted" and is never retried with another key. One whose sender is
+  message could not be decrypted" (or that it was sealed to a key this device no longer has,
+  protocol 49) and is never retried with another key. One whose sender is
   not pinned yet waits for the fetch the client starts. A second message from the same sender
   with the same client message ID (a replay by the server) is shown the same way. The newest
   message of each conversation is opened for the conversation list's preview.
@@ -1456,11 +1676,13 @@ protocol 20 ([below](#full-history-in-encrypted-rooms-protocol-20)).
   against the sender's identity key, that the sender is a member, that every wrap names a
   member, and that the epoch is the room's current log version (an older epoch only for a chain
   it already stores, which is how key requests are answered), and stores it once. It sends it
-  as `ServerRoomKeyEnvelope` to the accounts its wraps name. A message waits on the sender's
-  side ("Setting up encryption…") until the server stored the distribution.
+  as `ServerRoomKeyEnvelope` to the accounts its wraps name. Since protocol 49 it stores it only
+  if every wrap names a current encryption key (`ServerSealRefused`). A message waits on the
+  sender's side ("Setting up encryption…") until the server stored the distribution.
 - **Messages.** A sealed message is `common/e2ee.odin`'s `SealedRoomMessage` in
   `ClientChatMessagePayload.sealed` with an empty `content` and a random `clientMessageId`: the
-  epoch, chain ID and index, the body sealed with the message key, and the sender's signature
+  epoch, chain ID and index, since protocol 49 a commitment to the message key, the body sealed
+  with that key, and the sender's signature
   over the AAD (this server, the room, the sender, the chain position and the client message ID)
   and the bytes. The server checks the structure and the signature, membership, and that the
   epoch is the room's current log version; a stale one is refused with "Room key is out of
@@ -1536,9 +1758,10 @@ newcomer (#78, [plan/e2ee-design.md](plan/e2ee-design.md) section 6.6).
   member's distribution or re-seal) **unchecked** until a message or sealed edit of that chain
   opens with it. The message's signature is verified against the sender's pin before that, as
   always. An unchecked chain is kept in memory only and never written to the key store. A key
-  whose message fails the AEAD, or that starts after the message's index, is dropped and its
-  envelope rejected. So is an envelope addressed to the client that does not open or that the
-  client may not take. The message keeps waiting for its key.
+  that does not fit the message's commitment (version 1 messages: whose message fails the AEAD),
+  or that starts after the message's index, is dropped and its envelope rejected. So is an
+  envelope addressed to the client that does not open or that the client may not take, except one
+  for another key of the account (protocol 49). The message keeps waiting for its key.
 - **`ClientRejectRoomKeyEnvelope{envelopeId}`.** The server takes the requester off the wraps of
   that envelope in the statement that checks it. The envelope must have a wrap for the requester
   and must be of a chain the requester did not send. The row is deleted when the requester was
@@ -1556,9 +1779,8 @@ newcomer (#78, [plan/e2ee-design.md](plan/e2ee-design.md) section 6.6).
   nobody.
 - **Old encryption keys.** When the server decides whether a recipient already holds a chain
   (the first copy wins), it ignores a wrap stored before the recipient's current encryption key
-  was stored (`user_encryption_keys.updated_at`). A wrap that the server stored after a key
-  change, because the sender's pin was stale, does not open for the recipient and is rejected
-  as above.
+  was stored (`user_encryption_keys.updated_at`). Since protocol 49 a wrap counts if it names a
+  current key, whenever it was stored, and the times decide only for older wraps, which name none.
 
 ## Encrypted voice (protocol 21)
 
@@ -1582,13 +1804,14 @@ rooms keep their voice exactly as before.
 - **Server.** The router accepts a `ClientVoiceKey` only from a session in that room's voice,
   for an encrypted room, at the room's current member log version ("Voice key is out of date"
   for an older one, so the client fetches the log and makes a new key; "Invalid voice key"
-  otherwise), with a valid `VoiceKey` envelope without a wrap for its sender, signed by the
-  session's identity key. It keeps the latest key per participant **in memory only** (never in
-  the database), sends it as `ServerVoiceKey` to every other session in the room's voice, and
-  hands each joiner every other participant's current key right after its participant list. It
-  forgets a key when its participant leaves voice, is taken over by another device, is evicted
-  or disconnects, and drops keys of an older epoch when the member log moves on. A key request
-  goes to the speaker's voice session at most once per requester and speaker every 10 seconds.
+  otherwise), with a valid `VoiceKey` envelope (version 3 since protocol 49, for listeners too)
+  without a wrap for its sender, signed by the session's identity key. It keeps the latest key per
+  participant **in memory only** (never in the database), sends it as `ServerVoiceKey` to every
+  other session in the room's voice, and hands each joiner every other participant's current key
+  right after its participant list. It forgets a key when its participant leaves voice, is taken
+  over by another device, is evicted or disconnects, and drops keys of an older epoch when the
+  member log moves on. A key request goes to the speaker's voice session at most once per requester
+  and speaker every 10 seconds.
 - **Rotation.** A participant makes a new generation when its join is acknowledged, whenever
   its voice engine is reopened (a device change), when its verified log reaches a new epoch (a
   member added or removed: frames wait for the new key, and the old one is never used again),

@@ -85,6 +85,7 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 	MainRouterState_databaseChangesTick(&h.pm, &h.state, later)
 	MainRouterState_videoTick(&h.pm, &h.state, later)
 	MainRouterState_attachmentsTick(&h.pm, &h.state, later)
+	MainRouterState_messageReportsTick(&h.pm, &h.state, later)
 	routerTestExpectNoDatabaseQuery(&h, "the router asked a database it knows is away")
 	routerTestExpectNoNetworkMessage(&h, "sessions were told of a lost connection")
 
@@ -92,14 +93,20 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 	assert(!h.state.databaseDisconnected, "expected the router to know of the connection")
 	assert(len(h.state.roomLogVersions) == 0, "expected the member log versions forgotten")
 	MainRouterState_databaseChangesTick(&h.pm, &h.state, time.tick_now())
-	video, restricted, accounts, rooms, conversations, users: int
+	MainRouterState_messageReportsTick(&h.pm, &h.state, time.tick_now())
+	video, restricted, accounts, rooms, conversations, users, reportCounts, reportSweeps: int
 	for {
 		msg, err := IPC_Client_poll(h.databaseFd)
 		if err != nil {
 			break
 		}
 		query := msg.(DatabaseQuery)
-		#partial switch _ in query.request {
+		#partial switch request in query.request {
+		case common.DatabaseListMessageReportsRequest:
+			assert(request.countOnly, "expected nobody handed a list they did not ask for")
+			reportCounts += 1
+		case common.DatabaseSweepMessageReportsRequest:
+			reportSweeps += 1
 		case common.DatabaseVideoSettingsRequest:
 			video += 1
 		case common.DatabaseRestrictedUsersRequest:
@@ -124,6 +131,10 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 	assert(
 		rooms == 3 && conversations == 3 && users == 3,
 		fmt.tprintf("expected every session's lists, got %d %d %d", rooms, conversations, users),
+	)
+	assert(
+		reportCounts == 3 && reportSweeps == 1,
+		fmt.tprintf("expected the report counts and one pass, got %d %d", reportCounts, reportSweeps),
 	)
 
 	// Settings that were saved while their answer was lost reach the sessions.

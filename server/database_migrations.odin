@@ -1683,6 +1683,173 @@ DATABASE_ROLE_HIERARCHY_CHECKS ::
 	"AND conname IN ('moderation_log_action_check', 'moderation_log_subject_check'))), " +
 	"('moderation_log target index', to_regclass('moderation_log_by_target') IS NOT NULL)"
 
+// Migration 26 (message reports, protocol 48, #267).
+//
+// - message_reports: one row per report. It is a copy of the evidence, not a link to it: the
+//   signed bytes of one version of a message (content and signature, or sealed with the message
+//   key that opens it) outlive the message, which its sender may delete any time. A message key
+//   lies here in the clear: whoever reads this table can read the messages reported in it, and
+//   nothing else (docs/protocol.md, Message reports).
+//
+//   room_id and recipient_user_id (a direct message's; exactly one is set) are part of what the
+//   sender signed, so they are plain numbers that a deleted room or account does not turn NULL.
+//   The message links do: they only say whether the message still exists. message_at is the
+//   message's time, for the From join cut of the handlers, version_at the reported version's.
+//
+//   A report goes with the account it is about (ON DELETE CASCADE): nobody is left to act on. The
+//   reporter's and the closer's accounts leave it, without their names.
+// - message_reports_one_open: one open report per reporter and version. A client message ID is
+//   unique per sender among room messages and among direct messages, not across both.
+// - message_report_files: the files of a reported original, as the message listed them. A blob's
+//   bytes stay where they are; the download check (DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL) lets
+//   the report's handlers have them while they exist.
+//
+// Closed reports are deleted after 90 days (DATABASE_MESSAGE_REPORTS_SWEEP_SQL). Never edit it;
+// append a migration instead.
+DATABASE_MIGRATION_26_MESSAGE_REPORTS_SQL ::
+	"CREATE TABLE message_reports (" +
+	"id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, " +
+	"room_id BIGINT NULL, " +
+	"sender_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, " +
+	"recipient_user_id BIGINT NULL, " +
+	"chat_message_id BIGINT NULL REFERENCES chat_messages(id) ON DELETE SET NULL, " +
+	"direct_message_id BIGINT NULL REFERENCES direct_messages(id) ON DELETE SET NULL, " +
+	"original_client_message_id BYTEA NOT NULL, " +
+	"client_message_id BYTEA NOT NULL, " +
+	"message_at TIMESTAMPTZ NOT NULL, " +
+	"version_at TIMESTAMPTZ NOT NULL, " +
+	"content TEXT NOT NULL, " +
+	"signature BYTEA NULL, " +
+	"sealed BYTEA NULL, " +
+	"message_key BYTEA NULL, " +
+	"recipient_identity_key BYTEA NULL, " +
+	"reporter_user_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL, " +
+	"reason TEXT NOT NULL, " +
+	"reported_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
+	"closed_at TIMESTAMPTZ NULL, " +
+	"closed_by_user_id BIGINT NULL REFERENCES users(id) ON DELETE SET NULL, " +
+	"note TEXT NOT NULL DEFAULT '', " +
+	"CONSTRAINT message_reports_one_conversation " +
+	"CHECK ((room_id IS NULL) <> (recipient_user_id IS NULL)), " +
+	"CONSTRAINT message_reports_one_message " +
+	"CHECK (chat_message_id IS NULL OR direct_message_id IS NULL), " +
+	"CONSTRAINT message_reports_client_message_id_size " +
+	"CHECK (octet_length(original_client_message_id) = 16 " +
+	"AND octet_length(client_message_id) = 16), " +
+	"CONSTRAINT message_reports_evidence CHECK (" +
+	"(sealed IS NULL AND message_key IS NULL AND signature IS NOT NULL " +
+	"AND octet_length(signature) = 64 AND octet_length(content) <= 4000) OR " +
+	"(sealed IS NOT NULL AND octet_length(sealed) BETWEEN 1 AND 12288 AND content = '' " +
+	"AND signature IS NULL AND message_key IS NOT NULL AND octet_length(message_key) = 32)), " +
+	"CONSTRAINT message_reports_text_size " +
+	"CHECK (octet_length(reason) <= 500 AND octet_length(note) <= 500), " +
+	"CONSTRAINT message_reports_closed " +
+	"CHECK (closed_at IS NOT NULL OR (closed_by_user_id IS NULL AND note = ''))); " +
+	"CREATE UNIQUE INDEX message_reports_one_open ON message_reports " +
+	"(reporter_user_id, sender_user_id, (room_id IS NULL), client_message_id) " +
+	"WHERE closed_at IS NULL; " +
+	"CREATE INDEX message_reports_by_reporter ON message_reports " +
+	"(reporter_user_id, reported_at); " +
+	"CREATE INDEX message_reports_by_sender ON message_reports (sender_user_id); " +
+	"CREATE INDEX message_reports_by_chat_message ON message_reports (chat_message_id) " +
+	"WHERE chat_message_id IS NOT NULL; " +
+	"CREATE INDEX message_reports_by_direct_message ON message_reports (direct_message_id) " +
+	"WHERE direct_message_id IS NOT NULL; " +
+	"CREATE TABLE message_report_files (" +
+	"report_id BIGINT NOT NULL REFERENCES message_reports(id) ON DELETE CASCADE, " +
+	"position SMALLINT NOT NULL, " +
+	"blob_id BYTEA NOT NULL, " +
+	"size BIGINT NOT NULL, " +
+	"sha256 BYTEA NULL, " +
+	"name TEXT NULL, " +
+	"media_type TEXT NULL, " +
+	"PRIMARY KEY (report_id, position), " +
+	"CONSTRAINT message_report_files_blob_id_size CHECK (octet_length(blob_id) = 16)); " +
+	"CREATE INDEX message_report_files_by_blob ON message_report_files (blob_id);"
+
+// What migration 26 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_MESSAGE_REPORTS_CHECKS ::
+	"('message_reports columns', (SELECT count(*) = 21 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'message_reports' " +
+	"AND column_name IN ('id', 'room_id', 'sender_user_id', 'recipient_user_id', " +
+	"'chat_message_id', 'direct_message_id', 'original_client_message_id', " +
+	"'client_message_id', 'message_at', 'version_at', 'content', 'signature', 'sealed', " +
+	"'message_key', 'recipient_identity_key', 'reporter_user_id', 'reason', 'reported_at', " +
+	"'closed_at', 'closed_by_user_id', 'note'))), " +
+	"('message_reports checks', (SELECT count(*) = 6 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('message_reports') AND contype = 'c' AND conname IN " +
+	"('message_reports_one_conversation', 'message_reports_one_message', " +
+	"'message_reports_client_message_id_size', 'message_reports_evidence', " +
+	"'message_reports_text_size', 'message_reports_closed'))), " +
+	"('message_reports sender cascades', (SELECT count(*) = 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('message_reports') AND contype = 'f' " +
+	"AND confdeltype = 'c')), " +
+	"('message_reports links set null', (SELECT count(*) = 4 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('message_reports') AND contype = 'f' " +
+	"AND confdeltype = 'n')), " +
+	"('message_reports one open index', EXISTS (SELECT 1 FROM pg_index " +
+	"WHERE indexrelid = to_regclass('message_reports_one_open') AND indisunique)), " +
+	"('message_reports indexes', to_regclass('message_reports_by_reporter') IS NOT NULL " +
+	"AND to_regclass('message_reports_by_sender') IS NOT NULL " +
+	"AND to_regclass('message_reports_by_chat_message') IS NOT NULL " +
+	"AND to_regclass('message_reports_by_direct_message') IS NOT NULL), " +
+	"('message_report_files columns', (SELECT count(*) = 7 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'message_report_files' " +
+	"AND column_name IN ('report_id', 'position', 'blob_id', 'size', 'sha256', 'name', " +
+	"'media_type'))), " +
+	"('message_report_files cascades', (SELECT count(*) = 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('message_report_files') AND contype = 'f' " +
+	"AND confdeltype = 'c')), " +
+	"('message_report_files blob index', " +
+	"to_regclass('message_report_files_by_blob') IS NOT NULL)"
+
+// Migration 27 (named encryption keys and envelope version 3, protocol 49, #85, forward secrecy
+// design 7.1).
+//
+// - user_encryption_keys.key_id: the name of the stored key (common.encryptionKeyID), computed by
+//   the database, so nothing has to keep it up to date. NULL for a version 1 bundle, which has no
+//   ML-KEM key and to which nothing can be sealed.
+// - room_key_envelopes.wrap_hashes: a version 3 envelope's leaf hashes, 32 bytes per wrap, from
+//   which a fetch computes a wrap's path to the root in the core. NULL for older envelopes.
+// - room_key_envelope_wraps.position (where the wrap is in the envelope) and key_id (the key the
+//   wrap names, computed from its bytes 8..16): NULL for a version 2 wrap, which names none. The
+//   size check allows version 3's 1152 bytes next to version 2's 1144.
+//
+// Stored envelopes and wraps stay as they are. Never edit it; append a migration instead.
+DATABASE_MIGRATION_27_NAMED_KEYS_SQL ::
+	"ALTER TABLE user_encryption_keys ADD COLUMN key_id BYTEA GENERATED ALWAYS AS (substring(" +
+	"sha256('haychat-e2ee-key-id-v1'::bytea || encryption_public_key || sha256(kem_public_key)) " +
+	"FROM 1 FOR 8)) STORED; " +
+	"ALTER TABLE room_key_envelopes ADD COLUMN wrap_hashes BYTEA, " +
+	"ADD CONSTRAINT room_key_envelopes_wrap_hashes_size " +
+	"CHECK (octet_length(wrap_hashes) > 0 AND octet_length(wrap_hashes) % 32 = 0); " +
+	"ALTER TABLE room_key_envelope_wraps ADD COLUMN position SMALLINT, " +
+	"ADD COLUMN key_id BYTEA GENERATED ALWAYS AS (CASE WHEN octet_length(wrap) = 1152 " +
+	"THEN substring(wrap FROM 9 FOR 8) END) STORED, " +
+	"DROP CONSTRAINT room_key_envelope_wraps_wrap_size, " +
+	"ADD CONSTRAINT room_key_envelope_wraps_wrap_size " +
+	"CHECK (octet_length(wrap) IN (1144, 1152)), " +
+	"ADD CONSTRAINT room_key_envelope_wraps_position " +
+	"CHECK ((position IS NOT NULL) = (octet_length(wrap) = 1152) AND position >= 0);"
+
+// What migration 27 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_NAMED_KEYS_CHECKS ::
+	"('named key columns', (SELECT count(*) = 2 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND column_name = 'key_id' " +
+	"AND data_type = 'bytea' AND is_generated = 'ALWAYS' " +
+	"AND table_name IN ('user_encryption_keys', 'room_key_envelope_wraps'))), " +
+	"('envelope v3 columns', (SELECT count(*) = 2 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND is_nullable = 'YES' " +
+	"AND ((table_name = 'room_key_envelopes' AND column_name = 'wrap_hashes' " +
+	"AND data_type = 'bytea') OR (table_name = 'room_key_envelope_wraps' " +
+	"AND column_name = 'position' AND data_type = 'smallint')))), " +
+	"('envelope v3 checks', (SELECT count(*) = 3 FROM pg_constraint WHERE contype = 'c' " +
+	"AND ((conrelid = to_regclass('room_key_envelopes') " +
+	"AND conname = 'room_key_envelopes_wrap_hashes_size') " +
+	"OR (conrelid = to_regclass('room_key_envelope_wraps') " +
+	"AND conname IN ('room_key_envelope_wraps_wrap_size', 'room_key_envelope_wraps_position') " +
+	"AND pg_get_constraintdef(oid) LIKE '%1152%'))))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1829,6 +1996,18 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "role hierarchy",
 		sql = DATABASE_MIGRATION_25_ROLE_HIERARCHY_SQL,
 		checks = DATABASE_ROLE_HIERARCHY_CHECKS,
+	},
+	{
+		version = 26,
+		name = "message reports",
+		sql = DATABASE_MIGRATION_26_MESSAGE_REPORTS_SQL,
+		checks = DATABASE_MESSAGE_REPORTS_CHECKS,
+	},
+	{
+		version = 27,
+		name = "named encryption keys",
+		sql = DATABASE_MIGRATION_27_NAMED_KEYS_SQL,
+		checks = DATABASE_NAMED_KEYS_CHECKS,
 	},
 }
 
@@ -1978,6 +2157,10 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_REMOVAL_KINDS_CHECKS +
 	", " +
 	DATABASE_ROLE_HIERARCHY_CHECKS +
+	", " +
+	DATABASE_MESSAGE_REPORTS_CHECKS +
+	", " +
+	DATABASE_NAMED_KEYS_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

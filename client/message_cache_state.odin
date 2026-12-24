@@ -222,7 +222,11 @@ MessageCacheAnswer :: struct {
 	found:   MessageCacheFound, // Without its bytes and its message key
 }
 
-// Looks a row up and opens its evidence. A record that does not open is not there.
+// Looks a row up and opens its evidence, with the openers that a message report's reader uses:
+// the signature against the identity key the message was verified with when it was stored, the
+// message's commitment to its key, then the body. A record that does not open is not there, and
+// neither is one in a format this build does not know. Whether to go by that identity key is the
+// caller's question.
 @(private = "file")
 messageCacheAsk :: proc(
 	conversation: ^MessageCacheConversation,
@@ -253,7 +257,7 @@ messageCacheAsk :: proc(
 	defer crypto.zero_explicit(&message.messageKey, size_of(message.messageKey))
 	err: common.E2EEError
 	if conversation.key.kind == .Room {
-		answer.content, answer.header, err = common.openRoomMessageEvidence(
+		answer.content, err = common.openRoomMessageEvidence(
 			message.evidence,
 			{
 				serverIdentityPublicKey = conversation.key.serverKey,
@@ -261,8 +265,13 @@ messageCacheAsk :: proc(
 				senderUserID = message.senderUserID,
 				clientMessageID = message.clientMessageID,
 			},
+			message.identityKey,
 			message.messageKey,
 		)
+		if err == .None {
+			sealed, _ := common.decodeSealedRoomMessage(message.evidence)
+			answer.header = sealed.header
+		}
 	} else {
 		recipientID := conversation.key.id
 		if message.senderUserID == recipientID {
@@ -529,12 +538,12 @@ messageCacheDirectEvidence :: proc(
 	kind: MessageCacheEvidenceKind,
 	evidence: []u8,
 ) {
-	err: common.E2EEError
-	evidence, err = common.directMessageEvidence(envelope)
-	if err != .None {
+	ok: bool
+	evidence, ok = common.directMessageEvidence(envelope)
+	if !ok {
 		return {}, nil
 	}
-	return evidence[0] == 1 ? .DirectV1 : .DirectCore, evidence
+	return evidence[0] == common.SEALED_ENVELOPE_VERSION ? .DirectV1 : .DirectCore, evidence
 }
 
 // The newest message of a conversation, for the list. Its file is only read when the envelope did

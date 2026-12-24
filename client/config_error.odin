@@ -7,7 +7,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
-import "core:reflect"
 import "core:strings"
 
 // Why a profile's config.json was not loaded (#298). The file holds the account: its identity key,
@@ -25,13 +24,14 @@ ConfigErrorKind :: enum u8 {
 	None,
 	NoDirectory, // the profile's directory is not there and cannot be made
 	NotSaved, // the profile has new keys, and they cannot be written to the disk
+	Newer, // a newer HayChat has written the file (CONFIG_VERSION)
 	ReadFailed, // the file is there, or may be, but cannot be read (cause)
 	Empty,
 	UTF16, // as some editors save "Unicode"
 	ZeroByte, // no text has one: a part of the file was lost
 	Syntax, // not JSON
 	Repeated, // name is there twice in one object
-	Value, // name's value has the wrong type, or is a number too large for it
+	Value, // name's value has the wrong type, or is a number that does not fit
 	KeyMissing, // a key without the one it goes with: name is there, other is not
 	KeyInvalid, // name is not a key
 	KeyMismatch, // name does not belong to other, or, when that is "", to the file's other keys
@@ -72,10 +72,17 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 			err.path,
 			allocator = allocator,
 		)
+	case .Newer:
+		return fmt.aprintf(
+			"HayChat did not start: this profile was used by a newer HayChat, and this version " +
+			"cannot safely use its settings file %s. The file was left as it is",
+			err.path,
+			allocator = allocator,
+		)
 	}
 	what: string
 	switch err.kind {
-	case .None, .NoDirectory, .NotSaved:
+	case .None, .NoDirectory, .NotSaved, .Newer:
 	case .ReadFailed:
 		what = os.error_string(err.cause)
 	case .Empty:
@@ -92,9 +99,12 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 	case .Repeated:
 		what = fmt.tprintf("%q is there twice", err.name)
 	case .Value:
-		what = "a value has the wrong type or is too large"
+		what = "a value has the wrong type or is a number that does not fit"
 		if len(err.name) > 0 {
-			what = fmt.tprintf("the value of %q has the wrong type or is too large", err.name)
+			what = fmt.tprintf(
+				"the value of %q has the wrong type or is a number that does not fit",
+				err.name,
+			)
 		}
 	case .KeyMissing:
 		what = fmt.tprintf("%q is there, but %q is not", err.name, err.other)
@@ -135,6 +145,9 @@ ConfigError_advice :: proc(err: ConfigError) -> string {
 	case .NotSaved:
 		return "Check that you may write to its folder and that the disk is not full. An account " +
 			"made with keys that are not saved would be lost when you close HayChat."
+	case .Newer:
+		return "Start the newer HayChat, or update this one. Do not delete the file: it holds " +
+			"your account's keys."
 	case .ReadFailed:
 		return "Check that the disk is there and that you may read the file, then start again."
 	case .UTF16:
@@ -189,6 +202,8 @@ ConfigError_failure :: proc(err: ConfigError) -> string {
 	#partial switch err.kind {
 	case .NoDirectory, .NotSaved:
 		return "ConfigNotSaved"
+	case .Newer:
+		return "ConfigNewer"
 	}
 	return "ConfigUnreadable"
 }
@@ -212,15 +227,24 @@ readConfigFile :: proc(path: string) -> (config: Config, found: bool, err: Confi
 
 	err = configParse(data, &config)
 	if err.kind == .None {
-		err.kind, err.name, err.other = configCheckKeys(config)
-		if err.kind != .None {
+		switch {
+		case config.config_version > CONFIG_VERSION:
+			err.kind = .Newer // in a form configIsNewer does not read
+		case config.config_version < 0:
+			err.kind, err.name = .Value, "config_version"
+		case:
+			err.kind, err.name, err.other = configCheckKeys(config)
+		}
+		if len(err.name) > 0 {
 			err.place = configNamePlace(data, err.name)
 		}
 	}
 	if err.kind != .None {
 		err.path = strings.clone(path)
 		Config_deinit(&config)
+		return config, true, err
 	}
+	Config_keepUnknown(&config, data)
 	return config, true, err
 }
 
@@ -247,6 +271,10 @@ configParse :: proc(data: []u8, config: ^Config) -> ConfigError {
 				column = at - bytes.last_index_byte(before, '\n'),
 			},
 		}
+	}
+	// Before anything in it can be called wrong.
+	if configIsNewer(data) {
+		return {kind = .Newer}
 	}
 	// A number that does not fit would otherwise wrap around and be saved as another one.
 	parseErr := json.unmarshal(data, config, flags = {.Disallow_Integer_Wrap})
@@ -381,14 +409,8 @@ CONFIG_NAME_TYPES := [?]typeid{Config, Server, ServerUserVoice}
 @(private = "file")
 configKnownName :: proc(text: string) -> string {
 	for type in CONFIG_NAME_TYPES {
-		for field in reflect.struct_fields_zipped(type) {
-			name, _, _ := strings.partition(reflect.struct_tag_get(field.tag, "json"), ",")
-			if len(name) == 0 {
-				name = field.name
-			}
-			if name == text && name != "-" {
-				return name
-			}
+		if name := configFieldName(type, text); len(name) > 0 {
+			return name
 		}
 	}
 	return ""

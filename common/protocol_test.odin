@@ -191,6 +191,15 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ServerAdminModerationLog, 252},
 	{.ClientAdminListBans, 253},
 	{.ServerAdminBans, 254},
+	// Protocol 48 (#267: message reports).
+	{.ClientReportMessage, 255},
+	{.ServerMessageReportResult, 256},
+	{.ClientListMessageReports, 257},
+	{.ServerMessageReports, 258},
+	{.ClientCloseMessageReport, 259},
+	{.ServerMessageReportChanged, 260},
+	// Protocol 49 (#85, F0: an envelope with a wrap for an outdated key is refused by name).
+	{.ServerSealRefused, 261},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -738,10 +747,14 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ServerAuthFailure once the session has keys; no payload or enum changed); 47 made role
 	// management, kick, ban and rename permissions for roles, limited by rank (#113:
 	// RoleSummary.position, ClientAdminMoveRole in place of ClientAdminSaveRole.position), and
-	// added the moderation log and the bans.
+	// added the moderation log and the bans; 48 added message reports (#267: ClientReportMessage to
+	// ServerMessageReportChanged, message_reports.odin); 49 made every envelope version 3, whose
+	// wraps name the key they are for under one tree root and which commits to its message key, as
+	// sealed room messages do since their version 2 (#85, F0: RoomKeyEnvelope and
+	// ServerVoiceKeyPayload carry wrapPosition and wrapPath), and added ServerSealRefused.
 	assert(
-		protocolVersion == 47,
-		fmt.tprintf("expected protocol version 47 for the role hierarchy, got %d", protocolVersion),
+		protocolVersion == 49,
+		fmt.tprintf("expected protocol version 49 for the named keys, got %d", protocolVersion),
 	)
 }
 
@@ -896,6 +909,7 @@ testSignedRoomMessagePayloadsRoundTrip :: proc(t: ^testing.T) {
 testRoomChainPayloadsCarryBytesUnchanged :: proc(t: ^testing.T) {
 	sealed := []u8{1, 2, 3, 0xff}
 	wrap := []u8{7, 8, 9}
+	path := []u8{10, 11}
 	id: ClientMessageID
 	id[0] = 7
 	{
@@ -935,6 +949,8 @@ testRoomChainPayloadsCarryBytesUnchanged :: proc(t: ^testing.T) {
 				envelope = sealed,
 				forwarderId = 6,
 				wrap = wrap,
+				wrapPosition = 99,
+				wrapPath = path,
 			},
 		)
 		data, err := cbor.marshal(original)
@@ -952,18 +968,27 @@ testRoomChainPayloadsCarryBytesUnchanged :: proc(t: ^testing.T) {
 		assert(got.forwarderId == 6, "expected the forwarder unchanged (protocol 20)")
 		assert(string(got.envelope) == string(sealed), "expected envelope bytes unchanged")
 		assert(string(got.wrap) == string(wrap), "expected the wrap unchanged (protocol 40)")
+		own := RoomKeyEnvelope_ownWrap(got)
+		assert(
+			string(own.wrap) == string(wrap) &&
+			own.position == 99 &&
+			string(own.path) == string(path),
+			"expected the wrap's position and path unchanged (protocol 49)",
+		)
 		assert(decoded.hasMore, "expected hasMore unchanged")
 	}
 	{
 		// Protocol 40: a voice key arrives as the core and the recipient's own wrap.
 		original := ServerVoiceKeyPayload {
-			roomId     = 3,
-			senderId   = 4,
-			epoch      = 2,
-			generation = 1,
-			createdAt  = 1_731_600_000,
-			envelope   = sealed,
-			wrap       = wrap,
+			roomId       = 3,
+			senderId     = 4,
+			epoch        = 2,
+			generation   = 1,
+			createdAt    = 1_731_600_000,
+			envelope     = sealed,
+			wrap         = wrap,
+			wrapPosition = 1,
+			wrapPath     = path,
 		}
 		data, err := cbor.marshal(original)
 		assert(err == nil, "expected ServerVoiceKeyPayload encoding to succeed")
@@ -973,6 +998,91 @@ testRoomChainPayloadsCarryBytesUnchanged :: proc(t: ^testing.T) {
 		defer ServerVoiceKeyPayload_deinit(&decoded)
 		assert(string(decoded.envelope) == string(sealed), "expected the core unchanged")
 		assert(string(decoded.wrap) == string(wrap), "expected the wrap unchanged")
+		own := ServerVoiceKeyPayload_ownWrap(decoded)
+		assert(
+			own.position == 1 && string(own.path) == string(path),
+			"expected the wrap's position and path unchanged (protocol 49)",
+		)
+	}
+}
+
+// Protocol 49: ServerSealRefused names a message or a chain and the accounts with an outdated
+// key, survives CBOR, and anything else is not one.
+@(test)
+testSealRefusedPayload :: proc(t: ^testing.T) {
+	_ = t
+	messageID: ClientMessageID
+	messageID[7] = 5
+	chainID: ChainID
+	chainID[3] = 8
+	{
+		original := ServerSealRefusedPayload {
+			clientMessageId = messageID,
+			roomId          = 3,
+			epoch           = 4,
+			chainId         = chainID,
+			userIds         = make([dynamic]int, 0, 2),
+		}
+		append(&original.userIds, 7, 12)
+		defer ServerSealRefusedPayload_deinit(&original)
+		data, err := cbor.marshal(original)
+		assert(err == nil, "expected ServerSealRefusedPayload encoding to succeed")
+		defer delete(data)
+		decoded: ServerSealRefusedPayload
+		assert(cbor.unmarshal(data, &decoded) == nil, "expected the refusal to decode")
+		defer ServerSealRefusedPayload_deinit(&decoded)
+		assert(
+			decoded.clientMessageId == messageID &&
+			decoded.roomId == 3 &&
+			decoded.epoch == 4 &&
+			decoded.chainId == chainID,
+			"expected every name unchanged",
+		)
+		assert(
+			len(decoded.userIds) == 2 && decoded.userIds[0] == 7 && decoded.userIds[1] == 12,
+			fmt.tprintf("expected accounts 7 and 12, got %v", decoded.userIds[:]),
+		)
+	}
+	many: [SEALED_ENVELOPE_MAX_WRAPS + 1]int
+	for &userID, index in many {
+		userID = index + 1
+	}
+	cases := [?]struct {
+		what:    string,
+		message: ClientMessageID,
+		roomID:  int,
+		epoch:   int,
+		userIDs: []int,
+		valid:   bool,
+	} {
+		{"a message", messageID, 0, 0, {7}, true},
+		{"a chain", {}, 3, 4, {7, 12}, true},
+		{"a full room", {}, 3, 4, many[:SEALED_ENVELOPE_MAX_WRAPS], true},
+		{"too many accounts", {}, 3, 4, many[:], false},
+		{"no account", messageID, 0, 0, {}, false},
+		{"neither a message nor a chain", {}, 0, 0, {7}, false},
+		{"a message and a chain", messageID, 3, 4, {7}, false},
+		{"a chain without a room", {}, 0, 4, {7}, false},
+		{"a chain without an epoch", {}, 3, 0, {7}, false},
+		{"account 0", messageID, 0, 0, {0, 7}, false},
+		{"a negative account", messageID, 0, 0, {-1}, false},
+		{"an account twice", messageID, 0, 0, {7, 7}, false},
+		{"accounts out of order", messageID, 0, 0, {12, 7}, false},
+	}
+	for refusal in cases {
+		payload := ServerSealRefusedPayload {
+			clientMessageId = refusal.message,
+			roomId          = refusal.roomID,
+			epoch           = refusal.epoch,
+			chainId         = chainID,
+			userIds         = make([dynamic]int, 0, len(refusal.userIDs)),
+		}
+		append(&payload.userIds, ..refusal.userIDs)
+		defer ServerSealRefusedPayload_deinit(&payload)
+		assert(
+			sealRefusedPayloadIsValid(payload) == refusal.valid,
+			fmt.tprintf("%s: expected valid = %v", refusal.what, refusal.valid),
+		)
 	}
 }
 

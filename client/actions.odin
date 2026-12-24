@@ -688,7 +688,8 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 // Message is borrowed. The loading flag is cleared on the selected room of the reporting
 // server's cache, because protocol errors do not say which request failed, except the refusal of
 // a message (protocol 42), which names it: that one goes back to its draft and nothing else
-// changes (sent_messages.odin).
+// changes (sent_messages.odin); and the one of a key published too often (protocol 49), which only
+// that waits for.
 State_transportProtocolError :: proc(
 	state: ^State,
 	serverID: int,
@@ -697,6 +698,10 @@ State_transportProtocolError :: proc(
 ) {
 	if common.clientMessageIDIsSet(clientMessageID) {
 		State_messageRefused(state, serverID, clientMessageID, message)
+		return
+	}
+	if message == common.ENCRYPTION_KEY_RATE_MESSAGE {
+		State_e2eePublishRefusedForNow(state, serverID)
 		return
 	}
 	cache := State_serverRoomCache(state, serverID)
@@ -717,6 +722,8 @@ State_transportProtocolError :: proc(
 	State_roomChainsProtocolError(state, serverID, message)
 	State_voiceE2EEProtocolError(state, serverID, message)
 	State_messageChangeProtocolError(state, serverID, message)
+	State_messageReportsProtocolError(state, serverID, message)
+	State_directEditProtocolError(state, serverID, message)
 }
 
 // Applies one decoded runtime event. Fields whose ownership moves into State are cleared on
@@ -740,6 +747,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		)
 	case .RoomKeyEnvelopeReceived, .RoomKeysReceived:
 		State_receiveRoomKeys(state, event)
+	case .SealRefused:
+		State_sealRefused(state, event.serverID, event.sealRefused)
 	case .RoomKeyRequested:
 		State_receiveRoomKeyRequest(
 			state,
@@ -755,6 +764,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_roomLogsRoomsListed(state, event.serverID)
 		// Protocol 24: the list carries this account's room permissions.
 		State_voiceApplySpeakPermission(state)
+		State_messageReportsSync(state, event.serverID)
 	case .RoomHistoryReceived:
 		State_receiveRoomHistory(
 			state,
@@ -806,6 +816,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		)
 	case .UserListReceived:
 		State_receiveUserList(state, event.serverID, &event.users)
+		State_messageReportsSync(state, event.serverID)
 		State_e2eeDirectoryReceived(state, event.serverID)
 		// The open conversation's peer may have a key now (#285).
 		State_directFetchOpenPeerKey(state, event.serverID)
@@ -866,6 +877,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			State_moderationBanChanged(state, event.serverID)
 		}
 		State_closeUnavailableAdminForms(state, event.serverID)
+		State_messageReportsSync(state, event.serverID)
 		if !isNew || summary.encryptionKey != .None {
 			State_e2eeCheckDirectoryEntry(state, event.serverID, summary)
 			State_directFetchOpenPeerKey(state, event.serverID)
@@ -886,6 +898,10 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.failedRoomIDs[:],
 			event.roomID,
 		)
+		if event.adminAction == .RemoveAttachment {
+			// An admin who cannot read the message gets no ServerAttachmentRemoved.
+			State_messageReportsFileRemoved(state, event.serverID, event.blobID, .Admin)
+		}
 		State_registrationAdminResult(
 			state,
 			event.serverID,
@@ -927,11 +943,25 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .MessageEdited:
 		State_messageEdited(state, event)
 	case .MessageDeleted:
+		if event.editKind == .Room {
+			State_messageReportsMessageDeleted(
+				state,
+				event.serverID,
+				event.roomID,
+				event.messageID,
+			)
+		}
 		State_messageDeleted(state, event)
 	case .MessageEditsReceived:
 		State_messageEditsReceived(state, event)
 	case .AttachmentRemoved:
 		_, _ = State_attachmentRemoved(state, event.serverID, event.attachmentRemoved)
+		State_messageReportsFileRemoved(
+			state,
+			event.serverID,
+			event.attachmentRemoved.blobId,
+			event.attachmentRemoved.kind,
+		)
 	case .AttachmentUsageReceived:
 		State_attachmentUsageReceived(state, event.serverID, &event.attachmentUsage)
 	case .AttachmentRemovalsReceived:
@@ -942,6 +972,12 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_adminBansReceived(state, event.serverID, &event.adminBans)
 	case .RoomLogStatusReceived:
 		State_roomLogStatusReceived(state, event.serverID, &event.roomLogStatus)
+	case .MessageReportResult:
+		State_messageReportResult(state, event.serverID, event.messageReportResult)
+	case .MessageReportsReceived:
+		State_messageReportsReceived(state, event.serverID, &event.messageReports)
+	case .MessageReportChanged:
+		State_messageReportChanged(state, event.serverID, &event.messageReportChanged)
 	case .RoleListReceived:
 		State_receiveRoleList(state, event.serverID, &event.roles)
 	case .RoleUpdated:

@@ -267,6 +267,158 @@ testMessageCacheShowsDirectMessagesAfterARestart :: proc(t: ^testing.T) {
 	)
 }
 
+// A message of any version is kept as the bytes its sender signed: a version 1 envelope whole, of
+// versions 2 and 3 the core.
+@(test)
+testMessageCacheKeepsEveryEnvelopeVersion :: proc(t: ^testing.T) {
+	test: CacheTestDirect
+	cacheTestDirectInit(&test, "hc85_direct_versions")
+	defer cacheTestDirectDeinit(&test)
+	bob := &test.bob
+	for text, index in ([]string{"version 1", "version 2", "version 3"}) {
+		row := cacheTestDirectSend(&test, text)
+		if version := u8(index + 1); version != row.sealed[0] {
+			row.sealed = testStoredDirectEnvelope(
+				&test.alice,
+				DM_E2EE_TEST_ALICE,
+				bob,
+				DM_E2EE_TEST_BOB,
+				row.clientMessageID,
+				text,
+				version,
+			)
+		}
+	}
+	cacheTestDirectPage(&test, test.rows[:])
+	cacheTestPump(bob)
+	cacheTestStart(bob, test.root)
+	cacheTestDirectPage(&test, test.rows[:], stripped = true)
+	cacheTestPump(bob)
+	conversation := State_messageCacheConversation(
+		bob,
+		DM_E2EE_TEST_SERVER,
+		.Direct,
+		DM_E2EE_TEST_ALICE,
+	)
+	for row, index in test.rows {
+		cacheTestExpectText(t, bob, row.id, fmt.tprintf("version %d", index + 1))
+		result, found := MessageCacheConversation_lookup(
+			conversation,
+			{row.senderID, row.clientMessageID},
+			row.id,
+			false,
+			nil,
+		)
+		defer MessageCacheFound_deinit(&found)
+		signed, _ := common.directMessageEvidence(row.sealed)
+		testing.expect_value(t, result, MessageCacheLookup.Found)
+		testing.expect_value(
+			t,
+			found.message.evidenceKind,
+			index == 0 ? MessageCacheEvidenceKind.DirectV1 : .DirectCore,
+		)
+		testing.expectf(
+			t,
+			row.sealed[0] == u8(index + 1) && slice.equal(found.message.evidence, signed),
+			"expected the signed bytes of version %d kept",
+			index + 1,
+		)
+	}
+}
+
+// What is in the file is opened by the same rules as what the server sends: signed by the sender,
+// and with the key that the signed bytes commit to. A version this build does not know stays
+// closed too.
+@(test)
+testMessageCacheOpensOnlyWhatItsKeyIsFor :: proc(t: ^testing.T) {
+	test: CacheTestDirect
+	cacheTestDirectInit(&test, "hc85_direct_commitment")
+	defer cacheTestDirectDeinit(&test)
+	alice, bob := &test.alice, &test.bob
+	alicePublic, _ := common.identityPublicKeyFromHex(alice.config.public_key)
+	bobPublic, _ := common.identityPublicKeyFromHex(bob.config.public_key)
+	bobKeys, _, keysOK := Config_encryptionKey(bob.config)
+	defer common.EncryptionKeyPair_wipe(&bobKeys)
+	bobKEM, kemOK := Config_kemDecapsulationKey(bob.config)
+	assert(keysOK && kemOK, "expected bob's encryption keys")
+	// One that came the usual way: the conversation is an encrypted one from then on.
+	cacheTestDirectSend(&test, "a text")
+	cacheTestDirectPage(&test, test.rows[:])
+	cacheTestPump(bob)
+	conversation := State_messageCacheDirect(bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, true)
+	CHANGES :: [?]string{"", "commitment", "signature", "version", ""}
+	for change in CHANGES {
+		row := cacheTestDirectSend(&test, "a text")
+		fields := common.DirectMessageAADFields {
+			serverIdentityPublicKey    = test.serverKey,
+			senderUserID               = DM_E2EE_TEST_ALICE,
+			recipientUserID            = DM_E2EE_TEST_BOB,
+			senderIdentityPublicKey    = alicePublic,
+			recipientIdentityPublicKey = bobPublic,
+			clientMessageID            = row.clientMessageID,
+		}
+		message := MessageCacheMessage {
+			messageID            = row.id,
+			senderUserID         = row.senderID,
+			timeUS               = CACHE_TEST_NOW_US,
+			clientMessageID      = row.clientMessageID,
+			identityKey          = alicePublic,
+			recipientIdentityKey = bobPublic,
+			evidenceKind         = .DirectCore,
+		}
+		plaintext, err := common.openDirectMessage(
+			row.sealed,
+			fields,
+			DM_E2EE_TEST_BOB,
+			bobKeys,
+			ownKEMKey = bobKEM,
+			disclosedKey = &message.messageKey,
+		)
+		common.SealedDirectMessagePlaintext_deinit(&plaintext)
+		assert(err == .None, "expected the message's key")
+		message.evidence, _ = common.directMessageEvidence(row.sealed)
+		switch change {
+		case "commitment":
+			// alice's own signature, over the commitment to another key.
+			aad := common.makeDirectMessageAAD(fields)
+			testResignEnvelopeWithCommitment(alice, row.sealed, aad[:])
+			assert(
+				common.verifyDirectMessageEvidence(message.evidence, fields) == .None,
+				"expected alice's signature",
+			)
+		case "signature":
+			message.evidence[len(message.evidence) - 1] ~= 1
+		case "version":
+			message.evidence[0] = common.SEALED_ENVELOPE_V3_VERSION + 1
+		}
+		MessageCacheWorker_put(bob.messageCache.worker, conversation, message)
+	}
+	cacheTestPump(bob)
+	for restart in ([]bool{false, true}) {
+		if restart {
+			cacheTestStart(bob, test.root)
+		}
+		cacheTestDirectPage(&test, test.rows[:], stripped = true)
+		cacheTestPump(bob)
+		for change, index in CHANGES {
+			if change == "" {
+				cacheTestExpectText(t, bob, test.rows[1 + index].id, "a text")
+				continue
+			}
+			entry := dmTestEntry(bob, DM_E2EE_TEST_ALICE, test.rows[1 + index].id)
+			testing.expectf(
+				t,
+				entry.security.protection != .Encrypted && entry.content == "",
+				"another %s: expected no text, got %v",
+				change,
+				entry.security,
+			)
+		}
+	}
+	// They are not shown, and stay in the file all the same.
+	testing.expect_value(t, cacheTestStats(bob, DM_E2EE_TEST_ALICE).messages, len(test.rows))
+}
+
 // The client ends right after a message came: the key store on the disk knows how far the file
 // goes, which only the worker's last report says.
 @(test)

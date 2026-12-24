@@ -31,6 +31,8 @@ import "core:strings"
 
 DIRECT_SETTING_UP_TEXT :: "Setting up encryption…"
 DIRECT_UNDECRYPTABLE_TEXT :: "This message could not be decrypted"
+// Protocol 49 (UnknownWrapKey): the wrap names a key of this account that is not this profile's.
+DIRECT_UNKNOWN_KEY_TEXT :: "This message was sealed to a key this device no longer has."
 DIRECT_OPENING_TEXT :: "Opening encrypted message…"
 DIRECT_FALLBACK_LABEL :: "Unencrypted: the server can read this"
 DIRECT_FALLBACK_SEND_LABEL :: "Send unencrypted"
@@ -223,8 +225,8 @@ openDirectMessageContent :: proc(
 // it; Hidden for every error at or before them, since then nobody is known to have sent it.
 directEnvelopeSecurity :: proc(err: common.E2EEError) -> DirectMessageSecurity {
 	#partial switch err {
-	case .NoWrapForRecipient, .BadEphemeralKey, .BadWrap, .BadCiphertext, .BadPadding,
-	     .BadPlaintext:
+	case .NoWrapForRecipient, .UnknownWrapKey, .BadEphemeralKey, .BadWrap, .BadKeyCommitment,
+	     .BadCiphertext, .BadPadding, .BadPlaintext:
 		return {protection = .Failed, failure = .Envelope, envelopeError = err}
 	}
 	return {protection = .Hidden, failure = .Envelope, envelopeError = err}
@@ -462,6 +464,7 @@ State_directKeysChanged :: proc(state: ^State, serverID: int) {
 	State_directClearQueueStatus(state, serverID)
 	State_messageIdentitiesChanged(state, serverID)
 	State_directFlushQueued(state, serverID)
+	State_directResealEdits(state, serverID)
 	// Encrypted rooms (room_log.odin): verified logs are checked against the new pins, and
 	// changes and creates that waited for a key go out.
 	State_roomLogsPinsChanged(state, serverID)
@@ -469,6 +472,8 @@ State_directKeysChanged :: proc(state: ^State, serverID: int) {
 	State_roomChainsKeysChanged(state, serverID)
 	// Plaintext room messages (room_signatures.odin) that waited for their senders' keys.
 	State_roomMessagesKeysChanged(state, serverID)
+	// Reports (message_reports.odin) that waited for their senders' keys.
+	State_messageReportsKeysChanged(state, serverID)
 	// Encrypted voice (voice_e2ee.odin): rotations and voice keys that waited for pins.
 	State_voiceE2EEKeysChanged(state, serverID)
 	cacheIndex := State_serverDirectCacheIndex(state^, serverID)
@@ -639,13 +644,17 @@ State_sendDirectMessageTo :: proc(
 }
 
 // Seals (canEncrypt) or signs content and sends it. sendError (temp) says why it failed.
-// attachments (protocol 27) go inside the seal, or are signed with the fallback.
+// attachments (protocol 27) go inside the seal, or are signed with the fallback. A message the
+// server refused before for an outdated key (seal_refused.odin) keeps its clientMessageID, and
+// seals says how often it was sealed.
 State_directSend :: proc(
 	state: ^State,
 	serverID, peerUserID: int,
 	content: string,
 	info: E2EEPeerKeyInfo,
 	attachments: []common.AttachmentBlobID = nil,
+	clientMessageID := common.ClientMessageID{},
+	seals := 0,
 ) -> (
 	sent: bool,
 	sendError: string,
@@ -664,8 +673,10 @@ State_directSend :: proc(
 	}
 	send := DirectMessageSend {
 		recipientUserID = peerUserID,
+		clientMessageID = clientMessageID,
 	}
-	if !common.generateRandomBytes(send.clientMessageID[:]) {
+	if !common.clientMessageIDIsSet(clientMessageID) &&
+	   !common.generateRandomBytes(send.clientMessageID[:]) {
 		return false, "Could not prepare the message"
 	}
 	envelope: [common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
@@ -758,6 +769,7 @@ State_directSend :: proc(
 		send.clientMessageID,
 		content,
 		attachments,
+		seals = info.canEncrypt ? seals + 1 : 0,
 	)
 	if info.canEncrypt {
 		State_directMarkEncrypted(state, serverID, peerUserID)
@@ -804,6 +816,8 @@ State_directFlushQueued :: proc(state: ^State, serverID: int) {
 					queued.content,
 					info,
 					blobIds,
+					queued.clientMessageID,
+					queued.seals,
 				)
 				conversation = &state.serverDirectCaches[cacheIndex].caches[conversationIndex]
 				if !sent {

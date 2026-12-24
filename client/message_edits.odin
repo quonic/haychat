@@ -322,7 +322,7 @@ messageEditOpenDirect :: proc(
 		keys.ownUserID,
 		keys.ownKeyPair,
 		ownKEMKey = keys.ownKEMKey,
-		messageKeyOut = &messageKey,
+		disclosedKey = &messageKey,
 	)
 	defer {
 		wipeString(opened.content)
@@ -929,6 +929,7 @@ State_messageEdited :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) 
 		common.StoredDirectMessage{senderId = event.senderID, recipientId = event.peerUserID},
 		State_selfUserID(state, event.serverID),
 	)
+	State_directEditEchoed(state, event.serverID, edit.clientMessageId)
 	entry := State_directMessageEntry(state, event.serverID, peerUserID, event.messageID)
 	if entry != nil && !entry.deleted && entry.senderId == event.senderID {
 		State_messageEditRecord(
@@ -1040,6 +1041,7 @@ State_messageDeleted :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		common.StoredDirectMessage{senderId = event.senderID, recipientId = event.peerUserID},
 		State_selfUserID(state, event.serverID),
 	)
+	State_directEditsMessageDeleted(state, event.serverID, event.messageID)
 	counted := false
 	if entry := State_directMessageEntry(state, event.serverID, peerUserID, event.messageID);
 	   entry != nil && !entry.deleted && entry.senderId == event.senderID {
@@ -1387,7 +1389,9 @@ State_editRoomMessage :: proc(
 // DirectMessage envelope to this profile's and the peer's PINNED keys (#76 M2), bound to the
 // edit's own client message ID editID, and sends it. The peer's key must allow encryption now
 // (D10: the server stores it only while the recipient keeps that key); an edit never falls back
-// to plaintext (D11) and is never queued. "" on success, else why (static or temp).
+// to plaintext (D11) and is never queued, except one the server refused for an outdated key
+// (seal_refused.odin; seals says how often it was sealed). "" on success, else why (static or
+// temp).
 @(private = "file")
 State_directSendEdit :: proc(
 	state: ^State,
@@ -1395,7 +1399,8 @@ State_directSendEdit :: proc(
 	original, editID: common.ClientMessageID,
 	content: string,
 	privateKey: common.IdentityPrivateKeyBytes,
-	forge: bool,
+	forge := false,
+	seals := 0,
 ) -> string {
 	keys := State_directOpenKeys(state, serverID)
 	defer DirectOpenKeys_wipe(&keys)
@@ -1447,10 +1452,10 @@ State_directSendEdit :: proc(
 	}
 	if forge {
 		// The signature's last byte: the core's last byte, before the wraps (protocol 40).
-		_, wraps, _ := common.checkEnvelopeV2Structure(envelope[:n])
-		envelope[n - len(wraps) - 1] ~= 0x01
+		sealed, _ := common.checkEnvelopeV3Structure(envelope[:n])
+		envelope[len(sealed.core) - 1] ~= 0x01
 	}
-	return State_sendMessageChange(
+	failure := State_sendMessageChange(
 		state,
 		serverID,
 		MessageChangeSend {
@@ -1463,6 +1468,40 @@ State_directSendEdit :: proc(
 				envelope = envelope[:n],
 			},
 		},
+	)
+	if len(failure) == 0 && !forge {
+		State_noteDirectEdit(
+			state,
+			serverID,
+			peerUserID,
+			messageID,
+			original,
+			editID,
+			content,
+			seals + 1,
+		)
+	}
+	return failure
+}
+
+// Seals an edit the server refused for an outdated key again, to the pin's key now. "" on success,
+// else why.
+State_directSendEditAgain :: proc(state: ^State, edit: DirectEditSent) -> string {
+	_, _, privateKey, signerError := State_messageChangeSigner(state, edit.serverID)
+	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	if len(signerError) > 0 {
+		return signerError
+	}
+	return State_directSendEdit(
+		state,
+		edit.serverID,
+		edit.peerUserID,
+		edit.messageID,
+		edit.original,
+		edit.editID,
+		edit.content,
+		privateKey,
+		seals = edit.seals,
 	)
 }
 

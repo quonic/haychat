@@ -2,8 +2,9 @@
 package client
 
 // Windows lets only the process the user last worked with move a window to the front. That is
-// the second start (#168), which hands the right to the window named by the instance file. A
-// refusal is not an error: the window's taskbar button flashes then.
+// the second start (#168), or the one a browser made for a link, which hands the right to the
+// window named by the instance file. A refusal is not an error: the window's taskbar button
+// flashes then.
 
 foreign import user32 "system:User32.lib"
 

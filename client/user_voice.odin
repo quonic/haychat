@@ -1,8 +1,8 @@
 package client
 
 // Per-user voice volume and local mute (issue 47), per server. They live in the server's
-// config entry (Server.user_voice), so they apply only on this profile and are not synced
-// between devices, and reach the voice engine as per-speaker controls
+// config entry (Server.user_voice), so they apply only on this profile (a settings file carries
+// them to another one, settings_file.odin), and reach the voice engine as per-speaker controls
 // (VoiceEngine_setSpeakerControl): every entry of the voice server when an engine starts, and
 // each change at once while one runs. The server never learns about them; a local mute only
 // stops this client from playing that user.

@@ -9,13 +9,18 @@ import "core:math"
 import "core:os"
 import "core:strings"
 import "core:time"
-import "core:unicode/utf8"
 
 XDG_CONFIG_HOME: string = "" // Global variable to store the XDG config home directory path, initialized to an empty string
 APP_DATA: string = "" // Global variable to store the APPDATA directory path on Windows, initialized to an empty string
 haychatFolder: string = "haychat" // Global variable to store the name of the haychat configuration folder, initialized to "haychat"
 
+// A new key must also go into SettingsFile (settings_file.odin), or into its
+// SETTINGS_FILE_LEFT_OUT with the reason; a test fails until it is in one of them.
 Config :: struct {
+	// CONFIG_VERSION of the client that wrote the file; 0 from before there was one. Every save
+	// writes this client's own (configEncode), and loadConfig saves a file with a lower one.
+	// First, so that it is there in a file that was cut off.
+	config_version:         int `json:"config_version,omitempty"`,
 	private_key:            string,
 	public_key:             string,
 	display_name:           string,
@@ -96,6 +101,9 @@ Config :: struct {
 	// owned by this config: Config_clone copies it, Config_deinit wipes and frees it. Never
 	// written to config.json.
 	kem:                       ^ConfigKEMKey `json:"-"`,
+	// The entries of the file that this version does not know, as text, and possibly secret
+	// (config_unknown.odin).
+	unknown:                   string `json:"-"`,
 }
 
 // A profile's ML-KEM-768 key in memory: the seed it came from (to tell a changed seed), the
@@ -117,9 +125,9 @@ Server :: struct {
 	port:                      i32,
 	pinned_server_public_key:  string,
 	pinned_server_fingerprint: string,
-	// Per-server user settings (server_settings.odin). Kept only in this profile's config, so
-	// they are not synced between devices. display_name is the name used on this server only;
-	// empty means the global display_name (Server_displayName).
+	// Per-server user settings (server_settings.odin). Kept only in this profile's config: nothing
+	// syncs them, a settings file (#68, settings_file.odin) carries them. display_name is the name
+	// used on this server only; empty means the global display_name (Server_displayName).
 	display_name:              string `json:"display_name,omitempty"`,
 	// Voice volume and local mute per user of this server. Only entries that differ from the
 	// default (volume 1, not muted) are kept; Config_validateServers drops the rest.
@@ -134,6 +142,8 @@ Server :: struct {
 	// offer the same monitor or window without asking again, and replaced by the new token
 	// every share hands out (tokens are single use). Empty asks. Only the portal can use it.
 	video_screen_restore_token: string `json:"video_screen_restore_token,omitempty"`,
+	// The entries of this server's block that this version does not know, like Config.unknown.
+	unknown:                   string `json:"-"`,
 }
 
 // One user's voice playback on one server, as only this client hears it. user_id is the
@@ -205,6 +215,13 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 	} else if !shouldPersist {
 		fmt.println("[Info] Loaded config from: ", path)
 	}
+	if unknown := Config_unknownNames(config); len(unknown) > 0 {
+		fmt.println(
+			"[Warning] The config has entries this version of HayChat does not know. They have no",
+			"effect and are kept as they are:",
+			unknown,
+		)
+	}
 
 	Config_validateServers(&config)
 	newKeys := ensureIdentityKeys(&config)
@@ -212,6 +229,11 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		newKeys = true
 	}
 	if ensureDeviceID(&config) || newKeys {
+		shouldPersist = true
+	}
+	// From here on this client goes by what its version says, so an older one must not start on
+	// the profile any more, also when nothing else is ever changed (config_unknown.odin).
+	if config.config_version < CONFIG_VERSION {
 		shouldPersist = true
 	}
 
@@ -276,7 +298,7 @@ marshalSecretJSON :: proc(
 // and encryption keys, so only the user may read it and the bytes are wiped here, with every
 // copy the encoder outgrew.
 writeConfigFile :: proc(path: string, config: Config, options := FileWriteOptions{}) -> bool {
-	jsonData, jsonErr := marshalSecretJSON(config)
+	jsonData, jsonErr := configEncode(config)
 	if jsonErr != nil {
 		fmt.println("[Error] Failed to marshal config to JSON: ", jsonErr)
 		return false
@@ -703,6 +725,7 @@ Server_clone :: proc(server: Server) -> Server {
 		display_name = strings.clone(server.display_name),
 		use_invite_code = server.use_invite_code,
 		video_screen_restore_token = strings.clone(server.video_screen_restore_token),
+		unknown = strings.clone(server.unknown),
 	}
 	if len(server.user_voice) > 0 {
 		clone.user_voice = make([dynamic]ServerUserVoice, 0, len(server.user_voice))
@@ -720,6 +743,7 @@ Server_deinit :: proc(server: ^Server) {
 	delete(server.display_name)
 	delete(server.user_voice)
 	delete(server.video_screen_restore_token)
+	common.wipeAndDeleteString(&server.unknown)
 	server^ = {}
 }
 
@@ -753,13 +777,12 @@ serverUserVoiceIsDefault :: proc(volume: f32, muted: bool) -> bool {
 }
 
 // Makes the per-server settings of a loaded or hand-edited config usable: trims the per-server
-// display name (blank means "use the global one"), makes a short label that is too long again
-// from the label (getShortServerName once made four letters of four words, which Server settings
-// refuses to save), and for user_voice drops entries without a valid user ID, clamps volumes,
-// stores a volume of 1 as unset, drops default entries and repeats of a user (the last one wins),
-// and keeps at most SERVER_USER_VOICE_MAX_ENTRIES. A per-server name of the wrong length is kept:
-// the transport refuses it with the same "invalid name" failure as a bad global name, and the
-// banner points to Server settings.
+// display name (blank means "use the global one"), gives a short label that Server settings would
+// refuse to save one it takes (shortLabelForConfig), and for user_voice drops entries without a
+// valid user ID, clamps volumes, stores a volume of 1 as unset, drops default entries and repeats
+// of a user (the last one wins), and keeps at most SERVER_USER_VOICE_MAX_ENTRIES. A per-server
+// name of the wrong length is kept: the transport refuses it with the same "invalid name" failure
+// as a bad global name, and the banner points to Server settings.
 Config_validateServers :: proc(config: ^Config) {
 	for &server in config.servers {
 		trimmed := strings.trim_space(server.display_name)
@@ -772,10 +795,11 @@ Config_validateServers :: proc(config: ^Config) {
 			delete(server.display_name)
 			server.display_name = ""
 		}
-		if len(server.short_name) > SERVER_SHORT_LABEL_MAX_BYTES ||
-		   utf8.rune_count_in_string(server.short_name) > SERVER_SHORT_LABEL_MAX_RUNES {
+		shortLabel := shortLabelForConfig(server.name, server.short_name)
+		if shortLabel != server.short_name {
+			clean := strings.clone(shortLabel)
 			delete(server.short_name)
-			server.short_name = getShortServerName(server.name)
+			server.short_name = clean
 		}
 		kept := 0
 		for index in 0 ..< len(server.user_voice) {
@@ -854,6 +878,7 @@ Server_setUserVoice :: proc(server: ^Server, userID: int, volume: f32, muted: bo
 
 Config_clone :: proc(config: Config) -> Config {
 	clone := Config {
+		config_version = config.config_version,
 		private_key  = strings.clone(config.private_key),
 		public_key   = strings.clone(config.public_key),
 		display_name = strings.clone(config.display_name),
@@ -884,6 +909,7 @@ Config_clone :: proc(config: Config) -> Config {
 		encryption_key_signature = strings.clone(config.encryption_key_signature),
 		encryption_key_created_at = config.encryption_key_created_at,
 		encryption_kem_seed = strings.clone(config.encryption_kem_seed),
+		unknown = strings.clone(config.unknown),
 	}
 	if config.kem != nil {
 		clone.kem = new(ConfigKEMKey)
@@ -937,6 +963,7 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.encryption_key_signature)
 	wipeString(config.encryption_kem_seed)
 	delete(config.encryption_kem_seed)
+	common.wipeAndDeleteString(&config.unknown)
 	configKEMKeyFree(config)
 	config^ = {}
 }

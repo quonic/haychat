@@ -89,6 +89,10 @@ PendingDBRequestType :: enum {
 	// It outlives its peer's disconnect like MessageChange, so an applied truncation is always
 	// fanned out. adminAction is TruncateRoomLog for a truncation.
 	RoomLogRepair,
+	// Message reports (router_message_reports.odin, protocol 48): a report filed, listed or
+	// closed, or the retention pass (no peer). It outlives its peer's disconnect like
+	// MessageChange, so a stored change is always announced to the report's handlers.
+	MessageReport,
 	// Video settings (video.odin, protocol 36): the startup load (no peer) and an admin's change.
 	LoadVideoSettings,
 	VideoSettings,
@@ -161,9 +165,17 @@ PendingDBRequest :: struct {
 	messageID:             int,
 	messageChangePeerID:   int,
 	messageModeration:     bool,
+	// MessageReport (protocol 48): which request, and what its answer echoes. messageID,
+	// sessionID and targetUserID as for MessageChange.
+	messageReport:         MessageReportPending,
 	// PostChatMessage and PostDirectMessage (protocol 42): the send's own client message ID, for
 	// the refusal that names it. Zero for every other request.
 	clientMessageID:       common.ClientMessageID,
+	// What a ServerSealRefused names (protocol 49): MessageChange's edit, and
+	// StoreRoomKeyEnvelope's epoch and chain (roomID names the room).
+	editClientMessageID:   common.ClientMessageID,
+	sealEpoch:             int,
+	sealChainID:           common.ChainID,
 	// Register (#105): the applicant's address, and whether a sign-up request token was
 	// reserved for it (router_registration_limits.odin).
 	registrationAddress:         RegistrationAddress,
@@ -229,6 +241,9 @@ RouterPeerSession :: struct {
 	// common.ADMIN_REMOVALS_PER_MINUTE.
 	adminRemovalWindow:        time.Tick,
 	adminRemovals:             int,
+	// Protocol 48 (#267): the requests about message reports this session may still send
+	// (MainRouterState_takeMessageReportRequest).
+	messageReportRequests:     MessageReportRequestBucket,
 }
 
 @(private)
@@ -325,9 +340,14 @@ MainRouterState :: struct {
 	databaseDisconnected:     bool,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
+	// When the next retention pass over closed message reports is due (protocol 48).
+	nextMessageReportSweep:   time.Tick,
 	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
 	// buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
+	// Protocol 49 (router_encryption_keys.odin): what each account published last and how many
+	// changes it has left, by user ID, in memory only.
+	encryptionKeyChanges:     map[int]EncryptionKeyChanges,
 	// Protocol 36 (video.odin): the video settings, streams, subscriptions and the allocator.
 	video:                    VideoRouterState,
 	// Video datagrams that reached the router. The network thread's relay consumes channel 3,
@@ -350,6 +370,7 @@ MainRouterState_init :: proc(pm: ^ProcessManager) -> MainRouterState {
 		pendingInviteCodes      = make(map[u64]common.InviteCodeBytes),
 		attachments             = RouterAttachmentState_init(),
 		registrationAddresses   = make(map[RegistrationAddress]RegistrationAddressEntry),
+		encryptionKeyChanges    = make(map[int]EncryptionKeyChanges),
 		video                   = VideoRouterState_init(),
 	}
 
@@ -392,6 +413,7 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	MainRouterState_wipeInviteCodes(state)
 	delete(state.pendingInviteCodes)
 	delete(state.registrationAddresses)
+	delete(state.encryptionKeyChanges)
 	MainRouterState_voiceFreeState(state)
 	VideoRouterState_deinit(&state.video)
 	RouterAttachmentState_deinit(&state.attachments)
@@ -487,8 +509,9 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// an attachment step, which must finish what the storage worker started, (protocol
 		// 30) a message edit or delete, whose readers must hear of it, (#165, #166) the
 		// identity statement, which may have created an account or declined a request that
-		// others must hear of, and (protocol 47, #113) an action on an account: a kick or a ban
-		// that the moderation log lists must also end the account's sessions. Each carries the
+		// others must hear of, (protocol 47, #113) an action on an account: a kick or a ban
+		// that the moderation log lists must also end the account's sessions, and (protocol 48,
+		// #267) a message report, whose handlers must hear of it. Each carries the
 		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
@@ -502,6 +525,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .Attachment &&
 		   request.requestType != .MessageChange &&
 		   request.requestType != .AdminUserAction &&
+		   request.requestType != .MessageReport &&
 		   request.requestType != .RoomLogRepair {
 			append(&requestIDs, requestID)
 		}
@@ -1051,7 +1075,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			state.video.loadPending = false
 		case .Attachment:
 			MainRouterState_attachmentDatabaseFailed(pm, state, request)
-		case .MessageChange, .RoomLogRepair, .AdminUserAction:
+		case .MessageChange, .RoomLogRepair, .AdminUserAction, .MessageReport:
 			if _, live := attachmentSession(state, request.peerID, request.sessionID); live {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
@@ -1508,9 +1532,10 @@ MainRouterState_handleClientChatMessage :: proc(
 }
 
 // The router's check of a sealed room message (pure but for the server key): no content, a
-// set client message ID, at most SEALED_ROOM_MESSAGE_MAX_BYTES of valid structure, and a
-// signature by senderIdentityPublicKey over this server, the room, senderUserID, its chain
-// position and the client message ID. The result borrows req.sealed.
+// set client message ID, at most SEALED_ROOM_MESSAGE_MAX_BYTES of valid structure in the version
+// clients seal today (protocol 49: only it commits to the message key; stored version 1 messages
+// are still delivered), and a signature by senderIdentityPublicKey over this server, the room,
+// senderUserID, its chain position and the client message ID. The result borrows req.sealed.
 MainRouterState_checkSealedRoomMessage :: proc(
 	state: ^MainRouterState,
 	req: common.ClientChatMessagePayload,
@@ -1527,7 +1552,7 @@ MainRouterState_checkSealedRoomMessage :: proc(
 		return {}, false
 	}
 	decoded, decodeErr := common.decodeSealedRoomMessage(req.sealed)
-	if decodeErr != .None {
+	if decodeErr != .None || decoded.version != common.SEALED_ROOM_MESSAGE_VERSION {
 		return {}, false
 	}
 	verifyErr := common.verifyRoomMessageSignature(
@@ -1922,6 +1947,12 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientDeleteDirectMessage(pm, state, peerID, packet.payload)
 	case .ClientFetchMessageEdits:
 		MainRouterState_handleClientFetchMessageEdits(pm, state, peerID, packet.payload)
+	case .ClientReportMessage:
+		MainRouterState_handleClientReportMessage(pm, state, peerID, packet.payload)
+	case .ClientListMessageReports:
+		MainRouterState_handleClientListMessageReports(pm, state, peerID, packet.payload)
+	case .ClientCloseMessageReport:
+		MainRouterState_handleClientCloseMessageReport(pm, state, peerID, packet.payload)
 	case .ClientAdminRoomLogStatus:
 		MainRouterState_handleClientAdminRoomLogStatus(pm, state, peerID, packet.payload)
 	case .ClientAdminTruncateRoomLog:
@@ -2656,6 +2687,8 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleAttachmentResult(pm, state, request, response)
 	case .MessageChange:
 		MainRouterState_handleMessageChangeResult(pm, state, request, response)
+	case .MessageReport:
+		MainRouterState_handleMessageReportResult(pm, state, request, response)
 	case .RoomLogRepair:
 		MainRouterState_handleRoomLogRepairResult(pm, state, request, response)
 	case .LoadVideoSettings:
@@ -2897,6 +2930,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 
 		// Attachments (protocol 26): paced transfers, progress, the sweeper and the startup scan.
 		MainRouterState_attachmentsTick(pm, &routerState, time.tick_now())
+		MainRouterState_messageReportsTick(pm, &routerState, time.tick_now())
 		// Video (protocol 36): the allocator once a second, rate-limited sends in between.
 		MainRouterState_videoTick(pm, &routerState, MainRouterState_videoNow(&routerState))
 		// #75: reads of changes made in the database that failed are asked again.

@@ -231,6 +231,105 @@ testMessageCacheShowsRoomMessagesWithoutTheirChain :: proc(t: ^testing.T) {
 	}
 }
 
+// Room messages of both versions open from the file, and one whose signed commitment is to another
+// key than the file has does not.
+@(test)
+testMessageCacheRoomCommitments :: proc(t: ^testing.T) {
+	test: CacheTestRoom
+	cacheTestRoomInit(&test, "hc85_room_commitment")
+	defer cacheTestRoomDeinit(&test)
+	alice, bob := &test.pair.alice, &test.pair.bob
+	alicePrivate, _ := common.identityPrivateKeyFromHex(alice.config.private_key)
+	alicePublic, _ := common.identityPublicKeyFromHex(alice.config.public_key)
+	conversation := State_messageCacheConversation(
+		bob,
+		ROOM_CHAIN_TEST_SERVER,
+		.Room,
+		ROOM_CHAIN_TEST_ROOM,
+	)
+	page := ClientTransportRuntimeEvent {
+		kind     = .RoomHistoryReceived,
+		serverID = ROOM_CHAIN_TEST_SERVER,
+		roomID   = ROOM_CHAIN_TEST_ROOM,
+	}
+	CHANGES :: [?]string{"version 1", "version 2", "commitment", "signature"}
+	for change, index in CHANGES {
+		message := MessageCacheMessage {
+			messageID       = 200 + index,
+			senderUserID    = ROOM_CHAIN_TEST_ALICE,
+			timeUS          = CACHE_TEST_NOW_US,
+			clientMessageID = {0 = 0xC0, 1 = u8(index)},
+			identityKey     = alicePublic,
+			evidenceKind    = .RoomMessage,
+			messageKey      = {0 = 7, 1 = u8(index)},
+		}
+		roomContext := common.RoomMessageContext {
+			serverIdentityPublicKey = conversation.key.serverKey,
+			roomID                  = ROOM_CHAIN_TEST_ROOM,
+			senderUserID            = ROOM_CHAIN_TEST_ALICE,
+			clientMessageID         = message.clientMessageID,
+		}
+		header := common.RoomMessageHeader{2, {0 = 9}, u32(index)}
+		plaintext: [256]u8
+		length, _ := common.encodeSealedDirectMessagePlaintext("a text", plaintext[:])
+		sealed: [common.SEALED_ROOM_MESSAGE_MAX_BYTES]u8
+		seal := index == 0 ? common.sealRoomMessageV1 : common.sealRoomMessage
+		n, err := seal(
+			roomContext,
+			header,
+			message.messageKey,
+			plaintext[:length],
+			alicePrivate,
+			sealed[:],
+		)
+		assert(err == .None, "expected the message sealed")
+		message.evidence = sealed[:n]
+		switch change {
+		case "commitment":
+			commitment := common.messageKeyCommitment(common.MessageKey{0 = 1})
+			copy(sealed[1 + 8 + common.CHAIN_ID_SIZE + 4:], commitment[:])
+			aad := common.makeRoomMessageAAD(roomContext, header)
+			testResignSealed(alice, common.ROOM_MESSAGE_SIGNATURE_DOMAIN, aad[:], sealed[:n])
+			decoded, _ := common.decodeSealedRoomMessage(sealed[:n])
+			assert(
+				decoded.commitment == commitment &&
+				common.verifyRoomMessageSignature(decoded, roomContext, alicePublic) == .None,
+				"expected alice's signature over the other commitment",
+			)
+		case "signature":
+			sealed[n - 1] ~= 1
+		}
+		MessageCacheWorker_put(bob.messageCache.worker, conversation, message)
+		append(
+			&page.messages,
+			common.StoredChatMessage {
+				id = message.messageID,
+				senderId = ROOM_CHAIN_TEST_ALICE,
+				senderNickname = strings.clone("alice"),
+				roomId = ROOM_CHAIN_TEST_ROOM,
+				timestamp = strings.clone(CACHE_TEST_TIME),
+				content = strings.clone(""),
+				clientMessageId = message.clientMessageID,
+			},
+		)
+	}
+	cacheTestPump(bob)
+	roomChainTestApply(bob, &page)
+	for change, index in CHANGES {
+		entry := roomChainTestEntry(bob, 200 + index)
+		isShown := entry.security.protection == .Encrypted && entry.content == "a text"
+		testing.expectf(
+			t,
+			isShown == (index < 2) && (isShown || entry.content == ""),
+			"%s: %v %q",
+			change,
+			entry.security,
+			entry.content,
+		)
+	}
+	testing.expect_value(t, roomChainTestEntry(bob, 201).security.header.index, 1)
+}
+
 // The account is taken out of the room, or the room is deleted: the file stays for a week, and
 // for good when the room comes back within it.
 @(test)

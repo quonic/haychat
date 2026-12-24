@@ -2324,3 +2324,115 @@ testRemovalKindsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		"expected the column's check to allow every removal kind",
 	)
 }
+
+// The position of the message reports migration in DATABASE_MIGRATIONS, and the version its
+// tests upgrade to.
+@(private = "file")
+MESSAGE_REPORTS_VERSION :: 26
+
+// The message reports migration (#267) upgrades a database with messages: it adds two empty
+// tables, changes nothing else, and its checks hold what a report must have.
+@(test)
+testMessageReportsMigrationUpgradesVersion25AgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "message_reports_v25")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MESSAGE_REPORTS_VERSION - 1])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill version 25 schema",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL,
+	)
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL)
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MESSAGE_REPORTS_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = MESSAGE_REPORTS_VERSION - 1,
+				version = MESSAGE_REPORTS_VERSION,
+			},
+		fmt.tprintf("expected only the message reports migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:MESSAGE_REPORTS_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_KEPT_FINGERPRINT_SQL) == kept,
+		"expected every account, room and message intact",
+	)
+	rows := databaseMigrationTestValue(
+		conn,
+		"SELECT ((SELECT count(*) FROM message_reports) + " +
+		"(SELECT count(*) FROM message_report_files))::text",
+	)
+	assert(rows == "0", fmt.tprintf("expected no report, got %s", rows))
+
+	// A row with everything in place, and one change each that a check must refuse.
+	databaseDefaultRoomTestExec(
+		conn,
+		"a report",
+		"INSERT INTO message_reports (room_id, sender_user_id, chat_message_id, " +
+		"original_client_message_id, client_message_id, message_at, version_at, content, " +
+		"signature, reporter_user_id, reason) VALUES (1, 2, 1, decode(repeat('01', 16), 'hex'), " +
+		"decode(repeat('01', 16), 'hex'), now(), now(), 'text', " +
+		"decode(repeat('ab', 64), 'hex'), 1, 'spam')",
+	)
+	for probe in ([]string {
+			"recipient_user_id = 1",
+			"room_id = NULL",
+			"direct_message_id = 1",
+			"client_message_id = decode('01', 'hex')",
+			"signature = NULL",
+			"message_key = decode(repeat('01', 32), 'hex')",
+			"sealed = decode('02', 'hex')",
+			"reason = repeat('x', 501)",
+			"note = 'closed?'",
+			"closed_by_user_id = 1",
+		}) {
+		refused := databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"DO $$ BEGIN UPDATE message_reports SET %s; RAISE EXCEPTION 'accepted'; " +
+				"EXCEPTION WHEN check_violation THEN NULL; END $$; SELECT 'refused'",
+				probe,
+			),
+		)
+		assert(refused == "refused", fmt.tprintf("expected the checks to refuse %q", probe))
+	}
+	// A second open report of the same version by the same account; a closed one does not count.
+	SECOND_SQL ::
+		"INSERT INTO message_reports (room_id, sender_user_id, original_client_message_id, " +
+		"client_message_id, message_at, version_at, content, signature, reporter_user_id, " +
+		"reason) SELECT room_id, sender_user_id, original_client_message_id, " +
+		"client_message_id, message_at, version_at, content, signature, reporter_user_id, " +
+		"reason FROM message_reports LIMIT 1"
+	refused := databaseMigrationTestValue(
+		conn,
+		"DO $$ BEGIN " +
+		SECOND_SQL +
+		"; RAISE EXCEPTION 'accepted'; EXCEPTION WHEN unique_violation THEN NULL; END $$; " +
+		"SELECT 'refused'",
+	)
+	assert(refused == "refused", "expected one open report per reporter and version")
+	databaseDefaultRoomTestExec(
+		conn,
+		"a report after the first was closed",
+		"UPDATE message_reports SET closed_at = now(); " + SECOND_SQL,
+	)
+}
+
+@(test)
+testMessageReportsMigrationKeepsItsShape :: proc(t: ^testing.T) {
+	_ = t
+	migration := DATABASE_MIGRATIONS[MESSAGE_REPORTS_VERSION - 1]
+	assert(
+		migration.version == MESSAGE_REPORTS_VERSION && migration.name == "message reports",
+		fmt.tprintf("expected the message reports migration, got %v", migration),
+	)
+	assert(
+		!strings.contains(migration.sql, "DROP") && !strings.contains(migration.sql, "ALTER"),
+		"expected the message reports migration to change no other table",
+	)
+}
