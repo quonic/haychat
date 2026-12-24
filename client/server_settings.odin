@@ -131,6 +131,9 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	State_closeRoomEditor(state)
 	server, _ := State_serverConfig(state, serverID)
 	form := &state.serverSettings
+	if form.open && form.serverID != serverID {
+		State_messageReportsDrop(state, form.serverID)
+	}
 	form.open = true
 	form.serverID = serverID
 	form.scrollToTop = true
@@ -146,6 +149,11 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	State_requestAdminRooms(state, serverID)
 	// Protocol 25: the invite codes and sign-up requests this account may see.
 	State_registrationSettingsOpened(state, serverID)
+	// Admin → Reports (#267): fresh every time too, starting with the open ones.
+	if State_handlesMessageReports(state, serverID) {
+		State_messageReportsDrop(state, serverID)
+		_ = State_requestMessageReports(state, serverID, false)
+	}
 	// Admin → Storage (attachments plan F4) and Removed files (protocol 29): fresh every time
 	// the screen opens.
 	if State_isServerAdmin(state, serverID) && State_isServerConnected(state, serverID) {
@@ -161,6 +169,9 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 
 State_closeServerSettings :: proc(state: ^State) {
 	form := &state.serverSettings
+	if form.open {
+		State_messageReportsDrop(state, form.serverID)
+	}
 	form.open = false
 	form.serverID = 0
 	form.confirmForgetKey = false

@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 47
+protocolVersion: ProtocolVersion = 48
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -551,6 +551,13 @@ MessageType :: enum {
 	ServerAdminModerationLog, // ServerAdminModerationLogPayload: the page, newest first
 	ClientAdminListBans, // ClientAdminListBansPayload: BanMembers, asks for the bans
 	ServerAdminBans, // ServerAdminBansPayload: the answer, to the asking session
+	// Protocol 48 (#267, message_reports.odin): reporting a message to those who moderate.
+	ClientReportMessage, // ClientReportMessagePayload: a reader reports a message
+	ServerMessageReportResult, // ServerMessageReportResultPayload: the answer, to that session
+	ClientListMessageReports, // ClientListMessageReportsPayload: a handler asks for a page
+	ServerMessageReports, // ServerMessageReportsPayload: the page, or the open count alone
+	ClientCloseMessageReport, // ClientCloseMessageReportPayload: a handler closes a report
+	ServerMessageReportChanged, // ServerMessageReportChangedPayload: to the report's handlers
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -2582,6 +2589,11 @@ DatabaseQueryRequest :: union {
 	DatabaseAttachmentRequest,
 	// Message edits and deletes (protocol 30, common/message_edits.odin).
 	DatabaseMessageChangeRequest,
+	// Protocol 48 (#267, common/message_reports.odin).
+	DatabaseReportMessageRequest,
+	DatabaseListMessageReportsRequest,
+	DatabaseCloseMessageReportRequest,
+	DatabaseSweepMessageReportsRequest,
 	// Protocol 34 (#78): a rejected key envelope.
 	DatabaseRejectRoomKeyEnvelopeRequest,
 	// Member log repair (protocol 35, common/room_log_repair.odin).
@@ -2924,6 +2936,11 @@ DatabaseQueryResult :: union {
 	DatabaseAccountChangesResult,
 	DatabaseAttachmentResult,
 	DatabaseMessageChangeResult,
+	// Protocol 48 (#267, common/message_reports.odin).
+	DatabaseReportMessageResult,
+	DatabaseListMessageReportsResult,
+	DatabaseCloseMessageReportResult,
+	DatabaseSweepMessageReportsResult,
 	DatabaseRejectRoomKeyEnvelopeResult,
 	DatabaseRoomLogRepairResult,
 	DatabaseModerationResult,

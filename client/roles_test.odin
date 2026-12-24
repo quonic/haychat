@@ -162,13 +162,20 @@ testPermissionsComeFromSignInAndAccountUpdates :: proc(t: ^testing.T) {
 	)
 	rolesTestAccountUpdated(&state, 1301, false, {})
 	testing.expect(t, !State_hasAdminSection(&state, 1301), "expected no Admin section")
-	// ManageMessages (#154) is used from a message's menu: it alone would open an empty section.
+	// ManageMessages (#154) is used from a message's menu. Its holder gets the section for the
+	// reports of the rooms it covers (#267), so not without a room.
 	rolesTestAccountUpdated(&state, 1301, false, {.ManageMessages})
 	testing.expect(
 		t,
 		State_hasPermission(&state, 1301, .ManageMessages) &&
+		State_hasAdminSection(&state, 1301),
+		"expected the Admin section for the reports of a moderated room",
+	)
+	testApplyNamedRooms(&state, 1301)
+	testing.expect(
+		t,
 		!State_hasAdminSection(&state, 1301),
-		"expected no Admin section for ManageMessages alone",
+		"expected no Admin section for a moderator without a room",
 	)
 }
 

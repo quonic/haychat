@@ -89,6 +89,8 @@ ServerConnection :: struct {
 	hasRoomLogStatus:          bool,
 	roomLogStatusPending:      bool,
 	roomLogStatusError:        string,
+	// Protocol 48 (#267, message_reports.odin): the reports this account handles.
+	messageReports:            MessageReports,
 	// The sign-up screen: its phase, the server's sentence for it (owned), and the request's
 	// state from ServerRegistrationRequired.
 	signUp:                   SignUpPhase,
@@ -103,6 +105,7 @@ ServerConnection_deinit :: proc(connection: ^ServerConnection) {
 	common.AdminBans_deinit(&connection.adminBans)
 	common.ServerAdminRoomLogStatusPayload_deinit(&connection.roomLogStatus)
 	delete(connection.roomLogStatusError)
+	MessageReports_deinit(&connection.messageReports)
 	delete(connection.signUpMessage)
 	delete(connection.nickname)
 	delete(connection.detail)
@@ -220,15 +223,17 @@ State_hasPermission :: proc(
 }
 
 // The delegated permissions with something in the Admin section: all but ManageMessages, which
-// is used from a message's menu.
+// is used from a message's menu. Its holders get the section for the reports of the rooms they
+// moderate (#267), which State_hasAdminSection asks for by room.
 ADMIN_SECTION_PERMISSIONS ::
 	common.SERVER_PERMISSIONS_ASSIGNABLE - common.ServerPermissions{.ManageMessages}
 
-// Whether the account may see the Admin section on serverID: an admin, or a holder of a
-// delegated permission that is used there.
+// Whether the account may see the Admin section on serverID: an admin, a holder of a delegated
+// permission that is used there, or somebody who handles reports (#267).
 State_hasAdminSection :: proc(state: ^State, serverID: int) -> bool {
 	return State_serverPermissions(state, serverID) & ADMIN_SECTION_PERMISSIONS != {} ||
-		State_isServerAdmin(state, serverID)
+		State_isServerAdmin(state, serverID) ||
+		State_handlesMessageReports(state, serverID)
 }
 
 State_serverConfig :: proc(state: ^State, serverID: int) -> (^Server, bool) {
@@ -261,6 +266,7 @@ State_resetPendingRequests :: proc(state: ^State, serverID: int, reloadHistory: 
 	State_sentMessagesReset(state, serverID)
 	State_adminConnectionReset(state, serverID)
 	State_registrationConnectionReset(state, serverID)
+	State_messageReportsConnectionReset(state, serverID)
 	cacheIndex := State_serverRoomCacheIndex(state^, serverID)
 	if cacheIndex < 0 {
 		return
@@ -324,6 +330,7 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	State_rolesConnected(state, event.serverID)
 	State_registrationConnectionChanged(state, event)
 	State_registrationConnected(state, event.serverID)
+	State_messageReportsSync(state, event.serverID)
 }
 
 // Takes ownership of the event's message and offered key.
@@ -429,6 +436,7 @@ State_accountUpdated :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		State_noteRoomManagementGained(state, event.serverID)
 	}
 	State_registrationAccountUpdated(state, event.serverID, hadApprove, hadInvites)
+	State_messageReportsSync(state, event.serverID)
 	// An admin's rights in every room went with the role.
 	State_composerRoomsChanged(state, event.serverID)
 }

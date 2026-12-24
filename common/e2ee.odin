@@ -1971,7 +1971,8 @@ openEnvelope :: proc(
 }
 
 // The second half of openEnvelope, for an envelope whose signature and kind were checked.
-// ownWrap is the recipient's version 2 wrap (ignored for version 1).
+// ownWrap is the recipient's version 2 wrap (ignored for version 1). disclosedKey, when set,
+// receives the envelope's message key once the envelope opened (protocol 48, a message report).
 @(private = "file")
 openVerifiedEnvelope :: proc(
 	envelope: SealedEnvelope,
@@ -1981,14 +1982,11 @@ openVerifiedEnvelope :: proc(
 	ownWrap: []u8,
 	ownKEMKey: ^mlkem.Decapsulation_Key,
 	dst: []u8,
+	disclosedKey: ^MessageKey = nil,
 ) -> (
 	plaintext: []u8,
 	err: E2EEError,
 ) {
-	paddedSize := len(envelope.ciphertext) - E2EE_TAG_SIZE
-	if len(dst) < paddedSize {
-		return nil, .BufferTooSmall
-	}
 	messageKey: MessageKey
 	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
 	if envelope.version == SEALED_ENVELOPE_V2_VERSION {
@@ -2022,7 +2020,29 @@ openVerifiedEnvelope :: proc(
 		}
 		unwrapEnvelopeKey(envelope, wrap, aad, recipientKeyPair, &messageKey) or_return
 	}
+	plaintext = openEnvelopeBody(envelope, aad, &messageKey, dst) or_return
+	if disclosedKey != nil {
+		disclosedKey^ = messageKey
+	}
+	return plaintext, .None
+}
 
+// Opens the body of an envelope whose signature was checked with its message key, and strips the
+// padding. dst holds no plaintext after a failure.
+@(private = "file")
+openEnvelopeBody :: proc(
+	envelope: SealedEnvelope,
+	aad: []u8,
+	messageKey: ^MessageKey,
+	dst: []u8,
+) -> (
+	plaintext: []u8,
+	err: E2EEError,
+) {
+	paddedSize := len(envelope.ciphertext) - E2EE_TAG_SIZE
+	if len(dst) < paddedSize {
+		return nil, .BufferTooSmall
+	}
 	body := dst[:paddedSize]
 	if !e2eeOpen(
 		messageKey[:],
@@ -2659,8 +2679,9 @@ verifyDirectMessageEnvelope :: proc(
 // Opens a direct message envelope (a whole one, of either version) as ownUserID (the sender or
 // the recipient) and decodes its plaintext. aadFields.senderIdentityPublicKey must be the
 // client's pin for the sender: the signature is checked against it. ownKEMKey, this profile's
-// ML-KEM-768 decapsulation key, opens version 2 (protocol 40). Free the result with
-// SealedDirectMessagePlaintext_deinit.
+// ML-KEM-768 decapsulation key, opens version 2 (protocol 40). disclosedKey, when set, receives
+// the message key of an envelope that opened, for a message report (protocol 48); the caller
+// wipes it. Free the result with SealedDirectMessagePlaintext_deinit.
 openDirectMessage :: proc(
 	data: []u8,
 	aadFields: DirectMessageAADFields,
@@ -2668,6 +2689,7 @@ openDirectMessage :: proc(
 	ownKeyPair: EncryptionKeyPair,
 	allocator := context.allocator,
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
+	disclosedKey: ^MessageKey = nil,
 ) -> (
 	plaintext: SealedDirectMessagePlaintext,
 	err: E2EEError,
@@ -2694,7 +2716,81 @@ openDirectMessage :: proc(
 		ownWrap,
 		ownKEMKey,
 		buffer[:],
+		disclosedKey,
 	) or_return
+	return decodeSealedDirectMessagePlaintext(opened, allocator)
+}
+
+// ── A direct message as evidence (protocol 48, #267) ─────────────────────────────────────────
+//
+// A message report hands a direct message to somebody without a wrap in its envelope, together
+// with the envelope's message key K. K is random per envelope and used for one thing, the body:
+// it opens that message and no other. It says nothing about the wraps either, which seal K under
+// keys agreed with each recipient, so the recipients' keys stay as secret as before. An edit is
+// an envelope of its own with its own K.
+
+// What of a stored direct message envelope a report keeps: exactly the bytes the sender's
+// signature covers and the signature. A version 2 envelope's wraps come after its signed core
+// and are left out; a version 1 signature covers its wraps, so all of it is needed. The result
+// borrows data; false for anything that is not a direct message envelope.
+directMessageEvidence :: proc(data: []u8) -> (evidence: []u8, ok: bool) {
+	envelope, length, err := decodeEnvelopePrefix(data)
+	if err != .None || envelope.kind != .DirectMessage {
+		return nil, false
+	}
+	return data[:length], true
+}
+
+// Whether evidence (directMessageEvidence's) is a direct message its sender signed: the size,
+// structure and kind, wraps for exactly the two sides, and the signature against
+// aadFields.senderIdentityPublicKey. Needs no key that opens anything, so the server can check
+// what a reporter sends for a message it no longer has.
+verifyDirectMessageEvidence :: proc(
+	evidence: []u8,
+	aadFields: DirectMessageAADFields,
+) -> E2EEError {
+	_ = checkDirectMessageEvidence(evidence, aadFields) or_return
+	return .None
+}
+
+@(private = "file")
+checkDirectMessageEvidence :: proc(
+	evidence: []u8,
+	aadFields: DirectMessageAADFields,
+) -> (
+	envelope: SealedEnvelope,
+	err: E2EEError,
+) {
+	envelope = decodeSealedEnvelope(evidence) or_return
+	aad := makeDirectMessageAAD(aadFields)
+	verifySealedEnvelopeSignature(envelope, aad[:], aadFields.senderIdentityPublicKey) or_return
+	if envelope.kind != .DirectMessage {
+		return {}, .WrongKind
+	}
+	checkDirectMessageWraps(envelope, aadFields) or_return
+	return envelope, .None
+}
+
+// Opens evidence with the message key its recipient disclosed, in openDirectMessage's order: the
+// signature against the sender's pin (aadFields.senderIdentityPublicKey) first, then the body.
+// The signature covers the ciphertext, so a key that opens it opens what the sender sealed. Free
+// the result with SealedDirectMessagePlaintext_deinit.
+openDirectMessageEvidence :: proc(
+	evidence: []u8,
+	aadFields: DirectMessageAADFields,
+	messageKey: MessageKey,
+	allocator := context.allocator,
+) -> (
+	plaintext: SealedDirectMessagePlaintext,
+	err: E2EEError,
+) {
+	envelope := checkDirectMessageEvidence(evidence, aadFields) or_return
+	messageKey := messageKey
+	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
+	aad := makeDirectMessageAAD(aadFields)
+	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
+	defer crypto.zero_explicit(&buffer, size_of(buffer))
+	opened := openEnvelopeBody(envelope, aad[:], &messageKey, buffer[:]) or_return
 	return decodeSealedDirectMessagePlaintext(opened, allocator)
 }
 

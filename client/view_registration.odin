@@ -775,9 +775,12 @@ runRegistrationAdminAction :: proc(
 	}
 }
 
-// The sidebar gear with the approver badge (D18): "⚙ 2" while requests are pending.
+// The sidebar gear with the approver badge (D18): "⚙ 2" while requests are pending or reports
+// this account handles (#267) are open.
 serverSettingsGearText :: proc(state: ^State, serverID: int) -> string {
-	count := State_pendingRegistrationCount(state, serverID)
+	count :=
+		State_pendingRegistrationCount(state, serverID) +
+		State_openMessageReportCount(state, serverID)
 	if count <= 0 {
 		return "⚙"
 	}
