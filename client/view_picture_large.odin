@@ -60,7 +60,6 @@ viewLargePicture :: proc(state: ^State, ctx: ^ui.Context) {
 	window := ctx.windowRect
 	ui.beginOverlay(ctx, overlayID, window)
 	defer ui.endOverlay(ctx)
-	ui.overlayYield(ctx, overlayID)
 	ui.fillRect(ctx, window, LARGE_PICTURE_COVER)
 	area := window
 	bar := ui.cutTop(&area, ui.dp(ctx, HEADER_HEIGHT))
