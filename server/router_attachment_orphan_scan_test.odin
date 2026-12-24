@@ -4,7 +4,6 @@ import "../common"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -265,9 +264,7 @@ orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
 
 @(test)
 testRouterOrphanScanKeepsEverythingWhenTheTableIsEmpty :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// Even a single file stays: an empty table beside files is a restore in the wrong order.
 	for files in ([]int{1, 3, 40}) {
 		outcome := orphanTestRun({files = files, tableEmpty = true})
@@ -281,9 +278,7 @@ testRouterOrphanScanKeepsEverythingWhenTheTableIsEmpty :: proc(t: ^testing.T) {
 
 @(test)
 testRouterOrphanScanDeletesOrphansWithinTheFloor :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// 10 of 12 have no row, far over the share but within the floor: they go.
 	outcome := orphanTestRun({files = 12, rows = 2})
 	assert(
@@ -304,9 +299,7 @@ testRouterOrphanScanDeletesOrphansWithinTheFloor :: proc(t: ^testing.T) {
 
 @(test)
 testRouterOrphanScanKeepsOrphansOverTheShareUnlessAllowed :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// 11 of 30 have no row: over the floor and over 10%.
 	over := orphanTestRun({files = 30, rows = 19})
 	assert(
@@ -332,9 +325,7 @@ testRouterOrphanScanKeepsOrphansOverTheShareUnlessAllowed :: proc(t: ^testing.T)
 
 @(test)
 testRouterOrphanScanDeletesAFewOrphansAmongManyFiles :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// 15 of 200: over the floor, within 10%.
 	outcome := orphanTestRun({files = 200, rows = 185})
 	assert(
@@ -345,9 +336,7 @@ testRouterOrphanScanDeletesAFewOrphansAmongManyFiles :: proc(t: ^testing.T) {
 
 @(test)
 testRouterOrphanScanDoesNotCountTheStartupSweepsFiles :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// The sweep deletes 12 of 30 rows while the scan runs: their files are the sweep's, not
 	// orphans, so no guard trips and the scan deletes nothing itself.
 	outcome := orphanTestRun({files = 30, rows = 18, swept = 12})
@@ -365,9 +354,7 @@ testRouterOrphanScanDoesNotCountTheStartupSweepsFiles :: proc(t: ^testing.T) {
 
 @(test)
 testRouterOrphanScanDoesNotCountTheTombstonePassesFiles :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	// An operator removed 11 files in SQL while the server was down. They are the tombstone
 	// pass's, so the one real orphan beside them goes and nothing looks like a bad restore.
 	tombstoned := ATTACHMENT_ORPHAN_PURGE_FLOOR + 1

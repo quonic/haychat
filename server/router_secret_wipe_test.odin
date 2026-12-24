@@ -4,7 +4,6 @@ import "../common"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -157,9 +156,7 @@ routerSecretWipeTestReceive :: proc(
 // gets the code's hash.
 @(test)
 testClientRegisterWipesTheDecodedInviteCode :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -221,9 +218,7 @@ testClientRegisterWipesTheDecodedInviteCode :: proc(t: ^testing.T) {
 // which no handler decodes, so only the opened payload holds the marker).
 @(test)
 testRouterWipesTheOpenedPayload :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -288,9 +283,7 @@ testRouterWipesTheOpenedPayload :: proc(t: ^testing.T) {
 // to the database, and back from it to the members, with nothing given back that still held it.
 @(test)
 testRouterWipesTheTextOfMessages :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 
@@ -456,9 +449,7 @@ testStatementsWipeTheTextInTheirParameters :: proc(t: ^testing.T) {
 // page of reports on its way back to a handler.
 @(test)
 testRouterWipesWhatAReportDiscloses :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	client := routerSecretWipeTestSession(&h, 1, false)

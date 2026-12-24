@@ -639,9 +639,7 @@ testVoiceRelayPublishesStatsOnlyWhenTheyChange :: proc(t: ^testing.T) {
 // Channel 2 never reaches the router: handlePeerData hands it to the relay and queues nothing.
 @(test)
 testHandlePeerDataGivesVoiceDatagramsToTheRelayNotTheRouter :: proc(t: ^testing.T) {
-	_ = t
-	mainFd, networkFd := networkTestInitNetworkIPC("voice_relay_test_network")
-	defer networkTestResetIPCState()
+	mainFd, networkFd := networkTestInitNetworkIPC(t, "voice_relay_test_network")
 	peerManager := PeerManager_init()
 	defer PeerManager_deinit(&peerManager)
 
@@ -674,9 +672,7 @@ testHandlePeerDataGivesVoiceDatagramsToTheRelayNotTheRouter :: proc(t: ^testing.
 // whether or not a handler took them, so none linger in the queue or the popped message.
 @(test)
 testNetworkDrainHandsVoiceCommandsToTheRelay :: proc(t: ^testing.T) {
-	_ = t
-	mainFd, networkFd := networkTestInitNetworkIPC("voice_relay_drain_test_network")
-	defer networkTestResetIPCState()
+	mainFd, networkFd := networkTestInitNetworkIPC(t, "voice_relay_drain_test_network")
 
 	sink: VoiceRelayTestSink
 	relay: VoiceRelay

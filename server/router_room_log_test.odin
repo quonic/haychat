@@ -4,7 +4,6 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Router tests for encrypted rooms' member logs (router_room_log.odin, protocol 18) with
@@ -53,9 +52,7 @@ routerRoomLogTestEntry :: proc(fill: u8) -> []u8 {
 
 @(test)
 testRoomLogRouterAppendFansOutToMembersManagersAndTarget :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -134,9 +131,7 @@ testRoomLogRouterAppendFansOutToMembersManagersAndTarget :: proc(t: ^testing.T) 
 
 @(test)
 testRoomLogRouterRefusalsAndFetch :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -245,9 +240,7 @@ testRoomLogRouterRefusalsAndFetch :: proc(t: ^testing.T) {
 
 @(test)
 testRoomLogRouterServerRemovalSendsTheEntry :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -309,9 +302,7 @@ testRoomLogRouterServerRemovalSendsTheEntry :: proc(t: ^testing.T) {
 
 @(test)
 testRoomLogRouterRefusesPlaintextInEncryptedRooms :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -391,9 +382,7 @@ testRoomLogRouterRefusesPlaintextInEncryptedRooms :: proc(t: ^testing.T) {
 // room it could not change (12) in the admin's result.
 @(test)
 testRoomLogRouterBanSendsRemovalsAndFailedRooms :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()
@@ -501,9 +490,7 @@ testRoomLogRouterBanSendsRemovalsAndFailedRooms :: proc(t: ^testing.T) {
 // RemoveManager alone without one, and the admin's result counts the manager sets.
 @(test)
 testRoomLogRouterBanSendsManagerRemovals :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	clients := routerRoomAccessTestClients()

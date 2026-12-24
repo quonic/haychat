@@ -5,7 +5,6 @@ import "core:encoding/cbor"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-import "core:sync"
 import "core:testing"
 
 // Database change notifications in the router (#116, router_database_changes.odin): a
@@ -202,9 +201,7 @@ routerChangeTestAnswer :: proc(
 
 @(test)
 testRestrictionChangedInTheDatabaseReachesSessionsOnce :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -279,9 +276,7 @@ testRestrictionChangedInTheDatabaseReachesSessionsOnce :: proc(t: ^testing.T) {
 // after the action's answer and finds nothing left to do.
 @(test)
 testAdminRestrictionFansOutOnceWithItsNotification :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -339,9 +334,7 @@ testAdminRestrictionFansOutOnceWithItsNotification :: proc(t: ^testing.T) {
 // rooms' members, and the router's set drops it.
 @(test)
 testRestrictionLiftedInTheDatabaseJoinsPublicRooms :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	transports: [3]common.TransportState
@@ -378,9 +371,7 @@ testRestrictionLiftedInTheDatabaseJoinsPublicRooms :: proc(t: ^testing.T) {
 // again only the accounts whose restriction differs, and applies them.
 @(test)
 testChangeListenerResyncReadsWhatDiffers :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 

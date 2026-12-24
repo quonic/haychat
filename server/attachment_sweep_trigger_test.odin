@@ -2,7 +2,6 @@ package server
 
 import "../common"
 import "core:fmt"
-import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -54,9 +53,7 @@ sweepTriggerAnswer :: proc(h: ^RouterTestHarness, requestID: u64) {
 // The timer the trigger makes due: both passes at the first tick, then once an hour.
 @(test)
 testAttachmentPassesRunAtStartupAndHourly :: proc(t: ^testing.T) {
-	_ = t
-	sync.mutex_lock(&routerTestMutex)
-	defer sync.mutex_unlock(&routerTestMutex)
+	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
 	both := []common.DatabaseAttachmentAction{.Sweep, .TombstoneFiles}
@@ -88,10 +85,8 @@ testAttachmentSweepTriggerIsAbsentFromNormalBuilds :: proc(t: ^testing.T) {
 // passes once, and a sweep that is in flight is waited for.
 @(test)
 testAttachmentSweepTriggerRunsTheHourlyPasses :: proc(t: ^testing.T) {
-	_ = t
 	when HAYCHAT_TEST_SWEEP {
-		sync.mutex_lock(&routerTestMutex)
-		defer sync.mutex_unlock(&routerTestMutex)
+		routerTestLock(t)
 		h := routerTestHarness_init()
 		defer routerTestHarness_deinit(&h)
 		both := []common.DatabaseAttachmentAction{.Sweep, .TombstoneFiles}
