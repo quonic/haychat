@@ -100,6 +100,7 @@ KeyBackupForm :: struct {
 	restored:         bool,
 	// Tests set cheaper ones; zero is KEY_BACKUP_ARGON2ID.
 	parameters:       KeyBackupParameters,
+	contentH:         f32, // the section's height as last drawn, for its scrollbar
 }
 
 // Waits for a running job, so nothing of it outlives State.

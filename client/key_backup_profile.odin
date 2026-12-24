@@ -1,7 +1,6 @@
 package client
 
 import "../common"
-import "core:crypto"
 import "core:fmt"
 import "core:os"
 import "core:slice"
