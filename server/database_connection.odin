@@ -32,13 +32,16 @@ import "pg"
 // - A database host that goes silent has not closed the connection. The statement under way
 //   waits, and every later request behind it, until TCP gives the connection up, about 30 s after
 //   the last sign of life (DATABASE_CONNECTION_OPTIONS). While the host still answers TCP and
-//   only PostgreSQL does not, nothing gives up: there is no limit on a statement's time.
+//   only PostgreSQL does not, the statement's own limit ends it (#291, database_statement.odin).
 // - DatabaseReopener opens the next connection on a thread of its own, so a connect that takes
 //   its whole timeout delays no refusal. Before the worker gets the connection it holds the
 //   server lock again and the database is the one from before at this server's schema version
 //   (databaseReopenDecide). If another server has taken the lock and keeps it, or the database is
 //   not the same any more, this server must not go on: it stops with a line that says why and
 //   exits non-zero, and its service manager starts it again the ordinary way.
+// - A session this server lost can keep the lock for minutes, when PostgreSQL cannot end it (a disk
+//   that hangs). There is no second server then, and a new start would find the same session, so
+//   the server stays: its clients and voice calls go on, requests are refused, and it waits.
 // - The router hears of both (DatabaseConnectionChanged) and, once the connection is back, reads
 //   again what it keeps in memory (router_database_connection.odin).
 
@@ -106,9 +109,11 @@ DatabaseConnectionFailed :: struct {
 	error: string,
 }
 
-// text on one line, its runs of white space folded: libpq's messages have several. Owned.
+// text on one line, its runs of white space folded: libpq's messages have several. Asked for the
+// rest of an answer when the connection has gone, libpq adds that there is no socket to what it
+// said of the loss, which is left out. Owned.
 databaseErrorLine :: proc(text: string) -> string {
-	fields := strings.fields(text)
+	fields := strings.fields(strings.trim_suffix(strings.trim_space(text), "\ninvalid socket"))
 	defer delete(fields)
 	return strings.join(fields, " ")
 }
@@ -133,14 +138,18 @@ databaseSleepUnlessStopped :: proc(stop: ^bool, duration: time.Duration) -> bool
 
 DATABASE_SERVER_LOCK_SQL :: "SELECT pg_try_advisory_lock($1::bigint)::text"
 
-// Who holds the lock $1 in this database, for the operator, and whether it is the session $2 that
-// started at $3 (empty for none). pg_locks shows a bigint key as its two halves.
+// When the session of a pg_stat_activity row began, which tells it from another one that got its
+// process ID. No setting of a session changes the text.
+@(private = "file")
+DATABASE_BACKEND_START_SQL :: "extract(epoch FROM backend_start)::text"
+
+// Who holds the lock $1 in this database: the process ID, two columns for the operator, and
+// DATABASE_BACKEND_START_SQL. pg_locks shows a bigint key as its two halves.
 DATABASE_SERVER_LOCK_HOLDER_SQL ::
 	"SELECT l.pid::text, COALESCE(host(a.client_addr), 'a local socket'), " +
 	"COALESCE(date_trunc('second', a.backend_start)::text, 'an unknown time'), " +
-	"COALESCE(l.pid = $2::integer AND a.backend_start = NULLIF($3, '')::timestamptz, " +
-	"false)::text " +
-	"FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid " +
+	DATABASE_BACKEND_START_SQL +
+	" FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid " +
 	"WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 " +
 	"AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) " +
 	"AND l.classid::bigint = (($1::bigint >> 32) & 4294967295) " +
@@ -168,7 +177,7 @@ DatabaseServerLockHolder :: struct {
 	// "PostgreSQL session 123 from 10.0.0.2 since 2026-12-24 10:00:00+00"; owned. Empty when
 	// nobody holds the lock any more, or PostgreSQL would not say.
 	session: string,
-	// The session this server lost with its connection, which PostgreSQL has not ended yet.
+	// A session this server lost with its connection, which PostgreSQL has not ended yet.
 	own:     bool,
 }
 
@@ -180,14 +189,14 @@ DatabaseServerLockOutcome :: enum {
 }
 
 // Takes the server lock key for conn's session, trying for at most limit while another session
-// holds it. previous is the session this server lost, if it had one: it may hold the lock a
-// little longer. detail and holder are owned.
+// holds it. lost are the sessions this server lost: one of them may hold the lock still. detail
+// and holder are owned.
 databaseTakeServerLock :: proc(
 	conn: pg.Conn,
 	key: i64,
 	limit: time.Duration,
 	stop: ^bool,
-	previous := DatabaseSession{},
+	lost: []DatabaseSession = nil,
 ) -> (
 	outcome: DatabaseServerLockOutcome,
 	holder: DatabaseServerLockHolder,
@@ -211,11 +220,11 @@ databaseTakeServerLock :: proc(
 		case .Held:
 			return .Held, {}, ""
 		case .GiveUp:
-			return .Refused, databaseServerLockHolder(conn, keyParam, previous), ""
+			return .Refused, databaseServerLockHolder(conn, keyParam, lost), ""
 		case .Wait:
 		}
 		if !waiting {
-			current := databaseServerLockHolder(conn, keyParam, previous)
+			current := databaseServerLockHolder(conn, keyParam, lost)
 			defer delete(current.session)
 			// Without a holder the lock was given back since: the next attempt takes it, and
 			// there is nothing to report.
@@ -235,19 +244,11 @@ databaseTakeServerLock :: proc(
 databaseServerLockHolder :: proc(
 	conn: pg.Conn,
 	keyParam: cstring,
-	previous: DatabaseSession,
+	lost: []DatabaseSession,
 ) -> (
 	holder: DatabaseServerLockHolder,
 ) {
-	pidParam := databaseIntParam(previous.backendPID)
-	defer delete(pidParam)
-	startParam := strings.clone_to_cstring(previous.backendStart)
-	defer delete(startParam)
-	params := [?][^]byte {
-		transmute([^]byte)keyParam,
-		transmute([^]byte)pidParam,
-		transmute([^]byte)startParam,
-	}
+	params := [?][^]byte{transmute([^]byte)keyParam}
 	result := databaseExecParams(conn, DATABASE_SERVER_LOCK_HOLDER_SQL, params[:])
 	defer pg.clear(result)
 	if result == nil || pg.result_status(result) != .Tuples_OK || pg.n_tuples(result) == 0 {
@@ -259,7 +260,16 @@ databaseServerLockHolder :: proc(
 		cstring(pg.get_value(result, 0, 1)),
 		cstring(pg.get_value(result, 0, 2)),
 	)
-	holder.own = databaseGetBool(result, 0, 3)
+	backendPID := databaseGetIntOrZero(result, 0, 0)
+	backendStart := databaseGetText(result, 0, 3)
+	defer delete(backendStart)
+	for session in lost {
+		if len(backendStart) > 0 &&
+		   session.backendPID == backendPID &&
+		   session.backendStart == backendStart {
+			holder.own = true
+		}
+	}
 	return holder
 }
 
@@ -271,43 +281,33 @@ databaseServerLockWaitLine :: proc(
 	if holder.own {
 		return fmt.aprintf(
 			"[Database] The session this server lost still holds the server lock (%s); waiting " +
-			"up to %v for PostgreSQL to end it",
+			"for PostgreSQL to end it. If it does not, restart PostgreSQL",
 			holder.session,
-			limit,
 		)
 	}
 	return fmt.aprintf(
-		"[Database] Another HayChat server uses this database (%s); waiting up to %v for it to " +
-		"stop",
+		"[Database] Another HayChat server uses this database, or PostgreSQL has not ended the " +
+		"session of one that stopped (%s); waiting up to %v",
 		holder.session,
 		limit,
 	)
 }
 
-// Why a server that found the lock taken does not start, or go on. Owned.
+// Why a server that found the lock taken does not start, or go on. Which of the two it is, only
+// the operator can tell: a server that stopped leaves the same session as one that runs. Owned.
 databaseServerLockRefusal :: proc(
 	config: ServerConfig,
 	holder: DatabaseServerLockHolder,
 ) -> string {
-	if holder.own {
-		return fmt.aprintf(
-			"the session this server lost still holds the server lock on the database " +
-			"%s@%s:%d/%s (%s), and PostgreSQL has not ended it",
-			config.databaseUser,
-			config.databaseURL,
-			config.databasePort,
-			config.databaseName,
-			holder.session,
-		)
-	}
 	return fmt.aprintf(
-		"another HayChat server is running on the database %s@%s:%d/%s (%s); a database serves " +
-		"one server at a time, so stop the other one first",
+		"another HayChat server is running on the database %s@%s:%d/%s, or PostgreSQL has not " +
+		"ended the session of one that stopped (%s); a database serves one server at a time, so " +
+		"stop the other one first, or restart PostgreSQL if there is none",
 		config.databaseUser,
 		config.databaseURL,
 		config.databasePort,
 		config.databaseName,
-		len(holder.session) > 0 ? holder.session : "PostgreSQL did not name its session",
+		len(holder.session) > 0 ? holder.session : "PostgreSQL did not name it",
 	)
 }
 
@@ -316,7 +316,7 @@ databaseServerLockRefusal :: proc(
 // The worker's session, and which database it is in.
 DatabaseSession :: struct {
 	backendPID:   int,
-	backendStart: string, // owned
+	backendStart: string, // DATABASE_BACKEND_START_SQL; owned
 	// The cluster and the database in it: another cluster, or a database dropped and made again
 	// under the same name, differs. Owned.
 	database:     string,
@@ -331,8 +331,9 @@ DatabaseSession_deinit :: proc(session: ^DatabaseSession) {
 
 @(private = "file")
 DATABASE_SESSION_COLUMNS_SQL ::
-	"SELECT pg_backend_pid()::text, COALESCE((SELECT backend_start::text FROM " +
-	"pg_stat_activity WHERE pid = pg_backend_pid()), ''), pg_is_in_recovery()::text, " +
+	"SELECT pg_backend_pid()::text, COALESCE((SELECT " +
+	DATABASE_BACKEND_START_SQL +
+	" FROM pg_stat_activity WHERE pid = pg_backend_pid()), ''), pg_is_in_recovery()::text, " +
 	"(SELECT oid::text FROM pg_database WHERE datname = current_database())"
 DATABASE_SESSION_SQL ::
 	DATABASE_SESSION_COLUMNS_SQL +
@@ -341,10 +342,10 @@ DATABASE_SESSION_SQL ::
 DATABASE_SESSION_WITHOUT_CLUSTER_SQL :: DATABASE_SESSION_COLUMNS_SQL
 
 databaseReadSession :: proc(conn: pg.Conn) -> (session: DatabaseSession, err: string) {
-	result := pg.exec(conn, DATABASE_SESSION_SQL)
+	result := databaseExec(conn, DATABASE_SESSION_SQL)
 	if pg.result_status(result) != .Tuples_OK && pg.status(conn) == .Ok {
 		pg.clear(result)
-		result = pg.exec(conn, DATABASE_SESSION_WITHOUT_CLUSTER_SQL)
+		result = databaseExec(conn, DATABASE_SESSION_WITHOUT_CLUSTER_SQL)
 	}
 	defer pg.clear(result)
 	if pg.result_status(result) != .Tuples_OK || pg.n_tuples(result) != 1 {
@@ -357,24 +358,29 @@ databaseReadSession :: proc(conn: pg.Conn) -> (session: DatabaseSession, err: st
 	return session, ""
 }
 
-// The session $1 that started at $2: a process ID alone may be another session's by now.
+// The session $1 that started at $2: a process ID alone may be another session's by now. A row
+// means that PostgreSQL still has it. It never ends the session that asks.
 DATABASE_END_SESSION_SQL ::
-	"SELECT pg_terminate_backend(pid) FROM pg_stat_activity " +
-	"WHERE pid = $1::integer AND backend_start = $2::timestamptz AND pid <> pg_backend_pid()"
+	"SELECT CASE WHEN pid <> pg_backend_pid() THEN pg_terminate_backend(pid) END " +
+	"FROM pg_stat_activity WHERE pid = $1::integer AND " +
+	DATABASE_BACKEND_START_SQL +
+	" = $2"
 
-// Ends the lost session if PostgreSQL still has it: when only the network failed, it holds the
-// server lock until its keepalives give up. A failure is no matter: the wait for the lock covers
-// it.
-databaseEndSession :: proc(conn: pg.Conn, session: DatabaseSession) {
+// Ends a lost session if PostgreSQL still has it: when only the network failed, it holds the
+// server lock until its keepalives give up. gone when PostgreSQL has it no more; a failure tells
+// nothing, and is no matter: the wait for the lock covers it.
+databaseEndSession :: proc(conn: pg.Conn, session: DatabaseSession) -> (gone: bool) {
 	if session.backendPID <= 0 || len(session.backendStart) == 0 {
-		return
+		return true
 	}
 	pidParam := databaseIntParam(session.backendPID)
 	defer delete(pidParam)
 	startParam := strings.clone_to_cstring(session.backendStart)
 	defer delete(startParam)
 	params := [?][^]byte{transmute([^]byte)pidParam, transmute([^]byte)startParam}
-	pg.clear(databaseExecParams(conn, DATABASE_END_SESSION_SQL, params[:]))
+	result := databaseExecParams(conn, DATABASE_END_SESSION_SQL, params[:])
+	defer pg.clear(result)
+	return pg.result_status(result) == .Tuples_OK && pg.n_tuples(result) == 0
 }
 
 // Whether the connection still stands, without a round trip: an idle connection's socket has
@@ -459,6 +465,9 @@ DatabaseReopener :: struct {
 	lockKey:  i64,
 	lockWait: time.Duration,
 	previous: DatabaseSession, // the lost session, taken over from the worker
+	// Every session PostgreSQL may still have and this server does not: previous, and those of
+	// attempts that were given up. Only their process ID and start.
+	lost:     [dynamic]DatabaseSession,
 	stop:     bool,
 	thread:   ^thread.Thread,
 	done:     bool,
@@ -493,7 +502,47 @@ databaseReopenerRun :: proc(reopener: ^DatabaseReopener) {
 	}
 }
 
-// Takes the server lock for a new connection, before anything else, and checks what it finds.
+// Takes the server lock for a new connection. While a session this server lost holds it, no other
+// server does, so the wait for that one has no limit; each round asks PostgreSQL again to end it
+// and logs that it waits. reason (owned) explains Refused and Failed.
+@(private = "file")
+databaseReopenTakeLock :: proc(
+	conn: pg.Conn,
+	reopener: ^DatabaseReopener,
+) -> (
+	outcome: DatabaseServerLockOutcome,
+	reason: string,
+) {
+	unnamed := 0
+	for {
+		#reverse for &session, index in reopener.lost {
+			if databaseEndSession(conn, session) {
+				DatabaseSession_deinit(&session)
+				unordered_remove(&reopener.lost, index)
+			}
+		}
+		holder: DatabaseServerLockHolder
+		outcome, holder, reason = databaseTakeServerLock(
+			conn,
+			reopener.lockKey,
+			reopener.lockWait,
+			&reopener.stop,
+			reopener.lost[:],
+		)
+		defer delete(holder.session)
+		if outcome != .Refused {
+			return outcome, reason
+		}
+		// Nobody named: the lock was given back just then, or the connection went. Not twice.
+		unnamed = len(holder.session) == 0 ? unnamed + 1 : 0
+		if !holder.own && unnamed != 1 {
+			return .Refused, databaseServerLockRefusal(reopener.config^, holder)
+		}
+	}
+}
+
+// Takes the server lock for a new connection, before it uses the database, and checks what it
+// finds.
 @(private = "file")
 databaseReopenCheck :: proc(
 	conn: pg.Conn,
@@ -503,30 +552,39 @@ databaseReopenCheck :: proc(
 	step: DatabaseReopenStep,
 	reason: string,
 ) {
-	databaseSessionKeepalive(conn)
-	databaseEndSession(conn, reopener.previous)
-	outcome, holder, detail := databaseTakeServerLock(
-		conn,
-		reopener.lockKey,
-		reopener.lockWait,
-		&reopener.stop,
-		reopener.previous,
-	)
-	defer delete(holder.session)
-	switch outcome {
-	case .Held:
-	case .Stopped:
-		return {}, .Retry, ""
-	case .Refused:
-		return {}, .Stop, databaseServerLockRefusal(reopener.config^, holder)
-	case .Failed:
-		return databaseReopenFailed(conn, detail)
+	// PostgreSQL may freeze again right here, and whoever stops the server must not wait for it.
+	databaseStatementLimits = {
+		conn      = conn,
+		statement = reopener.config.databaseStatementLimit,
+		stop      = &reopener.stop,
 	}
-	sessionErr, schemaErr: string
+	defer databaseStatementLimits = {}
+	databaseSessionKeepalive(conn)
+	sessionErr: string
 	session, sessionErr = databaseReadSession(conn)
 	if len(sessionErr) > 0 {
 		return databaseReopenFailed(conn, sessionErr)
 	}
+	// Before it takes the lock: if PostgreSQL stops answering from here on, this session is given
+	// up as well, and the next attempt must know it for the server's own.
+	append(
+		&reopener.lost,
+		DatabaseSession {
+			backendPID = session.backendPID,
+			backendStart = strings.clone(session.backendStart),
+		},
+	)
+	if outcome, reason := databaseReopenTakeLock(conn, reopener); outcome != .Held {
+		DatabaseSession_deinit(&session)
+		#partial switch outcome {
+		case .Refused:
+			return {}, .Stop, reason
+		case .Failed:
+			return databaseReopenFailed(conn, reason)
+		}
+		return {}, .Retry, ""
+	}
+	schemaErr: string
 	schema: DatabaseMigrationState
 	schema, schemaErr = databaseMigrationReadState(conn)
 	if len(schemaErr) > 0 {
@@ -570,6 +628,13 @@ databaseReopenerStart :: proc(worker: ^DatabaseWorker) -> ^DatabaseReopener {
 	reopener.lockWait = worker.lockWait
 	reopener.previous = worker.session
 	worker.session = {}
+	append(
+		&reopener.lost,
+		DatabaseSession {
+			backendPID = reopener.previous.backendPID,
+			backendStart = strings.clone(reopener.previous.backendStart),
+		},
+	)
 	// The caller's context, so what the thread allocates is freed with the same allocator; it
 	// never uses the temporary allocator.
 	reopener.thread = thread.create_and_start_with_poly_data(
@@ -578,11 +643,22 @@ databaseReopenerStart :: proc(worker: ^DatabaseWorker) -> ^DatabaseReopener {
 		context,
 	)
 	if reopener.thread == nil {
-		DatabaseSession_deinit(&reopener.previous)
+		DatabaseReopener_deinit(reopener)
 		free(reopener)
 		return nil
 	}
 	return reopener
+}
+
+@(private = "file")
+DatabaseReopener_deinit :: proc(reopener: ^DatabaseReopener) {
+	DatabaseSession_deinit(&reopener.session)
+	DatabaseSession_deinit(&reopener.previous)
+	for &session in reopener.lost {
+		DatabaseSession_deinit(&session)
+	}
+	delete(reopener.lost)
+	delete(reopener.failure)
 }
 
 // Joins the thread (within the connect timeout while it is connecting) and frees the reopener
@@ -595,9 +671,7 @@ databaseReopenerStop :: proc(reopener: ^DatabaseReopener) {
 	if reopener.conn != nil {
 		pg.finish(reopener.conn)
 	}
-	DatabaseSession_deinit(&reopener.session)
-	DatabaseSession_deinit(&reopener.previous)
-	delete(reopener.failure)
+	DatabaseReopener_deinit(reopener)
 	free(reopener)
 }
 
@@ -638,7 +712,7 @@ DatabaseWorker_deinit :: proc(worker: ^DatabaseWorker) {
 
 // The settings are a safety net: a server that refuses them (none known) still works.
 databaseSessionKeepalive :: proc(conn: pg.Conn) {
-	pg.clear(pg.exec(conn, DATABASE_SESSION_KEEPALIVE_SQL))
+	pg.clear(databaseExec(conn, DATABASE_SESSION_KEEPALIVE_SQL))
 }
 
 // The worker's start: connects, takes the server lock before it reads or changes anything, brings
@@ -694,9 +768,13 @@ databaseWorkerStart :: proc(worker: ^DatabaseWorker, stop: ^bool) -> string {
 }
 
 // The connection is gone: says so once, tells the router, and starts to open the next one.
+// abandoned (owned) says why when the server gave it up itself.
 @(private = "file")
-databaseWorkerConnectionLost :: proc(worker: ^DatabaseWorker) {
-	reason := databaseErrorLine(string(pg.error_message(worker.conn)))
+databaseWorkerConnectionLost :: proc(worker: ^DatabaseWorker, abandoned := "") {
+	reason := abandoned
+	if len(reason) == 0 {
+		reason = databaseErrorLine(string(pg.error_message(worker.conn)))
+	}
 	defer delete(reason)
 	fmt.printfln(
 		"[Database] Lost the database connection; refusing requests until it is back: %s",
@@ -760,7 +838,7 @@ databaseWorkerTick :: proc(worker: ^DatabaseWorker) {
 	IPC_Client_send(worker.ipcFd, DatabaseConnectionChanged{connected = true})
 }
 
-// Runs one request, once, or refuses it.
+// Runs one request, once and within its limits, or refuses it.
 databaseWorkerAnswer :: proc(
 	worker: ^DatabaseWorker,
 	request: common.DatabaseQueryRequest,
@@ -769,11 +847,21 @@ databaseWorkerAnswer :: proc(
 	if worker.conn == nil {
 		return databaseErrorResponse(strings.clone(DATABASE_UNAVAILABLE_MESSAGE))
 	}
+	databaseStatementLimits = databaseRequestLimits(
+		worker.conn,
+		request,
+		worker.config.databaseStatementLimit,
+	)
 	response := databaseExecuteRequest(worker.conn, request)
+	limits := databaseStatementLimits
+	databaseStatementLimits = {}
 	if pg.status(worker.conn) == .Ok {
 		return response
 	}
-	databaseWorkerConnectionLost(worker)
+	databaseWorkerConnectionLost(
+		worker,
+		limits.expired ? databaseAbandonedReason(limits, request) : "",
+	)
 	if response.success {
 		return response // it was answered; the connection went after that
 	}

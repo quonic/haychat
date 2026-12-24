@@ -39,7 +39,7 @@ attachmentTestRefs :: proc() -> [2]common.AttachmentRef {
 }
 
 // A live plaintext room message from the peer listing listed, signed by privateKey over
-// signedRefs (the v2 label when there are any).
+// signedRefs (the v2 or v3 label when there are any).
 attachmentTestDeliver :: proc(
 	state: ^State,
 	messageID: int,
@@ -139,6 +139,27 @@ testRoomMessageFilesNeedTheirSendersSignature :: proc(t: ^testing.T) {
 		30,
 	)
 	assert(found && !changed && len(files) == 2, "expected State_messageFiles to find them")
+	assert(files[1].width == 0 && files[1].height == 0, "expected no size where none is stated")
+
+	// With a picture's size the message is signed as v3 (protocol 52).
+	sized := refs
+	sized[1].width, sized[1].height = 600, 400
+	attachmentTestDeliver(&state, 34, "", peerKey, serverKey, sized[:], sized[:])
+	picture := attachmentTestEntry(&state, 34)
+	assert(
+		picture != nil &&
+		picture.security.protection == .Plain &&
+		len(picture.files) == 2 &&
+		picture.files[0].width == 0 &&
+		picture.files[1].width == 600 &&
+		picture.files[1].height == 400,
+		fmt.tprintf("expected the message shown with its picture's size, got %v", picture^),
+	)
+	listed := headlessAttachmentsJSON(picture.files[:])
+	assert(
+		listed[1].width == 600 && listed[1].height == 400,
+		"expected the harness to print the size",
+	)
 
 	// A list the server changed, or added to a v1 message, fails the signature: not shown.
 	tampered := refs
@@ -146,7 +167,13 @@ testRoomMessageFilesNeedTheirSendersSignature :: proc(t: ^testing.T) {
 	attachmentTestDeliver(&state, 31, "two", peerKey, serverKey, refs[:], tampered[:])
 	attachmentTestDeliver(&state, 32, "plain", peerKey, serverKey, nil, refs[:1])
 	attachmentTestDeliver(&state, 33, "dropped", peerKey, serverKey, refs[:], refs[:1])
-	for messageID in ([]int{31, 32, 33}) {
+	// So does a size it added, took away or changed.
+	turned := sized
+	turned[1].width, turned[1].height = 400, 600
+	attachmentTestDeliver(&state, 35, "added", peerKey, serverKey, refs[:], sized[:])
+	attachmentTestDeliver(&state, 36, "taken", peerKey, serverKey, sized[:], refs[:])
+	attachmentTestDeliver(&state, 37, "changed", peerKey, serverKey, sized[:], turned[:])
+	for messageID in ([]int{31, 32, 33, 35, 36, 37}) {
 		entry := attachmentTestEntry(&state, messageID)
 		assert(
 			entry != nil &&
@@ -189,6 +216,8 @@ testSealedMessageFilesMustMatchTheOuterList :: proc(t: ^testing.T) {
 			size      = refs[index].size,
 			name      = refs[index].name,
 			mediaType = refs[index].mediaType,
+			width     = u16(600 * index),
+			height    = u16(400 * index),
 		}
 		layout, _ := common.attachmentEncryptedLayout(refs[index].size)
 		outer[index] = {
@@ -209,6 +238,13 @@ testSealedMessageFilesMustMatchTheOuterList :: proc(t: ^testing.T) {
 		files[1].removed &&
 		files[1].removalKind == .Missing,
 		"expected the sealed fields, the stored size and the server's removed flag",
+	)
+	assert(
+		files[0].width == 0 &&
+		files[0].height == 0 &&
+		files[1].width == 600 &&
+		files[1].height == 400,
+		"expected the sizes of the pictures from inside the seal",
 	)
 	// The server listed other blobs, another order, more or fewer, or another size.
 	swapped := [2]common.AttachmentRef{outer[1], outer[0]}
@@ -279,6 +315,8 @@ testMessagesNameOnlyTheirConversationsUploads :: proc(t: ^testing.T) {
 			sha256 = refs[0].sha256,
 			name = strings.clone("a.txt"),
 			mediaType = strings.clone("text/plain"),
+			width = 640,
+			height = 480,
 		},
 		UploadedAttachment {
 			serverID = 7,
@@ -291,6 +329,8 @@ testMessagesNameOnlyTheirConversationsUploads :: proc(t: ^testing.T) {
 			sha256 = refs[1].sha256,
 			name = strings.clone("b.txt"),
 			mediaType = strings.clone("text/plain"),
+			width = 30,
+			height = 4000,
 		},
 	)
 	plain, _, plainError := State_attachmentsForMessage(&state, 7, 3, 0, {refs[0].blobId}, false)
@@ -299,7 +339,9 @@ testMessagesNameOnlyTheirConversationsUploads :: proc(t: ^testing.T) {
 		len(plain) == 1 &&
 		plain[0].name == "a.txt" &&
 		plain[0].sha256 == refs[0].sha256 &&
-		plain[0].size == 1000,
+		plain[0].size == 1000 &&
+		plain[0].width == 640 &&
+		plain[0].height == 480,
 		"expected a complete plaintext reference",
 	)
 	outer, entries, sealedError := State_attachmentsForMessage(
@@ -318,9 +360,13 @@ testMessagesNameOnlyTheirConversationsUploads :: proc(t: ^testing.T) {
 		outer[0].sha256 == {} &&
 		outer[0].name == "" &&
 		entries[0].key == {0 = 9} &&
-		entries[0].size == 2000,
+		entries[0].size == 2000 &&
+		entries[0].width == 30 &&
+		entries[0].height == 4000,
 		"expected an outer reference and a sealed entry with the key",
 	)
+	// The server would learn it from the outer one.
+	assert(outer[0].width == 0 && outer[0].height == 0, "expected no size outside the seal")
 	refusals := [?]struct {
 		roomID, recipientID: int,
 		blobIds:             []common.AttachmentBlobID,

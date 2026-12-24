@@ -120,7 +120,7 @@ State_roomMessagesKeysChanged :: proc(state: ^State, serverID: int) {
 
 // Signs content for roomID as this profile (protocol 22). errorMessage (static) says why it
 // cannot be sent. attachments (protocol 27, borrowed for the send) are signed with it under
-// the v2 label, and the content may then be empty.
+// the v2 or v3 label (e2ee.odin), and the content may then be empty.
 State_signRoomChat :: proc(
 	state: ^State,
 	serverID, roomID: int,
