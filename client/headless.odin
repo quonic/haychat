@@ -2282,10 +2282,12 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"video-loss", 1, 0, .None, "video-loss FRACTION",
 		"drops that share of received video datagrams (a -define:HAYCHAT_TEST_FAULTS=true " +
 		"build, whose environment can set it at start)", headlessCommandVideoLoss},
-	{"attach-upload", 1, 0, .Required, "attach-upload ROOM_ID|@USER_ID [--unchecked] FILE...",
+	{"attach-upload", 1, 0, .Required,
+		"attach-upload ROOM_ID|@USER_ID [--unchecked] [--as-is] FILE...",
 		"uploads a file to a room or a direct conversation; attachment_progress, then " +
 		"attachment_done with its blobID (or attachment_error); --unchecked leaves the size " +
-		"and quota checks to the server", headlessCommandAttachUpload},
+		"and quota checks to the server, --as-is sends a photo with its location and camera " +
+		"details", headlessCommandAttachUpload},
 	{"attach-resume", 1, 0, .None, "attach-resume BLOB",
 		"continues an upload this process started at the offset the server acknowledged",
 		headlessCommandAttachResume},

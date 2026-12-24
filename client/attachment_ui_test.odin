@@ -77,6 +77,40 @@ testSuggestedSaveNamesAreSanitized :: proc(t: ^testing.T) {
 	)
 }
 
+// Also times core:time cannot hold, and a text that is no time.
+@(test)
+testRemovalTimesReachEveryYear :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	cases := [?][2]string {
+		{"2026-12-24 09:05:59.123456+00", "2026-12-24 09:05 UTC"},
+		{"2026-12-24 09:05:59+02:30", "2026-12-24 06:35 UTC"},
+		{"1970-01-01 00:00:00+00", "1970-01-01 00:00 UTC"},
+		{"1969-12-31 23:59:59+00", "1969-12-31 23:59 UTC"},
+		{"2000-02-29 12:00:00+00", "2000-02-29 12:00 UTC"},
+		{"1600-02-29 23:15:00+00", "1600-02-29 23:15 UTC"},
+		{"0001-01-01 00:00:00+00", "0001-01-01 00:00 UTC"},
+		{"2300-03-01 00:30:00+01", "2300-02-28 23:30 UTC"},
+		{"9999-12-31 23:59:59+00", "9999-12-31 23:59 UTC"},
+		{"infinity", "infinity"},
+	}
+	for entry in cases {
+		got := attachmentRemovalTimeText(entry[0])
+		assert(
+			got == entry[1],
+			fmt.tprintf("expected %q shown as %q, got %q", entry[0], entry[1], got),
+		)
+	}
+	// A key backup's file may name any second at all.
+	for seconds in ([?]i64{min(i64), -62_135_596_801, 253_402_300_800, max(i64)}) {
+		got := formatUnixTimeUTC(seconds)
+		assert(
+			got == "an unknown time",
+			fmt.tprintf("expected second %d of no year from 1 to 9999, got %q", seconds, got),
+		)
+	}
+}
+
 @(test)
 testComposerSendGateWaitsForUploads :: proc(t: ^testing.T) {
 	_ = t
@@ -130,6 +164,13 @@ testComposerSendGateWaitsForUploads :: proc(t: ^testing.T) {
 	assert(
 		blocked && reason == "Retry or remove the file that could not be uploaded to send",
 		fmt.tprintf("expected Retry named for one file, got %q", reason),
+	)
+	// A photo whose details could not be found asks its question before any Retry.
+	again[1].retry = .AsItIs
+	blocked, reason = composerSendGate(again, false)
+	assert(
+		blocked && reason == PHOTO_DETAILS_GATE_TEXT,
+		fmt.tprintf("expected the photo's question, got %q", reason),
 	)
 	// Several messages may have given their files back to one draft.
 	many: [common.ATTACHMENTS_PER_MESSAGE_MAX + 1]^ComposerFile
@@ -347,6 +388,8 @@ testUploadRetryIsDecidedByReason :: proc(t: ^testing.T) {
 		{common.ATTACHMENT_MISMATCH_MESSAGE, .Again},
 		{common.ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE, .Again},
 		{ATTACHMENT_UPLOAD_STOPPED_TEXT, .Again},
+		{PHOTO_CHANGED_MESSAGE, .Again},
+		{PHOTO_DETAILS_UNREADABLE_MESSAGE, .AsItIs},
 	}
 	for entry in cases {
 		assert(
