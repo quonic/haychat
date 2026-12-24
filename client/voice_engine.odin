@@ -101,8 +101,11 @@ VOICE_SPEAKER_GAIN_MAX :: f32(2)
 VOICE_SAMPLES_PER_MS :: common.VOICE_SAMPLE_RATE / 1000
 // The echo reference of a device sink (#171): a ring of what SDL will play, written where each
 // speaker's frame will be played and read (fed to the echo canceller) as the clock reaches it.
-// 320 ms, a whole number of 10 ms frames, covers SDL's queue (VOICE_PLAYBACK_TARGET_FRAMES)
-// many times over.
+// It holds what is not read yet (less than 10 ms and a tick), SDL's queue and the frame that goes
+// behind it. The queue follows the device's buffer (VoiceEngine_playout), so 320 ms, a whole
+// number of 10 ms frames, are enough for buffers up to about 13,400 samples, or 6,400 when the
+// voice thread comes up to 160 ms late (VoiceEngine_beginEchoReference). SDL's usual buffer has
+// 1024. Beyond that, only the end of the queue is missing from the reference.
 VOICE_ECHO_REFERENCE_SAMPLES :: 32 * webrtcapm.FRAME_SIZE
 // The simulated echo path of a file or null sink (VoiceEchoSimulation, tests and the harness):
 // up to 500 ms of what was played.
@@ -339,7 +342,7 @@ VoiceEngineStats :: struct {
 	speakersExpired: u64,
 	// Received frames decoded for playout (normal decodes), and how long they waited between
 	// arriving and being decoded: the jitter buffer's delay. A device sink adds the SDL
-	// stream's queue (up to VOICE_PLAYBACK_TARGET_FRAMES) on top.
+	// stream's queue (VOICE_PLAYBACK_TARGET_FRAMES, more for a large device buffer) on top.
 	playoutDelayFrames:  u64,
 	playoutDelayTotalMS: f64,
 	playoutDelayMaxMS:   f64,

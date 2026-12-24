@@ -242,7 +242,7 @@ testJitterBufferKeepsThePlaceOfALateFrame :: proc(t: ^testing.T) {
 	assert(jb.stats.held == 1, "expected no waiting for a frame that a newer one overtook")
 }
 
-// Waiting adds delay, so a spurt has a limit for it. Later spurts start at their own depth, and
+// Waiting adds delay, so a spurt has a budget for it. Later spurts start at their own depth, and
 // a long one may wait again after a while, because clocks drift.
 @(test)
 testJitterBufferLimitsTheDelayOfLateFrames :: proc(t: ^testing.T) {

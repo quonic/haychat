@@ -1000,11 +1000,12 @@ voice thread, each tick:
 - `END_OF_SPURT`, or more than 10 frames with nothing arriving, ends the spurt. The next
   frame starts a new one.
 - Changed in December 2026: a frame that is missing while nothing newer has arrived is
-  concealed without moving `playoutSeq`, so it still plays when it was only late (at most 5
-  frames of added delay in a spurt). And the loop above moves a frame that is not there yet,
-  pre-roll included, only when the device's next pull needs it. Before, the queue below took the
-  pre-roll at once, so the 60 ms and the 40 ms in the sum below were the same time, and 1 to 20 ms
-  were left for late frames (`docs/voice-manual-test.md`, Late Frames).
+  concealed without moving `playoutSeq`, so it still plays when it was only late (in a spurt at
+  most 5 frames of added delay at once, and one more every 50 s). And the loop above moves a
+  frame that is not there yet, pre-roll included, only when the device's next pull needs it.
+  Before, the queue below took the pre-roll at once, so the 60 ms and the 40 ms in the sum below
+  were the same time, and 1 to 20 ms were left for late frames (`docs/voice-manual-test.md`,
+  Late Frames).
 - The SDL stream adds its own buffering. Keep `GetAudioStreamQueued` around 2 frames
   (40 ms), so the expected end-to-end delay is about: 20 ms frame + about 5 ms encode/tick +
   network + 60 ms jitter + 40 ms output + device buffer ≈ **130–150 ms plus network**. The

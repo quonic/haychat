@@ -24,10 +24,12 @@ JITTER_MAX_PLC_RUN :: 5
 // slower, or the sender's clock runs a little slower than the playback device's. The buffer then
 // conceals once and keeps its place, so the frame still plays and every later one has 20 ms more
 // to arrive. Without that, frames that come a few milliseconds late are all lost until the
-// spurt ends. At most this many frames of added delay, ...
+// spurt ends. The delay this adds stays until the spurt ends. It is at most this many frames at
+// once, ...
 JITTER_MAX_HELD_FRAMES :: 5
-// ... of which one is forgotten after this many played frames (50 s): clocks that differ by up to
-// 400 ppm need one every 50 s, and that adds no delay, because it only makes up for the drift.
+// ... and one more every 50 s, because one is forgotten after this many played frames. Clocks that
+// differ by up to 400 ppm need that one, and there it adds no delay, only makes up for the drift.
+// Where the path becomes slower for minutes, the delay of an open microphone grows with it.
 JITTER_HELD_DECAY_FRAMES :: 2500
 // Arrivals measured before the depth adapts; until then it stays at JITTER_DEFAULT_DEPTH.
 JITTER_MIN_SAMPLES_TO_ADAPT :: 16

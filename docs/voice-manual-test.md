@@ -306,10 +306,19 @@ that did not play as sent:
 | 1024, clocks 50 ppm apart, 30 minutes | 6.1 → 0 % | 7.4 → 0 % | 68 → 53 ms |
 
 The delay is from sending a frame to when SDL plays it, with 10 ms for the network and without
-the device's own buffer. It grows only where frames came late or got lost, by at most 100 ms, or
-in one very long spurt by 20 ms more every 50 s when frames come later still. The next talk
-spurt starts at the usual depth again. With a buffer of 2048 samples the old queue was too small
-and ran empty for 3.7 s of every minute; it now follows the buffer's size and does not.
+the device's own buffer. It grows only where frames came late or got lost, by at most 100 ms at
+once and 20 ms more every 50 s, and stays until the spurt ends. The next talk spurt starts at the
+usual depth again. With a buffer of 2048 samples the old queue was too small and ran empty for
+3.7 s of every minute; it now follows the buffer's size and does not.
+
+An open microphone is one long spurt, so there the delay does not come down again. In a simulation
+with a buffer of 1024 samples, one stall of 100 ms raised it by about 60 ms for the rest of the
+spurt. On a path that became 20 ms slower every minute for 15 minutes it ended at about 325 ms,
+without a lost frame.
+
+When the last frame of a talk is lost and the next talk starts a few frames later, the buffer
+waits for frames that were never sent. That takes at most five frames of the budget and ends at the
+next real pause.
 
 With two real clients on SDL's disk driver, as in the live proof, on a machine with 48 threads at
 a load average of 110 to 180, 44 talks of 4 s with each client side by side:
