@@ -588,7 +588,35 @@ State_downloadMessageAttachment :: proc(
 	if index < 0 || index >= len(files) {
 		return 0, "The message has no such file"
 	}
-	file := files[index]
+	return State_downloadFile(state, serverID, files[index], path)
+}
+
+// Downloads file index of a verified report this account handles (#267) into path.
+State_downloadMessageReportFile :: proc(
+	state: ^State,
+	serverID, reportID, index: int,
+	path: string,
+) -> (
+	transferID: int,
+	errorMessage: string,
+) {
+	file := State_messageReportFile(state, serverID, reportID, index)
+	if file == nil {
+		return 0, "The report has no such file"
+	}
+	return State_downloadFile(state, serverID, file^, path)
+}
+
+@(private = "file")
+State_downloadFile :: proc(
+	state: ^State,
+	serverID: int,
+	file: MessageFile,
+	path: string,
+) -> (
+	transferID: int,
+	errorMessage: string,
+) {
 	if file.removed {
 		return 0, common.attachmentRemovedMessage(file.removalKind)
 	}

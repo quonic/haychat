@@ -528,6 +528,11 @@ viewServerSettings :: proc(
 		state.serverSettings.error = strings.clone(roomLogError)
 	}
 	runVideoAdminAction(state, videoAdminAction)
+	if reportsError := runMessageReportsAction(state, ctx, serverID, adminAction.reports);
+	   len(reportsError) > 0 {
+		delete(state.serverSettings.error)
+		state.serverSettings.error = strings.clone(reportsError)
+	}
 	if adminAction.registration.kind != .None {
 		runRegistrationAdminAction(
 			state,
@@ -648,6 +653,7 @@ AdminSectionActionKind :: enum u8 {
 @(private = "file")
 AdminSectionAction :: struct {
 	registration: RegistrationAdminAction,
+	reports:      MessageReportsAction,
 	kind:        AdminSectionActionKind,
 	confirmKind: AdminConfirmKind,
 	userID:      int,
@@ -732,6 +738,12 @@ viewAdminSection :: proc(
 		viewAdminStatus(ctx, column, view)
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
+
+	// #267: first, because somebody waits for an answer to these.
+	reportsAction := viewMessageReports(state, ctx, column, serverID)
+	if view.showReports {
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
+	}
 
 	if view.showMembers {
 		serverSettingsLabel(ctx, column, "Members")
@@ -915,6 +927,7 @@ viewAdminSection :: proc(
 	}
 
 	if !view.showRooms {
+		action.reports = reportsAction
 		return
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
@@ -1005,6 +1018,7 @@ viewAdminSection :: proc(
 	if len(view.rooms) == 0 {
 		serverSettingsWrapped(ctx, column, "No rooms yet.", ctx.theme.fgMuted)
 	}
+	action.reports = reportsAction
 	return
 }
 

@@ -2618,3 +2618,176 @@ testRoomChainsUnopenableWrapIsRejectedAndAnswersRepeatLater :: proc(t: ^testing.
 		"expected the answer again after ROOM_CHAIN_REANSWER_MS",
 	)
 }
+
+// #267: bob reports alice's message and her edit of it. An admin who is not in the room, holds
+// no chain and has never met alice opens exactly those two with the keys bob disclosed, once
+// alice's key arrived; with any other key, or under any other claim, nothing is shown.
+@(test)
+testRoomChainsReportsOpenOneVersionForAnAdmin :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	messageReportTestBegin(t, ROOM_CHAIN_TEST_SERVER)
+	defer free_all(context.temp_allocator)
+	server, room := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	roomChainTestEditPair(&pair)
+	assert(State_editRoomMessage(alice, server, room, 100, "hello, edited") == "", "expected an edit")
+	edit := roomChainTestLast(.SealedEdit)
+	roomChainTestSend(alice, "second")
+	secondSent := roomChainTestLast(.SealedMessage)
+	for state in ([]^State{alice, bob}) {
+		roomChainTestDeliverEdit(state, edit, 1)
+		roomChainTestDeliverMessage(state, secondSent, 101)
+	}
+
+	report :: proc(
+		state: ^State,
+		messageID, version: int,
+		forgeKey := false,
+	) -> common.ClientReportMessagePayload {
+		source, errorMessage := State_messageReportSource(
+			state,
+			ROOM_CHAIN_TEST_SERVER,
+			.Room,
+			ROOM_CHAIN_TEST_ROOM,
+			messageID,
+		)
+		defer MessageReportSource_deinit(&source)
+		assert(
+			errorMessage == "" && len(source.versions) > version,
+			fmt.tprintf("expected version %d of %d, got %q", version, messageID, errorMessage),
+		)
+		errorMessage = State_reportMessage(
+			state,
+			&source,
+			source.versions[version].clientMessageID,
+			"rude",
+			forgeKey,
+		)
+		assert(errorMessage == "", errorMessage)
+		return messageReportTestLast(.ClientReportMessage).report
+	}
+	original := report(bob, 100, 0)
+	edited := report(bob, 100, 1)
+	second := report(bob, 101, 0)
+	forged := report(bob, 101, 0, forgeKey = true)
+	entry := roomChainTestEntry(bob, 100)
+	assert(
+		string(original.sealed) == string(entry.sealed) &&
+		string(edited.sealed) == string(edit.request.bytes) &&
+		original.content == "" &&
+		original.signature == {} &&
+		original.messageKey != {} &&
+		original.messageKey != edited.messageKey &&
+		original.messageKey != second.messageKey &&
+		forged.messageKey != second.messageKey,
+		"expected the sealed bytes with a key of their own for each version",
+	)
+
+	carol := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_CAROL)
+	defer State_deinit(&carol)
+	account := ClientTransportRuntimeEvent {
+		kind     = .AccountUpdated,
+		serverID = server,
+		isAdmin  = true,
+		nickname = strings.clone("carol"),
+	}
+	roomChainTestApply(&carol, &account)
+	entryOf :: proc(
+		report: common.ClientReportMessagePayload,
+		id: int,
+	) -> common.MessageReportEntry {
+		return messageReportTestEntry(report, id, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB)
+	}
+	clear(&roomChainTestFetched)
+	messageReportTestPage(&carol, server, entryOf(edited, 2), entryOf(original, 1), openCount = 2)
+	for id in 1 ..= 2 {
+		row, _ := State_messageReportRow(&carol, server, id)
+		assert(
+			row.check == .Pending && row.text == "",
+			fmt.tprintf("expected report %d to wait for alice's key, got %v", id, row.check),
+		)
+	}
+	assert(
+		len(roomChainTestFetched) == 1 && roomChainTestFetched[0] == ROOM_CHAIN_TEST_ALICE,
+		fmt.tprintf("expected alice's key fetched once, got %v", roomChainTestFetched),
+	)
+	roomChainTestPin(&carol, roomChainTestBundle(alice, ROOM_CHAIN_TEST_ALICE))
+	for text, index in ([]string{"hello room", "hello, edited"}) {
+		row, _ := State_messageReportRow(&carol, server, index + 1)
+		assert(
+			row.check == .Verified && row.settledLate && row.text == text,
+			fmt.tprintf("expected %q verified, got %v %v", text, row.check, row.verdict),
+		)
+	}
+	assert(
+		roomChainTestEntry(&carol, 100) == nil,
+		"expected a report to put nothing in carol's transcript",
+	)
+
+	roomChainTestPin(&carol, roomChainTestBundle(bob, ROOM_CHAIN_TEST_BOB))
+	Case :: struct {
+		entry:   common.MessageReportEntry,
+		verdict: common.MessageReportVerdict,
+		what:    string,
+	}
+	cases := make([dynamic]Case, 0, 10, context.temp_allocator)
+	append(&cases, Case{entryOf(second, 9), .Verified, "the second message"})
+	append(&cases, Case{entryOf(forged, 9), .WrongKey, "a forged key"})
+	otherKey := entryOf(second, 9)
+	otherKey.messageKey = original.messageKey
+	append(&cases, Case{otherKey, .WrongKey, "the key of another message of the chain"})
+	noKey := entryOf(second, 9)
+	noKey.messageKey = {}
+	append(&cases, Case{noKey, .WrongKey, "no key"})
+	changed := entryOf(second, 9)
+	changed.sealed[len(changed.sealed) - size_of(common.SignatureBytes) - 1] ~= 1
+	append(&cases, Case{changed, .NotSigned, "changed ciphertext"})
+	bobsName := entryOf(second, 9)
+	bobsName.senderId = ROOM_CHAIN_TEST_BOB
+	append(&cases, Case{bobsName, .NotSigned, "bob's name"})
+	otherRoom := entryOf(second, 9)
+	otherRoom.roomId = ROOM_CHAIN_TEST_OTHER_ROOM
+	append(&cases, Case{otherRoom, .NotSigned, "another room"})
+	editAsMessage := entryOf(edited, 9)
+	editAsMessage.originalClientMessageId = editAsMessage.clientMessageId
+	append(&cases, Case{editAsMessage, .WrongVersion, "an edit as a message"})
+	movedEdit := entryOf(edited, 9)
+	movedEdit.originalClientMessageId = second.clientMessageId
+	append(&cases, Case{movedEdit, .WrongVersion, "an edit of another message"})
+	messageAsEdit := entryOf(second, 9)
+	messageAsEdit.originalClientMessageId = original.clientMessageId
+	append(&cases, Case{messageAsEdit, .WrongVersion, "a message as an edit"})
+	for &c in cases {
+		messageReportTestPage(&carol, server, c.entry, openCount = 1)
+		row, _ := State_messageReportRow(&carol, server, 9)
+		view := buildMessageReportsView(&carol, server)
+		verified := c.verdict == .Verified
+		assert(
+			row.verdict == c.verdict &&
+			(row.check == .Verified) == verified &&
+			(row.text == "second") == verified &&
+			(len(row.text) == 0) != verified &&
+			view.rows[0].showText == verified,
+			fmt.tprintf("%s: expected %v, got %v %q", c.what, c.verdict, row.verdict, row.text),
+		)
+	}
+
+	// The server lists a file the sealed message does not name: the text stands, the files are
+	// not offered.
+	extra := entryOf(second, 9)
+	file := common.AttachmentRef{size = 100}
+	file.blobId[0] = 1
+	append(&extra.attachments, file)
+	messageReportTestPage(&carol, server, extra, openCount = 1)
+	view := buildMessageReportsView(&carol, server)
+	assert(
+		view.rows[0].showText &&
+		view.rows[0].filesNote == common.ATTACHMENT_LIST_CHANGED_MESSAGE &&
+		len(view.rows[0].files) == 0 &&
+		State_messageReportFile(&carol, server, 9, 0) == nil,
+		fmt.tprintf("expected the changed file list said, got %v", view.rows[0]),
+	)
+}

@@ -1452,3 +1452,152 @@ testDirectSealedEditsOpenWithThePinnedKeys :: proc(t: ^testing.T) {
 		"expected an edit's envelope shown as a message to fail",
 	)
 }
+
+// #267: bob reports alice's encrypted direct message and her edit of it. The report holds the
+// part of the envelope alice signed and the key of that one envelope; an admin who is neither
+// of them opens it with alice's pin, and not under another recipient, key or sender.
+@(test)
+testDirectReportsOpenOneEnvelopeForAnAdmin :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	testHoldLock(t, &messageChangeSendBridgeTestMutex, proc() {
+		messageChangeSendBridge = ClientServerTransport_sendMessageChange
+		for &send in dmTestEditSends {
+			common.ClientEditDirectMessagePayload_deinit(&send)
+		}
+		delete(dmTestEditSends)
+		dmTestEditSends = nil
+	})
+	messageChangeSendBridge = dmTestEditBridge
+	messageReportTestBegin(t, DM_E2EE_TEST_SERVER)
+	defer free_all(context.temp_allocator)
+	server := DM_E2EE_TEST_SERVER
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	aliceBundle := [1]common.UserKeyBundle{dmTestBundle(&alice, DM_E2EE_TEST_ALICE)}
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	dmTestApplyKeys(&bob, aliceBundle[:])
+	send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello bob")
+	for state in ([]^State{&alice, &bob}) {
+		dmTestApplyMessage(
+			state,
+			10,
+			DM_E2EE_TEST_ALICE,
+			DM_E2EE_TEST_BOB,
+			send.clientMessageID,
+			envelope,
+		)
+	}
+	assert(
+		State_editDirectMessage(&alice, server, DM_E2EE_TEST_BOB, 10, "hello bob, edited") == "",
+		"expected the edit sent",
+	)
+	edit := dmTestEditSends[0]
+	dmTestApplyEdit(
+		&bob,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		10,
+		1,
+		edit.clientMessageId,
+		edit.envelope,
+	)
+
+	source, errorMessage := State_messageReportSource(
+		&bob,
+		server,
+		.Direct,
+		DM_E2EE_TEST_ALICE,
+		10,
+	)
+	defer MessageReportSource_deinit(&source)
+	assert(
+		errorMessage == "" && len(source.versions) == 2,
+		fmt.tprintf("expected both versions, got %q %d", errorMessage, len(source.versions)),
+	)
+	_, ownError := State_messageReportSource(&alice, server, .Direct, DM_E2EE_TEST_BOB, 10)
+	assert(ownError == MESSAGE_REPORT_OWN_TEXT, "expected alice not to report her own message")
+	reports: [2]common.ClientReportMessagePayload
+	for version, index in source.versions {
+		sendError := State_reportMessage(&bob, &source, version.clientMessageID, "")
+		assert(sendError == "", sendError)
+		reports[index] = messageReportTestLast(.ClientReportMessage).report
+	}
+	assert(
+		reports[0].kind == .Direct &&
+		reports[0].conversationId == DM_E2EE_TEST_ALICE &&
+		len(reports[0].sealed) > 0 &&
+		len(reports[0].sealed) < len(envelope) &&
+		strings.contains(string(envelope), string(reports[0].sealed)) &&
+		reports[0].messageKey != {} &&
+		reports[0].messageKey != reports[1].messageKey,
+		"expected the signed part of the envelope without its wraps, and a key for each version",
+	)
+
+	carol := dmTestState(serverKey, DM_E2EE_TEST_CAROL)
+	defer State_deinit(&carol)
+	account := ClientTransportRuntimeEvent {
+		kind     = .AccountUpdated,
+		serverID = server,
+		isAdmin  = true,
+		nickname = strings.clone("carol"),
+	}
+	State_applyRuntimeEvent(&carol, &account)
+	ClientTransportRuntimeEvent_deinit(&account)
+	dmTestApplyKeys(&carol, aliceBundle[:])
+	bobIdentity := bobBundle[0].identityPublicKey
+	entryOf :: proc(
+		report: common.ClientReportMessagePayload,
+		id: int,
+		recipient: common.IdentityPublicKeyBytes,
+	) -> common.MessageReportEntry {
+		return messageReportTestEntry(
+			report,
+			id,
+			DM_E2EE_TEST_ALICE,
+			DM_E2EE_TEST_BOB,
+			recipient,
+		)
+	}
+	otherKey := entryOf(reports[0], 3, bobIdentity)
+	otherKey.messageKey = reports[1].messageKey
+	otherRecipient := entryOf(reports[0], 4, aliceBundle[0].identityPublicKey)
+	otherSide := entryOf(reports[0], 5, bobIdentity)
+	otherSide.recipientId = DM_E2EE_TEST_CAROL
+	messageReportTestPage(
+		&carol,
+		server,
+		otherSide,
+		otherRecipient,
+		otherKey,
+		entryOf(reports[1], 2, bobIdentity),
+		entryOf(reports[0], 1, bobIdentity),
+		openCount = 5,
+	)
+	expected := [?]struct {
+		verdict: common.MessageReportVerdict,
+		text:    string,
+	} {
+		{.Verified, "hello bob"},
+		{.Verified, "hello bob, edited"},
+		{.WrongKey, ""},
+		{.NotSigned, ""},
+		{.NotSigned, ""},
+	}
+	for want, index in expected {
+		row, _ := State_messageReportRow(&carol, server, index + 1)
+		assert(
+			row.verdict == want.verdict && row.text == want.text,
+			fmt.tprintf("report %d: expected %v, got %v %q", index + 1, want, row.verdict, row.text),
+		)
+	}
+	view := buildMessageReportsView(&carol, server)
+	assert(
+		view.rows[4].place == "Direct message" &&
+		len(view.rows[4].deleteMessage.label) == 0 &&
+		view.rows[4].close.enabled,
+		fmt.tprintf("expected no delete for a direct message, got %v", view.rows[4]),
+	)
+}

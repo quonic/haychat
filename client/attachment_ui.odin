@@ -396,6 +396,8 @@ AttachmentFileRef :: struct {
 	conversationID: int,
 	messageID:      int,
 	index:          int,
+	// #267: the file of a report this account handles, whose message it may not have.
+	reportID:       int,
 }
 
 @(private = "file")
@@ -408,6 +410,10 @@ attachmentRefRoomPeer :: proc(ref: AttachmentFileRef) -> (roomID, peerUserID: in
 
 // The file ref names (borrowed from State), and whether its message lists it.
 State_attachmentFile :: proc(state: ^State, ref: AttachmentFileRef) -> (^MessageFile, bool) {
+	if ref.reportID > 0 {
+		file := State_messageReportFile(state, ref.serverID, ref.reportID, ref.index)
+		return file, file != nil
+	}
 	roomID, peerUserID := attachmentRefRoomPeer(ref)
 	files, changed, found := State_messageFiles(
 		state,
@@ -557,16 +563,28 @@ State_attachmentSaveChosen :: proc(state: ^State, ref: AttachmentFileRef, path: 
 	if save == nil {
 		return
 	}
-	roomID, peerUserID := attachmentRefRoomPeer(ref)
-	transferID, errorMessage := State_downloadMessageAttachment(
-		state,
-		ref.serverID,
-		roomID,
-		peerUserID,
-		ref.messageID,
-		ref.index,
-		path,
-	)
+	transferID: int
+	errorMessage: string
+	if ref.reportID > 0 {
+		transferID, errorMessage = State_downloadMessageReportFile(
+			state,
+			ref.serverID,
+			ref.reportID,
+			ref.index,
+			path,
+		)
+	} else {
+		roomID, peerUserID := attachmentRefRoomPeer(ref)
+		transferID, errorMessage = State_downloadMessageAttachment(
+			state,
+			ref.serverID,
+			roomID,
+			peerUserID,
+			ref.messageID,
+			ref.index,
+			path,
+		)
+	}
 	save = State_attachmentSave(state, ref)
 	delete(save.path)
 	save.path = strings.clone(path)
@@ -843,6 +861,7 @@ buildFileCardViews :: proc(
 	conversationID, messageID: int,
 	files: []MessageFile,
 	allocator := context.temp_allocator,
+	reportID := 0,
 ) -> []FileCardView {
 	if len(files) == 0 {
 		return nil
@@ -867,7 +886,7 @@ buildFileCardViews :: proc(
 			cards[index] = card
 			continue
 		}
-		ref := AttachmentFileRef{serverID, kind, conversationID, messageID, index}
+		ref := AttachmentFileRef{serverID, kind, conversationID, messageID, index, reportID}
 		if save := State_attachmentSave(state, ref); save != nil {
 			switch save.status {
 			case .Choosing:
@@ -1297,6 +1316,7 @@ State_pollFileDialogs :: proc(state: ^State) -> bool {
 				conversationID,
 				target.messageID,
 				target.index,
+				target.reportID,
 			}
 			switch {
 			case len(answer.error) > 0:
@@ -1347,5 +1367,6 @@ attachmentSaveDialogTarget :: proc(ref: AttachmentFileRef) -> FileDialogTarget {
 		peerUserID = peerUserID,
 		messageID = ref.messageID,
 		index = ref.index,
+		reportID = ref.reportID,
 	}
 }

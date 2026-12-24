@@ -187,7 +187,6 @@ headlessDrainTransferEvents :: proc(harness: ^HeadlessHarness) {
 	}
 }
 
-@(private = "file")
 headlessTransferWorker :: proc(
 	harness: ^HeadlessHarness,
 	command: ^HeadlessParsedCommand,

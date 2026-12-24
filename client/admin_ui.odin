@@ -415,6 +415,8 @@ AdminSectionView :: struct {
 	// requests, and the pending count for the badge (D18).
 	registration: RegistrationAdminView,
 	pendingCount: int,
+	// #267 (message_report_ui.odin): this account handles reports.
+	showReports:  bool,
 }
 
 // The Admin section for serverID; visible only to an admin of it. Strings borrow from State
@@ -433,6 +435,7 @@ buildAdminSectionView :: proc(
 	view.visible = true
 	view.registration = buildRegistrationAdminView(state, serverID, allocator)
 	view.pendingCount = State_pendingRegistrationCount(state, serverID)
+	view.showReports = State_handlesMessageReports(state, serverID)
 	view.showMembers = isAdmin
 	view.showRoles = isAdmin
 	view.canManageRooms = State_hasPermission(state, serverID, .ManageRooms)

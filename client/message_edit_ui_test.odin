@@ -299,9 +299,11 @@ testMessageMenuOffersEditAndDelete :: proc(t: ^testing.T) {
 			"your own room message",
 		)
 		State_openContextMenu(&state, MessageMenuTarget{server, .Room, room, 11}, {})
-		want := "Copy message,Copy name,Quote,|Send message to sender"
+		want := "Copy message,Copy name,Quote,|Send message to sender,|Report message…"
 		if isAdmin {
-			want = "Copy message,Copy name,Quote,|Send message to sender,|Delete message…!"
+			want =
+				"Copy message,Copy name,Quote,|Send message to sender,|Report message…," +
+				"Delete message…!"
 		}
 		messageEditUITestExpect(t, messageEditUITestEntries(&state), want, "someone else's")
 		State_openContextMenu(
@@ -324,7 +326,7 @@ testMessageMenuOffersEditAndDelete :: proc(t: ^testing.T) {
 		messageEditUITestExpect(
 			t,
 			messageEditUITestEntries(&state),
-			"Copy message,Copy name,Quote",
+			"Copy message,Copy name,Quote,|Report message…",
 			"the peer's direct message",
 		)
 
@@ -418,13 +420,13 @@ testMessageMenuFollowsManageMessages :: proc(t: ^testing.T) {
 		return messageEditUITestEntries(state)
 	}
 	MINE :: "Copy message,Copy name,Quote,|Edit message,Delete message…!"
-	PLAIN :: "Copy message,Copy name,Quote,|Send message to sender"
+	PLAIN :: "Copy message,Copy name,Quote,|Send message to sender,|Report message…"
 	messageEditUITestExpect(t, entries(&state, 71), PLAIN, "a plain member")
 	grant(&state, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
 	messageEditUITestExpect(
 		t,
 		entries(&state, 71),
-		PLAIN + ",|Delete message…!",
+		PLAIN + ",Delete message…!",
 		"someone else's message with ManageMessages",
 	)
 	messageEditUITestExpect(t, entries(&state, 72), PLAIN, "an admin's message")

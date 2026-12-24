@@ -223,6 +223,8 @@ ContextMenuAction :: enum u8 {
 	VideoUnfocus,
 	VideoWatch,
 	VideoStopWatching,
+	// Message reports (#267): somebody else's message, to the people who moderate.
+	ReportMessage,
 }
 
 // Item keys of the Invite to room… list: this plus the room ID, above every action's value.
@@ -764,6 +766,7 @@ contextMenuVoiceParticipant :: proc(
 // holder of ManageMessages (#154) on someone else's room message (D5). A tombstone gets neither;
 // an own message that cannot be edited now (a sealed one that did not open, a room this account
 // may not send in, not connected) shows Edit message disabled.
+// #267: Report message… on somebody else's, disabled when nothing about it could be proven.
 @(private = "file")
 contextMenuAppendMessageChangeEntries :: proc(
 	state: ^State,
@@ -798,6 +801,25 @@ contextMenuAppendMessageChangeEntries :: proc(
 		)
 		return
 	}
+	// #267: only words this client verified can prove anything, so an entry that cannot work
+	// says so in the menu.
+	blocked := State_messageReportBlocked(
+		state,
+		target.serverID,
+		target.kind,
+		target.conversationID,
+		target.messageID,
+	)
+	notVerified := blocked == MESSAGE_REPORT_NOT_VERIFIED_TEXT
+	append(
+		entries,
+		ContextMenuEntry {
+			action = .ReportMessage,
+			label = notVerified ? "Report message (not verified)" : "Report message…",
+			enabled = len(blocked) == 0,
+			separatorBefore = true,
+		},
+	)
 	if rights.canAdminDelete {
 		append(
 			entries,
@@ -806,7 +828,6 @@ contextMenuAppendMessageChangeEntries :: proc(
 				label = "Delete message…",
 				enabled = true,
 				danger = true,
-				separatorBefore = true,
 			},
 		)
 	}
@@ -1036,6 +1057,16 @@ State_runContextMenuAction :: proc(
 			State_openDirectConversation(state, target.serverID, message.senderID)
 		case .EditMessage:
 			if failure := State_beginMessageEdit(
+				state,
+				target.serverID,
+				target.kind,
+				target.conversationID,
+				target.messageID,
+			); len(failure) > 0 {
+				State_setChatStatus(state, failure)
+			}
+		case .ReportMessage:
+			if failure := State_openMessageReportDialog(
 				state,
 				target.serverID,
 				target.kind,

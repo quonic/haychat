@@ -305,7 +305,7 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 	entry := attachmentTestEntry(&state, 40)
 	assert(entry != nil && len(entry.files) == 2, "expected the message with its two files")
 
-	ref := AttachmentFileRef{UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, 0}
+	ref := AttachmentFileRef{UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, 0, 0}
 	cards := buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
 	assert(
 		len(cards) == 2 &&
@@ -463,7 +463,7 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 	)
 	_, removedSave := State_beginAttachmentSave(
 		&state,
-		AttachmentFileRef{UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, 1},
+		AttachmentFileRef{UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, 1, 0},
 	)
 	assert(removedSave == common.ATTACHMENT_REMOVED_MESSAGE, "expected a removed file not saved")
 
@@ -524,7 +524,7 @@ testRemoveAttachmentConfirmation :: proc(t: ^testing.T) {
 	serverKey, peerKey := testMessageSigner(&state, UI_TEST_SERVER, ATTACHMENT_TEST_PEER)
 	refs := attachmentTestRefs()
 	attachmentTestDeliver(&state, 41, "with files", peerKey, serverKey, refs[:], refs[:])
-	ref := AttachmentFileRef{UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 41, 0}
+	ref := AttachmentFileRef{UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 41, 0, 0}
 
 	// Not an admin: the confirmation does not open.
 	assert(!State_openAttachmentRemoveDialog(&state, ref), "expected members not to remove files")

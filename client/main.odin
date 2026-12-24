@@ -88,6 +88,9 @@ State :: struct {
 	messageEditComposer:            MessageEditComposer,
 	messageDeleteDialog:            MessageDeleteDialog,
 	editHistory:                    EditHistoryPopover,
+	// #267 (message_report_ui.odin): the Report message… dialog. The reports this account handles
+	// are in ServerConnection.messageReports.
+	messageReportDialog:            MessageReportDialog,
 	// Wakes the UI loop when the worker queues events; kept so the worker can be restarted
 	// after a settings change.
 	networkWake:                    NetworkWorkerEventQueuedProc,
@@ -304,6 +307,7 @@ State_deinit :: proc(state: ^State) {
 	ClientNetworkWorker_stop(state.networkWorker)
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
+	State_messageReportUIDeinit(state)
 	State_attachmentsDeinit(state)
 	Config_deinit(&state.config)
 	ClientTransportCatalog_deinit(&state.serverTransports)

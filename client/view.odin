@@ -28,6 +28,8 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	// #76 M3: the Delete message… confirmation, and under it a message's edit history, which
 	// takes a press inside it before the widgets under it see one.
 	defer viewMessageDeleteDialog(state, ctx)
+	// #267: the Report message… dialog.
+	defer viewMessageReportDialog(state, ctx)
 	defer viewEditHistoryPopover(state, ctx)
 	viewEditHistoryBeginFrame(state, ctx)
 	// Under the context menu, above everything else.
