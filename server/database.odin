@@ -618,8 +618,9 @@ databaseExecuteListRoomMemberUserIDs :: proc(
 // message is sealed, with the size and, for plaintext, the hash the message names); the insert
 // stores the count and the bound CTE binds the blobs to the new message, all in this statement.
 //
-// Protocol 30 (#76): a client message ID or chain index the sender already used for an edit
-// (chat_message_edits) stores nothing either, like one used for a message: a duplicate.
+// Protocol 30 (#76): a client message ID or chain index the sender already used for an edit,
+// also one since deleted (#155, DATABASE_USED_ROOM_EDITS_SQL), stores nothing either, like one
+// used for a message: a duplicate.
 DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2), " +
 	"perms AS (SELECT " + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$2" +
@@ -651,7 +652,8 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"(SELECT count(*) FROM bind_in)::smallint " +
 	"WHERE EXISTS (SELECT 1 FROM member) AND EXISTS (SELECT 1 FROM chat) " +
 	"AND (SELECT ok FROM may_send) AND (SELECT ok FROM may_attach) " +
-	"AND (SELECT ok FROM bind_ok) AND NOT EXISTS (SELECT 1 FROM chat_message_edits e " +
+	"AND (SELECT ok FROM bind_ok) AND NOT EXISTS (SELECT 1 FROM " +
+	DATABASE_USED_ROOM_EDITS_SQL + " e " +
 	"WHERE e.sender_user_id = $2 AND (e.client_message_id = decode($5::text, 'hex') " +
 	"OR ($4::text <> '' AND e.chain_id = decode($7::text, 'hex') " +
 	"AND e.chain_index = $8::integer))) ON CONFLICT DO NOTHING RETURNING id, created_at), " +

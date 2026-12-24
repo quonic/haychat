@@ -927,7 +927,9 @@ testDirectMessageSQLChecksRecipientInOneStatement :: proc(t: ^testing.T) {
 		strings.contains(
 			DATABASE_POST_DIRECT_MESSAGE_SQL,
 			"FROM recipient WHERE (SELECT ok FROM allowed) AND (SELECT ok FROM bind_ok) " +
-			"AND NOT EXISTS (SELECT 1 FROM direct_message_edits e",
+			"AND NOT EXISTS (SELECT 1 FROM " +
+			DATABASE_USED_DIRECT_EDITS_SQL +
+			" e WHERE e.sender_user_id = $1::bigint",
 		),
 		"expected the post statement to insert only for an existing recipient other than self",
 	)

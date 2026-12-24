@@ -684,3 +684,237 @@ testDirectMessageEditsAndDeletesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	assert(fetched.outcome == .Applied && len(fetched.edits) == 0, "expected no edits after it")
 }
+
+// #155: a deleted message's edits are gone, but the client message IDs and chain indexes they
+// used stay refused for new messages and new edits, of plaintext and sealed room messages and
+// of direct messages, and no fetch, count or history ever shows the reservation.
+@(test)
+testRemovedEditsStayReservedAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "removed_edits")
+	alice := databaseSQLTestCreateUser(conn, "removed-alice")
+	bob := databaseSQLTestCreateUser(conn, "removed-bob")
+	room := messageEditSQLTestRoom(conn, "removed-room")
+	for user in ([]int{alice, bob}) {
+		messageEditSQLTestJoin(conn, room, user)
+	}
+
+	// Plaintext in a room.
+	first, firstID := messageEditSQLTestPost(conn, room, alice, "first")
+	kept, keptID := messageEditSQLTestPost(conn, room, alice, "kept")
+	editID := databaseTestClientMessageID()
+	otherEditID := databaseTestClientMessageID()
+	for id in ([]common.ClientMessageID{editID, otherEditID}) {
+		stored := messageEditSQLTestEdit(conn, alice, room, first, firstID, "secret", editID = id)
+		assert(stored.outcome == .Applied, "expected an edit stored")
+	}
+	deleted := messageEditSQLTestDelete(conn, alice, room, first, firstID)
+	assert(deleted.outcome == .Applied, "expected the delete")
+	leftovers := databaseAdminTestValue(
+		conn,
+		"SELECT (SELECT count(*) FROM chat_message_edits) || '/' || " +
+		"(SELECT count(*) FROM chat_message_removed_edits WHERE chain_id IS NULL) || '/' || " +
+		"(SELECT count(*) FROM chat_message_removed_edits r " +
+		"WHERE r::text LIKE '%' || encode('secret'::bytea, 'hex') || '%' " +
+		"OR r::text LIKE '%secret%')",
+	)
+	assert(
+		leftovers == "0/2/0",
+		fmt.tprintf("expected two bare reservations and no edit, got %s", leftovers),
+	)
+	for id in ([]common.ClientMessageID{editID, otherEditID}) {
+		reused, _ := messageEditSQLTestPost(conn, room, alice, "reused", clientMessageID = id)
+		assert(reused == 0, "expected a removed edit's ID refused for a new message")
+		outcome :=
+			messageEditSQLTestEdit(conn, alice, room, kept, keptID, "x", editID = id).outcome
+		assert(
+			outcome == .Duplicate,
+			fmt.tprintf("expected a removed edit's ID refused for an edit, got %v", outcome),
+		)
+	}
+	// IDs belong to their sender: bob may use the same one.
+	bobs, _ := messageEditSQLTestPost(conn, room, bob, "bob's own", clientMessageID = editID)
+	assert(bobs > 0, "expected another sender's message with that ID stored")
+	fetched := messageEditSQLTestRun(
+		conn,
+		common.DatabaseMessageChangeRequest {
+			action = .FetchRoomEdits,
+			actorUserId = bob,
+			roomId = room,
+			messageId = first,
+		},
+	)
+	assert(len(fetched.edits) == 0, "expected no edit history on the tombstone")
+	history := messageEditSQLTestHistory(conn, room, bob)
+	assert(
+		strings.has_prefix(history, fmt.tprintf("%d::0::true:true:0,", first)),
+		fmt.tprintf("expected a tombstone without edits, got %s", history),
+	)
+
+	// Sealed edits also hold a chain index.
+	sealedRoom := messageEditSQLTestRoom(conn, "removed-sealed")
+	databaseDefaultRoomTestExec(
+		conn,
+		"make it an encrypted room at log version 1",
+		fmt.tprintf("UPDATE rooms SET encrypted = true, log_version = 1 WHERE id = %d", sealedRoom),
+	)
+	messageEditSQLTestJoin(conn, sealedRoom, alice)
+	chain := common.ChainID{}
+	chain[0] = 7
+	postSealed :: proc(
+		conn: pg.Conn,
+		roomID, senderID, chainIndex: int,
+		chain: common.ChainID,
+		clientMessageID: common.ClientMessageID,
+	) -> int {
+		sealed := []u8{1, 2, 3}
+		request := common.DatabasePostRoomChatMessageRequest {
+			roomId          = roomID,
+			senderId        = senderID,
+			sealed          = sealed,
+			clientMessageId = clientMessageID,
+			epoch           = 1,
+			chainId         = chain,
+			chainIndex      = chainIndex,
+		}
+		response := databaseExecuteRequest(conn, request)
+		defer IPC__database_query_response_deinit(response)
+		posted, ok := response.result.(common.DatabasePostRoomChatMessageResult)
+		assert(response.success && ok, fmt.tprintf("expected the post to run: %s", response.message))
+		return posted.storedMessage.id
+	}
+	editSealed :: proc(
+		conn: pg.Conn,
+		actor, roomID, messageID, chainIndex: int,
+		original: common.ClientMessageID,
+		chain: common.ChainID,
+		editID: common.ClientMessageID,
+	) -> common.MessageChangeOutcome {
+		return messageEditSQLTestRun(
+				conn,
+				common.DatabaseMessageChangeRequest {
+					action = .EditRoom,
+					actorUserId = actor,
+					roomId = roomID,
+					messageId = messageID,
+					originalClientMessageId = original,
+					clientMessageId = editID,
+					sealed = []u8{4, 5, 6},
+					epoch = 1,
+					chainId = chain,
+					chainIndex = chainIndex,
+				},
+			).outcome
+	}
+	sealedID := databaseTestClientMessageID()
+	sealedKeptID := databaseTestClientMessageID()
+	sealedEditID := databaseTestClientMessageID()
+	sealedMessage := postSealed(conn, sealedRoom, alice, 0, chain, sealedID)
+	sealedKept := postSealed(conn, sealedRoom, alice, 1, chain, sealedKeptID)
+	assert(sealedMessage > 0 && sealedKept > 0, "expected both sealed messages stored")
+	assert(
+		editSealed(conn, alice, sealedRoom, sealedMessage, 2, sealedID, chain, sealedEditID) ==
+		.Applied,
+		"expected the sealed edit stored",
+	)
+	assert(
+		messageEditSQLTestDelete(conn, alice, sealedRoom, sealedMessage, sealedID).outcome ==
+		.Applied,
+		"expected the sealed message deleted",
+	)
+	fresh := databaseTestClientMessageID()
+	assert(
+		postSealed(conn, sealedRoom, alice, 2, chain, fresh) == 0,
+		"expected the removed edit's chain index refused for a new message",
+	)
+	assert(
+		postSealed(conn, sealedRoom, alice, 3, chain, sealedEditID) == 0,
+		"expected the removed sealed edit's ID refused for a new message",
+	)
+	assert(
+		editSealed(conn, alice, sealedRoom, sealedKept, 2, sealedKeptID, chain, fresh) ==
+		.Duplicate,
+		"expected the removed edit's chain index refused for an edit",
+	)
+	assert(
+		postSealed(conn, sealedRoom, alice, 3, chain, fresh) > 0,
+		"expected the next index with a new ID stored",
+	)
+
+	// Direct messages.
+	postDirect :: proc(
+		conn: pg.Conn,
+		sender, recipient: int,
+		content: string,
+		clientMessageID: common.ClientMessageID,
+	) -> int {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabasePostDirectMessageRequest {
+				senderId = sender,
+				recipientId = recipient,
+				content = content,
+				clientMessageId = clientMessageID,
+				signature = DATABASE_TEST_SIGNATURE,
+			},
+		)
+		defer IPC__database_query_response_deinit(response)
+		posted, ok := response.result.(common.DatabasePostDirectMessageResult)
+		assert(response.success && ok, fmt.tprintf("expected the post to run: %s", response.message))
+		return posted.storedMessage.id
+	}
+	directID := databaseTestClientMessageID()
+	directKeptID := databaseTestClientMessageID()
+	directEditID := databaseTestClientMessageID()
+	direct := postDirect(conn, alice, bob, "hello", directID)
+	directKept := postDirect(conn, alice, bob, "kept", directKeptID)
+	assert(direct > 0 && directKept > 0, "expected both direct messages stored")
+	request := common.DatabaseMessageChangeRequest {
+		action                  = .EditDirect,
+		actorUserId             = alice,
+		peerUserId              = bob,
+		messageId               = direct,
+		originalClientMessageId = directID,
+		clientMessageId         = directEditID,
+		content                 = "secret",
+		signature               = DATABASE_TEST_SIGNATURE,
+	}
+	assert(messageEditSQLTestRun(conn, request).outcome == .Applied, "expected the DM edit")
+	remove := request
+	remove.action = .DeleteDirect
+	remove.clientMessageId = {}
+	remove.content = ""
+	assert(messageEditSQLTestRun(conn, remove).outcome == .Applied, "expected the DM delete")
+	assert(
+		postDirect(conn, alice, bob, "reused", directEditID) == 0,
+		"expected the removed DM edit's ID refused for a new message",
+	)
+	request.messageId = directKept
+	request.originalClientMessageId = directKeptID
+	outcome := messageEditSQLTestRun(conn, request).outcome
+	assert(
+		outcome == .Duplicate,
+		fmt.tprintf("expected the removed DM edit's ID refused for an edit, got %v", outcome),
+	)
+	directLeft := databaseAdminTestValue(
+		conn,
+		"SELECT (SELECT count(*) FROM direct_message_edits) || '/' || " +
+		"(SELECT count(*) FROM direct_message_removed_edits)",
+	)
+	assert(directLeft == "0/1", fmt.tprintf("expected one reservation, got %s", directLeft))
+
+	// Reservations go with their message: a deleted room keeps nothing.
+	databaseDefaultRoomTestExec(
+		conn,
+		"delete the room",
+		fmt.tprintf("DELETE FROM rooms WHERE id = %d", room),
+	)
+	left := databaseAdminTestValue(
+		conn,
+		"SELECT count(*)::text FROM chat_message_removed_edits WHERE chain_id IS NULL",
+	)
+	assert(left == "0", fmt.tprintf("expected the room's reservations gone, got %s", left))
+}
