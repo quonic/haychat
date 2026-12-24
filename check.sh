@@ -225,6 +225,13 @@ odin check dev/tools/key-seed
 echo "==> odin check dev/tools/udp-tap"
 odin check dev/tools/udp-tap -vet -strict-style
 
+# What Windows starts for a haychat:// link (#311): its main is Windows only.
+echo "==> odin check link-opener (windows_amd64)"
+odin check link-opener -target:windows_amd64 -vet -strict-style
+
+echo "==> odin test link-opener"
+odin test link-opener "${test_flags[@]}" -vet -strict-style
+
 # The #172 WASAPI capture probe: Windows only, so it is checked for Windows (checking does not
 # link) and its platform-neutral parts are tested here.
 echo "==> odin check dev/tools/wasapi-probe (windows_amd64)"

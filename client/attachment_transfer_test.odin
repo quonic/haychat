@@ -547,7 +547,8 @@ transferTestDisconnect :: proc(h: ^TransferTestHarness) {
 // The worker reports an event before it goes on, and the network worker's onEventQueued runs in
 // that moment, on the worker's thread. The first event, an unknown resume's refusal, is in the
 // pass before: what is queued there is all taken by the next pass. That one handles commands
-// first, so a second refusal is the moment between taking the packet and handling it.
+// first, so a second refusal is the moment between taking the packet and handling it. The hook is
+// taken off in that moment, on the thread that reads it, so later events of the test run without.
 @(private = "file")
 transferTestLoseSessionBeforeSend :: proc(
 	h: ^TransferTestHarness,
@@ -586,6 +587,8 @@ transferTestLoseSessionBeforeSend :: proc(
 			} else {
 				transferTestDisconnect(h)
 			}
+			h.network.onEventQueued = nil
+			h.network.onEventQueuedData = nil
 			sync.atomic_store(&loss.done, true)
 		}
 	}

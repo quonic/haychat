@@ -115,6 +115,7 @@ E2EEPeerKeyInfo :: struct {
 	// KeyChanged: whether the server sent a valid bundle under the new identity key, which
 	// Trust the new key would pin.
 	hasOfferedKey:       bool,
+	offeredKey:          common.IdentityPublicKeyBytes,
 	// Protocol 39: the pin's ML-KEM algorithm (None for a version 1 pin) and whether its key
 	// is in memory (State_e2eePeerKEMKeyLoaded).
 	kemAlgorithm:        common.KEMAlgorithm,
@@ -916,6 +917,9 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 			status = user.status
 			info.notice = user.notice
 			info.hasOfferedKey = user.status == .Changed && user.hasOffered
+			if info.hasOfferedKey {
+				info.offeredKey = user.offered.identityPublicKey
+			}
 		}
 	}
 	info.state = e2eeKeyStateFor(

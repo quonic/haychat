@@ -116,7 +116,7 @@ voiceLoopbackMain :: proc(args: []string) -> int {
 		fmt.eprintln("[Error] voice loopback:", VoiceEngine_lastError(engine))
 		return 1
 	}
-	if engine.deviceFallback {
+	if VoiceEngine_usedDeviceFallback(engine) {
 		fmt.eprintln("[Warn] a named audio device was not found; using the system default")
 	}
 	fmt.eprintfln("[Info] voice loopback for %d s; speak into the microphone", seconds)

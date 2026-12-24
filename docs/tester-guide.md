@@ -51,6 +51,7 @@ newest release for your system:
   `haychat-client.exe`. Test builds are not signed, so Windows SmartScreen may say the app is
   from an unknown publisher: choose **More info**, then **Run anyway**. A console window with
   the client's log opens next to the HayChat window; leave it open, it helps with bug reports.
+  There is none when an invite link started HayChat.
 - **Linux:** `haychat-client-VERSION-linux-x86_64.tar.gz`. Install the libraries it needs
   first:
 
@@ -234,10 +235,12 @@ one server, and keep chatting anywhere while you are.
 - **Nobody hears you, or you hear nobody:**
   - On Linux, check that libopus is installed (the voice bar says so if it is missing).
   - In **Settings → Voice**, check that the right microphone and speakers are chosen.
-  - On Windows, "Microphone not available: … Access is denied." means that Windows keeps the
-    microphone from programs: Windows' Settings → **Privacy & security** → **Microphone** → let
-    desktop apps access it.
-  - Check that you are not muted or deafened.
+  - On Windows, "Microphone not available: Windows keeps it from programs" means what it says:
+    turn on **Let desktop apps access your microphone** in Windows' Settings → **Privacy &
+    security** → **Microphone**, and join again.
+  - Check that you are not muted or deafened. HayChat mutes you by itself when it had no
+    microphone and you plug in another one than before ("Microphone found: …" in the voice bar):
+    press **Unmute**.
   - Open **Test microphone** and speak: the meter should move, and its bar should cross the
     threshold line while you talk. If it stays under the line, move the **voice activity
     threshold** to the left (lower) or raise the **input gain**.
