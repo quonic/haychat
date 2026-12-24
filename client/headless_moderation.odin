@@ -1,11 +1,13 @@
 package client
 
 import "../common"
+import "core:strings"
 
 // The moderation log and the bans in the headless harness (protocol 47, #113, moderation.odin):
 //
-// - moderation-log [BEFORE_ID] (admins): a page of the log, answered by moderation_log.
-// - admin-bans (ban-members): the bans, answered by admin_bans.
+// - moderation-log [BEFORE_ID] [about=USER_ID] [by=USER_ID] (admins): a page of the log, or of
+//   what was done to an account or by one (#303), answered by moderation_log.
+// - admin-bans (ban-members): the bans, answered by one admin_bans for every page.
 //
 // Like the other admin commands, the harness checks nothing the server checks, so an agent can
 // see the server refuse (protocol_error).
@@ -25,6 +27,7 @@ HEADLESS_MODERATION_ACTION_NAMES := [common.ModerationAction]string {
 	.DeleteRole  = "delete-role",
 	.MoveRole    = "move-role",
 	.SetRoles    = "set-roles",
+	.InviteRoles = "invite-roles",
 }
 
 // One entry; actorID 0 for an operator (SQL). What an action does not have is 0, "", false or
@@ -52,11 +55,14 @@ HeadlessModerationEntryJSON :: struct {
 }
 
 // moderation_log: a page of the log, newest first; beforeID the cursor it answers (0 for the
-// newest page) and hasMore whether older entries follow.
+// newest page), aboutID and byID the accounts asked for (0 for anybody), and hasMore whether
+// older entries follow.
 HeadlessModerationLogJSON :: struct {
 	event:    string,
 	serverID: int,
 	beforeID: int,
+	aboutID:  int,
+	byID:     int,
 	hasMore:  bool,
 	entries:  []HeadlessModerationEntryJSON,
 }
@@ -70,10 +76,12 @@ HeadlessAdminBanJSON :: struct {
 	bannedByName: string,
 }
 
-// admin_bans: the banned accounts this one may see, newest first.
+// admin_bans: a page of the banned accounts this one may see, the highest account ID first;
+// hasMore says that another one follows by itself, with the last userID as its beforeID.
 HeadlessAdminBansJSON :: struct {
 	event:    string,
 	serverID: int,
+	beforeID: int,
 	hasMore:  bool,
 	bans:     []HeadlessAdminBanJSON,
 }
@@ -134,6 +142,8 @@ headlessRenderModerationEvent :: proc(
 				event = HEADLESS_EVENT_NAMES[kind],
 				serverID = event.serverID,
 				beforeID = page.beforeId,
+				aboutID = page.filter.targetUserId,
+				byID = page.filter.actorUserId,
 				hasMore = page.hasMore,
 				entries = entries,
 			},
@@ -156,6 +166,7 @@ headlessRenderModerationEvent :: proc(
 			HeadlessAdminBansJSON {
 				event = HEADLESS_EVENT_NAMES[kind],
 				serverID = event.serverID,
+				beforeID = event.adminBans.beforeId,
 				hasMore = event.adminBans.hasMore,
 				bans = bans,
 			},
@@ -188,15 +199,31 @@ headlessWriteModerationRequest :: proc(
 
 headlessCommandModerationLog :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	beforeID := 0
-	if command.argCount > 0 {
+	filter: common.ModerationLogFilter
+	for arg, index in command.args[:command.argCount] {
 		ok: bool
-		beforeID, ok = headlessParseNumber(command.args[0])
-		if !ok || beforeID < 0 {
-			headlessWriteError(harness, command.name, "BEFORE_ID must be an entry ID (0 or more)")
+		switch {
+		case strings.has_prefix(arg, "about="):
+			filter.targetUserId, ok = headlessParseNumber(arg[len("about="):])
+			ok = ok && filter.targetUserId > 0
+		case strings.has_prefix(arg, "by="):
+			filter.actorUserId, ok = headlessParseNumber(arg[len("by="):])
+			ok = ok && filter.actorUserId > 0
+		case index == 0:
+			beforeID, ok = headlessParseNumber(arg)
+			ok = ok && beforeID >= 0
+		}
+		if !ok {
+			headlessWriteError(
+				harness,
+				command.name,
+				"usage: moderation-log [BEFORE_ID] [about=USER_ID] [by=USER_ID]",
+			)
 			return
 		}
 	}
 	state := &harness.state
+	State_setModerationLogFilter(state, state.selected_server_id, filter)
 	errorMessage := State_requestModerationLog(state, state.selected_server_id, beforeID)
 	headlessWriteModerationRequest(harness, command, errorMessage)
 }

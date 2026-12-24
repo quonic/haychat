@@ -23,6 +23,7 @@ depends on how it runs:
 | `HAYCHAT_DATABASE_USER` | `haychat` |
 | `HAYCHAT_DATABASE_PASS` | `haychat` |
 | `HAYCHAT_DATABASE_NAME` | `haychat` |
+| `HAYCHAT_DATABASE_STATEMENT_SECONDS` | `60` (5 to 3600; see [When PostgreSQL Does Not Answer](#when-postgresql-does-not-answer)) |
 
 The role must be able to create and alter objects in its schema (`public`), because the server
 migrates the schema itself (see [Schema Migrations](#schema-migrations)). The
@@ -48,7 +49,10 @@ level, key `5215583173892731906`, `DATABASE_SERVER_LOCK_KEY`) and holds it until
 
 - While another server holds the lock, a start waits up to 10 seconds, so a restart that overlaps
   the old server's shutdown works. Then it refuses: a `[Startup]` line with the database and the
-  other server's PostgreSQL session, and exit status 1.
+  PostgreSQL session that holds the lock, and exit status 1. That session belongs to a server that
+  runs, which you must stop first, or to one that has stopped and whose session PostgreSQL could
+  not end (a disk that hangs): restart PostgreSQL then. The line names both, because PostgreSQL
+  shows the same for either.
 - PostgreSQL gives the lock back when the session ends, also after a crash or `kill -9`. When the
   server's host or network vanished, PostgreSQL notices after about 30 seconds (the server sets
   TCP keepalives on its session).
@@ -83,10 +87,9 @@ That holds once the connection is closed. A database host that only **goes silen
 or a firewall drops its packets) does not close it, and the server does not know yet: the request
 under way waits, and so does everything that needs the database after it, without an answer. TCP
 gives the connection up about 30 seconds after the last sign of life; then the request under way
-is reported as above, the waiting ones are refused, and the server connects again. If the host
-still answers on the network and only PostgreSQL does not (a frozen process or container, a disk
-that hangs), nothing gives up: requests wait until PostgreSQL goes on, and are then carried out in
-order. Restart PostgreSQL to end such a wait. The server sets no limit on a statement's time.
+is reported as above, the waiting ones are refused, and the server connects again. A host that
+still answers on the network while PostgreSQL does not is the [next
+section](#when-postgresql-does-not-answer).
 
 A statement that PostgreSQL itself refuses (a missing right, a damaged table) is not an outage.
 The client that asked is told "The server could not do this because of an error in its database;
@@ -94,14 +97,17 @@ its log says which", and the server logs PostgreSQL's reason, without the row it
 `[Database] A statement failed: ...` line. A client that signs in is told "The server could not
 check your account because of an error in its database; its operator has to look into it" and does
 not try again by itself, and a `[Main] Could not check the account of peer ...` line follows.
+A `[Database] A statement got no answer: ...` line is the other case: the connection went while a
+statement was running, and the line about the lost connection follows.
 
 With the new session it takes the server lock before anything else, and checks that this is the
 same database at the same schema version. Then it reads again what it keeps in memory (restricted
 accounts, roles, bans, video settings) and sends every client fresh lists, so a change made in
 between reaches them. A line `[Database] The session this server lost still holds the server lock
-(...)` means that PostgreSQL has not ended the server's own old session yet; the server has asked
-it to and waits. It **stops with exit status 1** and a `[Main] Shutting down: ...` line when it
-must not go on:
+(...)` means that PostgreSQL has not ended the server's own old session yet. The server asks it to
+again and again, and waits for as long as that takes, with such a line every minute: clients stay
+connected and voice goes on meanwhile. It **stops with exit status 1** and a
+`[Main] Shutting down: ...` line when it must not go on:
 
 - another server took the lock and kept it for 60 seconds;
 - another database answers at the address (a restored or recreated one), or its schema version
@@ -109,6 +115,37 @@ must not go on:
 
 A standby (a PostgreSQL in recovery) is not used; the server keeps trying until it is promoted or
 the address points to the primary.
+
+#### When PostgreSQL Does Not Answer
+
+PostgreSQL can be frozen while its host still answers on the network (a stopped process or
+container, a disk that hangs), and a statement can wait for a lock that someone holds in `psql`.
+The server runs one request at a time, so everything that needs the database waits behind it.
+`HAYCHAT_DATABASE_STATEMENT_SECONDS` (#291) is how long it waits for one statement. If PostgreSQL
+goes on before that, the waiting requests are carried out in order. If not, the server gives the
+connection up and says so:
+
+```text
+[Database] Lost the database connection; refusing requests until it is back: PostgreSQL did not finish a DatabasePostRoomChatMessageRequest within 1m0s, so the server gave it up (HAYCHAT_DATABASE_STATEMENT_SECONDS)
+```
+
+From there it goes as in [the section above](#when-the-database-goes-away): the request under way
+is reported as unknown, the waiting ones are refused, and the server connects again.
+
+- PostgreSQL may still carry out the statement that was given up, when it goes on. It does that
+  before its session ends, and the server uses a new session only once the old one has ended (it
+  asks PostgreSQL to end it, and the server lock tells it when). So the outcome is settled by the
+  time clients are served again, and whoever checks then sees it.
+- If PostgreSQL cannot end the old session (a process that hangs in the disk), the server waits for
+  it and says so in the log every minute. Restart PostgreSQL if that does not end by itself. Do not
+  restart the server for it: it could not start until that session is gone.
+- A request with several statements (a ban with many encrypted rooms) may take ten times the
+  setting in all. So may one statement of those that work through a whole room or all files:
+  deleting a room, repairing a member log, and the sweeps of attachments and closed reports.
+  Deleting a room takes about 20 seconds per million messages, and more with a long log of
+  removed files (100,000 messages took 7 seconds with 1,000 entries in it). If the log line names
+  a `DatabaseDeleteRoomRequest`, the room is still there: raise the setting and delete it again.
+- Migrations and the checks at the start have no such limit.
 
 ### Network and Paths
 

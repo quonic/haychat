@@ -30,6 +30,13 @@ DATABASE_CLAIMED_ADMIN_CTE_SQL ::
 	"WHERE EXISTS (SELECT 1 FROM user_server_roles usr JOIN server_roles sr " +
 	"ON sr.id = usr.role_id WHERE usr.user_id = inserted.id AND sr.builtin)), "
 
+// The same of `logged_roles`: the roles an approved request's code gave the account (#303).
+@(private = "file")
+DATABASE_IDENTITY_INVITE_ROLES_CTE_SQL ::
+	DATABASE_MODERATION_INVITE_ROLES_OPEN_SQL + "$1::text" +
+	DATABASE_MODERATION_INVITE_ROLES_CODE_SQL + "(SELECT invite_id FROM approved)" +
+	DATABASE_MODERATION_INVITE_ROLES_CLOSE_SQL
+
 // What a display name is compared by, so that two people have not the same name to the eye (#304):
 // without the characters that show nothing (the pattern is common.nameHiddenPattern), with
 // letters, spaces and widths that are written in several ways written in one (NFKC), and in lower
@@ -104,7 +111,8 @@ DATABASE_EXISTING_NAME_CTE_SQL ::
 // Registration (protocol 25, migration 13, #43 G1): a key without an account gets one only
 // when `may_create` holds: it is HAYCHAT_ADMIN_PUBLIC_KEY ($3, D15: never restricted, never
 // pending, in every mode), it has an approved sign-up request (D14: the account takes the
-// request's code's roles, its restriction and its room, and Role rooms of those roles, and the
+// request's code's roles, which `logged_roles` writes to the moderation log by the code's maker
+// (#303), its restriction and its room, and Role rooms of those roles, and the
 // request is deleted), or the server is Open and the client did not ask to register ($4).
 // Otherwise nothing is written and the needs_registration column is true, which the router
 // answers with ServerRegistrationRequired (the key's request status and a decline's reason in
@@ -182,7 +190,8 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"granted AS (INSERT INTO user_server_roles (user_id, role_id) " +
 	"SELECT inserted.id, ir.role_id FROM inserted CROSS JOIN approved " +
 	"JOIN invite_roles ir ON ir.invite_id = approved.invite_id " +
-	"JOIN server_roles sr ON sr.id = ir.role_id AND NOT sr.builtin ON CONFLICT DO NOTHING), " +
+	"JOIN server_roles sr ON sr.id = ir.role_id AND NOT sr.builtin ON CONFLICT DO NOTHING " +
+	"RETURNING user_id, role_id), " + DATABASE_IDENTITY_INVITE_ROLES_CTE_SQL +
 	"joined AS (" +
 	"INSERT INTO room_members (room_id, user_id) " +
 	"SELECT r.id, inserted.id FROM rooms r CROSS JOIN inserted " +
@@ -253,7 +262,7 @@ DATABASE_ENSURE_DEFAULT_ROOM_SQL ::
 // Runs DATABASE_ENSURE_DEFAULT_ROOM_SQL. Returns the created room's ID, or 0 when rooms
 // already existed. The caller frees a non-empty error.
 databaseEnsureDefaultRoom :: proc(conn: pg.Conn) -> (int, string) {
-	result := pg.exec(conn, DATABASE_ENSURE_DEFAULT_ROOM_SQL)
+	result := databaseExec(conn, DATABASE_ENSURE_DEFAULT_ROOM_SQL)
 	if result == nil {
 		return 0, fmt.aprintf(
 			"default room creation failed: %s",
@@ -316,7 +325,15 @@ databaseResultError :: proc(result: ^pg.Result) -> common.DatabaseQueryResponse 
 	}
 	text := databaseResultErrorText(result^)
 	defer delete(text)
-	return databaseStatementFailed(text)
+	return databaseStatementFailed(text, databaseResultIsAnswer(result^))
+}
+
+// Whether PostgreSQL refused the statement: all it says has an SQLSTATE. Without one these are
+// libpq's own words for no answer ("server closed the connection unexpectedly"), its last result
+// also when PostgreSQL ended the session and said so.
+@(private = "file")
+databaseResultIsAnswer :: proc(result: pg.Result) -> bool {
+	return pg.result_error_field(result, .SQL_State) != nil
 }
 
 // What clients are told of a statement that failed. PostgreSQL's own words help nobody who is
@@ -324,12 +341,15 @@ databaseResultError :: proc(result: ^pg.Result) -> common.DatabaseQueryResponse 
 DATABASE_STATEMENT_FAILED_MESSAGE ::
 	"The server could not do this because of an error in its database; its log says which"
 
-// Logs why (borrowed) and answers without it.
+// Logs why (borrowed) and answers without it. answered: PostgreSQL refused the statement. Without
+// an answer the connection is lost as a rule, which the worker then says too
+// (databaseWorkerConnectionLost), and nothing was wrong with the statement.
 @(private = "file")
-databaseStatementFailed :: proc(why: string) -> common.DatabaseQueryResponse {
+databaseStatementFailed :: proc(why: string, answered := true) -> common.DatabaseQueryResponse {
 	line := databaseErrorLine(why)
 	defer delete(line)
-	fmt.eprintfln("[Database] A statement failed: %s", line)
+	what := answered ? "A statement failed" : "A statement got no answer"
+	fmt.eprintfln("[Database] %s: %s", what, line)
 	return databaseErrorResponse(strings.clone(DATABASE_STATEMENT_FAILED_MESSAGE))
 }
 
@@ -357,19 +377,6 @@ databaseSuccess :: proc(result: common.DatabaseQueryResult) -> common.DatabaseQu
 // Formats an integer query parameter. The caller frees the result.
 databaseIntParam :: proc(value: int) -> cstring {
 	return fmt.caprintf("%d", value)
-}
-
-databaseExecParams :: proc(conn: pg.Conn, query: cstring, params: [][^]byte) -> pg.Result {
-	return pg.exec_params(
-		conn,
-		query,
-		i32(len(params)),
-		nil,
-		raw_data(params),
-		nil,
-		nil,
-		.Text,
-	)
 }
 
 databaseGetText :: proc(result: pg.Result, row: i32, column: i32) -> string {
@@ -1621,6 +1628,7 @@ databaseServerLoop :: proc(pm: ^ProcessManager) {
 	changeListener := databaseChangeListenerStart(
 		databaseListenerConninfo(pm.config^),
 		pm.config.databaseFd,
+		pm.config.databaseStatementLimit,
 	)
 	defer databaseChangeListenerStop(changeListener)
 

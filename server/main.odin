@@ -161,8 +161,10 @@ PendingDBRequest :: struct {
 	attachmentOffset:      u64,
 	// Removals (protocol 29): the page's cursor, echoed in ServerAdminAttachmentRemovals.
 	attachmentBeforeID:    int,
-	// ModerationLog (protocol 47): the page's cursor, echoed in ServerAdminModerationLog.
+	// ModerationLog and ListBans (protocol 47): the page's cursor and (protocol 51) whose entries,
+	// echoed in ServerAdminModerationLog and ServerAdminBans.
 	moderationBeforeID:    int,
+	moderationFilter:      common.ModerationLogFilter,
 	// MessageChange (protocol 30): which statement, the message, a DM's peer, and whether a
 	// room delete is moderation (no signature). sessionID and targetUserID (the requester) say
 	// who asked; roomID names the room.

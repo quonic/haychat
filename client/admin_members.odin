@@ -242,6 +242,7 @@ AdminMembersView :: struct {
 	stateChoices: []AdminInviteChoice, // id is the AdminMemberStateFilter
 	filtered:     bool, // A search or filter is set: offer to clear it
 	countLabel:   string, // "3 of 40 accounts"
+	bansCutNote:  string, // Not every ban's details are loaded (#303), or ""
 	using pager:  AdminPagerView,
 	// Why there are no rows, or "".
 	emptyNote:    string,
@@ -319,6 +320,7 @@ buildAdminMembersView :: proc(
 		len(directory) == 1 ? "account" : "accounts",
 		allocator = allocator,
 	)
+	view.bansCutNote = adminBansCutNote(state, serverID, allocator)
 	switch {
 	case len(directory) == 0:
 		view.emptyNote = "The member list has not arrived yet."
