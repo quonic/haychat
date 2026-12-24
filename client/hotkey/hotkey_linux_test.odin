@@ -248,9 +248,11 @@ MockPortal :: struct {
 	version:          u32, // 0: the GlobalShortcuts interface is missing
 	bindResponse:     u32, // 0 success, 1 cancelled
 	responseFirst:    bool, // a request's Response before the answer that names the request
+	noResponse:       bool, // a request's answer, but no Response: the user still thinks
 	// Commands from the test (atomic).
 	emit:             MockEmit,
 	hold:             bool, // answer nothing until it is false again
+	holdSession:      bool, // the same for CreateSession alone
 	// What the client did (mutex).
 	mutex:            sync.Mutex,
 	registeredAppID:  [128]u8,
@@ -298,6 +300,9 @@ mockRespond :: proc(
 	defer dbus.message_unref(reply)
 	if !mock.responseFirst {
 		_ = dbus.connection_send(mock.connection, reply, nil)
+	}
+	if mock.noResponse {
+		return
 	}
 
 	pathBuffer: [256]u8
@@ -394,6 +399,9 @@ mockHandleCall :: proc(mock: ^MockPortal, call: ^DBusMessage) {
 		dbus.message_unref(reply)
 	case iface == PORTAL_SHORTCUTS && member == "CreateSession":
 		mockRecord(mock, &mock.createCalls)
+		for sync.atomic_load(&mock.holdSession) && !sync.atomic_load(&mock.stopping) {
+			time.sleep(2 * time.Millisecond)
+		}
 		mock.requestCounter += 1
 		path := fmt.tprintf("/org/freedesktop/portal/desktop/request/1_1/r%d", mock.requestCounter)
 		mockRespond(mock, call, path, 0, mockWriteSession)
@@ -865,6 +873,8 @@ testPortalWorksWhenTheAnswerIsLate :: proc(t: ^testing.T) {
 		setKey(monitor, SDL.K_F13)
 		setArmed(monitor, true)
 		told := waitUntil(monitorSaysNoAnswer, monitor)
+		// Later than the moment at which the status says so.
+		time.sleep(300 * time.Millisecond)
 		if portalIsLate {
 			sync.atomic_store(&bus.mock.hold, false)
 		} else {
@@ -898,4 +908,72 @@ testPortalTakesAResponseBeforeItsAnswer :: proc(t: ^testing.T) {
 		waitUntil(monitorIsActive, monitor),
 		"a Response that comes while the call waits for its answer is kept",
 	)
+}
+
+@(test)
+testPortalSaysWhatItWaitsForAfterALateAnswer :: proc(t: ^testing.T) {
+	bus: MockBus
+	if !mockBusStart(t, &bus, 2, 0) {
+		return
+	}
+	defer mockBusStop(&bus)
+	bus.mock.noResponse = true
+	sync.atomic_store(&bus.mock.holdSession, true)
+	monitor := create(
+		.Portal,
+		nil,
+		nil,
+		{busAddress = bus.address, patience = 100 * time.Millisecond},
+	)
+	defer destroy(monitor)
+	setKey(monitor, SDL.K_F13)
+	setArmed(monitor, true)
+	assert(waitUntil(monitorSaysNoAnswer, monitor), "the status says that nothing answers")
+	sync.atomic_store(&bus.mock.holdSession, false)
+	isBack := waitUntil(proc(data: rawptr) -> bool {
+			snapshot := report((^Monitor)(data))
+			text := StatusReport_message(&snapshot)
+			return snapshot.status == .Starting && text == "starting a shortcut session"
+		}, monitor)
+	assert(isBack, "the desktop has answered, and now the user has the time they want")
+}
+
+// A call may find the answers to others in front of its own: to a message that nobody waited for,
+// or to a call that was given up.
+@(test)
+testBusClientTakesOnlyTheAnswerToItsCall :: proc(t: ^testing.T) {
+	bus: MockBus
+	if !mockBusStart(t, &bus, 2, 0) {
+		return
+	}
+	defer mockBusStop(&bus)
+	client: DBusClient
+	defer DBusClient_close(&client)
+	message: [REPORT_TEXT_BYTES]u8
+	length, opened := DBusClient_open(&client, bus.address, HOTKEY_TEST_WAIT, message[:])
+	assert(opened, string(message[:length]))
+	dbus := &client.symbols
+	busCall :: proc(dbus: ^DBusSymbols, method: cstring) -> ^DBusMessage {
+		return dbus.message_new_method_call(
+			"org.freedesktop.DBus",
+			"/org/freedesktop/DBus",
+			"org.freedesktop.DBus",
+			method,
+		)
+	}
+	first := busCall(dbus, "GetId")
+	defer dbus.message_unref(first)
+	assert(DBusClient_send(&client, first), "a message is taken")
+	second := busCall(dbus, "ListNames")
+	defer dbus.message_unref(second)
+	answer := DBusClient_call(&client, second, HOTKEY_TEST_WAIT, message[:])
+	assert(answer != nil, "the call is answered")
+	defer dbus.message_unref(answer)
+	args: DBusMessageIter
+	assert(bool(dbus.message_iter_init(answer, &args)), "the answer has something in it")
+	kind := dbus.message_iter_get_arg_type(&args)
+	assert(kind == .Array, fmt.tprintf("a list of names, not the bus's ID: %v", kind))
+	other := DBusClient_queued(&client)
+	assert(other != nil, "the other answer is kept")
+	dbus.message_unref(other)
 }
