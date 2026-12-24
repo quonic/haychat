@@ -972,9 +972,9 @@ there are several keys. If the client does not have the key:
 - **The wrap is not rejected.** Today a client that cannot open its wrap tells the server to delete
   it (`State_roomChainsReject` for any failure, `client/room_chains.odin:1629`), so that a
   good copy can take its place. For this failure it must not. Another copy of the profile may hold
-  the key. And from MD2 on the wrap may have been made for another device of the account, although the
-  server then hands out only wraps for keys whose names a device has sent ([MD] 6.3). A wrap for an
-  outdated key no longer blocks a new one anyway.
+  the key. And from MD2 on the wrap may have been made for another device of the account, although
+  the server then hands out only wraps for keys whose names a device has sent ([MD] 6.3). A wrap for
+  an outdated key no longer blocks a new one anyway.
 
 **Envelopes from before F0** (versions 1 and 2) have no name. They were all made for the
 profile's first key: from F0 on the server takes only version 3, and no key is renewed before MD5
