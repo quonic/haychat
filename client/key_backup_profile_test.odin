@@ -30,8 +30,20 @@ keyBackupTestProfile :: proc(dir, name, serverKeySeed: string) -> (config: Confi
 	serverKey := cast(common.IdentityPublicKeyBytes)serverHash
 	config = testConfigWithServers(
 		{
-			Server{id = 3, name = "Home", short_name = "Ho", host = "chat.example.org", port = 12345},
-			Server{id = 4, name = "Never joined", short_name = "NJ", host = "192.0.2.7", port = 4000},
+			Server {
+				id = 3,
+				name = "Home",
+				short_name = "Ho",
+				host = "chat.example.org",
+				port = 12345,
+			},
+			Server {
+				id = 4,
+				name = "Never joined",
+				short_name = "NJ",
+				host = "192.0.2.7",
+				port = 4000,
+			},
 		},
 	)
 	delete(config.display_name)
@@ -46,7 +58,8 @@ keyBackupTestProfile :: proc(dir, name, serverKeySeed: string) -> (config: Confi
 	config.servers[0].display_name = strings.clone(fmt.tprintf("%s at home", name))
 	ensureDeviceID(&config)
 	ensureEncryptionKey(&config)
-	assert(writeConfigFile(keyBackupTestJoin(dir, "config.json"), config), "expected the config saved")
+	path := keyBackupTestJoin(dir, "config.json")
+	assert(writeConfigFile(path, config), "expected the config saved")
 
 	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
 	assert(os.make_directory(keys) == nil, "expected the key store directory")

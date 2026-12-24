@@ -27,6 +27,7 @@ odin build client -out:haychat-client
 | `--register` | Protocol 25: connect with `ClientAuthRequestPayload.registering` set (Server settings → **Use an invite code**), for this run only. A key that already has an account signs in as usual. See [Registration](#registration). |
 | `--invite-code CODE` | Sends `CODE` (`-` for none, which only an Open server accepts) as soon as `registration_required` arrives. Implies `--register`. |
 | `--reason TEXT` | The reason that goes with `--invite-code` (Invite + approval mode). |
+| `--offline` | Starts without connecting (#84): commands are read at once, and a profile without a name or a server is accepted. For a new profile that `key-import` is about to fill, which then connects. See [Key Backups](#key-backups). |
 
 Options also accept the `--name=NAME` form.
 
@@ -138,6 +139,8 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `room-log-truncate ROOM_ID VERSION` | Admins (protocol 35): truncates a damaged member log to VERSION, which must be its `goodVersion`. `ok` (`serverID`, `roomID`, `toVersion`) means it went out; the answer is `admin_result` with `action` `room-log-truncate` and `roomID`, and every member, manager and former member's client gets `room_log` (a client that had verified a later version reports `"status":"failed","logError":"Rollback"`). Refusals: `This room's member list is not damaged`, `The member list can only be truncated to the last version that replays; check it again`, `No version of this room's member list replays; delete the room instead`, and those of `room-log-status`. |
 | `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
+| `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
+| `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
 | `trust-key USER_ID` | Trust the new key: in `key_changed`, pins the key the server now offers, unverified (`ok:false` in any other state, or before the new bundle arrived). |
 | `read room\|dm ID [MESSAGE_ID]` | Marks room ID, or the direct conversation with user ID, read up to MESSAGE_ID; without it, up to the newest message loaded for that conversation (an `ok:false` result when nothing is loaded: fetch it with `history` or `dm-history` first). `ok` means the request went out (`serverID`, `kind`, `conversationID`, `messageID`). When the marker moved, every session of your account, this one included, gets a `read_marker` event; a read that moves nothing (the marker is already there) gets no answer. Not a member, or no such user, is a `protocol_error` (`Not a room member`, `Unknown user`). |
 | `voice-join ROOM_ID` | Joins the room's voice on the selected server (leaving any other first). `ok` (`serverID`, `roomID`, `status` `joining`) means the request went out; the join completes with `voice_participants` carrying `"recipientJoined":true`, then `voice_status` `joined` once the engine runs. A refusal arrives as `voice_join_rejected`. See [Voice](#voice). |
@@ -752,6 +755,49 @@ deleted and his old messages open again; and dave, whose key bundle SQL removed 
 signed in, cannot get carol's `dm`, while her `dm-plain` reaches him unencrypted and signed and
 SQL finds its text. No client may print its encryption private key or log a message's text.
 
+### Key Backups
+
+`key-export PATH PASSPHRASE` and `key-import PATH PASSPHRASE` (#84, `client/headless_key_backup.odin`)
+do what Settings → Keys does ([user guide](user-guide.md#backing-up-your-keys)). PATH has no
+spaces; the passphrase is the rest of the line, at least 12 characters, and appears in no result,
+event or diagnostic. (A script that logs its commands must leave it out itself.)
+
+```json
+{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"deviceID":""}
+{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"deviceID":"<hex>"}
+{"ok":false,"cmd":"key-import","error":"The passphrase is wrong, or the backup file is damaged."}
+```
+
+`identityPublicKey` is the backup's account, `stores` the servers whose pinned contacts it holds,
+`deviceID` the new one an import gives the profile. Both commands derive the key on the harness's
+own thread, 0.1 to 1.2 seconds depending on the build, before they answer. A refused import
+changes nothing: the profile stays as it was and stays connected.
+
+An import has no second confirmation here. The old account's sessions end without a
+`disconnected` event, and events that no `wait` had taken yet are forgotten, so follow it with
+`wait connected`. Server IDs start above the ones the profile had, so read them from the next
+events.
+
+To restore into a new profile, start it with `--offline`:
+
+```sh
+haychat-client --headless --offline --config-dir ./restored
+key-import alice.hckeys correct horse battery staple
+wait connected 10000
+```
+
+`./dev.sh live --key-backup` runs `dev/key-backup-proof.sh` (also part of `--all`). alice (an
+admin) and bob verify each other and exchange encrypted messages, in a conversation and in an
+encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
+carol to the room so its log moves on, and quits for good. A new profile refuses the backup
+under a wrong passphrase, unchanged, then restores it: it is the same account with a device ID of
+its own and the server's key already pinned, bob is verified without a notice, the room's log
+verifies at the newer version, and the old messages open. bob's client, running all the time,
+reports alice verified without a notice, and messages open both ways. Then the account makes a
+new encryption key, and restoring the backup from before it gives bob the "set up encryption
+again" notice, not a refused key, and messages open both ways again. No client may print a
+passphrase or a private key.
+
 ## Encrypted Rooms
 
 Protocol 18 ([protocol.md](protocol.md#encrypted-rooms-and-the-member-log-protocol-18)).
@@ -1336,11 +1382,11 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `hover "TEXT"`, `hover-id NAME [INT...]`, `hover X Y` | The same lookups as `click`, `click-id` and `click X Y`, but only moves the pointer there, pressing nothing: what opens on hover (a tooltip, a message's edit history on "(edited)", see [Message Edits](#message-edits-1)) opens after its delay, so follow it with `wait-text`. Hover somewhere else (e.g. `hover 640 80`) to move the pointer away. |
 | `scroll X Y N` | Moves the pointer to window coordinates X Y and turns the wheel N notches (-100 to 100; positive scrolls the content down), for widgets below the fold of a scrolling screen. |
 | `scroll-until "TEXT" X Y N [TIMEOUT_MS]` | Turns the wheel N notches at a time at X Y (as `scroll`) until TEXT is drawn in view, then succeeds; fails at the timeout. Use it for controls whose place on a long screen depends on what the server lists above them (Server settings → Admin with many accounts), then `click-id` the control. Keep N small enough that one turn moves less than the visible area. |
-| `type "TEXT"` | Delivers TEXT as one `SDL_EVENT_TEXT_INPUT` to the focused text field (click the field first). |
+| `type "TEXT"` | Delivers TEXT as one `SDL_EVENT_TEXT_INPUT` to the focused text field (click the field first). In a passphrase field the result line says `"text":"(hidden)"` instead of TEXT. |
 | `key NAME` | Presses and releases a key. Names (any case): `Return`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `A`, `C`, `V`, `X`, with optional `Shift+`, `Ctrl+`, `Alt+`, `Gui+`/`Cmd+` prefixes, e.g. `Shift+Return`, `Ctrl+A`. |
 | `screenshot FILE.bmp` | Writes the next frame to FILE as a BMP (SDL has no PNG writer). Convert with `magick FILE.bmp FILE.png`. |
-| `attach-file PATH` | Adds PATH to the composer on screen as if it was picked in the paperclip's open dialog (automation cannot drive a native dialog): its chip appears and its upload starts, or it is a failed chip saying why. See [File Attachments](#file-attachments). |
-| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. |
+| `attach-file PATH` | Adds PATH to the composer on screen as if it was picked in the paperclip's open dialog (automation cannot drive a native dialog): its chip appears and its upload starts, or it is a failed chip saying why. See [File Attachments](#file-attachments). While Settings → Keys (or the first-run restore) is shown, PATH is the backup file to restore instead, and so is a `drop-file`. |
+| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. It also answers the next **Export…** in Settings → Keys. |
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
 | `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Share screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
 | `wait-id TIMEOUT_MS NAME [INT...]` | Waits until the widget `ui.idOf(NAME, INT...)` is drawn in view (the timeout comes first, since the IDs are integers), e.g. `wait-id 30000 video-tile 1 1 7 0` for user 7's camera tile. |
@@ -1582,6 +1628,19 @@ wait-text "Click or press Esc for the grid" 5000
 key Escape
 ```
 
+### Key Backups in the Window
+
+Settings → Keys (#84, `client/view_key_backup.odin`) is `settings-tab 3`. Its widgets:
+`keys-export-passphrase`, `keys-export-repeat`, `keys-export` (**Export…**, answered by
+`save-path`), `keys-choose` (**Choose file…**; use `attach-file` instead), `keys-import-passphrase`,
+`keys-restore` (**Restore…**), `keys-done`; and in the second confirmation `keys-confirm-export`,
+`keys-confirm` and `keys-confirm-cancel`. The first-run screen shows the restore half behind
+`settings-restore-keys`, where `keys-done` is **Back**. The page is longer than an 800 pixel
+window: `scroll 700 400 40` moves to its end. Exporting and opening a backup run on their own
+thread, so wait for what follows (the text `Saved to PATH`, the widget `keys-confirm`, or
+`wait-gone "Restore…"` once a restore is over) rather than for a time. Passphrase inputs draw
+dots, so `wait-text` never finds what was typed.
+
 ### Output and Exit Codes
 
 stdout carries one JSON line per command and a final summary; diagnostics go to stderr.
@@ -1709,9 +1768,14 @@ Video she saves a streams-per-room limit one lower (bob must print `video_settin
 then the server's own again (bob prints it too); last she looks at her other room for three
 seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
 then `"paused":false` (V11).
-alice takes 77 screenshots on the way (`01-…` to `75-…`, `06b-server-settings.bmp` and
+Step 17 (#84) is the key backup ([Key Backups in the Window](#key-backups-in-the-window)): in
+Settings → Keys alice is refused a short passphrase, exports a backup, and restores it over her
+own profile through the confirmation; `#general` must come back. Then a second window with an
+empty profile restores the same file from its first-run screen, signs in as alice and opens
+bob's old encrypted message. Neither window may print the passphrase.
+The two windows take 86 screenshots on the way (`01-…` to `84-…`, `06b-server-settings.bmp` and
 `73b-video-general.bmp`). The script reads their names from the `screenshot`
-lines of the GUI script it generates, deletes any files with those names before the window
+lines of the GUI scripts it generates, deletes any files with those names before the window
 opens, and at the end prints every path and fails naming each one that was not written, so a
 new shot needs no count to update and leftovers from an earlier run never count. They stay in
 `HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary directory, which disappears with the container under `./dev.sh`; set

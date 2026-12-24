@@ -2,16 +2,16 @@ package client
 
 // Native file dialogs for attachments (attachments plan F4): the composer's paperclip opens
 // SDL_ShowOpenFileDialog (several files at once) and a file card's Save… opens
-// SDL_ShowSaveFileDialog. Key backups (#84) use the same two for one file. SDL may call a dialog's callback on another thread, so the callback
-// only copies the chosen paths into its slot of a FileDialogQueue under the queue's mutex and
-// wakes the UI loop; the loop takes the answers (State_pollFileDialogs) and only then touches
-// State. Nothing here runs a file or reads one.
+// SDL_ShowSaveFileDialog. Key backups (#84) use the same two for one file. SDL may call a
+// dialog's callback on another thread, so the callback only copies the chosen paths into its
+// slot of a FileDialogQueue under the queue's mutex and wakes the UI loop; the loop takes the
+// answers (State_pollFileDialogs) and only then touches State. Nothing here runs a file or
+// reads one.
 //
 // Automation (ui-script) cannot drive a native dialog, so it goes around it: `attach-file PATH`
 // queues a path as if it was picked for the composer on screen (FileDialogQueue_pushPicked), or
 // for Settings → Keys while that is shown, and `save-path PATH` answers the next Save… or
-// Export… with PATH instead of opening the dialog
-// (FileDialogQueue_setNextSavePath).
+// Export… with PATH instead of opening the dialog (FileDialogQueue_setNextSavePath).
 //
 // The queue is heap allocated and owned by State (State.fileDialogs). A dialog still open when
 // State goes away keeps its slot's pointer, so the queue is then left allocated for the
@@ -275,7 +275,8 @@ fileDialogShowOpen :: proc(
 }
 
 // Opens the native save dialog for file target.index of message target.messageID, or for a key
-// backup, starting at suggestedName in the user's Downloads folder. Returns why it could not open (static), or "".
+// backup, starting at suggestedName in the user's Downloads folder. Returns why it could not
+// open (static), or "".
 fileDialogShowSave :: proc(
 	queue: ^FileDialogQueue,
 	window: ^SDL.Window,
