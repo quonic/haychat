@@ -1398,7 +1398,7 @@ testKeyBackupExportPath :: proc(t: ^testing.T) {
 	testing.expect(t, keyBackupExportPathIsAllowed("backup.hckeys", profile), "relative")
 }
 
-// What an import reads: only a regular file of a sane size.
+// What an import reads: only a regular file of a sane size, or it says whose file it is.
 @(test)
 testKeyBackupReadFileBounds :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_read")
@@ -1421,8 +1421,15 @@ testKeyBackupReadFileBounds :: proc(t: ^testing.T) {
 	file, openErr := os.open(large, {.Write, .Create})
 	assert(openErr == nil, "expected the large file")
 	assert(os.truncate(file, KEY_BACKUP_FILE_MAX_BYTES + 1) == nil, "expected it grown")
-	os.close(file)
+	testing.expect_value(t, read(large, &contents), KeyBackupError.NotABackup)
+	header := keyBackupWriteHeader({parameters = KEY_BACKUP_TEST_PARAMETERS})
+	os.write_at(file, header[:], 0)
 	testing.expect_value(t, read(large, &contents), KeyBackupError.TooLarge)
+	// A newer client's backup may be larger, and is told by its version whatever its size.
+	header[8] = KEY_BACKUP_VERSION + 1
+	os.write_at(file, header[:], 0)
+	testing.expect_value(t, read(large, &contents), KeyBackupError.NewerVersion)
+	os.close(file)
 }
 
 // An old backup's encryption key, signed again on import, is never a rollback to a contact:

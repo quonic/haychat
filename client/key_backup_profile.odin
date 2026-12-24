@@ -365,7 +365,8 @@ keyBackupWriteFile :: proc(
 // ── Import ───────────────────────────────────────────────────────
 
 // Reads and opens the backup at path into contents, which must be empty (keyBackupOpen). The
-// size is checked before anything is read. Slow (keyBackupDeriveKey).
+// size is checked before anything but the header is read, and the version before the size: what a
+// newer client wrote may be larger, and says so itself. Slow (keyBackupDeriveKey).
 keyBackupReadFile :: proc(
 	path, passphrase: string,
 	contents: ^KeyBackupContents,
@@ -376,14 +377,19 @@ keyBackupReadFile :: proc(
 	if statErr != nil || info.type != .Regular {
 		return .ReadFailed
 	}
-	if info.size > KEY_BACKUP_FILE_MAX_BYTES {
-		return .TooLarge
-	}
 	file, openErr := os.open(path)
 	if openErr != nil {
 		return .ReadFailed
 	}
 	defer os.close(file)
+	if info.size > KEY_BACKUP_FILE_MAX_BYTES {
+		header: [KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE]u8
+		if count, _ := os.read_full(file, header[:]); count != len(header) {
+			return .ReadFailed
+		}
+		_, err := keyBackupReadHeader(header[:])
+		return .TooLarge if err == .None else err
+	}
 	data := make([]u8, int(info.size))
 	defer delete(data)
 	count, readErr := os.read_full(file, data)
