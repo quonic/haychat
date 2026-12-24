@@ -21,8 +21,8 @@ ServerConnection :: struct {
 	userID:                   int,
 	nickname:                 string,
 	// Whether the server says this account is an admin: from sign-in, then from
-	// ServerAccountUpdated when an admin changes the role from a client (protocol 14, #41). A
-	// role changed directly in the database shows up on the next connection.
+	// ServerAccountUpdated when the role changes, from an admin's client (protocol 14, #41) or
+	// in the database (#75).
 	isAdmin:                  bool,
 	// The account's effective server permissions (protocol 23): from ServerAuthSuccess, then
 	// from ServerAccountUpdated whenever an admin changes a role it holds or the roles it holds.

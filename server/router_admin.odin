@@ -461,6 +461,14 @@ MainRouterState_handleAdminUserResult :: proc(
 		if !result.changed {
 			return
 		}
+		// #75: noted as announced, so the notification these statements fire finds nothing.
+		if request.adminAction == .Rename {
+			MainRouterState_noteKnownNickname(state, userID, result.user.nickname)
+			MainRouterState_noteKnownNicknameLock(state, userID, result.nicknameLocked)
+		} else {
+			MainRouterState_noteKnownRoleIDs(state, userID, result.user.roleIds[:])
+			MainRouterState_noteKnownPermissions(state, userID, result.permissions)
+		}
 		renamed := request.adminAction == .Rename && result.previousNickname != result.user.nickname
 		if renamed {
 			// Like a rename at sign-in: the sessions take the new name, so presence, voice lists
@@ -498,56 +506,16 @@ MainRouterState_handleAdminUserResult :: proc(
 			MainRouterState_endUserSessions(pm, state, userID, .Banned, request.description)
 		}
 		if result.changed {
+			MainRouterState_noteKnownBan(state, userID, result.user.isBanned)
 			MainRouterState_broadcastUserUpdated(pm, state, result.user)
 		}
-		// Protocol 32 (#72): the encrypted rooms the ban removed the account from, sent as an
-		// admin's removal is (router_room_access.odin), and the remaining members move to the
-		// new epoch. The account has no session left; the eviction only drops it from the
-		// room's voice members. Protocol 33 (#195): then its RemoveManager.
-		for removal in result.banRemovals {
-			// Both entries in one ServerRoomLog, the Remove first, so clients move to the
-			// last epoch at once.
-			entries: [2][]u8
-			count := 0
-			firstVersion := removal.logEntry != nil ? removal.logVersion : removal.managerLogVersion
-			if removal.logEntry != nil {
-				entries[count] = removal.logEntry
-				count += 1
-				MainRouterState_voiceEvictUser(
-					pm,
-					state,
-					removal.roomId,
-					userID,
-					VOICE_LEFT_REMOVED_FROM_ROOM,
-				)
-			}
-			if removal.managerLogEntry != nil {
-				entries[count] = removal.managerLogEntry
-				count += 1
-			}
-			MainRouterState_sendRoomLogEntries(
-				pm,
-				state,
-				removal.roomId,
-				firstVersion,
-				entries[:count],
-				removal.memberUserIDs[:],
-				removal.managerUserIDs[:],
-				userID,
-				request.peerID,
-			)
-			if removal.logEntry != nil {
-				MainRouterState_sendRoomMembershipChange(
-					pm,
-					state,
-					removal.roomId,
-					userID,
-					false,
-					removal.memberUserIDs[:],
-					request.peerID,
-				)
-			}
-		}
+		MainRouterState_sendBanRemovals(
+			pm,
+			state,
+			userID,
+			result.banRemovals[:],
+			request.peerID,
+		)
 	case .SetRestricted:
 		if !result.changed {
 			return
@@ -571,6 +539,64 @@ MainRouterState_handleAdminUserResult :: proc(
 	// router_registration.odin's, attachment removal router_attachment_moderation.odin's,
 	// (protocol 35) a member log truncation router_room_log_repair.odin's, and (protocol 36)
 	// the video settings video.odin's.
+	}
+}
+
+// Protocol 32 (#72): the encrypted rooms a ban removed userID from, sent as an admin's removal
+// is (router_room_access.odin), and the remaining members move to the new epoch. The account
+// has no session left; the eviction only drops it from the room's voice members. Protocol 33
+// (#195): then its RemoveManager. requesterPeerID is the admin's session, or ROUTER_NO_PEER_ID
+// for a ban made in the database (#75).
+MainRouterState_sendBanRemovals :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	userID: int,
+	removals: []common.DatabaseBanRoomRemoval,
+	requesterPeerID: u32,
+) {
+	for removal in removals {
+		// Both entries in one ServerRoomLog, the Remove first, so clients move to the last
+		// epoch at once.
+		entries: [2][]u8
+		count := 0
+		firstVersion := removal.logEntry != nil ? removal.logVersion : removal.managerLogVersion
+		if removal.logEntry != nil {
+			entries[count] = removal.logEntry
+			count += 1
+			MainRouterState_voiceEvictUser(
+				pm,
+				state,
+				removal.roomId,
+				userID,
+				VOICE_LEFT_REMOVED_FROM_ROOM,
+			)
+		}
+		if removal.managerLogEntry != nil {
+			entries[count] = removal.managerLogEntry
+			count += 1
+		}
+		MainRouterState_sendRoomLogEntries(
+			pm,
+			state,
+			removal.roomId,
+			firstVersion,
+			entries[:count],
+			removal.memberUserIDs[:],
+			removal.managerUserIDs[:],
+			userID,
+			requesterPeerID,
+		)
+		if removal.logEntry != nil {
+			MainRouterState_sendRoomMembershipChange(
+				pm,
+				state,
+				removal.roomId,
+				userID,
+				false,
+				removal.memberUserIDs[:],
+				requesterPeerID,
+			)
+		}
 	}
 }
 

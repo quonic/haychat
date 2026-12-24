@@ -1333,6 +1333,107 @@ testBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 }
 
+// #75: a ban made with SQL, which the change notification brings to the database worker, takes
+// the account out of its encrypted rooms like an admin's ban (its log managers' seat too), with
+// no admin to ask. An account the router already counts as banned is left alone, so a repeated
+// notification adds nothing to the log.
+@(test)
+testDatabaseBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "room_log_sql_ban")
+	_, serverKey, serverKeyOK := common.generateIdentityKeyPair()
+	assert(serverKeyOK, "expected a server key")
+	alice := roomLogTestAccount(conn, "sqlban-alice")
+	databaseAdminTestGrant(conn, alice.userID)
+	bob := roomLogTestAccount(conn, "sqlban-bob")
+	carol := roomLogTestAccount(conn, "sqlban-carol")
+
+	member := roomLogTestBanRoom(conn, serverKey, alice, "sqlban-member", {bob, carol})
+	roomLogTestExpect(conn, serverKey, &member, alice.userID,
+		roomLogTestSign(serverKey, member, {action = .AddManager, actor = alice, target = bob}),
+		.Applied, "bob a manager")
+	damaged := roomLogTestBanRoom(conn, serverKey, alice, "sqlban-damaged", {bob})
+	roomLogTestDamage(conn, &damaged, carol)
+	databaseDefaultRoomTestExec(
+		conn,
+		"ban bob with SQL",
+		fmt.tprintf(
+			"UPDATE users SET banned_at = now(), ban_reason = 'sql' WHERE id = %d",
+			bob.userID,
+		),
+	)
+
+	run :: proc(
+		conn: pg.Conn,
+		serverKey: common.IdentityPublicKeyBytes,
+		userID: int,
+		knownBanned: bool,
+	) -> common.DatabaseQueryResponse {
+		request := common.DatabaseAccountChangesRequest {
+			userIds                 = make([dynamic]int),
+			bannedUserIds           = make([dynamic]int),
+			serverIdentityPublicKey = serverKey,
+		}
+		defer IPC__database_query_request_deinit(request)
+		append(&request.userIds, userID)
+		if knownBanned {
+			append(&request.bannedUserIds, userID)
+		}
+		return databaseExecuteRequest(conn, request)
+	}
+
+	known := run(conn, serverKey, bob.userID, true)
+	defer IPC__database_query_response_deinit(known)
+	knownChanges, knownOK := known.result.(common.DatabaseAccountChangesResult)
+	assert(
+		known.success &&
+		knownOK &&
+		len(knownChanges.accounts) == 1 &&
+		len(knownChanges.accounts[0].account.banRemovals) == 0 &&
+		roomLogTestLogVersion(conn, member.roomID) == "4",
+		"expected an account already known as banned left alone",
+	)
+
+	response := run(conn, serverKey, bob.userID, false)
+	defer IPC__database_query_response_deinit(response)
+	changes, changesOK := response.result.(common.DatabaseAccountChangesResult)
+	assert(
+		response.success && changesOK && len(changes.accounts) == 1,
+		fmt.tprintf("expected the ban read: %s", response.message),
+	)
+	change := changes.accounts[0]
+	assert(
+		change.account.user.isBanned && change.banReason == "sql",
+		fmt.tprintf("expected bob banned for \"sql\", got %v", change),
+	)
+	assert(
+		len(change.account.banRemovals) == 1 &&
+		change.account.banRemovals[0].roomId == member.roomID &&
+		change.account.banRemovals[0].logVersion == 5 &&
+		change.account.banRemovals[0].managerLogVersion == 6,
+		fmt.tprintf("expected bob's Remove and RemoveManager, got %v", change.account.banRemovals),
+	)
+	assert(
+		roomLogTestIDs(change.account.failedRoomIDs[:]) == roomLogTestIDs({damaged.roomID}),
+		fmt.tprintf("expected the damaged room named, got %v", change.account.failedRoomIDs),
+	)
+	assert(
+		roomLogTestMembers(conn, member.roomID) == roomLogTestIDs({alice.userID, carol.userID}) &&
+		roomLogTestManagers(conn, member.roomID) == roomLogTestIDs({alice.userID}) &&
+		roomLogTestLogVersion(conn, member.roomID) == "6",
+		"expected bob out of the room and its managers at version 6",
+	)
+	// The log still replays for the members.
+	roomLogTestAdvance(&member, change.account.banRemovals[0].logEntry)
+	roomLogTestAdvance(&member, change.account.banRemovals[0].managerLogEntry)
+	roomLogTestExpect(conn, serverKey, &member, alice.userID,
+		roomLogTestSign(serverKey, member, {action = .Remove, actor = alice, target = carol}),
+		.Applied, "alice's removal after the ban's")
+}
+
 // Protocol 32 (#72): a ban does not wait for a room another connection holds locked; it
 // reports the room and still applies, and removes the account from the others. The schema is
 // committed (the second connection must see it) and dropped by the test's cleanup.

@@ -424,8 +424,8 @@ headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
 }
 
 // isAdmin is the server's ServerAuthSuccess flag for this session: whether room management
-// is offered. A role an admin changes from a client arrives as account_updated (protocol 14);
-// one changed in the database shows on the next connection (`reconnect`). nickname is the
+// is offered. A role changed while connected, by an admin's client (protocol 14) or in the
+// database (#75), arrives as account_updated. nickname is the
 // account's name on the server, which an admin may have set and locked (nicknameLocked).
 // permissions (protocol 23) are the account's effective server permissions
 // (HEADLESS_PERMISSION_NAMES; every one for an admin).

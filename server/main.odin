@@ -64,6 +64,11 @@ PendingDBRequestType :: enum {
 	// #116 (router_database_changes.odin): accounts whose restriction changed in the database,
 	// read again (no peer).
 	RestrictedChanges,
+	// #75 (router_known_accounts.odin, router_database_changes.odin): every account and role,
+	// loaded at start and at each resync, and those that changed in the database, read again
+	// (no peer).
+	LoadKnownAccounts,
+	AccountChanges,
 	Register,
 	InviteAction,
 	// #164: a session's invite list read again because a room change revoked codes in it. The
@@ -153,12 +158,18 @@ PendingDBRequest :: struct {
 	// reserved for it (router_registration_limits.odin).
 	registrationAddress:         RegistrationAddress,
 	registrationRequestReserved: bool,
+	// RestrictedChanges and AccountChanges: the accounts and roles asked for (owned), so a read
+	// that fails is asked again (DatabaseChangesRetry, router_database_changes.odin).
+	changedUserIDs:              [dynamic]int,
+	changedRoleIDs:              [dynamic]int,
 }
 
 PendingDBRequest_deinit :: proc(request: PendingDBRequest) {
 	delete(request.name)
 	delete(request.description)
 	delete(request.recipientUserIDs)
+	delete(request.changedUserIDs)
+	delete(request.changedRoleIDs)
 	visibility := request.visibility
 	MainRouterVisibilityPayload_deinit(&visibility)
 }
@@ -284,6 +295,13 @@ MainRouterState :: struct {
 	// #116: restrictedUserIDs was loaded once, so a later load (a resync after the database
 	// change listener connected) applies what differs instead of replacing it.
 	restrictedUsersLoaded:    bool,
+	// #75 (router_known_accounts.odin): what clients were last told of every account and role
+	// (owned entries), and whether it was loaded once, as for restrictedUsersLoaded.
+	knownAccounts:            map[int]common.DatabaseAccountState,
+	knownRoles:               map[int]common.RoleSummary,
+	knownAccountsLoaded:      bool,
+	// Reads of changes made in the database that failed (router_database_changes.odin).
+	databaseChangesRetry:     DatabaseChangesRetry,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
 	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
@@ -306,6 +324,8 @@ MainRouterState_init :: proc(pm: ^ProcessManager) -> MainRouterState {
 		peerVoiceRoom           = make(map[u32]int),
 		roomLogVersions         = make(map[int]int),
 		restrictedUserIDs       = make(map[int]bool),
+		knownAccounts           = make(map[int]common.DatabaseAccountState),
+		knownRoles              = make(map[int]common.RoleSummary),
 		pendingInviteCodes      = make(map[u64]common.InviteCodeBytes),
 		attachments             = RouterAttachmentState_init(),
 		registrationAddresses   = make(map[RegistrationAddress]RegistrationAddressEntry),
@@ -344,6 +364,10 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	delete(state.pendingDatabaseRequests)
 	delete(state.roomLogVersions)
 	delete(state.restrictedUserIDs)
+	MainRouterState_clearKnownAccounts(state)
+	delete(state.knownAccounts)
+	delete(state.knownRoles)
+	DatabaseChangesRetry_deinit(&state.databaseChangesRetry)
 	MainRouterState_wipeInviteCodes(state)
 	delete(state.pendingInviteCodes)
 	delete(state.registrationAddresses)
@@ -449,6 +473,8 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .LoadRestrictedUsers &&
 		   request.requestType != .LoadVideoSettings &&
 		   request.requestType != .RestrictedChanges &&
+		   request.requestType != .LoadKnownAccounts &&
+		   request.requestType != .AccountChanges &&
 		   request.requestType != .Register &&
 		   request.requestType != .ResolveUserIdentity &&
 		   request.requestType != .Attachment &&
@@ -702,6 +728,8 @@ MainRouterState_completeAuthentication :: proc(
 				isRestricted,
 				stored.clientIdentityPublicKey,
 				roleIDs,
+				nicknameLocked,
+				permissions,
 			)
 		}
 		return
@@ -739,6 +767,7 @@ MainRouterState_completeAuthentication :: proc(
 		&videoReceive,
 	)
 	if renamed {
+		MainRouterState_noteKnownNickname(state, userID, session.clientNickname)
 		MainRouterState_renameUserSessions(state, userID, session.clientNickname)
 	}
 	if created {
@@ -752,6 +781,8 @@ MainRouterState_completeAuthentication :: proc(
 			isRestricted,
 			session.clientIdentityPublicKey,
 			roleIDs,
+			nicknameLocked,
+			permissions,
 		)
 	}
 	if !wasOnline || renamed {
@@ -918,7 +949,9 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 					message,
 				)
 			}
-		case .VisibleRecipients, .LoadRestrictedUsers, .RestrictedChanges, .InviteListUpdate:
+		case .VisibleRecipients, .InviteListUpdate:
+		case .LoadRestrictedUsers, .RestrictedChanges, .LoadKnownAccounts, .AccountChanges:
+			MainRouterState_databaseChangesFailed(state, request, message)
 		case .LoadVideoSettings:
 			// The video tick asks again (MainRouterState_videoTick).
 			state.video.loadPending = false
@@ -1963,6 +1996,8 @@ MainRouterState_handleDatabaseResult :: proc(
 					identity.isRestricted,
 					request.identityPublicKey,
 					identity.roleIds[:],
+					identity.nicknameLocked,
+					identity.permissions,
 				)
 			}
 			return
@@ -2423,9 +2458,13 @@ MainRouterState_handleDatabaseResult :: proc(
 	case .VisibleRecipients:
 		MainRouterState_handleVisibleRecipientsResult(pm, state, request, response)
 	case .LoadRestrictedUsers:
-		MainRouterState_handleRestrictedUsersResult(pm, state, response)
+		MainRouterState_handleRestrictedUsersResult(pm, state, request, response)
 	case .RestrictedChanges:
-		MainRouterState_handleRestrictedChangesResult(pm, state, response)
+		MainRouterState_handleRestrictedChangesResult(pm, state, request, response)
+	case .LoadKnownAccounts:
+		MainRouterState_handleKnownAccountsResult(pm, state, request, response)
+	case .AccountChanges:
+		MainRouterState_handleAccountChangesResult(pm, state, request, response)
 	case .Register:
 		MainRouterState_handleRegisterResult(pm, state, request, response)
 	case .InviteAction:
@@ -2602,6 +2641,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 	defer MainRouterState_deinit(&routerState)
 	// Protocol 25 (D17): which accounts are restricted, before presence goes out.
 	MainRouterState_loadRestrictedUsers(pm, &routerState)
+	MainRouterState_loadKnownAccounts(pm, &routerState)
 	// Protocol 36 (V20): the stored video settings, before any sign-in is answered (the
 	// database worker answers in order).
 	MainRouterState_videoLoadSettings(pm, &routerState)
@@ -2672,6 +2712,8 @@ mainLoop :: proc(pm: ^ProcessManager) {
 		MainRouterState_attachmentsTick(pm, &routerState, time.tick_now())
 		// Video (protocol 36): the allocator once a second, rate-limited sends in between.
 		MainRouterState_videoTick(pm, &routerState, MainRouterState_videoNow(&routerState))
+		// #75: reads of changes made in the database that failed are asked again.
+		MainRouterState_databaseChangesTick(pm, &routerState, time.tick_now())
 
 		if time.since(lastStatusLog) >= SERVER_STATUS_LOG_INTERVAL {
 			mainLogStatus(pm, &routerState)

@@ -10,15 +10,16 @@ import "core:thread"
 import "core:time"
 import "pg"
 
-// Database change notifications (#116; #75 is meant to add a channel). A change an operator
-// makes with SQL, which the router's in-memory state would otherwise miss until a restart,
-// reaches the router through PostgreSQL's LISTEN/NOTIFY:
+// Database change notifications (#116 restrictions; #75 roles, bans and names). A change an
+// operator makes with SQL, which the router's in-memory state and the connected clients would
+// otherwise miss, reaches the router through PostgreSQL's LISTEN/NOTIFY:
 //
-// - A trigger (migration 18, haychat_notify_row_id) sends NOTIFY on a channel with the changed
-//   row's ID as its payload. PostgreSQL delivers it at commit and folds identical ones of one
-//   transaction into one. Channels are database-wide: a notification from another schema on
-//   the same database (the SQL tests) names IDs the router then reads in its own schema and
-//   finds unchanged, which costs one statement and sends nothing.
+// - A trigger (migration 18, haychat_notify_row_id; migration 23, haychat_notify_row_change)
+//   sends NOTIFY on a channel with the changed row's ID as its payload. PostgreSQL delivers it
+//   at commit and folds identical ones of one transaction into one. Channels are
+//   database-wide: a notification from another schema on the same database (the SQL tests)
+//   names IDs the router then reads in its own schema and finds unchanged, which costs one
+//   statement and sends nothing.
 // - The listener (DatabaseChangeListener) is a thread the database worker starts once it is
 //   ready and stops before it returns, so a restarted worker starts a new one. It holds a
 //   connection of its own, so waiting for notifications, reconnecting (connect_timeout is
@@ -36,24 +37,37 @@ import "pg"
 // - The router (router_database_changes.odin) handles each channel. Every handler must be
 //   idempotent: the router's own changes fire the same triggers, and a resync may report a
 //   change a notification also reports. Restricted compares with MainRouterState.
-//   restrictedUserIDs and does nothing for an account that already matches.
+//   restrictedUserIDs, Roles and Accounts with what the router last told clients
+//   (router_known_accounts.odin), and none sends anything for a row that already matches. A read
+//   that fails is asked again (DatabaseChangesRetry).
 //
-// Adding a channel (#75): a trigger in a new migration that calls
-// haychat_notify_row_id('haychat_...') (or a function of its own for a table without an id
-// column), a DatabaseChangeChannel member with its name in DATABASE_CHANGE_CHANNEL_NAMES, a
-// case in MainRouterState_handleDatabaseChange that reads the rows again, and a resync in
+// Adding a channel: a trigger in a new migration that calls haychat_notify_row_id('haychat_...')
+// on an UPDATE, or haychat_notify_row_change('haychat_...', '<ID column>') for inserts and
+// deletes too or a table without an id column; a DatabaseChangeChannel member with its name in
+// DATABASE_CHANGE_CHANNEL_NAMES; a case in MainRouterState_handleDatabaseChange that reads the
+// rows again and hands a failure to MainRouterState_databaseChangesFailed; and a resync in
 // MainRouterState_databaseChangesListening.
 
-// The channels the listener LISTENs on. The router switches over every member.
+// The channels the listener LISTENs on. The router switches over every member. One pass is
+// sent in this order: Roles before Accounts, so a role a transaction made and gave to an account
+// is known to clients before the account names it.
 DatabaseChangeChannel :: enum u8 {
 	// users.restricted changed (migration 18, users_restricted_notify); IDs are account IDs.
 	Restricted,
+	// A server_roles row was made, changed or deleted (migration 23, server_roles_notify); IDs
+	// are role IDs.
+	Roles,
+	// An account's name, name lock or ban changed (migration 23, users_account_notify), or a role
+	// was given to it or taken away (user_server_roles_notify); IDs are account IDs.
+	Accounts,
 }
 
 // Channel names as the triggers pass them to haychat_notify_row_id. Plain identifiers: the
 // listener sends them unquoted in LISTEN.
 DATABASE_CHANGE_CHANNEL_NAMES := [DatabaseChangeChannel]string {
 	.Restricted = "haychat_restricted",
+	.Roles      = "haychat_roles",
+	.Accounts   = "haychat_accounts",
 }
 
 // Database listener -> main: the IDs one channel reported in one pass, distinct and ascending.
@@ -369,16 +383,11 @@ databaseChangeListenerStop :: proc(listener: ^DatabaseChangeListener) {
 	free(listener)
 }
 
-// #116: what the router needs to apply a restriction changed in the database, in the columns
-// of the admin statements (database_admin.odin, read by databaseGetAdminUserRow): for every
-// account in $1 that exists, by ID. An account in $2 (the router counts it as restricted) that
-// no longer is joins every Public room here, as a lifted ClientAdminSetRestricted does, and
-// column 13 names every Public room, also those deploy/sql/set-restricted.sql already joined it
-// to, so its sessions hear of each. A restriction set in the database removes no membership,
-// like the admin action.
-DATABASE_RESTRICTED_CHANGES_SQL ::
-	"WITH target AS (SELECT u.id, u.nickname, u.nickname_locked, " +
-	"u.banned_at IS NOT NULL AS banned, u.restricted, " +
+// The accounts a change notification names, as rows for DATABASE_CHANGED_ACCOUNT_COLUMNS_SQL
+// (alias t): a query over users u that the caller ends with its WHERE.
+DATABASE_CHANGED_ACCOUNT_SQL ::
+	"SELECT u.id, u.nickname, u.nickname_locked, " +
+	"u.banned_at IS NOT NULL AS banned, u.ban_reason, u.restricted, " +
 	"COALESCE(encode(u.public_key, 'hex'), '') AS public_key_hex, " +
 	"(u.public_key IS NOT NULL AND " + DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL + "u.id" +
 	DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL + ") AS has_key, " +
@@ -387,15 +396,29 @@ DATABASE_RESTRICTED_CHANGES_SQL ::
 	"COALESCE((SELECT string_agg(usr.role_id::text, ',' ORDER BY usr.role_id) " +
 	"FROM user_server_roles usr WHERE usr.user_id = u.id), '') AS role_ids, " +
 	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "u.id" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL +
-	" AS permissions FROM users u WHERE u.id = ANY($1::bigint[])), " +
+	" AS permissions FROM users u "
+
+// The columns of the admin statements (database_admin.odin) for databaseGetAdminUserRow, 0..12.
+DATABASE_CHANGED_ACCOUNT_COLUMNS_SQL ::
+	"'applied', 'true', t.id::text, t.nickname, t.nickname_locked::text, " +
+	"t.is_admin::text, t.banned::text, t.nickname, t.public_key_hex, t.has_key::text, " +
+	"t.role_ids, t.permissions::text, t.restricted::text"
+
+// #116: what the router needs to apply a restriction changed in the database, in the columns
+// of the admin statements (database_admin.odin, read by databaseGetAdminUserRow): for every
+// account in $1 that exists, by ID. An account in $2 (the router counts it as restricted) that
+// no longer is joins every Public room here, as a lifted ClientAdminSetRestricted does, and
+// column 13 names every Public room, also those deploy/sql/set-restricted.sql already joined it
+// to, so its sessions hear of each. A restriction set in the database removes no membership,
+// like the admin action.
+DATABASE_RESTRICTED_CHANGES_SQL ::
+	"WITH target AS (" + DATABASE_CHANGED_ACCOUNT_SQL + "WHERE u.id = ANY($1::bigint[])), " +
 	"joined AS (INSERT INTO room_members (room_id, user_id) " +
 	"SELECT r.id, t.id FROM rooms r JOIN target t " +
 	"ON NOT t.restricted AND t.id = ANY($2::bigint[]) WHERE r.access = 1 " +
 	// Unreferenced: PostgreSQL runs a data-modifying WITH query all the same.
 	"ON CONFLICT DO NOTHING) " +
-	"SELECT 'applied', 'true', t.id::text, t.nickname, t.nickname_locked::text, " +
-	"t.is_admin::text, t.banned::text, t.nickname, t.public_key_hex, t.has_key::text, " +
-	"t.role_ids, t.permissions::text, t.restricted::text, " +
+	"SELECT " + DATABASE_CHANGED_ACCOUNT_COLUMNS_SQL + ", " +
 	"CASE WHEN NOT t.restricted AND t.id = ANY($2::bigint[]) THEN " +
 	"COALESCE((SELECT string_agg(r.id::text, ',' ORDER BY r.id) FROM rooms r " +
 	"WHERE r.access = 1), '') ELSE '' END " +

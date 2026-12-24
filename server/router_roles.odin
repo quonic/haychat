@@ -237,6 +237,37 @@ MainRouterState_sendToEveryAuthenticatedSession :: proc(
 	}
 }
 
+// ServerRoleUpdated to every session: the role is new or changed, by an admin or (#75) in the
+// database.
+MainRouterState_sendRoleUpdated :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	role: common.RoleSummary,
+) {
+	MainRouterState_noteKnownRole(state, role)
+	MainRouterState_sendToEveryAuthenticatedSession(
+		pm,
+		state,
+		.ServerRoleUpdated,
+		common.ServerRoleUpdatedPayload{role = role},
+	)
+}
+
+// ServerRoleDeleted to every session; clients take the role off its holders themselves.
+MainRouterState_sendRoleDeleted :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	roleID: int,
+) {
+	MainRouterState_noteKnownRoleDeleted(state, roleID)
+	MainRouterState_sendToEveryAuthenticatedSession(
+		pm,
+		state,
+		.ServerRoleDeleted,
+		common.ServerRoleDeletedPayload{roleId = roleID},
+	)
+}
+
 // Tells each account whose effective permissions changed its new set, on every session.
 MainRouterState_sendPermissionsChanged :: proc(
 	pm: ^ProcessManager,
@@ -244,6 +275,7 @@ MainRouterState_sendPermissionsChanged :: proc(
 	affected: []common.DatabaseAccountPermissions,
 ) {
 	for account in affected {
+		MainRouterState_noteKnownPermissions(state, account.userId, account.permissions)
 		MainRouterState_sendMessageToUserID(
 			pm,
 			state,
@@ -329,20 +361,11 @@ MainRouterState_handleRoleActionResult :: proc(
 
 	#partial switch request.roleAction {
 	case .Save:
-		MainRouterState_sendToEveryAuthenticatedSession(
-			pm,
-			state,
-			.ServerRoleUpdated,
-			common.ServerRoleUpdatedPayload{role = result.role},
-		)
+		MainRouterState_sendRoleUpdated(pm, state, result.role)
 	case .Delete:
-		MainRouterState_sendToEveryAuthenticatedSession(
-			pm,
-			state,
-			.ServerRoleDeleted,
-			common.ServerRoleDeletedPayload{roleId = request.roleID},
-		)
+		MainRouterState_sendRoleDeleted(pm, state, request.roleID)
 	case .SetUserRoles:
+		MainRouterState_noteKnownRoleIDs(state, result.user.id, result.user.roleIds[:])
 		MainRouterState_broadcastUserUpdated(pm, state, result.user)
 	}
 	MainRouterState_sendPermissionsChanged(pm, state, result.affected[:])

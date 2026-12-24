@@ -18,13 +18,14 @@ and the release builds that produce the image and the client downloads. Testers 
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | `deploy/Containerfile`           | Multi-stage build of the server image: Fedora 44 with the pinned Odin toolchain builds the server; a `fedora-minimal:44` stage runs it |
 | `deploy/quadlet/`                | systemd units (podman quadlet): `haychat.pod`, `haychat-db.container`, `haychat-server.container`                                      |
-| `deploy/sql/make-admin.sql`      | Gives one existing account the admin role                                                                                              |
+| `deploy/sql/make-admin.sql`      | Gives one existing account the admin role; a running server tells its client at once                                                   |
 | `deploy/sql/create-invite.sql`   | Prints a new invite code, for a server that is not Open and has no admin yet                                                           |
 | `deploy/sql/set-registration-mode.sql` | Sets the registration mode (`open`, `invite`, `approval`) without a client                                                       |
 | `deploy/sql/set-restricted.sql` | Restricts one account or lifts its restriction without a client; a running server applies it at once                             |
 | `deploy/sql/attachment-usage.sql` | Shows attachment storage use: totals, the accounts that store the most, and one account's files                                 |
 | `deploy/sql/remove-attachment.sql` | Removes one attachment by its blob ID; the server deletes the file within the hour                                             |
 | `deploy/sql/truncate-room-log.sql` | Truncates an encrypted room's damaged member log to the version the server reported; restart the server after             |
+| `deploy/sql/delete-v1-history.sql` | Deletes the encrypted history sealed before protocol 40 (without `-v confirm=1` it only counts it)                             |
 | `deploy/release-artifacts.sh`    | Builds the server binary and client archives for a release                                                                             |
 | `deploy/client-README-*.txt`     | The `README.txt` shipped in each client archive                                                                                        |
 | `THIRD_PARTY_NOTICES.md`         | Third-party components, licences and credits of each artifact; shipped as `THIRD_PARTY_NOTICES.txt`                                    |
@@ -62,7 +63,7 @@ with exactly the packages and Odin release the dev image and CI use.
 | Volumes           | `/var/lib/haychat/logs` (`HAYCHAT_LOG_DIR`), `/var/lib/haychat/storage` (`HAYCHAT_FILE_STORAGE_PATH`: server identity key) and `/var/lib/haychat/attachments` (`HAYCHAT_ATTACHMENT_DIR`: attachment files, protocol 26)                                                       |
 | Port              | `12345/udp` (clients)                                                                                                                                                                                                                                                          |
 | Stop signal       | `SIGINT`, the server's graceful shutdown; it stops its worker threads and exits 0                                                                                                                                                                                              |
-| Also included     | `/usr/share/haychat/sql/` (`make-admin.sql`, `create-invite.sql`, `set-registration-mode.sql`, `set-restricted.sql`, `attachment-usage.sql`, `remove-attachment.sql`, `truncate-room-log.sql`, `auth_bootstrap.sql`); `/usr/share/licenses/haychat-server/` (`LICENSE`, `THIRD_PARTY_NOTICES.txt`, and `licenses/` with the Odin, compiler-rt and pg licences); the Fedora packages' licences in `/usr/share/licenses/<package>` |
+| Also included     | `/usr/share/haychat/sql/` (`make-admin.sql`, `create-invite.sql`, `set-registration-mode.sql`, `set-restricted.sql`, `attachment-usage.sql`, `remove-attachment.sql`, `truncate-room-log.sql`, `delete-v1-history.sql`, `auth_bootstrap.sql`); `/usr/share/licenses/haychat-server/` (`LICENSE`, `THIRD_PARTY_NOTICES.txt`, and `licenses/` with the Odin, compiler-rt and pg licences); the Fedora packages' licences in `/usr/share/licenses/<package>` |
 
 The image sets `HAYCHAT_LISTEN_ADDR=0.0.0.0`, `HAYCHAT_LISTEN_PORT=12345`, and the four
 path variables (`HAYCHAT_LOG_DIR`, `HAYCHAT_FILE_STORAGE_PATH`,
@@ -242,9 +243,10 @@ room's type (see [docs/rooms-and-accounts.md](https://git.spyingwind.com/quonic/
    	ON CONFLICT DO NOTHING;
    ```
 
-3. Reconnect: a role set in the database reaches the client when it signs in, so close and
-   reopen it (or wait for its next reconnect). The room controls then appear. Admins you
-   appoint from the client afterwards get the role at once, without reconnecting.
+3. The room controls and Server settings → **Admin** appear in the client at once: a running
+   server hears of a role set in the database and tells the account's sessions, as when an
+   admin appoints another from the client. A client that is not connected learns it when it
+   signs in. See [Changing Accounts and Roles With SQL](#changing-accounts-and-roles-with-sql).
 
 A banned account cannot sign in. While sign-up is open, a banned person can connect again with
 a new identity key as a new account; close sign-up to stop that (below).
@@ -303,6 +305,46 @@ everyone's user lists follow at once, as after an admin's change from a client. 
 `UPDATE users SET restricted = ...` reaches a running server the same way, but joins no Public
 rooms while the server is stopped; the helper does. If the server's listener connection drops,
 it reconnects and reads the restricted accounts again, so nothing is missed.
+
+### Changing Accounts and Roles With SQL
+
+An admin's client does all of this ([the rules](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#admin-actions)),
+with checks that SQL skips, so prefer it. When you do change these rows by hand, a running
+server applies the change at once and tells the connected clients what an admin's change would
+have told them (migration 23, `LISTEN haychat_roles` and `haychat_accounts`); no restart is
+needed:
+
+| Change | What the running server does |
+| ------ | --------------------------- |
+| `user_server_roles` (a role given or taken, `make-admin.sql`) | Tells the account's sessions and everyone's user lists, and adds the account to or takes it out of the [Role rooms](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#rooms) |
+| `server_roles` (a role made, renamed, its permissions changed, deleted) | Tells everyone about the role and its holders what they may do now |
+| `users.banned_at` set, with `ban_reason` | Ends the account's sessions with that reason, and takes the account out of every encrypted room, as an admin's ban does |
+| `users.banned_at` set to NULL | Lifts the ban |
+| `users.nickname`, `users.nickname_locked` | Renames the account everywhere, or changes its lock. Set `nickname_locked = true` with a new name: without the lock the account takes its client's display name back when it next signs in |
+
+```sql
+UPDATE users SET banned_at = now(), ban_reason = 'spam' WHERE nickname = 'mallory';
+UPDATE users SET banned_at = NULL, ban_reason = '' WHERE nickname = 'mallory';
+UPDATE users SET nickname = 'bob', nickname_locked = true WHERE nickname = 'b0b';
+```
+
+What to know:
+
+- **Make such changes while the server runs.** A change made while it is stopped holds from the
+  next start, but nothing completes it: a banned account stays in the encrypted rooms' member
+  lists, and Role rooms keep the members they had until one of those accounts' roles changes
+  again. For a ban, ban the account again from a client.
+- An encrypted room that a ban cannot change (its member log is damaged, or another connection
+  holds the room locked) keeps the account. The server's log names it: `[Main] Account 7 was
+  banned in the database, but encrypted room(s) [12] could not be changed and still list it`.
+  Ban the account again from a client to retry.
+- SQL has none of the client's guards: it can ban an admin or take the last admin's role.
+- Changes to rooms, their permissions and members, or the deletion of an account made in SQL
+  are not announced. Clients see them when they connect or fetch the list again.
+- If the server's listener connection drops, it reconnects and reads every account and role
+  again, so nothing is missed. A change it could not read (`[Main] Could not read accounts and
+  roles changed in the database (retrying)`) is read again after 1 to 30 seconds until that
+  works.
 
 ### Server Identity Key and HAYCHAT_ADMIN_PUBLIC_KEY
 
@@ -514,6 +556,59 @@ were at that version, and sets its head. **Restart the server afterwards**: SQL 
 it, so until then connected clients keep what they had and the room's voice keeps the old
 version. Members whose app had verified a later version see "This room's member list was
 changed on the server" for the room; the others carry on after restarting their app.
+
+### Deleting Encrypted History From Before Protocol 40
+
+Since protocol 40 (schema migration 22) every key of an encrypted message is locked with a
+quantum-resistant key as well as the older kind
+([sealed envelope version 2](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/protocol.md#sealed-envelope-version-2-protocol-40)).
+Encrypted direct messages and room keys stored before that keep only the older protection, and
+nothing can seal them again: someone who copies the database today might open them with a
+future quantum computer. If you do not want to keep that history, delete it:
+
+```sh
+podman exec -i haychat-db psql -U haychat -d haychat <deploy/sql/delete-v1-history.sql
+podman exec -i haychat-db psql -U haychat -d haychat -v confirm=1 <deploy/sql/delete-v1-history.sql
+```
+
+The first command changes nothing: it prints what the database holds and what would go. The
+second deletes it in one transaction and prints the counts before and after. **It cannot be
+undone, and it deletes other people's messages**: tell your users first, and take a
+[backup](#backups) if anyone may still want them. It needs a database this release has migrated
+(schema version 23).
+
+**Run the second command at a quiet time.** The server may keep running, but it stalls until
+the helper is done: it has one database connection, so as soon as one message, edit or upload
+waits for the tables the helper has locked, everything after it waits too, including sign-ins
+and reading history. Nothing is lost; the server carries on when the helper finishes. The first
+command locks nothing.
+
+- **Direct messages** in an old envelope become tombstones, and every edit of them goes.
+- **Old room keys** go, and so do the encrypted room messages that no key left on the server
+  can open: they become tombstones, without their edits.
+- An old encrypted edit of a message that stays goes too, and the message shows its version
+  from before that edit.
+- **Files** of the deleted messages are removed like those of any deleted message, with a row
+  in the removal log (Server settings → **Removed files**, reason "Message deleted", removed by
+  an operator). The server's hourly pass deletes the files themselves; it covers the 1000
+  removed most recently, so when the helper removed more, restart the server.
+- **What people see:** "Removed by the server" where each message was, with its sender and
+  time, from the next time their client loads that history. It never says "Message deleted",
+  because no author signed the deletion. A client that already shows an edit deleted here keeps
+  showing it until it restarts.
+- **What stays:** every message sealed since protocol 40 with the edits sealed since then,
+  unencrypted messages, and older room messages whose key a member has handed on since in a new
+  envelope. The exception is a new edit of an old message: it goes with its message, although it
+  was sealed the new way. An envelope handed on may begin in the middle of a member's messages,
+  which the server cannot see, so a few older messages may be left that nobody can decrypt.
+- **What the helper cannot reach:** copies. Backups and dumps made before still hold the
+  messages; so do WAL archives, replicas and the disk blocks PostgreSQL has not reused yet
+  (`VACUUM FULL direct_messages, direct_message_edits, chat_messages, chat_message_edits,
+  room_key_envelopes;` rewrites the tables, and locks them while it runs). Clients keep in
+  their own key stores the room keys they already have, which open nothing without the
+  messages.
+
+Running it again finds nothing more to delete.
 
 ## Upgrades
 

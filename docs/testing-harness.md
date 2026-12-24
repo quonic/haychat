@@ -245,10 +245,10 @@ Direct messages belong to one server: user IDs from different servers are unrela
 
 `isAdmin` in `connected` and `status` is what the server said when this session signed in
 (protocol 8). A role an admin changes from a client (`admin-role`) reaches the account's
-sessions at once as `account_updated` (protocol 14). A role changed directly in the database
-(for example with `deploy/sql/make-admin.sql`) shows only on the next connection: send
-`reconnect` and wait for `connected`. The server checks the role again for every admin
-request, so a stale `true` only earns a `protocol_error "Admin permission required"`.
+sessions at once as `account_updated` (protocol 14), and so does one changed directly in the
+database (for example with `deploy/sql/make-admin.sql`, #75): wait for the event before using
+the role. The server checks the role again for every admin request, so a stale `true` only
+earns a `protocol_error "Admin permission required"`.
 
 `session_ended` means the server is about to drop this session because an admin kicked or
 banned the account. The client does not reconnect by itself afterwards (`status` reports
@@ -823,6 +823,11 @@ room damaged the same way, with rc put in `room_members` by SQL, is repaired by
 `deploy/sql/truncate-room-log.sql` through psql, after which `room-log-status` finds it
 intact; and ra and rd, restarted because both refused the damaged log in their run, verify the
 room at version 2, ra adds rc with a signed entry and sends, and rd opens the message.
+For old history (#257) ra and ph, in a room and a direct conversation, each send a message; SQL
+turns the envelopes of ra's into version 1, and `deploy/sql/delete-v1-history.sql` through psql
+first counts them and changes nothing, then with `-v confirm=1` deletes them: both clients,
+still connected, fetch the histories again and show ra's messages with `removedByServer` and no
+content, and ph's as before.
 
 ## Read State
 
@@ -1166,11 +1171,14 @@ grep -F '"cmd":"send"' alice.out
    started afterwards (from another copy) must list 0 straight from the server.
 
 `./dev.sh live --admin` runs `dev/admin-proof.sh` (also part of `--all`) with two headless
-clients: A becomes an admin with `make-admin.sql` and makes B an admin, and B must print
-`account_updated` `"isAdmin":true` and report it in `status` without reconnecting; A renames B
+clients: `make-admin.sql` makes A an admin while it is connected, and A must print
+`account_updated` `"isAdmin":true` and report it in `status` on that same session (#75); A makes
+B an admin, and B must print and report the same without reconnecting; A renames B
 with a lock and B's `reconnect` must sign in under the new name; A kicks B (`session_ended`
 `kicked`, no reconnect by itself, then `reconnect` works); A bans B (`session_ended` `banned`,
-B's `reconnect` gets `connect_failed` `Banned`) and unbans it; A creates a room for text and
+B's `reconnect` gets `connect_failed` `Banned`) and unbans it, and an `UPDATE users` through psql
+does the same to B's session with its own reason and lifts it again (#75); A creates a room for
+text and
 voice, B joins its voice, A makes it text-only, and B must print `voice_left` and have its next
 `voice-join` refused, both with "voice is disabled in this room"; and (protocol 23) B is refused
 a room and a role, A creates a role with `manage-rooms` and assigns it to B, B must see
