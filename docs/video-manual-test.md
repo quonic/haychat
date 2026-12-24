@@ -322,6 +322,26 @@ Until this run a sender on Windows spun on one CPU core while it paced a frame's
 Windows rounds short sleeps to nothing; `videoPaceSleepDuration` (`client/video_send.odin`) fixed
 that.
 
+**How one frame's fragments leave** (same day and VM, a build that logged every frame;
+`synthetic:screen:1280x720@15`, about 100 frames of 8 or more fragments per row, 18 to 27 at the median,
+to be spread over 32 ms; the host's load average was 84 to 164 on its 48 threads). A group is what
+goes out between two waits; fewer and larger groups are clumps.
+
+| Wait | Condition | Spread (median) | Groups per frame (median) | Largest group (median, 95 %) | A wait lasts longer than asked (mean) |
+| --- | --- | --- | --- | --- | --- |
+| `Sleep` in whole milliseconds | headless | 32.5 ms | 15 | 2, 5 fragments | 1.3 ms |
+| | window minimized | 33.0 ms | 17 | 2, 7 | 1.4 ms |
+| | minimized, Windows told to ignore the 1 ms tick | 42.2 ms | 4 | 8, 28 | 10.8 ms |
+| High resolution timer | headless | 32.0 ms | 19 | 1, 4 | 0.5 ms |
+| | window minimized | 32.2 ms | 19 | 1, 4 | 0.5 ms |
+| | minimized, Windows told to ignore the 1 ms tick | 32.5 ms | 18 | 2, 8 | 0.7 ms |
+
+`Sleep` did well only because ENet and SDL both ask Windows for a timer tick of 1 ms. Windows 11
+does not promise that tick to a program whose windows are minimized or covered. Minimizing alone
+did not take it away in the VM, so the third row asks for it (`SetProcessInformation`,
+`PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`). The sender therefore waits on a high
+resolution timer now (`client/video_pace_windows.odin`).
+
 ## Screen sharing hooks for the UI (V-E) and networking (V-D)
 
 - `videoScreenDefaultBackend()`: `Portal` on Wayland (no monitor picker: the portal has its

@@ -261,6 +261,7 @@ VideoStreamSender :: struct {
 	forgeFrames:     int,
 	// Encode thread only.
 	pacer:           VideoPacer,
+	paceTimer:       VideoPaceTimer, // opened and closed by the owner
 	keyVersion:      u64,
 	hasKeyVersion:   bool,
 	sendKey:         VoiceEngineKey,
@@ -378,7 +379,8 @@ VideoStreamSender_seal :: proc(
 
 // What to ask of time.sleep to sleep at least duration. On Windows it counts in milliseconds and
 // drops the rest: the end of a wait would return at once, and the loop around it, which takes
-// the worker lock every time, would spin until the wait is over.
+// the worker lock every time, would spin until the wait is over. Only for a Windows without the
+// timer VideoPaceTimer uses.
 videoPaceSleepDuration :: proc(
 	duration: time.Duration,
 	wholeMilliseconds := ODIN_OS == .Windows,
@@ -392,10 +394,10 @@ videoPaceSleepDuration :: proc(
 @(private = "file")
 videoPaceSleep :: proc(stream: ^VideoStreamSender, waitNS: i64) {
 	longest := time.Duration(VIDEO_PACE_SLEEP_MAX_MS) * time.Millisecond
-	duration := videoPaceSleepDuration(min(time.Duration(waitNS), longest))
-	time.sleep(duration)
+	start := time.tick_now()
+	VideoPaceTimer_sleep(&stream.paceTimer, min(time.Duration(waitNS), longest))
 	videoSendAdd(&stream.stats.paceWaits, 1)
-	videoSendAdd(&stream.stats.paceWaitTotalUS, u64(duration / time.Microsecond))
+	videoSendAdd(&stream.stats.paceWaitTotalUS, u64(time.tick_since(start) / time.Microsecond))
 }
 
 // How long fragment index of a frame must wait, at nowNS, for its time in the frame's spread,
@@ -602,6 +604,7 @@ VideoStreamSender_open :: proc(
 		return false
 	}
 	stream.senderOpen = true
+	VideoPaceTimer_open(&stream.paceTimer)
 	VideoSender_setPaused(&stream.sender, true)
 	return true
 }
@@ -621,6 +624,7 @@ VideoStreamSender_close :: proc(stream: ^VideoStreamSender) {
 		VideoSender_close(&stream.sender)
 		stream.senderOpen = false
 	}
+	VideoPaceTimer_close(&stream.paceTimer)
 	crypto.zero_explicit(&stream.sendKey, size_of(stream.sendKey))
 	VideoDerivedKeys_wipe(&stream.derived)
 	if stream.sealBuffer != nil {
