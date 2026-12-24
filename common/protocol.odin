@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 48
+protocolVersion: ProtocolVersion = 50
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -36,8 +36,10 @@ HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try a
 ACCOUNT_CHECK_FAILED_MESSAGE ::
 	"The server could not check your account because of an error in its database; " +
 	"its operator has to look into it"
-// Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes.
+// Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes and have
+// at least 3 characters, which the database checks; nicknameIsValid is the whole rule.
 NICKNAME_MIN_BYTES :: 3
+NICKNAME_MIN_CHARACTERS :: 3
 NICKNAME_MAX_BYTES :: 32
 // Kick and ban reasons (protocol 14) are at most this many bytes; users.ban_reason is
 // VARCHAR(256).
@@ -66,10 +68,13 @@ EncryptedPacket :: struct {
 // serverKemCiphertext in ServerHello. Both proofs carry both, so the server's signature, the
 // client's signature and the transcript hash cover them. A hello is at most
 // PRE_AUTH_PACKET_MAX_BYTES as a packet.
+//
+// Protocol 50 (#86): clientDeviceKey is the key of the device that signs in, which also signs
+// ClientAuthRequest. The account is named there (ClientSignInClaims, device_protocol.odin).
 ClientHello :: struct {
 	version:                  ProtocolVersion,
 	nickname:                 string,
-	clientIdentityPublicKey:  IdentityPublicKeyBytes,
+	clientDeviceKey:          DevicePublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	clientKemPublicKey:       TransportKemPublicKeyBytes,
 }
@@ -78,7 +83,7 @@ ServerHelloProof :: struct {
 	version:                  ProtocolVersion,
 	sessionID:                SessionID,
 	nickname:                 string,
-	clientIdentityPublicKey:  IdentityPublicKeyBytes,
+	clientDeviceKey:          DevicePublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	clientKemPublicKey:       TransportKemPublicKeyBytes,
 	serverIdentityPublicKey:  IdentityPublicKeyBytes,
@@ -136,12 +141,13 @@ ClientAuthProof :: struct {
 	sessionID:                SessionID,
 	challenge:                AuthChallengeBytes,
 	nickname:                 string,
-	clientIdentityPublicKey:  IdentityPublicKeyBytes,
+	clientDeviceKey:          DevicePublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	clientKemPublicKey:       TransportKemPublicKeyBytes,
 	serverIdentityPublicKey:  IdentityPublicKeyBytes,
 	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	serverKemCiphertext:      TransportKemCiphertextBytes,
+	claims:                   ClientSignInClaims,
 }
 
 ServerAuthChallengePayload :: struct {
@@ -149,17 +155,14 @@ ServerAuthChallengePayload :: struct {
 	challenge: AuthChallengeBytes,
 }
 
-// registering (protocol 25, plan D12): the client asks to sign up with an invite code even
-// when the server is Open. A key that already owns an account signs in as usual.
-//
-// The packet is readable on the network, registering with it: the server derives its keys only
-// after checking the signature in here, so it could not open a sealed one. The signature covers
-// ClientAuthProof and not registering, so somebody on the way can also change registering
-// without anyone noticing (step 2 of #290).
+// The packet is readable on the network, claims with it: the server derives its keys only after
+// checking the signature in here, so it could not open a sealed one (step 2 of #290). Since
+// protocol 50 (#86) the signature is the device's (ClientHello.clientDeviceKey) and covers
+// claims, so nobody on the way can change them.
 ClientAuthRequestPayload :: struct {
-	sessionID:   SessionID,
-	signature:   SignatureBytes,
-	registering: bool,
+	sessionID: SessionID,
+	signature: SignatureBytes,
+	claims:    ClientSignInClaims,
 }
 
 // isAdmin (protocol 8) tells the client whether the account holds the server's admin role at
@@ -199,6 +202,8 @@ ServerAuthSuccessPayload :: struct {
 	video:            VideoSettings,
 	// Protocol 41 (#231): what the video relay accepts from this session.
 	videoSession:     VideoSessionLimits,
+	// Protocol 50 (#86, device_protocol.odin): the device that signed in. Owned once decoded.
+	device:           SignInDevice,
 }
 
 ServerAuthFailurePayload :: struct {
@@ -558,6 +563,17 @@ MessageType :: enum {
 	ServerMessageReports, // ServerMessageReportsPayload: the page, or the open count alone
 	ClientCloseMessageReport, // ClientCloseMessageReportPayload: a handler closes a report
 	ServerMessageReportChanged, // ServerMessageReportChangedPayload: to the report's handlers
+	// Protocol 49 (#85, forward secrecy design 7.1): an envelope sealed to a key its account no
+	// longer has.
+	ServerSealRefused, // ServerSealRefusedPayload: to the session that sent it
+	// Several devices per account (protocol 50, #86, device_protocol.odin).
+	ClientConfirmSignIn, // ClientConfirmSignInPayload: I stored this sign-in number
+	ServerDeviceListRequired, // ServerDeviceListRequiredPayload: send the account's device lists
+	ServerDeviceRefused, // ServerDeviceRefusedPayload: this device cannot sign in, and why
+	ClientStoreDeviceLists, // ClientStoreDeviceListsPayload: device lists of an account
+	ClientFetchDeviceLists, // ClientFetchDeviceListsPayload: device lists by name
+	ServerDeviceLists, // ServerDeviceListsPayload: the answer to the two before
+	ServerUserDevicesChanged, // ServerUserDevicesChangedPayload: an account has a new device list
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -829,11 +845,13 @@ roomEffectiveHistoryVisibility :: proc(
 // content is empty, signature is zero and sealed is a common/e2ee.odin SealedRoomMessage
 // (at most SEALED_ROOM_MESSAGE_MAX_BYTES), carried as a CBOR byte string and stored byte for
 // byte, whose AAD names this server, the room, the sender, its chain position and
-// clientMessageId, and which carries its own signature. The server refuses a sealed message
-// whose epoch is not the room's current log version (ROOM_KEY_OUT_OF_DATE_MESSAGE), whose
-// signature does not verify against the sender's identity key, or whose clientMessageId or
-// chain index the sender used before (ROOM_MESSAGE_DUPLICATE_MESSAGE); plaintext in an
-// encrypted room and sealed bytes in an unencrypted one are refused too.
+// clientMessageId, and which carries its own signature. Since protocol 49 the server takes only
+// version 2, which commits to its key; clients still open stored version 1 messages. The server
+// refuses a sealed message whose epoch is not the room's current log version
+// (ROOM_KEY_OUT_OF_DATE_MESSAGE), whose signature does not verify against the sender's identity
+// key, or whose clientMessageId or chain index the sender used before
+// (ROOM_MESSAGE_DUPLICATE_MESSAGE); plaintext in an encrypted room and sealed bytes in an
+// unencrypted one are refused too.
 //
 // attachments (protocol 27, attachments plan D14-D16): 0..ATTACHMENTS_PER_MESSAGE_MAX files the
 // sender uploaded to this room, which the server binds to the message in the statement that
@@ -1330,20 +1348,22 @@ ROOM_LOG_DAMAGED_MESSAGE :: "This room's member list is damaged on the server"
 // Sender chains in encrypted rooms (protocol 19, e2ee-design.md 6.3-6.6). Each member that
 // sends in an epoch (a member log version) seals its chain to every member of that epoch as
 // its verified log shows them: one common/e2ee.odin SealedEnvelope of kind SenderKey with a
-// wrap per member, signed by the sender, whose AAD (makeRoomKeyAAD) names this server, the
-// room, the epoch, the sender and the chain. Envelopes are carried as CBOR byte strings and
-// stored byte for byte, once per chain (and once more per answer to a key request).
+// wrap for each key of each member, signed by the sender, whose AAD (makeRoomKeyAAD) names this
+// server, the room, the epoch, the sender and the chain. Envelopes are carried as CBOR byte
+// strings, once per chain (and once more per answer to a key request). Since protocol 40 the
+// server stores the core and the wraps apart.
 //
-// The server checks an envelope's structure, kind and signature against the sender's
-// identity key, that the sender is a member, that every wrap names a current member, and that
-// epoch is the room's current log version; an older epoch is accepted only for a chain it
-// already stores (a re-seal answering ClientRequestRoomKey). It delivers each stored envelope
-// to the sessions of the accounts its wraps name, and ClientFetchRoomKeys returns only the
-// envelopes with a wrap for the requester, so nothing of another room or recipient leaks.
+// The server checks an envelope's structure, kind and signature against the sender's identity
+// key, that the sender is a member, that every wrap names a current member and (protocol 49) a
+// current encryption key of it, and that epoch is the room's current log version; an older epoch
+// is accepted only for a chain it already stores (a re-seal answering ClientRequestRoomKey). It
+// delivers each stored envelope to the sessions of the accounts its wraps name, and
+// ClientFetchRoomKeys returns only the envelopes with a wrap for the requester, so nothing of
+// another room or recipient leaks.
 //
 // Full history (protocol 20, e2ee-design.md 6.6): in an encrypted room whose history
 // visibility is Full, a member may forward a chain someone else sent (a RoomKeyForward
-// envelope: senderId names the chain's sender, one wrap for one current member, signed by the
+// envelope: senderId names the chain's sender, for one current member only, signed by the
 // forwarding session under makeRoomKeyForwardAAD) for a chain the server already stores, in any
 // epoch. A forward is refused in From join rooms (ROOM_KEY_FORWARD_NOT_ALLOWED_MESSAGE) and
 // dropped without an answer when the recipient already has a wrap for that chain. Stored
@@ -1354,7 +1374,8 @@ ROOM_LOG_DAMAGED_MESSAGE :: "This room's member list is damaged on the server"
 // sender being the session's account. Protocol 20: with senderId set (another account), a
 // RoomKeyForward envelope of senderId's chain that the session's account forwards. Refused with
 // ROOM_KEY_ENVELOPE_INVALID_MESSAGE, ROOM_KEY_OUT_OF_DATE_MESSAGE,
-// ROOM_KEY_FORWARD_NOT_ALLOWED_MESSAGE or "Not a room member".
+// ROOM_KEY_FORWARD_NOT_ALLOWED_MESSAGE or "Not a room member", or answered with ServerSealRefused
+// when a wrap is for an outdated key. Only version 3 envelopes are accepted (protocol 49).
 ClientRoomKeyEnvelopePayload :: struct {
 	roomId:   int,
 	epoch:    int,
@@ -1371,18 +1392,22 @@ ClientRoomKeyEnvelopePayload_deinit :: proc(payload: ^ClientRoomKeyEnvelopePaylo
 // One stored envelope. id is the server's row ID, the fetch cursor. senderId is the chain's
 // sender. forwarderId (protocol 20) is 0 for a SenderKey envelope, which senderId sealed, and
 // the forwarding account for a RoomKeyForward envelope. Protocol 40 (post-quantum design 5.3,
-// PQ2): envelope is a version 2 envelope's core and wrap the recipient's own wrap from it
-// (ENVELOPE_V2_WRAP_SIZE bytes); for a version 1 envelope stored before protocol 40, envelope
-// is the whole envelope and wrap is empty. envelope and wrap are owned once decoded.
+// PQ2): envelope is a version 2 or 3 envelope's core and wrap the recipient's own wrap from it
+// (ENVELOPE_V2_WRAP_SIZE or ENVELOPE_V3_WRAP_SIZE bytes); for a version 1 envelope stored before
+// protocol 40, envelope is the whole envelope and wrap is empty. Protocol 49: wrapPosition and
+// wrapPath lead from a version 3 wrap to the root in the core (common/e2ee.odin; zero and empty
+// for older ones, and the path of an only wrap is empty). The byte strings are owned once decoded.
 RoomKeyEnvelope :: struct {
-	id:          int,
-	roomId:      int,
-	epoch:       int,
-	senderId:    int,
-	chainId:     ChainID,
-	envelope:    []u8,
-	forwarderId: int,
-	wrap:        []u8,
+	id:           int,
+	roomId:       int,
+	epoch:        int,
+	senderId:     int,
+	chainId:      ChainID,
+	envelope:     []u8,
+	forwarderId:  int,
+	wrap:         []u8,
+	wrapPosition: u16,
+	wrapPath:     []u8,
 }
 
 RoomKeyEnvelope_deinit :: proc(envelope: ^RoomKeyEnvelope) {
@@ -1390,6 +1415,13 @@ RoomKeyEnvelope_deinit :: proc(envelope: ^RoomKeyEnvelope) {
 	envelope.envelope = nil
 	delete(envelope.wrap)
 	envelope.wrap = nil
+	delete(envelope.wrapPath)
+	envelope.wrapPath = nil
+}
+
+// The recipient's part, as the opening procedures take it (borrowed).
+RoomKeyEnvelope_ownWrap :: proc(envelope: RoomKeyEnvelope) -> EnvelopeRecipientWrap {
+	return {envelope.wrap, int(envelope.wrapPosition), envelope.wrapPath}
 }
 
 // ServerRoomKeyEnvelope: a stored envelope, sent live to every session of the accounts its
@@ -1514,8 +1546,9 @@ ClientVoiceKeyPayload_deinit :: proc(payload: ^ClientVoiceKeyPayload) {
 }
 
 // ServerVoiceKey: senderId's current voice key, to the other sessions in the room's voice.
-// Protocol 40 (PQ2): envelope is the version 2 envelope's core and wrap the recipient's own wrap
-// (empty when the sender sealed none for it, which the client opens as NoWrapForRecipient).
+// Protocol 40 (PQ2): envelope is the envelope's core and wrap the recipient's own wrap (empty when
+// the sender sealed none for it, which the client opens as NoWrapForRecipient). Protocol 49:
+// wrapPosition and wrapPath as in RoomKeyEnvelope.
 ServerVoiceKeyPayload :: struct {
 	roomId:         int,
 	senderId:       int,
@@ -1525,6 +1558,8 @@ ServerVoiceKeyPayload :: struct {
 	createdAt:      i64,
 	envelope:       []u8,
 	wrap:           []u8,
+	wrapPosition:   u16,
+	wrapPath:       []u8,
 }
 
 ServerVoiceKeyPayload_deinit :: proc(payload: ^ServerVoiceKeyPayload) {
@@ -1532,6 +1567,13 @@ ServerVoiceKeyPayload_deinit :: proc(payload: ^ServerVoiceKeyPayload) {
 	payload.envelope = nil
 	delete(payload.wrap)
 	payload.wrap = nil
+	delete(payload.wrapPath)
+	payload.wrapPath = nil
+}
+
+// The recipient's part, as openVoiceKey takes it (borrowed).
+ServerVoiceKeyPayload_ownWrap :: proc(payload: ServerVoiceKeyPayload) -> EnvelopeRecipientWrap {
+	return {payload.wrap, int(payload.wrapPosition), payload.wrapPath}
 }
 
 // ClientRequestVoiceKey: a listener in roomId's voice holds no usable key of senderId's. The
@@ -1547,6 +1589,50 @@ ServerVoiceKeyRequestPayload :: struct {
 	roomId:      int,
 	requesterId: int,
 }
+
+// ServerSealRefused (protocol 49, forward secrecy design 7.1): the server stored nothing of an
+// envelope, because it has a wrap for a key that is not a current encryption key of its account
+// (encryptionKeyID). It names what the session sent: a sealed direct message or a sealed edit of
+// one by its clientMessageId (the other fields are zero), or a ClientRoomKeyEnvelope by its room,
+// epoch and chain (clientMessageId is zero). userIds (owned once decoded, distinct, ascending,
+// never empty) are the accounts whose keys are outdated, the sender's own included when it is.
+//
+// The client fetches their bundles, which it checks against its pins as always, and seals again:
+// at most SEAL_TRIES_MAX tries for each message and edit, and for each account in a chain, which
+// then goes out without it (never without the sender's own). Voice keys are never refused like
+// this: the router keeps them in memory and does not know the accounts' keys.
+ServerSealRefusedPayload :: struct {
+	clientMessageId: ClientMessageID,
+	roomId:          int,
+	epoch:           int,
+	chainId:         ChainID,
+	userIds:         [dynamic]int,
+}
+
+ServerSealRefusedPayload_deinit :: proc(payload: ^ServerSealRefusedPayload) {
+	delete(payload.userIds)
+	payload.userIds = nil
+}
+
+// Whether a decoded ServerSealRefused is one a server would send: accounts, and either a message
+// or a chain.
+sealRefusedPayloadIsValid :: proc(payload: ServerSealRefusedPayload) -> bool {
+	if len(payload.userIds) == 0 || len(payload.userIds) > SEALED_ENVELOPE_MAX_WRAPS {
+		return false
+	}
+	for userID, index in payload.userIds {
+		if userID <= 0 || (index > 0 && userID <= payload.userIds[index - 1]) {
+			return false
+		}
+	}
+	namesMessage := clientMessageIDIsSet(payload.clientMessageId)
+	namesChain := payload.roomId > 0 && payload.epoch > 0
+	return namesMessage != namesChain
+}
+
+// How often a client seals one message or edit, or a chain for one account that the server keeps
+// naming, the first time included.
+SEAL_TRIES_MAX :: 3
 
 VOICE_KEY_OUT_OF_DATE_MESSAGE :: "Voice key is out of date"
 VOICE_KEY_INVALID_MESSAGE :: "Invalid voice key"
@@ -1588,7 +1674,8 @@ ClientDirectMessagePayload_deinit :: proc(payload: ^ClientDirectMessagePayload) 
 // the sender, the recipient, both identity keys and clientMessageId. The server checks it with
 // verifyDirectMessageEnvelope against the identity keys it knows and refuses anything else with
 // SEALED_DIRECT_MESSAGE_INVALID_MESSAGE; duplicates, self-addressed messages and unknown
-// recipients are refused as for ClientDirectMessage.
+// recipients are refused as for ClientDirectMessage. Since protocol 49 only a version 3 envelope is
+// accepted, and one with a wrap for an outdated key is answered with ServerSealRefused.
 //
 // attachments (protocol 27): the encrypted files the seal lists, with only blobId and size
 // (the stored ciphertext's), for the server's binding; each was uploaded encrypted to this
@@ -2039,7 +2126,7 @@ ClientAdminKickUserPayload :: struct {
 // encrypted room it is a member of, in the ban's transaction; an unban adds it back to none.
 //
 // Protocol 47 (#113): a ban by an account that is not an admin needs a reason that shows
-// something (adminReasonNormalized). An unban's reason is optional and only logged.
+// something (reasonNormalized). An unban's reason is optional and only logged.
 ClientAdminBanUserPayload :: struct {
 	userId: int,
 	banned: bool,
@@ -2172,24 +2259,12 @@ serverPermissionsMask :: proc(permissions: ServerPermissions) -> i64 {
 }
 
 // Whether name may be a role's name: ROLE_NAME_MIN_BYTES..ROLE_NAME_MAX_BYTES bytes, at least
-// ROLE_NAME_MIN_BYTES characters, valid UTF-8 without control characters, and no leading or
-// trailing space.
+// ROLE_NAME_MIN_BYTES characters, and clear (nameIsClear).
 roleNameIsValid :: proc(name: string) -> bool {
 	if len(name) < ROLE_NAME_MIN_BYTES || len(name) > ROLE_NAME_MAX_BYTES {
 		return false
 	}
-	if !utf8.valid_string(name) || utf8.rune_count_in_string(name) < ROLE_NAME_MIN_BYTES {
-		return false
-	}
-	if name[0] == ' ' || name[len(name) - 1] == ' ' {
-		return false
-	}
-	for r in name {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	return true
+	return utf8.rune_count_in_string(name) >= ROLE_NAME_MIN_BYTES && nameIsClear(name)
 }
 
 // One role. builtin is true only for admin, whose permissions read as SERVER_PERMISSIONS_ALL.
@@ -2339,12 +2414,20 @@ ServerSessionEndedPayload :: struct {
 // verify is refused with ServerProtocolError ENCRYPTION_KEY_INVALID_MESSAGE, and so (protocol
 // 39) is a bundle whose kemAlgorithm is not MLKEM768 or whose ML-KEM key fails its encoding
 // check.
+//
+// Protocol 50 (#86): the bundle is version 3 (DeviceKeyBundle), signed by the session's device
+// for this server, and deviceLists names the account's newest lists. The server refuses one whose
+// lists it does not know or that do not contain every removal it knows
+// (ENCRYPTION_KEY_LISTS_MESSAGE), a key that another active device of the account has
+// (ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE; the client makes a new one), and other keys than the
+// device has that are not newer by createdAt (ENCRYPTION_KEY_OLDER_MESSAGE).
 ClientPublishEncryptionKeyPayload :: struct {
 	encryptionPublicKey: EncryptionPublicKeyBytes,
 	createdAt:           u64, // Unix seconds
 	signature:           SignatureBytes,
 	kemAlgorithm:        KEMAlgorithm, // protocol 39: MLKEM768
 	kemPublicKey:        KEMPublicKeyBytes, // protocol 39: the ML-KEM-768 encapsulation key
+	deviceLists:         DeviceListNames, // protocol 50
 }
 
 // ClientFetchUserKeys: 1..USER_KEYS_FETCH_MAX positive, distinct account IDs. userIds is owned
@@ -2354,9 +2437,13 @@ ClientFetchUserKeysPayload :: struct {
 	userIds: [dynamic]int,
 }
 
-// One account's bundle. identityPublicKey is the account's identity key (users.public_key),
-// which the signature must verify against; the client also compares it with its pin. Always a
-// version 2 bundle since protocol 39 (kemAlgorithm MLKEM768 and its key).
+// One device's bundle. identityPublicKey is the account's key (users.public_key), which the client
+// also compares with its pin. Always with an ML-KEM key since protocol 39 (kemAlgorithm MLKEM768).
+//
+// Protocol 50 (#86): bundleVersion says who signed. KEY_BUNDLE_VERSION_ACCOUNT (2) is the account
+// key alone, from a client before protocol 50; deviceTag and deviceLists are zero then.
+// KEY_BUNDLE_VERSION_DEVICE (3) is the device that deviceTag names, and deviceLists are the lists
+// it knew. checkUserKeyBundle checks both.
 UserKeyBundle :: struct {
 	userId:              int,
 	identityPublicKey:   IdentityPublicKeyBytes,
@@ -2365,6 +2452,9 @@ UserKeyBundle :: struct {
 	signature:           SignatureBytes,
 	kemAlgorithm:        KEMAlgorithm,
 	kemPublicKey:        KEMPublicKeyBytes,
+	bundleVersion:       u8,
+	deviceTag:           DeviceTag,
+	deviceLists:         DeviceListNames,
 }
 
 // ServerUserKeys: the bundles of the requested accounts that have one, and missingUserIds, the
@@ -2375,10 +2465,16 @@ UserKeyBundle :: struct {
 // key: nothing can be encrypted to them until their client publishes a version 2 bundle (PQ1).
 // Every requested ID is in exactly one of the three. All arrays are owned once decoded
 // (ServerUserKeysPayload_deinit).
+//
+// Protocol 50 (#86): an account has a bundle for each device that counts (activeDevices) and has
+// published one. deviceLists holds, for every requested account that the requester may see and
+// that has lists, those that its bundles name and its newest ones, at most
+// DEVICE_LISTS_SERVED_MAX, also for an account without a bundle.
 ServerUserKeysPayload :: struct {
 	keys:            [dynamic]UserKeyBundle,
 	missingUserIds:  [dynamic]int,
 	outdatedUserIds: [dynamic]int,
+	deviceLists:     [dynamic]UserDeviceList,
 }
 
 // ClientFetchUserKeyDigests (protocol 43, #259): the digests of 1..USER_KEYS_FETCH_MAX positive,
@@ -2389,17 +2485,17 @@ ClientFetchUserKeyDigestsPayload :: struct {
 	userIds: [dynamic]int,
 }
 
-// One account's bundle by name: its createdAt and encryptionKeyBundleDigest. Not signed, so it
-// never changes a pin; a client only decides from it whether to fetch the bundle itself.
+// One account's devices and bundles by name: accountKeyDigest over what the server has of it. Not
+// signed, so it never changes a pin; a client only decides from it whether to fetch the bundles
+// and lists themselves. (Before protocol 50 it was the digest of the account's one bundle.)
 UserKeyDigest :: struct {
-	userId:    int,
-	createdAt: u64,
-	digest:    EncryptionKeyBundleDigest,
+	userId: int,
+	digest: EncryptionKeyBundleDigest,
 }
 
 // ServerUserKeyDigests: the answer. digests holds the accounts ServerUserKeys would return a
-// bundle for, and the other two lists are ServerUserKeys' own. All arrays are owned once decoded
-// (ServerUserKeyDigestsPayload_deinit).
+// bundle or (protocol 50) a device list for, and the other two lists the rest. All arrays are
+// owned once decoded (ServerUserKeyDigestsPayload_deinit).
 ServerUserKeyDigestsPayload :: struct {
 	digests:         [dynamic]UserKeyDigest,
 	missingUserIds:  [dynamic]int,
@@ -2413,6 +2509,23 @@ ServerUserKeyChangedPayload :: struct {
 }
 
 ENCRYPTION_KEY_INVALID_MESSAGE :: "Invalid encryption key"
+// Protocol 49: a device changed its bundle more often than its allowance. Publishing the bundle
+// the server has costs nothing. The client tries again after ENCRYPTION_KEY_RETRY_SECONDS.
+ENCRYPTION_KEY_RATE_MESSAGE :: "Too many encryption key changes; try again in a minute"
+ENCRYPTION_KEY_CHANGES_MAX :: 10
+ENCRYPTION_KEY_RETRY_SECONDS :: 60
+// Protocol 50 (#86). Two active devices of an account never have the same key, or one wrap would be
+// for both.
+ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE :: "This encryption key belongs to another device"
+// The bundle names no device list although the account has some, one that the server does not have,
+// or only lists from before a removal. The client brings its lists, fetches the account's newest
+// ones and signs again.
+ENCRYPTION_KEY_LISTS_MESSAGE :: "This encryption key does not name the newest device lists"
+// The server has other keys of this device that are not older: an old copy of the profile, or a
+// clock that went back. Contacts would refuse them. Signed again as of now they would be taken, but
+// so far only the restore of a key backup does that: a client shows this message, and nobody can
+// write to it under these keys.
+ENCRYPTION_KEY_OLDER_MESSAGE :: "This device has a newer encryption key on this server"
 USER_KEYS_INVALID_REQUEST_MESSAGE :: "Invalid user key request"
 
 ClientFetchUserKeysPayload_deinit :: proc(payload: ^ClientFetchUserKeysPayload) {
@@ -2421,6 +2534,7 @@ ClientFetchUserKeysPayload_deinit :: proc(payload: ^ClientFetchUserKeysPayload) 
 }
 
 ServerUserKeysPayload_deinit :: proc(payload: ^ServerUserKeysPayload) {
+	userDeviceListsDelete(&payload.deviceLists)
 	delete(payload.keys)
 	delete(payload.missingUserIds)
 	delete(payload.outdatedUserIds)
@@ -2439,17 +2553,23 @@ ServerUserKeyDigestsPayload_deinit :: proc(payload: ^ServerUserKeyDigestsPayload
 	payload^ = {}
 }
 
-// The digest of a bundle as ServerUserKeyDigests carries it.
+// The digest of an account that has no list, only its account key as a device and this bundle, as
+// ServerUserKeyDigests carries it.
 UserKeyBundle_digest :: proc(bundle: UserKeyBundle) -> UserKeyDigest {
+	digest := encryptionKeyBundleDigest(
+		bundle.identityPublicKey,
+		bundle.encryptionPublicKey,
+		bundle.kemAlgorithm,
+		kemPublicKeyDigest(bundle.kemPublicKey),
+		bundle.createdAt,
+	)
+	deviceKey := DevicePublicKeyBytes(bundle.identityPublicKey)
 	return UserKeyDigest {
 		userId = bundle.userId,
-		createdAt = bundle.createdAt,
-		digest = encryptionKeyBundleDigest(
+		digest = accountKeyDigest(
 			bundle.identityPublicKey,
-			bundle.encryptionPublicKey,
-			bundle.kemAlgorithm,
-			kemPublicKeyDigest(bundle.kemPublicKey),
-			bundle.createdAt,
+			nil,
+			{DeviceBundleDigest{deviceKey = deviceKey, digest = digest}},
 		),
 	}
 }
@@ -2479,6 +2599,7 @@ UserKeyBundle_fromEncryptionKeyBundle :: proc(
 		kemPublicKey = bundle.kemPublicKey,
 		createdAt = bundle.createdAt,
 		signature = bundle.signature,
+		bundleVersion = KEY_BUNDLE_VERSION_ACCOUNT,
 	}
 }
 
@@ -2507,6 +2628,8 @@ ServerAuthSuccessPayload_deinit :: proc(payload: ^ServerAuthSuccessPayload) {
 	delete(payload.nickname)
 	payload.message = ""
 	payload.nickname = ""
+	delete(payload.device.listNames)
+	payload.device = {}
 }
 
 ClientAdminRenameUserPayload_deinit :: proc(payload: ^ClientAdminRenameUserPayload) {
@@ -2603,16 +2726,24 @@ DatabaseQueryRequest :: union {
 	// Video settings (protocol 36, common/video_protocol.odin): the startup load and an admin's
 	// change.
 	DatabaseVideoSettingsRequest,
+	// Device lists and sign-in numbers (protocol 50, common/device_protocol.odin).
+	DatabaseDevicesRequest,
 }
 
 DatabaseUserIdentityRequest :: struct {
-	nickname:          string,
+	nickname:          string, // As the client sent it; the statement's caller cleans it
 	publicKey:         IdentityPublicKeyBytes,
 	// Only this key may claim a keyless account that already holds server roles.
 	adminPublicKey:    IdentityPublicKeyBytes,
 	hasAdminPublicKey: bool,
-	// Protocol 25: the client asked to sign up with a code (ClientAuthRequestPayload).
+	// Protocol 25: the client asked to sign up with a code (ClientSignInClaims).
 	registering:       bool,
+	// Protocol 50 (#86): the device that signs in, whether the account takes nickname
+	// (ClientSignInClaims), and the lists the session has brought (owned), all valid and of
+	// this account.
+	deviceKey:         DevicePublicKeyBytes,
+	renameAccount:     bool,
+	deviceLists:       [dynamic][]u8,
 }
 
 DatabaseRoomListRequest :: struct {
@@ -2650,9 +2781,10 @@ DatabasePostRoomChatMessageRequest :: struct {
 // Protocol 19: one SenderKey envelope (owned) the router checked, with the user IDs its wraps
 // name (owned). Protocol 20: forwarderId is the session's account for a RoomKeyForward
 // envelope of senderId's chain (one wrap), 0 for a SenderKey envelope sealed by senderId.
-// Protocol 40: envelope is a whole version 2 envelope, its first coreLength bytes the core and
-// the rest its wraps in recipientUserIDs order (checkEnvelopeV2Structure); the statement stores
-// the core and one wraps row per recipient.
+// Protocol 49: envelope is a whole version 3 envelope (checkEnvelopeV3Structure), its first
+// coreLength bytes the core and the rest its wraps in recipientUserIDs order, one ID per wrap;
+// the statement stores the core, the wraps' leaf hashes and one wraps row per wrap, only while
+// every wrap names a current key of its account.
 DatabaseStoreRoomKeyEnvelopeRequest :: struct {
 	senderId:         int,
 	roomId:           int,
@@ -2855,15 +2987,20 @@ DatabaseAdminUserRequest :: struct {
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
 }
 
-// Stores a bundle the router already verified against the session's identity key (protocol
-// 15). An identical stored bundle is left alone.
+// Stores a bundle of deviceKey, a device of bundle.userId, whose signature the router already
+// verified. An identical stored bundle is left alone.
 DatabasePublishEncryptionKeyRequest :: struct {
-	userId:              int,
-	encryptionPublicKey: EncryptionPublicKeyBytes,
-	createdAt:           u64,
-	signature:           SignatureBytes,
-	kemAlgorithm:        KEMAlgorithm,
-	kemPublicKey:        KEMPublicKeyBytes,
+	deviceKey: DevicePublicKeyBytes,
+	bundle:    UserKeyBundle,
+}
+
+// Why a bundle was not stored (protocol 50, #86).
+EncryptionKeyRefusal :: enum u8 {
+	None,
+	OtherDevice, // ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE
+	Lists, // ENCRYPTION_KEY_LISTS_MESSAGE
+	Older, // ENCRYPTION_KEY_OLDER_MESSAGE
+	NotADevice, // The device was removed a moment ago; its session is about to end.
 }
 
 // Reads the bundles of userIds (owned), at most USER_KEYS_FETCH_MAX of them, that
@@ -2945,6 +3082,7 @@ DatabaseQueryResult :: union {
 	DatabaseRoomLogRepairResult,
 	DatabaseModerationResult,
 	DatabaseVideoSettingsResult,
+	DatabaseDevicesResult,
 }
 
 // userId is 0 when the identity could not be resolved, for example when the nickname is bound
@@ -2991,6 +3129,8 @@ DatabaseUserIdentityResult :: struct {
 	// request's id is 0 otherwise.
 	declinedRequest:     RegistrationRequestSummary,
 	pendingCount:        int,
+	// Protocol 50 (#86): the device. Unless its status is Accepted nothing else is set.
+	device:              DatabaseSignInDevice,
 }
 
 DatabaseRoomListResult :: struct {
@@ -3127,12 +3267,15 @@ DirectMessagePostOutcome :: enum u8 {
 	// Protocol 27: a listed blob cannot be bound (not the sender's, not Ready and unbound, not
 	// uploaded to this conversation, another encryption, size or hash).
 	AttachmentsRefused,
+	OutdatedKeys, // Protocol 49: a wrap names no current key of its account (ServerSealRefused)
 }
 
-// storedMessage (owned) is set only when outcome is Stored.
+// storedMessage (owned) is set only when outcome is Stored, outdatedUserIDs (owned, ascending)
+// only when it is OutdatedKeys.
 DatabasePostDirectMessageResult :: struct {
-	outcome:       DirectMessagePostOutcome,
-	storedMessage: StoredDirectMessage,
+	outcome:         DirectMessagePostOutcome,
+	storedMessage:   StoredDirectMessage,
+	outdatedUserIDs: [dynamic]int,
 }
 
 // When peerExists is false the peer account does not exist and messages is empty.
@@ -3380,6 +3523,7 @@ DatabaseRoomPermissionsResult :: struct {
 // stored bundle was already identical; replaced says it was a replacement. bundle is the stored
 // bundle with the account's identity key, set when stored is true.
 DatabasePublishEncryptionKeyResult :: struct {
+	refusal:  EncryptionKeyRefusal,
 	stored:   bool,
 	replaced: bool,
 	bundle:   UserKeyBundle,
@@ -3393,6 +3537,15 @@ DatabaseFetchUserKeysResult :: struct {
 	digests:         [dynamic]UserKeyDigest,
 	missingUserIds:  [dynamic]int,
 	outdatedUserIds: [dynamic]int,
+	deviceLists:     [dynamic]UserDeviceList, // protocol 50 (ServerUserKeysPayload)
+}
+
+DatabaseFetchUserKeysResult_deinit :: proc(result: ^DatabaseFetchUserKeysResult) {
+	delete(result.keys)
+	delete(result.digests)
+	delete(result.missingUserIds)
+	delete(result.outdatedUserIds)
+	userDeviceListsDelete(&result.deviceLists)
 }
 
 // How a member log append ended (protocol 18). Only Applied stored anything.
@@ -3441,17 +3594,20 @@ RoomKeyEnvelopeOutcome :: enum u8 {
 	// Protocol 20, forwards only.
 	NotFullHistory, // A RoomKeyForward in a room whose history is not Full
 	AlreadyHeld, // The recipient already has a wrap for the chain; dropped without an answer
+	OutdatedKeys, // Protocol 49: a wrap names no current key of its account (ServerSealRefused)
 }
 
 // stored (owned), recipientUserIDs (owned) and wraps (owned) are set when outcome is Stored.
-// Protocol 40: stored.envelope is the core and stored.wrap empty; wraps holds every recipient's
-// wrap in recipientUserIDs order (ENVELOPE_V2_WRAP_SIZE bytes each), so the router sends each
-// recipient's sessions the core and its own wrap.
+// Protocol 40: stored.envelope is the core and stored.wrap empty; wraps holds every wrap in
+// recipientUserIDs order (ENVELOPE_V3_WRAP_SIZE bytes each), so the router sends each
+// recipient's sessions the core and its own wrap. outdatedUserIDs (owned, ascending) is set when
+// outcome is OutdatedKeys.
 DatabaseStoreRoomKeyEnvelopeResult :: struct {
 	outcome:          RoomKeyEnvelopeOutcome,
 	stored:           RoomKeyEnvelope,
 	recipientUserIDs: [dynamic]int,
 	wraps:            []u8,
+	outdatedUserIDs:  [dynamic]int,
 }
 
 // Protocol 34 (#78): rejected when the requester was taken off the envelope's wraps (deleted

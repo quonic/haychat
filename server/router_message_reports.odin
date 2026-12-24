@@ -47,30 +47,41 @@ MessageReportAction :: enum u8 {
 	Sweep, // no peer
 }
 
-// One session's requests about reports, a token each: common.MESSAGE_REPORT_REQUESTS_BURST at
-// once, refilled at MESSAGE_REPORT_REQUESTS_PER_SECOND. spent counts the tokens gone, so a new
-// session's zero value is a full bucket.
-MessageReportRequestBucket :: struct {
+// One session's requests of one kind, a token each: burst at once, refilled at perSecond. spent
+// counts the tokens gone, so a new session's zero value is a full bucket.
+RequestBucket :: struct {
 	spent: f64,
 	at:    time.Tick,
 }
 
-// Takes one token at now: false when session has none left.
-MainRouterState_takeMessageReportRequest :: proc(
-	session: ^RouterPeerSession,
+// Takes one token at now: false when there is none left.
+RequestBucket_take :: proc(
+	bucket: ^RequestBucket,
+	burst: f64,
+	perSecond: f64,
 	now: time.Tick,
 ) -> bool {
-	bucket := &session.messageReportRequests
 	if elapsed := time.tick_diff(bucket.at, now); elapsed > 0 {
-		refilled := time.duration_seconds(elapsed) * common.MESSAGE_REPORT_REQUESTS_PER_SECOND
-		bucket.spent = max(bucket.spent - refilled, 0)
+		bucket.spent = max(bucket.spent - time.duration_seconds(elapsed) * perSecond, 0)
 		bucket.at = now
 	}
-	if bucket.spent + 1 > common.MESSAGE_REPORT_REQUESTS_BURST {
+	if bucket.spent + 1 > burst {
 		return false
 	}
 	bucket.spent += 1
 	return true
+}
+
+MainRouterState_takeMessageReportRequest :: proc(
+	session: ^RouterPeerSession,
+	now: time.Tick,
+) -> bool {
+	return RequestBucket_take(
+		&session.messageReportRequests,
+		common.MESSAGE_REPORT_REQUESTS_BURST,
+		common.MESSAGE_REPORT_REQUESTS_PER_SECOND,
+		now,
+	)
 }
 
 // The session a request about reports came from. ok is false once the request was refused: for
@@ -136,6 +147,7 @@ MainRouterState_handleClientReportMessage :: proc(
 		)
 		return
 	}
+	common.normalizeReason(&req.reason)
 	request := common.DatabaseReportMessageRequest {
 		reporterId              = session.authenticatedUserID,
 		kind                    = req.kind,
@@ -229,6 +241,7 @@ MainRouterState_handleClientCloseMessageReport :: proc(
 		)
 		return
 	}
+	common.normalizeReason(&req.note)
 	MainRouterState_enqueueMessageReport(
 		pm,
 		state,

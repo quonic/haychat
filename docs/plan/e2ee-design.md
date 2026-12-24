@@ -148,6 +148,12 @@ Forward secrecy and post-compromise security, deniability (messages are signed, 
 hiding metadata, encrypted file transfer (no file transfer exists), encrypted search, and more
 than one key per account.
 
+**Changed since:** files are encrypted (protocol 27), and #85 plans forward secrecy
+([2026-12-24-forward-secrecy.md](2026-12-24-forward-secrecy.md)). Its first package is there: the
+client keeps the messages it verified in an encrypted cache of its own. That is no forward
+secrecy yet. The keys that open the server's copies all still exist, and whoever gets the disk now
+finds readable history on it as well.
+
 ## 2. Keys
 
 ### 2.1 Identity key (exists)
@@ -825,8 +831,9 @@ named. As everywhere, who holds that key rests on the pin: for a sender the hand
 the server's word until they compare safety numbers (3.4). The page says so.
 
 **What it does not prove.** When the message was sent, that anyone but the reporter received it,
-that the sender was still a member then, that every member saw the same text, or what was said
-around it. The times and the reporter's name are the server's word.
+that the sender was still a member then, that every member saw the same text (for a message in an
+older format, below), or what was said around it. The times and the reporter's name are the
+server's word.
 
 **Who could cheat.**
 
@@ -839,20 +846,24 @@ around it. The times and the reporter's name are the server's word.
   times. It cannot change the text or the sender: the signature binds both, and the handler's
   client does not use the server's word for either. It cannot name another account's message as
   this sender's.
-- **The sender** cannot deny a message that verifies. One thing is left. The formats authenticate a
-  message under its key, but do not commit to that key (XChaCha20-Poly1305 by itself does not).
-  A member who works at it might therefore give different members different keys for one signed
-  message, so that they do not all see the same text. Each reader reports what they saw, with the
-  key they had, and the handler sees the same: whatever comes out was signed by that sender, so
-  nobody else can be blamed for it. What does not follow is that everyone in the room read it. A
-  key commitment inside the signed bytes would close this, and belongs in the next version of
-  the formats; it is not worth a version of its own.
+- **The sender** cannot deny a message that verifies. Since protocol 49 the signed bytes also hold a
+  commitment to the message key (envelope version 3 and room message version 2, `docs/protocol.md`,
+  "Named keys and envelope version 3"), and the handler's client compares the disclosed key with it
+  before it opens the body. So all readers of one message, the handler included, read the same text.
+- **The sender of an older message.** Envelopes of version 1 and 2 and room messages of version 1
+  authenticate a message under its key, but do not commit to that key (XChaCha20-Poly1305 by itself
+  does not). It is therefore not proven that every reader of such a message saw the same text. Each
+  reader reports what they saw, with the key they had, and the handler sees the same: whatever comes
+  out was signed by that sender, so nobody else can be blamed for it. What does not follow is that
+  everyone in the room read it. The server takes no new message in these versions, but a client
+  cannot tell an old one from one that the server let through, so for new messages this rests on the
+  server.
 
 **What reporting costs.** Exactly one key leaves the encrypted conversation, and it lies in the
 report's database row next to the signed bytes until the report is deleted, 90 days after it was
 closed. A sender chain's message key does not give the chain key or another index
 (`deriveSenderMessageKey` is one-way), and a direct message's key is used for that envelope alone,
-version 1 or 2. The message's files open with it, because their keys are part of the text. The
+whatever its version. The message's files open with it, because their keys are part of the text. The
 server log never holds a key or a text.
 
 **Forward secrecy (#85).** The message cache designed in PR #279 keeps the signed bytes and the

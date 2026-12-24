@@ -90,7 +90,8 @@ DATABASE_REGISTRATION_MODE_SQL ::
 	"COALESCE((SELECT registration_mode FROM server_settings WHERE id = 1), 1)"
 
 // One ClientRegister. $1 sha256 of the code (hex, '' for no code), $2 the identity key (hex),
-// $3 the session's nickname, $4 the reason ('' for none).
+// $3 the session's nickname, $4 the reason ('' for none), $5 the pattern of the characters that
+// names are compared without (DATABASE_NAME_KEY_OPEN_SQL, #304).
 //
 // The decision, in order: has_account (the key owns an account; the identity statement should
 // have signed it in), already_pending (the key has a pending or approved request), invalid_code
@@ -116,7 +117,10 @@ DATABASE_REGISTER_SQL ::
 	"by_key AS (SELECT id FROM users WHERE public_key = decode($2::text, 'hex')), " +
 	"prior AS (SELECT id, status FROM registration_requests " +
 	"WHERE public_key = decode($2::text, 'hex')), " +
-	"taken AS (SELECT 1 FROM users WHERE nickname = $3::text), " +
+	"taken AS (SELECT 1 FROM users WHERE " + DATABASE_NAME_KEY_OPEN_SQL + "nickname" +
+	DATABASE_NAME_KEY_PATTERN_SQL + "$5" + DATABASE_NAME_KEY_CLOSE_SQL + " = " +
+	DATABASE_NAME_KEY_OPEN_SQL + "$3" + DATABASE_NAME_KEY_PATTERN_SQL + "$5" +
+	DATABASE_NAME_KEY_CLOSE_SQL + "), " +
 	"code AS (SELECT i.id, i.room_id, i.restricted, i.skip_approval FROM invites i " +
 	"WHERE $1::text <> '' AND i.code_hash = decode(NULLIF($1::text, ''), 'hex') " +
 	"AND i.revoked_at IS NULL " +
@@ -485,11 +489,14 @@ databaseExecuteRegister :: proc(
 	defer delete(nicknameParam)
 	reasonParam := strings.clone_to_cstring(request.reason)
 	defer common.wipeAndDeleteCString(&reasonParam)
+	hiddenPattern := common.nameHiddenPattern()
+	defer delete(hiddenPattern)
 	params := [?][^]byte {
 		transmute([^]byte)codeParam,
 		transmute([^]byte)keyParam,
 		transmute([^]byte)nicknameParam,
 		transmute([^]byte)reasonParam,
+		transmute([^]byte)hiddenPattern,
 	}
 	result := databaseExecParams(conn, DATABASE_REGISTER_SQL, params[:])
 	if result == nil {

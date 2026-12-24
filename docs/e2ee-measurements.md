@@ -5,7 +5,8 @@ post-quantum round (#243, design `docs/plan/2026-12-04-post-quantum.md`, section
 (#244). Later packages run the same tools and record their numbers next to the baseline, so
 before and after can be compared row by row against the budgets in the design's section 7.1.
 The round's result, every budget with its outcome, is [After (protocol 40)](#after-protocol-40)
-(Q4, #248); the Q1 to Q3 sections are what each package measured when it merged.
+(Q4, #248); the Q1 to Q3 sections are what each package measured when it merged. What new messages
+use today is envelope version 3: [F0](#f0-envelope-v3).
 
 ## Tools
 
@@ -16,6 +17,8 @@ The round's result, every budget with its outcome, is [After (protocol 40)](#aft
 | `common.testCryptoSizes` | The exact encoded sizes of the handshake packets, the key bundle and the envelopes. It always runs (in `./check.sh` and CI), so a layout change that grows them fails | `odin test common -define:ODIN_TEST_NAMES=common.testCryptoSizes` |
 | `dev/e2ee-measure.sh` | Live: reconnects, direct messages, an encrypted Full history room, encrypted voice, database sizes (see [testing-harness.md](testing-harness.md#e2ee-measurements)) | `./dev.sh live --e2ee-measure` |
 | `dev/e2ee-signin-measure.sh` | Live: the bytes of a sign-in with 100 and 1000 pinned contacts, against the same sign-in with none (#259) | The same command runs it last; alone: `HAYCHAT_E2EE_MEASURE_ONLY=sign-in ./dev.sh live --e2ee-measure` |
+| `client.testMessageCacheBench` | The message cache (#85) with 1000, 10,000 and 100,000 messages in one room: reading the file, a page from it and the same page without it, an append, writing the file anew. Set `TMPDIR` to a directory on a real disk, or the fsyncs cost nothing | `HAYCHAT_CRYPTO_BENCH=1 TMPDIR=/var/tmp odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testMessageCacheBench` |
+| `dev/message-cache-measure.sh` | Live: starting the client and showing a room's first page with 0, 60 and 100,000 cached messages (#85) | The same command as `dev/e2ee-measure.sh`; alone: `HAYCHAT_E2EE_MEASURE_ONLY=message-cache ./dev.sh live --e2ee-measure` |
 
 The bench tests print Markdown table rows prefixed `[crypto-bench]` or `[keystore-bench]`; they
 warn when they were not built with `-o:speed`. Both are table-driven: a later package adds its
@@ -666,6 +669,22 @@ wrap), for a plaintext that pads to 256 bytes; version 1 is `400 + 56 × wraps`.
 - Storage per chain: the core (`145 + 40 × wraps` bytes plus the padded plaintext) in
   `room_key_envelopes.envelope` and 1144 bytes per recipient in `room_key_envelope_wraps`.
 
+## Sizes with devices (protocol 50)
+
+`common.testCryptoSizes`, for an account with one device and no device list (#86). The times
+were not measured again. The bundle still has one Ed25519 signature, now over 189 bytes in place of
+1287, because it names the ML-KEM key by its SHA-256.
+
+| What | Before | Protocol 50 |
+| --- | --- | --- |
+| ClientHello packet | 1380 | 1372 |
+| ClientAuthRequest packet | 141 | 209 |
+| `ClientPublishEncryptionKey` payload | 1360 | 1455 |
+| `UserKeyBundle` (CBOR, as in `ServerUserKeys`) | 1420 | 1549 |
+
+`dev/tools/key-seed` signs its bundles for one server, so it takes the server's key as its third
+argument.
+
 ## Sign-in with pinned contacts (protocol 43)
 
 Branch `feat/key-digests` (#259), protocol 43, migration 22, 2026-12-24. Before it a client fetched
@@ -702,3 +721,134 @@ What the pins alone add to a sign-in (the row with pins minus the row without):
 - **What moved instead of vanishing:** a bundle (1.4 KB) is fetched the first time after a start
   that something is sealed to its account, or its conversation is opened. A client that writes to
   every one of its contacts in one run downloads as much as before, only later.
+
+## F0 (envelope v3)
+
+Branch `feat/envelope-v3`, protocol 49, migration 27, 2026-12-24 (#85, package F0 of
+`docs/plan/2026-12-24-forward-secrecy.md`): every new envelope is version 3. Its wraps name the
+encryption key they were made for, the signed core holds the root of a hash tree over the wraps
+instead of a directory of them, and a commitment to the message key
+([protocol.md](protocol.md#named-keys-and-envelope-version-3-protocol-49)).
+`HAYCHAT_CRYPTO_BENCH=1 odin test common -o:speed -define:ODIN_TEST_THREADS=1
+-define:ODIN_TEST_NAMES=common.testCryptoBench` on the host, the same machine as before.
+
+### Crypto bench (F0)
+
+**The machine was busy** (a load average of about 100 from other work), so all times are longer
+than in Q3's table and vary by a fifth and more from run to run. Compare the two versions here,
+which ran in one process, and not with the tables above. "Open" is again one recipient with what
+the server hands it: the core, its own wrap and, for version 3, the hashes from its wrap to the
+root (the bench takes the last recipient, whose path is short). "Server check" is the structure
+check (`checkEnvelopeV2Structure`, `checkEnvelopeV3Structure`) plus the signature check.
+
+| Group | Operation | Wraps | Iterations | v2 µs/op | v2 bytes | v3 µs/op | v3 bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| envelope DirectMessage | seal | 2 | 2000 | 296.6 | 2769 | 352.1 | 2769 |
+| envelope DirectMessage | open | 2 | 2000 | 192.0 | 2769 | 200.5 | 2769 |
+| envelope DirectMessage | server check | 2 | 2000 | 71.1 | 2769 | 77.5 | 2769 |
+| envelope SenderKey | seal | 2 | 1000 | 301.1 | 2769 | 275.4 | 2769 |
+| envelope SenderKey | seal | 10 | 500 | 865.9 | 12241 | 1047.2 | 11985 |
+| envelope SenderKey | seal | 50 | 200 | 4467.4 | 59601 | 5055.4 | 58065 |
+| envelope SenderKey | seal | 100 | 100 | 9863.9 | 118801 | 9860.4 | 115665 |
+| envelope SenderKey | open | 2 | 2000 | 155.5 | 1625 | 152.9 | 1649 |
+| envelope SenderKey | open | 10 | 2000 | 186.5 | 1945 | 202.1 | 1681 |
+| envelope SenderKey | open | 50 | 2000 | 194.4 | 3545 | 182.5 | 1713 |
+| envelope SenderKey | open | 100 | 2000 | 167.9 | 5545 | 156.6 | 1745 |
+| envelope SenderKey | server check | 100 | 2000 | 145.5 | 118801 | 133.7 | 115665 |
+| envelope RoomKeyForward | seal | 1 | 2000 | 163.1 | 1585 | 166.3 | 1617 |
+| envelope RoomKeyForward | open | 1 | 2000 | 151.8 | 1585 | 154.8 | 1617 |
+| envelope VoiceKey | seal | 2 | 1000 | 239.1 | 2769 | 240.8 | 2769 |
+| envelope VoiceKey | seal | 10 | 500 | 858.7 | 12241 | 877.7 | 11985 |
+| envelope VoiceKey | seal | 50 | 200 | 5028.5 | 59601 | 4464.9 | 58065 |
+| envelope VoiceKey | seal | 100 | 100 | 8049.6 | 118801 | 8131.4 | 115665 |
+| envelope VoiceKey | open | 2 | 2000 | 150.1 | 1625 | 149.5 | 1649 |
+| envelope VoiceKey | open | 10 | 2000 | 149.8 | 1945 | 153.3 | 1681 |
+| envelope VoiceKey | open | 50 | 2000 | 190.2 | 3545 | 170.8 | 1713 |
+| envelope VoiceKey | open | 100 | 2000 | 301.2 | 5545 | 245.5 | 1745 |
+| envelope VoiceKey | server check | 100 | 2000 | 234.3 | 118801 | 163.5 | 115665 |
+| history | open 50 direct messages | 2 | 100 | 10374.0 | 138450 | 10733.6 | 138450 |
+
+- **Budget (SenderKey or VoiceKey seal, 100 wraps, on the UI thread, under 16 ms):** 9.9 ms and
+  8.1 ms on the busy machine, met. The time is ML-KEM and X25519 per wrap, as before.
+- The tree, the key's name in each wrap and the commitment do not stand out from the noise: version
+  3 is faster in about half of the rows. They are a few SHA-256 calls per wrap and one HKDF.
+- The server's check does no more than before: it hashes every wrap, and now combines the hashes.
+  The new question to the database, whether every named key is current, is part of the statement
+  that stores the envelope and is not in this table.
+
+### Sizes (F0)
+
+`common.testCryptoSizes` pins these. For a plaintext that pads to 256 bytes a version 3 envelope is
+`465 + 1152 × wraps` bytes whole. One recipient downloads `1617 + 32 × path` bytes, where the path
+is at most ⌈log2(wraps)⌉ hashes long. The table has the longest path.
+
+| What | v2 whole | v3 whole | v2, one recipient | v3, one recipient (at most) |
+| --- | --- | --- | --- | --- |
+| DirectMessage (2 wraps) | 2769 | 2769 | 2769 | 2769 (both sides keep it all) |
+| RoomKeyForward (1 wrap) | 1585 | 1617 | 1585 | 1617 |
+| SenderKey or VoiceKey, 1 wrap | 1585 | 1617 | 1585 | 1617 |
+| SenderKey or VoiceKey, 2 wraps | 2769 | 2769 | 1625 | 1649 |
+| SenderKey or VoiceKey, 10 wraps | 12241 | 11985 | 1945 | 1745 |
+| SenderKey or VoiceKey, 50 wraps | 59601 | 58065 | 3545 | 1809 |
+| SenderKey or VoiceKey, 100 wraps | 118801 | 115665 | 5545 | 1841 |
+| `ClientRoomKeyEnvelope` with 100 wraps, as a sealed control packet | 119028 | 115892 | - | - |
+
+- A room or voice key for 100 members costs each of them a third of what it did, because the core
+  no longer lists everybody. This is what several devices per account (#86) need: more wraps, and
+  almost no more bytes for each of them.
+- The commitment is 32 of these bytes in every envelope. An encrypted room message has one of its
+  own (`SealedRoomMessage` version 2): 169 instead of 137 bytes besides the padded text, so a short
+  message is 425 instead of 393 bytes.
+- Storage per chain: the core (465 bytes, no longer growing with the members) and 32 bytes per
+  recipient in `room_key_envelopes`, and 1152 bytes per recipient in `room_key_envelope_wraps`.
+
+## Message cache (#85, F1)
+
+Branch `feat/message-cache`, 2026-12-24, on the machine of the [baseline](#baseline). It was busy
+with other builds and test runs (load average 80 to 140 on 48 logical CPUs), so the absolute times
+are on the high side; every comparison was made within one run.
+
+### Bench (message cache)
+
+`client.testMessageCacheBench`, built `-o:speed`, on btrfs over LUKS, with protocol 49. One
+encrypted room, messages of 68 characters.
+
+| Messages | File MB | Index MB | Load ms | Page ms | Verify ms | Append ms | Anew ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1000 | 0.6 | 0.3 | 2 | 4.45 | 4.14 | 12.26 | 33 |
+| 10 000 | 5.7 | 3.6 | 13 | 4.04 | 3.90 | 16.26 | 89 |
+| 100 000 | 56.7 | 44.0 | 222 | 5.00 | 4.44 | 6.13 | 751 |
+
+- **Page** is 50 rows of a history page taken from the cache, on the UI thread. **Verify** is what
+  the same rows cost without it. They cost the same, however large the file is: nearly all of it is
+  the senders' signatures, which are checked again whenever a message is opened. With protocol 47
+  the cache left that check out, and a page took 0.2 ms. A direct message still saves its ML-KEM
+  and X25519 work, which is more than half of what opening one costs.
+- **Load** (the whole file read and every record checked), **Append** (50 messages, one write, one
+  fsync) and **Anew** (the file written again after a quarter of it was erased) run on the
+  cache's own thread. Nothing on screen waits for them.
+- **Index** is the memory for the IDs and chain positions of every message, about 440 bytes each.
+  The design estimated 10 MB for 100,000 messages. It is only there for conversations opened since
+  the start.
+
+### Starting the client
+
+`dev/message-cache-measure.sh` in a throwaway pod, with protocol 47: the same account and room with
+three copies of the profile, 15 starts each, in turn. The room's newest page has 50 messages. Milliseconds from the
+start of the process, median / largest; memory is the process's peak.
+
+| Messages in the room's file | Signed in | First page shown | File read | Peak memory, KiB |
+| --- | --- | --- | --- | --- |
+| none | 38 / 56 | 78 / 100 | 46 / 89 | 19 944 / 20 144 |
+| 60 | 36 / 49 | 66 / 87 | 48 / 72 | 19 892 / 20 064 |
+| 100 000 (56.2 MB) | 38 / 48 | 82 / 110 | 281 / 329 | 70 908 / 71 700 |
+
+- **Starting costs nothing more:** no cache file is read before a conversation needs it.
+- **The first page does not wait for the file.** With 100,000 messages the page is on screen about
+  200 ms before the file has been read: its rows are verified like without a cache and compared
+  with the file afterwards. The 4 ms more than without a cache are within the scatter.
+- **Budgets** (design section 11): no fsync on the UI thread: met for the cache and the
+  key stores, whose files the cache's thread writes. (`config.json` is still flushed where it is
+  saved, #298.) A conversation with 10,000 cached messages opens within 50 ms: met, its file
+  takes 15 ms to read, and the page does not wait for it.
+- **Not measured on Windows.**

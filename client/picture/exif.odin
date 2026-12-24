@@ -1,6 +1,7 @@
 package picture
 
-// The one EXIF entry HayChat looks at, and a cleaned picture keeps: how the picture is to be turned.
+// The one EXIF entry HayChat looks at, and a cleaned picture keeps: how the picture is to be
+// turned.
 //
 // The client that cleans and sends a picture, the one that receives it and the picture decoder must
 // agree on it, or the size in a message would not be the picture's. So there is one rule, which
@@ -16,8 +17,10 @@ package picture
 // What comes after the first part that is not built as the format says does not count.
 //
 // header.odin follows it, and planClean keeps just that block, so a picture is turned the same way
-// before and after it was cleaned. (Without one in the right place planClean keeps a later one from
-// a JPEG or PNG, for programs that look there. HayChat does not, before or after.)
+// before and after it was cleaned. Some programs also look for a block behind a JPEG's first scan
+// or a PNG's first pixels. HayChat does not, but planClean keeps one there for them when it is the
+// file's first. After another block it goes: they went by the first one, and would now turn a
+// picture they did not turn before.
 
 @(private)
 EXIF_TAG_ORIENTATION :: 0x0112

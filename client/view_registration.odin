@@ -52,7 +52,8 @@ viewSignUp :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	gap := ui.dp(ctx, SETTINGS_LABEL_GAP)
 	rowH := ui.dp(ctx, ROW_HEIGHT + 4)
 
-	serverSettingsWrapped(ctx, &column, view.text, ctx.theme.fg)
+	// A declined request's reason may have lines.
+	serverSettingsWrapped(ctx, &column, view.text, ctx.theme.fg, .Lines)
 	_ = ui.cutTop(&column, gap * 3)
 
 	submit, paste, checkAgain, startAgain := false, false, false, false
@@ -489,10 +490,15 @@ viewRegistrationAdmin :: proc(
 			ui.popClip(ctx)
 			indent := ui.dp(ctx, 12)
 			if len(request.reason) > 0 {
-				reasonH := ui.wrappedTextHeight(ctx, request.reason, column.w - indent)
+				reasonH := ui.wrappedTextHeight(
+					ctx,
+					request.reason,
+					column.w - indent,
+					kind = .Lines,
+				)
 				reasonRect := ui.cutTop(column, reasonH)
 				_ = ui.cutLeft(&reasonRect, indent)
-				ui.wrappedLabel(ctx, reasonRect, request.reason, ctx.theme.fg)
+				ui.wrappedLabel(ctx, reasonRect, request.reason, ctx.theme.fg, kind = .Lines)
 			}
 			detailH := ui.wrappedTextHeight(ctx, request.detail, column.w - indent)
 			detail := ui.cutTop(column, detailH)

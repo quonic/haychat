@@ -219,6 +219,7 @@ State_requestRoomHistory :: proc(state: ^State, serverID: int, roomID: int, befo
 	defer ClientNetworkWorker_unlock(state.networkWorker)
 	if ClientServerTransport_requestRoomHistory(transport, roomID, beforeMessageID, 50) {
 		roomCache.isLoadingHistory = true
+		State_messageCacheHistoryRequested(state, serverID, .Room, roomID, beforeMessageID)
 	} else if len(transport.lastError) > 0 {
 		State_setChatStatus(state, transport.lastError)
 	}
@@ -537,6 +538,7 @@ State_receiveRoomList :: proc(state: ^State, serverID: int, rooms: ^[dynamic]com
 			unordered_remove(&cache.roomCaches, index)
 		}
 	}
+	State_messageCacheRoomsListed(state, serverID)
 	if serverID != state.selected_server_id {
 		return
 	}
@@ -579,6 +581,14 @@ State_receiveRoomHistory :: proc(
 	roomCache.hasOlder = hasOlder
 	// Sealed messages (protocol 19) are opened once the page is merged.
 	State_roomChainsOpenNew(state, serverID, roomID)
+	if State_roomIsEncrypted(state, serverID, roomID) {
+		rows := make([]MessageCachePageRow, len(messages), context.temp_allocator)
+		for message, index in messages {
+			ref := MessageCacheMessageRef{message.senderId, message.clientMessageId}
+			rows[index] = {message.id, ref, message.deleted}
+		}
+		State_messageCacheHistoryReceived(state, serverID, .Room, roomID, rows)
+	}
 }
 
 // Falls back to another joined room when the selected room goes away: #general while it
@@ -610,6 +620,7 @@ State_roomMembershipChanged :: proc(
 		return
 	}
 	if !joined {
+		State_messageCacheRoomLeft(state, serverID, roomID)
 		ServerRoomCache_removeRoom(State_serverRoomCache(state, serverID), roomID)
 		State_fallBackFromRemovedRoom(state, serverID, roomID)
 		State_roomEditorRoomChanged(state, serverID, roomID)
@@ -671,13 +682,15 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 	ServerRoomCache_removeRoom(State_serverRoomCache(state, serverID), roomID)
 	State_fallBackFromRemovedRoom(state, serverID, roomID)
 	State_voiceRoomRemoved(state, serverID, roomID)
+	State_setPicturesLoadHere(state, serverID, .Room, roomID, false)
 	State_requestRoomList(state, serverID)
 }
 
 // Message is borrowed. The loading flag is cleared on the selected room of the reporting
 // server's cache, because protocol errors do not say which request failed, except the refusal of
 // a message (protocol 42), which names it: that one goes back to its draft and nothing else
-// changes (sent_messages.odin).
+// changes (sent_messages.odin); and the one of a key published too often (protocol 49), which only
+// that waits for.
 State_transportProtocolError :: proc(
 	state: ^State,
 	serverID: int,
@@ -688,10 +701,20 @@ State_transportProtocolError :: proc(
 		State_messageRefused(state, serverID, clientMessageID, message)
 		return
 	}
+	if message == common.MESSAGE_REPORT_LIMIT_MESSAGE {
+		// Only requests about reports are counted, so nothing else lost its answer.
+		State_messageReportsProtocolError(state, serverID, message)
+		return
+	}
+	if message == common.ENCRYPTION_KEY_RATE_MESSAGE {
+		State_e2eePublishRefusedForNow(state, serverID)
+		return
+	}
 	cache := State_serverRoomCache(state, serverID)
 	if state.selected_channel_id != 0 {
 		ServerRoomCache_roomCache(cache, state.selected_channel_id).isLoadingHistory = false
 	}
+	State_messageCacheForgetRequests(state, serverID)
 	State_directProtocolError(state, serverID)
 	State_roomEditorProtocolError(state, serverID, message)
 	State_roomMembersProtocolError(state, serverID)
@@ -706,6 +729,7 @@ State_transportProtocolError :: proc(
 	State_voiceE2EEProtocolError(state, serverID, message)
 	State_messageChangeProtocolError(state, serverID, message)
 	State_messageReportsProtocolError(state, serverID, message)
+	State_directEditProtocolError(state, serverID, message)
 }
 
 // Applies one decoded runtime event. Fields whose ownership moves into State are cleared on
@@ -729,6 +753,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		)
 	case .RoomKeyEnvelopeReceived, .RoomKeysReceived:
 		State_receiveRoomKeys(state, event)
+	case .SealRefused:
+		State_sealRefused(state, event.serverID, event.sealRefused)
 	case .RoomKeyRequested:
 		State_receiveRoomKeyRequest(
 			state,

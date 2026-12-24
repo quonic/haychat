@@ -586,7 +586,7 @@ viewEditHistoryPopover :: proc(state: ^State, ctx: ^ui.Context) {
 editHistoryRowHeight :: proc(ctx: ^ui.Context, row: EditHistoryRow, textW: f32) -> f32 {
 	height := ui.lineHeight(ctx)
 	if len(row.content) > 0 {
-		height += ui.wrappedTextHeight(ctx, row.content, textW)
+		height += ui.wrappedTextHeight(ctx, row.content, textW, kind = .Message)
 	}
 	if len(row.note) > 0 {
 		height += ui.lineHeight(ctx)
@@ -608,8 +608,9 @@ viewEditHistoryRow :: proc(ctx: ^ui.Context, r: ui.Rect, row: EditHistoryRow) {
 	ui.label(ctx, heading, row.time, ctx.theme.fgMuted, .Regular, .Right)
 	ui.label(ctx, heading, row.label, headingColor, .Bold)
 	if len(row.content) > 0 {
-		height := ui.wrappedTextHeight(ctx, row.content, r.w)
-		ui.wrappedLabel(ctx, ui.cutTop(&content, height), row.content, ctx.theme.fg)
+		height := ui.wrappedTextHeight(ctx, row.content, r.w, kind = .Message)
+		text := ui.cutTop(&content, height)
+		ui.wrappedLabel(ctx, text, row.content, ctx.theme.fg, kind = .Message)
 	}
 	if len(row.note) > 0 {
 		color := row.failed ? ctx.theme.warning : ctx.theme.fgMuted

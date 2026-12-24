@@ -27,6 +27,9 @@ DatabaseMigration :: struct {
 	checks:  string,
 }
 
+// The oldest PostgreSQL that HayChat works with (databaseServerRefusal).
+DATABASE_POSTGRESQL_VERSION_MIN :: 17
+
 // What one startup did to the schema version.
 DatabaseMigrationOutcome :: struct {
 	// The version recorded before this start: 0 for an empty or an unversioned database.
@@ -1803,6 +1806,170 @@ DATABASE_MESSAGE_REPORTS_CHECKS ::
 	"('message_report_files blob index', " +
 	"to_regclass('message_report_files_by_blob') IS NOT NULL)"
 
+// Migration 27 (named encryption keys and envelope version 3, protocol 49, #85, forward secrecy
+// design 7.1).
+//
+// - user_encryption_keys.key_id: the name of the stored key (common.encryptionKeyID), computed by
+//   the database, so nothing has to keep it up to date. NULL for a version 1 bundle, which has no
+//   ML-KEM key and to which nothing can be sealed.
+// - room_key_envelopes.wrap_hashes: a version 3 envelope's leaf hashes, 32 bytes per wrap, from
+//   which a fetch computes a wrap's path to the root in the core. NULL for older envelopes.
+// - room_key_envelope_wraps.position (where the wrap is in the envelope) and key_id (the key the
+//   wrap names, computed from its bytes 8..16): NULL for a version 2 wrap, which names none. The
+//   size check allows version 3's 1152 bytes next to version 2's 1144.
+//
+// Stored envelopes and wraps stay as they are. Never edit it; append a migration instead.
+DATABASE_MIGRATION_27_NAMED_KEYS_SQL ::
+	"ALTER TABLE user_encryption_keys ADD COLUMN key_id BYTEA GENERATED ALWAYS AS (substring(" +
+	"sha256('haychat-e2ee-key-id-v1'::bytea || encryption_public_key || sha256(kem_public_key)) " +
+	"FROM 1 FOR 8)) STORED; " +
+	"ALTER TABLE room_key_envelopes ADD COLUMN wrap_hashes BYTEA, " +
+	"ADD CONSTRAINT room_key_envelopes_wrap_hashes_size " +
+	"CHECK (octet_length(wrap_hashes) > 0 AND octet_length(wrap_hashes) % 32 = 0); " +
+	"ALTER TABLE room_key_envelope_wraps ADD COLUMN position SMALLINT, " +
+	"ADD COLUMN key_id BYTEA GENERATED ALWAYS AS (CASE WHEN octet_length(wrap) = 1152 " +
+	"THEN substring(wrap FROM 9 FOR 8) END) STORED, " +
+	"DROP CONSTRAINT room_key_envelope_wraps_wrap_size, " +
+	"ADD CONSTRAINT room_key_envelope_wraps_wrap_size " +
+	"CHECK (octet_length(wrap) IN (1144, 1152)), " +
+	"ADD CONSTRAINT room_key_envelope_wraps_position " +
+	"CHECK ((position IS NOT NULL) = (octet_length(wrap) = 1152) AND position >= 0);"
+
+// What migration 27 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_NAMED_KEYS_CHECKS ::
+	"('named key columns', (SELECT count(*) = 2 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND column_name = 'key_id' " +
+	"AND data_type = 'bytea' AND is_generated = 'ALWAYS' " +
+	"AND table_name IN ('user_encryption_keys', 'room_key_envelope_wraps'))), " +
+	"('envelope v3 columns', (SELECT count(*) = 2 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND is_nullable = 'YES' " +
+	"AND ((table_name = 'room_key_envelopes' AND column_name = 'wrap_hashes' " +
+	"AND data_type = 'bytea') OR (table_name = 'room_key_envelope_wraps' " +
+	"AND column_name = 'position' AND data_type = 'smallint')))), " +
+	"('envelope v3 checks', (SELECT count(*) = 3 FROM pg_constraint WHERE contype = 'c' " +
+	"AND ((conrelid = to_regclass('room_key_envelopes') " +
+	"AND conname = 'room_key_envelopes_wrap_hashes_size') " +
+	"OR (conrelid = to_regclass('room_key_envelope_wraps') " +
+	"AND conname IN ('room_key_envelope_wraps_wrap_size', 'room_key_envelope_wraps_position') " +
+	"AND pg_get_constraintdef(oid) LIKE '%1152%'))))"
+
+// Migration 28, several devices per account (#86, protocol 50,
+// docs/plan/2026-12-24-multi-device.md, section 6.3):
+//
+// - user_devices: the merged result of an account's device lists (common/device_list.odin), for
+//   the server's own statements. added_at 0 is the first device of an account without a list, its
+//   account key; removed_at 0 is an active device. Both are a list's u64 values, which BIGINT
+//   could not hold. device_tag is the key's (common.deviceTag); two devices of an account can have
+//   one tag, of which only the first counts, so it is not unique. sign_in_given is the last
+//   sign-in number the server gave the device and sign_in_confirmed the last one it confirmed
+//   (common.SignInDevice). last_seen_on is a day without a time: the user's own device list shows
+//   it, and more would be a log of who uses which computer when.
+// - user_device_lists: the signed lists themselves, the truth. newest marks those that no other
+//   one contains.
+// - A trigger gives every new account its first device, and every keyless one that gets a key. A
+//   key of another size than 32 bytes, with which nobody can sign in, counts as none. An account
+//   whose key is changed in SQL starts again with that key and no lists; its key bundle stays, as
+//   before, for the clients to refuse.
+// - user_encryption_keys: one bundle per device in place of one per account. bundle_version is
+//   common.KEY_BUNDLE_VERSION_ACCOUNT (2, from before) or _DEVICE (3), and device_lists the names
+//   the signature covers (16 bytes each). No two devices of an account have the same key. A bundle
+//   of an account without a key, which nobody can check, goes.
+DATABASE_MIGRATION_28_DEVICES_SQL ::
+	"CREATE TABLE user_devices (" +
+	"id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, " +
+	"user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, " +
+	"device_key BYTEA NOT NULL, " +
+	"device_tag BYTEA NOT NULL, " +
+	"added_at NUMERIC(20, 0) NOT NULL DEFAULT 0, " +
+	"removed_at NUMERIC(20, 0) NOT NULL DEFAULT 0, " +
+	"last_seen_on DATE NULL, " +
+	"sign_in_given BIGINT NOT NULL DEFAULT 0, " +
+	"sign_in_confirmed BIGINT NOT NULL DEFAULT 0, " +
+	"CONSTRAINT user_devices_key UNIQUE (user_id, device_key), " +
+	"CONSTRAINT user_devices_key_size CHECK (octet_length(device_key) = 32), " +
+	"CONSTRAINT user_devices_tag " +
+	"CHECK (device_tag = substring(sha256(device_key) FROM 1 FOR 8)), " +
+	"CONSTRAINT user_devices_times CHECK (added_at >= 0 AND removed_at >= 0), " +
+	"CONSTRAINT user_devices_sign_in CHECK (sign_in_given >= 0 AND sign_in_confirmed >= 0)); " +
+	"CREATE TABLE user_device_lists (" +
+	"user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, " +
+	"list_hash BYTEA NOT NULL, " +
+	"list BYTEA NOT NULL, " +
+	"newest BOOLEAN NOT NULL, " +
+	"stored_at TIMESTAMPTZ NOT NULL DEFAULT now(), " +
+	"PRIMARY KEY (user_id, list_hash), " +
+	"CONSTRAINT user_device_lists_hash_size CHECK (octet_length(list_hash) = 32), " +
+	"CONSTRAINT user_device_lists_size CHECK (octet_length(list) BETWEEN 155 AND 3179)); " +
+	"INSERT INTO user_devices (user_id, device_key, device_tag) " +
+	"SELECT id, public_key, substring(sha256(public_key) FROM 1 FOR 8) FROM users " +
+	"WHERE octet_length(public_key) = 32 ORDER BY id; " +
+	"CREATE FUNCTION haychat_first_device() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+	"IF TG_OP = 'UPDATE' THEN " +
+	"IF NEW.public_key IS NOT DISTINCT FROM OLD.public_key THEN RETURN NULL; END IF; " +
+	"DELETE FROM user_device_lists WHERE user_id = NEW.id; " +
+	"DELETE FROM user_devices WHERE user_id = NEW.id " +
+	"AND (octet_length(NEW.public_key) IS DISTINCT FROM 32 " +
+	"OR device_key <> OLD.public_key); " +
+	"UPDATE user_devices SET device_key = NEW.public_key, " +
+	"device_tag = substring(sha256(NEW.public_key) FROM 1 FOR 8), added_at = 0, removed_at = 0, " +
+	"last_seen_on = NULL, sign_in_given = 0, sign_in_confirmed = 0 WHERE user_id = NEW.id; " +
+	"IF FOUND THEN RETURN NULL; END IF; END IF; " +
+	"IF octet_length(NEW.public_key) = 32 THEN " +
+	"INSERT INTO user_devices (user_id, device_key, device_tag) " +
+	"VALUES (NEW.id, NEW.public_key, substring(sha256(NEW.public_key) FROM 1 FOR 8)); END IF; " +
+	"RETURN NULL; END $$; " +
+	"CREATE TRIGGER users_first_device AFTER INSERT OR UPDATE OF public_key ON users " +
+	"FOR EACH ROW EXECUTE FUNCTION haychat_first_device(); " +
+	"ALTER TABLE user_encryption_keys " +
+	"ADD COLUMN device_id BIGINT NULL REFERENCES user_devices(id) ON DELETE CASCADE, " +
+	"ADD COLUMN bundle_version SMALLINT NOT NULL DEFAULT 2, " +
+	"ADD COLUMN device_lists BYTEA NOT NULL DEFAULT ''::bytea, " +
+	"ADD CONSTRAINT user_encryption_keys_bundle_version CHECK (bundle_version IN (2, 3)), " +
+	"ADD CONSTRAINT user_encryption_keys_device_lists CHECK (" +
+	"octet_length(device_lists) <= 64 AND octet_length(device_lists) % 16 = 0); " +
+	"UPDATE user_encryption_keys k SET device_id = d.id FROM user_devices d " +
+	"WHERE d.user_id = k.user_id; " +
+	"DELETE FROM user_encryption_keys WHERE device_id IS NULL; " +
+	"ALTER TABLE user_encryption_keys ALTER COLUMN device_id SET NOT NULL, " +
+	"DROP CONSTRAINT user_encryption_keys_pkey, " +
+	"ADD PRIMARY KEY (device_id); " +
+	"CREATE UNIQUE INDEX user_encryption_keys_by_key " +
+	"ON user_encryption_keys (user_id, encryption_public_key);"
+
+DATABASE_DEVICES_CHECKS ::
+	"('user_devices columns', (SELECT count(*) = 9 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'user_devices' " +
+	"AND column_name IN ('id', 'user_id', 'device_key', 'device_tag', 'added_at', 'removed_at', " +
+	"'last_seen_on', 'sign_in_given', 'sign_in_confirmed'))), " +
+	"('user devices constraints', (SELECT count(*) = 5 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('user_devices') AND conname IN ('user_devices_key', " +
+	"'user_devices_key_size', 'user_devices_tag', 'user_devices_times', " +
+	"'user_devices_sign_in'))), " +
+	"('user_device_lists columns', (SELECT count(*) = 5 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'user_device_lists' " +
+	"AND column_name IN ('user_id', 'list_hash', 'list', 'newest', 'stored_at'))), " +
+	"('user device lists constraints', (SELECT count(*) = 3 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('user_device_lists') AND (contype = 'p' OR conname IN " +
+	"('user_device_lists_hash_size', 'user_device_lists_size')))), " +
+	"('user devices cascades', (SELECT count(*) = 3 FROM pg_constraint " +
+	"WHERE contype = 'f' AND confdeltype = 'c' AND ((conrelid IN (to_regclass('user_devices'), " +
+	"to_regclass('user_device_lists')) AND confrelid = to_regclass('users')) " +
+	"OR (conrelid = to_regclass('user_encryption_keys') " +
+	"AND confrelid = to_regclass('user_devices'))))), " +
+	"('first device trigger', EXISTS (SELECT 1 FROM pg_trigger " +
+	"WHERE tgrelid = to_regclass('users') AND tgname = 'users_first_device' " +
+	"AND tgenabled <> 'D' AND tgfoid = to_regprocedure('haychat_first_device()'))), " +
+	"('user encryption keys device columns', (SELECT count(*) = 3 " +
+	"FROM information_schema.columns WHERE table_schema = current_schema() " +
+	"AND table_name = 'user_encryption_keys' AND is_nullable = 'NO' " +
+	"AND column_name IN ('device_id', 'bundle_version', 'device_lists'))), " +
+	"('user encryption keys device checks', (SELECT count(*) = 2 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('user_encryption_keys') AND contype = 'c' " +
+	"AND conname IN ('user_encryption_keys_bundle_version', " +
+	"'user_encryption_keys_device_lists'))), " +
+	"('user encryption keys key index', " +
+	"to_regclass('user_encryption_keys_by_key') IS NOT NULL)"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1956,6 +2123,18 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_26_MESSAGE_REPORTS_SQL,
 		checks = DATABASE_MESSAGE_REPORTS_CHECKS,
 	},
+	{
+		version = 27,
+		name = "named encryption keys",
+		sql = DATABASE_MIGRATION_27_NAMED_KEYS_SQL,
+		checks = DATABASE_NAMED_KEYS_CHECKS,
+	},
+	{
+		version = 28,
+		name = "devices",
+		sql = DATABASE_MIGRATION_28_DEVICES_SQL,
+		checks = DATABASE_DEVICES_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -2106,6 +2285,10 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_ROLE_HIERARCHY_CHECKS +
 	", " +
 	DATABASE_MESSAGE_REPORTS_CHECKS +
+	", " +
+	DATABASE_NAMED_KEYS_CHECKS +
+	", " +
+	DATABASE_DEVICES_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's
@@ -2447,6 +2630,28 @@ databaseApplyMigrations :: proc(
 	return outcome, ""
 }
 
+// Why a PostgreSQL of this version (as in 170004) or a database in this encoding cannot be used,
+// "" when it can. Display names are compared with normalize(), which knows only UTF8, in
+// PostgreSQL 17's own lower case (DATABASE_NAME_KEY_OPEN_SQL, #304): elsewhere every sign-in would
+// fail. The caller frees it.
+databaseServerRefusal :: proc(version: i32, encoding: string) -> string {
+	if version < DATABASE_POSTGRESQL_VERSION_MIN * 10_000 {
+		return fmt.aprintf(
+			"the database server is PostgreSQL %d, and HayChat needs PostgreSQL %d or newer",
+			version / 10_000,
+			DATABASE_POSTGRESQL_VERSION_MIN,
+		)
+	}
+	if encoding == "UTF8" {
+		return ""
+	}
+	return fmt.aprintf(
+		"the database's encoding is %s, and HayChat needs UTF8: dump it, restore the dump into a " +
+		"database made with CREATE DATABASE ... ENCODING 'UTF8' TEMPLATE template0, and use that",
+		len(encoding) > 0 ? encoding : "unknown",
+	)
+}
+
 // Startup: runs databaseApplyMigrations in a transaction of its own and commits only when the
 // whole schema is ready, so a refused or failed start leaves the database as it found it.
 // The caller frees a non-empty error.
@@ -2457,6 +2662,10 @@ databaseMigrateSchema :: proc(
 	DatabaseMigrationOutcome,
 	string,
 ) {
+	encoding := string(pg.parameter_status(conn, "server_encoding"))
+	if serverErr := databaseServerRefusal(pg.server_version(conn), encoding); len(serverErr) > 0 {
+		return {}, serverErr
+	}
 	if beginErr := databaseMigrationExec(
 		conn,
 		"could not begin the database migration transaction",

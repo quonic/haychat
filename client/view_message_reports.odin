@@ -42,16 +42,17 @@ statusToneColor :: proc(ctx: ^ui.Context, tone: AdminStatusTone) -> ui.Color {
 quotedText :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string, maxHeight: f32) {
 	padding := ui.dp(ctx, PANEL_PADDING)
 	width := column.w - padding * 2
-	height := min(ui.wrappedTextHeight(ctx, text, width), maxHeight)
+	height := min(ui.wrappedTextHeight(ctx, text, width, kind = .Message), maxHeight)
 	box := ui.cutTop(column, height + padding * 2)
 	ui.fillRoundedRect(ctx, box, ui.dp(ctx, ctx.theme.cornerRadius), ctx.theme.surface)
-	ui.wrappedLabel(ctx, ui.shrink(box, padding), text, ctx.theme.fg)
+	ui.wrappedLabel(ctx, ui.shrink(box, padding), text, ctx.theme.fg, kind = .Message)
 }
 
 @(private = "file")
 quotedTextHeight :: proc(ctx: ^ui.Context, text: string, width, maxHeight: f32) -> f32 {
 	padding := ui.dp(ctx, PANEL_PADDING)
-	return min(ui.wrappedTextHeight(ctx, text, width - padding * 2), maxHeight) + padding * 2
+	height := ui.wrappedTextHeight(ctx, text, width - padding * 2, kind = .Message)
+	return min(height, maxHeight) + padding * 2
 }
 
 // ── The dialog ───────────────────────────────────────────────────
@@ -88,7 +89,7 @@ viewMessageReportDialog :: proc(state: ^State, ctx: ^ui.Context) {
 	previewMax := lineH * MESSAGE_REPORT_PREVIEW_LINES
 	reasonID := ui.idOf("message-report-reason", serverID)
 	inputH := ui.textInputHeight(ctx, reasonID, dialog.reason[:], textW)
-	textH := ui.wrappedTextHeight(ctx, view.text, textW)
+	textH := ui.wrappedTextHeight(ctx, view.text, textW, kind = .Lines)
 	statusH := len(view.status) > 0 ? ui.wrappedTextHeight(ctx, view.status, textW) + gap : 0
 	hasPreview := !view.filed && len(view.preview) > 0
 	hasVersions := !view.filed && (len(view.versionLabel) > 0 || view.hasOlder)
@@ -145,7 +146,7 @@ viewMessageReportDialog :: proc(state: ^State, ctx: ^ui.Context) {
 		_ = ui.cutTop(&content, gap)
 	}
 	textColor := view.filed ? statusToneColor(ctx, view.statusTone) : ctx.theme.fgMuted
-	ui.wrappedLabel(ctx, ui.cutTop(&content, textH), view.text, textColor)
+	ui.wrappedLabel(ctx, ui.cutTop(&content, textH), view.text, textColor, kind = .Lines)
 	_ = ui.cutTop(&content, gap)
 
 	if !view.filed {
@@ -296,7 +297,8 @@ viewMessageReports :: proc(
 	}
 	switch {
 	case !view.loaded:
-		text := view.pending ? "Asking the server…" : "Click Refresh to see the reports."
+		asking := view.pending || view.waiting
+		text := asking ? "Asking the server…" : "Click Refresh to see the reports."
 		serverSettingsWrapped(ctx, column, text, ctx.theme.fgMuted)
 	case len(view.rows) == 0:
 		text := view.showClosed ? "No closed reports." : "No open reports."
@@ -423,12 +425,12 @@ viewMessageReportRow :: proc(
 	if len(row.reason) > 0 {
 		_ = ui.cutTop(column, labelGap)
 		ui.label(ctx, ui.cutTop(column, lineH), "Reason", ctx.theme.fgMuted)
-		serverSettingsWrapped(ctx, column, row.reason, ctx.theme.fg)
+		serverSettingsWrapped(ctx, column, row.reason, ctx.theme.fg, .Lines)
 	}
 	if len(row.closedText) > 0 {
 		_ = ui.cutTop(column, labelGap)
 		serverSettingsWrapped(ctx, column, row.closedText, ctx.theme.fgMuted)
-		serverSettingsWrapped(ctx, column, row.note, ctx.theme.fg)
+		serverSettingsWrapped(ctx, column, row.note, ctx.theme.fg, .Lines)
 	}
 
 	line := ui.cutTop(column, rowH)

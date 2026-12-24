@@ -176,6 +176,38 @@ testTextHeightShrinksWhenTheTextIsCleared :: proc(t: ^testing.T) {
 	testing.expectf(t, created == line, "expected one line (%v) at first, got %v", line, created)
 }
 
+// #304: a label is drawn, measured and found without what does not show or turns the text, a
+// message and what is being typed exactly as they are.
+@(test)
+testTextIsCleanedByKind :: proc(t: ^testing.T) {
+	assert(ttf.Init(), "expected SDL3_ttf to start")
+	defer ttf.Quit()
+	ctx: Context
+	fontData := #load("../assets/fonts/InterVariable.ttf")
+	stream := SDL.IOFromConstMem(raw_data(fontData), uint(len(fontData)))
+	ctx.fonts[.Regular] = ttf.OpenFontIO(stream, true, 16)
+	assert(ctx.fonts[.Regular] != nil, "expected the font to open")
+	defer ttf.CloseFont(ctx.fonts[.Regular])
+	defer {
+		for _, entry in ctx.texts {
+			ttf.DestroyText(entry.text)
+			delete(entry.str)
+		}
+		delete(ctx.texts)
+		free_all(context.temp_allocator)
+	}
+
+	SENT :: "Ban al\u200bice\u202e?\nNo"
+	testing.expect_value(t, textGet(&ctx, 0, .Regular, SENT).str, "Ban alice? No")
+	testing.expect_value(t, textGet(&ctx, 0, .Regular, SENT, 0, .Lines).str, "Ban alice?\nNo")
+	testing.expect_value(t, textGet(&ctx, 0, .Regular, SENT, 0, .Message).str, SENT)
+	testing.expect_value(t, textGet(&ctx, 1, .Regular, SENT).str, SENT)
+	oneLine := wrappedTextHeight(&ctx, "Ban alice? No", 1000)
+	testing.expect_value(t, wrappedTextHeight(&ctx, SENT, 1000), oneLine)
+	lines := wrappedTextHeight(&ctx, SENT, 1000, kind = .Lines)
+	testing.expect(t, lines > oneLine, "expected the line break kept where it belongs")
+}
+
 @(test)
 testWordBoundsSelectsWordsAndSpaces :: proc(t: ^testing.T) {
 	str := "say hello  there"

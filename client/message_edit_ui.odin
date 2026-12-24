@@ -127,12 +127,10 @@ State_messageChangeFacts :: proc(
 		found = true
 		facts.own = selfUserID != 0 && entry.senderId == selfUserID
 		facts.deleted = entry.deleted
-		if len(entry.sealed) > 0 {
+		if State_roomIsEncrypted(state, serverID, conversationID) {
 			facts.opened = entry.security.protection == .Encrypted
 		} else {
-			facts.opened =
-				entry.security.protection == .Plain &&
-				!State_roomIsEncrypted(state, serverID, conversationID)
+			facts.opened = entry.security.protection == .Plain
 		}
 		facts.roomSends =
 			State_roomAllowsChat(state, serverID, conversationID) &&
@@ -151,10 +149,11 @@ State_messageChangeFacts :: proc(
 		found = true
 		facts.own = selfUserID != 0 && entry.senderId == selfUserID
 		facts.deleted = entry.deleted
-		if len(entry.envelope) > 0 {
-			facts.opened = entry.security.protection == .Encrypted
-		} else {
-			facts.opened = entry.security.protection == .Signed
+		#partial switch entry.security.protection {
+		case .Encrypted:
+			facts.opened = true
+		case .Signed:
+			facts.opened = len(entry.envelope) == 0
 		}
 	}
 	return
@@ -367,6 +366,28 @@ State_beginMessageEdit :: proc(
 	}
 	append(&editor.text, text)
 	return ""
+}
+
+// Opens the edit bar again with the text of an edit that could not be saved after it had closed
+// (seal_refused.odin), and why. An edit the user has open now stays as it is.
+State_returnMessageEdit :: proc(
+	state: ^State,
+	serverID: int,
+	kind: common.ReadMarkerKind,
+	conversationID, messageID: int,
+	text, reason: string,
+) {
+	if state.messageEditComposer.active ||
+	   len(State_beginMessageEdit(state, serverID, kind, conversationID, messageID)) > 0 {
+		return
+	}
+	editor := &state.messageEditComposer
+	wipeBytes(editor.text[:])
+	clear(&editor.text)
+	append(&editor.text, text)
+	// Nobody asked for the bar now: the keyboard stays where the user is typing.
+	editor.focusPending = false
+	MessageEditComposer_setStatus(editor, reason, true)
 }
 
 // Closes the inline edit without sending; the conversation's draft was never touched.
@@ -990,7 +1011,7 @@ State_directPreviewText :: proc(
 		return len(conversation.lastEnvelope) > 0 ? DIRECT_OPENING_TEXT : DIRECT_CHECKING_TEXT,
 			false
 	case .Failed:
-		return DIRECT_UNDECRYPTABLE_TEXT, false
+		return directFailedText(conversation.security), false
 	case .Hidden:
 		return
 	case .Signed, .Encrypted:

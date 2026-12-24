@@ -332,7 +332,7 @@ ComposerFile_fail :: proc(file: ^ComposerFile, message: string) {
 // room refuses files (State_composerCanRetryFile), and gets it back with the permission.
 attachmentUploadRetry :: proc(message: string) -> ComposerFileRetry {
 	switch message {
-	case "connection lost",
+	case CONNECTION_LOST_MESSAGE,
 	     NOT_CONNECTED_MESSAGE,
 	     common.ATTACHMENT_TOO_MANY_UPLOADS_MESSAGE,
 	     common.ATTACHMENT_ALREADY_ACTIVE_MESSAGE:
@@ -794,7 +794,9 @@ State_dropAttachmentSave :: proc(state: ^State, ref: AttachmentFileRef) {
 
 // The name a saved file is offered under (D19): the attachment's name without path separators,
 // control characters or characters Windows refuses, without leading dots or trailing dots and
-// spaces, never a Windows reserved device name, at most 255 bytes. Temp.
+// spaces, never a Windows reserved device name, at most 255 bytes. Nor with what does not show or
+// turns the text (#304): with an override in it, "photo" + U+202E + "gnp.exe" reads as
+// "photoexe.png" in a file manager. Temp.
 attachmentSuggestedSaveName :: proc(name: string) -> string {
 	builder := strings.builder_make(context.temp_allocator)
 	for r in name {
@@ -811,7 +813,7 @@ attachmentSuggestedSaveName :: proc(name: string) -> string {
 		}
 		strings.write_bytes(&builder, bytes[:width])
 	}
-	result := strings.to_string(builder)
+	result := common.textCleaned(strings.to_string(builder))
 	result = strings.trim_left(result, ". ")
 	result = strings.trim_right(result, ". ")
 	if len(result) == 0 {
@@ -994,7 +996,7 @@ attachmentSaveErrorText :: proc(message: string) -> string {
 	switch message {
 	case common.ATTACHMENT_NOT_FOUND_MESSAGE, common.ATTACHMENT_UNAVAILABLE_MESSAGE:
 		return ATTACHMENT_UNAVAILABLE_TEXT
-	case "connection lost":
+	case CONNECTION_LOST_MESSAGE:
 		return "The connection was lost; try again"
 	case "":
 		return "The file could not be saved"
@@ -1111,7 +1113,7 @@ State_attachmentUITransferEvent :: proc(state: ^State, event: ^ClientTransferEve
 State_attachmentUITransfersStopped :: proc(state: ^State) {
 	for &file in state.composerFiles {
 		if file.status == .Uploading {
-			ComposerFile_fail(&file, "connection lost")
+			ComposerFile_fail(&file, CONNECTION_LOST_MESSAGE)
 		}
 		// Nothing is left to resume either: Retry uploads the file again.
 		if file.status == .Failed {
@@ -1136,7 +1138,7 @@ State_attachmentUITransfersStopped :: proc(state: ^State) {
 		save.status = .Failed
 		save.transferID = 0
 		delete(save.error)
-		save.error = strings.clone(attachmentSaveErrorText("connection lost"))
+		save.error = strings.clone(attachmentSaveErrorText(CONNECTION_LOST_MESSAGE))
 	}
 }
 

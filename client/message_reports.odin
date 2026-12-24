@@ -20,6 +20,12 @@ package client
 //   it only those about accounts it outranks (messageReportRanks). The server decides which
 //   reports each of them gets. Whenever either changes, what this client holds is dropped and
 //   asked for again, so a role taken away takes the reports with it.
+// - What this client asks for by itself (a report was filed, a rank changed) is only noted
+//   (MessageReportFetch.wanted) and goes out as soon as it may: never while the same request is
+//   on its way, and no faster than the server allows for good. So a burst of changes costs a
+//   request or two, not one each. A refused one goes out again after a pause, and the user, who
+//   did not ask, is not told (State_messageReportsSendWanted). What the user asks for goes out at
+//   once.
 // - ServerConnection.messageReports holds the pages asked for and the open count. The count is
 //   kept for the badge without any page (countOnly); the pages carry other people's words, so
 //   they live only while somebody looks at them (State_messageReportsDrop).
@@ -31,6 +37,7 @@ package client
 import "../common"
 import "core:crypto"
 import "core:encoding/cbor"
+import "core:math/rand"
 import "core:strings"
 
 MESSAGE_REPORT_NOT_VERIFIED_TEXT :: "Its text is not verified, so a report could prove nothing"
@@ -41,6 +48,8 @@ MESSAGE_REPORT_UNKNOWN_TEXT :: "This report is not in the list any more"
 MESSAGE_REPORT_NOT_HANDLER_TEXT :: "This account handles no reports on this server"
 MESSAGE_REPORT_REASON_INVALID_TEXT ::
 	"The reason must be at most 500 bytes, without control characters"
+// After each request this client sent by itself: what it cost has come back by then.
+MESSAGE_REPORT_FETCH_PACE_MS :: 1000 / common.MESSAGE_REPORT_REQUESTS_PER_SECOND
 
 // ── Transport (network worker) ───────────────────────────────────
 
@@ -599,11 +608,10 @@ MessageReportRow_deinit :: proc(row: ^MessageReportRow) {
 // place, so whatever grows, shrinks or merges them wipes what it leaves behind
 // (common/wiping_allocator.odin).
 MessageReportList :: struct {
-	rows:       [dynamic]MessageReportRow,
-	loaded:     bool,
-	hasMore:    bool,
-	unanswered: int,
-	error:      string, // Why the last request was refused. Owned.
+	rows:    [dynamic]MessageReportRow,
+	loaded:  bool,
+	hasMore: bool,
+	error:   string, // Why the last request the user made was refused. Owned.
 }
 
 @(private = "file")
@@ -621,11 +629,32 @@ MessageReportList_setError :: proc(list: ^MessageReportList, message: string) {
 	list.error = strings.clone(message)
 }
 
+// What ClientListMessageReports asks for: the open list, the closed one, or only how many are
+// open.
+MessageReportFetchKind :: enum u8 {
+	Open,
+	Closed,
+	Count,
+}
+
+// The requests of one kind.
+MessageReportFetch :: struct {
+	wanted:     bool, // Goes out by itself as soon as it may
+	asked:      bool, // The user asked for one on its way, so they are told of a refusal
+	unanswered: int,
+	// So many of the unanswered ones went out before the list was let go: what they bring may no
+	// longer be this account's to see, or nobody looks any more.
+	outdated:   int,
+}
+
 // The reports of one server (ServerConnection.messageReports): the open list first, then the
 // closed one. scope is what this account handled when they were asked for, 0 for nothing, and
 // ranks whom it outranked then.
 MessageReports :: struct {
 	lists:     [2]MessageReportList,
+	fetches:   [MessageReportFetchKind]MessageReportFetch,
+	// Holds back what goes out by itself, after a request and longer after a refusal.
+	pause:     E2EERetry,
 	openCount: int,
 	scope:     u64,
 	ranks:     u64,
@@ -643,6 +672,42 @@ MessageReports_deinit :: proc(reports: ^MessageReports) {
 @(private = "file")
 messageReportListIndex :: proc(closed: bool) -> int {
 	return closed ? 1 : 0
+}
+
+messageReportFetchKind :: proc(closed: bool) -> MessageReportFetchKind {
+	return closed ? .Closed : .Open
+}
+
+// Whether a list is held, or will be once its answer is there. A change to it is then asked for.
+@(private = "file")
+MessageReports_follows :: proc(reports: ^MessageReports, closed: bool) -> bool {
+	fetch := reports.fetches[messageReportFetchKind(closed)]
+	return(
+		reports.lists[messageReportListIndex(closed)].loaded ||
+		fetch.wanted ||
+		fetch.unanswered > fetch.outdated 	)
+}
+
+// Whether the page shows this list now.
+@(private = "file")
+State_messageReportsOnScreen :: proc(state: ^State, serverID: int, closed: bool) -> bool {
+	settings := state.serverSettings
+	reports := State_messageReports(state, serverID)
+	return settings.open && settings.serverID == serverID && reports.page.showClosed == closed
+}
+
+// Lets both lists go, with every request for them. One already on its way still gets its answer,
+// which State_messageReportsReceived then does not take in.
+@(private = "file")
+MessageReports_letGo :: proc(reports: ^MessageReports) {
+	for &list in reports.lists {
+		MessageReportList_clear(&list)
+	}
+	for &fetch in reports.fetches {
+		fetch.wanted = false
+		fetch.asked = false
+		fetch.outdated = fetch.unanswered
+	}
 }
 
 // The reports held for serverID, or nil.
@@ -690,7 +755,7 @@ State_openMessageReportCount :: proc(state: ^State, serverID: int) -> int {
 }
 
 // The accounts of the directory that this one does not outrank, as one number: a moderator gets
-// no reports about them (protocol 47, #113). It changes with a role that is given, taken away,
+// no reports about them (rank, #113). It changes with a role that is given, taken away,
 // moved or deleted, this account's own or somebody else's, and with nothing else.
 @(private = "file")
 messageReportRanks :: proc(state: ^State, serverID: int) -> (ranks: u64) {
@@ -727,42 +792,30 @@ State_messageReportsSync :: proc(state: ^State, serverID: int) {
 	}
 	// The page draws what is held, so with it on screen the list it shows is asked for again,
 	// also after a reconnect or for somebody who began to handle reports while looking.
-	settings := state.serverSettings
-	onScreen := settings.open && settings.serverID == serverID
 	showClosed := reports.page.showClosed
-	openWanted := reports.lists[0].loaded || (onScreen && !showClosed)
-	closedWanted := reports.lists[1].loaded || (onScreen && showClosed)
-	if scope == reports.scope {
-		// Only somebody's rank changed: a note being written stays with its form, which goes if
-		// its report does not come back (State_messageReportsReceived).
-		for &list in reports.lists {
-			MessageReportList_clear(&list)
-		}
-	} else {
-		MessageReports_deinit(reports)
+	openWanted :=
+		MessageReports_follows(reports, false) ||
+		State_messageReportsOnScreen(state, serverID, false)
+	closedWanted :=
+		MessageReports_follows(reports, true) ||
+		State_messageReportsOnScreen(state, serverID, true)
+	MessageReports_letGo(reports)
+	if scope != reports.scope {
+		// Only while somebody's rank is all that changed does a note being written stay with its
+		// form, which goes if its report does not come back (State_messageReportsReceived).
+		MessageReportsPage_deinit(&reports.page)
+		reports.page.showClosed = scope != 0 && showClosed
+		reports.openCount = 0
 	}
 	reports.scope = scope
 	reports.ranks = ranks
 	if scope == 0 {
 		return
 	}
-	reports.page.showClosed = showClosed
-	if openWanted {
-		_ = State_requestMessageReports(state, serverID, false)
-	}
-	if closedWanted {
-		_ = State_requestMessageReports(state, serverID, true)
-	}
-	if !openWanted && !closedWanted {
-		_ = State_sendMessageReportRequest(
-			state,
-			serverID,
-			MessageReportSend {
-				messageType = .ClientListMessageReports,
-				list = common.ClientListMessageReportsPayload{countOnly = true},
-			},
-		)
-	}
+	reports.fetches[.Open].wanted = openWanted
+	reports.fetches[.Closed].wanted = closedWanted
+	reports.fetches[.Count].wanted = !openWanted && !closedWanted
+	State_messageReportsSendWanted(state, serverID)
 }
 
 // The session ended: what was held may no longer be this account's to see.
@@ -779,14 +832,118 @@ State_messageReportsDrop :: proc(state: ^State, serverID: int) {
 	if reports == nil {
 		return
 	}
-	for &list in reports.lists {
-		MessageReportList_clear(&list)
+	// A list that never went out would have brought the count along.
+	countWanted := false
+	for fetch in reports.fetches {
+		countWanted ||= fetch.wanted
 	}
+	MessageReports_letGo(reports)
+	reports.fetches[.Count].wanted = countWanted
 	MessageReportsPage_deinit(&reports.page)
 }
 
-// Asks for a page of the open or the closed reports: beforeID 0 for the newest. "" when it went
-// out.
+// Sends one request of a kind and counts it. "" when it went out.
+@(private = "file")
+State_sendMessageReportsFetch :: proc(
+	state: ^State,
+	serverID: int,
+	kind: MessageReportFetchKind,
+	beforeID := 0,
+) -> string {
+	errorMessage := State_sendMessageReportRequest(
+		state,
+		serverID,
+		MessageReportSend {
+			messageType = .ClientListMessageReports,
+			list = common.ClientListMessageReportsPayload {
+				closed = kind == .Closed,
+				beforeId = max(beforeID, 0),
+				countOnly = kind == .Count,
+			},
+		},
+	)
+	if len(errorMessage) > 0 {
+		return errorMessage
+	}
+	reports := State_messageReports(state, serverID)
+	reports.fetches[kind].unanswered += 1
+	if beforeID <= 0 {
+		// The newest page has everything that was waited for, and every page the count.
+		reports.fetches[kind].wanted = false
+		reports.fetches[.Count].wanted = false
+	}
+	return ""
+}
+
+// Sends what is wanted, unless the same is on its way or a pause holds it back: its answer, or
+// State_messageReportsTick once the pause is over, comes back here.
+@(private = "file")
+State_messageReportsSendWanted :: proc(state: ^State, serverID: int) {
+	reports := State_messageReports(state, serverID)
+	nowMS := State_e2eeNowMS(state)
+	if reports == nil || reports.scope == 0 || E2EERetry_paused(reports.pause, nowMS) {
+		return
+	}
+	for kind in MessageReportFetchKind {
+		fetch := reports.fetches[kind]
+		if !fetch.wanted || fetch.unanswered > 0 {
+			continue
+		}
+		if len(State_sendMessageReportsFetch(state, serverID, kind)) > 0 {
+			E2EERetry_failed(&reports.pause, nowMS, rand.float64())
+			return
+		}
+		reports.pause.dueMS = max(reports.pause.dueMS, nowMS) + MESSAGE_REPORT_FETCH_PACE_MS
+	}
+}
+
+// Periodic work (the frame loop and the harness call it): what waited for a pause goes out.
+State_messageReportsTick :: proc(state: ^State) {
+	for &connection in state.serverConnections {
+		wanted := false
+		for fetch in connection.messageReports.fetches {
+			wanted ||= fetch.wanted
+		}
+		if wanted && State_isServerConnected(state, connection.serverID) {
+			State_messageReportsSendWanted(state, connection.serverID)
+		}
+	}
+}
+
+// The server refused something, and it may have been a request for reports: message is shown for
+// one the user made, and one this client made by itself goes out again after a pause.
+State_messageReportsFetchRefused :: proc(state: ^State, serverID: int, message: string) {
+	reports := State_messageReports(state, serverID)
+	if reports == nil {
+		return
+	}
+	again := false
+	for &fetch, kind in reports.fetches {
+		if fetch.unanswered == 0 {
+			continue
+		}
+		switch {
+		case fetch.asked:
+			MessageReportList_setError(&reports.lists[kind == .Closed ? 1 : 0], message)
+		case fetch.outdated == fetch.unanswered:
+			// Nobody waits for its rows, but its count was good.
+			reports.fetches[.Count].wanted = true
+			again = true
+		case:
+			fetch.wanted = true
+			again = true
+		}
+		fetch.asked = false
+		fetch.unanswered = 0
+		fetch.outdated = 0
+	}
+	if again {
+		E2EERetry_failed(&reports.pause, State_e2eeNowMS(state), rand.float64())
+	}
+}
+
+// Asks for a page of the open or the closed reports, for the user: beforeID 0 for the newest. ""
+// when it went out.
 State_requestMessageReports :: proc(
 	state: ^State,
 	serverID: int,
@@ -799,21 +956,12 @@ State_requestMessageReports :: proc(
 		}
 		return MESSAGE_REPORT_NOT_HANDLER_TEXT
 	}
-	errorMessage := State_sendMessageReportRequest(
-		state,
-		serverID,
-		MessageReportSend {
-			messageType = .ClientListMessageReports,
-			list = common.ClientListMessageReportsPayload {
-				closed = closed,
-				beforeId = max(beforeID, 0),
-			},
-		},
-	)
+	kind := messageReportFetchKind(closed)
+	errorMessage := State_sendMessageReportsFetch(state, serverID, kind, beforeID)
 	if len(errorMessage) == 0 {
-		list := &State_messageReports(state, serverID).lists[messageReportListIndex(closed)]
-		list.unanswered += 1
-		MessageReportList_setError(list, "")
+		reports := State_messageReports(state, serverID)
+		reports.fetches[kind].asked = true
+		MessageReportList_setError(&reports.lists[messageReportListIndex(closed)], "")
 	}
 	return errorMessage
 }
@@ -864,16 +1012,37 @@ State_messageReportsReceived :: proc(
 ) {
 	defer common.ServerMessageReportsPayload_deinit(page)
 	reports := State_messageReports(state, serverID)
-	if reports == nil || reports.scope == 0 {
+	if reports == nil {
+		return
+	}
+	list := &reports.lists[messageReportListIndex(page.closed)]
+	fetch := &reports.fetches[page.countOnly ? .Count : messageReportFetchKind(page.closed)]
+	// Without a request left, the refusal that ended the wait was of something else (refusals do
+	// not say of what), and which requests were outdated is forgotten. So a list that is not held
+	// takes nothing from such an answer when nobody looks at it, or when it is about to be asked
+	// for again.
+	unasked := fetch.unanswered == 0 && !list.loaded
+	outdated :=
+		fetch.outdated > 0 ||
+		(unasked &&
+				(fetch.wanted || !State_messageReportsOnScreen(state, serverID, page.closed)))
+	fetch.outdated = max(fetch.outdated - 1, 0)
+	fetch.unanswered = max(fetch.unanswered - 1, 0)
+	fetch.asked &&= fetch.unanswered > 0
+	if reports.pause.failures > 0 {
+		// The server works again, also when it says so by itself (#276).
+		E2EERetry_sooner(&reports.pause, State_e2eeNowMS(state), rand.float64())
+		reports.pause.failures = 0
+	}
+	defer State_messageReportsSendWanted(state, serverID)
+	if reports.scope == 0 {
 		// The account lost its rights while the answer was on its way.
 		return
 	}
 	reports.openCount = page.openCount
-	if page.countOnly {
+	if page.countOnly || outdated {
 		return
 	}
-	list := &reports.lists[messageReportListIndex(page.closed)]
-	list.unanswered = max(list.unanswered - 1, 0)
 	MessageReportList_setError(list, "")
 
 	high := page.beforeId == 0 ? max(int) : page.beforeId
@@ -1015,8 +1184,9 @@ State_messageReportChanged :: proc(
 	}
 	if !change.closed {
 		reports.openCount += 1
-		if reports.lists[0].loaded {
-			_ = State_requestMessageReports(state, serverID, false)
+		if MessageReports_follows(reports, false) {
+			reports.fetches[.Open].wanted = true
+			State_messageReportsSendWanted(state, serverID)
 		}
 		return
 	}
@@ -1032,13 +1202,15 @@ State_messageReportChanged :: proc(
 			break
 		}
 	}
-	if !closed.loaded {
+	if !MessageReports_follows(reports, true) {
 		MessageReportRow_deinit(&moved)
 		return
 	}
-	if moved.entry.id == 0 {
-		// Closed without ever being held here.
-		_ = State_requestMessageReports(state, serverID, true)
+	if moved.entry.id == 0 || !closed.loaded {
+		// Not held here, or its list still on its way: the server has it.
+		MessageReportRow_deinit(&moved)
+		reports.fetches[.Closed].wanted = true
+		State_messageReportsSendWanted(state, serverID)
 		return
 	}
 	moved.entry.closedById = change.closedById

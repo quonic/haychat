@@ -592,7 +592,7 @@ foreign pq {
 	// Looks up a current parameter setting of the server.
 	//
 	// [[More Info; https://www.postgresql.org/docs/17/libpq-status.html#LIBPQ-PQPARAMETERSTATUS ]]
-	@(link_name="PQparamterStatus")
+	@(link_name="PQparameterStatus")
 	parameter_status :: proc(conn: Conn, param: cstring) -> cstring ---
 	
 	// Interrogates the frontend/backend protocol being used.

@@ -363,9 +363,16 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_drainNetworkEvents(&state) {
 			redraw = true
 		}
+		// The message cache (#85): files that were read, and what was written.
+		if State_pollMessageCache(&state) {
+			redraw = true
+		}
 		// Attachments (F4): transfer progress onto the chips and cards, then the file dialogs'
 		// answers (picked files, where to save).
 		if State_pollTransfers(&state) {
+			redraw = true
+		}
+		if State_pollPictures(&state, time.tick_now()) {
 			redraw = true
 		}
 		if State_pollFileDialogs(&state) {
@@ -404,6 +411,8 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_e2eeTick(&state) {
 			redraw = true
 		}
+		// Message reports (message_reports.odin): lists that waited for a pause.
+		State_messageReportsTick(&state)
 		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
 		State_roomChainsTick(&state)
 		if State_voiceMicrophoneTick(&state) {

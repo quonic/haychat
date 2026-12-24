@@ -22,11 +22,13 @@ import "core:encoding/cbor"
 import "core:fmt"
 import "core:hash"
 import "core:os"
+import "core:mem"
 import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:time"
+import "picture"
 import "vendor:ENet"
 
 @(private = "file")
@@ -36,7 +38,7 @@ CHUNK :: common.ATTACHMENT_CHUNK_BYTES
 @(private = "file")
 WINDOW :: common.ATTACHMENT_WINDOW_CHUNKS
 @(private = "file")
-WAIT_LIMIT :: 120 * time.Second
+WAIT_LIMIT :: 30 * time.Second
 // Sent by the harness itself, unsealed, behind what the worker sent (transferTestSettle).
 @(private = "file")
 MARKER :: "transfer test marker"
@@ -77,6 +79,20 @@ TransferTestHarness :: struct {
 	events:       [dynamic]ClientTransferEvent,
 	// Set while the worker is a client's: its chips get every event too (State_pollTransfers).
 	composer:     ^State,
+	lossAt:       TransferTestLossAt,
+}
+
+// What transferTestLoseSessionBeforeSend hands the worker, and how far it is.
+@(private = "file")
+TransferTestLossAt :: struct {
+	kind:      common.AttachmentPacketKind,
+	ready:     bool, // the server's Ready at offset instead of a packet of kind
+	blobId:    common.AttachmentBlobID,
+	offset:    u64,
+	data:      []u8, // borrowed
+	reconnect: bool,
+	events:    int, // the worker's, since the call
+	done:      bool, // atomic
 }
 
 @(private = "file")
@@ -282,7 +298,8 @@ transferTestWaitEvent :: proc(
 	}
 }
 
-// Waits for transfer id's Error event and checks what it says.
+// Checks what transfer id's Error event says. What it is an answer to was queued before the call,
+// so a transfer that goes on is noticed at once.
 @(private = "file")
 transferTestExpectError :: proc(
 	h: ^TransferTestHarness,
@@ -290,6 +307,12 @@ transferTestExpectError :: proc(
 	message: string,
 	loc := #caller_location,
 ) {
+	transferTestCatchUp(h, loc)
+	assert(
+		transferTestHasEvent(h, id, .Error) || transferTestHasEvent(h, id, .Done),
+		fmt.tprintf("expected the error %q, but the transfer goes on", message),
+		loc,
+	)
 	event := transferTestWaitEvent(h, id, .Error, loc)
 	defer ClientTransferEvent_deinit(&event)
 	assert(
@@ -313,20 +336,25 @@ transferTestHasEvent :: proc(
 	return false
 }
 
-// Returns once the worker has handled everything it was given before the call, and everything
-// it sent has arrived.
+// Returns once the worker has handled everything it was given before the call, connected or not.
 //
 // The worker takes its commands and its inbound queue in one pass, commands first. The answer to
 // one command therefore says that a pass took what was queued before it, and the answer to a
-// second one that this pass is over. The markers then follow the worker's own packets on the
-// same channels, which ENet delivers in order.
+// second one that this pass is over.
 @(private = "file")
-transferTestSettle :: proc(h: ^TransferTestHarness, loc := #caller_location) {
+transferTestCatchUp :: proc(h: ^TransferTestHarness, loc := #caller_location) {
 	for _ in 0 ..< 2 {
 		id := ClientTransferWorker_resume(h.worker, SERVER_ID, UNKNOWN_BLOB)
 		event := transferTestWaitEvent(h, id, .Error, loc)
 		ClientTransferEvent_deinit(&event)
 	}
+}
+
+// Returns once the worker has caught up and everything it sent has arrived. The markers follow the
+// worker's own packets on the same channels, which ENet delivers in order.
+@(private = "file")
+transferTestSettle :: proc(h: ^TransferTestHarness, loc := #caller_location) {
+	transferTestCatchUp(h, loc)
 	wanted := h.markers
 	marker := MARKER
 	for channelID in ([?]u8{STARTUP_AUTH_CHANNEL_CHAT, STARTUP_AUTH_CHANNEL_FILE}) {
@@ -481,6 +509,12 @@ transferTestSendPacket :: proc(
 transferTestReconnect :: proc(h: ^TransferTestHarness) {
 	// What the old session sent must be opened with its keys.
 	transferTestSettle(h)
+	transferTestNewSession(h)
+}
+
+// A new session with keys of its own, whatever became of the old one.
+@(private = "file")
+transferTestNewSession :: proc(h: ^TransferTestHarness) {
 	fresh, server, ok := buildEstablishedTransportPair(h.config.servers[0], h.config)
 	assert(ok, "expected transport pair setup to succeed")
 	transport := &h.transports[0]
@@ -503,6 +537,64 @@ transferTestDisconnect :: proc(h: ^TransferTestHarness) {
 	ClientNetworkWorker_lock(h.network)
 	h.transports[0].connection.status = .Disconnected
 	ClientNetworkWorker_unlock(h.network)
+}
+
+// Hands the worker a packet of the server's and ends the session (with a new one up at once, if
+// reconnect) after the worker took the packet and before it sends what follows from it: the send
+// notices the loss, and not the worker's own look at its sessions, which ends every pass.
+//
+// The worker reports an event before it goes on, and the network worker's onEventQueued runs in
+// that moment, on the worker's thread. The first event, an unknown resume's refusal, is in the
+// pass before: what is queued there is all taken by the next pass. That one handles commands
+// first, so a second refusal is the moment between taking the packet and handling it.
+@(private = "file")
+transferTestLoseSessionBeforeSend :: proc(
+	h: ^TransferTestHarness,
+	kind: common.AttachmentPacketKind,
+	blobId: common.AttachmentBlobID,
+	offset: u64,
+	data: []u8 = nil,
+	reconnect := false,
+	ready := false,
+) {
+	transferTestSettle(h)
+	h.lossAt = {
+		kind      = kind,
+		ready     = ready,
+		blobId    = blobId,
+		offset    = offset,
+		data      = data,
+		reconnect = reconnect,
+	}
+	h.network.onEventQueuedData = h
+	h.network.onEventQueued = proc(userdata: rawptr) {
+		h := cast(^TransferTestHarness)userdata
+		loss := &h.lossAt
+		loss.events += 1
+		switch loss.events {
+		case 1:
+			if loss.ready {
+				transferTestReady(h, loss.blobId, loss.offset)
+			} else {
+				transferTestSendPacket(h, loss.kind, loss.blobId, loss.offset, loss.data)
+			}
+			_ = ClientTransferWorker_resume(h.worker, SERVER_ID, UNKNOWN_BLOB)
+		case 2:
+			if loss.reconnect {
+				transferTestNewSession(h)
+			} else {
+				transferTestDisconnect(h)
+			}
+			sync.atomic_store(&loss.done, true)
+		}
+	}
+	_ = ClientTransferWorker_resume(h.worker, SERVER_ID, UNKNOWN_BLOB)
+	// The harness is the worker's thread's until then.
+	start := time.tick_now()
+	for !sync.atomic_load(&h.lossAt.done) {
+		assert(time.tick_since(start) < WAIT_LIMIT, "expected the worker to take the packet")
+		time.sleep(100 * time.Microsecond)
+	}
 }
 
 // ── Files and blobs ──────────────────────────────────────────────
@@ -1066,6 +1158,193 @@ testTransferResumeWithoutTheFileCanBeTriedAgain :: proc(t: ^testing.T) {
 	ClientTransferEvent_deinit(&done)
 }
 
+// Who notices a lost session first: the worker's look at its sessions while it has nothing to do,
+// or a send that no longer goes out, with the session gone or a later one up already.
+@(private = "file")
+TransferTestNoticed :: enum {
+	AtRest,
+	BySend,
+	BySendAfterReconnect,
+}
+
+@(private = "file")
+transferTestLoseSession :: proc(
+	h: ^TransferTestHarness,
+	noticed: TransferTestNoticed,
+	kind: common.AttachmentPacketKind,
+	blobId: common.AttachmentBlobID,
+	offset: u64,
+	data: []u8 = nil,
+) {
+	switch noticed {
+	case .AtRest:
+		transferTestSendPacket(h, kind, blobId, offset, data)
+		transferTestSettle(h)
+		transferTestDisconnect(h)
+	case .BySend:
+		transferTestLoseSessionBeforeSend(h, kind, blobId, offset, data)
+	case .BySendAfterReconnect:
+		transferTestLoseSessionBeforeSend(h, kind, blobId, offset, data, reconnect = true)
+	}
+}
+
+// A lost session ends an upload for one reason whoever notices it first, in the middle and before
+// its finish, and the upload goes on after it: nothing of the resume depends on it either.
+@(test)
+testTransferLostUploadHasOneReason :: proc(t: ^testing.T) {
+	_ = t
+	Case :: struct {
+		noticed:   TransferTestNoticed,
+		encrypted: bool,
+		finish:    bool, // the last acknowledgement came, else more chunks than the window are left
+	}
+	cases := make([dynamic]Case, context.temp_allocator)
+	for noticed in TransferTestNoticed {
+		for encrypted in ([?]bool{false, true}) {
+			append(&cases, Case{noticed, encrypted, false}, Case{noticed, encrypted, true})
+		}
+	}
+	for test in cases {
+		h := transferTestStart()
+		defer transferTestStop(h)
+		content := transferTestContent(test.finish ? 2 * CHUNK : (WINDOW + 3) * CHUNK, 7)
+		defer delete(content)
+		path := transferTestPath(h, "lost.bin")
+		transferTestWriteFile(path, content)
+		blobId := transferTestBlob(9)
+		first, size := transferTestBeginUpload(h, path, blobId, test.encrypted)
+		stored := make([dynamic]u8, 0, int(size))
+		defer delete(stored)
+		wanted := test.finish ? size : 2 * CHUNK
+		offset := u64(0)
+		for {
+			offset = u64(len(stored))
+			transferTestStoreChunk(h, blobId, &stored)
+			if u64(len(stored)) >= wanted {
+				break
+			}
+			transferTestSendPacket(h, .UploadAck, blobId, offset)
+		}
+		transferTestLoseSession(h, test.noticed, .UploadAck, blobId, offset)
+		lost := transferTestWaitEvent(h, first, .Error)
+		defer ClientTransferEvent_deinit(&lost)
+		assert(
+			lost.message == CONNECTION_LOST_MESSAGE && lost.bytes == u64(len(stored)),
+			fmt.tprintf("expected the connection lost at %d in %v: %v", len(stored), test, lost),
+		)
+		if test.noticed == .AtRest && test.finish {
+			// It went out before the session ended, and its answer was lost.
+			_ = transferTestTakeControl(
+				h,
+				.ClientAttachmentUploadFinish,
+				common.ClientAttachmentUploadFinishPayload,
+			)
+		}
+		if test.noticed != .BySendAfterReconnect {
+			transferTestNewSession(h)
+		}
+		// Nothing of the old session's upload reaches the new one before the resume.
+		h.taken = len(h.packets)
+		transferTestExpectQuiet(h)
+
+		again := ClientTransferWorker_resume(h.worker, SERVER_ID, blobId)
+		transferTestTakeResume(h, blobId)
+		transferTestReady(h, blobId, u64(len(stored)))
+		transferTestCompleteUpload(h, blobId, &stored, size)
+		done := transferTestWaitEvent(h, again, .Done)
+		defer ClientTransferEvent_deinit(&done)
+		if test.encrypted {
+			opened := transferTestOpenBlob(done.key, len(content), stored[:])
+			defer delete(opened)
+			assert(slice.equal(opened, content), fmt.tprintf("expected the file in %v", test))
+		} else {
+			assert(slice.equal(stored[:], content), fmt.tprintf("expected the file in %v", test))
+		}
+	}
+}
+
+// A resume whose session is lost before its first chunks go out can be resumed again.
+@(test)
+testTransferLostResumeCanBeResumed :: proc(t: ^testing.T) {
+	_ = t
+	content := transferTestContent((WINDOW + 3) * CHUNK, 9)
+	defer delete(content)
+	for encrypted in ([?]bool{false, true}) {
+		h := transferTestStart()
+		defer transferTestStop(h)
+		path := transferTestPath(h, "lost-resume.bin")
+		transferTestWriteFile(path, content)
+		blobId := transferTestBlob(11)
+		first, size := transferTestBeginUpload(h, path, blobId, encrypted)
+		stored := make([dynamic]u8, 0, int(size))
+		defer delete(stored)
+		transferTestStoreChunk(h, blobId, &stored)
+		transferTestSendPacket(h, .UploadAck, blobId, 0)
+		transferTestReconnect(h)
+		transferTestExpectError(h, first, CONNECTION_LOST_MESSAGE)
+		h.taken = len(h.packets)
+
+		second := ClientTransferWorker_resume(h.worker, SERVER_ID, blobId)
+		transferTestTakeResume(h, blobId)
+		transferTestLoseSessionBeforeSend(h, {}, blobId, CHUNK, reconnect = true, ready = true)
+		transferTestExpectError(h, second, CONNECTION_LOST_MESSAGE)
+		transferTestExpectQuiet(h)
+
+		third := ClientTransferWorker_resume(h.worker, SERVER_ID, blobId)
+		transferTestTakeResume(h, blobId)
+		transferTestReady(h, blobId, CHUNK)
+		transferTestCompleteUpload(h, blobId, &stored, size)
+		done := transferTestWaitEvent(h, third, .Done)
+		defer ClientTransferEvent_deinit(&done)
+		if encrypted {
+			opened := transferTestOpenBlob(done.key, len(content), stored[:])
+			defer delete(opened)
+			assert(slice.equal(opened, content), "expected the encrypted file")
+		} else {
+			assert(slice.equal(stored[:], content), "expected the file")
+		}
+	}
+}
+
+// The same reason for a download, whose part file goes and which starts again.
+@(test)
+testTransferLostDownloadHasOneReason :: proc(t: ^testing.T) {
+	_ = t
+	content := transferTestContent(3 * CHUNK, 8)
+	defer delete(content)
+	for noticed in TransferTestNoticed {
+		h := transferTestStart()
+		defer transferTestStop(h)
+		path := transferTestPath(h, "lost-download.bin")
+		blobId := transferTestBlob(10)
+		id := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+		transferTestBeginDownload(h, blobId, u64(len(content)))
+		transferTestServeDownload(h, blobId, content[:CHUNK])
+		transferTestLoseSession(
+			h,
+			noticed,
+			.DownloadChunk,
+			blobId,
+			CHUNK,
+			content[CHUNK:2 * CHUNK],
+		)
+		transferTestExpectError(h, id, CONNECTION_LOST_MESSAGE)
+		transferTestExpectNoFile(path)
+		if noticed != .BySendAfterReconnect {
+			transferTestNewSession(h)
+		}
+		h.taken = len(h.packets)
+		transferTestExpectQuiet(h)
+
+		again := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+		transferTestBeginDownload(h, blobId, u64(len(content)))
+		transferTestServeDownload(h, blobId, content)
+		done := transferTestWaitEvent(h, again, .Done)
+		ClientTransferEvent_deinit(&done)
+		assert(transferTestFileIs(path, content), fmt.tprintf("expected the file: %v", noticed))
+	}
+}
+
 // An encrypted upload seals every chunk once (D12): a second sealing under the same key and
 // nonce of bytes that changed would give both away. The file's first part changes on disk while
 // the connection is lost, so a chunk read and sealed again would differ from the one sent
@@ -1411,6 +1690,52 @@ testTransferDownloadAsksAgainOnceAnswered :: proc(t: ^testing.T) {
 	transferTestSaveAgain(h, lost, content)
 }
 
+// Protocol 42: a refused download says whether its file was removed, and why, before it began and
+// while it runs.
+@(test)
+testTransferRefusalSaysThatTheFileWasRemoved :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 25)
+	defer delete(content)
+	for removed, index in ([]Maybe(common.AttachmentRemovalKind){.Operator, .Missing, nil}) {
+		blobId := transferTestBlob(u8(60 + index))
+		id := ClientTransferWorker_downloadToMemory(
+			h.worker,
+			SERVER_ID,
+			blobId,
+			{set = true, storedSize = u64(len(content)), fileSize = u64(len(content))},
+		)
+		running := index == 1
+		if running {
+			transferTestBeginDownload(h, blobId, u64(len(content)))
+			transferTestServeDownload(h, blobId, content[:CHUNK])
+		} else {
+			transferTestTakeDownload(h, blobId)
+		}
+		transferTestAnswer(
+			h,
+			.ServerAttachmentRefused,
+			common.ServerAttachmentRefusedPayload {
+				blobId = blobId,
+				message = common.ATTACHMENT_NOT_FOUND_MESSAGE,
+				removed = removed != nil,
+				removalKind = removed.? or_else .Unknown,
+			},
+		)
+		event := transferTestWaitEvent(h, id, .Error)
+		defer ClientTransferEvent_deinit(&event)
+		assert(
+			event.removed == removed && event.toMemory,
+			fmt.tprintf("expected the refusal to say %v, got %v", removed, event.removed),
+		)
+		if running {
+			transferTestExpectCancel(h, blobId)
+		}
+	}
+}
+
 // A refusal names only its blob. One about a download cancelled earlier is taken for the answer
 // to the request that is still open, so the next save asks a second time, takes the begin of the
 // first and hears the refusal of the second. The download the server then sends is cancelled.
@@ -1714,6 +2039,520 @@ testTransferAbandonEndsOnlyThatBlobsDownloads :: proc(t: ^testing.T) {
 	transferTestExpectCancel(h, waiting)
 	transferTestExpectQuiet(h)
 	transferTestExpectNoFile(waitingPath)
+}
+
+// ── Downloads into memory: pictures (#142) ───────────────────────
+
+// What a message says about a plaintext file with this content.
+@(private = "file")
+transferTestExpect :: proc(content: []u8) -> ClientTransferExpect {
+	return {storedSize = u64(len(content)), sha256 = transferTestHash(content)}
+}
+
+@(private = "file")
+transferTestIsSaving :: proc(h: ^TransferTestHarness) -> bool {
+	return ClientTransferWorker_isSaving(h.worker, SERVER_ID)
+}
+
+// A picture's bytes arrive with its Done event, plain or opened, and no file appears.
+@(test)
+testTransferIntoMemory :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK + 77, 70)
+	defer delete(content)
+	key := transferTestFileKey(7)
+	sealed := transferTestSealBlob(key, content)
+	defer delete(sealed)
+	for encrypted, index in ([?]bool{false, true}) {
+		stored := encrypted ? sealed : content
+		expect := transferTestExpect(stored)
+		if encrypted {
+			expect.encrypted = true
+			expect.key = key
+			expect.fileSize = u64(len(content))
+		}
+		blobId := transferTestBlob(u8(70 + index))
+		id := ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, blobId, expect)
+		transferTestBeginDownload(h, blobId, u64(len(stored)))
+		transferTestServeDownload(h, blobId, stored)
+		done := transferTestWaitEvent(h, id, .Done)
+		defer ClientTransferEvent_deinit(&done)
+		assert(done.toMemory, "expected the event to say where the file went")
+		assert(slice.equal(done.data, content), "expected the file's bytes in memory")
+		assert(
+			done.fileSize == u64(len(content)) && done.sha256 == expect.sha256,
+			fmt.tprintf("expected the file reported, got %v bytes", done.fileSize),
+		)
+		transferTestExpectQuiet(h)
+	}
+	files, _ := os.read_all_directory_by_path(h.directory, context.temp_allocator)
+	assert(len(files) == 0, fmt.tprintf("expected no file, got %d", len(files)))
+	// Pictures are many, so the worker keeps nothing of one that has ended.
+	assert(len(h.worker.transfers) == 0, "expected the worker to forget its downloads")
+}
+
+// The checks of a saved file hold for one in memory too, and one that is too large never starts.
+@(test)
+testTransferIntoMemoryIsChecked :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(CHUNK + 300, 72)
+	defer delete(content)
+	changed := slice.clone(content)
+	defer delete(changed)
+	changed[5] ~= 1
+	blobId := transferTestBlob(72)
+	expect := transferTestExpect(content)
+	id := ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, blobId, expect)
+	transferTestBeginDownload(h, blobId, u64(len(content)))
+	transferTestServeDownload(h, blobId, changed)
+	refused := transferTestWaitEvent(h, id, .Error)
+	defer ClientTransferEvent_deinit(&refused)
+	assert(
+		refused.message == common.ATTACHMENT_CHANGED_MESSAGE && refused.data == nil,
+		fmt.tprintf("expected changed bytes refused, got %q", refused.message),
+	)
+
+	// The server's word about the size counts for nothing next to the message's.
+	for size, index in ([?]u64{expect.storedSize - 1, expect.storedSize + 1}) {
+		other := transferTestBlob(u8(66 + index))
+		id = ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, other, expect)
+		transferTestBeginDownload(h, other, size)
+		transferTestExpectError(h, id, common.ATTACHMENT_CHANGED_MESSAGE)
+		transferTestExpectCancel(h, other)
+	}
+
+	expect.storedSize = picture.FILE_BYTES_MAX + 1
+	large := transferTestBlob(73)
+	id = ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, large, expect)
+	transferTestBeginDownload(h, large, expect.storedSize)
+	transferTestExpectError(h, id, common.ATTACHMENT_TOO_LARGE_MESSAGE)
+	transferTestExpectCancel(h, large)
+	transferTestExpectQuiet(h)
+}
+
+// Saving a picture that is on its way asks the server for nothing: both get the same bytes.
+@(test)
+testTransferSaveWaitsForThePicture :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK + 5, 74)
+	defer delete(content)
+	expect := transferTestExpect(content)
+	path := transferTestPath(h, "waits.bin")
+	for beforeBegin, index in ([?]bool{false, true}) {
+		blobId := transferTestBlob(u8(74 + index))
+		shown := ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, blobId, expect)
+		assert(!transferTestIsSaving(h), "expected a picture not to count as a save")
+		saved: int
+		if beforeBegin {
+			saved = ClientTransferWorker_downloadVerified(
+				h.worker,
+				SERVER_ID,
+				blobId,
+				path,
+				expect,
+			)
+		}
+		transferTestBeginDownload(h, blobId, u64(len(content)))
+		transferTestServeDownload(h, blobId, content[:CHUNK])
+		if !beforeBegin {
+			saved = ClientTransferWorker_downloadVerified(
+				h.worker,
+				SERVER_ID,
+				blobId,
+				path,
+				expect,
+			)
+		}
+		transferTestExpectQuiet(h)
+		assert(transferTestIsSaving(h), "expected the save known while it waits")
+		transferTestExpectNoFile(path)
+		transferTestServeDownload(h, blobId, content, offset = CHUNK)
+		file := transferTestWaitEvent(h, saved, .Done)
+		defer ClientTransferEvent_deinit(&file)
+		assert(!file.toMemory && file.data == nil, "expected the save's event without the bytes")
+		assert(transferTestFileIs(path, content), "expected the file saved")
+		memory := transferTestWaitEvent(h, shown, .Done)
+		defer ClientTransferEvent_deinit(&memory)
+		assert(slice.equal(memory.data, content), "expected the picture as well")
+		assert(!transferTestIsSaving(h), "expected no save left")
+		transferTestExpectQuiet(h)
+		assert(os.remove(path) == nil, "expected the saved file removed")
+	}
+
+	// A message that says something else about the blob gets no bytes another one vouched for.
+	blobId := transferTestBlob(76)
+	shown := ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, blobId, expect)
+	transferTestTakeDownload(h, blobId)
+	other := expect
+	other.sha256[0] ~= 1
+	id := ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, blobId, path, other)
+	transferTestExpectError(h, id, "this blob is already downloading")
+
+	// What ends the picture ends the save.
+	id = ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, blobId, path, expect)
+	transferTestRefuse(h, blobId, "Attachment not found")
+	transferTestExpectError(h, shown, "Attachment not found")
+	transferTestExpectError(h, id, "Attachment not found")
+	transferTestExpectNoFile(path)
+	assert(!transferTestIsSaving(h), "expected the failed saves forgotten")
+
+	// A save that names only the blob gets it as it is stored: the picture's bytes, unless the
+	// file is encrypted.
+	for encrypted, index in ([?]bool{false, true}) {
+		blobId = transferTestBlob(u8(78 + index))
+		known := expect
+		if encrypted {
+			known.encrypted = true
+			known.key = transferTestFileKey(7)
+			known.fileSize = 5
+		}
+		shown = ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, blobId, known)
+		transferTestTakeDownload(h, blobId)
+		id = ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+		if encrypted {
+			transferTestExpectError(h, id, "this blob is already downloading")
+			continue
+		}
+		transferTestExpectQuiet(h)
+		transferTestAnswer(
+			h,
+			.ServerAttachmentDownloadBegin,
+			common.ServerAttachmentDownloadBeginPayload {
+				blobId = blobId,
+				size = u64(len(content)),
+			},
+		)
+		transferTestServeDownload(h, blobId, content)
+		done := transferTestWaitEvent(h, id, .Done)
+		defer ClientTransferEvent_deinit(&done)
+		assert(
+			done.sha256 == expect.sha256 && done.fileSize == u64(len(content)),
+			fmt.tprintf("expected the stored bytes reported, got %v", done),
+		)
+		assert(transferTestFileIs(path, content), "expected the file saved")
+	}
+}
+
+// Counts the blocks of one size given back to it, by whether they were wiped before. Everything
+// goes on to backing, so what one side makes the other may free.
+@(private = "file")
+TransferTestWipeCounter :: struct {
+	backing: mem.Allocator,
+	size:    int,
+	wiped:   int,
+	left:    int,
+}
+
+@(private = "file")
+transferTestWipeCounterProc :: proc(
+	data: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	oldMemory: rawptr,
+	oldSize: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	mem.Allocator_Error,
+) {
+	counter := (^TransferTestWipeCounter)(data)
+	if mode == .Free && oldMemory != nil && oldSize == counter.size {
+		zeros := mem.check_zero(([^]u8)(oldMemory)[:oldSize])
+		sync.atomic_add(zeros ? &counter.wiped : &counter.left, 1)
+	}
+	backing := counter.backing
+	return backing.procedure(backing.data, mode, size, alignment, oldMemory, oldSize, loc)
+}
+
+@(private = "file")
+TransferTestEnd :: enum {
+	Cancelled,
+	CancelledByBlob,
+	Refused,
+	Changed,
+	RemovedByAdmin,
+	ForTheSaveOnly,
+	Written,
+	WriteFailed,
+	ConnectionLost, // the last one: the connection stays lost
+}
+
+// #142: what the worker holds of a decrypted file is wiped, however its download ends, and so is
+// the copy that a save from memory brings.
+@(test)
+testTransferLeavesNoPictureBehind :: proc(t: ^testing.T) {
+	_ = t
+	content := transferTestContent(2 * CHUNK + 4321, 60)
+	defer delete(content)
+	counter := TransferTestWipeCounter {
+		backing = context.allocator,
+		size    = len(content),
+	}
+	h: ^TransferTestHarness
+	{
+		// The worker's thread takes this allocator with it.
+		context.allocator = mem.Allocator {
+			procedure = transferTestWipeCounterProc,
+			data      = &counter,
+		}
+		h = transferTestStart()
+	}
+	defer transferTestStop(h)
+	expect := transferTestExpect(content)
+	for end, index in TransferTestEnd {
+		blobId := transferTestBlob(u8(100 + index))
+		path := transferTestPath(h, fmt.tprintf("%v.bin", end))
+		id: int
+		message := "cancelled"
+		#partial switch end {
+		case .Written:
+			id = ClientTransferWorker_write(h.worker, SERVER_ID, blobId, path, expect, content)
+			done := transferTestWaitEvent(h, id, .Done)
+			ClientTransferEvent_deinit(&done)
+			message = ""
+		case .WriteFailed:
+			path = transferTestPath(h, "missing/written.bin")
+			id = ClientTransferWorker_write(h.worker, SERVER_ID, blobId, path, expect, content)
+			failed := transferTestWaitEvent(h, id, .Error)
+			ClientTransferEvent_deinit(&failed)
+			message = ""
+		case:
+			id = ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, blobId, expect)
+			transferTestBeginDownload(h, blobId, u64(len(content)))
+			transferTestServeDownload(h, blobId, content[:CHUNK])
+		}
+		switch end {
+		case .Cancelled:
+			ClientTransferWorker_cancelTransfer(h.worker, SERVER_ID, id)
+		case .CancelledByBlob:
+			ClientTransferWorker_cancel(h.worker, SERVER_ID, blobId)
+		case .Refused:
+			message = "Attachment not found"
+			transferTestRefuse(h, blobId, message)
+		case .Changed:
+			message = common.ATTACHMENT_CHANGED_MESSAGE
+			changed := slice.clone(content, context.temp_allocator)
+			changed[CHUNK] ~= 1
+			transferTestServeDownload(h, blobId, changed, offset = CHUNK)
+		case .RemovedByAdmin:
+			message = common.attachmentRemovedMessage(.Admin)
+			ClientTransferWorker_abandonDownloads(h.worker, SERVER_ID, blobId, message)
+		case .ForTheSaveOnly:
+			saved := ClientTransferWorker_downloadVerified(
+				h.worker,
+				SERVER_ID,
+				blobId,
+				path,
+				expect,
+			)
+			ClientTransferWorker_cancelTransfer(h.worker, SERVER_ID, id)
+			transferTestServeDownload(h, blobId, content, offset = CHUNK)
+			done := transferTestWaitEvent(h, saved, .Done)
+			ClientTransferEvent_deinit(&done)
+		case .Written, .WriteFailed:
+		case .ConnectionLost:
+			message = CONNECTION_LOST_MESSAGE
+			transferTestDisconnect(h)
+		}
+		if message != "" {
+			transferTestExpectError(h, id, message)
+		}
+		transferTestCatchUp(h)
+		if end != .ConnectionLost {
+			// Some of these tell the server, which is no matter here.
+			transferTestSettle(h)
+			for packet in h.control {
+				delete(packet.payload)
+			}
+			clear(&h.control)
+		}
+		wiped, left := sync.atomic_load(&counter.wiped), sync.atomic_load(&counter.left)
+		assert(
+			left == 0 && wiped == index + 1,
+			fmt.tprintf(
+				"expected the bytes wiped after %v, got %d wiped of %d and %d left",
+				end,
+				wiped,
+				index + 1,
+				left,
+			),
+		)
+	}
+}
+
+// The picture and the save that waits for it are given up one by one: the download stops with the
+// last of them.
+@(test)
+testTransferPictureAndSaveAreCancelledAlone :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 77)
+	defer delete(content)
+	expect := transferTestExpect(content)
+	path := transferTestPath(h, "alone.bin")
+	begin :: proc(
+		h: ^TransferTestHarness,
+		blobId: common.AttachmentBlobID,
+		path: string,
+		expect: ClientTransferExpect,
+		content: []u8,
+	) -> (
+		shown, saved: int,
+	) {
+		shown = ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, blobId, expect)
+		transferTestBeginDownload(h, blobId, u64(len(content)))
+		transferTestServeDownload(h, blobId, content[:CHUNK])
+		saved = ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, blobId, path, expect)
+		transferTestSettle(h)
+		return
+	}
+
+	// The picture is no longer wanted: the save goes on.
+	blobId := transferTestBlob(77)
+	shown, saved := begin(h, blobId, path, expect, content)
+	ClientTransferWorker_cancelTransfer(h.worker, SERVER_ID, shown)
+	transferTestExpectError(h, shown, "cancelled")
+	transferTestExpectQuiet(h)
+	transferTestServeDownload(h, blobId, content, offset = CHUNK)
+	done := transferTestWaitEvent(h, saved, .Done)
+	ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(path, content), "expected the file saved")
+	transferTestExpectQuiet(h)
+	assert(!transferTestHasEvent(h, shown, .Done), "expected no picture after its end")
+	assert(os.remove(path) == nil, "expected the saved file removed")
+
+	// The save is cancelled: the picture goes on.
+	blobId = transferTestBlob(78)
+	shown, saved = begin(h, blobId, path, expect, content)
+	ClientTransferWorker_cancelTransfer(h.worker, SERVER_ID, saved)
+	transferTestExpectError(h, saved, "cancelled")
+	transferTestExpectQuiet(h)
+	transferTestServeDownload(h, blobId, content, offset = CHUNK)
+	done = transferTestWaitEvent(h, shown, .Done)
+	assert(slice.equal(done.data, content), "expected the picture")
+	ClientTransferEvent_deinit(&done)
+	transferTestExpectNoFile(path)
+
+	// Both: the server is told once nobody wants the file.
+	blobId = transferTestBlob(79)
+	shown, saved = begin(h, blobId, path, expect, content)
+	ClientTransferWorker_cancelTransfer(h.worker, SERVER_ID, shown)
+	transferTestExpectError(h, shown, "cancelled")
+	ClientTransferWorker_cancelTransfer(h.worker, SERVER_ID, saved)
+	transferTestExpectError(h, saved, "cancelled")
+	transferTestExpectCancel(h, blobId)
+	transferTestExpectQuiet(h)
+	transferTestExpectNoFile(path)
+}
+
+// A save finds a slot while pictures use all of them: the latest picture gives up its own, unless
+// a save waits for it.
+@(test)
+testTransferPictureGivesWayToASave :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 80)
+	defer delete(content)
+	expect := transferTestExpect(content)
+	pictures: [common.ATTACHMENT_DOWNLOADS_PER_SESSION_MAX]int
+	for &id, index in pictures {
+		blobId := transferTestBlob(u8(80 + index))
+		id = ClientTransferWorker_downloadToMemory(h.worker, SERVER_ID, blobId, expect)
+		transferTestBeginDownload(h, blobId, u64(len(content)))
+	}
+	LAST :: common.ATTACHMENT_DOWNLOADS_PER_SESSION_MAX - 1
+	waiting := ClientTransferWorker_downloadVerified(
+		h.worker,
+		SERVER_ID,
+		transferTestBlob(80 + LAST),
+		transferTestPath(h, "waiting.bin"),
+		expect,
+	)
+	transferTestExpectQuiet(h)
+
+	blobId := transferTestBlob(90)
+	path := transferTestPath(h, "slot.bin")
+	saved := ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, blobId, path, expect)
+	transferTestExpectError(h, pictures[LAST - 1], GAVE_WAY_MESSAGE)
+	transferTestExpectCancel(h, transferTestBlob(80 + LAST - 1))
+	transferTestBeginDownload(h, blobId, u64(len(content)))
+	transferTestServeDownload(h, blobId, content)
+	done := transferTestWaitEvent(h, saved, .Done)
+	ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(path, content), "expected the file saved")
+	// With a slot free, nothing gives way.
+	blobId = transferTestBlob(91)
+	saved = ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, blobId, path, expect)
+	transferTestBeginDownload(h, blobId, u64(len(content)))
+	transferTestExpectQuiet(h)
+	for id, index in pictures {
+		assert(
+			index == LAST - 1 || !transferTestHasEvent(h, id, .Error),
+			fmt.tprintf("expected picture %d to go on", index),
+		)
+	}
+	assert(!transferTestHasEvent(h, waiting, .Error), "expected the waiting save to go on")
+}
+
+// A picture that is in memory is saved from there, also with no connection.
+@(test)
+testTransferWriteFromMemory :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(3 * CHUNK + 1, 92)
+	defer delete(content)
+	older := transferTestContent(50, 93)
+	defer delete(older)
+	expect := transferTestExpect(content)
+	path := transferTestPath(h, "written.bin")
+	transferTestWriteFile(path, older)
+	blobId := transferTestBlob(92)
+
+	running := ClientTransferWorker_downloadVerified(
+		h.worker,
+		SERVER_ID,
+		transferTestBlob(93),
+		path,
+		expect,
+	)
+	transferTestBeginDownload(h, transferTestBlob(93), u64(len(content)))
+	id := ClientTransferWorker_write(h.worker, SERVER_ID, blobId, path, expect, content)
+	transferTestExpectError(h, id, "another download is already saving to this file")
+	transferTestDisconnect(h)
+	transferTestExpectError(h, running, "connection lost")
+	assert(transferTestFileIs(path, older), "expected the target untouched")
+
+	id = ClientTransferWorker_write(h.worker, SERVER_ID, blobId, path, expect, content)
+	done := transferTestWaitEvent(h, id, .Done)
+	defer ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(path, content), "expected the file saved")
+	assert(!os.exists(transferTestPath(h, "written.bin.part")), "expected no part file left")
+	assert(
+		done.fileSize == u64(len(content)) &&
+		done.sha256 == expect.sha256 &&
+		done.bytes == done.total &&
+		!done.toMemory,
+		fmt.tprintf("expected a save's event, got %v", done),
+	)
+	id = ClientTransferWorker_write(
+		h.worker,
+		SERVER_ID,
+		blobId,
+		transferTestPath(h, "missing/written.bin"),
+		expect,
+		content,
+	)
+	failed := transferTestWaitEvent(h, id, .Error)
+	ClientTransferEvent_deinit(&failed)
 }
 
 // ── Downloads: what a message says about its file ────────────────
@@ -2112,6 +2951,86 @@ testTransferRefusesAnEmptyPlaintextFile :: proc(t: ^testing.T) {
 	transferTestExpectQuiet(h)
 }
 
+// ── Pictures (#142, pictures.odin) ───────────────────────────────
+
+// From a message in view to its bytes in memory, and to a file: saved while the picture loads,
+// with one download for both, and later from memory, when the server is gone.
+@(test)
+testTransferShowsAndSavesAPicture :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	state: State
+	transferTestComposer(h, &state)
+	defer transferTestComposerEnd(h, &state)
+	State_roomSummary(&state, SERVER_ID, 5).access = .MemberInvite
+	state.pictures.statusOverride = .Ready
+
+	content := transferTestContent(2 * CHUNK + 9, 95)
+	defer delete(content)
+	key := transferTestFileKey(9)
+	stored := transferTestSealBlob(key, content)
+	defer delete(stored)
+	blobId := transferTestBlob(95)
+	entry := RoomMessageEntry {
+		security = {protection = .Encrypted},
+	}
+	entry.id = 12
+	append(
+		&entry.files,
+		MessageFile {
+			blobId = blobId,
+			storedSize = u64(len(stored)),
+			fileSize = u64(len(content)),
+			sha256 = transferTestHash(stored),
+			name = strings.clone("meme.png"),
+			mediaType = strings.clone("image/png"),
+			encrypted = true,
+			key = key,
+		},
+	)
+	room := ServerRoomCache_roomCache(State_serverRoomCache(&state, SERVER_ID), 5)
+	append(&room.messages, entry)
+
+	ref := AttachmentFileRef {
+		serverID       = SERVER_ID,
+		kind           = .Room,
+		conversationID = 5,
+		messageID      = 12,
+	}
+	now := time.tick_now()
+	State_setPicturesInView(&state, {ref}, now)
+	State_pollPictures(&state, time.tick_add(now, time.Second))
+	transferTestBeginDownload(h, blobId, u64(len(stored)))
+	transferTestServeDownload(h, blobId, stored[:CHUNK])
+	path := transferTestPath(h, "meme.png")
+	first, problem := State_downloadMessageAttachment(&state, SERVER_ID, 5, 0, 12, 0, path)
+	assert(problem == "", problem)
+	transferTestExpectQuiet(h)
+	transferTestServeDownload(h, blobId, stored, offset = CHUNK)
+	done := transferTestWaitEvent(h, first, .Done)
+	ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(path, content), "expected the opened file saved")
+	transferTestSettle(h)
+	assert(slice.equal(State_pictureBytes(&state, ref), content), "expected the picture's bytes")
+	load := State_picture(&state, ref)
+	assert(
+		load.status == .Loaded && load.bytes == u64(len(stored)) && load.total == load.bytes,
+		fmt.tprintf("expected the whole picture loaded, got %v of %v", load.bytes, load.total),
+	)
+	for event in h.events {
+		assert(!event.toMemory, "expected a picture's events kept from the attachments")
+	}
+
+	transferTestDisconnect(h)
+	later := transferTestPath(h, "later.png")
+	second, laterProblem := State_downloadMessageAttachment(&state, SERVER_ID, 5, 0, 12, 0, later)
+	assert(laterProblem == "", laterProblem)
+	done = transferTestWaitEvent(h, second, .Done)
+	ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(later, content), "expected the file saved from memory")
+}
+
 // ── The composer's Retry (#140) ──────────────────────────────────
 
 // A client in room 5 whose chips use the harness's worker.
@@ -2287,6 +3206,45 @@ testComposerRetryResumesTheUpload :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the resumed upload ready to send, got %v", file^),
 	)
 	transferTestExpectQuiet(h)
+}
+
+// The chip says the same about a lost connection whoever notices it first, and Retry goes on.
+@(test)
+testComposerLostConnectionReadsTheSame :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	for noticed in TransferTestNoticed {
+		h := transferTestStart()
+		defer transferTestStop(h)
+		state: State
+		transferTestComposer(h, &state)
+		defer transferTestComposerEnd(h, &state)
+		content := transferTestContent((WINDOW + 3) * CHUNK, 32)
+		defer delete(content)
+		path := transferTestPath(h, "notes.txt")
+		transferTestWriteFile(path, content)
+		blobId := transferTestBlob(42)
+		size := transferTestAttach(h, path, blobId)
+		stored := make([dynamic]u8, 0, len(content))
+		defer delete(stored)
+		transferTestStoreChunk(h, blobId, &stored)
+		transferTestLoseSession(h, noticed, .UploadAck, blobId, 0)
+		file := transferTestWaitChip(h, .Failed)
+		assert(
+			file.error == "The connection was lost; try again" && file.retry == .Resume,
+			fmt.tprintf("expected the lost connection on the chip (%v), got %v", noticed, file^),
+		)
+		if noticed != .BySendAfterReconnect {
+			transferTestNewSession(h)
+		}
+		h.taken = len(h.packets)
+		State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+		transferTestTakeResume(h, blobId)
+		transferTestReady(h, blobId, CHUNK)
+		transferTestCompleteUpload(h, blobId, &stored, size)
+		_ = transferTestWaitChip(h, .Ready)
+		assert(slice.equal(stored[:], content), fmt.tprintf("expected the file: %v", noticed))
+	}
 }
 
 // What cannot be resumed is uploaded again: the server gave the blob up meanwhile (the new

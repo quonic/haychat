@@ -50,6 +50,8 @@ DirectMessageSecurity :: struct {
 	protection:    DirectMessageProtection,
 	failure:       DirectMessageFailure,
 	envelopeError: common.E2EEError,
+	// Pending: it did not open, but the message cache's file, which is being read, may have it.
+	waitsCache:    bool,
 }
 
 // One cached direct message: the server's fields, with content holding the opened plaintext of
@@ -65,6 +67,7 @@ DirectMessageEntry :: struct {
 	// Protocol 30 (message_edits.odin): the latest edit shown, the tombstone's verdict and the
 	// cached edit list.
 	edit:          MessageEditView,
+	using cached:  MessageCacheEntryView,
 }
 
 // A conversation list entry: the server's summary, with lastContent holding the opened preview
@@ -82,8 +85,12 @@ DirectConversationEntry :: struct {
 // files are finished uploads in the message's order; their file keys stay with the uploads
 // (State.attachmentUploads), so there is one copy to wipe.
 DirectQueuedMessage :: struct {
-	content: string,
-	files:   [dynamic]SentFile,
+	content:         string,
+	files:           [dynamic]SentFile,
+	// Protocol 49: a message the server refused for an outdated key (seal_refused.odin) keeps its
+	// ID, and how often it was sealed. Zero for one that never went out.
+	clientMessageID: common.ClientMessageID,
+	seals:           int,
 }
 
 DirectQueuedMessage_deinit :: proc(queued: ^DirectQueuedMessage) {
@@ -550,6 +557,7 @@ State_requestDirectHistory :: proc(
 		common.HISTORY_PAGE_MAX_MESSAGES,
 	) {
 		conversation.isLoadingHistory = true
+		State_messageCacheHistoryRequested(state, serverID, .Direct, peerUserID, beforeMessageID)
 	} else if len(transport.lastError) > 0 {
 		State_setChatStatus(state, transport.lastError)
 	}
@@ -744,6 +752,12 @@ State_receiveDirectHistory :: proc(
 	}
 	conversation.initialHistoryLoaded = true
 	conversation.isLoadingHistory = false
+	rows := make([]MessageCachePageRow, len(messages), context.temp_allocator)
+	for message, index in messages {
+		ref := MessageCacheMessageRef{message.senderId, message.clientMessageId}
+		rows[index] = {message.id, ref, message.deleted}
+	}
+	State_messageCacheHistoryReceived(state, serverID, .Direct, peerUserID, rows)
 }
 
 // Takes ownership of users and clears the caller's array.

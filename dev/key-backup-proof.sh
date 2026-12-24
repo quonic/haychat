@@ -22,8 +22,10 @@ set -euo pipefail
 #                version, and the old direct messages and room messages open.
 #   7. contact:  bob's client, which ran the whole time, saw no key change: alice is still
 #                verified with no notice, and messages open both ways. Carol was away: the digest
-#                of alice's bundle, signed again by the restore, matches carol's pin, carol opens
-#                the room message, and carol's first direct message reaches alice.
+#                covers when alice's bundle was signed, so the restore costs carol one fetch, which
+#                brings the pinned keys and no notice, and carol opens the room message. At
+#                carol's next sign-in the digest matches, and carol's first direct message
+#                reaches alice.
 #   8. restart:  the restored profile starts again, every digest matches, and its first direct
 #                message goes out.
 #   9. old:      the account makes a new encryption key after the backup (bob gets the "set up
@@ -396,18 +398,28 @@ send_direct b n "$alice_id" "backup-dm-four-$run_tag"
 start=$(lines n)
 expect_ok b send "$room_id" "backup-room-five-$run_tag"
 room_message n "backup-room-five-$run_tag" "$start"
-# Carol's pin is of the bundle alice's old computer signed; the digest is of the new signature.
+# Carol's pin is of the bundle alice's old computer signed; the digest is of the new one, which has
+# the same keys and a newer time.
 start_client c2 "$carol" c
 expect_connected c2
 digests=$(expect_event c2 '^\{"event":"user_key_digests",' 0 "carol's client asked for no digests")
-digest_has "$digests" matched "$alice_id" ||
-	fail "alice's bundle, signed again, does not match carol's pin: $digests"
+digest_has "$digests" fetching "$alice_id" ||
+	fail "carol's client did not fetch alice's bundle, signed again: $digests"
 room_log c2 3 0 >/dev/null
 opened_history c2 history "$room_id" room "backup-room-four-$run_tag"
-first_direct c2 n "$alice_id" "backup-dm-carol-$run_tag" 0
+key_loaded_since c2 "$alice_id" 0
 [[ $(field "$(keys_heard c2 "$alice_id" 0)" notice) == "" ]] ||
 	fail "carol's client reported a key change of alice's"
 stop_client c2
+# That was all it cost: the next digest is the pinned one.
+start_client c2again "$carol" c
+expect_connected c2again
+digests=$(expect_event c2again '^\{"event":"user_key_digests",' 0 \
+	"carol's client asked for no digests")
+digest_has "$digests" matched "$alice_id" ||
+	fail "alice's bundle does not match carol's pin after one fetch: $digests"
+first_direct c2again n "$alice_id" "backup-dm-carol-$run_tag" 0
+stop_client c2again
 stop_client n
 
 echo "==> [key-backup] restart: the restored profile's first direct message in a new run"

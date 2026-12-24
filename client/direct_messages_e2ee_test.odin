@@ -2,9 +2,11 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 // Client tests for encrypted direct messages (protocol 17, e2ee-design.md 4.5, 4.6, 7.2, 12.3):
 // two States (alice and bob) on one server exchange envelopes through the stubbed send bridge,
@@ -30,15 +32,22 @@ dmTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int) -> 
 	return true
 }
 
+// Bundles published on DM_E2EE_TEST_SERVER. Guarded by e2eeSendBridgeTestMutex.
+@(private = "file")
+dmTestPublishes: int
+
 @(private = "file")
 dmTestPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
-	return transport.serverID == DM_E2EE_TEST_SERVER
+	if transport.serverID != DM_E2EE_TEST_SERVER {
+		return false
+	}
+	dmTestPublishes += 1
+	return true
 }
 
-@(private = "file")
 dmTestBegin :: proc() {
 	sync.mutex_lock(&directMessageSendBridgeTestMutex)
 	sync.mutex_lock(&e2eeSendBridgeTestMutex)
@@ -49,12 +58,12 @@ dmTestBegin :: proc() {
 	e2eePublishBridge = dmTestPublishBridge
 }
 
-@(private = "file")
 dmTestEnd :: proc() {
 	directMessageSendBridgeTestReset()
 	directMessageSendBridge = ClientServerTransport_sendDirectMessage
 	delete(dmTestFetches)
 	dmTestFetches = nil
+	dmTestPublishes = 0
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
@@ -64,7 +73,6 @@ dmTestEnd :: proc() {
 
 // A connected state for selfUserID on DM_E2EE_TEST_SERVER, with serverKey pinned and fresh
 // identity and encryption keys. The key store lives in memory.
-@(private = "file")
 dmTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID: int) -> State {
 	server := testDirectServer(DM_E2EE_TEST_SERVER)
 	serverHex := common.identityPublicKeyToHex(serverKey)
@@ -86,7 +94,6 @@ dmTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID: int) -
 }
 
 // The bundle state's profile publishes, as the server would hand it out for userID.
-@(private = "file")
 dmTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle {
 	keyPair, bundle, ok := Config_encryptionKey(state.config)
 	common.EncryptionKeyPair_wipe(&keyPair)
@@ -94,7 +101,6 @@ dmTestBundle :: proc(state: ^State, userID: int) -> common.UserKeyBundle {
 	return common.UserKeyBundle_fromEncryptionKeyBundle(bundle, userID)
 }
 
-@(private = "file")
 dmTestApplyKeys :: proc(
 	state: ^State,
 	bundles: []common.UserKeyBundle,
@@ -111,7 +117,6 @@ dmTestApplyKeys :: proc(
 }
 
 // Applies a message as the server echoes it: sealed when envelope is set, plaintext otherwise.
-@(private = "file")
 dmTestApplyMessage :: proc(
 	state: ^State,
 	id, senderID, recipientID: int,
@@ -146,7 +151,6 @@ dmTestApplyMessage :: proc(
 }
 
 // Sends draft from state to peerUserID and returns what went out (envelope copied).
-@(private = "file")
 dmTestSend :: proc(
 	state: ^State,
 	peerUserID: int,
@@ -170,7 +174,6 @@ dmTestSend :: proc(
 	return
 }
 
-@(private = "file")
 dmTestEntry :: proc(state: ^State, peerUserID, messageID: int) -> ^DirectMessageEntry {
 	return DirectConversationCache_entry(
 		testDirectCache(state, DM_E2EE_TEST_SERVER, peerUserID),
@@ -178,7 +181,6 @@ dmTestEntry :: proc(state: ^State, peerUserID, messageID: int) -> ^DirectMessage
 	)
 }
 
-@(private = "file")
 dmTestPair :: proc() -> (alice, bob: State, serverKey: common.IdentityPublicKeyBytes) {
 	_, serverKey, _ = common.generateIdentityKeyPair()
 	alice = dmTestState(serverKey, DM_E2EE_TEST_ALICE)
@@ -370,9 +372,9 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 	// sent them, so they are not shown (#82).
 	flipped := make([]u8, len(envelope), context.temp_allocator)
 	copy(flipped, envelope)
-	// A signature byte: version 2 (protocol 40) puts the wraps after the signed core.
-	_, wraps, _ := common.checkEnvelopeV2Structure(envelope)
-	flipped[len(flipped) - len(wraps) - 10] ~= 0x01
+	// A signature byte: the wraps come after the signed core.
+	decoded, _ := common.checkEnvelopeV3Structure(envelope)
+	flipped[len(decoded.core) - 10] ~= 0x01
 	dmTestApplyMessage(
 		&bob,
 		300,
@@ -453,7 +455,8 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 	)
 
 	// A server that swaps bob's identity for carol's: bob's pin is kept, so an envelope that
-	// carol signs as "bob" fails against it, and stays failed after carol's key is trusted.
+	// carol signs as "bob" fails against it. Once the user accepts carol's key as bob's, it is
+	// checked again, this once (#85), and one that nobody signed stays hidden.
 	_, carolKey, _ := common.generateIdentityKeyPair()
 	_ = carolKey
 	carol := dmTestState(alice.e2ee[0].store.serverPublicKey, DM_E2EE_TEST_BOB)
@@ -468,12 +471,25 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 		forged.clientMessageID,
 		forgedEnvelope,
 	)
-	forgedEntry := dmTestEntry(&alice, DM_E2EE_TEST_BOB, 420)
-	assert(
-		forgedEntry.security.protection == .Hidden &&
-		forgedEntry.security.envelopeError == .BadSignature,
-		fmt.tprintf("expected an envelope by another identity key hidden, got %v", forgedEntry),
+	unsigned := make([]u8, len(forgedEnvelope), context.temp_allocator)
+	copy(unsigned, forgedEnvelope)
+	_, forgedWraps, _ := common.checkEnvelopeV2Structure(forgedEnvelope)
+	unsigned[len(unsigned) - len(forgedWraps) - 10] ~= 0x01
+	dmTestApplyMessage(
+		&alice,
+		421,
+		DM_E2EE_TEST_BOB,
+		DM_E2EE_TEST_ALICE,
+		forged.clientMessageID,
+		unsigned,
 	)
+	for id in ([]int{420, 421}) {
+		entry := dmTestEntry(&alice, DM_E2EE_TEST_BOB, id)
+		assert(
+			entry.security.protection == .Hidden && entry.security.envelopeError == .BadSignature,
+			fmt.tprintf("expected an envelope by another identity key hidden, got %v", entry),
+		)
+	}
 	carolAsBob := [1]common.UserKeyBundle{dmTestBundle(&carol, DM_E2EE_TEST_BOB)}
 	dmTestApplyKeys(&alice, carolAsBob[:])
 	assert(
@@ -484,9 +500,21 @@ testDirectMessageFailuresAreFinalAndReplaysAreCaught :: proc(t: ^testing.T) {
 		State_e2eeTrustNewKey(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB),
 		"expected trust to pin the new key",
 	)
+	accepted := dmTestEntry(&alice, DM_E2EE_TEST_BOB, 420)
 	assert(
-		dmTestEntry(&alice, DM_E2EE_TEST_BOB, 420).security.protection == .Hidden,
-		"expected a refused message never to be retried with another key",
+		accepted.security.protection == .Encrypted &&
+		accepted.content == "I am bob" &&
+		!accepted.earlierIdentity,
+		fmt.tprintf("expected what the accepted key signed to open, got %v", accepted),
+	)
+	assert(
+		dmTestEntry(&alice, DM_E2EE_TEST_BOB, 421).security.protection == .Hidden,
+		"expected an envelope nobody signed to stay hidden",
+	)
+	own := dmTestEntry(&alice, DM_E2EE_TEST_BOB, 402)
+	assert(
+		own.security.protection == .Encrypted && !own.earlierIdentity,
+		"expected alice's own message to stay as it was",
 	)
 }
 
@@ -497,8 +525,8 @@ testDirectEnvelopeFailuresAreShownOnlyAfterTheSignature :: proc(t: ^testing.T) {
 	for err in common.E2EEError {
 		security := directEnvelopeSecurity(err)
 		#partial switch err {
-		case .NoWrapForRecipient, .BadEphemeralKey, .BadWrap, .BadCiphertext, .BadPadding,
-		     .BadPlaintext:
+		case .NoWrapForRecipient, .UnknownWrapKey, .BadEphemeralKey, .BadWrap, .BadKeyCommitment,
+		     .BadCiphertext, .BadPadding, .BadPlaintext:
 			assert(
 				security.protection == .Failed && security.envelopeError == err,
 				fmt.tprintf("expected %v after the signature shown as failed", err),
@@ -528,9 +556,9 @@ testDirectEnvelopeFailuresAreShownOnlyAfterTheSignature :: proc(t: ^testing.T) {
 	bob.config.encryption_private_key = ""
 	flipped := make([]u8, len(envelope), context.temp_allocator)
 	copy(flipped, envelope)
-	// A signature byte: version 2 (protocol 40) puts the wraps after the signed core.
-	_, wraps, _ := common.checkEnvelopeV2Structure(envelope)
-	flipped[len(flipped) - len(wraps) - 10] ~= 0x01
+	// A signature byte: the wraps come after the signed core.
+	decoded, _ := common.checkEnvelopeV3Structure(envelope)
+	flipped[len(decoded.core) - 10] ~= 0x01
 	for message, index in ([][]u8{envelope, flipped}) {
 		dmTestApplyMessage(
 			&bob,
@@ -878,19 +906,23 @@ dmTestApplyDigest :: proc(state: ^State, bundle: common.UserKeyBundle) {
 }
 
 // Expects state's first message of a run to peer, whose ML-KEM key is not in memory, to wait for
-// one fetch of peerBundle and then to go out encrypted. Returns what went out.
+// one fetch of peerBundle and then to go out encrypted. isFetching says that this fetch is on its
+// way already. Returns what went out.
 @(private = "file")
 dmTestFirstSend :: proc(
 	state: ^State,
 	peerBundle: common.UserKeyBundle,
 	text: string,
+	isFetching := false,
 	loc := #caller_location,
 ) -> (
 	send: DirectMessageSend,
 	envelope: []u8,
 ) {
 	before := directMessageSendBridgeTestCount
-	clear(&dmTestFetches)
+	if !isFetching {
+		clear(&dmTestFetches)
+	}
 	dmTestSend(state, peerBundle.userId, text)
 	assert(directMessageSendBridgeTestCount == before, "expected the message to wait", loc)
 	assert(
@@ -932,10 +964,11 @@ dmTestExpectOpens :: proc(
 }
 
 // #84 and #259: a key backup carries only the digest of a contact's ML-KEM key, and a restore
-// signs the account's bundle again. The restored client loads the key for its first message; the
-// contact, who may have been away, finds the new signature's digest to be the pinned keys, says
-// nothing, and its first message goes out too. Both bundles were signed again here, as if the
-// contact had restored a backup as well.
+// signs the account's bundle again. The restored client loads the key for its first message. For
+// the contact, who may have been away, the account's digest is another one, because it covers when
+// the bundle was signed: one fetch shows the pinned keys, the contact is told nothing, and the
+// contact's first message goes out too. Both bundles were signed again here, as if the contact had
+// restored a backup as well.
 @(test)
 testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	dmTestBegin()
@@ -974,13 +1007,13 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	dmTestApplyDigest(&alice, bobAgain)
 	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
 	assert(
-		len(dmTestFetches) == 0 &&
+		len(dmTestFetches) == 1 &&
 		info.state == .Verified &&
 		info.blockReason == .Pending &&
 		!info.kemKeyLoaded,
 		fmt.tprintf("expected bob pinned with only the digest of his key, got %v", info),
 	)
-	first, firstEnvelope := dmTestFirstSend(&alice, bobAgain, "from the new computer")
+	first, firstEnvelope := dmTestFirstSend(&alice, bobAgain, "from the new computer", true)
 
 	// bob signs in for the first time since the restore.
 	pin, pinned := KeyStore_pin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
@@ -1002,10 +1035,10 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	)
 	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
 	assert(
-		len(dmTestFetches) == 0 && info.state == .Verified && info.notice == .None,
+		len(dmTestFetches) == 1 && info.state == .Verified && info.notice == .None,
 		fmt.tprintf("expected bob to notice nothing, got %v", info),
 	)
-	answer, answerEnvelope := dmTestFirstSend(&bob, aliceBundle, "welcome back")
+	answer, answerEnvelope := dmTestFirstSend(&bob, aliceBundle, "welcome back", true)
 	dmTestExpectOpens(
 		&alice,
 		301,
@@ -1017,6 +1050,12 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 	)
 	info = State_e2eePeerKeyInfo(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE)
 	assert(info.state == .Verified && info.notice == .None, "expected still nothing to notice")
+
+	// From the next sign-in on, the digests are the pinned ones again.
+	testApplyConnectedAs(&bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
+	clear(&dmTestFetches)
+	dmTestApplyDigest(&bob, aliceBundle)
+	assert(len(dmTestFetches) == 0, "expected no more fetches for the same bundle")
 }
 
 // The same with a backup from before the account changed its encryption key: the digest of the
@@ -2000,6 +2039,369 @@ testDirectPreviewsOpenFromTheConversationList :: proc(t: ^testing.T) {
 	)
 }
 
+// The mark of whoever has Bob's ID, with the key pinned for it now.
+@(private = "file")
+dmTestPictureMark :: proc(state: ^State, server: Server) -> Maybe(bool) {
+	identity := ""
+	if pin, ok := KeyStore_pin(&state.e2ee[0].store, DM_E2EE_TEST_BOB); ok {
+		identity = pictureIdentity(pin.identityPublicKey)
+	}
+	return Server_picturePerson(server, DM_E2EE_TEST_BOB, identity)
+}
+
+// Her plaintext message "hi" to recipientID, signed with state's identity key.
+@(private = "file")
+dmTestSignPlaintext :: proc(
+	state: ^State,
+	serverKey: common.IdentityPublicKeyBytes,
+	recipientID: int,
+	id: int,
+) -> (
+	clientMessageID: common.ClientMessageID,
+	signature: common.SignatureBytes,
+) {
+	privateKey, _ := common.identityPrivateKeyFromHex(state.config.private_key)
+	clientMessageID = testMessageClientID(id, 3)
+	ok: bool
+	signature, ok = common.signPlaintextDirectMessage(
+		{
+			serverIdentityPublicKey = serverKey,
+			senderUserID = DM_E2EE_TEST_ALICE,
+			recipientUserID = recipientID,
+			clientMessageID = clientMessageID,
+		},
+		"hi",
+		privateKey,
+	)
+	assert(ok, "expected the message to sign")
+	return
+}
+
+// Applies a message of hers to Bob as the server echoes it.
+@(private = "file")
+dmTestApplyOwn :: proc(
+	state: ^State,
+	id: int,
+	clientMessageID: common.ClientMessageID,
+	signature: common.SignatureBytes,
+	envelope: []u8 = nil,
+) {
+	dmTestApplyMessage(
+		state,
+		id,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		clientMessageID,
+		envelope,
+		envelope == nil ? "hi" : "",
+		signature,
+	)
+}
+
+// #142, P9: pictures from somebody load by themselves once the user has written to them. Only the
+// user's own message whose signature their own key verifies says so, wherever the client opens it.
+@(test)
+testOwnDirectMessagesMarkTheirPerson :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	server, _ := State_serverConfig(&alice, DM_E2EE_TEST_SERVER)
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	aliceBundle := [1]common.UserKeyBundle{dmTestBundle(&alice, DM_E2EE_TEST_ALICE)}
+	// Not an assertion: that would end the test with the bridges' locks held, and stop every other
+	// test that needs them.
+	expect :: proc(
+		t: ^testing.T,
+		state: ^State,
+		server: ^Server,
+		mark: Maybe(bool),
+		what: string,
+		loc := #caller_location,
+	) {
+		got := dmTestPictureMark(state, server^)
+		testing.expectf(t, got == mark, "expected %v after %s, got %v", mark, what, got, loc = loc)
+		testing.expectf(
+			t,
+			state.pictures.settingsChanged == (mark != nil),
+			"expected the config saved for a new mark only, %s",
+			what,
+			loc = loc,
+		)
+		State_pollPictures(state, time.tick_now())
+		testing.expect(
+			t,
+			!state.pictures.settingsChanged,
+			"expected the poll to save the config",
+			loc = loc,
+		)
+		Server_clearPicturePeople(server)
+	}
+
+	// Her own sealed message, as the server sends it back. Bob's messages say nothing, however
+	// many there are.
+	dmTestApplyKeys(&alice, bobBundle[:])
+	dmTestApplyKeys(&bob, aliceBundle[:])
+	bobs, bobsEnvelope, _ := dmTestSend(&bob, DM_E2EE_TEST_ALICE, "look at this")
+	dmTestApplyMessage(
+		&alice,
+		700,
+		DM_E2EE_TEST_BOB,
+		DM_E2EE_TEST_ALICE,
+		bobs.clientMessageID,
+		bobsEnvelope,
+	)
+	expect(t, &alice, server, nil, "his message")
+	send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "nice")
+	expect(t, &alice, server, nil, "her message before the server has it")
+	dmTestApplyOwn(&alice, 701, send.clientMessageID, {}, envelope)
+	expect(t, &alice, server, true, "her sealed message")
+
+	// Plaintext: the signature decides, and it names the person.
+	clientMessageID, signature := dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 702)
+	dmTestApplyOwn(&alice, 702, clientMessageID, signature)
+	expect(t, &alice, server, true, "her signed message")
+	clientMessageID, _ = dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 703)
+	dmTestApplyOwn(&alice, 703, clientMessageID, {})
+	expect(t, &alice, server, nil, "one without a signature")
+	clientMessageID, signature = dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_CAROL, 704)
+	dmTestApplyOwn(&alice, 704, clientMessageID, signature)
+	expect(t, &alice, server, nil, "one she wrote to somebody else")
+	clientMessageID, signature = dmTestSignPlaintext(&bob, serverKey, DM_E2EE_TEST_BOB, 705)
+	dmTestApplyOwn(&alice, 705, clientMessageID, signature)
+	expect(t, &alice, server, nil, "one signed with another key")
+
+	// A tombstone, also one that still carries everything a message has.
+	clientMessageID, signature = dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 706)
+	history := ClientTransportRuntimeEvent {
+		kind       = .DirectHistoryReceived,
+		serverID   = DM_E2EE_TEST_SERVER,
+		peerUserID = DM_E2EE_TEST_BOB,
+	}
+	append(
+		&history.directMessages,
+		common.StoredDirectMessage {
+			id = 706,
+			senderId = DM_E2EE_TEST_ALICE,
+			senderNickname = strings.clone("alice"),
+			recipientId = DM_E2EE_TEST_BOB,
+			recipientNickname = strings.clone("bob"),
+			timestamp = strings.clone("t"),
+			content = strings.clone("hi"),
+			clientMessageId = clientMessageID,
+			signature = signature,
+			deleted = true,
+			deletion = {deletedAt = strings.clone("t")},
+		},
+	)
+	State_applyRuntimeEvent(&alice, &history)
+	ClientTransportRuntimeEvent_deinit(&history)
+	expect(t, &alice, server, nil, "a deleted message")
+
+	// The conversation list has the newest message of conversations that are not loaded.
+	for deleted in ([?]bool{true, false}) {
+		event := ClientTransportRuntimeEvent {
+			kind     = .DirectConversationsReceived,
+			serverID = DM_E2EE_TEST_SERVER,
+		}
+		append(
+			&event.conversations,
+			common.DirectConversationSummary {
+				peerUserId = DM_E2EE_TEST_BOB,
+				peerNickname = strings.clone("bob"),
+				lastMessageID = 706,
+				lastSenderId = DM_E2EE_TEST_ALICE,
+				lastTimestamp = strings.clone("t"),
+				lastContent = strings.clone("hi"),
+				lastClientMessageId = clientMessageID,
+				lastSignature = signature,
+				lastDeleted = deleted,
+				lastDeletion = {deletedAt = strings.clone(deleted ? "t" : "")},
+			},
+		)
+		State_applyRuntimeEvent(&alice, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+		expect(t, &alice, server, deleted ? nil : true, "the conversation list")
+	}
+
+	// Turned off by the user, it stays off.
+	State_setPicturesLoadHere(&alice, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB, false)
+	clientMessageID, signature = dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 707)
+	dmTestApplyOwn(&alice, 707, clientMessageID, signature)
+	testing.expect_value(t, dmTestPictureMark(&alice, server^), false)
+	testing.expect(t, !alice.pictures.settingsChanged, "expected nothing to save")
+
+	// A restored profile without Bob's key: her sealed message waits for it, and counts then.
+	restored := dmTestState(serverKey, DM_E2EE_TEST_ALICE)
+	defer State_deinit(&restored)
+	Config_deinit(&restored.config)
+	restored.config = Config_clone(alice.config)
+	server, _ = State_serverConfig(&restored, DM_E2EE_TEST_SERVER)
+	Server_clearPicturePeople(server)
+	dmTestApplyOwn(&restored, 701, send.clientMessageID, {}, envelope)
+	expect(t, &restored, server, nil, "her message while Bob's key is missing")
+	dmTestApplyKeys(&restored, bobBundle[:])
+	expect(t, &restored, server, true, "Bob's key")
+
+	// Sealed to a key of hers that this profile does not have: she wrote it all the same.
+	testMoveEncryptionKey(&restored)
+	dmTestApplyOwn(&restored, 708, send.clientMessageID, {}, envelope)
+	entry := dmTestEntry(&restored, DM_E2EE_TEST_BOB, 708)
+	testing.expectf(
+		t,
+		entry.security.protection == .Failed && entry.security.envelopeError == .UnknownWrapKey,
+		"expected an unknown key, got %v",
+		entry.security,
+	)
+	expect(t, &restored, server, true, "her message sealed to another key of hers")
+}
+
+// #142: a yes is for the person with the key that was pinned then. After a change of key only a
+// message sealed to the new key says it again: an unencrypted one names nothing but the ID.
+@(test)
+testPictureMarksEndWithTheKey :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	other := dmTestState(serverKey, DM_E2EE_TEST_BOB)
+	defer State_deinit(&other)
+	server, _ := State_serverConfig(&alice, DM_E2EE_TEST_SERVER)
+	loads :: proc(state: ^State) -> bool {
+		return State_picturesLoadHere(state, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB)
+	}
+
+	// Without a pin there is nobody to say yes to.
+	testing.expect(
+		t,
+		!State_setPicturesLoadHere(&alice, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB, true),
+		"expected no yes without a pinned key",
+	)
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	old, oldEnvelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello bob")
+	dmTestApplyOwn(&alice, 720, old.clientMessageID, {}, oldEnvelope)
+	testing.expect(t, loads(&alice), "expected Bob's pictures after a message to Bob")
+
+	otherBundle := [1]common.UserKeyBundle{dmTestBundle(&other, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, otherBundle[:])
+	testing.expect(t, loads(&alice), "expected Bob's yes to hold while Bob's key is pinned")
+	testing.expect(
+		t,
+		State_e2eeTrustNewKey(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB),
+		"expected the new key trusted",
+	)
+	testing.expect(t, !loads(&alice), "expected the yes to end with the key")
+
+	// What she wrote before, served again.
+	clientMessageID, signature := dmTestSignPlaintext(&alice, serverKey, DM_E2EE_TEST_BOB, 721)
+	dmTestApplyOwn(&alice, 721, clientMessageID, signature)
+	dmTestApplyOwn(&alice, 722, old.clientMessageID, {}, oldEnvelope)
+	testing.expect(t, !loads(&alice), "expected older messages to say nothing about the new key")
+
+	dmTestApplyKeys(&alice, otherBundle[:])
+	send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello again")
+	testing.expect(t, len(envelope) > 0, "expected a sealed message to the new key")
+	dmTestApplyOwn(&alice, 723, send.clientMessageID, {}, envelope)
+	testing.expect(t, loads(&alice), "expected a message sealed to the new key to count")
+	testing.expect_value(t, len(server.picture_people), 1)
+
+	// A no is about the person as the user knows them, and holds.
+	State_setPicturesLoadHere(&alice, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB, false)
+	pin, _ := KeyStore_pin(&alice.e2ee[0].store, DM_E2EE_TEST_BOB)
+	pin.identityPublicKey[0] ~= 1
+	testing.expect_value(t, dmTestPictureMark(&alice, server^), false)
+}
+
+// #142 with #85: the message cache opens an old message of hers with the keys kept in its record, so
+// it reads as before after Bob's key changed. It was written to the key Bob had then, and must not
+// say yes to the pictures of whoever has the new one.
+@(test)
+testCachedMessagesDoNotMarkTheirPerson :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	root := configTestCreateTempDir("hc142_cached_marks")
+	defer configTestRemovePathIfExists(root)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	other := dmTestState(serverKey, DM_E2EE_TEST_BOB)
+	defer State_deinit(&other)
+	loads :: proc(state: ^State) -> bool {
+		return State_picturesLoadHere(state, DM_E2EE_TEST_SERVER, .Direct, DM_E2EE_TEST_BOB)
+	}
+	dmTestApplyKeys(&alice, {dmTestBundle(&bob, DM_E2EE_TEST_BOB)})
+	old, oldEnvelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello bob")
+	cacheTestStart(&alice, root)
+	dmTestApplyOwn(&alice, 720, old.clientMessageID, {}, oldEnvelope)
+	cacheTestPump(&alice)
+	testing.expect(t, loads(&alice), "expected Bob's pictures after a message to Bob")
+	dmTestApplyKeys(&alice, {dmTestBundle(&other, DM_E2EE_TEST_BOB)})
+	testing.expect(
+		t,
+		State_e2eeTrustNewKey(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB),
+		"expected the new key trusted",
+	)
+	State_waitForKeyStores(&alice)
+
+	// Listed again under its own ID: before its file was read, after it, and in the conversation
+	// list.
+	for way in ([]string{"page", "file first", "list"}) {
+		cacheTestStart(&alice, root)
+		if way == "file first" {
+			State_messageCacheConversation(
+				&alice,
+				DM_E2EE_TEST_SERVER,
+				.Direct,
+				DM_E2EE_TEST_BOB,
+			)
+			cacheTestPump(&alice)
+		}
+		security: DirectMessageSecurity
+		if way == "list" {
+			event := ClientTransportRuntimeEvent {
+				kind     = .DirectConversationsReceived,
+				serverID = DM_E2EE_TEST_SERVER,
+			}
+			append(
+				&event.conversations,
+				common.DirectConversationSummary {
+					peerUserId = DM_E2EE_TEST_BOB,
+					peerNickname = strings.clone("bob"),
+					lastMessageID = 720,
+					lastSenderId = DM_E2EE_TEST_ALICE,
+					lastTimestamp = strings.clone("t"),
+					lastContent = strings.clone(""),
+					lastClientMessageId = old.clientMessageID,
+					lastEnvelope = slice.clone(oldEnvelope),
+				},
+			)
+			State_applyRuntimeEvent(&alice, &event)
+			ClientTransportRuntimeEvent_deinit(&event)
+			cacheTestPump(&alice)
+			cache := State_serverDirectCache(&alice, DM_E2EE_TEST_SERVER)
+			security = cache.conversations[0].security
+		} else {
+			dmTestApplyOwn(&alice, 720, old.clientMessageID, {}, oldEnvelope)
+			cacheTestPump(&alice)
+			security = dmTestEntry(&alice, DM_E2EE_TEST_BOB, 720).security
+		}
+		testing.expectf(
+			t,
+			security.protection == .Encrypted,
+			"%s: expected the old message from the cache, got %v",
+			way,
+			security,
+		)
+		testing.expectf(t, !loads(&alice), "%s: expected no yes to the new key", way)
+	}
+}
+
 @(test)
 testDirectSendModeAndComposerAreDecidedByTheKeyState :: proc(t: ^testing.T) {
 	cases := [?]struct {
@@ -2556,4 +2958,782 @@ testDirectMessageTextIsWipedAtTheEndOfItsLife :: proc(t: ^testing.T) {
 		State_deinit(&bob)
 	}
 	secretFreeRecorderExpectWiped(recorder, "two clients with an encrypted conversation")
+}
+
+// ── Refused seals (protocol 49, seal_refused.odin) ───────────────
+
+// alice and bob, each with the other's bundle loaded.
+@(private = "file")
+dmTestPairWithKeys :: proc() -> (alice, bob: State) {
+	alice, bob, _ = dmTestPair()
+	dmTestApplyBundle(&alice, dmTestBundle(&bob, DM_E2EE_TEST_BOB))
+	dmTestApplyBundle(&bob, dmTestBundle(&alice, DM_E2EE_TEST_ALICE))
+	clear(&dmTestFetches)
+	dmTestPublishes = 0
+	return
+}
+
+@(private = "file")
+dmTestApplyBundle :: proc(state: ^State, bundle: common.UserKeyBundle) {
+	bundles := [1]common.UserKeyBundle{bundle}
+	dmTestApplyKeys(state, bundles[:])
+}
+
+// The server's ServerSealRefused of the message or edit id.
+@(private = "file")
+dmTestRefuseSeal :: proc(state: ^State, id: common.ClientMessageID, userIDs: ..int) {
+	testApplySealRefused(state, DM_E2EE_TEST_SERVER, {clientMessageId = id}, ..userIDs)
+}
+
+// The envelope that went out last (temp allocator).
+@(private = "file")
+dmTestLastEnvelope :: proc() -> []u8 {
+	envelope := make([]u8, len(directMessageSendBridgeTestEnvelope), context.temp_allocator)
+	copy(envelope, directMessageSendBridgeTestEnvelope[:])
+	return envelope
+}
+
+// bob made another key while alice's message was on its way. The server refuses it, alice fetches
+// his bundle and seals the same message, with the same ID, to the key it names. Nobody sees any
+// of it but in the queue, and bob opens what arrives.
+@(test)
+testRefusedSealGoesOutAgainToTheNewKey :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	oldKeyID := testOwnEncryptionKeyID(&bob)
+	file := dmTestUpload(&alice, DM_E2EE_TEST_BOB, 0x41, "plan.txt")
+	send, stale, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "to bob", file)
+	assert(
+		testEnvelopeKeyIDFor(stale, DM_E2EE_TEST_BOB) == oldKeyID &&
+		testEnvelopeKeyIDFor(stale, DM_E2EE_TEST_ALICE) == testOwnEncryptionKeyID(&alice),
+		"expected both wraps named after the keys they are for",
+	)
+
+	testMoveEncryptionKey(&bob)
+	dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_BOB)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		len(alice.sentMessages) == 0 &&
+		len(conversation.queued) == 1 &&
+		conversation.queued[0].content == "to bob" &&
+		len(conversation.queued[0].files) == 1 &&
+		conversation.queued[0].clientMessageID == send.clientMessageID &&
+		conversation.queued[0].seals == 1 &&
+		len(conversation.draft) == 0,
+		fmt.tprintf("expected the message queued under its ID, got %v", conversation.queued),
+	)
+	assert(
+		directMessageSendBridgeTestCount == 1 &&
+		len(dmTestFetches) == 1 &&
+		dmTestFetches[0] == DM_E2EE_TEST_BOB &&
+		dmTestPublishes == 0,
+		fmt.tprintf("expected one fetch of bob's bundle and no send, got %v", dmTestFetches),
+	)
+	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		!info.canEncrypt && info.blockReason == .Pending,
+		fmt.tprintf("expected nothing sealed to the refused key meanwhile, got %v", info),
+	)
+	// The refusal again (it is not in flight any more) changes nothing.
+	dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_BOB)
+	conversation = testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		len(conversation.queued) == 1 && len(dmTestFetches) == 1,
+		"expected a repeated refusal ignored",
+	)
+
+	dmTestApplyBundle(&alice, dmTestBundle(&bob, DM_E2EE_TEST_BOB))
+	assert(
+		directMessageSendBridgeTestCount == 2 &&
+		directMessageSendBridgeTestSend.clientMessageID == send.clientMessageID &&
+		len(directMessageSendBridgeTestSend.attachments) == 1 &&
+		directMessageSendBridgeTestSend.attachments[0].blobId == file,
+		"expected the same message with its file sent again",
+	)
+	envelope := dmTestLastEnvelope()
+	assert(
+		testEnvelopeKeyIDFor(envelope, DM_E2EE_TEST_BOB) == testOwnEncryptionKeyID(&bob) &&
+		testOwnEncryptionKeyID(&bob) != oldKeyID,
+		"expected bob's wrap named after his new key",
+	)
+	conversation = testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		len(conversation.queued) == 0 &&
+		len(alice.sentMessages) == 1 &&
+		alice.sentMessages[0].seals == 2,
+		"expected it in flight for the second time",
+	)
+	dmTestExpectOpens(
+		&bob,
+		500,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		directMessageSendBridgeTestSend,
+		envelope,
+		"to bob",
+	)
+	dmTestApplyMessage(
+		&alice,
+		500,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		send.clientMessageID,
+		envelope,
+	)
+	assert(len(alice.sentMessages) == 0, "expected the echo to end its flight")
+}
+
+// A server that refuses a message whatever it is sealed to: the bundle it hands out is the pinned
+// one, even when it was signed again, so the client tries again without asking twice for one
+// refusal. After three tries the message is back in the draft with its file and the user is told.
+@(test)
+testRefusedSealGivesUpAfterThreeTries :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	file := dmTestUpload(&alice, DM_E2EE_TEST_BOB, 0x42, "plan.txt")
+	send, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "never taken", file)
+	keyID := testOwnEncryptionKeyID(&bob)
+	for try in 1 ..< common.SEAL_TRIES_MAX {
+		dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_BOB)
+		assert(
+			len(dmTestFetches) == try && directMessageSendBridgeTestCount == try,
+			fmt.tprintf("expected one fetch per refusal, got %v", dmTestFetches),
+		)
+		testSignEncryptionKeyAgain(&bob, bob.config.encryption_key_created_at)
+		dmTestApplyBundle(&alice, dmTestBundle(&bob, DM_E2EE_TEST_BOB))
+		assert(
+			directMessageSendBridgeTestCount == try + 1 &&
+			directMessageSendBridgeTestSend.clientMessageID == send.clientMessageID &&
+			testEnvelopeKeyIDFor(dmTestLastEnvelope(), DM_E2EE_TEST_BOB) == keyID &&
+			len(dmTestFetches) == try,
+			fmt.tprintf("expected try %d sealed to the same key", try + 1),
+		)
+		info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+		assert(info.notice == .None, "expected no notice for a key signed again")
+	}
+	testSetDraft(&testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).draft, "typing")
+	dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_BOB)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	chips := State_composerFiles(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_BOB)
+	assert(
+		string(conversation.draft[:]) == "never taken\ntyping" &&
+		len(conversation.queued) == 0 &&
+		len(alice.sentMessages) == 0 &&
+		len(chips) == 1 &&
+		chips[0].name == "plan.txt",
+		fmt.tprintf("expected the message back with its file, got %q", conversation.draft),
+	)
+	assert(
+		strings.contains(alice.chat_status_message, "the encryption keys kept changing"),
+		fmt.tprintf("expected the user told, got %q", alice.chat_status_message),
+	)
+	// Its key is asked for once more, for the next message, and nothing goes out by itself.
+	assert(len(dmTestFetches) == common.SEAL_TRIES_MAX, "expected the key asked for again")
+	dmTestApplyBundle(&alice, dmTestBundle(&bob, DM_E2EE_TEST_BOB))
+	assert(
+		directMessageSendBridgeTestCount == common.SEAL_TRIES_MAX,
+		"expected no fourth try of its own",
+	)
+	next, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "a new one")
+	assert(
+		len(envelope) > 0 &&
+		next.clientMessageID != send.clientMessageID &&
+		alice.sentMessages[0].seals == 1,
+		"expected a new message to start over",
+	)
+}
+
+// What the fetch after a refusal answers decides by the rules every message follows: a bundle
+// under another identity, one that does not verify and none at all all give the message back,
+// and it is never sealed to that key nor sent as plaintext.
+@(test)
+testRefusedSealNeverGoesToAKeyThatFailsItsChecks :: proc(t: ^testing.T) {
+	_ = t
+	Answer :: enum {
+		OtherIdentity,
+		BadSignature,
+		NoBundle,
+		OlderKey,
+	}
+	for answer in Answer {
+		dmTestBegin()
+		defer dmTestEnd()
+		defer free_all(context.temp_allocator)
+		alice, bob := dmTestPairWithKeys()
+		defer State_deinit(&alice)
+		defer State_deinit(&bob)
+		send, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "only for bob")
+		dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_BOB)
+		switch answer {
+		case .OtherIdentity:
+			mallory := dmTestState(alice.e2ee[0].store.serverPublicKey, DM_E2EE_TEST_BOB)
+			defer State_deinit(&mallory)
+			testMoveEncryptionKey(&mallory)
+			dmTestApplyBundle(&alice, dmTestBundle(&mallory, DM_E2EE_TEST_BOB))
+		case .BadSignature:
+			testMoveEncryptionKey(&bob)
+			bundle := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+			bundle.signature[0] ~= 0x01
+			dmTestApplyBundle(&alice, bundle)
+		case .NoBundle:
+			missing := [1]int{DM_E2EE_TEST_BOB}
+			dmTestApplyKeys(&alice, nil, missing[:])
+		case .OlderKey:
+			pinned := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+			testMoveEncryptionKey(&bob)
+			older := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+			older.createdAt = pinned.createdAt
+			dmTestApplyBundle(&alice, older)
+		}
+		conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+		assert(
+			directMessageSendBridgeTestCount == 1 &&
+			len(conversation.queued) == 0 &&
+			string(conversation.draft[:]) == "only for bob" &&
+			len(alice.chat_status_message) > 0,
+			fmt.tprintf(
+				"expected the message back after %v, got %d sends, %q, %q",
+				answer,
+				directMessageSendBridgeTestCount,
+				conversation.draft,
+				alice.chat_status_message,
+			),
+		)
+	}
+}
+
+// The refusal names this account: the server holds another bundle than this profile's (another
+// profile of the account published one). Ours is published again and the message goes out
+// behind it at once. Named with the peer, the message waits for the peer's bundle too.
+@(test)
+testRefusedSealForOurOwnKeyPublishesItAgain :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	send, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "mine too")
+	dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_ALICE)
+	assert(
+		dmTestPublishes == 1 &&
+		len(dmTestFetches) == 0 &&
+		directMessageSendBridgeTestCount == 2 &&
+		directMessageSendBridgeTestSend.clientMessageID == send.clientMessageID,
+		fmt.tprintf(
+			"expected the bundle published and the message sent, got %d and %d",
+			dmTestPublishes,
+			directMessageSendBridgeTestCount,
+		),
+	)
+	dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_ALICE, DM_E2EE_TEST_BOB)
+	assert(
+		dmTestPublishes == 2 &&
+		len(dmTestFetches) == 1 &&
+		directMessageSendBridgeTestCount == 2,
+		"expected the message to wait for bob's bundle as well",
+	)
+	dmTestApplyBundle(&alice, dmTestBundle(&bob, DM_E2EE_TEST_BOB))
+	assert(directMessageSendBridgeTestCount == 3, "expected the third and last try")
+}
+
+// Refused messages go out again in their order and in front of what was typed after them, and a
+// lost connection keeps them: they were never stored.
+@(test)
+testRefusedSealsKeepTheirOrderAndOutliveTheConnection :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	first, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "one")
+	second, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "two")
+	testMoveEncryptionKey(&bob)
+	dmTestRefuseSeal(&alice, first.clientMessageID, DM_E2EE_TEST_BOB)
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "three")
+	dmTestRefuseSeal(&alice, second.clientMessageID, DM_E2EE_TEST_BOB)
+	expectQueue :: proc(alice: ^State, loc := #caller_location) {
+		queued := testDirectCache(alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).queued
+		assert(
+			len(queued) == 3 &&
+			queued[0].content == "one" &&
+			queued[1].content == "two" &&
+			queued[2].content == "three",
+			fmt.tprintf("expected one, two, three queued, got %v", queued),
+			loc,
+		)
+	}
+	expectQueue(&alice)
+	assert(
+		len(dmTestFetches) == 1 && directMessageSendBridgeTestCount == 2,
+		fmt.tprintf("expected one fetch for both refusals, got %v", dmTestFetches),
+	)
+
+	testApplyDisconnected(&alice, DM_E2EE_TEST_SERVER)
+	expectQueue(&alice)
+	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
+	clear(&dmTestFetches)
+	bundle := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	dmTestApplyDigest(&alice, bundle)
+	assert(
+		directMessageSendBridgeTestCount == 2 && len(dmTestFetches) == 1,
+		"expected nothing sealed before bob's new bundle",
+	)
+	dmTestApplyBundle(&alice, bundle)
+	assert(
+		directMessageSendBridgeTestCount == 5 &&
+		len(alice.sentMessages) == 3 &&
+		alice.sentMessages[0].clientMessageID == first.clientMessageID &&
+		alice.sentMessages[0].seals == 2 &&
+		alice.sentMessages[1].clientMessageID == second.clientMessageID &&
+		alice.sentMessages[2].content == "three" &&
+		alice.sentMessages[2].seals == 1,
+		fmt.tprintf("expected all three sent in order, got %v", alice.sentMessages),
+	)
+}
+
+// A refusal fetches the bundle at once, also while the digest a sign-in asks for is still on its
+// way: that digest may be older than the refusal.
+@(test)
+testRefusedSealFetchesTheBundleWhileTheDigestIsOnItsWay :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	testApplyDisconnected(&alice, DM_E2EE_TEST_SERVER)
+	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
+	// The bundle comes before the digest, so the message goes out.
+	pin, _ := KeyStore_pin(&alice.e2ee[0].store, DM_E2EE_TEST_BOB)
+	assert(pin.kemKeyLoaded, "expected bob's key kept from the last session")
+	user := ServerE2EEState_user(&alice.e2ee[0], DM_E2EE_TEST_BOB)
+	user.status = .Matches
+	assert(user.digestFetching, "expected the digest on its way")
+	clear(&dmTestFetches)
+	send, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "quick")
+	assert(
+		directMessageSendBridgeTestCount == 1 && len(dmTestFetches) == 0,
+		"expected the message sent",
+	)
+	dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_BOB)
+	assert(
+		len(dmTestFetches) == 1 && dmTestFetches[0] == DM_E2EE_TEST_BOB,
+		fmt.tprintf("expected bob's bundle fetched at once, got %v", dmTestFetches),
+	)
+}
+
+// A refusal of something this session does not wait for (a stranger's ID, another server, a signed
+// message without a seal) changes nothing.
+@(test)
+testUnknownSealRefusalsChangeNothing :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	send, _, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "on its way")
+	missing := [1]int{DM_E2EE_TEST_CAROL}
+	dmTestApplyKeys(&alice, nil, missing[:])
+	State_setDirectFallback(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL, true)
+	State_confirmDirectFallback(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL)
+	signed, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_CAROL, "in the open")
+	assert(
+		len(envelope) == 0 && common.clientMessageIDIsSet(signed.clientMessageID),
+		"expected a signed message without a seal",
+	)
+	clear(&dmTestFetches)
+
+	dmTestRefuseSeal(&alice, {9 = 9}, DM_E2EE_TEST_BOB)
+	dmTestRefuseSeal(&alice, signed.clientMessageID, DM_E2EE_TEST_CAROL)
+	testApplySealRefused(
+		&alice,
+		DM_E2EE_TEST_SERVER + 1,
+		{clientMessageId = send.clientMessageID},
+		DM_E2EE_TEST_BOB,
+	)
+	assert(
+		len(alice.sentMessages) == 2 &&
+		alice.sentMessages[0].content == "on its way" &&
+		len(dmTestFetches) == 0 &&
+		dmTestPublishes == 0 &&
+		directMessageSendBridgeTestCount == 2,
+		fmt.tprintf("expected nothing changed, got %v", alice.sentMessages),
+	)
+	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(info.canEncrypt, "expected bob's key still trusted")
+
+	// Accounts the message was not sealed to are not fetched; the peer's key is.
+	dmTestRefuseSeal(&alice, send.clientMessageID, DM_E2EE_TEST_CAROL)
+	assert(
+		len(dmTestFetches) == 1 && dmTestFetches[0] == DM_E2EE_TEST_BOB,
+		fmt.tprintf("expected only the peer fetched, got %v", dmTestFetches),
+	)
+}
+
+// Edits of an encrypted direct message are refused and sealed again in the same way: the edit
+// keeps its ID, waits for the key, outlives the connection, and after three tries its text is
+// back in the edit bar.
+@(test)
+testRefusedEditsGoOutAgainOrComeBack :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	testHoldLock(t, &messageChangeSendBridgeTestMutex, proc() {
+		messageChangeSendBridge = ClientServerTransport_sendMessageChange
+		for &send in dmTestEditSends {
+			common.ClientEditDirectMessagePayload_deinit(&send)
+		}
+		delete(dmTestEditSends)
+		dmTestEditSends = nil
+	})
+	messageChangeSendBridge = dmTestEditBridge
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "hello bob")
+	for state in ([]^State{&alice, &bob}) {
+		dmTestApplyMessage(
+			state,
+			10,
+			DM_E2EE_TEST_ALICE,
+			DM_E2EE_TEST_BOB,
+			send.clientMessageID,
+			envelope,
+		)
+	}
+	editNow :: proc(alice: ^State, text: string, loc := #caller_location) {
+		failure := State_editDirectMessage(alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, 10, text)
+		assert(failure == "", fmt.tprintf("expected the edit sent, got %q", failure), loc)
+	}
+	editNow(&alice, "hello again")
+	assert(
+		len(dmTestEditSends) == 1 && len(alice.directEditsSent) == 1,
+		"expected the edit in flight",
+	)
+	editID := dmTestEditSends[0].clientMessageId
+
+	// Refused, with the connection lost before bob's bundle came: it goes out in the next one.
+	testMoveEncryptionKey(&bob)
+	dmTestRefuseSeal(&alice, editID, DM_E2EE_TEST_BOB)
+	assert(
+		len(alice.directEditsSent) == 1 &&
+		alice.directEditsSent[0].waitsForKey &&
+		len(dmTestEditSends) == 1 &&
+		len(dmTestFetches) == 1,
+		"expected the edit to wait for bob's bundle",
+	)
+	// A second refusal of what already waits changes nothing.
+	dmTestRefuseSeal(&alice, editID, DM_E2EE_TEST_ALICE)
+	assert(
+		dmTestPublishes == 0 && len(dmTestEditSends) == 1 && len(dmTestFetches) == 1,
+		"expected a refusal of a waiting edit ignored",
+	)
+	testApplyDisconnected(&alice, DM_E2EE_TEST_SERVER)
+	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
+	bundle := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	dmTestApplyDigest(&alice, bundle)
+	assert(len(dmTestEditSends) == 1, "expected the edit to wait for the bundle")
+	dmTestApplyBundle(&alice, bundle)
+	assert(
+		len(dmTestEditSends) == 2 &&
+		dmTestEditSends[1].clientMessageId == editID &&
+		dmTestEditSends[1].originalClientMessageId == send.clientMessageID &&
+		dmTestEditSends[1].messageId == 10 &&
+		testEnvelopeKeyIDFor(dmTestEditSends[1].envelope, DM_E2EE_TEST_BOB) ==
+			testOwnEncryptionKeyID(&bob),
+		"expected the same edit sealed to bob's new key",
+	)
+	for state in ([]^State{&alice, &bob}) {
+		dmTestApplyEdit(
+			state,
+			DM_E2EE_TEST_ALICE,
+			DM_E2EE_TEST_BOB,
+			10,
+			1,
+			editID,
+			dmTestEditSends[1].envelope,
+		)
+	}
+	assert(
+		dmTestEntry(&bob, DM_E2EE_TEST_ALICE, 10).edit.shownContent == "hello again" &&
+		len(alice.directEditsSent) == 0,
+		"expected bob to open the edit and the echo to end its flight",
+	)
+
+	// Only this account's own key was outdated: it is published and the edit goes out behind it.
+	editNow(&alice, "mine too")
+	ownID := dmTestEditSends[2].clientMessageId
+	fetches := len(dmTestFetches)
+	dmTestPublishes = 0
+	dmTestRefuseSeal(&alice, ownID, DM_E2EE_TEST_ALICE)
+	assert(
+		dmTestPublishes == 1 &&
+		len(dmTestFetches) == fetches &&
+		len(dmTestEditSends) == 4 &&
+		dmTestEditSends[3].clientMessageId == ownID,
+		fmt.tprintf("expected the edit sent again at once, got %d", len(dmTestEditSends)),
+	)
+	dmTestApplyEdit(
+		&alice,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		10,
+		2,
+		ownID,
+		dmTestEditSends[3].envelope,
+	)
+
+	// Three refusals: the edit bar opens again with the text.
+	editNow(&alice, "never taken")
+	refusedID := dmTestEditSends[4].clientMessageId
+	for try in 1 ..= common.SEAL_TRIES_MAX {
+		assert(
+			len(dmTestEditSends) == 4 + try &&
+			dmTestEditSends[3 + try].clientMessageId == refusedID,
+			fmt.tprintf("expected try %d of the edit, got %d", try, len(dmTestEditSends) - 4),
+		)
+		dmTestRefuseSeal(&alice, refusedID, DM_E2EE_TEST_BOB)
+		dmTestApplyBundle(&alice, dmTestBundle(&bob, DM_E2EE_TEST_BOB))
+	}
+	assert(
+		len(dmTestEditSends) == 4 + common.SEAL_TRIES_MAX && len(alice.directEditsSent) == 0,
+		"expected no fourth try",
+	)
+	editor := &alice.messageEditComposer
+	assert(
+		editor.active &&
+		editor.messageID == 10 &&
+		string(editor.text[:]) == "never taken" &&
+		editor.status == DIRECT_EDIT_SEAL_GIVEN_UP_TEXT &&
+		editor.statusError &&
+		alice.chat_status_message == DIRECT_EDIT_SEAL_GIVEN_UP_TEXT,
+		fmt.tprintf("expected the text back in the edit bar, got %v", editor),
+	)
+
+	// With another edit open, a given up one leaves it alone.
+	testSetDraft(&editor.text, "still typing")
+	editNow(&alice, "no key at all")
+	last := dmTestEditSends[len(dmTestEditSends) - 1].clientMessageId
+	dmTestRefuseSeal(&alice, last, DM_E2EE_TEST_BOB)
+	missing := [1]int{DM_E2EE_TEST_BOB}
+	dmTestApplyKeys(&alice, nil, missing[:])
+	assert(
+		string(alice.messageEditComposer.text[:]) == "still typing" &&
+		len(alice.directEditsSent) == 0 &&
+		alice.chat_status_message != DIRECT_EDIT_SEAL_GIVEN_UP_TEXT &&
+		len(alice.chat_status_message) > 0,
+		fmt.tprintf("expected the open edit kept, got %q", alice.messageEditComposer.text),
+	)
+}
+
+// An edit in flight is forgotten when the server refuses it for another reason, when its message is
+// deleted and when the connection ends; one that waits for a key is not touched by the first.
+@(test)
+testEditsInFlightEndWithTheirMessage :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	note :: proc(alice: ^State, messageID: int, fill: u8) -> common.ClientMessageID {
+		id := common.ClientMessageID{0 = fill}
+		State_noteDirectEdit(
+			alice,
+			DM_E2EE_TEST_SERVER,
+			DM_E2EE_TEST_BOB,
+			messageID,
+			{0 = 0xEE},
+			id,
+			"edited",
+			1,
+		)
+		return id
+	}
+	note(&alice, 10, 1)
+	note(&alice, 11, 2)
+	State_directEditProtocolError(
+		&alice,
+		DM_E2EE_TEST_SERVER,
+		common.messageRefusal(common.MESSAGE_NOT_FOUND_MESSAGE, 10, context.temp_allocator),
+	)
+	assert(
+		len(alice.directEditsSent) == 1 && alice.directEditsSent[0].messageID == 11,
+		fmt.tprintf("expected the refused edit forgotten, got %v", alice.directEditsSent),
+	)
+	waiting := note(&alice, 10, 3)
+	dmTestRefuseSeal(&alice, waiting, DM_E2EE_TEST_BOB)
+	State_directEditProtocolError(
+		&alice,
+		DM_E2EE_TEST_SERVER,
+		common.messageRefusal(common.MESSAGE_NOT_FOUND_MESSAGE, 10, context.temp_allocator),
+	)
+	assert(len(alice.directEditsSent) == 2, "expected the waiting edit kept")
+	State_directEditsReset(&alice, DM_E2EE_TEST_SERVER, false)
+	assert(
+		len(alice.directEditsSent) == 1 && alice.directEditsSent[0].editID == waiting,
+		"expected only the waiting edit to outlive the connection",
+	)
+	State_directEditsMessageDeleted(&alice, DM_E2EE_TEST_SERVER, 10)
+	assert(len(alice.directEditsSent) == 0, "expected nothing left of a deleted message")
+	dmTestRefuseSeal(&alice, note(&alice, 10, 4), DM_E2EE_TEST_BOB)
+	State_directEditsReset(&alice, DM_E2EE_TEST_SERVER, true)
+	assert(len(alice.directEditsSent) == 0, "expected nothing left of a removed server")
+}
+
+// ENCRYPTION_KEY_RATE_MESSAGE: the bundle goes out again after a minute, once, and nothing else
+// that waits for an answer is given up.
+@(test)
+testRefusedPublishGoesOutAgainAfterAMinute :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	alice.e2eeNowOverrideMS = 1_000_000
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "in flight")
+	sentTestRefuse(&alice, DM_E2EE_TEST_SERVER, common.ENCRYPTION_KEY_RATE_MESSAGE)
+	assert(
+		len(alice.sentMessages) == 1 && alice.chat_status_message == "",
+		fmt.tprintf("expected nothing else concerned, got %q", alice.chat_status_message),
+	)
+	alice.e2eeNowOverrideMS += common.ENCRYPTION_KEY_RETRY_SECONDS * 1000 - 1
+	State_e2eeTick(&alice)
+	assert(dmTestPublishes == 0, "expected no publish before the minute is over")
+	alice.e2eeNowOverrideMS += 1
+	State_e2eeTick(&alice)
+	State_e2eeTick(&alice)
+	assert(
+		dmTestPublishes == 1,
+		fmt.tprintf("expected one publish after it, got %d", dmTestPublishes),
+	)
+	// A reconnect publishes anyway: nothing is left to do later.
+	sentTestRefuse(&alice, DM_E2EE_TEST_SERVER, common.ENCRYPTION_KEY_RATE_MESSAGE)
+	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
+	dmTestPublishes = 0
+	alice.e2eeNowOverrideMS += common.ENCRYPTION_KEY_RETRY_SECONDS * 1000
+	State_e2eeTick(&alice)
+	assert(dmTestPublishes == 0, "expected no second publish in the new session")
+}
+
+// A message sealed to a key this profile does not have says so and is not hidden: its sender's
+// signature verified. Envelopes from before protocol 49 open as before.
+@(test)
+testStoredEnvelopesOpenAndUnknownKeysAreNamed :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "to a lost key")
+	for version in ([]u8{common.SEALED_ENVELOPE_VERSION, common.SEALED_ENVELOPE_V2_VERSION}) {
+		id := common.ClientMessageID{0 = version, 1 = 1}
+		text := fmt.tprintf("stored as version %d", version)
+		stored := testStoredDirectEnvelope(
+			&alice,
+			DM_E2EE_TEST_ALICE,
+			&bob,
+			DM_E2EE_TEST_BOB,
+			id,
+			text,
+			version,
+		)
+		assert(stored[0] == version, "expected an envelope of the older version")
+		dmTestExpectOpens(
+			&bob,
+			600 + int(version),
+			DM_E2EE_TEST_ALICE,
+			DM_E2EE_TEST_BOB,
+			{clientMessageID = id},
+			stored,
+			text,
+		)
+	}
+
+	testMoveEncryptionKey(&bob)
+	dmTestApplyMessage(
+		&bob,
+		610,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		send.clientMessageID,
+		envelope,
+	)
+	entry := dmTestEntry(&bob, DM_E2EE_TEST_ALICE, 610)
+	text, placeholder := directMessageText(entry^)
+	assert(
+		entry.security.protection == .Failed &&
+		entry.security.envelopeError == .UnknownWrapKey &&
+		directMessageShown(entry.security) &&
+		text == DIRECT_UNKNOWN_KEY_TEXT &&
+		placeholder,
+		fmt.tprintf("expected the message named as sealed to another key, got %v", entry),
+	)
+}
+
+// An envelope whose signed commitment is not its key's: refused before the body is opened, shown
+// as undecryptable (the sender signed it), and never as text.
+@(test)
+testDirectEnvelopeWithAnotherCommitmentIsRefused :: proc(t: ^testing.T) {
+	_ = t
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob := dmTestPairWithKeys()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, "one text")
+	alicePublic, _ := common.identityPublicKeyFromHex(alice.config.public_key)
+	bobPublic, _ := common.identityPublicKeyFromHex(bob.config.public_key)
+	aad := common.makeDirectMessageAAD(
+		{
+			serverIdentityPublicKey = alice.e2ee[0].store.serverPublicKey,
+			senderUserID = DM_E2EE_TEST_ALICE,
+			recipientUserID = DM_E2EE_TEST_BOB,
+			senderIdentityPublicKey = alicePublic,
+			recipientIdentityPublicKey = bobPublic,
+			clientMessageID = send.clientMessageID,
+		},
+	)
+	testResignEnvelopeWithCommitment(&alice, envelope, aad[:])
+	dmTestApplyMessage(
+		&bob,
+		620,
+		DM_E2EE_TEST_ALICE,
+		DM_E2EE_TEST_BOB,
+		send.clientMessageID,
+		envelope,
+	)
+	entry := dmTestEntry(&bob, DM_E2EE_TEST_ALICE, 620)
+	text, placeholder := directMessageText(entry^)
+	assert(
+		entry.security.protection == .Failed &&
+		entry.security.envelopeError == .BadKeyCommitment &&
+		entry.content == "" &&
+		text == DIRECT_UNDECRYPTABLE_TEXT &&
+		placeholder,
+		fmt.tprintf("expected the commitment to refuse it, got %v", entry),
+	)
 }

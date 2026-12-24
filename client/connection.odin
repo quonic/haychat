@@ -33,6 +33,9 @@ RECONNECT_JITTER_FRACTION :: 0.2
 
 SERVER_KEY_CHANGED_MESSAGE :: "server identity key changed"
 NOT_CONNECTED_MESSAGE :: "Not connected to the server"
+// Why something that ran in a session ended with it, unlike NOT_CONNECTED_MESSAGE, which refuses
+// to start without one.
+CONNECTION_LOST_MESSAGE :: "connection lost"
 // The server's replies for failures that retrying cannot fix (see server/main.odin).
 SERVER_IDENTITY_UNAVAILABLE_MESSAGE :: "user identity is unavailable"
 SERVER_UNSUPPORTED_VERSION_MESSAGE :: "Unsupported protocol version"
@@ -89,6 +92,7 @@ ClientConnectFailureKind :: enum u8 {
 	RegistrationDeclined, // An approver declined the request (shown like a ban, D16)
 	RegistrationBusy, // Too many sign-ups at once on the server: retried
 	AccountCheckFailed, // The server's database refused to look the account up
+	DeviceRefused, // Protocol 50 (#86): this device is not one of the account's
 }
 
 ClientConnection :: struct {
@@ -165,6 +169,11 @@ classifyConnectFailure :: proc(message: string) -> ClientConnectFailureKind {
 	if message == common.REGISTRATION_BUSY_MESSAGE {
 		return .RegistrationBusy
 	}
+	for refusal in common.DeviceRefusal {
+		if message == common.deviceRefusalMessage(refusal) {
+			return .DeviceRefused
+		}
+	}
 	if strings.has_prefix(message, "timed out") ||
 	   strings.has_prefix(message, "could not reach") ||
 	   strings.has_prefix(message, "failed to resolve") {
@@ -221,7 +230,8 @@ connectFailureIsRetryable :: proc(kind: ClientConnectFailureKind) -> bool {
 	     .RegistrationRequired,
 	     .RegistrationPending,
 	     .RegistrationDeclined,
-	     .AccountCheckFailed:
+	     .AccountCheckFailed,
+	     .DeviceRefused:
 		// A kick is not undone by the next automatic reconnect a second later (D5): the
 		// client waits until the user asks to connect again.
 		return false
@@ -363,7 +373,7 @@ ClientServerTransport_serviceConnection :: proc(
 		// A failed send or an undecryptable packet tears the session down from inside the
 		// transport; notice it here and reconnect.
 		if !ClientServerTransport_isConnected(transport) {
-			reason := len(transport.lastError) > 0 ? transport.lastError : "connection lost"
+			reason := len(transport.lastError) > 0 ? transport.lastError : CONNECTION_LOST_MESSAGE
 			return ClientServerTransport_lostConnection(transport, now, reason)
 		}
 		return ClientServerTransport_serviceEstablishedSession(transport, now)

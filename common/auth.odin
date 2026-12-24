@@ -499,7 +499,7 @@ hashCborValue :: proc(value: any) -> (FingerprintBytes, bool) {
 buildServerHelloProof :: proc(
 	sessionID: SessionID,
 	nickname: string,
-	clientIdentityPublicKey: IdentityPublicKeyBytes,
+	clientDeviceKey: DevicePublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	clientKemPublicKey: TransportKemPublicKeyBytes,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
@@ -510,7 +510,7 @@ buildServerHelloProof :: proc(
 		version = protocolVersion,
 		sessionID = sessionID,
 		nickname = nickname,
-		clientIdentityPublicKey = clientIdentityPublicKey,
+		clientDeviceKey = clientDeviceKey,
 		clientEphemeralPublicKey = clientEphemeralPublicKey,
 		clientKemPublicKey = clientKemPublicKey,
 		serverIdentityPublicKey = serverIdentityPublicKey,
@@ -551,7 +551,7 @@ verifyServerHello :: proc(serverHello: ServerHello, clientHello: ClientHello) ->
 	proof := buildServerHelloProof(
 		serverHello.sessionID,
 		clientHello.nickname,
-		clientHello.clientIdentityPublicKey,
+		clientHello.clientDeviceKey,
 		clientHello.clientEphemeralPublicKey,
 		clientHello.clientKemPublicKey,
 		serverHello.serverIdentityPublicKey,
@@ -576,23 +576,25 @@ buildClientAuthProof :: proc(
 	sessionID: SessionID,
 	challenge: AuthChallengeBytes,
 	nickname: string,
-	clientIdentityPublicKey: IdentityPublicKeyBytes,
+	clientDeviceKey: DevicePublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	clientKemPublicKey: TransportKemPublicKeyBytes,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
 	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	serverKemCiphertext: TransportKemCiphertextBytes,
+	claims: ClientSignInClaims,
 ) -> ClientAuthProof {
 	return ClientAuthProof {
 		sessionID = sessionID,
 		challenge = challenge,
 		nickname = nickname,
-		clientIdentityPublicKey = clientIdentityPublicKey,
+		clientDeviceKey = clientDeviceKey,
 		clientEphemeralPublicKey = clientEphemeralPublicKey,
 		clientKemPublicKey = clientKemPublicKey,
 		serverIdentityPublicKey = serverIdentityPublicKey,
 		serverEphemeralPublicKey = serverEphemeralPublicKey,
 		serverKemCiphertext = serverKemCiphertext,
+		claims = claims,
 	}
 }
 
@@ -611,6 +613,7 @@ deriveHandshakeTranscriptHash :: proc(
 	)
 }
 
+// The device that signs in signs, not the account key.
 signClientAuthRequest :: proc(
 	privateKeyBytes: IdentityPrivateKeyBytes,
 	proof: ClientAuthProof,
@@ -628,17 +631,24 @@ signClientAuthRequest :: proc(
 		return {}, false
 	}
 
-	return ClientAuthRequestPayload{sessionID = proof.sessionID, signature = signature}, true
+	return ClientAuthRequestPayload {
+			sessionID = proof.sessionID,
+			signature = signature,
+			claims = proof.claims,
+		},
+		true
 }
 
+// proof has to be built with the request's own claims.
 verifyClientAuthRequestSignature :: proc(
-	publicKeyBytes: IdentityPublicKeyBytes,
+	deviceKey: DevicePublicKeyBytes,
 	proof: ClientAuthProof,
 	request: ClientAuthRequestPayload,
 ) -> bool {
 	requestSessionID := request.sessionID
 	proofSessionID := proof.sessionID
-	if !constantTimeEqual(requestSessionID[:], proofSessionID[:]) {
+	if !constantTimeEqual(requestSessionID[:], proofSessionID[:]) ||
+	   request.claims != proof.claims {
 		return false
 	}
 
@@ -647,7 +657,7 @@ verifyClientAuthRequestSignature :: proc(
 		return false
 	}
 
-	return verifySignature(publicKeyBytes, proofHash[:], request.signature)
+	return verifySignature(IdentityPublicKeyBytes(deviceKey), proofHash[:], request.signature)
 }
 
 marshalCborValue :: proc(value: any) -> ([]u8, bool) {

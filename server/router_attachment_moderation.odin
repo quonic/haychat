@@ -58,6 +58,7 @@ MainRouterState_handleClientAdminRemoveAttachment :: proc(
 		)
 		return
 	}
+	common.normalizeReason(&req.reason)
 	attachmentDatabaseSend(
 		pm,
 		state,

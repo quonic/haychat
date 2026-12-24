@@ -141,6 +141,11 @@ State :: struct {
 	// Where key stores are written (keystore.odin); empty keeps them in memory, which is what
 	// states built by tests do. init and the headless harness set it.
 	keyStoreDir:                    string,
+	// The message cache (#85, message_cache_state.odin): its directory (empty: nothing is
+	// cached, as in the states tests build), and its worker, which also writes the key stores.
+	// init and the headless harness set the directory.
+	messageCacheDir:                string,
+	messageCache:                   ClientMessageCache,
 	// The Verify encryption… dialog (e2ee_view_model.odin).
 	verifyDialog:                   VerifyDialogState,
 	// Settings → Keys (#84, key_backup_state.odin): the export and import forms, their
@@ -148,6 +153,8 @@ State :: struct {
 	// confirmation. An import builds State again: a new field that belongs to the process
 	// rather than to the account is carried over in State_replaceProfile.
 	keyBackup:                      KeyBackupForm,
+	// Settings → Storage (view_storage.odin).
+	storage:                        StorageForm,
 	// Settings → General's settings file (#68, settings_file_state.odin): an import that waits
 	// for its confirmation, and what the last export or import said.
 	settingsFile:                   SettingsFileForm,
@@ -185,6 +192,9 @@ State :: struct {
 	// Signed room messages and direct messages in flight (sent_messages.odin, protocol 42):
 	// what a refusal gives back to the draft.
 	sentMessages:                   [dynamic]SentMessage,
+	// Sealed edits of direct messages in flight, or waiting for a key after the server refused
+	// them for an outdated one (seal_refused.odin, protocol 49).
+	directEditsSent:                [dynamic]DirectEditSent,
 	// Each server's roles (roles.odin, protocol 23).
 	serverRoles:                    [dynamic]ServerRoleCache,
 	// Registration (protocol 25, #43 G2, registration.odin): each server's invites and sign-up
@@ -201,6 +211,8 @@ State :: struct {
 	linksOpened:                    int,
 	linkHandoffWatch:               bool,
 	linkHandoffPolledAt:            time.Tick,
+	// Pictures in memory (pictures.odin, #142): what is in view, downloads and bytes.
+	pictures:                       Pictures,
 }
 
 State_selectedTransportIndexForServerID :: proc(state: State, serverID: int) -> int {
@@ -300,6 +312,7 @@ State_stopTransfers :: proc(state: ^State) {
 	state.transferWorker = nil
 	// A new worker numbers its transfers from 1 again: chips and saves of this one end here.
 	State_attachmentUITransfersStopped(state)
+	State_picturesTransfersStopped(state)
 }
 
 // Stops the network worker without closing any session, applying the events it had already
@@ -329,12 +342,16 @@ State_deinit :: proc(state: ^State) {
 	State_voiceShutdown(state)
 	State_stopTransfers(state)
 	ClientNetworkWorker_stop(state.networkWorker)
+	// While the key stores it reports to are still there.
+	State_messageCacheDeinit(state)
 	KeyBackupForm_deinit(&state.keyBackup)
+	StorageForm_deinit(&state.storage)
 	SettingsFileForm_deinit(&state.settingsFile)
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
 	State_messageReportUIDeinit(state)
 	State_attachmentsDeinit(state)
+	Pictures_deinit(&state.pictures)
 	Config_deinit(&state.config)
 	ClientTransportCatalog_deinit(&state.serverTransports)
 	delete(state.chat_status_message)
@@ -369,6 +386,7 @@ State_deinit :: proc(state: ^State) {
 	State_roomLogDeinit(state)
 	State_roomChainsDeinit(state)
 	State_sentMessagesDeinit(state)
+	State_directEditsDeinit(state)
 	delete(state.directNotes)
 	delete(state.messageEditNotes)
 	for &event in state.heldUserKeys {
@@ -392,9 +410,11 @@ init :: proc(
 	profileDir := getConfigDir()
 	defer delete(profileDir)
 	init_state.keyStoreDir = keyStoreDirForProfile(profileDir, config)
+	init_state.messageCacheDir = messageCacheDirForProfile(profileDir, config)
 	// Connecting happens on the worker, so this returns at once and the window can show the
 	// connection status while it runs.
 	State_startNetwork(&init_state, onEventQueued, onEventQueuedData)
+	State_messageCacheStart(&init_state)
 
 	// A haychat:// link this process was started with (plan D19): shown for confirmation once
 	// the window is up; nothing connects or signs up before the user answers. main already

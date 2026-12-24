@@ -13,6 +13,7 @@ import "core:strings"
 import "core:sync"
 
 import "core:time"
+import "core:unicode/utf8"
 
 PendingDBRequestType :: enum {
 	ResolveUserIdentity,
@@ -99,6 +100,10 @@ PendingDBRequestType :: enum {
 	// Protocol 47 (router_moderation.odin): a page of the moderation log, and the bans.
 	ModerationLog,
 	ListBans,
+	// Protocol 50 (router_devices.odin, #86): device lists stored or fetched, or a sign-in number
+	// confirmed. It outlives its peer's disconnect like MessageChange, so a stored list always
+	// ends the sessions it removes and reaches those who see the account.
+	Devices,
 }
 
 PendingDBRequest :: struct {
@@ -171,6 +176,11 @@ PendingDBRequest :: struct {
 	// PostChatMessage and PostDirectMessage (protocol 42): the send's own client message ID, for
 	// the refusal that names it. Zero for every other request.
 	clientMessageID:       common.ClientMessageID,
+	// What a ServerSealRefused names (protocol 49): MessageChange's edit, and
+	// StoreRoomKeyEnvelope's epoch and chain (roomID names the room).
+	editClientMessageID:   common.ClientMessageID,
+	sealEpoch:             int,
+	sealChainID:           common.ChainID,
 	// Register (#105): the applicant's address, and whether a sign-up request token was
 	// reserved for it (router_registration_limits.odin).
 	registrationAddress:         RegistrationAddress,
@@ -179,6 +189,11 @@ PendingDBRequest :: struct {
 	// that fails is asked again (DatabaseChangesRetry, router_database_changes.odin).
 	changedUserIDs:              [dynamic]int,
 	changedRoleIDs:              [dynamic]int,
+	// Devices (protocol 50): which action.
+	devicesAction:               common.DatabaseDevicesAction,
+	// PublishEncryptionKey and Devices: the key change that was taken for it, which comes back if
+	// nothing is stored (MainRouterState_settleEncryptionKeyChange).
+	keyChange:                   EncryptionKeyChange,
 }
 
 PendingDBRequest_deinit :: proc(request: PendingDBRequest) {
@@ -194,6 +209,9 @@ PendingDBRequest_deinit :: proc(request: PendingDBRequest) {
 RouterPeerSession :: struct {
 	transport:                 common.TransportState,
 	clientNickname:            string,
+	// Protocol 50 (#86): the device that signs in, from ClientHello, and the account it names in
+	// ClientAuthRequest (zero until then).
+	clientDeviceKey:           common.DevicePublicKeyBytes,
 	clientIdentityPublicKey:   common.IdentityPublicKeyBytes,
 	clientEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
 	serverIdentityPublicKey:   common.IdentityPublicKeyBytes,
@@ -238,7 +256,25 @@ RouterPeerSession :: struct {
 	adminRemovals:             int,
 	// Protocol 48 (#267): the requests about message reports this session may still send
 	// (MainRouterState_takeMessageReportRequest).
-	messageReportRequests:     MessageReportRequestBucket,
+	messageReportRequests:     RequestBucket,
+	// Protocol 50 (#86, router_devices.odin): the rest of ClientAuthRequest's claims, and the
+	// device lists that the session brought to sign in (owned), which are stored with an account
+	// that it creates later.
+	registering:               bool,
+	renameAccount:             bool,
+	deviceLists:               [dynamic][]u8,
+	// The session got ServerDeviceListRequired and may send only ClientStoreDeviceLists and Ping:
+	// since when, and whether some are in the database now.
+	isBringingLists:           bool,
+	bringingListsSince:        time.Tick,
+	deviceListsInFlight:       bool,
+	// How many ClientStoreDeviceLists it sent: until it signed in all of them, and then those in
+	// the minute that started at deviceListWindow.
+	deviceListPackets:         int,
+	deviceListWindow:          time.Tick,
+	// Its ClientFetchDeviceLists, and whether it confirmed its sign-in number: once.
+	deviceListFetches:         RequestBucket,
+	signInConfirmed:           bool,
 }
 
 @(private)
@@ -281,6 +317,7 @@ RouterPeerSession_init :: proc() -> RouterPeerSession {
 
 RouterPeerSession_deinit :: proc(session: ^RouterPeerSession) {
 	delete(session.clientNickname)
+	common.deviceListsDelete(&session.deviceLists)
 	common.TransportState_deinit(&session.transport)
 	RouterPeerSession_wipeHandshakeSecrets(session)
 	session^ = {}
@@ -340,6 +377,9 @@ MainRouterState :: struct {
 	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
 	// buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
+	// Protocol 49 (router_encryption_keys.odin): what each device published last and how many
+	// changes it has left, in memory only.
+	encryptionKeyChanges:     map[EncryptionKeyDevice]EncryptionKeyChanges,
 	// Protocol 36 (video.odin): the video settings, streams, subscriptions and the allocator.
 	video:                    VideoRouterState,
 	// Video datagrams that reached the router. The network thread's relay consumes channel 3,
@@ -362,6 +402,7 @@ MainRouterState_init :: proc(pm: ^ProcessManager) -> MainRouterState {
 		pendingInviteCodes      = make(map[u64]common.InviteCodeBytes),
 		attachments             = RouterAttachmentState_init(),
 		registrationAddresses   = make(map[RegistrationAddress]RegistrationAddressEntry),
+		encryptionKeyChanges    = make(map[EncryptionKeyDevice]EncryptionKeyChanges),
 		video                   = VideoRouterState_init(),
 	}
 
@@ -404,6 +445,7 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	MainRouterState_wipeInviteCodes(state)
 	delete(state.pendingInviteCodes)
 	delete(state.registrationAddresses)
+	delete(state.encryptionKeyChanges)
 	MainRouterState_voiceFreeState(state)
 	VideoRouterState_deinit(&state.video)
 	RouterAttachmentState_deinit(&state.attachments)
@@ -500,8 +542,9 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// 30) a message edit or delete, whose readers must hear of it, (#165, #166) the
 		// identity statement, which may have created an account or declined a request that
 		// others must hear of, (protocol 47, #113) an action on an account: a kick or a ban
-		// that the moderation log lists must also end the account's sessions, and (protocol 48,
-		// #267) a message report, whose handlers must hear of it. Each carries the
+		// that the moderation log lists must also end the account's sessions, (protocol 48, #267)
+		// a message report, whose handlers must hear of it, and (protocol 50, #86) a device
+		// list, which must end the sessions of a removed device. Each carries the
 		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
@@ -516,7 +559,8 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .MessageChange &&
 		   request.requestType != .AdminUserAction &&
 		   request.requestType != .MessageReport &&
-		   request.requestType != .RoomLogRepair {
+		   request.requestType != .RoomLogRepair &&
+		   request.requestType != .Devices {
 			append(&requestIDs, requestID)
 		}
 	}
@@ -541,14 +585,16 @@ RouterPacketForm :: enum u8 {
 // sign-in's answer (ServerAuthSuccess, ServerRegistrationRequired, ServerAuthFailure) first. A
 // session that ended keeps its keys until it is removed (phase Failed), and falls back to
 // nothing at all: its peer has had its last words, and anything more could only go out
-// readable. A session marked signed in or registering without keys is a bug, and sends nothing.
+// readable. A session marked signed in, registering or bringing lists without keys is a bug, and
+// sends nothing.
 RouterPeerSession_packetForm :: proc(session: ^RouterPeerSession) -> RouterPacketForm {
 	if common.TransportState_canEncrypt(&session.transport) {
 		return .Sealed
 	}
 	if common.TransportState_hasKeys(&session.transport) ||
 	   session.isAuthenticated ||
-	   session.isRegistering {
+	   session.isRegistering ||
+	   session.isBringingLists {
 		return .Unsendable
 	}
 	return .Plaintext
@@ -704,6 +750,7 @@ MainRouterState_protocolViolation :: proc(
 		session.transport.phase = .Failed
 		session.isAuthenticated = false
 		session.isRegistering = false
+		session.isBringingLists = false
 		MainRouterState_setPeerSession(state, peerID, session)
 		// The session no longer counts as online, and its later disconnect event will not
 		// see it as authenticated, so presence, voice and transfers must be settled here.
@@ -766,6 +813,8 @@ MainRouterState_sendAuthSuccess :: proc(
 // roleIDs (borrowed): other sessions get its full UserSummary before its presence
 // (MainRouterState_announceNewAccount), so no directory holds a stub without its restriction,
 // identity key or roles.
+//
+// device (borrowed, protocol 50) is what the sign-in's answer says about the device.
 MainRouterState_completeAuthentication :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -781,6 +830,7 @@ MainRouterState_completeAuthentication :: proc(
 	attachmentUsedBytes := u64(0),
 	created := false,
 	roleIDs: []int = nil,
+	device := common.SignInDevice{},
 	sendAuthSuccess: MainRouterAuthSuccessSender = MainRouterState_sendAuthSuccess,
 ) {
 	if session, sessionOK := &state.peerSessions[peerID]; !sessionOK || session.isAuthenticated {
@@ -809,6 +859,7 @@ MainRouterState_completeAuthentication :: proc(
 				maxPacketsPerSecond = pm.config.videoMaxPacketsPerSecond,
 				maxKbps = pm.config.videoMaxKbpsPerSession,
 			},
+			device = device,
 		},
 	) {
 		MainRouterState_protocolViolation(pm, state, peerID, "Failed to send auth success")
@@ -836,6 +887,9 @@ MainRouterState_completeAuthentication :: proc(
 	// Counted before this session joins, so only a user's first session announces them.
 	wasOnline := MainRouterState_isUserOnline(state, userID)
 	session.isAuthenticated = true
+	session.isBringingLists = false
+	session.deviceListPackets = 0
+	common.deviceListsDelete(&session.deviceLists)
 	session.authenticatedUserID = userID
 	session.permissions = permissions
 	// The voice halves move to the network thread's relay (Q8). Taken from this copy before it
@@ -992,6 +1046,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		if !ok {
 			continue
 		}
+		MainRouterState_settleEncryptionKeyChange(state, request.keyChange, stored = false)
 
 		switch request.requestType {
 		case .ResolveUserIdentity:
@@ -1065,8 +1120,15 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			state.video.loadPending = false
 		case .Attachment:
 			MainRouterState_attachmentDatabaseFailed(pm, state, request)
-		case .MessageChange, .RoomLogRepair, .AdminUserAction, .MessageReport:
-			if _, live := attachmentSession(state, request.peerID, request.sessionID); live {
+		case .MessageChange,
+		     .RoomLogRepair,
+		     .AdminUserAction,
+		     .MessageReport,
+		     .Devices:
+			// A confirmed sign-in number is never answered (MainRouterState_handleDevicesResult).
+			isConfirmation := request.devicesAction == .ConfirmSignIn
+			_, live := attachmentSession(state, request.peerID, request.sessionID)
+			if live && !isConfirmation {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
 		case .RoomKeyRequestCheck, .RejectRoomKeyEnvelope:
@@ -1181,7 +1243,7 @@ MainRouterState_handleClientHello :: proc(
 	}
 
 	session.clientNickname = strings.clone(req.nickname)
-	session.clientIdentityPublicKey = req.clientIdentityPublicKey
+	session.clientDeviceKey = req.clientDeviceKey
 	session.clientEphemeralPublicKey = req.clientEphemeralPublicKey
 	session.clientKemPublicKey = req.clientKemPublicKey
 	session.serverKemCiphertext = kemCiphertext
@@ -1220,7 +1282,7 @@ MainRouterState_handleClientHello :: proc(
 	serverHelloProof := common.buildServerHelloProof(
 		session.sessionID,
 		session.clientNickname,
-		session.clientIdentityPublicKey,
+		session.clientDeviceKey,
 		session.clientEphemeralPublicKey,
 		session.clientKemPublicKey,
 		session.serverIdentityPublicKey,
@@ -1285,15 +1347,16 @@ MainRouterState_handleClientAuthRequest :: proc(
 		session.sessionID,
 		session.authChallenge,
 		session.clientNickname,
-		session.clientIdentityPublicKey,
+		session.clientDeviceKey,
 		session.clientEphemeralPublicKey,
 		session.clientKemPublicKey,
 		session.serverIdentityPublicKey,
 		session.serverEphemeralPublicKey,
 		session.serverKemCiphertext,
+		req.claims,
 	)
 	if !common.verifyClientAuthRequestSignature(
-		session.clientIdentityPublicKey,
+		session.clientDeviceKey,
 		clientAuthProof,
 		req,
 	) {
@@ -1318,7 +1381,7 @@ MainRouterState_handleClientAuthRequest :: proc(
 	serverHelloProof := common.buildServerHelloProof(
 		session.sessionID,
 		session.clientNickname,
-		session.clientIdentityPublicKey,
+		session.clientDeviceKey,
 		session.clientEphemeralPublicKey,
 		session.clientKemPublicKey,
 		session.serverIdentityPublicKey,
@@ -1345,22 +1408,19 @@ MainRouterState_handleClientAuthRequest :: proc(
 	common.TransportState_activate(&session.transport, session.sessionID, keys, .Trusted)
 	common.DirectionalTransportKeys_wipe(&keys)
 	RouterPeerSession_wipeHandshakeSecrets(&session)
+	// The device signed them (protocol 50).
+	session.clientIdentityPublicKey = req.claims.accountKey
+	session.registering = req.claims.registering
+	session.renameAccount = req.claims.renameAccount
 	// Stored before anything can be sent: from here on every answer is sealed (protocol 46),
 	// the first of them with sequence 0.
 	MainRouterState_setPeerSession(state, peerID, session)
-	MainRouterState_enqueueChannelDatabaseRequest(
-		pm,
-		state,
-		peerID,
-		common.DatabaseUserIdentityRequest {
-			nickname = strings.clone(session.clientNickname),
-			publicKey = session.clientIdentityPublicKey,
-			adminPublicKey = state.adminPublicKey,
-			hasAdminPublicKey = state.hasAdminPublicKey,
-			registering = req.registering,
-		},
-		MainRouterState_identityPendingRequest(session),
-	)
+	if !DEVICE_LISTS_ENABLED &&
+	   session.clientDeviceKey != common.DevicePublicKeyBytes(session.clientIdentityPublicKey) {
+		MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
+		return
+	}
+	MainRouterState_askForAccount(pm, state, peerID, session.registering)
 }
 
 // The refusal for a chat message to a voice-only room (protocol 14). The post statement checks
@@ -1522,9 +1582,10 @@ MainRouterState_handleClientChatMessage :: proc(
 }
 
 // The router's check of a sealed room message (pure but for the server key): no content, a
-// set client message ID, at most SEALED_ROOM_MESSAGE_MAX_BYTES of valid structure, and a
-// signature by senderIdentityPublicKey over this server, the room, senderUserID, its chain
-// position and the client message ID. The result borrows req.sealed.
+// set client message ID, at most SEALED_ROOM_MESSAGE_MAX_BYTES of valid structure in the version
+// clients seal today (protocol 49: only it commits to the message key; stored version 1 messages
+// are still delivered), and a signature by senderIdentityPublicKey over this server, the room,
+// senderUserID, its chain position and the client message ID. The result borrows req.sealed.
 MainRouterState_checkSealedRoomMessage :: proc(
 	state: ^MainRouterState,
 	req: common.ClientChatMessagePayload,
@@ -1541,7 +1602,7 @@ MainRouterState_checkSealedRoomMessage :: proc(
 		return {}, false
 	}
 	decoded, decodeErr := common.decodeSealedRoomMessage(req.sealed)
-	if decodeErr != .None {
+	if decodeErr != .None || decoded.version != common.SEALED_ROOM_MESSAGE_VERSION {
 		return {}, false
 	}
 	verifyErr := common.verifyRoomMessageSignature(
@@ -1637,11 +1698,14 @@ MainRouterState_authenticatedUserForAdminRequest :: proc(
 	return session.authenticatedUserID, true
 }
 
+// The name's characters are common.nameProblem's. Cleaning a description that is not UTF-8 would
+// make three bytes of each wrong one, past the limit.
 MainRouterState_hasValidRoomMetadata :: proc(name: string, description: string) -> bool {
 	return(
 		len(name) >= 1 &&
 		len(name) <= common.ROOM_NAME_MAX_BYTES &&
-		len(description) <= common.ROOM_DESCRIPTION_MAX_BYTES \
+		len(description) <= common.ROOM_DESCRIPTION_MAX_BYTES &&
+		utf8.valid_string(description) \
 	)
 }
 
@@ -1662,6 +1726,11 @@ MainRouterState_handleClientCreateRoom :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room metadata")
 		return
 	}
+	if problem := common.nameProblem(req.name); len(problem) > 0 {
+		MainRouterState_sendProtocolError(pm, state, peerID, problem)
+		return
+	}
+	common.normalizeReason(&req.description)
 	// Protocol 18: encrypting a room anyone joins protects nothing (e2ee-design.md 6.1).
 	if req.encrypted && req.access == .Public {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTED_ROOM_PUBLIC_MESSAGE)
@@ -1714,6 +1783,11 @@ MainRouterState_handleClientEditRoom :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room edit")
 		return
 	}
+	if problem := common.nameProblem(req.name); len(problem) > 0 {
+		MainRouterState_sendProtocolError(pm, state, peerID, problem)
+		return
+	}
+	common.normalizeReason(&req.description)
 	userID, ok := MainRouterState_authenticatedUserForAdminRequest(pm, state, peerID)
 	if !ok {
 		return
@@ -1876,6 +1950,12 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientAdminSetUserRoles(pm, state, peerID, packet.payload)
 	case .ClientPublishEncryptionKey:
 		MainRouterState_handleClientPublishEncryptionKey(pm, state, peerID, packet.payload)
+	case .ClientConfirmSignIn:
+		MainRouterState_handleClientConfirmSignIn(pm, state, peerID, packet.payload)
+	case .ClientStoreDeviceLists:
+		MainRouterState_handleClientStoreDeviceLists(pm, state, peerID, packet.payload)
+	case .ClientFetchDeviceLists:
+		MainRouterState_handleClientFetchDeviceLists(pm, state, peerID, packet.payload)
 	case .ClientFetchUserKeys:
 		MainRouterState_handleClientFetchUserKeys(pm, state, peerID, packet.payload)
 	case .ClientFetchUserKeyDigests:
@@ -2058,8 +2138,13 @@ MainRouterState_handleNetworkDataReceived :: proc(
 	// sends nothing larger than PRE_AUTH_PACKET_MAX_BYTES; refuse more before decoding it.
 	// ENet reassembles fragments up to its own much larger limit, so this is the bound.
 	session, ok := MainRouterState_getPeerSession(state, msg.peerId)
+	// One that was asked for its device lists (protocol 50) sends a few of those.
 	inHandshake := !ok || (!session.isAuthenticated && !session.isRegistering)
-	if inHandshake && len(msg.data) > common.PRE_AUTH_PACKET_MAX_BYTES {
+	sizeMax := common.PRE_AUTH_PACKET_MAX_BYTES
+	if ok && session.isBringingLists {
+		sizeMax = common.DEVICE_LIST_SIGN_IN_PACKET_MAX_BYTES
+	}
+	if inHandshake && len(msg.data) > sizeMax {
 		MainRouterState_protocolViolation(pm, state, msg.peerId, "Handshake packet too large")
 		return
 	}
@@ -2082,6 +2167,10 @@ MainRouterState_handleNetworkDataReceived :: proc(
 	}
 	if session.isRegistering {
 		MainRouterState_handleRegisteringPacket(pm, state, msg.peerId, packet)
+		return
+	}
+	if session.isBringingLists {
+		MainRouterState_handleBringingListsPacket(pm, state, msg.peerId, packet)
 		return
 	}
 
@@ -2167,6 +2256,8 @@ MainRouterState_handleDatabaseResult :: proc(
 		if response.success && identityOK {
 			// #165: approvers hear of a server decline whether or not the applicant stayed.
 			MainRouterState_noteServerDeclinedRequest(pm, state, identity)
+			// Protocol 50: so must others hear of the lists that it brought.
+			MainRouterState_devicesChanged(pm, state, identity.device.changed)
 		}
 		if !MainRouterState_identityRequestIsLive(state, request) {
 			// #166: the session that asked is gone; an account it created is still announced.
@@ -2186,6 +2277,15 @@ MainRouterState_handleDatabaseResult :: proc(
 				)
 			}
 			return
+		}
+		if response.success && identityOK && identity.device.status != .Accepted {
+			MainRouterState_handleDeviceNotAccepted(pm, state, request.peerID, identity.device)
+			return
+		}
+		if session, sessionOK := &state.peerSessions[request.peerID]; sessionOK {
+			// The device is in, or the sign-in fails for another reason.
+			session.isBringingLists = false
+			session.deviceListsInFlight = false
 		}
 		if session, sessionOK := MainRouterState_getPeerSession(state, request.peerID);
 		   sessionOK && session.isRegistering {
@@ -2240,7 +2340,10 @@ MainRouterState_handleDatabaseResult :: proc(
 			identity.attachmentUsedBytes,
 			identity.created,
 			identity.roleIds[:],
+			identity.device.signIn,
 		)
+	case .Devices:
+		MainRouterState_handleDevicesResult(pm, state, request, response)
 	case .ListRooms:
 		roomList, roomListOK := response.result.(common.DatabaseRoomListResult)
 		if MainRouterState_databaseFailed(pm, state, request.peerID, response, roomListOK) {
@@ -2909,6 +3012,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 		if time.tick_since(lastRegistrationSweep) >= time.Second {
 			lastRegistrationSweep = time.tick_now()
 			MainRouterState_expireRegisteringSessions(pm, &routerState, lastRegistrationSweep)
+			MainRouterState_expireBringingLists(pm, &routerState, lastRegistrationSweep)
 			// #105, #258: forget addresses whose buckets are full again.
 			MainRouterState_pruneRegistrationAddresses(
 				&routerState,

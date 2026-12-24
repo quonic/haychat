@@ -1046,7 +1046,7 @@ testDirectMessageSQLChecksRecipientInOneStatement :: proc(t: ^testing.T) {
 		strings.contains(
 			DATABASE_POST_DIRECT_MESSAGE_SQL,
 			"FROM recipient WHERE (SELECT ok FROM allowed) AND (SELECT ok FROM bind_ok) " +
-			"AND NOT EXISTS (SELECT 1 FROM " +
+			"AND NOT EXISTS (SELECT 1 FROM outdated) AND NOT EXISTS (SELECT 1 FROM " +
 			DATABASE_USED_DIRECT_EDITS_SQL +
 			" e WHERE e.sender_user_id = $1::bigint",
 		),

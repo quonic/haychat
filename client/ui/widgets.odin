@@ -35,7 +35,7 @@ label :: proc(
 	case .Right:
 		x += r.w - size.x
 	}
-	automationText(ctx, r, str)
+	automationText(ctx, r, text.str)
 	pushClip(ctx, r)
 	drawText(ctx, text, Vec2{x, r.y + (r.h - height) / 2}, color)
 	popClip(ctx)
@@ -54,29 +54,43 @@ labelFitted :: proc(
 		return
 	}
 	text := textGet(ctx, 0, font, str)
+	automationText(ctx, r, text.str)
 	if textSize(text).x > r.w {
-		text = textGet(ctx, 0, font, textFitted(ctx, font, str, r.w))
+		text = textGet(ctx, 0, font, textFitted(ctx, font, text.str, r.w))
 	}
 	height := max(textSize(text).y, lineHeight(ctx, font))
-	automationText(ctx, r, str)
 	pushClip(ctx, r)
 	drawText(ctx, text, Vec2{r.x, r.y + (r.h - height) / 2}, color)
 	popClip(ctx)
 }
 
 // Measures text wrapped to width, for laying out multi-line labels.
-wrappedTextHeight :: proc(ctx: ^Context, str: string, width: f32, font: FontID = .Regular) -> f32 {
-	return textHeight(ctx, textGet(ctx, 0, font, str, width))
+wrappedTextHeight :: proc(
+	ctx: ^Context,
+	str: string,
+	width: f32,
+	font: FontID = .Regular,
+	kind := TextKind.Sentence,
+) -> f32 {
+	return textHeight(ctx, textGet(ctx, 0, font, str, width, kind))
 }
 
 // Draws text wrapped to the width of r, starting at its top.
-wrappedLabel :: proc(ctx: ^Context, r: Rect, str: string, color: Color, font: FontID = .Regular) {
+wrappedLabel :: proc(
+	ctx: ^Context,
+	r: Rect,
+	str: string,
+	color: Color,
+	font: FontID = .Regular,
+	kind := TextKind.Sentence,
+) {
 	if len(str) == 0 {
 		return
 	}
-	automationText(ctx, r, str)
+	text := textGet(ctx, 0, font, str, r.w, kind)
+	automationText(ctx, r, text.str)
 	pushClip(ctx, r)
-	drawText(ctx, textGet(ctx, 0, font, str, r.w), Vec2{r.x, r.y}, color)
+	drawText(ctx, text, Vec2{r.x, r.y}, color)
 	popClip(ctx)
 }
 
@@ -167,7 +181,7 @@ drawTooltip :: proc(ctx: ^Context) {
 	if len(ctx.tooltip.text) == 0 {
 		return
 	}
-	text := textGet(ctx, 0, .Regular, ctx.tooltip.text)
+	text := textGet(ctx, 0, .Regular, ctx.tooltip.text, kind = .Lines)
 	size := textSize(text)
 	padding := dp(ctx, 6)
 	anchor := ctx.tooltip.anchor

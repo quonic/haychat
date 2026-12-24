@@ -133,13 +133,19 @@ MainRouterState_handleClientAdminRenameUser :: proc(
 ) {
 	req: common.ClientAdminRenameUserPayload
 	defer common.ClientAdminRenameUserPayload_deinit(&req)
-	// The same length rule as ClientHello; empty keeps the name and changes only the lock.
-	if cbor.unmarshal(payload, &req) != nil ||
-	   req.userId <= 0 ||
-	   (len(req.nickname) > 0 &&
-			   (len(req.nickname) < common.NICKNAME_MIN_BYTES ||
-					   len(req.nickname) > common.NICKNAME_MAX_BYTES)) {
+	if cbor.unmarshal(payload, &req) != nil || req.userId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
+		return
+	}
+	// Empty keeps the name and changes only the lock.
+	if len(req.nickname) > 0 && !common.nicknameIsValid(req.nickname) {
+		problem := common.nameProblem(req.nickname)
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			len(problem) > 0 ? problem : ADMIN_INVALID_REQUEST_MESSAGE,
+		)
 		return
 	}
 	MainRouterState_enqueueAdminUserAction(
@@ -170,6 +176,7 @@ MainRouterState_handleClientAdminKickUser :: proc(
 	if !MainRouterState_allowAdminRemoval(pm, state, peerID) {
 		return
 	}
+	common.normalizeReason(&req.reason)
 	MainRouterState_enqueueAdminUserAction(
 		pm,
 		state,
@@ -177,7 +184,7 @@ MainRouterState_handleClientAdminKickUser :: proc(
 		.Kick,
 		req.userId,
 		false,
-		reason = common.adminReasonNormalized(req.reason),
+		reason = req.reason,
 	)
 }
 
@@ -198,6 +205,7 @@ MainRouterState_handleClientAdminBanUser :: proc(
 	if !MainRouterState_allowAdminRemoval(pm, state, peerID) {
 		return
 	}
+	common.normalizeReason(&req.reason)
 	// Whether a ban needs a reason depends on the requester's role, which the statement knows.
 	// An unban's is only written to the moderation log.
 	MainRouterState_enqueueAdminUserAction(
@@ -207,7 +215,7 @@ MainRouterState_handleClientAdminBanUser :: proc(
 		.Ban,
 		req.userId,
 		req.banned,
-		reason = common.adminReasonNormalized(req.reason),
+		reason = req.reason,
 	)
 }
 
@@ -481,10 +489,8 @@ MainRouterState_broadcastUserUpdated :: proc(
 	)
 }
 
-// Ends every authenticated session of userID: each gets ServerSessionEnded{kind, reason}, leaves
-// voice, stops counting as authenticated, and is disconnected; then the user is announced
-// offline once. Pending database answers for those sessions are dropped, so nothing else is sent
-// to a session after its ServerSessionEnded.
+// Ends every authenticated session of userID with ServerSessionEnded{kind, reason}
+// (MainRouterState_endSessions).
 MainRouterState_endUserSessions :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -501,23 +507,39 @@ MainRouterState_endUserSessions :: proc(
 			append(&peerIDs, peerID)
 		}
 	}
-	if len(peerIDs) == 0 {
-		return 0
-	}
+	MainRouterState_endSessions(
+		pm,
+		state,
+		userID,
+		peerIDs[:],
+		.ServerSessionEnded,
+		common.ServerSessionEndedPayload{kind = kind, reason = reason},
+	)
+	return len(peerIDs)
+}
 
+// Ends these authenticated sessions of userID: each gets the message, leaves voice, stops counting
+// as authenticated, and is disconnected; then the user is announced offline once, unless another
+// session of theirs is left. Pending database answers for those sessions are dropped, so nothing
+// else is sent to a session after its message.
+MainRouterState_endSessions :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	userID: int,
+	peerIDs: []u32,
+	messageType: common.MessageType,
+	payload: any,
+) {
+	if len(peerIDs) == 0 {
+		return
+	}
 	nickname: string
 	for peerID in peerIDs {
 		if len(nickname) == 0 {
 			session, _ := MainRouterState_getPeerSession(state, peerID)
 			nickname = strings.clone(session.clientNickname)
 		}
-		MainRouterState_sendPeerMessage(
-			pm,
-			state,
-			peerID,
-			.ServerSessionEnded,
-			common.ServerSessionEndedPayload{kind = kind, reason = reason},
-		)
+		MainRouterState_sendPeerMessage(pm, state, peerID, messageType, payload)
 		// While the session still exists and is authenticated, so the other participants keep
 		// its nickname and it is skipped.
 		MainRouterState_voiceLeave(pm, state, peerID, skipSelf = true)
@@ -531,7 +553,6 @@ MainRouterState_endUserSessions :: proc(
 	}
 	defer delete(nickname)
 	MainRouterState_noteSessionEnded(pm, state, peerIDs[0], userID, nickname)
-	return len(peerIDs)
 }
 
 MainRouterState_handleAdminUserResult :: proc(

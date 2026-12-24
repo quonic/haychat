@@ -4,6 +4,7 @@ import "../common"
 import "core:crypto"
 import "core:crypto/mlkem"
 import "core:fmt"
+import "core:math"
 import "core:math/rand"
 import "core:slice"
 import "core:strconv"
@@ -42,6 +43,16 @@ import "core:time/datetime"
 //   count of used positions cannot be trusted and the next message starts a new chain. A refusal
 //   that names no message can only be a key envelope's: it concerns what is queued in the rooms
 //   whose chain is being distributed, and never a message in flight.
+// - A refused key (protocol 49, seal_refused.odin): the server stores no envelope with a wrap for
+//   an outdated key and names the accounts (State_roomChainsSealRefused). Their bundles are
+//   fetched and the same chain is sealed again: no message was sent on it yet. An account named
+//   SEAL_TRIES_MAX times gets no wrap in the next one and asks for the chain later, so one
+//   member cannot stop a room. This account itself always gets one: the queue waits for its own
+//   copy to come back. While the server still refuses its key (another profile of the account
+//   keeps publishing another key), the chain waits until this profile's bundle may go out
+//   again, at most ROOM_OWN_KEY_WAITS_MAX times, and then the queue goes back to the draft. An
+//   answer to a key request or a forward is tried SEAL_TRIES_MAX times, then dropped: its
+//   requester asks again.
 // - Receiving: a distribution is opened only when the verified log shows its sender as a member
 //   of its epoch, with the sender's pinned identity key (this profile's own for itself, else the
 //   pin, else the identity the verified log names) and this profile's encryption key; its chain
@@ -53,13 +64,16 @@ import "core:time/datetime"
 //   is past the message's index, is dropped and its envelope rejected
 //   (ClientRejectRoomKeyEnvelope: the server takes this account off its wraps, so the next copy
 //   is stored), and so is an envelope addressed to this account that does not open or that it
-//   may not take. The message waits for another copy: after ROOM_CHAIN_RETRY_DELAYS_MS the
+//   may not take. (Not one whose wrap names a key of this account that this profile does not
+//   have, protocol 49: another device may have that key. The chain is only asked for.) The
+//   message waits for another copy: after ROOM_CHAIN_RETRY_DELAYS_MS the
 //   room's envelopes are fetched and the chain requested again, at most ROOM_CHAIN_RETRIES_MAX
 //   times per chain and session, and at most ROOM_CHAIN_REJECTS_MAX rejects per chain go out,
 //   so a hostile member cannot make the client loop. A rejected envelope is never opened
 //   again, and a reject is logged (stderr, no key material), never reported to anyone.
 // - Opening a message: decode, the chain from the key store, the message key at its index,
-//   the signature against the sender's pin, then the body. A missing chain waits ("Waiting for
+//   the signature against the sender's pin, the message's commitment to its key (version 2,
+//   protocol 49), then the body. A missing chain waits ("Waiting for
 //   this message's key from <sender>"): the client fetches its envelopes once per session and
 //   then asks the sender (ClientRequestRoomKey). Every other failure is final, shown ("This
 //   message could not be decrypted"), and never retried with other keys. A later message with
@@ -85,6 +99,17 @@ import "core:time/datetime"
 ROOM_WAITING_FOR_KEY_FORMAT :: "Waiting for this message's key from %s"
 ROOM_NOT_A_LOG_MEMBER_NOTE :: "You are not a member of this room's member list"
 ROOM_NO_ENCRYPTION_KEY_NOTE :: "This profile has no valid encryption key"
+ROOM_KEY_LEFT_OUT_FORMAT ::
+	"%s cannot read new messages in this room yet. Their encryption key could not be used."
+ROOM_KEY_LEFT_OUT_NAMES_MAX :: 3
+ROOM_OWN_KEY_REFUSED_TEXT ::
+	"Not sent: the server keeps refusing your encryption key. This happens when your account is " +
+	"also open somewhere else with a key of its own. Try again in a minute."
+// How often one chain waits for this account's own key (State_e2eePublishLater).
+ROOM_OWN_KEY_WAITS_MAX :: 2
+// After this many envelopes for one chain an account is left out the first time it is named, so
+// a server that names another one each time does not get SEAL_TRIES_MAX tries for each.
+ROOM_CHAIN_DISTRIBUTION_SEALS_MAX :: 3 * common.SEAL_TRIES_MAX
 
 // Every room message must be signed by its sender (#90): one whose signature was not verified
 // against the sender's pin (or this profile's own key, or for a sealed message the identity
@@ -105,6 +130,7 @@ RoomMessageWait :: enum u8 {
 	Log, // The verified log has not reached the message's epoch yet
 	Key, // No chain key for it yet
 	Sender, // A plaintext message whose sender's identity key is being fetched
+	Cache, // It did not open, but the message cache's file, which is being read, may have it
 }
 
 RoomMessageFailure :: enum u8 {
@@ -143,6 +169,7 @@ RoomMessageEntry :: struct {
 	// Protocol 30 (message_edits.odin): the latest edit shown, the tombstone's verdict and the
 	// cached edit list.
 	edit:          MessageEditView,
+	using cached:  MessageCacheEntryView,
 }
 
 RoomMessageEntry_deinit :: proc(entry: ^RoomMessageEntry) {
@@ -232,9 +259,15 @@ RoomChainAnswer :: struct {
 
 // #78: an answer sent this session and when. The same answer goes again only after
 // ROOM_CHAIN_REANSWER_MS, so a requester that rejected a bad copy can get a good one.
+//
+// Protocol 49: sent while the server may still refuse it (it acknowledges none), refused while it
+// waits to be sealed again, and seals counts how often it was sealed for one request.
 RoomChainAnswered :: struct {
-	answer: RoomChainAnswer,
-	atMS:   i64,
+	answer:  RoomChainAnswer,
+	atMS:    i64,
+	sent:    bool,
+	refused: bool,
+	seals:   int,
 }
 
 // #78: what this session did about one chain whose copies did not check: how many envelopes
@@ -253,6 +286,14 @@ ROOM_CHAIN_RETRIES_MAX :: 3
 ROOM_CHAIN_RETRY_DELAYS_MS := [ROOM_CHAIN_RETRIES_MAX]i64{2_000, 8_000, 30_000}
 ROOM_CHAIN_REANSWER_MS :: 1_500
 
+// How often the server refused a wrap for userID's key in the current chain's distribution.
+// leftOut: the next envelopes have none for it.
+RoomChainKeyRefusal :: struct {
+	userID:  int,
+	count:   int,
+	leftOut: bool,
+}
+
 RoomChainRoom :: struct {
 	roomID:           int,
 	// The chain this session sends with (never stored, see the top of this file).
@@ -260,6 +301,17 @@ RoomChainRoom :: struct {
 	hasSending:       bool,
 	sendingEpoch:     int,
 	distribution:     RoomChainDistribution,
+	// Protocol 49, all about the current chain's distribution: how often it was sealed and to
+	// whom the last time, and the accounts whose keys the server refused.
+	distributionSeals: int,
+	sealedTo:         [dynamic]int,
+	refusals:         [dynamic]RoomChainKeyRefusal,
+	// This account's own key is still refused: when the chain is sealed again (0 when it does
+	// not wait for that), and how often it waited.
+	ownKeyDueMS:      i64,
+	ownKeyWaits:      int,
+	// Who got no wrap after a refusal, shown once the queue went out (owned, or "").
+	leftOutNote:      string,
 	// Messages waiting for the chain (owned, wiped), oldest first, and the ones sent whose
 	// echo has not arrived.
 	queued:           [dynamic]RoomChainQueued,
@@ -289,6 +341,35 @@ RoomChainRoom_dropSending :: proc(room: ^RoomChainRoom) {
 	room.hasSending = false
 	room.sendingEpoch = 0
 	room.distribution = .None
+	room.distributionSeals = 0
+	clear(&room.sealedTo)
+	clear(&room.refusals)
+	room.ownKeyDueMS = 0
+	room.ownKeyWaits = 0
+	delete(room.leftOutNote)
+	room.leftOutNote = ""
+}
+
+RoomChainRoom_leavesOut :: proc(room: RoomChainRoom, userID: int) -> bool {
+	for refusal in room.refusals {
+		if refusal.userID == userID {
+			return refusal.leftOut
+		}
+	}
+	return false
+}
+
+// userID's key was refused once more. The result is valid until the next one is added.
+@(private = "file")
+RoomChainRoom_countRefusal :: proc(room: ^RoomChainRoom, userID: int) -> ^RoomChainKeyRefusal {
+	for &refusal in room.refusals {
+		if refusal.userID == userID {
+			refusal.count += 1
+			return &refusal
+		}
+	}
+	append(&room.refusals, RoomChainKeyRefusal{userID = userID, count = 1})
+	return &room.refusals[len(room.refusals) - 1]
 }
 
 // Adds answer to the ones waiting for its requester's key, once: a requester may ask again
@@ -323,6 +404,8 @@ RoomChainRoom_deinit :: proc(room: ^RoomChainRoom) {
 	delete(room.answered)
 	delete(room.rejectedEnvelopes)
 	delete(room.retries)
+	delete(room.sealedTo)
+	delete(room.refusals)
 	room^ = {}
 }
 
@@ -417,6 +500,9 @@ RoomChainKeyOutcome :: enum u8 {
 	// Protocol 34 (#78).
 	Unchecked, // Kept until a message of the chain opens with it
 	Rejected, // Its key did not open the chain's message: dropped, the envelope rejected
+	// Protocol 49: its wrap names a key of this account that this profile does not have. Kept at
+	// the server; the chain is asked for.
+	UnknownKey,
 }
 
 RoomChainNote :: struct {
@@ -680,8 +766,40 @@ State_roomOpenEntry :: proc(
 		State_roomEntrySettleEdits(state, serverID, roomID, entry)
 		return
 	}
-	State_roomOpenEntryContent(state, serverID, roomID, keys, entry)
+	// An encrypted room's message this profile has seen before (#85), whatever the page says.
+	if !State_roomIsEncrypted(state, serverID, roomID) {
+		State_roomOpenEntryContent(state, serverID, roomID, keys, entry)
+	} else if !State_messageCacheRoomEntry(state, serverID, roomID, entry) {
+		opened: MessageCacheOpened
+		defer MessageCacheOpened_wipe(&opened)
+		State_roomOpenEntryContent(state, serverID, roomID, keys, entry, &opened)
+		entry.signedWith = opened.identityKey
+		State_messageCacheRoomOpened(state, serverID, roomID, entry, opened)
+	}
+	entry.earlierIdentity = State_messageSentEarlierIdentity(
+		state,
+		serverID,
+		roomID,
+		entry.senderId,
+		entry.signedWith,
+	)
 	State_roomEntrySettleEdits(state, serverID, roomID, entry)
+}
+
+// The room's file was read: what was opened from the page before that is compared with it.
+State_roomChainsCompareWithCache :: proc(state: ^State, serverID, roomID: int) {
+	cache := State_roomCache(state, serverID, roomID)
+	if cache == nil {
+		return
+	}
+	for &entry in cache.messages {
+		if entry.deleted || entry.security.protection != .Encrypted {
+			continue
+		}
+		if State_messageCacheRoomEntry(state, serverID, roomID, &entry) && entry.deleted {
+			State_roomEntrySettleEdits(state, serverID, roomID, &entry)
+		}
+	}
 }
 
 @(private = "file")
@@ -690,6 +808,7 @@ State_roomOpenEntryContent :: proc(
 	serverID, roomID: int,
 	keys: RoomChainKeys,
 	entry: ^RoomMessageEntry,
+	openedOut: ^MessageCacheOpened = nil,
 ) {
 	encrypted := State_roomIsEncrypted(state, serverID, roomID)
 	if len(entry.sealed) == 0 {
@@ -825,21 +944,20 @@ State_roomOpenEntryContent :: proc(
 		messageKey,
 		buffer[:],
 	)
-	if openErr == .BadCiphertext && unchecked.unchecked {
+	if roomMessageKeyIsWrong(decoded, openErr) && unchecked.unchecked {
 		State_roomChainsDropUnchecked(state, serverID, roomID, unchecked, "it does not open a message")
 		entry.security = {protection = .Pending, wait = .Key, header = header}
 		return
 	}
-	if unchecked.unchecked && (openErr == .None || openErr == .BadPadding) {
-		// The body's AEAD passed: the key is the chain's.
+	if unchecked.unchecked && roomMessageKeyIsRight(decoded, openErr) {
 		State_roomChainsKeepChecked(state, serverID, roomID, unchecked)
 	}
 	if openErr != .None {
 		// openRoomMessage checks the signature before the body: a failure at or before it is
-		// not shown, one after it (the body or its padding) is.
+		// not shown, one after it (the key, the body or its padding) is.
 		protection := RoomMessageProtection.Hidden
 		#partial switch openErr {
-		case .BadCiphertext, .BadPadding:
+		case .BadKeyCommitment, .BadCiphertext, .BadPadding:
 			protection = .Failed
 		}
 		entry.security = {
@@ -881,6 +999,13 @@ State_roomOpenEntryContent :: proc(
 	)
 	common.SealedDirectMessagePlaintext_deinit(&opened)
 	entry.security = {protection = .Encrypted, header = header}
+	if openedOut != nil {
+		openedOut^ = {
+			isSet       = true,
+			messageKey  = messageKey,
+			identityKey = senderIdentity,
+		}
+	}
 }
 
 // Opens a sealed room edit (#76 M2) like a new sealed message of the message's sender
@@ -894,6 +1019,7 @@ State_roomSealedEditOpen :: proc(
 	serverID: int,
 	check: MessageChangeCheck,
 	edit: common.MessageEdit,
+	openedOut: ^MessageCacheOpened = nil,
 ) -> MessageEditVerdict {
 	roomID := check.conversationID
 	decoded, decodeErr := common.decodeSealedRoomMessage(edit.sealed)
@@ -972,11 +1098,11 @@ State_roomSealedEditOpen :: proc(
 		messageKey,
 		buffer[:],
 	)
-	if openErr == .BadCiphertext && unchecked.unchecked {
+	if roomMessageKeyIsWrong(decoded, openErr) && unchecked.unchecked {
 		State_roomChainsDropUnchecked(state, serverID, roomID, unchecked, "it does not open an edit")
 		return {status = .Pending, header = header}
 	}
-	if unchecked.unchecked && (openErr == .None || openErr == .BadPadding) {
+	if unchecked.unchecked && roomMessageKeyIsRight(decoded, openErr) {
 		State_roomChainsKeepChecked(state, serverID, roomID, unchecked)
 	}
 	if openErr != .None {
@@ -992,6 +1118,13 @@ State_roomSealedEditOpen :: proc(
 	}
 	verdict := messageEditCheckOpened(check, edit, &opened)
 	verdict.header = header
+	if openedOut != nil {
+		openedOut^ = {
+			isSet       = true,
+			messageKey  = messageKey,
+			identityKey = identity,
+		}
+	}
 	return verdict
 }
 
@@ -1349,6 +1482,28 @@ RoomChainUncheckedKey :: struct {
 	forwarderID: int,
 }
 
+// Whether err, from opening message after its signature verified, says that the key is not the
+// message's. Since version 2 (protocol 49) a message commits to its key, so a body that does not
+// open after that is the sender's doing; version 1 cannot tell the two apart.
+roomMessageKeyIsWrong :: proc(message: common.SealedRoomMessage, err: common.E2EEError) -> bool {
+	return(
+		err == .BadKeyCommitment ||
+		(err == .BadCiphertext && message.version == common.SEALED_ROOM_MESSAGE_V1_VERSION) \
+	)
+}
+
+// Whether err, from opening message after its signature verified, says that the key is the
+// message's: the commitment held (version 2), or the body's AEAD did (version 1).
+roomMessageKeyIsRight :: proc(message: common.SealedRoomMessage, err: common.E2EEError) -> bool {
+	#partial switch err {
+	case .None, .BadPadding:
+		return true
+	case .BadCiphertext:
+		return !roomMessageKeyIsWrong(message, err)
+	}
+	return false
+}
+
 @(private = "file")
 State_roomChainsNowMS :: proc(state: ^State) -> i64 {
 	if state.roomChainNowOverrideMS != 0 {
@@ -1540,14 +1695,21 @@ State_roomChainsRetrySetup :: proc(state: ^State) {
 			continue
 		}
 		for &room in chains.rooms {
-			if room.setupRetry.dueMS == 0 || E2EERetry_paused(room.setupRetry, nowMS) {
-				continue
+			ownKeyDue := room.ownKeyDueMS != 0 && nowMS >= room.ownKeyDueMS
+			setupDue := room.setupRetry.dueMS != 0 && !E2EERetry_paused(room.setupRetry, nowMS)
+			if ownKeyDue {
+				// State_e2eeTick sent the bundle again.
+				room.ownKeyDueMS = 0
 			}
-			room.setupRetry.dueMS = 0
-			if room.distribution == .Sent {
-				room.distribution = .None
+			if setupDue {
+				room.setupRetry.dueMS = 0
+				if room.distribution == .Sent {
+					room.distribution = .None
+				}
 			}
-			append(&due, [2]int{chains.serverID, room.roomID})
+			if ownKeyDue || setupDue {
+				append(&due, [2]int{chains.serverID, room.roomID})
+			}
 		}
 	}
 	for item in due {
@@ -1575,7 +1737,10 @@ State_roomKeyRetryText :: proc(state: ^State, serverID, roomID: int) -> string {
 	   index >= 0 && room.hasSending && room.distribution == .None {
 		failures = max(failures, state.e2ee[index].keyRetry.failures)
 	}
-	return failures >= E2EE_RETRY_NOTE_AFTER ? ROOM_KEY_RETRY_TEXT : ""
+	if failures >= E2EE_RETRY_NOTE_AFTER || room.ownKeyDueMS != 0 {
+		return ROOM_KEY_RETRY_TEXT
+	}
+	return ""
 }
 
 // ── Receiving distributions ──────────────────────────────────────
@@ -1685,7 +1850,7 @@ State_roomChainsTakeEnvelope :: proc(
 			},
 			signerIdentity,
 			keys.ownKeyPair,
-			envelope.wrap,
+			common.RoomKeyEnvelope_ownWrap(envelope^),
 			keys.ownKEMKey,
 		)
 	} else {
@@ -1701,13 +1866,16 @@ State_roomChainsTakeEnvelope :: proc(
 			signerIdentity,
 			keys.ownUserID,
 			keys.ownKeyPair,
-			envelope.wrap,
+			common.RoomKeyEnvelope_ownWrap(envelope^),
 			keys.ownKEMKey,
 		)
 	}
 	defer crypto.zero_explicit(&distribution, size_of(distribution))
 	if err == .NoWrapForRecipient {
 		return .NotForMe, .None
+	}
+	if err == .UnknownWrapKey {
+		return .UnknownKey, .None
 	}
 	if err != .None {
 		// Addressed to this account and it does not open (a wrap for an older encryption key,
@@ -1985,8 +2153,11 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 	room := State_roomChainRoom(state, serverID, roomID)
 	nowMS := State_roomChainsNowMS(state)
 	for done in room.answered {
-		// #78: the same answer again only after a while, for a requester that rejected a copy.
-		if done.answer == answer && nowMS - done.atMS < ROOM_CHAIN_REANSWER_MS {
+		// #78: the same answer again only after a while, for a requester that rejected a copy;
+		// at once when the server did not take the last one (protocol 49).
+		if done.answer == answer &&
+		   !done.refused &&
+		   nowMS - done.atMS < ROOM_CHAIN_REANSWER_MS {
 			return
 		}
 	}
@@ -2137,11 +2308,17 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 	for &done in room.answered {
 		if done.answer == answer {
 			done.atMS = nowMS
+			done.seals = done.refused ? done.seals + 1 : 1
+			done.refused = false
+			done.sent = true
 			answeredAgain = true
 		}
 	}
 	if !answeredAgain {
-		append(&room.answered, RoomChainAnswered{answer, nowMS})
+		append(
+			&room.answered,
+			RoomChainAnswered{answer = answer, atMS = nowMS, sent = true, seals = 1},
+		)
 	}
 	note.outcome = .Stored
 	State_roomChainNote(state, note)
@@ -2332,7 +2509,7 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 	}
 	switch room.distribution {
 	case .None:
-		if !E2EERetry_paused(room.setupRetry, State_e2eeNowMS(state)) {
+		if room.ownKeyDueMS == 0 && !E2EERetry_paused(room.setupRetry, State_e2eeNowMS(state)) {
 			State_roomChainsDistribute(state, serverID, roomID)
 		}
 		return
@@ -2406,7 +2583,11 @@ State_roomChainsDistribute :: proc(state: ^State, serverID, roomID: int) {
 	fetch := make([dynamic]int, 0, 4, context.temp_allocator)
 	for userID in members {
 		if userID == selfUserID {
+			// Always: the queue goes out when this session's own copy comes back.
 			append(&recipients, common.EnvelopeRecipient{userID, keyPair.publicKey, ownKEMKey})
+			continue
+		}
+		if RoomChainRoom_leavesOut(room^, userID) {
 			continue
 		}
 		info := State_e2eePeerKeyInfo(state, serverID, userID)
@@ -2468,6 +2649,138 @@ State_roomChainsDistribute :: proc(state: ^State, serverID, roomID: int) {
 	}
 	room = State_findRoomChains(state, serverID, roomID)
 	room.distribution = .Sent
+	room.distributionSeals += 1
+	clear(&room.sealedTo)
+	for recipient in recipients {
+		append(&room.sealedTo, recipient.userID)
+	}
+	State_roomChainsNoteLeftOut(state, serverID, room)
+}
+
+// Remembers for the user which members a refused distribution now went out without: their key is
+// not usable, or the server refused it SEAL_TRIES_MAX times.
+@(private = "file")
+State_roomChainsNoteLeftOut :: proc(state: ^State, serverID: int, room: ^RoomChainRoom) {
+	delete(room.leftOutNote)
+	room.leftOutNote = ""
+	names := make([dynamic]string, 0, 4, context.temp_allocator)
+	for refusal in room.refusals {
+		if !slice.contains(room.sealedTo[:], refusal.userID) {
+			append(&names, State_e2eeUserName(state, serverID, refusal.userID))
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	shown := names[:min(len(names), ROOM_KEY_LEFT_OUT_NAMES_MAX)]
+	who := strings.join(shown, ", ", context.temp_allocator)
+	if len(names) > len(shown) {
+		who = fmt.tprintf("%s and %d more", who, len(names) - len(shown))
+	}
+	room.leftOutNote = fmt.aprintf(ROOM_KEY_LEFT_OUT_FORMAT, who)
+}
+
+// ServerSealRefused of a room key envelope (protocol 49): the server stored nothing, because wraps
+// for the accounts userIds name outdated keys. It names the chain, which is the one this session
+// is distributing now, or one it sealed to a requester. Anything else changes nothing.
+State_roomChainsSealRefused :: proc(
+	state: ^State,
+	serverID: int,
+	refused: common.ServerSealRefusedPayload,
+) {
+	room := State_findRoomChains(state, serverID, refused.roomId)
+	if room == nil {
+		return
+	}
+	if room.hasSending &&
+	   room.distribution == .Sent &&
+	   room.sendingEpoch == refused.epoch &&
+	   room.sending.chainID == refused.chainId {
+		State_roomChainsDistributionRefused(state, serverID, room, refused.userIds[:])
+		return
+	}
+	State_roomChainsAnswerRefused(state, serverID, room, refused)
+}
+
+@(private = "file")
+State_roomChainsDistributionRefused :: proc(
+	state: ^State,
+	serverID: int,
+	room: ^RoomChainRoom,
+	userIDs: []int,
+) {
+	// No message was sent on the chain yet, so the same one is sealed again.
+	room.distribution = .None
+	roomID := room.roomID
+	selfUserID := State_selfUserID(state, serverID)
+	ownKeyWaits := false
+	outdated := make([dynamic]int, 0, len(userIDs), context.temp_allocator)
+	for userID in userIDs {
+		if !slice.contains(room.sealedTo[:], userID) || slice.contains(outdated[:], userID) {
+			continue
+		}
+		refusal := RoomChainRoom_countRefusal(room, userID)
+		if userID == selfUserID && refusal.count >= common.SEAL_TRIES_MAX {
+			// Sent again now, the bundle would be refused like before.
+			ownKeyWaits = true
+			continue
+		}
+		refusal.leftOut =
+			userID != selfUserID &&
+			(refusal.count >= common.SEAL_TRIES_MAX ||
+					room.distributionSeals >= ROOM_CHAIN_DISTRIBUTION_SEALS_MAX)
+		append(&outdated, userID)
+	}
+	if ownKeyWaits {
+		room.ownKeyWaits += 1
+		if room.ownKeyWaits > ROOM_OWN_KEY_WAITS_MAX {
+			State_roomChainsRefuseQueue(state, serverID, roomID, ROOM_OWN_KEY_REFUSED_TEXT)
+			return
+		}
+		room.ownKeyDueMS = State_e2eePublishLater(state, serverID)
+		// The others' bundles are fetched meanwhile.
+		State_e2eeKeysOutdated(state, serverID, outdated[:])
+		return
+	}
+	if len(outdated) == 0 {
+		// It names nobody this envelope was for. There is nothing to do better, so the next try
+		// waits like after any other refusal (State_roomChainsRetrySetup).
+		E2EERetry_failed(&room.setupRetry, State_e2eeNowMS(state), rand.float64())
+		return
+	}
+	State_e2eeKeysOutdated(state, serverID, outdated[:])
+	State_roomChainsPump(state, serverID, roomID)
+}
+
+@(private = "file")
+State_roomChainsAnswerRefused :: proc(
+	state: ^State,
+	serverID: int,
+	room: ^RoomChainRoom,
+	refused: common.ServerSealRefusedPayload,
+) {
+	outdated := make([dynamic]int, 0, 4, context.temp_allocator)
+	for &done in room.answered {
+		if !done.sent ||
+		   done.answer.epoch != refused.epoch ||
+		   done.answer.chainID != refused.chainId ||
+		   !slice.contains(refused.userIds[:], done.answer.requesterUserID) {
+			continue
+		}
+		done.sent = false
+		// After the last try it is dropped: a later request of the same account starts over.
+		done.refused = done.seals < common.SEAL_TRIES_MAX
+		if done.refused {
+			RoomChainRoom_addPendingAnswer(room, done.answer)
+			append(&outdated, done.answer.requesterUserID)
+		}
+	}
+	if len(outdated) == 0 {
+		return
+	}
+	roomID := room.roomID
+	State_e2eeKeysOutdated(state, serverID, outdated[:])
+	State_roomChainsAnswerPending(state, serverID, roomID)
 }
 
 // Seals and sends the queue with the current chain, in order. Each message takes the chain's
@@ -2591,6 +2904,11 @@ State_roomChainsSendQueued :: proc(state: ^State, serverID, roomID: int, now: i6
 		if room != nil && len(room.queued) == 0 {
 			room.setupRetry = {}
 			State_clearChatStatus(state)
+			if len(room.leftOutNote) > 0 {
+				State_setChatStatus(state, room.leftOutNote)
+				delete(room.leftOutNote)
+				room.leftOutNote = ""
+			}
 		}
 	}
 }
@@ -2899,6 +3217,8 @@ State_roomChainsConnectionReset :: proc(state: ^State, serverID: int) {
 			room.keysFetching = false
 			room.keysFetched = false
 			room.setupRetry = {}
+			// The next session starts with this profile's bundle.
+			room.ownKeyDueMS = 0
 			clear(&room.requested)
 			clear(&room.answered)
 			for entry in room.inFlight {
@@ -2982,10 +3302,17 @@ roomMessageDisplay :: proc(
 	return entry.content, false, ""
 }
 
-// Unix seconds of a PostgreSQL timestamptz text ("2026-11-14 21:10:51.123456+00", with an
-// optional ":MM" on the offset), or false, also when a field is out of its range: a 13th month
-// is no time, not one in the next year. Used to place member list changes among messages.
+// Unix seconds of a PostgreSQL timestamptz text (parseServerTimestampUS). Used to place member
+// list changes among messages.
 parseServerTimestampUnix :: proc(text: string) -> (seconds: i64, ok: bool) {
+	microseconds := parseServerTimestampUS(text) or_return
+	return math.floor_div(microseconds, 1_000_000), true
+}
+
+// Unix microseconds of a PostgreSQL timestamptz text ("2026-11-14 21:10:51.123456+00", with an
+// optional ":MM" on the offset), or false, also when a field is out of its range: a 13th month
+// is no time, not one in the next year.
+parseServerTimestampUS :: proc(text: string) -> (microseconds: i64, ok: bool) {
 	digits :: proc(text: string, start, count: int) -> (value: int, ok: bool) {
 		if start + count > len(text) {
 			return 0, false
@@ -3013,9 +3340,12 @@ parseServerTimestampUnix :: proc(text: string) -> (seconds: i64, ok: bool) {
 		return 0, false
 	}
 	position := 19
+	fraction, unit := 0, 100_000
 	if position < len(text) && text[position] == '.' {
 		position += 1
 		for position < len(text) && text[position] >= '0' && text[position] <= '9' {
+			fraction += int(text[position] - '0') * unit
+			unit /= 10
 			position += 1
 		}
 	}
@@ -3050,7 +3380,27 @@ parseServerTimestampUnix :: proc(text: string) -> (seconds: i64, ok: bool) {
 	dayOfYear := (153 * shiftedMonth + 2) / 5 + day - 1
 	dayOfEra := yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
 	days := era * 146097 + dayOfEra - 719468
-	return i64(days * 86400 + hour * 3600 + minute * 60 + second - offset), true
+	seconds := days * 86400 + hour * 3600 + minute * 60 + second - offset
+	return i64(seconds) * 1_000_000 + i64(fraction), true
+}
+
+// The text PostgreSQL would send for that time in UTC, as parseServerTimestampUS reads it. The
+// caller frees it.
+formatServerTimestampUS :: proc(microseconds: i64) -> string {
+	seconds := math.floor_div(microseconds, 1_000_000)
+	moment := time.unix(seconds, 0)
+	year, month, day := time.date(moment)
+	hour, minute, second := time.clock_from_time(moment)
+	return fmt.aprintf(
+		"%04d-%02d-%02d %02d:%02d:%02d.%06d+00",
+		year,
+		int(month),
+		day,
+		hour,
+		minute,
+		second,
+		microseconds - seconds * 1_000_000,
+	)
 }
 
 // A sealed message that failed before its signature was checked (log failed, sender not a

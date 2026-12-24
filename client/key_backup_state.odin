@@ -76,6 +76,8 @@ KeyBackupConfirmation :: struct {
 	losses:          [dynamic]KeyBackupLoss,
 	// Servers with saved contacts that are no longer in the list, so there is no name to show.
 	unlistedServers: int,
+	// Messages of the account that goes are kept on this device (#85), and go with it.
+	messagesKept:    bool,
 }
 
 KeyBackupConfirmation_deinit :: proc(confirmation: ^KeyBackupConfirmation) {
@@ -319,6 +321,8 @@ State_collectKeyBackup :: proc(
 	err: KeyBackupError,
 	message: string,
 ) {
+	// Every store the client did not load is read from the disk.
+	State_waitForKeyStores(state)
 	loaded := make([dynamic]^KeyStore, 0, len(state.e2ee), context.temp_allocator)
 	for &server in state.e2ee {
 		append(&loaded, &server.store)
@@ -482,6 +486,7 @@ State_keyBackupConfirmation :: proc(
 ) {
 	confirmation.contents = contents^
 	contents^ = {}
+	State_waitForKeyStores(state)
 	if !keyBackupProfileIsUsed(state.config, state.keyStoreDir) {
 		confirmation.fresh = true
 		return
@@ -516,6 +521,7 @@ State_keyBackupConfirmation :: proc(
 	}
 	if !confirmation.sameAccount {
 		confirmation.unlistedServers = keyBackupUnlistedStores(state.keyStoreDir, listed[:])
+		confirmation.messagesKept = profileHasMessageCache(State_profileDir(state))
 	}
 	return
 }
@@ -577,12 +583,16 @@ State_profileDir :: proc(state: ^State) -> string {
 // error the profile, on disk and in memory, is the old one, and its servers connect again. On
 // success state holds nothing of the old account; what was running runs again as the new one.
 State_applyKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> KeyBackupError {
-	profileDir := State_profileDir(state)
+	// Its own copy: State_replaceProfile frees the string it is borrowed from.
+	profileDir := strings.clone(State_profileDir(state))
+	defer delete(profileDir)
 	if len(profileDir) == 0 {
 		return .ProfileWriteFailed
 	}
 	wasRunning := state.networkWorker != nil
 	State_disconnectAll(state)
+	// The cache may be moved away: its files are closed, and the key stores written.
+	State_messageCacheStop(state)
 
 	locked := profileLockHeldByProcess()
 	next, err := keyBackupInstall(contents, state.config, profileDir, locked)
@@ -590,6 +600,10 @@ State_applyKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> Key
 		defer Config_deinit(&next)
 		// Usually the same directory again (keyStoreDirForProfile).
 		State_replaceProfile(state, next, keyStoreDirForProfile(profileDir, next))
+	}
+	if len(state.messageCacheDir) > 0 {
+		delete(state.messageCacheDir)
+		state.messageCacheDir = messageCacheDirForProfile(profileDir, state.config)
 	}
 	if wasRunning {
 		State_startNetwork(state, state.networkWake, state.networkWakeData)
@@ -621,9 +635,9 @@ State_disconnectAll :: proc(state: ^State) {
 // Builds state again from config, as at the start of the process, and keeps what belongs to the
 // process and not to the account: how to wake the UI loop, the window's focus, the global
 // push-to-talk monitor, the frame store and the texture caches the window draws from, the file
-// dialogs that may still be open, the link hand-off, and what the harness set up. Everything
-// else goes with State_deinit, so a field added to State is dropped unless it is named here.
-// The network must be stopped. Takes keyStoreDir.
+// dialogs that may still be open, the link hand-off, whether messages are cached, and what the
+// harness set up. Everything else goes with State_deinit, so a field added to State is dropped
+// unless it is named here. The network must be stopped. Takes keyStoreDir.
 @(private = "file")
 State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string) {
 	// Both write through the frame store, which stays.
@@ -656,6 +670,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	recordVideoNotes, videoNow := state.video.recordNotes, state.video.nowOverrideMS
 	caches := state.videoUI.caches
 	parameters := state.keyBackup.parameters
+	messageCacheDir, recordCacheNotes := state.messageCacheDir, state.messageCache.recordNotes
 	// What moves over must not be freed.
 	state.fileDialogs = nil
 	state.linkHandoffWatch = false
@@ -664,6 +679,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.voice.engineTemplate = {}
 	state.video.store = nil
 	state.videoUI.caches = nil
+	state.messageCacheDir = ""
 
 	State_deinit(state)
 	state^ = State_initFromConfig(config)
@@ -694,4 +710,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.videoUI.caches = caches
 	state.keyBackup.parameters = parameters
 	state.keyStoreDir = keyStoreDir
+	// State_applyKeyBackup says which directory it is now.
+	state.messageCacheDir = messageCacheDir
+	state.messageCache.recordNotes = recordCacheNotes
 }

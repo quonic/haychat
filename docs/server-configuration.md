@@ -25,7 +25,10 @@ depends on how it runs:
 | `HAYCHAT_DATABASE_NAME` | `haychat` |
 
 The role must be able to create and alter objects in its schema (`public`), because the server
-migrates the schema itself (see [Schema Migrations](#schema-migrations)).
+migrates the schema itself (see [Schema Migrations](#schema-migrations)). The
+server needs PostgreSQL 17 or newer and a database whose encoding is `UTF8`, as PostgreSQL's own
+image makes it: it compares display names with functions that work in no other (#304), and refuses
+to start with a sentence that says what is wrong. The database's locale does not matter for that.
 
 The server opens two connections with these settings: one for its queries and one that only
 `LISTEN`s for changes made in the database (#116, #75, for example
@@ -85,10 +88,12 @@ still answers on the network and only PostgreSQL does not (a frozen process or c
 that hangs), nothing gives up: requests wait until PostgreSQL goes on, and are then carried out in
 order. Restart PostgreSQL to end such a wait. The server sets no limit on a statement's time.
 
-A sign-in that PostgreSQL itself refuses (a missing right, a damaged table) is not an outage. The
-client is told "The server could not check your account because of an error in its database; its
-operator has to look into it" and does not try again by itself, and the server logs PostgreSQL's
-error in a `[Main] Could not check the account of peer ...` line.
+A statement that PostgreSQL itself refuses (a missing right, a damaged table) is not an outage.
+The client that asked is told "The server could not do this because of an error in its database;
+its log says which", and the server logs PostgreSQL's reason, without the row it was about, in a
+`[Database] A statement failed: ...` line. A client that signs in is told "The server could not
+check your account because of an error in its database; its operator has to look into it" and does
+not try again by itself, and a `[Main] Could not check the account of peer ...` line follows.
 
 With the new session it takes the server lock before anything else, and checks that this is the
 same database at the same schema version. Then it reads again what it keeps in memory (restricted
