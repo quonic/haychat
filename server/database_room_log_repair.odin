@@ -393,18 +393,16 @@ databaseRoomLogRepairTruncate :: proc(
 	}
 	result, failed := databaseRoomLogTruncateInTransaction(conn, request)
 	if failed {
-		databaseRoomLogRollback(conn, transaction)
 		common.DatabaseRoomLogRepairResult_deinit(&result)
-		return databaseConnectionError(conn)
+		return databaseRoomLogRollbackFailed(conn, transaction)
 	}
 	if result.outcome != .Applied {
 		databaseRoomLogRollback(conn, transaction)
 		return databaseSuccess(result)
 	}
 	if !databaseRoomLogCommit(conn, transaction) {
-		databaseRoomLogRollback(conn, transaction)
 		common.DatabaseRoomLogRepairResult_deinit(&result)
-		return databaseConnectionError(conn)
+		return databaseRoomLogRollbackFailed(conn, transaction)
 	}
 	return databaseSuccess(result)
 }

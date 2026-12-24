@@ -25,6 +25,7 @@ testModerationActionsArePinned :: proc(t: ^testing.T) {
 		.DeleteRole  = 11,
 		.MoveRole    = 12,
 		.SetRoles    = 13,
+		.InviteRoles = 14,
 	}
 	for value, action in pinned {
 		assert(
@@ -51,6 +52,7 @@ testModerationPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 	{
 		page := ServerAdminModerationLogPayload {
 			beforeId = 40,
+			filter   = {targetUserId = 9, actorUserId = 3},
 			hasMore  = true,
 		}
 		page.entries = make([dynamic]ModerationLogEntry, context.temp_allocator)
@@ -85,7 +87,10 @@ testModerationPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the page to decode")
 		defer ServerAdminModerationLogPayload_deinit(&decoded)
 		assert(
-			decoded.beforeId == 40 && decoded.hasMore && len(decoded.entries) == 2,
+			decoded.beforeId == 40 &&
+			decoded.filter == page.filter &&
+			decoded.hasMore &&
+			len(decoded.entries) == 2,
 			fmt.tprintf("expected two entries before 40, got %v", decoded),
 		)
 		assert(
@@ -119,18 +124,77 @@ testModerationPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 				bannedByName = "mod",
 			},
 		)
-		encoded, err := cbor.marshal(ServerAdminBansPayload{bans = bans})
+		encoded, err := cbor.marshal(
+			ServerAdminBansPayload{beforeId = 12, bans = bans, hasMore = true},
+		)
 		assert(err == nil, "expected ServerAdminBansPayload to encode")
 		defer delete(encoded)
 		decoded: ServerAdminBansPayload
 		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the bans to decode")
 		defer ServerAdminBansPayload_deinit(&decoded)
 		assert(
+			decoded.beforeId == 12 &&
+			decoded.hasMore &&
 			len(decoded.bans) == 1 &&
 			decoded.bans[0] == bans[0] &&
 			adminBanIsValid(decoded.bans[0]),
 			fmt.tprintf("expected mallory's ban, got %v", decoded.bans),
 		)
+	}
+	{
+		request := ClientAdminListModerationLogPayload {
+			beforeId = 40,
+			filter   = {actorUserId = 3},
+		}
+		encoded, err := cbor.marshal(request)
+		assert(err == nil, "expected ClientAdminListModerationLogPayload to encode")
+		defer delete(encoded)
+		decoded: ClientAdminListModerationLogPayload
+		assert(
+			cbor.unmarshal(encoded, &decoded) == nil && decoded == request,
+			fmt.tprintf("expected %v, got %v", request, decoded),
+		)
+	}
+	{
+		encoded, err := cbor.marshal(ClientAdminListBansPayload{beforeId = 12})
+		assert(err == nil, "expected ClientAdminListBansPayload to encode")
+		defer delete(encoded)
+		decoded: ClientAdminListBansPayload
+		assert(
+			cbor.unmarshal(encoded, &decoded) == nil && decoded.beforeId == 12,
+			fmt.tprintf("expected the bans before account 12, got %v", decoded),
+		)
+	}
+}
+
+@(test)
+testModerationLogFilters :: proc(t: ^testing.T) {
+	_ = t
+	ban := ModerationLogEntry{actorUserId = 3, targetUserId = 9}
+	byOperator := ModerationLogEntry{targetUserId = 9}
+	role := ModerationLogEntry{actorUserId = 3, roleId = 5}
+	Case :: struct {
+		filter:                ModerationLogFilter,
+		ban, byOperator, role: bool,
+	}
+	for testCase in ([?]Case {
+			{{}, true, true, true},
+			{{targetUserId = 9}, true, true, false},
+			{{actorUserId = 3}, true, false, true},
+			{{targetUserId = 9, actorUserId = 3}, true, false, false},
+			{{targetUserId = 3}, false, false, false},
+			{{actorUserId = 9}, false, false, false},
+		}) {
+		assert(
+			moderationLogFilterMatches(testCase.filter, ban) == testCase.ban &&
+			moderationLogFilterMatches(testCase.filter, byOperator) == testCase.byOperator &&
+			moderationLogFilterMatches(testCase.filter, role) == testCase.role,
+			fmt.tprintf("expected %v", testCase),
+		)
+		assert(moderationLogFilterIsValid(testCase.filter), "expected the filter to be valid")
+	}
+	for filter in ([?]ModerationLogFilter{{targetUserId = -1}, {actorUserId = -1}}) {
+		assert(!moderationLogFilterIsValid(filter), fmt.tprintf("expected %v refused", filter))
 	}
 }
 
@@ -168,7 +232,7 @@ testAdminReasons :: proc(t: ^testing.T) {
 		{".", "."},
 	}
 	for entry in cases {
-		got := adminReasonNormalized(entry.reason)
+		got := reasonNormalized(entry.reason)
 		assert(
 			got == entry.expected,
 			fmt.tprintf("expected %q to be kept as %q, got %q", entry.reason, entry.expected, got),

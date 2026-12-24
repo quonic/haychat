@@ -178,8 +178,11 @@ AdminRequestState_setText :: proc(field: ^string, text: string) {
 validateAdminRequest :: proc(request: AdminRequest) -> string {
 	#partial switch request.action {
 	case .SaveRole:
+		if problem := common.nameProblem(request.roleName); len(problem) > 0 {
+			return problem
+		}
 		if !common.roleNameIsValid(request.roleName) {
-			return "Role names are 3 to 32 characters, without spaces at either end."
+			return "Role names are 3 to 32 characters."
 		}
 		if request.roleID < 0 {
 			return "That role cannot be saved."
@@ -255,14 +258,14 @@ validateAdminRequest :: proc(request: AdminRequest) -> string {
 	}
 	#partial switch request.action {
 	case .Rename:
-		nickname := request.nickname
-		if len(nickname) > 0 &&
-		   (len(nickname) < common.NICKNAME_MIN_BYTES ||
-				   len(nickname) > common.NICKNAME_MAX_BYTES) {
-			return "Names must be 3 to 32 bytes long (accented letters and emoji count as 2 to 4)."
+		if problem := common.nameProblem(request.nickname); len(problem) > 0 {
+			return problem
 		}
-		if strings.contains_any(nickname, "\r\n\t") {
-			return "The name cannot contain line breaks or tabs."
+		if len(request.nickname) > 0 && !common.nicknameIsValid(request.nickname) {
+			return(
+				"Names must have at least 3 characters and at most 32 bytes (accented letters " +
+				"and emoji count as 2 to 4)." \
+			)
 		}
 	case .Kick, .Ban:
 		if !common.adminReasonIsValid(request.reason) {
@@ -277,13 +280,8 @@ validateAdminRequest :: proc(request: AdminRequest) -> string {
 State_sendAdminRequest :: proc(state: ^State, serverID: int, request: AdminRequest) -> string {
 	request := request
 	request.nickname = strings.trim_space(request.nickname)
-	#partial switch request.action {
-	case .Kick, .Ban:
-		// As the server keeps it: a reason that shows nothing is none.
-		request.reason = common.adminReasonNormalized(request.reason)
-	case:
-		request.reason = strings.trim_space(request.reason)
-	}
+	// As the server keeps it: a reason that shows nothing is none.
+	request.reason = common.reasonNormalized(request.reason)
 	request.roleName = strings.trim_space(request.roleName)
 	if errorMessage := validateAdminRequest(request); len(errorMessage) > 0 {
 		return errorMessage

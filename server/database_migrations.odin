@@ -27,6 +27,9 @@ DatabaseMigration :: struct {
 	checks:  string,
 }
 
+// The oldest PostgreSQL that HayChat works with (databaseServerRefusal).
+DATABASE_POSTGRESQL_VERSION_MIN :: 17
+
 // What one startup did to the schema version.
 DatabaseMigrationOutcome :: struct {
 	// The version recorded before this start: 0 for an empty or an unversioned database.
@@ -1967,6 +1970,28 @@ DATABASE_DEVICES_CHECKS ::
 	"('user encryption keys key index', " +
 	"to_regclass('user_encryption_keys_by_key') IS NOT NULL)"
 
+// Migration 29 (the moderation log by person, protocol 51, #303): the index for what one account
+// did, next to moderation_log_by_target for what was done to one.
+//
+// And the indexes that the removal log lacked: its two message columns are ON DELETE SET NULL, so
+// deleting a room read the whole log once for every message. Every other column that references a
+// message has its index (testMessageReferencesAreIndexedAgainstPostgreSQL). Most rows name no
+// message of one kind, and a delete never looks for those. Never edit it; append a migration
+// instead.
+DATABASE_MIGRATION_29_MODERATION_BY_ACTOR_SQL ::
+	"CREATE INDEX moderation_log_by_actor ON moderation_log (actor_user_id, id); " +
+	"CREATE INDEX attachment_removals_by_chat_message ON attachment_removals " +
+	"(chat_message_id) WHERE chat_message_id IS NOT NULL; " +
+	"CREATE INDEX attachment_removals_by_direct_message ON attachment_removals " +
+	"(direct_message_id) WHERE direct_message_id IS NOT NULL;"
+
+// What migration 29 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_MODERATION_BY_ACTOR_CHECKS ::
+	"('moderation_log actor index', to_regclass('moderation_log_by_actor') IS NOT NULL), " +
+	"('attachment_removals message indexes', " +
+	"to_regclass('attachment_removals_by_chat_message') IS NOT NULL " +
+	"AND to_regclass('attachment_removals_by_direct_message') IS NOT NULL)"
+
 // Migration 30 (a picture's size, protocol 52, #142): width and height of a plaintext message's
 // file, as its sender stated and signed them (v3 labels), 0 and 0 for a file without a size, which
 // every file from before has. They are on attachments and, since a report keeps its own copy of
@@ -2159,8 +2184,13 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		checks = DATABASE_DEVICES_CHECKS,
 	},
 	{
-		// 30 once #325 (29) is merged: the list has no gaps.
 		version = 29,
+		name = "moderation log by actor",
+		sql = DATABASE_MIGRATION_29_MODERATION_BY_ACTOR_SQL,
+		checks = DATABASE_MODERATION_BY_ACTOR_CHECKS,
+	},
+	{
+		version = 30,
 		name = "picture size",
 		sql = DATABASE_MIGRATION_30_PICTURE_SIZE_SQL,
 		checks = DATABASE_PICTURE_SIZE_CHECKS,
@@ -2319,6 +2349,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_NAMED_KEYS_CHECKS +
 	", " +
 	DATABASE_DEVICES_CHECKS +
+	", " +
+	DATABASE_MODERATION_BY_ACTOR_CHECKS +
 	", " +
 	DATABASE_PICTURE_SIZE_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
@@ -2662,6 +2694,28 @@ databaseApplyMigrations :: proc(
 	return outcome, ""
 }
 
+// Why a PostgreSQL of this version (as in 170004) or a database in this encoding cannot be used,
+// "" when it can. Display names are compared with normalize(), which knows only UTF8, in
+// PostgreSQL 17's own lower case (DATABASE_NAME_KEY_OPEN_SQL, #304): elsewhere every sign-in would
+// fail. The caller frees it.
+databaseServerRefusal :: proc(version: i32, encoding: string) -> string {
+	if version < DATABASE_POSTGRESQL_VERSION_MIN * 10_000 {
+		return fmt.aprintf(
+			"the database server is PostgreSQL %d, and HayChat needs PostgreSQL %d or newer",
+			version / 10_000,
+			DATABASE_POSTGRESQL_VERSION_MIN,
+		)
+	}
+	if encoding == "UTF8" {
+		return ""
+	}
+	return fmt.aprintf(
+		"the database's encoding is %s, and HayChat needs UTF8: dump it, restore the dump into a " +
+		"database made with CREATE DATABASE ... ENCODING 'UTF8' TEMPLATE template0, and use that",
+		len(encoding) > 0 ? encoding : "unknown",
+	)
+}
+
 // Startup: runs databaseApplyMigrations in a transaction of its own and commits only when the
 // whole schema is ready, so a refused or failed start leaves the database as it found it.
 // The caller frees a non-empty error.
@@ -2672,6 +2726,10 @@ databaseMigrateSchema :: proc(
 	DatabaseMigrationOutcome,
 	string,
 ) {
+	encoding := string(pg.parameter_status(conn, "server_encoding"))
+	if serverErr := databaseServerRefusal(pg.server_version(conn), encoding); len(serverErr) > 0 {
+		return {}, serverErr
+	}
 	if beginErr := databaseMigrationExec(
 		conn,
 		"could not begin the database migration transaction",

@@ -78,7 +78,6 @@ fileWriteTestHook: proc(step: FileWriteStep, path: string) -> bool
 // What a step came to: result, unless it is fine and a test makes the step fail. Create, Rename
 // and SyncDirectory ask before they do anything, because failing leaves nothing done there. The
 // others hand in the result itself, so that a test sees when it is not looked at.
-@(private = "file")
 fileWriteStep :: proc(step: FileWriteStep, path: string, result: os.Error = nil) -> os.Error {
 	if result != nil {
 		return result
@@ -145,7 +144,6 @@ createNewFile :: proc(path: string) -> (file: ^os.File, err: os.Error) {
 }
 
 // Creates and opens a new file in path's directory. The caller frees tempPath.
-@(private = "file")
 createTemporaryFile :: proc(path: string) -> (file: ^os.File, tempPath: string, err: os.Error) {
 	// Not path with a suffix: that could be longer than a name may be.
 	directory := path[:strings.last_index_any(path, PATH_SEPARATORS) + 1]

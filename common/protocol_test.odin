@@ -763,9 +763,10 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// 50 added several devices per account (#86:
 	// device_protocol.odin with seven messages, ClientHello's clientDeviceKey in place of the
 	// identity key, ClientAuthRequest.claims under the signature, key bundles version 3 and the
-	// account's key digest without a createdAt); 52 added a picture's size (#142:
-	// AttachmentRef.width and height, SealedAttachment's in the seal, the v3 labels of plaintext
-	// messages).
+	// account's key digest without a createdAt); 51 added the moderation log's filter and
+	// ModerationAction.InviteRoles, and pages to the bans (#303, moderation.odin); 52 added a
+	// picture's size (#142: AttachmentRef.width and height, SealedAttachment's in the seal, the v3
+	// labels of plaintext messages).
 	assert(
 		protocolVersion == 52,
 		fmt.tprintf("expected protocol version 52 for the picture size, got %d", protocolVersion),

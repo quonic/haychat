@@ -9,8 +9,9 @@ set -euo pipefail
 #               prints account_updated isAdmin true on the same session (#75). A makes B an
 #               admin: B's harness prints account_updated isAdmin true without reconnecting,
 #               and A sees user_updated. A revokes it again (admins cannot be kicked or banned).
-#   2. rename:  A renames B and locks the name: B sees account_updated with the new name, and
-#               B's reconnect (still asking for its old display name) signs in under it.
+#   2. rename:  A's own name in capitals is refused for B (#304). A renames B and locks the name:
+#               B sees account_updated with the new name, and B's reconnect (still asking for its
+#               old display name) signs in under it.
 #   3. kick:    A kicks B: B prints session_ended kicked and does not reconnect by itself; its
 #               `reconnect` signs in again.
 #   4. ban:     A bans B: B prints session_ended banned, its reconnect is refused with
@@ -41,7 +42,9 @@ set -euo pipefail
 #               it. B is refused against C (the same rank), A (an admin) and itself, makes a
 #               role of its own rank's permissions, cannot put another one in, moves it above
 #               its neighbour but not above its own, and gives it to D. B cannot read the
-#               moderation log; A reads all of it, newest first.
+#               moderation log; A reads all of it, newest first, and (protocol 51, #303) what
+#               was done to D, what B did, and what B did to D. Then SQL makes more banned
+#               accounts than two pages hold, and A's admin-bans brings every one of them.
 #
 # dev/live-proof.sh --admin (and --all) runs it against its throwaway server. It needs bash,
 # coreutils, psql (for make-admin.sql through the HAYCHAT_DATABASE_* variables), and libopus
@@ -180,6 +183,9 @@ expect_ok a admin-role "$user_b" off
 expect_event b "^\\{\"event\":\"account_updated\",.*\"isAdmin\":false," "$start_b" \
 	"client b did not see account_updated isAdmin false"
 echo "==> [admin] role passed"
+
+echo "==> [admin] rename: a name that looks like A's is refused, also with other letters (#304)"
+refused a "That name is already in use on this server" admin-rename "$user_b" lock "${nickname_a^^}"
 
 echo "==> [admin] rename: A renames B and locks it; B's reconnect keeps it"
 start_a=$(lines a)
@@ -590,6 +596,36 @@ create-role $user_a 0 "
 echo "    a< the 10 newest of $(wc -l <<<"$logged") entries are what happened"
 [[ "$log_line" == *"\"actorName\":\"$renamed_b\",\"targetID\":$user_d,\"targetName\":\"$nickname_d\""* ]] ||
 	fail "the moderation log does not name who did what to whom"
+
+# One person's part of it (#303): "action reason" of each entry.
+expect_log_part() {
+	local options=$1 pattern=$2 expected=$3 what=$4 start part line
+	start=$(lines a)
+	# shellcheck disable=SC2086 # one or two words
+	expect_ok a moderation-log $options
+	pattern="^\\{\"event\":\"moderation_log\",.*\"beforeID\":0,$pattern,"
+	line=$(wait_for_match a "$pattern" "$start") || fail "client a got no moderation log of $what"
+	part=$(grep -oE '\{"id":[0-9]+,"action"[^}]*\}' <<<"$line" |
+		sed -E 's/.*"action":"([^"]*)".*"reason":"([^"]*)".*/\1 \2/; s/ $//')
+	[[ "$(head -n "$(wc -l <<<"$expected")" <<<"$part")" == "$expected" ]] ||
+		fail "the moderation log of $what is not that: $part"
+	echo "    a< $(wc -l <<<"$part") entries of $what"
+}
+expect_log_part "about=$user_d" "\"aboutID\":$user_d,\"byID\":0" "set-roles
+unban served
+ban moderator's ban
+kick moderator's kick" "what was done to d"
+expect_log_part "by=$user_b" "\"aboutID\":0,\"byID\":$user_b" "set-roles
+move-role
+create-role
+create-role
+unban served
+ban moderator's ban
+kick moderator's kick" "what b did"
+expect_log_part "about=$user_d by=$user_b" "\"aboutID\":$user_d,\"byID\":$user_b" "set-roles
+unban served
+ban moderator's ban
+kick moderator's kick" "what b did to d"
 expect_ok a roles-delete "$helpers"
 expect_ok a roles-delete "$watch"
 start_b=$(lines b)
@@ -597,6 +633,23 @@ expect_ok a roles-delete "$mods"
 expect_event b '^\{"event":"account_updated",.*"permissions":\[\],' "$start_b" \
 	"client b stayed a moderator without the role"
 refused b "You do not have permission to kick people" admin-kick "$user_d"
+
+# More bans than two pages hold (#303). The accounts are only in the database: an INSERT is
+# announced to nobody, and they are gone again before the next proof.
+many_bans=1003
+admin_sql "INSERT INTO users (nickname, banned_at, ban_reason)
+	SELECT 'adm-many-$run_tag-' || n, now(), 'one of many' FROM generate_series(1, $many_bans) n"
+start_a=$(lines a)
+expect_ok a admin-bans
+last_page='^\{"event":"admin_bans",.*"beforeID":[1-9][0-9]*,"hasMore":false,'
+wait_for_match a "$last_page" "$start_a" >/dev/null || fail "client a did not get the last bans"
+ban_pages=$(tail -n "+$((start_a + 1))" "$work_dir/a.out" | grep -c '^{"event":"admin_bans",')
+listed_bans=$(tail -n "+$((start_a + 1))" "$work_dir/a.out" | grep '^{"event":"admin_bans",' |
+	grep -oE '"userID":[0-9]+,"reason":"one of many"' | sort -u | wc -l)
+admin_sql "DELETE FROM users WHERE nickname LIKE 'adm-many-$run_tag-%'"
+[[ "$listed_bans" == "$many_bans" && "$ban_pages" == 3 ]] ||
+	fail "client a got $listed_bans of $many_bans bans on $ban_pages pages"
+echo "    a< $many_bans bans on $ban_pages pages"
 echo "==> [admin] moderators passed"
 
 stop_client d

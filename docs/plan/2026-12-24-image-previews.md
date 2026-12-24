@@ -815,9 +815,13 @@ it stays on the device. New `config.json` keys:
   still wait for two pictures that are already loading, about 5 seconds for 20 MB. New pictures
   wait for the save. Sharing the pace evenly would be a small change in the server, good to have
   with I5; nothing breaks without it.
-- **To keep in mind with #315** (messages kept on the device). A row from there must go through
-  `State_openDirectEntry` again before it marks a person. A picture that the server refuses after a
-  reconnect because its file was removed meanwhile must be dropped, not stay failed.
+- **With #315** (messages kept on the device). A message from there never marks a person: it opens
+  with the keys kept with it, also after the contact's key has changed. So a profile that lost its
+  marks but not its messages shows the button until the user writes again.
+- **Removed while this client was away.** The notice goes only to who is connected. When the server
+  refuses a picture for that reason, its file counts as removed from then on and the picture is
+  dropped. "Attachment not found" leaves it failed: a server whose file directory is missing for a
+  while says that too.
 
 **What the server learns.** Each download tells it that this session fetched this file at this
 time. Today it learns that only for files someone saves. New is:

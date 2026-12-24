@@ -727,6 +727,108 @@ testPicturesAreDropped :: proc(t: ^testing.T) {
 	}
 }
 
+// A file that was removed while this client was away: the server refuses it, and that is all the
+// client hears of it. The picture goes like one whose notice came, and is not asked for again. Any
+// other refusal says nothing about the file.
+@(test)
+testRefusedPicturesAreDropped :: proc(t: ^testing.T) {
+	refuse :: proc(
+		state: ^State,
+		ref: AttachmentFileRef,
+		message: string,
+		removed: Maybe(common.AttachmentRemovalKind),
+	) {
+		event := ClientTransferEvent {
+			kind     = .Error,
+			serverID = SERVER_ID,
+			id       = State_picture(state, ref).transferID,
+			message  = strings.clone(message),
+			toMemory = true,
+			removed  = removed,
+		}
+		State_pictureTransferEvent(state, &event)
+		ClientTransferEvent_deinit(&event)
+	}
+	for asked in ([]bool{false, true}) {
+		for removal in common.AttachmentRemovalKind {
+			state := picturesTestState()
+			defer State_deinit(&state)
+			State_setPicturesLoadHere(&state, SERVER_ID, .Direct, PEER, true)
+			row := MessageReportRow {
+				files = make([dynamic]MessageFile),
+			}
+			row.entry.id = 5
+			append(
+				&row.files,
+				MessageFile {
+					blobId = picturesTestBlob(1, 0),
+					storedSize = 100,
+					fileSize = 100,
+					mediaType = strings.clone("image/png"),
+				},
+			)
+			append(&State_messageReports(&state, SERVER_ID).lists[0].rows, row)
+			picturesTestMessage(&state, 1, {100, 100})
+			picturesTestMessage(&state, 1, {100, 100}, kind = .Direct)
+			reported := picturesTestRef(1)
+			reported.reportID = 5
+			refs := [?]AttachmentFileRef {
+				picturesTestRef(1, 1),
+				picturesTestRef(1, 1, .Direct),
+				reported,
+			}
+			for ref in refs {
+				if ref.reportID > 0 && !asked {
+					continue // never by itself
+				}
+				State_setPicturesInView(&state, {ref}, time.tick_now())
+				if asked {
+					testing.expect_value(t, State_showPicture(&state, ref), "")
+				}
+				picturesTestPoll(&state)
+				started, _ := picturesTestAsked(&state)
+				testing.expect_value(t, started, 1)
+				refuse(&state, ref, common.attachmentRemovedMessage(removal), removal)
+				picturesTestPoll(&state)
+				started, _ = picturesTestAsked(&state)
+				testing.expectf(
+					t,
+					State_picture(&state, ref) == nil && started == 0,
+					"expected no picture of a file removed as %v, asked %v: %v",
+					removal,
+					asked,
+					ref,
+				)
+				file, _ := State_attachmentFile(&state, ref)
+				testing.expect(t, file.removed && file.removalKind == removal)
+				testing.expect_value(
+					t,
+					State_showPicture(&state, ref),
+					PICTURE_NOT_ONE_MESSAGE,
+				)
+				// The message's other file is still there.
+				if ref.reportID == 0 {
+					first := ref
+					first.index = 0
+					file, _ = State_attachmentFile(&state, first)
+					testing.expect(t, !file.removed)
+				}
+			}
+		}
+	}
+
+	state := picturesTestState()
+	defer State_deinit(&state)
+	picturesTestMessage(&state, 1, {100})
+	picturesTestView(&state, {1})
+	picturesTestPoll(&state)
+	refuse(&state, picturesTestRef(1), common.ATTACHMENT_NOT_FOUND_MESSAGE, nil)
+	picturesTestPoll(&state)
+	picturesTestExpect(&state, {1}, {"Failed"})
+	file, _ := State_attachmentFile(&state, picturesTestRef(1))
+	testing.expect(t, !file.removed, "expected the file kept: it may be back")
+}
+
 // The harness's commands and events (headless_pictures.odin), from a view to a picture that goes.
 @(test)
 testHeadlessPictureCommands :: proc(t: ^testing.T) {

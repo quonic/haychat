@@ -15,7 +15,7 @@ import "core:time"
 //       -define:ODIN_TEST_NAMES=client.testKeyStoreBench
 //
 // Every row times the real KeyStore_save (encode, write, rename), keyStoreEncode alone and
-// keyStoreLoad (read, parse) of format 5 with 100 and 1000 pins in a temporary directory.
+// keyStoreLoad (read, parse) of the current format with 100 and 1000 pins in a temporary directory.
 // "5, v1 pins" are pins without an ML-KEM digest (what a format 4 file holds), "5, v2 pins"
 // pins made from version 2 bundles (kem_algorithm and the key's SHA-256 digest, PQ6's fallback
 // after Q0 measured 38 ms for full keys). "Fill ms" is what keeping the ML-KEM keys in memory

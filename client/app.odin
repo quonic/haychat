@@ -357,6 +357,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_drainNetworkEvents(&state) {
 			redraw = true
 		}
+		// The message cache (#85): files that were read, and what was written.
+		if State_pollMessageCache(&state) {
+			redraw = true
+		}
 		// Attachments (F4): transfer progress onto the chips and cards, then the file dialogs'
 		// answers (picked files, where to save).
 		if State_pollTransfers(&state) {

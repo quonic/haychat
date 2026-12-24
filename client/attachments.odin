@@ -272,7 +272,8 @@ State_attachmentShouldEncrypt :: proc(
 
 // The name a file is attached under: its path's last element, made to pass
 // attachmentNameIsValid (control characters and separators become '_', at most
-// ATTACHMENT_NAME_MAX_BYTES bytes cut at a character boundary). Temp.
+// ATTACHMENT_NAME_MAX_BYTES bytes cut at a character boundary), without what does not show or
+// turns the text (common.textCleaned). Temp.
 attachmentNameFromPath :: proc(path: string) -> string {
 	base := filepath.base(path)
 	builder := strings.builder_make(context.temp_allocator)
@@ -287,7 +288,7 @@ attachmentNameFromPath :: proc(path: string) -> string {
 		}
 		strings.write_bytes(&builder, bytes[:width])
 	}
-	name := strings.to_string(builder)
+	name := common.textCleaned(strings.to_string(builder))
 	if !common.attachmentNameIsValid(name) {
 		return "file"
 	}

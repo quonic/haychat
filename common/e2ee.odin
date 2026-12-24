@@ -214,7 +214,9 @@ import "core:unicode/utf8"
 //     "width"  uint        1..65535
 //     "height" uint        1..65535
 //
-//   A size the rule does not allow, or half of one, reads as none and the message stays valid.
+//   A size the rule does not allow, or half of one, reads as none and the message stays valid. A
+//   side that is no unsigned integer is malformed, like any other key's value of a wrong type:
+//   the message does not open.
 //
 //   With attachments the content may be empty (0..CHAT_MESSAGE_MAX_BYTES bytes); without them
 //   it may not. encodeSealedMessagePlaintext writes the canonical form: the map A1 or A2 with
