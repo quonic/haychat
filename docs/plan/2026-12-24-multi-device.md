@@ -266,9 +266,9 @@ account's other devices since the removal. "Locked" means that the account has a
 | --- | --- | --- |
 | **Thief with a lost or stolen device**, account locked | Read everything on it. Read new messages and write as the user until it is removed. | Removing it on another device (section 12). The thief cannot add a device, remove one, or change the passphrase. They can guess it on their own computers for as long as they like, also after the removal. That is why HayChat suggests five random words (section 1.3). |
 | **The same, account not locked** | Everything the user can, for ever, including adding devices and removing the user's | Nothing technical, as today. The user makes a new account, an admin bans the old one, and the user tells their contacts. The client says this when it asks for the passphrase. |
-| **A removed device** | Keep its history, contacts and old keys. Open old ciphertext that was sealed to it, if somebody gives it to them. If it shares an encryption key with another of the user's devices, that includes *new* messages to that device, until the device has renewed the key. | The server refuses it and gives it nothing. Every other device renews its key as soon as it learns of the removal (section 10.5). A device that is switched off, or from which the server hides the removal, does so later. |
+| **A removed device** | Keep its history, contacts and old keys. Open old ciphertext that was sealed to it, if somebody gives it to them. If it shares an encryption key with another of the user's devices, that includes *new* messages to that device from people who have not heard of the removal. | The server refuses it and gives it nothing. Every other device renews its key as soon as it learns of the removal, and whoever has heard of the removal encrypts for none of them before that, whatever the server shows (section 10.5). |
 | **A hostile server alone** | Refuse service. Hold back messages and lists. Count devices. | It cannot make a list: it has no account key. Holding back a list only delays: the next message from the account names it, and the contact then stops sending until the list arrives. |
-| **A hostile server and the thief of a removed device, in direct messages** | Towards people who have **not** heard: go on as if the device had not been removed. The thief reads what they send and can write to them as the user. This includes new contacts, to whom the server shows an old list. | Any single message from one of the user's devices ends it. Towards people who have heard: nothing, except what the row above says. So after removing a stolen device the client offers to send a short message to the most recent contacts (section 12). |
+| **A hostile server and the thief of a removed device, in direct messages** | Towards people who have **not** heard: go on as if the device had not been removed. The thief reads what they send and can write to them as the user. This includes new contacts, to whom the server shows an old list. | Any single message from one of the user's devices ends it. Towards people who have heard: nothing. So after removing a stolen device the client offers to send a short message to the most recent contacts (section 12). |
 | **The same two, in an encrypted room** | Let the thief add a reader of theirs to the room, if the user may add members. In a Member invite room every member may. Members accept it, because the entry has a genuine signature. | See below the table. **There is no fixed time limit.** It ends at the latest with the first thing that one of the user's devices writes in that room and that the server lets through, if they are still in the room. |
 | **A thief with a running, unlocked device** | Everything on it, and the passphrase if the user types it there while the thief's program is watching. | Remove it *from another device*. The dialog says so when somebody removes "this device". |
 | **Somebody with an old copy** (disk, file backup) from before the account was locked | The account key in the clear | The same as "not locked". Locking cannot reach old copies. The client says so once, when it locks, and lists the backup files it knows of. |
@@ -285,8 +285,8 @@ The server works with the thief.
    ones. That member writes at no later version of the room while the laptop could still sign
    something there.
 3. *Mallory stays until Alice undoes the addition.* Her desktop shows her whom the laptop let in,
-   and whom those people let in, and offers the undo. If the server refuses the undo, Mallory stays,
-   and the members cannot tell.
+   whom those people let in, and so on, and offers the undo. If the server refuses the undo, Mallory
+   stays, and the members cannot tell.
 4. *Alice's own devices write nothing in the room before the undo is in the log,* and everything a
    member writes names the exact log it belongs to. So as soon as a single message from her desktop
    reaches a member in that room, that member has the undo as well, and Mallory is out.
@@ -335,7 +335,7 @@ readers") has to say this when MD4 merges.
 | D17 | Rooms | Each device has its own sender chain. The member log has a new entry, `SetDevices`, which starts a new epoch. |
 | D32 | A log entry by a device that was removed | Counts if the log showed the device as active at that version. The same for everybody, no questions to members. |
 | D33 | Who undoes what a stolen device did in a room? | The account's remaining devices. They write nothing there before that is done. |
-| D40 | Can they do so without being a manager? | The server helps, only against people whom the stolen device itself added after a day that the user names. Everything else needs a manager. |
+| D40 | Can they do so without being a manager? | The server helps, only against people whom the stolen device itself added after a day that the user names, and at most 90 days before the removal. Everything else needs a manager. |
 | D34 | A member who hears of a removal | Starts a new chain and a new voice key at once, and writes at no later version while the removed device could still sign there |
 | D35 | Members who are shown different logs | Key envelopes and voice keys name the hash of the log at their version |
 | D18 | Voice | Still one voice session per account. Voice keys are sealed for every device of the other members. |
@@ -348,7 +348,7 @@ readers") has to say this when MD4 merges.
 | D22 | Copies of a profile | Noticed with a sign-in number. The first time, a copy that still uses the account key becomes a device by itself. After that the client asks. |
 | D23 | A restored key backup | Is a new device. The client asks whether the old computer is gone. |
 | D37 | The encryption key that copies share today | Each copy deletes it by F4's rules, once it has everything that was sealed to it |
-| D39 | Encryption keys after a removal | Every remaining device publishes a new one at once, from MD5 on |
+| D39 | Encryption keys after a removal | Every remaining device publishes a new one at once, from MD5 on. Whoever knows of the removal encrypts for no key from before it. |
 | **Adding and removing** | | |
 | D24 | How a computer is added | With a key backup (or a copied profile) and the passphrase. A typed code comes later, if users ask for it (**M**). |
 | D25 | What a new computer gets | Account, contacts and old messages from the file; changes since then from the user's other devices. No separate history transfer (**M**). |
@@ -647,9 +647,9 @@ afterwards." A message that the client had already shown before stays as it was.
 ### 5.6 What contacts keep and see (D11, D12)
 
 The key store gets a new format. A pin holds the account key, "verified", the merged devices, the
-newest lists, the hashes of the others, and per device the hash of its ML-KEM key, as today. What a
-client learns on one server it uses on all: lists belong to the account key, which is the same
-everywhere.
+newest lists and those that a current bundle names (section 10.5), the hashes of the others, and per
+device the hash of its ML-KEM key, as today. What a client learns on one server it uses on all:
+lists belong to the account key, which is the same everywhere.
 
 - **A renewed encryption key** of a device on the list replaces the old one in the pin, without a
   notice, and "verified" stays (FS D18). Today it clears "verified"
@@ -947,18 +947,25 @@ members would have ended up with different rooms.)
 **What the account's own devices do** (D33):
 
 1. After "lost or stolen" the client asks her once about all rooms: about everybody the laptop ever
-   let in who is still there, and about everybody whom those people let in. "Laptop added
+   let in who is still there, about everybody whom those people let in, and so on. "Laptop added
    **Mallory** to **#plans** on 3 January. **May stay** · **Take out**", and above the list "**All
    of these may stay**". The dates come from the entries, so the laptop wrote them itself, and the
    dialog says so. If the device was not lost, it asks nothing.
-2. Her other computers get the answers as an own-device message (section 11.4). It counts only if
-   its signature names a list in which the laptop is removed. Otherwise the laptop could send the
-   answers about itself in advance. Without such a message they ask her too.
+2. Her other computers get the answers as an own-device message (section 11.4), and the latest one
+   counts. Such a message is accepted only if its signature names a list in which the laptop is
+   removed. Otherwise the laptop could send the answers about itself in advance. Without one they
+   ask her too.
 3. Until Alice has answered, and every undo and the `SetDevices` are in the log, **her devices write
    nothing in that room** and give out no keys there.
-4. If the server does not take the undo within a minute, the client says so: "The server does not
-   remove Mallory from #plans. You are not writing there until it does. Tell the others another way:
-   **Write to the 6 members**" (a direct message to each).
+4. If the undo is not in the log within a minute, the client says so: "The server does not remove
+   Mallory from #plans. You are not writing there until it does. Tell the others another way:
+   **Write to the 6 members**" (a direct message to each). If only a manager can do it: "Only a
+   manager can remove Mallory from #plans. You are not writing there until one does."
+5. **She can change an answer at any time.** Otherwise she could be silent in a room for good: "Take
+   out" may wait for a manager who does not exist. So both messages in item 4 have the button "**Let
+   Mallory stay**", and so has the grey line below on her own computers. With it she can write there
+   again. The dialog says it above the answers: "Until everybody you take out is gone, this computer
+   writes nothing in that room. You can change your answer later."
 
 | The laptop signed | Undo |
 | --- | --- |
@@ -973,9 +980,11 @@ members would have ended up with different rooms.)
 anybody. So the server writes its unsigned `Remove` at Alice's request only for a person whose `Add`
 *the removed device signed for Alice's account*, and only if the server received that entry after
 the day that Alice named in the removal dialog ("Since when might somebody else have had it?",
-section 12). It goes by its own clock, not by the date in the entry. If she does not know the day,
-or for anybody else, a manager has to do it. Without this limit a member could call their own laptop
-stolen, and so throw out people they invited themselves months ago.
+section 12) **and at most 90 days before it stored the removal**. It goes by its own clock, not by
+the date in the entry. If she does not know the day, for anybody who was added earlier, or for
+anybody else, a manager has to do it. Nobody can check the day that she names. Without the 90 days a
+member could call their own laptop stolen "since last year" and throw out everybody they ever
+invited from it.
 
 **Everybody in the room sees** one grey line for each person the device let in: "Mallory was added
 by a device that Alice has removed since." It appears as soon as the reader's own client knows of
@@ -1027,7 +1036,7 @@ server, by signing Alice's `Leave` before she removes the laptop.
 | --- | --- |
 | A sender has one chain per room and run of the program | The same. A device that writes has its own chain. The author's *other* devices get a wrap like everybody else. |
 | A new chain starts with a new epoch, and by age and number of messages | Also at once when the client learns that any device of a member was removed (section 8.1). Several chains per epoch exist already. |
-| Envelopes wrap for each member | For each device of each member that is active in the log *and* not removed in any list the sender knows, in one envelope |
+| Envelopes wrap for each member | For each device of each member that is active in the log *and* not removed in any list the sender knows, and whose bundle names every removal the sender knows (section 10.5), in one envelope |
 | `ClientFetchRoomKeys` returns the account's wraps | The device's wraps (section 6.3, D38) |
 | `ClientRequestRoomKey` goes to the sender's sessions | To the sending device. If it is gone or offline, to the author's other devices, which have the chain too. |
 | A request is answered for a member of that epoch | For a device in the log's set at that epoch, or, for the account's own devices and in Full history rooms, for any device active now. Never for one the client knows as removed. |
@@ -1253,15 +1262,45 @@ F0's server refuses a wrap for an outdated key.
 - The device on which the user removes the other one sends its new bundle together with the list.
   The others do it as soon as they learn of the removal. Each keeps its old key for opening, as in
   the table above.
-- When such a device publishes its first new key after the removal, the members of its encrypted
-  rooms start one more chain, and speakers in a call a new voice key. What they had made in between
-  was also sealed for the old key.
-- Locking the account (section 4.2) also marks an entry as removed, that of the account key. This is
-  not a removal in this sense: the same computer goes on, and nobody else has its key because of it.
 
-**What remains:** a device that is switched off, or from which the server hides the removal, renews
-its key only when it learns of it. And a copy that was never started holds the shared key until the
-first device has renewed it.
+**Whoever knows of the removal uses no key from before it.** A new key alone helps only if the
+server passes the new bundle on. A server that works with the thief goes on showing Bob the old one,
+and Bob would encrypt for the key the thief has, although he has heard of the removal. The bundle's
+signature names the lists its device knew (section 5.4), so Bob can tell:
+
+- Once a client knows that a device was removed from an account, it encrypts for another device of
+  that account only with a bundle whose signature names a list that contains this removal. With
+  several removals the named lists together must contain all of them. Until such a bundle is there,
+  the device counts as pending: it gets no wrap, and the client asks the server for its bundle.
+- It holds for direct messages, room keys, forwards, answers to requests and voice keys, and also
+  between the user's own devices.
+- **The account key's own entry does not count.** It is marked as removed when the account is locked
+  (section 4.2): the same computer goes on with a new device key, and nobody else has its encryption
+  key because of it. If it is marked because the first computer was thrown away unlocked, a rule for
+  keys would not help. Whoever has that computer has the account key itself.
+- An honest server does the same. From the removal on it treats the older bundles as if they were
+  not there: it gives them out to nobody and refuses no message because their devices have no wrap.
+  Contacts who have not heard of the removal are protected by this too, as long as the server is
+  honest.
+- To check it, a client keeps in full not only an account's newest lists but also those that a
+  current bundle names (at most 5 devices with 4 lists each, normally one list). If it lacks one of
+  them, the device counts as pending.
+
+**What it costs.** A device that is switched on renews its key within seconds, and nobody notices. A
+device that is switched off gets nothing from the removal until it is started:
+
+- *Direct messages* from that time stay closed on it: "This message was written before this device
+  could receive it". They are on the user's other computers, and a backup from one of them brings
+  them.
+- *In encrypted rooms* it asks for the missing keys when it starts, as it does today after a missed
+  envelope (section 8.2). The rows open as soon as a member who has the key is there.
+- *If it is the only device left,* nobody can encrypt anything for the account until it is started.
+  Direct messages wait with the sender: "Alice has to start HayChat once. Your message waits."
+  Nothing is lost.
+
+**What remains:** people who have not heard of the removal, if the server hides it from them. They
+go on using the old keys, as they go on writing to the removed device itself (section 3). And a copy
+that was never started holds the shared key, for what was sealed before the first device renewed it.
 
 ## 11. Adding a computer (D24, D25)
 
@@ -1457,7 +1496,7 @@ Settings → Devices lists: name, system, "this device", added on, last seen on 
    short or used elsewhere, your account is only safe until they find it." And it asks: "Since when
    might somebody else have had it? **I don't know** · **Since** …". "I don't know" is preselected.
    A day limits which "verified" marks are taken back (section 11.4), and it lets the server help in
-   rooms where the user is not a manager (section 8.1).
+   rooms where the user is not a manager, for people added in the last 90 days (section 8.1).
 2. **If that device still held the account key without a passphrase,** the dialog says instead:
    "This device can add itself again, because it holds your account's key without a passphrase. If
    it is in somebody else's hands, this account is no longer safe: make a new one and ask an admin
@@ -1475,7 +1514,7 @@ Settings → Devices lists: name, system, "this device", added on, last seen on 
 `SetDevices` is written into its encrypted rooms. Then its sessions end with "This device was
 removed from the account", and everybody who can see the account is told. Its wraps stay, but nobody
 gets them who does not hold the key (section 6.3). The user's other devices publish new encryption
-keys (section 10.5). After that:
+keys, and until each of them has, nobody encrypts for it (section 10.5). After that:
 
 | | What changes |
 | --- | --- |
@@ -1637,7 +1676,7 @@ messages (E2) 4,938, the member log (E4a) 6,605, room messages (E4b) 6,078, regi
 | **MD2** Server and sign-in | Section 6 with the gate (D36); key bundles, pins and digests per device; a renewed key keeps "verified"; the envelope's larger limits (section 7.1); sign-in numbers. Every account still has one device. | yes | yes | about 5,000 | Two computers with different display names no longer rename the account |
 | **MD3** Direct messages | The wrapper for all message signatures (section 5.4); section 7.2 | yes | yes | 4,000 to 5,000 | Direct message pages load 40 % less |
 | **MD4** Rooms and voice | Section 8, upload in parts (section 7.1). **The largest and riskiest one.** | yes | yes | 7,000 to 8,000 | A server can no longer show members different logs unnoticed |
-| **MD5** Several computers | The gate opens. A first list for every account; copies become devices; a restored backup becomes a device; **Add a computer…**; Settings → Devices with names for this computer and the removal of unused devices; new encryption keys after a removal (section 10.5); five suggested words for the file; notices; user guide | yes | no | 3,000 to 4,000 | **Two computers, each with its own keys** |
+| **MD5** Several computers | The gate opens. A first list for every account; copies become devices; a restored backup becomes a device; **Add a computer…**; Settings → Devices with names for this computer and the removal of unused devices; new encryption keys after a removal, and no use of older ones (section 10.5); five suggested words for the file; notices; user guide | yes | no | 3,000 to 4,000 | **Two computers, each with its own keys** |
 | **MD6** Lock and remove | Sections 4.2 and 12, the questions and the undo of section 8.1, own-device messages | yes | yes | 3,500 to 4,500 | **A lost laptop can be locked out** |
 | *F4* | *Key change every week, per device* | | | | *Forward secrecy* |
 
@@ -1668,8 +1707,8 @@ MD6 should not be the end. MD3 and MD4 could change places.
 | MD2 | An upgraded database. Every answer of section 6.1, the refusals byte for byte equal. The gate. Two different lists from two servers. A list with a removal at every limit of section 5.3. Sign-in numbers: crash, copy, restored database. The admin key, invites, approval, ban and kick with devices. | One client, all of today's proofs unchanged |
 | MD3 | A message signed by every kind of device: active, removed, unknown, on a list the reader lacks. Old signatures; count 0 with and without a list. `ServerSealRefused` for a missing device. Edits and deletes from another device. | A server built with the gate open: three devices of Alice and two of Bob, set up by the harness. Every one reads everything, and SQL checks the server's rows. |
 | MD4 | The log: every action in format 2, format 1 before it, `SetDevices` for a manager who is not a member, a damaged log and its repair, a missing `SetDevices` that the server adds at its start, a `Leave` or a lost manager role signed by the device that is then removed. Every rule of section 8.1, also with a server that holds things back. Requests, forwards and rejects per device. Voice: takeover by another device, removal during a call, 64 MB. An upload in parts, wraps in any order, cut off in the middle. | An encrypted room with two devices per member: device added, device removed, voice at the same time. A stolen device adds a reader, and Alice's other device undoes it. Two members with different logs. |
-| MD5 | Section 10.3, line by line. A server that always claims a copy: one new device, then only questions. A single device publishes its list. Removal of an unused device: every other one has a new key, "verified" stays, and the removed one's copy of the old key opens nothing new. A backup restored next to its computer, after the old computer is gone, and only its messages added to a computer that is a device already. | A copied profile directory: both sign in in turns until one becomes a device, and both go on reading. A backup carried to a third profile. A copy that starts only after its original has changed keys: it shows the gap, and the messages from a backup close it. |
-| MD6 | Locking with a crash after every step. A wrong passphrase. A changed one; a locked copy without the account key's signature, and an older one sent again. Removal while offline. A forged "you were removed" without a list. Own-device messages: never a replaced pin, marks taken back, a false log head, answers sent in advance. The server's help in rooms: before and after the named day, for somebody else's entry. | A device is removed while it writes, is offline, and is in a call. Its copied keys no longer open new messages, also when the server never writes `SetDevices`. |
+| MD5 | Section 10.3, line by line. A server that always claims a copy: one new device, then only questions. A single device publishes its list. Removal of an unused device: every other one has a new key, "verified" stays, and the removed one's copy of the old key opens nothing new. A server that goes on showing the old bundle: a contact who has heard of the removal encrypts nothing for it. Locking and the account key's own entry change nothing there. A backup restored next to its computer, after the old computer is gone, and only its messages added to a computer that is a device already. | A copied profile directory: both sign in in turns until one becomes a device, and both go on reading. A backup carried to a third profile. A copy that starts only after its original has changed keys: it shows the gap, and the messages from a backup close it. |
+| MD6 | Locking with a crash after every step. A wrong passphrase. A changed one; a locked copy without the account key's signature, and an older one sent again. Removal while offline. A forged "you were removed" without a list. Own-device messages: never a replaced pin, marks taken back, a false log head, answers sent in advance. The server's help in rooms: before and after the named day, more than 90 days before the removal, for somebody else's entry. An answer changed to "May stay": the room is open again. | A device is removed while it writes, is offline, and is in a call. Its copied keys no longer open new messages, also when the server never writes `SetDevices`. |
 
 The harness runs one client per process already. It needs `device-list`, `device-add`,
 `device-remove`, `device-lock PASSPHRASE` and `device-undo`, and the event `device_changed`. The GUI
@@ -1698,6 +1737,7 @@ A loss that is not in this table is a bug.
 | MD5 | Nothing by the update. The old encryption key stays for old messages. | | "This computer is now a device of its own." |
 | Waiting time after MD5 (question 5) | Nobody can write encrypted messages to an account that has not signed in since MD5. Nothing already written is lost. | The person has not started HayChat for at least 90 days | The sender: "Bob needs to update HayChat. Your message waits." In rooms this member gets no keys, and asks the senders for them later. |
 | **MD5 to F4** | **On a computer that was not started since MD5: what was written between the first key change of the user's other computer and its own next start** | Always in that case. The key change comes with the first removal of a device, at the latest with F4. | "This message was written before this device could receive it." The messages come with a backup file from the other computer: **Only add the messages this computer lacks**. |
+| MD5 | On a computer that is switched off when another one is removed: direct messages written until its next start | Always in that case. In encrypted rooms it gets the keys later. If it is the only computer left, nothing is lost: messages wait with the sender. | "This message was written before this device could receive it." The messages are on the user's other computers, and a backup file brings them. |
 | F4 after MD6 | On an added computer: encrypted messages from before the file was made | It was made without messages | Before: the sentence at the tick (section 11.2). Afterwards the row as above. |
 | F4 after MD6 | On an added computer: what was written from the old computer's next key change until its own first sign-in | The file was used more than a few days after it was made | Before: "This file is 5 weeks old …" (section 11.1). Afterwards the row as above. |
 | MD6 | The ability to change the device list | The passphrase is forgotten, and no backup with a known one exists | Beforehand, when choosing it: "Nobody can reset it." Afterwards: "Without the passphrase this account can no longer add or remove devices." |
@@ -1738,8 +1778,8 @@ Each can be answered without reading the rest.
 6. **May the server remove somebody from an encrypted room because a stolen laptop let them in,**
    when the owner of the laptop is no manager there? Today only managers and admins can remove
    people. The owner could misuse it against people they invited themselves. *Recommended: yes, but
-   only for people whom that laptop itself added after a day that the owner names. In every other
-   case a manager has to do it.*
+   only for people whom that laptop itself added after a day that the owner names, and at most 90
+   days before the laptop was removed. In every other case a manager has to do it.*
 7. **How far back are "verified" marks taken back that a stolen laptop has passed on to the user's
    other computers?** A thief could have marked a false contact as verified. But every mark that is
    taken back means comparing numbers again. *Recommended: all marks from that laptop, unless the
@@ -1758,7 +1798,7 @@ Each can be answered without reading the rest.
 | People send the backup file *and* the passphrase to a "helper" | Both dialogs and the user guide say never to. The other devices announce the new one at once. It is the weak side of adding a computer by file, and the main reason to think about a code later. |
 | An account ends after 64 devices, because removals are never forgotten | 64 is a new device every nine months for 48 years. Then: a new account. |
 | Old copies with the clear account key | Said when locking, with the backup files that HayChat knows of, and in the user guide |
-| Another device holds a computer's encryption key, because it was a copy or came from a backup | Every removal renews the keys of all others (section 10.5). A device that has not heard of the removal stays open until it does. |
+| Another device holds a computer's encryption key, because it was a copy or came from a backup | Every removal renews the keys of all others, and nobody who knows of the removal encrypts for the old ones (section 10.5). It costs a switched-off computer the direct messages until its next start. |
 
 ## 17. Later, not in this plan
 
@@ -1911,10 +1951,14 @@ most 9 hashes, 288 bytes.
 - "Contains" and "newest" are defined in section 5.2, with the smaller hash first if two lists say
   the same. The five that count are the first by (`addedAt`, device key), as unsigned numbers and
   bytes.
-- A client keeps, for each contact, the newest lists in full and the hashes of the last 256 others.
-  A hash it has forgotten costs one more fetch. A merged state has at most 64 entries. A list with
-  more new devices than that (only the owner of the account key could make one) still removes what
-  it removes, and its last new devices are ignored, as on the server (section 5.3).
+- A client keeps, for each contact, the newest lists in full (and those that a current bundle names,
+  section 10.5) and the hashes of the last 256 others. A hash it has forgotten costs one more fetch.
+  A merged state has at most 64 entries. A list with more new devices than that (only the owner of
+  the account key could make one) still removes what it removes, and its last new devices are
+  ignored, as on the server (section 5.3).
+- **A bundle is usable** if the lists it names together contain every removal of the merged state,
+  except that of the account key's own entry (section 10.5). A named list that the client does not
+  have in full contains nothing. MD1 has the function, MD5 uses it.
 - Checking a signature has exactly these results, in this order:
 
 | Result | When | What follows |
