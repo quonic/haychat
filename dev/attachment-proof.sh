@@ -71,8 +71,12 @@ set -euo pipefail
 #                 past the sweeper's limits, lose their rows and files, and the file step 10
 #                 removed with deploy/sql/remove-attachment.sql, still on disk until then, is
 #                 deleted while its row stays. A file on a live message and an unsent upload
-#                 within the pending window, backdated too, stay and still download. The other
-#                 server binary, built without the define, has no trigger in it.
+#                 within the pending window, backdated too, stay and still download. (#316) So
+#                 do, for A alone, the file of a message A reported and B then deleted, and one
+#                 that B, made an admin for that, removed from a reported message, until their 30
+#                 days are made to be over: then the next pass deletes them, while the reports
+#                 are open. The other server binary, built without the define, has no
+#                 trigger in it.
 #  11. limits:    (F5) the second server allows 2 MiB per file and 3 MiB per account at a pace of
 #                 512 KiB/s. C's client refuses a file one byte over the size and, after C
 #                 stored 2 MiB, a 1.5 MiB file over the quota (D18); with attach-upload
@@ -790,8 +794,36 @@ if [[ -n "$attachment_dir" && -n "$main_server_pid" ]]; then
 		decode('$vault_blob', 'hex'))"
 	proof_psql -c "UPDATE attachments SET created_at = now() - interval '25 hours', \
 		last_chunk_at = now() - interval '25 hours' WHERE blob_id = decode('$unsent_blob', 'hex')"
+	# (#316) Two messages of B's with a file, which A reports. B deletes the one and, an admin by
+	# then, removes the file from the other.
+	kept_blobs=()
+	kept_messages=()
+	kept_reports=()
+	for index in 0 1; do
+		blob=$(json_field "$(upload b 1 "$small_file")" blobID)
+		astart=$(lines a)
+		expect_ok b "send 1 --attach $blob a file that is reported"
+		chat=$(expect_event a "\"event\":\"room_chat\".*\"attachments\":\[\{\"blobID\":\"$blob\"" "$astart")
+		kept_blobs+=("$blob")
+		kept_messages+=("$(json_field "$chat" messageID)")
+		expect_ok a "msg-report room 1 ${kept_messages[index]}"
+		changed=$(expect_event a '"event":"message_report_changed".*"closed":false' "$astart")
+		kept_reports+=("$(json_field "$changed" reportID)")
+	done
+	kept_blob=${kept_blobs[0]}
+	start=$(lines b)
+	make_admin "att-b-$run_tag"
+	expect_event b '"event":"account_updated".*"isAdmin":true' "$start" >/dev/null
+	astart=$(lines a)
+	expect_ok b "attach-remove ${kept_blobs[1]} a mistake"
+	expect_event a "\"event\":\"attachment_removed\".*\"blobID\":\"${kept_blobs[1]}\".*\"kind\":\"admin\"" \
+		"$astart" >/dev/null
+	expect_ok b "msg-delete 1 ${kept_messages[0]}"
+	expect_event a "\"event\":\"attachment_removed\".*\"blobID\":\"$kept_blob\".*\"kind\":\"message_deleted\"" \
+		"$astart" >/dev/null
 	for path in "$stalled_part" "$(main_blob_path "$unsent_blob")" \
-		"$(main_blob_path "$small_blob")"; do
+		"$(main_blob_path "$small_blob")" "$(main_blob_path "$kept_blob")" \
+		"$(main_blob_path "${kept_blobs[1]}")"; do
 		[[ -f "$path" ]] || fail "expected $path still there before the passes"
 	done
 	rows_before=$(proof_psql -tA -c "SELECT count(*) FROM attachments")
@@ -818,7 +850,39 @@ if [[ -n "$attachment_dir" && -n "$main_server_pid" ]]; then
 	download a "$waiting_blob" "$work_dir/a-waiting.txt" >/dev/null
 	same_file "$work_dir/a-waiting.txt"
 	[[ -f "$(main_blob_path "$vault_blob")" ]] || fail "expected the live message's file kept"
-	echo "[attachments] the hourly passes swept 2 uploads and deleted the removed file"
+	# reported_file INDEX REMOVED: what A reads of the report's file, by itself.
+	reported_file() {
+		local start deleted=true
+		[[ $1 == 0 ]] || deleted=false
+		start=$(lines a)
+		expect_ok a "reports open $((kept_reports[$1] + 1))"
+		expect_event a "\"event\":\"message_report(s|_checked)\".*\"id\":${kept_reports[$1]},\"kind\"[^{}]*\"messageDeleted\":$deleted,[^{}]*\"files\":\[\{[^{}]*\"removed\":$2" \
+			"$start" >/dev/null
+	}
+	for index in 0 1; do
+		reported_file "$index" false
+		start=$(lines a)
+		expect_ok a "report-download ${kept_reports[index]} 0 $work_dir/a-kept.txt"
+		expect_event a '"event":"attachment_done".*"direction":"download"' "$start" >/dev/null
+		same_file "$work_dir/a-kept.txt"
+		rm -f -- "$work_dir/a-kept.txt"
+		proof_psql -c "UPDATE attachments SET held_until = now() - interval '1 second' WHERE \
+			blob_id = decode('${kept_blobs[index]}', 'hex') AND held_until > now() + interval '29 days'"
+	done
+	kill -USR1 "$main_server_pid"
+	deadline=$((SECONDS + command_timeout_secs))
+	for blob in "${kept_blobs[@]}"; do
+		while [[ -e "$(main_blob_path "$blob")" ]]; do
+			((SECONDS < deadline)) || fail "expected the reported file gone after its 30 days"
+			sleep 0.1
+		done
+	done
+	for index in 0 1; do
+		reported_file "$index" true
+		expect_ok a "report-close ${kept_reports[index]}"
+	done
+	echo "[attachments] the hourly passes swept 2 uploads, deleted the removed file and, after" \
+		"their 30 days, the two reported ones"
 else
 	echo "[attachments] 10a skipped: HAYCHAT_ATTACHMENT_PROOF_SERVER_PID is not set"
 fi

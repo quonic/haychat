@@ -57,6 +57,9 @@ ATTACHMENT_SAVE_CHOOSING_TEXT :: "Choose where to save it…"
 // How long a failed save's reason has been on screen before leaving its conversation drops it.
 ATTACHMENT_SAVE_ERROR_MIN_MS :: 10_000
 ATTACHMENT_REMOVE_TITLE :: "Remove attachment"
+ATTACHMENT_REMOVE_KEPT_FILE_TEXT ::
+	"For everybody else it is gone already, and only those who handle a report about the message " +
+	"can still save it."
 // An upload this client ended because files are no longer allowed in the room.
 ATTACHMENT_UPLOAD_STOPPED_TEXT :: "The upload was stopped"
 // Photos without their details (#287): the chip of one whose details could not be found (short,
@@ -1290,7 +1293,10 @@ buildFileCardViews :: proc(
 		}
 		if file.removed {
 			card.state = .Removed
-			card.status = common.attachmentRemovedMessage(file.removalKind)
+			// Whoever handles a report reads above it that the message was deleted; what they do
+			// not know is that its files are gone by now (#316).
+			gone := reportID > 0 && file.removalKind == .MessageDeleted
+			card.status = common.attachmentRemovedMessage(gone ? .Missing : file.removalKind)
 			card.canSave = false
 			cards[index] = card
 			continue
@@ -1437,12 +1443,22 @@ buildAttachmentRemoveDialogView :: proc(
 	view.visible = true
 	view.serverID = dialog.file.serverID
 	view.title = ATTACHMENT_REMOVE_TITLE
+	// The file of a report whose sender deleted the message or removed the file (#316): everybody
+	// else has seen it go.
+	effect := fmt.aprintf(
+		"The message stays, and everyone who can read it sees \"%s\" instead of the file.",
+		common.ATTACHMENT_REMOVED_MESSAGE,
+		allocator = allocator,
+	)
+	report, _ := State_messageReportRow(state, dialog.file.serverID, dialog.file.reportID)
+	if report != nil && (report.entry.messageDeleted || MessageFile_isKept(file^)) {
+		effect = ATTACHMENT_REMOVE_KEPT_FILE_TEXT
+	}
 	view.text = fmt.aprintf(
-		"Remove %s from the server? The message stays, and everyone who can read it sees " +
-		"\"%s\" instead of the file. A reason is optional; the server keeps it in its " +
+		"Remove %s from the server? %s A reason is optional; the server keeps it in its " +
 		"removal log, which only admins can see.",
 		common.nameInText(dialog.name),
-		common.ATTACHMENT_REMOVED_MESSAGE,
+		effect,
 		allocator = allocator,
 	)
 	request := &state.adminRequest

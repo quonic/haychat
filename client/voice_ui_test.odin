@@ -605,7 +605,7 @@ testVoiceSettingsViewListsDevices :: proc(t: ^testing.T) {
 	State_applyVoiceSettings(&state, settings)
 
 	view := buildVoiceSettingsView(&state)
-	assert(len(view.inputOptions) == 4, fmt.tprintf("expected 4 inputs, got %v", view.inputOptions))
+	assert(len(view.inputOptions) == 5, fmt.tprintf("expected 5 inputs, got %v", view.inputOptions))
 	assert(
 		view.inputOptions[0].label == VOICE_SYSTEM_DEFAULT_LABEL &&
 		view.inputOptions[0].name == "" &&
@@ -618,6 +618,21 @@ testVoiceSettingsViewListsDevices :: proc(t: ^testing.T) {
 		view.inputOptions[3].selected,
 		fmt.tprintf("expected the unplugged choice kept, got %v", view.inputOptions[3]),
 	)
+	assert(
+		view.inputOptions[4].label == VOICE_LISTEN_ONLY_LABEL &&
+		view.inputOptions[4].listenOnly &&
+		!view.inputOptions[4].selected,
+		fmt.tprintf("expected no microphone offered last, got %v", view.inputOptions[4]),
+	)
+	settings.listenOnly = true
+	State_applyVoiceSettings(&state, settings)
+	silent := buildVoiceSettingsView(&state).inputOptions
+	assert(
+		len(silent) == 4 && silent[3].listenOnly && silent[3].selected && !silent[0].selected,
+		fmt.tprintf("expected only that chosen, got %v", silent),
+	)
+	settings.listenOnly = false
+	State_applyVoiceSettings(&state, settings)
 	assert(
 		len(view.outputOptions) == 2 &&
 		view.outputOptions[1].selected &&

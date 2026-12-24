@@ -212,9 +212,11 @@ collection. No other GUI library is needed.
   them with `dev/windows-picture-check.sh` in the [Windows test VM](windows-vm.md#pictures).
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
-  `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.
+  `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them. The same goes
+  for `client/dbusload`, the client of the session bus that they and screen sharing use: its tests
+  run against buses that never answer (#368).
 
-- **Text from right to left** (`client/bidi`, #333; nothing draws with it yet) follows Unicode's
+- **Text from right to left** (`client/bidi`, #333) follows Unicode's
   bidirectional algorithm (UAX #9). Its tests run Unicode's own test files, which Fedora's package
   `unicode-ucd` puts into `/usr/share/unicode/ucd` (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_BIDI_TESTS=1` so they fail instead of skipping without them. The same folder is
@@ -222,6 +224,11 @@ collection. No other GUI library is needed.
   of Unicode. When the package is of a newer one, the tests warn about characters that are not in
   the table, and a failure says that the versions differ: run the script (`./dev.sh shell
   dev/tools/bidi-tables.py`) before you look for a mistake in the algorithm.
+  What such texts cost at worst (4,000 bytes that change direction at every letter) is held against
+  the client's limits by `client/ui/text_costs_test.odin`. `HAYCHAT_TEXT_BENCH=1 odin test
+  client/ui -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=ui.testTextBench` prints a
+  table of times and of a window of 3840 by 2160 full of them; run it before and after a change to
+  how texts are laid out.
 - **The system's fonts** (`client/systemfont`) are found through libfontconfig, loaded at runtime.
   Its tests make fonts of their own (`client/systemfont/testfont`), so none has to be installed;
   `./check.sh` sets `HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=1` so they fail instead of skipping without

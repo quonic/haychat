@@ -15,9 +15,11 @@ set -euo pipefail
 #      and waits until the room is drawn; bob must receive room_membership and list it
 #   5. alice clicks "Join voice" in #general and waits for the voice bar's "Voice connected";
 #      bob must see her in #general's voice participants. She mutes (bob sees her muted),
-#      opens Settings → Voice while joined, closes it, and leaves voice (bob sees the room's
-#      voice empty). The window runs on SDL's dummy audio driver (SDL_AUDIO_DRIVER), so the
-#      device engine opens without sound hardware.
+#      unmutes, opens Settings → Voice while joined and picks "No microphone (listen only)"
+#      (#320): bob sees her muted, the voice bar says why, Unmute does nothing and says why too.
+#      She picks the system default again, which comes muted, unmutes (bob sees it), and leaves
+#      voice (bob sees the room's voice empty). The window runs on SDL's dummy audio driver
+#      (SDL_AUDIO_DRIVER), so the device engine opens without sound hardware.
 #   6. context menus: alice right-clicks her #general message, clicks "Copy message", right-
 #      clicks the empty composer, clicks "Paste" and sends it again (bob must receive it a
 #      second time). bob then posts in alice's new room, which she is not viewing; she waits
@@ -546,12 +548,34 @@ screenshot $screenshot_dir/09-voice-connected.bmp
 click-id voice-mute
 wait-text "Unmute" 5000
 screenshot $screenshot_dir/10-voice-muted.bmp
+click-id voice-mute
+wait-text "Mute" 5000
 click-id rail-settings
 click "Voice"
-wait-text "Your input in voice. Leave voice to test your microphone." 5000
+wait-text "No microphone (listen only)" 5000
 screenshot $screenshot_dir/11-voice-settings.bmp
+scroll-until "Your input in voice. Leave voice to test your microphone." 760 400 1 10000
+scroll 760 400 -100
+click "No microphone (listen only)"
+screenshot $screenshot_dir/11b-voice-listen-only.bmp
+scroll-until "You chose no microphone. Choose one above to test it." 760 400 1 10000
 # The gear closes settings again (the section scrolls; its Done button is below the fold).
 click-id rail-settings
+wait-text "You listen only: Settings → Voice is set to no microphone." 5000
+click-id voice-mute
+hover-id voice-mute
+# Scripts do not see a tooltip, which comes after half a second: the picture has it.
+wait 800
+assert-text "Unmute"
+screenshot $screenshot_dir/11c-voice-cannot-unmute.bmp
+click-id rail-settings
+click "Voice"
+scroll 760 400 -100
+click-id voice-input-device 0
+wait-text "Microphone found: System audio recording device. You are muted." 5000
+click-id rail-settings
+click-id voice-mute
+wait-text "Mute" 5000
 click-id voice-leave
 wait-text "Join voice" 5000
 screenshot $screenshot_dir/12-voice-left.bmp
@@ -1566,6 +1590,15 @@ empty_line=$(wait_for_match bob \
 	'^\{"event":"voice_participants",.*"roomID":1,.*"participants":\[\]\}$' "$admin_start") ||
 	fail "[voice] bob never saw #general's voice empty after alice left"
 echo "    bob< $empty_line"
+# From her join to that empty list: joined, muted, unmuted, listening only (and still muted with
+# the microphone that she picked again), unmuted.
+voice_mutes=$(tail -n +"$((admin_start + 1))" "$work_dir/bob.out" |
+	grep -E '^\{"event":"voice_participants",.*"roomID":1,' | sed '/"participants":\[\]}$/q' |
+	grep -oE "\"userID\":$user_alice,\"nickname\":\"[^\"]*\",\"muted\":(true|false)" |
+	sed 's/.*://' | uniq | paste -sd' ') || true
+[[ "$voice_mutes" == "false true false true false" ]] ||
+	fail "[voice] bob saw alice's mute go $voice_mutes"
+echo "    bob saw alice's mute go $voice_mutes"
 
 echo "==> [ui] alice copies her message from its menu and pastes it into the composer"
 first_room_line=$(grep -nE -m1 "$room_pattern" "$work_dir/bob.out" | cut -d: -f1)

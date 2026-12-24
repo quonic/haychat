@@ -12,6 +12,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "vpx"
 
@@ -220,6 +221,89 @@ testVideoFrameTrackerIgnoresLayersNotForwarded :: proc(t: ^testing.T) {
 	// A frame whose layer is not the one its number has means a missed keyframe.
 	odd := VideoResolvedFrame{frameNumber = 82, layer = 0, complete = true}
 	assert(VideoFrameTracker_resolve(&tracker, odd) == .WaitingKeyframe, "expected a resync")
+}
+
+// A viewer that comes back to a stream (#376): what the relay did not send it meanwhile is not
+// lost, however much that was. What it loses from the keyframe on is, and so is that keyframe.
+@(test)
+testVideoFrameTrackerStartsOver :: proc(t: ^testing.T) {
+	// Frame n of the pattern that started at the keyframe base.
+	frame :: proc(n, base: u32) -> VideoResolvedFrame {
+		resolved := testL1T3Frame(n - base)
+		resolved.frameNumber = n
+		return resolved
+	}
+	expectCounts :: proc(
+		tracker: ^VideoFrameTracker,
+		wantComplete, wantLost, wantUnseen: int,
+		what: string,
+		loc := #caller_location,
+	) {
+		complete, lost, unseen := VideoFrameTracker_take(tracker)
+		assert(
+			complete == wantComplete && lost == wantLost && unseen == wantUnseen,
+			fmt.tprintf(
+				"%s: expected %d complete, %d lost, %d unseen, got %d, %d, %d",
+				what,
+				wantComplete,
+				wantLost,
+				wantUnseen,
+				complete,
+				lost,
+				unseen,
+			),
+			loc,
+		)
+	}
+	tracker: VideoFrameTracker
+	VideoFrameTracker_init(&tracker, 3)
+	for n in u32(0) ..= 40 {
+		if n != 37 {
+			_ = VideoFrameTracker_resolve(&tracker, frame(n, 0))
+		}
+	}
+	VideoFrameTracker_startOver(&tracker)
+	assert(tracker.needKeyframe, "expected to wait for the keyframe the relay starts with")
+	expectCounts(&tracker, 40, 1, 1, "frame 37, lost before the pause")
+
+	assert(VideoFrameTracker_resolve(&tracker, frame(1841, 1841)) == .Decode, "the keyframe")
+	expectCounts(&tracker, 1, 0, 0, "the keyframe after 1800 frames for others")
+	for n in u32(1842) ..= 1850 {
+		if n != 1849 {
+			_ = VideoFrameTracker_resolve(&tracker, frame(n, 1841))
+		}
+	}
+	expectCounts(&tracker, 8, 1, 1, "base frame 1849, lost right after coming back")
+	assert(tracker.needKeyframe, "expected a lost base frame to need a keyframe")
+
+	// Nothing came of the keyframe: that is one lost frame, once, whatever the pattern before the
+	// pause would say about the frames after it.
+	for base in u32(1900) ..= 1903 {
+		VideoFrameTracker_startOver(&tracker)
+		for n in base + 1 ..= base + 6 {
+			decision := VideoFrameTracker_resolve(&tracker, frame(n, base))
+			assert(
+				decision == .WaitingKeyframe,
+				fmt.tprintf("expected frame %d to wait for a keyframe, got %v", n, decision),
+			)
+		}
+		expectCounts(&tracker, 6, 1, 1, "the lost keyframe")
+		_ = VideoFrameTracker_resolve(&tracker, frame(base + 20, base + 20))
+		_ = VideoFrameTracker_resolve(&tracker, frame(base + 21, base + 20))
+		expectCounts(&tracker, 2, 0, 0, "the keyframe that was asked for")
+	}
+
+	// A short pause, and then the relay forwards the base layer only: the layers above it, which
+	// came until just before the pause, are not missing.
+	VideoFrameTracker_init(&tracker, 3)
+	for n in u32(0) ..= 40 {
+		_ = VideoFrameTracker_resolve(&tracker, frame(n, 0))
+	}
+	VideoFrameTracker_startOver(&tracker)
+	for n := u32(41); n <= 81; n += 4 {
+		assert(VideoFrameTracker_resolve(&tracker, frame(n, 41)) == .Decode, "base frames")
+	}
+	expectCounts(&tracker, 41 + 11, 0, 0, "only the base layer after a short pause")
 }
 
 // A stream of one or two temporal layers (#233) follows its own pattern: nothing of it counts as
@@ -934,7 +1018,13 @@ testVideoReceiverAsksForLostFragments :: proc(t: ^testing.T) {
 
 	assert(VideoReceiver_start(&session.receiver, session), "expected the receive thread")
 	streams := [1]VideoReceiveStreamConfig {
-		{userID = 7, kind = .Screen, codec = .VP9, temporalLayers = 3},
+		{
+			userID = 7,
+			kind = .Screen,
+			codec = .VP9,
+			temporalLayers = 3,
+			forwardedSinceMS = videoMonotonicMS(),
+		},
 	}
 	VideoReceiver_setStreams(&session.receiver, streams[:])
 	time.sleep(50 * time.Millisecond)
@@ -1033,9 +1123,16 @@ testVideoReceiverPacesNacks :: proc(t: ^testing.T) {
 	_ = serverTransport
 	testVideoReceiverUseStubs(t)
 
+	START_MS :: 1000
 	streams: [8]VideoReceiveStreamConfig
 	for &stream, index in streams {
-		stream = {userID = 10 + index, kind = .Camera, codec = .VP9, temporalLayers = 3}
+		stream = {
+			userID           = 10 + index,
+			kind             = .Camera,
+			codec            = .VP9,
+			temporalLayers   = 3,
+			forwardedSinceMS = START_MS,
+		}
 	}
 	session := testVideoReceiverWithoutThread(&transport, streams[:])
 	defer free(session)
@@ -1044,7 +1141,6 @@ testVideoReceiverPacesNacks :: proc(t: ^testing.T) {
 	// Every stream's keyframe misses every other fragment, so each has a new one to ask for with
 	// every fragment that arrives: 8 a millisecond.
 	DURATION_MS :: 250
-	START_MS :: 1000
 	flags := common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
 	for step in 0 ..< DURATION_MS {
 		for stream in streams {
@@ -1078,8 +1174,15 @@ testVideoReceiverWaitsForAnArrivingKeyframe :: proc(t: ^testing.T) {
 	_ = serverTransport
 	testVideoReceiverUseStubs(t)
 
+	START_MS :: i64(1000)
 	streams := [1]VideoReceiveStreamConfig {
-		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3},
+		{
+			userID = 7,
+			kind = .Camera,
+			codec = .VP9,
+			temporalLayers = 3,
+			forwardedSinceMS = START_MS,
+		},
 	}
 	session := testVideoReceiverWithoutThread(&transport, streams[:])
 	defer free(session)
@@ -1093,7 +1196,6 @@ testVideoReceiverWaitsForAnArrivingKeyframe :: proc(t: ^testing.T) {
 
 	// Nothing decodes before a keyframe: the first frame asks for one, and as long as none comes
 	// the request is repeated every VIDEO_KEYFRAME_RETRY_MS.
-	START_MS :: i64(1000)
 	testVideoReceiverTake(receiver, testVideoFragment(1, 0, 1, 64), START_MS)
 	expectRequests(1, "a frame that needs a keyframe")
 	retryMS := START_MS + VIDEO_KEYFRAME_RETRY_MS
@@ -1119,6 +1221,574 @@ testVideoReceiverWaitsForAnArrivingKeyframe :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the keyframe given up later, got %d ms", nowMS - arrivedMS),
 	)
 	expectRequests(3, "the keyframe given up")
+}
+
+// The first frame of a small camera stream, which is a keyframe, encoded for real. ok is false
+// without the video library.
+@(private = "file")
+testVideoEncodedKeyframe :: proc() -> (data: []u8, ok: bool) {
+	if !vpx.load() {
+		return nil, false
+	}
+	source, opened, _ := videoOpenPatternSource(160, 120, 30, false)
+	assert(opened, "expected the pattern source")
+	copyFirst :: proc(userdata: rawptr, frame: ^VideoEncodedFrame) {
+		first := (^[]u8)(userdata)
+		if len(first^) == 0 && .Keyframe in frame.flags {
+			first^ = make([]u8, len(frame.data), context.temp_allocator)
+			copy(first^, frame.data)
+		}
+	}
+	config := VideoSenderConfig {
+		kind              = .Camera,
+		targetKbps        = 200,
+		onEncoded         = copyFirst,
+		onEncodedUserdata = &data,
+	}
+	sender: VideoSender
+	assert(VideoSender_open(&sender, config, source), "expected the encoder")
+	defer VideoSender_close(&sender)
+	_ = VideoSender_step(&sender)
+	assert(len(data) > 0, "expected a keyframe first")
+	return data, true
+}
+
+// How long testVideoExpectRequests runs, and when a viewer that nothing reaches asks in that time.
+@(private = "file")
+TEST_VIDEO_RUN_MS :: i64(45_000)
+@(private = "file")
+testVideoStarvedRequests := [?]i64{2000, 4000, 8000, 16_000, 24_000, 32_000, 40_000}
+
+// Runs the thread's timers for TEST_VIDEO_RUN_MS from startMS and compares when keyframe requests
+// for user 7's camera went out, in milliseconds after startMS.
+@(private = "file")
+testVideoExpectRequests :: proc(
+	receiver: ^VideoReceiver,
+	startMS: i64,
+	want: []i64,
+	what: string,
+	loc := #caller_location,
+) {
+	got := make([dynamic]i64, context.temp_allocator)
+	count := len(testVideoControlRequests(.KeyframeRequest))
+	for passedMS := i64(0); passedMS < TEST_VIDEO_RUN_MS; passedMS += VIDEO_RECEIVE_POLL_MS {
+		nowMS := startMS + passedMS
+		VideoReceiver_applyControl(receiver)
+		VideoReceiver_serviceAll(receiver, nowMS)
+		VideoReceiver_tick(receiver, nowMS)
+		requests := testVideoControlRequests(.KeyframeRequest)
+		for request in requests[count:] {
+			assert(
+				request.userID == 7 && request.streamKind == .Camera && request.roomID == 6,
+				"expected the request to name the stream",
+				loc,
+			)
+			append(&got, passedMS)
+		}
+		count = len(requests)
+	}
+	same := len(got) == len(want)
+	for index := 0; same && index < len(want); index += 1 {
+		same = got[index] == want[index]
+	}
+	assert(same, fmt.tprintf("%s: expected requests at %v ms, got %v", what, want, got), loc)
+}
+
+// The server stops forwarding user 7's camera and starts again at nowMS.
+@(private = "file")
+testVideoPauseAndResume :: proc(receiver: ^VideoReceiver, nowMS: i64) {
+	VideoReceiver_setForwarded(receiver, 7, .Camera, 0)
+	VideoReceiver_applyControl(receiver)
+	VideoReceiver_setForwarded(receiver, 7, .Camera, nowMS)
+	VideoReceiver_applyControl(receiver)
+}
+
+// Ten small frames that no viewer can decode without a keyframe, one every 100 ms after fromMS,
+// from frame number first on. Returns when the last one came.
+@(private = "file")
+testVideoTakeUndecodable :: proc(
+	receiver: ^VideoReceiver,
+	first: u32,
+	flags: u8,
+	fromMS: i64,
+) -> i64 {
+	nowMS := fromMS
+	for number in first ..< first + 10 {
+		nowMS += 100
+		layer := u8(videoTemporalLayer(i64(number), 3))
+		testVideoReceiverTake(
+			receiver,
+			testVideoFragment(number, 0, 1, 64, flags = flags, layer = layer),
+			nowMS,
+		)
+		VideoReceiver_tick(receiver, nowMS)
+	}
+	return nowMS
+}
+
+// A viewer that the server forwards a stream to and that no keyframe reaches gets nothing at all,
+// because the relay holds everything else back: it asks for one after 2 s, and then less and less
+// often (#358). It never asks for a stream that is Off or Paused, nor because a stream is silent
+// whose keyframe came.
+@(test)
+testVideoReceiverAsksForTheFirstKeyframe :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(407)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	_ = serverTransport
+	testVideoReceiverUseStubs(t)
+
+	streams := [1]VideoReceiveStreamConfig {
+		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3},
+	}
+	session := testVideoReceiverWithoutThread(&transport, streams[:])
+	defer free(session)
+	defer transport.video = {}
+	defer VideoReceiver_stop(&session.receiver)
+	receiver := &session.receiver
+
+	nowMS := i64(10_000)
+	testVideoExpectRequests(receiver, nowMS, {}, "a stream that is Off")
+	nowMS += TEST_VIDEO_RUN_MS
+	VideoReceiver_setForwarded(receiver, 7, .Camera, nowMS)
+	testVideoExpectRequests(
+		receiver,
+		nowMS,
+		testVideoStarvedRequests[:],
+		"watched, and nothing arrives",
+	)
+
+	// Paused: nothing, not even for a frame that was on its way and needs a keyframe.
+	nowMS += TEST_VIDEO_RUN_MS
+	VideoReceiver_setForwarded(receiver, 7, .Camera, 0)
+	VideoReceiver_applyControl(receiver)
+	before := len(testVideoControlRequests(.KeyframeRequest))
+	testVideoReceiverTake(receiver, testVideoFragment(1, 0, 1, 64), nowMS)
+	assert(
+		len(testVideoControlRequests(.KeyframeRequest)) == before,
+		"expected no request for a late frame of a paused stream",
+	)
+	testVideoExpectRequests(receiver, nowMS, {}, "a paused stream")
+
+	keyframe, encoded := testVideoEncodedKeyframe()
+	if !encoded {
+		return // nothing decodes without the video library
+	}
+	nowMS += TEST_VIDEO_RUN_MS
+	VideoReceiver_setForwarded(receiver, 7, .Camera, nowMS)
+	VideoReceiver_applyControl(receiver)
+	header := VideoFrameHeader {
+		roomID      = 6,
+		kind        = .Camera,
+		flags       = common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC,
+		codec       = .VP9,
+		frameNumber = 2,
+	}
+	for index := 0; ; index += 1 {
+		part, more := videoFrameFragment(header, keyframe, index)
+		if !more {
+			break
+		}
+		fragment := testVideoFragment(
+			2,
+			index,
+			int(part.fragmentCount),
+			len(part.payload),
+			flags = header.flags,
+		)
+		copy(fragment.payload[:], part.payload)
+		testVideoReceiverTake(receiver, fragment, nowMS)
+	}
+	stats: [1]VideoReceiveStreamStats
+	VideoReceiver_tick(receiver, nowMS)
+	_, _, _ = VideoReceiver_snapshot(receiver, stats[:])
+	assert(
+		stats[0].framesDecoded == 1 && !stats[0].waitingForKeyframe,
+		fmt.tprintf("expected the keyframe decoded, got %v", stats[0]),
+	)
+	testVideoExpectRequests(receiver, nowMS, {}, "a still stream whose keyframe came")
+
+	// Watching again starts over at the relay too, whatever was decoded before.
+	nowMS += TEST_VIDEO_RUN_MS
+	testVideoPauseAndResume(receiver, nowMS)
+	VideoReceiver_tick(receiver, nowMS)
+	_, _, _ = VideoReceiver_snapshot(receiver, stats[:])
+	assert(stats[0].waitingForKeyframe, "expected the statistics to say it waits for a keyframe")
+	testVideoExpectRequests(
+		receiver,
+		nowMS,
+		testVideoStarvedRequests[:],
+		"resumed, and nothing arrives",
+	)
+
+	// Only a keyframe ends that wait, not a late frame from before the pause.
+	nowMS += TEST_VIDEO_RUN_MS
+	testVideoPauseAndResume(receiver, nowMS)
+	testVideoReceiverTake(receiver, testVideoFragment(1, 0, 1, 64), nowMS)
+	testVideoExpectRequests(
+		receiver,
+		nowMS,
+		testVideoStarvedRequests[:],
+		"resumed, and only a late frame arrives",
+	)
+}
+
+// A stream that the server already forwards when it is listed, as a camera that appears, gets the
+// same 2 s: its viewers do not ask the moment it appears.
+@(test)
+testVideoReceiverWaitsForAStreamThatAppears :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(408)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	_ = serverTransport
+	testVideoReceiverUseStubs(t)
+
+	START_MS :: i64(10_000)
+	streams := [1]VideoReceiveStreamConfig {
+		{
+			userID = 7,
+			kind = .Camera,
+			codec = .VP9,
+			temporalLayers = 3,
+			forwardedSinceMS = START_MS,
+		},
+	}
+	session := testVideoReceiverWithoutThread(&transport, streams[:])
+	defer free(session)
+	defer transport.video = {}
+	defer VideoReceiver_stop(&session.receiver)
+	testVideoExpectRequests(
+		&session.receiver,
+		START_MS,
+		testVideoStarvedRequests[:],
+		"a stream that is forwarded from the start",
+	)
+}
+
+// No keyframe is asked for that could not be used: not after a picture above the size limit, not
+// while the sender's voice key is missing, not without the video library; neither when frames
+// arrive that need one nor when nothing arrives.
+@(test)
+testVideoReceiverDoesNotAskInVain :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(409)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	_ = serverTransport
+	testVideoReceiverUseStubs(t)
+
+	START_MS :: i64(10_000)
+	streams := [1]VideoReceiveStreamConfig {
+		{
+			userID = 7,
+			kind = .Camera,
+			codec = .VP9,
+			temporalLayers = 3,
+			forwardedSinceMS = START_MS,
+		},
+	}
+	expectNone :: proc(before: int, what: string, loc := #caller_location) {
+		got := len(testVideoControlRequests(.KeyframeRequest)) - before
+		assert(got == 0, fmt.tprintf("%s: expected no request, got %d", what, got), loc)
+	}
+	keyframeFlags := common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
+
+	if vpx.load() {
+		session := testVideoReceiverWithoutThread(&transport, streams[:])
+		defer free(session)
+		defer transport.video = {}
+		defer VideoReceiver_stop(&session.receiver)
+		receiver := &session.receiver
+		// The header of a VP9 keyframe that claims 16384x16384.
+		header := [?]u8{0x82, 0x49, 0x83, 0x42, 0x23, 0xff, 0xf3, 0xff, 0xf0, 0, 0, 0}
+		fragment := testVideoFragment(0, 0, 1, len(header), flags = keyframeFlags)
+		copy(fragment.payload[:], header[:])
+		before := len(testVideoControlRequests(.KeyframeRequest))
+		testVideoReceiverTake(receiver, fragment, START_MS)
+		stream := &receiver.streams[0]
+		assert(stream.stats.tooLarge == 1, fmt.tprintf("expected a refusal: %v", stream.stats))
+		nowMS := testVideoTakeUndecodable(receiver, 1, 0, START_MS) + TEST_VIDEO_RUN_MS
+		expectNone(before, "after a picture that is too large")
+		// Resumed, the relay waits for another keyframe, which may be smaller.
+		testVideoPauseAndResume(receiver, nowMS)
+		testVideoExpectRequests(
+			receiver,
+			nowMS,
+			testVideoStarvedRequests[:],
+			"resumed after a picture that was too large",
+		)
+	}
+	{
+		session := testVideoReceiverWithoutThread(&transport, streams[:])
+		defer free(session)
+		defer transport.video = {}
+		defer VideoReceiver_stop(&session.receiver)
+		receiver := &session.receiver
+		session.encryption.enabled = true
+		sealed := u8(common.VIDEO_FRAGMENT_FLAG_SEALED)
+		fragment := testVideoFragment(0, 0, 1, 64, flags = keyframeFlags | sealed)
+		fragment.payload[0] = common.VIDEO_E2EE_VERSION
+		before := len(testVideoControlRequests(.KeyframeRequest))
+		testVideoReceiverTake(receiver, fragment, START_MS)
+		stream := &receiver.streams[0]
+		assert(stream.stats.waitingForKey, fmt.tprintf("expected no key: %v", stream.stats))
+		nowMS := testVideoTakeUndecodable(receiver, 1, sealed, START_MS) + TEST_VIDEO_RUN_MS
+		expectNone(before, "without the sender's key")
+		testVideoPauseAndResume(receiver, nowMS)
+		testVideoExpectRequests(receiver, nowMS, {}, "resumed without the sender's key")
+		// Once there is a key, the wait for the keyframe is long over.
+		nowMS += TEST_VIDEO_RUN_MS
+		assert(
+			VideoKeyTable_setSpeakerKeys(&session.keys, 7, {set = true}, {}),
+			"expected room for the key",
+		)
+		testVideoExpectRequests(
+			receiver,
+			nowMS,
+			{0, 2000, 6000, 14_000, 22_000, 30_000, 38_000},
+			"the sender's key came",
+		)
+	}
+	{
+		session := testVideoReceiverWithoutThread(&transport, streams[:])
+		defer free(session)
+		defer transport.video = {}
+		defer VideoReceiver_stop(&session.receiver)
+		receiver := &session.receiver
+		receiver.streams[0].stats.decoderUnavailable = true
+		testVideoExpectRequests(receiver, START_MS, {}, "without the video library")
+		before := len(testVideoControlRequests(.KeyframeRequest))
+		_ = testVideoTakeUndecodable(receiver, 1, 0, START_MS + TEST_VIDEO_RUN_MS)
+		expectNone(before, "frames without the video library")
+	}
+}
+
+// A stream that is paused while its sender goes on for others, and watched again (#376): the half
+// frame the pause cut off, what was still on its way and everything that was never sent cost
+// nothing, in the reports (by which the server lowers a viewer's layer) and in the statistics.
+// What gets lost after coming back is counted.
+@(test)
+testVideoReceiverDoesNotCountAPauseAsLoss :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(408)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	_ = serverTransport
+	testVideoReceiverUseStubs(t)
+
+	FRAME_MS :: i64(66)
+	nowMS := i64(1000)
+	streams := [1]VideoReceiveStreamConfig {
+		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3, forwardedSinceMS = nowMS},
+	}
+	session := testVideoReceiverWithoutThread(&transport, streams[:])
+	defer free(session)
+	defer transport.video = {}
+	defer VideoReceiver_stop(&session.receiver)
+	receiver := &session.receiver
+
+	// Runs the thread's timers for durationMS from nowMS.
+	wait :: proc(receiver: ^VideoReceiver, nowMS: ^i64, durationMS: i64) {
+		for endMS := nowMS^ + durationMS; nowMS^ < endMS; nowMS^ += 2 {
+			VideoReceiver_applyControl(receiver)
+			VideoReceiver_serviceAll(receiver, nowMS^)
+			VideoReceiver_tick(receiver, nowMS^)
+		}
+	}
+	take :: proc(receiver: ^VideoReceiver, nowMS: i64, n, base: u32, index, count: int) {
+		flags: u8
+		if n == base {
+			flags = common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
+		}
+		length := common.VIDEO_FRAGMENT_PAYLOAD_MAX if index < count - 1 else 64
+		layer := u8(videoTemporalLayer(i64(n - base), 3))
+		fragment := testVideoFragment(n, index, count, length, flags = flags, layer = layer)
+		testVideoReceiverTake(receiver, fragment, nowMS)
+	}
+	// What the reports and the statistics count since the start.
+	expectCounts :: proc(
+		receiver: ^VideoReceiver,
+		wantFramesLost, wantFragmentsLost, wantFragments: int,
+		what: string,
+		loc := #caller_location,
+	) -> VideoReceiveStreamStats {
+		framesLost, fragmentsLost := 0, 0
+		for report in testVideoControlRequests(.ReceiverReport) {
+			for entry in report.reportEntries {
+				framesLost += entry.framesLost
+				fragmentsLost += entry.fragmentsLost
+			}
+		}
+		assert(
+			framesLost == wantFramesLost && fragmentsLost == wantFragmentsLost,
+			fmt.tprintf(
+				"%s: expected %d frames, %d fragments reported lost, got %d, %d",
+				what,
+				wantFramesLost,
+				wantFragmentsLost,
+				framesLost,
+				fragmentsLost,
+			),
+			loc,
+		)
+		stats: [1]VideoReceiveStreamStats
+		_, _, _ = VideoReceiver_snapshot(receiver, stats[:])
+		assert(
+			stats[0].framesLost == u64(wantFramesLost) &&
+			stats[0].fragmentsLost == u64(wantFragmentsLost) &&
+			stats[0].fragments == u64(wantFragments),
+			fmt.tprintf(
+				"%s: expected the statistics to say %d, %d of %d fragments, got %d, %d of %d",
+				what,
+				wantFramesLost,
+				wantFragmentsLost,
+				wantFragments,
+				stats[0].framesLost,
+				stats[0].fragmentsLost,
+				stats[0].fragments,
+			),
+			loc,
+		)
+		return stats[0]
+	}
+
+	for n in u32(0) ..= 40 {
+		take(receiver, nowMS, n, 0, 0, 1)
+		wait(receiver, &nowMS, FRAME_MS)
+	}
+	take(receiver, nowMS, 41, 0, 0, 3)
+	VideoReceiver_setForwarded(receiver, 7, .Camera, 0)
+	VideoReceiver_applyControl(receiver)
+	take(receiver, nowMS, 41, 0, 1, 3)
+	take(receiver, nowMS, 44, 0, 0, 3)
+	nacksBefore := videoDatagramTestCount
+	wait(receiver, &nowMS, 10_000)
+	stats := expectCounts(receiver, 0, 0, 44, "paused")
+	assert(stats.waitingForKeyframe, "expected the paused stream to wait for a keyframe")
+	assert(
+		videoDatagramTestCount == nacksBefore,
+		"expected nothing asked for that the relay will not send",
+	)
+
+	// Back at frame 192, a keyframe whose second fragment is lost, as base frame 200 is.
+	VideoReceiver_setForwarded(receiver, 7, .Camera, nowMS)
+	wait(receiver, &nowMS, 200)
+	take(receiver, nowMS, 192, 192, 0, 3)
+	take(receiver, nowMS, 192, 192, 2, 3)
+	for n in u32(193) ..= 210 {
+		wait(receiver, &nowMS, FRAME_MS)
+		if n != 200 {
+			take(receiver, nowMS, n, 192, 0, 1)
+		}
+	}
+	wait(receiver, &nowMS, 2000)
+	stats = expectCounts(receiver, 2, 2, 44 + 2 + 17, "lost after coming back")
+	// Without the video library nothing is asked for: nothing would decode.
+	assert(
+		stats.decoderUnavailable || videoDatagramTestCount > nacksBefore,
+		"expected the keyframe's lost fragment to be asked for",
+	)
+
+	// A short pause of a stream that needs a keyframe: the server asks for the one that the relay
+	// starts with, so this viewer does not ask as well.
+	take(receiver, nowMS, 211, 192, 0, 1)
+	VideoReceiver_setForwarded(receiver, 7, .Camera, 0)
+	wait(receiver, &nowMS, 600)
+	VideoReceiver_setForwarded(receiver, 7, .Camera, nowMS)
+	requestsBefore := len(testVideoControlRequests(.KeyframeRequest))
+	wait(receiver, &nowMS, 1200)
+	assert(
+		len(testVideoControlRequests(.KeyframeRequest)) == requestsBefore,
+		"expected no request for a keyframe that the server asks for",
+	)
+
+	// A pause and its end between two looks of the thread, which never sees the stream paused.
+	take(receiver, nowMS, 300, 300, 0, 1)
+	take(receiver, nowMS, 304, 300, 0, 1)
+	nowMS += 1000
+	VideoReceiver_setForwarded(receiver, 7, .Camera, 0)
+	VideoReceiver_setForwarded(receiver, 7, .Camera, nowMS)
+	VideoReceiver_applyControl(receiver)
+	take(receiver, nowMS, 700, 700, 0, 1)
+	wait(receiver, &nowMS, 1200)
+	_ = expectCounts(receiver, 2, 2, 63 + 1 + 3, "a pause the thread did not see")
+}
+
+// The UI thread says that a stream is forwarded again, or no longer, while the thread waits for the
+// next fragment: that one already belongs to what was said. The first one of a still screen is its
+// whole keyframe, and one dropped as paused would be the lost frame that a pause never is.
+@(test)
+testVideoReceiverTakesAResumeBeforeItsKeyframe :: proc(t: ^testing.T) {
+	config, transport, serverTransport := testVideoTransportPair(414)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	_ = serverTransport
+	testVideoReceiverUseStubs(t)
+
+	streams := [1]VideoReceiveStreamConfig {
+		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3},
+	}
+	session := testVideoReceiverWithoutThread(&transport, streams[:])
+	defer free(session)
+	defer transport.video = {}
+	defer VideoReceiver_stop(&session.receiver)
+	receiver := &session.receiver
+
+	flags := common.VIDEO_FRAGMENT_FLAG_KEYFRAME | common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC
+	nowMS := i64(1000)
+	VideoReceiver_tick(receiver, nowMS)
+	VideoReceiver_setForwarded(receiver, 7, .Camera, nowMS)
+	testVideoReceiverTake(receiver, testVideoFragment(50, 0, 1, 64, flags = flags), nowMS)
+	testVideoReceiverTake(receiver, testVideoFragment(51, 0, 1, 64, layer = 2), nowMS + 66)
+	VideoReceiver_setForwarded(receiver, 7, .Camera, 0)
+	testVideoReceiverTake(receiver, testVideoFragment(52, 0, 1, 64, layer = 1), nowMS + 133)
+	VideoReceiver_tick(receiver, nowMS + VIDEO_RECEIVER_REPORT_INTERVAL_MS)
+	stats: [1]VideoReceiveStreamStats
+	_, _, _ = VideoReceiver_snapshot(receiver, stats[:])
+	assert(
+		stats[0].framesComplete == 2 && stats[0].framesLost == 0 && stats[0].fragments == 3,
+		fmt.tprintf(
+			"expected frames 50 and 51 of 3 fragments and none lost, got %d of %d, %d lost",
+			stats[0].framesComplete,
+			stats[0].fragments,
+			stats[0].framesLost,
+		),
+	)
+}
+
+// The receive thread does not sleep on when a stream is forwarded again, or no longer.
+@(test)
+testVideoReceiverIsWokenByAResume :: proc(t: ^testing.T) {
+	Waiter :: struct {
+		receiver: VideoReceiver,
+		woken:    bool,
+	}
+	waiter := new(Waiter)
+	defer free(waiter)
+	receiver := &waiter.receiver
+	receiver.streamConfigs[0] = {userID = 7, kind = .Camera}
+	receiver.streamCount = 1
+	waiting := thread.create_and_start_with_poly_data(waiter, proc(waiter: ^Waiter) {
+		fragment := new(VideoInboundFragment)
+		defer free(fragment)
+		_ = VideoInboundRing_pop(&waiter.receiver.ring, fragment, 60_000)
+		sync.atomic_store(&waiter.woken, true)
+	}, context)
+	assert(waiting != nil, "expected a thread")
+	defer thread.destroy(waiting)
+	startedMS := videoMonotonicMS()
+	for sinceMS := i64(1); videoMonotonicMS() - startedMS < 10_000; sinceMS += 1 {
+		VideoReceiver_setForwarded(receiver, 7, .Camera, sinceMS)
+		time.sleep(time.Millisecond)
+		if sync.atomic_load(&waiter.woken) {
+			break
+		}
+	}
+	wokenInTime := sync.atomic_load(&waiter.woken)
+	for !sync.atomic_load(&waiter.woken) {
+		VideoInboundRing_wake(&receiver.ring)
+		time.sleep(time.Millisecond)
+	}
+	thread.join(waiting)
+	assert(wokenInTime, "expected the wait for a fragment to end when the stream is resumed")
 }
 
 // A NACK counts against the session's packet and byte limits, which the relay enforces over all
@@ -1176,7 +1846,13 @@ testVideoReceiverRequestsKeyframesAndReports :: proc(t: ^testing.T) {
 	testVideoReceiverUseStubs(t)
 	assert(VideoReceiver_start(&session.receiver, session), "expected the receive thread")
 	streams := [1]VideoReceiveStreamConfig {
-		{userID = 7, kind = .Camera, codec = .VP9, temporalLayers = 3},
+		{
+			userID = 7,
+			kind = .Camera,
+			codec = .VP9,
+			temporalLayers = 3,
+			forwardedSinceMS = videoMonotonicMS(),
+		},
 	}
 	VideoReceiver_setStreams(&session.receiver, streams[:])
 	time.sleep(50 * time.Millisecond)
@@ -1428,6 +2104,177 @@ testVideoSubscriptionsFollowTheStreamsAndDebounce :: proc(t: ^testing.T) {
 	testApplyVideoStreams(&state, 410, 2, restarted)
 	assert(len(state.video.subscriptions) == 1, "expected the camera's subscription gone")
 	assert(State_videoSubscription(&state, cameraKey) == nil, "expected no camera subscription")
+}
+
+// The receiver knows since when the server forwards each stream (#358): from the list for what
+// starts at Low by itself, from the subscription for the rest, not at all while Off or Paused.
+// Another quality or another list is no new beginning, a new run of the stream is one.
+@(test)
+testVideoReceiverKnowsWhatIsForwarded :: proc(t: ^testing.T) {
+	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoControlRestore)
+	testVideoControlUseStub()
+	state := testVideoState(413, 2)
+	defer State_deinit(&state)
+	expectSince :: proc(
+		state: ^State,
+		kind: common.VideoStreamKind,
+		wantMS: i64,
+		what: string,
+		userID := 7,
+		loc := #caller_location,
+	) {
+		receiver := &state.video.session.receiver
+		for config in receiver.streamConfigs[:receiver.streamCount] {
+			if config.kind == kind && config.userID == userID {
+				assert(
+					config.forwardedSinceMS == wantMS,
+					fmt.tprintf(
+						"%s: expected forwarded since %d, got %d",
+						what,
+						wantMS,
+						config.forwardedSinceMS,
+					),
+					loc,
+				)
+				return
+			}
+		}
+		assert(false, fmt.tprintf("%s: expected the stream listed", what), loc)
+	}
+
+	camera := common.VideoStreamInfo{userId = 7, kind = .Camera, codec = .VP9}
+	screen := common.VideoStreamInfo{userId = 7, kind = .Screen, codec = .VP9}
+	cameraKey := VideoStreamKey{413, 2, 7, .Camera}
+	screenKey := VideoStreamKey{413, 2, 7, .Screen}
+	state.video.nowOverrideMS = 1000
+	testApplyVideoStreams(&state, 413, 2, camera, screen)
+	expectSince(&state, .Camera, 1000, "a camera starts at Low")
+	expectSince(&state, .Screen, 0, "a screen starts at Off")
+	state.video.nowOverrideMS = 2000
+	assert(State_videoWatch(&state, screenKey), "expected Watch")
+	expectSince(&state, .Screen, 2000, "watching the screen")
+	expectSince(&state, .Camera, 1000, "the camera beside the watched screen")
+
+	state.video.nowOverrideMS = 3000
+	assert(State_videoWatch(&state, cameraKey), "expected Watch")
+	expectSince(&state, .Camera, 1000, "the camera at Full instead of Low")
+	other := camera
+	other.userId = 8
+	testApplyVideoStreams(&state, 413, 2, other, camera, screen)
+	expectSince(&state, .Screen, 2000, "a list with another stream")
+	assert(State_videoStopWatching(&state, cameraKey), "expected Stop watching")
+	expectSince(&state, .Camera, 0, "the camera at Off")
+	expectSince(&state, .Camera, 3000, "another account's camera", userID = 8)
+	assert(State_videoWatch(&state, cameraKey), "expected Watch")
+
+	State_videoSetViewing(&state, 413, 9)
+	state.video.nowOverrideMS = 4000
+	State_videoTick(&state)
+	expectSince(&state, .Screen, 0, "paused while another room is shown")
+	testApplyVideoStreams(&state, 413, 2, camera, screen)
+	expectSince(&state, .Screen, 0, "a list while paused")
+	State_videoSetViewing(&state, 413, 2)
+	state.video.nowOverrideMS = 5000
+	State_videoTick(&state)
+	expectSince(&state, .Screen, 5000, "resumed")
+	expectSince(&state, .Camera, 5000, "resumed")
+
+	state.video.nowOverrideMS = 6000
+	camera.streamSessionId[0] = 1
+	screen.streamSessionId[0] = 1
+	testApplyVideoStreams(&state, 413, 2, camera, screen)
+	expectSince(&state, .Camera, 6000, "a new run of the camera")
+	expectSince(&state, .Screen, 6000, "a new run of the watched screen")
+	assert(State_videoStopWatching(&state, screenKey), "expected Stop watching")
+	expectSince(&state, .Screen, 0, "no longer watched")
+}
+
+// What the receiver knew of user 7's screen when the last subscription went out, and whether that
+// one goes out. Under videoControlSendBridgeTestMutex.
+@(private = "file")
+videoSubscribeTestSinceMS: i64
+@(private = "file")
+videoSubscribeTestRefuse: bool
+
+@(private = "file")
+videoSubscribeTestStub :: proc(
+	transport: ^ClientServerTransport,
+	request: VideoControlRequest,
+) -> bool {
+	if request.kind == .Subscribe {
+		videoSubscribeTestSinceMS = testVideoScreenSince(&transport.video.session.receiver)
+		if videoSubscribeTestRefuse {
+			return false
+		}
+	}
+	return videoControlSendBridgeTestStub(transport, request)
+}
+
+@(private = "file")
+testVideoScreenSince :: proc(receiver: ^VideoReceiver) -> i64 {
+	for config in receiver.streamConfigs[:receiver.streamCount] {
+		if config.userID == 7 && config.kind == .Screen {
+			return config.forwardedSinceMS
+		}
+	}
+	return -1
+}
+
+// The receiver hears that a stream begins before the server does, whose keyframe may be here at
+// once, and that it ends only when the server was asked; a subscription that does not go out
+// changes nothing, and is tried again.
+@(test)
+testVideoReceiverKnowsOfAResumeBeforeTheServer :: proc(t: ^testing.T) {
+	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoControlRestore)
+	testVideoControlUseStub()
+	videoControlSendBridge = videoSubscribeTestStub
+	videoSubscribeTestRefuse = false
+	state := testVideoState(415, 2)
+	defer State_deinit(&state)
+	expect :: proc(
+		state: ^State,
+		wantAtSendMS, wantAfterMS: i64,
+		what: string,
+		loc := #caller_location,
+	) {
+		after := testVideoScreenSince(&state.video.session.receiver)
+		assert(
+			videoSubscribeTestSinceMS == wantAtSendMS && after == wantAfterMS,
+			fmt.tprintf(
+				"%s: expected %d when it was asked for and %d after, got %d and %d",
+				what,
+				wantAtSendMS,
+				wantAfterMS,
+				videoSubscribeTestSinceMS,
+				after,
+			),
+			loc,
+		)
+	}
+
+	screen := common.VideoStreamInfo{userId = 7, kind = .Screen, codec = .VP9}
+	screenKey := VideoStreamKey{415, 2, 7, .Screen}
+	state.video.nowOverrideMS = 1000
+	testApplyVideoStreams(&state, 415, 2, screen)
+	videoSubscribeTestRefuse = true
+	assert(State_videoWatch(&state, screenKey), "expected Watch")
+	expect(&state, 1000, 0, "a Watch that did not go out")
+	videoSubscribeTestRefuse = false
+	state.video.nowOverrideMS = 2000
+	State_videoTick(&state)
+	expect(&state, 2000, 2000, "the Watch that did")
+	videoSubscribeTestRefuse = true
+	state.video.nowOverrideMS = 3000
+	assert(State_videoStopWatching(&state, screenKey), "expected Stop watching")
+	expect(&state, 2000, 2000, "a Stop watching that did not go out")
+	videoSubscribeTestRefuse = false
+	State_videoTick(&state)
+	expect(&state, 2000, 0, "the Stop watching that did")
+	sent := testVideoControlRequests(.Subscribe)
+	assert(
+		len(sent) == 2 && sent[0].quality == .Full && sent[1].quality == .Off,
+		fmt.tprintf("expected Full and Off sent once each, got %v", sent),
+	)
 }
 
 // With video_receive_cameras off a new camera is asked for Off at once.

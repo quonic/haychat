@@ -11,10 +11,13 @@ package screencast
 // "stop sharing" control closes it with a Closed signal.
 //
 // portalOpen blocks until the user has chosen (or cancelled) in the desktop's dialog, so call
-// it off the UI thread; PortalOptions.cancel gives up from another thread. A session's
-// connection is then used by one thread at a time (PortalSession_poll on the capture thread).
+// it off the UI thread; PortalOptions.cancel gives up from another thread, within
+// dbusload.DBUS_STEP whatever the bus and the portal do (#368), so that thread can be joined. A
+// session's connection is then used by one thread at a time (PortalSession_poll on the capture
+// thread).
 
 import "core:sync"
+import "core:time"
 import "../dbusload"
 
 PORTAL_BUS_NAME :: "org.freedesktop.portal.Desktop"
@@ -24,13 +27,11 @@ PORTAL_REQUEST :: "org.freedesktop.portal.Request"
 PORTAL_SESSION :: "org.freedesktop.portal.Session"
 @(private)
 DBUS_PROPERTIES :: "org.freedesktop.DBus.Properties"
+// The bus and the portal's own method calls answer at once; only Requests wait for the user.
 @(private)
-DBUS_LOCAL :: "org.freedesktop.DBus.Local"
-// The portal's own method calls answer at once; only Requests wait for the user.
+PORTAL_CALL_LIMIT :: 10 * time.Second
 @(private)
-PORTAL_CALL_TIMEOUT_MS :: 10_000
-@(private)
-PORTAL_PUMP_WAIT_MS :: 100
+PORTAL_PUMP_WAIT :: 100 * time.Millisecond
 PORTAL_TEXT_BYTES :: 512
 
 // The portal's source types (AvailableSourceTypes and SelectSources' types bits).
@@ -67,7 +68,8 @@ PortalOptions :: struct {
 	persist:      bool,
 	// What the picker may offer; empty is monitors and windows (what the desktop has).
 	sourceTypes:  SourceTypes,
-	// Set (atomically) from another thread to give up while the desktop's dialog is open.
+	// Set (atomically) from another thread to give up, while the desktop's dialog is open or
+	// nothing answers. portalOpen does not look at it any more once it has returned.
 	cancel:       ^bool,
 }
 
@@ -81,8 +83,7 @@ PortalStatus :: enum {
 }
 
 PortalSession :: struct {
-	dbus:              dbusload.DBusSymbols,
-	connection:        ^dbusload.DBusConnection,
+	bus:               dbusload.DBusClient,
 	version:           u32,
 	availableSources:  SourceTypes,
 	availableCursors:  CursorModes,
@@ -102,10 +103,8 @@ PortalSession :: struct {
 	messageBuffer:     [PORTAL_TEXT_BYTES]u8,
 	messageLength:     int,
 	tokenCounter:      int,
-	cancel:            ^bool,
-	// The desktop closed the session (Closed), or the bus went away.
+	// The desktop closed the session (Closed).
 	closed:            bool,
-	disconnected:      bool,
 }
 
 PortalSession_session :: proc(session: ^PortalSession) -> string {
@@ -137,7 +136,17 @@ PortalSession_fail :: proc(session: ^PortalSession, format: string, args: ..any)
 
 @(private)
 portalCancelled :: proc(session: ^PortalSession) -> bool {
-	return session.cancel != nil && sync.atomic_load(session.cancel)
+	return session.bus.cancel != nil && sync.atomic_load(session.bus.cancel)
+}
+
+// How a call ended that got no answer: by PortalOptions.cancel, or as otherwise.
+@(private)
+portalUnanswered :: proc(session: ^PortalSession, otherwise: PortalStatus) -> PortalStatus {
+	if !portalCancelled(session) {
+		return otherwise
+	}
+	PortalSession_fail(session, "the screen share was cancelled")
+	return .Cancelled
 }
 
 // PortalInfo: what the desktop's ScreenCast portal offers.
@@ -179,9 +188,10 @@ portalQuery :: proc(busAddress: string = "") -> (info: PortalInfo) {
 portalOpen :: proc(session: ^PortalSession, options: PortalOptions) -> PortalStatus {
 	session^ = {}
 	session.fd = -1
-	session.cancel = options.cancel
+	session.bus.cancel = options.cancel
+	defer session.bus.cancel = nil
 	if !portalConnect(session, options.busAddress) {
-		return .Unavailable
+		return portalUnanswered(session, .Unavailable)
 	}
 	if status := portalCreateSession(session); status != .Ok {
 		return status
@@ -199,51 +209,48 @@ portalOpen :: proc(session: ^PortalSession, options: PortalOptions) -> PortalSta
 // open: false once the desktop closed it (the user stopped sharing from the system's control)
 // or the bus went away; PortalSession_message then says which.
 PortalSession_poll :: proc(session: ^PortalSession, waitMS: int) -> bool {
-	if session.connection == nil || session.closed || session.disconnected {
+	if session.bus.connection == nil || session.closed || session.bus.disconnected {
 		return false
 	}
-	_ = portalPump(session, "", waitMS)
-	return !session.closed && !session.disconnected
+	_ = portalPump(session, "", time.Duration(waitMS) * time.Millisecond)
+	return !session.closed && !session.bus.disconnected
 }
 
 // portalClose closes the session on the desktop (when it is still open), the connection and
 // a socket nobody took. Safe on a failed or zero session and twice.
 portalClose :: proc(session: ^PortalSession) {
-	dbus := &session.dbus
-	if session.connection != nil {
-		if session.sessionLength > 0 && !session.closed && !session.disconnected {
-			buffer: [PORTAL_TEXT_BYTES]u8
-			path := dbusload.cstringIn(buffer[:], PortalSession_session(session))
-			call := dbus.message_new_method_call(PORTAL_BUS_NAME, path, PORTAL_SESSION, "Close")
-			if call != nil {
-				_ = dbus.connection_send(session.connection, call, nil)
-				dbus.connection_flush(session.connection)
-				dbus.message_unref(call)
-			}
+	dbus := &session.bus.symbols
+	if session.sessionLength > 0 &&
+	   session.bus.connection != nil &&
+	   !session.closed &&
+	   !session.bus.disconnected {
+		buffer: [PORTAL_TEXT_BYTES]u8
+		path := dbusload.cstringIn(buffer[:], PortalSession_session(session))
+		call := dbus.message_new_method_call(PORTAL_BUS_NAME, path, PORTAL_SESSION, "Close")
+		if call != nil {
+			_ = dbusload.DBusClient_send(&session.bus, call)
+			dbus.message_unref(call)
 		}
-		dbusload.dbusCloseConnection(dbus, session.connection)
-		session.connection = nil
 	}
+	dbusload.DBusClient_close(&session.bus)
 	closeFD(session.fd)
 	session.fd = -1
-	dbusload.dbusUnload(dbus)
 }
 
 // ── Flow ──────────────────────────────────────────────────────────
 
 @(private)
 portalConnect :: proc(session: ^PortalSession, busAddress: string) -> bool {
-	dbus := &session.dbus
-	if length, ok := dbusload.dbusLoad(dbus, session.messageBuffer[:]); !ok {
+	length, connected := dbusload.DBusClient_open(
+		&session.bus,
+		busAddress,
+		PORTAL_CALL_LIMIT,
+		session.messageBuffer[:],
+	)
+	if !connected {
 		session.messageLength = length
 		return false
 	}
-	connection, length := dbusload.dbusOpen(dbus, busAddress, session.messageBuffer[:])
-	if connection == nil {
-		session.messageLength = length
-		return false
-	}
-	session.connection = connection
 
 	reason: [PORTAL_TEXT_BYTES]u8
 	version, ok := portalPropertyU32(session, "version", reason[:])
@@ -262,22 +269,16 @@ portalConnect :: proc(session: ^PortalSession, busAddress: string) -> bool {
 		}
 	}
 
-	matchError: dbusload.DBusError
-	dbus.error_init(&matchError)
-	defer dbus.error_free(&matchError)
-	dbus.bus_add_match(
-		session.connection,
+	RULES :: [?]string {
 		"type='signal',interface='" + PORTAL_REQUEST + "',member='Response'",
-		&matchError,
-	)
-	dbus.bus_add_match(
-		session.connection,
 		"type='signal',interface='" + PORTAL_SESSION + "',member='Closed'",
-		&matchError,
-	)
-	if dbus.error_is_set(&matchError) {
-		PortalSession_fail(session, "cannot watch the portal (%s)", string(matchError.message))
-		return false
+	}
+	for rule in RULES {
+		if !dbusload.DBusClient_addMatch(&session.bus, rule, PORTAL_CALL_LIMIT, reason[:]) {
+			text := string(reason[:cstringLength(reason[:])])
+			PortalSession_fail(session, "cannot watch the portal (%s)", text)
+			return false
+		}
 	}
 	return true
 }
@@ -293,7 +294,7 @@ portalPropertyU32 :: proc(
 	u32,
 	bool,
 ) {
-	dbus := &session.dbus
+	dbus := &session.bus.symbols
 	get := dbus.message_new_method_call(PORTAL_BUS_NAME, PORTAL_OBJECT_PATH, DBUS_PROPERTIES, "Get")
 	if get == nil {
 		_ = dbusload.cstringIn(errorText, "out of memory")
@@ -332,21 +333,7 @@ portalCall :: proc(
 	call: ^dbusload.DBusMessage,
 	errorText: []u8,
 ) -> ^dbusload.DBusMessage {
-	dbus := &session.dbus
-	error: dbusload.DBusError
-	dbus.error_init(&error)
-	defer dbus.error_free(&error)
-	reply := dbus.connection_send_with_reply_and_block(
-		session.connection,
-		call,
-		PORTAL_CALL_TIMEOUT_MS,
-		&error,
-	)
-	if reply == nil && errorText != nil {
-		text := string(error.message) if dbus.error_is_set(&error) else "no reply"
-		_ = dbusload.cstringIn(errorText, text)
-	}
-	return reply
+	return dbusload.DBusClient_call(&session.bus, call, PORTAL_CALL_LIMIT, errorText)
 }
 
 @(private)
@@ -363,7 +350,7 @@ portalNewCall :: proc(
 	^dbusload.DBusMessage,
 	dbusload.DBusWriter,
 ) {
-	dbus := &session.dbus
+	dbus := &session.bus.symbols
 	call := dbus.message_new_method_call(
 		PORTAL_BUS_NAME,
 		PORTAL_OBJECT_PATH,
@@ -378,7 +365,7 @@ portalNewCall :: proc(
 
 @(private)
 portalCreateSession :: proc(session: ^PortalSession) -> PortalStatus {
-	dbus := &session.dbus
+	dbus := &session.bus.symbols
 	call, writer := portalNewCall(session, "CreateSession")
 	if call == nil {
 		PortalSession_fail(session, "out of memory")
@@ -419,7 +406,7 @@ portalCreateSession :: proc(session: ^PortalSession) -> PortalStatus {
 
 @(private)
 portalSelectSources :: proc(session: ^PortalSession, options: PortalOptions) -> PortalStatus {
-	dbus := &session.dbus
+	dbus := &session.bus.symbols
 	call, writer := portalNewCall(session, "SelectSources")
 	if call == nil {
 		PortalSession_fail(session, "out of memory")
@@ -467,7 +454,7 @@ portalSelectSources :: proc(session: ^PortalSession, options: PortalOptions) -> 
 
 @(private)
 portalStart :: proc(session: ^PortalSession) -> PortalStatus {
-	dbus := &session.dbus
+	dbus := &session.bus.symbols
 	call, writer := portalNewCall(session, "Start")
 	if call == nil {
 		PortalSession_fail(session, "out of memory")
@@ -511,7 +498,7 @@ portalStart :: proc(session: ^PortalSession) -> PortalStatus {
 // Reads the first (and only: multiple is false) entry of Start's streams a(ua{sv}).
 @(private)
 portalReadFirstStream :: proc(session: ^PortalSession, list: ^dbusload.DBusMessageIter) -> bool {
-	dbus := &session.dbus
+	dbus := &session.bus.symbols
 	if dbus.message_iter_get_arg_type(list) != .Array {
 		return false
 	}
@@ -561,7 +548,7 @@ portalReadFirstStream :: proc(session: ^PortalSession, list: ^dbusload.DBusMessa
 
 @(private)
 portalOpenRemote :: proc(session: ^PortalSession) -> PortalStatus {
-	dbus := &session.dbus
+	dbus := &session.bus.symbols
 	call, writer := portalNewCall(session, "OpenPipeWireRemote")
 	if call == nil {
 		PortalSession_fail(session, "out of memory")
@@ -580,7 +567,7 @@ portalOpenRemote :: proc(session: ^PortalSession) -> PortalStatus {
 	if reply == nil {
 		text := string(errorText[:cstringLength(errorText[:])])
 		PortalSession_fail(session, "OpenPipeWireRemote failed (%s)", text)
-		return .Failed
+		return portalUnanswered(session, .Failed)
 	}
 	defer dbus.message_unref(reply)
 	args: dbusload.DBusMessageIter
@@ -609,17 +596,17 @@ portalRequest :: proc(
 	response: ^dbusload.DBusMessage,
 	status: PortalStatus,
 ) {
-	dbus := &session.dbus
+	dbus := &session.bus.symbols
 	if portalCancelled(session) {
-		PortalSession_fail(session, "the screen share was cancelled")
-		return nil, .Cancelled
+		// Not sent: Start would show the desktop's dialog.
+		return nil, portalUnanswered(session, .Failed)
 	}
 	errorText: [PORTAL_TEXT_BYTES]u8
 	reply := portalCall(session, call, errorText[:])
 	if reply == nil {
 		text := string(errorText[:cstringLength(errorText[:])])
 		PortalSession_fail(session, "%s failed (%s)", method, text)
-		return nil, .Failed
+		return nil, portalUnanswered(session, .Failed)
 	}
 	pathBuffer: [PORTAL_TEXT_BYTES]u8
 	pathLength := 0
@@ -636,11 +623,11 @@ portalRequest :: proc(
 	}
 	path := string(pathBuffer[:pathLength])
 	for {
-		response = portalPump(session, path, PORTAL_PUMP_WAIT_MS)
+		response = portalPump(session, path, PORTAL_PUMP_WAIT)
 		if response != nil {
 			break
 		}
-		if session.disconnected {
+		if session.bus.disconnected {
 			PortalSession_fail(session, "the desktop portal connection closed")
 			return nil, .Failed
 		}
@@ -658,12 +645,10 @@ portalRequest :: proc(
 				"Close",
 			)
 			if close != nil {
-				_ = dbus.connection_send(session.connection, close, nil)
-				dbus.connection_flush(session.connection)
+				_ = dbusload.DBusClient_send(&session.bus, close)
 				dbus.message_unref(close)
 			}
-			PortalSession_fail(session, "the screen share was cancelled")
-			return nil, .Cancelled
+			return nil, portalUnanswered(session, .Failed)
 		}
 	}
 	code := u32(2)
@@ -690,34 +675,23 @@ portalResponseResults :: proc(
 	response: ^dbusload.DBusMessage,
 	results: ^dbusload.DBusMessageIter,
 ) {
-	if session.dbus.message_iter_init(response, results) {
-		_ = session.dbus.message_iter_next(results)
+	if session.bus.symbols.message_iter_init(response, results) {
+		_ = session.bus.symbols.message_iter_next(results)
 	}
 }
 
-// Reads the bus for up to waitMS once and handles every queued message: the session's Closed
-// signal and the disconnect. With waitPath set it returns the Response signal on that path
-// when it is among them.
+// Waits for the bus for up to timeout once and handles every message that is there: the session's
+// Closed signal. With waitPath set it returns the Response signal on that path when it is among
+// them.
 @(private)
 portalPump :: proc(
 	session: ^PortalSession,
 	waitPath: string,
-	waitMS: int,
+	timeout: time.Duration,
 ) -> ^dbusload.DBusMessage {
-	dbus := &session.dbus
-	if session.disconnected {
-		return nil
-	}
-	if !dbus.connection_read_write(session.connection, i32(max(waitMS, 0))) {
-		session.disconnected = true
-		PortalSession_fail(session, "the desktop portal connection closed")
-		return nil
-	}
-	for {
-		message := dbus.connection_pop_message(session.connection)
-		if message == nil {
-			return nil
-		}
+	dbus := &session.bus.symbols
+	message := dbusload.DBusClient_next(&session.bus, timeout)
+	for message != nil {
 		if len(waitPath) > 0 &&
 		   dbusload.dbusMessageIs(
 			   dbus,
@@ -731,23 +705,17 @@ portalPump :: proc(
 		}
 		portalHandleMessage(session, message)
 		dbus.message_unref(message)
+		message = dbusload.DBusClient_queued(&session.bus)
 	}
+	if session.bus.disconnected && !session.closed {
+		PortalSession_fail(session, "the desktop portal connection closed")
+	}
+	return nil
 }
 
 @(private)
 portalHandleMessage :: proc(session: ^PortalSession, message: ^dbusload.DBusMessage) {
-	dbus := &session.dbus
-	if dbusload.dbusMessageIs(
-		dbus,
-		message,
-		dbusload.DBUS_MESSAGE_TYPE_SIGNAL,
-		DBUS_LOCAL,
-		"Disconnected",
-	) {
-		session.disconnected = true
-		PortalSession_fail(session, "the desktop portal connection closed")
-		return
-	}
+	dbus := &session.bus.symbols
 	if session.sessionLength > 0 &&
 	   dbusload.dbusMessageIs(
 		   dbus,

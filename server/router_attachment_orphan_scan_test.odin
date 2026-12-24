@@ -79,6 +79,7 @@ OrphanScanCase :: struct {
 	files:      int, // blob files older than an hour
 	rows:       int, // of them, the first ones with a Ready row
 	tombstoned: int, // of them, the next ones, which the startup tombstone pass deletes meanwhile
+	held:       int, // of them, the next ones, kept for a report (#316)
 	swept:      int, // of them, the last ones whose rows the startup sweep deletes meanwhile
 	tableEmpty: bool,
 	allowPurge: bool,
@@ -94,7 +95,10 @@ OrphanScanOutcome :: struct {
 
 @(private = "file")
 orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
-	assert(c.rows + c.tombstoned + c.swept <= c.files, "expected the parts among the files")
+	assert(
+		c.rows + c.tombstoned + c.held + c.swept <= c.files,
+		"expected the parts among the files",
+	)
 	// The helper allocates its path pieces; they live on the temp allocator.
 	allocator := context.allocator
 	context.allocator = context.temp_allocator
@@ -212,12 +216,15 @@ orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
 		fmt.tprintf("expected Known for every scanned file, got %v", knownRequest.action),
 	)
 	IPC__database_query_request_deinit(known.request)
-	rows := make([dynamic]common.DatabaseAttachmentBlob, 0, c.rows + c.tombstoned)
-	for index in 0 ..< c.rows + c.tombstoned {
-		rowState := index < c.rows ? common.AttachmentState.Ready : .Removed
+	rows := make([dynamic]common.DatabaseAttachmentBlob, 0, c.rows + c.tombstoned + c.held)
+	for index in 0 ..< c.rows + c.tombstoned + c.held {
 		append(
 			&rows,
-			common.DatabaseAttachmentBlob{blobId = orphanTestBlob(index), state = rowState},
+			common.DatabaseAttachmentBlob {
+				blobId = orphanTestBlob(index),
+				state = index < c.rows ? .Ready : .Removed,
+				held = index >= c.rows + c.tombstoned,
+			},
 		)
 	}
 	MainRouterState_handleDatabaseResult(
@@ -426,4 +433,20 @@ testAttachmentOrphanGuardBoundsAndWarnings :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the counts and the share: %q", share),
 	)
 	assert(attachmentOrphanGuardWarning(.Delete, 1, 1) == "", "expected no warning to delete")
+}
+
+// The files kept for a report (#316) have a Removed row like any deleted message's, and stay.
+@(test)
+testRouterOrphanScanKeepsWhatIsHeldForAReport :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	outcome := orphanTestRun({files = 12, rows = 6, tombstoned = 2, held = 3})
+	assert(
+		outcome.deleted == 1 && outcome.left == 9 && outcome.kept == 0,
+		fmt.tprintf("expected only the file without a row deleted, got %v", outcome),
+	)
+	nothing := orphanTestRun({files = 9, rows = 6, held = 3})
+	assert(
+		!nothing.deleteSent && nothing.left == 9 && nothing.kept == 0,
+		fmt.tprintf("expected no orphans among held files, got %v", nothing),
+	)
 }

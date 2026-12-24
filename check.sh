@@ -214,12 +214,14 @@ odin test common/enetdatagram "${test_flags[@]}" -vet -strict-style
 echo "==> odin test client"
 TZ="CET-1CEST,M3.5.0,M10.5.0/3" odin test client "${test_flags[@]}"
 
-# The voice fault hook (client/voice_faults.odin) exists only in a HAYCHAT_TEST_FAULTS build,
-# so its unit test runs in one; dev/voice-proof.sh exercises the hook end to end.
-echo "==> odin test client (HAYCHAT_TEST_FAULTS, fault hook only)"
+# The fault hooks (client/voice_faults.odin, ClientVideoFaults in client/video_network.odin) exist
+# only in a HAYCHAT_TEST_FAULTS build, so their unit tests run in one; dev/voice-proof.sh and
+# dev/video-proof.sh exercise the hooks end to end.
+echo "==> odin test client (HAYCHAT_TEST_FAULTS, fault hooks only)"
 fault_tests=client.testVoiceReceiveFaultsAreAbsentFromNormalBuilds
 fault_tests+=,client.testVoiceReceiveFaultsDropAndDelayDeterministically
 fault_tests+=,client.testVoiceReceiveFaultsStallOnce
+fault_tests+=,client.testVideoFaultsAreAbsentFromNormalBuilds,client.testVideoFaultsLoseEvenly
 odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 	-define:ODIN_TEST_NAMES="$fault_tests"
 
@@ -237,6 +239,12 @@ HAYCHAT_REQUIRE_BIDI_TESTS=${HAYCHAT_REQUIRE_BIDI_TESTS:-1} \
 echo "==> odin test client/systemfont"
 HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=${HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS:-1} \
 	odin test client/systemfont "${test_flags[@]}" -vet -strict-style
+
+# The session bus client that push-to-talk and screen sharing use, against buses that never answer
+# (#368).
+echo "==> odin test client/dbusload"
+HAYCHAT_REQUIRE_HOTKEY_TESTS=${HAYCHAT_REQUIRE_HOTKEY_TESTS:-1} \
+	odin test client/dbusload "${test_flags[@]}" -vet -strict-style
 
 # The global push-to-talk backends against Xvfb and a mock portal on a private dbus-daemon
 # (dev/install-packages.sh installs them); without them the tests would only skip.
