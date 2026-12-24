@@ -104,7 +104,7 @@ Status :: enum u8 {
 	DecoderMissing,
 	OtherVersion,
 	NotLockedDown,
-	// Not locked down either, but updates of the system help.
+	// Not locked down either, but updates or a newer version of the system help.
 	SystemTooOld,
 	CheckFailed,
 }
@@ -120,7 +120,7 @@ STATUS_TEXTS := [Status]string {
 	.OtherVersion    = "The picture decoder is from another version; restart HayChat",
 	.NotLockedDown   = "Pictures are off: the decoder could not be locked down on this system",
 	.SystemTooOld    = "Pictures are off: this Windows is too old to lock the decoder down. " +
-		"Install its updates and start HayChat again.",
+		"Install its updates, or a newer version, and start HayChat again.",
 	.CheckFailed     = "Pictures are off: the decoder failed its own check",
 }
 
