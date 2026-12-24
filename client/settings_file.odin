@@ -24,6 +24,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 import "ui"
@@ -35,6 +36,8 @@ SETTINGS_FILE_MAX_BYTES :: 1024 * 1024
 SETTINGS_FILE_SERVERS_MAX :: 64
 // Of what a refused file has in the place of an address or a name, so much is shown.
 SETTINGS_FILE_REFUSED_TEXT_MAX_BYTES :: 300
+// So many people are named in one line, and the others counted.
+SETTINGS_FILE_PEOPLE_NAMED_MAX :: 20
 
 // The file. An empty text, and an unset number, is a key that is not there.
 SettingsFile :: struct {
@@ -73,6 +76,12 @@ SettingsFileUserVoice :: struct {
 	user_id: int,
 	volume:  Maybe(f32) `json:"volume,omitempty"`,
 	muted:   Maybe(bool) `json:"muted,omitempty"`,
+}
+
+// The keys of a file that HayChat does not take.
+SettingsFileIgnored :: struct {
+	unknown: int, // keys that this version does not know
+	leftOut: [dynamic]string, // of SETTINGS_FILE_LEFT_OUT, each once
 }
 
 // The keys of config.json that never go into a settings file. A server's are written
@@ -287,7 +296,7 @@ settingsFileRead :: proc(path: string) -> (data: []u8, problem: string) {
 
 @(private = "file")
 SettingsReader :: struct {
-	unknown: int, // keys this version does not know
+	ignored: SettingsFileIgnored,
 	refused: string, // temp-allocated: where the first value is that is not of its kind
 }
 
@@ -295,6 +304,7 @@ SettingsReader :: struct {
 SettingsObject :: struct {
 	values: json.Object,
 	path:   string, // "servers[2]." before its keys' names
+	kind:   string, // "servers." before them in SETTINGS_FILE_LEFT_OUT
 	known:  int,
 }
 
@@ -383,8 +393,10 @@ takeList :: proc(
 		return nil
 	}
 	list = make([]SettingsObject, len(values), context.temp_allocator)
+	kind := fmt.tprintf("%s%s.", object.kind, key)
 	for value, index in values {
 		list[index].path = fmt.tprintf("%s%s[%d].", object.path, key, index)
+		list[index].kind = kind
 		entry, isObject := value.(json.Object)
 		if !isObject {
 			refuse(reader, object, fmt.tprintf("%s[%d]", key, index))
@@ -395,41 +407,58 @@ takeList :: proc(
 	return
 }
 
-// Adds the keys of object that nothing took.
+// Notes the keys of object that nothing took.
 @(private = "file")
-countUnknown :: proc(reader: ^SettingsReader, object: SettingsObject) {
-	reader.unknown += len(object.values) - object.known
+noteIgnored :: proc(reader: ^SettingsReader, object: SettingsObject) {
+	ignored := &reader.ignored
+	ignored.unknown += len(object.values) - object.known
+	for key in SETTINGS_FILE_LEFT_OUT {
+		if !strings.has_prefix(key, object.kind) || key[len(object.kind):] not_in object.values {
+			continue
+		}
+		ignored.unknown -= 1
+		if !slice.contains(ignored.leftOut[:], key) {
+			append(&ignored.leftOut, key)
+		}
+	}
 }
 
-// The settings file in data, checked. Everything is temp-allocated. unknown counts the keys that
-// this version of HayChat does not know, which are not taken; problem says why data is refused.
-settingsFileParse :: proc(data: []u8) -> (file: SettingsFile, unknown: int, problem: string) {
+// The settings file in data, checked. Everything is temp-allocated. problem says why data is
+// refused.
+settingsFileParse :: proc(
+	data: []u8,
+) -> (
+	file: SettingsFile,
+	ignored: SettingsFileIgnored,
+	problem: string,
+) {
 	if len(data) > SETTINGS_FILE_MAX_BYTES {
-		return {}, 0, SETTINGS_FILE_TOO_LARGE_MESSAGE
+		return {}, {}, SETTINGS_FILE_TOO_LARGE_MESSAGE
 	}
 	if !utf8.valid_string(string(data)) {
-		return {}, 0, SETTINGS_FILE_NOT_ONE_MESSAGE
+		return {}, {}, SETTINGS_FILE_NOT_ONE_MESSAGE
 	}
 	// Numbers stay floats: json.parse would wrap an integer that does not fit.
 	value, err := json.parse(data, .JSON, false, context.temp_allocator)
 	values, isObject := value.(json.Object)
 	if err != nil || !isObject {
-		return {}, 0, SETTINGS_FILE_NOT_ONE_MESSAGE
+		return {}, {}, SETTINGS_FILE_NOT_ONE_MESSAGE
 	}
 	reader: SettingsReader
+	reader.ignored.leftOut.allocator = context.temp_allocator
 	root := SettingsObject {
 		values = values,
 	}
 	file.format = takeText(&reader, &root, "format")
 	if file.format != SETTINGS_FILE_FORMAT {
-		return {}, 0, SETTINGS_FILE_NOT_ONE_MESSAGE
+		return {}, {}, SETTINGS_FILE_NOT_ONE_MESSAGE
 	}
 	file.version = takeWhole(&reader, &root, "version").? or_else 0
 	if file.version > SETTINGS_FILE_VERSION {
-		return {}, 0, SETTINGS_FILE_NEWER_MESSAGE
+		return {}, {}, SETTINGS_FILE_NEWER_MESSAGE
 	}
 	if file.version < 1 {
-		return {}, 0, SETTINGS_FILE_NOT_ONE_MESSAGE
+		return {}, {}, SETTINGS_FILE_NOT_ONE_MESSAGE
 	}
 
 	file.display_name = takeText(&reader, &root, "display_name")
@@ -449,6 +478,7 @@ settingsFileParse :: proc(data: []u8) -> (file: SettingsFile, unknown: int, prob
 	file.video_receive_cameras = takeSwitch(&reader, &root, "video_receive_cameras")
 
 	servers := takeList(&reader, &root, "servers", SETTINGS_FILE_SERVERS_MAX)
+	noteIgnored(&reader, root)
 	file.servers = make([]SettingsFileServer, len(servers), context.temp_allocator)
 	for &object, index in servers {
 		file.servers[index] = {
@@ -467,24 +497,23 @@ settingsFileParse :: proc(data: []u8) -> (file: SettingsFile, unknown: int, prob
 				volume  = takeNumber(&reader, &user, "volume"),
 				muted   = takeSwitch(&reader, &user, "muted"),
 			}
-			countUnknown(&reader, user)
+			noteIgnored(&reader, user)
 		}
 		file.servers[index].user_voice = voices
-		countUnknown(&reader, object)
+		noteIgnored(&reader, object)
 	}
-	countUnknown(&reader, root)
 
 	what, ok := reader.refused, len(reader.refused) == 0
 	if ok {
 		what, ok = settingsFileCheck(file)
 	}
 	if !ok {
-		return {}, 0, fmt.tprintf(
+		return {}, {}, fmt.tprintf(
 			"This settings file cannot be imported: HayChat does not accept %s in it.",
 			what,
 		)
 	}
-	return file, reader.unknown, ""
+	return file, reader.ignored, ""
 }
 
 // The voice settings file asks for: base with what the file has. Strings borrow from both.
@@ -548,12 +577,13 @@ settingsFileCheck :: proc(file: SettingsFile) -> (what: string, ok: bool) {
 }
 
 @(private = "file")
-SETTINGS_FILE_UNCLEAR_NAME :: " (it has a space at an end, or characters that do not show)"
+SETTINGS_FILE_UNCLEAR_NAME ::
+	" (it has a space at an end, two in a row, or characters that do not show)"
 
 // Whether a name shows what it is. An empty one is a key that is not there.
 @(private = "file")
 settingsFileNameIsClear :: proc(name: string) -> bool {
-	return strings.trim_space(name) == name && !common.nameHasHiddenCharacters(name)
+	return common.nameSpacesAreClear(name) && !common.nameHasHiddenCharacters(name)
 }
 
 @(private = "file")
@@ -684,7 +714,7 @@ noteNumber :: proc(summary: ^SettingsFileSummary, what: string, next, now: int, 
 settingsFileApply :: proc(
 	config: ^Config,
 	file: SettingsFile,
-	unknown: int,
+	ignored: SettingsFileIgnored,
 	options: SettingsFileOptions,
 	state: ^State = nil,
 ) -> (
@@ -718,8 +748,13 @@ settingsFileApply :: proc(
 			settingsFileAddServer(config, &entry, options, &summary)
 		}
 	}
-	if unknown > 0 {
-		what := unknown == 1 ? "One setting" : fmt.tprintf("%d settings", unknown)
+	for key in ignored.leftOut {
+		line := fmt.tprintf("%s: HayChat does not take this setting from a file", key)
+		note(&summary, .Skipped, line)
+	}
+	if ignored.unknown > 0 {
+		what :=
+			ignored.unknown == 1 ? "One setting" : fmt.tprintf("%d settings", ignored.unknown)
 		note(&summary, .Skipped, fmt.tprintf("%s that this version of HayChat does not have", what))
 	}
 	return
@@ -993,7 +1028,11 @@ settingsFileApplyServer :: proc(
 	}
 	for list, change in people {
 		if len(list) > 0 {
-			names := strings.join(list[:], ", ", context.temp_allocator)
+			named := list[:min(len(list), SETTINGS_FILE_PEOPLE_NAMED_MAX)]
+			names := strings.join(named, ", ", context.temp_allocator)
+			if others := len(list) - len(named); others > 0 {
+				names = fmt.tprintf("%s and %d more", names, others)
+			}
 			note(summary, .Changes, fmt.tprintf("%s: %s %s", called, does[change], names))
 		}
 	}

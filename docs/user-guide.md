@@ -71,8 +71,9 @@ on another computer, or to go back to how it was.
   backup first, which also brings your servers, then import the settings file.
 - **Importing.** Choose the file, or drop it on the General page. HayChat lists every change with
   the value you have now, and changes nothing before you click **Import**; **Cancel** leaves
-  everything as it is. It names the people the file mutes, unmutes or makes louder or quieter; on
-  a server that is not connected it can only say their number there ("user 7"). The changes apply
+  everything as it is. It names the people the file mutes, unmutes or makes louder or quieter (the
+  first twenty, when they are many); on a server that is not connected it can only say their
+  number there ("user 7"). The changes apply
   at once, also while you are in voice. What the file does not mention stays: people you muted on
   this computer stay muted.
 - **Servers you do not have** are listed with their address and key, and are added only if you
@@ -90,7 +91,7 @@ on another computer, or to go back to how it was.
   computer has not seen the server's key yet.
 - **A file that is damaged**, was edited to a value HayChat does not take, or comes from a newer
   version is refused as a whole, with the reason, and nothing changes. That includes a name with a
-  space at an end or with characters that do not show. An export refuses such a name too and says
+  space at an end, two spaces in a row, or characters that do not show. An export refuses such a name too and says
   which one to change.
 
 ## Connection Status and Reconnecting

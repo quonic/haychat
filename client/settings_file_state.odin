@@ -121,14 +121,14 @@ State_settingsImportPreview :: proc(
 	problem: string,
 ) {
 	file: SettingsFile
-	unknown: int
-	file, unknown, problem = settingsFileParse(data)
+	ignored: SettingsFileIgnored
+	file, ignored, problem = settingsFileParse(data)
 	if len(problem) > 0 {
 		return
 	}
 	config := Config_clone(state.config)
 	defer Config_deinit(&config)
-	return settingsFileApply(&config, file, unknown, {}, state)
+	return settingsFileApply(&config, file, ignored, {}, state)
 }
 
 // Imports data: the config file first, in one write, and only then the running client, as if each
@@ -143,14 +143,14 @@ State_importSettings :: proc(
 	problem: string,
 ) {
 	file: SettingsFile
-	unknown: int
-	file, unknown, problem = settingsFileParse(data)
+	ignored: SettingsFileIgnored
+	file, ignored, problem = settingsFileParse(data)
 	if len(problem) > 0 {
 		return
 	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
-	summary, problem = settingsFileApply(&next, file, unknown, options, state)
+	summary, problem = settingsFileApply(&next, file, ignored, options, state)
 	if len(problem) > 0 {
 		return
 	}
@@ -167,7 +167,7 @@ State_importSettings :: proc(
 		users = slice.clone(server.user_voice[:], context.temp_allocator)
 	}
 	// The same call on the same values as on next, so it cannot fail here.
-	again, _ := settingsFileApply(&state.config, file, unknown, options)
+	again, _ := settingsFileApply(&state.config, file, ignored, options)
 	SettingsFileSummary_deinit(&again)
 
 	if server, ok := State_serverConfig(state, voiceServerID); ok && state.voice.engine != nil {

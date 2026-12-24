@@ -104,9 +104,9 @@ testApply :: proc(
 	options := SettingsFileOptions{},
 	loc := #caller_location,
 ) -> SettingsFileSummary {
-	file, unknown, problem := settingsFileParse(transmute([]u8)text)
+	file, ignored, problem := settingsFileParse(transmute([]u8)text)
 	assert(problem == "", fmt.tprintf("expected a valid file, got %q", problem), loc)
-	summary, applyProblem := settingsFileApply(config, file, unknown, options)
+	summary, applyProblem := settingsFileApply(config, file, ignored, options)
 	assert(applyProblem == "", fmt.tprintf("expected it applied, got %q", applyProblem), loc)
 	return summary
 }
@@ -275,14 +275,17 @@ testSettingsFileLeavesTheRest :: proc(t: ^testing.T) {
 	config := testFullConfig()
 	defer Config_deinit(&config)
 	text := fmt.tprintf(
-		`%s, "voice_input_gain": 2, "theme": "dark", "private_key": "00", "servers": [{{` +
+		`%s, "voice_input_gain": 2, "theme": "dark", "private_key": "00", ` +
+		`"remove_photo_details": false, "servers": [{{` +
 		`"host": "home.example", "port": 12345, "pinned_server_public_key": "%s", ` +
+		`"id": 3, "color": "red", ` +
 		`"user_voice": [{{"user_id": 8, "muted": false}}, {{"user_id": 20, "muted": true}}, ` +
 		`{{"user_id": 7, "volume": 0.5}}]}}]}}`,
 		testHeader,
 		config.servers[0].pinned_server_public_key,
 	)
 	privateKey := strings.clone(config.private_key, context.temp_allocator)
+	before, removePhotoDetails := config.servers[0], config.remove_photo_details
 	summary := testApply(&config, text, ~{})
 	defer SettingsFileSummary_deinit(&summary)
 	expected := []string {
@@ -298,9 +301,23 @@ testSettingsFileLeavesTheRest :: proc(t: ^testing.T) {
 		expected,
 		summary[.Changes],
 	)
-	testing.expect_value(t, len(summary[.Skipped]), 1)
-	testing.expect(t, strings.has_prefix(summary[.Skipped][0], "2 settings"), "expected 2 unknown")
+	// What HayChat knows and does not take is told by name, the rest counted.
+	expected = []string {
+		"private_key: HayChat does not take this setting from a file",
+		"remove_photo_details: HayChat does not take this setting from a file",
+		"servers.id: HayChat does not take this setting from a file",
+		"2 settings that this version of HayChat does not have",
+	}
+	testing.expectf(
+		t,
+		slice.equal(summary[.Skipped][:], expected),
+		"expected %v, got %v",
+		expected,
+		summary[.Skipped],
+	)
 	testing.expect_value(t, config.private_key, privateKey)
+	testing.expect_value(t, config.servers[0].id, before.id)
+	testing.expect_value(t, config.remove_photo_details, removePhotoDetails)
 	testing.expect_value(t, Config_voiceSettings(config).pttKey, "F5")
 	home := config.servers[0]
 	testing.expect_value(t, home.name, "Home")
@@ -448,9 +465,9 @@ testSettingsFileCountsAreBounded :: proc(t: ^testing.T) {
 	config := testOtherConfig({Server{id = 1, name = "A", host = "a.example", port = 1}})
 	defer Config_deinit(&config)
 	assert(Server_setUserVoice(&config.servers[0], 9999, 1, true), "expected a mute")
-	file, unknown, parseProblem := settingsFileParse(transmute([]u8)full)
+	file, ignored, parseProblem := settingsFileParse(transmute([]u8)full)
 	testing.expect_value(t, parseProblem, "")
-	summary, applyProblem := settingsFileApply(&config, file, unknown, {})
+	summary, applyProblem := settingsFileApply(&config, file, ignored, {})
 	SettingsFileSummary_deinit(&summary)
 	testing.expectf(t, strings.contains(applyProblem, "256 people"), "got %q", applyProblem)
 
@@ -708,6 +725,10 @@ testSettingsFileRefusesUnclearNames :: proc(t: ^testing.T) {
 		`\u200dAc`,
 		`Ac\u200c`,
 		`A\u200d\u200dc`,
+		`A\u00adc`,
+		`A\u3164`,
+		`A  c`,
+		`A\u00a0 c`,
 	}
 	for name in names {
 		texts := []string {
@@ -817,6 +838,86 @@ testSettingsFileNamesPeople :: proc(t: ^testing.T) {
 	testing.expectf(t, same, "expected %v, got %v", expected, summary[.Changes])
 }
 
+// The same user ID is another person on another server.
+@(test)
+testSettingsFileNamesPeopleOfTheirServer :: proc(t: ^testing.T) {
+	config := testOtherConfig(
+		{
+			Server{id = 4, name = "A", host = "a.example", port = 7},
+			Server{id = 9, name = "B", host = "b.example", port = 7},
+			Server{id = 11, name = "C", host = "c.example", port = 7},
+		},
+	)
+	defer Config_deinit(&config)
+	state := State_initFromConfig(config)
+	defer State_deinit(&state)
+	for entry in ([]struct {
+			server: int,
+			name:   string,
+		}{{4, "anna"}, {9, "boris"}}) {
+		users := make([dynamic]common.UserSummary)
+		append(&users, common.UserSummary{id = 5, nickname = strings.clone(entry.name)})
+		State_receiveUserList(&state, entry.server, &users)
+	}
+	voice :: `"port": 7, "id": 1, "user_voice": [{"user_id": 5, "muted": true}]}`
+	text :=
+		testHeader +
+		`, "servers": [{"host": "b.example", ` +
+		voice +
+		`, {"host": "a.example", ` +
+		voice +
+		`, {"host": "c.example", ` +
+		voice +
+		`]}`
+	summary, problem := State_importSettings(&state, transmute([]u8)string(text), {})
+	defer SettingsFileSummary_deinit(&summary)
+	testing.expect_value(t, problem, "")
+	expected := []string {
+		`"B" (b.example:7): mutes "boris"`,
+		`"A" (a.example:7): mutes "anna"`,
+		`"C" (c.example:7): mutes user 5`,
+	}
+	same := slice.equal(summary[.Changes][:], expected)
+	testing.expectf(t, same, "expected %v, got %v", expected, summary[.Changes])
+	// The servers' "id", said once.
+	testing.expect_value(t, len(summary[.Skipped]), 1)
+}
+
+// A line names twenty people at most and counts the others; all of them are muted.
+@(test)
+testSettingsFileNamesTwentyPeople :: proc(t: ^testing.T) {
+	for count in ([]int{20, 21, SERVER_USER_VOICE_MAX_ENTRIES}) {
+		config := testOtherConfig({Server{id = 4, name = "A", host = "a.example", port = 7}})
+		defer Config_deinit(&config)
+		users, named: [dynamic]string
+		users.allocator, named.allocator = context.temp_allocator, context.temp_allocator
+		for id in 1 ..= count {
+			append(&users, fmt.tprintf(`{{"user_id": %d, "muted": true, "volume": 0.5}}`, id))
+			if id <= 20 {
+				append(&named, fmt.tprintf("user %d", id))
+			}
+		}
+		text := fmt.tprintf(
+			`%s, "servers": [{{"host": "a.example", "port": 7, "user_voice": [%s]}}]}}`,
+			testHeader,
+			strings.join(users[:], ", ", context.temp_allocator),
+		)
+		summary := testApply(&config, text)
+		defer SettingsFileSummary_deinit(&summary)
+		people := strings.join(named[:], ", ", context.temp_allocator)
+		if count > 20 {
+			people = fmt.tprintf("%s and %d more", people, count - 20)
+		}
+		expected := []string {
+			fmt.tprintf(`"A" (a.example:7): mutes %s`, people),
+			fmt.tprintf(`"A" (a.example:7): changes the volume of %s`, people),
+		}
+		same := slice.equal(summary[.Changes][:], expected)
+		testing.expectf(t, same, "expected %v, got %v", expected, summary[.Changes])
+		testing.expect_value(t, len(config.servers[0].user_voice), count)
+	}
+}
+
 // ── Damaged files ────────────────────────────────────────────────
 
 // Whatever a file holds, it is refused, or taken with values the settings have.
@@ -855,14 +956,14 @@ testSettingsFileRandomDamage :: proc(t: ^testing.T) {
 				inject_at_elem_string(&data, at, pieces[rand.int_max(len(pieces))])
 			}
 		}
-		file, unknown, problem := settingsFileParse(data[:])
+		file, ignored, problem := settingsFileParse(data[:])
 		if len(problem) > 0 {
 			continue
 		}
 		taken += 1
 		config := Config_clone(target)
 		defer Config_deinit(&config)
-		summary, applyProblem := settingsFileApply(&config, file, unknown, ~{})
+		summary, applyProblem := settingsFileApply(&config, file, ignored, ~{})
 		defer SettingsFileSummary_deinit(&summary)
 		testing.expect_value(t, applyProblem, "")
 		// It is a profile that can be exported again, with the account it had.

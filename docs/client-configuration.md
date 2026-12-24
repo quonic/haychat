@@ -194,12 +194,15 @@ table above under the same names, and has nothing that is not a preference:
   (`client/settings_file.odin`).
 - **Reading one:** at most 1 MiB, 64 servers and 256 people per server. A key that is missing
   leaves its setting as it is. A key HayChat does not know is ignored, and the confirmation counts
-  them. Anything else that is not as the table above says refuses the whole file: a wrong type, a
-  number out of its range (an import does not clamp), an address or a person twice, a name with a
-  space at an end or with characters that do not show (control characters and U+061C, U+200B to
-  U+200F, U+2028 to U+202E, U+2060 to U+2069 and U+FEFF; but U+200C and U+200D, which emoji and
-  some scripts need, are fine between two other characters), a `version` above 1. The same key
-  under two addresses is fine: a profile may have a server by its address inside and outside.
+  them; a key left out on purpose is ignored too, and named there. Anything else that is not as the
+  table above says refuses the whole file: a wrong type, a number out of its range (an import does
+  not clamp), an address or a person twice, a name with a space at an end, two spaces in a row or
+  characters that do not show, a `version` above 1. The same key under two addresses is fine: a
+  profile may have a server by its address inside and outside.
+- **Characters that do not show** are control characters, what turns the direction of writing, and
+  Unicode's `Default_Ignorable_Code_Point`. What emoji and some scripts need is fine in its place:
+  U+200C and U+200D between two characters, U+FE0E and U+FE0F after one, and the flags of England,
+  Scotland and Wales (`common/name_text.odin`).
 - **Servers** are matched by `pinned_server_public_key`; by address only when neither side has a
   key. An import never changes `host`, `port` or the pinned key of a server in the profile. A
   server it adds is pinned to the file's key, as an invite link does.
