@@ -10,11 +10,17 @@ import "core:strings"
 // the filters and the pages are decided here and nothing is asked of the server.
 //
 // A search by name, a role and a banned state narrow the list, and ADMIN_MEMBERS_PAGE_SIZE of
-// what is left are built and drawn at a time, so a server with thousands of accounts costs no
-// more per frame than its first page, and the sections below the table stay within reach. The
-// filter and the page are state of the open screen (ServerSettingsForm.memberFilter), read
-// against the directory every frame, so a live change (a rename, a role, a ban, a new account)
-// moves accounts in and out of the list but never touches the filter.
+// what is left are built into rows and drawn at a time, which keeps the sections below the table
+// within reach. The filter and the page are state of the open screen
+// (ServerSettingsForm.memberFilter), read against the directory every frame, so a live change (a
+// rename, a role, a ban, a new account) moves accounts in and out of the list but never touches
+// the filter.
+//
+// Every frame drawn while Server settings is open therefore filters and sorts the whole
+// directory: about 0.4 ms for 2,000 accounts and 2 to 4 ms for 10,000 in a release build, over
+// 10 ms for 10,000 in a debug one. The order is not kept from frame to frame, because presence,
+// renames, roles, bans and new lists change the directory in many places, and one that forgot to
+// drop the kept order would leave pointers to accounts that are gone.
 //
 // Rows move for that reason, and an admin's own change can move them too ("Remove admin" under
 // the Admins filter). The accounts being acted on are therefore kept listed whatever the filter

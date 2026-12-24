@@ -368,6 +368,18 @@ testAdminMemberActionFromAnotherPage :: proc(t: ^testing.T) {
 	view = buildServerSettingsView(&state).admin
 	testing.expect_value(t, len(view.members), ADMIN_MEMBERS_PAGE_SIZE)
 	testing.expect_value(t, view.members[0].userID, ADMIN_MEMBERS_TEST_SELF)
+	// Another search or filter starts at its first page, also when it has a second one.
+	for change in ([?]proc(state: ^State) {
+			proc(state: ^State) {adminMembersTestSearch(state, "member")},
+			proc(state: ^State) {State_setAdminMemberStateFilter(state, .NotBanned)},
+			proc(state: ^State) {State_setAdminMemberRoleFilter(state, 0)},
+			State_clearAdminMemberFilter,
+		}) {
+		State_setAdminMemberPage(&state, 1)
+		change(&state)
+		shown := buildServerSettingsView(&state).admin.membersView
+		testExpectString(t, shown.pageLabel, "Page 1 of 2", "the page after another filter")
+	}
 	// Accounts leave the list only with the server's next list, which may leave fewer pages.
 	State_setAdminMemberPage(&state, 1)
 	testApplyUserList(&state, 1153, ..users[:3])
