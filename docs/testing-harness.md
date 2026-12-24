@@ -1602,12 +1602,18 @@ clients of its own.
    fay's `history` shows.
 6. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
-   exits with status 1. This runs beside the other steps, so the proof takes a little over a minute.
+   exits with status 1. This runs beside the other steps, so the proof takes about a minute and a
+   half.
+7. On another database of its own, the server's session is stopped (`SIGSTOP`), so PostgreSQL cannot
+   end it, for longer than those 60 seconds (beside the other steps too). There is no second server,
+   so this one stays, with ivy connected: ivy's messages are refused, the log says every minute
+   that the server's own session still holds the lock, and once that session goes on and ends, the
+   same server process sends messages again.
 
 It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second cluster in a
 temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
 `COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
-throwaway pod. Its servers use UDP ports 12348 to 12350 (`HAYCHAT_DATABASE_PROOF_PORT`).
+throwaway pod. Its servers use UDP ports 12348 to 12351 (`HAYCHAT_DATABASE_PROOF_PORT`).
 
 ### Step Timeouts
 

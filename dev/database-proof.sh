@@ -36,6 +36,10 @@ set -euo pipefail
 #                 sessions are ended, and gets it, as a second server would. The first one gives
 #                 up after its bounded wait (60 s, which runs beside the other steps), says why
 #                 and exits with status 1.
+#   7. hung:      on another database of its own the server's session is stopped (SIGSTOP), so that
+#                 PostgreSQL cannot end it, for longer than those 60 s (beside the other steps too).
+#                 No second server is there, so this one stays, with its client: it refuses
+#                 requests, says every minute what it waits for, and goes on once the session ends.
 #
 # PostgreSQL is stopped and frozen only in a second cluster, which the proof makes in a temporary
 # directory on the database host, runs on a port of its own and deletes again; never in the
@@ -45,7 +49,7 @@ set -euo pipefail
 #
 # dev/live-proof.sh --database (and --all) runs it and passes its server binary in
 # HAYCHAT_SERVER_BIN; without it the proof builds the server. It needs bash, coreutils and psql,
-# and free ports: UDP HAYCHAT_DATABASE_PROOF_PORT (default 12348) and the two after it, and TCP
+# and free ports: UDP HAYCHAT_DATABASE_PROOF_PORT (default 12348) and the three after it, and TCP
 # HAYCHAT_DATABASE_PROOF_PG_PORT (default 5433).
 #
 # Usage: dev/database-proof.sh
@@ -57,6 +61,7 @@ ready_timeout_secs=${HAYCHAT_SERVER_READY_TIMEOUT_SECS:-60}
 proof_port=${HAYCHAT_DATABASE_PROOF_PORT:-12348}
 second_port=$((proof_port + 1))
 takeover_port=$((proof_port + 2))
+hung_port=$((proof_port + 3))
 server_address="127.0.0.1:$proof_port"
 cluster_port=${HAYCHAT_DATABASE_PROOF_PG_PORT:-5433}
 
@@ -67,7 +72,8 @@ run_tag=${run_tag: -9}
 main_db=${HAYCHAT_DATABASE_NAME:-haychat}
 db_user=${HAYCHAT_DATABASE_USER:-haychat}
 takeover_db="haychat_dbproof_$run_tag"
-takeover_db_created=false
+hung_db="haychat_dbproof_hung_$run_tag"
+hung_session="" # a stopped process of the HAYCHAT_DATABASE_* cluster
 proof_db=haychat_proof
 cluster_dir="/tmp/haychat-dbproof-$run_tag"
 cluster_made=false
@@ -76,6 +82,7 @@ thief_pid=""
 declare -A client_pid=()
 declare -A client_fd=()
 declare -A server_pids=()
+own_dbs=() # made in the HAYCHAT_DATABASE_* cluster, dropped at the end
 
 # DATABASE_UNAVAILABLE_MESSAGE, DATABASE_ANSWER_LOST_MESSAGE, DATABASE_SERVER_LOCK_KEY and the log
 # lines of server/database_connection.odin.
@@ -96,6 +103,18 @@ main_psql() {
 	PGPASSWORD="${HAYCHAT_DATABASE_PASS:-haychat}" psql -q -X -t -A -v ON_ERROR_STOP=1 \
 		-h "${HAYCHAT_DATABASE_URL:-localhost}" -p "${HAYCHAT_DATABASE_PORT:-5432}" \
 		-U "$db_user" -d "$database" "$@"
+}
+
+# create_own_db DATABASE: a database in the HAYCHAT_DATABASE_* cluster.
+create_own_db() {
+	main_psql "$main_db" -c "CREATE DATABASE $1" || fail "could not create the database $1"
+	own_dbs+=("$1")
+}
+
+# start_own_server NAME UDP_PORT DATABASE: a server on such a database.
+start_own_server() {
+	start_server "$1" "$2" "${HAYCHAT_DATABASE_URL:-localhost}" "${HAYCHAT_DATABASE_PORT:-5432}" \
+		"$3"
 }
 
 # cluster_psql DATABASE ARGS...: psql against the proof's own cluster.
@@ -228,10 +247,11 @@ on_exit() {
 		on_database_host "rm -rf $cluster_dir" || echo "could not delete $cluster_dir" >&2
 		main_psql "$main_db" <<<"COPY (SELECT 1) TO PROGRAM 'rm -f $cluster_dir.out'" || true
 	fi
-	if [[ "$takeover_db_created" == true ]]; then
-		main_psql "$main_db" -c "DROP DATABASE IF EXISTS $takeover_db WITH (FORCE)" ||
-			echo "could not drop the database $takeover_db" >&2
-	fi
+	[[ -z "$hung_session" ]] || on_database_host "kill -CONT $hung_session" || true
+	for name in "${own_dbs[@]}"; do
+		main_psql "$main_db" -c "DROP DATABASE IF EXISTS $name WITH (FORCE)" ||
+			echo "could not drop the database $name" >&2
+	done
 	rm -rf -- "$work_dir"
 	exit "$status"
 }
@@ -306,13 +326,14 @@ user_id() {
 	printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
-# lock_holder: the process ID of the HayChat session that holds the server lock in the proof's own
-# cluster; one line for each, should there be more.
+# lock_holder [PSQL DATABASE]: the process ID of the HayChat session that holds the server lock in
+# the database (the proof's own cluster's); one line for each, should there be more.
 lock_holder() {
-	cluster_psql "$proof_db" -c "SELECT a.pid FROM pg_locks l JOIN pg_stat_activity a \
-		ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
+	"${1:-cluster_psql}" "${2:-$proof_db}" -c "SELECT a.pid \
+		FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+		WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1 \
 		AND ((l.classid::bigint << 32) | l.objid::bigint) = $LOCK_KEY \
-		AND a.application_name = 'haychat-server'"
+		AND a.datname = current_database() AND a.application_name = 'haychat-server'"
 }
 
 # end_server_sessions PSQL DATABASE: ends every session a HayChat server has in the database.
@@ -334,11 +355,8 @@ if [[ -z "$server_bin" ]]; then
 fi
 
 echo "==> [database] 6. (begins first: its wait is 60 s) another session takes the lock over"
-main_psql "$main_db" -c "CREATE DATABASE $takeover_db" ||
-	fail "could not create the database $takeover_db"
-takeover_db_created=true
-start_server takeover "$takeover_port" "${HAYCHAT_DATABASE_URL:-localhost}" \
-	"${HAYCHAT_DATABASE_PORT:-5432}" "$takeover_db"
+create_own_db "$takeover_db"
+start_own_server takeover "$takeover_port" "$takeover_db"
 wait_server_ready takeover
 # PostgreSQL hands the lock to the session that already waits for it, before the server can ask.
 main_psql "$takeover_db" -c "SELECT pg_advisory_lock($LOCK_KEY)" -c "SELECT pg_sleep(900)" \
@@ -370,6 +388,21 @@ main_psql "$main_db" -v settings="$(printf '%s\n' "port = $cluster_port" \
 cluster_start || fail "the second PostgreSQL cluster did not start"
 cluster_psql postgres -c "CREATE DATABASE $proof_db" || fail "could not create $proof_db"
 wait "$client_build" || fail "the client did not build"
+
+echo "==> [database] 7. (begins now too: its wait is over 60 s) a session of the server's own hangs"
+create_own_db "$hung_db"
+HAYCHAT_DATABASE_STATEMENT_SECONDS=8 start_own_server hung "$hung_port" "$hung_db"
+wait_server_ready hung
+server_address="127.0.0.1:$hung_port" start_client ivy "db-ivy-$run_tag"
+expect_connected ivy
+expect_delivery ivy "before the session hung" ivy
+held=$(lock_holder main_psql "$hung_db")
+[[ "$held" =~ ^[0-9]+$ ]] || fail "expected the server to hold the lock, found: ${held:-none}"
+hung_session=$held
+on_database_host "kill -STOP $hung_session" || fail "could not stop the server's session"
+send_message ivy send 1 "given to a session that hangs"
+ivy_id=$sent_id
+ivy_start=$sent_start
 
 echo "==> [database] 1. two servers started against one database take turns"
 start_proof_server first
@@ -407,7 +440,7 @@ expect_delivery ann "while a second server waits" ann ben
 expect_exit refused 1 30
 refusal=$(grep -aF "[Startup]" "$(server_log refused)" || true)
 refused_database="$db_user@127.0.0.1:$cluster_port/$proof_db"
-[[ "$refusal" == *"$REFUSED_TEXT $refused_database ("*"stop the other"* ]] ||
+[[ "$refusal" == *"$REFUSED_TEXT $refused_database, or "*"stop the other"*"restart Post"* ]] ||
 	fail "the refused server did not say why: ${refusal:-no [Startup] line}"
 echo "    $refusal"
 expect_delivery ben "after it was refused" ann ben
@@ -625,8 +658,27 @@ expect_exit frozen 0 20
 echo "==> [database] 6. the server whose lock was taken over gives up"
 expect_exit takeover 1 120
 gave_up=$(grep -aF "[Main] Shutting down: " "$(server_log takeover)" || true)
-[[ "$gave_up" == *"$REFUSED_TEXT"*"/$takeover_db ("* ]] ||
+[[ "$gave_up" == *"$REFUSED_TEXT"*"/$takeover_db, or "* ]] ||
 	fail "the server did not say why it stopped: ${gave_up:-no line}"
 echo "    $gave_up"
+
+echo "==> [database] 7. the server whose own session hangs waits for it"
+sent_id=$ivy_id
+sent_start=$ivy_start
+expect_refused ivy "$ANSWER_LOST"
+# The second one comes when the wait that would end the server for another one's session is over.
+wait_for_log hung "$OWN_SESSION_LINE" 2
+expect_send_refused ivy send 1 "refused after a minute"
+[[ $(lock_holder main_psql "$hung_db") == "$hung_session" ]] ||
+	fail "the hung session lost the lock before it ended"
+on_database_host "kill -CONT $hung_session" || fail "could not let the server's session go on"
+hung_session=""
+wait_for_log hung "$BACK_LINE" 1
+expect_delivery ivy "after a minute without a database" ivy
+grep -aF -e "$LOST_LINE" -e "$OWN_SESSION_LINE" -e "$BACK_LINE" "$(server_log hung)" |
+	sed 's/^/    /'
+stop_client ivy
+kill -INT "${server_pids[hung]}"
+expect_exit hung 0 20
 
 echo "==> [database] passed"

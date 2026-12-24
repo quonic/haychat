@@ -120,6 +120,32 @@ testDatabaseExecAgainstPostgreSQL :: proc(t: ^testing.T) {
 	expect(conn, "", .Empty_Query, "")
 	expect(conn, "SELECT 4", .Tuples_OK, "4")
 
+	// Nobody here copies, so a COPY costs the connection instead of waiting for somebody who does.
+	// A session that ends says why, and nothing about the socket it had.
+	for query in ([]cstring {
+			"COPY (SELECT generate_series(1, 100000)) TO STDOUT",
+			"CREATE TEMPORARY TABLE copied (id INT); COPY copied FROM STDIN",
+			"SELECT 1; SELECT pg_terminate_backend(pg_backend_pid()); SELECT 2",
+		}) {
+		lost := databaseSQLTestOpen(t)
+		result := databaseExec(lost, query)
+		defer pg.clear(result)
+		line := databaseErrorLine(string(pg.error_message(lost)))
+		defer delete(line)
+		assert(
+			pg.result_status(result) == .Fatal_Error &&
+			pg.status(lost) == .Bad &&
+			len(line) > 0 &&
+			!strings.contains(line, "invalid socket"),
+			fmt.tprintf(
+				"%s: expected the connection given up, got %v %q",
+				query,
+				pg.result_status(result),
+				line,
+			),
+		)
+	}
+
 	databaseStatementLimits = {
 		conn      = conn,
 		statement = time.Minute,

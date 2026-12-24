@@ -80,7 +80,7 @@ set -euo pipefail
 #                   ended with pg_terminate_backend, then PostgreSQL stopped for a few seconds,
 #                   with requests refused by name and working again without a server restart; the
 #                   same with a PostgreSQL that is frozen past the statement limit; and a server
-#                   whose lock another session took over gives up
+#                   whose lock another session took over gives up, and one whose own hangs waits
 #   --voice         only the voice proof between two headless client processes
 #                   (dev/voice-proof.sh): a tone through the server into a file sink, checked
 #                   with dev/tools/voice-check, then the same through SDL's disk audio driver,
@@ -240,6 +240,8 @@ SQL_TESTS+=,server.testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreS
 SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAChangedSchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAnotherDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseExecAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerWaitsForItsOwnSessionAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseReopenerKnowsItsOwnSessionsAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerIsNotSurprisedByAStatementItGaveUpAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesATransactionUpAsAWholeAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerLetsALongRequestFinishAgainstPostgreSQL

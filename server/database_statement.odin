@@ -44,7 +44,7 @@ DatabaseStatementLimits :: struct {
 	request:   time.Duration, // for everything since started; 0 for none
 	started:   time.Tick,
 	stop:      ^bool, // once it is set, a waiting statement is abandoned; nil for none
-	expired:   bool, // a statement was abandoned
+	expired:   bool, // a statement was abandoned for its limit, or for stop
 }
 
 // This thread's. Set before a connection's statements and cleared after them.
@@ -102,15 +102,18 @@ databaseRequestLimits :: proc(
 	}
 }
 
-// Why the connection went, for the log, when a statement of request was abandoned. It names the
-// kind of request and nothing in it. Owned.
+// Why the connection went, for the log, when the statement of a %v passed its limit after %v.
+DATABASE_ABANDONED_REASON ::
+	"PostgreSQL did not finish a %v within %v, so the server gave it up " +
+	"(HAYCHAT_DATABASE_STATEMENT_SECONDS)"
+
+// The same for a request. It names the kind of request and nothing in it. Owned.
 databaseAbandonedReason :: proc(
 	limits: DatabaseStatementLimits,
 	request: common.DatabaseQueryRequest,
 ) -> string {
 	return fmt.aprintf(
-		"PostgreSQL did not finish a %v within %v, so the server gave it up " +
-		"(HAYCHAT_DATABASE_STATEMENT_SECONDS)",
+		DATABASE_ABANDONED_REASON,
 		reflect.union_variant_typeid(request),
 		time.duration_round(time.tick_since(limits.started), 100 * time.Millisecond),
 	)
@@ -141,11 +144,13 @@ databaseExec :: proc(conn: pg.Conn, query: cstring) -> pg.Result {
 	return pg.send_query(conn, query) ? databaseAwaitResult(conn, start) : nil
 }
 
-@(private = "file")
+// The last result of the statement sent at start, as from PQexec, or of all of them.
 databaseAwaitResult :: proc(conn: pg.Conn, start: time.Tick) -> pg.Result {
 	last: pg.Result
 	for {
-		if !databaseAwaitAnswer(conn, start) {
+		// Nothing more comes on a connection that is gone, but what had arrived is read to its
+		// end: a result that looks good may not be the last, and the last one counts.
+		if pg.status(conn) == .Ok && !databaseAwaitAnswer(conn, start) {
 			databaseAbandonStatement(conn)
 		}
 		result := pg.get_result(conn)
@@ -156,10 +161,11 @@ databaseAwaitResult :: proc(conn: pg.Conn, start: time.Tick) -> pg.Result {
 		last = result
 		#partial switch pg.result_status(result) {
 		case .Copy_In, .Copy_Out, .Copy_Both:
-			return last // nothing here copies, and libpq would answer this for ever
-		}
-		if pg.status(conn) != .Ok {
-			return last
+			// Nothing here copies, and libpq would answer this until somebody did. Without a
+			// connection it answers with a failure.
+			databaseAbandonStatement(conn)
+			pg.clear(last)
+			return pg.get_result(conn)
 		}
 	}
 }
@@ -183,6 +189,7 @@ databaseAwaitAnswer :: proc(conn: pg.Conn, start: time.Tick) -> bool {
 			)
 		}
 		if left <= 0 {
+			databaseStatementLimits.expired = true
 			return false
 		}
 		fds := [1]linux.Poll_Fd{{fd = linux.Fd(pg.socket(conn)), events = {.IN}}}
@@ -192,6 +199,7 @@ databaseAwaitAnswer :: proc(conn: pg.Conn, start: time.Tick) -> bool {
 		// Rounded up: a wait of 0 would spin through the last millisecond.
 		ready, pollErr := linux.poll(fds[:], i32(min(waitMS, i64(left / time.Millisecond) + 1)))
 		if pollErr != nil && pollErr != .EINTR {
+			fmt.eprintfln("[Database] Could not wait for PostgreSQL: poll() failed: %v", pollErr)
 			return false
 		}
 		waitMS = ready > 0 ? DATABASE_WAIT_MIN_MS : min(waitMS * 2, DATABASE_WAIT_MAX_MS)
@@ -202,7 +210,6 @@ databaseAwaitAnswer :: proc(conn: pg.Conn, start: time.Tick) -> bool {
 
 @(private = "file")
 databaseAbandonStatement :: proc(conn: pg.Conn) {
-	databaseStatementLimits.expired = true
 	linux.shutdown(linux.Fd(pg.socket(conn)), .RDWR)
 	// What had arrived is read first; an answer that made it in time still counts.
 	for pg.status(conn) == .Ok && pg.consume_input(conn) {}

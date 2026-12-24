@@ -206,9 +206,12 @@ databaseListenerOpen :: proc(
 		ok := result != nil && pg.result_status(result) == .Command_OK
 		err: string
 		if !ok {
-			err = cloneCStringOrEmpty(
-				result != nil ? pg.result_error_message(result) : pg.error_message(conn),
-			)
+			if databaseStatementLimits.expired && !(stop != nil && sync.atomic_load(stop)) {
+				err = fmt.aprintf(DATABASE_ABANDONED_REASON, "LISTEN", limit)
+			} else {
+				why := result != nil ? pg.result_error_message(result) : pg.error_message(conn)
+				err = databaseErrorLine(string(why))
+			}
 		}
 		if result != nil {
 			pg.clear(result)

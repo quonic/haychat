@@ -46,7 +46,10 @@ level, key `5215583173892731906`, `DATABASE_SERVER_LOCK_KEY`) and holds it until
 
 - While another server holds the lock, a start waits up to 10 seconds, so a restart that overlaps
   the old server's shutdown works. Then it refuses: a `[Startup]` line with the database and the
-  other server's PostgreSQL session, and exit status 1.
+  PostgreSQL session that holds the lock, and exit status 1. That session belongs to a server that
+  runs, which you must stop first, or to one that has stopped and whose session PostgreSQL could
+  not end (a disk that hangs): restart PostgreSQL then. The line names both, because PostgreSQL
+  shows the same for either.
 - PostgreSQL gives the lock back when the session ends, also after a crash or `kill -9`. When the
   server's host or network vanished, PostgreSQL notices after about 30 seconds (the server sets
   TCP keepalives on its session).
@@ -96,9 +99,10 @@ With the new session it takes the server lock before anything else, and checks t
 same database at the same schema version. Then it reads again what it keeps in memory (restricted
 accounts, roles, bans, video settings) and sends every client fresh lists, so a change made in
 between reaches them. A line `[Database] The session this server lost still holds the server lock
-(...)` means that PostgreSQL has not ended the server's own old session yet; the server has asked
-it to and waits. It **stops with exit status 1** and a `[Main] Shutting down: ...` line when it
-must not go on:
+(...)` means that PostgreSQL has not ended the server's own old session yet. The server asks it to
+again and again, and waits for as long as that takes, with such a line every minute: clients stay
+connected and voice goes on meanwhile. It **stops with exit status 1** and a
+`[Main] Shutting down: ...` line when it must not go on:
 
 - another server took the lock and kept it for 60 seconds;
 - another database answers at the address (a restored or recreated one), or its schema version
@@ -127,9 +131,9 @@ is reported as unknown, the waiting ones are refused, and the server connects ag
   before its session ends, and the server uses a new session only once the old one has ended (it
   asks PostgreSQL to end it, and the server lock tells it when). So the outcome is settled by the
   time clients are served again, and whoever checks then sees it.
-- If PostgreSQL cannot end the old session within 60 seconds of the server's return (a process
-  that hangs in the disk), the server stops with exit status 1, and does not start until that
-  session is gone. Restart PostgreSQL then.
+- If PostgreSQL cannot end the old session (a process that hangs in the disk), the server waits for
+  it and says so in the log every minute. Restart PostgreSQL if that does not end by itself. Do not
+  restart the server for it: it could not start until that session is gone.
 - A request with several statements (a ban with many encrypted rooms) may take ten times the
   setting in all. So may one statement of those that work through a whole room or all files:
   deleting a room, repairing a member log, and the sweeps of attachments and closed reports.

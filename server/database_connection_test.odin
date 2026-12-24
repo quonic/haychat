@@ -4,6 +4,7 @@ import "../common"
 import "core:fmt"
 import "core:net"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -111,9 +112,16 @@ testDatabaseReopenDecisions :: proc(t: ^testing.T) {
 @(test)
 testDatabaseErrorLineFoldsWhiteSpace :: proc(t: ^testing.T) {
 	_ = t
-	line := databaseErrorLine("server closed the connection\n\tunexpectedly \n")
-	defer delete(line)
-	assert(line == "server closed the connection unexpectedly", line)
+	// The last line is libpq's answer to being asked for more after that.
+	for rest in ([]string{" \n", "\ninvalid socket\n"}) {
+		text := fmt.tprintf("server closed the connection\n\tunexpectedly%s", rest)
+		line := databaseErrorLine(text)
+		defer delete(line)
+		assert(line == "server closed the connection unexpectedly", line)
+	}
+	alone := databaseErrorLine("invalid socket\n")
+	defer delete(alone)
+	assert(alone == "invalid socket", alone)
 }
 
 // What a server that waits for the lock, or gives up on it, says of its holder.
@@ -135,32 +143,29 @@ testDatabaseServerLockNamesItsHolder :: proc(t: ^testing.T) {
 	}
 	expect(
 		databaseServerLockWaitLine(other, 10 * time.Second),
-		"[Database] Another HayChat server uses this database (PostgreSQL session 7 from " +
-		"10.0.0.2 since noon); waiting up to 10s for it to stop",
+		"[Database] Another HayChat server uses this database, or PostgreSQL has not ended the " +
+		"session of one that stopped (PostgreSQL session 7 from 10.0.0.2 since noon); waiting " +
+		"up to 10s",
 	)
 	expect(
 		databaseServerLockRefusal(config, other),
-		"another HayChat server is running on the database haychat@db:5432/chat (PostgreSQL " +
-		"session 7 from 10.0.0.2 since noon); a database serves one server at a time, so stop " +
-		"the other one first",
+		"another HayChat server is running on the database haychat@db:5432/chat, or PostgreSQL " +
+		"has not ended the session of one that stopped (PostgreSQL session 7 from 10.0.0.2 since " +
+		"noon); a database serves one server at a time, so stop the other one first, or restart " +
+		"PostgreSQL if there is none",
 	)
 	own := other
 	own.own = true
 	expect(
 		databaseServerLockWaitLine(own, time.Minute),
 		"[Database] The session this server lost still holds the server lock (PostgreSQL " +
-		"session 7 from 10.0.0.2 since noon); waiting up to 1m0s for PostgreSQL to end it",
-	)
-	expect(
-		databaseServerLockRefusal(config, own),
-		"the session this server lost still holds the server lock on the database " +
-		"haychat@db:5432/chat (PostgreSQL session 7 from 10.0.0.2 since noon), and PostgreSQL " +
-		"has not ended it",
+		"session 7 from 10.0.0.2 since noon); waiting for PostgreSQL to end it. If it does not, " +
+		"restart PostgreSQL",
 	)
 	unnamed := databaseServerLockRefusal(config, {})
 	defer delete(unnamed)
 	assert(
-		strings.contains(unnamed, "/chat (PostgreSQL did not name its session); "),
+		strings.contains(unnamed, "(PostgreSQL did not name it); "),
 		fmt.tprintf("expected no session made up, got %q", unnamed),
 	)
 }
@@ -274,6 +279,7 @@ testDatabaseWorkerRefusesEverythingWithoutAConnection :: proc(t: ^testing.T) {
 @(private = "file")
 ConnectionTestStandInMode :: enum {
 	Closes, // reads it and closes the connection instead of answering
+	Interrupts, // answers the first two of them, and closes the connection before it is done
 	Freezes, // reads it and says nothing, while its host answers TCP still
 	Deaf, // does not even read it
 }
@@ -329,7 +335,12 @@ connectionTestStandInRun :: proc(server: ^ConnectionTestStandIn) {
 			}
 		case:
 			sync.atomic_store(&server.served, true)
-			if server.mode == .Closes {
+			if server.mode == .Interrupts {
+				done := [?]byte{'C', 0, 0, 0, 8, 'S', 'E', 'T', 0} // CommandComplete
+				net.send_tcp(client, done[:])
+				net.send_tcp(client, done[:])
+			}
+			if server.mode == .Closes || server.mode == .Interrupts {
 				return
 			}
 		}
@@ -479,6 +490,30 @@ testDatabaseStatementIsGivenUpWhileItIsSent :: proc(t: ^testing.T) {
 	)
 }
 
+// Results that arrived before the connection went do not hide that the last one did not: whoever
+// asked would take the statements for done.
+@(test)
+testDatabaseExecCountsTheLastResult :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 30 * time.Second)
+	_, config := connectionTestStandInStart(t, .Interrupts)
+	conn, openErr := databaseOpenRuntimeConnection(config)
+	assert(len(openErr) == 0, openErr)
+	defer pg.finish(conn)
+	start := time.tick_now()
+	assert(bool(pg.send_query(conn, "SET a = 1; SET b = 1; SET c = 1")), "expected it sent")
+	// Until both answers and the end are here, which is when the connection counts as gone.
+	for pg.status(conn) == .Ok {
+		pg.consume_input(conn)
+		time.sleep(time.Millisecond)
+	}
+	result := databaseAwaitResult(conn, start)
+	defer pg.clear(result)
+	assert(
+		pg.result_status(result) == .Fatal_Error,
+		fmt.tprintf("expected no success, got %v", pg.result_status(result)),
+	)
+}
+
 // PostgreSQL lets the worker's next connection in and freezes at the first statement on it. The
 // statement is given up after limit, if there is one; whoever stops the server waits for neither.
 @(private = "file")
@@ -527,6 +562,10 @@ testDatabaseListenerGivesALISTENUp :: proc(t: ^testing.T) {
 		defer delete(openErr)
 		took := time.tick_since(start)
 		assert(conn == nil && len(openErr) > 0, "expected no connection that does not LISTEN")
+		assert(
+			strings.contains(openErr, "did not finish a LISTEN within 300ms") == !stopped,
+			fmt.tprintf("expected the limit named unless it was a stop, got %q", openErr),
+		)
 		assert(
 			took >= limit && took < 10 * time.Second,
 			fmt.tprintf("expected the LISTEN given up after %v, got %v", limit, took),
@@ -592,20 +631,27 @@ testDatabaseServerLockIsHeldByOneSessionAgainstPostgreSQL :: proc(t: ^testing.T)
 		backendPID   = session.backendPID,
 		backendStart = "2001-01-01 00:00:00+00",
 	}
-	databaseEndSession(second, reused)
+	assert(databaseEndSession(second, reused), "expected no session with that start")
 	outcome, _ = take(second, 600 * time.Millisecond, &stop)
 	assert(outcome == .Refused, "expected a session that started at another time left alone")
 	// A server that lost the first session tells it from another server's.
 	keyParam := fmt.ctprintf("%d", CONNECTION_TEST_LOCK_KEY)
-	for lost in ([]DatabaseSession{session, reused, {}}) {
+	for lost in ([][]DatabaseSession{{session}, {reused, {}, session}, {reused, {}}, {}}) {
 		holder := databaseServerLockHolder(second, keyParam, lost)
 		defer delete(holder.session)
 		assert(
-			holder.own == (lost == session) && len(holder.session) > 0,
+			holder.own == slice.contains(lost, session) && len(holder.session) > 0,
 			fmt.tprintf("expected the holder told apart from %v, got %v", lost, holder),
 		)
 	}
-	databaseEndSession(second, session)
+	asking, askingErr := databaseReadSession(second)
+	assert(len(askingErr) == 0, askingErr)
+	defer DatabaseSession_deinit(&asking)
+	assert(
+		!databaseEndSession(second, asking) && databaseConnectionAlive(second),
+		"expected no session to end itself",
+	)
+	assert(!databaseEndSession(second, session), "expected the first session there still")
 	outcome, detail = take(second, 20 * time.Second, &stop)
 	assert(outcome == .Held, fmt.tprintf("expected the lock given back, got %v %q", outcome, detail))
 	nobody := databaseServerLockHolder(first, keyParam, {})
@@ -1033,15 +1079,15 @@ testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL :: proc(t: ^test
 	)
 }
 
-// Asks with a statement limit of a second, which the request must pass, and says how long it took.
-// The requests after it have a generous one again, so a busy machine fails none of them.
+// Asks with a statement limit of a few seconds, which the request must pass, and says how long it
+// took. The requests after it have a generous one again, so a busy machine fails none of them.
 @(private = "file")
 connectionTestExpectGivenUp :: proc(
 	database: ^ConnectionTestDatabase,
 	ask: proc(database: ^ConnectionTestDatabase, userID: int) -> (bool, string),
 	userID: int,
 ) {
-	LIMIT :: time.Second
+	LIMIT :: 3 * time.Second
 	config := &database.test.config
 	config.databaseStatementLimit = LIMIT
 	start := time.tick_now()
@@ -1271,4 +1317,86 @@ testDatabaseWorkerGivesUpOnAnotherDatabaseAgainstPostgreSQL :: proc(t: ^testing.
 		)
 	}
 	connectionTestExpectGivesUp(database, "another database answers at the same address")
+}
+
+// Drives the worker while its reopener waits for the server lock. It must not give up.
+@(private = "file")
+connectionTestExpectWaits :: proc(database: ^ConnectionTestDatabase) {
+	success, message := connectionTestAsk(database.test)
+	assert(
+		!database.test.worker.failed && !success && message == DATABASE_UNAVAILABLE_MESSAGE,
+		fmt.tprintf("expected the server to wait, got %v %q", success, message),
+	)
+	time.sleep(20 * time.Millisecond)
+}
+
+// PostgreSQL cannot end the session the server lost, as when a disk hangs. There is no second
+// server, so this one waits, much longer than it would for one, and goes on once the session is
+// gone.
+@(test)
+testDatabaseWorkerWaitsForItsOwnSessionAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	database, userID := connectionTestGatedStart(t)
+	database.test.worker.lockWait = 600 * time.Millisecond
+	// New sessions find this function first when they ask PostgreSQL to end the old one.
+	databaseDefaultRoomTestExec(
+		database.witness,
+		"let nobody end a session",
+		fmt.tprintf(
+			"CREATE SCHEMA powerless; CREATE FUNCTION powerless.pg_terminate_backend(integer) " +
+			"RETURNS boolean LANGUAGE sql AS 'SELECT true'; " +
+			"ALTER DATABASE %s SET search_path = powerless, pg_catalog, public",
+			database.name,
+		),
+	)
+	connectionTestGate(database.witness, "pg_advisory_lock")
+	connectionTestExpectGivenUp(
+		database,
+		proc(database: ^ConnectionTestDatabase, userID: int) -> (bool, string) {
+			return connectionTestAskRoom(database, userID, "hung")
+		},
+		userID,
+	)
+	for start := time.tick_now(); time.tick_since(start) < 3 * time.Second; {
+		connectionTestExpectWaits(database)
+	}
+	connectionTestGate(database.witness, "pg_advisory_unlock")
+	connectionTestExpectOnce(database, "hung", 1, 1)
+}
+
+// The server gives a new session up too when PostgreSQL stops answering on it, and by then that
+// session may hold the server lock. The next one ends it, and takes it for no other server's.
+@(test)
+testDatabaseReopenerKnowsItsOwnSessionsAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	database := connectionTestDatabaseStart(t)
+	worker := &database.test.worker
+	worker.lockWait = 600 * time.Millisecond
+	database.test.config.databaseStatementLimit = 2 * time.Second
+	// The first thing a new session reads once it holds the lock.
+	databaseDefaultRoomTestExec(
+		database.witness,
+		"let nobody read the schema's version",
+		"BEGIN; LOCK TABLE schema_migrations IN ACCESS EXCLUSIVE MODE",
+	)
+	linux.shutdown(linux.Fd(pg.socket(worker.conn)), .RDWR)
+	sessions: [3]int
+	for &session, index in sessions {
+		for session == 0 || slice.contains(sessions[:index], session) {
+			connectionTestExpectWaits(database)
+			session = connectionTestCount(
+				database.witness,
+				"SELECT COALESCE(max(pid), 0) FROM pg_locks WHERE NOT granted " +
+				"AND relation = 'schema_migrations'::regclass",
+			)
+		}
+	}
+	databaseDefaultRoomTestExec(database.witness, "let it be read again", "COMMIT")
+	connectionTestAwaitWorker(worker)
+	success, message := connectionTestAsk(database.test)
+	assert(success, message)
 }
