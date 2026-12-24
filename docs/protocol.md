@@ -2486,7 +2486,9 @@ camera and one screen stream.
   stream's `temporalLayers` (protocol 41, #233) and the frames since the last keyframe a client
   knows each frame number's layer (three layers repeat 0, 2, 1, 2 after a keyframe, two repeat
   0, 1, one has only layer 0; a sender must follow these patterns), so frames of the
-  layers it receives that never came count as lost and the layers the relay filters do not; a
+  layers it receives that never came count as lost and the layers the relay filters do not, nor
+  what other viewers were sent while the stream was Off or Paused here: after it the count starts
+  over at the keyframe the relay starts with (#376), which counts itself when nothing of it comes. A
   lost base frame (or one that does not decode or open) stops decoding until a keyframe, which
   it asks for at once and then once a second while it waits and none is arriving, at most four a second in all, but
   never for a picture above the size limit or while the sender's voice key is missing (the voice
