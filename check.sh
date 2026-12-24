@@ -79,6 +79,15 @@ if [[ -z "$sql_tests_asking" || "$sql_tests_asking" != "$sql_tests_listed" ]]; t
 	exit 1
 fi
 
+# libpq's own calls wait for PostgreSQL without a limit (#291). The server's statements go through
+# databaseExec and databaseExecParams (server/database_statement.odin); tests may use libpq's.
+echo "==> the server runs no statement without a limit"
+if grep -nE 'pg\.(exec|exec_params|prepare|exec_prepared|describe_[a-z]+|close_[a-z]+|fn)\>' \
+	--exclude='*_test.odin' server/*.odin; then
+	echo "use databaseExec or databaseExecParams (server/database_statement.odin)" >&2
+	exit 1
+fi
+
 # The test hooks (HAYCHAT_TEST_*, such as the server's sweep trigger, #144) exist only in the
 # builds the tests and proofs make: no release build file turns one on, and a server built
 # without a define, as they build it, has none in it. The proofs check their plain clients.

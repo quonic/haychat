@@ -85,12 +85,13 @@ set -euo pipefail
 #                   verified, also after it was deleted, with its file until then; a direct
 #                   message before and after an edit, a moderator's part of the reports, and
 #                   forged reports that read "not verified"
-#   --database      only the database connection proof (dev/database-proof.sh, #74, #276), with
-#                   servers and a second PostgreSQL cluster of its own: a second server on the
+#   --database      only the database connection proof (dev/database-proof.sh, #74, #276, #291),
+#                   with servers and a second PostgreSQL cluster of its own: a second server on the
 #                   same database is refused, or waits for one that stops; the server's sessions
 #                   ended with pg_terminate_backend, then PostgreSQL stopped for a few seconds,
-#                   with requests refused by name and working again without a server restart; and
-#                   a server whose lock another session took over gives up
+#                   with requests refused by name and working again without a server restart; the
+#                   same with a PostgreSQL that is frozen past the statement limit; and a server
+#                   whose lock another session took over gives up, and one whose own hangs waits
 #   --voice         only the voice proof between two headless client processes
 #                   (dev/voice-proof.sh): a tone through the server into a file sink, checked
 #                   with dev/tools/voice-check, then the same through SDL's disk audio driver,
@@ -258,6 +259,13 @@ SQL_TESTS+=,server.testDatabaseWorkerOpensItsConnectionAgainAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAChangedSchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAnotherDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseExecAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerWaitsForItsOwnSessionAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseReopenerKnowsItsOwnSessionsAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerIsNotSurprisedByAStatementItGaveUpAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerGivesATransactionUpAsAWholeAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerGivesDeviceListsUpAsAWholeAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerLetsALongRequestFinishAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageModerationAgainstPostgreSQL
 SQL_TESTS+=,server.testManageMessagesGrantsAgainstPostgreSQL
 SQL_TESTS+=,server.testRoleHierarchyMigrationUpgradesVersion24AgainstPostgreSQL
@@ -712,9 +720,10 @@ if [[ "$run_sql" == true ]]; then
 		-out:"$sql_test_bin"
 
 	# A failed assertion ends its test, not the run (#80): the same binary again, with its first
-	# test failing while it holds the migration lock, must exit non-zero within seconds, name
-	# that test as the only failure, and still pass every later test (each takes the lock). The
-	# runner orders tests by name, so the failing one must sort first.
+	# test failing while it holds the migration lock, must end by itself with a non-zero status,
+	# name that test as the only failure, and still pass every later test (each takes the lock).
+	# That is the whole suite again: about 100 s on a busy machine. The runner orders tests by
+	# name, so the failing one must sort first.
 	echo "==> [live] checking that a failed SQL test fails the run and names itself"
 	# sed reads the whole list: head would close the pipe early, and with pipefail a sort that
 	# was still writing then ended the script (exit 141).
@@ -725,7 +734,7 @@ if [[ "$run_sql" == true ]]; then
 	fi
 	sql_failure_log="$runtime_dir/sql-failure.log"
 	sql_failure_status=0
-	run_step 120 "the failing SQL test check" env HAYCHAT_DATABASE_SQL_TEST=1 \
+	run_step 600 "the failing SQL test check" env HAYCHAT_DATABASE_SQL_TEST=1 \
 		HAYCHAT_DATABASE_SQL_TEST_FAIL=1 "$sql_test_bin" >"$sql_failure_log" 2>&1 ||
 		sql_failure_status=$?
 	if [[ $sql_failure_status -eq 0 || $sql_failure_status -eq 124 ||
