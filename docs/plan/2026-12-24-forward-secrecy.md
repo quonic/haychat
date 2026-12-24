@@ -1,9 +1,11 @@
 # HayChat: forward secrecy for chat (2026-12-24)
 
 > **Status (2026-12-24).** Design for #85, no code yet. The maintainer answered the issue's six
-> questions, the five questions of this document's first draft and four more from its review, all
-> on 2026-12-24. Section 14 lists the answers; nothing is open at the moment. Protocol and
-> migration numbers are placeholders: each package takes the next free number when it merges.
+> questions, five from this document's first draft and six from its two reviews, all on 2026-12-24.
+> Section 14 lists the answers. Nothing is open here. One question is open in another document:
+> whether several devices per account (#86, PR #288) are built before the weekly key rotation
+> (section 11). F0 and F1 are the same either way. Protocol and migration numbers are
+> placeholders: each package takes the next free number when it merges.
 
 `main` is at protocol 43 and schema migration 24 (01748d6). Chat is end-to-end encrypted, but
 every encrypted message stays readable for as long as the profile's keys exist: the server keeps
@@ -52,8 +54,8 @@ package.
 - **Protecting the history on a stolen device.** The cache is readable history. Whoever has the
   device and its profile reads it (section 3).
 - **Deniability.** Messages stay signed (decided with #87 and #267 on 2026-12-24).
-- **Several devices per account** (#86). This design must not make it harder, and section 9 says
-  what happens until it exists.
+- **Several devices per account** (#86, designed in PR #288). This design must not make it harder,
+  and section 9 says what happens until it exists.
 - **Recovery of rooms after a break-in** beyond what key rotation gives. That is MLS (#87).
 - **Unencrypted rooms and unencrypted direct messages.** The server reads them anyway. Nothing
   changes for them, and they are not cached.
@@ -154,13 +156,13 @@ did not mention, and what the maintainer decided about it.
 
 | Decision | Problem | What this design does |
 | --- | --- | --- |
-| 1. Cache key derived from the profile | `config.json` lies next to the cache. The encryption helps only when the cache leaks without `config.json`. | Follows it, says so in the user guide, and leaves room for the OS keychain in the file header (D3) |
+| 1. Cache key derived from the profile | The key lies next to the cache. The encryption helps only when the cache leaks without the rest of the profile. | Follows it and says so in the user guide. The key is a random one kept in the profile and not computed from the identity key, because #86 will lock that one away (D3). Later it can move to the OS keychain. |
 | 2. Cache in the backup, on by default | PR #278's file is one block of at most 32 MiB; 100,000 messages are 57 MB. It also leaves out room keys "because the server keeps every envelope", which stops being true. | A second backup version with a streamed section (section 9) |
 | 3 and 5. Full history rooms | Decision 5 says that envelopes are deleted after a time. In a Full history room members need them to give old messages to newcomers. | No retention there at all, **decided** (D23). The guides for users and operators say it plainly. |
 | 4. Chains of 100 messages or 24 hours | In Full history rooms the chains are kept anyway (decision 3), so shorter chains protect nothing there. They cost storage for good: about 870 MB instead of 124 MB a year with 100 members and 20 daily writers whose clients keep running. | Shorter chains in From join rooms only, **decided** (D13) |
 | 5. Delete "after a time or after a recipient has fetched" | Two separate problems. Deleting on fetch loses messages when a client crashes before saving them, and takes them from a second copy of the account. Deleting after a flat 7 days loses the messages of anyone on a two-week holiday. | Both conditions together, with an upper limit of 30 days, **decided** (D22) |
 | 5. "Envelopes and sealed direct message rows" | Without its key envelope, a sealed room message is ciphertext nobody can open. | Deletes those too, **decided** (D23) |
-| 6. A double ratchet | Its state belongs to one installation. Two copies of one profile cannot share it. Key rotation already has the same problem. | Rotation may end reading on a second copy, with a clear notice; the ratchet waits for #86 and #83. Both **decided** (section 9, D16; section 10.4). |
+| 6. A double ratchet | Its state belongs to one installation. Two copies of one profile cannot share it. Key rotation already has the same problem. | Rotation may end reading *and writing* encrypted messages on a second copy, with a clear notice; the ratchet waits for #86 and #83. Both **decided** (section 9, D16; section 10.4). |
 
 ## 3. Threat model in plain words
 
@@ -190,6 +192,19 @@ deleted (D17). In the model of section 7.6 the oldest message that a stolen key 
 was 7.1 to 7.3 days old, for clients that were always connected. A client that has been off for a
 month has a key that is a month old. From F4 on the encryption keys live in the key store, so a
 leaked `config.json` by itself opens no message at all.
+
+**Where "about 7 days" does not hold.** Three cases are left, and this design does not solve them:
+
+- **A server that never comes back.** The time limits for deleting old keys (R6 and R7 in section
+  7.4) count only time spent signed in, so that a holiday costs no messages. The last keys for a
+  server that is gone therefore stay on the device until the user removes that server.
+- **A server that works together with a key thief.** It can confirm the user's new key and go on
+  handing the old one to contacts. They cannot tell, since the old bundle was once genuine. The
+  thief then reads new messages, and the user does not. The user's client warns when it receives
+  such a message (section 7.3). If the server holds them back as well, nobody notices.
+- **A room whose member log failed its check.** Its room keys cannot be processed, so every rotation
+  ends by the 48-hour limit until the log is repaired. The old key lives up to two days of
+  signed-in time longer each week, and what had not been fetched in that room by then is lost.
 
 **F3 and F5 alone do not protect against a server that keeps copies.** They rely on the server
 really deleting. Only F4 and F6 delete the key that opens those copies. That is why rotation
@@ -228,13 +243,14 @@ decided (section 14).
 | --- | --- | --- |
 | **Named keys (F0)** | | |
 | D29 | How a key is named | By 8 bytes of a hash of the public keys, never by its creation time. Every wrap carries the name (envelope version 3). |
-| D30 | A wrap for an outdated key | Refused by the server in the statement that would store it. No grace time: the sender fetches the new key and seals again. |
+| D30 | A wrap for an outdated key | Refused by the server in the statement that would store it: every wrap must name *a* current key of its account. No grace time: the sender fetches the new key and seals again. |
 | D31 | Contacts' keys after a reconnect | Not used for sealing until the server has confirmed them in this session |
-| D32 | A wrap for a key the client no longer has | Its own failure, shown as such. No other key is tried. |
+| D32 | A wrap for a key the client does not have | Its own failure, shown as such. No other key is tried, and the wrap is not reported as broken. |
+| D36 | How the signed part names its wraps | By the root of a hash tree, not by a list. Wraps are ordered by account and key name. Several devices (#86) then need no further version. |
 | **The cache (F1)** | | |
 | D1 | What is cached | Encrypted room and direct messages the client verified and opened, and their edits. Plaintext conversations are not. |
 | D2 | What a record holds | The signed bytes as the server delivered them, plus the one message key that opens them |
-| D3 | Cache key | A random key per file, wrapped with a key derived from the identity seed; the header names the key source |
+| D3 | Cache key | A random key per file, wrapped under a random *storage key* of the profile. Not derived from the identity key. |
 | D4 | Files | One per conversation, append-only, written by a worker thread that fsyncs in groups. The key store records how far each file reaches, so a shortened or older file is noticed. |
 | D5 | Who decides which messages exist | The server's list, as today. The cache only supplies content. |
 | D6 | Size (**M**) | No limit and no automatic pruning. Settings shows the size. |
@@ -242,16 +258,18 @@ decided (section 14).
 | D8 | Deletes (**M**) | Signed by the author: erased at once. Only the server's word: hidden at once, erased after 7 days. |
 | **Sync (F2)** | | |
 | D9 | How a client catches up | A change number per message and per edit, fetched upwards from the client's cursor |
-| D10 | "Fetched" | Everything up to the cursor is *settled*: written to the cache and flushed, or certain never to open (section 6.3). Reported per account and conversation. |
+| D37 | How it learns *where* something changed | Rooms: from the room list, which has no limit. Direct conversations: from a paged question "which ones changed after X?". Never from the conversation list, which ends after 100. |
+| D10 | "Fetched" | Two numbers. The *cursor* says how far this device has finished, and decides which keys go. The *mark* stops in front of the first message that the server still has and this device could not read. Only the mark is reported (section 6.3). |
 | **Chain keys (F3)** | | |
 | D11 | Which keys stay | Only the position after the last flushed message of each chain. Keys of skipped messages are never stored. |
+| D38 | Order within a chain | The server refuses an index that is not above the highest one it has seen on that chain |
 | D12 | Order | Verify, show, flush to the cache, then advance the stored key, then report. The same for one's own messages. |
-| D13 | Shorter chains (**M**) | 100 messages or 24 hours in From join rooms. Unchanged in Full history rooms. |
-| D14 | Requests for keys | A sender keeps the first key of its own chains until the encryption key they were wrapped for is deleted, and answers every member of that epoch who asks. Full history rooms are unchanged. |
+| D13 | Shorter chains (**M**) | 100 messages or 24 hours in From join rooms. Unchanged in Full history rooms. The *verified* log says which kind a room is. |
+| D14 | Requests for keys | A sender keeps the first key of its own chains until the encryption key they were wrapped for is deleted, and answers every current member who was a member in that epoch. Full history rooms are unchanged. |
 | **Encryption key rotation (F4)** | | |
-| D15 | When | Every 7 days on a timer of its own, whatever the server says; before a backup is written and after one is imported |
+| D15 | When | Every 7 days on a timer of its own, whatever the server says; before a backup is written (**M**) and after one is imported |
 | D16 | Which key (**M**) | A fresh random one, per server, not derived from the old one |
-| D17 | Old key | Deleted once the client has settled everything the server held when it confirmed the new key. If a server prevents that, after 48 hours of being signed in. |
+| D17 | Old key | Deleted once the client has finished with everything the server held when it confirmed the new key. If a server prevents that, after 48 hours of being signed in. |
 | D18 | Contacts (**M**) | Accept a newer bundle signed by the pinned identity silently; "verified" stays |
 | D19 | Two copies that both rotate | A new bundle names the key it replaces. If that is not the server's current one, it is refused, and the answer contains the signed bundle the server has. |
 | D33 | What the bundle signature covers | Also the server it was made for (bundle version 3) |
@@ -291,21 +309,31 @@ keep old rebuilds exact. 57 MB for 100,000 messages does not justify that.
 
 ### 4.2 Keys
 
-Today no key is derived from the identity key; the encryption keys are random and stored beside
-it. The cache adds the first derived one:
-
 ```
-cacheWrapKey = HKDF-SHA256(ikm  = identity private key (32-byte Ed25519 seed), salt = none,
+storageKey   = 32 random bytes, one per profile, made once
+cacheWrapKey = HKDF-SHA256(ikm  = storageKey, salt = none,
                            info = "haychat-message-cache-key-v1" || serverIdentityKey (32))
 fileKey      = 32 random bytes, new for every file and for every rewrite of a file
 ```
 
-The identity key is the right source because it is in the key backup and does not rotate. The
-encryption key is not: F4 deletes it every week.
+**The storage key** (D3) has a file of its own, `storage.key` next to `config.json`, mode 0600, 48
+bytes: magic `"HCSTORKY"`, version 1 (one byte), seven zero bytes, the key. It is written and flushed
+before the first cache file and never changed. It is not a field in `config.json`, because
+`loadConfig` and `saveConfig` go through one struct (`client/config.odin:199` and `:225`), so an
+older build would drop the field the next time it saves, and with it all cached messages.
 
-The random `fileKey` in between has two uses. The OS keychain can be added later by wrapping the
-same `fileKey` differently, without rewriting 57 MB. And a file rewritten after deletions has a
-new key.
+*Rejected:* deriving the key from the identity key, as the first draft had it. It would save the
+file, since the identity key is in the profile and in every backup anyway. But with several devices
+(PR #288) the identity key becomes the account key, which is locked with a passphrase and is not on
+the disk in the clear. The cache must open without it, and every file would then need a new header.
+*Rejected:* the encryption key. F4 deletes it every week.
+
+Protection is the same as with a derived key: whoever has the whole profile directory can read the
+cache. The random `fileKey` in between has a use of its own: a file rewritten after deletions gets
+a new key. If the storage key moves to the OS keychain later, only `storage.key` changes.
+
+If `storage.key` is missing or damaged while cache files exist, they cannot be opened. They are
+moved aside and the client starts new ones (section 4.4).
 
 ### 4.3 File layout, version 1
 
@@ -316,7 +344,7 @@ mode 0600, in a directory with mode 0700. Integers are little-endian.
 Header, 176 bytes
   0   8   magic "HCMSGLOG"
   8   1   version = 1
-  9   1   keySource: 1 = derived from the identity key (2 = OS keychain, later)
+  9   1   keySource: 1 = the profile's storage key
   10  1   conversation: 1 = room, 2 = direct
   11  5   zero
   16  8   this account's user ID
@@ -340,7 +368,7 @@ Record, 60 bytes and its body
                              AAD = "haychat-message-cache-record-v1" || fileId || sequence
                                    || kind || bodyLength), then the 16-byte tag
 
-Body of a message
+Body of a message (kind 1)
   0   8   message ID          |
   8   8   sender's user ID    | as the server first gave them
   16  8   time, Unix µs       |
@@ -352,18 +380,44 @@ Body of a message
   105 4   length
   109 n   evidence; for direct messages the recipient's identity key (32) comes first,
           because the signature covers it
+
+Body of an edit (kind 2)
+  0   105 as above, with the edit's own ID, time and client message ID
+  105 8   the original's message ID
+  113 16  the original's client message ID
+  129 4   length
+  133 n   evidence, as above
+
+Body of a Removed record (kind 3)
+  0   8   message ID
+  8   8   sender's user ID
+  16  16  client message ID
+  32  1   who: 1 = the author, signature verified; 2 = the server
+  33  8   when this client learned of it, Unix µs
+  41  64  the delete's signature, or zero
+  105 2   e = number of edits
+  107 2   r = number of erased records; 0 while the message is only hidden (section 4.6)
+  109 16e the edits' client message IDs
+  ..  8r  the sequences of the erased records
+
+Body of a cursor record (kind 4), first written by F2
+  0   16  historyId (section 8.4)
+  16  8   change number of the cursor (section 6.3)
+  24  4   p = number of entries left behind (section 6.3)
+  28  4   q = number of chains that moved since the last cursor record; 0 before F3
+  32  44p sender's user ID (8), epoch (8), chain ID (16), first change number (8), count (4);
+          sender, epoch and chain are zero in a direct conversation
+  ..  36q sender's user ID (8), epoch (8), chain ID (16), next index (4)
 ```
 
-- An **edit** has the edit's ID, client message ID and time in those fields, and before the
-  evidence the original's message ID (8) and client message ID (16).
-- **Removed** holds the message ID, the sender, the client message IDs of the message and its
-  edits, who removed it (1 author, verified; 2 the server), the delete's signature, when the
-  client learned of it, and the sequence numbers of the records that are erased. While a message is
-  only hidden (section 4.6) that last list is empty; a second Removed record with the list is
-  written when it is erased.
-- A **cursor** holds how far the file is complete: the change number (F2), the server's
-  `historyId` (section 8.4) and, for a room, the position of every chain that moved since the last
-  cursor record (F3). It is written in the same append as the messages it covers, after them.
+- A **cursor record** says how far the file is complete. It is written in the same append as the
+  messages it covers, after them. It holds chain *indexes*, never chain keys: the file only grows,
+  so an old key in it would open everything after it. The key store has the key at an index that
+  is at most behind, and the client derives forward from there.
+- While a message is only hidden, r is 0. A second Removed record with the list is written when it is
+  erased.
+- A reader skips record kinds it does not know. A change that older builds must not skip gets a new
+  version in the header, and they then leave the file alone.
 
 A record is therefore bound to the server, the account, the conversation, its place in the file,
 and through the evidence's own signature to its sender, chain position and edit. The reader compares
@@ -382,19 +436,27 @@ also have to be encrypted, and the measurements show that nothing here needs a d
 - **A crash in the middle of an append** leaves an incomplete last record. Opening the file cuts
   it off. Nothing was reported or deleted for it yet (D12), so the message is fetched again.
 - **A shortened or older file** (D4). The records alone cannot show that the *end* of a file is
-  missing. The key store therefore holds, per conversation, the `fileId`, the last flushed
-  sequence and the cursor. They are written in step 4 of D12, in the same write that moves the
-  chain keys forward. The file may be ahead of the key store: that is an ordinary crash, and the
-  file's own cursor record wins. If it ends before the recorded sequence, or has another `fileId`
-  that does not name the recorded one in `replacesFileId`, it is **damaged**.
+  missing. So F1 adds to the key store, per conversation, the `fileId` and the last flushed
+  sequence (`cache_files`, section 4.8). F2 adds the cursor there. They are written after the
+  file's fsync, grouped, at most every 10 seconds, from F3 on in the same write that moves the
+  chain keys forward (step 4 of D12). The file may be ahead of the key store: that is an ordinary
+  crash, and the file's own records win. If it ends before the recorded sequence, or has another
+  `fileId` and does not name the recorded one in `replacesFileId`, it is **damaged**.
 - **A record that does not open** is damage too, unless a Removed record names its sequence as
   erased. The reader looks for the next `"HCR1"` whose record opens, so one bad block loses the
   messages in it and not the rest.
-- **After damage** the client copies the file to `.damaged` once and goes back to the last cursor
-  record before the damage: it lowers its mark on the server (section 6.2), asks for the room's
-  key envelopes from the beginning, and syncs again. It gets back what the server still has and
-  an encryption key it still holds can open. It then says how many messages are missing:
-  "39 messages of this conversation were damaged on this device and could not be fetched again."
+- **After damage** the client copies the file to `.damaged` once and goes on with the records that
+  open. What happens to the missing ones depends on the package:
+  - *F1:* nothing needs to be done. The server has every message, and a missing one is verified,
+    opened and appended again when its history page is shown. Nobody sees a notice.
+  - *From F2 on:* the client goes back to the last cursor record before the damage, sets the direct
+    cursor (section 6.2) back to the same number, lowers its mark on the server, and syncs again.
+    It gets back what the server still has and a key it still holds can open.
+  - *From F3 on* it also reads the room's key envelopes from the beginning, into memory only
+    (section 7.2).
+  - When it is done, it says how many messages are missing: "39 messages of this conversation were
+    damaged on this device and could not be fetched again."
+
 - **A full disk** stops the worker. The client says so, keeps its keys and reports nothing, so the
   server keeps the messages up to the hold time.
 - **Two clients on one profile** are already excluded by the profile lock
@@ -433,13 +495,21 @@ about order, gaps, deletes and access would exist twice.
 | A verified edit | A new record. Earlier versions stay, for the edit history. |
 | Deleted by its author, signature valid | The message and all its edits are erased at once |
 | Removed by an admin, an operator, or a tombstone without a valid signature | Hidden at once, erased 7 days later |
-| The server no longer lists a message, without a tombstone (a truncated room log, an operator's SQL) | Treated as removed by the server, once a complete history page of the same history (section 8.4) covers its place without it |
+| The server no longer lists a message, without a tombstone (a truncated room log, an operator's SQL) | Treated as removed by the server, once a history page covers its place without it (below) |
 | An admin removes a file | Nothing. The file's key is part of the signed message. The file is gone from the server. |
 | The user leaves a room | The room's file is deleted. The confirmation says so. |
 | The user is removed from a room | Hidden with the room, as today; the file is deleted 7 days later |
 | The room is deleted | Like being removed: hidden, and erased 7 days later. A room deleted by mistake can be read until then. |
 | A ban | Nothing on the device. Rooms the ban removed the account from follow the line above once the client learns of it. |
-| A server is removed from the client | Its cache is deleted. The confirmation says so and names the size. |
+| A server is removed from the client | Its cache is deleted, and from F4 on the encryption keys for it. Pins and the name of the last confirmed key stay (so that adding the server again works). The confirmation says so and names the size. |
+
+**"Covers its place"** means: the page was asked for after the message was cached, and the message's
+ID lies between the page's oldest and newest row, or above the oldest row of the *newest* page.
+Nothing *below* a page's oldest row is ever covered, also when the server says that there is nothing
+older. A member who was removed from a From join room and added again gets pages that begin at the
+second addition (`DATABASE_HISTORY_SINCE_*`, `server/database.odin:823`), and that must not erase
+what they had read before. Such messages stay in the file and are not shown, because the server's
+list decides what is (D5). From F2 on, the page must also be from the same history (section 8.4).
 
 **Erasing** first appends the Removed record that names the message's records and calls fsync, then
 overwrites their nonces and bodies with zeros and calls fsync again: about 10 ms, whatever the size
@@ -473,6 +543,17 @@ message times, the evidence #267 needs, and messages that survive a contact's id
 server still has everything, so a lost or damaged cache only costs time. It has one new risk, which
 the user guide must name: a stolen disk now holds readable history without asking the server.
 
+### 4.8 What F1 builds, and what later packages add
+
+| | F1 | Later |
+| --- | --- | --- |
+| Records | Messages, edits, Removed | F2 writes cursor records, F3 fills in the chain indexes |
+| Key store | Format 6: `"cache_files": [{"room_id" or "peer_user_id", "file_id", "last_sequence"}]` | Each package that changes the key store takes the next format: F2 for cursors, F3 for chain positions, F4 for encryption keys |
+| What gets into the cache | What the client shows: history pages, live messages, edits | F2: everything |
+| After damage | The history pages fill the gap | Section 4.4 |
+| Leaving a room, removal, server deletion | Section 4.6 | – |
+| Key backup | Version 2: the storage key and the cache files (section 9) | Cursors travel inside the cache files, chain positions and encryption keys inside the key stores. No further version is needed. |
+
 ## 5. What "verified" means once the envelope is gone
 
 The rule "never show a message whose signature was not verified against the sender's pin" stays.
@@ -499,7 +580,7 @@ The cache does not weaken it, because only verified messages enter it (D7).
 
 F1 therefore needs variants of the open procedures that also return the message key.
 `openEnvelopeV2` (`common/e2ee.odin:1431`) keeps it to itself today; `openRoomMessage` already
-gets it from its caller.
+gets it from its caller. F0 changes the same procedures. Whichever is merged second adapts.
 
 ## 6. Sync (F2)
 
@@ -531,7 +612,8 @@ CREATE TABLE room_sync_marks (user_id BIGINT NOT NULL REFERENCES users(id) ON DE
   envelope_id BIGINT NOT NULL DEFAULT 0 CHECK (envelope_id >= 0),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (user_id, room_id));
 -- direct messages the same way: direct_message_edits gets recipient_user_id, and
--- direct_sync_marks (user_id, peer_user_id, change_id) has no envelope_id
+-- direct_sync_marks (user_id, peer_user_id, change_id) has no envelope_id. For 6.2 both tables
+-- get indexes on (sender_user_id, change_id) and (recipient_user_id, change_id).
 ```
 
 **Each edit has its own number**, and the message keeps the one it had. All versions reach the
@@ -546,66 +628,132 @@ helpers that change messages therefore start with `LOCK TABLE ... IN SHARE ROW E
 
 ### 6.2 Messages
 
+**One conversation:**
+
 - `ClientSyncMessages{room or peer, afterChangeId, limit}` → `ServerSyncedMessages{items, upTo,
   historyId}`, ascending, at most 50 items, with the same access checks as history pages
-  (membership and the From join cut). An item is a message, an edit or a tombstone. `upTo` says
-  "you now know everything up to this number": the last item's number if there are more, otherwise
-  the newest number the server has given out.
+  (membership and the From join cut). An item is an encrypted message, an edit of one, or a
+  tombstone. `upTo` says "you now know everything up to this number": the last item's number if
+  there are more, otherwise the newest number the server has given out.
 - `ClientFetchRoomKeys` is answered with an `upTo` too, for envelope IDs.
-- `RoomSummary` and `DirectConversationSummary` get `lastChangeId`, so a client asks only where it
-  is behind.
 - Live messages, edits and deletes carry their own number and the conversation's previous one. A
   client whose cursor is at the previous one moves on without asking.
-- `ClientSyncMark{room or peer, historyId, changeId, envelopeId}` reports "my cache is flushed up
-  to here" (D10), at most every 10 seconds per conversation and on connect. The server ignores a
-  mark with another `historyId` (section 8.4).
 - History requests get `omitSealed`. A client whose cache is complete asks for pages without the
   sealed bytes, which removes most of the 138 KB of a direct message page.
+
+**Which conversations have something new** (D37). The client must hear of every one, because F4
+deletes keys on the strength of it.
+
+- **Rooms:** `RoomSummary` gets `lastChangeId`. The room list is complete: its statement has no
+  limit (`DATABASE_LIST_ROOMS_FOR_USER_SQL`, `server/database.odin:476`). A room the client has no
+  cursor for, such as one it was just added to, starts at 0, however old its messages are.
+- **Direct conversations:** the conversation list cannot do this. It names the 100 with the newest
+  messages (`DIRECT_CONVERSATIONS_MAX`, `common/protocol.odin:18`), and an edit or a delete in an
+  old conversation does not move it up. So there is a question of its own:
+  `ClientFetchChangedDirects{afterChangeId}` → `ServerChangedDirects{entries: {peerUserId,
+  lastChangeId}, upTo, historyId}`, ascending by `lastChangeId`, at most 200 entries, with `upTo` as
+  above. The client asks until `upTo` is the newest number. A conversation that changes between two
+  pages moves to the end and is named again, never left out.
+- The client keeps one **direct cursor** per server: up to this number it has finished with every
+  direct conversation. It moves to an answer's `upTo` when all conversations named in it have been
+  caught up, and otherwise stops before the first that is still behind. After an upgrade it is 0, so
+  the first answer names every conversation. When a conversation's own cursor is set back (damage,
+  section 4.4), the direct cursor goes back at least as far.
+
+```sql
+SELECT peer, max(change_id) AS last FROM (
+  SELECT recipient_user_id AS peer, change_id FROM direct_messages
+    WHERE sender_user_id = $1 AND change_id > $2 AND (envelope IS NOT NULL OR ...)
+  UNION ALL SELECT sender_user_id, change_id FROM direct_messages
+    WHERE recipient_user_id = $1 AND change_id > $2 AND (envelope IS NOT NULL OR ...)
+  UNION ALL ...                                       -- the same two for direct_message_edits
+) c GROUP BY peer ORDER BY last LIMIT $3               -- "...": or a tombstone, or expired (F5)
+```
+
+**Tested** on a throwaway PostgreSQL 17 with simplified tables: a million direct messages, 150,000
+of them in 5,000 conversations of one account. Paging through all of them named each conversation
+once with the right number, in 26 pages. The first page took 87 ms, a page near the end 2.7 ms.
+
+*Rejected:* **one feed with everything the account can read**, and one cursor for it. It is
+complete by its nature, but one message that has to wait would hold up all conversations, and with
+them the marks that retention needs. The open conversation could not go first, and a room joined
+later would still need a cursor of its own. *Rejected:* raising the limit of the conversation list.
+The list is sent at every sign-in, with names, previews and unread counts, and would still miss
+edits.
+
+**The mark.** `ClientSyncMark{room or peer, historyId, changeId, envelopeId}` reports "everything
+up to here that I will ever read is in my cache" (D10, section 6.3), at most every 10 seconds per
+conversation and on connect. The server ignores a mark with another `historyId` (section 8.4).
+
+**The mark can go down.** A restored backup or a damaged file (section 4.4) knows less than the
+account's last mark. It reports its own, lower one, and the server keeps what is still there
+until it is fetched. *Rejected:* one mark per device. The server has no trustworthy idea of a
+device today; `device_id` is a random value in a file that gets copied
+(`docs/client-configuration.md`). PR #288 brings real devices, and with them a mark for each.
 
 The client syncs encrypted conversations only, one page at a time, the open conversation first. The
 first sync after the upgrade reads everything once: about 3.3 KB per direct message.
 
-**The mark can go down.** A restored backup or a damaged file (section 4.4) knows less than the
-account's last mark. It reports its own, lower cursor, and the server keeps what is still there
-until it is fetched. *Rejected:* one mark per device. The server has no trustworthy idea of a
-device; `device_id` is a random value in a file that gets copied (`docs/client-configuration.md`).
-That belongs to #86.
+### 6.3 The cursor, the mark, and messages that do not open
 
-### 6.3 The cursor, and messages that do not open
+Two questions depend on what the client has done with a message, and they are not the same:
 
-Everything that deletes keys or content asks one question: has the client finished with this
-message? So this needs an exact answer. An item is **settled** when it is written to the cache and
-flushed, or when it is certain that it will never open. **The cursor only moves past settled
-items.** Items after a waiting one are still opened and cached, but the cursor stays in front of
-the one that waits.
+- **May this device delete a key?** Only if it is finished with everything the key opens. The
+  **cursor** answers this. It stays on the device.
+- **May the server delete the message?** Only if nobody who has not read it could still open it. The
+  **mark** answers this. It is reported.
 
-| What the client finds | Settled? | What happens |
+An item is **finished** when it is written to the cache and flushed, or when it is certain that no
+copy of this account will ever open it. It is **left behind** when this device gave up on it,
+although the server has its content and somebody else, or a key that comes late, might still open
+it. Otherwise it **waits**.
+
+- The cursor moves past finished items and items left behind, never past a waiting one. Items after
+  a waiting one are still opened and cached.
+- The mark moves past finished items only. It is the smaller of the cursor and the number just
+  before the first item left behind.
+
+| What the client finds | Result | What happens |
 | --- | --- | --- |
-| It opens | once flushed | |
-| A tombstone, or a row whose content the server has deleted | yes | |
-| The signature does not fit the pinned key, nor a key offered but not yet accepted | yes | Not shown, as today |
-| Signed with a new identity key the user has not accepted yet | once flushed | Cached, shown after the user accepts the key (section 5) |
-| The sender was not a member in that epoch; a chain index out of range; a copy of an earlier message; an edit that names another message | yes | As today |
-| The message key is right and the text still does not decrypt, or its padding is wrong | yes | "This message could not be decrypted" |
-| Sealed to a key this device no longer has (D32) | yes for a direct message | The row says so. For a room key, the client asks for the key again. |
-| The key of the chain is missing | **no** | Fetch envelopes, ask the sender, ask again whenever a member who can answer comes online |
-| The chain key is unchecked and does not fit (protocol 34) | **no** | Rejected and asked for again, as today |
-| The room's member log is not verified up to that epoch | **no** | Fetch the log |
-| The room's member log failed its check | **no** | The room's cursor stands still until the log is repaired |
-| The sender's key bundle has not arrived | **no** | Fetch it |
-| The cache worker cannot write | **no** | Nothing moves (section 4.4) |
+| It opens, or is in the cache already | finished once flushed | |
+| A tombstone, or a row whose content the server has deleted | finished | |
+| The signature does not fit the pinned key, nor a key offered but not yet accepted, and the pin is confirmed in this session (section 7.1) | finished | Not shown, as today |
+| The same, but the pin is not confirmed yet | waits | Checked again when it is, or when a new key has arrived |
+| Signed with a new identity key the user has not accepted yet | finished once flushed | Cached, shown after the user accepts the key (section 5) |
+| The sender was not a member in that epoch; a chain index out of range; a copy of an earlier message; an edit that names another message | finished | As today |
+| The message key is right and the text still does not decrypt, or its padding is wrong | finished | "This message could not be decrypted" |
+| A direct message sealed to a key this device does not have (D32) | **left behind** | The row says so |
+| The key of the chain is missing, or the index is below the stored position and the message is not in the cache | waits | Fetch envelopes, ask the sender, ask again whenever a member who can answer comes online |
+| The chain key is unchecked and does not fit (protocol 34) | waits | Rejected and asked for again, as today |
+| The room's member log is not verified up to that epoch | waits | Fetch the log |
+| The room's member log failed its check | waits, without a limit | The room's cursor stands still until the log is repaired |
+| The sender's key bundle has not arrived | waits | Fetch it |
+| The cache worker cannot write | waits, without a limit | Nothing moves (section 4.4) |
+| It has waited 24 hours of signed-in time (R9) | **left behind** | "You can't read this message. Its key never reached this device." |
 
-**Waiting ends.** After 24 hours of *signed-in time* since the client first saw it, a waiting item
-is given up and counts as settled. The row then says: "You can't read this message. Its key never
-reached this device." Signed-in time is the time during which the client is signed in to that
-server and its cache worker can write. It is measured with the monotonic clock and added up in the
-key store, so neither a wrong date nor three weeks of holiday count. The one exception is a
-room whose log failed: it is never given up, and the limits of section 7.4 apply.
+**Signed-in time** is the time during which the client is signed in to that server and its cache
+worker can write. It is measured with the monotonic clock and added up in the key store, so neither
+a wrong date nor three weeks of holiday count.
+
+**A key that comes late still opens what was left behind**, as long as the server has the content.
+The cursor record lists what was left behind per chain, with the first change number. When the key
+arrives, the client fetches those items again, caches the ones that open and takes the entry off
+the list. This happens most in Full history rooms, where any member may answer much later, and in
+From join rooms when the sender comes back (D14). The list holds up to 1000 chains per conversation.
+When it is full, further items wait instead.
+
+**How the mark gets free again.** Once per session, and once a day in a long one, the client asks
+for the first item left behind once more. When its content is gone, the server has let go of it,
+and the entry goes.
+
+**Why two numbers.** With one number, a copy that cannot read a message reports it as fetched, and
+the server deletes it after 7 days although the other copy could still have fetched it. The same
+happens on a single computer with a message whose key is late. Section 7.6 has the figures.
 
 **Can one member block a room with junk?** A member can send messages on a chain whose key they
-never hand out. Every client then waits up to 24 hours of its own signed-in time, and the server
-keeps the room's messages for that much longer, at most until the hold time. This is bounded, and
-better than losing messages whose key is only late.
+never hand out. Every client then waits up to 24 hours of its own signed-in time and leaves them
+behind, and the server keeps the room's messages until the hold time (section 8.1) instead of 7
+days. This is bounded, and better than losing messages whose key is only late.
 
 **F2 alone** gives a complete local copy, deletes and edits that arrive after being away, and
 smaller pages.
@@ -636,38 +784,115 @@ with a newer time (importing a backup does that in PR #278), and a contact's pin
 that time. The server would refuse a perfectly good key, and the client would fetch the same
 bundle again and again.
 
-**Envelope version 3** is version 2 with the domain `"haychat-e2ee-envelope-v3"` and a wrap that
-begins with the name:
+**Envelope version 3** has the version byte 3. It differs from version 2 in three places: wraps
+begin with the name of the key, they are ordered by account *and* key name, and the signed core
+names them by the root of a hash tree (D36).
 
 ```
-wrap, 1152 bytes
-  0    8     recipientUserId
-  8    8     recipientKeyId
-  16   1088  ML-KEM-768 ciphertext
-  1104 48    wrapped message key
+core, 161 bytes and the ciphertext            wrap, 1152 bytes
+  0    1    version = 3                         0    8     recipientUserId
+  1    1    kind                                8    8     recipientKeyId
+  2    1    kemAlgorithm                        16   1088  ML-KEM-768 ciphertext
+  3    32   ephemeral X25519 public key         1104 48    wrapped message key
+  35   2    wrapCount, 1..100
+  37   32   root of the tree over all wraps
+  69   24   nonce
+  93   4    ciphertext length m
+  97   m    ciphertext
+  97+m 64   Ed25519("haychat-e2ee-envelope-v3" || AAD || bytes 0..97+m)
+
+tree: RFC 9162, 2.1.1.  leaf = SHA-256(0x00 || wrap), node = SHA-256(0x01 || left || right)
+order: ascending by recipientUserId, then recipientKeyId (as bytes); no pair twice
 ```
 
-The signed core already contains a hash of every wrap (`common/e2ee.odin:117`), so the name
-is part of what the sender signs. The key derivation stays as it is, since it already includes the
-recipient's public keys (`:111-115`). A short direct message grows from 2769 to 2785 bytes.
+The key derivation stays as it is, with the label `"haychat-e2ee-wrap-v2"`, since it already
+includes the recipient's public keys (`common/e2ee.odin:111-115`).
+
+- **Direct messages** travel and are stored whole, core and wraps, as today. The recipient computes
+  the root from the wraps. A short message shrinks from 2769 to 2737 bytes.
+- **Room and voice keys** are split, as today. A recipient gets the core, its own wrap, that wrap's
+  `wrapPosition`, and `wrapPath`: the hashes from its leaf to the root, at most 224 bytes for 100
+  wraps. It checks the signature first, then the kind, then the path.
+- **The server** checks the whole envelope when it arrives: length, order, no pair twice, and the
+  root (`checkEnvelopeV3Structure`, in place of `checkEnvelopeV2Structure`). It stores the leaf
+  hashes with the core, `room_key_envelopes.wrap_hashes` (32 bytes per wrap), and computes a path
+  when it sends one. A member's wrap can therefore be deleted without breaking the others' paths.
+  The router keeps voice key envelopes in memory and does the same there.
+
+**Why the tree already in F0.** PR #288 (section 7.1 there) needs it for several devices, where one
+envelope can have 500 wraps. The alternative for F0 is version 2's directory with its 40 bytes per
+wrap, and a further version later. The tree is the better choice for F0 alone, too:
+
+- With 100 members, one download falls from 5.5 KB to 1.8 KB, with 10 from 1.9 to 1.7 KB. F3 makes
+  new chains up to ten times as frequent, so this counts.
+- Old history is opened for ever, so every version of the envelope stays in the code for ever. One
+  version less is worth more than the tree costs, about 150 lines and its test vectors.
+- The server stores as much as today: the hashes move from the core into a column.
+
+What is given up: a recipient no longer sees who else has a wrap, and cannot tell "none for me" from
+"the server kept mine back". The client uses neither today, and in both cases it asks for the key.
+**Checked** with a throwaway program: for every position in envelopes of 1 to 100, 150, 300 and 500
+wraps the right path was accepted (6,000 cases), and a changed wrap, a wrong position, a missing or
+an additional hash were refused (24,000). PR #288 has built and measured it in Odin.
+
+With F0 every account has one key, so one wrap per account. Nothing in the format, the order or the
+server's rule says so. Several devices need more rows in the server's tables and larger constants
+(`SEALED_ENVELOPE_MAX_WRAPS`), but no new envelope.
 
 **The server checks the name** (D30) in the statement that stores the message or envelope: every
-wrap must name its account's *current* key. This covers direct messages and their edits (the
-sender's own wrap too), room keys, answers to key requests and forwards. If one does not fit,
-nothing is stored, and the answer `ServerSealRefused{clientMessageId, or room, epoch and chain,
-userIds}` says whose keys are outdated. The client fetches those bundles, compares them with its
-pins as always, and seals again. The text is still in memory at that point (`State.sentMessages`,
-`client/sent_messages.odin`). After three refusals of the same message it goes back to the draft.
+wrap must name *a* current key of its account. This covers direct messages and their edits (the
+sender's own wrap too), room keys, answers to key requests and forwards. The router has read the
+wraps for the structure check, so it passes two lists, accounts and names, and all four statements
+share one piece of SQL (tested with 100 wraps: 0.3 ms):
+
+```sql
+outdated AS (SELECT w.user_id FROM unnest($n::bigint[], $m::bytea[]) AS w(user_id, key_id)
+  WHERE NOT EXISTS (SELECT 1 FROM user_encryption_keys k
+                    WHERE k.user_id = w.user_id AND k.key_id = w.key_id))
+
+ALTER TABLE room_key_envelopes ADD COLUMN wrap_hashes BYTEA;               -- version 3 only
+ALTER TABLE room_key_envelope_wraps ADD COLUMN position SMALLINT,          -- version 3 only
+  ADD COLUMN key_id BYTEA GENERATED ALWAYS AS (CASE WHEN octet_length(wrap) = 1152
+                                               THEN substring(wrap FROM 9 FOR 8) END) STORED;
+```
+
+The check "this member already has the chain" (`held`, `server/database_room_keys.odin:48`) uses
+that column: a wrap counts when it names a current key. Wraps without a name are from before F0,
+and for them the times still decide.
+
+**If a wrap is refused**, nothing is stored. The answer `ServerSealRefused{clientMessageId, roomId,
+epoch, chainId, userIds}` names the message or edit, or else the chain, and the accounts whose keys
+are outdated. The client fetches their bundles, compares them with its pins as always, and then:
+
+| What it finds | What it does |
+| --- | --- |
+| A newer bundle that it accepts | Seals again with the new key |
+| The same key as in the pin | Seals again. The key changed twice in a row, or the server contradicts itself. |
+| A bundle it refuses (older than the pin, another identity, a bad signature), or none | Does not try again for this account. The conversation shows what it shows today in that case. A direct message goes back to the draft. In a room this member gets no wrap, and the user is told. |
+| Its own account is named | Publishes its own bundle again, then seals again. From F4 on, another copy may have renewed the key: section 9. |
+
+There are three tries for each message, edit and chain. After the third, a direct message or edit
+goes back to where it was typed (the text is still in memory, `State.sentMessages`,
+`client/sent_messages.odin`). A new chain is sent without wraps for the accounts still named, so
+that one member cannot stop a whole room; they ask for the key later. An answer to a key request
+or a forward is dropped, and the other side asks again.
 
 *Rejected:* accepting an outdated key during a grace time. A sender who gets the answer is online
 and needs one more round trip, so a grace time helps nobody. Without one, "no new message can be
 sealed to the old key" is true from the moment the server has the new key, and 7.3 builds on that.
 
 **After a reconnect** (D31), `State_e2eeConnectionReset` also marks every pin as unconfirmed, and
-an unconfirmed pin counts as Pending: messages wait in the queue until protocol 43's digest answer
-says that the pin is current, or the new bundle has arrived. The server check alone would already
-prevent the loss. This rule adds that a changed *identity* key is noticed before anything is
-sealed, and it saves the refused attempt.
+an unconfirmed pin counts as Pending: messages wait in the queue. The server check alone would
+already prevent the loss. This rule adds that a changed *identity* key is noticed before anything is
+sealed, and it saves the refused attempt. What confirms a pin for the rest of the session:
+
+- protocol 43's digest answer, if the digest fits the pin,
+- or a bundle that verifies and that the client accepts, fetched or pushed.
+- If the answer lists the account as missing or outdated (`missingUserIds`, `outdatedUserIds`),
+  **nothing** confirms the pin. Nothing is sealed to it, which is already so today
+  (`E2EEUser_markWithoutBundle`, `client/e2ee_state.odin:644` on `main`).
+- To check *signatures*, the identity key is enough. For that, a pin also counts as confirmed when
+  this session's user list names the same identity key.
 
 **Opening** (D32). The name in the wrap decides which own key opens it. No other key is tried, so
 the rule "every failure is final and never retried" (`client/e2ee_state.odin:21`) stays true when
@@ -678,14 +903,19 @@ there are several keys. If the client does not have the key:
 - A **voice key** is asked for once more. Today any failure ends that (`speaker.requested`,
   `client/voice_e2ee.odin:755`); this one failure gets an exception, inside the existing rate
   limit. The server cannot check voice keys, because the router keeps them in memory and does
-  not know the accounts' keys.
+  not know the accounts' keys. So that the second answer is not sealed to an old pin again, every
+  participant sends a new voice key when the encryption key of another *participant* changes during
+  the call: `State_voiceE2EEKeysChanged` (`client/voice_e2ee.odin:861`) then rotates, at most once
+  every 10 seconds (`VOICE_KEY_REQUEST_INTERVAL_SECONDS`).
+- **The wrap is not rejected.** Today a client that cannot open its wrap tells the server to delete
+  it (`State_roomChainsReject` for any failure, `client/room_chains.odin:1629`), so that a
+  good copy can take its place. For this failure it must not: another copy of the account may
+  hold the key, and a wrap for an outdated key no longer blocks a new one anyway.
 
 **Envelopes from before F0** (versions 1 and 2) have no name. They were all made for the
 profile's first key, since nothing rotates before F4. The client opens them with that key only,
 and from the moment it is deleted they count as "a key this device no longer has". From F0 on the
 server accepts only version 3, and the size check of `room_key_envelope_wraps` allows both sizes.
-The check "this member already has the chain" compares names instead of times, except for old
-wraps, where the times still decide.
 
 **F0 alone** is useful: it closes the gap of section 1. It builds on protocol 43, which is merged,
 so it can start now, at the same time as F1.
@@ -693,7 +923,7 @@ so it can start now, at the same time as F1.
 ### 7.2 Chain keys (F3)
 
 The key store entry of a chain in a From join room changes from "first key" to "where I am" (D11),
-key store format 6:
+in the next key store format:
 
 ```
 {"room_id", "epoch", "sender_user_id", "chain_id",
@@ -702,15 +932,33 @@ key store format 6:
 
 Moving forward is one-way: `chainKey_57` does not give `chainKey_56`.
 
-- **The position is always the one after the last item before the room's cursor.** Because sync
-  delivers messages and edits in the order the server stored them, a chain's indexes arrive in
-  ascending order, and one position is enough. Entries from key store format 5 start at index 0
-  and move when the first sync passes their messages.
+- **The position is the one after the last item before the room's cursor**, unless an item of this
+  chain was left behind (section 6.3). Then it stays at the first of those. Because sync delivers
+  messages and edits in the order the server stored them, a chain's indexes arrive in ascending
+  order, and one position is enough. Entries from the older key store format start at index 0 and
+  move when the first sync passes their messages.
+- **The server makes sure of the order** (D38). Today it only refuses an index that is already used
+  (`chat_messages_sender_chain_index` and its two siblings). From F3 on it refuses every index that
+  is not *above* the highest one of that chain, counting messages, edits, tombstones and the edits
+  of deleted messages (`chat_message_removed_edits`): the same three lookups with `>=` in place of
+  `=`, and the same refusal as for a repeated index, after which the client drops the chain
+  (`State_roomChainsDistrustChain`, `client/room_chains.odin:2551`). No new message, no migration.
+- **Honest clients always keep it.** Checked in the code: messages and edits of a room go through
+  one queue, the index is taken right before sealing (`State_roomChainsSendQueued`, `:2358`), and
+  all of them travel on the one reliable, ordered control channel to a server with one database
+  worker. A refused message is sealed again with a *new* index. "Room key is out of date" puts
+  the later ones back in the queue too, for a new chain that begins at 0
+  (`State_roomChainsResendFrom`, `:2604`). A chain is never continued after a restart. Two copies
+  of a profile have different chains.
+- **An index below the position** that is not in the cache can therefore only come from before F3, a
+  restored database or a damaged cache. It waits like a missing key: the client reads the chain's
+  envelopes again and asks the sender (6.3).
 - **No keys of skipped messages are stored.** A missing index below the position is a message the
   server refused or whose author deleted it. A live message that arrives while the client is still
   catching up is opened from the stored position by deriving ahead in memory, and the stored
   position stays. This also answers how many skipped keys a member could force others to keep:
   none.
+
 - **Late edits** need nothing special. An edit is sealed on the author's current chain
   (`State_roomSealedEditOpen`, `client/room_chains.odin:882`), so editing an old message never
   needs an old key.
@@ -718,11 +966,34 @@ Moving forward is one-way: `chainKey_57` does not give `chainKey_56`.
   uses the existing `afterId` (`ClientFetchRoomKeysPayload`, `common/protocol.odin:1368`). The
   cursor moves only after the chain keys are in the key store, unchecked ones included (today
   those are in memory only). A second envelope for a chain the client already has never moves the
-  position back. Only after damage (section 4.4) does the client start from 0 again.
+  position back.
+- **Reading a chain again.** After damage, for an index below the position, or for an item left
+  behind, the client reads the room's envelopes from 0 once more. The first key it gets this way
+  stays in memory, opens the missing messages, and is wiped when the sync is through. The stored
+  position and the envelope cursor do not change.
+
 - **One's own chain is a received chain too.** The sender opens its own wrap when the server sends
   the envelope back, and stores the position like everyone else. Its own messages reach the cache
   from the server's echo or from sync. What the client uses for *sending* is still never stored,
   so no index is ever used twice.
+
+**When an envelope is finished.** The envelope cursor decides when an encryption key is deleted
+(R5), so it needs rules as exact as those for messages:
+
+| What the client finds | Result | What happens |
+| --- | --- | --- |
+| It opens | finished once the chain key is in the key store and flushed | |
+| The chain is known already | finished | |
+| The wrap names a key this device does not have | finished | Not rejected (7.1). The sender is asked for the chain (D14). |
+| By the verified log, the sender was not a member in that epoch, or a forward comes from somebody who may not send one | finished | As today |
+| The signature does not fit a pin that is confirmed in this session | finished | Rejected at the server, as today, so that a good copy can follow |
+| The right key does not open the wrap, or the content is broken | finished | The same |
+| The signature does not fit, and the pin is not confirmed yet | waits | |
+| The sender's pin or bundle has not arrived | waits | Fetch it |
+| The log is not verified up to that epoch | waits | Fetch it |
+| The log failed its check | waits, without a limit | Until the log is repaired. R6 ends it for the encryption key. |
+| The key store cannot be written | waits, without a limit | |
+| It has waited 24 hours of signed-in time (R9) | passed over, its ID is remembered | If the reason goes away while the key still exists, it is opened after all. Otherwise the chain is a missing key like any other. |
 
 **The order of steps** (D12), and what a crash after each one costs:
 
@@ -741,18 +1012,22 @@ grouped.
 
 **Shorter chains** (D13): 100 messages or 24 hours. This is only a change of the sender's limits
 (`SenderChain_needsReplacement`, `common/e2ee.odin:3284`). Receivers and the database keep
-accepting indexes up to 999. A new chain costs its sender one envelope: 118.8 KB and about 7.7 ms
-with 100 members, 12.2 KB with 10.
+accepting indexes up to 999. A new chain costs its sender one envelope: 115.6 KB and about 7.7 ms
+with 100 members, 12.0 KB with 10. Whether a room is From join or Full history is decided by the
+room's *verified* log, here and everywhere in this section, never by the flag the server sends.
+Otherwise the server could call a From join room Full history and make clients keep its keys.
 
 **Answering key requests** (D14). A sender waits for the keys of all members before it hands out a
 chain. It leaves out only members without a usable key, or whose changed key it has not accepted
 (`State_roomChainsDistribute`, `client/room_chains.odin:2266`), and they may ask later. The sender
 keeps the first key of each of its own chains, and answers every current member who was a member
 in that epoch: also one who had a wrap and lost the key. The first key is deleted together with
-the encryption key that the sender's own wrap was made for, so after about a week. Keeping it that
-long costs no protection, because that encryption key and the envelope on the server open the
-chain anyway. In Full history rooms nothing changes: chains keep their first key, and forwards and
-requests (protocols 20 and 34) work as they do today.
+the encryption key that the sender's own wrap was made for. Keeping it that long costs no
+protection, because that encryption key and the envelope on the server open the chain anyway. How
+long a member can still ask therefore depends on the sender's next rotation: up to 7 days for a
+chain that began right after one, only minutes for a chain that began right before. In Full history
+rooms nothing changes: chains keep their first key, and forwards and requests (protocols 20 and
+34) work as they do today.
 
 In the model of section 7.6, members who had been left out could read 27 % of the messages this
 way afterwards. With a limit of 24 hours it was 9 %.
@@ -767,8 +1042,14 @@ store has a `rotated_at` of its own for this. The signed `createdAt` is not used
 far in the future. If the clock shows a time before `rotated_at`, the client rotates too.
 It also rotates before it writes a backup and after it imports one (section 9).
 
+**The timer in detail.** `rotated_at` is set when a key is *made*, in the same write as the key.
+While the newest key is not confirmed, no further one is made. The client publishes the same one
+again in each session. At the upgrade to F4, `rotated_at` is the time of the upgrade, so the first
+rotation comes a week later. The first full sync has that week, and so has the user for a first
+backup.
+
 **Per server** (D16). The key is per profile today and published to every server. From F4 on, each
-server's key store has its own keys (format 7). Identity keys stay per profile, and contacts
+server's key store has its own keys (its next format). Identity keys stay per profile, and contacts
 already pin per server.
 
 ```
@@ -780,7 +1061,10 @@ already pin per server.
 **At the upgrade** the client copies the profile's key from `config.json` into the key store of
 every configured server, as that server's first key. When all those files are flushed, it removes
 the key from `config.json`. Each server then deals with it on its own, however long it has
-been unreachable. A server added later starts with a fresh key.
+been unreachable. A server added later starts with a fresh key. In its first session after the
+upgrade the client signs the *same* keys again as a version 3 bundle and publishes that. It names
+the key itself as the one it replaces, and the server takes it because the name is the current one
+(D19 below).
 
 **The bundle** gets version 3 (D33), signed under `"haychat-e2ee-encryption-key-v3"`, with the
 server's identity key in the signed bytes. Now that every server has a different key, a hostile
@@ -801,15 +1085,19 @@ current one. Because the database worker runs one statement at a time and refuse
 other key (D30), **nothing after this line is sealed to an older key**. That is what makes the
 next rule exact.
 
-**Deleting the old keys** (D17). In the same session, the client waits until
+**Deleting the old keys** (D17). *After* the confirmation has arrived, and in the same session, the
+client asks for the room list and for the changed direct conversations (section 6.2). An answer
+that was already on its way does not count: a room or a conversation may have appeared between it
+and the line. Then the client waits until
 
-1. the cursor of every encrypted direct conversation has reached `changeId`, and
-2. the envelope cursor of every encrypted room has reached `envelopeId`.
+1. the direct cursor has reached `changeId`, which means that every direct conversation has, also
+   those beyond the 100 in the conversation list, and
+2. the envelope cursor of every encrypted room in that list has reached `envelopeId`.
 
-A conversation also counts when the server's list says that nothing in it is newer than the
-cursor. Then one atomic write of the key store removes all older keys, the first keys of own chains
-that hang on them (D14), and the received chains that are finished (below). With a connection this
-takes seconds to minutes. If the program crashes or the connection breaks, nothing is lost: the
+Then one atomic write of the key store removes all older keys, the first keys of own chains that
+hang on them (D14), and the received chains that are finished (below). The client keeps the *names*
+of its deleted keys, 8 bytes each, to tell "deleted" from "never had" (section 9). With a connection
+this takes seconds to minutes. If the program crashes or the connection breaks, nothing is lost: the
 next session publishes again and gets a later line, which covers everything the earlier one did. So
 the line does not have to be stored.
 
@@ -840,9 +1128,17 @@ month must first be able to fetch its messages.
   read on that server until it accepts the key, and the warning says so beforehand. A server that
   wants to stop somebody's messages can do that anyway. What it does not get is an old key that
   stays for ever.
+- **The server confirms the new key and gives contacts the old one.** The client notices when a
+  message with a change number *above* the line is sealed to a key that the line had replaced. An
+  honest server cannot store one (D30). The client then warns: "example.org still gives your
+  contacts an outdated key of yours. Somebody who has that key can read what they write to you.
+  Tell them, and the server's operator." If the server holds such messages back, nobody notices
+  (section 3).
 
 **A new bundle names the key it replaces** (D19): `ClientPublishEncryptionKey{bundle, replaces}`.
-The server stores it only if its current key is the one named, or already the new one. With
+The server stores it only if its current key is the one named, or already the new one, or if it has
+no key for the account. If it is already the new one, a bundle with a lower version or an older
+`createdAt` changes nothing and is confirmed all the same. With
 today's statement, an old copy of a profile silently puts its old key back, and contacts refuse that
 as a rollback and cannot write to the account any more. Comparing `createdAt` alone would not be
 enough: a second copy that was off while the first one rotated makes a key of its own when its
@@ -887,15 +1183,15 @@ What may be deleted, when, and by which clock. Each line is meant to become a te
 
 | # | What | May be deleted when | Clock |
 | --- | --- | --- | --- |
-| R1 | The chain key at position *i*, by moving to *j* (From join rooms) | Every item of that chain below *j* is before the room's cursor, and the cursor is flushed | none |
+| R1 | The chain key at position *i*, by moving to *j* (From join rooms) | Every item of that chain below *j* is before the room's cursor and none of them was left behind (6.3), and the cursor is flushed | none |
 | R2 | The key of a skipped message | It is never stored | none |
 | R3 | A whole received chain | R5 happens **and** its sender has a chain in this room with a higher first envelope ID, not above the line's `envelopeId`, **and** the room's cursor has reached the line's `changeId`; or the user has left the room | none |
 | R4 | The first key of one's own chain | Together with the encryption key its own wrap names | none |
-| R5 | One's older encryption keys | The server has confirmed the newest one **and**, in the same session, all direct cursors have reached `changeId` and all envelope cursors `envelopeId`, flushed | none |
+| R5 | One's older encryption keys | The server has confirmed the newest one **and**, by lists asked for *after* that in the same session, the direct cursor has reached `changeId` and the envelope cursor of every encrypted room `envelopeId`, flushed | none |
 | R6 | The same, if R5 does not come about | 48 h after the confirmation | signed-in time |
 | R7 | The same, if the newest key is never confirmed | 168 h after it was made, with a warning from 24 h on | signed-in time |
 | R8 | A new key is *made* | 7 days after `rotated_at`, or when the clock is before it; before a backup; after an import | wall clock; it deletes nothing |
-| R9 | A waiting item is given up | 24 h after it was first seen; never in a room whose log failed | signed-in time |
+| R9 | A waiting message or envelope stops holding up the *cursor* | 24 h after it was first seen; never in a room whose log failed. This deletes nothing: the message is left behind, the mark stays in front of it, and a late key still opens it. | signed-in time |
 | R10 | The profile's key in `config.json` | Every configured server's key store has it and is flushed | none |
 | R11 | A message key in the cache | With its record: at once when the author deleted it, 7 days after the server removed it | wall clock, starts again if it goes back |
 | R12 | Content, wraps and envelopes on the server | Section 8.1 | the database's |
@@ -905,7 +1201,8 @@ the account (section 9) *all* of its encryption keys count as older ones, and th
 takes the place of the confirmation's.
 
 **What "caught up" means** is therefore R5's second half, and nothing else. It contains no "about"
-and no time: every item up to a fixed number is settled in the sense of section 6.3.
+and no time: every item up to a fixed number is before the cursor, by the tables in sections 6.3
+and 7.2.
 
 ### 7.5 Crashes around a rotation
 
@@ -956,17 +1253,38 @@ rules are in this document because the model failed without them: the order of c
 counting readers by the recipient list (section 8.1), and marks that name the server's history
 (6.2).
 
-**Not covered:** a server that lies, voice keys, forwards and Full history rooms, unchecked chain
-keys, a changed identity, a failed room log, two copies of an account, and backups. Those rules are
-reasoned, not tried. F4 should bring the model into the repository as a test that drives the
-real client state (section 11).
+**A second model** came with the second review, for what the first left out: two copies of one
+account, room keys that arrive late, and more direct conversations than the list shows. The
+receiving account has two computers that are on at random, sometimes off for up to 24 days, renew
+the key every 7 days and take over from each other. Contacts write in ten direct conversations,
+some of them rarely, and three in ten of the room's daily chains reach the account up to 6 days late.
+N is 7, the hold time 30. 3,000 runs of 150 days (2,000 with two copies, 1,000 with one) had 4.5
+million messages. No content was deleted on the server before the hold time while a copy could still
+open it and none had it, and no encryption key was deleted before everything sealed to it had
+been read. 36,255 messages were opened by a key that came after the client had given up. With one
+rule changed, in 300 runs each:
+
+| Broken rule | Result |
+| --- | --- |
+| The cursor is reported as the mark, two copies | 15,705 messages lost, in 268 runs |
+| The same, and a copy learns that it is stale only when it publishes | 29,511 lost, in 297 runs |
+| The same as the first, with one copy only (items given up under R9) | 540 lost, in 213 runs |
+| Conversations taken from a list with only the newest ones | Keys deleted that still opened 18,736 unread messages, in all 300 runs |
+| A late chain key does not open what was left behind | 1,691 messages stay unread although the server had them |
+| Only this: a copy learns that it is stale only when it publishes | None lost. The mark alone protects them. |
+
+**Not covered by either:** a server that lies, voice keys, forwards, unchecked chain keys, a changed
+identity, a failed room log, backups, and damaged caches together with two copies. Those rules are
+reasoned, not tried. F4 should bring both models into the repository as a test that drives the
+real client state (section 11). If several devices come first, the second one needs accounts with
+devices before F4 is written.
 
 ## 8. Server retention (F5)
 
 ### 8.1 The rule
 
-Content is deleted when it is older than **N days** and every account that may read it has reported
-it as cached, or when it is older than the **hold time**, whatever happened (D22).
+Content is deleted when it is older than **N days** and the mark (section 6.3) of every account that
+may read it has passed it, or when it is older than the **hold time**, whatever happened (D22).
 
 - N is the admin's setting: default 7, 0 keeps everything, otherwise 1 to 365.
 - The hold time defaults to 30 days, 1 to 365, and is never less than N.
@@ -984,6 +1302,7 @@ again as soon as the next copy is stored.
 | Connects at least weekly | Reads everything. |
 | Is away for 3 weeks | Reads everything on return. Their messages and their own room key wraps are held for them; the wraps of members who are up to date go. |
 | Is away for 6 weeks | Has lost the first 2 weeks of encrypted messages. The rows show that they existed. |
+| Has a message whose key never came | Holds the messages from there on until the hold time, or until the key comes. |
 | A second copy of the account | Cannot read new messages from F4 on, whatever the setting (section 9) |
 
 **What this means in practice.** Direct messages between two active people leave the server after 7
@@ -1005,7 +1324,7 @@ be explained.
 | --- | --- | --- |
 | `direct_messages`, `direct_message_edits` | `envelope` | the row |
 | `chat_messages`, `chat_message_edits` in From join rooms | `sealed` | the row, with chain ID and index |
-| `room_key_envelope_wraps` | a member's wrap after N days, once its *envelope* mark has passed it, or after the hold time | |
+| `room_key_envelope_wraps` | a member's wrap after N days, once its *envelope* mark has passed it, or 7 days after the hold time | |
 | `room_key_envelopes` | all rows of a chain together, once no message or edit of it has content, no wrap is left and its sender has a newer chain | the sender's newest chain |
 | Everything in Full history rooms | nothing | everything |
 
@@ -1013,6 +1332,12 @@ The rows have to stay. They hold the unique client message IDs and chain positio
 replays (`DATABASE_USED_DIRECT_EDITS_SQL` and its room twin), the newest message of each
 conversation, the unread counts, the read markers' targets and the links that keep attachments
 alive. An empty row costs about 100 bytes.
+
+**Why 7 days more for a wrap.** A wrap is older than the messages it opens: up to 24 hours in a From
+join room, up to 7 days in general (`SENDER_CHAIN_MAX_AGE_SECONDS`, `common/e2ee.odin:290`). With the
+same limit for both, an absent member would lose the key of messages the server still holds. The
+envelope mark follows the same rule as the message mark: it stops in front of a wrap that names
+a key this copy does not have, until the wrap is gone.
 
 A chain's envelope rows stay while any of its messages has content, because storing and requesting
 keys both check that the server knows the chain (`server/database_room_keys.odin:40` and `:101`).
@@ -1095,9 +1420,19 @@ of them once. The statement for direct messages was tested earlier, on simplifie
   again. The cache files stay, because content is found by its signed client message ID and never by
   the server's number. A mark or a line (section 7.3) with another ID is ignored. A cursor above
   the server's newest number is treated the same way without the helper.
-- **What a restore costs.** The server then also has older key bundles. Until an account signs in
-  again and publishes its current key, others seal to a key its owner has deleted, and those
-  messages are lost to the owner (they see D32's text). *Rejected:* deleting all bundles at a
+- **What a restore costs.** The server then also has older key bundles, and calls those the current
+  ones. Until an account signs in again and publishes its key, one of two things happens to
+  what others send it:
+  - A contact who still has the *older* key pinned seals to it. The owner has deleted it, and the
+    message is lost to them (they see D32's text).
+  - A contact who already has the *newer* key pinned cannot send. The server refuses their wrap, and
+    the bundle it offers instead is older than the pin, which their client refuses as a rollback. A
+    direct message goes back to the draft at once: "Bob's encryption key on this server is out of
+    date. You can write again after Bob has signed in." In a room Bob gets no wrap and the others
+    are told: "Bob can't read new messages until he signs in". As a member of that epoch he can
+    ask for the chains afterwards (D14).
+
+  *Rejected:* deleting all bundles at a
   restore. Members would then be left out of new chains, and in the model that lost about nine
   times as many messages. A restore can also bring back messages that their authors had deleted.
   The clients' caches know better and keep them hidden.
@@ -1127,50 +1462,97 @@ mean something else.
 
 From F4 on, the account's current key belongs to one installation. The other one is refused when it
 publishes or rotates (D19) and shows: "Another copy of this account renewed its encryption keys on
-3 January. New encrypted messages can't be read here. **Use this copy instead**". That button makes
-a new key and swaps the roles.
+3 January. Encrypted messages can't be read or sent here. **Use this copy instead**". That button
+makes a new key and swaps the roles.
 
-**The stale copy is read-only for encrypted conversations.** It keeps its cache and shows new rows
-without their text. It cannot send there, because the server refuses the wrap it makes for itself
-(D30), and it must not ask other members for room keys: they would seal them to a key it does not
-have. It does not rotate on its timer and reports no marks. Unencrypted rooms and messages keep
-working on both copies. The copy knows its state for certain, since the refusal contains a bundle
-signed with the account's own identity key. It still fetches what was sealed to the keys it has, and
-then deletes all of them by the same rules (R5 and R6). Otherwise a forgotten laptop would keep the
-old keys for ever.
+**The stale copy can neither read nor send new encrypted messages** (decided, section 14). It keeps
+its cache and shows new rows without their text. It cannot send there, because the server refuses
+the wrap it makes for itself (D30), and it must not ask other members for room keys: they would
+seal them to a key it does not have. It stays out of voice in encrypted rooms, where it would take
+the call over from the active copy (one voice session per account) and hear nothing. It does not
+rotate on its timer and reports no marks. Unencrypted rooms, messages and calls keep working on
+both copies. It still fetches what was sealed to the keys it has, and then deletes all of them by
+the same rules (R5 and R6). Otherwise a forgotten laptop would keep the old keys for ever.
+
+**How a copy notices.** For certain, when its publish is refused: the refusal contains a bundle
+signed with the account's own identity key. Two signs come earlier. A wrap for this account names a
+key this copy has *never* had (it knows the names of its deleted keys), or the server refuses its own
+wrap. On either sign it stops reporting marks and sealing at once and publishes to find out. If the
+server confirms its key, it goes on, and the message counts as left behind. So neither a contact
+nor a faulty server can switch a copy off with one message.
+
+**What happens to messages between two copies.** Say A is active and then off, messages arrive for
+A's key, and the user presses the button on B. B cannot read them, and its mark stops in front
+of them (section 6.3). The server therefore keeps them until the hold time, and A still fetches them
+if it comes back before that: it has its old key until it has caught up.
 
 This is honest but strict. #86 (a key per device) is the real answer. The maintainer decided on
 2026-12-24 that F4 does not have to wait for it. "Fetched" has the same limit: a mark is per
-account, so one copy's report counts for both. That is why nothing is ever deleted before N days,
-whoever has fetched it.
+account, so what the active copy has read counts as read for both. That is why nothing is ever
+deleted before N days, whoever has fetched it.
 
-**The key backup** (PR #278) gets version 2:
+**The key backup** (PR #278, not merged yet; read at b9fb5b7) gets version 2 with F1:
 
-- After the version 1 block follows a stream of sealed 64 KiB chunks, built like
-  `common/attachment_e2ee.odin`, under
-  `HKDF-SHA256(argon2id key, "haychat-key-backup-cache-v1")`. It contains the cache files as they
-  are, each with its server, conversation and length. They open after an import because the
-  identity key is in the same backup.
-- A checkbox **Include my messages (57 MB)**, on by default (decision 2).
-- The key stores in it contain the account's current encryption key per server and `room_chains` of
-  Full history rooms. Older keys, the keys of other rooms and all ratchet states stay out: they
-  would undo the deletion.
-- **From F4 on the client rotates just before it writes the file**, and waits for the servers'
-  answers, so that the key in the file stays the current one for up to 7 days. A restored backup
-  can then read what was sent in that time. *Rejected:* rotating right after the export, so that
-  the file's key receives nothing more. It protects little, because the file is encrypted with a
-  passphrase and contains the identity key anyway, and it would make every restored backup blind
-  from the first minute.
-- The user guide says today that keys do not change, that an old backup still opens everything and
-  that old messages are on the server (PR #278's text). This has to change with F4.
+```
+header, 64 bytes                 as version 1, with version = 2
+block                            as version 1; after the last key store:
+  1   messages: 1 if a stream follows, else 0
+  32  the profile's storage key (section 4.2), or zero
+stream, only if messages = 1     chunks of 64 KiB, the last one shorter, each with a 16-byte tag
+  key   = HKDF-SHA256(ikm = the block's argon2id key, salt = none,
+                      info = "haychat-key-backup-cache-v1")
+  nonce = chunk number (u64) || 1 for the last chunk, else 0 (u8) || 15 zero bytes
+  AAD   = the 64-byte header
+  plaintext, for each cache file: 1, server identity key (32), conversation kind (1),
+              room or peer ID (8), length (8), the file; then one 0
+```
+
+- The counter nonces are safe because the salt, and with it the key, is new for every backup. The
+  32 MiB limit applies to the block. The stream has none; the client checks the free space first.
+- A checkbox **Include my messages (57 MB)**, on by default (decision 2). The cache worker makes the
+  copy between two appends, up to the last flushed record.
+- **On import** the client wraps each file's key again under the *importing* profile's own storage
+  key while it writes the file. Only the header changes. Into a new profile, or over another
+  account, the files go into a directory next to the key stores' and become valid in the same step
+  (`restored_key_stores` in PR #278). Over the *same* account, the files on the computer stay and
+  get the records they lack, by client message ID; what they list as removed stays removed.
+- **Cursors after an import:** each conversation's cursor is the one in its cache file, or 0 without
+  a file. The direct cursor and the envelope cursors start at 0. The key stores' `cache_files` are
+  made anew from the files.
+
+What the key stores in it contain changes with the packages:
+
+| Package | In the backup |
+| --- | --- |
+| F1, F2 | As in version 1: the profile's one encryption key, no `room_chains`. The server still has every envelope. |
+| F3 | Also `room_chains`: first keys in Full history rooms, current positions in From join rooms. A position opens nothing before it, and without it up to 24 hours of messages would be unreadable: the chain's envelope may name a key that the next line deletes. |
+| F4 | The current encryption key of each server instead of the profile's. Older keys, first keys of own From join chains and all ratchet states stay out: they would undo the deletion. |
+
+**From F4 on the client replaces the key just before it writes the file** (decided, section 14), and
+waits up to 30 seconds for the servers' answers. The key in the file is then the current one until
+the next rotation, so a restored backup can read what was sent in that time. The price:
+**whoever gets the file and its passphrase can read new messages for up to 7 days.** The export
+dialog says it: "Until your keys are next renewed, in up to 7 days, this file can also open
+new messages. Keep the file and its passphrase safe." The user guide says it too, and adds what is
+true of every backup: the file contains the identity key, so its finder can also sign in as the user.
+
+A server that does not answer in time, or cannot be reached, does not stop the backup. For that
+server the file contains the newest key and the last confirmed one, and the dialog names the server.
+
+*Rejected:* rotating right after the export, so that the file's key receives nothing more. It
+protects little, because the file is encrypted with a passphrase and contains the identity key
+anyway, and it would make every restored backup blind from the first minute.
+
+The user guide says today that keys do not change, that an old backup still opens everything and
+that old messages are on the server (PR #278's text). This has to change with F4.
 
 **What a restored backup can read:**
 
 | Messages | With the cache in the backup | Without |
 | --- | --- | --- |
 | Before the backup | All | Full history rooms, and what the server still has that was sealed to the key in the backup |
-| Between the backup and the loss, before the next rotation | Those the server still has | The same |
-| Between the backup and the loss, after a rotation | None: that key died with the device. Full history rooms: yes, from other members | The same |
+| Between the backup and the loss, before the next rotation | Those the server still has, also on room chains that began before the backup (their position is in it) | The same |
+| Between the backup and the loss, after a rotation | None: that key died with the device. Exceptions: the rest of a room chain that began before the rotation, and Full history rooms, from other members | The same |
 | After the import | All. It makes a new key at once. | All |
 
 **The app reminds people** (D35, with F4 at the latest). When F4 first rotates, and after that when
@@ -1312,7 +1694,7 @@ signature.
 | A stolen key opens recorded direct messages of | about 7 days | only those sent before the first answer of a session, about 7 days; otherwise none already read |
 | A passive thief is locked out after | the next rotation, up to 7 days | the next reply |
 | Also protects | rooms and voice | nothing else |
-| Bytes of a short message | 2785 | 405, plus 2402 when the direction changes |
+| Bytes of a short message | 2737 | 405, plus 2402 when the direction changes |
 | New state | one key per server | a session per contact that must never be lost or copied |
 | New failure modes | few | lost state, reset, several sessions |
 | Two copies of a profile | the second one stops | the second one stops |
@@ -1333,11 +1715,11 @@ Each package is one pull request that can be reviewed and merged alone.
 
 | Package | Contents | Protocol | Migration | What the user gets |
 | --- | --- | --- | --- | --- |
-| **F0** Named keys | 7.1, on top of protocol 43 | yes: envelope version 3, `ServerSealRefused` | yes: `key_id`, wrap size | No message is sealed to a key its reader lost |
-| **F1** Message cache | Sections 4 and 5, Settings → Storage, backup version 2; after PR #278, which brings the fsync | no | no | Instant history, lasting replay check |
+| **F0** Named keys | 7.1, on top of protocol 43 | yes: envelope version 3 with the hash tree, `ServerSealRefused` | yes: `key_id`, wrap size, position and hashes | No message is sealed to a key its reader lost; smaller room keys |
+| **F1** Message cache | Sections 4 and 5, `storage.key`, key store format 6, Settings → Storage, backup version 2; after PR #278, which brings the fsync | no | no | Instant history, lasting replay check |
 | **F2** Sync | Section 6 | yes | yes: `change_id`, marks | Complete local copy, smaller pages |
-| **F3** Chain keys | 7.2, key store format 6 | no | no | Room keys no longer pile up |
-| **F4** Key rotation | 7.3 to 7.5, key store format 7, bundle version 3, stale-copy notice, backup reminder | yes: confirmation with a line, signed refusal, newest chain | yes: the bundle's version | **Forward secrecy** for direct messages, From join rooms and voice |
+| **F3** Chain keys | 7.2 with its two tables, positions in the backup, ascending indexes checked by the server (D38) | no: one more case of an existing refusal | no | The client no longer keeps keys that open old room messages (the server still has them until F5) |
+| **F4** Key rotation | 7.3 to 7.5, bundle version 3, stale-copy notice, backup reminder, export dialog | yes: confirmation with a line, signed refusal, newest chain | yes: the bundle's version | **Forward secrecy** for direct messages, From join rooms and voice |
 | **F5** Retention | Section 8, admin setting, SQL helpers | yes | yes: `expired_at`, settings | Encrypted content leaves the server |
 | **F6** Ratchet | Section 10, after #86 and #83 | yes | yes: `direct_ratchet_steps` | Per-message forward secrecy in direct messages |
 
@@ -1348,8 +1730,20 @@ F3 and F4 delete keys and need a complete cache. F4 before F5, because retention
 against an honest server, and because after F4 the rows it deletes are useless to everyone who has
 caught up: retention then takes nothing from anybody but absent members, whom the hold time covers.
 
-F3 moves chain keys forward but never removes a chain. Removing needs the exact order of chains
-and the line from the server, which come with F4.
+F3 moves chain keys forward but never removes a chain, so the number of entries in the key store
+still grows. Removing needs the exact order of chains and the line from the server, which come with
+F4.
+
+**Several devices per account (#86, PR #288).** That design recommends building devices, up to its
+package MD5, *before* F4. The maintainer has not decided this yet. F0 to F3 are the same in either
+order. Of the twelve points it lists for this document (its section 13.3), the two that would
+otherwise change F0 and F1 afterwards are already in the text: the storage key (4.2) and wraps
+ordered by account and key name, with the hash tree (7.1). **The other ten are applied when the
+order is decided:** evidence that names the signing device, marks per device, a waiting item for a
+missing device list, "device" in place of "member" where keys are handed out, bundle, confirmation
+and newest chain per device, readers per device in retention, no stale copy in section 9, a
+ratchet session per pair of devices, the order and the losses in sections 11, 12 and 14, and a
+model with devices. Until then, sections 7.3, 8, 9 and 14 describe F4 and F5 as if they came first.
 
 **What an upgrade does to existing history.** F0: old envelopes stay readable. F1 and F2: the first
 sync copies everything the account can still read into the cache. F3 and F4 wait for that to finish.
@@ -1361,11 +1755,11 @@ everything sealed to the new keys, and the release notes have to say it.
 
 | Package | Unit tests | Live proof |
 | --- | --- | --- |
-| F0 | Vectors for the key ID and version 3 wraps, the ID the same in client and SQL; the server refuses an outdated name in every kind of envelope; a reconnecting client seals nothing before the digests (the test of section 1); no fetch loop when the same keys are signed again | A contact makes a new encryption key while the other client is offline with a message in the queue; the message arrives and opens |
-| F1 | Known-answer vectors for both layouts (`dev/tools/e2ee-vectors.py`); a wrong key, a changed byte, a swapped record, another server's file, another conversation's file; a cut-off tail at every length; a file that ends at a record boundary but too early; an older copy; damage in the middle; an erased record without a Removed record; erase and rewrite, with the replay check afterwards; survives restarts | Restart, history shows with the server's sealed bytes removed by SQL; an edit and a delete reach the cache; the file replaced by an older copy, and the messages come back |
-| F2 | Every line of 6.3's table; marks with another `historyId`; From join cut; several edits of an old message, all versions; the lock against skipped numbers | A client that was away gets messages, edits and deletes in order; a second client under the same account |
-| F3 | After use, the key is neither in the key store nor in memory (recording allocator); both columns of the crash table in 7.2; one's own message after a crash before the echo; a second envelope does not move a position back; R1, R2 | Kill the client between showing and flushing, restart, compare all messages, the sender's too |
-| F4 | R3 to R10 and the crash table in 7.5, each with a clock that jumps both ways; every bundle case with "verified"; a server that never finishes, one that refuses, one that invents a refusal; two copies whose timers both run out; an answer to a key request for an older chain (D34) | Rotate with messages and voice in flight; an old copy is refused and says so; a copied database and the new profile no longer open an old message |
+| F0 | Vectors for the key ID, the tree and version 3 envelopes; the ID the same in client and SQL; the tree at every position for 1 to 100 wraps, with a changed wrap, position and path; wraps out of order or twice; the server refuses an outdated name in every kind of envelope; every line of the refusal table, and the end after three tries; a room key goes out although one member is always refused; a wrap for an unknown key is not rejected; a reconnecting client seals nothing before the digests (the test of section 1), nor for a missing or outdated bundle; no fetch loop when the same keys are signed again | A contact makes a new encryption key while the other client is offline with a message in the queue; the message arrives and opens |
+| F1 | Known-answer vectors for both layouts (`dev/tools/e2ee-vectors.py`); a wrong key, a changed byte, a swapped record, another server's file, another conversation's file; a cut-off tail at every length; a file that ends at a record boundary but too early; an older copy; damage in the middle; an erased record without a Removed record; erase and rewrite, with the replay check afterwards; survives restarts; `storage.key` missing, damaged, and kept when an older build saves `config.json`; pages that do and do not cover a message's place, also for a member added again; backup version 2 into a new profile, over another account and over the same one, and version 1 as before | Restart, history shows with the server's sealed bytes removed by SQL; an edit and a delete reach the cache; the file replaced by an older copy, and the messages come back |
+| F2 | Every line of 6.3's table, with the cursor *and* the mark after it; a signature that fails before the pin is confirmed; the mark set free when the content is gone; 250 changed direct conversations, one of them changing between two pages; marks with another `historyId`; From join cut; several edits of an old message, all versions; the lock against skipped numbers | A client that was away gets messages, edits and deletes in order, also in more than 100 direct conversations; a second client under the same account |
+| F3 | After use, the key is neither in the key store nor in memory (recording allocator); both columns of the crash table in 7.2; one's own message after a crash before the echo; a second envelope does not move a position back, and reading a chain again opens old messages without moving it; a key that comes after 24 hours opens what was left behind; every line of 7.2's envelope table; the server refuses an index at or below the highest, also after a delete, and never one from a client that sends, edits, is refused and starts new chains at random; R1, R2 | Kill the client between showing and flushing, restart, compare all messages, the sender's too |
+| F4 | R3 to R10 and the crash table in 7.5, each with a clock that jumps both ways; a conversation that appears between a list and the line; every bundle case with "verified"; a server that never finishes, one that refuses, one that invents a refusal, one that goes on handing out the old key; two copies whose timers both run out; a takeover with messages under way; a wrap naming a key this copy never had; an answer to a key request for an older chain (D34); a contact with the newer pin after a database restore | Rotate with messages and voice in flight; an old copy is refused and says so; a restored backup reads what came after it; a copied database and the new profile no longer open an old message |
 | F5 | Every row of the table in 8.1; the constraints; an upgraded database with old rows; 0 keeps everything; the comparison program of 8.3 | Rows aged by SQL; an absent member; Full history untouched; the conversation list and unread counts; a restored database |
 | F6 | The prototype's random conversations as a test; vectors; reset, also replayed; no downgrade; no key used twice after a crash | Both offline in turn, both starting at once, lost state |
 
@@ -1375,7 +1769,8 @@ out: a lying server, voice keys, unchecked chain keys, a changed identity, and F
 Random events alone found one of the mistakes only once in 520 runs, so each rule also gets a
 test of its own.
 
-The harness needs `cache-stats`, `key-rotate`, `retention-set DAYS HOLD` and `sync-status`.
+The harness needs `cache-stats`, `key-rotate`, `retention-set DAYS HOLD` and `sync-status` (cursor,
+mark and what was left behind).
 
 **Measurements** to add to `docs/e2ee-measurements.md`: section 1's rows on Linux and Windows, the
 first sync of 10,000 messages, bytes per sign-in, and the direct message page. Budgets: no fsync
@@ -1383,7 +1778,9 @@ on the UI thread; opening a conversation with 10,000 cached messages within 50 m
 at most 5 ms to a sign-in.
 
 **Documentation** per package: `docs/protocol.md`, `docs/user-guide.md` (what is kept where, what
-a lost device means, what "verified" means after a renewed key), `docs/client-configuration.md`,
+a lost device means, what "verified" means after a renewed key, that a second computer can neither
+read nor send encrypted messages, that a new backup file opens new messages for up to 7 days),
+`docs/client-configuration.md`,
 `docs/server-configuration.md` and `docs/rooms-and-accounts.md` (retention, and that Full history
 rooms have none), `docs/testing-harness.md`, the `AGENTS.md` files, and the limitation in
 `docs/plan/e2ee-design.md` 1.3.
@@ -1400,13 +1797,15 @@ everything, and the client still has the keys. They only add clearer messages.
 | F0 | Nothing new. Messages sealed to a key that no longer exists (as today) | The encryption key was lost, or sealed before F0 | "This message was sealed to a key this device no longer has." |
 | F4 | All direct messages and From join history since the last backup | The computer or the profile is lost | Before: the backup reminder. After an import: "This message is no longer on the server, and this device has no copy", many in a row folded into one line |
 | F4 | Messages sent after a rotation that followed the backup, until the import | A backup is restored | The same line; the import dialog says it beforehand |
-| F4 | Reading and writing encrypted messages | A second copy of the account is not the one with the newest key | The notice of section 9, with **Use this copy instead** |
-| F4 | Room messages from a chain whose key the member never got | Left out when the chain began (no usable key, or a changed key the sender had not accepted), and nobody answered within 24 h of signed-in time, or asked after about a week | "You can't read this message. Its key never reached this device." |
+| F4 | Reading and sending encrypted messages | A second copy of the account is not the one with the newest key | The notice of section 9, with **Use this copy instead** |
+| F4 | Room messages from a chain whose key the member never got | Left out when the chain began (no usable key, or a changed key the sender had not accepted), and nobody answered before the sender's next rotation, which comes between minutes and 7 days later (D14) | "You can't read this message. Its key never reached this device." |
+| F4 | A message that could not be checked | The server did not deliver the sender's key bundle within 24 h of signed-in time, and the encryption key was deleted after that | "This message could not be checked in time." |
 | F4 | What was not fetched within 48 h of signed-in time | The server never lets the client finish (R6), a damaged room log is not repaired in time | "Some messages from before 3 January could not be fetched in time", with the conversations |
 | F4 | New encrypted messages on one server | That server has refused the client's new key for 7 days of signed-in time (R7) | A warning from the first day on, which names the consequence |
 | F4 | Messages in the damaged part of a cache file whose keys are gone | A damaged disk, or a file replaced by an older copy | "39 messages of this conversation were damaged on this device and could not be fetched again." |
-| F4 | Messages that arrived but were not yet opened | The key store file is lost or damaged. The cached messages stay readable, because their key comes from the identity key. | The client makes a new key and says so; the rows show D32's text |
-| F4 | Messages sent between a database restore and the owner's next sign-in | The operator restored an older backup, which has older key bundles | D32's text |
+| F4 | Messages that arrived but were not yet opened | The key store file is lost or damaged. The cached messages stay readable, because their key is in `storage.key`. | The client makes a new key and says so; the rows show D32's text |
+| F4 | All cached messages | `storage.key` alone is lost or damaged. It is written once and never changed, and it is in the backup. | "The messages on this device can't be opened any more. You can restore them from a backup." |
+| F4 | Messages sent between a database restore and the owner's next sign-in | The operator restored an older backup, which has older key bundles, and the sender still had the older key pinned | D32's text. A sender with the newer pin cannot send, and is told so (section 8.4). |
 | F5 | Messages older than the hold time | The user was away for longer than that (30 days by default), or their disk was full for that long | "This message is no longer on the server, and this device has no copy." |
 | F5 | Messages in a damaged part of a cache file, also with the key at hand | They are older than N days and everyone had them | The damage text above |
 | F6 | Direct messages that were not yet read | The session state is lost | The row's text; the sender sees "Not read by Bob. Send again?" |
@@ -1422,7 +1821,8 @@ program ends, and messages of a room that a member had not fetched before they w
 | Keys are deleted although the disk only pretended to write | The server keeps the content for at least N days, but after the deletion nobody can open it. Damage is noticed and named (section 4.4). The user guide recommends backups. |
 | Users expect their history on a new computer | The backup includes messages by default, and the client reminds people to make one (D35) |
 | "Forward secrecy" is read as "a stolen laptop is harmless" | Section 3's table goes into the user guide in plain words |
-| Someone keeps two copies running | A clear notice with one button. #86. |
+| Someone keeps two copies running | A clear notice with one button, and nothing leaves the server that only the other copy could read (6.3). #86. |
+| A backup file gets into the wrong hands | It opens new messages for up to 7 days, which the export dialog says. With the identity key in it, its finder can do more than that anyway. |
 | A server claims mass deletions | Hidden, erased only after 7 days |
 | People no longer hear about renewed encryption keys (D18), so a client bug that swaps keys goes unnoticed | The key dialog shows the date of the last renewal, and a changed identity key still warns |
 | Hand-built cryptography | F1's and F6's layouts go into #83's scope. F6 waits for it. |
@@ -1435,18 +1835,19 @@ program ends, and messages of a room that a member had not fetched before they w
   protection against a device thief, and the cache makes it simple.
 - Retention for attachments.
 - Search, and reading offline.
-- A key per device (#86).
+- A key per device (#86, PR #288).
 - One-time prekeys, if F6 shows a need for them.
 
 ## 14. What the maintainer decided
 
-All on 2026-12-24. There are no open questions at the moment. The last column says what a decision
-means for users as far as it goes beyond the question.
+All on 2026-12-24. There are no open questions in this document. (Whether several devices come
+before F4 is asked in PR #288, see section 11.) The last column says what a decision means for users
+as far as it goes beyond the question.
 
 | # | Question | Decision | Worth knowing |
 | --- | --- | --- | --- |
 | 1 | How long does the server keep messages for someone who has not fetched them? | 7 days once everyone has them, at most 30 days otherwise, both adjustable (D22) | In rooms with a member who is rarely there, 30 days is the usual case (8.1) |
-| 2 | May key rotation end the use of one account on two computers until #86 exists? | Yes, with a clear notice (D16) | The other copy cannot write encrypted messages either, and one button swaps the roles (section 9) |
+| 2 | May key rotation end the use of one account on two computers until #86 exists? | Yes, with a clear notice (D16) | One button swaps the roles (section 9). See also 10. |
 | 3 | May Full history rooms keep their longer chains (1000 messages or 7 days)? | Yes (D13) | |
 | 4 | Does retention also delete sealed room messages and edits in From join rooms? | Yes (D23) | |
 | 5 | Does the ratchet wait for #86 and the outside review (#83)? | Yes (10.4) | Until then a stolen key opens about 7 days of direct messages |
@@ -1454,6 +1855,8 @@ means for users as far as it goes beyond the question.
 | 7 | Who makes sure that there is a backup? | The app reminds people, with F4 at the latest. Automatic backups are a follow-up. (D35) | |
 | 8 | Is there a time limit in Full history rooms? | No. The docs for users and operators say so clearly (D23) | |
 | 9 | Is the cache limited, and what happens to messages the server removes? | No size limit. They stay in the cache for 7 more days, hidden (D6, D8) | A message its *author* deletes is erased at once |
+| 10 | After the weekly key change, can the second computer still *send* encrypted messages? | No. Until #86 is built it can neither read nor send them, and the app says so there (section 9). | Unencrypted rooms and messages keep working on both |
+| 11 | Is the key replaced before or after a backup is written? | Just before (D15). The file then holds a live key: whoever gets the file and its passphrase can read new messages for up to 7 days. The user guide and the export dialog say so (section 9). | A restored backup can read what was sent in those days |
 
 ## Sources
 
@@ -1466,6 +1869,9 @@ means for users as far as it goes beyond the question.
   4.6 (key compromise without one-time prekeys).
 - **[Braid]** R. Schmidt, *The ML-KEM Braid Protocol*, revision 1, updated 2025-09-26:
   <https://signal.org/docs/specifications/mlkembraid/>.
+- **[RFC 9162]** *Certificate Transparency Version 2.0*, 2021-12:
+  <https://www.rfc-editor.org/rfc/rfc9162>. Section 2.1.1 (hash tree), 2.1.3 (proof that a leaf
+  is in the tree).
 - **[Sesame]** M. Marlinspike, T. Perrin, *The Sesame Algorithm*, revision 2, 2017-04-14:
   <https://signal.org/docs/specifications/sesame/>. Section 4.2 (old sessions expire), 6.2 (deleting
   prekeys although the server objects; forced new sessions).
