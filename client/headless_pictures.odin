@@ -6,9 +6,13 @@ package client
 // picture_failed and picture_dropped, and `pictures` lists all there is with the SHA-256 of the
 // bytes in memory. Those events come from comparing State.pictures with what was printed last, so
 // they tell what is really held.
+//
+// After picture-decode on, the pictures in view are decoded as well (picture_show.odin). A digest
+// of the pixels takes the place of the window's texture, and is printed as picture_shown.
 
 import "../common"
 import "core:crypto/hash"
+import "core:crypto/sha2"
 import "core:fmt"
 import "core:strings"
 import "core:time"
@@ -20,6 +24,13 @@ HeadlessPicture :: struct {
 	ref:    AttachmentFileRef,
 	blobID: common.AttachmentBlobID,
 	status: PictureStatus,
+	shown:  rawptr, // PictureSurface.handle
+}
+
+// What a client without a window keeps of a decoded picture.
+@(private = "file")
+HeadlessPictureSurface :: struct {
+	sha256: [sha2.DIGEST_SIZE_256]u8, // of the pixels: R, G, B and alpha, row after row
 }
 
 HeadlessPictures :: struct {
@@ -49,6 +60,23 @@ HeadlessPictureEventJSON :: struct {
 	sha256:     string, // the same
 	was:        string `json:"was,omitempty"`, // picture_dropped: loading, loaded, queued or failed
 	error:      string `json:"error,omitempty"`,
+}
+
+@(private = "file")
+HeadlessPictureShownJSON :: struct {
+	event:      string,
+	serverID:   int,
+	roomID:     int,
+	peerUserID: int,
+	messageID:  int,
+	index:      int,
+	blobID:     string,
+	width:      int, // as decoded: fitted into the space that the message reserves
+	height:     int,
+	realWidth:  int, // the picture's own size, as shown
+	realHeight: int,
+	animated:   bool, // more than one picture, of which this is the first
+	sha256:     string, // of the pixels
 }
 
 @(private = "file")
@@ -222,6 +250,31 @@ headlessWritePictureEvent :: proc(
 	headlessRecordEvent(harness, kind)
 }
 
+@(private = "file")
+headlessWritePictureShown :: proc(harness: ^HeadlessHarness, load: ^PictureLoad) {
+	roomID, peerUserID := headlessPictureSides(load.ref)
+	surface := (^HeadlessPictureSurface)(load.surface.handle)
+	headlessWriteJSON(
+		harness,
+		HeadlessPictureShownJSON {
+			event = HEADLESS_EVENT_NAMES[.PictureShown],
+			serverID = load.ref.serverID,
+			roomID = roomID,
+			peerUserID = peerUserID,
+			messageID = load.ref.messageID,
+			index = load.ref.index,
+			blobID = headlessHex(load.blobID[:], context.temp_allocator),
+			width = load.surface.width,
+			height = load.surface.height,
+			realWidth = load.surface.realWidth,
+			realHeight = load.surface.realHeight,
+			animated = load.animated,
+			sha256 = headlessHex(surface.sha256[:], context.temp_allocator),
+		},
+	)
+	headlessRecordEvent(harness, .PictureShown)
+}
+
 // One turn of the pictures, as the UI loop makes it, and what it changed.
 headlessPollPictures :: proc(harness: ^HeadlessHarness) {
 	state := &harness.state
@@ -248,15 +301,20 @@ headlessPollPictures :: proc(harness: ^HeadlessHarness) {
 			append(printed, HeadlessPicture{ref = load.ref, blobID = load.blobID})
 			known = &printed[len(printed) - 1]
 		}
-		if known.status == load.status {
-			continue
+		if known.status != load.status {
+			known.status = load.status
+			#partial switch load.status {
+			case .Loaded:
+				headlessWritePictureEvent(harness, .PictureLoaded, known^, &load)
+			case .Failed:
+				headlessWritePictureEvent(harness, .PictureFailed, known^, &load)
+			}
 		}
-		known.status = load.status
-		#partial switch load.status {
-		case .Loaded:
-			headlessWritePictureEvent(harness, .PictureLoaded, known^, &load)
-		case .Failed:
-			headlessWritePictureEvent(harness, .PictureFailed, known^, &load)
+		if known.shown != load.surface.handle {
+			known.shown = load.surface.handle
+			if known.shown != nil {
+				headlessWritePictureShown(harness, &load)
+			}
 		}
 	}
 }
@@ -368,6 +426,28 @@ headlessCommandPictureAuto :: proc(harness: ^HeadlessHarness, command: ^Headless
 		return
 	}
 	headlessWritePictureCommand(harness, command, kind, conversationID, on)
+}
+
+// picture-decode on|off
+headlessCommandPictureDecode :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	on := command.args[0] == "on"
+	if !on && command.args[0] != "off" {
+		headlessWriteError(harness, command.name, "usage: picture-decode on|off")
+		return
+	}
+	surfaces: PictureSurfaces
+	if on {
+		surfaces.create = proc(data: rawptr, pixels: []u8, width, height: int) -> rawptr {
+			surface := new(HeadlessPictureSurface)
+			hash.hash_bytes_to_buffer(.SHA256, pixels, surface.sha256[:])
+			return surface
+		}
+		surfaces.destroy = proc(data: rawptr, handle: rawptr) {
+			free(handle)
+		}
+	}
+	State_usePictureSurfaces(&harness.state, surfaces)
+	headlessWritePictureCommand(harness, command, .Room, 0, on)
 }
 
 // pictures: every file in view, then the pictures that are there and out of view.

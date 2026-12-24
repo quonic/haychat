@@ -268,6 +268,12 @@ State_directOpenContent :: proc(
 			entry.senderId,
 			entry.signedWith,
 		)
+		entry.isOwn = messageIsOwn(
+			keys.ownUserID,
+			keys.ownIdentityPublicKey,
+			entry.senderId,
+			entry.signedWith,
+		)
 	}
 	if !message.deleted && State_messageCacheDirectEntry(state, serverID, entry) {
 		return
