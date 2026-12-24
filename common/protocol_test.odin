@@ -200,6 +200,14 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ServerMessageReportChanged, 260},
 	// Protocol 49 (#85, F0: an envelope with a wrap for an outdated key is refused by name).
 	{.ServerSealRefused, 261},
+	// Protocol 50 (#86: several devices per account).
+	{.ClientConfirmSignIn, 262},
+	{.ServerDeviceListRequired, 263},
+	{.ServerDeviceRefused, 264},
+	{.ClientStoreDeviceLists, 265},
+	{.ClientFetchDeviceLists, 266},
+	{.ServerDeviceLists, 267},
+	{.ServerUserDevicesChanged, 268},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -751,9 +759,13 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ServerMessageReportChanged, message_reports.odin); 49 made every envelope version 3, whose
 	// wraps name the key they are for under one tree root and which commits to its message key, as
 	// sealed room messages do since their version 2 (#85, F0: RoomKeyEnvelope and
-	// ServerVoiceKeyPayload carry wrapPosition and wrapPath), and added ServerSealRefused; 52
-	// added a picture's size (#142: AttachmentRef.width and height, SealedAttachment's in the seal,
-	// the v3 labels of plaintext messages).
+	// ServerVoiceKeyPayload carry wrapPosition and wrapPath), and added ServerSealRefused;
+	// 50 added several devices per account (#86:
+	// device_protocol.odin with seven messages, ClientHello's clientDeviceKey in place of the
+	// identity key, ClientAuthRequest.claims under the signature, key bundles version 3 and the
+	// account's key digest without a createdAt); 52 added a picture's size (#142:
+	// AttachmentRef.width and height, SealedAttachment's in the seal, the v3 labels of plaintext
+	// messages).
 	assert(
 		protocolVersion == 52,
 		fmt.tprintf("expected protocol version 52 for the picture size, got %d", protocolVersion),
@@ -1316,6 +1328,7 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			signature           = bundle.signature,
 			kemAlgorithm        = bundle.kemAlgorithm,
 			kemPublicKey        = bundle.kemPublicKey,
+			deviceLists         = {names = {0 = {0 = 1}, 1 = {0 = 2}}, count = 2},
 		}
 		encoded, err := cbor.marshal(original)
 		assert(err == nil, "expected ClientPublishEncryptionKeyPayload encoding to succeed")
@@ -1327,12 +1340,13 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			decoded.createdAt == original.createdAt &&
 			decoded.signature == original.signature &&
 			decoded.kemAlgorithm == .MLKEM768 &&
-			decoded.kemPublicKey == original.kemPublicKey,
+			decoded.kemPublicKey == original.kemPublicKey &&
+			decoded.deviceLists == original.deviceLists,
 			"expected every publish field to survive",
 		)
-		// 32, 64 and 1184 bytes as byte strings, not arrays of numbers.
+		// 32, 64, 1184 and 4 * 16 bytes as byte strings, not arrays of numbers.
 		assert(
-			len(encoded) < 32 + 64 + KEM_PUBLIC_KEY_SIZE + 96,
+			len(encoded) < 32 + 64 + KEM_PUBLIC_KEY_SIZE + 64 + 128,
 			fmt.tprintf("expected the keys as byte strings, got %d bytes", len(encoded)),
 		)
 	}
@@ -1438,7 +1452,7 @@ testEncryptionKeyPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			decoded.outdatedUserIds[0] == 12,
 			"expected every digest and both lists to survive",
 		)
-		// 32 bytes as a byte string plus the names, IDs and times: the point of the message is
+		// 32 bytes as a byte string plus the names and IDs: the point of the message is
 		// its size, against about 1.4 KB for a bundle.
 		assert(
 			len(encoded) / USER_KEYS_FETCH_MAX < 80,

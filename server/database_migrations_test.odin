@@ -2440,7 +2440,7 @@ testMessageReportsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 // The position of the picture size migration (30 in the end) in DATABASE_MIGRATIONS, and the
 // version its test upgrades to.
 @(private = "file")
-PICTURE_SIZE_VERSION :: 28
+PICTURE_SIZE_VERSION :: 29
 
 // The picture size migration (#142) upgrades a database with files: every file there is has no
 // size, also in a report, and the checks hold what a size must be and that an encrypted file has

@@ -74,7 +74,7 @@ roomMessageBody :: proc() -> []u8 {
 }
 
 // The same pattern as test_kem_public_key in the script: valid by its encoding, not a real key.
-@(private = "file")
+@(private)
 testKEMPublicKey :: proc() -> KEMPublicKeyBytes {
 	key: KEMPublicKeyBytes
 	for index in 0 ..< 1152 {
@@ -85,7 +85,7 @@ testKEMPublicKey :: proc() -> KEMPublicKeyBytes {
 	return key
 }
 
-@(private = "file")
+@(private)
 testEncryptionPublicKey :: proc(name: string) -> EncryptionPublicKeyBytes {
 	label := fmt.tprintf("haychat-e2ee-test-%s-encryption", name)
 	private := EncryptionPrivateKeyBytes(deviceTestLabel(label))

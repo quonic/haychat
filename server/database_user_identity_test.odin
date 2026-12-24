@@ -30,7 +30,12 @@ databaseIdentityTestResolve :: proc(
 ) -> common.DatabaseUserIdentityResult {
 	response := databaseExecuteRequest(
 		conn,
-		common.DatabaseUserIdentityRequest{nickname = nickname, publicKey = publicKey},
+		common.DatabaseUserIdentityRequest {
+			nickname = nickname,
+			publicKey = publicKey,
+			deviceKey = common.DevicePublicKeyBytes(publicKey),
+			renameAccount = true,
+		},
 	)
 	identity, identityOK := response.result.(common.DatabaseUserIdentityResult)
 	assert(
