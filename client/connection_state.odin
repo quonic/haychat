@@ -271,7 +271,7 @@ State_resetPendingRequests :: proc(state: ^State, serverID: int, reloadHistory: 
 	State_roomLogsConnectionReset(state, serverID)
 	State_roomLogPendingConnectionReset(state, serverID)
 	State_roomChainsConnectionReset(state, serverID)
-	State_sentMessagesReset(state, serverID)
+	State_sentMessagesReset(state, serverID, removed = false)
 	State_directEditsReset(state, serverID, removed = false)
 	State_adminConnectionReset(state, serverID)
 	State_registrationConnectionReset(state, serverID)
@@ -572,8 +572,8 @@ describeConnectFailure :: proc(
 		)
 	case .InvalidName:
 		return strings.clone(
-			"Display names must have at least 3 characters and at most 32 bytes (accented " +
-			"letters and emoji count as 2 to 4). Choose another name in Settings.",
+			"Display names must have at least 2 characters and at most 32 bytes (accented " +
+			"letters and emoji take 2 to 4 bytes). Choose another name in Settings.",
 			allocator,
 		)
 	case .InvalidIdentity:

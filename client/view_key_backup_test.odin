@@ -548,6 +548,17 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	KeysViewTest_opened(t, &test)
 	held := "It holds the messages of 1 encrypted conversation ("
 	testing.expect(t, KeysViewTest_shows(&test, held), "expected what the backup holds")
+	// The other button goes back to the backup, but not with what is known of others (#367).
+	for text in ([]string {
+			"servers you added since then are forgotten.",
+			"What this computer knows of your contacts and encrypted rooms stays.",
+		}) {
+		testing.expectf(t, KeysViewTest_shows(&test, text), "expected %q", text)
+	}
+	KeysViewTest_scroll(&test, -100)
+	accept := "I accept that newer names and servers are forgotten"
+	testing.expectf(t, KeysViewTest_shows(&test, accept), "expected %q", accept)
+	KeysViewTest_scroll(&test, 100)
 	state.messageCache.worker.lastReport = time.tick_now()
 	KeysViewTest_clickID(t, &test, "keys-add-messages")
 	KeysViewTest_opened(t, &test)

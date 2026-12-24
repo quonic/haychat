@@ -691,6 +691,190 @@ testVideoChannelSendsAndReceivesFragments :: proc(t: ^testing.T) {
 	transport.video = {}
 }
 
+// ── Frames that are too large ─────────────────────────────────────
+
+// What follows a frame that is too large (#351): everything waits for a keyframe that fits,
+// which is asked for at once and then twice a second, and the user is told after three seconds of
+// it. A frame of a higher layer costs only itself.
+@(test)
+testVideoOversizeGateWaitsForAKeyframe :: proc(t: ^testing.T) {
+	LIMIT :: 1000
+	MS :: i64(1_000_000)
+	gate: VideoOversizeGate
+	check :: proc(
+		gate: ^VideoOversizeGate,
+		size: int,
+		keyframe: bool,
+		layer: int,
+		ms: i64,
+		want: VideoOversizeVerdict,
+		loc := #caller_location,
+	) {
+		verdict := VideoOversizeGate_check(gate, size, LIMIT, keyframe, layer, ms * MS)
+		assert(verdict == want, fmt.tprintf("expected %v, got %v", want, verdict), loc)
+	}
+	check(&gate, LIMIT, true, 0, 0, .Send)
+	check(&gate, LIMIT + 1, false, 2, 10, .TooLarge)
+	check(&gate, 10, false, 1, 20, .Send)
+	assert(!VideoOversizeGate_takeRequest(&gate, 20 * MS), "expected no request for a top layer")
+
+	// A base layer frame: a request at once, the next frames wait.
+	check(&gate, LIMIT + 1, false, 0, 100, .TooLarge)
+	assert(VideoOversizeGate_takeRequest(&gate, 100 * MS), "expected a request at once")
+	assert(!VideoOversizeGate_takeRequest(&gate, 100 * MS), "expected one request only")
+	for layer in 0 ..= 2 {
+		check(&gate, 10, false, layer, 133, .Undecodable)
+	}
+	// The keyframe fits, but does not go out (a reconnect): still waiting.
+	check(&gate, LIMIT, true, 0, 150, .Send)
+	check(&gate, 10, false, 2, 183, .Undecodable)
+	assert(!VideoOversizeGate_takeRequest(&gate, 599 * MS), "expected at most two a second")
+	assert(VideoOversizeGate_takeRequest(&gate, 600 * MS), "expected the next after 500 ms")
+	check(&gate, LIMIT, true, 0, 633, .Send)
+	VideoOversizeGate_keyframeSent(&gate)
+	check(&gate, 10, false, 2, 666, .Send)
+	assert(!VideoOversizeGate_takeRequest(&gate, 5000 * MS), "expected nothing left to ask for")
+
+	// Nothing fits: thirty frames a second for ten seconds.
+	requests := 0
+	requestedAtMS := i64(-1)
+	for index in 0 ..< i64(300) {
+		ms := 10_000 + index * 33
+		keyframe := requestedAtMS >= 0 && ms - requestedAtMS == 33
+		check(&gate, LIMIT + 1, keyframe, keyframe ? 0 : int(index % 2), ms, .TooLarge)
+		// Three seconds: no message for a frame or two, but one before the user gives up.
+		assert(
+			gate.stuck == (ms - 10_000 >= 3000),
+			fmt.tprintf("stuck is %v after %d ms", gate.stuck, ms - 10_000),
+		)
+		if VideoOversizeGate_takeRequest(&gate, ms * MS) {
+			requests += 1
+			requestedAtMS = ms
+		}
+	}
+	assert(
+		requests >= 18 && requests <= 20,
+		fmt.tprintf("expected two requests a second for ten seconds, got %d", requests),
+	)
+	VideoOversizeGate_keyframeSent(&gate)
+	assert(!gate.waiting && !gate.stuck, "expected a keyframe to end it")
+}
+
+// The stream sender with that gate (#351): in a plaintext room as in an encrypted one, a frame
+// over the limit is dropped, the encoder is asked for a keyframe, nothing goes out until that
+// keyframe, and the largest frame that is allowed does go out.
+@(test)
+testVideoSenderDropsFramesThatAreTooLarge :: proc(t: ^testing.T) {
+	config, transport, _ := testVideoTransportPair(407)
+	defer Config_deinit(&config)
+	defer ClientServerTransport_deinit(&transport)
+	session := new(VideoSession)
+	defer free(session)
+	session.transport = &transport
+	session.roomID = 6
+	transport.video = {session = session, roomID = 6, sessionGeneration = 1}
+	defer transport.video = {}
+	defer VideoKeyTable_wipe(&session.keys)
+	VideoKeyTable_setSendKey(&session.keys, testVideoVoiceKey(1, 0x11))
+
+	sync.mutex_lock(&videoDatagramSendBridgeTestMutex)
+	defer sync.mutex_unlock(&videoDatagramSendBridgeTestMutex)
+	videoDatagramSendBridge = videoDatagramSendBridgeTestStub
+	defer videoDatagramSendBridge = ClientServerTransport_sendVideoDatagram
+
+	data := make([]u8, common.VIDEO_FRAME_MAX_BYTES + 1)
+	defer delete(data)
+	for encrypted in ([?]bool{false, true}) {
+		session.encryption.enabled = encrypted
+		limit := encrypted ? common.VIDEO_E2EE_FRAME_MAX_BYTES : common.VIDEO_FRAME_MAX_BYTES
+		stream := new(VideoStreamSender)
+		defer free(stream)
+		defer VideoStreamSender_close(stream)
+		stream.session = session
+		stream.allocator = context.allocator
+		// A burst of a second at this rate is far more than the frames here.
+		stream.targetKbps = 100_000
+		stream.sender.encoderConfig.fps = 120
+
+		Step :: struct {
+			size:       int,
+			flags:      vpx.FrameFlags,
+			temporalID: int,
+			sent:       bool,
+			requested:  bool,
+			// The connection is gone while this frame goes out.
+			offline:    bool,
+			// The user is told that nothing gets through.
+			told:       bool,
+		}
+		// The keyframe asked for: by then it has been too large for as long as the notice takes.
+		NOTICE_STEP :: 4
+		steps := [?]Step {
+			{limit, {.Keyframe, .LayerSync}, 0, true, false, false, false},
+			{limit + 1, {.Discardable}, 2, false, false, false, false},
+			{100, {.LayerSync}, 1, true, false, false, false},
+			{limit + 1, {}, 0, false, true, false, false},
+			// The keyframe asked for is too large as well, and the next request has to wait.
+			{limit + 1, {.Keyframe, .LayerSync}, 0, false, false, false, true},
+			{100, {.LayerSync, .Discardable}, 2, false, false, false, true},
+			{100, {.Keyframe, .LayerSync}, 0, false, false, true, true},
+			{100, {}, 0, false, false, false, true},
+			{100, {.Keyframe, .LayerSync}, 0, true, false, false, false},
+			{100, {.LayerSync, .Discardable}, 2, true, false, false, false},
+		}
+		framesSent, tooLarge, undecodable: u64
+		for step, index in steps {
+			transport.video.sessionGeneration = step.offline ? 0 : 1
+			videoDatagramTestCount = 0
+			if index == NOTICE_STEP {
+				stream.oversize.sinceNS -= VIDEO_OVERSIZE_NOTICE_MS * 1_000_000
+			}
+			frame := VideoEncodedFrame {
+				frameNumber = u32(index),
+				flags       = step.flags,
+				temporalID  = step.temporalID,
+				data        = data[:step.size],
+			}
+			videoStreamOnEncoded(stream, &frame)
+			fragments, _ := common.videoFrameFragmentCount(
+				encrypted ? step.size + common.VIDEO_E2EE_OVERHEAD : step.size,
+			)
+			want := step.sent ? fragments : 0
+			assert(
+				videoDatagramTestCount == want,
+				fmt.tprintf(
+					"encrypted %v, frame %d: expected %d fragments, got %d",
+					encrypted,
+					index,
+					want,
+					videoDatagramTestCount,
+				),
+			)
+			requested := sync.atomic_exchange(&stream.sender.keyframeWanted, false)
+			assert(
+				requested == step.requested,
+				fmt.tprintf("encrypted %v, frame %d: asked %v", encrypted, index, requested),
+			)
+			told := sync.atomic_load(&stream.tooDetailed)
+			assert(
+				told == step.told,
+				fmt.tprintf("encrypted %v, frame %d: told %v", encrypted, index, told),
+			)
+			framesSent += step.sent ? 1 : 0
+			tooLarge += step.size > limit ? 1 : 0
+			undecodable += !step.sent && !step.offline && step.size <= limit ? 1 : 0
+		}
+		stats := VideoStreamSender_stats(stream)
+		assert(
+			stats.framesSent == framesSent &&
+			stats.framesTooLarge == tooLarge &&
+			stats.framesUndecodable == undecodable &&
+			stats.keyframesSent == 2,
+			fmt.tprintf("unexpected counts %v", stats),
+		)
+	}
+}
+
 // ── The receive thread ────────────────────────────────────────────
 
 // A receiver sends both control requests and NACKs, through bridges every test shares: one that
@@ -1345,4 +1529,61 @@ testVideoSessionTakesTheServersCaps :: proc(t: ^testing.T) {
 			session.bytesPerSecond,
 		),
 	)
+}
+
+// The user is told while a stream's frames are all too large (#351), until one gets through or
+// the stream ends, and never loses an error that came later.
+@(test)
+testVideoTooDetailedIsShownAndGoesAway :: proc(t: ^testing.T) {
+	state := testVideoState(415, 2)
+	defer State_deinit(&state)
+	expect :: proc(state: ^State, want: string, what: string, loc := #caller_location) {
+		State_videoTick(state)
+		assert(
+			state.video.lastError == want,
+			fmt.tprintf("%s: expected %q, got %q", what, want, state.video.lastError),
+			loc,
+		)
+	}
+	messages := [common.VideoStreamKind]string {
+		.Camera = VIDEO_CAMERA_TOO_DETAILED_MESSAGE,
+		.Screen = VIDEO_SCREEN_TOO_DETAILED_MESSAGE,
+	}
+	for message, kind in messages {
+		local := &state.video.local[kind]
+		local.sender = new(VideoStreamSender)
+		local.status = .Live
+		expect(&state, "", "a stream that works")
+		sync.atomic_store(&local.sender.tooDetailed, true)
+		expect(&state, message, "frames that are too large")
+		// The voice bar shows it.
+		state.voice.status = .Joined
+		view := buildVoiceBarView(&state)
+		assert(view.videoError == message, "expected the message in the voice bar")
+		state.voice.status = .Idle
+		sync.atomic_store(&local.sender.tooDetailed, false)
+		expect(&state, "", "a frame that got through")
+
+		// An error from before does not hide it; one from after it stays.
+		delete(state.video.lastError)
+		state.video.lastError = strings.clone("an older error")
+		sync.atomic_store(&local.sender.tooDetailed, true)
+		expect(&state, message, "too large after another error")
+		delete(state.video.lastError)
+		state.video.lastError = strings.clone("a newer error")
+		expect(&state, "a newer error", "another error while too large")
+		sync.atomic_store(&local.sender.tooDetailed, false)
+		expect(&state, "a newer error", "a frame that got through after another error")
+
+		// Clearing the error (a start of the other kind) brings it back; the end takes it away.
+		delete(state.video.lastError)
+		state.video.lastError = ""
+		sync.atomic_store(&local.sender.tooDetailed, true)
+		expect(&state, message, "too large again")
+		delete(state.video.lastError)
+		state.video.lastError = ""
+		expect(&state, message, "too large after the error was cleared")
+		State_videoStop(&state, kind)
+		expect(&state, "", "a stream that was stopped")
+	}
 }

@@ -82,8 +82,8 @@ testHeadlessParseOptions :: proc(t: ^testing.T) {
 	testExpectString(t, err, "unknown argument", "the error for an unknown flag")
 	_, err = headlessParseOptions({"--name"})
 	testExpectString(t, err, "missing value for an option", "the error for a missing value")
-	_, err = headlessParseOptions({"--name", "al"})
-	testing.expect(t, len(err) > 0, "expected a two-character name to be rejected")
+	_, err = headlessParseOptions({"--name", "a"})
+	testing.expect(t, len(err) > 0, "expected a one-character name to be rejected")
 	_, err = headlessParseOptions({"--server", "nowhere"})
 	testing.expect(t, len(err) > 0, "expected a server without a port to be rejected")
 	_, err = headlessParseOptions({"--config-dir="})
@@ -988,6 +988,61 @@ testHeadlessRendersDirectMessageEvents :: proc(t: ^testing.T) {
 		"the presence JSON",
 	)
 	delete(line)
+}
+
+// `draft` shows a text that came back, and only once it did (#329).
+@(test)
+testHeadlessDraftCommand :: proc(t: ^testing.T) {
+	builder := strings.builder_make()
+	harness := testHeadlessHarness(&builder, 804)
+	defer testHeadlessHarnessDeinit(&harness, &builder)
+	testApplyConnected(&harness.state, 804, 3)
+
+	expect :: proc(
+		t: ^testing.T,
+		harness: ^HeadlessHarness,
+		builder: ^strings.Builder,
+		command, result: string,
+	) {
+		headlessHandleLine(harness, command)
+		expected := fmt.tprintf("%s\n", result)
+		testExpectString(t, testHeadlessTakeOutput(builder), expected, command)
+	}
+	expect(
+		t,
+		&harness,
+		&builder,
+		"draft bob",
+		`{"ok":false,"cmd":"draft","error":"usage: draft ROOM_ID|@USER_ID"}`,
+	)
+	id := common.ClientMessageID{0 = 1}
+	State_noteSentMessage(&harness.state, 804, 0, 4, id, "to bob", nil)
+	State_messageRefused(&harness.state, 804, id, common.MESSAGE_OUTCOME_UNKNOWN_MESSAGE)
+	expect(
+		t,
+		&harness,
+		&builder,
+		"draft @4",
+		`{"ok":true,"cmd":"draft","serverID":804,"roomID":0,"peerUserID":4,"text":"",` +
+		`"files":[],"inFlight":1}`,
+	)
+	State_messageRefused(&harness.state, 804, id, common.MESSAGE_NOT_STORED_MESSAGE)
+	expect(
+		t,
+		&harness,
+		&builder,
+		"draft @4",
+		`{"ok":true,"cmd":"draft","serverID":804,"roomID":0,"peerUserID":4,"text":"to bob",` +
+		`"files":[],"inFlight":0}`,
+	)
+	expect(
+		t,
+		&harness,
+		&builder,
+		"draft 4",
+		`{"ok":true,"cmd":"draft","serverID":804,"roomID":4,"peerUserID":0,"text":"",` +
+		`"files":[],"inFlight":0}`,
+	)
 }
 
 @(test)

@@ -975,8 +975,8 @@ testRoomChainsGivenUpChainSendsItsQueueOnANewOne :: proc(t: ^testing.T) {
 }
 
 // The files of sealed messages: one refused for its files comes back with Retry, and what was in
-// flight when the connection ended takes its upload and file key along, while a queued message
-// keeps its own.
+// flight when the connection ended (#329) keeps its upload and file key until the history says
+// what became of it, as a queued message does.
 @(test)
 testRoomChainsRefusedAndLostFiles :: proc(t: ^testing.T) {
 	roomChainTestBegin(t)
@@ -1039,9 +1039,86 @@ testRoomChainsRefusedAndLostFiles :: proc(t: ^testing.T) {
 	assert(
 		len(room.inFlight) == 0 &&
 		len(room.queued) == 1 &&
-		State_findUploadedAttachment(alice, server, lost) == nil &&
+		len(alice.sentMessages) == 2 &&
+		alice.sentMessages[1].content == "lost.txt" &&
+		len(alice.sentMessages[1].files) == 1 &&
+		alice.sentMessages[1].files[0].blobId == lost &&
+		alice.sentMessages[1].files[0].name == "lost.txt" &&
+		State_findUploadedAttachment(alice, server, lost) != nil &&
 		State_findUploadedAttachment(alice, server, waiting) != nil,
-		"expected only the upload of the message in flight forgotten",
+		fmt.tprintf("expected the messages in flight kept, got %v", alice.sentMessages),
+	)
+}
+
+// #329: a sealed message the server does not know about yet stays in flight, and comes back only
+// when it was not stored. When the connection ends it is looked for in the history, by the newest
+// message this client knew when it sealed it, and an edit is not.
+@(test)
+testRoomChainsUnknownOutcome :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice := &pair.alice
+	server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	roomChainTestEditPair(&pair)
+	open :: proc(state: ^State) -> int {
+		return State_messagesInFlight(state, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM, 0)
+	}
+	unknown, notStored := common.MESSAGE_OUTCOME_UNKNOWN_MESSAGE, common.MESSAGE_NOT_STORED_MESSAGE
+
+	roomChainTestSend(alice, "not stored")
+	first := roomChainTestLast(.SealedMessage)
+	sentTestRefuse(alice, server, unknown, first.request.clientMessageID)
+	assert(
+		open(alice) == 1 &&
+		len(State_selectedRoomDraft(alice)) == 0 &&
+		alice.chat_status_message == unknown,
+		"expected the message still in flight",
+	)
+	sentTestRefuse(alice, server, notStored, first.request.clientMessageID)
+	assert(
+		open(alice) == 0 &&
+		string(State_selectedRoomDraft(alice)[:]) == "not stored" &&
+		alice.chat_status_message == notStored,
+		"expected the message back in the draft",
+	)
+	// The chain goes on: the position the message had is not used again.
+	roomChainTestSend(alice, "stored")
+	second := roomChainTestLast(.SealedMessage)
+	sentTestRefuse(alice, server, unknown, second.request.clientMessageID)
+	roomChainTestDeliverMessage(alice, second, 101)
+	roomChainTestDeliverMessage(&pair.bob, second, 101)
+	assert(
+		open(alice) == 0 &&
+		len(State_selectedRoomDraft(alice)) == 0 &&
+		len(alice.chat_status_message) == 0 &&
+		roomChainTestEntry(&pair.bob, 101).content == "stored",
+		"expected the echo to end the message's flight",
+	)
+	roomChainTestSend(alice, "deleted")
+	third := roomChainTestLast(.SealedMessage)
+	deleted := common.MESSAGE_ALREADY_DELETED_MESSAGE
+	sentTestRefuse(alice, server, deleted, third.request.clientMessageID)
+	assert(
+		open(alice) == 0 && len(State_selectedRoomDraft(alice)) == 0,
+		"expected a message that was deleted unheard not to come back",
+	)
+
+	roomChainTestSend(alice, "open")
+	fourth := roomChainTestLast(.SealedMessage)
+	failure := State_editRoomMessage(alice, server, roomID, 101, "edited")
+	assert(len(failure) == 0, failure)
+	State_roomChainsConnectionReset(alice, server)
+	assert(
+		open(alice) == 1 &&
+		len(State_roomChainRoom(alice, server, roomID).inFlight) == 0 &&
+		alice.sentMessages[0].clientMessageID == fourth.request.clientMessageID &&
+		alice.sentMessages[0].content == "open" &&
+		alice.sentMessages[0].newestKnownID == 101,
+		fmt.tprintf("expected only the message kept, got %v", alice.sentMessages),
 	)
 }
 

@@ -1658,7 +1658,7 @@ testUnsendableFilesAreNotQueued :: proc(t: ^testing.T) {
 
 // #136: a queued message survives the connection with its file, whose blob belongs to the
 // account and not to the session, and goes out on the next one. What was already on its way
-// then may be stored, so its upload with the file key is dropped with it.
+// then may be stored: it keeps its upload with the file key until the history was read (#329).
 @(test)
 testQueuedFilesOutliveTheConnection :: proc(t: ^testing.T) {
 	dmTestBegin(t)
@@ -1684,11 +1684,13 @@ testQueuedFilesOutliveTheConnection :: proc(t: ^testing.T) {
 	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
 	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_CAROL)
 	assert(
-		len(alice.sentMessages) == 0 &&
-		State_findUploadedAttachment(&alice, DM_E2EE_TEST_SERVER, inFlight) == nil &&
+		len(alice.sentMessages) == 1 &&
+		alice.sentMessages[0].connectionEnded &&
+		alice.sentMessages[0].content == "to bob" &&
+		State_findUploadedAttachment(&alice, DM_E2EE_TEST_SERVER, inFlight) != nil &&
 		State_findUploadedAttachment(&alice, DM_E2EE_TEST_SERVER, waiting) != nil &&
 		len(conversation.queued) == 1,
-		"expected only the queued message and its file kept",
+		"expected both messages and their files kept, and only one of them queued",
 	)
 	clear(&dmTestFetches)
 	State_directRequestQueuedKeys(&alice, DM_E2EE_TEST_SERVER)

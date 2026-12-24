@@ -433,8 +433,8 @@ testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		strings.has_prefix(
-			State_sendAdminRenameUser(&state, server.id, 9, "ab", true),
-			"Names must have at least 3 characters",
+			State_sendAdminRenameUser(&state, server.id, 9, "a", true),
+			"Names must have at least 2 characters",
 		),
 		"expected a too-short name refused",
 	)

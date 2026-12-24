@@ -194,6 +194,44 @@ testRegistrationHandshakeGatesTheSession :: proc(t: ^testing.T) {
 	routerTestExpectNoDatabaseQuery(&h, "a plaintext ClientRegister")
 }
 
+// A sign-up needs a name of two characters or more once it is cleaned; without one it is told so
+// and the database is not asked.
+@(test)
+testRegistrationNeedsANameOfTwoCharacters :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	names := [?][2]string{{"李\u200b", ""}, {"李\u200b明", "李明"}, {"Al\u200bi", "Ali"}}
+	for name, index in names {
+		client := routerRegistrationTestBegin(&h, u32(index + 1), nickname = name[0])
+		defer common.TransportState_deinit(&client.transport)
+		_, text := routerRegistrationTestCode()
+		defer delete(text)
+		routerRegistrationTestRegister(&h, &client, text)
+		if len(name[1]) == 0 {
+			response := routerRegistrationTestResponse(&h, &client)
+			defer common.ServerRegisterResponsePayload_deinit(&response)
+			assert(
+				response.status == .Refused &&
+				response.message == common.REGISTRATION_NAME_INVALID_MESSAGE,
+				fmt.tprintf("expected %q refused, got %v", name[0], response),
+			)
+			routerTestExpectNoDatabaseQuery(&h, "a sign-up without a name")
+			continue
+		}
+		query := routerPollDatabaseQuery(&h)
+		defer IPC__database_query_request_deinit(query.request)
+		register, registerOK := query.request.(common.DatabaseRegisterRequest)
+		assert(
+			registerOK && register.nickname == name[1],
+			fmt.tprintf("expected a sign-up as %q, got %v", name[1], query.request),
+		)
+	}
+}
+
 // D13: a Created sign-up authenticates the session without a second handshake; the code goes
 // to the database only as its hash.
 @(test)
