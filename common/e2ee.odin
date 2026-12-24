@@ -1971,7 +1971,8 @@ openEnvelope :: proc(
 }
 
 // The second half of openEnvelope, for an envelope whose signature and kind were checked.
-// ownWrap is the recipient's version 2 wrap (ignored for version 1).
+// ownWrap is the recipient's version 2 wrap (ignored for version 1). messageKeyOut, when set,
+// receives the body's key once it opened (the caller wipes it).
 @(private = "file")
 openVerifiedEnvelope :: proc(
 	envelope: SealedEnvelope,
@@ -1981,6 +1982,7 @@ openVerifiedEnvelope :: proc(
 	ownWrap: []u8,
 	ownKEMKey: ^mlkem.Decapsulation_Key,
 	dst: []u8,
+	messageKeyOut: ^MessageKey = nil,
 ) -> (
 	plaintext: []u8,
 	err: E2EEError,
@@ -2038,6 +2040,9 @@ openVerifiedEnvelope :: proc(
 	if padErr != .None {
 		crypto.zero_explicit(raw_data(body), len(body))
 		return nil, padErr
+	}
+	if messageKeyOut != nil {
+		messageKeyOut^ = messageKey
 	}
 	return unpadded, .None
 }
@@ -2659,8 +2664,9 @@ verifyDirectMessageEnvelope :: proc(
 // Opens a direct message envelope (a whole one, of either version) as ownUserID (the sender or
 // the recipient) and decodes its plaintext. aadFields.senderIdentityPublicKey must be the
 // client's pin for the sender: the signature is checked against it. ownKEMKey, this profile's
-// ML-KEM-768 decapsulation key, opens version 2 (protocol 40). Free the result with
-// SealedDirectMessagePlaintext_deinit.
+// ML-KEM-768 decapsulation key, opens version 2 (protocol 40). messageKeyOut, when set, receives
+// the message key once the body opened, for the message cache (openDirectMessageEvidence); the
+// caller wipes it. Free the result with SealedDirectMessagePlaintext_deinit.
 openDirectMessage :: proc(
 	data: []u8,
 	aadFields: DirectMessageAADFields,
@@ -2668,6 +2674,7 @@ openDirectMessage :: proc(
 	ownKeyPair: EncryptionKeyPair,
 	allocator := context.allocator,
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
+	messageKeyOut: ^MessageKey = nil,
 ) -> (
 	plaintext: SealedDirectMessagePlaintext,
 	err: E2EEError,
@@ -2694,6 +2701,7 @@ openDirectMessage :: proc(
 		ownWrap,
 		ownKEMKey,
 		buffer[:],
+		messageKeyOut,
 	) or_return
 	return decodeSealedDirectMessagePlaintext(opened, allocator)
 }
@@ -3961,6 +3969,97 @@ openRoomMessage :: proc(
 		return nil, padErr
 	}
 	return unpadded, .None
+}
+
+// ---------------------------------------------------------------------------------------------
+// Evidence (docs/plan/2026-12-24-forward-secrecy.md 4.1): what a client's message cache keeps of
+// a message it verified and opened, the signed bytes as they arrived and the message key. That key
+// opens this one message. The openers below do not check the signature again: whoever stored the
+// evidence did, before storing it (design section 5).
+
+// The signed part of a stored direct message envelope: all of a version 1 one, and a version 2
+// one's core, since the wraps only carry the message key. A slice of envelope.
+directMessageEvidence :: proc(envelope: []u8) -> (evidence: []u8, err: E2EEError) {
+	_, length := decodeEnvelopePrefix(envelope) or_return
+	return envelope[:length], .None
+}
+
+// Opens evidence with its message key. aadFields as when it was sealed. Free the result with
+// SealedDirectMessagePlaintext_deinit.
+openDirectMessageEvidence :: proc(
+	evidence: []u8,
+	aadFields: DirectMessageAADFields,
+	messageKey: MessageKey,
+	allocator := context.allocator,
+) -> (
+	plaintext: SealedDirectMessagePlaintext,
+	err: E2EEError,
+) {
+	envelope := decodeSealedEnvelope(evidence) or_return
+	if envelope.kind != .DirectMessage {
+		return {}, .WrongKind
+	}
+	aad := makeDirectMessageAAD(aadFields)
+	return openEvidenceBody(envelope.nonce, aad[:], envelope.ciphertext, messageKey, allocator)
+}
+
+// The same for a sealed room message, whose evidence is all of it. The header says which chain
+// position it had.
+openRoomMessageEvidence :: proc(
+	evidence: []u8,
+	roomContext: RoomMessageContext,
+	messageKey: MessageKey,
+	allocator := context.allocator,
+) -> (
+	plaintext: SealedDirectMessagePlaintext,
+	header: RoomMessageHeader,
+	err: E2EEError,
+) {
+	message := decodeSealedRoomMessage(evidence) or_return
+	checkRoomMessageInputs(roomContext, message.header) or_return
+	aad := makeRoomMessageAAD(roomContext, message.header)
+	plaintext = openEvidenceBody(
+		message.nonce,
+		aad[:],
+		message.ciphertext,
+		messageKey,
+		allocator,
+	) or_return
+	return plaintext, message.header, .None
+}
+
+@(private = "file")
+openEvidenceBody :: proc(
+	nonce: E2EENonce,
+	aad: []u8,
+	ciphertext: []u8,
+	messageKey: MessageKey,
+	allocator := context.allocator,
+) -> (
+	plaintext: SealedDirectMessagePlaintext,
+	err: E2EEError,
+) {
+	messageKey := messageKey
+	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
+	paddedSize := len(ciphertext) - E2EE_TAG_SIZE
+	if paddedSize <= 0 || paddedSize > SEALED_ROOM_MESSAGE_MAX_BYTES {
+		return {}, .BadCiphertextLength
+	}
+	buffer: [SEALED_ROOM_MESSAGE_MAX_BYTES]u8
+	body := buffer[:paddedSize]
+	defer crypto.zero_explicit(raw_data(body), len(body))
+	if !e2eeOpen(
+		messageKey[:],
+		nonce,
+		aad,
+		ciphertext[:paddedSize],
+		ciphertext[paddedSize:],
+		body,
+	) {
+		return {}, .BadCiphertext
+	}
+	unpadded := unpadPlaintext(body) or_return
+	return decodeSealedDirectMessagePlaintext(unpadded, allocator)
 }
 
 // ---------------------------------------------------------------------------------------------

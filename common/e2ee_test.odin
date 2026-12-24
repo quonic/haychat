@@ -1818,6 +1818,76 @@ testRoomMessageVectorAndTampering :: proc(t: ^testing.T) {
 	assert(err == .BadIndex, fmt.tprintf("expected a decoded BadIndex, got %v", err))
 }
 
+// What a client keeps of a message it opened (#85): the signed bytes and the message key open it
+// again, without the wraps or the chain, and nothing else does.
+@(test)
+testMessageEvidenceOpensWithItsMessageKey :: proc(t: ^testing.T) {
+	bob := testUser("bob", TEST_BOB_ID)
+	fields := testDirectMessageFields()
+	keys := testEncryptionKeyPair("bob")
+	kemKey := testKEMKey("bob")
+	envelopes := [2]string{KAT_DM_ENVELOPE, KAT_DM_V2_ENVELOPE}
+	labels := [2]string{"haychat-e2ee-test-dm-message-key", "haychat-e2ee-test-dm-v2-message-key"}
+	for hexEnvelope, version in envelopes {
+		vectorBuffer: [SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
+		vector := testHex(hexEnvelope, vectorBuffer[:])
+		messageKey: MessageKey
+		opened, openErr := openDirectMessage(
+			vector,
+			fields,
+			bob.id,
+			keys,
+			ownKEMKey = &kemKey.decapsulation,
+			messageKeyOut = &messageKey,
+		)
+		SealedDirectMessagePlaintext_deinit(&opened)
+		testing.expect_value(t, openErr, E2EEError.None)
+		testing.expect_value(t, messageKey, MessageKey(testLabel(labels[version])))
+
+		evidence, evidenceErr := directMessageEvidence(vector)
+		testing.expect_value(t, evidenceErr, E2EEError.None)
+		// Version 1 is kept whole, of version 2 only what is signed.
+		wrapsSize := version == 0 ? 0 : 2 * ENVELOPE_V2_WRAP_SIZE
+		testing.expect_value(t, len(evidence), len(vector) - wrapsSize)
+		again, againErr := openDirectMessageEvidence(evidence, fields, messageKey)
+		testing.expect_value(t, againErr, E2EEError.None)
+		testing.expect_value(t, again.content, "hello, bob")
+		SealedDirectMessagePlaintext_deinit(&again)
+
+		wrongKey := messageKey
+		wrongKey[0] ~= 1
+		_, againErr = openDirectMessageEvidence(evidence, fields, wrongKey)
+		testing.expect_value(t, againErr, E2EEError.BadCiphertext)
+		wrongFields := fields
+		wrongFields.clientMessageID[0] ~= 1
+		_, againErr = openDirectMessageEvidence(evidence, wrongFields, messageKey)
+		testing.expect_value(t, againErr, E2EEError.BadCiphertext)
+		for length in 0 ..< len(evidence) {
+			_, againErr = openDirectMessageEvidence(evidence[:length], fields, messageKey)
+			testing.expectf(t, againErr != .None, "expected %d bytes to be refused", length)
+		}
+	}
+
+	roomContext := testRoomContext()
+	header := testRoomHeader()
+	messageKey, _ := deriveSenderChainMessageKey(testChainKey0(), 0, header.index)
+	vectorBuffer: [SEALED_ROOM_MESSAGE_MAX_BYTES]u8
+	vector := testHex(KAT_ROOM_MESSAGE, vectorBuffer[:])
+	opened, openedHeader, err := openRoomMessageEvidence(vector, roomContext, messageKey)
+	testing.expect_value(t, err, E2EEError.None)
+	testing.expect_value(t, openedHeader, header)
+	testing.expect_value(t, opened.content, "hi room")
+	SealedDirectMessagePlaintext_deinit(&opened)
+	otherRoom := roomContext
+	otherRoom.roomID += 1
+	_, _, err = openRoomMessageEvidence(vector, otherRoom, messageKey)
+	testing.expect_value(t, err, E2EEError.BadCiphertext)
+	otherKey, _ := deriveSenderChainMessageKey(testChainKey0(), 0, header.index + 1)
+	_, _, err = openRoomMessageEvidence(vector, roomContext, otherKey)
+	testing.expect_value(t, err, E2EEError.BadCiphertext)
+	free_all(context.temp_allocator)
+}
+
 // A sender who signs a body without valid padding: the reader's strict unpad refuses it.
 @(test)
 testRoomMessageBadPaddingIsRefused :: proc(t: ^testing.T) {
