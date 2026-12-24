@@ -186,8 +186,9 @@ clearLineTexts :: proc(ctx: ^Context) {
 	ctx.lineTextsSize = 0
 }
 
-// SDL3_ttf's text of str, which is a part of the entry's laidOut. What is behind it in the text
-// (LAST_CHARACTER) does not belong to it.
+// SDL3_ttf's text of str, which is a part of the entry's laidOut. What may be behind it in the text
+// (LAST_CHARACTER) does not belong to it, but is one cluster with the last letter in a font that
+// has no space.
 @(private = "file")
 newText :: proc(engine: ^ttf.TextEngine, entry: ^TextEntry, str: string) -> ^ttf.Text {
 	str := str
@@ -248,7 +249,8 @@ shapeText :: proc(ctx: ^Context, entry: ^TextEntry) {
 	ctx.textLayoutsSize += len(places) * size_of(TextPlace)
 }
 
-// SDL3_ttf says where the ink of each cluster is. A line's width counts from pen to pen.
+// SDL3_ttf says where the ink of each cluster is. A line's width counts from pen to pen. All of it
+// is in whole pixels, so a line may be drawn one pixel wider or narrower than it is taken for here.
 @(private = "file")
 appendPlaces :: proc(
 	places: ^[dynamic]TextPlace,
@@ -316,7 +318,7 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 		places = places[count:]
 		from := start
 		for {
-			fitting := lineFits(paragraph, str, entry.wrapW)
+			fitting := lineFits(paragraph, str[:end], entry.wrapW)
 			to := fitting < len(paragraph) ? int(paragraph[fitting].offset) : end
 			shown := trimLineEnd(str[from:to])
 			append(&pieces, TextPiece{i32(from), i32(from + len(shown)), i32(len(pieces)), 0})
@@ -350,9 +352,9 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 	layout.height = max(layout.size.y, bottom, line)
 }
 
-// How many of a paragraph's clusters go on a line of this width (0: any) that begins with the
-// first: up to the last space where the next word does not fit, else as many as fit, at least one.
-// Spaces at the end need not fit, since they are not drawn.
+// How many of the clusters go on a line of this width (0: any) that begins with the first, in a
+// paragraph that ends where str does: up to the last space where the next word does not fit, else
+// as many as fit, at least one. Spaces at the end need not fit, since they are not drawn.
 @(private = "file")
 lineFits :: proc(places: []TextPlace, str: string, wrapW: i32) -> int {
 	if len(places) == 0 || wrapW <= 0 {
@@ -362,14 +364,14 @@ lineFits :: proc(places: []TextPlace, str: string, wrapW: i32) -> int {
 	first := places[0]
 	afterSpace := 0
 	for place, index in places {
-		size := index + 1 < len(places) ? places[index + 1].offset - place.offset : 1
-		if size == 1 && isLineSpace(str[place.offset]) {
+		next := index + 1 < len(places) ? int(places[index + 1].offset) : len(str)
+		if trimLineEnd(str[place.offset:next]) == "" { // A space with an accent is none.
 			afterSpace = index + 1
 			continue
 		}
 		width := left ? first.right - place.left : place.right - first.left
-		if width > wrapW {
-			return afterSpace > 0 ? afterSpace : max(index, 1)
+		if width > wrapW && index > 0 {
+			return afterSpace > 0 ? afterSpace : index
 		}
 	}
 	return len(places)

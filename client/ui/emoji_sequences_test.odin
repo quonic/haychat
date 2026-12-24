@@ -7,8 +7,6 @@ import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
 import "../../common"
-import SDL "vendor:sdl3"
-import ttf "vendor:sdl3/ttf"
 
 // Emoji of several characters with the real emoji font, beside the fonts of system_fonts_test.odin,
 // whose Latin letters are half as wide as an emoji.

@@ -408,8 +408,15 @@ pieceBox :: proc(
 ) {
 	sub: ttf.SubString
 	line := lineText(ctx, entry, piece)
-	if line == nil || !ttf.GetTextSubString(line, offset, &sub) || sub.rect.h == 0 {
+	// Not by what lineText may have put behind the last letter, but by that.
+	atEnd := entry.direction == .LTR && offset > 0 && piece.start + offset == piece.end
+	at := atEnd ? offset - 1 : offset
+	if line == nil || !ttf.GetTextSubString(line, at, &sub) || sub.rect.h == 0 {
 		sub.rect.h = ttf.GetFontHeight(entry.leadFont)
+	}
+	if atEnd {
+		sub.rect.x += sub.rect.w
+		sub.rect.w = 0
 	}
 	return toRect(sub.rect, piecePlace(entry, piece)), ttf.Direction(sub.flags.direction) == .RTL
 }
@@ -462,7 +469,7 @@ textOffsetAtPoint :: proc(ctx: ^Context, text: Text, p: Vec2) -> int {
 	atEnd := offset == int(piece.end)
 	if x > f32(sub.rect.x) + f32(sub.rect.w) / 2 {
 		// Beside a line is behind the space or newline at its end.
-		offset = atEnd ? textPieceNext(entry, index) : offset + int(sub.length)
+		offset = atEnd ? textPieceNext(entry, index) : min(offset + int(sub.length), int(piece.end))
 	}
 	if entry.mayHaveEmoji {
 		// Between the pictures of one sequence (writeStandIns) there is no place for a caret.
