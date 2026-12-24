@@ -660,11 +660,15 @@ voiceDeviceListed :: proc(names: []string, name: string) -> bool {
 // there is one now.
 State_voiceRetryMicrophone :: proc(state: ^State) -> bool {
 	engine := state.voice.engine
-	if engine == nil || !engine.microphoneMissing || !VoiceEngine_microphoneOpens(engine) {
+	if engine == nil || !engine.microphoneMissing {
 		return false
 	}
-	State_voiceRestartEngine(state, hotplug = true)
-	return true
+	opens, went := VoiceEngine_microphoneOpens(engine)
+	state.voice.microphone.missing ||= went || !engine.microphonePending
+	if opens {
+		State_voiceRestartEngine(state, hotplug = true)
+	}
+	return opens
 }
 
 // SDL reported an audio device added or removed: refresh the panel's lists, and reopen an
@@ -685,15 +689,12 @@ State_voiceAudioDevicesChanged :: proc(state: ^State) {
 	}
 }
 
-// The joined engine's part of it. Returns whether the engine was opened again.
-State_voiceEngineDevicesChanged :: proc(state: ^State) -> bool {
+@(private = "file")
+State_voiceEngineDevicesChanged :: proc(state: ^State) {
 	State_voiceMicrophoneNoteUsed(state)
-	reopen, microphoneGone := voiceEngineNeedsReopen(state.voice.engine)
-	if microphoneGone {
-		State_voiceMicrophoneGone(state)
-	}
+	reopen, went := voiceEngineNeedsReopen(state.voice.engine)
+	state.voice.microphone.missing ||= went
 	if reopen {
 		State_voiceRestartEngine(state, hotplug = true)
 	}
-	return reopen
 }

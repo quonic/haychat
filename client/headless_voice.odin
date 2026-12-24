@@ -298,6 +298,7 @@ headlessPollAudioDevices :: proc(state: ^State) {
 	changed := false
 	event: SDL.Event
 	for SDL.PeepEvents(&event, 1, .GETEVENT, .AUDIO_DEVICE_ADDED, .AUDIO_DEVICE_REMOVED) > 0 {
+		voiceSDLDeviceEvent(event)
 		changed = true
 	}
 	if changed {

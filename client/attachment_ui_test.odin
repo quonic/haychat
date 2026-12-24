@@ -901,6 +901,10 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 		cards[0].state == .Saved && cards[0].status == "Saved as a.txt" && cards[0].canSave,
 		fmt.tprintf("expected the card saved, got %v", cards[0]),
 	)
+	delete(save.path)
+	save.path = strings.clone("/home/me/Downloads/\u05d0.txt")
+	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	assert(cards[0].status == "Saved as \u2068\u05d0.txt\u2069", "expected the name kept apart")
 	// Cancel ends the save without a failure.
 	save = State_attachmentSave(&state, ref)
 	save.status = .Saving

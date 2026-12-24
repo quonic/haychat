@@ -1326,7 +1326,7 @@ buildFileCardViews :: proc(
 				card.state = .Saved
 				card.status = fmt.aprintf(
 					"Saved as %s",
-					filepath.base(save.path),
+					common.nameInText(filepath.base(save.path)),
 					allocator = allocator,
 				)
 			case .Failed:

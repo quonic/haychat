@@ -828,6 +828,56 @@ voiceTestUseDiskDriver :: proc() {
 	assert(driver == "disk", fmt.tprintf("expected SDL's disk driver, got %q", driver))
 }
 
+// SDL 3.2 goes on listing a default device that went, so one that an event named is left out
+// here, for good: SDL gives no ID twice.
+@(test)
+testVoiceLeavesOutDevicesThatWent :: proc(t: ^testing.T) {
+	sync.mutex_lock(&voiceDeviceTestMutex)
+	defer sync.mutex_unlock(&voiceDeviceTestMutex)
+	if SDL.WasInit({.AUDIO}) != {} {
+		log.warn("skipping: SDL audio is already initialised in this process")
+		return
+	}
+	voiceTestUseDiskDriver()
+	defer _ = SDL.ResetHint(SDL.HINT_AUDIO_DRIVER)
+	if !testing.expect(t, SDL.InitSubSystem({.AUDIO}), "expected SDL's disk driver") {
+		return
+	}
+	defer SDL.QuitSubSystem({.AUDIO})
+	names: [dynamic]string
+	defer {
+		voiceDeleteNames(&names)
+		delete(names)
+	}
+	for recording in ([]bool{true, false}) {
+		voiceListDeviceNames(nil, &names, recording)
+		before := len(names)
+		count: i32
+		ids := SDL.GetAudioPlaybackDevices(&count)
+		if recording {
+			SDL.free(ids)
+			ids = SDL.GetAudioRecordingDevices(&count)
+		}
+		defer SDL.free(ids)
+		if !testing.expect(t, before > 0 && int(count) == before, "expected the driver's device") {
+			continue
+		}
+		event: SDL.Event
+		event.adevice = {
+			type      = .AUDIO_DEVICE_ADDED,
+			which     = ids[0],
+			recording = recording,
+		}
+		voiceSDLDeviceEvent(event)
+		voiceListDeviceNames(nil, &names, recording)
+		testing.expect(t, len(names) == before, "expected a device that came to be listed")
+		event.adevice.type = .AUDIO_DEVICE_REMOVED
+		voiceSDLDeviceEvent(event)
+		voiceListDeviceNames(nil, &names, recording)
+		testing.expect(t, len(names) == before - 1, "expected a device that went left out")
+	}
+}
+
 @(test)
 testVoiceEngineDevicePathWithTheDiskDriver :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {

@@ -231,6 +231,7 @@ testQuoteName :: proc(t: ^testing.T) {
 		// From right to left, with nothing in it that ends the isolate.
 		{"אבי", "\"\u2068אבי\u2069\""},
 		{"אב\"\u2069י", "\"\u2068אב\\\"\\u2069י\u2069\""},
+		{"5\u200f", "\"\u20685\\u200f\u2069\""},
 	}
 	for entry in cases {
 		testing.expect_value(t, quoteName(entry[0]), entry[1])
@@ -259,6 +260,14 @@ testNameInText :: proc(t: ^testing.T) {
 		testing.expect_value(t, nameInText(isolated), isolated)
 		testing.expect_value(t, textCleaned(isolated), isolated)
 		testing.expect(t, len(nameProblem(isolated)) > 0, "expected no name with an isolate")
+		copied := textWithoutIsolates(fmt.tprintf("%s added %s", isolated, isolated))
+		testing.expect_value(t, copied, fmt.tprintf("%s added %s", name, name))
+	}
+	// The marks that turn a text without a letter. A new name has none, a file's may.
+	for name in ([?]string{"5\u200f", "\u200f5", "\u200e5", "a\u061c5.pdf"}) {
+		isolated := fmt.tprintf("\u2068%s\u2069", name)
+		testing.expect_value(t, nameInText(name), isolated)
+		testing.expect_value(t, textCleaned(isolated), isolated)
 	}
 	// Nothing in an old name ends the isolate or starts another.
 	testing.expect_value(t, nameInText("אב\u2069\u202eי\u2068"), "\u2068אבי\u2069")

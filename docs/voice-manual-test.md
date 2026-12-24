@@ -464,7 +464,11 @@ for hearing, real devices and games.
     pressing **Unmute** plug the first microphone in again and make it the system's default: the
     note goes, and you are still muted. Then choose a microphone by name, with another one
     plugged in, and unplug the chosen one: the other one is taken muted, with the same note. With
-    **System default** the same change does not mute you.
+    **System default** the same change does not mute you. On Windows, with **System default** and
+    one microphone (#357): hold the window by its title bar, unplug the microphone and plug in
+    another one, and speak. Nobody hears you while you hold it; let go, and the voice bar says
+    "Microphone found: …" and that you are muted. Once more with both plugged in: unplug the
+    system's default while you hold the window, and the others hear you with the other one.
 11. **Bluetooth headset (if you have one):** opening the microphone can switch the headset to
     its hands-free profile, which changes the sound quality. Note what Windows does, and
     whether HayChat keeps playing.

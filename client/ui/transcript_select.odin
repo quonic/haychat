@@ -1,6 +1,7 @@
 package ui
 
 import "core:strings"
+import "../../common"
 
 // Selection model for the transcript widget, kept free of SDL so it can be unit tested.
 // Positions name a unit by key rather than index, so a selection survives older history being
@@ -13,6 +14,9 @@ TranscriptUnit :: struct {
 	color:     Color,
 	gapBefore: f32, // Logical points of space above this unit
 	copySep:   string, // Appended after this unit when a copied selection continues past it
+	// The client's own words, not a message: what common.nameInText put around the names in them
+	// is not copied.
+	isOurs:    bool,
 	// A short label drawn at the right of the unit's first line (for example an encryption
 	// badge). It is not part of the unit's text: never selected or copied. Empty for none.
 	badge:      string,
@@ -135,7 +139,11 @@ transcriptSelectionText :: proc(
 		text := units[index].text
 		lo := index == startIndex ? startOffset : 0
 		hi := index == endIndex ? endOffset : len(text)
-		strings.write_string(&builder, text[lo:hi])
+		part := text[lo:hi]
+		if units[index].isOurs {
+			part = common.textWithoutIsolates(part)
+		}
+		strings.write_string(&builder, part)
 		if index < endIndex {
 			strings.write_string(&builder, units[index].copySep)
 		}

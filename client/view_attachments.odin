@@ -94,6 +94,7 @@ transcriptUnits :: proc(
 					color = line.isSelf ? ctx.theme.primary : ctx.theme.fg,
 					gapBefore = index > 0 ? MESSAGE_GROUP_GAP : 0,
 					copySep = ": ",
+					isOurs = true,
 				},
 			)
 		}
@@ -111,6 +112,7 @@ transcriptUnits :: proc(
 					color = line.placeholder ? ctx.theme.fgMuted : ctx.theme.fg,
 					gapBefore = MESSAGE_LINE_GAP,
 					copySep = "\n",
+					isOurs = line.placeholder,
 					badge = line.badge,
 					badgeColor = e2eeIndicatorColor(ctx, line.badgeTone),
 					marker = line.marker,

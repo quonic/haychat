@@ -30,8 +30,9 @@ import "core:unicode/utf8"
 // A name in Hebrew or Arabic turns the text beside it by its letters alone: a number after it goes
 // to its other side, and two of them in a row change places. So a sentence of ours has each name
 // through nameInText, which puts the two characters of an isolate around such a one (#333). This
-// pair is the one thing of its kind that textCleaned keeps, and only as it comes from there:
-// closed, and with no other in it.
+// pair is the one thing of its kind that textCleaned keeps, closed and with no other in it. It
+// cannot tell who wrote one: a file's name or an old name keeps a pair of its own too, which moves
+// nothing outside of it.
 //
 // Some of these characters belong in names all the same, where they do their work, and NameReader
 // knows where that is:
@@ -636,7 +637,7 @@ looksLikeApostrophe :: proc(character: rune) -> bool {
 // is beside it stay in their places; otherwise it is name itself. Not for a name that stands alone,
 // nor for the log and the fields of the harness's answers, which have the plain name.
 nameInText :: proc(name: string, allocator := context.temp_allocator) -> string {
-	if !hasLettersFromTheRight(name) {
+	if !turnsTextBeside(name) {
 		return name
 	}
 	builder := strings.builder_make(0, len(name) + len(ISOLATE_START + ISOLATE_END), allocator)
@@ -659,11 +660,23 @@ namesInText :: proc(names: []string, allocator := context.temp_allocator) -> str
 	return strings.to_string(builder)
 }
 
-// The blocks that Unicode keeps for scripts from right to left.
+// text, a sentence of ours, as it is copied: without what nameInText put around the names in it,
+// which nobody sees and a field for a name refuses. In the temp allocator.
+textWithoutIsolates :: proc(text: string) -> string {
+	result, _ := strings.remove_all(text, ISOLATE_START, context.temp_allocator)
+	result, _ = strings.remove_all(result, ISOLATE_END, context.temp_allocator)
+	return result
+}
+
+// Whether a text may move what stands beside it: with a character of the blocks that Unicode keeps
+// for scripts from right to left, or one of the two marks that do as much without being seen. A new
+// name cannot have such a mark, but a file's name or an old one may.
 @(private)
-hasLettersFromTheRight :: proc(text: string) -> bool {
+turnsTextBeside :: proc(text: string) -> bool {
 	for character in text {
 		switch character {
+		case 0x200e, 0x200f:
+			return true
 		case 0x0590 ..= 0x08ff, 0xfb1d ..= 0xfdff, 0xfe70 ..= 0xfefe:
 			return true
 		case 0x10800 ..= 0x10fff, 0x1e800 ..= 0x1efff:
@@ -680,7 +693,7 @@ hasLettersFromTheRight :: proc(text: string) -> bool {
 // name from right to left has its isolate (nameInText) between the quotation marks.
 quoteName :: proc(name: string, allocator := context.temp_allocator) -> string {
 	builder := strings.builder_make(allocator)
-	isolated := hasLettersFromTheRight(name)
+	isolated := turnsTextBeside(name)
 	strings.write_string(&builder, isolated ? `"` + ISOLATE_START : `"`)
 	reader := NameReader {
 		rest = name,
