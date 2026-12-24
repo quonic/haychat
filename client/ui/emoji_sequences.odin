@@ -285,8 +285,8 @@ writeCharacters :: proc(to: ^strings.Builder, part: string) {
 
 @(private = "file")
 writeStandIn :: proc(to: ^strings.Builder, size: int) {
-	// No filler is a single byte.
-	stand := size == 3 || size == 5 ? STAND_IN_SHORT : STAND_IN
+	// Pictures have 3 bytes, 4, or 6 and more: no filler is a single one.
+	stand := size == 3 ? STAND_IN_SHORT : STAND_IN
 	strings.write_string(to, stand)
 	writeFillers(to, size - len(stand))
 }
