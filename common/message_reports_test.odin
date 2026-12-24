@@ -17,6 +17,14 @@ REPORT_SENDER_ID :: 7
 @(private = "file")
 REPORT_READER_ID :: 9
 
+// Version 1 and 2 direct messages were stored before protocols 40 and 49 and stay reportable.
+@(private = "file")
+REPORT_ENVELOPE_VERSIONS := [3]u8 {
+	SEALED_ENVELOPE_VERSION,
+	SEALED_ENVELOPE_V2_VERSION,
+	SEALED_ENVELOPE_V3_VERSION,
+}
+
 @(private = "file")
 ReportUser :: struct {
 	id:            int,
@@ -73,13 +81,13 @@ reportSealDirect :: proc(
 	dst: []u8,
 	content: string,
 	id: ClientMessageID,
-	version := SEALED_ENVELOPE_V2_VERSION,
+	version := SEALED_ENVELOPE_V3_VERSION,
 	original: Maybe(ClientMessageID) = nil,
 ) -> []u8 {
 	alice := reportUser("alice", REPORT_SENDER_ID)
 	bob := reportUser("bob", REPORT_READER_ID)
 	fields := reportDirectFields(id)
-	if version == SEALED_ENVELOPE_V2_VERSION {
+	if version == SEALED_ENVELOPE_V3_VERSION {
 		n, err := sealDirectMessage(
 			fields,
 			content,
@@ -99,10 +107,14 @@ reportSealDirect :: proc(
 	assert(ok, "expected the plaintext to encode")
 	aad := makeDirectMessageAAD(fields)
 	recipients := [2]EnvelopeRecipient {
-		{userID = alice.id, encryptionPublicKey = alice.keys.publicKey},
-		{userID = bob.id, encryptionPublicKey = bob.keys.publicKey},
+		{alice.id, alice.keys.publicKey, &alice.encapsulation},
+		{bob.id, bob.keys.publicKey, &bob.encapsulation},
 	}
-	n, err := sealEnvelope(
+	seal := sealEnvelopeV2
+	if version == SEALED_ENVELOPE_VERSION {
+		seal = sealEnvelope
+	}
+	n, err := seal(
 		.DirectMessage,
 		aad[:],
 		plaintext[:length],
@@ -110,7 +122,7 @@ reportSealDirect :: proc(
 		alice.privateKey,
 		dst,
 	)
-	assert(err == .None, fmt.tprintf("expected the v1 message to seal, got %v", err))
+	assert(err == .None, fmt.tprintf("expected the v%d message to seal, got %v", version, err))
 	return dst[:n]
 }
 
@@ -215,11 +227,16 @@ reportSealRoom :: proc(
 	id: ClientMessageID,
 	index: u32,
 	original: Maybe(ClientMessageID) = nil,
+	version := SEALED_ROOM_MESSAGE_VERSION,
 ) -> []u8 {
 	plaintext: [DIRECT_MESSAGE_PLAINTEXT_MAX_SIZE]u8
 	length, ok := encodeSealedMessagePlaintext(content, nil, plaintext[:], original)
 	assert(ok, "expected the plaintext to encode")
-	n, err := sealRoomMessage(
+	seal := sealRoomMessage
+	if version == SEALED_ROOM_MESSAGE_V1_VERSION {
+		seal = sealRoomMessageV1
+	}
+	n, err := seal(
 		RoomMessageContext {
 			serverIdentityPublicKey = reportServerKey(),
 			roomID = REPORT_ROOM_ID,
@@ -275,6 +292,14 @@ reportRoomEntry :: proc(
 @(test)
 testReportedRoomKeyOpensOnlyItsMessage :: proc(t: ^testing.T) {
 	_ = t
+	// Version 1 for messages from before protocol 49, which stay reportable.
+	for version in ([2]u8{SEALED_ROOM_MESSAGE_V1_VERSION, SEALED_ROOM_MESSAGE_VERSION}) {
+		reportCheckRoomKeys(version)
+	}
+}
+
+@(private = "file")
+reportCheckRoomKeys :: proc(formatVersion: u8) {
 	texts := [4]string{"before", "reported", "after", "edited"}
 	messages := new([4]ReportRoomMessage, context.temp_allocator)
 	for text, index in texts {
@@ -282,7 +307,15 @@ testReportedRoomKeyOpensOnlyItsMessage :: proc(t: ^testing.T) {
 		if index == 3 {
 			original = reportMessageID(1)
 		}
-		reportSealRoom(&messages[index], text, reportMessageID(u8(index)), u32(index), original)
+		sealed := reportSealRoom(
+			&messages[index],
+			text,
+			reportMessageID(u8(index)),
+			u32(index),
+			original,
+			formatVersion,
+		)
+		assert(sealed[0] == formatVersion, "expected the message version asked for")
 	}
 	for keyIndex in 0 ..< 4 {
 		key := reportChainKey(u32(keyIndex))
@@ -310,14 +343,14 @@ testReportedRoomKeyOpensOnlyItsMessage :: proc(t: ^testing.T) {
 	)
 }
 
-// The same for a direct message in both envelope versions: its key opens neither another
+// The same for a direct message in every envelope version: its key opens neither another
 // envelope between the same two, nor its edit, nor a wrap of its own envelope (which would give
 // the key that seals wraps to a recipient, and with it nothing more, but it does not even do
 // that).
 @(test)
 testReportedDirectKeyOpensOnlyItsMessage :: proc(t: ^testing.T) {
 	_ = t
-	for version in ([2]u8{SEALED_ENVELOPE_VERSION, SEALED_ENVELOPE_V2_VERSION}) {
+	for version in REPORT_ENVELOPE_VERSIONS {
 		buffers := new([3][SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8, context.temp_allocator)
 		ids := [3]ClientMessageID{reportMessageID(1), reportMessageID(2), reportMessageID(3)}
 		texts := [3]string{"reported", "another", "edited"}
@@ -364,17 +397,18 @@ testReportedDirectKeyOpensOnlyItsMessage :: proc(t: ^testing.T) {
 				append(&wrapped, envelope.wraps[index * KEY_WRAP_SIZE + 8:][:KEY_WRAP_WRAPPED_KEY_SIZE])
 			}
 		} else {
-			_, wraps, err := checkEnvelopeV2Structure(envelopes[0])
-			assert(err == .None, "expected the v2 envelope to decode")
-			for index in 0 ..< 2 {
-				wrap := envelopeV2Wrap(wraps, index)
-				append(&wrapped, wrap[len(wrap) - KEY_WRAP_WRAPPED_KEY_SIZE:])
-			}
 			evidence, _ := directMessageEvidence(envelopes[0])
+			wrapSize :=
+				version == SEALED_ENVELOPE_V2_VERSION ? ENVELOPE_V2_WRAP_SIZE : ENVELOPE_V3_WRAP_SIZE
+			wraps := envelopes[0][len(evidence):]
 			assert(
-				len(evidence) == len(envelopes[0]) - len(wraps),
-				"expected the v2 evidence to hold no wrap",
+				len(wraps) == 2 * wrapSize,
+				fmt.tprintf("expected the v%d evidence to hold no wrap", version),
 			)
+			for index in 0 ..< 2 {
+				wrap := wraps[index * wrapSize:][:wrapSize]
+				append(&wrapped, wrap[wrapSize - KEY_WRAP_WRAPPED_KEY_SIZE:])
+			}
 		}
 		assert(len(wrapped) == 2, "expected both sides' wraps")
 		for wrap, index in wrapped {
@@ -483,7 +517,7 @@ testForgedReportsDoNotVerify :: proc(t: ^testing.T) {
 testForgedDirectReportsDoNotVerify :: proc(t: ^testing.T) {
 	_ = t
 	id := reportMessageID(1)
-	for version in ([2]u8{SEALED_ENVELOPE_VERSION, SEALED_ENVELOPE_V2_VERSION}) {
+	for version in REPORT_ENVELOPE_VERSIONS {
 		buffer := new([SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8, context.temp_allocator)
 		envelope := reportSealDirect(buffer[:], "to bob only", id, version)
 		honest := reportDirectEntry(envelope, id, id, reportDiscloseDirect(envelope, id))
@@ -505,7 +539,7 @@ testForgedDirectReportsDoNotVerify :: proc(t: ^testing.T) {
 		entry = honest
 		entry.sealed = altered
 		reportExpect(entry, .NotSigned, "a changed ciphertext")
-		if version == SEALED_ENVELOPE_V2_VERSION {
+		if version != SEALED_ENVELOPE_VERSION {
 			// Only the core is evidence: a report carries nobody's wrap.
 			entry = honest
 			entry.sealed = envelope
@@ -524,7 +558,7 @@ testForgedDirectReportsDoNotVerify :: proc(t: ^testing.T) {
 	}
 	plaintext := [4]u8{1, 2, 3, 4}
 	buffer := new([SEALED_ENVELOPE_CORE_MAX_BYTES]u8, context.temp_allocator)
-	n, err := sealEnvelopeV2(
+	n, err := sealEnvelopeV3(
 		.SenderKey,
 		aad[:],
 		plaintext[:],
@@ -535,7 +569,7 @@ testForgedDirectReportsDoNotVerify :: proc(t: ^testing.T) {
 	assert(err == .None, "expected the key envelope to seal")
 	_, isEvidence := directMessageEvidence(buffer[:n])
 	assert(!isEvidence, "expected a key envelope to be no direct message evidence")
-	envelope, _, structureErr := checkEnvelopeV2Structure(buffer[:n])
+	envelope, structureErr := checkEnvelopeV3Structure(buffer[:n])
 	assert(structureErr == .None, "expected the key envelope's structure")
 	assert(
 		verifyDirectMessageEvidence(envelope.core, fields) == .WrongKind,
@@ -543,6 +577,56 @@ testForgedDirectReportsDoNotVerify :: proc(t: ^testing.T) {
 	)
 	_, isEvidence = directMessageEvidence(nil)
 	assert(!isEvidence, "expected no bytes to be no evidence")
+}
+
+// Since protocol 49 the signed bytes commit to their message key. Bytes that alice signed with the
+// commitment to another key open for nobody: no recipient showed them, and a handler reads that
+// the key does not fit, not that she did not sign.
+@(test)
+testReportsOfAnotherCommitmentShowNoText :: proc(t: ^testing.T) {
+	_ = t
+	alice := reportUser("alice", REPORT_SENDER_ID)
+	id := reportMessageID(1)
+	otherCommitment := messageKeyCommitment(MessageKey{0 = 1})
+
+	message := new(ReportRoomMessage, context.temp_allocator)
+	sealed := reportSealRoom(message, "in the room", id, 4)
+	entry := reportRoomEntry(sealed, id, id, reportChainKey(4))
+	reportExpect(entry, .Verified, "the honest room report", "in the room")
+	roomContext := RoomMessageContext {
+		serverIdentityPublicKey = reportServerKey(),
+		roomID                  = REPORT_ROOM_ID,
+		senderUserID            = REPORT_SENDER_ID,
+		clientMessageID         = id,
+	}
+	decoded, decodeErr := decodeSealedRoomMessage(sealed)
+	assert(decodeErr == .None, "expected the room message to decode")
+	roomAAD := makeRoomMessageAAD(roomContext, decoded.header)
+	// Behind the version, the epoch, the chain ID and the index.
+	copy(sealed[1 + 8 + CHAIN_ID_SIZE + 4:], otherCommitment[:])
+	testResign(sealed, ROOM_MESSAGE_SIGNATURE_DOMAIN, roomAAD[:], alice.privateKey)
+	decoded, _ = decodeSealedRoomMessage(sealed)
+	assert(
+		decoded.commitment == otherCommitment &&
+		verifyRoomMessageSignature(decoded, roomContext, alice.publicKey) == .None,
+		"expected alice's signature over the other commitment",
+	)
+	reportExpect(entry, .WrongKey, "a room message that commits to another key")
+
+	buffer := new([SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8, context.temp_allocator)
+	envelope := reportSealDirect(buffer[:], "to bob", id)
+	entry = reportDirectEntry(envelope, id, id, reportDiscloseDirect(envelope, id))
+	reportExpect(entry, .Verified, "the honest direct report", "to bob")
+	fields := reportDirectFields(id)
+	directAAD := makeDirectMessageAAD(fields)
+	commitmentStart := SEALED_ENVELOPE_V3_HEADER_SIZE - KEY_COMMITMENT_SIZE
+	copy(entry.sealed[commitmentStart:], otherCommitment[:])
+	testResign(entry.sealed, ENVELOPE_V3_SIGNATURE_DOMAIN, directAAD[:], alice.privateKey)
+	assert(
+		verifyDirectMessageEvidence(entry.sealed, fields) == .None,
+		"expected alice's signature over the other commitment",
+	)
+	reportExpect(entry, .WrongKey, "a direct message that commits to another key")
 }
 
 // Plaintext messages: the signature covers the text and the files, and an edit's the original.
