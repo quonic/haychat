@@ -35,7 +35,7 @@ set -euo pipefail
 #               Admin invite room without joining it, renames it, changes its grants and
 #               deletes it: B, never in the room, sees admin_room_changed for each and a fresh
 #               admin_rooms without asking again.
-#   9. moderators: (protocol 46, #113) A gives B and C a role that may kick, ban, rename and
+#   9. moderators: (protocol 47, #113) A gives B and C a role that may kick, ban, rename and
 #               manage roles. B kicks D (no roles) with a reason; its ban of D without a reason
 #               is refused, the one with a reason ends D's session, and B's admin_bans names
 #               it. B is refused against C (the same rank), A (an admin) and itself, makes a

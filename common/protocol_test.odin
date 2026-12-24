@@ -185,7 +185,7 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ServerUserKeyDigests, 248},
 	// Protocol 44 (#232: the relay's drops, told to the sender).
 	{.ServerVideoDrops, 249},
-	// Protocol 46 (#113: the role hierarchy, the moderation log and the bans).
+	// Protocol 47 (#113: the role hierarchy, the moderation log and the bans).
 	{.ClientAdminMoveRole, 250},
 	{.ClientAdminListModerationLog, 251},
 	{.ServerAdminModerationLog, 252},
@@ -724,13 +724,13 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// UserSummary.encryptionKey in place of hasEncryptionKey); 44
 	// added the VideoNack datagram, VideoReceiverReportEntry's fragment counts (#223) and
 	// ServerVideoDrops (#232); 45 added ServerPermission.ManageMessages and
-	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages; 46
+	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages; 47
 	// made role management, kick, ban and rename permissions for roles, limited by rank (#113:
 	// RoleSummary.position, ClientAdminMoveRole in place of ClientAdminSaveRole.position), and
 	// added the moderation log and the bans.
 	assert(
-		protocolVersion == 46,
-		fmt.tprintf("expected protocol version 46 for the role hierarchy, got %d", protocolVersion),
+		protocolVersion == 47,
+		fmt.tprintf("expected protocol version 47 for the role hierarchy, got %d", protocolVersion),
 	)
 }
 

@@ -152,7 +152,7 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 // the message's client message ID (hex), or a moderator with $5 '' (D5): an admin, who need not
 // be a member, or since protocol 45 (#154) an account that moderates the room's messages
 // (DATABASE_MODERATES_ROOM_MESSAGES_*). The latter deletes only a message it can read, so one
-// before its From join cut is not_found like one that does not exist, and since protocol 46
+// before its From join cut is not_found like one that does not exist, and since protocol 47
 // (#113) only one of an account it outranks, or its own (outranked): a role gives no power over
 // accounts of its holder's own rank or a higher one, as with a kick or a ban.
 //

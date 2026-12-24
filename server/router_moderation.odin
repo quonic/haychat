@@ -3,7 +3,7 @@ package server
 import "../common"
 import "core:encoding/cbor"
 
-// The moderation log and the bans (protocol 46, #113; common/moderation.odin). Both are reads
+// The moderation log and the bans (protocol 47, #113; common/moderation.odin). Both are reads
 // whose right is checked in the statement (database_moderation.odin):
 //
 // - ClientAdminListModerationLog{beforeId}, admins -> ServerAdminModerationLog{beforeId,

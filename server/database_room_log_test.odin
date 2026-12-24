@@ -1360,7 +1360,7 @@ testBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 }
 
-// Protocol 46 (#113): a ban by someone who is no admin reaches the encrypted rooms like an
+// Protocol 47 (#113): a ban by someone who is no admin reaches the encrypted rooms like an
 // admin's, although they are in none of them and do not manage room members: the ban's own
 // guards decide, and the entry is the server's. A refused one touches no log.
 @(test)

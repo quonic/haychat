@@ -41,7 +41,7 @@ DATABASE_CLAIMED_ADMIN_CTE_SQL ::
 //
 // Whoever claims an account that holds the admin role is an admin from then on, which nobody
 // gave them in a client: `claimed_admin` writes it to the moderation log as an operator's grant
-// (protocol 46, #113). It happens once, since the account has a key after it.
+// (protocol 47, #113). It happens once, since the account has a key after it.
 //
 // An account created by this statement joins every Public room (protocol 15) in the same
 // statement, so it can chat as soon as it authenticates; invite rooms take only whom a member

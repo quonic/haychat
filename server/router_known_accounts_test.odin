@@ -837,7 +837,7 @@ testAdminActionsFanOutOnceWithTheirNotifications :: proc(t: ^testing.T) {
 	knownTestAnswer(&h, query, unchanged)
 	routerTestExpectNoNetworkMessage(&h, "the role announced twice")
 
-	// Protocol 46 (#113): a move goes to everyone as one list, and the notifications for the
+	// Protocol 47 (#113): a move goes to everyone as one list, and the notifications for the
 	// roles whose position it changed add nothing.
 	order := make([dynamic]common.RoleSummary)
 	append(

@@ -11,7 +11,7 @@ import "pg"
 // nothing can change between the checks and the write. A refusal changes nothing and names its
 // reason in the first column.
 //
-// Since protocol 46 (#113) kick, ban and unban, and rename are for holders of KickMembers,
+// Since protocol 47 (#113) kick, ban and unban, and rename are for holders of KickMembers,
 // BanMembers and RenameMembers too, who reach only accounts they outrank
 // (DATABASE_OUTRANKS_*). Granting and revoking admin, and restricting, stay with admins.
 //

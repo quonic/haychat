@@ -219,7 +219,7 @@ testManageMessagesDecidesWhoModeratesARoom :: proc(t: ^testing.T) {
 		{id = BOB, nickname = "bob", isOnline = true},
 		{id = CAROL, nickname = "carol", isOnline = true, isAdmin = true},
 	)
-	// ManageMessages comes from a role, and bob, who has none, ranks below it (protocol 46).
+	// ManageMessages comes from a role, and bob, who has none, ranks below it (protocol 47).
 	testApplyRoles(&state, SERVER, {"admin", {}}, {"mods", {}})
 	expect :: proc(
 		t: ^testing.T,

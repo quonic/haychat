@@ -2,7 +2,7 @@ package client
 
 import "ui"
 
-// Moderation log (admins, protocol 46, #113, moderation.odin), after Removed files: every action
+// Moderation log (admins, protocol 47, #113, moderation.odin), after Removed files: every action
 // on an account or a role, newest first. Widget IDs (server ID): admin-moderation-refresh and
 // admin-moderation-more.
 

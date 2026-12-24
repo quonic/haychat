@@ -4,7 +4,7 @@ import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
 
-// The moderation log and the ban list (protocol 46, #113).
+// The moderation log and the ban list (protocol 47, #113).
 //
 // Every action on an account or a role (grant or revoke admin, rename, kick, ban, unban,
 // restrict, and creating, editing, deleting, moving and giving roles) writes one row to

@@ -4,7 +4,7 @@ import "../common"
 import "core:strings"
 
 // Admin actions on accounts (protocol 14): grant or revoke the admin role, rename an account
-// and lock its name, kick, ban and unban. Since protocol 46 roles other than admin can hold the
+// and lock its name, kick, ban and unban. Since protocol 47 roles other than admin can hold the
 // last four (role_rank.odin). Like room management, the client only decides which controls to
 // offer (adminUserControls); the server checks the role, the rank and every guard in the
 // database (no kick or ban of yourself or of another admin, no revoke of the last admin) and
@@ -23,11 +23,11 @@ AdminRequest :: struct {
 	flag:        bool,
 	// Rename: the new name, or empty to change only the lock.
 	nickname:    string,
-	// Kick, ban and (protocol 46) unban: the reason, at most common.ADMIN_REASON_MAX_BYTES.
+	// Kick, ban and (protocol 47) unban: the reason, at most common.ADMIN_REASON_MAX_BYTES.
 	reason:      string,
 	// Protocol 23 (roles.odin). SaveRole: roleID (0 creates), roleName and permissions.
 	// DeleteRole: roleID. SetUserRoles: userID and roleIDs[:roleIDCount]. MoveRole (protocol
-	// 46): roleID, and belowRoleID, the role it will rank just below.
+	// 47): roleID, and belowRoleID, the role it will rank just below.
 	roleID:      int,
 	roleName:    string,
 	permissions: common.ServerPermissions,
@@ -385,7 +385,7 @@ State_sendAdminBanUser :: proc(
 	)
 }
 
-// Roles (protocol 23, roles.odin): admins, and since protocol 46 holders of ManageRoles for the
+// Roles (protocol 23, roles.odin): admins, and since protocol 47 holders of ManageRoles for the
 // roles below their own rank. The server checks every guard: the built-in admin role keeps its
 // name and every permission, and only the delegable permissions go to other roles. Every
 // account hears ServerRoleUpdated, ServerRoleDeleted or, for a move, ServerRoleList; holders
@@ -408,7 +408,7 @@ State_sendAdminSaveRole :: proc(
 	)
 }
 
-// Puts roleID just below belowRoleID in the order (protocol 46); admin's ID is the top.
+// Puts roleID just below belowRoleID in the order (protocol 47); admin's ID is the top.
 State_sendAdminMoveRole :: proc(state: ^State, serverID, roleID, belowRoleID: int) -> string {
 	return State_sendAdminRequest(
 		state,

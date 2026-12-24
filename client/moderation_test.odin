@@ -8,7 +8,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 
-// The moderation log and the bans on the client (protocol 46, #113, moderation.odin): decoding,
+// The moderation log and the bans on the client (protocol 47, #113, moderation.odin): decoding,
 // paging, when they are asked for and dropped, what the rows say, and the harness.
 
 MODERATION_TEST_SERVER :: 1911

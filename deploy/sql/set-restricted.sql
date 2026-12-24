@@ -14,7 +14,7 @@
 -- as after an admin's change from a client. A plain UPDATE users SET restricted = ... reaches
 -- a running server the same way; this helper also joins the Public rooms while the server is
 -- stopped, which a plain UPDATE then does not, and writes the change to the moderation log
--- (protocol 46, #113), as made by an operator: admins read it in Server settings.
+-- (protocol 47, #113), as made by an operator: admins read it in Server settings.
 --
 -- Safe to run again. It fails without changing anything when no account has that name.
 

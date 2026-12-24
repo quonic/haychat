@@ -72,7 +72,7 @@ ServerConnection :: struct {
 	hasAttachmentRemovals:     bool,
 	attachmentRemovalsHasMore: bool,
 	attachmentRemovalsPending: bool,
-	// Protocol 46 (#113, moderation.odin): the moderation log pages received, newest first, and
+	// Protocol 47 (#113, moderation.odin): the moderation log pages received, newest first, and
 	// the bans (both owned), whether a page arrived and older ones follow, and whether a request
 	// waits for its answer. adminBansStale: ask again once it is there.
 	moderationLog:             [dynamic]common.ModerationLogEntry,

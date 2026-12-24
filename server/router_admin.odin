@@ -9,7 +9,7 @@ import "core:time"
 // Admin actions on accounts (protocol 14): ClientAdminSetRole, ClientAdminRenameUser,
 // ClientAdminKickUser and ClientAdminBanUser, and the banned sign-in. Each request is checked
 // for shape here and then becomes one DatabaseAdminUserRequest, whose statement
-// (database_admin.odin) checks the requester's right (the admin role, or since protocol 46 the
+// (database_admin.odin) checks the requester's right (the admin role, or since protocol 47 the
 // action's permission and rank) and the guards in the same statement as the change. The router
 // only fans the result out:
 //
@@ -561,7 +561,7 @@ MainRouterState_handleAdminUserResult :: proc(
 	}
 
 	// The encrypted rooms a ban reached, and their log entries, go only to a requester who may
-	// see every room: a moderator (protocol 46) hears of the ban, not of the account's rooms.
+	// see every room: a moderator (protocol 47) hears of the ban, not of the account's rooms.
 	roomRequesterPeerID := u32(ROUTER_NO_PEER_ID)
 	if asking {
 		managesRooms := .ManageRoomMembers in session.permissions

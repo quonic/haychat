@@ -35,7 +35,7 @@ import "ui"
 //
 // Storage (attachments plan F4; admins), after the Admin section: admin-storage-refresh
 // (server ID). Removed files (protocol 29; admins), after Storage: admin-removals-refresh and
-// admin-removals-more (server ID). Moderation log (protocol 46; admins), after Removed files:
+// admin-removals-more (server ID). Moderation log (protocol 47; admins), after Removed files:
 // admin-moderation-refresh and admin-moderation-more (server ID), in view_moderation.odin.
 // Member logs (protocol 35, #196; admins), after the Moderation log: admin-room-logs-check (server ID), and per damaged room admin-room-log-truncate,
 // then in its confirmation admin-room-log-truncate-confirm and admin-room-log-truncate-cancel
@@ -438,7 +438,7 @@ viewServerSettings :: proc(
 			// Removed files (protocol 29, #138): the removal log, next to Storage.
 			removalsAction = viewAttachmentRemovals(state, ctx, &column, serverID)
 			_ = ui.cutTop(&column, sectionGap)
-			// Moderation log (protocol 46, #113): who did what to accounts and roles.
+			// Moderation log (protocol 47, #113): who did what to accounts and roles.
 			moderationAction = viewModerationLog(state, ctx, &column, serverID)
 			_ = ui.cutTop(&column, sectionGap)
 			// Member logs (protocol 35, #196): damaged encrypted rooms and their repair.
@@ -669,7 +669,7 @@ AdminSectionActionKind :: enum u8 {
 	CloseMemberRoles,
 	ToggleMemberRole,
 	OpenRoleEditor,
-	// Protocol 46.
+	// Protocol 47.
 	MoveRoleUp,
 	MoveRoleDown,
 	CloseRoleEditor,
@@ -835,7 +835,7 @@ viewAdminSection :: proc(
 			ui.label(ctx, line, text, ctx.theme.fgMuted)
 			ui.popClip(ctx)
 		}
-		// Protocol 46: a ban's date, who set it and the reason, for those who may lift it.
+		// Protocol 47: a ban's date, who set it and the reason, for those who may lift it.
 		if len(member.banNote) > 0 {
 			inset := ui.dp(ctx, 8) + gap
 			height := ui.wrappedTextHeight(ctx, member.banNote, column.w - inset)

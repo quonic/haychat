@@ -379,7 +379,7 @@ testMessageMenuOffersEditAndDelete :: proc(t: ^testing.T) {
 }
 
 // ManageMessages (protocol 45, #154): the menu offers Delete message… on others' messages as soon
-// as the room list grants it and stops when it goes, and (protocol 46) only on the messages of
+// as the room list grants it and stops when it goes, and (protocol 47) only on the messages of
 // people who rank below you, never an admin's; a confirmation left open sends nothing once the
 // permission is gone.
 @(test)

@@ -190,7 +190,7 @@ room removes its history.
 ## Admin Actions
 
 An admin is an account holding the `admin` server role. The server checks the role and the rules
-below in the database for every request, in the same statement as the change. Since protocol 46
+below in the database for every request, in the same statement as the change. Since protocol 47
 (#113) roles can hold **Kick people**, **Ban people**, **Rename people** and **Manage roles**: what
 their holders may do, and to whom, is in [Rank](#rank).
 
@@ -268,10 +268,10 @@ The permissions are fixed in code; there are no custom ones.
 | **Manage room members** | Add and remove members of invite rooms, see every room in the Admin section | Any role |
 | **Create invites** | Create invite codes (see [Registration](#registration)) | Any role |
 | **Approve sign-ups** | Accept or decline sign-up requests, and see every account | Any role |
-| **Manage roles** | Create, edit, order and delete the roles below one's own, and give them to people who rank below (protocol 46, see [Rank](#rank)) | Any role |
-| **Kick people** | End the sessions of people who rank below (protocol 46) | Any role |
-| **Ban people** | Ban and unban people who rank below, always with a reason for a ban, and see why accounts are banned (protocol 46). A ban also takes the person out of every encrypted room, and an unban does not bring them back | Any role |
-| **Rename people** | Rename people who rank below, and lock the name (protocol 46) | Any role |
+| **Manage roles** | Create, edit, order and delete the roles below one's own, and give them to people who rank below (protocol 47, see [Rank](#rank)) | Any role |
+| **Kick people** | End the sessions of people who rank below (protocol 47) | Any role |
+| **Ban people** | Ban and unban people who rank below, always with a reason for a ban, and see why accounts are banned (protocol 47). A ban also takes the person out of every encrypted room, and an unban does not bring them back | Any role |
+| **Rename people** | Rename people who rank below, and lock the name (protocol 47) | Any role |
 | **Manage messages** | Delete the messages of people who rank below, in every room the account is in (protocol 45, see [Deleting other people's messages](#deleting-other-peoples-messages)) | Any role |
 | Manage sign-up | Set the registration mode | The admin role only |
 
@@ -293,7 +293,7 @@ The permissions are fixed in code; there are no custom ones.
 
 ### Rank
 
-Since protocol 46 (schema migration 25, #113) the order of the roles is a **rank**. The role at the
+Since protocol 47 (schema migration 25, #113) the order of the roles is a **rank**. The role at the
 top of the list ranks highest; `admin` is always first, alone, and cannot be moved. No two roles
 share a place. An account ranks by its **highest** role, and an account without roles ranks below
 every role.
@@ -665,7 +665,7 @@ every request in the statement that makes the change
   member of the room, and in a From join room the message is from after they joined. An older one
   is refused exactly like one that does not exist, so the refusal says nothing about it.
 - They can delete only the messages of people who [rank](#rank) below them, and their own; not
-  those of an admin or of someone of the same rank (protocol 46; before it, only admins' messages
+  those of an admin or of someone of the same rank (protocol 47; before it, only admins' messages
   were out of reach). The rank that counts is the one at the time of the delete. For **Manage
   messages** granted in a room it is still the rank on the server, so holders of the same role can
   no longer delete each other's messages through such a grant.

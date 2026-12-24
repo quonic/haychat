@@ -7,7 +7,7 @@ import "core:strings"
 import "core:testing"
 import "pg"
 
-// The role hierarchy (protocol 46, migration 25, #113) against a migrated schema of its own
+// The role hierarchy (protocol 47, migration 25, #113) against a migrated schema of its own
 // (HAYCHAT_DATABASE_SQL_TEST=1): who may act on which account, what a holder of ManageRoles may
 // do to roles and to whom they may give them. What the actions leave in the moderation log is
 // database_moderation_test.odin, and the search for an escalation in several steps

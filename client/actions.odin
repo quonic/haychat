@@ -845,7 +845,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		known, _ := State_directoryUser(state, event.serverID, summary.id)
 		wasBanned := known.isBanned
 		State_userUpdated(state, event.serverID, &event.user)
-		// Protocol 46: the bans' reasons (moderation.odin), and what this account may do to
+		// Protocol 47: the bans' reasons (moderation.odin), and what this account may do to
 		// whom, now that someone's roles, its own perhaps, are others.
 		if summary.isBanned != wasBanned {
 			State_moderationBanChanged(state, event.serverID)

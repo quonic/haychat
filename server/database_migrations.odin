@@ -1596,7 +1596,7 @@ DATABASE_REMOVAL_KINDS_CHECKS ::
 	"WHERE conrelid = to_regclass('attachments') AND contype = 'c' " +
 	"AND conname = 'attachments_removal_kind_check'))"
 
-// Migration 25 (role hierarchy, protocol 46, #113).
+// Migration 25 (role hierarchy, protocol 47, #113).
 //
 // server_roles.position becomes the role's rank: the smaller, the higher.
 //

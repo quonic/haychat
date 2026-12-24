@@ -2,7 +2,7 @@ package client
 
 import "../common"
 
-// The moderation log and the bans in the headless harness (protocol 46, #113, moderation.odin):
+// The moderation log and the bans in the headless harness (protocol 47, #113, moderation.odin):
 //
 // - moderation-log [BEFORE_ID] (admins): a page of the log, answered by moderation_log.
 // - admin-bans (ban-members): the bans, answered by admin_bans.

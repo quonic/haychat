@@ -92,7 +92,7 @@ PendingDBRequestType :: enum {
 	// Video settings (video.odin, protocol 36): the startup load (no peer) and an admin's change.
 	LoadVideoSettings,
 	VideoSettings,
-	// Protocol 46 (router_moderation.odin): a page of the moderation log, and the bans.
+	// Protocol 47 (router_moderation.odin): a page of the moderation log, and the bans.
 	ModerationLog,
 	ListBans,
 }
@@ -152,7 +152,7 @@ PendingDBRequest :: struct {
 	attachmentOffset:      u64,
 	// Removals (protocol 29): the page's cursor, echoed in ServerAdminAttachmentRemovals.
 	attachmentBeforeID:    int,
-	// ModerationLog (protocol 46): the page's cursor, echoed in ServerAdminModerationLog.
+	// ModerationLog (protocol 47): the page's cursor, echoed in ServerAdminModerationLog.
 	moderationBeforeID:    int,
 	// MessageChange (protocol 30): which statement, the message, a DM's peer, and whether a
 	// room delete is moderation (no signature). sessionID and targetUserID (the requester) say
@@ -222,7 +222,7 @@ RouterPeerSession :: struct {
 	// common.ROOM_KEY_REJECTS_PER_MINUTE in the minute that started at roomKeyRejectWindow.
 	roomKeyRejectWindow:       time.Tick,
 	roomKeyRejects:            int,
-	// Protocol 46 (#113): the same for kicks, bans and unbans, at most
+	// Protocol 47 (#113): the same for kicks, bans and unbans, at most
 	// common.ADMIN_REMOVALS_PER_MINUTE.
 	adminRemovalWindow:        time.Tick,
 	adminRemovals:             int,
@@ -484,7 +484,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// an attachment step, which must finish what the storage worker started, (protocol
 		// 30) a message edit or delete, whose readers must hear of it, (#165, #166) the
 		// identity statement, which may have created an account or declined a request that
-		// others must hear of, and (protocol 46, #113) an action on an account: a kick or a ban
+		// others must hear of, and (protocol 47, #113) an action on an account: a kick or a ban
 		// that the moderation log lists must also end the account's sessions. Each carries the
 		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.

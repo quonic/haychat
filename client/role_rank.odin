@@ -2,7 +2,7 @@ package client
 
 import "../common"
 
-// Rank (protocol 46, #113): what a role other than admin may do to accounts and roles.
+// Rank (protocol 47, #113): what a role other than admin may do to accounts and roles.
 //
 // The role list is the order: RoleSummary.position, the smaller the higher, admin alone at the
 // top. An account ranks by its highest role, below every role without one. Kicking, banning,

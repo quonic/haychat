@@ -6,7 +6,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 
-// Rank on the client (protocol 46, #113, role_rank.odin): which controls a role other than admin
+// Rank on the client (protocol 47, #113, role_rank.odin): which controls a role other than admin
 // gets, by permission and rank, in the Members table, the context menus, the Roles list and
 // form and the member role picker, live; and the order of the roles.
 

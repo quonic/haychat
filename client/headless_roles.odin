@@ -13,7 +13,7 @@ import "core:strings"
 // - roles-save ROLE_ID PERMISSIONS NAME...: creates (ROLE_ID 0) or edits a role. PERMISSIONS is
 //   a comma list or `none`; a new role ranks lowest and an edit keeps the role's place. Answered
 //   by admin_result (action role-save, roleID) and role_updated on every session.
-// - roles-move ROLE_ID BELOW_ROLE_ID|top (protocol 46): puts a role just below another one, or
+// - roles-move ROLE_ID BELOW_ROLE_ID|top (protocol 47): puts a role just below another one, or
 //   just below admin. Answered by admin_result (role-move) and role_list on every session.
 // - roles-delete ROLE_ID: answered by admin_result (role-delete) and role_deleted.
 // - roles-assign USER_ID ROLE_IDS: makes a comma list (or `none`) every role of the account

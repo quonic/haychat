@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
-// The moderation log and the bans (moderation.odin, protocol 46, #113).
+// The moderation log and the bans (moderation.odin, protocol 47, #113).
 
 @(test)
 testModerationActionsArePinned :: proc(t: ^testing.T) {

@@ -6,7 +6,7 @@ import "core:fmt"
 import "core:mem"
 import "core:strings"
 
-// The moderation log and the bans (protocol 46, #113, common/moderation.odin).
+// The moderation log and the bans (protocol 47, #113, common/moderation.odin).
 //
 // - The log is admins' (Server settings → Admin → Moderation log, after Removed files):
 //   State_requestModerationLog asks for a page, newest first, and ServerConnection.moderationLog

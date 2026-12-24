@@ -148,7 +148,7 @@ ClientTransportRuntimeEventKind :: enum {
 	AttachmentRemoved,
 	AttachmentUsageReceived,
 	AttachmentRemovalsReceived,
-	// Protocol 46 (moderation.odin): ServerAdminModerationLog (moderationLog, owned) and
+	// Protocol 47 (moderation.odin): ServerAdminModerationLog (moderationLog, owned) and
 	// ServerAdminBans (adminBans, owned).
 	ModerationLogReceived,
 	AdminBansReceived,
@@ -298,7 +298,7 @@ ClientTransportRuntimeEvent :: struct {
 	attachmentRemoved:         common.ServerAttachmentRemovedPayload,
 	attachmentUsage:           common.ServerAdminAttachmentUsagePayload,
 	attachmentRemovals:        common.ServerAdminAttachmentRemovalsPayload,
-	// Protocol 46.
+	// Protocol 47.
 	moderationLog:             common.ServerAdminModerationLogPayload,
 	adminBans:                 common.ServerAdminBansPayload,
 	blobID:                    common.AttachmentBlobID,
@@ -2523,7 +2523,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 			true
 
 	case .ServerAdminModerationLog, .ServerAdminBans:
-		// Protocol 46 (moderation.odin).
+		// Protocol 47 (moderation.odin).
 		return ClientServerTransport_translateModerationPacket(transport, innerPacket)
 	case .ServerAttachmentRemoved, .ServerAdminAttachmentUsage, .ServerAdminAttachmentRemovals:
 		return ClientServerTransport_translateAttachmentModerationPacket(transport, innerPacket)

@@ -9,7 +9,7 @@ import "core:strings"
 // (context_menu.odin). They send through the protocol 14 actions in admin.odin, so the server
 // still checks the role, the rank and every guard. Since protocol 23 the section also shows to
 // holders of a delegated permission (State_hasAdminSection), with only the parts it opens: the
-// room list for ManageRooms and ManageRoomMembers; since protocol 46 (#113) the Members table
+// room list for ManageRooms and ManageRoomMembers; since protocol 47 (#113) the Members table
 // for KickMembers, BanMembers, RenameMembers and ManageRoles, each with its own control, and the
 // Roles list and form and each account's roles (roles.odin) for ManageRoles. The admin role,
 // restrictions, the registration mode, Storage, Removed files, the Moderation log, Member logs
@@ -84,7 +84,7 @@ AdminUserControls :: struct {
 	// drawn only for one.
 	isRestricted: bool,
 	restriction:  AdminControl,
-	// Protocol 23, and 46 for ManageRoles: "Roles…".
+	// Protocol 23, and 47 for ManageRoles: "Roles…".
 	roles:        AdminControl,
 }
 
@@ -94,7 +94,7 @@ ADMIN_REASON_SELF_BAN :: "You cannot ban yourself."
 ADMIN_REASON_ADMIN_KICK :: "Remove their admin role before kicking them."
 ADMIN_REASON_ADMIN_BAN :: "Remove their admin role before banning them."
 ADMIN_REASON_BANNED_GRANT :: "Unban the account before making it an admin."
-// Protocol 46: for an account that is no admin.
+// Protocol 47: for an account that is no admin.
 ADMIN_REASON_SELF_RENAME :: "Change your own name under Profile, further up."
 ADMIN_REASON_SELF_ROLES :: "You cannot change your own roles."
 ADMIN_REASON_OUTRANKED :: "They do not rank below you."
@@ -398,7 +398,7 @@ AdminMemberRow :: struct {
 	roleNames:      []string,
 	rolesOpen:      bool,
 	roleRows:       []AdminMemberRoleRow,
-	// Protocol 46: when a banned account was banned, by whom and why (moderation.odin), or "".
+	// Protocol 47: when a banned account was banned, by whom and why (moderation.odin), or "".
 	banNote:        string,
 }
 
@@ -439,7 +439,7 @@ AdminConfirmView :: struct {
 	maxBytes:     int,
 	showLock:     bool,
 	lockLabel:    string,
-	// Protocol 46: why it cannot be confirmed yet (a ban that needs a reason), or "".
+	// Protocol 47: why it cannot be confirmed yet (a ban that needs a reason), or "".
 	missing:      string,
 }
 
@@ -447,7 +447,7 @@ AdminSectionView :: struct {
 	visible:    bool,
 	note:       string,
 	// Protocol 23: which parts this account may use. Accounts are for the permissions that act on
-	// them (ADMIN_MEMBERS_PERMISSIONS, protocol 46) and Roles for ManageRoles; the room list for
+	// them (ADMIN_MEMBERS_PERMISSIONS, protocol 47) and Roles for ManageRoles; the room list for
 	// ManageRooms or ManageRoomMembers, with Members… for the latter and Create, Edit and Delete
 	// for the former. isAdmin: the parts no permission opens (Storage, Removed files, Moderation
 	// log, Member logs, Video).

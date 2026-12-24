@@ -6,7 +6,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 
-// Router tests for the moderation log and the bans (router_moderation.odin, protocol 46, #113):
+// Router tests for the moderation log and the bans (router_moderation.odin, protocol 47, #113):
 // shapes, the statements queued, and that only who asked gets an answer. What the statements
 // give to whom is database_moderation_test.odin.
 

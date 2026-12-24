@@ -10,7 +10,7 @@
 -- A running server hears of it (#75, migration 23) and tells the account's connected clients, so
 -- the controls appear without reconnecting.
 --
--- The change is in the moderation log (protocol 46, #113), as made by an operator: admins read it
+-- The change is in the moderation log (protocol 47, #113), as made by an operator: admins read it
 -- in Server settings.
 --
 -- Safe to run again. It fails without changing anything when no account has that name.

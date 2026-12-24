@@ -6,7 +6,7 @@ import "core:strings"
 
 // Roles and server permissions (protocol 23, #95). Every account lists the server's roles
 // after it connects (ClientAdminListRoles), so role names can show next to accounts; admins,
-// and since protocol 46 (#113) holders of ManageRoles for the roles below their own rank
+// and since protocol 47 (#113) holders of ManageRoles for the roles below their own rank
 // (role_rank.odin), also create, edit, order, delete and assign them from Server settings →
 // Admin → Roles. The server checks the permission, the rank and every guard (the built-in admin
 // role cannot be renamed, moved, deleted or reduced); the client only decides which controls to
@@ -454,7 +454,7 @@ State_deleteRoleEditorRole :: proc(state: ^State) -> bool {
 	return true
 }
 
-// ── The order of the roles (protocol 46) ──────────────────────────
+// ── The order of the roles (protocol 47) ──────────────────────────
 
 // Up or Down: moves roleID one place in the order. The order on screen changes with the
 // server's new list. Returns false when the role cannot move there, or, with the reason as the
@@ -600,7 +600,7 @@ AdminRoleRow :: struct {
 	permissionsLabel: string, // In the view allocator
 	builtin:          bool,
 	holders:          int,
-	// Protocol 46: the account's own highest role, whether it can manage this one, and the
+	// Protocol 47: the account's own highest role, whether it can manage this one, and the
 	// controls for that, disabled with the reason.
 	isOwn:            bool,
 	canManage:        bool,
@@ -635,7 +635,7 @@ AdminMemberRoleRow :: struct {
 	roleID: int,
 	name:   string, // Borrowed from State
 	held:   bool,
-	// Protocol 46: why it cannot be given, or "".
+	// Protocol 47: why it cannot be given, or "".
 	reason: string,
 }
 

@@ -62,7 +62,7 @@ set -euo pipefail
 #      role, ticks Create invites and Manage messages (protocol 45, #154) and creates it; SQL
 #      must find the role with those permissions. The new role ranks lowest: she picks the one
 #      above it in the list and moves it below with Alt+Down, then back with its Up button
-#      (protocol 46, #113), and bob must get both orders. After step 13 she opens #general's
+#      (protocol 47, #113), and bob must get both orders. After step 13 she opens #general's
 #      Permissions page and gives another role Manage messages there; Everyone's cell for it does nothing.
 #  13. registration (protocol 25): before the window opens, headless erin asks to sign up with
 #      an operator's code (deploy/sql/create-invite.sql) while the server is briefly in
@@ -134,7 +134,7 @@ set -euo pipefail
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
 #      her transcript (bob prints its tombstone with removedByServer true), sees no entry on an
 #      admin's message, and loses it from an open menu when the role goes.
-#      Then (protocol 46, #113) the role gets Ban people. She opens Ban… on dave, where nothing
+#      Then (protocol 47, #113) the role gets Ban people. She opens Ban… on dave, where nothing
 #      happens until a reason is written, and bans him: dave must get session_ended "banned"
 #      with the reason, and the moderation log must name her. Ban… on the admin does nothing.
 #
@@ -722,7 +722,7 @@ wait-gone "New role" 10000
 scroll-until "New role…" 760 400 -2 10000
 scroll-until "$gui_role" 760 400 2 10000
 screenshot $screenshot_dir/40-role-created.bmp
-# The order of the roles (protocol 46): $mods_role is the one above the new role. Down with the
+# The order of the roles (protocol 47): $mods_role is the one above the new role. Down with the
 # keyboard, then up again with its button.
 click-id admin-role-select 1 $mods_role_id
 key Alt+Down
@@ -1202,7 +1202,7 @@ assert-text "Copy message"
 screenshot $screenshot_dir/90-role-gone-menu.bmp
 key Escape
 assert-text "$kept_message"
-# Ban people (protocol 46): the entry appears in dave's open menu once the role holds it.
+# Ban people (protocol 47): the entry appears in dave's open menu once the role holds it.
 right-click-id dm-member 1 $user_dave
 wait-text "Ban…" 60000
 screenshot $screenshot_dir/91-moderator-member-menu.bmp

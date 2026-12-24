@@ -7,11 +7,11 @@ import "core:strings"
 
 // Roles and server permissions (protocol 23, #95). Requests are checked for shape here and
 // become one DatabaseRoleRequest, whose statement (database_roles.odin) checks the requester's
-// right (ManageRoles and its rank, protocol 46) and the guards in the same statement as the
+// right (ManageRoles and its rank, protocol 47) and the guards in the same statement as the
 // change. The router fans out:
 //
 // - ServerRoleList to the requester of ClientAdminListRoles (any authenticated account), and
-//   (protocol 46, #113) to every authenticated session when a role was moved: a move changes
+//   (protocol 47, #113) to every authenticated session when a role was moved: a move changes
 //   the position of every role, and a client must never act on half of it.
 // - ServerAdminActionResult (SaveRole, DeleteRole, MoveRole, SetUserRoles) to the session that
 //   asked; a refusal is a ServerProtocolError sentence (MainRouterState_adminRefusalMessage).
@@ -145,7 +145,7 @@ MainRouterState_handleClientAdminSaveRole :: proc(
 	)
 }
 
-// Protocol 46 (#113): a role directly below another, or below admin (the top).
+// Protocol 47 (#113): a role directly below another, or below admin (the top).
 MainRouterState_handleClientAdminMoveRole :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

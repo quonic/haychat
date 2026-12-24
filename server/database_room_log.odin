@@ -766,7 +766,7 @@ databaseExecuteServerRoomLogRemove :: proc(
 // is nil when the target was no member.
 //
 // decided (a ban) skips the requester's permission: the ban's own statement, or whoever wrote it
-// to the database (#75), has decided already. Since protocol 46 (#113) a ban's requester need
+// to the database (#75), has decided already. Since protocol 47 (#113) a ban's requester need
 // not manage the members of any room.
 @(private = "file")
 databaseServerRoomLogRemoveInTransaction :: proc(
@@ -933,7 +933,7 @@ databaseRoomLogWriteServerEntry :: proc(
 // account (a row added behind the log) changes nothing and is not listed. Each removal goes to
 // result.banRemovals for the router's fan-out. failed with failure only for a database error,
 // after which the caller rolls the whole ban back. Whether the ban may be made is decided before:
-// request.actorUserId need not manage any of the rooms (protocol 46), and is 0 for a ban made in
+// request.actorUserId need not manage any of the rooms (protocol 47), and is 0 for a ban made in
 // the database (#75, database_account_changes.odin).
 databaseRoomLogRemoveBanned :: proc(
 	conn: pg.Conn,

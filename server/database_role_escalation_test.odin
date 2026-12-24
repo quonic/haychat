@@ -9,7 +9,7 @@ import "core:strings"
 import "core:testing"
 import "pg"
 
-// A search for an escalation in several steps (protocol 46, #113): random servers in which a few
+// A search for an escalation in several steps (protocol 47, #113): random servers in which a few
 // accounts that are no admins work together and try random role and account actions, with the
 // real statements. Whatever they were allowed to do, afterwards
 //

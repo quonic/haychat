@@ -28,7 +28,7 @@ import "pg"
 // expression may name any outer alias (for example "u.id"). serverPermissionsFromMask turns the
 // mask into the wire set. testServerPermissionBitsMatchTheEnum pins the bit constants.
 //
-// Rank (protocol 46, migration 25, #113): server_roles.position, the smaller the higher, admin
+// Rank (protocol 47, migration 25, #113): server_roles.position, the smaller the higher, admin
 // always 0 and alone there, and no two roles the same. An account ranks by its highest role
 // (DATABASE_ACCOUNT_RANK_*), and acts on another only when it outranks it
 // (DATABASE_OUTRANKS_*): an admin always, anyone else when its rank is strictly higher. The
@@ -99,7 +99,7 @@ DATABASE_PERMISSION_MANAGE_ROOMS_SQL :: "1"
 DATABASE_PERMISSION_MANAGE_ROOM_MEMBERS_SQL :: "2"
 DATABASE_PERMISSION_CREATE_INVITES_SQL :: "4"
 DATABASE_PERMISSION_APPROVE_REGISTRATIONS_SQL :: "8"
-// Protocol 46 (#113); each reaches only accounts and roles below its holder's rank.
+// Protocol 47 (#113); each reaches only accounts and roles below its holder's rank.
 DATABASE_PERMISSION_MANAGE_ROLES_SQL :: "16"
 DATABASE_PERMISSION_KICK_MEMBERS_SQL :: "64"
 DATABASE_PERMISSION_BAN_MEMBERS_SQL :: "128"
@@ -290,7 +290,7 @@ DATABASE_SAVE_ROLE_SQL ::
 	"FROM decision d LEFT JOIN stored r ON true LEFT JOIN affected a ON true " +
 	"LEFT JOIN users u ON u.id = a.user_id ORDER BY a.user_id"
 
-// Protocol 46 (#113). $1 the requester, $2 the role, $3 the role it goes directly below (admin's
+// Protocol 47 (#113). $1 the requester, $2 the role, $3 the role it goes directly below (admin's
 // ID is the top). One row per role, highest first: outcome, changed (the order did), then the
 // role after the move (DATABASE_ROLE_COLUMNS_SQL order), NULL for a refusal.
 //

@@ -19,7 +19,7 @@ import "pg"
 // identity, register, create room, edit room and default room statements skip them) and
 // only accounts holding ManageMembers in a room may add them to it. Their roles' Role rooms
 // are joined like anyone else's; whoever gives them such a role must hold ManageMembers in
-// the rooms it opens (protocol 46, DATABASE_SET_USER_ROLES_SQL). D17's visibility rule, used by
+// the rooms it opens (protocol 47, DATABASE_SET_USER_ROLES_SQL). D17's visibility rule, used by
 // the user list and direct message statements, is DATABASE_USERS_MAY_MEET_* below; the direct
 // message paths that name a peer and the key fetch (#103) also use
 // DATABASE_DIRECT_PEER_KNOWN_*.
@@ -77,7 +77,7 @@ DATABASE_ACTOR_APPROVES_REGISTRATIONS_SQL ::
 
 // Whether the requester ($1) sees an account in its user list (D17): the two may meet, or the
 // requester approves registrations (admins do). Statements that act on accounts for someone who
-// is not an admin answer unknown_user otherwise (protocol 46, #113), so that nothing tells them
+// is not an admin answer unknown_user otherwise (protocol 47, #113), so that nothing tells them
 // of an account they cannot see. A scalar boolean, built as OPEN + the account ID expression +
 // CLOSE.
 DATABASE_ACTOR_SEES_OPEN_SQL ::

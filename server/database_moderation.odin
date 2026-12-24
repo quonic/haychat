@@ -3,7 +3,7 @@ package server
 import "../common"
 import "pg"
 
-// The moderation log and the bans (protocol 46, migration 25, #113; common/moderation.odin).
+// The moderation log and the bans (protocol 47, migration 25, #113; common/moderation.odin).
 //
 // moderation_log has one row per action on an account or a role. The statement that makes the
 // change writes it, in the CTE called `logged` of database_admin.odin and database_roles.odin,

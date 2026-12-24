@@ -113,7 +113,7 @@ version below therefore needs clients and servers rebuilt together.
 | 43 | Key digests and outdated accounts (#259, #260, [below](#key-digests-and-outdated-accounts-protocol-43)): `ClientFetchUserKeyDigests{userIds}` and `ServerUserKeyDigests{digests, missingUserIds, outdatedUserIds}` (wire values 247 and 248), so a sign-in no longer downloads every pinned bundle; `ServerUserKeys.outdatedUserIds`, the accounts with only a version 1 bundle (in `missingUserIds` before); and `UserSummary.encryptionKey` (`EncryptionKeyStatus`: None 0, Outdated 1, Current 2) in place of `hasEncryptionKey`. No schema migration |
 | 44 | Lost video fragments asked for again (#223) and the relay's drops told to the sender (#232, both in [Video](#video-protocol-36)): the channel 3 datagram kind `VIDEO_DATAGRAM_KIND_NACK` (`0x03`, client to server) carrying a `VideoNack`, the fragment flag `RESENT` (16), `fragmentsReceived` and `fragmentsLost` in `ClientVideoReceiverReport`, and `ServerVideoDrops` (wire value 249) with `VideoDropReason`. No schema migration |
 | 45 | Deleting other people's room messages as a permission (#154): `ServerPermission.ManageMessages` (9, [assignable](#roles-and-server-permissions-protocol-23)) and `RoomPermission.ManageMessages` (7, [for roles only](#room-permissions-and-role-rooms-protocol-24)); a [moderation delete](#editing-and-deleting-messages-protocol-30) is an admin's or a holder's. No new message type and no schema migration |
-| 46 | Role hierarchy (#113, [below](#role-hierarchy-and-moderation-log-protocol-46)): `RoleSummary.position` is the role's rank, `ServerPermission` ManageRoles 4, KickMembers 6, BanMembers 7 and RenameMembers 8 can be given to roles, `ClientAdminMoveRole` (`AdminAction.MoveRole` 14; `ClientAdminSaveRole` lost `position`), `ClientAdminListModerationLog`/`ServerAdminModerationLog` and `ClientAdminListBans`/`ServerAdminBans` (wire values 250 to 254), with schema migration 25 |
+| 47 | Role hierarchy (#113, [below](#role-hierarchy-and-moderation-log-protocol-47)): `RoleSummary.position` is the role's rank, `ServerPermission` ManageRoles 4, KickMembers 6, BanMembers 7 and RenameMembers 8 can be given to roles, `ClientAdminMoveRole` (`AdminAction.MoveRole` 14; `ClientAdminSaveRole` lost `position`), `ClientAdminListModerationLog`/`ServerAdminModerationLog` and `ClientAdminListBans`/`ServerAdminBans` (wire values 250 to 254), with schema migration 25 |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -472,8 +472,8 @@ ID, so history pagination and read markers stay stable.
   `RoomPermission.ManageMessages` in that room, from a role's grant there or from
   `ServerPermission.ManageMessages`, and membership of the room, also with the server
   permission. It deletes only what it can read, so a message from before its From join cut is
-  "Message not found" like one that does not exist, and (protocol 46) only its own messages and
-  those of accounts it [outranks](#role-hierarchy-and-moderation-log-protocol-46) ("You can only
+  "Message not found" like one that does not exist, and (protocol 47) only its own messages and
+  those of accounts it [outranks](#role-hierarchy-and-moderation-log-protocol-47) ("You can only
   delete messages of people who rank below you"). The permission allows no edit, nothing in direct
   conversations and no `ClientAdminRemoveAttachment`. Encrypted rooms work the same: the delete
   is unsigned there too. Who deleted the message is in the server's log and database only.
@@ -568,13 +568,13 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permiss
   values: ManageRooms 0, ManageRoomMembers 1, CreateInvites 2, ApproveRegistrations 3,
   ManageRoles 4, ManageRegistration 5, KickMembers 6, BanMembers 7, RenameMembers 8, and
   (protocol 45) ManageMessages 9. All but ManageRegistration can be given to a role other than
-  admin (4, 6, 7 and 8 since protocol 46). Receivers drop unknown bits.
+  admin (4, 6, 7 and 8 since protocol 47). Receivers drop unknown bits.
 - `ServerAuthSuccess.permissions` and `ServerAccountUpdated.permissions` are the account's
   effective set (every bit for an admin). `ServerAccountUpdated` now also goes out when only the
   set changed. `isAdmin` stays.
 - `RoleSummary{id, name, permissions, builtin, position}`: `builtin` is true only for `admin`,
   whose permissions read as every bit; `position` is the role's
-  [rank](#role-hierarchy-and-moderation-log-protocol-46) (since protocol 46; before, only the
+  [rank](#role-hierarchy-and-moderation-log-protocol-47) (since protocol 47; before, only the
   order of the list).
   `UserSummary.roleIds` lists every role an account holds, `admin` included.
 - `ClientAdminListRoles` (any account) is answered by `ServerRoleList`. `ClientAdminSaveRole`
@@ -592,7 +592,7 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permiss
   `ServerRoleDeleted` 186. The retired placeholders `ClientGetRoles` … `ServerRemovedRole` keep
   24..31 and are never sent.
 
-## Role hierarchy and moderation log (protocol 46)
+## Role hierarchy and moderation log (protocol 47)
 
 The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
 

@@ -194,7 +194,7 @@ State_moderatesRoomMessages :: proc(state: ^State, serverID, roomID: int) -> boo
 
 // Whether this account may moderate senderID's messages in roomID: a holder of ManageMessages
 // who is not an admin has a say only over its own and those of accounts that rank below it
-// (protocol 46, #113, State_outranks).
+// (protocol 47, #113, State_outranks).
 State_moderatesRoomMessagesOf :: proc(state: ^State, serverID, roomID, senderID: int) -> bool {
 	return(
 		State_moderatesRoomMessages(state, serverID, roomID) &&

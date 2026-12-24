@@ -568,7 +568,7 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 			.AdminTarget,
 			"Remove the admin role before banning an admin",
 		},
-		// Protocol 46 (#113): the right, the rank and the reason.
+		// Protocol 47 (#113): the right, the rank and the reason.
 		{
 			.ClientAdminKickUser,
 			kick,
@@ -664,7 +664,7 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 	}
 }
 
-// Protocol 46 (#113): what the statement and the target get as a ban's reason. One that shows
+// Protocol 47 (#113): what the statement and the target get as a ban's reason. One that shows
 // nothing is none, so that the statement can refuse it.
 @(test)
 testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
@@ -711,7 +711,7 @@ testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
 	}
 }
 
-// Protocol 46 (#113): a session may ask for ADMIN_REMOVALS_PER_MINUTE kicks, bans and unbans a
+// Protocol 47 (#113): a session may ask for ADMIN_REMOVALS_PER_MINUTE kicks, bans and unbans a
 // minute, all counted together, and the next one never reaches the database. Another session has
 // its own, and what else an admin does is not counted.
 @(test)
@@ -778,7 +778,7 @@ testMainRouterLimitsKicksAndBans :: proc(t: ^testing.T) {
 	)
 }
 
-// Protocol 46 (#113): a moderator's ban. The account that asked hears nothing about the
+// Protocol 47 (#113): a moderator's ban. The account that asked hears nothing about the
 // encrypted rooms it may not know of, only that an admin should look when one could not be
 // changed; and the target hears why, but not from whom.
 @(test)
@@ -874,7 +874,7 @@ testMainRouterModeratorBanKeepsTheRoomsToItself :: proc(t: ^testing.T) {
 	}
 }
 
-// Protocol 46 (#113): what the statement decided and logged is carried out even when whoever
+// Protocol 47 (#113): what the statement decided and logged is carried out even when whoever
 // asked is gone by then: a kick by a moderator who closes the client still ends the sessions.
 @(test)
 testMainRouterAdminKickOutlivesWhoAsked :: proc(t: ^testing.T) {

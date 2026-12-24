@@ -671,7 +671,7 @@ contextMenuAppendInviteEntries :: proc(
 // The account's roles other than admin, as one disabled line ("Roles: mods, hosts") that
 // everyone sees (protocol 23); then, for an account the directory lists, Rename…, Make admin /
 // Remove admin, Kick…, Ban… / Unban and Roles…: those this account has the permission for
-// (protocol 46), disabled where the server refuses them (buildAdminUserControls).
+// (protocol 47), disabled where the server refuses them (buildAdminUserControls).
 @(private = "file")
 contextMenuAppendAdminEntries :: proc(
 	state: ^State,

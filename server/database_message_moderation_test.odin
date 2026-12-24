@@ -338,7 +338,7 @@ testMessageModerationAgainstPostgreSQL :: proc(t: ^testing.T) {
 		{"one of two roles", twoRoles, hall, inHall, false, .Applied},
 		{"other room permissions", greeter, hall, inHall, false, .NotModerator},
 
-		// Only messages of people who rank below the moderator (protocol 46): the roles were made
+		// Only messages of people who rank below the moderator (protocol 47): the roles were made
 		// in the order server-mods, hall-mods, attic-mods, greeters, highest first.
 		{"the server permission on an admin's", serverMod, hall, chiefInHall, false, .Outranked},
 		{"the room permission on an admin's", hallMod, hall, chiefInHall, false, .Outranked},

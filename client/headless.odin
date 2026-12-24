@@ -334,7 +334,7 @@ HeadlessEventKind :: enum {
 	AttachmentUsage,
 	// Protocol 29 (#138): ServerAdminAttachmentRemovals, a page of the removal log.
 	AttachmentRemovals,
-	// Protocol 46 (#113, headless_moderation.odin): ServerAdminModerationLog, a page of the
+	// Protocol 47 (#113, headless_moderation.odin): ServerAdminModerationLog, a page of the
 	// moderation log, and ServerAdminBans.
 	ModerationLog,
 	AdminBans,
@@ -607,7 +607,7 @@ HeadlessAccountUpdatedJSON :: struct {
 
 // ServerAdminActionResult: this session's admin request succeeded. action is "role", "rename",
 // "kick" or "ban" (an unban is a ban), or (protocol 23) "role-save", "role-delete",
-// "role-assign" or (protocol 46) "role-move"; userID is the target and roleID the role a
+// "role-assign" or (protocol 47) "role-move"; userID is the target and roleID the role a
 // role-save, role-delete or role-move named.
 // Protocol 25: "invite-revoke" (inviteID), "registration-mode", "registration-decide"
 // (requestID) and "restricted" (userID).

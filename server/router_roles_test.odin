@@ -363,7 +363,7 @@ testMainRouterRoleDeleteTellsEverySessionAndTheHolders :: proc(t: ^testing.T) {
 	assert(len(drain.packets) == 6, fmt.tprintf("expected 6 packets, got %d", len(drain.packets)))
 }
 
-// Protocol 46 (#113): a move changes the position of many roles, so everyone gets the whole
+// Protocol 47 (#113): a move changes the position of many roles, so everyone gets the whole
 // list, in one message.
 @(test)
 testMainRouterRoleMoveSendsEveryoneTheList :: proc(t: ^testing.T) {
@@ -466,7 +466,7 @@ testMainRouterRoleMoveSendsEveryoneTheList :: proc(t: ^testing.T) {
 	)
 }
 
-// The sentence of every refusal a role action has since protocol 46 (#113).
+// The sentence of every refusal a role action has since protocol 47 (#113).
 @(test)
 testMainRouterRoleRefusalsSayWhy :: proc(t: ^testing.T) {
 	_ = t

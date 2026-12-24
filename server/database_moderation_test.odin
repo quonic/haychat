@@ -7,7 +7,7 @@ import "core:strings"
 import "core:testing"
 import "pg"
 
-// The moderation log and the bans (database_moderation.odin, protocol 46, #113): what each
+// The moderation log and the bans (database_moderation.odin, protocol 47, #113): what each
 // action writes, who may read it, and the pages.
 
 @(test)

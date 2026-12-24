@@ -51,7 +51,7 @@ ServerSettingsForm :: struct {
 	// The page of Admin → Storage's accounts (attachment_ui.odin), from 0.
 	storagePage:      int,
 	// Protocol 23 (roles.odin): the open role form, the role picked in the list (0 for none,
-	// protocol 46), and the member whose role picker is open (0 for none).
+	// protocol 47), and the member whose role picker is open (0 for none).
 	roleEditor:       RoleEditorForm,
 	selectedRoleID:   int,
 	// Where the picked role was last drawn: the view follows it when the keyboard moves it.
@@ -154,7 +154,7 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 		// Admin → Video's load (#237): now, then every VIDEO_LOAD_REFRESH_MS while open.
 		_ = State_requestVideoLoad(state, serverID)
 	}
-	// Admin → Moderation log and the bans' reasons (protocol 46).
+	// Admin → Moderation log and the bans' reasons (protocol 47).
 	State_moderationSettingsOpened(state, serverID)
 	return true
 }

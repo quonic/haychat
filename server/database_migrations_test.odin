@@ -1294,7 +1294,7 @@ testRoomPermissionsMigrationUpgradesVersion11AgainstPostgreSQL :: proc(t: ^testi
 	assert(accepted == "4", "expected an unencrypted Role room accepted")
 }
 
-// Migration 25 (protocol 46, #113): the roles keep the order they were shown in and get distinct
+// Migration 25 (protocol 47, #113): the roles keep the order they were shown in and get distinct
 // positions below admin's; the four permissions that were reserved for admin leave every other
 // role; everything else stays, and a role made without a position goes last.
 @(test)
