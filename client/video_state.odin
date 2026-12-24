@@ -932,7 +932,15 @@ State_videoFlushSubscriptions :: proc(state: ^State) {
 		if !sub.immediate && nowMS - sub.wantedAtMS < VIDEO_WANTED_DEBOUNCE_MS {
 			continue
 		}
-		if VideoSession_sendControl(
+		asked := sub
+		VideoSubscription_setSent(&asked, quality, nowMS)
+		// The receiver knows of a beginning before the server does, whose first keyframe may be
+		// here at once, and of an end only when it was asked for: until then the stream goes on.
+		begins := sub.forwardedSinceMS == 0
+		if begins {
+			State_videoTellReceiver(session, &asked)
+		}
+		sent := VideoSession_sendControl(
 			session,
 			VideoControlRequest {
 				kind = .Subscribe,
@@ -941,17 +949,22 @@ State_videoFlushSubscriptions :: proc(state: ^State) {
 				streamKind = sub.kind,
 				quality = quality,
 			},
-		) {
-			VideoSubscription_setSent(&sub, quality, nowMS)
+		)
+		if sent {
+			sub = asked
 			sub.immediate = false
-			VideoReceiver_setForwarded(
-				&session.receiver,
-				sub.userID,
-				sub.kind,
-				sub.forwardedSinceMS,
-			)
+		}
+		if sent != begins {
+			// An end that was asked for, or a beginning that was not after all.
+			State_videoTellReceiver(session, &sub)
 		}
 	}
+}
+
+// Tells session's receiver since when the server forwards sub's stream.
+@(private = "file")
+State_videoTellReceiver :: proc(session: ^VideoSession, sub: ^VideoSubscription) {
+	VideoReceiver_setForwarded(&session.receiver, sub.userID, sub.kind, sub.forwardedSinceMS)
 }
 
 // The key's subscription, or nil when the server lists no such stream in the voice room.

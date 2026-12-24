@@ -3,7 +3,8 @@ package screencast
 
 // The ScreenCast portal client against portalmock's mock portal on a private dbus-daemon:
 // the request and response flow, the options sent, restore tokens, a cancelled picker (by the
-// user and from our side), the session closed from the desktop, and old or missing portals.
+// user and from our side), the session closed from the desktop, and old or missing portals; and
+// against buses that never answer (client/dbusload/silentbus) or are frozen.
 // Without dbus-daemon or libdbus-1 the tests skip with a warning, unless
 // HAYCHAT_REQUIRE_SCREENCAST_TESTS=1 (check.sh sets it) makes that a failure.
 
@@ -17,6 +18,7 @@ import "core:sys/linux"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "../dbusload/silentbus"
 import "portalmock"
 
 SCREENCAST_TEST_REQUIRE_ENV :: "HAYCHAT_REQUIRE_SCREENCAST_TESTS"
@@ -358,4 +360,86 @@ testPortalReportsAMissingBus :: proc(t: ^testing.T) {
 		strings.contains(PortalInfo_message(&info), "no session bus"),
 		fmt.tprintf("want the bus named in the reason, got %q", PortalInfo_message(&info)),
 	)
+}
+
+// A share that waits for a bus, or in it, ends when the user cancels it: State_videoCloseLocal
+// joins its thread on the UI thread (#368).
+@(private = "file")
+cancelInTime :: proc(address: string, what: string) {
+	run := new(CancelRun)
+	defer free(run)
+	run.address = address
+	worker := thread.create_and_start_with_data(run, cancelRunOpen, context)
+	time.sleep(150 * time.Millisecond)
+	waiting := !sync.atomic_load(&run.done)
+	sync.atomic_store(&run.cancel, true)
+	started := time.tick_now()
+	thread.join(worker)
+	thread.destroy(worker)
+	portalClose(&run.session)
+	took := time.tick_since(started)
+	log.debugf("%s: cancelled in %v", what, took)
+	assert(waiting, fmt.tprintf("%s: portalOpen waits", what))
+	assert(took < TEST_WAIT, fmt.tprintf("%s: the cancel took %v", what, took))
+	assert(run.status == .Cancelled, fmt.tprintf("%s: want Cancelled, got %v", what, run.status))
+	message := PortalSession_message(&run.session)
+	assert(strings.contains(message, "cancelled"), fmt.tprintf("%s: got %q", what, message))
+}
+
+@(test)
+testPortalCancelEndsEveryWait :: proc(t: ^testing.T) {
+	if !screencastTestPrerequisite(t, portalmock.available(), "dbus-daemon with libdbus-1") {
+		return
+	}
+	for kind in silentbus.Kind {
+		silent: silentbus.Bus
+		silentbus.start(&silent, kind)
+		{
+			// Full leaves a thread behind (client/dbusload tests that it cleans up).
+			context.allocator = runtime.heap_allocator()
+			cancelInTime(silent.address, fmt.tprint(kind))
+		}
+		silentbus.stop(&silent)
+	}
+
+	bus: portalmock.Bus
+	if !startMock(t, &bus, portalmock.CONFIG_DEFAULT) {
+		return
+	}
+	defer portalmock.stop(&bus)
+	daemon := linux.Pid(bus.daemon.pid)
+	assert(linux.kill(daemon, .SIGSTOP) == .NONE, "the private dbus-daemon takes no signal")
+	defer _ = linux.kill(daemon, .SIGCONT)
+	cancelInTime(bus.address, "a frozen dbus-daemon")
+}
+
+@(test)
+testPortalClosesWhileTheBusStands :: proc(t: ^testing.T) {
+	bus: portalmock.Bus
+	if !startMock(t, &bus, portalmock.CONFIG_DEFAULT) {
+		return
+	}
+	defer portalmock.stop(&bus)
+	cancel := false
+	session: PortalSession
+	status := portalOpen(&session, {busAddress = bus.address, cancel = &cancel})
+	assert(
+		status == .Ok,
+		fmt.tprintf("want Ok, got %v (%s)", status, PortalSession_message(&session)),
+	)
+	assert(session.bus.cancel == nil, "the caller's flag may go once portalOpen has returned")
+	daemon := linux.Pid(bus.daemon.pid)
+	assert(linux.kill(daemon, .SIGSTOP) == .NONE, "the private dbus-daemon takes no signal")
+	started := time.tick_now()
+	stillOpen := PortalSession_poll(&session, 0)
+	portalClose(&session)
+	took := time.tick_since(started)
+	_ = linux.kill(daemon, .SIGCONT)
+	assert(stillOpen, "a bus that stands is not a session that ended")
+	assert(took < TEST_WAIT, fmt.tprintf("closing took %v", took))
+	started = time.tick_now()
+	for portalmock.snapshot(&bus).sessionCloseCalls == 0 && time.tick_since(started) < TEST_WAIT {
+		time.sleep(5 * time.Millisecond)
+	}
+	assert(portalmock.snapshot(&bus).sessionCloseCalls == 1, "the session closes when it goes on")
 }
