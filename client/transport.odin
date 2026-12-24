@@ -283,6 +283,8 @@ ClientTransportRuntimeEvent :: struct {
 	sealed:            []u8,
 	// Protocol 22: RoomChatReceived's plaintext message signature.
 	signature:         common.SignatureBytes,
+	// Protocol 54: RoomChatReceived's, in both forms.
+	signer:            common.MessageSigner,
 	roomKeyEnvelopes:  [dynamic]common.RoomKeyEnvelope,
 	roomKeyEpoch:      int,
 	roomKeyChainID:    common.ChainID,
@@ -357,7 +359,10 @@ ClientServerTransport :: struct {
 	serverHost:                string,
 	serverPort:                i32,
 	nickname:                  string,
-	clientIdentityPrivateKey:  common.IdentityPrivateKeyBytes,
+	// The key pair of this device, which signs the sign-in, and the account it is a device of
+	// (#86).
+	clientDevicePrivateKey:    common.IdentityPrivateKeyBytes,
+	clientDeviceKey:           common.DevicePublicKeyBytes,
 	clientIdentityPublicKey:   common.IdentityPublicKeyBytes,
 	clientEphemeralPrivateKey: ecdh.Private_Key,
 	clientEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
@@ -678,6 +683,7 @@ StoredDirectMessage_deinit :: proc(message: ^common.StoredDirectMessage) {
 	delete(message.timestamp)
 	common.wipeAndDeleteString(&message.content)
 	delete(message.envelope)
+	delete(message.ownWrap)
 	common.AttachmentRefs_deinit(&message.attachments)
 	common.MessageEdit_deinit(&message.lastEdit)
 	common.MessageDeletion_deinit(&message.deletion)
@@ -714,6 +720,7 @@ DirectConversationSummary_deinit :: proc(conversation: ^common.DirectConversatio
 	delete(conversation.lastTimestamp)
 	common.wipeAndDeleteString(&conversation.lastContent)
 	delete(conversation.lastEnvelope)
+	delete(conversation.lastOwnWrap)
 	common.AttachmentRefs_deinit(&conversation.lastAttachments)
 	common.MessageEdit_deinit(&conversation.lastEdit)
 	common.MessageDeletion_deinit(&conversation.lastDeletion)
@@ -784,9 +791,9 @@ ClientServerTransport_init :: proc(
 		return {}, CLIENT_INVALID_NICKNAME_MESSAGE, false
 	}
 
-	clientPrivateKey, privateKeyOK := common.identityPrivateKeyFromHex(config.private_key)
-	clientPublicKey, publicKeyOK := common.identityPublicKeyFromHex(config.public_key)
-	if !privateKeyOK || !publicKeyOK {
+	privateKey, deviceKey, accountKey, keysOK := Config_deviceKeys(config)
+	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	if !keysOK {
 		return {}, CLIENT_INVALID_IDENTITY_MESSAGE, false
 	}
 
@@ -796,8 +803,9 @@ ClientServerTransport_init :: proc(
 			serverHost               = strings.clone(server.host),
 			serverPort               = server.port,
 			nickname                 = strings.clone(nickname),
-			clientIdentityPrivateKey = clientPrivateKey,
-			clientIdentityPublicKey  = clientPublicKey,
+			clientDevicePrivateKey   = privateKey,
+			clientDeviceKey          = deviceKey,
+			clientIdentityPublicKey  = accountKey,
 			transport                = common.TransportState_init(.Client),
 			pinnedServerPublicKey    = strings.clone(server.pinned_server_public_key),
 			pinnedServerFingerprint  = strings.clone(server.pinned_server_fingerprint),
@@ -856,14 +864,6 @@ ClientServerTransport_sendENetPacket :: proc(
 	return true
 }
 
-// The key this device signs in with (protocol 50, #86). Until the client can be a device of an
-// account that has others, that is the account key.
-ClientServerTransport_deviceKey :: proc(
-	transport: ClientServerTransport,
-) -> common.DevicePublicKeyBytes {
-	return common.DevicePublicKeyBytes(transport.clientIdentityPublicKey)
-}
-
 ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) -> ([]u8, bool) {
 	transport.pendingKeysReady = false
 	transport.transport.phase = .ClientHelloSent
@@ -871,7 +871,7 @@ ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) 
 	clientHello := common.ClientHello {
 		version                  = common.protocolVersion,
 		nickname                 = transport.nickname,
-		clientDeviceKey          = ClientServerTransport_deviceKey(transport^),
+		clientDeviceKey          = transport.clientDeviceKey,
 		clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
 		clientKemPublicKey       = transport.clientKemPublicKey,
 	}
@@ -917,7 +917,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		clientHello := common.ClientHello {
 			version                  = common.protocolVersion,
 			nickname                 = transport.nickname,
-			clientDeviceKey          = ClientServerTransport_deviceKey(transport^),
+			clientDeviceKey          = transport.clientDeviceKey,
 			clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
 			clientKemPublicKey       = transport.clientKemPublicKey,
 		}
@@ -964,7 +964,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			transport.sessionID,
 			transport.authChallenge,
 			transport.nickname,
-			ClientServerTransport_deviceKey(transport^),
+			transport.clientDeviceKey,
 			transport.clientEphemeralPublicKey,
 			transport.clientKemPublicKey,
 			transport.serverIdentityPublicKey,
@@ -977,7 +977,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			},
 		)
 		clientAuthRequest, clientAuthRequestOK := common.signClientAuthRequest(
-			transport.clientIdentityPrivateKey,
+			transport.clientDevicePrivateKey,
 			clientAuthProof,
 		)
 		if !clientAuthRequestOK {
@@ -1005,7 +1005,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		serverHelloProof := common.buildServerHelloProof(
 			transport.sessionID,
 			transport.nickname,
-			ClientServerTransport_deviceKey(transport^),
+			transport.clientDeviceKey,
 			transport.clientEphemeralPublicKey,
 			transport.clientKemPublicKey,
 			transport.serverIdentityPublicKey,
@@ -1270,6 +1270,8 @@ RoomChatSend :: struct {
 	signature:       common.SignatureBytes,
 	// Protocol 27: the files the signature covers (borrowed for the send).
 	attachments:     []common.AttachmentRef,
+	// Protocol 54: the device whose signature it is.
+	signer:          common.MessageSigner,
 }
 
 // A borrowed list as the [dynamic] array a payload marshals (the temporary allocator holds the
@@ -1299,6 +1301,7 @@ ClientServerTransport_buildRoomChatPacketBytes :: proc(
 			clientMessageId = send.clientMessageID,
 			signature = send.signature,
 			attachments = attachmentRefsPayload(send.attachments),
+			signer = send.signer,
 		},
 	)
 }
@@ -1391,6 +1394,10 @@ DirectMessageSend :: struct {
 	// Protocol 27: complete references for a plaintext message (signed), blob IDs and sizes
 	// for a sealed one.
 	attachments:     []common.AttachmentRef,
+	// Protocol 54: the device whose signature it is, and for an envelope the keys that the server
+	// has and that this client leaves out on purpose (State_directRecipients).
+	signer:          common.MessageSigner,
+	leftOutKeys:     [dynamic]common.EncryptionKeyID,
 }
 
 // Direct messages share the room chat channel and the not-connected handling of every other
@@ -1409,6 +1416,8 @@ ClientServerTransport_sendDirectMessage :: proc(
 				clientMessageId = send.clientMessageID,
 				envelope = send.envelope,
 				attachments = attachmentRefsPayload(send.attachments),
+				signer = send.signer,
+				leftOutKeys = send.leftOutKeys,
 			},
 		)
 	}
@@ -1421,6 +1430,7 @@ ClientServerTransport_sendDirectMessage :: proc(
 			clientMessageId = send.clientMessageID,
 			signature = send.signature,
 			attachments = attachmentRefsPayload(send.attachments),
+			signer = send.signer,
 		},
 	)
 }
@@ -1959,6 +1969,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				clientMessageID = chatPayload.clientMessageId,
 				sealed = chatPayload.sealed,
 				signature = chatPayload.signature,
+				signer = chatPayload.signer,
 				attachments = chatPayload.attachments,
 			},
 			true
@@ -2486,6 +2497,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 					clientMessageId = payload.clientMessageId,
 					signature = payload.signature,
 					attachments = payload.attachments,
+					signer = payload.signer,
 				},
 			},
 			true
@@ -2515,6 +2527,8 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 					clientMessageId = payload.clientMessageId,
 					envelope = payload.envelope,
 					attachments = payload.attachments,
+					signer = payload.signer,
+					ownWrap = payload.ownWrap,
 				},
 			},
 			true

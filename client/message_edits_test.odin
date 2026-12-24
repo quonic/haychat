@@ -28,6 +28,7 @@ messageEditTestBridge :: proc(transport: ^ClientServerTransport, send: MessageCh
 	copied.roomEdit.content = strings.clone(send.roomEdit.content, context.temp_allocator)
 	copied.directEdit.content = strings.clone(send.directEdit.content, context.temp_allocator)
 	append(&messageEditTestSends, copied)
+	testNoteChangeSigner(send)
 	return true
 }
 
@@ -753,8 +754,6 @@ testMessageEditsAndDeletesGoOutSigned :: proc(t: ^testing.T) {
 	messageEditTestRoomMessage(&state, MESSAGE_EDIT_TEST_PEER, 61, "theirs")
 	own := messageEditTestRoomEntry(&state, 60).clientMessageId
 	serverKey, _ := testMessageSigner(&state, MESSAGE_EDIT_TEST_SERVER, MESSAGE_EDIT_TEST_SELF)
-	selfKey, selfOK := common.identityPublicKeyFromHex(state.config.public_key)
-	assert(selfOK, "expected this profile's key")
 
 	failure := State_editRoomMessage(&state, MESSAGE_EDIT_TEST_SERVER, room, 60, "mine, edited")
 	assert(
@@ -776,7 +775,7 @@ testMessageEditsAndDeletesGoOutSigned :: proc(t: ^testing.T) {
 				edit = edit.clientMessageId,
 			},
 			"mine, edited",
-			selfKey,
+			testOwnVerifyingKey(&state, MESSAGE_EDIT_TEST_SERVER, edit.signer),
 			edit.signature,
 		),
 		"expected the edit signed by this profile over the message's ID",
@@ -792,7 +791,7 @@ testMessageEditsAndDeletesGoOutSigned :: proc(t: ^testing.T) {
 				senderUserID = MESSAGE_EDIT_TEST_SELF,
 				original = own,
 			},
-			selfKey,
+			testOwnVerifyingKey(&state, MESSAGE_EDIT_TEST_SERVER, deleteSend.signer),
 			deleteSend.signature,
 		),
 		"expected the delete signed by this profile",

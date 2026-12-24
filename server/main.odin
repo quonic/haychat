@@ -293,6 +293,9 @@ RouterPeerSession :: struct {
 	// Its ClientFetchDeviceLists, and whether it confirmed its sign-in number: once.
 	deviceListFetches:         RequestBucket,
 	signInConfirmed:           bool,
+	// Protocol 54: the older encryption keys that the device says it still has (ClientHeldKeys).
+	heldKeys:                  [common.HELD_KEYS_MAX]common.EncryptionKeyID,
+	heldKeyCount:              int,
 }
 
 @(private)
@@ -1537,8 +1540,7 @@ MainRouterState_handleClientChatMessage :: proc(
 		message, valid := MainRouterState_checkSealedRoomMessage(
 			state,
 			req,
-			session.authenticatedUserID,
-			session.clientIdentityPublicKey,
+			session,
 		)
 		if !valid {
 			MainRouterState_sendProtocolError(
@@ -1560,6 +1562,8 @@ MainRouterState_handleClientChatMessage :: proc(
 			chainId         = message.header.chainID,
 			chainIndex      = int(message.header.index),
 			attachments     = req.attachments,
+			deviceKey       = session.clientDeviceKey,
+			signer          = req.signer,
 		}
 		// The request takes the decoded bytes and references; the database side frees them.
 		req.sealed = nil
@@ -1591,9 +1595,10 @@ MainRouterState_handleClientChatMessage :: proc(
 		)
 		return
 	}
-	// Protocol 22 (#90): a plaintext message is signed by the session's identity key, so no
-	// one, the server included, can write one in another account's name.
-	if !common.verifyPlaintextRoomMessage(
+	// Protocol 22 (#90): a plaintext message is signed, since protocol 54 by the session's device,
+	// so no one, the server included, can write one in another account's name.
+	signer, signerOK := RouterPeerSession_signerKey(session, req.signer)
+	if !signerOK || !common.verifyPlaintextRoomMessage(
 		common.PlaintextRoomMessageFields {
 			serverIdentityPublicKey = state.serverIdentityPublicKey,
 			roomID = req.roomId,
@@ -1601,7 +1606,7 @@ MainRouterState_handleClientChatMessage :: proc(
 			clientMessageID = req.clientMessageId,
 		},
 		req.content,
-		session.clientIdentityPublicKey,
+		signer,
 		req.signature,
 		req.attachments[:],
 	) {
@@ -1622,6 +1627,8 @@ MainRouterState_handleClientChatMessage :: proc(
 		clientMessageId = req.clientMessageId,
 		signature       = req.signature,
 		attachments     = req.attachments,
+		deviceKey       = session.clientDeviceKey,
+		signer          = req.signer,
 	}
 	req.attachments = nil
 	MainRouterState_enqueueChannelDatabaseRequest(
@@ -1642,13 +1649,12 @@ MainRouterState_handleClientChatMessage :: proc(
 // The router's check of a sealed room message (pure but for the server key): no content, a
 // set client message ID, at most SEALED_ROOM_MESSAGE_MAX_BYTES of valid structure in the version
 // clients seal today (protocol 49: only it commits to the message key; stored version 1 messages
-// are still delivered), and a signature by senderIdentityPublicKey over this server, the room,
-// senderUserID, its chain position and the client message ID. The result borrows req.sealed.
+// are still delivered), and a signature by the session's device over this server, the room, the
+// account, its chain position and the client message ID. The result borrows req.sealed.
 MainRouterState_checkSealedRoomMessage :: proc(
 	state: ^MainRouterState,
 	req: common.ClientChatMessagePayload,
-	senderUserID: int,
-	senderIdentityPublicKey: common.IdentityPublicKeyBytes,
+	session: RouterPeerSession,
 ) -> (
 	message: common.SealedRoomMessage,
 	valid: bool,
@@ -1663,15 +1669,19 @@ MainRouterState_checkSealedRoomMessage :: proc(
 	if decodeErr != .None || decoded.version != common.SEALED_ROOM_MESSAGE_VERSION {
 		return {}, false
 	}
+	signer, signerOK := RouterPeerSession_signerKey(session, req.signer)
+	if !signerOK {
+		return {}, false
+	}
 	verifyErr := common.verifyRoomMessageSignature(
 		decoded,
 		common.RoomMessageContext {
 			serverIdentityPublicKey = state.serverIdentityPublicKey,
 			roomID = req.roomId,
-			senderUserID = senderUserID,
+			senderUserID = session.authenticatedUserID,
 			clientMessageID = req.clientMessageId,
 		},
-		senderIdentityPublicKey,
+		signer,
 	)
 	return decoded, verifyErr == .None
 }
@@ -1987,6 +1997,8 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientFetchChangedDirects(pm, state, peerID, packet.payload)
 	case .ClientSyncMarks:
 		MainRouterState_handleClientSyncMarks(pm, state, peerID, packet.payload)
+	case .ClientHeldKeys:
+		MainRouterState_handleClientHeldKeys(pm, state, peerID, packet.payload)
 	case .ClientAdminSetRole:
 		MainRouterState_handleClientAdminSetRole(pm, state, peerID, packet.payload)
 	case .ClientAdminRenameUser:
@@ -2505,6 +2517,11 @@ MainRouterState_handleDatabaseResult :: proc(
 			refusal = common.ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE
 		case posted.attachmentsRefused:
 			refusal = common.ATTACHMENT_BIND_REFUSED_MESSAGE
+		case posted.signer != .Known:
+			refusal = messageSignerRefusal(
+				posted.signer,
+				common.ROOM_MESSAGE_SIGNATURE_INVALID_MESSAGE,
+			)
 		case posted.duplicate:
 			refusal = common.ROOM_MESSAGE_DUPLICATE_MESSAGE
 		case posted.notStored:
@@ -2527,6 +2544,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			clientMessageId = posted.storedMessage.clientMessageId,
 			sealed          = posted.storedMessage.sealed,
 			signature       = posted.storedMessage.signature,
+			signer          = posted.storedMessage.signer,
 			attachments     = posted.storedMessage.attachments,
 		}
 		for recipientPeerID, recipientSession in state.peerSessions {

@@ -693,14 +693,17 @@ testDirectMessageOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	id := databaseTestClientMessageID()
 	lost := outcomeSQLTestRun(
 		conn,
-		common.DatabasePostDirectMessageRequest {
-			senderId = alice.userID,
-			recipientId = bob.userID,
-			clientMessageId = id,
-			envelope = serverTestDirectEnvelope(serverKey, alice, bob, id, "sealed"),
-			serverIdentityPublicKey = serverKey,
-			senderIdentityPublicKey = alice.identityPublicKey,
-		},
+		serverTestSignedBy(
+			common.DatabasePostDirectMessageRequest {
+				senderId = alice.userID,
+				recipientId = bob.userID,
+				clientMessageId = id,
+				envelope = serverTestDirectEnvelope(serverKey, alice, bob, id, "sealed"),
+				serverIdentityPublicKey = serverKey,
+				senderIdentityPublicKey = alice.identityPublicKey,
+			},
+			alice.identityPrivateKey,
+		),
 	)
 	assert(
 		strings.contains(lost, "outcome = \"Stored\"") && strings.contains(lost, "envelope = ["),
@@ -852,20 +855,23 @@ testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL :: proc(t: ^testing.T) {
 			sent.ref = databaseTestClientMessageID()
 			sent.lost = outcomeSQLTestRun(
 				world.conn,
-				common.DatabasePostDirectMessageRequest {
-					senderId = sender.userID,
-					recipientId = recipient.userID,
-					clientMessageId = sent.ref,
-					envelope = serverTestDirectEnvelope(
-						world.serverKey,
-						sender,
-						recipient,
-						sent.ref,
-						"sealed",
-					),
-					serverIdentityPublicKey = world.serverKey,
-					senderIdentityPublicKey = sender.identityPublicKey,
-				},
+				serverTestSignedBy(
+					common.DatabasePostDirectMessageRequest {
+						senderId = sender.userID,
+						recipientId = recipient.userID,
+						clientMessageId = sent.ref,
+						envelope = serverTestDirectEnvelope(
+							world.serverKey,
+							sender,
+							recipient,
+							sent.ref,
+							"sealed",
+						),
+						serverIdentityPublicKey = world.serverKey,
+						senderIdentityPublicKey = sender.identityPublicKey,
+					},
+					sender.identityPrivateKey,
+				),
 			)
 			sent.id = outcomeSQLTestID(world.conn, "SELECT max(id)::text FROM direct_messages")
 			return
@@ -922,6 +928,7 @@ testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL :: proc(t: ^testing.T) {
 			request.chainId = common.ChainID(databaseTestClientMessageID())
 		}
 		ref := request.clientMessageId
+		request = serverTestSignedBy(request, author.identityPrivateKey)
 		return {message.id, ref, outcomeSQLTestRun(world.conn, request)}
 	}
 	lookup :: proc(world: World, room: common.UnknownOutcomeKind, sent: Sent) -> string {

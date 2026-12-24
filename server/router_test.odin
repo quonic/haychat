@@ -272,7 +272,7 @@ routerTestSignedChat :: proc(
 			clientMessageID = clientMessageID,
 		},
 		content,
-		identityKey,
+		serverTestSigningKey(identityKey),
 	)
 	assert(ok, "expected the test room message to sign")
 	return common.ClientChatMessagePayload {
@@ -280,6 +280,7 @@ routerTestSignedChat :: proc(
 		content = content,
 		clientMessageId = clientMessageID,
 		signature = signature,
+		signer = serverTestSigner(identityKey),
 	}
 }
 
@@ -1017,11 +1018,18 @@ testMainRouterRefusesUnsignedRoomChat :: proc(t: ^testing.T) {
 	edited.content = "hellO"
 	otherRoom := signed
 	otherRoom.roomId = 2
+	// Not told who signed, as before protocol 54, and another's signature under the own name.
+	noSigner := signed
+	noSigner.signer = {}
+	byOther := routerTestSignedChat(&h, otherKey, 1, 42, "hello")
+	byOther.signer = signed.signer
 	cases := [?]common.ClientChatMessagePayload {
 		unsigned,
 		noID,
 		edited,
 		otherRoom,
+		noSigner,
+		byOther,
 		// Signed for another account, and by a key that is not the session's.
 		routerTestSignedChat(&h, senderKey, 1, 43, "hello"),
 		routerTestSignedChat(&h, otherKey, 1, 42, "hello"),

@@ -228,6 +228,7 @@ testOutdatedWrapsAreRefusedByNameAgainstPostgreSQL :: proc(t: ^testing.T) {
 			serverIdentityPublicKey = NAMED_KEYS_TEST_SERVER_KEY,
 			senderIdentityPublicKey = sender.identityPublicKey,
 		}
+		request = serverTestSignedBy(request, sender.identityPrivateKey)
 		defer IPC__database_query_request_deinit(request)
 		response := databaseExecuteRequest(conn, request)
 		assert(response.success, fmt.tprintf("expected the post to run: %s", response.message))
@@ -258,6 +259,7 @@ testOutdatedWrapsAreRefusedByNameAgainstPostgreSQL :: proc(t: ^testing.T) {
 			serverIdentityPublicKey = NAMED_KEYS_TEST_SERVER_KEY,
 			senderIdentityPublicKey = sender.identityPublicKey,
 		}
+		request = serverTestSignedBy(request, sender.identityPrivateKey)
 		defer IPC__database_query_request_deinit(request)
 		response := databaseExecuteRequest(conn, request)
 		assert(response.success, fmt.tprintf("expected the edit to run: %s", response.message))

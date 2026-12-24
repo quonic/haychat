@@ -839,10 +839,18 @@ cryptoBenchDirectSealAs :: proc(
 		n, err = sealDirectMessage(
 			fields,
 			CRYPTO_BENCH_MESSAGE,
-			fixture.encryption[sender].publicKey,
-			&fixture.kem[sender].encapsulation,
-			fixture.encryption[recipient].publicKey,
-			&fixture.kem[recipient].encapsulation,
+			{
+				{
+					fields.senderUserID,
+					fixture.encryption[sender].publicKey,
+					&fixture.kem[sender].encapsulation,
+				},
+				{
+					fields.recipientUserID,
+					fixture.encryption[recipient].publicKey,
+					&fixture.kem[recipient].encapsulation,
+				},
+			},
 			fixture.identityPrivate[sender],
 			dst,
 		)
@@ -1600,6 +1608,21 @@ testCryptoSizes :: proc(t: ^testing.T) {
 			2769,
 		},
 	)
+	// What one device downloads of it (protocol 54): the core and its own wrap with its position
+	// and its path. 10 wraps are five devices on each side.
+	for wraps in ([?][2]int{{2, 1651}, {3, 1683}, {4, 1683}, {10, 1747}}) {
+		n := cryptoBenchSenderKeySealOnce(fixture, wraps[0], 3)
+		all := fixture.envelope[n - wraps[0] * ENVELOPE_V3_WRAP_SIZE:n]
+		own := directMessageWrapAt(all, 0, context.temp_allocator)
+		append(
+			&checks,
+			CryptoSizeCheck {
+				fmt.tprintf("DirectMessage v3 for one device, %d wraps", wraps[0]),
+				n - len(all) + len(own),
+				wraps[1],
+			},
+		)
+	}
 	append(
 		&checks,
 		CryptoSizeCheck {

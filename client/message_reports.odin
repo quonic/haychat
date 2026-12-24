@@ -214,6 +214,8 @@ MessageReportVersion :: struct {
 	fileCount:       int, // The message's files; only the original version carries them
 	signature:       common.SignatureBytes,
 	sealed:          []u8,
+	signer:          common.MessageSigner, // Protocol 54: the device whose signature it is
+	ownWrap:         []u8, // Borrowed, and only until messageKey is there
 	messageKey:      common.MessageKey,
 }
 
@@ -289,7 +291,7 @@ State_messageReportBlocked :: proc(
 @(private = "file")
 MessageReportSourceKeys :: struct {
 	server:    common.IdentityPublicKeyBytes,
-	sender:    common.IdentityPublicKeyBytes,
+	sender:    common.KnownDeviceLists, // Borrowed
 	recipient: common.IdentityPublicKeyBytes,
 }
 
@@ -298,7 +300,7 @@ MessageReportSourceKeys :: struct {
 @(private = "file")
 messageReportAddVersion :: proc(
 	source: ^MessageReportSource,
-	keys: MessageReportSourceKeys,
+	keys: ^MessageReportSourceKeys,
 	version: MessageReportVersion,
 	attachments: [dynamic]common.AttachmentRef,
 ) {
@@ -310,6 +312,7 @@ messageReportAddVersion :: proc(
 		clientMessageId            = version.clientMessageID,
 		signature                  = version.signature,
 		sealed                     = version.sealed,
+		signer                     = version.signer,
 		messageKey                 = version.messageKey,
 		recipientIdentityPublicKey = keys.recipient,
 		attachments                = attachments,
@@ -323,7 +326,7 @@ messageReportAddVersion :: proc(
 	} else {
 		entry.recipientId = source.readerID
 	}
-	finding := common.checkMessageReport(entry, keys.server, keys.sender)
+	finding := common.checkMessageReport(entry, keys.server, &keys.sender)
 	defer common.MessageReportFinding_deinit(&finding)
 	if finding.verdict != .Verified || finding.content != version.text {
 		return
@@ -333,6 +336,7 @@ messageReportAddVersion :: proc(
 	copied.at = strings.clone(version.at)
 	copied.text = strings.clone(version.text)
 	copied.sealed = nil
+	copied.ownWrap = nil
 	if len(version.sealed) > 0 {
 		copied.sealed = make([]u8, len(version.sealed))
 		copy(copied.sealed, version.sealed)
@@ -348,7 +352,7 @@ State_messageReportDisclose :: proc(
 	state: ^State,
 	source: MessageReportSource,
 	open: DirectOpenKeys,
-	sender: common.IdentityPublicKeyBytes,
+	sender: common.KnownDeviceLists,
 	version: ^MessageReportVersion,
 ) -> bool {
 	if len(version.sealed) == 0 {
@@ -365,7 +369,8 @@ State_messageReportDisclose :: proc(
 		)
 		return keyOK
 	}
-	if !open.hasOwnKeyPair {
+	signedBy := messageSignedBy(sender, version.signer)
+	if !open.hasOwnKeyPair || signedBy.verdict != .Check {
 		return false
 	}
 	opened, err := common.openDirectMessage(
@@ -374,7 +379,7 @@ State_messageReportDisclose :: proc(
 			serverIdentityPublicKey = open.serverIdentityPublicKey,
 			senderUserID = source.senderID,
 			recipientUserID = source.readerID,
-			senderIdentityPublicKey = sender,
+			senderIdentityPublicKey = sender.accountKey,
 			recipientIdentityPublicKey = open.ownIdentityPublicKey,
 			clientMessageID = version.clientMessageID,
 		},
@@ -382,6 +387,8 @@ State_messageReportDisclose :: proc(
 		open.ownKeyPair,
 		ownKEMKey = open.ownKEMKey,
 		disclosedKey = &version.messageKey,
+		own = common.directMessageOwnWrap(version.ownWrap),
+		signer = signedBy.key,
 	)
 	common.SealedDirectMessagePlaintext_deinit(&opened)
 	if err != .None {
@@ -434,6 +441,7 @@ State_messageReportSource :: proc(
 			text            = entry.content,
 			signature       = entry.signature,
 			sealed          = entry.sealed,
+			signer          = entry.signer,
 		}
 		source.senderID = entry.senderId
 		view, lastEdit, editCount = &entry.edit, entry.lastEdit, entry.editCount
@@ -446,6 +454,8 @@ State_messageReportSource :: proc(
 			text            = entry.content,
 			signature       = entry.signature,
 			sealed          = entry.envelope,
+			signer          = entry.signer,
+			ownWrap         = entry.ownWrap,
 		}
 		source.senderID = entry.senderId
 		view, lastEdit, editCount = &entry.edit, entry.lastEdit, entry.editCount
@@ -456,12 +466,11 @@ State_messageReportSource :: proc(
 	source.shown = view.shownEditID > 0 ? view.shownEditClientID : source.original
 	source.complete = editCount == 0 || (view.editsLoaded && len(view.edits) >= editCount)
 
-	sender, hasSender := State_messageSenderIdentity(
+	sender, hasSender := State_senderDevices(
 		state,
 		serverID,
 		kind == .Room ? conversationID : 0,
 		source.senderID,
-		open,
 	).?
 	if !hasSender {
 		MessageReportSource_deinit(&source)
@@ -473,7 +482,7 @@ State_messageReportSource :: proc(
 		recipient = open.ownIdentityPublicKey,
 	}
 	if State_messageReportDisclose(state, source, open, sender, &original) {
-		messageReportAddVersion(&source, keys, original, attachments)
+		messageReportAddVersion(&source, &keys, original, attachments)
 	}
 	crypto.zero_explicit(&original.messageKey, size_of(original.messageKey))
 	for edit, index in view.edits {
@@ -482,7 +491,7 @@ State_messageReportSource :: proc(
 		}
 		version := messageReportEditVersion(edit, edit.content, index + 1)
 		if State_messageReportDisclose(state, source, open, sender, &version) {
-			messageReportAddVersion(&source, keys, version, nil)
+			messageReportAddVersion(&source, &keys, version, nil)
 		}
 		crypto.zero_explicit(&version.messageKey, size_of(version.messageKey))
 	}
@@ -492,7 +501,7 @@ State_messageReportSource :: proc(
 	   MessageReportSource_version(&source, lastEdit.clientMessageId) == nil {
 		version := messageReportEditVersion(lastEdit, view.shownContent, editCount)
 		if State_messageReportDisclose(state, source, open, sender, &version) {
-			messageReportAddVersion(&source, keys, version, nil)
+			messageReportAddVersion(&source, &keys, version, nil)
 		}
 		crypto.zero_explicit(&version.messageKey, size_of(version.messageKey))
 	}
@@ -517,6 +526,8 @@ messageReportEditVersion :: proc(
 		text = text,
 		signature = edit.signature,
 		sealed = edit.sealed,
+		signer = edit.signer,
+		ownWrap = edit.ownWrap,
 	}
 }
 
@@ -553,6 +564,7 @@ State_reportMessage :: proc(
 			reason = trimmed,
 			signature = version.signature,
 			sealed = version.sealed,
+			signer = version.signer,
 		},
 	}
 	defer crypto.zero_explicit(&send.report.messageKey, size_of(send.report.messageKey))
@@ -568,7 +580,7 @@ State_reportMessage :: proc(
 
 // What this client found out about a report by itself.
 MessageReportCheck :: enum u8 {
-	Pending, // The sender's key is being fetched
+	Pending, // The sender's key, device or device list is being fetched
 	Verified, // The sender signed the text in the row
 	NotVerified, // MessageReportRow.verdict says why
 	CannotCheck, // No key of the sender to check it with
@@ -580,6 +592,9 @@ MessageReportRow :: struct {
 	entry:        common.MessageReportEntry,
 	check:        MessageReportCheck,
 	verdict:      common.MessageReportVerdict,
+	device:       MessageDeviceView, // Verified: what is said of the device that signed it
+	// NotVerified, because nobody has heard of the device yet: checked again when keys change.
+	noDevice:     bool,
 	checkedWith:  common.IdentityPublicKeyBytes,
 	text:         string,
 	files:        [dynamic]MessageFile,
@@ -599,6 +614,8 @@ MessageReportRow_clearFinding :: proc(row: ^MessageReportRow) {
 	MessageFiles_deinit(&row.files)
 	row.filesChanged = false
 	row.verdict = .None
+	row.device = {}
+	row.noDevice = false
 	row.checkedWith = {}
 }
 
@@ -1123,7 +1140,7 @@ State_messageReportCheckRow :: proc(state: ^State, serverID: int, row: ^MessageR
 	MessageReportRow_clearFinding(row)
 	keys := State_directOpenKeys(state, serverID)
 	defer DirectOpenKeys_wipe(&keys)
-	identity, known := State_directIdentityFor(state, serverID, keys, row.entry.senderId).?
+	sender, known := State_accountDevices(state, serverID, row.entry.senderId).?
 	if !keys.ready || !known {
 		mayArrive :=
 			!keys.ready ||
@@ -1132,15 +1149,33 @@ State_messageReportCheckRow :: proc(state: ^State, serverID: int, row: ^MessageR
 		row.check = mayArrive ? .Pending : .CannotCheck
 		return
 	}
-	finding := common.checkMessageReport(row.entry, keys.serverIdentityPublicKey, identity)
+	finding := common.checkMessageReport(row.entry, keys.serverIdentityPublicKey, &sender)
 	defer common.MessageReportFinding_deinit(&finding)
 	row.verdict = finding.verdict
-	row.checkedWith = identity
+	row.checkedWith = sender.accountKey
+	if finding.verdict == .WaitingForLists {
+		if State_messageSignerWaits(state, serverID, row.entry.senderId, row.entry.signer) {
+			row.check = .Pending
+			return
+		}
+		// The server has nothing to say about that device, so it is nobody's.
+		row.verdict = .NotSigned
+		row.noDevice = true
+	}
 	if finding.verdict != .Verified {
 		row.check = .NotVerified
 		return
 	}
 	row.check = .Verified
+	#partial switch finding.signer {
+	case .RemovedDevice:
+		row.device = {.Removed, finding.device.removedAt}
+	case .AccountKeyRemoved:
+		row.device = {.AccountKeyRemoved, finding.device.removedAt}
+	}
+	// isKept in every conversation: a removed device is always said, whatever the server's date,
+	// because somebody is judged by it.
+	messageDeviceSettle(&row.device, row.entry.versionAt, isLive = false, isKept = true)
 	row.text = finding.content
 	finding.content = ""
 	if len(row.entry.sealed) == 0 {
@@ -1166,7 +1201,7 @@ State_messageReportsKeysChanged :: proc(state: ^State, serverID: int) {
 		for &row in list.rows {
 			identity, _ := State_directIdentityFor(state, serverID, keys, row.entry.senderId).?
 			settled := row.check == .Verified || row.check == .NotVerified
-			if settled && identity == row.checkedWith {
+			if settled && identity == row.checkedWith && !row.noDevice {
 				continue
 			}
 			before := row.check

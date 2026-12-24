@@ -197,11 +197,7 @@ ServerE2EEState_waitsForDigest :: proc(e2ee: ^ServerE2EEState, user: E2EEUser) -
 		return false
 	}
 	pin, hasPin := KeyStore_pin(&e2ee.store, user.userID)
-	if !hasPin {
-		return false
-	}
-	sealing := KeyPin_sealingBundle(pin)
-	return sealing != nil && sealing.kemKey != nil
+	return hasPin && KeyPin_sealingKeysLoaded(pin)
 }
 
 // Sends the requests for what is wanted and not on its way yet, unless a pause holds them back:

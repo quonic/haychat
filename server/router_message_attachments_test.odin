@@ -53,11 +53,12 @@ routerAttachmentTestChat :: proc(
 			clientMessageID = chat.clientMessageId,
 		},
 		content,
-		identityKey,
+		serverTestSigningKey(identityKey),
 		refs,
 	)
 	assert(ok, "expected the room message with attachments to sign")
 	chat.signature = signature
+	chat.signer = serverTestSigner(identityKey)
 	attachments^ = make([dynamic]common.AttachmentRef, context.temp_allocator)
 	append(attachments, ..refs)
 	chat.attachments = attachments^
@@ -291,7 +292,12 @@ testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
 		clientMessageID         = clientMessageID,
 	}
 	refs[0].width, refs[0].height = 1, 65_535
-	signature, ok := common.signPlaintextDirectMessage(fields, "", senderKey, refs[:1])
+	signature, ok := common.signPlaintextDirectMessage(
+		fields,
+		"",
+		serverTestSigningKey(senderKey),
+		refs[:1],
+	)
 	assert(ok, "expected the direct message with a picture's size to sign")
 	list := make([dynamic]common.AttachmentRef, context.temp_allocator)
 	append(&list, refs[0])
@@ -299,6 +305,7 @@ testMainRouterChecksDirectMessageAttachments :: proc(t: ^testing.T) {
 		recipientUserId = 43,
 		clientMessageId = clientMessageID,
 		signature       = signature,
+		signer          = serverTestSigner(senderKey),
 		attachments     = list,
 	}
 	// Without the list the empty content is invalid; with another list the signature fails.

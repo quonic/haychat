@@ -13,8 +13,9 @@ protocol 52 the v3 plaintext signatures and the sealed plaintext of a picture wi
 protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 wraps; for
 protocol 43 the digest of a version 2 bundle; for protocol 49 the name of an encryption key, the
 hash tree over an envelope's wraps, the commitment to a message key, a version 3 direct message
-envelope and a version 2 room message), and the key backup file of client/key_backup.odin (#84),
-with argon2id checked against RFC 9106, with Python's `cryptography` package (OpenSSL), not with
+envelope and a version 2 room message; for protocol 54 a direct message for several devices,
+signed by one, with what the server hands another), and the key backup file of
+client/key_backup.odin (#84), with argon2id checked against RFC 9106, with Python's `cryptography` package (OpenSSL), not with
 the Odin code. ML-KEM-768 is written out below from FIPS 203 and checked against NIST ACVP vectors
 (dev/tools/acvp-ml-kem-768.json). The Odin tests (common/e2ee_test.odin,
 common/voice_e2ee_test.odin, common/video_e2ee_test.odin, common/attachment_e2ee_test.odin and
@@ -35,10 +36,12 @@ Every input is derived from a label with SHA-256, so the vectors need no randomn
 For several devices per account (#86) it also makes a device list, its hash and tag, device
 signatures, the version 3 key bundle, the account's key digest, the additional data of the key
 envelopes that name the log's hash, and a member log of format 2. common/device_list_test.odin,
-common/device_signature_test.odin and common/room_log_devices_test.odin compare them.
+common/device_signature_test.odin and common/room_log_devices_test.odin compare them,
+common/message_signer_test.odin the direct message for several devices.
 
 For the client's message cache (#85) it makes a storage.key file and a cache file with a message,
-its edit, a direct message and a removal, which client/message_cache_format_test.odin compares.
+its edit, a direct message and a removal, and the bodies of two records that a device signed.
+client/message_cache_format_test.odin compares them.
 """
 
 import hashlib
@@ -676,7 +679,9 @@ def tree_vectors():
 
 # Envelope version 3: version 2 with a wrap that names its recipient's key and the tree's root in
 # place of the directory. The wrap key's derivation is version 2's.
-def direct_message_v3_vector():
+def direct_message_v3(test, recipients, sign):
+    """The core and the wraps of "hello, bob" from alice, for recipients (user ID, X25519 key, name
+    of the ML-KEM key), signed with sign(bytes). test names its random inputs."""
     client_message_id = label_bytes("haychat-e2ee-test-dm-client-message-id", 16)
     aad = (
         b"haychat-dm-v1"
@@ -687,27 +692,23 @@ def direct_message_v3_vector():
         + BOB_PUBLIC
         + client_message_id
     )
-    message_key = label_bytes("haychat-e2ee-test-dm-v3-message-key")
-    ephemeral_private = label_bytes("haychat-e2ee-test-dm-v3-ephemeral")
-    nonce = label_bytes("haychat-e2ee-test-dm-v3-nonce", 24)
+    message_key = label_bytes(f"haychat-e2ee-test-{test}-message-key")
+    ephemeral_private = label_bytes(f"haychat-e2ee-test-{test}-ephemeral")
+    nonce = label_bytes(f"haychat-e2ee-test-{test}-nonce", 24)
     ephemeral_public = x25519_public(ephemeral_private)
     kind = 1
     kem_algorithm = 1
 
-    recipients = []
-    for user_id, encryption_public, name in (
-        (BOB_ID, BOB_ENCRYPTION_PUBLIC, "bob"),
-        (ALICE_ID, ALICE_ENCRYPTION_PUBLIC, "alice"),
-    ):
+    named = []
+    for user_id, encryption_public, name in recipients:
         kem_public, _ = kem_key(name)
-        recipients.append(
-            (user_id, key_id(encryption_public, kem_public), encryption_public, kem_public)
-        )
-    recipients.sort(key=lambda recipient: recipient[:2])
+        key_name = key_id(encryption_public, kem_public)
+        named.append((user_id, key_name, encryption_public, kem_public))
+    named.sort(key=lambda recipient: recipient[:2])
     wraps = []
-    for index, (user_id, name, encryption_public, kem_public) in enumerate(recipients):
+    for index, (user_id, name, encryption_public, kem_public) in enumerate(named):
         kem_secret, kem_ciphertext = mlkem_encaps(
-            kem_public, label_bytes(f"haychat-e2ee-test-dm-v3-kem-{index}")
+            kem_public, label_bytes(f"haychat-e2ee-test-{test}-kem-{index}")
         )
         wrap_key = hkdf_sha256(
             kem_secret + x25519(ephemeral_private, encryption_public),
@@ -725,9 +726,18 @@ def direct_message_v3_vector():
     body = xchacha_seal(message_key, nonce, pad(cbor_content("hello, bob")), aad)
     core = bytes([3, kind, kem_algorithm]) + ephemeral_public + u16(len(wraps)) + tree_root(wraps)
     core += key_commitment(message_key) + nonce + u32(len(body)) + body
-    core += ALICE_PRIVATE.sign(b"haychat-e2ee-envelope-v3" + aad + core)
-    assert len(core) + 2 * 1152 == 2769
-    show("KAT_DM_V3_KEY_COMMITMENT", key_commitment(message_key))
+    core += sign(b"haychat-e2ee-envelope-v3" + aad + core)
+    assert len(core) == 465
+    return core, wraps, key_commitment(message_key)
+
+
+def direct_message_v3_vector():
+    recipients = [
+        (BOB_ID, BOB_ENCRYPTION_PUBLIC, "bob"),
+        (ALICE_ID, ALICE_ENCRYPTION_PUBLIC, "alice"),
+    ]
+    core, wraps, commitment = direct_message_v3("dm-v3", recipients, ALICE_PRIVATE.sign)
+    show("KAT_DM_V3_KEY_COMMITMENT", commitment)
     show("KAT_DM_V3_ENVELOPE", core + b"".join(wraps))
 
 
@@ -1435,6 +1445,35 @@ def device_signature_vectors():
     show("KAT_DEVICE_KEY_DIGEST", hashlib.sha256(data).digest())
 
 
+def direct_message_devices_vector():
+    """alice's phone writes to bob (protocol 54): a wrap for two devices on each side, and what the
+    server hands bob's phone, which is the wrap's position, the wrap and its path to the root."""
+
+    def phone(name):
+        return x25519_public(label_bytes(f"haychat-e2ee-test-{name}-encryption"))
+
+    recipients = [
+        (ALICE_ID, ALICE_ENCRYPTION_PUBLIC, "alice"),
+        (ALICE_ID, phone("alice-phone"), "alice-phone"),
+        (BOB_ID, BOB_ENCRYPTION_PUBLIC, "bob"),
+        (BOB_ID, phone("bob-phone"), "bob-phone"),
+    ]
+    name = device_list_hash(ALICE_LIST)[:16]
+    core, wraps, _ = direct_message_v3(
+        "dm-devices",
+        recipients,
+        lambda body: device_sign(ALICE_PHONE_PRIVATE, ALICE_PUBLIC, [name], body),
+    )
+    bobs = key_id(phone("bob-phone"), kem_key("bob-phone")[0])
+    position = [wrap[:16] for wrap in wraps].index(i64(BOB_ID) + bobs)
+    own = u16(position) + wraps[position] + b"".join(tree_path(position, wraps))
+    assert len(own) == 2 + 1152 + 2 * 32
+    show("KAT_DEVICE_MESSAGE_SIGNER", hashlib.sha256(ALICE_PHONE_PUBLIC).digest()[:8] + name)
+    show("KAT_DEVICE_MESSAGE_CORE", core)
+    show("KAT_DEVICE_MESSAGE_ENVELOPE_HASH", hashlib.sha256(core + b"".join(wraps)).digest())
+    show("KAT_DEVICE_MESSAGE_OWN_WRAP_HASH", hashlib.sha256(own).digest())
+
+
 def key_aad_v2_vectors():
     """The additional data of the key envelopes, which name the hash of the room's log."""
     log_hash = label_bytes("haychat-e2ee-test-log-hash")
@@ -1519,6 +1558,16 @@ def cache_message_body(number, evidence_kind, evidence, original=None):
     return body + u32(len(evidence)) + evidence
 
 
+def message_cache_device_vectors():
+    """The bodies of two records signed by a device (kinds 4 and 5, protocol 54): a room message
+    that this computer first saw after the device was removed, and an edit of a direct message."""
+    name = device_list_hash(ALICE_LIST)[:16]
+    marked = ALICE_LAPTOP_PUBLIC + bytes([0x80 | 1]) + name + b"the sealed message"
+    show("KAT_MESSAGE_CACHE_ROOM_DEVICE_BODY", cache_message_body(4, 4, marked))
+    direct = ALICE_PHONE_PUBLIC + bytes([0]) + BOB_PUBLIC + b"the signed core"
+    show("KAT_MESSAGE_CACHE_DIRECT_DEVICE_BODY", cache_message_body(5, 5, direct, original=4))
+
+
 def message_cache_vectors(room_message):
     """A whole room file: a message, its edit, a direct message's record (which no room file has,
     for its layout) and the erasure of the first two, before anything is overwritten."""
@@ -1586,6 +1635,8 @@ def main():
     key_aad_v2_vectors()
     room_log_devices_vectors()
     message_cache_vectors(room_message)
+    direct_message_devices_vector()
+    message_cache_device_vectors()
 
 
 if __name__ == "__main__":

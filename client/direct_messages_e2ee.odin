@@ -33,6 +33,11 @@ DIRECT_SETTING_UP_TEXT :: "Setting up encryption…"
 DIRECT_UNDECRYPTABLE_TEXT :: "This message could not be decrypted"
 // Protocol 49 (UnknownWrapKey): the wrap names a key of this account that is not this profile's.
 DIRECT_UNKNOWN_KEY_TEXT :: "This message was sealed to a key this device no longer has."
+// Protocol 54 (NoWrapForRecipient, #86): the message is this account's, but not for this device.
+// The sender alone decides which devices it is for.
+DIRECT_NOT_FOR_DEVICE_TEXT ::
+	"This message was not encrypted for this computer. Either it is from before the computer was " +
+	"on this account, or the sender left the computer out."
 DIRECT_OPENING_TEXT :: "Opening encrypted message…"
 DIRECT_FALLBACK_LABEL :: "Unencrypted: the server can read this"
 DIRECT_FALLBACK_SEND_LABEL :: "Send unencrypted"
@@ -110,6 +115,10 @@ State_directIdentityFor :: proc(
 // its sender (#82): an unsigned one, one whose signature does not verify against the pin, and
 // an envelope that fails at or before its signature check are Hidden.
 //
+// Protocol 54 (#86): senderAccount says which of the sender's devices may have signed it. A message
+// by a device or with a list that is not known here is Pending with security.device Waiting, and
+// says nothing until that is here (State_directSignerSettle).
+//
 // Protocol 27: when files is set it receives the message's checked files (owned) once it is
 // Signed or Encrypted (attachments.odin): a plaintext message's references verified by its v2
 // signature, or the list inside the seal compared with the outer one (changed when they differ).
@@ -117,7 +126,8 @@ State_directIdentityFor :: proc(
 // openedOut, when set, receives what the message cache keeps of an opened envelope; wipe it.
 openDirectMessageContent :: proc(
 	keys: DirectOpenKeys,
-	senderIdentity, recipientIdentity: Maybe(common.IdentityPublicKeyBytes),
+	senderAccount: Maybe(common.KnownDeviceLists),
+	recipientIdentity: Maybe(common.IdentityPublicKeyBytes),
 	message: common.StoredDirectMessage,
 	allocator := context.allocator,
 	files: ^MessageFilesResult = nil,
@@ -131,11 +141,19 @@ openDirectMessageContent :: proc(
 	if message.deleted {
 		return "", {protection = .Signed}
 	}
-	sender, hasSender := senderIdentity.?
+	account, hasSender := senderAccount.?
+	sender := account.accountKey
+	signedBy: MessageSignedBy
+	if keys.ready && hasSender {
+		signedBy = messageSignedBy(account, message.signer)
+	}
 	if len(message.envelope) > 0 {
 		recipient, hasRecipient := recipientIdentity.?
 		if !keys.ready || !hasSender || !hasRecipient {
 			return "", {protection = .Pending}
+		}
+		if signedBy.verdict != .Check {
+			return "", directSignerSecurity(signedBy)
 		}
 		aadFields := common.DirectMessageAADFields {
 			serverIdentityPublicKey    = keys.serverIdentityPublicKey,
@@ -145,14 +163,19 @@ openDirectMessageContent :: proc(
 			recipientIdentityPublicKey = recipient,
 			clientMessageID            = message.clientMessageId,
 		}
-		if !keys.hasOwnKeyPair {
+		if !keys.hasOwnKeyPair || signedBy.device.state == .Waiting {
 			// Without a key of its own the client cannot open anything, but it still tells a
-			// message its sender signed from one the server made up.
-			verifyErr := common.verifyDirectMessageEnvelope(message.envelope, aadFields)
+			// message its sender signed from one the server made up. Since protocol 54 the server
+			// hands out the signed core alone.
+			evidence, _ := common.directMessageEvidence(message.envelope)
+			verifyErr := common.verifyDirectMessageEvidence(evidence, aadFields, signedBy.key)
 			if verifyErr != .None {
 				return "", directEnvelopeSecurity(verifyErr)
 			}
-			return "", {protection = .Failed, failure = .OwnKey}
+			if signedBy.device.state == .Waiting {
+				return "", {protection = .Pending, device = signedBy.device}
+			}
+			return "", {protection = .Failed, failure = .OwnKey, device = signedBy.device}
 		}
 		messageKey: common.MessageKey
 		defer crypto.zero_explicit(&messageKey, size_of(messageKey))
@@ -164,6 +187,8 @@ openDirectMessageContent :: proc(
 			allocator,
 			keys.ownKEMKey,
 			&messageKey,
+			common.directMessageOwnWrap(message.ownWrap),
+			signedBy.key,
 		)
 		if err == .None && plaintext.hasReplaces {
 			// #76 M2: an edit's envelope presented as a new message is not a message.
@@ -172,7 +197,11 @@ openDirectMessageContent :: proc(
 			err = .BadPlaintext
 		}
 		if err != .None {
-			return "", directEnvelopeSecurity(err)
+			security = directEnvelopeSecurity(err)
+			if security.protection == .Failed {
+				security.device = signedBy.device
+			}
+			return "", security
 		}
 		content = plaintext.content
 		plaintext.content = ""
@@ -189,15 +218,21 @@ openDirectMessageContent :: proc(
 				messageKey           = messageKey,
 				identityKey          = sender,
 				recipientIdentityKey = recipient,
+				signedBy             = signedBy.key,
 			}
 		}
-		return content, {protection = .Encrypted}
+		return content, {protection = .Encrypted, device = signedBy.device}
 	}
 	if message.signature == {} {
 		return "", {protection = .Hidden, failure = .Unsigned}
 	}
 	if !keys.ready || !hasSender {
 		return strings.clone(message.content, allocator), {protection = .Pending}
+	}
+	if signedBy.verdict != .Check {
+		security = directSignerSecurity(signedBy)
+		return security.protection == .Pending ? strings.clone(message.content, allocator) : "",
+			security
 	}
 	verified := common.verifyPlaintextDirectMessage(
 		common.PlaintextDirectMessageFields {
@@ -207,17 +242,59 @@ openDirectMessageContent :: proc(
 			clientMessageID = message.clientMessageId,
 		},
 		message.content,
-		sender,
+		signedBy.key,
 		message.signature,
 		message.attachments[:],
 	)
 	if !verified {
 		return "", {protection = .Hidden, failure = .BadSignature}
 	}
+	content = strings.clone(message.content, allocator)
+	if signedBy.device.state == .Waiting {
+		return content, {protection = .Pending, device = signedBy.device}
+	}
 	if files != nil {
 		files.files = messageFilesFromPlain(message.attachments[:])
 	}
-	return strings.clone(message.content, allocator), {protection = .Signed}
+	return content, {protection = .Signed, device = signedBy.device}
+}
+
+// What a message is whose signature was not looked at yet, or never will be (messageSignedBy).
+directSignerSecurity :: proc(signedBy: MessageSignedBy) -> DirectMessageSecurity {
+	if signedBy.verdict == .Refused {
+		return {protection = .Hidden, failure = .Device}
+	}
+	return {protection = .Pending, device = signedBy.device}
+}
+
+// After openDirectMessageContent: asks the server for what a Pending message by a device or with a
+// list that is not known here waits for, or settles it as Hidden when nothing more can come. One by
+// a removed device is marked or not (messageDeviceSettle). A conversation that was ever encrypted
+// counts as a whole: its devices sign plaintext only after "Send without encryption", so one by a
+// removed device is more likely the server's work than a message from before.
+State_directSignerSettle :: proc(
+	state: ^State,
+	serverID, peerUserID, senderID: int,
+	signer: common.MessageSigner,
+	timestamp: string,
+	isLive, isSealed: bool,
+	security: ^DirectMessageSecurity,
+) {
+	if security.protection == .Pending && security.device.state == .Waiting {
+		if !State_messageSignerWaits(state, serverID, senderID, signer) {
+			security^ = {
+				protection = .Hidden,
+				failure    = .Device,
+			}
+		}
+		return
+	}
+	messageDeviceSettle(
+		&security.device,
+		timestamp,
+		isLive,
+		isKept = isSealed || State_directConversationEncrypted(state, serverID, peerUserID),
+	)
 }
 
 // What an envelope that did not open is (#82): Failed ("could not be decrypted") only when
@@ -238,11 +315,13 @@ State_openDirectEntry :: proc(
 	serverID: int,
 	keys: DirectOpenKeys,
 	message: common.StoredDirectMessage,
+	isLive := false,
 ) -> DirectMessageEntry {
 	withoutContent := message
 	withoutContent.content = ""
 	entry := DirectMessageEntry {
 		message = StoredDirectMessage_clone(withoutContent),
+		isLive  = isLive,
 	}
 	State_directOpenContent(state, serverID, keys, &entry, message)
 	// Protocol 30: the tombstone, or the latest edit once the message itself is shown.
@@ -284,12 +363,28 @@ State_directOpenContent :: proc(
 	content: string
 	content, entry.security = openDirectMessageContent(
 		keys,
-		State_directIdentityFor(state, serverID, keys, message.senderId),
+		State_accountDevices(state, serverID, message.senderId),
 		State_directIdentityFor(state, serverID, keys, message.recipientId),
 		message,
 		files = &files,
 		openedOut = &opened,
 	)
+	State_directSignerSettle(
+		state,
+		serverID,
+		directMessagePeerUserID(message, keys.ownUserID),
+		message.senderId,
+		message.signer,
+		message.timestamp,
+		entry.isLive,
+		len(message.envelope) > 0,
+		&entry.security,
+	)
+	if entry.security.protection == .Hidden {
+		wipeString(content)
+		delete(content)
+		content = ""
+	}
 	wipeString(entry.content)
 	delete(entry.content)
 	entry.content = content
@@ -338,16 +433,34 @@ State_openDirectPreview :: proc(
 		envelope        = entry.lastEnvelope,
 		signature       = entry.lastSignature,
 		attachments     = entry.lastAttachments,
+		signer          = entry.lastSigner,
+		ownWrap         = entry.lastOwnWrap,
 	}
 	opened: MessageFilesResult
 	defer MessageFiles_deinit(&opened.files)
 	content, security := openDirectMessageContent(
 		keys,
-		State_directIdentityFor(state, serverID, keys, message.senderId),
+		State_accountDevices(state, serverID, message.senderId),
 		State_directIdentityFor(state, serverID, keys, message.recipientId),
 		message,
 		files = &opened,
 	)
+	State_directSignerSettle(
+		state,
+		serverID,
+		entry.peerUserId,
+		message.senderId,
+		message.signer,
+		entry.lastTimestamp,
+		false,
+		len(message.envelope) > 0,
+		&security,
+	)
+	if security.protection == .Hidden {
+		wipeString(content)
+		delete(content)
+		content = ""
+	}
 	DirectConversationEntry_setFiles(entry, opened.files[:], opened.changed)
 	if !entry.lastDeleted {
 		State_pictureNoteOwnMessage(state, serverID, selfUserID, message, security.protection)
@@ -377,6 +490,9 @@ State_directEntryOpened :: proc(
 		if security.waitsCache {
 			return
 		}
+		if security.device.state == .Waiting {
+			return // Asked for when it was checked (State_messageSignerWaits)
+		}
 		info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
 		if info.state == .Unknown {
 			ids := [1]int{peerUserID}
@@ -400,6 +516,7 @@ State_directMarkEncrypted :: proc(state: ^State, serverID, peerUserID: int) {
 	}
 	if KeyStore_markConversationEncrypted(&e2ee.store, peerUserID) {
 		State_e2eeSaveStore(state, e2ee)
+		State_directRemovedDevicesMark(state, serverID, peerUserID)
 	}
 }
 
@@ -418,7 +535,7 @@ State_directReopenPending :: proc(state: ^State, serverID: int) {
 		peerUserID := conversation.peerUserID
 		for entryIndex in 0 ..< len(conversation.messages) {
 			entry := &conversation.messages[entryIndex]
-			if entry.security.protection != .Pending {
+			if !directMayOpenNow(entry.security) {
 				continue
 			}
 			State_directOpenContent(state, serverID, keys, entry, entry.message)
@@ -442,7 +559,7 @@ State_directReopenPending :: proc(state: ^State, serverID: int) {
 		}
 	}
 	for &entry in state.serverDirectCaches[cacheIndex].conversations {
-		if entry.security.protection != .Pending {
+		if !directMayOpenNow(entry.security) {
 			continue
 		}
 		State_openDirectPreview(state, serverID, keys, &entry)
@@ -458,6 +575,16 @@ State_directReopenPending :: proc(state: ^State, serverID: int) {
 			State_directMarkEncrypted(state, serverID, entry.peerUserId)
 		}
 	}
+}
+
+// Whether a message may say more after keys or lists arrived: one that waits, and one by a device
+// that nobody had heard of when it was settled.
+@(private = "file")
+directMayOpenNow :: proc(security: DirectMessageSecurity) -> bool {
+	return(
+		security.protection == .Pending ||
+		(security.protection == .Hidden && security.failure == .Device) \
+	)
 }
 
 // What a message is when its sender's key can never be checked: its signature cannot be
@@ -522,7 +649,7 @@ State_directClearQueueStatus :: proc(state: ^State, serverID: int) {
 	index := ServerDirectCache_conversationCacheIndex(cache^, peerUserID)
 	if index >= 0 &&
 	   len(cache.caches[index].queued) > 0 &&
-	   State_e2eePeerKeyInfo(state, serverID, peerUserID).canEncrypt {
+	   State_directKeyInfo(state, serverID, peerUserID).canEncrypt {
 		State_clearChatStatus(state)
 	}
 }
@@ -532,7 +659,7 @@ State_directClearQueueStatus :: proc(state: ^State, serverID: int) {
 // How a message to a peer goes out now (pure).
 DirectSendMode :: enum u8 {
 	Encrypt,
-	Queue, // The peer's key is still being fetched, or a device list of theirs
+	Queue, // The peer's keys are still being fetched, or a device list of theirs, or this account's
 	Plaintext, // Encryption is not possible and the user turned the switch on
 	Blocked, // Encryption is not possible; the composer says why
 }
@@ -559,7 +686,7 @@ State_directCanSend :: proc(state: ^State, serverID, peerUserID: int) -> bool {
 		State_serverDirectCache(state, serverID),
 		peerUserID,
 	)
-	info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
+	info := State_directKeyInfo(state, serverID, peerUserID)
 	return directSendMode(info, conversation.fallbackOn) != .Blocked
 }
 
@@ -612,7 +739,7 @@ State_sendDirectMessageTo :: proc(
 		return false
 	}
 
-	info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
+	info := State_directKeyInfo(state, serverID, peerUserID)
 	switch directSendMode(info, conversation.fallbackOn) {
 	case .Queue:
 		// Refused now if it could never be sent sealed, rather than once the key is there.
@@ -637,8 +764,7 @@ State_sendDirectMessageTo :: proc(
 		wipeBytes(conversation.draft[:])
 		clear(&conversation.draft)
 		State_clearChatStatus(state)
-		ids := [1]int{peerUserID}
-		State_e2eeRequestUserKeys(state, serverID, ids[:])
+		State_directRequestKeys(state, serverID, peerUserID)
 		State_directNote(state, .Queued, serverID, peerUserID, 0, len(attachments))
 		return true
 	case .Blocked:
@@ -689,15 +815,15 @@ State_directSend :: proc(
 	if transportIndex < 0 || selfUserID <= 0 || !storeOK {
 		return false, NOT_CONNECTED_MESSAGE
 	}
-	identityPrivateKey, privateOK := common.identityPrivateKeyFromHex(state.config.private_key)
-	defer crypto.zero_explicit(&identityPrivateKey, size_of(identityPrivateKey))
-	ownIdentity, publicOK := common.identityPublicKeyFromHex(state.config.public_key)
-	if !privateOK || !publicOK {
-		return false, "This profile has no valid identity key"
+	signingKey, signingError := State_messageSigningKey(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
+	if len(signingError) > 0 {
+		return false, signingError
 	}
 	send := DirectMessageSend {
 		recipientUserID = peerUserID,
 		clientMessageID = clientMessageID,
+		signer          = common.MessageSigningKey_signer(signingKey),
 	}
 	if !common.clientMessageIDIsSet(clientMessageID) &&
 	   !common.generateRandomBytes(send.clientMessageID[:]) {
@@ -719,32 +845,23 @@ State_directSend :: proc(
 	}
 	send.attachments = refs
 	if info.canEncrypt {
-		keyPair, _, keyOK := Config_encryptionKey(state.config)
-		defer common.EncryptionKeyPair_wipe(&keyPair)
-		ownKEMKey, ownKEMOK := Config_kemEncapsulationKey(state.config)
-		// canEncrypt says the pin's ML-KEM key is in memory (protocol 40).
-		peerKEMKey := State_e2eePeerKEMKeyLoaded(state, serverID, peerUserID)
-		if !keyOK || !ownKEMOK {
-			return false, "This profile has no valid encryption key"
-		}
-		if peerKEMKey == nil {
+		sealing, sealingOK := State_directRecipients(state, serverID, peerUserID)
+		if !sealingOK {
 			return false, "Could not encrypt the message"
 		}
+		send.leftOutKeys = DirectRecipients_leftOutPayload(&sealing)
 		n, err := common.sealDirectMessage(
 			common.DirectMessageAADFields {
 				serverIdentityPublicKey = e2ee.store.serverPublicKey,
 				senderUserID = selfUserID,
 				recipientUserID = peerUserID,
-				senderIdentityPublicKey = ownIdentity,
+				senderIdentityPublicKey = signingKey.accountKey,
 				recipientIdentityPublicKey = info.identityPublicKey,
 				clientMessageID = send.clientMessageID,
 			},
 			content,
-			keyPair.publicKey,
-			ownKEMKey,
-			info.encryptionPublicKey,
-			peerKEMKey,
-			identityPrivateKey,
+			sealing.recipients[:],
+			signingKey,
 			envelope[:],
 			entries,
 		)
@@ -761,7 +878,7 @@ State_directSend :: proc(
 				clientMessageID = send.clientMessageID,
 			},
 			content,
-			identityPrivateKey,
+			signingKey,
 			refs,
 		)
 		if !signOK {
@@ -817,7 +934,7 @@ State_directFlushQueued :: proc(state: ^State, serverID: int) {
 			continue
 		}
 		peerUserID := conversation.peerUserID
-		info := State_e2eePeerKeyInfo(state, serverID, peerUserID)
+		info := State_directKeyInfo(state, serverID, peerUserID)
 		switch directSendMode(info, false) {
 		case .Queue:
 			continue
@@ -900,15 +1017,10 @@ State_directRequestQueuedKeys :: proc(state: ^State, serverID: int) {
 	if cacheIndex < 0 {
 		return
 	}
-	peers := make([dynamic]int, 0, 4)
-	defer delete(peers)
 	for conversation in state.serverDirectCaches[cacheIndex].caches {
 		if len(conversation.queued) > 0 {
-			append(&peers, conversation.peerUserID)
+			State_directRequestKeys(state, serverID, conversation.peerUserID)
 		}
-	}
-	if len(peers) > 0 {
-		State_e2eeRequestUserKeys(state, serverID, peers[:])
 	}
 	State_directFetchOpenPeerKey(state, serverID)
 	State_directKeysChanged(state, serverID)
@@ -923,8 +1035,8 @@ State_directFetchOpenPeerKey :: proc(state: ^State, serverID: int) {
 		return
 	}
 	peerUserID := state.selected_dm_peer_id
-	if State_e2eePeerKeyInfo(state, serverID, peerUserID).blockReason == .Pending {
-		State_e2eeRequestUserKeys(state, serverID, {peerUserID})
+	if State_directKeyInfo(state, serverID, peerUserID).blockReason == .Pending {
+		State_directRequestKeys(state, serverID, peerUserID)
 	}
 }
 

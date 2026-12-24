@@ -106,22 +106,25 @@ heldRouterDelete :: proc(
 		senderUserID            = 42,
 		original                = original,
 	}
+	signingKey := serverTestSigningKey(test.senderKey)
 	signed: bool
 	if direct {
 		payload := common.ClientDeleteDirectMessagePayload {
 			peerUserId              = 43,
 			messageId               = 700,
 			originalClientMessageId = original,
+			signer                  = serverTestSigner(test.senderKey),
 		}
-		payload.signature, signed = common.signDirectMessageDelete(fields, test.senderKey)
+		payload.signature, signed = common.signDirectMessageDelete(fields, signingKey)
 		routerTestSendSealed(h, &test.transports[0], 1, .ClientDeleteDirectMessage, payload)
 	} else {
 		payload := common.ClientDeleteRoomMessagePayload {
 			roomId                  = 1,
 			messageId               = 700,
 			originalClientMessageId = original,
+			signer                  = serverTestSigner(test.senderKey),
 		}
-		payload.signature, signed = common.signRoomMessageDelete(fields, test.senderKey)
+		payload.signature, signed = common.signRoomMessageDelete(fields, signingKey)
 		routerTestSendSealed(h, &test.transports[0], 1, .ClientDeleteRoomMessage, payload)
 	}
 	assert(signed, "expected the delete signed")

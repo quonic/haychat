@@ -351,6 +351,15 @@ findDeviceByTag :: proc(
 	return device, found
 }
 
+// The account key's own entry in the merged lists. Without a list it is the only device.
+KnownDeviceLists_accountDevice :: proc(known: ^KnownDeviceLists) -> DeviceEntry {
+	accountDevice := DevicePublicKeyBytes(known.accountKey)
+	if index, found := deviceEntryIndex(known.devices[:], accountDevice); found {
+		return known.devices[index]
+	}
+	return accountKeyDevice(known.accountKey)
+}
+
 // Whether deviceKey is one of the account's devices, and whether it may still sign for it. A sixth
 // active device may: only sealing and signing in are limited to the devices that count.
 deviceStatus :: proc(

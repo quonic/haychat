@@ -147,6 +147,7 @@ ReportTestMessage :: struct {
 	content:        string,
 	signature:      common.SignatureBytes,
 	sealed:         []u8,
+	signer:         common.MessageSigner,
 	key:            common.MessageKey,
 }
 
@@ -165,11 +166,13 @@ reportTestPostRoom :: proc(
 			clientMessageID = request.clientMessageId,
 		},
 		content,
-		sender.privateKey,
+		serverTestSigningKey(sender.privateKey),
 	)
 	assert(ok, "expected the message signed")
 	request.signature = signature
+	request = serverTestSignedBy(request, sender.privateKey)
 	return ReportTestMessage {
+		signer = request.signer,
 		kind = .Room,
 		conversationID = room,
 		messageID = reportTestStoreRoom(world, request),
@@ -226,7 +229,7 @@ reportTestSealRoom :: proc(
 		common.RoomMessageHeader{epoch = 1, chainID = chainID, index = u32(index)},
 		key,
 		plaintext[:length],
-		sender.privateKey,
+		serverTestSigningKey(sender.privateKey),
 		buffer,
 	)
 	assert(err == .None, fmt.tprintf("expected the message to seal, got %v", err))
@@ -245,17 +248,21 @@ reportTestPostSealedRoom :: proc(
 	sealed, key, chainID := reportTestSealRoom(world, room, sender, content, id, index)
 	messageID := reportTestStoreRoom(
 		world,
-		common.DatabasePostRoomChatMessageRequest {
-			roomId = room,
-			senderId = sender.id,
-			clientMessageId = id,
-			sealed = sealed,
-			epoch = 1,
-			chainId = chainID,
-			chainIndex = index,
-		},
+		serverTestSignedBy(
+			common.DatabasePostRoomChatMessageRequest {
+				roomId = room,
+				senderId = sender.id,
+				clientMessageId = id,
+				sealed = sealed,
+				epoch = 1,
+				chainId = chainID,
+				chainIndex = index,
+			},
+			sender.privateKey,
+		),
 	)
 	return ReportTestMessage {
+		signer = serverTestSigner(sender.privateKey),
 		kind = .Room,
 		conversationID = room,
 		messageID = messageID,
@@ -289,9 +296,20 @@ reportTestDirectKey :: proc(
 	sender, recipient: ReportTestAccount,
 	id: common.ClientMessageID,
 	envelope: []u8,
+	signedByDevice := true, // false for a message from before protocol 54
 ) -> (
 	key: common.MessageKey,
 ) {
+	signer: Maybe(common.VerifyingKey)
+	if signedByDevice {
+		device, deviceOK := common.messageSignerKeyOfDevice(
+			serverTestSigner(sender.privateKey),
+			sender.publicKey,
+			common.DevicePublicKeyBytes(sender.publicKey),
+		)
+		assert(deviceOK, "expected the sender's device to have the signer's tag")
+		signer = device
+	}
 	opened, err := common.openDirectMessage(
 		envelope,
 		reportTestDirectFields(world, sender, recipient, id),
@@ -300,6 +318,7 @@ reportTestDirectKey :: proc(
 		context.temp_allocator,
 		recipient.keys.kemDecapsulation,
 		&key,
+		signer = signer,
 	)
 	assert(err == .None, fmt.tprintf("expected the recipient to open the message, got %v", err))
 	common.SealedDirectMessagePlaintext_deinit(&opened, context.temp_allocator)
@@ -318,11 +337,11 @@ reportTestSealDirect :: proc(
 	n, err := common.sealDirectMessage(
 		reportTestDirectFields(world, sender, recipient, id),
 		content,
-		sender.keys.encryption.publicKey,
-		sender.keys.kemEncapsulation,
-		recipient.keys.encryption.publicKey,
-		recipient.keys.kemEncapsulation,
-		sender.privateKey,
+		{
+			{sender.id, sender.keys.encryption.publicKey, sender.keys.kemEncapsulation},
+			{recipient.id, recipient.keys.encryption.publicKey, recipient.keys.kemEncapsulation},
+		},
+		serverTestSigningKey(sender.privateKey),
 		buffer,
 		replaces = original,
 	)
@@ -339,6 +358,7 @@ reportTestPostDirect :: proc(
 ) -> ReportTestMessage {
 	id := databaseTestClientMessageID()
 	message := ReportTestMessage {
+		signer         = serverTestSigner(sender.privateKey),
 		kind           = .Direct,
 		conversationID = sender.id,
 		original       = id,
@@ -351,6 +371,7 @@ reportTestPostDirect :: proc(
 		serverIdentityPublicKey = world.serverKey,
 		senderIdentityPublicKey = sender.publicKey,
 	}
+	request = serverTestSignedBy(request, sender.privateKey)
 	if sealed {
 		request.envelope = reportTestSealDirect(world, sender, recipient, content, id)
 		evidence, evidenceOK := common.directMessageEvidence(request.envelope)
@@ -366,7 +387,7 @@ reportTestPostDirect :: proc(
 				clientMessageID = id,
 			},
 			content,
-			sender.privateKey,
+			serverTestSigningKey(sender.privateKey),
 		)
 		assert(ok, "expected the message signed")
 		request.content = content
@@ -425,6 +446,8 @@ reportTestEdit :: proc(
 		clientMessageId         = edited.version,
 		senderIdentityPublicKey = sender.publicKey,
 	}
+	request = serverTestSignedBy(request, sender.privateKey)
+	signingKey := serverTestSigningKey(sender.privateKey)
 	switch {
 	case message.sealed == nil:
 		fields := common.MessageChangeFields {
@@ -436,9 +459,9 @@ reportTestEdit :: proc(
 		}
 		ok: bool
 		if message.kind == .Room {
-			edited.signature, ok = common.signRoomMessageEdit(fields, content, sender.privateKey)
+			edited.signature, ok = common.signRoomMessageEdit(fields, content, signingKey)
 		} else {
-			edited.signature, ok = common.signDirectMessageEdit(fields, content, sender.privateKey)
+			edited.signature, ok = common.signDirectMessageEdit(fields, content, signingKey)
 		}
 		assert(ok, "expected the edit signed")
 		edited.content = content
@@ -526,6 +549,7 @@ reportTestFile :: proc(
 			content = message.content,
 			signature = message.signature,
 			sealed = message.sealed,
+			signer = message.signer,
 			serverIdentityPublicKey = world.serverKey,
 		},
 	)
@@ -680,6 +704,7 @@ reportTestExpectEvidence :: proc(
 		string(entry.sealed) == string(message.sealed) &&
 		entry.content == message.content &&
 		entry.signature == message.signature &&
+		entry.signer == message.signer &&
 		entry.messageKey == message.key &&
 		entry.clientMessageId == message.version &&
 		entry.originalClientMessageId == message.original &&
@@ -692,7 +717,10 @@ reportTestExpectEvidence :: proc(
 		fmt.tprintf("%s: expected messageDeleted %v", what, deleted),
 		loc,
 	)
-	finding := common.checkMessageReport(entry, world.serverKey, sender.publicKey)
+	known := common.KnownDeviceLists {
+		accountKey = sender.publicKey,
+	}
+	finding := common.checkMessageReport(entry, world.serverKey, &known)
 	defer common.MessageReportFinding_deinit(&finding)
 	assert(
 		finding.verdict == expected,
@@ -1087,8 +1115,8 @@ testMessageReportEvidenceAgainstPostgreSQL :: proc(t: ^testing.T) {
 	reportTestExpectEvidence(world, admin.id, carol, early, .NotSigned, "another sender's name")
 }
 
-// A direct message's envelope as an earlier or a later client seals it: version 1, 2 or 3, with a
-// wrap for each of recipients, and the key that opens it.
+// A direct message's envelope as an earlier client sealed it: version 1, 2 or 3, signed by the
+// account's key itself, with a wrap for each of recipients, and the key that opens it.
 @(private = "file")
 reportTestSealVersion :: proc(
 	world: ReportTestWorld,
@@ -1106,21 +1134,20 @@ reportTestSealVersion :: proc(
 	assert(ok, "expected the plaintext to encode")
 	aad := common.makeDirectMessageAAD(reportTestDirectFields(world, sender, recipient, id))
 	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
-	seal := common.sealEnvelopeV3
-	if version != 3 {
-		seal = version == 1 ? common.sealEnvelope : common.sealEnvelopeV2
+	n: int
+	err: common.E2EEError
+	text, private := plaintext[:length], sender.privateKey
+	switch version {
+	case 1:
+		n, err = common.sealEnvelope(.DirectMessage, aad[:], text, recipients, private, buffer)
+	case 2:
+		n, err = common.sealEnvelopeV2(.DirectMessage, aad[:], text, recipients, private, buffer)
+	case:
+		n, err = common.sealEnvelopeV3(.DirectMessage, aad[:], text, recipients, private, buffer)
 	}
-	n, err := seal(
-		.DirectMessage,
-		aad[:],
-		plaintext[:length],
-		recipients,
-		sender.privateKey,
-		buffer,
-	)
 	assert(err == .None, fmt.tprintf("expected version %d to seal, got %v", version, err))
 	envelope = buffer[:n]
-	return envelope, reportTestDirectKey(world, sender, recipient, id, envelope)
+	return envelope, reportTestDirectKey(world, sender, recipient, id, envelope, false)
 }
 
 // A report of a direct message keeps the envelope without its wraps, whatever its version and
@@ -1146,8 +1173,9 @@ testReportEnvelopeCoreSQLAgainstPostgreSQL :: proc(t: ^testing.T) {
 		}{{1, 2}, {2, 2}, {3, 2}, {3, 3}}) {
 		what := fmt.tprintf("version %d with %d wraps", test.version, test.wraps)
 		content := fmt.tprintf("sealed as %s", what)
-		// The server takes only version 3 with one wrap for each current key, so the row is
-		// changed to what an earlier server stored, or a later one will.
+		// The server takes only version 3 signed by a device and with one wrap for each current
+		// key, and stores it without its wraps (the other tests report those), so the row is
+		// changed to what an earlier server stored.
 		message := reportTestPostDirect(world, alice, bob, content, sealed = true)
 		envelope, key := reportTestSealVersion(
 			world,
@@ -1160,10 +1188,17 @@ testReportEnvelopeCoreSQLAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 		reportTestExec(
 			world,
-			"UPDATE direct_messages SET envelope = decode('%s', 'hex') WHERE id = %d",
+			"UPDATE direct_messages SET envelope = decode('%s', 'hex'), signer = NULL, " +
+			"wrap_hashes = NULL WHERE id = %d",
 			reportTestHex(envelope),
 			message.messageID,
 		)
+		reportTestExec(
+			world,
+			"DELETE FROM direct_message_wraps WHERE message_id = %d",
+			message.messageID,
+		)
+		message.signer = {}
 		evidence, evidenceOK := common.directMessageEvidence(envelope)
 		assert(evidenceOK, fmt.tprintf("%s: expected evidence", what))
 		assert(
@@ -1562,7 +1597,10 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 					entry.content == "elsewhere",
 					fmt.tprintf("expected the evidence without its room, got %v", entry),
 				)
-				finding := common.checkMessageReport(entry, world.serverKey, alice.publicKey)
+				known := common.KnownDeviceLists {
+					accountKey = alice.publicKey,
+				}
+				finding := common.checkMessageReport(entry, world.serverKey, &known)
 				defer common.MessageReportFinding_deinit(&finding)
 				assert(finding.verdict == .Verified, "expected it to verify without its room")
 			}

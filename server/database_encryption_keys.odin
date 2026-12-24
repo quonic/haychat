@@ -490,13 +490,7 @@ databaseWrapKeyParams :: proc(wraps: []u8) -> (userIDs, keyIDs: cstring) {
 			strings.write_byte(&keys, ',')
 		}
 		strings.write_int(&users, common.envelopeV3WrapUserID(wrap))
-		keyID := common.envelopeV3WrapKeyID(wrap)
-		keyIDHex := common.encodeBytesToHex(keyID[:])
-		defer delete(keyIDHex)
-		// bytea's hex input form, with its backslash escaped for the array literal.
-		strings.write_string(&keys, `"\\x`)
-		strings.write_string(&keys, keyIDHex)
-		strings.write_byte(&keys, '"')
+		databaseWriteKeyID(&keys, common.envelopeV3WrapKeyID(wrap))
 	}
 	strings.write_byte(&users, '}')
 	strings.write_byte(&keys, '}')
