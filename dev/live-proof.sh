@@ -69,7 +69,9 @@ set -euo pipefail
 #   --e2ee-measure  only the encryption measurements (dev/e2ee-measure.sh, #244; manual, never in
 #                   --all or CI): reconnects, encrypted direct messages and their history, an
 #                   encrypted Full history room's Add, encrypted voice joins and key rotations,
-#                   and the envelope tables' sizes, with the server built -o:speed
+#                   and the envelope tables' sizes, with the server built -o:speed; then the bytes
+#                   of a sign-in with 100 and 1000 pinned contacts (dev/e2ee-signin-measure.sh,
+#                   #259), alone with HAYCHAT_E2EE_MEASURE_ONLY=sign-in
 #   --ui            only the GUI automation smoke test (dev/ui-smoke.sh): the real window on
 #                   SDL's offscreen video driver, driven by --ui-script; screenshots go to
 #                   HAYCHAT_UI_SCREENSHOT_DIR when it is set
@@ -485,9 +487,14 @@ if [[ "$run_measure" == true ]]; then
 fi
 
 if [[ "$run_e2ee_measure" == true ]]; then
-	echo "==> [live] running dev/e2ee-measure.sh"
-	run_step 1800 "dev/e2ee-measure.sh" env HAYCHAT_MEASURE_SERVER_PID="$server_pid" \
-		dev/e2ee-measure.sh 127.0.0.1:12345
+	if [[ "${HAYCHAT_E2EE_MEASURE_ONLY:-}" != sign-in ]]; then
+		echo "==> [live] running dev/e2ee-measure.sh"
+		run_step 1800 "dev/e2ee-measure.sh" env HAYCHAT_MEASURE_SERVER_PID="$server_pid" \
+			dev/e2ee-measure.sh 127.0.0.1:12345
+	fi
+	# Last: its contacts stay in the user list, which every later sign-in downloads.
+	echo "==> [live] running dev/e2ee-signin-measure.sh"
+	run_step 600 "dev/e2ee-signin-measure.sh" dev/e2ee-signin-measure.sh 127.0.0.1:12345
 fi
 
 # Runs last so its accounts (which it deletes again) never meet the client proofs. It shares
@@ -510,7 +517,9 @@ if [[ "$run_sql" == true ]]; then
 	# that test as the only failure, and still pass every later test (each takes the lock). The
 	# runner orders tests by name, so the failing one must sort first.
 	echo "==> [live] checking that a failed SQL test fails the run and names itself"
-	first_sql_test=$(tr ',' '\n' <<<"$SQL_TESTS" | LC_ALL=C sort | head -n 1)
+	# sed reads the whole list: head would close the pipe early, and with pipefail a sort that
+	# was still writing then ended the script (exit 141).
+	first_sql_test=$(tr ',' '\n' <<<"$SQL_TESTS" | LC_ALL=C sort | sed -n 1p)
 	if [[ "$first_sql_test" != "$SQL_FAILURE_TEST" ]]; then
 		echo "Expected $SQL_FAILURE_TEST to sort first, found $first_sql_test" >&2
 		exit 1
