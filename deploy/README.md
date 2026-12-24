@@ -342,7 +342,9 @@ What to know:
 - Changes to rooms, their permissions and members, or the deletion of an account made in SQL
   are not announced. Clients see them when they connect or fetch the list again.
 - If the server's listener connection drops, it reconnects and reads every account and role
-  again, so nothing is missed.
+  again, so nothing is missed. A change it could not read (`[Main] Could not read accounts and
+  roles changed in the database (retrying)`) is read again after 1 to 30 seconds until that
+  works.
 
 ### Server Identity Key and HAYCHAT_ADMIN_PUBLIC_KEY
 
@@ -572,8 +574,14 @@ podman exec -i haychat-db psql -U haychat -d haychat -v confirm=1 <deploy/sql/de
 The first command changes nothing: it prints what the database holds and what would go. The
 second deletes it in one transaction and prints the counts before and after. **It cannot be
 undone, and it deletes other people's messages**: tell your users first, and take a
-[backup](#backups) if anyone may still want them. The server may keep running; its writes wait
-while the helper works. It needs a database this release has migrated (schema version 23).
+[backup](#backups) if anyone may still want them. It needs a database this release has migrated
+(schema version 23).
+
+**Run the second command at a quiet time.** The server may keep running, but it stalls until
+the helper is done: it has one database connection, so as soon as one message, edit or upload
+waits for the tables the helper has locked, everything after it waits too, including sign-ins
+and reading history. Nothing is lost; the server carries on when the helper finishes. The first
+command locks nothing.
 
 - **Direct messages** in an old envelope become tombstones, and every edit of them goes.
 - **Old room keys** go, and so do the encrypted room messages that no key left on the server
@@ -588,10 +596,11 @@ while the helper works. It needs a database this release has migrated (schema ve
   time, from the next time their client loads that history. It never says "Message deleted",
   because no author signed the deletion. A client that already shows an edit deleted here keeps
   showing it until it restarts.
-- **What stays:** everything sealed since protocol 40, unencrypted messages, and older room
-  messages whose key a member has handed on since in a new envelope. Such an envelope may begin
-  in the middle of a member's messages, which the server cannot see, so a few older messages
-  may be left that nobody can decrypt.
+- **What stays:** every message sealed since protocol 40 with the edits sealed since then,
+  unencrypted messages, and older room messages whose key a member has handed on since in a new
+  envelope. The exception is a new edit of an old message: it goes with its message, although it
+  was sealed the new way. An envelope handed on may begin in the middle of a member's messages,
+  which the server cannot see, so a few older messages may be left that nobody can decrypt.
 - **What the helper cannot reach:** copies. Backups and dumps made before still hold the
   messages; so do WAL archives, replicas and the disk blocks PostgreSQL has not reused yet
   (`VACUUM FULL direct_messages, direct_message_edits, chat_messages, chat_message_edits,

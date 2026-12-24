@@ -80,7 +80,7 @@ V1_HISTORY_TEST_ROWS_SQL ::
 	"(102, 1, 1, '', decode(repeat('02', 16), 'hex'), '\\x01', 1, " +
 	"decode(repeat('a1', 16), 'hex'), 1, 2, now(), 0, now() - interval '2 hours'), " +
 	"(103, 1, 1, '', decode(repeat('03', 16), 'hex'), '\\x01', 1, " +
-	"decode(repeat('a2', 16), 'hex'), 0, 0, NULL, 0, now() - interval '2 hours'), " +
+	"decode(repeat('a2', 16), 'hex'), 0, 2, now(), 0, now() - interval '2 hours'), " +
 	"(104, 1, 1, '', decode(repeat('04', 16), 'hex'), '\\x01', 1, " +
 	"decode(repeat('a4', 16), 'hex'), 0, 0, NULL, 0, now() - interval '1 hour'), " +
 	"(105, 1, 1, '', decode(repeat('05', 16), 'hex'), '\\x01', 1, " +
@@ -91,7 +91,8 @@ V1_HISTORY_TEST_ROWS_SQL ::
 	"signature, edit_count, edited_at, created_at) OVERRIDING SYSTEM VALUE VALUES " +
 	"(107, 2, 1, 'plain', decode(repeat('07', 16), 'hex'), decode(repeat('ab', 64), 'hex'), " +
 	"1, now(), now() - interval '2 hours'); " +
-	// 102 was edited on its own chain and on a3; 105 on a1 (which no client does) and on a3.
+	// 102 was edited on its own chain and on a3; 105 on a1 (which no client does) and on a3; 103,
+	// which stays, on the two chains without any envelope, before protocol 40 and after.
 	"INSERT INTO chat_message_edits (id, message_id, sender_user_id, client_message_id, sealed, " +
 	"chain_id, chain_index, created_at) OVERRIDING SYSTEM VALUE VALUES " +
 	"(201, 102, 1, decode(repeat('21', 16), 'hex'), '\\x01', decode(repeat('a1', 16), 'hex'), " +
@@ -101,7 +102,11 @@ V1_HISTORY_TEST_ROWS_SQL ::
 	"(203, 105, 1, decode(repeat('23', 16), 'hex'), '\\x01', decode(repeat('a3', 16), 'hex'), " +
 	"2, now() - interval '9 minutes'), " +
 	"(204, 105, 1, decode(repeat('24', 16), 'hex'), '\\x01', decode(repeat('a1', 16), 'hex'), " +
-	"3, now()); " +
+	"3, now()), " +
+	"(206, 103, 1, decode(repeat('26', 16), 'hex'), '\\x01', decode(repeat('a4', 16), 'hex'), " +
+	"1, now() - interval '1 hour'), " +
+	"(207, 103, 1, decode(repeat('27', 16), 'hex'), '\\x01', decode(repeat('a5', 16), 'hex'), " +
+	"1, now() - interval '4 minutes'); " +
 	"INSERT INTO chat_message_edits (id, message_id, sender_user_id, client_message_id, content, " +
 	"signature, created_at) OVERRIDING SYSTEM VALUE VALUES " +
 	"(205, 107, 1, decode(repeat('25', 16), 'hex'), 'plain, edited', " +
@@ -169,7 +174,7 @@ testDeleteV1HistoryHelperAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"SELECT string_agg(concat_ws(':', id, deleted_at IS NOT NULL, " +
 		"sealed IS NOT NULL OR content <> '', edit_count, edited_at IS NOT NULL, " +
 		"attachment_count), ',' ORDER BY id) FROM chat_messages",
-		"101:t:f:0:f:0,102:t:f:0:f:0,103:f:t:0:f:0,104:t:f:0:f:0,105:f:t:1:t:0,106:f:t:0:f:0," +
+		"101:t:f:0:f:0,102:t:f:0:f:0,103:f:t:1:t:0,104:t:f:0:f:0,105:f:t:1:t:0,106:f:t:0:f:0," +
 		"107:f:t:1:t:0",
 	)
 	expect(
@@ -196,7 +201,7 @@ testDeleteV1HistoryHelperAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"the edits left",
 		"SELECT (SELECT string_agg(id::text, ',' ORDER BY id) FROM chat_message_edits) || ' ' || " +
 		"(SELECT string_agg(id::text, ',' ORDER BY id) FROM direct_message_edits)",
-		"203,205 403",
+		"203,205,207 403",
 	)
 	// The message kept with one edit less shows the time of the edit left.
 	expect(
@@ -204,6 +209,8 @@ testDeleteV1HistoryHelperAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"the edit times to follow",
 		"SELECT ((SELECT edited_at FROM chat_messages WHERE id = 105) = " +
 		"(SELECT created_at FROM chat_message_edits WHERE id = 203) AND " +
+		"(SELECT edited_at FROM chat_messages WHERE id = 103) = " +
+		"(SELECT created_at FROM chat_message_edits WHERE id = 207) AND " +
 		"(SELECT edited_at FROM direct_messages WHERE id = 302) = " +
 		"(SELECT created_at FROM direct_message_edits WHERE id = 403))::text",
 		"true",
@@ -216,7 +223,7 @@ testDeleteV1HistoryHelperAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"FROM chat_message_removed_edits) || ' ' || " +
 		"(SELECT string_agg(encode(substring(client_message_id FROM 1 FOR 1), 'hex') " +
 		"|| ':' || message_id, ',' ORDER BY client_message_id) FROM direct_message_removed_edits)",
-		"21:102:2,22:102:1,24:105:3 41:301,42:301,44:302,45:304",
+		"21:102:2,22:102:1,24:105:3,26:103:1 41:301,42:301,44:302,45:304",
 	)
 	expect(
 		conn,

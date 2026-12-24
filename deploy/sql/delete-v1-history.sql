@@ -25,17 +25,23 @@
 -- stay reserved too, #155). Nobody signed these deletions, so clients show "Removed by the
 -- server", not "Message deleted".
 --
--- What stays: messages sealed since protocol 40, plaintext messages, and old room messages
--- whose key was handed on in a version 2 envelope since (a member who joined a Full history
--- room later, or asked for the key again). Such an envelope may start in the middle of its
+-- What stays: messages sealed since protocol 40 (their edits too, but an edit made since then
+-- of a message that goes is deleted with it), plaintext messages, and old room messages whose
+-- key was handed on in a version 2 envelope since (a member who joined a Full history room
+-- later, or asked for the key again). Such an envelope may start in the middle of its
 -- chain, which only its recipients can see, so a member may still find an older message that
 -- cannot be decrypted. A room message written since protocol 40 for whose key there is no
 -- envelope at all is not old history: it stays, and its readers can still ask its sender.
 --
--- The server may keep running: its writes wait while this runs. Clients see the tombstones on
--- their next history fetch; one that already shows an edit deleted here keeps showing it until
--- it starts again. The server deletes the files in its hourly pass, which covers the newest 1000
--- removed files: when more went, restart the server, which deletes them all.
+-- The server may keep running, but with confirm=1 it stalls until this is done: it has one
+-- connection for all its queries, so once one of its writes waits for the tables locked here,
+-- everything after it waits too, sign-ins and reading history included. Run it at a quiet time.
+-- Counting locks nothing.
+--
+-- Clients see the tombstones on their next history fetch; one that already shows an edit deleted
+-- here keeps showing it until it starts again. The server deletes the files in its hourly pass,
+-- which covers the newest 1000 removed files: when more went, restart the server, which deletes
+-- them all.
 
 \set ON_ERROR_STOP on
 
@@ -95,8 +101,8 @@ BEGIN
 			'the server of the same release on it first';
 	END IF;
 	IF confirmText = '1' THEN
-		-- No edit, forward or upload lands between the reading and the changes. The server's
-		-- writes wait; reading history does not.
+		-- No edit, forward or upload lands between the reading and the changes. The first of the
+		-- server's writes to wait here holds up every query behind it (see the top).
 		LOCK TABLE chat_messages, direct_messages, chat_message_edits, direct_message_edits,
 			room_key_envelopes, attachments IN SHARE ROW EXCLUSIVE MODE;
 	END IF;
