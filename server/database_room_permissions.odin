@@ -16,6 +16,10 @@ import "pg"
 // ManageMembers, ManageRooms implies EditRoom, ManageMessages the room's ManageMessages, and an
 // admin holds every room permission. room_members still decides who sees a room.
 //
+// ManageMessages is for roles only. Beside the grants statement's refusal, every read of
+// rooms.everyone_permissions goes through DATABASE_ROOM_PERMISSIONS_EVERYONE_SQL, so a bit
+// written there with SQL gives nobody anything, and the next save of the room's grants drops it.
+//
 // The shared subquery, for G1 and later packages to reuse:
 //
 //   DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "<account ID expression>" +
@@ -48,7 +52,8 @@ DATABASE_ROOM_PERMISSIONS_OPEN_SQL ::
 	DATABASE_ROOM_PERMISSION_EDIT_ROOM_SQL + " ELSE 0 END) | " +
 	"(CASE WHEN (rp_server.mask & " + DATABASE_PERMISSION_MANAGE_MESSAGES_SQL + ") <> 0 THEN " +
 	DATABASE_ROOM_PERMISSION_MANAGE_MESSAGES_SQL + " ELSE 0 END) | " +
-	"COALESCE((SELECT rp_room.everyone_permissions | COALESCE((" +
+	"COALESCE((SELECT (rp_room.everyone_permissions & " +
+	DATABASE_ROOM_PERMISSIONS_EVERYONE_SQL + ") | COALESCE((" +
 	"SELECT bit_or(rp_grant.permissions) FROM room_role_permissions rp_grant " +
 	"JOIN user_server_roles rp_holder ON rp_holder.role_id = rp_grant.role_id " +
 	"WHERE rp_grant.room_id = rp_room.id AND rp_holder.user_id = rp_ids.account_id), 0) " +
@@ -75,8 +80,8 @@ DATABASE_ROOM_PERMISSION_SHARE_SCREEN_SQL :: "64"
 DATABASE_ROOM_PERMISSION_MANAGE_MESSAGES_SQL :: "128"
 // Every room permission, what a role's grant may hold.
 DATABASE_ROOM_PERMISSIONS_ALL_SQL :: "255"
-// What rooms.everyone_permissions may hold (common.ROOM_PERMISSIONS_EVERYONE): all but
-// ManageMessages.
+// What rooms.everyone_permissions may hold, and all that counts of it
+// (common.ROOM_PERMISSIONS_EVERYONE): everything but ManageMessages.
 DATABASE_ROOM_PERMISSIONS_EVERYONE_SQL :: "127"
 // What rooms.everyone_permissions starts at (common.ROOM_PERMISSIONS_DEFAULT): SendMessages,
 // SpeakInVoice, since migration 15 AttachFiles and since migration 19 ShareCamera and
@@ -199,7 +204,8 @@ databaseParseRoomRoleGrants :: proc(text: string) -> [dynamic]common.RoomRoleGra
 // bit it adds or takes away that the requester may not grant (not_grantable): the requester's
 // own room permissions, plus DATABASE_ROOM_PERMISSIONS_ROOM_MANAGER_GRANTS_SQL for a holder of
 // ManageRooms, and every bit for an admin. A role sent with no permissions loses its grant, like
-// one left out.
+// one left out. A bit SQL wrote into the everyone grant that it may not hold is neither returned
+// nor compared, and Set drops it, whoever saves.
 //
 // One row: outcome, whether a grant changed, the everyone mask and the role grants
 // ("role:mask,...") after the statement, the access roles (comma separated), the requester's
@@ -207,7 +213,8 @@ databaseParseRoomRoleGrants :: proc(text: string) -> [dynamic]common.RoomRoleGra
 DATABASE_ROOM_PERMISSIONS_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_PERMISSIONS_SQL + " AS server_mask, " +
 	DATABASE_ACTOR_ROOM_PERMISSIONS_SQL + " AS room_mask), " +
-	"room AS (SELECT id, everyone_permissions FROM rooms WHERE id = $2::bigint), " +
+	"room AS (SELECT id, everyone_permissions & " + DATABASE_ROOM_PERMISSIONS_EVERYONE_SQL +
+	" AS everyone_permissions FROM rooms WHERE id = $2::bigint), " +
 	"requested AS (SELECT w.role_id, w.permissions " +
 	"FROM unnest($4::bigint[], $5::bigint[]) AS w(role_id, permissions)), " +
 	"wanted AS (SELECT role_id, permissions FROM requested WHERE permissions <> 0), " +
