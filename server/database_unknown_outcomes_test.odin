@@ -881,29 +881,35 @@ testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL :: proc(t: ^testing.T) {
 		sent.id = outcomeSQLTestID(world.conn, "SELECT max(id)::text FROM chat_messages")
 		return
 	}
-	// Alice edits or deletes: ref names the edit.
-	change :: proc(world: World, message: Sent, edit: bool) -> Sent {
+	// The author edits or deletes: ref names the edit. The other side counts in a direct
+	// conversation only.
+	change :: proc(
+		world: World,
+		author, other: ServerTestAccount,
+		message: Sent,
+		edit: bool,
+	) -> Sent {
 		request := common.DatabaseMessageChangeRequest {
 			action                  = edit ? .EditRoom : .DeleteRoom,
-			actorUserId             = world.alice.userID,
+			actorUserId             = author.userID,
 			roomId                  = world.room,
 			messageId               = message.id,
 			originalClientMessageId = message.ref,
 			signature               = edit ? {} : DATABASE_TEST_SIGNATURE,
 			serverIdentityPublicKey = world.serverKey,
-			senderIdentityPublicKey = world.alice.identityPublicKey,
+			senderIdentityPublicKey = author.identityPublicKey,
 		}
 		if edit {
 			request.clientMessageId = databaseTestClientMessageID()
 		}
 		if world.room == 0 {
 			request.action = edit ? .EditDirect : .DeleteDirect
-			request.peerUserId = world.bob.userID
+			request.peerUserId = other.userID
 			if edit {
 				request.sealed = serverTestDirectEnvelope(
 					world.serverKey,
-					world.alice,
-					world.bob,
+					author,
+					other,
 					request.clientMessageId,
 					"edited",
 					message.ref,
@@ -1000,8 +1006,9 @@ testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL :: proc(t: ^testing.T) {
 
 		// An edit of what late cannot read, and one of what late can.
 		for original in ([]Sent{early, message}) {
-			edit := change(world, original, true)
-			post(world, bob, alice)
+			edit := change(world, alice, bob, original, true)
+			// Bob writes and edits, so that there is newer of every kind from both sides.
+			change(world, bob, alice, post(world, bob, alice), true)
 			outcomeSQLTestExpect(lookup(world, .EditRoom, edit), edit.lost, place)
 			if original != message {
 				continue
@@ -1046,8 +1053,8 @@ testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL :: proc(t: ^testing.T) {
 				)
 			}
 		}
-		deleted := change(world, message, false)
-		post(world, bob, alice)
+		deleted := change(world, alice, bob, message, false)
+		change(world, bob, alice, post(world, bob, alice), true)
 		outcomeSQLTestExpect(lookup(world, .DeleteRoom, deleted), deleted.lost, place)
 	}
 }
