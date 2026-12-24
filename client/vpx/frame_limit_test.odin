@@ -438,7 +438,8 @@ checkSlowFrames :: proc(entry: SlowCase, kbps := 50000, loc := #caller_location)
 @(test)
 testStillTextSharpensAtTwoFrames :: proc(t: ^testing.T) {
 	if requireLibrary(t) {
-		checkSlowFrames({content = .Text, gaps = {500}, frames = 14, sharper = 0.5})
+		// With small steps that learn nothing it would still be at 0.6 or more.
+		checkSlowFrames({content = .Text, gaps = {500}, frames = 10, sharper = 0.55})
 	}
 }
 

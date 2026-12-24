@@ -708,14 +708,14 @@ picture again, at 52, 60 or 63.
 
 **Live** (`HAYCHAT_VIDEO_MEASURE_STAGES=7 HAYCHAT_VIDEO_MEASURE_SECONDS=12 ./dev.sh live --measure`):
 the synthetic 3840x2160 screen at 50 Mbit/s to one viewer that watches from the start. Before, 11 s
-of the same with main fe185bbf. The load average was 107 to 150 of 48 threads, which is what holds
+of the same with main fe185bbf. The load average was 134 to 157 of 48 threads, which is what holds
 the frame rates down; frames a second at 60 fps say nothing here.
 
 | Screen | Room | Before | Now: first picture | Decoded | Keyframes | Encoded again |
 | --- | --- | --- | --- | --- | --- | --- |
-| 30 fps | Plaintext | No picture, up to 45 Mbit/s sent | 1.1 s | 28.2 fps | 1 of 348 | 1 |
-| 60 fps | Plaintext | No picture, up to 34 Mbit/s sent | 1.2 s | 25.9 fps | 1 of 307 | 1 |
-| 30 fps | Encrypted | No picture, 130 of 130 frames keyframes | 1.1 s | 18.7 fps | 1 of 232 | 1 |
+| 30 fps | Plaintext | No picture, up to 45 Mbit/s sent | 1.0 s | 17.6 fps | 1 of 212 | 1 |
+| 60 fps | Plaintext | No picture, up to 34 Mbit/s sent | 1.2 s | 20.0 fps | 1 of 252 | 1 |
+| 30 fps | Encrypted | No picture, 130 of 130 frames keyframes | 0.8 s | 15.7 fps | 1 of 187 | 1 |
 
 **The new client with the wrapper from before**, which is what a source build on Windows has until the
 next release's DLL (load average 78 to 109): the sender drops what is too large, asks for keyframes
