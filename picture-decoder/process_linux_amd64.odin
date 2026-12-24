@@ -5,6 +5,9 @@ package picture_decoder
 import "core:os"
 import "core:sys/linux"
 
+// The program's name, the mode and the client's process ID.
+ARGUMENT_COUNT :: 3
+
 programArguments :: proc() -> []string {
 	return os.args
 }

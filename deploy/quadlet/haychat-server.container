@@ -29,6 +29,8 @@ StopTimeout=15
 # any exit, so the server also comes back after a clean exit. `systemctl stop` still stops it.
 Restart=always
 RestartSec=5
+# For pulling the image and starting the container. The database migrations of an update do not
+# count: they may take longer, and systemd takes the service as started once the container runs.
 TimeoutStartSec=300
 
 [Install]

@@ -9,7 +9,9 @@ import "core:sys/windows"
 @(private = "file")
 standardInput, standardOutput: windows.HANDLE
 
-// The program's path in quotes and one argument (client/picturehost).
+// The program's path in quotes and the mode (client/picturehost).
+ARGUMENT_COUNT :: 2
+
 programArguments :: proc() -> []string {
 	standardInput = windows.GetStdHandle(windows.STD_INPUT_HANDLE)
 	standardOutput = windows.GetStdHandle(windows.STD_OUTPUT_HANDLE)

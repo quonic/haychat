@@ -115,10 +115,12 @@ KINDS_THAT_MAY_STAY := [?]string {
 @(private = "file")
 THREAD :: "Thread"
 
-prepareProcess :: proc() {
+// Always true: the job ends this process with the client, which had it in there from the start.
+prepareProcess :: proc(_: []string) -> bool {
 	when TEST_ATTEMPTS {
 		prepareAttempts()
 	}
+	return true
 }
 
 // The job limits the memory, so memoryBytes is the client's to know. Read input only when this

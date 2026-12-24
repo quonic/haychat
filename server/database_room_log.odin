@@ -277,6 +277,7 @@ databaseRoomLogLock :: proc(
 	if pg.result_status(result) != .Tuples_OK {
 		state := string(pg.result_error_field(result, .SQL_State))
 		if noWait && state == DATABASE_LOCK_NOT_AVAILABLE_SQLSTATE {
+			databaseRefusedSQLState = {} // the request goes on without this room
 			return {}, true, true
 		}
 		return {}, false, false

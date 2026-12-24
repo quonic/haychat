@@ -85,6 +85,22 @@ databaseOutageMessage :: proc(response: common.DatabaseQueryResponse, other: str
 	return databaseFailedByOutage(response) ? response.message : other
 }
 
+// Whether a statement PostgreSQL refused with this SQLSTATE may work the next time without
+// anybody doing something about it (#328), by its class: 40 a transaction rolled back in favour of
+// another (a deadlock), 53 PostgreSQL is short of something (disk space, memory, connections),
+// 57 somebody or a limit of PostgreSQL's own ended it. PostgreSQL has undone the statement then,
+// so that asking again does nothing twice.
+databaseErrorIsPassing :: proc(sqlState: string) -> bool {
+	if len(sqlState) != 5 {
+		return false
+	}
+	switch sqlState[:2] {
+	case "40", "53", "57":
+		return true
+	}
+	return false
+}
+
 // libpq's side of a connection whose peer went away without a word: given up 30 s after the last
 // sign of life, idle or not. application_name names the server's sessions in pg_stat_activity.
 DATABASE_CONNECTION_OPTIONS ::
@@ -679,15 +695,16 @@ databaseReopenerStop :: proc(reopener: ^DatabaseReopener) {
 
 // The database worker thread's state.
 DatabaseWorker :: struct {
-	config:   ^ServerConfig,
-	ipcFd:    linux.Fd,
-	lockKey:  i64,
-	lockWait: time.Duration, // how long a reopened connection waits for the server lock
-	conn:     pg.Conn, // nil while there is none
-	session:  DatabaseSession, // conn's
-	lostAt:   time.Tick,
-	reopener: ^DatabaseReopener, // while conn is nil, unless failed
-	failed:   bool, // the server must stop; refuse everything until it does
+	config:     ^ServerConfig,
+	ipcFd:      linux.Fd,
+	lockKey:    i64,
+	lockWait:   time.Duration, // how long a reopened connection waits for the server lock
+	migrations: []DatabaseMigration,
+	conn:       pg.Conn, // nil while there is none
+	session:    DatabaseSession, // conn's
+	lostAt:     time.Tick,
+	reopener:   ^DatabaseReopener, // while conn is nil, unless failed
+	failed:     bool, // the server must stop; refuse everything until it does
 }
 
 DatabaseWorker_init :: proc(config: ^ServerConfig, ipcFd: linux.Fd) -> DatabaseWorker {
@@ -696,6 +713,7 @@ DatabaseWorker_init :: proc(config: ^ServerConfig, ipcFd: linux.Fd) -> DatabaseW
 		ipcFd = ipcFd,
 		lockKey = DATABASE_SERVER_LOCK_KEY,
 		lockWait = DATABASE_SERVER_LOCK_REOPEN_WAIT,
+		migrations = DATABASE_MIGRATIONS[:],
 	}
 }
 
@@ -724,6 +742,12 @@ databaseWorkerStart :: proc(worker: ^DatabaseWorker, stop: ^bool) -> string {
 		return openErr
 	}
 	worker.conn = conn
+	// No statement has a limit here, the migrations least of all (#327), but a stop ends each.
+	databaseStatementLimits = {
+		conn = conn,
+		stop = stop,
+	}
+	defer databaseStatementLimits = {}
 	databaseSessionKeepalive(conn)
 	lockOutcome, lockHolder, lockDetail := databaseTakeServerLock(
 		conn,
@@ -745,11 +769,10 @@ databaseWorkerStart :: proc(worker: ^DatabaseWorker, stop: ^bool) -> string {
 
 	// Migrations run before anything else reads the schema. A refusal leaves the database as it
 	// was.
-	migrationOutcome, schemaErr := databaseMigrateSchema(conn, DATABASE_MIGRATIONS[:])
+	_, schemaErr := databaseMigrateSchema(conn, worker.migrations, worker.ipcFd)
 	if len(schemaErr) > 0 {
 		return schemaErr
 	}
-	databaseLogMigrationOutcome(migrationOutcome, DATABASE_MIGRATIONS[:])
 	// Before readiness, so the first client to connect already finds #general.
 	defaultRoomID, defaultRoomErr := databaseEnsureDefaultRoom(conn)
 	if len(defaultRoomErr) > 0 {

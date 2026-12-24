@@ -41,7 +41,7 @@ ANIMATION_DEFAULT_DELAY_MS :: 100
 // changes its GIFs at most that often.
 ANIMATION_BEAT_MS :: 33
 
-// The decoder's one argument: it must know its memory limit before it reads anything.
+// The decoder's first argument: it must know its memory limit before it reads anything.
 Mode :: enum u8 {
 	// One picture: the file's only one, or an animation's first.
 	Show,

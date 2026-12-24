@@ -2,10 +2,10 @@
 package picture_decoder
 
 // haychat-picture-decoder: shows the client one picture and ends (#142). The client starts it
-// with `show`, `play` or `check` (client/picturehost); the blocks they exchange over standard
-// input and output are in client/picture. It is locked down before it reads anything: on Linux it
-// does that itself, on Windows the client has done most of it (lockdown_*.odin). What it leaves
-// allocated ends with it.
+// with `show`, `play` or `check` and, on Linux, its own process ID (client/picturehost); the
+// blocks they exchange over standard input and output are in client/picture. It is locked down
+// before it reads anything: on Linux it does that itself, on Windows the client has done most of
+// it (lockdown_*.odin). What it leaves allocated ends with it.
 //
 // Each system's part is in lockdown_*.odin, process_*.odin, webp_*.odin and check_*.odin. On
 // Windows nothing here may bring core:os with it: that needs libraries which do not load.
@@ -16,6 +16,7 @@ import "core:slice"
 
 EXIT_USAGE :: 2
 EXIT_NO_REQUEST :: 4
+EXIT_NO_CLIENT :: 5
 
 // Only for tests of the client's check: a decoder that never locks itself down. check.sh
 // keeps it out of release builds, which it knows by the mark.
@@ -41,7 +42,9 @@ run :: proc(arguments: []string) -> int {
 		return EXIT_USAGE
 	}
 
-	prepareProcess()
+	if !prepareProcess(arguments[2:]) {
+		return EXIT_NO_CLIENT
+	}
 	webp: WebP
 	loadWebP(&webp)
 	webpVersion := WebP_isLoaded(&webp) ? u32(webp.GetDecoderVersion()) : 0
@@ -96,7 +99,7 @@ run :: proc(arguments: []string) -> int {
 
 @(private = "file")
 modeOfArguments :: proc(arguments: []string) -> (mode: picture.Mode, ok: bool) {
-	if len(arguments) != 2 {
+	if len(arguments) != ARGUMENT_COUNT {
 		return
 	}
 	for argument, candidate in picture.MODE_ARGUMENTS {

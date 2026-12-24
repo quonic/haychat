@@ -310,8 +310,23 @@ queueMainInterruptShutdown :: proc(pm: ^ProcessManager) {
 	IPC_Server_send(&mainContext, pm.config.mainFd, ProcessShutdown{})
 }
 
-// Connecting and migrating, after a wait for another server's lock on the database to go (#74).
+// What the database worker's start may take without its migrations, which have no limit (#327):
+// connecting, after a wait for another server's lock on the database to go (#74), and once more
+// what is left to do after the migrations.
 DATABASE_STARTUP_ACK_TIMEOUT :: 6 * time.Second + DATABASE_SERVER_LOCK_START_WAIT
+
+// When the log says that a migration is still running: after the first of these, and then each time
+// it has taken twice as long as at the last report, or the second one longer.
+DATABASE_MIGRATION_REPORT_FIRST :: 10 * time.Second
+DATABASE_MIGRATION_REPORT_MAX :: 5 * time.Minute
+
+// The next report of a migration whose last one was after reported; 0 before the first.
+databaseMigrationNextReport :: proc(reported: time.Duration) -> time.Duration {
+	return(
+		reported +
+		clamp(reported, DATABASE_MIGRATION_REPORT_FIRST, DATABASE_MIGRATION_REPORT_MAX) \
+	)
+}
 
 RouterPeerSession_init :: proc() -> RouterPeerSession {
 	return RouterPeerSession{transport = common.TransportState_init(.Server)}
@@ -372,6 +387,8 @@ MainRouterState :: struct {
 	// #276: the database worker has no connection and refuses every request
 	// (router_database_connection.odin).
 	databaseDisconnected:     bool,
+	// The log's lines about sign-ins that met an error which passes by itself (#328).
+	passingSignInErrors:      LogRepeats,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
 	// When the next retention pass over closed message reports is due (protocol 48).
@@ -2218,9 +2235,11 @@ MainRouterState_sendAdminRequired :: proc(
 }
 
 // Why a sign-in's identity statement let nobody in. Clients retry the outage on their own, which
-// is right for a database that is away (#276), and wait for the user after the others: a name
-// that is taken, and a statement PostgreSQL refused, which it would refuse again.
+// is right for a database that is away (#276) and for an error that passes by itself (#328), and
+// wait for the user after the others: a name that is taken, and a statement PostgreSQL refused,
+// which it would refuse again.
 MainRouterState_identityFailureMessage :: proc(
+	state: ^MainRouterState,
 	peerID: u32,
 	response: common.DatabaseQueryResponse,
 ) -> string {
@@ -2231,11 +2250,18 @@ MainRouterState_identityFailureMessage :: proc(
 	if databaseFailedByOutage(response) {
 		return DATABASE_UNAVAILABLE_MESSAGE
 	}
-	// The operator is the only one who can do something about it.
-	line := databaseErrorLine(response.message)
-	defer delete(line)
-	fmt.eprintfln("[Main] Could not check the account of peer %d: %s", peerID, line)
-	return common.ACCOUNT_CHECK_FAILED_MESSAGE
+	// The operator is the only one who can do something about it, also when it does not pass after
+	// all, and the client of every such peer comes back until then.
+	leftOut, write := 0, true
+	if response.passing {
+		leftOut, write = LogRepeats_next(&state.passingSignInErrors, time.tick_now())
+	}
+	if write {
+		line := databaseErrorLine(response.message)
+		defer delete(line)
+		logAfterRepeats(leftOut, "[Main] Could not check the account of peer %d: %s", peerID, line)
+	}
+	return response.passing ? DATABASE_UNAVAILABLE_MESSAGE : common.ACCOUNT_CHECK_FAILED_MESSAGE
 }
 
 MainRouterState_handleDatabaseResult :: proc(
@@ -2304,7 +2330,7 @@ MainRouterState_handleDatabaseResult :: proc(
 				pm,
 				state,
 				request.peerID,
-				MainRouterState_identityFailureMessage(request.peerID, response),
+				MainRouterState_identityFailureMessage(state, request.peerID, response),
 			)
 			if session, sessionOK := MainRouterState_getPeerSession(state, request.peerID);
 			   sessionOK {
@@ -2890,14 +2916,36 @@ waitForDatabaseStartupAck :: proc(pm: ^ProcessManager) -> string {
 	return waitForDatabaseStartupAckWithTimeout(pm, DATABASE_STARTUP_ACK_TIMEOUT)
 }
 
+// Waits until the database worker is ready, and returns why the server must not start otherwise
+// (owned). timeout bounds everything but the migrations: it does not run from the first of them
+// until they are committed, and then begins again.
 waitForDatabaseStartupAckWithTimeout :: proc(
 	pm: ^ProcessManager,
 	timeout: time.Duration,
 ) -> string {
-	start := time.now()
-	for time.since(start) < timeout {
+	start := time.tick_now()
+	migration: DatabaseMigrationStarted // the one that runs; version 0 for none
+	migrationReport: time.Duration
+	for migration.version > 0 || time.tick_since(start) < timeout {
 		if mainInterruptRequested {
+			if migration.version > 0 {
+				return fmt.aprintf(
+					"startup interrupted during database migration %d (%s); PostgreSQL undoes " +
+					"what is not finished, and the next start does it again",
+					migration.version,
+					migration.name,
+				)
+			}
 			return strings.clone("startup interrupted before database became ready")
+		}
+		if migration.version > 0 && time.tick_since(start) >= migrationReport {
+			fmt.printfln(
+				"[Database] Still applying database migration %d (%s) after %v",
+				migration.version,
+				migration.name,
+				time.duration_round(time.tick_since(start), time.Second),
+			)
+			migrationReport = databaseMigrationNextReport(migrationReport)
 		}
 
 		msg, err := IPC_Client_poll(pm.config.mainFd)
@@ -2920,6 +2968,13 @@ waitForDatabaseStartupAckWithTimeout :: proc(
 		}
 
 		#partial switch m in msg {
+		case DatabaseMigrationStarted:
+			migration = m
+			migrationReport = databaseMigrationNextReport(0)
+			start = time.tick_now()
+		case DatabaseMigrationsCommitted:
+			migration = {}
+			start = time.tick_now()
 		case DatabaseStartupReady:
 			return ""
 		case DatabaseStartupFailed:
@@ -3110,6 +3165,8 @@ mainLoopHandleMessage :: proc(
 	case ProcessShutdown:
 		mainBeginShutdown(pm, routerState)
 		return false
+	case DatabaseMigrationStarted, DatabaseMigrationsCommitted:
+	// The start waited for them; a worker that was started again finds nothing to migrate.
 	case ProcessRestart, Wake:
 	// Main sends ProcessRestart to the services (restartProcess) and never receives one; a Wake
 	// only ends IPC_Client_wait early.
