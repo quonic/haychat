@@ -544,6 +544,9 @@ viewRoomPermissions :: proc(
 		labelW := min(column.w * 0.28, ui.dp(ctx, 160))
 		cellW := (column.w - labelW - gap * f32(len(ROOM_PERMISSION_ORDER))) /
 			f32(len(ROOM_PERMISSION_ORDER))
+		// In a small window a cell has no room for the word, so an allowed one gets a mark.
+		allowedW := ui.textSize(ui.textGet(ctx, 0, .Regular, "Allowed")).x
+		allowedText := allowedW + ui.dp(ctx, ctx.theme.padding) * 2 <= cellW ? "Allowed" : "✓"
 		// The columns are narrower than most labels, so those wrap to a second line.
 		headerH: f32 = 0
 		for permission in ROOM_PERMISSION_ORDER {
@@ -583,7 +586,7 @@ viewRoomPermissions :: proc(
 					   ctx,
 					   ui.idOf("room-permission", row.roleID, int(permission)),
 					   cellRect,
-					   cell.checked ? "Allowed" : "—",
+					   cell.checked ? allowedText : "—",
 					   options,
 				   ) &&
 				   cell.enabled {
