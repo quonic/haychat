@@ -408,6 +408,7 @@ init :: proc(
 	// Connecting happens on the worker, so this returns at once and the window can show the
 	// connection status while it runs.
 	State_startNetwork(&init_state, onEventQueued, onEventQueuedData)
+	State_messageCacheStart(&init_state)
 
 	// A haychat:// link this process was started with (plan D19): shown for confirmation once
 	// the window is up; nothing connects or signs up before the user answers. main already

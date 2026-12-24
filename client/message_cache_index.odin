@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:slice"
 
 // What the client knows in memory about one conversation's cache file (message_cache_file.odin):
 // where each message's record is, which chain position it had, and what was removed. It holds no
@@ -55,14 +56,26 @@ MessageCacheEntry :: struct {
 	serial:          u64,
 }
 
+// A record of a message or edit that has a newer one: its own did not read when it was wanted, and
+// the message was taken again. Nobody looks at it any more, but it holds the same text, so a delete
+// erases it too. A rewrite leaves it out.
+MessageCacheOlderRecord :: struct {
+	ref:        MessageCacheMessageRef,
+	sequence:   u64,
+	offset:     i64,
+	bodyLength: int,
+}
+
 MessageCacheIndex :: struct {
 	entries:    [dynamic]MessageCacheEntry,
+	older:      [dynamic]MessageCacheOlderRecord,
 	byRef:      map[MessageCacheMessageRef]u32,
 	byPosition: map[MessageCachePosition]u32,
 }
 
 MessageCacheIndex_deinit :: proc(index: ^MessageCacheIndex) {
 	delete(index.entries)
+	delete(index.older)
 	delete(index.byRef)
 	delete(index.byPosition)
 	index^ = {}
@@ -107,7 +120,7 @@ MessageCacheIndex_positionTaken :: proc(
 
 // Notes the record of a message or an edit at offset; position is a sealed room message's place
 // in its sender's chain. superseded is true when an older record of the same message is in the
-// file, which no reader looks at any more.
+// file (MessageCacheOlderRecord).
 MessageCacheIndex_addMessage :: proc(
 	index: ^MessageCacheIndex,
 	message: MessageCacheMessage,
@@ -123,6 +136,12 @@ MessageCacheIndex_addMessage :: proc(
 	ref := MessageCacheMessageRef{message.senderUserID, message.clientMessageID}
 	entry, _ := MessageCacheIndex_findOrAdd(index, ref)
 	superseded = entry.hasRecord
+	if entry.bodyLength > 0 {
+		append(
+			&index.older,
+			MessageCacheOlderRecord{ref, entry.sequence, entry.offset, entry.bodyLength},
+		)
+	}
 	entry^ = {
 		ref        = ref,
 		original   = message.originalClientMessageID,
@@ -169,6 +188,11 @@ MessageCacheIndex_applyRemoval :: proc(
 	if len(removal.erasedSequences) == 0 && entry.bodyLength > 0 {
 		entry.status = .Hidden
 		return
+	}
+	#reverse for older, number in index.older {
+		if slice.contains(removal.erasedSequences, older.sequence) {
+			unordered_remove(&index.older, number)
+		}
 	}
 	entry.status = .Erased
 	entry.hasRecord = false

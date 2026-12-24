@@ -452,8 +452,9 @@ MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
 		commands, worker.commands = worker.commands, nil
 	}
 	for &command in commands {
-		if command.kind != .Put {
-			// In the order they were asked for: a delete finds what was put before it.
+		// In the order they were asked for: a page or a report finds what was put before it. A
+		// delete looks to that itself (MessageCacheConversation_remove).
+		if command.kind != .Put && command.kind != .Remove {
 			messageCacheFlushDirty(worker)
 		}
 		messageCacheHandle(worker, &command)
@@ -540,15 +541,20 @@ messageCacheHandle :: proc(worker: ^MessageCacheWorker, command: ^MessageCacheCo
 		if err == nil {
 			err = MessageCacheConversation_put(conversation, command.message^, worker.storageKey)
 		}
-		if len(conversation.pendingRecords) > 0 && !slice.contains(worker.dirty[:], conversation) {
-			if len(worker.dirty) == 0 {
-				worker.dirtySince = time.tick_now()
-			}
-			append(&worker.dirty, conversation)
-		}
+		messageCacheCollect(worker, conversation)
 	case .Remove:
-		err = MessageCacheConversation_remove(conversation, command.remove, now)
+		if conversation.handle == nil && command.remove.signature != {} {
+			// It may have to be noted, in a new file.
+			err = messageCacheMakeStorageKey(worker)
+		}
+		key: Maybe(StorageKey)
+		if worker.storageKeyState == .Loaded {
+			key = worker.storageKey
+		}
+		removeErr := MessageCacheConversation_remove(conversation, command.remove, now, key)
+		err = err != nil ? err : removeErr
 		MessageCacheConversation_rewriteWhenDue(conversation, worker.storageKey)
+		messageCacheCollect(worker, conversation)
 	case .Page:
 		err = MessageCacheConversation_applyPage(conversation, command.page, now)
 	case .Relist:
@@ -575,6 +581,18 @@ messageCacheHandle :: proc(worker: ^MessageCacheWorker, command: ^MessageCacheCo
 		messageCacheEmit(worker, {kind = .Stats, key = conversation.key, stats = stats})
 	}
 	messageCacheNoteWrite(worker, err)
+}
+
+// What conversation has queued is written MESSAGE_CACHE_COLLECT_TIME after the first of it.
+@(private = "file")
+messageCacheCollect :: proc(worker: ^MessageCacheWorker, conversation: ^MessageCacheConversation) {
+	if len(conversation.pendingRecords) == 0 || slice.contains(worker.dirty[:], conversation) {
+		return
+	}
+	if len(worker.dirty) == 0 {
+		worker.dirtySince = time.tick_now()
+	}
+	append(&worker.dirty, conversation)
 }
 
 // A failed write is said once, until one works again. What could not be cached is still on the

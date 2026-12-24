@@ -897,9 +897,10 @@ conversations, in files on your computer. You do nothing for it, and there is no
 - **If a file is damaged,** the messages in the damaged part are fetched from the server again, and
   the others are not touched. HayChat keeps the damaged part beside the file for a week, in case
   somebody can still make sense of it, and then deletes it
-  ([client-configuration.md](client-configuration.md#message-cache)). If the author of a message
-  deletes it in that conversation meanwhile, the damaged part goes at once, because the message may
-  be in it.
+  ([client-configuration.md](client-configuration.md#message-cache)). A message that its author
+  deletes meanwhile may be in the damaged part, and HayChat cannot look for it there. The whole
+  part therefore goes with it: often at once, otherwise when you look at that place in the
+  conversation again, and at the latest after the week.
 - **"Messages are not being kept on this device: …"** means the files cannot be written, for
   example because the disk is full. You can go on chatting; what arrives meanwhile is kept when
   you see it again later.

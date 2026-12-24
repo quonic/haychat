@@ -27,8 +27,11 @@ import "core:time"
 //   (<name>.unreadable-1). One a newer client wrote is left alone and not used.
 //
 // Those copies may hold what somebody deletes later, and nobody can look into them for it. So a
-// delete its author signed takes the .damaged ones at once, and each goes a week after it was made
-// (MESSAGE_CACHE_HOLD_US, messageCacheExpireCopies in message_cache_worker.odin).
+// delete whose author's signature was verified takes the .damaged ones at once, and each goes a
+// week after it was made (MESSAGE_CACHE_HOLD_US, messageCacheExpireCopies in
+// message_cache_worker.odin). A live notice about a message that neither the file nor the screen
+// has names no client message ID, so its signature cannot be verified: the copies then go with the
+// next history page that lists the tombstone, or after their week.
 //
 // Locking: only the worker changes a conversation. It does so with mutex held, and reads without
 // it; the UI thread reads with it held. The worker never holds it during a write or an fsync.
@@ -60,6 +63,9 @@ MESSAGE_CACHE_SEARCH_SMALL_BYTES :: 64 * 1024
 // The most edits one Removed record names; the server allows 100 per message.
 @(private = "file")
 MESSAGE_CACHE_ERASE_EDITS_MAX :: 1000
+// The most older records of the message and its edits (MessageCacheOlderRecord) it names.
+@(private = "file")
+MESSAGE_CACHE_ERASE_OLDER_MAX :: 1000
 
 MessageCacheKey :: struct {
 	serverKey: common.IdentityPublicKeyBytes,
@@ -139,7 +145,8 @@ MessageCacheConversation :: struct {
 	searchedBytes:   i64,
 	// Appends of this run, counted for MessageCacheEntry.serial.
 	serial:          u64,
-	// Sealed records that are not in the file yet.
+	// Sealed records that are not in the file yet: messages and edits, or deletes of messages the
+	// file does not have, but never both (MessageCacheConversation_collectsDeletes).
 	pending:         [dynamic]u8,
 	pendingRecords:  [dynamic]MessageCachePendingRecord,
 	pendingRefs:     map[MessageCacheMessageRef]bool,
@@ -632,6 +639,12 @@ messageCacheScanNoteUnerased :: proc(scan: ^MessageCacheScan, removal: MessageCa
 	for editID in removal.editIDs {
 		note(scan, {removal.senderUserID, editID})
 	}
+	for older in scan.index.older {
+		if slice.contains(removal.erasedSequences, older.sequence) {
+			append(&scan.unerased, MessageCachePlace{older.offset, older.bodyLength})
+			scan.erasedBytes += i64(MESSAGE_CACHE_RECORD_HEADER_SIZE + older.bodyLength)
+		}
+	}
 }
 
 // Where a sealed room message was in its sender's chain; nil for direct messages.
@@ -1055,7 +1068,8 @@ MessageCacheConversation_put :: proc(
 	message: MessageCacheMessage,
 	storageKey: StorageKey,
 ) -> os.Error {
-	if MessageCacheConversation_owes(conversation) {
+	if MessageCacheConversation_owes(conversation) ||
+	   MessageCacheConversation_collectsDeletes(conversation) {
 		// First: a message the server lists again after all comes after its removal.
 		MessageCacheConversation_flush(conversation) or_return
 	}
@@ -1138,6 +1152,14 @@ MessageCacheConversation_flush :: proc(conversation: ^MessageCacheConversation) 
 	return nil
 }
 
+// Whether the records that wait are deletes of messages the file does not have. Such a delete waits
+// for more of them, since a history page may list many; whatever else is done with the file writes
+// them first.
+@(private = "file")
+MessageCacheConversation_collectsDeletes :: proc(conversation: ^MessageCacheConversation) -> bool {
+	return len(conversation.pendingRecords) > 0 && conversation.pendingRecords[0].kind == .Removed
+}
+
 // Whether a Removed record is still to be written.
 MessageCacheConversation_owes :: proc(conversation: ^MessageCacheConversation) -> bool {
 	return len(conversation.owedRemovals) > 0
@@ -1198,21 +1220,30 @@ MessageCacheRemove :: struct {
 // MESSAGE_CACHE_HOLD_US (design D8). The signature is checked here, against the author's pin. One
 // made with a key they have replaced counts as the server's word, also when the message itself was
 // verified with that key: whoever got hold of the old key must not empty this file with it.
+//
+// An author's delete of a message the file does not have is noted as well, once, so that the
+// message is not taken later, and the delete is known when the next history page lists it again.
+// storageKey is for a file that has to be started for that; without it, and without a file,
+// nothing is noted.
 MessageCacheConversation_remove :: proc(
 	conversation: ^MessageCacheConversation,
 	remove: MessageCacheRemove,
 	nowUS: i64,
+	storageKey: Maybe(StorageKey) = nil,
 ) -> os.Error {
 	if conversation.state != .Ready || conversation.readOnly {
 		return nil
 	}
-	// The index has to know what is queued. A disk that is full stops no delete.
-	flushErr := MessageCacheConversation_flush(conversation)
-	entry := MessageCacheIndex_find(
-		&conversation.index,
-		{remove.senderUserID, remove.clientMessageID},
-	)
-	if entry == nil && remove.clientMessageID == {} {
+	ref := MessageCacheMessageRef{remove.senderUserID, remove.clientMessageID}
+	// The index has to know what is queued about this message. A disk that is full stops no
+	// delete.
+	flushErr: os.Error
+	if !MessageCacheConversation_collectsDeletes(conversation) || conversation.pendingRefs[ref] {
+		flushErr = MessageCacheConversation_flush(conversation)
+	}
+	entry := MessageCacheIndex_find(&conversation.index, ref)
+	isNew := entry == nil && remove.clientMessageID != {}
+	if entry == nil && !isNew {
 		for &candidate in conversation.index.entries {
 			if !candidate.isEdit &&
 			   candidate.messageID == remove.messageID &&
@@ -1223,25 +1254,25 @@ MessageCacheConversation_remove :: proc(
 		}
 	}
 	isKnown := entry != nil && !entry.isEdit && entry.messageID == remove.messageID
-	if !isKnown && !conversation.hasDamaged {
+	if !isKnown && !isNew && !conversation.hasDamaged {
 		return flushErr
 	}
-	byAuthor := messageCacheAuthorDeleted(
-		conversation,
-		entry != nil ? entry.ref : {remove.senderUserID, remove.clientMessageID},
-		remove,
-	)
+	byAuthor := messageCacheAuthorDeleted(conversation, entry != nil ? entry.ref : ref, remove)
 	if byAuthor && conversation.hasDamaged {
 		// What did not read may be what they delete, also when the file does not have the message:
-		// that may be why. A delete that was carried out here before, and is only listed again,
-		// is no reason to drop a copy made since: the message was zeros by then. (Unless a crash
-		// came between its Removed record and the zeros and the same record is the damaged one;
-		// that copy goes after its week.)
-		isListedAgain := isKnown && entry.removedBy == .Author
+		// that may be why. A delete that was carried out or noted here before, and is only listed
+		// again, is no reason to drop a copy made since: the message was zeros by then, or never
+		// taken. (Unless a crash came between its Removed record and the zeros and the same
+		// record is the damaged one; that copy goes after its week.)
+		isListedAgain := entry != nil && entry.removedBy == .Author
 		conversation.hasDamaged = messageCacheDamagedCopies(
 			conversation,
 			isListedAgain ? entry.learnedAtUS : max(i64),
 		)
+	}
+	if isNew && byAuthor {
+		noteErr := MessageCacheConversation_noteDelete(conversation, remove, nowUS, storageKey)
+		return flushErr != nil ? flushErr : noteErr
 	}
 	if !isKnown || entry.removedBy == .Author || (entry.status != .Live && !byAuthor) {
 		return flushErr
@@ -1259,6 +1290,36 @@ MessageCacheConversation_remove :: proc(
 	}
 	MessageCacheConversation_queueRemoval(conversation, removal) or_return
 	return MessageCacheConversation_flush(conversation)
+}
+
+// Queues the note that a message the file does not have was deleted by its author. When the disk
+// does not take it, the next history page brings it again.
+@(private = "file")
+MessageCacheConversation_noteDelete :: proc(
+	conversation: ^MessageCacheConversation,
+	remove: MessageCacheRemove,
+	nowUS: i64,
+	storageKey: Maybe(StorageKey),
+) -> os.Error {
+	if conversation.handle == nil {
+		key, hasKey := storageKey.?
+		defer crypto.zero_explicit(&key, size_of(key))
+		if !hasKey {
+			return nil
+		}
+		MessageCacheConversation_ensureFile(conversation, key) or_return
+	}
+	removal := MessageCacheRemoval {
+		messageID       = remove.messageID,
+		senderUserID    = remove.senderUserID,
+		clientMessageID = remove.clientMessageID,
+		who             = .Author,
+		learnedAtUS     = nowUS,
+		signature       = remove.signature,
+	}
+	MessageCacheConversation_queueRemoval(conversation, removal) or_return
+	conversation.pendingRefs[{remove.senderUserID, remove.clientMessageID}] = true
+	return nil
 }
 
 // Whether the author of ref deleted it, as far as this client can tell.
@@ -1296,9 +1357,10 @@ messageCacheSignedConversationID :: proc(
 	return conversation.key.id
 }
 
-// Erases a message and its edits: first the Removed record that names their records, flushed, and
-// only then zeros over them. A crash in between leaves records that open, which the next load
-// erases, and never a record that does not open and that nothing explains.
+// Erases a message and its edits, with every record of them that is in the file: first the Removed
+// record that names those records, flushed, and only then zeros over them. A crash in between
+// leaves records that open, which the next load erases, and never a record that does not open and
+// that nothing explains.
 //
 // When the disk does not take the Removed record, the zeros are written all the same: they need no
 // room on most file systems. The record is owed then, and the error is returned. A client that
@@ -1322,6 +1384,19 @@ MessageCacheConversation_erase :: proc(
 			append(&places, MessageCachePlace{message.offset, message.bodyLength})
 		}
 		hasMore := false
+		for older in conversation.index.older {
+			entry := MessageCacheIndex_find(&conversation.index, older.ref)
+			isEditOfIt := entry.isEdit && entry.original == ref.clientMessageID
+			if older.ref != ref && !(isEditOfIt && older.ref.senderUserID == ref.senderUserID) {
+				continue
+			}
+			if len(sequences) > MESSAGE_CACHE_ERASE_OLDER_MAX {
+				hasMore = true
+				break
+			}
+			append(&sequences, older.sequence)
+			append(&places, MessageCachePlace{older.offset, older.bodyLength})
+		}
 		for entry in conversation.index.entries {
 			if !entry.isEdit ||
 			   entry.original != ref.clientMessageID ||

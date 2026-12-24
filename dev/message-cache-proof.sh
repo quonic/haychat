@@ -18,7 +18,8 @@ set -euo pipefail
 #                server has comes back, the other says it cannot be read, and the damaged part is
 #                kept beside the file.
 #   6. removed:  the file is deleted. What the server still has comes back into a new one, and
-#                what only the file had does not: steps 3 to 5 did show it from the file.
+#                what only the file had does not: steps 3 to 5 did show it from the file. The new
+#                file notes the two messages alice deleted, which it never had.
 #   7. ended:    alice removes bob from the room. The file stays for now (for a week), and no text
 #                is in the clear in any of the files.
 #
@@ -350,7 +351,7 @@ echo "==> [message-cache] removed: bob's room file is gone"
 rm -- "$room_file"
 start_bob b5
 history b5 room "room 4 edited of $run_tag" "room 7 of $run_tag" "room 8 of $run_tag"
-stats b5 room damage=missing messages=3 edits=1 hidden=0
+stats b5 room damage=missing messages=3 edits=1 hidden=0 erased=2
 history b5 room "room 4 edited of $run_tag"
 if [[ "$last_page" == *"room 2"* ]] ||
 	[[ ! "$last_page" =~ \"id\":${room_message[2]},[^}]*\"decryptError\":\"[^\"]+\" ]]; then

@@ -461,11 +461,16 @@ at the top of `client/message_cache_format.odin`.
   conversation, or whose header is damaged, is moved aside as `….unreadable-1`; so is every file
   when `storage.key` is lost, since they cannot be opened without it. Each logs a `[Warning]`.
 - **How long these copies stay.** A week from when they were made, because a message that is
-  deleted later may be in them; the client looks when it starts and every hour. Copy them somewhere
-  else if you want to keep them, under another name if that is in the same folder. They go earlier
-  with the conversation or the server they belong to, and the `.damaged` ones as soon as the author
-  of any message in that conversation deletes it. A `storage.key` from a backup of your disk
-  therefore helps for a week.
+  deleted later may be in them; the client looks when it starts, for every server, and every hour.
+  Copy them somewhere else if you want to keep them, under another name if that is in the same
+  folder. They go earlier with the conversation or the server they belong to, and the `.damaged`
+  ones when the author of any message in that conversation deletes it and the client can check
+  their signature. For that it needs the message, in the file or on screen, or the history page
+  that lists the deleted message: a notice about a message it does not have does not say enough.
+  A `storage.key` from a backup of your disk therefore helps for a week.
+- **Deletes are noted.** A message that its author deleted is remembered as deleted, about 170 bytes
+  each, also when the client never had it. If the server lists the message later after all, it is
+  not shown.
 - **An older client** does not know these files and leaves them alone, but it uses a key store of
   format 6 only read-only (above): pins and verified marks it makes are not saved. A cache file
   or a `storage.key` that a newer client wrote is left as it is, and nothing is cached for it.

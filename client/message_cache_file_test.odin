@@ -1123,6 +1123,170 @@ testMessageCacheFileDeleteListedAgain :: proc(t: ^testing.T) {
 	testing.expect(t, !conversation.hasDamaged, "expected no copy left")
 }
 
+// A history full of messages their authors deleted before this client ever saw them: each delete is
+// noted once, however often a page lists it, and the message is not taken when it comes after all.
+@(test)
+testMessageCacheFileNotesDeletesOfUnknownMessages :: proc(t: ^testing.T) {
+	HOUR :: 3600 * 1_000_000
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_unknown")
+	defer messageCacheTestDeinit(&test)
+	conversation := &test.conversation
+	remove :: proc(
+		test: ^MessageCacheTest,
+		number: int,
+		signed := true,
+		now: i64 = MESSAGE_CACHE_TEST_NOW,
+		hasKey := true,
+	) -> int {
+		err := MessageCacheConversation_remove(
+			&test.conversation,
+			messageCacheTestRemove(test, number, signed),
+			now,
+			hasKey ? test.storageKey : nil,
+		)
+		assert(err == nil, "expected the delete taken")
+		return len(test.conversation.pendingRecords)
+	}
+	flush :: proc(test: ^MessageCacheTest) -> int {
+		assert(MessageCacheConversation_flush(&test.conversation) == nil, "expected it written")
+		return len(messageCacheTestRead(test))
+	}
+
+	// Without a file, and nothing to start one with; and only the server's word.
+	testing.expect_value(t, remove(&test, 21, hasKey = false), 0)
+	testing.expect_value(t, remove(&test, 21, signed = false), 0)
+	testing.expect(t, conversation.handle == nil, "expected no file")
+	// They are written together, and none of them twice.
+	for number in 21 ..= 23 {
+		testing.expect_value(t, remove(&test, number), number - 20)
+	}
+	testing.expect_value(t, remove(&test, 22), 0)
+	size := flush(&test)
+	testing.expect_value(t, len(messageCacheTestOffsets(messageCacheTestRead(&test))) - 1, 3)
+	for restart in ([]bool{false, true}) {
+		if restart {
+			messageCacheTestRestart(&test)
+		}
+		for number in 21 ..= 23 {
+			testing.expect_value(t, remove(&test, number), 0)
+		}
+		testing.expect_value(t, flush(&test), size)
+	}
+	// The same message under another message ID is the same delete.
+	moved := messageCacheTestRemove(&test, 21, true)
+	moved.messageID += 1
+	err := MessageCacheConversation_remove(conversation, moved, MESSAGE_CACHE_TEST_NOW)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, flush(&test), size)
+
+	// The messages come after their deletes, one of which is not written yet; so does an edit.
+	testing.expect_value(t, remove(&test, 24), 1)
+	messageCacheTestPut(&test, 24, 24)
+	messageCacheTestPut(&test, 21, 21)
+	messageCacheTestPutEdit(&test, 30, 22)
+	messageCacheTestExpect(t, &test, 21, 24, .DeletedByAuthor)
+	messageCacheTestPut(&test, 1, 5)
+	size = flush(&test)
+	testing.expect_value(t, len(messageCacheTestOffsets(messageCacheTestRead(&test))) - 1, 9)
+	testing.expect_value(
+		t,
+		MessageCacheIndex_counts(conversation.index),
+		MessageCacheCounts{messages = 5, erased = 4},
+	)
+
+	// What becomes damaged later stays, however often the old deletes are listed; the first
+	// delete that is new takes it.
+	data := messageCacheTestRead(&test)
+	offsets := messageCacheTestOffsets(data)
+	messageCacheTestClose(&test)
+	data[offsets[len(offsets) - 2] + 100] ~= 1
+	messageCacheTestWrite(&test, data)
+	messageCacheTestOpen(&test, MESSAGE_CACHE_TEST_NOW + HOUR)
+	testing.expect_value(t, conversation.damage, MessageCacheDamage{.Records})
+	messageCacheTestExpect(t, &test, 21, 24, .DeletedByAuthor)
+	for number in 21 ..= 24 {
+		remove(&test, number, now = MESSAGE_CACHE_TEST_NOW + 2 * HOUR)
+		testing.expect_value(t, len(messageCacheTestNames(&test)), 2)
+	}
+	remove(&test, 25, now = MESSAGE_CACHE_TEST_NOW + 2 * HOUR)
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
+	messageCacheTestExpect(t, &test, 1, 4)
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.damage, MessageCacheDamage{})
+	messageCacheTestExpect(t, &test, 25, 25, .Missing) // It was not written: listed again later
+	messageCacheTestExpect(t, &test, 21, 24, .DeletedByAuthor)
+}
+
+// A record that did not read when it was wanted is still in the file when the message is taken
+// again. The author's delete erases both, and those of its edits, also when the client ends before
+// that and then has no room for a new file.
+@(test)
+testMessageCacheFileErasesEveryRecord :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_every_record")
+	defer messageCacheTestDeinit(&test)
+	conversation := &test.conversation
+	messageCacheTestPut(&test, 1, 3)
+	messageCacheTestPutEdit(&test, 4, 2)
+	messageCacheTestPutEdit(&test, 5, 3)
+	for number in 2 ..= 5 {
+		ref := messageCacheTestRef(number)
+		entry := MessageCacheIndex_find(&conversation.index, ref)
+		MessageCacheConversation_forgetRecord(conversation, ref, entry.sequence)
+	}
+	messageCacheTestPut(&test, 2, 3)
+	messageCacheTestPutEdit(&test, 6, 2)
+	messageCacheTestPutEdit(&test, 4, 2)
+	messageCacheTestPutEdit(&test, 5, 3)
+	// Records 0 to 9: 1 2 3 4 5, then 2 3 6 4 5.
+	before := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	offsets := messageCacheTestOffsets(before)
+	assert(len(offsets) == 11, "expected ten records")
+	remove := messageCacheTestRemove(&test, 2, true)
+	err := MessageCacheConversation_remove(conversation, remove, MESSAGE_CACHE_TEST_NOW)
+	testing.expect_value(t, err, nil)
+	after := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	isTwos := [10]bool{1 = true, 3 = true, 5 = true, 7 = true, 8 = true}
+	for expected, record in isTwos {
+		erased := messageCacheTestIsErased(before, after, offsets[record], offsets[record + 1])
+		testing.expectf(t, erased == expected, "record %d: %v", record, erased)
+	}
+	testing.expect_value(t, len(conversation.index.older), 2)
+
+	// The client ended before the zeros, and nothing can be written anew.
+	messageCacheTestClose(&test)
+	crashed := slice.concatenate([][]u8{before, after[len(before):]}, context.temp_allocator)
+	messageCacheTestWrite(&test, crashed)
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Create
+	}
+	messageCacheTestOpen(&test)
+	fileWriteTestHook = nil
+	testing.expect_value(t, conversation.damage, MessageCacheDamage{})
+	after = messageCacheTestRead(&test)
+	testing.expect_value(t, len(after), len(crashed))
+	for expected, record in isTwos {
+		erased := messageCacheTestIsErased(before, after, offsets[record], offsets[record + 1])
+		testing.expectf(t, erased == expected, "record %d after a crash: %v", record, erased)
+	}
+	// With room again only the newest records are left.
+	for number in 1 ..= 3 {
+		expected := number == 2 ? MessageCacheLookup.DeletedByAuthor : .Found
+		messageCacheTestExpect(t, &test, number, number, expected)
+	}
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.damage, MessageCacheDamage{})
+	testing.expect_value(t, len(conversation.index.older), 0)
+	testing.expect_value(
+		t,
+		MessageCacheIndex_counts(conversation.index),
+		MessageCacheCounts{messages = 2, edits = 1, erased = 1},
+	)
+	testing.expect_value(t, len(messageCacheTestOffsets(messageCacheTestRead(&test))) - 1, 4)
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
+}
+
 // The key store hears of a file up to ten seconds after it was made. When the client ends before
 // that, the file is still known as the successor of the one the key store names, also when it was
 // written anew twice.

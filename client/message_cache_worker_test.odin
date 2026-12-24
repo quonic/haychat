@@ -437,3 +437,40 @@ testMessageCacheWorkerSaysOnceThatItCannotWrite :: proc(t: ^testing.T) {
 	MessageCacheWorker_pump(test.worker, false)
 	testing.expect(t, !MessageCacheConversation_owes(conversation), "expected it written")
 }
+
+@(private = "file", thread_local)
+cacheWorkerTestFlushes: int
+
+// A page of nothing but deletes, for a conversation without a file: they start one, and are
+// written together. The messages are not taken when they come after all.
+@(test)
+testMessageCacheWorkerCollectsDeletes :: proc(t: ^testing.T) {
+	test: CacheWorkerTest
+	messageCacheTestInit(&test.source, "hc85_worker_deletes")
+	test.root = test.source.root
+	defer cacheWorkerTestDeinit(&test)
+	cacheDir := keyBackupTestJoin(test.root, "cache")
+	test.worker = MessageCacheWorker_start(cacheDir, threaded = false)
+	conversation := cacheWorkerTestConversation(&test, cacheWorkerTestFingerprint("c"))
+	cacheWorkerTestFlushes = 0
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		cacheWorkerTestFlushes += int(step == .Flush && strings.has_suffix(path, ".hcmsgs"))
+		return false
+	}
+	defer fileWriteTestHook = nil
+	for number in 1 ..= 50 {
+		remove := messageCacheTestRemove(&test.source, number, true)
+		MessageCacheWorker_remove(test.worker, conversation, remove)
+	}
+	MessageCacheWorker_pump(test.worker, true)
+	testing.expect_value(t, MessageCacheIndex_counts(conversation.index).erased, 50)
+	testing.expect_value(t, cacheWorkerTestFlushes, 2) // The new file, and the deletes
+	MessageCacheWorker_put(test.worker, conversation, messageCacheTestMessage(&test.source, 7))
+	MessageCacheWorker_put(test.worker, conversation, messageCacheTestMessage(&test.source, 51))
+	MessageCacheWorker_pump(test.worker, true)
+	testing.expect_value(
+		t,
+		MessageCacheIndex_counts(conversation.index),
+		MessageCacheCounts{messages = 1, erased = 50},
+	)
+}

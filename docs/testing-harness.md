@@ -910,7 +910,7 @@ The harness caches encrypted messages in its profile like the window does (#85,
   was moved aside), `missing` (the key store names a file and there is none).
 - `stats` answers `cache-stats`: `messages` and `edits` are the ones that are shown, `hidden` those
   only the server says are gone (erased a week later), `erased` those of which only the IDs are
-  left. `records` counts every record ever added to this file, `bytes` is its size. `usable` is
+  left, also when the file never had the message. `records` counts every record ever added to this file, `bytes` is its size. `usable` is
   false for a newer client's file or `storage.key`.
 - `write-failed`: a file could not be written; `reason` says why. It is printed once until a write
   works again.

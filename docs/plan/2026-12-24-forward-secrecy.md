@@ -472,9 +472,13 @@ also have to be encrypted, and the measurements show that nothing here needs a d
   to another account, server or conversation, is moved to `<file>.unreadable-1`, and a
   `storage.key` that does not read to `storage.key.damaged-<random>`. **These copies stay for 7
   days**, counted from when they were made (their modification time), because they too may hold a
-  message that is deleted later, and nobody can look for it in them. A delete signed by an author
-  takes the conversation's `.damaged` copies at once, also when the file does not know the message:
-  its record may be what did not read. What happens to the missing ones depends on the package:
+  message that is deleted later, and nobody can look for it in them. The client looks when it
+  starts, for every server's directory, also when no server answers. A delete whose author's
+  signature it could check takes the conversation's `.damaged` copies at once, also when the file
+  does not know the message: its record may be what did not read. (A live notice names only the
+  server's message ID. For a message that is neither in the file nor on screen the signature cannot
+  be checked then, and only the author's word may erase: the copy goes with the next history page
+  that lists the tombstone, or after its week.) What happens to the missing ones depends on the package:
   - *F1:* nothing needs to be done. The server has every message, and a missing one is verified,
     opened and appended again when its history page is shown. Nobody sees a notice.
   - *From F2 on:* the client goes back to the last cursor record before the damage, sets the direct
@@ -530,7 +534,8 @@ about order, gaps, deletes and access would exist twice.
 | Event | What happens to the cache |
 | --- | --- |
 | A verified edit | A new record. Earlier versions stay, for the edit history. |
-| Deleted by its author, signature valid under the author's pin | The message and all its edits are erased at once, and so are the `.damaged` copies of the conversation (section 4.4) |
+| Deleted by its author, signature valid under the author's pin | The message and all its edits are erased at once, every record of them, and so are the `.damaged` copies of the conversation (section 4.4) |
+| The same, for a message the file does not have | A Removed record is written, once. The message is not taken if it comes later, and the next page that lists the tombstone says nothing new, so it takes no `.damaged` copy that was made since. |
 | Deleted with a key the author has replaced since | Like the next line. Whoever has the old key must not be able to empty the file. |
 | Removed by an admin, an operator, or a tombstone without a valid signature | Hidden at once, erased 7 days later |
 | The server no longer lists a message, without a tombstone (a truncated room log, an operator's SQL) | Treated as removed by the server, once a history page covers its place without it (below) |
@@ -619,6 +624,12 @@ without asking the server.
   `.unreadable-N` (section 4.4). Both go after a week, and `.damaged` with the next delete by an
   author: until the review of F1 they stayed for good, and a deleted text could be read out of them.
 - **A delete under a key the author has replaced** hides and does not erase (section 4.6).
+- **Deletes of messages the file never had are recorded too** (section 4.6), about 170 bytes each.
+  Every history page lists its old tombstones again, and without a record each of them would look
+  new and take the `.damaged` copy with it. A direct conversation is cached from its first encrypted
+  message on, so tombstones listed before that are recorded at the next start.
+- **A message can have two records:** one that did not read when it was wanted, and the one written
+  when the message was taken again. A delete erases both.
 - **`replacesFileId` names the last file the key store was told of,** not the one before: a file can
   be written anew twice before the key store hears of it.
 - **`cache_files` also has `erase_at` and `ended_at`** (Unix seconds), so that a week can pass

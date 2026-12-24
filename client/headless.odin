@@ -3111,6 +3111,7 @@ headlessInitState :: proc(harness: ^HeadlessHarness, config: Config) {
 	}
 	if len(harness.messageCacheDir) > 0 {
 		state.messageCacheDir = strings.clone(harness.messageCacheDir)
+		State_messageCacheStart(state)
 	}
 	// No audio device unless a script asks for one (voice-source and voice-sink device): a
 	// harness client in voice records nothing and plays nothing, and never initialises SDL.

@@ -99,6 +99,15 @@ State_messageCacheWorker :: proc(state: ^State) -> ^MessageCacheWorker {
 	return cache.worker
 }
 
+// Starts the worker when there is a cache. What it deletes when it starts has a time limit
+// (messageCacheExpireCopies), also when no conversation is opened and no server ever answers: the
+// client calls this when it starts.
+State_messageCacheStart :: proc(state: ^State) {
+	if len(state.messageCacheDir) > 0 && os.exists(state.messageCacheDir) {
+		_ = State_messageCacheWorker(state)
+	}
+}
+
 // Writes everything down and stops the worker, before the key stores and the profile go.
 State_messageCacheStop :: proc(state: ^State) {
 	cache := &state.messageCache
@@ -919,10 +928,7 @@ State_messageCacheRoomsListed :: proc(state: ^State, serverID: int) {
 	if len(state.messageCacheDir) == 0 {
 		return
 	}
-	if os.exists(state.messageCacheDir) {
-		// What it deletes when it starts has a time limit, also when no conversation is opened.
-		_ = State_messageCacheWorker(state)
-	}
+	State_messageCacheStart(state)
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
 	if !ok || State_selfUserID(state, serverID) <= 0 {
 		return

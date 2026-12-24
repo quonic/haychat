@@ -6,6 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // The message cache as the client uses it (message_cache_state.odin): what a second start shows
 // from the profile's files when the server's sealed bytes are gone, other than it sent them the
@@ -678,6 +679,78 @@ testMessageCacheFollowsDeletes :: proc(t: ^testing.T) {
 	cacheTestExpectText(t, bob, 102, "moderated")
 	cacheTestExpectText(t, bob, 103, "stays")
 	testing.expect_value(t, cacheTestStats(bob, DM_E2EE_TEST_ALICE).hidden, 0)
+}
+
+// A delete that comes before its message: a server that lists the message afterwards is not
+// believed.
+@(test)
+testMessageCacheRemembersDeletesOfUnknownMessages :: proc(t: ^testing.T) {
+	test: CacheTestDirect
+	cacheTestDirectInit(&test, "hc85_deleted_before")
+	defer cacheTestDirectDeinit(&test)
+	bob := &test.bob
+	cacheTestDirectSend(&test, "deleted before it was seen")
+	gone := test.rows[0]
+	gone.deleted = true
+	gone.deletion = cacheTestDirectDeleteSignature(&test, gone)
+	cacheTestDirectSend(&test, "stays")
+	// A direct conversation is cached from its first encrypted message on.
+	cacheTestDirectPage(&test, {test.rows[1]})
+	cacheTestDirectPage(&test, {gone, test.rows[1]})
+	for _ in 0 ..< 2 {
+		counts := cacheTestStats(bob, DM_E2EE_TEST_ALICE)
+		testing.expect_value(t, counts.messages, 1)
+		testing.expect_value(t, counts.erased, 1)
+		cacheTestStart(bob, test.root)
+		cacheTestDirectPage(&test, test.rows[:])
+		cacheTestPump(bob)
+	}
+	entry := dmTestEntry(bob, DM_E2EE_TEST_ALICE, 100)
+	testing.expect(
+		t,
+		entry.deleted && entry.edit.deleteStatus == .Author && entry.content == "",
+		"expected the message to stay deleted",
+	)
+	cacheTestExpectText(t, bob, 101, "stays")
+}
+
+// The client starts the worker with its cache, so what has a time limit goes also for a server
+// that never answers. A profile without a cache gets no worker for that.
+@(test)
+testMessageCacheStartDeletesOldCopies :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc85_start")
+	defer configTestRemovePathIfExists(root)
+	config: Config
+	directory := keyBackupTestJoin(
+		root,
+		"cache",
+		strings.repeat("e", 2 * common.FINGERPRINT_SIZE, context.temp_allocator),
+	)
+	for hasCache in ([]bool{false, true}) {
+		state := State_initFromConfig(config)
+		defer State_deinit(&state)
+		state.messageCacheDir = keyBackupTestJoinOwned(root, "cache")
+		if hasCache {
+			assert(os.make_directory_all(directory) == nil, "expected a directory")
+			for name, index in ([]string{"r5.hcmsgs.0a1b2c3d.damaged", "r5.hcmsgs.unreadable-1"}) {
+				path := keyBackupTestJoin(directory, name)
+				assert(os.write_entire_file(path, "old") == nil, "expected a file")
+				madeUS := time.time_to_unix_nano(time.now()) / 1000 - MESSAGE_CACHE_HOLD_US
+				madeUS += i64(index) * 3600 * 1_000_000 // The second has an hour left
+				assert(messageCacheStampCopy(path, madeUS) == nil, "expected its time")
+			}
+		}
+		State_messageCacheStart(&state)
+		testing.expect_value(t, state.messageCache.worker != nil, hasCache)
+		State_messageCacheStop(&state)
+	}
+	names := keyBackupTestNames(directory)
+	testing.expectf(
+		t,
+		len(names) == 1 && names[0] == "r5.hcmsgs.unreadable-1",
+		"expected only the newer copy left, got %v",
+		names,
+	)
 }
 
 // A page that covers a cached message's place without listing it hides it; one that was asked for
