@@ -291,3 +291,98 @@ testKeyBackupConfirmationShowsAddresses :: proc(t: ^testing.T) {
 	testing.expect_value(t, form.phase, KeyBackupPhase.Idle)
 	testing.expect(t, len(form.confirmation.contents.servers) == 0, "expected the backup gone")
 }
+
+// A backup with messages (#85) on the page: the box and the size at the export, and at a backup
+// of this account the button that only adds them, which stands out and needs no box ticked.
+@(test)
+testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
+	direct: CacheTestDirect
+	cacheTestDirectInit(&direct, "hc85_view_backup")
+	defer cacheTestDirectDeinit(&direct)
+	outside := configTestCreateTempDir("hc85_view_backup_outside")
+	defer configTestRemovePathIfExists(outside)
+	state := &direct.bob
+	state.keyBackup.parameters = KEY_BACKUP_TEST_PARAMETERS
+	cacheTestDirectSend(&direct, "one")
+	cacheTestDirectPage(&direct, direct.rows[:])
+	cacheTestPump(state)
+	path := keyBackupTestJoin(outside, "bob.hckeys")
+	test: KeysViewTest
+	KeysViewTest_init(&test, state)
+	defer KeysViewTest_destroy(&test)
+	click :: proc(t: ^testing.T, test: ^KeysViewTest, id: string, loc := #caller_location) {
+		rect, ok := KeysViewTest_find(test, id)
+		if testing.expectf(t, ok, "expected %s in view", id, loc = loc) {
+			KeysViewTest_click(test, ui.rectCentre(rect))
+		}
+	}
+
+	State_openSettings(state, .Keys)
+	KeysViewTest_frame(&test)
+	_, boxShown := KeysViewTest_find(&test, "keys-export-messages")
+	testing.expect(t, !boxShown, "expected no box before the size is known")
+	cacheTestPump(state)
+	KeysViewTest_frame(&test)
+	KeysViewTest_frame(&test)
+	KeysViewTest_scroll(&test, -2)
+	size := attachmentSizeText(u64(State_keyBackupMessageBytes(state)))
+	label := fmt.tprintf("Include my messages (%s)", size)
+	testing.expectf(t, KeysViewTest_shows(&test, label), "expected %q", label)
+	click(t, &test, "keys-export-messages")
+	testing.expect(t, state.keyBackup.leaveOutMessages, "expected them left out")
+	click(t, &test, "keys-export-messages")
+	testing.expect(t, !state.keyBackup.leaveOutMessages, "expected them taken along")
+
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	_, message := State_collectKeyBackup(state, &contents)
+	testing.expect_value(t, message, "")
+	export := KeyBackupMessageExport {
+		worker = state.messageCache.worker,
+	}
+	err := keyBackupWriteFile(
+		&contents,
+		KEY_BACKUP_TEST_PASSPHRASE,
+		KEY_BACKUP_TEST_PARAMETERS,
+		path,
+		&export,
+	)
+	testing.expect_value(t, err, KeyBackupError.None)
+	importTestForget(state, direct.root)
+	state.keyBackup.parameters = KEY_BACKUP_TEST_PARAMETERS
+	State_openSettings(state, .Keys)
+	KeysViewTest_frame(&test)
+	KeysViewTest_click(&test, KeysViewTest_ready(&test, path))
+	KeysViewTest_opened(t, &test)
+	held := "It holds the messages of 1 encrypted conversation ("
+	testing.expect(t, KeysViewTest_shows(&test, held), "expected what the backup holds")
+	state.messageCache.worker.lastReport = time.tick_now()
+	click(t, &test, "keys-add-messages")
+	KeysViewTest_opened(t, &test)
+	testing.expect_value(t, state.keyBackup.added.result.messages, 1)
+	// In view without scrolling, though the button was pressed on another page.
+	testing.expect(t, KeysViewTest_shows(&test, "1 message was added."), "expected the result")
+	// The cache was empty before that, and an export would take the message along again: the box
+	// is back at once, not with the worker's next report.
+	MessageCacheWorker_pump(state.messageCache.worker, false)
+	State_pollMessageCache(state)
+	KeysViewTest_frame(&test)
+	KeysViewTest_frame(&test)
+	_, boxShown = KeysViewTest_find(&test, "keys-export-messages")
+	testing.expect(t, boxShown, "expected the box back with the messages")
+	testing.expect(t, !state.keyBackup.restored, "expected nothing else restored")
+
+	// A restore that fails after the confirmation says so in view, too.
+	KeysViewTest_click(&test, KeysViewTest_ready(&test, path))
+	KeysViewTest_opened(t, &test)
+	KeysViewTest_scroll(&test, -100)
+	click(t, &test, "keys-accept")
+	fileWriteTestHook = keyBackupTestConfigFails
+	defer fileWriteTestHook = nil
+	click(t, &test, "keys-confirm")
+	fileWriteTestHook = nil
+	KeysViewTest_frame(&test)
+	reason := keyBackupErrorText(.ProfileWriteFailed)
+	testing.expect_value(t, state.keyBackup.importError, reason)
+	testing.expect(t, KeysViewTest_shows(&test, reason), "expected the reason in view")
+}

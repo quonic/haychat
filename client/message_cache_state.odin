@@ -112,6 +112,7 @@ State_messageCacheStart :: proc(state: ^State) {
 State_messageCacheStop :: proc(state: ^State) {
 	cache := &state.messageCache
 	if cache.worker != nil {
+		State_keyBackupLeaveWorker(state)
 		MessageCacheWorker_finish(cache.worker)
 		State_pollMessageCache(state)
 		// What the last reports changed in the key stores.
