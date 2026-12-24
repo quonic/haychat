@@ -16,6 +16,11 @@ clients ◄─ENet/UDP─► network thread ◄─IPC─► main thread ◄─IP
   clears video), the video commands `NetworkVideoSessionOpen` and `NetworkVideoRoute`, and the
   `ProcessShutdown` / `ProcessRestart` signals.
 - main ↔ database: `DatabaseQuery` / `DatabaseQueryResult`.
+- database → main (#276): `DatabaseConnectionChanged{connected}` when the database thread lost its
+  connection or has a new one, sent before the first answer that follows from it, and
+  `DatabaseConnectionFailed{error}` when the server must stop. The next connection is opened by a
+  thread the database thread starts (`DatabaseReopener`, `server/database_connection.odin`), so
+  requests are refused without waiting for it.
 - database listener → main (#116, #75): `DatabaseChangeNotification` (a channel, `Restricted`,
   `Roles` or `Accounts`, and the IDs it reported in one pass) and `DatabaseChangeListening` (connected and listening, so the router
   reads each channel's state again). The listener is a thread the database thread starts once

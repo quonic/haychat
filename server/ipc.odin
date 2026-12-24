@@ -30,6 +30,9 @@ Message :: union {
 	DatabaseError,
 	DatabaseStartupReady,
 	DatabaseStartupFailed,
+	// The database worker's connection (#276, database_connection.odin)
+	DatabaseConnectionChanged,
+	DatabaseConnectionFailed,
 	// Database change notifications (#116, database_notifications.odin)
 	DatabaseChangeNotification,
 	DatabaseChangeListening,
@@ -709,6 +712,8 @@ IPC__message_deinit :: proc(msg: ^Message) {
 	case DatabaseError:
 		delete(m.error)
 	case DatabaseStartupFailed:
+		delete(m.error)
+	case DatabaseConnectionFailed:
 		delete(m.error)
 	case DatabaseChangeNotification:
 		delete(m.ids)

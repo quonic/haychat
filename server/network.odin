@@ -158,6 +158,8 @@ networkDrainIPC :: proc(
 		     DatabaseError,
 		     DatabaseStartupReady,
 		     DatabaseStartupFailed,
+		     DatabaseConnectionChanged,
+		     DatabaseConnectionFailed,
 		     DatabaseChangeNotification,
 		     DatabaseChangeListening,
 		     StorageCommand,

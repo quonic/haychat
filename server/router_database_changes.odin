@@ -53,8 +53,14 @@ MainRouterState_databaseChangesListening :: proc(pm: ^ProcessManager, state: ^Ma
 // holders would leave them in its Role rooms.
 //
 // All of them go again together after a pause that doubles from DATABASE_LISTENER_RETRY_MIN to
-// DATABASE_LISTENER_RETRY_MAX until a read works. It never gives up: at its longest that is a
-// few statements every 30 s.
+// DATABASE_LISTENER_RETRY_MAX until every read works. After DATABASE_CHANGES_SPLIT_AFTER failed
+// rounds they go in smaller requests, down to one row each, so a row that cannot be read holds
+// back only itself; it is named in the log once it is alone. It never gives up: the row may be a
+// ban, and what keeps it from being read (a full disk, a lock) may pass. At its longest that is
+// DATABASE_CHANGES_READS_MAX statements of each kind every 30 s.
+//
+// Without a database connection (#276) nothing is asked and nothing logged; the router asks at
+// once when it is back (MainRouterState_databaseConnectionChanged).
 DatabaseChangesRetry :: struct {
 	restrictedUserIDs: [dynamic]int,
 	userIDs:           [dynamic]int,
@@ -63,7 +69,37 @@ DatabaseChangesRetry :: struct {
 	loadAccounts:      bool,
 	waiting:           bool,
 	dueAt:             time.Tick,
-	failures:          int, // Rounds since a read last worked
+	failures:          int, // Rounds with a failed read since everything last worked
+}
+
+DATABASE_CHANGES_SPLIT_AFTER :: 3
+DATABASE_CHANGES_READS_MAX :: 64
+
+// The pause after a round of reads failed, failures of them before it.
+databaseChangesRetryPause :: proc(failures: int) -> time.Duration {
+	pause := DATABASE_LISTENER_RETRY_MIN
+	for _ in 0 ..< failures {
+		pause = min(pause * 2, DATABASE_LISTENER_RETRY_MAX)
+	}
+	return pause
+}
+
+// How many of count rows go into one request, after failures failed rounds. A request that worked
+// leaves the retry, so the rows that remain are soon few enough to go alone.
+databaseChangesReadSize :: proc(failures: int, count: int) -> int {
+	if failures < DATABASE_CHANGES_SPLIT_AFTER {
+		return max(count, 1)
+	}
+	return max((count + DATABASE_CHANGES_READS_MAX - 1) / DATABASE_CHANGES_READS_MAX, 1)
+}
+
+// The reads the retry looks after.
+@(private = "file")
+DATABASE_CHANGES_READS :: bit_set[PendingDBRequestType] {
+	.RestrictedChanges,
+	.AccountChanges,
+	.LoadRestrictedUsers,
+	.LoadKnownAccounts,
 }
 
 DatabaseChangesRetry_deinit :: proc(retry: ^DatabaseChangesRetry) {
@@ -100,22 +136,55 @@ MainRouterState_databaseChangesFailed :: proc(
 	case .LoadKnownAccounts:
 		retry.loadAccounts = true
 	}
+	if state.databaseDisconnected {
+		retry.waiting = true
+		return
+	}
+	// The failed rounds before this one, whose first failure already counted it.
+	failures := retry.waiting ? retry.failures - 1 : retry.failures
+	if failures == DATABASE_CHANGES_SPLIT_AFTER {
+		// The first round of smaller requests: what fails alone is the row itself.
+		userIDs, roleIDs := request.changedUserIDs[:], request.changedRoleIDs[:]
+		if len(userIDs) == 1 && len(roleIDs) == 0 {
+			fmt.printfln(
+				"[Main] Account %d changed in the database but cannot be read (retrying): %s",
+				userIDs[0],
+				message,
+			)
+		} else if len(roleIDs) == 1 && len(userIDs) == 0 {
+			fmt.printfln(
+				"[Main] Role %d changed in the database but cannot be read (retrying): %s",
+				roleIDs[0],
+				message,
+			)
+		}
+	}
 	if retry.waiting {
 		return
 	}
-	if retry.failures == 0 {
+	if failures == 0 {
 		fmt.printfln(
 			"[Main] Could not read accounts and roles changed in the database (retrying): %s",
 			message,
 		)
 	}
-	pause := DATABASE_LISTENER_RETRY_MIN
-	for _ in 0 ..< retry.failures {
-		pause = min(pause * 2, DATABASE_LISTENER_RETRY_MAX)
-	}
-	retry.failures = min(retry.failures + 1, 16)
+	retry.failures = min(failures + 1, 16)
 	retry.waiting = true
-	retry.dueAt = time.tick_add(time.tick_now(), pause)
+	retry.dueAt = time.tick_add(time.tick_now(), databaseChangesRetryPause(failures))
+}
+
+// One of the reads worked. The retry starts over once all of them did: of a round of smaller
+// requests most work, and the pause must go on growing for the row that does not.
+MainRouterState_databaseChangesWorked :: proc(state: ^MainRouterState) {
+	if state.databaseChangesRetry.waiting {
+		return
+	}
+	for _, request in state.pendingDatabaseRequests {
+		if request.requestType in DATABASE_CHANGES_READS {
+			return
+		}
+	}
+	state.databaseChangesRetry.failures = 0
 }
 
 // Called by the main loop every pass: asks again what failed once its pause is over.
@@ -125,6 +194,7 @@ MainRouterState_databaseChangesTick :: proc(
 	now: time.Tick,
 ) {
 	if !state.databaseChangesRetry.waiting ||
+	   state.databaseDisconnected ||
 	   time.tick_diff(state.databaseChangesRetry.dueAt, now) < 0 {
 		return
 	}
@@ -133,10 +203,29 @@ MainRouterState_databaseChangesTick :: proc(
 	state.databaseChangesRetry = {
 		failures = failed.failures,
 	}
-	// The changes before the loads: a first load announces nothing, so it must not bring in a
-	// change that was still to be announced.
-	MainRouterState_restrictedChangedInDatabase(pm, state, failed.restrictedUserIDs[:])
-	MainRouterState_accountsChangedInDatabase(pm, state, failed.userIDs[:], failed.roleIDs[:])
+	// The changes before the loads: a first load announces nothing of its own, so the fewer
+	// changes wait by then the better (MainRouterState_unannouncedAccounts has the rest). The roles
+	// before the accounts, as the change listener sends them.
+	readSize :: databaseChangesReadSize
+	for ids := failed.restrictedUserIDs[:]; len(ids) > 0; {
+		size := min(readSize(failed.failures, len(failed.restrictedUserIDs)), len(ids))
+		MainRouterState_restrictedChangedInDatabase(pm, state, ids[:size])
+		ids = ids[size:]
+	}
+	if failed.failures < DATABASE_CHANGES_SPLIT_AFTER {
+		MainRouterState_accountsChangedInDatabase(pm, state, failed.userIDs[:], failed.roleIDs[:])
+	} else {
+		for ids := failed.roleIDs[:]; len(ids) > 0; {
+			size := min(readSize(failed.failures, len(failed.roleIDs)), len(ids))
+			MainRouterState_accountsChangedInDatabase(pm, state, nil, ids[:size])
+			ids = ids[size:]
+		}
+		for ids := failed.userIDs[:]; len(ids) > 0; {
+			size := min(readSize(failed.failures, len(failed.userIDs)), len(ids))
+			MainRouterState_accountsChangedInDatabase(pm, state, ids[:size], nil)
+			ids = ids[size:]
+		}
+	}
 	if failed.loadRestricted {
 		MainRouterState_loadRestrictedUsers(pm, state)
 	}
@@ -189,7 +278,7 @@ MainRouterState_handleRestrictedChangesResult :: proc(
 		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
-	state.databaseChangesRetry.failures = 0
+	MainRouterState_databaseChangesWorked(state)
 	applied := 0
 	for account in changes.accounts {
 		if MainRouterState_applyRestrictedChange(pm, state, account) {
@@ -260,7 +349,7 @@ MainRouterState_handleAccountChangesResult :: proc(
 		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
-	state.databaseChangesRetry.failures = 0
+	MainRouterState_databaseChangesWorked(state)
 	resend := make([dynamic]int)
 	defer delete(resend)
 	rolesChanged := 0
