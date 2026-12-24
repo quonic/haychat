@@ -1378,9 +1378,9 @@ connects. If the sender is not a member of room 1 the server answers with
 
 1. A server started while another one runs on the same database logs that it waits, and starts
    once the first is stopped. That one is killed, and the next starts at once.
-2. ann and ben are connected. A second server on their database, on another UDP port, exits with
-   status 1 and a `[Startup]` line that names the database. While it waits,
-   `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
+2. ann, ben and dot, who only listens, are connected. A second server on their database, on
+   another UDP port, exits with status 1 and a `[Startup]` line that names the database. While it
+   waits, `deploy/sql/make-admin.sql` makes ann an admin and messages go through.
 3. While the insert of a message of ann's is under way (a trigger holds it), PostgreSQL ends the
    server's sessions (`pg_terminate_backend`) and takes no new ones. That message gets a
    `protocol_error` with "The server lost its database connection before it knew whether this
@@ -1391,8 +1391,11 @@ connects. If the sender is not a member of room 1 the server answers with
    messages, holds the lock again, and ben gets `account_updated`.
 4. PostgreSQL is stopped for a few seconds. A room message, an encrypted direct message and an
    upload (`attachment_error`) are refused, and cat, a new client, gets `connect_failed` with
-   `"retryable":true`. PostgreSQL starts: cat gets in by herself, all three work, and the server's
-   log has exactly one line for each loss and each return.
+   `"retryable":true`. ann's first message to dot needs dot's encryption key, which is refused as
+   well (a `protocol_error` with an empty `clientMessageID`), so the message waits
+   (`"queued":true`). PostgreSQL starts: ann's client asks for the key again by itself (#285) and
+   the message goes out encrypted (`direct_queue` with `"state":"sent"`), cat gets in by herself,
+   all three work, and the server's log has exactly one line for each loss and each return.
 5. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
    exits with status 1. This runs beside the other steps, so the proof takes a little over a minute.

@@ -874,14 +874,15 @@ seal something to its account.
   pin. A match means the bundle is not fetched; a different digest fetches it at once
   (`ClientFetchUserKeys`), so a changed key is still noticed at sign-in.
 - **Refused or unanswered requests** (#285). A refusal (`ServerProtocolError`) does not name the
-  request, so every key request on its way counts as failed, and so does one without an answer for
-  20 seconds. The client sends what it still needs again after 2, 5, 15, 30 and then every 60
-  seconds, each pause lengthened by a random part of up to half of it, in batches as before, and
-  nothing in between, whoever asks. The user list, which a server may send unasked when its database
-  is back, or another message of the user's brings the next try forward, but never closer than
-  2 seconds to the last failure. An account in `missingUserIds` or `outdatedUserIds` is answered and
-  not asked for again. The same pauses apply to a refused `ClientFetchRoomLog`,
-  `ClientFetchRoomKeys` and `ClientRoomKeyEnvelope`.
+  request, so every bundle and digest request on its way counts as failed, and so does one without
+  an answer for 20 seconds. The client sends what it still needs again after 2, 5, 15, 30 and then
+  every 60 seconds, each pause lengthened by a random part of up to half of it, in batches as
+  before, and nothing in between, whoever asks. The user list, which the server sends unasked when
+  its database is back, or another message of the user's brings the next try forward, but never
+  closer than 2 seconds to the last failure. An account in `missingUserIds` or `outdatedUserIds` is
+  answered and not asked for again. The same pauses apply to a refused `ClientFetchRoomLog`,
+  `ClientFetchRoomKeys` and `ClientRoomKeyEnvelope`, but without a time limit: the client waits for
+  the server's answer or refusal, or for the end of the session.
 - **Same rules as the bundles.** The two requests share the limit, the validity check, the
   refusal ("Invalid user key request") and the SQL statement that decides which accounts the
   requester may see; only the last columns differ. An account it may not see is in

@@ -577,6 +577,43 @@ testMessagePayloadsWipeTheirText :: proc(t: ^testing.T) {
 	)
 }
 
+// #197: a private or chain key's way from its hex and back leaves no copy in a freed block, also
+// when the value has the wrong length.
+@(test)
+testHexOfAKeyLeavesNoCopyBehind :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, 4096)
+	defer delete(buffer)
+	backing := RecordingBacking {
+		buffer = buffer,
+	}
+	key: IdentityPrivateKeyBytes
+	for &b, index in key {
+		b = u8(0x81 + index)
+	}
+	context.allocator = recordingBackingAllocator(&backing)
+	text := encodeBytesToHex(key[:])
+	assert(
+		len(text) == 2 * len(key) && backing.allocs == 1 && backing.frees == 0,
+		"expected the hex in one block, without a copy",
+	)
+	decoded: IdentityPrivateKeyBytes
+	short: [16]u8
+	assert(
+		decodeHexIntoBuffer(text, decoded[:]) && decoded == key,
+		"expected the key read back",
+	)
+	assert(!decodeHexIntoBuffer(text, short[:]), "expected a key of another length refused")
+	assert(
+		backing.frees == 2 && backing.freedNonZero == 0 && backing.freedUnsized == 0,
+		fmt.tprintf(
+			"expected both decoded copies freed as zeros, got %d of %d not zero",
+			backing.freedNonZero,
+			backing.frees,
+		),
+	)
+}
+
 // #197: an array that holds secrets in place grows, and loses an element, without leaving a
 // copy of them.
 @(test)

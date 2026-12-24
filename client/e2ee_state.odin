@@ -780,7 +780,7 @@ State_e2eeDirectoryReceived :: proc(state: ^State, serverID: int) {
 		State_e2eeRequestUserKeys(state, serverID, fetch[:])
 	}
 	// The list is read from the database, so requests refused for the database work again too.
-	State_e2eeRetrySooner(state, serverID)
+	State_e2eeRetryAllSooner(state, serverID)
 }
 
 // pinHasKEM: the pin was made from a version 2 bundle. The account's client published one then,

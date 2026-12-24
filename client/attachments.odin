@@ -159,8 +159,8 @@ UploadedAttachment :: struct {
 }
 
 UploadedAttachment_deinit :: proc(upload: ^UploadedAttachment) {
-	delete(upload.path)
-	delete(upload.name)
+	common.wipeAndDeleteString(&upload.path)
+	common.wipeAndDeleteString(&upload.name)
 	delete(upload.mediaType)
 	crypto.zero_explicit(&upload.key, size_of(upload.key))
 	upload^ = {}
@@ -181,8 +181,8 @@ PendingAttachmentUpload :: struct {
 }
 
 PendingAttachmentUpload_deinit :: proc(pending: ^PendingAttachmentUpload) {
-	delete(pending.path)
-	delete(pending.name)
+	common.wipeAndDeleteString(&pending.path)
+	common.wipeAndDeleteString(&pending.name)
 	delete(pending.mediaType)
 	pending^ = {}
 }
@@ -481,7 +481,7 @@ State_attachmentsNoteBound :: proc(state: ^State, serverID: int, refs: []common.
 			upload := &state.attachmentUploads[index]
 			if upload.serverID == serverID && upload.blobId == ref.blobId {
 				UploadedAttachment_deinit(upload)
-				ordered_remove(&state.attachmentUploads, index)
+				common.orderedRemoveWiping(&state.attachmentUploads, index)
 			}
 		}
 	}
@@ -510,6 +510,10 @@ State_attachmentsForMessage :: proc(
 	}
 	refList := make([]common.AttachmentRef, len(blobIds), context.temp_allocator)
 	entryList := make([]common.SealedAttachment, sealed ? len(blobIds) : 0, context.temp_allocator)
+	// The caller gets no entries to wipe when a later file cannot be sent.
+	defer if len(errorMessage) > 0 {
+		attachmentEntriesWipe(entryList)
+	}
 	for blobId, index in blobIds {
 		for earlier in blobIds[:index] {
 			if earlier == blobId {

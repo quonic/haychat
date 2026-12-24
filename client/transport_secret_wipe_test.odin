@@ -375,6 +375,7 @@ testChainAndProfileKeysLeaveNoCopyBehind :: proc(t: ^testing.T) {
 			room.hasSending = true
 		}
 		State_roomChainsDeinit(&state)
+		testUploadsLeaveNoKeyBehind(common.AttachmentFileKey(key))
 
 		config := Config {
 			private_key            = strings.clone(keyText),
@@ -389,5 +390,51 @@ testChainAndProfileKeysLeaveNoCopyBehind :: proc(t: ^testing.T) {
 		common.wipeAndDeleteBytes(&configData)
 		Config_deinit(&config)
 	}
-	secretFreeRecorderExpectWiped(recorder, "the key store, the chains and the config")
+	secretFreeRecorderExpectWiped(recorder, "the key store, the chains, uploads and the config")
+}
+
+// Finished uploads grow and go, by each of the four ways an upload goes, and the last one's key
+// is not left behind the array's new end.
+@(private = "file")
+testUploadsLeaveNoKeyBehind :: proc(key: common.AttachmentFileKey) {
+	SERVER_ID :: 1971
+	removals := [?]proc(state: ^State, blobId: common.AttachmentBlobID) {
+		proc(state: ^State, blobId: common.AttachmentBlobID) {
+			State_attachmentsNoteBound(state, SERVER_ID, {{blobId = blobId}})
+		},
+		proc(state: ^State, blobId: common.AttachmentBlobID) {
+			State_forgetUploadedAttachment(state, SERVER_ID, blobId)
+		},
+		proc(state: ^State, blobId: common.AttachmentBlobID) {
+			State_attachmentsForgetServer(state, SERVER_ID)
+		},
+		proc(state: ^State, blobId: common.AttachmentBlobID) {
+			State_attachmentRemoved(state, SERVER_ID, {blobId = blobId})
+		},
+	}
+	state := testStateWithServers({testRoomAdminServer(SERVER_ID)})
+	defer State_deinit(&state)
+	for remove, way in removals {
+		for id in 1 ..= 12 {
+			common.appendWiping(
+				&state.attachmentUploads,
+				UploadedAttachment {
+					serverID = id == 1 ? SERVER_ID : SERVER_ID + 1,
+					blobId = {0 = u8(id)},
+					key = key,
+				},
+			)
+		}
+		remove(&state, {0 = 1})
+		uploads := state.attachmentUploads
+		assert(
+			len(uploads) == 11 && uploads[10].blobId[0] == 12 && uploads[10].key == key,
+			fmt.tprintf("expected only the first upload gone by way %d", way),
+		)
+		assert(
+			raw_data(uploads)[11].key == {},
+			fmt.tprintf("expected no key behind the uploads' new end, way %d", way),
+		)
+		State_attachmentsDeinit(&state)
+	}
 }

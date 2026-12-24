@@ -383,3 +383,46 @@ testRouterWipesTheTextOfMessages :: proc(t: ^testing.T) {
 		),
 	)
 }
+
+// #197: the statement parameters made from a text are wiped, whatever PostgreSQL says. Without a
+// connection libpq answers every statement at once with no result, so no database is needed. A C
+// string is freed without its size, which a SecretFreeRecorder cannot look at, so the statements
+// run over an arena, where every block stays as it was when it was freed.
+@(test)
+testStatementsWipeTheTextInTheirParameters :: proc(t: ^testing.T) {
+	_ = t
+	text := "said in this room only"
+	statements := [?]proc(text: string) -> common.DatabaseQueryResponse {
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecutePostRoomChatMessage(nil, {roomId = 1, content = text})
+		},
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecutePostDirectMessage(nil, {recipientId = 3, content = text})
+		},
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecuteMessageChange(nil, {action = .EditRoom, content = text})
+		},
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecuteMessageChange(nil, {action = .EditDirect, content = text})
+		},
+		proc(text: string) -> common.DatabaseQueryResponse {
+			return databaseExecuteRegister(nil, {nickname = "new", reason = text})
+		},
+	}
+	buffer := make([]u8, 64 * 1024)
+	defer delete(buffer)
+	for statement, index in statements {
+		arena: mem.Arena
+		mem.arena_init(&arena, buffer)
+		context.allocator = mem.arena_allocator(&arena)
+		response := statement(text)
+		assert(
+			!response.success && arena.offset > len(text),
+			fmt.tprintf("expected statement %d to fail without a connection", index),
+		)
+		assert(
+			!strings.contains(string(buffer), text),
+			fmt.tprintf("expected statement %d to leave no copy of the text", index),
+		)
+	}
+}

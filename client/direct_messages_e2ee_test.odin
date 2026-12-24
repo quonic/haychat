@@ -2040,26 +2040,46 @@ testDirectMessageTextIsWipedAtTheEndOfItsLife :: proc(t: ^testing.T) {
 	marker := "for bob's eyes only"
 	text := strings.repeat("for bob's eyes only. ", 100)
 	defer delete(text)
+	// #136: its file's name, path and key too, while it waits in the queue and after.
+	fileName := "party plans for bob.txt"
+	fileKey: common.AttachmentFileKey
+	for &b, index in fileKey {
+		b = u8(0x81 + index)
+	}
 	recorder := SecretFreeRecorder {
 		backing = context.allocator,
-		secrets = []string{marker},
+		secrets = []string{marker, fileName, string(fileKey[:])},
 	}
 	{
 		context.allocator = secretFreeRecorderAllocator(&recorder)
 		defer free_all(context.temp_allocator)
 		alice, bob, _ := dmTestPair()
+		files: [2]common.AttachmentBlobID
+		for &file, index in files {
+			file = dmTestUpload(&alice, DM_E2EE_TEST_BOB, u8(0x51 + index), fileName)
+			State_findUploadedAttachment(&alice, DM_E2EE_TEST_SERVER, file).key = fileKey
+		}
 		aliceBundle := [1]common.UserKeyBundle{dmTestBundle(&alice, DM_E2EE_TEST_ALICE)}
 		bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
 		dmTestApplyKeys(&bob, aliceBundle[:])
 		// The first message waits for bob's key, the second goes out at once.
-		dmTestSend(&alice, DM_E2EE_TEST_BOB, text)
+		dmTestSend(&alice, DM_E2EE_TEST_BOB, text, files[0])
 		assert(
 			len(testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).queued) == 1,
 			"expected the first message queued",
 		)
 		dmTestApplyKeys(&alice, bobBundle[:])
-		send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, text)
+		send, envelope, _ := dmTestSend(&alice, DM_E2EE_TEST_BOB, text, files[1])
 		assert(len(envelope) > 0, "expected the message to go out as an envelope")
+		// The first one is refused and back in the draft, its file among the chips.
+		assert(len(alice.sentMessages) == 2, "expected both messages in flight")
+		sentTestRefuse(
+			&alice,
+			DM_E2EE_TEST_SERVER,
+			common.DIRECT_MESSAGE_RESTRICTED_MESSAGE,
+			alice.sentMessages[0].clientMessageID,
+		)
+		refs := []common.AttachmentRef{directMessageSendBridgeTestSend.attachments[0]}
 		for state, index in ([]^State{&alice, &bob}) {
 			// The copy under another ID is a replay, whose text is dropped at once.
 			for id in ([]int{100, 101}) {
@@ -2070,13 +2090,18 @@ testDirectMessageTextIsWipedAtTheEndOfItsLife :: proc(t: ^testing.T) {
 					DM_E2EE_TEST_BOB,
 					send.clientMessageID,
 					envelope,
+					attachments = refs,
 				)
 			}
 			peer := index == 0 ? DM_E2EE_TEST_BOB : DM_E2EE_TEST_ALICE
 			entry := dmTestEntry(state, peer, 100)
 			assert(
-				entry != nil && strings.contains(entry.content, marker),
-				"expected the message opened",
+				entry != nil &&
+				strings.contains(entry.content, marker) &&
+				len(entry.files) == 1 &&
+				entry.files[0].name == fileName &&
+				entry.files[0].key == fileKey,
+				"expected the message opened with its file",
 			)
 		}
 		State_deinit(&alice)

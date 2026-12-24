@@ -200,7 +200,7 @@ sealedAttachments_clone :: proc(
 sealedAttachments_deinit :: proc(entries: ^[dynamic]common.SealedAttachment) {
 	for &entry in entries {
 		crypto.zero_explicit(&entry.key, size_of(entry.key))
-		delete(entry.name)
+		common.wipeAndDeleteString(&entry.name)
 		delete(entry.mediaType)
 	}
 	delete(entries^)
@@ -1751,6 +1751,14 @@ State_receiveRoomKeys :: proc(state: ^State, event: ^ClientTransportRuntimeEvent
 		return
 	}
 	room.keysFetched = true
+	// #285: the fetch is answered. The pause and the count of failures end with it, unless
+	// messages wait too: their chain's distribution shares both, and only a pause that stays set
+	// makes State_roomChainsRetrySetup try it again.
+	if len(room.queued) == 0 {
+		room.setupRetry = {}
+	} else {
+		E2EERetry_sooner(&room.setupRetry, State_e2eeNowMS(state), rand.float64())
+	}
 	State_roomChainsFollowUp(state, serverID, roomID)
 }
 

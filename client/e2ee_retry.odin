@@ -15,14 +15,19 @@ import "core:time"
 //   is no bundle is an answer: only a request that got none is sent again.
 // - A request failed when the server refused something while it was on its way (a refusal does
 //   not name the request, so an unrelated one counts too, and the answer that still arrives
-//   settles it), when the transport did not take it, or when no answer came for
-//   E2EE_KEY_ANSWER_TIMEOUT_MS.
+//   settles it), or when the transport did not take it. What the refusal says does not matter
+//   here, so the server's sentences about its database (#276) need no list.
+// - Requests for bundles and digests also failed when no answer came for
+//   E2EE_KEY_ANSWER_TIMEOUT_MS. Member logs and a room's envelopes have no such limit: they wait
+//   for the answer, the refusal or the end of the session. The server answers or refuses each,
+//   and one that is only slow would get the envelopes, which are large, a second time.
 // - After a failure no key request goes to that server until a pause passed, whoever asks
 //   (E2EE_RETRY_DELAYS_MS, then its last value for as long as something is wanted). Then
 //   everything wanted goes out together, in batches. The pause gets a random part, so that the
 //   clients of a server that was in trouble do not all come back in the same moment.
-// - A sign that the server works again, or the user sending another message, brings the next try
-//   forward, but never closer than the first pause to the last failure (E2EERetry_sooner).
+// - A sign that the server works again (the user list, which it also sends once its lost database
+//   connection is back), or the user sending another message, brings the next try forward, but
+//   never closer than the first pause to the last failure (E2EERetry_sooner).
 // - A new session starts with no pause, and asks at once for what is still wanted.
 //
 // Pauses are measured on a clock that never jumps; tests set State.e2eeNowOverrideMS.
@@ -30,12 +35,13 @@ import "core:time"
 E2EE_RETRY_DELAYS_MS := [?]i64{2_000, 5_000, 15_000, 30_000, 60_000}
 // The random part of a pause: at most this share of it, on top.
 E2EE_RETRY_JITTER_FRACTION :: 0.5
-// No answer for this long, counted from the last request or answer: the server dropped it.
+// No answer about a bundle or a digest for this long, counted from the last request or answer.
 E2EE_KEY_ANSWER_TIMEOUT_MS :: 20_000
 // After this many failures in a row, whoever waits is told that it takes longer.
 E2EE_RETRY_NOTE_AFTER :: 3
 
-DIRECT_KEY_RETRY_FORMAT :: "Still waiting for %s's encryption key from the server. HayChat keeps trying."
+DIRECT_KEY_RETRY_FORMAT ::
+	"Still waiting for %s's encryption key from the server. HayChat keeps trying."
 DIRECT_KEY_RETRY_QUEUED_FORMAT ::
 	"Still waiting for %s's encryption key from the server. Your message goes out by itself."
 ROOM_KEY_RETRY_TEXT ::
@@ -127,11 +133,33 @@ State_e2eeKeysAnswered :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 	E2EERetry_sooner(&e2ee.keyRetry, nowMS, rand.float64())
 }
 
-// The user waits for a key now, or the server sent something it reads from its database (#276:
-// it does that for every session once a lost connection is back): the next try comes sooner.
+// The user waits for a key now: the next try for the server's bundles and digests comes sooner.
 State_e2eeRetrySooner :: proc(state: ^State, serverID: int) {
 	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
 		E2EERetry_sooner(&state.e2ee[index].keyRetry, State_e2eeNowMS(state), rand.float64())
+	}
+}
+
+// The server sent the user list, which it reads from its database (#276: every session gets one
+// once a lost connection is back): the next try of everything on that server comes sooner.
+State_e2eeRetryAllSooner :: proc(state: ^State, serverID: int) {
+	State_e2eeRetrySooner(state, serverID)
+	nowMS := State_e2eeNowMS(state)
+	for &logs in state.roomLogs {
+		if logs.serverID != serverID {
+			continue
+		}
+		for &room in logs.rooms {
+			E2EERetry_sooner(&room.fetchRetry, nowMS, rand.float64())
+		}
+	}
+	for &chains in state.roomChains {
+		if chains.serverID != serverID {
+			continue
+		}
+		for &room in chains.rooms {
+			E2EERetry_sooner(&room.setupRetry, nowMS, rand.float64())
+		}
 	}
 }
 
