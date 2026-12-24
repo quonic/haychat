@@ -261,7 +261,8 @@ State_openSettings :: proc(state: ^State, tab := SettingsTab.General) {
 }
 
 // Puts the config's display name into the form, as the server keeps it (#304): a name from before
-// that rule must not stand in the way of saving the other settings.
+// that rule must not stand in the way of saving the other settings. They leave it as it is
+// (State_applySettings).
 State_settingsReloadName :: proc(state: ^State) {
 	setBuffer(&state.settings.displayName, common.nameCleaned(state.config.display_name))
 }
@@ -331,7 +332,8 @@ State_applySettings :: proc(state: ^State) -> bool {
 		return false
 	}
 
-	if input.displayName != state.config.display_name {
+	// The field started with the cleaned name: one that nobody changed stays as it was.
+	if input.displayName != common.nameCleaned(state.config.display_name) {
 		delete(state.config.display_name)
 		state.config.display_name = strings.clone(input.displayName)
 	}

@@ -13,6 +13,7 @@ import "core:strings"
 import "core:sync"
 
 import "core:time"
+import "core:unicode/utf8"
 
 PendingDBRequestType :: enum {
 	ResolveUserIdentity,
@@ -1648,11 +1649,14 @@ MainRouterState_authenticatedUserForAdminRequest :: proc(
 	return session.authenticatedUserID, true
 }
 
+// The name's characters are common.nameProblem's. Cleaning a description that is not UTF-8 would
+// make three bytes of each wrong one, past the limit.
 MainRouterState_hasValidRoomMetadata :: proc(name: string, description: string) -> bool {
 	return(
 		len(name) >= 1 &&
 		len(name) <= common.ROOM_NAME_MAX_BYTES &&
-		len(description) <= common.ROOM_DESCRIPTION_MAX_BYTES \
+		len(description) <= common.ROOM_DESCRIPTION_MAX_BYTES &&
+		utf8.valid_string(description) \
 	)
 }
 

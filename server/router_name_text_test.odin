@@ -2,6 +2,7 @@ package server
 
 import "../common"
 import "core:fmt"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 
@@ -22,6 +23,9 @@ testMainRouterRefusesUnclearNames :: proc(t: ^testing.T) {
 	names := [?][2]string {
 		{"ali\u200bce", common.NAME_HIDDEN_MESSAGE},
 		{"ali\u202ece", common.NAME_HIDDEN_MESSAGE},
+		// Room and role names are compared letter by letter: these would be second ones.
+		{"gen\u200ceral", common.NAME_HIDDEN_MESSAGE},
+		{"admin\ufe0f", common.NAME_HIDDEN_MESSAGE},
 		{"ali\nce", common.NAME_HIDDEN_MESSAGE},
 		{"ali\xffce", common.NAME_HIDDEN_MESSAGE},
 		{"a\u0301\u0301\u0301\u0301\u0301lice", common.NAME_HIDDEN_MESSAGE},
@@ -154,4 +158,54 @@ testMainRouterCleansDescriptionsAndNotes :: proc(t: ^testing.T) {
 			fmt.tprintf("expected %v to keep %q, got %q", request.messageType, KEPT, kept),
 		)
 	}
+}
+
+// #304: a byte that is not UTF-8 becomes three when a text is cleaned, so a description of them
+// could pass its limit: it is refused, and one that is as long as the limit is kept.
+@(test)
+testMainRouterRefusesDescriptionsThatAreNotUTF8 :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := routerAdminTestClients()
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+	peers := [?]RouterTestPeer{{1, &clients[0].transport}, {2, &clients[1].transport}}
+
+	create := common.ClientCreateRoomPayload {
+		name              = "beach",
+		roomType          = .Chat,
+		access            = .Public,
+		historyVisibility = .Full,
+	}
+	edit := common.ClientEditRoomPayload {
+		roomId   = 5,
+		name     = "beach",
+		roomType = .Chat,
+		access   = .Public,
+	}
+	create.description = strings.repeat(
+		"\xff",
+		common.ROOM_DESCRIPTION_MAX_BYTES,
+		context.temp_allocator,
+	)
+	edit.description = "by the sea\xe2\x80"
+	routerTestSendSealed(&h, &clients[0].transport, 1, .ClientCreateRoom, create)
+	routerTestExpectProtocolError(&h, peers[:], "Invalid room metadata")
+	routerTestSendSealed(&h, &clients[0].transport, 1, .ClientEditRoom, edit)
+	routerTestExpectProtocolError(&h, peers[:], "Invalid room edit")
+	routerTestExpectNoDatabaseQuery(&h, "expected both descriptions refused")
+
+	create.description = strings.repeat(
+		"é",
+		common.ROOM_DESCRIPTION_MAX_BYTES / 2,
+		context.temp_allocator,
+	)
+	routerTestSendSealed(&h, &clients[0].transport, 1, .ClientCreateRoom, create)
+	query := routerPollDatabaseQuery(&h)
+	defer IPC__database_query_request_deinit(query.request)
+	kept := query.request.(common.DatabaseCreateRoomRequest)
+	assert(kept.description == create.description, "expected the longest description kept")
 }

@@ -35,23 +35,31 @@ A display name has at least 3 characters and at most 32 bytes, and reads as it i
 - **No characters that do not show**, such as a zero-width space, and none that turn the text
   around them, such as a right-to-left override. The same goes for spaces at an end or two in a
   row, and for more than four accents on one letter, which would draw over the lines above and
-  below. What a name needs stays: letters of every script, the joiners in emoji and in Persian or
-  Hindi, and the selectors some Japanese names have. The client refuses such a name where it is
+  below. Some characters show nothing themselves and change how the ones beside them are drawn.
+  They stay where they do that, and are refused everywhere else, as in `Al` and `ice` with a
+  joiner between them: the joiners between emoji and between letters of Arabic, Persian, Hindi and
+  other scripts that are written with them; the selectors of the text or emoji style after a
+  character that has both, and of a form after a Chinese, Japanese or Mongolian character; and what
+  puts one letter under another in Khmer or Burmese. The client refuses such a name where it is
   typed, and the server refuses it in an admin's rename. At sign-in and sign-up the server takes
   those characters out instead, so nobody is locked out by a name they had yesterday.
 - **Names that look the same** count as the same: the server compares names without what does not
   show, without regard to case, and with characters that Unicode writes in several ways written in
-  one (its NFKC form, for example wide Latin letters). Nobody can sign up as
-  `Alice` on a server that has an `alice`. Accounts that already had such names keep them and sign in as before. Letters of two
-  scripts that only look alike are different ones to the server: a Cyrillic `а` in place of a Latin
-  `a` makes another name. Compare the account's [safety number](user-guide.md#encryption-keys) when
-  it matters who somebody is.
+  one (its NFKC form, for example wide Latin letters). Nobody can sign up as `Alice` on a server
+  that has an `alice`. Accounts that already had such names keep them and sign in as before.
+  Letters of two scripts that only look alike are different ones to the server: a Cyrillic `а` in
+  place of a Latin `a` makes another name. Compare the account's
+  [safety number](user-guide.md#encryption-keys) when it matters who somebody is.
 - **Names from before this rule** are not changed in the database. Clients show them without the
   characters in question, and an account's name becomes the cleaned one when it next signs in,
-  unless another account has that.
+  unless another account has that. A name from before in the client's own settings stays there
+  until you change it.
 
 Room names and role names follow the same rule about characters and spaces, and are refused when
-they break it; they are compared exactly. Reasons, notes and descriptions (of a kick, ban, sign-up,
+they break it; they are compared exactly. So two of them may still differ in case, in letters that
+only look alike, or in a character that could change the ones beside it and does not in the font
+at hand (a joiner between two emoji that make no picture together, or the emoji style of a
+character that has it anyway). Reasons, notes and descriptions (of a kick, ban, sign-up,
 decision, report or removed file, of an invite code, and of a room) are never refused for it. The
 server takes out what does not show, overrides and other changes of direction, and keeps line
 breaks, right-to-left text and its direction marks. Messages are kept and shown as they were sent.

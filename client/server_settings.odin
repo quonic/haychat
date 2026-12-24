@@ -304,7 +304,8 @@ State_applyServerSettings :: proc(state: ^State) -> bool {
 		shortWasAutomatic = oldShort == automatic
 	}
 
-	if input.displayName != server.display_name {
+	// The field started with the cleaned name: one that nobody changed stays as it was.
+	if input.displayName != common.nameCleaned(server.display_name) {
 		delete(server.display_name)
 		server.display_name = strings.clone(input.displayName)
 	}

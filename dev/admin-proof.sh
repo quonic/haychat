@@ -9,8 +9,9 @@ set -euo pipefail
 #               prints account_updated isAdmin true on the same session (#75). A makes B an
 #               admin: B's harness prints account_updated isAdmin true without reconnecting,
 #               and A sees user_updated. A revokes it again (admins cannot be kicked or banned).
-#   2. rename:  A's own name in capitals is refused for B (#304). A renames B and locks the name: B sees account_updated with the new name, and
-#               B's reconnect (still asking for its old display name) signs in under it.
+#   2. rename:  A's own name in capitals is refused for B (#304). A renames B and locks the name:
+#               B sees account_updated with the new name, and B's reconnect (still asking for its
+#               old display name) signs in under it.
 #   3. kick:    A kicks B: B prints session_ended kicked and does not reconnect by itself; its
 #               `reconnect` signs in again.
 #   4. ban:     A bans B: B prints session_ended banned, its reconnect is refused with

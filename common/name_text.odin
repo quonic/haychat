@@ -1,6 +1,7 @@
 package common
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -29,12 +30,21 @@ import "core:unicode/utf8"
 // Some of these characters belong in names all the same, where they do their work, and NameReader
 // knows where that is:
 //
-// - The joiner and the non-joiner (U+200D, U+200C), between two characters that show: they make
-//   one emoji of several, and shape letters in Persian, Hindi and other scripts.
-// - U+FE0E and U+FE0F after a character that shows: they choose between its text and emoji style.
-// - U+E0100 to U+E01EF after a Han character: they choose between its forms, which some Japanese
-//   family names need.
+// - The joiner and the non-joiner (U+200D, U+200C), where they change what is drawn
+//   (joinerIsInPlace): the joiner makes one emoji of several, the non-joiner keeps two letters of
+//   Arabic and the scripts that join like it apart, and beside a virama both choose how India's
+//   scripts tie two letters together.
+// - U+FE0E and U+FE0F after a character that has a text and an emoji style, which they choose
+//   between; after a digit, # or * only U+FE0F, and only in a keycap.
+// - U+E0100 to U+E01EF and U+FE00 to U+FE02 after a Han character, and U+180B to U+180F after a
+//   Mongolian letter: they choose between its forms. Some Japanese family names need that.
+// - What puts one letter under another in Khmer, Burmese and some others (NAME_STACKERS), between
+//   two letters of its script.
 // - Tag characters, in the flags of England, Scotland and Wales only.
+//
+// Two names can still look the same where such a character may do something but does not with the
+// font at hand: a joiner between two emoji that make no picture together or beside a virama that
+// ties nothing, or a style or form that the character has anyway.
 //
 // Refused though somebody may have it in a name: a joiner at the end of a word (old Malayalam
 // text; today's has letters of their own for that).
@@ -44,7 +54,8 @@ import "core:unicode/utf8"
 NAME_MARKS_MAX :: 4
 
 // What never shows, wherever it stands: Unicode's Default_Ignorable_Code_Point (version 17) but
-// for the joiners and U+FE0E and U+FE0F, and what else leaves no mark or turns the text.
+// for the joiners and U+FE0E and U+FE0F, and what else leaves no mark, turns the text or means
+// nothing that two people could agree on.
 @(private = "file", rodata)
 NAME_HIDDEN_RANGES := [?][2]rune {
 	{0x0000, 0x001f}, // control characters
@@ -61,13 +72,32 @@ NAME_HIDDEN_RANGES := [?][2]rune {
 	{0x2060, 0x206f}, // direction among them
 	{0x2800, 0x2800}, // a Braille cell without a dot
 	{0x3164, 0x3164}, // Hangul filler
+	{0xe000, 0xf8ff}, // private use
+	{0xfdd0, 0xfdef}, // no characters
 	{0xfe00, 0xfe0d}, // variation selectors
 	{0xfeff, 0xfeff},
 	{0xffa0, 0xffa0}, // Hangul filler
 	{0xfff0, 0xfffb}, // annotations at the end
+	{0xfffe, 0xffff}, // no characters, like the last two of every plane
+	{0x13430, 0x1343f}, // how hieroglyphs are put together
 	{0x1bca0, 0x1bca3}, // shorthand controls
+	{0x1d159, 0x1d159}, // a note without a head
 	{0x1d173, 0x1d17a}, // music controls
+	{0x1fffe, 0x1ffff},
+	{0x2fffe, 0x2ffff},
+	{0x3fffe, 0x3ffff},
+	{0x4fffe, 0x4ffff},
+	{0x5fffe, 0x5ffff},
+	{0x6fffe, 0x6ffff},
+	{0x7fffe, 0x7ffff},
+	{0x8fffe, 0x8ffff},
+	{0x9fffe, 0x9ffff},
+	{0xafffe, 0xaffff},
+	{0xbfffe, 0xbffff},
+	{0xcfffe, 0xcffff},
+	{0xdfffe, 0xdffff},
 	{0xe0000, 0xe0fff}, // tags, more variation selectors
+	{0xefffe, 0x10ffff}, // private use
 }
 
 @(private = "file", rodata)
@@ -85,7 +115,8 @@ NameCharacter :: enum u8 {
 	Space,
 	Joiner,
 	StyleSelector,
-	FormSelector, // U+E0100 to U+E01EF
+	FormSelector, // of a Han character or a Mongolian letter
+	Stacker, // in NAME_STACKERS
 }
 
 @(private = "file")
@@ -97,8 +128,13 @@ nameCharacterOf :: proc(character: rune) -> NameCharacter {
 		return .Joiner
 	case 0xfe0e, 0xfe0f:
 		return .StyleSelector
-	case 0xe0100 ..= 0xe01ef:
+	case 0xe0100 ..= 0xe01ef, 0xfe00 ..= 0xfe02, 0x180b ..= 0x180f:
 		return .FormSelector
+	}
+	for stacker in NAME_STACKERS {
+		if character == stacker[0] {
+			return .Stacker
+		}
 	}
 	for range in NAME_HIDDEN_RANGES {
 		if character >= range[0] && character <= range[1] {
@@ -120,13 +156,67 @@ characterIsHan :: proc(character: rune) -> bool {
 	return false
 }
 
+// Whether both are in the same block of 128 characters, as the letters and signs of one of
+// India's scripts are.
+@(private = "file")
+charactersShareBlock :: proc(a, b: rune) -> bool {
+	return a >> 7 == b >> 7
+}
+
+// Whether a joiner changes anything between base with its marks, the last of which is before (or
+// base itself), and next.
+@(private = "file")
+joinerIsInPlace :: proc(joiner, base, before, next: rune) -> bool {
+	switch {
+	case slice.contains(NAME_VIRAMAS[:], before):
+		return(
+			charactersShareBlock(base, before) &&
+			charactersShareBlock(before, next) &&
+			unicode.is_letter(next) \
+		)
+	case joiner == 0x200d && slice.contains(NAME_VIRAMAS[:], next):
+		// Bengali ra before the sign of ya
+		return before == base && charactersShareBlock(before, next) && unicode.is_letter(before)
+	case joiner == 0x200c:
+		return(
+			nameInRanges(NAME_JOINING_LETTERS[:], base) &&
+			(nameInRanges(NAME_JOINING_LETTERS[:], next) ||
+					nameInRanges(NAME_ENDING_LETTERS[:], next)) \
+		)
+	}
+	return(
+		(before == base || before == 0xfe0f) &&
+		(unicode.is_emoji_extended_pictographic(base) || unicode.is_emoji_modifier(base)) &&
+		unicode.is_emoji_extended_pictographic(next) \
+	)
+}
+
+// Whether a stacker is between two letters of its script.
+@(private = "file")
+stackerIsInPlace :: proc(stacker, base, next: rune) -> bool {
+	for row in NAME_STACKERS {
+		if stacker == row[0] {
+			return(
+				base >= row[1] &&
+				base <= row[2] &&
+				next >= row[1] &&
+				next <= row[2] &&
+				unicode.is_letter(base) &&
+				unicode.is_letter(next) \
+			)
+		}
+	}
+	return false
+}
+
 // Reads a name character by character, a flag made of tag characters as one.
 @(private = "file")
 NameReader :: struct {
 	rest:      string,
 	before:    NameCharacter, // the one before rest; Hidden at the start and after a misplaced one
 	character: rune, // the same one
-	marks:     int, // on the last character that shows
+	base:      rune, // the last one that shows and is no mark
+	marks:     int, // on base
 }
 
 @(private = "file")
@@ -159,11 +249,13 @@ NameReader_next :: proc(reader: ^NameReader) -> (part: NamePart, ok: bool) {
 		invalid   = character == utf8.RUNE_ERROR && size == 1,
 	}
 	reader.rest = reader.rest[size:]
+	next, _ := utf8.decode_rune_in_string(reader.rest) // no letter, mark or emoji at the end
 	inPlace := true
 	switch part.kind {
 	case .Hidden:
 	case .Shown:
 		reader.marks = 0
+		reader.base = character
 		if part.invalid {
 			part.kind = .Hidden
 		}
@@ -174,20 +266,31 @@ NameReader_next :: proc(reader: ^NameReader) -> (part: NamePart, ok: bool) {
 	case .Space:
 		part.secondSpace = reader.before == .Space
 	case .Joiner:
-		next, nextSize := utf8.decode_rune_in_string(reader.rest)
-		nextKind := nameCharacterOf(next)
-		if nextSize == 0 || next == utf8.RUNE_ERROR && nextSize == 1 {
-			nextKind = .Hidden
+		#partial switch reader.before {
+		case .Shown, .Mark, .StyleSelector:
+			inPlace = joinerIsInPlace(character, reader.base, reader.character, next)
+		case:
+			inPlace = false
 		}
-		inPlace =
-			(nextKind == .Shown || nextKind == .Mark && reader.marks < NAME_MARKS_MAX) &&
-			reader.before != .Hidden &&
-			reader.before != .Space &&
-			reader.before != .Joiner
 	case .StyleSelector:
-		inPlace = reader.before == .Shown || reader.before == .Mark
+		inPlace = reader.before == .Shown
+		switch reader.character {
+		case '0' ..= '9', '#', '*':
+			inPlace &&= character == 0xfe0f && next == 0x20e3
+		case:
+			inPlace &&= nameInRanges(NAME_BOTH_STYLES[:], reader.character)
+		}
 	case .FormSelector:
-		inPlace = reader.before == .Shown && characterIsHan(reader.character)
+		inPlace = reader.before == .Shown
+		if character >= 0x180b && character <= 0x180f {
+			inPlace &&= reader.character >= 0x1820 && reader.character <= 0x18aa
+		} else {
+			inPlace &&= characterIsHan(reader.character)
+		}
+	case .Stacker:
+		inPlace =
+			(reader.before == .Shown || reader.before == .Mark) &&
+			stackerIsInPlace(character, reader.base, next)
 	}
 	if !inPlace {
 		part.kind = .Hidden
@@ -350,19 +453,25 @@ textCleaned :: proc(
 		return text
 	}
 	builder := strings.builder_make(0, len(text), allocator)
-	reader = {
-		rest = text,
-	}
-	for part in NameReader_next(&reader) {
-		strings.write_string(&builder, textPart(part, lines))
-	}
+	writeTextCleaned(&builder, text, lines)
 	return strings.to_string(builder)
 }
 
-// Whether anything in text can be seen.
+@(private = "file")
+writeTextCleaned :: proc(builder: ^strings.Builder, text: string, lines: bool) {
+	reader := NameReader {
+		rest = text,
+	}
+	for part in NameReader_next(&reader) {
+		strings.write_string(builder, textPart(part, lines))
+	}
+}
+
+// Whether anything in text can be seen, if only a mark with no character under it.
 textShows :: proc(text: string) -> bool {
 	for character in text {
-		if kind := nameCharacterOf(character); kind == .Shown || kind == .Mark {
+		#partial switch nameCharacterOf(character) {
+		case .Shown, .Mark, .Stacker:
 			return true
 		}
 	}
@@ -370,27 +479,40 @@ textShows :: proc(text: string) -> bool {
 }
 
 // A reason, note or description as the server keeps it: textCleaned with its lines, without the
-// spaces around it, and "" when it shows nothing, so that a required reason cannot be filled with
-// invisible characters.
+// spaces around it, and "" when it shows nothing but marks, so that a required reason cannot be
+// filled with invisible characters.
 reasonNormalized :: proc(reason: string, allocator := context.temp_allocator) -> string {
-	if !textShows(reason) {
+	// From the first to the last character that shows, with what belongs to the last one.
+	first, last := len(reason), 0
+	for character, index in reason {
+		_, size := utf8.decode_rune_in_string(reason[index:])
+		#partial switch nameCharacterOf(character) {
+		case .Shown:
+			first = min(first, index)
+			last = index + size
+		case .Space, .Hidden:
+		case:
+			if last == index {
+				last += size
+			}
+		}
+	}
+	if first >= last {
 		return ""
 	}
-	isAround :: proc(character: rune) -> bool {
-		#partial switch nameCharacterOf(character) {
-		case .Space:
-			return true
-		case .Hidden:
-			return character != 0x200e && character != 0x200f && character != 0x061c
+	// Direction marks at the ends stay: they decide on which side the punctuation is drawn.
+	writeDirectionMarks :: proc(builder: ^strings.Builder, text: string) {
+		for character in text {
+			if character == 0x200e || character == 0x200f || character == 0x061c {
+				strings.write_rune(builder, character)
+			}
 		}
-		return false
 	}
-	trimmed := strings.trim_right_proc(strings.trim_left_proc(reason, isAround), isAround)
-	cleaned := textCleaned(trimmed, true, allocator)
-	if raw_data(cleaned) == raw_data(trimmed) {
-		return strings.clone(trimmed, allocator)
-	}
-	return cleaned
+	builder := strings.builder_make(0, len(reason), allocator)
+	writeDirectionMarks(&builder, reason[:first])
+	writeTextCleaned(&builder, reason[first:last], true)
+	writeDirectionMarks(&builder, reason[last:])
+	return strings.to_string(builder)
 }
 
 // Makes an owned reason, note or description what the server keeps of it. The old text is wiped,

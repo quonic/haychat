@@ -84,6 +84,52 @@ testOldNamesAreCleanedInForms :: proc(t: ^testing.T) {
 	testing.expect(t, ok, problem)
 }
 
+// Saving another setting leaves an old name as it is, in the config and on the servers, until
+// somebody changes it in its field (#304).
+@(test)
+testOldNamesStayUntilTheyAreChanged :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	server := testRoomAdminServer(NAME_TEST_SERVER)
+	server.display_name = NAME_TEST_HIDDEN
+	state := testUpdateStateForServer(server)
+	defer State_deinit(&state)
+	delete(state.config.display_name)
+	state.config.display_name = strings.clone(NAME_TEST_HIDDEN)
+
+	State_openSettings(&state)
+	setField(&state.settings.serverHost, "other.example")
+	testing.expect(t, State_applySettings(&state), state.settings.error)
+	testing.expect_value(t, len(state.config.servers), 2)
+	testExpectString(t, state.config.display_name, NAME_TEST_HIDDEN, "the name nobody changed")
+
+	testing.expect(t, State_openServerSettings(&state, NAME_TEST_SERVER), "expected it open")
+	form := &state.serverSettings
+	setField(&form.label, "Beach")
+	testing.expect(t, State_applyServerSettings(&state), form.error)
+	saved, _ := State_serverConfig(&state, NAME_TEST_SERVER)
+	testExpectString(t, saved.name, "Beach", "the label")
+	testExpectString(t, saved.display_name, NAME_TEST_HIDDEN, "the name on one server")
+
+	setField(&form.displayName, "alice b")
+	testing.expect(t, State_applyServerSettings(&state), form.error)
+	saved, _ = State_serverConfig(&state, NAME_TEST_SERVER)
+	testExpectString(t, saved.display_name, "alice b", "the changed name on one server")
+	setField(&form.displayName, "")
+	testing.expect(t, State_applyServerSettings(&state), form.error)
+	saved, _ = State_serverConfig(&state, NAME_TEST_SERVER)
+	testExpectString(t, saved.display_name, "", "the removed name on one server")
+
+	State_openSettings(&state)
+	setField(&state.settings.displayName, "bob")
+	testing.expect(t, State_applySettings(&state), state.settings.error)
+	testExpectString(t, state.config.display_name, "bob", "the changed name")
+
+	setField :: proc(field: ^[dynamic]u8, value: string) {
+		clear(field)
+		append(field, value)
+	}
+}
+
 // Whoever has no name to show is called by the account's number, and a sign-in refused for a name
 // that nobody can have does not say that somebody has it.
 @(test)

@@ -52,7 +52,8 @@ viewSignUp :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	gap := ui.dp(ctx, SETTINGS_LABEL_GAP)
 	rowH := ui.dp(ctx, ROW_HEIGHT + 4)
 
-	serverSettingsWrapped(ctx, &column, view.text, ctx.theme.fg)
+	// A declined request's reason may have lines.
+	serverSettingsWrapped(ctx, &column, view.text, ctx.theme.fg, .Lines)
 	_ = ui.cutTop(&column, gap * 3)
 
 	submit, paste, checkAgain, startAgain := false, false, false, false

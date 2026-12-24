@@ -161,13 +161,157 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	databaseAdminTestExpect(conn, rename, .Applied, "unlocking it")
 }
 
-// normalize() works in a UTF8 database only, so the server says at its start what is wrong.
+// The rows of users that sign-ins read one after another, so far in this test's transaction.
+@(private = "file")
+usersScanned :: proc(conn: pg.Conn) -> int {
+	value := databaseAdminTestValue(
+		conn,
+		"SELECT seq_tup_read::text FROM pg_stat_xact_user_tables WHERE relid = 'users'::regclass",
+	)
+	count, ok := databaseParseTestInt(value)
+	return ok ? count : 0
+}
+
+// The name's key is made for every account only when the sign-in could give it a new name: not
+// for whoever has no account and gets none, however often they ask (#304).
 @(test)
-testOnlyAUTF8DatabaseIsUsed :: proc(t: ^testing.T) {
-	testing.expect_value(t, databaseEncodingRefusal("UTF8"), "")
+testUnknownKeysReadNoUsersAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	USERS :: 2000
+	conn := databaseAdminTestOpen(t, "names_scan")
+	key, lockedKey, bannedKey :=
+		databaseIdentityTestKey(), databaseIdentityTestKey(), databaseIdentityTestKey()
+	expectSignIn(conn, key, "Alice", "Alice")
+	locked := expectSignIn(conn, lockedKey, "Locked", "Locked")
+	banned := expectSignIn(conn, bannedKey, "Banned", "Banned")
+	databaseDefaultRoomTestExec(
+		conn,
+		"add accounts and take only invited ones",
+		fmt.tprintf(
+			"INSERT INTO users (nickname) SELECT 'user ' || n FROM generate_series(1, %d) n; " +
+			"UPDATE users SET nickname_locked = true WHERE id = %d; " +
+			"UPDATE users SET banned_at = CURRENT_TIMESTAMP WHERE id = %d; " +
+			"UPDATE server_settings SET registration_mode = %d; ANALYZE users",
+			USERS,
+			locked,
+			banned,
+			int(common.RegistrationMode.InviteOnly),
+		),
+	)
+	before := usersScanned(conn)
+	expectSignIn(conn, databaseIdentityTestKey(), "Bob", "")
+	expectSignIn(conn, key, "Alice", "Alice")
+	expectSignIn(conn, lockedKey, "Other", "Locked")
+	expectSignIn(conn, bannedKey, "Other", "Banned")
+	testing.expect_value(t, usersScanned(conn) - before, 0)
+
+	// A new name is compared with every other.
+	expectSignIn(conn, key, "Alicia", "Alicia")
+	testing.expect(t, usersScanned(conn) - before >= USERS, "expected the names compared")
+	expectSignIn(conn, key, "User 7", "")
+}
+
+// Names of the same letters in upper and lower case are the same in every database, whatever
+// locale it was made with (#304).
+@(test)
+testNameCaseIgnoresTheLocaleAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "names_case")
+	key :: proc(name, collation: string) -> string {
+		return fmt.tprintf(
+			"%s('%s' COLLATE \"%s\")%s'%s'%s",
+			DATABASE_NAME_KEY_OPEN_SQL,
+			name,
+			collation,
+			DATABASE_NAME_KEY_PATTERN_SQL,
+			common.nameHiddenPattern(context.temp_allocator),
+			DATABASE_NAME_KEY_CLOSE_SQL,
+		)
+	}
+	pairs := [][3]string {
+		{"Éric", "éric", "C"},
+		{"ISTANBUL", "istanbul", "tr-x-icu"},
+		{"ДИМА", "дима", "C"},
+	}
+	for pair in pairs {
+		testing.expect_value(
+			t,
+			databaseAdminTestValue(
+				conn,
+				fmt.tprintf("SELECT (%s = %s)::text", key(pair[0], pair[2]), key(pair[1], pair[2])),
+			),
+			"true",
+		)
+	}
+}
+
+// Two accounts from before the rule whose names differ only in what is not compared: whoever may
+// claim the one without a key claims exactly that one (#304).
+@(test)
+testClaimBesideALookAlikeAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "names_claim")
+	databaseDefaultRoomTestExec(
+		conn,
+		"add accounts from before the rule",
+		"INSERT INTO users (nickname, public_key) " +
+		"VALUES ('Admin', sha256('other')), ('Guest', sha256('guest'))",
+	)
+	admin := databaseAdminTestUser(conn, "admin")
+	databaseAdminTestGrant(conn, admin)
+	guest := databaseAdminTestUser(conn, "guest")
+
+	claim :: proc(conn: pg.Conn, nickname: string) -> (userID: int, isAdmin: bool) {
+		key := databaseIdentityTestKey()
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseUserIdentityRequest {
+				nickname = nickname,
+				publicKey = key,
+				adminPublicKey = key,
+				hasAdminPublicKey = true,
+			},
+		)
+		defer IPC__database_query_response_deinit(response)
+		identity, ok := response.result.(common.DatabaseUserIdentityResult)
+		assert(response.success && ok, response.message)
+		return identity.userId, identity.isAdmin
+	}
+	// Not under a third spelling, nor an account that has a key.
+	refused, _ := claim(conn, "ADMIN")
+	testing.expect_value(t, refused, 0)
+	refused, _ = claim(conn, "Admin")
+	testing.expect_value(t, refused, 0)
+	claimed, isAdmin := claim(conn, "admin")
+	testing.expect_value(t, claimed, admin)
+	testing.expect(t, isAdmin, "expected the claimed account to be the admin's")
+	// The same for an account without roles, which any key may claim.
+	expectSignIn(conn, databaseIdentityTestKey(), "GUEST", "")
+	testing.expect_value(t, expectSignIn(conn, databaseIdentityTestKey(), "guest", "guest"), guest)
+	// It joined nothing: only a new account does.
+	rooms := databaseIdentityTestMemberships(conn, guest)
+	defer delete(rooms)
+	testing.expect_value(t, rooms, "")
+}
+
+// Names cannot be compared in another encoding or by an older PostgreSQL, so the server says at its
+// start what is wrong.
+@(test)
+testOnlyAUTF8DatabaseOfPostgreSQL17IsUsed :: proc(t: ^testing.T) {
+	testing.expect_value(t, databaseServerRefusal(17_00_00, "UTF8"), "")
+	testing.expect_value(t, databaseServerRefusal(18_00_01, "UTF8"), "")
 	for encoding in ([]string{"SQL_ASCII", "LATIN1", ""}) {
-		refusal := databaseEncodingRefusal(encoding)
+		refusal := databaseServerRefusal(17_00_04, encoding)
 		defer delete(refusal)
 		testing.expect(t, strings.contains(refusal, "needs UTF8"), refusal)
 	}
+	refusal := databaseServerRefusal(16_00_09, "UTF8")
+	defer delete(refusal)
+	testing.expect(t, strings.contains(refusal, "PostgreSQL 16, and"), refusal)
 }

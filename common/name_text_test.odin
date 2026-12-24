@@ -37,9 +37,13 @@ testNameHasHiddenCharacters :: proc(t: ^testing.T) {
 		{"Hangul fillers", {{0x115f, 0x1160}, {0x3164, 0x3164}, {0xffa0, 0xffa0}}},
 		{"Khmer and Mongolian", {{0x17b4, 0x17b5}, {0x180b, 0x180f}}},
 		{"empty Braille cell", {{0x2800, 0x2800}}},
-		{"variation selectors", {{0xfe00, 0xfe0d}, {0xe0100, 0xe01ef}}},
+		{"variation selectors", {{0xfe00, 0xfe0f}, {0xe0100, 0xe01ef}}},
+		{"joiners", {{0x200c, 0x200d}}},
 		{"annotations", {{0xfff0, 0xfffb}}},
-		{"shorthand and music", {{0x1bca0, 0x1bca3}, {0x1d173, 0x1d17a}}},
+		{"shorthand and music", {{0x1bca0, 0x1bca3}, {0x1d159, 0x1d159}, {0x1d173, 0x1d17a}}},
+		{"hieroglyph format", {{0x13430, 0x1343f}}},
+		{"no characters", {{0xfdd0, 0xfdef}, {0xfffe, 0xffff}, {0x1fffe, 0x1ffff}}},
+		{"private use", {{0xe000, 0xf8ff}, {0xf0000, 0xf00ff}, {0x10ff00, 0x10ffff}}},
 		{"tags", {{0xe0000, 0xe007f}, {0xe0fff, 0xe0fff}}},
 	}
 	for class in classes {
@@ -51,12 +55,24 @@ testNameHasHiddenCharacters :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	for plane in rune(0) ..= 16 {
+		for last in ([]rune{0xfffe, 0xffff}) {
+			name := fmt.tprintf("a%rb", plane << 16 + last)
+			testing.expectf(t, nameHasHiddenCharacters(name), "expected %q found", name)
+		}
+	}
+	// What puts one letter under another shows nothing after one of another script.
+	for stacker in NAME_STACKERS {
+		name := fmt.tprintf("a%rb", stacker[0])
+		testing.expectf(t, nameHasHiddenCharacters(name), "expected %q found", name)
+	}
 	// The characters around the ranges.
 	around := []rune {
 		0x20, 0x7e, 0xa0, 0xac, 0xae, 0x034e, 0x0350, 0x061b, 0x061d, 0x115e, 0x1161, 0x17b3,
 		0x17b6, 0x180a, 0x1810, 0x200a, 0x2010, 0x2027, 0x202f, 0x205f, 0x2070, 0x27ff, 0x2801,
 		0x3163, 0x3165, 0xfdff, 0xfe10, 0xfefe, 0xff00, 0xff9f, 0xffa1, 0xffef, 0xfffc, 0xfffd,
-		0x1bc9f, 0x1bca4, 0x1d172, 0x1d17b, 0xdffff, 0xe1000,
+		0x1bc9f, 0x1bca4, 0x1d158, 0x1d15a, 0x1d172, 0x1d17b, 0xdfffd, 0xe1000, 0xd7ff, 0xf900,
+		0xfdcf, 0xfdf0, 0x1342f, 0x13440, 0x1fffd, 0x20000, 0xefffd,
 	}
 	for character in around {
 		name := fmt.tprintf("a%rb", character)
@@ -77,11 +93,17 @@ testNameCharactersInTheirPlace :: proc(t: ^testing.T) {
 		"👩🏽\u200d🚀",
 		"علی\u200cرضا",
 		"क्\u200dष",
+		"र्\u200cष",
 		"র\u200d্য",
-		"a\u200db\u200cc",
+		"ශ්\u200dරී",
+		"نام\u200cه",
+		"می\u200cخواهم",
+		"\u1820\u200c\u1820",
 		"\u2764\ufe0f Home",
 		"\u2764\ufe0e",
 		"1\ufe0f\u20e3",
+		"#\ufe0f\u20e3",
+		"👁\ufe0f\u200d🗨\ufe0f",
 		"❤\ufe0f\u200d🔥",
 		england,
 		scotland + " Al",
@@ -98,6 +120,35 @@ testNameCharactersInTheirPlace :: proc(t: ^testing.T) {
 		{"\u200dAl", `"\u200dAl"`},
 		{"Al\u200c", `"Al\u200c"`},
 		{"👨\u200d", `"👨\u200d"`},
+		// Where they change nothing, so that two names would look the same (#304).
+		{"gen\u200ceral", `"gen\u200ceral"`},
+		{"Al\u200dice", `"Al\u200dice"`},
+		{"admin\ufe0f", `"admin\ufe0f"`},
+		{"a\ufe0edmin", `"a\ufe0edmin"`},
+		{"山\u200d田", `"山\u200d田"`},
+		{"한\u200c국", `"한\u200c국"`},
+		{"ди\u200cма", `"ди\u200cма"`},
+		{"שׁ\u200cל", `"שׁ\u200cל"`},
+		{"ก\u200cข", `"ก\u200cข"`},
+		{"1\ufe0f", `"1\ufe0f"`},
+		{"1\ufe0e\u20e3", `"1\ufe0e\u20e3"`},
+		{"1\ufe0f2", `"1\ufe0f2"`},
+		{"👨\u200dAl", `"👨\u200dAl"`},
+		{"Al\u200d👨", `"Al\u200d👨"`},
+		{"👨\u0301\u200d👩", "\"👨\u0301" + `\u200d👩"`},
+		{"👨\u200c👩", `"👨\u200c👩"`},
+		{"\U0001f3f3\ufe0fl\ufe0f", "\"\U0001f3f3\ufe0fl" + `\ufe0f"`},
+		// Persian: dal does not join the next letter anyway, and the hamza no letter at all.
+		{"د\u200cن", `"د\u200cن"`},
+		{"ن\u200cء", `"ن\u200cء"`},
+		{"ن\u200dن", `"ن\u200dن"`},
+		{"ن\u200ca", `"ن\u200ca"`},
+		{"a\u200cن", `"a\u200cن"`},
+		// Without a virama, with one of another script, and before a letter of another one.
+		{"क\u200dष", `"क\u200dष"`},
+		{"ক্\u200dष", "\"ক্" + `\u200dष"`},
+		{"a्\u200dष", "\"a्" + `\u200dष"`},
+		{"ক\u200c্ষ", `"ক\u200c\u09cdষ"`},
 		{"A\u200d\u200dl", `"A\u200d\u200dl"`},
 		{"A\u200c\u200dl", `"A\u200c\u200dl"`},
 		{"A\u200d\u200b\u200dl", `"A\u200d\u200b\u200dl"`},
@@ -180,6 +231,16 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 		"1\ufe0f\u20e3",
 		"葛\U000e0100城",
 		"辻\U000e0101",
+		"\u8fbb\ufe00\u3007",
+		// Khmer, one with a mark before the stacker; Burmese, one with a mark before it too; Tai
+		// Tham; Mongolian with a form and with its vowel separator.
+		"ខ្មែរ",
+		"ម៉្យាង",
+		"စက္ကူ",
+		"အင်္ဂလိပ်",
+		"\u1a20\u1a60\u1a21",
+		"\u182d\u180b\u1820",
+		"\u182d\u180e\u1820",
 		"a\u0301\u0301\u0301\u0301b\u0301\u0301\u0301\u0301",
 	}
 	for name in taken {
@@ -195,6 +256,17 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 		{"Al \u0301x", "Al x", `"Al \u0301x"`},
 		{"a\u0301\u0301\u0301\u0301\u200d\u0301b", "a\u0301\u0301\u0301\u0301b", ""},
 		{"Al\U000e0100", "Al", `"Al\U000e0100"`},
+		{"Al\ufe00", "Al", `"Al\ufe00"`},
+		{"Al\u180b", "Al", `"Al\u180b"`},
+		{"葛\u180b", "葛", `"葛\u180b"`},
+		{"葛\ufe03", "葛", `"葛\ufe03"`},
+		{"adm\u17d2in", "admin", `"adm\u17d2in"`},
+		{"adm\u1039in", "admin", `"adm\u1039in"`},
+		{"ខ្", "ខ", `"ខ\u17d2"`},
+		{"ខ្a", "ខa", `"ខ\u17d2a"`},
+		{"ខ \u17d2ម", "ខ ម", `"ខ \u17d2ម"`},
+		{"ខ្្ម", "ខម", `"ខ\u17d2\u17d2ម"`},
+		{"Al\uf8ff", "Al", `"Al\uf8ff"`},
 		{"\U000e0100葛", "葛", `"\U000e0100葛"`},
 		{"葛\U000e0100\U000e0101", "葛\U000e0100", "\"葛\U000e0100" + `\U000e0101"`},
 		{"Al\xffx", "Alx", `"Al\xffx"`},
@@ -219,7 +291,8 @@ testNameCleaned :: proc(t: ^testing.T) {
 		{"  Al \u200b  B\u202e ", "Al B"},
 		{"Al\nB\u0000", "AlB"},
 		{"山田\u3000 太郎", "山田\u3000太郎"},
-		{"Al\u200dice\u200d", "Al\u200dice"},
+		{"Al\u200dice\u200d", "Alice"},
+		{"علی\u200cرضا\u200c", "علی\u200cرضا"},
 		{" \u200b\u2800\u3164 ", ""},
 		{"", ""},
 	}
@@ -231,8 +304,10 @@ testNameCleaned :: proc(t: ^testing.T) {
 
 	// Whatever comes in, what is left is a name that somebody could have typed.
 	pieces := []string {
-		"a", "葛", "👩", "\U0001f3f4", " ", "\u3000", "\u0301", "\u20e3", "\u200c", "\u200d",
-		"\ufe0f", "\U000e0100", "\u200b", "\u202e", "\u2066", "\u200f", "\n", "\t", "\xff",
+		"a", "1", "葛", "👩", "\U0001f3f4", "\u2764", "\u0646", "\u0915", "\u094d", "\u1781",
+		"\u17d2", "\u1820", "\u180b", " ", "\u3000", "\u0301", "\u20e3", "\u200c", "\u200d",
+		"\ufe0f", "\ufe00", "\U000e0100", "\u200b", "\u202e", "\u2066", "\u200f", "\n", "\t",
+		"\xff",
 		"\xe2\x80",
 		"\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f",
 	}
@@ -250,6 +325,11 @@ testNameCleaned :: proc(t: ^testing.T) {
 		text := textCleaned(name, true)
 		if !utf8.valid_string(text) || textCleaned(text, true) != text {
 			testing.expectf(t, false, "the text %q became %q", name, text)
+			return
+		}
+		reason := reasonNormalized(name)
+		if reasonNormalized(reason) != reason || textShows(reason) != (len(reason) > 0) {
+			testing.expectf(t, false, "the reason %q became %q", name, reason)
 			return
 		}
 		free_all(context.temp_allocator)
@@ -292,6 +372,11 @@ testTextCleaned :: proc(t: ^testing.T) {
 		{" \u200b spam \n", "spam"},
 		{"one\ntwo", "one\ntwo"},
 		{"\u200fשלום.\u200f", "\u200fשלום.\u200f"},
+		// Nothing but the marks stays at the ends, however the spaces lie between them.
+		{"\u200e \u200fspam…\u200f \u200e \u200b", "\u200e\u200fspam…\u200f\u200e"},
+		{"\u0301 spam \u0301", "spam"},
+		{"\u0301", ""},
+		{"ന\u200d ", "ന\u200d"},
 	}
 	for entry in reasons {
 		testing.expect_value(t, reasonNormalized(entry[0]), entry[1])
@@ -309,7 +394,7 @@ testNameHiddenPattern :: proc(t: ^testing.T) {
 	)
 	testing.expect(
 		t,
-		strings.has_suffix(string(pattern), `\U000e0000-\U000e0fff\u200c\u200d\ufe0e\ufe0f]`),
+		strings.has_suffix(string(pattern), `\U000efffe-\U0010ffff\u200c\u200d\ufe0e\ufe0f]`),
 		"expected the joiners and the style selectors",
 	)
 }

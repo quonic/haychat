@@ -34,17 +34,23 @@ DATABASE_CLAIMED_ADMIN_CTE_SQL ::
 // letters, spaces and widths that are written in several ways written in one (NFKC), and in lower
 // case. Letters of two scripts that look alike (Latin and Cyrillic a) stay different.
 //
+// The lower case is PostgreSQL's own (pg_c_utf8, new in version 17), not the database's: with
+// LOCALE 'C' only a to z have one, and a Turkish one makes a dotless i of I.
+//
 // Built as OPEN + the name + PATTERN + the pattern's parameter + CLOSE. Names from before may be
 // alike by this rule, so no index asks for it: each statement does that gives somebody a new name.
 DATABASE_NAME_KEY_OPEN_SQL :: "lower(normalize(regexp_replace("
 DATABASE_NAME_KEY_PATTERN_SQL :: "::text, "
-DATABASE_NAME_KEY_CLOSE_SQL :: "::text, '', 'g'), NFKC))"
+DATABASE_NAME_KEY_CLOSE_SQL :: "::text, '', 'g'), NFKC) COLLATE \"pg_c_utf8\")"
 
-// The identity statement's `existing`, below.
+// The identity statement's `existing`, below. Making the key of every name takes a tenth of a
+// second with 100,000 accounts, so it is done only for a sign-in that could give an account a new
+// name.
 @(private = "file")
 DATABASE_EXISTING_NAME_CTE_SQL ::
 	"existing AS (SELECT id, nickname FROM users WHERE $1::text <> '' " +
-	"AND NOT EXISTS (SELECT 1 FROM by_key WHERE by_key.nickname = $1) " +
+	"AND ((SELECT ok FROM may_create) OR EXISTS (SELECT 1 FROM by_key)) " +
+	"AND NOT EXISTS (SELECT 1 FROM by_key WHERE nickname = $1 OR nickname_locked OR banned) " +
 	"AND id NOT IN (SELECT id FROM by_key) AND " + DATABASE_NAME_KEY_OPEN_SQL + "nickname" +
 	DATABASE_NAME_KEY_PATTERN_SQL + "$7" + DATABASE_NAME_KEY_CLOSE_SQL + " = " +
 	DATABASE_NAME_KEY_OPEN_SQL + "$1" + DATABASE_NAME_KEY_PATTERN_SQL + "$7" +
@@ -64,7 +70,8 @@ DATABASE_EXISTING_NAME_CTE_SQL ::
 // #304: $1 is the name without what does not show (common.nameCleaned), '' when no display name is
 // left of it, and $6 the name as the client sent it. `existing` is every other account whose name
 // looks the same (DATABASE_NAME_KEY_OPEN_SQL, $7), so a new name must differ from all of them; an
-// account that signs in under the name it has is not compared. A name from before the rule
+// account that signs in under the name it has is not compared, and neither is a claim of a
+// keyless account by exactly its name, which makes no new one. A name from before the rule
 // becomes its cleaned one at the next sign-in, or stays when there is none or somebody else has
 // it: nobody is locked out by a name they already had.
 //
@@ -159,7 +166,8 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"SELECT $1, decode($2, 'hex'), COALESCE((SELECT restricted FROM approved), false), " +
 	"(SELECT invite_id FROM approved) " +
 	"WHERE NOT EXISTS (SELECT 1 FROM by_key) AND (SELECT ok FROM may_create) " +
-	"AND $1::text <> '' AND NOT EXISTS (SELECT 1 FROM existing WHERE nickname <> $1) " +
+	"AND $1::text <> '' AND (EXISTS (SELECT 1 FROM existing WHERE nickname = $1) " +
+	"OR NOT EXISTS (SELECT 1 FROM existing)) " +
 	"ON CONFLICT (nickname) DO UPDATE SET public_key = EXCLUDED.public_key, " +
 	"restricted = users.restricted OR EXCLUDED.restricted, " +
 	"invite_id = COALESCE(users.invite_id, EXCLUDED.invite_id) " +
