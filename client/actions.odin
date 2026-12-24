@@ -360,7 +360,11 @@ State_sendChannelChat :: proc(
 			State_setChatStatus(state, attachError)
 			return false
 		}
-		ok, queued, errorMessage := State_roomChainsSend(
+		// The text leaves the draft first: a message that cannot be sent at all is back in it,
+		// with its files among the chips, when State_roomChainsSend returns.
+		typed := draft^
+		draft^ = nil
+		outcome, errorMessage := State_roomChainsSend(
 			state,
 			state.selected_server_id,
 			state.selected_channel_id,
@@ -368,17 +372,17 @@ State_sendChannelChat :: proc(
 			entries,
 		)
 		wipeString(newMessage)
-		if !ok {
+		if outcome == .Refused {
+			State_selectedRoomDraft(state)^ = typed
 			State_setChatStatus(state, errorMessage)
 			return false
 		}
-		draft = State_selectedRoomDraft(state)
-		wipeBytes(draft[:])
-		clear(draft)
-		if !queued {
+		wipeBytes(typed[:])
+		delete(typed)
+		if outcome == .Sent {
 			State_clearChatStatus(state)
 		}
-		return true
+		return outcome != .GivenBack
 	}
 	refs, _, attachError := State_attachmentsForMessage(
 		state,

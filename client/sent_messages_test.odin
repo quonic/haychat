@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "./ui"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
@@ -135,6 +136,69 @@ testReturnedTextsStayInOrderInFrontOfTheDraft :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// The caret stays with the text the user is typing, however many messages came back to the front
+// of the draft before the composer is drawn again.
+@(test)
+testReturnedTextsMoveTheCaretWithTheTypedText :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	state := testUpdateStateForServer(testDirectServer(SENT_TEST_SERVER))
+	defer State_deinit(&state)
+	roomID, inputID := common.GENERAL_ROOM_ID, ui.ID(7)
+	ctx := new(ui.Context, context.temp_allocator)
+	returnText :: proc(state: ^State, texts: ..string) {
+		messages := make([]ReturnedMessage, len(texts), context.temp_allocator)
+		for text, index in texts {
+			messages[index].content = text
+		}
+		State_returnToDraft(state, SENT_TEST_SERVER, common.GENERAL_ROOM_ID, 0, messages)
+	}
+	expect :: proc(state: ^State, ctx: ^ui.Context, inputID: ui.ID, before, after: string) {
+		draft, _ := State_draftWithReturned(state, SENT_TEST_SERVER, common.GENERAL_ROOM_ID, 0)
+		viewComposerReturnedText(
+			state,
+			ctx,
+			inputID,
+			SENT_TEST_SERVER,
+			common.GENERAL_ROOM_ID,
+			0,
+		)
+		text := string(draft[:])
+		assert(
+			ctx.edit.caret <= len(text) &&
+			text[:ctx.edit.caret] == before &&
+			text[ctx.edit.caret:] == after &&
+			ctx.edit.anchor == ctx.edit.caret,
+			fmt.tprintf("expected %q|%q, got %d in %q", before, after, ctx.edit.caret, text),
+		)
+	}
+	draft, _ := State_draftWithReturned(&state, SENT_TEST_SERVER, roomID, 0)
+	testSetDraft(draft, "typed")
+	ctx.editOwner = inputID
+	ctx.edit.caret, ctx.edit.anchor = 3, 3
+	returnText(&state, "one")
+	returnText(&state, "two", "three")
+	expect(&state, ctx, inputID, "one\ntwo\nthree\ntyp", "ed")
+	// Nothing new: the caret is not moved twice.
+	expect(&state, ctx, inputID, "one\ntwo\nthree\ntyp", "ed")
+	returnText(&state, "four")
+	expect(&state, ctx, inputID, "one\ntwo\nthree\nfour\ntyp", "ed")
+	// A caret the user put into the returned text stays there.
+	ctx.edit.caret, ctx.edit.anchor = 2, 2
+	returnText(&state, "five")
+	expect(&state, ctx, inputID, "on", "e\ntwo\nthree\nfour\nfive\ntyped")
+	// An empty draft: the user goes on after what came back.
+	draft, _ = State_draftWithReturned(&state, SENT_TEST_SERVER, roomID, 0)
+	clear(draft)
+	ctx.edit.caret, ctx.edit.anchor = 0, 0
+	returnText(&state, "six")
+	expect(&state, ctx, inputID, "six", "")
+	// Another input has the caret: it is not this draft's to move.
+	ctx.editOwner = ui.ID(8)
+	returnText(&state, "seven")
+	expect(&state, ctx, inputID, "six", "\nseven")
+}
+
 @(test)
 testProtocolErrorsCarryTheRefusedSend :: proc(t: ^testing.T) {
 	_ = t
@@ -211,6 +275,17 @@ testRefusedRoomMessagesReturnToTheDraftAlone :: proc(t: ^testing.T) {
 		common.GENERAL_ROOM_ID,
 	)
 	roomCache.isLoadingHistory = true
+
+	// Another server naming the same ID says nothing about this one's message.
+	other := SENT_TEST_SERVER + 1
+	sentTestRefuse(&state, other, "Not a room member", first)
+	State_sentMessageEchoed(&state, other, second)
+	assert(
+		len(state.sentMessages) == 3 &&
+		sentTestDraft(&state) == "typing" &&
+		roomCache.isLoadingHistory,
+		"expected another server's refusal and echo to change nothing",
+	)
 
 	sentTestRefuse(&state, SENT_TEST_SERVER, common.ATTACHMENT_BIND_REFUSED_MESSAGE, first)
 	chips := State_composerFiles(&state, SENT_TEST_SERVER, common.GENERAL_ROOM_ID, 0)

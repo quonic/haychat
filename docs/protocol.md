@@ -509,9 +509,17 @@ which one it was about.
   that epoch too: the client queues the named message and the later ones, fetches the log, and
   sends them again on a new chain with new client message IDs. The refusals of the later ones
   then name messages that are no longer in flight and change nothing.
+- **Duplicates.** "Duplicate room message" and "Duplicate message edit" mean the server has seen
+  the client message ID or the position on the sender chain before, so the client's count of used
+  positions cannot be trusted. It drops the chain it sealed the message on, and what it sends
+  next, the returned message included, goes on a new chain. No other refusal ends a chain, and
+  the position of a refused message is never used again.
 - **Refusals without a message** keep their older meaning: the client clears the requests that
-  were waiting, and a refused room key envelope returns or sends again every message waiting in
-  the rooms with an envelope or a message in flight.
+  were waiting. "Room key is out of date" and "Invalid room key envelope" without a message can
+  only answer a room key envelope, and do not say which. A client distributes a chain before it
+  sends a message on it, so they concern only what waits in the rooms whose chain is being
+  distributed: it waits for a new chain in the first case and goes back to the draft in the
+  second. Messages in flight, in those rooms or in others, stay in flight, so none is sent twice.
 
 ## Roles and server permissions (protocol 23)
 

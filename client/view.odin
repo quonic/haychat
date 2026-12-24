@@ -624,6 +624,19 @@ viewSidebarUnreadBadge :: proc(ctx: ^ui.Context, content: ^ui.Rect, count: int) 
 	_ = ui.cutRight(content, ui.dp(ctx, 6))
 }
 
+// Keeps the composer's caret with what the user is typing when refused messages came back to the
+// front of the draft (sent_messages.odin). Called before the composer is drawn.
+viewComposerReturnedText :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	inputID: ui.ID,
+	serverID, roomID, peerUserID: int,
+) {
+	_, returned := State_draftWithReturned(state, serverID, roomID, peerUserID)
+	from, by := DraftReturned_takeShift(returned)
+	ui.textInputInserted(ctx, inputID, from, by)
+}
+
 // Lays out the composer and status line along the bottom of area, with the paperclip at the
 // left of the input when the conversation takes files (attach.showAttach). Returns the
 // composer's result and whether the paperclip was clicked.
@@ -764,6 +777,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 		}
 		inputID := ui.idOf("room-input", serverID, roomID)
 		viewComposerRefocus(state, ctx, inputID)
+		viewComposerReturnedText(state, ctx, inputID, serverID, roomID, 0)
 		attach := buildComposerAttachmentsView(state, serverID, roomID, 0)
 		result, attachClicked := viewComposer(
 			ctx,

@@ -36,8 +36,10 @@ import "core:time"
 //   message and those later ones go back to the front of the queue, the log is fetched, and a
 //   new chain in the new epoch sends them again; their own refusals find nothing in flight.
 //   Every other refusal gives that one message back to the draft with its files; the others stay
-//   in flight and the chain goes on. A refusal that names no message (of a key envelope, say)
-//   concerns every message in flight and queued.
+//   in flight. The chain goes on too, unless the server calls the message a duplicate: then its
+//   count of used positions cannot be trusted and the next message starts a new chain. A refusal
+//   that names no message can only be a key envelope's: it concerns what is queued in the rooms
+//   whose chain is being distributed, and never a message in flight.
 // - Receiving: a distribution is opened only when the verified log shows its sender as a member
 //   of its epoch, with the sender's pinned identity key (this profile's own for itself, else the
 //   pin, else the identity the verified log names) and this profile's encryption key; its chain
@@ -210,6 +212,7 @@ sealedAttachments_deinit :: proc(entries: ^[dynamic]common.SealedAttachment) {
 RoomChainInFlight :: struct {
 	clientMessageID: common.ClientMessageID,
 	epoch:           int, // the room key it was sealed with
+	chainID:         common.ChainID, // the chain it was sealed on
 	using item:      RoomChainQueued,
 }
 
@@ -262,6 +265,9 @@ RoomChainRoom :: struct {
 	// echo has not arrived.
 	queued:           [dynamic]RoomChainQueued,
 	inFlight:         [dynamic]RoomChainInFlight,
+	// How often the queue was given back (State_roomChainsRefuseQueue), so a send can tell
+	// that it happened to its own message.
+	givenBack:        int,
 	// This session's fetch of the room's envelopes, and the chains it asked senders for.
 	keysFetching:     bool,
 	keysFetched:      bool,
@@ -2092,24 +2098,33 @@ State_roomChainsComposerNote :: proc(state: ^State, serverID, roomID: int) -> st
 	return ""
 }
 
-// Queues content (borrowed) for roomID and sends what can go. Returns whether it is queued
-// (waiting for the chain) rather than sent already. The text is cleared from the caller's
-// draft by the caller once this returns true for ok. attachments (protocol 27, borrowed) are
-// the sealed entries of the files it lists (State_attachmentsForMessage).
+// What State_roomChainsSend did with a message.
+RoomChainSendOutcome :: enum u8 {
+	Refused, // Not taken; errorMessage says why
+	// Taken, but it cannot be sent at all: it is back in the draft with its files already, and
+	// the reason is the chat status
+	GivenBack,
+	Queued, // Waiting for the chain
+	Sent,
+}
+
+// Queues content (borrowed) for roomID and sends what can go. The caller takes the text out of
+// the room's draft before this, because GivenBack puts it there again. attachments (protocol
+// 27, borrowed) are the sealed entries of the files it lists (State_attachmentsForMessage).
 State_roomChainsSend :: proc(
 	state: ^State,
 	serverID, roomID: int,
 	content: string,
 	attachments: []common.SealedAttachment = nil,
 ) -> (
-	ok: bool,
-	queued: bool,
+	outcome: RoomChainSendOutcome,
 	errorMessage: string,
 ) {
 	if note := State_roomChainsComposerNote(state, serverID, roomID); len(note) > 0 {
-		return false, false, note
+		return .Refused, note
 	}
 	room := State_roomChainRoom(state, serverID, roomID)
+	givenBack := room.givenBack
 	append(
 		&room.queued,
 		RoomChainQueued {
@@ -2119,17 +2134,20 @@ State_roomChainsSend :: proc(
 	)
 	State_roomChainsPump(state, serverID, roomID)
 	room = State_roomChainRoom(state, serverID, roomID)
-	queued = len(room.queued) > 0
-	if queued {
+	switch {
+	case room.givenBack != givenBack:
+		return .GivenBack, ""
+	case len(room.queued) > 0:
 		State_setChatStatus(state, DIRECT_SETTING_UP_TEXT)
+		return .Queued, ""
 	}
-	return true, queued, ""
+	return .Sent, ""
 }
 
 // Queues an edit of messageID (its client message ID original) to content (borrowed) for
 // roomID (#76 M2) and sends what can go: the edit takes the next index of this session's
 // current chain, which is started and distributed first when needed, exactly as for a new
-// message. "" when it is queued or sent, else why not (static).
+// message. "" when it is queued or sent, else why not (temp or static).
 State_roomChainsSendEdit :: proc(
 	state: ^State,
 	serverID, roomID, messageID: int,
@@ -2141,6 +2159,7 @@ State_roomChainsSendEdit :: proc(
 		return note
 	}
 	room := State_roomChainRoom(state, serverID, roomID)
+	givenBack := room.givenBack
 	append(
 		&room.queued,
 		RoomChainQueued {
@@ -2151,7 +2170,12 @@ State_roomChainsSendEdit :: proc(
 		},
 	)
 	State_roomChainsPump(state, serverID, roomID)
-	if room = State_roomChainRoom(state, serverID, roomID); len(room.queued) > 0 {
+	room = State_roomChainRoom(state, serverID, roomID)
+	if room.givenBack != givenBack {
+		// It cannot be sent at all: the caller still has the text.
+		return strings.clone(state.chat_status_message, context.temp_allocator)
+	}
+	if len(room.queued) > 0 {
 		State_setChatStatus(state, DIRECT_SETTING_UP_TEXT)
 	}
 	return ""
@@ -2433,6 +2457,7 @@ State_roomChainsSendQueued :: proc(state: ^State, serverID, roomID: int, now: i6
 			RoomChainInFlight {
 				clientMessageID = send.clientMessageID,
 				epoch = room.sendingEpoch,
+				chainID = room.sending.chainID,
 				item = item,
 			},
 		)
@@ -2451,8 +2476,9 @@ State_roomChainsSendQueued :: proc(state: ^State, serverID, roomID: int, now: i6
 	}
 }
 
-// Gives every queued and in-flight message of roomID back to the room's draft with its files, in
-// front of what is typed there, with why in the chat status. The chain is dropped.
+// Gives every queued message of roomID back to the room's draft with its files, in front of what
+// is typed there, with why in the chat status. The chain is dropped. Messages in flight stay:
+// the server answers each with its echo or a refusal that names it (protocol 42).
 @(private = "file")
 State_roomChainsRefuseQueue :: proc(state: ^State, serverID, roomID: int, reason: string) {
 	room := State_findRoomChains(state, serverID, roomID)
@@ -2460,13 +2486,11 @@ State_roomChainsRefuseQueue :: proc(state: ^State, serverID, roomID: int, reason
 		return
 	}
 	RoomChainRoom_dropSending(room)
-	items := make([dynamic]RoomChainQueued, 0, len(room.inFlight) + len(room.queued))
-	for entry in room.inFlight {
-		append(&items, entry.item)
+	items := room.queued
+	room.queued = nil
+	if len(items) > 0 {
+		room.givenBack += 1
 	}
-	append(&items, ..room.queued[:])
-	clear(&room.inFlight)
-	clear(&room.queued)
 	State_roomChainsReturnItems(state, serverID, roomID, items[:], reason)
 	delete(items)
 }
@@ -2507,6 +2531,36 @@ State_roomChainsReturnItems :: proc(
 	State_roomChainNote(state, {kind = .QueueRefused, serverID = serverID, roomID = roomID})
 }
 
+// Whether the refusal reason of a message or an edit sealed on a chain is also about the chain:
+// the server has seen its client message ID or its position (the refusal does not say which)
+// before, so this session's count of used positions cannot be trusted, and sealing on with it
+// could use a message key twice. No other refusal says anything about the chain. They are about
+// the message's bytes, its files, or what this account may do in the room, and the position of
+// a refused message is never used again, because sealing took it. "Room key is out of date" is
+// about the epoch (State_roomChainsResendFrom).
+roomChainRefusalDistrustsChain :: proc(reason: string) -> bool {
+	return(
+		reason == common.ROOM_MESSAGE_DUPLICATE_MESSAGE ||
+		reason == common.MESSAGE_EDIT_DUPLICATE_MESSAGE \
+	)
+}
+
+// Drops the chain chainID of roomID if it is still the one in use; what waits for its
+// distribution goes on with a new chain.
+@(private = "file")
+State_roomChainsDistrustChain :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	chainID: common.ChainID,
+) {
+	room := State_findRoomChains(state, serverID, roomID)
+	if room == nil || !room.hasSending || room.sending.chainID != chainID {
+		return
+	}
+	RoomChainRoom_dropSending(room)
+	State_roomChainsPump(state, serverID, roomID)
+}
+
 // The server refused the sealed message clientMessageID (protocol 42). Returns whether it was
 // in flight in a room of serverID.
 State_roomChainsMessageRefused :: proc(
@@ -2531,7 +2585,11 @@ State_roomChainsMessageRefused :: proc(
 				}
 				ordered_remove(&room.inFlight, index)
 				items := [1]RoomChainQueued{entry.item}
-				State_roomChainsReturnItems(state, serverID, room.roomID, items[:], reason)
+				roomID, chainID := room.roomID, entry.chainID
+				State_roomChainsReturnItems(state, serverID, roomID, items[:], reason)
+				if roomChainRefusalDistrustsChain(reason) {
+					State_roomChainsDistrustChain(state, serverID, roomID, chainID)
+				}
 				return true
 			}
 		}
@@ -2593,9 +2651,12 @@ State_roomChainsMessageEchoed :: proc(
 	}
 }
 
-// A ServerProtocolError on serverID that names no message by its ID (the refusal of one goes to
-// State_roomChainsMessageRefused). It does not say which request it answers, so it applies to
-// the rooms with requests outstanding.
+// A ServerProtocolError on serverID that names no message by its ID. The refusal of a message
+// goes to State_roomChainsMessageRefused, so here the two sentences about a room key can only
+// answer a ClientRoomKeyEnvelope. It does not say which one, so they apply to every room whose
+// chain is being distributed. Messages wait in the queue until their chain is stored, so nothing
+// in flight anywhere depends on such an envelope: what is in flight stays, and is never sent a
+// second time for a refusal in another room.
 State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: string) {
 	// #76 M2: a refusal of a sealed edit names its message (common.messageRefusal).
 	if messageID, base, named := messageRefusalParse(message); named {
@@ -2603,16 +2664,7 @@ State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: str
 		return
 	}
 	staleKey := message == common.ROOM_KEY_OUT_OF_DATE_MESSAGE
-	refused :=
-		message == common.SEALED_ROOM_MESSAGE_INVALID_MESSAGE ||
-		message == common.ROOM_MESSAGE_DUPLICATE_MESSAGE ||
-		message == common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE ||
-		message == common.SEALED_ROOM_MESSAGE_NOT_ENCRYPTED_MESSAGE ||
-		// Protocol 27: the files a message listed were refused; its text goes back to the
-		// draft and the uploads can be attached again.
-		message == common.ATTACHMENT_BIND_REFUSED_MESSAGE ||
-		message == common.ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE ||
-		message == common.ATTACHMENT_REFS_INVALID_MESSAGE
+	refused := message == common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE
 	affected := make([dynamic]int, 0, 4, context.temp_allocator)
 	for &chains in state.roomChains {
 		if chains.serverID != serverID {
@@ -2621,7 +2673,7 @@ State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: str
 		for &room in chains.rooms {
 			// A fetch may be what was refused ("Not a room member").
 			room.keysFetching = false
-			if room.distribution == .Sent || len(room.inFlight) > 0 {
+			if room.distribution == .Sent {
 				append(&affected, room.roomID)
 			}
 		}
@@ -2630,15 +2682,7 @@ State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: str
 		room := State_findRoomChains(state, serverID, roomID)
 		switch {
 		case staleKey:
-			// The epoch moved on: what was in flight goes again, first, with a new chain.
-			resend := make([dynamic]RoomChainQueued, 0, len(room.inFlight) + len(room.queued))
-			for entry in room.inFlight {
-				append(&resend, entry.item)
-			}
-			clear(&room.inFlight)
-			append(&resend, ..room.queued[:])
-			delete(room.queued)
-			room.queued = resend
+			// The epoch moved on: the queue goes on a new chain once the log says so.
 			RoomChainRoom_dropSending(room)
 			State_requestRoomLog(state, serverID, roomID)
 		case refused:
@@ -2693,8 +2737,12 @@ State_roomChainsEditRefused :: proc(state: ^State, serverID, messageID: int, bas
 					State_requestRoomLog(state, serverID, roomID)
 					return
 				}
+				chainID := entry.chainID
 				RoomChainQueued_deinit(&entry.item)
 				ordered_remove(&room.inFlight, index)
+				if roomChainRefusalDistrustsChain(base) {
+					State_roomChainsDistrustChain(state, serverID, room.roomID, chainID)
+				}
 			}
 		}
 	}

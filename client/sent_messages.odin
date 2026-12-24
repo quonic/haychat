@@ -160,8 +160,39 @@ ReturnedMessage :: struct {
 // The messages at the front of a draft that were returned to it: the size and hash of that
 // part, so the next returned message goes after them for as long as the user leaves them be.
 DraftReturned :: struct {
-	size: int,
-	hash: u64,
+	size:       int,
+	hash:       u64,
+	// What the composer's caret does not know yet: shiftBy bytes went into the draft in front
+	// of offset shiftFrom since the composer was last drawn (DraftReturned_takeShift).
+	shiftFrom:  int,
+	shiftBy:    int,
+}
+
+// How far the text from offset from on moved since the last call. The view moves the caret with
+// it (viewComposerReturnedText), so what the user is typing goes on where it was.
+DraftReturned_takeShift :: proc(returned: ^DraftReturned) -> (from, by: int) {
+	from, by = returned.shiftFrom, returned.shiftBy
+	returned.shiftFrom, returned.shiftBy = 0, 0
+	return
+}
+
+// The draft of a room (roomID) or a direct conversation (peerUserID), and what was returned to it.
+State_draftWithReturned :: proc(
+	state: ^State,
+	serverID, roomID, peerUserID: int,
+) -> (
+	draft: ^[dynamic]u8,
+	returned: ^DraftReturned,
+) {
+	if roomID > 0 {
+		cache := ServerRoomCache_roomCache(State_serverRoomCache(state, serverID), roomID)
+		return &cache.draft, &cache.draftReturned
+	}
+	cache := ServerDirectCache_conversationCache(
+		State_serverDirectCache(state, serverID),
+		peerUserID,
+	)
+	return &cache.draft, &cache.draftReturned
 }
 
 // Puts messages, in order, in front of what is typed in the draft of a room (roomID) or a
@@ -176,16 +207,8 @@ State_returnToDraft :: proc(
 	for message, index in messages {
 		texts[index] = message.content
 	}
-	if roomID > 0 {
-		cache := ServerRoomCache_roomCache(State_serverRoomCache(state, serverID), roomID)
-		draftReturnTexts(&cache.draft, &cache.draftReturned, texts)
-	} else {
-		cache := ServerDirectCache_conversationCache(
-			State_serverDirectCache(state, serverID),
-			peerUserID,
-		)
-		draftReturnTexts(&cache.draft, &cache.draftReturned, texts)
-	}
+	draft, returned := State_draftWithReturned(state, serverID, roomID, peerUserID)
+	draftReturnTexts(draft, returned, texts)
 	for message in messages {
 		State_composerReturnFiles(state, serverID, roomID, peerUserID, message.files)
 	}
@@ -202,8 +225,10 @@ draftReturnTexts :: proc(draft: ^[dynamic]u8, returned: ^DraftReturned, texts: [
 		kept = 0
 	}
 	typed := draft[kept:]
+	typedFrom := kept
 	if kept > 0 && len(typed) > 0 {
 		typed = typed[1:]
+		typedFrom += 1
 	}
 	// Room for everything up front, so growing leaves no copy of the text behind.
 	size := len(draft) + 1
@@ -221,16 +246,19 @@ draftReturnTexts :: proc(draft: ^[dynamic]u8, returned: ^DraftReturned, texts: [
 		}
 		append(&restored, ..transmute([]u8)text)
 	}
-	returned^ = {
-		size = len(restored),
-		hash = hash.fnv64a(restored[:]),
-	}
+	returned.size = len(restored)
+	returned.hash = hash.fnv64a(restored[:])
 	if len(typed) > 0 {
 		if len(restored) > 0 {
 			append(&restored, '\n')
 		}
 		append(&restored, ..typed)
 	}
+	// Several returns before the next frame all go in front of the same typed text.
+	if returned.shiftBy == 0 {
+		returned.shiftFrom = typedFrom
+	}
+	returned.shiftBy += len(restored) - len(draft)
 	wipeBytes(draft[:])
 	delete(draft^)
 	draft^ = restored
