@@ -793,8 +793,8 @@ clients that saw it.
 Delete the room or any message, remove members, refuse sends, rename the room, and see who is a
 member. An admin who is a manager can also add members, themselves included, visibly. An admin who
 is neither a member nor a manager cannot read the room or add anyone to it. Nobody outside the
-room can read encrypted content to moderate it; reports would need message franking (section 11).
-Room names and descriptions stay plaintext.
+room can read encrypted content to moderate it, unless a member reports a message and so
+discloses its key (#267, section 11). Room names and descriptions stay plaintext.
 
 ## 7. Client
 
@@ -922,8 +922,8 @@ had while they were open; the sections named carry the details.
 
 ## 11. Later steps
 
-Each has its own issue. #87 collected the last four until the maintainer decided them on
-2026-12-24.
+Each open one has its own issue. #87 collected the last four until the maintainer decided them
+on 2026-12-24.
 
 - **Forward secrecy (#85):** a local encrypted message cache, then deleting chain and message keys
   after use, and shorter chains.
@@ -934,8 +934,8 @@ Each has its own issue. #87 collected the last four until the maintainer decided
 - **MLS (RFC 9420, #268)** for post-compromise security and larger rooms, as a native Odin
   implementation of TreeKEM and the MLS key schedule, not a binding to OpenMLS or mlspp. The server
   would act as the Delivery Service that orders commits, which it already does for the member log;
-  the log of 6.2 maps onto MLS commits. It waits until after a release: the 100-member cap (Q6) is
-  no real limit for the servers HayChat is for.
+  the log of 6.2 maps onto MLS commits. It can wait until after a release: the 100-member cap (Q6)
+  is no real limit, as few servers will have an encrypted room that large.
 - **Reporting a message (#267)** in place of message franking. Every message is signed by its
   sender, so a reader who discloses one message's key lets an admin check who wrote it and what it
   says. That needs a report flow, not new cryptography.
