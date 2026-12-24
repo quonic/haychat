@@ -9,7 +9,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 40
+protocolVersion: ProtocolVersion = 41
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -183,6 +183,8 @@ ServerAuthSuccessPayload :: struct {
 	// ServerVideoSettings keeps current: the stored ones (server_settings, migration 20), or
 	// VIDEO_SETTINGS_DEFAULT before the server has loaded them.
 	video:            VideoSettings,
+	// Protocol 41 (#231): what the video relay accepts from this session.
+	videoSession:     VideoSessionLimits,
 }
 
 ServerAuthFailurePayload :: struct {

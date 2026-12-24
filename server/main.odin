@@ -679,6 +679,10 @@ MainRouterState_completeAuthentication :: proc(
 			isRestricted = isRestricted,
 			attachments = MainRouterState_attachmentLimits(pm, attachmentUsedBytes),
 			video = MainRouterState_videoSettings(state),
+			videoSession = common.VideoSessionLimits {
+				maxPacketsPerSecond = pm.config.videoMaxPacketsPerSecond,
+				maxKbps = pm.config.videoMaxKbpsPerSession,
+			},
 		},
 	) {
 		MainRouterState_protocolViolation(pm, state, peerID, "Failed to send auth success")

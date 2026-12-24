@@ -487,6 +487,14 @@ routerCompleteHandshake :: proc(
 		"expected ServerAuthSuccess.video to carry the router's video settings (protocol 36)",
 	)
 	assert(
+		authSuccess.videoSession ==
+		common.VideoSessionLimits {
+				maxPacketsPerSecond = h.pm.config.videoMaxPacketsPerSecond,
+				maxKbps = h.pm.config.videoMaxKbpsPerSession,
+			},
+		"expected ServerAuthSuccess.videoSession to carry the relay's caps (protocol 41)",
+	)
+	assert(
 		authSuccess.userId == userID,
 		"expected authenticated user ID from database resolution",
 	)

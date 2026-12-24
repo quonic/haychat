@@ -54,6 +54,15 @@ VIDEO_SETTINGS_DEFAULT :: VideoSettings {
 	screen = VideoKindLimits{maxKbps = 3000, maxWidth = 1920, maxHeight = 1080, maxFps = 30},
 }
 
+// What the relay accepts from one session, all its streams together (protocol 41, #231: the
+// server's HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND and HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION, both over
+// whole datagrams with a burst of one second's worth). It drops what goes beyond them, so
+// senders pace below them. Fixed while the server runs; ServerAuthSuccess.videoSession.
+VideoSessionLimits :: struct {
+	maxPacketsPerSecond: int,
+	maxKbps:             int,
+}
+
 // The bounds the settings' CHECK constraints will hold (design 4.1). Each range is inclusive.
 VIDEO_SETTINGS_STREAMS_MAX :: 1000
 VIDEO_SETTINGS_TOTAL_KBPS_MAX :: 10_000_000
@@ -143,7 +152,9 @@ ServerVideoStartRejectedPayload_deinit :: proc(payload: ^ServerVideoStartRejecte
 	payload.reason = ""
 }
 
-// One active stream of a room. startedAt is Unix time in milliseconds.
+// One active stream of a room. startedAt is Unix time in milliseconds; temporalLayers (protocol
+// 41, #233) is what the sender's ClientVideoStart announced, 1..VIDEO_TEMPORAL_LAYERS_MAX, from
+// which viewers know each frame number's layer.
 VideoStreamInfo :: struct {
 	userId:          int,
 	kind:            VideoStreamKind,
@@ -153,6 +164,7 @@ VideoStreamInfo :: struct {
 	height:          int,
 	fps:             int,
 	startedAt:       i64,
+	temporalLayers:  int,
 }
 
 // ServerVideoStreams: roomId's complete stream list, never a delta, to every session in the
@@ -315,6 +327,11 @@ VIDEO_SCREEN_MIN_KBPS :: 300
 
 // The most temporal layers a stream may announce in ClientVideoStart (L1T3).
 VIDEO_TEMPORAL_LAYERS_MAX :: 3
+
+videoTemporalLayersAreValid :: proc(layers: int) -> bool {
+	return layers >= 1 && layers <= VIDEO_TEMPORAL_LAYERS_MAX
+}
+
 // The largest width or height a ClientVideoStart may name, and the highest frame rate, before the
 // server clamps them to the kind's caps. Anything outside 1..these is refused as invalid.
 VIDEO_START_DIMENSION_MAX :: 8192
@@ -360,8 +377,7 @@ videoStartPayloadIsValid :: proc(payload: ClientVideoStartPayload) -> bool {
 		payload.height <= VIDEO_START_DIMENSION_MAX &&
 		payload.fps >= 1 &&
 		payload.fps <= VIDEO_START_FPS_MAX &&
-		payload.temporalLayers >= 1 &&
-		payload.temporalLayers <= VIDEO_TEMPORAL_LAYERS_MAX \
+		videoTemporalLayersAreValid(payload.temporalLayers) \
 	)
 }
 

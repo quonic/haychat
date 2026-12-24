@@ -598,7 +598,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 
 | Event | Example |
 | --- | --- |
-| `video_streams` | `{"event":"video_streams","serverID":1,"roomID":2,"streams":[{"userID":3,"kind":"camera","streamSessionID":"0e2d…","codec":1,"width":640,"height":360,"fps":15,"startedAt":1796004947689}]}`: the voice room's complete list (this client's own streams included), on every start and end. |
+| `video_streams` | `{"event":"video_streams","serverID":1,"roomID":2,"streams":[{"userID":3,"kind":"camera","streamSessionID":"0e2d…","codec":1,"width":640,"height":360,"fps":15,"startedAt":1796004947689,"temporalLayers":3}]}`: the voice room's complete list (this client's own streams included), on every start and end. |
 | `video_rejected` | `{"event":"video_rejected","serverID":1,"roomID":2,"kind":"screen","reason":"This room has as many video streams as it allows","local":false}` |
 | `video_ended` | `{"event":"video_ended","serverID":1,"roomID":2,"kind":"camera","reason":"Camera video is turned off on this server","local":false}`: the server ended this client's stream; with `"local":true` this client ended it itself (its source stopped: "The video source stopped" or the source's error). |
 | `video_bitrate` | `{"event":"video_bitrate","serverID":1,"roomID":2,"kind":"camera","targetKbps":1500,"maxWidth":1280,"maxHeight":720,"maxFps":30,"paused":false}`: the server's target and caps for this client's stream; the first one lets it send. |

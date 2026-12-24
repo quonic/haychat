@@ -508,6 +508,7 @@ videoBuildStreams :: proc(room: VideoRoomState) -> common.ServerVideoStreamsPayl
 				height = stream.height,
 				fps = stream.fps,
 				startedAt = stream.startedAt,
+				temporalLayers = stream.temporalLayers,
 			},
 		)
 	}
@@ -649,8 +650,10 @@ videoRequestKeyframe :: proc(
 }
 
 // Tells stream's sender its target and caps when they moved enough (design 4.3 step 5): the
-// first time, when paused flips or the caps change, or when the target moved by more than 10%;
-// at most once per VIDEO_BITRATE_MIN_INTERVAL_MS, a change inside it waits (bitratePending).
+// first time, when paused flips or the caps change, when the target moved by more than 10%, or
+// when the budget's scaling lowered it at all (#238: senders that kept a target up to 10% above
+// theirs together exceeded maxTotalKbps); at most once per VIDEO_BITRATE_MIN_INTERVAL_MS, a
+// change inside it waits (bitratePending).
 @(private = "file")
 videoMaybeSendBitrate :: proc(
 	pm: ^ProcessManager,
@@ -660,10 +663,13 @@ videoMaybeSendBitrate :: proc(
 	now: time.Tick,
 ) {
 	limits := common.videoSettingsLimitsFor(state.video.settings, stream.kind)
+	loweredByBudget :=
+		stream.targetKbps < stream.unscaledKbps && stream.targetKbps < stream.sentTargetKbps
 	changed :=
 		!stream.sent ||
 		stream.paused != stream.sentPaused ||
 		limits != stream.sentLimits ||
+		loweredByBudget ||
 		abs(stream.targetKbps - stream.sentTargetKbps) * 10 > stream.sentTargetKbps
 	if !changed {
 		stream.bitratePending = false

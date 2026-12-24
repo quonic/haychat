@@ -51,6 +51,8 @@ ServerConnection :: struct {
 	// Protocol 36 (#207, video_state.odin): the server's video settings from sign-in, then
 	// ServerVideoSettings.
 	videoSettings:            common.VideoSettings,
+	// Protocol 41 (#231): what the server's video relay accepts from one session.
+	videoSessionLimits:       common.VideoSessionLimits,
 	// Protocol 37 (#237, video_load.odin): the last ServerAdminVideoLoad, whether one arrived,
 	// whether a request waits for its answer, and when the last one was asked for.
 	videoLoad:                common.VideoLoad,

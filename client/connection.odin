@@ -534,18 +534,19 @@ ClientServerTransport_connected :: proc(
 		nickname = transport.nickname
 	}
 	event := ClientTransportRuntimeEvent {
-		kind              = .Connected,
-		serverID          = transport.serverID,
-		userID            = transport.authenticatedUserID,
-		nickname          = strings.clone(nickname),
-		isAdmin           = transport.authenticatedIsAdmin,
-		nicknameLocked    = transport.authenticatedNicknameLocked,
-		permissions       = transport.authenticatedPermissions,
-		sessionGeneration = transport.sessionGeneration,
-		registrationMode  = transport.authenticatedRegistrationMode,
-		isRestricted      = transport.authenticatedIsRestricted,
-		attachmentLimits  = transport.authenticatedAttachments,
-		videoSettings     = transport.authenticatedVideo,
+		kind               = .Connected,
+		serverID           = transport.serverID,
+		userID             = transport.authenticatedUserID,
+		nickname           = strings.clone(nickname),
+		isAdmin            = transport.authenticatedIsAdmin,
+		nicknameLocked     = transport.authenticatedNicknameLocked,
+		permissions        = transport.authenticatedPermissions,
+		sessionGeneration  = transport.sessionGeneration,
+		registrationMode   = transport.authenticatedRegistrationMode,
+		isRestricted       = transport.authenticatedIsRestricted,
+		attachmentLimits   = transport.authenticatedAttachments,
+		videoSettings      = transport.authenticatedVideo,
+		videoSessionLimits = transport.authenticatedVideoSession,
 	}
 	if transport.connection.newlyPinned {
 		event.serverPublicKey = strings.clone(transport.pinnedServerPublicKey)

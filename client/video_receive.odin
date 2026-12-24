@@ -13,15 +13,16 @@ package client
 // still incomplete VIDEO_REASSEMBLY_TIMEOUT_MS after its first fragment, or older than a frame
 // that completed, is given up, and any later fragment of it (or of an older frame) is late.
 //
-// Loss and decodability (VideoFrameTracker, pure): senders encode L1T3 (client/vpx: period 4
-// after each keyframe, temporal layers 0, 2, 1, 2), so a viewer knows each frame number's layer
-// from the last keyframe's number. Frames of a layer this viewer receives (the base layer always,
-// a higher one while its frames keep coming) that never arrived count as lost, with those given up
-// incomplete; the relay's layer filter (design 4.4) and Low quality are therefore not loss. A lost
-// base-layer frame breaks every later frame until a keyframe (which is asked for); a lost layer 1
-// frame breaks the layer 2 frame after it, until the next frame of layer 1 or below; layer 2
-// frames are discardable. A frame whose layer is not the one its number says means a keyframe
-// was missed: the stream waits for the next one.
+// Loss and decodability (VideoFrameTracker, pure): the stream list says how many temporal layers
+// a stream has (VideoStreamInfo.temporalLayers, #233) and each count has one pattern after a
+// keyframe (client/vpx: three layers repeat 0, 2, 1, 2, two repeat 0, 1, one is all base layer),
+// so a viewer knows each frame number's layer from the last keyframe's number. Frames of a layer
+// this viewer receives (the base layer always, a higher one while its frames keep coming) that
+// never arrived count as lost, with those given up incomplete; the relay's layer filter (design
+// 4.4) and Low quality are therefore not loss. A lost base-layer frame breaks every later frame
+// until a keyframe (which is asked for); a lost layer 1 frame breaks the layer 2 frame after it,
+// until the next frame of layer 1 or below; layer 2 frames are discardable. A frame whose layer
+// is not the one its number says means a keyframe was missed: the stream waits for the next one.
 //
 // Keyframe requests (design 3): when a stream needs a keyframe, at once and then every
 // VIDEO_KEYFRAME_RETRY_MS while it still needs one, at most VIDEO_KEYFRAME_REQUESTS_PER_SECOND a
@@ -52,8 +53,8 @@ VIDEO_FRAGMENT_BITMAP_WORDS :: (common.VIDEO_FRAME_FRAGMENTS_MAX + 63) / 64
 VIDEO_RECEIVE_STREAMS_MAX :: 2 * VOICE_MAX_SPEAKERS
 VIDEO_KEYFRAME_RETRY_MS :: 1000
 VIDEO_RECEIVER_REPORT_INTERVAL_MS :: 1000
-// The temporal layers the tracker follows (L1T3).
-VIDEO_TRACKED_LAYERS :: 3
+// The most temporal layers the tracker follows (L1T3).
+VIDEO_TRACKED_LAYERS :: common.VIDEO_TEMPORAL_LAYERS_MAX
 // How long the receive thread waits for fragments before it looks at its timers.
 VIDEO_RECEIVE_POLL_MS :: 20
 VIDEO_SINK_PATH_MAX :: 512
@@ -475,9 +476,16 @@ VideoReassembler_expire :: proc(
 
 // ── Loss and decodability (pure) ──────────────────────────────────
 
-// The temporal layer of the frame offset frames after a keyframe, in the L1T3 period the
-// wrapper encodes (client/vpx/native: layers 0, 2, 1, 2).
-videoL1T3Layer :: proc(offset: i64) -> int {
+// The temporal layer of the frame offset frames after a keyframe, in the period the wrapper
+// encodes for a stream of layers temporal layers (client/vpx/native layerForFrame: 0, 2, 1, 2
+// for three, 0, 1 for two, all 0 for one).
+videoTemporalLayer :: proc(offset: i64, layers: int) -> int {
+	switch layers {
+	case 1:
+		return 0
+	case 2:
+		return int(offset % 2)
+	}
 	switch offset % 4 {
 	case 0:
 		return 0
@@ -487,8 +495,15 @@ videoL1T3Layer :: proc(offset: i64) -> int {
 	return 2
 }
 
+// The frames of layer (below layers) are those whose offset % spacing is remainder.
 @(private = "file")
-videoLayerSpacing :: proc(layer: int) -> (spacing: i64, remainder: i64) {
+videoLayerSpacing :: proc(layer, layers: int) -> (spacing: i64, remainder: i64) {
+	switch layers {
+	case 1:
+		return 1, 0
+	case 2:
+		return 2, i64(layer)
+	}
 	switch layer {
 	case 0:
 		return 4, 0
@@ -508,12 +523,12 @@ videoFloorDiv :: proc(a, b: i64) -> i64 {
 }
 
 // How many frames of layer lie strictly between after and before (frame numbers), for a pattern
-// that started at the keyframe base. after >= base.
-videoLayerFramesBetween :: proc(after, before, base: u32, layer: int) -> int {
+// of layers that started at the keyframe base. after >= base.
+videoLayerFramesBetween :: proc(after, before, base: u32, layer, layers: int) -> int {
 	if before <= after + 1 {
 		return 0
 	}
-	spacing, remainder := videoLayerSpacing(layer)
+	spacing, remainder := videoLayerSpacing(layer, layers)
 	first := i64(after) + 1 - i64(base)
 	last := i64(before) - 1 - i64(base)
 	first = max(first, 1)
@@ -525,13 +540,19 @@ videoLayerFramesBetween :: proc(after, before, base: u32, layer: int) -> int {
 	return int(max(count, 0))
 }
 
-// The newest frame number of layer before before, for a pattern that started at base, or ok
-// false when there is none after base.
-videoLayerLastBefore :: proc(before, base: u32, layer: int) -> (frameNumber: u32, ok: bool) {
+// The newest frame number of layer before before, for a pattern of layers that started at base,
+// or ok false when there is none after base.
+videoLayerLastBefore :: proc(
+	before, base: u32,
+	layer, layers: int,
+) -> (
+	frameNumber: u32,
+	ok: bool,
+) {
 	if before <= base + 1 {
 		return 0, false
 	}
-	spacing, remainder := videoLayerSpacing(layer)
+	spacing, remainder := videoLayerSpacing(layer, layers)
 	offset := i64(before) - 1 - i64(base)
 	offset -= ((offset - remainder) % spacing + spacing) % spacing
 	if offset < 1 {
@@ -554,6 +575,8 @@ VideoTrackDecision :: enum u8 {
 }
 
 VideoFrameTracker :: struct {
+	// The stream's temporal layers, 1..VIDEO_TRACKED_LAYERS.
+	layers:       int,
 	patternKnown: bool,
 	patternBase:  u32,
 	// Frames of each layer up to checked are accounted for (seen or counted lost).
@@ -570,8 +593,9 @@ VideoFrameTracker :: struct {
 	complete:     int,
 }
 
-VideoFrameTracker_init :: proc(tracker: ^VideoFrameTracker) {
+VideoFrameTracker_init :: proc(tracker: ^VideoFrameTracker, layers: int) {
 	tracker^ = {}
+	tracker.layers = clamp(layers, 1, VIDEO_TRACKED_LAYERS)
 	tracker.needKeyframe = true
 	tracker.brokenLayer = -1
 }
@@ -604,7 +628,7 @@ VideoFrameTracker_layerActive :: proc(
 	if !tracker.hasReal[layer] {
 		return false
 	}
-	spacing, _ := videoLayerSpacing(layer)
+	spacing, _ := videoLayerSpacing(layer, tracker.layers)
 	return i64(frameNumber) - i64(tracker.lastReal[layer]) <= 2 * spacing
 }
 
@@ -627,6 +651,7 @@ VideoFrameTracker_resolve :: proc(
 				n,
 				tracker.patternBase,
 				0,
+				tracker.layers,
 			)
 		}
 		tracker.patternKnown = true
@@ -638,7 +663,7 @@ VideoFrameTracker_resolve :: proc(
 		tracker.hasReal[0] = true
 		tracker.lastReal[0] = n
 	} else if tracker.patternKnown {
-		if videoL1T3Layer(i64(n) - i64(tracker.patternBase)) != layer {
+		if videoTemporalLayer(i64(n) - i64(tracker.patternBase), tracker.layers) != layer {
 			// The layer is not the one this number has since the last keyframe: a keyframe was
 			// missed, so nothing decodes until the next.
 			tracker.patternKnown = false
@@ -647,8 +672,8 @@ VideoFrameTracker_resolve :: proc(
 		} else if tracker.hasChecked[layer] && n <= tracker.checked[layer] {
 			return .Late
 		} else {
-			for l in 0 ..< VIDEO_TRACKED_LAYERS {
-				last, hasLast := videoLayerLastBefore(n, tracker.patternBase, l)
+			for l in 0 ..< tracker.layers {
+				last, hasLast := videoLayerLastBefore(n, tracker.patternBase, l, tracker.layers)
 				if !hasLast || (tracker.hasChecked[l] && last <= tracker.checked[l]) {
 					continue
 				}
@@ -657,7 +682,7 @@ VideoFrameTracker_resolve :: proc(
 					VideoFrameTracker_markLost(
 						tracker,
 						l,
-						videoLayerFramesBetween(from, n, tracker.patternBase, l),
+						videoLayerFramesBetween(from, n, tracker.patternBase, l, tracker.layers),
 					)
 				}
 				tracker.hasChecked[l] = true
@@ -719,6 +744,7 @@ VideoReceiveStreamConfig :: struct {
 	kind:            common.VideoStreamKind,
 	streamSessionID: common.VideoStreamSessionID,
 	codec:           common.VideoCodec,
+	temporalLayers:  int,
 }
 
 VideoSinkConfig :: struct {
@@ -978,7 +1004,7 @@ VideoReceiveStream_open :: proc(
 		kind     = config.kind,
 	}
 	VideoReassembler_init(&stream.assembler, receiver.allocator)
-	VideoFrameTracker_init(&stream.tracker)
+	VideoFrameTracker_init(&stream.tracker, config.temporalLayers)
 	stream.windowMaxLayer = -1
 	stream.stats.userID = config.userID
 	stream.stats.kind = config.kind
@@ -1029,7 +1055,8 @@ VideoReceiver_applyControl :: proc(receiver: ^VideoReceiver) {
 			if config.userID == stream.config.userID &&
 			   config.kind == stream.config.kind &&
 			   config.streamSessionID == stream.config.streamSessionID &&
-			   config.codec == stream.config.codec {
+			   config.codec == stream.config.codec &&
+			   config.temporalLayers == stream.config.temporalLayers {
 				keep = true
 				break
 			}

@@ -102,6 +102,7 @@ version below therefore needs clients and servers rebuilt together.
 | 38 | Hybrid post-quantum transport handshake (#245, [above](#transport-encryption)): `ClientHello.clientKemPublicKey` (ML-KEM-768) and `ServerHello.serverKemCiphertext`, both also in `ServerHelloProof` and `ClientAuthProof`, and the key schedule `"haychat transport v5"` (the ML-KEM secret and the X25519 secret as its input; the same eight keys in the same order). The server refuses a malformed ML-KEM key and any handshake packet over 4096 bytes. No new message type and no schema migration |
 | 39 | Encryption key bundle version 2 (#246, post-quantum plan Q2, [below](#encryption-key-bundle-version-2-protocol-39)): `ClientPublishEncryptionKey` and `UserKeyBundle` carry `kemAlgorithm` (1, ML-KEM-768) and `kemPublicKey` (1184 bytes) beside the X25519 key, under one signature (domain `"haychat-e2ee-encryption-key-v2"`); the server refuses a bundle without an ML-KEM key ("Invalid encryption key") and serves only version 2 bundles (a version 1 row reads as no key), with schema migration 21 (`user_encryption_keys.kem_algorithm`, `kem_public_key`). Nothing was sealed with ML-KEM until protocol 40. Version 38 is the hybrid transport (Q1) |
 | 40 | Sealed envelope version 2 (#247, post-quantum plan Q3, [below](#sealed-envelope-version-2-protocol-40)): every new direct message, sealed edit, SenderKey distribution, `RoomKeyForward` and voice key is a version 2 envelope, a signed core plus one hybrid ML-KEM-768 + X25519 wrap (1144 bytes) per recipient whose pin has an ML-KEM key; members without one get no wrap. The server refuses version 1 uploads, checks each wrap against the core's signed directory without any key, and delivers room key and voice key envelopes split: `RoomKeyEnvelope.wrap` and `ServerVoiceKeyPayload.wrap` carry the recipient's own wrap beside the core. Schema migration 22 (`room_key_envelope_wraps`, direct message envelopes up to 16 KiB, room key cores up to 12 KiB). No new message type. Stored version 1 envelopes keep opening |
+| 41 | Video limits and layers (#231, #233, in [Video](#video-protocol-36)): `ServerAuthSuccess.videoSession` (`VideoSessionLimits{maxPacketsPerSecond, maxKbps}`, the relay's per-session caps) and `VideoStreamInfo.temporalLayers` in `ServerVideoStreams`. No new message type and no schema migration |
 
 Wire values 120 and 121 (`ClientStoreFile`, `ServerStoreFileResponse`) are retired placeholders
 (#31): no client sent them, and the server answers `ClientStoreFile` with "Unsupported message
@@ -1303,7 +1304,7 @@ camera and one screen stream.
   `ClientVideoStart{roomId, kind, streamSessionId, codec, width, height, fps, temporalLayers}`,
   `ClientVideoStop{roomId, kind}`, `ServerVideoStartRejected{roomId, kind, reason}`,
   `ServerVideoStreams{roomId, streams: [{userId, kind, streamSessionId, codec, width, height,
-  fps, startedAt}]}`, `ServerVideoStreamEnded{roomId, kind, reason}`,
+  fps, startedAt, temporalLayers}]}`, `ServerVideoStreamEnded{roomId, kind, reason}`,
   `ClientVideoSubscribe{roomId, userId, kind, quality}` (`VideoQuality` Off 0, Paused 1, Low 2,
   Full 3), `ClientVideoKeyframeRequest{roomId, userId, kind}`,
   `ServerVideoKeyframeRequest{roomId, kind}`, `ServerVideoBitrate{roomId, kind, targetKbps,
@@ -1379,7 +1380,8 @@ camera and one screen stream.
   back); while `Σ target × viewers` (Low and Full) exceeds `maxTotalKbps`, every
   watched stream is scaled by one factor, never below its floor (camera 150 kbps, screen 300 kbps,
   or the kind's cap if lower). A sender hears a new `ServerVideoBitrate` when its target moves by
-  more than 10%, `paused` flips or the caps change, at most once per 500 ms per stream.
+  more than 10%, when the budget's scaling lowers it at all (#238), when `paused` flips or when
+  the caps change, at most once per 500 ms per stream.
 - **The admin's video load** (protocol 37, #237).
   `ClientAdminVideoLoad{}` asks for the server's video load right now; the server answers the
   asking session alone with `ServerAdminVideoLoad{load}`, `VideoLoad{rooms, cameraStreams,
@@ -1404,6 +1406,9 @@ camera and one screen stream.
   last told (payload bytes, one second's burst); then each viewer's keyframe gate and layer
   filter, decided once per frame at its first fragment so a frame is forwarded whole or not at
   all (fragments of a frame whose first fragment arrives after a newer frame's go to nobody).
+  The server announces the two per-session caps in `ServerAuthSuccess.videoSession`
+  (`VideoSessionLimits{maxPacketsPerSecond, maxKbps}`, protocol 41, #231), fixed while it runs,
+  so that senders can stay under them.
   Every drop is counted by reason and none ends a session. Fragments go to each viewer unchanged
   but for `senderUserId`, never back to the sender.
 - **What a HayChat client does** (V-D). *Sending:* `ClientVideoStart` only after its own voice
@@ -1412,14 +1417,19 @@ camera and one screen stream.
   encoder's target, the caps (with the user's own, the smaller wins) and `paused`; every run and
   every resumption begins with a keyframe, as does the answer to a `ServerVideoKeyframeRequest`.
   A frame's fragments go out before the next frame's, spread over half a frame interval and held
-  to 1.5 × the target by a token bucket with one second's burst (the relay's own). In an
+  to 1.5 × the target by a token bucket with one second's burst (the relay's own); all of a
+  session's streams together are held to 95% of `ServerAuthSuccess.videoSession`'s caps, over
+  whole datagrams, and their encoder targets are scaled down together when they would not fit,
+  so a server with low caps gets a lower quality rather than frames the relay drops. In an
   encrypted room every frame is sealed under the key derived from the sender's current voice key
   (a new voice key switches at the next frame), and a frame without a key is dropped, never sent
   unsealed. A source that ends or fails ends the stream with `ClientVideoStop`; a voice re-join
   after a reconnect starts the wanted streams again with new `streamSessionId`s, and leaving
   voice drops them. *Receiving:* fragments are reassembled per stream (a frame still incomplete
   500 ms after its first fragment, or older than a frame that completed, is given up). From the
-  L1T3 period since the last keyframe a client knows each frame number's layer, so frames of the
+  stream's `temporalLayers` (protocol 41, #233) and the frames since the last keyframe a client
+  knows each frame number's layer (three layers repeat 0, 2, 1, 2 after a keyframe, two repeat
+  0, 1, one has only layer 0; a sender must follow these patterns), so frames of the
   layers it receives that never came count as lost and the layers the relay filters do not; a
   lost base frame (or one that does not decode or open) stops decoding until a keyframe, which
   it asks for at once and then once a second while it waits, at most four a second in all, but

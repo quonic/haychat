@@ -428,6 +428,8 @@ State_videoCloseLocal :: proc(state: ^State, kind: common.VideoStreamKind) {
 	local.status = .Off
 	local.hasBitrate = false
 	local.bitrate = {}
+	// The other kind may have the session's whole rate again.
+	State_videoApplyTargets(state)
 }
 
 // Ends kind's stream from this side with a reason: the server is told, the want goes.
@@ -622,6 +624,28 @@ State_videoSessionIs :: proc(state: ^State, serverID, roomID: int) -> bool {
 	return session != nil && session.serverID == serverID && session.roomID == roomID
 }
 
+// Gives every local stream its target: the server's, fitted together under what the session may
+// send (videoSessionFitTargets). Runs when a target or pause changes or a stream goes.
+@(private = "file")
+State_videoApplyTargets :: proc(state: ^State) {
+	session := state.video.session
+	if session == nil {
+		return
+	}
+	targets: [common.VideoStreamKind]int
+	for &local, kind in state.video.local {
+		if local.sender != nil && local.hasBitrate && !local.bitrate.paused {
+			targets[kind] = local.bitrate.targetKbps
+		}
+	}
+	fitted := videoSessionFitTargets(targets, session.packetsPerSecond, session.bytesPerSecond)
+	for &local, kind in state.video.local {
+		if fitted[kind] > 0 {
+			VideoStreamSender_setTarget(local.sender, fitted[kind])
+		}
+	}
+}
+
 // ServerVideoBitrate: the sender's target and caps (design 4.3). The first one lets the stream
 // send.
 State_videoBitrate :: proc(
@@ -650,7 +674,7 @@ State_videoBitrate :: proc(
 		}
 		return min(a, b)
 	}
-	VideoStreamSender_setTarget(sender, payload.targetKbps)
+	State_videoApplyTargets(state)
 	VideoSender_setLimits(
 		&sender.sender,
 		videoMinCap(payload.maxWidth, userWidth),
@@ -746,6 +770,7 @@ State_videoSyncStreams :: proc(state: ^State) {
 			kind            = stream.kind,
 			streamSessionID = stream.streamSessionId,
 			codec           = stream.codec,
+			temporalLayers  = stream.temporalLayers,
 		}
 		count += 1
 	}
@@ -983,6 +1008,11 @@ State_videoVoiceJoined :: proc(
 	session.serverID = serverID
 	session.roomID = roomID
 	session.selfUserID = State_selfUserID(state, serverID)
+	limits: common.VideoSessionLimits
+	if index := State_serverConnectionIndex(state^, serverID); index >= 0 {
+		limits = state.serverConnections[index].videoSessionLimits
+	}
+	session.packetsPerSecond, session.bytesPerSecond = videoSessionPaceRates(limits)
 	session.encryption = encryption
 	session.store = State_videoStore(state)
 	session.allocator = context.allocator
