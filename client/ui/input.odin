@@ -110,6 +110,9 @@ handleEvent :: proc(ctx: ^Context, event: ^SDL.Event) -> bool {
 		}
 	case .WINDOW_MOUSE_LEAVE:
 		input.mouseInWindow = false
+	case .WINDOW_FOCUS_GAINED:
+		// Whatever brought the window up, the next click may be meant for what was in its place.
+		restartGuards(ctx)
 	case .WINDOW_FOCUS_LOST:
 		input.focusLost = true
 		// A release that happens outside the window is never reported, so drop held buttons.

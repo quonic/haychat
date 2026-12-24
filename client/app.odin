@@ -329,11 +329,6 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if SDL.WaitEventTimeout(&event, timeout) {
 			for {
 				appTrackWindowFocus(&state, &event, script != nil)
-				if event.type == .WINDOW_FOCUS_GAINED &&
-				   WindowRaises_broughtFocus(raises, time.tick_now()) {
-					// Only now is the window in front for sure.
-					ui.restartGuards(&ctx)
-				}
 				if appHandleVoiceEvent(&state, &event, ui.hasTextFocus(&ctx)) {
 					redraw = true
 				}
@@ -390,7 +385,6 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if script == nil && WindowRaises_takeLink(&raises, time.tick_now()) {
 				fmt.eprintln("[Info] A haychat link brought the window to the front")
 				windowRaise(window)
-				ui.restartGuards(&ctx)
 			} else if script == nil {
 				fmt.eprintln("[Info] Another haychat link so soon only asks for attention")
 				windowAskAttention(window)
@@ -398,9 +392,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		}
 		if WindowRaiseWatch_poll(&raiseWatch) {
 			fmt.eprintln("[Info] Another start of HayChat on this profile asked for this window")
-			raises.raisedAt = time.tick_now()
 			windowRaise(window)
-			ui.restartGuards(&ctx)
 		}
 		// Encrypted voice (voice_e2ee.odin): timed rotations, epoch grace and key requests.
 		State_voiceE2EETick(&state)
@@ -507,6 +499,8 @@ appHandleVoiceEvent :: proc(state: ^State, event: ^SDL.Event, textFocused: bool)
 		}
 	case .WINDOW_FOCUS_LOST:
 		state.voice.pushToTalkWindowHeld = false
+	case .WINDOW_FOCUS_GAINED:
+		return State_voiceRetryMicrophone(state)
 	case .AUDIO_DEVICE_ADDED, .AUDIO_DEVICE_REMOVED:
 		State_voiceAudioDevicesChanged(state)
 		return true

@@ -33,8 +33,8 @@ import SDL "vendor:sdl3"
 // by itself, and could otherwise keep the window in front of everything else. A link that comes
 // sooner is taken all the same, and the window asks for attention.
 //
-// Whatever raised it, the user did not ask for the window at that moment, so what it shows is
-// held back again (ui/guard.odin).
+// Whatever raised it, the user did not ask for the window at that moment. With the focus, what it
+// shows is held back again (ui/guard.odin).
 
 WINDOW_RAISE_FILE_PREFIX :: "raise-"
 WINDOW_RAISE_REQUEST :: "haychat-raise-v1\n"
@@ -47,9 +47,6 @@ WINDOW_RAISE_STEP_MS :: 20
 WINDOW_RAISE_LEFTOVER_AGE :: time.Minute
 // How long links leave the window where it is after one raised it.
 WINDOW_RAISE_LINK_INTERVAL :: 5 * time.Second
-// How long after a raise the focus still counts as its doing. It comes with an event of its own,
-// and a window manager may take its time.
-WINDOW_RAISE_FOCUS_WAIT :: 3 * time.Second
 
 // Where the requests for the window on profileDir are left in handoffDir. The profile's full
 // path is hashed only to make a file name of it, the same for both processes however each was
@@ -195,9 +192,8 @@ WindowRaiseWatch_poll :: proc(watch: ^WindowRaiseWatch) -> bool {
 	return windowRaiseTake(watch.path)
 }
 
-// When the window last came to the front by itself; zero for never.
+// When a link last brought the window to the front; zero for never.
 WindowRaises :: struct {
-	raisedAt:     time.Tick,
 	linkRaisedAt: time.Tick,
 }
 
@@ -208,14 +204,7 @@ WindowRaises_takeLink :: proc(raises: ^WindowRaises, now: time.Tick) -> bool {
 		return false
 	}
 	raises.linkRaisedAt = now
-	raises.raisedAt = now
 	return true
-}
-
-// Whether the focus that the window got at now comes from a raise.
-WindowRaises_broughtFocus :: proc(raises: WindowRaises, now: time.Tick) -> bool {
-	since := time.tick_diff(raises.raisedAt, now)
-	return raises.raisedAt != {} && since < WINDOW_RAISE_FOCUS_WAIT
 }
 
 // Brings the window to the front as far as the desktop lets it, and asks for attention when it

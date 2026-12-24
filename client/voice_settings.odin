@@ -655,6 +655,18 @@ voiceDeviceListed :: proc(names: []string, name: string) -> bool {
 	return false
 }
 
+// The window got the focus while voice has no microphone: the user may come back from the system's
+// settings, where they let HayChat use it, and no device event tells of that. Returns whether
+// there is one now.
+State_voiceRetryMicrophone :: proc(state: ^State) -> bool {
+	engine := state.voice.engine
+	if engine == nil || !engine.microphoneMissing || !VoiceEngine_microphoneOpens(engine) {
+		return false
+	}
+	State_voiceRestartEngine(state, hotplug = true)
+	return true
+}
+
 // SDL reported an audio device added or removed: refresh the panel's lists, and reopen an
 // engine whose named device went away (it falls back to the system default) or came back.
 // Without a microphone the joined engine goes on playing (VoiceEngineConfig.captureOptional),

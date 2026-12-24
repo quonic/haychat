@@ -860,6 +860,59 @@ testGuardStartsAgainForAnotherQuestion :: proc(t: ^testing.T) {
 	testing.expect(t, GuardedWindow_held(&window), "expected it held back when it came back")
 }
 
+// The window came to the front, whatever brought it there: a click that was meant for what was in
+// its place does not answer a question that was ready.
+@(test)
+testGuardStartsAgainWithTheFocus :: proc(t: ^testing.T) {
+	window: GuardedWindow
+	GuardedWindow_init(&window)
+	defer GuardedWindow_destroy(&window)
+	focus :: proc(window: ^GuardedWindow) -> bool {
+		event: SDL.Event
+		event.type = .WINDOW_FOCUS_GAINED
+		return handleEvent(&window.ctx, &event)
+	}
+	ready :: proc(window: ^GuardedWindow) {
+		GuardedWindow_frame(window)
+		_ = Automation_advanceClock(window.automation, GUARD_MS)
+		GuardedWindow_frame(window)
+		assert(!GuardedWindow_held(window), "expected it ready")
+	}
+
+	// The click that brings the window to the front comes with the focus, in one frame.
+	ready(&window)
+	testing.expect(t, focus(&window), "expected the focus to ask for a frame")
+	GuardedWindow_click(&window, GUARDED_DO_IT)
+	testing.expect(
+		t,
+		window.doIt == 0 && GuardedWindow_held(&window),
+		"expected the click with the focus not to count",
+	)
+
+	// A little later.
+	ready(&window)
+	_ = focus(&window)
+	GuardedWindow_frame(&window)
+	_ = Automation_advanceClock(window.automation, GUARD_MS - 1)
+	GuardedWindow_click(&window, GUARDED_DO_IT)
+	testing.expect(t, window.doIt == 0, "expected a click soon after the focus not to count")
+
+	// Pressed before the focus came, released after.
+	ready(&window)
+	GuardedWindow_button(&window, GUARDED_DO_IT, true)
+	_ = focus(&window)
+	GuardedWindow_button(&window, GUARDED_DO_IT, false)
+	testing.expect(t, window.doIt == 0, "expected a press before the focus not to count")
+
+	// Cancel works at once, and the question once it was there for a while.
+	_ = focus(&window)
+	GuardedWindow_click(&window, GUARDED_CANCEL)
+	testing.expect(t, window.cancel == 1, "expected Cancel to work at once")
+	ready(&window)
+	GuardedWindow_click(&window, GUARDED_DO_IT)
+	testing.expect(t, window.doIt == 1, "expected a click after the delay to count")
+}
+
 // Two overlays in one frame: only the last one, which covers the other, takes the pointer. The
 // covered one is held back once it is on top.
 @(test)

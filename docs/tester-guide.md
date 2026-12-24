@@ -51,6 +51,7 @@ newest release for your system:
   `haychat-client.exe`. Test builds are not signed, so Windows SmartScreen may say the app is
   from an unknown publisher: choose **More info**, then **Run anyway**. A console window with
   the client's log opens next to the HayChat window; leave it open, it helps with bug reports.
+  There is none when an invite link started HayChat.
 - **Linux:** `haychat-client-VERSION-linux-x86_64.tar.gz`. Install the libraries it needs
   first:
 

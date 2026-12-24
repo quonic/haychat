@@ -170,8 +170,9 @@ server if it is new, pins the link's key, switches to it and opens the sign-up s
 code filled in; you still press **Sign up**. A link that names another key than the one already
 pinned for that address is refused, because it may not lead to the real server. A link for a
 server where you already have an account only says so. The buttons are grey for half a second when
-the question appears, so that a double click in the browser does not answer it. The same goes for
-other questions that appear by themselves, such as the one about a server's changed key.
+the question appears, so that a double click in the browser does not answer it, and again when
+the HayChat window gets the keyboard. The same goes for other questions that appear by themselves,
+such as the one about a server's changed key.
 
 ## Rooms, Direct Messages and Unread Counts
 

@@ -1201,6 +1201,58 @@ testVoiceExpectMicrophone :: proc(
 	)
 }
 
+// A microphone that the system refused and now allows makes no device event: the window looks once
+// each time it gets the focus. What plays goes on until one opens.
+@(test)
+testVoiceTriesTheMicrophoneWithTheFocus :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	state := testVoiceState(935)
+	defer State_deinit(&state)
+	sync.mutex_lock(&voiceControlSendBridgeTestMutex)
+	defer sync.mutex_unlock(&voiceControlSendBridgeTestMutex)
+	testVoiceControlUseStub()
+	defer testVoiceControlRestore()
+
+	testing.expect(t, !State_voiceRetryMicrophone(&state), "expected nothing without voice")
+	devices := testVoiceDevices()
+	devices.inputs = {"Mic"}
+	devices.outputs = {"Speakers"}
+	testVoiceJoinWithDevices(&state, 935, &devices, "", "")
+	opens := devices.captureOpens
+	testing.expect(
+		t,
+		!State_voiceRetryMicrophone(&state) && devices.captureOpens == opens,
+		"expected no try while there is a microphone",
+	)
+
+	devices.inputs = {}
+	State_voiceAudioDevicesChanged(&state)
+	opens = devices.captureOpens
+	testing.expect(
+		t,
+		!State_voiceRetryMicrophone(&state) && devices.captureOpens == opens,
+		"expected no try without one in the list",
+	)
+	devices.inputs = {"Mic"}
+	devices.refused = "Mic"
+	State_voiceAudioDevicesChanged(&state)
+	engine := state.voice.engine
+	opens = devices.captureOpens
+	testing.expect(
+		t,
+		!State_voiceRetryMicrophone(&state) &&
+		devices.captureOpens == opens + 1 &&
+		state.voice.engine == engine &&
+		state.voice.status == .Joined,
+		"expected one try, and voice to go on, while the microphone is refused",
+	)
+	devices.refused = ""
+	testing.expect(t, State_voiceRetryMicrophone(&state), "expected the microphone")
+	testVoiceExpectMicrophone(t, &state, &devices, "Mic", false, "")
+}
+
 // Nobody goes live by plugging something in: when voice was without a microphone, one that is
 // not the user's is taken muted and named. Theirs comes back as it was.
 @(test)

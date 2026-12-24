@@ -955,6 +955,26 @@ VoiceEngine_openCapture :: proc(engine: ^VoiceEngine) -> bool {
 	return true
 }
 
+// Whether an engine that has no microphone would get one now. It goes on undisturbed.
+VoiceEngine_microphoneOpens :: proc(engine: ^VoiceEngine) -> bool {
+	devices := VoiceEngine_devices(engine)
+	names: [dynamic]string
+	defer {
+		voiceDeleteNames(&names)
+		delete(names)
+	}
+	voiceListDeviceNames(devices, &names, true)
+	if len(names) == 0 {
+		return false
+	}
+	stream, _ := devices->openCapture(engine.config.source.deviceName)
+	if stream == nil {
+		return false
+	}
+	SDL.DestroyAudioStream(stream)
+	return true
+}
+
 @(private = "file")
 VoiceEngine_openPlayback :: proc(engine: ^VoiceEngine) -> bool {
 	engine.playbackDevice, engine.playbackFellBack = VoiceEngine_devices(engine)->openPlayback(

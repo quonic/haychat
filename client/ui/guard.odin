@@ -16,8 +16,10 @@ import SDL "vendor:sdl3"
 //   ignored press the buttons stay disabled for another GUARD_MS, so they never look ready while
 //   they ignore a click.
 // - A button that was pressed before and is still held down is let go.
-// - restartGuards starts them all again. The window calls it when it came to the front without
-//   the user bringing it there.
+// - They all start again when the window gets the focus. Whatever brought it to the front, a click
+//   that was meant for the window that was there must not answer a question that was open before
+//   (#311: on Windows the system does it by itself when another program's window closes). A click
+//   that itself brings the window there does not count either; the user sees that and clicks again.
 //
 // What the user opened needs no guard, and neither does a button that changes nothing (Cancel).
 // Buttons cannot be reached with the keyboard. A dialog that takes a key for a button inside a
@@ -62,7 +64,8 @@ guardHolds :: proc(ctx: ^Context) -> bool {
 	return ctx.guardScope.id != 0 && ctx.nowMS < ctx.guardScope.untilMS
 }
 
-// Holds everything guarded back again, from the next frame on.
+// Holds everything guarded back again, from the next frame on (handleEvent).
+@(private)
 restartGuards :: proc(ctx: ^Context) {
 	for _, &guard in ctx.guards {
 		guard.fresh = true
