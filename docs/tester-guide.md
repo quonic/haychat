@@ -363,7 +363,8 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   server's limit is refused before it uploads, and that **Cancel** stops a save. Tell us which
   system's save and open dialogs you used and whether they worked. If you saved a file of more
   than 4 MiB from an encrypted room or an encrypted direct message with an older version, save it
-  again: that copy may have extra zeros at its end.
+  again: that copy may have extra zeros at its end. On Windows, tell us if the properties of a
+  saved file do not say that it came from another computer.
 - **Pictures:** send photos, screenshots and GIFs, in a room and in a direct message.
   Check that a photo from a phone is the right way up, that nothing jumps when a picture arrives,
   and that scrolling through many pictures is smooth. In a public room and in a message from

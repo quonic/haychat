@@ -362,9 +362,9 @@ testKeyBackupApplyFailure :: proc(t: ^testing.T) {
 	serverID := bob.config.servers[0].id
 	e2ee, loaded := State_e2eeEnsureStore(&bob, serverID)
 	assert(loaded, "expected Bob's key store")
-	pin := e2ee.store.pins[0]
+	pin := testKeyPinText(&e2ee.store.pins[0])
 	// #285: a key asked for and refused.
-	append(&e2ee.users, E2EEUser{userID = pin.userID, wanted = true})
+	append(&e2ee.users, E2EEUser{userID = e2ee.store.pins[0].userID, wanted = true})
 	E2EERetry_failed(&e2ee.keyRetry, State_e2eeNowMS(&bob), 0)
 	// As after signing in.
 	bob.serverTransports[0].connection.status = .Established
@@ -383,7 +383,7 @@ testKeyBackupApplyFailure :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(bob.config.servers), 2)
 	e2ee, loaded = State_e2eeEnsureStore(&bob, serverID)
 	testing.expect(t, loaded, "expected Bob's key store")
-	testing.expect_value(t, e2ee.store.pins[0], pin)
+	testing.expect_value(t, testKeyPinText(&e2ee.store.pins[0]), pin)
 	testing.expect(t, e2ee.users[0].wanted, "expected the key asked for again after the connect")
 	// Disconnected first, and due at once.
 	testing.expect_value(

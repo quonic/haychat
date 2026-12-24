@@ -214,6 +214,14 @@ collection. No other GUI library is needed.
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.
 
+- **Text from right to left** (`client/bidi`, #333; nothing draws with it yet) follows Unicode's
+  bidirectional algorithm (UAX #9). Its tests run Unicode's own test files, which Fedora's package
+  `unicode-ucd` puts into `/usr/share/unicode/ucd` (in the dev image); `./check.sh` sets
+  `HAYCHAT_REQUIRE_BIDI_TESTS=1` so they fail instead of skipping without them. The same folder is
+  what `dev/tools/bidi-tables.py` makes `client/bidi/tables.odin` from. The table names its version
+  of Unicode. When the package is of a newer one, the tests warn about characters that are not in
+  the table, and a failure says that the versions differ: run the script (`./dev.sh shell
+  dev/tools/bidi-tables.py`) before you look for a mistake in the algorithm.
 - **The system's fonts** (`client/systemfont`) are found through libfontconfig, loaded at runtime.
   Its tests make fonts of their own (`client/systemfont/testfont`), so none has to be installed;
   `./check.sh` sets `HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=1` so they fail instead of skipping without

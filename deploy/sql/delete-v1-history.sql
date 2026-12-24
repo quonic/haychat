@@ -52,6 +52,9 @@
 \endif
 
 BEGIN;
+-- The server waits for what this transaction locks. Should the session stall in the middle of it,
+-- PostgreSQL ends it.
+SET LOCAL idle_in_transaction_session_timeout = '60s';
 
 SELECT set_config('haychat.confirm', :'confirm', true) = '1' AS confirmed;
 
@@ -104,7 +107,9 @@ BEGIN
 	END IF;
 	IF confirmText = '1' THEN
 		-- No edit, forward or upload lands between the reading and the changes. The first of the
-		-- server's writes to wait here holds up every query behind it (see the top).
+		-- server's writes to wait here holds up every query behind it (see the top). Since
+		-- protocol 53 the lock is also what a change number needs: a message that is stored at the
+		-- same time waits, and then knows about these changes (server/database_message_sync.odin).
 		LOCK TABLE chat_messages, direct_messages, chat_message_edits, direct_message_edits,
 			room_key_envelopes, attachments IN SHARE ROW EXCLUSIVE MODE;
 	END IF;
