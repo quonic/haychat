@@ -59,12 +59,14 @@ Usage: ./dev.sh <command> [args]
 
 Checks (each run uses fresh containers and a throwaway database):
   check                 compile checks and leak-checked test suites (./check.sh)
-  live [--all|--harness|--admin|--access|--e2ee|--registration|--attachments|--edits|
-        --voice|--video|--ui|--sql|--measure|--e2ee-measure|NAME...]
+  live [--all|--harness|--admin|--access|--e2ee|--key-backup|--registration|--attachments|
+        --edits|--database|--voice|--video|--ui|--sql|--measure|--e2ee-measure|NAME...]
                         live server + client proof against a throwaway database; --admin
                         runs the two-client admin proof, --access the room access proof,
-                        --e2ee the encryption key proof, --registration the sign-up proof,
+                        --e2ee the encryption key proof, --key-backup the key backup proof,
+                        --registration the sign-up proof,
                         --attachments the file proof, --edits the message edit proof,
+                        --database the server lock and lost connection proof,
                         --voice the two-process voice proof, --video the video proof,
                         --measure the video measurements (manual, never in ci),
                         --e2ee-measure the encryption measurements (manual, never
@@ -342,10 +344,11 @@ run_snapshot_in_pod() {
 	if [[ -n "${HAYCHAT_LIVE_STEP_TIMEOUT_SECS:-}" ]]; then
 		run_args+=(-e "HAYCHAT_LIVE_STEP_TIMEOUT_SECS=$HAYCHAT_LIVE_STEP_TIMEOUT_SECS")
 	fi
-	# dev/video-measure.sh's window and relay viewer count (`live --measure`), and
+	# dev/video-measure.sh's window, relay viewer count, stages and delays (`live --measure`), and
 	# the counts of dev/e2ee-measure.sh and dev/e2ee-signin-measure.sh (`live --e2ee-measure`).
 	local name
 	for name in HAYCHAT_VIDEO_MEASURE_SECONDS HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS \
+		HAYCHAT_VIDEO_MEASURE_STAGES HAYCHAT_VIDEO_MEASURE_DELAYS \
 		HAYCHAT_E2EE_MEASURE_RECONNECTS HAYCHAT_E2EE_MEASURE_DMS HAYCHAT_E2EE_MEASURE_MEMBERS \
 		HAYCHAT_E2EE_MEASURE_VOICE HAYCHAT_E2EE_MEASURE_PINS HAYCHAT_E2EE_MEASURE_ONLY; do
 		if [[ -n "${!name:-}" ]]; then

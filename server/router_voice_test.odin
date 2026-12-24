@@ -932,7 +932,14 @@ testVoiceRouterRoomListSendsActiveParticipants :: proc(t: ^testing.T) {
 	IPC__database_query_request_deinit(query.request)
 	rooms := make([dynamic]common.RoomSummary)
 	for roomID in ([]int{7, 9}) {
-		append(&rooms, common.RoomSummary{id = roomID, name = fmt.aprintf("room-%d", roomID)})
+		append(
+			&rooms,
+			common.RoomSummary {
+				id = roomID,
+				name = fmt.aprintf("room-%d", roomID),
+				roomType = .ChatAndVoice,
+			},
+		)
 	}
 	MainRouterState_handleDatabaseResult(
 		&h.pm,

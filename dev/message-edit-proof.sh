@@ -29,9 +29,12 @@ set -euo pipefail
 #                   deleted".
 #   7. encrypted:   (M2) in an encrypted Full history room A edits its sealed message: B opens
 #                   the edit and its fetched history, the stored edit holds no text, a forged
-#                   seal is refused; C, added afterwards, reads the latest version through the
-#                   forwarded chain; A's signed delete reaches B, and A's admin delete of B's
-#                   sealed message reads "Removed by the server" (removedByServer) for both.
+#                   seal is refused; A edits again after a restart, so on another chain than the
+#                   message's; C, added afterwards, reads the latest version through the
+#                   forwarded chains, in the message's own line or, when the edit had to wait
+#                   for its chain, in exactly one message_edited once it settled (#156); A's
+#                   signed delete reaches B, and A's admin delete of B's sealed message reads
+#                   "Removed by the server" (removedByServer) for both.
 #
 # dev/live-proof.sh --edits (and --all) runs it against its throwaway server. It needs bash,
 # coreutils, sha256sum and psql (make-admin.sql and the key removal, through the
@@ -468,15 +471,46 @@ expect_refusal a "Invalid encrypted room message (message $sealed_message)" "$as
 if grep -F '"event":"message_edited"' "$work_dir/b.out" | grep -qF -- "forged seal $run_tag"; then
 	fail "a forged sealed edit reached a client"
 fi
-# C joins the Full history room afterwards: A forwards its chain, and C reads the edit.
+# A edits once more in a new process: a client never sends on a chain from before its restart,
+# so this edit is sealed on another chain than the message.
+stop_client a
+rm -f -- "$work_dir/a.in"
+start_client a "$nickname_a"
+expect_connected a
+room_log_at a "$secret_room" 2 0
+expect_ok a history "$secret_room"
+expect_event a "^\\{\"event\":\"room_history\",\"serverID\":1,\"roomID\":$secret_room," 0 \
+	"client a did not load the encrypted room again after its restart"
+bstart=$(lines b)
+latest="sealed from a, edited twice $run_tag"
+expect_ok a msg-edit "$secret_room" "$sealed_message" "$latest"
+expect_edited b room "$secret_room" "$sealed_message" "$latest" "$bstart"
+chains=$(run_sql "SELECT count(DISTINCT chain_id) FROM room_key_envelopes
+	WHERE room_id = $secret_room AND sender_user_id = $user_a")
+[[ "$chains" == 2 ]] || fail "expected a's edit on a second chain, got $chains chains"
+# C joins the Full history room afterwards: A forwards both chains, and C reads the edit.
 cstart=$(lines c)
 expect_ok a room-add "$secret_room" "$user_c"
 room_log_at c "$secret_room" 3 "$cstart"
 cstart=$(lines c)
 expect_ok c history "$secret_room"
-newcomer="^\\{\"event\":\"room_(history|opened)\",\"serverID\":1,\"roomID\":$secret_room,"
-newcomer+=".*\"editStatus\":\"verified\",.*\"content\":\"sealed from a, edited $run_tag\""
+# The message's own line shows the edit when its chain came first. Otherwise that line says
+# pending, and a message_edited follows once the edit settled.
+newcomer="^\\{\"event\":\"(room_(history|opened)\",\"serverID\":1,\"roomID\":$secret_room,|"
+newcomer+="message_edited\",\"serverID\":1,\"kind\":\"room\",\"conversationID\":$secret_room,)"
+newcomer+=".*\"editStatus\":\"verified\",.*\"content\":\"$latest\""
 expect_event c "$newcomer" "$cstart" "client c, added later, did not read the latest edit"
+# One line for each edit that settled, none for one that never waited: A's next message comes
+# after every key, so nothing about the edit is printed later.
+expect_ok a send "$secret_room" "after the newcomer $run_tag"
+opened_message c "$secret_room" "after the newcomer $run_tag" "$cstart"
+waited=$(tail -n "+$((cstart + 1))" "$work_dir/c.out" |
+	grep -E "^\\{\"event\":\"room_(history|opened)\"," | grep -cF '"editStatus":"pending"' || true)
+settled=$(tail -n "+$((cstart + 1))" "$work_dir/c.out" | grep -F '"event":"message_edited"' |
+	grep -cF "\"messageID\":$sealed_message," || true)
+echo "    c: the edit was printed waiting $waited time(s) and settled in $settled line(s)"
+[[ "$settled" == $((waited > 0 ? 1 : 0)) ]] ||
+	fail "client c printed $settled message_edited lines for an edit that waited $waited time(s)"
 # A's signed delete, then A's admin delete of B's sealed message.
 bstart=$(lines b)
 expect_ok a msg-delete "$secret_room" "$sealed_message"

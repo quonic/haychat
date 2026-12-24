@@ -83,6 +83,13 @@ set -euo pipefail
 #      reason: her card shows "Attachment removed by an admin", bob hears attachment_removed
 #      and his history lists it removed. Last she opens Admin → Storage and
 #      (protocol 29) Removed files, which lists her removal with its reason.
+#      Retry (#140): she attaches a file that does not exist yet, whose chip fails and offers
+#      Retry; the script creates it, bob says so in #general, and Retry uploads it. bob must
+#      get it with the right hash.
+#      A queued direct message with a file (#136): `hold-keys on` keeps gail's encryption key
+#      from alice, who has never talked to her. alice attaches a file and sends it, and then a
+#      second message: both wait as "Waiting to send: …". `hold-keys off` lets the key in, and
+#      gail must get both encrypted, in order, and save the file with the right hash.
 #  15. editing and deleting messages (#76 M3): in #general alice sends a message, edits it from
 #      its menu ("Editing message" bar, Ctrl+A, new text, Return) and again with Up in the empty
 #      composer; bob must print both edits verified. She rests the pointer on "(edited)"
@@ -91,7 +98,13 @@ set -euo pipefail
 #      deleted"; as an admin she deletes bob's #general message, which reads "Removed by the
 #      server", and bob prints both tombstones (removedByServer false, then true). Last she
 #      edits and deletes a message in her encrypted conversation with bob, who prints the
-#      verified edit and the signed tombstone.
+#      verified edit and the signed tombstone. bob's row in Direct Messages shows each version
+#      and the tombstone on its second line (#157).
+#      The history from the keyboard (#157): bob edits a message of his until its history is
+#      longer than the popover; alice has a draft in the composer, opens the history with
+#      Ctrl+Up, scrolls to the last edit, closes it with Esc and sends the draft, which bob
+#      receives whole. A second Ctrl+Up opens her own message's history. While she edits that
+#      message, Ctrl+Up opens its history and Esc closes only that.
 #  16. video (#208): alice joins #general's voice again, where bob is; bob shares a pattern
 #      camera and alice's grid shows his tile with pictures. She turns her own (pattern) camera
 #      on from the voice bar (her self view joins the grid), focuses bob's tile and returns to
@@ -102,6 +115,16 @@ set -euo pipefail
 #      Last she looks at another room and back: bob's camera is paused while nobody watches it
 #      (V11, his video_bitrate) and resumed when she returns. The window's camera driver is
 #      SDL's dummy one, so no camera is ever opened.
+#  17. key backup (#84): in Settings → Keys alice is refused a short passphrase, writes a backup
+#      (`save-path` answers the dialog), and restores it over her own profile (`attach-file`):
+#      the confirmation, whose button is dead until its box is ticked, then the note, and
+#      #general is back. After her window has closed, a second one with an empty profile
+#      restores the same file from its first-run screen, through the same confirmation, signs
+#      in as alice, and opens bob's old encrypted message. No output shows the passphrase.
+#  18. a second start on a profile (#168): a plain window (no script) runs on a fresh profile;
+#      starting the client on it again exits at once with code 0, and the first window says it
+#      was asked to come to the front. With a headless client on the profile nobody answers:
+#      the second start gives up after a few seconds with the error and code 1.
 #
 # Under --all the server holds every earlier proof's accounts, so the Admin section is several
 # screens long: the script reaches each control with `scroll-until`, never by a fixed scroll.
@@ -206,6 +229,18 @@ bob_file="$work_dir/$bob_file_name"
 head -c $((6 * 1024 * 1024)) /dev/urandom >"$bob_file"
 bob_file_sha=$(sha256sum "$bob_file" | cut -d' ' -f1)
 alice_saved="$work_dir/alice-saved-$run_tag.bin"
+# The file Retry finds (created only once its chip failed), and the one that waits for a key.
+late_file_name="ui-late-$run_tag.bin"
+late_file="$work_dir/$late_file_name"
+late_ready="ui smoke the file is there $run_tag"
+late_message="ui smoke retried file $run_tag"
+nickname_gail="ui-gail-$run_tag"
+queued_file_name="ui-queued-$run_tag.bin"
+queued_file="$work_dir/$queued_file_name"
+head -c $((200 * 1024)) /dev/urandom >"$queued_file"
+queued_file_sha=$(sha256sum "$queued_file" | cut -d' ' -f1)
+queued_message="ui smoke queued with a file $run_tag"
+queued_after="ui smoke queued after it $run_tag"
 file_message="ui smoke file from alice $run_tag"
 bob_file_message="ui smoke file from bob $run_tag"
 remove_reason="ui smoke removal $run_tag"
@@ -216,9 +251,16 @@ edit_second="ui smoke edited twice $run_tag"
 bob_doomed="ui smoke bob says $run_tag"
 dm_edit_target="ui smoke dm edit me $run_tag"
 dm_edited="ui smoke dm edited $run_tag"
+# bob's message with a history longer than the popover (#157), and alice's draft meanwhile.
+history_edits=20
+history_text="ui smoke history $run_tag version"
+kept_draft="ui smoke draft kept $run_tag"
 # Step 16's streams-per-room limit: the server's, and the one alice saves for a moment.
 video_limit_original=""
 video_limit=""
+# Step 17's backup and its passphrase, which no output may show.
+key_backup="$work_dir/alice.hckeys"
+key_passphrase="ui smoke passphrase $run_tag"
 # The registration mode the server had, restored on exit whatever happens (step 13 changes it).
 original_mode=""
 
@@ -275,6 +317,15 @@ expect_ok dave users
 user_alice_for_dave=${BASH_REMATCH[1]}
 # dave pins alice, so he can check her signature.
 expect_ok dave user-keys "$user_alice_for_dave"
+
+# gail only waits for the messages alice queues for her in step 14.
+echo "==> [ui] starting headless gail, whose key alice never asked for"
+start_client gail "$nickname_gail"
+if ! gail_connected=$(wait_for_line gail '{"event":"connected",' 0); then
+	fail "gail could not connect"
+fi
+[[ "$gail_connected" =~ \"userID\":([0-9]+), ]] || fail "gail's connected event has no userID"
+user_gail=${BASH_REMATCH[1]}
 
 # erin's sign-up request waits for alice's approval in the window, so its ID can go into the
 # script. The server is in Invite + approval mode only while she asks.
@@ -359,6 +410,8 @@ screenshot $screenshot_dir/04-dm-received.bmp
 click "$nickname_bob"
 wait-text "$dm_message" 10000
 assert-text "$dm_message"
+# The row in Direct Messages shows it under bob's name too (#157).
+wait-count 2 "$dm_message" 5000
 # bob's message is end-to-end encrypted (protocol 17): it carries the lock badge.
 wait-text "🔒" 5000
 screenshot $screenshot_dir/05-dm-open.bmp
@@ -598,8 +651,8 @@ wait-text "Display name on this server" 5000
 scroll-until "Only banned" 760 400 2 30000
 click-id admin-members-search 1
 type "UI-BOB-$run_tag"
-wait-text "1 of $account_count accounts" 5000
-# His row is below the filter, which may be at the bottom of the view.
+# The count is under the filter, which may be at the bottom of the view.
+scroll-until "1 of $account_count accounts" 760 400 1 10000
 scroll-until "Make admin" 760 400 1 10000
 wait-id 5000 admin-member-ban 1 $user_bob
 screenshot $screenshot_dir/38b-members-search.bmp
@@ -684,6 +737,22 @@ wait-text "$file_message" 10000
 wait-text "Save…" 10000
 assert-text "$alice_file_name"
 screenshot $screenshot_dir/47-file-card.bmp
+# Retry (#140): the file is not there yet, so its chip fails; once bob says it is, Retry on the
+# chip uploads it.
+attach-file $late_file
+wait-text "Cannot read the file" 5000
+wait-text "Retry or remove the file that could not be uploaded to send" 5000
+screenshot $screenshot_dir/47b-chip-retry.bmp
+wait-text "$late_ready" 60000
+click-id room-file-chip-retry 1 1 0
+wait-gone "Cannot read the file" 5000
+wait-gone "Waiting for 1 upload to finish…" 30000
+click "Message #general (Enter to send, Shift+Enter for newline)"
+type "$late_message"
+click-id room-send 1 1
+wait-text "$late_message" 10000
+wait-text "$late_file_name" 10000
+screenshot $screenshot_dir/47c-retried-file.bmp
 # bob saves it, then sends alice an encrypted file in their conversation.
 click-id dm-conversation 1 $user_bob
 wait-text "$bob_file_name" 120000
@@ -694,6 +763,32 @@ screenshot $screenshot_dir/48-file-saving.bmp
 wait-text "Saved as $(basename "$alice_saved")" 30000
 screenshot $screenshot_dir/49-file-saved.bmp
 $missing_card
+# A direct message with a file, queued while the peer's key is on its way (#136): hold-keys
+# keeps gail's key back, both messages wait in view, and go out in order once it is let in.
+hold-keys on
+click "$nickname_gail"
+wait-text "Setting up encryption…" 10000
+attach-file $queued_file
+wait-gone "Waiting for 1 upload to finish…" 30000
+click-id dm-input 1 $user_gail
+type "$queued_message"
+key Return
+wait-text "Waiting to send: 📎 $queued_file_name · $queued_message" 5000
+click-id dm-input 1 $user_gail
+type "$queued_after"
+key Return
+wait-text "Waiting to send: $queued_after" 5000
+wait 500
+assert-text "Setting up encryption…"
+assert-text "Waiting to send: 📎 $queued_file_name · $queued_message"
+screenshot $screenshot_dir/49b-dm-queued.bmp
+hold-keys off
+wait-gone "Waiting to send: 📎 $queued_file_name · $queued_message" 10000
+wait-text "$queued_message" 10000
+wait-text "$queued_file_name" 10000
+wait-text "$queued_after" 10000
+wait-gone "Setting up encryption…" 5000
+screenshot $screenshot_dir/49c-dm-queue-sent.bmp
 # Admin: remove her own file from its card's menu, with a reason.
 click "# general"
 wait-text "$alice_file_name" 10000
@@ -760,6 +855,48 @@ wait-count 2 "$edit_second" 5000
 screenshot $screenshot_dir/58-edit-history.bmp
 hover 640 80
 wait-gone "Edit history" 5000
+# The history from the keyboard (#157), of bob's newest message, whose history does not fit. The
+# original is on top; scroll-until over the popover's title reaches the last edit. The popover is
+# under or over its message, depending on how full #general is, so no coordinate would do.
+wait-text "$history_text $history_edits" 120000
+click "Message #general (Enter to send, Shift+Enter for newline)"
+type "$kept_draft"
+key Ctrl+Up
+wait-text "Edit history" 5000
+wait-text "Original" 10000
+assert-text "Esc to close"
+wait-gone "Edit $history_edits" 1000
+screenshot $screenshot_dir/58b-history-long.bmp
+scroll-until "Edit $history_edits" "Edit history" 2 10000
+wait-gone "Original" 5000
+screenshot $screenshot_dir/58c-history-scrolled.bmp
+# Page Up goes back; the next older edited message is alice's own.
+key PageUp
+key PageUp
+key PageUp
+wait-text "Original" 5000
+key Ctrl+Up
+wait-text "$edit_first" 5000
+wait-text "$edit_target" 5000
+screenshot $screenshot_dir/58d-history-older.bmp
+key Escape
+wait-gone "Edit history" 5000
+# The draft is still in the composer, which still has the keyboard: bob receives it.
+key Return
+wait-text "$kept_draft" 10000
+# While she edits a message, Ctrl+Up opens its history; Esc closes that, not the edit.
+right-click "$edit_second"
+click "Edit message"
+wait-text "Editing message" 5000
+key Ctrl+Up
+wait-text "Edit history" 5000
+wait-text "$edit_target" 5000
+screenshot $screenshot_dir/58e-history-while-editing.bmp
+key Escape
+wait-gone "Edit history" 5000
+assert-text "Editing message"
+key Escape
+wait-gone "Editing message" 5000
 # Delete her message from its menu: a confirmation, then the tombstone.
 right-click "$edit_second"
 click "Delete message…"
@@ -797,14 +934,15 @@ wait-text "Editing message" 5000
 key Ctrl+A
 type "$dm_edited"
 key Return
-wait-text "$dm_edited" 10000
 wait-text "(edited)" 10000
+# In the transcript and in bob's row, whose preview follows the edit and then the delete.
+wait-count 2 "$dm_edited" 10000
 screenshot $screenshot_dir/63-dm-edited.bmp
 right-click "$dm_edited"
 click "Delete message…"
 wait-text "Delete message" 5000
 click-id message-delete-confirm 1
-wait-text "Message deleted" 10000
+wait-count 2 "Message deleted" 10000
 wait-gone "$dm_edited" 5000
 screenshot $screenshot_dir/64-dm-deleted.bmp
 # Video (#208). The camera is a test pattern (video-source), never a real one. bob is still in
@@ -881,6 +1019,79 @@ wait 3000
 screenshot $screenshot_dir/75-video-back.bmp
 click-id voice-leave
 wait-text "Join voice" 5000
+# Key backup (#84). attach-file and save-path answer the Keys page's file dialogs while it is
+# shown. The page is longer than the window: the pointer scrolls to its end for the restore.
+click-id rail-settings
+click-id settings-tab 3
+wait-text "Back up your keys" 5000
+click-id keys-export-passphrase
+type "too short"
+click-id keys-export
+wait-text "The passphrase needs at least 12 characters." 5000
+screenshot $screenshot_dir/76-keys-short.bmp
+click-id keys-export-passphrase
+key Ctrl+A
+type "$key_passphrase"
+click-id keys-export-repeat
+type "$key_passphrase"
+save-path $key_backup
+click-id keys-export
+wait-text "Saved to $key_backup" 30000
+screenshot $screenshot_dir/77-keys-saved.bmp
+attach-file $key_backup
+scroll 700 400 40
+wait 200
+click-id keys-import-passphrase
+type "$key_passphrase"
+screenshot $screenshot_dir/78-keys-restore.bmp
+click-id keys-restore
+wait-text "Go back to this backup?" 30000
+wait-text "HayChat will connect to:" 1000
+screenshot $screenshot_dir/79-keys-confirm.bmp
+scroll 700 400 40
+wait 200
+# Without the box the button does nothing.
+click-id keys-confirm
+wait 500
+assert-text "Go back to this backup?"
+click-id keys-accept
+screenshot $screenshot_dir/79b-keys-accepted.bmp
+click-id keys-confirm
+wait-id 30000 keys-done
+screenshot $screenshot_dir/80-keys-restored.bmp
+click-id keys-done
+wait-text "# general" 15000
+screenshot $screenshot_dir/81-keys-connected.bmp
+quit
+EOF
+
+# Step 17's second window: a new profile on its first-run screen.
+restore_script="$work_dir/restore.ui"
+cat >"$restore_script" <<EOF
+wait-text "Welcome to HayChat" 15000
+click-id settings-restore-keys
+wait-id 5000 keys-choose
+attach-file $key_backup
+wait-text "$key_backup" 5000
+click-id keys-import-passphrase
+type "$key_passphrase"
+screenshot $screenshot_dir/82-first-run-restore.bmp
+key Return
+wait-text "Restore this backup?" 30000
+wait-text "HayChat will connect to:" 1000
+screenshot $screenshot_dir/82b-first-run-confirm.bmp
+scroll 700 400 40
+wait 200
+click-id keys-accept
+click-id keys-confirm
+wait-gone "Restore this backup?" 30000
+screenshot $screenshot_dir/83-first-run-restored.bmp
+click-id keys-done
+wait-text "# general" 15000
+wait-id 15000 dm-conversation 1 $user_bob
+click-id dm-conversation 1 $user_bob
+wait-text "$dm_message" 15000
+screenshot $screenshot_dir/84-first-run-direct.bmp
 quit
 EOF
 
@@ -891,7 +1102,7 @@ expected_shots=()
 while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
-done <"$script"
+done < <(cat -- "$script" "$restore_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 rm -f -- "${expected_shots[@]}"
 
@@ -1048,6 +1259,17 @@ wait_for_match bob '^\{"event":"attachment_done",.*"direction":"download"' "$dow
 [[ "$(sha256sum "$bob_saved" | cut -d' ' -f1)" == "$alice_file_sha" ]] ||
 	fail "[files] bob's copy of alice's file does not match"
 
+echo "==> [ui] a file alice attached too early is there now; she retries its chip (#140)"
+wait_for_shot 47b-chip-retry.bmp
+head -c $((300 * 1024)) /dev/urandom >"$late_file"
+late_file_sha=$(sha256sum "$late_file" | cut -d' ' -f1)
+expect_ok bob send 1 "$late_ready"
+late_pattern="^\\{\"event\":\"room_chat\",.*\"sha256\":\"$late_file_sha\",\"name\":"
+late_pattern+="\"$late_file_name\".*\"content\":\"$late_message\"\\}\$"
+late_line=$(wait_for_match bob "$late_pattern" "$reconnect_start") ||
+	fail "[files] bob did not receive the file alice retried"
+echo "    bob< $late_line"
+
 echo "==> [ui] bob sends alice an encrypted file; she saves it through its card"
 upload_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob attach-upload "@$user_alice" "$bob_file"
@@ -1078,6 +1300,19 @@ fi
 echo "==> [ui] bob posts in #general for alice to delete as an admin (#76 M3)"
 edits_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob send 1 "$bob_doomed"
+
+echo "==> [ui] bob edits a message until its history is longer than the popover (#157)"
+wait_for_shot 58-edit-history.bmp
+history_start=$(wc -l <"$work_dir/bob.out")
+expect_ok bob send 1 "$history_text 0"
+history_line=$(wait_for_match bob \
+	"^\\{\"event\":\"room_chat\",.*\"content\":\"$history_text 0\"\\}$" "$history_start") ||
+	fail "[history] bob did not see his own message"
+[[ "$history_line" =~ \"messageID\":([0-9]+), ]] || fail "[history] no ID in $history_line"
+history_message_id=${BASH_REMATCH[1]}
+for ((version = 1; version <= history_edits; version++)); do
+	expect_ok bob msg-edit 1 "$history_message_id" "$history_text $version" >/dev/null
+done
 
 echo "==> [ui] video (#208): bob shares a pattern camera, then a pattern screen, in voice"
 wait_for_shot 65-video-voice.bmp
@@ -1124,6 +1359,30 @@ sed 's/^/    alice< /' "$work_dir/alice.out"
 [[ $gui_status -eq 0 ]] || fail "the GUI script exited with status $gui_status"
 grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/alice.out" ||
 	fail "the GUI script did not report every command as done"
+
+echo "==> [ui] a new profile's first-run screen restores alice's key backup"
+restore_status=0
+SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
+	SDL_CAMERA_DRIVER=dummy timeout 120 "$client_bin" --ui-script "$restore_script" \
+	--config-dir "$work_dir/profile-restored" --window 1280x800 \
+	>"$work_dir/restored.out" 2>"$work_dir/restored.err" || restore_status=$?
+sed 's/^/    restored< /' "$work_dir/restored.out"
+if [[ $restore_status -ne 0 ]] ||
+	! grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/restored.out"; then
+	cat "$work_dir/restored.err" >&2
+	fail "[keys] the first-run restore exited with status $restore_status"
+fi
+[[ $(stat -c %a "$key_backup") == 600 ]] || fail "[keys] the backup is not mode 600"
+# profile_key PROFILE: the account's public key in its config.json.
+profile_key() {
+	tr -d ' \n' <"$work_dir/profile-$1/haychat/config.json" |
+		grep -oE '"public_key":"[0-9a-f]{64}"'
+}
+[[ -n "$(profile_key alice)" && "$(profile_key restored)" == "$(profile_key alice)" ]] ||
+	fail "[keys] the restored profile is not alice's account"
+if grep -qF -- "$key_passphrase" "$work_dir"/{alice,restored}.{out,err}; then
+	fail "[keys] a window printed the passphrase of the backup"
+fi
 
 echo "==> [ui] alice made her room text-only in the room form, bob lists it as text-only"
 expect_ok bob rooms
@@ -1206,6 +1465,30 @@ echo "==> [ui] alice saved bob's file through its card"
 [[ "$(sha256sum "$alice_saved" | cut -d' ' -f1)" == "$bob_file_sha" ]] ||
 	fail "[files] alice's copy of bob's file does not match"
 
+echo "==> [ui] gail got the messages alice queued for her key, in order and encrypted (#136)"
+# gail_message TEXT: the line number and the line of alice's message TEXT in gail's output.
+gail_message() {
+	local pattern="^\\{\"event\":\"direct_message\",.*\"encrypted\":true,\"signed\":true,"
+	pattern+=".*\"protection\":\"encrypted\",\"content\":\"$1\"\\}\$"
+	wait_for_match gail "$pattern" >/dev/null || return 1
+	grep -nE -m1 -- "$pattern" "$work_dir/gail.out"
+}
+queued_line=$(gail_message "$queued_message") || fail "[files] gail never got the queued file"
+after_line=$(gail_message "$queued_after") || fail "[files] gail never got the second message"
+echo "    gail< ${queued_line#*:}"
+echo "    gail< ${after_line#*:}"
+((${queued_line%%:*} < ${after_line%%:*})) || fail "[files] gail got the queue out of order"
+[[ "$queued_line" == *"\"name\":\"$queued_file_name\""* ]] ||
+	fail "[files] gail's message does not list the queued file"
+[[ "$queued_line" =~ \"id\":([0-9]+),\"senderID\" ]] || fail "[files] no message ID in $queued_line"
+queued_message_id=${BASH_REMATCH[1]}
+gail_saved="$work_dir/gail-saved-$run_tag.bin"
+expect_ok gail attach-download "@$user_alice" "$queued_message_id" 0 "$gail_saved"
+wait_for_match gail '^\{"event":"attachment_done",.*"direction":"download"' >/dev/null ||
+	fail "[files] gail could not save the queued file"
+[[ "$(sha256sum "$gail_saved" | cut -d' ' -f1)" == "$queued_file_sha" ]] ||
+	fail "[files] gail's copy of the queued file does not match"
+
 echo "==> [ui] alice removed her file from its menu; bob sees it removed"
 removed_line=$(wait_for_match bob \
 	"^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$alice_blob\",.*\"kind\":\"admin\"" \
@@ -1245,11 +1528,68 @@ dm_deleted_pattern="^\\{\"event\":\"message_deleted\",\"serverID\":1,\"kind\":\"
 dm_deleted_pattern+="\"senderID\":$user_alice,\"found\":true,\"deleted\":true,"
 dm_deleted_pattern+="\"removedByServer\":false\\}$"
 expect_bob_event "$dm_deleted_pattern" "bob never saw alice's signed DM delete"
+draft_pattern="^\\{\"event\":\"room_chat\",.*\"content\":\"$kept_draft\"\\}$"
+expect_bob_event "$draft_pattern" "alice's draft did not survive the edit history (#157)"
 
 stop_client erin
 stop_client alice-watch
 stop_client bob
 stop_client dave
+stop_client gail
+
+# A plain GUI start, not a script. It is kept off any desktop: no display to fall back to for
+# the error box, a runtime directory of its own, and no haychat:// registration.
+echo "==> [ui] a second start asks the running window to come to the front (#168)"
+raise_profile="$work_dir/profile-raise"
+raise_runtime="$work_dir/raise-runtime"
+mkdir -m 700 -- "$raise_runtime"
+# Always in a subshell, which becomes the client, so $! is the window's own process.
+start_window() {
+	exec env -u DISPLAY -u WAYLAND_DISPLAY HOME="$raise_runtime" XDG_CONFIG_HOME="$raise_profile" \
+		XDG_RUNTIME_DIR="$raise_runtime" SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
+		SDL_CAMERA_DRIVER=dummy "$client_bin"
+}
+# One headless start writes the profile's config.json, so the window can find its opt-out.
+start_client raise-setup "ui-raise-$run_tag" raise
+expect_connected raise-setup
+stop_client raise-setup
+raise_config="$raise_profile/haychat/config.json"
+sed -i '0,/{/s//{"register_url_handler": false,/' "$raise_config"
+start_window >"$work_dir/raise.out" 2>"$work_dir/raise.err" &
+gui_pid=$!
+for ((attempt = 0; attempt < 100; attempt++)); do
+	[[ -e "$raise_runtime/haychat/instance" ]] && break
+	kill -0 "$gui_pid" 2>/dev/null || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
+	sleep 0.1
+done
+second_status=0
+second=$(start_window 2>&1) || second_status=$?
+echo "    second start: status $second_status${second:+, $second}"
+[[ $second_status -eq 0 && "$second" != *"already running"* ]] ||
+	fail "[raise] the second start was not answered by the window"
+raised="[Info] Another start of HayChat on this profile asked for this window"
+for ((attempt = 0; attempt < 50; attempt++)); do
+	grep -Fqx -- "$raised" "$work_dir/raise.err" && break
+	sleep 0.1
+done
+[[ $(grep -Fcx -- "$raised" "$work_dir/raise.err") == 1 ]] ||
+	fail "[raise] the window was not asked once: $(cat "$work_dir/raise.err")"
+kill "$gui_pid" || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
+wait "$gui_pid" || fail "[raise] the window did not close cleanly"
+gui_pid=""
+rm -f -- "$work_dir/raise-setup.in"
+start_client raise-setup "ui-raise-$run_tag" raise
+expect_connected raise-setup
+raise_from=$SECONDS
+second_status=0
+second=$(start_window 2>&1) || second_status=$?
+echo "    with a headless client: status $second_status after $((SECONDS - raise_from)) s, $second"
+[[ $second_status -eq 1 && "$second" == *"HayChat is already running with this profile"* ]] ||
+	fail "[raise] the second start did not report the locked profile"
+((SECONDS - raise_from <= 10)) || fail "[raise] the second start waited too long"
+[[ -z "$(find "$raise_runtime/haychat" -name 'raise-*')" ]] ||
+	fail "[raise] the second start left its request behind"
+stop_client raise-setup
 
 echo "==> [ui] screenshots written:"
 missing=()

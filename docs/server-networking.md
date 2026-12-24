@@ -16,6 +16,11 @@ clients ◄─ENet/UDP─► network thread ◄─IPC─► main thread ◄─IP
   clears video), the video commands `NetworkVideoSessionOpen` and `NetworkVideoRoute`, and the
   `ProcessShutdown` / `ProcessRestart` signals.
 - main ↔ database: `DatabaseQuery` / `DatabaseQueryResult`.
+- database → main (#276): `DatabaseConnectionChanged{connected}` when the database thread lost its
+  connection or has a new one, sent before the first answer that follows from it, and
+  `DatabaseConnectionFailed{error}` when the server must stop. The next connection is opened by a
+  thread the database thread starts (`DatabaseReopener`, `server/database_connection.odin`), so
+  requests are refused without waiting for it.
 - database listener → main (#116, #75): `DatabaseChangeNotification` (a channel, `Restricted`,
   `Roles` or `Accounts`, and the IDs it reported in one pass) and `DatabaseChangeListening` (connected and listening, so the router
   reads each channel's state again). The listener is a thread the database thread starts once
@@ -125,7 +130,10 @@ before any AEAD; `openVideoDatagram`; `decodeClientVideoFragment`; the sender's 
 stream of its kind, its codec; the sealed rule; the stream's byte bucket; ingress loss accounting;
 then for each viewer the keyframe gate and the layer filter (decided once per frame) and
 `sealVideoDatagram` with that viewer's keys. Fixed scratch buffers, nothing allocated or logged
-per packet, every drop counted by reason (`video_drops_*` on the `[Status]` line). A disconnect
+per packet, every drop counted by reason (`video_drops_*` on the `[Status]` line). A forwarded
+fragment also goes into the stream's cache (`server/video_relay_cache.odin`, the last 300 ms,
+preallocated), from which a viewer's `VideoNack`, a datagram of its own kind on the same channel,
+gets it again, within that viewer's and the server's byte budgets (protocol 44). A disconnect
 removes the peer from the video relay right after the voice relay. The relay publishes its totals
 and per-stream counters (`videoRelayPublishedStreams`) with atomic stores after each pass; the
 router's allocator reads the stream counters once a second. `testVideoRelayThroughputBenchmark`

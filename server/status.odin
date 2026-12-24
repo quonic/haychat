@@ -17,6 +17,7 @@ ServerStatusSnapshot :: struct {
 	connectedPeers:         int,
 	networkRunning:         bool,
 	databaseRunning:        bool,
+	databaseConnected:      bool, // the database worker has its connection (#276)
 	networkRestartPending:  bool,
 	databaseRestartPending: bool,
 	shutdownRequested:      bool,
@@ -46,6 +47,7 @@ MainRouterState_statusSnapshot :: proc(
 	voiceRooms, voiceParticipants := MainRouterState_voiceCounts(state)
 	snapshot := ServerStatusSnapshot {
 		uptime            = i64(time.duration_seconds(time.since(pm.startTime))),
+		databaseConnected = !state.databaseDisconnected,
 		connectedPeers    = len(state.connectedPeers),
 		voiceRooms        = voiceRooms,
 		voiceParticipants = voiceParticipants,
@@ -81,11 +83,13 @@ formatServerStatus :: proc(
 	fmt.sbprintf(
 		&builder,
 		"uptime=%d connected_peers=%d network_running=%v database_running=%v " +
+		"database_connected=%v " +
 		"network_restart_pending=%v database_restart_pending=%v shutdown_requested=%v",
 		snapshot.uptime,
 		snapshot.connectedPeers,
 		snapshot.networkRunning,
 		snapshot.databaseRunning,
+		snapshot.databaseConnected,
 		snapshot.networkRestartPending,
 		snapshot.databaseRestartPending,
 		snapshot.shutdownRequested,
@@ -131,7 +135,9 @@ formatServerStatus :: proc(
 	// Video (protocol 36): streams and forwarded viewers now, the router's control counters,
 	// then the relay's (fragments in, accepted and resealed out, bytes out, skips at the
 	// keyframe gate and the layer filter), one pair per VideoRelayDropReason named
-	// video_drops_<reason in snake case>.
+	// video_drops_<reason in snake case>, and (protocol 44) the NACKs and the fragments sent again
+	// for them, with one pair per reason a NACK (video_nack_drops_*) or a part of one
+	// (video_repair_skips_*) went unanswered.
 	fmt.sbprintf(
 		&builder,
 		" video_streams=%d video_viewers=%d video_streams_started=%d video_starts_rejected=%d " +
@@ -139,7 +145,8 @@ formatServerStatus :: proc(
 		"video_bitrate_updates=%d video_reports_ignored=%d video_routes=%d " +
 		"video_datagrams_in=%d video_fragments_accepted=%d video_datagrams_out=%d " +
 		"video_bytes_out=%d video_send_failures=%d video_gate_skips=%d video_layer_skips=%d " +
-		"video_unexpected_at_router=%d",
+		"video_unexpected_at_router=%d video_drop_reports=%d video_nacks=%d " +
+		"video_fragments_resent=%d video_bytes_resent=%d",
 		snapshot.videoStreams,
 		snapshot.videoViewers,
 		snapshot.videoRouter.streamsStarted,
@@ -158,6 +165,10 @@ formatServerStatus :: proc(
 		snapshot.videoRelay.gateSkips,
 		snapshot.videoRelay.layerSkips,
 		snapshot.unexpectedVideo,
+		snapshot.videoRouter.dropReportsSent,
+		snapshot.videoRelay.nacksIn,
+		snapshot.videoRelay.fragmentsResent,
+		snapshot.videoRelay.bytesResent,
 	)
 	for reason in VideoRelayDropReason {
 		fmt.sbprintf(
@@ -167,7 +178,38 @@ formatServerStatus :: proc(
 			snapshot.videoRelay.drops[reason],
 		)
 	}
+	for reason in VideoRelayNackDropReason {
+		fmt.sbprintf(
+			&builder,
+			" video_nack_drops_%s=%d",
+			SERVER_STATUS_VIDEO_NACK_DROP_NAMES[reason],
+			snapshot.videoRelay.nackDrops[reason],
+		)
+	}
+	for skip in VideoRelayRepairSkip {
+		fmt.sbprintf(
+			&builder,
+			" video_repair_skips_%s=%d",
+			SERVER_STATUS_VIDEO_REPAIR_SKIP_NAMES[skip],
+			snapshot.videoRelay.repairSkips[skip],
+		)
+	}
 	return strings.to_string(builder)
+}
+
+SERVER_STATUS_VIDEO_NACK_DROP_NAMES := [VideoRelayNackDropReason]string {
+	.RateLimited = "rate_limited",
+	.Malformed   = "malformed",
+	.NotWatching = "not_watching",
+}
+
+SERVER_STATUS_VIDEO_REPAIR_SKIP_NAMES := [VideoRelayRepairSkip]string {
+	.NotForwarded = "not_forwarded",
+	.AboveLayer   = "above_layer",
+	.NotCached    = "not_cached",
+	.Repeated     = "repeated",
+	.ViewerBudget = "viewer_budget",
+	.ServerBudget = "server_budget",
 }
 
 SERVER_STATUS_VIDEO_DROP_NAMES := [VideoRelayDropReason]string {
