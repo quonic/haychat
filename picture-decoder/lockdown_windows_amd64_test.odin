@@ -1,3 +1,4 @@
+#+build windows amd64
 #+test
 package picture_decoder
 
