@@ -56,7 +56,7 @@ Piece :: struct {
 CleanPlan :: struct {
 	format:   Format,
 	size:     u64, // of the cleaned file
-	removed:  Details, // empty: the cleaned file is the original
+	removed:  Details, // empty: nothing about the photo was left out
 	pieces:   [dynamic]Piece, // in order, without gaps
 	inserted: [dynamic]u8,
 	maxBytes: u64,

@@ -757,7 +757,8 @@ clientTransferFileState :: proc(file: ^os.File) -> (size: u64, modified: time.Ti
 	return u64(info.size), info.modification_time, true
 }
 
-// Whether the open file is still the one the plan was made from.
+// Whether the open file is still the one the plan was made from, by its size and its time. A
+// program that writes the same number of bytes and keeps or sets back the time is not noticed.
 @(private = "file")
 clientTransferPhotoUnchanged :: proc(transfer: ^ClientTransfer) -> bool {
 	size, modified, ok := clientTransferFileState(transfer.file)

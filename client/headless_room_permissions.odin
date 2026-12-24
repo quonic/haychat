@@ -5,7 +5,8 @@ import "core:strings"
 
 // Room permissions in the headless harness (protocol 24, room_permissions.odin). Permissions
 // are lists of the words roomPermissionWord gives: send, speak, manage-members, edit-room,
-// attach-files.
+// attach-files, share-camera, share-screen, manage-messages (roles only; the server refuses it
+// for EVERYONE).
 // Like the other admin commands, the harness checks nothing the server checks, so an agent can
 // see the server refuse (protocol_error).
 //

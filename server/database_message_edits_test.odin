@@ -163,7 +163,7 @@ messageEditSQLTestDelete :: proc(
 			messageId = messageID,
 			originalClientMessageId = original,
 			signature = admin ? {} : DATABASE_TEST_SIGNATURE,
-			adminDelete = admin,
+			moderation = admin,
 		},
 	)
 }
@@ -407,7 +407,7 @@ testRoomMessageEditsAndDeletesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(outcome == .NotAuthor, fmt.tprintf("expected bob's delete refused, got %v", outcome))
 	outcome = messageEditSQLTestDelete(conn, bob, room, first, firstID, admin = true).outcome
 	assert(
-		outcome == .NotAdmin,
+		outcome == .NotModerator,
 		fmt.tprintf("expected an unsigned delete refused, got %v", outcome),
 	)
 	deleted := messageEditSQLTestDelete(conn, alice, room, first, firstID)
