@@ -45,6 +45,7 @@ dmTestBegin :: proc() {
 	directMessageSendBridge = directMessageSendBridgeTestStub
 	directMessageSendBridgeTestReturnValue = true
 	e2eeFetchBridge = dmTestFetchBridge
+	e2eeFetchDigestsBridge = testDigestsBridgeTakesAll
 	e2eePublishBridge = dmTestPublishBridge
 }
 
@@ -55,6 +56,7 @@ dmTestEnd :: proc() {
 	delete(dmTestFetches)
 	dmTestFetches = nil
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 	sync.mutex_unlock(&e2eeSendBridgeTestMutex)
 	sync.mutex_unlock(&directMessageSendBridgeTestMutex)
@@ -685,6 +687,186 @@ testDirectSendsLoadAPinnedPeersKeyFirst :: proc(t: ^testing.T) {
 		len(testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).queued) == 0,
 		"expected the message sent encrypted once bob's key was loaded",
 	)
+}
+
+// Every direct message a state sent, oldest first (owned envelopes). Guarded by
+// directMessageSendBridgeTestMutex.
+@(private = "file")
+dmRetryTestSent: [dynamic]DirectMessageSend
+
+@(private = "file")
+dmRetryTestBridge :: proc(transport: ^ClientServerTransport, send: DirectMessageSend) -> bool {
+	recorded := send
+	recorded.content = strings.clone(send.content)
+	recorded.envelope = make([]u8, len(send.envelope))
+	copy(recorded.envelope, send.envelope)
+	recorded.attachments = nil
+	append(&dmRetryTestSent, recorded)
+	return true
+}
+
+@(private = "file")
+dmRetryTestClear :: proc() {
+	for sent in dmRetryTestSent {
+		delete(sent.content)
+		delete(sent.envelope)
+	}
+	delete(dmRetryTestSent)
+	dmRetryTestSent = nil
+}
+
+// bob opens what alice sent, in order: exactly texts, each once, never as plaintext.
+@(private = "file")
+dmRetryTestExpectSent :: proc(bob: ^State, firstID: int, texts: ..string) {
+	assert(
+		len(dmRetryTestSent) == len(texts),
+		fmt.tprintf("expected %d messages sent, got %d", len(texts), len(dmRetryTestSent)),
+	)
+	for text, index in texts {
+		sent := dmRetryTestSent[index]
+		assert(len(sent.envelope) > 0 && sent.content == "", "expected no plaintext sent")
+		dmTestApplyMessage(
+			bob,
+			firstID + index,
+			DM_E2EE_TEST_ALICE,
+			DM_E2EE_TEST_BOB,
+			sent.clientMessageID,
+			sent.envelope,
+		)
+		entry := dmTestEntry(bob, DM_E2EE_TEST_ALICE, firstID + index)
+		assert(
+			entry != nil && entry.content == text,
+			fmt.tprintf("expected message %d to be %q", index, text),
+		)
+	}
+}
+
+// #285, acceptance: the fetch of the peer's key fails, nothing else happens, and the queued
+// messages go out once, in order, encrypted, after a retry succeeds. After a few failures the
+// composer says that it takes longer.
+@(test)
+testQueuedDirectMessagesGoOutAfterARefusedFetch :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	directMessageSendBridge = dmRetryTestBridge
+	defer dmRetryTestClear()
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	dmTestApplyKeys(&bob, {dmTestBundle(&alice, DM_E2EE_TEST_ALICE)})
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	State_openDirectConversation(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "one")
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "two")
+	assert(len(dmTestFetches) == 1, "expected one fetch for the conversation and both messages")
+
+	for failure in 1 ..= E2EE_RETRY_NOTE_AFTER {
+		e2eeRetryTestRefuse(&alice, DM_E2EE_TEST_SERVER)
+		composer := buildDirectConversationView(&alice).composer
+		assert(composer.mode == .SettingUp, "expected the composer still setting up")
+		waitsLong := strings.contains(composer.note, "goes out by itself")
+		assert(
+			waitsLong == (failure >= E2EE_RETRY_NOTE_AFTER) &&
+			(waitsLong || composer.note == DIRECT_SETTING_UP_TEXT),
+			fmt.tprintf("unexpected note after %d failures: %q", failure, composer.note),
+		)
+		e2eeRetryTestAdvance(&alice, e2eeRetryTestPauseMS(failure))
+		assert(
+			len(dmTestFetches) == 1 + failure,
+			fmt.tprintf("expected fetch %d by itself, got %v", 1 + failure, dmTestFetches),
+		)
+	}
+	assert(
+		len(dmRetryTestSent) == 0 && alice.chat_status_message == E2EE_RETRY_TEST_REFUSAL,
+		"expected nothing sent without bob's key, and the refusal shown",
+	)
+	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	dmTestApplyKeys(&alice, bobBundle[:])
+	// The same answer again, and an hour: nothing goes out twice.
+	dmTestApplyKeys(&alice, bobBundle[:])
+	for _ in 0 ..< 60 {
+		e2eeRetryTestAdvance(&alice, 60_000)
+	}
+	dmRetryTestExpectSent(&bob, 700, "one", "two")
+	assert(
+		len(dmTestFetches) == 1 + E2EE_RETRY_NOTE_AFTER &&
+		buildDirectConversationView(&alice).composer.mode == .Encrypted &&
+		alice.chat_status_message == "",
+		"expected no more fetches, the composer ready and the refusal gone",
+	)
+}
+
+// #285: a further message shortens a long pause; an answer without a key gives the messages back
+// to the draft, as before, and is not asked again.
+@(test)
+testQueuedDirectMessagesRetrySoonerAndReturnToTheDraft :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "one")
+	for failure in 1 ..= 5 {
+		e2eeRetryTestRefuse(&alice, DM_E2EE_TEST_SERVER)
+		if failure < 5 {
+			e2eeRetryTestAdvance(&alice, e2eeRetryTestPauseMS(failure))
+		}
+	}
+	fetches := len(dmTestFetches)
+	e2eeRetryTestAdvance(&alice, 10_000)
+	assert(len(dmTestFetches) == fetches, "expected a pause of a minute after five failures")
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "two")
+	e2eeRetryTestAdvance(&alice, e2eeRetryTestPauseMS(1) - E2EE_RETRY_DELAYS_MS[0])
+	assert(len(dmTestFetches) == fetches + 1, "expected the user's next message to try at once")
+	dmTestApplyKeys(&alice, nil, {DM_E2EE_TEST_BOB})
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		directMessageSendBridgeTestCount == 0 &&
+		len(conversation.queued) == 0 &&
+		string(conversation.draft[:]) == "one\ntwo",
+		fmt.tprintf("expected both back in the draft, got %q", string(conversation.draft[:])),
+	)
+	e2eeRetryTestAdvance(&alice, 10 * 60_000)
+	assert(len(dmTestFetches) == fetches + 1, "expected no fetch after the answer")
+}
+
+// #285: messages typed right after a reconnect wait for the digest of the key the client kept,
+// and go out once, in order, when it matches; a peer with a new key gets them under that one.
+@(test)
+testDirectMessagesAfterAReconnectWaitForTheDigest :: proc(t: ^testing.T) {
+	dmTestBegin()
+	defer dmTestEnd()
+	defer free_all(context.temp_allocator)
+	directMessageSendBridge = dmRetryTestBridge
+	defer dmRetryTestClear()
+	alice, bob, _ := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	dmTestApplyKeys(&bob, {dmTestBundle(&alice, DM_E2EE_TEST_ALICE)})
+	bobBundle := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	dmTestApplyKeys(&alice, {bobBundle})
+	State_openDirectConversation(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	testApplyConnectedAs(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, false)
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "one")
+	dmTestSend(&alice, DM_E2EE_TEST_BOB, "two")
+	assert(
+		len(dmRetryTestSent) == 0 &&
+		len(dmTestFetches) == 0 &&
+		buildDirectConversationView(&alice).composer.note == DIRECT_SETTING_UP_TEXT,
+		"expected both to wait for the digest, without a fetch",
+	)
+	digests := ClientTransportRuntimeEvent {
+		kind     = .UserKeyDigestsReceived,
+		serverID = DM_E2EE_TEST_SERVER,
+	}
+	append(&digests.userKeyDigests, common.UserKeyBundle_digest(bobBundle))
+	State_applyRuntimeEvent(&alice, &digests)
+	ClientTransportRuntimeEvent_deinit(&digests)
+	dmRetryTestExpectSent(&bob, 710, "one", "two")
+	assert(len(dmTestFetches) == 0, "expected the digest to be enough")
 }
 
 // After a restart a pinned peer's key is not in memory. `dm --attach` and `dm-plain`, which do not

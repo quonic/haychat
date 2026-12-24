@@ -791,6 +791,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .UserListReceived:
 		State_receiveUserList(state, event.serverID, &event.users)
 		State_e2eeDirectoryReceived(state, event.serverID)
+		// The open conversation's peer may have a key now (#285).
+		State_directFetchOpenPeerKey(state, event.serverID)
 	case .DirectConversationsReceived:
 		State_receiveDirectConversations(state, event.serverID, &event.conversations)
 	case .UserPresenceChanged:
@@ -840,6 +842,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_userUpdated(state, event.serverID, &event.user)
 		if !isNew || summary.encryptionKey != .None {
 			State_e2eeCheckDirectoryEntry(state, event.serverID, summary)
+			State_directFetchOpenPeerKey(state, event.serverID)
 		}
 	case .AccountUpdated:
 		State_accountUpdated(state, event)

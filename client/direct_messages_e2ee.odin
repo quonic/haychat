@@ -407,6 +407,7 @@ State_directKeyMayArrive :: proc(state: ^State, serverID, userID: int) -> bool {
 // the plaintext switch off wherever encryption works again.
 State_directKeysChanged :: proc(state: ^State, serverID: int) {
 	State_directReopenPending(state, serverID)
+	State_directClearQueueStatus(state, serverID)
 	State_directFlushQueued(state, serverID)
 	// Encrypted rooms (room_log.odin): verified logs are checked against the new pins, and
 	// changes and creates that waited for a key go out.
@@ -429,6 +430,24 @@ State_directKeysChanged :: proc(state: ^State, serverID: int) {
 			conversation.fallbackOn = false
 			conversation.fallbackConfirmOpen = false
 		}
+	}
+}
+
+// #285: when the open conversation's queued messages go out now, the refusal their key fetch got
+// earlier no longer says anything, so it leaves the chat status, as for a message sent at once.
+@(private = "file")
+State_directClearQueueStatus :: proc(state: ^State, serverID: int) {
+	cacheIndex := State_serverDirectCacheIndex(state^, serverID)
+	peerUserID := state.selected_dm_peer_id
+	if cacheIndex < 0 || state.selected_server_id != serverID || peerUserID <= 0 {
+		return
+	}
+	cache := &state.serverDirectCaches[cacheIndex]
+	index := ServerDirectCache_conversationCacheIndex(cache^, peerUserID)
+	if index >= 0 &&
+	   len(cache.caches[index].queued) > 0 &&
+	   State_e2eePeerKeyInfo(state, serverID, peerUserID).canEncrypt {
+		State_clearChatStatus(state)
 	}
 }
 
@@ -478,6 +497,8 @@ State_sendDirectMessageTo :: proc(
 		State_setChatStatus(state, "No server transport selected")
 		return false
 	}
+	// Somebody waits for the peer's key now: a pause after a failed fetch gets shorter (#285).
+	State_e2eeRetrySooner(state, serverID)
 	cache := State_serverDirectCache(state, serverID)
 	conversation := ServerDirectCache_conversationCache(cache, peerUserID)
 	content := normalizeTabs(string(conversation.draft[:]))

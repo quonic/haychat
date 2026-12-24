@@ -1293,6 +1293,7 @@ State_directSendEdit :: proc(
 	if !info.canEncrypt {
 		if info.blockReason == .Pending {
 			ids := [1]int{peerUserID}
+			State_e2eeRetrySooner(state, serverID)
 			State_e2eeRequestUserKeys(state, serverID, ids[:])
 			return DIRECT_SETTING_UP_TEXT
 		}
