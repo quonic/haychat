@@ -96,7 +96,13 @@ set -euo pipefail
 #               in again and publishes version 2, ra pins the ML-KEM key with no notice, and ph
 #               opens the message sent before (its request answered with ph's wrap). Every
 #               envelope stored in the room is version 2, split into core and wraps.
-#  24. digests: (protocol 43, #259, #260) ka pins kb, kc and ke and shares an encrypted room
+#  24. old:     (#257) ra and ph also exchange direct messages; then SQL turns the envelope of
+#               ra's DM and those of ra's chain into version 1 envelopes, as history sealed
+#               before protocol 40 has. deploy/sql/delete-v1-history.sql counts them and changes
+#               nothing, and with -v confirm=1 deletes them on the running server: ra and ph,
+#               still connected, fetch the histories again and see ra's DM and room message as
+#               removed by the server, with no text, and ph's, sealed in version 2, as before.
+#  25. digests: (protocol 43, #259, #260) ka pins kb, kc and ke and shares an encrypted room
 #               with kb. Signing in again, ka is told that all three digests match and fetches no
 #               bundle; its next message in the room loads kb's ML-KEM key first, and kb, wrapped
 #               for in the new chain, opens it. While ka is offline, SQL puts another account's
@@ -105,7 +111,7 @@ set -euo pipefail
 #               pin proves it published version 2) as a withheld key, and kf, which it never
 #               pinned, as one that needs to update HayChat; none of the three can be sent to.
 #               Once kf signs in again, ka can encrypt to it.
-#  25. secrets: no client ever printed its encryption private key, and no client wrote the
+#  26. secrets: no client ever printed its encryption private key, and no client wrote the
 #               text of an encrypted message to its log (stderr).
 #
 # dev/live-proof.sh --e2ee (and --all) runs it against its throwaway server. It needs bash,
@@ -1227,6 +1233,68 @@ ph_wraps=$(run_sql "SELECT count(*) FROM room_key_envelope_wraps w
 	JOIN room_key_envelopes e ON e.id = w.envelope_id
 	WHERE e.room_id = $pq_id AND w.user_id = $ph_id")
 [[ "$ph_wraps" -ge 1 ]] || fail "ph never got a wrap of ra's chain"
+
+echo "==> [e2ee] old: delete-v1-history.sql leaves tombstones of what version 1 envelopes hold"
+# run_v1_helper ARGS...: deploy/sql/delete-v1-history.sql; its notices go to stdout.
+run_v1_helper() {
+	PGPASSWORD="${HAYCHAT_DATABASE_PASS:-haychat}" psql -q -X -v ON_ERROR_STOP=1 \
+		-h "${HAYCHAT_DATABASE_URL:-localhost}" -p "${HAYCHAT_DATABASE_PORT:-5432}" \
+		-U "${HAYCHAT_DATABASE_USER:-haychat}" -d "${HAYCHAT_DATABASE_NAME:-haychat}" \
+		"$@" -f deploy/sql/delete-v1-history.sql 2>&1 ||
+		fail "deploy/sql/delete-v1-history.sql failed"
+}
+old_dm="e2ee-room-marker-old-dm-$run_tag"
+new_dm="e2ee-room-marker-new-dm-$run_tag"
+new_room="e2ee-room-marker-new-room-$run_tag"
+fetch_keys ph2 "$ra_id" >/dev/null
+hstart=$(lines ph2)
+expect_ok ra5 dm "$ph_id" "$old_dm"
+old_line=$(expect_event ph2 "$(encrypted_pattern "$old_dm")" "$hstart" "ph did not open ra's DM")
+old_dm_id=$(field "$old_line" id)
+astart=$(lines ra5)
+expect_ok ph2 dm "$ra_id" "$new_dm"
+expect_event ra5 "$(encrypted_pattern "$new_dm")" "$astart" "ra did not open ph's DM" >/dev/null
+expect_ok ph2 send "$pq_id" "$new_room"
+room_message ra5 "$pq_id" "$new_room" "$astart" >/dev/null
+old_room_id=$(run_sql "SELECT id FROM chat_messages WHERE room_id = $pq_id
+	AND sender_user_id = $ra_id AND deleted_at IS NULL")
+old_envelopes=$(run_sql "UPDATE direct_messages SET envelope = set_byte(envelope, 0, 1)
+	WHERE id = $old_dm_id;
+	WITH old AS (UPDATE room_key_envelopes SET envelope = set_byte(envelope, 0, 1)
+		WHERE room_id = $pq_id AND sender_user_id = $ra_id RETURNING 1)
+	SELECT count(*) FROM old")
+found="1 direct messages, 0 direct message edits, $old_envelopes room key envelopes, "
+found+="1 sealed room messages, 0 room message edits, 0 files"
+dry_run=$(run_v1_helper)
+[[ "$dry_run" == *"would delete: $found"* && "$dry_run" == *"nothing changed"* ]] ||
+	fail "the dry run did not count the old history ($found): $dry_run"
+kept=$(run_sql "SELECT (SELECT count(*) FROM room_key_envelopes
+	WHERE get_byte(envelope, 0) = 1) || '/' || (SELECT count(*) FROM direct_messages
+	WHERE id = $old_dm_id AND envelope IS NOT NULL)")
+[[ "$kept" == "$old_envelopes/1" ]] || fail "the dry run changed something: $kept"
+deleted=$(run_v1_helper -v confirm=1)
+echo "$deleted" | grep -oE '(before|deleting|after): .*' | sed 's/^/    /'
+[[ "$deleted" == *"deleting: $found"* && "$deleted" == *"after: direct messages 0 version 1"* ]] ||
+	fail "the helper did not delete the old history: $deleted"
+removed='"deleted":true,"removedByServer":true,[^}]*"content":""\}'
+for client in ra5 ph2; do
+	peer=$ph_id
+	[[ "$client" == ph2 ]] && peer=$ra_id
+	start=$(lines "$client")
+	expect_ok "$client" dm-history "$peer"
+	page=$(expect_event "$client" "^\\{\"event\":\"direct_history\",.*\"peerUserID\":$peer," \
+		"$start" "$client got no direct history")
+	[[ "$page" =~ \{\"id\":$old_dm_id,[^}]*$removed && "$page" == *"\"content\":\"$new_dm\""* &&
+		"$page" != *"$old_dm"* ]] ||
+		fail "$client does not show ra's DM removed and ph's as it was: $page"
+	start=$(lines "$client")
+	expect_ok "$client" history "$pq_id"
+	page=$(expect_event "$client" "^\\{\"event\":\"room_history\",.*\"roomID\":$pq_id," "$start" \
+		"$client got no room history")
+	[[ "$page" =~ \{\"id\":$old_room_id,[^}]*$removed &&
+		"$page" == *"\"content\":\"$new_room\""* && "$page" != *"$before_pq"* ]] ||
+		fail "$client does not show ra's room message removed and ph's as it was: $page"
+done
 stop_client ph2
 stop_client ra5
 

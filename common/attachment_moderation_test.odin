@@ -38,6 +38,7 @@ testAttachmentModerationPayloadsRoundTrip :: proc(t: ^testing.T) {
 		senderId        = 4,
 		recipientId     = 9,
 		directMessageId = 77,
+		kind            = .Missing,
 	}
 	encoded, err = cbor.marshal(removed)
 	assert(err == nil, "expected the removed notice to encode")
@@ -99,6 +100,117 @@ testAttachmentModerationPayloadsRoundTrip :: proc(t: ^testing.T) {
 		decodedResult.userId == 4 &&
 		decodedResult.blobId == blobId,
 		fmt.tprintf("expected the admin result to carry the blob, got %v", decodedResult),
+	)
+}
+
+// Protocol 42 (#153, #167): the kinds' wire and database values, and each one's sentence.
+@(test)
+testAttachmentRemovalKindsArePinned :: proc(t: ^testing.T) {
+	_ = t
+	PinnedKind :: struct {
+		kind:  AttachmentRemovalKind,
+		value: u8,
+		text:  string,
+	}
+	pinned := [?]PinnedKind {
+		{.Unknown, 0, "Attachment removed"},
+		{.Admin, 1, "Attachment removed by an admin"},
+		{.Operator, 2, "Attachment removed"},
+		{.Missing, 3, "This file is no longer on the server"},
+		{.MessageDeleted, 4, "The message with this file was deleted"},
+	}
+	assert(
+		len(pinned) == len(AttachmentRemovalKind),
+		"expected every AttachmentRemovalKind to be pinned here",
+	)
+	for entry in pinned {
+		assert(
+			u8(entry.kind) == entry.value,
+			fmt.tprintf("expected %v to stay %d, got %d", entry.kind, entry.value, entry.kind),
+		)
+		assert(
+			attachmentRemovedMessage(entry.kind) == entry.text,
+			fmt.tprintf(
+				"expected %v to read %q, got %q",
+				entry.kind,
+				entry.text,
+				attachmentRemovedMessage(entry.kind),
+			),
+		)
+	}
+}
+
+// Protocol 42: the kind travels in the notice, the reference and the refusal under these keys,
+// and a value only a newer server knows decodes in all three and reads neutral.
+@(test)
+testAttachmentRemovalKindTravels :: proc(t: ^testing.T) {
+	_ = t
+	blobId: AttachmentBlobID
+	blobId[0] = 7
+	for kind in ([?]AttachmentRemovalKind{.Admin, .MessageDeleted, AttachmentRemovalKind(200)}) {
+		notice, noticeErr := cbor.marshal(
+			ServerAttachmentRemovedPayload{blobId = blobId, senderId = 4, kind = kind},
+		)
+		assert(noticeErr == nil, "expected the notice to encode")
+		defer delete(notice)
+		assert(strings.contains(string(notice), "kind"), "expected the wire key kind")
+		decodedNotice: ServerAttachmentRemovedPayload
+		assert(
+			cbor.unmarshal(notice, &decodedNotice, temp_allocator = context.allocator) == nil,
+			fmt.tprintf("expected the notice with kind %d to decode", u8(kind)),
+		)
+		assert(decodedNotice.kind == kind, "expected the notice to keep its kind")
+
+		reference, referenceErr := cbor.marshal(
+			AttachmentRef{blobId = blobId, size = 5, removed = true, removalKind = kind},
+		)
+		assert(referenceErr == nil, "expected the reference to encode")
+		defer delete(reference)
+		assert(
+			strings.contains(string(reference), "removalKind"),
+			"expected the wire key removalKind",
+		)
+		decodedReference: AttachmentRef
+		assert(
+			cbor.unmarshal(reference, &decodedReference, temp_allocator = context.allocator) ==
+			nil,
+			fmt.tprintf("expected the reference with kind %d to decode", u8(kind)),
+		)
+		defer AttachmentRef_deinit(&decodedReference)
+		assert(
+			decodedReference.removed && decodedReference.removalKind == kind,
+			"expected the reference to keep its kind",
+		)
+
+		refusal, refusalErr := cbor.marshal(
+			ServerAttachmentRefusedPayload {
+				blobId = blobId,
+				message = attachmentRemovedMessage(kind),
+				removed = true,
+				removalKind = kind,
+			},
+		)
+		assert(refusalErr == nil, "expected the refusal to encode")
+		defer delete(refusal)
+		assert(
+			strings.contains(string(refusal), "removed") &&
+			strings.contains(string(refusal), "removalKind"),
+			"expected the wire keys removed and removalKind",
+		)
+		decodedRefusal: ServerAttachmentRefusedPayload
+		assert(
+			cbor.unmarshal(refusal, &decodedRefusal, temp_allocator = context.allocator) == nil,
+			fmt.tprintf("expected the refusal with kind %d to decode", u8(kind)),
+		)
+		defer ServerAttachmentRefusedPayload_deinit(&decodedRefusal)
+		assert(
+			decodedRefusal.removed && decodedRefusal.removalKind == kind,
+			"expected the refusal to keep its kind",
+		)
+	}
+	assert(
+		attachmentRemovedMessage(AttachmentRemovalKind(200)) == "Attachment removed",
+		"expected an unknown kind to read neutral",
 	)
 }
 

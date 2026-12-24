@@ -309,6 +309,48 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		fmt.tprintf("expected a zero key for the keyless account, got %v", kicked.user),
 	)
 
+	// So do the reads of accounts changed in the database (#75, #116), whose ServerUserUpdated
+	// would otherwise tell clients that the account has no key.
+	changedIDs := [3]int{alice.userId, bob.userId, keyless}
+	accountsRequest := common.DatabaseAccountChangesRequest{}
+	append(&accountsRequest.userIds, ..changedIDs[:])
+	defer delete(accountsRequest.userIds)
+	accounts := databaseExecuteRequest(conn, accountsRequest)
+	defer IPC__database_query_response_deinit(accounts)
+	accountChanges, accountsOK := accounts.result.(common.DatabaseAccountChangesResult)
+	restrictedRequest := common.DatabaseRestrictedChangesRequest{}
+	append(&restrictedRequest.userIds, ..changedIDs[:])
+	defer delete(restrictedRequest.userIds)
+	restricted := databaseExecuteRequest(conn, restrictedRequest)
+	defer IPC__database_query_response_deinit(restricted)
+	restrictedChanges, restrictedOK := restricted.result.(common.DatabaseRestrictedChangesResult)
+	assert(
+		accountsOK &&
+		restrictedOK &&
+		len(accountChanges.accounts) == 3 &&
+		len(restrictedChanges.accounts) == 3,
+		fmt.tprintf("expected three accounts: %s %s", accounts.message, restricted.message),
+	)
+	for index in 0 ..< 3 {
+		for user in ([2]common.UserSummary {
+				accountChanges.accounts[index].account.user,
+				restrictedChanges.accounts[index].user,
+			}) {
+			expectedKey := common.IdentityPublicKeyBytes{}
+			expected := common.EncryptionKeyStatus.None
+			switch user.id {
+			case alice.userId:
+				expectedKey, expected = aliceKey, .Current
+			case bob.userId:
+				expectedKey, expected = bobKey, .Outdated
+			}
+			assert(
+				user.identityPublicKey == expectedKey && user.encryptionKey == expected,
+				fmt.tprintf("expected %v for account %d, got %v", expected, user.id, user),
+			)
+		}
+	}
+
 	// bob's client publishes a version 2 bundle: it replaces the version 1 row and is served.
 	bobBundle := databaseKeysTestRequest(bob.userId, 0x31, 1_700_000_200)
 	upgraded := databaseKeysTestPublish(conn, bobBundle)

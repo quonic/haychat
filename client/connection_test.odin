@@ -68,6 +68,7 @@ testConnectFailuresAreClassifiedForRetry :: proc(t: ^testing.T) {
 		{CLIENT_INVALID_NICKNAME_MESSAGE, .InvalidName, false},
 		{CLIENT_INVALID_IDENTITY_MESSAGE, .InvalidIdentity, false},
 		{"timed out connecting to the server", .Unreachable, true},
+		{common.HANDSHAKE_ADDRESS_RATE_MESSAGE, .Other, true},
 		{"could not reach the server", .Unreachable, true},
 		{"failed to resolve the server address", .Unreachable, true},
 		{"the server closed the connection during sign-in", .Other, true},
@@ -522,6 +523,60 @@ testConnectAttemptTimesOutAndSchedulesARetry :: proc(t: ^testing.T) {
 	)
 	_, early := ClientServerTransport_serviceConnection(transport, late)
 	testing.expect(t, !early, "expected no new attempt before the retry time")
+}
+
+// #258: a server that refuses the hello for its network address (too many handshakes from one
+// NAT) is tried again without the user: each refusal schedules the next attempt with the
+// usual back-off, which never stops.
+@(test)
+testHandshakeLimitRefusalIsRetriedOnItsOwn :: proc(t: ^testing.T) {
+	config := testConfigWithServers(
+		{Server{id = 852, name = "Limited", host = "localhost", port = 1}},
+	)
+	defer Config_deinit(&config)
+	transport, _, initOK := ClientServerTransport_init(config.servers[0], config)
+	assert(initOK, "expected a client transport")
+	defer ClientServerTransport_deinit(&transport)
+	refusal, refusalOK := common.buildPacketBytes(
+		.ServerAuthFailure,
+		common.ServerAuthFailurePayload{message = common.HANDSHAKE_ADDRESS_RATE_MESSAGE},
+	)
+	assert(refusalOK, "expected the refusal to encode")
+	defer delete(refusal)
+
+	now := time.tick_now()
+	for attempt in 1 ..= 8 {
+		// The refusal answers ClientHello, before any ServerHello.
+		helloBytes, helloOK := ClientServerTransport_beginHandshake(&transport)
+		delete(helloBytes)
+		assert(helloOK, "expected a ClientHello")
+		transport.connection.status = .Handshaking
+		_, handled := ClientServerTransport_handleIncomingPacket(&transport, refusal)
+		testing.expect(
+			t,
+			!handled && transport.transport.phase == .Failed,
+			"expected the refusal to end the attempt",
+		)
+		event, _ := ClientServerTransport_connectFailed(&transport, now, transport.lastError)
+		defer ClientTransportRuntimeEvent_deinit(&event)
+		wait := time.tick_diff(now, event.retryAt)
+		testing.expectf(
+			t,
+			event.retryable &&
+			event.message == common.HANDSHAKE_ADDRESS_RATE_MESSAGE &&
+			transport.connection.status == .Disconnected &&
+			wait >= reconnectDelay(attempt, 1) &&
+			wait <= reconnectDelay(attempt, 0),
+			"expected attempt %d retried after %v to %v, got retryable %v after %v in %v",
+			attempt,
+			reconnectDelay(attempt, 1),
+			reconnectDelay(attempt, 0),
+			event.retryable,
+			wait,
+			transport.connection.status,
+		)
+		now = event.retryAt
+	}
 }
 
 @(test)

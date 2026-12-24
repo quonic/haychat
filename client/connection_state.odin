@@ -21,8 +21,8 @@ ServerConnection :: struct {
 	userID:                   int,
 	nickname:                 string,
 	// Whether the server says this account is an admin: from sign-in, then from
-	// ServerAccountUpdated when an admin changes the role from a client (protocol 14, #41). A
-	// role changed directly in the database shows up on the next connection.
+	// ServerAccountUpdated when the role changes, from an admin's client (protocol 14, #41) or
+	// in the database (#75).
 	isAdmin:                  bool,
 	// The account's effective server permissions (protocol 23): from ServerAuthSuccess, then
 	// from ServerAccountUpdated whenever an admin changes a role it holds or the roles it holds.
@@ -241,6 +241,7 @@ State_resetPendingRequests :: proc(state: ^State, serverID: int, reloadHistory: 
 	State_roomLogsConnectionReset(state, serverID)
 	State_roomLogPendingConnectionReset(state, serverID)
 	State_roomChainsConnectionReset(state, serverID)
+	State_sentMessagesReset(state, serverID)
 	State_adminConnectionReset(state, serverID)
 	State_registrationConnectionReset(state, serverID)
 	cacheIndex := State_serverRoomCacheIndex(state^, serverID)
@@ -295,6 +296,7 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 
 	State_resetPendingRequests(state, event.serverID, true)
 	State_requestRoomList(state, event.serverID)
+	State_refreshRoomEditorGrants(state, event.serverID)
 	State_requestDirectStateAfterConnect(state, event.serverID)
 	State_e2eeConnected(state, event.serverID)
 	// After the key store is loaded: messages queued for a key fetch again (protocol 17).
@@ -393,6 +395,7 @@ State_accountUpdated :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	   (state.roomEditor.mode == .Create || state.roomEditor.mode == .Edit) {
 		State_closeRoomEditorForServer(state, event.serverID)
 	}
+	State_roomEditorPermissionsLost(state, event.serverID)
 	if wasAdmin && !connection.isAdmin {
 		State_rolesAdminLost(state, event.serverID)
 	}
@@ -459,6 +462,7 @@ State_trustNewServerKey :: proc(state: ^State, serverID: int) {
 	ServerConnection_clearOfferedKey(connection)
 	connection.status = .Connecting
 	connection.failureKind = .None
+	State_forgetRegistrationRequests(state, serverID)
 }
 
 ConnectionBannerTone :: enum u8 {

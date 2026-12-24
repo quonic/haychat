@@ -247,7 +247,12 @@ testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
 	}
 	for refused in cases {
 		routerTestSendSealed(&h, &transport, peerID, .ClientSealedDirectMessage, refused.payload)
-		routerTestExpectProtocolError(&h, peers[:], refused.expected)
+		routerTestExpectProtocolError(
+			&h,
+			peers[:],
+			refused.expected,
+			refused.payload.clientMessageId,
+		)
 		routerTestExpectNoDatabaseQuery(&h, "expected a malformed envelope to stay local")
 	}
 
@@ -279,7 +284,7 @@ testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
 			},
 		)
 		IPC__database_query_request_deinit(query.request)
-		routerTestExpectProtocolError(&h, peers[:], refused.expected)
+		routerTestExpectProtocolError(&h, peers[:], refused.expected, clientMessageID)
 		routerTestExpectNoNetworkMessage(&h, "expected a refused envelope to fan out nothing")
 	}
 	session, ok := MainRouterState_getPeerSession(&h.state, peerID)
@@ -331,7 +336,12 @@ testMainRouterRefusesUnsignedAndForgedFallbackDirectMessages :: proc(t: ^testing
 			changedID,
 		}) {
 		routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, forged)
-		routerTestExpectProtocolError(&h, peers[:], common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE)
+		routerTestExpectProtocolError(
+			&h,
+			peers[:],
+			common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE,
+			forged.clientMessageId,
+		)
 		routerTestExpectNoDatabaseQuery(&h, "expected a bad signature to be refused early")
 	}
 
@@ -351,18 +361,18 @@ testMainRouterRefusesUnsignedAndForgedFallbackDirectMessages :: proc(t: ^testing
 			.ClientDirectMessage,
 			common.ClientDirectMessagePayload{43, "other server", clientMessageID, signature, nil},
 		)
-		routerTestExpectProtocolError(&h, peers[:], common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE)
+		routerTestExpectProtocolError(
+			&h,
+			peers[:],
+			common.DIRECT_MESSAGE_SIGNATURE_INVALID_MESSAGE,
+			clientMessageID,
+		)
 		routerTestExpectNoDatabaseQuery(&h, "expected another server's signature to be refused")
 	}
 
 	// A duplicate ID found by the database is refused cleanly.
-	routerTestSendSealed(
-		&h,
-		&transport,
-		peerID,
-		.ClientDirectMessage,
-		routerTestPlainDirectMessage(&h, senderKey, 42, 43, "again"),
-	)
+	again := routerTestPlainDirectMessage(&h, senderKey, 42, 43, "again")
+	routerTestSendSealed(&h, &transport, peerID, .ClientDirectMessage, again)
 	query := routerPollDatabaseQuery(&h)
 	defer IPC__database_query_request_deinit(query.request)
 	MainRouterState_handleDatabaseResult(
@@ -374,7 +384,12 @@ testMainRouterRefusesUnsignedAndForgedFallbackDirectMessages :: proc(t: ^testing
 			result = common.DatabasePostDirectMessageResult{outcome = .Duplicate},
 		},
 	)
-	routerTestExpectProtocolError(&h, peers[:], common.DIRECT_MESSAGE_DUPLICATE_MESSAGE)
+	routerTestExpectProtocolError(
+		&h,
+		peers[:],
+		common.DIRECT_MESSAGE_DUPLICATE_MESSAGE,
+		again.clientMessageId,
+	)
 	session, ok := MainRouterState_getPeerSession(&h.state, peerID)
 	assert(ok && session.isAuthenticated, "expected refusals to keep the session")
 }

@@ -2,6 +2,7 @@ package common
 
 import "core:encoding/cbor"
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 // Wire values of every MessageType member the client or server sends or dispatches today.
@@ -674,15 +675,66 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// "haychat-e2ee-encryption-key-v2"); 40 made every envelope version 2 with hybrid
 	// ML-KEM-768 + X25519 wraps and delivered room and voice keys split (#247: RoomKeyEnvelope.wrap
 	// and ServerVoiceKeyPayload.wrap carry the recipient's own wrap beside the core); 41 added
-	// VideoStreamInfo.temporalLayers (#233) and ServerAuthSuccess.videoSession (#231); 42 is
-	// another change's, merged separately; 43 added the key digests of the sign-in (#259:
-	// ClientFetchUserKeyDigests, ServerUserKeyDigests) and accounts with only a version 1 bundle
-	// apart from accounts without one (#260: outdatedUserIds, and UserSummary.encryptionKey in
-	// place of hasEncryptionKey).
+	// VideoStreamInfo.temporalLayers (#233) and ServerAuthSuccess.videoSession (#231); 42 said why
+	// a file was removed (#153, #167: AttachmentRemovalKind in ServerAttachmentRemoved.kind,
+	// AttachmentRef.removalKind and ServerAttachmentRefused.removed and removalKind) and which
+	// send an error refuses (#137: ProtocolErrorResponse.clientMessageId); 43 added the key
+	// digests of the sign-in (#259: ClientFetchUserKeyDigests, ServerUserKeyDigests) and accounts
+	// with only a version 1 bundle apart from accounts without one (#260: outdatedUserIds, and
+	// UserSummary.encryptionKey in place of hasEncryptionKey).
 	assert(
 		protocolVersion == 43,
 		fmt.tprintf("expected protocol version 43 for the key digests, got %d", protocolVersion),
 	)
+}
+
+// Protocol 42 (#137): ServerProtocolError names the send it refuses. The ID is a byte string
+// under this key, all zero when the error answers no message send, and a peer whose error has
+// no such key (any older build's handshake refusal) reads as zero.
+@(test)
+testProtocolErrorNamesTheRefusedSend :: proc(t: ^testing.T) {
+	_ = t
+	id: ClientMessageID
+	for index in 0 ..< len(id) {
+		id[index] = u8(index + 1)
+	}
+	encoded, err := cbor.marshal(
+		ProtocolErrorResponse{message = "Room key is out of date", clientMessageId = id},
+	)
+	assert(err == nil, "expected the error to encode")
+	defer delete(encoded)
+	assert(
+		strings.contains(string(encoded), "clientMessageId"),
+		"expected the wire key clientMessageId",
+	)
+	decoded: ProtocolErrorResponse
+	assert(
+		cbor.unmarshal(encoded, &decoded, temp_allocator = context.allocator) == nil,
+		"expected the error to decode",
+	)
+	defer delete(decoded.message)
+	assert(
+		decoded.clientMessageId == id && decoded.message == "Room key is out of date",
+		fmt.tprintf("expected the error to round-trip, got %v", decoded),
+	)
+
+	Older :: struct {
+		message: string,
+	}
+	older, olderErr := cbor.marshal(Older{message = "Unsupported protocol version"})
+	assert(olderErr == nil, "expected the older error to encode")
+	defer delete(older)
+	fromOlder: ProtocolErrorResponse
+	assert(
+		cbor.unmarshal(older, &fromOlder, temp_allocator = context.allocator) == nil,
+		"expected the older error to decode",
+	)
+	defer delete(fromOlder.message)
+	assert(!clientMessageIDIsSet(fromOlder.clientMessageId), "expected no send to be named")
+	toOlder: Older
+	assert(cbor.unmarshal(encoded, &toOlder) == nil, "expected an older client to read it")
+	defer delete(toOlder.message)
+	assert(toOlder.message == "Room key is out of date", "expected the sentence")
 }
 
 // Protocol 22 (#90): a plaintext room message carries its client message ID and signature in

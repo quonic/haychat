@@ -221,7 +221,8 @@ MainRouterState_handleVisibleRecipientsResult :: proc(
 // allowed to see it (D17) gets its full UserSummary as ServerUserUpdated, sent before its
 // presence so no directory holds an online account it cannot describe (its restriction,
 // identity key and roles). A new account has published no encryption key yet. roleIDs is
-// borrowed.
+// borrowed. nicknameLocked and permissions go to no other session; they are noted with the rest
+// (#75), so the notification of the account's roles finds nothing to announce.
 MainRouterState_announceNewAccount :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -232,10 +233,22 @@ MainRouterState_announceNewAccount :: proc(
 	isRestricted: bool,
 	identityPublicKey: common.IdentityPublicKeyBytes,
 	roleIDs: []int,
+	nicknameLocked: bool,
+	permissions: common.ServerPermissions,
 ) {
 	roles := make([dynamic]int, 0, len(roleIDs))
 	defer delete(roles)
 	append(&roles, ..roleIDs)
+	MainRouterState_noteKnownAccount(
+		state,
+		common.DatabaseAccountState {
+			userId = userID,
+			nickname = nickname,
+			nicknameLocked = nicknameLocked,
+			roleIds = roles,
+			permissions = permissions,
+		},
+	)
 	MainRouterState_sendAboutUser(
 		pm,
 		state,
@@ -273,6 +286,8 @@ MainRouterState_announceAccountWithoutSession :: proc(
 	isRestricted: bool,
 	identityPublicKey: common.IdentityPublicKeyBytes,
 	roleIDs: []int,
+	nicknameLocked: bool,
+	permissions: common.ServerPermissions,
 ) {
 	if userID <= 0 {
 		return
@@ -288,6 +303,8 @@ MainRouterState_announceAccountWithoutSession :: proc(
 		isRestricted,
 		identityPublicKey,
 		roleIDs,
+		nicknameLocked,
+		permissions,
 	)
 }
 
@@ -459,13 +476,15 @@ MainRouterState_loadRestrictedUsers :: proc(pm: ^ProcessManager, state: ^MainRou
 MainRouterState_handleRestrictedUsersResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
+	request: PendingDBRequest,
 	response: common.DatabaseQueryResponse,
 ) {
 	loaded, loadedOK := response.result.(common.DatabaseRestrictedUsersResult)
 	if !response.success || !loadedOK {
-		fmt.printfln("[Main] Could not load restricted accounts: %s", response.message)
+		MainRouterState_databaseChangesFailed(state, request, response.message)
 		return
 	}
+	state.databaseChangesRetry.failures = 0
 	if !state.restrictedUsersLoaded {
 		clear(&state.restrictedUserIDs)
 		for userID in loaded.userIds {
@@ -922,6 +941,8 @@ MainRouterState_handleRegisterResult :: proc(
 				registered.isRestricted,
 				request.identityPublicKey,
 				registered.roleIds[:],
+				false,
+				registered.permissions,
 			)
 		}
 		return
@@ -1336,6 +1357,60 @@ MainRouterState_handleInviteResult :: proc(
 			common.ServerInviteListPayload{invites = result.invites},
 		)
 	}
+}
+
+// A room change revoked codes made by creatorIDs (#164, 0 for an operator's code): reads the
+// invite list again for every session that may list one of them, admins every code and other
+// holders of CreateInvites their own, and sends it as ServerInviteList. No codes, no lists. A
+// revoke by hand needs none of this: it answers the one who asked, whose client marks the code.
+MainRouterState_refreshInviteLists :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	creatorIDs: []int,
+) {
+	if len(creatorIDs) == 0 {
+		return
+	}
+	for peerID, session in state.peerSessions {
+		if !session.isAuthenticated || .CreateInvites not_in session.permissions {
+			continue
+		}
+		isAdmin := common.SERVER_PERMISSIONS_ALL <= session.permissions
+		if !isAdmin && !slice.contains(creatorIDs, session.authenticatedUserID) {
+			continue
+		}
+		MainRouterState_enqueueChannelDatabaseRequest(
+			pm,
+			state,
+			peerID,
+			common.DatabaseInviteRequest {
+				action = .List,
+				actorUserId = session.authenticatedUserID,
+			},
+			PendingDBRequest{requestType = .InviteListUpdate},
+		)
+	}
+}
+
+// The list MainRouterState_refreshInviteLists read. The session did not ask for it, so a
+// failure, or a permission lost meanwhile, says nothing: its next ClientListInvites will.
+MainRouterState_handleInviteListUpdateResult :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	request: PendingDBRequest,
+	response: common.DatabaseQueryResponse,
+) {
+	result, resultOK := response.result.(common.DatabaseInviteResult)
+	if !response.success || !resultOK || result.outcome != .Applied {
+		return
+	}
+	MainRouterState_sendPeerMessage(
+		pm,
+		state,
+		request.peerID,
+		.ServerInviteList,
+		common.ServerInviteListPayload{invites = result.invites},
+	)
 }
 
 MainRouterState_handleClientListRegistrationRequests :: proc(

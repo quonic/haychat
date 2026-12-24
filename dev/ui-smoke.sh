@@ -33,7 +33,8 @@ set -euo pipefail
 #      Last, she edits her room to "Voice" in the room form (a note replaces the composer),
 #      then to "Text", and Join voice disappears from its header and its menu; bob's room list
 #      must show the room as text-only (roomType 1). She opens Server settings from the rail
-#      button's menu and scrolls to the Admin section's rooms list.
+#      button's menu, scrolls to the Admin section's rooms list and opens the first room's
+#      Permissions page from its row (#112).
 #   8. access modes (protocol 15): alice creates an Admin invite room from the room form (Who
 #      can join: Admin invite), invites bob from his member menu (Invite to room… → Invite to
 #      #room), and opens the room's Members page from its channel menu, which offers Leave
@@ -54,6 +55,9 @@ set -euo pipefail
 #      manager, the Managers and Admins sections, and the room's SQL row is encrypted.
 #      Protocol 19: alice sends a message there; the header shows the lock, the message
 #      carries the lock badge, and its SQL row is sealed with an empty content.
+#      Then (#70) she searches the Admin section's accounts for bob in upper case, which lists
+#      him alone with "1 of N accounts", sees nobody left with the Admins filter on top, and
+#      clears the filter.
 #  12. roles (protocol 23): in Server settings → Admin alice clicks "New role…", names the
 #      role, ticks Create invites and creates it; SQL must find the role with that permission.
 #  13. registration (protocol 25): before the window opens, headless erin asks to sign up with
@@ -63,7 +67,9 @@ set -euo pipefail
 #      back (bob sees both registration_mode events), creates an invite code with "New
 #      invite…" and "Create code" (the code and "Copy link" are shown once; SQL must find it
 #      under her account), and approves erin's request, which drops the badge; erin, still
-#      connected, is signed up at once.
+#      connected, is signed up at once. Another visit lists pending requests only; under All
+#      (#107) she sees erin's approval and an older request that SQL made her decline, with
+#      who, when and why.
 #  14. attachments (attachments plan F4): in #general alice attaches a file (`attach-file`, as
 #      if picked in the open dialog) and drops one far over the size limit on the window
 #      (`drop-file`), which is refused before its upload and stays as a failed chip while Send
@@ -71,7 +77,9 @@ set -euo pipefail
 #      upload finishes and she sends the file with a line of text. bob must list it signed and
 #      save it with a matching hash. bob sends alice an encrypted file in their direct
 #      conversation; she saves it through its card (`save-path` answers the save dialog) and
-#      its hash must match. Admin alice removes her own file from its card's menu with a
+#      its hash must match. Then the server loses bob's stored file (the script deletes it) and
+#      bob's own download finds out: alice's card turns to "This file is no longer on the
+#      server" (#167). Admin alice removes her own file from its card's menu with a
 #      reason: her card shows "Attachment removed by an admin", bob hears attachment_removed
 #      and his history lists it removed. Last she opens Admin → Storage and
 #      (protocol 29) Removed files, which lists her removal with its reason.
@@ -287,6 +295,21 @@ run_sql "UPDATE server_settings SET registration_mode = $original_mode" >/dev/nu
 request_erin=$(run_sql "SELECT id FROM registration_requests
 	WHERE nickname = '$nickname_erin' AND status = 1")
 [[ "$request_erin" =~ ^[0-9]+$ ]] || fail "[registration] erin's request has no ID"
+# A request alice declined before this run, for the list under All (#107).
+nickname_frank="ui-frank-$run_tag"
+run_sql "INSERT INTO registration_requests (public_key, nickname, reason, invite_id, status,
+		decided_by_user_id, decision_reason, decided_at)
+	SELECT decode(md5('1-$run_tag') || md5('2-$run_tag'), 'hex'), '$nickname_frank',
+		'ui smoke stranger', q.invite_id, 3, u.id, 'not today', '2026-01-02 03:04:05+00'
+	FROM registration_requests q, users u
+	WHERE q.id = $request_erin AND u.nickname = '$nickname_alice'" >/dev/null
+frank_decision="Declined by you · 2026-01-02 03:04 UTC · Reason: not today"
+# Every account the Admin section lists; erin's comes only with her approval.
+account_count=$(run_sql "SELECT count(*) FROM users")
+# The first room of the Admin section's list (by name): the rooms alice makes sort after it.
+first_room=$(run_sql "SELECT id || ':' || name FROM rooms ORDER BY name LIMIT 1")
+first_room_id=${first_room%%:*}
+first_room_name=${first_room#*:}
 # The mode alice switches to in the window, and the sentence each mode shows under the picker.
 other_mode=2
 [[ "$original_mode" == 2 ]] && other_mode=3
@@ -306,6 +329,14 @@ if ((pending_before == 0)); then
 	badge_after_approval="wait-gone \"1 pending\" 10000"
 else
 	badge_after_approval="wait-text \"$pending_before pending\" 10000"
+fi
+# Step 14 deletes bob's stored file behind the server's back, when this script can reach it
+# (dev/live-proof.sh exports HAYCHAT_ATTACHMENT_DIR); alice's card then says why it is gone.
+missing_card=""
+if [[ -n "${HAYCHAT_ATTACHMENT_DIR:-}" ]]; then
+	missing_card="wait-text \"This file is no longer on the server\" 60000
+wait-gone \"Save…\" 5000
+screenshot $screenshot_dir/49-file-missing.bmp"
 fi
 
 # alice's profile is fresh, so its only server gets ID 1; the DM composer's widget ID is
@@ -468,8 +499,15 @@ right-click-id rail-server 1
 click "Server settings"
 wait-text "Display name on this server" 5000
 scroll-until "Create room…" 760 400 3 30000
+scroll-until "Permissions…" 760 400 1 10000
 screenshot $screenshot_dir/27-admin-rooms.bmp
-click-id server-settings-close 1
+# The room's Permissions page straight from its row (#112).
+click-id admin-room-permissions 1 $first_room_id
+wait-text "Permissions of #$first_room_name" 5000
+wait-text "Everyone" 10000
+screenshot $screenshot_dir/27b-room-permissions.bmp
+click "# general"
+wait-gone "Permissions of #$first_room_name" 5000
 # Access modes: an Admin invite room from the form, bob invited from his member menu, and the
 # room's Members page from its channel menu.
 click "+ New room"
@@ -553,9 +591,25 @@ screenshot $screenshot_dir/37-encrypted-room-message.bmp
 # The approver badge (D18) on the sidebar gear: erin's request waited before the window opened.
 wait-text "⚙ $pending_with_erin" 10000
 screenshot $screenshot_dir/38-approver-badge.bmp
-# Roles (protocol 23): a new role with Create invites from Server settings → Admin → Roles.
+# The accounts of the Admin section (#70): a search in either case, a role on top of it that
+# leaves nobody, and Clear filter.
 click-id server-settings 1
 wait-text "Display name on this server" 5000
+scroll-until "Only banned" 760 400 2 30000
+click-id admin-members-search 1
+type "UI-BOB-$run_tag"
+wait-text "1 of $account_count accounts" 5000
+# His row is below the filter, which may be at the bottom of the view.
+scroll-until "Make admin" 760 400 1 10000
+wait-id 5000 admin-member-ban 1 $user_bob
+screenshot $screenshot_dir/38b-members-search.bmp
+click "Admins"
+wait-text "No account matches." 5000
+assert-text "0 of $account_count accounts"
+screenshot $screenshot_dir/38c-members-no-match.bmp
+click-id admin-members-clear 1
+wait-text "$account_count of $account_count accounts" 5000
+# Roles (protocol 23): a new role with Create invites from Server settings → Admin → Roles.
 scroll-until "New role…" 760 400 2 30000
 click-id admin-role-new 1
 scroll-until "Room keepers" 760 400 2 10000
@@ -597,6 +651,18 @@ $badge_after_approval
 scroll-until "Approved" 760 400 2 10000
 screenshot $screenshot_dir/44-request-approved.bmp
 click-id server-settings-close 1
+# Another visit starts with the pending requests. All (#107) adds the decided ones: the one alice
+# declined, which only the server knows, and erin's, which the server dropped with her sign-up.
+click-id server-settings 1
+wait-text "Display name on this server" 5000
+scroll-until "All" 760 400 2 30000
+wait-gone "$nickname_frank" 5000
+click "All"
+scroll-until "$frank_decision" 760 400 2 10000
+screenshot $screenshot_dir/44b-requests-all.bmp
+scroll-until "Approved" 760 400 1 10000
+assert-text "$nickname_erin"
+click-id server-settings-close 1
 # Attachments (F4). The native dialogs cannot be driven: attach-file adds a file as if it was
 # picked, save-path answers the next Save…; drop-file drops one on the window
 # (SDL_EVENT_DROP_FILE). Chip indexes count from 0 in the order added.
@@ -627,6 +693,7 @@ wait-text "Cancel" 5000
 screenshot $screenshot_dir/48-file-saving.bmp
 wait-text "Saved as $(basename "$alice_saved")" 30000
 screenshot $screenshot_dir/49-file-saved.bmp
+$missing_card
 # Admin: remove her own file from its card's menu, with a reason.
 click "# general"
 wait-text "$alice_file_name" 10000
@@ -988,7 +1055,25 @@ upload_line=$(wait_for_match bob '^\{"event":"attachment_done",.*"direction":"up
 	"$upload_start") || fail "[files] bob's upload did not finish"
 [[ "$upload_line" == *'"encrypted":true'* ]] || fail "[files] bob's file to alice was not sealed"
 [[ "$upload_line" =~ \"blobID\":\"([0-9a-f]{32})\" ]] || fail "[files] no blob in $upload_line"
-expect_ok bob dm "$user_alice" --attach "${BASH_REMATCH[1]}" "$bob_file_message"
+bob_blob=${BASH_REMATCH[1]}
+dm_start=$(wc -l <"$work_dir/bob.out")
+expect_ok bob dm "$user_alice" --attach "$bob_blob" "$bob_file_message"
+dm_line=$(wait_for_match bob "^\\{\"event\":\"direct_message\",.*\"blobID\":\"$bob_blob\"" \
+	"$dm_start") || fail "[files] bob's message with his file did not come back"
+[[ "$dm_line" =~ \"id\":([0-9]+),\"senderID\" ]] || fail "[files] no message ID in $dm_line"
+bob_file_message_id=${BASH_REMATCH[1]}
+
+if [[ -n "$missing_card" ]]; then
+	echo "==> [ui] the server loses bob's file; alice's card says so (#167)"
+	wait_for_shot 49-file-saved.bmp
+	rm -- "$HAYCHAT_ATTACHMENT_DIR/blobs/${bob_blob:0:2}/$bob_blob"
+	missing_start=$(wc -l <"$work_dir/bob.out")
+	expect_ok bob attach-download "@$user_alice" "$bob_file_message_id" 0 "$work_dir/bob-again.bin"
+	missing_line=$(wait_for_match bob \
+		"^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$bob_blob\",.*\"kind\":\"missing\"" \
+		"$missing_start") || fail "[files] bob never heard that the server lost his file"
+	echo "    bob< $missing_line"
+fi
 
 echo "==> [ui] bob posts in #general for alice to delete as an admin (#76 M3)"
 edits_start=$(wc -l <"$work_dir/bob.out")
@@ -1123,14 +1208,15 @@ echo "==> [ui] alice saved bob's file through its card"
 
 echo "==> [ui] alice removed her file from its menu; bob sees it removed"
 removed_line=$(wait_for_match bob \
-	"^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$alice_blob\"" "$reconnect_start") ||
+	"^\\{\"event\":\"attachment_removed\",.*\"blobID\":\"$alice_blob\",.*\"kind\":\"admin\"" \
+	"$reconnect_start") ||
 	fail "[files] bob never heard that alice's file was removed"
 echo "    bob< $removed_line"
 history_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob history 1
 history_line=$(wait_for_match bob "^\\{\"event\":\"room_history\"," "$history_start") ||
 	fail "[files] bob got no history"
-[[ "$history_line" == *"\"blobID\":\"$alice_blob\""*'"removed":true'* ]] ||
+[[ "$history_line" == *"\"blobID\":\"$alice_blob\""*'"removed":true,"removalKind":"admin"'* ]] ||
 	fail "[files] bob's history does not list alice's file removed"
 
 echo "==> [ui] alice edited and deleted messages from the window; bob saw each (#76 M3)"

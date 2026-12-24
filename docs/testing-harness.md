@@ -104,10 +104,10 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `reconnect` | Connects the selected server again now: drops any session in progress, skips the remaining retry delay, and also restarts after a failure that stopped retrying. The outcome arrives as `connecting` and then `connected` or `connect_failed` events. |
 | `rooms` | The joined rooms from the cache: `loaded`, `loading`, `rooms` (`[{"id","name","description","lastReadMessageId","unreadCount","roomType","access","historyVisibility","encrypted","logVersion","myPermissions"}]`, see [Read State](#read-state); `roomType` is 1 text, 2 voice, 3 both; `access` 1 Public, 2 Member invite, 3 Admin invite, 4 Roles; `myPermissions` (protocol 24) this account's permissions in the room, a list of `send`, `speak`, `manage-members`, `edit-room`; `historyVisibility` 1 From join, 2 Full, always 2 for a Public room). When the list is not loaded yet it is requested and arrives as a `room_list` event. |
 | `history ROOM_ID [BEFORE_MESSAGE_ID]` | Requests one page of history (newest first page with no cursor, older pages with the oldest loaded message ID). The page arrives as a `room_history` event. |
-| `send ROOM_ID [--attach BLOB]... TEXT...` | Sends the rest of the line to the room (protocol 27: with the finished uploads each `--attach` names; the text may then be empty, see [Attachments](#attachments)), through the same action as the GUI composer. `ok` means the transport accepted it; the message itself comes back as a `room_chat` event, and a rejection as a `protocol_error` event (protocol 24: in a room without `send` the GUI hides the composer, but the harness sends anyway so the server's `You cannot send messages in this room` shows). In an encrypted room (protocol 19) the text is sealed with this session's sender chain: the result says `"encrypted":true`, and `"queued":true` while the chain is being set up (the message goes out once the server stored its distribution; `room_queue` says so). |
+| `send ROOM_ID [--attach BLOB]... TEXT...` | Sends the rest of the line to the room (protocol 27: with the finished uploads each `--attach` names; the text may then be empty, see [Attachments](#attachments)), through the same action as the GUI composer. `ok` means the transport accepted it; the message itself comes back as a `room_chat` event, and a rejection as a `protocol_error` event (protocol 24: in a room without `send` the GUI hides the composer, but the harness sends anyway so the server's `You cannot send messages in this room` shows). In an encrypted room (protocol 19) the text is sealed with this session's sender chain: the result says `"encrypted":true`, and `"queued":true` while the chain is being set up (the message goes out once the server stored its distribution; `room_queue` says so). `clientMessageID` (32 hex characters, empty while queued) is the ID the message went out with, which a `protocol_error` that refuses it repeats (protocol 42). |
 | `users` | The server's accounts from the cache, yourself included: `loaded`, `loading`, `users` (`[{"id","nickname","isOnline","lastReadMessageId","unreadCount","identityPublicKey","hasEncryptionKey","keyState","isAdmin","isBanned"}]`, ordered by nickname; `hasEncryptionKey` is whether the server holds a version 2 bundle (`encryptionKey` Current, protocol 43); `lastReadMessageId` and `unreadCount` are the read state of your conversation with that account, 0 without one; the key fields are explained under [Encryption Keys](#encryption-keys)). The list is fetched when the client connects and kept current by `presence` and `user_updated` events; when it is not loaded yet it is requested and arrives as a `user_list` event. |
 | `conversations` | Your direct conversations from the cache, most recent first: `loaded`, `loading`, `conversations` (same shape as the `conversations` event). Fetched at connect; a live `direct_message` moves its conversation to the top. Requested when not loaded yet. |
-| `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message; refused while the account's key is not loaded yet, which also fetches it: send again after its `user_keys` event) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is still being fetched: the message waits and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
+| `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message; refused while the account's key is not loaded yet, which also fetches it: send again after its `user_keys` event) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is still being fetched: the message waits and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. `clientMessageID` is the ID it went out with, as for `send` (empty while queued). The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
 | `dm-plain USER_ID [--attach BLOB]... TEXT...` | The plaintext fallback (its files are signed with it): turns on the conversation's **Send without encryption** switch through the GUI's action (accepting the first-time confirmation), sends a signed plaintext message, and turns the switch off again. Refused while encryption to the account is possible, or while its key is still being checked, which also fetches it: try again after its `user_keys` event. See [Encrypted Direct Messages](#encrypted-direct-messages). |
 | `dm-history USER_ID [BEFORE_MESSAGE_ID]` | Requests one page (up to 50 messages, both directions) of the conversation with that account: the newest page with no cursor, older pages with the oldest loaded message ID. It arrives as a `direct_history` event. |
 | `room-create TYPE[,OPTION...] NAME [DESCRIPTION...]` | Admins: (protocol 18 options `encrypted`, for an invite room, and `managers=ID+ID` or `managers=none`: the other managers to name; without `managers=` every admin this client sees is named, as in the form, after their keys are fetched; the room's Create entry is signed and sent when `room_created` arrives, and `room_log` reports it) asks the server for a new room of type TYPE (`text` takes chat only, `voice` voice only, `both` both; `chat` is a synonym of `text`) named NAME (one word here; a leading `#` is dropped) with the rest of the line as its description. Comma-separated options after the type (protocol 15): the access mode `public` (the default), `member-invite`, `admin-invite` or (protocol 24) `roles=ID+ID`, a Roles room whose members are the holders of those roles (`creatorJoins` is ignored; never with `encrypted`); the history `from-join` (the default) or `full` (ignored for a Public room, which always has full history); and `no-join` to create an invite room you are not a member of. For example `room-create both,admin-invite,full,no-join ops`. The result echoes `serverID`, `roomID` (0), `name`, `description`, `roomType` (1 text, 2 voice, 3 both), `access`, `historyVisibility` and `creatorJoins` once the request is out. The new room arrives as a `room_created` event (to you only; it also becomes the selected room unless you did not join it), and its members (every connected client for a Public room, only you for an invite room you joined) get `room_membership` with `joined` true and then a fresh `room_list`. The same checks as the GUI form run first: an empty or over-long name, an over-long description, or the name of a listed room is an `ok:false` result. A non-admin gets `protocol_error "Admin permission required"`. |
@@ -193,7 +193,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `room_deleted` | `{"event":"room_deleted","serverID":1,"roomID":2}` |
 | `room_created` | `{"event":"room_created","serverID":1,"roomID":2,"name":"random","description":"...","roomType":3,"access":1,"historyVisibility":2,"isMember":true,"encrypted":false,"logVersion":0}` (the answer to your own `room-create`; `isMember` false for an invite room created with `no-join`, for a Roles room whose roles you do not hold, and for every encrypted room, which starts empty at `logVersion` 0; `myPermissions` (protocol 24) your permissions in the new room; `room_edited` carries `encrypted` and `logVersion` too, and so does every room in `room_list` and `rooms`) |
 | `room_log` | `{"event":"room_log","serverID":1,"roomID":5,"status":"verified","logVersion":2,"serverLogVersion":2,"headHash":"<hex>","access":3,"historyVisibility":1,"members":[3,4],"managers":[3],"logError":"","warning":"","events":["alice created this encrypted room (admins invite, 1 manager)","alice added bob"]}` (protocol 18: an encrypted room's member log after this client applied a `ServerRoomLog`, and for `room-log`; `status` `unknown`, `loading`, `verified` or `failed`, with `logError` naming the rule that failed and `warning` "This room's member list was changed on the server") |
-| `protocol_error` | `{"event":"protocol_error","serverID":1,"message":"..."}` |
+| `protocol_error` | `{"event":"protocol_error","serverID":1,"message":"...","clientMessageID":""}` (the server refused a request; `clientMessageID` (protocol 42, #137) names the refused message when it was a `send`, `dm` or `dm-plain`, as that command's result gave it, and is empty for every other request) |
 | `disconnected` | `{"event":"disconnected","serverID":1,"message":"connection lost","retryInMS":900}` |
 | `direct_message` | `{"event":"direct_message","serverID":1,"id":7,"senderID":3,"senderNickname":"alice","recipientID":4,"recipientNickname":"bob","timestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","content":"hi"}` (printed after the client opened it; see [Encrypted Direct Messages](#encrypted-direct-messages)) |
 | `direct_history` | `{"event":"direct_history","serverID":1,"peerUserID":4,"hasOlder":false,"messages":[{"id":7,"senderID":3,"senderNickname":"alice","recipientID":4,"recipientNickname":"bob","timestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","content":"hi"}]}` |
@@ -246,10 +246,10 @@ Direct messages belong to one server: user IDs from different servers are unrela
 
 `isAdmin` in `connected` and `status` is what the server said when this session signed in
 (protocol 8). A role an admin changes from a client (`admin-role`) reaches the account's
-sessions at once as `account_updated` (protocol 14). A role changed directly in the database
-(for example with `deploy/sql/make-admin.sql`) shows only on the next connection: send
-`reconnect` and wait for `connected`. The server checks the role again for every admin
-request, so a stale `true` only earns a `protocol_error "Admin permission required"`.
+sessions at once as `account_updated` (protocol 14), and so does one changed directly in the
+database (for example with `deploy/sql/make-admin.sql`, #75): wait for the event before using
+the role. The server checks the role again for every admin request, so a stale `true` only
+earns a `protocol_error "Admin permission required"`.
 
 `session_ended` means the server is about to drop this session because an admin kicked or
 banned the account. The client does not reconnect by itself afterwards (`status` reports
@@ -833,6 +833,11 @@ room damaged the same way, with rc put in `room_members` by SQL, is repaired by
 `deploy/sql/truncate-room-log.sql` through psql, after which `room-log-status` finds it
 intact; and ra and rd, restarted because both refused the damaged log in their run, verify the
 room at version 2, ra adds rc with a signed entry and sends, and rd opens the message.
+For old history (#257) ra and ph, in a room and a direct conversation, each send a message; SQL
+turns the envelopes of ra's into version 1, and `deploy/sql/delete-v1-history.sql` through psql
+first counts them and changes nothing, then with `-v confirm=1` deletes them: both clients,
+still connected, fetch the histories again and show ra's messages with `removedByServer` and no
+content, and ph's as before.
 For key digests (protocol 43, #259, #260) an admin ka pins kb, kc and ke and signs in again:
 `user_key_digests` lists all three as matched and no bundle arrives, and ka's next message in an
 encrypted room fetches kb's bundle first, so kb opens it. Then SQL gives kc another identity key
@@ -884,7 +889,7 @@ or start it with `--register` (or on a closed server, with nothing) and send `re
 | `invite-create OPTIONS [NOTE...]` | Create invites: makes a code. `OPTIONS` is `-` (one day, one use) or a comma list of `expires=SECONDS` (0 never, admins only; non-admins at most 604800), `uses=N` (0 no limit, at most 1000), `roles=ID+ID`, `room=ID` (an unencrypted invite room; its accounts are restricted to it) and `skip-approval`; the last three are for admins. The answer is `invite_created`, the only time the code is shown, or a `protocol_error`. |
 | `invite-list` | Create invites: the codes from the cache (`loaded`, `invites`), and asks for them again; the answer is `invite_list` (admins see every code, others their own). |
 | `invite-revoke INVITE_ID` | Revokes a code (admins any, others their own). Answered by `admin_result` `invite-revoke` with `inviteID`. |
-| `registration-list [all]` | Approve registrations: the requests from the cache with `pendingCount` (the badge), and asks again; `all` also lists decided ones. The answer is `registration_requests`. |
+| `registration-list [all]` | Approve registrations: the requests from the cache with `pendingCount` (the badge), and asks again; `all` also asks for the decided ones (the newest 100). The answer is `registration_requests`, exactly what the server sent; the cache also keeps decided requests from earlier answers and events. |
 | `registration-decide REQUEST_ID approve\|decline [REASON...]` | Approve registrations: decides a pending request; the reason is shown to a declined applicant. Answered by `admin_result` `registration-decide` (`requestID`) and `registration_request` to every approver; a still-connected applicant gets `registration_result` (`declined`) or `created` and `connected` at once. |
 | `registration-mode open\|invite\|approval` | Admins: sets the server's mode. Answered by `admin_result` `registration-mode`; every session gets `registration_mode`. |
 | `restrict USER_ID on\|off` | Admins: restricts an account or lifts it (lifting joins it to every Public room). Answered by `admin_result` `restricted`; the account gets `account_updated` with `isRestricted`. |
@@ -900,7 +905,7 @@ or start it with `--register` (or on a closed server, with nothing) and send `re
 | `registration_result` | `{"event":"registration_result","serverID":1,"status":"pending","message":"Your sign-up request is waiting for approval","userID":0}` (`status` `created` (`userID` the new account, followed by `connected` with `"registered":true`), `pending`, `refused` (`message` such as "This invite code is not valid"; fix the code and `register` again in the same session) or `declined` (the session ends; not retried, like a ban)) |
 | `registration_mode` | `{"event":"registration_mode","serverID":1,"mode":"invite"}` (an admin changed the mode) |
 | `invite_created` | `{"event":"invite_created","serverID":1,"invite":{"id":9,"note":"for carol","createdBy":3,"createdByNickname":"alice","createdAt":"...","expiresAt":"...","maxUses":1,"uses":0,"revoked":false,"roleIds":[],"roomId":0,"restricted":false,"skipApproval":false},"code":"0123-4567-…","link":"haychat://127.0.0.1:12345/invite/0123-4567-…?key=<server key hex>"}` (the answer to `invite-create`; `link` carries the server key this profile pinned) |
-| `invite_list` | `{"event":"invite_list","serverID":1,"invites":[…]}` (as in `invite_created`, without codes) |
+| `invite_list` | `{"event":"invite_list","serverID":1,"invites":[…]}` (as in `invite_created`, without codes; the answer to `invite-list`, and unasked when a room was deleted or made Public or Role and that revoked a code this account may list) |
 | `registration_requests` | `{"event":"registration_requests","serverID":1,"pendingCount":1,"requests":[{"id":4,"nickname":"dave","reason":"Bob's sister","status":"pending","identityPublicKey":"<hex>","inviteId":9,"inviteNote":"for carol","inviteCreatedBy":3,"createdAt":"...","decidedBy":0,"decidedAt":"","decisionReason":""}]}` (an approver's client asks for it after every `connected`, for the badge) |
 | `registration_request` | `{"event":"registration_request","serverID":1,"pendingCount":0,"request":{…}}` (a request was made, approved or declined; to every approver session; `pendingCount` is the badge) |
 | `link_pending` | `{"event":"link_pending","open":true,"kind":"invite","server":"127.0.0.1:12345","host":"127.0.0.1","port":12345,"hasKey":true,"hasCode":true,"match":"new_server","serverID":0,"error":""}` (`match` `new_server`, `pinned`, `unpinned` (the link's key will be pinned) or `key_differs` (refused, `error` says why); the code is never printed) |
@@ -933,6 +938,12 @@ Protocol 28 (F3) adds admin moderation: `attach-usage` reports the server's stor
 `attachment_removed`, its files then list `"removed":true`, and saving one is refused with
 `Attachment removed by an admin`.
 
+Protocol 42 (#153, #167) says why a file was removed: `kind` in `attachment_removed` and
+`removalKind` beside `removed` in a message's `attachments` are `unknown`, `admin`, `operator`,
+`missing` or `message_deleted` (`removalKind` is empty for a file that was not removed), and a
+refused save says so: `Attachment removed by an admin`, `This file is no longer on the server`,
+`The message with this file was deleted`, or `Attachment removed` for the other two.
+
 Protocol 29 (#138) names the message in `attachment_removed` (`chatMessageID` or
 `directMessageID`) and adds `attach-removals [BEFORE_ID]`, a page of the server's removal log
 (admins only), answered by `attachment_removals`.
@@ -957,7 +968,7 @@ Protocol 29 (#138) names the message in `attachment_removed` (`chatMessageID` or
 | --- | --- |
 | `attachment_progress` | `{"event":"attachment_progress","serverID":1,"id":1,"direction":"upload","blobID":"<hex>","bytes":3670016,"total":26214400}` (once the server answered, then at most every 500 ms; `bytes` is what the server acknowledged (upload) or what was written (download)) |
 | `attachment_done` | `{"event":"attachment_done","serverID":1,"id":1,"direction":"upload","blobID":"<hex>","size":26214400,"sha256":"<hex>","path":"…","elapsedMS":6009,"encrypted":false,"fileSize":26214400}` (an upload's `sha256` is the one the server checked and stored; `size` and `sha256` are the stored bytes', `fileSize` the file's own: the plaintext written by a decrypted download) |
-| `attachment_removed` | `{"event":"attachment_removed","serverID":1,"blobID":"<hex>","roomID":1,"senderID":4,"recipientID":0,"chatMessageID":31,"directMessageID":0}` (protocol 28: to every account that may read the message; a direct message names its two sides in `senderID` and `recipientID` with `roomID` 0; protocol 29: `chatMessageID` or `directMessageID` is the message the file was on, both 0 for a file never sent; printed before the client marks the files removed in its caches and ends its downloads of the blob) |
+| `attachment_removed` | `{"event":"attachment_removed","serverID":1,"blobID":"<hex>","roomID":1,"senderID":4,"recipientID":0,"chatMessageID":31,"directMessageID":0,"kind":"admin"}` (protocol 28: to every account that may read the message; a direct message names its two sides in `senderID` and `recipientID` with `roomID` 0; protocol 29: `chatMessageID` or `directMessageID` is the message the file was on, both 0 for a file never sent; printed before the client marks the files removed in its caches and ends its downloads of the blob) |
 | `attachment_removals` | `{"event":"attachment_removals","serverID":1,"beforeID":0,"hasMore":false,"entries":[{"id":2,"blobID":"<hex>","ownerID":4,"removedByID":1,"removedAt":"2026-11-19 12:00:00.123456+00","reason":"spam","roomID":1,"direct":false,"encrypted":false,"chatMessageID":31,"directMessageID":0,"name":"notes.txt"}]}` (protocol 29: at most 50 entries, newest first; `beforeID` the cursor it answers, `hasMore` whether older entries follow; `removedByID` 0 for a removal made with `deploy/sql/remove-attachment.sql`; `roomID` 0 for a direct message or a deleted room; `name` empty for an encrypted file, whose name the server never has, or one never sent) |
 | `attachment_usage` | `{"event":"attachment_usage","serverID":1,"usedBytes":26214400,"capacityBytes":0,"freeBytes":53687091200,"freeBytesKnown":true,"accounts":[{"userID":4,"bytes":26214400,"count":1}]}` (protocol 28: stored bytes without removed files, `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` (0 = none), the free space on the server's blob volume, and the top 100 accounts by bytes) |
 | `attachment_error` | `{"event":"attachment_error","serverID":1,"id":1,"direction":"download","blobID":"<hex>","bytes":0,"total":0,"path":"…","error":"Attachment not found"}` (`blobID` is empty for a begin the server refused; `connection lost` when the session ended, `cancelled` after `attach-cancel`) |
@@ -965,16 +976,19 @@ Protocol 29 (#138) names the message in `attachment_removed` (`chatMessageID` or
 Room and direct message events (`room_chat`, `room_history`, `room_opened`, `direct_message`,
 `direct_history`, `direct_opened`) carry, right after `timestamp`, `"attachments":[…]` and
 `"attachmentsChanged":false`. Each entry is a file the client checked, empty until the message
-verified or opened: `{"blobID":"<hex>","size":1234,"fileSize":1234,"sha256":"<hex>","name":"notes.txt","mediaType":"text/plain","encrypted":false,"removed":false}`
-(`size` stored bytes, `fileSize` the file's; `removed`: an admin removed it, F3).
+verified or opened: `{"blobID":"<hex>","size":1234,"fileSize":1234,"sha256":"<hex>","name":"notes.txt","mediaType":"text/plain","encrypted":false,"removed":false,"removalKind":""}`
+(`size` stored bytes, `fileSize` the file's; `removed`: the server no longer has it, and
+`removalKind` says why).
 `attachmentsChanged` is true for a sealed message whose outer list is not the one inside the
 seal; its files are then not listed.
 
 `./dev.sh live --attachments` runs `dev/attachment-proof.sh` (also part of `--all`). Against
 the live proof's server, two client processes measure their chat echo latency with no
 transfer, then during a 25 MiB upload and its download, and check the stored blob, the
-owner-only download of an unbound blob, a refused upload, a resume after `reconnect` and a
-cancel; then (protocol 27) a file on a `#general` message saved by the other client by message
+owner-only download of an unbound blob, a refused upload, a file deleted from the blob
+directory (refused "Attachment not found" once, then `kind` `missing` live and in history, and
+"This file is no longer on the server" for both ways to save it), a resume after `reconnect` and
+a cancel; then (protocol 27) a file on a `#general` message saved by the other client by message
 and by blob, a sealed file on an encrypted direct message and one in an encrypted room, each
 saved and compared with the original; then (protocol 28) admin A removes B's 25 MiB file while B
 saves it (B's download ends, both hear `attachment_removed`, the file leaves the blob directory,
@@ -1040,15 +1054,16 @@ for a tombstone.
 | `message_edits` | `{"event":"message_edits","serverID":1,"kind":"room","conversationID":1,"messageID":31,"found":true,"edits":[{"id":7,"timestamp":"2026-11-19 12:00:00.123456+00","status":"verified","content":"the new text"}]}` (only verified edits print their content) |
 
 `dev/message-edit-proof.sh` (`./dev.sh live --edits`, part of `--all`) drives all of it with
-three clients: a room edit seen by the other client with its history, refusals of someone
-else's message and of a forged edit, the author's and an admin's delete, a plaintext direct
-message edited and deleted (the recipient's encryption key is removed in the database so the
-fallback is used), an encrypted direct message edited (opened by both sides and in the fetched
-history, a forged one refused) and deleted, a From join newcomer that hears nothing of edits of
-older messages, a deleted message's file refused, and (M2) an encrypted Full history room: a
-sealed edit opened by the other member with its history, no text in the stored edit, a forged
-seal refused, a member added later reading the latest version through the forwarded chain, the
-author's delete, and an admin's delete read as removed by the server.
+three clients: a room edit seen by the other client with its history, refusals of someone else's
+message and of a forged edit, the author's and an admin's delete, a plaintext direct message
+edited and deleted (the recipient's encryption key is removed in the database so the fallback is
+used), an encrypted direct message edited (opened by both sides and in the fetched history, a
+forged one refused) and deleted, a From join newcomer that hears nothing of edits of older
+messages, a deleted message's file refused ("The message with this file was deleted"), and (M2)
+an encrypted Full history room: a sealed edit opened by the other member with its history, no
+text in the stored edit, a forged seal refused, a member added later reading the latest version
+through the forwarded chain, the author's delete, and an admin's delete read as removed by the
+server.
 
 ## Measurements
 
@@ -1098,7 +1113,7 @@ Each agent runs its own client with its own profile. Alice's side (`>` is stdin,
 > wait room_list
 < {"ok":true,"cmd":"wait","event":"room_list","waitedMS":0}
 > send 1 hello bob
-< {"ok":true,"cmd":"send","serverID":1,"roomID":1}
+< {"ok":true,"cmd":"send","serverID":1,"roomID":1,"clientMessageID":"<hex>","encrypted":false,"queued":false}
 < {"event":"room_chat","serverID":1,"roomID":1,"messageID":12,"senderID":3,"senderNickname":"alice-1","timestamp":"...","content":"hello bob"}
 > wait room_chat
 < {"ok":true,"cmd":"wait","event":"room_chat","waitedMS":0}
@@ -1126,7 +1141,7 @@ messages him:
 > users
 < {"ok":true,"cmd":"users","serverID":1,"loaded":true,"loading":false,"users":[{"id":3,"nickname":"alice-1","isOnline":true,"lastReadMessageId":0,"unreadCount":0,"isAdmin":false,"isBanned":false},{"id":4,"nickname":"bob-1","isOnline":true,"lastReadMessageId":0,"unreadCount":0,"isAdmin":false,"isBanned":false}]}
 > dm 4 hello bob
-< {"ok":true,"cmd":"dm","serverID":1,"peerUserID":4}
+< {"ok":true,"cmd":"dm","serverID":1,"peerUserID":4,"clientMessageID":"<hex>","encrypted":true,"queued":false}
 < {"event":"direct_message","serverID":1,"id":7,"senderID":3,"senderNickname":"alice-1","recipientID":4,"recipientNickname":"bob-1","timestamp":"...","content":"hello bob"}
 ```
 
@@ -1140,7 +1155,7 @@ The `direct_message` Alice sees is the server's echo of her own message. Bob's s
 < {"ok":true,"cmd":"dm-history","serverID":1,"peerUserID":3,"beforeMessageID":0}
 < {"event":"direct_history","serverID":1,"peerUserID":3,"hasOlder":false,"messages":[{"id":7,"senderID":3,"senderNickname":"alice-1","recipientID":4,"recipientNickname":"bob-1","timestamp":"...","content":"hello bob"}]}
 > dm 3 hi alice
-< {"ok":true,"cmd":"dm","serverID":1,"peerUserID":3}
+< {"ok":true,"cmd":"dm","serverID":1,"peerUserID":3,"clientMessageID":"<hex>","encrypted":true,"queued":false}
 ```
 
 As with rooms, Alice's own echo already counts for `wait direct_message`, so she takes it with
@@ -1190,11 +1205,14 @@ grep -F '"cmd":"send"' alice.out
    started afterwards (from another copy) must list 0 straight from the server.
 
 `./dev.sh live --admin` runs `dev/admin-proof.sh` (also part of `--all`) with two headless
-clients: A becomes an admin with `make-admin.sql` and makes B an admin, and B must print
-`account_updated` `"isAdmin":true` and report it in `status` without reconnecting; A renames B
+clients: `make-admin.sql` makes A an admin while it is connected, and A must print
+`account_updated` `"isAdmin":true` and report it in `status` on that same session (#75); A makes
+B an admin, and B must print and report the same without reconnecting; A renames B
 with a lock and B's `reconnect` must sign in under the new name; A kicks B (`session_ended`
 `kicked`, no reconnect by itself, then `reconnect` works); A bans B (`session_ended` `banned`,
-B's `reconnect` gets `connect_failed` `Banned`) and unbans it; A creates a room for text and
+B's `reconnect` gets `connect_failed` `Banned`) and unbans it, and an `UPDATE users` through psql
+does the same to B's session with its own reason and lifts it again (#75); A creates a room for
+text and
 voice, B joins its voice, A makes it text-only, and B must print `voice_left` and have its next
 `voice-join` refused, both with "voice is disabled in this room"; and (protocol 23) B is refused
 a room and a role, A creates a role with `manage-rooms` and assigns it to B, B must see
@@ -1245,21 +1263,31 @@ the encryption proof) with headless clients, through the [Registration](#registr
    erin's `rooms` hold only that room, her `users` show alice but not carol or bob, bob does not
    see her, and SQL finds her restricted. Her direct message to carol is refused ("You no longer
    share a room with this person") until alice adds carol to the room; erin's `user_list` then
-   gains carol and carol receives the next message.
+   gains carol and carol receives the next message. Making the room Public revokes its code:
+   alice gets `invite_list` with it `"revoked":true`, and bob, who did not make it, gets none
+   (#164).
    7a. While erin is connected, `deploy/sql/set-restricted.sql` lifts her restriction with psql:
    erin gets `account_updated` with `isRestricted` false and `room_membership` for `#general`,
    and alice `user_updated`, without a restart (#116); restricting her again the same way
    reaches both too.
+   7b. Two requests through a code for another room: ivy's is approved while she is away, then
+   alice deletes the room. alice's `invite_list` shows the code revoked (#164), approving jack's
+   request is refused, declining it works, and ivy's next sign-in is declined by the server with
+   no account made (#115).
 8. A second server (`HAYCHAT_REGISTRATION_PROOF_PORT`, default 12346) on a database the proof
    creates and drops, in Invite only mode from the start (`set-registration-mode.sql`) and with
    `HAYCHAT_ADMIN_PUBLIC_KEY` set to boss's key: zed is told to register, boss signs in
    unrestricted, an operator code from `create-invite.sql` signs zed up, and `make-admin.sql`
    makes boss an admin.
+9. The second server again with `HAYCHAT_HANDSHAKE_IP_BURST=1` and
+   `HAYCHAT_HANDSHAKE_IP_PER_MINUTE=6` (#258): boss connects, his `reconnect` gets
+   `connect_failed` "Too many connections from your network; try again later" with
+   `"retryable":true`, and `connected` follows without another command.
 
 The proof restores the running server's registration mode when it ends, also after a failure,
-so the proofs after it find the server as it was. Step 8 needs a database role that may create
-databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh` passes
-its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
+so the proofs after it find the server as it was. Steps 8 and 9 need a database role that may
+create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh`
+passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 
 `./dev.sh live --all` runs it after the live client tests. Step 2 relies on Public rooms: a new
 account joins every Public room, and the server creates `#general` (room 1) on an empty
@@ -1420,10 +1448,18 @@ admins, below Voice. Its widget IDs take the server ID and then the user or room
 
 | Widget | Meaning |
 | --- | --- |
+| `admin-members-search`, `admin-members-clear` | The accounts' search box, and **Clear filter** while a search or filter is set (server ID only). |
+| `admin-members-role`, `admin-members-state` | The filters: a role (server, role ID; 0 "Any role", 1 "Admins") and a state (server, then 0 "Any state", 1 "Only banned", 2 "Not banned"). |
+| `admin-members-previous`, `admin-members-next` | The pager, drawn when there are more than 20 matches (server, then 0 above the list, 1 below). |
 | `admin-member-rename`, `admin-member-role`, `admin-member-kick`, `admin-member-ban` | A member's Rename…, Make admin / Remove admin, Kick… and Ban… / Unban. A disabled one draws no widget (its tooltip says why), so `click-id` on it fails. |
 | `admin-confirm-text`, `admin-confirm-lock`, `admin-confirm`, `admin-confirm-cancel` | The open confirmation under that member: its field (the new name, or the reason), Lock name (rename only, on by default), and the Rename / Kick / Ban and Cancel buttons. |
-| `admin-room-members`, `admin-room-edit`, `admin-room-delete` | A room's Members… (its Members page), Edit… (the room form) and Delete… (the room form with **Confirm delete** armed). The list holds every room on the server (`ClientAdminListRooms`, protocol 15), also those the admin is not in. |
+| `admin-room-members`, `admin-room-permissions`, `admin-room-edit`, `admin-room-delete` | A room's Members… (its Members page), Permissions… (its Permissions page; only for ManageRooms, or EditRoom in the room), Edit… (the room form) and Delete… (the room form with **Confirm delete** armed). The list holds every room on the server (`ClientAdminListRooms`, protocol 15), also those the admin is not in. |
 | `admin-room-create` | Create room… (server ID only). |
+
+Only one page of the accounts is drawn, 20 of them, so on a server with more an account is
+reached by searching for it, not by scrolling: `click-id admin-members-search 1`, `type "bob"`,
+`wait-text "1 of 40 accounts"`. A confirmation opened from a menu shows its account whatever
+page and filter are set.
 
 The server's answer to the last request ("Waiting for the server…", its sentence, or its
 refusal) is drawn under the row of the account it concerns (for example "Banned bob"), or
@@ -1460,7 +1496,8 @@ form's `admin-invite-note`, `admin-invite-expiry SERVER INDEX` (0 1 hour … 4 N
 `admin-invite-cancel`, then the code shown once with `admin-invite-copy` ("Copy"),
 `admin-invite-copy-link` ("Copy link") and `admin-invite-done`, and `admin-invite-revoke SERVER
 INVITE` per code; under **Sign-up requests** (badge text "N pending", also on the Admin heading;
-the sidebar gear reads "⚙ N"), `admin-request-approve SERVER REQUEST`, `admin-request-decline
+the sidebar gear reads "⚙ N"), `admin-requests-show SERVER N` (0 **Pending**, 1 **All**, which
+adds the decided requests, #107), `admin-request-approve SERVER REQUEST`, `admin-request-decline
 SERVER REQUEST`, then `admin-request-reason`, `admin-request-decline-confirm` and
 `admin-request-decline-cancel` (server, request); on an account row "Restricted" and
 `admin-member-unrestrict SERVER USER` ("Lift restriction"). Server settings has
@@ -1499,21 +1536,22 @@ chips ("Waiting for 1 upload to finish…", "Remove the file that could not be u
 send"). Enter sends a message with only files too.
 
 Each file of a message is a card under its text: name, "SIZE · media/type", and **Save…**
-(`room-file-save SERVER ROOM MESSAGE INDEX` / `dm-file-save SERVER USER MESSAGE INDEX`; the
-card itself is `room-file` / `dm-file`). While it saves the card shows "Saving… N%", a progress
-bar and **Cancel** (`room-file-cancel` / `dm-file-cancel`), then "Saved as NAME" or why it failed
+(`room-file-save SERVER ROOM MESSAGE INDEX` / `dm-file-save SERVER USER MESSAGE INDEX`; the card
+itself is `room-file` / `dm-file`). While it saves the card shows "Saving… N%", a progress bar
+and **Cancel** (`room-file-cancel` / `dm-file-cancel`), then "Saved as NAME" or why it failed
 ("This attachment was changed on the server", "Attachment unavailable", …). A removed file's
-card says "Attachment removed by an admin" and has no **Save…**; a message whose list was
-changed on the server shows "This message's attachments were changed on the server" instead
-of cards. Right-click a card (its name is drawn text, so `right-click "NAME"` works) for **Save…**,
-**Copy file name** and, for admins, **Remove attachment…**, which opens a confirmation with an
-optional reason: `attachment-remove-reason SERVER` (the field), `attachment-remove-confirm
-SERVER` and `attachment-remove-cancel SERVER`; it closes once the server confirmed. Admins find
-**Storage** in Server settings right after the Admin section: Used, Capacity, Free space
-("unknown" when the server cannot tell) and the accounts by usage, with
-`admin-storage-refresh SERVER`. Since protocol 29 **Removed files** follows it: one entry per
-removal, newest first (the file's name in bold with the time on its right, then "PLACE · owner
-NAME · removed by NAME", then "Reason: …" when there is one), with `admin-removals-refresh
+card says why ("Attachment removed by an admin", "This file is no longer on the server", "The
+message with this file was deleted" or "Attachment removed") and has no **Save…**; a message
+whose list was changed on the server shows "This message's attachments were changed on the
+server" instead of cards. Right-click a card (its name is drawn text, so `right-click "NAME"`
+works) for **Save…**, **Copy file name** and, for admins, **Remove attachment…**, which opens a
+confirmation with an optional reason: `attachment-remove-reason SERVER` (the field),
+`attachment-remove-confirm SERVER` and `attachment-remove-cancel SERVER`; it closes once the
+server confirmed. Admins find **Storage** in Server settings right after the Admin section:
+Used, Capacity, Free space ("unknown" when the server cannot tell) and the accounts by usage,
+with `admin-storage-refresh SERVER`. Since protocol 29 **Removed files** follows it: one entry
+per removal, newest first (the file's name in bold with the time on its right, then "PLACE ·
+owner NAME · removed by NAME", then "Reason: …" when there is one), with `admin-removals-refresh
 SERVER` and, while older entries exist, **Load more** (`admin-removals-more SERVER`). Reach it
 with `scroll-until "Reason: …"` or `scroll-until "Removed files"`.
 
@@ -1671,8 +1709,9 @@ confirmation that opens in Server settings → Admin and confirms, and bob must 
 which holds the volume slider, and mutes him for herself. Last, she edits her room to voice
 only in the room form ("This room is voice only" replaces the composer) and then to text only:
 **Join voice** disappears from its header and its menu, and bob's `rooms` must list it with
-`"roomType":1`. She opens Server settings from the rail button's menu and scrolls to the
-Admin section's rooms list. Then the access modes (protocol 15): she creates an Admin invite
+`"roomType":1`. She opens Server settings from the rail button's menu, scrolls to the
+Admin section's rooms list and opens the first room's Permissions page with its
+**Permissions…** button (#112). Then the access modes (protocol 15): she creates an Admin invite
 room from the form (`room-access 3`), invites bob from his member menu (**Invite to room…** →
 **Invite to #room**, "Added bob to #room." under the composer), and opens the room's Members
 page from its channel menu, which offers **Leave room**; bob must get `room_membership` for it
@@ -1694,13 +1733,18 @@ must find one sealed row without its text. Then the roles and registration steps
 23 and 25): before the window opens, headless erin asks to sign up with an operator code from
 `create-invite.sql` while SQL holds the server in Invite + approval mode for a moment, so her
 request waits and its ID goes into the script. alice's sidebar gear must show the approver badge
-("⚙ N"); in Server settings → Admin she makes a role with **New role…**, a name and **Create
+("⚙ N"); in Server settings → Admin she searches the accounts for bob's name in upper case
+(#70: "1 of N accounts", then "No account matches." with **Admins** on top, then **Clear
+filter**), makes a role with **New role…**, a name and **Create
 invites** (SQL must find it with that bit only), switches **Registration** to another mode and
 back (bob must print both `registration_mode` events, and the server must end in its old mode),
 makes a code with **New invite…** and **Create code** ("Copy link" is shown, then **Done**; SQL
 must find one code under her account), and, with "N pending" on **Sign-up requests**, clicks
 **Approve** on erin's request: the badge drops, the row reads "Approved", and erin, still
-connected, must print `connected` with `"registered":true` (her request is used up). Then
+connected, must print `connected` with `"registered":true` (her request is used up). She closes
+and opens Server settings again, where only pending requests are listed, and clicks **All**
+(#107): an older request that SQL made her decline must read "Declined by you · … · Reason: not
+today", and erin's must still read "Approved". Then
 the attachments (plan F4, [File Attachments](#file-attachments)): in `#general` she adds an
 8 MiB file with `attach-file` and drops a 2 GiB sparse one on the window with `drop-file`,
 which is refused before its upload and
@@ -1709,10 +1753,13 @@ the upload, types a line and clicks **Send**. bob must list the file signed with
 save it with `attach-download 1 MESSAGE 0` to a matching copy. bob uploads a 6 MiB file to
 their direct conversation (sealed) and sends it with `dm --attach`; alice opens the
 conversation, answers the save dialog with `save-path`, clicks **Save…** (the card shows its
-progress and **Cancel**) and waits for "Saved as …"; the saved file must match bob's. Then
+progress and **Cancel**) and waits for "Saved as …"; the saved file must match bob's. The
+script then deletes that blob from the server's directory and has bob save it, so the server
+finds it gone: her card must change to "This file is no longer on the server". Then
 she right-clicks her own file's card, clicks **Remove attachment…**, types a reason and
 confirms: her card shows "Attachment removed by an admin", bob must print
-`attachment_removed` for the blob, and his next `history` lists it removed. Last she opens
+`attachment_removed` for the blob, and his next `history` lists it removed, both with the kind
+`admin`. Last she opens
 Server settings and scrolls to **Storage** and then (protocol 29) to **Removed files**, which
 must list her removal with its reason. Under `--all` the Admin section is several screens
 long, so these steps reach every control with `scroll-until` rather than a fixed scroll.

@@ -1436,6 +1436,166 @@ DATABASE_ENVELOPE_V2_CHECKS ::
 	"AND conname = 'room_key_envelopes_envelope_size' " +
 	"AND pg_get_constraintdef(oid) LIKE '%12288%'))))"
 
+// Migration 23 (role changes made in the database, #75; the IDs of removed edits, #155).
+//
+// Change notifications (#75, the mechanism of migration 18; database_notifications.odin):
+//
+// - haychat_notify_row_change(): a trigger function for any row change. It sends NOTIFY on the
+//   channel named by its first argument with the value of the column named by its second, of
+//   the row as it was (UPDATE, DELETE) and as it is now (INSERT, UPDATE). PostgreSQL folds the
+//   identical notifications of one transaction.
+// - users_account_notify: 'haychat_accounts' with the account's ID when its nickname, name lock
+//   or ban changes. A changed ban_reason alone tells nobody anything, so it does not notify.
+// - user_server_roles_notify: 'haychat_accounts' with the account's ID when a role is given to
+//   it or taken away, also by the cascade of a deleted role.
+// - server_roles_notify: 'haychat_roles' with the role's ID when a role is made, changed or
+//   deleted.
+//
+// Removed edits (#155): a deleted message's edits are deleted with it, but the client message
+// IDs and chain indexes they used stay refused. They are kept in tables of their own rather
+// than as wiped rows in the edit tables, so no edit history, edit count or 100-edit cap can
+// ever count one, and nothing of the edit's content, time or order is kept.
+//
+// - chat_message_removed_edits: one row per removed room edit, with the sealed edit's chain
+//   position. direct_message_removed_edits: the same for direct messages, which have no
+//   chains. Both cascade with the message (a deleted room keeps nothing) and the sender.
+//
+// Edits of messages deleted before this migration are gone, so their IDs cannot be reserved.
+//
+// No row changes. Never edit it; append a migration instead.
+DATABASE_MIGRATION_23_DATABASE_CHANGES_SQL ::
+	"CREATE FUNCTION haychat_notify_row_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+	"IF TG_OP <> 'INSERT' THEN " +
+	"PERFORM pg_notify(TG_ARGV[0], to_jsonb(OLD) ->> TG_ARGV[1]); END IF; " +
+	"IF TG_OP <> 'DELETE' THEN " +
+	"PERFORM pg_notify(TG_ARGV[0], to_jsonb(NEW) ->> TG_ARGV[1]); END IF; " +
+	"RETURN NULL; END $$; " +
+	"CREATE TRIGGER users_account_notify " +
+	"AFTER UPDATE OF nickname, nickname_locked, banned_at ON users " +
+	"FOR EACH ROW WHEN (OLD.nickname IS DISTINCT FROM NEW.nickname " +
+	"OR OLD.nickname_locked IS DISTINCT FROM NEW.nickname_locked " +
+	"OR (OLD.banned_at IS NULL) IS DISTINCT FROM (NEW.banned_at IS NULL)) " +
+	"EXECUTE FUNCTION haychat_notify_row_id('haychat_accounts'); " +
+	"CREATE TRIGGER user_server_roles_notify " +
+	"AFTER INSERT OR UPDATE OR DELETE ON user_server_roles " +
+	"FOR EACH ROW EXECUTE FUNCTION haychat_notify_row_change('haychat_accounts', 'user_id'); " +
+	"CREATE TRIGGER server_roles_notify AFTER INSERT OR UPDATE OR DELETE ON server_roles " +
+	"FOR EACH ROW EXECUTE FUNCTION haychat_notify_row_change('haychat_roles', 'id'); " +
+	"CREATE TABLE chat_message_removed_edits (" +
+	"message_id BIGINT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE, " +
+	"sender_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, " +
+	"client_message_id BYTEA NOT NULL, " +
+	"chain_id BYTEA NULL, " +
+	"chain_index INTEGER NULL, " +
+	"PRIMARY KEY (sender_user_id, client_message_id), " +
+	"CONSTRAINT chat_message_removed_edits_client_message_id_size " +
+	"CHECK (octet_length(client_message_id) = 16), " +
+	"CONSTRAINT chat_message_removed_edits_chain_position CHECK (" +
+	"(chain_id IS NULL AND chain_index IS NULL) OR " +
+	"(chain_id IS NOT NULL AND chain_index IS NOT NULL AND octet_length(chain_id) = 16))); " +
+	"CREATE INDEX chat_message_removed_edits_by_message_id " +
+	"ON chat_message_removed_edits (message_id); " +
+	"CREATE UNIQUE INDEX chat_message_removed_edits_sender_chain_index " +
+	"ON chat_message_removed_edits (sender_user_id, chain_id, chain_index) " +
+	"WHERE chain_id IS NOT NULL; " +
+	"CREATE TABLE direct_message_removed_edits (" +
+	"message_id BIGINT NOT NULL REFERENCES direct_messages(id) ON DELETE CASCADE, " +
+	"sender_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, " +
+	"client_message_id BYTEA NOT NULL, " +
+	"PRIMARY KEY (sender_user_id, client_message_id), " +
+	"CONSTRAINT direct_message_removed_edits_client_message_id_size " +
+	"CHECK (octet_length(client_message_id) = 16)); " +
+	"CREATE INDEX direct_message_removed_edits_by_message_id " +
+	"ON direct_message_removed_edits (message_id);"
+
+// What migration 23 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_DATABASE_CHANGES_CHECKS ::
+	"('haychat_notify_row_change function', " +
+	"to_regprocedure('haychat_notify_row_change()') IS NOT NULL), " +
+	"('account and role notify triggers', (SELECT count(*) = 3 FROM pg_trigger " +
+	"WHERE NOT tgisinternal AND tgenabled <> 'D' AND " +
+	"((tgrelid = to_regclass('users') AND tgname = 'users_account_notify' " +
+	"AND tgfoid = to_regprocedure('haychat_notify_row_id()')) " +
+	"OR (tgfoid = to_regprocedure('haychat_notify_row_change()') " +
+	"AND ((tgrelid = to_regclass('user_server_roles') AND tgname = 'user_server_roles_notify') " +
+	"OR (tgrelid = to_regclass('server_roles') AND tgname = 'server_roles_notify')))))), " +
+	"('chat_message_removed_edits columns', (SELECT count(*) = 5 " +
+	"FROM information_schema.columns WHERE table_schema = current_schema() " +
+	"AND table_name = 'chat_message_removed_edits' AND column_name IN ('message_id', " +
+	"'sender_user_id', 'client_message_id', 'chain_id', 'chain_index'))), " +
+	"('direct_message_removed_edits columns', (SELECT count(*) = 3 " +
+	"FROM information_schema.columns WHERE table_schema = current_schema() " +
+	"AND table_name = 'direct_message_removed_edits' AND column_name IN ('message_id', " +
+	"'sender_user_id', 'client_message_id'))), " +
+	"('removed edits primary keys', (SELECT count(*) = 2 FROM pg_constraint " +
+	"WHERE contype = 'p' AND conrelid IN (to_regclass('chat_message_removed_edits'), " +
+	"to_regclass('direct_message_removed_edits')))), " +
+	"('removed edits checks', (SELECT count(*) = 3 FROM pg_constraint WHERE contype = 'c' " +
+	"AND conrelid IN (to_regclass('chat_message_removed_edits'), " +
+	"to_regclass('direct_message_removed_edits')) AND conname IN " +
+	"('chat_message_removed_edits_client_message_id_size', " +
+	"'chat_message_removed_edits_chain_position', " +
+	"'direct_message_removed_edits_client_message_id_size'))), " +
+	"('removed edits cascades', (SELECT count(*) = 4 FROM pg_constraint " +
+	"WHERE contype = 'f' AND confdeltype = 'c' AND conrelid IN " +
+	"(to_regclass('chat_message_removed_edits'), " +
+	"to_regclass('direct_message_removed_edits')))), " +
+	"('chat message removed edits message index', " +
+	"to_regclass('chat_message_removed_edits_by_message_id') IS NOT NULL), " +
+	"('chat message removed edits chain index index', " +
+	"to_regclass('chat_message_removed_edits_sender_chain_index') IS NOT NULL), " +
+	"('direct message removed edits message index', " +
+	"to_regclass('direct_message_removed_edits_by_message_id') IS NOT NULL)"
+
+// Migration 24 (attachment removal kinds, protocol 42, #153, #167).
+//
+// - attachments.removal_kind SMALLINT NOT NULL DEFAULT 0: why a Removed blob's file is gone
+//   (common.AttachmentRemovalKind: 0 unknown, 1 admin, 2 operator, 3 missing from storage, 4 its
+//   message was deleted), written by the statement that removes the blob.
+//   attachments_removal_kind_check holds the range and allows a kind only on a Removed row.
+//
+// Backfill of the tombstones there are, only where the cause is certain (else 0, which clients
+// show with the neutral text):
+//
+// - 4 when the row was removed in the transaction that deleted its message: both take that
+//   transaction's CURRENT_TIMESTAMP, so removed_at equals the tombstone's deleted_at. A file
+//   removed before its message was deleted has an earlier removed_at and keeps its own cause.
+// - 3 when its removal log row has no remover and the reason only the server writes (#132).
+// - 1 when its removal log row names the remover the attachment names. A message delete by an
+//   admin logs that too, but is the first case while the message row exists; a bound blob whose
+//   message row is gone (a deleted room) could be either and stays 0.
+//
+// A log row without a remover and with any other reason stays 0: deploy/sql/remove-attachment.sql
+// leaves one, but so does an admin's removal once that admin's account is deleted (ON DELETE SET
+// NULL). Uploads that were cancelled or did not match have no log row and stay 0 as well. Never
+// edit it; append a migration instead.
+DATABASE_MIGRATION_24_REMOVAL_KINDS_SQL ::
+	"ALTER TABLE attachments ADD COLUMN removal_kind SMALLINT NOT NULL DEFAULT 0, " +
+	"ADD CONSTRAINT attachments_removal_kind_check " +
+	"CHECK (removal_kind BETWEEN 0 AND 4 AND (removal_kind = 0 OR state = 3)); " +
+	"UPDATE attachments a SET removal_kind = CASE " +
+	"WHEN EXISTS (SELECT 1 FROM chat_messages m WHERE m.id = a.chat_message_id " +
+	"AND m.deleted_at = a.removed_at) OR EXISTS (SELECT 1 FROM direct_messages m " +
+	"WHERE m.id = a.direct_message_id AND m.deleted_at = a.removed_at) THEN 4 " +
+	"WHEN a.removed_by_user_id IS NULL AND EXISTS (SELECT 1 FROM attachment_removals r " +
+	"WHERE r.blob_id = a.blob_id AND r.removed_at = a.removed_at " +
+	"AND r.removed_by_user_id IS NULL AND r.reason = 'File missing from storage') THEN 3 " +
+	"WHEN (a.bound_at IS NULL OR a.chat_message_id IS NOT NULL " +
+	"OR a.direct_message_id IS NOT NULL) AND EXISTS (SELECT 1 FROM attachment_removals r " +
+	"WHERE r.blob_id = a.blob_id AND r.removed_at = a.removed_at " +
+	"AND r.removed_by_user_id = a.removed_by_user_id) THEN 1 " +
+	"ELSE 0 END WHERE a.state = 3;"
+
+// What migration 24 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_REMOVAL_KINDS_CHECKS ::
+	"('attachments removal_kind', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'attachments' " +
+	"AND column_name = 'removal_kind' AND data_type = 'smallint' AND is_nullable = 'NO' " +
+	"AND column_default LIKE '%0%')), " +
+	"('attachments removal_kind check', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('attachments') AND contype = 'c' " +
+	"AND conname = 'attachments_removal_kind_check'))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1564,6 +1724,18 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "envelope v2",
 		sql = DATABASE_MIGRATION_22_ENVELOPE_V2_SQL,
 		checks = DATABASE_ENVELOPE_V2_CHECKS,
+	},
+	{
+		version = 23,
+		name = "database changes",
+		sql = DATABASE_MIGRATION_23_DATABASE_CHANGES_SQL,
+		checks = DATABASE_DATABASE_CHANGES_CHECKS,
+	},
+	{
+		version = 24,
+		name = "attachment removal kinds",
+		sql = DATABASE_MIGRATION_24_REMOVAL_KINDS_SQL,
+		checks = DATABASE_REMOVAL_KINDS_CHECKS,
 	},
 }
 
@@ -1707,6 +1879,10 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_ENCRYPTION_KEY_BUNDLE_V2_CHECKS +
 	", " +
 	DATABASE_ENVELOPE_V2_CHECKS +
+	", " +
+	DATABASE_DATABASE_CHANGES_CHECKS +
+	", " +
+	DATABASE_REMOVAL_KINDS_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

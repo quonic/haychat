@@ -40,6 +40,7 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 		case .Encrypted, .SettingUp, .Fallback:
 			inputID := ui.idOf("dm-input", serverID, peerUserID)
 			viewComposerRefocus(state, ctx, inputID)
+			viewComposerReturnedText(state, ctx, inputID, serverID, 0, peerUserID)
 			// Files follow the conversation's encryption, the Send without encryption switch
 			// included (F4).
 			attach := buildComposerAttachmentsView(state, serverID, 0, peerUserID)

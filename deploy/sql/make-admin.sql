@@ -7,6 +7,9 @@
 --
 --   psql -v owner=NICKNAME -f make-admin.sql
 --
+-- A running server hears of it (#75, migration 23) and tells the account's connected clients, so
+-- the controls appear without reconnecting.
+--
 -- Safe to run again. It fails without changing anything when no account has that name.
 
 \set ON_ERROR_STOP on

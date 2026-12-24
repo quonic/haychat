@@ -27,6 +27,10 @@ UNREAD_COUNT_CAP :: 100
 // keys: ClientHello and ClientAuthRequest), in bytes as ENet delivers it. The router drops the
 // peer for anything larger before decoding it. Protocol 38's ClientHello is about 1.4 KB.
 PRE_AUTH_PACKET_MAX_BYTES :: 4096
+// ServerAuthFailure's sentence for a ClientHello past its network address's handshake limit
+// (#258, server/router_registration_limits.odin), followed by a disconnect. Clients treat it
+// like any failure they do not know: they retry on their own with their usual back-off.
+HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try again later"
 // Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) are 3..32 bytes.
 NICKNAME_MIN_BYTES :: 3
 NICKNAME_MAX_BYTES :: 32
@@ -149,9 +153,9 @@ ClientAuthRequestPayload :: struct {
 
 // isAdmin (protocol 8) tells the client whether the account holds the server's admin role at
 // the moment it signed in, so it can offer room management. It is a hint for the UI only: the
-// server checks the role again on every admin request. A role an admin changes from a client
-// while the account is connected arrives as ServerAccountUpdated (protocol 14); one changed
-// directly in the database shows up on the next connection.
+// server checks the role again on every admin request. A role changed while the account is
+// connected, by an admin's client (protocol 14) or in the database (#75), arrives as
+// ServerAccountUpdated.
 //
 // nickname and nicknameLocked (protocol 14): the account's name on this server, and whether an
 // admin set it. While it is locked, a sign-in keeps the account's name whatever ClientHello
@@ -454,7 +458,7 @@ MessageType :: enum {
 	ClientCreateInvite, // ClientCreateInvitePayload: CreateInvites holders
 	ServerInviteCreated, // ServerInviteCreatedPayload: the new code, the only time it is sent
 	ClientListInvites, // ClientListInvitesPayload: every code (admins) or one's own
-	ServerInviteList, // ServerInviteListPayload: answer to ClientListInvites
+	ServerInviteList, // ServerInviteListPayload: answer to ClientListInvites, or pushed (#164)
 	ClientRevokeInvite, // ClientRevokeInvitePayload: admins, or the code's creator
 	ClientListRegistrationRequests, // ClientListRegistrationRequestsPayload: approvers
 	ServerRegistrationRequests, // ServerRegistrationRequestsPayload: answer, with the count
@@ -2487,6 +2491,9 @@ DatabaseQueryRequest :: union {
 	DatabaseSharedRoomsRequest,
 	DatabaseRestrictedUsersRequest,
 	DatabaseRestrictedChangesRequest,
+	// Accounts and roles changed in the database (#75).
+	DatabaseKnownAccountsRequest,
+	DatabaseAccountChangesRequest,
 	// Attachments (protocol 26, common/attachment_protocol.odin).
 	DatabaseAttachmentRequest,
 	// Message edits and deletes (protocol 30, common/message_edits.odin).
@@ -2826,6 +2833,8 @@ DatabaseQueryResult :: union {
 	DatabaseSharedRoomsResult,
 	DatabaseRestrictedUsersResult,
 	DatabaseRestrictedChangesResult,
+	DatabaseKnownAccountsResult,
+	DatabaseAccountChangesResult,
 	DatabaseAttachmentResult,
 	DatabaseMessageChangeResult,
 	DatabaseRejectRoomKeyEnvelopeResult,
@@ -2948,15 +2957,21 @@ RoomEditRefusal :: enum u8 {
 // Protocol 24: a create of a Role room lists its members (the access roles' holders) in
 // addedUserIDs, and an edit that made a Role room's members its holders lists the accounts it
 // removed in removedUserIDs (owned).
+//
+// #164: a delete, and an edit that leaves the room Public or Role, revokes the room's invite
+// codes. revokedInviteCreatorIDs (owned) lists who made the codes it revoked, each once, with 0
+// for one made without an account (deploy/sql/create-invite.sql); it is empty when no code was
+// revoked.
 DatabaseRoomMutationResult :: struct {
-	room:           RoomSummary,
-	changed:        bool,
-	isMember:       bool,
-	addedUserIDs:   [dynamic]int,
-	notPermitted:   bool,
-	memberUserIDs:  [dynamic]int,
-	refusal:        RoomEditRefusal,
-	removedUserIDs: [dynamic]int,
+	room:                    RoomSummary,
+	changed:                 bool,
+	isMember:                bool,
+	addedUserIDs:            [dynamic]int,
+	notPermitted:            bool,
+	memberUserIDs:           [dynamic]int,
+	refusal:                 RoomEditRefusal,
+	removedUserIDs:          [dynamic]int,
+	revokedInviteCreatorIDs: [dynamic]int,
 }
 
 // How a room member statement ended (protocol 15). Applied means the rules passed (changed says
@@ -3163,6 +3178,66 @@ DatabaseRoleResult :: struct {
 	roomPermissionUserIDs: [dynamic]int,
 }
 
+// #75: what clients are told about an account and SQL can change: its name and name lock, its
+// ban, its roles and its effective server permissions. The router keeps one per account
+// (server/router_known_accounts.odin) and compares it with what the database holds. nickname and
+// roleIds (ascending) are owned.
+DatabaseAccountState :: struct {
+	userId:         int,
+	nickname:       string,
+	nicknameLocked: bool,
+	isBanned:       bool,
+	roleIds:        [dynamic]int,
+	permissions:    ServerPermissions,
+}
+
+DatabaseAccountState_deinit :: proc(account: ^DatabaseAccountState) {
+	delete(account.nickname)
+	delete(account.roleIds)
+	account^ = {}
+}
+
+// #75: every account and every role as the database has them, read when the router starts and
+// after every reconnect of the change listener. Changes nothing.
+DatabaseKnownAccountsRequest :: struct {}
+
+DatabaseKnownAccountsResult :: struct {
+	accounts: [dynamic]DatabaseAccountState,
+	roles:    [dynamic]RoleSummary,
+}
+
+// #75: accounts and roles that changed outside the router (an operator's SQL, told by the
+// database's change notifications, server/database_notifications.odin), or that a resync found
+// changed. userIds are the accounts to read again and roleIds the roles, whose holders are read
+// too; bannedUserIds the accounts of either kind the router already counts as banned. All owned,
+// distinct. The statements bring the accounts' Role room memberships in line with their roles,
+// as a ClientAdminSetUserRoles does, and take an account that is banned but not in
+// bannedUserIds out of its encrypted rooms, as a ClientAdminBanUser does (protocol 32, 33),
+// for which serverIdentityPublicKey names the server in the member logs.
+DatabaseAccountChangesRequest :: struct {
+	userIds:                 [dynamic]int,
+	roleIds:                 [dynamic]int,
+	bannedUserIds:           [dynamic]int,
+	serverIdentityPublicKey: IdentityPublicKeyBytes,
+}
+
+// One account as it is now: outcome Applied, changed true, and the fields of a Ban
+// DatabaseAdminUserResult, with banRemovals and failedRoomIDs for a ban the router did not know.
+// banReason is owned.
+DatabaseAccountChange :: struct {
+	account:   DatabaseAdminUserResult,
+	banReason: string,
+}
+
+// Everything is owned: the accounts that exist, by ID, the roles of roleIds that exist and the
+// IDs of those that do not, and the Role room memberships added and removed.
+DatabaseAccountChangesResult :: struct {
+	accounts:          [dynamic]DatabaseAccountChange,
+	roles:             [dynamic]RoleSummary,
+	deletedRoleIds:    [dynamic]int,
+	membershipChanges: [dynamic]DatabaseRoomMembershipChange,
+}
+
 // How a room permissions statement ended (protocol 24). Only Applied read or changed anything.
 DatabaseRoomPermissionsOutcome :: enum u8 {
 	Applied,
@@ -3296,6 +3371,13 @@ DatabaseRoomKeyRequestCheckResult :: struct {
 	memberUserIDs: [dynamic]int,
 }
 
+// ServerProtocolError. Protocol 42 (#137): clientMessageId names the send it refuses, copied from
+// that request: a ClientChatMessage (plaintext or sealed), a ClientDirectMessage or a
+// ClientSealedDirectMessage the session sent, so its client takes back that message and no other.
+// Zero when the error answers anything else, or a send too malformed to read an ID from. Refusals
+// of edits and deletes name their message in the text instead (messageRefusal): what they refuse
+// is a change of a stored message, which has a server ID. message is owned once decoded.
 ProtocolErrorResponse :: struct {
-	message: string,
+	message:         string,
+	clientMessageId: ClientMessageID,
 }

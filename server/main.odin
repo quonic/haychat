@@ -65,8 +65,16 @@ PendingDBRequestType :: enum {
 	// #116 (router_database_changes.odin): accounts whose restriction changed in the database,
 	// read again (no peer).
 	RestrictedChanges,
+	// #75 (router_known_accounts.odin, router_database_changes.odin): every account and role,
+	// loaded at start and at each resync, and those that changed in the database, read again
+	// (no peer).
+	LoadKnownAccounts,
+	AccountChanges,
 	Register,
 	InviteAction,
+	// #164: a session's invite list read again because a room change revoked codes in it. The
+	// session did not ask, so a failure is not answered.
+	InviteListUpdate,
 	RegistrationRequests,
 	RegistrationMode,
 	// Attachments (router_attachments.odin, protocol 26): one statement of a transfer step, the
@@ -147,16 +155,25 @@ PendingDBRequest :: struct {
 	messageID:             int,
 	messageChangePeerID:   int,
 	messageChangeAdmin:    bool,
+	// PostChatMessage and PostDirectMessage (protocol 42): the send's own client message ID, for
+	// the refusal that names it. Zero for every other request.
+	clientMessageID:       common.ClientMessageID,
 	// Register (#105): the applicant's address, and whether a sign-up request token was
 	// reserved for it (router_registration_limits.odin).
 	registrationAddress:         RegistrationAddress,
 	registrationRequestReserved: bool,
+	// RestrictedChanges and AccountChanges: the accounts and roles asked for (owned), so a read
+	// that fails is asked again (DatabaseChangesRetry, router_database_changes.odin).
+	changedUserIDs:              [dynamic]int,
+	changedRoleIDs:              [dynamic]int,
 }
 
 PendingDBRequest_deinit :: proc(request: PendingDBRequest) {
 	delete(request.name)
 	delete(request.description)
 	delete(request.recipientUserIDs)
+	delete(request.changedUserIDs)
+	delete(request.changedRoleIDs)
 	visibility := request.visibility
 	MainRouterVisibilityPayload_deinit(&visibility)
 }
@@ -190,9 +207,9 @@ RouterPeerSession :: struct {
 	registeringSince:          time.Tick,
 	registerAttempts:          int,
 	registerInFlight:          bool,
-	// #105 (router_registration_limits.odin): the peer address the sign-up limits count
-	// against, set when ENet reports the connection, and the registration mode the session
-	// was told when it started signing up.
+	// #105, #258 (router_registration_limits.odin): the peer address the sign-up and handshake
+	// limits count against, set when ENet reports the connection, and the registration mode the
+	// session was told when it started signing up.
 	peerAddress:               RegistrationAddress,
 	registrationMode:          common.RegistrationMode,
 	// Protocol 34 (#78): ClientRejectRoomKeyEnvelope's limit, at most
@@ -282,9 +299,17 @@ MainRouterState :: struct {
 	// #116: restrictedUserIDs was loaded once, so a later load (a resync after the database
 	// change listener connected) applies what differs instead of replacing it.
 	restrictedUsersLoaded:    bool,
+	// #75 (router_known_accounts.odin): what clients were last told of every account and role
+	// (owned entries), and whether it was loaded once, as for restrictedUsersLoaded.
+	knownAccounts:            map[int]common.DatabaseAccountState,
+	knownRoles:               map[int]common.RoleSummary,
+	knownAccountsLoaded:      bool,
+	// Reads of changes made in the database that failed (router_database_changes.odin).
+	databaseChangesRetry:     DatabaseChangesRetry,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
 	attachments:              RouterAttachmentState,
-	// #105 (router_registration_limits.odin): each address's sign-up buckets, in memory only.
+	// #105, #258 (router_registration_limits.odin): each address's sign-up and handshake
+	// buckets, in memory only.
 	registrationAddresses:    map[RegistrationAddress]RegistrationAddressEntry,
 	// Protocol 36 (video.odin): the video settings, streams, subscriptions and the allocator.
 	video:                    VideoRouterState,
@@ -303,6 +328,8 @@ MainRouterState_init :: proc(pm: ^ProcessManager) -> MainRouterState {
 		peerVoiceRoom           = make(map[u32]int),
 		roomLogVersions         = make(map[int]int),
 		restrictedUserIDs       = make(map[int]bool),
+		knownAccounts           = make(map[int]common.DatabaseAccountState),
+		knownRoles              = make(map[int]common.RoleSummary),
 		pendingInviteCodes      = make(map[u64]common.InviteCodeBytes),
 		attachments             = RouterAttachmentState_init(),
 		registrationAddresses   = make(map[RegistrationAddress]RegistrationAddressEntry),
@@ -341,6 +368,10 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	delete(state.pendingDatabaseRequests)
 	delete(state.roomLogVersions)
 	delete(state.restrictedUserIDs)
+	MainRouterState_clearKnownAccounts(state)
+	delete(state.knownAccounts)
+	delete(state.knownRoles)
+	DatabaseChangesRetry_deinit(&state.databaseChangesRetry)
 	MainRouterState_wipeInviteCodes(state)
 	delete(state.pendingInviteCodes)
 	delete(state.registrationAddresses)
@@ -446,6 +477,8 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .LoadRestrictedUsers &&
 		   request.requestType != .LoadVideoSettings &&
 		   request.requestType != .RestrictedChanges &&
+		   request.requestType != .LoadKnownAccounts &&
+		   request.requestType != .AccountChanges &&
 		   request.requestType != .Register &&
 		   request.requestType != .ResolveUserIdentity &&
 		   request.requestType != .Attachment &&
@@ -544,18 +577,24 @@ MainRouterState_sendPeerMessage :: proc(
 	return true
 }
 
+// clientMessageID names the message send refused (protocol 42, #137), so the client knows which
+// of the messages it is waiting for is not coming. It is only ever the ID the same session sent
+// with the request being refused, from the decoded payload or its PendingDBRequest: never one
+// from the database or another session. Zero, the default, for a refusal that answers no
+// message send.
 MainRouterState_sendProtocolError :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
 	peerID: u32,
 	message: string,
+	clientMessageID := common.ClientMessageID{},
 ) {
 	MainRouterState_sendPeerMessage(
 		pm,
 		state,
 		peerID,
 		common.MessageType.ServerProtocolError,
-		common.ProtocolErrorResponse{message = message},
+		common.ProtocolErrorResponse{message = message, clientMessageId = clientMessageID},
 	)
 }
 
@@ -699,6 +738,8 @@ MainRouterState_completeAuthentication :: proc(
 				isRestricted,
 				stored.clientIdentityPublicKey,
 				roleIDs,
+				nicknameLocked,
+				permissions,
 			)
 		}
 		return
@@ -736,6 +777,7 @@ MainRouterState_completeAuthentication :: proc(
 		&videoReceive,
 	)
 	if renamed {
+		MainRouterState_noteKnownNickname(state, userID, session.clientNickname)
 		MainRouterState_renameUserSessions(state, userID, session.clientNickname)
 	}
 	if created {
@@ -749,6 +791,8 @@ MainRouterState_completeAuthentication :: proc(
 			isRestricted,
 			session.clientIdentityPublicKey,
 			roleIDs,
+			nicknameLocked,
+			permissions,
 		)
 	}
 	if !wasOnline || renamed {
@@ -897,7 +941,13 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .RegistrationRequests,
 		     .RegistrationMode,
 		     .VideoSettings:
-			MainRouterState_sendProtocolError(pm, state, request.peerID, message)
+			MainRouterState_sendProtocolError(
+				pm,
+				state,
+				request.peerID,
+				message,
+				request.clientMessageID,
+			)
 			MainRouterState_forgetInviteCode(state, requestID)
 		case .Register:
 			// #105: a request that never reached the database made no sign-up request.
@@ -916,7 +966,9 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 					message,
 				)
 			}
-		case .VisibleRecipients, .LoadRestrictedUsers, .RestrictedChanges:
+		case .VisibleRecipients, .InviteListUpdate:
+		case .LoadRestrictedUsers, .RestrictedChanges, .LoadKnownAccounts, .AccountChanges:
+			MainRouterState_databaseChangesFailed(state, request, message)
 		case .LoadVideoSettings:
 			// The video tick asks again (MainRouterState_videoTick).
 			state.video.loadPending = false
@@ -970,6 +1022,23 @@ MainRouterState_handleClientHello :: proc(
 	peerID: u32,
 	payload: []u8,
 ) {
+	// #258: past its address's handshake limit a hello is refused before anything of it is
+	// decoded, parsed or encapsulated. Clients retry a ServerAuthFailure with this sentence on
+	// their own; some of the protocol violations below stop them until the user asks.
+	if !MainRouterState_handshakeAddressAdmits(pm, state, peerID, time.tick_now()) {
+		MainRouterState_sendAuthFailure(
+			pm,
+			state,
+			peerID,
+			common.HANDSHAKE_ADDRESS_RATE_MESSAGE,
+		)
+		if stored, storedOK := &state.peerSessions[peerID]; storedOK {
+			stored.transport.phase = .Failed
+		}
+		MainRouterState_disconnectPeer(pm, peerID)
+		return
+	}
+
 	req: common.ClientHello
 	if cbor.unmarshal(payload, &req) != nil {
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid ClientHello payload")
@@ -1232,12 +1301,24 @@ MainRouterState_handleClientChatMessage :: proc(
 
 	session, ok := MainRouterState_getPeerSession(state, peerID)
 	if !ok || !session.isAuthenticated {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated chat message")
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			"Unauthenticated chat message",
+			req.clientMessageId,
+		)
 		return
 	}
 
 	if !common.attachmentRefsAreValid(req.attachments[:], sealed = len(req.sealed) > 0) {
-		MainRouterState_sendProtocolError(pm, state, peerID, common.ATTACHMENT_REFS_INVALID_MESSAGE)
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			common.ATTACHMENT_REFS_INVALID_MESSAGE,
+			req.clientMessageId,
+		)
 		return
 	}
 	if len(req.sealed) > 0 {
@@ -1253,6 +1334,7 @@ MainRouterState_handleClientChatMessage :: proc(
 				state,
 				peerID,
 				common.SEALED_ROOM_MESSAGE_INVALID_MESSAGE,
+				req.clientMessageId,
 			)
 			return
 		}
@@ -1275,14 +1357,24 @@ MainRouterState_handleClientChatMessage :: proc(
 			state,
 			peerID,
 			request,
-			PendingDBRequest{requestType = .PostChatMessage, roomID = req.roomId},
+			PendingDBRequest {
+				requestType = .PostChatMessage,
+				roomID = req.roomId,
+				clientMessageID = req.clientMessageId,
+			},
 		)
 		return
 	}
 
 	if req.roomId <= 0 ||
 	   !common.messageContentLengthIsValid(len(req.content), len(req.attachments)) {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room chat message")
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			"Invalid room chat message",
+			req.clientMessageId,
+		)
 		return
 	}
 	// Protocol 22 (#90): a plaintext message is signed by the session's identity key, so no
@@ -1304,6 +1396,7 @@ MainRouterState_handleClientChatMessage :: proc(
 			state,
 			peerID,
 			common.ROOM_MESSAGE_SIGNATURE_INVALID_MESSAGE,
+			req.clientMessageId,
 		)
 		return
 	}
@@ -1322,7 +1415,11 @@ MainRouterState_handleClientChatMessage :: proc(
 		state,
 		peerID,
 		request,
-		PendingDBRequest{requestType = .PostChatMessage, roomID = req.roomId},
+		PendingDBRequest {
+			requestType = .PostChatMessage,
+			roomID = req.roomId,
+			clientMessageID = req.clientMessageId,
+		},
 	)
 }
 
@@ -1889,13 +1986,20 @@ MainRouterState_databaseFailed :: proc(
 	peerID: u32,
 	response: common.DatabaseQueryResponse,
 	resultOK: bool,
+	clientMessageID := common.ClientMessageID{}, // the message send that failed, if it is one
 ) -> bool {
 	if !response.success {
-		MainRouterState_sendProtocolError(pm, state, peerID, response.message)
+		MainRouterState_sendProtocolError(pm, state, peerID, response.message, clientMessageID)
 		return true
 	}
 	if !resultOK {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Unexpected database result")
+		MainRouterState_sendProtocolError(
+			pm,
+			state,
+			peerID,
+			"Unexpected database result",
+			clientMessageID,
+		)
 		return true
 	}
 	return false
@@ -1946,6 +2050,8 @@ MainRouterState_handleDatabaseResult :: proc(
 					identity.isRestricted,
 					request.identityPublicKey,
 					identity.roleIds[:],
+					identity.nicknameLocked,
+					identity.permissions,
 				)
 			}
 			return
@@ -2033,38 +2139,28 @@ MainRouterState_handleDatabaseResult :: proc(
 			roomList.rooms[:],
 		)
 	case .PostChatMessage:
+		// Every refusal names the message it answers (protocol 42).
 		posted, postedOK := response.result.(common.DatabasePostRoomChatMessageResult)
-		if MainRouterState_databaseFailed(pm, state, request.peerID, response, postedOK) {
-			return
-		}
-		if !posted.isMember {
-			MainRouterState_sendProtocolError(pm, state, request.peerID, "Not a room member")
-			return
-		}
-		if posted.encryptedRoom {
-			MainRouterState_sendProtocolError(
-				pm,
-				state,
-				request.peerID,
-				common.ENCRYPTED_ROOM_CHAT_MESSAGE,
-			)
-			return
-		}
-		if posted.chatDisabled {
-			MainRouterState_sendProtocolError(pm, state, request.peerID, CHAT_DISABLED_MESSAGE)
-			return
-		}
-		if posted.sendDenied {
-			MainRouterState_sendProtocolError(
-				pm,
-				state,
-				request.peerID,
-				common.ROOM_SEND_NOT_PERMITTED_MESSAGE,
-			)
+		if MainRouterState_databaseFailed(
+			pm,
+			state,
+			request.peerID,
+			response,
+			postedOK,
+			request.clientMessageID,
+		) {
 			return
 		}
 		refusal := ""
 		switch {
+		case !posted.isMember:
+			refusal = "Not a room member"
+		case posted.encryptedRoom:
+			refusal = common.ENCRYPTED_ROOM_CHAT_MESSAGE
+		case posted.chatDisabled:
+			refusal = CHAT_DISABLED_MESSAGE
+		case posted.sendDenied:
+			refusal = common.ROOM_SEND_NOT_PERMITTED_MESSAGE
 		case posted.notEncrypted:
 			refusal = common.SEALED_ROOM_MESSAGE_NOT_ENCRYPTED_MESSAGE
 		case posted.staleEpoch:
@@ -2077,7 +2173,13 @@ MainRouterState_handleDatabaseResult :: proc(
 			refusal = common.ROOM_MESSAGE_DUPLICATE_MESSAGE
 		}
 		if len(refusal) > 0 {
-			MainRouterState_sendProtocolError(pm, state, request.peerID, refusal)
+			MainRouterState_sendProtocolError(
+				pm,
+				state,
+				request.peerID,
+				refusal,
+				request.clientMessageID,
+			)
 			return
 		}
 		chatPayload := common.ServerChatMessagePayload {
@@ -2276,6 +2378,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			},
 		)
 		MainRouterState_sendAdminRoomChanged(pm, state, request.roomID, .Edited)
+		MainRouterState_refreshInviteLists(pm, state, mutation.revokedInviteCreatorIDs[:])
 	case .ListEditRoomRecipients:
 		members, membersOK := response.result.(common.DatabaseRoomMemberListResult)
 		if MainRouterState_databaseFailed(pm, state, request.peerID, response, membersOK) {
@@ -2361,6 +2464,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			}
 		}
 		MainRouterState_sendAdminRoomChanged(pm, state, request.roomID, .Deleted)
+		MainRouterState_refreshInviteLists(pm, state, mutation.revokedInviteCreatorIDs[:])
 	case .RoomMemberAction:
 		MainRouterState_handleRoomMemberActionResult(pm, state, request, response)
 	case .AdminListRooms:
@@ -2406,13 +2510,19 @@ MainRouterState_handleDatabaseResult :: proc(
 	case .VisibleRecipients:
 		MainRouterState_handleVisibleRecipientsResult(pm, state, request, response)
 	case .LoadRestrictedUsers:
-		MainRouterState_handleRestrictedUsersResult(pm, state, response)
+		MainRouterState_handleRestrictedUsersResult(pm, state, request, response)
 	case .RestrictedChanges:
-		MainRouterState_handleRestrictedChangesResult(pm, state, response)
+		MainRouterState_handleRestrictedChangesResult(pm, state, request, response)
+	case .LoadKnownAccounts:
+		MainRouterState_handleKnownAccountsResult(pm, state, request, response)
+	case .AccountChanges:
+		MainRouterState_handleAccountChangesResult(pm, state, request, response)
 	case .Register:
 		MainRouterState_handleRegisterResult(pm, state, request, response)
 	case .InviteAction:
 		MainRouterState_handleInviteResult(pm, state, request, response)
+	case .InviteListUpdate:
+		MainRouterState_handleInviteListUpdateResult(pm, state, request, response)
 	case .RegistrationRequests:
 		MainRouterState_handleRegistrationRequestsResult(pm, state, request, response)
 	case .RegistrationMode:
@@ -2583,6 +2693,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 	defer MainRouterState_deinit(&routerState)
 	// Protocol 25 (D17): which accounts are restricted, before presence goes out.
 	MainRouterState_loadRestrictedUsers(pm, &routerState)
+	MainRouterState_loadKnownAccounts(pm, &routerState)
 	// Protocol 36 (V20): the stored video settings, before any sign-in is answered (the
 	// database worker answers in order).
 	MainRouterState_videoLoadSettings(pm, &routerState)
@@ -2641,7 +2752,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 		if time.tick_since(lastRegistrationSweep) >= time.Second {
 			lastRegistrationSweep = time.tick_now()
 			MainRouterState_expireRegisteringSessions(pm, &routerState, lastRegistrationSweep)
-			// #105: forget addresses whose sign-up buckets are full again.
+			// #105, #258: forget addresses whose buckets are full again.
 			MainRouterState_pruneRegistrationAddresses(
 				&routerState,
 				registrationLimitsFromConfig(pm.config),
@@ -2653,6 +2764,8 @@ mainLoop :: proc(pm: ^ProcessManager) {
 		MainRouterState_attachmentsTick(pm, &routerState, time.tick_now())
 		// Video (protocol 36): the allocator once a second, rate-limited sends in between.
 		MainRouterState_videoTick(pm, &routerState, MainRouterState_videoNow(&routerState))
+		// #75: reads of changes made in the database that failed are asked again.
+		MainRouterState_databaseChangesTick(pm, &routerState, time.tick_now())
 
 		if time.since(lastStatusLog) >= SERVER_STATUS_LOG_INTERVAL {
 			mainLogStatus(pm, &routerState)

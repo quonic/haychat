@@ -21,6 +21,7 @@ RoomCache :: struct {
 	// Ordered by message ID. Sealed messages (protocol 19) hold their opened text in content.
 	messages:             [dynamic]RoomMessageEntry,
 	draft:                [dynamic]u8, // Client-local, edited in place by the chat input
+	draftReturned:        DraftReturned, // Refused messages at its front (sent_messages.odin)
 	initialHistoryLoaded: bool,
 	isLoadingHistory:     bool,
 	oldestMessageID:      int,
@@ -47,6 +48,8 @@ ServerRoomCache :: struct {
 	// Rooms' grants and access roles from ServerAdminRoomPermissions (protocol 24,
 	// room_permissions.odin), for the Permissions page and a Role room's edit form.
 	roomGrants:        [dynamic]RoomGrants,
+	// What this session asked about rooms' grants and still has to hear.
+	roomGrantsWaits:   [dynamic]RoomGrantsWait,
 }
 
 State :: struct {
@@ -154,6 +157,9 @@ State :: struct {
 	// a random chain key, so the live proof has a forged forward to reject).
 	roomChainNowOverrideMS:         i64,
 	roomChainForgeForwards:         bool,
+	// Signed room messages and direct messages in flight (sent_messages.odin, protocol 42):
+	// what a refusal gives back to the draft.
+	sentMessages:                   [dynamic]SentMessage,
 	// Each server's roles (roles.odin, protocol 23).
 	serverRoles:                    [dynamic]ServerRoleCache,
 	// Registration (protocol 25, #43 G2, registration.odin): each server's invites and sign-up
@@ -332,6 +338,7 @@ State_deinit :: proc(state: ^State) {
 	State_e2eeDeinit(state)
 	State_roomLogDeinit(state)
 	State_roomChainsDeinit(state)
+	State_sentMessagesDeinit(state)
 	delete(state.directNotes)
 	state^ = {}
 }

@@ -26,6 +26,12 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   `PRE_AUTH_PACKET_MAX_BYTES` (4096 bytes) and drops the peer with "Handshake packet too
   large". A `ClientHello` is about 1.4 KB (1380 bytes with a 10-byte name), so ENet sends it,
   and the 1.37 KB `ServerHello`, as two fragments.
+- **Handshake rate.** Each `ClientHello` takes a token from its network address's bucket
+  (#258, no protocol change). With none left the server answers `ServerAuthFailure` "Too many
+  connections from your network; try again later" and disconnects, before it decodes the hello
+  or does any key exchange work. Clients retry it by themselves with their usual back-off, as
+  any failure that is not about their key, name or version
+  ([server-configuration.md](server-configuration.md#handshake-limit)).
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
@@ -103,6 +109,7 @@ version below therefore needs clients and servers rebuilt together.
 | 39 | Encryption key bundle version 2 (#246, post-quantum plan Q2, [below](#encryption-key-bundle-version-2-protocol-39)): `ClientPublishEncryptionKey` and `UserKeyBundle` carry `kemAlgorithm` (1, ML-KEM-768) and `kemPublicKey` (1184 bytes) beside the X25519 key, under one signature (domain `"haychat-e2ee-encryption-key-v2"`); the server refuses a bundle without an ML-KEM key ("Invalid encryption key") and serves only version 2 bundles (a version 1 row reads as no key), with schema migration 21 (`user_encryption_keys.kem_algorithm`, `kem_public_key`). Nothing was sealed with ML-KEM until protocol 40. Version 38 is the hybrid transport (Q1) |
 | 40 | Sealed envelope version 2 (#247, post-quantum plan Q3, [below](#sealed-envelope-version-2-protocol-40)): every new direct message, sealed edit, SenderKey distribution, `RoomKeyForward` and voice key is a version 2 envelope, a signed core plus one hybrid ML-KEM-768 + X25519 wrap (1144 bytes) per recipient whose pin has an ML-KEM key; members without one get no wrap. The server refuses version 1 uploads, checks each wrap against the core's signed directory without any key, and delivers room key and voice key envelopes split: `RoomKeyEnvelope.wrap` and `ServerVoiceKeyPayload.wrap` carry the recipient's own wrap beside the core. Schema migration 22 (`room_key_envelope_wraps`, direct message envelopes up to 16 KiB, room key cores up to 12 KiB). No new message type. Stored version 1 envelopes keep opening |
 | 41 | Video limits and layers (#231, #233, in [Video](#video-protocol-36)): `ServerAuthSuccess.videoSession` (`VideoSessionLimits{maxPacketsPerSecond, maxKbps}`, the relay's per-session caps) and `VideoStreamInfo.temporalLayers` in `ServerVideoStreams`. No new message type and no schema migration |
+| 42 | Why a file was removed (#153, #167, [below](#why-a-file-was-removed-protocol-42)): `AttachmentRemovalKind` in `AttachmentRef.removalKind`, `ServerAttachmentRemoved.kind` and `ServerAttachmentRefused` (`removed`, `removalKind`), with schema migration 24 (`attachments.removal_kind`). The refusal of a message names it (#137, [below](#refused-messages-protocol-42)): `ServerProtocolError.clientMessageId`. No new message type |
 | 43 | Key digests and outdated accounts (#259, #260, [below](#key-digests-and-outdated-accounts-protocol-43)): `ClientFetchUserKeyDigests{userIds}` and `ServerUserKeyDigests{digests, missingUserIds, outdatedUserIds}` (wire values 247 and 248), so a sign-in no longer downloads every pinned bundle; `ServerUserKeys.outdatedUserIds`, the accounts with only a version 1 bundle (in `missingUserIds` before); and `UserSummary.encryptionKey` (`EncryptionKeyStatus`: None 0, Outdated 1, Current 2) in place of `hasEncryptionKey`. No schema migration |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
@@ -154,7 +161,9 @@ conversation's readers download them.
   offset}` is answered by `ServerAttachmentDownloadBegin{blobId, size, offset}`, and
   `ClientAttachmentCancel{blobId}` stops an upload (for good: it becomes a tombstone) or a
   download, with no answer. Every refusal is `ServerAttachmentRefused{requestId, blobId,
-  message}` (the sentences are under [Attachment lifecycle](#attachment-lifecycle)).
+  message, removed, removalKind}` (the sentences are under [Attachment
+  lifecycle](#attachment-lifecycle); `removed` and `removalKind`, protocol 42, are set when a
+  download is refused or ended because the file was removed).
   `ServerAttachmentDownloadBegin` carries no hash: the downloading client checks the one in the
   signed or sealed message. Since protocol 27 an upload to a room
   needs AttachFiles too ("You cannot attach files in this room"), and a download is allowed to
@@ -246,7 +255,7 @@ role in the statement that reads or changes, so a holder of every other permissi
   answer is `ServerAdminActionResult{action = RemoveAttachment (11), userId = the owner,
   blobId}`.
 - **Who hears.** `ServerAttachmentRemoved{blobId, roomId, senderId, recipientId,
-  chatMessageId, directMessageId}` goes to every
+  chatMessageId, directMessageId, kind}` goes to every
   session of each account that may read the message: a room message's members who may read
   its history (a From join member who joined after the message hears nothing), both sides of a
   direct message, and the owner of a blob no message lists. For a room message `roomId` is the
@@ -255,10 +264,12 @@ role in the statement that reads or changes, so a holder of every other permissi
   `chatMessageId` or `directMessageId` is the message the file was on (both 0 for an unbound
   blob), so a client marks that entry without scanning its caches; it scans only when both are
   0. Clients mark the file removed wherever they show it. The restricted-account rules hide this
-  from nobody who could already read the message.
+  from nobody who could already read the message. `kind` (protocol 42) says
+  [why](#why-a-file-was-removed-protocol-42).
 - **Downloads.** Every running download of the blob ends with `ServerAttachmentRefused{blobId,
-  "Attachment removed by an admin"}`. A later download by a reader of the message is refused
-  with the same sentence, and by anyone else with "Attachment not found".
+  "Attachment removed by an admin", removed, removalKind}`. A later download by a reader of the
+  message is refused the same way, and by anyone else with "Attachment not found". A file
+  removed for another reason is refused with that reason's sentence.
 - **Quota.** A tombstone counts toward no quota, capacity or `ServerAuthSuccess.attachments
   .usedBytes`; it still counts toward the hourly upload limit for the hour after its upload.
 - **Usage.** `ClientAdminAttachmentUsage{}` is answered by `ServerAdminAttachmentUsage{usedBytes,
@@ -268,11 +279,11 @@ role in the statement that reads or changes, so a holder of every other permissi
   server could not read it), and the top 100 accounts by those bytes as
   `AttachmentAccountUsage{userId, bytes, count}`, largest first.
 - **Removal without a client.** `deploy/sql/remove-attachment.sql` makes the same tombstone
-  (with no `removed_by_user_id`, and since protocol 29 a removal log row with no admin and an
-  optional `-v reason=...`) but cannot reach the server: the server's hourly pass deletes
-  the files of the newest bound tombstones again (and cuts off a download of one), its startup
-  scan deletes every Removed blob's file, and clients see the file as removed on their next
-  history fetch. `deploy/sql/attachment-usage.sql` shows the usage. See `deploy/README.md`.
+  (with no `removed_by_user_id`, kind Operator, and since protocol 29 a removal log row with no
+  admin and an optional `-v reason=...`) but cannot reach the server: the server's hourly pass
+  deletes the files of the newest bound tombstones again (and cuts off a download of one), its
+  startup scan deletes every Removed blob's file, and clients see the file as removed on their
+  next history fetch. `deploy/sql/attachment-usage.sql` shows the usage. See `deploy/README.md`.
 
 ### Attachment removal log (protocol 29)
 
@@ -298,6 +309,35 @@ Issue #138. Admins see past removals and their reasons in the client.
   directMessageId, name}` has `removedByUserId` 0 for a removal made in SQL, `removedAt` as
   PostgreSQL `timestamptz` text, `roomId` 0 for a direct message or a deleted room, and `name`
   empty for an encrypted file or one never sent.
+
+### Why a file was removed (protocol 42)
+
+Issues #153 and #167. Up to protocol 41 every removed file read "Attachment removed by an
+admin", also one the server had lost and one whose message was deleted.
+
+- **The kind.** `AttachmentRemovalKind` is a `u8` with fixed values. The statement that makes a
+  blob a tombstone stores it with the row (`attachments.removal_kind`), and nothing changes it
+  afterwards.
+
+  | Value | Kind | Set by | What clients show |
+  | --- | --- | --- | --- |
+  | 0 | Unknown | cancelled and mismatched uploads, and tombstones from before protocol 42 whose cause is not certain | Attachment removed |
+  | 1 | Admin | an admin's removal | Attachment removed by an admin |
+  | 2 | Operator | `deploy/sql/remove-attachment.sql` | Attachment removed |
+  | 3 | Missing | a download that found the file gone from the server's storage (#132) | This file is no longer on the server |
+  | 4 | MessageDeleted | the deletion of the message with the file, by its author, an admin or `deploy/sql/delete-v1-history.sql` | The message with this file was deleted |
+
+- **Where it travels.** In `ServerAttachmentRemoved.kind`, in `AttachmentRef.removalKind` next to
+  `removed` (history pages, the conversation list), and in `ServerAttachmentRefused.removalKind`
+  with `removed` set. Clients take the sentence from the kind (`common.attachmentRemovedMessage`)
+  in all three, so a card reads the same live, after a history fetch and when a save is refused.
+- **Not signed.** Like `removed`, the kind is the server's word: no signature or seal covers it,
+  so a message with a removed file still verifies. It means nothing while `removed` is false.
+- **Newer servers.** A value a client does not know decodes and shows the neutral sentence.
+- **Older tombstones.** Migration 24 fills in what the database proves: MessageDeleted when the
+  message was deleted in the same transaction, Missing for the server's own removal log entry,
+  Admin when the log names the admin. A log entry with no admin and any other reason stays
+  Unknown: the SQL helper leaves one, but so does an admin whose account was deleted since.
 
 ### Attachment lifecycle
 
@@ -350,8 +390,9 @@ Issue #138. Admins see past removals and their reasons in the client.
   `ServerAttachmentRemoved` (with the message's ID); the removal log gets a row with no admin
   and the reason "File missing from storage", which admins see under Server settings → Removed
   files (removed by "an operator"); and later downloads are refused at the check without a disk
-  read. No message or field is new: clients show the card as "Attachment removed by an admin",
-  as for every removal. Two guards keep a volume that did not mount from turning many rows into
+  read. The tombstone's kind is Missing (protocol 42), so clients show the card as "This file is
+  no longer on the server"; the download that found out is still answered "Attachment not
+  found". Two guards keep a volume that did not mount from turning many rows into
   tombstones at once; when one holds, nothing is marked, the download is still "Attachment not
   found", and the row stays as it is for the next download to try again:
   - **The blob directory looks absent or incomplete:** `blobs/` is missing, unreadable or
@@ -401,7 +442,8 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   in a direct conversation the restricted-account rule and, sealed, the recipient's current
   key. The message must be the author's, not deleted, and one the author can still read (the
   From join cut). A client message ID or chain index the sender used before, for a message or an
-  edit, is refused, and so is a new message reusing an edit's.
+  edit, is refused, and so is a new message reusing an edit's, also after the edit was deleted
+  with its message (#155, below).
 - **Deletes.** `ClientDeleteRoomMessage{roomId, messageId, originalClientMessageId,
   signature}`: the author signs (`signRoomMessageDelete`), in encrypted rooms too, and needs
   only to be able to read the message; a zero signature asks for an admin's moderation delete
@@ -409,10 +451,15 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
   `ClientDeleteDirectMessage{peerUserId, messageId, originalClientMessageId, signature}`: only
   the sender, always signed (`signDirectMessageDelete`). A delete erases the content, sealed
   bytes, signature and every edit (D7); the tombstone keeps the ID, sender, time, client message
-  ID and chain position, so replay checks still hold. Its files become Removed tombstones in the
-  same statement (D8): their downloads end with "Attachment removed by an admin", the files are
-  deleted, and every reader hears `ServerAttachmentRemoved` for each before the tombstone. An
-  admin's delete also writes the files to the removal log (reason "Message deleted").
+  ID and chain position, so replay checks still hold. The client message IDs and chain
+  positions of its edits stay reserved in tables of their own
+  (`chat_message_removed_edits`, `direct_message_removed_edits`, schema migration 23, #155),
+  which hold nothing else, so they appear in no edit history or count; edits deleted before
+  that migration left no IDs to reserve. Its files become Removed tombstones in the
+  same statement (D8), kind MessageDeleted: their downloads end with "The message with this file
+  was deleted", the files are deleted, and every reader hears `ServerAttachmentRemoved` for each
+  before the tombstone. An admin's delete also writes the files to the removal log (reason
+  "Message deleted").
 - **Notices.** `ServerRoomMessageEdited{roomId, messageId, senderId, editCount, edit}` and
   `ServerRoomMessageDeleted{roomId, messageId, senderId, deletion}` go to every session of each
   account that may read the message (room members past the From join cut) and to the admin who
@@ -454,6 +501,42 @@ leaves a tombstone with the same ID, so history pagination and read markers stay
 The server can still withhold edits, reorder them, show an older version as the latest, or
 delete a message and show it as "Removed by the server". It cannot forge an edit or an author's
 delete, or move either to another message.
+
+## Refused messages (protocol 42)
+
+Issue #137. `ServerProtocolError{message, clientMessageId}` answers a request the server refused.
+It used to carry only the sentence, so a client with several messages in flight could not tell
+which one it was about.
+
+- **The field.** When the refused request is a new message (`ClientChatMessage`, plaintext or
+  sealed, `ClientDirectMessage` or `ClientSealedDirectMessage`), `clientMessageId` repeats the 16
+  bytes that request carried, whatever the reason: a bad signature, a missing permission, "Room
+  key is out of date", files that cannot be bound, or a database failure. It is zero when the
+  refused request is anything else (a fetch, an admin action, an edit or delete, a room key
+  envelope), when the message carried no ID and when its payload did not decode. A refusal goes
+  only to the session that sent the request, so a client never hears an ID it did not send.
+- **Clients.** A refusal that names a message is about that message alone. The client puts its
+  text back in the draft of its room or conversation, in front of what was typed since and after
+  messages returned before it, with its files as chips, and shows the reason; other messages in
+  flight and other requests go on. A message stops being in flight with its own echo, its
+  refusal, or the end of the connection. One in flight when the connection ends is not returned,
+  because the server may have stored it.
+- **"Room key is out of date".** The room's member log moved on while sealed messages were on
+  their way. The server handles a session's messages in order, so it refuses the later ones of
+  that epoch too: the client queues the named message and the later ones, fetches the log, and
+  sends them again on a new chain with new client message IDs. The refusals of the later ones
+  then name messages that are no longer in flight and change nothing.
+- **Duplicates.** "Duplicate room message" and "Duplicate message edit" mean the server has seen
+  the client message ID or the position on the sender chain before, so the client's count of used
+  positions cannot be trusted. It drops the chain it sealed the message on, and what it sends
+  next, the returned message included, goes on a new chain. No other refusal ends a chain, and
+  the position of a refused message is never used again.
+- **Refusals without a message** keep their older meaning: the client clears the requests that
+  were waiting. "Room key is out of date" and "Invalid room key envelope" without a message can
+  only answer a room key envelope, and do not say which. A client distributes a chain before it
+  sends a message on it, so they concern only what waits in the rooms whose chain is being
+  distributed: it waits for a new chain in the first case and goes back to the draft in the
+  second. Messages in flight, in those rooms or in others, stay in flight, so none is sent twice.
 
 ## Roles and server permissions (protocol 23)
 
@@ -509,8 +592,10 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#room-permissions)
   permissions loses its grant), refuses a grant to an unknown or the built-in role ("Invalid
   role request") and any bit added or taken away that the requester may not grant ("You cannot
   grant a room permission you do not hold"; ManageRooms may grant SendMessages, SpeakInVoice,
-  EditRoom, AttachFiles, ShareCamera and ShareScreen). Both are answered by `ServerAdminRoomPermissions{roomId, everyone, roles,
-  accessRoleIds, myPermissions}`.
+  EditRoom, AttachFiles, ShareCamera and ShareScreen). Both are answered by
+  `ServerAdminRoomPermissions{roomId, everyone, roles, accessRoleIds, myPermissions}` with the
+  room's grants after the request, so an applied set is answered with exactly the grants it
+  set. The answers come in the order of the requests; nothing in one says which it answers.
 - Checks: a message (plaintext or sealed) needs SendMessages ("You cannot send messages in this
   room"). A voice join needs only membership; without SpeakInVoice the relay drops the session's
   frames (the `[Status]` counter `voice_drops_no_speak_permission`). Adds and removals need
@@ -550,9 +635,17 @@ with `ClientAdminListRooms`, also rooms they are not in, and so get no room even
   fetches them (`ClientAdminFetchRoomPermissions`), so each recipient reads only what the server
   lets it read. A client fetches the list once more when a change arrives while a fetch is out,
   takes a deleted room off its lists at once, and closes an Edit form open on an edited room (as
-  `ServerEditRoom` does for members). A Permissions page without unsaved changes takes the new
-  grants; one with unsaved changes keeps them and says "Someone else changed these permissions.
-  Saving replaces their change with yours."
+  `ServerEditRoom` does for members).
+- The event says neither who changed the grants nor what they were, and the requester of a
+  change gets it like everyone, after its `ServerAdminRoomPermissions`. A Permissions page
+  therefore fetches the grants on every event and compares: unchanged ones (its own save, an
+  edit of the room) leave it alone, changed ones replace what it shows, with "Changed by another
+  manager. Reloaded." when that drops unsaved changes. A save waits for every fetch of the
+  room's grants that is out, whatever asked for it. A `ServerProtocolError` does not say which
+  request it answers, so a page waiting for grants asks for them once more after one.
+  `ClientAdminSetRoomPermissions` carries no expected version, so a save that crosses another
+  one still replaces it; the event arriving before the save's own answer tells the page, which
+  says so.
 - The events members already get (`ServerEditRoom`, `ServerDeleteRoom`,
   `ServerRoomMembershipChanged`, a fresh `ServerListRooms`) are unchanged; a manager who is a
   member gets both.
@@ -619,6 +712,10 @@ D7-D19). The rules in user terms are in
   `ClientListInvites` (every code for admins, one's own otherwise) → `ServerInviteList{invites}`;
   `ClientRevokeInvite{inviteId}` (admins any, others their own) → `ServerAdminActionResult
   {RevokeInvite 7, inviteId}`. A use is counted when a sign-up or a request is accepted.
+  Deleting a room, or an edit that leaves it Public or Role, revokes the room's codes in the
+  same statement (#164, no protocol change), and turning the room back later does not bring
+  them back. The server then sends `ServerInviteList`, unasked, to every session that may list
+  one of those codes: admins, and the CreateInvites holders who made them.
 - **Requests (D14, D18):** in Invite + approval mode a valid code without skip approval makes a
   request (one per key). `ClientListRegistrationRequests{includeDecided}` (ApproveRegistrations)
   → `ServerRegistrationRequests{requests, pendingCount}`; an approver's client sends it after
@@ -859,7 +956,12 @@ recording of today's traffic stays closed to a later quantum computer unless bot
   envelope (version 1: `400 + 56n` of the whole envelope); a direct message envelope grows from
   about 0.5 KB to 2.8 KB. Measurements are in [e2ee-measurements.md](e2ee-measurements.md#q3-envelope-v2).
 - **History.** Envelopes stored before protocol 40 stay version 1 and keep opening; nothing
-  re-seals them.
+  re-seals them. An operator who does not want to keep them can delete them with
+  [`deploy/sql/delete-v1-history.sql`](../deploy/sql/delete-v1-history.sql) (#257): version 1
+  direct messages, and the sealed room messages whose chain has no envelope left once the
+  version 1 `room_key_envelopes` are gone, become tombstones with no deleter and no signature,
+  so clients show "Removed by the server"; sealed edits of the same age go, their IDs reserved
+  as after any delete ([deploy/README.md](../deploy/README.md#deleting-encrypted-history-from-before-protocol-40)).
 
 ## Encrypted direct messages (protocol 17)
 
@@ -877,14 +979,14 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
   message waits ("Setting up encryption…") and goes out as soon as the key arrives.
 - **The server.** `ClientSealedDirectMessage` carries the recipient, the client message ID and
   the envelope (at most 8192 bytes; 16 KiB and version 2 only since protocol 40). The server
-  checks its structure, then verifies its
-  signature (`verifyDirectMessageEnvelope`) against the session's identity key and the
-  recipient's identity key from its database, and stores it byte for byte with an empty
-  content, only while the recipient still has that key. It refuses an envelope that does not
-  verify ("Invalid encrypted direct message") and a client message ID the sender used before
-  ("Duplicate direct message"). The stored message goes to every session of both users as
-  `ServerSealedDirectMessage`; history pages and the conversation list carry the envelope, and
-  the sender reads its own messages through its own wrap.
+  checks its structure, then verifies its signature (`verifyDirectMessageEnvelope`) against the
+  session's identity key and the recipient's identity key from its database, and stores it byte
+  for byte with an empty content, only while the recipient still has that key. It refuses an
+  envelope that does not verify ("Invalid encrypted direct message") and a client message ID the
+  sender used before ("Duplicate direct message"); a refusal names its message ([Refused
+  messages](#refused-messages-protocol-42)). The stored message goes to every session of both
+  users as `ServerSealedDirectMessage`; history pages and the conversation list carry the
+  envelope, and the sender reads its own messages through its own wrap.
 - **Opening.** A client opens an envelope only with the pinned identity key of its sender (its
   own for its own messages) and its own encryption key. One that does not open shows "This
   message could not be decrypted" and is never retried with another key. One whose sender is
@@ -1160,13 +1262,14 @@ protocol 20 ([below](#full-history-in-encrypted-rooms-protocol-20)).
 - **Messages.** A sealed message is `common/e2ee.odin`'s `SealedRoomMessage` in
   `ClientChatMessagePayload.sealed` with an empty `content` and a random `clientMessageId`: the
   epoch, chain ID and index, the body sealed with the message key, and the sender's signature
-  over the AAD (this server, the room, the sender, the chain position and the client message
-  ID) and the bytes. The server checks the structure and the signature, membership, and that
-  the epoch is the room's current log version; a stale one is refused with "Room key is out of
+  over the AAD (this server, the room, the sender, the chain position and the client message ID)
+  and the bytes. The server checks the structure and the signature, membership, and that the
+  epoch is the room's current log version; a stale one is refused with "Room key is out of
   date", and the client then fetches the member log, starts a chain in the new epoch and sends
-  again. Every removal therefore takes effect at the server: nothing sent after it is sealed to
-  the removed member. The server stores the bytes unchanged and serves them in history, which
-  for a From join member starts when they joined.
+  again (the refusal names its message, see [Refused
+  messages](#refused-messages-protocol-42)). Every removal therefore takes effect at the server:
+  nothing sent after it is sealed to the removed member. The server stores the bytes unchanged
+  and serves them in history, which for a From join member starts when they joined.
 - **Receiving.** A client opens a distribution only when its verified log shows the sender as
   a member of that epoch, with the sender's pinned identity key, and keeps the chain key in its
   [key store](client-configuration.md#key-store). The key store is a cache: `ClientFetchRoomKeys`
@@ -1463,8 +1566,8 @@ camera and one screen stream.
   scaled the targets, the streams the budget lowered and how many of them sit at their floor,
   and the video bytes the relay sent in the last second the router measured, in kbps. Only
   admins may ask (refused with "Admin permission required"); the answer comes from the router's
-  memory, so the check is the session's permissions, which a role change made from a client
-  updates at once and one made in SQL at the next sign-in. A client checks the counts are
+  memory, so the check is the session's permissions, which a role change updates at once, made
+  from a client or in SQL (#75). A client checks the counts are
   consistent (`common.videoLoadIsValid`) and treats anything else as a protocol error. HayChat
   clients ask when Server settings opens on an admin's server and every 2 seconds while it stays
   open.
