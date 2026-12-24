@@ -15,6 +15,7 @@ The round's result, every budget with its outcome, is [After (protocol 40)](#aft
 | `client.testKeyStoreBench` | Key store save (encode, write, rename), encode alone and load with 100 and 1000 pins. Since Q2 (#246) it runs the real format 5 code: pins without an ML-KEM digest (what a format 4 file holds) and pins with one, plus "Fill", parsing and checking every pin's ML-KEM key against its digest as a sign-in's fetch does (the baseline below projected format 5 with full keys) | `HAYCHAT_CRYPTO_BENCH=1 odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testKeyStoreBench` |
 | `common.testCryptoSizes` | The exact encoded sizes of the handshake packets, the key bundle and the envelopes. It always runs (in `./check.sh` and CI), so a layout change that grows them fails | `odin test common -define:ODIN_TEST_NAMES=common.testCryptoSizes` |
 | `dev/e2ee-measure.sh` | Live: reconnects, direct messages, an encrypted Full history room, encrypted voice, database sizes (see [testing-harness.md](testing-harness.md#e2ee-measurements)) | `./dev.sh live --e2ee-measure` |
+| `dev/e2ee-signin-measure.sh` | Live: the bytes of a sign-in with 100 and 1000 pinned contacts, against the same sign-in with none (#259) | The same command runs it last; alone: `HAYCHAT_E2EE_MEASURE_ONLY=sign-in ./dev.sh live --e2ee-measure` |
 
 The bench tests print Markdown table rows prefixed `[crypto-bench]` or `[keystore-bench]`; they
 warn when they were not built with `-o:speed`. Both are table-driven: a later package adds its
@@ -25,7 +26,7 @@ CI; sizes are.
 every client as a headless process on the same host, and counts bytes with the harness's
 `net-stats` (the payloads handed to ENet, without ENet, UDP or IP headers, except where a row
 says "wire"). Counts: `HAYCHAT_E2EE_MEASURE_RECONNECTS` (50), `_DMS` (500), `_MEMBERS` (30),
-`_VOICE` (5).
+`_VOICE` (5), and `_PINS` ("100 1000") for `dev/e2ee-signin-measure.sh`.
 
 ## Baseline
 
@@ -301,7 +302,8 @@ acknowledgements). Same-session baseline and after; the two after runs gave the 
 
 - The sign-in grows by the two post-quantum fields and nothing else. This account had pinned
   nobody; a client that has pinned others refetches every pinned account's bundle after
-  signing in, now 1420 bytes each instead of 206 (about 1.4 MB at 1000 pins, a follow-up).
+  signing in, now 1420 bytes each instead of 206 (about 1.4 MB at 1000 pins, a follow-up: done
+  in [protocol 43](#sign-in-with-pinned-contacts-protocol-43)).
 - The newcomer's 44 KB more is mostly key bundles: it fetches the members' bundles to replay the
   member log (about 1.2 KB more each since Q2) and receives 8 forwarded chains of 1585 instead of
   456 bytes. A sends its new SenderKey distribution whole (30 wraps, about 36 KB) and 8 forwards.
@@ -609,3 +611,40 @@ wrap), for a plaintext that pads to 256 bytes; version 1 is `400 + 56 × wraps`.
   control channel (no post-authentication size limit applies there; ENet fragments it).
 - Storage per chain: the core (`145 + 40 × wraps` bytes plus the padded plaintext) in
   `room_key_envelopes.envelope` and 1144 bytes per recipient in `room_key_envelope_wraps`.
+
+## Sign-in with pinned contacts (protocol 43)
+
+Branch `feat/key-digests` (#259), protocol 43, migration 22, 2026-12-24. Before it a client fetched
+the bundle of every account it had pinned at every sign-in; now it asks for their digests and
+fetches only what differs (docs/protocol.md, "Key digests and outdated accounts").
+
+`dev/e2ee-signin-measure.sh`, on this branch and on an export of `main` before it (79e3bcd,
+protocol 41) with the script and `dev/tools/key-seed` copied in. Each run has its own throwaway pod.
+The contacts are accounts with real signed version 2 bundles, written into the database. Bytes are
+the control channel's payloads (`net-stats`) from the connection attempt until nothing arrived for
+two seconds. "No pins" is the same client on the same server before it pinned anyone: the user
+list, which every sign-in downloads, already names all contacts.
+
+| Contacts | Pins | Before: received | After: received | Before: sent | After: sent |
+| --- | --- | --- | --- | --- | --- |
+| 100 | none | 19 286 | 18 977 | 3843 | 3843 |
+| 100 | 100 | 161 731 | 25 956 | 4350 | 4350 |
+| 1000 | none | 164 200 | 161 188 | 3844 | 3844 |
+| 1000 | 1000 | 1 588 897 | 231 115 | 9210 | 9210 |
+
+What the pins alone add to a sign-in (the row with pins minus the row without):
+
+| Pins | Before: received | After: received | Change | Sent, before and after |
+| --- | --- | --- | --- | --- |
+| 100 | 142 445 (1424 per pin) | 6 979 (70 per pin) | −95 % | 507 |
+| 1000 | 1 424 697 (1425 per pin) | 69 927 (70 per pin) | −95 % | 5366 |
+
+- The requests are as large as before: the same IDs, 64 per request, in 2 and 16 packets. The
+  answers come in as many packets.
+- A digest entry is about 70 bytes: the 32-byte digest, the account's ID and the bundle's
+  `createdAt`, with CBOR's field names.
+- The "no pins" rows are a little smaller after because `UserSummary.encryptionKey` has a shorter
+  name than `hasEncryptionKey`. With 1000 contacts the user list is now most of a sign-in.
+- **What moved instead of vanishing:** a bundle (1.4 KB) is fetched the first time after a start
+  that something is sealed to its account, or its conversation is opened. A client that writes to
+  every one of its contacts in one run downloads as much as before, only later.

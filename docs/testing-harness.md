@@ -105,10 +105,10 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `rooms` | The joined rooms from the cache: `loaded`, `loading`, `rooms` (`[{"id","name","description","lastReadMessageId","unreadCount","roomType","access","historyVisibility","encrypted","logVersion","myPermissions"}]`, see [Read State](#read-state); `roomType` is 1 text, 2 voice, 3 both; `access` 1 Public, 2 Member invite, 3 Admin invite, 4 Roles; `myPermissions` (protocol 24) this account's permissions in the room, a list of `send`, `speak`, `manage-members`, `edit-room`; `historyVisibility` 1 From join, 2 Full, always 2 for a Public room). When the list is not loaded yet it is requested and arrives as a `room_list` event. |
 | `history ROOM_ID [BEFORE_MESSAGE_ID]` | Requests one page of history (newest first page with no cursor, older pages with the oldest loaded message ID). The page arrives as a `room_history` event. |
 | `send ROOM_ID [--attach BLOB]... TEXT...` | Sends the rest of the line to the room (protocol 27: with the finished uploads each `--attach` names; the text may then be empty, see [Attachments](#attachments)), through the same action as the GUI composer. `ok` means the transport accepted it; the message itself comes back as a `room_chat` event, and a rejection as a `protocol_error` event (protocol 24: in a room without `send` the GUI hides the composer, but the harness sends anyway so the server's `You cannot send messages in this room` shows). In an encrypted room (protocol 19) the text is sealed with this session's sender chain: the result says `"encrypted":true`, and `"queued":true` while the chain is being set up (the message goes out once the server stored its distribution; `room_queue` says so). `clientMessageID` (32 hex characters, empty while queued) is the ID the message went out with, which a `protocol_error` that refuses it repeats (protocol 42). |
-| `users` | The server's accounts from the cache, yourself included: `loaded`, `loading`, `users` (`[{"id","nickname","isOnline","lastReadMessageId","unreadCount","identityPublicKey","hasEncryptionKey","keyState","isAdmin","isBanned"}]`, ordered by nickname; `lastReadMessageId` and `unreadCount` are the read state of your conversation with that account, 0 without one; the key fields are explained under [Encryption Keys](#encryption-keys)). The list is fetched when the client connects and kept current by `presence` and `user_updated` events; when it is not loaded yet it is requested and arrives as a `user_list` event. |
+| `users` | The server's accounts from the cache, yourself included: `loaded`, `loading`, `users` (`[{"id","nickname","isOnline","lastReadMessageId","unreadCount","identityPublicKey","hasEncryptionKey","keyState","isAdmin","isBanned"}]`, ordered by nickname; `hasEncryptionKey` is whether the server holds a version 2 bundle (`encryptionKey` Current, protocol 43); `lastReadMessageId` and `unreadCount` are the read state of your conversation with that account, 0 without one; the key fields are explained under [Encryption Keys](#encryption-keys)). The list is fetched when the client connects and kept current by `presence` and `user_updated` events; when it is not loaded yet it is requested and arrives as a `user_list` event. |
 | `conversations` | Your direct conversations from the cache, most recent first: `loaded`, `loading`, `conversations` (same shape as the `conversations` event). Fetched at connect; a live `direct_message` moves its conversation to the top. Requested when not loaded yet. |
-| `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message; refused while the account's key is still being fetched) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is still being fetched: the message waits and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. `clientMessageID` is the ID it went out with, as for `send` (empty while queued). The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
-| `dm-plain USER_ID [--attach BLOB]... TEXT...` | The plaintext fallback (its files are signed with it): turns on the conversation's **Send without encryption** switch through the GUI's action (accepting the first-time confirmation), sends a signed plaintext message, and turns the switch off again. Refused while encryption to the account is possible or its key is still being checked. See [Encrypted Direct Messages](#encrypted-direct-messages). |
+| `dm USER_ID [--attach BLOB]... TEXT...` | Sends the rest of the line (and the files `--attach` names, sealed with the message; refused while the account's key is not loaded yet, which also fetches it: send again after its `user_keys` event) as an end-to-end encrypted direct message to that account, through the same action as the GUI's direct-message composer (protocol 17). The result carries `encrypted` (it went out encrypted) and `queued` (the account's key is still being fetched: the message waits and a `direct_queue` event says when it went out, or that it went back into the draft). It is refused, with the reason, when encryption to the account is not possible (no key, a changed key, or a key the server no longer provides); use `dm-plain` then. `clientMessageID` is the ID it went out with, as for `send` (empty while queued). The stored message comes back as a `direct_message` event to every session of both users (the sender's included), and a rejection as a `protocol_error` event (`Unknown direct message recipient`, `Cannot send a direct message to yourself`, `Invalid encrypted direct message`, `Duplicate direct message`). |
+| `dm-plain USER_ID [--attach BLOB]... TEXT...` | The plaintext fallback (its files are signed with it): turns on the conversation's **Send without encryption** switch through the GUI's action (accepting the first-time confirmation), sends a signed plaintext message, and turns the switch off again. Refused while encryption to the account is possible, or while its key is still being checked, which also fetches it: try again after its `user_keys` event. See [Encrypted Direct Messages](#encrypted-direct-messages). |
 | `dm-history USER_ID [BEFORE_MESSAGE_ID]` | Requests one page (up to 50 messages, both directions) of the conversation with that account: the newest page with no cursor, older pages with the oldest loaded message ID. It arrives as a `direct_history` event. |
 | `room-create TYPE[,OPTION...] NAME [DESCRIPTION...]` | Admins: (protocol 18 options `encrypted`, for an invite room, and `managers=ID+ID` or `managers=none`: the other managers to name; without `managers=` every admin this client sees is named, as in the form, after their keys are fetched; the room's Create entry is signed and sent when `room_created` arrives, and `room_log` reports it) asks the server for a new room of type TYPE (`text` takes chat only, `voice` voice only, `both` both; `chat` is a synonym of `text`) named NAME (one word here; a leading `#` is dropped) with the rest of the line as its description. Comma-separated options after the type (protocol 15): the access mode `public` (the default), `member-invite`, `admin-invite` or (protocol 24) `roles=ID+ID`, a Roles room whose members are the holders of those roles (`creatorJoins` is ignored; never with `encrypted`); the history `from-join` (the default) or `full` (ignored for a Public room, which always has full history); and `no-join` to create an invite room you are not a member of. For example `room-create both,admin-invite,full,no-join ops`. The result echoes `serverID`, `roomID` (0), `name`, `description`, `roomType` (1 text, 2 voice, 3 both), `access`, `historyVisibility` and `creatorJoins` once the request is out. The new room arrives as a `room_created` event (to you only; it also becomes the selected room unless you did not join it), and its members (every connected client for a Public room, only you for an invite room you joined) get `room_membership` with `joined` true and then a fresh `room_list`. The same checks as the GUI form run first: an empty or over-long name, an over-long description, or the name of a listed room is an `ok:false` result. A non-admin gets `protocol_error "Admin permission required"`. |
 | `room-edit ROOM_ID TYPE[,ACCESS] NAME [DESCRIPTION...]` | Admins: sets the room's type and, with `public`, `member-invite`, `admin-invite` or `roles=ID+ID` after it, its access mode (an edit of a Roles room without `roles=` repeats the roles of its last `room_permissions`, so run `room-permissions ROOM_ID` first; a member holding only `edit-room` may change only the name, description and type) (without one it keeps the mode the client knows; the history cannot change), renames it, and replaces its description (an empty one without DESCRIPTION). Making a room Public adds every account, and each gets `room_membership` with `joined` true. Every member, you included, gets `room_edited`. Making a room `text` first removes everyone from its voice (`voice_left` "voice is disabled in this room"). A voice-only room refuses `send` (`protocol_error "Chat is disabled in this room"`), a text-only room refuses `voice-join` (`voice_join_rejected` "voice is disabled in this room"). |
@@ -202,6 +202,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `user_list` | `{"event":"user_list","serverID":1,"users":[{"id":3,"nickname":"alice","isOnline":true,"identityPublicKey":"3bac...","hasEncryptionKey":true,"keyState":"unverified","isAdmin":false,"isBanned":false,"roleIds":[4],"isRestricted":false}]}` (`roleIds`: every role the account holds, `admin` included; `keyState` as before the list was applied; see [Encryption Keys](#encryption-keys)) |
 | `user_updated` | `{"event":"user_updated","serverID":1,"user":{"id":4,"nickname":"bob","isOnline":true,"identityPublicKey":"d14b...","hasEncryptionKey":true,"keyState":"verified","isAdmin":true,"isBanned":false,"roleIds":[1],"isRestricted":false}}` (an admin changed an account's role, roles, ban, or name; the full directory entry) |
 | `user_keys` | `{"event":"user_keys","serverID":1,"userID":4,"nickname":"bob","keyState":"unverified","canEncrypt":true,"verified":false,"hasPin":true,"identityPublicKey":"d14b...","encryptionPublicKey":"8a6d...","createdAt":1731600000,"kemAlgorithm":"ml-kem-768","kemKeyLoaded":true,"safetyNumber":"68114 90353 ...","notice":"","message":""}` (what the client concluded about an account's key after a `ServerUserKeys` or `ServerUserKeyChanged`; see [Encryption Keys](#encryption-keys)) |
+| `user_key_digests` | `{"event":"user_key_digests","serverID":1,"matched":[4,7],"fetching":[9],"missing":[],"outdated":[12]}` (protocol 43: one answer to the digest requests a sign-in sends for its pinned accounts, 64 per request, after it was applied: the accounts whose digest matched the pin, those whose bundle is being fetched because it did not, and those with no bundle or only a version 1 bundle, which are in `fetching` too when the account keeps `key_changed` or `invalid_key`; no event without pins; see [Encryption Keys](#encryption-keys)) |
 | `account_updated` | `{"event":"account_updated","serverID":1,"isAdmin":true,"nickname":"bob","nicknameLocked":false,"permissions":["manage-rooms"],"isRestricted":false}` (an admin changed this account's role, name or, protocol 23, its permissions through its roles, while it is connected) |
 | `admin_result` | `{"event":"admin_result","serverID":1,"action":"role","userID":4,"message":"bob is an admin","roleID":0,"inviteID":0,"requestID":0}` (your admin request succeeded; `action` is `role`, `rename`, `kick`, or `ban`, an unban included, or `role-save`, `role-delete` or `role-assign`, whose `roleID` names the role, or (protocol 25) `invite-revoke` (`inviteID`), `registration-mode`, `registration-decide` (`requestID`) or `restricted`; protocol 32: a `ban` that could not change some encrypted rooms ends with `"failedRoomIDs":[ROOM_ID,…]`, left out when there are none; protocol 35: `room-log-truncate` ends with `"roomID":ROOM_ID`, which every other action leaves out) |
 | `room_log_status` | `{"event":"room_log_status","serverID":1,"roomID":0,"checkedRooms":3,"damagedRooms":1,"rooms":[{"roomID":8,"storedVersion":3,"entryCount":3,"goodVersion":2,"failingVersion":3,"error":"Unsigned","damaged":true}]}` (protocol 35, the answer to `room-log-status`: `roomID` 0 lists only the damaged rooms, at most 50; one room's answer holds its status, damaged or not) |
@@ -591,7 +592,8 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-stats` | See [Video Stats](#video-stats). |
 | `video-settings [KEY=VALUE...]` | The server's video settings as this client last heard them (`settings`: `cameraEnabled`, `screenEnabled`, `maxStreamsPerRoom`, `maxStreamsPerServer`, `maxTotalKbps`, and per kind `maxKbps`, `maxWidth`, `maxHeight`, `maxFps`). With changes it sends the whole settings as an admin (`ClientAdminSetVideoSettings`): keys `camera`, `screen` (`on`/`off`), `room-streams`, `server-streams`, `total-kbps`, `camera-kbps`, `camera-width`, `camera-height`, `camera-fps`, `screen-kbps`, `screen-width`, `screen-height`, `screen-fps`. Values outside the server's bounds are an `ok:false` result; the answer is `admin_result` `video-settings`, and every session gets `video_settings`. A non-admin gets `protocol_error "Admin permission required"`. |
 | `video-load` | Asks for the server's video load as an admin (`ClientAdminVideoLoad`, protocol 37): `ok` at once, then `video_load`. A non-admin gets `protocol_error "Admin permission required"`. |
-| `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. |
+| `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. In a plaintext room they claim to be sealed instead, so the server's relay drops them and tells this client (`video_drops`, reason `UnexpectedSeal`). |
+| `video-delay MS` | Hands on the video datagrams this client receives MS (0 to 2000) later, as if the round trip were that much longer; see [Video Loss Injection](#video-loss-injection). |
 | `video-loss FRACTION` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened; see [Video Loss Injection](#video-loss-injection). |
 
 ### Video Events
@@ -605,6 +607,8 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video_keyframe_request` | `{"event":"video_keyframe_request","serverID":1,"roomID":2,"kind":"screen"}`: a viewer needs a keyframe (coalesced by the server to one per stream every 500 ms); the encoder makes the next frame one. |
 | `video_settings` | `{"event":"video_settings","serverID":1,"settings":{…}}`: the server's settings changed (the same shape as `video-settings`). |
 | `video_load` | `{"event":"video_load","serverID":1,"load":{"rooms":1,"cameraStreams":1,"screenStreams":1,"pausedStreams":0,"viewers":2,"maxTotalKbps":600,"demandKbps":4500,"allocatedKbps":600,"scaledStreams":2,"floorStreams":0,"measuredKbps":540}}`: the answer to `video-load` (`common.VideoLoad`): streams of each kind and the rooms they are in, paused streams (no viewer at Low or Full), forwarded viewers, the budget, the targets' egress before and after the budget, the streams it lowered (and those at their floor), and what the relay sent in the last second. |
+
+| `video_drops` | `{"event":"video_drops","serverID":1,"roomID":2,"kind":"camera","streamSessionID":"0e2d…","streamDrops":{"StreamRateLimited":12},"sessionDrops":{"ByteLimited":4}}`: what the server's relay dropped of this client's stream since the run began, by reason, and of the session's datagrams before it knew their stream (protocol 44); at most once a second, when a count rose. |
 
 ### Video Stats
 
@@ -621,12 +625,19 @@ sealed and opened), `error` (why the last stream failed or ended), and:
   `keyframesSent`, `fragmentsSent`, `bytesSent`, `sentKbps` (payload over the last second),
   `framesNoKey` (an encrypted room without a send key), `framesTooLarge`, `framesSealFailed`,
   `framesNotJoined`, `fragmentsFailed`, `paceWaits` and `paceWaitTotalMS` (the pacer held the
-  encode thread back).
+  encode thread back); and what the server's relay dropped of this run, as far as it told
+  (`video_drops`): `relayDropped` of the stream's own fragments and `relaySessionDropped` of the
+  whole session's datagrams before their stream was known. `relayDrops` has the reasons.
 - `remote`: per received stream, `userID`, `kind`, `streamSessionID`, `wanted` and `sent` (the
   subscription), `fragments`, `bytes`, `kbps`, `layer` (the highest temporal layer received in
   the last second, -1 for none), the reassembly counters `duplicates`, `late`, `mismatched`,
   `framesComplete`, `framesIncomplete`, `framesLost` (frames of the layers received that never
   came or stayed incomplete: the base layer always, a higher one while its frames keep coming),
+  the repairs (protocol 44): `fragmentsLost` (by the network, before any repair, as the receiver
+  report counts them), `fragmentsAsked` (each try counts), `nacksSent`, `fragmentsRepaired`,
+  `repairsUnused` (came too late, or the original did after all), `framesRepaired` (complete only
+  thanks to a repair) and `repairRTTMS` (the measured time from a NACK to its repair, 0 before
+  the first),
   `keyframes`, `framesDecoded`, `framesSkipped` (complete but not decodable: waiting for a
   keyframe, or after a lost layer 1 frame), `decodeErrors`, `tooLarge`, `openFailures`,
   `notSealed`, `noKey`, `keyframeRequests`, `width`, `height`, `waitingForKeyframe`,
@@ -637,10 +648,13 @@ sealed and opened), `error` (why the last stream failed or ended), and:
   one host, whose monotonic clock both clients read).
 - `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
   `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
-  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`,
-  `inboundOverflow` (the receive thread fell behind), `unknownStream` (fragments of no listed
-  stream) and `reportsSent` (receiver reports). The relay's own drop counters stay on the
-  server (its `[Status]` line); nothing reports them to clients.
+  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`, `nacksSent` (of
+  the datagrams sent), `inboundOverflow` (the receive thread fell behind), `unknownStream`
+  (fragments of no listed stream) and `reportsSent` (receiver reports).
+- `relayDrops`: the relay's drops by reason, one entry `{"kind":"camera","session":false,
+  "reasons":{"StreamRateLimited":12}}` per local stream that lost something, `session` true for
+  the drops counted for the whole session; empty when the server reported none. The reasons are
+  `common.VideoDropReason`'s names, as in the server's `video_drops_<reason>` status pairs.
 
 ### Video Loss Injection
 
@@ -648,26 +662,39 @@ A client built with `-define:HAYCHAT_TEST_FAULTS=true` drops a share of the vide
 network worker opened, before they reach the receive thread, as a lossy network would:
 `HAYCHAT_TEST_VIDEO_LOSS` sets the share at start (0 to 1) and `HAYCHAT_TEST_VIDEO_SEED` the
 splitmix64 seed (default 1); `video-loss FRACTION` changes it while the client runs (a normal
-build refuses it). The drops are counted in `video-stats` as `network.dropped.FaultDropped`. A
-normal build compiles none of it.
+build refuses it). The drops are counted in `video-stats` as `network.dropped.FaultDropped`. The
+same share of the `VideoNack`s the client sends is lost too, and of the repairs like of
+everything else.
+
+The round trip on one host is near zero, which makes repairs look better than they are.
+`HAYCHAT_TEST_VIDEO_DELAY_MS` (0 to 2000), or `video-delay MS` while the client runs, hands each
+received datagram on that much later. All of the added round trip is on the way to the viewer,
+which is the same to the repair: a fragment is asked for after it should have arrived, so the
+relay hears of it one round trip after it sent it, whichever way is the slow one.
+
+A normal build compiles none of this.
 
 ### Video Proof
 
 `dev/video-proof.sh` (`./dev.sh live --video`, and `--all`) drives headless clients through a real
 server with a 640x360@15 pattern camera and screen: B receives A's camera at Low without asking
 (base layer only, increasing pattern numbers, no decode error) and every layer at Full; A's screen
-reaches B only after `video-watch`, from a keyframe; under 5 % injected loss B keeps decoding, its
-layer falls to the base, the server coalesces its keyframe requests, and its layer is back at the
-top about 12 s after the loss stops; as an admin A refuses a second stream at one per room, ends the
+reaches B only after `video-watch`, from a keyframe; under 5 % injected loss B gets the lost
+fragments again from the relay, decodes at least three of four frames and keeps the top layer, also
+with 80 ms more round trip; at 30 % its layer falls to the base, the server coalesces its keyframe
+requests, and its layer is back at the top about 15 s after the loss stops; frames of A that claim
+a seal in the plaintext room are dropped by the relay, which A hears of (`video_drops`,
+`relayDrops`); as an admin A refuses a second stream at one per room, ends the
 camera by turning camera video off, lowers the camera bitrate (the target reaches A and its sent
 rate follows within seconds: from a few hundred kbps to under 100), scales both targets into a 600
 kbps budget (and `video-load` shows A both streams lowered, the budget in use and measured egress,
 while B, no admin, is refused) and pauses the screen nobody watches; taking `share-screen` from the
 room ends B's share and refuses a new one; A leaving voice empties B's list; and in an encrypted
-room A's camera opens for B and C, frames with a forged header fail to open at both, and after A
-removes C only B keeps decoding. It restores the server's video settings, also after a failure, and
-takes about 60 s. `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and
-`HAYCHAT_VIDEO_PROOF_LOSS` sets the injected loss.
+room A's camera opens for B and C, at B also under 5 % loss with repairs, frames with a forged
+header fail to open at both, and after A removes C only B keeps decoding. It restores the server's
+video settings, also after a failure, and takes about two minutes.
+`HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and `HAYCHAT_VIDEO_PROOF_LOSS` sets
+the injected loss that is repaired.
 
 ### Video Measurements
 
@@ -675,12 +702,20 @@ takes about 60 s. `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage an
 between headless clients on one host with the synthetic sources: CPU per stream (per thread
 name from `/proc`: `hc-vcapture`, `hc-vencode` and libvpx's `vpx_enc_worker` at the sender,
 `hc-vreceive` and `vpx_tile_worker` at a viewer, `hc-network` in both and in the server, where
-it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 %, the
-sent bitrate across a cap change, and the server at the default 100 Mbps budget with viewers
+it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 % (also
+with a longer round trip), the sent bitrate across a cap change, and the server at the default 100 Mbps budget with viewers
 that have no video library (they reassemble and report but decode nothing). The client threads
-are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s) and
-`HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12); `dev/tools/video-measure-report.py`
-works out the numbers. The results and what they say about the defaults are in
+are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
+`HAYCHAT_VIDEO_MEASURE_DELAYS` the milliseconds added to the round trip in the second and later
+loss runs ("50 100"), `HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12) and
+`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5": idle, streams, loss, bitrate,
+relay); `dev/tools/video-measure-report.py` works out the numbers.
+
+The repair schedule alone, without a server, codec or clock, runs in a unit test over simulated
+round trips of 10 to 200 ms; `HAYCHAT_VIDEO_REPAIR_TABLE=1 odin test client
+-define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table.
+
+The results and what they say about the defaults are in
 [video-manual-test.md](video-manual-test.md#measurements).
 
 ## Encryption Keys
@@ -700,7 +735,10 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   `verified`, `key_changed` (the server names another identity key than the pin; `canEncrypt`
   false until `verify` or `trust-key`), `not_provided` (pinned, but the server has no key for
   it now), `invalid_key` (the server sent a key whose signature does not verify, or one older
-  than the pin; the pin stays).
+  than the pin; the pin stays; neither this nor `key_changed` is replaced by the server saying it
+  has no key), `outdated` (protocol 43, #260: the server has only a version 1
+  bundle, for an account without a pin or with a version 1 pin; one whose pin has an ML-KEM key
+  reads `not_provided`).
 - **`user_keys` fields.** `identityPublicKey` and `encryptionPublicKey` are the **pinned** keys
   in hex (empty without a pin), never the server's. `safetyNumber` is the number to compare (12
   groups of 5 digits, the same on both sides; in `key_changed` it is the new key's). `notice` is
@@ -710,12 +748,18 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   a version 1 pin or none; `kemKeyLoaded` says whether that ML-KEM key is in memory (the key
   store keeps only its SHA-256, so it is false after a restart until the account is fetched).
   Since protocol 40 `canEncrypt` needs it too: envelopes are version 2 and wrap to the pinned
-  ML-KEM key, so a version 1 pin, or one whose key is not loaded after the server answered,
-  reads `canEncrypt` false (the account gets no wrap, PQ1).
-- **When they arrive.** A `user_keys` event follows every account in a `ServerUserKeys` (the
-  answer to `user-keys`, to opening a conversation, and to the fetch of every pinned account a
-  new session makes) and every `ServerUserKeyChanged` (an account published a key it did not
-  have before). This account itself is never pinned or reported.
+  ML-KEM key, so a version 1 pin, or one whose key is not loaded, reads `canEncrypt` false (a
+  version 1 account gets no wrap, PQ1).
+- **When they arrive.** A `user_keys` event follows every account in a `ServerUserKeys` and every
+  `ServerUserKeyChanged` (an account published a key it did not have before). Since protocol 43
+  (#259) a new session does not fetch the pinned accounts' bundles, only their digests: it
+  prints `user_key_digests`, then `user_keys` for each account in `fetching`. After a restart the
+  others keep their `keyState` with `kemKeyLoaded` and `canEncrypt` false until the client needs
+  the key and fetches it: on `user-keys`, on opening a conversation, and when it seals for a room
+  or for voice. `dm` with only text, `send` and voice need nothing special: what waits for a key
+  goes out when it arrives. `dm --attach` and `dm-plain` do not wait: they are refused with "the
+  user's key is still being checked; try again" and fetch the key, so the same command works
+  after the account's `user_keys` event. This account itself is never pinned or reported.
 
 ### Encrypted Direct Messages
 
@@ -828,6 +872,13 @@ turns the envelopes of ra's into version 1, and `deploy/sql/delete-v1-history.sq
 first counts them and changes nothing, then with `-v confirm=1` deletes them: both clients,
 still connected, fetch the histories again and show ra's messages with `removedByServer` and no
 content, and ph's as before.
+For key digests (protocol 43, #259, #260) an admin ka pins kb, kc and ke and signs in again:
+`user_key_digests` lists all three as matched and no bundle arrives, and ka's next message in an
+encrypted room fetches kb's bundle first, so kb opens it. Then SQL gives kc another identity key
+and turns ke's and kf's bundles into version 1 rows: at the next sign-in ka reports kc as
+`key_changed` unasked, ke, whose pin proves it had updated, as `not_provided`, and kf, never
+pinned, as `outdated`. `dm` to each of them is refused, and once kf signs in again ka can
+encrypt to it.
 
 ## Read State
 
@@ -1109,7 +1160,14 @@ frame, and the bytes of key rotations) beside an unencrypted room, and the sizes
 `room_key_envelopes`, `room_key_envelope_wraps` (protocol 40's version 2 wraps) and
 `direct_messages`. `HAYCHAT_E2EE_MEASURE_RECONNECTS`, `_DMS`,
 `_MEMBERS` and `_VOICE` change the counts, and `HAYCHAT_E2EE_MEASURE_KEEP=DIR` keeps the clients'
-logs. The results are in [e2ee-measurements.md](e2ee-measurements.md).
+logs.
+
+`dev/e2ee-signin-measure.sh` (#259) runs after it: the control bytes of one sign-in on a server
+with 100 and 1000 other accounts, by a client that has pinned none of them and by the same client
+once it has pinned them all. `dev/tools/key-seed COUNT PREFIX` prints the SQL that adds those
+accounts with real signed bundles, for a throwaway database only. `HAYCHAT_E2EE_MEASURE_PINS`
+("100 1000") changes the counts, and `HAYCHAT_E2EE_MEASURE_ONLY=sign-in` runs this part alone, in
+about two minutes with the builds. The results are in [e2ee-measurements.md](e2ee-measurements.md).
 
 ## Example: Two Agents Chatting
 

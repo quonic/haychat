@@ -1160,11 +1160,12 @@ State_roomLogAppend :: proc(
 		if !ok {
 			info := State_e2eePeerKeyInfo(state, serverID, targetUserID)
 			if info.state != .Unknown {
-				return fmt.tprintf(
-					"%s has no encryption key to pin yet, so they cannot be added.",
-					State_roomLogUserName(state, serverID, targetUserID),
-				),
-				false
+				reason := "has no encryption key to pin yet, so they cannot be added"
+				if info.state == .Outdated {
+					reason = "needs to update HayChat before they can be added" // #260
+				}
+				name := State_roomLogUserName(state, serverID, targetUserID)
+				return fmt.tprintf("%s %s.", name, reason), false
 			}
 			State_e2eeRequestUserKeys(state, serverID, {targetUserID})
 			append(

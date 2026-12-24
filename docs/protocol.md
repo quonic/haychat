@@ -110,6 +110,8 @@ version below therefore needs clients and servers rebuilt together.
 | 40 | Sealed envelope version 2 (#247, post-quantum plan Q3, [below](#sealed-envelope-version-2-protocol-40)): every new direct message, sealed edit, SenderKey distribution, `RoomKeyForward` and voice key is a version 2 envelope, a signed core plus one hybrid ML-KEM-768 + X25519 wrap (1144 bytes) per recipient whose pin has an ML-KEM key; members without one get no wrap. The server refuses version 1 uploads, checks each wrap against the core's signed directory without any key, and delivers room key and voice key envelopes split: `RoomKeyEnvelope.wrap` and `ServerVoiceKeyPayload.wrap` carry the recipient's own wrap beside the core. Schema migration 22 (`room_key_envelope_wraps`, direct message envelopes up to 16 KiB, room key cores up to 12 KiB). No new message type. Stored version 1 envelopes keep opening |
 | 41 | Video limits and layers (#231, #233, in [Video](#video-protocol-36)): `ServerAuthSuccess.videoSession` (`VideoSessionLimits{maxPacketsPerSecond, maxKbps}`, the relay's per-session caps) and `VideoStreamInfo.temporalLayers` in `ServerVideoStreams`. No new message type and no schema migration |
 | 42 | Why a file was removed (#153, #167, [below](#why-a-file-was-removed-protocol-42)): `AttachmentRemovalKind` in `AttachmentRef.removalKind`, `ServerAttachmentRemoved.kind` and `ServerAttachmentRefused` (`removed`, `removalKind`), with schema migration 24 (`attachments.removal_kind`). The refusal of a message names it (#137, [below](#refused-messages-protocol-42)): `ServerProtocolError.clientMessageId`. No new message type |
+| 43 | Key digests and outdated accounts (#259, #260, [below](#key-digests-and-outdated-accounts-protocol-43)): `ClientFetchUserKeyDigests{userIds}` and `ServerUserKeyDigests{digests, missingUserIds, outdatedUserIds}` (wire values 247 and 248), so a sign-in no longer downloads every pinned bundle; `ServerUserKeys.outdatedUserIds`, the accounts with only a version 1 bundle (in `missingUserIds` before); and `UserSummary.encryptionKey` (`EncryptionKeyStatus`: None 0, Outdated 1, Current 2) in place of `hasEncryptionKey`. No schema migration |
+| 44 | Lost video fragments asked for again (#223) and the relay's drops told to the sender (#232, both in [Video](#video-protocol-36)): the channel 3 datagram kind `VIDEO_DATAGRAM_KIND_NACK` (`0x03`, client to server) carrying a `VideoNack`, the fragment flag `RESENT` (16), `fragmentsReceived` and `fragmentsLost` in `ClientVideoReceiverReport`, and `ServerVideoDrops` (wire value 249) with `VideoDropReason`. No schema migration |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -792,10 +794,12 @@ The first part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.
   the same bundle again changes nothing, and a first or different one is announced to every
   session as `ServerUserKeyChanged`.
 - **Fetching.** `ServerUserList` and `ServerUserUpdated` carry each account's identity key and
-  whether it has a bundle. `ClientFetchUserKeys` asks for 1 to 64 distinct accounts' bundles;
-  `ServerUserKeys` answers with the bundles and the IDs that have none. Since #103 (no protocol
-  change) an account the requester may not see is listed with them, exactly like an ID with no
-  account: see [Restricted accounts](#registration-protocol-25).
+  whether it has a bundle (`UserSummary.encryptionKey` since protocol 43). `ClientFetchUserKeys`
+  asks for 1 to 64 distinct accounts' bundles; `ServerUserKeys` answers with the bundles and the
+  IDs that have none, since protocol 43 with those that have only a version 1 bundle apart
+  (`outdatedUserIds`). Since #103 (no protocol change) an account the requester may not see is
+  listed in `missingUserIds`, exactly like an ID with no account: see
+  [Restricted accounts](#registration-protocol-25).
 - **Pinning.** The client checks every bundle's signature against the bundle's identity key and
   that identity key against its pin. The first bundle it sees for an account is pinned,
   unverified, in the per-server [key store](client-configuration.md#key-store). Another identity
@@ -828,14 +832,12 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
   migration 21 adds `user_encryption_keys.kem_algorithm` and `kem_public_key` (both NULL, or
   algorithm 1 and 1184 bytes). A bundle that differs only in its ML-KEM key replaces the stored
   one and is announced like any other change.
-- **Version 1 reads as no key.** A row without an ML-KEM key (published before protocol 39) is
-  never served: `ServerUserKeys` lists the account in `missingUserIds` and
-  `UserSummary.hasEncryptionKey` is false, until its client signs in with protocol 39 and
-  publishes a version 2 bundle. Clients need no state of their own for it: an account they
-  never pinned reads "has not set up encryption yet", and one they pinned before reads like any
-  account whose key the server does not provide (the "key problem" state). Either way nothing
-  is sealed to it (protocol 40, PQ1). Clients of protocol 38 or older cannot connect at all
-  (the version check).
+- **Version 1 is no key.** A row without an ML-KEM key (published before protocol 39) is never
+  served, and nothing is sealed to its account (protocol 40, PQ1), until its client signs in
+  with protocol 39 or newer and publishes a version 2 bundle. Until protocol 43 such an account
+  was listed like one with no bundle; now the server names it as outdated, and clients say that
+  it needs to update ([below](#key-digests-and-outdated-accounts-protocol-43)). Clients of
+  protocol 38 or older cannot connect at all (the version check).
 - **Making the key.** Each profile keeps a 64-byte ML-KEM seed (`encryption_kem_seed`,
   [client configuration](client-configuration.md#keys)). A profile without one makes it at
   start, keeps its X25519 key and signs a version 2 bundle with a newer `createdAt`.
@@ -846,10 +848,74 @@ later protocol can wrap message keys with both (hybrid). Protocol 40 does: see
   verified. Another ML-KEM key under the same keys follows the encryption key rules (newer:
   accepted with the notice; not newer: refused). A pin with an ML-KEM key never goes back to a
   bundle without one. The safety number covers the identity key only and does not change.
-- **Refilling the keys.** After every sign-in the client fetches the bundle of every account it
-  has pinned on that server (64 per `ClientFetchUserKeys`), to see a changed key at once and to
-  load the ML-KEM keys its pins name only by digest: about 1.4 KB per pinned account (206 bytes
-  before protocol 39).
+- **Refilling the keys.** The pins name the ML-KEM keys only by digest, so a client has to
+  fetch them again after a start. Until protocol 43 it fetched the bundle of every pinned
+  account at every sign-in, about 1.4 KB each; now it compares digests at sign-in and fetches a
+  bundle when it differs or when its key is needed.
+
+### Key digests and outdated accounts (protocol 43)
+
+A client with 1000 pinned accounts downloaded 1.4 MB of bundles at every sign-in, nearly all of
+which it already had (#259). It now asks for their digests, and loads a key when it is about to
+seal something to its account.
+
+- **The digest** of a version 2 bundle is `SHA-256("haychat-e2ee-key-digest-v1" ‖ identity key
+  (32) ‖ X25519 key (32) ‖ kemAlgorithm (1) ‖ SHA-256(ML-KEM key) (32) ‖ createdAt (u64 LE))`
+  (`common.encryptionKeyBundleDigest`, 131 bytes of input). It covers every field the bundle's
+  signature covers, but takes the ML-KEM key by its own SHA-256 instead of whole: that hash is
+  what a pin holds, so a client can compute the digest from its key store, and format 5 needs
+  no change. (A hash of the signed bytes themselves could not be compared with a pin.)
+- **At sign-in** the client sends `ClientFetchUserKeyDigests` with every account it has pinned
+  on that server, 1 to 64 distinct IDs per request. `ServerUserKeyDigests` answers with
+  `digests` (`userId`, `createdAt`, `digest`), `missingUserIds` and `outdatedUserIds`; every
+  requested ID is in exactly one of them. The client hashes the **pinned** keys with the
+  answer's `createdAt`, since a bundle with the same keys signed again is the same key to the
+  pin. A match means the bundle is not fetched; a different digest fetches it at once
+  (`ClientFetchUserKeys`), so a changed key is still noticed at sign-in.
+- **Same rules as the bundles.** The two requests share the limit, the validity check, the
+  refusal ("Invalid user key request") and the SQL statement that decides which accounts the
+  requester may see; only the last columns differ. An account it may not see is in
+  `missingUserIds` of both (#103), so a digest shows nothing a bundle fetch would not.
+- **Keys are loaded when they are needed:** when a direct conversation is opened or written to,
+  when a client seals a sender chain, a forward or a key answer for an encrypted room, and when
+  it makes a voice key. Until its ML-KEM key is in memory a pinned account reads as pending, and
+  every path that seals fetches a pending account and waits for the answer before it seals. A
+  member is left out of an envelope only when there is no key to trust for it (no version 2
+  bundle, or a changed or invalid key), never because its key was not loaded yet.
+- **What a digest cannot do.** It is not signed, so it is only the server's word. The client
+  decides from it whether to fetch a bundle and nothing else: a digest never changes or adds a
+  pin, never loads a key, and never clears a key change or an invalid key it already found (for
+  those the bundle is always fetched). Encryption uses the pin and a fetched bundle that
+  verifies against it, as before. "No bundle" is just as unsigned: whether it comes in a digest
+  answer, in `ServerUserKeys` or in the user list, it does not replace a key change or an
+  invalid key either, and a digest answer that says it for such an account makes the client
+  fetch the bundle. Without that rule "no bundle", followed by the expected digest, would have
+  cleared the warning. Only a bundle that verifies against the pin, or the user trusting the new
+  key, does. **A lying server** can answer with the digest the client expects and so hide that
+  an account's key changed, or name a different one and cause a needless download. The hidden
+  change shows as soon as the bundle is next fetched: before anything is sealed to the account,
+  unless the client still has the pinned key in memory from before a reconnect. Whatever is
+  sealed meanwhile goes to the pinned keys and nobody else, and the server could always hold
+  back a new bundle by sending the old one.
+- **Outdated accounts (#260).** An account whose client has not signed in since protocol 39 has
+  only a version 1 bundle. `ServerUserKeys` and `ServerUserKeyDigests` list it in
+  `outdatedUserIds`, and `UserSummary.encryptionKey` is `Outdated`. The client says "<name>
+  needs to update HayChat before you can send encrypted messages", without the warning colours
+  and the **key problem** badge of a key the server withholds. Encryption stays blocked in both
+  cases, and both end when the account publishes a version 2 bundle (`ServerUserKeyChanged`).
+- **What "outdated" cannot hide.** This too is the server's word, so a server that withholds a
+  key can use it to make that look harmless. The client believes it only where it can be true:
+  for an account it never pinned, or pinned from a version 1 bundle. A pin made from a version 2
+  bundle proves that the account has updated, so for it the answer still reads "The server is
+  not providing <name>'s key", with the warning. Like "no bundle", "outdated" never replaces a
+  key change or an invalid key, and the **Verify encryption…** dialog of a pinned account keeps
+  showing its safety number and whether it is verified. What remains: for an account never
+  pinned, or pinned before protocol 39 and not since, a server that withholds a version 2 bundle
+  can make the client ask for an update instead of showing the warning. It gains no more than
+  that: the account still gets nothing encrypted, and nothing goes out unencrypted without the
+  user's switch.
+
+Measurements are in [e2ee-measurements.md](e2ee-measurements.md#sign-in-with-pinned-contacts-protocol-43).
 
 ### Sealed envelope version 2 (protocol 40)
 
@@ -870,10 +936,11 @@ recording of today's traffic stays closed to a later quantum computer unless bot
   SHA-256(ML-KEM ciphertext) ‖ SHA-256(recipient's ML-KEM key) ‖ AAD`. The message key it
   wraps seals the body with XChaCha20-Poly1305 as in version 1.
 - **Who gets a wrap (PQ1).** Clients seal only to members whose **pin** has an ML-KEM key
-  that is in memory (fetched from `ServerUserKeys` this session). A member without one gets no
-  wrap and no X25519-only wrap either: it asks for the key later through the existing paths
-  (a missing chain, `ClientRequestRoomKey`, `ClientRequestVoiceKey`), and a direct message to
-  such a peer waits or offers the plaintext switch as for a peer without a key.
+  that is in memory. Since protocol 43 the sealing client first fetches the keys that are not
+  ([above](#key-digests-and-outdated-accounts-protocol-43)). A member whose account has no
+  version 2 bundle gets no wrap and no X25519-only wrap either: it asks for the key later through
+  the existing paths (a missing chain, `ClientRequestRoomKey`, `ClientRequestVoiceKey`), and a
+  direct message to such a peer waits or offers the plaintext switch as for a peer without a key.
 - **Server checks.** The router runs the structure check (`checkEnvelopeV2Structure`: version,
   kind, algorithm, sizes, one wrap per directory entry in order, each wrap's user ID and
   SHA-256 against its entry) and the signature checks it ran before; the server never runs
@@ -1368,7 +1435,9 @@ camera and one screen stream.
   `VIDEO_DATAGRAM_KIND_FRAGMENT` (`0x02`), the nonce `channel (3) ‖ sequence LE ‖ zeros` and the
   AAD `sessionID ‖ channel ‖ sequence ‖ kind`, under the video keys (the last two of the eight)
   with their own send counter and a 1024-packet replay window. `openVideoDatagram` accepts only
-  kind `0x02` and `openVoiceDatagram` only `0x01`. A datagram older than the window, a replay or
+  kind `0x02` and `openVoiceDatagram` only `0x01`. Since protocol 44 a client also sends kind
+  `VIDEO_DATAGRAM_KIND_NACK` (`0x03`, `openVideoNackDatagram`) with the same keys, counter and
+  window. A datagram older than the window, a replay or
   a bad tag is dropped and counted, never a reason to end the session. The server's router
   hands each session's video halves to the network thread at sign-in
   (`NetworkVideoSessionOpen`, after the voice halves) and keeps no copy; the network thread's
@@ -1394,7 +1463,9 @@ camera and one screen stream.
   | payload (1..1200 bytes) | 20 | 24 |
 
   Flags: `KEYFRAME` 1, `LAYER_SYNC` 2, `DISCARDABLE` 4, `SEALED` 8 (every fragment in an
-  encrypted room, never in others); readers ignore unknown bits. `frameNumber` counts one stream
+  encrypted room, never in others), and since protocol 44 `RESENT` 16, set only by the relay on a
+  fragment it repeats for a `VideoNack`; readers ignore unknown bits. `RESENT` is not part of the
+  frame: the relay clears it on what a sender sends, and a viewer before it opens the frame. `frameNumber` counts one stream
   run's frames from 0 and never wraps; `fragmentCount` is 1..874 (a frame is at most 1 MiB),
   `fragmentIndex` is below it, and every fragment of a frame repeats the header but its index.
   A fragment that is too short, has no or too much payload, a bad index or count, or an unknown
@@ -1419,7 +1490,7 @@ camera and one screen stream.
   Full 3), `ClientVideoKeyframeRequest{roomId, userId, kind}`,
   `ServerVideoKeyframeRequest{roomId, kind}`, `ServerVideoBitrate{roomId, kind, targetKbps,
   maxWidth, maxHeight, maxFps, paused}`, `ClientVideoReceiverReport{roomId, entries: [{userId,
-  kind, framesComplete, framesLost, bytes, intervalMs}]}`,
+  kind, framesComplete, framesLost, bytes, intervalMs, fragmentsReceived, fragmentsLost}]}`,
   `ClientAdminSetVideoSettings{settings}` (answered by `ServerAdminActionResult{SetVideoSettings}`)
   and `ServerVideoSettings{settings}`.
 - **Settings.** `VideoSettings{cameraEnabled, screenEnabled, maxStreamsPerRoom,
@@ -1477,17 +1548,56 @@ camera and one screen stream.
   between waits for the interval, so the sender gets one, not none), and each viewer session may
   ask 4 times a second; the rest are dropped. A sender should still send a keyframe every 10 s
   (camera) or 30 s (screen).
-- **Receiver reports.** `ClientVideoReceiverReport` (at most 64 entries, counts not negative,
-  `intervalMs` 1..60000, else "Invalid video receiver report"; one a second per session counts, a
-  report sooner than 900 ms after the last is ignored) moves each Full viewer's highest temporal
-  layer: above 10% of frames lost it drops a layer, below 2% for five seconds it adds one back.
+- **Lost fragments** (protocol 44, #223). A viewer asks the relay for fragments it is missing
+  with a `VideoNack` (`common/video_wire.odin`), a channel 3 datagram of its own kind: it reaches
+  the network thread, which holds the fragments, without the router and without waiting behind
+  the control channel's reliable packets, and one that is lost is simply sent again.
+
+  | Field | Offset |
+  | --- | --- |
+  | `roomId` u32 | 0 |
+  | `senderUserId` u32 (whose stream) | 4 |
+  | `kind` u8 | 8 |
+  | entry count u8 (1..16) | 9 |
+  | entries of 13 bytes: `frameNumber` u32, `block` u8 (0..13), `mask` u64 | 10 |
+
+  Bit *n* of an entry's mask is fragment `block × 64 + n` of that frame; an entry with every bit
+  set asks for a frame the viewer saw nothing of. Any other length or count, an unknown kind, a
+  block above 13 or an empty mask does not decode, and nothing in it is trusted further.
+
+  The relay keeps the fragments of each stream it forwarded in the last 300 ms (at most 1024
+  fragments and 512 KiB a stream, 128 streams at once, while somebody watches; a new keyframe
+  clears them, and the end of the stream frees them). It sends a missing one again only to the
+  viewer that asked, only of a stream that viewer watches and a frame the relay forwarded to it,
+  at or below its current layer: the same bytes with `RESENT` set, in a new datagram with that
+  viewer's key and next sequence number. The end-to-end seal of an encrypted room is inside those
+  bytes and stays as it is. Limits: 300 NACKs a second per session, which also count against its
+  packet and byte limits; each fragment at most three times to one viewer; and repairs must fit
+  the viewer's budget for the stream (1.5 × the target, which originals are charged to first) and
+  the server's `maxTotalKbps`, so asking never brings more traffic than the budgets allow. What is
+  not sent is counted and not answered. A NACK for a stream the viewer does not watch, that does
+  not exist, or in another room gets the same silence.
+
+  A repaired fragment still counts as lost: `fragmentsLost` in the receiver report is what the
+  network lost before any repair, `fragmentsReceived` the ones that came by themselves (a frame
+  the viewer never saw anything of counts as one lost fragment), while `framesLost` is what
+  stayed lost. Were repaired ones left out, a link that is too small would look fine until the
+  repairs failed too.
+- **Receiver reports.** `ClientVideoReceiverReport` (at most 64 entries, counts not negative and
+  at most 10,000,000, `intervalMs` 1..60000, else "Invalid video receiver report"; one a second
+  per session counts, a report sooner than 900 ms after the last is ignored) moves each Full
+  viewer's highest temporal layer by the fragments the network lost over its last three reports:
+  above 10% it drops a layer (after at least two reports at the layer), below 6% for five seconds
+  it adds one back. Until protocol 44 it went by one report's frames, 10% and 2%; with repair a
+  few percent of lost fragments cost no frames, so they cost no layer either.
   The relay moves a viewer up only at a `LAYER_SYNC` frame and down at once.
 - **Targets.** Once a second and on every change, each stream's target starts at its kind's
   `maxKbps`; the stream's loss at the server (fragments missing from gaps in `frameNumber` and
   `fragmentIndex`) lowers its ceiling to 85% of what the stream may send above 5% over two
   seconds and raises it by 5% below 1% for five seconds, and the target is the lower of the
   ceiling and the kind's cap (so a cap lowered and raised again brings the target straight
-  back); while `Σ target × viewers` (Low and Full) exceeds `maxTotalKbps`, every
+  back); while `Σ target × viewers` (Low and Full; a viewer that reports *p*% of its fragments
+  lost counts 100 / (100 − *p*) times, at most twice, for its repairs) exceeds `maxTotalKbps`, every
   watched stream is scaled by one factor, never below its floor (camera 150 kbps, screen 300 kbps,
   or the kind's cap if lower). A sender hears a new `ServerVideoBitrate` when its target moves by
   more than 10%, when the budget's scaling lowers it at all (#238), when `paused` flips or when
@@ -1498,9 +1608,10 @@ camera and one screen stream.
   screenStreams, pausedStreams, viewers, maxTotalKbps, demandKbps, allocatedKbps, scaledStreams,
   floorStreams, measuredKbps}`: the rooms with streams, the streams of each kind, those no viewer
   watches at Low or Full (paused, outside the budget), the forwarded (stream, viewer) pairs, the
-  budget, `Σ target × viewers` before (`demandKbps`) and after (`allocatedKbps`) the budget
-  scaled the targets, the streams the budget lowered and how many of them sit at their floor,
-  and the video bytes the relay sent in the last second the router measured, in kbps. Only
+  budget, `Σ target × viewers` (counted as under Targets) before (`demandKbps`) and after
+  (`allocatedKbps`) the budget scaled the targets, the streams the budget lowered and how many of
+  them sit at their floor, and the video bytes the relay sent in the last second the router
+  measured, in kbps. Only
   admins may ask (refused with "Admin permission required"); the answer comes from the router's
   memory, so the check is the session's permissions, which a role change updates at once, made
   from a client or in SQL (#75). A client checks the counts are
@@ -1521,6 +1632,15 @@ camera and one screen stream.
   so that senders can stay under them.
   Every drop is counted by reason and none ends a session. Fragments go to each viewer unchanged
   but for `senderUserId`, never back to the sender.
+- **The relay's drops** (protocol 44, #232). When the relay dropped datagrams of a stream, its
+  sender gets `ServerVideoDrops{roomId, kind, streamSessionId, streamDrops: [{reason, count}],
+  sessionDrops: [{reason, count}]}`, at most once a second per stream and only when a count rose.
+  The counts are totals since the run began, each reason (`VideoDropReason`, pinned 0 to 17) at
+  most once. `streamDrops` are fragments the relay knew to be this stream's (`StreamRateLimited`,
+  `WrongCodec`, `NotSealed`, `UnexpectedSeal`); `sessionDrops` are datagrams of the whole session
+  dropped before the stream was known, such as over its packet or byte limit (`RateLimited`,
+  `ByteLimited`), which are never opened. A client refuses an unknown or repeated reason and
+  ignores a report about an earlier run.
 - **What a HayChat client does** (V-D). *Sending:* `ClientVideoStart` only after its own voice
   join was acknowledged, with a fresh `streamSessionId`, the encoder's size and rate and three
   temporal layers (L1T3); nothing is sent before the first `ServerVideoBitrate`, which sets the
@@ -1535,14 +1655,22 @@ camera and one screen stream.
   (a new voice key switches at the next frame), and a frame without a key is dropped, never sent
   unsealed. A source that ends or fails ends the stream with `ClientVideoStop`; a voice re-join
   after a reconnect starts the wanted streams again with new `streamSessionId`s, and leaving
-  voice drops them. *Receiving:* fragments are reassembled per stream (a frame still incomplete
-  500 ms after its first fragment, or older than a frame that completed, is given up). From the
+  voice drops them. *Receiving:* fragments are reassembled per stream and frames decoded in
+  order. A missing fragment is asked for 10 ms after a later one arrived, again when the answer
+  is overdue by the measured round trip, at most three times and never when the answer would come
+  more than 300 ms after it was missed; frames after it wait that long at most. The top layer is
+  repaired only up to a round trip of 60 ms and a middle one up to 150 ms, since waiting for
+  frames others do not need would stall the ones that arrived. A frame that cannot be repaired is
+  given up, as is one older than a keyframe that began to arrive. Unfinished frames hold at most
+  3520 fragments a stream (4.2 MB; the oldest goes when they are used up), and a frame's
+  `fragmentCount` alone reserves nothing, so a viewer's memory is bounded by what a sender sends:
+  5.7 MB a stream at most, 0.5 MB for one fragment each of the largest frames. From the
   stream's `temporalLayers` (protocol 41, #233) and the frames since the last keyframe a client
   knows each frame number's layer (three layers repeat 0, 2, 1, 2 after a keyframe, two repeat
   0, 1, one has only layer 0; a sender must follow these patterns), so frames of the
   layers it receives that never came count as lost and the layers the relay filters do not; a
   lost base frame (or one that does not decode or open) stops decoding until a keyframe, which
-  it asks for at once and then once a second while it waits, at most four a second in all, but
+  it asks for at once and then once a second while it waits and none is arriving, at most four a second in all, but
   never for a picture above the size limit or while the sender's voice key is missing (the voice
   key request covers that). Once a second it reports every stream that sent or lost anything.
   Cameras are left at the server's Low unless `video_receive_cameras` is off (then Off); screens

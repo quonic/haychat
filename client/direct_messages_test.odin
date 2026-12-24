@@ -142,7 +142,7 @@ testApplyUserList :: proc(state: ^State, serverID: int, users: ..common.UserSumm
 				isAdmin = user.isAdmin,
 				isBanned = user.isBanned,
 				identityPublicKey = user.identityPublicKey,
-				hasEncryptionKey = user.hasEncryptionKey,
+				encryptionKey = user.encryptionKey,
 				roleIds = testCloneIDs(user.roleIds[:]),
 			},
 		)

@@ -342,12 +342,13 @@ run_snapshot_in_pod() {
 	if [[ -n "${HAYCHAT_LIVE_STEP_TIMEOUT_SECS:-}" ]]; then
 		run_args+=(-e "HAYCHAT_LIVE_STEP_TIMEOUT_SECS=$HAYCHAT_LIVE_STEP_TIMEOUT_SECS")
 	fi
-	# dev/video-measure.sh's window and relay viewer count (`live --measure`), and
-	# dev/e2ee-measure.sh's counts (`live --e2ee-measure`).
+	# dev/video-measure.sh's window, relay viewer count, stages and delays (`live --measure`), and
+	# the counts of dev/e2ee-measure.sh and dev/e2ee-signin-measure.sh (`live --e2ee-measure`).
 	local name
 	for name in HAYCHAT_VIDEO_MEASURE_SECONDS HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS \
+		HAYCHAT_VIDEO_MEASURE_STAGES HAYCHAT_VIDEO_MEASURE_DELAYS \
 		HAYCHAT_E2EE_MEASURE_RECONNECTS HAYCHAT_E2EE_MEASURE_DMS HAYCHAT_E2EE_MEASURE_MEMBERS \
-		HAYCHAT_E2EE_MEASURE_VOICE; do
+		HAYCHAT_E2EE_MEASURE_VOICE HAYCHAT_E2EE_MEASURE_PINS HAYCHAT_E2EE_MEASURE_ONLY; do
 		if [[ -n "${!name:-}" ]]; then
 			run_args+=(-e "$name=${!name}")
 		fi
