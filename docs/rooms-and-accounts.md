@@ -36,7 +36,9 @@ learns which one that is. The client asks only when you have changed the name in
 its last sign-in on that server, and it keeps asking until a sign-in went through. So a name that an
 admin gave without locking it stays until you change yours. A client that has not signed in on a
 server with its account before, such as one from before protocol 50 or a new profile with a restored
-key, does not ask either.
+key, does not ask either. When the server has you under another name, **Server settings → Profile**
+says so, and the button there asks for yours: the client signs in again. If somebody else has that
+name, **Retry now** gets you in under the old one.
 
 A display name has at least 3 characters and at most 32 bytes, and reads as it is written (#304):
 
@@ -62,8 +64,8 @@ A display name has at least 3 characters and at most 32 bytes, and reads as it i
   [safety number](user-guide.md#encryption-keys) when it matters who somebody is.
 - **Names from before this rule** are not changed in the database. Clients show them without the
   characters in question. An account's name becomes the cleaned one when its client asks for a name,
-  so once you change yours, unless another account has that. A name from before in the client's own
-  settings stays there until you change it.
+  so once you change yours or ask for it, unless another account has that. A name from before in
+  the client's own settings stays there until you change it.
 
 Room names and role names follow the same rule about characters and spaces, and are refused when
 they break it; they are compared exactly. So two of them may still differ in case, in letters that
@@ -249,7 +251,7 @@ their holders may do, and to whom, is in [Rank](#rank).
 - **Rename:** an admin, or a holder of **Rename people**, can rename an account and lock its name.
   While it is locked, the account signs in under that name whatever display name its client asks
   for, so the next connection does not undo the rename. The name can be unlocked again. The account
-  then keeps it until its user changes their display name.
+  then keeps it until its user changes their display name or asks for it again (above).
 - **Kick:** ends every session of an account. Its client tells the user, with the reason, and does
   not reconnect by itself until the user presses **Retry now**. Admins cannot kick themselves or
   another admin (revoke the role first).
@@ -531,8 +533,8 @@ sends. Nobody has to reconnect.
   room as after an admin's ban (see [Admin Actions](#admin-actions)). A room whose member list
   cannot be changed is named in the server's log; banning the account again from a client
   retries it.
-- **Names:** a rename and a name lock reach everyone. A name set without the lock lasts until
-  the account next signs in, when its client's display name wins as usual.
+- **Names:** a rename and a name lock reach everyone. A name set without the lock stays until its
+  user changes their display name or asks for it again (see [Display Names](#display-names)).
 - **Restrictions** have worked this way since migration 18
   ([Restricted Accounts](#restricted-accounts)).
 

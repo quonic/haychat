@@ -178,6 +178,9 @@ ServerE2EEState :: struct {
 	// This session's sign-in number, until the key store with it is on the disk and it was
 	// confirmed (State_e2eeSignInStored); 0 for none.
 	signInToConfirm:    u64,
+	// The user wants the account to take the display name that is set here, until a sign-in went
+	// through or the server refused the name (State_useDisplayNameOnServer).
+	renameAsked:        bool,
 	// The user was told that the store is read-only.
 	readOnlyShown:      bool,
 }
@@ -303,6 +306,7 @@ State_e2eeEnsureStore :: proc(
 // that is confirmed once it is there (State_e2eeSignInStored).
 State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 	store := &e2ee.store
+	signInNumber := State_e2eeSignInToConfirm(state^, store.serverPublicKey)
 	if worker := State_messageCacheWorker(state);
 	   worker != nil && len(store.path) > 0 && store.writable {
 		if data, ok := keyStoreEncode(store^); ok {
@@ -311,16 +315,18 @@ State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 				store.path,
 				data,
 				store.serverPublicKey,
-				e2ee.signInToConfirm,
+				signInNumber,
 			)
 			return
 		}
 	}
-	if ok, reason := KeyStore_save(store); !ok {
+	// Confirmed only once it would survive a power cut too.
+	options := signInNumber > 0 ? FileWriteOptions{.Flush} : {}
+	if ok, reason := KeyStore_save(store, options); !ok {
 		State_setChatStatus(state, fmt.tprintf("Could not save encryption pins: %s", reason))
 		return
 	}
-	State_e2eeSignInStored(state, store.serverPublicKey, e2ee.signInToConfirm)
+	State_e2eeSignInStored(state, store.serverPublicKey, signInNumber)
 }
 
 // Called on Connected: loads the key store, publishes this profile's bundle once for the

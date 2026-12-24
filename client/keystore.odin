@@ -998,7 +998,13 @@ keyPinToFile :: proc(pin: KeyPin) -> KeyStoreFileUser {
 
 // Writes the store to its file. A store kept in memory needs no write and returns true; a
 // read-only one is never written and returns false with why.
-KeyStore_save :: proc(store: ^KeyStore) -> (ok: bool, reason: string) {
+KeyStore_save :: proc(
+	store: ^KeyStore,
+	options := FileWriteOptions{},
+) -> (
+	ok: bool,
+	reason: string,
+) {
 	if len(store.path) == 0 {
 		return true, ""
 	}
@@ -1014,7 +1020,7 @@ KeyStore_save :: proc(store: ^KeyStore) -> (ok: bool, reason: string) {
 		wipeBytes(data)
 		delete(data)
 	}
-	return keyStoreWriteFile(store.path, data)
+	return keyStoreWriteFile(store.path, data, options)
 }
 
 // Writes an encoded store to path. reason is not owned.

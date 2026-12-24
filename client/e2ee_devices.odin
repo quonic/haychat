@@ -377,26 +377,29 @@ State_e2eeSignedIn :: proc(
 	e2ee := &state.e2ee[index]
 	// One that an earlier session left behind is not this session's.
 	e2ee.signInToConfirm = 0
+	e2ee.renameAsked = false
 	store := &e2ee.store
 	if !store.loaded || !store.writable {
 		// Nothing can be kept, so nothing is confirmed either.
 		return
 	}
+	// The same server can be in the list twice, under two addresses: then both entries are this one
+	// device, and use one file. Whichever of them writes it next must not put an older number back,
+	// so every store of this server gets the number and the name.
 	changed := false
-	if len(signedInName) > 0 && signedInName != store.signedInName {
-		delete(store.signedInName)
-		store.signedInName = strings.clone(signedInName)
-		changed = true
+	stored := u64(0)
+	for &other in state.e2ee {
+		if !other.store.loaded || other.store.serverPublicKey != store.serverPublicKey {
+			continue
+		}
+		stored = max(stored, other.store.signInNumber)
+		if len(signedInName) > 0 && signedInName != other.store.signedInName {
+			delete(other.store.signedInName)
+			other.store.signedInName = strings.clone(signedInName)
+			changed = true
+		}
 	}
 	if device.number > 0 {
-		// The same server can be in the list twice, under two addresses: then both entries are
-		// this one device, and use one file.
-		stored := store.signInNumber
-		for other in state.e2ee {
-			if other.store.loaded && other.store.serverPublicKey == store.serverPublicKey {
-				stored = max(stored, other.store.signInNumber)
-			}
-		}
 		number, isCopy := common.signInNumberToConfirm(device, stored)
 		if isCopy {
 			fmt.printfln(
@@ -407,7 +410,11 @@ State_e2eeSignedIn :: proc(
 				stored,
 			)
 		} else {
-			store.signInNumber = number
+			for &other in state.e2ee {
+				if other.store.loaded && other.store.serverPublicKey == store.serverPublicKey {
+					other.store.signInNumber = number
+				}
+			}
 			e2ee.signInToConfirm = number
 			changed = true
 		}
@@ -415,6 +422,22 @@ State_e2eeSignedIn :: proc(
 	if changed {
 		State_e2eeSaveStore(state, e2ee)
 	}
+}
+
+// The newest sign-in number that waits for this server's key store to be on the disk, 0 for none.
+// It may be that of the same server's other entry, whose write this one's can replace.
+State_e2eeSignInToConfirm :: proc(
+	state: State,
+	serverKey: common.IdentityPublicKeyBytes,
+) -> (
+	number: u64,
+) {
+	for e2ee in state.e2ee {
+		if e2ee.store.serverPublicKey == serverKey {
+			number = max(number, e2ee.signInToConfirm)
+		}
+	}
+	return
 }
 
 // The server's key store is on the disk with this sign-in number. The session that waited for that
@@ -444,12 +467,73 @@ State_e2eeSignInStored :: proc(
 // Whether the next sign-in asks the server to give the account the display name that is set here:
 // only when the user has changed it on this device since the last sign-in there. Two computers with
 // different names no longer rename the account back and forth. A server where this profile has not
-// signed in with a name yet keeps the account's; a new account gets the name in any case. False
-// for a server whose key is not pinned: the handshake decides then
-// (ClientServerTransport_pinServerIdentity).
+// signed in with a name yet keeps the account's; a new account gets the name in any case. The user
+// can also ask for it (State_useDisplayNameOnServer). False for a server whose key is not pinned:
+// the handshake decides then (ClientServerTransport_pinServerIdentity).
 State_e2eeWantsRename :: proc(state: ^State, server: Server) -> bool {
 	e2ee, ok := State_e2eeEnsureStore(state, server.id, quiet = true)
+	if e2ee != nil && e2ee.renameAsked {
+		return true
+	}
 	return ok && KeyStore_wantsRename(e2ee.store, Server_displayName(server, state.config))
+}
+
+// The name that the server has for this account and the one that is set here, when they differ and
+// the account can take it: after somebody renamed the account without locking the name, or on a
+// server where this profile has not asked for a name yet, such as one from before protocol 50 or
+// with a restored key. Saving the same name again changes nothing, so the user needs another way
+// to ask. Borrowed.
+State_displayNameOnServer :: proc(
+	state: ^State,
+	server: Server,
+) -> (
+	onServer, here: string,
+	differs: bool,
+) {
+	index := State_serverConnectionIndex(state^, server.id)
+	if index < 0 || !State_isServerConnected(state, server.id) {
+		return
+	}
+	connection := state.serverConnections[index]
+	// The server cleans the name of a sign-in (#304).
+	here = common.nameCleaned(Server_displayName(server, state.config))
+	onServer = connection.nickname
+	differs =
+		!connection.nicknameLocked &&
+		len(onServer) > 0 &&
+		onServer != here &&
+		common.nicknameIsValid(here)
+	return
+}
+
+// Signs in to the server again and asks it to give the account the display name that is set here.
+State_useDisplayNameOnServer :: proc(state: ^State, serverID: int) -> bool {
+	server, found := State_serverConfig(state, serverID)
+	if !found {
+		return false
+	}
+	if _, _, differs := State_displayNameOnServer(state, server^); !differs {
+		return false
+	}
+	State_reconfigureNetwork(state, renameServerID = serverID)
+	return true
+}
+
+// The server refused a sign-in because of its name. If the user only wanted that name for the
+// account that is there, the next try asks for none, so that they get in again. A name that was
+// changed here is still asked for: it is the one that has to change.
+State_displayNameRefused :: proc(state: ^State, serverID: int) {
+	index := State_e2eeServerIndex(state^, serverID)
+	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
+	server, found := State_serverConfig(state, serverID)
+	if index < 0 || transportIndex < 0 || !found || !state.e2ee[index].renameAsked {
+		return
+	}
+	state.e2ee[index].renameAsked = false
+	wants := State_e2eeWantsRename(state, server^)
+	ClientNetworkWorker_lock(state.networkWorker)
+	state.serverTransports[transportIndex].renameAccount = wants
+	ClientNetworkWorker_unlock(state.networkWorker)
 }
 
 KeyStore_wantsRename :: proc(store: KeyStore, displayName: string) -> bool {

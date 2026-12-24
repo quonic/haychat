@@ -82,8 +82,8 @@ DATABASE_EXISTING_NAME_CTE_SQL ::
 // looks the same (DATABASE_NAME_KEY_OPEN_SQL, $8), so a new name must differ from all of them; an
 // account that signs in under the name it has is not compared, and neither is a claim of a keyless
 // account by exactly its name, which makes no new one. A name from before the rule becomes its
-// cleaned one at the next sign-in with $6, or stays when there is none or somebody else has it:
-// nobody is locked out by a name they already had.
+// cleaned one at the next sign-in with $6, so once its user changes it or asks for it, or stays
+// when there is none or somebody else has it: nobody is locked out by a name they already had.
 //
 // Whoever claims an account that holds the admin role is an admin from then on, which nobody
 // gave them in a client: `claimed_admin` writes it to the moderation log as an operator's grant

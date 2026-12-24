@@ -376,6 +376,9 @@ State_connectionFailed :: proc(state: ^State, event: ^ClientTransportRuntimeEven
 	State_resetPendingRequests(state, event.serverID, false)
 	State_messageCacheSessionEnded(state, event.serverID)
 	State_voiceConnectionLost(state, event.serverID)
+	if event.failureKind == .NameUnavailable {
+		State_displayNameRefused(state, event.serverID)
+	}
 	// A kick or ban is not undone by Retry's reconnect, and neither is the voice it ended.
 	// A declined sign-up is shown like a ban (D16).
 	if event.failureKind == .Kicked || event.failureKind == .Banned {

@@ -38,7 +38,9 @@ conversations closes them again. They apply to that server only and are kept in 
 - **Profile:** a display name for this server only; empty uses the global one. Saving a new one
   renames your account on this server and reconnects only this server. When somebody who may
   rename people did so and locked the name, the section shows that name with "Set by this server"
-  instead of the field.
+  instead of the field. When the server has you under another name without a lock, for example
+  because an admin changed it, the section shows that name with a button that asks the server for
+  yours. It reconnects only this server.
 - **Server:** the label (headers and the rail tooltip) and short label (the rail button, up to 3
   characters; empty fields are filled in from the address), the host and port (a new address
   reconnects only this server and pins its key afresh), the pinned key's fingerprint with

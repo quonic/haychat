@@ -2100,7 +2100,7 @@ ClientAdminSetRolePayload :: struct {
 // ClientAdminRenameUser: renames the account and sets its nickname lock. nickname is
 // NICKNAME_MIN_BYTES..NICKNAME_MAX_BYTES bytes, or empty to keep the name and change only the
 // lock. While locked, a sign-in keeps the account's name whatever the client asks for, so the
-// next connection does not undo the rename; locked false gives the name back to the client.
+// next connection does not undo the rename; with locked false the account's user can change it.
 // nickname is owned once decoded.
 ClientAdminRenameUserPayload :: struct {
 	userId:   int,

@@ -905,24 +905,190 @@ testTheSameServerTwiceIsNoCopy :: proc(t: ^testing.T) {
 	_ = t
 	bridgesBegin()
 	defer bridgesEnd()
+	tempDir := configTestCreateTempDir("hc_client_same_server_twice")
+	defer configTestRemovePathIfExists(tempDir)
 	_, key, _ := common.generateIdentityKeyPair()
 	servers := make([dynamic]Server, 0, 2, context.temp_allocator)
 	append(&servers, testServer(SERVER_A, key), testServer(SERVER_B, key))
 	state := testStateWithServers(servers)
 	defer State_deinit(&state)
-	connect(&state, SERVER_A, {number = 5, confirmed = 0})
-	connect(&state, SERVER_B, {number = 6, confirmed = 5})
-	connect(&state, SERVER_A, {number = 7, confirmed = 6})
-	numbers := [2]u64{}
-	for serverID, index in ([2]int{SERVER_A, SERVER_B}) {
-		for send in sendsOf(serverID, .Confirm) {
-			numbers[index] = send.number
+	delete(state.keyStoreDir)
+	state.keyStoreDir = strings.clone(configTestJoinPath({tempDir, "keys"}))
+	expectNumbers :: proc(what: string, expected: [2]u64) {
+		numbers := [2]u64{}
+		for serverID, index in ([2]int{SERVER_A, SERVER_B}) {
+			for send in sendsOf(serverID, .Confirm) {
+				numbers[index] = send.number
+			}
 		}
+		assert(
+			numbers == expected,
+			fmt.tprintf("%s: expected %v confirmed, got %v", what, expected, numbers),
+		)
 	}
+	expectFile :: proc(what: string, state: ^State, number: u64, name: string) {
+		onDisk := keyStoreLoad(
+			strings.clone(storeOf(state, SERVER_A).path),
+			serverKeyOf(state, SERVER_A),
+		)
+		defer KeyStore_deinit(&onDisk)
+		assert(
+			onDisk.signInNumber == number && onDisk.signedInName == name,
+			fmt.tprintf(
+				"%s: expected sign-in %d as %q on the disk, got %d as %q",
+				what,
+				number,
+				name,
+				onDisk.signInNumber,
+				onDisk.signedInName,
+			),
+		)
+	}
+	connect(&state, SERVER_A, {number = 5, confirmed = 0}, "alice")
+	connect(&state, SERVER_B, {number = 6, confirmed = 5}, "alice")
+	connect(&state, SERVER_A, {number = 7, confirmed = 6}, "alex")
+	expectNumbers("both addresses", {7, 6})
+
+	// The other entry saves the file for another reason: nothing older comes back with it.
+	State_e2eeSaveStore(&state, State_e2eeServer(&state, SERVER_B))
+	expectFile("a save by the other entry", &state, 7, "alex")
+	connect(&state, SERVER_A, {number = 8, confirmed = 7}, "alex")
+	expectNumbers("the sign-in after it", {8, 6})
+
+	// With the cache's worker that save takes the place of the one that waits. The number in it is
+	// confirmed for the entry that signed in.
+	state.messageCacheDir = strings.clone(configTestJoinPath({tempDir, "cache"}))
+	state.messageCache.unthreaded = true
+	connect(&state, SERVER_A, {number = 9, confirmed = 8}, "alex")
+	State_e2eeSaveStore(&state, State_e2eeServer(&state, SERVER_B))
+	expectNumbers("before the worker wrote it", {8, 6})
+	MessageCacheWorker_pump(state.messageCache.worker, true)
+	State_pollMessageCache(&state)
+	expectFile("the worker", &state, 9, "alex")
+	expectNumbers("after the worker wrote it", {9, 6})
+
+	// Both entries wait for one write.
+	connect(&state, SERVER_A, {number = 10, confirmed = 9}, "alex")
+	connect(&state, SERVER_B, {number = 11, confirmed = 9}, "alex")
+	MessageCacheWorker_pump(state.messageCache.worker, true)
+	State_pollMessageCache(&state)
+	expectNumbers("two sign-ins in one write", {10, 11})
+}
+
+// The account has another name on the server than the one set here, and the user asks for theirs.
+@(test)
+testTheUserCanAskForTheirName :: proc(t: ^testing.T) {
+	_ = t
+	bridgesBegin()
+	defer bridgesEnd()
+	tempDir := configTestCreateTempDir("hc_client_ask_for_name")
+	defer configTestRemovePathIfExists(tempDir)
+	state := twoServers(configTestJoinPath({tempDir, "keys"}))
+	defer State_deinit(&state)
+	delete(state.config.display_name)
+	state.config.display_name = strings.clone("alice")
+	note :: proc(state: ^State) -> (note, label: string) {
+		view := buildServerSettingsView(state)
+		assert(view.visible, "expected the settings open")
+		return view.otherNameNote, view.useNameLabel
+	}
+	wants :: proc(state: ^State, serverID: int) -> bool {
+		index := State_selectedTransportIndexForServerID(state^, serverID)
+		server, _ := State_serverConfig(state, serverID)
+		return(
+			State_e2eeWantsRename(state, server^) ||
+			state.serverTransports[index].renameAccount \
+		)
+	}
+	setName :: proc(state: ^State, name: string, locked: bool) {
+		event := ClientTransportRuntimeEvent {
+			kind           = .AccountUpdated,
+			serverID       = SERVER_A,
+			nickname       = strings.clone(name),
+			nicknameLocked = locked,
+		}
+		State_applyRuntimeEvent(state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	refuse :: proc(state: ^State) {
+		index := State_selectedTransportIndexForServerID(state^, SERVER_A)
+		server, _ := State_serverConfig(state, SERVER_A)
+		// As State_startNetwork does it.
+		state.serverTransports[index].renameAccount = State_e2eeWantsRename(state, server^)
+		assert(state.serverTransports[index].renameAccount, "expected the name asked for")
+		event := ClientTransportRuntimeEvent {
+			kind        = .ConnectFailed,
+			serverID    = SERVER_A,
+			failureKind = .NameUnavailable,
+			message     = strings.clone("user identity is unavailable"),
+		}
+		State_applyRuntimeEvent(state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	State_openServerSettings(&state, SERVER_A)
+	text, label := note(&state)
+	assert(text == "" && label == "", "expected nothing while not connected")
+	assert(!State_useDisplayNameOnServer(&state, SERVER_A), "expected nothing to ask for")
+
+	// The account's name is "self" (connect), as an admin set it.
+	connect(&state, SERVER_A, {number = 1}, "alice")
+	text, label = note(&state)
 	assert(
-		numbers == {7, 6},
-		fmt.tprintf("expected both addresses' sign-ins confirmed, got %v", numbers),
+		text == `This server has you as "self".` && label == `Use "alice"`,
+		fmt.tprintf("expected the server's name shown, got %q and %q", text, label),
 	)
+	assert(!wants(&state, SERVER_A), "expected no rename unless the user asks")
+	State_serverSettingsUseName(&state)
+	assert(wants(&state, SERVER_A), "expected the name asked for")
+	assert(!wants(&state, SERVER_B), "expected nothing asked of the other server")
+	assert(!State_isServerConnected(&state, SERVER_A), "expected a new sign-in")
+	assert(len(state.serverSettings.notice) > 0, "expected the form to say so")
+	connect(&state, SERVER_A, {number = 2, confirmed = 1}, "alice")
+	server, _ := State_serverConfig(&state, SERVER_A)
+	assert(!State_e2eeWantsRename(&state, server^), "expected it asked for once")
+
+	// Somebody else has the name: the next try gets in under the old one.
+	assert(State_useDisplayNameOnServer(&state, SERVER_A), "expected it asked for again")
+	refuse(&state)
+	assert(!wants(&state, SERVER_A), "expected the refused name not asked for again")
+
+	// A name that was changed here is asked for until it goes through.
+	delete(state.config.display_name)
+	state.config.display_name = strings.clone("alex")
+	refuse(&state)
+	assert(wants(&state, SERVER_A), "expected the changed name still asked for")
+
+	// Also when the user had asked for the name before they changed it.
+	State_e2eeServer(&state, SERVER_A).renameAsked = true
+	refuse(&state)
+	index := State_selectedTransportIndexForServerID(state, SERVER_A)
+	assert(
+		state.serverTransports[index].renameAccount &&
+		!State_e2eeServer(&state, SERVER_A).renameAsked,
+		"expected the changed name asked for by the next try",
+	)
+
+	connect(&state, SERVER_A, {number = 3, confirmed = 2}, "alex")
+	setName(&state, "alex", false)
+	text, _ = note(&state)
+	assert(text == "", "expected nothing when the names are the same")
+	setName(&state, "Robert", true)
+	text, _ = note(&state)
+	assert(text == "", "expected nothing to ask for while the name is locked")
+	assert(!State_useDisplayNameOnServer(&state, SERVER_A), "expected a locked name to stay")
+	setName(&state, "Robert", false)
+	text, _ = note(&state)
+	assert(text == `This server has you as "Robert".`, "expected the unlocked name")
+
+	// The server takes hidden characters out (#304): that is no other name.
+	delete(state.config.display_name)
+	state.config.display_name = strings.clone("Rob\u200bert")
+	text, _ = note(&state)
+	assert(text == "", "expected the cleaned name to be the same")
+	delete(state.config.display_name)
+	state.config.display_name = strings.clone("Al\u200bice")
+	_, label = note(&state)
+	assert(label == `Use "Alice"`, fmt.tprintf("expected the cleaned name, got %q", label))
 }
 
 // The account is only renamed when the name was changed here since the last sign-in.

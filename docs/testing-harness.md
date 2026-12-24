@@ -34,11 +34,11 @@ Options also accept the `--name=NAME` form.
 A profile directory is a stable identity. Its Ed25519 identity key is created on first use, and
 the server's account belongs to that key. Reuse the directory to come back as the same user; use
 a new directory and a new name for a new user. Reusing a directory with a different `--name`
-renames that user's account (same user ID), and other connected clients get a `presence`
-event with the new name. Two clients with the same name and different directories cannot both
-log in (`user identity is unavailable`), and neither can a rename to a name another account
-holds. Give every
-scripted run unique names, for example by appending a timestamp.
+renames that user's account (same user ID) if the profile has signed in there before, and other
+connected clients get a `presence` event with the new name. Two clients with the same name and
+different directories cannot both log in (`user identity is unavailable`), and neither can a rename
+to a name another account holds. Give every scripted run unique names, for example by appending a
+timestamp.
 
 `--server` makes the profile hold exactly that one server. An existing entry for the same
 address keeps its pinned server key; a different address replaces the entry and its pin.
@@ -2297,16 +2297,15 @@ encrypted message. Settings → Storage of that window (#85) then lists the serv
 what was just read; **Delete messages from this device…** is cancelled once and confirmed once, the
 page says that nothing is kept, the message is still on screen, and the profile has no cache file
 left, while alice's own has. Neither window may print the passphrase.
-The three windows (step 19 opens the last) take screenshots on the way (`01-…` to `97-…`, with
-some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
-`58b-history-long.bmp`). The script reads
-their names from the `screenshot` lines of the GUI scripts it generates, deletes any files with
-those names before the window opens, and at the end prints every path and fails naming each one
-that was not written, so a new shot needs no count to update and leftovers from an earlier run
-never count. They stay in `HAYCHAT_UI_SCREENSHOT_DIR` when set and otherwise in a new temporary
-directory, which disappears with the container under `./dev.sh`; set
-`HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to have `./dev.sh live` or `./dev.sh ci` mount a host
-directory for them.
+The four windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
+with some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
+`58b-history-long.bmp`). The script reads their names from the `screenshot` lines of the GUI scripts
+it generates, deletes any files with those names before the window opens, and at the end prints
+every path and fails naming each one that was not written, so a new shot needs no count to update
+and leftovers from an earlier run never count. They stay in `HAYCHAT_UI_SCREENSHOT_DIR` when set and
+otherwise in a new temporary directory, which disappears with the container under `./dev.sh`; set
+`HAYCHAT_DEV_UI_SCREENSHOTS=DIR` to have `./dev.sh live` or `./dev.sh ci` mount a host directory for
+them.
 Step 18 (#168) needs no server: a plain window (no script, offscreen, with a configuration and
 runtime directory of its own) runs, and a second start on its profile must exit with code 0
 after the window printed that it was asked for; then, with a headless client on the profile, a
@@ -2334,6 +2333,9 @@ carol,
 without the role again, reports bob's remaining message from its menu: the dialog shows the text
 and who gets it, answers that the report was filed, and alice's headless session must list it
 verified.
+Step 21 (#86) opens a window of heidi's, whose account SQL renamed without the lock: Server
+settings → Profile must say "This server has you as …", and **Use "…"** below it signs in again
+with the name set in the client, which SQL must then find.
 `dev/ui-smoke.sh 127.0.0.1:12345` also runs on the host against any server.
 
 ## Voice Engine Loopback

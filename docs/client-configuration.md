@@ -455,6 +455,14 @@ marked again as their messages open, and encrypted rooms' member logs are verifi
 the start and their chains fetched again; it does not lose messages, because they are sealed to
 the encryption key in `config.json`.
 
+**Going back to a client from before protocol 50** is not safe with a format 7 file. Such a client
+does not write the file, but it also finds no pins in it, since the keys of an account are in
+`bundles` now, where it does not look. So while it runs it takes every account's identity key as if
+for the first time: it shows nobody as verified, and does not notice when the server gives it
+another key for somebody you know. A server with protocol 50 or newer refuses such a client, but
+one that means harm would not. Back in the newer client everything is as it was, because the file
+was left alone.
+
 ## Message Cache
 
 The client keeps every message of an encrypted room or an encrypted direct conversation that it
@@ -504,7 +512,8 @@ at the top of `client/message_cache_format.odin`.
   each, also when the client never had it. If the server lists the message later after all, it is
   not shown.
 - **An older client** does not know these files and leaves them alone, but it uses a key store of
-  a newer format only read-only (above): pins and verified marks it makes are not saved. A cache file
+  a newer format only read-only (above): pins and verified marks it makes are not saved, and those
+  of format 7 it does not see at all. A cache file
   or a `storage.key` that a newer client wrote is left as it is, and nothing is cached for it.
 - **Copying a profile** copies the cache with it. Without `storage.key` the copy starts an empty
   one.
