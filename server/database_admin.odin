@@ -49,8 +49,7 @@ DATABASE_ADMIN_ACTOR_AND_TARGET_SQL ::
 	"WHERE usr.user_id = $1::bigint AND sr.name = 'admin') AS ok), " +
 	"target AS (SELECT u.id, u.nickname, u.nickname_locked, u.banned_at IS NOT NULL AS banned, " +
 	"u.restricted, COALESCE(encode(u.public_key, 'hex'), '') AS public_key_hex, " +
-	"(u.public_key IS NOT NULL AND " + DATABASE_HAS_ENCRYPTION_KEY_OPEN_SQL + "u.id" +
-	DATABASE_HAS_ENCRYPTION_KEY_CLOSE_SQL + ") AS has_key, " +
+	DATABASE_ENCRYPTION_KEY_STATUS_SQL + " AS key_status, " +
 	"EXISTS (SELECT 1 FROM user_server_roles usr JOIN server_roles sr ON sr.id = usr.role_id " +
 	"WHERE usr.user_id = u.id AND sr.name = 'admin') AS is_admin, " +
 	"COALESCE((SELECT string_agg(usr.role_id::text, ',' ORDER BY usr.role_id) " +
@@ -95,7 +94,7 @@ DATABASE_ADMIN_SET_ROLE_SQL ::
 	"t.id::text, t.nickname, t.nickname_locked::text, " +
 	"(CASE WHEN d.outcome = 'applied' THEN $3::boolean ELSE t.is_admin END)::text, " +
 	"t.banned::text, t.nickname, " +
-	"COALESCE(t.public_key_hex, ''), COALESCE(t.has_key, false)::text, " +
+	"COALESCE(t.public_key_hex, ''), COALESCE(t.key_status, 0)::text, " +
 	"CASE WHEN d.outcome <> 'applied' THEN t.role_ids WHEN $3::boolean " +
 	"THEN t.role_ids_granted ELSE t.role_ids_revoked END, " +
 	"(CASE WHEN d.outcome <> 'applied' THEN t.permissions WHEN $3::boolean THEN -1::bigint " +
@@ -121,7 +120,7 @@ DATABASE_ADMIN_RENAME_SQL ::
 	"COALESCE((SELECT nickname FROM updated), t.nickname), " +
 	"COALESCE((SELECT nickname_locked FROM updated), t.nickname_locked)::text, " +
 	"t.is_admin::text, t.banned::text, t.nickname, " +
-	"COALESCE(t.public_key_hex, ''), COALESCE(t.has_key, false)::text, " +
+	"COALESCE(t.public_key_hex, ''), COALESCE(t.key_status, 0)::text, " +
 	"t.role_ids, t.permissions::text, COALESCE(t.restricted, false)::text " +
 	"FROM decision d LEFT JOIN target t ON true"
 
@@ -136,7 +135,7 @@ DATABASE_ADMIN_KICK_SQL ::
 	"ELSE 'applied' END AS outcome) " +
 	"SELECT d.outcome, 'false', t.id::text, t.nickname, t.nickname_locked::text, " +
 	"t.is_admin::text, t.banned::text, t.nickname, " +
-	"COALESCE(t.public_key_hex, ''), COALESCE(t.has_key, false)::text, " +
+	"COALESCE(t.public_key_hex, ''), COALESCE(t.key_status, 0)::text, " +
 	"t.role_ids, t.permissions::text, COALESCE(t.restricted, false)::text " +
 	"FROM decision d LEFT JOIN target t ON true"
 
@@ -160,7 +159,7 @@ DATABASE_ADMIN_BAN_SQL ::
 	"SELECT d.outcome, EXISTS (SELECT 1 FROM updated)::text, t.id::text, t.nickname, " +
 	"t.nickname_locked::text, t.is_admin::text, " +
 	"COALESCE((SELECT banned FROM updated), t.banned)::text, t.nickname, " +
-	"COALESCE(t.public_key_hex, ''), COALESCE(t.has_key, false)::text, " +
+	"COALESCE(t.public_key_hex, ''), COALESCE(t.key_status, 0)::text, " +
 	"t.role_ids, t.permissions::text, COALESCE(t.restricted, false)::text " +
 	"FROM decision d LEFT JOIN target t ON true"
 
@@ -182,7 +181,7 @@ DATABASE_ADMIN_SET_RESTRICTED_SQL ::
 	"WHERE r.access = 1 AND NOT $3::boolean ON CONFLICT DO NOTHING RETURNING room_id) " +
 	"SELECT d.outcome, EXISTS (SELECT 1 FROM updated)::text, t.id::text, t.nickname, " +
 	"t.nickname_locked::text, t.is_admin::text, t.banned::text, t.nickname, " +
-	"COALESCE(t.public_key_hex, ''), COALESCE(t.has_key, false)::text, " +
+	"COALESCE(t.public_key_hex, ''), COALESCE(t.key_status, 0)::text, " +
 	"t.role_ids, t.permissions::text, " +
 	"(CASE WHEN d.outcome = 'applied' THEN $3::boolean ELSE t.restricted END)::text, " +
 	"COALESCE((SELECT string_agg(room_id::text, ',' ORDER BY room_id) FROM joined), '') " +
@@ -362,7 +361,7 @@ databaseGetAdminUserRow :: proc(
 		nickname         = databaseGetText(result, row, 3),
 		isAdmin          = databaseGetBool(result, row, 5),
 		isBanned         = databaseGetBool(result, row, 6),
-		hasEncryptionKey = databaseGetBool(result, row, 9),
+		encryptionKey    = databaseGetEncryptionKeyStatus(result, row, 9),
 		roleIds          = databaseParseIDList(roleIDs),
 		isRestricted     = databaseGetBool(result, row, 12),
 	}

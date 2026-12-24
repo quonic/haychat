@@ -167,7 +167,7 @@ roomLogTestDirectory :: proc(state: ^State, admins: []int, users: ..int) {
 				nickname = strings.clone(roomLogTestName(userID)),
 				isAdmin = isAdmin,
 				// Every account published a bundle, as the server reports it.
-				hasEncryptionKey = true,
+				encryptionKey = .Current,
 			},
 		)
 	}
