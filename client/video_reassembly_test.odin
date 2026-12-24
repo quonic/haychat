@@ -7,6 +7,7 @@ package client
 import "../common"
 import "core:fmt"
 import "core:log"
+import "core:mem"
 import "core:os"
 import "core:testing"
 
@@ -181,6 +182,90 @@ testVideoReassemblerGivesUpWhenSlotsRunOut :: proc(t: ^testing.T) {
 	assert(VideoReassembler_add(&assembler, &newer, 0) == .Accepted, "expected room for another")
 }
 
+// What the assembler's frame buffers take, which must stay within VIDEO_REASSEMBLY_BYTES_MAX.
+@(private = "file")
+testFrameBytes :: proc(assembler: ^VideoReassembler) -> int {
+	bytes := 0
+	for slot in assembler.slots {
+		bytes += len(slot.small)
+	}
+	for buffer in assembler.large {
+		bytes += len(buffer)
+	}
+	return bytes
+}
+
+// A sender that claims the largest frames there are and sends one fragment of each costs its
+// viewers a few of them, not one for every slot, and nothing is allocated any more once they are
+// there.
+@(test)
+testVideoReassemblerBoundsClaimedSizes :: proc(t: ^testing.T) {
+	MAX :: common.VIDEO_FRAME_FRAGMENTS_MAX
+	SMALL :: VIDEO_REASSEMBLY_SMALL_FRAGMENTS
+	tracking: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracking, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracking)
+	assembler: VideoReassembler
+	VideoReassembler_init(&assembler, 1, mem.tracking_allocator(&tracking))
+	defer VideoReassembler_destroy(&assembler)
+
+	n := u32(0)
+	start :: proc(assembler: ^VideoReassembler, n: u32, count: int) -> string {
+		fragment := testVideoFragment(n, 0, count, FULL)
+		outcome := VideoReassembler_add(assembler, &fragment, 0)
+		assert(outcome == .Accepted, fmt.tprintf("frame %d: %v", n, outcome))
+		return testResolved(assembler, 0)
+	}
+	for ; n < VIDEO_REASSEMBLY_LARGE_BUFFERS - 1; n += 1 {
+		expectText(start(&assembler, n, MAX), "", "large frames kept while there is a buffer")
+	}
+	expectText(start(&assembler, n, MAX), "-0", "the oldest given up for the last one")
+	n += 1
+	// Small frames need none of them: the large ones go on waiting for their fragments.
+	for ; n < VIDEO_REASSEMBLY_SLOTS; n += 1 {
+		expectText(start(&assembler, n, SMALL), "", "small frames kept beside the large ones")
+	}
+	for size in ([?]int{MAX, SMALL + 1, SMALL, 2, MAX}) {
+		for _ in 0 ..< 3 * VIDEO_REASSEMBLY_SLOTS {
+			_ = start(&assembler, n, size)
+			n += 1
+		}
+		bytes := testFrameBytes(&assembler)
+		assert(
+			bytes <= VIDEO_REASSEMBLY_BYTES_MAX && bytes < 6_000_000,
+			fmt.tprintf("expected at most %d bytes, got %d", VIDEO_REASSEMBLY_BYTES_MAX, bytes),
+		)
+	}
+	allocations := tracking.total_allocation_count
+	for index in 0 ..< 2000 {
+		// Every size, large and small in turn.
+		_ = start(&assembler, n, 2 + index * 397 % (MAX - 1))
+		n += 1
+	}
+	assert(
+		tracking.total_allocation_count == allocations,
+		fmt.tprintf("%d more allocations", tracking.total_allocation_count - allocations),
+	)
+
+	// And a frame that really is that large comes out whole.
+	for index in 0 ..< MAX {
+		fragment := testVideoFragment(n, index, MAX, FULL if index < MAX - 1 else 7)
+		_ = VideoReassembler_add(&assembler, &fragment, 0)
+	}
+	frame: VideoAssembledFrame
+	for {
+		resolved, ok := VideoReassembler_next(&assembler, 1000, false, &frame)
+		assert(ok, "expected the large frame")
+		if resolved.complete {
+			break
+		}
+	}
+	assert(frame.frameNumber == n && len(frame.data) == (MAX - 1) * FULL + 7, "its length")
+	for index in 0 ..< MAX {
+		assert(frame.data[index * FULL] == u8(index), fmt.tprintf("fragment %d misplaced", index))
+	}
+}
+
 // ── Asking ────────────────────────────────────────────────────────
 
 // A gap in a frame is asked for after the reordering delay, again once an answer is overdue, at
@@ -308,6 +393,41 @@ testVideoRepairAsksForUnseenFrames :: proc(t: ^testing.T) {
 	expectText(testResolved(&low, 0), "+0+4+8", "nothing waits for layers not received")
 	_ = testAdd(&low, 100, 16, 0, 1)
 	expectText(testAsked(&low, 110), "12/0:ffffffffffffffff", "only base frame 12")
+}
+
+// A whole frame above the base layer is asked for once: the relay may have stopped forwarding that
+// layer, and then no answer ever comes. A base-layer frame, without which the stream stops, gets
+// every try.
+@(test)
+testVideoRepairAsksOnceForUnseenUpperFrames :: proc(t: ^testing.T) {
+	cases := [?]struct {
+		last:  u32, // taken whole before the gap
+		tries: int,
+	}{{last = 8, tries = 1}, {last = 9, tries = 1}, {last = 11, tries = VIDEO_REPAIR_TRIES_MAX}}
+	for entry in cases {
+		assembler: VideoReassembler
+		testStarted(&assembler, entry.last)
+		defer VideoReassembler_destroy(&assembler)
+		assembler.rttMS = 40
+		missing := entry.last + 1 // of layers 2, 1 and 0
+		_ = testAdd(&assembler, 100, missing + 1, 0, 1)
+		text := fmt.tprintf("%d/0:ffffffffffffffff", missing)
+		tries := 0
+		resolved := ""
+		nowMS := i64(100)
+		for ; resolved == "" && nowMS < 600; nowMS += VIDEO_REPAIR_POLL_MS {
+			resolved = testResolved(&assembler, nowMS)
+			if asked := testAsked(&assembler, nowMS); asked != "" {
+				expectText(asked, text, "the missing frame")
+				tries += 1
+			}
+		}
+		expectText(resolved, fmt.tprintf("+%d", missing + 1), "the next frame, not held for ever")
+		assert(
+			tries == entry.tries,
+			fmt.tprintf("frame %d: expected %d tries, got %d", missing, entry.tries, tries),
+		)
+	}
 }
 
 // An outage of more frames than a keyframe costs is not asked for piece by piece.
@@ -917,6 +1037,7 @@ testVideoReassemblerSurvivesArbitraryFragments :: proc(t: ^testing.T) {
 			received, lost := VideoReassembler_takeLoss(&assembler)
 			assert(received >= 0 && lost >= 0, "expected no negative counts")
 		}
+		assert(testFrameBytes(&assembler) <= VIDEO_REASSEMBLY_BYTES_MAX, "expected the limit kept")
 		assert(asked > 10, fmt.tprintf("run %d: expected NACKs, got %d", run, asked))
 	}
 }
