@@ -247,11 +247,12 @@ check_counters() {
 # check_fault_counters: the 6.5 criteria on speaker_stats and listener_stats for the faults
 # stage.
 check_fault_counters() {
-	local sent received fec plc late injected gap expected tolerance repaired
+	local sent received fec plc held late injected gap expected tolerance repaired
 	sent=$(json_number "$speaker_stats" sent)
 	received=$(json_number "$listener_stats" received)
 	fec=$(json_number "$listener_stats" fec)
 	plc=$(json_number "$listener_stats" plc)
+	held=$(json_number "$listener_stats" held)
 	late=$(json_number "$listener_stats" late)
 	injected=$(json_number "$listener_stats" injectedLoss)
 	gap=$(json_number "$listener_stats" maxGapRun)
@@ -260,16 +261,17 @@ check_fault_counters() {
 		"$((received + injected))" "$sent" 95
 	# Every dropped or late frame is repaired once, by FEC or PLC. The stats are read while E
 	# still talks, so a drop of the last few frames may not have been played yet, and a drop
-	# of the spurt's very first frame is pre-roll, not a repair: hence the slack.
+	# of the spurt's very first frame is pre-roll, not a repair: hence the slack. A concealment
+	# that only waited for a late frame (held) repairs none.
 	expected=$((injected + late))
-	repaired=$((fec + plc))
+	repaired=$((fec + plc - held))
 	tolerance=$((3 + injected / 10))
 	if ((repaired < expected - tolerance || repaired > expected + tolerance)); then
-		fail "[faults] FEC $fec + PLC $plc = $repaired, expected $expected (dropped $injected" \
-			"+ late $late) within $tolerance"
+		fail "[faults] FEC $fec + PLC $plc - held $held = $repaired, expected $expected" \
+			"(dropped $injected + late $late) within $tolerance"
 	fi
-	echo "    [faults] FEC $fec + PLC $plc = $repaired for $injected dropped + $late late" \
-		"(tolerance $tolerance)"
+	echo "    [faults] FEC $fec + PLC $plc - held $held = $repaired for" \
+		"$injected dropped + $late late (tolerance $tolerance)"
 	((gap <= 2)) || fail "[faults] $gap frames in a row were concealed or silent (limit 2)"
 	echo "    [faults] longest unrepaired run inside the spurt: $gap frames (limit 2)"
 	echo "==> [voice] faults counters: sent $sent, received $received, dropped $injected," \
