@@ -95,8 +95,10 @@ described here is one.
   client sends before that client has heard of the removal, and the server can delay that.
 - **Files carry what is stored in them.** The client removes the location and camera details
   from PNG, JPEG, GIF and WebP pictures before it sends them, unless the user turned that off or
-  chose to send a picture as it is. Colour profiles stay. All other files, such as HEIC photos,
-  videos and documents, go out with everything in them, and so do file names.
+  chose to send a picture as it is. Of a colour profile the numbers stay, without names or dates.
+  Those of a screen or camera that somebody measured are like no other's, so its pictures can be
+  recognized as coming from one device. All other files, such as HEIC photos, videos and
+  documents, go out with everything in them, and so do file names.
 - **A stolen `config.json` opens everything.** Whoever has it can sign in as that person and
   read every encrypted message that person can read, old and new
   ([#85](https://git.spyingwind.com/quonic/haychat/issues/85)).

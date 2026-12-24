@@ -9,11 +9,11 @@ package picture
 // the cleaned bytes never lie on a disk.
 //
 // Each format has a list of what is kept, and everything else goes, also what this code has never
-// heard of. Kept are the picture data, the colour information (with the ICC profile), animation,
-// transparency and the pixel density. Of EXIF only the orientation stays (exif.odin says which one
-// counts), in a new block, because phones store every photo the way the sensor sees it. A file that
-// is not built as its format says is refused as a whole (CleanError): its details might be where
-// nobody looks.
+// heard of. Kept are the picture data, the colour information, animation, transparency and the
+// pixel density. Of the ICC profile only the numbers for the colours stay (profile.odin). Of EXIF
+// only the orientation stays (exif.odin says which one counts), in a new block, because phones
+// store every photo the way the sensor sees it. A file that is not built as its format says is
+// refused as a whole (CleanError): its details might be where nobody looks.
 
 import "core:bytes"
 import "core:hash"
@@ -27,6 +27,7 @@ Detail :: enum u8 {
 	Text, // PNG text
 	Time, // PNG's time of last change
 	Thumbnail,
+	Profile, // what the colour profile says besides colours (profile.odin)
 	Trailer, // bytes after the end of the picture
 	Other,
 }
@@ -87,6 +88,9 @@ planClean :: proc(
 	plan.pieces.allocator = allocator
 	plan.inserted.allocator = allocator
 	plan.maxBytes = maxBytes
+	profile: Profile
+	Profile_init(&profile, allocator)
+	defer Profile_deinit(&profile)
 	head, headOK := Reader_bytes(&reader, 0, int(min(source.size, SIGNATURE_BYTES)))
 	if !headOK {
 		return {}, .ReadFailed
@@ -96,13 +100,13 @@ planClean :: proc(
 	case .None:
 		error = .NotPicture
 	case .PNG:
-		error = planPNG(&reader, &plan)
+		error = planPNG(&reader, &plan, &profile)
 	case .JPEG:
-		error = planJPEG(&reader, &plan)
+		error = planJPEG(&reader, &plan, &profile)
 	case .GIF:
-		error = planGIF(&reader, &plan)
+		error = planGIF(&reader, &plan, &profile)
 	case .WebP:
-		error = planWebP(&reader, &plan)
+		error = planWebP(&reader, &plan, &profile)
 	}
 	if plan.error != .None {
 		error = plan.error
@@ -185,6 +189,9 @@ CleanPlan_keep :: proc(plan: ^CleanPlan, offset, length: u64) -> bool {
 // Puts a copy of data in the cleaned file.
 @(private)
 CleanPlan_insert :: proc(plan: ^CleanPlan, data: []u8) -> bool {
+	if len(data) == 0 {
+		return true
+	}
 	CleanPlan_grow(plan, u64(len(data))) or_return
 	append(
 		&plan.pieces,
@@ -238,10 +245,11 @@ exifFate :: proc(reader: ^Reader, offset, length: u64) -> (fate: ExifFate, orien
 // Segments: 0xFF, a code and, but for a few codes, a length that counts itself and the data. After
 // a scan's header (SOS) come its data, up to the next 0xFF that neither 0x00 nor a restart follows.
 @(private)
-planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
+planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan, profile: ^Profile) -> CleanError {
 	CleanPlan_keep(plan, 0, 2)
 	position := u64(2)
 	sawFrame, sawScan, sawExif, keptExif := false, false, false, false
+	profileParts: JPEGProfileParts
 	for plan.error == .None {
 		segment, segmentOK := jpegSegmentAt(reader, position)
 		if !segmentOK {
@@ -322,12 +330,27 @@ planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 			case:
 				plan.removed += {.Other}
 			}
-		case 0xE2:
-			if hasText(data, "ICC_PROFILE\x00") {
-				CleanPlan_keep(plan, start, position - start)
-			} else {
+		case JPEG_CODE_APP2:
+			if !hasText(data, JPEG_PROFILE_NAME) {
 				plan.removed += {.Other}
+				continue
 			}
+			if sawScan || len(data) < JPEG_PROFILE_HEAD_BYTES {
+				return .Damaged
+			}
+			number := int(data[JPEG_PROFILE_HEAD_BYTES - 2])
+			if !profile.found {
+				profileParts = jpegReadProfile(reader, start, profile) or_return
+			}
+			partStart := segment.dataStart + u64(JPEG_PROFILE_HEAD_BYTES)
+			// Another program may have written to the file since the profile was read from it.
+			if number < 1 ||
+			   profileParts[number] - profileParts[number - 1] != int(position - partStart) {
+				return .Damaged
+			}
+			CleanPlan_keep(plan, start, partStart - start)
+			from, to := profileParts[number - 1], profileParts[number]
+			planProfile(plan, profile^, partStart, from, to - from)
 		case 0xED:
 			plan.removed += {.IPTC}
 		case 0xEE:
@@ -404,7 +427,7 @@ planJPEGScan :: proc(
 // Chunks: length, type, data, checksum. An upper case first letter means a reader must know the
 // chunk to show the picture.
 @(private)
-planPNG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
+planPNG :: proc(reader: ^Reader, plan: ^CleanPlan, profile: ^Profile) -> CleanError {
 	CleanPlan_keep(plan, 0, len(PNG_SIGNATURE))
 	position := u64(len(PNG_SIGNATURE))
 	sawData, sawExif, keptExif := false, false, false
@@ -428,8 +451,10 @@ planPNG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 			CleanPlan_keep(plan, start, position - start)
 		case "IHDR", "PLTE", "tRNS", "bKGD", "hIST", "pHYs", "sBIT":
 			CleanPlan_keep(plan, start, position - start)
-		case "cHRM", "gAMA", "iCCP", "sRGB", "cICP", "mDCV", "mDCv", "cLLI", "cLLi":
+		case "cHRM", "gAMA", "sRGB", "cICP", "mDCV", "mDCv", "cLLI", "cLLi":
 			CleanPlan_keep(plan, start, position - start)
+		case "iCCP":
+			planPNGProfile(reader, plan, chunk, profile) or_return
 		case "acTL", "fcTL", "fdAT":
 			CleanPlan_keep(plan, start, position - start)
 		case "eXIf":
@@ -484,7 +509,7 @@ planPNG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 // are runs of up to 255 bytes, each after its length, closed by a length of 0. A length that leads
 // past the file's end is noticed at the next read, which finds nothing there.
 @(private)
-planGIF :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
+planGIF :: proc(reader: ^Reader, plan: ^CleanPlan, profile: ^Profile) -> CleanError {
 	head, headOK := Reader_bytes(reader, 0, 13)
 	if !headOK {
 		return .Damaged
@@ -522,7 +547,7 @@ planGIF :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 				return .Damaged
 			}
 			position = start + 2
-			keep := false
+			keep, isProfile := false, false
 			detail := Detail.Other
 			switch label[1] {
 			case 0xF9:
@@ -540,9 +565,11 @@ planGIF :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 				}
 				if name[0] == 11 {
 					switch string(name[1:]) {
-					case "NETSCAPE2.0", "ANIMEXTS1.0", "ICCRGBG1012":
-						// How often the animation repeats, and the colour profile.
+					case "NETSCAPE2.0", "ANIMEXTS1.0":
+						// How often the animation repeats.
 						keep = true
+					case "ICCRGBG1012":
+						isProfile = true
 					case "XMP DataXMP":
 						// Not runs like the others, but a tail made for readers that take it for
 						// them leads to its end.
@@ -551,6 +578,11 @@ planGIF :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 						detail = .IPTC
 					}
 				}
+			}
+			if isProfile {
+				CleanPlan_keep(plan, start, 14)
+				position = planGIFProfile(reader, plan, start + 14, profile) or_return
+				continue
 			}
 			if keep {
 				CleanPlan_keep(plan, start, 2)
@@ -610,7 +642,7 @@ WEBP_FLAG_XMP :: 0x04
 // byte after data of odd length. A file with more than the picture begins with VP8X, whose flags
 // say what else there is.
 @(private)
-planWebP :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
+planWebP :: proc(reader: ^Reader, plan: ^CleanPlan, profile: ^Profile) -> CleanError {
 	// Where VP8X's flags are in plan.inserted: after the header and the chunk's own eight bytes.
 	FLAGS_INDEX :: WEBP_HEADER_BYTES + 8
 	header := [WEBP_HEADER_BYTES]u8 {
@@ -657,7 +689,17 @@ planWebP :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 			}
 			sawImage = true
 			keep = true
-		case "ICCP", "ALPH", "ANIM":
+		case "ICCP":
+			if !extended || position > end {
+				return .Damaged
+			}
+			Profile_begin(profile) or_return
+			Profile_add(profile, reader, chunk.dataStart, length) or_return
+			Profile_clean(profile) or_return
+			CleanPlan_keep(plan, start, chunk.dataStart - start)
+			planProfile(plan, profile^, chunk.dataStart, 0, int(length))
+			CleanPlan_keep(plan, chunk.dataStart + length, length & 1)
+		case "ALPH", "ANIM":
 			if !extended {
 				return .Damaged
 			}
