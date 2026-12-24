@@ -18,9 +18,15 @@ import "core:strings"
 // - The bans are for admins and holders of BanMembers: State_requestAdminBans asks for all of
 //   them, page after page (#303), and the Members table shows a banned account's reason, when
 //   and by whom (adminBanNote). They are asked for when Server settings opens, when BanMembers
-//   is given while it is open, and when an account is banned or unbanned while it is open.
+//   is given while it is open, when an account is banned or unbanned while it is open, and when
+//   the connection is back with it open. Only the page asked for last is taken, and a run ends
+//   after ADMIN_BANS_PAGES_MAX of them, whatever the server says: what this client asks for and
+//   holds is its own decision. The table then says that the list is cut (adminBansCutNote).
 //
 // The server checks both rights. What is held goes when the right does.
+
+// How many pages of bans one run asks for: 10,000 bans from a server that fills its pages.
+ADMIN_BANS_PAGES_MAX :: 20
 
 // ── Transport (network worker) ───────────────────────────────────
 
@@ -233,18 +239,37 @@ ServerConnection_dropModerationLog :: proc(connection: ^ServerConnection) {
 
 // Asks for the bans from the first page on; State_adminBansReceived asks for the pages after it.
 // Once at a time: a ban made while the pages are coming asks again after the last one.
+//
+// After a refusal, which may have been of something else, an answer of the run before can still
+// come. Its cursor differs from the new run's and it is dropped, except that of another first
+// page: it is taken for the new one's although it may be older than the ban this is asked for,
+// so the bans are asked for once more after it.
 State_requestAdminBans :: proc(state: ^State, serverID: int) -> string {
-	if index := State_serverConnectionIndex(state^, serverID);
-	   index >= 0 && state.serverConnections[index].adminBansPending {
-		state.serverConnections[index].adminBansStale = true
-		return ""
+	olderFirstPage := false
+	if index := State_serverConnectionIndex(state^, serverID); index >= 0 {
+		connection := &state.serverConnections[index]
+		if connection.adminBansPending {
+			connection.adminBansStale = true
+			return ""
+		}
+		olderFirstPage = connection.adminBansPages > 0 && connection.adminBansCursor == 0
 	}
 	connection, errorMessage := State_sendModerationRequest(state, serverID, .Bans)
 	if connection != nil {
 		connection.adminBansPending = true
-		connection.adminBansStale = false
+		connection.adminBansPages = 1
+		connection.adminBansCursor = 0
+		connection.adminBansStale = olderFirstPage
 	}
 	return errorMessage
+}
+
+// No page is waited for any more: one that still comes is dropped.
+ServerConnection_endAdminBansRun :: proc(connection: ^ServerConnection) {
+	connection.adminBansPending = false
+	connection.adminBansPages = 0
+	connection.adminBansCursor = 0
+	connection.adminBansStale = false
 }
 
 // ModerationLogReceived: a first page (beforeId 0) replaces the list; a later page adds the
@@ -286,9 +311,11 @@ State_moderationLogReceived :: proc(
 	connection.moderationLogHasMore = page.hasMore
 }
 
-// AdminBansReceived: a page, which replaces the bans held of the accounts it covers: from its
-// cursor to its last ban, or to the end when no page follows. So the bans of the other pages stay
-// on screen while they are asked for again. Asks for the page after it. Takes the bans.
+// AdminBansReceived: the page asked for last, which replaces the bans held of the accounts it
+// covers: from its cursor to its last ban, or to the end when no page follows. So the bans of the
+// other pages stay on screen while they are asked for again. Asks for the page after it, up to
+// ADMIN_BANS_PAGES_MAX; bans beyond that are not held either, those of an earlier run included.
+// Any other page is dropped. Takes the bans.
 State_adminBansReceived :: proc(
 	state: ^State,
 	serverID: int,
@@ -300,11 +327,15 @@ State_adminBansReceived :: proc(
 		return
 	}
 	connection := &state.serverConnections[index]
-	connection.adminBansPending = false
+	if connection.adminBansPages == 0 || payload.beforeId != connection.adminBansCursor {
+		return
+	}
 	if !State_hasPermission(state, serverID, .BanMembers) {
+		ServerConnection_endAdminBansRun(connection)
 		return
 	}
 	last := payload.hasMore ? payload.bans[len(payload.bans) - 1].userId : 0
+	cut := last > 0 && connection.adminBansPages >= ADMIN_BANS_PAGES_MAX
 	bans := make([dynamic]common.AdminBan, 0, len(connection.adminBans) + len(payload.bans))
 	for &ban in connection.adminBans {
 		if payload.beforeId > 0 && ban.userId >= payload.beforeId {
@@ -315,24 +346,35 @@ State_adminBansReceived :: proc(
 	append(&bans, ..payload.bans[:])
 	clear(&payload.bans)
 	for &ban in connection.adminBans {
-		if ban.userId > 0 && ban.userId < last {
+		if ban.userId > 0 && ban.userId < last && !cut {
 			append(&bans, ban)
 			ban = {}
 		}
 	}
 	common.AdminBans_deinit(&connection.adminBans)
 	connection.adminBans = bans
-	if last > 0 {
-		next, _ := State_sendModerationRequest(state, serverID, .Bans, last)
-		connection.adminBansPending = next != nil
-	} else if connection.adminBansStale {
+	if last == 0 || cut {
+		connection.adminBansCut = cut
+	} else {
+		if next, _ := State_sendModerationRequest(state, serverID, .Bans, last); next != nil {
+			connection.adminBansPending = true
+			connection.adminBansPages += 1
+			connection.adminBansCursor = last
+			return
+		}
+		// It could not be sent, so the connection is going. The bans below the cursor stay as
+		// they were until the next run, which starts when the connection is back at the latest.
+	}
+	stale := connection.adminBansStale
+	ServerConnection_endAdminBansRun(connection)
+	if stale {
 		_ = State_requestAdminBans(state, serverID)
 	}
 }
 
-// A request was refused, and the error does not say which: nothing is waited for any more, so
-// that Refresh works again and the next ban asks for the bans. An answer that was on its way all
-// the same is taken when it arrives.
+// A request was refused, and the error does not say which: Refresh works again, and the next ban
+// asks for the bans. Until then an answer that was on its way all the same is taken when it
+// arrives, and the run of the bans goes on.
 State_moderationProtocolError :: proc(state: ^State, serverID: int) {
 	index := State_serverConnectionIndex(state^, serverID)
 	if index >= 0 {
@@ -391,8 +433,8 @@ State_moderationActionApplied :: proc(state: ^State, serverID: int) {
 	_ = State_requestModerationLog(state, serverID)
 }
 
-// ServerAccountUpdated: what this account may no longer see goes, and the bans are asked for
-// when it was handed BanMembers with Server settings open.
+// ServerAccountUpdated, or a new session (hadBan false): what this account may no longer see goes,
+// and the bans are asked for when it was handed BanMembers with Server settings open.
 State_moderationAccountUpdated :: proc(state: ^State, serverID: int, hadBan: bool) {
 	index := State_serverConnectionIndex(state^, serverID)
 	if index < 0 {
@@ -405,6 +447,8 @@ State_moderationAccountUpdated :: proc(state: ^State, serverID: int, hadBan: boo
 	switch hasBan := State_hasPermission(state, serverID, .BanMembers); {
 	case !hasBan:
 		common.AdminBans_deinit(&connection.adminBans)
+		ServerConnection_endAdminBansRun(connection)
+		connection.adminBansCut = false
 	case !hadBan:
 		State_moderationBanChanged(state, serverID)
 	}
@@ -444,6 +488,25 @@ adminBanNote :: proc(
 		strings.write_string(&builder, ", without a reason")
 	}
 	return strings.to_string(builder)
+}
+
+// Why some banned accounts of the Members table have no adminBanNote, or "" when every ban is
+// held. The pages start with the newest accounts.
+adminBansCutNote :: proc(
+	state: ^State,
+	serverID: int,
+	allocator := context.temp_allocator,
+) -> string {
+	index := State_serverConnectionIndex(state^, serverID)
+	if index < 0 || !state.serverConnections[index].adminBansCut {
+		return ""
+	}
+	return fmt.aprintf(
+		"This server has more bans than HayChat loads (%d). Older banned accounts are listed " +
+		"without the date, the name and the reason.",
+		len(state.serverConnections[index].adminBans),
+		allocator = allocator,
+	)
 }
 
 // One entry of the log as it is drawn: what happened in one sentence, and the lines under it.

@@ -7,6 +7,9 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "ui"
+import SDL "vendor:sdl3"
+import "vendor:sdl3/ttf"
 
 // The moderation log and the bans on the client (protocol 47, #113, moderation.odin): decoding,
 // paging, when they are asked for and dropped, what the rows say, and the harness.
@@ -22,6 +25,9 @@ moderationTestSends: [ModerationSend]int
 moderationTestBefore: int
 @(private = "file")
 moderationTestFilter: common.ModerationLogFilter
+// How many of the next requests cannot be sent.
+@(private = "file")
+moderationTestUnsent: int
 
 // Every test that opens Server settings as an admin asks for the log through the bridge, without
 // holding the mutex, so only the requests of this file's servers count.
@@ -35,6 +41,10 @@ moderationTestStub :: proc(
 	if transport.serverID != MODERATION_TEST_SERVER &&
 	   transport.serverID != MODERATION_TEST_HARNESS_SERVER {
 		return ClientServerTransport_sendModerationRequest(transport, send, beforeID, filter)
+	}
+	if moderationTestUnsent > 0 {
+		moderationTestUnsent -= 1
+		return false
 	}
 	moderationTestSends[send] += 1
 	moderationTestBefore = beforeID
@@ -442,6 +452,7 @@ testBansFollowTheRightAndTheDirectory :: proc(t: ^testing.T) {
 		"a ban with who set it, by the name they had",
 	)
 	// Made in SQL, before the log: nobody to name, and no reason.
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
 	bans(&state, {userId = MODERATION_TEST_BOB, bannedAt = "2026-12-24 10:00:00+00"})
 	testExpectString(
 		t,
@@ -463,11 +474,93 @@ testBansFollowTheRightAndTheDirectory :: proc(t: ^testing.T) {
 	testing.expect(t, moderationTestSends[.Bans] == 2, "expected no request without a change")
 
 	// The permission goes, and the reasons with it, also those on their way.
-	bans(&state, {userId = MODERATION_TEST_BOB, reason = "spam"})
+	SPAM :: common.AdminBan {
+		userId = MODERATION_TEST_BOB,
+		reason = "spam",
+	}
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	bans(&state, SPAM)
+	testExpectString(t, note(&state), "Banned: spam", "the reason of the new ban")
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
 	account(&state, {.KickMembers})
 	testExpectString(t, note(&state), "", "no reason once BanMembers went")
-	bans(&state, {userId = MODERATION_TEST_BOB, reason = "spam"})
+	bans(&state, SPAM)
 	testExpectString(t, note(&state), "", "no reason from a late answer")
+	// Given back while an answer is still due: asked for afresh.
+	account(&state, {.BanMembers})
+	account(&state, {.KickMembers})
+	moderationTestSends = {}
+	account(&state, {.BanMembers})
+	testing.expect(t, moderationTestSends[.Bans] == 1, "expected the bans with the right back")
+
+	// The connection is lost, with that request on its way, and comes back with Server settings
+	// open: asked for again. Without the permission, which went meanwhile, what was held goes.
+	reconnect :: proc(state: ^State, permissions: common.ServerPermissions) {
+		for kind in ([?]ClientTransportRuntimeEventKind{.Disconnected, .Connected}) {
+			event := ClientTransportRuntimeEvent {
+				kind        = kind,
+				serverID    = MODERATION_TEST_SERVER,
+				userID      = MODERATION_TEST_SELF,
+				nickname    = strings.clone("mira"),
+				permissions = permissions,
+			}
+			State_applyRuntimeEvent(state, &event)
+			ClientTransportRuntimeEvent_deinit(&event)
+		}
+	}
+	moderationTestSends = {}
+	reconnect(&state, {.BanMembers})
+	testing.expect(t, moderationTestSends[.Bans] == 1, "expected the bans after a reconnect")
+	bans(&state, SPAM)
+	testExpectString(t, note(&state), "Banned: spam", "the reason after a reconnect")
+	reconnect(&state, {.KickMembers})
+	testing.expect(t, moderationTestSends[.Bans] == 1, "expected no request without the right")
+	testExpectString(t, note(&state), "", "no reason once BanMembers went while it was away")
+}
+
+// Delivers a page of bans of these accounts, all for one reason. Returns the event's kind.
+@(private = "file")
+moderationTestBansPage :: proc(
+	state: ^State,
+	beforeID: int,
+	hasMore: bool,
+	reason: string,
+	userIDs: ..int,
+) -> ClientTransportRuntimeEventKind {
+	payload := common.ServerAdminBansPayload {
+		beforeId = beforeID,
+		hasMore  = hasMore,
+	}
+	payload.bans = make([dynamic]common.AdminBan, 0, len(userIDs), context.temp_allocator)
+	for userID in userIDs {
+		append(&payload.bans, common.AdminBan{userId = userID, reason = reason})
+	}
+	return moderationTestReceive(state, .ServerAdminBans, payload)
+}
+
+// The bans held, as "90a,80b": the account and the reason.
+@(private = "file")
+moderationTestBansHeld :: proc(state: ^State) -> string {
+	bans := make([dynamic]string, 0, context.temp_allocator)
+	for ban in State_serverConnection(state, MODERATION_TEST_SERVER).adminBans {
+		append(&bans, fmt.tprintf("%d%s", ban.userId, ban.reason))
+	}
+	return strings.join(bans[:], ",", context.temp_allocator)
+}
+
+// Expects count requests for bans so far, the last one for the page before beforeID.
+@(private = "file")
+moderationTestBansAsked :: proc(t: ^testing.T, count, beforeID: int, what: string) {
+	testing.expectf(
+		t,
+		moderationTestSends[.Bans] == count && moderationTestBefore == beforeID,
+		"%s: expected request %d before %d, got %d before %d",
+		what,
+		count,
+		beforeID,
+		moderationTestSends[.Bans],
+		moderationTestBefore,
+	)
 }
 
 // The bans come in pages (#303), each asked for after the one before, and a page replaces only
@@ -483,88 +576,327 @@ testBansArriveInPages :: proc(t: ^testing.T) {
 	state := moderationTestState({.BanMembers}, false)
 	defer State_deinit(&state)
 
-	// A page with bans of these accounts, all for one reason.
-	receive :: proc(
-		state: ^State,
-		beforeID: int,
-		hasMore: bool,
-		reason: string,
-		userIDs: ..int,
-	) -> ClientTransportRuntimeEventKind {
-		payload := common.ServerAdminBansPayload {
-			beforeId = beforeID,
-			hasMore  = hasMore,
-		}
-		payload.bans = make([dynamic]common.AdminBan, 0, len(userIDs), context.temp_allocator)
-		for userID in userIDs {
-			append(&payload.bans, common.AdminBan{userId = userID, reason = reason})
-		}
-		return moderationTestReceive(state, .ServerAdminBans, payload)
-	}
-	held :: proc(state: ^State) -> string {
-		connection := State_serverConnection(state, MODERATION_TEST_SERVER)
-		bans := make([dynamic]string, 0, context.temp_allocator)
-		for ban in connection.adminBans {
-			append(&bans, fmt.tprintf("%d%s", ban.userId, ban.reason))
-		}
-		return strings.join(bans[:], ",", context.temp_allocator)
-	}
-	asked :: proc(t: ^testing.T, count, beforeID: int, what: string) {
-		testing.expectf(
-			t,
-			moderationTestSends[.Bans] == count && moderationTestBefore == beforeID,
-			"%s: expected request %d before %d, got %d before %d",
-			what,
-			count,
-			beforeID,
-			moderationTestSends[.Bans],
-			moderationTestBefore,
-		)
-	}
-
 	_ = State_openServerSettings(&state, MODERATION_TEST_SERVER)
-	asked(t, 1, 0, "the first page")
-	_ = receive(&state, 0, true, "a", 90, 80)
-	asked(t, 2, 80, "the page after it")
-	_ = receive(&state, 80, true, "a", 70, 60)
-	asked(t, 3, 60, "the one after that")
-	_ = receive(&state, 60, false, "a", 50)
-	asked(t, 3, 60, "nothing after the last")
-	testExpectString(t, held(&state), "90a,80a,70a,60a,50a", "every page")
+	moderationTestBansAsked(t, 1, 0, "the first page")
+	_ = moderationTestBansPage(&state, 0, true, "a", 90, 80)
+	moderationTestBansAsked(t, 2, 80, "the page after it")
+	_ = moderationTestBansPage(&state, 80, true, "a", 70, 60)
+	moderationTestBansAsked(t, 3, 60, "the one after that")
+	_ = moderationTestBansPage(&state, 60, false, "a", 50)
+	moderationTestBansAsked(t, 3, 60, "nothing after the last")
+	testExpectString(t, moderationTestBansHeld(&state), "90a,80a,70a,60a,50a", "every page")
 
 	// Asked again: what a page covers is replaced, and the rest stays until its page is there.
 	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
-	asked(t, 4, 0, "the first page again")
-	_ = receive(&state, 0, true, "b", 95, 80)
-	testExpectString(t, held(&state), "95b,80b,70a,60a,50a", "90 unbanned, 95 banned")
+	moderationTestBansAsked(t, 4, 0, "the first page again")
+	_ = moderationTestBansPage(&state, 0, true, "b", 95, 80)
+	testExpectString(
+		t,
+		moderationTestBansHeld(&state),
+		"95b,80b,70a,60a,50a",
+		"90 unbanned, 95 banned",
+	)
 	// A ban meanwhile waits for the last page.
 	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
-	asked(t, 5, 80, "one page at a time")
-	_ = receive(&state, 80, true, "b", 65, 60)
-	testExpectString(t, held(&state), "95b,80b,65b,60b,50a", "70 unbanned, 65 banned")
-	asked(t, 6, 60, "the last page")
-	_ = receive(&state, 60, false, "b")
-	testExpectString(t, held(&state), "95b,80b,65b,60b", "50 unbanned")
-	asked(t, 7, 0, "the ban that was made meanwhile")
+	moderationTestBansAsked(t, 5, 80, "one page at a time")
+	_ = moderationTestBansPage(&state, 80, true, "b", 65, 60)
+	testExpectString(
+		t,
+		moderationTestBansHeld(&state),
+		"95b,80b,65b,60b,50a",
+		"70 unbanned, 65 banned",
+	)
+	moderationTestBansAsked(t, 6, 60, "the last page")
+	_ = moderationTestBansPage(&state, 60, false, "b")
+	testExpectString(t, moderationTestBansHeld(&state), "95b,80b,65b,60b", "50 unbanned")
+	moderationTestBansAsked(t, 7, 0, "the ban that was made meanwhile")
 
 	// A refusal stops it, and the next request starts from the first page.
 	State_transportProtocolError(&state, MODERATION_TEST_SERVER, "The database is not available")
 	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
-	asked(t, 8, 0, "a request after a refusal")
-	_ = receive(&state, 0, false, "c")
-	testExpectString(t, held(&state), "", "nobody banned any more")
+	moderationTestBansAsked(t, 8, 0, "a request after a refusal")
+	_ = moderationTestBansPage(&state, 0, false, "c")
+	testExpectString(t, moderationTestBansHeld(&state), "", "nobody banned any more")
 
 	// Pages a server never sends: out of order, not below the cursor, and more after nothing.
 	testing.expect(
 		t,
-		receive(&state, 0, false, "d", 50, 60) != .AdminBansReceived &&
-		receive(&state, 50, false, "d", 50) != .AdminBansReceived &&
-		receive(&state, 0, true, "d") != .AdminBansReceived &&
-		receive(&state, -1, false, "d") != .AdminBansReceived &&
-		receive(&state, 0, false, "d", 0) != .AdminBansReceived,
+		moderationTestBansPage(&state, 0, false, "d", 50, 60) != .AdminBansReceived &&
+		moderationTestBansPage(&state, 50, false, "d", 50) != .AdminBansReceived &&
+		moderationTestBansPage(&state, 0, true, "d") != .AdminBansReceived &&
+		moderationTestBansPage(&state, -1, false, "d") != .AdminBansReceived &&
+		moderationTestBansPage(&state, 0, false, "d", 0) != .AdminBansReceived,
 		"expected the pages refused",
 	)
-	testExpectString(t, held(&state), "", "nothing of them kept")
+	testExpectString(t, moderationTestBansHeld(&state), "", "nothing of them kept")
+}
+
+// Only the page asked for last is taken (#303): the server decides neither how much this client
+// asks for nor how much it holds.
+@(test)
+testBansPagesNobodyAskedFor :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&adminSendBridgeTestMutex)
+	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	moderationTestSends = {}
+	moderationSendBridge = moderationTestStub
+	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	state := moderationTestState({.BanMembers}, false)
+	defer State_deinit(&state)
+
+	_ = moderationTestBansPage(&state, 0, true, "a", 90)
+	testExpectString(t, moderationTestBansHeld(&state), "", "a page without a request")
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	_ = moderationTestBansPage(&state, 50, true, "a", 40)
+	testExpectString(t, moderationTestBansHeld(&state), "", "a page after the first")
+	moderationTestBansAsked(t, 1, 0, "nothing after it")
+	_ = moderationTestBansPage(&state, 0, true, "a", 90, 80)
+	moderationTestBansAsked(t, 2, 80, "the page after the first")
+	_ = moderationTestBansPage(&state, 0, true, "b", 95, 70)
+	_ = moderationTestBansPage(&state, 90, true, "b", 85, 75)
+	testExpectString(t, moderationTestBansHeld(&state), "90a,80a", "pages that came before")
+	moderationTestBansAsked(t, 2, 80, "nothing after them")
+	_ = moderationTestBansPage(&state, 80, false, "a", 60)
+	_ = moderationTestBansPage(&state, 80, true, "b", 70)
+	_ = moderationTestBansPage(&state, 0, true, "b", 95)
+	testExpectString(t, moderationTestBansHeld(&state), "90a,80a,60a", "pages after the last")
+	moderationTestBansAsked(t, 2, 80, "nothing after the last")
+}
+
+// A server whose pages never end (one ban each here) is asked ADMIN_BANS_PAGES_MAX times, the
+// bans beyond are not held, and the Members table says that some are missing.
+@(test)
+testBansStopAfterAFixedNumberOfPages :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&adminSendBridgeTestMutex)
+	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	moderationTestSends = {}
+	moderationSendBridge = moderationTestStub
+	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	state := moderationTestState({.BanMembers}, false)
+	defer State_deinit(&state)
+	note :: proc(state: ^State) -> string {
+		return buildServerSettingsView(state).admin.membersView.bansCutNote
+	}
+
+	_ = State_openServerSettings(&state, MODERATION_TEST_SERVER)
+	_ = moderationTestBansPage(&state, 0, false, "a", 1000, 7, 6)
+	testExpectString(t, note(&state), "", "no note while every ban is held")
+
+	moderationTestSends = {}
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	// A ban made meanwhile asks once more after the last page of this run, not without end.
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	for run in 0 ..< 2 {
+		for page in 0 ..< 100 {
+			beforeID := page == 0 ? 0 : 1000 - page + 1
+			_ = moderationTestBansPage(&state, beforeID, true, "b", 1000 - page)
+			if page == ADMIN_BANS_PAGES_MAX - 2 {
+				testing.expect(
+					t,
+					run == 1 || strings.has_suffix(moderationTestBansHeld(&state), "b,7a,6a"),
+					"expected the bans of the pages to come still held",
+				)
+			}
+			if page == ADMIN_BANS_PAGES_MAX - 1 {
+				break
+			}
+		}
+		asked := (run + 1) * ADMIN_BANS_PAGES_MAX + (run == 0 ? 1 : 0)
+		testing.expectf(
+			t,
+			moderationTestSends[.Bans] == asked,
+			"run %d: expected %d requests, got %d",
+			run,
+			asked,
+			moderationTestSends[.Bans],
+		)
+		testing.expect(
+			t,
+			len(State_serverConnection(&state, MODERATION_TEST_SERVER).adminBans) ==
+			ADMIN_BANS_PAGES_MAX,
+			"expected only the bans of these pages held",
+		)
+		testExpectString(
+			t,
+			note(&state),
+			"This server has more bans than HayChat loads (20). Older banned accounts are " +
+			"listed without the date, the name and the reason.",
+			"the note that the list is cut",
+		)
+	}
+	_ = moderationTestBansPage(&state, 1000 - ADMIN_BANS_PAGES_MAX + 1, true, "b", 900)
+	testing.expect(
+		t,
+		moderationTestSends[.Bans] == 2 * ADMIN_BANS_PAGES_MAX,
+		"expected no request for a page beyond",
+	)
+
+	// The note goes with the last page of a run that ends, and with the right to see the bans.
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	_ = moderationTestBansPage(&state, 0, true, "c", 1000)
+	testing.expect(t, len(note(&state)) > 0, "expected the note while the pages are coming")
+	_ = moderationTestBansPage(&state, 1000, false, "c", 7)
+	testExpectString(t, moderationTestBansHeld(&state), "1000c,7c", "every ban again")
+	testExpectString(t, note(&state), "", "no note once every ban is held")
+	State_serverConnection(&state, MODERATION_TEST_SERVER).adminBansCut = true
+	event := ClientTransportRuntimeEvent {
+		kind        = .AccountUpdated,
+		serverID    = MODERATION_TEST_SERVER,
+		permissions = {.KickMembers},
+	}
+	State_applyRuntimeEvent(&state, &event)
+	testExpectString(t, note(&state), "", "no note without BanMembers")
+}
+
+// The note that the bans are cut stands above the accounts of the Members table.
+@(test)
+testBansCutNoteIsDrawn :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	state := moderationTestState({.BanMembers}, false)
+	defer State_deinit(&state)
+	state.serverSettings.open = true
+	state.serverSettings.serverID = MODERATION_TEST_SERVER
+
+	assert(ttf.Init(), "expected SDL_ttf")
+	defer ttf.Quit()
+	// High enough to show the table without scrolling.
+	surface := SDL.CreateSurface(1000, 3000, .RGBA32)
+	defer SDL.DestroySurface(surface)
+	renderer := SDL.CreateSoftwareRenderer(surface)
+	assert(renderer != nil, "expected a software renderer")
+	defer SDL.DestroyRenderer(renderer)
+	ctx: ui.Context
+	fonts := ui.FontData{FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_EMOJI}
+	assert(ui.init(&ctx, nil, renderer, fonts), "expected the UI context")
+	defer ui.destroy(&ctx)
+	ui.enableAutomation(&ctx)
+
+	for cut in ([]bool{false, true}) {
+		State_serverConnection(&state, MODERATION_TEST_SERVER).adminBansCut = cut
+		// The second frame knows the height of the first one's content.
+		for _ in 0 ..< 2 {
+			banner: ConnectionBanner
+			ui.beginFrame(&ctx)
+			viewServerSettings(&state, &ctx, {0, 0, 1000, 3000}, &banner)
+			ui.endFrame(&ctx)
+		}
+		// Where the count, the note and an account's button are drawn, from the top.
+		tops := [3]f32{-1, -1, -1}
+		for drawn in ctx.automation.texts {
+			text := ui.Automation_text(ctx.automation, drawn)
+			for part, index in ([?]string{"2 of 2 accounts", "has more bans than", "Unban"}) {
+				if tops[index] < 0 && strings.contains(text, part) {
+					tops[index] = drawn.rect.y
+				}
+			}
+		}
+		testing.expectf(
+			t,
+			tops[0] > 0 &&
+			tops[2] > tops[0] &&
+			(cut ? tops[1] > tops[0] && tops[1] < tops[2] : tops[1] < 0),
+			"cut %v: expected the note between the count and the accounts, got %v",
+			cut,
+			tops,
+		)
+	}
+}
+
+// A refusal does not say what was refused (#303). The bans may be asked for again after it, which
+// ends the run before instead of going on beside it.
+@(test)
+testBansAfterARefusal :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&adminSendBridgeTestMutex)
+	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	moderationTestSends = {}
+	moderationSendBridge = moderationTestStub
+	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	state := moderationTestState({.BanMembers}, false)
+	defer State_deinit(&state)
+	refuse :: proc(state: ^State) {
+		State_transportProtocolError(state, MODERATION_TEST_SERVER, "Role not found")
+	}
+
+	// Something else was refused, and nobody asked again: the run goes on.
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	refuse(&state)
+	_ = moderationTestBansPage(&state, 0, true, "a", 90, 80)
+	moderationTestBansAsked(t, 2, 80, "the second page after a refusal")
+	refuse(&state)
+	// Asked again: the answer to the run before is dropped, and only the new run goes on.
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	moderationTestBansAsked(t, 3, 0, "the first page again")
+	_ = moderationTestBansPage(&state, 80, true, "a", 70, 60)
+	testExpectString(t, moderationTestBansHeld(&state), "90a,80a", "the older run's page")
+	moderationTestBansAsked(t, 3, 0, "nothing after the older run's page")
+	_ = moderationTestBansPage(&state, 0, true, "b", 90, 80)
+	moderationTestBansAsked(t, 4, 80, "the new run's second page")
+	_ = moderationTestBansPage(&state, 80, false, "b", 70)
+	testExpectString(t, moderationTestBansHeld(&state), "90b,80b,70b", "the new run's bans")
+	moderationTestBansAsked(t, 4, 80, "nothing after the new run")
+
+	// Both runs wait for a first page, and their answers look the same. The older one may lack
+	// the ban that was made in between, so the bans are asked for once more after it.
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	refuse(&state)
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	moderationTestBansAsked(t, 6, 0, "a second first page")
+	_ = moderationTestBansPage(&state, 0, false, "c", 90)
+	moderationTestBansAsked(t, 7, 0, "the bans once more")
+	_ = moderationTestBansPage(&state, 0, false, "d", 90, 85)
+	testExpectString(t, moderationTestBansHeld(&state), "90d,85d", "the ban made in between")
+	_ = moderationTestBansPage(&state, 0, false, "d", 90, 85)
+	moderationTestBansAsked(t, 7, 0, "nothing after that")
+}
+
+// A page that cannot be asked for ends the run (#303). The bans held stay, and the next request
+// starts from the first page: at once when one was waiting for the end of the run.
+@(test)
+testBansPageThatCannotBeAskedFor :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&adminSendBridgeTestMutex)
+	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	moderationTestSends = {}
+	moderationTestUnsent = 0
+	defer moderationTestUnsent = 0
+	moderationSendBridge = moderationTestStub
+	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	state := moderationTestState({.BanMembers}, false)
+	defer State_deinit(&state)
+
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	_ = moderationTestBansPage(&state, 0, false, "a", 90, 80, 70)
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	moderationTestUnsent = 1
+	_ = moderationTestBansPage(&state, 0, true, "b", 90, 80)
+	moderationTestBansAsked(t, 2, 0, "no second page")
+	testExpectString(t, moderationTestBansHeld(&state), "90b,80b,70a", "the bans held")
+	_ = moderationTestBansPage(&state, 80, false, "c", 75)
+	testExpectString(t, moderationTestBansHeld(&state), "90b,80b,70a", "a page not asked for")
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	moderationTestBansAsked(t, 3, 0, "the first page again")
+
+	// Bob was banned meanwhile.
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	moderationTestUnsent = 1
+	_ = moderationTestBansPage(&state, 0, true, "d", 90, 80)
+	moderationTestBansAsked(t, 4, 0, "the bans for the one made meanwhile")
+	_ = moderationTestBansPage(&state, 0, false, "e", 90, MODERATION_TEST_BOB)
+	testExpectString(t, moderationTestBansHeld(&state), "90e,9e", "every ban")
+	moderationTestBansAsked(t, 4, 0, "nothing after them")
+
+	// The first page cannot be asked for either: nothing is waited for.
+	moderationTestUnsent = 1
+	testExpectString(
+		t,
+		State_requestAdminBans(&state, MODERATION_TEST_SERVER),
+		"Failed to ask for the bans",
+		"the error",
+	)
+	_ = State_requestAdminBans(&state, MODERATION_TEST_SERVER)
+	moderationTestBansAsked(t, 5, 0, "a request after one that was not sent")
 }
 
 @(test)

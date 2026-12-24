@@ -344,8 +344,9 @@ What to know:
 - **The moderation log does not see it.** Admins read in Server settings → Moderation log what was
   done to accounts and roles (`moderation_log`, migration 25). `make-admin.sql` and
   `set-restricted.sql` write their entry, with "an operator" as who did it, and so do the sign-ups
-  with a code from `create-invite.sql` that gives roles; statements of your own do not. To add one, insert it in the same transaction, for example for a ban (action 5; the
-  numbers are in `common/moderation.odin`):
+  with a code from `create-invite.sql` that gives roles; statements of your own do not. To add
+  one, insert it in the same transaction, for example for a ban (action 5; the numbers are in
+  `common/moderation.odin`):
 
   ```sql
   BEGIN;

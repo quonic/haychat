@@ -1165,6 +1165,7 @@ viewAdminMembersFilter :: proc(
 		}
 	}
 	ui.label(ctx, line, view.countLabel, ctx.theme.fgMuted)
+	serverSettingsWrapped(ctx, column, view.bansCutNote, ctx.theme.fgMuted)
 	return
 }
 

@@ -873,9 +873,10 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   a ban made in SQL or before the log. Since protocol 51 they come in pages, the highest account
   ID first: `beforeId` 0 asks for the first page and the last `userId` of a page for the one after
   it. (Until then the answer was the 500 newest bans.) An account's ID stays what it is, so that a
-  ban or unban between two pages neither repeats nor skips anybody else. A client asks for every
-  page, since it shows the reason beside each banned account. The banned account itself learns the
-  reason only.
+  ban or unban between two pages neither repeats nor skips anybody else. A client asks for the
+  pages one after the other, since it shows the reason beside each banned account, but takes only
+  the page it asked for last and stops after 20 of them (10,000 bans), whatever `hasMore` says; it
+  then tells the user that some are missing. The banned account itself learns the reason only.
 - Wire values: `ClientAdminMoveRole` 250, `ClientAdminListModerationLog` 251,
   `ServerAdminModerationLog` 252, `ClientAdminListBans` 253, `ServerAdminBans` 254.
 

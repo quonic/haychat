@@ -2442,7 +2442,45 @@ testMessageReportsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 @(private = "file")
 MODERATION_BY_ACTOR_VERSION :: 27
 
-// It adds the index to a log with entries and changes nothing else.
+// The columns that reference a message and are no index's first one, as "table.column, …". An
+// index of the rows that name a message counts: a delete never looks for the others.
+@(private = "file")
+MESSAGE_REFERENCES_WITHOUT_INDEX_SQL ::
+	"SELECT COALESCE(string_agg(c.conrelid::regclass || '.' || a.attname, ', ' " +
+	"ORDER BY c.conrelid::regclass::text, a.attname), '') FROM pg_constraint c " +
+	"JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] " +
+	"WHERE c.contype = 'f' " +
+	"AND c.confrelid IN (to_regclass('chat_messages'), to_regclass('direct_messages')) " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid " +
+	"AND i.indkey[0] = a.attnum AND (i.indpred IS NULL OR " +
+	"pg_get_expr(i.indpred, i.indrelid) = format('(%I IS NOT NULL)', a.attname)))"
+
+// Deleting a room deletes its messages one after the other, and PostgreSQL looks for each of
+// them in every column that references one: without an index it reads the whole table each time.
+// Holds for every migration to come too.
+@(test)
+testMessageReferencesAreIndexedAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "message_references")
+	_ = schema
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MODERATION_BY_ACTOR_VERSION - 1])
+	missing := databaseMigrationTestValue(conn, MESSAGE_REFERENCES_WITHOUT_INDEX_SQL)
+	assert(
+		missing == "attachment_removals.chat_message_id, attachment_removals.direct_message_id",
+		fmt.tprintf("expected only the removal log's columns before it, got %q", missing),
+	)
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
+	missing = databaseMigrationTestValue(conn, MESSAGE_REFERENCES_WITHOUT_INDEX_SQL)
+	assert(
+		len(missing) == 0,
+		fmt.tprintf("expected an index for every reference to a message, missing: %s", missing),
+	)
+}
+
+// It adds indexes to a log with entries and changes nothing else.
 @(test)
 testModerationByActorMigrationKeepsTheLogAgainstPostgreSQL :: proc(t: ^testing.T) {
 	_ = t

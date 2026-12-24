@@ -252,6 +252,7 @@ SQL_TESTS+=,server.testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL
 SQL_TESTS+=,server.testBansBeyondOnePageAgainstPostgreSQL
 SQL_TESTS+=,server.testModerationLogOfOnePersonAgainstPostgreSQL
 SQL_TESTS+=,server.testModerationByActorMigrationKeepsTheLogAgainstPostgreSQL
+SQL_TESTS+=,server.testMessageReferencesAreIndexedAgainstPostgreSQL
 SQL_TESTS+=,server.testInviteRolesAreLoggedAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")

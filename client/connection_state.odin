@@ -75,7 +75,10 @@ ServerConnection :: struct {
 	// Protocol 47 (#113, moderation.odin): the moderation log pages received, newest first, and
 	// the bans, the highest account ID first (both owned), whether a page arrived and older ones
 	// follow, and whether a request waits for its answer. Protocol 51 (#303): whose entries the
-	// pages are; adminBansStale: ask for the bans again once their last page is there.
+	// pages are. The bans are fetched in one run of requests, page after page: how many it has
+	// made (0: none is on, and an answer is dropped) and the cursor of the last one, which its
+	// answer repeats. adminBansStale: ask again once the run is over; adminBansCut: the last run
+	// stopped at ADMIN_BANS_PAGES_MAX with more to come.
 	moderationLogFilter:       common.ModerationLogFilter,
 	moderationLog:             [dynamic]common.ModerationLogEntry,
 	hasModerationLog:          bool,
@@ -83,7 +86,10 @@ ServerConnection :: struct {
 	moderationLogPending:      bool,
 	adminBans:                 [dynamic]common.AdminBan,
 	adminBansPending:          bool,
+	adminBansPages:            int,
+	adminBansCursor:           int,
 	adminBansStale:            bool,
+	adminBansCut:              bool,
 	// Protocol 35 (#196, room_log_repair.odin): the last ServerAdminRoomLogStatus (rooms owned),
 	// whether one arrived, whether a request waits for its answer, and the refusal of the last
 	// one (owned).
@@ -333,6 +339,9 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	State_registrationConnectionChanged(state, event)
 	State_registrationConnected(state, event.serverID)
 	State_messageReportsSync(state, event.serverID)
+	// Rights that went while it was away take what they showed with them, and the bans are asked
+	// for from the first page: some were made meanwhile, or the lost connection cut the pages.
+	State_moderationAccountUpdated(state, event.serverID, false)
 }
 
 // Takes ownership of the event's message and offered key.
@@ -346,8 +355,7 @@ State_connectionFailed :: proc(state: ^State, event: ^ClientTransportRuntimeEven
 	connection.attachmentUsagePending = false
 	connection.attachmentRemovalsPending = false
 	connection.moderationLogPending = false
-	connection.adminBansPending = false
-	connection.adminBansStale = false
+	ServerConnection_endAdminBansRun(connection)
 	connection.roomLogStatusPending = false
 	connection.videoLoadPending = false
 	connection.videoLoadAsked = false
@@ -385,8 +393,7 @@ State_connectionLost :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	connection.attachmentUsagePending = false
 	connection.attachmentRemovalsPending = false
 	connection.moderationLogPending = false
-	connection.adminBansPending = false
-	connection.adminBansStale = false
+	ServerConnection_endAdminBansRun(connection)
 	connection.roomLogStatusPending = false
 	connection.videoLoadPending = false
 	connection.videoLoadAsked = false

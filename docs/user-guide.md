@@ -947,7 +947,9 @@ the server, you included, with an online dot, **Admin** and **Banned** badges, a
 - A ban also takes the person out of every encrypted room, also rooms you are not in. **Unban**
   does not bring them back: somebody has to add them to each room again.
 - **Make admin**, **Remove admin** and **Unban** act at once.
-- Under a banned account stands when it was banned, by whom, and why.
+- Under a banned account stands when it was banned, by whom, and why. HayChat loads at most
+  10,000 bans, those of the newest accounts. A line above the list says when the server has more;
+  an admin finds the others in the [Moderation Log](#moderation-log) by searching for the person.
 - The server's answer, or its refusal, is shown under the account it concerns.
 
 Below the accounts, every room on the server is listed, also those you are not in (greyed, "not
