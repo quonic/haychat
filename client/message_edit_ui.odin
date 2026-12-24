@@ -1073,8 +1073,17 @@ State_directPreviewTombstoneText :: proc(
 		senderUserID            = conversation.lastSenderId,
 		original                = conversation.lastClientMessageId,
 		sender                  = State_accountDevices(state, serverID, conversation.lastSenderId),
+		isKept                  = State_directConversationEncrypted(
+			state,
+			serverID,
+			conversation.peerUserId,
+		),
 	}
-	verdict, _ := messageDeleteCheck(check, conversation.lastDeletion)
+	verdict, _ := messageDeleteCheck(
+		check,
+		conversation.lastDeletion,
+		conversation.lastDeletedLive,
+	)
 	return messageDeletedText(MessageEditView{deleteStatus = verdict})
 }
 

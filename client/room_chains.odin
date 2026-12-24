@@ -952,7 +952,7 @@ State_roomOpenEntryContent :: proc(
 		}
 		return
 	}
-	messageDeviceSettle(&signedBy.device, entry.timestamp, entry.isLive)
+	messageDeviceSettle(&signedBy.device, entry.timestamp, entry.isLive, isKept = true)
 	if !chainOK {
 		entry.security = {protection = .Pending, wait = .Key, header = header}
 		return

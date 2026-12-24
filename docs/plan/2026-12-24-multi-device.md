@@ -683,23 +683,44 @@ them. What a reader makes of one that it is shown:
 - Encrypted room messages, from MD4 on: the epoch decides. The device must have been active in the
   member log at that epoch, and the messages of an epoch are bound to one log (section 8.1).
 - Direct messages and unencrypted room messages: only the server's time says whether the message was
-  sent before the removal, and a server can lie about it. So the message is shown, with the mark
-  below, also when it arrives live.
+  sent before the removal, and a server can lie about it. So the message is shown, with the mark or
+  the quiet line below.
 
-Either way, if the message arrives only after this client knew of the removal, the row itself is
-marked, not just its details: "⚠ From a device that Alice removed on 3 March. It arrived
-afterwards." A message that the client had already shown before stays as it was. For encrypted
-messages the message cache remembers that. Messages of unencrypted rooms are kept nowhere, so there
-every message of a removed device has the mark after the next start.
+If the message arrives only after this client knew of the removal, the row itself is marked, not
+just its details: "⚠ From a device that Alice removed on 3 March. It arrived afterwards." A message
+that the client had already shown before stays as it was.
 
+- **What the message cache keeps** (encrypted rooms and encrypted direct messages): the cache
+  remembers what was shown before. Everything else by a removed device has the mark, whatever date
+  the server gives it.
+- **What it does not keep** (unencrypted rooms and unencrypted direct messages): after a restart
+  nothing remembers it. So there the message is marked only if it arrives live, or if the server
+  itself gives it a time after the removal, or none that can be read. A list has whole seconds, so
+  a message from the same second counts as later. Otherwise a quiet line in its menu says "Signed by
+  a device that Alice removed on 3 March".
+  - *Why:* people replace computers all the time. Every old message of theirs in #general would
+    carry a warning for every reader, for good, and "It arrived afterwards" would be untrue for most
+    of them. Nobody would read warnings any more.
+  - *What this gives up:* a hostile server that also has the stolen device's key can put a message
+    with an earlier date into such a conversation, and readers get only the quiet line.
 - **The account key of a locked account** (section 4.2) is the exception: until MD3 it signed
   everything, and a mark on every old message would teach people to ignore marks. Such a message is
   shown without one, and a quiet line in its menu says "Signed with the account key that Alice used
   before 3 March". It gets the mark if it arrives live, or if the server itself gives it a time
-  after the removal.
-- **For a device of the user's own** the mark says "a device that you removed".
+  after the removal. This holds in every kind of conversation.
+- **For a device of the user's own** the mark and the line say "a device that you removed".
 - **A delete signed by a removed device** counts as the server's word (F1's rule: hidden, and erased
-  a week later), since it takes something away and nobody can say when it was signed.
+  a week later), since it takes something away and nobody can say when it was signed. **In
+  conversations that the cache does not keep** the date decides here too: a delete from before the
+  removal stays "Message deleted". One that arrives live, or that the server dates afterwards, is
+  the server's word.
+  - *Why:* otherwise every old delete of a replaced computer would read "Removed by the server"
+    after the next start. The cache has nothing there that such a delete could erase.
+  - *What this gives up:* a hostile server that also has the stolen device's key can pass off its
+    own removal there as the author's.
+  - A deleted direct message no longer says whether it was encrypted. So the conversation decides:
+    once this client has sent or opened anything encrypted in it, a removed device's delete there is
+    the server's word.
 
 ### 5.6 What contacts keep and see (D11, D12)
 
@@ -2199,7 +2220,7 @@ the server do not yet:
 | `UnknownDevice` | The tag fits no device of the merged state | If a named list is missing, fetch it and check again. If not, or if it is still so after the server's answer: refused. |
 | `BadSignature` | The device is known, and the signature does not fit | Refused |
 | `AccountKeyRemoved` | The signature fits and is the account key's own, and the merged state removes the account key's entry, whatever lists the signature names | The server takes nothing new. A reader shows the message with a quiet line in its menu, and marks the row only if it arrives live or the server dates it after the removal (section 5.5). A bundle is refused. |
-| `RemovedDevice` | The signature fits, the device is removed in the merged state, whatever lists it names | New messages are refused, older ones are marked. Nobody fetches the lists it names or waits for them (section 5.5). |
+| `RemovedDevice` | The signature fits, the device is removed in the merged state, whatever lists it names | The server takes nothing new. A reader shows the message with the mark, or with a quiet line in its menu where the message cache keeps nothing and the server dates it before the removal (section 5.5). Nobody fetches the lists it names or waits for them (section 5.5). |
 | `WaitingForLists` | The signature fits, a named list is missing | Section 5.5: hold back the account until it is there, or until every device that named it is known to be removed |
 | `Valid` | Everything else | |
 

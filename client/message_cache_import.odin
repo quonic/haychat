@@ -498,7 +498,12 @@ messageCacheImportCheck :: proc(
 		return false
 	}
 	// Whether the message is marked is this computer's to say, and not the backup's.
-	messageDeviceSettleAt(&signedBy.device, message.timeUS > 0 ? message.timeUS : -1, false)
+	messageDeviceSettleAt(
+		&signedBy.device,
+		message.timeUS > 0 ? message.timeUS : -1,
+		isLive = false,
+		isKept = true,
+	)
 	message.isMarked = signedBy.device.state == .Removed
 	// It verifies the signature, by the key that was just compared, first.
 	content, header, err := messageCacheOpenEvidence(item.key, item.accountUserID, message)

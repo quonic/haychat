@@ -161,7 +161,7 @@ cacheTestStored :: proc(row: CacheTestRow, stripped: bool) -> common.StoredDirec
 @(private = "file")
 cacheTestEditClone :: proc(edit: common.MessageEdit, stripped: bool) -> common.MessageEdit {
 	clone := edit
-	clone.timestamp = strings.clone(CACHE_TEST_TIME)
+	clone.timestamp = strings.clone(len(edit.timestamp) > 0 ? edit.timestamp : CACHE_TEST_TIME)
 	clone.content = strings.clone("")
 	clone.sealed = stripped ? nil : slice.clone(edit.sealed)
 	return clone
@@ -1297,8 +1297,11 @@ testMessageCacheKeepsTheMarksOfRemovedDevices :: proc(t: ^testing.T) {
 	TestDeviceAccount_remove(&account, phone, REMOVED_AT)
 	removal := TestDeviceAccount_list(account, REMOVED_AT)
 	testApplyDeviceLists(bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, removal)
-	cacheTestDirectSend(&test, "after")
+	// Whatever the server says of their time: the cache would have them.
+	BEFORE_REMOVAL :: "2023-11-13 00:00:00+00"
+	cacheTestDirectSend(&test, "after").timestamp = BEFORE_REMOVAL
 	test.rows[1].edit = cacheTestDirectEdit(&test, test.rows[1], 1, "the edit")
+	test.rows[1].edit.timestamp = BEFORE_REMOVAL
 	cacheTestDirectPage(&test, test.rows[:])
 	cacheTestPump(bob)
 

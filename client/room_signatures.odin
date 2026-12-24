@@ -90,7 +90,7 @@ State_roomCheckPlain :: proc(
 	if signedBy.device.state == .Waiting {
 		return State_roomSignerSecurity(state, serverID, entry, signedBy)
 	}
-	messageDeviceSettle(&signedBy.device, entry.timestamp, entry.isLive)
+	messageDeviceSettle(&signedBy.device, entry.timestamp, entry.isLive, isKept = false)
 	return {protection = .Plain, device = signedBy.device}
 }
 

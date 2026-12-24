@@ -19,7 +19,9 @@ import "core:slice"
 //   here. The first is over once the server has answered.
 // - A message by a removed device is shown and its row is marked: only the server's word says that
 //   it is from before the removal. What this profile had verified before it heard of the removal
-//   stays unmarked, in memory and in the message cache.
+//   stays unmarked, in memory and in the message cache. The cache keeps nothing of unencrypted
+//   rooms and unencrypted direct messages: there only what cannot be from before is marked, and
+//   for the rest the message's menu says it quietly (messageDeviceSettle).
 // - Sealed direct messages go to every device of both accounts whose keys may be used, this
 //   account's others and this device included (State_directRecipients).
 //
@@ -31,9 +33,12 @@ MessageDeviceState :: enum u8 {
 	Current, // Nothing to say
 	// The device had been removed when this profile first saw the message: the row is marked.
 	Removed,
+	// The same, of a message that the cache does not keep and that the server dates before the
+	// removal. This profile may have read it then, so this is a quiet line in the message's menu
+	// and no mark.
+	RemovedLater,
 	// Signed by the account key itself, which signs nothing any more since the account was locked
-	// (design 4.2). Everything from before that is, so this is a quiet line in the details and no
-	// mark.
+	// (design 4.2). Everything from before that is, so this is a quiet line too.
 	AccountKeyRemoved,
 	// Not shown yet: the device or a list it names is not known here.
 	Waiting,
@@ -87,26 +92,39 @@ messageSignedBy :: proc(
 	return {.Check, key, {}}
 }
 
-// Signed by the account key of a locked account, a message is marked like one by any other removed
-// device when it cannot be from before: it arrives live, or the server itself dates it after the
-// lock. timestamp is the server's.
-messageDeviceSettle :: proc(device: ^MessageDeviceView, timestamp: string, isLive: bool) {
-	if device.state != .AccountKeyRemoved {
-		return
+// Whether a message by a removed device is marked, or only its menu says so. It is marked when it
+// cannot be from before the removal: it arrives live, or the server itself dates it afterwards.
+// Dated before, two kinds are not marked, because a warning on everything old would teach people to
+// ignore warnings: what the account key of a locked account signed, and what the message cache does
+// not keep (isKept false: unencrypted rooms and unencrypted direct messages), where nothing here
+// remembers what was read before the removal. timestamp is the server's.
+messageDeviceSettle :: proc(
+	device: ^MessageDeviceView,
+	timestamp: string,
+	isLive, isKept: bool,
+) {
+	#partial switch device.state {
+	case .Removed, .AccountKeyRemoved:
+		sentUS, ok := parseServerTimestampUS(timestamp)
+		messageDeviceSettleAt(device, ok ? sentUS : -1, isLive, isKept)
 	}
-	sentUS, ok := parseServerTimestampUS(timestamp)
-	messageDeviceSettleAt(device, ok ? sentUS : -1, isLive)
 }
 
 // The same with the time in Unix µs, negative when it is not known.
-messageDeviceSettleAt :: proc(device: ^MessageDeviceView, sentUS: i64, isLive: bool) {
-	if device.state != .AccountKeyRemoved {
-		return
-	}
+messageDeviceSettleAt :: proc(device: ^MessageDeviceView, sentUS: i64, isLive, isKept: bool) {
 	// In seconds: the date is the account's word and can be any number.
-	if isLive || sentUS < 0 || u64(sentUS / 1_000_000) >= device.removedAt {
+	isLate := isLive || sentUS < 0 || u64(sentUS / 1_000_000) >= device.removedAt
+	switch {
+	case device.state == .AccountKeyRemoved && isLate:
 		device.state = .Removed
+	case device.state == .Removed && !isLate && !isKept:
+		device.state = .RemovedLater
 	}
+}
+
+// Whether the message's menu says it (messageDeviceText), because its row does not.
+messageDeviceIsQuiet :: proc(device: MessageDeviceView) -> bool {
+	return device.state == .RemovedLater || device.state == .AccountKeyRemoved
 }
 
 // What is said of the device that signed a message or an edit which comes from the message cache.
@@ -298,7 +316,8 @@ E2EEUser_signersAnswered :: proc(user: ^E2EEUser) {
 	clear(&user.askedSigners)
 }
 
-// What a contact is told of a device whose message is marked, and the user of one of their own.
+// What a contact is told of the removed device that signed a message, and the user of one of their
+// own.
 messageDeviceText :: proc(
 	device: MessageDeviceView,
 	isOwn: bool,
@@ -319,6 +338,15 @@ messageDeviceText :: proc(
 		return fmt.aprintf(
 			"⚠ From a device that %s removed on %s. It arrived afterwards.",
 			who,
+			date,
+			allocator = allocator,
+		)
+	case .RemovedLater:
+		// There is a date, or the message could not be from before it. It may be none to print.
+		return fmt.aprintf(
+			"Signed by a device that %s removed %s%s.",
+			who,
+			len(date) > 0 ? "on " : "later",
 			date,
 			allocator = allocator,
 		)

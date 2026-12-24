@@ -1782,7 +1782,8 @@ the sender says which key a tag names, never the server:
 | --- | --- |
 | by a device of the account, and every named list is known | Shows it, as before |
 | by a device it does not know, or names a list it does not have | Holds it back ("Checking who sent this message…"), asks for the lists, and looks again when they are here. If it knows the device, it also seals nothing to the account until then |
-| by a device that a known list removes | Shows it with a mark on the row: "⚠ From a device that Alice removed on 2026-03-03. It arrived afterwards." Only the server says when it was written. What this computer had shown before it heard of the removal stays unmarked, also in its message cache |
+| by a device that a known list removes, in an encrypted conversation | Shows it with a mark on the row: "⚠ From a device that Alice removed on 2026-03-03. It arrived afterwards." Only the server says when it was written, so its date counts for nothing. What this computer had shown before it heard of the removal stays unmarked, also in its message cache |
+| by such a device, in an unencrypted room or as an unencrypted direct message | The cache keeps nothing of these. The message is marked only when it arrives live or when the server itself dates it after the removal. Otherwise a quiet line in its menu says "Signed by a device that Alice removed on 2026-03-03." |
 | by the account key, which a known list removes (the account is locked, a later package) | Older messages are shown without a mark, and a quiet line in the message's menu says so. One that arrives live, or that the server itself dates after the removal, is marked |
 | anything else | Not shown (#82) |
 

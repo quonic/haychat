@@ -23,7 +23,8 @@ set -euo pipefail
 #                goes out again by itself, for all of them.
 #   8. removed:  bob takes the device off his list. Its session ends and it cannot come back, new
 #                messages have no wrap for it, and what it sent before is marked for a device of
-#                alice's that first sees it now.
+#                alice's that first sees it now. In #general the server's date makes that a word in
+#                the message's menu.
 #   9. restored: the server is started again on a database from before the removal, with none of
 #                bob's devices there. Alice's client gives it the list with the removal again, and
 #                the removed device still cannot come in. Bob's keys on the server are older than
@@ -499,6 +500,8 @@ room[four]=$message_id
 run_sql "CREATE TABLE proof_lists AS SELECT * FROM user_device_lists WHERE user_id = $bob_id;
 	CREATE TABLE proof_devices AS SELECT * FROM user_devices WHERE user_id = $bob_id;
 	CREATE TABLE proof_keys AS SELECT * FROM user_encryption_keys WHERE user_id = $bob_id"
+# A device list has whole seconds, and a message from the second of the removal counts as later.
+sleep 1.1
 start=$(lines b3b)
 expect_ok b1 device-remove "${device_key[b3]}"
 expect_event b3b '^\{"event":"session_ended",.*"kind":"device_refused",' "$start" \
@@ -527,9 +530,12 @@ entry=$(shown "${direct[six]}")
 	fail "a2 does not mark what the removed device sent: $entry"
 [[ $(shown "${direct[eight]}") != *'"device":'* ]] || fail "a2 marks a message of an active device"
 history a2b room
+# The room is not encrypted, so no client keeps what it read there, and the server dates this one
+# before the removal: no mark, only a word in the message's menu.
 entry=$(shown "${room[four]}")
-[[ "$entry" == *'"device":"removed"'* && "$entry" == *"\"content\":\"room four of $run_tag\"}" ]] ||
-	fail "a2 does not mark what the removed device sent to the room: $entry"
+[[ "$entry" == *'"device":"removed_later"'* &&
+	"$entry" == *"\"content\":\"room four of $run_tag\"}" ]] ||
+	fail "a2 does not say quietly what the removed device sent to the room: $entry"
 # a1 had both before it heard of the removal: its file has the direct message without a mark.
 history a1b dm
 [[ $(shown "${direct[six]}") != *'"device":'* ]] ||

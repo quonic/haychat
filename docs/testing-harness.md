@@ -1004,6 +1004,7 @@ nothing to see: every account has one device. An event about a message or an edi
 | `device` | Meaning |
 | --- | --- |
 | `removed` | The account had removed this device when the client first saw the message; the window marks the row |
+| `removed_later` | The same in an unencrypted room or of an unencrypted direct message, in a page, and dated before the removal by the server; the window says so in the message's menu |
 | `account_key_removed` | Signed by the account key itself, which a known list has removed; the window says so in the message's menu |
 
 `room_chat`, `room_history`, `room_opened`, `direct_message`, `direct_history`, `message_edited`,
@@ -1042,7 +1043,7 @@ and that server, and runs the server on a fresh database that it creates and dro
    Her next message is refused (`seal_refused`) and goes out again by itself, for all six.
 8. bob removes the third device. Its session ends and it cannot come back, new messages have no wrap
    for it, and what it sent before is `removed` for a device of alice's that sees it only now, and
-   for no other.
+   for no other. In `#general`, of which no client keeps anything, it is `removed_later`.
 9. The server is started again on rows from before the removal. alice's client gives it the list
    again, the removed device still cannot sign in, and her message is not sent for keys from before
    the removal, until a device of bob's has signed in.

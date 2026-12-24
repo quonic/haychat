@@ -957,6 +957,8 @@ testMessageCacheImportMarksRemovedDevices :: proc(t: ^testing.T) {
 	for text in ([]string{"read here", "not read here", "nor this"}) {
 		cacheTestDirectSend(&test, text)
 	}
+	// Marked all the same: the cache keeps these, and this computer's did not have it.
+	test.rows[3].timestamp = "2023-11-13 00:00:00+00"
 	cacheTestDirectPage(&test, test.rows[:])
 	cacheTestPump(bob)
 	importTestExport(bob, path)

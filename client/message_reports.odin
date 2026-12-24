@@ -1165,10 +1165,11 @@ State_messageReportCheckRow :: proc(state: ^State, serverID: int, row: ^MessageR
 	row.check = .Verified
 	#partial switch finding.signer {
 	case .RemovedDevice:
+		// Always said, whatever the date and the conversation: somebody is judged by it.
 		row.device = {.Removed, finding.device.removedAt}
 	case .AccountKeyRemoved:
 		row.device = {.AccountKeyRemoved, finding.device.removedAt}
-		messageDeviceSettle(&row.device, row.entry.versionAt, false)
+		messageDeviceSettle(&row.device, row.entry.versionAt, isLive = false, isKept = true)
 	}
 	row.text = finding.content
 	finding.content = ""

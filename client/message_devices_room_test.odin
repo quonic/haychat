@@ -300,8 +300,9 @@ testRoomMessagesByEveryKindOfDevice :: proc(t: ^testing.T) {
 	expectHidden("without its text", &net, 21, NO_SUCH_DEVICE)
 }
 
-// Removed devices: read before the removal stays as it is, everything seen for the first time after
-// it is marked, on the row, in the edit history, in the harness's output.
+// Removed devices: read before the removal stays as it is, and what cannot be from before is
+// marked, on the row, in the edit history, in the harness's output. What the server dates before
+// it is in message_devices_unkept_test.odin.
 @(test)
 testRoomMessagesByRemovedDevices :: proc(t: ^testing.T) {
 	net: RoomNet
@@ -321,9 +322,9 @@ testRoomMessagesByRemovedDevices :: proc(t: ^testing.T) {
 	live := said(&net, 31, "live, after it", laptopKey)
 	hear(&net, live)
 	expectShown("live", &net, live, marked)
-	old := said(&net, 32, "old, as the server says", laptopKey)
-	hear(&net, old, BEFORE_REMOVAL)
-	expectShown("in a page", &net, old, marked)
+	late := said(&net, 32, "from afterwards, as the server says", laptopKey)
+	hear(&net, late, AFTER_REMOVAL)
+	expectShown("in a page", &net, late, marked)
 	note := fmt.tprintf(
 		"⚠ From a device that %s removed on 2023-11-14. It arrived afterwards.",
 		"alice",
@@ -334,7 +335,7 @@ testRoomMessagesByRemovedDevices :: proc(t: ^testing.T) {
 	)
 	fields := headlessRoomMessageFields(&net.bob, SERVER, heard(&net, 32).message)
 	assert(
-		fields.device == "removed" && fields.content == old.text,
+		fields.device == "removed" && fields.content == late.text,
 		fmt.tprintf("expected the device in the harness's line, got %q", fields.device),
 	)
 	fields = headlessRoomMessageFields(&net.bob, SERVER, heard(&net, 30).message)
@@ -656,42 +657,58 @@ testMessageSignedBy :: proc(t: ^testing.T) {
 	}
 }
 
-// Only the account key's messages are dated. A date that cannot be read, or one that the account
-// made up, never makes a message look better.
+// The date counts for the account key's messages, and for any removed device's where the message
+// cache keeps nothing. One that cannot be read never makes a message look better.
 @(test)
 testMessageDeviceSettle :: proc(t: ^testing.T) {
 	LATEST :: ~u64(0)
 	cases := [?]struct {
 		what:      string,
-		state:     MessageDeviceState,
 		removedAt: u64,
 		sentUS:    i64,
 		isLive:    bool,
-		expected:  MessageDeviceState,
+		isBefore:  bool,
 	} {
-		{"before", .AccountKeyRemoved, 1_700, 1_699_999_999, false, .AccountKeyRemoved},
-		{"in the same second", .AccountKeyRemoved, 1_700, 1_700_000_000, false, .Removed},
-		{"after", .AccountKeyRemoved, 1_700, 1_800_000_000, false, .Removed},
-		{"without a time", .AccountKeyRemoved, 1_700, -1, false, .Removed},
-		{"live, dated before", .AccountKeyRemoved, 1_700, 5, true, .Removed},
-		{"removed at the end of time", .AccountKeyRemoved, LATEST, max(i64), false,
-			.AccountKeyRemoved},
-		{"live, removed at the end of time", .AccountKeyRemoved, LATEST, 5, true, .Removed},
-		{"another device, before", .Removed, 1_700, 5, false, .Removed},
-		{"an active device, live", .Current, 0, 5, true, .Current},
-		{"one that waits, live", .Waiting, 0, 5, true, .Waiting},
+		{"before", 1_700, 1_699_999_999, false, true},
+		{"in the same second", 1_700, 1_700_000_000, false, false},
+		{"after", 1_700, 1_800_000_000, false, false},
+		{"without a time", 1_700, -1, false, false},
+		{"live, dated before", 1_700, 5, true, false},
+		{"removed at the end of time", LATEST, max(i64), false, true},
+		{"live, removed at the end of time", LATEST, 5, true, false},
+		{"removed at no time", 0, 0, false, false},
+	}
+	kinds := [?]struct {
+		state:          MessageDeviceState,
+		kept, notKept:  MessageDeviceState, // When it is from before
+		afterwards:     MessageDeviceState,
+	} {
+		{.AccountKeyRemoved, .AccountKeyRemoved, .AccountKeyRemoved, .Removed},
+		{.Removed, .Removed, .RemovedLater, .Removed},
+		{.Current, .Current, .Current, .Current},
+		{.Waiting, .Waiting, .Waiting, .Waiting},
 	}
 	for test in cases {
-		device := MessageDeviceView{test.state, test.removedAt}
-		messageDeviceSettleAt(&device, test.sentUS, test.isLive)
-		testing.expectf(
-			t,
-			device == MessageDeviceView{test.expected, test.removedAt},
-			"%s: expected %v, got %v",
-			test.what,
-			test.expected,
-			device,
-		)
+		for kind in kinds {
+			for isKept in ([]bool{false, true}) {
+				device := MessageDeviceView{kind.state, test.removedAt}
+				messageDeviceSettleAt(&device, test.sentUS, test.isLive, isKept)
+				expected := kind.afterwards
+				if test.isBefore {
+					expected = isKept ? kind.kept : kind.notKept
+				}
+				testing.expectf(
+					t,
+					device == MessageDeviceView{expected, test.removedAt},
+					"%s, %v, kept %v: expected %v, got %v",
+					test.what,
+					kind.state,
+					isKept,
+					expected,
+					device,
+				)
+			}
+		}
 	}
 }
 
@@ -752,6 +769,7 @@ testMessageDeviceCached :: proc(t: ^testing.T) {
 testMessageRowDevice :: proc(t: ^testing.T) {
 	current := MessageDeviceView{}
 	quiet := MessageDeviceView{.AccountKeyRemoved, 10}
+	later := MessageDeviceView{.RemovedLater, 15}
 	first, second := MessageDeviceView{.Removed, 20}, MessageDeviceView{.Removed, 30}
 	cases := [?]struct {
 		original: MessageDeviceView,
@@ -769,6 +787,11 @@ testMessageRowDevice :: proc(t: ^testing.T) {
 		{first, quiet, first},
 		{quiet, current, quiet},
 		{current, quiet, quiet},
+		{later, nil, later},
+		{later, current, later},
+		{later, first, first},
+		{first, later, first},
+		{quiet, later, later},
 	}
 	for test in cases {
 		view: MessageEditView
@@ -799,6 +822,10 @@ testMessageDeviceTexts :: proc(t: ^testing.T) {
 			"⚠ From a device that Zoë removed on 2023-11-14. It arrived afterwards."},
 		{{.Removed, 0}, false, "⚠ From a device that Zoë removed. It arrived afterwards."},
 		{{.Removed, ~u64(0)}, true, "⚠ From a device that you removed. It arrived afterwards."},
+		{{.RemovedLater, REMOVED_AT}, false,
+			"Signed by a device that Zoë removed on 2023-11-14."},
+		{{.RemovedLater, REMOVED_AT}, true, "Signed by a device that you removed on 2023-11-14."},
+		{{.RemovedLater, ~u64(0)}, false, "Signed by a device that Zoë removed later."},
 		{{.AccountKeyRemoved, REMOVED_AT}, true,
 			"Signed with the account key that you used before 2023-11-14."},
 		{{.AccountKeyRemoved, ~u64(0)}, false,

@@ -85,6 +85,8 @@ DirectConversationEntry :: struct {
 	// only inside the seal), and whether the server changed the list. Owned.
 	previewFileName:     string,
 	previewFilesChanged: bool,
+	// The newest message's delete came as it was made, and not with the list (messageDeleteCheck).
+	lastDeletedLive:     bool,
 }
 
 // A message waiting for its peer's key (#136). content is owned, and wiped before it is freed.
@@ -478,6 +480,7 @@ ServerDirectCache_noteLatestMessage :: proc(
 	summary.lastEditCount = entry.editCount
 	summary.lastEdit = common.MessageEdit_clone(entry.lastEdit)
 	summary.lastDeleted = entry.deleted
+	summary.lastDeletedLive = entry.edit.deletedLive
 	summary.lastDeletion = common.MessageDeletion_clone(entry.deletion)
 	if entry.edit.status == .Verified {
 		wipeString(summary.lastContent)

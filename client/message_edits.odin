@@ -177,6 +177,9 @@ MessageChangeCheck :: struct {
 	identityMayArrive:       bool,
 	// The message itself is sealed: its edits must be sealed too (D11).
 	sealed:                  bool,
+	// The message cache keeps the conversation: an encrypted room, or a direct conversation that
+	// was ever encrypted. Deletes go by it, because a tombstone does not say what was deleted.
+	isKept:                  bool,
 	messageID:               int, // The message's, for the message cache
 	liveEditID:              int, // MessageEditView's
 	// #76 M2: the message has files, so an edit's text may be empty (D9).
@@ -444,8 +447,8 @@ State_messageEditVerdict :: proc(
 }
 
 // Asks the server for what a Pending edit by a device or with a list that is not known here waits
-// for, or fails it when nothing more can come. The date of one by the account key of a locked
-// account decides whether it is marked.
+// for, or fails it when nothing more can come. One by a removed device is marked or not
+// (messageDeviceSettle).
 @(private = "file")
 State_messageEditSignerSettle :: proc(
 	state: ^State,
@@ -460,7 +463,12 @@ State_messageEditSignerSettle :: proc(
 		}
 		return
 	}
-	messageDeviceSettle(&verdict.device, edit.timestamp, edit.id == check.liveEditID)
+	messageDeviceSettle(
+		&verdict.device,
+		edit.timestamp,
+		edit.id == check.liveEditID,
+		isKept = check.sealed,
+	)
 }
 
 // Whether edit repeats one of earlier (the same client message ID, or for a sealed room edit
@@ -615,8 +623,9 @@ messageEditViewHasPending :: proc(view: MessageEditView) -> bool {
 
 // A tombstone's verdict (D6): Author only for a signature that verifies against the pin, by a
 // device that may delete the author's messages now, as far as this profile knows
-// (messageDeleteKey). isLive: it came as it was made, and not with a page. signedBy says whether
-// a list or the device itself is still missing here.
+// (messageDeleteKey), or that might when the server says it did, in a conversation that the
+// message cache does not keep. isLive: it came as it was made, and not with a page. signedBy says
+// whether a list or the device itself is still missing here.
 messageDeleteCheck :: proc(
 	check: MessageChangeCheck,
 	deletion: common.MessageDeletion,
@@ -630,7 +639,12 @@ messageDeleteCheck :: proc(
 		return .Server, {}
 	}
 	signedBy = messageSignedBy(account, deletion.signer)
-	messageDeviceSettle(&signedBy.device, deletion.deletedAt, isLive)
+	messageDeviceSettle(
+		&signedBy.device,
+		deletion.deletedAt,
+		isLive,
+		isKept = check.sealed || check.isKept,
+	)
 	if signedBy.verdict != .Check {
 		return .Server, signedBy
 	}
@@ -649,12 +663,13 @@ messageDeleteCheck :: proc(
 	if !verified {
 		return .Server, {verdict = .Refused}
 	}
-	return messageDeleteKey(signedBy) != nil ? .Author : .Server, signedBy
+	isAuthors := messageDeleteKey(signedBy) != nil || signedBy.device.state == .RemovedLater
+	return isAuthors ? .Author : .Server, signedBy
 }
 
 // The key that a delete must be signed by to erase a message from the message cache, or nil when
-// it is the server's word. A device that was removed, or that names a list which is not here, may
-// no longer have been the author's.
+// it is the server's word. A device that was removed, whatever its date, or that names a list which
+// is not here, may no longer have been the author's.
 messageDeleteKey :: proc(signedBy: MessageSignedBy) -> Maybe(common.VerifyingKey) {
 	if signedBy.verdict != .Check {
 		return nil
@@ -721,6 +736,7 @@ State_roomMessageCheck :: proc(
 ) -> MessageChangeCheck {
 	keys := State_directOpenKeys(state, serverID)
 	defer DirectOpenKeys_wipe(&keys)
+	isEncrypted := State_roomIsEncrypted(state, serverID, roomID)
 	return MessageChangeCheck {
 		kind = .Room,
 		serverIdentityPublicKey = keys.serverIdentityPublicKey,
@@ -729,7 +745,8 @@ State_roomMessageCheck :: proc(
 		original = entry.clientMessageId,
 		sender = State_senderDevices(state, serverID, roomID, entry.senderId),
 		identityMayArrive = State_directKeyMayArrive(state, serverID, entry.senderId),
-		sealed = len(entry.sealed) > 0 || State_roomIsEncrypted(state, serverID, roomID),
+		sealed = len(entry.sealed) > 0 || isEncrypted,
+		isKept = isEncrypted,
 		messageID = entry.id,
 		liveEditID = entry.edit.liveEditID,
 		hasAttachments = len(entry.attachments) > 0,
@@ -745,6 +762,7 @@ State_directMessageCheck :: proc(
 ) -> MessageChangeCheck {
 	keys := State_directOpenKeys(state, serverID)
 	defer DirectOpenKeys_wipe(&keys)
+	peerUserID := directMessagePeerUserID(entry.message, State_selfUserID(state, serverID))
 	return MessageChangeCheck {
 		kind = .Direct,
 		serverIdentityPublicKey = keys.serverIdentityPublicKey,
@@ -754,6 +772,7 @@ State_directMessageCheck :: proc(
 		sender = State_accountDevices(state, serverID, entry.senderId),
 		identityMayArrive = State_directKeyMayArrive(state, serverID, entry.senderId),
 		sealed = len(entry.envelope) > 0 || entry.security.protection == .Encrypted,
+		isKept = State_directConversationEncrypted(state, serverID, peerUserID),
 		messageID = entry.id,
 		liveEditID = entry.edit.liveEditID,
 		hasAttachments = len(entry.attachments) > 0,
@@ -1254,6 +1273,7 @@ State_messageDeleted :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	}
 	if summary.lastMessageID == event.messageID && !summary.lastDeleted {
 		summary.lastDeleted = true
+		summary.lastDeletedLive = true
 		common.MessageDeletion_deinit(&summary.lastDeletion)
 		summary.lastDeletion = common.MessageDeletion_clone(deletion)
 		directPreviewTombstone(summary)

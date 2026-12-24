@@ -267,14 +267,14 @@ directSignerSecurity :: proc(signedBy: MessageSignedBy) -> DirectMessageSecurity
 }
 
 // After openDirectMessageContent: asks the server for what a Pending message by a device or with a
-// list that is not known here waits for, or settles it as Hidden when nothing more can come. The
-// date of a message by the account key of a locked account decides whether it is marked.
+// list that is not known here waits for, or settles it as Hidden when nothing more can come. One by
+// a removed device is marked or not (messageDeviceSettle).
 State_directSignerSettle :: proc(
 	state: ^State,
 	serverID, senderID: int,
 	signer: common.MessageSigner,
 	timestamp: string,
-	isLive: bool,
+	isLive, isSealed: bool,
 	security: ^DirectMessageSecurity,
 ) {
 	if security.protection == .Pending && security.device.state == .Waiting {
@@ -286,7 +286,7 @@ State_directSignerSettle :: proc(
 		}
 		return
 	}
-	messageDeviceSettle(&security.device, timestamp, isLive)
+	messageDeviceSettle(&security.device, timestamp, isLive, isKept = isSealed)
 }
 
 // What an envelope that did not open is (#82): Failed ("could not be decrypted") only when
@@ -368,6 +368,7 @@ State_directOpenContent :: proc(
 		message.signer,
 		message.timestamp,
 		entry.isLive,
+		len(message.envelope) > 0,
 		&entry.security,
 	)
 	if entry.security.protection == .Hidden {
@@ -442,6 +443,7 @@ State_openDirectPreview :: proc(
 		message.signer,
 		entry.lastTimestamp,
 		false,
+		len(message.envelope) > 0,
 		&security,
 	)
 	if security.protection == .Hidden {
