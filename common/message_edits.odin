@@ -348,6 +348,7 @@ MessageChangeOutcome :: enum u8 {
 	EditLimit, // MESSAGE_EDITS_MAX reached (D12)
 	Duplicate, // A clientMessageId or chain index the sender used before
 	OutdatedKeys, // Protocol 49: a sealed DM edit's wrap names no current key of its account
+	NotApplied, // #329: the answer to a DatabaseUnknownOutcomeRequest
 }
 
 // readerUserIds (owned) are the accounts that may read the message: who hears of the change.

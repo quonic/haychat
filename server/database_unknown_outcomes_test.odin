@@ -1,0 +1,573 @@
+package server
+
+import "../common"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "pg"
+
+// The statements that find out what became of a message, an edit or a delete whose answer was lost
+// (#329, database_unknown_outcomes.odin), against a migrated schema of their own
+// (HAYCHAT_DATABASE_SQL_TEST=1). Where something was stored, the answer has to be the one that was
+// lost: the tests keep that one and compare. The readers and the files are named exactly.
+
+@(private = "file")
+outcomeSQLTestEnabled :: proc() -> bool {
+	return os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) == "1"
+}
+
+// Runs request (which it takes) and returns its result as text.
+@(private = "file")
+outcomeSQLTestRun :: proc(conn: pg.Conn, request: common.DatabaseQueryRequest) -> string {
+	defer IPC__database_query_request_deinit(request)
+	response := databaseExecuteRequest(conn, request)
+	defer IPC__database_query_response_deinit(response)
+	assert(response.success, fmt.tprintf("expected the statement to run: %s", response.message))
+	return fmt.tprintf("%v", response.result)
+}
+
+@(private = "file")
+outcomeSQLTestRoom :: proc(
+	conn: pg.Conn,
+	kind: common.UnknownOutcomeKind,
+	actor, room: int,
+	id: common.ClientMessageID,
+	messageID := 0,
+) -> string {
+	return outcomeSQLTestRun(
+		conn,
+		common.DatabaseUnknownOutcomeRequest {
+			kind = kind,
+			actorUserId = actor,
+			roomId = room,
+			messageId = messageID,
+			clientMessageId = id,
+		},
+	)
+}
+
+@(private = "file")
+outcomeSQLTestDirect :: proc(
+	conn: pg.Conn,
+	kind: common.UnknownOutcomeKind,
+	actor, peer: int,
+	id: common.ClientMessageID,
+	messageID := 0,
+) -> string {
+	return outcomeSQLTestRun(
+		conn,
+		common.DatabaseUnknownOutcomeRequest {
+			kind = kind,
+			actorUserId = actor,
+			peerUserId = peer,
+			messageId = messageID,
+			clientMessageId = id,
+		},
+	)
+}
+
+@(private = "file")
+outcomeSQLTestID :: proc(conn: pg.Conn, query: string) -> int {
+	value := databaseAdminTestValue(conn, query)
+	id, ok := databaseParseTestInt(value)
+	assert(ok, fmt.tprintf("expected an ID, got %q from %s", value, query))
+	return id
+}
+
+@(private = "file")
+outcomeSQLTestExpect :: proc(got, expected, what: string, loc := #caller_location) {
+	assert(got == expected, fmt.tprintf("%s: expected\n%s, got\n%s", what, expected, got), loc)
+}
+
+@(private = "file")
+OUTCOME_NOT_POSTED :: common.DatabasePostRoomChatMessageResult {
+	isMember  = true,
+	notStored = true,
+}
+
+@(private = "file")
+OUTCOME_NOT_SENT :: common.DatabasePostDirectMessageResult {
+	outcome = .NotStored,
+}
+
+// Only the outcome and the IDs: nothing that was read leaves with a change that was not applied.
+@(private = "file")
+outcomeSQLTestRefusal :: proc(
+	outcome: common.MessageChangeOutcome,
+	senderID := 0,
+	recipientID := 0,
+) -> string {
+	return fmt.tprintf(
+		"%v",
+		common.DatabaseQueryResult(
+			common.DatabaseMessageChangeResult {
+				outcome = outcome,
+				senderId = senderID,
+				recipientId = recipientID,
+			},
+		),
+	)
+}
+
+@(test)
+testRoomMessageOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if !outcomeSQLTestEnabled() {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "room_outcomes")
+	alice := databaseAdminTestUser(conn, "outcome-alice")
+	bob := databaseAdminTestUser(conn, "outcome-bob")
+	carol := databaseAdminTestUser(conn, "outcome-carol")
+	// An invite room From join; carol comes after the message, and never hears of it.
+	room := outcomeSQLTestID(
+		conn,
+		"INSERT INTO rooms (name, access, history_visibility) VALUES ('outcome', 2, 1) " +
+		"RETURNING id::text",
+	)
+	other := outcomeSQLTestID(
+		conn,
+		"INSERT INTO rooms (name, access, history_visibility) VALUES ('other', 2, 1) " +
+		"RETURNING id::text",
+	)
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill the rooms",
+		fmt.tprintf(
+			"INSERT INTO room_members (room_id, user_id, joined_at) VALUES " +
+			"(%d, %d, now() - interval '1 hour'), (%d, %d, now() - interval '1 hour'), " +
+			"(%d, %d, now() - interval '1 hour')",
+			room,
+			alice,
+			room,
+			bob,
+			other,
+			alice,
+		),
+	)
+	blob: common.AttachmentBlobID
+	hash: common.AttachmentSHA256
+	for &value in blob {
+		value = 0xa1
+	}
+	for &value in hash {
+		value = 0x0b
+	}
+	databaseDefaultRoomTestExec(
+		conn,
+		"upload a file",
+		fmt.tprintf(
+			"INSERT INTO attachments (blob_id, owner_user_id, room_id, encrypted, state, size, " +
+			"received, sha256, completed_at) VALUES (decode(repeat('a1', 16), 'hex'), %d, %d, " +
+			"false, 1, 5, 5, decode(repeat('0b', 32), 'hex'), now())",
+			alice,
+			room,
+		),
+	)
+
+	// A message with a file, which its insert binds: the answer is the one that was lost.
+	request := databaseTestPlainRoomPost(room, alice, strings.clone("with a file"))
+	id := request.clientMessageId
+	append(
+		&request.attachments,
+		common.AttachmentRef {
+			blobId = blob,
+			size = 5,
+			sha256 = hash,
+			name = strings.clone("a.txt"),
+			mediaType = strings.clone("text/plain"),
+		},
+	)
+	lost := outcomeSQLTestRun(conn, request)
+	assert(
+		strings.contains(lost, "with a file") &&
+		strings.contains(lost, "a.txt") &&
+		strings.contains(lost, fmt.tprintf("recipientUserIDs = [%d, %d]", alice, bob)),
+		fmt.tprintf("expected the message stored for alice and bob, got %s", lost),
+	)
+	databaseDefaultRoomTestExec(
+		conn,
+		"add carol",
+		fmt.tprintf(
+			"INSERT INTO room_members (room_id, user_id, joined_at) VALUES " +
+			"(%d, %d, now() + interval '1 hour')",
+			room,
+			carol,
+		),
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .PostRoom, alice, room, id),
+		lost,
+		"the message that was stored",
+	)
+
+	// Nobody else's message, no other room's and none that was not stored.
+	notPosted := fmt.tprintf("%v", common.DatabaseQueryResult(OUTCOME_NOT_POSTED))
+	unknown := databaseTestClientMessageID()
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .PostRoom, alice, room, unknown),
+		notPosted,
+		"a message that was not stored",
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .PostRoom, bob, room, id),
+		notPosted,
+		"bob's question about alice's message",
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .PostRoom, alice, other, id),
+		notPosted,
+		"another room",
+	)
+
+	// An edit: also when another one came after it, whose text is what readers are told then.
+	messageID := outcomeSQLTestID(conn, "SELECT id::text FROM chat_messages")
+	change := common.DatabaseMessageChangeRequest {
+		action                  = .EditRoom,
+		actorUserId             = alice,
+		roomId                  = room,
+		messageId               = messageID,
+		originalClientMessageId = id,
+		signature               = DATABASE_TEST_SIGNATURE,
+	}
+	first := databaseTestClientMessageID()
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .EditRoom, alice, room, first, messageID),
+		outcomeSQLTestRefusal(.NotApplied, alice),
+		"an edit that was not stored",
+	)
+	change.clientMessageId = first
+	change.content = strings.clone("the first edit")
+	lost = outcomeSQLTestRun(conn, change)
+	assert(strings.contains(lost, "the first edit"), fmt.tprintf("expected an edit, got %s", lost))
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .EditRoom, alice, room, first, messageID),
+		lost,
+		"the edit that was stored",
+	)
+	change.clientMessageId = databaseTestClientMessageID()
+	change.content = strings.clone("the second edit")
+	lost = outcomeSQLTestRun(conn, change)
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .EditRoom, alice, room, first, messageID),
+		lost,
+		"an edit with a later one",
+	)
+	// The message's own ID is no edit's, and another account's question finds no edit of its own.
+	for actor in ([]int{alice, bob}) {
+		editID := actor == alice ? id : first
+		outcomeSQLTestExpect(
+			outcomeSQLTestRoom(conn, .EditRoom, actor, room, editID, messageID),
+			outcomeSQLTestRefusal(.NotApplied, alice),
+			"an ID that is no edit of the one who asks",
+		)
+	}
+	edited := outcomeSQLTestRoom(conn, .PostRoom, alice, room, id)
+	assert(
+		strings.contains(edited, "with a file") && strings.contains(edited, "the second edit"),
+		fmt.tprintf("expected an edited message with its latest edit, got %s", edited),
+	)
+
+	// A delete, with the file it removed.
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .DeleteRoom, alice, room, id, messageID),
+		outcomeSQLTestRefusal(.NotApplied, alice),
+		"a delete that was not stored",
+	)
+	change.action = .DeleteRoom
+	change.clientMessageId = {}
+	change.content = ""
+	lost = outcomeSQLTestRun(conn, change)
+	assert(
+		strings.contains(lost, "removedBlobs = [[161, "),
+		fmt.tprintf("expected a delete that removed the file, got %s", lost),
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .DeleteRoom, alice, room, id, messageID),
+		lost,
+		"the delete that was stored",
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .EditRoom, alice, room, first, messageID),
+		outcomeSQLTestRefusal(.Deleted, alice),
+		"an edit of a message that was deleted since",
+	)
+	gone := outcomeSQLTestRoom(conn, .PostRoom, alice, room, id)
+	assert(
+		strings.contains(gone, "deleted = true") &&
+		!strings.contains(gone, "with a file") &&
+		!strings.contains(gone, "a.txt"),
+		fmt.tprintf("expected a tombstone without its text and file, got %s", gone),
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestRoom(conn, .DeleteRoom, alice, room, id, messageID + 1000),
+		outcomeSQLTestRefusal(.NotFound),
+		"a delete of a message that is not there",
+	)
+}
+
+// An admin's removal of a file, and the registration mode.
+@(test)
+testAdminOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if !outcomeSQLTestEnabled() {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "admin_outcomes")
+	admin := databaseAdminTestUser(conn, "outcome-admin")
+	databaseAdminTestGrant(conn, admin)
+	alice := databaseAdminTestUser(conn, "outcome-owner")
+	bob := databaseAdminTestUser(conn, "outcome-reader")
+	room := outcomeSQLTestID(
+		conn,
+		"INSERT INTO rooms (name, access, history_visibility) VALUES ('files', 2, 1) " +
+		"RETURNING id::text",
+	)
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill the room",
+		fmt.tprintf(
+			"INSERT INTO room_members (room_id, user_id, joined_at) VALUES " +
+			"(%d, %d, now() - interval '1 hour'), (%d, %d, now() - interval '1 hour')",
+			room,
+			alice,
+			room,
+			bob,
+		),
+	)
+	outcomeSQLTestRun(conn, databaseTestPlainRoomPost(room, alice, strings.clone("two files")))
+	messageID := outcomeSQLTestID(conn, "SELECT id::text FROM chat_messages")
+	databaseDefaultRoomTestExec(
+		conn,
+		"bind files to it",
+		fmt.tprintf(
+			"INSERT INTO attachments (blob_id, owner_user_id, room_id, encrypted, state, size, " +
+			"received, sha256, chat_message_id, completed_at, bound_at, position, name, " +
+			"media_type) SELECT decode(repeat(b.hex, 16), 'hex'), %d, %d, false, 2, 5, 5, " +
+			"decode(repeat('0b', 32), 'hex'), %d, now(), now(), b.position, b.hex, 'text/plain' " +
+			"FROM (VALUES ('a1', 0), ('b2', 1)) AS b(hex, position); " +
+			"UPDATE chat_messages SET attachment_count = 2 WHERE id = %d",
+			alice,
+			room,
+			messageID,
+			messageID,
+		),
+	)
+	removed, kept: common.AttachmentBlobID
+	for index in 0 ..< len(removed) {
+		removed[index], kept[index] = 0xa1, 0xb2
+	}
+	lookup :: proc(conn: pg.Conn, actor: int, blobID: common.AttachmentBlobID) -> string {
+		return outcomeSQLTestRun(
+			conn,
+			common.DatabaseUnknownOutcomeRequest {
+				kind = .RemoveFile,
+				actorUserId = actor,
+				blobId = blobID,
+			},
+		)
+	}
+	notFound := fmt.tprintf(
+		"%v",
+		common.DatabaseQueryResult(
+			common.DatabaseAttachmentResult{action = .Remove, outcome = .NotFound},
+		),
+	)
+	outcomeSQLTestExpect(lookup(conn, admin, removed), notFound, "a removal that was not stored")
+	lost := outcomeSQLTestRun(
+		conn,
+		common.DatabaseAttachmentRequest {
+			action = .Remove,
+			userId = admin,
+			blobId = removed,
+			reason = strings.clone("spam"),
+		},
+	)
+	assert(
+		strings.contains(lost, "outcome = \"Applied\"") &&
+		strings.contains(lost, fmt.tprintf("readerUserIds = [%d, %d]", alice, bob)),
+		fmt.tprintf("expected the file removed for alice and bob, got %s", lost),
+	)
+	outcomeSQLTestExpect(lookup(conn, admin, removed), lost, "the removal that was stored")
+	outcomeSQLTestExpect(lookup(conn, admin, kept), notFound, "the other file")
+	outcomeSQLTestExpect(lookup(conn, alice, removed), notFound, "another account's removal")
+	// The author's delete of the message removes the other file, which was no admin's doing.
+	databaseDefaultRoomTestExec(
+		conn,
+		"remove the other file with its message",
+		fmt.tprintf(
+			"UPDATE attachments SET state = 3, removal_kind = 4, removed_at = now(), " +
+			"removed_by_user_id = %d WHERE name = 'b2'",
+			admin,
+		),
+	)
+	outcomeSQLTestExpect(lookup(conn, admin, kept), notFound, "a file deleted with its message")
+
+	mode :: proc(conn: pg.Conn, asked: common.RegistrationMode) -> string {
+		return outcomeSQLTestRun(
+			conn,
+			common.DatabaseUnknownOutcomeRequest {
+				kind = .RegistrationMode,
+				registrationMode = asked,
+			},
+		)
+	}
+	is :: proc(mode: common.RegistrationMode, changed: bool) -> string {
+		return fmt.tprintf(
+			"%v",
+			common.DatabaseQueryResult(
+				common.DatabaseRegistrationModeResult {
+					allowed = true,
+					changed = changed,
+					mode = mode,
+				},
+			),
+		)
+	}
+	outcomeSQLTestExpect(mode(conn, .InviteOnly), is(.Open, false), "a mode that was not stored")
+	lost = outcomeSQLTestRun(
+		conn,
+		common.DatabaseRegistrationModeRequest{actorUserId = admin, mode = .InviteOnly},
+	)
+	outcomeSQLTestExpect(lost, is(.InviteOnly, true), "the new mode")
+	outcomeSQLTestExpect(mode(conn, .InviteOnly), lost, "the mode that was stored")
+}
+
+@(test)
+testDirectMessageOutcomesAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if !outcomeSQLTestEnabled() {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "direct_outcomes")
+	_, serverKey, serverOK := common.generateIdentityKeyPair()
+	assert(serverOK, "expected a server key")
+	alice := databaseTestAccount(conn, "outcome-dm-alice")
+	bob := databaseTestAccount(conn, "outcome-dm-bob")
+	carol := databaseAdminTestUser(conn, "outcome-dm-carol")
+
+	// Sealed: the envelope comes back byte for byte.
+	id := databaseTestClientMessageID()
+	lost := outcomeSQLTestRun(
+		conn,
+		common.DatabasePostDirectMessageRequest {
+			senderId = alice.userID,
+			recipientId = bob.userID,
+			clientMessageId = id,
+			envelope = serverTestDirectEnvelope(serverKey, alice, bob, id, "sealed"),
+			serverIdentityPublicKey = serverKey,
+			senderIdentityPublicKey = alice.identityPublicKey,
+		},
+	)
+	assert(
+		strings.contains(lost, "outcome = \"Stored\"") && strings.contains(lost, "envelope = ["),
+		fmt.tprintf("expected the envelope stored, got %s", lost),
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestDirect(conn, .PostDirect, alice.userID, bob.userID, id),
+		lost,
+		"the sealed message that was stored",
+	)
+
+	// Signed, with an edit and a delete.
+	plainID := databaseTestClientMessageID()
+	lost = outcomeSQLTestRun(
+		conn,
+		common.DatabasePostDirectMessageRequest {
+			senderId = alice.userID,
+			recipientId = bob.userID,
+			content = strings.clone("in the clear"),
+			clientMessageId = plainID,
+			signature = DATABASE_TEST_SIGNATURE,
+		},
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestDirect(conn, .PostDirect, alice.userID, bob.userID, plainID),
+		lost,
+		"the message that was stored",
+	)
+	notSent := fmt.tprintf("%v", common.DatabaseQueryResult(OUTCOME_NOT_SENT))
+	unknown := databaseTestClientMessageID()
+	Question :: struct {
+		actor, peer: int,
+		id:          common.ClientMessageID,
+	}
+	for question in ([]Question {
+			{alice.userID, bob.userID, unknown},
+			{bob.userID, alice.userID, plainID},
+			{alice.userID, carol, plainID},
+		}) {
+		outcomeSQLTestExpect(
+			outcomeSQLTestDirect(conn, .PostDirect, question.actor, question.peer, question.id),
+			notSent,
+			"a message that was not stored, or not by the one who asks to that person",
+		)
+	}
+
+	messageID := outcomeSQLTestID(conn, "SELECT max(id)::text FROM direct_messages")
+	editID := databaseTestClientMessageID()
+	change := common.DatabaseMessageChangeRequest {
+		action                  = .EditDirect,
+		actorUserId             = alice.userID,
+		peerUserId              = bob.userID,
+		messageId               = messageID,
+		originalClientMessageId = plainID,
+		clientMessageId         = editID,
+		signature               = DATABASE_TEST_SIGNATURE,
+	}
+	notApplied := outcomeSQLTestRefusal(.NotApplied, alice.userID, bob.userID)
+	outcomeSQLTestExpect(
+		outcomeSQLTestDirect(conn, .EditDirect, alice.userID, bob.userID, editID, messageID),
+		notApplied,
+		"an edit that was not stored",
+	)
+	change.content = strings.clone("in the clear, edited")
+	lost = outcomeSQLTestRun(conn, change)
+	assert(strings.contains(lost, "edited"), fmt.tprintf("expected an edit, got %s", lost))
+	outcomeSQLTestExpect(
+		outcomeSQLTestDirect(conn, .EditDirect, alice.userID, bob.userID, editID, messageID),
+		lost,
+		"the edit that was stored",
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestDirect(conn, .DeleteDirect, alice.userID, bob.userID, plainID, messageID),
+		notApplied,
+		"a delete that was not stored",
+	)
+	databaseDefaultRoomTestExec(
+		conn,
+		"bind a file to the message",
+		fmt.tprintf(
+			"INSERT INTO attachments (blob_id, owner_user_id, peer_user_id, encrypted, state, " +
+			"size, received, sha256, direct_message_id, completed_at, bound_at, position, name, " +
+			"media_type) VALUES (decode(repeat('d4', 16), 'hex'), %d, %d, false, 2, 5, 5, " +
+			"decode(repeat('0e', 32), 'hex'), %d, now(), now(), 0, 'd.txt', 'text/plain'); " +
+			"UPDATE direct_messages SET attachment_count = 1 WHERE id = %d",
+			alice.userID,
+			bob.userID,
+			messageID,
+			messageID,
+		),
+	)
+	change.action = .DeleteDirect
+	change.clientMessageId = {}
+	change.content = ""
+	lost = outcomeSQLTestRun(conn, change)
+	assert(
+		strings.contains(lost, "removedBlobs = [[212, "),
+		fmt.tprintf("expected a delete that removed the file, got %s", lost),
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestDirect(conn, .DeleteDirect, alice.userID, bob.userID, plainID, messageID),
+		lost,
+		"the delete that was stored",
+	)
+	outcomeSQLTestExpect(
+		outcomeSQLTestDirect(conn, .EditDirect, alice.userID, bob.userID, editID, messageID),
+		outcomeSQLTestRefusal(.Deleted, alice.userID, bob.userID),
+		"an edit of a message that was deleted since",
+	)
+	gone := outcomeSQLTestDirect(conn, .PostDirect, alice.userID, bob.userID, plainID)
+	assert(
+		strings.contains(gone, "deleted = true") && !strings.contains(gone, "d.txt"),
+		fmt.tprintf("expected a tombstone without its file, got %s", gone),
+	)
+}

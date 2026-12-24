@@ -408,6 +408,7 @@ MainRouterState_sendMessageChange :: proc(
 		PendingDBRequest {
 			requestType = .MessageChange,
 			sessionID = session.transport.sessionID,
+			requesterUserID = session.authenticatedUserID,
 			targetUserID = session.authenticatedUserID,
 			roomID = request.roomId,
 			messageChangeAction = request.action,
@@ -471,6 +472,8 @@ MainRouterState_messageChangeRefusal :: proc(
 		return common.MESSAGE_EDITS_LIMIT_MESSAGE
 	case .Duplicate:
 		return common.MESSAGE_EDIT_DUPLICATE_MESSAGE
+	case .NotApplied:
+		return common.MESSAGE_CHANGE_NOT_STORED_MESSAGE
 	}
 	return common.MESSAGE_NOT_FOUND_MESSAGE
 }

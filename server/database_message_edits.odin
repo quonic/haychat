@@ -80,7 +80,6 @@ DATABASE_USED_DIRECT_EDITS_SQL ::
 
 // The created_at test of a message aliased <alias> against <account>'s From join cut in room
 // <room>: OPEN + alias + ".created_at > COALESCE(" + HISTORY_SINCE... + ", '-infinity')".
-@(private = "file")
 DATABASE_MESSAGE_READABLE_CLOSE_SQL :: ", '-infinity'::timestamptz)"
 
 // Edit of room message $3 in room $2 by $1: $4 the original's client message ID (hex), $5 the
@@ -643,7 +642,6 @@ databaseExecuteDeleteRoomMessage :: proc(
 }
 
 // A comma-separated hex blob ID column as owned IDs (malformed entries skipped).
-@(private = "file")
 databaseParseBlobIDList :: proc(
 	result: pg.Result,
 	column: i32,
@@ -759,7 +757,6 @@ databaseExecuteEditDirectMessage :: proc(
 }
 
 // A direct message's readers: its two sides.
-@(private = "file")
 databaseDirectReaders :: proc(senderID, recipientID: int) -> [dynamic]int {
 	readers := make([dynamic]int, 0, 2)
 	append(&readers, senderID)

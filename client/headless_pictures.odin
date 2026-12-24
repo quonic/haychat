@@ -105,8 +105,7 @@ HEADLESS_PICTURE_STATUSES := [PictureStatus]string {
 }
 
 // ROOM_ID or @USER_ID.
-@(private = "file")
-headlessPictureConversation :: proc(
+headlessParseConversation :: proc(
 	text: string,
 ) -> (
 	kind: common.ReadMarkerKind,
@@ -291,7 +290,7 @@ headlessCommandPictureView :: proc(harness: ^HeadlessHarness, command: ^Headless
 		headlessWritePictureCommand(harness, command, .Room, 0, false)
 		return
 	}
-	kind, conversationID, ok := headlessPictureConversation(command.args[0])
+	kind, conversationID, ok := headlessParseConversation(command.args[0])
 	messages := HEADLESS_PICTURE_VIEW_MESSAGES
 	if ok && command.argCount > 1 {
 		messages, ok = headlessParseNumber(command.args[1])
@@ -314,7 +313,7 @@ headlessCommandPictureView :: proc(harness: ^HeadlessHarness, command: ^Headless
 
 // picture-show ROOM_ID|@USER_ID MESSAGE_ID INDEX
 headlessCommandPictureShow :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
-	kind, conversationID, ok := headlessPictureConversation(command.args[0])
+	kind, conversationID, ok := headlessParseConversation(command.args[0])
 	messageID, messageOK := headlessParseNumber(command.args[1])
 	index, indexOK := headlessParseNumber(
 		command.args[2],
@@ -348,7 +347,7 @@ headlessCommandPictureAuto :: proc(harness: ^HeadlessHarness, command: ^Headless
 	on := word == "on"
 	kind, conversationID, ok := common.ReadMarkerKind.Room, 0, true
 	if command.argCount > 1 {
-		kind, conversationID, ok = headlessPictureConversation(command.args[0])
+		kind, conversationID, ok = headlessParseConversation(command.args[0])
 	}
 	if !ok || (!on && word != "off") {
 		headlessWriteError(harness, command.name, "usage: picture-auto [ROOM_ID|@USER_ID] on|off")

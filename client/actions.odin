@@ -204,6 +204,29 @@ State_requestRoomList :: proc(state: ^State, serverID: int) {
 	}
 }
 
+// Asks for a page of a room's or a direct conversation's history, before beforeMessageID (0: the
+// newest page).
+HistoryRequestBridge :: #type proc(
+	transport: ^ClientServerTransport,
+	kind: common.ReadMarkerKind,
+	id, beforeMessageID: int,
+) -> bool
+
+// Tests replace it to see which pages are asked for.
+historyRequestBridge: HistoryRequestBridge = ClientServerTransport_requestHistory
+
+ClientServerTransport_requestHistory :: proc(
+	transport: ^ClientServerTransport,
+	kind: common.ReadMarkerKind,
+	id, beforeMessageID: int,
+) -> bool {
+	limit := common.HISTORY_PAGE_MAX_MESSAGES
+	if kind == .Direct {
+		return ClientServerTransport_requestDirectHistory(transport, id, beforeMessageID, limit)
+	}
+	return ClientServerTransport_requestRoomHistory(transport, id, beforeMessageID, limit)
+}
+
 State_requestRoomHistory :: proc(state: ^State, serverID: int, roomID: int, beforeMessageID: int) {
 	cache := State_serverRoomCache(state, serverID)
 	roomCache := ServerRoomCache_roomCache(cache, roomID)
@@ -217,8 +240,9 @@ State_requestRoomHistory :: proc(state: ^State, serverID: int, roomID: int, befo
 	transport := &state.serverTransports[transportIndex]
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
-	if ClientServerTransport_requestRoomHistory(transport, roomID, beforeMessageID, 50) {
+	if historyRequestBridge(transport, .Room, roomID, beforeMessageID) {
 		roomCache.isLoadingHistory = true
+		roomCache.historyBeforeID = beforeMessageID
 		State_messageCacheHistoryRequested(state, serverID, .Room, roomID, beforeMessageID)
 	} else if len(transport.lastError) > 0 {
 		State_setChatStatus(state, transport.lastError)
@@ -539,6 +563,7 @@ State_receiveRoomList :: proc(state: ^State, serverID: int, rooms: ^[dynamic]com
 		}
 	}
 	State_messageCacheRoomsListed(state, serverID)
+	State_sentMessagesFindOut(state, serverID, direct = false)
 	if serverID != state.selected_server_id {
 		return
 	}
@@ -567,6 +592,7 @@ State_receiveRoomHistory :: proc(
 ) {
 	cache := State_serverRoomCache(state, serverID)
 	roomCache := ServerRoomCache_roomCache(cache, roomID)
+	before, newestID := roomCache.historyBeforeID, RoomCache_newestID(roomCache^)
 	for message in messages {
 		if !RoomCache_mergeMessage(roomCache, message) {
 			// Protocol 30: a cached message takes the server's latest edit and tombstone.
@@ -581,14 +607,15 @@ State_receiveRoomHistory :: proc(
 	roomCache.hasOlder = hasOlder
 	// Sealed messages (protocol 19) are opened once the page is merged.
 	State_roomChainsOpenNew(state, serverID, roomID)
+	rows := make([]MessageCachePageRow, len(messages), context.temp_allocator)
+	for message, index in messages {
+		ref := MessageCacheMessageRef{message.senderId, message.clientMessageId}
+		rows[index] = {message.id, ref, message.deleted}
+	}
 	if State_roomIsEncrypted(state, serverID, roomID) {
-		rows := make([]MessageCachePageRow, len(messages), context.temp_allocator)
-		for message, index in messages {
-			ref := MessageCacheMessageRef{message.senderId, message.clientMessageId}
-			rows[index] = {message.id, ref, message.deleted}
-		}
 		State_messageCacheHistoryReceived(state, serverID, .Room, roomID, rows)
 	}
+	State_sentMessagesPage(state, serverID, roomID, 0, before, newestID, rows, hasOlder)
 }
 
 // Falls back to another joined room when the selected room goes away: #general while it
@@ -716,6 +743,7 @@ State_transportProtocolError :: proc(
 	}
 	State_messageCacheForgetRequests(state, serverID)
 	State_directProtocolError(state, serverID)
+	State_sentMessagesProtocolError(state, serverID)
 	State_roomEditorProtocolError(state, serverID, message)
 	State_roomMembersProtocolError(state, serverID)
 	State_adminProtocolError(state, serverID, message)

@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Live proof of the server lock (#74), of a lost database connection (#276), of a frozen
-# PostgreSQL (#291) and of a slow migration (#327) with headless clients (docs/testing-harness.md)
-# and servers of its own:
+# PostgreSQL (#291), of messages whose outcome was not known (#329) and of a slow migration (#327)
+# with headless clients (docs/testing-harness.md) and servers of its own:
 #
 #   1. turns:     a server started while another one runs on the same database says that it waits,
 #                 and starts once the first is stopped (a restart that overlaps). That server is
@@ -14,11 +14,12 @@ set -euo pipefail
 #                 admin and messages go through: nothing but the server takes the lock.
 #   3. sessions:  PostgreSQL ends the server's sessions (pg_terminate_backend) and takes no new
 #                 ones, while the insert of a message of ann's is under way (a trigger holds it).
-#                 ann is told by its ID that nobody knows whether it worked, and the server never
-#                 runs it again. Her next messages are refused as never sent and are not stored;
-#                 ben is made an admin in the database meanwhile. Once PostgreSQL takes
-#                 connections again the same server process sends messages, holds the lock again,
-#                 and tells ben of his role.
+#                 ann is told by its ID that nobody knows yet whether it was stored, and the server
+#                 never runs it again. Her next messages are refused as never sent and are not
+#                 stored; ben is made an admin in the database meanwhile. Once PostgreSQL takes
+#                 connections again the same server process holds the lock again, tells ann that
+#                 the message was not stored, which gives her its text back, sends messages, and
+#                 tells ben of his role.
 #   4. outage:    PostgreSQL is stopped for a few seconds. A message, a direct message and an
 #                 upload are refused, cat's sign-in is refused and tried again. ann also writes to
 #                 dot, whose key nobody has fetched yet: that is refused too, and the message
@@ -32,7 +33,11 @@ set -euo pipefail
 #                 once; PostgreSQL thaws, and the same server process sends messages again. Then
 #                 only the server's own session is stopped: the server opens a new one, which waits
 #                 for the lock until the old one goes on and ends. Whatever became of the messages
-#                 that were given up is settled once the server is back and does not change after.
+#                 that were given up is settled once the server is back and does not change after:
+#                 one that was stored reaches fay, once and without her asking for the history, and
+#                 leaves eve's draft empty; one that was not is back in eve's draft, and fay never
+#                 hears of it. The same with an encrypted direct message, with one to an encrypted
+#                 room whose sender connects anew before the answer comes, and with an edit.
 #   6. takeover:  on a database of its own a session waits for the lock when the server's
 #                 sessions are ended, and gets it, as a second server would. The first one gives
 #                 up after its bounded wait (60 s, which runs beside the other steps), says why
@@ -100,6 +105,12 @@ own_dbs=() # made in the HAYCHAT_DATABASE_* cluster, dropped at the end
 UNAVAILABLE="The server cannot reach its database right now; try again in a moment"
 ANSWER_LOST="The server lost its database connection before it knew whether this worked; "
 ANSWER_LOST+="check before you try again"
+# MESSAGE_OUTCOME_UNKNOWN_MESSAGE, MESSAGE_NOT_STORED_MESSAGE and MESSAGE_CHANGE_NOT_STORED_MESSAGE
+# of common/protocol.odin.
+NOT_KNOWN="The server does not know yet whether this message was stored; "
+NOT_KNOWN+="you will hear as soon as it does"
+NOT_STORED="This message was not stored; you can send it again"
+CHANGE_NOT_STORED="This change was not stored; you can try it again"
 LOCK_KEY=$((16#4861794368617402))
 LOST_LINE="[Database] Lost the database connection"
 BACK_LINE="[Database] Connected to the database again"
@@ -345,6 +356,40 @@ expect_send_refused() {
 	expect_refused "$1" "$UNAVAILABLE"
 }
 
+# heard CLIENT TEXT: how often the client was told of a new message with that text.
+heard() {
+	grep -cE "^\\{\"event\":\"(room_chat|direct_message)\",.*\"content\":\"$2\"" \
+		"$work_dir/$1.out" || true
+}
+
+# expect_settled CLIENT READER WHERE TEXT STORED: the server knows by now what became of TEXT, which
+# CLIENT sent to WHERE (as in \`draft\`). STORED 1: READER was told of it, and CLIENT has nothing in
+# flight and not the text in its draft. 0: CLIENT has it back in its draft, and READER never heard.
+expect_settled() {
+	local client=$1 reader=$2 where=$3 text=$4 stored=$5 draft
+	local deadline=$((SECONDS + command_timeout_secs))
+	[[ "$stored" == [01] ]] || fail "\"$text\" is stored $stored times"
+	[[ "$stored" == 0 ]] || expect_event "$reader" \
+		"^\\{\"event\":\"(room_chat|direct_message)\",.*\"content\":\"$text\"" 0 \
+		"$reader was not told of \"$text\", which is stored"
+	while true; do
+		draft=$(client_command "$client" draft "$where") || fail "client $client: no draft"
+		[[ "$draft" == '{"ok":true,'* ]] || fail "client $client has no draft of $where: $draft"
+		[[ "$draft" != *'"inFlight":0}' ]] || break
+		((SECONDS < deadline)) || fail "\"$text\" is still in flight at $client: $draft"
+		sleep 0.2
+	done
+	echo "    $client< $draft"
+	draft=$(json_field "$draft" text)
+	if [[ "$stored" == 1 ]]; then
+		[[ "$draft" != *"$text"* ]] || fail "\"$text\" is stored and in $client's draft"
+	else
+		[[ "$draft" == *"$text"* ]] || fail "\"$text\" is neither stored nor in $client's draft"
+	fi
+	[[ $(heard "$reader" "$text") == "$stored" ]] ||
+		fail "$reader heard of \"$text\" $(heard "$reader" "$text") times, and it is stored $stored"
+}
+
 # user_id CLIENT NICKNAME: the account's ID from the client's users.
 user_id() {
 	local client=$1 nickname=$2
@@ -494,6 +539,8 @@ CREATE TRIGGER proof_wait BEFORE INSERT ON chat_messages FOR EACH ROW
 SQL
 runs="SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM proof_runs"
 send_message ann send 1 "lost message in flight"
+flight_id=$sent_id
+flight_start=$sent_start
 deadline=$((SECONDS + command_timeout_secs))
 until [[ $(cluster_psql "$proof_db" -c "$runs") == 1 ]]; do
 	((SECONDS < deadline)) || fail "ann's message did not reach PostgreSQL"
@@ -506,11 +553,18 @@ cluster_psql "$proof_db" -c "UPDATE pg_database SET datallowconn = false \
 	AND application_name = 'haychat-server'" -v owner="db-ben-$run_tag" \
 	-f deploy/sql/make-admin.sql >/dev/null || fail "could not end the server's sessions"
 wait_for_log main "$LOST_LINE" 1
-expect_refused ann "$ANSWER_LOST"
+expect_refused ann "$NOT_KNOWN"
+expect_ok ann draft 1
+[[ "$last_result" == *'"text":"",'*'"inFlight":1}' ]] ||
+	fail "ann may not have the text back while nobody knows whether it was stored: $last_result"
 expect_send_refused ann send 1 "lost message one"
 expect_send_refused ann send 1 "lost message two"
 cluster_psql postgres -c "UPDATE pg_database SET datallowconn = true WHERE datname = '$proof_db'"
 wait_for_log main "$BACK_LINE" 1
+sent_id=$flight_id
+sent_start=$flight_start
+expect_refused ann "$NOT_STORED"
+expect_settled ann ben 1 "lost message in flight" 0
 expect_delivery ann "sent after the sessions were ended" ann ben
 expect_event ben '^\{"event":"account_updated",.*"isAdmin":true' "$start_b" \
 	"ben did not hear of the role he got while the server had no database"
@@ -630,7 +684,7 @@ waited=$((SECONDS - asked_at))
 ((waited >= statement_secs - 1)) || fail "the server gave up after ${waited}s"
 sent_id=$given_id
 sent_start=$given_start
-expect_refused eve "$ANSWER_LOST"
+expect_refused eve "$NOT_KNOWN"
 gave_up=$(grep -aF "$LOST_LINE" "$(server_log frozen)" || true)
 [[ "$gave_up" == *"did not finish a DatabasePostRoomChatMessageRequest within "* ]] ||
 	fail "the server did not say what it gave up: ${gave_up:-no line}"
@@ -646,6 +700,7 @@ cluster_signal CONT || fail "could not thaw the second PostgreSQL cluster"
 wait_for_log frozen "$BACK_LINE" 1
 given_up="SELECT count(*) FROM chat_messages WHERE content = 'given up on'"
 settled=$(cluster_psql "$proof_db" -c "$given_up")
+expect_settled eve fay 1 "given up on" "$settled"
 expect_delivery eve "after the thaw" eve fay
 
 waits_before=$(log_lines frozen "$OWN_SESSION_LINE")
@@ -653,7 +708,7 @@ hung=$(lock_holder)
 [[ "$hung" =~ ^[0-9]+$ ]] || fail "expected the server to hold the lock, found: ${hung:-none}"
 on_database_host "kill -STOP $hung" || fail "could not stop the server's session"
 send_message eve send 1 "given to a hung session"
-expect_refused eve "$ANSWER_LOST"
+expect_refused eve "$NOT_KNOWN"
 wait_for_log frozen "$OWN_SESSION_LINE" $((waits_before + 1))
 expect_send_refused eve send 1 "refused while the old session holds the lock"
 [[ $(lock_holder) == "$hung" ]] || fail "the hung session lost the lock before it ended"
@@ -665,9 +720,10 @@ hung_settled=$(cluster_psql "$proof_db" -c "$hung_up")
 held=$(lock_holder)
 [[ "$held" =~ ^[0-9]+$ && "$held" != "$hung" ]] ||
 	fail "expected a new session to hold the lock, found: ${held:-none}"
+expect_settled eve fay 1 "given to a hung session" "$hung_settled"
 expect_delivery eve "after the hung session" eve fay
 
-# What clients see is what was settled when the server came back.
+# The history shows what was settled when the server came back.
 [[ $(cluster_psql "$proof_db" -c "$given_up") == "$settled" &&
 	$(cluster_psql "$proof_db" -c "$hung_up") == "$hung_settled" ]] ||
 	fail "a statement was carried out after the server had its new session"
@@ -679,6 +735,106 @@ page=$(wait_for_match fay '^\{"event":"room_history",.*"roomID":1,' "$start_f") 
 	$(grep -oF '"content":"given to a hung session"' <<<"$page" | wc -l) == "$hung_settled" ]] ||
 	fail "the history does not show what is stored ($settled and $hung_settled): $page"
 echo "    messages given up and stored: $settled in the freeze, $hung_settled in the hung session"
+
+# freeze_until_given_up: PostgreSQL freezes, and the server gives up the request it gets next.
+freeze_until_given_up() {
+	hung=$(lock_holder)
+	[[ "$hung" =~ ^[0-9]+$ ]] ||
+		fail "expected the server to hold the lock, found: ${hung:-none}"
+	losses=$(($(log_lines frozen "$LOST_LINE") + 1))
+	cluster_signal STOP || fail "could not freeze the second PostgreSQL cluster"
+}
+# thaw: the server's old session goes on first, as above, and the server gets its new one.
+thaw() {
+	on_database_host "kill -CONT $hung" || fail "could not let the server's session go on"
+	sleep 1
+	cluster_signal CONT || fail "could not thaw the second PostgreSQL cluster"
+	wait_for_log frozen "$BACK_LINE" "$losses"
+}
+
+start_e=$(lines eve)
+HAYCHAT_DATABASE_URL=127.0.0.1 HAYCHAT_DATABASE_PORT=$cluster_port \
+	HAYCHAT_DATABASE_NAME=$proof_db make_admin "db-eve-$run_tag"
+expect_event eve '^\{"event":"account_updated",.*"isAdmin":true' "$start_e" \
+	"eve did not hear that make-admin.sql made her an admin"
+fay_id=$(user_id eve "db-fay-$run_tag")
+start_e=$(lines eve)
+expect_ok eve room-create "text,admin-invite,encrypted,managers=none" "sealed-$run_tag"
+created=$(wait_for_match eve "^\\{\"event\":\"room_created\",.*\"name\":\"sealed-$run_tag\"" \
+	"$start_e") || fail "eve could not make an encrypted room"
+sealed_room=$(json_field "$created" roomID)
+expect_event eve "^\\{\"event\":\"room_log\",.*\"roomID\":$sealed_room,\"status\":\"verified\"" \
+	"$start_e" "eve did not verify the member log of the encrypted room"
+start_f=$(lines fay)
+expect_ok eve room-add "$sealed_room" "$fay_id"
+expect_event fay \
+	"^\\{\"event\":\"room_log\",.*\"roomID\":$sealed_room,.*\"logVersion\":2," "$start_f" \
+	"fay did not verify the member log of the encrypted room"
+expect_ok eve send "$sealed_room" "opens the chain"
+expect_event fay '^\{"event":"room_(chat|opened)",.*"content":"opens the chain"' "$start_f" \
+	"fay could not read eve's encrypted message"
+start_f=$(lines fay)
+expect_ok eve dm "$fay_id" "opens the conversation"
+expect_event fay '^\{"event":"direct_message",.*"content":"opens the conversation"' "$start_f" \
+	"fay did not get eve's direct message"
+
+freeze_until_given_up
+send_message eve dm "$fay_id" "sealed and given up on"
+expect_refused eve "$NOT_KNOWN"
+thaw
+direct_settled=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM direct_messages \
+	WHERE encode(client_message_id, 'hex') = '$sent_id' AND envelope IS NOT NULL")
+expect_settled eve fay "@$fay_id" "sealed and given up on" "$direct_settled"
+
+# This time eve's connection ends as well: fay hears of the message from the server all the same,
+# and eve's client finds it, or that it is not there, in the history.
+freeze_until_given_up
+send_message eve send "$sealed_room" "sealed to the room and given up on"
+expect_refused eve "$NOT_KNOWN"
+start_e=$(lines eve)
+expect_ok eve reconnect
+expect_event eve "^\\{\"event\":\"connect_failed\",.*$UNAVAILABLE.*\"retryable\":true" "$start_e" \
+	"eve's sign-in was not refused as something to try again"
+thaw
+room_settled=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM chat_messages \
+	WHERE encode(client_message_id, 'hex') = '$sent_id' AND sealed IS NOT NULL")
+expect_event eve '^\{"event":"connected",' "$start_e" "eve did not get in again"
+expect_settled eve fay "$sealed_room" "sealed to the room and given up on" "$room_settled"
+
+edited_id=$(cluster_psql "$proof_db" -c "SELECT id FROM chat_messages \
+	WHERE content = 'after the thaw'")
+start_e=$(lines eve)
+start_f=$(lines fay)
+freeze_until_given_up
+expect_ok eve msg-edit 1 "$edited_id" "edited and given up on"
+expect_event eve "^\\{\"event\":\"protocol_error\",.*\"message\":\"$ANSWER_LOST" "$start_e" \
+	"eve was not told that nobody knows what became of the edit"
+thaw
+edit_settled=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM chat_message_edits \
+	WHERE message_id = $edited_id")
+if [[ "$edit_settled" == 1 ]]; then
+	for client in eve fay; do
+		start=$start_e
+		[[ "$client" == eve ]] || start=$start_f
+		expect_event "$client" \
+			'^\{"event":"message_edited",.*"content":"edited and given up on"' "$start" \
+			"$client was not told of the edit, which is stored"
+	done
+else
+	expect_event eve \
+		"^\\{\"event\":\"protocol_error\",.*\"message\":\"$CHANGE_NOT_STORED .message $edited_id" \
+		"$start_e" "eve was not told that the edit was not stored"
+fi
+echo "    also given up and stored: $direct_settled direct message, $room_settled in the" \
+	"encrypted room, $edit_settled edit"
+
+# Nobody was told twice, later either.
+expect_delivery eve "after everything" eve fay
+for text in "given up on:$settled" "given to a hung session:$hung_settled" \
+	"sealed and given up on:$direct_settled" "sealed to the room and given up on:$room_settled"; do
+	[[ $(heard fay "${text%:*}") == "${text##*:}" ]] ||
+		fail "fay heard of \"${text%:*}\" $(heard fay "${text%:*}") times"
+done
 stored=$(cluster_psql "$proof_db" -c "SELECT count(*) FROM chat_messages \
 	WHERE content LIKE 'refused %'")
 [[ "$stored" == 0 ]] || fail "$stored refused messages were stored"
@@ -698,7 +854,7 @@ echo "    $gave_up"
 echo "==> [database] 7. the server whose own session hangs waits for it"
 sent_id=$ivy_id
 sent_start=$ivy_start
-expect_refused ivy "$ANSWER_LOST"
+expect_refused ivy "$NOT_KNOWN"
 # The second one comes when the wait that would end the server for another one's session is over.
 wait_for_log hung "$OWN_SESSION_LINE" 2
 expect_send_refused ivy send 1 "refused after a minute"
@@ -707,6 +863,9 @@ expect_send_refused ivy send 1 "refused after a minute"
 on_database_host "kill -CONT $hung_session" || fail "could not let the server's session go on"
 hung_session=""
 wait_for_log hung "$BACK_LINE" 1
+stored=$(main_psql "$hung_db" -c "SELECT count(*) FROM chat_messages \
+	WHERE content = 'given to a session that hangs'")
+expect_settled ivy ivy 1 "given to a session that hangs" "$stored"
 expect_delivery ivy "after a minute without a database" ivy
 grep -aF -e "$LOST_LINE" -e "$OWN_SESSION_LINE" -e "$BACK_LINE" "$(server_log hung)" |
 	sed 's/^/    /'

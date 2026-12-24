@@ -464,6 +464,13 @@ and you open it yourself.
   deletes a file that waited too long for its message (a day, unless the server sets another
   time), and **Retry** uploads it again. The server does not say which file it was, so every file
   of that message comes back this way.
+- **A message nobody knows about yet.** "The server does not know yet whether this message was
+  stored" means that the server lost its database while it stored your message. Wait: the message
+  then either appears in the conversation, or its text and files return to the message box with
+  "This message was not stored; you can send it again". The same happens to a message you sent just
+  before your connection ended: once the client is connected again it looks for the message in the
+  conversation, and gives it back only if it is not there. If you close HayChat before that, the
+  text is gone when it was not stored.
 - **Encryption.** In encrypted rooms and encrypted direct conversations your client encrypts
   each file before it uploads it, and the file's key, name and type travel inside the encrypted
   message: the server stores only ciphertext, padded to a coarse size, and sees how many files a

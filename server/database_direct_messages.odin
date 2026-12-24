@@ -432,6 +432,47 @@ databaseGetDirectMessageSecurity :: proc(
 	return
 }
 
+// A direct message (owned) from columns 1 to 21 of DATABASE_GET_DIRECT_HISTORY_SQL.
+// DATABASE_DIRECT_OUTCOME_SQL has them in the same places.
+databaseGetStoredDirectMessage :: proc(
+	result: pg.Result,
+	row: i32,
+) -> (
+	message: common.StoredDirectMessage,
+	ok: bool,
+) {
+	messageID := databaseGetInt(result, row, 1) or_return
+	senderID := databaseGetInt(result, row, 2) or_return
+	recipientID := databaseGetInt(result, row, 3) or_return
+	clientMessageID, envelope, signature := databaseGetDirectMessageSecurity(result, row, 8)
+	attachmentsText := databaseGetText(result, row, 11)
+	attachments := databaseParseAttachmentRefs(attachmentsText)
+	delete(attachmentsText)
+	// Protocol 30: a tombstone carries no attachments (its files are Removed rows).
+	editCount, lastEdit, deleted, deletion := databaseGetMessageEditColumns(result, row, 12)
+	if deleted {
+		common.AttachmentRefs_deinit(&attachments)
+	}
+	return common.StoredDirectMessage {
+			editCount = editCount,
+			lastEdit = lastEdit,
+			deleted = deleted,
+			deletion = deletion,
+			id = messageID,
+			senderId = senderID,
+			senderNickname = databaseGetText(result, row, 6),
+			recipientId = recipientID,
+			recipientNickname = databaseGetText(result, row, 7),
+			timestamp = databaseGetText(result, row, 4),
+			content = databaseGetText(result, row, 5),
+			clientMessageId = clientMessageID,
+			envelope = envelope,
+			signature = signature,
+			attachments = attachments,
+		},
+		true
+}
+
 databaseExecuteGetDirectHistory :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseDirectHistoryRequest,
@@ -477,41 +518,9 @@ databaseExecuteGetDirectHistory :: proc(
 	messages := make([dynamic]common.StoredDirectMessage, 0, messageCount)
 	for offset in 0 ..< messageCount {
 		row := i32(messageCount - offset - 1)
-		messageID, messageIDOK := databaseGetInt(result, row, 1)
-		senderID, senderIDOK := databaseGetInt(result, row, 2)
-		recipientID, recipientIDOK := databaseGetInt(result, row, 3)
-		if !messageIDOK || !senderIDOK || !recipientIDOK {
-			continue
+		if message, ok := databaseGetStoredDirectMessage(result, row); ok {
+			append(&messages, message)
 		}
-		clientMessageID, envelope, signature := databaseGetDirectMessageSecurity(result, row, 8)
-		attachmentsText := databaseGetText(result, row, 11)
-		attachments := databaseParseAttachmentRefs(attachmentsText)
-		delete(attachmentsText)
-		// Protocol 30: a tombstone carries no attachments (its files are Removed rows).
-		editCount, lastEdit, deleted, deletion := databaseGetMessageEditColumns(result, row, 12)
-		if deleted {
-			common.AttachmentRefs_deinit(&attachments)
-		}
-		append(
-			&messages,
-			common.StoredDirectMessage {
-				editCount = editCount,
-				lastEdit = lastEdit,
-				deleted = deleted,
-				deletion = deletion,
-				id = messageID,
-				senderId = senderID,
-				senderNickname = databaseGetText(result, row, 6),
-				recipientId = recipientID,
-				recipientNickname = databaseGetText(result, row, 7),
-				timestamp = databaseGetText(result, row, 4),
-				content = databaseGetText(result, row, 5),
-				clientMessageId = clientMessageID,
-				envelope = envelope,
-				signature = signature,
-				attachments = attachments,
-			},
-		)
 	}
 	return databaseSuccess(
 		common.DatabaseDirectHistoryResult {

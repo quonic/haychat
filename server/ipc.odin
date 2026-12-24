@@ -472,6 +472,7 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	     common.DatabaseFetchRoomKeysRequest,
 	     common.DatabaseRoomKeyRequestCheckRequest,
 	     common.DatabaseRejectRoomKeyEnvelopeRequest,
+	     common.DatabaseUnknownOutcomeRequest,
 	     common.DatabaseRoomLogRepairRequest:
 	case nil:
 	}

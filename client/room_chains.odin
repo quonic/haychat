@@ -239,6 +239,7 @@ RoomChainInFlight :: struct {
 	clientMessageID: common.ClientMessageID,
 	epoch:           int, // the room key it was sealed with
 	chainID:         common.ChainID, // the chain it was sealed on
+	newestKnownID:   int, // SentMessage.newestKnownID, for when the connection ends
 	using item:      RoomChainQueued,
 }
 
@@ -2889,6 +2890,7 @@ State_roomChainsSendQueued :: proc(state: ^State, serverID, roomID: int, now: i6
 				clientMessageID = send.clientMessageID,
 				epoch = room.sendingEpoch,
 				chainID = room.sending.chainID,
+				newestKnownID = State_newestKnownMessageID(state, serverID, false),
 				item = item,
 			},
 		)
@@ -3006,6 +3008,31 @@ State_roomChainsDistrustChain :: proc(
 	State_roomChainsPump(state, serverID, roomID)
 }
 
+// The room of serverID in which the sealed message clientMessageID is in flight, and its place
+// there; nil when there is none, and for an edit.
+State_roomChainsInFlight :: proc(
+	state: ^State,
+	serverID: int,
+	clientMessageID: common.ClientMessageID,
+) -> (
+	^RoomChainRoom,
+	int,
+) {
+	for &chains in state.roomChains {
+		if chains.serverID != serverID {
+			continue
+		}
+		for &room in chains.rooms {
+			for entry, index in room.inFlight {
+				if entry.clientMessageID == clientMessageID && entry.editMessageID == 0 {
+					return &room, index
+				}
+			}
+		}
+	}
+	return nil, 0
+}
+
 // The server refused the sealed message clientMessageID (protocol 42). Returns whether it was
 // in flight in a room of serverID.
 State_roomChainsMessageRefused :: proc(
@@ -3014,32 +3041,24 @@ State_roomChainsMessageRefused :: proc(
 	clientMessageID: common.ClientMessageID,
 	reason: string,
 ) -> bool {
-	for &chains in state.roomChains {
-		if chains.serverID != serverID {
-			continue
-		}
-		for &room in chains.rooms {
-			for entry, index in room.inFlight {
-				if entry.clientMessageID != clientMessageID || entry.editMessageID > 0 {
-					continue
-				}
-				if reason == common.ROOM_KEY_OUT_OF_DATE_MESSAGE {
-					State_setChatStatus(state, reason)
-					State_roomChainsResendFrom(state, serverID, &room, index)
-					return true
-				}
-				ordered_remove(&room.inFlight, index)
-				items := [1]RoomChainQueued{entry.item}
-				roomID, chainID := room.roomID, entry.chainID
-				State_roomChainsReturnItems(state, serverID, roomID, items[:], reason)
-				if roomChainRefusalDistrustsChain(reason) {
-					State_roomChainsDistrustChain(state, serverID, roomID, chainID)
-				}
-				return true
-			}
-		}
+	room, index := State_roomChainsInFlight(state, serverID, clientMessageID)
+	if room == nil {
+		return false
 	}
-	return false
+	if reason == common.ROOM_KEY_OUT_OF_DATE_MESSAGE {
+		State_setChatStatus(state, reason)
+		State_roomChainsResendFrom(state, serverID, room, index)
+		return true
+	}
+	entry := room.inFlight[index]
+	ordered_remove(&room.inFlight, index)
+	items := [1]RoomChainQueued{entry.item}
+	roomID := room.roomID
+	State_roomChainsReturnItems(state, serverID, roomID, items[:], reason)
+	if roomChainRefusalDistrustsChain(reason) {
+		State_roomChainsDistrustChain(state, serverID, roomID, entry.chainID)
+	}
+	return true
 }
 
 // Message index in flight was sealed with a room key the server no longer takes. It and the
@@ -3205,9 +3224,9 @@ State_roomChainsEditRefused :: proc(state: ^State, serverID, messageID: int, bas
 }
 
 // Requests in flight died with the session: fetches and requests start over, a distribution
-// that was never acknowledged takes its chain with it, and messages in flight are dropped with
-// their uploads (they may have been stored; the next history page shows them). Queued messages
-// keep theirs.
+// that was never acknowledged takes its chain with it. Messages in flight may have been stored:
+// they join the ones the history is searched for (sent_outcomes.odin), and an edit is dropped,
+// for the next history page shows it. Queued messages stay queued.
 State_roomChainsConnectionReset :: proc(state: ^State, serverID: int) {
 	for &chains in state.roomChains {
 		if chains.serverID != serverID {
@@ -3221,10 +3240,30 @@ State_roomChainsConnectionReset :: proc(state: ^State, serverID: int) {
 			room.ownKeyDueMS = 0
 			clear(&room.requested)
 			clear(&room.answered)
-			for entry in room.inFlight {
-				for attachment in entry.attachments {
-					State_forgetUploadedAttachment(state, serverID, attachment.blobId)
+			for &entry in room.inFlight {
+				if entry.editMessageID > 0 {
+					continue
 				}
+				blobIDs := make(
+					[]common.AttachmentBlobID,
+					len(entry.attachments),
+					context.temp_allocator,
+				)
+				for attachment, index in entry.attachments {
+					blobIDs[index] = attachment.blobId
+				}
+				append(
+					&state.sentMessages,
+					SentMessage {
+						serverID = serverID,
+						roomID = room.roomID,
+						clientMessageID = entry.clientMessageID,
+						content = entry.content,
+						files = State_sentFiles(state, serverID, blobIDs),
+						newestKnownID = entry.newestKnownID,
+					},
+				)
+				entry.content = ""
 			}
 			RoomChainRoom_clearInFlight(&room)
 			if room.distribution == .Sent {

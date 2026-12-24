@@ -78,8 +78,12 @@ In between:
   again in a moment". A refused message goes back to its draft. A client that signs in is refused
   the same way and tries again by itself.
 - One request can be under way when the connection goes. PostgreSQL may or may not have carried it
-  out, and the server never runs it a second time: its sender is told "The server lost its
-  database connection before it knew whether this worked; check before you try again".
+  out, and the server never runs it a second time. A message's sender is told that the server does
+  not know yet, and the text stays out of the draft; for everything else it is "The server lost its
+  database connection before it knew whether this worked; check before you try again". As soon as
+  the server has its database back, it looks what became of a message, an edit, a delete, a file
+  an admin removed or a new registration mode (#329). If it was stored, everybody hears of it as if
+  nothing had happened, and if not, its sender does.
 - The server connects again after a pause that grows from 0.5 to 10 seconds, for as long as it
   takes. The listener does the same on its own.
 
@@ -151,7 +155,7 @@ is reported as unknown, the waiting ones are refused, and the server connects ag
 - PostgreSQL may still carry out the statement that was given up, when it goes on. It does that
   before its session ends, and the server uses a new session only once the old one has ended (it
   asks PostgreSQL to end it, and the server lock tells it when). So the outcome is settled by the
-  time clients are served again, and whoever checks then sees it.
+  time clients are served again: the server looks it up then, and whoever checks sees it.
 - If PostgreSQL cannot end the old session (a process that hangs in the disk), the server waits for
   it and says so in the log every minute. Restart PostgreSQL if that does not end by itself. Do not
   restart the server for it: it could not start until that session is gone.

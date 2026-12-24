@@ -823,6 +823,25 @@ databaseExecuteRegistrationMode :: proc(
 	)
 }
 
+// #329: whether the mode is now the one an admin asked for whose answer was lost.
+databaseExecuteRegistrationModeOutcome :: proc(
+	conn: pg.Conn,
+	asked: common.RegistrationMode,
+) -> common.DatabaseQueryResponse {
+	result := databaseExecParams(conn, "SELECT " + DATABASE_REGISTRATION_MODE_SQL + "::text", nil)
+	if result == nil {
+		return databaseConnectionError(conn)
+	}
+	defer pg.clear(result)
+	if pg.result_status(result) != .Tuples_OK || pg.n_tuples(result) != 1 {
+		return databaseResultError(&result)
+	}
+	mode := databaseGetRegistrationMode(result, 0, 0)
+	return databaseSuccess(
+		common.DatabaseRegistrationModeResult{allowed = true, changed = mode == asked, mode = mode},
+	)
+}
+
 // Reads one ID per row from the first column.
 @(private = "file")
 databaseGetIDColumn :: proc(result: pg.Result) -> [dynamic]int {
