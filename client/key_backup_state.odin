@@ -623,6 +623,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 		recordRoomLogNotes     = state.recordRoomLogNotes,
 		roomLogChanged         = state.roomLogChanged,
 		recordRoomChainNotes   = state.recordRoomChainNotes,
+		e2eeNowOverrideMS      = state.e2eeNowOverrideMS,
 		roomChainNowOverrideMS = state.roomChainNowOverrideMS,
 		roomChainForgeForwards = state.roomChainForgeForwards,
 	}
@@ -657,6 +658,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.recordRoomLogNotes = kept.recordRoomLogNotes
 	state.roomLogChanged = kept.roomLogChanged
 	state.recordRoomChainNotes = kept.recordRoomChainNotes
+	state.e2eeNowOverrideMS = kept.e2eeNowOverrideMS
 	state.roomChainNowOverrideMS = kept.roomChainNowOverrideMS
 	state.roomChainForgeForwards = kept.roomChainForgeForwards
 	state.voice.muted, state.voice.deafened = muted, deafened
