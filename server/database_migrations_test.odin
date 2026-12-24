@@ -799,6 +799,12 @@ databaseMigrationTestUnreadCounts :: proc(conn: pg.Conn, userIDs: []int) -> stri
 			DATABASE_MESSAGE_NO_EDIT_COLUMNS_SQL,
 			context.temp_allocator,
 		)
+		withoutEditColumns, _ = strings.replace_all(
+			withoutEditColumns,
+			DATABASE_DIRECT_SEALED_OPEN_SQL + "le.sealed" + DATABASE_DIRECT_SEALED_CLOSE_SQL,
+			"''",
+			context.temp_allocator,
+		)
 		withoutEditJoins, _ := strings.replace_all(
 			withoutEditColumns,
 			DATABASE_DIRECT_MESSAGE_EDITS_JOIN_OPEN_SQL + "c.id" +

@@ -90,8 +90,9 @@ DATABASE_DIRECT_LAST_CHANGE_CLOSE_SQL ::
 	"ORDER BY dc_e.change_id DESC LIMIT 1)) dc)"
 
 // The columns of one item, from a message m and an edit e: change number, common.SyncedItemKind,
-// the message's ID, sender, client message ID and time, a message's sealed bytes, a tombstone's
-// time and signature, and an edit's ID, client message ID, time and sealed bytes.
+// the message's ID, sender, client message ID and time, a tombstone's time and signature, and an
+// edit's ID, client message ID and time. The sealed bytes of the message or edit follow them: a
+// direct message's through DATABASE_DIRECT_SEALED_*.
 @(private = "file")
 DATABASE_SYNC_MESSAGE_COLUMNS_SQL ::
 	"m.change_id, CASE WHEN m.deleted_at IS NULL THEN 1 ELSE 3 END AS kind, m.id, " +
@@ -112,9 +113,9 @@ DATABASE_SYNC_ANSWER_COLUMNS_SQL ::
 	"COALESCE((SELECT encode(history_id, 'hex') FROM server_settings WHERE id = 1), ''), " +
 	"p.ok::text, i.change_id::text, i.kind::text, i.id::text, i.sender_user_id::text, " +
 	"COALESCE(encode(i.client_message_id, 'hex'), ''), i.created_at::text, " +
-	"COALESCE(encode(i.sealed, 'hex'), ''), COALESCE(i.deleted_at::text, ''), " +
+	"COALESCE(i.deleted_at::text, ''), " +
 	"COALESCE(encode(i.delete_signature, 'hex'), ''), COALESCE(i.edit_id, 0)::text, " +
-	"COALESCE(encode(i.edit_message_id, 'hex'), ''), COALESCE(i.edited_at::text, '')"
+	"COALESCE(encode(i.edit_message_id, 'hex'), ''), COALESCE(i.edited_at::text, ''), "
 
 // One page of room $2 for $1: what is above $3, at most $4 items (one more than the page, to see
 // whether there is more), ascending. The first two columns are on every row: the history's name
@@ -133,7 +134,7 @@ DATABASE_SYNC_ROOM_SQL ::
 	DATABASE_HISTORY_SINCE_CLOSE_SQL + " AS since FROM room_members rm " +
 	"JOIN rooms r ON r.id = rm.room_id " +
 	"WHERE rm.user_id = $1::bigint AND rm.room_id = $2::bigint AND r.encrypted) " +
-	"SELECT " + DATABASE_SYNC_ANSWER_COLUMNS_SQL +
+	"SELECT " + DATABASE_SYNC_ANSWER_COLUMNS_SQL + "COALESCE(encode(i.sealed, 'hex'), '')" +
 	" FROM (SELECT EXISTS (SELECT 1 FROM place) AS ok) p LEFT JOIN LATERAL (SELECT * FROM (" +
 	"(SELECT " + DATABASE_SYNC_MESSAGE_COLUMNS_SQL + ", m.sealed" +
 	DATABASE_SYNC_TOMBSTONE_COLUMNS_SQL + " FROM chat_messages m WHERE m.room_id = $2::bigint " +
@@ -163,7 +164,8 @@ DATABASE_SYNC_DIRECT_EDITS_SQL ::
 
 // The same page of the direct conversation between $1 and $2.
 DATABASE_SYNC_DIRECT_SQL ::
-	"SELECT " + DATABASE_SYNC_ANSWER_COLUMNS_SQL + " FROM (SELECT (EXISTS (SELECT 1 FROM users " +
+	"SELECT " + DATABASE_SYNC_ANSWER_COLUMNS_SQL + DATABASE_DIRECT_SEALED_OPEN_SQL + "i.sealed" +
+	DATABASE_DIRECT_SEALED_CLOSE_SQL + " FROM (SELECT (EXISTS (SELECT 1 FROM users " +
 	"WHERE id = $2::bigint AND id <> $1::bigint) AND " + DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL +
 	"$1" + DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$2" + DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL +
 	") AS ok) p LEFT JOIN LATERAL (SELECT * FROM (" +
@@ -326,7 +328,7 @@ databaseExecuteSyncMessages :: proc(
 			answer.hasMore = true
 			break
 		}
-		item, itemOK := databaseGetSyncedItem(result, row)
+		item, itemOK := databaseGetSyncedItem(result, row, wanted.roomId > 0)
 		if !itemOK {
 			// Never skipped: the client would take it for something it has.
 			common.SyncedItem_deinit(&item)
@@ -344,11 +346,13 @@ databaseExecuteSyncMessages :: proc(
 	return databaseSuccess(common.DatabaseSyncMessagesResult{answer = answer})
 }
 
-// One row's item (owned) from DATABASE_SYNC_ANSWER_COLUMNS_SQL, also when not ok.
+// One row's item (owned) from DATABASE_SYNC_ANSWER_COLUMNS_SQL and the sealed bytes after them, of
+// a room or of a direct conversation, also when not ok.
 @(private = "file")
 databaseGetSyncedItem :: proc(
 	result: pg.Result,
 	row: i32,
+	room: bool,
 ) -> (
 	item: common.SyncedItem,
 	ok: bool,
@@ -367,24 +371,31 @@ databaseGetSyncedItem :: proc(
 	if !changeOK || !kindOK || !messageOK || !senderOK {
 		return item, false
 	}
+	sealed :: proc(result: pg.Result, row: i32, room: bool) -> []u8 {
+		FIRST :: 13
+		if room {
+			return databaseGetOwnedHexBytes(result, row, FIRST)
+		}
+		return databaseGetDirectSealed(result, row, FIRST)
+	}
 	switch kind {
 	case int(common.SyncedItemKind.Message):
 		item.kind = .Message
-		item.sealed = databaseGetOwnedHexBytes(result, row, 8)
+		item.sealed = sealed(result, row, room)
 		return item, len(item.sealed) > 0
 	case int(common.SyncedItemKind.Edit):
 		item.kind = .Edit
-		item.edit.id = databaseGetIntOrZero(result, row, 11)
-		item.edit.timestamp = databaseGetText(result, row, 13)
-		item.edit.sealed = databaseGetOwnedHexBytes(result, row, 8)
+		item.edit.id = databaseGetIntOrZero(result, row, 10)
+		item.edit.timestamp = databaseGetText(result, row, 12)
+		item.edit.sealed = sealed(result, row, room)
 		return item,
-			databaseGetHexBytes(result, row, 12, item.edit.clientMessageId[:]) &&
+			databaseGetHexBytes(result, row, 11, item.edit.clientMessageId[:]) &&
 			item.edit.id > 0 &&
 			len(item.edit.sealed) > 0
 	case int(common.SyncedItemKind.Tombstone):
 		item.kind = .Tombstone
-		item.deletion.deletedAt = databaseGetText(result, row, 9)
-		if !databaseGetHexBytes(result, row, 10, item.deletion.signature[:]) {
+		item.deletion.deletedAt = databaseGetText(result, row, 8)
+		if !databaseGetHexBytes(result, row, 9, item.deletion.signature[:]) {
 			item.deletion.signature = {}
 		}
 		return item, true

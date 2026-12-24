@@ -312,6 +312,7 @@ SQL_TESTS+=,server.testHistoryIDAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomKeysSayHowFarTheyGoAgainstPostgreSQL
 SQL_TESTS+=,server.testJoinedNumberLiesBelowWhatAMemberSeesAgainstPostgreSQL
 SQL_TESTS+=,server.testMessagesGetANewNumberForWhatTheyLoseAgainstPostgreSQL
+SQL_TESTS+=,server.testSealedBytesAreTheStoredOnesEverywhereAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageSyncMigrationNumbersAFilledDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageSyncMigrationOnAnEmptyDatabaseAgainstPostgreSQL
 

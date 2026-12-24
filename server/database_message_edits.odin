@@ -31,24 +31,21 @@ import "pg"
 
 // A message's edit and tombstone columns, for the history and conversation statements, from a
 // message row aliased me and its latest edit aliased le (the joins below): edit_count, deleted,
-// deleted_at, delete_signature, and the edit's id, client_message_id, created_at, content,
-// signature and sealed bytes (a DM edit's envelope). Read by databaseGetMessageEditColumns.
+// deleted_at, delete_signature, and the edit's id, client_message_id, created_at, content and
+// signature. Read by databaseGetMessageEditColumns. The statement adds the edit's sealed bytes
+// (le.sealed) itself: a room message's as they are, a direct one's with DATABASE_DIRECT_SEALED_*.
 DATABASE_MESSAGE_EDIT_COLUMNS_SQL ::
-	DATABASE_MESSAGE_EDIT_COLUMNS_OPEN_SQL + "COALESCE(encode(le.sealed, 'hex'), '')"
-
-// All but the last, which the history pages leave empty on request (protocol 53, omitSealed).
-DATABASE_MESSAGE_EDIT_COLUMNS_OPEN_SQL ::
 	"COALESCE(me.edit_count, 0)::text, (me.deleted_at IS NOT NULL)::text, " +
 	"COALESCE(me.deleted_at::text, ''), COALESCE(encode(me.delete_signature, 'hex'), ''), " +
 	"COALESCE(le.id, 0)::text, COALESCE(encode(le.client_message_id, 'hex'), ''), " +
 	"COALESCE(le.created_at::text, ''), COALESCE(le.content, ''), " +
-	"COALESCE(encode(le.signature, 'hex'), ''), "
+	"COALESCE(encode(le.signature, 'hex'), '')"
 
 // The same columns for a schema older than migration 17 (tests only).
 DATABASE_MESSAGE_NO_EDIT_COLUMNS_SQL ::
-	"'0', 'false', '', '', '0', '', '', '', '', ''"
+	"'0', 'false', '', '', '0', '', '', '', ''"
 
-DATABASE_MESSAGE_EDIT_COLUMN_COUNT :: 10
+DATABASE_MESSAGE_EDIT_COLUMN_COUNT :: 9
 
 // The joins DATABASE_MESSAGE_EDIT_COLUMNS_SQL reads, for a room message: OPEN + "<message id
 // expression>" + MIDDLE + "<the same>" + CLOSE. The message row is joined again by its primary
@@ -379,7 +376,8 @@ DATABASE_FETCH_DIRECT_MESSAGE_EDITS_SQL ::
 	"WITH " + DATABASE_DIRECT_TARGET_SQL + " " +
 	"SELECT 'true', EXISTS (SELECT 1 FROM target)::text, e.id::text, " +
 	"encode(e.client_message_id, 'hex'), e.created_at::text, e.content, " +
-	"COALESCE(encode(e.signature, 'hex'), ''), COALESCE(encode(e.envelope, 'hex'), '') " +
+	"COALESCE(encode(e.signature, 'hex'), ''), " + DATABASE_DIRECT_SEALED_OPEN_SQL +
+	"e.envelope" + DATABASE_DIRECT_SEALED_CLOSE_SQL + " " +
 	"FROM (SELECT 1) AS one LEFT JOIN LATERAL (SELECT * FROM direct_message_edits x " +
 	"WHERE x.message_id IN (SELECT id FROM target) ORDER BY x.id LIMIT 100) e ON true " +
 	"ORDER BY e.id"
@@ -425,7 +423,8 @@ databaseMessageChangeOutcome :: proc(word: string) -> (common.MessageChangeOutco
 	return .NotFound, false
 }
 
-// Reads DATABASE_MESSAGE_EDIT_COLUMNS_SQL's ten columns starting at first. Owned strings.
+// Reads DATABASE_MESSAGE_EDIT_COLUMNS_SQL's nine columns starting at first. Owned strings. If
+// lastEdit has an ID, the caller adds its sealed bytes.
 databaseGetMessageEditColumns :: proc(
 	result: pg.Result,
 	row: i32,
@@ -453,8 +452,8 @@ databaseGetMessageEditColumns :: proc(
 	return
 }
 
-// One edit from six columns starting at first: id, client message ID, created_at, content,
-// signature and sealed bytes (hex, '' for none). Owned strings and bytes.
+// One edit without its sealed bytes from five columns starting at first: id, client message ID,
+// created_at, content and signature. Owned strings.
 databaseGetMessageEdit :: proc(result: pg.Result, row: i32, first: i32) -> common.MessageEdit {
 	edit := common.MessageEdit {
 		id        = databaseGetIntOrZero(result, row, first),
@@ -467,7 +466,6 @@ databaseGetMessageEdit :: proc(result: pg.Result, row: i32, first: i32) -> commo
 	if !databaseGetHexBytes(result, row, first + 4, edit.signature[:]) {
 		edit.signature = {}
 	}
-	edit.sealed = databaseGetOwnedHexBytes(result, row, first + 5)
 	return edit
 }
 
@@ -911,7 +909,12 @@ databaseExecuteFetchMessageEdits :: proc(
 		if pg.get_is_null(result, row, 2) {
 			continue
 		}
-		append(&changed.edits, databaseGetMessageEdit(result, row, 2))
+		edit := databaseGetMessageEdit(result, row, 2)
+		edit.sealed =
+			room \
+			? databaseGetOwnedHexBytes(result, row, 7) \
+			: databaseGetDirectSealed(result, row, 7)
+		append(&changed.edits, edit)
 	}
 	return databaseSuccess(changed)
 }

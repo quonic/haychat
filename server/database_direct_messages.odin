@@ -90,6 +90,16 @@ DATABASE_DIRECT_MESSAGE_RECIPIENT_KEY_SQL ::
 	DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" + DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$2" +
 	DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL
 
+// The sealed bytes of an encrypted direct message, or of an edit of one, for every statement that
+// hands them to a client: a page of history, the conversation list, a message's edits and a sync.
+// OPEN + "<the envelope>" + CLOSE; NULL gives none, which is how a page leaves them out
+// (omitSealed). Read by databaseGetDirectSealed. These columns stand behind all others of their
+// statement, the message's before its edit's, so that they can become more without moving
+// anything: with a wrap for every device (#86) a device gets its own one with its place.
+DATABASE_DIRECT_SEALED_OPEN_SQL :: "COALESCE(encode("
+DATABASE_DIRECT_SEALED_CLOSE_SQL :: ", 'hex'), '')"
+DATABASE_DIRECT_SEALED_COLUMN_COUNT :: 1
+
 // Returns the peer-exists flag on every row, with message columns NULL when the peer does
 // not exist or the page is empty. Messages in both directions between $1 and $2 form one
 // conversation. The caller passes limit + 1 as $4 to detect older messages. The protocol 17
@@ -100,8 +110,8 @@ DATABASE_DIRECT_MESSAGE_RECIPIENT_KEY_SQL ::
 // history stays readable after the last shared room is gone (DATABASE_DIRECT_PEER_KNOWN_*).
 //
 // Protocol 27: the message's attachments (DATABASE_MESSAGE_ATTACHMENTS_*), then its edit columns.
-// Protocol 53: with $5 the envelopes of the message and of its edit are left out, and the last
-// column says that there are some.
+// Protocol 53: with $5 the envelopes of the message and of its edit are left out, and the column
+// before them says that there are some.
 DATABASE_GET_DIRECT_HISTORY_SQL ::
 	"WITH peer AS (SELECT (EXISTS (SELECT 1 FROM users WHERE id = $2::bigint) AND " +
 	DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" + DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$2" +
@@ -109,12 +119,14 @@ DATABASE_GET_DIRECT_HISTORY_SQL ::
 	"SELECT p.ok, d.id::text, d.sender_user_id::text, d.recipient_user_id::text, " +
 	"d.created_at::text, d.content, d.sender_nickname, d.recipient_nickname, " +
 	"COALESCE(encode(d.client_message_id, 'hex'), ''), " +
-	"CASE WHEN $5::boolean THEN '' ELSE COALESCE(encode(d.envelope, 'hex'), '') END, " +
 	"COALESCE(encode(d.signature, 'hex'), ''), " +
 	DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL + "direct_message_id = d.id" +
-	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + ", " + DATABASE_MESSAGE_EDIT_COLUMNS_OPEN_SQL +
-	"CASE WHEN $5::boolean THEN '' ELSE COALESCE(encode(le.sealed, 'hex'), '') END, " +
-	"(d.envelope IS NOT NULL)::text FROM peer p LEFT JOIN LATERAL (" +
+	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + ", " + DATABASE_MESSAGE_EDIT_COLUMNS_SQL +
+	", (d.envelope IS NOT NULL)::text, " +
+	DATABASE_DIRECT_SEALED_OPEN_SQL + "CASE WHEN $5::boolean THEN NULL ELSE d.envelope END" +
+	DATABASE_DIRECT_SEALED_CLOSE_SQL + ", " +
+	DATABASE_DIRECT_SEALED_OPEN_SQL + "CASE WHEN $5::boolean THEN NULL ELSE le.sealed END" +
+	DATABASE_DIRECT_SEALED_CLOSE_SQL + " FROM peer p LEFT JOIN LATERAL (" +
 	"SELECT dm.id, dm.sender_user_id, dm.recipient_user_id, dm.created_at, dm.content, " +
 	"dm.client_message_id, dm.envelope, dm.signature, " +
 	"su.nickname AS sender_nickname, ru.nickname AS recipient_nickname " +
@@ -134,15 +146,17 @@ DATABASE_GET_DIRECT_HISTORY_SQL ::
 // message ID of each peer, the inner query keeps the $2 newest conversations, and only those
 // are counted. Unread is every message from the peer above the marker, or every message from
 // the peer without one (migration 2), counted on direct_messages_by_sender_and_recipient and
-// capped at common.UNREAD_COUNT_CAP ($3). Protocol 27: the last column is the latest
-// message's attachments.
+// capped at common.UNREAD_COUNT_CAP ($3). Protocol 27: the message's attachments, then its edit
+// columns, and its sealed bytes and its edit's.
 DATABASE_LIST_DIRECT_CONVERSATIONS_SQL ::
 	"SELECT c.peer_id::text, u.nickname, c.id::text, c.sender_user_id::text, " +
 	"c.created_at::text, c.content, COALESCE(m.last_read_message_id, 0)::text, " +
 	"unread.n::text, COALESCE(encode(c.client_message_id, 'hex'), ''), " +
-	"COALESCE(encode(c.envelope, 'hex'), ''), COALESCE(encode(c.signature, 'hex'), ''), " +
+	"COALESCE(encode(c.signature, 'hex'), ''), " +
 	DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL + "direct_message_id = c.id" +
-	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + ", " + DATABASE_MESSAGE_EDIT_COLUMNS_SQL + " FROM (" +
+	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + ", " + DATABASE_MESSAGE_EDIT_COLUMNS_SQL + ", " +
+	DATABASE_DIRECT_SEALED_OPEN_SQL + "c.envelope" + DATABASE_DIRECT_SEALED_CLOSE_SQL + ", " +
+	DATABASE_DIRECT_SEALED_OPEN_SQL + "le.sealed" + DATABASE_DIRECT_SEALED_CLOSE_SQL + " FROM (" +
 	"SELECT * FROM (" +
 	"SELECT DISTINCT ON (peer_id) peer_id, id, sender_user_id, created_at, content, " +
 	"client_message_id, envelope, signature FROM (" +
@@ -415,9 +429,14 @@ directEnvelopeWraps :: proc(envelope: []u8) -> []u8 {
 	return err == .None ? checked.wraps : nil
 }
 
-// The protocol 17 columns of a history or conversation row, starting at first: client message
-// ID, envelope (owned, nil when empty) and signature, each hex ('' for NULL). A malformed value
-// reads as absent.
+// DATABASE_DIRECT_SEALED_*'s columns, starting at first: an envelope (owned), nil for none or a
+// malformed one, which clients refuse.
+databaseGetDirectSealed :: proc(result: pg.Result, row: i32, first: i32) -> []u8 {
+	return databaseGetOwnedHexBytes(result, row, first)
+}
+
+// The client message ID and the signature of a history or conversation row, starting at first,
+// each hex ('' for NULL). A malformed value reads as absent.
 @(private = "file")
 databaseGetDirectMessageSecurity :: proc(
 	result: pg.Result,
@@ -425,23 +444,13 @@ databaseGetDirectMessageSecurity :: proc(
 	first: i32,
 ) -> (
 	clientMessageID: common.ClientMessageID,
-	envelope: []u8,
 	signature: common.SignatureBytes,
 ) {
 	if !databaseGetHexBytes(result, row, first, clientMessageID[:]) {
 		clientMessageID = {}
 	}
-	if !databaseGetHexBytes(result, row, first + 2, signature[:]) {
+	if !databaseGetHexBytes(result, row, first + 1, signature[:]) {
 		signature = {}
-	}
-	envelopeHex := databaseGetText(result, row, first + 1)
-	defer delete(envelopeHex)
-	if len(envelopeHex) > 0 && len(envelopeHex) % 2 == 0 {
-		envelope = make([]u8, len(envelopeHex) / 2)
-		if !common.decodeHexIntoBuffer(envelopeHex, envelope) {
-			delete(envelope)
-			envelope = nil
-		}
 	}
 	return
 }
@@ -499,14 +508,23 @@ databaseExecuteGetDirectHistory :: proc(
 		if !messageIDOK || !senderIDOK || !recipientIDOK {
 			continue
 		}
-		clientMessageID, envelope, signature := databaseGetDirectMessageSecurity(result, row, 8)
-		attachmentsText := databaseGetText(result, row, 11)
+		clientMessageID, signature := databaseGetDirectMessageSecurity(result, row, 8)
+		attachmentsText := databaseGetText(result, row, 10)
 		attachments := databaseParseAttachmentRefs(attachmentsText)
 		delete(attachmentsText)
 		// Protocol 30: a tombstone carries no attachments (its files are Removed rows).
-		editCount, lastEdit, deleted, deletion := databaseGetMessageEditColumns(result, row, 12)
+		editCount, lastEdit, deleted, deletion := databaseGetMessageEditColumns(result, row, 11)
 		if deleted {
 			common.AttachmentRefs_deinit(&attachments)
+		}
+		isSealed := databaseGetBool(result, row, 11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
+		sealedFirst := i32(12 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
+		if lastEdit.id > 0 {
+			lastEdit.sealed = databaseGetDirectSealed(
+				result,
+				row,
+				sealedFirst + DATABASE_DIRECT_SEALED_COLUMN_COUNT,
+			)
 		}
 		append(
 			&messages,
@@ -523,11 +541,10 @@ databaseExecuteGetDirectHistory :: proc(
 				timestamp = databaseGetText(result, row, 4),
 				content = databaseGetText(result, row, 5),
 				clientMessageId = clientMessageID,
-				envelope = envelope,
+				envelope = databaseGetDirectSealed(result, row, sealedFirst),
 				signature = signature,
 				attachments = attachments,
-				sealedOmitted = request.omitSealed &&
-				databaseGetBool(result, row, 12 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT),
+				sealedOmitted = request.omitSealed && isSealed,
 			},
 		)
 	}
@@ -574,13 +591,21 @@ databaseExecuteListDirectConversations :: proc(
 		}
 		lastRead, _ := databaseGetInt(result, row, 6)
 		unread, _ := databaseGetInt(result, row, 7)
-		clientMessageID, envelope, signature := databaseGetDirectMessageSecurity(result, row, 8)
-		attachmentsText := databaseGetText(result, row, 11)
+		clientMessageID, signature := databaseGetDirectMessageSecurity(result, row, 8)
+		attachmentsText := databaseGetText(result, row, 10)
 		lastAttachments := databaseParseAttachmentRefs(attachmentsText)
 		delete(attachmentsText)
-		editCount, lastEdit, deleted, deletion := databaseGetMessageEditColumns(result, row, 12)
+		editCount, lastEdit, deleted, deletion := databaseGetMessageEditColumns(result, row, 11)
 		if deleted {
 			common.AttachmentRefs_deinit(&lastAttachments)
+		}
+		sealedFirst := i32(11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
+		if lastEdit.id > 0 {
+			lastEdit.sealed = databaseGetDirectSealed(
+				result,
+				row,
+				sealedFirst + DATABASE_DIRECT_SEALED_COLUMN_COUNT,
+			)
 		}
 		append(
 			&conversations,
@@ -598,7 +623,7 @@ databaseExecuteListDirectConversations :: proc(
 				lastReadMessageId = lastRead,
 				unreadCount = unread,
 				lastClientMessageId = clientMessageID,
-				lastEnvelope = envelope,
+				lastEnvelope = databaseGetDirectSealed(result, row, sealedFirst),
 				lastSignature = signature,
 				lastAttachments = lastAttachments,
 			},

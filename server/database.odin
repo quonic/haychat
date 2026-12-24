@@ -1026,10 +1026,10 @@ DATABASE_HISTORY_SINCE_CLOSE_SQL :: ") AND hs_r.access <> 1 AND hs_r.history_vis
 // of scanning every older message; the created_at test stays as the rule itself.
 //
 // Protocol 27: column 9 is the message's attachments (DATABASE_MESSAGE_ATTACHMENTS_*). Protocol
-// 30 (#76): the ten columns after it are the edit count, the latest edit and the tombstone
-// (DATABASE_MESSAGE_EDIT_COLUMNS_*); a deleted message lists no attachments. Protocol 53: with $5
-// the sealed bytes of the message and of its edit are left out, and the last column says that
-// there are some.
+// 30 (#76): the nine columns after it are the edit count, the latest edit and the tombstone
+// (DATABASE_MESSAGE_EDIT_COLUMNS_SQL), and after them the edit's sealed bytes; a deleted message
+// lists no attachments. Protocol 53: with $5 the sealed bytes of the message and of its edit are
+// left out, and the last column says that there are some.
 DATABASE_GET_ROOM_HISTORY_SQL ::
 	"WITH member AS (SELECT EXISTS (SELECT 1 FROM room_members " +
 	"WHERE room_id = $1 AND user_id = $2) AS ok, " +
@@ -1045,7 +1045,7 @@ DATABASE_GET_ROOM_HISTORY_SQL ::
 	"CASE WHEN me.deleted_at IS NULL THEN " +
 	DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL + "chat_message_id = c.id" +
 	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + " ELSE '' END, " +
-	DATABASE_MESSAGE_EDIT_COLUMNS_OPEN_SQL + "CASE WHEN $5::boolean THEN '' " +
+	DATABASE_MESSAGE_EDIT_COLUMNS_SQL + ", CASE WHEN $5::boolean THEN '' " +
 	"ELSE COALESCE(encode(le.sealed, 'hex'), '') END, (c.sealed IS NOT NULL)::text " +
 	"FROM member m CROSS JOIN first_visible f LEFT JOIN LATERAL (" +
 	"SELECT cm.id, cm.sender_user_id, cm.created_at, cm.content, u.nickname, " +
@@ -1150,9 +1150,13 @@ databaseExecuteGetRoomHistory :: proc(
 		delete(attachmentsText)
 		message.editCount, message.lastEdit, message.deleted, message.deletion =
 			databaseGetMessageEditColumns(result, row, 10)
+		if message.lastEdit.id > 0 {
+			message.lastEdit.sealed =
+				databaseGetOwnedHexBytes(result, row, 10 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
+		}
 		message.sealedOmitted =
 			request.omitSealed &&
-			databaseGetBool(result, row, 10 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
+			databaseGetBool(result, row, 11 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT)
 		append(&messages, message)
 	}
 	return databaseSuccess(

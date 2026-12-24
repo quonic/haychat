@@ -1567,3 +1567,135 @@ testMessageChangeLockKeyIsPinned :: proc(t: ^testing.T) {
 		"expected the lock key of migration 31",
 	)
 }
+
+// Whoever hands out an encrypted message hands out the stored bytes, and each edit its own: the
+// history page and the conversation list with the newest edit, the list of edits, and a sync. For
+// direct messages all four read them the same way (DATABASE_DIRECT_SEALED_*).
+@(test)
+testSealedBytesAreTheStoredOnesEverywhereAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, _ := syncTestOpen(t, "sync_bytes")
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	alice := databaseTestAccount(conn, "bytes-alice")
+	bob := databaseTestAccount(conn, "bytes-bob")
+	a, b := alice.userID, bob.userID
+	roomID := syncTestRoom(conn, "bytes", true, SYNC_TEST_FULL, a, b)
+	inRoom := syncTestPost(conn, roomID, a)
+	syncTestEdit(conn, roomID, a, inRoom)
+	syncTestEdit(conn, roomID, a, inRoom)
+	// syncTestEdit gives every edit the same bytes.
+	syncTestExec(conn, "UPDATE chat_message_edits SET sealed = sealed || int8send(id)")
+	direct, _ := syncTestDirectPost(conn, serverKey, alice, bob)
+	syncTestDirectChange(conn, serverKey, alice, bob, direct, .EditDirect)
+	syncTestDirectChange(conn, serverKey, alice, bob, direct, .EditDirect)
+
+	// The message, its first and its second edit, as hex.
+	stored :: proc(conn: pg.Conn, messages, edits, column: string, id: int) -> (hex: [3]string) {
+		for &text, index in hex {
+			text = databaseAdminTestValue(
+				conn,
+				index == 0 \
+				? fmt.tprintf("SELECT encode(%s, 'hex') FROM %s WHERE id = %d", column, messages, id) \
+				: fmt.tprintf(
+					"SELECT encode(%s, 'hex') FROM %s WHERE message_id = %d " +
+					"ORDER BY id LIMIT 1 OFFSET %d",
+					column,
+					edits,
+					id,
+					index - 1,
+				),
+			)
+		}
+		assert(
+			len(hex[0]) > 0 && hex[0] != hex[1] && hex[1] != hex[2] && hex[2] != hex[0],
+			fmt.tprintf("expected three different contents stored, got %v", hex),
+		)
+		return
+	}
+	expect :: proc(what: string, got: []u8, want: string) {
+		hex := common.encodeBytesToHex(got)
+		defer delete(hex)
+		assert(hex == want, fmt.tprintf("%s: expected %s, got %s", what, want, hex))
+	}
+	expectEdits :: proc(conn: pg.Conn, request: common.DatabaseQueryRequest, want: [3]string) {
+		response := databaseExecuteRequest(conn, request)
+		defer IPC__database_query_response_deinit(response)
+		edits := response.result.(common.DatabaseMessageChangeResult).edits
+		assert(len(edits) == 2, fmt.tprintf("expected two edits, got %d", len(edits)))
+		expect("the first edit in the list", edits[0].sealed, want[1])
+		expect("the second edit in the list", edits[1].sealed, want[2])
+	}
+	expectSync :: proc(conn: pg.Conn, userID, roomID, peerID: int, want: [3]string) {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseSyncMessagesRequest {
+				userId = userID,
+				request = {roomId = roomID, peerUserId = peerID, limit = 50},
+			},
+		)
+		defer IPC__database_query_response_deinit(response)
+		items := response.result.(common.DatabaseSyncMessagesResult).answer.items
+		assert(len(items) == 3, fmt.tprintf("expected three items, got %d", len(items)))
+		expect("the message in a sync", items[0].sealed, want[0])
+		expect("the first edit in a sync", items[1].edit.sealed, want[1])
+		expect("the second edit in a sync", items[2].edit.sealed, want[2])
+	}
+
+	want := stored(conn, "chat_messages", "chat_message_edits", "sealed", inRoom.messageID)
+	{
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseRoomHistoryRequest{roomId = roomID, userId = b, limit = 50},
+		)
+		defer IPC__database_query_response_deinit(response)
+		message := response.result.(common.DatabaseRoomHistoryResult).messages[0]
+		expect("a room message in its history", message.sealed, want[0])
+		expect("its newest edit there", message.lastEdit.sealed, want[2])
+	}
+	expectEdits(
+		conn,
+		common.DatabaseMessageChangeRequest {
+			action = .FetchRoomEdits,
+			actorUserId = b,
+			roomId = roomID,
+			messageId = inRoom.messageID,
+		},
+		want,
+	)
+	expectSync(conn, b, roomID, 0, want)
+
+	want = stored(conn, "direct_messages", "direct_message_edits", "envelope", direct.messageID)
+	{
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseDirectHistoryRequest{userId = b, peerUserId = a, limit = 50},
+		)
+		defer IPC__database_query_response_deinit(response)
+		message := response.result.(common.DatabaseDirectHistoryResult).messages[0]
+		expect("a direct message in its history", message.envelope, want[0])
+		expect("its newest edit there", message.lastEdit.sealed, want[2])
+	}
+	{
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseDirectConversationListRequest{userId = b},
+		)
+		defer IPC__database_query_response_deinit(response)
+		listed := response.result.(common.DatabaseDirectConversationListResult).conversations[0]
+		expect("a direct message in the conversation list", listed.lastEnvelope, want[0])
+		expect("its newest edit there", listed.lastEdit.sealed, want[2])
+	}
+	expectEdits(
+		conn,
+		common.DatabaseMessageChangeRequest {
+			action = .FetchDirectEdits,
+			actorUserId = b,
+			peerUserId = a,
+			messageId = direct.messageID,
+		},
+		want,
+	)
+	expectSync(conn, b, 0, a, want)
+}
