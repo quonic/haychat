@@ -50,6 +50,8 @@ ServerSettingsForm :: struct {
 	adminConfirm:     AdminConfirm,
 	// Which accounts the Admin section's Members table lists (#70, admin_members.odin).
 	memberFilter:     AdminMemberFilter,
+	// Whom the moderation log's search looks for (#303, moderation.odin).
+	moderationSearch: [dynamic]u8,
 	// The page of Admin → Storage's accounts (attachment_ui.odin), from 0.
 	storagePage:      int,
 	// Protocol 23 (roles.odin): the open role form, the role picked in the list (0 for none,
@@ -80,6 +82,7 @@ ServerSettingsForm_deinit :: proc(form: ^ServerSettingsForm) {
 	delete(form.notice)
 	AdminConfirm_deinit(&form.adminConfirm)
 	AdminMemberFilter_deinit(&form.memberFilter)
+	delete(form.moderationSearch)
 	RoleEditorForm_deinit(&form.roleEditor)
 	form^ = {}
 }
@@ -143,6 +146,7 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	ServerSettingsForm_setMessages(form, "", "")
 	State_cancelAdminConfirm(state)
 	State_clearAdminMemberFilter(state)
+	clear(&state.serverSettings.moderationSearch)
 	State_closeRoleEditor(state)
 	State_closeMemberRoles(state)
 	form.selectedRoleID = 0
@@ -183,6 +187,7 @@ State_closeServerSettings :: proc(state: ^State) {
 	ServerSettingsForm_setMessages(form, "", "")
 	State_cancelAdminConfirm(state)
 	State_clearAdminMemberFilter(state)
+	clear(&state.serverSettings.moderationSearch)
 	State_closeRoleEditor(state)
 	State_closeMemberRoles(state)
 	State_registrationSettingsClosed(state)

@@ -161,8 +161,10 @@ PendingDBRequest :: struct {
 	attachmentOffset:      u64,
 	// Removals (protocol 29): the page's cursor, echoed in ServerAdminAttachmentRemovals.
 	attachmentBeforeID:    int,
-	// ModerationLog (protocol 47): the page's cursor, echoed in ServerAdminModerationLog.
+	// ModerationLog and ListBans (protocol 47): the page's cursor and (protocol 51) whose entries,
+	// echoed in ServerAdminModerationLog and ServerAdminBans.
 	moderationBeforeID:    int,
+	moderationFilter:      common.ModerationLogFilter,
 	// MessageChange (protocol 30): which statement, the message, a DM's peer, and whether a
 	// room delete is moderation (no signature). sessionID and targetUserID (the requester) say
 	// who asked; roomID names the room.
@@ -1458,8 +1460,8 @@ CHAT_DISABLED_MESSAGE :: "Chat is disabled in this room"
 // CBOR's temporary allocator, so it is the heap here.
 //
 // Protocol 27: attachments are checked for shape here (ATTACHMENT_REFS_INVALID_MESSAGE): up to
-// ATTACHMENTS_PER_MESSAGE_MAX, complete and covered by the v2 signature for plaintext, blob IDs
-// and sizes only for a sealed message; the database binds them in the insert.
+// ATTACHMENTS_PER_MESSAGE_MAX, complete and covered by the signature for plaintext, blob IDs and
+// sizes only for a sealed message; the database binds them in the insert.
 MainRouterState_handleClientChatMessage :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

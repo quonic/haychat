@@ -392,15 +392,18 @@ creating, editing, moving, deleting and giving roles, by admins and by everyone 
   changes nothing, except a kick or a ban.
 - Names are kept as they were at the time, also when the account is renamed or the role is deleted
   later. The entries hold no message text, invite codes or keys.
-- Admins read it in Server settings → **Moderation log**, newest first. Nobody else can. Holders of
+- Admins read it in Server settings → **Moderation log**, newest first, all of it or one person's
+  part: what was done to them, or what they did. Nobody else can. Holders of
   Ban people see each ban's reason, when it was made and by whom in the list of accounts.
 - A ban's entry names the encrypted rooms that could not be changed and still list the account, so
   an admin sees them also when somebody else made the ban. It stays as it was: banning the account
   again retries those rooms and writes a new entry, which names what is left.
 - Becoming an admin with `HAYCHAT_ADMIN_PUBLIC_KEY` is logged once, when the key claims an account
-  without a key that holds the admin role, with "an operator" as who did it. The roles that an
-  invite code gives a new account are not logged; the list of invite codes shows who made the code
-  and what it gives.
+  without a key that holds the admin role, with "an operator" as who did it.
+- The roles that an invite code gives a new account are logged when the account is made, as given
+  by whoever made the code ("an operator" for one made in SQL). A code without roles leaves no
+  entry, and the entry does not say which code it was; the list of invite codes does. Sign-ups
+  before protocol 51 are not in it.
 - It is kept for good: nothing deletes entries, like the log of [removed files](#moderation).
 - What an operator changes with SQL is not in it, unless a helper from `deploy/sql` made the change
   (`make-admin.sql` and `set-restricted.sql` write their entry, with "an operator" as who did it);

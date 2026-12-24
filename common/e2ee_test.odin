@@ -526,6 +526,8 @@ testE2EEConstants :: proc(t: ^testing.T) {
 		PLAINTEXT_ROOM_MESSAGE_DOMAIN,
 		PLAINTEXT_DIRECT_MESSAGE_V2_DOMAIN,
 		PLAINTEXT_ROOM_MESSAGE_V2_DOMAIN,
+		PLAINTEXT_DIRECT_MESSAGE_V3_DOMAIN,
+		PLAINTEXT_ROOM_MESSAGE_V3_DOMAIN,
 		// Protocol 30 (#76): edits and deletes.
 		ROOM_MESSAGE_EDIT_DOMAIN,
 		DIRECT_MESSAGE_EDIT_DOMAIN,
@@ -3685,6 +3687,29 @@ KAT_SEALED_ATTACHMENTS_PLAINTEXT ::
 	"479d4a5766736861323536582071b7f675c390c458ae8650e2e2c8ab41c0496e014a3e1db9b6e063" +
 	"1425afca3b6473697a651a00011170646e616d657670686f746f206f662074686520636166c3a92e" +
 	"6a706764747970656a696d6167652f6a706567"
+@(private = "file")
+KAT_PLAIN_V3_SIGNATURE ::
+	"55d1a61aca9b18cbc16984192c3c8ef6267458576a3840bf6cacefdda9a21cdec1d37354a0cedf38" +
+	"dd0d6fbc8d31ff577348ad01cef020a4713c915a21feb000"
+@(private = "file")
+KAT_ROOM_PLAIN_V3_SIGNATURE ::
+	"f82e8cd0886c4795e1861ae9b916b67449ae4635589f31c1b3eacf1c7803c43e362fab32bf6916b2" +
+	"a3f2c402babb0908acc23759202cb8d945c9c57ac77b7b0a"
+@(private = "file")
+KAT_ROOM_PLAIN_V3_LARGEST_SIGNATURE ::
+	"25b6e1b0f5060fa89cc0d7bed7ce261c9de19f68aed348ad7e1018693b87e461255495ad808aec60" +
+	"774f3d903ab821643c1cecc4de6bb4eaeab2dd7802a7fe08"
+@(private = "file")
+KAT_SEALED_PICTURE_PLAINTEXT ::
+	"a267636f6e74656e746974776f2066696c65736b6174746163686d656e747382a666626c6f624964" +
+	"50bbd408fc31182bb6c38be926949aa33c636b657958200ef59d4a659c8ae94a250062d5b0d0700a" +
+	"2b3aa0ae9abf3db5681317e4431e13667368613235365820268443f520c8b79a78386bca6f58ec85" +
+	"d5b0b4763636b05d7bd610ca65ba272a6473697a651904d2646e616d656a7265706f72742e706466" +
+	"64747970656f6170706c69636174696f6e2f706466a866626c6f624964504238afb03c65a40ba9c9" +
+	"f799ee58a25e636b657958201be8b04307ab53e01cec615d3839883ec3fde3fcca22c17b93aa8d36" +
+	"479d4a5766736861323536582071b7f675c390c458ae8650e2e2c8ab41c0496e014a3e1db9b6e063" +
+	"1425afca3b6473697a651a00011170646e616d657670686f746f206f662074686520636166c3a92e" +
+	"6a706764747970656a696d6167652f6a706567657769647468190bd066686569676874190fc0"
 
 // The two attachments the vectors use, as plaintext references (the stored blob's hash) and as
 // sealed entries (with their file keys).
@@ -3915,6 +3940,251 @@ testPlaintextDirectMessageV2Signature :: proc(t: ^testing.T) {
 	)
 }
 
+// The references of the v3 vectors (protocol 52, #142): a PDF without a size and a photo with one.
+@(private = "file")
+testPictureRefs :: proc() -> [2]AttachmentRef {
+	refs := testAttachmentRefs()
+	refs[1].width = 3024
+	refs[1].height = 4032
+	return refs
+}
+
+// A message with a picture's size: the vectors, both numbers of every file signed, one form for
+// each message (none of the older labels verifies it, and it verifies no older message), and
+// nothing signed that attachmentPictureSizeIsValid refuses.
+@(test)
+testPlaintextMessageV3Signature :: proc(t: ^testing.T) {
+	_ = t
+	alice := testUser("alice", TEST_ALICE_ID)
+	label := testLabel("haychat-e2ee-test-room-plain-client-message-id")
+	room := PlaintextRoomMessageFields {
+		serverIdentityPublicKey = testServerPublicKey(),
+		roomID                  = TEST_ROOM_ID,
+		senderUserID            = TEST_ALICE_ID,
+	}
+	copy(room.clientMessageID[:], label[:CLIENT_MESSAGE_ID_SIZE])
+	direct := testPlaintextFields()
+	refs := testPictureRefs()
+	without := testAttachmentRefs()
+
+	signature, ok := signPlaintextRoomMessage(room, "two files", alice.privateKey, refs[:])
+	assert(ok, "expected a message with a picture's size to sign")
+	assert(testHexEqual(signature[:], KAT_ROOM_PLAIN_V3_SIGNATURE), "expected the v3 vector")
+	directSignature, directOK := signPlaintextDirectMessage(direct, "", alice.privateKey, refs[1:])
+	assert(directOK, "expected a direct message with a picture's size to sign")
+	assert(
+		testHexEqual(directSignature[:], KAT_PLAIN_V3_SIGNATURE),
+		"expected the v3 vector of a direct message",
+	)
+	assert(
+		verifyPlaintextRoomMessage(room, "two files", alice.publicKey, signature, refs[:]) &&
+		verifyPlaintextDirectMessage(direct, "", alice.publicKey, directSignature, refs[1:]),
+		"expected both to verify",
+	)
+
+	// A server that takes the size away, changes it, turns it, or gives one to the other file.
+	Size :: [2]u16
+	sizes := [?][2]Size {
+		{{0, 0}, {0, 0}},
+		{{0, 0}, {3025, 4032}},
+		{{0, 0}, {3024, 4031}},
+		{{0, 0}, {4032, 3024}},
+		{{3024, 4032}, {0, 0}},
+		{{1, 1}, {3024, 4032}},
+	}
+	for size, index in sizes {
+		changed := refs
+		for &ref, file in changed {
+			ref.width, ref.height = size[file].x, size[file].y
+		}
+		assert(
+			!verifyPlaintextRoomMessage(room, "two files", alice.publicKey, signature, changed[:]),
+			fmt.tprintf("expected the room message's sizes %d to fail", index),
+		)
+		assert(
+			!verifyPlaintextDirectMessage(
+				direct,
+				"",
+				alice.publicKey,
+				directSignature,
+				changed[1:],
+			) ||
+			changed[1] == refs[1], // the last case changes only the other file
+			fmt.tprintf("expected the direct message's size %d to fail", index),
+		)
+	}
+	// And one that adds a size to a message signed without.
+	older, olderOK := signPlaintextRoomMessage(room, "two files", alice.privateKey, without[:])
+	assert(olderOK, "expected a message without a size to sign")
+	assert(
+		testHexEqual(older[:], KAT_ROOM_PLAIN_V2_SIGNATURE),
+		"expected files without a size to keep the v2 bytes",
+	)
+	assert(
+		!verifyPlaintextRoomMessage(room, "two files", alice.publicKey, older, refs[:]),
+		"expected an added size to fail",
+	)
+
+	// The picture may be any of the files: one before a file without a size counts as well.
+	first := without
+	first[0].width, first[0].height = 640, 480
+	signature, ok = signPlaintextRoomMessage(room, "two files", alice.privateKey, first[:])
+	assert(ok, "expected a message with the picture first to sign")
+	assert(
+		verifyPlaintextRoomMessage(room, "two files", alice.publicKey, signature, first[:]) &&
+		!verifyPlaintextRoomMessage(room, "two files", alice.publicKey, signature, without[:]),
+		"expected the first file's size signed",
+	)
+
+	// Every other field is signed under the new labels as well.
+	signature, ok = signPlaintextRoomMessage(room, "two files", alice.privateKey, refs[:])
+	assert(ok, "expected the message to sign again")
+	refs[0].name = "report.pdF"
+	assert(
+		!verifyPlaintextRoomMessage(room, "two files", alice.publicKey, signature, refs[:]),
+		"expected a changed name to fail",
+	)
+
+	// Four files with every field at its largest fill the body exactly.
+	text: [CHAT_MESSAGE_MAX_BYTES]u8
+	for &value in text {
+		value = 'y'
+	}
+	name: [ATTACHMENT_NAME_MAX_BYTES]u8
+	for &value in name {
+		value = 'n'
+	}
+	kind: [ATTACHMENT_MEDIA_TYPE_MAX_BYTES]u8
+	for &value in kind {
+		value = 't'
+	}
+	kind[50] = '/'
+	largest: [ATTACHMENTS_PER_MESSAGE_MAX]AttachmentRef
+	for &ref, index in largest {
+		ref = without[0]
+		ref.blobId[0] = u8(index + 1)
+		ref.size = max(u64)
+		ref.name = string(name[:])
+		ref.mediaType = string(kind[:])
+		ref.width = max(u16)
+		ref.height = max(u16)
+	}
+	signature, ok = signPlaintextRoomMessage(room, string(text[:]), alice.privateKey, largest[:])
+	assert(ok, "expected the largest message to sign")
+	assert(
+		testHexEqual(signature[:], KAT_ROOM_PLAIN_V3_LARGEST_SIGNATURE),
+		"expected the vector of the largest message",
+	)
+
+	// Half a size is no size.
+	half := testPictureRefs()
+	half[1].height = 0
+	_, ok = signPlaintextRoomMessage(room, "x", alice.privateKey, half[:])
+	assert(!ok, "expected half a size to be refused in a room")
+	_, ok = signPlaintextDirectMessage(direct, "x", alice.privateKey, half[:])
+	assert(!ok, "expected half a size to be refused in a direct message")
+}
+
+// A picture's size in a sealed message: the vector, both ways, and what the decoder makes of a
+// size that is not valid.
+@(test)
+testSealedPictureSize :: proc(t: ^testing.T) {
+	_ = t
+	sealed := testSealedAttachments()
+	sealed[1].width = 3024
+	sealed[1].height = 4032
+	buffer: [DIRECT_MESSAGE_PLAINTEXT_MAX_SIZE]u8
+	n, ok := encodeSealedMessagePlaintext("two files", sealed[:], buffer[:])
+	assert(ok, "expected a picture's size to encode")
+	assert(testHexEqual(buffer[:n], KAT_SEALED_PICTURE_PLAINTEXT), "expected the vector")
+	decoded, err := decodeSealedDirectMessagePlaintext(buffer[:n])
+	defer SealedDirectMessagePlaintext_deinit(&decoded)
+	assert(err == .None, fmt.tprintf("expected the vector to decode, got %v", err))
+	assert(
+		decoded.attachments[0].width == 0 &&
+		decoded.attachments[0].height == 0 &&
+		decoded.attachments[1].width == 3024 &&
+		decoded.attachments[1].height == 4032,
+		"expected the picture's size, and none for the other file",
+	)
+	half := sealed
+	half[1].width = 0
+	_, ok = encodeSealedMessagePlaintext("two files", half[:], buffer[:])
+	assert(!ok, "expected half a size not to be sent")
+
+	// Another client's entries. The keys may come in any order.
+	Entry :: struct {
+		height: u64,
+		blobId: [16]u8,
+		key:    [32]u8,
+		sha256: [32]u8,
+		size:   u64,
+		name:   string,
+		type:   string,
+		width:  i64,
+	}
+	Message :: struct {
+		content:     string,
+		attachments: [1]Entry,
+	}
+	Case :: struct {
+		width:  i64,
+		height: u64,
+		shown:  [2]u16,
+	}
+	cases := [?]Case {
+		{640, 480, {640, 480}},
+		{1, 65_535, {1, 65_535}},
+		{65_536, 480, {}},
+		{640, 65_536, {}},
+		{640, 0, {}},
+		{0, 480, {}},
+		{0, 0, {}},
+		{max(i64), max(u64), {}},
+	}
+	for entry, index in cases {
+		message := Message {
+			content = "a picture",
+			attachments = {
+				{
+					height = entry.height,
+					blobId = sealed[0].blobId,
+					key = transmute([32]u8)sealed[0].key,
+					sha256 = sealed[0].sha256,
+					size = 9,
+					name = "a.png",
+					type = "image/png",
+					width = entry.width,
+				},
+			},
+		}
+		encoded, marshalErr := cbor.marshal(message)
+		defer delete(encoded)
+		assert(marshalErr == nil, "expected the entry to encode")
+		other, otherErr := decodeSealedDirectMessagePlaintext(encoded)
+		defer SealedDirectMessagePlaintext_deinit(&other)
+		assert(
+			otherErr == .None && len(other.attachments) == 1,
+			fmt.tprintf("expected the file of case %d to stay, got %v", index, otherErr),
+		)
+		assert(
+			[2]u16{other.attachments[0].width, other.attachments[0].height} == entry.shown &&
+			other.attachments[0].name == "a.png",
+			fmt.tprintf("expected the size %v of case %d", entry.shown, index),
+		)
+	}
+	// A side that is no unsigned integer is malformed, like a size that is none.
+	negative := Message {
+		content = "a picture",
+		attachments = {{blobId = {0 = 1}, name = "a", type = "a/b", width = -640, height = 480}},
+	}
+	encoded, marshalErr := cbor.marshal(negative)
+	defer delete(encoded)
+	assert(marshalErr == nil, "expected the negative side to encode")
+	_, err = decodeSealedDirectMessagePlaintext(encoded)
+	assert(err == .BadPlaintext, fmt.tprintf("expected a negative side refused, got %v", err))
+}
+
 @(test)
 testSealedPlaintextWithAttachments :: proc(t: ^testing.T) {
 	_ = t
@@ -3996,6 +4266,8 @@ testSealedPlaintextWithAttachments :: proc(t: ^testing.T) {
 		entry.size = max(u64)
 		entry.name = string(longName[:])
 		entry.mediaType = string(longType[:])
+		entry.width = max(u16)
+		entry.height = max(u16)
 	}
 	n, ok = encodeSealedMessagePlaintext(string(text[:]), largest[:], buffer[:])
 	assert(ok, "expected the largest plaintext to encode")
@@ -4146,6 +4418,28 @@ testAttachmentRefValidation :: proc(t: ^testing.T) {
 		"expected a removal kind from a client to be refused",
 	)
 	outer[0].removalKind = .Unknown
+	// A picture's size: both sides or none (protocol 52), and never outside the seal.
+	for size in ([?][2]u16{{1, 1}, {65_535, 65_535}, {3024, 4032}}) {
+		refs[1].width, refs[1].height = size.x, size.y
+		assert(attachmentRefsAreValid(refs[:], sealed = false), fmt.tprintf("expected %v", size))
+	}
+	for size in ([?][2]u16{{0, 480}, {640, 0}}) {
+		refs[1].width, refs[1].height = size.x, size.y
+		assert(
+			!attachmentRefsAreValid(refs[:], sealed = false) &&
+			!attachmentRefsAreValid(refs[:], sealed = false, fromServer = true),
+			fmt.tprintf("expected half a size %v to be refused", size),
+		)
+	}
+	for size in ([?][2]u16{{640, 480}, {640, 0}, {0, 480}}) {
+		outer[0].width, outer[0].height = size.x, size.y
+		assert(
+			!attachmentRefsAreValid(outer[:], sealed = true) &&
+			!attachmentRefsAreValid(outer[:], sealed = true, fromServer = true),
+			fmt.tprintf("expected a sealed message's outer size %v to be refused", size),
+		)
+	}
+	outer[0].width, outer[0].height = 0, 0
 	outer[0].size = 0
 	assert(!attachmentRefsAreValid(outer[:], sealed = true), "expected size 0 to fail")
 	for name in ([?]string{"", ".", "..", "a/b", "a\\b", "tab\there", "del\x7f", "c1\u0085"}) {

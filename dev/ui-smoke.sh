@@ -150,7 +150,8 @@ set -euo pipefail
 #      bob reported it with a reason. Between steps 15 and 16 alice reads it on Admin → Reports,
 #      verified, with its reason; she deletes the message from there (two clicks) and the report
 #      still shows its text; she closes the report with a note, which leaves the open list, and
-#      finds it under Closed and kicks carol from there, which the moderation log must have. In
+#      finds it under Closed and kicks carol from there, which the moderation log must have. She
+#      looks carol up in the log (#303): the kick is what was done to her, and she did nothing. In
 #      step 19, after her role went and before it returns with Ban people, carol reports bob's
 #      message from its menu: the dialog shows the message and says what the report sends to
 #      whom, and answers that it was filed. alice's other session must then list it, verified.
@@ -1136,6 +1137,22 @@ type "$report_kick_reason"
 screenshot $screenshot_dir/64f-report-kick.bmp
 click-id admin-confirm 1 $user_carol
 wait-text "Kicked $nickname_carol" 10000
+# The moderation log of one person (#303): carol, found by name, then both sides of her part.
+scroll-until "Search for a person" 760 400 3 60000
+click-id admin-moderation-search 1
+type "$nickname_carol"
+wait-id 5000 admin-moderation-person 1 $user_carol
+screenshot $screenshot_dir/64g-moderation-search.bmp
+click-id admin-moderation-person 1 $user_carol
+wait-text "Only what was done to $nickname_carol." 5000
+scroll-until "You kicked $nickname_carol" 760 400 1 10000
+screenshot $screenshot_dir/64h-moderation-person.bmp
+click-id admin-moderation-side 1 1
+wait-text "Only what was done by $nickname_carol." 5000
+wait-text "Nothing was done by $nickname_carol." 10000
+screenshot $screenshot_dir/64i-moderation-by-person.bmp
+click-id admin-moderation-everybody 1
+wait-text "Search for a person" 5000
 click-id server-settings-close 1
 # Video (#208). The camera is a test pattern (video-source), never a real one. bob is still in
 # #general's voice (step 7); alice joins, and bob shares his camera once 65 is taken.

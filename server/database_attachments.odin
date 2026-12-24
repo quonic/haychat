@@ -23,11 +23,13 @@ DATABASE_ATTACHMENT_ROOM_PERMISSIONS_REQUIRED_SQL ::
 // sealed direct messages) bind the blobs a message lists in the statement that stores it, from
 // these shared pieces:
 //
-// - bind_in: the listed blobs in order, from five comma-separated text parameters
+// - bind_in: the listed blobs in order, from seven comma-separated text parameters
 //   (databaseAttachmentBindParams): blob IDs (hex), stored sizes, and for a plaintext message
-//   the hashes, names and media types (hex; '' for a sealed message, which leaves them NULL).
+//   the hashes, names and media types (hex) and (protocol 52) the pictures' widths and heights;
+//   the last five are '' for a sealed message, which leaves the first three NULL and the sizes 0.
 //   DATABASE_ATTACHMENT_BIND_INPUT_OPEN_SQL + "$a" + _NEXT_ + "$b" + _NEXT_ + "$c" + _NEXT_ +
-//   "$d" + _NEXT_ + "$e" + DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL.
+//   "$d" + _NEXT_ + "$e" + _NEXT_ + "$f" + _NEXT_ + "$g" +
+//   DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL.
 // - bind_rows and bind_ok: the listed rows, locked, and whether every one may be bound: it
 //   exists, is the sender's, is Ready and bound to nothing, was uploaded to this conversation,
 //   is encrypted exactly when the message is sealed, has the size the message names and (a
@@ -35,8 +37,9 @@ DATABASE_ATTACHMENT_ROOM_PERMISSIONS_REQUIRED_SQL ::
 //   DATABASE_ATTACHMENT_BIND_CHECK_OPEN_SQL + "<sender>" + _SEALED_ + "<message is sealed>" +
 //   _CONVERSATION_ + "<a.room_id or a.peer_user_id mismatch>" + _CLOSE_SQL.
 // - bound: after the insert (a CTE named stored returning id), the rows become Bound to it
-//   with their position, name and media type. DATABASE_ATTACHMENT_BIND_UPDATE_OPEN_SQL +
-//   "chat_message_id" or "direct_message_id" + DATABASE_ATTACHMENT_BIND_UPDATE_CLOSE_SQL.
+//   with their position, name, media type and picture size.
+//   DATABASE_ATTACHMENT_BIND_UPDATE_OPEN_SQL + "chat_message_id" or "direct_message_id" +
+//   DATABASE_ATTACHMENT_BIND_UPDATE_CLOSE_SQL.
 //
 // The insert itself stores (SELECT count(*) FROM bind_in) as attachment_count and only when
 // (SELECT ok FROM bind_ok), so a message with a blob that fails stores nothing.
@@ -45,10 +48,11 @@ DATABASE_ATTACHMENT_BIND_INPUT_OPEN_SQL ::
 	"decode(NULLIF(u.sha, ''), 'hex') AS sha256, " +
 	"convert_from(decode(NULLIF(u.name, ''), 'hex'), 'UTF8') AS name, " +
 	"convert_from(decode(NULLIF(u.kind, ''), 'hex'), 'UTF8') AS media_type, " +
+	"COALESCE(u.width::integer, 0) AS width, COALESCE(u.height::integer, 0) AS height, " +
 	"(u.ord - 1)::smallint AS position FROM unnest(string_to_array(("
 DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL :: ")::text, ','), string_to_array(("
 DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL ::
-	")::text, ',')) WITH ORDINALITY AS u(blob, size, sha, name, kind, ord) " +
+	")::text, ',')) WITH ORDINALITY AS u(blob, size, sha, name, kind, width, height, ord) " +
 	"WHERE u.blob IS NOT NULL), "
 DATABASE_ATTACHMENT_BIND_CHECK_OPEN_SQL ::
 	"bind_rows AS (SELECT a.id, a.blob_id, a.owner_user_id, a.room_id, a.peer_user_id, " +
@@ -65,15 +69,16 @@ DATABASE_ATTACHMENT_BIND_CHECK_CONVERSATION_SQL :: ") OR "
 DATABASE_ATTACHMENT_BIND_CHECK_CLOSE_SQL :: ") AS ok), "
 DATABASE_ATTACHMENT_BIND_UPDATE_OPEN_SQL ::
 	"bound AS (UPDATE attachments a SET state = 2, bound_at = now(), position = i.position, " +
-	"name = i.name, media_type = i.media_type, "
+	"name = i.name, media_type = i.media_type, width = i.width, height = i.height, "
 DATABASE_ATTACHMENT_BIND_UPDATE_CLOSE_SQL ::
 	" = s.id FROM stored s, bind_in i WHERE a.blob_id = i.blob_id RETURNING a.id) "
 
 // A message's attachments as one text column, for the history and conversation statements:
 // one entry per blob in the message's order, comma separated, each
-// "blobId:size:sha256:name:mediaType:removed:removalKind" with the hash, name and media type hex
-// ('' for a sealed message's blob, whose fields are inside the seal), removed 'true' for a
-// Removed tombstone (F3) and removalKind why, as a number (protocol 42; 0 when not removed).
+// "blobId:size:sha256:name:mediaType:removed:removalKind:width:height" with the hash, name and
+// media type hex ('' for a sealed message's blob, whose fields are inside the seal), removed 'true'
+// for a Removed tombstone (F3), removalKind why, as a number (protocol 42; 0 when not removed), and
+// a picture's stated size (protocol 52; 0 and 0 for none and for a sealed message's blob).
 // '' for a message without attachments. Parsed by databaseParseAttachmentRefs. OPEN +
 // "chat_message_id = <id>" (or direct_message_id) + CLOSE.
 DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL ::
@@ -81,20 +86,21 @@ DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL ::
 	"CASE WHEN ma.encrypted THEN '' ELSE COALESCE(encode(ma.sha256, 'hex'), '') END || ':' || " +
 	"COALESCE(encode(convert_to(ma.name, 'UTF8'), 'hex'), '') || ':' || " +
 	"COALESCE(encode(convert_to(ma.media_type, 'UTF8'), 'hex'), '') || ':' || " +
-	"(ma.state = 3)::text || ':' || ma.removal_kind::text, ',' ORDER BY ma.position, ma.id) " +
+	"(ma.state = 3)::text || ':' || ma.removal_kind::text || ':' || ma.width::text || ':' || " +
+	"ma.height::text, ',' ORDER BY ma.position, ma.id) " +
 	"FROM attachments ma WHERE ma."
 DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL :: "), '')"
 
-// The five bind parameters for a message's attachments (see the binding comment above), as
-// owned C strings: blob IDs, sizes, hashes, names and media types. A sealed message sends only
-// blob IDs and sizes.
+// The bind parameters for a message's attachments (see the binding comment above), as owned C
+// strings: blob IDs, sizes, hashes, names, media types, and pictures' widths and heights. A sealed
+// message sends only blob IDs and sizes.
 databaseAttachmentBindParams :: proc(
 	refs: []common.AttachmentRef,
 	sealed: bool,
 ) -> (
-	params: [5]cstring,
+	params: [7]cstring,
 ) {
-	builders: [5]strings.Builder
+	builders: [7]strings.Builder
 	for &builder in builders {
 		builder = strings.builder_make()
 	}
@@ -104,12 +110,8 @@ databaseAttachmentBindParams :: proc(
 	for ref, index in refs {
 		ref := ref
 		if index > 0 {
-			strings.write_byte(&builders[0], ',')
-			strings.write_byte(&builders[1], ',')
-			if !sealed {
-				strings.write_byte(&builders[2], ',')
-				strings.write_byte(&builders[3], ',')
-				strings.write_byte(&builders[4], ',')
+			for &builder in builders[:sealed ? 2 : len(builders)] {
+				strings.write_byte(&builder, ',')
 			}
 		}
 		databaseAttachmentWriteHex(&builders[0], ref.blobId[:])
@@ -118,6 +120,8 @@ databaseAttachmentBindParams :: proc(
 			databaseAttachmentWriteHex(&builders[2], ref.sha256[:])
 			databaseAttachmentWriteHex(&builders[3], transmute([]u8)ref.name)
 			databaseAttachmentWriteHex(&builders[4], transmute([]u8)ref.mediaType)
+			strings.write_int(&builders[5], int(ref.width))
+			strings.write_int(&builders[6], int(ref.height))
 		}
 	}
 	for index in 0 ..< len(params) {
@@ -143,7 +147,7 @@ databaseParseAttachmentRefs :: proc(text: string) -> [dynamic]common.AttachmentR
 	refs := make([dynamic]common.AttachmentRef, 0, common.ATTACHMENTS_PER_MESSAGE_MAX)
 	entries := text
 	for entry in strings.split_iterator(&entries, ",") {
-		fields: [7]string
+		fields: [9]string
 		count := 0
 		rest := entry
 		for field in strings.split_iterator(&rest, ":") {
@@ -164,7 +168,12 @@ databaseParseAttachmentRefs :: proc(text: string) -> [dynamic]common.AttachmentR
 		}
 		ref.size = size
 		kind, kindOK := databaseAttachmentRemovalKind(fields[6])
-		if !kindOK {
+		width, widthOK := strconv.parse_u64(fields[7])
+		height, heightOK := strconv.parse_u64(fields[8])
+		if !kindOK ||
+		   !widthOK ||
+		   !heightOK ||
+		   !common.attachmentPictureSizeIsValid(width, height) {
 			continue
 		}
 		if len(fields[2]) > 0 && !common.decodeHexIntoBuffer(fields[2], ref.sha256[:]) {
@@ -181,6 +190,8 @@ databaseParseAttachmentRefs :: proc(text: string) -> [dynamic]common.AttachmentR
 		ref.mediaType = mediaType
 		ref.removed = fields[5] == "true"
 		ref.removalKind = kind
+		ref.width = u16(width)
+		ref.height = u16(height)
 		append(&refs, ref)
 	}
 	return refs
@@ -394,8 +405,8 @@ ATTACHMENT_SWEEP_BATCH :: 500
 
 // An admin ($1) removes blob $2 (hex): a Ready or Bound blob becomes a Removed tombstone with
 // removed_by_user_id, removed_at and removal_kind. Nothing else changes: sha256, size, name,
-// media_type, position and the message link stay, because a plaintext message's v2 signature
-// covers them and its history must still list the file (as removed). The admin check
+// media_type, width, height, position and the message link stay, because a plaintext message's
+// signature covers them and its history must still list the file (as removed). The admin check
 // (DATABASE_ACTOR_IS_ADMIN_SQL) is in the statement; admins may remove their own files too.
 // The tombstone stops counting toward the quota and the capacity at once (they sum state <> 3).
 // Protocol 29 (#138): the same statement adds the removal log row (attachment_removals) with

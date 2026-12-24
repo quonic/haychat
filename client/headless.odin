@@ -791,7 +791,8 @@ HeadlessRoomChatJSON :: struct {
 // One checked file of a message (protocol 27): its blob ID, the stored size and the file's own
 // size, the stored blob's hash, name, media type, whether it is encrypted, whether it was
 // removed (F3) and (protocol 42) why: removalKind is "" for a file that was not, else a name of
-// headlessRemovalKind. attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
+// headlessRemovalKind; and (protocol 52) a picture's size as its sender stated it, or 0 and 0.
+// attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
 HeadlessAttachmentJSON :: struct {
 	blobID:      string,
 	size:        u64,
@@ -802,6 +803,8 @@ HeadlessAttachmentJSON :: struct {
 	encrypted:   bool,
 	removed:     bool,
 	removalKind: string,
+	width:       u16,
+	height:      u16,
 }
 
 // The harness's name of a removal kind; one this build does not know is "unknown", as its
@@ -840,6 +843,8 @@ headlessAttachmentsJSON :: proc(files: []MessageFile) -> []HeadlessAttachmentJSO
 			encrypted   = file.encrypted,
 			removed     = file.removed,
 			removalKind = file.removed ? headlessRemovalKind(file.removalKind) : "",
+			width       = file.width,
+			height      = file.height,
 		}
 	}
 	return list
@@ -2189,11 +2194,13 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"ban-members: lifts a ban; REASON goes to the moderation log",
 		headlessCommandAdminUnban},
 	{"admin-bans", 0, 0, .None, "admin-bans",
-		"ban-members: the bans, newest first, with their reasons; answered by admin_bans",
+		"ban-members: the bans with their reasons, the highest account ID first; answered by " +
+		"one admin_bans for every 500 of them (hasMore: another one follows)",
 		headlessCommandAdminBans},
-	{"moderation-log", 0, 1, .None, "moderation-log [BEFORE_ID]",
+	{"moderation-log", 0, 3, .None, "moderation-log [BEFORE_ID] [about=USER_ID] [by=USER_ID]",
 		"admins: a page of the moderation log, newest first (BEFORE_ID: the oldest id held, " +
-		"for the next page); answered by moderation_log (entries, hasMore)",
+		"for the next page), or of what was done to one account or by one; answered by " +
+		"moderation_log (entries, hasMore)",
 		headlessCommandModerationLog},
 	{"room-log-status", 0, 1, .None, "room-log-status [ROOM_ID]",
 		"admins: replays the member log of an encrypted room, or of every one (no ROOM_ID: " +

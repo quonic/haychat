@@ -2436,3 +2436,180 @@ testMessageReportsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		"expected the message reports migration to change no other table",
 	)
 }
+
+// The position in DATABASE_MIGRATIONS of the migration that indexes the moderation log by who did
+// it (#303), and the version its test upgrades to.
+@(private = "file")
+MODERATION_BY_ACTOR_VERSION :: 29
+
+// The columns that reference a message and are no index's first one, as "table.column, …". An
+// index of the rows that name a message counts: a delete never looks for the others.
+@(private = "file")
+MESSAGE_REFERENCES_WITHOUT_INDEX_SQL ::
+	"SELECT COALESCE(string_agg(c.conrelid::regclass || '.' || a.attname, ', ' " +
+	"ORDER BY c.conrelid::regclass::text, a.attname), '') FROM pg_constraint c " +
+	"JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] " +
+	"WHERE c.contype = 'f' " +
+	"AND c.confrelid IN (to_regclass('chat_messages'), to_regclass('direct_messages')) " +
+	"AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid " +
+	"AND i.indkey[0] = a.attnum AND (i.indpred IS NULL OR " +
+	"pg_get_expr(i.indpred, i.indrelid) = format('(%I IS NOT NULL)', a.attname)))"
+
+// Deleting a room deletes its messages one after the other, and PostgreSQL looks for each of
+// them in every column that references one: without an index it reads the whole table each time.
+// Holds for every migration to come too.
+@(test)
+testMessageReferencesAreIndexedAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "message_references")
+	_ = schema
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MODERATION_BY_ACTOR_VERSION - 1])
+	missing := databaseMigrationTestValue(conn, MESSAGE_REFERENCES_WITHOUT_INDEX_SQL)
+	assert(
+		missing == "attachment_removals.chat_message_id, attachment_removals.direct_message_id",
+		fmt.tprintf("expected only the removal log's columns before it, got %q", missing),
+	)
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
+	missing = databaseMigrationTestValue(conn, MESSAGE_REFERENCES_WITHOUT_INDEX_SQL)
+	assert(
+		len(missing) == 0,
+		fmt.tprintf("expected an index for every reference to a message, missing: %s", missing),
+	)
+}
+
+// It adds indexes to a log with entries and changes nothing else.
+@(test)
+testModerationByActorMigrationKeepsTheLogAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "moderation_by_actor")
+	_ = schema
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MODERATION_BY_ACTOR_VERSION - 1])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill the log",
+		"INSERT INTO moderation_log (action, actor_user_id, actor_name, target_user_id, reason) " +
+		"SELECT 4, NULLIF(n % 3, 0), 'mod', n, 'entry ' || n FROM generate_series(1, 30) n",
+	)
+	LOG_SQL :: "SELECT md5(string_agg(l::text, ';' ORDER BY id)) FROM moderation_log l"
+	kept := databaseMigrationTestValue(conn, LOG_SQL)
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MODERATION_BY_ACTOR_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = MODERATION_BY_ACTOR_VERSION - 1,
+				version = MODERATION_BY_ACTOR_VERSION,
+			},
+		fmt.tprintf("expected only this migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(
+		conn,
+		DATABASE_MIGRATIONS[:MODERATION_BY_ACTOR_VERSION],
+	)
+	assert(databaseMigrationTestValue(conn, LOG_SQL) == kept, "expected the log as it was")
+}
+
+// The position of the picture size migration in DATABASE_MIGRATIONS, and the version its test
+// upgrades to.
+@(private = "file")
+PICTURE_SIZE_VERSION :: 30
+
+// The picture size migration (#142) upgrades a database with files: every file there is has no
+// size, also in a report, and the checks hold what a size must be and that an encrypted file has
+// none.
+@(test)
+testPictureSizeMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "picture_size_before")
+	_ = schema
+
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:PICTURE_SIZE_VERSION - 1])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill the schema before the picture size",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+		"; INSERT INTO attachments (blob_id, owner_user_id, room_id, encrypted, state, size, " +
+		"received, sha256, chat_message_id, completed_at, bound_at, position, name, " +
+		"media_type) VALUES (decode(repeat('a1', 16), 'hex'), 1, 1, false, 2, 5, 5, " +
+		"decode(repeat('0b', 32), 'hex'), 1, now(), now(), 0, 'a.png', 'image/png'), " +
+		"(decode(repeat('a2', 16), 'hex'), 2, 2, true, 2, 5, 5, " +
+		"decode(repeat('0b', 32), 'hex'), 2, now(), now(), 0, NULL, NULL); " +
+		"INSERT INTO message_reports (room_id, sender_user_id, chat_message_id, " +
+		"original_client_message_id, client_message_id, message_at, version_at, content, " +
+		"signature, reporter_user_id, reason) VALUES (1, 1, 1, decode(repeat('01', 16), 'hex'), " +
+		"decode(repeat('01', 16), 'hex'), now(), now(), 'text', " +
+		"decode(repeat('ab', 64), 'hex'), 2, ''); " +
+		"INSERT INTO message_report_files (report_id, position, blob_id, size, sha256, name, " +
+		"media_type) VALUES (1, 0, decode(repeat('a1', 16), 'hex'), 5, " +
+		"decode(repeat('0b', 32), 'hex'), 'a.png', 'image/png')",
+	)
+	FILES_SQL ::
+		"SELECT (SELECT string_agg(md5(row(id, blob_id, owner_user_id, room_id, encrypted, " +
+		"state, size, sha256, chat_message_id, position, name, media_type)::text), ',' " +
+		"ORDER BY id) FROM attachments) || '/' || (SELECT string_agg(md5(row(report_id, " +
+		"position, blob_id, size, sha256, name, media_type)::text), ',' ORDER BY position) " +
+		"FROM message_report_files)"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+	files := databaseMigrationTestValue(conn, FILES_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:PICTURE_SIZE_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = PICTURE_SIZE_VERSION - 1,
+				version = PICTURE_SIZE_VERSION,
+			},
+		fmt.tprintf("expected only the picture size migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:PICTURE_SIZE_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, FILES_SQL) == files,
+		"expected every message and file intact",
+	)
+	none := databaseMigrationTestValue(
+		conn,
+		"SELECT (SELECT string_agg(width || 'x' || height, ',') FROM attachments) || ',' || " +
+		"(SELECT string_agg(width || 'x' || height, ',') FROM message_report_files)",
+	)
+	assert(none == "0x0,0x0,0x0", fmt.tprintf("expected no sizes, got %s", none))
+
+	Probe :: struct {
+		change:  string,
+		allowed: bool,
+	}
+	for probe in ([]Probe {
+			{"attachments SET width = 65535, height = 1 WHERE NOT encrypted", true},
+			{"attachments SET width = 640, height = 0 WHERE NOT encrypted", false},
+			{"attachments SET width = 0, height = 480 WHERE NOT encrypted", false},
+			{"attachments SET width = 65536, height = 480 WHERE NOT encrypted", false},
+			{"attachments SET width = -1, height = -1 WHERE NOT encrypted", false},
+			{"attachments SET width = 640, height = 480 WHERE encrypted", false},
+			{"message_report_files SET width = 640, height = 65535", true},
+			{"message_report_files SET width = 640, height = 0", false},
+			{"message_report_files SET width = 640, height = 65536", false},
+		}) {
+		answer := databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"SELECT set_config('haychat.probe', 'false', true); " +
+				"DO $$ BEGIN UPDATE %s; PERFORM set_config('haychat.probe', 'true', true); " +
+				"EXCEPTION WHEN check_violation THEN NULL; END $$; " +
+				"SELECT current_setting('haychat.probe')",
+				probe.change,
+			),
+		)
+		assert(
+			answer == (probe.allowed ? "true" : "false"),
+			fmt.tprintf("expected %q allowed %v, got %s", probe.change, probe.allowed, answer),
+		)
+	}
+}

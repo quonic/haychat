@@ -205,6 +205,18 @@ databaseRoomLogRollback :: proc(conn: pg.Conn, transaction: RoomLogTransaction) 
 	_ = databaseRoomLogExec(conn, "ROLLBACK")
 }
 
+// Rolls back because the last step failed, and answers with why. It is read before the rollback:
+// that one succeeds, which empties libpq's error, and neither the log nor the client would be told
+// anything.
+databaseRoomLogRollbackFailed :: proc(
+	conn: pg.Conn,
+	transaction: RoomLogTransaction,
+) -> common.DatabaseQueryResponse {
+	failure := databaseConnectionError(conn)
+	databaseRoomLogRollback(conn, transaction)
+	return failure
+}
+
 // Runs a statement with text parameters. The caller clears a non-nil result.
 @(private)
 databaseRoomLogQuery :: proc(conn: pg.Conn, query: cstring, values: []string) -> pg.Result {
@@ -611,11 +623,10 @@ databaseExecuteAppendRoomLog :: proc(
 		return databaseSuccess(result)
 	}
 	if !databaseRoomLogCommit(conn, transaction) {
-		databaseRoomLogRollback(conn, transaction)
 		delete(result.entry)
 		delete(result.memberUserIDs)
 		delete(result.managerUserIDs)
-		return databaseConnectionError(conn)
+		return databaseRoomLogRollbackFailed(conn, transaction)
 	}
 	return databaseSuccess(result)
 }
@@ -747,11 +758,10 @@ databaseExecuteServerRoomLogRemove :: proc(
 		return databaseSuccess(result)
 	}
 	if !databaseRoomLogCommit(conn, transaction) {
-		databaseRoomLogRollback(conn, transaction)
 		delete(result.memberUserIDs)
 		delete(result.logEntry)
 		delete(result.managerUserIDs)
-		return databaseConnectionError(conn)
+		return databaseRoomLogRollbackFailed(conn, transaction)
 	}
 	return databaseSuccess(result)
 }

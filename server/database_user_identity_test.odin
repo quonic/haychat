@@ -325,4 +325,25 @@ testUserIdentityErrorsThatPassAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 		databaseDefaultRoomTestExec(conn, "roll back", "ROLLBACK TO SAVEPOINT refused")
 	}
+
+	// Clients come back for as long as it lasts, and the log says it once a minute.
+	databasePassingErrorLines = {}
+	LINE :: "[Database] A statement failed: refused (SQLSTATE 53100)"
+	for expected in ([]string{LINE, "", "", LINE + " (2 more like it since the last such line)"}) {
+		if len(expected) > len(LINE) {
+			for &line in databasePassingErrorLines {
+				line.repeats.written = time.tick_add(line.repeats.written, -LOG_REPEATS_PAUSE)
+			}
+		}
+		databaseDefaultRoomTestExec(conn, "savepoint", "SAVEPOINT refused")
+		key := devicesTestKey()
+		request := common.DatabaseUserIdentityRequest {
+			nickname  = "53100",
+			publicKey = key.public,
+			deviceKey = key.device,
+		}
+		line, _ := databaseErrorTestLogOf(conn, request)
+		assert(line == expected, fmt.tprintf("expected %q in the log, got %q", expected, line))
+		databaseDefaultRoomTestExec(conn, "roll back", "ROLLBACK TO SAVEPOINT refused")
+	}
 }

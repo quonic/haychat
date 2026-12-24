@@ -217,23 +217,36 @@ testSignInWithoutADatabaseIsRefusedAsTemporary :: proc(t: ^testing.T) {
 testSignInErrorsThatPassDoNotFillTheLog :: proc(t: ^testing.T) {
 	_ = t
 	state: MainRouterState
-	refuse :: proc(state: ^MainRouterState, message: string, passing: bool) {
-		_ = MainRouterState_identityFailureMessage(
-			state,
-			1,
-			common.DatabaseQueryResponse{message = message, passing = passing},
-		)
+	defer free_all(context.temp_allocator)
+	refuse :: proc(state: ^MainRouterState, message: string, passing: bool, times := 1) -> string {
+		log, file := databaseErrorTestLogStart()
+		for _ in 0 ..< times {
+			_ = MainRouterState_identityFailureMessage(
+				state,
+				1,
+				common.DatabaseQueryResponse{message = message, passing = passing},
+			)
+		}
+		return databaseErrorTestLogEnd(log, file)
 	}
-	refuse(&state, DATABASE_UNAVAILABLE_MESSAGE, false)
-	refuse(&state, DATABASE_STATEMENT_FAILED_MESSAGE, false)
-	assert(state.passingSignInErrors == {}, "expected only errors that pass to be counted")
-	for tries in 0 ..< 4 {
-		refuse(&state, DATABASE_STATEMENT_FAILED_MESSAGE, true)
-		assert(
-			state.passingSignInErrors.written != {} && state.passingSignInErrors.leftOut == tries,
-			fmt.tprintf("expected %d left out, got %v", tries, state.passingSignInErrors),
-		)
+	LINE :: "[Main] Could not check the account of peer 1: " + DATABASE_STATEMENT_FAILED_MESSAGE
+	cases := []struct {
+		message, log: string,
+		passing:      bool,
+		times:        int,
+	} {
+		{DATABASE_UNAVAILABLE_MESSAGE, "", false, 1},
+		{DATABASE_STATEMENT_FAILED_MESSAGE, LINE + "\n" + LINE, false, 2},
+		{DATABASE_STATEMENT_FAILED_MESSAGE, LINE, true, 4},
+		{DATABASE_STATEMENT_FAILED_MESSAGE, LINE, false, 1},
 	}
+	for c in cases {
+		log := refuse(&state, c.message, c.passing, c.times)
+		assert(log == c.log, fmt.tprintf("expected %q for %v, got %q", c.log, c, log))
+	}
+	state.passingSignInErrors.written = time.tick_add(time.tick_now(), -LOG_REPEATS_PAUSE)
+	log := refuse(&state, DATABASE_STATEMENT_FAILED_MESSAGE, true)
+	assert(log == LINE + " (3 more like it since the last such line)", log)
 }
 
 // The worker found that the server must not go on: the main loop ends, and the process exits

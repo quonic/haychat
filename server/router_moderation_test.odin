@@ -57,13 +57,17 @@ testMainRouterModerationLogAnswersWhoAsked :: proc(t: ^testing.T) {
 		&h,
 		&clients[0],
 		.ClientAdminListModerationLog,
-		common.ClientAdminListModerationLogPayload{beforeId = 90},
+		common.ClientAdminListModerationLogPayload {
+			beforeId = 90,
+			filter = {targetUserId = 43, actorUserId = 7},
+		},
 	)
 	defer IPC__database_query_request_deinit(query.request)
 	assert(
 		request.action == .Log &&
 		request.actorUserId == ROUTER_ADMIN_TEST_ADMIN &&
 		request.beforeId == 90 &&
+		request.filter == common.ModerationLogFilter{targetUserId = 43, actorUserId = 7} &&
 		request.limit == common.MODERATION_LOG_PAGE_MAX,
 		fmt.tprintf("expected the page before 90 for alice, got %v", request),
 	)
@@ -97,6 +101,7 @@ testMainRouterModerationLogAnswersWhoAsked :: proc(t: ^testing.T) {
 	defer common.ServerAdminModerationLogPayload_deinit(&page)
 	assert(
 		page.beforeId == 90 &&
+		page.filter == common.ModerationLogFilter{targetUserId = 43, actorUserId = 7} &&
 		page.hasMore &&
 		len(page.entries) == 1 &&
 		page.entries[0].id == 89 &&
@@ -117,15 +122,21 @@ testMainRouterModerationLogAnswersWhoAsked :: proc(t: ^testing.T) {
 	moderationRouterTestAnswer(&h, refused, {})
 	routerTestExpectProtocolError(&h, peers[:], "Admin permission required")
 
-	routerTestSendSealed(
-		&h,
-		&clients[0].transport,
-		1,
-		.ClientAdminListModerationLog,
-		common.ClientAdminListModerationLogPayload{beforeId = -1},
-	)
-	routerTestExpectNoDatabaseQuery(&h, "expected a negative cursor refused")
-	routerTestExpectProtocolError(&h, peers[:], ADMIN_INVALID_REQUEST_MESSAGE)
+	for payload in ([?]common.ClientAdminListModerationLogPayload {
+			{beforeId = -1},
+			{filter = {targetUserId = -1}},
+			{filter = {actorUserId = -1}},
+		}) {
+		routerTestSendSealed(
+			&h,
+			&clients[0].transport,
+			1,
+			.ClientAdminListModerationLog,
+			payload,
+		)
+		routerTestExpectNoDatabaseQuery(&h, "expected a negative cursor or account refused")
+		routerTestExpectProtocolError(&h, peers[:], ADMIN_INVALID_REQUEST_MESSAGE)
+	}
 }
 
 @(test)
@@ -144,17 +155,19 @@ testMainRouterBansListAnswersWhoAsked :: proc(t: ^testing.T) {
 		&h,
 		&clients[1],
 		.ClientAdminListBans,
-		common.ClientAdminListBansPayload{},
+		common.ClientAdminListBansPayload{beforeId = 60},
 	)
 	defer IPC__database_query_request_deinit(query.request)
 	assert(
 		request.action == .Bans &&
 		request.actorUserId == ROUTER_ADMIN_TEST_TARGET &&
-		request.limit == common.ADMIN_BANS_MAX,
-		fmt.tprintf("expected the bans for bob, got %v", request),
+		request.beforeId == 60 &&
+		request.limit == common.ADMIN_BANS_PAGE_MAX,
+		fmt.tprintf("expected the bans below account 60 for bob, got %v", request),
 	)
 	result := common.DatabaseModerationResult {
 		permitted = true,
+		hasMore   = true,
 	}
 	append(
 		&result.bans,
@@ -173,7 +186,8 @@ testMainRouterBansListAnswersWhoAsked :: proc(t: ^testing.T) {
 	defer common.ServerAdminBansPayload_deinit(&list)
 	assert(
 		len(list.bans) == 1 &&
-		!list.hasMore &&
+		list.beforeId == 60 &&
+		list.hasMore &&
 		list.bans[0].userId == 50 &&
 		list.bans[0].bannedByName == "bob" &&
 		len(drain.packets) == 1,
@@ -189,4 +203,14 @@ testMainRouterBansListAnswersWhoAsked :: proc(t: ^testing.T) {
 	defer IPC__database_query_request_deinit(refused.request)
 	moderationRouterTestAnswer(&h, refused, {})
 	routerTestExpectProtocolError(&h, peers[:], BANS_NOT_PERMITTED_MESSAGE)
+
+	routerTestSendSealed(
+		&h,
+		&clients[1].transport,
+		2,
+		.ClientAdminListBans,
+		common.ClientAdminListBansPayload{beforeId = -1},
+	)
+	routerTestExpectNoDatabaseQuery(&h, "expected a negative cursor refused")
+	routerTestExpectProtocolError(&h, peers[:], ADMIN_INVALID_REQUEST_MESSAGE)
 }

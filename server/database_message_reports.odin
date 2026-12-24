@@ -163,10 +163,11 @@ DATABASE_REPORT_STORE_SQL ::
 	"WHERE d.outcome = 'filed' ON CONFLICT DO NOTHING RETURNING id), " +
 	// The files belong to the original (an edit has none and changes none).
 	"files AS (INSERT INTO message_report_files (report_id, position, blob_id, size, sha256, " +
-	"name, media_type) SELECT s.id, row_number() OVER (ORDER BY a.position, a.id) - 1, " +
+	"name, media_type, width, height) " +
+	"SELECT s.id, row_number() OVER (ORDER BY a.position, a.id) - 1, " +
 	"a.blob_id, a.size, CASE WHEN a.encrypted THEN NULL ELSE a.sha256 END, " +
 	"CASE WHEN a.encrypted THEN NULL ELSE a.name END, " +
-	"CASE WHEN a.encrypted THEN NULL ELSE a.media_type END " +
+	"CASE WHEN a.encrypted THEN NULL ELSE a.media_type END, a.width, a.height " +
 	"FROM stored s, target t, attachments a WHERE $5::text = $4::text " +
 	"AND (a.chat_message_id = t.chat_message_id OR a.direct_message_id = t.direct_message_id)) " +
 	"SELECT d.outcome, COALESCE((SELECT id FROM stored), 0)::text, " +
@@ -214,7 +215,8 @@ DATABASE_LIST_MESSAGE_REPORTS_SQL ::
 	"COALESCE(encode(convert_to(f.name, 'UTF8'), 'hex'), '') || ':' || " +
 	"COALESCE(encode(convert_to(f.media_type, 'UTF8'), 'hex'), '') || ':' || " +
 	"(a.id IS NULL OR a.state = 3)::text || ':' || COALESCE(a.removal_kind, " +
-	DATABASE_ATTACHMENT_REMOVAL_MISSING_SQL + ")::text, ',' ORDER BY f.position) " +
+	DATABASE_ATTACHMENT_REMOVAL_MISSING_SQL + ")::text || ':' || f.width::text || ':' || " +
+	"f.height::text, ',' ORDER BY f.position) " +
 	"FROM message_report_files f LEFT JOIN attachments a ON a.blob_id = f.blob_id " +
 	"WHERE f.report_id = p.id), ''), COALESCE(p.reporter_user_id, 0)::text, p.reason, " +
 	"p.reported_at::text, COALESCE(p.closed_by_user_id, 0)::text, " +

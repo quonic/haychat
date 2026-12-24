@@ -30,6 +30,13 @@ DATABASE_CLAIMED_ADMIN_CTE_SQL ::
 	"WHERE EXISTS (SELECT 1 FROM user_server_roles usr JOIN server_roles sr " +
 	"ON sr.id = usr.role_id WHERE usr.user_id = inserted.id AND sr.builtin)), "
 
+// The same of `logged_roles`: the roles an approved request's code gave the account (#303).
+@(private = "file")
+DATABASE_IDENTITY_INVITE_ROLES_CTE_SQL ::
+	DATABASE_MODERATION_INVITE_ROLES_OPEN_SQL + "$1::text" +
+	DATABASE_MODERATION_INVITE_ROLES_CODE_SQL + "(SELECT invite_id FROM approved)" +
+	DATABASE_MODERATION_INVITE_ROLES_CLOSE_SQL
+
 // What a display name is compared by, so that two people have not the same name to the eye (#304):
 // without the characters that show nothing (the pattern is common.nameHiddenPattern), with
 // letters, spaces and widths that are written in several ways written in one (NFKC), and in lower
@@ -104,7 +111,8 @@ DATABASE_EXISTING_NAME_CTE_SQL ::
 // Registration (protocol 25, migration 13, #43 G1): a key without an account gets one only
 // when `may_create` holds: it is HAYCHAT_ADMIN_PUBLIC_KEY ($3, D15: never restricted, never
 // pending, in every mode), it has an approved sign-up request (D14: the account takes the
-// request's code's roles, its restriction and its room, and Role rooms of those roles, and the
+// request's code's roles, which `logged_roles` writes to the moderation log by the code's maker
+// (#303), its restriction and its room, and Role rooms of those roles, and the
 // request is deleted), or the server is Open and the client did not ask to register ($4).
 // Otherwise nothing is written and the needs_registration column is true, which the router
 // answers with ServerRegistrationRequired (the key's request status and a decline's reason in
@@ -182,7 +190,8 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"granted AS (INSERT INTO user_server_roles (user_id, role_id) " +
 	"SELECT inserted.id, ir.role_id FROM inserted CROSS JOIN approved " +
 	"JOIN invite_roles ir ON ir.invite_id = approved.invite_id " +
-	"JOIN server_roles sr ON sr.id = ir.role_id AND NOT sr.builtin ON CONFLICT DO NOTHING), " +
+	"JOIN server_roles sr ON sr.id = ir.role_id AND NOT sr.builtin ON CONFLICT DO NOTHING " +
+	"RETURNING user_id, role_id), " + DATABASE_IDENTITY_INVITE_ROLES_CTE_SQL +
 	"joined AS (" +
 	"INSERT INTO room_members (room_id, user_id) " +
 	"SELECT r.id, inserted.id FROM rooms r CROSS JOIN inserted " +
@@ -316,7 +325,15 @@ databaseResultError :: proc(result: ^pg.Result) -> common.DatabaseQueryResponse 
 	}
 	text := databaseResultErrorText(result^)
 	defer delete(text)
-	return databaseStatementFailed(text)
+	return databaseStatementFailed(text, databaseResultIsAnswer(result^))
+}
+
+// Whether PostgreSQL refused the statement: all it says has an SQLSTATE. Without one these are
+// libpq's own words for no answer ("server closed the connection unexpectedly"), its last result
+// also when PostgreSQL ended the session and said so.
+@(private = "file")
+databaseResultIsAnswer :: proc(result: pg.Result) -> bool {
+	return pg.result_error_field(result, .SQL_State) != nil
 }
 
 // What clients are told of a statement that failed. PostgreSQL's own words help nobody who is
@@ -362,14 +379,18 @@ databaseStatementFailureLine :: proc(
 	return LogRepeats_next(&oldest.repeats, now)
 }
 
-// Logs why (borrowed) and answers without it.
+// Logs why (borrowed) and answers without it. answered: PostgreSQL refused the statement. Without
+// an answer the connection is lost as a rule, which the worker then says too
+// (databaseWorkerConnectionLost), and nothing was wrong with the statement.
 @(private = "file")
-databaseStatementFailed :: proc(why: string) -> common.DatabaseQueryResponse {
-	leftOut, write := databaseStatementFailureLine(databaseRefusedSQLState, time.tick_now())
+databaseStatementFailed :: proc(why: string, answered := true) -> common.DatabaseQueryResponse {
+	sqlState := answered ? databaseRefusedSQLState : [5]u8{}
+	leftOut, write := databaseStatementFailureLine(sqlState, time.tick_now())
 	if write {
 		line := databaseErrorLine(why)
 		defer delete(line)
-		logAfterRepeats(leftOut, "[Database] A statement failed: %s", line)
+		what := answered ? "A statement failed" : "A statement got no answer"
+		logAfterRepeats(leftOut, "[Database] %s: %s", what, line)
 	}
 	return databaseErrorResponse(strings.clone(DATABASE_STATEMENT_FAILED_MESSAGE))
 }
@@ -761,7 +782,7 @@ databaseExecuteListRoomMemberUserIDs :: proc(
 // Protocol 24: the sender must hold SendMessages in the room (database_room_permissions.odin),
 // plaintext or sealed; the ninth column says whether it does.
 //
-// Protocol 27 (attachments plan D1, D11, D20): $10..$14 list the message's attachments
+// Protocol 27 (attachments plan D1, D11, D20): $10..$16 list the message's attachments
 // (databaseAttachmentBindParams; all '' for none). A message with attachments needs AttachFiles
 // in the room too (tenth column) and every listed blob must qualify (bind_ok, the eleventh
 // column: the sender's, Ready, unbound, uploaded to this room, encrypted exactly when the
@@ -784,7 +805,8 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	DATABASE_ATTACHMENT_BIND_INPUT_OPEN_SQL + "$10" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL +
 	"$11" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$12" +
 	DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$13" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL +
-	"$14" + DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL +
+	"$14" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$15" +
+	DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL + "$16" + DATABASE_ATTACHMENT_BIND_INPUT_CLOSE_SQL +
 	"may_attach AS (SELECT (NOT EXISTS (SELECT 1 FROM bind_in) OR (mask & " +
 	DATABASE_ROOM_PERMISSION_ATTACH_FILES_SQL + ") <> 0) AS ok FROM perms), " +
 	DATABASE_ATTACHMENT_BIND_CHECK_OPEN_SQL + "$2" + DATABASE_ATTACHMENT_BIND_CHECK_SEALED_SQL +
@@ -877,6 +899,8 @@ databaseExecutePostRoomChatMessage :: proc(
 		transmute([^]byte)bindParams[2],
 		transmute([^]byte)bindParams[3],
 		transmute([^]byte)bindParams[4],
+		transmute([^]byte)bindParams[5],
+		transmute([^]byte)bindParams[6],
 	}
 	result := databaseExecParams(conn, DATABASE_POST_ROOM_CHAT_MESSAGE_SQL, params[:])
 	if result == nil {
