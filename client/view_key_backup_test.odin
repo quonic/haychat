@@ -292,8 +292,8 @@ testKeyBackupConfirmationShowsAddresses :: proc(t: ^testing.T) {
 	testing.expect(t, len(form.confirmation.contents.servers) == 0, "expected the backup gone")
 }
 
-// While the messages are written the page says what leaving it does. If they cannot be kept here, it
-// opens again with the reason at its start, and restores nothing before it was answered.
+// While the messages are written the page says what leaving it does. If they cannot be kept here,
+// it opens again with the reason at its start, and restores nothing before it was answered.
 @(test)
 testKeyBackupWithoutMessagesOnThePage :: proc(t: ^testing.T) {
 	state := State_initFromConfig(Config{})

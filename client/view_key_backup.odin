@@ -34,8 +34,8 @@ KEY_BACKUP_FIRST_RUN_INTRO ::
 	"contacts you verified."
 KEY_BACKUP_ADD_NOTE ::
 	"Nothing else changes: your keys, your servers and the contacts you have stay as they are " +
-	"here. Each message is checked against the contacts this computer knows, and people it has not " +
-	"met yet are looked up on the server. What was deleted here stays deleted."
+	"here. Each message is checked against the contacts this computer knows, and people it has " +
+	"not met yet are looked up on the server. What was deleted here stays deleted."
 KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
 	"You can restore the rest of the backup. HayChat then keeps no encrypted messages here until " +
 	"storage.key can be used again. Once it can, start HayChat again, open this backup once more " +

@@ -320,6 +320,142 @@ importTestSeal :: proc(
 	return message
 }
 
+// A picture's size (protocol 52) is part of the sealed bytes, so a picture gets the same space
+// whether its message came from the server, from this computer's files, or out of a backup.
+@(test)
+testMessageCacheImportKeepsAPicturesSize :: proc(t: ^testing.T) {
+	PICTURE :: "beach.png"
+	shownFile :: proc(files: [dynamic]MessageFile, changed: bool, what: string) -> MessageFile {
+		assert(len(files) == 1 && !changed, fmt.tprintf("%s: expected the file", what))
+		file := files[0]
+		file.name = strings.clone(file.name, context.temp_allocator)
+		file.mediaType = strings.clone(file.mediaType, context.temp_allocator)
+		return file
+	}
+	expectSame :: proc(t: ^testing.T, file, fromServer: MessageFile, what: string) {
+		testing.expectf(t, file == fromServer, "%s: got %v, not %v", what, file, fromServer)
+	}
+	expectSize :: proc(t: ^testing.T, file: MessageFile) {
+		testing.expect_value(t, [2]u16{file.width, file.height}, [2]u16{3024, 4032})
+		testing.expect_value(t, file.name, PICTURE)
+	}
+	upload :: proc(
+		sender: ^State,
+		serverID, roomID, peerUserID: int,
+	) -> (
+		blobID: common.AttachmentBlobID,
+		listed: common.AttachmentRef,
+	) {
+		blobID = sentTestUpload(sender, serverID, roomID, peerUserID, 0x71, PICTURE, true)
+		attachment := State_findUploadedAttachment(sender, serverID, blobID)
+		attachment.width, attachment.height = 3024, 4032
+		// The server never learns the size.
+		return blobID, {blobId = blobID, size = attachment.storedSize}
+	}
+
+	{
+		test: CacheTestDirect
+		cacheTestDirectInit(&test, "hc85_import_picture")
+		defer cacheTestDirectDeinit(&test)
+		bob := &test.bob
+		path := keyBackupTestJoin(test.root, "bob.hckeys")
+		blobID, listed := upload(&test.alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_BOB)
+		send, envelope, _ := dmTestSend(&test.alice, DM_E2EE_TEST_BOB, "the beach", blobID)
+		row := CacheTestRow {
+			id              = 100,
+			senderID        = DM_E2EE_TEST_ALICE,
+			clientMessageID = send.clientMessageID,
+			sealed          = envelope,
+			timestamp       = CACHE_TEST_TIME,
+			files           = {listed},
+		}
+		shown :: proc(bob: ^State, what: string) -> MessageFile {
+			entry := dmTestEntry(bob, DM_E2EE_TEST_ALICE, 100)
+			return shownFile(entry.files, entry.filesChanged, what)
+		}
+		cacheTestDirectPage(&test, {row})
+		cacheTestPump(bob)
+		fromServer := shown(bob, "direct, from the server")
+		expectSize(t, fromServer)
+		importTestExport(bob, path)
+
+		cacheTestStart(bob, test.root)
+		cacheTestDirectPage(&test, {row}, stripped = true)
+		cacheTestPump(bob)
+		expectSame(t, shown(bob, "direct, cached"), fromServer, "direct, cached")
+
+		importTestForget(bob, test.root)
+		importTestAdd(t, bob, path, {messages = 1})
+		cacheTestDirectPage(&test, {row}, stripped = true)
+		cacheTestPump(bob)
+		expectSame(t, shown(bob, "direct, added"), fromServer, "direct, added")
+	}
+
+	test: CacheTestRoom
+	cacheTestRoomInit(&test, "hc85_import_room_picture")
+	defer cacheTestRoomDeinit(&test)
+	alice, bob := &test.pair.alice, &test.pair.bob
+	path := keyBackupTestJoin(test.root, "bob.hckeys")
+	blobID, listed := upload(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM, 0)
+	testSetDraft(State_selectedRoomDraft(alice), "the beach")
+	blobIDs := [1]common.AttachmentBlobID{blobID}
+	assert(State_sendChannelChat(alice, attachments = blobIDs[:]), "expected the picture sent")
+	sent := roomChainTestLast(.SealedMessage)
+	sealed := slice.clone(sent.request.bytes, context.temp_allocator)
+	page :: proc(
+		bob: ^State,
+		clientMessageID: common.ClientMessageID,
+		sealed: []u8,
+		listed: common.AttachmentRef,
+		what: string,
+	) -> MessageFile {
+		State_messageCacheHistoryRequested(
+			bob,
+			ROOM_CHAIN_TEST_SERVER,
+			.Room,
+			ROOM_CHAIN_TEST_ROOM,
+			0,
+		)
+		event := ClientTransportRuntimeEvent {
+			kind     = .RoomHistoryReceived,
+			serverID = ROOM_CHAIN_TEST_SERVER,
+			roomID   = ROOM_CHAIN_TEST_ROOM,
+		}
+		message := common.StoredChatMessage {
+			id              = 102,
+			senderId        = ROOM_CHAIN_TEST_ALICE,
+			senderNickname  = strings.clone("alice"),
+			roomId          = ROOM_CHAIN_TEST_ROOM,
+			timestamp       = strings.clone(CACHE_TEST_TIME),
+			content         = strings.clone(""),
+			clientMessageId = clientMessageID,
+			sealed          = slice.clone(sealed),
+			attachments     = common.AttachmentRefs_clone({listed}),
+		}
+		append(&event.messages, message)
+		roomChainTestApply(bob, &event)
+		cacheTestPump(bob)
+		entry := roomChainTestEntry(bob, 102)
+		return shownFile(entry.files, entry.filesChanged, what)
+	}
+	clientMessageID := sent.request.clientMessageID
+	fromServer := page(bob, clientMessageID, sealed, listed, "room, from the server")
+	expectSize(t, fromServer)
+	importTestExport(bob, path)
+
+	cacheTestRoomRestart(&test)
+	cacheTestRoomSignIn(&test)
+	cached := page(bob, clientMessageID, nil, listed, "room, cached")
+	expectSame(t, cached, fromServer, "room, cached")
+
+	clear(&bob.e2ee[0].store.roomChains)
+	importTestForget(bob, test.root)
+	cacheTestRoomSignIn(&test)
+	importTestAdd(t, bob, path, {messages = 3, edits = 1})
+	added := page(bob, clientMessageID, nil, listed, "room, added")
+	expectSame(t, added, fromServer, "room, added")
+}
+
 // Records that somebody with the passphrase wrote. The writer's own word counts for nothing.
 @(test)
 testMessageCacheImportChecksDirectMessages :: proc(t: ^testing.T) {

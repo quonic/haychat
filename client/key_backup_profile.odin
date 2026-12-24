@@ -565,7 +565,7 @@ keyBackupMakeConfig :: proc(
 KeyBackupCacheChange :: enum u8 {
 	Keep, // The same account's
 	Empty, // Another account's: it goes, if there is one, and a new one begins
-	// Another account's too, but the new one has the backup's messages, which keyBackupStageMessages wrote
+	// Another account's too, but the new one has the backup's messages (keyBackupStageMessages)
 	Staged,
 }
 
