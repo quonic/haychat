@@ -4128,6 +4128,18 @@ RoomLogError :: enum u8 {
 	// Protocol 33 (#195): a server RemoveManager whose target is still a member (the server
 	// removes the member first).
 	ManagerStillMember,
+	// Format 2, several devices per account (common/room_log_devices.odin, #86). No client or
+	// server produces these yet.
+	FormatNotAllowed, // a format 1 entry after the first one of format 2
+	BadListNames, // more than DEVICE_LISTS_NAMED_MAX names, or not in ascending order
+	BadTargetList, // a list where none belongs, none where one must be, or two for the creator
+	SignedSetDevices, // only the server writes SetDevices
+	NoListAllowed, // an entry that names no list, signed by another key than the account key
+	UnknownDevice, // the signing device is on no list that the log names for the actor
+	RemovedDevice, // a list that the log names removes the signing device
+	UnknownList, // the caller has no list with a hash the entry names: fetch it and try again
+	BadList, // the list is not a valid one of the account the entry names it for
+	NoDeviceChange, // a SetDevices whose list has no device and no removal that the log lacks
 }
 
 ROOM_LOG_ENTRY_FORMAT :: u8(1)
@@ -4377,7 +4389,14 @@ RoomLogState_apply :: proc(
 ) {
 	managers: [ROOM_LOG_MANAGERS_MAX]RoomLogManager
 	entry = validateRoomLogEntry(state, data, ctx, managers[:]) or_return
+	RoomLogState_commit(state, entry, hashRoomLogEntry(data))
+	entry.settings.managers = nil
+	return entry, .None
+}
 
+// What a validated entry with this hash changes. The same for both formats.
+@(private)
+RoomLogState_commit :: proc(state: ^RoomLogState, entry: RoomLogEntry, hash: RoomLogHash) {
 	switch entry.action {
 	case .Create:
 		state.access = entry.settings.access
@@ -4407,9 +4426,7 @@ RoomLogState_apply :: proc(
 		state.identities[entry.actorUserID] = entry.actorIdentityKey
 	}
 	state.version = entry.version
-	state.headHash = hashRoomLogEntry(data)
-	entry.settings.managers = nil
-	return entry, .None
+	state.headHash = hash
 }
 
 // Replays a whole log (every entry from version 1, in order) and returns the state it proves.
@@ -4450,7 +4467,7 @@ replayRoomLog :: proc(
 	return state, .None, 0
 }
 
-@(private = "file")
+@(private)
 validateRoomLogEntry :: proc(
 	state: ^RoomLogState,
 	data: []u8,
@@ -4461,21 +4478,7 @@ validateRoomLogEntry :: proc(
 	err: RoomLogError,
 ) {
 	entry = decodeRoomLogEntry(data, managers) or_return
-	if entry.roomID != state.roomID {
-		return {}, .WrongRoom
-	}
-	if entry.version != state.version + 1 {
-		return {}, .VersionNotNext
-	}
-	if entry.prevHash != state.headHash {
-		return {}, .BadPrevHash
-	}
-	if state.version == 0 && entry.action != .Create {
-		return {}, .FirstEntryNotCreate
-	}
-	if state.version > 0 && entry.action == .Create {
-		return {}, .UnexpectedCreate
-	}
+	checkRoomLogEntryPosition(state, entry) or_return
 
 	// The signature. Only a Remove or (protocol 33, #195) a RemoveManager may be unsigned: the
 	// server's own entry, which carries no actor at all.
@@ -4506,11 +4509,46 @@ validateRoomLogEntry :: proc(
 		}
 	}
 
+	checkRoomLogEntryNames(state, entry, ctx) or_return
+	checkRoomLogEntryRules(state, entry) or_return
+	return entry, .None
+}
+
+// The checks below do not depend on the entry's format: room_log_devices.odin uses them for
+// format 2 as well.
+
+// The entry is the next one of this room's log.
+@(private)
+checkRoomLogEntryPosition :: proc(state: ^RoomLogState, entry: RoomLogEntry) -> RoomLogError {
+	if entry.roomID != state.roomID {
+		return .WrongRoom
+	}
+	if entry.version != state.version + 1 {
+		return .VersionNotNext
+	}
+	if entry.prevHash != state.headHash {
+		return .BadPrevHash
+	}
+	if state.version == 0 && entry.action != .Create {
+		return .FirstEntryNotCreate
+	}
+	if state.version > 0 && entry.action == .Create {
+		return .UnexpectedCreate
+	}
+	return .None
+}
+
+@(private)
+checkRoomLogEntryNames :: proc(
+	state: ^RoomLogState,
+	entry: RoomLogEntry,
+	ctx: RoomLogContext,
+) -> RoomLogError {
 	// Every identity key the entry names must agree with the log so far, with the client's pins
 	// and with the entry's other mentions of the same user.
 	named: [ROOM_LOG_MANAGERS_MAX + 2]RoomLogManager
 	namedCount := 0
-	if signed {
+	if entry.actorUserID != 0 {
 		named[namedCount] = {entry.actorUserID, entry.actorIdentityKey}
 		namedCount += 1
 	}
@@ -4527,28 +4565,34 @@ validateRoomLogEntry :: proc(
 	for mention, index in named[:namedCount] {
 		for earlier in named[:index] {
 			if earlier.userID == mention.userID && earlier.identityKey != mention.identityKey {
-				return {}, .IdentityKeyMismatch
+				return .IdentityKeyMismatch
 			}
 		}
 		if known, found := state.identities[mention.userID]; found {
 			if known != mention.identityKey {
-				return {}, .IdentityKeyMismatch
+				return .IdentityKeyMismatch
 			}
 		}
 		if ctx.lookupPin != nil {
 			pin, pinned := ctx.lookupPin(ctx.pinUserData, mention.userID)
 			if pinned && pin != mention.identityKey {
-				return {}, .PinMismatch
+				return .PinMismatch
 			}
 		}
 	}
+	return .None
+}
 
+// Who may do what, for the seven actions of RoomLogAction.
+@(private)
+checkRoomLogEntryRules :: proc(state: ^RoomLogState, entry: RoomLogEntry) -> RoomLogError {
+	signed := entry.actorUserID != 0
 	actorIsManager := signed && entry.actorUserID in state.managers
 	actorIsMember := signed && entry.actorUserID in state.members
 	switch entry.action {
 	case .Create:
 		if entry.targetUserID != entry.actorUserID {
-			return {}, .CreatorNotTarget
+			return .CreatorNotTarget
 		}
 		creatorListed := false
 		for manager in entry.settings.managers {
@@ -4557,41 +4601,41 @@ validateRoomLogEntry :: proc(
 			}
 		}
 		if !creatorListed {
-			return {}, .CreatorNotManager
+			return .CreatorNotManager
 		}
 	case .Add:
 		if entry.targetUserID in state.members {
-			return {}, .AlreadyMember
+			return .AlreadyMember
 		}
 		if !actorIsManager && !(state.access == .MemberInvite && actorIsMember) {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if len(state.members) >= ENCRYPTED_ROOM_MEMBERS_MAX {
-			return {}, .RoomFull
+			return .RoomFull
 		}
 	case .Remove:
 		if signed && !actorIsManager {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if entry.targetUserID not_in state.members {
-			return {}, .NotMember
+			return .NotMember
 		}
 	case .AddManager:
 		if !actorIsManager {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if entry.targetUserID in state.managers {
-			return {}, .AlreadyManager
+			return .AlreadyManager
 		}
 		if len(state.managers) >= ROOM_LOG_MANAGERS_MAX {
-			return {}, .TooManyManagers
+			return .TooManyManagers
 		}
 	case .RemoveManager:
 		if signed && !actorIsManager {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if entry.targetUserID not_in state.managers {
-			return {}, .NotManager
+			return .NotManager
 		}
 		if !signed {
 			// Protocol 33 (#195): the server's RemoveManager (a ban) only of an account it has
@@ -4599,31 +4643,31 @@ validateRoomLogEntry :: proc(
 			// may leave the room with no manager: nothing can then add members (Admin invite),
 			// change the managers or the access, and members still talk.
 			if entry.targetUserID in state.members {
-				return {}, .ManagerStillMember
+				return .ManagerStillMember
 			}
 		} else if len(state.managers) == 1 && len(state.members) > 0 {
-			return {}, .LastManager
+			return .LastManager
 		}
 	case .Leave:
 		if entry.actorUserID != entry.targetUserID {
-			return {}, .LeaveNotSelf
+			return .LeaveNotSelf
 		}
 		if entry.targetUserID not_in state.members {
-			return {}, .NotMember
+			return .NotMember
 		}
 	case .SetAccess:
 		if !actorIsManager {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if entry.settings.historyVisibility != state.historyVisibility {
-			return {}, .HistoryVisibilityChanged
+			return .HistoryVisibilityChanged
 		}
 	}
-	return entry, .None
+	return .None
 }
 
 // The structural rules shared by the encoder and the decoder.
-@(private = "file")
+@(private)
 checkRoomLogEntryShape :: proc(entry: RoomLogEntry) -> RoomLogError {
 	if entry.action < .Create || entry.action > .SetAccess {
 		return .UnknownAction
@@ -5032,7 +5076,7 @@ verifyWithDomain :: proc(
 	return .None
 }
 
-@(private = "file")
+@(private)
 bytesCompare :: proc(a, b: []u8) -> int {
 	for index in 0 ..< min(len(a), len(b)) {
 		if a[index] != b[index] {
@@ -5044,24 +5088,24 @@ bytesCompare :: proc(a, b: []u8) -> int {
 
 // A cursor over a buffer whose size the caller has already checked; writes are unchecked
 // beyond the slice bounds check.
-@(private = "file")
+@(private)
 E2EEWriter :: struct {
 	buffer: []u8,
 	offset: int,
 }
 
-@(private = "file")
+@(private)
 e2eeWriter :: proc(buffer: []u8) -> E2EEWriter {
 	return E2EEWriter{buffer = buffer}
 }
 
-@(private = "file")
+@(private)
 e2eeWriteU8 :: proc(writer: ^E2EEWriter, value: u8) {
 	writer.buffer[writer.offset] = value
 	writer.offset += 1
 }
 
-@(private = "file")
+@(private)
 e2eeWriteU16 :: proc(writer: ^E2EEWriter, value: u16) {
 	endian.unchecked_put_u16le(writer.buffer[writer.offset:writer.offset + 2], value)
 	writer.offset += 2
@@ -5073,24 +5117,24 @@ e2eeWriteU32 :: proc(writer: ^E2EEWriter, value: u32) {
 	writer.offset += 4
 }
 
-@(private = "file")
+@(private)
 e2eeWriteU64 :: proc(writer: ^E2EEWriter, value: u64) {
 	endian.unchecked_put_u64le(writer.buffer[writer.offset:writer.offset + 8], value)
 	writer.offset += 8
 }
 
-@(private = "file")
+@(private)
 e2eeWriteInt :: proc(writer: ^E2EEWriter, value: int) {
 	e2eeWriteU64(writer, u64(i64(value)))
 }
 
-@(private = "file")
+@(private)
 e2eeWriteBytes :: proc(writer: ^E2EEWriter, bytes: []u8) {
 	copy(writer.buffer[writer.offset:writer.offset + len(bytes)], bytes)
 	writer.offset += len(bytes)
 }
 
-@(private = "file")
+@(private)
 e2eeWriteString :: proc(writer: ^E2EEWriter, text: string) {
 	copy(writer.buffer[writer.offset:writer.offset + len(text)], text)
 	writer.offset += len(text)
@@ -5098,7 +5142,7 @@ e2eeWriteString :: proc(writer: ^E2EEWriter, text: string) {
 
 // A cursor that records a short read in failed and returns zeros from then on, so a decoder
 // can read every field and check once.
-@(private = "file")
+@(private)
 E2EEReader :: struct {
 	data:   []u8,
 	offset: int,
@@ -5108,12 +5152,12 @@ E2EEReader :: struct {
 @(private = "file", rodata)
 E2EE_READER_ZEROS: [64]u8
 
-@(private = "file")
+@(private)
 e2eeReader :: proc(data: []u8) -> E2EEReader {
 	return E2EEReader{data = data}
 }
 
-@(private = "file")
+@(private)
 e2eeReadBytes :: proc(reader: ^E2EEReader, count: int) -> []u8 {
 	if reader.failed || len(reader.data) - reader.offset < count {
 		reader.failed = true
@@ -5125,7 +5169,7 @@ e2eeReadBytes :: proc(reader: ^E2EEReader, count: int) -> []u8 {
 	return bytes
 }
 
-@(private = "file")
+@(private)
 e2eeReadU8 :: proc(reader: ^E2EEReader) -> u8 {
 	return e2eeReadBytes(reader, 1)[0]
 }
@@ -5135,12 +5179,12 @@ e2eeReadU32 :: proc(reader: ^E2EEReader) -> u32 {
 	return endian.unchecked_get_u32le(e2eeReadBytes(reader, 4))
 }
 
-@(private = "file")
+@(private)
 e2eeReadU64 :: proc(reader: ^E2EEReader) -> u64 {
 	return endian.unchecked_get_u64le(e2eeReadBytes(reader, 8))
 }
 
-@(private = "file")
+@(private)
 e2eeReadInt :: proc(reader: ^E2EEReader) -> int {
 	return int(i64(e2eeReadU64(reader)))
 }

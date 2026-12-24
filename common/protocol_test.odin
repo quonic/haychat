@@ -292,15 +292,24 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		int(RoomLogError.Truncated) == 3 &&
 		int(RoomLogError.VersionNotNext) == 18 &&
 		int(RoomLogError.BadSignature) == 25 &&
-		int(RoomLogError.Rollback) == 41,
+		int(RoomLogError.Rollback) == 41 &&
+		int(RoomLogError.ManagerStillMember) == 42 &&
+		int(RoomLogError.FormatNotAllowed) == 43 &&
+		int(RoomLogError.NoDeviceChange) == 52 &&
+		len(RoomLogError) == 53,
 		fmt.tprintf(
 			"expected RoomLogError None 0, Truncated 3, VersionNotNext 18, BadSignature 25, " +
-			"Rollback 41, got %d, %d, %d, %d, %d",
+			"Rollback 41, ManagerStillMember 42, FormatNotAllowed 43, NoDeviceChange 52 and " +
+			"53 values, got %d, %d, %d, %d, %d, %d, %d, %d and %d",
 			int(RoomLogError.None),
 			int(RoomLogError.Truncated),
 			int(RoomLogError.VersionNotNext),
 			int(RoomLogError.BadSignature),
 			int(RoomLogError.Rollback),
+			int(RoomLogError.ManagerStillMember),
+			int(RoomLogError.FormatNotAllowed),
+			int(RoomLogError.NoDeviceChange),
+			len(RoomLogError),
 		),
 	)
 	assert(
