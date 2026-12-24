@@ -36,7 +36,11 @@ databaseSQLTestCreateUser :: proc(conn: pg.Conn, nickname: string) -> int {
 	assert(keyOK, "expected test identity key generation to succeed")
 	response := databaseExecuteRequest(
 		conn,
-		common.DatabaseUserIdentityRequest{nickname = nickname, publicKey = publicKey},
+		common.DatabaseUserIdentityRequest {
+			nickname = nickname,
+			publicKey = publicKey,
+			deviceKey = common.DevicePublicKeyBytes(publicKey),
+		},
 	)
 	defer IPC__database_query_response_deinit(response)
 	identity, identityOK := response.result.(common.DatabaseUserIdentityResult)

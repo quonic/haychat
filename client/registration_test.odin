@@ -179,7 +179,7 @@ testRegistrationRequiredActivatesTheTransportAndSendsRegistering :: proc(t: ^tes
 	defer delete(outer.payload)
 	authRequest: common.ClientAuthRequestPayload
 	assert(cbor.unmarshal(outer.payload, &authRequest) == nil, "expected an auth request")
-	testing.expect(t, authRequest.registering, "expected ClientAuthRequest.registering set")
+	testing.expect(t, authRequest.claims.registering, "expected the claim registering set")
 
 	// The sealed notice activates the transport exactly as ServerAuthSuccess would.
 	keys := common.DirectionalTransportKeys {

@@ -820,6 +820,14 @@ ClientServerTransport_sendENetPacket :: proc(
 	return true
 }
 
+// The key this device signs in with (protocol 50, #86). Until the client can be a device of an
+// account that has others, that is the account key.
+ClientServerTransport_deviceKey :: proc(
+	transport: ClientServerTransport,
+) -> common.DevicePublicKeyBytes {
+	return common.DevicePublicKeyBytes(transport.clientIdentityPublicKey)
+}
+
 ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) -> ([]u8, bool) {
 	transport.pendingKeysReady = false
 	transport.transport.phase = .ClientHelloSent
@@ -827,7 +835,7 @@ ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) 
 	clientHello := common.ClientHello {
 		version                  = common.protocolVersion,
 		nickname                 = transport.nickname,
-		clientIdentityPublicKey  = transport.clientIdentityPublicKey,
+		clientDeviceKey          = ClientServerTransport_deviceKey(transport^),
 		clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
 		clientKemPublicKey       = transport.clientKemPublicKey,
 	}
@@ -873,7 +881,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		clientHello := common.ClientHello {
 			version                  = common.protocolVersion,
 			nickname                 = transport.nickname,
-			clientIdentityPublicKey  = transport.clientIdentityPublicKey,
+			clientDeviceKey          = ClientServerTransport_deviceKey(transport^),
 			clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
 			clientKemPublicKey       = transport.clientKemPublicKey,
 		}
@@ -920,12 +928,19 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			transport.sessionID,
 			transport.authChallenge,
 			transport.nickname,
-			transport.clientIdentityPublicKey,
+			ClientServerTransport_deviceKey(transport^),
 			transport.clientEphemeralPublicKey,
 			transport.clientKemPublicKey,
 			transport.serverIdentityPublicKey,
 			transport.serverEphemeralPublicKey,
 			transport.serverKemCiphertext,
+			// renameAccount: this client is the account's only device, so the account has the name
+			// that is set here.
+			common.ClientSignInClaims {
+				accountKey = transport.clientIdentityPublicKey,
+				registering = transport.registering,
+				renameAccount = true,
+			},
 		)
 		clientAuthRequest, clientAuthRequestOK := common.signClientAuthRequest(
 			transport.clientIdentityPrivateKey,
@@ -935,8 +950,6 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			ClientServerTransport_fail(transport, "failed to sign auth request")
 			return result, false
 		}
-		// Protocol 25 (D12): ask to sign up with an invite code even on an Open server.
-		clientAuthRequest.registering = transport.registering
 
 		// Both secrets, then both private keys are gone: nothing after this needs them.
 		sharedSecret, sharedSecretOK := common.deriveSharedSecret(
@@ -958,7 +971,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		serverHelloProof := common.buildServerHelloProof(
 			transport.sessionID,
 			transport.nickname,
-			transport.clientIdentityPublicKey,
+			ClientServerTransport_deviceKey(transport^),
 			transport.clientEphemeralPublicKey,
 			transport.clientKemPublicKey,
 			transport.serverIdentityPublicKey,
@@ -1095,6 +1108,23 @@ ClientServerTransport_handleSignInAnswer :: proc(
 			return result, false
 		}
 		ClientServerTransport_fail(transport, authFailure.message)
+		return result, false
+
+	case .ServerDeviceRefused:
+		// Protocol 50 (#86). The lists are not looked at yet.
+		refused: common.ServerDeviceRefusedPayload
+		decodeErr := cbor.unmarshal(innerPacket.payload, &refused)
+		defer common.ServerDeviceRefusedPayload_deinit(&refused)
+		if decodeErr != nil {
+			ClientServerTransport_fail(transport, "invalid device refusal payload")
+			return result, false
+		}
+		ClientServerTransport_fail(transport, common.deviceRefusalMessage(refused.refusal))
+		return result, false
+
+	case .ServerDeviceListRequired:
+		// Protocol 50 (#86). A client that signs in with the account key has no list to send.
+		ClientServerTransport_fail(transport, common.deviceRefusalMessage(.NotListed))
 		return result, false
 
 	case .ServerProtocolError:
@@ -1382,10 +1412,11 @@ ClientServerTransport_requestUserList :: proc(transport: ^ClientServerTransport)
 	)
 }
 
-// Account encryption keys (protocol 16): this profile's bundle, once per session.
+// Account encryption keys (protocol 16): this device's bundle for this server (version 3 since
+// protocol 50, #86), once per session.
 ClientServerTransport_publishEncryptionKey :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
 	return ClientServerTransport_sendEncryptedRuntimeMessage(
 		transport,
@@ -1393,9 +1424,10 @@ ClientServerTransport_publishEncryptionKey :: proc(
 		common.ClientPublishEncryptionKeyPayload {
 			encryptionPublicKey = bundle.encryptionPublicKey,
 			createdAt = bundle.createdAt,
-			signature = bundle.signature,
+			signature = bundle.signed.signature,
 			kemAlgorithm = bundle.kemAlgorithm,
 			kemPublicKey = bundle.kemPublicKey,
+			deviceLists = bundle.signed.lists,
 		},
 	)
 }
@@ -2741,6 +2773,8 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				),
 				true
 		}
+		// This client has no device lists yet (#86).
+		common.userDeviceListsDelete(&payload.deviceLists)
 		return ClientTransportRuntimeEvent {
 				kind = .UserKeysReceived,
 				serverID = transport.serverID,

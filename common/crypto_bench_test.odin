@@ -380,7 +380,7 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 	clientHello := ClientHello {
 		version                  = protocolVersion,
 		nickname                 = CRYPTO_BENCH_NICKNAME,
-		clientIdentityPublicKey  = clientIdentityPublic,
+		clientDeviceKey          = DevicePublicKeyBytes(clientIdentityPublic),
 		clientEphemeralPublicKey = clientEphemeralPublic,
 		clientKemPublicKey       = clientKemPublic,
 	}
@@ -411,7 +411,7 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 	serverProof := buildServerHelloProof(
 		sessionID,
 		received.nickname,
-		received.clientIdentityPublicKey,
+		received.clientDeviceKey,
 		received.clientEphemeralPublicKey,
 		received.clientKemPublicKey,
 		fixture.serverPublic,
@@ -451,12 +451,13 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 		challengeSeen.sessionID,
 		challengeSeen.challenge,
 		clientHello.nickname,
-		clientIdentityPublic,
+		clientHello.clientDeviceKey,
 		clientEphemeralPublic,
 		clientKemPublic,
 		clientSeen.serverIdentityPublicKey,
 		clientSeen.serverEphemeralPublicKey,
 		clientSeen.serverKemCiphertext,
+		ClientSignInClaims{accountKey = clientIdentityPublic},
 	)
 	authRequest, authOK := signClientAuthRequest(clientIdentityPrivate, clientProof)
 	assert(authOK, "expected a signed auth request")
@@ -474,7 +475,7 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 		buildServerHelloProof(
 			challengeSeen.sessionID,
 			clientHello.nickname,
-			clientIdentityPublic,
+			clientHello.clientDeviceKey,
 			clientEphemeralPublic,
 			clientKemPublic,
 			clientSeen.serverIdentityPublicKey,
@@ -509,16 +510,17 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 		sessionID,
 		challenge,
 		received.nickname,
-		received.clientIdentityPublicKey,
+		received.clientDeviceKey,
 		received.clientEphemeralPublicKey,
 		received.clientKemPublicKey,
 		fixture.serverPublic,
 		serverEphemeralPublic,
 		serverKemCiphertext,
+		authSeen.claims,
 	)
 	assert(
 		verifyClientAuthRequestSignature(
-			received.clientIdentityPublicKey,
+			received.clientDeviceKey,
 			serverClientProof,
 			authSeen,
 		),
@@ -1350,8 +1352,8 @@ cryptoBenchHistoryOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRo
 // ── Encoded sizes (7.3, in CI) ────────────────────────────────────
 
 // Protocol 39: the bundle v2 payloads (v1: 146 and 206 bytes).
-CRYPTO_SIZE_PUBLISH_V2 :: 1360
-CRYPTO_SIZE_USER_KEY_BUNDLE_V2 :: 1420
+CRYPTO_SIZE_PUBLISH_V2 :: 1455
+CRYPTO_SIZE_USER_KEY_BUNDLE_V2 :: 1549
 
 // One pinned size: what was measured and what this layout must produce.
 @(private = "file")
@@ -1386,7 +1388,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 	hello := ClientHello {
 		version                  = protocolVersion,
 		nickname                 = CRYPTO_BENCH_NICKNAME,
-		clientIdentityPublicKey  = fixture.identityPublic[0],
+		clientDeviceKey          = DevicePublicKeyBytes(fixture.identityPublic[0]),
 		clientEphemeralPublicKey = ephemeralPublic,
 		clientKemPublicKey       = kemPublic,
 	}
@@ -1396,7 +1398,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 		serverEphemeralPublicKey = ephemeralPublic,
 		serverKemCiphertext      = kemCiphertext,
 	}
-	append(&checks, cryptoSizePacket("ClientHello packet", .ClientHello, hello, 1380))
+	append(&checks, cryptoSizePacket("ClientHello packet", .ClientHello, hello, 1372))
 	append(&checks, cryptoSizePacket("ServerHello packet", .ServerHello, serverHello, 1368))
 	append(
 		&checks,
@@ -1413,7 +1415,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 			"ClientAuthRequest packet",
 			.ClientAuthRequest,
 			ClientAuthRequestPayload{},
-			141,
+			209,
 		),
 	)
 

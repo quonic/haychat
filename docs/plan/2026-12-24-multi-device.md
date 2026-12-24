@@ -1,7 +1,8 @@
 # HayChat: several devices per account (2026-12-24)
 
-> **Status (2026-12-24).** Design for #86, revised after three reviews. MD1 is built: the formats
-> and rules are in `common/`, and nothing uses them yet. **No question is open:** the maintainer has
+> **Status (2026-12-24).** Design for #86, revised after three reviews. Built: MD1 (the
+> formats and rules, in `common/`) and the server's part of MD2 (sections 5.3 and 6, protocol 50),
+> which refuses a second device until MD5 (D36). **No question is open:** the maintainer has
 > answered the last seven, and section 15.3 records the answers. Two
 > things were decided earlier: several devices come before the weekly key change (section 13.1), and
 > adding a computer with a typed code and a separate transfer of old messages are left for later
@@ -562,9 +563,20 @@ A list with an *earlier* time for a known device is therefore something new: it 
 change which five come first. Only the account's owner can make one. An account that has used up 64
 devices can remove devices, but not add any.
 
+**The five in a room can be others.** A member log takes no list that only changes times (section
+8.1). So if an account has more than five active devices, and a list later gives one of them an
+earlier `addedAt`, the server's five and the five that count in the log can differ. The device that
+moved up can then sign in, but in that room it gets no wraps and what it writes is not accepted,
+until one of the others is removed: that is a removal, so the log hears of it. The way out is what
+the user was told to do in the first place, "Remove one first".
+
 **Who may bring a list.** Any signed-in client, for any account it can see. The list is signed, so
 it does not matter who carries it. A contact who learned of a removal on one server thereby tells
-the next one. Limit: 10 a minute per session.
+the next one. Limit: 10 a minute per session. A ban changes nothing about that: contacts can still
+write to a banned account, so they must hear of a device that it removed. After such a removal they
+can no longer write to it until the ban ends, because the bundles of its other devices do not name
+the removal and are deleted, and a banned account publishes no new ones. What a banned account could
+do beyond that (publish a bundle, confirm a sign-in number) changes nothing.
 
 ### 5.4 What a device signs (D14)
 
@@ -622,8 +634,9 @@ number of the list instead of its hash**: see the table in section 1.3.
 
 A signed message names a list the client does not have. Then, for that account:
 
-1. It asks the server (`ClientFetchUserKeys`; the answer now contains all lists the client has not
-   named as known, and the bundles of all active devices).
+1. It asks the server (`ClientFetchUserKeys`; the answer now contains the bundles of all active
+   devices, the lists that these name and the account's newest ones). `ClientFetchDeviceLists` asks
+   for lists by name.
 2. Until the list is there, it **encrypts nothing** for the account. Messages wait in the queue as
    they do for a pending key today.
 3. It shows **nothing new from** that account either, except the row with "Waiting for this person's
@@ -646,8 +659,9 @@ after every restart, and on every server. Therefore:
 
 - The removal is checked before the names (section 18.4). Bob's client does not ask for the lists
   that a removed device names, and does not wait for them.
-- The client keeps, with every name it waits for, the devices that gave it. The wait for a name ends
-  when the list is there, **or when all of these devices are known to be removed.** The thief may
+- The client keeps, with every name it waits for, the devices that gave it, and the key store saves
+  both. The wait survives a restart, so without the devices nobody could end it afterwards. The wait
+  for a name ends when the list is there, **or when all of these devices are known to be removed.** The thief may
   have sent such a message before Bob heard of the removal.
 - *What this gives up:* the laptop may have named a real list before it was stolen, and Bob then no
   longer waits for that one. If it contains another removal, he hears of that from the next device
@@ -670,8 +684,9 @@ afterwards." A message that the client had already shown before stays as it was.
 ### 5.6 What contacts keep and see (D11, D12)
 
 The key store gets a new format. A pin holds the account key, "verified", the merged devices, the
-newest lists and those that a current bundle names (section 10.5), the hashes of the others, and per
-device the hash of its ML-KEM key, as today. What a client learns on one server it uses on all:
+newest lists and those that a current bundle names (section 10.5), the names of the others, the
+names it waits for with the devices that gave them (section 5.5), and per device the hash of its
+ML-KEM key, as today. What a client learns on one server it uses on all:
 lists belong to the account key, which is the same everywhere.
 
 - **A renewed encryption key** of a device on the list replaces the old one in the pin, without a
@@ -712,7 +727,9 @@ SHA-256("haychat-e2ee-key-digest-v2" || account key
 It covers the merged entries and not the lists' hashes. Two sides that know the same devices through
 different lists therefore agree. A sign-in costs as much as now, and one comparison finds a new
 device, a removal or a renewed key. As today, the digest only decides whether to fetch, and proves
-nothing.
+nothing. It covers `createdAt`, which the answer no longer names, since there is one for each
+device. So a bundle with the same keys that was signed again, for instance after a restored backup,
+costs each contact one fetch. The contact then keeps the new `createdAt` and says nothing.
 
 ## 6. Sign-in and the server
 
@@ -721,24 +738,30 @@ nothing.
 | Step | Today | New |
 | --- | --- | --- |
 | `ClientHello` | Identity key | The **device key**. On a one-device account it is the same key. |
-| `ClientAuthRequest` | Signature, `registering` | Also the account key, the client's newest list hashes and the sign-in number (section 10.1), all under the signature |
+| `ClientAuthRequest` | Signature, `registering` | Also the account key and `renameAccount` (below), all under the device's signature, `registering` too |
 | Server | Looks up `users.public_key` | Looks up the account by the account key, then the device |
+
+`ClientAuthRequest` is readable on the network (#290), so nothing more is in it. The first draft had
+the names of the client's newest lists and the sign-in number there as well. Both would tell an
+observer something: that an account has several devices, when one was added or removed, and how
+often this one signs in. They are exchanged after the sign-in instead, sealed.
 
 What the server answers:
 
-- **Known, active device:** `ServerAuthSuccess`, with the hashes of the account's newest lists on
-  the server. Client and server then send each other the lists they lack.
-- **A device key it does not know for this account:** `ServerDeviceListRequired`, in the clear like
-  `ServerRegistrationRequired` today. **The answer is the same whether the account exists or not.**
-  Both sides switch to the encrypted transport, and the session may send only its lists. If they are
+- **Known, active device:** `ServerAuthSuccess`, with the names of the account's newest lists on
+  the server and the sign-in number (section 10.1). Client and server then send each other the lists
+  they lack.
+- **A device key it does not know for this account:** `ServerDeviceListRequired`, sealed like every
+  answer to a sign-in since protocol 46 (#290). **The answer is the same whether the account exists
+  or not.** The session may send only its lists. If they are
   valid and the device is active in them, it goes on: a known account is signed in, an unknown one
   goes to registration. Otherwise there is one refusal for every case. The only exception: if a
   valid list of a known account would make a sixth active device, the refusal contains the account's
   lists (section 11.1). Only the holder of the account key can get that far. This is how a restored
   backup, a copy that became a device and a server that was offline during a change all get in, with
   no special path.
-- **Removed device:** both sides switch to the encrypted transport, the server sends
-  `ServerDeviceRemoved` with the lists that say so, and closes. The client checks them, shows "This
+- **Removed device:** `ServerDeviceRefused` with the reason and the lists that say so, sealed, and
+  the server closes. The client checks them, shows "This
   device was removed from the account" and does not try again, as after a ban. Only the holder of
   that device's private key gets this answer.
 - **Unknown account, and the device key is the account key:** registration as today. An invite code
@@ -746,6 +769,21 @@ What the server answers:
 
 So nobody can find out with a public key alone whether an account exists on a server. Today that
 needs the private key, and it stays that way.
+
+**Lists that a session brings are stored before the server decides about its device,** also if the
+device is then not let in. This is on purpose, and harmless. Only the account key can have signed
+them, so whoever carries them says nothing of their own (section 5.3), and a removal among them has
+to count at once. A device that stays unknown gets the same answer as without them. For an account
+that does not exist, there is nothing to store them with: they are stored with the new account, in
+the same transaction, and the *stored* lists decide whether this device belongs to it. If it does
+not, because the lists together name more than 64 devices, the account is not made.
+
+**The length of the answer shows something** (#290). It is sealed, but `ServerAuthSuccess` is longer
+than `ServerDeviceListRequired` or `ServerDeviceRefused`. So whoever watches the network can tell
+"this server knows this device" from "it does not, or it refuses it". They can already tell a
+sign-in that succeeded from one that failed, by its length and by what follows. New is only that
+they notice when a computer is new to its account. They do not learn how many devices there are.
+Hiding it needs answers of one size, which belongs to #290's second step.
 
 `HAYCHAT_ADMIN_PUBLIC_KEY` stays an account key. The operator changes nothing.
 
@@ -766,13 +804,31 @@ session: at most 64 of them on the server (`REGISTERING_SESSIONS_MAX`,
 `HAYCHAT_REGISTRATION_IP_*`). The handshake limit (#258) applies before that. It may send at most 3
 packets with lists and is closed after one minute.
 
+That has a price. An unknown device that says nothing keeps one of the 64 places for 60 seconds, and
+making one needs no more than a fresh key pair. Somebody with many addresses can fill all places,
+and then nobody new can register, and no new device can sign in, until they stop. Devices that the
+server knows are not affected. The same is possible today on a server that needs an invite code,
+where a silent session keeps its place for 10 minutes. The limits per address are what stops it.
+
 F0 limits how often an account may publish a *changed* key bundle: 10 at once, then one a minute
-(PR #279, 7.1). From MD2 on the server remembers the last bundle per device. The allowance stays per
-account, which is enough for five devices.
+(PR #279, 7.1). **From MD2 on this counts per device,** in one place for both ways to publish. Per
+account it would not be enough: after a removal every remaining device has to publish new keys at
+once, and two removals in a row could use up the ten and leave a device without a bundle. For the
+same reason a publish that a removal forces costs nothing, and neither does one that is not stored:
+the account's other devices can send a device's old bundles too.
+
+A sign-in number can be confirmed once in a session, since each confirmation is a write. Lists can
+be fetched 60 times at once and then once a second.
 
 ### 6.3 The migration
 
-Sketch, as tried (section 1.3). `key_id` is F0's column.
+Sketch, as tried (section 1.3). `key_id` is F0's column. What MD2 merged is the migration `devices`
+in `server/database_migrations.odin`. It differs in a few points:
+times are `NUMERIC(20, 0)` with 0 for "not removed", because a list's times are 64-bit numbers
+without a sign and a `BIGINT` would refuse the upper half of them; the number that a device has
+confirmed is `sign_in_confirmed`; a stored key that is not 32 bytes long gets no device, so that a
+damaged row cannot stop the server's start; and a tag does not have to be unique, since merged
+lists may contain a pair (section 5.2).
 
 ```sql
 CREATE TABLE user_devices (
@@ -805,14 +861,23 @@ CREATE UNIQUE INDEX user_encryption_keys_named ON user_encryption_keys (user_id,
   lists are the truth, and only they are given to clients.
 - **One key belongs to one device.** F0's name says which key pair a wrap is for, not which device,
   and that is right: when an account is locked, the computer gets a new device key and keeps its
-  encryption key (section 4.2), and every wrap and every contact's pin stays good. With the device
-  key in the name, all of them would be outdated at that moment. In return two active devices of an
-  account must not have the same key. No client does that: a copy makes new keys when it becomes a
-  device, and so does a restored backup (sections 10.2 and 10.4). The server refuses a bundle whose
-  key another device of the account has now ("This encryption key belongs to another device"), and
-  the client makes a new one. Whoever seals and finds two devices with one key makes one wrap for
-  both: F0's envelope refuses a pair twice, and one member could otherwise stop everybody's
-  envelopes in a room.
+  encryption key (section 4.2), and every wrap stays good, and so do the *keys* in every contact's
+  pin. With the device key in the name, all of them would be outdated at that moment. In return two
+  active devices of an account must not have the same key. No client does that: a copy makes new
+  keys when it becomes a device, and so does a restored backup (sections 10.2 and 10.4). The server
+  refuses a bundle whose key another **active** device of the account has now ("This encryption key
+  belongs to another device"), and the client makes a new one. It also refuses other keys than the
+  device has if they are not newer by `createdAt`, as contacts do (section 5.6). Otherwise another
+  device of the account could bring back an old bundle, and nobody could write to the device.
+  Whoever seals and finds two devices with one key makes one wrap for both: F0's envelope refuses a
+  pair twice, and one member could otherwise stop everybody's envelopes in a room.
+- **Locking needs the new bundle at once.** The bundle that contacts have at that moment is signed
+  by the account key, which the locking list removes as a device. A contact who learns of the list
+  can no longer use it, and encrypts nothing for the account until it has the bundle that the new
+  device key signed for the same encryption key. So the client sends both in one packet
+  (`ClientStoreDeviceLists` with `bundle`), and the server stores the list and then the bundle in one
+  transaction. The other way round it would refuse the bundle, because the account key's device still
+  had the key. The packet has to contain every list that the bundle names.
 - **Storing a list** is one transaction: insert the list, add its devices, set `removed_at` where it
   was empty, and never clear it. For a removed device it deletes the key bundle. For every encrypted
   room it writes `SetDevices` (section 8.1), the way a ban removes an account from its rooms today
@@ -840,9 +905,10 @@ CREATE UNIQUE INDEX user_encryption_keys_named ON user_encryption_keys (user_id,
   most 16 names. These are old keys it holds for opening only: the key that all copies of a profile
   shared before MD5 (section 10.5), or the keys from a backup. The names are already known to the
   server.
-- **PR #279's marks** have a `device_id` that is 0 until now. MD2's migration empties both tables
-  and adds the foreign key, and the clients report their marks again (its section 6.2 has the
-  reason).
+- **PR #279's marks** have a `device_id` that is 0 until now. Whichever comes later empties both
+  tables and adds the foreign key, and the clients report their marks again (its section 6.2 has the
+  reason). F1 was not merged when MD2 was built, so that is F1's: its table can refer to
+  `user_devices` from the start.
 - **`last_seen_on` is a date without a time.** The user's own device list shows it. More would be a
   log of when somebody uses which computer.
 - The account's own rows and everything that refers to `users.id` stay as they are.
@@ -961,13 +1027,21 @@ everybody, **which devices** count. A new kind of entry does that:
 - `ServerRoomLog` brings the lists that its entries name, so the log can be checked in one go.
 - **How often?** Only a list that says something new: it has a device that the log lacks for this
   account, or a removal that the log lacks. **Any other `SetDevices` is invalid,** for everybody who
-  reads the log. Without this rule the server could repeat one list for ever, and each time
+  reads the log (what that means for more than five active devices is in section 5.3). Without this rule the server could repeat one list for ever, and each time
   everybody would need new keys. It has to be there from the first entry on: added later, it would
   make stored logs invalid. Other *times* for known devices say nothing new. Nor does an account's
   first list if it has only the account key, which is the only device without a list as well, so
   MD5's first lists start no epochs. An account thus causes at most 128 new epochs per room in its
   whole life: 64 devices added and removed. That is the most that somebody with the account key can
   do to a room this way. An account in 50 encrypted rooms causes 50 entries per change.
+- **A device that the log can never have.** The log keeps 64 devices of an account, too, and which
+  ones depends on the order in which its entries named the lists. A device beyond them is
+  `UnknownDevice` for every reader. The server has nothing to write then, because the list says
+  nothing new to a full log. A client whose entry or message is refused as `UnknownDevice` fetches
+  the log and signs again, but only as long as the log has grown in between. If the server wrote no
+  `SetDevices`, the client gives up with an error: "This device cannot take part in this room.
+  Alice's account has used up its 64 devices here." Without this it would sign again without end.
+  MD4 builds and tests it.
 - **Two devices make the same change at the same time.** Alice removes the laptop on her desktop and
   on her phone, before either has heard of the other. That makes two lists with two times. The
   server locks the room for each of them in turn. The first one makes the entry. For the second one
@@ -1103,7 +1177,7 @@ server, by signing Alice's `Leave` before she removes the laptop.
 | `ClientRequestRoomKey` goes to the sender's sessions | To the sending device. If it is gone or offline, to the author's other devices, which have the chain too. |
 | A request is answered for a member of that epoch | For a device in the log's set at that epoch, or, for the account's own devices and in Full history rooms, for any device active now. Never for one the client knows as removed. |
 | Forwards in Full history rooms (protocol 20): one wrap for one member, the first copy wins | For all devices of the new member; the first copy wins per device |
-| A bad copy is rejected (protocol 34) | Per device: one device's reject does not take the wrap from the others |
+| A bad copy is rejected (protocol 34) | Per device: one device's reject does not take the wrap from the others. If one wrap is for two devices because they have the same key (section 6.3), a reject is for both: the wrap opens for both or for neither. Whoever is asked then wraps again for that key. MD4 decides where the server notes it. |
 | Unique `(sender, chain, index)` and `(sender, client message ID)` | Stay per account. Both are random per device, so two devices never collide, and a copy by another device is still caught. |
 
 **The cost of a new chain** is the table in section 1.3. Most rooms are small. The extreme case is a
@@ -1172,17 +1246,22 @@ both, because the identity key is the same everywhere. The common list adds noth
 
 ### 10.1 Finding copies: the sign-in number (D22)
 
-A copied profile has the same keys and even the same `device_id`. So the server has to notice it. At
-every sign-in the server gives the device a number, one higher than the last. The client stores it
-in its key store for that server and shows it the next time.
+A copied profile has the same keys and even the same `device_id`. So the two have to be told apart by
+what each has seen. At every sign-in the server gives the device a number, one higher than the last.
+The client stores it in its key store for that server and then confirms it (`ClientConfirmSignIn`).
+`ServerAuthSuccess` carries the new number and the last one that this device key has *confirmed*.
 
-- The server accepts the number it gave last, the one it accepted last (the client may have crashed
-  before it saved the new one), and any **higher** one (the server's database was restored).
-- Any other number means: **somebody else has used this device's key in between.** The sign-in still
-  succeeds. The answer says `copyOfProfile`, and the server changes nothing about the numbers, so
-  the other copy is not flagged as well.
-- The numbers come with MD2. A client ignores `copyOfProfile` until MD5, where it can do something
-  about it.
+- If the confirmed number is higher than the one this client has stored, **somebody else has used
+  this device's key in between.** The client sees that itself (`common.signInNumberToConfirm`). The
+  sign-in still succeeds. The client stores and confirms nothing, so the other copy is not taken for
+  one as well.
+- A client that crashed before it stored a number has not confirmed it, so it is not taken for a
+  copy. After the server's database was restored, the numbers are lower than the stored one. The
+  client then goes on from its own, and the server takes any higher number.
+- The first draft had it the other way round: the client showed its number in `ClientAuthRequest`,
+  and the server compared. But that packet is readable on the network (section 6.1).
+- The numbers come with MD2. Until MD5, where the client can do something about a copy, it only
+  writes a line to its log.
 - *Rejected:* a random ticket instead of a number. After a restored database every single account
   would look copied.
 
