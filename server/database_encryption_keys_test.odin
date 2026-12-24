@@ -471,6 +471,12 @@ testEncryptionKeyBundleV2MigrationUpgradesVersion20AgainstPostgreSQL :: proc(t: 
 		rows != "0" && versionOne == rows,
 		fmt.tprintf("expected all %s bundles kept as version 1, got %s", rows, versionOne),
 	)
+	// Those with an identity key to check one against are outdated (protocol 43, #260).
+	outdated := databaseMigrationTestValue(
+		conn,
+		"SELECT count(*)::text FROM user_encryption_keys k JOIN users u ON u.id = k.user_id " +
+		"WHERE u.public_key IS NOT NULL",
+	)
 	statuses := databaseMigrationTestValue(
 		conn,
 		"SELECT count(*) FILTER (WHERE s.status = 1)::text || ' ' || " +
@@ -480,8 +486,8 @@ testEncryptionKeyBundleV2MigrationUpgradesVersion20AgainstPostgreSQL :: proc(t: 
 		" AS status) s",
 	)
 	assert(
-		statuses == fmt.tprintf("%s 0", rows),
-		fmt.tprintf("expected %s outdated bundles and no current one, got %s", rows, statuses),
+		outdated != "0" && statuses == fmt.tprintf("%s 0", outdated),
+		fmt.tprintf("expected %s outdated bundles, no current one, got %s", outdated, statuses),
 	)
 }
 

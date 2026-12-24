@@ -922,6 +922,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_directKeysChanged(state, event.serverID)
 	case .UserKeyChanged:
 		State_e2eeUserKeyChanged(state, event.serverID, event.userKey)
+		State_directFetchOpenPeerKey(state, event.serverID)
 		State_directKeysChanged(state, event.serverID)
 	case .None:
 	}

@@ -753,15 +753,25 @@ State_directRequestQueuedKeys :: proc(state: ^State, serverID: int) {
 			append(&peers, conversation.peerUserID)
 		}
 	}
-	openPeerID := state.selected_server_id == serverID ? state.selected_dm_peer_id : 0
-	if openPeerID > 0 &&
-	   State_e2eePeerKeyInfo(state, serverID, openPeerID).blockReason == .Pending {
-		append(&peers, openPeerID) // State_e2eeRequestUserKeys skips a repeat
-	}
 	if len(peers) > 0 {
 		State_e2eeRequestUserKeys(state, serverID, peers[:])
 	}
+	State_directFetchOpenPeerKey(state, serverID)
 	State_directKeysChanged(state, serverID)
+}
+
+// Fetches the open conversation's peer's bundle when encrypting to them waits for it, so the
+// first message need not. Pending is a peer the client knows nothing about, also one who had no
+// usable bundle until ServerUserKeyChanged said otherwise, and since #259 a pinned peer whose
+// ML-KEM key is not in memory. A fetch that is under way is not repeated.
+State_directFetchOpenPeerKey :: proc(state: ^State, serverID: int) {
+	if state.selected_server_id != serverID || state.selected_dm_peer_id <= 0 {
+		return
+	}
+	peerUserID := state.selected_dm_peer_id
+	if State_e2eePeerKeyInfo(state, serverID, peerUserID).blockReason == .Pending {
+		State_e2eeRequestUserKeys(state, serverID, {peerUserID})
+	}
 }
 
 // ── The plaintext fallback switch (design 4.6) ────────────────────

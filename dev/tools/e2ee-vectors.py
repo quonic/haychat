@@ -10,8 +10,9 @@ signatures, the sealed plaintext with an "attachments" array, Padme and the encr
 format; for protocol 30 the signed edits and deletes and the sealed plaintext of an edit, with
 "replaces"; for video (protocol 36) the video key derivation and a sealed video frame; for
 protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 wraps; for
-protocol 43 the digest of a version 2 bundle) with Python's `cryptography` package (OpenSSL), not with the Odin code. ML-KEM-768 is written out
-below from FIPS 203 and checked against NIST ACVP vectors (dev/tools/acvp-ml-kem-768.json).
+protocol 43 the digest of a version 2 bundle) with Python's `cryptography` package (OpenSSL),
+not with the Odin code. ML-KEM-768 is written out below from FIPS 203 and checked against NIST
+ACVP vectors (dev/tools/acvp-ml-kem-768.json).
 The Odin tests (common/e2ee_test.odin, common/voice_e2ee_test.odin,
 common/video_e2ee_test.odin and common/attachment_e2ee_test.odin) compare their own output
 byte for byte with the values printed here.

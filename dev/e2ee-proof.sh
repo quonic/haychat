@@ -96,7 +96,16 @@ set -euo pipefail
 #               in again and publishes version 2, ra pins the ML-KEM key with no notice, and ph
 #               opens the message sent before (its request answered with ph's wrap). Every
 #               envelope stored in the room is version 2, split into core and wraps.
-#  24. secrets: no client ever printed its encryption private key, and no client wrote the
+#  24. digests: (protocol 43, #259, #260) ka pins kb, kc and ke and shares an encrypted room
+#               with kb. Signing in again, ka is told that all three digests match and fetches no
+#               bundle; its next message in the room loads kb's ML-KEM key first, and kb, wrapped
+#               for in the new chain, opens it. While ka is offline, SQL puts another account's
+#               identity key and bundle on kc and takes the ML-KEM key from ke's and kf's bundles:
+#               at the next sign-in ka reports kc's key as changed without being asked, ke (whose
+#               pin proves it published version 2) as a withheld key, and kf, which it never
+#               pinned, as one that needs to update HayChat; none of the three can be sent to.
+#               Once kf signs in again, ka can encrypt to it.
+#  25. secrets: no client ever printed its encryption private key, and no client wrote the
 #               text of an encrypted message to its log (stderr).
 #
 # dev/live-proof.sh --e2ee (and --all) runs it against its throwaway server. It needs bash,
@@ -1221,13 +1230,138 @@ ph_wraps=$(run_sql "SELECT count(*) FROM room_key_envelope_wraps w
 stop_client ph2
 stop_client ra5
 
+echo "==> [e2ee] digests: sign-in compares digests and fetches bundles only when it must"
+# digest_ids LINE LIST: the user IDs in one list of a user_key_digests line, comma-separated.
+digest_ids() {
+	[[ "$1" =~ \"$2\":\[([0-9,]*)\] ]] || fail "no $2 in $1"
+	printf '%s\n' "${BASH_REMATCH[1]}"
+}
+# digest_matched LINE USER_ID...: every user is in the line's matched list. An admin also pins the
+# members of other encrypted rooms, whose logs it replays, so the list can hold more.
+digest_matched() {
+	local matched user
+	matched=",$(digest_ids "$1" matched),"
+	for user in "${@:2}"; do
+		[[ "$matched" == *",$user,"* ]] || return 1
+	done
+}
+digests_line() {
+	expect_event "$1" '^\{"event":"user_key_digests",' 0 "client $1 got no user_key_digests"
+}
+digest_alice="e2ka-$run_tag"
+start_client ka "$digest_alice"
+expect_connected ka
+make_admin "$digest_alice"
+for name in kb kc kd ke kf; do
+	start_client "$name" "e2$name-$run_tag"
+	expect_connected "$name"
+	expect_ok "$name" wait room_list 5000
+done
+reconnect_client ka
+expect_ok ka wait room_list 5000
+kb_id=$(user_id ka "e2kb-$run_tag")
+kc_id=$(user_id ka "e2kc-$run_tag")
+kd_id=$(user_id ka "e2kd-$run_tag")
+ke_id=$(user_id ka "e2ke-$run_tag")
+kf_id=$(user_id ka "e2kf-$run_tag")
+for user in "$kb_id" "$kc_id" "$ke_id"; do
+	fetch_keys ka "$user" >/dev/null
+done
+start=$(lines ka)
+expect_ok ka room-create "text,admin-invite,encrypted,managers=none" "digests-$run_tag"
+created=$(expect_event ka "^\\{\"event\":\"room_created\",.*\"name\":\"digests-$run_tag\"" \
+	"$start" "ka never got room_created for the digests room")
+digests_id=$(field "$created" roomID)
+room_log_line ka "$digests_id" '"status":"verified","logVersion":1,' "$start" >/dev/null
+bstart=$(lines kb)
+expect_ok ka room-add "$digests_id" "$kb_id"
+room_log_line kb "$digests_id" '"status":"verified","logVersion":2,' "$bstart" >/dev/null
+stop_client ka
+
+start_client ka2 "$digest_alice" ka
+expect_connected ka2
+line=$(digests_line ka2)
+digest_matched "$line" "$kb_id" "$kc_id" "$ke_id" && [[ $(digest_ids "$line" fetching) == "" &&
+	$(digest_ids "$line" missing) == "" && $(digest_ids "$line" outdated) == "" ]] ||
+	fail "expected the three pins to match without a fetch: $line"
+room_log_line ka2 "$digests_id" '"status":"verified","logVersion":2,' 0 >/dev/null
+if grep -q '^{"event":"user_keys",' "$work_dir/ka2.out"; then
+	fail "ka fetched a bundle at sign-in although every digest matched"
+fi
+after_digests="e2ee-room-marker-digests-$run_tag"
+start=$(lines ka2)
+bstart=$(lines kb)
+expect_ok ka2 send "$digests_id" "$after_digests"
+loaded=$(expect_event ka2 "^\\{\"event\":\"user_keys\",.*\"userID\":$kb_id," "$start" \
+	"ka never fetched kb's bundle for the room key")
+[[ $(field "$loaded" kemKeyLoaded) == true && $(field "$loaded" canEncrypt) == true ]] ||
+	fail "ka did not load kb's ML-KEM key: $loaded"
+room_message kb "$digests_id" "$after_digests" "$bstart" >/dev/null
+[[ $(grep -c '^{"event":"user_keys",' "$work_dir/ka2.out") == 1 ]] ||
+	fail "ka fetched more than kb's bundle for a room with kb alone"
+wraps=$(run_sql "SELECT count(*) FROM room_key_envelopes e
+	JOIN room_key_envelope_wraps w ON w.envelope_id = e.id
+	WHERE e.room_id = $digests_id AND w.user_id = $kb_id")
+[[ "$wraps" == 1 ]] || fail "expected one wrap for kb in ka's chain, got $wraps"
+stop_client ka2
+
+for name in kc kd ke kf; do
+	stop_client "$name"
+done
+run_sql "BEGIN;
+CREATE TEMP TABLE swap AS SELECT u.public_key, k.encryption_public_key, k.created_at_unix,
+	k.signature, k.kem_algorithm, k.kem_public_key FROM users u
+	JOIN user_encryption_keys k ON k.user_id = u.id WHERE u.id = $kd_id;
+UPDATE users SET public_key = NULL WHERE id = $kd_id;
+UPDATE users SET public_key = (SELECT public_key FROM swap) WHERE id = $kc_id;
+UPDATE user_encryption_keys k SET encryption_public_key = s.encryption_public_key,
+	created_at_unix = s.created_at_unix, signature = s.signature,
+	kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key FROM swap s
+	WHERE k.user_id = $kc_id;
+UPDATE user_encryption_keys SET kem_algorithm = NULL, kem_public_key = NULL
+	WHERE user_id IN ($ke_id, $kf_id);
+COMMIT;" >/dev/null
+start_client ka3 "$digest_alice" ka
+expect_connected ka3
+line=$(digests_line ka3)
+digest_matched "$line" "$kb_id" && [[ $(digest_ids "$line" fetching) == "$kc_id" &&
+	$(digest_ids "$line" outdated) == "$ke_id" ]] ||
+	fail "expected kb to match, kc fetched and ke outdated: $line"
+changed=$(expect_event ka3 "^\\{\"event\":\"user_keys\",.*\"userID\":$kc_id," 0 \
+	"ka never fetched kc's changed bundle at sign-in")
+[[ $(field "$changed" keyState) == key_changed && $(field "$changed" canEncrypt) == false ]] ||
+	fail "ka did not notice kc's key change at sign-in: $changed"
+withheld=$(fetch_keys ka3 "$ke_id")
+[[ $(field "$withheld" keyState) == not_provided && $(field "$withheld" canEncrypt) == false ]] ||
+	fail "ka took a withheld key for an account that has not updated: $withheld"
+old=$(fetch_keys ka3 "$kf_id")
+[[ $(field "$old" keyState) == outdated && $(field "$old" canEncrypt) == false &&
+	$(field "$old" hasPin) == false && $(field "$old" message) == \
+	"e2kf-$run_tag needs to update HayChat before you can send encrypted messages" ]] ||
+	fail "ka did not see that kf has not updated: $old"
+for user in "$kc_id" "$ke_id" "$kf_id"; do
+	refused=$(client_command ka3 dm "$user" "never sent $run_tag") || fail "no answer to dm"
+	[[ "$refused" == '{"ok":false,'* ]] || fail "ka's dm to user $user was not refused: $refused"
+done
+start=$(lines ka3)
+start_client kf2 "e2kf-$run_tag" kf
+expect_connected kf2
+updated=$(expect_event ka3 "^\\{\"event\":\"user_keys\",.*\"userID\":$kf_id," "$start" \
+	"ka never heard that kf published a version 2 bundle")
+[[ $(field "$updated" keyState) == unknown ]] || fail "ka still blocks kf: $updated"
+updated=$(fetch_keys ka3 "$kf_id")
+[[ $(field "$updated" canEncrypt) == true ]] || fail "ka cannot encrypt to kf yet: $updated"
+for name in ka3 kb kf2; do
+	stop_client "$name"
+done
+
 echo "==> [e2ee] secrets: no client printed its encryption private key or a plaintext log"
 for marker in "$marker_one" "$marker_two" "e2ee-room-marker"; do
 	if grep -rqF -- "$marker" "$work_dir"/*.err; then
 		fail "a client logged the text of an encrypted message"
 	fi
 done
-for profile in a b m c d ra rb rc rf rg ph; do
+for profile in a b m c d ra rb rc rf rg ph ka kb kf; do
 	secret=$(config_value "$profile" encryption_private_key)
 	[[ ${#secret} -eq 64 ]] || fail "profile $profile has no encryption private key"
 	if grep -rqF -- "$secret" "$work_dir"/*.out "$work_dir"/*.err; then

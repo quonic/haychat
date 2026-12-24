@@ -730,9 +730,27 @@ testDirectComposerAsksAnOutdatedPeerToUpdate :: proc(t: ^testing.T) {
 		fmt.tprintf("expected sending without encryption to warn, got %v", composer),
 	)
 	conversation.fallbackOn = false
-	missing := [1]int{DM_E2EE_TEST_BOB}
+
+	// Once bob updates, the open conversation fetches the new bundle without being asked.
 	bobBundle := [1]common.UserKeyBundle{dmTestBundle(&bob, DM_E2EE_TEST_BOB)}
+	clear(&dmTestFetches)
+	changed := ClientTransportRuntimeEvent {
+		kind     = .UserKeyChanged,
+		serverID = DM_E2EE_TEST_SERVER,
+		userKey  = bobBundle[0],
+	}
+	State_applyRuntimeEvent(&alice, &changed)
+	ClientTransportRuntimeEvent_deinit(&changed)
+	assert(
+		len(dmTestFetches) == 1 && dmTestFetches[0] == DM_E2EE_TEST_BOB,
+		fmt.tprintf("expected bob's new bundle fetched, got %v", dmTestFetches),
+	)
 	dmTestApplyKeys(&alice, bobBundle[:])
+	assert(
+		buildDirectConversationView(&alice).composer.mode == .Encrypted,
+		"expected encryption once bob updated",
+	)
+	missing := [1]int{DM_E2EE_TEST_BOB}
 	dmTestApplyKeys(&alice, nil, missing[:])
 	composer = buildDirectConversationView(&alice).composer
 	assert(
