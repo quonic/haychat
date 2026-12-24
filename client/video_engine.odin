@@ -52,6 +52,9 @@ VideoEncodedFrame :: struct {
 #assert(u8(1) << u8(vpx.FrameFlag.Keyframe) == common.VIDEO_FRAGMENT_FLAG_KEYFRAME)
 #assert(u8(1) << u8(vpx.FrameFlag.LayerSync) == common.VIDEO_FRAGMENT_FLAG_LAYER_SYNC)
 #assert(u8(1) << u8(vpx.FrameFlag.Discardable) == common.VIDEO_FRAGMENT_FLAG_DISCARDABLE)
+// No frame the encoder makes is too large to seal and send (#351); a plain one may have 18 bytes
+// more, which nothing gains by using.
+#assert(vpx.MAX_FRAME_BYTES == common.VIDEO_E2EE_FRAME_MAX_BYTES)
 #assert(vpx.DECODE_DEFAULT_MAX_WIDTH == common.VIDEO_SETTINGS_WIDTH_MAX)
 #assert(vpx.DECODE_DEFAULT_MAX_HEIGHT == common.VIDEO_SETTINGS_HEIGHT_MAX)
 
