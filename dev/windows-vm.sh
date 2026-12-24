@@ -466,10 +466,16 @@ cmd_link() {
 		"-File C:\\haychat-vm\\link.ps1 -Port $vm_port" 2>&1; }
 	# shellcheck disable=SC2064,SC2154  # coproc sets vm_end_PID, and it is known now
 	trap "kill $vm_end_PID 2>/dev/null || true" EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
 	while IFS= read -r -t 60 ready <&"${vm_end[0]}"; do
 		if [[ "$ready" == *"link ready"* ]]; then
 			log_step "127.0.0.1:$vm_port in the VM is 127.0.0.1:$server_port here (Ctrl+C ends it)"
-			python3 "$files_dir/link.py" "$ip" "127.0.0.1:$server_port"
+			# In the background, so that ending this script ends both.
+			python3 "$files_dir/link.py" "$ip" "127.0.0.1:$server_port" &
+			# shellcheck disable=SC2064
+			trap "kill $! $vm_end_PID 2>/dev/null || true" EXIT
+			wait $!
 			return
 		fi
 	done
