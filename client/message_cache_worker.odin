@@ -1,0 +1,789 @@
+package client
+
+import "../common"
+import "core:crypto"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+
+// The message cache's thread (#85, docs/plan/2026-12-24-forward-secrecy.md 4.4). It alone writes
+// the profile's cache files (message_cache_file.odin) and storage.key, so that no fsync ever runs
+// on the UI thread. For the same reason it writes the key stores, flushed, in the order the UI
+// thread hands them over (KeyStore_save, MessageCacheWorker_saveKeyStore).
+//
+// The UI thread queues commands and polls events (message_cache_state.odin); both queues are under
+// mutex. Conversations are made by the UI thread, filled by this one, and freed with the worker.
+
+// How long appends are collected before they are written with one fsync.
+MESSAGE_CACHE_COLLECT_TIME :: 50 * time.Millisecond
+// How often at most the key store hears of new file ends (design 4.4).
+MESSAGE_CACHE_REPORT_INTERVAL :: 10 * time.Second
+// How often hidden messages are looked at whose time may be up.
+MESSAGE_CACHE_EXPIRE_INTERVAL :: time.Hour
+
+MessageCacheCommandKind :: enum u8 {
+	Load,
+	Put,
+	Remove,
+	Page,
+	Relist,
+	DeleteConversation,
+	DeleteServer,
+	Usage,
+	Stats,
+}
+
+@(private = "file")
+MessageCacheCommand :: struct {
+	kind:         MessageCacheCommandKind,
+	conversation: ^MessageCacheConversation, // Not for DeleteServer and Usage
+	// Put: owned, wiped when freed. forget is the record that did not read.
+	message:      ^MessageCacheMessage,
+	forget:       Maybe(u64),
+	remove:       MessageCacheRemove,
+	page:         MessageCachePage, // rows is owned
+	ref:          MessageCacheMessageRef, // Relist
+	fingerprint:  string, // DeleteServer: owned
+}
+
+MessageCacheEventKind :: enum u8 {
+	Loaded, // key's file was read; damage says what was wrong with it
+	Report, // How far key's file is flushed, for the key store
+	WriteFailed, // The disk is full, or refuses for another reason: reason
+	Usage,
+	Stats,
+	KeyStoreFailed, // reason
+}
+
+MessageCacheReport :: struct {
+	// Zero when there is no file (any more).
+	fileID:       MessageCacheFileID,
+	lastSequence: u64,
+	// When the first hidden message is due to be erased, Unix µs.
+	eraseAt:      Maybe(i64),
+}
+
+// One server's part of the cache on the disk.
+MessageCacheUsage :: struct {
+	fingerprint: string, // Owned
+	bytes:       i64,
+	files:       int,
+}
+
+MessageCacheStats :: struct {
+	state:   MessageCacheState,
+	damage:  MessageCacheDamage, // Of the last time the file was read
+	counts:  MessageCacheCounts,
+	records: u64, // Sequences given out
+	bytes:   i64,
+	fileID:  MessageCacheFileID,
+}
+
+MessageCacheEvent :: struct {
+	kind:   MessageCacheEventKind,
+	key:    MessageCacheKey,
+	damage: MessageCacheDamage,
+	report: MessageCacheReport,
+	usage:  []MessageCacheUsage, // Owned
+	stats:  MessageCacheStats,
+	reason: string, // Not owned
+}
+
+MessageCacheEvent_deinit :: proc(event: ^MessageCacheEvent) {
+	for usage in event.usage {
+		delete(usage.fingerprint)
+	}
+	delete(event.usage)
+	event^ = {}
+}
+
+@(private = "file")
+KeyStoreWrite :: struct {
+	path: string, // Owned
+	data: []u8, // Owned; it holds chain keys
+}
+
+@(private = "file")
+KeyStoreWrite_deinit :: proc(write: ^KeyStoreWrite) {
+	wipeBytes(write.data)
+	delete(write.data)
+	delete(write.path)
+	write^ = {}
+}
+
+MessageCacheWorker :: struct {
+	mutex:           sync.Mutex,
+	cond:            sync.Cond,
+	commands:        [dynamic]MessageCacheCommand,
+	events:          [dynamic]MessageCacheEvent,
+	// At most one per path, the latest. keyStoreBusy: one that was taken off is being written.
+	keyStoreWrites:  [dynamic]KeyStoreWrite,
+	keyStoreBusy:    bool,
+	stopping:        bool,
+	// nil in tests that run the worker themselves (MessageCacheWorker_pump).
+	thread:          ^thread.Thread,
+	wake:            proc(userdata: rawptr),
+	wakeData:        rawptr,
+	directory:       string, // Owned: <profile>/cache, or an import's
+	storageKeyPath:  string, // Owned
+
+	// The worker thread's own.
+	conversations:   [dynamic]^MessageCacheConversation,
+	storageKey:      StorageKey,
+	storageKeyState: StorageKeyState,
+	dirty:           [dynamic]^MessageCacheConversation,
+	dirtySince:      time.Tick,
+	// A write failed and none has worked since: it is said once.
+	writeFailed:     bool,
+	lastReport:      time.Tick,
+	lastExpire:      time.Tick,
+	// Tests: the wall clock.
+	clockUS:         Maybe(i64),
+}
+
+@(private = "file")
+StorageKeyState :: enum u8 {
+	NotRead,
+	Missing, // Made with the first cache file
+	Loaded,
+	Unusable, // A newer client's, or it does not read: no cache in this run
+}
+
+// directory is where the cache files are; storage.key is next to it, in the profile. Without a
+// thread the caller pumps.
+MessageCacheWorker_start :: proc(
+	directory: string,
+	wake: proc(userdata: rawptr) = nil,
+	wakeData: rawptr = nil,
+	threaded := true,
+) -> ^MessageCacheWorker {
+	worker := new(MessageCacheWorker)
+	worker.directory = strings.clone(directory)
+	worker.storageKeyPath = messageCacheJoinPath(
+		messageCacheDirectoryOf(directory),
+		STORAGE_KEY_FILE_NAME,
+	)
+	worker.wake = wake
+	worker.wakeData = wakeData
+	worker.lastExpire = time.tick_now()
+	if threaded {
+		worker.thread = thread.create_and_start_with_data(worker, messageCacheRun, context)
+	}
+	return worker
+}
+
+// Does everything that was asked for, reports, and ends the thread. The caller then polls the
+// last events and frees the worker.
+MessageCacheWorker_finish :: proc(worker: ^MessageCacheWorker) {
+	if worker.thread == nil {
+		MessageCacheWorker_pump(worker, true)
+		return
+	}
+	{
+		sync.guard(&worker.mutex)
+		worker.stopping = true
+		sync.cond_broadcast(&worker.cond)
+	}
+	thread.join(worker.thread)
+	thread.destroy(worker.thread)
+	worker.thread = nil
+}
+
+// Only after MessageCacheWorker_finish.
+MessageCacheWorker_free :: proc(worker: ^MessageCacheWorker) {
+	for conversation in worker.conversations {
+		MessageCacheConversation_reset(conversation)
+		delete(conversation.path)
+		free(conversation)
+	}
+	delete(worker.conversations)
+	delete(worker.dirty)
+	for &command in worker.commands {
+		MessageCacheCommand_deinit(&command)
+	}
+	delete(worker.commands)
+	for &event in worker.events {
+		MessageCacheEvent_deinit(&event)
+	}
+	delete(worker.events)
+	for &write in worker.keyStoreWrites {
+		KeyStoreWrite_deinit(&write)
+	}
+	delete(worker.keyStoreWrites)
+	delete(worker.directory)
+	delete(worker.storageKeyPath)
+	crypto.zero_explicit(&worker.storageKey, size_of(worker.storageKey))
+	free(worker)
+}
+
+@(private = "file")
+MessageCacheCommand_deinit :: proc(command: ^MessageCacheCommand) {
+	if command.message != nil {
+		delete(command.message.evidence)
+		crypto.zero_explicit(command.message, size_of(MessageCacheMessage))
+		free(command.message)
+	}
+	delete(command.page.rows)
+	delete(command.fingerprint)
+	command^ = {}
+}
+
+// ── The UI thread's side ─────────────────────────────────────────
+
+// The path of a conversation's file. The caller frees it.
+MessageCacheWorker_path :: proc(
+	worker: ^MessageCacheWorker,
+	fingerprint: string,
+	kind: MessageCacheConversationKind,
+	id: int,
+) -> string {
+	directory := messageCacheJoinPath(worker.directory, fingerprint)
+	defer delete(directory)
+	name := messageCacheFileName(kind, id)
+	defer delete(name)
+	return messageCacheJoinPath(directory, name)
+}
+
+@(private = "file")
+MessageCacheWorker_queue :: proc(worker: ^MessageCacheWorker, command: MessageCacheCommand) {
+	sync.guard(&worker.mutex)
+	append(&worker.commands, command)
+	sync.cond_broadcast(&worker.cond)
+}
+
+// Makes conversation the worker's and reads its file. It must not be read before Loaded.
+MessageCacheWorker_load :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+) {
+	MessageCacheWorker_queue(worker, {kind = .Load, conversation = conversation})
+}
+
+// Caches message, unless the file has it. message is copied. forget names its record in the file
+// that did not read (MessageCacheFound.sequence).
+MessageCacheWorker_put :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+	message: MessageCacheMessage,
+	forget: Maybe(u64) = nil,
+) {
+	owned := new(MessageCacheMessage)
+	owned^ = message
+	owned.evidence = slice.clone(message.evidence)
+	MessageCacheWorker_queue(
+		worker,
+		{kind = .Put, conversation = conversation, message = owned, forget = forget},
+	)
+}
+
+MessageCacheWorker_remove :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+	remove: MessageCacheRemove,
+) {
+	MessageCacheWorker_queue(
+		worker,
+		{kind = .Remove, conversation = conversation, remove = remove},
+	)
+}
+
+// page.rows is copied.
+MessageCacheWorker_page :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+	page: MessageCachePage,
+) {
+	owned := page
+	owned.rows = slice.clone(page.rows)
+	MessageCacheWorker_queue(worker, {kind = .Page, conversation = conversation, page = owned})
+}
+
+MessageCacheWorker_relist :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+	ref: MessageCacheMessageRef,
+) {
+	MessageCacheWorker_queue(worker, {kind = .Relist, conversation = conversation, ref = ref})
+}
+
+MessageCacheWorker_deleteConversation :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+) {
+	MessageCacheWorker_queue(worker, {kind = .DeleteConversation, conversation = conversation})
+}
+
+// Deletes every cache file of the server with fingerprint.
+MessageCacheWorker_deleteServer :: proc(worker: ^MessageCacheWorker, fingerprint: string) {
+	if !keyStoreFingerprintIsValid(fingerprint) {
+		return
+	}
+	MessageCacheWorker_queue(
+		worker,
+		{kind = .DeleteServer, fingerprint = strings.clone(fingerprint)},
+	)
+}
+
+MessageCacheWorker_requestUsage :: proc(worker: ^MessageCacheWorker) {
+	MessageCacheWorker_queue(worker, {kind = .Usage})
+}
+
+// Answered once everything asked for before is on the disk.
+MessageCacheWorker_requestStats :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+) {
+	MessageCacheWorker_queue(worker, {kind = .Stats, conversation = conversation})
+}
+
+// The caller owns the event.
+MessageCacheWorker_pollEvent :: proc(
+	worker: ^MessageCacheWorker,
+) -> (
+	event: MessageCacheEvent,
+	ok: bool,
+) {
+	sync.guard(&worker.mutex)
+	if len(worker.events) == 0 {
+		return {}, false
+	}
+	event = worker.events[0]
+	ordered_remove(&worker.events, 0)
+	return event, true
+}
+
+// Writes data to the key store file at path, in place of an earlier write that did not start yet.
+// Takes data.
+MessageCacheWorker_saveKeyStore :: proc(worker: ^MessageCacheWorker, path: string, data: []u8) {
+	sync.guard(&worker.mutex)
+	for &write in worker.keyStoreWrites {
+		if write.path == path {
+			wipeBytes(write.data)
+			delete(write.data)
+			write.data = data
+			return
+		}
+	}
+	append(&worker.keyStoreWrites, KeyStoreWrite{strings.clone(path), data})
+	sync.cond_broadcast(&worker.cond)
+}
+
+// Waits until every key store handed over is on the disk, for whoever reads one from there.
+MessageCacheWorker_waitForKeyStores :: proc(worker: ^MessageCacheWorker) {
+	if worker.thread == nil {
+		messageCacheWriteKeyStores(worker)
+		return
+	}
+	sync.guard(&worker.mutex)
+	for (len(worker.keyStoreWrites) > 0 || worker.keyStoreBusy) && !worker.stopping {
+		sync.cond_wait(&worker.cond, &worker.mutex)
+	}
+}
+
+// ── The worker's thread ──────────────────────────────────────────
+
+@(private = "file")
+messageCacheRun :: proc(data: rawptr) {
+	worker := (^MessageCacheWorker)(data)
+	common.setThreadName("hc-msgcache")
+	messageCacheDeleteTemporaryFiles(worker)
+	for {
+		{
+			sync.guard(&worker.mutex)
+			for len(worker.commands) == 0 &&
+			    len(worker.keyStoreWrites) == 0 &&
+			    !worker.stopping {
+				wait := messageCacheNextDeadline(worker)
+				if wait <= 0 {
+					break
+				}
+				sync.cond_wait_with_timeout(&worker.cond, &worker.mutex, wait)
+			}
+		}
+		stopping := sync.atomic_load(&worker.stopping)
+		MessageCacheWorker_pump(worker, stopping)
+		free_all(context.temp_allocator)
+		if stopping {
+			return
+		}
+	}
+}
+
+// How long until something is due that no command announces.
+@(private = "file")
+messageCacheNextDeadline :: proc(worker: ^MessageCacheWorker) -> time.Duration {
+	wait := MESSAGE_CACHE_EXPIRE_INTERVAL - time.tick_since(worker.lastExpire)
+	if len(worker.dirty) > 0 {
+		wait = min(wait, MESSAGE_CACHE_COLLECT_TIME - time.tick_since(worker.dirtySince))
+	}
+	for conversation in worker.conversations {
+		if conversation.reportDue {
+			wait = min(wait, messageCacheUntilReport(worker))
+			break
+		}
+	}
+	return wait
+}
+
+@(private = "file")
+messageCacheUntilReport :: proc(worker: ^MessageCacheWorker) -> time.Duration {
+	if worker.lastReport == {} {
+		return 0
+	}
+	return MESSAGE_CACHE_REPORT_INTERVAL - time.tick_since(worker.lastReport)
+}
+
+// One round: every queued command, and what became due. everything also does what would wait.
+MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
+	commands: [dynamic]MessageCacheCommand
+	defer delete(commands)
+	{
+		sync.guard(&worker.mutex)
+		commands, worker.commands = worker.commands, nil
+	}
+	for &command in commands {
+		if command.kind != .Put {
+			// In the order they were asked for: a delete finds what was put before it.
+			messageCacheFlushDirty(worker)
+		}
+		messageCacheHandle(worker, &command)
+		MessageCacheCommand_deinit(&command)
+	}
+	if everything || time.tick_since(worker.dirtySince) >= MESSAGE_CACHE_COLLECT_TIME {
+		messageCacheFlushDirty(worker)
+	}
+	messageCacheWriteKeyStores(worker)
+	if time.tick_since(worker.lastExpire) >= MESSAGE_CACHE_EXPIRE_INTERVAL {
+		worker.lastExpire = time.tick_now()
+		for conversation in worker.conversations {
+			MessageCacheConversation_expire(conversation, messageCacheNowUS(worker))
+			MessageCacheConversation_rewriteWhenDue(conversation, worker.storageKey)
+		}
+	}
+	if everything || messageCacheUntilReport(worker) <= 0 {
+		messageCacheReport(worker)
+	}
+}
+
+@(private = "file")
+messageCacheNowUS :: proc(worker: ^MessageCacheWorker) -> i64 {
+	return worker.clockUS.? or_else time.time_to_unix_nano(time.now()) / 1000
+}
+
+@(private = "file")
+messageCacheEmit :: proc(worker: ^MessageCacheWorker, event: MessageCacheEvent) {
+	{
+		sync.guard(&worker.mutex)
+		append(&worker.events, event)
+	}
+	if worker.wake != nil {
+		worker.wake(worker.wakeData)
+	}
+}
+
+@(private = "file")
+messageCacheHandle :: proc(worker: ^MessageCacheWorker, command: ^MessageCacheCommand) {
+	conversation := command.conversation
+	if conversation != nil && !slice.contains(worker.conversations[:], conversation) {
+		append(&worker.conversations, conversation)
+	}
+	now := messageCacheNowUS(worker)
+	err: os.Error
+	switch command.kind {
+	case .Load:
+		messageCacheReadStorageKey(worker)
+		if worker.storageKeyState == .Unusable {
+			sync.guard(&conversation.mutex)
+			conversation.state = .Unavailable
+		} else {
+			key: Maybe(StorageKey)
+			if worker.storageKeyState == .Loaded {
+				key = worker.storageKey
+			}
+			MessageCacheConversation_load(conversation, key, now)
+		}
+		damage := conversation.damage
+		if damage != {} {
+			fmt.println("[Warning] A message cache file was damaged:", damage)
+		}
+		messageCacheEmit(worker, {kind = .Loaded, key = conversation.key, damage = damage})
+	case .Put:
+		if conversation.state != .Ready || conversation.readOnly {
+			return
+		}
+		if sequence, isSet := command.forget.?; isSet {
+			ref := MessageCacheMessageRef {
+				command.message.senderUserID,
+				command.message.clientMessageID,
+			}
+			MessageCacheConversation_forgetRecord(conversation, ref, sequence)
+		}
+		err = messageCacheMakeStorageKey(worker)
+		if err == nil {
+			err = MessageCacheConversation_put(conversation, command.message^, worker.storageKey)
+		}
+		if len(conversation.pendingRecords) > 0 && !slice.contains(worker.dirty[:], conversation) {
+			if len(worker.dirty) == 0 {
+				worker.dirtySince = time.tick_now()
+			}
+			append(&worker.dirty, conversation)
+		}
+	case .Remove:
+		err = MessageCacheConversation_remove(conversation, command.remove, now)
+		MessageCacheConversation_rewriteWhenDue(conversation, worker.storageKey)
+	case .Page:
+		err = MessageCacheConversation_applyPage(conversation, command.page, now)
+	case .Relist:
+		err = MessageCacheConversation_relist(conversation, command.ref, now)
+	case .DeleteConversation:
+		messageCacheReadStorageKey(worker)
+		MessageCacheConversation_deleteFiles(
+			conversation,
+			worker.storageKeyState == .Unusable ? .Unavailable : .Ready,
+		)
+	case .DeleteServer:
+		messageCacheDeleteServer(worker, command.fingerprint)
+	case .Usage:
+		messageCacheEmit(worker, {kind = .Usage, usage = messageCacheMeasure(worker)})
+	case .Stats:
+		stats := MessageCacheStats {
+			state   = conversation.state,
+			damage  = conversation.damage,
+			counts  = MessageCacheIndex_counts(conversation.index),
+			records = conversation.nextSequence,
+			bytes   = conversation.end,
+			fileID  = conversation.header.fileID,
+		}
+		messageCacheEmit(worker, {kind = .Stats, key = conversation.key, stats = stats})
+	}
+	messageCacheNoteWrite(worker, err)
+}
+
+// A failed write is said once, until one works again. What could not be cached is still on the
+// server and is taken the next time it is shown, and so is what could not be removed.
+@(private = "file")
+messageCacheNoteWrite :: proc(worker: ^MessageCacheWorker, err: os.Error) {
+	if err == nil {
+		return
+	}
+	if !worker.writeFailed {
+		fmt.println("[Warning] The message cache could not be written:", err)
+		DISK_FULL :: os.Platform_Error(112 when ODIN_OS == .Windows else 28)
+		reason := err == DISK_FULL ? "the disk is full" : "the disk refused it"
+		messageCacheEmit(worker, {kind = .WriteFailed, reason = reason})
+	}
+	worker.writeFailed = true
+}
+
+@(private = "file")
+messageCacheFlushDirty :: proc(worker: ^MessageCacheWorker) {
+	for conversation in worker.dirty {
+		hadRecords := len(conversation.pendingRecords) > 0
+		err := MessageCacheConversation_flush(conversation)
+		if err == nil && hadRecords {
+			worker.writeFailed = false
+		}
+		messageCacheNoteWrite(worker, err)
+	}
+	clear(&worker.dirty)
+}
+
+@(private = "file")
+messageCacheReport :: proc(worker: ^MessageCacheWorker) {
+	for conversation in worker.conversations {
+		if !conversation.reportDue {
+			continue
+		}
+		conversation.reportDue = false
+		worker.lastReport = time.tick_now()
+		report := MessageCacheReport {
+			fileID       = conversation.header.fileID,
+			lastSequence = max(conversation.nextSequence, 1) - 1,
+			eraseAt      = MessageCacheConversation_eraseAt(conversation),
+		}
+		messageCacheEmit(worker, {kind = .Report, key = conversation.key, report = report})
+	}
+}
+
+@(private = "file")
+messageCacheWriteKeyStores :: proc(worker: ^MessageCacheWorker) {
+	for {
+		write: KeyStoreWrite
+		{
+			sync.guard(&worker.mutex)
+			worker.keyStoreBusy = false
+			if len(worker.keyStoreWrites) == 0 {
+				sync.cond_broadcast(&worker.cond)
+				return
+			}
+			write = worker.keyStoreWrites[0]
+			ordered_remove(&worker.keyStoreWrites, 0)
+			worker.keyStoreBusy = true
+		}
+		if ok, reason := keyStoreWriteFile(write.path, write.data, {.Flush}); !ok {
+			messageCacheEmit(worker, {kind = .KeyStoreFailed, reason = reason})
+		}
+		KeyStoreWrite_deinit(&write)
+	}
+}
+
+// ── storage.key ──────────────────────────────────────────────────
+
+@(private = "file")
+messageCacheReadStorageKey :: proc(worker: ^MessageCacheWorker) {
+	if worker.storageKeyState != .NotRead {
+		return
+	}
+	data, readErr := os.read_entire_file_from_path(worker.storageKeyPath, context.allocator)
+	if readErr == .Not_Exist {
+		worker.storageKeyState = .Missing
+		return
+	}
+	defer {
+		wipeBytes(data)
+		delete(data)
+	}
+	if readErr != nil {
+		fmt.println("[Warning] storage.key could not be read; messages are not cached:", readErr)
+		worker.storageKeyState = .Unusable
+		return
+	}
+	problem: StorageKeyProblem
+	worker.storageKey, problem = storageKeyDecode(data)
+	switch problem {
+	case .None:
+		worker.storageKeyState = .Loaded
+	case .Newer:
+		fmt.println("[Info] A newer HayChat wrote storage.key; messages are not cached")
+		worker.storageKeyState = .Unusable
+	case .Damaged:
+		// Kept: somebody may still make sense of it. The cache files it opened are moved aside
+		// when they are wanted.
+		random, randomOK := newRandomName()
+		defer delete(random)
+		aside := strings.concatenate({worker.storageKeyPath, ".damaged-", random})
+		defer delete(aside)
+		if !randomOK || os.rename(worker.storageKeyPath, aside) != nil {
+			worker.storageKeyState = .Unusable
+			return
+		}
+		fmt.println("[Warning] storage.key was damaged and was moved to", aside)
+		worker.storageKeyState = .Missing
+	}
+}
+
+// Makes the profile's storage key when it has none. It is on the disk before anything is sealed
+// with it.
+@(private = "file")
+messageCacheMakeStorageKey :: proc(worker: ^MessageCacheWorker) -> os.Error {
+	messageCacheReadStorageKey(worker)
+	if worker.storageKeyState != .Missing {
+		return worker.storageKeyState == .Loaded ? nil : .Unsupported
+	}
+	key: StorageKey
+	defer crypto.zero_explicit(&key, size_of(key))
+	if !common.generateRandomBytes(key[:]) {
+		return .Unsupported
+	}
+	data := storageKeyEncode(key)
+	defer crypto.zero_explicit(&data, size_of(data))
+	writeFileAtomically(worker.storageKeyPath, data[:], {.Flush}) or_return
+	syncDirectory(messageCacheDirectoryOf(worker.storageKeyPath)) or_return
+	worker.storageKey = key
+	worker.storageKeyState = .Loaded
+	return nil
+}
+
+// ── The directory ────────────────────────────────────────────────
+
+// Calls visit for every server directory of the cache.
+@(private = "file")
+messageCacheEachServer :: proc(
+	worker: ^MessageCacheWorker,
+	data: rawptr,
+	visit: proc(data: rawptr, fingerprint, path: string),
+) {
+	entries, readErr := os.read_all_directory_by_path(worker.directory, context.allocator)
+	if readErr != nil {
+		return
+	}
+	defer os.file_info_slice_delete(entries, context.allocator)
+	for entry in entries {
+		if entry.type == .Directory && keyStoreFingerprintIsValid(entry.name) {
+			path := messageCacheJoinPath(worker.directory, entry.name)
+			defer delete(path)
+			visit(data, entry.name, path)
+		}
+	}
+}
+
+// What rewrites and new files that a crash cut short left behind.
+@(private = "file")
+messageCacheDeleteTemporaryFiles :: proc(worker: ^MessageCacheWorker) {
+	messageCacheEachServer(worker, nil, proc(data: rawptr, fingerprint, path: string) {
+		removeLeftoverTemporaryFiles(path)
+	})
+}
+
+@(private = "file")
+messageCacheMeasure :: proc(worker: ^MessageCacheWorker) -> []MessageCacheUsage {
+	usages: [dynamic]MessageCacheUsage
+	messageCacheEachServer(worker, &usages, proc(data: rawptr, fingerprint, path: string) {
+		entries, readErr := os.read_all_directory_by_path(path, context.allocator)
+		if readErr != nil {
+			return
+		}
+		defer os.file_info_slice_delete(entries, context.allocator)
+		usage: MessageCacheUsage
+		for entry in entries {
+			if _, _, _, ok := messageCacheParseFileName(entry.name); ok {
+				usage.files += 1
+				usage.bytes += entry.size
+			}
+		}
+		if usage.files > 0 {
+			usage.fingerprint = strings.clone(fingerprint)
+			append((^[dynamic]MessageCacheUsage)(data), usage)
+		}
+	})
+	return usages[:]
+}
+
+@(private = "file")
+messageCacheDeleteServer :: proc(worker: ^MessageCacheWorker, fingerprint: string) {
+	directory := messageCacheJoinPath(worker.directory, fingerprint)
+	defer delete(directory)
+	for conversation in worker.conversations {
+		if messageCacheDirectoryOf(conversation.path) == directory {
+			// Closed first: Windows does not delete an open file.
+			sync.guard(&conversation.mutex)
+			MessageCacheConversation_reset(conversation)
+			conversation.hadFile = false
+			conversation.expected = {}
+			conversation.damage = {}
+			conversation.reportDue = true
+		}
+	}
+	entries, readErr := os.read_all_directory_by_path(directory, context.allocator)
+	if readErr != nil {
+		return
+	}
+	defer os.file_info_slice_delete(entries, context.allocator)
+	for entry in entries {
+		if _, _, _, ok := messageCacheParseFileName(entry.name); ok {
+			path := messageCacheJoinPath(directory, entry.name)
+			defer delete(path)
+			if err := os.remove(path); err != nil {
+				fmt.println("[Warning] A message cache file could not be deleted:", err)
+			}
+		}
+	}
+	removeLeftoverTemporaryFiles(directory)
+	// Only when nothing else is in it.
+	_ = os.remove(directory)
+	_ = syncDirectory(worker.directory)
+}
