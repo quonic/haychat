@@ -186,6 +186,33 @@ heldTestDownload :: proc(
 	return fmt.tprintf("%v", check.outcome)
 }
 
+// What the router hears when it looks up user's removal of blob, whose answer was lost.
+@(private = "file")
+heldTestRemoval :: proc(
+	world: ReportTestWorld,
+	user: int,
+	blob: common.AttachmentBlobID,
+) -> string {
+	response := databaseExecuteRequest(
+		world.conn,
+		common.DatabaseUnknownOutcomeRequest {
+			kind = .RemoveFile,
+			actorUserId = user,
+			blobId = blob,
+		},
+	)
+	defer IPC__database_query_response_deinit(response)
+	found, ok := response.result.(common.DatabaseAttachmentResult)
+	assert(response.success && ok, response.message)
+	return fmt.tprintf(
+		"%v owner=%d readers=%v %v",
+		found.outcome,
+		found.removal.ownerUserId,
+		found.removal.readerUserIds[:],
+		found.removal.kind,
+	)
+}
+
 // The file of report in the list of actor: "there", "gone KIND", "none" or "no report".
 @(private = "file")
 heldTestListed :: proc(world: ReportTestWorld, actor, reportID: int, closed := false) -> string {
@@ -618,7 +645,17 @@ testHeldFilesEndAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"WHERE blob_id = decode('%s', 'hex')",
 		reportTestHex(removed[:]),
 	)
+	// Looked up after a lost answer (#329), also by an admin who removed nothing.
+	NOT_REMOVED :: "NotFound owner=0 readers=[] Unknown"
+	other := reportTestAccount(world, "he-other", admin = true)
+	heldTestIs(heldTestRemoval(world, admin.id, removed), NOT_REMOVED, "before the removal")
 	result := attachmentSQLTestRemove(world.conn, admin.id, removed, "seen enough")
+	heldTestIs(
+		heldTestRemoval(world, admin.id, removed),
+		fmt.tprintf("Applied owner=%d readers=[] MessageDeleted", alice.id),
+		"the removal of a held file, looked up",
+	)
+	heldTestIs(heldTestRemoval(world, other.id, removed), NOT_REMOVED, "another admin's")
 	assert(
 		result.outcome == .Applied &&
 		result.removal.ownerUserId == alice.id &&
@@ -726,6 +763,7 @@ heldTestSendersView :: proc(
 			builder,
 			"remove",
 			attachmentSQLTestRemove(world.conn, loud.id, blob, "mine").outcome,
+			heldTestRemoval(world, loud.id, blob),
 		)
 	}
 	signedIn := databaseIdentityTestResolve(world.conn, "ht-loud", loud.publicKey)

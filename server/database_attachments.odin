@@ -454,14 +454,18 @@ DATABASE_ATTACHMENT_MARK_MISSING_SQL ::
 	DATABASE_ATTACHMENT_TOMBSTONE_BODY_SQL
 
 // #329: whether admin $1 removed blob $2, whose answer was lost with the database connection. The
-// same row as the removal's, 'not_found' when there is no such tombstone. It changes nothing.
+// same row as the removal's, 'not_found' when there is no such tombstone. A file that was held for
+// a report (#316) keeps its sender's delete on its row, so that removal is found in the log. It
+// changes nothing.
 DATABASE_ATTACHMENT_REMOVAL_OUTCOME_SQL ::
 	"WITH actor AS (SELECT true AS ok), " +
 	"target AS (SELECT a.id, a.owner_user_id, a.room_id, a.peer_user_id, a.chat_message_id, " +
-	"a.direct_message_id, a.removal_kind FROM attachments a " +
+	"a.direct_message_id, a.removal_kind, l.held FROM attachments a " +
+	"CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM attachment_removals r " +
+	"WHERE r.blob_id = a.blob_id AND r.held AND r.removed_by_user_id = $1::bigint) AS held) l " +
 	"WHERE a.blob_id = decode($2::text, 'hex') AND a.state = 3 " +
-	"AND a.removal_kind = " + DATABASE_ATTACHMENT_REMOVAL_ADMIN_SQL + " " +
-	"AND a.removed_by_user_id = $1::bigint), " +
+	"AND (l.held OR (a.removal_kind = " + DATABASE_ATTACHMENT_REMOVAL_ADMIN_SQL + " " +
+	"AND a.removed_by_user_id = $1::bigint))), " +
 	"decision AS (SELECT CASE WHEN EXISTS (SELECT 1 FROM target) THEN 'applied' " +
 	"ELSE 'not_found' END AS outcome), " +
 	"removed AS (SELECT id, removal_kind FROM target), logged AS (SELECT id FROM target), " +
