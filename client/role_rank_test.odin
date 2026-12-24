@@ -164,6 +164,9 @@ testRankDecidesTheAccountControls :: proc(t: ^testing.T) {
 	}
 	ALL :: ADMIN_MEMBERS_PERMISSIONS
 	REFUSED :: "Rename…-,Kick…-,Ban…-,Roles…-"
+	// Whatever the rank says: never oneself.
+	oneself := AdminActor{permissions = ALL, isSelf = true, outranks = true}
+	testing.expect(t, !AdminActor_may(oneself, .KickMembers), "expected no way to kick oneself")
 	for testCase in ([?]Case {
 			// Each permission opens its own control and no other.
 			{{}, RANK_TEST_PLAIN, ""},

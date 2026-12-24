@@ -232,7 +232,15 @@ testManageMessagesDecidesWhoModeratesARoom :: proc(t: ^testing.T) {
 			testing.expectf(
 				t,
 				State_moderatesRoomMessages(state, SERVER, index + 1) == expected &&
-				State_moderatesRoomMessagesOf(state, SERVER, index + 1, BOB) == expected,
+				State_moderatesRoomMessagesOf(state, SERVER, index + 1, BOB) == expected &&
+				// One's own, though nobody outranks themselves.
+				State_moderatesRoomMessagesOf(
+					state,
+					SERVER,
+					index + 1,
+					ROOM_PERMISSIONS_TEST_SELF,
+				) ==
+					expected,
 				"%s: expected room %d to be %v",
 				what,
 				index + 1,
