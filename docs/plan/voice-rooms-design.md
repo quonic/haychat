@@ -418,8 +418,14 @@ Why `UNSEQUENCED` rather than ENet's default unreliable-sequenced mode: in seque
 ENet drops any packet older than the newest it has received on that channel. The jitter
 buffer could still use such a packet, either as a late frame or as an FEC source. Ordering is
 the jitter buffer's job, and replay protection is the crypto layer's job (ENet's own
-unsequenced window is not authenticated). ENet's packet throttle still applies to unreliable
-packets, which is what we want under congestion.
+unsequenced window is not authenticated).
+
+Changed in December 2026 (#335): this section said that ENet's packet throttle applies to voice,
+"which is what we want under congestion". It was not. The throttle goes by the round trip time,
+not by loss: in a simulation with ENet 1.3.18, 10 ms more on a quiet path thinned voice out for
+seconds, and a file on the same connection silenced it for more than half a second at a time.
+Voice and video no longer pass it (`common/enetdatagram`); what limits them is in
+`docs/protocol.md` (What limits each channel).
 
 Voice frames are always smaller than `HOST_DEFAULT_MTU` (1392), so `UNRELIABLE_FRAGMENT` is
 never needed. The relay rejects frames over 512 bytes.
@@ -871,7 +877,7 @@ per second. Single-threaded relay is fine far beyond the sizes we will test.
 | --- | --- |
 | Joining a room you aren't a member of | Database membership check on join; the route table only contains members |
 | Membership revoked while in voice | Removal and deletion handlers evict the participant (4.2) |
-| Flooding | Per-peer token bucket in the relay; ENet's bandwidth throttle; frame size cap |
+| Flooding | Per-peer token bucket in the relay; frame size cap (ENet's throttle no longer applies, #335) |
 | Spoofed or replayed datagrams | AEAD plus a replay window per peer and direction. Failures are counted and dropped, never disconnecting. |
 | Muted peer still sending | The relay drops its frames (the client also stops sending) |
 | Deafened peer | Receives nothing, which saves bandwidth |

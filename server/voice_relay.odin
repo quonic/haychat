@@ -21,8 +21,8 @@ import "core:sync"
 // relayed exactly as before.
 
 // Sends one sealed datagram to peerId, unreliable and unsequenced on the voice channel. The
-// datagram is a scratch buffer that the relay reuses, so the sender must copy it (ENet's
-// packet_create does). Returns false when the datagram could not be queued.
+// datagram is a scratch buffer that the relay reuses, so the sender must copy it (ENet does).
+// Returns false when the datagram could not be queued.
 VoiceRelaySendProc :: #type proc(userData: rawptr, peerId: u32, datagram: []u8) -> bool
 
 // Returns a monotonic time in nanoseconds; only differences matter.
@@ -61,6 +61,9 @@ VoiceRelayStats :: struct {
 	framesRelayed: u64, // frames that passed every check and were fanned out
 	datagramsOut:  u64, // sealed datagrams handed to the sender
 	sendFailures:  u64, // seals or sends that failed for one recipient
+	// Of datagramsOut, those ENet never sent (enetdatagram.send). Its packets point here, so the
+	// relay's memory must outlive the ENet host.
+	enetDrops:     u64,
 	drops:         [VoiceRelayDropReason]u64,
 }
 
@@ -444,6 +447,7 @@ VoiceRelayStats_publish :: proc(destination: ^VoiceRelayStats, stats: VoiceRelay
 	sync.atomic_store_explicit(&destination.framesRelayed, stats.framesRelayed, .Relaxed)
 	sync.atomic_store_explicit(&destination.datagramsOut, stats.datagramsOut, .Relaxed)
 	sync.atomic_store_explicit(&destination.sendFailures, stats.sendFailures, .Relaxed)
+	sync.atomic_store_explicit(&destination.enetDrops, stats.enetDrops, .Relaxed)
 	for reason in VoiceRelayDropReason {
 		sync.atomic_store_explicit(&destination.drops[reason], stats.drops[reason], .Relaxed)
 	}
@@ -455,6 +459,7 @@ VoiceRelayStats_load :: proc(source: ^VoiceRelayStats) -> VoiceRelayStats {
 	stats.framesRelayed = sync.atomic_load_explicit(&source.framesRelayed, .Relaxed)
 	stats.datagramsOut = sync.atomic_load_explicit(&source.datagramsOut, .Relaxed)
 	stats.sendFailures = sync.atomic_load_explicit(&source.sendFailures, .Relaxed)
+	stats.enetDrops = sync.atomic_load_explicit(&source.enetDrops, .Relaxed)
 	for reason in VoiceRelayDropReason {
 		stats.drops[reason] = sync.atomic_load_explicit(&source.drops[reason], .Relaxed)
 	}
