@@ -3012,6 +3012,8 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	headlessDrainTransferEvents(harness)
 	// #285: key requests that failed go out again.
 	State_e2eeTick(&harness.state)
+	// #267: lists of reports that waited for a pause.
+	State_messageReportsTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed.
 	State_roomChainsTick(&harness.state)
 	headlessWriteRoomChainNotes(harness)

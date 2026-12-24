@@ -224,6 +224,7 @@ messageReportTestState :: proc(
 ) -> State {
 	server := MESSAGE_REPORT_TEST_SERVER
 	state := testUpdateStateForServer(testDirectServer(server))
+	state.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
 	testApplyConnectedAs(&state, server, MESSAGE_REPORT_TEST_SELF, isAdmin)
 	testMessageSigner(&state, server, MESSAGE_REPORT_TEST_SELF)
 	messageReportTestRooms(&state, permissions)
@@ -241,7 +242,28 @@ messageReportTestState :: proc(
 		{id = MESSAGE_REPORT_TEST_PEER, nickname = "peer", encryptionKey = .Current},
 		{id = MESSAGE_REPORT_TEST_OTHER, nickname = "other", encryptionKey = .Current},
 	)
+	messageReportTestLater(&state)
 	return state
+}
+
+// The answers still due to requests from before a list was let go arrive, all empty, and ms pass.
+@(private = "file")
+messageReportTestLater :: proc(state: ^State, ms: i64 = MESSAGE_REPORT_FETCH_PACE_MS) {
+	server := MESSAGE_REPORT_TEST_SERVER
+	reports := State_messageReports(state, server)
+	for kind in MessageReportFetchKind {
+		for reports.fetches[kind].outdated > 0 {
+			messageReportTestPage(
+				state,
+				server,
+				closed = kind == .Closed,
+				countOnly = kind == .Count,
+				openCount = reports.openCount,
+			)
+		}
+	}
+	state.e2eeNowOverrideMS += ms
+	State_messageReportsTick(state)
 }
 
 @(private = "file")
@@ -795,6 +817,7 @@ testMessageReportPagesAndCountFollowTheServer :: proc(t: ^testing.T) {
 
 	// A moderator of a room asks again (testMessageReportsFollowRanks has the rest).
 	messageReportTestRooms(&state, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
+	messageReportTestLater(&state)
 	assert(
 		len(messageReportTestSends) == sent + 1 &&
 		messageReportTestLast(.ClientListMessageReports).list.countOnly &&
@@ -802,6 +825,7 @@ testMessageReportPagesAndCountFollowTheServer :: proc(t: ^testing.T) {
 		"expected a moderator to ask for the count",
 	)
 	messageReportTestRooms(&state, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
+	messageReportTestLater(&state)
 	assert(len(messageReportTestSends) == sent + 1, "expected no request for an unchanged scope")
 	messageReportTestPage(&state, server, simple(50), openCount = 1)
 	messageReportTestRooms(&state, common.ROOM_PERMISSIONS_DEFAULT)
@@ -837,7 +861,7 @@ messageReportTestUser :: proc(
 	ClientTransportRuntimeEvent_deinit(&event)
 }
 
-// Whose reports a moderator gets follows everybody's rank (protocol 47): a role that is given,
+// Whose reports a moderator gets follows everybody's rank (#113): a role that is given,
 // taken away, moved or deleted has the client ask again, whoever held it, and nothing else does.
 // An admin gets everybody's whatever their roles.
 @(test)
@@ -931,6 +955,8 @@ testMessageReportsFollowRanks :: proc(t: ^testing.T) {
 		)
 		defer State_deinit(&state)
 		for step in steps {
+			messageReportTestPage(&state, server, countOnly = true)
+			messageReportTestLater(&state)
 			sent := len(messageReportTestSends)
 			step.run(&state)
 			asked := len(messageReportTestSends) - sent
@@ -964,6 +990,7 @@ testMessageReportsKeepTheNoteWhenRanksChange :: proc(t: ^testing.T) {
 	messageReportTestExpect(messageReportTestIDs(&state), "7", "the list before")
 
 	messageReportTestUser(&state, MESSAGE_REPORT_TEST_OTHER, 2)
+	messageReportTestLater(&state)
 	assert(
 		messageReportTestLast(.ClientListMessageReports).list == {} &&
 		messageReportTestIDs(&state) == "" &&
@@ -980,10 +1007,235 @@ testMessageReportsKeepTheNoteWhenRanksChange :: proc(t: ^testing.T) {
 	)
 
 	messageReportTestUser(&state, MESSAGE_REPORT_TEST_PEER, 3)
+	messageReportTestLater(&state)
 	messageReportTestPage(&state, server)
 	assert(
 		reports.page.closing == 0 && len(reports.page.note) == 0 && reports.openCount == 0,
 		fmt.tprintf("expected the form gone with its report, got %v", reports.page),
+	)
+}
+
+// The client's own requests while reports, closes and ranks change in a burst: one is on its way
+// and one waits, so the server's limit is never reached, and the last one goes out after the last
+// change.
+@(test)
+testMessageReportBurstsAskSeldom :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	SECONDS, CHANGES :: 10, 200
+	Case :: struct {
+		what:   string,
+		change: proc(state: ^State, index: int),
+		lists:  int, // How many lists each change asks for
+	}
+	cases := []Case {
+		{"filed", proc(s: ^State, index: int) {messageReportTestChanged(s, 100 + index, false)}, 1},
+		{"closed", proc(s: ^State, index: int) {
+				messageReportTestChanged(s, 100 + index, true, MESSAGE_REPORT_TEST_OTHER)
+			}, 1},
+		{"ranks", proc(s: ^State, index: int) {
+				messageReportTestUser(s, MESSAGE_REPORT_TEST_PEER, 3 + index % 2)
+			}, 2},
+	}
+	for c in cases {
+		state := messageReportTestState(
+			false,
+			common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages},
+		)
+		defer State_deinit(&state)
+		reports := State_messageReports(&state, server)
+		closed := messageReportTestSimple(4)
+		delete(closed.closedAt)
+		closed.closedAt = strings.clone("2026-12-23 12:00:00+00")
+		messageReportTestPage(&state, server, openCount = 1, countOnly = true)
+		messageReportTestPage(&state, server, messageReportTestSimple(9), openCount = 1)
+		messageReportTestPage(&state, server, closed, closed = true, openCount = 1)
+		messageReportTestLater(&state)
+		first := len(messageReportTestSends)
+		for index in 0 ..< CHANGES {
+			c.change(&state, index)
+			state.e2eeNowOverrideMS += SECONDS * 1000 / CHANGES
+			State_messageReportsTick(&state)
+			for fetch, kind in reports.fetches {
+				assert(
+					fetch.unanswered <= 1,
+					fmt.tprintf("%s: %d requests of %v at once", c.what, fetch.unanswered, kind),
+				)
+				// Answers take their time: every third change.
+				if fetch.unanswered > 0 && index % 3 == 0 {
+					messageReportTestPage(&state, server, closed = kind == .Closed)
+				}
+			}
+		}
+		asked := len(messageReportTestSends) - first
+		assert(
+			asked >= SECONDS / 2 &&
+			asked <= SECONDS * common.MESSAGE_REPORT_REQUESTS_PER_SECOND + c.lists,
+			fmt.tprintf("%s: %d requests for %d changes in %d s", c.what, asked, CHANGES, SECONDS),
+		)
+		// The last change is asked for too, and then nothing any more.
+		c.change(&state, CHANGES)
+		last := len(messageReportTestSends)
+		for _ in 0 ..< 5 {
+			for fetch, kind in reports.fetches {
+				for _ in 0 ..< fetch.unanswered {
+					messageReportTestPage(&state, server, closed = kind == .Closed)
+				}
+			}
+			messageReportTestLater(&state)
+		}
+		asked = len(messageReportTestSends) - last
+		assert(asked == c.lists, fmt.tprintf("%s: %d requests after the burst", c.what, asked))
+		assert(
+			reports.lists[0].loaded && reports.lists[1].loaded,
+			fmt.tprintf("%s: expected both lists there in the end", c.what),
+		)
+	}
+}
+
+// A refused request that this client made by itself goes out again after a pause and nobody is
+// told; one the user made says why it was refused. The refusal for too many requests is about
+// reports alone, so nothing else ends its wait.
+@(test)
+testMessageReportRefusedRequestsGoOutAgain :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	OTHER_REFUSAL :: "Message not found"
+	for message in ([]string{common.MESSAGE_REPORT_LIMIT_MESSAGE, OTHER_REFUSAL}) {
+		limit := message == common.MESSAGE_REPORT_LIMIT_MESSAGE
+		state := messageReportTestState(true)
+		defer State_deinit(&state)
+		state.selected_channel_id = common.GENERAL_ROOM_ID
+		history := ServerRoomCache_roomCache(
+			State_serverRoomCache(&state, server),
+			common.GENERAL_ROOM_ID,
+		)
+		history.isLoadingHistory = true
+
+		// The count at sign-in.
+		sent := len(messageReportTestSends)
+		State_transportProtocolError(&state, server, message)
+		assert(
+			history.isLoadingHistory == limit &&
+			(state.chat_status_message != message) == limit &&
+			len(messageReportTestSends) == sent,
+			fmt.tprintf("%s: expected only a refusal of something else to be shown", message),
+		)
+		messageReportTestLater(&state, E2EE_RETRY_DELAYS_MS[0] - 1)
+		assert(len(messageReportTestSends) == sent, "expected a pause before the next try")
+		messageReportTestLater(&state, E2EE_RETRY_DELAYS_MS[0])
+		assert(
+			len(messageReportTestSends) == sent + 1 &&
+			messageReportTestLast(.ClientListMessageReports).list == {countOnly = true},
+			"expected the count asked for again",
+		)
+
+		// Again refused: a longer pause, which ends sooner once the server answers something.
+		State_transportProtocolError(&state, server, message)
+		messageReportTestLater(&state, E2EE_RETRY_DELAYS_MS[0] * 3 / 2)
+		assert(len(messageReportTestSends) == sent + 1, "expected a longer pause the second time")
+		messageReportTestPage(&state, server, openCount = 2, countOnly = true)
+		messageReportTestLater(&state, E2EE_RETRY_DELAYS_MS[0])
+		assert(
+			len(messageReportTestSends) == sent + 2,
+			"expected the next try soon after an answer",
+		)
+		messageReportTestPage(&state, server, openCount = 2, countOnly = true)
+
+		// A list this client asks for again by itself.
+		messageReportTestPage(&state, server, messageReportTestSimple(7), openCount = 1)
+		messageReportTestLater(&state)
+		sent = len(messageReportTestSends)
+		messageReportTestChanged(&state, 8, false)
+		State_transportProtocolError(&state, server, message)
+		view := buildMessageReportsView(&state, server)
+		assert(
+			len(messageReportTestSends) == sent + 1 &&
+			!view.pending &&
+			view.waiting &&
+			view.error == "" &&
+			len(view.rows) == 1,
+			fmt.tprintf("%s: expected the list kept and no error, got %v", message, view),
+		)
+		messageReportTestLater(&state, E2EE_RETRY_DELAYS_MS[0] * 2)
+		assert(
+			len(messageReportTestSends) == sent + 2 &&
+			messageReportTestLast(.ClientListMessageReports).list == {},
+			"expected the list asked for again",
+		)
+		messageReportTestPage(&state, server, messageReportTestSimple(8), openCount = 2)
+
+		// The user's own Refresh.
+		_ = State_requestMessageReports(&state, server, false)
+		State_transportProtocolError(&state, server, message)
+		view = buildMessageReportsView(&state, server)
+		assert(
+			view.error == message && !view.pending && !view.waiting,
+			fmt.tprintf("expected the user to be told, got %v", view),
+		)
+		messageReportTestLater(&state, E2EE_RETRY_DELAYS_MS[0] * 2)
+		assert(
+			len(messageReportTestSends) == sent + 3,
+			"expected a refused Refresh left to the user",
+		)
+	}
+}
+
+// An answer to a request from before the list was let go is not taken in: a rank changed, or
+// the page closed. The count it brings is.
+@(test)
+testMessageReportsIgnoreOutdatedAnswers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	state := messageReportTestState(false, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
+	defer State_deinit(&state)
+	reports := State_messageReports(&state, server)
+	messageReportTestPage(&state, server, openCount = 1, countOnly = true)
+	messageReportTestLater(&state)
+	_ = State_requestMessageReports(&state, server, false)
+	sent := len(messageReportTestSends)
+	messageReportTestUser(&state, MESSAGE_REPORT_TEST_PEER, 3)
+	assert(len(messageReportTestSends) == sent, "expected the next request to wait for the answer")
+	messageReportTestPage(&state, server, messageReportTestSimple(7), openCount = 1)
+	messageReportTestExpect(
+		messageReportTestIDs(&state),
+		"",
+		"an answer from before the ranks changed",
+	)
+	assert(
+		len(messageReportTestSends) == sent + 1 &&
+		messageReportTestLast(.ClientListMessageReports).list == {},
+		"expected the list asked for once that answer was there",
+	)
+	messageReportTestPage(&state, server, messageReportTestSimple(6), openCount = 1)
+	messageReportTestExpect(messageReportTestIDs(&state), "6", "the next answer")
+
+	// The page closes while a request is on its way.
+	_ = State_requestMessageReports(&state, server, false)
+	State_messageReportsDrop(&state, server)
+	messageReportTestPage(&state, server, messageReportTestSimple(6), openCount = 4)
+	assert(
+		messageReportTestIDs(&state) == "" && !reports.lists[0].loaded && reports.openCount == 4,
+		fmt.tprintf("expected the count alone once the page closed, got %v", reports^),
+	)
+
+	// The page closes while its list waits for a pause: the count is still asked for.
+	messageReportTestLater(&state)
+	messageReportTestPage(&state, server, messageReportTestSimple(6), openCount = 4)
+	messageReportTestUser(&state, MESSAGE_REPORT_TEST_PEER, 4)
+	messageReportTestPage(&state, server, messageReportTestSimple(6), openCount = 4)
+	messageReportTestUser(&state, MESSAGE_REPORT_TEST_PEER, 3)
+	sent = len(messageReportTestSends)
+	assert(reports.fetches[.Open].wanted, "expected the list to wait for the pause")
+	State_messageReportsDrop(&state, server)
+	messageReportTestLater(&state)
+	assert(
+		len(messageReportTestSends) == sent + 1 &&
+		messageReportTestLast(.ClientListMessageReports).list == {countOnly = true},
+		"expected the count asked for once the page closed",
 	)
 }
 
@@ -1413,6 +1665,7 @@ testMessageReportButtonsFollowRank :: proc(t: ^testing.T) {
 
 	// Somebody who does not rank below: the server leaves the report out of the next answer.
 	messageReportTestUser(&state, MESSAGE_REPORT_TEST_PEER, 3)
+	messageReportTestLater(&state)
 	messageReportTestPage(&state, server, messageReportTestSimple(7), openCount = 1)
 	expect(
 		&state,

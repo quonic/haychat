@@ -688,6 +688,11 @@ State_transportProtocolError :: proc(
 		State_messageRefused(state, serverID, clientMessageID, message)
 		return
 	}
+	if message == common.MESSAGE_REPORT_LIMIT_MESSAGE {
+		// Only requests about reports are counted, so nothing else lost its answer.
+		State_messageReportsProtocolError(state, serverID, message)
+		return
+	}
 	cache := State_serverRoomCache(state, serverID)
 	if state.selected_channel_id != 0 {
 		ServerRoomCache_roomCache(cache, state.selected_channel_id).isLoadingHistory = false

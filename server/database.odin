@@ -255,7 +255,25 @@ databaseConnectionError :: proc(conn: pg.Conn) -> common.DatabaseQueryResponse {
 }
 
 databaseResultError :: proc(result: ^pg.Result) -> common.DatabaseQueryResponse {
-	return databaseErrorResponse(cloneCStringOrEmpty(pg.result_error_message(result^)))
+	return databaseErrorResponse(databaseResultErrorText(result^))
+}
+
+// What PostgreSQL said to a statement it refused: its one line, the SQLSTATE and the constraint.
+// Never its detail, which for a refused row is the row: a message's text, a report's key, the
+// reason somebody gave with a sign-up. This text goes to the client that asked and to the log.
+// The caller frees it.
+databaseResultErrorText :: proc(result: pg.Result) -> string {
+	primary := pg.result_error_field(result, .Message_Primary)
+	if primary == nil {
+		// libpq's own words, for a statement PostgreSQL did not answer: they know of no row.
+		return cloneCStringOrEmpty(pg.result_error_message(result))
+	}
+	state := pg.result_error_field(result, .SQL_State)
+	constraint := pg.result_error_field(result, .Constraint_Name)
+	if constraint == nil {
+		return fmt.aprintf("%s (SQLSTATE %s)", primary, state)
+	}
+	return fmt.aprintf("%s (SQLSTATE %s, constraint %s)", primary, state, constraint)
 }
 
 databaseSuccess :: proc(result: common.DatabaseQueryResult) -> common.DatabaseQueryResponse {
