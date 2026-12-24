@@ -72,7 +72,8 @@ DATABASE_DELETE_DEVICE_BUNDLE_SQL ::
 	"DELETE FROM user_encryption_keys WHERE device_id = $1::bigint"
 
 // The next sign-in number of device $2 of account $1 (common.SignInDevice), and the names of the
-// account's newest lists.
+// account's newest lists. Protocol 53: and the name of the database's history
+// (ServerAuthSuccess.historyId), read at every sign-in so that a new one needs no restart.
 DATABASE_DEVICE_SIGN_IN_SQL ::
 	"UPDATE user_devices d SET sign_in_given = " +
 	"LEAST(GREATEST(d.sign_in_given, d.sign_in_confirmed) + 1, $3::bigint), " +
@@ -80,7 +81,8 @@ DATABASE_DEVICE_SIGN_IN_SQL ::
 	"WHERE d.user_id = $1::bigint AND d.device_key = decode($2::text, 'hex') " +
 	"RETURNING d.sign_in_given::text, d.sign_in_confirmed::text, " +
 	"COALESCE((SELECT string_agg(encode(substring(l.list_hash FROM 1 FOR 16), 'hex'), '' " +
-	"ORDER BY l.list_hash) FROM user_device_lists l WHERE l.user_id = d.user_id AND l.newest), '')"
+	"ORDER BY l.list_hash) FROM user_device_lists l WHERE l.user_id = d.user_id AND l.newest), " +
+	"''), COALESCE((SELECT encode(history_id, 'hex') FROM server_settings WHERE id = 1), '')"
 
 DATABASE_CONFIRM_SIGN_IN_SQL ::
 	"UPDATE user_devices SET sign_in_confirmed = $3::bigint, " +
@@ -620,6 +622,7 @@ databaseCompleteSignIn :: proc(
 	}
 	device.signIn.number, _ = databaseGetU64(result, 0, 0)
 	device.signIn.confirmed, _ = databaseGetU64(result, 0, 1)
+	databaseGetHexBytes(result, 0, 3, device.historyId[:])
 	names := databaseGetOwnedHexBytes(result, 0, 2)
 	defer delete(names)
 	for offset := 0;

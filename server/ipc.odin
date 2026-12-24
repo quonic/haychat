@@ -455,12 +455,16 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	     common.DatabaseDirectConversationListRequest,
 	     common.DatabaseUserDirectoryRequest,
 	     common.DatabaseMarkReadRequest,
+	     common.DatabaseSyncMessagesRequest,
+	     common.DatabaseChangedDirectsRequest,
 	     common.DatabasePublishEncryptionKeyRequest,
 	     common.DatabaseFetchRoomLogRequest,
 	     common.DatabaseFetchRoomKeysRequest,
 	     common.DatabaseRoomKeyRequestCheckRequest,
 	     common.DatabaseRejectRoomKeyEnvelopeRequest,
 	     common.DatabaseRoomLogRepairRequest:
+	case common.DatabaseSyncMarksRequest:
+		delete(r.marks)
 	case nil:
 	}
 }
@@ -509,6 +513,7 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 	case common.DatabasePostRoomChatMessageResult:
 		IPC__stored_chat_message_deinit(r.storedMessage)
 		delete(r.recipientUserIDs)
+		delete(r.previousChangeIds)
 	case common.DatabaseRoomHistoryResult:
 		for message in r.messages {
 			IPC__stored_chat_message_deinit(message)
@@ -690,7 +695,14 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.envelopes)
 	case common.DatabaseRoomKeyRequestCheckResult:
 		delete(r.memberUserIDs)
+	case common.DatabaseSyncMessagesResult:
+		answer := r.answer
+		common.ServerSyncedMessagesPayload_deinit(&answer)
+	case common.DatabaseChangedDirectsResult:
+		answer := r.answer
+		common.ServerChangedDirectsPayload_deinit(&answer)
 	case common.DatabaseMarkReadResult,
+	     common.DatabaseSyncMarksResult,
 	     common.DatabasePublishEncryptionKeyResult,
 	     common.DatabaseRejectRoomKeyEnvelopeResult:
 	case nil:

@@ -35,6 +35,9 @@ import "pg"
 // Protocol 49: $13 and $14 are the accounts and keys the envelope's wraps name
 // (databaseWrapKeyParams). It is stored only while each names a current key of its account; the
 // ninth column lists the accounts for which one does not.
+//
+// Protocol 53: the last two columns are an encrypted message's change number and the one before it
+// in the conversation (database_message_sync.odin), 0 for a plaintext message.
 DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	"WITH recipient AS (SELECT id, nickname FROM users " +
 	"WHERE id = $2::bigint AND id <> " + DATABASE_ACTOR_ACCOUNT_SQL +
@@ -62,7 +65,7 @@ DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	" e WHERE e.sender_user_id = $1::bigint " +
 	"AND e.client_message_id = decode(NULLIF($4::text, ''), 'hex')) " +
 	"ON CONFLICT (sender_user_id, client_message_id) WHERE client_message_id IS NOT NULL " +
-	"DO NOTHING RETURNING id, created_at), " +
+	"DO NOTHING RETURNING id, created_at, change_id), " +
 	DATABASE_ATTACHMENT_BIND_UPDATE_OPEN_SQL + "direct_message_id" +
 	DATABASE_ATTACHMENT_BIND_UPDATE_CLOSE_SQL +
 	"SELECT EXISTS (SELECT 1 FROM recipient), s.id::text, s.created_at::text, " +
@@ -71,7 +74,10 @@ DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	"(SELECT ok FROM bind_ok)::text, " + DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" +
 	DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$2" + DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL +
 	"::text, " + DATABASE_OUTDATED_KEYS_LIST_SQL +
-	" FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
+	", CASE WHEN $6::text <> '' THEN COALESCE(s.change_id, 0) ELSE 0 END::text, " +
+	"CASE WHEN $6::text <> '' AND s.id IS NOT NULL THEN " + DATABASE_DIRECT_LAST_CHANGE_OPEN_SQL +
+	"$1" + DATABASE_DIRECT_LAST_CHANGE_MIDDLE_SQL + "$2" + DATABASE_DIRECT_LAST_CHANGE_CLOSE_SQL +
+	" ELSE 0 END::text FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
 
 // The identity key of the recipient $2 of a message from $1, as hex ('' for an account without
 // one); no row for an unknown account, the sender itself, any recipient of a banned sender, or
@@ -93,18 +99,22 @@ DATABASE_DIRECT_MESSAGE_RECIPIENT_KEY_SQL ::
 // no shared room, no admin) counts as missing unless the two already have a conversation, whose
 // history stays readable after the last shared room is gone (DATABASE_DIRECT_PEER_KNOWN_*).
 //
-// Protocol 27: the last column is the message's attachments (DATABASE_MESSAGE_ATTACHMENTS_*).
+// Protocol 27: the message's attachments (DATABASE_MESSAGE_ATTACHMENTS_*), then its edit columns.
+// Protocol 53: with $5 the envelopes of the message and of its edit are left out, and the last
+// column says that there are some.
 DATABASE_GET_DIRECT_HISTORY_SQL ::
 	"WITH peer AS (SELECT (EXISTS (SELECT 1 FROM users WHERE id = $2::bigint) AND " +
 	DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" + DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$2" +
 	DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL + ") AS ok) " +
 	"SELECT p.ok, d.id::text, d.sender_user_id::text, d.recipient_user_id::text, " +
 	"d.created_at::text, d.content, d.sender_nickname, d.recipient_nickname, " +
-	"COALESCE(encode(d.client_message_id, 'hex'), ''), COALESCE(encode(d.envelope, 'hex'), ''), " +
+	"COALESCE(encode(d.client_message_id, 'hex'), ''), " +
+	"CASE WHEN $5::boolean THEN '' ELSE COALESCE(encode(d.envelope, 'hex'), '') END, " +
 	"COALESCE(encode(d.signature, 'hex'), ''), " +
 	DATABASE_MESSAGE_ATTACHMENTS_OPEN_SQL + "direct_message_id = d.id" +
-	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + ", " + DATABASE_MESSAGE_EDIT_COLUMNS_SQL + " " +
-	"FROM peer p LEFT JOIN LATERAL (" +
+	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + ", " + DATABASE_MESSAGE_EDIT_COLUMNS_OPEN_SQL +
+	"CASE WHEN $5::boolean THEN '' ELSE COALESCE(encode(le.sealed, 'hex'), '') END, " +
+	"(d.envelope IS NOT NULL)::text FROM peer p LEFT JOIN LATERAL (" +
 	"SELECT dm.id, dm.sender_user_id, dm.recipient_user_id, dm.created_at, dm.content, " +
 	"dm.client_message_id, dm.envelope, dm.signature, " +
 	"su.nickname AS sender_nickname, ru.nickname AS recipient_nickname " +
@@ -330,6 +340,10 @@ databaseExecutePostDirectMessage :: proc(
 				// Bound as listed: the statement checked each size (and plaintext hash).
 				attachments = common.AttachmentRefs_clone(request.attachments[:]),
 			},
+			change = {
+				id = databaseGetIntOrZero(result, 0, 9),
+				previousId = databaseGetIntOrZero(result, 0, 10),
+			},
 		},
 	)
 }
@@ -448,11 +462,13 @@ databaseExecuteGetDirectHistory :: proc(
 	defer delete(beforeMessageIDParam)
 	limitParam := databaseIntParam(limit + 1)
 	defer delete(limitParam)
+	omitSealedParam: cstring = request.omitSealed ? "true" : "false"
 	params := [?][^]byte {
 		transmute([^]byte)userIDParam,
 		transmute([^]byte)peerUserIDParam,
 		transmute([^]byte)beforeMessageIDParam,
 		transmute([^]byte)limitParam,
+		transmute([^]byte)omitSealedParam,
 	}
 	result := databaseExecParams(conn, DATABASE_GET_DIRECT_HISTORY_SQL, params[:])
 	if result == nil {
@@ -510,6 +526,8 @@ databaseExecuteGetDirectHistory :: proc(
 				envelope = envelope,
 				signature = signature,
 				attachments = attachments,
+				sealedOmitted = request.omitSealed &&
+				databaseGetBool(result, row, 12 + DATABASE_MESSAGE_EDIT_COLUMN_COUNT),
 			},
 		)
 	}

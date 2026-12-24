@@ -68,6 +68,9 @@ BEGIN
 	END IF;
 	targetRoomID := roomText::bigint;
 	toVersion := versionText::bigint;
+	-- A message that loses an edit gets a new change number (protocol 53). Locked first, so that
+	-- a message that the server stores at the same time waits, and knows about these changes.
+	LOCK TABLE chat_messages, chat_message_edits IN SHARE ROW EXCLUSIVE MODE;
 	SELECT encrypted, log_version INTO isEncrypted, headVersion FROM rooms
 	WHERE id = targetRoomID FOR UPDATE;
 	IF NOT FOUND THEN

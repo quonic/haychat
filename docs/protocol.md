@@ -215,6 +215,7 @@ version below therefore needs clients and servers rebuilt together.
 | 50 | Several devices per account, the server's part (#86, [below](#several-devices-per-account-protocol-50)): `ClientHello.clientDeviceKey` in place of `clientIdentityPublicKey`, `ClientAuthRequest.claims` (`ClientSignInClaims{accountKey, registering, renameAccount}`) under the signature, `ServerAuthSuccess.device` (`SignInDevice{listNames, number, confirmed}`); key bundle version 3, signed by a device for one server (`ClientPublishEncryptionKey.deviceLists`, `UserKeyBundle.bundleVersion`, `deviceTag` and `deviceLists`, `ServerUserKeys.deviceLists`); the digest of a whole account (`UserKeyDigest` lost `createdAt`); and `ClientConfirmSignIn`, `ServerDeviceListRequired`, `ServerDeviceRefused`, `ClientStoreDeviceLists`, `ClientFetchDeviceLists`, `ServerDeviceLists`, `ServerUserDevicesChanged` (wire values 262 to 268), with schema migration 28. A server refuses every device list and every second device until the last part of #86 is there |
 | 51 | The moderation log of one person and every ban (#303, [below](#role-hierarchy-and-moderation-log-protocol-47)): `filter` (`ModerationLogFilter{targetUserId, actorUserId}`) in `ClientAdminListModerationLog` and `ServerAdminModerationLog`, `ModerationAction.InviteRoles` 14 for the roles an invite code gave, and `beforeId` in `ClientAdminListBans` and `ServerAdminBans`, which now come in pages by account ID; no new message, with schema migration 29 (an index) |
 | 52 | The size of a picture in the message (#142, [below](#a-pictures-size-protocol-52)): `AttachmentRef` gains `width` and `height`, signed under the labels `"haychat-room-plain-v3"` and `"haychat-dm-plain-v3"` when a file has a size, and the entries of the sealed `"attachments"` array the optional keys `"width"` and `"height"`. No new message types. Schema migration 30. Stored messages keep their v1 and v2 signatures |
+| 53 | [Message sync](#message-sync-protocol-53) (#85): `ClientSyncMessages`, `ServerSyncedMessages`, `ClientFetchChangedDirects`, `ServerChangedDirects` and `ClientSyncMarks` (269 to 273); `change` on live messages, edits and deletes, `RoomSummary.lastChangeId`, `ServerAuthSuccess.historyId`, `ServerRoomKeys.upTo`, `omitSealed` on the history requests and `sealedOmitted` on their rows (schema migration 31) |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -807,6 +808,83 @@ everybody read the same text
 row with the copied bytes and the key. Deleting the message or the room does not touch the report.
 Deleting the reported account deletes the reports about it; the reports an account filed or closed
 stay without its name.
+
+## Message sync (protocol 53)
+
+A client can fetch everything it is missing from its encrypted conversations, in order and with a
+definite end, also from conversations nobody opens. The design is
+[section 6](plan/2026-12-24-forward-secrecy.md#6-sync-f2) of the forward secrecy plan. **The server
+side is built; the client decodes the new fields and does not use them yet.** Types and checks are
+in `common/message_sync.odin`.
+
+**Change numbers.** Every message, every edit and every deletion gets a number from one counter of
+the server, which only goes up. "What changed since my last visit" is therefore one number. What a
+sync hands out are *items*, known by their number:
+
+| Kind | Item | Carries |
+| --- | --- | --- |
+| 1 | Message | The sealed bytes, as they were sent. It may have been edited since. |
+| 2 | Edit | One edit with its sealed bytes. Every edit is an item, not only the latest. |
+| 3 | Tombstone | When the message was deleted, and the author's signature if there is one. A deleted message has a new number and no other item is left of it. |
+
+Items exist in encrypted rooms and for encrypted direct messages. A tombstone in a direct
+conversation counts even if its message was not encrypted, because nothing shows that any more.
+
+**One conversation.** `ClientSyncMessages{roomId or peerUserId, afterChangeId, limit}` asks for the
+items above `afterChangeId`, at most 50. `ServerSyncedMessages` repeats the question and has the
+items in the order of their numbers:
+
+- `upTo`: with this page the client knows everything up to this number. With `hasMore` it is the
+  last item's; otherwise it is the newest number the server has given out, in any conversation.
+- `refused`: the conversation is not there for this account (not a member, not encrypted, an account
+  it does not know). It is no error, so that a client that visits many conversations by itself knows
+  which one is meant. A question that is not well formed is refused with a `ServerProtocolError`
+  "Invalid sync request".
+- `historyId`: see below.
+
+The rules are those of the history: only members read a room, and in a From join room only messages
+from after they joined, with their edits and deletions.
+
+**Which conversations changed.** Rooms: `RoomSummary.lastChangeId` in `ServerListRooms` is the
+number of the room's newest item that the recipient may read, 0 in an unencrypted room. Direct
+conversations: `ClientFetchChangedDirects{afterChangeId}` is answered by `ServerChangedDirects`,
+which names at most 200 conversations with an item above that number, ordered by their newest one,
+with `upTo`, `hasMore` and `historyId` as above. A conversation that changes between two pages is
+named again at the end. (The conversation list cannot answer this. It ends after 100, and an edit
+in an old conversation does not move it up.)
+
+**Live.** `ServerChatMessage`, `ServerSealedDirectMessage` and the four notices of an edit or a
+deletion carry `change{id, previousId}`: the item's number, and that of the item before it in the
+conversation. Both are what *this* recipient may know. A client that has everything up to
+`previousId` has now everything up to `id`; any other asks. Both are 0 for what is not an item, and
+for an admin who deletes a message of a room they are not in.
+
+**Marks.** `ClientSyncMarks{historyId, marks}` tells the server how far this device has come:
+"everything up to `changeId` that I will ever read in this conversation is on my disk", and for a
+room the same for the IDs of its key envelopes (`envelopeId`, from `ServerRoomKeys.upTo`). At most
+100 conversations in one message, none twice. They count for the device whose key signed the
+sign-in. A mark may be lower than the one before. Nothing answers it. The server ignores marks for
+another `historyId`, above its newest number, for a room that is not encrypted or that the account
+is not in, and for an account without a conversation. Nothing uses the marks yet. They are for the
+retention of a later version: a message can only leave the server when every device has it.
+
+**Room keys.** `ServerRoomKeys.upTo` says the same for key envelopes: with this page the client has
+every envelope up to this ID that is meant for it (from `sinceEpoch` on).
+
+**History pages without the sealed bytes.** With `omitSealed` in `ClientFetchRoomHistory` or
+`ClientFetchDirectHistory` the server leaves out the sealed bytes of the messages and of their
+latest edits. Such rows have `sealedOmitted` set. It is for a client that has them on its own disk.
+
+**The history's name.** `historyId` is 16 random bytes that belong to one database. Change numbers
+and envelope IDs mean something only together with it. After a restore from a backup the server
+gives the numbers after the backup a second time, so the operator makes a new name
+([`deploy/sql/new-history-id.sql`](../deploy/sql/new-history-id.sql), see
+[Backups](../deploy/README.md#backups)). A client that is told another name starts again from 0. So
+does one whose own number is above `upTo`: that is a database restored without a new name.
+
+**What this shows.** `upTo` counts the messages, edits and deletions of the whole server, as message
+IDs already do. Everything else is about what the recipient may read. A member of a From join room
+is never told that something from before they joined was edited or deleted.
 
 ## Roles and server permissions (protocol 23)
 
