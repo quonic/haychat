@@ -393,6 +393,50 @@ testChainAndProfileKeysLeaveNoCopyBehind :: proc(t: ^testing.T) {
 	secretFreeRecorderExpectWiped(recorder, "the key store, the chains, uploads and the config")
 }
 
+// #142: a picture's bytes are a decrypted file. Those in memory are wiped when they go, and so are
+// those that come for a picture nobody waits for any more.
+@(test)
+testPicturesLeaveNoCopyBehind :: proc(t: ^testing.T) {
+	_ = t
+	secret := "HAYCHAT-PICTURE-BYTES"
+	recorder := SecretFreeRecorder {
+		backing = context.allocator,
+		secrets = []string{secret},
+	}
+	{
+		context.allocator = secretFreeRecorderAllocator(&recorder)
+		state := testStateWithServers({testRoomAdminServer(1972)})
+		for id in 1 ..= 9 {
+			append(
+				&state.pictures.loads,
+				PictureLoad{ref = {serverID = 1972}, status = .Loading, transferID = id},
+			)
+		}
+		for id in 1 ..= 10 {
+			event := ClientTransferEvent {
+				kind     = .Done,
+				serverID = 1972,
+				id       = id,
+				toMemory = true,
+				data     = transmute([]u8)strings.clone(secret),
+			}
+			State_pictureTransferEvent(&state, &event)
+			ClientTransferEvent_deinit(&event)
+		}
+		loaded := state.pictures.loads[0]
+		assert(string(loaded.data) == secret, "expected the picture's bytes in memory")
+		State_pollPictures(&state, {}) // no message has these files
+		assert(len(state.pictures.loads) == 0, "expected the pictures dropped")
+		append(
+			&state.pictures.loads,
+			PictureLoad{data = transmute([]u8)strings.clone(secret), status = .Loaded},
+		)
+		State_deinit(&state)
+	}
+	secretFreeRecorderExpectWiped(recorder, "the pictures")
+	assert(recorder.freedZeroOfLength >= 11, "expected every picture's bytes given back as zeros")
+}
+
 // Finished uploads grow and go, by each of the four ways an upload goes, and the last one's key
 // is not left behind the array's new end.
 @(private = "file")

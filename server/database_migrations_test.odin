@@ -2440,7 +2440,7 @@ testMessageReportsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 // The position in DATABASE_MIGRATIONS of the migration that indexes the moderation log by who did
 // it (#303), and the version its test upgrades to.
 @(private = "file")
-MODERATION_BY_ACTOR_VERSION :: 27
+MODERATION_BY_ACTOR_VERSION :: 29
 
 // The columns that reference a message and are no index's first one, as "table.column, …". An
 // index of the rows that name a message counts: a delete never looks for the others.

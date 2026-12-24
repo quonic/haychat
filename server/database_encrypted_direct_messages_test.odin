@@ -14,28 +14,6 @@ import "pg"
 // migration 6 from a version 5 database with rows. Each runs in a schema of its own that is
 // rolled back. The pure check (databaseCheckSealedDirectMessage) has a test without a database.
 
-// One account with real keys, so its envelopes verify.
-@(private = "file")
-SealedTestAccount :: struct {
-	userID:             int,
-	identityPrivateKey: common.IdentityPrivateKeyBytes,
-	identityPublicKey:  common.IdentityPublicKeyBytes,
-	encryption:         common.EncryptionKeyPair,
-}
-
-@(private = "file")
-sealedTestAccount :: proc() -> SealedTestAccount {
-	privateKey, publicKey, ok := common.generateIdentityKeyPair()
-	assert(ok, "expected test identity key generation to succeed")
-	encryption, encryptionOK := common.generateEncryptionKeyPair()
-	assert(encryptionOK, "expected test encryption key generation to succeed")
-	return SealedTestAccount {
-		identityPrivateKey = privateKey,
-		identityPublicKey = publicKey,
-		encryption = encryption,
-	}
-}
-
 @(private = "file")
 sealedTestClientMessageID :: proc(fill: u8) -> common.ClientMessageID {
 	id: common.ClientMessageID
@@ -45,42 +23,10 @@ sealedTestClientMessageID :: proc(fill: u8) -> common.ClientMessageID {
 	return id
 }
 
-// Seals content from sender to recipient on serverKey. The caller frees the envelope.
-@(private = "file")
-sealedTestEnvelope :: proc(
-	serverKey: common.IdentityPublicKeyBytes,
-	sender, recipient: SealedTestAccount,
-	clientMessageID: common.ClientMessageID,
-	content: string,
-) -> []u8 {
-	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
-	n, err := common.sealDirectMessage(
-		common.DirectMessageAADFields {
-			serverIdentityPublicKey = serverKey,
-			senderUserID = sender.userID,
-			recipientUserID = recipient.userID,
-			senderIdentityPublicKey = sender.identityPublicKey,
-			recipientIdentityPublicKey = recipient.identityPublicKey,
-			clientMessageID = clientMessageID,
-		},
-		content,
-		sender.encryption.publicKey,
-		serverTestKEMKey(),
-		recipient.encryption.publicKey,
-		serverTestKEMKey(),
-		sender.identityPrivateKey,
-		buffer[:],
-	)
-	assert(err == .None, fmt.tprintf("expected sealing to succeed, got %v", err))
-	envelope := make([]u8, n)
-	copy(envelope, buffer[:n])
-	return envelope
-}
-
 @(private = "file")
 sealedTestRequest :: proc(
 	serverKey: common.IdentityPublicKeyBytes,
-	sender, recipient: SealedTestAccount,
+	sender, recipient: ServerTestAccount,
 	clientMessageID: common.ClientMessageID,
 	envelope: []u8,
 ) -> common.DatabasePostDirectMessageRequest {
@@ -116,14 +62,14 @@ testSealedDirectMessageCheckIsPure :: proc(t: ^testing.T) {
 	_ = t
 	_, serverKey, serverOK := common.generateIdentityKeyPair()
 	assert(serverOK, "expected server key generation to succeed")
-	alice := sealedTestAccount()
+	alice := serverTestAccount()
 	alice.userID = 11
-	bob := sealedTestAccount()
+	bob := serverTestAccount()
 	bob.userID = 12
-	mallory := sealedTestAccount()
+	mallory := serverTestAccount()
 	mallory.userID = 13
 	id := sealedTestClientMessageID(1)
-	envelope := sealedTestEnvelope(serverKey, alice, bob, id, "pure check")
+	envelope := serverTestDirectEnvelope(serverKey, alice, bob, id, "pure check")
 	defer delete(envelope)
 	request := sealedTestRequest(serverKey, alice, bob, id, envelope)
 	assert(
@@ -204,21 +150,13 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	_, serverKey, serverOK := common.generateIdentityKeyPair()
 	assert(serverOK, "expected server key generation to succeed")
 
-	alice := sealedTestAccount()
-	bob := sealedTestAccount()
-	{
-		identity := databaseIdentityTestResolve(conn, "sealed-alice", alice.identityPublicKey)
-		delete(identity.previousNickname)
-		alice.userID = identity.userId
-		identity = databaseIdentityTestResolve(conn, "sealed-bob", bob.identityPublicKey)
-		delete(identity.previousNickname)
-		bob.userID = identity.userId
-	}
+	alice := databaseTestAccount(conn, "sealed-alice")
+	bob := databaseTestAccount(conn, "sealed-bob")
 	keyless := databaseAdminTestUser(conn, "sealed-keyless")
 
 	// An envelope is stored byte for byte with an empty content, and echoed as stored.
 	firstID := sealedTestClientMessageID(10)
-	envelope := sealedTestEnvelope(serverKey, alice, bob, firstID, "sealed hello")
+	envelope := serverTestDirectEnvelope(serverKey, alice, bob, firstID, "sealed hello")
 	defer delete(envelope)
 	stored := sealedTestPost(conn, sealedTestRequest(serverKey, alice, bob, firstID, envelope))
 	defer IPC__stored_direct_message_deinit(stored.storedMessage)
@@ -257,7 +195,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 
 	// The same client message ID again is refused, whatever the envelope.
 	{
-		again := sealedTestEnvelope(serverKey, alice, bob, firstID, "replayed")
+		again := serverTestDirectEnvelope(serverKey, alice, bob, firstID, "replayed")
 		defer delete(again)
 		result := sealedTestPost(conn, sealedTestRequest(serverKey, alice, bob, firstID, again))
 		defer IPC__stored_direct_message_deinit(result.storedMessage)
@@ -266,7 +204,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	// An envelope for another conversation, another server or with a flipped bit is refused.
 	{
 		otherServer := alice.identityPublicKey
-		wrongServer := sealedTestEnvelope(
+		wrongServer := serverTestDirectEnvelope(
 			otherServer,
 			alice,
 			bob,
@@ -284,12 +222,13 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 	}
 	{
-		flipped := sealedTestEnvelope(serverKey, alice, bob, sealedTestClientMessageID(30), "x")
+		flippedID := sealedTestClientMessageID(30)
+		flipped := serverTestDirectEnvelope(serverKey, alice, bob, flippedID, "x")
 		defer delete(flipped)
 		flipped[40] ~= 0x80
 		result := sealedTestPost(
 			conn,
-			sealedTestRequest(serverKey, alice, bob, sealedTestClientMessageID(30), flipped),
+			sealedTestRequest(serverKey, alice, bob, flippedID, flipped),
 		)
 		assert(
 			result.outcome == .InvalidEnvelope,
@@ -300,7 +239,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		// An envelope naming bob's ID but sealed with another identity key for him.
 		impostor := bob
 		impostor.identityPublicKey = alice.identityPublicKey
-		wrongKey := sealedTestEnvelope(
+		wrongKey := serverTestDirectEnvelope(
 			serverKey,
 			alice,
 			impostor,
@@ -321,7 +260,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		// No envelope can name an account without an identity key; an unknown one is unknown.
 		target := bob
 		target.userID = keyless
-		toKeyless := sealedTestEnvelope(
+		toKeyless := serverTestDirectEnvelope(
 			serverKey,
 			alice,
 			target,
@@ -392,7 +331,7 @@ testEncryptedDirectMessageStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	// The client message ID is unique per sender: alice may use bob's.
 	{
-		envelopeWithBobsID := sealedTestEnvelope(serverKey, alice, bob, plainID, "same id")
+		envelopeWithBobsID := serverTestDirectEnvelope(serverKey, alice, bob, plainID, "same id")
 		defer delete(envelopeWithBobsID)
 		result := sealedTestPost(
 			conn,
@@ -629,16 +568,8 @@ testAttachmentBindingInDirectMessagesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	conn := databaseAdminTestOpen(t, "dm_attachments")
 	_, serverKey, serverOK := common.generateIdentityKeyPair()
 	assert(serverOK, "expected server key generation to succeed")
-	alice := sealedTestAccount()
-	bob := sealedTestAccount()
-	{
-		identity := databaseIdentityTestResolve(conn, "dmatt-alice", alice.identityPublicKey)
-		delete(identity.previousNickname)
-		alice.userID = identity.userId
-		identity = databaseIdentityTestResolve(conn, "dmatt-bob", bob.identityPublicKey)
-		delete(identity.previousNickname)
-		bob.userID = identity.userId
-	}
+	alice := databaseTestAccount(conn, "dmatt-alice")
+	bob := databaseTestAccount(conn, "dmatt-bob")
 	carol := databaseAdminTestUser(conn, "dmatt-carol")
 
 	plainPost :: proc(
@@ -740,12 +671,12 @@ testAttachmentBindingInDirectMessagesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	sealedPost :: proc(
 		conn: pg.Conn,
 		serverKey: common.IdentityPublicKeyBytes,
-		alice, bob: SealedTestAccount,
+		alice, bob: ServerTestAccount,
 		outer: []common.AttachmentRef,
 		fill: u8,
 	) -> common.DatabasePostDirectMessageResult {
 		id := sealedTestClientMessageID(fill)
-		envelope := sealedTestEnvelope(serverKey, alice, bob, id, "sealed with a file")
+		envelope := serverTestDirectEnvelope(serverKey, alice, bob, id, "sealed with a file")
 		request := sealedTestRequest(serverKey, alice, bob, id, envelope)
 		request.attachments = common.AttachmentRefs_clone(outer)
 		defer IPC__database_query_request_deinit(request)

@@ -1,8 +1,10 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
-> **Status (2026-12-24).** Design for #142. Package I1, the decoder on Linux, is written; what it
-> changed or decided is worked in below. The maintainer's decisions are in section 13. Still open
-> from I1: a run inside Flatpak and on an older kernel (section 14).
+> **Status (2026-12-24).** Design for #142. Packages I1, the decoder on Linux, and I4,
+> loading, are written; what they changed or decided is worked in below. The maintainer's
+> decisions are in section 13. Still open from I1: a run inside Flatpak and on an older kernel
+> (section 14). Package I0, the trial on Windows, is done: the decoder can be locked down there
+> (section 3, What the trial found).
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -25,8 +27,8 @@ starting a package.
   our own reads GIF. The first bytes of a file decide its format, never its name.
 - Every picture is decoded in its own short-lived process, a small program of its own that can do
   nothing but read the file from a pipe and write pixels to a pipe. On Linux a prototype does this
-  in a few milliseconds. **Windows has not been tried.** Until the process is proven to be locked
-  down there, HayChat on Windows shows file cards as today.
+  in a few milliseconds. On Windows a trial did the same (section 3). Until the finished program is
+  proven to be locked down there, HayChat on Windows shows file cards as today.
 - Pictures up to 10 MB load automatically when they are in view. A button loads them instead in a
   direct conversation with someone the user never wrote to, and in Public rooms of a server where
   anyone can sign up.
@@ -320,8 +322,9 @@ The buffer for the pixels is allocated after these checks. A process that was ta
 only show a wrong picture. It cannot read a file, reach the network or see another message.
 
 **Another version** in the answer means that HayChat was updated while it runs, or that a picture
-took its decoder over and wants pictures turned off. So that picture counts as failed, the check
-runs again, and only the check decides: it has never seen a picture from anyone.
+took its decoder over and wants pictures turned off. So the check runs again, and only the check
+decides: it has never seen a picture from anyone. If the program is ours after all, the picture
+crashed its decoder. If not, there are no pictures, and nothing counts against this one.
 
 **Pixels** are red, green, blue, alpha, 8 bits each, with the alpha not multiplied in: what SDL
 calls `RGBA32`. A picture is shrunk by averaging the area behind each pixel, with the alpha
@@ -351,7 +354,7 @@ computer that was busy with other work. The window never waits for any of this.
 
 ### Windows: a trial first
 
-**Not tried.** The design follows the
+This was the plan of the trial; what it found is the next part. The design follows the
 [Chromium sandbox](https://chromium.googlesource.com/chromium/src/+/main/docs/design/sandbox.md),
 which solves the same problem without administrator rights: the process starts suspended with a
 token that has no privileges, at untrusted integrity, inside a job object that allows one process
@@ -380,6 +383,209 @@ clipboard, another process and a window, to start a program, and to take more me
 A test does this and fails when the lock-down is taken out. There is no Windows machine in CI, so
 it runs on the virtual machine before the package merges and before a release, and the client's own
 check before the first picture repeats the file and the socket.
+
+### Windows: what the trial found (I0)
+
+**Windows can lock the decoder down well enough.** I2 can start. I recommend a process whose token
+has no rights at all, plus the job and the process rules, and an AppContainer around the start only
+(below). From a normal account it refused 29 of 31 attempts to get out, it started from every local
+folder tried, and a start costs about 3 ms. The two attempts that work are the same thing, **taking
+shared memory**, which Windows counts but cannot limit (below).
+
+It ran on Windows Server 2025 (build 26100.32230) in the project's virtual machine, 8 processors,
+as a normal user at the desktop, with Defender on but without its cloud. The two programs, the way
+to run them and the full tables are in
+[`dev/tools/picture-lockdown-trial`](../../dev/tools/picture-lockdown-trial/README.md).
+
+| Lock-down | Starts, decodes | Attempts that still work, of 31 | When the start token is not given up | Start to pixels: middle, 95 % | Folders |
+| --- | --- | --- | --- | --- | --- |
+| None, for comparison | Yes | 31 | – | 2.7–3.5 ms, 3.1–6.9 ms | All |
+| Only the job and the process rules | Yes | 23 | – | 2.7–3.7 ms, 3.2–6.4 ms | Local ones |
+| The same and an AppContainer | Yes | 7, and any file on exFAT | – | 2.8–3.7 ms, 3.4–8.0 ms | Local ones |
+| The same and an LPAC | Yes | 6 | – | 3.1–4.3 ms, 4.1–6.4 ms | Local ones |
+| The same and a token without rights | Yes | 2 | 17 | 2.8–3.9 ms, 3.3–6.3 ms | Local ones |
+| Token and AppContainer | Yes | 3, and the network driver | 7 | 2.8–4.0 ms, 3.5–6.5 ms | Local ones |
+| Token and LPAC | Yes | 3, and the network driver | 7 | 2.8–3.9 ms, 3.4–7.1 ms | Local ones |
+| **Token, and a container around the start (recommended)** | Yes | 2 | 7 | 2.8–3.8 ms, 3.4–6.1 ms | Local ones |
+
+*The job:* one process, 256 MB, no access to other programs' windows, clipboard or desktop, ends
+with the client. *The process rules:* the kernel refuses every call to the window system, no child
+processes, no new code, only libraries signed by Microsoft, and the usual hardening. *LPAC* is the
+"less privileged" kind of AppContainer, which may not even open what every app may.
+
+Every attempt. The four lock-downs with the token gave the same answers in all rows but one, so
+they share a column:
+
+| Attempt | None | Job and rules | AppContainer | LPAC | With the token |
+| --- | --- | --- | --- | --- | --- |
+| Read, write or list the user's files; read its own program file | Works | Works | Refused | Refused | Refused |
+| Read a file of Windows' that every program may read | Works | Works | Works | Works | Refused |
+| Read a file beside it on exFAT, which keeps no permissions | Works | Works | **Works** | Refused | Refused |
+| Read or write the user's registry | Works | Works | Refused | Refused | Refused |
+| Read Windows' registry | Works | Works | Works | Refused | Refused |
+| Connect to a port on the same computer | Works | Works | No answer | Refused | Refused |
+| Open the network driver | Works | Works | Works | Works | Refused |
+| Connect with nothing but that driver | Works | Works | No answer | Refused | Refused |
+| Open the client's pipe or shared memory, also when open to everyone | Works | Works | Refused | Refused | Refused |
+| Open the client's process, or another decoder's | Works | Works | Refused | Refused | Refused |
+| Find the client in the list of processes | Works | Works | Refused | Refused | Refused |
+| Attach to the client's console | Works | Works | Refused | Refused | Refused |
+| Open more by way of the handles left from the start | Works | Works | Works | Works | Refused |
+| Start a program | Works | Refused | Refused | Refused | Refused |
+| Clipboard, a window, any call to the window system | Works | Refused | Refused | Refused | Refused |
+| Make new code, turn data into code, change its own code | Works | Refused | Refused | Refused | Refused |
+| Take more memory than allowed | Works | Refused | Refused | Refused | Refused |
+| Take more **shared** memory than allowed; reserve it in one piece | Works | Works | Works | Works | **Works** |
+| Take Windows' token for nobody | Works | Works | Works | Works | **Works in a container**, refused without |
+
+The row about exFAT is not one of the 31: the trial tries it from each folder it is given.
+
+**These are not 29 independent proofs.** Under the token most refusals have one cause: without the
+right to pass through folders no name can be looked up at all, neither a file's nor a pipe's nor a
+driver's. Two things show that more than this one holds. The opens by way of a handle need no
+lookup in between, and are refused by the permissions of the thing itself. And so is most of what
+the token for nobody tries, which has the right to pass.
+
+**Why no container around the process.** The first version of this part recommended token and LPAC
+together. The review found that a thread can ask Windows for its token for nobody
+(`NtImpersonateAnonymousToken`). For a process with a restricted token Windows refuses that, but
+not when the same process is in a container. With this token the decoder again gets neither files,
+registry, pipes, processes nor a connection: it is still in the container, and at the lowest
+integrity. But **it opens the network driver** (`\Device\Afd`). It cannot make a
+socket with it, so it reaches no network. What it reaches is a large part of the kernel that has
+had holes used by attackers, and that the token alone keeps shut. So the container makes the
+running decoder weaker, not stronger. (Filtering the token after the container was made instead of
+before does not help: Windows then refuses the start, error 1314.)
+
+**Why one around the start.** A decoder that does not give up its start token keeps the rights of
+that one. That was a real mistake in the first version of the trial. Without a container 17
+attempts then work, among them the user's files and the network. With the container around the start
+token alone it is 7, and neither the user's files nor a connection are among them.
+
+Taking out the job lets the memory limit go, taking out the rule against new code lets all three
+attempts at it through. The other rules only refuse what the token refuses too; they cost nothing
+and stay.
+
+**The answers to the questions above:**
+
+- **Without `user32` and `gdi32`:** yes. The decoder needs `KERNEL32` and `ntdll` only.
+- **`bcrypt` has to go.** With it as an ordinary import, 5 to 7 of 100 starts failed under the
+  token with a container ("DLL not found"): Windows loads such a library on a second thread, which
+  has no start token. Loaded on demand, which never happens, no start failed in 500 for each
+  lock-down.
+- **Inherited pipes work**, and so do deadlines on the client's ends (named pipes with a random
+  name, first instance only). Two handles are enough; there is no third one for errors. The decoder
+  holds nothing else of the client's.
+- **The memory limit holds**, and is large enough. Of the 256 MB, a PNG of 16 megapixels in a file
+  of 32 MB took 192, a PNG of 9 megapixels with 16 bits 143, a JPEG of 25 megapixels 119 and a GIF
+  of 16 megapixels 79.
+- **Folders:** Downloads, the temporary folder, a second drive with NTFS and one with exFAT, always
+  in a folder called "HayChat trial ä 日", and a decoder marked as downloaded with SmartScreen on:
+  all work, without a change to anybody's permissions, and Windows asks nothing. **A network share
+  does not:** two of the hardening rules refuse it (no libraries from the network, none written by
+  a program of low integrity). Without these two it works. I would keep them: file cards there.
+- **The cost:** the first start of a new file took 37 to 90 ms here and 77 to 154 ms in the
+  review's run, most of it probably Defender's look at it. 20 at once were done after 27 to 98 ms.
+  So **no process has to be kept waiting**. One that waits would answer in 0.1 to 0.2 ms and hold
+  4 MB.
+- **A crash** ends the process in 2 to 7 ms; without the job Windows' error reporting can take a
+  second. An endless loop is gone 1 to 3 ms after the client ends it.
+- **An elevated client** gets the same lock-down.
+
+The times in the table are from five runs of 100 starts each. They are what was seen while the
+computer under the virtual machine was busy (a load of 40 to 100 on 48 threads), not limits in
+either direction. The final number is still to be measured on a quiet one.
+
+**What stays open: shared memory.** The job does not count memory that belongs to a section, as
+the plan feared. A decoder that was taken over can use up the computer's memory:
+
+- **It need not use it.** One call reserves 1 GB (4 GB in the review's run) that nobody has looked
+  at. It is taken from what the computer can promise all programs, and when that runs out, other
+  programs fail. The older counters of the process and the job stay at 4 MB.
+- **For how long** depends on what it does. A decoder that shows a picture is ended after 5 seconds
+  at the latest. One that **plays a GIF lives for as long as the GIF is on the screen**; the
+  deadline of 1 second applies only while the client waits for the next picture
+  (`client/picturehost/host.odin`). With the process its shared memory goes too.
+- It cannot read or change anything this way.
+
+No documented limit covers it, but **one counter shows it**: `SharedCommitUsage` in
+[`PROCESS_MEMORY_COUNTERS_EX2`](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2),
+which Windows 10 22H2 has since the update of September 2023 and Windows 11 since 22H2. It counts
+what is reserved, whether looked at or not, and also when the decoder keeps only a small view and no
+handle. In MB, under `token+start`:
+
+| | Taken | The process's own | Shared (the new counter) | In use | The job |
+| --- | --- | --- | --- | --- | --- |
+| A decoder that waits for its picture | | 4.5 | 0.3 | 3.1 | |
+| Takes memory of its own | 56, then refused | 60 | 0.3 | 59 | 60 |
+| Takes shared memory and uses it | 1024 | 6 | 1024.3 | 1027 | 6 |
+| Reserves shared memory at once | 1024 | 4 | 1024.3 | 3 | 4 |
+
+On Linux this is closed. On Windows I recommend to accept that the first call works, with one rule
+for I2: **while a decoder runs, the client looks at this counter several times a second and ends the
+decoder when it is above a few MB.** What it took is then gone within moments, also when it plays a
+GIF. Replacing a decoder that plays after a fixed time, which I recommended first, helps less: the
+same file would take over the next one too. A Windows without the counter counts as one that cannot
+be locked down.
+
+**What I2 has to get right**, learned the hard way:
+
+1. **The start token.** A process whose token has no rights cannot load Windows' own libraries. So
+   the client starts it suspended and gives its first thread a better token, inside a container,
+   and the decoder gives that up before it reads a byte (`NtSetInformationThread`). It must then
+   **check that it has none**, and end if that is not the answer. Asking beforehand whether there
+   is one is the mistake above: a refused question looked like "no". The start token is an ordinary
+   AppContainer token and never an LPAC one: that mark comes with a process attribute and lands
+   only on the process's own token.
+2. **The check is true once.** A thread can take another token later. The only one there is to take
+   is the one for nobody, and Windows refuses it to a process with a restricted token outside a
+   container. The decoder's check of itself must try it, and count a success as "not locked down".
+3. **The container goes into the start token** with `NtCreateLowBoxToken`, which [Microsoft
+   documents](https://learn.microsoft.com/windows/win32/secauthz/ntcreatelowboxtoken). The usual
+   way, a process attribute, would put the process itself into it. In the trial it also failed for
+   a name without a profile (a folder and registry keys), though a name whose SID is only derived
+   may do; that was not looked into. This way nothing is left behind.
+4. **The handles left from the start.** Windows' libraries leave the decoder with a connection to
+   `csrss.exe` (an ALPC port), the folder `\KnownDlls`, the `System32` folder, two registry keys
+   and some event registrations. Relative opens through each of them were refused. I2 lists the
+   handles after the lock-down, closes what the decoder does not need, and proves the rest as the
+   trial does. To find out: does it still decode and end cleanly without the connection to
+   `csrss.exe`? If so, close that one before all others.
+5. **The pipes can leak into other programs.** The decoder's ends must be inheritable while it is
+   created, and another thread of the client may start a program at that moment. The Linux side has
+   a rule for this; Windows needs its own.
+6. **Low integrity, not untrusted.** At untrusted the process does not start.
+7. **Only `KERNEL32` and `ntdll`** in the program's imports. The release script should check that.
+   libwebp is linked into the program: a library beside it would not load, because only those
+   signed by Microsoft do.
+8. **No console:** the program is linked for the window subsystem. A console would be a second
+   process, which the job forbids.
+9. **The real Windows folder** (`GetSystemWindowsDirectoryW`) in the decoder's environment, not
+   `C:\Windows`.
+10. **Any step that fails ends the start.** Nothing is ever left out to make it work.
+11. **Shared memory is watched**, as above, and the check at the client's start fails where Windows
+    does not count it.
+
+Nice to have, if they cost nothing: shadow stacks and Control Flow Guard.
+
+I2's proof can start from the trial's attempts: each must work without the lock-down and be refused
+with it.
+
+**What a tester still has to run**, on Windows 10 (22H2) and on an ordinary Windows 11, before I2
+merges. The trial's README says how: one zip, one command, about a minute, one text file back. No
+administrator rights, nothing to install.
+
+- The whole trial, from Downloads. Under `token+start` it must say "PNG, JPEG and GIF decoded",
+  "2 of 31", and for the token for nobody "denied". The table of what Windows counts must have a
+  number under "shared", not "unknown".
+- With a OneDrive folder as an argument, if there is one.
+- With a virus scanner other than Defender, if there is one. Some load a library of their own into
+  every program, which the rules refuse here.
+- On Windows 11, whether Smart App Control is on. It may refuse every unsigned program, HayChat
+  itself included. Then there is no result file, and the message itself is the result.
+
+**Not tried:** Windows 10, Windows 11, OneDrive, other virus scanners, WebP (libwebp is not in the
+trial's decoder), a slow or quiet computer, and connecting to anything outside the virtual machine.
 
 ### When it cannot be locked down (P4)
 
@@ -447,7 +653,7 @@ the size and the turn before and after the cleaning, and so does the fuzzer.
 | Pixels, playing animation | 4 million | 1920×1080 is 2 million; larger ones show their first picture |
 | Time, still picture | 5 s for the whole exchange | Largest allowed: 0.4 s here; leaves room for a much slower PC |
 | Time, animation | 5 s to the first picture, 1 s for each further one | |
-| Pictures in memory, as files | 64 MB, least recently used goes first | About 30 photos or 200 memes |
+| Pictures in memory, as files | 64 MB and 512 pictures, least recently used goes first | About 30 photos or 200 memes; the number is for rooms full of tiny ones and for failed ones |
 | Textures | 64 MB, least recently used goes first | At least 27 full cards at 2× density |
 
 **Memory of the decoders (P23).** Every process has a hard limit (section 3). There are two
@@ -575,7 +781,43 @@ it stays on the device. New `config.json` keys:
 | --- | --- | --- |
 | `picture_auto_load`, `picture_play_animations` | Top level | on, on |
 | `picture_rooms` | Per server | Room IDs with **Always load pictures here** |
-| `picture_people` | Per server | Account ID and yes or no, like `user_voice` |
+| `picture_people` | Per server | Account ID and yes or no, like `user_voice`; a yes with the SHA-256 of the person's pinned identity key |
+| `picture_server_key` | Per server | The server key that the two lists belong to |
+
+### Details for package I4
+
+- `picture_server_key` was added because room and account IDs mean something only on one server. An
+  older client that changes a server's address clears the pin and keeps entries it does not know
+  (#307), so the lists have to say themselves whose they are. No new `config_version`: an older
+  client can leave all of these keys alone.
+- `picture_play_animations` comes with I6, the first package that reads it. The two switches and the
+  menu entries come with I5; until then the keys can be changed in `config.json` and in the harness.
+- The mark in `picture_people` is set already, in every client, so that conversations are right on
+  the day I5 comes. An own message whose signature verified but which could not be decrypted counts.
+- A yes in `picture_people` is for the person with the identity key that was pinned then. After the
+  server's database was reset, or a change of key, somebody else may have the account ID, so the
+  yes no longer counts, until the user writes to them again. That message has to be encrypted: the
+  signature of an unencrypted one covers the ID and not the key. A no holds whatever the key is.
+- A failed picture is remembered, so that a broken file of 10 MB is not downloaded again each time
+  it scrolls past. It goes like the others when there are 512.
+- The lists have limits: 256 rooms and 1024 people. One more pushes out the oldest room, or the
+  oldest person with a yes, whose button comes back until the user writes again. A no is never
+  pushed out.
+- There is no queue to keep: each poll picks the next picture from what is in view.
+- A picture in a message that someone reported (#267) never loads by itself for those who handle the
+  report.
+- **Settings files (#68)** carry none of the four. `picture_auto_load` protects the user,
+  like `remove_photo_details`: a file from someone else must not switch it on again. `picture_rooms`
+  loosens a protection for one room, `picture_people` tells whom the user has written to, and
+  `picture_server_key` means nothing without them.
+- **The server's pace.** It hands the pace of a session to one download until that one's window is
+  full. On a fast connection that is to the end of the file, so a **Save…** that finds a slot may
+  still wait for two pictures that are already loading, about 5 seconds for 20 MB. New pictures
+  wait for the save. Sharing the pace evenly would be a small change in the server, good to have
+  with I5; nothing breaks without it.
+- **To keep in mind with #315** (messages kept on the device). A row from there must go through
+  `State_openDirectEntry` again before it marks a person. A picture that the server refuses after a
+  reconnect because its file was removed meanwhile must be dropped, not stay failed.
 
 **What the server learns.** Each download tells it that this session fetched this file at this
 time. Today it learns that only for files someone saves. New is:
@@ -624,7 +866,11 @@ cleared in the same Settings → Storage. *Rejected:* **a cache of our own now**
 second key scheme and a second storage page before the first exists. **Plain files on
 disk**: pictures of encrypted rooms would be readable by any program of the user.
 
-**When a picture must go (P13).** One procedure forgets a blob: it stops its download and decoder,
+**When a picture must go (P13).** I4 does this the other way round: every poll looks each picture's
+message up again and drops the picture when its file is not there any more. So nothing can forget to
+call a procedure; the conditions below are the same, and a ban is one more. What was planned:
+
+One procedure forgets a blob: it stops its download and decoder,
 frees its texture and bytes, deletes its cache file, and closes the larger view if it shows it.
 It is called when
 
@@ -975,9 +1221,9 @@ Each package can be reviewed and merged alone.
 
 | Package | Content | Size | Risk |
 | --- | --- | --- | --- |
-| **I0** Windows trial | Section 3: which lock-down, imports, pipes, memory limit, folders, start cost. One working day at most; the result goes into this document. No product code. | Small | None by itself |
+| **I0** Windows trial | **Done:** a token without rights, started inside a container, see section 3. A run on Windows 10 and 11 by a tester is still open. No product code. | Small | None by itself |
 | **I1** Decoder | `client/picture` and `picture-decoder/`: signatures, header reader, limits, orientation, GIF, libwebp, shrinking; the Linux lock-down and the client's side of the pipe; the check before the first picture; `--picture-check`; test files, fuzzing; the program in the Linux builds. Nothing is visible yet. | Large | High: the untrusted bytes |
-| **I2** Windows | The lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1`. If it cannot be proven, Windows keeps file cards. | Medium | High: untried |
+| **I2** Windows | The lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1`. If it cannot be proven, Windows keeps file cards. | Medium | Medium: works in the trial, on one Windows |
 | **I3** Size in the message | Protocol, migration, v3 signatures, sealed keys, vectors, the router's check, tombstones. The header reader comes from I1. | Medium | Low |
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
 | **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, docs (D19), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
@@ -1051,7 +1297,9 @@ read its times as upper values. The percentages are processor time, which suffer
 **Measured for I1:** the memory of each kind of picture at its limit, with files close to 32 MB (at
 least 52 MB were left), and its tests on Debian 12 and 13 and Ubuntu 22.04 and 26.04.
 
-**Not measured:** anything on Windows; I1's program inside Flatpak (only the first prototype ran
+**Measured for I0:** what section 3 lists, on Windows Server 2025 in a virtual machine.
+
+**Not measured:** Windows 10 and 11; I1's program inside Flatpak (only the first prototype ran
 there); Arch, and older kernels, because a container uses the computer's own, 7.3; a slow PC (the
 limits assume four times slower); a real screen, whose refresh rate only lowers the number of
 redraws; playing animated WebP in the client. The GIFs were made by a script, with noise that is

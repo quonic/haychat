@@ -189,6 +189,8 @@ ClientTransportRuntimeEventKind :: enum {
 	MessageReportResult,
 	MessageReportsReceived,
 	MessageReportChanged,
+	// Protocol 49 (#85, seal_refused.odin): ServerSealRefused in sealRefused (its IDs owned).
+	SealRefused,
 }
 
 ClientTransportRuntimeEvent :: struct {
@@ -332,6 +334,8 @@ ClientTransportRuntimeEvent :: struct {
 	videoSessionLimits:        common.VideoSessionLimits,
 	// Protocol 44.
 	videoDrops:                common.ServerVideoDropsPayload,
+	// Protocol 49.
+	sealRefused:               common.ServerSealRefusedPayload,
 }
 
 ClientServerTransport :: struct {
@@ -572,6 +576,7 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	}
 	delete(event.roomKeyEnvelopes)
 	common.ServerVoiceKeyPayload_deinit(&event.voiceKey)
+	common.ServerSealRefusedPayload_deinit(&event.sealRefused)
 	delete(event.room.name)
 	delete(event.room.description)
 	delete(event.nickname)
@@ -815,6 +820,14 @@ ClientServerTransport_sendENetPacket :: proc(
 	return true
 }
 
+// The key this device signs in with (protocol 50, #86). Until the client can be a device of an
+// account that has others, that is the account key.
+ClientServerTransport_deviceKey :: proc(
+	transport: ClientServerTransport,
+) -> common.DevicePublicKeyBytes {
+	return common.DevicePublicKeyBytes(transport.clientIdentityPublicKey)
+}
+
 ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) -> ([]u8, bool) {
 	transport.pendingKeysReady = false
 	transport.transport.phase = .ClientHelloSent
@@ -822,7 +835,7 @@ ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) 
 	clientHello := common.ClientHello {
 		version                  = common.protocolVersion,
 		nickname                 = transport.nickname,
-		clientIdentityPublicKey  = transport.clientIdentityPublicKey,
+		clientDeviceKey          = ClientServerTransport_deviceKey(transport^),
 		clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
 		clientKemPublicKey       = transport.clientKemPublicKey,
 	}
@@ -868,7 +881,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		clientHello := common.ClientHello {
 			version                  = common.protocolVersion,
 			nickname                 = transport.nickname,
-			clientIdentityPublicKey  = transport.clientIdentityPublicKey,
+			clientDeviceKey          = ClientServerTransport_deviceKey(transport^),
 			clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
 			clientKemPublicKey       = transport.clientKemPublicKey,
 		}
@@ -915,12 +928,19 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			transport.sessionID,
 			transport.authChallenge,
 			transport.nickname,
-			transport.clientIdentityPublicKey,
+			ClientServerTransport_deviceKey(transport^),
 			transport.clientEphemeralPublicKey,
 			transport.clientKemPublicKey,
 			transport.serverIdentityPublicKey,
 			transport.serverEphemeralPublicKey,
 			transport.serverKemCiphertext,
+			// renameAccount: this client is the account's only device, so the account has the name
+			// that is set here.
+			common.ClientSignInClaims {
+				accountKey = transport.clientIdentityPublicKey,
+				registering = transport.registering,
+				renameAccount = true,
+			},
 		)
 		clientAuthRequest, clientAuthRequestOK := common.signClientAuthRequest(
 			transport.clientIdentityPrivateKey,
@@ -930,8 +950,6 @@ ClientServerTransport_handleIncomingPacket :: proc(
 			ClientServerTransport_fail(transport, "failed to sign auth request")
 			return result, false
 		}
-		// Protocol 25 (D12): ask to sign up with an invite code even on an Open server.
-		clientAuthRequest.registering = transport.registering
 
 		// Both secrets, then both private keys are gone: nothing after this needs them.
 		sharedSecret, sharedSecretOK := common.deriveSharedSecret(
@@ -953,7 +971,7 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		serverHelloProof := common.buildServerHelloProof(
 			transport.sessionID,
 			transport.nickname,
-			transport.clientIdentityPublicKey,
+			ClientServerTransport_deviceKey(transport^),
 			transport.clientEphemeralPublicKey,
 			transport.clientKemPublicKey,
 			transport.serverIdentityPublicKey,
@@ -1090,6 +1108,23 @@ ClientServerTransport_handleSignInAnswer :: proc(
 			return result, false
 		}
 		ClientServerTransport_fail(transport, authFailure.message)
+		return result, false
+
+	case .ServerDeviceRefused:
+		// Protocol 50 (#86). The lists are not looked at yet.
+		refused: common.ServerDeviceRefusedPayload
+		decodeErr := cbor.unmarshal(innerPacket.payload, &refused)
+		defer common.ServerDeviceRefusedPayload_deinit(&refused)
+		if decodeErr != nil {
+			ClientServerTransport_fail(transport, "invalid device refusal payload")
+			return result, false
+		}
+		ClientServerTransport_fail(transport, common.deviceRefusalMessage(refused.refusal))
+		return result, false
+
+	case .ServerDeviceListRequired:
+		// Protocol 50 (#86). A client that signs in with the account key has no list to send.
+		ClientServerTransport_fail(transport, common.deviceRefusalMessage(.NotListed))
 		return result, false
 
 	case .ServerProtocolError:
@@ -1377,10 +1412,11 @@ ClientServerTransport_requestUserList :: proc(transport: ^ClientServerTransport)
 	)
 }
 
-// Account encryption keys (protocol 16): this profile's bundle, once per session.
+// Account encryption keys (protocol 16): this device's bundle for this server (version 3 since
+// protocol 50, #86), once per session.
 ClientServerTransport_publishEncryptionKey :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
 	return ClientServerTransport_sendEncryptedRuntimeMessage(
 		transport,
@@ -1388,9 +1424,10 @@ ClientServerTransport_publishEncryptionKey :: proc(
 		common.ClientPublishEncryptionKeyPayload {
 			encryptionPublicKey = bundle.encryptionPublicKey,
 			createdAt = bundle.createdAt,
-			signature = bundle.signature,
+			signature = bundle.signed.signature,
 			kemAlgorithm = bundle.kemAlgorithm,
 			kemPublicKey = bundle.kemPublicKey,
+			deviceLists = bundle.signed.lists,
 		},
 	)
 }
@@ -1906,7 +1943,8 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 		   payload.epoch <= 0 ||
 		   len(payload.envelope) == 0 ||
 		   len(payload.envelope) > common.SEALED_ENVELOPE_MAX_BYTES ||
-		   (len(payload.wrap) != 0 && len(payload.wrap) != common.ENVELOPE_V2_WRAP_SIZE) {
+		   (len(payload.wrap) != 0 && len(payload.wrap) != common.ENVELOPE_V3_WRAP_SIZE) ||
+		   len(payload.wrapPath) > common.ENVELOPE_V3_PATH_MAX_BYTES {
 			common.ServerVoiceKeyPayload_deinit(&payload)
 			return ClientServerTransport_invalidPayloadEvent(
 					transport,
@@ -1920,6 +1958,30 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				roomID = payload.roomId,
 				senderID = payload.senderId,
 				voiceKey = payload,
+			},
+			true
+
+	// Protocol 49: a sealed message, edit or chain with a wrap for an outdated key
+	// (seal_refused.odin). Fixed-size byte fields decode through CBOR's temporary allocator: the
+	// heap here.
+	case .ServerSealRefused:
+		payload: common.ServerSealRefusedPayload
+		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=
+			   nil ||
+		   !common.sealRefusedPayloadIsValid(payload) {
+			common.ServerSealRefusedPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid seal refused payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .SealRefused,
+				serverID = transport.serverID,
+				roomID = payload.roomId,
+				clientMessageID = payload.clientMessageId,
+				sealRefused = payload,
 			},
 			true
 
@@ -2711,6 +2773,8 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				),
 				true
 		}
+		// This client has no device lists yet (#86).
+		common.userDeviceListsDelete(&payload.deviceLists)
 		return ClientTransportRuntimeEvent {
 				kind = .UserKeysReceived,
 				serverID = transport.serverID,

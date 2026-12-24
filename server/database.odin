@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
@@ -39,8 +40,9 @@ DATABASE_IDENTITY_INVITE_ROLES_CTE_SQL ::
 // account's current display name. One statement, so the checks and the write cannot race:
 //
 // - The key owns an account (`by_key`) under this nickname: resolve to it.
-// - The key owns an account under another nickname: `renamed` renames it when no other
-//   account holds the new nickname, and returns no row (a refused login) when one does.
+// - The key owns an account under another nickname: without $6 it keeps its own (protocol 50,
+//   #86: ClientSignInClaims.renameAccount). With $6 `renamed` renames it when no other account
+//   holds the new nickname, and returns no row (a refused login) when one does.
 // - The key owns no account: `inserted` creates one, or claims the nickname's keyless account.
 //   A keyless account can be claimed only when it holds no server roles; privileged keyless
 //   accounts (such as the seeded admin) can only be claimed by HAYCHAT_ADMIN_PUBLIC_KEY ($3).
@@ -129,7 +131,7 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"existing AS (SELECT id FROM users WHERE nickname = $1), " +
 	"renamed AS (" +
 	"UPDATE users SET nickname = $1 FROM by_key " +
-	"WHERE users.id = by_key.id AND by_key.nickname <> $1 " +
+	"WHERE users.id = by_key.id AND by_key.nickname <> $1 AND $6::boolean " +
 	"AND NOT by_key.nickname_locked AND NOT by_key.banned " +
 	"AND NOT EXISTS (SELECT 1 FROM existing) " +
 	"RETURNING users.id, by_key.nickname::text AS previous_nickname, by_key.restricted), " +
@@ -164,7 +166,7 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"resolved AS (" +
 	"SELECT id, false AS is_rename, ''::text AS previous_nickname, nickname::text, " +
 	"restricted, 0::bigint AS granted, false AS is_new " +
-	"FROM by_key WHERE nickname = $1 OR nickname_locked OR banned " +
+	"FROM by_key WHERE nickname = $1 OR nickname_locked OR banned OR NOT $6::boolean " +
 	"UNION ALL SELECT id, true, previous_nickname, $1::text, restricted, 0, false FROM renamed " +
 	"UNION ALL SELECT id, false, '', $1::text, restricted, " +
 	"COALESCE((SELECT bit_or(sr.permissions) FROM approved a " +
@@ -259,12 +261,61 @@ databaseErrorResponse :: proc(message: string) -> common.DatabaseQueryResponse {
 	return common.DatabaseQueryResponse{success = false, message = message}
 }
 
+// A step that failed and left no result to ask. With the connection lost, the worker answers in
+// its place (databaseWorkerAnswer). While it stands, PostgreSQL refused a statement, and libpq's
+// text of it goes on with the detail: only its first line is kept.
 databaseConnectionError :: proc(conn: pg.Conn) -> common.DatabaseQueryResponse {
-	return databaseErrorResponse(cloneCStringOrEmpty(pg.error_message(conn)))
+	whole := string(pg.error_message(conn))
+	if pg.status(conn) != .Ok {
+		return databaseErrorResponse(strings.clone(whole))
+	}
+	first, _, _ := strings.partition(whole, "\n")
+	return databaseStatementFailed(first)
 }
 
+// The SQLSTATE of RAISE EXCEPTION. Only the schema's own functions use it, for a sentence that
+// is meant for whoever asked (haychat_next_role_position: no place below the lowest role).
+DATABASE_RAISED_SQLSTATE :: "P0001"
+
 databaseResultError :: proc(result: ^pg.Result) -> common.DatabaseQueryResponse {
-	return databaseErrorResponse(cloneCStringOrEmpty(pg.result_error_message(result^)))
+	if string(pg.result_error_field(result^, .SQL_State)) == DATABASE_RAISED_SQLSTATE {
+		sentence := pg.result_error_field(result^, .Message_Primary)
+		return databaseErrorResponse(cloneCStringOrEmpty(sentence))
+	}
+	text := databaseResultErrorText(result^)
+	defer delete(text)
+	return databaseStatementFailed(text)
+}
+
+// What clients are told of a statement that failed. PostgreSQL's own words help nobody who is
+// not the operator, and say things about the server.
+DATABASE_STATEMENT_FAILED_MESSAGE ::
+	"The server could not do this because of an error in its database; its log says which"
+
+// Logs why (borrowed) and answers without it.
+@(private = "file")
+databaseStatementFailed :: proc(why: string) -> common.DatabaseQueryResponse {
+	line := databaseErrorLine(why)
+	defer delete(line)
+	fmt.eprintfln("[Database] A statement failed: %s", line)
+	return databaseErrorResponse(strings.clone(DATABASE_STATEMENT_FAILED_MESSAGE))
+}
+
+// What PostgreSQL said to a statement it refused: its one line, the SQLSTATE and the constraint.
+// Never its detail, which for a refused row is the row: a message's text, a report's key, the
+// reason somebody gave with a sign-up. This text goes to the log. The caller frees it.
+databaseResultErrorText :: proc(result: pg.Result) -> string {
+	primary := pg.result_error_field(result, .Message_Primary)
+	if primary == nil {
+		// libpq's own words, for a statement PostgreSQL did not answer: they know of no row.
+		return cloneCStringOrEmpty(pg.result_error_message(result))
+	}
+	state := pg.result_error_field(result, .SQL_State)
+	constraint := pg.result_error_field(result, .Constraint_Name)
+	if constraint == nil {
+		return fmt.aprintf("%s (SQLSTATE %s)", primary, state)
+	}
+	return fmt.aprintf("%s (SQLSTATE %s, constraint %s)", primary, state, constraint)
 }
 
 databaseSuccess :: proc(result: common.DatabaseQueryResult) -> common.DatabaseQueryResponse {
@@ -422,12 +473,14 @@ databaseExecuteUserIdentityResolution :: proc(
 	defer delete(adminPublicKeyHexCString)
 	registeringCString: cstring = request.registering ? "true" : "false"
 	staleReasonCString: cstring = common.REGISTRATION_ROOM_GONE_REASON
+	renameCString: cstring = request.renameAccount ? "true" : "false"
 	params := [?][^]byte {
 		transmute([^]byte)nicknameCString,
 		transmute([^]byte)publicKeyHexCString,
 		transmute([^]byte)adminPublicKeyHexCString,
 		transmute([^]byte)registeringCString,
 		transmute([^]byte)staleReasonCString,
+		transmute([^]byte)renameCString,
 	}
 	result := databaseExecParams(conn, DATABASE_RESOLVE_USER_IDENTITY_SQL, params[:])
 	if result == nil {
@@ -1324,9 +1377,11 @@ databaseExecuteRequest :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseQueryRequest,
 ) -> common.DatabaseQueryResponse {
+	// The worker never frees its temporary memory, and no response is in it.
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	switch r in request {
 	case common.DatabaseUserIdentityRequest:
-		return databaseExecuteUserIdentityResolution(conn, r)
+		return databaseExecuteUserIdentity(conn, r)
 	case common.DatabaseRoomListRequest:
 		return databaseExecuteListRoomsForUser(conn, r)
 	case common.DatabaseRoomMemberListRequest:
@@ -1378,7 +1433,9 @@ databaseExecuteRequest :: proc(
 	case common.DatabaseRoomKeyRequestCheckRequest:
 		return databaseExecuteRoomKeyRequestCheck(conn, r)
 	case common.DatabaseRegisterRequest:
-		return databaseExecuteRegister(conn, r)
+		return databaseExecuteRegisterDevice(conn, r)
+	case common.DatabaseDevicesRequest:
+		return databaseExecuteDevices(conn, r)
 	case common.DatabaseInviteRequest:
 		return databaseExecuteInviteRequest(conn, r)
 	case common.DatabaseRegistrationRequestsRequest:

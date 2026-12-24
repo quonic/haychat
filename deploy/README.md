@@ -487,6 +487,14 @@ server deletes a report 90 days after it was closed, but not from dumps made bef
 longer than you need them
 ([Reported Messages](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#reported-messages)).
 
+Leave PostgreSQL's statement logging off, as it is by default (`log_statement`,
+`log_min_duration_statement`, `log_min_duration_sample`, `log_transaction_sample_rate`,
+`auto_explain`): it writes each statement's parameters into PostgreSQL's own log, and with them
+message texts and the keys of reported messages. If you need it for a while, set
+`log_parameter_max_length = 0` and `auto_explain.log_parameter_max_length = 0`.
+`log_error_verbosity = terse` keeps out the one thing PostgreSQL logs by default, the row that an
+error refused.
+
 ### Restoring
 
 The order matters: **the database first, then the blob directory**, and the server must not run

@@ -396,12 +396,12 @@ and you open it yourself.
   quota ("Attachment storage quota exceeded"), or one HayChat cannot read becomes a red chip with
   the reason, and nothing is uploaded. The server checks every limit again anyway.
 - **Retry.** A red chip has a **Retry** button when another try can help: after a lost
-  connection, a file that could not be read, or a server that was busy or out of space. It goes
-  on where the upload stopped while HayChat still has it, and otherwise uploads the file again
-  from the start, also when the file changed in the meantime ("The photo changed during the
-  upload" on a photo that did so while it was being sent). There is no **Retry** for a file
-  that is too large or over your quota, while you may not attach files in the room, or while you
-  are not connected.
+  connection ("The connection was lost; try again"), a file that could not be read, or a server
+  that was busy or out of space. It goes on where the upload stopped while HayChat still has it,
+  and otherwise uploads the file again from the start, also when the file changed in the meantime
+  ("The photo changed during the upload" on a photo that did so while it was being sent). There
+  is no **Retry** for a file that is too large or over your quota, while you may not attach files
+  in the room, or while you are not connected.
 - **When your rights change.** If you lose the permission to attach files, or the room is made
   voice only, an upload that is still running stops ("The upload was stopped") and your files
   stay in the draft; the line under them says why they keep the message back ("You cannot attach
@@ -803,6 +803,10 @@ you have no backup, nobody can give the account back, not even the server's admi
   from the server. Your message goes out by itself.": you need not send it again. The same goes for
   encrypted rooms ("Still waiting for encryption keys from the server…") and for adding someone to
   one. Messages that are still waiting when you close HayChat are not sent.
+- **"Not sent: the server keeps refusing your encryption key."** You see this in an encrypted room
+  when your account is open in two copies of HayChat that have different encryption keys, and both
+  keep handing out their own. HayChat tries for about two minutes, then puts your message back
+  into the input. Close the other copy, wait a minute and send again.
 - **When encryption is not possible.** If the other person has not set up encryption yet (they
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a
@@ -846,6 +850,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   client trusts: it was changed, sealed for someone else, sent under another key, or repeated by
   the server. The client never tries it again with other keys. "Opening encrypted message…"
   means the client is still fetching the sender's key.
+- **"This message was sealed to a key this device no longer has."** Nothing is wrong with the
+  message. It was written for another encryption key of yours, and only that key opens it: an
+  earlier one that `config.json` lost, or a newer one than the one in a backup you restored.
 
 ## Administration
 

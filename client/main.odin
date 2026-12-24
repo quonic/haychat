@@ -185,6 +185,9 @@ State :: struct {
 	// Signed room messages and direct messages in flight (sent_messages.odin, protocol 42):
 	// what a refusal gives back to the draft.
 	sentMessages:                   [dynamic]SentMessage,
+	// Sealed edits of direct messages in flight, or waiting for a key after the server refused
+	// them for an outdated one (seal_refused.odin, protocol 49).
+	directEditsSent:                [dynamic]DirectEditSent,
 	// Each server's roles (roles.odin, protocol 23).
 	serverRoles:                    [dynamic]ServerRoleCache,
 	// Registration (protocol 25, #43 G2, registration.odin): each server's invites and sign-up
@@ -199,6 +202,8 @@ State :: struct {
 	pendingLink:                    PendingLink,
 	linkHandoffWatch:               bool,
 	linkHandoffPolledAt:            time.Tick,
+	// Pictures in memory (pictures.odin, #142): what is in view, downloads and bytes.
+	pictures:                       Pictures,
 }
 
 State_selectedTransportIndexForServerID :: proc(state: State, serverID: int) -> int {
@@ -298,6 +303,7 @@ State_stopTransfers :: proc(state: ^State) {
 	state.transferWorker = nil
 	// A new worker numbers its transfers from 1 again: chips and saves of this one end here.
 	State_attachmentUITransfersStopped(state)
+	State_picturesTransfersStopped(state)
 }
 
 // Stops the network worker without closing any session, applying the events it had already
@@ -333,6 +339,7 @@ State_deinit :: proc(state: ^State) {
 	State_messageEditUIDeinit(state)
 	State_messageReportUIDeinit(state)
 	State_attachmentsDeinit(state)
+	Pictures_deinit(&state.pictures)
 	Config_deinit(&state.config)
 	ClientTransportCatalog_deinit(&state.serverTransports)
 	delete(state.chat_status_message)
@@ -367,6 +374,7 @@ State_deinit :: proc(state: ^State) {
 	State_roomLogDeinit(state)
 	State_roomChainsDeinit(state)
 	State_sentMessagesDeinit(state)
+	State_directEditsDeinit(state)
 	delete(state.directNotes)
 	delete(state.messageEditNotes)
 	for &event in state.heldUserKeys {

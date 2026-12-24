@@ -20,7 +20,7 @@ E2EE_TEST_CAROL :: 3
 
 // What the stubbed bridges saw. Guarded by e2eeSendBridgeTestMutex.
 @(private = "file")
-e2eeTestPublished: [dynamic]common.EncryptionKeyBundle
+e2eeTestPublished: [dynamic]common.DeviceKeyBundle
 @(private = "file")
 e2eeTestFetches: [dynamic][dynamic]int
 @(private = "file")
@@ -29,7 +29,7 @@ e2eeTestDigestRequests: [dynamic][dynamic]int
 @(private = "file")
 e2eeTestPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
 	// Tests run in parallel and every Connected publishes: only this file's server is recorded,
 	// and the others get what the real bridge gives a transport that is not connected.
@@ -150,7 +150,36 @@ e2eeTestBundleWith :: proc(
 		signature = bundle.signature,
 		kemAlgorithm = bundle.kemAlgorithm,
 		kemPublicKey = bundle.kemPublicKey,
+		bundleVersion = common.KEY_BUNDLE_VERSION_ACCOUNT,
 	}
+}
+
+// bundle's keys as a client since protocol 50 (#86) publishes them: version 3, signed for the
+// server with serverKey by the device with peer's private key. One that is not the account key has
+// to name a list.
+@(private = "file")
+e2eeTestDeviceBundle :: proc(
+	peer: E2EETestPeer,
+	accountKey, serverKey: common.IdentityPublicKeyBytes,
+	bundle: common.UserKeyBundle,
+	createdAt: u64,
+) -> common.UserKeyBundle {
+	lists: common.DeviceListNames
+	if peer.publicKey != accountKey {
+		lists.count = 1
+		lists.names[0][0] = 1
+	}
+	signed, err := common.signDeviceKeyBundle(
+		peer.privateKey,
+		accountKey,
+		lists,
+		serverKey,
+		bundle.encryptionPublicKey,
+		bundle.kemPublicKey,
+		createdAt,
+	)
+	assert(err == .None, fmt.tprintf("expected the bundle to be signed, got %v", err))
+	return common.UserKeyBundle_fromDeviceKeyBundle(signed, accountKey, bundle.userId)
 }
 
 // A version 1 pin (key store format 4: no ML-KEM digest) of bundle's keys.
@@ -505,6 +534,24 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 			signature           = v1.signature,
 		}
 	}
+	// Protocol 50 (#86): the same keys signed for the server by the account key as a device.
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	device :: proc(
+		peer: E2EETestPeer,
+		serverKey: common.IdentityPublicKeyBytes,
+		bundle: common.UserKeyBundle,
+	) -> common.UserKeyBundle {
+		return e2eeTestDeviceBundle(
+			peer,
+			bundle.identityPublicKey,
+			serverKey,
+			bundle,
+			bundle.createdAt,
+		)
+	}
+	deviceFirst := device(bob, serverKey, first)
+	noVersion := first
+	noVersion.bundleVersion = 0
 	Case :: struct {
 		label:     string,
 		pin:       Maybe(KeyPin),
@@ -537,11 +584,27 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 		{"another ML-KEM key, newer", pin, bob.publicKey, otherKEMNewer, .NewEncryptionKey},
 		{"a version 1 bundle for a version 2 pin", pin, bob.publicKey, downgrade, .Invalid},
 		{"a version 1 bundle for a version 1 pin", v1Pin, bob.publicKey, downgrade, .Invalid},
+		{"a first version 3 bundle", nil, bob.publicKey, deviceFirst, .FirstUse},
+		{"the pinned keys in a version 3 bundle", pin, bob.publicKey, deviceFirst, .Same},
+		{"a version 1 pin's keys in a version 3 bundle", v1Pin, bob.publicKey, deviceFirst,
+			.KEMKeyAdded},
+		{"newer keys in a version 3 bundle", pin, bob.publicKey,
+			device(bob, serverKey, e2eeTestBundle(bob, 200)), .NewEncryptionKey},
+		{"a version 3 bundle for another server", pin, bob.publicKey,
+			device(bob, mallory.publicKey, first), .Invalid},
+		{"a version 3 bundle of a device nobody knows", pin, bob.publicKey,
+			device(mallory, serverKey, first), .Invalid},
+		{"a bundle without a version", pin, bob.publicKey, noVersion, .Invalid},
 	}
 	for testCase in cases {
 		bundle := testCase.bundle
 		pinCopy, hasPin := testCase.pin.?
-		verdict := e2eeEvaluateBundle(hasPin ? &pinCopy : nil, testCase.directory, &bundle)
+		verdict := e2eeEvaluateBundle(
+			hasPin ? &pinCopy : nil,
+			testCase.directory,
+			serverKey,
+			&bundle,
+		)
 		assert(
 			verdict == testCase.verdict,
 			fmt.tprintf("expected %s to be %v, got %v", testCase.label, testCase.verdict, verdict),
@@ -769,11 +832,19 @@ testE2EEPublishesOncePerSessionAndAsksForPinnedDigests :: proc(t: ^testing.T) {
 
 	assert(len(e2eeTestPublished) == 1, fmt.tprintf("expected one publish, got %d",
 		len(e2eeTestPublished)))
-	published := e2eeTestPublished[0]
 	selfKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
+	known := common.KnownDeviceLists{accountKey = selfKey}
+	serverKey := State_e2eeServer(&state, E2EE_TEST_SERVER).store.serverPublicKey
+	result, device, bundleErr := common.checkDeviceKeyBundle(
+		&e2eeTestPublished[0],
+		serverKey,
+		&known,
+	)
 	assert(
-		published.identityPublicKey == selfKey && common.verifyEncryptionKeyBundle(published),
-		"expected this profile's own signed bundle",
+		bundleErr == .None &&
+		result == .Valid &&
+		common.IdentityPublicKeyBytes(device.deviceKey) == selfKey,
+		fmt.tprintf("expected this device's own bundle for the server, got %v", result),
 	)
 	assert(State_e2eePublish(&state, E2EE_TEST_SERVER), "expected the publish to count as done")
 	assert(len(e2eeTestPublished) == 1, "expected no second publish in the same session")
@@ -831,12 +902,36 @@ testE2EEMatchingDigestLoadsTheKeyOnlyWhenNeeded :: proc(t: ^testing.T) {
 	state := e2eeTestState(bob, carol)
 	defer State_deinit(&state)
 	bobBundle := e2eeTestBundle(bob, 1_700_000_000)
-	// carol signed the same keys again since: her client's pin of createdAt is older.
 	carolBundle := e2eeTestBundle(carol, 1_700_000_000)
 	e2eeTestReceive(&state, {bobBundle, carolBundle})
 	assert(State_e2eeMarkVerified(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB), "expected verify")
-	carolAgain := carolBundle
-	carolAgain.createdAt += 500
+	assert(State_e2eeMarkVerified(&state, E2EE_TEST_SERVER, E2EE_TEST_CAROL), "expected verify")
+
+	// carol signed the same keys again since, for instance after restoring a key backup. The digest
+	// says so and costs one fetch, which changes nothing but the time in her pin.
+	e2ee := State_e2eeServer(&state, E2EE_TEST_SERVER)
+	carolAgain := e2eeTestDeviceBundle(
+		carol,
+		carol.publicKey,
+		e2ee.store.serverPublicKey,
+		carolBundle,
+		carolBundle.createdAt + 500,
+	)
+	e2eeTestRestart(&state)
+	e2eeTestReceiveDigests(&state, {common.UserKeyBundle_digest(carolAgain)})
+	assert(
+		e2eeTestFetchedOnly(E2EE_TEST_CAROL),
+		"expected one fetch for the same keys signed again",
+	)
+	e2eeTestReceive(&state, {carolAgain})
+	carolInfo := e2eeTestInfo(&state, E2EE_TEST_CAROL)
+	assert(
+		carolInfo.state == .Verified &&
+		carolInfo.notice == .None &&
+		carolInfo.canEncrypt &&
+		carolInfo.createdAt == carolAgain.createdAt,
+		fmt.tprintf("expected carol verified without a notice, got %v", carolInfo),
+	)
 
 	e2eeTestRestart(&state)
 	pin, _ := KeyStore_pin(&State_e2eeServer(&state, E2EE_TEST_SERVER).store, E2EE_TEST_BOB)
@@ -1020,8 +1115,7 @@ testE2EEDigestsNeverChangeAPinOrSilenceAKeyChange :: proc(t: ^testing.T) {
 	pinned = pin^
 	e2eeTestFetchesClear()
 	forged := common.UserKeyDigest {
-		userId    = E2EE_TEST_BOB,
-		createdAt = max(u64),
+		userId = E2EE_TEST_BOB,
 	}
 	forged.digest[0] = 7
 	unpinned := common.UserKeyBundle_digest(e2eeTestBundle(carol))
