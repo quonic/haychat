@@ -16,13 +16,13 @@
 | [deploy/README.md](../deploy/README.md) | Running a server for real users: the server image, quadlet units, first-time setup, firewall, backups and their restore order (database first, then attachments), attachment storage and its SQL helpers, upgrades, and release builds |
 | [server-configuration.md](server-configuration.md) | Every `HAYCHAT_*` environment variable (attachment limits included), startup exit status, schema migrations, and the `[Status]` log line |
 | [rooms-and-accounts.md](rooms-and-accounts.md) | The rules the server enforces for accounts, display names, registration (invite codes, approval, restricted accounts), roles, rooms and room permissions, attachments (Attach files, who may download, what is kept) and their moderation, admin actions, direct messages, editing and deleting messages, and unread counts |
+| [SECURITY.md](../SECURITY.md) | How to report a security bug, what HayChat protects, its known limits, and what counts as a security bug |
 
 ## Developing HayChat
 
 | Document | For |
 | --- | --- |
 | [building.md](building.md) | Building from source without containers: `./build.sh` (Linux, and the Windows client cross-built) and `build.ps1` (Windows), the pinned Odin release in `odin/`, the packages each distribution needs, and running the result |
-| [SECURITY.md](../SECURITY.md) | How to report a security bug, what HayChat protects, its known limits, and what counts as a security bug |
 | [development.md](development.md) | The podman dev environment (`./dev.sh`), checks, the dev pod, client dependencies, and CI |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | How to contribute: branches, code style, pull requests |
 | [AGENTS.md](../AGENTS.md), [client/AGENTS.md](../client/AGENTS.md), [server/AGENTS.md](../server/AGENTS.md) | Project conventions and component internals, written for coding agents and useful to anyone changing the code |

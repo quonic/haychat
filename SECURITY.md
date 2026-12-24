@@ -7,7 +7,8 @@ does and does not protect.
 
 Do not open a public issue or pull request for a security bug. Report it in one of these ways:
 
-- **Email** <security@spyingwind.com>. It goes straight to the maintainer.
+- **Email** <security@spyingwind.com>. It goes straight to the maintainer. Email is not
+  encrypted: if the details are sensitive, say only what kind of bug it is, or use GitHub.
 - **GitHub:** [report a vulnerability](https://github.com/quonic/haychat/security/advisories/new)
   (needs a GitHub account). Only you and the maintainer can read the report.
 
@@ -22,12 +23,14 @@ Please include:
 - the steps that show the bug, and what someone could do with it;
 - the log lines that matter, and a proof of concept if you have one.
 
-Never send a private key, yours or anyone else's: no `config.json`, no `server_identity.json`
-and no database dump. Test on your own server and with your own accounts, not on a server other
-people use.
+Never send a private key or other people's messages: no `config.json`, no
+`server_identity.json`, no backup and no database dump. Take passwords and invite codes out of
+logs first. Test on your own server and with your own accounts, not on a server other people
+use.
 
 HayChat has one maintainer and no bug bounty. You get an answer as soon as the maintainer has
-read your report. Please keep the bug to yourself until a fix is out.
+read your report; if you hear nothing within a week, write again. Please keep the bug to
+yourself until a fix is out.
 
 If you are not sure whether something is a security bug, report it as one.
 
@@ -37,9 +40,9 @@ Fixes go to the `main` branch and into the next release. HayChat has no stable r
 older release candidates get no fixes: update to the newest one.
 
 When a release with the fix is out, the bug is published as a
-[security advisory on GitHub](https://github.com/quonic/haychat/security/advisories), which says
-which versions have it and what users and server operators should do. If you want it, the
-advisory names you.
+[security advisory on GitHub](https://github.com/quonic/haychat/security/advisories) and named
+in the release notes on Forgejo. The advisory says which versions have the bug and what users
+and server operators should do, and it credits you if you want.
 
 ## What HayChat Protects
 
@@ -48,10 +51,11 @@ advisory names you.
 | Encrypted rooms (🔒): messages, files, voice and video | The room's members. Not the server or its operator |
 | Encrypted direct messages (🔒) and their files | The two people. Not the server or its operator |
 | All other rooms, and direct messages marked **Unencrypted** | Whoever the server lets read them, and the server's operator |
-| Everything between a client and the server | Nobody on the network in between |
+| What a client and the server send each other after sign-in | Nobody on the network in between |
 
-Every message is signed by its sender, also where it is not encrypted, so the server cannot
-write or change a message in someone's name.
+Every text message, every edit and every delete by its author is signed with the sender's key,
+also where it is not encrypted. So the server cannot write or change a message as another
+account.
 
 The end-to-end encryption uses well-known algorithms, but HayChat puts them together itself, and
 **nobody outside the project has reviewed it yet**
@@ -65,20 +69,39 @@ These are known, so they are not new findings by themselves. A way to do more th
 described here is one.
 
 - **The server sees who talks to whom.** It also sees when, in which room, roughly how long the
-  messages are, who is online, and all display names, room names and room descriptions.
-- **The server can withhold.** It can drop, delay or delete messages and refuse service.
-- **First contact.** The first time a client sees someone's key it trusts the server's word.
-  Comparing the safety number (**Verify encryption…**) rules out a swapped key; a key that
-  changes later is shown as a warning.
+  messages are, how many files and how big, who is online, who is in voice and when they speak,
+  network addresses, and all display names, room names and room descriptions.
+- **The server can withhold and remove.** It can drop, delay or delete messages, remove members
+  from a room, delete a room and refuse service. It cannot add a reader to an encrypted room.
+- **Names, times and order come from the server.** It can rename an account, give an account a
+  name someone else had, and change when and in what order messages appear.
+- **Voice and video are not signed.** In a room that is not encrypted the server can change
+  them. In an encrypted room, a member who works together with the server can speak as another
+  member, and the server can play back a recording that is less than an hour old.
+- **First contact with a person.** The first time a client sees someone's key it trusts the
+  server's word. Comparing the safety number (**Verify encryption…**) rules out a swapped key; a
+  key that changes later is shown as a warning.
+- **First connection to a server.** The client trusts the key the server shows the first time.
+  Someone on the network at that moment can pose as the server; an invite link carries the key
+  and rules this out. If the key changes later, the client refuses to connect.
+- **Part of the sign-in is visible on the network.** The first packets of a connection are not
+  encrypted. They show the display name, the public key (the same on every server), whether the
+  account is an admin, and why a sign-in was refused
+  ([#290](https://git.spyingwind.com/quonic/haychat/issues/290)).
+- **Removal reaches each client separately.** A removed member can still read what someone's
+  client sends before that client has heard of the removal, and the server can delay that.
 - **A stolen `config.json` opens everything.** Whoever has it can sign in as that person and
-  read every encrypted message sent to them, old and new
+  read every encrypted message that person can read, old and new
   ([#85](https://git.spyingwind.com/quonic/haychat/issues/85)).
 - **Members can let others in.** The people who may add members to an encrypted room can add
   whomever they like. Every addition shows in the room.
-- **Signatures are not quantum-resistant.** The encryption is (since protocols 38 and 40), but
-  identities and signatures are Ed25519 only.
-- The rest is under
-  [Known Limitations](docs/rooms-and-accounts.md#known-limitations) in the documentation.
+- **Only the encryption is made to resist quantum computers.** Identities and signatures are
+  not ([#255](https://git.spyingwind.com/quonic/haychat/issues/255)), and neither are encrypted
+  messages stored before that was added.
+
+More detail is in [docs/protocol.md](docs/protocol.md), in section 1.2 of
+[the encryption design](docs/plan/e2ee-design.md), and under
+[Known Limitations](docs/rooms-and-accounts.md#known-limitations).
 
 ## In Scope
 
@@ -87,12 +110,13 @@ Bugs in what this repository contains: the client, the server, the scripts and f
 them, and the documentation. For example:
 
 - **Encryption.** The server, its operator or someone on the network reading, changing or
-  forging something the table above says they cannot. Someone getting the keys of a room without
-  being in its signed member list, or keeping access to new messages after being removed. A
-  client that sends without encryption, or accepts a changed key, without saying so.
+  forging something that this page says they cannot. Someone getting the keys of a room without
+  being in its signed member list, or still getting them from a client that has seen their
+  removal. A client that sends without encryption, or accepts a changed key, without saying so.
 - **The client.** Anything another user, a server or an invite link can send that crashes the
   client, runs code, writes or reads a file the user did not choose, turns on a microphone, camera
-  or screen share, or shows a message under the wrong name. The server is not trusted here.
+  or screen share, or shows a message as coming from another account. The server is not trusted
+  here.
 - **The server.** Doing something without the role or permission for it. Reading a room, its
   history or a file without being allowed to. Signing in as someone else. Getting an account
   without a valid invite code or approval where one is needed. Getting around a ban on the same
@@ -101,7 +125,9 @@ them, and the documentation. For example:
 - **Secrets.** A private key, invite code or database password that shows up in a log, an error
   message or a file others can read.
 - **Installing and building.** A server set up as [deploy/README.md](deploy/README.md) says that
-  is not safe. A download in a build that is not checked against its checksum.
+  is not safe. A file that a build script downloads without comparing it with a pinned
+  checksum. (Container images are taken by their tag, and distribution packages by the
+  distribution's signatures; that is known.)
 
 ## Out of Scope
 
