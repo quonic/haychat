@@ -191,6 +191,19 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"expected the first version 3 bundle in the place of a version 2 one",
 	)
 	expectTime(conn, "the first version 3 bundle", "1700000050 3")
+	// A bundle without an ML-KEM key, from before protocol 39, is no use to anybody, so other keys
+	// take its place although they are not newer.
+	databaseDefaultRoomTestExec(
+		conn,
+		"a bundle of version 1",
+		"UPDATE user_encryption_keys SET bundle_version = 2, kem_algorithm = NULL, " +
+		"kem_public_key = NULL",
+	)
+	assert(
+		databaseKeysTestPublish(conn, olderKeys).stored,
+		"expected a bundle stored in the place of one without an ML-KEM key",
+	)
+	expectTime(conn, "the bundle after one without an ML-KEM key", "1700000099 3")
 	// A key backup from before the keys changed is restored: its keys are signed again as of then
 	// (keyBackupMakeConfig), so they are the device's next ones.
 	restored := databaseKeysTestRequest(conn, alice.userId, 0x11, 1_700_000_101)
