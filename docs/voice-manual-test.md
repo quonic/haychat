@@ -479,8 +479,15 @@ for hearing, real devices and games.
 12. **Reconnect:** disconnect the network for a few seconds. The voice bar says "Rejoining
     voice…", and voice comes back without a click.
 13. **A refused microphone (#310):** in Windows' Settings → Privacy & security → Microphone turn
-    **Let desktop apps access your microphone** off and join voice. The message names that place
-    in the settings. Turn it on again, and joining works.
+    **Let desktop apps access your microphone** off and join voice. You hear the others, they see
+    you as "muted", the voice bar names that place in the settings, and **Unmute** does nothing
+    and says why when you point at it (#320). Turn it on again and click HayChat's window: the bar
+    says "Microphone found: …", and you are heard only after **Unmute**.
+14. **No microphone (#320):** unplug or disable every microphone and join voice: the same as in 13,
+    with "No default audio device available". Plug one in: it is taken muted. Then choose **No
+    microphone (listen only)** in Settings → Voice while you are in voice: Windows' microphone
+    sign in the task bar goes, and stays away while you plug microphones in and out and join
+    again. On Linux the same, with your desktop's sign or `pw-top`.
 
 ### Windows Voice Processing (Spike)
 

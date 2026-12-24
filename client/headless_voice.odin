@@ -162,7 +162,8 @@ HeadlessVoiceSpeakingJSON :: struct {
 // encrypted (protocol 21) says the room's voice is end-to-end encrypted, and sendGeneration is
 // the generation of this client's voice key there (-1 while it has none). microphone is the
 // recording device in use ("" without one, and for a source that is none), microphoneError why
-// there is none, and microphoneFound says that it was taken muted (voice_microphone.odin).
+// there is none, and microphoneFound says that it was taken muted (voice_microphone.odin). muted is
+// what the others see in voice, so it is true without a microphone too (#320).
 HeadlessVoiceStatusJSON :: struct {
 	event:           string,
 	serverID:        int,
@@ -249,6 +250,8 @@ headlessRenderVoiceStatus :: proc(
 		sendGeneration = int(voice.e2ee.sendGeneration)
 	}
 	microphone, problem, found := headlessVoiceMicrophone(voice)
+	// Out of voice nobody sees anything, and only the user's own mute goes with the next join.
+	inVoice := voice.wantVoiceRoomID != 0
 	return headlessMarshal(
 		HeadlessVoiceStatusJSON {
 			event = HEADLESS_EVENT_NAMES[.VoiceStatus],
@@ -262,7 +265,7 @@ headlessRenderVoiceStatus :: proc(
 			microphone = microphone,
 			microphoneError = problem,
 			microphoneFound = found,
-			muted = voice.muted,
+			muted = inVoice ? ClientVoiceState_showsMuted(voice) : voice.muted,
 		},
 		allocator,
 	)
@@ -988,6 +991,11 @@ headlessCommandVoiceMute :: proc(harness: ^HeadlessHarness, command: ^HeadlessPa
 	muted, ok := headlessParseSwitch(command.args[0])
 	if !ok {
 		headlessVoiceUsage(harness, command)
+		return
+	}
+	blocker := State_voiceUnmuteBlocker(&harness.state)
+	if !muted && len(blocker) > 0 {
+		headlessWriteError(harness, command.name, blocker)
 		return
 	}
 	State_setVoiceMuted(&harness.state, muted)

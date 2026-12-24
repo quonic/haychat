@@ -127,6 +127,7 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `device_id` | This profile's voice device ID: 32 lowercase hex characters, random, generated on first start and sent with every voice join. The server compares it only when the client re-joins voice by itself after a reconnect, to tell this device's stale voice session (replaced) from another device's (left alone). Not a secret, but not logged either. A missing or malformed value is replaced with a new one at start, so deleting the key resets it. A profile directory copied to another machine keeps the same ID, and the two then count as one device for re-joins: delete `device_id` in the copy. Restoring a [key backup](#key-backups) always makes a new one |
 | `restored_key_stores` | Written only by restoring a [key backup](#key-backups), together with the restored keys: the name of the directory (`keys.import-<random>`) that holds the restored key stores until it has become `keys`. Not a setting. The next save after that leaves it out; do not add, change or delete it by hand |
 | `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default, muted when the microphone goes during a voice session |
+| `voice_listen_only` | `true`: Settings → Voice → **No microphone (listen only)** (#320). HayChat opens no microphone, whatever `voice_input_device` says, and voice is for listening. `false` (default, left unset): voice uses the microphone. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `true` does not start the client with a microphone. An older HayChat on the same profile does not know it and uses the microphone |
 | `voice_output_device` | Speakers or headphones, by SDL device name. Default `""`: the system default |
 | `voice_mode` | `"voice_activity"` (default: send while louder than the threshold) or `"push_to_talk"` (send while the push-to-talk key is held) |
 | `voice_ptt_key` | The push-to-talk key as an SDL key name, e.g. `"Space"`. Default `"Left Ctrl"`; an unknown name uses the default |
@@ -262,8 +263,8 @@ table above under the same names, and has nothing that is not a preference:
 - **Left out on purpose:** every key, signature and seed (the account belongs in a key backup),
   `device_id`, `restored_key_stores`, `servers[].use_invite_code`,
   `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
-  one computer: `voice_input_device`, `voice_output_device`, `video_camera_device` and
-  `register_url_handler`; and what protects you, so that no file can weaken it:
+  one computer: `voice_input_device`, `voice_listen_only`, `voice_output_device`,
+  `video_camera_device` and `register_url_handler`; and what protects you, so that no file can weaken it:
   `remove_photo_details`, `picture_auto_load` and `servers[].picture_rooms[]`; and
   `servers[].picture_people[]`, which says whom you have written to, with
   `servers[].picture_server_key`. A key that a later version adds stays out until it is put in one of the two lists

@@ -196,16 +196,19 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 			background = view.muted ? ctx.theme.selected : ctx.theme.hover,
 			color      = view.muted ? ctx.theme.danger : ctx.theme.fg,
 		}
-		muteText := view.muted ? "Unmute" : "Mute"
-		muteClicked = ui.button(
-			ctx,
-			ui.idOf("voice-mute"),
-			ui.cutLeft(&buttons, buttonW),
-			muteText,
-			muteOptions,
-		)
-		_ = ui.cutLeft(&buttons, gap)
 		deafenOptions := muteOptions
+		if len(view.muteBlocker) > 0 {
+			muteOptions.color = ctx.theme.fgMuted
+		}
+		muteText := view.muted ? "Unmute" : "Mute"
+		muteRect := ui.cutLeft(&buttons, buttonW)
+		muteID := ui.idOf("voice-mute")
+		muteClicked = ui.button(ctx, muteID, muteRect, muteText, muteOptions)
+		if len(view.muteBlocker) > 0 {
+			muteClicked = false
+			ui.tooltip(ctx, muteID, muteRect, view.muteBlocker)
+		}
+		_ = ui.cutLeft(&buttons, gap)
 		deafenOptions.selected = view.deafened
 		deafenOptions.background = view.deafened ? ctx.theme.selected : ctx.theme.hover
 		deafenOptions.color = view.deafened ? ctx.theme.danger : ctx.theme.fg
@@ -258,7 +261,7 @@ viewVoiceBar :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
 	case screenClicked:
 		State_videoToggleScreen(state)
 	case muteClicked:
-		State_setVoiceMuted(state, !state.voice.muted)
+		State_setVoiceMuted(state, !view.muted)
 	case deafenClicked:
 		State_setVoiceDeafened(state, !state.voice.deafened)
 	case leaveClicked, dismissClicked:
@@ -592,6 +595,7 @@ viewVoiceSettings :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	switch {
 	case inputClicked >= 0:
 		next.inputDevice = view.inputOptions[inputClicked].name
+		next.listenOnly = view.inputOptions[inputClicked].listenOnly
 		changed = true
 	case outputClicked >= 0:
 		next.outputDevice = view.outputOptions[outputClicked].name

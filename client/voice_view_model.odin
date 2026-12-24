@@ -259,6 +259,8 @@ VoiceBarView :: struct {
 	// Mute, Deafen and Leave; otherwise only Dismiss.
 	showControls: bool,
 	muted:        bool,
+	// Why the user cannot unmute (#320), "" when they can.
+	muteBlocker:  string,
 	deafened:     bool,
 	// Your own level meter and speaking dot, while the engine runs.
 	showLevel:    bool,
@@ -280,6 +282,10 @@ VOICE_UNAVAILABLE_FALLBACK_TEXT :: "Voice unavailable"
 VOICE_DEVICE_FALLBACK_NOTE :: "A chosen audio device was not found; using the system default."
 // After why there is none (VoiceEngine_microphoneProblem).
 VOICE_NO_MICROPHONE_NOTE :: "%s. You hear the others, but they do not hear you."
+// The user chose to have none.
+VOICE_LISTEN_ONLY_NOTE :: "You listen only: Settings → Voice is set to no microphone."
+VOICE_UNMUTE_LISTEN_ONLY :: "You cannot unmute: choose a microphone in Settings → Voice."
+VOICE_UNMUTE_NO_MICROPHONE :: "You cannot unmute: there is no microphone."
 // With the name of one that was plugged in since (voice_microphone.odin).
 VOICE_FOUND_MICROPHONE_NOTE :: "Microphone found: %s. You are muted."
 
@@ -290,7 +296,11 @@ buildVoiceBarView :: proc(
 	view: VoiceBarView,
 ) {
 	voice := &state.voice
-	view.muted = voice.muted
+	// Whoever had a microphone and lost it can still mute, for when it comes back.
+	view.muted = voice.muted || voice.microphone.silent
+	if view.muted {
+		view.muteBlocker = State_voiceUnmuteBlocker(state)
+	}
 	view.deafened = voice.deafened
 	switch voice.status {
 	case .Joined:
@@ -307,7 +317,9 @@ buildVoiceBarView :: proc(
 			view.showLevel = true
 			view.levelDB, view.speaking = VoiceEngine_inputLevel(voice.engine)
 			view.speaking &&= !voice.muted && !voice.speakDenied
-			if problem := VoiceEngine_microphoneProblem(voice.engine); len(problem) > 0 {
+			if voice.engine.config.source.kind == .None {
+				view.note = VOICE_LISTEN_ONLY_NOTE
+			} else if problem := VoiceEngine_microphoneProblem(voice.engine); len(problem) > 0 {
 				view.note = fmt.aprintf(VOICE_NO_MICROPHONE_NOTE, problem, allocator = allocator)
 			} else if found := voice.microphone.found; len(found) > 0 {
 				view.note = fmt.aprintf(VOICE_FOUND_MICROPHONE_NOTE, found, allocator = allocator)
@@ -377,11 +389,13 @@ buildVoiceBarView :: proc(
 // ── Settings → Voice ──────────────────────────────────────────────
 
 VOICE_SYSTEM_DEFAULT_LABEL :: "System default"
+VOICE_LISTEN_ONLY_LABEL :: "No microphone (listen only)"
 
 VoiceDeviceOption :: struct {
-	name:     string, // "" for the system default; borrowed
-	label:    string, // borrowed, or allocated with the view allocator
-	selected: bool,
+	name:       string, // "" for the system default; borrowed
+	label:      string, // borrowed, or allocated with the view allocator
+	selected:   bool,
+	listenOnly: bool, // VOICE_LISTEN_ONLY_LABEL
 }
 
 VoiceMeterSource :: enum u8 {
@@ -570,6 +584,26 @@ voiceDeviceOptions :: proc(
 	return options[:]
 }
 
+// The microphones, and none.
+@(private = "file")
+voiceInputOptions :: proc(
+	listed: []string,
+	settings: VoiceSettings,
+	allocator := context.temp_allocator,
+) -> []VoiceDeviceOption {
+	chosen := settings.listenOnly ? "" : settings.inputDevice
+	devices := voiceDeviceOptions(listed, chosen, allocator)
+	options := make([]VoiceDeviceOption, len(devices) + 1, allocator)
+	copy(options, devices)
+	options[0].selected &&= !settings.listenOnly
+	options[len(devices)] = {
+		label      = VOICE_LISTEN_ONLY_LABEL,
+		selected   = settings.listenOnly,
+		listenOnly = true,
+	}
+	return options
+}
+
 // "100%" for a linear gain.
 voicePercentText :: proc(gain: f32, allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%d%%", int(gain * 100 + 0.5), allocator = allocator)
@@ -583,11 +617,7 @@ buildVoiceSettingsView :: proc(
 ) {
 	panel := &state.voicePanel
 	view.settings = State_voiceSettings(state)
-	view.inputOptions = voiceDeviceOptions(
-		panel.inputDevices[:],
-		view.settings.inputDevice,
-		allocator,
-	)
+	view.inputOptions = voiceInputOptions(panel.inputDevices[:], view.settings, allocator)
 	view.outputOptions = voiceDeviceOptions(
 		panel.outputDevices[:],
 		view.settings.outputDevice,
@@ -638,6 +668,9 @@ buildVoiceSettingsView :: proc(
 
 	view.levelDB = VOICE_LEVEL_FLOOR_DB
 	switch {
+	case view.settings.listenOnly:
+		view.meter = .None
+		view.meterNote = "You chose no microphone. Choose one above to test it."
 	case state.voice.engine != nil:
 		view.meter = .Voice
 		view.meterNote = "Your input in voice. Leave voice to test your microphone."
@@ -655,7 +688,10 @@ buildVoiceSettingsView :: proc(
 		view.levelDB, view.transmitting = VoiceEngine_inputLevel(engine)
 	}
 	view.testRunning = panel.testEngine != nil
-	view.testEnabled = state.voice.engine == nil && state.voice.status != .Joining
+	view.testEnabled =
+		state.voice.engine == nil &&
+		state.voice.status != .Joining &&
+		!view.settings.listenOnly
 	view.testButtonText = view.testRunning ? VOICE_TEST_STOP_TEXT : VOICE_TEST_START_TEXT
 	view.testError = panel.testError
 	return
