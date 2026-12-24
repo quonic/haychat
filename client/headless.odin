@@ -343,6 +343,8 @@ HeadlessEventKind :: enum {
 	VideoSettings,
 	// Protocol 37 (#237): the server's video load, for admins.
 	VideoLoad,
+	// Protocol 44 (#232): what the server dropped of a stream this client sends.
+	VideoDrops,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -416,6 +418,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.VideoKeyframeRequest = "video_keyframe_request",
 	.VideoSettings  = "video_settings",
 	.VideoLoad      = "video_load",
+	.VideoDrops     = "video_drops",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -1404,7 +1407,8 @@ headlessRenderRuntimeEvent :: proc(
 	     .VideoKeyframeRequested,
 	     .VideoBitrateReceived,
 	     .VideoSettingsChanged,
-	     .VideoLoadReceived:
+	     .VideoLoadReceived,
+	     .VideoDropsReceived:
 		return headlessRenderVideoEvent(event, allocator)
 	case .RoomChatReceived:
 		// The harness prints room messages after State opened them (headlessWriteRoomChat).
@@ -2253,7 +2257,10 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"budget in use, scaling and measured egress", headlessCommandVideoLoad},
 	{"video-forge", 2, 0, .None, "video-forge camera|screen COUNT",
 		"the next COUNT frames of that stream go out with a clear header field changed after " +
-		"sealing (encrypted rooms: receivers must fail to open them)", headlessCommandVideoForge},
+		"sealing (encrypted rooms: receivers must fail to open them) or claim a seal (plaintext " +
+		"rooms: the relay drops them, video_drops)", headlessCommandVideoForge},
+	{"video-delay", 1, 0, .None, "video-delay MS",
+		"add MS to the round trip of received video (test builds)", headlessCommandVideoDelay},
 	{"video-loss", 1, 0, .None, "video-loss FRACTION",
 		"drops that share of received video datagrams (a -define:HAYCHAT_TEST_FAULTS=true " +
 		"build, whose environment can set it at start)", headlessCommandVideoLoss},

@@ -94,7 +94,14 @@ start. Out-of-range values are clamped to the range; a value that does not parse
 
 The `[Status]` line reports `video_streams`, `video_viewers`, the router's start, end, keyframe
 request and bitrate counters and the relay's datagram counters with one `video_drops_<reason>`
-pair per drop reason.
+pair per drop reason. Since protocol 44 also the repairs of lost fragments: `video_nacks` (requests
+from viewers), `video_fragments_resent` and `video_bytes_resent` (part of `video_datagrams_out` and
+`video_bytes_out`), one `video_nack_drops_<reason>` pair per reason a request was dropped
+(`rate_limited`, `malformed`, `not_watching`), one `video_repair_skips_<reason>` pair per reason a
+fragment was not sent again (`not_forwarded`, `above_layer`, `not_cached`, `repeated`,
+`viewer_budget`, `server_budget`), and `video_drop_reports`, how often a sender was told of its
+drops. Repairs need no setting: they stay within the **Total video** limit the admin set and the
+per-connection limits above.
 
 ### Attachments
 
