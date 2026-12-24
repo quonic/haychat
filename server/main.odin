@@ -104,6 +104,11 @@ PendingDBRequestType :: enum {
 	// confirmed. It outlives its peer's disconnect like MessageChange, so a stored list always
 	// ends the sessions it removes and reaches those who see the account.
 	Devices,
+	// Protocol 53 (router_message_sync.odin, #85): what changed in one conversation, which direct
+	// conversations changed, and a device's marks, which are never answered.
+	SyncMessages,
+	ChangedDirects,
+	SyncMarks,
 }
 
 PendingDBRequest :: struct {
@@ -193,6 +198,9 @@ PendingDBRequest :: struct {
 	changedRoleIDs:              [dynamic]int,
 	// Devices (protocol 50): which action.
 	devicesAction:               common.DatabaseDevicesAction,
+	// SyncMessages and ChangedDirects (protocol 53): what was asked after, which the answer
+	// repeats, also when the database has none. roomID and targetUserID name the conversation.
+	syncAfterChangeID:           int,
 	// PublishEncryptionKey and Devices: the key change that was taken for it, which comes back if
 	// nothing is stored (MainRouterState_settleEncryptionKeyChange).
 	keyChange:                   EncryptionKeyChange,
@@ -259,6 +267,9 @@ RouterPeerSession :: struct {
 	// Protocol 48 (#267): the requests about message reports this session may still send
 	// (MainRouterState_takeMessageReportRequest).
 	messageReportRequests:     RequestBucket,
+	// Protocol 53 (#85): the ClientSyncMarks this session may still send
+	// (MainRouterState_takeSyncMarksRequest).
+	syncMarksRequests:         RequestBucket,
 	// Protocol 50 (#86, router_devices.odin): the rest of ClientAuthRequest's claims, and the
 	// device lists that the session brought to sign in (owned), which are stored with an account
 	// that it creates later.
@@ -833,7 +844,8 @@ MainRouterState_sendAuthSuccess :: proc(
 // (MainRouterState_announceNewAccount), so no directory holds a stub without its restriction,
 // identity key or roles.
 //
-// device (borrowed, protocol 50) is what the sign-in's answer says about the device.
+// device (borrowed, protocol 50) is what the sign-in's answer says about the device, and historyID
+// (protocol 53) names the database's history.
 MainRouterState_completeAuthentication :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -850,6 +862,7 @@ MainRouterState_completeAuthentication :: proc(
 	created := false,
 	roleIDs: []int = nil,
 	device := common.SignInDevice{},
+	historyID := common.HistoryID{},
 	sendAuthSuccess: MainRouterAuthSuccessSender = MainRouterState_sendAuthSuccess,
 ) {
 	if session, sessionOK := &state.peerSessions[peerID]; !sessionOK || session.isAuthenticated {
@@ -879,6 +892,7 @@ MainRouterState_completeAuthentication :: proc(
 				maxKbps = pm.config.videoMaxKbpsPerSession,
 			},
 			device = device,
+			historyId = historyID,
 		},
 	) {
 		MainRouterState_protocolViolation(pm, state, peerID, "Failed to send auth success")
@@ -1150,8 +1164,12 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			if live && !isConfirmation {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
-		case .RoomKeyRequestCheck, .RejectRoomKeyEnvelope:
-		// Never answered (router_room_keys.odin).
+		case .SyncMessages:
+			MainRouterState_sendSyncMessagesFailed(pm, state, request)
+		case .ChangedDirects:
+			MainRouterState_sendChangedDirectsFailed(pm, state, request)
+		case .RoomKeyRequestCheck, .RejectRoomKeyEnvelope, .SyncMarks:
+		// Never answered (router_room_keys.odin, router_message_sync.odin).
 		case .JoinVoiceMemberCheck:
 			MainRouterState_sendVoiceJoinRejected(
 				pm,
@@ -1697,6 +1715,7 @@ MainRouterState_handleClientFetchRoomHistory :: proc(
 			userId = session.authenticatedUserID,
 			beforeMessageID = req.beforeMessageID,
 			limit = req.limit,
+			omitSealed = req.omitSealed,
 		},
 		PendingDBRequest{requestType = .GetRoomHistory, roomID = req.roomId},
 	)
@@ -1942,6 +1961,12 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientVoiceState(pm, state, peerID, packet.payload)
 	case .ClientMarkRead:
 		MainRouterState_handleClientMarkRead(pm, state, peerID, packet.payload)
+	case .ClientSyncMessages:
+		MainRouterState_handleClientSyncMessages(pm, state, peerID, packet.payload)
+	case .ClientFetchChangedDirects:
+		MainRouterState_handleClientFetchChangedDirects(pm, state, peerID, packet.payload)
+	case .ClientSyncMarks:
+		MainRouterState_handleClientSyncMarks(pm, state, peerID, packet.payload)
 	case .ClientAdminSetRole:
 		MainRouterState_handleClientAdminSetRole(pm, state, peerID, packet.payload)
 	case .ClientAdminRenameUser:
@@ -2370,6 +2395,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			identity.created,
 			identity.roleIds[:],
 			identity.device.signIn,
+			identity.device.historyId,
 		)
 	case .Devices:
 		MainRouterState_handleDevicesResult(pm, state, request, response)
@@ -2473,6 +2499,12 @@ MainRouterState_handleDatabaseResult :: proc(
 				   posted.recipientUserIDs[:],
 				   recipientSession.authenticatedUserID,
 			   ) {
+				chatPayload.change = messageChangeOf(
+					posted.changeId,
+					posted.recipientUserIDs[:],
+					posted.previousChangeIds[:],
+					recipientSession.authenticatedUserID,
+				)
 				MainRouterState_sendPeerMessage(
 					pm,
 					state,
@@ -2754,6 +2786,12 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleJoinVoiceMemberCheckResult(pm, state, request, response)
 	case .MarkRead:
 		MainRouterState_handleMarkReadResult(pm, state, request, response)
+	case .SyncMessages:
+		MainRouterState_handleSyncMessagesResult(pm, state, request, response)
+	case .ChangedDirects:
+		MainRouterState_handleChangedDirectsResult(pm, state, request, response)
+	case .SyncMarks:
+		MainRouterState_handleSyncMarksResult(request, response)
 	case .AdminUserAction:
 		MainRouterState_handleAdminUserResult(pm, state, request, response)
 	case .ListRoles:

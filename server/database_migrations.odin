@@ -2038,12 +2038,220 @@ DATABASE_PICTURE_SIZE_CHECKS ::
 	"OR (conrelid = to_regclass('message_report_files') " +
 	"AND conname = 'message_report_files_picture_size'))))"
 
-// Migration 31 (short display names): a name may have two characters, as many Chinese, Japanese
+// The advisory lock that orders change numbers (migration 31), and the same number as the
+// migration's functions name it: who takes a change number holds it until their transaction
+// ends, and who asks for the newest number waits for them. Never change it: the functions that a
+// database already has use it.
+DATABASE_MESSAGE_CHANGE_LOCK_KEY :: i64(0x4861_7943_6861_7403)
+DATABASE_MESSAGE_CHANGE_LOCK_KEY_SQL :: "5215583173892731907"
+
+// Migration 31, change numbers and sync marks (#85, protocol 53,
+// docs/plan/2026-12-24-forward-secrecy.md, section 6):
+//
+// - Every message and every edit has a change_id from one sequence, and a message that is deleted
+//   gets a new one, so "what changed since I was here" is one number. A trigger gives the new one,
+//   so an operator's UPDATE does too. haychat_next_message_change() takes an advisory lock for the
+//   rest of the transaction before it takes the number: numbers become visible in their order,
+//   and nobody can see 12 while 11 is still to come. haychat_newest_message_change() waits for
+//   that lock and says up to which number everything can be seen by a statement that starts after
+//   it. The server asks for it in a statement of its own, before the one that reads.
+// - The rows from before are numbered by their time over all four tables, but within a table never
+//   against the order of their IDs, also when the clock went back once, and an edit never before
+//   its message. This writes every message once: deploy/README.md (Upgrading) says how long to
+//   expect.
+// - chat_message_edits.room_id and direct_message_edits.recipient_user_id repeat their message's
+//   (which never changes and takes the edit with it), for the indexes. The indexes of direct
+//   messages hold only what a sync hands out: encrypted messages, their edits, and tombstones.
+// - room_members.joined_change_id is a number below everything that a member of an encrypted From
+//   join room may see, so that nobody has to read the older messages to find out that there is
+//   nothing newer; 0 in every other room. A trigger sets it, planned anew each time: a plan that
+//   does not know joined_at reads the whole room. joined_at stays the rule itself.
+// - room_sync_marks and direct_sync_marks: "everything up to change_id that this device will ever
+//   read is on its disk". They belong to a device and go with it, and with its key when an account
+//   gets a new one. envelope_id is for room keys (F3). Nothing reads them yet (F5).
+// - server_settings.history_id: 16 random bytes that name this database's history. After a
+//   restore from a backup the operator makes a new one (deploy/sql/new-history-id.sql), because
+//   the numbers after the backup are given a second time.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_31_MESSAGE_SYNC_SQL ::
+	DATABASE_MIGRATION_31_CHANGE_NUMBERS_SQL + DATABASE_MIGRATION_31_SYNC_MARKS_SQL
+
+// Migration 31's first part: the numbers. In two because the compiler takes no longer sum.
+DATABASE_MIGRATION_31_CHANGE_NUMBERS_SQL ::
+	"CREATE SEQUENCE message_changes AS BIGINT; " +
+	"CREATE FUNCTION haychat_next_message_change() RETURNS BIGINT LANGUAGE plpgsql AS $$ BEGIN " +
+	"PERFORM pg_advisory_xact_lock(" + DATABASE_MESSAGE_CHANGE_LOCK_KEY_SQL + "); " +
+	"RETURN nextval('message_changes'); END $$; " +
+	"CREATE FUNCTION haychat_newest_message_change() RETURNS BIGINT LANGUAGE plpgsql AS $$ " +
+	"BEGIN PERFORM pg_advisory_xact_lock_shared(" + DATABASE_MESSAGE_CHANGE_LOCK_KEY_SQL + "); " +
+	"RETURN (SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM message_changes); " +
+	"END $$; " +
+	"ALTER TABLE chat_messages ADD COLUMN change_id BIGINT NULL; " +
+	"ALTER TABLE chat_message_edits ADD COLUMN change_id BIGINT NULL, " +
+	"ADD COLUMN room_id BIGINT NULL; " +
+	"ALTER TABLE direct_messages ADD COLUMN change_id BIGINT NULL; " +
+	"ALTER TABLE direct_message_edits ADD COLUMN change_id BIGINT NULL, " +
+	"ADD COLUMN recipient_user_id BIGINT NULL; " +
+	"WITH chats AS (SELECT id, room_id, max(created_at) OVER (ORDER BY id) AS at " +
+	"FROM chat_messages), " +
+	"directs AS (SELECT id, recipient_user_id, max(created_at) OVER (ORDER BY id) AS at " +
+	"FROM direct_messages), " +
+	"items AS (SELECT 1 AS kind, id, NULL::bigint AS place, at FROM chats " +
+	"UNION ALL SELECT 2, id, NULL, at FROM directs " +
+	"UNION ALL SELECT 3, e.id, c.room_id, GREATEST(c.at, max(e.created_at) OVER (ORDER BY e.id)) " +
+	"FROM chat_message_edits e JOIN chats c ON c.id = e.message_id " +
+	"UNION ALL SELECT 4, e.id, d.recipient_user_id, " +
+	"GREATEST(d.at, max(e.created_at) OVER (ORDER BY e.id)) " +
+	"FROM direct_message_edits e JOIN directs d ON d.id = e.message_id), " +
+	"numbered AS MATERIALIZED (SELECT kind, id, place, " +
+	"row_number() OVER (ORDER BY at, kind, id) AS number FROM items), " +
+	"chat_numbers AS (UPDATE chat_messages m SET change_id = n.number " +
+	"FROM numbered n WHERE n.kind = 1 AND n.id = m.id), " +
+	"direct_numbers AS (UPDATE direct_messages m SET change_id = n.number " +
+	"FROM numbered n WHERE n.kind = 2 AND n.id = m.id), " +
+	"chat_edit_numbers AS (UPDATE chat_message_edits e SET change_id = n.number, " +
+	"room_id = n.place FROM numbered n WHERE n.kind = 3 AND n.id = e.id), " +
+	"direct_edit_numbers AS (UPDATE direct_message_edits e SET change_id = n.number, " +
+	"recipient_user_id = n.place FROM numbered n WHERE n.kind = 4 AND n.id = e.id) " +
+	"SELECT setval('message_changes', max(number)) FROM numbered HAVING count(*) > 0; " +
+	"ALTER TABLE chat_messages ALTER COLUMN change_id SET NOT NULL, " +
+	"ALTER COLUMN change_id SET DEFAULT haychat_next_message_change(); " +
+	"ALTER TABLE chat_message_edits ALTER COLUMN change_id SET NOT NULL, " +
+	"ALTER COLUMN change_id SET DEFAULT haychat_next_message_change(), " +
+	"ALTER COLUMN room_id SET NOT NULL; " +
+	"ALTER TABLE direct_messages ALTER COLUMN change_id SET NOT NULL, " +
+	"ALTER COLUMN change_id SET DEFAULT haychat_next_message_change(); " +
+	"ALTER TABLE direct_message_edits ALTER COLUMN change_id SET NOT NULL, " +
+	"ALTER COLUMN change_id SET DEFAULT haychat_next_message_change(), " +
+	"ALTER COLUMN recipient_user_id SET NOT NULL; " +
+	"CREATE INDEX chat_messages_by_room_id_and_change ON chat_messages (room_id, change_id); " +
+	"CREATE INDEX chat_message_edits_by_room_id_and_change " +
+	"ON chat_message_edits (room_id, change_id); " +
+	"CREATE INDEX direct_messages_by_pair_and_change " +
+	"ON direct_messages (sender_user_id, recipient_user_id, change_id) " +
+	"WHERE envelope IS NOT NULL OR deleted_at IS NOT NULL; " +
+	"CREATE INDEX direct_message_edits_by_pair_and_change " +
+	"ON direct_message_edits (sender_user_id, recipient_user_id, change_id) " +
+	"WHERE envelope IS NOT NULL; " +
+	"CREATE FUNCTION haychat_message_changed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+	"NEW.change_id := haychat_next_message_change(); RETURN NEW; END $$; " +
+	"CREATE TRIGGER chat_messages_changed BEFORE UPDATE ON chat_messages FOR EACH ROW " +
+	"WHEN (OLD.deleted_at IS DISTINCT FROM NEW.deleted_at OR NEW.edit_count < OLD.edit_count) " +
+	"EXECUTE FUNCTION haychat_message_changed(); " +
+	"CREATE TRIGGER direct_messages_changed BEFORE UPDATE ON direct_messages FOR EACH ROW " +
+	"WHEN (OLD.deleted_at IS DISTINCT FROM NEW.deleted_at OR NEW.edit_count < OLD.edit_count) " +
+	"EXECUTE FUNCTION haychat_message_changed(); "
+
+// Migration 31's second part: where a member's history begins, the marks and the history's name.
+DATABASE_MIGRATION_31_SYNC_MARKS_SQL ::
+	"ALTER TABLE room_members ADD COLUMN joined_change_id BIGINT NOT NULL DEFAULT 0; " +
+	"UPDATE room_members rm SET joined_change_id = f.first - 1 FROM (" +
+	"SELECT room_id, user_id, COALESCE(min(change_id) OVER (PARTITION BY room_id " +
+	"ORDER BY at DESC, user_id NULLS LAST ROWS UNBOUNDED PRECEDING), " +
+	"(SELECT haychat_newest_message_change()) + 1) AS first " +
+	"FROM (SELECT m.room_id, m.user_id, m.joined_at AS at, NULL::bigint AS change_id " +
+	"FROM room_members m JOIN rooms r ON r.id = m.room_id " +
+	"WHERE r.encrypted AND r.history_visibility = 1 " +
+	"UNION ALL SELECT c.room_id, NULL, c.created_at, c.change_id FROM chat_messages c " +
+	"JOIN rooms r ON r.id = c.room_id WHERE r.encrypted AND r.history_visibility = 1) i) f " +
+	"WHERE f.room_id = rm.room_id AND f.user_id = rm.user_id; " +
+	"CREATE FUNCTION haychat_member_joined() RETURNS trigger LANGUAGE plpgsql " +
+	"SET plan_cache_mode = force_custom_plan AS $$ BEGIN " +
+	"IF EXISTS (SELECT 1 FROM rooms WHERE id = NEW.room_id AND encrypted " +
+	"AND history_visibility = 1) THEN " +
+	"NEW.joined_change_id := haychat_newest_message_change(); " +
+	"NEW.joined_change_id := LEAST(NEW.joined_change_id, (SELECT min(change_id) - 1 " +
+	"FROM chat_messages WHERE room_id = NEW.room_id AND created_at > NEW.joined_at)); " +
+	"END IF; RETURN NEW; END $$; " +
+	"CREATE TRIGGER room_members_joined BEFORE INSERT OR UPDATE OF joined_at ON room_members " +
+	"FOR EACH ROW EXECUTE FUNCTION haychat_member_joined(); " +
+	"CREATE TABLE room_sync_marks (" +
+	"device_id BIGINT NOT NULL REFERENCES user_devices(id) ON DELETE CASCADE, " +
+	"room_id BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, " +
+	"change_id BIGINT NOT NULL, " +
+	"envelope_id BIGINT NOT NULL DEFAULT 0, " +
+	"updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), " +
+	"PRIMARY KEY (device_id, room_id), " +
+	"CONSTRAINT room_sync_marks_numbers CHECK (change_id >= 0 AND envelope_id >= 0)); " +
+	"CREATE INDEX room_sync_marks_by_room_id ON room_sync_marks (room_id); " +
+	"CREATE TABLE direct_sync_marks (" +
+	"device_id BIGINT NOT NULL REFERENCES user_devices(id) ON DELETE CASCADE, " +
+	"peer_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, " +
+	"change_id BIGINT NOT NULL, " +
+	"updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), " +
+	"PRIMARY KEY (device_id, peer_user_id), " +
+	"CONSTRAINT direct_sync_marks_numbers CHECK (change_id >= 0)); " +
+	"CREATE INDEX direct_sync_marks_by_peer_user_id ON direct_sync_marks (peer_user_id); " +
+	"CREATE FUNCTION haychat_device_marks() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+	"DELETE FROM room_sync_marks WHERE device_id = NEW.id; " +
+	"DELETE FROM direct_sync_marks WHERE device_id = NEW.id; RETURN NULL; END $$; " +
+	"CREATE TRIGGER user_devices_marks AFTER UPDATE OF device_key, removed_at ON user_devices " +
+	"FOR EACH ROW WHEN (OLD.device_key IS DISTINCT FROM NEW.device_key OR NEW.removed_at <> 0) " +
+	"EXECUTE FUNCTION haychat_device_marks(); " +
+	"ALTER TABLE server_settings ADD COLUMN history_id BYTEA NOT NULL " +
+	"DEFAULT uuid_send(gen_random_uuid()), ADD CONSTRAINT server_settings_history_id " +
+	"CHECK (octet_length(history_id) = 16);"
+
+// What migration 31 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_MESSAGE_SYNC_CHECKS ::
+	"('message_changes sequence', EXISTS (SELECT 1 FROM pg_class " +
+	"WHERE oid = to_regclass('message_changes') AND relkind = 'S')), " +
+	"('message change functions', to_regprocedure('haychat_next_message_change()') IS NOT NULL " +
+	"AND to_regprocedure('haychat_newest_message_change()') IS NOT NULL), " +
+	"('message change columns', (SELECT count(*) = 4 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND column_name = 'change_id' " +
+	"AND data_type = 'bigint' AND is_nullable = 'NO' " +
+	"AND column_default LIKE '%haychat_next_message_change()' AND table_name IN " +
+	"('chat_messages', 'chat_message_edits', 'direct_messages', 'direct_message_edits'))), " +
+	"('message edit places', (SELECT count(*) = 2 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND data_type = 'bigint' AND is_nullable = 'NO' " +
+	"AND ((table_name = 'chat_message_edits' AND column_name = 'room_id') " +
+	"OR (table_name = 'direct_message_edits' AND column_name = 'recipient_user_id')))), " +
+	"('message change indexes', " +
+	"to_regclass('chat_messages_by_room_id_and_change') IS NOT NULL " +
+	"AND to_regclass('chat_message_edits_by_room_id_and_change') IS NOT NULL " +
+	"AND to_regclass('direct_messages_by_pair_and_change') IS NOT NULL " +
+	"AND to_regclass('direct_message_edits_by_pair_and_change') IS NOT NULL), " +
+	"('message change triggers', (SELECT count(*) = 2 FROM pg_trigger WHERE tgenabled <> 'D' " +
+	"AND tgfoid = to_regprocedure('haychat_message_changed()') " +
+	"AND ((tgrelid = to_regclass('chat_messages') AND tgname = 'chat_messages_changed') " +
+	"OR (tgrelid = to_regclass('direct_messages') AND tgname = 'direct_messages_changed')))), " +
+	"('room members joined change', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'room_members' " +
+	"AND column_name = 'joined_change_id' AND is_nullable = 'NO') " +
+	"AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('room_members') " +
+	"AND tgname = 'room_members_joined' AND tgenabled <> 'D' " +
+	"AND tgfoid = to_regprocedure('haychat_member_joined()'))), " +
+	"('sync mark columns', (SELECT count(*) = 9 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND is_nullable = 'NO' " +
+	"AND ((table_name = 'room_sync_marks' AND column_name IN ('device_id', 'room_id', " +
+	"'change_id', 'envelope_id', 'updated_at')) OR (table_name = 'direct_sync_marks' " +
+	"AND column_name IN ('device_id', 'peer_user_id', 'change_id', 'updated_at'))))), " +
+	"('sync mark constraints', (SELECT count(*) = 4 FROM pg_constraint " +
+	"WHERE conrelid IN (to_regclass('room_sync_marks'), to_regclass('direct_sync_marks')) " +
+	"AND (contype = 'p' OR conname IN ('room_sync_marks_numbers', " +
+	"'direct_sync_marks_numbers')))), " +
+	"('sync mark cascades', (SELECT count(*) = 4 FROM pg_constraint " +
+	"WHERE conrelid IN (to_regclass('room_sync_marks'), to_regclass('direct_sync_marks')) " +
+	"AND contype = 'f' AND confdeltype = 'c')), " +
+	"('sync mark indexes', to_regclass('room_sync_marks_by_room_id') IS NOT NULL " +
+	"AND to_regclass('direct_sync_marks_by_peer_user_id') IS NOT NULL), " +
+	"('device marks trigger', EXISTS (SELECT 1 FROM pg_trigger " +
+	"WHERE tgrelid = to_regclass('user_devices') AND tgname = 'user_devices_marks' " +
+	"AND tgenabled <> 'D' AND tgfoid = to_regprocedure('haychat_device_marks()'))), " +
+	"('server history id', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'server_settings' " +
+	"AND column_name = 'history_id' AND data_type = 'bytea' AND is_nullable = 'NO') " +
+	"AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('server_settings') " +
+	"AND conname = 'server_settings_history_id'))"
+
+// Migration 32 (short display names): a name may have two characters, as many Chinese, Japanese
 // and Korean ones do, where migration 1 asked for three (common.NICKNAME_MIN_CHARACTERS). Its
 // check has no name of its own, only the one PostgreSQL gave it, which a restore or an operator
 // may have changed, so the old check is found by what it says. Every stored name has three
 // characters or more and stays as it is. Never edit it; append a migration instead.
-DATABASE_MIGRATION_31_SHORT_NAMES_SQL ::
+DATABASE_MIGRATION_32_SHORT_NAMES_SQL ::
 	"DO $$ DECLARE constraint_name text; BEGIN " +
 	"FOR constraint_name IN SELECT conname FROM pg_constraint " +
 	"WHERE conrelid = to_regclass('users') AND contype = 'c' " +
@@ -2053,7 +2261,7 @@ DATABASE_MIGRATION_31_SHORT_NAMES_SQL ::
 	"ALTER TABLE users ADD CONSTRAINT users_nickname_length " +
 	"CHECK (char_length(nickname) BETWEEN 2 AND 32);"
 
-// What migration 31 changes, for DATABASE_SCHEMA_VALIDATION_SQL: the new check is there, and none
+// What migration 32 changes, for DATABASE_SCHEMA_VALIDATION_SQL: the new check is there, and none
 // that still asks for three characters.
 DATABASE_SHORT_NAMES_CHECKS ::
 	"('users nickname length', (SELECT count(*) FILTER (WHERE conname = 'users_nickname_length' " +
@@ -2241,8 +2449,14 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	},
 	{
 		version = 31,
+		name = "message sync",
+		sql = DATABASE_MIGRATION_31_MESSAGE_SYNC_SQL,
+		checks = DATABASE_MESSAGE_SYNC_CHECKS,
+	},
+	{
+		version = 32,
 		name = "short display names",
-		sql = DATABASE_MIGRATION_31_SHORT_NAMES_SQL,
+		sql = DATABASE_MIGRATION_32_SHORT_NAMES_SQL,
 		checks = DATABASE_SHORT_NAMES_CHECKS,
 	},
 }
@@ -2403,6 +2617,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_MODERATION_BY_ACTOR_CHECKS +
 	", " +
 	DATABASE_PICTURE_SIZE_CHECKS +
+	", " +
+	DATABASE_MESSAGE_SYNC_CHECKS +
 	", " +
 	DATABASE_SHORT_NAMES_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX

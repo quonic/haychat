@@ -721,69 +721,127 @@ Every message and every edit gets a `change_id` from one sequence. A deleted mes
 one. "What changed since my last visit" is then one question with one number as its answer, and
 it includes the edit of a two-year-old message. Message IDs alone cannot do that.
 
+Migration 31, shortened (the whole of it is in `server/database_migrations.odin`):
+
 ```sql
-CREATE SEQUENCE message_changes;
+CREATE SEQUENCE message_changes AS BIGINT;
+CREATE FUNCTION haychat_next_message_change() ...    -- takes the advisory lock, then nextval
+CREATE FUNCTION haychat_newest_message_change() ...  -- waits for that lock, then the last value
 ALTER TABLE chat_messages ADD COLUMN change_id BIGINT;
 ALTER TABLE chat_message_edits ADD COLUMN change_id BIGINT, ADD COLUMN room_id BIGINT;
--- filled in the order of created_at over both tables, then NOT NULL and
--- DEFAULT nextval('message_changes')
-CREATE FUNCTION message_change_id() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN NEW.change_id := nextval('message_changes'); RETURN NEW; END $$;
-CREATE TRIGGER chat_messages_change BEFORE UPDATE ON chat_messages FOR EACH ROW
-  WHEN (OLD.deleted_at IS DISTINCT FROM NEW.deleted_at OR NEW.edit_count < OLD.edit_count)
-  EXECUTE FUNCTION message_change_id();
-CREATE INDEX chat_messages_room_change ON chat_messages (room_id, change_id);
-CREATE INDEX chat_message_edits_room_change ON chat_message_edits (room_id, change_id);
-CREATE TABLE room_sync_marks (user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  device_id BIGINT NOT NULL DEFAULT 0,                 -- 0 until MD2 knows devices
+-- direct_messages and direct_message_edits the same way, with recipient_user_id instead of room_id.
+-- The old rows are numbered in one statement; then NOT NULL, and
+-- DEFAULT haychat_next_message_change().
+CREATE TRIGGER chat_messages_changed BEFORE UPDATE ON chat_messages FOR EACH ROW  -- a new number
+  WHEN (OLD.deleted_at IS DISTINCT FROM NEW.deleted_at OR NEW.edit_count < OLD.edit_count) ...
+CREATE INDEX ON chat_messages (room_id, change_id);
+CREATE INDEX ON chat_message_edits (room_id, change_id);
+CREATE INDEX ON direct_messages (sender_user_id, recipient_user_id, change_id)
+  WHERE envelope IS NOT NULL OR deleted_at IS NOT NULL;
+CREATE INDEX ON direct_message_edits (sender_user_id, recipient_user_id, change_id)
+  WHERE envelope IS NOT NULL;
+ALTER TABLE room_members ADD COLUMN joined_change_id BIGINT NOT NULL DEFAULT 0;  -- by a trigger
+CREATE TABLE room_sync_marks (
+  device_id BIGINT NOT NULL REFERENCES user_devices(id) ON DELETE CASCADE,
   room_id BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
-  change_id BIGINT NOT NULL CHECK (change_id >= 0),
-  envelope_id BIGINT NOT NULL DEFAULT 0 CHECK (envelope_id >= 0),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (user_id, device_id, room_id));
--- direct messages the same way: direct_message_edits gets recipient_user_id, and
--- direct_sync_marks (user_id, device_id, peer_user_id, change_id) has no envelope_id. For 6.2 both
--- message tables get indexes on (sender_user_id, change_id) and (recipient_user_id, change_id).
+  change_id BIGINT NOT NULL, envelope_id BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (device_id, room_id));
+-- direct_sync_marks (device_id, peer_user_id, change_id) has no envelope_id.
+ALTER TABLE server_settings ADD COLUMN history_id BYTEA ...;  -- 16 random bytes (section 8.4)
 ```
-
-**The marks' key contains the device from the start.** F2 is built before devices exist and always
-writes 0. MD2's migration empties both tables and adds the foreign key. It must not give the old
-rows to the first device, because another copy of the profile may have written the higher number.
-Nothing is lost by it: every client reports its marks again when it connects. No message changes,
-because a mark does not name the device: the session says which one it is. Until then two copies of
-a profile share one row, which does no harm: nothing reads the marks before F5.
 
 **Each edit has its own number**, and the message keeps the one it had. All versions reach the
 cache, in the order they were written, which is also the order of the chain's indexes. If only the
 latest version were delivered, the earlier ones could never be opened later, because their keys
 would be gone (section 7.2).
 
-A sequence number is taken before the commit, so two writers could commit in the wrong order and a
-reader could skip one. The database worker is one connection that runs one statement at a time
-(`server/database.odin:974`), so this can only happen with an operator's SQL. The `deploy/sql`
-helpers that change messages therefore begin with `LOCK TABLE chat_messages, chat_message_edits,
-direct_messages, direct_message_edits IN ACCESS EXCLUSIVE MODE`. A weaker lock would stop writers
-but not readers. A sync answered in the meantime would then report the sequence's newest number,
-which already includes the helper's, and the client would step over rows it has not seen. For the
-same reason the server reads the newest number in the statement that reads the messages, never
-before it. A helper that somebody runs without the lock can only hide a deletion until the next
-history page.
+**Numbers become visible in their order.** A number is taken before the commit. Two writers could
+therefore commit in the wrong order, and a reader who sees 12 while 11 is still to come would step
+over 11 for good. So whoever takes a number holds an advisory lock until their transaction ends,
+and the newest number is given out by a function that waits for this lock. The server asks for the
+newest number in a statement of its own, *before* the one that reads the messages: that one then
+sees everything up to it. (An earlier version of this section wanted it in the same statement. That
+is wrong with the lock: the statement's snapshot is from before the wait.) A test commits two
+sessions in the other order, and fails without either half of the lock.
+
+The server has one connection that runs one statement at a time, so in normal operation nobody
+ever waits. The lock is for an operator's SQL, which takes its numbers from the same function,
+whatever it is written like. It costs 0.13 µs. With four connections that all post to one room of 50
+members, which the server never has, it cost a sixth of the throughput (1587 messages a second
+instead of 1901).
+
+**The number before.** A live message, edit or delete also says which number the conversation had
+before (section 6.2). The statement that makes the change reads it from its own snapshot. Two
+sessions at once could give the same "before" to two changes. The server is one session. The
+`deploy/sql` helpers that change messages begin with `LOCK TABLE chat_messages, chat_message_edits,
+direct_messages, direct_message_edits IN SHARE ROW EXCLUSIVE MODE`, which stops writers and lets
+readers go on.
+
+Somebody's own SQL without that line breaks this, however fast it commits. A message that the server
+stores at the same time waits for the lock on the numbers, but its statement read the number before
+from a snapshot that is older than the wait. So it names a number from before the operator's change,
+and its own is above it. A connected client that had everything up to the former moves its cursor to
+the latter and has stepped over the change. No sync names it again. Only a history page that has the
+message repairs what the client shows. (An earlier version of this section said that nothing can be
+missed for good this way. The review of PR #355 showed that it can.)
+
+In F2 this does no harm beyond that: the cursor decides nothing yet, and everything is still on the
+server. **It is a condition for F4**, which deletes keys because the cursor has passed what they
+open. Before the cursor is trusted, such a change has to be impossible and not only forbidden: the
+triggers refuse a change by another session that has not locked the table first, or the server takes
+the lock on the numbers in a statement of its own before the one that stores a message, so that the
+snapshot is from after the wait, or something as strong.
+
+**An open transaction stops everyone.** The lock on the numbers is held until the commit, so an
+operator who deletes a message in an open `psql` and does not commit holds up every message, edit,
+delete and sync, and every new member of an encrypted From join room. After the statement limit
+(#291) the server counts its connection as lost, again and again. That is the price of numbers that
+are visible in their order. `deploy/README.md` says to commit at once, and the helpers let
+PostgreSQL end a transaction that stalls (`idle_in_transaction_session_timeout`).
+
+**What the numbers say to whom.** A member of a From join room is never told that something from
+before they joined has changed. `lastChangeId`, the number before, and the pages are computed for
+each recipient from what they may read. For them an edit or a delete of an older message does not
+exist. `room_members.joined_change_id` is a number below everything a From join member may see, so
+that finding out that there is nothing does not read the whole room. The rule itself stays
+`joined_at`. The one number that is the same for everybody is `upTo`: it counts all messages of the
+server. That tells an account how much is written on the whole server, which message IDs have
+always told it.
+
+**The rows from before** are numbered by their time over all four tables, but within a table never
+against the order of their IDs, also where the server's clock once went back, and an edit never
+before its message. This writes every message once. With a million messages of about 3 KB (600,000 in
+rooms, 400,000 direct) and 50,000 edits it took 23 to 25 seconds on a PostgreSQL 17 in memory, and
+the tables needed twice their space until the next vacuum.
+
+**The marks belong to a device.** This was planned with a `device_id` of 0 until devices exist. They
+came first (#318), so the tables refer to `user_devices` at once, and have no user ID: a device has
+one account. A trigger deletes the marks of a device that is removed or gets another key, as the
+first device does when an account's key is replaced in SQL.
 
 ### 6.2 Messages
 
 **One conversation:**
 
 - `ClientSyncMessages{room or peer, afterChangeId, limit}` → `ServerSyncedMessages{items, upTo,
-  historyId}`, ascending, at most 50 items, with the same access checks as history pages
+  hasMore, historyId}`, ascending, at most 50 items, with the same access checks as history pages
   (membership and the From join cut). An item is an encrypted message, an edit of one, or a
-  tombstone. `upTo` says "you now know everything up to this number": the last item's number if
-  there are more, otherwise the newest number the server has given out. From MD3 on an item brings
-  only the wrap of the device that asks ([MD] 7.2), or one for an older key it still has (section
-  9).
+  tombstone. (A direct tombstone no longer says whether its message was encrypted, so all of them
+  count.) `upTo` says "you now know everything up to this number": the last item's number if
+  there are more, otherwise the newest number the server has given out. A conversation that is not
+  there for the account is answered with `refused` and not with an error: the client visits many by
+  itself and has to know which one is meant. For the same reason a question that the database could
+  not answer comes back with `failed`, and the client asks it again later. From MD3 on an item
+  brings only the wrap of the device that asks ([MD] 7.2), or one for an older key it still has
+  (section 9).
 - `ClientFetchRoomKeys` is answered with an `upTo` too, for envelope IDs.
-- Live messages, edits and deletes carry their own number and the conversation's previous one. A
-  client whose cursor is at the previous one moves on without asking.
+- Live messages, edits and deletes carry their own number and the conversation's previous one, both
+  as the recipient may know them. A client whose cursor is not below the previous one moves on
+  without asking; one whose cursor is below it asks from its cursor.
 - History requests get `omitSealed`. A client whose cache is complete asks for pages without the
-  sealed bytes, which removes most of the 138 KB of a direct message page.
+  sealed bytes, which removes most of the 138 KB of a direct message page. Such rows say
+  `sealedOmitted`. If one of them turns out not to be in the cache, the client asks for that page
+  again in full, and the harness counts how often.
 
 **Which conversations have something new** (D37). The client must hear of every one, because F4
 deletes keys on the strength of it.
@@ -796,27 +854,34 @@ deletes keys on the strength of it.
   old conversation does not move it up. So there is a question of its own:
   `ClientFetchChangedDirects{afterChangeId}` → `ServerChangedDirects{entries: {peerUserId,
   lastChangeId}, upTo, historyId}`, ascending by `lastChangeId`, at most 200 entries, with `upTo` as
-  above. The client asks until `upTo` is the newest number. A conversation that changes between two
+  above and `hasMore`. The client asks until there is no more. A conversation that changes between two
   pages moves to the end and is named again, never left out.
 - The client keeps one **direct cursor** per server: up to this number it has finished with every
-  direct conversation. It moves to an answer's `upTo` when all conversations named in it have been
-  caught up, and otherwise stops before the first that is still behind. After an upgrade it is 0, so
+  direct conversation. It moves only by this list, never by a live message: to an answer's `upTo`
+  when all conversations named in it have been caught up, and otherwise it stops before the first
+  that is still behind. After an upgrade it is 0, so
   the first answer names every conversation. When a conversation's own cursor is set back (damage,
   section 4.4), the direct cursor goes back at least as far.
 
-```sql
-SELECT peer, max(change_id) AS last FROM (
-  SELECT recipient_user_id AS peer, change_id FROM direct_messages
-    WHERE sender_user_id = $1 AND change_id > $2 AND (envelope IS NOT NULL OR ...)
-  UNION ALL SELECT sender_user_id, change_id FROM direct_messages
-    WHERE recipient_user_id = $1 AND change_id > $2 AND (envelope IS NOT NULL OR ...)
-  UNION ALL ...                                       -- the same two for direct_message_edits
-) c GROUP BY peer ORDER BY last LIMIT $3               -- "...": or a tombstone, or expired (F5)
-```
+The statement does not search for changes. It goes through the account's conversations, one peer
+after the other, in the two indexes by pair, and looks up the newest item of each
+(`DATABASE_CHANGED_DIRECTS_SQL`, `server/database_message_sync.odin`). So it costs the same however
+long a client was away. Every page goes through all of them again: a client that begins at 0 with
+5,000 conversations asks for 25 pages of about 100 ms each. That is accepted, because it happens
+once per device and history. In the database above it took:
 
-**Tested** on a throwaway PostgreSQL 17 with simplified tables: a million direct messages, 150,000
-of them in 5,000 conversations of one account. Paging through all of them named each conversation
-once with the right number, in 26 pages. The first page took 87 ms, a page near the end 2.7 ms.
+| Question | Time |
+| --- | --- |
+| Which of 40 direct conversations changed | about 1 ms |
+| The same with 5,000 conversations and 150,000 messages, from 0 and from the newest number | 123 and 91 ms |
+| For comparison, today's conversation list with the 5,000 | 165 to 246 ms |
+| A page of 50 from a direct conversation | about 2 ms |
+| A page of 50 from a room of 12,000 messages | 0.4 to 0.7 ms |
+| The number before a change, for the 50 members of a room | 0.5 ms |
+
+(The first draft searched for the changes after X. That was as slow for a client that begins at 0
+and much faster near the end, but it needed two more indexes on each message table. An account with
+thousands of conversations already pays more for the list that every sign-in asks for.)
 
 *Rejected:* **one feed with everything the account can read**, and one cursor for it. It is
 complete by its nature, but one message that has to wait would hold up all conversations, and with
@@ -833,9 +898,17 @@ after the last shared room is gone (`DATABASE_DIRECT_PEER_KNOWN_*`,
 fetched and checked. Any narrower condition in one of the two would hold up the direct cursor for
 ever, and a test should make sure of that.
 
-**The mark.** `ClientSyncMark{room or peer, historyId, changeId, envelopeId}` reports "everything
-up to here that I will ever read is in my cache" (D10, section 6.3), at most every 10 seconds per
-conversation and on connect. The server ignores a mark with another `historyId` (section 8.4).
+**The mark.** `ClientSyncMarks{historyId, marks: {room or peer, changeId, envelopeId}}` reports
+"everything up to here that I will ever read is in my cache" (D10, section 6.3), at most every 10
+seconds per conversation and on connect, up to 100 conversations in one message. They are the marks
+of the device whose key signed the sign-in; a client cannot name another. Nothing answers them. The
+server ignores them all with another `historyId` (section 8.4), and each one that is above its
+newest number, for a room that is not encrypted or that the account is not in, or for an account
+without a conversation. An `envelopeId` above the newest envelope counts as that one's. A session
+may send 5 such messages at once and 3 more every ten seconds, and the rest is dropped, so the
+client collects its marks. A mark that says what is stored already writes nothing; `updated_at` is
+when it last changed. (F5's rule needs no "last heard of": it goes by the mark and the age of the
+message, section 8.1.)
 
 **The mark is per device** and can go down. A damaged file (section 4.4) knows less than the
 device's last mark. The client then reports its new, lower one, and the server keeps what is still
@@ -887,7 +960,9 @@ still has its content for this device, and a key that comes late might open it. 
 
 **Signed-in time** is the time during which the client is signed in to that server and its cache
 worker can write. It is measured with the monotonic clock and added up in the key store, so neither
-a wrong date nor three weeks of holiday count.
+a wrong date nor three weeks of holiday count. The client does not keep a time for every message. At
+most once an hour it notes "everything up to number N had been seen at signed-in time T", so giving
+up can come up to an hour late, never early.
 
 **A key that comes late still opens what was left behind**, as long as the server has the content.
 The cursor record lists what was left behind per chain, with the first change number. When the key
@@ -1635,9 +1710,8 @@ due AS (SELECT c.id FROM chat_messages c JOIN rooms r ON r.id = c.room_id, s
   AND ((c.created_at < now() - make_interval(days => s.hold)
       AND s.since < now() - make_interval(days => s.hold))
     OR NOT EXISTS (SELECT 1 FROM room_members m            -- a device that is still behind
-      JOIN user_devices d ON d.user_id = m.user_id AND d.removed_at IS NULL
-      LEFT JOIN room_sync_marks k ON k.user_id = m.user_id AND k.device_id = d.id
-        AND k.room_id = m.room_id
+      JOIN user_devices d ON d.user_id = m.user_id AND d.removed_at = 0
+      LEFT JOIN room_sync_marks k ON k.device_id = d.id AND k.room_id = m.room_id
       WHERE m.room_id = c.room_id AND m.joined_at <= c.created_at
       AND COALESCE(k.change_id, 0) < c.change_id
       AND EXISTS (SELECT 1 FROM room_key_envelopes e WHERE e.room_id = c.room_id
@@ -1653,6 +1727,13 @@ question who had joined. **Direct messages** ask for the devices of both account
 `EXISTS (... direct_message_wraps w WHERE w.message_id = c.id AND w.device_id = d.id)` in place of
 the key, or all their devices if the message has no rows there. Partial indexes on `created_at` and
 on `(sender_user_id, chain_id)`, where the content is not NULL, keep the sweep cheap.
+
+**What F5 has to do for sync.** Emptying a row gives it no new number, and it must not: every client
+that has the message would ask for it again. But sync has to go on naming the row, as `expired`, for
+a client that has not seen it yet. The indexes of direct messages
+(`direct_messages_by_pair_and_change` and the one for edits) hold only rows with an envelope and
+tombstones, and an emptied row would vanish from them. So F5 makes both indexes anew with
+`expired_at` in the condition, and changes the statements that repeat it.
 
 **Tested per device** on a throwaway PostgreSQL 17, with simplified tables: twice 48,000 room
 messages and 30,000 direct messages over 100 days, 120 accounts with 193 and 195 devices, some of
@@ -1678,7 +1759,7 @@ of them once. The statement for direct messages was tested earlier, on simplifie
 
 ### 8.4 The rest of the server
 
-- **Who is told.** `ServerAuthSuccess.messageRetention{days, holdDays, historyId}`, and
+- **Who is told.** `ServerAuthSuccess.messageRetention{days, holdDays}`, and
   `ServerMessageRetention` to everyone when an admin changes it
   (`ClientAdminSetMessageRetention`, built like `ClientAdminSetVideoSettings`). The conversation
   info says "The server deletes encrypted messages after 7 to 30 days. Your copy stays on this
@@ -1695,11 +1776,14 @@ of them once. The statement for direct messages was tested earlier, on simplifie
   towards the quota. Deleting files after a time is a separate setting for later (section 13).
 - **Edits** count from their own time. Editing an old message whose original has expired works,
   because the edit is a complete sealed message.
-- **Restored databases.** `historyId` is 16 random bytes made by the migration. After restoring an
-  older backup, change numbers and envelope IDs are handed out a second time, so the operator has to
-  run a small helper that makes a new ID; the restore instructions must say so. When it differs
-  from the one a client knows, the client sets its change and envelope cursors to 0 and syncs
-  again. The cache files stay, because content is found by its signed client message ID and never by
+- **Restored databases** (built in F2). `historyId` is 16 random bytes made by the migration, and
+  every sign-in, every page and every list of changed conversations names it
+  (`ServerAuthSuccess.historyId`). After restoring an older backup, and after a failover to a
+  standby that was behind, change numbers and envelope IDs are handed out a second time, so the
+  operator has to run a small helper that makes a new ID (`deploy/sql/new-history-id.sql`; the
+  restore instructions say so). It needs no restart. The marks in the restored database stay:
+  whatever they speak of is in the backup too. When the ID differs from the one a client knows, the
+  client sets its change and envelope cursors to 0 and syncs again. The cache files stay, because content is found by its signed client message ID and never by
   the server's number. A mark or a line (section 7.3) with another ID is ignored. A cursor above
   the server's newest number is treated the same way without the helper.
 - **What a restore costs.** The server then also has older key bundles, and calls those the current
@@ -2099,10 +2183,10 @@ Each package is one pull request that can be reviewed and merged alone.
 | --- | --- | --- | --- | --- |
 | **F0** Named keys (built) | 7.1, publish limit | yes: envelope version 3 with the hash tree and the key commitment, room message version 2, `ServerSealRefused` | yes: `key_id`, wrap size, position and hashes | No message is sealed to a key its reader lost; smaller room keys |
 | **F1** Message cache | F1a: sections 4 and 5, `storage.key`, key store format 6, Settings → Storage. F1b: backup version 2 and the import of messages only (section 9); after PR #278, which brings the fsync | no | no | A copy of the history of its own, lasting replay check |
-| **F2** Sync | Section 6 | yes | yes: `change_id`, marks | Complete local copy, smaller pages |
+| **F2** Sync | Section 6, in two parts: the server with the whole protocol (built), then the client | yes: 53 | yes: 31, `change_id`, marks, `history_id` | Complete local copy, smaller pages |
 | **F3** Chain keys | 7.2 with its two tables, positions in the backup, ascending indexes checked by the server (D38) | no: one more case of an existing refusal | no | The client no longer keeps the keys that open other people's old room messages (it keeps those of its own chains until F4, D14, and the server has all of them until F5) |
 | **MD1 to MD6** Devices | [MD] 15 | yes | yes | Every computer has its own keys, and a lost one can be locked out |
-| **F4** Key rotation | 7.3 to 7.5 per device, backup reminder, export dialog, both models as a test | yes: confirmation with a line, signed refusal, newest chain | no: bundle version 3 is MD2's | **Forward secrecy** for direct messages, From join rooms and voice |
+| **F4** Key rotation | 7.3 to 7.5 per device, backup reminder, export dialog, both models as a test. First: no change can get past the cursor (6.1, "The number before") | yes: confirmation with a line, signed refusal, newest chain | no: bundle version 3 is MD2's | **Forward secrecy** for direct messages, From join rooms and voice |
 | **F5** Retention | Section 8 with readers per device, admin setting, SQL helpers | yes | yes: `expired_at`, settings | Encrypted content leaves the server |
 | **F6** Ratchet | Section 10, after #83 | yes | yes: `direct_ratchet_steps` | Per-message forward secrecy in direct messages |
 
@@ -2133,7 +2217,7 @@ from the other side, with the points that concern F4 to F6):
 | --- | --- | --- |
 | F0 | Wraps ordered by account *and* key name, in a hash tree; "a current key of the account" (7.1) | Several wraps per account, no new envelope version |
 | F1 | A random storage key instead of one from the identity key (4.2); evidence kinds 4 to 6 kept free for a signing device (4.3) | Write those kinds. No file is written again. |
-| F2 | `device_id` in the primary key of both mark tables, 0 for now (6.2); a waiting line for a missing device list (6.3) | MD2's migration empties them; the clients report again |
+| F2 | Marks per device from the start, because the devices came first (6.1); a waiting line for a missing device list (6.3) | Nothing |
 | F3 | The check "may this requester have the key?" in one procedure (7.2) | MD4 asks it for a device instead of a member |
 
 **What an upgrade does to existing history.** F0: old envelopes stay readable. F1 and F2: the first

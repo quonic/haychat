@@ -26,6 +26,7 @@ and the release builds that produce the image and the client downloads. Testers 
 | `deploy/sql/remove-attachment.sql` | Removes one attachment by its blob ID; the server deletes the file within the hour                                             |
 | `deploy/sql/truncate-room-log.sql` | Truncates an encrypted room's damaged member log to the version the server reported; restart the server after             |
 | `deploy/sql/delete-v1-history.sql` | Deletes the encrypted history sealed before protocol 40 (without `-v confirm=1` it only counts it)                             |
+| `deploy/sql/new-history-id.sql` | Names the message history anew after a backup was restored, so that clients fetch it again ([Restoring](#restoring))              |
 | `deploy/release-artifacts.sh`    | Builds the server binary and client archives for a release                                                                             |
 | `deploy/client-README-*.txt`     | The `README.txt` shipped in each client archive                                                                                        |
 | `THIRD_PARTY_NOTICES.md`         | Third-party components, licences and credits of each artifact; shipped as `THIRD_PARTY_NOTICES.txt`                                    |
@@ -63,7 +64,7 @@ with exactly the packages and Odin release the dev image and CI use.
 | Volumes           | `/var/lib/haychat/logs` (`HAYCHAT_LOG_DIR`), `/var/lib/haychat/storage` (`HAYCHAT_FILE_STORAGE_PATH`: server identity key) and `/var/lib/haychat/attachments` (`HAYCHAT_ATTACHMENT_DIR`: attachment files, protocol 26)                                                       |
 | Port              | `12345/udp` (clients)                                                                                                                                                                                                                                                          |
 | Stop signal       | `SIGINT`, the server's graceful shutdown; it stops its worker threads and exits 0                                                                                                                                                                                              |
-| Also included     | `/usr/share/haychat/sql/` (`make-admin.sql`, `create-invite.sql`, `set-registration-mode.sql`, `set-restricted.sql`, `attachment-usage.sql`, `remove-attachment.sql`, `truncate-room-log.sql`, `delete-v1-history.sql`, `auth_bootstrap.sql`); `/usr/share/licenses/haychat-server/` (`LICENSE`, `THIRD_PARTY_NOTICES.txt`, and `licenses/` with the Odin, compiler-rt and pg licences); the Fedora packages' licences in `/usr/share/licenses/<package>` |
+| Also included     | `/usr/share/haychat/sql/` (`make-admin.sql`, `create-invite.sql`, `set-registration-mode.sql`, `set-restricted.sql`, `attachment-usage.sql`, `remove-attachment.sql`, `truncate-room-log.sql`, `delete-v1-history.sql`, `new-history-id.sql`, `auth_bootstrap.sql`); `/usr/share/licenses/haychat-server/` (`LICENSE`, `THIRD_PARTY_NOTICES.txt`, and `licenses/` with the Odin, compiler-rt and pg licences); the Fedora packages' licences in `/usr/share/licenses/<package>` |
 
 The image sets `HAYCHAT_LISTEN_ADDR=0.0.0.0`, `HAYCHAT_LISTEN_PORT=12345`, and the four
 path variables (`HAYCHAT_LOG_DIR`, `HAYCHAT_FILE_STORAGE_PATH`,
@@ -370,6 +371,34 @@ What to know:
   roles changed in the database (retrying)`) is read again after 1 to 30 seconds until that
   works.
 
+**Messages** are another matter: a running server does not notice when SQL changes them. Use the
+helpers in `deploy/sql`, or delete from a client. If you do write a statement of your own that
+deletes or edits messages, put it into a file like this one, as the helpers do, and run that with
+`psql -f`:
+
+```sql
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout = '60s';
+LOCK TABLE chat_messages, chat_message_edits, direct_messages, direct_message_edits
+  IN SHARE ROW EXCLUSIVE MODE;
+-- your statement
+COMMIT;
+```
+
+- **Commit at once.** From the first message that your transaction changes until it ends, with or
+  without the `LOCK TABLE`, nobody on the server can send, edit or delete a message, fetch what
+  changed, or add a member to an encrypted room whose history begins at joining. The server does one
+  thing after the other in its database, so everything else waits behind the first who tries. After
+  `HAYCHAT_DATABASE_STATEMENT_SECONDS` (60) it gives that request up and counts its connection as
+  lost, and so on with the next one for as long as your transaction is open. So never type `BEGIN` and an `UPDATE` into an open `psql` to look at the
+  result first. Count with a `SELECT` before you begin. The timeout makes PostgreSQL end a
+  transaction that was left open after all.
+- **Do not leave out the `LOCK TABLE`.** Without it a client that is connected at that moment can
+  step over your change for good: fetching what changed never names it again, and the client shows
+  the old text until it loads that part of the history once more. (The numbers behind this are in
+  [the protocol notes](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/protocol.md#message-sync-protocol-53).)
+
 ### Server Identity Key and HAYCHAT_ADMIN_PUBLIC_KEY
 
 On first start the server generates its Ed25519 identity key in
@@ -541,10 +570,27 @@ off while it is set. The hourly sweeper is not guarded: it deletes files only wi
 
 4. With the server still stopped, import the attachments volume: `podman volume import
    haychat-attachments FILE.tar`.
-5. Start the server again (`systemctl start haychat-server.service` or `podman start
+5. Give the message history a new name:
+
+   ```sh
+   podman exec -i haychat-db psql -U haychat -d haychat <deploy/sql/new-history-id.sql
+   ```
+
+   Clients remember by number what they have fetched, and the restored server gives the numbers
+   after the backup a second time. Without this step a client that was away for a while can miss
+   new encrypted messages. With it every client fetches its encrypted conversations once more. A
+   dump from before protocol 53 does not need it: the helper refuses it, and the server names the
+   history when it migrates the dump.
+
+   A failover to a standby is the same case when the standby was behind, by however little: what
+   the old primary had stored and the standby had not is gone, and its numbers are given a second
+   time. Run the helper after promoting the standby, before the server uses it. Only a standby that
+   had everything does not need it: with synchronous replication, or when the old primary was shut
+   down cleanly while the standby was connected.
+6. Start the server again (`systemctl start haychat-server.service` or `podman start
    haychat-server`).
 
-Stop the server in step 3 and leave it stopped until step 5. The server lock does not keep
+Stop the server in step 3 and leave it stopped until step 6. The server lock does not keep
 `psql` or `pg_restore` out, and a running server would write to the half-restored tables.
 
 Emptying the schema first matters: the server's own `schema_migrations` table must come from
@@ -735,6 +781,13 @@ exits with status 1, leaving the database exactly as it was, when:
   N is newer than this server supports (M)"), which means a downgrade;
 - the HayChat tables have no recorded version and do not match the v0.1.0-rc1 schema;
 - a migration fails, or the migrated schema fails the server's checks.
+
+Migration 31 (protocol 53, change numbers for messages) writes every stored message once. Expect
+about half a minute for each million messages on an SSD, and plan for a few minutes; nobody can
+sign in meanwhile. The message tables take up to twice their space afterwards until PostgreSQL's
+own cleaning (autovacuum) has made the old copies free for new messages, so have that much disk
+space free: `SELECT pg_size_pretty(pg_total_relation_size('chat_messages') +
+pg_total_relation_size('direct_messages'))` says how much they take now.
 
 1. Read the release notes: they say whether the schema or the protocol version changed. A
    protocol change means every tester must update the client too; older clients show "This

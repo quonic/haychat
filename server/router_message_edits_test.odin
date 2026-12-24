@@ -215,6 +215,9 @@ testRouterRoomMessageEditChecksTheSignatureAndFansOutToReaders :: proc(t: ^testi
 	IPC__database_query_request_deinit(query.request)
 	readers := make([dynamic]int, 0, 2)
 	append(&readers, 42, 43)
+	// As for a sealed edit: a plaintext one has no numbers, but the fan-out is the same.
+	previous := make([dynamic]int, 0, 2)
+	append(&previous, 60, 58)
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
 		&h.state,
@@ -223,6 +226,8 @@ testRouterRoomMessageEditChecksTheSignatureAndFansOutToReaders :: proc(t: ^testi
 			success = true,
 			result = common.DatabaseMessageChangeResult {
 				outcome = .Applied,
+				changeId = 61,
+				previousChangeIds = previous,
 				senderId = 42,
 				editCount = 3,
 				edit = common.MessageEdit {
@@ -259,6 +264,10 @@ testRouterRoomMessageEditChecksTheSignatureAndFansOutToReaders :: proc(t: ^testi
 			notice.edit.content == "edited" &&
 			notice.edit.signature == edit.signature,
 			fmt.tprintf("expected the stored edit for peer %d, got %v", peerID, notice),
+		)
+		assert(
+			notice.change == {id = 61, previousId = peerID == 1 ? 60 : 58},
+			fmt.tprintf("expected peer %d's own numbers, got %v", peerID, notice.change),
 		)
 	}
 	assert(len(editTestTypes(messages[:], 4)) == 0, "expected carol to hear nothing")
@@ -386,6 +395,8 @@ testRouterAdminRoomDeleteRemovesFilesAndTellsReaders :: proc(t: ^testing.T) {
 	blob := common.AttachmentBlobID{0 = 0x51, 15 = 0x52}
 	readers := make([dynamic]int, 0, 1)
 	append(&readers, 43)
+	previous := make([dynamic]int, 0, 1)
+	append(&previous, 70)
 	blobs := make([dynamic]common.AttachmentBlobID, 0, 1)
 	append(&blobs, blob)
 	MainRouterState_handleDatabaseResult(
@@ -401,6 +412,8 @@ testRouterAdminRoomDeleteRemovesFilesAndTellsReaders :: proc(t: ^testing.T) {
 					deletedAt = fmt.aprintf("2026-11-19 13:00:00+00"),
 				},
 				readerUserIds = readers,
+				changeId = 71,
+				previousChangeIds = previous,
 				removedBlobs = blobs,
 			},
 		},
@@ -446,6 +459,21 @@ testRouterAdminRoomDeleteRemovesFilesAndTellsReaders :: proc(t: ^testing.T) {
 			removed.kind == .MessageDeleted,
 			fmt.tprintf("expected the file notice to name the deleted message, got %v", removed),
 		)
+		readerNotice: common.ServerRoomMessageDeletedPayload
+		assert(
+			cbor.unmarshal(
+				editTestFind(messages[:], peerID, .ServerRoomMessageDeleted),
+				&readerNotice,
+				temp_allocator = context.allocator,
+			) ==
+			nil,
+			"expected a reader's tombstone to decode",
+		)
+		defer common.ServerRoomMessageDeletedPayload_deinit(&readerNotice)
+		assert(
+			readerNotice.change == {id = 71, previousId = 70},
+			fmt.tprintf("expected the reader's change numbers, got %v", readerNotice.change),
+		)
 	}
 	tombstone: common.ServerRoomMessageDeletedPayload
 	assert(
@@ -463,6 +491,10 @@ testRouterAdminRoomDeleteRemovesFilesAndTellsReaders :: proc(t: ^testing.T) {
 		tombstone.senderId == 43 &&
 		tombstone.deletion.signature == {},
 		fmt.tprintf("expected an unsigned tombstone, got %v", tombstone),
+	)
+	assert(
+		tombstone.change == {},
+		fmt.tprintf("expected no numbers for who cannot read, got %v", tombstone.change),
 	)
 	assert(len(editTestTypes(messages[:], 4)) == 0, "expected carol to hear nothing")
 }
@@ -514,6 +546,8 @@ testRouterDirectMessageDeleteNeedsTheAuthorsSignature :: proc(t: ^testing.T) {
 	IPC__database_query_request_deinit(query.request)
 	readers := make([dynamic]int, 0, 2)
 	append(&readers, 42, 43)
+	previous := make([dynamic]int, 0, 2)
+	append(&previous, 80, 80)
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
 		&h.state,
@@ -522,6 +556,8 @@ testRouterDirectMessageDeleteNeedsTheAuthorsSignature :: proc(t: ^testing.T) {
 			success = true,
 			result = common.DatabaseMessageChangeResult {
 				outcome = .Applied,
+				changeId = 81,
+				previousChangeIds = previous,
 				senderId = 42,
 				recipientId = 43,
 				deletion = common.MessageDeletion {
@@ -539,6 +575,21 @@ testRouterDirectMessageDeleteNeedsTheAuthorsSignature :: proc(t: ^testing.T) {
 		assert(
 			len(types) == 1 && types[0] == .ServerDirectMessageDeleted,
 			fmt.tprintf("expected the tombstone for peer %d, got %v", peerID, types),
+		)
+		tombstone: common.ServerDirectMessageDeletedPayload
+		assert(
+			cbor.unmarshal(
+				editTestFind(messages[:], peerID, .ServerDirectMessageDeleted),
+				&tombstone,
+				temp_allocator = context.allocator,
+			) ==
+			nil,
+			"expected the tombstone to decode",
+		)
+		defer common.ServerDirectMessageDeletedPayload_deinit(&tombstone)
+		assert(
+			tombstone.change == {id = 81, previousId = 80},
+			fmt.tprintf("expected the tombstone's change numbers, got %v", tombstone.change),
 		)
 	}
 	assert(len(editTestTypes(messages[:], 4)) == 0, "expected carol to hear nothing")
