@@ -331,6 +331,14 @@ SQL_TESTS+=,server.testMessageSyncMigrationNumbersAFilledDatabaseAgainstPostgreS
 SQL_TESTS+=,server.testMessageSyncMigrationOnAnEmptyDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testShortNamesMigrationReplacesTheOldCheckAgainstPostgreSQL
 SQL_TESTS+=,server.testNamesOfTwoCharactersAgainstPostgreSQL
+# Files kept for a message report (#316): who gets them, when they are held and when they go, what
+# their sender can see of it, and the migration on a filled schema.
+SQL_TESTS+=,server.testHeldFilesAreForTheHandlersAgainstPostgreSQL
+SQL_TESTS+=,server.testHeldFilesNeedAnOpenReportAgainstPostgreSQL
+SQL_TESTS+=,server.testHeldFilesEndAgainstPostgreSQL
+SQL_TESTS+=,server.testHeldFilesOfOnesOwnRemovalAgainstPostgreSQL
+SQL_TESTS+=,server.testHeldFilesTellTheSenderNothingAgainstPostgreSQL
+SQL_TESTS+=,server.testHeldFilesMigrationUpgradesAFilledDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testDirectMessageGoesToEveryDeviceAgainstPostgreSQL
 SQL_TESTS+=,server.testDirectMessageWrapsAreComparedAgainstPostgreSQL

@@ -8,7 +8,7 @@ import "core:strings"
 import "core:testing"
 import "pg"
 
-// Messages of accounts with several devices (#86 package MD3, protocol 54, migration 33) against a
+// Messages of accounts with several devices (#86 package MD3, protocol 54, migration 34) against a
 // real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1. Like database_devices_test.odin these run in a
 // normal build: the statements do not know the gate, which is the router's.
 

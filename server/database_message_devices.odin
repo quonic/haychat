@@ -5,7 +5,7 @@ import "core:strconv"
 import "core:strings"
 import "pg"
 
-// Messages and devices (#86 package MD3, protocol 54, migration 33,
+// Messages and devices (#86 package MD3, protocol 54, migration 34,
 // docs/plan/2026-12-24-multi-device.md, sections 5.4 and 7.2): the parts that the statements of
 // room messages, direct messages, edits, deletes and pages share.
 //

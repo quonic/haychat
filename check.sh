@@ -190,6 +190,7 @@ TZ="CET-1CEST,M3.5.0,M10.5.0/3" odin test client "${test_flags[@]}"
 echo "==> odin test client (HAYCHAT_TEST_FAULTS, fault hook only)"
 fault_tests=client.testVoiceReceiveFaultsAreAbsentFromNormalBuilds
 fault_tests+=,client.testVoiceReceiveFaultsDropAndDelayDeterministically
+fault_tests+=,client.testVoiceReceiveFaultsStallOnce
 odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 	-define:ODIN_TEST_NAMES="$fault_tests"
 

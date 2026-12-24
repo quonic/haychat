@@ -214,12 +214,15 @@ DATABASE_ROOM_MESSAGE_DELETER_SQL ::
 // positions stay in chat_message_removed_edits, so they are never accepted again, #155), and the
 // message's files become Removed tombstones in the same statement (D8; removal kind
 // MessageDeleted, whoever deleted it, since protocol 42); a moderator's delete also writes them
-// to the removal log (protocol 29) with the moderator as the remover. Columns: outcome, sender,
-// deleted_at, readers, the removed blobs (hex, comma separated), how many files were logged and
-// edits dropped, and the tombstone's change number with the one before it for each reader (0 in an
-// unencrypted room). A requester who was banned while the delete waited in the queue is no member,
-// not even for a message of its own. $6 is the session's device key and $7 the signer of an
-// author's delete ('' for a moderator's), kept as delete_signer.
+// to the removal log (protocol 29) with the moderator as the remover. When the sender deletes a
+// message whose files an open report lists, by either way, they are held for the report (#316,
+// DATABASE_ATTACHMENT_HOLD_ON_DELETE_SQL) and are tombstones like any other to everyone else.
+// Columns: outcome, sender, deleted_at, readers, the removed blobs (hex, comma separated), how
+// many files were logged and edits dropped, the tombstone's change number with the one before it
+// for each reader (0 in an unencrypted room), and those of the removed blobs that are held. A
+// requester who was banned while the delete waited in the queue is no member, not even for a
+// message of its own. $6 is the session's device key and $7 the signer of an author's delete (''
+// for a moderator's), kept as delete_signer.
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WITH " + DATABASE_SIGNER_OPEN_SQL + "$1" + DATABASE_SIGNER_DEVICE_SQL + "$6" +
 	DATABASE_SIGNER_BYTES_SQL + "$7" + DATABASE_SIGNER_CLOSE_SQL + ", " +
@@ -258,10 +261,11 @@ DATABASE_DELETE_ROOM_MESSAGE_STORE_SQL ::
 	"client_message_id, chain_id, chain_index FROM dropped ON CONFLICT DO NOTHING), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
 	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
-	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL +
+	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL + ", held_until = " +
+	DATABASE_ATTACHMENT_HOLD_ON_DELETE_SQL +
 	" FROM tombstone t WHERE a.chat_message_id = t.id " +
 	"AND a.state <> 3 RETURNING a.blob_id, a.owner_user_id, a.room_id, a.encrypted, a.name, " +
-	"a.chat_message_id), " +
+	"a.chat_message_id, a.held_until), " +
 	"logged AS (INSERT INTO attachment_removals (blob_id, owner_user_id, removed_by_user_id, " +
 	"removed_at, reason, room_id, direct, encrypted, chat_message_id, name) " +
 	"SELECT f.blob_id, f.owner_user_id, $1::bigint, CURRENT_TIMESTAMP, '" +
@@ -278,7 +282,13 @@ DATABASE_DELETE_ROOM_MESSAGE_STORE_SQL ::
 	"(SELECT count(*) FROM logged)::text, (SELECT count(*) FROM dropped)::text, " +
 	"CASE WHEN (SELECT encrypted FROM rooms WHERE id = $2::bigint) " +
 	"THEN COALESCE(t.change_id, 0) ELSE 0 END::text, " + DATABASE_CHANGE_READERS_PREVIOUS_SQL +
-	" FROM decision d LEFT JOIN tombstone t ON true"
+	", " + DATABASE_HELD_FILES_COLUMN_SQL + " FROM decision d LEFT JOIN tombstone t ON true"
+
+// The blobs of the CTE files that are held, as a column of both delete statements.
+@(private = "file")
+DATABASE_HELD_FILES_COLUMN_SQL ::
+	"COALESCE((SELECT string_agg(encode(blob_id, 'hex'), ',') FROM files " +
+	"WHERE held_until IS NOT NULL), '')"
 
 // The removal log's reason for the files of a message a moderator deleted.
 DATABASE_MESSAGE_DELETED_REMOVAL_REASON :: "Message deleted"
@@ -358,9 +368,10 @@ DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 
 // Delete of direct message $3 between $1 (its sender) and $2 with $5 the sender's signature
 // (hex) over $4, the message's client message ID. Only the sender deletes a direct message
-// (D5). The edits' client message IDs stay in direct_message_removed_edits (#155). Columns:
-// outcome, sender, recipient, deleted_at, the removed blobs, how many edits were dropped, and the
-// tombstone's change number with the one before it.
+// (D5). The edits' client message IDs stay in direct_message_removed_edits (#155). Its files are
+// held for an open report (#316) as in a room. Columns: outcome, sender, recipient, deleted_at,
+// the removed blobs, how many edits were dropped, the tombstone's change number with the one
+// before it, and those of the removed blobs that are held.
 DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"WITH " + DATABASE_DIRECT_TARGET_SQL + ", " +
 	DATABASE_SIGNER_OPEN_SQL + "$1" + DATABASE_SIGNER_DEVICE_SQL + "$6" +
@@ -386,9 +397,10 @@ DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"ON CONFLICT DO NOTHING), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
 	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
-	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL +
+	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL + ", held_until = " +
+	DATABASE_ATTACHMENT_HOLD_ON_DELETE_SQL +
 	" FROM tombstone t WHERE a.direct_message_id = t.id " +
-	"AND a.state <> 3 RETURNING a.blob_id) " +
+	"AND a.state <> 3 RETURNING a.blob_id, a.held_until) " +
 	"SELECT d.outcome, COALESCE((SELECT sender_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT recipient_user_id FROM target), 0)::text, " +
 	"COALESCE(t.deleted_at::text, ''), " +
@@ -396,7 +408,8 @@ DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"(SELECT count(*) FROM dropped)::text, COALESCE(t.change_id, 0)::text, " +
 	"CASE WHEN t.id IS NOT NULL THEN " + DATABASE_DIRECT_LAST_CHANGE_OPEN_SQL + "$1" +
 	DATABASE_DIRECT_LAST_CHANGE_MIDDLE_SQL + "$2" + DATABASE_DIRECT_LAST_CHANGE_CLOSE_SQL +
-	" ELSE 0 END::text FROM decision d LEFT JOIN tombstone t ON true"
+	" ELSE 0 END::text, " + DATABASE_HELD_FILES_COLUMN_SQL +
+	" FROM decision d LEFT JOIN tombstone t ON true"
 
 // Every edit of room message $3 in room $2, for $1 when it may read the message, oldest first.
 // Every row: whether $1 is a member, whether the message is readable, then the edit's id,
@@ -772,6 +785,7 @@ databaseExecuteDeleteRoomMessage :: proc(
 	changed.readerUserIds = databaseParseIDList(readers)
 	changed.removedBlobs = databaseParseBlobIDList(result, 4)
 	databaseMessageChangeNumbers(result, 7, &changed)
+	changed.heldBlobs = databaseParseBlobIDList(result, 9)
 	return databaseSuccess(changed)
 }
 
@@ -944,6 +958,7 @@ databaseExecuteDeleteDirectMessage :: proc(
 	changed.readerUserIds = databaseDirectReaders(changed.senderId, changed.recipientId)
 	changed.removedBlobs = databaseParseBlobIDList(result, 4)
 	databaseDirectChangeNumbers(result, 6, &changed)
+	changed.heldBlobs = databaseParseBlobIDList(result, 8)
 	return databaseSuccess(changed)
 }
 

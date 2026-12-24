@@ -12,7 +12,6 @@ import "pg"
 // download check (D10, protocol 27), the sweeper's rules and the startup scan's lookup, and
 // (protocol 27) binding blobs in the room message insert.
 
-@(private = "file")
 AttachmentSQLTestLimits :: struct {
 	maxBytes, quota, perHour, capacity: i64,
 }
@@ -29,7 +28,6 @@ attachmentSQLTestBlob :: proc() -> common.AttachmentBlobID {
 	return blobId
 }
 
-@(private = "file")
 attachmentSQLTestRun :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseAttachmentRequest,
@@ -1339,7 +1337,6 @@ testAttachmentRoomDeletionSweepsItsFilesAgainstPostgreSQL :: proc(t: ^testing.T)
 
 // ── Moderation (protocol 28, attachments plan F3, D22) ───────────────────────────────────
 
-@(private = "file")
 attachmentSQLTestRemove :: proc(
 	conn: pg.Conn,
 	userID: int,
@@ -1805,7 +1802,6 @@ attachmentSQLTestHelperBlock :: proc() -> string {
 
 // Runs the SQL helper's block for blob with reason; "" when it removed the blob, otherwise the
 // error PostgreSQL raised.
-@(private = "file")
 attachmentSQLTestRunHelper :: proc(
 	conn: pg.Conn,
 	blob: common.AttachmentBlobID,
@@ -1834,7 +1830,6 @@ attachmentSQLTestRunHelper :: proc(
 
 // One log row of blob as text: owner/remover/reason/room/direct/encrypted/chat/direct
 // message/name ('-' for NULL), or 'none'.
-@(private = "file")
 attachmentSQLTestLogRow :: proc(conn: pg.Conn, blob: common.AttachmentBlobID) -> string {
 	return databaseAdminTestValue(
 		conn,

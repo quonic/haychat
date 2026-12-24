@@ -2270,7 +2270,33 @@ DATABASE_SHORT_NAMES_CHECKS ::
 	"LIKE '%char_length((nickname)::text) >= 3)%') = 0 " +
 	"FROM pg_constraint WHERE conrelid = to_regclass('users') AND contype = 'c'))"
 
-// Migration 33, messages by device (#86 package MD3, protocol 54,
+// Migration 33 (files kept for a report, #316; server/database_held_files.odin): until when the
+// file of a deleted message stays for the reports that list it, NULL for every other file and for
+// all from before, which were deleted with their message. held on the removal log marks the removal
+// of such a file, which its owner must not learn of. Never edit it; append a migration instead.
+DATABASE_MIGRATION_33_HELD_FILES_SQL ::
+	"ALTER TABLE attachments ADD COLUMN held_until TIMESTAMPTZ NULL, " +
+	"ADD CONSTRAINT attachments_held_removed CHECK (held_until IS NULL OR state = 3); " +
+	"CREATE INDEX attachments_by_held_until ON attachments (held_until) " +
+	"WHERE held_until IS NOT NULL; " +
+	"ALTER TABLE attachment_removals ADD COLUMN held BOOLEAN NOT NULL DEFAULT false;"
+
+// What migration 33 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_HELD_FILES_CHECKS ::
+	"('attachments held_until', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'attachments' " +
+	"AND column_name = 'held_until' AND data_type = 'timestamp with time zone' " +
+	"AND is_nullable = 'YES')), " +
+	"('attachments held check', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('attachments') AND contype = 'c' " +
+	"AND conname = 'attachments_held_removed')), " +
+	"('attachments held index', to_regclass('attachments_by_held_until') IS NOT NULL), " +
+	"('attachment_removals held', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'attachment_removals' " +
+	"AND column_name = 'held' AND data_type = 'boolean' AND is_nullable = 'NO' " +
+	"AND column_default = 'false'))"
+
+// Migration 34, messages by device (#86 package MD3, protocol 54,
 // docs/plan/2026-12-24-multi-device.md, sections 5.4 and 7.2):
 //
 // - signer on every message and edit, delete_signer on every tombstone, and signer on a report's
@@ -2289,7 +2315,7 @@ DATABASE_SHORT_NAMES_CHECKS ::
 // that is removed keeps its wraps: it had them before, and its messages stay the account's.
 //
 // Never edit it; append a migration instead.
-DATABASE_MIGRATION_33_MESSAGE_DEVICES_SQL ::
+DATABASE_MIGRATION_34_MESSAGE_DEVICES_SQL ::
 	"ALTER TABLE chat_messages ADD COLUMN signer BYTEA NULL, " +
 	"ADD COLUMN delete_signer BYTEA NULL, " +
 	"ADD CONSTRAINT chat_messages_signers CHECK (" +
@@ -2335,7 +2361,7 @@ DATABASE_MIGRATION_33_MESSAGE_DEVICES_SQL ::
 	"CONSTRAINT direct_message_edit_wraps_position CHECK (position >= 0), " +
 	"CONSTRAINT direct_message_edit_wraps_size CHECK (octet_length(wrap) = 1152));"
 
-// What migration 33 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+// What migration 34 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
 DATABASE_MESSAGE_DEVICES_CHECKS ::
 	"('message signer columns', (SELECT count(*) = 9 FROM information_schema.columns " +
 	"WHERE table_schema = current_schema() AND data_type = 'bytea' AND is_nullable = 'YES' " +
@@ -2553,8 +2579,14 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	},
 	{
 		version = 33,
+		name = "held files",
+		sql = DATABASE_MIGRATION_33_HELD_FILES_SQL,
+		checks = DATABASE_HELD_FILES_CHECKS,
+	},
+	{
+		version = 34,
 		name = "messages by device",
-		sql = DATABASE_MIGRATION_33_MESSAGE_DEVICES_SQL,
+		sql = DATABASE_MIGRATION_34_MESSAGE_DEVICES_SQL,
 		checks = DATABASE_MESSAGE_DEVICES_CHECKS,
 	},
 }
@@ -2719,6 +2751,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_MESSAGE_SYNC_CHECKS +
 	", " +
 	DATABASE_SHORT_NAMES_CHECKS +
+	", " +
+	DATABASE_HELD_FILES_CHECKS +
 	", " +
 	DATABASE_MESSAGE_DEVICES_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX

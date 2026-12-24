@@ -118,6 +118,23 @@ testParseOptionsReadsTheNoiseOptions :: proc(t: ^testing.T) {
 	testing.expect(t, err != "", "expected --write-noisy-tone without --seconds to be rejected")
 }
 
+// #345: --bursts counts whole bursts of --burst seconds.
+@(test)
+testParseOptionsReadsTheBursts :: proc(t: ^testing.T) {
+	options, err := parseOptions({"b.f32", "--freq", "440", "--bursts", "5", "--burst", "0.8"})
+	testing.expectf(
+		t,
+		err == "" && options.bursts == 5 && options.burstSeconds == 0.8,
+		"%v: %q",
+		options,
+		err,
+	)
+	for count in ([]string{"0", "1.5", "-2"}) {
+		_, err = parseOptions({"b.f32", "--freq", "440", "--bursts", count})
+		testing.expectf(t, err != "", "expected --bursts %s to be rejected", count)
+	}
+}
+
 // #171: --tone-level measures the end of a file, with optional limits.
 @(test)
 testParseOptionsReadsTheToneLevelOptions :: proc(t: ^testing.T) {
