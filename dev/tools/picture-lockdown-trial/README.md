@@ -49,8 +49,7 @@ dev/tools/picture-lockdown-trial/build.sh    # the zip is in build/picture-lockd
 ```
 
 It cross-builds on Linux, needs what `./build.sh windows` needs, and prints the zip's path and
-SHA-256. In the test VM
-(`dev/windows-vm.sh`, `docs/windows-vm.md`):
+SHA-256. In the test VM (`dev/windows-vm.sh`, `docs/windows-vm.md`):
 
 ```bash
 dev/windows-vm.sh ssh 'mkdir C:\trial; icacls C:\trial /grant "tester:(OI)(CI)F"'

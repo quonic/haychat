@@ -543,6 +543,12 @@ January 2027 and
 until January 2029. By Microsoft's documentation neither has the counter. The user guide says all
 this once there is something to see (I5).
 
+**Such a Windows probably does not say so.** It fills in the numbers it knows, answers that this
+worked, and the one that counts here stays 0. Then the client would watch a number that never moves.
+So it does not believe the answer: once, before the decoder's check, it reserves 16 MB of shared
+memory itself and asks for its own numbers. Only when they rise by about that much are there
+pictures.
+
 **What I2 has to get right**, learned the hard way:
 
 1. **The start token.** A process whose token has no rights cannot load Windows' own libraries. So
@@ -571,7 +577,8 @@ this once there is something to see (I5).
    trial does. To find out: does it still decode and end cleanly without the connection to
    `csrss.exe`? If so, close that one before all others. The check also looks through the
    decoder's own list of handles for one **of the type Token**: a thread can take a token that it
-   has a handle of, and point 2 would not notice.
+   has a handle of, and point 2 would not notice. **What may stay is a list of kinds**, not what
+   must go: another Windows may leave kinds that nobody has seen.
 5. **The pipes can leak into other programs.** The decoder's ends must be inheritable while it is
    created, and another thread of the client may start a program at that moment. The Linux side has
    a rule for this; Windows needs its own.
@@ -585,8 +592,8 @@ this once there is something to see (I5).
 9. **The real Windows folder** (`GetSystemWindowsDirectoryW`) in the decoder's environment, not
    `C:\Windows`.
 10. **Any step that fails ends the start.** Nothing is ever left out to make it work.
-11. **Shared memory is watched**, as above, for a picture and for a GIF that plays, and the check at
-    the client's start fails where Windows does not count it.
+11. **Shared memory is watched**, as above, for a picture and for a GIF that plays, and there are no
+    pictures where a trial with the client's own memory shows that Windows does not count it.
 12. **A decoder that plays is replaced after a fixed time**, so that nothing it took stays longer.
     This was the rule before the counter of point 11 was found, and I2 does not follow it: point 11
     ends such a decoder within moments, and a new one would be taken over by the same file. The
@@ -595,23 +602,25 @@ this once there is something to see (I5).
 Nice to have, if they cost nothing: shadow stacks and Control Flow Guard.
 
 **What a tester still has to run**, on Windows 10 (22H2) and on an ordinary Windows 11, before I2
-merges. The trial's README says how: one zip, one command, about a minute, one text file back. No
-administrator rights, nothing to install.
+merges: one zip, one double click, about a minute, one text file back. No administrator rights,
+nothing to install. The zip has its instructions (`START-HERE.txt`), and the trial's README says
+what the result must show.
 
-- The whole trial, from Downloads. Under `token+start` it must say "PNG, JPEG and GIF decoded",
-  "2 of 31", and for the token for nobody "denied". The table of what Windows counts must have a
-  number under "shared", not "unknown".
-- **I2 itself**, from its Windows archive: `haychat-client.exe --picture-check PICTURE` must say
-  "Ready" and "Shown". The trial has the same lock-down but not the same program: closing the
-  handles, untrusted integrity and WebP are only in this one.
+- The whole trial, from Downloads. **It has I2's own decoder in it**, started by the client's own
+  code: its check, all four formats, a GIF that plays and 200 starts. The result ends with a short
+  list, "In short", and every line of it must say "yes".
+- The row "reserve shared memory at once" must show about 1024 under "shared". A number near 0
+  there means that this Windows does not count it, and then I2 must say `NotLockedDown`.
+- It names every kind of handle it met, so that the list of kinds that may stay is tried on
+  Windows 10 and 11 too.
 - With a OneDrive folder as an argument, if there is one.
 - With a virus scanner other than Defender, if there is one. Some load a library of their own into
   every program, which the rules refuse here.
 - On Windows 11, whether Smart App Control is on. It may refuse every unsigned program, HayChat
   itself included. Then there is no result file, and the message itself is the result.
 
-**Not tried:** Windows 10, Windows 11, OneDrive, other virus scanners, WebP (libwebp is not in the
-trial's decoder), a slow or quiet computer, and connecting to anything outside the virtual machine.
+**Not tried:** Windows 10, Windows 11, OneDrive, other virus scanners, a slow or quiet computer, and
+connecting to anything outside the virtual machine.
 
 ### Windows: what I2 does
 
@@ -620,11 +629,14 @@ The client's part is `client/picturehost/lockdown_windows_amd64.odin`, the decod
 above, except for 12. What the trial left open, and what I2 found or decided:
 
 - **The handles left from the start (point 4) can all go.** Once the start token is given up, the
-  decoder closes every handle that could open something more, by its kind and not from a list of
-  names: the connection to `csrss.exe`, folders, files, registry keys, sections. All four formats
-  still decode, and it ends cleanly. It ends itself with `TerminateProcess`, because the usual way
-  lets Windows' libraries clean up with what is closed. If it cannot find out what a handle is, it
-  does not count as locked down.
+  decoder closes every handle whose kind is not in a short list: the two pipes, its own threads,
+  and things that only wait, count or report (events, mutants, semaphores, timers, completion
+  ports, the threads' own pool, event registrations). So the connection to `csrss.exe` goes, and
+  folders, files, registry keys, sections, and any kind that nobody has seen yet. Then it looks
+  again, and ends itself if something else is left. All four formats still decode, and it ends
+  cleanly. It ends itself with `TerminateProcess`, because the usual way lets Windows' libraries
+  clean up with what is closed. If it cannot find out what a handle is, it does not count as locked
+  down.
 - **A good side effect:** one of the hardening rules ends a program that uses a closed handle. So a
   decoder that was taken over and calls Windows' own procedures to load a library, make a window or
   start a program is gone at once. That is no protection by itself, since it can also ask the
@@ -633,16 +645,16 @@ above, except for 12. What the trial left open, and what I2 found or decided:
   four formats still decode. It cannot open its own token for that, neither with the start token
   nor without (`C0000022`). So the client puts a handle into it before it runs that can change the
   token's defaults and nothing else, and the decoder uses it and closes it with the others before
-  it reads a byte. **What it adds is small:** by itself it only refuses to write, and files can
-  still be read and connections made. None of the 31 attempts tells the two levels apart under the
-  token. It is one more thing that has to fail, for objects that others marked as open to programs
-  of low integrity.
+  it reads a byte. What counts is the integrity it reads back afterwards. **What it adds is
+  small:** by itself it only refuses to write, and files can still be read and connections made.
+  None of the 31 attempts tells the two levels apart under the token. It is one more thing that has
+  to fail, for objects that others marked as open to programs of low integrity.
 - **The pipes (point 5):** the decoder's ends can be inherited for the few milliseconds of its
   start only. Should another program get one nevertheless, the client still notices that the
   decoder ended, because it also waits for the process and not only for the pipe to close.
 - **Shared memory (point 11):** the client looks every 100 ms, also while a GIF is paused, and at
   each picture before it hands it on. It ends a decoder above 8 MB, and the job's outcome is
-  `Crashed`. One at work has 0.3 MB.
+  `Crashed`. One at work has 0.3 MB. Whether this Windows counts it is tried once, as above.
 - **Memory:** the job's limit is the class's 256 or 96 MB and 16 MB for the program itself, because
   the job counts from the start and Linux only from the lock-down. The largest pictures allowed took
   at most 191 MB (a PNG of 16 megapixels in a file of 32 MB), and a playing GIF of 4 megapixels 63.
@@ -651,8 +663,11 @@ above, except for 12. What the trial left open, and what I2 found or decided:
   start token is gone. It looks through its own list of handles for a token and for anything that
   leads out of it, besides the two pipes. Then it reads back what none of these would miss: its
   integrity, no window system, no programs, only libraries signed by Microsoft, and the job's
-  limits. A step of the start that fails, or a Windows that does not count shared memory, turns
-  pictures off as well. The log names the step.
+  limits with their numbers: one process, how much memory, nothing of other programs' windows. A
+  step of the start that fails, or a Windows that does not count shared memory, turns pictures off
+  as well. The log names the step, or what the check found.
+- **A decoder that does not end when it is told to**, because the kernel hangs, holds the other
+  pictures up for a second at most.
 - **The cost:** about 4 ms from starting the process to the last pixel of a very small picture (95 %
   under 6 ms; Linux: 1.5 ms). Decoding itself takes as long as on Linux. All of 1000 starts in a
   row worked.
@@ -663,7 +678,9 @@ above, except for 12. What the trial left open, and what I2 found or decided:
 `dev/windows-picture-check.sh` in the virtual machine. It makes the trial's attempts
 (`picture-decoder/attempts`, now shared by both) with the client's real start: each of the 29 must
 work with nothing locked down and fail with everything. The two about shared memory must end the
-decoder. Each part of the lock-down is left out once, and the check must notice it.
+decoder. Each part of the lock-down is left out once, and the check must notice it: the client's
+rules, and what the decoder does itself. An older Windows is played by a question that asks for the
+old numbers only. CI has no Windows: there `./check.sh` only checks that these tests compile.
 
 ### When it cannot be locked down (P4)
 
