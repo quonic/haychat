@@ -466,6 +466,17 @@ testTheLargerViewPlaysItsGIF :: proc(t: ^testing.T) {
 	update(&test, {3, 2})
 	playTestExpectPlaying(&test, {2, 3})
 	testing.expect(t, !playTestLoad(&test, 3).player.large)
+
+	// One that did not play before waits for the larger picture, so that nothing holds that up.
+	largeTestOpen(&test.show, 1)
+	_ = State_updatePicturesInView(state, true, test.active, test.now)
+	testing.expect(t, playTestLoad(&test, 1).player == nil)
+	update(&test, {3, 2})
+	wanted := false
+	for item in test.jobs {
+		wanted ||= item.job.mode == .Show && item.job.boxWidth == SCREEN.width
+	}
+	testing.expect(t, wanted, "expected it decoded for the screen first")
 }
 
 // What flashes is as large as the view draws it: a picture that may flash in the chat may not over

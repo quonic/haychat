@@ -133,13 +133,13 @@ State_checkLargePicture :: proc(state: ^State) -> bool {
 	}
 	load := State_picture(state, large.ref)
 	serverID, roomID, peerUserID, shown := State_currentComposer(state)
+	// 0 when the window shows one of the other kind.
 	conversationID := large.ref.kind == .Room ? roomID : peerUserID
 	if load != nil &&
 	   load.status == .Loaded &&
 	   shown &&
 	   serverID == large.ref.serverID &&
-	   conversationID == large.ref.conversationID &&
-	   (large.ref.kind == .Room) == (peerUserID == 0) {
+	   conversationID == large.ref.conversationID {
 		return false
 	}
 	State_closeLargePicture(state)
