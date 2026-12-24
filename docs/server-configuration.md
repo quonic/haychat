@@ -25,7 +25,10 @@ depends on how it runs:
 | `HAYCHAT_DATABASE_NAME` | `haychat` |
 
 The role must be able to create and alter objects in its schema (`public`), because the server
-migrates the schema itself (see [Schema Migrations](#schema-migrations)).
+migrates the schema itself (see [Schema Migrations](#schema-migrations)). The
+server needs PostgreSQL 17 or newer and a database whose encoding is `UTF8`, as PostgreSQL's own
+image makes it: it compares display names with functions that work in no other (#304), and refuses
+to start with a sentence that says what is wrong. The database's locale does not matter for that.
 
 The server opens two connections with these settings: one for its queries and one that only
 `LISTEN`s for changes made in the database (#116, #75, for example

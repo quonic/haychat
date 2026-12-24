@@ -300,8 +300,9 @@ textInput :: proc(
 	}
 	if len(display) == 0 && len(placeholder) > 0 {
 		// A driver can find an empty input by its placeholder.
-		automationText(ctx, inner, placeholder)
-		drawText(ctx, textGet(ctx, 0, .Regular, placeholder, wrapW), origin, ctx.theme.fgMuted)
+		hint := textGet(ctx, 0, .Regular, placeholder, wrapW)
+		automationText(ctx, inner, hint.str)
+		drawText(ctx, hint, origin, ctx.theme.fgMuted)
 	} else {
 		drawText(ctx, text, origin, ctx.theme.fg)
 	}

@@ -4,6 +4,7 @@ import "core:c"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
+import "../../common"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
 
@@ -36,6 +37,19 @@ Text :: struct {
 	mayHaveEmoji: bool,
 }
 
+// What a text drawn with key 0 is (textGet), which says what is taken out of it first.
+TextKind :: enum u8 {
+	// HayChat's words, with names in them that somebody else chose. Without the characters that
+	// do not show or that turn the text around them (common.textCleaned), a line break is a space:
+	// a name cannot reach out of its place, however old or from whatever server it is (#304).
+	Sentence,
+	// The same, but line breaks stay: a text of several paragraphs, or somebody's reason or note
+	// in a place of its own.
+	Lines,
+	// What somebody wrote in a message, in a place of its own: exactly that.
+	Message,
+}
+
 // The string as SDL3_ttf takes it. To SDL3_ttf a length of 0 means null-terminated, so an
 // empty string must point at a null byte: the pointer of an emptied buffer still has the old
 // text behind it, which SDL3_ttf would lay out again, reading on until it meets a null byte.
@@ -50,10 +64,24 @@ ttfString :: proc(str: string) -> [^]u8 {
 // Returns a laid out text object. key identifies the widget part that owns the text, so a
 // changing string updates one object instead of creating a new one per edit. A key of 0 uses
 // the string itself as the key. wrapW <= 0 wraps only at newlines.
-textGet :: proc(ctx: ^Context, key: u64, font: FontID, str: string, wrapW: f32 = 0) -> Text {
+//
+// Everything but messages and what is being typed is drawn with key 0, which is what makes this
+// the one place that keeps names from showing as something else: such a text is cleaned as kind
+// says. A text with a key is not, since offsets into it are used: its caller cleans it.
+textGet :: proc(
+	ctx: ^Context,
+	key: u64,
+	font: FontID,
+	str: string,
+	wrapW: f32 = 0,
+	kind := TextKind.Sentence,
+) -> Text {
 	wrap := wrapW > 0 ? i32(wrapW) : 0
-	key := key
+	key, str := key, str
 	if key == 0 {
+		if kind != .Message {
+			str = common.textCleaned(str, kind == .Lines)
+		}
 		key = hashString(hashInt(u64(font) + 1, int(wrap)), str)
 	}
 	entry, found := &ctx.texts[key]

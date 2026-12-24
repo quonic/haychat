@@ -76,7 +76,8 @@ transcriptUnits :: proc(
 				&units,
 				ui.TranscriptUnit {
 					key = transcriptUnitKey(line.messageID, TRANSCRIPT_SLOT_SENDER),
-					text = line.senderLabel,
+					// A unit's text is drawn as it is, and copied with the messages.
+					text = common.textCleaned(line.senderLabel),
 					font = .Bold,
 					color = line.isSelf ? ctx.theme.primary : ctx.theme.fg,
 					gapBefore = index > 0 ? MESSAGE_GROUP_GAP : 0,
