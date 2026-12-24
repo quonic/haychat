@@ -1524,6 +1524,7 @@ testTransferWrongHashIsRefused :: proc(t: ^testing.T) {
 	id := ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, resized, path, expect)
 	transferTestBeginDownload(h, resized, u64(len(content)) + 1)
 	transferTestExpectError(h, id, common.ATTACHMENT_CHANGED_MESSAGE)
+	transferTestExpectCancel(h, resized)
 	transferTestExpectNoFile(path)
 
 	changed := slice.clone(content)
@@ -1624,6 +1625,83 @@ testTransferTamperedEncryptedDownloadIsRefused :: proc(t: ^testing.T) {
 			fmt.tprintf("expected at most %d chunks written, got %d bytes", intact, written),
 		)
 		transferTestExpectError(h, id, common.ATTACHMENT_CHANGED_MESSAGE)
+		transferTestExpectNoFile(path)
+		if tampering != .WrongHash {
+			transferTestExpectCancel(h, blobId)
+		}
+	}
+}
+
+@(private = "file")
+TransferTestLocalFailure :: enum {
+	OtherSize,
+	OtherLayout,
+	NoPartFile,
+	UnexpectedChunk,
+	TamperedChunk,
+	WrongHash, // the last byte has arrived, so the server is done with it already
+}
+
+// The server keeps a download open until its last chunk is acknowledged, holds one of the
+// session's slots for it and refuses the blob again meanwhile. So a download this client gives
+// up on is cancelled there too, and saving the file again works.
+@(test)
+testTransferFailedDownloadIsCancelledOnTheServer :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(3 * CHUNK, 19)
+	defer delete(content)
+	key := transferTestFileKey(5)
+	stored := transferTestSealBlob(key, content)
+	defer delete(stored)
+	expect := ClientTransferExpect {
+		storedSize = u64(len(stored)),
+		sha256     = transferTestHash(stored),
+		encrypted  = true,
+		key        = key,
+		fileSize   = u64(len(content)),
+	}
+	for failure, index in TransferTestLocalFailure {
+		blobId := transferTestBlob(u8(90 + index))
+		path := transferTestPath(h, "given-up.bin")
+		wanted := expect
+		message := common.ATTACHMENT_CHANGED_MESSAGE
+		beginSize := u64(len(stored))
+		#partial switch failure {
+		case .OtherSize:
+			beginSize += 1
+		case .OtherLayout:
+			// The stored size is the message's, but no file of that size seals to it.
+			wanted.fileSize = 1
+		case .NoPartFile:
+			path = transferTestPath(h, "no-such-directory/given-up.bin")
+			message = fmt.tprintf("cannot write %s.part: %v", path, os.General_Error.Not_Exist)
+		case .UnexpectedChunk:
+			message = "the server sent an unexpected chunk"
+		case .WrongHash:
+			wanted.sha256[0] ~= 1
+		}
+		id := ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, blobId, path, wanted)
+		transferTestBeginDownload(h, blobId, beginSize)
+		#partial switch failure {
+		case .UnexpectedChunk:
+			transferTestSendPacket(h, .DownloadChunk, blobId, CHUNK, stored[CHUNK:2 * CHUNK])
+		case .TamperedChunk:
+			changed := slice.clone(stored[:CHUNK])
+			defer delete(changed)
+			transferTestServeDownload(h, blobId, changed)
+			// The first file chunk ends in the second wire chunk.
+			changed[0] ~= 1
+			transferTestSendPacket(h, .DownloadChunk, blobId, CHUNK, changed)
+		case .WrongHash:
+			transferTestServeDownload(h, blobId, stored)
+		}
+		transferTestExpectError(h, id, message)
+		if failure != .WrongHash {
+			transferTestExpectCancel(h, blobId)
+		}
+		transferTestExpectQuiet(h)
 		transferTestExpectNoFile(path)
 	}
 }

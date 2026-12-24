@@ -746,6 +746,24 @@ clientTransferFail :: proc(
 	}
 }
 
+// Fails a download this client cannot go on with while the server still sends it, and cancels it
+// there: the server otherwise waits for acknowledgements until the session ends, and meanwhile
+// keeps one of the session's downloads taken and refuses the blob.
+@(private = "file")
+clientTransferGiveUp :: proc(
+	worker: ^ClientTransferWorker,
+	transfer: ^ClientTransfer,
+	message: string,
+) {
+	clientTransferFail(worker, transfer, message)
+	_, _ = clientTransferSendControl(
+		worker,
+		transfer.serverID,
+		.ClientAttachmentCancel,
+		common.ClientAttachmentCancelPayload{blobId = transfer.blobId},
+	)
+}
+
 // A transfer the command or packet names, newest first.
 @(private = "file")
 clientTransferFind :: proc(
@@ -1171,7 +1189,7 @@ clientTransferHandleInbound :: proc(
 			return
 		}
 		if inbound.offset != 0 || inbound.size == 0 {
-			clientTransferFail(worker, transfer, "unexpected download start")
+			clientTransferGiveUp(worker, transfer, "unexpected download start")
 			return
 		}
 		transfer.fileSize = inbound.size
@@ -1179,7 +1197,7 @@ clientTransferHandleInbound :: proc(
 			// The message names the stored size; for an encrypted file the layout of the
 			// sealed size must give it too (AttachmentOpener_init).
 			if inbound.size != transfer.expect.storedSize {
-				clientTransferFail(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
+				clientTransferGiveUp(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
 				return
 			}
 			if transfer.expect.encrypted {
@@ -1191,7 +1209,7 @@ clientTransferHandleInbound :: proc(
 					transfer.openerBuffer,
 				)
 				if openerErr != .None {
-					clientTransferFail(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
+					clientTransferGiveUp(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
 					return
 				}
 				transfer.opener = opener
@@ -1200,7 +1218,7 @@ clientTransferHandleInbound :: proc(
 		}
 		file, err := os.open(transfer.partPath, {.Write, .Create, .Trunc}, os.perm(0o600))
 		if err != nil {
-			clientTransferFail(
+			clientTransferGiveUp(
 				worker,
 				transfer,
 				fmt.tprintf("cannot write %s: %v", transfer.partPath, err),
@@ -1221,7 +1239,7 @@ clientTransferHandleInbound :: proc(
 		}
 		length := u64(len(inbound.data))
 		if inbound.offset != transfer.done || transfer.done + length > transfer.size {
-			clientTransferFail(worker, transfer, "the server sent an unexpected chunk")
+			clientTransferGiveUp(worker, transfer, "the server sent an unexpected chunk")
 			return
 		}
 		if transfer.expect.set && transfer.expect.encrypted {
@@ -1235,7 +1253,7 @@ clientTransferHandleInbound :: proc(
 					worker.openOutput,
 				)
 				if openErr != .None {
-					clientTransferFail(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
+					clientTransferGiveUp(worker, transfer, common.ATTACHMENT_CHANGED_MESSAGE)
 					return
 				}
 				if produced > 0 {
@@ -1246,7 +1264,7 @@ clientTransferHandleInbound :: proc(
 					)
 					crypto.zero_explicit(raw_data(worker.openOutput), produced)
 					if err != nil || n != produced {
-						clientTransferFail(worker, transfer, "cannot write the file")
+						clientTransferGiveUp(worker, transfer, "cannot write the file")
 						return
 					}
 					transfer.written += u64(produced)
@@ -1256,7 +1274,7 @@ clientTransferHandleInbound :: proc(
 		} else {
 			n, err := os.write_at(transfer.file, inbound.data, i64(inbound.offset))
 			if err != nil || n != len(inbound.data) {
-				clientTransferFail(worker, transfer, "cannot write the file")
+				clientTransferGiveUp(worker, transfer, "cannot write the file")
 				return
 			}
 			transfer.written += length
