@@ -1165,6 +1165,15 @@ roomLogTestBan :: proc(
 	return
 }
 
+// The rooms the newest moderation log entry names as not changed, after its action's number.
+@(private = "file")
+roomLogTestLogged :: proc(conn: pg.Conn) -> string {
+	return databaseAdminTestValue(
+		conn,
+		"SELECT action::text || ':' || rooms_failed FROM moderation_log ORDER BY id DESC LIMIT 1",
+	)
+}
+
 // An encrypted Admin invite room alice creates and joins, with members added by her.
 @(private = "file")
 roomLogTestBanRoom :: proc(
@@ -1393,6 +1402,11 @@ testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T
 		ban.failed == roomLogTestIDs({damaged.roomID}),
 		fmt.tprintf("expected bob out of the member room as a manager too, got %v", ban),
 	)
+	// Bob's moderator is not told which room; an admin reads it in the log.
+	assert(
+		roomLogTestLogged(conn) == "5:modban-damaged",
+		fmt.tprintf("expected the ban's entry to name the room, got %s", roomLogTestLogged(conn)),
+	)
 	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
 	removal, decodeErr := common.decodeRoomLogEntry(ban.entry, managers[:])
 	assert(
@@ -1419,6 +1433,7 @@ testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T
 		unban.outcome == .Applied && unban.changed && unban.removed == "",
 		fmt.tprintf("expected the unban applied alone, got %v", unban),
 	)
+	assert(roomLogTestLogged(conn) == "6:", "expected no room in the unban's entry")
 }
 
 // #75: a ban made with SQL, which the change notification brings to the database worker, takes
@@ -1569,8 +1584,20 @@ testBanReportsLockedEncryptedRoomAgainstPostgreSQL :: proc(t: ^testing.T) {
 		roomLogTestMembers(conn, unheld.roomID) == roomLogTestIDs({alice.userID}),
 		"expected bob still in the held room only",
 	)
+	assert(
+		roomLogTestLogged(conn) == "5:lock-held",
+		fmt.tprintf("expected the held room in the entry, got %s", roomLogTestLogged(conn)),
+	)
 	// Once released, banning again removes him there too.
 	again := roomLogTestBan(conn, serverKey, alice.userID, bob.userID, true)
+	assert(
+		roomLogTestLogged(conn) == "5:" &&
+		databaseAdminTestValue(
+			conn,
+			"SELECT string_agg(rooms_failed, '|' ORDER BY id) FROM moderation_log",
+		) == "lock-held|",
+		"expected the second ban's entry without a room, and the first one's as it was",
+	)
 	assert(
 		again.removed == fmt.tprintf("%d@3", held.roomID) && again.failed == "",
 		fmt.tprintf("expected the retry to remove bob from room %d, got %v", held.roomID, again),

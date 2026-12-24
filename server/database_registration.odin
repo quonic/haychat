@@ -273,7 +273,8 @@ DATABASE_REVOKE_INVITE_SQL ::
 	"target AS (SELECT id, created_by_user_id FROM invites WHERE id = $2::bigint), " +
 	"decision AS (SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM target) " +
 	"OR (NOT (SELECT is_admin FROM actor) " +
-	"AND (SELECT created_by_user_id FROM target) IS DISTINCT FROM $1::bigint) " +
+	"AND ((SELECT created_by_user_id FROM target) = " + DATABASE_ACTOR_ACCOUNT_SQL +
+	") IS NOT TRUE) " +
 	"THEN 'unknown_invite' ELSE 'applied' END AS outcome), " +
 	"revoked AS (UPDATE invites SET revoked_at = CURRENT_TIMESTAMP FROM decision d " +
 	"WHERE invites.id = $2::bigint AND d.outcome = 'applied' AND invites.revoked_at IS NULL " +

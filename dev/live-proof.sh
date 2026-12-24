@@ -228,6 +228,9 @@ SQL_TESTS+=,server.testRoleHierarchyNeverEscalatesAgainstPostgreSQL
 SQL_TESTS+=,server.testModerationLogAgainstPostgreSQL
 SQL_TESTS+=,server.testOperatorHelpersWriteTheModerationLogAgainstPostgreSQL
 SQL_TESTS+=,server.testBansListAgainstPostgreSQL
+SQL_TESTS+=,server.testBannedActorsAgainstPostgreSQL
+SQL_TESTS+=,server.testBannedTargetsKeepTheirRolesAgainstPostgreSQL
+SQL_TESTS+=,server.testAdminKeyClaimIsLoggedAgainstPostgreSQL
 SQL_TESTS+=,server.testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")

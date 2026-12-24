@@ -11,7 +11,8 @@ import "core:unicode/utf8"
 // moderation_log in the statement that makes the change, whoever made it: an admin, a role with
 // the permission, or an operator with one of the helpers in deploy/sql. Names are kept as they
 // were, so an entry stays readable after a rename or a deleted role, and nothing deletes one.
-// It holds no secret, invite code or message text.
+// It holds no secret, invite code or message text. The roles a new account gets from its invite
+// code are not in it: the list of invite codes says who made the code and what it gives.
 //
 // Admins read it (ClientAdminListModerationLog, paged like the removed files). Holders of
 // BanMembers do not; they, and admins, get the bans there are (ClientAdminListBans), with the
@@ -65,6 +66,7 @@ ModerationLogEntry :: struct {
 	rolesRemoved:      string,
 	placeBefore:       int,
 	placeAfter:        int,
+	roomsFailed:       string, // A ban: encrypted rooms that still list the account, like roles
 }
 
 ModerationLogEntry_deinit :: proc(entry: ^ModerationLogEntry) {
@@ -76,6 +78,7 @@ ModerationLogEntry_deinit :: proc(entry: ^ModerationLogEntry) {
 	delete(entry.reason)
 	delete(entry.rolesAdded)
 	delete(entry.rolesRemoved)
+	delete(entry.roomsFailed)
 	entry^ = {}
 }
 
@@ -164,6 +167,11 @@ ServerAdminBansPayload_deinit :: proc(payload: ^ServerAdminBansPayload) {
 adminBanIsValid :: proc(ban: AdminBan) -> bool {
 	return ban.userId > 0 && ban.bannedByUserId >= 0 && len(ban.bannedAt) <= 64
 }
+
+// Kicks, bans and unbans one session may ask for in a minute, so that nobody floods the log with
+// them; the server refuses the rest of the minute's with the message.
+ADMIN_REMOVALS_PER_MINUTE :: 30
+ADMIN_REMOVALS_LIMIT_MESSAGE :: "Too many kicks and bans at once; wait a minute"
 
 // ── Reasons ──────────────────────────────────────────────────────────────────────────────
 

@@ -222,6 +222,10 @@ RouterPeerSession :: struct {
 	// common.ROOM_KEY_REJECTS_PER_MINUTE in the minute that started at roomKeyRejectWindow.
 	roomKeyRejectWindow:       time.Tick,
 	roomKeyRejects:            int,
+	// Protocol 46 (#113): the same for kicks, bans and unbans, at most
+	// common.ADMIN_REMOVALS_PER_MINUTE.
+	adminRemovalWindow:        time.Tick,
+	adminRemovals:             int,
 }
 
 @(private)

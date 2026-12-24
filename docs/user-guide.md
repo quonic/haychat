@@ -831,6 +831,8 @@ the server, you included, with an online dot, **Admin** and **Banned** badges, a
   with **Lock name** (on by default; an empty name with the lock off unlocks the name the account
   has), or a reason the person is shown. The reason is optional, except for a ban by someone who
   is not an admin: **Ban** stays grey until it is written.
+- A ban also takes the person out of every encrypted room, also rooms you are not in. **Unban**
+  does not bring them back: somebody has to add them to each room again.
 - **Make admin**, **Remove admin** and **Unban** act at once.
 - Under a banned account stands when it was banned, by whom, and why.
 - The server's answer, or its refusal, is shown under the account it concerns.
@@ -854,8 +856,10 @@ Admins (only admins) find **Moderation log** in Server settings after **Removed 
 everything done to accounts and roles, newest first, by admins and by holders of roles: who made
 or removed an admin, renamed, kicked, banned, unbanned or restricted somebody, gave or took roles,
 and who made, changed, moved or deleted a role, with the time, the reason, and what was different
-before. Names are those of that time, with today's behind them when it changed. **Load more** goes
-back further; nothing is ever deleted from it. What it covers is in
+before. Names are those of that time, with today's behind them when it changed. Under a ban stand
+the encrypted rooms that could not be changed and still listed the person, also when a moderator
+made the ban: ban them again to retry. **Load more** goes back further; nothing is ever deleted
+from it. What it covers is in
 [rooms-and-accounts.md](rooms-and-accounts.md#moderation-log).
 
 ### Deleting Messages

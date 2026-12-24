@@ -130,7 +130,7 @@ the default identity file. Nothing else is written there; attachment files go to
 | `HAYCHAT_RESTART_BACKOFF_MAX` | `10.0` | Longest wait before a restart, in seconds |
 | `HAYCHAT_MAX_NETWORK_THREADS` | `4` | ENet peer capacity, 16 connections per unit (64 by default). It no longer starts threads; the name is historical |
 | `HAYCHAT_SERVER_PRIVATE_KEY`, `HAYCHAT_SERVER_PUBLIC_KEY` | unset | A fixed server identity (hex). When both are unset, the server loads or generates `HAYCHAT_SERVER_IDENTITY_FILE` |
-| `HAYCHAT_ADMIN_PUBLIC_KEY` | unset | Hex Ed25519 client public key allowed to claim keyless accounts that hold server roles, such as the seeded `admin`. Without it, those accounts cannot be claimed over the network. Ordinary keyless accounts are still bound to the first key that connects with their nickname (on an Open server). Since protocol 25 this key may also always sign up, in every registration mode, unrestricted and without approval. `./dev.sh key [PROFILE]` prints a dev client profile's key |
+| `HAYCHAT_ADMIN_PUBLIC_KEY` | unset | Hex Ed25519 client public key allowed to claim keyless accounts that hold server roles, such as the seeded `admin`. Without it, those accounts cannot be claimed over the network. Ordinary keyless accounts are still bound to the first key that connects with their nickname (on an Open server). Since protocol 25 this key may also always sign up, in every registration mode, unrestricted and without approval. Claiming an account that holds the admin role writes one entry to the moderation log. `./dev.sh key [PROFILE]` prints a dev client profile's key |
 
 ### Voice
 

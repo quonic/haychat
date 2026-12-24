@@ -338,7 +338,8 @@ What to know:
 - An encrypted room that a ban cannot change (its member log is damaged, or another connection
   holds the room locked) keeps the account. The server's log names it: `[Main] Account 7 was
   banned in the database, but encrypted room(s) [12] could not be changed and still list it`.
-  Ban the account again from a client to retry.
+  Ban the account again from a client to retry. When the ban has an entry in the moderation log,
+  the entry names the rooms too.
 - SQL has none of the client's guards: it can ban an admin or take the last admin's role.
 - **The moderation log does not see it.** Admins read in Server settings → Moderation log what was
   done to accounts and roles (`moderation_log`, migration 25). `make-admin.sql` and

@@ -394,6 +394,17 @@ testModerationLogRowsSayWhatHappened :: proc(t: ^testing.T) {
 				"vera changed the roles of robert|Given: helpers, mods|Taken away: guests|" +
 				"Permissions added: Kick people",
 			},
+			{
+				{
+					action = .Ban,
+					targetName = "robert",
+					reason = "spam",
+					roomsFailed = "vault, den",
+				},
+				"vera banned robert|Reason: spam|" +
+				"Encrypted rooms that still listed them: vault, den|" +
+				"Ban them again to take them out of these rooms.",
+			},
 			// Who: an operator in SQL, this account, and an account without a name.
 			{
 				{action = .Kick, actorUserId = -1, targetName = "robert"},
@@ -537,6 +548,7 @@ testHeadlessRankAndModerationCommands :: proc(t: ^testing.T) {
 			roleId = 2,
 			roleName = strings.clone("mods"),
 			permissionsAfter = {.BanMembers},
+			roomsFailed = strings.clone("vault, den"),
 		},
 	)
 	defer ClientTransportRuntimeEvent_deinit(&log)
@@ -551,7 +563,7 @@ testHeadlessRankAndModerationCommands :: proc(t: ^testing.T) {
 		`"actorName":"mira","targetID":0,"targetName":"","roleID":2,"roleName":"mods",` +
 		`"newName":"","nameLocked":false,"reason":"","permissionsBefore":[],` +
 		`"permissionsAfter":["ban-members"],"rolesAdded":"","rolesRemoved":"",` +
-		`"placeBefore":0,"placeAfter":0}]}`,
+		`"placeBefore":0,"placeAfter":0,"roomsFailed":"vault, den"}]}`,
 		"the moderation_log line",
 	)
 	bans := ClientTransportRuntimeEvent {

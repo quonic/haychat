@@ -65,6 +65,7 @@ testModerationPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 				targetUserId = 9,
 				targetName = "mallory",
 				reason = "spam",
+				roomsFailed = "vault, den",
 			},
 			ModerationLogEntry {
 				id = 38,
@@ -91,7 +92,8 @@ testModerationPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			decoded.entries[0].action == .Ban &&
 			decoded.entries[0].actorName == "mod" &&
 			decoded.entries[0].targetName == "mallory" &&
-			decoded.entries[0].reason == "spam",
+			decoded.entries[0].reason == "spam" &&
+			decoded.entries[0].roomsFailed == "vault, den",
 			fmt.tprintf("expected mod's ban of mallory, got %v", decoded.entries[0]),
 		)
 		assert(

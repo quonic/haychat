@@ -28,8 +28,8 @@ import "pg"
 //
 // is a scalar BIGINT: -1 (every bit) for an admin, otherwise the implied bits OR, when the
 // account is a member, the room's everyone grant and its roles' grants; 0 for a non-member
-// without server permissions or a room that does not exist (only the implied bits then). Test
-// one permission with
+// without server permissions or a room that does not exist (only the implied bits then), and 0
+// for a banned account (DATABASE_ACTING_ACCOUNT_*). Test one permission with
 //
 //   "((" + <that subquery> + " & " + DATABASE_ROOM_PERMISSION_<NAME>_SQL + ") <> 0)"
 //
@@ -59,8 +59,8 @@ DATABASE_ROOM_PERMISSIONS_OPEN_SQL ::
 	"WHERE rp_grant.room_id = rp_room.id AND rp_holder.user_id = rp_ids.account_id), 0) " +
 	"FROM rooms rp_room JOIN room_members rp_member ON rp_member.room_id = rp_room.id " +
 	"AND rp_member.user_id = rp_ids.account_id WHERE rp_room.id = rp_ids.room_id), 0)" +
-	")::bigint END FROM (SELECT ("
-DATABASE_ROOM_PERMISSIONS_ROOM_SQL :: ")::bigint AS account_id, ("
+	")::bigint END FROM (SELECT " + DATABASE_ACTING_ACCOUNT_OPEN_SQL
+DATABASE_ROOM_PERMISSIONS_ROOM_SQL :: DATABASE_ACTING_ACCOUNT_CLOSE_SQL + " AS account_id, ("
 DATABASE_ROOM_PERMISSIONS_CLOSE_SQL ::
 	")::bigint AS room_id) rp_ids CROSS JOIN LATERAL (SELECT " +
 	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "rp_ids.account_id" +

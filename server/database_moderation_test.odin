@@ -74,6 +74,7 @@ moderationLogTestRead :: proc(
 				&copy.reason,
 				&copy.rolesAdded,
 				&copy.rolesRemoved,
+				&copy.roomsFailed,
 			}) {
 			text^ = strings.clone(text^, context.temp_allocator)
 		}
@@ -642,4 +643,79 @@ testBansListAgainstPostgreSQL :: proc(t: ^testing.T) {
 			fmt.tprintf("expected account %d refused, got %v", reader, refused),
 		)
 	}
+}
+
+// HAYCHAT_ADMIN_PUBLIC_KEY makes whoever holds it an admin by claiming an account without a key
+// that holds the admin role. That is logged once, as nobody's doing; the sign-ins after it, a
+// claimed account that is no admin's and an ordinary new account are not logged.
+@(test)
+testAdminKeyClaimIsLoggedAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "admin_key_claim")
+	mods := databaseHierarchyTestRole(conn, "mods", {.KickMembers})
+	seeded := databaseHierarchyTestUser(conn, "claim-admin", databaseRoleTestAdminRoleID(conn))
+	databaseHierarchyTestUser(conn, "claim-mod", mods)
+	databaseHierarchyTestUser(conn, "claim-plain")
+	adminKey := databaseIdentityTestKey()
+
+	signIn :: proc(
+		conn: pg.Conn,
+		nickname: string,
+		key, adminKey: common.IdentityPublicKeyBytes,
+	) -> int {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseUserIdentityRequest {
+				nickname = nickname,
+				publicKey = key,
+				adminPublicKey = adminKey,
+				hasAdminPublicKey = true,
+			},
+		)
+		defer IPC__database_query_response_deinit(response)
+		assert(response.success, fmt.tprintf("%s: %s", nickname, response.message))
+		return response.result.(common.DatabaseUserIdentityResult).userId
+	}
+	last := 0
+	// Somebody else's key claims nothing.
+	assert(
+		signIn(conn, "claim-admin", databaseIdentityTestKey(), adminKey) == 0,
+		"expected the admin account refused to another key",
+	)
+	moderationLogTestQuiet(conn, seeded, last, "a refused claim")
+	assert(
+		signIn(conn, "claim-admin", adminKey, adminKey) == seeded,
+		"expected the admin key to claim the account",
+	)
+	claimed := moderationLogTestNewest(conn, seeded, &last, "the claim")
+	assert(
+		claimed ==
+		common.ModerationLogEntry {
+				action = .GrantAdmin,
+				targetUserId = seeded,
+				targetName = "claim-admin",
+				reason = DATABASE_ADMIN_KEY_CLAIM_REASON,
+				permissionsAfter = common.SERVER_PERMISSIONS_ALL,
+			},
+		fmt.tprintf("expected the grant without an actor, got %v", claimed),
+	)
+	for nickname in ([?]string{"claim-admin", "claim-renamed", "claim-admin"}) {
+		assert(
+			signIn(conn, nickname, adminKey, adminKey) == seeded,
+			"expected the same account at the next sign-in",
+		)
+		moderationLogTestQuiet(conn, seeded, last, "a later sign-in")
+	}
+	// Another admin key, the way an operator would replace a lost one, claims a moderator.
+	otherKey := databaseIdentityTestKey()
+	assert(signIn(conn, "claim-mod", otherKey, otherKey) > 0, "expected the moderator claimed")
+	assert(
+		signIn(conn, "claim-plain", databaseIdentityTestKey(), adminKey) > 0 &&
+		signIn(conn, "claim-new", databaseIdentityTestKey(), adminKey) > 0,
+		"expected the ordinary sign-ins to go through",
+	)
+	moderationLogTestQuiet(conn, seeded, last, "accounts that are no admins")
 }

@@ -282,7 +282,9 @@ serverPermissionLabel :: proc(permission: common.ServerPermission) -> (label, no
 	case .KickMembers:
 		return "Kick people", "End the sessions of people who rank below them."
 	case .BanMembers:
-		return "Ban people", "Ban and unban people who rank below them. Every ban needs a reason."
+		return "Ban people",
+			"Ban, with a reason, and unban people who rank below them. A ban also takes them out " +
+			"of every encrypted room; an unban does not bring them back."
 	case .RenameMembers:
 		return "Rename people", "Rename people who rank below them, and lock the name."
 	case .ManageMessages:

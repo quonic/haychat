@@ -78,6 +78,22 @@ DATABASE_SERVER_PERMISSIONS_OPEN_SQL ::
 	"ON perm_role.id = perm_holder.role_id WHERE perm_holder.user_id = "
 DATABASE_SERVER_PERMISSIONS_CLOSE_SQL :: ")"
 
+// The account a request acts for: its ID, or NULL while it is banned, so that a banned account
+// holds no permission and no rank and is a member of nothing where a statement asks what it may
+// do. Its requests may still wait in the database queue when the ban goes through, and its roles
+// stay with it. Built as OPEN + the account ID expression + CLOSE.
+//
+// Every fragment about a requester below and in database_room_permissions.odin goes through it.
+// DATABASE_SERVER_PERMISSIONS_* and DATABASE_ACCOUNT_RANK_* do not: they also say what a target
+// holds, which a ban does not change (its rank still protects it from an unban by someone below).
+DATABASE_ACTING_ACCOUNT_OPEN_SQL ::
+	"(SELECT acting.id FROM users acting WHERE acting.banned_at IS NULL AND acting.id = ("
+DATABASE_ACTING_ACCOUNT_CLOSE_SQL :: ")::bigint)"
+
+// The requester ($1) as the account it acts for.
+DATABASE_ACTOR_ACCOUNT_SQL ::
+	DATABASE_ACTING_ACCOUNT_OPEN_SQL + "$1" + DATABASE_ACTING_ACCOUNT_CLOSE_SQL
+
 // The mask of each common.ServerPermission, 1 << its value, as SQL literals.
 DATABASE_PERMISSION_MANAGE_ROOMS_SQL :: "1"
 DATABASE_PERMISSION_MANAGE_ROOM_MEMBERS_SQL :: "2"
@@ -93,7 +109,8 @@ DATABASE_PERMISSION_MANAGE_MESSAGES_SQL :: "512"
 
 // The requester's ($1) effective permissions.
 DATABASE_ACTOR_PERMISSIONS_SQL ::
-	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "$1::bigint" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL
+	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + DATABASE_ACTOR_ACCOUNT_SQL +
+	DATABASE_SERVER_PERMISSIONS_CLOSE_SQL
 
 // Whether the requester ($1) holds ManageRooms / ManageRoomMembers.
 DATABASE_ACTOR_MANAGES_ROOMS_SQL ::
@@ -106,8 +123,8 @@ DATABASE_ACTOR_MANAGES_ROOM_MEMBERS_SQL ::
 // Whether the requester ($1) holds the built-in admin role.
 DATABASE_ACTOR_IS_ADMIN_SQL ::
 	"EXISTS (SELECT 1 FROM user_server_roles admin_holder JOIN server_roles admin_role " +
-	"ON admin_role.id = admin_holder.role_id WHERE admin_holder.user_id = $1::bigint " +
-	"AND admin_role.builtin)"
+	"ON admin_role.id = admin_holder.role_id WHERE admin_holder.user_id = " +
+	DATABASE_ACTOR_ACCOUNT_SQL + " AND admin_role.builtin)"
 
 // Whether the requester ($1) holds ManageRoles.
 DATABASE_ACTOR_MANAGES_ROLES_SQL ::
@@ -125,11 +142,12 @@ DATABASE_ACCOUNT_RANK_CLOSE_SQL :: ")"
 
 // The requester's ($1) rank.
 DATABASE_ACTOR_RANK_SQL ::
-	DATABASE_ACCOUNT_RANK_OPEN_SQL + "$1::bigint" + DATABASE_ACCOUNT_RANK_CLOSE_SQL
+	DATABASE_ACCOUNT_RANK_OPEN_SQL + DATABASE_ACTOR_ACCOUNT_SQL +
+	DATABASE_ACCOUNT_RANK_CLOSE_SQL
 
 // Whether one account outranks another, a scalar boolean: an admin outranks everyone (the
 // guards between admins are the statements' own), anyone else only accounts that rank strictly
-// lower, so nobody outranks itself. Built as
+// lower, so nobody outranks itself, and a banned actor nobody. Built as
 //
 //   DATABASE_OUTRANKS_OPEN_SQL + "<actor's ID>" + DATABASE_OUTRANKS_TARGET_SQL +
 //   "<target's ID>" + DATABASE_OUTRANKS_CLOSE_SQL
@@ -139,8 +157,9 @@ DATABASE_OUTRANKS_OPEN_SQL ::
 	"(SELECT outrank_ranks.actor = 0 OR outrank_ranks.actor < outrank_ranks.target " +
 	"FROM (SELECT " + DATABASE_ACCOUNT_RANK_OPEN_SQL + "outrank_ids.actor_id" +
 	DATABASE_ACCOUNT_RANK_CLOSE_SQL + " AS actor, " + DATABASE_ACCOUNT_RANK_OPEN_SQL +
-	"outrank_ids.target_id" + DATABASE_ACCOUNT_RANK_CLOSE_SQL + " AS target FROM (SELECT ("
-DATABASE_OUTRANKS_TARGET_SQL :: ")::bigint AS actor_id, ("
+	"outrank_ids.target_id" + DATABASE_ACCOUNT_RANK_CLOSE_SQL + " AS target FROM (SELECT " +
+	DATABASE_ACTING_ACCOUNT_OPEN_SQL
+DATABASE_OUTRANKS_TARGET_SQL :: DATABASE_ACTING_ACCOUNT_CLOSE_SQL + " AS actor_id, ("
 DATABASE_OUTRANKS_CLOSE_SQL :: ")::bigint AS target_id) outrank_ids) outrank_ranks)"
 
 // Whether an account has everything a role gives its holders, a scalar boolean (NULL when the
@@ -171,8 +190,8 @@ DATABASE_ROLE_GRANTABLE_OPEN_SQL ::
 	"AND (" + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "grantable_ids.account_id" +
 	DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "grantable_room.id" +
 	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + " & " + DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL +
-	") = 0) FROM (SELECT ("
-DATABASE_ROLE_GRANTABLE_ROLE_SQL :: ")::bigint AS account_id, ("
+	") = 0) FROM (SELECT " + DATABASE_ACTING_ACCOUNT_OPEN_SQL
+DATABASE_ROLE_GRANTABLE_ROLE_SQL :: DATABASE_ACTING_ACCOUNT_CLOSE_SQL + " AS account_id, ("
 DATABASE_ROLE_GRANTABLE_CLOSE_SQL ::
 	")::bigint AS role_id) grantable_ids JOIN server_roles grantable_role " +
 	"ON grantable_role.id = grantable_ids.role_id)"
@@ -275,10 +294,11 @@ DATABASE_SAVE_ROLE_SQL ::
 // ID is the top). One row per role, highest first: outcome, changed (the order did), then the
 // role after the move (DATABASE_ROLE_COLUMNS_SQL order), NULL for a refusal.
 //
-// The other roles keep their order; every role but admin gets a new position. They are numbered
-// from 1, or, while a position in use is in the way, from above the largest one, so that no row
-// ever meets a position another row still has (server_roles_position_unique is checked row by
-// row).
+// The other roles keep their order; every role but admin gets a new position: the lowest run of
+// places in which no role is now, from 1 or from above one of the roles, so that no row ever
+// meets a position another row still has (server_roles_position_unique is checked row by row).
+// SERVER_ROLES_MAX roles leave such a run far below the largest position there may be, wherever
+// SQL put them.
 DATABASE_MOVE_ROLE_SQL ::
 	DATABASE_ROLE_ACTOR_SQL +
 	"roles AS (SELECT id, name, permissions, builtin, position FROM server_roles), " +
@@ -298,8 +318,9 @@ DATABASE_MOVE_ROLE_SQL ::
 	"WHEN (SELECT NOT a.admin AND (m.position <= a.rank OR b.position < a.rank) " +
 	"FROM actor a, roles m, roles b WHERE m.id = $2::bigint AND b.id = $3::bigint) " +
 	"THEN 'role_outranks' ELSE 'applied' END AS outcome), " +
-	"base AS (SELECT CASE WHEN min(position) > count(*) THEN 0 ELSE max(position) END AS base " +
-	"FROM roles WHERE NOT builtin), " +
+	"base AS (SELECT min(b.position) AS base FROM roles b WHERE NOT EXISTS (SELECT 1 " +
+	"FROM roles r WHERE r.position > b.position " +
+	"AND r.position <= b.position + (SELECT count(*) FROM places))), " +
 	"moved AS (UPDATE server_roles SET position = b.base + w.place FROM wanted w, base b, " +
 	"decision d WHERE server_roles.id = w.id AND d.outcome = 'applied' " +
 	"AND EXISTS (SELECT 1 FROM wanted x JOIN places p ON p.id = x.id " +

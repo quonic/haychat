@@ -726,6 +726,72 @@ testRoleHierarchyOnRolesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		}
 	}
 
+	// Positions that SQL wrote far away, up to the largest there may be, are no obstacle.
+	far := [?]string {
+		fmt.tprintf("UPDATE server_roles SET position = 999999999 WHERE id = %d", spares),
+		fmt.tprintf(
+			"UPDATE server_roles SET position = 999999999 WHERE id = %d; " +
+			"UPDATE server_roles SET position = 1000000000 WHERE id = %d",
+			regulars,
+			spares,
+		),
+		"UPDATE server_roles SET position = 1000000000 - id * 3 WHERE NOT builtin",
+		fmt.tprintf(
+			"UPDATE server_roles SET position = 999999990 + id WHERE NOT builtin; " +
+			"UPDATE server_roles SET position = 1 WHERE id = %d",
+			elders,
+		),
+	}
+	for positions in far {
+		databaseHierarchyTestExec(conn, "SAVEPOINT far_positions")
+		databaseHierarchyTestExec(conn, positions)
+		for role in ([?]int{spares, elders, regulars}) {
+			for below in ([?]int{adminRole, keepers, spares}) {
+				if role == below {
+					continue
+				}
+				result := databaseRoleTestMove(conn, admin, role, below, .Applied, positions)
+				place := -1
+				for listed, listIndex in result.roles {
+					if listed.id == below {
+						place = listIndex + 1
+					}
+				}
+				assert(
+					place > 0 && place < len(result.roles) && result.roles[place].id == role,
+					fmt.tprintf("%s: expected %d below %d: %v", positions, role, below, result),
+				)
+			}
+		}
+		databaseHierarchyTestExec(conn, "ROLLBACK TO SAVEPOINT far_positions")
+	}
+	// A new role goes below the lowest one, so there is no place below the largest position. It
+	// is refused with a sentence until a move has numbered the roles again.
+	databaseHierarchyTestExec(
+		conn,
+		fmt.tprintf(
+			"SAVEPOINT far_positions; UPDATE server_roles SET position = 1000000000 " +
+			"WHERE id = %d; SAVEPOINT far_create",
+			spares,
+		),
+	)
+	create := common.DatabaseRoleRequest {
+		action      = .Save,
+		actorUserId = admin,
+		name        = "lowest",
+	}
+	response := databaseExecuteRequest(conn, create)
+	assert(
+		!response.success &&
+		strings.contains(response.message, "There is no place below the lowest role"),
+		fmt.tprintf("expected the sentence, got %v", response),
+	)
+	IPC__database_query_response_deinit(response)
+	databaseHierarchyTestExec(conn, "ROLLBACK TO SAVEPOINT far_create")
+	databaseRoleTestMove(conn, admin, spares, adminRole, .Applied, "the move that renumbers")
+	databaseRoleTestExpect(conn, create, .Applied, "the role after the move")
+	databaseHierarchyTestExec(conn, "ROLLBACK TO SAVEPOINT far_positions")
+
 	// The database keeps two roles from sharing a rank, and the top for admin, for SQL too.
 	probes := [?]string {
 		fmt.tprintf(

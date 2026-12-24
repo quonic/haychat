@@ -44,7 +44,7 @@ DATABASE_ROOM_LOG_LOCK_SQL ::
 	"r.history_visibility::text, COALESCE(r.created_by_user_id, 0)::text, " +
 	"(" + DATABASE_ACTOR_MANAGES_ROOMS_SQL + ")::text, " +
 	"EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id " +
-	"AND rm.user_id = $1::bigint)::text, " +
+	"AND rm.user_id = " + DATABASE_ACTOR_ACCOUNT_SQL + ")::text, " +
 	"((" + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$1" + DATABASE_ROOM_PERMISSIONS_ROOM_SQL +
 	"r.id" + DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + " & " +
 	DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL + ") <> 0)::text " +
@@ -1020,6 +1020,24 @@ databaseRoomLogRemoveBanned :: proc(
 				managerUserIDs = removal.managerUserIDs,
 			},
 		)
+	}
+	// #113: an admin reads in the moderation log which rooms still list the account, whoever
+	// banned it.
+	if len(result.failedRoomIDs) > 0 {
+		failedText := databaseRoomLogIDArray(result.failedRoomIDs[:])
+		defer delete(failedText)
+		noted := databaseRoomLogQuery(
+			conn,
+			DATABASE_MODERATION_BAN_ROOMS_FAILED_SQL,
+			{targetText, failedText},
+		)
+		if noted == nil {
+			return databaseConnectionError(conn), true
+		}
+		defer pg.clear(noted)
+		if pg.result_status(noted) != .Command_OK {
+			return databaseResultError(&noted), true
+		}
 	}
 	return {}, false
 }

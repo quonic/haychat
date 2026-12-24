@@ -48,6 +48,7 @@ HeadlessModerationEntryJSON :: struct {
 	rolesRemoved:      string,
 	placeBefore:       int,
 	placeAfter:        int,
+	roomsFailed:       string,
 }
 
 // moderation_log: a page of the log, newest first; beforeID the cursor it answers (0 for the
@@ -125,6 +126,7 @@ headlessRenderModerationEvent :: proc(
 				rolesRemoved      = entry.rolesRemoved,
 				placeBefore       = entry.placeBefore,
 				placeAfter        = entry.placeAfter,
+				roomsFailed       = entry.roomsFailed,
 			}
 		}
 		line = headlessMarshal(

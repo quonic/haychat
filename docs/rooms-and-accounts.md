@@ -270,7 +270,7 @@ The permissions are fixed in code; there are no custom ones.
 | **Approve sign-ups** | Accept or decline sign-up requests, and see every account | Any role |
 | **Manage roles** | Create, edit, order and delete the roles below one's own, and give them to people who rank below (protocol 46, see [Rank](#rank)) | Any role |
 | **Kick people** | End the sessions of people who rank below (protocol 46) | Any role |
-| **Ban people** | Ban and unban people who rank below, always with a reason for a ban, and see why accounts are banned (protocol 46) | Any role |
+| **Ban people** | Ban and unban people who rank below, always with a reason for a ban, and see why accounts are banned (protocol 46). A ban also takes the person out of every encrypted room, and an unban does not bring them back | Any role |
 | **Rename people** | Rename people who rank below, and lock the name (protocol 46) | Any role |
 | **Manage messages** | Delete the messages of people who rank below, in every room the account is in (protocol 45, see [Deleting other people's messages](#deleting-other-peoples-messages)) | Any role |
 | Manage sign-up | Set the registration mode | The admin role only |
@@ -309,19 +309,24 @@ messages need the permission **and** a rank above the other account's:
   carries no rank of its own; the moderation log keeps both.
 - A person whom the account may not see (it is [restricted](#restricted-accounts)) is refused as
   if they did not exist.
+- A ban also stops what the account had asked for just before, if the server has not done it yet:
+  such a request counts as one from somebody without permissions, without a rank and in no room.
+- One session can kick, ban and unban 30 times a minute in all; the rest is refused ("Too many
+  kicks and bans at once; wait a minute"), so that nobody floods the moderation log.
 
 **Managing roles** without being an admin (**Manage roles**):
 
 - Only roles strictly below one's own rank can be edited, moved, deleted or given, and a role can
   only be moved to a place below one's own rank. A new role starts at the bottom.
-- Only permissions one holds can be put into a role, or taken out of it. Taking one out is limited
-  too, because it is a change that the person could not undo: they could not put it back.
+- Only permissions one holds can be put into a role, or taken out of it. So taking a permission out
+  of a role needs holding it, because the person could not put it back, while taking a whole role
+  away from somebody needs only the rank.
 - An edit or a delete that would change what somebody of the same or a higher rank may do is
   refused ("This would change what someone who does not rank below you may do"). That happens when
   they hold the low role as well. An admin does it, or the role is taken from them first.
 - A role can only be given by someone who has everything it gives: its server permissions, what it
   is granted in each room, and, for a [Role room](#room-permissions) it opens, membership there or
-  Manage members. Taking a role away needs no more than the rank.
+  Manage members.
 - Nobody changes their own roles, neither up nor down.
 - Room permissions keep their own rule (nobody grants a room permission they do not hold there) and
   are not limited by rank.
@@ -344,6 +349,13 @@ creating, editing, moving, deleting and giving roles, by admins and by everyone 
   later. The entries hold no message text, invite codes or keys.
 - Admins read it in Server settings → **Moderation log**, newest first. Nobody else can. Holders of
   Ban people see each ban's reason, when it was made and by whom in the list of accounts.
+- A ban's entry names the encrypted rooms that could not be changed and still list the account, so
+  an admin sees them also when somebody else made the ban. It stays as it was: banning the account
+  again retries those rooms and writes a new entry, which names what is left.
+- Becoming an admin with `HAYCHAT_ADMIN_PUBLIC_KEY` is logged once, when the key claims an account
+  without a key that holds the admin role, with "an operator" as who did it. The roles that an
+  invite code gives a new account are not logged; the list of invite codes shows who made the code
+  and what it gives.
 - It is kept for good: nothing deletes entries, like the log of [removed files](#moderation).
 - What an operator changes with SQL is not in it, unless a helper from `deploy/sql` made the change
   (`make-admin.sql` and `set-restricted.sql` write their entry, with "an operator" as who did it);
@@ -655,7 +667,8 @@ every request in the statement that makes the change
 - They can delete only the messages of people who [rank](#rank) below them, and their own; not
   those of an admin or of someone of the same rank (protocol 46; before it, only admins' messages
   were out of reach). The rank that counts is the one at the time of the delete. For **Manage
-  messages** granted in a room it is still the rank on the server.
+  messages** granted in a room it is still the rank on the server, so holders of the same role can
+  no longer delete each other's messages through such a grant.
 - The permission covers nothing else: no editing, no direct messages, and no removing a single
   file from a message that stays (**Remove attachment…** is for admins only).
 - Everyone who could read the message sees "Removed by the server". Nobody is told who removed

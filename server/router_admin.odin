@@ -4,6 +4,7 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
+import "core:time"
 
 // Admin actions on accounts (protocol 14): ClientAdminSetRole, ClientAdminRenameUser,
 // ClientAdminKickUser and ClientAdminBanUser, and the banned sign-in. Each request is checked
@@ -166,6 +167,9 @@ MainRouterState_handleClientAdminKickUser :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
+	if !MainRouterState_allowAdminRemoval(pm, state, peerID) {
+		return
+	}
 	MainRouterState_enqueueAdminUserAction(
 		pm,
 		state,
@@ -191,6 +195,9 @@ MainRouterState_handleClientAdminBanUser :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
+	if !MainRouterState_allowAdminRemoval(pm, state, peerID) {
+		return
+	}
 	// Whether a ban needs a reason depends on the requester's role, which the statement knows.
 	// An unban's is only written to the moderation log.
 	MainRouterState_enqueueAdminUserAction(
@@ -202,6 +209,39 @@ MainRouterState_handleClientAdminBanUser :: proc(
 		req.banned,
 		reason = common.adminReasonNormalized(req.reason),
 	)
+}
+
+// Every kick and every ban writes to the moderation log, also when it changes nothing, so a
+// session may ask for only so many. False when the minute's are used up, and refused.
+@(private = "file")
+MainRouterState_allowAdminRemoval :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+) -> bool {
+	session, ok := &state.peerSessions[peerID]
+	if !ok || !session.isAuthenticated {
+		return true // MainRouterState_enqueueAdminUserAction refuses it by name.
+	}
+	if MainRouterState_takeAdminRemoval(session, time.tick_now()) {
+		return true
+	}
+	MainRouterState_sendProtocolError(pm, state, peerID, common.ADMIN_REMOVALS_LIMIT_MESSAGE)
+	return false
+}
+
+// Counts one kick, ban or unban against session's limit at now.
+MainRouterState_takeAdminRemoval :: proc(session: ^RouterPeerSession, now: time.Tick) -> bool {
+	if session.adminRemovals == 0 ||
+	   time.tick_diff(session.adminRemovalWindow, now) >= time.Minute {
+		session.adminRemovalWindow = now
+		session.adminRemovals = 0
+	}
+	if session.adminRemovals >= common.ADMIN_REMOVALS_PER_MINUTE {
+		return false
+	}
+	session.adminRemovals += 1
+	return true
 }
 
 // The sentence for a refused admin action.

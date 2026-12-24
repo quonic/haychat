@@ -45,10 +45,21 @@ DATABASE_MODERATION_LOG_SQL ::
 	"COALESCE(l.actor_user_id, 0)::text, l.actor_name, COALESCE(l.target_user_id, 0)::text, " +
 	"l.target_name, COALESCE(l.role_id, 0)::text, l.role_name, l.new_name, " +
 	"l.name_locked::text, l.reason, l.permissions_before::text, l.permissions_after::text, " +
-	"l.roles_added, l.roles_removed, l.place_before::text, l.place_after::text " +
+	"l.roles_added, l.roles_removed, l.place_before::text, l.place_after::text, " +
+	"l.rooms_failed " +
 	"FROM actor a LEFT JOIN LATERAL (SELECT * FROM moderation_log x " +
 	"WHERE a.ok AND ($2::bigint = 0 OR x.id < $2::bigint) ORDER BY x.id DESC " +
 	"LIMIT $3::integer) l ON true ORDER BY l.id DESC NULLS LAST"
+
+// Adds the encrypted rooms $2 (bigint array) that still list the banned account $1, by the names
+// they have, to the newest entry of its ban, if it has one. The ban's statement cannot know them:
+// databaseRoomLogRemoveBanned runs this after it, in its transaction.
+DATABASE_MODERATION_BAN_ROOMS_FAILED_SQL ::
+	"UPDATE moderation_log l SET rooms_failed = (SELECT COALESCE(string_agg(r.name, ', ' " +
+	"ORDER BY r.id), '') FROM rooms r WHERE r.id = ANY($2::bigint[])) WHERE l.id = (" +
+	"SELECT x.id FROM moderation_log x JOIN users u ON u.id = x.target_user_id " +
+	"WHERE x.target_user_id = $1::bigint AND x.action = " + DATABASE_MODERATION_BAN_SQL +
+	" AND x.created_at >= u.banned_at ORDER BY x.id DESC LIMIT 1)"
 
 // The banned accounts the requester ($1) may see, for a holder of BanMembers: at most $2, the
 // newest ban first. Who banned the account is the newest Ban entry since banned_at (a second ban
@@ -169,5 +180,6 @@ databaseGetModerationLogEntry :: proc(
 		rolesRemoved = databaseGetText(result, row, 16),
 		placeBefore = databaseGetIntOrZero(result, row, 17),
 		placeAfter = databaseGetIntOrZero(result, row, 18),
+		roomsFailed = databaseGetText(result, row, 19),
 	}
 }

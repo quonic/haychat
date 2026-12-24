@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 // Router tests for the admin actions (router_admin.odin, protocol 14) and room types. They
 // reuse the harnesses of router_test.odin and router_voice_test.odin, with stubbed database
@@ -708,6 +709,73 @@ testMainRouterAdminReasonsAreNormalized :: proc(t: ^testing.T) {
 			RouterVoiceTestDrain_deinit(&drain)
 		}
 	}
+}
+
+// Protocol 46 (#113): a session may ask for ADMIN_REMOVALS_PER_MINUTE kicks, bans and unbans a
+// minute, all counted together, and the next one never reaches the database. Another session has
+// its own, and what else an admin does is not counted.
+@(test)
+testMainRouterLimitsKicksAndBans :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := routerAdminTestClients()
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+	peers := [1]RouterTestPeer{{peerID = 1, transport = &clients[0].transport}}
+
+	Request :: struct {
+		messageType: common.MessageType,
+		payload:     any,
+	}
+	requests := [3]Request {
+		{
+			.ClientAdminKickUser,
+			common.ClientAdminKickUserPayload{userId = ROUTER_ADMIN_TEST_TARGET},
+		},
+		{
+			.ClientAdminBanUser,
+			common.ClientAdminBanUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, banned = true},
+		},
+		{.ClientAdminBanUser, common.ClientAdminBanUserPayload{userId = ROUTER_ADMIN_TEST_TARGET}},
+	}
+	for index in 0 ..< common.ADMIN_REMOVALS_PER_MINUTE {
+		request := requests[index % len(requests)]
+		query, _ := routerAdminTestSend(&h, &clients[0], request.messageType, request.payload)
+		IPC__database_query_request_deinit(query.request)
+	}
+	for request in requests {
+		routerTestSendSealed(
+			&h,
+			&clients[0].transport,
+			1,
+			request.messageType,
+			request.payload,
+		)
+		routerTestExpectProtocolError(&h, peers[:], common.ADMIN_REMOVALS_LIMIT_MESSAGE)
+		routerTestExpectNoDatabaseQuery(&h, "expected the request over the limit refused")
+	}
+	rename, _ := routerAdminTestSend(
+		&h,
+		&clients[0],
+		.ClientAdminRenameUser,
+		common.ClientAdminRenameUserPayload{userId = ROUTER_ADMIN_TEST_TARGET, nickname = "bobby"},
+	)
+	IPC__database_query_request_deinit(rename.request)
+	other, _ := routerAdminTestSend(&h, &clients[1], .ClientAdminKickUser, requests[0].payload)
+	IPC__database_query_request_deinit(other.request)
+
+	// The minute after starts the count again.
+	session := &h.state.peerSessions[1]
+	session.adminRemovalWindow._nsec -= i64(time.Minute)
+	again, _ := routerAdminTestSend(&h, &clients[0], .ClientAdminKickUser, requests[0].payload)
+	IPC__database_query_request_deinit(again.request)
+	assert(
+		h.state.peerSessions[1].adminRemovals == 1,
+		fmt.tprintf("expected 1 counted, got %d", h.state.peerSessions[1].adminRemovals),
+	)
 }
 
 // Protocol 46 (#113): a moderator's ban. The account that asked hears nothing about the

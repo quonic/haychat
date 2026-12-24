@@ -237,8 +237,11 @@ testServerPermissionBitsMatchTheEnum :: proc(t: ^testing.T) {
 		"expected an account without roles to rank below every role in SQL too",
 	)
 	assert(
-		strings.contains(DATABASE_ACTOR_MANAGES_ROOMS_SQL, "perm_holder.user_id = $1::bigint"),
-		"expected the room management check to read the requester",
+		strings.contains(
+			DATABASE_ACTOR_MANAGES_ROOMS_SQL,
+			"perm_holder.user_id = " + DATABASE_ACTOR_ACCOUNT_SQL,
+		),
+		"expected the room management check to read the requester, and nobody once banned",
 	)
 }
 

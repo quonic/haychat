@@ -1602,8 +1602,8 @@ DATABASE_REMOVAL_KINDS_CHECKS ::
 //
 // - The roles are numbered again in the order they were shown in (position, then ID): admin 0,
 //   the others 1, 2, 3, ... server_roles_position_unique keeps two roles from sharing a rank,
-//   and server_roles_position_admin keeps 0, and only 0, for admin (and leaves room above the
-//   largest position for the statements that number roles again).
+//   and server_roles_position_admin keeps 0, and only 0, for admin, and the others within a
+//   billion.
 // - A role inserted without a position goes below every other
 //   (haychat_next_role_position), so SQL that names no position still works.
 // - ManageRoles, KickMembers, BanMembers and RenameMembers (bits 4, 6, 7 and 8, 464) were
@@ -1624,8 +1624,12 @@ DATABASE_MIGRATION_25_ROLE_HIERARCHY_SQL ::
 	"ELSE r.permissions & ~(464::bigint) END FROM (SELECT id, CASE WHEN builtin THEN 0 " +
 	"ELSE row_number() OVER (PARTITION BY builtin ORDER BY position, id) END AS place " +
 	"FROM server_roles) o WHERE o.id = r.id; " +
-	"CREATE FUNCTION haychat_next_role_position() RETURNS INTEGER LANGUAGE sql VOLATILE " +
-	"AS $$ SELECT COALESCE(max(position), 0) + 1 FROM server_roles $$; " +
+	"CREATE FUNCTION haychat_next_role_position() RETURNS INTEGER LANGUAGE plpgsql VOLATILE " +
+	"AS $$ DECLARE lowest INTEGER; BEGIN " +
+	"SELECT COALESCE(max(position), 0) INTO lowest FROM server_roles; " +
+	"IF lowest >= 1000000000 THEN RAISE EXCEPTION 'There is no place below the lowest role, " +
+	"whose position was written in SQL: give it a smaller one'; END IF; " +
+	"RETURN lowest + 1; END $$; " +
 	"ALTER TABLE server_roles ALTER COLUMN position SET DEFAULT haychat_next_role_position(), " +
 	"ADD CONSTRAINT server_roles_position_unique UNIQUE (position), " +
 	"ADD CONSTRAINT server_roles_position_admin " +
@@ -1649,6 +1653,7 @@ DATABASE_MIGRATION_25_ROLE_HIERARCHY_SQL ::
 	"roles_removed TEXT NOT NULL DEFAULT '', " +
 	"place_before INTEGER NOT NULL DEFAULT 0, " +
 	"place_after INTEGER NOT NULL DEFAULT 0, " +
+	"rooms_failed TEXT NOT NULL DEFAULT '', " +
 	"CONSTRAINT moderation_log_action_check CHECK (action > 0), " +
 	"CONSTRAINT moderation_log_subject_check " +
 	"CHECK (target_user_id IS NOT NULL OR role_id IS NOT NULL)); " +
@@ -1665,12 +1670,12 @@ DATABASE_ROLE_HIERARCHY_CHECKS ::
 	"('server roles position default', EXISTS (SELECT 1 FROM information_schema.columns " +
 	"WHERE table_schema = current_schema() AND table_name = 'server_roles' " +
 	"AND column_name = 'position' AND column_default LIKE '%haychat_next_role_position()%')), " +
-	"('moderation_log columns', (SELECT count(*) = 18 FROM information_schema.columns " +
+	"('moderation_log columns', (SELECT count(*) = 19 FROM information_schema.columns " +
 	"WHERE table_schema = current_schema() AND table_name = 'moderation_log' " +
 	"AND column_name IN ('id', 'created_at', 'action', 'actor_user_id', 'actor_name', " +
 	"'target_user_id', 'target_name', 'role_id', 'role_name', 'new_name', 'name_locked', " +
 	"'reason', 'permissions_before', 'permissions_after', 'roles_added', 'roles_removed', " +
-	"'place_before', 'place_after'))), " +
+	"'place_before', 'place_after', 'rooms_failed'))), " +
 	"('moderation_log primary key', EXISTS (SELECT 1 FROM pg_constraint " +
 	"WHERE conrelid = to_regclass('moderation_log') AND contype = 'p')), " +
 	"('moderation_log checks', (SELECT count(*) = 2 FROM pg_constraint " +

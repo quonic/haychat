@@ -531,6 +531,11 @@ moderationLogDetails :: proc(
 	if len(entry.reason) > 0 {
 		line(&details, "Reason", entry.reason)
 	}
+	if len(entry.roomsFailed) > 0 {
+		// Who banned the account may be no admin, and was told that an admin has to look.
+		line(&details, "Encrypted rooms that still listed them", entry.roomsFailed)
+		append(&details, "Ban them again to take them out of these rooms.")
+	}
 	return details[:]
 }
 

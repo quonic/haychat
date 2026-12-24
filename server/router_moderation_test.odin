@@ -82,6 +82,7 @@ testMainRouterModerationLogAnswersWhoAsked :: proc(t: ^testing.T) {
 			targetUserId = 43,
 			targetName = strings.clone("bob"),
 			reason = strings.clone("spam"),
+			roomsFailed = strings.clone("vault"),
 		},
 	)
 	moderationRouterTestAnswer(&h, query, result)
@@ -101,6 +102,7 @@ testMainRouterModerationLogAnswersWhoAsked :: proc(t: ^testing.T) {
 		page.entries[0].id == 89 &&
 		page.entries[0].actorName == "mia" &&
 		page.entries[0].reason == "spam" &&
+		page.entries[0].roomsFailed == "vault" &&
 		len(drain.packets) == 1,
 		fmt.tprintf("expected the page for alice alone, got %v", page),
 	)

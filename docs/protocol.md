@@ -611,6 +611,11 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
 - **Reasons** are at most 256 bytes without control characters (`common.adminReasonIsValid`); the
   server trims them, and one of only spaces and invisible characters is empty
   (`common.adminReasonNormalized`). An unban carries one too; it is only logged.
+- **Limits.** Kicks, bans and unbans count together, `common.ADMIN_REMOVALS_PER_MINUTE` (30) a
+  minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
+  A requester who is banned while a request waits in the server's queue holds no permission and no
+  rank and is in no room for the statement that carries it out, which refuses the change like one
+  from an account that never had them.
 - **Roles.** `ClientAdminSaveRole` creates a role below every other and never moves one.
   `ClientAdminMoveRole{roleId, belowRoleId}` puts a role just below another (the ID of `admin`: at
   the top), answered by `ServerAdminActionResult{MoveRole, roleId}`; a move that changes the order
@@ -627,14 +632,18 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
 - **Encrypted rooms.** A ban by a holder of BanMembers writes the server's Remove and RemoveManager
   entries like an admin's (protocols [32](#bans-and-encrypted-rooms-protocol-32) and
   [33](#bans-and-log-managers-protocol-33)). `ServerAdminActionResult.failedRoomIds` and the rooms
-  in its message are sent only to a requester who holds ManageRoomMembers.
+  in its message are sent only to a requester who holds ManageRoomMembers; admins read the rooms'
+  names in the ban's moderation log entry, whoever made the ban.
 - **Moderation log.** `ClientAdminListModerationLog{beforeId}` (admins; 0 for the newest page,
   otherwise the oldest entry ID held) is answered by
   `ServerAdminModerationLog{beforeId, entries, hasMore}`, at most 50 entries newest first.
   `ModerationLogEntry{id, action, createdAt, actorUserId, actorName, targetUserId, targetName,
   roleId, roleName, newName, nameLocked, reason, permissionsBefore, permissionsAfter, rolesAdded,
-  rolesRemoved, placeBefore, placeAfter}`: `actorUserId` is 0 for an operator's SQL helper, and a
-  field that the action has no use for is empty. `ModerationAction` is pinned: GrantAdmin 1,
+  rolesRemoved, placeBefore, placeAfter, roomsFailed}`: `actorUserId` is 0 for an operator's SQL
+  helper and for the admin role claimed with `HAYCHAT_ADMIN_PUBLIC_KEY` (GrantAdmin, with that as
+  its reason), `roomsFailed` holds the names of the encrypted rooms that a ban could not change and
+  that still listed the account, and a field that the action has no use for is empty.
+  `ModerationAction` is pinned: GrantAdmin 1,
   RevokeAdmin 2, Rename 3, Kick 4, Ban 5, Unban 6, Restrict 7, Unrestrict 8, CreateRole 9, EditRole
   10, DeleteRole 11, MoveRole 12, SetRoles 13; a client shows a newer value neutrally.
 - **Bans.** `ClientAdminListBans{}` (BanMembers) is answered by `ServerAdminBans{bans, hasMore}`,
