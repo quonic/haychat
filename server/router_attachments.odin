@@ -4,7 +4,6 @@ import "../common"
 import "core:crypto"
 import "core:encoding/cbor"
 import "core:fmt"
-import "core:sync"
 import "core:time"
 
 // Attachment transfers in the router (protocol 26, attachments plan F1, D5-D9, D17). The router
@@ -319,6 +318,10 @@ attachmentSend :: proc(
 	}
 }
 
+// Every request to the storage worker goes this way. It is addressed to the worker's queue, by
+// the command's type, and not to the endpoint its thread registers: the queue is there from the
+// server's start and outlives the thread. So an order waits when the thread is not up yet or is
+// being restarted, and the ones to delete files are never lost while the server runs (#337).
 attachmentStorageSend :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -326,16 +329,21 @@ attachmentStorageSend :: proc(
 	pending: AttachmentPendingStorage,
 	answered := true,
 ) {
-	requestID: u64 = 0
+	command := StorageCommand{request = request}
+	pending := pending
 	if answered {
-		requestID = MainRouterState_generateRequestID(state)
-		state.attachments.pending[requestID] = pending
+		command.requestId = MainRouterState_generateRequestID(state)
 	}
-	IPC_Server_send(
-		&pm.config.storageSocket,
-		pm.config.storageFd,
-		StorageCommand{requestId = requestID, request = request},
-	)
+	if IPC_Client_send(pm.config.mainFd, command) != nil {
+		// Not in a running server, whose own endpoint is made before any thread.
+		fmt.eprintfln("[Attachments] A storage request could not be queued: %v", pending.kind)
+		StorageRequest_deinit(request)
+		AttachmentPendingStorage_deinit(&pending)
+		return
+	}
+	if answered {
+		state.attachments.pending[command.requestId] = pending
+	}
 }
 
 attachmentDatabaseSend :: proc(
@@ -1950,8 +1958,8 @@ MainRouterState_attachmentsTick :: proc(
 	if state.databaseDisconnected {
 		return
 	}
-	// The storage thread registers its IPC endpoint as it starts; the scan waits for it.
-	if !attachments.scanStarted && sync.atomic_load(&pm.config.storageFd) != 0 {
+	// Before the sweep: the scan then lists its files first, and scanSwept tells them apart.
+	if !attachments.scanStarted {
 		attachments.scanStarted = true
 		attachments.scanPending = true
 		attachmentStorageSend(pm, state, StorageScan{}, AttachmentPendingStorage{kind = .Scan})
