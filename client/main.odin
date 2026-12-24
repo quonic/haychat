@@ -402,14 +402,18 @@ init :: proc(
 }
 
 // Builds a short server label from the first letter of each word, or the first two characters
-// of a single-word name. The result is always heap allocated.
+// of a single-word name: as many as a short label may have (validateServerSettings). The result is
+// always heap allocated.
 getShortServerName :: proc(serverName: string, allocator := context.allocator) -> string {
 	builder := strings.builder_make(allocator)
 	wordCount := 0
 	remaining := serverName
 	for word in strings.fields_iterator(&remaining) {
 		wordCount += 1
-		if firstRune, ok := strings.substring(word, 0, 1); ok {
+		firstRune, ok := strings.substring(word, 0, 1)
+		if ok &&
+		   wordCount <= SERVER_SHORT_LABEL_MAX_RUNES &&
+		   strings.builder_len(builder) + len(firstRune) <= SERVER_SHORT_LABEL_MAX_BYTES {
 			strings.write_string(&builder, firstRune)
 		}
 	}

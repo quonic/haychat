@@ -1,5 +1,6 @@
 package ui
 
+import "core:math"
 import SDL "vendor:sdl3"
 
 SCROLL_WHEEL_STEP :: 48 // Logical points per wheel notch
@@ -194,8 +195,10 @@ scrollThumbRect :: proc(ctx: ^Context, scroll: ^ScrollState, r: Rect) -> (Rect, 
 }
 
 // Begins a scrolling region over r whose content is contentH pixels tall. Returns the offset
-// to subtract from content positions. Areas that follow the bottom pass their items (see
-// scrollResolve). Every scrollBegin must be matched by scrollEnd.
+// to subtract from content positions, in whole pixels: a touchpad scrolls by fractions, and lines
+// that lie on different fractions of a pixel would each jump to the next one at another moment.
+// Areas that follow the bottom pass their items (see scrollResolve). Every scrollBegin must be
+// matched by scrollEnd.
 scrollBegin :: proc(
 	ctx: ^Context,
 	id: ID,
@@ -236,7 +239,7 @@ scrollBegin :: proc(
 	}
 
 	pushClip(ctx, r)
-	return scroll.offset
+	return math.round(scroll.offset)
 }
 
 scrollEnd :: proc(ctx: ^Context, id: ID, r: Rect) {
