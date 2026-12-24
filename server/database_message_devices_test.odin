@@ -980,9 +980,27 @@ testMessageSignerVerdictsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		roomID = roomID * 10 + int(digit - '0')
 	}
 
-	// What becomes of a room message, a plaintext direct message and, when to names recipients, a
-	// sealed one with this signer. The signatures are the router's to check, not the database's,
-	// but for the sealed one's.
+	// What becomes of a room message with this signer. Its signature is the router's to check, not
+	// the database's.
+	roomVerdict :: proc(
+		world: World,
+		roomID: int,
+		alice: Account,
+		device: Device,
+		signer: common.MessageSigner,
+	) -> common.MessageSignerVerdict {
+		request := databaseTestPlainRoomPost(roomID, alice.id, "who signs?")
+		request.clientMessageId = nextID(world)
+		request.deviceKey = device.key.device
+		request.signer = signer
+		response := databaseExecuteRequest(world.conn, request)
+		defer IPC__database_query_response_deinit(response)
+		posted, ok := response.result.(common.DatabasePostRoomChatMessageResult)
+		assert(response.success && ok, response.message)
+		return posted.storedMessage.id > 0 ? .Known : posted.signer
+	}
+	// The same, and of a plaintext direct message and, when to names recipients, a sealed one,
+	// whose signature the database does check.
 	verdicts :: proc(
 		world: World,
 		roomID: int,
@@ -992,15 +1010,7 @@ testMessageSignerVerdictsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		to: []To,
 	) -> string {
 		signer := common.MessageSigningKey_signer(signingKey(alice, device))
-		roomRequest := databaseTestPlainRoomPost(roomID, alice.id, "who signs?")
-		roomRequest.clientMessageId = nextID(world)
-		roomRequest.deviceKey = device.key.device
-		roomRequest.signer = signer
-		response := databaseExecuteRequest(world.conn, roomRequest)
-		defer IPC__database_query_response_deinit(response)
-		posted, ok := response.result.(common.DatabasePostRoomChatMessageResult)
-		assert(response.success && ok, response.message)
-
+		posted := roomVerdict(world, roomID, alice, device, signer)
 		direct := databaseExecuteRequest(
 			world.conn,
 			common.DatabasePostDirectMessageRequest {
@@ -1018,7 +1028,7 @@ testMessageSignerVerdictsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		assert(direct.success && sentOK, direct.message)
 		return fmt.tprintf(
 			"%v %v %v",
-			posted.storedMessage.id > 0 ? common.MessageSignerVerdict.Known : posted.signer,
+			posted,
 			sent.outcome,
 			len(to) > 0 ? post(world, alice, device, bob, to).outcome : sent.outcome,
 		)
@@ -1090,6 +1100,33 @@ testMessageSignerVerdictsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		verdicts(world, roomID, alice, phone, bob, first[:]),
 	)
 
+	// A list that the server lacks, of an account that has lists: alone, and before and after one
+	// that it has.
+	missing := alice
+	missing.entries = slice.clone_to_dynamic(alice.entries[:], context.temp_allocator)
+	addDevice(world, &missing, stored = false)
+	expect(
+		"an unknown list of an account with lists",
+		UNKNOWN,
+		verdicts(world, roomID, missing, desk, bob, first[:]),
+	)
+	known := listNames(alice).names[0]
+	lowest: common.DeviceListName
+	highest := lowest
+	for &value in highest {
+		value = 0xff
+	}
+	for names in ([?][2]common.DeviceListName{{lowest, known}, {known, highest}}) {
+		both := common.DeviceListNames{count = 2}
+		both.names[0], both.names[1] = names[0], names[1]
+		signer := common.makeMessageSigner(common.deviceTag(desk.key.device), both)
+		verdict := roomVerdict(world, roomID, alice, desk, signer)
+		assert(
+			verdict == .UnknownList,
+			fmt.tprintf("%x: expected the unknown list found, got %v", names, verdict),
+		)
+	}
+
 	// Changes ask the same, after everything that they say about the message itself.
 	message := post(world, alice, desk, bob, first[:])
 	expectPosted(message, .Stored, "the message to change")
@@ -1098,6 +1135,12 @@ testMessageSignerVerdictsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(
 		editDirect(world, before, desk, bob, message, first[:]).outcome == .UnknownDeviceList,
 		"expected an edit without the lists refused",
+	)
+	ahead := common.MessageSigningKey_signer(signingKey(missing, desk))
+	assert(
+		editDirect(world, missing, desk, bob, message, first[:]).outcome == .UnknownDeviceList &&
+		deleteDirect(world, alice, desk, bob, message, ahead) == .UnknownDeviceList,
+		"expected an edit and a delete with a list that the server lacks refused",
 	)
 	assert(
 		editDirect(world, alice, phone, bob, message, first[:]).outcome == .DeviceRefused,
@@ -1302,7 +1345,247 @@ testRoomMessageSignersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 }
 
-// The same in an encrypted room, whose members read it by a sync.
+// Of a deleted message the server has no signature any more, and the reporter brings the evidence.
+// It has to be signed by the device that signed the original, or the edit, which the tombstone
+// says: whoever has the key of a removed device must not make up what a deleted message said.
+@(test)
+testReportsOfDeletedMessagesNeedTheirDeviceAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	world := testWorld(t, "tombstone_signers")
+	alice, desk := newAccount(world, "ts-alice")
+	phone := addDevice(world, &alice)
+	before := alice
+	bob, _ := newAccount(world, "ts-bob")
+	ROOM :: 503
+	devicesTestExec(
+		world.conn,
+		"INSERT INTO rooms (id, name, access) VALUES (%d, 'gone', 1)",
+		ROOM,
+	)
+	devicesTestExec(
+		world.conn,
+		"INSERT INTO room_members (room_id, user_id, joined_at) " +
+		"VALUES (%d, %d, now() - interval '1 hour'), (%[0]d, %d, now() - interval '1 hour')",
+		ROOM,
+		alice.id,
+		bob.id,
+	)
+
+	// A version of a message: the original, or an edit when id is another than original's.
+	Version :: struct {
+		kind:         common.MessageEditsKind,
+		messageID:    int,
+		original, id: common.ClientMessageID,
+	}
+	sign :: proc(
+		world: World,
+		version: Version,
+		alice, bob: Account,
+		content: string,
+		key: common.SigningKey,
+	) -> common.SignatureBytes {
+		signature: common.SignatureBytes
+		ok: bool
+		if version.id != version.original {
+			fields := common.MessageChangeFields {
+				serverIdentityPublicKey = world.serverKey,
+				conversationID          = version.kind == .Room ? ROOM : bob.id,
+				senderUserID            = alice.id,
+				original                = version.original,
+				edit                    = version.id,
+			}
+			if version.kind == .Room {
+				signature, ok = common.signRoomMessageEdit(fields, content, key)
+			} else {
+				signature, ok = common.signDirectMessageEdit(fields, content, key)
+			}
+		} else if version.kind == .Room {
+			signature, ok = common.signPlaintextRoomMessage(
+				common.PlaintextRoomMessageFields {
+					serverIdentityPublicKey = world.serverKey,
+					roomID = ROOM,
+					senderUserID = alice.id,
+					clientMessageID = version.id,
+				},
+				content,
+				key,
+			)
+		} else {
+			signature, ok = common.signPlaintextDirectMessage(
+				common.PlaintextDirectMessageFields {
+					serverIdentityPublicKey = world.serverKey,
+					senderUserID = alice.id,
+					recipientUserID = bob.id,
+					clientMessageID = version.id,
+				},
+				content,
+				key,
+			)
+		}
+		assert(ok, "expected the version signed")
+		return signature
+	}
+	write :: proc(
+		world: World,
+		kind: common.MessageEditsKind,
+		alice, bob: Account,
+		device: Device,
+	) -> Version {
+		id := nextID(world)
+		version := Version{kind, 0, id, id}
+		key := signingKey(alice, device)
+		signature := sign(world, version, alice, bob, "said", key)
+		request: common.DatabaseQueryRequest
+		if kind == .Room {
+			post := databaseTestPlainRoomPost(ROOM, alice.id, "said")
+			post.clientMessageId, post.signature = id, signature
+			post.deviceKey, post.signer =
+				device.key.device, common.MessageSigningKey_signer(key)
+			request = post
+		} else {
+			request = common.DatabasePostDirectMessageRequest {
+				senderId        = alice.id,
+				recipientId     = bob.id,
+				content         = "said",
+				clientMessageId = id,
+				signature       = signature,
+				deviceKey       = device.key.device,
+				signer          = common.MessageSigningKey_signer(key),
+			}
+		}
+		response := databaseExecuteRequest(world.conn, request)
+		defer IPC__database_query_response_deinit(response)
+		#partial switch posted in response.result {
+		case common.DatabasePostRoomChatMessageResult:
+			version.messageID = posted.storedMessage.id
+		case common.DatabasePostDirectMessageResult:
+			version.messageID = posted.storedMessage.id
+		}
+		assert(version.messageID > 0, fmt.tprintf("expected it stored: %s", response.message))
+		return version
+	}
+	// An edit when content is not empty, else the delete.
+	change :: proc(
+		world: World,
+		original: Version,
+		alice, bob: Account,
+		device: Device,
+		content := "",
+	) -> Version {
+		key := signingKey(alice, device)
+		version := original
+		request := common.DatabaseMessageChangeRequest {
+			action                  = original.kind == .Room ? .DeleteRoom : .DeleteDirect,
+			actorUserId             = alice.id,
+			roomId                  = original.kind == .Room ? ROOM : 0,
+			peerUserId              = original.kind == .Room ? 0 : bob.id,
+			messageId               = original.messageID,
+			originalClientMessageId = original.id,
+			signature               = DATABASE_TEST_SIGNATURE,
+			deviceKey               = device.key.device,
+			signer                  = common.MessageSigningKey_signer(key),
+		}
+		if content != "" {
+			version.id = nextID(world)
+			request.action = original.kind == .Room ? .EditRoom : .EditDirect
+			request.clientMessageId, request.content = version.id, content
+			request.signature = sign(world, version, alice, bob, content, key)
+		}
+		response := databaseExecuteRequest(world.conn, request)
+		defer IPC__database_query_response_deinit(response)
+		result, ok := response.result.(common.DatabaseMessageChangeResult)
+		assert(
+			response.success && ok && result.outcome == .Applied,
+			fmt.tprintf("expected %v applied: %s %v", request.action, response.message, result),
+		)
+		return version
+	}
+	// Bob reports the version with what key signed as its evidence.
+	report :: proc(
+		world: World,
+		what: string,
+		version: Version,
+		alice, bob: Account,
+		content: string,
+		key: common.SigningKey,
+		expected: common.MessageReportStatus,
+		loc := #caller_location,
+	) {
+		request := common.DatabaseReportMessageRequest {
+			reporterId              = bob.id,
+			kind                    = version.kind,
+			conversationId          = version.kind == .Room ? ROOM : alice.id,
+			messageId               = version.messageID,
+			originalClientMessageId = version.original,
+			clientMessageId         = version.id,
+			content                 = content,
+			signature               = sign(world, version, alice, bob, content, key),
+			serverIdentityPublicKey = world.serverKey,
+		}
+		if device, isDevice := key.(common.MessageSigningKey); isDevice {
+			request.signer = common.MessageSigningKey_signer(device)
+		}
+		response := databaseExecuteRequest(world.conn, request)
+		defer IPC__database_query_response_deinit(response)
+		filed, ok := response.result.(common.DatabaseReportMessageResult)
+		assert(response.success && ok, response.message, loc)
+		assert(
+			filed.status == expected,
+			fmt.tprintf("%v, %s: expected %v, got %v", version.kind, what, expected, filed.status),
+			loc,
+		)
+	}
+
+	Kinds :: [2]common.MessageEditsKind{.Room, .Direct}
+	Deleted :: struct {
+		original, edit, old, earlier: Version,
+	}
+	deleted: [2]Deleted
+	for kind, index in Kinds {
+		it := &deleted[index]
+		it.original = write(world, kind, alice, bob, desk)
+		it.edit = change(world, it.original, alice, bob, phone, "corrected")
+		it.old = write(world, kind, alice, bob, desk)
+		it.earlier = write(world, kind, alice, bob, desk)
+		// One from before protocol 54, which the account key signed without a signer.
+		devicesTestExec(
+			world.conn,
+			"UPDATE %s SET signer = NULL WHERE id = %d",
+			kind == .Room ? "chat_messages" : "direct_messages",
+			it.old.messageID,
+		)
+	}
+	removeDevice(world, &alice, phone)
+	account := common.SigningKey(alice.key.private)
+	stolen := common.SigningKey(signingKey(before, phone))
+	genuine := common.SigningKey(signingKey(before, desk))
+	for kind, index in Kinds {
+		it := &deleted[index]
+		for version in ([?]Version{it.original, it.old, it.earlier}) {
+			change(world, version, alice, bob, desk)
+		}
+		// One that was deleted before the server kept the tag.
+		devicesTestExec(
+			world.conn,
+			"UPDATE %s SET signer_tag = NULL WHERE id = %d",
+			kind == .Room ? "chat_messages" : "direct_messages",
+			it.earlier.messageID,
+		)
+		report(world, "forged", it.original, alice, bob, "never said", stolen, .NoEvidence)
+		report(world, "without a signer", it.original, alice, bob, "said", account, .NoEvidence)
+		report(world, "the message", it.original, alice, bob, "said", genuine, .Filed)
+		report(world, "another's edit", it.edit, alice, bob, "never said", genuine, .NoEvidence)
+		report(world, "the edit", it.edit, alice, bob, "corrected", stolen, .Filed)
+		report(world, "forged, old", it.old, alice, bob, "never said", stolen, .NoEvidence)
+		report(world, "the old message", it.old, alice, bob, "said", account, .Filed)
+		// Nobody knows who signed this one, so every device of the account may have.
+		report(world, "from before", it.earlier, alice, bob, "never said", stolen, .Filed)
+	}
+}
+
+// The signers of an encrypted room's messages, whose members read them by a sync.
 @(test)
 testSealedRoomSignersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {

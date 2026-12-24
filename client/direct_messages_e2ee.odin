@@ -34,9 +34,10 @@ DIRECT_UNDECRYPTABLE_TEXT :: "This message could not be decrypted"
 // Protocol 49 (UnknownWrapKey): the wrap names a key of this account that is not this profile's.
 DIRECT_UNKNOWN_KEY_TEXT :: "This message was sealed to a key this device no longer has."
 // Protocol 54 (NoWrapForRecipient, #86): the message is this account's, but not for this device.
+// The sender alone decides which devices it is for.
 DIRECT_NOT_FOR_DEVICE_TEXT ::
-	"This message was not encrypted for this computer. It is probably older than the computer " +
-	"is on this account."
+	"This message was not encrypted for this computer. Either it is from before the computer was " +
+	"on this account, or the sender left the computer out."
 DIRECT_OPENING_TEXT :: "Opening encrypted message…"
 DIRECT_FALLBACK_LABEL :: "Unencrypted: the server can read this"
 DIRECT_FALLBACK_SEND_LABEL :: "Send unencrypted"

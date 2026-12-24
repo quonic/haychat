@@ -222,7 +222,8 @@ DATABASE_ROOM_MESSAGE_DELETER_SQL ::
 // for each reader (0 in an unencrypted room), and those of the removed blobs that are held. A
 // requester who was banned while the delete waited in the queue is no member, not even for a
 // message of its own. $6 is the session's device key and $7 the signer of an author's delete (''
-// for a moderator's), kept as delete_signer.
+// for a moderator's), kept as delete_signer. Of the original's signer, and of each edit's, the
+// device's tag stays (signer_tag, DATABASE_SIGNER_TAG_SQL).
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WITH " + DATABASE_SIGNER_OPEN_SQL + "$1" + DATABASE_SIGNER_DEVICE_SQL + "$6" +
 	DATABASE_SIGNER_BYTES_SQL + "$7" + DATABASE_SIGNER_CLOSE_SQL + ", " +
@@ -244,21 +245,30 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"$2::bigint" + DATABASE_PREVIOUS_CHANGES_END_SQL + ", " +
 	DATABASE_DELETE_ROOM_MESSAGE_STORE_SQL
 
+// What a tombstone keeps of the signer of a message or an edit: the device's tag, or nothing for
+// the account key's own signature. The server needs it for a report of what is gone
+// (database_message_reports.odin), and nobody is sent it.
+@(private = "file")
+DATABASE_SIGNER_TAG_SQL :: "COALESCE(substring(signer FROM 1 FOR 8), ''::bytea)"
+
 // The second half of it, as above.
 @(private = "file")
 DATABASE_DELETE_ROOM_MESSAGE_STORE_SQL ::
 	"tombstone AS (UPDATE chat_messages SET content = '', sealed = NULL, signature = NULL, " +
-	"signer = NULL, delete_signer = decode(NULLIF($7::text, ''), 'hex'), " +
+	"signer = NULL, signer_tag = " + DATABASE_SIGNER_TAG_SQL + ", " +
+	"delete_signer = decode(NULLIF($7::text, ''), 'hex'), " +
 	"attachment_count = 0, edit_count = 0, edited_at = NULL, " +
 	"deleted_at = CURRENT_TIMESTAMP, deleted_by_user_id = $1::bigint, " +
 	"delete_signature = decode(NULLIF($5::text, ''), 'hex') WHERE id = $3::bigint " +
 	"AND (SELECT outcome FROM decision) = 'applied' RETURNING id, deleted_at, change_id), " +
 	"dropped AS (DELETE FROM chat_message_edits WHERE message_id IN " +
 	"(SELECT id FROM tombstone) " +
-	"RETURNING message_id, sender_user_id, client_message_id, chain_id, chain_index), " +
+	"RETURNING message_id, sender_user_id, client_message_id, chain_id, chain_index, " +
+	DATABASE_SIGNER_TAG_SQL + " AS signer_tag), " +
 	"reserved AS (INSERT INTO chat_message_removed_edits (message_id, sender_user_id, " +
-	"client_message_id, chain_id, chain_index) SELECT message_id, sender_user_id, " +
-	"client_message_id, chain_id, chain_index FROM dropped ON CONFLICT DO NOTHING), " +
+	"client_message_id, chain_id, chain_index, signer_tag) SELECT message_id, " +
+	"sender_user_id, client_message_id, chain_id, chain_index, signer_tag FROM dropped " +
+	"ON CONFLICT DO NOTHING), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
 	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
 	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL + ", held_until = " +
@@ -383,7 +393,8 @@ DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"WHEN (SELECT client_message_id FROM target) IS DISTINCT FROM decode($4::text, 'hex') " +
 	"THEN 'not_found' " + DATABASE_SIGNER_OUTCOME_SQL + "ELSE 'applied' END AS outcome), " +
 	"tombstone AS (UPDATE direct_messages SET content = '', envelope = NULL, signature = NULL, " +
-	"signer = NULL, wrap_hashes = NULL, delete_signer = decode(NULLIF($7::text, ''), 'hex'), " +
+	"signer = NULL, signer_tag = " + DATABASE_SIGNER_TAG_SQL + ", wrap_hashes = NULL, " +
+	"delete_signer = decode(NULLIF($7::text, ''), 'hex'), " +
 	"attachment_count = 0, edit_count = 0, edited_at = NULL, " +
 	"deleted_at = CURRENT_TIMESTAMP, deleted_by_user_id = $1::bigint, " +
 	"delete_signature = decode($5::text, 'hex') WHERE id = $3::bigint " +
@@ -391,10 +402,11 @@ DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"unwrapped AS (DELETE FROM direct_message_wraps WHERE message_id IN " +
 	"(SELECT id FROM tombstone)), " +
 	"dropped AS (DELETE FROM direct_message_edits WHERE message_id IN " +
-	"(SELECT id FROM tombstone) RETURNING message_id, sender_user_id, client_message_id), " +
+	"(SELECT id FROM tombstone) RETURNING message_id, sender_user_id, client_message_id, " +
+	DATABASE_SIGNER_TAG_SQL + " AS signer_tag), " +
 	"reserved AS (INSERT INTO direct_message_removed_edits (message_id, sender_user_id, " +
-	"client_message_id) SELECT message_id, sender_user_id, client_message_id FROM dropped " +
-	"ON CONFLICT DO NOTHING), " +
+	"client_message_id, signer_tag) SELECT message_id, sender_user_id, client_message_id, " +
+	"signer_tag FROM dropped ON CONFLICT DO NOTHING), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
 	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
 	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL + ", held_until = " +

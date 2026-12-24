@@ -1001,6 +1001,40 @@ testMessageCacheImportMarksRemovedDevices :: proc(t: ^testing.T) {
 	testing.expect_value(t, pinned(bob), before)
 }
 
+// A message in the backup names a device list that is not here. It could be one that removes the
+// device, so the message stays out until this computer has the list, from the server.
+@(test)
+testMessageCacheImportNeedsTheNamedLists :: proc(t: ^testing.T) {
+	test: CacheTestDirect
+	cacheTestDirectInit(t, &test, "hc86_import_lists")
+	defer cacheTestDirectDeinit(&test)
+	bob := &test.bob
+	path := keyBackupTestJoin(test.root, "bob.hckeys")
+	account, _ := cacheTestDirectPhone(&test)
+	first := TestDeviceAccount_list(account, 1_500)
+	cacheTestDirectSend(&test, "names the first list")
+	TestDeviceAccount_add(&account, 1_600)
+	second := TestDeviceAccount_list(account, 1_600)
+	learned := State_ownListsLearn(&test.alice, DM_E2EE_TEST_SERVER, {second})
+	assert(learned, "expected the second list to be new")
+	testApplyDeviceLists(bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, second)
+	row := cacheTestDirectSend(&test, "names the second list")
+	_, lists, _, _ := common.MessageSigner_read(testSignerOf(row.clientMessageID))
+	assert(lists == testListNames(second), fmt.tprintf("expected the second list, got %v", lists))
+	cacheTestDirectPage(&test, test.rows[:])
+	cacheTestPump(bob)
+	importTestExport(bob, path)
+
+	importTestForget(bob, test.root)
+	testRemovePin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
+	pin := KeyPin_init(DM_E2EE_TEST_ALICE, TestDeviceAccount_key(account))
+	KeyPin_takeKeys(&pin, test.serverKey, nil, {first}, false)
+	KeyStore_setPin(&bob.e2ee[0].store, pin)
+	importTestAdd(t, bob, path, {messages = 1, refused = 1})
+	testApplyDeviceLists(bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_ALICE, second)
+	importTestAdd(t, bob, path, {messages = 1, present = 1})
+}
+
 @(private = "file")
 importTestWaitAsking :: proc(state: ^State) {
 	job := state.keyBackup.job

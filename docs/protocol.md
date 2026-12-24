@@ -614,8 +614,9 @@ ID, so history pagination and read markers stay stable.
   edit (D7); the tombstone keeps the ID, sender, time, client message ID and chain position, so
   replay checks still hold. The client message IDs and chain positions of its edits stay
   reserved in tables of their own (`chat_message_removed_edits`, `direct_message_removed_edits`,
-  schema migration 23, #155),
-  which hold nothing else, so they appear in no edit history or count; edits deleted before
+  schema migration 23, #155), which hold nothing else but, since protocol 54, the tag of the device
+  that signed (for [reports](#messages-from-several-devices-protocol-54), as on the tombstone), so
+  they appear in no edit history or count; edits deleted before
   that migration left no IDs to reserve. Its files become Removed tombstones in the
   same statement (D8), kind MessageDeleted: their downloads end with "The message with this file
   was deleted", the files are deleted, and every reader hears `ServerAttachmentRemoved` for each
@@ -770,8 +771,9 @@ version's; they are equal for the original). It holds:
 - **Where the bytes come from.** The server copies them, the version's time and the file list from
   its own rows. The reporter's client sends the bytes it has as well; the server looks at them
   only when its row holds none, because the message was deleted in the meantime, and stores them
-  only after checking the sender's signature, the client message ID and, for a sealed room
-  message, the position on the sender chain that the row still holds. The server never opens a
+  only after checking the sender's signature, the client message ID, the
+  [device](#messages-from-several-devices-protocol-54) that signed and, for a sealed room message,
+  the position on the sender chain, which the row still holds. The server never opens a
   message and does not check the key.
 
 **Filing.** `ClientReportMessage{kind, conversationId, messageId, originalClientMessageId,
@@ -787,7 +789,7 @@ one as `Invalid`; everything else one statement decides, in this order:
 | `AlreadyReported` (5) | This account has an open report on this version |
 | `TooMany` (6) | 10 reports in 60 minutes (`MESSAGE_REPORTS_PER_HOUR`) |
 | `TooManyOpen` (7) | 50 open reports (`MESSAGE_REPORTS_OPEN_MAX`) |
-| `NoEvidence` (8) | The message is deleted and the bytes sent along are not what its sender signed |
+| `NoEvidence` (8) | The message is deleted and the bytes sent along are not what its sender signed, or (protocol 54) another device signed them than the message |
 | `Invalid` (2) | A key for a plaintext version, or none for a sealed one |
 | `Filed` (1) | Stored. `noHandler` says that nobody can read it as things are, because it is about the server's only admin (a banned one does not count) |
 
@@ -1801,6 +1803,10 @@ signature travels its `signer` (`common/message_signer.odin`), a byte string:
 | Empty | The account key, without the wrapper: everything from before protocol 54. Also a moderator's delete, which has no signature. |
 | `deviceTag (8) ‖ n × list name (16)`, n from 0 to 4 | The device with this tag, which knew these lists |
 
+In a packet it is a CBOR byte string under tag 240 (`MESSAGE_SIGNER_CBOR_TAG`), a number that IANA's
+registry has not given to anybody. A length that no `signer` has is refused with the packet, and a
+value without the tag counts as an empty `signer`.
+
 It is not signed itself, but nobody can change it unnoticed: the names are inside the wrapper, and
 another tag names another key. An account without a list signs with its account key and n = 0, so
 its messages carry 8 bytes more.
@@ -1839,8 +1845,10 @@ The server compares the wraps with the keys it has:
   removal it knows and the server does not, it names by its key in `leftOutKeys` (at most 10).
   The server then takes the message without it. It does not store these names, and nobody else
   hears of them.
-- A device without a bundle gets no wrap. It shows "This message was written before this device
-  could receive it."
+- A device without a bundle gets no wrap. It shows "This message was not encrypted for this
+  computer. Either it is from before the computer was on this account, or the sender left the
+  computer out." The second also covers a changed client that names a contact's device in
+  `leftOutKeys`: the server lets the sender decide whom a message is for.
 
 **What a device downloads.** The server stores the envelope's core with the leaf hashes of its wraps
 (`direct_messages.envelope`, `wrap_hashes`) and every wrap in a row of its own
@@ -1859,7 +1867,12 @@ It is of no use without the key, so claiming one gains nothing. No client sends 
 
 **Reports.** A [report](#message-reports-protocol-48) carries the `signer` too, and the handler's
 client checks with its own pin which device signed. A device that has been removed by now is named
-beside the text: "Somebody else may have used it."
+beside the text: "Somebody else may have used it." A deleted message has no `signer` any more, but
+the server keeps the tag of the device that had signed the original and each of its edits
+(`signer_tag`, 8 bytes, empty for the account key without a wrapper), and takes a report of it only
+with evidence by that device. Otherwise whoever has the key of a removed device could make up what a
+deleted message said. The tag goes to nobody. For messages deleted before schema migration 34 it is
+not known, and evidence by any device of the account counts.
 
 **What the server learns:** which device wrote a message, and how many devices both sides have. It
 stores the device lists and one key bundle for each device anyway. **What is stored from before**

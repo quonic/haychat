@@ -3084,7 +3084,8 @@ testMessageDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL :: proc(t: ^tes
 	)
 	news := databaseMigrationTestValue(
 		conn,
-		"SELECT (SELECT count(signer) + count(delete_signer) FROM chat_messages) + " +
+		"SELECT (SELECT count(signer) + count(delete_signer) + count(signer_tag) " +
+		"FROM chat_messages) + (SELECT count(signer_tag) FROM direct_messages) + " +
 		"(SELECT count(signer) FROM chat_message_edits) + " +
 		"(SELECT count(signer) + count(delete_signer) + count(wrap_hashes) " +
 		"FROM direct_messages) + (SELECT count(signer) + count(wrap_hashes) " +
@@ -3130,6 +3131,16 @@ testMessageDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL :: proc(t: ^tes
 			{"UPDATE direct_messages SET signer = decode(repeat('01', 40), 'hex')", true},
 			{"UPDATE direct_messages SET delete_signer = decode(repeat('01', 7), 'hex')", false},
 			{"UPDATE direct_message_edits SET signer = decode(repeat('01', 23), 'hex')", false},
+			// Tombstones alone have it: a tag, or nothing for the account key.
+			{"UPDATE chat_messages SET signer_tag = '' WHERE deleted_at IS NULL", false},
+			{"UPDATE chat_messages SET signer_tag = '' WHERE deleted_at IS NOT NULL", true},
+			{"UPDATE direct_messages SET signer_tag = '' WHERE deleted_at IS NULL", false},
+			{"INSERT INTO chat_message_removed_edits (message_id, sender_user_id, " +
+				"client_message_id, signer_tag) SELECT id, sender_user_id, " +
+				"decode(repeat('77', 16), 'hex'), '\\x01' FROM chat_messages LIMIT 1", false},
+			{"INSERT INTO direct_message_removed_edits (message_id, sender_user_id, " +
+				"client_message_id, signer_tag) SELECT id, sender_user_id, " +
+				"decode(repeat('77', 16), 'hex'), '' FROM direct_messages LIMIT 1", true},
 			{"UPDATE direct_messages SET wrap_hashes = decode(repeat('01', 64), 'hex') " +
 				"WHERE envelope IS NOT NULL", true},
 			// Message 3 is not encrypted.
@@ -3148,6 +3159,10 @@ testMessageDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL :: proc(t: ^tes
 			{"INSERT INTO direct_message_edit_wraps VALUES (1, 1, 0, decode(repeat('01', 1152), " +
 				"'hex'))", true},
 			{"INSERT INTO direct_message_edit_wraps VALUES (1, 2, 1, '\\x01')", false},
+			{"UPDATE direct_messages SET deleted_at = now(), content = '', signature = NULL, " +
+				"envelope = NULL, signer_tag = '\\x01' WHERE id = 3", false},
+			{"UPDATE direct_messages SET deleted_at = now(), content = '', signature = NULL, " +
+				"envelope = NULL, signer_tag = '\\x0102030405060708' WHERE id = 3", true},
 		}) {
 		answer := databaseMigrationTestValue(
 			conn,

@@ -344,6 +344,7 @@ SQL_TESTS+=,server.testDirectMessageGoesToEveryDeviceAgainstPostgreSQL
 SQL_TESTS+=,server.testDirectMessageWrapsAreComparedAgainstPostgreSQL
 SQL_TESTS+=,server.testMessageSignerVerdictsAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomMessageSignersAgainstPostgreSQL
+SQL_TESTS+=,server.testReportsOfDeletedMessagesNeedTheirDeviceAgainstPostgreSQL
 SQL_TESTS+=,server.testSealedRoomSignersAgainstPostgreSQL
 SQL_TESTS+=,server.testLostAnswersKeepEveryDevicesWrapAgainstPostgreSQL
 

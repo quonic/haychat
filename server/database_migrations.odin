@@ -2308,6 +2308,10 @@ DATABASE_HELD_FILES_CHECKS ::
 //   envelope, and in wrap_hashes the leaf hashes of all the wraps (32 bytes each), from which a
 //   page computes a wrap's path to the root in the core. NULL there means an envelope from before,
 //   in one piece; such messages stay as they are.
+// - signer_tag on every tombstone, also of an edit that went with its message: the tag of the
+//   device that had signed the original, empty for one that the account key signed without a
+//   signer. Nobody is sent it. A report of a deleted message is held to it
+//   (database_message_reports.odin). NULL on a tombstone from before, where nobody knows.
 //
 // device_id is no foreign key on purpose: it would cost a lookup for each wrap of each message, and
 // there is nothing to clean up. A device's row goes only with its account, whose messages go too,
@@ -2321,7 +2325,16 @@ DATABASE_MIGRATION_34_MESSAGE_DEVICES_SQL ::
 	"ADD CONSTRAINT chat_messages_signers CHECK (" +
 	"octet_length(signer) BETWEEN 8 AND 72 AND octet_length(signer) % 16 = 8 " +
 	"AND octet_length(delete_signer) BETWEEN 8 AND 72 " +
-	"AND octet_length(delete_signer) % 16 = 8); " +
+	"AND octet_length(delete_signer) % 16 = 8), " +
+	"ADD COLUMN signer_tag BYTEA NULL, " +
+	"ADD CONSTRAINT chat_messages_signer_tag CHECK (signer_tag IS NULL OR " +
+	"(deleted_at IS NOT NULL AND octet_length(signer_tag) IN (0, 8))); " +
+	"ALTER TABLE chat_message_removed_edits ADD COLUMN signer_tag BYTEA NULL, " +
+	"ADD CONSTRAINT chat_message_removed_edits_signer_tag " +
+	"CHECK (octet_length(signer_tag) IN (0, 8)); " +
+	"ALTER TABLE direct_message_removed_edits ADD COLUMN signer_tag BYTEA NULL, " +
+	"ADD CONSTRAINT direct_message_removed_edits_signer_tag " +
+	"CHECK (octet_length(signer_tag) IN (0, 8)); " +
 	"ALTER TABLE chat_message_edits ADD COLUMN signer BYTEA NULL, " +
 	"ADD CONSTRAINT chat_message_edits_signer CHECK (" +
 	"octet_length(signer) BETWEEN 8 AND 72 AND octet_length(signer) % 16 = 8); " +
@@ -2333,7 +2346,10 @@ DATABASE_MIGRATION_34_MESSAGE_DEVICES_SQL ::
 	"AND octet_length(delete_signer) % 16 = 8), " +
 	"ADD CONSTRAINT direct_messages_wrap_hashes CHECK (wrap_hashes IS NULL OR " +
 	"(envelope IS NOT NULL AND octet_length(wrap_hashes) BETWEEN 64 AND 3200 " +
-	"AND octet_length(wrap_hashes) % 32 = 0)); " +
+	"AND octet_length(wrap_hashes) % 32 = 0)), " +
+	"ADD COLUMN signer_tag BYTEA NULL, " +
+	"ADD CONSTRAINT direct_messages_signer_tag CHECK (signer_tag IS NULL OR " +
+	"(deleted_at IS NOT NULL AND octet_length(signer_tag) IN (0, 8))); " +
 	"ALTER TABLE direct_message_edits ADD COLUMN signer BYTEA NULL, " +
 	"ADD COLUMN wrap_hashes BYTEA NULL, " +
 	"ADD CONSTRAINT direct_message_edits_signer CHECK (" +
@@ -2363,19 +2379,27 @@ DATABASE_MIGRATION_34_MESSAGE_DEVICES_SQL ::
 
 // What migration 34 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
 DATABASE_MESSAGE_DEVICES_CHECKS ::
-	"('message signer columns', (SELECT count(*) = 9 FROM information_schema.columns " +
+	"('message signer columns', (SELECT count(*) = 13 FROM information_schema.columns " +
 	"WHERE table_schema = current_schema() AND data_type = 'bytea' AND is_nullable = 'YES' " +
-	"AND ((column_name = 'signer' AND table_name IN ('chat_messages', 'chat_message_edits', " +
+	"AND ((column_name = 'signer_tag' AND table_name IN ('chat_messages', 'direct_messages', " +
+	"'chat_message_removed_edits', 'direct_message_removed_edits')) " +
+	"OR (column_name = 'signer' AND table_name IN ('chat_messages', 'chat_message_edits', " +
 	"'direct_messages', 'direct_message_edits', 'message_reports')) " +
 	"OR (column_name = 'delete_signer' AND table_name IN ('chat_messages', 'direct_messages')) " +
 	"OR (column_name = 'wrap_hashes' " +
 	"AND table_name IN ('direct_messages', 'direct_message_edits'))))), " +
-	"('message signer checks', (SELECT count(*) = 7 FROM pg_constraint WHERE contype = 'c' " +
-	"AND ((conrelid = to_regclass('chat_messages') AND conname = 'chat_messages_signers') " +
+	"('message signer checks', (SELECT count(*) = 11 FROM pg_constraint WHERE contype = 'c' " +
+	"AND ((conrelid = to_regclass('chat_messages') " +
+	"AND conname IN ('chat_messages_signers', 'chat_messages_signer_tag')) " +
+	"OR (conrelid = to_regclass('chat_message_removed_edits') " +
+	"AND conname = 'chat_message_removed_edits_signer_tag') " +
+	"OR (conrelid = to_regclass('direct_message_removed_edits') " +
+	"AND conname = 'direct_message_removed_edits_signer_tag') " +
 	"OR (conrelid = to_regclass('chat_message_edits') AND conname = 'chat_message_edits_signer') " +
 	"OR (conrelid = to_regclass('direct_messages') AND conname IN ('direct_messages_signers', " +
-	"'direct_messages_wrap_hashes')) OR (conrelid = to_regclass('direct_message_edits') " +
-	"AND conname IN ('direct_message_edits_signer', 'direct_message_edits_wrap_hashes')) " +
+	"'direct_messages_signer_tag', 'direct_messages_wrap_hashes')) " +
+	"OR (conrelid = to_regclass('direct_message_edits') AND conname IN " +
+	"('direct_message_edits_signer', 'direct_message_edits_wrap_hashes')) " +
 	"OR (conrelid = to_regclass('message_reports') AND conname = 'message_reports_signer')))), " +
 	"('direct message wraps columns', (SELECT count(*) = 8 FROM information_schema.columns " +
 	"WHERE table_schema = current_schema() AND is_nullable = 'NO' " +

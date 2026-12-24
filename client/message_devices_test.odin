@@ -425,6 +425,34 @@ testRemovedComputersAreNamedAsLeftOut :: proc(t: ^testing.T) {
 	expectWraps("the edit", edit, ALICE, BOB)
 }
 
+// The server's whole answer has no keys of a computer that is on the lists and whose keys were
+// known, as after a restored database. It would refuse a wrap for them, so nothing is sealed for
+// that computer, and nothing waits for it, until its keys are there again: the peer's or the
+// user's own.
+@(test)
+testAComputerWithoutKeysHoldsNothingUp :: proc(t: ^testing.T) {
+	net: Net
+	netBegin(t, &net)
+	defer netEnd(&net)
+	keys := netAliceKeys(&net)
+	for sender, index in ([]^State{&net.bob, &net.desktop}) {
+		peerID := netPeer(sender)
+		netAnswer(sender, ALICE, keys[:1], net.both)
+		info := State_directKeyInfo(sender, SERVER, peerID)
+		assert(
+			info.canEncrypt,
+			fmt.tprintf("sender %d: expected nothing to wait for, got %v", index, info),
+		)
+		sent := netWrite(sender, 250 + index, "without the laptop")
+		expectWraps(sent.text, sent, ALICE, BOB)
+		assert(len(sent.leftOut) == 0, "expected no key named that the server does not have")
+		assert(len(fetches) == 0, fmt.tprintf("expected nothing asked for, got %v", fetches))
+		netAnswer(sender, ALICE, keys, net.both)
+		sent = netWrite(sender, 260 + index, "with the laptop again")
+		expectWraps(sent.text, sent, ALICE, ALICE, BOB)
+	}
+}
+
 // Bob has not heard of Alice's laptop. The server refuses what is not sealed for it, he fetches
 // her keys, and the same message goes out again for both computers. It is the lists that he has
 // checked that bring the laptop in: a server that only says so gets no wrap for it.

@@ -24,10 +24,11 @@ MESSAGE_SIGNER_MAX_BYTES :: DEVICE_TAG_SIZE + DEVICE_LISTS_NAMED_MAX * DEVICE_LI
 
 // A value without allocations, so that payloads can be copied as they are. Read it only with
 // MessageSigner_read or messageSignerBytes. On the wire it is a byte string of its length (the
-// struct tag `cbor_tag:"signer"`), so a message without a list costs 18 bytes.
+// struct tag `cbor_tag:"signer"`), so a message without a list costs 18 bytes. Its fields have no
+// names there (`cbor:"-"`): a map in the byte string's place would set them unchecked.
 MessageSigner :: struct {
-	length: u8,
-	bytes:  [MESSAGE_SIGNER_MAX_BYTES]u8,
+	length: u8 `cbor:"-"`,
+	bytes:  [MESSAGE_SIGNER_MAX_BYTES]u8 `cbor:"-"`,
 }
 
 // The signer that goes with signatures by key.
@@ -247,8 +248,9 @@ judgeMessageSigner :: proc(
 // ---------------------------------------------------------------------------------------------
 // On the wire.
 
-// A tag number that nobody else uses inside HayChat's packets.
-MESSAGE_SIGNER_CBOR_TAG :: 200
+// A number that IANA's registry of CBOR tags had not given to anybody in December 2026 (202 to 255
+// were free), and that fits into one byte after the tag's own.
+MESSAGE_SIGNER_CBOR_TAG :: 240
 MESSAGE_SIGNER_CBOR_NAME :: "signer"
 
 @(private = "file", init)

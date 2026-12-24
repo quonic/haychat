@@ -80,8 +80,8 @@ DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL :: " AS bytes) ev)"
 //
 // The two statements differ in the CTEs target (the message, if $1 may read it: a member past
 // the From join cut, or a side of the conversation, and not banned) and version (the reported
-// version: the original, an edit, or a removed edit, of which only its ID and chain position are
-// left).
+// version: the original, an edit, or a removed edit, of which only its ID, chain position and
+// signer_tag are left).
 // version.stored says whether its bytes are still here.
 @(private = "file")
 DATABASE_REPORT_ROOM_TARGET_SQL ::
@@ -95,14 +95,14 @@ DATABASE_REPORT_ROOM_TARGET_SQL ::
 	"$1::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL + ", '-infinity'::timestamptz)), " +
 	"version AS (SELECT v.*, (v.signature IS NOT NULL OR v.sealed IS NOT NULL) AS stored FROM (" +
 	"SELECT cm.created_at AS version_at, cm.content, cm.signature, cm.sealed, cm.signer, " +
-	"cm.chain_id, cm.chain_index " +
+	"cm.signer_tag, cm.chain_id, cm.chain_index " +
 	"FROM target t JOIN chat_messages cm ON cm.id = t.chat_message_id " +
 	"WHERE $5::text = $4::text UNION ALL " +
-	"SELECT e.created_at, e.content, e.signature, e.sealed, e.signer, e.chain_id, " +
+	"SELECT e.created_at, e.content, e.signature, e.sealed, e.signer, NULL, e.chain_id, " +
 	"e.chain_index " +
 	"FROM target t JOIN chat_message_edits e ON e.message_id = t.chat_message_id " +
 	"WHERE $5::text <> $4::text AND e.client_message_id = decode($5::text, 'hex') UNION ALL " +
-	"SELECT t.message_at, '', NULL, NULL, NULL, e.chain_id, e.chain_index " +
+	"SELECT t.message_at, '', NULL, NULL, NULL, e.signer_tag, e.chain_id, e.chain_index " +
 	"FROM target t JOIN chat_message_removed_edits e ON e.message_id = t.chat_message_id " +
 	"WHERE $5::text <> $4::text AND e.client_message_id = decode($5::text, 'hex')) v), "
 
@@ -120,24 +120,25 @@ DATABASE_REPORT_DIRECT_TARGET_SQL ::
 	"CASE WHEN dm.wrap_hashes IS NOT NULL THEN dm.envelope ELSE " +
 	DATABASE_REPORT_ENVELOPE_CORE_OPEN_SQL + "dm.envelope" +
 	DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL + " END AS sealed, dm.signer, " +
-	"NULL::bytea AS chain_id, NULL::integer AS chain_index " +
+	"dm.signer_tag, NULL::bytea AS chain_id, NULL::integer AS chain_index " +
 	"FROM target t JOIN direct_messages dm ON dm.id = t.direct_message_id " +
 	"WHERE $5::text = $4::text UNION ALL " +
 	"SELECT e.created_at, e.content, e.signature, " +
 	"CASE WHEN e.wrap_hashes IS NOT NULL THEN e.envelope ELSE " +
 	DATABASE_REPORT_ENVELOPE_CORE_OPEN_SQL + "e.envelope" +
-	DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL + " END, e.signer, NULL, NULL " +
+	DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL + " END, e.signer, NULL, NULL, NULL " +
 	"FROM target t JOIN direct_message_edits e ON e.message_id = t.direct_message_id " +
 	"WHERE $5::text <> $4::text AND e.client_message_id = decode($5::text, 'hex') UNION ALL " +
-	"SELECT t.message_at, '', NULL, NULL, NULL, NULL, NULL " +
+	"SELECT t.message_at, '', NULL, NULL, NULL, e.signer_tag, NULL, NULL " +
 	"FROM target t JOIN direct_message_removed_edits e ON e.message_id = t.direct_message_id " +
 	"WHERE $5::text <> $4::text AND e.client_message_id = decode($5::text, 'hex')) v), "
 
 // What both share. Columns: the outcome, the report ID, its handlers, and for 'no_evidence' what
 // the worker checks the reporter's bytes against: the sender and its identity key, the recipient
 // and its identity key (0 and '' for a room message), the version's chain position (hex, '' for
-// none, and the index), the message's files, and the keys of the sender's devices, removed ones
-// too: which of them may have signed is for the reader's client to judge.
+// none, and the index), the message's files, the keys of the sender's devices, removed ones too,
+// and what is known of the version's signer (signer_tag: hex, '' for the account key without a
+// signer, or DATABASE_REPORT_SIGNER_UNKNOWN on a tombstone from before migration 34).
 @(private = "file")
 DATABASE_REPORT_STORE_SQL ::
 	"evidence AS (SELECT CASE WHEN v.stored THEN v.content ELSE $9::text END AS content, " +
@@ -192,7 +193,11 @@ DATABASE_REPORT_STORE_SQL ::
 	"FROM target) OR ma.direct_message_id = (SELECT direct_message_id FROM target)" +
 	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + " ELSE '' END, " +
 	"COALESCE((SELECT string_agg(encode(d.device_key, 'hex'), ',') FROM user_devices d, target t " +
-	"WHERE d.user_id = t.sender_user_id), '') FROM decision d"
+	"WHERE d.user_id = t.sender_user_id), ''), COALESCE((SELECT encode(signer_tag, 'hex') " +
+	"FROM version), '" + DATABASE_REPORT_SIGNER_UNKNOWN + "') FROM decision d"
+
+@(private = "file")
+DATABASE_REPORT_SIGNER_UNKNOWN :: "unknown"
 
 DATABASE_REPORT_ROOM_MESSAGE_SQL :: DATABASE_REPORT_ROOM_TARGET_SQL + DATABASE_REPORT_STORE_SQL
 DATABASE_REPORT_DIRECT_MESSAGE_SQL ::
@@ -378,8 +383,10 @@ databaseRunReportMessage :: proc(
 }
 
 // Whether the bytes the reporter sent are the version whose own the server no longer has: signed
-// by the message's sender for this server, conversation and client message ID, and a sealed room
-// message at the chain position the tombstone keeps. result is the first run's 'no_evidence'.
+// by the message's sender for this server, conversation and client message ID, by the device that
+// the tombstone names, and a sealed room message at the chain position the tombstone keeps.
+// Without the device, whoever has the key of one that was removed could make up what a deleted
+// message said. result is the first run's 'no_evidence'.
 @(private = "file")
 databaseReportEvidenceIsSigned :: proc(
 	result: pg.Result,
@@ -388,14 +395,16 @@ databaseReportEvidenceIsSigned :: proc(
 	senderKey: common.IdentityPublicKeyBytes
 	if databaseGetIntOrZero(result, 0, 3) <= 0 ||
 	   !databaseGetHexBytes(result, 0, 4, senderKey[:]) ||
-	   senderKey == {} {
+	   senderKey == {} ||
+	   !databaseReportSignerIsTheOriginals(result, request.signer) {
 		return false
 	}
 	if !common.messageSignerIsSet(request.signer) {
 		return databaseReportEvidenceIsSignedBy(result, request, senderKey, senderKey)
 	}
-	// The sender's device whose tag the signer has, also one that was removed since. Two devices
-	// with one tag (64 bits) are as good as impossible, and then both are tried.
+	// The sender's device whose tag the signer has, also one that was removed since: whether it
+	// may have signed is for the reader's client to judge. Two devices with one tag (64 bits) are
+	// as good as impossible, and then both are tried.
 	devices := databaseGetText(result, 0, 10)
 	defer delete(devices)
 	remaining := devices
@@ -410,6 +419,25 @@ databaseReportEvidenceIsSigned :: proc(
 		}
 	}
 	return false
+}
+
+// Whether signer is of the device that signed the version, as far as its tombstone says.
+@(private = "file")
+databaseReportSignerIsTheOriginals :: proc(
+	result: pg.Result,
+	signer: common.MessageSigner,
+) -> bool {
+	expected := databaseGetText(result, 0, 11)
+	defer delete(expected)
+	if expected == DATABASE_REPORT_SIGNER_UNKNOWN {
+		return true
+	}
+	tag, _, isDevice := common.MessageSigner_read(signer) or_return
+	if !isDevice {
+		return expected == ""
+	}
+	original: common.DeviceTag
+	return common.decodeHexIntoBuffer(expected, original[:]) && tag == original
 }
 
 @(private = "file")

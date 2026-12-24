@@ -678,7 +678,9 @@ after every restart, and on every server. Therefore:
   ends with its removal.
 
 **Messages from a removed device:** the server takes no new ones, in the statement that would store
-them. What a reader makes of one that it is shown:
+them. It takes none as evidence either: a report of a deleted message counts only with the signature
+of the device that had signed the message, whose tag the server keeps on the tombstone (`signer_tag`;
+deletes from before migration 34 have none). What a reader makes of a message that it is shown:
 
 - Encrypted room messages, from MD4 on: the epoch decides. The device must have been active in the
   member log at that epoch, and the messages of an epoch are bound to one log (section 8.1).
@@ -702,7 +704,9 @@ removal. One that the client had already shown before stays as it was. How it te
     carry a warning for every reader, for good, and "It arrived afterwards" would be untrue for most
     of them. Nobody would read warnings any more.
   - *What this gives up:* a hostile server that also has the stolen device's key can put a message
-    with an earlier date into such a conversation, and readers get only the quiet line.
+    with an earlier date into such a conversation, and readers get only the quiet line. That holds
+    for everybody who reads it there, not only for people who are new to it: nothing remembers what
+    the others had read before, so none of their clients can tell that the message is new.
 - **The account key of a locked account** (section 4.2) is the exception: until MD3 it signed
   everything, and a mark on every old message would teach people to ignore marks. Such a message is
   shown without one, and a quiet line in its menu says "Signed with the account key that Alice used

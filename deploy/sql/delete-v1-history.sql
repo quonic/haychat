@@ -169,12 +169,15 @@ BEGIN
 		foundDirectEdits, foundEnvelopes, foundRoom, foundRoomEdits, foundFiles;
 
 	IF confirmText = '1' THEN
-		INSERT INTO direct_message_removed_edits (message_id, sender_user_id, client_message_id)
-		SELECT e.message_id, e.sender_user_id, e.client_message_id FROM direct_message_edits e
+		INSERT INTO direct_message_removed_edits (message_id, sender_user_id, client_message_id,
+			signer_tag)
+		SELECT e.message_id, e.sender_user_id, e.client_message_id,
+			COALESCE(substring(e.signer FROM 1 FOR 8), '') FROM direct_message_edits e
 		JOIN haychat_v1_edits g ON g.kind = 'direct' AND g.id = e.id ON CONFLICT DO NOTHING;
 		INSERT INTO chat_message_removed_edits (message_id, sender_user_id, client_message_id,
-			chain_id, chain_index)
-		SELECT e.message_id, e.sender_user_id, e.client_message_id, e.chain_id, e.chain_index
+			chain_id, chain_index, signer_tag)
+		SELECT e.message_id, e.sender_user_id, e.client_message_id, e.chain_id, e.chain_index,
+			COALESCE(substring(e.signer FROM 1 FOR 8), '')
 		FROM chat_message_edits e
 		JOIN haychat_v1_edits g ON g.kind = 'room' AND g.id = e.id ON CONFLICT DO NOTHING;
 		DELETE FROM direct_message_edits e USING haychat_v1_edits g
@@ -186,12 +189,14 @@ BEGIN
 		DELETE FROM direct_message_wraps w USING haychat_v1_messages m
 		WHERE m.kind = 'direct' AND m.id = w.message_id;
 		UPDATE direct_messages dm SET content = '', envelope = NULL, wrap_hashes = NULL,
-			signature = NULL, signer = NULL, attachment_count = 0, edit_count = 0,
+			signature = NULL, signer = NULL,
+			signer_tag = COALESCE(substring(signer FROM 1 FOR 8), ''),
+			attachment_count = 0, edit_count = 0,
 			edited_at = NULL, deleted_at = now()
 		FROM haychat_v1_messages m WHERE m.kind = 'direct' AND m.id = dm.id;
 		UPDATE chat_messages cm SET content = '', sealed = NULL, signature = NULL,
-			signer = NULL, attachment_count = 0, edit_count = 0, edited_at = NULL,
-			deleted_at = now()
+			signer = NULL, signer_tag = COALESCE(substring(signer FROM 1 FOR 8), ''),
+			attachment_count = 0, edit_count = 0, edited_at = NULL, deleted_at = now()
 		FROM haychat_v1_messages m WHERE m.kind = 'room' AND m.id = cm.id;
 		-- The messages that stay without some of their edits.
 		UPDATE direct_messages dm SET

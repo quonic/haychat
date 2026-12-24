@@ -418,7 +418,7 @@ testMessageSignerOnTheWire :: proc(t: ^testing.T) {
 	_, _, isDevice, ok := MessageSigner_read(decoded.signer)
 	assert(ok && !isDevice, "expected an old signature")
 
-	// {"signer": 200(h'..')} with every length, and with values that are no byte string.
+	// {"signer": 240(h'..')} with every length, and with values that are no byte string.
 	Raw :: struct {
 		signer: MessageSigner `cbor_tag:"signer"`,
 	}
@@ -426,7 +426,7 @@ testMessageSignerOnTheWire :: proc(t: ^testing.T) {
 		data := make([dynamic]u8, context.temp_allocator)
 		append(&data, 0xa1, 0x66)
 		append(&data, "signer")
-		append(&data, 0xd8, 200)
+		append(&data, 0xd8, 240)
 		if length < 24 {
 			append(&data, 0x40 | u8(length))
 		} else {
@@ -447,11 +447,35 @@ testMessageSignerOnTheWire :: proc(t: ^testing.T) {
 		data := make([dynamic]u8, context.temp_allocator)
 		append(&data, 0xa1, 0x66)
 		append(&data, "signer")
-		append(&data, 0xd8, 200)
+		append(&data, 0xd8, 240)
 		append(&data, ..value)
 		raw: Raw
 		err := cbor.unmarshal(string(data[:]), &raw)
 		assert(err != nil, fmt.tprintf("%x: expected it to be refused", value))
+	}
+	// Without the tag, or behind another, the value sets nothing: not {"length": 200}, not the
+	// bytes, and no byte string either.
+	for prefix in ([?][]u8{{}, {0xc1}, {0xd8, 200}, {0xd9, 0x03, 0xe9}}) {
+		for value in ([?]string {
+				"\xa1\x66length\x18\xc8",
+				"\xa2\x66length\x08\x65bytes\x81\x07",
+				"\xa1\x40\x08",
+				"\x82\x08\x81\x07",
+				"\x48\x01\x02\x03\x04\x05\x06\x07\x08",
+				"\x18\xc8",
+			}) {
+			data := make([dynamic]u8, context.temp_allocator)
+			append(&data, 0xa1, 0x66)
+			append(&data, "signer")
+			append(&data, ..prefix)
+			append(&data, value)
+			payload: ClientDeleteRoomMessagePayload
+			_ = cbor.unmarshal(string(data[:]), &payload)
+			assert(
+				payload.signer == {},
+				fmt.tprintf("%x: expected no signer, got %v", data[:], payload.signer),
+			)
+		}
 	}
 	// The tag before another field's value.
 	Other :: struct {
@@ -462,7 +486,7 @@ testMessageSignerOnTheWire :: proc(t: ^testing.T) {
 		data := make([dynamic]u8, context.temp_allocator)
 		append(&data, 0xa1, 0x60 | u8(len(name)))
 		append(&data, name)
-		append(&data, 0xd8, 200, 0x48, 1, 2, 3, 4, 5, 6, 7, 8)
+		append(&data, 0xd8, 240, 0x48, 1, 2, 3, 4, 5, 6, 7, 8)
 		into: Other
 		assert(cbor.unmarshal(string(data[:]), &into) != nil, "expected the tag to be refused")
 	}
