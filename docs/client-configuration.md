@@ -117,6 +117,9 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `servers[].use_invite_code` | Server settings → Signing up → **Use an invite code** (protocol 25): connect with `registering` set, so a server that would let anyone sign up shows the sign-up screen instead, to enter a code that grants roles or a room. Default off (`false` or absent). It changes nothing for an identity key that already has an account there, and an invite link sets it for its own connection without saving it. The code itself is never saved: it lives in memory until the server answers or the sign-up screen goes away |
 | `servers[].video_screen_restore_token` | The Wayland screen sharing portal's restore token from the last screen share on this server (#210): passed to the next share, so a desktop that supports it (ScreenCast portal version 4 or later) can share the same monitor or window again without asking. Every share replaces it with the new token the portal hands out (tokens are single use; a share that gets none clears it), and a cancelled share keeps it. Default unset: the portal's picker asks. A value longer than 256 characters or with anything but printable ASCII is ignored. Not used on X11 or Windows. Delete it to be asked again |
 | `servers[].user_voice[]` | Voice playback per user of this server, set in Server settings → Voice: `user_id` (the server's account ID), `volume` (linear, 0 to 2, i.e. 0 to 200 %; unset is 1) and `muted` (Mute for me: this client does not play that user). Only entries that differ from the default are written, at most 256 per server. When the config is read, entries without a valid `user_id` or equal to the default are dropped, volumes are clamped, and of repeated users the last entry wins. Local only: the server never learns about them |
+| `servers[].picture_rooms[]` | The IDs of this server's rooms where the user chose to always load pictures (#142). It matters only for a Public room while the server's registration is Open: anyone could post there, so its pictures wait for the user otherwise. At most 256; one more pushes out the oldest. Kept while the rule does not apply, and removed with the room. Local only |
+| `servers[].picture_people[]` | Whose pictures load by themselves in the direct conversation with them (#142): `user_id`, `load` and, of a `true`, `identity_sha256`, the SHA-256 (hex) of that person's pinned identity key. The client adds a person with `true` when it shows a message of the user's own to them whose signature it verified, so pictures of someone the user never wrote to wait. A `true` counts only while that key is pinned: after the server's database was reset somebody else may have the ID, and after a change of key the user has to write to them again (encrypted) or choose. One without a valid `identity_sha256` is dropped when the config is read. A `false` holds whatever their key is, and the client never changes it by itself. At most 1024; one more pushes out the oldest `true`, never a `false`. Local only: it says whom the user has written to |
+| `servers[].picture_server_key` | The server key (hex) that the two lists above belong to, written with them. While it is not the pinned key they have no effect, because IDs mean something only on the server that gave them, and the next change starts them anew |
 | `encryption_private_key`, `encryption_public_key` | This profile's X25519 encryption key pair in hex (64 characters each), generated on first start. The private half is a secret like `private_key` and is never printed. One key for every server |
 | `encryption_key_signature`, `encryption_key_created_at` | The identity key's Ed25519 signature (hex, 128 characters) over the encryption key bundle, and the bundle's creation time in Unix seconds. The client publishes the bundle to every server it signs in to. A key that is not valid, or a signature that does not verify against `public_key`, is [an error](#a-config-that-cannot-be-read), never replaced. To go on with the same encryption key after you replaced the identity key by hand, delete `encryption_key_signature`: the client signs again at the next start. To get a new encryption key, delete every `encryption_*` key; other users then see "<name> set up encryption again", and messages sealed to the old key do not open any more. Since protocol 39 the signature covers a version 2 bundle (both keys and the ML-KEM-768 key, see `encryption_kem_seed`): a profile with a version 1 signature keeps its X25519 key and is signed again with a newer `encryption_key_created_at`, which other users accept with no notice |
 | `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start for a profile without one, from which the client derives the key pair at every start. A malformed one, or one that `encryption_key_signature` does not cover, is [an error](#a-config-that-cannot-be-read). A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key means a new bundle that others accept with "<name> set up encryption again" |
@@ -140,6 +143,7 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `video_camera_fps` | The camera's frame rate: `15` or `30` (default). Another number reads as the nearer of the two |
 | `video_receive_cameras` | Whether the cameras of the voice room you are in play at once (#207, V5): `true` (default, left unset) receives every camera at the small size; `false` asks the server for no camera until you watch one. Screen shares always wait for **Watch** |
 | `remove_photo_details` | Whether PNG, JPEG, GIF and WebP pictures are uploaded without their location, time, camera and comments (#287; Settings → Files): `true` (default, left unset) or `false`. Read when a file is attached or tried again. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `false` does not start the client. See [Files](user-guide.md#files) in the user guide for what is removed and what stays |
+| `picture_auto_load` | Whether pictures in view are downloaded by themselves (#142): `true` (default, left unset) or `false`, which makes every picture wait for the user. The size limit (10 MB as stored) and the rules for Public rooms and direct conversations (`servers[].picture_rooms[]`, `servers[].picture_people[]`) hold as well. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `false` does not start the client. The window does not show pictures yet; only the [headless client](testing-harness.md#pictures) loads them |
 | `register_url_handler` | `true` (default: the window registers this executable as the handler for `haychat://` links when it starts, unless it already is; see [`haychat://` links](#haychat-links)) or `false` (leave the handler as it is; `--register-url-handler` still registers) |
 
 Settings → Voice writes the voice keys only when they differ from the default, so a later change
@@ -165,8 +169,9 @@ what a camera offers and which mode HayChat picks ([video-manual-test.md](video-
 `SDL_CAMERA_DRIVER` (`v4l2`, `pipewire`, `mediafoundation`) picks SDL's camera driver.
 
 Server settings (`servers[].display_name`, labels, `servers[].user_voice[]`,
-`servers[].use_invite_code`, `servers[].video_screen_restore_token`) live in this one profile.
-Nothing syncs them between devices; a [settings file](#settings-files) carries the first three.
+`servers[].use_invite_code`, `servers[].video_screen_restore_token`, `servers[].picture_rooms[]`,
+`servers[].picture_people[]`) live in this one profile. Nothing syncs them between devices; a
+[settings file](#settings-files) carries the first three.
 
 ## haychat:// Links
 
@@ -250,8 +255,10 @@ table above under the same names, and has nothing that is not a preference:
   `device_id`, `restored_key_stores`, `servers[].use_invite_code`,
   `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
   one computer: `voice_input_device`, `voice_output_device`, `video_camera_device` and
-  `register_url_handler`; and `remove_photo_details`, which protects you, so that no file can
-  switch it off. A key that a later version adds stays out until it is put in one of the two lists
+  `register_url_handler`; and what protects you, so that no file can weaken it:
+  `remove_photo_details`, `picture_auto_load` and `servers[].picture_rooms[]`; and
+  `servers[].picture_people[]`, which says whom you have written to, with
+  `servers[].picture_server_key`. A key that a later version adds stays out until it is put in one of the two lists
   (`client/settings_file.odin`).
 - **Reading one:** at most 1 MiB, 64 servers and 256 people per server. A key that is missing
   leaves its setting as it is. A key HayChat does not know is ignored, and the confirmation counts
@@ -299,10 +306,11 @@ asked for each time, and the passphrase is never stored.
   `display_name` (when the backup has one), `servers[]` and the whole key store directory are
   replaced. The bundle in `encryption_key_signature` is signed again with a newer
   `encryption_key_created_at`, so no contact takes it for an old key served again. `device_id` is
-  new. The voice, video and link handler keys of this computer stay, and so do
+  new. The voice, video, picture and link handler keys of this computer stay, and so do
   `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
-  profiles pin to the same key. Entries this version does not know stay only when the backup is of
-  the same account ([above](#entries-this-version-does-not-know)).
+  profiles pin to the same key. Its `servers[].picture_*` keys, and entries this version does not
+  know, stay only when the backup is of the same account
+  ([above](#entries-this-version-does-not-know)).
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that

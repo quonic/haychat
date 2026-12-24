@@ -11,16 +11,17 @@ set -euo pipefail
 # storage, and identity key live in a throwaway directory, so every run starts from scratch.
 #
 # Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --key-backup |
-#                          --registration | --sign-in | --attachments | --edits | --reports |
-#                          --database | --voice | --video | --ui | --sql | --measure |
-#                          --e2ee-measure | test_name...]
+#                          --registration | --sign-in | --attachments | --pictures | --edits |
+#                          --reports | --database | --voice | --video | --ui | --sql |
+#                          --measure | --e2ee-measure | test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
 #                   key proof, the key backup proof, the registration proof, the sign-in proof,
-#                   the message edit proof, the message report proof, the database connection
-#                   proof, the two-process voice proof, the GUI automation smoke test, the server
-#                   SQL proofs, and the startup failure exit check (what CI and `./dev.sh ci` run)
+#                   the attachment and picture proofs, the message edit proof, the message report
+#                   proof, the database connection proof, the two-process voice proof, the GUI
+#                   automation smoke test, the server SQL proofs, and the startup failure exit
+#                   check (what CI and `./dev.sh ci` run)
 #   --harness       only the headless harness smoke test (dev/harness-smoke.sh)
 #   --admin         only the admin proof between two headless clients (dev/admin-proof.sh):
 #                   a role change pushed live, a locked rename that survives a reconnect, a
@@ -64,6 +65,10 @@ set -euo pipefail
 #                   server with small limits, size and quota refusals, a non-member, a From
 #                   join newcomer, AttachFiles taken away, an uploader killed mid-file, and a
 #                   deleted room's files gone after the startup sweep
+#   --pictures      only the picture proof (dev/picture-proof.sh, #142): which pictures load into
+#                   memory by themselves in a direct conversation, a Public room and an encrypted
+#                   room, four of them next to three saves while the chat's echo is measured, and
+#                   pictures that go with their file, message, room and account
 #   --edits         only the message edit proof (dev/message-edit-proof.sh, protocol 30): room
 #                   and direct message edits and deletes between three headless clients, the
 #                   edit history, refusals of someone else's message and of a forged edit, an
@@ -114,9 +119,9 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# key backup, edit, report, registration, sign-in and database proofs 10, the voice, video, GUI
-# and attachment proofs 15, the encryption proof 20, the SQL proof 20, its failing run 2, the
-# failed startup check 1, and the video and encryption measurements 30.
+# key backup, edit, report, picture, registration, sign-in and database proofs 10, the voice,
+# video, GUI and attachment proofs 15, the encryption proof 20, the SQL proof 20, its failing run
+# 2, the failed startup check 1, and the video and encryption measurements 30.
 # HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit (for a slow machine, or a short one while
 # debugging). A step that times out prints "[live] STEP timed out after N s" and the run fails;
 # timeout signals the step's whole process group, then kills it 30 seconds later if it is still
@@ -271,6 +276,7 @@ run_key_backup=false
 run_registration=false
 run_sign_in=false
 run_attachments=false
+run_pictures=false
 run_edits=false
 run_reports=false
 run_database=false
@@ -293,6 +299,7 @@ if [[ $# -gt 0 ]]; then
 			run_registration=true
 			run_sign_in=true
 			run_attachments=true
+			run_pictures=true
 			run_edits=true
 			run_reports=true
 			run_database=true
@@ -333,6 +340,10 @@ if [[ $# -gt 0 ]]; then
 		--attachments)
 			tests=()
 			run_attachments=true
+			;;
+		--pictures)
+			tests=()
+			run_pictures=true
 			;;
 		--edits)
 			tests=()
@@ -586,6 +597,12 @@ if [[ "$run_attachments" == true ]]; then
 	run_step 900 "dev/attachment-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \
 		HAYCHAT_ATTACHMENT_PROOF_SERVER_PID="$server_pid" \
 		dev/attachment-proof.sh 127.0.0.1:12345
+fi
+
+# It switches the registration mode too, and restores it.
+if [[ "$run_pictures" == true ]]; then
+	echo "==> [live] running dev/picture-proof.sh"
+	run_step 600 "dev/picture-proof.sh" dev/picture-proof.sh 127.0.0.1:12345
 fi
 
 # After the attachment proof: its admin deletes messages and files in #general, which no later

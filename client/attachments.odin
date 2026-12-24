@@ -448,9 +448,15 @@ State_dropPendingUpload :: proc(state: ^State, serverID, transferID: int) {
 }
 
 // Pops the transfer worker's next event for the caller (who owns it), and keeps a finished
-// upload (State.attachmentUploads) with what its message will need.
+// upload (State.attachmentUploads) with what its message will need. The events of pictures (#142)
+// go to State.pictures and never to the caller.
 State_popTransferEvent :: proc(state: ^State) -> (event: ClientTransferEvent, ok: bool) {
 	event, ok = ClientTransferWorker_popEvent(state.transferWorker)
+	for ok && event.toMemory {
+		State_pictureTransferEvent(state, &event)
+		ClientTransferEvent_deinit(&event)
+		event, ok = ClientTransferWorker_popEvent(state.transferWorker)
+	}
 	if !ok || event.direction != .Upload {
 		return
 	}
@@ -625,36 +631,49 @@ State_messageFiles :: proc(
 		if roomIndex < 0 {
 			return nil, false, false
 		}
-		for &entry in cache.roomCaches[roomIndex].messages {
-			if entry.id == messageID {
-				if !roomMessageShown(entry.security) || entry.security.protection == .Pending {
-					return nil, false, false
-				}
-				return entry.files[:], entry.filesChanged, true
-			}
+		messages := cache.roomCaches[roomIndex].messages[:]
+		index := attachmentMessageIndex(messages, messageID)
+		if index < 0 ||
+		   !roomMessageShown(messages[index].security) ||
+		   messages[index].security.protection == .Pending {
+			return nil, false, false
 		}
+		return messages[index].files[:], messages[index].filesChanged, true
+	}
+	cacheIndex := State_serverDirectCacheIndex(state^, serverID)
+	if cacheIndex < 0 {
 		return nil, false, false
 	}
-	cache := State_serverDirectCache(state, serverID)
-	for &conversation in cache.caches {
+	for &conversation in state.serverDirectCaches[cacheIndex].caches {
 		if conversation.peerUserID != peerUserID {
 			continue
 		}
-		for &entry in conversation.messages {
-			if entry.id == messageID {
-				if !directMessageShown(entry.security) || entry.security.protection == .Pending {
-					return nil, false, false
-				}
-				return entry.files[:], entry.filesChanged, true
-			}
+		messages := conversation.messages[:]
+		index := attachmentMessageIndex(messages, messageID)
+		if index < 0 ||
+		   !directMessageShown(messages[index].security) ||
+		   messages[index].security.protection == .Pending {
+			return nil, false, false
 		}
+		return messages[index].files[:], messages[index].filesChanged, true
 	}
 	return nil, false, false
 }
 
+// What a download of the file checks and opens it with.
+MessageFile_expect :: proc(file: MessageFile) -> ClientTransferExpect {
+	return {
+		storedSize = file.storedSize,
+		sha256 = file.sha256,
+		encrypted = file.encrypted,
+		key = file.key,
+		fileSize = file.fileSize,
+	}
+}
+
 // Downloads file index of a cached message (see State_messageFiles) into path, checked against
-// what the message says and decrypted when it is encrypted. Returns the transfer ID, or why not
-// (static).
+// what the message says and decrypted when it is encrypted. A picture that is in memory (#142,
+// pictures.odin) is written from there. Returns the transfer ID, or why not (static).
 State_downloadMessageAttachment :: proc(
 	state: ^State,
 	serverID, roomID, peerUserID, messageID, index: int,
@@ -673,7 +692,14 @@ State_downloadMessageAttachment :: proc(
 	if index < 0 || index >= len(files) {
 		return 0, "The message has no such file"
 	}
-	return State_downloadFile(state, serverID, files[index], path)
+	ref := AttachmentFileRef {
+		serverID       = serverID,
+		kind           = roomID > 0 ? .Room : .Direct,
+		conversationID = roomID > 0 ? roomID : peerUserID,
+		messageID      = messageID,
+		index          = index,
+	}
+	return State_saveFile(state, serverID, files[index], path, State_pictureBytes(state, ref))
 }
 
 // Downloads file index of a verified report this account handles (#267) into path.
@@ -689,15 +715,17 @@ State_downloadMessageReportFile :: proc(
 	if file == nil {
 		return 0, "The report has no such file"
 	}
-	return State_downloadFile(state, serverID, file^, path)
+	return State_saveFile(state, serverID, file^, path)
 }
 
+// inMemory is the whole file (borrowed) when it is there already.
 @(private = "file")
-State_downloadFile :: proc(
+State_saveFile :: proc(
 	state: ^State,
 	serverID: int,
 	file: MessageFile,
 	path: string,
+	inMemory: []u8 = nil,
 ) -> (
 	transferID: int,
 	errorMessage: string,
@@ -709,20 +737,19 @@ State_downloadFile :: proc(
 	if worker == nil {
 		return 0, NOT_CONNECTED_MESSAGE
 	}
-	transferID = ClientTransferWorker_downloadVerified(
-		worker,
-		serverID,
-		file.blobId,
-		path,
-		ClientTransferExpect {
-			storedSize = file.storedSize,
-			sha256 = file.sha256,
-			encrypted = file.encrypted,
-			key = file.key,
-			fileSize = file.fileSize,
-		},
-	)
-	return transferID, ""
+	expect := MessageFile_expect(file)
+	if inMemory != nil {
+		transferID = ClientTransferWorker_write(
+			worker,
+			serverID,
+			file.blobId,
+			path,
+			expect,
+			inMemory,
+		)
+		return transferID, ""
+	}
+	return ClientTransferWorker_downloadVerified(worker, serverID, file.blobId, path, expect), ""
 }
 
 // What opening a message says about its files (openDirectMessageContent, room_chains.odin).

@@ -11,8 +11,9 @@ package picture
 // Each format has a list of what is kept, and everything else goes, also what this code has never
 // heard of. Kept are the picture data, the colour information (with the ICC profile), animation,
 // transparency and the pixel density. Of EXIF only the orientation stays (exif.odin says which one
-// counts), in a new block, because phones store every photo the way the sensor sees it. A file that is not built as its format says
-// is refused as a whole (CleanError): its details might be where nobody looks.
+// counts), in a new block, because phones store every photo the way the sensor sees it. A file that
+// is not built as its format says is refused as a whole (CleanError): its details might be where
+// nobody looks.
 
 import "core:bytes"
 import "core:hash"
@@ -240,7 +241,7 @@ exifFate :: proc(reader: ^Reader, offset, length: u64) -> (fate: ExifFate, orien
 planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 	CleanPlan_keep(plan, 0, 2)
 	position := u64(2)
-	sawFrame, sawScan, sawExif := false, false, false
+	sawFrame, sawScan, sawExif, keptExif := false, false, false, false
 	for plan.error == .None {
 		segment, segmentOK := jpegSegmentAt(reader, position)
 		if !segmentOK {
@@ -292,14 +293,16 @@ planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 			switch {
 			case isExif:
 				fate, orientation := exifFate(reader, offset, length)
+				isLate := sawScan && sawExif // exif.odin
+				sawExif = true
 				switch {
-				case sawExif || fate == .Drop:
+				case keptExif || isLate || fate == .Drop:
 					plan.removed += {.Exif}
 				case fate == .Keep:
-					sawExif = true
+					keptExif = true
 					CleanPlan_keep(plan, start, position - start)
 				case:
-					sawExif = true
+					keptExif = true
 					block := [10 + EXIF_MINIMAL_BYTES]u8 {
 						0 = 0xFF,
 						1 = 0xE1,
@@ -404,7 +407,7 @@ planJPEGScan :: proc(
 planPNG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 	CleanPlan_keep(plan, 0, len(PNG_SIGNATURE))
 	position := u64(len(PNG_SIGNATURE))
-	sawData, sawExif := false, false
+	sawData, sawExif, keptExif := false, false, false
 	for plan.error == .None {
 		chunk, chunkOK := pngChunkAt(reader, position)
 		if !chunkOK {
@@ -431,14 +434,16 @@ planPNG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 			CleanPlan_keep(plan, start, position - start)
 		case "eXIf":
 			fate, orientation := exifFate(reader, chunk.dataStart, length)
+			isLate := sawData && sawExif // exif.odin
+			sawExif = true
 			switch {
-			case sawExif || fate == .Drop:
+			case keptExif || isLate || fate == .Drop:
 				plan.removed += {.Exif}
 			case fate == .Keep:
-				sawExif = true
+				keptExif = true
 				CleanPlan_keep(plan, start, position - start)
 			case:
-				sawExif = true
+				keptExif = true
 				block := [12 + EXIF_MINIMAL_BYTES]u8 {
 					3 = EXIF_MINIMAL_BYTES,
 					4 = 'e',
