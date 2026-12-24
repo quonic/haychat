@@ -211,6 +211,12 @@ echo "==> odin test client/systemfont"
 HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=${HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS:-1} \
 	odin test client/systemfont "${test_flags[@]}" -vet -strict-style
 
+# The session bus client that push-to-talk and screen sharing use, against buses that never answer
+# (#368).
+echo "==> odin test client/dbusload"
+HAYCHAT_REQUIRE_HOTKEY_TESTS=${HAYCHAT_REQUIRE_HOTKEY_TESTS:-1} \
+	odin test client/dbusload "${test_flags[@]}" -vet -strict-style
+
 # The global push-to-talk backends against Xvfb and a mock portal on a private dbus-daemon
 # (dev/install-packages.sh installs them); without them the tests would only skip.
 echo "==> odin test client/hotkey"

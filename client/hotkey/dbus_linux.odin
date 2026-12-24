@@ -9,7 +9,6 @@ package hotkey
 import "../dbusload"
 
 DBUS_LIBRARY :: dbusload.DBUS_LIBRARY
-DBUS_BUS_SESSION :: dbusload.DBUS_BUS_SESSION
 DBUS_MESSAGE_TYPE_METHOD_CALL :: dbusload.DBUS_MESSAGE_TYPE_METHOD_CALL
 DBUS_MESSAGE_TYPE_SIGNAL :: dbusload.DBUS_MESSAGE_TYPE_SIGNAL
 DBUS_NAME_FLAG_DO_NOT_QUEUE :: dbusload.DBUS_NAME_FLAG_DO_NOT_QUEUE
@@ -21,6 +20,14 @@ DBusMessageIter :: dbusload.DBusMessageIter
 DBusType :: dbusload.DBusType
 DBusSymbols :: dbusload.DBusSymbols
 DBusWriter :: dbusload.DBusWriter
+DBusClient :: dbusload.DBusClient
+DBusClient_open :: dbusload.DBusClient_open
+DBusClient_call :: dbusload.DBusClient_call
+DBusClient_addMatch :: dbusload.DBusClient_addMatch
+DBusClient_send :: dbusload.DBusClient_send
+DBusClient_next :: dbusload.DBusClient_next
+DBusClient_queued :: dbusload.DBusClient_queued
+DBusClient_close :: dbusload.DBusClient_close
 dbusLoad :: dbusload.dbusLoad
 dbusUnload :: dbusload.dbusUnload
 dbusWriter :: dbusload.dbusWriter
