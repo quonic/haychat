@@ -9,12 +9,8 @@ package picture_decoder
 // Another architecture needs a list and a test run of its own, not a copy of this file.
 
 import "base:intrinsics"
+import "core:strconv"
 import "core:sys/linux"
-
-// Only for tests of the client's check: a decoder that never locks itself down. check.sh
-// keeps it out of release builds.
-@(private = "file")
-NO_LOCKDOWN :: #config(HAYCHAT_TEST_PICTURE_NO_LOCKDOWN, false)
 
 @(private = "file")
 PAGE_BYTES :: 4096
@@ -88,15 +84,17 @@ PROT_EXEC :: 4
 MAP_ALLOWED :: 0x02 | 0x10 | 0x20 | 0x4000 | 0x2_0000
 
 // The first steps, some of which need files: end with the client, be the first to go when memory
-// runs out. False when the client has ended already.
-prepareProcess :: proc(client: linux.Pid) -> bool {
+// runs out. The argument after the mode is the client's process ID; false when that one has ended
+// already.
+prepareProcess :: proc(arguments: []string) -> bool {
+	client := strconv.parse_int(arguments[0], 10) or_return
 	if linux.prctl(PR_SET_PDEATHSIG, uint(linux.Signal.SIGKILL), 0, 0, 0) != .NONE {
 		return false
 	}
 	// The signal comes only for a client that ends from now on. One that ended before has left
 	// this process to another parent, and a file that keeps the decoder busy would never let it
 	// notice the closed pipe.
-	if linux.getppid() != client {
+	if linux.getppid() != linux.Pid(client) {
 		return false
 	}
 	file, err := linux.open("/proc/self/oom_score_adj", {.WRONLY})
@@ -111,7 +109,7 @@ prepareProcess :: proc(client: linux.Pid) -> bool {
 // what the process may map beyond what it has mapped now.
 lockDown :: proc(memoryBytes: int) -> (ok: bool) {
 	when NO_LOCKDOWN {
-		_, _ = linux.write(2, transmute([]u8)string("HAYCHAT_TEST_PICTURE_NO_LOCKDOWN\n"))
+		_, _ = linux.write(2, transmute([]u8)string(NO_LOCKDOWN_MARK))
 		return true
 	} else {
 		mapped := mappedBytes() or_return

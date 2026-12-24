@@ -411,7 +411,7 @@ createTokens :: proc(layers: Layers) -> (token, startToken: windows.HANDLE, erro
 	restricted, start: windows.HANDLE
 	if !CreateRestrictedToken(
 		own,
-		SANDBOX_INERT,
+		0,
 		u32(len(everybody)),
 		raw_data(everybody),
 		privileges.count,
@@ -427,7 +427,7 @@ createTokens :: proc(layers: Layers) -> (token, startToken: windows.HANDLE, erro
 	// everybody the user is, which takes nothing away.
 	if !CreateRestrictedToken(
 		own,
-		SANDBOX_INERT,
+		0,
 		0,
 		nil,
 		0,

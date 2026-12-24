@@ -167,6 +167,35 @@ if grep -q HAYCHAT_TEST_ "$picture_dir/haychat-picture-decoder" ||
 	exit 1
 fi
 
+# The Windows one is only checked here, since nothing here can run it: dev/windows-picture-check.sh
+# builds and runs it in a virtual machine.
+echo "==> odin check picture-decoder and client/picturehost (windows_amd64)"
+odin check picture-decoder -target:windows_amd64 -vet -strict-style \
+	-define:HAYCHAT_PICTURE_WEBP=true
+odin check picture-decoder -target:windows_amd64 -vet -strict-style \
+	-define:HAYCHAT_TEST_PICTURE_ATTEMPTS=true -define:HAYCHAT_TEST_PICTURE_NO_LOCKDOWN=true
+odin check picture-decoder/attempts/targeting -no-entry-point -target:windows_amd64 \
+	-vet -strict-style
+odin check client/picturehost -no-entry-point -target:windows_amd64 -vet -strict-style
+# `odin check` leaves tests out without a word, and a program for Windows cannot be linked without
+# Microsoft's libraries, which the dev image does not have. So the tests are checked as ordinary
+# files, in a copy without the mark that makes them tests.
+echo "==> odin check their tests (windows_amd64)"
+mkdir -p "$picture_dir/windows-tests/client"
+cp -r client/picture client/picturehost "$picture_dir/windows-tests/client/"
+cp -r picture-decoder "$picture_dir/windows-tests/"
+find "$picture_dir/windows-tests" -name '*_test.odin' -exec sed -i '/^#+test$/d' {} +
+if ! grep -q '^testEveryAttemptIsRefused ::' \
+	"$picture_dir/windows-tests/client/picturehost/host_windows_amd64_test.odin" ||
+	grep -rq '^#+test' "$picture_dir/windows-tests"; then
+	echo "The Windows tests moved, or are still marked as tests" >&2
+	exit 1
+fi
+odin check "$picture_dir/windows-tests/client/picturehost" -no-entry-point \
+	-target:windows_amd64 -vet -strict-style
+odin check "$picture_dir/windows-tests/picture-decoder" -target:windows_amd64 -vet -strict-style \
+	-define:HAYCHAT_PICTURE_WEBP=true
+
 echo "==> odin check client (linux_amd64)"
 odin check client -target:linux_amd64
 

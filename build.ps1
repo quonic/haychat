@@ -5,10 +5,11 @@ Builds the HayChat Windows client from source with the Odin release the project 
 .DESCRIPTION
 Downloads the Odin release pinned in dev\toolchain.env into odin\ (checked against its pinned
 SHA-256), checks for the Visual Studio C++ build tools and Windows SDK that Odin links with
-(and offers to install them with winget), builds the client into build\windows\, and copies
-the DLLs it needs next to it: SDL3.dll, SDL3_ttf.dll and libopus-0.dll from Odin's vendor
-collection, and rnnoise.dll, haychat-webrtc-apm.dll and haychat-video.dll from the HayChat
-release pinned in dev\toolchain.env.
+(and offers to install them with winget), builds the client and its picture decoder into
+build\windows\, and copies the DLLs it needs next to it: SDL3.dll, SDL3_ttf.dll and
+libopus-0.dll from Odin's vendor collection, and rnnoise.dll, haychat-webrtc-apm.dll and
+haychat-video.dll from the HayChat release pinned in dev\toolchain.env. This picture decoder has
+no libwebp, so the client shows no WebP pictures; the release and ./build.sh on Linux have it.
 
 The server runs on Linux only; build it with ./build.sh on Linux. See docs\building.md.
 
@@ -329,6 +330,55 @@ function Copy-ReleaseDLLs($Pins) {
 	}
 }
 
+# The libraries a 64-bit program names, as "Import kernel32.dll" for one that Windows loads at the
+# start and "DelayImport ..." for one that waits for its first use. Read from the file, because
+# Microsoft's tool for it is not on PATH.
+function Get-ImportedLibraries([string]$Path) {
+	$bytes = [IO.File]::ReadAllBytes($Path)
+	$header = [BitConverter]::ToInt32($bytes, 0x3c)
+	$sectionCount = [BitConverter]::ToUInt16($bytes, $header + 6)
+	$firstSection = $header + 24 + [BitConverter]::ToUInt16($bytes, $header + 20)
+	# Where in the file something is that the program finds at this address.
+	$positionOf = {
+		param([int64]$Address)
+		for ($index = 0; $index -lt $sectionCount; $index++) {
+			$section = $firstSection + 40 * $index
+			$start = [BitConverter]::ToUInt32($bytes, $section + 12)
+			$length = [BitConverter]::ToUInt32($bytes, $section + 16)
+			if ($Address -ge $start -and $Address -lt $start + $length) {
+				return [int]($Address - $start + [BitConverter]::ToUInt32($bytes, $section + 20))
+			}
+		}
+		throw "$Path names a library at an address it does not have"
+	}
+	foreach ($list in @{ Kind = 'Import'; Directory = 1; EntryBytes = 20; NameAt = 12 },
+		@{ Kind = 'DelayImport'; Directory = 13; EntryBytes = 32; NameAt = 4 }) {
+		$address = [BitConverter]::ToUInt32($bytes, $header + 136 + 8 * $list.Directory)
+		if ($address -eq 0) {
+			continue
+		}
+		$entry = & $positionOf $address
+		while (($name = [BitConverter]::ToUInt32($bytes, $entry + $list.NameAt)) -ne 0) {
+			$first = & $positionOf $name
+			$end = [Array]::IndexOf($bytes, [byte]0, $first)
+			"$($list.Kind) " +
+				[Text.Encoding]::ASCII.GetString($bytes, $first, $end - $first).ToLowerInvariant()
+			$entry += $list.EntryBytes
+		}
+	}
+}
+
+# The client's lock-down lets the decoder load nothing else, and only at the start: see
+# deploy/build-windows-picture-decoder.sh, which checks the same.
+function Assert-DecoderImports([string]$Path) {
+	$expected = 'DelayImport bcrypt.dll, Import kernel32.dll, Import ntdll.dll'
+	$found = (Get-ImportedLibraries $Path | Sort-Object) -join ', '
+	if ($found -ne $expected) {
+		Remove-Item -Force $Path
+		Stop-Build "the picture decoder may name only: $expected. It has: $found"
+	}
+}
+
 function Build-Client($Pins) {
 	Write-Step 'Building the Windows client'
 	New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -342,6 +392,16 @@ function Build-Client($Pins) {
 		if ($LASTEXITCODE -ne 0) {
 			Stop-Build "odin build failed with exit code $LASTEXITCODE"
 		}
+		# The program the client starts for each picture (#142). The linker's flags are explained
+		# in deploy/build-windows-picture-decoder.sh.
+		Write-Step 'Building the picture decoder'
+		$linkFlags = '/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /DELAYLOAD:bcrypt.dll delayimp.lib'
+		& $OdinExe build picture-decoder @flags "-out:$OutDir\haychat-picture-decoder.exe" `
+			"-extra-linker-flags:$linkFlags"
+		if ($LASTEXITCODE -ne 0) {
+			Stop-Build "odin build failed with exit code $LASTEXITCODE"
+		}
+		Assert-DecoderImports "$OutDir\haychat-picture-decoder.exe"
 		# What a haychat:// link starts, without a console (#311).
 		& $OdinExe build link-opener @flags -subsystem:windows `
 			"-out:$OutDir\haychat-link-opener.exe"
