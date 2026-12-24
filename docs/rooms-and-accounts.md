@@ -293,10 +293,11 @@ admins change (from the client, or `deploy/sql/set-registration-mode.sql`):
 | **Invite + approval** | Needs a valid invite code and a written reason (1 to 500 characters); that makes a **sign-up request**, which an account with Approve sign-ups accepts or declines. A code created with **Skip approval** signs up at once and needs no reason. |
 
 - **Signing up** happens inside the encrypted session: a key without an account is told to
-  sign up instead of being signed in, and only then sends its code, so the code never travels in
-  plaintext. A session gets 5 attempts and 10 minutes. Every invalid code (unknown, revoked,
-  expired or used up) gets the same "This invite code is not valid". The account takes the name
-  the client signs in with; a name already in use is refused as at sign-in.
+  sign up instead of being signed in, and only then sends its code, so neither the server's
+  answer nor the code can be read on the network. A session gets 5 attempts and 10 minutes.
+  Every invalid code (unknown, revoked, expired or used up) gets the same "This invite code is
+  not valid". The account takes the name the client signs in with; a name already in use is
+  refused as at sign-in.
 - **Per-address limits** (#105): one network address may have only 8 sessions signing up at
   once, starts and code attempts come from a bucket of 30 that refills at 10 a minute, and in
   Invite + approval mode it may make 10 requests an hour. Past a limit the client is told so,

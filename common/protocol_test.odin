@@ -718,10 +718,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// UserSummary.encryptionKey in place of hasEncryptionKey); 44
 	// added the VideoNack datagram, VideoReceiverReportEntry's fragment counts (#223) and
 	// ServerVideoDrops (#232); 45 added ServerPermission.ManageMessages and
-	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages.
+	// RoomPermission.ManageMessages (#154), whose holders delete other people's room messages; 46
+	// sealed the answer to the sign-in (#290: ServerAuthSuccess, ServerRegistrationRequired and
+	// ServerAuthFailure once the session has keys; no payload or enum changed).
 	assert(
-		protocolVersion == 45,
-		fmt.tprintf("expected protocol version 45 for ManageMessages, got %d", protocolVersion),
+		protocolVersion == 46,
+		fmt.tprintf("expected protocol version 46 for the sealed answer, got %d", protocolVersion),
 	)
 }
 

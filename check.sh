@@ -138,6 +138,10 @@ odin test dev/tools/voice-check "${test_flags[@]}"
 echo "==> odin check dev/tools/key-seed"
 odin check dev/tools/key-seed
 
+# The recording forwarder of dev/sign-in-proof.sh (#290).
+echo "==> odin check dev/tools/udp-tap"
+odin check dev/tools/udp-tap -vet -strict-style
+
 # The #172 WASAPI capture probe: Windows only, so it is checked for Windows (checking does not
 # link) and its platform-neutral parts are tested here.
 echo "==> odin check dev/tools/wasapi-probe (windows_amd64)"
