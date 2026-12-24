@@ -231,13 +231,16 @@ HEADLESS_ROOM_KEY_OUTCOME_NAMES := [RoomChainKeyOutcome]string {
 	.NotHeld    = "not_held",
 	.Unchecked  = "unchecked",
 	.Rejected   = "rejected",
+	.UnknownKey = "unknown_key",
 }
 
 // room_key: an envelope this client handled (protocol 34, #78: unchecked when a chain someone
-// else sent waits for a message to check it, then stored or rejected when one did). room_key_request: a request it answered
-// (outcome stored), refused, or could not answer (not_held), and (Full history) each chain an
-// inviter forwards. forwarderID: who forwarded a RoomKeyForward envelope (room_key), or this
-// account when it forwarded one (room_key_request); 0 for a SenderKey envelope.
+// else sent waits for a message to check it, then stored or rejected when one did; protocol 49:
+// unknown_key when its wrap is for a key of this account that this profile does not have).
+// room_key_request: a request it answered (outcome stored), refused, or could not answer
+// (not_held), and (Full history) each chain an inviter forwards. forwarderID: who forwarded a
+// RoomKeyForward envelope (room_key), or this account when it forwarded one (room_key_request);
+// 0 for a SenderKey envelope.
 HeadlessRoomKeyJSON :: struct {
 	event:       string,
 	serverID:    int,

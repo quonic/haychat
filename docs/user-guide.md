@@ -804,6 +804,10 @@ you have no backup, nobody can give the account back, not even the server's admi
   from the server. Your message goes out by itself.": you need not send it again. The same goes for
   encrypted rooms ("Still waiting for encryption keys from the server…") and for adding someone to
   one. Messages that are still waiting when you close HayChat are not sent.
+- **"Not sent: the server keeps refusing your encryption key."** You see this in an encrypted room
+  when your account is open in two copies of HayChat that have different encryption keys, and both
+  keep handing out their own. HayChat tries for about two minutes, then puts your message back
+  into the input. Close the other copy, wait a minute and send again.
 - **When encryption is not possible.** If the other person has not set up encryption yet (they
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a
@@ -847,6 +851,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   client trusts: it was changed, sealed for someone else, sent under another key, or repeated by
   the server. The client never tries it again with other keys. "Opening encrypted message…"
   means the client is still fetching the sender's key.
+- **"This message was sealed to a key this device no longer has."** Nothing is wrong with the
+  message. It was written for another encryption key of yours, and only that key opens it: an
+  earlier one that `config.json` lost, or a newer one than the one in a backup you restored.
 
 ## Administration
 

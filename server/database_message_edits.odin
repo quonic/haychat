@@ -244,14 +244,18 @@ DATABASE_DIRECT_TARGET_SQL ::
 // Edit of direct message $3 between $1 (its sender) and $2: $4 the original's client message
 // ID, $5 the edit's, $6 the content, $7 a plaintext edit's signature, $8 a sealed edit's
 // envelope (hex, '' when plaintext), $9 the recipient's identity key the worker checked the
-// envelope against (hex, '' when plaintext). Columns: outcome, sender, recipient, edit count
-// after, edit id, edit created_at.
+// envelope against (hex, '' when plaintext), and (protocol 49) $10 and $11 the accounts and keys
+// its wraps name (databaseWrapKeyParams), each of which must be a current key of its account.
+// Columns: outcome, sender, recipient, edit count after, edit id, edit created_at, the accounts
+// whose keys are outdated.
 DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 	"WITH " + DATABASE_DIRECT_TARGET_SQL + ", " +
 	"allowed AS (SELECT " + DATABASE_USERS_MAY_MEET_OPEN_SQL + "$1" +
 	DATABASE_USERS_MAY_MEET_MIDDLE_SQL + "$2" + DATABASE_USERS_MAY_MEET_CLOSE_SQL + " AS ok), " +
 	"recipient_key AS (SELECT 1 FROM users WHERE id = $2::bigint " +
 	"AND ($9::text = '' OR public_key = decode($9::text, 'hex'))), " +
+	DATABASE_OUTDATED_KEYS_OPEN_SQL + "$10" + DATABASE_OUTDATED_KEYS_MIDDLE_SQL + "$11" +
+	DATABASE_OUTDATED_KEYS_CLOSE_SQL + ", " +
 	"decision AS (SELECT CASE " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'not_found' " +
 	"WHEN (SELECT sender_user_id FROM target) <> $1::bigint THEN 'not_author' " +
@@ -269,6 +273,7 @@ DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 	"OR EXISTS (SELECT 1 FROM " + DATABASE_USED_DIRECT_EDITS_SQL +
 	" u WHERE u.sender_user_id = $1::bigint " +
 	"AND u.client_message_id = decode($5::text, 'hex')) THEN 'duplicate' " +
+	"WHEN EXISTS (SELECT 1 FROM outdated) THEN 'outdated_keys' " +
 	"ELSE 'applied' END AS outcome), " +
 	"bumped AS (UPDATE direct_messages SET edit_count = edit_count + 1, " +
 	"edited_at = CURRENT_TIMESTAMP WHERE id = $3::bigint " +
@@ -281,7 +286,8 @@ DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 	"SELECT d.outcome, COALESCE((SELECT sender_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT recipient_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT edit_count FROM bumped), 0)::text, COALESCE(s.id, 0)::text, " +
-	"COALESCE(s.created_at::text, '') FROM decision d LEFT JOIN stored s ON true"
+	"COALESCE(s.created_at::text, ''), " + DATABASE_OUTDATED_KEYS_LIST_SQL +
+	" FROM decision d LEFT JOIN stored s ON true"
 
 // Delete of direct message $3 between $1 (its sender) and $2 with $5 the sender's signature
 // (hex) over $4, the message's client message ID. Only the sender deletes a direct message
@@ -378,6 +384,8 @@ databaseMessageChangeOutcome :: proc(word: string) -> (common.MessageChangeOutco
 		return .EditLimit, true
 	case "duplicate":
 		return .Duplicate, true
+	case "outdated_keys":
+		return .OutdatedKeys, true
 	}
 	return .NotFound, false
 }
@@ -441,9 +449,15 @@ databaseMessageParamsAdd :: proc(params: ^DatabaseMessageParams, text: string) {
 	params.count += 1
 }
 
-databaseMessageParamsAddInt :: proc(params: ^DatabaseMessageParams, value: int) {
-	params.values[params.count] = databaseIntParam(value)
+// Takes value, which databaseMessageParamsFree frees.
+@(private = "file")
+databaseMessageParamsAddOwned :: proc(params: ^DatabaseMessageParams, value: cstring) {
+	params.values[params.count] = value
 	params.count += 1
+}
+
+databaseMessageParamsAddInt :: proc(params: ^DatabaseMessageParams, value: int) {
+	databaseMessageParamsAddOwned(params, databaseIntParam(value))
 }
 
 databaseMessageParamsAddHex :: proc(params: ^DatabaseMessageParams, bytes: []u8) {
@@ -682,7 +696,7 @@ databaseExecuteEditDirectMessage :: proc(
 		   !databaseGetHexBytes(keyResult, 0, 0, recipientKey[:]) ||
 		   recipientKey == {} ||
 		   len(request.sealed) == 0 ||
-		   request.sealed[0] != common.SEALED_ENVELOPE_V2_VERSION ||
+		   request.sealed[0] != common.SEALED_ENVELOPE_V3_VERSION ||
 		   common.verifyDirectMessageEnvelope(
 			   request.sealed,
 			   common.DirectMessageAADFields {
@@ -716,6 +730,9 @@ databaseExecuteEditDirectMessage :: proc(
 	databaseMessageParamsAddHex(&params, sealed ? nil : signature[:])
 	databaseMessageParamsAddHex(&params, request.sealed)
 	databaseMessageParamsAdd(&params, recipientKeyHex)
+	wrapUsersParam, wrapKeysParam := databaseWrapKeyParams(directEnvelopeWraps(request.sealed))
+	databaseMessageParamsAddOwned(&params, wrapUsersParam)
+	databaseMessageParamsAddOwned(&params, wrapKeysParam)
 	result := databaseMessageParamsRun(conn, DATABASE_EDIT_DIRECT_MESSAGE_SQL, &params)
 	defer if result != nil {
 		pg.clear(result)
@@ -728,6 +745,9 @@ databaseExecuteEditDirectMessage :: proc(
 		outcome     = outcome,
 		senderId    = databaseGetIntOrZero(result, 0, 1),
 		recipientId = databaseGetIntOrZero(result, 0, 2),
+	}
+	if outcome == .OutdatedKeys {
+		changed.outdatedUserIDs = databaseGetOutdatedUserIDs(result, 6)
 	}
 	if outcome != .Applied {
 		return databaseSuccess(changed)

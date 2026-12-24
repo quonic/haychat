@@ -408,6 +408,7 @@ State_removeServerRoomCache :: proc(state: ^State, serverID: int) {
 	State_removeServerRoomLogs(state, serverID)
 	State_removeServerRoomChains(state, serverID)
 	State_sentMessagesReset(state, serverID)
+	State_directEditsReset(state, serverID, removed = true)
 	State_attachmentsForgetServer(state, serverID)
 	State_forgetRegistrationRequests(state, serverID)
 }

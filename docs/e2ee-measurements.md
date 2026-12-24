@@ -5,7 +5,8 @@ post-quantum round (#243, design `docs/plan/2026-12-04-post-quantum.md`, section
 (#244). Later packages run the same tools and record their numbers next to the baseline, so
 before and after can be compared row by row against the budgets in the design's section 7.1.
 The round's result, every budget with its outcome, is [After (protocol 40)](#after-protocol-40)
-(Q4, #248); the Q1 to Q3 sections are what each package measured when it merged.
+(Q4, #248); the Q1 to Q3 sections are what each package measured when it merged. What new messages
+use today is envelope version 3: [F0](#f0-envelope-v3).
 
 ## Tools
 
@@ -702,3 +703,83 @@ What the pins alone add to a sign-in (the row with pins minus the row without):
 - **What moved instead of vanishing:** a bundle (1.4 KB) is fetched the first time after a start
   that something is sealed to its account, or its conversation is opened. A client that writes to
   every one of its contacts in one run downloads as much as before, only later.
+
+## F0 (envelope v3)
+
+Branch `feat/envelope-v3`, protocol 49, migration 27, 2026-12-24 (#85, package F0 of
+`docs/plan/2026-12-24-forward-secrecy.md`): every new envelope is version 3. Its wraps name the
+encryption key they were made for, the signed core holds the root of a hash tree over the wraps
+instead of a directory of them, and a commitment to the message key
+([protocol.md](protocol.md#named-keys-and-envelope-version-3-protocol-49)).
+`HAYCHAT_CRYPTO_BENCH=1 odin test common -o:speed -define:ODIN_TEST_THREADS=1
+-define:ODIN_TEST_NAMES=common.testCryptoBench` on the host, the same machine as before.
+
+### Crypto bench (F0)
+
+**The machine was busy** (a load average of about 100 from other work), so all times are longer
+than in Q3's table and vary by a fifth and more from run to run. Compare the two versions here,
+which ran in one process, and not with the tables above. "Open" is again one recipient with what
+the server hands it: the core, its own wrap and, for version 3, the hashes from its wrap to the
+root (the bench takes the last recipient, whose path is short). "Server check" is the structure
+check (`checkEnvelopeV2Structure`, `checkEnvelopeV3Structure`) plus the signature check.
+
+| Group | Operation | Wraps | Iterations | v2 µs/op | v2 bytes | v3 µs/op | v3 bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| envelope DirectMessage | seal | 2 | 2000 | 296.6 | 2769 | 352.1 | 2769 |
+| envelope DirectMessage | open | 2 | 2000 | 192.0 | 2769 | 200.5 | 2769 |
+| envelope DirectMessage | server check | 2 | 2000 | 71.1 | 2769 | 77.5 | 2769 |
+| envelope SenderKey | seal | 2 | 1000 | 301.1 | 2769 | 275.4 | 2769 |
+| envelope SenderKey | seal | 10 | 500 | 865.9 | 12241 | 1047.2 | 11985 |
+| envelope SenderKey | seal | 50 | 200 | 4467.4 | 59601 | 5055.4 | 58065 |
+| envelope SenderKey | seal | 100 | 100 | 9863.9 | 118801 | 9860.4 | 115665 |
+| envelope SenderKey | open | 2 | 2000 | 155.5 | 1625 | 152.9 | 1649 |
+| envelope SenderKey | open | 10 | 2000 | 186.5 | 1945 | 202.1 | 1681 |
+| envelope SenderKey | open | 50 | 2000 | 194.4 | 3545 | 182.5 | 1713 |
+| envelope SenderKey | open | 100 | 2000 | 167.9 | 5545 | 156.6 | 1745 |
+| envelope SenderKey | server check | 100 | 2000 | 145.5 | 118801 | 133.7 | 115665 |
+| envelope RoomKeyForward | seal | 1 | 2000 | 163.1 | 1585 | 166.3 | 1617 |
+| envelope RoomKeyForward | open | 1 | 2000 | 151.8 | 1585 | 154.8 | 1617 |
+| envelope VoiceKey | seal | 2 | 1000 | 239.1 | 2769 | 240.8 | 2769 |
+| envelope VoiceKey | seal | 10 | 500 | 858.7 | 12241 | 877.7 | 11985 |
+| envelope VoiceKey | seal | 50 | 200 | 5028.5 | 59601 | 4464.9 | 58065 |
+| envelope VoiceKey | seal | 100 | 100 | 8049.6 | 118801 | 8131.4 | 115665 |
+| envelope VoiceKey | open | 2 | 2000 | 150.1 | 1625 | 149.5 | 1649 |
+| envelope VoiceKey | open | 10 | 2000 | 149.8 | 1945 | 153.3 | 1681 |
+| envelope VoiceKey | open | 50 | 2000 | 190.2 | 3545 | 170.8 | 1713 |
+| envelope VoiceKey | open | 100 | 2000 | 301.2 | 5545 | 245.5 | 1745 |
+| envelope VoiceKey | server check | 100 | 2000 | 234.3 | 118801 | 163.5 | 115665 |
+| history | open 50 direct messages | 2 | 100 | 10374.0 | 138450 | 10733.6 | 138450 |
+
+- **Budget (SenderKey or VoiceKey seal, 100 wraps, on the UI thread, under 16 ms):** 9.9 ms and
+  8.1 ms on the busy machine, met. The time is ML-KEM and X25519 per wrap, as before.
+- The tree, the key's name in each wrap and the commitment do not stand out from the noise: version
+  3 is faster in about half of the rows. They are a few SHA-256 calls per wrap and one HKDF.
+- The server's check does no more than before: it hashes every wrap, and now combines the hashes.
+  The new question to the database, whether every named key is current, is part of the statement
+  that stores the envelope and is not in this table.
+
+### Sizes (F0)
+
+`common.testCryptoSizes` pins these. For a plaintext that pads to 256 bytes a version 3 envelope is
+`465 + 1152 × wraps` bytes whole. One recipient downloads `1617 + 32 × path` bytes, where the path
+is at most ⌈log2(wraps)⌉ hashes long. The table has the longest path.
+
+| What | v2 whole | v3 whole | v2, one recipient | v3, one recipient (at most) |
+| --- | --- | --- | --- | --- |
+| DirectMessage (2 wraps) | 2769 | 2769 | 2769 | 2769 (both sides keep it all) |
+| RoomKeyForward (1 wrap) | 1585 | 1617 | 1585 | 1617 |
+| SenderKey or VoiceKey, 1 wrap | 1585 | 1617 | 1585 | 1617 |
+| SenderKey or VoiceKey, 2 wraps | 2769 | 2769 | 1625 | 1649 |
+| SenderKey or VoiceKey, 10 wraps | 12241 | 11985 | 1945 | 1745 |
+| SenderKey or VoiceKey, 50 wraps | 59601 | 58065 | 3545 | 1809 |
+| SenderKey or VoiceKey, 100 wraps | 118801 | 115665 | 5545 | 1841 |
+| `ClientRoomKeyEnvelope` with 100 wraps, as a sealed control packet | 119028 | 115892 | - | - |
+
+- A room or voice key for 100 members costs each of them a third of what it did, because the core
+  no longer lists everybody. This is what several devices per account (#86) need: more wraps, and
+  almost no more bytes for each of them.
+- The commitment is 32 of these bytes in every envelope. An encrypted room message has one of its
+  own (`SealedRoomMessage` version 2): 169 instead of 137 bytes besides the padded text, so a short
+  message is 425 instead of 393 bytes.
+- Storage per chain: the core (465 bytes, no longer growing with the members) and 32 bytes per
+  recipient in `room_key_envelopes`, and 1152 bytes per recipient in `room_key_envelope_wraps`.

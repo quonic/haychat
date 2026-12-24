@@ -82,8 +82,12 @@ DirectConversationEntry :: struct {
 // files are finished uploads in the message's order; their file keys stay with the uploads
 // (State.attachmentUploads), so there is one copy to wipe.
 DirectQueuedMessage :: struct {
-	content: string,
-	files:   [dynamic]SentFile,
+	content:         string,
+	files:           [dynamic]SentFile,
+	// Protocol 49: a message the server refused for an outdated key (seal_refused.odin) keeps its
+	// ID, and how often it was sealed. Zero for one that never went out.
+	clientMessageID: common.ClientMessageID,
+	seals:           int,
 }
 
 DirectQueuedMessage_deinit :: proc(queued: ^DirectQueuedMessage) {

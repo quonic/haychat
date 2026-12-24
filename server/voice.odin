@@ -70,8 +70,9 @@ VoiceParticipantState :: struct {
 }
 
 // A participant's current voice key envelope (protocol 21), as the router accepted it.
-// Protocol 40: a whole version 2 envelope, the core its first coreLength bytes and the wraps
-// after it; each recipient is sent the core and its own wrap (PQ2).
+// Protocol 49: a whole version 3 envelope, the core its first coreLength bytes and the wraps
+// after it, and the hash tree over them; each recipient is sent the core, its own wrap (PQ2) and
+// that wrap's path. Free with VoiceStoredKey_deinit.
 VoiceStoredKey :: struct {
 	peerID:         u32,
 	userID:         int,
@@ -81,6 +82,13 @@ VoiceStoredKey :: struct {
 	createdAt:      i64,
 	envelope:       []u8, // owned
 	coreLength:     int,
+	tree:           ^common.EnvelopeTree, // owned
+}
+
+VoiceStoredKey_deinit :: proc(key: ^VoiceStoredKey) {
+	delete(key.envelope)
+	free(key.tree)
+	key^ = {}
 }
 
 // When a requester last had a key request relayed to a speaker.
@@ -115,8 +123,8 @@ VoiceRoomState :: struct {
 VoiceRoomState_deinit :: proc(room: ^VoiceRoomState) {
 	delete(room.participants)
 	delete(room.memberUserIDs)
-	for key in room.keys {
-		delete(key.envelope)
+	for &key in room.keys {
+		VoiceStoredKey_deinit(&key)
 	}
 	delete(room.keys)
 	delete(room.requestStamps)
@@ -127,7 +135,7 @@ VoiceRoomState_deinit :: proc(room: ^VoiceRoomState) {
 VoiceRoomState_pruneKeys :: proc(room: ^VoiceRoomState) {
 	for index := 0; index < len(room.keys); index += 1 {
 		if !VoiceRoomState_hasParticipant(room^, room.keys[index].peerID) {
-			delete(room.keys[index].envelope)
+			VoiceStoredKey_deinit(&room.keys[index])
 			ordered_remove(&room.keys, index)
 			index -= 1
 		}
@@ -153,7 +161,7 @@ VoiceRoomState_hasParticipant :: proc(room: VoiceRoomState, peerID: u32) -> bool
 VoiceRoomState_dropStaleKeys :: proc(room: ^VoiceRoomState) {
 	for index := 0; index < len(room.keys); index += 1 {
 		if room.keys[index].epoch < room.logVersion {
-			delete(room.keys[index].envelope)
+			VoiceStoredKey_deinit(&room.keys[index])
 			ordered_remove(&room.keys, index)
 			index -= 1
 		}
@@ -964,34 +972,36 @@ MainRouterState_voiceSendKey :: proc(
 	if !ok || !session.isAuthenticated {
 		return
 	}
-	// The core and the recipient's own wrap; an empty wrap when the sender sealed none for it
-	// (a member without an ML-KEM key, PQ1), which its client opens as NoWrapForRecipient.
 	coreLength := clamp(key.coreLength, 0, len(key.envelope))
 	wraps := key.envelope[coreLength:]
-	wrap: []u8
-	for index in 0 ..< len(wraps) / common.ENVELOPE_V2_WRAP_SIZE {
-		candidate := common.envelopeV2Wrap(wraps, index)
-		if common.envelopeV2WrapUserID(candidate) == session.authenticatedUserID {
-			wrap = candidate
-			break
-		}
+	payload := common.ServerVoiceKeyPayload {
+		roomId         = roomID,
+		senderId       = key.userID,
+		epoch          = key.epoch,
+		voiceSessionId = key.voiceSessionID,
+		generation     = key.generation,
+		createdAt      = key.createdAt,
+		envelope       = key.envelope[:coreLength],
 	}
-	MainRouterState_sendPeerMessage(
-		pm,
-		state,
-		recipientPeerID,
-		.ServerVoiceKey,
-		common.ServerVoiceKeyPayload {
-			roomId = roomID,
-			senderId = key.userID,
-			epoch = key.epoch,
-			voiceSessionId = key.voiceSessionID,
-			generation = key.generation,
-			createdAt = key.createdAt,
-			envelope = key.envelope[:coreLength],
-			wrap = wrap,
-		},
-	)
+	// The core and the recipient's own wrap, one message for each it has. Without a wrap when the
+	// sender sealed none for it (a member without an ML-KEM key, PQ1), which its client opens as
+	// NoWrapForRecipient.
+	sent := false
+	for index in 0 ..< len(wraps) / common.ENVELOPE_V3_WRAP_SIZE {
+		wrap := common.envelopeV3Wrap(wraps, index)
+		if common.envelopeV3WrapUserID(wrap) != session.authenticatedUserID {
+			continue
+		}
+		path: [common.ENVELOPE_V3_PATH_MAX_BYTES]u8
+		payload.wrap = wrap
+		payload.wrapPosition = u16(index)
+		payload.wrapPath = common.EnvelopeTree_path(key.tree, index, &path)
+		MainRouterState_sendPeerMessage(pm, state, recipientPeerID, .ServerVoiceKey, payload)
+		sent = true
+	}
+	if !sent {
+		MainRouterState_sendPeerMessage(pm, state, recipientPeerID, .ServerVoiceKey, payload)
+	}
 }
 
 // A member log entry of roomID was applied (ServerRoomLog fan-out): the epoch a voice key must
@@ -1010,10 +1020,11 @@ MainRouterState_voiceLogAdvanced :: proc(state: ^MainRouterState, roomID, versio
 }
 
 // The router's check of a voice key (pure but for the server key): a positive room, epoch and
-// sender, 1..SEALED_ENVELOPE_MAX_BYTES of a valid version 2 VoiceKey envelope (protocol 40: its
-// wraps matching the signed directory, checkEnvelopeV2Structure) without a wrap for the sender,
-// signed by senderIdentityPublicKey over every field of the voice key AAD. Returns the core's
-// length when it is valid.
+// sender, 1..SEALED_ENVELOPE_MAX_BYTES of a valid version 3 VoiceKey envelope (protocol 49: its
+// wraps in order and under the signed root, checkEnvelopeV3Structure) without a wrap for the
+// sender, signed by senderIdentityPublicKey over every field of the voice key AAD. Whether the
+// wraps name current keys is not checked: the router does not know them, and a listener that
+// cannot open its wrap asks again. Returns the core's length when it is valid.
 MainRouterState_checkVoiceKey :: proc(
 	state: ^MainRouterState,
 	req: common.ClientVoiceKeyPayload,
@@ -1029,7 +1040,7 @@ MainRouterState_checkVoiceKey :: proc(
 	   len(req.envelope) > common.SEALED_ENVELOPE_MAX_BYTES {
 		return 0, false
 	}
-	envelope, _, structureErr := common.checkEnvelopeV2Structure(req.envelope)
+	envelope, structureErr := common.checkEnvelopeV3Structure(req.envelope)
 	if structureErr != .None {
 		return 0, false
 	}
@@ -1101,13 +1112,20 @@ MainRouterState_handleClientVoiceKey :: proc(
 		createdAt      = req.createdAt,
 		envelope       = req.envelope,
 		coreLength     = coreLength,
+		tree           = new(common.EnvelopeTree),
 	}
+	leaves: [common.SEALED_ENVELOPE_MAX_WRAPS * common.ENVELOPE_TREE_HASH_SIZE]u8
+	wraps := stored.envelope[coreLength:]
+	wrapCount := len(wraps) / common.ENVELOPE_V3_WRAP_SIZE
+	leafHashes := leaves[:wrapCount * common.ENVELOPE_TREE_HASH_SIZE]
+	common.envelopeV3LeafHashes(wraps, leafHashes)
+	common.EnvelopeTree_build(stored.tree, leafHashes)
 	// The stored key takes the decoded envelope.
 	req.envelope = nil
 	replaced := false
 	for &key in room.keys {
 		if key.peerID == peerID {
-			delete(key.envelope)
+			VoiceStoredKey_deinit(&key)
 			key = stored
 			replaced = true
 			break

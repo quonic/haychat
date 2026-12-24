@@ -369,6 +369,28 @@ State_beginMessageEdit :: proc(
 	return ""
 }
 
+// Opens the edit bar again with the text of an edit that could not be saved after it had closed
+// (seal_refused.odin), and why. An edit the user has open now stays as it is.
+State_returnMessageEdit :: proc(
+	state: ^State,
+	serverID: int,
+	kind: common.ReadMarkerKind,
+	conversationID, messageID: int,
+	text, reason: string,
+) {
+	if state.messageEditComposer.active ||
+	   len(State_beginMessageEdit(state, serverID, kind, conversationID, messageID)) > 0 {
+		return
+	}
+	editor := &state.messageEditComposer
+	wipeBytes(editor.text[:])
+	clear(&editor.text)
+	append(&editor.text, text)
+	// Nobody asked for the bar now: the keyboard stays where the user is typing.
+	editor.focusPending = false
+	MessageEditComposer_setStatus(editor, reason, true)
+}
+
 // Closes the inline edit without sending; the conversation's draft was never touched.
 State_cancelMessageEdit :: proc(state: ^State) {
 	if !state.messageEditComposer.active {
@@ -990,7 +1012,7 @@ State_directPreviewText :: proc(
 		return len(conversation.lastEnvelope) > 0 ? DIRECT_OPENING_TEXT : DIRECT_CHECKING_TEXT,
 			false
 	case .Failed:
-		return DIRECT_UNDECRYPTABLE_TEXT, false
+		return directFailedText(conversation.security), false
 	case .Hidden:
 		return
 	case .Signed, .Encrypted:

@@ -147,6 +147,8 @@ encrypted too (protocols 21 and 36). Since protocol 40 the keys are sealed with 
 X25519 together, only to members whose client has published a post-quantum key: a member who
 has not signed in with an updated client since protocol 39 gets no keys for new messages, and
 asks for them once it has (see [protocol.md](protocol.md#sealed-envelope-version-2-protocol-40)).
+Since protocol 49 the server also refuses a room key made for an encryption key that a member no
+longer uses; the sender's client fetches the new one and sends the key again by itself.
 
 What an encrypted room adds is a **signed member list**. The server's `room_members` still
 decides who may send and read history, but the clients decide who the room's keys will go to,
