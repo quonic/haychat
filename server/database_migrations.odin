@@ -2403,6 +2403,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_MODERATION_BY_ACTOR_CHECKS +
 	", " +
 	DATABASE_PICTURE_SIZE_CHECKS +
+	", " +
+	DATABASE_SHORT_NAMES_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's
