@@ -260,14 +260,14 @@ OwnHandles_list :: proc(handles: ^OwnHandles) -> (entries: []HandleEntry, ok: bo
 		windows.NTSTATUS(status) == STATUS_SUCCESS
 }
 
-@(private = "file")
+@(private)
 HandleKind :: enum u8 {
 	MayStay,
 	Token,
 	Other,
 }
 
-@(private = "file")
+@(private)
 kindOf :: proc(handle: windows.HANDLE) -> (kind: HandleKind, known: bool) {
 	if isStandardHandle(handle) {
 		return .MayStay, true

@@ -137,6 +137,19 @@ testNoPicturesWithAHandleThatStays :: proc(t: ^testing.T) {
 	path := makeDecoderStandIn(t, folder, .KeepsHandle)
 	defer os.remove(path)
 	expectNoPictures(t, path, .NotLockedDown)
+	// Without the check in front of it the decoder must end by itself.
+	process := startWith(t, path, ALL_RULES, #load("../../picture-decoder/testdata/png-rgba.png"))
+	event, outcome := waitForEvent(&process)
+	delete(process.pixels)
+	_, ending := Process_end(&process, false)
+	testing.expectf(
+		t,
+		event == .Ended && ending.exitCode == picture.EXIT_NOT_LOCKED_DOWN,
+		"%v, %v, exit code %x",
+		event,
+		outcome,
+		ending.exitCode,
+	)
 }
 
 // Two steps of the decoder's own that nothing else would miss: it ends itself when one of them
