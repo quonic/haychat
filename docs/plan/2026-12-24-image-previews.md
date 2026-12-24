@@ -770,6 +770,12 @@ same as having written to someone. Deleting a message does not take the mark awa
 conversation's menu has the same **Always load pictures here**, which shows the mark and can set
 it. Turned off there, it stays off until the user turns it on again, also when they write.
 
+**The user's own pictures (P28) load by themselves everywhere**, also in a Public room with open
+registration and in a direct conversation that is turned off, because both rules are about pictures
+of others. "Own" means what it means for the mark: the message carries a signature that verified
+with this profile's own identity key. The server's word for who sent it is not enough. The switch in
+Settings, the 10 MB, a report and three crashes hold for them as for any other picture.
+
 Restricted accounts get no rule of their own. They can only write to people they share a room with
 and to admins, and the rules above cover them.
 
@@ -1012,7 +1018,10 @@ What the plan left open, or what turned out differently:
 - **The least a plate takes is 240 × 60 points**, not 120 × 60: a button with a size, or "This
   picture could not be shown", needs that much.
 - **No progress bar while a picture is saved.** The one line under it says "Saving… 43%" and what
-  a file card says after that.
+  a file card says after that. The line is as wide as the plate, so **Save…** is at the picture's
+  edge. Beside a small picture, where the line has no room for a sentence, it is after the button.
+- **The user's own pictures load by themselves everywhere (P28).** At first a photo just sent to a
+  Public room with open registration asked its own sender for **Show picture**.
 - **A removed file becomes a file card** with its reason, so that row does change its height, like
   one whose message was deleted.
 - **The decoder is checked when the window opens**, not before the first picture. Until it has
@@ -1255,6 +1264,7 @@ by hand, `dev/picture-fuzz.sh`, by whoever changes the Odin pin or a decoder.
 | P25 | **A picture never looks like HayChat:** always a frame and a plate of another colour, and a bar of our own in the larger view. Pictures are decoded only in the chat and in the larger view. |
 | P26 | **The client trusts nothing the process does:** one deadline for the whole exchange, always kill and then collect, `SIGPIPE` blocked, every field checked. Failures count per sender, not per room. |
 | P27 | **A row never changes its size once laid out.** Every picture is fitted into the space reserved for it, with or without a stated size. |
+| P28 | **The user's own pictures are not held back** by P9 and P24: they load by themselves in every conversation. Own is what verifies with this profile's own identity key. |
 
 ## 12. The order of work
 

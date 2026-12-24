@@ -154,6 +154,13 @@ pictureMediaType :: proc(mediaType: string) -> bool {
 	return false
 }
 
+// Whether this account sent the picture: its message carries this profile's own signature.
+@(private = "file")
+State_pictureIsOwn :: proc(state: ^State, ref: AttachmentFileRef) -> bool {
+	_, isOwn := State_pictureSender(state, ref)
+	return isOwn
+}
+
 // What may happen with the file ref names, by itself or at all.
 State_pictureRule :: proc(state: ^State, ref: AttachmentFileRef) -> PictureRule {
 	file, ok := State_attachmentFile(state, ref)
@@ -168,7 +175,9 @@ State_pictureRule :: proc(state: ^State, ref: AttachmentFileRef) -> PictureRule 
 	     file.storedSize > PICTURE_AUTO_BYTES_MAX,
 	     // Someone reported it (#267): whoever handles the report decides whether to look.
 	     ref.reportID > 0,
-	     !State_picturesLoadHere(state, ref.serverID, ref.kind, ref.conversationID),
+	     // The conversation's rules are about pictures of others.
+	     !State_picturesLoadHere(state, ref.serverID, ref.kind, ref.conversationID) &&
+	     !State_pictureIsOwn(state, ref),
 	     State_pictureSenderHasStruck(state, ref):
 		return .Ask
 	}

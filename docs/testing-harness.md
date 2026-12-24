@@ -1288,9 +1288,9 @@ server, and [Pictures in the Window](#pictures-in-the-window) is the window's pa
 B: a photo from A, whom B never wrote to, waits in view until B answers, and loads again after a
 restart, because the history has B's answer; once B switches A off the next one waits, whatever B
 writes; a photo in `#general` waits while
-registration is Open, loads when A closes it, and the next one after a switch back to Open waits
-until B turns the room on; in an encrypted room four pictures of 6 MB are in view while B saves
-three files of 10 MB, one transfer more than a session may have: the third save starts before
+registration is Open, but not for A, who sent it, loads when A closes it, and the next one after a
+switch back to Open waits until B turns the room on; in an encrypted room four pictures of 6 MB
+are in view while B saves three files of 10 MB, one transfer more than a session may have: the third save starts before
 another transfer has ended, at most two pictures load at once, all seven files arrive whole, and
 the chat's echo (`chat-latency`) keeps the limit of the attachment proof
 (`ATTACHMENT_PROOF_P95_LIMIT_MS`; measured p95s were 17 and 20 ms, and 13 and 17 ms without

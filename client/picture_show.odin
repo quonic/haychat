@@ -103,7 +103,8 @@ pictureDecoderOf :: proc(host: ^picturehost.Host) -> PictureDecoder {
 }
 
 // From now on decoded pictures go to surfaces; those kept so far are freed and decoded again as
-// they come into view. {} before what holds them goes away: nothing is decoded any more.
+// they come into view. {} before what holds them goes away: nothing new is decoded then, and what
+// the decoder still answers is thrown away.
 State_usePictureSurfaces :: proc(state: ^State, surfaces: PictureSurfaces) {
 	State_pictureSurfacesLost(state)
 	state.pictures.surfaces = surfaces
@@ -295,6 +296,11 @@ State_pictureDecoded :: proc(
 	problem: string
 	switch result.outcome {
 	case .Shown:
+		if pictures.surfaces.create == nil {
+			// What draws the pictures went away while this one was being decoded. It is decoded
+			// again once there is something to give it to.
+			break
+		}
 		// The host has checked all of this. Nothing else stands between a decoder in someone's
 		// hands and the graphics driver, so it is checked where the pixels are handed over too.
 		if result.width < 1 ||
@@ -349,43 +355,56 @@ State_pictureDecoded :: proc(
 
 // ── Senders whose pictures do harm (P26) ─────────────────────────
 
-@(private = "file")
-State_pictureSender :: proc(state: ^State, ref: AttachmentFileRef) -> int {
+// Who sent the message a picture belongs to, and whether it carries this profile's own signature.
+State_pictureSender :: proc(
+	state: ^State,
+	ref: AttachmentFileRef,
+) -> (
+	senderID: int,
+	isOwn: bool,
+) {
 	if ref.kind == .Room {
 		cacheIndex := State_serverRoomCacheIndex(state^, ref.serverID)
 		if cacheIndex < 0 {
-			return 0
+			return
 		}
 		cache := &state.server_room_caches[cacheIndex]
 		roomIndex := ServerRoomCache_roomCacheIndex(cache^, ref.conversationID)
 		if roomIndex < 0 {
-			return 0
+			return
 		}
 		messages := cache.roomCaches[roomIndex].messages[:]
 		index := attachmentMessageIndex(messages, ref.messageID)
-		return index < 0 ? 0 : messages[index].senderId
+		if index < 0 {
+			return
+		}
+		return messages[index].senderId, messages[index].isOwn
 	}
 	cacheIndex := State_serverDirectCacheIndex(state^, ref.serverID)
 	if cacheIndex < 0 {
-		return 0
+		return
 	}
 	for &conversation in state.serverDirectCaches[cacheIndex].caches {
 		if conversation.peerUserID == ref.conversationID {
 			messages := conversation.messages[:]
 			index := attachmentMessageIndex(messages, ref.messageID)
-			return index < 0 ? 0 : messages[index].senderId
+			if index < 0 {
+				return
+			}
+			return messages[index].senderId, messages[index].isOwn
 		}
 	}
-	return 0
+	return
 }
 
 @(private = "file")
 State_pictureStrike :: proc(state: ^State, load: PictureLoad) {
+	senderID, _ := State_pictureSender(state, load.ref)
 	strike := PictureStrike {
 		serverID       = load.ref.serverID,
 		kind           = load.ref.kind,
 		conversationID = load.ref.conversationID,
-		senderID       = State_pictureSender(state, load.ref),
+		senderID       = senderID,
 		blobID         = load.blobID,
 	}
 	for known in state.pictures.strikes {
@@ -405,7 +424,7 @@ State_pictureSenderHasStruck :: proc(state: ^State, ref: AttachmentFileRef) -> b
 	if len(strikes) < PICTURE_STRIKES_MAX {
 		return false
 	}
-	senderID := State_pictureSender(state, ref)
+	senderID, _ := State_pictureSender(state, ref)
 	count := 0
 	for strike in strikes {
 		if strike.serverID == ref.serverID &&

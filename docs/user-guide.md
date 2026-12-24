@@ -491,7 +491,8 @@ large and never enlarged, with the name, the size and **Save…** below. On Wind
 cards for now.
 
 - **What loads by itself.** Pictures of up to 10 MB load as you scroll to them, two at a time.
-  Everything else waits with a button, **Show picture (SIZE)**:
+  Your own do so in every conversation. Everything else waits with a button, **Show picture
+  (SIZE)**:
   - larger pictures;
   - in a direct conversation, pictures from someone you have never written to. Write to them once
     and their pictures load from then on;
@@ -500,7 +501,7 @@ cards for now.
     pictures crash or hang, until you start HayChat again.
 - **For one conversation.** Right-click a picture, the public room in the channel list or the
   direct conversation for **Always load pictures here** or **Stop loading pictures here**. The
-  entry is there only where the choice makes a difference.
+  entry is there only where the choice makes a difference. It is about the pictures of others.
 - **For all of them.** Turn off **Settings → General → Load pictures automatically**, and every
   picture waits for its button.
 - **What the server learns.** Loading a picture is a download like **Save…**. So when pictures

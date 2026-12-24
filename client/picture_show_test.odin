@@ -112,21 +112,10 @@ showTestMessage :: proc(
 	sender := SENDER,
 ) {
 	picturesTestMessage(&test.state, messageID, {100})
-	message := showTestEntry(test, messageID)
+	message := picturesTestEntry(&test.state, messageID)
 	message.senderId = sender
 	message.files[0].width = width
 	message.files[0].height = height
-}
-
-@(private = "file")
-showTestEntry :: proc(test: ^ShowTest, messageID: int) -> ^RoomMessageEntry {
-	room := ServerRoomCache_roomCache(State_serverRoomCache(&test.state, SERVER_ID), ROOM)
-	for &message in room.messages {
-		if message.id == messageID {
-			return &message
-		}
-	}
-	return nil
 }
 
 // Brings the pictures into view and into memory. Nothing is decoded yet.
@@ -368,7 +357,7 @@ testPicturesGoWhileTheyAreDecoded :: proc(t: ^testing.T) {
 	}
 	picturesTestPoll(&test.state)
 	showTestExpectJobs(&test, {3, 2})
-	showTestEntry(&test, 3).files[0].removed = true
+	picturesTestEntry(&test.state, 3).files[0].removed = true
 	testing.expect(t, picturesTestPollChanged(&test.state), "expected the picture gone at once")
 	testing.expect(t, State_picture(&test.state, picturesTestRef(3)) == nil)
 	testing.expect(t, slice.equal(test.cancelled[:], []picturehost.JobID{test.jobs[0].id}))
@@ -388,7 +377,7 @@ testPicturesGoWhileTheyAreDecoded :: proc(t: ^testing.T) {
 	testing.expect_value(t, test.made, 1)
 
 	// The client ends with a job running and one that is gone: the test runner looks for leaks.
-	showTestEntry(&test, 1).files[0].removed = true
+	picturesTestEntry(&test.state, 1).files[0].removed = true
 	picturesTestPoll(&test.state)
 	testing.expect(t, test.state.pictures.jobs[0].gone)
 }
@@ -405,8 +394,8 @@ testSurfacesGoWithTheirPictures :: proc(t: ^testing.T) {
 	}
 	showTestShow(&test, {1, 2, 3, 4})
 	testing.expect_value(t, len(test.surfaces), 4)
-	showTestEntry(&test, 1).files[0].removed = true
-	showTestEntry(&test, 2).security.protection = .Hidden
+	picturesTestEntry(&test.state, 1).files[0].removed = true
+	picturesTestEntry(&test.state, 2).security.protection = .Hidden
 	picturesTestPoll(&test.state)
 	testing.expect_value(t, len(test.surfaces), 2)
 
@@ -435,6 +424,25 @@ testSurfacesGoWithTheirPictures :: proc(t: ^testing.T) {
 	showTestAnswer(&test)
 	picturesTestPoll(&test.state)
 	testing.expect_value(t, len(test.surfaces), 1)
+
+	// Taken away while the decoder has a picture: its answer goes nowhere, and the picture is
+	// decoded again once there is somewhere to put it.
+	State_pictureSurfacesLost(&test.state)
+	picturesTestPoll(&test.state)
+	showTestExpectJobs(&test, {4})
+	State_usePictureSurfaces(&test.state, {})
+	showTestAnswer(&test)
+	made := test.made
+	picturesTestPoll(&test.state)
+	testing.expect_value(t, picturesTestStatus(&test.state, 4), "Loaded")
+	testing.expect_value(t, len(test.state.pictures.jobs), 0)
+	State_usePictureSurfaces(&test.state, showTestSurfaces(&test))
+	picturesTestPoll(&test.state)
+	showTestExpectJobs(&test, {4})
+	showTestAnswer(&test)
+	picturesTestPoll(&test.state)
+	testing.expect_value(t, test.made, made + 1)
+	showTestExpectRow(&test, 4, .Shown)
 	State_roomDeleted(&test.state, SERVER_ID, ROOM)
 	picturesTestPoll(&test.state)
 	testing.expect_value(t, len(test.surfaces), 0)
@@ -585,7 +593,7 @@ testPictureRowsKeepTheirSpace :: proc(t: ^testing.T) {
 	)
 	// What is no picture, and what is gone, is a file card.
 	picturesTestMessage(state, 13, {100}, "text/plain")
-	showTestEntry(&test, 10).files[0].removed = true
+	picturesTestEntry(&test.state, 10).files[0].removed = true
 	for messageID in ([]int{10, 13}) {
 		_, ok := State_pictureRow(state, picturesTestRef(messageID))
 		testing.expect(t, !ok, "expected a file card")
@@ -1058,11 +1066,110 @@ testKeysReachAMessagesFiles :: proc(t: ^testing.T) {
 			pick.ref.conversationID += 1
 			testing.expect(t, press(state, &ctx, SDL.K_RETURN))
 		case 3:
-			showTestEntry(&test, 2).security.protection = .Hidden
+			picturesTestEntry(&test.state, 2).security.protection = .Hidden
 			testing.expect(t, press(state, &ctx, SDL.K_RETURN))
 		}
 		testing.expectf(t, !pick.active, "expected ending %d to end it", ending)
 	}
+}
+
+// The transcript follows the picked file or the open edit history, so there is only ever one of
+// them, whichever way the other came.
+@(test)
+testAPickAndAnEditHistoryEndEachOther :: proc(t: ^testing.T) {
+	test: ShowTest
+	ShowTest_init(&test)
+	defer ShowTest_destroy(&test)
+	state := &test.state
+	for messageID in 1 ..= 2 {
+		showTestMessage(&test, messageID)
+	}
+	ctx: ui.Context
+	ctx.scale = 1
+	defer delete(ctx.input.events)
+	// One frame: these keys, and the pointer resting on the older message's "(edited)" or not.
+	frame :: proc(state: ^State, ctx: ^ui.Context, keys: []ui.KeyPress, hovered := false) {
+		lines: [2]TranscriptLine
+		for &line, index in lines {
+			files, _, _ := State_messageFiles(state, SERVER_ID, ROOM, 0, index + 1)
+			line.messageID = index + 1
+			line.marker = MESSAGE_EDIT_MARKER
+			line.cards = buildFileCardViews(state, SERVER_ID, .Room, ROOM, index + 1, files)
+		}
+		clear(&ctx.input.events)
+		for key in keys {
+			append(&ctx.input.events, key)
+		}
+		viewEditHistoryBeginFrame(state, ctx)
+		viewEditHistoryKeys(state, ctx, lines[:], SERVER_ID, .Room, ROOM)
+		viewFilePickKeys(state, ctx, lines[:], SERVER_ID, .Room, ROOM)
+		marker := ui.Rect{10, 10, 40, 20}
+		ctx.input.mouseInWindow = true
+		ctx.input.mousePos = hovered ? {20, 20} : {200, 200}
+		result := ui.TranscriptResult {
+			markerHovered = hovered,
+			markerKey     = transcriptUnitKey(1, 0),
+			markerRect    = marker,
+			markerClicked = hovered && ctx.input.mousePressed[.Left],
+		}
+		viewTranscriptEditMarker(state, ctx, result, {0, 0, 300, 300}, SERVER_ID, .Room, ROOM)
+		ctx.nowMS += MESSAGE_EDIT_HISTORY_HOVER_MS
+	}
+	altUp := ui.KeyPress {
+		key = SDL.K_UP,
+		mod = SDL.KMOD_LALT,
+	}
+	ctrl := ui.KeyPress {
+		key = SDL.K_LCTRL,
+		mod = SDL.KMOD_LCTRL,
+	}
+	ctrlUp := ui.KeyPress {
+		key = SDL.K_UP,
+		mod = SDL.KMOD_LCTRL,
+	}
+	expect :: proc(
+		t: ^testing.T,
+		state: ^State,
+		picked, history: int,
+		loc := #caller_location,
+	) {
+		pick := state.filePick.active ? state.filePick.ref.messageID : 0
+		open := state.editHistory.open ? state.editHistory.messageID : 0
+		testing.expectf(
+			t,
+			pick == picked && open == history,
+			"expected file %d and history %d, got %d and %d",
+			picked,
+			history,
+			pick,
+			open,
+			loc = loc,
+		)
+	}
+	frame(state, &ctx, {altUp})
+	expect(t, state, 2, 0)
+	frame(state, &ctx, {ctrl})
+	expect(t, state, 2, 0)
+	frame(state, &ctx, {ctrlUp})
+	expect(t, state, 0, 2)
+	frame(state, &ctx, {altUp})
+	expect(t, state, 2, 0)
+
+	// A pointer that only lies on a marker opens nothing while a file is picked, and does not take
+	// the pick away. It opens the history when there is no pick, and a click does either way.
+	frame(state, &ctx, {}, hovered = true)
+	frame(state, &ctx, {}, hovered = true)
+	expect(t, state, 2, 0)
+	frame(state, &ctx, {{key = SDL.K_ESCAPE}})
+	frame(state, &ctx, {}, hovered = true)
+	frame(state, &ctx, {}, hovered = true)
+	expect(t, state, 0, 1)
+	frame(state, &ctx, {altUp}, hovered = true)
+	frame(state, &ctx, {}, hovered = true)
+	expect(t, state, 2, 0)
+	ctx.input.mousePressed[.Left] = true
+	frame(state, &ctx, {}, hovered = true)
+	expect(t, state, 0, 1)
 }
 
 // ── Drawing ──────────────────────────────────────────────────────
@@ -1101,13 +1208,22 @@ RowTest_destroy :: proc(test: ^RowTest) {
 // Draws one message's file in a transcript of this width. Returns where its row was, and the
 // widget its plate stands for.
 @(private = "file")
-RowTest_draw :: proc(test: ^RowTest, row: PictureRow, width: f32) -> (card, plate: ui.Rect) {
+RowTest_draw :: proc(
+	test: ^RowTest,
+	row: PictureRow,
+	width: f32,
+	save := FileCardView{canSave = true},
+) -> (
+	card, plate: ui.Rect,
+) {
 	ctx := &test.ctx
 	ref := picturesTestRef(1)
 	line := TranscriptLine {
 		messageID = 1,
 	}
-	line.cards = {{index = 0, title = "meme.png", detail = "3.4 MB", canSave = true, picture = row}}
+	view := save
+	view.title, view.detail, view.picture = "meme.png", "3.4 MB", row
+	line.cards = {view}
 	ui.beginFrame(ctx)
 	ui.fillRect(ctx, {0, 0, ROW_W, ROW_H}, ctx.theme.bg)
 	test.result = ui.transcript(
@@ -1249,4 +1365,89 @@ testPictureRowIsDrawn :: proc(t: ^testing.T) {
 
 	// It is reported while it is within the transcript's height of its view.
 	testing.expect_value(t, len(test.result.nearPictures), 1)
+}
+
+// The buttons are at the picture's own edge, whatever the picture and its save are doing, and what
+// the save says is in the row and not on them.
+@(test)
+testPictureButtonsStayAtItsEdge :: proc(t: ^testing.T) {
+	test: RowTest
+	RowTest_init(&test)
+	defer RowTest_destroy(&test)
+	saves := [?]FileCardView {
+		{canSave = true},
+		{state = .Saving, status = "Saving… 43%", canCancel = true},
+		{state = .Saved, status = "Saved as meme.png", canSave = true},
+		{state = .Failed, status = "The connection was lost; try again", canSave = true},
+		{state = .Choosing, status = ATTACHMENT_SAVE_CHOOSING_TEXT},
+	}
+	for width in ([]f32{24, 240, 300, 380, 460}) {
+		statusX: f32 = -1
+		for save in saves {
+			for state in ([]PictureRowState{.Loading, .Problem}) {
+				row := PictureRow {
+					state  = state,
+					width  = width,
+					height = 100,
+					text   = "Loading…",
+				}
+				card, plate := RowTest_draw(&test, row, ROW_W, save)
+				automation := test.ctx.automation
+				button: ui.Rect
+				if save.canSave || save.canCancel {
+					name := save.canSave ? "room-file-save" : "room-file-cancel"
+					found: bool
+					button, found = ui.Automation_findWidget(
+						automation,
+						ui.idOf(name, SERVER_ID, ROOM, 1, 0),
+					)
+					testing.expect(t, found, "expected the button drawn")
+					testing.expectf(
+						t,
+						button.x + button.w == plate.x + plate.w,
+						"%v wide, %v: expected the button at %v, got %v",
+						width,
+						save.state,
+						plate,
+						button,
+					)
+				}
+				if len(save.status) == 0 {
+					continue
+				}
+				status, found := ui.Automation_findText(automation, save.status)
+				testing.expectf(
+					t,
+					found &&
+					status.x >= card.x &&
+					status.x + status.w <= card.x + card.w &&
+					(status.x + status.w <= button.x || status.x >= button.x + button.w),
+					"%v wide: expected %q beside the button, got %v and %v in %v",
+					width,
+					save.status,
+					status,
+					button,
+					card,
+				)
+				needs := ui.textSize(ui.textGet(&test.ctx, 0, .Regular, save.status)).x
+				testing.expectf(
+					t,
+					status.w >= min(needs, 180),
+					"%v wide: only %v for the %v of %q",
+					width,
+					status.w,
+					needs,
+					save.status,
+				)
+				beside := status.x > plate.x + plate.w
+				testing.expectf(
+					t,
+					statusX < 0 || beside == (statusX == 1),
+					"%v wide: expected what it says to stay on its side",
+					width,
+				)
+				statusX = beside ? 1 : 0
+			}
+		}
+	}
 }

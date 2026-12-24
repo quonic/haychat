@@ -18,6 +18,9 @@ MessageCacheEntryView :: struct {
 	signedWith:      common.IdentityPublicKeyBytes,
 	// That is not the sender's identity key any more.
 	earlierIdentity: bool,
+	// It is this account's, and was verified with this profile's own identity key: the server's
+	// word for who sent it is not enough. Says nothing while the message is not opened.
+	isOwn:           bool,
 	// The message's record in the file, when that could not be read.
 	cacheSequence:   Maybe(u64),
 }
@@ -41,6 +44,22 @@ State_messageSentEarlierIdentity :: proc(
 	}
 	identity, known := State_messageSenderIdentity(state, serverID, roomID, senderID, keys).?
 	return known && identity != signedWith
+}
+
+// MessageCacheEntryView.isOwn of a message that was just looked at with these keys: every message
+// from ownUserID is checked with ownIdentity, except one the cache had (#85), which says in
+// signedWith what it was verified with.
+messageIsOwn :: proc(
+	ownUserID: int,
+	ownIdentity: common.IdentityPublicKeyBytes,
+	senderID: int,
+	signedWith: common.IdentityPublicKeyBytes,
+) -> bool {
+	return(
+		ownUserID > 0 &&
+		senderID == ownUserID &&
+		(signedWith == {} || signedWith == ownIdentity) \
+	)
 }
 
 // Puts MESSAGE_EARLIER_IDENTITY_TEXT into the message's badge, when that is so.

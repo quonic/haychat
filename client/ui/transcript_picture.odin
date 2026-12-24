@@ -4,7 +4,8 @@ import SDL "vendor:sdl3"
 
 // A picture in the transcript: a card (TranscriptCard) with a picture instead of the icon and the
 // lines of text. On top is a plate with a frame around the space the picture gets, and under it
-// one line with the file's name, its size or what a save says, and the card's buttons. The frame
+// one line, as wide as the plate, with the file's name, its size or what a save says, and the
+// card's buttons. Beside a small picture, what a save says is after the buttons. The frame
 // is there in every state, so nothing in a picture can pass for a part of the window, and the row
 // is as high while the picture loads, or when it cannot be shown, as with it.
 
@@ -40,6 +41,7 @@ TranscriptPictureLayout :: struct {
 	plate:  Rect, // relative to the row
 	space:  Rect, // the picture's, inside the plate
 	line:   Rect,
+	beside: Rect, // what is left of the row after the line
 	shrink: f32, // the space's size against what it asked for
 	size:   Vec2, // of the row
 }
@@ -66,7 +68,9 @@ transcriptPictureLayout :: proc(
 	layout.plate = {0, 0, plate.x, plate.y}
 	layout.space = {(plate.x - width) / 2, (plate.y - height) / 2, width, height}
 	lineY := plate.y + dp(ctx, TRANSCRIPT_PICTURE_LINE_GAP)
-	layout.line = {0, lineY, rowW, transcriptCardButtonHeight(ctx)}
+	layout.line = {0, lineY, plate.x, transcriptCardButtonHeight(ctx)}
+	besideX := plate.x + dp(ctx, ctx.theme.padding)
+	layout.beside = {besideX, lineY, max(rowW - besideX, 0), layout.line.h}
 	layout.size = {rowW, lineY + layout.line.h}
 	return
 }
@@ -157,23 +161,27 @@ transcriptDrawPicture :: proc(ctx: ^Context, card: ^TranscriptCard, row: Rect) -
 	if action := transcriptCardButtons(ctx, card, &line); action >= 0 {
 		clicked = action
 	}
-	pushClip(ctx, line)
-	defer popClip(ctx)
-	note, noteColor := card.detail, ctx.theme.fgMuted
-	if len(card.status) > 0 {
-		note, noteColor = card.status, card.statusColor
-	}
 	gap := dp(ctx, ctx.theme.padding)
-	noteW := textSize(textGet(ctx, 0, .Regular, note)).x
-	name := card.title
-	nameW := textSize(textGet(ctx, 0, .Regular, name)).x
-	// A long name gives way to what comes after it, down to a third of the line.
-	if room := max(line.w - noteW - gap, line.w / 3); nameW > room {
-		name = textFitted(ctx, .Regular, name, room)
-		nameW = textSize(textGet(ctx, 0, .Regular, name)).x
+	name, note, noteColor := card.title, card.detail, ctx.theme.fgMuted
+	statusInLine := false
+	if len(card.status) > 0 {
+		// By the layout alone, so that it stays in one place while the buttons change.
+		if layout.beside.w > layout.line.w * 2 / 3 {
+			labelFitted(ctx, at(row, layout.beside), card.status, card.statusColor)
+		} else {
+			note, noteColor, statusInLine = card.status, card.statusColor, true
+		}
 	}
-	label(ctx, cutLeft(&line, nameW), name, ctx.theme.fgMuted)
-	_ = cutLeft(&line, gap)
-	label(ctx, line, note, noteColor)
+	// A long name gives way to its size, down to a third of the line, and to a long status wholly.
+	room := line.w - textSize(textGet(ctx, 0, .Regular, note)).x - gap
+	if room < line.w / 3 {
+		room = statusInLine ? 0 : line.w / 3
+	}
+	if room > 0 {
+		nameW := min(textSize(textGet(ctx, 0, .Regular, name)).x, room)
+		labelFitted(ctx, cutLeft(&line, nameW), name, ctx.theme.fgMuted)
+		_ = cutLeft(&line, gap)
+	}
+	labelFitted(ctx, line, note, noteColor)
 	return clicked
 }

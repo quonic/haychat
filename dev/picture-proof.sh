@@ -306,6 +306,12 @@ first_public=$sent_message
 expect_size "a signed message" "$sent_size" 16x24
 expect_ok b "picture-view 1"
 expect_waiting b "$first_public"
+# But not for A, whose own it is.
+astart=$(lines a)
+expect_ok a "picture-view 1"
+expect_loaded a "$first_public" "$photo_dir/photo.clean.png" "$astart"
+expect_picture a "$first_public" auto loaded
+expect_ok a "picture-view off"
 start=$(lines b)
 set_mode invite
 expect_loaded b "$first_public" "$photo_dir/photo.clean.png" "$start"

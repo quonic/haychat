@@ -266,9 +266,23 @@ testPlaintextRoomMessagesNeedTheirSendersSignature :: proc(t: ^testing.T) {
 		15,
 		"mine",
 	)
+	mine := roomSignatureTestEntry(&state, 15)
 	assert(
-		roomSignatureTestEntry(&state, 15).security.protection == .Plain,
+		mine.security.protection == .Plain && mine.isOwn,
 		"expected this profile's own message verified with its own key",
+	)
+	assert(
+		!roomSignatureTestEntry(&state, 10).isOwn && !roomSignatureTestEntry(&state, 12).isOwn,
+		"expected nobody else's message to be this account's",
+	)
+
+	// A server that gives this account the peer's ID does not make the peer's messages its own.
+	State_serverConnection(&state, ROOM_SIGNATURE_TEST_SERVER).userID = ROOM_SIGNATURE_TEST_PEER
+	roomSignatureTestDeliver(&state, ROOM_SIGNATURE_TEST_PEER, 16, "ours", &peer.config, serverKey)
+	taken := roomSignatureTestEntry(&state, 16)
+	assert(
+		taken.security.protection == .Hidden && !roomSignatureTestEntry(&state, 10).isOwn,
+		fmt.tprintf("expected the server's word not enough, got %v", taken.security),
 	)
 	_ = t
 }

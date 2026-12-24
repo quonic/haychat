@@ -1213,3 +1213,16 @@ State_deinitKeepingConfig :: proc(
 	change(path, data)
 	cacheTestStart(state, root)
 }
+
+// #142: "own" is this profile's identity key, not the account's ID alone.
+@(test)
+testMessagesOfAnEarlierIdentityAreNotOwn :: proc(t: ^testing.T) {
+	own, earlier := common.IdentityPublicKeyBytes{0 = 1}, common.IdentityPublicKeyBytes{0 = 2}
+	testing.expect(t, messageIsOwn(7, own, 7, own))
+	// Not from the cache: it was just checked with own.
+	testing.expect(t, messageIsOwn(7, own, 7, {}))
+	testing.expect(t, !messageIsOwn(7, own, 7, earlier))
+	testing.expect(t, !messageIsOwn(7, own, 8, own))
+	testing.expect(t, !messageIsOwn(7, own, 8, {}))
+	testing.expect(t, !messageIsOwn(0, own, 0, {}), "expected nothing own while signed out")
+}

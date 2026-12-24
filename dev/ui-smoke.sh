@@ -94,7 +94,7 @@ set -euo pipefail
 #      Photos (#287): she attaches a photo, whose chip says that its details were removed, and
 #      a damaged one, whose chip asks first; she attaches that one as it is and sends both. bob
 #      must get the cleaned photo and the damaged one byte for byte. In the room they stand as
-#      pictures (#142), with a button; dev/ui-pictures-smoke.sh has the rest of those. Then she
+#      pictures (#142), which load; dev/ui-pictures-smoke.sh has the rest of those. Then she
 #      turns the setting off in Settings → Files, sees the photo's chip without the note, and
 #      turns it on again.
 #      A queued direct message with a file (#136): `hold-keys on` keeps gail's encryption key
@@ -897,8 +897,10 @@ screenshot $screenshot_dir/47e-photos-ready.bmp
 click-id room-send 1 1
 wait-gone "1.4 KB · details removed" 10000
 wait-text "$photo_message" 10000
-# In the message they are pictures (#142), which wait here: anyone can sign up on this server.
-wait-text "Show picture (1.4 KB)" 10000
+# In the message they are pictures (#142). Anyone can sign up on this server, but these are her own,
+# so they load by themselves, and of the damaged one nothing can be shown.
+wait-text "This picture could not be shown" 20000
+wait-gone "Show picture (1.4 KB)" 5000
 screenshot $screenshot_dir/47e-photos-sent.bmp
 click-id rail-settings
 click-id settings-tab 4

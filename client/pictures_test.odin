@@ -111,6 +111,17 @@ picturesTestMessage :: proc(
 	append(&room.messages, entry)
 }
 
+// A room's loaded message.
+picturesTestEntry :: proc(state: ^State, messageID: int) -> ^RoomMessageEntry {
+	room := ServerRoomCache_roomCache(State_serverRoomCache(state, SERVER_ID), ROOM)
+	for &message in room.messages {
+		if message.id == messageID {
+			return &message
+		}
+	}
+	return nil
+}
+
 // One poll long after everything in view came into it, and without a pause left.
 picturesTestPoll :: proc(state: ^State) {
 	State_pollPictures(state, time.tick_add(time.tick_now(), time.Hour))
@@ -274,6 +285,18 @@ testPictureRules :: proc(t: ^testing.T) {
 		)
 	}
 
+	// What this account sent itself loads there too, but by every other rule.
+	picturesTestMessage(&state, 30, {100, PICTURE_AUTO_BYTES_MAX + 1})
+	uiTestListRooms(&state, common.ROOM_PERMISSIONS_DEFAULT, {ROOM}, serverID = SERVER_ID)
+	State_roomSummary(&state, SERVER_ID, ROOM).access = .Public
+	testing.expect_value(t, rule(&state, 30, 0), PictureRule.Ask)
+	picturesTestEntry(&state, 30).isOwn = true
+	testing.expect_value(t, rule(&state, 30, 0), PictureRule.Auto)
+	testing.expect_value(t, rule(&state, 30, 1), PictureRule.Ask)
+	State_setPictureAutoLoad(&state, false)
+	testing.expect_value(t, rule(&state, 30, 0), PictureRule.Ask)
+	State_setPictureAutoLoad(&state, true)
+
 	// The file of a report (#267) waits for whoever handles it, wherever it was sent.
 	picturesTestReport(&state, 5)
 	for kind in common.ReadMarkerKind {
@@ -291,6 +314,8 @@ testPictureRules :: proc(t: ^testing.T) {
 	testing.expect_value(t, rule(&state, 1, 0, .Direct), PictureRule.Auto)
 	testing.expect(t, State_setPicturesLoadHere(&state, SERVER_ID, .Direct, PEER, false))
 	testing.expect_value(t, rule(&state, 1, 0, .Direct), PictureRule.Ask)
+	testDirectCache(&state, SERVER_ID, PEER).messages[0].isOwn = true
+	testing.expect_value(t, rule(&state, 1, 0, .Direct), PictureRule.Auto)
 }
 
 // Two at once, the newest message first and its files in order. What leaves the view before its

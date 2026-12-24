@@ -390,6 +390,10 @@ viewTranscriptEditMarker :: proc(
 		// Passing over another marker does not replace a history the user pinned.
 		return
 	}
+	if state.filePick.active {
+		// Nor does a pointer that lies there take a file from the keyboard. A click does.
+		return
+	}
 	if ui.hoverHeld(ctx, markerID, result.markerRect, MESSAGE_EDIT_HISTORY_HOVER_MS) {
 		State_openEditHistory(
 			state,
