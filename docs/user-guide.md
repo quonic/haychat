@@ -907,7 +907,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   are encrypted, and how far the member list of each encrypted room goes. If you accepted a
   contact's new key after the backup, the new one stays, and a mark "verified" that the backup has
   for the old one does not come back: compare safety numbers again. A question about a changed key
-  that you have not answered yet is asked again.
+  that you have not answered yet is asked again. If this computer and the backup know two
+  different member lists for one encrypted room, neither can be trusted: the room then says "This
+  room's member list was changed on the server" and stays closed on this computer.
   The [messages kept on this device](#messages-kept-on-this-device) belong to the account: when the
   backup is of the same one they stay, and the backup's are added to them. With a replaced account
   they are deleted, which the page says.
