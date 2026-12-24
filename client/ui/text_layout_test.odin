@@ -442,7 +442,7 @@ testHostileTextsAreLaidOut :: proc(t: ^testing.T) {
 
 // Every byte is on a line or a space or newline behind one, no character is on two, and what is
 // wider than the text is one character.
-@(private = "file")
+@(private)
 expectWholeLines :: proc(t: ^testing.T, ctx: ^Context, text: Text, loc := #caller_location) {
 	str := text.str
 	boundaries := make([]bool, len(str) + 1, context.temp_allocator)
@@ -491,6 +491,7 @@ testLayoutsAreLimited :: proc(t: ^testing.T) {
 		for _, entry in ctx.texts {
 			size += len(entry.layout.places) * size_of(TextPlace)
 			size += len(entry.layout.pieces) * size_of(TextPiece)
+			size += len(entry.layout.runs) * size_of(TextRun)
 		}
 		return
 	}
@@ -502,14 +503,15 @@ testLayoutsAreLimited :: proc(t: ^testing.T) {
 	perText := kept(ctx)
 	count := TEXT_LAYOUTS_MAX / perText + 50
 	for index in 0 ..< count {
-		str := fmt.tprint(index, lines)
+		// Every other one goes both ways, and keeps somewhat more.
+		str := fmt.tprint(index, index % 2 == 0 ? "" : "\u05d0", lines)
 		if index % 20 == 0 {
 			_ = FontsTest_frameWrapped(&test, str, 500)
 		} else {
 			_ = textGet(ctx, 0, .Regular, str, 500, .Message)
 		}
 		assert(ctx.textLayoutsSize == kept(ctx), "expected the size of what is kept")
-		assert(ctx.textLayoutsSize <= TEXT_LAYOUTS_MAX + perText, "expected the limit kept")
+		assert(ctx.textLayoutsSize <= TEXT_LAYOUTS_MAX + 2 * perText, "expected the limit kept")
 	}
 
 	text := textGet(ctx, 0, .Regular, first, 500, .Message)

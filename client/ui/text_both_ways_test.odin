@@ -2,10 +2,13 @@ package ui
 
 import "core:fmt"
 import "core:math/rand"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
+import "../../common"
 import "../bidi"
+import SDL "vendor:sdl3"
 
 // Texts with letters from right to left (#333), with a font whose characters are all of one width:
 // a line is a row of cells, and the test says for itself which character is in which.
@@ -15,6 +18,9 @@ CELL :: 10
 // Of a cell's width the ink is all but this at each side.
 @(private = "file")
 SIDE :: 2
+
+@(private = "file")
+TWEMOJI :: #load("../assets/fonts/Twemoji-Mozilla.ttf")
 
 @(private = "file")
 BothWays_init :: proc(test: ^FontsTest) {
@@ -346,4 +352,300 @@ expectCaret :: proc(
 		line,
 		loc = loc,
 	)
+}
+
+// Left goes forward in a paragraph from right to left. One press moves by one character, whatever
+// way it goes, so the caret gets from one end to the other and back.
+@(test)
+testArrowsGoThroughBothWays :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	BothWays_init(&test)
+	defer FontsTest_destroy(&test)
+
+	Case :: struct {
+		str:     string,
+		forward: SDL.Keycode,
+	}
+	cases := [?]Case {
+		{"ab 12", SDL.K_RIGHT},
+		{"ab אב 12", SDL.K_RIGHT},
+		{"אב גד", SDL.K_LEFT},
+		{"אב ab 12 (גד) ", SDL.K_LEFT},
+	}
+	for entry in cases {
+		buf := make([dynamic]u8, context.temp_allocator)
+		append(&buf, entry.str)
+		back: SDL.Keycode = entry.forward == SDL.K_LEFT ? SDL.K_RIGHT : SDL.K_LEFT
+		inputFrame(&test, &buf, SDL.K_HOME)
+		testing.expect_value(t, test.ctx.edit.caret, 0)
+		for _, offset in entry.str {
+			testing.expectf(
+				t,
+				test.ctx.edit.caret == offset,
+				"%q: the caret is at %d on its way through %d",
+				entry.str,
+				test.ctx.edit.caret,
+				offset,
+			)
+			inputFrame(&test, &buf, entry.forward)
+		}
+		testing.expect_value(t, test.ctx.edit.caret, len(entry.str))
+		#reverse for _, offset in entry.str {
+			inputFrame(&test, &buf, back)
+			testing.expect_value(t, test.ctx.edit.caret, offset)
+		}
+	}
+
+	// By words, and with Shift, by the same rule. Home and End are the line's in either.
+	FIRST :: "אב גד"
+	buf := make([dynamic]u8, context.temp_allocator)
+	append(&buf, FIRST + "\nהא")
+	inputFrame(&test, &buf, SDL.K_HOME, SDL.KMOD_CTRL)
+	inputFrame(&test, &buf, SDL.K_LEFT, SDL.KMOD_CTRL | SDL.KMOD_SHIFT)
+	lo, hi := TextEdit_selectionRange(test.ctx.edit)
+	testing.expectf(t, lo == 0 && hi >= 4, "expected a word selected, got %d to %d", lo, hi)
+	inputFrame(&test, &buf, SDL.K_END)
+	testing.expect_value(t, test.ctx.edit.caret, len(FIRST))
+	inputFrame(&test, &buf, SDL.K_HOME)
+	testing.expect_value(t, test.ctx.edit.caret, 0)
+	inputFrame(&test, &buf, SDL.K_DOWN)
+	testing.expect_value(t, test.ctx.edit.caret, len(FIRST) + 1)
+	inputFrame(&test, &buf, SDL.K_UP)
+	testing.expect_value(t, test.ctx.edit.caret, 0)
+}
+
+@(private = "file")
+INPUT :: ID(7)
+@(private = "file")
+INPUT_RECT :: Rect{0, 0, 200, 100}
+
+// A frame of a field that has the focus, with one key pressed or none (0).
+@(private = "file")
+inputFrame :: proc(
+	test: ^FontsTest,
+	buf: ^[dynamic]u8,
+	key: SDL.Keycode = 0,
+	mod: SDL.Keymod = {},
+) {
+	ctx := &test.ctx
+	beginFrame(ctx)
+	if ctx.focus != INPUT {
+		focusTextInput(ctx, INPUT)
+	}
+	if key != 0 {
+		append(&ctx.input.events, KeyPress{key = key, mod = mod})
+	}
+	_ = textInput(ctx, INPUT, INPUT_RECT, buf)
+	endFrame(ctx)
+}
+
+// A field's text begins at the right, and what an input method composes has a line under it that
+// is as wide as its letters, also where these are in two places.
+@(test)
+testFieldsShowWhatIsComposed :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	BothWays_init(&test)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+	ctx.theme.fg = {255, 255, 255, 255}
+	ctx.theme.surface = {0, 0, 0, 255}
+	padding := textInputPadding(ctx)
+	right := int(INPUT_RECT.w - padding.x)
+
+	buf := make([dynamic]u8, context.temp_allocator)
+	append(&buf, "אב")
+	inputFrame(&test, &buf)
+	ctx.preedit = strings.clone("ab")
+	inputFrame(&test, &buf)
+	// The cells from the right: א, ב, b, a.
+	underline := int(padding.y + f32(TTF_height(ctx))) - 1
+	pixels := FontsTest_pixels(&test, 0, 0, 200, 100)
+	for x in right - 6 * CELL ..< right {
+		lit := pixels[underline * 200 + x].r > 128
+		cell := (right - 1 - x) / CELL
+		// The caret stands behind what is composed.
+		if x % CELL == right % CELL && !lit {
+			continue
+		}
+		isUnder := cell == 2 || cell == 3
+		isCaret := lit && abs(x - (right - 2 * CELL)) <= 1
+		testing.expectf(t, lit == isUnder || isCaret, "at %d, cell %d: %v", x, cell, lit)
+	}
+}
+
+// The font's height, which a line's boxes have.
+@(private = "file")
+TTF_height :: proc(ctx: ^Context) -> int {
+	text := textGet(ctx, 0, .Regular, "a")
+	return int(caretRect(ctx, text, 0).h)
+}
+
+// A sentence with a name in an isolate, a file's name and an emoji: the characters that are not
+// drawn take no cell, and the picture two.
+@(test)
+testIsolatesAndEmojiKeepTheirPlace :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test, enable = false, emoji = TWEMOJI, more = {'א', 'ב'})
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+
+	// "אב (5)" would show the number on the name's other side.
+	name := common.nameInText("אב")
+	text := FontsTest_frameWrapped(&test, fmt.tprintf("%s (5)", name), 0)
+	alone := caretRect(ctx, text, len(name)).x
+	testing.expectf(t, abs(alone - 2 * CELL) <= SIDE, "expected the name first, got %v", alone)
+	five := caretRect(ctx, text, len(name) + len(" (5")).x
+	testing.expectf(t, abs(five - 5 * CELL) <= SIDE, "expected the 5 behind it, got %v", five)
+
+	for emoji in ([?]string{"👍", "👩‍💻", "🇩🇪"}) {
+		EMOJI :: 2 * CELL
+		text = FontsTest_frameWrapped(&test, emoji, 0)
+		picture := slice.clone(FontsTest_pixels(&test, 0, 0, EMOJI, 25), context.temp_allocator)
+		str := fmt.tprintf("א%sב", emoji)
+		text = FontsTest_frameWrapped(&test, str, 0)
+		before, after := len("א"), len("א") + len(emoji)
+		// It goes the way of the letters around it, but for flags, which are letters to Unicode.
+		goesRight := emoji == "🇩🇪"
+		left := int(caretRect(ctx, text, goesRight ? before : after).x)
+		testing.expectf(t, abs(left - CELL) <= SIDE, "expected a letter before it, got %d", left)
+		pixels := FontsTest_pixels(&test, left, 0, EMOJI, 25)
+		testing.expectf(t, slice.equal(pixels, picture), "expected %q between the letters", emoji)
+		testing.expectf(t, isColored(pixels), "expected %q in color", emoji)
+		// The caret and the mouse see one character.
+		for x in 1 ..< EMOJI {
+			if x != EMOJI / 2 {
+				offset := textOffsetAtPoint(ctx, text, {f32(left + x), 5})
+				isAfter := (x > EMOJI / 2) == goesRight
+				testing.expect_value(t, offset, isAfter ? after : before)
+			}
+		}
+	}
+}
+
+@(private = "file")
+isColored :: proc(pixels: [][4]u8) -> bool {
+	for pixel in pixels {
+		if pixel.r != pixel.g || pixel.g != pixel.b {
+			return true
+		}
+	}
+	return false
+}
+
+// SDL3_ttf loses what only a fallback has of a text's last letter. So what goes from right to left
+// has the font of its script first. Both of the glyphs are as wide and in the same place, so their
+// number tells.
+@(test)
+testPointsOfTheLastLetterAreDrawn :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	FontsTest_init(&test)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+
+	Case :: struct {
+		str:    string,
+		glyphs: int, // In the pieces from right to left
+	}
+	cases := [?]Case{{"ש", 1}, {"ש\u05bc", 2}, {"a ש\u05bc", 2}, {"ש\u05bcש\u05bc a 1", 4}}
+	for entry in cases {
+		FontsTest_settle(&test, entry.str)
+		text := FontsTest_frameWrapped(&test, entry.str, 0)
+		testing.expect(t, text.entry.rightFont != ctx.fonts[.Regular], "expected its own font")
+		glyphs: int
+		for piece in textPieces(ctx, text.entry) {
+			if line := lineText(ctx, text.entry, piece); line != nil && goesLeft(piece) {
+				for op in line.internal.ops[:line.internal.num_ops] {
+					glyphs += int(op.cmd == .COPY)
+				}
+			}
+		}
+		testing.expectf(t, glyphs == entry.glyphs, "expected all of %q, got %d", entry.str, glyphs)
+	}
+}
+
+// What stands behind a message is behind its last line's right end, wherever its text ends.
+@(test)
+testMarkersAreBehindTheLastLine :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	BothWays_init(&test)
+	defer FontsTest_destroy(&test)
+	ctx := &test.ctx
+
+	placeOf :: proc(ctx: ^Context, str: string) -> Rect {
+		units := [?]TranscriptUnit{{key = 1, text = str, marker = "(e)", markerID = ID(5)}}
+		beginFrame(ctx)
+		result := transcript(ctx, ID(4), {0, 0, 200, 200}, units[:], track = ID(5))
+		endFrame(ctx)
+		return result.trackedRect
+	}
+	latin := placeOf(ctx, "abcd\nabc")
+	for str in ([?]string{"אבגד\n1 א", "אב\nab1", "abcd\nab א", "אב\n(א)"}) {
+		testing.expectf(t, latin.w > 0 && placeOf(ctx, str).y == latin.y, "%q: not beside", str)
+	}
+	// The last line ends where the longest does, not where its own letters would.
+	cases := [?]string{"abc\nא", "abcd\nab א", "אבגד\nא"}
+	for str, index in cases {
+		expected := latin.x + (index > 0 ? CELL : 0)
+		x := placeOf(ctx, str).x
+		testing.expectf(t, abs(x - expected) <= SIDE, "%q: at %v, not %v", str, x, expected)
+	}
+}
+
+@(test)
+testLongNamesAreCutAtTheirEnd :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	test: FontsTest
+	BothWays_init(&test)
+	defer FontsTest_destroy(&test)
+
+	Case :: struct {
+		str:    string,
+		cells:  int,
+		fitted: string,
+	}
+	cases := [?]Case {
+		{"abcdef", 4, "abc…"},
+		{"אבגדהא", 4, "אבג…"},
+		{"אב cd", 4, "אב…"},
+		{"ab גדה", 5, "ab ג…"},
+		{"אבג", 1, "…"},
+		{"אבג", 0, "…"},
+	}
+	for entry in cases {
+		fitted := textFitted(&test.ctx, .Regular, entry.str, f32(entry.cells * CELL))
+		testing.expectf(
+			t,
+			fitted == entry.fitted,
+			"expected %q in %d cells, got %q",
+			entry.fitted,
+			entry.cells,
+			fitted,
+		)
+	}
+}
+
+// A sentence puts a name into an isolate (common.nameInText) whenever the text would go both ways
+// with it.
+@(test)
+testNamesThatGoBothWaysAreIsolated :: proc(t: ^testing.T) {
+	count: int
+	for char in rune(0x80) ..= 0x1ffff {
+		if char >= 0xd800 && char < 0xe000 {
+			continue
+		}
+		bytes, size := utf8.encode_rune(char)
+		name := string(bytes[:size])
+		if !bidi.hasRightToLeft(name) {
+			continue
+		}
+		count += 1
+		testing.expectf(t, common.nameInText(name) != name, "expected U+%X isolated", char)
+		free_all(context.temp_allocator)
+	}
+	testing.expectf(t, count > 1000, "expected the letters of many scripts, got %d", count)
 }

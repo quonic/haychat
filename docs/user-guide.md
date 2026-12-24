@@ -112,15 +112,29 @@ HayChat has found a font for it. If it stays a box, the system has none:
 - **Windows** has fonts for nearly every script. Windows Server may lack them; the optional
   features named "Supplemental Fonts" in the system's settings add more.
 
+**Hebrew, Arabic and other text from right to left** can be mixed with Latin words and numbers in
+one line, and each part reads its own way. The first letter of a paragraph says which way the whole
+paragraph goes. One from right to left begins at the right: in the field you type in at the field's
+right edge, in a message where the message's longest line ends, so that a short one stays beside its
+sender's name. There, the Left key goes forward in the text and Right goes back, also through a
+Latin word, where the caret then moves the other way. Where the two directions meet, there is one
+caret: it stands beside the letter that follows it.
+
+HayChat orders such text by Unicode's rules, as other programs do, but for two things that keep a
+message from reading as something else than was sent:
+
+- No character turns letters or digits around. The two that are made for it (U+202D and U+202E, the
+  overrides) only put their text into the other direction, so `gpj.exe` never reads `exe.jpg`.
+- In a paragraph without a Hebrew, Arabic or similar letter, the characters that change the
+  direction do nothing.
+
+In a paragraph that has such a letter, those characters can still move whole words. Copying a
+message gives you its text in the order in which it was written, and with those characters.
+
 What does not work yet:
 
-- **Right-to-left text.** A line that begins with a Hebrew or Arabic letter is laid out from right
-  to left as a whole. Its letters are right, and Arabic ones are joined, but **numbers and Latin
-  words in it come out backwards**: `1234` reads `4321`. In a line that begins with a Latin
-  letter, each Hebrew or Arabic word is right and several in a row stand in the wrong order.
-  Such text is never changed: it is sent and copied as it was written.
-- **Accents and vowel signs** can be missing from the last letter of a Hebrew or Arabic word or
-  line.
+- **Vowel signs in a message with both Hebrew and Arabic** can be missing from the last letter of a
+  word, where the system has a font of its own for each of the two.
 - **Latin letters and digits beside Thai, Hindi and the like** come from the font of that script
   where it has them, so they look different from HayChat's own. So do a few symbols, such as ◼:
   one that is also an emoji is then not in color.

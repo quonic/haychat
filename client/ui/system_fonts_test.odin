@@ -61,10 +61,11 @@ FontsTest_init :: proc(
 	enable := true,
 	emoji: []u8 = nil,
 	letters: []u8 = nil,
+	size := [2]i32{2000, 200},
 	more: ..rune,
 ) {
 	assert(ttf.Init(), "expected SDL_ttf")
-	test.surface = SDL.CreateSurface(2000, 200, .RGBA32)
+	test.surface = SDL.CreateSurface(size.x, size.y, .RGBA32)
 	test.renderer = SDL.CreateSoftwareRenderer(test.surface)
 	assert(test.renderer != nil, "expected a software renderer")
 	characters := make([dynamic]rune, context.temp_allocator)
@@ -111,7 +112,8 @@ FontsTest_destroy :: proc(test: ^FontsTest) {
 }
 
 // A font for each Chinese character, one for Devanagari and an "a", one for Thai, one for Bengali
-// and Tamil together, one for Telugu and the emoji of emoji_sequences.odin, and none for Georgian.
+// and Tamil together, one for Telugu and the emoji of emoji_sequences.odin, one for a Hebrew letter
+// and its point, and none for Georgian.
 @(private = "file")
 fontsTestFind :: proc(
 	data: rawptr,
@@ -135,6 +137,8 @@ fontsTestFind :: proc(
 		characters = {'ক', 'க'}
 	case 'త':
 		characters = {'త', '\U0001f9ff'}
+	case 'ש', '\u05bc':
+		characters = {'\u05bc', 'ש'}
 	case 'ა' ..= 'ჰ':
 		return {}, false
 	}
