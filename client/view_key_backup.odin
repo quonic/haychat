@@ -36,6 +36,12 @@ KEY_BACKUP_ADD_NOTE ::
 	"Nothing else changes: your keys, your servers and the contacts you have stay as they are " +
 	"here. Each message is checked against the contacts this computer knows, and people it has " +
 	"not met yet are looked up on the server. What was deleted here stays deleted."
+// What a restore over the same account does (keyBackupKeepLearned).
+KEY_BACKUP_SAME_ACCOUNT_NOTE ::
+	"This is the account this profile already has, so no account is lost. Your keys, names and " +
+	"servers are the backup's again: servers you added since then are forgotten. What this " +
+	"computer has learned about your contacts and encrypted rooms stays, and contacts you " +
+	"verified here stay verified."
 KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
 	"You can restore the rest of the backup. HayChat then keeps no encrypted messages here until " +
 	"storage.key can be used again. Once it can, start HayChat again, open this backup once more " +
@@ -461,7 +467,7 @@ viewKeyBackupConfirmation :: proc(
 		confirmText = "Restore the backup"
 	} else if confirmation.sameAccount {
 		title = canAdd ? "Use this backup?" : "Go back to this backup?"
-		acceptText = "I accept that what changed since then is forgotten"
+		acceptText = "I accept that newer names and servers are forgotten"
 		confirmText = "Restore the backup"
 	}
 	if confirmation.withoutMessages {
@@ -512,16 +518,13 @@ viewKeyBackupConfirmation :: proc(
 		ui.divider(ctx, ui.cutTop(column, ui.dp(ctx, 4)))
 		_ = ui.cutTop(column, sectionGap)
 		text :=
-			"Or go back to the backup as a whole. This is the account this profile already has, " +
-			"so no account is lost. Contacts you verified and servers you added since then are " +
-			"forgotten. Its messages are added as well."
+			"Or go back to the backup. " +
+			KEY_BACKUP_SAME_ACCOUNT_NOTE +
+			" The backup's messages are added as well."
 		serverSettingsWrapped(ctx, column, text, theme.fg)
 		_ = ui.cutTop(column, sectionGap)
 	} else if confirmation.sameAccount {
-		text :=
-			"This is the account this profile already has, so no account is lost. Contacts you " +
-			"verified and servers you added since then are forgotten."
-		serverSettingsWrapped(ctx, column, text, theme.fg)
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_SAME_ACCOUNT_NOTE, theme.fg)
 		_ = ui.cutTop(column, sectionGap)
 	} else if !confirmation.fresh {
 		text :=

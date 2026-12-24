@@ -330,9 +330,22 @@ asked for each time, and the passphrase is never stored.
   `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
   profiles pin to the same key. Its `servers[].picture_*` keys, and entries this version does not
   know, stay only when the backup is of the same account
-  ([above](#entries-this-version-does-not-know)). The key stores then also keep the higher
-  `sign_in_number`, and what this profile has learned since the backup of the device lists of the
-  contacts that are in it; the rest is as in the backup.
+  ([above](#entries-this-version-does-not-know)).
+- **What this profile keeps of the key stores.** Over another account and in a new profile they are
+  the backup's. Over the same account a server must not be able to go back with the restore, so for
+  each server in the backup these stay ([key store](#key-store)):
+  - The higher `sign_in_number`. `signed_in_name` goes with the names and is the backup's.
+  - `users[]`: every account pinned here, with its identity key, `first_seen` and `verified` as
+    they are here, also when the backup has another identity key for it. From an entry of the
+    backup with the same identity key it takes the device lists, for each device the keys with the
+    later `created_at`, and `verified`, but that only if `first_seen` here is before the backup was
+    made: the contact may have had another key since then. Accounts that only the backup has are as
+    there.
+  - `rooms[]`: the higher `log_version` of each room. If both have the same version with another
+    `log_head_hash`, the server has shown this account two member lists. Neither is used:
+    `log_head_hash` becomes all zeros, which no log has, and the room is refused from then on with
+    "This room's member list was changed on the server".
+  - `direct_conversations[]`: the ones of both.
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that
