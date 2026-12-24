@@ -363,6 +363,8 @@ HeadlessEventKind :: enum {
 	MessageReportCount,
 	MessageReportChecked,
 	MessageReportChanged,
+	// Protocol 49 (seal_refused.odin): ServerSealRefused.
+	SealRefused,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -444,6 +446,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.MessageReportCount = "message_report_count",
 	.MessageReportChecked = "message_report_checked",
 	.MessageReportChanged = "message_report_changed",
+	.SealRefused    = "seal_refused",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -1613,6 +1616,24 @@ headlessRenderRuntimeEvent :: proc(
 			},
 			allocator,
 		)
+	case .SealRefused:
+		kind = .SealRefused
+		chainID := ""
+		if event.sealRefused.roomId > 0 {
+			chainID = headlessHex(event.sealRefused.chainId[:], context.temp_allocator)
+		}
+		line = headlessMarshal(
+			HeadlessSealRefusedJSON {
+				event = HEADLESS_EVENT_NAMES[kind],
+				serverID = event.serverID,
+				clientMessageID = headlessClientMessageID(event.clientMessageID),
+				roomID = event.sealRefused.roomId,
+				epoch = event.sealRefused.epoch,
+				chainID = chainID,
+				userIDs = event.sealRefused.userIds[:],
+			},
+			allocator,
+		)
 	case .Connecting:
 		kind = .Connecting
 		line = headlessMarshal(
@@ -2238,6 +2259,12 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"key-import", 1, 0, .Required, "key-import PATH PASSPHRASE",
 		"replaces this profile's account and contacts with a key backup's and connects again; " +
 		"asks for no confirmation", headlessCommandKeyImport},
+	{"settings-export", 1, 0, .None, "settings-export PATH",
+		"writes a settings file: voice, video and server settings, with no key in it",
+		headlessCommandSettingsExport},
+	{"settings-import", 1, 2, .None, "settings-import PATH [add-servers] [take-names]",
+		"takes a settings file's settings and prints what changed; its servers that are not in " +
+		"the list and its names only with those words", headlessCommandSettingsImport},
 	{"trust-key", 1, 0, .None, "trust-key USER_ID",
 		"pins an account's changed key, unverified (Trust the new key)", headlessCommandTrustKey},
 	{"read", 2, 1, .None, "read room|dm ID [MESSAGE_ID]",
@@ -3012,6 +3039,8 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	headlessDrainTransferEvents(harness)
 	// #285: key requests that failed go out again.
 	State_e2eeTick(&harness.state)
+	// #267: lists of reports that waited for a pause.
+	State_messageReportsTick(&harness.state)
 	// #78: chain retries whose back-off passed, and what they changed.
 	State_roomChainsTick(&harness.state)
 	headlessWriteRoomChainNotes(harness)

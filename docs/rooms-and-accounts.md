@@ -38,8 +38,9 @@ already in use. The old name is then free for anyone.
 - While an admin has locked the account's name (see below), sign-in keeps the locked name
   whatever the client asks for.
 
-A display name can only change through the client's own key or an admin's rename; there is no
-way to move an account to another device or key.
+A display name can only change through the client's own key or an admin's rename. The key is the
+account: a [key backup](user-guide.md#backing-up-your-keys) (#84) brings it to another computer,
+where it is the same account with the same name. An account cannot be given another key.
 
 ## Rooms
 
@@ -120,6 +121,8 @@ encrypted too (protocols 21 and 36). Since protocol 40 the keys are sealed with 
 X25519 together, only to members whose client has published a post-quantum key: a member who
 has not signed in with an updated client since protocol 39 gets no keys for new messages, and
 asks for them once it has (see [protocol.md](protocol.md#sealed-envelope-version-2-protocol-40)).
+Since protocol 49 the server also refuses a room key made for an encryption key that a member no
+longer uses; the sender's client fetches the new one and sends the key again by itself.
 
 What an encrypted room adds is a **signed member list**. The server's `room_members` still
 decides who may send and read history, but the clients decide who the room's keys will go to,
@@ -752,6 +755,9 @@ newest message.
 
 ## Known Limitations
 
+- An app's own settings (volumes, mutes, labels, voice and video settings) are not synced between
+  your computers. A [settings file](user-guide.md#exporting-and-importing-settings) carries them
+  over by hand.
 - Only encrypted rooms are end-to-end encrypted. For every other room, access modes decide whom
   the server lets read it, not who can technically read it (the server and its operator can
   read every unencrypted room). In a Full history encrypted

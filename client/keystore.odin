@@ -97,6 +97,15 @@ KeyPin_hasKEM :: proc(pin: KeyPin) -> bool {
 	return pin.kemAlgorithm != .None
 }
 
+// The name of the pinned encryption key, as a wrap sealed to it carries it (protocol 49). Zero for
+// a pin without an ML-KEM key, which nothing is sealed to.
+KeyPin_encryptionKeyID :: proc(pin: KeyPin) -> common.EncryptionKeyID {
+	if !KeyPin_hasKEM(pin) {
+		return {}
+	}
+	return common.encryptionKeyID(pin.encryptionPublicKey, pin.kemDigest)
+}
+
 // Whether digest, from ServerUserKeyDigests (protocol 43, #259), names a bundle with exactly the
 // pinned identity, X25519 and ML-KEM keys: the client hashes what it pinned with the createdAt
 // the server names, so the answer is the one e2eeEvaluateBundle's Same would give for the bundle
