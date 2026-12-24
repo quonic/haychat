@@ -58,6 +58,10 @@ main :: proc() {
 	if videoCaptureCheckRequested(os.args[1:]) {
 		os.exit(videoCaptureCheckMain(os.args[1:]))
 	}
+	// Shows what the picture decoder makes of files (picture_check.odin): no window, no server.
+	if pictureCheckRequested(os.args[1:]) {
+		os.exit(pictureCheckMain(os.args[1:]))
+	}
 	// Lists cameras and grabs frames from one (video_camera_probe.odin), no window.
 	if cameraProbeRequested(os.args[1:]) {
 		os.exit(cameraProbeMain(os.args[1:]))

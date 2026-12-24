@@ -55,6 +55,8 @@ the copy installed on the machine, which comes with its own licence from the dis
 | MinGW-w64 runtime and winpthreads     | ZPL-2.1                     | -              | -              | -                          | in `haychat-video.dll`      |
 | HayChat's PipeWire wrapper (#210)     | AGPL-3.0 (HayChat)          | -              | -              | `libhaychat-screencast.so` | -                           |
 | PipeWire (libpipewire, SPA headers)   | MIT                         | -              | -              | system, at runtime         | -                           |
+| HayChat's picture decoder (#142)      | AGPL-3.0 (HayChat)          | -              | -              | `haychat-picture-decoder`  | -                           |
+| libwebp                               | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | -                           |
 | Inter fonts                           | SIL OFL 1.1                 | -              | -              | embedded                   | embedded                    |
 | Twemoji-Mozilla font                  | CC BY 4.0                   | -              | -              | embedded                   | embedded                    |
 | Microsoft C runtime                   | Visual Studio licence       | -              | -              | -                          | compiled in                 |
@@ -76,6 +78,10 @@ every HayChat binary.
 Parts of `core` are by other Odin contributors (zhibog, Jeroen van Rijn, Tetralux, Colin
 Davidson, Feoramund, eisbehr, Christiano Haesbaert) and are made available under Odin's
 licence.
+
+The Linux client's `haychat-picture-decoder` contains, besides HayChat's own code, only parts of
+`base` and `core`, among them the PNG and JPEG readers (Copyright 2021-2026 Jeroen van Rijn,
+2025 Hisham Aburaqibah).
 
 ### Third-Party Code in Odin's Core Library
 

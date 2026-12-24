@@ -12,7 +12,7 @@ set -euo pipefail
 # Commands (default: linux):
 #   linux        the server and the Linux client             -> build/linux/
 #   server       the server only                             -> build/linux/haychat-server
-#   client       the Linux client and its wrapper libraries  -> build/linux/
+#   client       the Linux client, its picture decoder and wrapper libraries  -> build/linux/
 #   windows      the Windows client, cross-built from Linux  -> build/windows/
 #   all          linux and windows
 #   deps         check the system libraries and tools, and print the packages to install
@@ -155,6 +155,8 @@ dependency optional lib:libyuv.so "video (libyuv)" \
 	libyuv-devel libyuv-dev libyuv client
 dependency optional "pc:libpipewire-0.3 >= 0.3.40" "screen sharing on Wayland (PipeWire)" \
 	pipewire-devel libpipewire-0.3-dev libpipewire client
+dependency optional lib:libwebp.so.7 "WebP pictures" \
+	libwebp libwebp7 libwebp client
 dependency optional lib:libX11.so.6 "screen sharing and push-to-talk on X11" \
 	libX11 libx11-6 libx11 client
 dependency optional lib:libXext.so.6 "screen sharing on X11 (MIT-SHM)" \
@@ -296,6 +298,10 @@ build_linux_client() {
 	log_step "Building the Linux client"
 	mkdir -p "$linux_out"
 	"$odin" build client "${build_flags[@]}" -out:"$linux_out/haychat-client"
+
+	# The program the client starts for each picture (#142), from next to itself.
+	log_step "Building the picture decoder"
+	"$odin" build picture-decoder "${build_flags[@]}" -out:"$linux_out/haychat-picture-decoder"
 
 	# The wrapper libraries the client loads from next to itself. Each one is optional: without
 	# it the client starts and only that feature is off.

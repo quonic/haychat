@@ -23,6 +23,9 @@ set -euo pipefail
 #      C. A second session of D (the same profile) is connected when D runs `read`; it must
 #      receive both read_marker events and then list 0, and a third session started afterwards
 #      must list 0 from the server
+#   7. pictures:       (#142) `--picture-check` with the decoder next to the client shows one
+#      picture of each format and refuses another file; without the decoder there are no
+#      pictures; and a decoder that never answers ends with a client that is killed
 #
 # dev/live-proof.sh --harness runs it against its throwaway server. It needs bash, coreutils,
 # and psql (for step 5, which reaches the server's database through the HAYCHAT_DATABASE_*
@@ -62,6 +65,52 @@ source "$repo_dir/dev/harness-lib.sh"
 cd "$repo_dir"
 echo "==> [harness] building the client"
 odin build client -out:"$client_bin"
+
+echo "==> [harness] pictures: --picture-check"
+picture_files=("$repo_dir"/picture-decoder/testdata/{png-rgba.png,jpeg-420.jpg,gif-keep.gif})
+picture_files+=("$repo_dir/picture-decoder/testdata/webp-lossy.webp")
+# Prints the output and expects the exit status and, for each file, the result.
+expect_pictures() {
+	local expected_status=$1 expected_results=$2 status=0 output results
+	shift 2
+	output=$("$client_bin" --picture-check "$@") || status=$?
+	echo "$output" | sed "s|$repo_dir/||; s/^/    /"
+	results=$(sed -n 's/.*"event":"picture".*"result":"\([A-Za-z]*\)".*/\1/p' <<<"$output" | xargs)
+	((status == expected_status)) || fail "[pictures] exit status $status, not $expected_status"
+	[[ "$results" == "$expected_results" ]] ||
+		fail "[pictures] results '$results', not '$expected_results'"
+}
+expect_pictures 3 "" "${picture_files[@]}"
+odin build picture-decoder -o:speed -out:"$work_dir/haychat-picture-decoder"
+expect_pictures 0 "Shown Shown Shown Shown" "${picture_files[@]}"
+expect_pictures 1 "NotAPicture Shown" "$repo_dir/LICENSE" "${picture_files[0]}"
+# The test build loops for ever when a "picture" asks for it (picture-decoder/attempts_*.odin).
+odin build picture-decoder -o:speed -define:HAYCHAT_TEST_PICTURE_ATTEMPTS=true \
+	-out:"$work_dir/hc-pic-loops"
+loops_running() {
+	cat /proc/[0-9]*/comm 2>/dev/null | grep -cx hc-pic-loops || true
+}
+wait_for_loops() {
+	local tries
+	for tries in {1..40}; do
+		(($(loops_running) == $1)) && return
+		sleep 0.1
+	done
+	fail "[pictures] $(loops_running) decoders run, not $1 (after $tries tries)"
+}
+printf 'HAYCHAT_TEST_ATTEMPT\020' >"$work_dir/endless-loop" # 16 is Attempt.EndlessLoop
+HAYCHAT_PICTURE_DECODER="$work_dir/hc-pic-loops" \
+	"$client_bin" --picture-check "$work_dir/endless-loop" >"$work_dir/loops.out" &
+loops_client=$!
+for _ in {1..40}; do
+	grep -q '"status":"Ready"' "$work_dir/loops.out" && break
+	sleep 0.1
+done
+wait_for_loops 1
+kill -KILL "$loops_client"
+wait "$loops_client" || true
+wait_for_loops 0
+echo "==> [harness] pictures passed"
 
 echo "==> [harness] single client: connect, status, rooms"
 start_client a "harness-a-$run_tag"

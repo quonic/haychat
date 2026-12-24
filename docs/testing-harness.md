@@ -1272,6 +1272,10 @@ grep -F '"cmd":"send"' alice.out
    D loads both conversations and sends `read room 1` and `read dm C`; the second session must
    print both `read_marker` events with `unreadCount` 0 and then list 0, and a third session
    started afterwards (from another copy) must list 0 straight from the server.
+7. Pictures (#142, no server needed): `--picture-check` ([Picture Check](#picture-check)) must exit
+   with 3 without a decoder next to the client; with it one picture of each format must be `Shown`
+   and a text file `NotAPicture`; and a test decoder that never answers must be gone after its
+   client was killed.
 
 `./dev.sh live --admin` runs `dev/admin-proof.sh` (also part of `--all`) with two headless
 clients: `make-admin.sql` makes A an admin while it is connected, and A must print
@@ -1925,6 +1929,37 @@ virtual devices without touching your real ones, create a PipeWire null sink
 (`pactl load-module module-null-sink sink_name=hc_test sink_properties=device.description=HC-Test`),
 pass `--sink device:HC-Test`, record it with `pw-record --target hc_test -P
 stream.capture.sink=true out.wav`, and unload the module afterwards.
+
+## Picture Check
+
+`client --picture-check [--box WxH] [FILE...]` (`client/picture_check.odin`, #142) shows what the
+picture decoder makes of files, with no window, no server and no profile: for a picture that does
+not show, and for a system where none do. Linux on x86-64 only so far.
+
+```sh
+./haychat-client --picture-check photo.jpg meme.gif
+```
+
+It prints one JSON line about the decoder and one for each file:
+
+```json
+{"event":"decoder","status":"Ready","message":"Pictures are shown","libwebp":"1.6.0"}
+{"event":"picture","file":"photo.jpg","bytes":4260324,"format":"JPEG","result":"Shown","width":4032,"height":6048,"shown_width":200,"shown_height":300,"animated":false,"milliseconds":178.7,"processor_milliseconds":177.3,"memory_mb":109.6}
+```
+
+- `status` is `Ready`, or why there are no pictures: `DecoderMissing` (no
+  `haychat-picture-decoder` next to the client; `HAYCHAT_PICTURE_DECODER` names another),
+  `OtherVersion`, `NotLockedDown`, `CheckFailed` or `NotOnThisSystem`; `message` says it in a
+  sentence. `libwebp` is its version or `missing`.
+- `result` is `Shown`; `Failed`, `TooLarge`, `NotAPicture` or `MissingLibrary` (WebP without
+  libwebp) when the decoder refused the file; `Crashed` or `TimedOut` (5 seconds) when the file
+  did harm; `NotAFile` or `NotReadable`.
+- `width` and `height` are the picture's own, upright; `shown_width` and `shown_height` what it was
+  shrunk to for the box (`--box`, 400x300 by default). `animated` means that it can play.
+- `memory_mb` is the most memory the decoder had in use.
+
+Exit status: 0 when every file showed, 1 when one did not, 2 usage, 3 when there are no pictures
+here.
 
 ## Video Source Checks
 
