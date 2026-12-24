@@ -90,7 +90,8 @@ ClientConnection :: struct {
 	nextAttemptAt:  time.Tick,
 	// When the current Connecting or Handshaking step times out.
 	deadline:       time.Tick,
-	// The server key was pinned on first use during this handshake; Connected reports it.
+	// The server key was pinned on first use and State does not have it yet; the next Connected
+	// or RegistrationRequired reports it, also when this attempt's sign-in is refused.
 	newlyPinned:    bool,
 	// The server address for the next attempt, resolved by the network worker before it takes
 	// its mutex (see ClientNetworkWorker_resolveDueAddresses). startConnect consumes it.
@@ -246,6 +247,7 @@ ClientServerTransport_setPins :: proc(
 	delete(transport.pinnedServerFingerprint)
 	transport.pinnedServerPublicKey = strings.clone(publicKey)
 	transport.pinnedServerFingerprint = strings.clone(fingerprint)
+	transport.connection.newlyPinned = false
 	transport.hasRejectedServerKey = false
 	transport.rejectedServerPublicKey = {}
 }
@@ -336,7 +338,6 @@ ClientServerTransport_startConnect :: proc(
 	bool,
 ) {
 	ClientServerTransport_clearSessionRuntimeState(transport)
-	transport.connection.newlyPinned = false
 	transport.hasRejectedServerKey = false
 
 	// Fresh ephemeral X25519 and ML-KEM-768 keys per attempt keep sessions independent.
