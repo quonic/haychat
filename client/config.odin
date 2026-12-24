@@ -172,7 +172,12 @@ initConfigHome :: proc() {
 			fmt.println(
 				"[Warning] APPDATA environment variable is not set. Defaulting to current directory.",
 			)
-			APP_DATA = "."
+			APP_DATA = strings.clone(".")
+		}
+		// core:os reaches files past 260 characters only by an absolute path (windows_path.odin).
+		if absolute, err := os.get_absolute_path(APP_DATA, context.allocator); err == nil {
+			delete(APP_DATA)
+			APP_DATA = absolute
 		}
 	} else when ODIN_OS == .Linux {
 		delete(XDG_CONFIG_HOME)
@@ -652,10 +657,10 @@ Config_deviceKeyBundle :: proc(
 // key (see Config.encryption_private_key and encryption_kem_seed), and expands the ML-KEM key
 // into config.kem. Run after ensureIdentityKeys. An X25519 key that is there is kept: a profile
 // from before protocol 39 only gains an ML-KEM seed and a re-signed bundle with a newer
-// encryption_key_created_at, which peers pin without a "set up encryption again" notice. A
-// missing X25519 key or seed is made. One that is there but not valid is never replaced, and the
-// config then gets no bundle; loadConfig refuses such a file before (configCheckKeys). Returns
-// true when the config changed and should be saved. Never prints a key.
+// encryption_key_created_at. A missing X25519 key or seed is made. One that is there but not
+// valid is never replaced, and the config then gets no bundle; loadConfig refuses such a file
+// before (configCheckKeys). Returns true when the config changed and should be saved. Never
+// prints a key.
 ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	if keyPair, _, ok := Config_encryptionKey(config^); ok {
 		common.EncryptionKeyPair_wipe(&keyPair)
@@ -728,6 +733,26 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	if keptKey && !keptSeed {
 		fmt.println("[Info] Added a post-quantum (ML-KEM-768) key to this profile's encryption key")
 	}
+	return true
+}
+
+// Signs the profile's encryption keys, which stay as they are, with a createdAt of now or, with a
+// clock that is behind, one second after the last. Returns whether the config changed and should be
+// saved; after a failure it is as before.
+Config_signKeysAgain :: proc(config: ^Config) -> bool {
+	keyPair, _, ok := Config_encryptionKey(config^)
+	common.EncryptionKeyPair_wipe(&keyPair)
+	if !ok || config.encryption_key_created_at == max(u64) {
+		return false
+	}
+	// Without a signature ensureEncryptionKey keeps both keys and signs a newer bundle.
+	previous := config.encryption_key_signature
+	config.encryption_key_signature = ""
+	if !ensureEncryptionKey(config) {
+		config.encryption_key_signature = previous
+		return false
+	}
+	delete(previous)
 	return true
 }
 

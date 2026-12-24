@@ -382,6 +382,7 @@ MainRouterState_handleClientFetchDirectHistory :: proc(
 			peerUserId = req.peerUserId,
 			beforeMessageID = req.beforeMessageID,
 			limit = req.limit,
+			omitSealed = req.omitSealed,
 		},
 		PendingDBRequest{requestType = .GetDirectHistory, targetUserID = req.peerUserId},
 	)
@@ -531,6 +532,7 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 		clientMessageId   = stored.clientMessageId,
 		envelope          = stored.envelope,
 		attachments       = stored.attachments,
+		change            = posted.change,
 	}
 	for recipientPeerID, recipientSession in state.peerSessions {
 		if !recipientSession.isAuthenticated ||

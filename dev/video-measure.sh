@@ -28,6 +28,11 @@ set -euo pipefail
 #                the allocator holds the default 100 Mbps budget: the server's network thread
 #                and the datagrams the viewers receive. These viewers have no video library
 #                (they reassemble and report, but decode nothing), so one host can run them.
+#   6. large:    a 2560x1440 30 fps screen at 20 Mbit/s (#284), whose keyframes alone are larger
+#                than the 512 KiB of the relay's first cache, to a viewer with 50 ms more round
+#                trip that drops 1 % and 5 %, once while it watches and once from before it
+#                opens the screen. It needs a server with a HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION
+#                of 25000 or more and packets to match, as --measure starts it
 #
 # CPU comes from /proc/PID/task/*/stat, grouped by thread name (common.setThreadName; libvpx
 # names its own workers vpx_enc_worker and vpx_tile_worker, counted with the encode and the
@@ -41,7 +46,7 @@ set -euo pipefail
 # and passes the server's PID; it never runs in CI. It changes the server's video settings and
 # restores them, also after a failure. The raw samples stay in HAYCHAT_VIDEO_MEASURE_KEEP (a
 # directory) when it is set; HAYCHAT_VIDEO_MEASURE_SECONDS sets the measuring windows (20) and
-# HAYCHAT_VIDEO_MEASURE_STAGES the stages to run ("1 2 3 4 5"; without 1, CPU is not relative to
+# HAYCHAT_VIDEO_MEASURE_STAGES the stages to run ("1 2 3 4 5 6"; without 1, CPU is not relative to
 # idle).
 #
 # Usage: dev/video-measure.sh [HOST:PORT]   (default 127.0.0.1:12345)
@@ -52,7 +57,7 @@ server_pid=${HAYCHAT_MEASURE_SERVER_PID:-}
 window_secs=${HAYCHAT_VIDEO_MEASURE_SECONDS:-20}
 relay_viewers=${HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS:-12}
 delays=${HAYCHAT_VIDEO_MEASURE_DELAYS-50 100}
-stages=" ${HAYCHAT_VIDEO_MEASURE_STAGES:-1 2 3 4 5} "
+stages=" ${HAYCHAT_VIDEO_MEASURE_STAGES:-1 2 3 4 5 6} "
 keep_dir=${HAYCHAT_VIDEO_MEASURE_KEEP:-}
 command_timeout_secs=15
 smoke_label=measure
@@ -277,17 +282,20 @@ wants_stage() {
 	[[ "$stages" == *" $1 "* ]]
 }
 
-# loss_run LABEL KIND LOSS DELAY_MS: B gets its video DELAY_MS later throughout, and drops LOSS
-# of the datagrams for the window, then none.
+# loss_run LABEL KIND LOSS DELAY_MS [open]: B gets its video DELAY_MS later throughout, and drops
+# LOSS of the datagrams for the window, then none. With "open" B starts watching only then, so the
+# stream's first keyframe, its largest, has to come through the loss.
 loss_run() {
-	local label=$1 kind=$2 loss=$3 delay=$4 file astart heard deadline line recovered
-	file="$samples/loss-$kind-$loss-$delay.samples"
+	local label=$1 kind=$2 loss=$3 delay=$4 when=${5:-} file astart heard deadline line recovered
+	file="$samples/loss-$kind-$loss-$delay$when.samples"
 	: >"$file"
+	[[ "$when" == open ]] && unwatch "$kind" b
 	quiet b video-sink "${user_id[a]}" "$kind" synthetic
 	quiet b video-delay "$delay"
 	sleep 3
 	astart=$(lines a)
 	quiet b video-loss "$loss"
+	[[ "$when" == open ]] && watch "$kind" b
 	for _ in $(seq 0 "$window_secs"); do
 		quiet b video-stats
 		printf '%s loss %s\n' "$(now_ms)" "$last_result" >>"$file"
@@ -504,6 +512,26 @@ if wants_stage 5; then
 	quiet a video-stop screen
 	quiet b video-stop camera
 	quiet b video-stop screen
+fi
+
+# ── 6. large ────────────────────────────────────────────────────────
+if wants_stage 6; then
+	echo "==> [measure] 6. a 20 Mbit/s screen with loss at B (${window_secs} s each)"
+	set_settings "$(settings_command "$initial_settings" | sed -E \
+		-e 's/(^| )screen-kbps=[0-9]+/\1screen-kbps=20000/' \
+		-e 's/(^| )screen-width=[0-9]+/\1screen-width=2560/' \
+		-e 's/(^| )screen-height=[0-9]+/\1screen-height=1440/' \
+		-e 's/(^| )screen-fps=[0-9]+/\1screen-fps=30/')"
+	start_stream screen synthetic:screen:2560x1440@30
+	watch screen b
+	for loss in 0.01 0.05; do
+		loss_run "screen 2560x1440@30, 20 Mbit/s" screen "$loss" 50
+	done
+	for loss in 0.01 0.05; do
+		loss_run "the same, opened under loss" screen "$loss" 50 open
+	done
+	stop_stream screen
+	set_settings "$(settings_command "$initial_settings")"
 fi
 
 echo

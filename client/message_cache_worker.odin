@@ -17,6 +17,13 @@ import "core:time"
 //
 // The UI thread queues commands and polls events (message_cache_state.odin); both queues are under
 // mutex. Conversations are made by the UI thread, filled by this one, and freed with the worker.
+//
+// A key backup's job works with the same files on a thread of its own, since it may take long:
+// it copies them (key_backup_messages.odin), and adds messages to them
+// (message_cache_import.odin). filesMutex is held by whichever of the two touches the files, the
+// conversations or the storage key, so for the rest of this module the job is this thread. The
+// UI thread never takes it, and this one does not wait for it: the key stores go on being
+// written, which the UI thread may wait for, and commands stay queued until the job lets go.
 
 // How long appends are collected before they are written with one fsync.
 MESSAGE_CACHE_COLLECT_TIME :: 50 * time.Millisecond
@@ -25,6 +32,9 @@ MESSAGE_CACHE_REPORT_INTERVAL :: 10 * time.Second
 // How often hidden messages, and copies of what did not read, are looked at whose time may be up;
 // also when the worker starts.
 MESSAGE_CACHE_EXPIRE_INTERVAL :: time.Hour
+// How long until this thread tries again while a key backup's job has the files.
+@(private = "file")
+MESSAGE_CACHE_BUSY_INTERVAL :: 20 * time.Millisecond
 
 MessageCacheCommandKind :: enum u8 {
 	Load,
@@ -53,11 +63,14 @@ MessageCacheCommand :: struct {
 
 MessageCacheEventKind :: enum u8 {
 	Loaded, // key's file was read; damage says what was wrong with it
+	Imported, // key's file got messages from a key backup
 	Report, // How far key's file is flushed, for the key store
 	WriteFailed, // The disk is full, or refuses for another reason: reason
 	Usage,
 	Stats,
 	KeyStoreFailed, // reason
+	// The key store of key.serverKey is on the disk with the sign-in number signInNumber.
+	SignInStored,
 }
 
 MessageCacheReport :: struct {
@@ -85,13 +98,14 @@ MessageCacheStats :: struct {
 }
 
 MessageCacheEvent :: struct {
-	kind:   MessageCacheEventKind,
-	key:    MessageCacheKey,
-	damage: MessageCacheDamage,
-	report: MessageCacheReport,
-	usage:  []MessageCacheUsage, // Owned
-	stats:  MessageCacheStats,
-	reason: string, // Not owned
+	kind:         MessageCacheEventKind,
+	key:          MessageCacheKey,
+	damage:       MessageCacheDamage,
+	report:       MessageCacheReport,
+	usage:        []MessageCacheUsage, // Owned
+	stats:        MessageCacheStats,
+	reason:       string, // Not owned
+	signInNumber: u64,
 }
 
 MessageCacheEvent_deinit :: proc(event: ^MessageCacheEvent) {
@@ -104,8 +118,10 @@ MessageCacheEvent_deinit :: proc(event: ^MessageCacheEvent) {
 
 @(private = "file")
 KeyStoreWrite :: struct {
-	path: string, // Owned
-	data: []u8, // Owned; it holds chain keys
+	path:         string, // Owned
+	data:         []u8, // Owned; it holds chain keys
+	serverKey:    common.IdentityPublicKeyBytes,
+	signInNumber: u64, // Reported once it is written; 0 for none
 }
 
 @(private = "file")
@@ -125,6 +141,9 @@ MessageCacheWorker :: struct {
 	keyStoreWrites:  [dynamic]KeyStoreWrite,
 	keyStoreBusy:    bool,
 	stopping:        bool,
+	// MessageCacheWorker_sync: how often it was asked for, and how much of that is done.
+	syncsWanted:     u64,
+	syncsDone:       u64,
 	// nil in tests that run the worker themselves (MessageCacheWorker_pump).
 	thread:          ^thread.Thread,
 	wake:            proc(userdata: rawptr),
@@ -132,7 +151,9 @@ MessageCacheWorker :: struct {
 	directory:       string, // Owned: <profile>/cache, or an import's
 	storageKeyPath:  string, // Owned
 
-	// The worker thread's own.
+	// The worker thread's own, and a key backup job's while it holds filesMutex. Taken before
+	// mutex and before a conversation's.
+	filesMutex:      sync.Mutex,
 	conversations:   [dynamic]^MessageCacheConversation,
 	storageKey:      StorageKey,
 	storageKeyState: StorageKeyState,
@@ -357,18 +378,29 @@ MessageCacheWorker_pollEvent :: proc(
 }
 
 // Writes data to the key store file at path, in place of an earlier write that did not start yet.
-// Takes data.
-MessageCacheWorker_saveKeyStore :: proc(worker: ^MessageCacheWorker, path: string, data: []u8) {
+// Takes data. If it has a sign-in number that is not confirmed yet (signInNumber, else 0),
+// SignInStored says when it is on the disk.
+MessageCacheWorker_saveKeyStore :: proc(
+	worker: ^MessageCacheWorker,
+	path: string,
+	data: []u8,
+	serverKey := common.IdentityPublicKeyBytes{},
+	signInNumber := u64(0),
+) {
 	sync.guard(&worker.mutex)
 	for &write in worker.keyStoreWrites {
 		if write.path == path {
 			wipeBytes(write.data)
 			delete(write.data)
 			write.data = data
+			write.signInNumber = signInNumber
 			return
 		}
 	}
-	append(&worker.keyStoreWrites, KeyStoreWrite{strings.clone(path), data})
+	append(
+		&worker.keyStoreWrites,
+		KeyStoreWrite{strings.clone(path), data, serverKey, signInNumber},
+	)
 	sync.cond_broadcast(&worker.cond)
 }
 
@@ -384,6 +416,70 @@ MessageCacheWorker_waitForKeyStores :: proc(worker: ^MessageCacheWorker) {
 	}
 }
 
+// ── A key backup job's side ──────────────────────────────────────
+
+// Waits until everything that was asked for so far is in the files. Not on the UI thread: a file
+// may have to be read first.
+MessageCacheWorker_sync :: proc(worker: ^MessageCacheWorker) {
+	if worker.thread == nil {
+		MessageCacheWorker_pump(worker, true)
+		return
+	}
+	sync.guard(&worker.mutex)
+	worker.syncsWanted += 1
+	wanted := worker.syncsWanted
+	sync.cond_broadcast(&worker.cond)
+	for worker.syncsDone < wanted && !worker.stopping {
+		sync.cond_wait(&worker.cond, &worker.mutex)
+	}
+}
+
+// The profile's storage key, which with make is made when there is none. False without one, or
+// when it cannot be used. The caller wipes it.
+MessageCacheWorker_storageKey :: proc(
+	worker: ^MessageCacheWorker,
+	make := false,
+) -> (
+	key: StorageKey,
+	ok: bool,
+) {
+	sync.guard(&worker.filesMutex)
+	messageCacheReadStorageKey(worker)
+	if make {
+		if err := messageCacheMakeStorageKey(worker); err != nil {
+			fmt.println("[Error] storage.key could not be made:", err)
+		}
+	}
+	return worker.storageKey, worker.storageKeyState == .Loaded
+}
+
+// Adds messages to conversation's file, in one append. The caller holds filesMutex and has
+// verified them. Those that repeat another one's chain position are not taken.
+MessageCacheWorker_add :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+	messages: []MessageCacheMessage,
+) -> os.Error {
+	messageCacheMakeStorageKey(worker) or_return
+	// What the worker had queued itself.
+	MessageCacheConversation_flush(conversation) or_return
+	for message in messages {
+		MessageCacheConversation_put(conversation, message, worker.storageKey) or_return
+	}
+	return MessageCacheConversation_flush(conversation)
+}
+
+// Tells the UI thread that conversation has new messages, and the worker's that there is
+// something to report.
+MessageCacheWorker_imported :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+) {
+	messageCacheEmit(worker, {kind = .Imported, key = conversation.key})
+	sync.guard(&worker.mutex)
+	sync.cond_broadcast(&worker.cond)
+}
+
 // ── The worker's thread ──────────────────────────────────────────
 
 @(private = "file")
@@ -392,15 +488,19 @@ messageCacheRun :: proc(data: rawptr) {
 	common.setThreadName("hc-msgcache")
 	messageCacheDeleteTemporaryFiles(worker)
 	for {
+		wait := MESSAGE_CACHE_BUSY_INTERVAL
+		hasFiles := sync.try_lock(&worker.filesMutex)
+		if hasFiles {
+			wait = messageCacheNextDeadline(worker)
+			sync.unlock(&worker.filesMutex)
+		}
 		{
 			sync.guard(&worker.mutex)
-			for len(worker.commands) == 0 &&
-			    len(worker.keyStoreWrites) == 0 &&
-			    !worker.stopping {
-				wait := messageCacheNextDeadline(worker)
-				if wait <= 0 {
-					break
-				}
+			isAsked := len(worker.commands) > 0 || worker.syncsDone != worker.syncsWanted
+			if len(worker.keyStoreWrites) == 0 &&
+			   !(isAsked && hasFiles) &&
+			   !worker.stopping &&
+			   wait > 0 {
 				sync.cond_wait_with_timeout(&worker.cond, &worker.mutex, wait)
 			}
 		}
@@ -445,11 +545,19 @@ messageCacheUntilReport :: proc(worker: ^MessageCacheWorker) -> time.Duration {
 // must not wait while a large file is read or written anew.
 MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
 	messageCacheWriteKeyStores(worker)
+	if everything {
+		sync.lock(&worker.filesMutex)
+	} else if !sync.try_lock(&worker.filesMutex) {
+		return
+	}
+	defer sync.unlock(&worker.filesMutex)
 	commands: [dynamic]MessageCacheCommand
 	defer delete(commands)
+	syncs: u64
 	{
 		sync.guard(&worker.mutex)
 		commands, worker.commands = worker.commands, nil
+		syncs = worker.syncsWanted
 	}
 	for &command in commands {
 		// In the order they were asked for: a page or a report finds what was put before it. A
@@ -461,7 +569,9 @@ MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
 		MessageCacheCommand_deinit(&command)
 		messageCacheWriteKeyStores(worker)
 	}
-	if everything || time.tick_since(worker.dirtySince) >= MESSAGE_CACHE_COLLECT_TIME {
+	if everything ||
+	   syncs != worker.syncsDone ||
+	   time.tick_since(worker.dirtySince) >= MESSAGE_CACHE_COLLECT_TIME {
 		messageCacheFlushDirty(worker)
 	}
 	isExpireDue :=
@@ -482,9 +592,13 @@ MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
 	if everything || messageCacheUntilReport(worker) <= 0 {
 		messageCacheReport(worker)
 	}
+	if syncs != worker.syncsDone {
+		sync.guard(&worker.mutex)
+		worker.syncsDone = syncs
+		sync.cond_broadcast(&worker.cond)
+	}
 }
 
-@(private = "file")
 messageCacheNowUS :: proc(worker: ^MessageCacheWorker) -> i64 {
 	return worker.clockUS.? or_else time.time_to_unix_nano(time.now()) / 1000
 }
@@ -605,8 +719,7 @@ messageCacheNoteWrite :: proc(worker: ^MessageCacheWorker, err: os.Error) {
 	}
 	if !worker.writeFailed {
 		fmt.println("[Warning] The message cache could not be written:", err)
-		DISK_FULL :: os.Platform_Error(112 when ODIN_OS == .Windows else 28)
-		reason := err == DISK_FULL ? "the disk is full" : "the disk refused it"
+		reason := fileErrorIsDiskFull(err) ? "the disk is full" : "the disk refused it"
 		messageCacheEmit(worker, {kind = .WriteFailed, reason = reason})
 	}
 	worker.writeFailed = true
@@ -672,6 +785,13 @@ messageCacheWriteKeyStores :: proc(worker: ^MessageCacheWorker) {
 		}
 		if ok, reason := keyStoreWriteFile(write.path, write.data, {.Flush}); !ok {
 			messageCacheEmit(worker, {kind = .KeyStoreFailed, reason = reason})
+		} else if write.signInNumber > 0 {
+			event := MessageCacheEvent {
+				kind         = .SignInStored,
+				signInNumber = write.signInNumber,
+			}
+			event.key.serverKey = write.serverKey
+			messageCacheEmit(worker, event)
 		}
 		KeyStoreWrite_deinit(&write)
 	}
@@ -886,6 +1006,7 @@ messageCacheDeleteServer :: proc(worker: ^MessageCacheWorker, fingerprint: strin
 			conversation.expected = {}
 			conversation.damage = {}
 			conversation.reportDue = true
+			conversation.deletions += 1
 		}
 	}
 	entries, readErr := os.read_all_directory_by_path(directory, context.allocator)

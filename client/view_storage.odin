@@ -41,7 +41,7 @@ State_messageCacheRequestUsage :: proc(state: ^State) {
 
 // A file was written: the sizes on screen are out of date.
 State_storageFilesChanged :: proc(state: ^State) {
-	if state.settingsOpen && state.settings.tab == .Storage {
+	if state.settingsOpen && (state.settings.tab == .Storage || state.settings.tab == .Keys) {
 		State_messageCacheRequestUsage(state)
 	}
 }

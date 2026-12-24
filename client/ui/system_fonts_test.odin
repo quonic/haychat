@@ -437,10 +437,10 @@ testSystemFontsLeadTextsOfOneScript :: proc(t: ^testing.T) {
 	defer FontsTest_destroy(&test)
 	leads :: proc(test: ^FontsTest, str: string) -> bool {
 		text := textGet(&test.ctx, 7, .Regular, str)
-		return ttf.GetTextFont(text.ptr) != test.ctx.fonts[.Regular]
+		return text.entry.leadFont != test.ctx.fonts[.Regular]
 	}
 	script :: proc(test: ^FontsTest, str: string) -> u32 {
-		return ttf.GetTextScript(textGet(&test.ctx, 7, .Regular, str).ptr)
+		return textGet(&test.ctx, 7, .Regular, str).entry.script
 	}
 
 	FontsTest_settle(&test, "नमे", "กา", fontsTestText(0, 1), "ক")

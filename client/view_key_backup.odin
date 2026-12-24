@@ -10,14 +10,17 @@ import "ui"
 // actions are in key_backup_state.odin.
 //
 // Widget IDs, for the UI script: keys-export-passphrase, keys-export-repeat, keys-export,
-// keys-choose, keys-import-passphrase, keys-restore, keys-done; keys-confirm-export,
-// keys-accept (the box), keys-confirm, keys-confirm-cancel; settings-restore-keys (first run).
+// keys-export-messages (its box), keys-choose, keys-import-passphrase, keys-restore, keys-stop,
+// keys-done; keys-add-messages, keys-confirm-export, keys-accept (the box), keys-confirm,
+// keys-confirm-cancel; settings-restore-keys (first run).
 
 KEY_BACKUP_EXPORT_INTRO ::
 	"Your account is a set of keys that only this computer has. If they are lost, nobody can " +
 	"give the account back, not even the server's admins. A backup is one file with these " +
-	"keys, your servers and the contacts you verified, sealed with a passphrase. It holds no " +
-	"messages: those are on the servers."
+	"keys, your servers and the contacts you verified, sealed with a passphrase."
+KEY_BACKUP_MESSAGES_NOTE ::
+	"The encrypted messages this computer keeps, so that another one can show them too. Files " +
+	"that were sent with them are not in the backup."
 KEY_BACKUP_PASSPHRASE_NOTE ::
 	"At least 12 characters; a few unrelated words work well. Nobody can reset it, so keep it " +
 	"somewhere safe."
@@ -29,6 +32,16 @@ KEY_BACKUP_IMPORT_INTRO ::
 KEY_BACKUP_FIRST_RUN_INTRO ::
 	"Puts the account of a backup into this copy of HayChat: its keys, its servers and the " +
 	"contacts you verified."
+KEY_BACKUP_ADD_NOTE ::
+	"Nothing else changes: your keys, your servers and the contacts you have stay as they are " +
+	"here. Each message is checked against the contacts this computer knows, and people it has " +
+	"not met yet are looked up on the server. What was deleted here stays deleted."
+KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
+	"You can restore the rest of the backup. HayChat then keeps no encrypted messages here until " +
+	"storage.key can be used again. Once it can, start HayChat again, open this backup once more " +
+	"and choose \"Only add the messages this computer lacks\"."
+KEY_BACKUP_STAGING_NOTE ::
+	"The account changes when this is done. If you leave this page before, nothing is restored."
 KEY_BACKUP_OLD_INSTALL_WARNING ::
 	"If a copy of HayChat with the same keys is still installed elsewhere, stop using it. Two " +
 	"copies of one account do not know of each other: a contact you verify in one, or whose " +
@@ -60,6 +73,27 @@ keysPassphrase :: proc(
 	return result.submitted
 }
 
+// Scrolls to what an export or import came to, drawn from top to bottom, when it was just said: at
+// a large scale it is not in what a small window shows. Once, and not at all when it is in view.
+@(private = "file")
+keysShowResult :: proc(
+	ctx: ^ui.Context,
+	form: ^KeyBackupForm,
+	result: KeyBackupResult,
+	scrollID: ui.ID,
+	area: ui.Rect,
+	top, bottom: f32,
+) {
+	if form.scrollTo != result {
+		return
+	}
+	pending := true
+	adminScrollIntoView(ctx, form.contentH, scrollID, area, top, bottom, &pending)
+	if !pending {
+		form.scrollTo = .None
+	}
+}
+
 @(private = "file")
 KeysAction :: enum u8 {
 	None,
@@ -67,6 +101,9 @@ KeysAction :: enum u8 {
 	Choose,
 	Restore,
 	Done,
+	ToggleMessages,
+	Stop,
+	AddOnly,
 	ConfirmRestore,
 	ExportFirst,
 	Accept,
@@ -89,9 +126,9 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 
 	action := KeysAction.None
 	if form.phase == .Confirming {
-		action = viewKeyBackupConfirmation(ctx, &column, &form.confirmation)
+		action = viewKeyBackupConfirmation(ctx, &column, &form.confirmation, form.asked)
 	} else {
-		action = viewKeyBackupForms(state, ctx, &column)
+		action = viewKeyBackupForms(state, ctx, &column, scrollID, area)
 	}
 	contentH := column.y + ui.dp(ctx, SETTINGS_SECTION_GAP) - top
 	ui.scrollEnd(ctx, scrollID, area)
@@ -116,6 +153,12 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		} else {
 			State_closeSettings(state)
 		}
+	case .ToggleMessages:
+		form.leaveOutMessages = !form.leaveOutMessages
+	case .Stop:
+		State_keyBackupStop(state)
+	case .AddOnly:
+		State_keyBackupAddOnly(state)
 	case .Accept:
 		State_keyBackupToggleAccepted(state)
 	case .ConfirmRestore:
@@ -129,11 +172,95 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	ui.requestFrame(ctx)
 }
 
+// What a running job does, how far it is, and Stop; in row, next to the button that began it.
+@(private = "file")
+viewKeyBackupProgress :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	row: ^ui.Rect,
+	text: string,
+) -> (
+	action: KeysAction,
+) {
+	percent := State_keyBackupPercent(state)
+	line := text
+	if percent >= 0 {
+		line = fmt.tprintf("%s %d %%", text, percent)
+	}
+	// Nothing to stop for before that: a second at most.
+	phase := state.keyBackup.phase
+	if percent >= 0 || phase == .Adding {
+		// It comes by itself, and must not take the second half of the click that began this.
+		ui.beginGuard(ctx, ui.idOf("keys-stop-guard", int(phase)))
+		if serverSettingsButton(ctx, row, ui.idOf("keys-stop"), "Stop", .Plain) {
+			action = .Stop
+		}
+		ui.endGuard(ctx)
+	}
+	ui.label(ctx, row^, line, ctx.theme.fgMuted)
+	ui.requestFrameAt(ctx, ctx.nowMS + KEY_BACKUP_PROGRESS_MS)
+	return
+}
+
+@(private = "file")
+KEY_BACKUP_PROGRESS_MS :: 200
+
+// What goes on after a confirmation, and what became of it, where the page begins: that is what is
+// in view then. It takes no place otherwise.
+@(private = "file")
+viewKeyBackupConfirmed :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
+) -> (
+	action: KeysAction,
+) {
+	form := &state.keyBackup
+	top := column.y
+	if form.phase == .Adding || form.phase == .Staging {
+		doing := "Adding the backup's messages…"
+		if form.phase == .Staging {
+			doing = "Writing the backup's messages…"
+		}
+		row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+		form.addingOutOfView = ui.intersect(row, area).h <= 0
+		action = viewKeyBackupProgress(state, ctx, &row, doing)
+		if form.phase == .Staging {
+			_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+			serverSettingsWrapped(ctx, column, KEY_BACKUP_STAGING_NOTE, ctx.theme.fgMuted)
+		}
+	} else if form.confirmedFailed && len(form.importError) > 0 {
+		serverSettingsWrapped(ctx, column, form.importError, ctx.theme.danger)
+	} else if form.added.isDone {
+		color := ctx.theme.fg
+		if form.added.err != .None {
+			color = ctx.theme.danger
+		} else if form.added.result.messages > 0 {
+			color = ctx.theme.success
+		}
+		serverSettingsWrapped(ctx, column, keyBackupAddedText(form.added), color)
+	} else {
+		return
+	}
+	isNew := form.scrollTo == .Confirmed
+	keysShowResult(ctx, form, .Confirmed, scrollID, area, top, column.y)
+	if form.added.isDone && !form.added.isSeen {
+		isWhole := top >= area.y && column.y <= area.y + area.h
+		form.added.isSeen = isWhole || (isNew && form.scrollTo == .None)
+	}
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	return
+}
+
 @(private = "file")
 viewKeyBackupForms :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
 ) -> (
 	action: KeysAction,
 ) {
@@ -154,15 +281,22 @@ viewKeyBackupForms :: proc(
 		)
 		serverSettingsWrapped(ctx, column, note, theme.success)
 		_ = ui.cutTop(column, labelGap)
+		// Above the warning, which fills a small window alone and is not to be scrolled away.
+		action = viewKeyBackupConfirmed(state, ctx, column, scrollID, area)
 		serverSettingsWrapped(ctx, column, KEY_BACKUP_OLD_INSTALL_WARNING, theme.warning)
 		_ = ui.cutTop(column, sectionGap)
-		// Alone, so the warning is read: the forms are back the next time.
+		// Alone, so the warning is read: the forms are back the next time. It comes by itself,
+		// and a click that was meant for the page before must not close it.
 		row := ui.cutTop(column, buttonH)
+		ui.beginGuard(ctx, ui.idOf("keys-done-guard", 1))
 		if serverSettingsButton(ctx, &row, ui.idOf("keys-done"), "Done", .Primary) {
 			action = .Done
 		}
+		ui.endGuard(ctx)
 		return
 	}
+
+	action = viewKeyBackupConfirmed(state, ctx, column, scrollID, area)
 
 	// A first run has nothing worth a backup yet, unless its servers were all removed.
 	if !firstRun || keyBackupProfileIsUsed(state.config, state.keyStoreDir) {
@@ -186,14 +320,25 @@ viewKeyBackupForms :: proc(
 			&form.exportRepeat,
 		)
 		_ = ui.cutTop(column, labelGap)
+		if bytes := State_keyBackupMessageBytes(state); bytes > 0 {
+			label := fmt.tprintf("Include my messages (%s)", attachmentSizeText(u64(bytes)))
+			boxID := ui.idOf("keys-export-messages")
+			if adminCheckbox(ctx, column, boxID, label, !form.leaveOutMessages, !busy) {
+				action = .ToggleMessages
+			}
+			_ = ui.cutTop(column, labelGap)
+			serverSettingsWrapped(ctx, column, KEY_BACKUP_MESSAGES_NOTE, theme.fgMuted)
+			_ = ui.cutTop(column, sectionGap)
+		}
 		row := ui.cutTop(column, buttonH)
 		exportID := ui.idOf("keys-export")
 		if serverSettingsButton(ctx, &row, exportID, "Export…", mainStyle) || entered {
 			action = .Export
 		}
 		if form.phase == .Exporting {
-			ui.label(ctx, row, "Writing the backup…", theme.fgMuted)
+			action = viewKeyBackupProgress(state, ctx, &row, "Writing the backup…")
 		}
+		resultTop := column.y
 		if len(form.exportError) > 0 {
 			_ = ui.cutTop(column, labelGap)
 			serverSettingsWrapped(ctx, column, form.exportError, theme.danger)
@@ -201,8 +346,17 @@ viewKeyBackupForms :: proc(
 			_ = ui.cutTop(column, labelGap)
 			saved := fmt.tprintf("Saved to %s", form.exportedPath)
 			serverSettingsWrapped(ctx, column, saved, theme.success)
+			if form.exportedSkipped > 0 {
+				skipped := fmt.tprintf(
+					"The kept messages of %d %s could not be read and are not in it.",
+					form.exportedSkipped,
+					form.exportedSkipped == 1 ? "conversation" : "conversations",
+				)
+				serverSettingsWrapped(ctx, column, skipped, theme.warning)
+			}
 			serverSettingsWrapped(ctx, column, KEY_BACKUP_EXPORTED_NOTE, theme.fgMuted)
 		}
+		keysShowResult(ctx, form, .Export, scrollID, area, resultTop, column.y)
 		_ = ui.cutTop(column, sectionGap)
 		ui.divider(ctx, ui.cutTop(column, ui.dp(ctx, 4)))
 		_ = ui.cutTop(column, sectionGap)
@@ -237,16 +391,23 @@ viewKeyBackupForms :: proc(
 		action = .Restore
 	}
 	doneText := firstRun ? "Back" : "Done"
+	if form.phase == .Staging {
+		// Leaving gives the restore up: not with the second half of the click that confirmed it.
+		ui.beginGuard(ctx, ui.idOf("keys-done-guard", 0))
+	}
 	if serverSettingsButton(ctx, &row, ui.idOf("keys-done"), doneText, .Plain) {
 		action = .Done
 	}
+	ui.endGuard(ctx)
 	if form.phase == .Opening {
-		ui.label(ctx, row, "Opening the backup…", theme.fgMuted)
+		action = viewKeyBackupProgress(state, ctx, &row, "Opening the backup…")
 	}
-	if len(form.importError) > 0 {
+	resultTop := column.y
+	if len(form.importError) > 0 && !form.confirmedFailed {
 		_ = ui.cutTop(column, labelGap)
 		serverSettingsWrapped(ctx, column, form.importError, theme.danger)
 	}
+	keysShowResult(ctx, form, .Import, scrollID, area, resultTop, column.y)
 	return
 }
 
@@ -273,11 +434,15 @@ keyBackupServerAddress :: proc(server: KeyBackupServer) -> string {
 // The confirmation: what is lost, where HayChat will connect, and saving the current keys first
 // as the button that stands out. The box and the button below it are apart and have the same
 // place and size whether the box is ticked or not (KeyBackupConfirmation.accepted).
+//
+// It opens by itself, when a job is done. Everything on it but Cancel is held back for a moment
+// (ui/guard.odin), and again when it asks something else: asked is another number then.
 @(private = "file")
 viewKeyBackupConfirmation :: proc(
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
 	confirmation: ^KeyBackupConfirmation,
+	asked: int,
 ) -> (
 	action: KeysAction,
 ) {
@@ -286,6 +451,7 @@ viewKeyBackupConfirmation :: proc(
 	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
 	buttonH := ui.dp(ctx, ROW_HEIGHT + 4)
 	contents := &confirmation.contents
+	canAdd := keyBackupCanAdd(confirmation^)
 	title := "Replace this profile's account?"
 	acceptText := "I accept that these accounts are lost"
 	confirmText := "Replace the account"
@@ -294,21 +460,64 @@ viewKeyBackupConfirmation :: proc(
 		acceptText = "I made this backup myself"
 		confirmText = "Restore the backup"
 	} else if confirmation.sameAccount {
-		title = "Go back to this backup?"
+		title = canAdd ? "Use this backup?" : "Go back to this backup?"
 		acceptText = "I accept that what changed since then is forgotten"
 		confirmText = "Restore the backup"
+	}
+	if confirmation.withoutMessages {
+		title = "Restore without the messages?"
+		confirmText = "Restore without the messages"
 	}
 
 	ui.label(ctx, ui.cutTop(column, ui.lineHeight(ctx, .Bold)), title, theme.fg, .Bold)
 	_ = ui.cutTop(column, sectionGap)
+	if confirmation.withoutMessages {
+		reason := keyBackupErrorText(.StorageKeyUnusable)
+		serverSettingsWrapped(ctx, column, reason, theme.danger)
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_WITHOUT_MESSAGES_NOTE, theme.fg)
+		_ = ui.cutTop(column, sectionGap)
+	}
 	about := fmt.tprintf("The backup was made on %s.", formatUnixTimeUTC(contents.createdAt))
 	if len(contents.displayName) > 0 {
 		about = fmt.tprintf("%s It holds the account %s.", about, contents.displayName)
 	}
 	serverSettingsWrapped(ctx, column, about, theme.fgMuted)
+	if messages := contents.messages; messages.present {
+		_ = ui.cutTop(column, labelGap)
+		held := fmt.tprintf(
+			"It holds the messages of %d encrypted %s (%s).",
+			messages.summary.conversations,
+			messages.summary.conversations == 1 ? "conversation" : "conversations",
+			attachmentSizeText(u64(messages.summary.bytes)),
+		)
+		serverSettingsWrapped(ctx, column, held, theme.fgMuted)
+		if !keyBackupMessagesAreWhole(messages.summary) && !confirmation.withoutMessages {
+			damaged :: "A part of these messages is damaged. All that can be read is used."
+			serverSettingsWrapped(ctx, column, damaged, theme.warning)
+		}
+	}
 	_ = ui.cutTop(column, sectionGap)
 
-	if confirmation.sameAccount {
+	ui.beginGuard(ctx, ui.idOf("keys-confirm-guard", asked))
+	if canAdd {
+		row := ui.cutTop(column, buttonH)
+		label :: "Only add the messages this computer lacks"
+		if serverSettingsButton(ctx, &row, ui.idOf("keys-add-messages"), label, .Primary) {
+			action = .AddOnly
+		}
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_ADD_NOTE, theme.fgMuted)
+		_ = ui.cutTop(column, sectionGap)
+		ui.divider(ctx, ui.cutTop(column, ui.dp(ctx, 4)))
+		_ = ui.cutTop(column, sectionGap)
+		text :=
+			"Or go back to the backup as a whole. This is the account this profile already has, " +
+			"so no account is lost. Contacts you verified and servers you added since then are " +
+			"forgotten. Its messages are added as well."
+		serverSettingsWrapped(ctx, column, text, theme.fg)
+		_ = ui.cutTop(column, sectionGap)
+	} else if confirmation.sameAccount {
 		text :=
 			"This is the account this profile already has, so no account is lost. Contacts you " +
 			"verified and servers you added since then are forgotten."
@@ -366,7 +575,8 @@ viewKeyBackupConfirmation :: proc(
 	if !confirmation.fresh {
 		row := ui.cutTop(column, buttonH)
 		exportID := ui.idOf("keys-confirm-export")
-		if serverSettingsButton(ctx, &row, exportID, "Export the current keys first", .Primary) {
+		style := canAdd ? ServerSettingsButtonStyle.Plain : .Primary
+		if serverSettingsButton(ctx, &row, exportID, "Export the current keys first", style) {
 			action = .ExportFirst
 		}
 		_ = ui.cutTop(column, ui.dp(ctx, PANEL_PADDING))
@@ -384,6 +594,7 @@ viewKeyBackupConfirmation :: proc(
 	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm"), confirmText, style) && accepted {
 		action = .ConfirmRestore
 	}
+	ui.endGuard(ctx)
 	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm-cancel"), "Cancel", .Plain) {
 		action = .Cancel
 	}

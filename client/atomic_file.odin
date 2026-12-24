@@ -97,45 +97,78 @@ writeFileAtomically :: proc(
 	data: []u8,
 	options := FileWriteOptions{},
 ) -> os.Error {
-	fileWriteStep(.Create, path) or_return
-	file, tempPath, createErr := createTemporaryFile(path)
-	if createErr != nil {
-		return createErr
+	target := AtomicFile_begin(path) or_return
+	if err := AtomicFile_write(&target, data); err != nil {
+		AtomicFile_abort(&target)
+		return err
 	}
-	defer delete(tempPath)
-	err := fillTemporaryFile(file, path, data, options)
-	// Closed before the rename: Windows does not move an open file.
-	if closeErr := os.close(file); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = fileWriteStep(.Rename, path)
-	}
-	if err == nil {
-		err = os.rename(tempPath, path)
-	}
-	if err != nil {
-		os.remove(tempPath)
-	}
-	return err
+	return AtomicFile_commit(&target, options)
 }
 
-@(private = "file")
-fillTemporaryFile :: proc(
-	file: ^os.File,
-	path: string,
-	data: []u8,
-	options: FileWriteOptions,
-) -> os.Error {
+// The same for a file that is too large to have in memory: begin, any number of writes, and then
+// commit, or abort when something went wrong.
+AtomicFile :: struct {
+	path:     string, // Borrowed
+	tempPath: string, // Owned
+	file:     ^os.File,
+}
+
+AtomicFile_begin :: proc(path: string) -> (target: AtomicFile, err: os.Error) {
+	fileWriteStep(.Create, path) or_return
+	target.path = path
+	target.file, target.tempPath = createTemporaryFile(path) or_return
 	// Before the data: the file is created 0600, but this also says so when the file system
 	// refuses. FAT and exFAT have no modes and accept any; a USB stick works.
-	fileWriteStep(.Mode, path, os.fchange_mode(file, os.perm(0o600))) or_return
-	_, writeErr := os.write(file, data)
-	fileWriteStep(.Write, path, writeErr) or_return
-	if .Flush in options {
-		fileWriteStep(.Flush, path, os.sync(file)) or_return
+	modeErr := os.fchange_mode(target.file, os.perm(0o600))
+	if err = fileWriteStep(.Mode, path, modeErr); err != nil {
+		AtomicFile_abort(&target)
 	}
-	return nil
+	return
+}
+
+AtomicFile_write :: proc(target: ^AtomicFile, data: []u8) -> os.Error {
+	_, err := os.write(target.file, data)
+	return fileWriteStep(.Write, target.path, err)
+}
+
+// Puts what was written in path's place, or leaves path as it was and deletes what was written.
+AtomicFile_commit :: proc(target: ^AtomicFile, options := FileWriteOptions{}) -> (err: os.Error) {
+	if .Flush in options {
+		err = fileWriteStep(.Flush, target.path, os.sync(target.file))
+	}
+	// Closed before the rename: Windows does not move an open file.
+	if closeErr := os.close(target.file); err == nil {
+		err = closeErr
+	}
+	target.file = nil
+	if err == nil {
+		err = fileWriteStep(.Rename, target.path)
+	}
+	if err == nil {
+		err = os.rename(target.tempPath, target.path)
+	}
+	if err != nil {
+		os.remove(target.tempPath)
+	}
+	delete(target.tempPath)
+	target^ = {}
+	return
+}
+
+// Deletes what was written; path stays as it was.
+AtomicFile_abort :: proc(target: ^AtomicFile) {
+	if target.file != nil {
+		os.close(target.file)
+		os.remove(target.tempPath)
+	}
+	delete(target.tempPath)
+	target^ = {}
+}
+
+// Whether a write failed because the disk is full, which only the user can do something about.
+fileErrorIsDiskFull :: proc(err: os.Error) -> bool {
+	DISK_FULL :: os.Platform_Error(112 when ODIN_OS == .Windows else 28)
+	return err == DISK_FULL
 }
 
 // Creates a file that is new for certain: an existing one, a link included, is .Exist.

@@ -472,6 +472,7 @@ MainRouterState_handleFetchRoomKeysResult :: proc(
 			afterId = result.afterId,
 			envelopes = result.envelopes,
 			hasMore = result.hasMore,
+			upTo = result.upTo,
 		},
 	)
 }

@@ -1,27 +1,33 @@
 package ui
 
 import "core:c"
+import "core:math"
 import "core:strings"
 import "core:unicode/utf8"
 import "../../common"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
 
-// Cached TTF_Text objects. Shaping and wrapping are the expensive part of drawing text, so a
-// text object is reused for as long as its widget keeps asking for it.
+// Cached texts. Shaping is the expensive part of drawing one, so a text stays laid out
+// (text_layout.odin) for as long as its widget keeps asking for it.
 
 TEXT_CACHE_MAX_IDLE_FRAMES :: 300
 TEXT_CACHE_MAX_ENTRIES :: 4096
 
 TextEntry :: struct {
-	text:          ^ttf.Text,
-	str:           string, // Owned copy of the laid out string
-	font:          FontID,
-	wrapW:         i32,
-	mayHaveEmoji:  bool,
-	lastUsedFrame: u64,
+	str:             string, // Owned
+	laidOut:         string, // What SDL3_ttf gets for it: str, or with stand-ins, then owned
+	font:            FontID,
+	wrapW:           i32,
+	direction:       ttf.Direction,
+	mayHaveEmoji:    bool,
+	layout:          TextLayout,
+	lastUsedFrame:   u64,
+	lastDrawnFrame:  u64, // Or clicked at
 	// system_fonts.odin:
-	standInWidth:    i32, // With the font it has first
+	leadFont:        ^ttf.Font, // The first of those it is drawn with
+	script:          u32, // 0: SDL3_ttf's guess
+	standInWidth:    i32, // With leadFont
 	systemFonts:     SystemFontSet, // The ones it is drawn with
 	missesFonts:     bool, // Characters that a font may still be found for
 	fontsGeneration: u32, // SystemFonts.generation when the two were found out
@@ -33,13 +39,10 @@ EmojiTexture :: struct {
 	lastUsedFrame: u64,
 }
 
-// A laid out text object for the current frame. str is borrowed from the cache entry.
+// A laid out text for the current frame. str is borrowed from the cache entry.
 Text :: struct {
-	ptr:          ^ttf.Text,
-	str:          string,
-	font:         FontID,
-	mayHaveEmoji: bool,
-	standInWidth: i32, // 0: laid out as it is, without stand-ins (textLaidOut)
+	entry: ^TextEntry, // nil: none
+	str:   string,
 }
 
 // What a text drawn with key 0 is (textGet), which says what is taken out of it first.
@@ -66,8 +69,8 @@ ttfString :: proc(str: string) -> [^]u8 {
 	return raw_data(str)
 }
 
-// Returns a laid out text object. key identifies the widget part that owns the text, so a
-// changing string updates one object instead of creating a new one per edit. A key of 0 uses
+// Returns a laid out text. key identifies the widget part that owns the text, so a
+// changing string updates one entry instead of creating a new one per edit. A key of 0 uses
 // the string itself as the key. wrapW <= 0 wraps only at newlines.
 //
 // Everything but messages and what is being typed is drawn with key 0, which is what makes this
@@ -89,54 +92,62 @@ textGet :: proc(
 		}
 		key = hashString(hashInt(u64(font) + 1, int(wrap)), str)
 	}
-	entry, found := &ctx.texts[key]
-	if !found {
-		text := ttf.CreateText(ctx.engine, ctx.fonts[font], ttfString(str), uint(len(str)))
-		if text == nil {
-			return Text{font = font}
-		}
-		_ = ttf.SetTextDirection(text, textDirection(str))
-		_ = ttf.SetTextWrapWidth(text, wrap)
-		ctx.texts[key] = TextEntry {
-			text          = text,
-			str           = strings.clone(str),
-			font          = font,
-			wrapW         = wrap,
-			mayHaveEmoji  = mayHaveEmoji(ctx, font, str),
-			lastUsedFrame = ctx.frame,
-		}
-		entry = &ctx.texts[key]
-		return textWithFonts(ctx, entry, true)
+	entry := ctx.texts[key]
+	changed := entry == nil || entry.font != font || entry.str != str
+	if entry == nil {
+		entry = new(TextEntry)
+		ctx.texts[key] = entry
 	}
 	entry.lastUsedFrame = ctx.frame
-	changed := entry.font != font || entry.str != str
-	entry.font = font // systemFontsScan sets the text's.
-	if entry.str != str {
-		entry.mayHaveEmoji = mayHaveEmoji(ctx, font, str)
-		_ = ttf.SetTextDirection(entry.text, textDirection(str))
-		delete(entry.str)
+	widthChanged := entry.wrapW != wrap
+	entry.wrapW = wrap
+	if changed {
+		entry.font = font
+		textFree(entry)
 		entry.str = strings.clone(str)
+		entry.laidOut = entry.str
+		entry.mayHaveEmoji = mayHaveEmoji(ctx, font, str)
+		entry.direction = textDirection(str)
 	}
-	if entry.wrapW != wrap {
-		_ = ttf.SetTextWrapWidth(entry.text, wrap)
-		entry.wrapW = wrap
-	}
-	return textWithFonts(ctx, entry, changed)
-}
-
-// Gives a text its fonts and what is laid out for it with them, where either may be another now.
-@(private = "file")
-textWithFonts :: proc(ctx: ^Context, entry: ^TextEntry, changed: bool) -> Text {
 	if changed || systemFontsStale(ctx, entry) {
+		before := entry.systemFonts
 		systemFontsScan(ctx, entry)
-		laidOut := entry.str
-		if entry.mayHaveEmoji && entry.standInWidth > 0 {
-			laidOut = textLaidOut(ctx, entry.font, entry.str)
-		}
-		_ = ttf.SetTextString(entry.text, ttfString(laidOut), uint(len(laidOut)))
+		// Fonts that came or went do not concern a text without any of them.
+		changed ||= before + entry.systemFonts != {}
+	}
+	if changed {
+		textSetLaidOut(ctx, entry)
+		layoutReset(ctx, &entry.layout)
+	}
+	if changed || widthChanged {
+		layoutText(ctx, entry)
 	}
 	systemFontsUse(ctx, entry.systemFonts)
-	return Text{entry.text, entry.str, entry.font, entry.mayHaveEmoji, entry.standInWidth}
+	return Text{entry, entry.str}
+}
+
+@(private = "file")
+textSetLaidOut :: proc(ctx: ^Context, entry: ^TextEntry) {
+	if raw_data(entry.laidOut) != raw_data(entry.str) {
+		delete(entry.laidOut)
+	}
+	entry.laidOut = entry.str
+	if entry.mayHaveEmoji && entry.standInWidth > 0 {
+		laidOut := textLaidOut(ctx, entry.font, entry.str)
+		if raw_data(laidOut) != raw_data(entry.str) {
+			entry.laidOut = strings.clone(laidOut)
+		}
+	}
+}
+
+@(private = "file")
+textFree :: proc(entry: ^TextEntry) {
+	if raw_data(entry.laidOut) != raw_data(entry.str) {
+		delete(entry.laidOut)
+	}
+	delete(entry.str)
+	entry.str = ""
+	entry.laidOut = ""
 }
 
 // SDL3_ttf 3.2 guesses from a line's first two glyphs whether it goes to the left, and is wrong
@@ -174,24 +185,13 @@ isEmoji :: proc(ctx: ^Context, font: FontID, char: rune) -> bool {
 }
 
 textSize :: proc(text: Text) -> Vec2 {
-	w, h: c.int
-	if text.ptr != nil {
-		_ = ttf.GetTextSize(text.ptr, &w, &h)
-	}
-	return Vec2{f32(w), f32(h)}
+	return text.entry != nil ? text.entry.layout.size : {}
 }
 
 // Height of laid out text, counting a trailing empty line (after a final newline) that
-// GetTextSize leaves out. Empty text still occupies one line.
+// textSize leaves out. Empty text still occupies one line.
 textHeight :: proc(ctx: ^Context, text: Text) -> f32 {
-	height := textSize(text).y
-	if text.ptr != nil && len(text.str) > 0 {
-		sub: ttf.SubString
-		if ttf.GetTextSubString(text.ptr, c.int(len(text.str)), &sub) {
-			height = max(height, f32(sub.rect.y + sub.rect.h))
-		}
-	}
-	return max(height, lineHeight(ctx, text.font))
+	return text.entry != nil ? text.entry.layout.height : lineHeight(ctx)
 }
 
 // The start of str that fits in width with an ellipsis after it, cut between graphemes. In the
@@ -201,10 +201,10 @@ textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> stri
 	room := width - textSize(textGet(ctx, 0, font, ELLIPSIS)).x
 	whole := textGet(ctx, 0, font, str)
 	fitted: c.size_t
-	if room > 0 && whole.ptr != nil {
+	if room > 0 {
 		_ = ttf.MeasureString(
-			ttf.GetTextFont(whole.ptr),
-			whole.ptr.text, // Not whole.str, see textLaidOut.
+			whole.entry.leadFont,
+			ttfString(whole.entry.laidOut),
 			c.size_t(len(whole.str)),
 			c.int(room),
 			nil,
@@ -226,15 +226,35 @@ textCut :: proc(str: string, size: int) -> string {
 // Draws text at the whole pixel nearest to pos. What belongs to it (a selection, a caret) goes by
 // that pixel too.
 drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
-	if text.ptr == nil {
+	entry := text.entry
+	if entry == nil {
 		return
 	}
 	pos := wholePixel(pos)
-	if text.mayHaveEmoji {
-		drawColorGlyphs(ctx, text, pos) // Before the marks on them
+	clip := currentClip(ctx)
+	for piece in textPieces(ctx, entry) {
+		at := pos + piecePlace(entry, piece)
+		if at.y + entry.layout.rowHeight < clip.y {
+			continue
+		}
+		if at.y > clip.y + clip.h {
+			break
+		}
+		line := lineText(ctx, entry, piece)
+		if line == nil {
+			continue
+		}
+		if entry.mayHaveEmoji {
+			drawColorGlyphs(ctx, entry, piece, line, at) // Before the marks on them
+		}
+		_ = ttf.SetTextColor(line, color.r, color.g, color.b, color.a)
+		_ = ttf.DrawRendererText(line, at.x, at.y)
 	}
-	_ = ttf.SetTextColor(text.ptr, color.r, color.g, color.b, color.a)
-	_ = ttf.DrawRendererText(text.ptr, pos.x, pos.y)
+}
+
+@(private = "file")
+piecePlace :: proc(entry: ^TextEntry, piece: TextPiece) -> Vec2 {
+	return {f32(piece.x), f32(piece.line) * entry.layout.lineSkip}
 }
 
 // SDL3_ttf 3.2's renderer text engine lays out color glyphs (emoji) but emits no draw
@@ -243,82 +263,53 @@ drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 // surface renderer, which does support color glyphs. If a later SDL3_ttf draws them itself, there
 // are no stand-ins (standInWidth), every cluster has an operation and this does nothing.
 @(private = "file")
-drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
-	if !ttf.UpdateText(text.ptr) || text.ptr.internal.num_clusters == 0 {
+drawColorGlyphs :: proc(
+	ctx: ^Context,
+	entry: ^TextEntry,
+	piece: TextPiece,
+	line: ^ttf.Text,
+	at: Vec2,
+) {
+	if !ttf.UpdateText(line) {
 		return
 	}
-	data := text.ptr.internal
-	str := text.str
-	laidOut := string(text.ptr.text[:len(str)])
-	drawn := drawnClusters(data, len(str))
-	clip := currentClip(ctx)
+	data := line.internal
+	str := entry.str[piece.start:piece.end]
+	laidOut := entry.laidOut[piece.start:piece.end]
+	drawn := make([]bool, len(str), context.temp_allocator) // At which bytes SDL3_ttf draws
+	for &op in data.ops[:data.num_ops] {
+		if op.cmd == .COPY && int(op.copy.text_offset) < len(drawn) {
+			drawn[op.copy.text_offset] = true
+		}
+	}
 	for cluster in data.clusters[:data.num_clusters] {
 		offset := int(cluster.offset)
-		length := int(cluster.length)
-		if length == 0 || cluster.rect.w <= 0 || offset + length > len(str) {
+		// The last one may go on behind the line (newText).
+		length := min(int(cluster.length), len(str) - offset)
+		if length <= 0 || cluster.rect.w <= 0 {
 			continue
 		}
-		dest := Rect {
-			pos.x + f32(cluster.rect.x),
-			pos.y + f32(cluster.rect.y),
-			f32(cluster.rect.w),
-			f32(cluster.rect.h),
-		}
-		standIn := text.standInWidth > 0 ? standInSize(laidOut[offset:]) : 0
+		width := f32(cluster.rect.w)
+		standIn := entry.standInWidth > 0 ? standInSize(laidOut[offset:]) : 0
 		if standIn > 0 {
-			// Without the marks on it. Where a line is narrower than an emoji, it may have been
-			// torn apart: the picture is that of the whole.
-			length = standIn
-			dest.w = f32(text.standInWidth)
+			length = standIn // Without the marks on it
+			width = f32(entry.standInWidth)
 		} else {
 			r, _ := utf8.decode_rune_in_string(laidOut[offset:])
-			if drawn[offset] || !isEmoji(ctx, text.font, r) {
+			if drawn[offset] || !isEmoji(ctx, entry.font, r) {
 				continue
 			}
 		}
-		if intersect(dest, clip).h <= 0 {
-			continue
-		}
-		glyph := emojiTexture(ctx, text.font, str[offset:offset + length])
+		glyph := emojiTexture(ctx, entry.font, str[offset:offset + length])
 		if glyph == nil || glyph.texture == nil {
 			continue
 		}
-		corner := wholePixel({dest.x + (dest.w - glyph.w) / 2, dest.y + (dest.h - glyph.h) / 2})
+		rect := cluster.rect
+		room := Vec2{width, f32(rect.h)} - {glyph.w, glyph.h}
+		corner := wholePixel(at + {f32(rect.x), f32(rect.y)} + room / 2)
 		target := SDL.FRect{corner.x, corner.y, glyph.w, glyph.h}
 		_ = SDL.RenderTexture(ctx.renderer, glyph.texture, nil, &target)
 	}
-}
-
-// The bytes of a text of this size at which a cluster begins that SDL3_ttf draws. A cluster's
-// offset counts from the start of the text, that of an operation from the start of its line, and
-// which line that is only its place tells.
-@(private = "file")
-drawnClusters :: proc(data: ^ttf.TextData, size: int) -> []bool {
-	lines := make([dynamic]ttf.SubString, context.temp_allocator) // The first cluster of each
-	for cluster in data.clusters[:data.num_clusters] {
-		if len(lines) == 0 || cluster.line_index != lines[len(lines) - 1].line_index {
-			append(&lines, cluster)
-		}
-	}
-	drawn := make([]bool, size + 1, context.temp_allocator)
-	line := 0
-	for &op in data.ops[:data.num_ops] {
-		if op.cmd != .COPY {
-			continue
-		}
-		middle := op.copy.dst.y + op.copy.dst.h / 2
-		for line + 1 < len(lines) && middle >= lines[line + 1].rect.y {
-			line += 1
-		}
-		for line > 0 && middle < lines[line].rect.y {
-			line -= 1
-		}
-		offset := int(lines[line].offset + op.copy.text_offset)
-		if offset >= 0 && offset < len(drawn) {
-			drawn[offset] = true
-		}
-	}
-	return drawn
 }
 
 @(private = "file")
@@ -350,12 +341,19 @@ emojiTexture :: proc(ctx: ^Context, font: FontID, cluster: string) -> ^EmojiText
 	return &ctx.emojiTextures[key]
 }
 
+@(private = "file")
+textDestroy :: proc(ctx: ^Context, entry: ^TextEntry) {
+	layoutForget(ctx, &entry.layout)
+	textFree(entry)
+	free(entry)
+}
+
 clearTextCaches :: proc(ctx: ^Context) {
 	for _, entry in ctx.texts {
-		ttf.DestroyText(entry.text)
-		delete(entry.str)
+		textDestroy(ctx, entry)
 	}
 	clear(&ctx.texts)
+	clearLineTexts(ctx)
 	for key, glyph in ctx.emojiTextures {
 		if glyph.texture != nil {
 			SDL.DestroyTexture(glyph.texture)
@@ -378,11 +376,10 @@ evictTextCaches :: proc(ctx: ^Context) {
 		}
 	}
 	for key in staleTexts {
-		entry := ctx.texts[key]
-		ttf.DestroyText(entry.text)
-		delete(entry.str)
-		delete_key(&ctx.texts, key)
+		_, entry := delete_key(&ctx.texts, key)
+		textDestroy(ctx, entry)
 	}
+	evictLineTexts(ctx, TEXT_CACHE_MAX_IDLE_FRAMES)
 	staleGlyphs := make([dynamic]string, context.temp_allocator)
 	for key, glyph in ctx.emojiTextures {
 		if ctx.frame - glyph.lastUsedFrame > TEXT_CACHE_MAX_IDLE_FRAMES {
@@ -399,32 +396,67 @@ evictTextCaches :: proc(ctx: ^Context) {
 	}
 }
 
+// SDL3_ttf's box of a cluster of a piece, or at its end. The piece may be empty.
+@(private = "file")
+pieceBox :: proc(
+	ctx: ^Context,
+	entry: ^TextEntry,
+	piece: TextPiece,
+	offset: i32,
+) -> (
+	box: Rect,
+	toLeft: bool,
+) {
+	sub: ttf.SubString
+	line := lineText(ctx, entry, piece)
+	// Not by what lineText may have put behind the last letter, but by that.
+	atEnd := entry.direction == .LTR && offset > 0 && piece.start + offset == piece.end
+	at := atEnd ? offset - 1 : offset
+	if line == nil || !ttf.GetTextSubString(line, at, &sub) || sub.rect.h == 0 {
+		sub.rect.h = ttf.GetFontHeight(entry.leadFont)
+	}
+	if atEnd {
+		sub.rect.x += sub.rect.w
+		sub.rect.w = 0
+	}
+	return toRect(sub.rect, piecePlace(entry, piece)), ttf.Direction(sub.flags.direction) == .RTL
+}
+
 // Returns the caret position for byte offset in text, relative to the text origin.
 caretRect :: proc(ctx: ^Context, text: Text, offset: int) -> Rect {
-	sub: ttf.SubString
-	if text.ptr != nil && ttf.GetTextSubString(text.ptr, c.int(offset), &sub) {
-		x := f32(sub.rect.x)
-		// A right-to-left cluster starts at its right edge.
-		if ttf.Direction(sub.flags.direction) == .RTL {
-			x += f32(sub.rect.w)
-		}
-		return Rect{x, f32(sub.rect.y), max(1, dp(ctx, 1)), f32(sub.rect.h)}
+	entry := text.entry
+	if entry == nil {
+		return Rect{0, 0, max(1, dp(ctx, 1)), lineHeight(ctx)}
 	}
-	return Rect{0, 0, max(1, dp(ctx, 1)), lineHeight(ctx, text.font)}
+	atEnd := offset >= len(entry.str)
+	if atEnd && entry.layout.hasEnd {
+		return entry.layout.endCaret
+	}
+	piece := textPieces(ctx, entry)[textPieceAt(ctx, entry, offset)]
+	// Behind the spaces at a line's end it stands before them, and so inside of the field.
+	box, toLeft := pieceBox(ctx, entry, piece, min(i32(offset), piece.end) - piece.start)
+	if toLeft {
+		box.x += box.w // A right-to-left cluster starts at its right edge.
+	}
+	box.w = max(1, dp(ctx, 1))
+	if atEnd {
+		entry.layout.endCaret = box
+		entry.layout.hasEnd = true
+	}
+	return box
 }
 
 // Returns the byte offset nearest to point p (relative to the text origin), choosing the
 // side of the cluster under p that p is closer to.
-textOffsetAtPoint :: proc(text: Text, p: Vec2) -> int {
-	sub: ttf.SubString
-	if text.ptr == nil || !ttf.GetTextSubStringForPoint(text.ptr, c.int(p.x), c.int(p.y), &sub) {
+textOffsetAtPoint :: proc(ctx: ^Context, text: Text, p: Vec2) -> int {
+	entry := text.entry
+	if entry == nil {
 		return 0
 	}
-	offset := int(sub.offset)
-	if sub.length > 0 && p.x > f32(sub.rect.x) + f32(sub.rect.w) / 2 {
-		offset += int(sub.length)
-	}
-	if text.mayHaveEmoji {
+	pieces := textPieces(ctx, entry)
+	index := clamp(int(math.floor(p.y / entry.layout.lineSkip)), 0, len(pieces) - 1)
+	offset := pieceOffsetAtPoint(ctx, entry, index, p.x)
+	if entry.mayHaveEmoji {
 		// Between the pictures of one sequence (writeStandIns) there is no place for a caret.
 		start := prevGraphemeBoundary(text.str, offset + 1)
 		end := nextGraphemeBoundary(text.str, start)
@@ -435,29 +467,87 @@ textOffsetAtPoint :: proc(text: Text, p: Vec2) -> int {
 	return offset
 }
 
+@(private = "file")
+pieceOffsetAtPoint :: proc(ctx: ^Context, entry: ^TextEntry, index: int, x: f32) -> int {
+	piece := entry.layout.pieces[index]
+	line := lineText(ctx, entry, piece)
+	if line == nil {
+		return x > 0 ? textPieceNext(entry, index) : int(piece.start)
+	}
+	sub: ttf.SubString
+	x := x - f32(piece.x)
+	middle := ttf.GetFontHeight(entry.leadFont) / 2
+	if !ttf.GetTextSubStringForPoint(line, i32(x), middle, &sub) {
+		return int(piece.start)
+	}
+	offset := min(int(piece.start + sub.offset), int(piece.end)) // Not behind the line (newText)
+	if x <= f32(sub.rect.x) + f32(sub.rect.w) / 2 {
+		return offset
+	}
+	// Beside a line is behind the space or newline at its end.
+	atEnd := offset == int(piece.end)
+	return atEnd ? textPieceNext(entry, index) : min(offset + int(sub.length), int(piece.end))
+}
+
+// The bytes of the line that offset is on, up to where the next one begins.
+textLineAt :: proc(ctx: ^Context, text: Text, offset: int) -> (lo, hi: int) {
+	if text.entry == nil {
+		return 0, 0
+	}
+	index := textPieceAt(ctx, text.entry, offset)
+	return int(text.entry.layout.pieces[index].start), textPieceNext(text.entry, index)
+}
+
 // Fills the boxes covering bytes [lo, hi) of text as drawText draws it at origin.
 fillTextRange :: proc(ctx: ^Context, text: Text, origin: Vec2, lo, hi: int, color: Color) {
-	if text.ptr == nil || hi <= lo {
+	entry := text.entry
+	if entry == nil || hi <= lo {
 		return
 	}
-	count: c.int
-	rects := ttf.GetTextSubStringsForRange(text.ptr, c.int(lo), c.int(hi - lo), &count)
-	if rects == nil {
-		return
-	}
-	defer SDL.free(rects)
 	origin := wholePixel(origin)
-	for index in 0 ..< count {
-		sub := rects[index]
-		width := f32(sub.rect.w)
-		// Selected newlines have no width; show a sliver so the selection reads as continuous.
-		if width == 0 {
-			width = dp(ctx, 4)
+	clip := currentClip(ctx)
+	pieces := textPieces(ctx, entry)
+	for index in textPieceAt(ctx, entry, lo) ..< len(pieces) {
+		top := origin.y + piecePlace(entry, pieces[index]).y
+		if int(pieces[index].start) >= hi || top > clip.y + clip.h {
+			break
 		}
-		fillRect(
-			ctx,
-			Rect{origin.x + f32(sub.rect.x), origin.y + f32(sub.rect.y), width, f32(sub.rect.h)},
-			color,
-		)
+		if top + entry.layout.rowHeight >= clip.y {
+			box := pieceRangeBox(ctx, entry, pieces[index], lo, hi)
+			fillRect(ctx, {origin.x + box.x, origin.y + box.y, box.w, box.h}, color)
+		}
 	}
+}
+
+// The box around those of bytes [lo, hi) that are in a piece.
+@(private)
+pieceRangeBox :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece, lo, hi: int) -> Rect {
+	from := max(i32(lo), piece.start) - piece.start
+	to := min(i32(hi), piece.end) - piece.start
+	box: Rect
+	if from < to {
+		if line := lineText(ctx, entry, piece); line != nil {
+			count: i32
+			boxes := ttf.GetTextSubStringsForRange(line, from, to - from, &count)
+			if boxes != nil && count > 0 {
+				box = toRect(boxes[0].rect, piecePlace(entry, piece))
+			}
+			SDL.free(boxes)
+		}
+	}
+	if box.w == 0 {
+		// A selected newline, or space at a line's end, has no width: a sliver makes the
+		// selection read as continuous, inside of the text's width.
+		box, _ = pieceBox(ctx, entry, piece, max(from, to))
+		box.w = dp(ctx, 4)
+		if entry.wrapW > 0 {
+			box.x = max(0, min(box.x, f32(entry.wrapW) - box.w))
+		}
+	}
+	return box
+}
+
+@(private = "file")
+toRect :: proc(rect: SDL.Rect, at: Vec2) -> Rect {
+	return {at.x + f32(rect.x), at.y + f32(rect.y), f32(rect.w), f32(rect.h)}
 }

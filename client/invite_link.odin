@@ -346,6 +346,7 @@ State_deinitPendingLink :: proc(state: ^State) {
 // until State_confirmPendingLink. url is borrowed.
 State_openLink :: proc(state: ^State, url: string) {
 	PendingLink_deinit(&state.pendingLink)
+	state.linksOpened += 1
 	pending := &state.pendingLink
 	pending.open = true
 	link, err := parseHaychatLink(url)

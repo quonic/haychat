@@ -584,8 +584,8 @@ does.
   than one keyframe of the 20 Mbit/s stream (625 here), so a keyframe's first fragments are gone
   before anyone can ask for them. The 20 Mbit/s stream still works at 50 ms and 1 % loss (29.6
   frames a second) and stops at 5 % or from 100 ms on; the 40 and 50 Mbit/s streams stop in every
-  case. At 8 Mbit/s only 200 ms with 5 % is worse, at the default 3 Mbit/s nothing is. How large
-  a real encoder's keyframes are at these bitrates is not measured.
+  case. At 8 Mbit/s only 200 ms with 5 % is worse, at the default 3 Mbit/s nothing is. (Real
+  keyframes and a larger cache are in the next section.)
 
 **Relay.** At the 100 Mbps budget (twelve viewers, four streams) the server's network thread took
 7.1 % of a core for 98.1 Mbps, against 6.1 % for 99.7 before; the machine was busier. The
@@ -595,6 +595,97 @@ the cache costs nothing that shows. The first run after the change found a crash
 missed, a fragment stored exactly at the end of the cache's ring, which only a stream that fills
 512 KiB reaches; `testVideoRelayCacheWrapsAtEveryDistance` and
 `testVideoRelaySurvivesArbitraryTraffic` now cover it.
+
+### 2026-12-24, keyframes and the relay's cache at high bitrates (#284)
+
+The same machine and versions, on main fe185bbf.
+
+**Keyframe sizes** (`HAYCHAT_VIDEO_KEYFRAMES=1 odin test client -o:speed
+-define:ODIN_TEST_NAMES=client.testVideoKeyframeSizes`): each synthetic source encoded for 6 s, with
+a keyframe asked for every 1.5 s as viewers that lost frames do. The average frame is the target
+divided by the frame rate. The last column is the most the relay must keep: everything of the last
+300 ms, headers included, since the newest keyframe. Sizes do not depend on the machine's load.
+
+| Source | Target, Mbit/s | Sent, kbit/s | First keyframe, KB | Later ones, mean KB | Largest, KB | × average frame | Its fragments | Cache needed, KiB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Camera 720p30 | 3 | 2935 | 23 | 32 | 38 | 3.0 | 32 | 185 |
+| Camera 1080p30 | 3 | 2976 | 27 | 49 | 53 | 4.2 | 44 | 209 |
+| Camera 1080p30 | 8 | 7694 | 53 | 69 | 81 | 2.4 | 68 | 475 |
+| Camera 1440p30 | 8 | 7886 | 59 | 110 | 129 | 3.9 | 108 | 510 |
+| Camera 1440p30 | 20 | 18847 | 113 | 122 | 144 | 1.7 | 120 | 1226 |
+| Camera 1440p60 | 20 | 19874 | 113 | 122 | 144 | 3.5 | 120 | 1027 |
+| Camera 2160p30 | 20 | 19532 | 136 | 236 | 277 | 3.3 | 232 | 1213 |
+| Camera 2160p30 | 50 | 46635 | 259 | 266 | 314 | 1.5 | 262 | 2982 |
+| Camera 2160p60 | 50 | 49640 | 259 | 266 | 314 | 3.0 | 262 | 2692 |
+| Screen 720p30 | 3 | 2647 | 118 | 68 | 118 | 9.4 | 99 | 179 |
+| Screen 1080p30 | 3 | 3179 | 126 | 100 | 126 | 10.0 | 105 | 289 |
+| Screen 1080p30 | 8 | 6431 | 281 | 213 | 281 | 8.4 | 235 | 480 |
+| Screen 1440p30 | 8 | 7904 | 368 | 202 | 368 | 11.0 | 307 | 681 |
+| Screen 1440p30 | 20 | 14506 | 679 | 476 | 679 | 8.2 | 567 | 1131 |
+| Screen 1440p60 | 20 | 16440 | 679 | 525 | 984 | 23.6 | 821 | 1314 |
+| Screen 2160p30 | 20 | 19495 | 944 | 479 | 944 | 11.3 | 787 | 1676 |
+| Screen 2160p30 | 50 | 37426 | 1682 | 1193 | 1682 | 8.1 | 1402 | 2027 |
+| Screen 2160p60 | 50 | 39885 | 1682 | 659 | 1682 | 16.1 | 1402 | 2677 |
+
+- A camera's keyframes take 2 to 4 average frames, far from the 9 the encoder may use. A screen's,
+  which have no such limit, take 8 to 24, up to 0.4 s of the target.
+- From 20 Mbit/s on, the 512 KiB the relay kept until now is less than one keyframe of a screen.
+  For a camera the keyframe would fit, but not the 300 ms of frames after it. So smaller keyframes
+  alone would not have been enough.
+- **A 4K screen at 50 Mbit/s starts with a keyframe of 1.68 MB, over the 1 MiB a frame may have**
+  (`common.VIDEO_FRAME_MAX_BYTES`), so the sender drops it, and at 30 fps every later one too. The
+  last two rows leave them out of the cache needed. That is a fault of its own, which a larger
+  cache does not change.
+
+**Repairs with these keyframes** (`client.testVideoRepairAtHighBitrates` with
+`HAYCHAT_VIDEO_REPAIR_TABLE=1`: 60 s, the largest keyframe of each row above, at 50 Mbit/s the
+largest frame that is sent). Each cell is frames a second and keyframes, with 512 KiB → with the
+cache by the stream's target (1 × 512 KiB at 3 Mbit/s, 2 at 8, 4 at 20, 8 at 50):
+
+| Stream | 50 ms, 1 % | 50 ms, 5 % | 100 ms, 1 % | 200 ms, 1 % |
+| --- | --- | --- | --- | --- |
+| Screen 1080p30, 3 Mbit/s | 30.0, 1 → the same | 29.5, 1 → the same | 28.9, 1 → the same | 27.9, 4 → the same |
+| Screen 1440p30, 8 Mbit/s, large base frames | 30.0, 1 → the same | 29.8, 2 → the same | 28.8, 1 → the same | 25.6, 11 → 25.8, 9 |
+| Camera 1440p30, 20 Mbit/s | 30.0, 1 → the same | 29.2, 5 → 29.5, 3 | 21.9, 11 → 24.6, 1 | 1.4, 61 → 20.4, 13 |
+| Screen 1440p30, 20 Mbit/s | 29.6, 2 → 30.0, 1 | **0.0, 61 → 29.3, 5** | 4.0, 52 → 24.1, 1 | 0.0, 61 → 17.4, 3 |
+| Screen 1440p60, 20 Mbit/s | 0.0, 61 → 60.0, 1 | 0.0, 61 → 58.9, 4 | 0.0, 61 → 53.2, 1 | 0.0, 61 → 45.0, 3 |
+| Screen 2160p30, 50 Mbit/s | 0.0, 61 → 30.0, 1 | 0.0, 61 → 29.1, 6 | 0.0, 61 → 19.6, 1 | 0.0, 61 → 14.0, 23 |
+| Screen 2160p60, 50 Mbit/s | 0.0, 61 → 59.9, 1 | 0.0, 61 → 57.0, 10 | 0.0, 61 → 46.2, 1 | 0.0, 61 → 33.4, 11 |
+
+In all 42 cases (also at 100 and 200 ms with 5 %) the result with the new cache is the one of a
+relay that keeps every fragment for 300 ms, so a larger one would bring nothing. At 200 ms and 5 %
+no stream from 20 Mbit/s on is usable with either.
+
+**Live** (`HAYCHAT_VIDEO_MEASURE_STAGES=6 ./dev.sh live --measure`): a synthetic 1440p30 screen at
+20 Mbit/s to a viewer with 50 ms more round trip that drops 1 or 5 % for 20 s. The server runs with
+`HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION=60000` and `HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND=9000`, since the
+defaults hold a sender below 17 Mbit/s. "Opened" means that the viewer starts watching with the loss
+already there, so that the first keyframe, the largest, comes through it. Two runs of the first two
+rows, one of the others, each with the old relay (main fe185bbf) and the new one; the load average was
+60 to 180 of 48 threads.
+
+| Case | Decoded, frames a second: 512 KiB | By target | Longest freeze: 512 KiB | By target | Keyframe requests: 512 KiB | By target |
+| --- | --- | --- | --- | --- | --- | --- |
+| Watching, 1 % | 29.1 and 28.6 | 27.8 and 28.7 | 0 and 0 s | 0 and 0 s | 1 and 0 | 0 and 0 |
+| Watching, 5 % | 26.7 and **2.6** | 25.4 and 25.7 | 0 and **16 s** | 0 and 0 s | 2 and **19** | 0 and 0 |
+| Opened, 1 % | 27.3 | 27.4 | 1 s | 0 s | 2 | 0 |
+| Opened, 5 % | **17.5** | 28.7 | **7 s** | 0 s | 8 | 0 |
+
+- With 512 KiB it is luck: a lost fragment that is not repaired costs a keyframe, and whether that
+  one comes whole depends on its size (later ones are about 400 fragments, the first 567) and on
+  which fragments are lost. The first run got through 5 % with two requests, the second stood still
+  for 16 of 20 s. With the cache by the target no viewer asked for a keyframe in any of the six runs.
+- The relay had 198 requests for something it no longer kept in the second run before, and 1 after.
+- The simulation above is harder on 512 KiB than the real sender, whose screen sends about 12 Mbit/s
+  here between keyframes.
+- The frames missing at "by target" are top layer ones: they are not repaired above a round trip of
+  60 ms, and the busy machine made it 54 to 79 ms.
+
+**The relay's cost.** `testVideoRelayThroughputBenchmark` (`-o:speed`) takes 792.2 million
+instructions instead of 791.8 (0.05 % more), and its median of 40 runs in turn with the old build is
+523,000 resealed datagrams a second against 520,000, at a load average of 121. A stream at the
+default bitrates has one cache as before, and a viewer 256 bytes less until it first asks for a
+repair.
 
 ### What the numbers say about the defaults
 
