@@ -383,7 +383,7 @@ if [[ "$run_attachments" == true ]]; then
 	# build with this define can do; it checks that the plain one cannot.
 	plain_server_bin="$runtime_dir/server-plain"
 	odin build server -out:"$plain_server_bin"
-	server_build_flags=(-define:HAYCHAT_TEST_SWEEP=true)
+	server_build_flags+=(-define:HAYCHAT_TEST_SWEEP=true)
 fi
 odin build server "${server_build_flags[@]}" -out:"$server_bin"
 
