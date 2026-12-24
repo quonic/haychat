@@ -75,8 +75,9 @@ result :: proc(reader: ^Reader) -> (reduced, settled: bool) {
 }
 
 // For the end of the program. Does not wait for an answer that has not come, which the thread
-// notices soon. Only where a bus takes the connection and then says nothing, libdbus holds it for
-// 25 seconds: it is left behind, with the reader, and ends with the program.
+// notices soon. Only where a bus takes the connection and then says nothing, libdbus holds it (it
+// had not come back after four minutes): it is left behind, with the reader, and ends with the
+// program.
 stop :: proc(reader: ^Reader) {
 	if reader == nil {
 		return
