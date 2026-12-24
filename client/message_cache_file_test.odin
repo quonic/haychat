@@ -1137,6 +1137,9 @@ testMessageCacheFileManyFalseFrames :: proc(t: ^testing.T) {
 	messageCacheTestOpen(&test)
 	testing.expect_value(t, test.conversation.damage, MessageCacheDamage{.Records})
 	messageCacheTestExpect(t, &test, 1, 3)
+	searched := test.conversation.searchedBytes
+	size := i64(len(whole) + len(junk))
+	testing.expectf(t, searched > 0 && searched <= 2 * messageCacheSearchLimit(size), "%d", searched)
 }
 
 // Record kinds and evidence of a later build are skipped, are no damage, and survive a rewrite.

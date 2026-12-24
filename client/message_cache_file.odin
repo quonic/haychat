@@ -135,6 +135,8 @@ MessageCacheConversation :: struct {
 	isReported:      bool,
 	// There may be a .damaged copy beside the file.
 	hasDamaged:      bool,
+	// What reading the file spent on frames that did not open (messageCacheNextRecord), for tests.
+	searchedBytes:   i64,
 	// Appends of this run, counted for MessageCacheEntry.serial.
 	serial:          u64,
 	// Sealed records that are not in the file yet.
@@ -523,8 +525,17 @@ messageCacheMayTry :: proc(
 		return false
 	}
 	spent := &scan.searched[int(record.bodyLength > MESSAGE_CACHE_SEARCH_SMALL_BYTES)]
-	spent^ += i64(MESSAGE_CACHE_RECORD_HEADER_SIZE + record.bodyLength)
-	return spent^ <= MESSAGE_CACHE_SEARCH_BYTES + 16 * reader.size
+	cost := i64(MESSAGE_CACHE_RECORD_HEADER_SIZE + record.bodyLength)
+	if spent^ + cost > messageCacheSearchLimit(reader.size) {
+		return false
+	}
+	spent^ += cost
+	return true
+}
+
+// What the search may spend on frames of either size in a file of size bytes.
+messageCacheSearchLimit :: proc(size: i64) -> i64 {
+	return MESSAGE_CACHE_SEARCH_BYTES + 16 * size
 }
 
 // Whether what is left from offset on is an append that a crash cut short: the beginning of a
@@ -727,6 +738,7 @@ MessageCacheConversation_load :: proc(
 		conversation.erasedBytes = scan.erasedBytes
 		conversation.index = scan.index
 		conversation.readOnly = scan.failed
+		conversation.searchedBytes = scan.searched[0] + scan.searched[1]
 		conversation.isReported =
 			conversation.expected.known && conversation.expected.fileID == header.fileID
 		conversation.state = .Ready
