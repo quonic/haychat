@@ -335,6 +335,7 @@ readers") has to say this when MD4 merges.
 | D13 | What the user is told | A clear notice on all their other devices: "It was me" or "Remove it" |
 | **Signing and sealing** | | |
 | D14 | Who signs messages, log entries, edits, key bundles | The device, in one common wrapper around today's bytes. The account key signs only lists. |
+| D41 | A message by a device that was removed since | Shown, with a warning on its row in every kind of conversation, unless this computer remembers it from before the removal (**M**) |
 | D15 | Envelopes | One wrap per device (**M**). F0's envelope version 3 with its hash tree (FS D36). No further version. |
 | D16 | Direct messages | Sealed for every device of both sides, also the sender's own. Each device downloads only its part. |
 | D17 | Rooms | Each device has its own sender chain. The member log has a new entry, `SetDevices`, which starts a new epoch. |
@@ -683,46 +684,53 @@ of the device that had signed the message, whose tag the server keeps on the tom
 (`signer_tag`). Deletes from before migration 34 have no tag; there the account key had signed, so
 only its own signature without a `signer` counts. What a reader makes of a message that it is shown:
 
-- Encrypted room messages, from MD4 on: the epoch decides. The device must have been active in the
-  member log at that epoch, and the messages of an epoch are bound to one log (section 8.1).
-- Direct messages and unencrypted room messages: only the server's time says whether the message was
-  sent before the removal, and a server can lie about it. So the message is shown, with the mark or
-  the quiet line below.
+- Every message and every edit is shown **with a mark on its row**, in every kind of conversation
+  (D41, the user's decision of 2026-12-24). Only the server says when it was written, and a server
+  can lie about it. The one exception is what this computer had verified before it heard of the
+  removal and still remembers: that stays as it was.
 
-The mark is on the row itself, not just in its details: "⚠ From a device that Alice removed on
-3 March. It arrived afterwards." It is for a message that arrives only after this client knew of the
-removal. One that the client had already shown before stays as it was. How it tells the two apart:
+The mark names the device and the day: "⚠ From a device that Alice removed on 3 March." One of two
+sentences follows, the same in every kind of conversation:
 
-- **What the message cache keeps** (encrypted rooms and encrypted direct messages): the cache
-  remembers what was shown before. Everything else by a removed device has the mark, whatever date
-  the server gives it. In a direct conversation that was ever encrypted, this includes a message or
-  edit that is not encrypted: a device signs one there only after **Send without encryption**, which
-  is rare, and a server with a stolen key could otherwise put a backdated one there without a mark.
-  (The cache does not keep these, so after a restart an honest old one has the mark too.)
-- **Conversations of which it keeps nothing** (unencrypted rooms, and direct conversations in which
-  this client has never sent or opened anything encrypted): after a restart nothing remembers them.
-  So there the message is marked only if it arrives live, or if the server itself gives it a time
-  after the removal, or none that can be read. A list has whole seconds, so a message from the same
-  second counts as later. Otherwise a quiet line in its menu says "Signed by a device that Alice
-  removed on 3 March".
-  - *Why:* people replace computers all the time. Every old message of theirs in #general would
-    carry a warning for every reader, for good, and "It arrived afterwards" would be untrue for most
-    of them. Nobody would read warnings any more.
-  - *What this gives up:* a hostile server that also has the stolen device's key can put a message
-    with an earlier date into such a conversation, and readers get only the quiet line. That holds
-    for everybody who reads it there, not only for people who are new to it: nothing remembers what
-    the others had read before, so none of their clients can tell that the message is new.
+- **"It arrived afterwards."** is said only when that is known: the message arrives live, or the
+  server itself dates it after the removal. A list has whole seconds, so a message from the same
+  second counts as later.
+- **"This computer cannot tell whether Alice wrote it."** is said of everything else. An old message
+  may be new to this reader for many honest reasons, and this sentence is true for all of them.
+
+*What this computer remembers:* of encrypted rooms and encrypted direct messages the message cache
+keeps what was shown before, over a restart too. Of other conversations nothing is kept, so there it
+lasts until the client is closed.
+
+*What this costs:* people replace computers all the time, and after that the old messages have the
+warning, although nothing is wrong with them:
+
+- in **unencrypted rooms** and direct conversations that were never encrypted, every message that
+  the old computer signed, for every reader, at the latest after their next start. That includes
+  #general.
+- in **encrypted conversations,** for everybody whose computer did not have the message before: who
+  joined a Full history room later, a new computer of an account that was there, and somebody who
+  used **Delete messages from this device…** or lost a cache file.
+
+*Why all the same:* the first version of MD3 had only a line in the message's menu where the server
+dated the message before the removal and nothing remembered it, so that people would not get used to
+warnings. But then the server chooses who is warned. With the stolen device's key it can write a
+message today and give it an earlier date, and nobody who reads it there would see a warning.
+
+What else follows for such messages:
+
 - **The account key of a locked account** (section 4.2) is the exception: until MD3 it signed
   everything, and a mark on every old message would teach people to ignore marks. Such a message is
   shown without one, and a quiet line in its menu says "Signed with the account key that Alice used
-  before 3 March". It gets the mark if it arrives live, or if the server itself gives it a time
-  after the removal. This holds in every kind of conversation.
-- **For a device of the user's own** the mark and the line say "a device that you removed".
+  before 3 March". It gets the mark if it arrives live, or if the server itself does not date it
+  before the removal. This holds in every kind of conversation.
+- **For a device of the user's own** the mark says "a device that you removed" and "whether you
+  wrote it".
 - **A delete signed by a removed device** counts as the server's word (F1's rule: hidden, and erased
   a week later), since it takes something away and nobody can say when it was signed. **In
-  conversations that the cache does not keep** the date decides here too: a delete from before the
-  removal stays "Message deleted". One that arrives live, or that the server dates afterwards, is
-  the server's word.
+  conversations that the cache does not keep** the server's date decides: a delete from before the
+  removal stays "Message deleted". One that arrives live, or that the server does not date before
+  the removal, is the server's word.
   - *Why:* otherwise every old delete of a replaced computer would read "Removed by the server"
     after the next start. The cache has nothing there that such a delete could erase.
   - *What this gives up:* a hostile server that also has the stolen device's key can pass off its
@@ -1652,6 +1660,12 @@ package named there.
 > key dialog they can see how many computers you use and since when, but not what they are called.
 > The server sees which of your computers is online.
 >
+> **After you remove a computer,** the messages that it wrote have a warning, for you and for
+> others: "⚠ From a device that Alice removed on 3 March. This computer cannot tell whether Alice
+> wrote it." Nothing is wrong with them. Whoever has the removed computer could write such a message
+> together with a dishonest server, and HayChat cannot tell the two apart. Computers that had
+> already shown an encrypted message leave it as it was.
+>
 > **Do you use HayChat on several computers already?** Start it once on each of them after the
 > update. [F4: A computer that you start for the first time months later cannot show the encrypted
 > messages of those months.]
@@ -2228,8 +2242,8 @@ the server do not yet:
 | `NoListAllowed` | Count 0, and the key is not the account key itself | Refused |
 | `UnknownDevice` | The tag fits no device of the merged state | If a named list is missing, fetch it and check again. If not, or if it is still so after the server's answer: refused. |
 | `BadSignature` | The device is known, and the signature does not fit | Refused |
-| `AccountKeyRemoved` | The signature fits and is the account key's own, and the merged state removes the account key's entry, whatever lists the signature names | The server takes nothing new. A reader shows the message with a quiet line in its menu, and marks the row only if it arrives live or the server dates it after the removal (section 5.5). A bundle is refused. |
-| `RemovedDevice` | The signature fits, the device is removed in the merged state, whatever lists it names | The server takes nothing new. A reader shows the message with the mark, or with a quiet line in its menu where the message cache keeps nothing and the server dates it before the removal (section 5.5). Nobody fetches the lists it names or waits for them (section 5.5). |
+| `AccountKeyRemoved` | The signature fits and is the account key's own, and the merged state removes the account key's entry, whatever lists the signature names | The server takes nothing new. A reader shows the message with a quiet line in its menu, and marks the row only if it arrives live or the server does not date it before the removal (section 5.5). A bundle is refused. |
+| `RemovedDevice` | The signature fits, the device is removed in the merged state, whatever lists it names | The server takes nothing new. A reader shows the message with the mark (section 5.5). Nobody fetches the lists it names or waits for them (section 5.5). |
 | `WaitingForLists` | The signature fits, a named list is missing | Section 5.5: hold back the account until it is there, or until every device that named it is known to be removed |
 | `Valid` | Everything else | |
 

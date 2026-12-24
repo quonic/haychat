@@ -499,8 +499,8 @@ buildContextMenu :: proc(
 			)
 		}
 		contextMenuAppendMessageChangeEntries(state, &entries, target)
-		// The quiet half of what is said of a device. A marked row has its own line.
-		if messageDeviceIsQuiet(message.device) && !message.deleted {
+		// A row that a removed device signed says so itself.
+		if message.device.state == .AccountKeyRemoved && !message.deleted {
 			append(
 				&entries,
 				ContextMenuEntry {

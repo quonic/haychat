@@ -530,12 +530,11 @@ entry=$(shown "${direct[six]}")
 	fail "a2 does not mark what the removed device sent: $entry"
 [[ $(shown "${direct[eight]}") != *'"device":'* ]] || fail "a2 marks a message of an active device"
 history a2b room
-# The room is not encrypted, so no client keeps what it read there, and the server dates this one
-# before the removal: no mark, only a word in the message's menu.
+# The room is not encrypted, so no client keeps what it read there. It is marked all the same.
 entry=$(shown "${room[four]}")
-[[ "$entry" == *'"device":"removed_later"'* &&
+[[ "$entry" == *'"device":"removed"'* &&
 	"$entry" == *"\"content\":\"room four of $run_tag\"}" ]] ||
-	fail "a2 does not say quietly what the removed device sent to the room: $entry"
+	fail "a2 does not mark what the removed device sent to the room: $entry"
 # a1 had both before it heard of the removal: its file has the direct message without a mark.
 history a1b dm
 [[ $(shown "${direct[six]}") != *'"device":'* ]] ||

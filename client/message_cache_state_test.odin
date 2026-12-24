@@ -1305,7 +1305,7 @@ testMessageCacheKeepsTheMarksOfRemovedDevices :: proc(t: ^testing.T) {
 	cacheTestDirectPage(&test, test.rows[:])
 	cacheTestPump(bob)
 
-	marked := MessageDeviceView{.Removed, REMOVED_AT}
+	marked := MessageDeviceView{.Removed, .Before, REMOVED_AT}
 	for restart in ([]bool{false, true}) {
 		if restart {
 			cacheTestStart(bob, test.root)

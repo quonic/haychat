@@ -32,8 +32,8 @@ TranscriptLine :: struct {
 	marker:       string,
 	markerFailed: bool,
 	tombstone:    bool,
-	// Protocol 54 (#86): the line under a message that a removed device signed and that arrived
-	// afterwards (messageDeviceNote). Empty for every other.
+	// Protocol 54 (#86): the line under a message that a removed device signed (messageDeviceNote).
+	// Empty for every other, and for one that this computer had verified before the removal.
 	deviceNote:   string,
 }
 

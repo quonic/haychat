@@ -178,8 +178,8 @@ MessageChangeCheck :: struct {
 	// The message itself is sealed: its edits must be sealed too (D11).
 	sealed:                  bool,
 	// The message cache keeps the conversation: an encrypted room, or a direct conversation that
-	// was ever encrypted. Then the date of an edit or delete by a removed device counts for
-	// nothing, sealed or not (messageDeviceSettle); a tombstone does not even say what was deleted.
+	// was ever encrypted. Then a delete by a removed device is the server's word, whatever its date
+	// (messageDeleteCheck); a tombstone does not even say whether what was deleted was sealed.
 	isKept:                  bool,
 	messageID:               int, // The message's, for the message cache
 	liveEditID:              int, // MessageEditView's
@@ -448,7 +448,7 @@ State_messageEditVerdict :: proc(
 }
 
 // Asks the server for what a Pending edit by a device or with a list that is not known here waits
-// for, or fails it when nothing more can come. One by a removed device is marked or not
+// for, or fails it when nothing more can come. One by a removed device is marked
 // (messageDeviceSettle).
 @(private = "file")
 State_messageEditSignerSettle :: proc(
@@ -464,12 +464,7 @@ State_messageEditSignerSettle :: proc(
 		}
 		return
 	}
-	messageDeviceSettle(
-		&verdict.device,
-		edit.timestamp,
-		edit.id == check.liveEditID,
-		isKept = check.sealed || check.isKept,
-	)
+	messageDeviceSettle(&verdict.device, edit.timestamp, edit.id == check.liveEditID)
 }
 
 // Whether edit repeats one of earlier (the same client message ID, or for a sealed room edit
@@ -640,12 +635,7 @@ messageDeleteCheck :: proc(
 		return .Server, {}
 	}
 	signedBy = messageSignedBy(account, deletion.signer)
-	messageDeviceSettle(
-		&signedBy.device,
-		deletion.deletedAt,
-		isLive,
-		isKept = check.sealed || check.isKept,
-	)
+	messageDeviceSettle(&signedBy.device, deletion.deletedAt, isLive)
 	if signedBy.verdict != .Check {
 		return .Server, signedBy
 	}
@@ -664,7 +654,10 @@ messageDeleteCheck :: proc(
 	if !verified {
 		return .Server, {verdict = .Refused}
 	}
-	isAuthors := messageDeleteKey(signedBy) != nil || signedBy.device.state == .RemovedLater
+	isAuthors := messageDeleteKey(signedBy) != nil
+	if signedBy.device.state == .Removed && !check.sealed && !check.isKept {
+		isAuthors = signedBy.device.timing == .Before
+	}
 	return isAuthors ? .Author : .Server, signedBy
 }
 
@@ -782,14 +775,9 @@ State_directMessageCheck :: proc(
 	}
 }
 
-// The conversation with peerUserID was not encrypted until now: what a removed device signed in it
-// without encryption is marked from here on, as it is after a restart (messageDeviceSettle).
-State_directRemovedDevicesMark :: proc(state: ^State, serverID, peerUserID: int) {
-	mark :: proc(device: ^MessageDeviceView) {
-		if device.state == .RemovedLater {
-			device.state = .Removed
-		}
-	}
+// The conversation with peerUserID was not encrypted until now: from here on a removed device's
+// delete is the server's word there, as it is after a restart (messageDeleteCheck).
+State_directDeletesRecheck :: proc(state: ^State, serverID, peerUserID: int) {
 	cacheIndex := State_serverDirectCacheIndex(state^, serverID)
 	if cacheIndex < 0 {
 		return
@@ -800,17 +788,11 @@ State_directRemovedDevicesMark :: proc(state: ^State, serverID, peerUserID: int)
 		}
 		for &entry in conversation.messages {
 			if entry.deleted && !entry.edit.authorDeleteSeen {
-				check := State_directMessageCheck(state, serverID, entry)
 				entry.edit.deleteStatus, _ = messageDeleteCheck(
-					check,
+					State_directMessageCheck(state, serverID, entry),
 					entry.deletion,
 					entry.edit.deletedLive,
 				)
-			}
-			mark(&entry.security.device)
-			mark(&entry.edit.shownDevice)
-			for &device in entry.edit.editDevices {
-				mark(&device)
 			}
 		}
 	}

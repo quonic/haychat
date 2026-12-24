@@ -599,12 +599,13 @@ testMessagesByEveryKindOfComputer :: proc(t: ^testing.T) {
 	removal := TestDeviceAccount_list(net.account, 1_700_000_000)
 	testApplyDeviceLists(bob, SERVER, ALICE, removal)
 	expectOpened("read before the removal", bob, before)
-	removed := MessageDeviceView{.Removed, 1_700_000_000}
+	removed := MessageDeviceView{.Removed, .Afterwards, 1_700_000_000}
 	late := netWrite(&net.laptop, 401, "after the removal")
 	netDeliver(bob, late)
 	expectOpened("a removed device, live", bob, late, removed)
 	old := netWrite(&net.laptop, 402, "from long ago")
 	netDeliver(bob, old, history = true, timestamp = "2020-01-01 00:00:00+00")
+	removed.timing = .Before
 	expectOpened("a removed device, in the history", bob, old, removed)
 	netDeliver(bob, before, history = true)
 	expectOpened("the same message again", bob, before)
@@ -654,8 +655,9 @@ testMessagesByARemovedAccountKey :: proc(t: ^testing.T) {
 	locked := TestDeviceAccount_list(net.account, REMOVED_AT)
 	testApplyDeviceLists(bob, SERVER, ALICE, locked)
 
-	quiet := MessageDeviceView{.AccountKeyRemoved, REMOVED_AT}
-	marked := MessageDeviceView{.Removed, REMOVED_AT}
+	quiet := MessageDeviceView{.AccountKeyRemoved, .Unknown, REMOVED_AT}
+	marked := MessageDeviceView{.Removed, .Afterwards, REMOVED_AT}
+	undated := MessageDeviceView{.Removed, .Unknown, REMOVED_AT}
 	cases := [?]struct {
 		what:      string,
 		history:   bool,
@@ -664,7 +666,7 @@ testMessagesByARemovedAccountKey :: proc(t: ^testing.T) {
 	} {
 		{"in the history, from before", true, "2023-11-13 00:00:00+00", quiet},
 		{"in the history, from afterwards", true, "2023-11-15 00:00:00+00", marked},
-		{"in the history, without a time", true, "t", marked},
+		{"in the history, without a time", true, "t", undated},
 		{"live, from before as the server says", false, "2023-11-13 00:00:00+00", marked},
 	}
 	for test, index in cases {
@@ -759,7 +761,7 @@ testAnotherComputerEditsAndDeletes :: proc(t: ^testing.T) {
 	assert(
 		view.status == .Verified &&
 		view.shownContent == lateEdit.text &&
-		messageRowDevice({}, view) == MessageDeviceView{.Removed, 1_700_000_000},
+		messageRowDevice({}, view) == MessageDeviceView{.Removed, .Afterwards, 1_700_000_000},
 		fmt.tprintf("expected the removed laptop's edit marked, got %v", view),
 	)
 	netDeliverDelete(bob, third, lateDelete)

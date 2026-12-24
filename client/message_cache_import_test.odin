@@ -984,8 +984,9 @@ testMessageCacheImportMarksRemovedDevices :: proc(t: ^testing.T) {
 
 	cacheTestDirectPage(&test, test.rows[:], stripped = true)
 	cacheTestPump(bob)
-	marked := MessageDeviceView{.Removed, REMOVED_AT}
-	devices := [?]MessageDeviceView{{}, {}, marked, marked}
+	marked := MessageDeviceView{.Removed, .Afterwards, REMOVED_AT}
+	beforeRemoval := MessageDeviceView{.Removed, .Before, REMOVED_AT}
+	devices := [?]MessageDeviceView{{}, {}, marked, beforeRemoval}
 	for row, index in test.rows {
 		entry := dmTestEntry(bob, DM_E2EE_TEST_ALICE, row.id)
 		testing.expect_value(t, entry.security.protection, DirectMessageProtection.Encrypted)

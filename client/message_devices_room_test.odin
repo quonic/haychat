@@ -301,8 +301,8 @@ testRoomMessagesByEveryKindOfDevice :: proc(t: ^testing.T) {
 }
 
 // Removed devices: read before the removal stays as it is, and what cannot be from before is
-// marked, on the row, in the edit history, in the harness's output. What the server dates before
-// it is in message_devices_unkept_test.odin.
+// marked, on the row, in the edit history, in the harness's output. The rest is in
+// message_devices_unkept_test.odin.
 @(test)
 testRoomMessagesByRemovedDevices :: proc(t: ^testing.T) {
 	net: RoomNet
@@ -318,7 +318,7 @@ testRoomMessagesByRemovedDevices :: proc(t: ^testing.T) {
 	hear(&net, before, BEFORE_REMOVAL)
 	expectShown("the same in a page", &net, before)
 
-	marked := MessageDeviceView{.Removed, REMOVED_AT}
+	marked := MessageDeviceView{.Removed, .Afterwards, REMOVED_AT}
 	live := said(&net, 31, "live, after it", laptopKey)
 	hear(&net, live)
 	expectShown("live", &net, live, marked)
@@ -353,8 +353,8 @@ testRoomMessagesByALockedAccountKey :: proc(t: ^testing.T) {
 	TestDeviceAccount_remove(&net.account, desktop, REMOVED_AT)
 	locked := TestDeviceAccount_list(net.account, REMOVED_AT)
 	testApplyDeviceLists(&net.bob, SERVER, ALICE, locked)
-	quiet := MessageDeviceView{.AccountKeyRemoved, REMOVED_AT}
-	marked := MessageDeviceView{.Removed, REMOVED_AT}
+	quiet := MessageDeviceView{.AccountKeyRemoved, .Unknown, REMOVED_AT}
+	marked := MessageDeviceView{.Removed, .Afterwards, REMOVED_AT}
 	keys := [2]common.SigningKey {
 		desktop.privateKey,
 		signingKey(&net, desktop, testListNames(net.both)),
@@ -582,7 +582,7 @@ testReportsOfMessagesByDevices :: proc(t: ^testing.T) {
 	row := expectReport("a removed device", &net, reports[1], .Verified)
 	text, tone := messageReportVerdictText(row^, "alice", true)
 	assert(
-		row.device == MessageDeviceView{.Removed, REMOVED_AT} &&
+		row.device == MessageDeviceView{.Removed, .Before, REMOVED_AT} &&
 		tone == .Warning &&
 		text ==
 			"Signed by a device that alice has removed on 2023-11-14. " +
@@ -629,9 +629,10 @@ testMessageSignedBy :: proc(t: ^testing.T) {
 		{"a device without lists", signerOf(phone, {}), .Refused, nil, {}},
 		{"a device with an unknown list", signerOf(phone, other), .Check, phone.key,
 			{state = .Waiting}},
-		{"a removed device", signerOf(gone, named), .Check, gone.key, {.Removed, 1_700}},
+		{"a removed device", signerOf(gone, named), .Check, gone.key,
+			{.Removed, .Unknown, 1_700}},
 		{"a removed device with an unknown list", signerOf(gone, other), .Check, gone.key,
-			{.Removed, 1_700}},
+			{.Removed, .Unknown, 1_700}},
 		{"nobody's device", signerOf(testDevice(), named), .Unknown, nil, {state = .Waiting}},
 		{"nobody's device without lists", signerOf(testDevice(), {}), .Refused, nil, {}},
 	}
@@ -660,8 +661,9 @@ testMessageSignedBy :: proc(t: ^testing.T) {
 	}
 }
 
-// The date counts for the account key's messages, and for any removed device's where the message
-// cache keeps nothing. One that cannot be read never makes a message look better.
+// A removed device's is always marked, and says that it arrived afterwards only when that is known.
+// For the account key's messages the date decides, and one that cannot be read never makes a
+// message look better.
 @(test)
 testMessageDeviceSettle :: proc(t: ^testing.T) {
 	LATEST :: ~u64(0)
@@ -670,53 +672,48 @@ testMessageDeviceSettle :: proc(t: ^testing.T) {
 		removedAt: u64,
 		sentUS:    i64,
 		isLive:    bool,
-		isBefore:  bool,
+		timing:    MessageDeviceTiming,
 	} {
-		{"before", 1_700, 1_699_999_999, false, true},
-		{"in the same second", 1_700, 1_700_000_000, false, false},
-		{"after", 1_700, 1_800_000_000, false, false},
-		{"without a time", 1_700, -1, false, false},
-		{"live, dated before", 1_700, 5, true, false},
-		{"removed at the end of time", LATEST, max(i64), false, true},
-		{"live, removed at the end of time", LATEST, 5, true, false},
-		{"removed at no time", 0, 0, false, false},
-	}
-	kinds := [?]struct {
-		state:          MessageDeviceState,
-		kept, notKept:  MessageDeviceState, // When it is from before
-		afterwards:     MessageDeviceState,
-	} {
-		{.AccountKeyRemoved, .AccountKeyRemoved, .AccountKeyRemoved, .Removed},
-		{.Removed, .Removed, .RemovedLater, .Removed},
-		{.Current, .Current, .Current, .Current},
-		{.Waiting, .Waiting, .Waiting, .Waiting},
+		{"before", 1_700, 1_699_999_999, false, .Before},
+		{"in the same second", 1_700, 1_700_000_000, false, .Afterwards},
+		{"after", 1_700, 1_800_000_000, false, .Afterwards},
+		{"without a time", 1_700, -1, false, .Unknown},
+		{"live, dated before", 1_700, 5, true, .Afterwards},
+		{"live, without a time", 1_700, -1, true, .Afterwards},
+		{"removed at the end of time", LATEST, max(i64), false, .Before},
+		{"live, removed at the end of time", LATEST, 5, true, .Afterwards},
+		{"removed at no time", 0, 0, false, .Unknown},
+		{"live, removed at no time", 0, 0, true, .Afterwards},
 	}
 	for test in cases {
-		for kind in kinds {
-			for isKept in ([]bool{false, true}) {
-				device := MessageDeviceView{kind.state, test.removedAt}
-				messageDeviceSettleAt(&device, test.sentUS, test.isLive, isKept)
-				expected := kind.afterwards
-				if test.isBefore {
-					expected = isKept ? kind.kept : kind.notKept
+		for state in MessageDeviceState {
+			device := MessageDeviceView{state, .Unknown, test.removedAt}
+			expected := device
+			#partial switch state {
+			case .Removed:
+				expected.timing = test.timing
+			case .AccountKeyRemoved:
+				if test.timing != .Before {
+					expected = {.Removed, test.timing, test.removedAt}
 				}
-				testing.expectf(
-					t,
-					device == MessageDeviceView{expected, test.removedAt},
-					"%s, %v, kept %v: expected %v, got %v",
-					test.what,
-					kind.state,
-					isKept,
-					expected,
-					device,
-				)
 			}
+			messageDeviceSettleAt(&device, test.sentUS, test.isLive)
+			testing.expectf(
+				t,
+				device == expected,
+				"%s, %v: expected %v, got %v",
+				test.what,
+				state,
+				expected,
+				device,
+			)
 		}
 	}
 }
 
-// Of a cached message the file's mark decides. Without one a removal that this computer learned
-// later is not said, except the quiet word about the account key.
+// Of a cached message the file's mark decides, and the server's date between the two sentences.
+// Without a mark a removal that this computer learned later is not said, except the quiet word
+// about the account key.
 @(test)
 testMessageDeviceCached :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -740,6 +737,9 @@ testMessageDeviceCached :: proc(t: ^testing.T) {
 	byPhone.deviceKey = phone.key
 	markedPhone, markedAccount := byPhone, byAccount
 	markedPhone.isMarked, markedAccount.isMarked = true, true
+	markedPhone.timeUS, markedAccount.timeUS = 1_599_999_999, 1_700_000_000
+	undated, late := markedPhone, markedPhone
+	undated.timeUS, late.timeUS = 0, 1_600_000_000
 	cases := [?]struct {
 		what:     string,
 		known:    Maybe(common.KnownDeviceLists),
@@ -747,11 +747,14 @@ testMessageDeviceCached :: proc(t: ^testing.T) {
 		expected: MessageDeviceView,
 	} {
 		{"a removed device, unmarked", known, byPhone, {}},
-		{"a removed device, marked", known, markedPhone, {.Removed, 1_600}},
-		{"marked, and the pin is gone", nil, markedPhone, {.Removed, 0}},
-		{"marked, and the pin is another account's", stranger, markedPhone, {.Removed, 0}},
-		{"the account key", known, byAccount, {.AccountKeyRemoved, 1_700}},
-		{"the account key, marked", known, markedAccount, {.Removed, 1_700}},
+		{"a removed device, marked", known, markedPhone, {.Removed, .Before, 1_600}},
+		{"marked, from afterwards", known, late, {.Removed, .Afterwards, 1_600}},
+		{"marked, without a time", known, undated, {.Removed, .Unknown, 1_600}},
+		{"marked, and the pin is gone", nil, markedPhone, {.Removed, .Unknown, 0}},
+		{"marked, and the pin is another account's", stranger, markedPhone,
+			{.Removed, .Unknown, 0}},
+		{"the account key", known, byAccount, {.AccountKeyRemoved, .Unknown, 1_700}},
+		{"the account key, marked", known, markedAccount, {.Removed, .Afterwards, 1_700}},
 		{"the account key without a pin", nil, byAccount, {}},
 	}
 	for test in cases {
@@ -771,9 +774,9 @@ testMessageDeviceCached :: proc(t: ^testing.T) {
 @(test)
 testMessageRowDevice :: proc(t: ^testing.T) {
 	current := MessageDeviceView{}
-	quiet := MessageDeviceView{.AccountKeyRemoved, 10}
-	later := MessageDeviceView{.RemovedLater, 15}
-	first, second := MessageDeviceView{.Removed, 20}, MessageDeviceView{.Removed, 30}
+	quiet := MessageDeviceView{.AccountKeyRemoved, .Unknown, 10}
+	first := MessageDeviceView{.Removed, .Before, 20}
+	second := MessageDeviceView{.Removed, .Afterwards, 30}
 	cases := [?]struct {
 		original: MessageDeviceView,
 		edit:     Maybe(MessageDeviceView),
@@ -790,11 +793,7 @@ testMessageRowDevice :: proc(t: ^testing.T) {
 		{first, quiet, first},
 		{quiet, current, quiet},
 		{current, quiet, quiet},
-		{later, nil, later},
-		{later, current, later},
-		{later, first, first},
-		{first, later, first},
-		{quiet, later, later},
+		{second, first, first},
 	}
 	for test in cases {
 		view: MessageEditView
@@ -821,19 +820,25 @@ testMessageDeviceTexts :: proc(t: ^testing.T) {
 		isOwn:    bool,
 		expected: string,
 	} {
-		{{.Removed, REMOVED_AT}, false,
+		{{.Removed, .Afterwards, REMOVED_AT}, false,
 			"⚠ From a device that Zoë removed on 2023-11-14. It arrived afterwards."},
-		{{.Removed, 0}, false, "⚠ From a device that Zoë removed. It arrived afterwards."},
-		{{.Removed, ~u64(0)}, true, "⚠ From a device that you removed. It arrived afterwards."},
-		{{.RemovedLater, REMOVED_AT}, false,
-			"Signed by a device that Zoë removed on 2023-11-14."},
-		{{.RemovedLater, REMOVED_AT}, true, "Signed by a device that you removed on 2023-11-14."},
-		{{.RemovedLater, ~u64(0)}, false, "Signed by a device that Zoë removed later."},
-		{{.AccountKeyRemoved, REMOVED_AT}, true,
+		{{.Removed, .Afterwards, 0}, false,
+			"⚠ From a device that Zoë removed. It arrived afterwards."},
+		{{.Removed, .Afterwards, ~u64(0)}, true,
+			"⚠ From a device that you removed. It arrived afterwards."},
+		{{.Removed, .Before, REMOVED_AT}, false,
+			"⚠ From a device that Zoë removed on 2023-11-14. " +
+			"This computer cannot tell whether Zoë wrote it."},
+		{{.Removed, .Before, REMOVED_AT}, true,
+			"⚠ From a device that you removed on 2023-11-14. " +
+			"This computer cannot tell whether you wrote it."},
+		{{.Removed, .Unknown, 0}, false,
+			"⚠ From a device that Zoë removed. This computer cannot tell whether Zoë wrote it."},
+		{{.AccountKeyRemoved, .Unknown, REMOVED_AT}, true,
 			"Signed with the account key that you used before 2023-11-14."},
-		{{.AccountKeyRemoved, ~u64(0)}, false,
+		{{.AccountKeyRemoved, .Unknown, ~u64(0)}, false,
 			"Signed with the account key that Zoë used before."},
-		{{.Waiting, 0}, false, ""},
+		{{.Waiting, .Unknown, 0}, false, ""},
 		{{}, false, ""},
 	}
 	for test in cases {
@@ -842,8 +847,8 @@ testMessageDeviceTexts :: proc(t: ^testing.T) {
 	}
 	// A name from right to left leaves the date where it is (#333).
 	name := "דנה"
-	got := messageDeviceText({.Removed, REMOVED_AT}, false, name)
-	testing.expectf(t, strings.contains(got, common.nameInText(name)), "got %q", got)
+	got := messageDeviceText({.Removed, .Before, REMOVED_AT}, false, name)
+	testing.expectf(t, strings.count(got, common.nameInText(name)) == 2, "got %q", got)
 	testing.expect(t, common.nameInText(name) != name, "expected a name that needs an isolate")
 	testing.expect_value(t, messageDeviceDate(253_402_300_799), "9999-12-31")
 	testing.expect_value(t, messageDeviceDate(253_402_300_800), "")

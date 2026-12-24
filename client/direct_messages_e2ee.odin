@@ -269,15 +269,13 @@ directSignerSecurity :: proc(signedBy: MessageSignedBy) -> DirectMessageSecurity
 
 // After openDirectMessageContent: asks the server for what a Pending message by a device or with a
 // list that is not known here waits for, or settles it as Hidden when nothing more can come. One by
-// a removed device is marked or not (messageDeviceSettle). A conversation that was ever encrypted
-// counts as a whole: its devices sign plaintext only after "Send without encryption", so one by a
-// removed device is more likely the server's work than a message from before.
+// a removed device is marked (messageDeviceSettle).
 State_directSignerSettle :: proc(
 	state: ^State,
-	serverID, peerUserID, senderID: int,
+	serverID, senderID: int,
 	signer: common.MessageSigner,
 	timestamp: string,
-	isLive, isSealed: bool,
+	isLive: bool,
 	security: ^DirectMessageSecurity,
 ) {
 	if security.protection == .Pending && security.device.state == .Waiting {
@@ -289,12 +287,7 @@ State_directSignerSettle :: proc(
 		}
 		return
 	}
-	messageDeviceSettle(
-		&security.device,
-		timestamp,
-		isLive,
-		isKept = isSealed || State_directConversationEncrypted(state, serverID, peerUserID),
-	)
+	messageDeviceSettle(&security.device, timestamp, isLive)
 }
 
 // What an envelope that did not open is (#82): Failed ("could not be decrypted") only when
@@ -372,12 +365,10 @@ State_directOpenContent :: proc(
 	State_directSignerSettle(
 		state,
 		serverID,
-		directMessagePeerUserID(message, keys.ownUserID),
 		message.senderId,
 		message.signer,
 		message.timestamp,
 		entry.isLive,
-		len(message.envelope) > 0,
 		&entry.security,
 	)
 	if entry.security.protection == .Hidden {
@@ -448,12 +439,10 @@ State_openDirectPreview :: proc(
 	State_directSignerSettle(
 		state,
 		serverID,
-		entry.peerUserId,
 		message.senderId,
 		message.signer,
 		entry.lastTimestamp,
 		false,
-		len(message.envelope) > 0,
 		&security,
 	)
 	if security.protection == .Hidden {
@@ -516,7 +505,7 @@ State_directMarkEncrypted :: proc(state: ^State, serverID, peerUserID: int) {
 	}
 	if KeyStore_markConversationEncrypted(&e2ee.store, peerUserID) {
 		State_e2eeSaveStore(state, e2ee)
-		State_directRemovedDevicesMark(state, serverID, peerUserID)
+		State_directDeletesRecheck(state, serverID, peerUserID)
 	}
 }
 

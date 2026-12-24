@@ -1169,13 +1169,17 @@ State_messageReportCheckRow :: proc(state: ^State, serverID: int, row: ^MessageR
 	row.check = .Verified
 	#partial switch finding.signer {
 	case .RemovedDevice:
-		row.device = {.Removed, finding.device.removedAt}
+		row.device = {
+			state     = .Removed,
+			removedAt = finding.device.removedAt,
+		}
 	case .AccountKeyRemoved:
-		row.device = {.AccountKeyRemoved, finding.device.removedAt}
+		row.device = {
+			state     = .AccountKeyRemoved,
+			removedAt = finding.device.removedAt,
+		}
 	}
-	// isKept in every conversation: a removed device is always said, whatever the server's date,
-	// because somebody is judged by it.
-	messageDeviceSettle(&row.device, row.entry.versionAt, isLive = false, isKept = true)
+	messageDeviceSettle(&row.device, row.entry.versionAt, isLive = false)
 	row.text = finding.content
 	finding.content = ""
 	if len(row.entry.sealed) == 0 {
