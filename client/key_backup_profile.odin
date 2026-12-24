@@ -400,7 +400,8 @@ keyBackupMakeConfig :: proc(
 	// contacts may have pinned the key this restore takes back.
 	next.encryption_key_signature = ""
 	next.encryption_key_created_at = contents.encryptionKeyCreatedAt
-	if next.public_key == current.public_key {
+	sameAccount := next.public_key == current.public_key
+	if sameAccount {
 		next.encryption_key_created_at = max(
 			contents.encryptionKeyCreatedAt,
 			current.encryption_key_created_at,
@@ -455,6 +456,9 @@ keyBackupMakeConfig :: proc(
 				append(&server.user_voice, ..old.user_voice[:])
 				delete(server.video_screen_restore_token)
 				server.video_screen_restore_token = strings.clone(old.video_screen_restore_token)
+				if sameAccount {
+					Server_copyPictures(&server, old)
+				}
 			}
 		}
 		append(&next.servers, server)

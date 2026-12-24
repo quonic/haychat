@@ -191,6 +191,8 @@ State :: struct {
 	pendingLink:                    PendingLink,
 	linkHandoffWatch:               bool,
 	linkHandoffPolledAt:            time.Tick,
+	// Pictures in memory (pictures.odin, #142): what is in view, downloads and bytes.
+	pictures:                       Pictures,
 }
 
 State_selectedTransportIndexForServerID :: proc(state: State, serverID: int) -> int {
@@ -290,6 +292,7 @@ State_stopTransfers :: proc(state: ^State) {
 	state.transferWorker = nil
 	// A new worker numbers its transfers from 1 again: chips and saves of this one end here.
 	State_attachmentUITransfersStopped(state)
+	State_picturesTransfersStopped(state)
 }
 
 // Stops the network worker without closing any session, applying the events it had already
@@ -323,6 +326,7 @@ State_deinit :: proc(state: ^State) {
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
 	State_attachmentsDeinit(state)
+	Pictures_deinit(&state.pictures)
 	Config_deinit(&state.config)
 	ClientTransportCatalog_deinit(&state.serverTransports)
 	delete(state.chat_status_message)

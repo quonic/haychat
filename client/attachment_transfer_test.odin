@@ -2390,6 +2390,86 @@ testTransferRefusesAnEmptyPlaintextFile :: proc(t: ^testing.T) {
 	transferTestExpectQuiet(h)
 }
 
+// ── Pictures (#142, pictures.odin) ───────────────────────────────
+
+// From a message in view to its bytes in memory, and to a file: saved while the picture loads,
+// with one download for both, and later from memory, when the server is gone.
+@(test)
+testTransferShowsAndSavesAPicture :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	state: State
+	transferTestComposer(h, &state)
+	defer transferTestComposerEnd(h, &state)
+	State_roomSummary(&state, SERVER_ID, 5).access = .MemberInvite
+	state.pictures.statusOverride = .Ready
+
+	content := transferTestContent(2 * CHUNK + 9, 95)
+	defer delete(content)
+	key := transferTestFileKey(9)
+	stored := transferTestSealBlob(key, content)
+	defer delete(stored)
+	blobId := transferTestBlob(95)
+	entry := RoomMessageEntry {
+		security = {protection = .Encrypted},
+	}
+	entry.id = 12
+	append(
+		&entry.files,
+		MessageFile {
+			blobId = blobId,
+			storedSize = u64(len(stored)),
+			fileSize = u64(len(content)),
+			sha256 = transferTestHash(stored),
+			name = strings.clone("meme.png"),
+			mediaType = strings.clone("image/png"),
+			encrypted = true,
+			key = key,
+		},
+	)
+	room := ServerRoomCache_roomCache(State_serverRoomCache(&state, SERVER_ID), 5)
+	append(&room.messages, entry)
+
+	ref := AttachmentFileRef {
+		serverID       = SERVER_ID,
+		kind           = .Room,
+		conversationID = 5,
+		messageID      = 12,
+	}
+	now := time.tick_now()
+	State_setPicturesInView(&state, {ref}, now)
+	State_pollPictures(&state, time.tick_add(now, time.Second))
+	transferTestBeginDownload(h, blobId, u64(len(stored)))
+	transferTestServeDownload(h, blobId, stored[:CHUNK])
+	path := transferTestPath(h, "meme.png")
+	first, problem := State_downloadMessageAttachment(&state, SERVER_ID, 5, 0, 12, 0, path)
+	assert(problem == "", problem)
+	transferTestExpectQuiet(h)
+	transferTestServeDownload(h, blobId, stored, offset = CHUNK)
+	done := transferTestWaitEvent(h, first, .Done)
+	ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(path, content), "expected the opened file saved")
+	transferTestSettle(h)
+	assert(slice.equal(State_pictureBytes(&state, ref), content), "expected the picture's bytes")
+	load := State_picture(&state, ref)
+	assert(
+		load.status == .Loaded && load.bytes == u64(len(stored)) && load.total == load.bytes,
+		fmt.tprintf("expected the whole picture loaded, got %v of %v", load.bytes, load.total),
+	)
+	for event in h.events {
+		assert(!event.toMemory, "expected a picture's events kept from the attachments")
+	}
+
+	transferTestDisconnect(h)
+	later := transferTestPath(h, "later.png")
+	second, laterProblem := State_downloadMessageAttachment(&state, SERVER_ID, 5, 0, 12, 0, later)
+	assert(laterProblem == "", laterProblem)
+	done = transferTestWaitEvent(h, second, .Done)
+	ClientTransferEvent_deinit(&done)
+	assert(transferTestFileIs(later, content), "expected the file saved from memory")
+}
+
 // ── The composer's Retry (#140) ──────────────────────────────────
 
 // A client in room 5 whose chips use the harness's worker.

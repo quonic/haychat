@@ -239,6 +239,13 @@ State_openDirectEntry :: proc(
 	)
 	entry.files = opened.files
 	entry.filesChanged = opened.changed
+	State_pictureNoteOwnMessage(
+		state,
+		serverID,
+		keys.ownUserID,
+		message,
+		entry.security.protection,
+	)
 	// Protocol 30: the tombstone, or the latest edit once the message itself is shown.
 	State_directEntrySettleEdits(state, serverID, &entry)
 	return entry
@@ -276,6 +283,9 @@ State_openDirectPreview :: proc(
 		files = &opened,
 	)
 	DirectConversationEntry_setFiles(entry, opened.files[:], opened.changed)
+	if !entry.lastDeleted {
+		State_pictureNoteOwnMessage(state, serverID, selfUserID, message, security.protection)
+	}
 	wipeString(entry.lastContent)
 	delete(entry.lastContent)
 	entry.lastContent = content
@@ -366,6 +376,13 @@ State_directReopenPending :: proc(state: ^State, serverID: int) {
 			delete(entry.content)
 			entry.content = content
 			entry.security = security
+			State_pictureNoteOwnMessage(
+				state,
+				serverID,
+				keys.ownUserID,
+				entry.message,
+				security.protection,
+			)
 			State_directEntrySettleEdits(state, serverID, entry)
 			DirectConversationCache_checkReplay(conversation, entryIndex)
 			State_directNote(state, .Opened, serverID, peerUserID, entry.id)

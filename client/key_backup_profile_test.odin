@@ -1314,6 +1314,8 @@ testKeyBackupKeepsLocalSettings :: proc(t: ^testing.T) {
 	defer delete(keyHex)
 	Server_setPins(&current.servers[0], keyHex, "")
 	Server_setUserVoice(&current.servers[0], 2, 0.5, false)
+	Server_setPicturePerson(&current.servers[0], 2, true)
+	Server_setPictureRoom(&current.servers[0], 9, true)
 	testing.expect(t, keyBackupProfileIsUsed(current, ""), "expected a pinned server to count")
 	next, err := keyBackupMakeConfig(&contents, current)
 	defer Config_deinit(&next)
@@ -1324,6 +1326,20 @@ testKeyBackupKeepsLocalSettings :: proc(t: ^testing.T) {
 		volume, muted := Server_userVoice(next.servers[0], 2)
 		testing.expect(t, volume == 0.5 && !muted, "expected the volume kept")
 		testing.expect_value(t, len(next.servers[1].user_voice), 0)
+		// Whom that account wrote to is nothing to another one (#142).
+		testing.expect_value(t, len(next.servers[0].picture_people), 0)
+		testing.expect_value(t, len(next.servers[0].picture_rooms), 0)
+	}
+
+	delete(current.public_key)
+	current.public_key = strings.clone(next.public_key)
+	same, sameErr := keyBackupMakeConfig(&contents, current)
+	defer Config_deinit(&same)
+	testing.expect_value(t, sameErr, KeyBackupError.None)
+	if testing.expect_value(t, len(same.servers), 2) {
+		testing.expect_value(t, Server_picturePerson(same.servers[0], 2), true)
+		testing.expect(t, Server_pictureRoom(same.servers[0], 9), "expected the room's choice kept")
+		testing.expect_value(t, len(same.servers[1].picture_people), 0)
 	}
 }
 
