@@ -7,7 +7,7 @@ import "core:strconv"
 import "core:strings"
 import "pg"
 
-// Devices and their lists (#86, protocol 50, migration 27,
+// Devices and their lists (#86, protocol 50, migration 28,
 // docs/plan/2026-12-24-multi-device.md, sections 5.3 and 6).
 //
 // The signed lists in user_device_lists are the truth. user_devices is what they say when merged

@@ -52,16 +52,24 @@ DATABASE_REPORT_HANDLERS_SQL ::
 	"(SELECT DISTINCT user_id FROM user_server_roles) h, target mr WHERE " +
 	DATABASE_HANDLES_REPORT_SQL + "), '')"
 
-// The wraps at the end of a stored version 2 direct message envelope: two (both sides) of
-// common.ENVELOPE_V2_WRAP_SIZE bytes. They are no part of the evidence (directMessageEvidence).
-DATABASE_DIRECT_ENVELOPE_WRAPS_SIZE_SQL :: "2288"
+// A stored direct message envelope without the wraps at its end, which are no part of the
+// evidence: what common.directMessageEvidence returns for the same bytes
+// (testReportEnvelopeCoreSQLAgainstPostgreSQL compares them). OPEN + the envelope + CLOSE.
+//
+// Version 1 stays whole: its signature covers its wraps. A version 2 envelope has two wraps (both
+// sides) of common.ENVELOPE_V2_WRAP_SIZE bytes. A version 3 one says how many it has (u16, little
+// endian, at bytes 35 and 36), each common.ENVELOPE_V3_WRAP_SIZE bytes: never assume two, an
+// account has one per key.
+DATABASE_DIRECT_ENVELOPE_V2_WRAPS_SIZE_SQL :: "2288"
+DATABASE_DIRECT_ENVELOPE_V3_WRAP_SIZE_SQL :: "1152"
 
-@(private = "file")
-DATABASE_REPORT_ENVELOPE_CORE_OPEN_SQL :: "(SELECT CASE WHEN ev.bytes IS NOT NULL " +
-	"AND get_byte(ev.bytes, 0) = 2 THEN substring(ev.bytes FROM 1 FOR GREATEST(" +
-	"octet_length(ev.bytes) - " + DATABASE_DIRECT_ENVELOPE_WRAPS_SIZE_SQL +
-	", 0)) ELSE ev.bytes END FROM (SELECT "
-@(private = "file")
+DATABASE_REPORT_ENVELOPE_CORE_OPEN_SQL :: "(SELECT CASE get_byte(ev.bytes, 0) " +
+	"WHEN 2 THEN substring(ev.bytes FROM 1 FOR GREATEST(octet_length(ev.bytes) - " +
+	DATABASE_DIRECT_ENVELOPE_V2_WRAPS_SIZE_SQL + ", 0)) " +
+	"WHEN 3 THEN CASE WHEN octet_length(ev.bytes) > 36 THEN substring(ev.bytes FROM 1 " +
+	"FOR GREATEST(octet_length(ev.bytes) - " + DATABASE_DIRECT_ENVELOPE_V3_WRAP_SIZE_SQL +
+	" * (get_byte(ev.bytes, 35) + 256 * get_byte(ev.bytes, 36)), 0)) END " +
+	"ELSE ev.bytes END FROM (SELECT "
 DATABASE_REPORT_ENVELOPE_CORE_CLOSE_SQL :: " AS bytes) ev)"
 
 // Files a report by $1. $2 the room or the peer, $3 the message, $4 its client message ID (hex),

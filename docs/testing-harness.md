@@ -146,6 +146,8 @@ example during `wait` or `sleep`) are printed as they arrive, before the result.
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
 | `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, sealed with the rest of the line. See [Key Backups](#key-backups). |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
+| `settings-export PATH` | Writes this profile's preferences as a settings file. See [Settings Files](#settings-files). |
+| `settings-import PATH [add-servers] [take-names]` | Takes a settings file's preferences, without asking, and prints what changed. See [Settings Files](#settings-files). |
 | `trust-key USER_ID` | Trust the new key: in `key_changed`, pins the key the server now offers, unverified (`ok:false` in any other state, or before the new bundle arrived). |
 | `read room\|dm ID [MESSAGE_ID]` | Marks room ID, or the direct conversation with user ID, read up to MESSAGE_ID; without it, up to the newest message loaded for that conversation (an `ok:false` result when nothing is loaded: fetch it with `history` or `dm-history` first). `ok` means the request went out (`serverID`, `kind`, `conversationID`, `messageID`). When the marker moved, every session of your account, this one included, gets a `read_marker` event; a read that moves nothing (the marker is already there) gets no answer. Not a member, or no such user, is a `protocol_error` (`Not a room member`, `Unknown user`). |
 | `voice-join ROOM_ID` | Joins the room's voice on the selected server (leaving any other first). `ok` (`serverID`, `roomID`, `status` `joining`) means the request went out; the join completes with `voice_participants` carrying `"recipientJoined":true`, then `voice_status` `joined` once the engine runs. A refusal arrives as `voice_join_rejected`. See [Voice](#voice). |
@@ -189,7 +191,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `room_chat` | `{"event":"room_chat","serverID":1,"roomID":1,"messageID":12,"senderID":3,"senderNickname":"alice","timestamp":"...","encrypted":false,"decryptError":"","epoch":0,"protection":"plain","content":"hi"}` (printed after the client opened it: `protection` `plain` once the sender's signature verified against its pin (protocol 22); in an encrypted room `encrypted` true, `epoch` the chain's, `protection` `encrypted` with the opened `content`, or `failed` with `decryptError` such as `not_member`, `replayed` when the signature verified; `hidden` with empty `content` for a message the window does not show (no valid signature: `decryptError` `unsigned`, `bad_signature`, `no_sender_key`, `not_sealed`, `BadSignature`, …); a live message that waits for its sender's key, its chain key or the log is printed once it opens) |
 | `room_history` | `{"event":"room_history","serverID":1,"roomID":1,"hasOlder":false,"messages":[{"id":12,"senderID":3,"senderNickname":"alice","timestamp":"...","encrypted":false,"decryptError":"","epoch":0,"protection":"plain","content":"hi"}]}` (messages as for `room_chat`; one that waits shows `protection` `pending`, empty `content`, and `decryptError` `sender_key` (its sender's key is being fetched), `no_key` or `log`, and is printed again as `room_opened`) |
 | `room_opened` | Same shape as `room_chat`: a message from a history page that waited for its sender's key, its chain key or the member log and is now opened or settled |
-| `room_key` | `{"event":"room_key","serverID":1,"roomID":5,"epoch":2,"senderID":3,"chainID":"<hex>","requesterID":0,"outcome":"stored","error":""}` (a key envelope this client handled: `stored`, `duplicate`, `not_for_me` (no wrap for this account), `pending` (waits for the log), `not_member` (the sender was not a member of that epoch), `failed` with `error`; protocol 34 (#78): `unchecked` for another member's chain kept until a message of it opens, then `stored` when one did, or `rejected` when its key did not open the message and the copy was rejected) |
+| `room_key` | `{"event":"room_key","serverID":1,"roomID":5,"epoch":2,"senderID":3,"chainID":"<hex>","requesterID":0,"outcome":"stored","error":""}` (a key envelope this client handled: `stored`, `duplicate`, `not_for_me` (no wrap for this account), `pending` (waits for the log), `not_member` (the sender was not a member of that epoch), `failed` with `error`; protocol 34 (#78): `unchecked` for another member's chain kept until a message of it opens, then `stored` when one did, or `rejected` when its key did not open the message and the copy was rejected; protocol 49: `unknown_key` for a wrap that names an encryption key this profile does not have, which is asked for again and not rejected) |
 | `room_key_request` | Same shape as `room_key`: another member asked for this account's chain (`requesterID`); `outcome` `stored` when it was re-sealed for them, `refused` when they were not a member of that epoch in the verified log |
 | `room_queue` | `{"event":"room_queue","serverID":1,"roomID":5,"state":"sent","count":1,"reason":""}` (messages `send` queued for the sender chain went out; `state` `refused` with `reason` when they went back into the draft) |
 | `room_membership` | `{"event":"room_membership","serverID":1,"roomID":2,"joined":true,"userID":4}` (`userID` joined or left the room: your own account, or another member of a room you are in, or the target of your own add or removal) |
@@ -202,6 +204,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `room_created` | `{"event":"room_created","serverID":1,"roomID":2,"name":"random","description":"...","roomType":3,"access":1,"historyVisibility":2,"isMember":true,"encrypted":false,"logVersion":0}` (the answer to your own `room-create`; `isMember` false for an invite room created with `no-join`, for a Roles room whose roles you do not hold, and for every encrypted room, which starts empty at `logVersion` 0; `myPermissions` (protocol 24) your permissions in the new room; `room_edited` carries `encrypted` and `logVersion` too, and so does every room in `room_list` and `rooms`) |
 | `room_log` | `{"event":"room_log","serverID":1,"roomID":5,"status":"verified","logVersion":2,"serverLogVersion":2,"headHash":"<hex>","access":3,"historyVisibility":1,"members":[3,4],"managers":[3],"logError":"","warning":"","events":["alice created this encrypted room (admins invite, 1 manager)","alice added bob"]}` (protocol 18: an encrypted room's member log after this client applied a `ServerRoomLog`, and for `room-log`; `status` `unknown`, `loading`, `verified` or `failed`, with `logError` naming the rule that failed and `warning` "This room's member list was changed on the server") |
 | `protocol_error` | `{"event":"protocol_error","serverID":1,"message":"...","clientMessageID":""}` (the server refused a request; `clientMessageID` (protocol 42, #137) names the refused message when it was a `send`, `dm` or `dm-plain`, as that command's result gave it, and is empty for every other request) |
+| `seal_refused` | `{"event":"seal_refused","serverID":1,"clientMessageID":"0a81…","roomID":0,"epoch":0,"chainID":"","userIDs":[4]}` (protocol 49: the server stored nothing, because what this client sealed names an outdated encryption key of these accounts; a direct message, or the edit of one, by `clientMessageID`, or a room's key by `roomID`, `epoch` and `chainID` with an empty `clientMessageID`. The client fetches the keys and seals again by itself; see [Encrypted Direct Messages](#encrypted-direct-messages)) |
 | `disconnected` | `{"event":"disconnected","serverID":1,"message":"connection lost","retryInMS":900}` |
 | `direct_message` | `{"event":"direct_message","serverID":1,"id":7,"senderID":3,"senderNickname":"alice","recipientID":4,"recipientNickname":"bob","timestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","content":"hi"}` (printed after the client opened it; see [Encrypted Direct Messages](#encrypted-direct-messages)) |
 | `direct_history` | `{"event":"direct_history","serverID":1,"peerUserID":4,"hasOlder":false,"messages":[{"id":7,"senderID":3,"senderNickname":"alice","recipientID":4,"recipientNickname":"bob","timestamp":"...","encrypted":true,"signed":true,"decryptError":"","protection":"encrypted","content":"hi"}]}` |
@@ -228,7 +231,7 @@ Every runtime event the client applies is printed first. Keys always come in the
 | `voice_join_rejected` | `{"event":"voice_join_rejected","serverID":1,"roomID":1,"reason":"voice room is full"}` |
 | `voice_left` | `{"event":"voice_left","serverID":1,"roomID":1,"reason":"the room was deleted"}` (the server removed this session from that room's voice) |
 | `voice_status` | `{"event":"voice_status","serverID":1,"roomID":1,"status":"joined","wantRoomID":1,"error":"","encrypted":false,"sendGeneration":-1}` (the client's voice state changed: `idle`, `joining`, `joined`, or `unavailable`; `encrypted` is set for an encrypted room's voice and `sendGeneration` is the generation of this client's voice key there, -1 while it has none; printed by the harness, not the server) |
-| `voice_key` | `{"event":"voice_key","serverID":1,"roomID":2,"kind":"accepted","userID":4,"epoch":3,"generation":0,"rotation":"","reason":"","error":""}` (encrypted voice, protocol 21: `kind` is `sent` (this client's new key; `rotation` is `join`, `engine`, `epoch`, `timer`, `request` or `keys`), `accepted` or `refused` (another participant's key; `reason` is `log_failed`, `not_member`, `no_pin`, `old_epoch`, `too_old`, `too_new`, `not_newer`, `no_wrap`, `failed` with the `E2EEError` in `error`, or `duplicate`), `requested` (this client asked `userID` for a key) or `request_received` (`userID` asked this client); printed by the harness) |
+| `voice_key` | `{"event":"voice_key","serverID":1,"roomID":2,"kind":"accepted","userID":4,"epoch":3,"generation":0,"rotation":"","reason":"","error":""}` (encrypted voice, protocol 21: `kind` is `sent` (this client's new key; `rotation` is `join`, `engine`, `epoch`, `timer`, `request`, `keys` or (protocol 49) `participant_key`, when another participant's encryption key changed), `accepted` or `refused` (another participant's key; `reason` is `log_failed`, `not_member`, `no_pin`, `old_epoch`, `too_old`, `too_new`, `not_newer`, `no_wrap`, `unknown_key` (protocol 49), `failed` with the `E2EEError` in `error`, or `duplicate`), `requested` (this client asked `userID` for a key) or `request_received` (`userID` asked this client); printed by the harness) |
 | `voice_speaking` | `{"event":"voice_speaking","serverID":1,"roomID":1,"userID":3,"speaking":true,"self":false}` (a speaker started or stopped being heard; `self` is this client's own sending; printed by the harness) |
 
 In `connect_failed`, `message` is the explanation the GUI shows, `detail` the raw reason from
@@ -761,9 +764,9 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   `kemAlgorithm` (protocol 39) is `ml-kem-768` for a pin made from a version 2 bundle, empty for
   a version 1 pin or none; `kemKeyLoaded` says whether that ML-KEM key is in memory (the key
   store keeps only its SHA-256, so it is false after a restart until the account is fetched).
-  Since protocol 40 `canEncrypt` needs it too: envelopes are version 2 and wrap to the pinned
-  ML-KEM key, so a version 1 pin, or one whose key is not loaded, reads `canEncrypt` false (a
-  version 1 account gets no wrap, PQ1).
+  Since protocol 40 `canEncrypt` needs it too: envelopes wrap to the pinned ML-KEM key, so a version
+  1 pin, or one whose key is not loaded, reads `canEncrypt` false (a version 1 account gets no wrap,
+  PQ1).
 - **When they arrive.** A `user_keys` event follows every account in a `ServerUserKeys` and every
   `ServerUserKeyChanged` (an account published a key it did not have before). Since protocol 43
   (#259) a new session does not fetch the pinned accounts' bundles, only their digests: it
@@ -786,7 +789,8 @@ opened them, from what it concluded, never from the raw envelope:
   sender and none was ever pinned), `own_key` (this profile has no valid encryption key),
   `replayed` (another message from the same sender carries the same client message ID),
   `unsigned`, `bad_signature`, or the `E2EEError` from `common/e2ee.odin` (`BadSignature`,
-  `NoWrapForRecipient`, …), else `""`.
+  `NoWrapForRecipient`, since protocol 49 `UnknownWrapKey` for a message sealed to a key this
+  profile no longer has, …), else `""`.
 - **`protection`** `encrypted`; `signed` (plaintext sent through the fallback, the GUI's
   "Unencrypted"); `failed` (`content` empty: "This message could not be decrypted", only when
   the sender's signature verified); `pending` (waiting for the sender's key; `content` empty);
@@ -799,6 +803,11 @@ opened them, from what it concluded, never from the raw envelope:
 - **Sending.** `dm` encrypts like the GUI and is refused when encryption is not possible;
   `dm-plain` is the fallback switch. The key store's `direct_conversations` remembers which
   conversations were encrypted ([key store](client-configuration.md#key-store)).
+- **A refused seal** (protocol 49). When the peer's key changed and the client did not know yet,
+  the server answers with `seal_refused`. The message goes back into the queue, the peer's bundle
+  is fetched (`user_keys`), and the same message goes out again (`direct_queue` with `state`
+  `sent`). After three refusals it returns to the draft. Edits (`dm-edit`) and room keys go out
+  again in the same way.
 
 `./dev.sh live --e2ee` runs `dev/e2ee-proof.sh` (also part of `--all`): alice and bob pin each
 other and see the same safety number, alice verifies bob, bob restarts with the same key and is
@@ -811,6 +820,23 @@ SQL finds no message text in `direct_messages` (envelopes only, empty content); 
 deleted and his old messages open again; and dave, whose key bundle SQL removed while he stays
 signed in, cannot get carol's `dm`, while her `dm-plain` reaches him unencrypted and signed and
 SQL finds its text. No client may print its encryption private key or log a message's text.
+
+### Settings Files
+
+`settings-export PATH` and `settings-import PATH [add-servers] [take-names]` (#68,
+`client/headless_settings_file.odin`) do what the buttons in Settings → General do
+([user guide](user-guide.md#exporting-and-importing-settings)). PATH has no spaces.
+
+```json
+{"ok":true,"cmd":"settings-export","path":"alice.json","servers":1}
+{"ok":true,"cmd":"settings-import","path":"alice.json","changes":["Voice bitrate: 32000 bit/s (now 24000 bit/s)"],"names":[],"namesTaken":false,"newServers":["new.example, no key: HayChat trusts the first one it sees"],"serversAdded":false,"skipped":[]}
+{"ok":false,"cmd":"settings-import","error":"This settings file was made by a newer version of HayChat. Update HayChat to import it."}
+```
+
+The lists are the lines the window's confirmation shows. `newServers` and `names` are listed
+always, but servers are added (and connected to) only with `add-servers`, and names taken (which
+reconnects) only with `take-names`. Like the harness's other settings, an import holds for this run:
+the harness does not write `config.json` back.
 
 ### Key Backups
 
@@ -955,6 +981,14 @@ distribution of qa's first chain in an encrypted room. With the table back and n
 qa's client asks again after its pause (2 to 3 seconds after the first refusal, 5 to 7.5 after the
 second) and the message (`direct_queue`, `room_queue` with `state` `sent`) and the add (`room_log`)
 go out, each once.
+For renewed keys (protocol 49, #85) nb makes a new encryption key (its `encryption_*` keys are
+taken out of `config.json` while it is stopped), and SQL puts the old bundle back until na, nc and
+nx have pinned it. na's message sealed to it is stored, and nb shows `UnknownWrapKey`. Then SQL
+gives the server the new bundle, behind its back: na's `dm-edit`, nc's `dm` and nx's first room
+key each get one `seal_refused`, and go out again without a command. nb opens the message and the
+room message, and SQL finds every envelope in version 3 with the new key's name. Last, na has a
+message queued while the server cannot hand out bundles, an admin kicks it, and nb makes another
+key. After na's `reconnect` the message arrives and opens.
 
 ## Read State
 
@@ -1263,9 +1297,10 @@ other, closes it with a note, gets neither a report about itself nor one about a
 does not get the one about A; C with the same role as E, whose client asks again by itself and has
 no report about C until C loses the role; E kicking and banning F after a report about F, both in
 A's `moderation-log`; no report for E once its role is gone; the same version reported
-twice and one's own message refused; and forged reports: a wrong key, and a text and a sender
-changed in the database, which D reads as `not_verified` without a text. B must print nothing
-about reports, and the server's log must hold no reported text, reason or note.
+twice and one's own message refused; and forged reports: a wrong key for an encrypted room
+message and for an encrypted direct message, and a text and a sender changed in the database,
+which D reads as `not_verified` without a text. B must print nothing about reports, and the
+server's log must hold no reported text, reason or note.
 
 ## Measurements
 
@@ -1292,7 +1327,7 @@ fresh process), an encrypted Full history room with 30 members (the time from ad
 until every member read a new message from the member who added it, through `line-times`, and
 the bytes each member received), encrypted voice with 5 participants (join to first decoded
 frame, and the bytes of key rotations) beside an unencrypted room, and the sizes of
-`room_key_envelopes`, `room_key_envelope_wraps` (protocol 40's version 2 wraps) and
+`room_key_envelopes`, `room_key_envelope_wraps` (the wraps, since protocol 40) and
 `direct_messages`. `HAYCHAT_E2EE_MEASURE_RECONNECTS`, `_DMS`,
 `_MEMBERS` and `_VOICE` change the counts, and `HAYCHAT_E2EE_MEASURE_KEEP=DIR` keeps the clients'
 logs.
@@ -1664,7 +1699,7 @@ Timeouts default to 5000 ms and may be at most 600000.
 | `key NAME` | Presses and releases a key. Names (any case): `Return`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp`, `PageDown`, `A`, `C`, `V`, `X`, with optional `Shift+`, `Ctrl+`, `Alt+`, `Gui+`/`Cmd+` prefixes, e.g. `Shift+Return`, `Ctrl+A`. |
 | `screenshot FILE.bmp` | Writes the next frame to FILE as a BMP (SDL has no PNG writer). Convert with `magick FILE.bmp FILE.png`. |
 | `attach-file PATH` | Adds PATH to the composer on screen as if it was picked in the paperclip's open dialog (automation cannot drive a native dialog): its chip appears and its upload starts, or it is a failed chip saying why. See [File Attachments](#file-attachments). While Settings → Keys (or the first-run restore) is shown, PATH is the backup file to restore instead, and so is a `drop-file`. |
-| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. It also answers the next **Export…** in Settings → Keys. |
+| `save-path PATH` | Answers the next **Save…** (a file card's button or its menu entry) with PATH instead of opening the save dialog. The file is written as `PATH.part` and renamed once checked. It also answers the next **Export…** in Settings → Keys and **Export settings…** in Settings → General. |
 | `drop-file PATH` | Pushes an `SDL_EVENT_DROP_FILE` for PATH, as when a file is dragged onto the window: it goes to the composer on screen. |
 | `hold-keys on\|off` | Keeps the server's answers to encryption key fetches back while on, and applies them in order when turned off, so a direct conversation with someone new stays at "Setting up encryption…" and its messages stay queued (#136). Test only: it changes what the window does with an answer, never what is sent. |
 | `video-source camera\|screen SPEC` | The source the window's next camera or screen start opens, as the harness's `video-source` (for example `pattern:640x360@15`): the voice bar's **Camera** then sends a test pattern and no real camera is opened, and **Share screen** skips the monitor picker. Settings → Video's preview uses the camera spec too. See [Video](#video-1). |
@@ -1969,6 +2004,16 @@ wait-text "Click or press Esc for the grid" 5000
 key Escape
 ```
 
+### Settings Files in the Window
+
+The end of Settings → General (#68, `client/view_settings_file.odin`) has `settings-export`
+(**Export settings…**, answered by `save-path`) and `settings-import` (**Import settings…**; use
+`attach-file` or `drop-file` instead while General is shown). The page is longer than the window
+when there are several servers: `scroll 700 400 40` moves to its end. The confirmation takes the
+page's place and starts at its top: the boxes `settings-import-names` and
+`settings-import-servers`, drawn only when the file has such lines, `settings-import-confirm`, which
+does nothing while there is nothing to import, and `settings-import-cancel`.
+
 ### Key Backups in the Window
 
 Settings → Files (#287) is `settings-tab 4`; its checkbox is `settings-photo-details`.
@@ -2139,7 +2184,11 @@ Video she saves a streams-per-room limit one lower (bob must print `video_settin
 then the server's own again (bob prints it too); last she looks at her other room for three
 seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
 then `"paused":false` (V11).
-Step 17 (#84) is the key backup ([Key Backups in the Window](#key-backups-in-the-window)): in
+Step 17 starts with a settings file (#68,
+[Settings Files in the Window](#settings-files-in-the-window)): alice exports hers, which must hold
+no key, and imports another through its confirmation. The change must be in her `config.json` and
+the file's unknown server must not, since its box stays empty. Then comes the key backup (#84,
+[Key Backups in the Window](#key-backups-in-the-window)): in
 Settings → Keys alice is refused a short passphrase, exports a backup, and restores it over her
 own profile through the confirmation, whose button does nothing before its box is ticked;
 `#general` must come back. Then a second window with an empty profile restores the same file from

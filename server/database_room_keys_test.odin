@@ -115,21 +115,20 @@ roomKeysTestStore :: proc(
 	recipients: []int,
 	envelope: []u8,
 	forwarderID := 0,
+	keyIDs: []common.EncryptionKeyID = nil,
 ) -> (
 	outcome: common.RoomKeyEnvelopeOutcome,
 	storedID: int,
 ) {
-	// Protocol 40: the core (envelope) and one made-up wrap per recipient after it, each naming
-	// its recipient in its first 8 bytes and filled with its recipient's low byte.
-	wrapsSize := len(recipients) * common.ENVELOPE_V2_WRAP_SIZE
+	// The core (envelope) and one made-up version 3 wrap per recipient after it, filled with its
+	// recipient's low byte and naming keyIDs, or else each recipient's current key.
+	wrapsSize := len(recipients) * common.ENVELOPE_V3_WRAP_SIZE
 	owned := make([]u8, len(envelope) + wrapsSize)
 	copy(owned, envelope)
 	for userID, index in recipients {
-		wrap := common.envelopeV2Wrap(owned[len(envelope):], index)
-		for &value in wrap {
-			value = u8(userID)
-		}
-		endian.unchecked_put_u64le(wrap[:8], u64(userID))
+		keyID := len(keyIDs) > 0 ? keyIDs[index] : databaseTestCurrentKeyID(conn, userID)
+		wrap := common.envelopeV3Wrap(owned[len(envelope):], index)
+		serverTestWrapV3(wrap, userID, keyID, u8(userID))
 	}
 	ids := make([dynamic]int, 0, len(recipients))
 	append(&ids, ..recipients)
@@ -160,6 +159,38 @@ roomKeysTestStore :: proc(
 	return result.outcome, result.stored.id
 }
 
+// The fetched wrap's position and path lead to the root of the wraps as the sender sent them,
+// which the test takes from the stored leaf hashes.
+@(private = "file")
+roomKeysTestPathCheck :: proc(conn: pg.Conn, envelope: common.RoomKeyEnvelope) {
+	hashesHex := databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"SELECT encode(wrap_hashes, 'hex') FROM room_key_envelopes WHERE id = %d",
+			envelope.id,
+		),
+	)
+	hashes := make([]u8, len(hashesHex) / 2, context.temp_allocator)
+	assert(
+		common.decodeHexIntoBuffer(hashesHex, hashes),
+		fmt.tprintf("expected envelope %d's leaf hashes", envelope.id),
+	)
+	tree: common.EnvelopeTree
+	assert(common.EnvelopeTree_build(&tree, hashes), "expected a tree of the leaf hashes")
+	leaf: [common.ENVELOPE_TREE_HASH_SIZE]u8
+	common.envelopeV3LeafHashes(envelope.wrap, leaf[:])
+	root, pathOK := common.envelopeTreePathRoot(
+		common.EnvelopeTreeHash(leaf),
+		int(envelope.wrapPosition),
+		len(hashes) / common.ENVELOPE_TREE_HASH_SIZE,
+		envelope.wrapPath,
+	)
+	assert(
+		pathOK && root == common.EnvelopeTree_root(&tree),
+		fmt.tprintf("expected envelope %d's wrap to lead to its root", envelope.id),
+	)
+}
+
 // The IDs of the envelopes userID fetches, "id:epoch:sender,…" (":fFORWARDER" after a forward),
 // or "refused".
 @(private = "file")
@@ -187,16 +218,26 @@ roomKeysTestFetch :: proc(conn: pg.Conn, userID, roomID: int, sinceEpoch := 0) -
 		if envelope.forwarderId > 0 {
 			fmt.sbprintf(&builder, ":f%d", envelope.forwarderId)
 		}
-		// Protocol 40 (PQ2): a version 2 row comes with the requester's own wrap only; a
-		// version 1 row (no wraps rows) with none.
-		if len(envelope.wrap) > 0 {
+		// A row comes with the requester's own wrap only: a version 3 one with its position and
+		// path to the root of the envelope's wraps, a version 2 one (":v2") without them. A
+		// version 1 row (":v1", no wraps rows) comes with none.
+		if len(envelope.wrap) == common.ENVELOPE_V3_WRAP_SIZE {
 			assert(
-				len(envelope.wrap) == common.ENVELOPE_V2_WRAP_SIZE &&
-				common.envelopeV2WrapUserID(envelope.wrap) == userID &&
+				common.envelopeV3WrapUserID(envelope.wrap) == userID &&
 				envelope.wrap[100] == u8(userID),
 				fmt.tprintf("expected user %d's own wrap of envelope %d", userID, envelope.id),
 			)
+			roomKeysTestPathCheck(conn, envelope)
+		} else if len(envelope.wrap) == common.ENVELOPE_V2_WRAP_SIZE {
+			assert(
+				common.envelopeV2WrapUserID(envelope.wrap) == userID &&
+				envelope.wrapPosition == 0 &&
+				len(envelope.wrapPath) == 0,
+				fmt.tprintf("expected user %d's own old wrap of %d", userID, envelope.id),
+			)
+			strings.write_string(&builder, ":v2")
 		} else {
+			assert(len(envelope.wrap) == 0, "expected a whole wrap or none")
 			strings.write_string(&builder, ":v1")
 		}
 	}
@@ -830,38 +871,80 @@ roomKeysTestReject :: proc(conn: pg.Conn, userID, envelopeID: int) -> (rejected,
 	return result.rejected, result.deleted
 }
 
-// Stores userID's encryption key with updated_at moved by offset (an SQL interval), so a wrap
-// stored in this transaction reads as made before or after the key.
+// Moves the time of userID's stored encryption key by offset (an SQL interval) from now, so a
+// wrap stored in this transaction reads as made before or after the key. The key stays the same,
+// as when an account signs its keys again.
 @(private = "file")
 roomKeysTestKeyChangedAt :: proc(conn: pg.Conn, userID: int, offset: string) {
-	// The account needs an identity key: that is what gives it a device to store the key of.
 	databaseAdminTestValue(
 		conn,
 		fmt.tprintf(
-			"UPDATE users SET public_key = COALESCE(public_key, sha256(nickname::bytea)) " +
-			"WHERE id = %d RETURNING id::text",
-			userID,
-		),
-	)
-	databaseAdminTestValue(
-		conn,
-		fmt.tprintf(
-			"INSERT INTO user_encryption_keys (device_id, user_id, encryption_public_key, " +
-			"created_at_unix, signature, updated_at) SELECT id, user_id, " +
-			"decode(repeat('11', 32), 'hex'), 1, decode(repeat('22', 64), 'hex'), " +
-			"now() + interval '%s' FROM user_devices WHERE user_id = %d " +
-			"ON CONFLICT (device_id) DO UPDATE SET updated_at = EXCLUDED.updated_at " +
-			"RETURNING user_id::text",
+			"UPDATE user_encryption_keys SET updated_at = now() + interval '%s' " +
+			"WHERE user_id = %d RETURNING user_id::text",
 			offset,
 			userID,
 		),
 	)
 }
 
+// A row as protocol 40 to 48 stored it: version 2 wraps, which name no key.
+@(private = "file")
+roomKeysTestStoreOldWraps :: proc(
+	conn: pg.Conn,
+	roomID, senderID, epoch: int,
+	chainID: common.ChainID,
+	recipients: []int,
+) -> int {
+	chain := chainID
+	chainHex := common.encodeBytesToHex(chain[:])
+	defer delete(chainHex)
+	ids := strings.builder_make(context.temp_allocator)
+	for userID, index in recipients {
+		if index > 0 {
+			strings.write_byte(&ids, ',')
+		}
+		strings.write_int(&ids, userID)
+	}
+	value := databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"INSERT INTO room_key_envelopes (room_id, epoch, sender_user_id, chain_id, " +
+			"recipient_user_ids, envelope) VALUES (%d, %d, %d, decode('%s', 'hex'), " +
+			"ARRAY[%s]::bigint[], decode('020201', 'hex')) RETURNING id::text",
+			roomID,
+			epoch,
+			senderID,
+			chainHex,
+			strings.to_string(ids),
+		),
+	)
+	envelopeID, ok := databaseParseTestInt(value)
+	assert(ok, fmt.tprintf("expected the old envelope stored, got %q", value))
+	for userID in recipients {
+		wrap: [common.ENVELOPE_V2_WRAP_SIZE]u8
+		endian.unchecked_put_u64le(wrap[:8], u64(userID))
+		wrapHex := common.encodeBytesToHex(wrap[:])
+		defer delete(wrapHex)
+		databaseAdminTestValue(
+			conn,
+			fmt.tprintf(
+				"INSERT INTO room_key_envelope_wraps (envelope_id, user_id, wrap) " +
+				"VALUES (%d, %d, decode('%s', 'hex')) RETURNING user_id::text",
+				envelopeID,
+				userID,
+				wrapHex,
+			),
+		)
+	}
+	return envelopeID
+}
+
 // Protocol 34 (#78): a recipient rejects its copy of a forward (the row goes, and the next
 // forward is stored) or of a SenderKey envelope with other wraps (only its ID leaves the
-// wraps); nobody rejects an envelope without a wrap for it or of its own chain; and a wrap
-// stored before the recipient's current encryption key no longer blocks a forward.
+// wraps); nobody rejects an envelope without a wrap for it or of its own chain. Which wraps
+// block a forward: since protocol 49 those that name a current key of the recipient, however
+// often the account signed it again; of older wraps, which name none, those stored since the
+// recipient's current key.
 @(test)
 testRoomKeyRejectAndStaleWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	_ = t
@@ -870,7 +953,7 @@ testRoomKeyRejectAndStaleWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	conn := databaseAdminTestOpen(t, "room_key_rejects")
 	alice := databaseAdminTestUser(conn, "rej-alice")
-	bob := databaseAdminTestUser(conn, "rej-bob")
+	bob := databaseTestAccount(conn, "rej-bob").userID
 	carol := databaseAdminTestUser(conn, "rej-carol")
 	dave := databaseAdminTestUser(conn, "rej-dave")
 	erin := databaseAdminTestUser(conn, "rej-erin")
@@ -950,19 +1033,50 @@ testRoomKeyRejectAndStaleWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	outcome, _ = roomKeysTestStore(conn, full, alice, 2, chain, {bob}, []u8{8, 8, 8}, carol)
 	assert(outcome == .Stored, fmt.tprintf("expected carol's forward to bob, got %v", outcome))
 
-	// A wrap stored before the recipient's current key is not held; one stored after it is.
-	roomKeysTestKeyChangedAt(conn, bob, "-1 hour")
+	// A wrap for bob's current key is held, also after bob signed the same key again.
 	outcome, _ = roomKeysTestStore(conn, full, alice, 2, chain, {bob}, []u8{9, 9, 9}, dave)
 	assert(outcome == .AlreadyHeld, fmt.tprintf("expected bob's current wrap held, got %v",
 		outcome))
 	roomKeysTestKeyChangedAt(conn, bob, "1 hour")
 	outcome, _ = roomKeysTestStore(conn, full, alice, 2, chain, {bob}, []u8{9, 9, 9}, dave)
-	assert(outcome == .Stored, fmt.tprintf("expected a wrap for bob's old key ignored, got %v",
+	assert(outcome == .AlreadyHeld, fmt.tprintf("expected the same key signed again held, got %v",
 		outcome))
-	// And carol, whose key never changed, still holds dave's forward.
+	// Once bob has another key, the wrap for the old one is no longer held: a forward to the new
+	// key is stored, and a forward that still names the old one is refused by name.
+	oldBobKey := databaseTestCurrentKeyID(conn, bob)
+	databaseTestPublishKeys(conn, bob, serverTestKeys())
+	newBobKey := databaseTestCurrentKeyID(conn, bob)
+	assert(newBobKey != oldBobKey, "expected bob's new key to have another name")
+	outcome, _ = roomKeysTestStore(
+		conn,
+		full,
+		alice,
+		2,
+		chain,
+		{bob},
+		[]u8{9, 9, 9},
+		dave,
+		{oldBobKey},
+	)
+	assert(outcome == .OutdatedKeys, fmt.tprintf("expected bob's old key refused, got %v",
+		outcome))
+	outcome, _ = roomKeysTestStore(conn, full, alice, 2, chain, {bob}, []u8{9, 9, 9}, dave)
+	assert(outcome == .Stored, fmt.tprintf("expected a forward to bob's new key stored, got %v",
+		outcome))
+	outcome, _ = roomKeysTestStore(conn, full, alice, 2, chain, {bob}, []u8{9, 9, 9}, carol)
+	assert(outcome == .AlreadyHeld, fmt.tprintf("expected the new key's wrap held, got %v",
+		outcome))
+
+	// Wraps from before protocol 49 name no key, so the times decide.
+	oldChain := common.ChainID(roomKeysTestFill(91))
+	roomKeysTestStoreOldWraps(conn, full, alice, 2, oldChain, {alice, carol})
 	roomKeysTestKeyChangedAt(conn, carol, "-1 hour")
-	outcome, _ = roomKeysTestStore(conn, full, alice, 2, chain, {carol}, []u8{9, 9, 9}, bob)
-	assert(outcome == .AlreadyHeld, fmt.tprintf("expected carol's wrap held, got %v", outcome))
+	outcome, _ = roomKeysTestStore(conn, full, alice, 2, oldChain, {carol}, []u8{9, 9, 9}, bob)
+	assert(outcome == .AlreadyHeld, fmt.tprintf("expected carol's old wrap held, got %v", outcome))
+	roomKeysTestKeyChangedAt(conn, carol, "1 hour")
+	outcome, _ = roomKeysTestStore(conn, full, alice, 2, oldChain, {carol}, []u8{9, 9, 9}, bob)
+	assert(outcome == .Stored, fmt.tprintf("expected carol's stale old wrap ignored, got %v",
+		outcome))
 }
 
 // The user IDs with a wraps row for envelopeID, "id,id" in ID order.
@@ -978,10 +1092,10 @@ roomKeysTestWrapUsers :: proc(conn: pg.Conn, envelopeID: int) -> string {
 	)
 }
 
-// Protocol 40 (migration 22, PQ2): the store keeps the core in room_key_envelopes and one
-// wraps row per recipient, in the same statement; a fetch gives each recipient the core and its
-// own wrap; a reject deletes the rejecting account's wrap (and the row's wraps with the row);
-// a version 1 row stored before protocol 40 comes without a wrap.
+// The store keeps the core in room_key_envelopes and one wraps row per recipient, in the same
+// statement; a fetch gives each recipient the core, its own wrap and that wrap's path; a reject
+// deletes the rejecting account's wrap (and the row's wraps with the row); rows stored before
+// protocol 49 come as they were stored (version 2 without a path, version 1 without a wrap).
 @(test)
 testRoomKeyEnvelopeWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	_ = t
@@ -995,7 +1109,7 @@ testRoomKeyEnvelopeWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	dave := databaseAdminTestUser(conn, "wraps-dave")
 	full := roomKeysTestRoom(conn, "wraps-full", true, {alice, bob, carol})
 	chain := common.ChainID(roomKeysTestFill(70))
-	core := []u8{0x02, 0x02, 0x01, 9, 9, 9}
+	core := []u8{0x03, 0x02, 0x01, 9, 9, 9}
 
 	outcome, distributionID := roomKeysTestStore(
 		conn,
@@ -1012,7 +1126,7 @@ testRoomKeyEnvelopeWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		fmt.tprintf("SELECT encode(envelope, 'hex') FROM room_key_envelopes WHERE id = %d",
 			distributionID),
 	)
-	assert(storedCore == "020201090909", fmt.tprintf("expected only the core, got %q", storedCore))
+	assert(storedCore == "030201090909", fmt.tprintf("expected only the core, got %q", storedCore))
 	users := roomKeysTestWrapUsers(conn, distributionID)
 	expectedUsers := fmt.tprintf("%d,%d,%d", alice, bob, carol)
 	assert(users == expectedUsers, fmt.tprintf("expected %q's wraps, got %q", expectedUsers, users))
@@ -1059,12 +1173,28 @@ testRoomKeyEnvelopeWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 			carol,
 		),
 	)
+	versionTwo := roomKeysTestStoreOldWraps(
+		conn,
+		full,
+		alice,
+		1,
+		common.ChainID(roomKeysTestFill(72)),
+		{alice, carol},
+	)
 	got := roomKeysTestFetch(conn, carol, full)
-	expected := fmt.tprintf("%d:2:%d,%s:1:%d:v1", distributionID, alice, versionOne, alice)
+	expected := fmt.tprintf(
+		"%d:2:%d,%s:1:%d:v1,%d:1:%d:v2",
+		distributionID,
+		alice,
+		versionOne,
+		alice,
+		versionTwo,
+		alice,
+	)
 	assert(got == expected, fmt.tprintf("expected %q, got %q", expected, got))
 
 	// A store whose wraps do not match its recipients stores nothing.
-	owned := make([]u8, len(core) + common.ENVELOPE_V2_WRAP_SIZE)
+	owned := make([]u8, len(core) + common.ENVELOPE_V3_WRAP_SIZE)
 	copy(owned, core)
 	ids := make([dynamic]int, 0, 2)
 	append(&ids, alice, carol)
@@ -1165,15 +1295,6 @@ testEnvelopeV2MigrationKeepsItsShape :: proc(t: ^testing.T) {
 			fmt.tprintf("expected migration 22 to contain %q", required),
 		)
 	}
-	// The store statement cuts the wraps at the wrap size.
-	assert(
-		strings.contains(
-			DATABASE_STORE_ROOM_KEY_ENVELOPE_SQL,
-			fmt.tprintf("* %d + 1)::int FOR %d", common.ENVELOPE_V2_WRAP_SIZE,
-				common.ENVELOPE_V2_WRAP_SIZE),
-		),
-		"expected the store to cut wraps at ENVELOPE_V2_WRAP_SIZE",
-	)
 	assert(
 		strings.contains(DATABASE_SCHEMA_VALIDATION_SQL, "room_key_envelope_wraps table") &&
 		strings.contains(DATABASE_SCHEMA_VALIDATION_SQL, "envelope v2 size checks"),

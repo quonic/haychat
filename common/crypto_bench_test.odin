@@ -60,7 +60,7 @@ CryptoBenchFixture :: struct {
 	identityPrivate: [CRYPTO_BENCH_MAX_WRAPS + 1]IdentityPrivateKeyBytes,
 	identityPublic:  [CRYPTO_BENCH_MAX_WRAPS + 1]IdentityPublicKeyBytes,
 	encryption:      [CRYPTO_BENCH_MAX_WRAPS + 1]EncryptionKeyPair,
-	// Envelope recipients: v2 with each account's ML-KEM key (kem), v1 without.
+	// Envelope recipients: v2 and v3 with each account's ML-KEM key (kem), v1 without.
 	recipients:      [CRYPTO_BENCH_MAX_WRAPS + 1]EnvelopeRecipient,
 	recipientsV1:    [CRYPTO_BENCH_MAX_WRAPS + 1]EnvelopeRecipient,
 	// Each account's ML-KEM-768 key from kemSeeds, as the client keeps it (heap, about 1 MB).
@@ -73,9 +73,9 @@ CryptoBenchFixture :: struct {
 	envelope:        [SEALED_ENVELOPE_MAX_BYTES]u8,
 	plaintext:       [SEALED_ENVELOPE_MAX_BYTES]u8,
 	// A direct message history page: envelopes between accounts 1 and 2, alternately sent by
-	// each, opened by account 2; the v1 page, then the same messages sealed v2.
+	// each, opened by account 2; the v1 page, then the same messages sealed v2 and v3.
 	history:         [][SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8,
-	historyLength:   [2 * CRYPTO_BENCH_HISTORY_PAGE]int,
+	historyLength:   [3 * CRYPTO_BENCH_HISTORY_PAGE]int,
 	historyAAD:      [CRYPTO_BENCH_HISTORY_PAGE]DirectMessageAADFields,
 }
 
@@ -98,56 +98,81 @@ CRYPTO_BENCH_ROWS := [?]CryptoBenchRow {
 	{"bundle", "verify", "v2", 0, 2000, cryptoBenchBundleVerify, 0, 0},
 	{"bundle", "ML-KEM key from seed", "v2", 0, 2000, cryptoBenchKEMFromSeed, 0, 0},
 	{"bundle", "pin ML-KEM key", "v2", 0, 2000, cryptoBenchKEMPin, 0, 0},
-	// Protocol 40 (#247): every envelope row in both layouts. A v2 SenderKey, RoomKeyForward or
-	// VoiceKey open reads one core and one wrap, which its bytes count (split delivery, PQ2).
+	// Protocol 40 (#247) and 49 (#85): every envelope row in all three layouts. A v2 or v3
+	// SenderKey, RoomKeyForward or VoiceKey open reads one core and one wrap (v3 also the wrap's
+	// path), which its bytes count (split delivery, PQ2).
 	{"envelope DirectMessage", "seal", "v1", 2, 2000, cryptoBenchDirectSeal, 0, 0},
 	{"envelope DirectMessage", "seal", "v2", 2, 2000, cryptoBenchDirectSeal, 0, 0},
+	{"envelope DirectMessage", "seal", "v3", 2, 2000, cryptoBenchDirectSeal, 0, 0},
 	{"envelope DirectMessage", "open", "v1", 2, 2000, cryptoBenchDirectOpen, 0, 0},
 	{"envelope DirectMessage", "open", "v2", 2, 2000, cryptoBenchDirectOpen, 0, 0},
+	{"envelope DirectMessage", "open", "v3", 2, 2000, cryptoBenchDirectOpen, 0, 0},
 	{"envelope DirectMessage", "server check", "v1", 2, 2000, cryptoBenchDirectCheck, 0, 0},
 	{"envelope DirectMessage", "server check", "v2", 2, 2000, cryptoBenchDirectCheck, 0, 0},
+	{"envelope DirectMessage", "server check", "v3", 2, 2000, cryptoBenchDirectCheck, 0, 0},
 	{"envelope SenderKey", "seal", "v1", 2, 1000, cryptoBenchSenderKeySeal, 0, 0},
 	{"envelope SenderKey", "seal", "v2", 2, 1000, cryptoBenchSenderKeySeal, 0, 0},
+	{"envelope SenderKey", "seal", "v3", 2, 1000, cryptoBenchSenderKeySeal, 0, 0},
 	{"envelope SenderKey", "seal", "v1", 10, 500, cryptoBenchSenderKeySeal, 0, 0},
 	{"envelope SenderKey", "seal", "v2", 10, 500, cryptoBenchSenderKeySeal, 0, 0},
+	{"envelope SenderKey", "seal", "v3", 10, 500, cryptoBenchSenderKeySeal, 0, 0},
 	{"envelope SenderKey", "seal", "v1", 50, 200, cryptoBenchSenderKeySeal, 0, 0},
 	{"envelope SenderKey", "seal", "v2", 50, 200, cryptoBenchSenderKeySeal, 0, 0},
+	{"envelope SenderKey", "seal", "v3", 50, 200, cryptoBenchSenderKeySeal, 0, 0},
 	{"envelope SenderKey", "seal", "v1", 100, 100, cryptoBenchSenderKeySeal, 0, 0},
 	{"envelope SenderKey", "seal", "v2", 100, 100, cryptoBenchSenderKeySeal, 0, 0},
+	{"envelope SenderKey", "seal", "v3", 100, 100, cryptoBenchSenderKeySeal, 0, 0},
 	{"envelope SenderKey", "open", "v1", 2, 2000, cryptoBenchSenderKeyOpen, 0, 0},
 	{"envelope SenderKey", "open", "v2", 2, 2000, cryptoBenchSenderKeyOpen, 0, 0},
+	{"envelope SenderKey", "open", "v3", 2, 2000, cryptoBenchSenderKeyOpen, 0, 0},
 	{"envelope SenderKey", "open", "v1", 10, 2000, cryptoBenchSenderKeyOpen, 0, 0},
 	{"envelope SenderKey", "open", "v2", 10, 2000, cryptoBenchSenderKeyOpen, 0, 0},
+	{"envelope SenderKey", "open", "v3", 10, 2000, cryptoBenchSenderKeyOpen, 0, 0},
 	{"envelope SenderKey", "open", "v1", 50, 2000, cryptoBenchSenderKeyOpen, 0, 0},
 	{"envelope SenderKey", "open", "v2", 50, 2000, cryptoBenchSenderKeyOpen, 0, 0},
+	{"envelope SenderKey", "open", "v3", 50, 2000, cryptoBenchSenderKeyOpen, 0, 0},
 	{"envelope SenderKey", "open", "v1", 100, 2000, cryptoBenchSenderKeyOpen, 0, 0},
 	{"envelope SenderKey", "open", "v2", 100, 2000, cryptoBenchSenderKeyOpen, 0, 0},
+	{"envelope SenderKey", "open", "v3", 100, 2000, cryptoBenchSenderKeyOpen, 0, 0},
 	{"envelope SenderKey", "server check", "v1", 100, 2000, cryptoBenchSenderKeyCheck, 0, 0},
 	{"envelope SenderKey", "server check", "v2", 100, 2000, cryptoBenchSenderKeyCheck, 0, 0},
+	{"envelope SenderKey", "server check", "v3", 100, 2000, cryptoBenchSenderKeyCheck, 0, 0},
 	{"envelope RoomKeyForward", "seal", "v1", 1, 2000, cryptoBenchForwardSeal, 0, 0},
 	{"envelope RoomKeyForward", "seal", "v2", 1, 2000, cryptoBenchForwardSeal, 0, 0},
+	{"envelope RoomKeyForward", "seal", "v3", 1, 2000, cryptoBenchForwardSeal, 0, 0},
 	{"envelope RoomKeyForward", "open", "v1", 1, 2000, cryptoBenchForwardOpen, 0, 0},
 	{"envelope RoomKeyForward", "open", "v2", 1, 2000, cryptoBenchForwardOpen, 0, 0},
+	{"envelope RoomKeyForward", "open", "v3", 1, 2000, cryptoBenchForwardOpen, 0, 0},
 	{"envelope VoiceKey", "seal", "v1", 2, 1000, cryptoBenchVoiceKeySeal, 0, 0},
 	{"envelope VoiceKey", "seal", "v2", 2, 1000, cryptoBenchVoiceKeySeal, 0, 0},
+	{"envelope VoiceKey", "seal", "v3", 2, 1000, cryptoBenchVoiceKeySeal, 0, 0},
 	{"envelope VoiceKey", "seal", "v1", 10, 500, cryptoBenchVoiceKeySeal, 0, 0},
 	{"envelope VoiceKey", "seal", "v2", 10, 500, cryptoBenchVoiceKeySeal, 0, 0},
+	{"envelope VoiceKey", "seal", "v3", 10, 500, cryptoBenchVoiceKeySeal, 0, 0},
 	{"envelope VoiceKey", "seal", "v1", 50, 200, cryptoBenchVoiceKeySeal, 0, 0},
 	{"envelope VoiceKey", "seal", "v2", 50, 200, cryptoBenchVoiceKeySeal, 0, 0},
+	{"envelope VoiceKey", "seal", "v3", 50, 200, cryptoBenchVoiceKeySeal, 0, 0},
 	{"envelope VoiceKey", "seal", "v1", 100, 100, cryptoBenchVoiceKeySeal, 0, 0},
 	{"envelope VoiceKey", "seal", "v2", 100, 100, cryptoBenchVoiceKeySeal, 0, 0},
+	{"envelope VoiceKey", "seal", "v3", 100, 100, cryptoBenchVoiceKeySeal, 0, 0},
 	{"envelope VoiceKey", "open", "v1", 2, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
 	{"envelope VoiceKey", "open", "v2", 2, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
+	{"envelope VoiceKey", "open", "v3", 2, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
 	{"envelope VoiceKey", "open", "v1", 10, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
 	{"envelope VoiceKey", "open", "v2", 10, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
+	{"envelope VoiceKey", "open", "v3", 10, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
 	{"envelope VoiceKey", "open", "v1", 50, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
 	{"envelope VoiceKey", "open", "v2", 50, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
+	{"envelope VoiceKey", "open", "v3", 50, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
 	{"envelope VoiceKey", "open", "v1", 100, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
 	{"envelope VoiceKey", "open", "v2", 100, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
+	{"envelope VoiceKey", "open", "v3", 100, 2000, cryptoBenchVoiceKeyOpen, 0, 0},
 	{"envelope VoiceKey", "server check", "v1", 100, 2000, cryptoBenchVoiceKeyCheck, 0, 0},
 	{"envelope VoiceKey", "server check", "v2", 100, 2000, cryptoBenchVoiceKeyCheck, 0, 0},
+	{"envelope VoiceKey", "server check", "v3", 100, 2000, cryptoBenchVoiceKeyCheck, 0, 0},
 	{"history", "open 50 direct messages", "v1", 2, 100, cryptoBenchHistoryOpen, 0, 0},
 	{"history", "open 50 direct messages", "v2", 2, 100, cryptoBenchHistoryOpen, 0, 0},
+	{"history", "open 50 direct messages", "v3", 2, 100, cryptoBenchHistoryOpen, 0, 0},
 }
 
 @(test)
@@ -228,27 +253,23 @@ cryptoBenchFixtureInit :: proc(fixture: ^CryptoBenchFixture) {
 	}
 	fixture.history = make(
 		[][SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8,
-		2 * CRYPTO_BENCH_HISTORY_PAGE,
+		3 * CRYPTO_BENCH_HISTORY_PAGE,
 	)
 	for index in 0 ..< CRYPTO_BENCH_HISTORY_PAGE {
 		sender := index % 2
 		fields := cryptoBenchDirectFields(fixture, sender, 1 - sender, u8(index))
 		fixture.historyAAD[index] = fields
-		fixture.historyLength[index] = cryptoBenchDirectSealV1(
-			fixture,
-			sender,
-			1 - sender,
-			fields,
-			fixture.history[index][:],
-		)
-		v2 := CRYPTO_BENCH_HISTORY_PAGE + index
-		fixture.historyLength[v2] = cryptoBenchDirectSealV2(
-			fixture,
-			sender,
-			1 - sender,
-			fields,
-			fixture.history[v2][:],
-		)
+		for layout in 1 ..= 3 {
+			slot := (layout - 1) * CRYPTO_BENCH_HISTORY_PAGE + index
+			fixture.historyLength[slot] = cryptoBenchDirectSealAs(
+				fixture,
+				layout,
+				sender,
+				1 - sender,
+				fields,
+				fixture.history[slot][:],
+			)
+		}
 	}
 }
 
@@ -760,109 +781,122 @@ cryptoBenchKEMPin :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
 
 // ── Envelopes ─────────────────────────────────────────────────────
 //
-// Every envelope row runs in both layouts. "v1" seals through sealEnvelope directly (no client
-// seals it since protocol 40, but openEnvelope opens it forever); "v2" through the procedures
-// the client calls. A v2 SenderKey or VoiceKey open is what a room member downloads and opens:
-// the core and its own wrap (split delivery, PQ2), and its bytes are that download; a v1 open
-// reads the whole envelope.
+// Every envelope row runs in all three layouts. "v1" and "v2" seal through sealEnvelope and
+// sealEnvelopeV2 directly (no client seals them since protocol 40 and 49, but openEnvelope opens
+// them forever); "v3" through the procedures the client calls. A v2 or v3 SenderKey or VoiceKey
+// open is what a room member downloads and opens: the core and its own wrap, in v3 with its path
+// (split delivery, PQ2), and its bytes are that download; a v1 open reads the whole envelope.
 
 @(private = "file")
-cryptoBenchIsV2 :: proc(row: ^CryptoBenchRow) -> bool {
-	return row.version == "v2"
+cryptoBenchLayout :: proc(row: ^CryptoBenchRow) -> int {
+	switch row.version {
+	case "v1":
+		return 1
+	case "v2":
+		return 2
+	case "v3":
+		return 3
+	}
+	panic("expected an envelope row of version v1, v2 or v3")
 }
 
+// An envelope of version 1 or 2, signed by account 1, for the accounts first + 1 ..= last.
 @(private = "file")
-cryptoBenchSealV1 :: proc(
+cryptoBenchSealOlder :: proc(
 	fixture: ^CryptoBenchFixture,
+	layout: int,
 	kind: EnvelopeKind,
 	aad: []u8,
 	plaintext: []u8,
-	recipients: []EnvelopeRecipient,
-	signer: IdentityPrivateKeyBytes,
+	first, last: int,
 ) -> int {
-	n, err := sealEnvelope(kind, aad, plaintext, recipients, signer, fixture.envelope[:])
-	assert(err == .None, fmt.tprintf("expected a v1 %v envelope, got %v", kind, err))
+	n: int
+	err: E2EEError
+	signer := fixture.identityPrivate[0]
+	if layout == 1 {
+		recipients := fixture.recipientsV1[first:last]
+		n, err = sealEnvelope(kind, aad, plaintext, recipients, signer, fixture.envelope[:])
+	} else {
+		recipients := fixture.recipients[first:last]
+		n, err = sealEnvelopeV2(kind, aad, plaintext, recipients, signer, fixture.envelope[:])
+	}
+	assert(err == .None, fmt.tprintf("expected a v%d %v envelope, got %v", layout, kind, err))
 	return n
 }
 
-// A version 1 direct message envelope from sender + 1 to recipient + 1 into dst.
+// A direct message envelope of the given version from sender + 1 to recipient + 1 into dst.
 @(private = "file")
-cryptoBenchDirectSealV1 :: proc(
+cryptoBenchDirectSealAs :: proc(
 	fixture: ^CryptoBenchFixture,
+	layout: int,
 	sender, recipient: int,
 	fields: DirectMessageAADFields,
 	dst: []u8,
 ) -> int {
-	plaintext: [DIRECT_MESSAGE_PLAINTEXT_MAX_SIZE]u8
-	length, ok := encodeSealedMessagePlaintext(CRYPTO_BENCH_MESSAGE, nil, plaintext[:])
+	n: int
+	err: E2EEError
+	if layout == 3 {
+		n, err = sealDirectMessage(
+			fields,
+			CRYPTO_BENCH_MESSAGE,
+			fixture.encryption[sender].publicKey,
+			&fixture.kem[sender].encapsulation,
+			fixture.encryption[recipient].publicKey,
+			&fixture.kem[recipient].encapsulation,
+			fixture.identityPrivate[sender],
+			dst,
+		)
+		assert(err == .None, fmt.tprintf("expected a direct message envelope, got %v", err))
+		return n
+	}
+	buffer: [DIRECT_MESSAGE_PLAINTEXT_MAX_SIZE]u8
+	length, ok := encodeSealedMessagePlaintext(CRYPTO_BENCH_MESSAGE, nil, buffer[:])
 	assert(ok, "expected the message plaintext to encode")
+	plaintext := buffer[:length]
 	aad := makeDirectMessageAAD(fields)
-	recipients := [2]EnvelopeRecipient {
-		{sender + 1, fixture.encryption[sender].publicKey, nil},
-		{recipient + 1, fixture.encryption[recipient].publicKey, nil},
+	signer := fixture.identityPrivate[sender]
+	if layout == 1 {
+		recipients := [2]EnvelopeRecipient {
+			fixture.recipientsV1[sender],
+			fixture.recipientsV1[recipient],
+		}
+		n, err = sealEnvelope(.DirectMessage, aad[:], plaintext, recipients[:], signer, dst)
+	} else {
+		recipients := [2]EnvelopeRecipient {
+			fixture.recipients[sender],
+			fixture.recipients[recipient],
+		}
+		n, err = sealEnvelopeV2(.DirectMessage, aad[:], plaintext, recipients[:], signer, dst)
 	}
-	n, err := sealEnvelope(
-		.DirectMessage,
-		aad[:],
-		plaintext[:length],
-		recipients[:],
-		fixture.identityPrivate[sender],
-		dst,
-	)
-	assert(err == .None, fmt.tprintf("expected a v1 direct message envelope, got %v", err))
-	return n
-}
-
-// A version 2 direct message envelope from sender + 1 to recipient + 1 into dst.
-@(private = "file")
-cryptoBenchDirectSealV2 :: proc(
-	fixture: ^CryptoBenchFixture,
-	sender, recipient: int,
-	fields: DirectMessageAADFields,
-	dst: []u8,
-) -> int {
-	n, err := sealDirectMessage(
-		fields,
-		CRYPTO_BENCH_MESSAGE,
-		fixture.encryption[sender].publicKey,
-		&fixture.kem[sender].encapsulation,
-		fixture.encryption[recipient].publicKey,
-		&fixture.kem[recipient].encapsulation,
-		fixture.identityPrivate[sender],
-		dst,
-	)
-	assert(err == .None, fmt.tprintf("expected a direct message envelope, got %v", err))
+	assert(err == .None, fmt.tprintf("expected a v%d direct message, got %v", layout, err))
 	return n
 }
 
 @(private = "file")
-cryptoBenchDirectSealOnce :: proc(fixture: ^CryptoBenchFixture, v2: bool) -> int {
+cryptoBenchDirectSealOnce :: proc(fixture: ^CryptoBenchFixture, layout: int) -> int {
 	fields := cryptoBenchDirectFields(fixture, 0, 1, 0)
-	if v2 {
-		return cryptoBenchDirectSealV2(fixture, 0, 1, fields, fixture.envelope[:])
-	}
-	return cryptoBenchDirectSealV1(fixture, 0, 1, fields, fixture.envelope[:])
+	return cryptoBenchDirectSealAs(fixture, layout, 0, 1, fields, fixture.envelope[:])
 }
 
 @(private = "file")
 cryptoBenchDirectSeal :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
+	layout := cryptoBenchLayout(row)
 	n := 0
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		n = cryptoBenchDirectSealOnce(fixture, v2)
+		n = cryptoBenchDirectSealOnce(fixture, layout)
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		n = cryptoBenchDirectSealOnce(fixture, v2)
+		n = cryptoBenchDirectSealOnce(fixture, layout)
 	}
 	cryptoBenchFinish(row, time.tick_since(started), n)
 }
 
 // The recipient opens it (the second wrap) and decodes the plaintext, as a live message. Direct
-// messages are stored and delivered whole in both layouts.
+// messages are stored and delivered whole in every layout.
 @(private = "file")
 cryptoBenchDirectOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	n := cryptoBenchDirectSealOnce(fixture, cryptoBenchIsV2(row))
+	n := cryptoBenchDirectSealOnce(fixture, cryptoBenchLayout(row))
 	fields := cryptoBenchDirectFields(fixture, 0, 1, 0)
 	for _ in 0 ..< cryptoBenchWarmup(row) {
 		opened, err := openDirectMessage(
@@ -891,10 +925,10 @@ cryptoBenchDirectOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow
 }
 
 // The server's check of a ClientSealedDirectMessage (structure, signature, wraps; v2 also the
-// directory's digests).
+// directory's digests, v3 the tree's root).
 @(private = "file")
 cryptoBenchDirectCheck :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	n := cryptoBenchDirectSealOnce(fixture, cryptoBenchIsV2(row))
+	n := cryptoBenchDirectSealOnce(fixture, cryptoBenchLayout(row))
 	fields := cryptoBenchDirectFields(fixture, 0, 1, 0)
 	for _ in 0 ..< cryptoBenchWarmup(row) {
 		_ = verifyDirectMessageEnvelope(fixture.envelope[:n], fields)
@@ -910,11 +944,11 @@ cryptoBenchDirectCheck :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRo
 // A SenderKey envelope to `wraps` members, the sender (account 1) first as the client seals
 // them (every member of the epoch, itself included).
 @(private = "file")
-cryptoBenchSenderKeySealOnce :: proc(fixture: ^CryptoBenchFixture, wraps: int, v2: bool) -> int {
+cryptoBenchSenderKeySealOnce :: proc(fixture: ^CryptoBenchFixture, wraps: int, layout: int) -> int {
 	chainKey: ChainKey
 	chainKey[0] = 1
 	fields := cryptoBenchRoomKeyFields(fixture)
-	if !v2 {
+	if layout != 3 {
 		plaintext: [SENDER_KEY_DISTRIBUTION_SIZE]u8
 		_, err := encodeSenderKeyDistribution(
 			SenderKeyDistribution {
@@ -928,13 +962,14 @@ cryptoBenchSenderKeySealOnce :: proc(fixture: ^CryptoBenchFixture, wraps: int, v
 		)
 		assert(err == .None, "expected the distribution to encode")
 		aad := makeRoomKeyAAD(fields)
-		return cryptoBenchSealV1(
+		return cryptoBenchSealOlder(
 			fixture,
+			layout,
 			.SenderKey,
 			aad[:],
 			plaintext[:],
-			fixture.recipientsV1[:wraps],
-			fixture.identityPrivate[0],
+			0,
+			wraps,
 		)
 	}
 	n, err := sealSenderKeyDistribution(
@@ -951,48 +986,65 @@ cryptoBenchSenderKeySealOnce :: proc(fixture: ^CryptoBenchFixture, wraps: int, v
 
 @(private = "file")
 cryptoBenchSenderKeySeal :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
+	layout := cryptoBenchLayout(row)
 	n := 0
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		n = cryptoBenchSenderKeySealOnce(fixture, row.wraps, v2)
+		n = cryptoBenchSenderKeySealOnce(fixture, row.wraps, layout)
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		n = cryptoBenchSenderKeySealOnce(fixture, row.wraps, v2)
+		n = cryptoBenchSenderKeySealOnce(fixture, row.wraps, layout)
 	}
 	cryptoBenchFinish(row, time.tick_since(started), n)
 }
 
 // What account index + 1 downloads of the envelope in fixture.envelope[:n]: v1 the whole
-// envelope, v2 the core and its own wrap, as the server splits them (PQ2).
+// envelope, v2 the core and its own wrap, v3 also the wrap's path, as the server splits them
+// (PQ2). The path is allocated with the temporary allocator.
 @(private = "file")
 cryptoBenchRecipientView :: proc(
 	fixture: ^CryptoBenchFixture,
 	n: int,
 	index: int,
-	v2: bool,
+	layout: int,
 ) -> (
 	data: []u8,
-	wrap: []u8,
+	own: EnvelopeRecipientWrap,
 ) {
-	if !v2 {
-		return fixture.envelope[:n], nil
+	switch layout {
+	case 1:
+		return fixture.envelope[:n], {}
+	case 2:
+		envelope, wraps, err := checkEnvelopeV2Structure(fixture.envelope[:n])
+		assert(err == .None, fmt.tprintf("expected a v2 envelope, got %v", err))
+		position, found := SealedEnvelope_recipientIndex(envelope, index + 1)
+		assert(found, "expected a wrap for the recipient")
+		return envelope.core, {wrap = envelopeV2Wrap(wraps, position)}
 	}
-	envelope, wraps, err := checkEnvelopeV2Structure(fixture.envelope[:n])
-	assert(err == .None, fmt.tprintf("expected a v2 envelope, got %v", err))
-	position, found := SealedEnvelope_recipientIndex(envelope, index + 1)
-	assert(found, "expected a wrap for the recipient")
-	return envelope.core, envelopeV2Wrap(wraps, position)
+	envelope, err := checkEnvelopeV3Structure(fixture.envelope[:n])
+	assert(err == .None, fmt.tprintf("expected a v3 envelope, got %v", err))
+	leaves := make([]u8, envelope.wrapCount * ENVELOPE_TREE_HASH_SIZE, context.temp_allocator)
+	envelopeV3LeafHashes(envelope.wraps, leaves)
+	tree := new(EnvelopeTree, context.temp_allocator)
+	assert(EnvelopeTree_build(tree, leaves), "expected a tree over the wraps")
+	path := new([ENVELOPE_V3_PATH_MAX_BYTES]u8, context.temp_allocator)
+	for position in 0 ..< envelope.wrapCount {
+		wrap := envelopeV3Wrap(envelope.wraps, position)
+		if envelopeV3WrapUserID(wrap) == index + 1 {
+			return envelope.core, {wrap, position, EnvelopeTree_path(tree, position, path)}
+		}
+	}
+	panic("expected a wrap for the recipient")
 }
 
 // Opened by the last recipient, whose wrap is found last.
 @(private = "file")
 cryptoBenchSenderKeyOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
-	n := cryptoBenchSenderKeySealOnce(fixture, row.wraps, v2)
+	layout := cryptoBenchLayout(row)
+	n := cryptoBenchSenderKeySealOnce(fixture, row.wraps, layout)
 	last := row.wraps - 1
 	fields := cryptoBenchRoomKeyFields(fixture)
-	data, wrap := cryptoBenchRecipientView(fixture, n, last, v2)
+	data, own := cryptoBenchRecipientView(fixture, n, last, layout)
 	for _ in 0 ..< cryptoBenchWarmup(row) {
 		_, _ = openSenderKeyDistribution(
 			data,
@@ -1000,7 +1052,7 @@ cryptoBenchSenderKeyOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBench
 			fixture.identityPublic[0],
 			last + 1,
 			fixture.encryption[last],
-			wrap,
+			own,
 			&fixture.kem[last].decapsulation,
 		)
 	}
@@ -1012,28 +1064,28 @@ cryptoBenchSenderKeyOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBench
 			fixture.identityPublic[0],
 			last + 1,
 			fixture.encryption[last],
-			wrap,
+			own,
 			&fixture.kem[last].decapsulation,
 		)
 		assert(err == .None, fmt.tprintf("expected the SenderKey envelope to open, got %v", err))
 	}
-	cryptoBenchFinish(row, time.tick_since(started), len(data) + len(wrap))
+	cryptoBenchFinish(row, time.tick_since(started), len(data) + len(own.wrap) + len(own.path))
 }
 
 // The server's check of a ClientRoomKeyEnvelope: structure (v2: every wrap against the
-// directory) and the signature.
+// directory, v3: the root over all wraps) and the signature.
 @(private = "file")
 cryptoBenchSenderKeyCheck :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
-	n := cryptoBenchSenderKeySealOnce(fixture, row.wraps, v2)
+	layout := cryptoBenchLayout(row)
+	n := cryptoBenchSenderKeySealOnce(fixture, row.wraps, layout)
 	aad := makeRoomKeyAAD(cryptoBenchRoomKeyFields(fixture))
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		envelope, _ := cryptoBenchServerDecode(fixture.envelope[:n], v2)
+		envelope, _ := cryptoBenchServerDecode(fixture.envelope[:n], layout)
 		_ = verifySealedEnvelopeSignature(envelope, aad[:], fixture.identityPublic[0])
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		envelope, err := cryptoBenchServerDecode(fixture.envelope[:n], v2)
+		envelope, err := cryptoBenchServerDecode(fixture.envelope[:n], layout)
 		assert(err == .None, fmt.tprintf("expected the envelope to decode, got %v", err))
 		err = verifySealedEnvelopeSignature(envelope, aad[:], fixture.identityPublic[0])
 		assert(err == .None, fmt.tprintf("expected the signature to verify, got %v", err))
@@ -1041,22 +1093,25 @@ cryptoBenchSenderKeyCheck :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenc
 	cryptoBenchFinish(row, time.tick_since(started), n)
 }
 
-// How the server decodes an uploaded envelope: v2 through the structure check.
+// How the server decodes an uploaded envelope: v2 and v3 through the structure check.
 @(private = "file")
-cryptoBenchServerDecode :: proc(data: []u8, v2: bool) -> (SealedEnvelope, E2EEError) {
-	if v2 {
+cryptoBenchServerDecode :: proc(data: []u8, layout: int) -> (SealedEnvelope, E2EEError) {
+	switch layout {
+	case 1:
+		return decodeSealedEnvelope(data)
+	case 2:
 		envelope, _, err := checkEnvelopeV2Structure(data)
 		return envelope, err
 	}
-	return decodeSealedEnvelope(data)
+	return checkEnvelopeV3Structure(data)
 }
 
 @(private = "file")
-cryptoBenchForwardSealOnce :: proc(fixture: ^CryptoBenchFixture, v2: bool) -> int {
+cryptoBenchForwardSealOnce :: proc(fixture: ^CryptoBenchFixture, layout: int) -> int {
 	chainKey: ChainKey
 	chainKey[0] = 2
 	fields := cryptoBenchForwardFields(fixture)
-	if !v2 {
+	if layout != 3 {
 		plaintext: [SENDER_KEY_DISTRIBUTION_SIZE]u8
 		_, err := encodeSenderKeyDistribution(
 			SenderKeyDistribution {
@@ -1070,13 +1125,14 @@ cryptoBenchForwardSealOnce :: proc(fixture: ^CryptoBenchFixture, v2: bool) -> in
 		)
 		assert(err == .None, "expected the distribution to encode")
 		aad := makeRoomKeyForwardAAD(fields)
-		return cryptoBenchSealV1(
+		return cryptoBenchSealOlder(
 			fixture,
+			layout,
 			.RoomKeyForward,
 			aad[:],
 			plaintext[:],
-			fixture.recipientsV1[1:2],
-			fixture.identityPrivate[0],
+			1,
+			2,
 		)
 	}
 	n, err := sealRoomKeyForward(
@@ -1094,31 +1150,31 @@ cryptoBenchForwardSealOnce :: proc(fixture: ^CryptoBenchFixture, v2: bool) -> in
 
 @(private = "file")
 cryptoBenchForwardSeal :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
+	layout := cryptoBenchLayout(row)
 	n := 0
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		n = cryptoBenchForwardSealOnce(fixture, v2)
+		n = cryptoBenchForwardSealOnce(fixture, layout)
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		n = cryptoBenchForwardSealOnce(fixture, v2)
+		n = cryptoBenchForwardSealOnce(fixture, layout)
 	}
 	cryptoBenchFinish(row, time.tick_since(started), n)
 }
 
 @(private = "file")
 cryptoBenchForwardOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
-	n := cryptoBenchForwardSealOnce(fixture, v2)
+	layout := cryptoBenchLayout(row)
+	n := cryptoBenchForwardSealOnce(fixture, layout)
 	fields := cryptoBenchForwardFields(fixture)
-	data, wrap := cryptoBenchRecipientView(fixture, n, 1, v2)
+	data, own := cryptoBenchRecipientView(fixture, n, 1, layout)
 	for _ in 0 ..< cryptoBenchWarmup(row) {
 		_, _ = openRoomKeyForward(
 			data,
 			fields,
 			fixture.identityPublic[0],
 			fixture.encryption[1],
-			wrap,
+			own,
 			&fixture.kem[1].decapsulation,
 		)
 	}
@@ -1129,30 +1185,31 @@ cryptoBenchForwardOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRo
 			fields,
 			fixture.identityPublic[0],
 			fixture.encryption[1],
-			wrap,
+			own,
 			&fixture.kem[1].decapsulation,
 		)
 		assert(err == .None, fmt.tprintf("expected the forward to open, got %v", err))
 	}
-	cryptoBenchFinish(row, time.tick_since(started), len(data) + len(wrap))
+	cryptoBenchFinish(row, time.tick_since(started), len(data) + len(own.wrap) + len(own.path))
 }
 
 // A VoiceKey envelope from account 1 to `wraps` other members (accounts 2..).
 @(private = "file")
-cryptoBenchVoiceKeySealOnce :: proc(fixture: ^CryptoBenchFixture, wraps: int, v2: bool) -> int {
+cryptoBenchVoiceKeySealOnce :: proc(fixture: ^CryptoBenchFixture, wraps: int, layout: int) -> int {
 	voiceKey: VoiceKey
 	voiceKey[0] = 3
 	fields := cryptoBenchVoiceKeyFields(fixture)
-	if !v2 {
+	if layout != 3 {
 		plaintext := encodeVoiceKeyPlaintext(fields, voiceKey)
 		aad := makeVoiceKeyAAD(fields)
-		return cryptoBenchSealV1(
+		return cryptoBenchSealOlder(
 			fixture,
+			layout,
 			.VoiceKey,
 			aad[:],
 			plaintext[:],
-			fixture.recipientsV1[1:wraps + 1],
-			fixture.identityPrivate[0],
+			1,
+			wraps + 1,
 		)
 	}
 	n, err := sealVoiceKey(
@@ -1168,65 +1225,85 @@ cryptoBenchVoiceKeySealOnce :: proc(fixture: ^CryptoBenchFixture, wraps: int, v2
 
 @(private = "file")
 cryptoBenchVoiceKeySeal :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
+	layout := cryptoBenchLayout(row)
 	n := 0
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		n = cryptoBenchVoiceKeySealOnce(fixture, row.wraps, v2)
+		n = cryptoBenchVoiceKeySealOnce(fixture, row.wraps, layout)
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		n = cryptoBenchVoiceKeySealOnce(fixture, row.wraps, v2)
+		n = cryptoBenchVoiceKeySealOnce(fixture, row.wraps, layout)
 	}
 	cryptoBenchFinish(row, time.tick_since(started), n)
 }
 
 @(private = "file")
 cryptoBenchVoiceKeyOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
-	n := cryptoBenchVoiceKeySealOnce(fixture, row.wraps, v2)
+	layout := cryptoBenchLayout(row)
+	n := cryptoBenchVoiceKeySealOnce(fixture, row.wraps, layout)
 	last := row.wraps
-	fields := cryptoBenchVoiceKeyFields(fixture)
-	data, wrap := cryptoBenchRecipientView(fixture, n, last, v2)
+	data, own := cryptoBenchRecipientView(fixture, n, last, layout)
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		_, _ = openVoiceKey(
-			data,
-			fields,
-			fixture.identityPublic[0],
-			last + 1,
-			fixture.encryption[last],
-			wrap,
-			&fixture.kem[last].decapsulation,
-		)
+		cryptoBenchVoiceKeyOpenOnce(fixture, data, own, last, layout)
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		_, err := openVoiceKey(
+		cryptoBenchVoiceKeyOpenOnce(fixture, data, own, last, layout)
+	}
+	cryptoBenchFinish(row, time.tick_since(started), len(data) + len(own.wrap) + len(own.path))
+}
+
+// openVoiceKey takes only version 3, so the rows of the older ones open the envelope alone.
+@(private = "file")
+cryptoBenchVoiceKeyOpenOnce :: proc(
+	fixture: ^CryptoBenchFixture,
+	data: []u8,
+	own: EnvelopeRecipientWrap,
+	recipient, layout: int,
+) {
+	fields := cryptoBenchVoiceKeyFields(fixture)
+	err: E2EEError
+	if layout == 3 {
+		_, err = openVoiceKey(
 			data,
 			fields,
 			fixture.identityPublic[0],
-			last + 1,
-			fixture.encryption[last],
-			wrap,
-			&fixture.kem[last].decapsulation,
+			recipient + 1,
+			fixture.encryption[recipient],
+			own,
+			&fixture.kem[recipient].decapsulation,
 		)
-		assert(err == .None, fmt.tprintf("expected the voice key to open, got %v", err))
+	} else {
+		aad := makeVoiceKeyAAD(fields)
+		buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
+		_, err = openEnvelope(
+			data,
+			.VoiceKey,
+			aad[:],
+			fixture.identityPublic[0],
+			recipient + 1,
+			fixture.encryption[recipient],
+			buffer[:],
+			own,
+			&fixture.kem[recipient].decapsulation,
+		)
 	}
-	cryptoBenchFinish(row, time.tick_since(started), len(data) + len(wrap))
+	assert(err == .None, fmt.tprintf("expected the voice key to open, got %v", err))
 }
 
 // The router's check of a ClientVoiceKey before it keeps and fans it out.
 @(private = "file")
 cryptoBenchVoiceKeyCheck :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
-	n := cryptoBenchVoiceKeySealOnce(fixture, row.wraps, v2)
+	layout := cryptoBenchLayout(row)
+	n := cryptoBenchVoiceKeySealOnce(fixture, row.wraps, layout)
 	fields := cryptoBenchVoiceKeyFields(fixture)
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		envelope, _ := cryptoBenchServerDecode(fixture.envelope[:n], v2)
+		envelope, _ := cryptoBenchServerDecode(fixture.envelope[:n], layout)
 		_ = verifyVoiceKeyEnvelope(envelope, fields, fixture.identityPublic[0])
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		envelope, err := cryptoBenchServerDecode(fixture.envelope[:n], v2)
+		envelope, err := cryptoBenchServerDecode(fixture.envelope[:n], layout)
 		assert(err == .None, fmt.tprintf("expected the envelope to decode, got %v", err))
 		err = verifyVoiceKeyEnvelope(envelope, fields, fixture.identityPublic[0])
 		assert(err == .None, fmt.tprintf("expected the router's check to pass, got %v", err))
@@ -1237,11 +1314,11 @@ cryptoBenchVoiceKeyCheck :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBench
 // ── Direct message history ────────────────────────────────────────
 
 // Opening one history page of 50 envelopes as account 2 (half sent by it, half to it);
-// µs per page, bytes for the page's envelopes. history holds the v1 page, then the v2 page.
+// µs per page, bytes for the page's envelopes. history holds the v1, v2 and v3 pages.
 @(private = "file")
-cryptoBenchHistoryOpenPage :: proc(fixture: ^CryptoBenchFixture, v2: bool) -> int {
+cryptoBenchHistoryOpenPage :: proc(fixture: ^CryptoBenchFixture, layout: int) -> int {
 	bytes := 0
-	base := v2 ? CRYPTO_BENCH_HISTORY_PAGE : 0
+	base := (layout - 1) * CRYPTO_BENCH_HISTORY_PAGE
 	for index in 0 ..< CRYPTO_BENCH_HISTORY_PAGE {
 		length := fixture.historyLength[base + index]
 		opened, err := openDirectMessage(
@@ -1260,14 +1337,14 @@ cryptoBenchHistoryOpenPage :: proc(fixture: ^CryptoBenchFixture, v2: bool) -> in
 
 @(private = "file")
 cryptoBenchHistoryOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchRow) {
-	v2 := cryptoBenchIsV2(row)
+	layout := cryptoBenchLayout(row)
 	bytes := 0
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		bytes = cryptoBenchHistoryOpenPage(fixture, v2)
+		bytes = cryptoBenchHistoryOpenPage(fixture, layout)
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		bytes = cryptoBenchHistoryOpenPage(fixture, v2)
+		bytes = cryptoBenchHistoryOpenPage(fixture, layout)
 	}
 	cryptoBenchFinish(row, time.tick_since(started), bytes)
 }
@@ -1371,7 +1448,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 
 	// SealedEnvelope v1: 400 + 56 per wrap around a plaintext that pads to 256 bytes.
 	for wraps in ([?][2]int{{1, 456}, {2, 512}, {10, 960}, {100, 6000}}) {
-		n := cryptoBenchSenderKeySealOnce(fixture, wraps[0], false)
+		n := cryptoBenchSenderKeySealOnce(fixture, wraps[0], 1)
 		append(
 			&checks,
 			CryptoSizeCheck{fmt.tprintf("SenderKey envelope, %d wraps", wraps[0]), n, wraps[1]},
@@ -1384,7 +1461,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 				wraps[1],
 			},
 		)
-		n = cryptoBenchVoiceKeySealOnce(fixture, wraps[0], false)
+		n = cryptoBenchVoiceKeySealOnce(fixture, wraps[0], 1)
 		append(
 			&checks,
 			CryptoSizeCheck{fmt.tprintf("VoiceKey envelope, %d wraps", wraps[0]), n, wraps[1]},
@@ -1394,7 +1471,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 		&checks,
 		CryptoSizeCheck {
 			"DirectMessage envelope, 100-byte text",
-			cryptoBenchDirectSealOnce(fixture, false),
+			cryptoBenchDirectSealOnce(fixture, 1),
 			512,
 		},
 	)
@@ -1402,7 +1479,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 		&checks,
 		CryptoSizeCheck {
 			"RoomKeyForward envelope",
-			cryptoBenchForwardSealOnce(fixture, false),
+			cryptoBenchForwardSealOnce(fixture, 1),
 			456,
 		},
 	)
@@ -1416,7 +1493,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 			{50, 59601, 3545},
 			{100, 118801, 5545},
 		}) {
-		n := cryptoBenchSenderKeySealOnce(fixture, wraps[0], true)
+		n := cryptoBenchSenderKeySealOnce(fixture, wraps[0], 2)
 		append(
 			&checks,
 			CryptoSizeCheck{fmt.tprintf("SenderKey envelope v2, %d wraps", wraps[0]), n, wraps[1]},
@@ -1429,12 +1506,12 @@ testCryptoSizes :: proc(t: ^testing.T) {
 				wraps[1],
 			},
 		)
-		data, wrap := cryptoBenchRecipientView(fixture, n, wraps[0] - 1, true)
+		data, own := cryptoBenchRecipientView(fixture, n, wraps[0] - 1, 2)
 		append(
 			&checks,
 			CryptoSizeCheck {
 				fmt.tprintf("SenderKey v2 recipient download, %d wraps", wraps[0]),
-				len(data) + len(wrap),
+				len(data) + len(own.wrap),
 				wraps[2],
 			},
 		)
@@ -1446,7 +1523,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 				wraps[2],
 			},
 		)
-		n = cryptoBenchVoiceKeySealOnce(fixture, wraps[0], true)
+		n = cryptoBenchVoiceKeySealOnce(fixture, wraps[0], 2)
 		append(
 			&checks,
 			CryptoSizeCheck{fmt.tprintf("VoiceKey envelope v2, %d wraps", wraps[0]), n, wraps[1]},
@@ -1456,7 +1533,7 @@ testCryptoSizes :: proc(t: ^testing.T) {
 		&checks,
 		CryptoSizeCheck {
 			"DirectMessage envelope v2, 100-byte text",
-			cryptoBenchDirectSealOnce(fixture, true),
+			cryptoBenchDirectSealOnce(fixture, 2),
 			2769,
 		},
 	)
@@ -1464,14 +1541,77 @@ testCryptoSizes :: proc(t: ^testing.T) {
 		&checks,
 		CryptoSizeCheck {
 			"RoomKeyForward envelope v2",
-			cryptoBenchForwardSealOnce(fixture, true),
+			cryptoBenchForwardSealOnce(fixture, 2),
 			1585,
 		},
 	)
 
+	// SealedEnvelope v3 (protocol 49): a core of 465 and 1152 bytes per wrap. A room member
+	// downloads the core, its own wrap and that wrap's path, 32 bytes for each level of the tree.
+	// The last wrap's path is the shortest one (3 hashes of 100 wraps), the first's the longest.
+	for wraps in ([?][3]int {
+			{1, 1617, 1617},
+			{2, 2769, 1649},
+			{10, 11985, 1745},
+			{50, 58065, 1809},
+			{100, 115665, 1841},
+		}) {
+		n := cryptoBenchSenderKeySealOnce(fixture, wraps[0], 3)
+		append(
+			&checks,
+			CryptoSizeCheck{fmt.tprintf("SenderKey envelope v3, %d wraps", wraps[0]), n, wraps[1]},
+		)
+		append(
+			&checks,
+			CryptoSizeCheck {
+				fmt.tprintf("sealedEnvelopeV3Size, %d wraps", wraps[0]),
+				sealedEnvelopeV3Size(wraps[0], SENDER_KEY_DISTRIBUTION_SIZE),
+				wraps[1],
+			},
+		)
+		data, own := cryptoBenchRecipientView(fixture, n, 0, 3)
+		append(
+			&checks,
+			CryptoSizeCheck {
+				fmt.tprintf("SenderKey v3 recipient download, %d wraps", wraps[0]),
+				len(data) + len(own.wrap) + len(own.path),
+				wraps[2],
+			},
+		)
+		append(
+			&checks,
+			CryptoSizeCheck {
+				fmt.tprintf("sealedEnvelopeV3RecipientSize, %d wraps", wraps[0]),
+				sealedEnvelopeV3RecipientSize(wraps[0], SENDER_KEY_DISTRIBUTION_SIZE),
+				wraps[2],
+			},
+		)
+		n = cryptoBenchVoiceKeySealOnce(fixture, wraps[0], 3)
+		append(
+			&checks,
+			CryptoSizeCheck{fmt.tprintf("VoiceKey envelope v3, %d wraps", wraps[0]), n, wraps[1]},
+		)
+	}
+	append(
+		&checks,
+		CryptoSizeCheck {
+			"DirectMessage envelope v3, 100-byte text",
+			cryptoBenchDirectSealOnce(fixture, 3),
+			2769,
+		},
+	)
+	append(
+		&checks,
+		CryptoSizeCheck {
+			"RoomKeyForward envelope v3",
+			cryptoBenchForwardSealOnce(fixture, 3),
+			1617,
+		},
+	)
+
 	// The largest key upload on the control channel: a 100-wrap SenderKey envelope in
-	// ClientRoomKeyEnvelope, as the sealed packet ENet carries (v1, then v2).
-	n := cryptoBenchSenderKeySealOnce(fixture, 100, false)
+	// ClientRoomKeyEnvelope, as the sealed packet ENet carries (v1, v2, v3).
+	n := cryptoBenchSenderKeySealOnce(fixture, 100, 1)
 	upload := ClientRoomKeyEnvelopePayload {
 		roomId   = 7,
 		epoch    = 3,
@@ -1480,10 +1620,14 @@ testCryptoSizes :: proc(t: ^testing.T) {
 	}
 	append(&checks, cryptoSizeSealed("ClientRoomKeyEnvelope, 100 wraps", .ClientRoomKeyEnvelope,
 		upload, 6219))
-	n = cryptoBenchSenderKeySealOnce(fixture, 100, true)
+	n = cryptoBenchSenderKeySealOnce(fixture, 100, 2)
 	upload.envelope = fixture.envelope[:n]
 	append(&checks, cryptoSizeSealed("ClientRoomKeyEnvelope v2, 100 wraps",
 		.ClientRoomKeyEnvelope, upload, 119028))
+	n = cryptoBenchSenderKeySealOnce(fixture, 100, 3)
+	upload.envelope = fixture.envelope[:n]
+	append(&checks, cryptoSizeSealed("ClientRoomKeyEnvelope v3, 100 wraps",
+		.ClientRoomKeyEnvelope, upload, 115892))
 
 	mismatches := 0
 	for check in checks {

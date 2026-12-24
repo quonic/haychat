@@ -97,6 +97,15 @@ KeyPin_hasKEM :: proc(pin: KeyPin) -> bool {
 	return pin.kemAlgorithm != .None
 }
 
+// The name of the pinned encryption key, as a wrap sealed to it carries it (protocol 49). Zero for
+// a pin without an ML-KEM key, which nothing is sealed to.
+KeyPin_encryptionKeyID :: proc(pin: KeyPin) -> common.EncryptionKeyID {
+	if !KeyPin_hasKEM(pin) {
+		return {}
+	}
+	return common.encryptionKeyID(pin.encryptionPublicKey, pin.kemDigest)
+}
+
 // Whether digest, from ServerUserKeyDigests (protocol 43, #259), is that of an account with exactly
 // the pinned bundle: one device, whose key is the account key, and no device list (protocol 50,
 // #86, common.accountKeyDigest). It covers createdAt, so a bundle with the pinned keys and another

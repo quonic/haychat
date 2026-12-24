@@ -170,8 +170,9 @@ ServerRoomMessageDeletedPayload_deinit :: proc(payload: ^ServerRoomMessageDelete
 // ClientEditDirectMessage: the sender edits messageId of the conversation with peerUserId. A
 // plaintext edit carries content and signature (signDirectMessageEdit); a sealed one an
 // envelope (sealDirectMessage, whose AAD names the edit's clientMessageId and both identity
-// keys), stored only while the recipient keeps the key it was sealed to (D10). Refusals as for
-// ClientEditRoomMessage, plus the DM rules (restricted accounts).
+// keys), stored only while every wrap names a current key of its account (ServerSealRefused
+// otherwise, by the edit's clientMessageId; protocol 49). Refusals as for ClientEditRoomMessage,
+// plus the DM rules (restricted accounts).
 ClientEditDirectMessagePayload :: struct {
 	peerUserId:              int,
 	messageId:               int,
@@ -346,23 +347,25 @@ MessageChangeOutcome :: enum u8 {
 	InvalidContent, // An empty plaintext edit of a message without attachments (D9)
 	EditLimit, // MESSAGE_EDITS_MAX reached (D12)
 	Duplicate, // A clientMessageId or chain index the sender used before
+	OutdatedKeys, // Protocol 49: a sealed DM edit's wrap names no current key of its account
 }
 
 // readerUserIds (owned) are the accounts that may read the message: who hears of the change.
 // edit (owned) is the stored edit, deletion (owned) the tombstone's, removedBlobs (owned) the
 // files a delete made Removed tombstones (D8), edits (owned) a fetch's list, oldest first.
 // senderId and recipientId are the message's sides (recipientId only for a DM), and encrypted
-// whether the room is.
+// whether the room is. outdatedUserIDs (owned, ascending) is set when outcome is OutdatedKeys.
 DatabaseMessageChangeResult :: struct {
-	outcome:       MessageChangeOutcome,
-	senderId:      int,
-	recipientId:   int,
-	editCount:     int,
-	edit:          MessageEdit,
-	deletion:      MessageDeletion,
-	readerUserIds: [dynamic]int,
-	removedBlobs:  [dynamic]AttachmentBlobID,
-	edits:         [dynamic]MessageEdit,
+	outcome:         MessageChangeOutcome,
+	senderId:        int,
+	recipientId:     int,
+	editCount:       int,
+	edit:            MessageEdit,
+	deletion:        MessageDeletion,
+	readerUserIds:   [dynamic]int,
+	removedBlobs:    [dynamic]AttachmentBlobID,
+	edits:           [dynamic]MessageEdit,
+	outdatedUserIDs: [dynamic]int,
 }
 
 DatabaseMessageChangeResult_deinit :: proc(result: ^DatabaseMessageChangeResult) {
@@ -370,6 +373,7 @@ DatabaseMessageChangeResult_deinit :: proc(result: ^DatabaseMessageChangeResult)
 	MessageDeletion_deinit(&result.deletion)
 	delete(result.readerUserIds)
 	delete(result.removedBlobs)
+	delete(result.outdatedUserIDs)
 	MessageEdits_deinit(&result.edits)
 	result^ = {}
 }

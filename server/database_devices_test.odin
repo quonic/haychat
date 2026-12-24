@@ -8,14 +8,14 @@ import "core:strings"
 import "core:testing"
 import "pg"
 
-// Runs the device statements (#86, protocol 50, migration 27) against a real PostgreSQL when
+// Runs the device statements (#86, protocol 50, migration 28) against a real PostgreSQL when
 // HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql). The statements do not know the
 // gate (DEVICE_LISTS_ENABLED is the router's), so these run in a normal build.
 
 DEVICES_TEST_CREATED :: u64(1_700_000_000)
 
 // The migration's number is the only thing about it that a merge may change.
-DEVICES_VERSION :: 27
+DEVICES_VERSION :: 28
 
 DevicesTestKey :: struct {
 	private: common.IdentityPrivateKeyBytes,
@@ -238,7 +238,7 @@ testDevicesMigrationKeepsItsShape :: proc(t: ^testing.T) {
 }
 
 @(test)
-testDevicesMigrationUpgradesVersion26AgainstPostgreSQL :: proc(t: ^testing.T) {
+testDevicesMigrationUpgradesVersion27AgainstPostgreSQL :: proc(t: ^testing.T) {
 	_ = t
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
@@ -265,8 +265,15 @@ testDevicesMigrationUpgradesVersion26AgainstPostgreSQL :: proc(t: ^testing.T) {
 	BUNDLES ::
 		"SELECT string_agg(concat_ws(':', user_id, encode(encryption_public_key, 'hex'), " +
 		"created_at_unix, encode(signature, 'hex'), updated_at, kem_algorithm, " +
-		"md5(kem_public_key)), ',' ORDER BY user_id) FROM user_encryption_keys WHERE user_id < 5"
+		"md5(kem_public_key), 'id', encode(key_id, 'hex')), ',' ORDER BY user_id) FROM user_encryption_keys WHERE user_id < 5"
 	bundles := databaseMigrationTestValue(conn, BUNDLES)
+	devicesTestExpect(
+		conn,
+		"the key names of protocol 49",
+		"1:8,2:0",
+		"SELECT string_agg(user_id || ':' || COALESCE(octet_length(key_id), 0), ',' " +
+		"ORDER BY user_id) FROM user_encryption_keys WHERE user_id < 5",
+	)
 
 	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:DEVICES_VERSION])
 	assert(
@@ -1030,7 +1037,47 @@ testDeviceBundlesAgainstPostgreSQL :: proc(t: ^testing.T) {
 			fmt.tprintf("%s: expected the digest that a client computes", what),
 		)
 	}
+	// Which of the wraps made for these bundles name no current key of the account any more, as the
+	// statements that store an envelope ask it (protocol 49).
+	expectOutdated :: proc(
+		conn: pg.Conn,
+		what: string,
+		userID: int,
+		bundles: []common.DatabasePublishEncryptionKeyRequest,
+		expected: []bool,
+	) {
+		for bundle, index in bundles {
+			wrap: [common.ENVELOPE_V3_WRAP_SIZE]u8
+			keyID := common.encryptionKeyID(
+				bundle.bundle.encryptionPublicKey,
+				common.kemPublicKeyDigest(bundle.bundle.kemPublicKey),
+			)
+			serverTestWrapV3(wrap[:], userID, keyID, 0x77)
+			userIDs, keyIDs := databaseWrapKeyParams(wrap[:])
+			defer delete(userIDs)
+			defer delete(keyIDs)
+			devicesTestExpect(
+				conn,
+				fmt.tprintf("%s: the wrap for bundle %d", what, index),
+				expected[index] ? fmt.tprint(userID) : "",
+				fmt.tprintf(
+					"WITH " +
+					DATABASE_OUTDATED_KEYS_OPEN_SQL +
+					"'%s'" +
+					DATABASE_OUTDATED_KEYS_MIDDLE_SQL +
+					"'%s'" +
+					DATABASE_OUTDATED_KEYS_CLOSE_SQL +
+					" SELECT " +
+					DATABASE_OUTDATED_KEYS_LIST_SQL,
+					userIDs,
+					keyIDs,
+				),
+			)
+		}
+	}
 	expectKeys(conn, "both devices", bobID, aliceID, alice, {alices, early}, {list})
+	expectOutdated(conn, "both devices", aliceID, {alices, early}, {false, false})
+	expectOutdated(conn, "somebody else's key", bobID, {alices}, {true})
 
 	// Alice adds a third device. The bundles still name the list before, which goes out as well.
 	third := devicesTestList(alice, created + 2, own, mobile, {desk.device, created + 2, 0})
@@ -1042,6 +1089,7 @@ testDeviceBundlesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	expectKeys(conn, "an older list", bobID, aliceID, alice, {alices, early}, {list, third})
 	outdated := devicesTestBundle(conn, aliceID, desk, 0x51, third)
 	assert(devicesTestPublish(conn, outdated).stored, "expected the desk's bundle")
+	expectOutdated(conn, "three", aliceID, {alices, early, outdated}, {false, false, false})
 
 	// The account is locked: one request brings the list and the new device's bundle. Every other
 	// bundle goes, also the desk's, which still counts but names only lists from before the
@@ -1078,6 +1126,14 @@ testDeviceBundlesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the list and the bundle, got %v", lock.published.refusal),
 	)
 	expectKeys(conn, "a locked account", bobID, aliceID, alice, {freshBundle}, {locked})
+	// Nobody can seal to the keys that went, from the moment the list is there.
+	expectOutdated(
+		conn,
+		"a locked account",
+		aliceID,
+		{alices, outdated, freshBundle},
+		{true, true, false},
+	)
 	assert(
 		devicesTestPublish(conn, early).refusal == .NotADevice,
 		"expected no bundle of a removed device",
@@ -1089,6 +1145,7 @@ testDeviceBundlesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	desks := devicesTestBundle(conn, aliceID, desk, 0x51, locked)
 	assert(devicesTestPublish(conn, desks).stored, "expected the third device's new bundle")
 	expectKeys(conn, "both new keys", bobID, aliceID, alice, {freshBundle, desks}, {locked})
+	expectOutdated(conn, "both new keys", aliceID, {alices, desks}, {true, false})
 
 	// Without any bundle left the lists still go out, and so does a digest.
 	devicesTestExec(conn, "DELETE FROM user_encryption_keys WHERE user_id = %d", aliceID)

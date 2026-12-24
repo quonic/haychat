@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -359,7 +360,7 @@ voiceKeyTestJoin :: proc(state: ^State, participants: ..int) {
 @(private = "file")
 voiceKeyTestDeliver :: proc(state: ^State, sent: VoiceKeyTestSent) {
 	// The server's relay sends each participant the core and its own wrap (protocol 40).
-	envelope, wrap := testEnvelopeSplitFor(
+	envelope, wrap, wrapPosition, wrapPath := testEnvelopeSplitFor(
 		sent.request.envelope,
 		State_selfUserID(state, VOICE_KEY_TEST_SERVER),
 	)
@@ -376,6 +377,8 @@ voiceKeyTestDeliver :: proc(state: ^State, sent: VoiceKeyTestSent) {
 			createdAt = sent.request.createdAt,
 			envelope = envelope,
 			wrap = wrap,
+			wrapPosition = wrapPosition,
+			wrapPath = wrapPath,
 		},
 	}
 	voiceKeyTestApply(state, &event)
@@ -502,7 +505,7 @@ testVoiceKeysJoinSealsToTheLogAndTheListenerAccepts :: proc(t: ^testing.T) {
 		sent.request.createdAt == VOICE_KEY_TEST_NOW_MS / 1000,
 		fmt.tprintf("expected generation 0 at epoch 2, got %v", sent.request),
 	)
-	decoded, _, decodeErr := common.checkEnvelopeV2Structure(sent.request.envelope)
+	decoded, decodeErr := common.checkEnvelopeV3Structure(sent.request.envelope)
 	assert(
 		decodeErr == .None &&
 		decoded.kind == .VoiceKey &&
@@ -604,7 +607,7 @@ testVoiceKeysWaitForMembersKeysThatAreNotLoaded :: proc(t: ^testing.T) {
 	)
 	voiceKeyTestPin(alice, carolBundle)
 	sent := voiceKeyTestLastKey(VOICE_KEY_TEST_ALICE)
-	decoded, _, decodeErr := common.checkEnvelopeV2Structure(sent.request.envelope)
+	decoded, decodeErr := common.checkEnvelopeV3Structure(sent.request.envelope)
 	assert(
 		decodeErr == .None &&
 		decoded.wrapCount == 2 &&
@@ -669,7 +672,7 @@ testVoiceKeysRotateOnEveryTrigger :: proc(t: ^testing.T) {
 		epochKey.request.epoch == 3 && epochKey.request.generation == 4,
 		fmt.tprintf("expected generation 4 at epoch 3, got %v", epochKey.request),
 	)
-	decoded, _, _ := common.checkEnvelopeV2Structure(epochKey.request.envelope)
+	decoded, _ := common.checkEnvelopeV3Structure(epochKey.request.envelope)
 	wrapsCarol := common.SealedEnvelope_hasRecipient(decoded, VOICE_KEY_TEST_CAROL)
 	wrapsBob := common.SealedEnvelope_hasRecipient(decoded, VOICE_KEY_TEST_BOB)
 	assert(decoded.wrapCount == 2 && wrapsCarol && wrapsBob, "expected wraps for bob and carol")
@@ -831,4 +834,247 @@ testVoiceKeysListenerAsksOnceForAMissingKey :: proc(t: ^testing.T) {
 			assert(sent.request.senderID == VOICE_KEY_TEST_ALICE, "expected alice asked")
 		}
 	}
+}
+
+// Protocol 49: a participant whose encryption key has another name now gets a new voice key, once,
+// at most every ten seconds; the same key signed again, and the new key of a member who is not in
+// voice, rotate nothing.
+@(test)
+testVoiceKeysRotateForAParticipantsNewKey :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	voiceKeyTestBegin()
+	defer voiceKeyTestEnd()
+	defer free_all(context.temp_allocator)
+	trio := voiceKeyTestTrio()
+	defer voiceKeyTestTrioDeinit(&trio)
+	alice, bob, carol := &trio.alice, &trio.bob, &trio.carol
+	voiceKeyTestDeliverLog(alice, 2, 3, trio.log[2])
+	voiceKeyTestJoin(alice, VOICE_KEY_TEST_ALICE, VOICE_KEY_TEST_BOB)
+	sentKeys :: proc() -> int {
+		return len(voiceKeyTestKeysFrom(VOICE_KEY_TEST_ALICE))
+	}
+	assert(sentKeys() == 1, "expected the first key")
+
+	testSignEncryptionKeyAgain(bob, bob.config.encryption_key_created_at)
+	voiceKeyTestPin(alice, voiceKeyTestBundle(bob, VOICE_KEY_TEST_BOB))
+	testMoveEncryptionKey(carol)
+	voiceKeyTestPin(alice, voiceKeyTestBundle(carol, VOICE_KEY_TEST_CAROL))
+	State_voiceE2EETick(alice)
+	assert(
+		sentKeys() == 1,
+		"expected no rotation for a key signed again or a member outside voice",
+	)
+
+	testMoveEncryptionKey(bob)
+	voiceKeyTestPin(alice, voiceKeyTestBundle(bob, VOICE_KEY_TEST_BOB))
+	rotated := voiceKeyTestLastKey(VOICE_KEY_TEST_ALICE)
+	note, _ := voiceKeyTestLastNote(alice, .Sent)
+	assert(
+		sentKeys() == 2 &&
+		note.rotation == .ParticipantKey &&
+		VOICE_KEY_ROTATION_NAMES[.ParticipantKey] == "participant_key" &&
+		rotated.request.generation == 1 &&
+		testEnvelopeKeyIDFor(rotated.request.envelope, VOICE_KEY_TEST_BOB) ==
+			testOwnEncryptionKeyID(bob) &&
+		testEnvelopeKeyIDFor(rotated.request.envelope, VOICE_KEY_TEST_CAROL) ==
+			testOwnEncryptionKeyID(carol),
+		fmt.tprintf("expected a new generation for bob's new key, got %v", note),
+	)
+
+	// Another new key right after it waits for the interval.
+	testMoveEncryptionKey(bob)
+	voiceKeyTestPin(alice, voiceKeyTestBundle(bob, VOICE_KEY_TEST_BOB))
+	State_voiceE2EETick(alice)
+	assert(sentKeys() == 2, "expected the interval to hold the next rotation back")
+	alice.voice.e2ee.nowOverrideMS += i64(common.VOICE_KEY_REQUEST_INTERVAL_SECONDS) * 1000 - 1
+	State_voiceE2EETick(alice)
+	assert(sentKeys() == 2, "expected the whole interval")
+	alice.voice.e2ee.nowOverrideMS += 1
+	State_voiceE2EETick(alice)
+	State_voiceE2EETick(alice)
+	assert(
+		sentKeys() == 3 &&
+		testEnvelopeKeyIDFor(
+			voiceKeyTestLastKey(VOICE_KEY_TEST_ALICE).request.envelope,
+			VOICE_KEY_TEST_BOB,
+		) == testOwnEncryptionKeyID(bob),
+		"expected one rotation after it",
+	)
+}
+
+// A good voice key of alice's in an older envelope version is refused for good: nobody stores voice
+// keys, so it was made now, by a client that could give each listener another key.
+@(test)
+testVoiceKeysInOlderEnvelopesAreRefused :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	voiceKeyTestBegin()
+	defer voiceKeyTestEnd()
+	defer free_all(context.temp_allocator)
+	trio := voiceKeyTestTrio()
+	defer voiceKeyTestTrioDeinit(&trio)
+	alice, bob := &trio.alice, &trio.bob
+	voiceKeyTestJoin(bob, VOICE_KEY_TEST_ALICE, VOICE_KEY_TEST_BOB)
+	A :: VOICE_KEY_TEST_ALICE
+	createdAt := VOICE_KEY_TEST_NOW_MS / 1000
+	aliceKey, _ := common.identityPrivateKeyFromHex(alice.config.private_key)
+	alicePublic, _ := common.identityPublicKeyFromPrivateKey(aliceKey)
+	bobPair, _, _ := Config_encryptionKey(bob.config)
+	defer common.EncryptionKeyPair_wipe(&bobPair)
+	bobKEM, _ := Config_kemEncapsulationKey(bob.config)
+	bobOwnKEM, _ := Config_kemDecapsulationKey(bob.config)
+	recipients := [1]common.EnvelopeRecipient{{VOICE_KEY_TEST_BOB, bobPair.publicKey, bobKEM}}
+
+	good: VoiceKeyTestSent
+	for version, index in ([2]u8 {
+			common.SEALED_ENVELOPE_VERSION,
+			common.SEALED_ENVELOPE_V2_VERSION,
+		}) {
+		sent := voiceKeyTestCraft(&trio, alice, A, 2, 1, u32(index), createdAt, bob)
+		aad := common.makeVoiceKeyAAD(
+			{
+				serverIdentityPublicKey = trio.serverKey,
+				roomID = VOICE_KEY_TEST_ROOM,
+				epoch = 2,
+				senderUserID = A,
+				voiceSessionID = sent.request.voiceSessionID,
+				generation = sent.request.generation,
+				createdAtUnix = createdAt,
+			},
+		)
+		// The same plaintext in the older format, signed by alice.
+		plainBuffer: [common.SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
+		plaintext, openErr := common.openEnvelope(
+			sent.request.envelope,
+			.VoiceKey,
+			aad[:],
+			alicePublic,
+			VOICE_KEY_TEST_BOB,
+			bobPair,
+			plainBuffer[:],
+			ownKEMKey = bobOwnKEM,
+		)
+		assert(openErr == .None, fmt.tprintf("expected the good key to open, got %v", openErr))
+		seal := common.sealEnvelopeV2
+		if version == common.SEALED_ENVELOPE_VERSION {
+			seal = common.sealEnvelope
+		}
+		older := make([]u8, common.SEALED_ENVELOPE_CORE_MAX_BYTES, context.temp_allocator)
+		n, sealErr := seal(.VoiceKey, aad[:], plaintext, recipients[:], aliceKey, older)
+		assert(sealErr == .None && older[0] == version, fmt.tprintf("version %d", version))
+		event := ClientTransportRuntimeEvent {
+			kind = .VoiceKeyReceived,
+			serverID = VOICE_KEY_TEST_SERVER,
+			roomID = VOICE_KEY_TEST_ROOM,
+			voiceKey = common.ServerVoiceKeyPayload {
+				roomId = VOICE_KEY_TEST_ROOM,
+				senderId = A,
+				epoch = 2,
+				voiceSessionId = sent.request.voiceSessionID,
+				generation = sent.request.generation,
+				createdAt = createdAt,
+				envelope = slice.clone(older[:n]),
+			},
+		}
+		voiceKeyTestApply(bob, &event)
+		note, _ := voiceKeyTestLastNote(bob, .Refused)
+		assert(
+			note.refusal == .Failed && note.error == .UnsupportedVersion,
+			fmt.tprintf("expected version %d refused, got %v", version, note),
+		)
+		_, found := voiceKeyTestEngineKeys(bob, A)
+		assert(!found, "expected no key in the engine")
+		good = sent
+	}
+	// The version 3 envelope around the same bytes is taken.
+	voiceKeyTestDeliver(bob, good)
+	keys, accepted := voiceKeyTestEngineKeys(bob, A)
+	assert(accepted && keys.current.generation == 1, "expected the version 3 key in the engine")
+}
+
+// A voice key sealed to a key bob does not have: he asks alice once more, not once for every such
+// key, and her next good key clears it. A commitment that is not the key's is final, as any bad
+// envelope.
+@(test)
+testVoiceKeysForAnUnknownKeyAreAskedForOnceMore :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	voiceKeyTestBegin()
+	defer voiceKeyTestEnd()
+	defer free_all(context.temp_allocator)
+	trio := voiceKeyTestTrio()
+	defer voiceKeyTestTrioDeinit(&trio)
+	alice, bob := &trio.alice, &trio.bob
+	voiceKeyTestJoin(bob, VOICE_KEY_TEST_ALICE, VOICE_KEY_TEST_BOB)
+	A :: VOICE_KEY_TEST_ALICE
+	createdAt := VOICE_KEY_TEST_NOW_MS / 1000
+	requests :: proc() -> int {
+		return voiceKeyTestCount(.RequestKey, VOICE_KEY_TEST_BOB)
+	}
+	waitAndTick :: proc(bob: ^State) {
+		bob.voice.e2ee.nowOverrideMS += VOICE_KEY_MISSING_REQUEST_MS
+		State_voiceE2EETick(bob)
+		State_voiceE2EETick(bob)
+	}
+	// Another profile of bob's account, with another encryption key.
+	other := voiceKeyTestState(trio.serverKey, VOICE_KEY_TEST_BOB)
+	defer State_deinit(&other)
+	first := voiceKeyTestCraft(&trio, alice, A, 2, 1, 0, createdAt, &other)
+	second := voiceKeyTestCraft(&trio, alice, A, 2, 1, 1, createdAt, &other)
+	uncommitted := voiceKeyTestCraft(&trio, alice, A, 2, 1, 5, createdAt, bob)
+	aad := common.makeVoiceKeyAAD(
+		{
+			serverIdentityPublicKey = trio.serverKey,
+			roomID = VOICE_KEY_TEST_ROOM,
+			epoch = 2,
+			senderUserID = A,
+			voiceSessionID = uncommitted.request.voiceSessionID,
+			generation = uncommitted.request.generation,
+			createdAtUnix = createdAt,
+		},
+	)
+	testResignEnvelopeWithCommitment(alice, uncommitted.request.envelope, aad[:])
+
+	State_voiceE2EETick(bob)
+	voiceKeyTestDeliver(bob, first)
+	note, _ := voiceKeyTestLastNote(bob, .Refused)
+	assert(
+		note.refusal == .UnknownKey && VOICE_KEY_REFUSAL_NAMES[.UnknownKey] == "unknown_key",
+		fmt.tprintf("expected the key refused as for another key, got %v", note),
+	)
+	assert(requests() == 0, "expected no request at once")
+	waitAndTick(bob)
+	assert(requests() == 1, fmt.tprintf("expected one request, got %d", requests()))
+	voiceKeyTestDeliver(bob, second)
+	waitAndTick(bob)
+	assert(requests() == 1, "expected no request for each such key")
+
+	good := voiceKeyTestCraft(&trio, alice, A, 2, 1, 2, createdAt, bob)
+	voiceKeyTestDeliver(bob, good)
+	keys, found := voiceKeyTestEngineKeys(bob, A)
+	assert(found && keys.current.generation == 2, "expected the good key in the engine")
+	waitAndTick(bob)
+	assert(requests() == 1, "expected nothing asked for with a key in use")
+
+	// The next wrong one, with a usable key still held, is asked about once again.
+	third := voiceKeyTestCraft(&trio, alice, A, 2, 1, 3, createdAt, &other)
+	voiceKeyTestDeliver(bob, third)
+	waitAndTick(bob)
+	assert(requests() == 2, fmt.tprintf("expected a request after it, got %d", requests()))
+	keys, _ = voiceKeyTestEngineKeys(bob, A)
+	assert(keys.current.generation == 2, "expected the usable key kept meanwhile")
+	voiceKeyTestDeliver(bob, voiceKeyTestCraft(&trio, alice, A, 2, 1, 4, createdAt, bob))
+
+	voiceKeyTestDeliver(bob, uncommitted)
+	note, _ = voiceKeyTestLastNote(bob, .Refused)
+	assert(
+		note.refusal == .Failed && note.error == .BadKeyCommitment,
+		fmt.tprintf("expected the commitment to refuse the key, got %v", note),
+	)
+	keys, _ = voiceKeyTestEngineKeys(bob, A)
+	assert(keys.current.generation == 4, "expected the refused key not used")
 }

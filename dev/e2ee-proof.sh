@@ -95,13 +95,13 @@ set -euo pipefail
 #               cannot encrypt to ph, and ra's chain in their room has no wrap for ph. ph signs
 #               in again and publishes version 2, ra pins the ML-KEM key with no notice, and ph
 #               opens the message sent before (its request answered with ph's wrap). Every
-#               envelope stored in the room is version 2, split into core and wraps.
+#               envelope stored in the room is version 3, split into core and wraps.
 #  24. old:     (#257) ra and ph also exchange direct messages; then SQL turns the envelope of
 #               ra's DM and those of ra's chain into version 1 envelopes, as history sealed
 #               before protocol 40 has. deploy/sql/delete-v1-history.sql counts them and changes
 #               nothing, and with -v confirm=1 deletes them on the running server: ra and ph,
 #               still connected, fetch the histories again and see ra's DM and room message as
-#               removed by the server, with no text, and ph's, sealed in version 2, as before.
+#               removed by the server, with no text, and ph's, sealed in version 3, as before.
 #  25. digests: (protocol 43, #259, #260) ka pins kb, kc and ke and shares an encrypted room
 #               with kb. Signing in again, ka is told that all three digests match and fetches no
 #               bundle; its next message in the room loads kb's ML-KEM key first, and kb, wrapped
@@ -117,7 +117,16 @@ set -euo pipefail
 #               its first chain in an encrypted room. Each time the table comes back and qa gets no
 #               further command: the DMs, the add and the two room messages go out by themselves,
 #               in order, each once and encrypted.
-#  27. secrets: no client ever printed its encryption private key, and no client wrote the
+#  27. renewed: (protocol 49, #85) nb makes a new encryption key, but na, nc and nx pin the old
+#               one: SQL puts it back until they have. na's message to it is stored, and nb, who
+#               no longer has the key, is told so. Then SQL gives the server the new key without
+#               telling it: na's edit, nc's message and nx's room key are refused by name
+#               (seal_refused), each once; the three fetch nb's bundle and the same edit, message
+#               and chain go out again by themselves, in version 3 envelopes that name the new
+#               key, and nb opens the message and the room message. Then na has a message waiting
+#               for nb's bundle, which the server cannot give it, and is kicked. nb makes another
+#               key while na is offline; na signs in again and the message arrives and opens.
+#  28. secrets: no client ever printed its encryption private key, and no client wrote the
 #               text of an encrypted message to its log (stderr).
 #
 # dev/live-proof.sh --e2ee (and --all) runs it against its throwaway server. It needs bash,
@@ -1222,7 +1231,7 @@ echo "==> [e2ee] pq: no version 2 bundle, no wrap; the key once the account publ
 # Protocol 40 (#247, PQ1): ph's bundle loses its ML-KEM key behind the server's back while ph is
 # offline (as an account whose client has not published version 2 yet): ra's chain goes out
 # with no wrap for ph, never an X25519-only one. ph signs in again, publishes version 2, asks
-# for the chain and opens the message. Every stored envelope of the room is version 2.
+# for the chain and opens the message. Every stored envelope of the room is version 3.
 room_pq="e2ph-$run_tag"
 start_client ra5 "$room_alice" ra
 expect_connected ra5
@@ -1269,10 +1278,10 @@ pattern="^\\{\"event\":\"room_(history|opened)\",.*\"protection\":\"encrypted\",
 pattern+="\"content\":\"$before_pq\""
 expect_event ph2 "$pattern" "$hstart" "ph never opened the message sent before it published" \
 	>/dev/null
-versions=$(run_sql "SELECT count(*) FILTER (WHERE get_byte(envelope, 0) = 2) || '/' || count(*)
+versions=$(run_sql "SELECT count(*) FILTER (WHERE get_byte(envelope, 0) = 3) || '/' || count(*)
 	FROM room_key_envelopes WHERE room_id = $pq_id")
 [[ "${versions%%/*}" == "${versions##*/}" && "${versions##*/}" -ge 2 ]] ||
-	fail "expected every envelope of the pq room to be version 2 (two or more), got $versions"
+	fail "expected every envelope of the pq room to be version 3 (two or more), got $versions"
 ph_wraps=$(run_sql "SELECT count(*) FROM room_key_envelope_wraps w
 	JOIN room_key_envelopes e ON e.id = w.envelope_id
 	WHERE e.room_id = $pq_id AND w.user_id = $ph_id")
@@ -1542,13 +1551,214 @@ for name in qa qb qc; do
 	stop_client "$name"
 done
 
+echo "==> [e2ee] renewed: seals to a contact's old key are refused and go out again to the new one"
+# forget_encryption_key PROFILE: takes the encryption keys out of a stopped client's config.json, so
+# its next start makes new ones, signed by the same identity key.
+forget_encryption_key() {
+	local file="$work_dir/profile-$1/haychat/config.json" old
+	old=$(config_value "$1" encryption_public_key)
+	sed -i -E 's/"encryption_[a-z_]+": ?("[^"]*"|[0-9]+),?//g' "$file"
+	! grep -q '"encryption_' "$file" || fail "profile $1 still has an encryption key"
+	# A newer key needs a newer second: the server and every pin refuse one that is not.
+	sleep 1.1
+	forgotten_key=$old
+}
+# expect_renewed CLIENT USER_ID KEY START: CLIENT pins KEY as the account's newer encryption key.
+expect_renewed() {
+	local line
+	line=$(expect_event "$1" \
+		"^\\{\"event\":\"user_keys\",.*\"userID\":$2,.*\"encryptionPublicKey\":\"$3\"" "$4" \
+		"client $1 never fetched user $2's new key")
+	[[ $(field "$line" canEncrypt) == true ]] || fail "client $1 cannot use the new key: $line"
+}
+renewed_dm="e2ee-dm-marker-renewed-$run_tag"
+renewed_room="e2ee-room-marker-renewed-$run_tag"
+start_client nb "e2nb-$run_tag"
+expect_connected nb
+expect_ok nb wait room_list 5000
+nb_id=$(user_id nb "e2nb-$run_tag")
+stop_client nb
+run_sql "CREATE TABLE e2ee_old_key AS SELECT * FROM user_encryption_keys
+	WHERE user_id = $nb_id" >/dev/null
+forget_encryption_key nb
+start_client nb2 "e2nb-$run_tag" nb
+expect_connected nb2
+expect_ok nb2 wait room_list 5000
+nb_key=$(config_value nb encryption_public_key)
+[[ "$nb_key" =~ ^[0-9a-f]{64}$ && "$nb_key" != "$forgotten_key" ]] ||
+	fail "nb did not make a new encryption key"
+# put_key TABLE: nb's stored bundle becomes the one kept in TABLE, without the server knowing.
+put_key() {
+	run_sql "UPDATE user_encryption_keys k SET encryption_public_key = s.encryption_public_key,
+		created_at_unix = s.created_at_unix, signature = s.signature,
+		kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key FROM $1 s
+		WHERE k.user_id = s.user_id" >/dev/null
+}
+# The others sign in while the server still hands out nb's old key.
+run_sql "CREATE TABLE e2ee_new_key AS SELECT * FROM user_encryption_keys
+	WHERE user_id = $nb_id" >/dev/null
+put_key e2ee_old_key
+start_client nx "e2nx-$run_tag"
+expect_connected nx
+make_admin "e2nx-$run_tag"
+for name in na nc; do
+	start_client "$name" "e2$name-$run_tag"
+	expect_connected "$name"
+	expect_ok "$name" wait room_list 5000
+done
+reconnect_client nx
+expect_ok nx wait room_list 5000
+na_id=$(user_id nx "e2na-$run_tag")
+nc_id=$(user_id nx "e2nc-$run_tag")
+for name in na nc nx; do
+	line=$(fetch_keys "$name" "$nb_id")
+	[[ $(field "$line" encryptionPublicKey) == "$forgotten_key" ]] ||
+		fail "$name did not pin nb's old key: $line"
+done
+start=$(lines nx)
+expect_ok nx room-create "text,admin-invite,encrypted,managers=none" "renewed-$run_tag"
+created=$(expect_event nx "^\\{\"event\":\"room_created\",.*\"name\":\"renewed-$run_tag\"" \
+	"$start" "nx never got room_created for the renewed room")
+renewed_id=$(field "$created" roomID)
+room_log_line nx "$renewed_id" '"status":"verified","logVersion":1,' "$start" >/dev/null
+expect_ok nx room-add "$renewed_id" "$nb_id"
+room_log_line nx "$renewed_id" '"status":"verified","logVersion":2,' "$start" >/dev/null
+expect_ok nx room-add "$renewed_id" "$nc_id"
+room_log_line nx "$renewed_id" '"status":"verified","logVersion":3,' "$start" >/dev/null
+for name in nb2 nc; do
+	room_log_line "$name" "$renewed_id" '"status":"verified","logVersion":3,' 0 >/dev/null
+done
+# Sealed to the old key while the server still has it: nb is told why it cannot read it.
+bstart=$(lines nb2)
+start=$(lines na)
+expect_ok na dm "$nb_id" "$renewed_dm before"
+sent=$(expect_event na "$(encrypted_pattern "$renewed_dm before")" "$start" \
+	"na did not see its own message")
+[[ "$sent" =~ \"id\":([0-9]+), ]] || fail "no message ID in $sent"
+before_id=${BASH_REMATCH[1]}
+unread=$(expect_event nb2 "^\\{\"event\":\"direct_message\",.*\"id\":$before_id," "$bstart" \
+	"nb never got the message sealed to its old key")
+[[ "$unread" == *'"decryptError":"UnknownWrapKey",'* &&
+	"$unread" != *"$renewed_dm"* ]] || fail "nb did not see why it cannot read it: $unread"
+
+# From now on the server has nb's new key, and nobody heard of it. na's edit, nc's message and
+# nx's room key are refused by name, and each goes out again by itself.
+put_key e2ee_new_key
+bstart=$(lines nb2)
+declare -A renewed_start=()
+for name in na nc nx; do
+	renewed_start[$name]=$(lines "$name")
+done
+expect_ok na dm-edit "$nb_id" "$before_id" "$renewed_dm edited"
+expect_ok nc dm "$nb_id" "$renewed_dm refused"
+expect_ok nx send "$renewed_id" "$renewed_room refused"
+for name in na nc nx; do
+	refused=$(expect_event "$name" '^\{"event":"seal_refused",' "${renewed_start[$name]}" \
+		"the server never refused $name's seal")
+	[[ "$refused" == *"\"userIDs\":[$nb_id]}" ]] ||
+		fail "$name's refusal does not name nb: $refused"
+	if [[ "$name" == nx ]]; then
+		[[ "$refused" == *"\"roomID\":$renewed_id,\"epoch\":3,"* ]] ||
+			fail "nx's refusal does not name its chain: $refused"
+	else
+		[[ $(field "$refused" clientMessageID) =~ ^[0-9a-f]{32}$ ]] ||
+			fail "$name's refusal names no message: $refused"
+	fi
+	expect_renewed "$name" "$nb_id" "$nb_key" "${renewed_start[$name]}"
+done
+# nb shows no edit of a message it could not read, so what it got is checked in the database.
+edited="^\\{\"event\":\"message_edited\",.*\"messageID\":$before_id,"
+expect_event na "$edited.*\"editStatus\":\"verified\",.*\"content\":\"$renewed_dm edited\"" \
+	"${renewed_start[na]}" "na's edit was never stored" >/dev/null
+expect_event nb2 "$edited" "$bstart" \
+	"nb never heard of na's edit" >/dev/null
+expect_event nb2 "$(encrypted_pattern "$renewed_dm refused")" "$bstart" \
+	"nb did not open nc's message" >/dev/null
+for name in nb2 nc; do
+	room_message "$name" "$renewed_id" "$renewed_room refused" 0 >/dev/null
+done
+expect_once nb2 "$renewed_dm refused"
+for name in na nc nx; do
+	[[ $(grep -c '^{"event":"seal_refused",' "$work_dir/$name.out") == 1 ]] ||
+		fail "$name was refused more than once"
+done
+rows=$(run_sql "SELECT (SELECT count(*) FROM direct_messages WHERE recipient_user_id = $nb_id),
+	(SELECT count(*) FROM direct_message_edits WHERE message_id = $before_id),
+	(SELECT count(*) FROM room_key_envelopes WHERE room_id = $renewed_id),
+	(SELECT count(*) FROM chat_messages WHERE room_id = $renewed_id)")
+[[ "$rows" == "2|1|1|1" ]] || fail "a refused seal left something behind: $rows"
+versions=$(run_sql "SELECT string_agg(DISTINCT get_byte(envelope, 0)::text, ',') FROM (
+	SELECT envelope FROM direct_messages WHERE recipient_user_id = $nb_id
+	UNION ALL SELECT envelope FROM direct_message_edits WHERE message_id = $before_id
+	UNION ALL SELECT envelope FROM room_key_envelopes WHERE room_id = $renewed_id) e")
+[[ "$versions" == 3 ]] || fail "expected version 3 envelopes, got $versions"
+named=$(run_sql "SELECT (SELECT count(*) FROM direct_message_edits
+		WHERE message_id = $before_id AND position(k.key_id in envelope) > 0),
+	(SELECT count(*) FROM direct_messages
+		WHERE recipient_user_id = k.user_id AND position(k.key_id in envelope) > 0),
+	(SELECT count(*) FROM room_key_envelope_wraps w JOIN room_key_envelopes e
+		ON e.id = w.envelope_id WHERE e.room_id = $renewed_id AND w.user_id = k.user_id
+		AND w.key_id = k.key_id)
+	FROM user_encryption_keys k WHERE k.user_id = $nb_id")
+[[ "$named" == "1|1|1" ]] ||
+	fail "expected the edit, one message and the room key to name nb's new key, got $named"
+run_sql "DROP TABLE e2ee_old_key, e2ee_new_key" >/dev/null
+
+# na starts again, so it needs nb's bundle before it can seal, and the server cannot give it. In
+# the pause after the second refusal (at least 5 seconds) an admin kicks na: offline, with a
+# message in the queue. nb makes another key meanwhile.
+stop_client na
+start_client na2 "e2na-$run_tag" na
+expect_connected na2
+expect_ok na2 wait room_list 5000
+digests_line na2 >/dev/null
+start=$(lines na2)
+run_sql "ALTER TABLE user_encryption_keys RENAME TO user_encryption_keys_away" >/dev/null
+expect_ok na2 dm "$nb_id" "$renewed_dm offline"
+[[ "$last_result" == *'"queued":true'* ]] || fail "na's dm did not wait: $last_result"
+for _ in 1 2; do
+	expect_event na2 '^\{"event":"protocol_error",' "$start" \
+		"na got no refusal while the bundles were away" >/dev/null
+	refusal=$(tail -n "+$((start + 1))" "$work_dir/na2.out" |
+		grep -n -m1 '^{"event":"protocol_error",' | cut -d: -f1)
+	start=$((start + refusal))
+done
+run_sql "ALTER TABLE user_encryption_keys_away RENAME TO user_encryption_keys" >/dev/null
+expect_ok nx admin-kick "$na_id"
+expect_event na2 '^\{"event":"session_ended",.*"kind":"kicked",' "$start" \
+	"na was not kicked" >/dev/null
+if grep -qF -- "$renewed_dm offline" "$work_dir/nb2.out"; then
+	fail "na's message went out before the kick"
+fi
+stop_client nb2
+forget_encryption_key nb
+start_client nb3 "e2nb-$run_tag" nb
+expect_connected nb3
+expect_ok nb3 wait room_list 5000
+nb_key=$(config_value nb encryption_public_key)
+[[ "$nb_key" != "$forgotten_key" ]] || fail "nb did not make another encryption key"
+start=$(lines na2)
+reconnect_client na2
+expect_renewed na2 "$nb_id" "$nb_key" "$start"
+expect_event na2 \
+	"^\\{\"event\":\"direct_queue\",.*\"peerUserID\":$nb_id,\"state\":\"sent\",\"count\":1" \
+	"$start" "na's queued message never went out" >/dev/null
+expect_event nb3 "$(encrypted_pattern "$renewed_dm offline")" 0 "nb did not open it" >/dev/null
+expect_once nb3 "$renewed_dm offline"
+if tail -n "+$((start + 1))" "$work_dir/na2.out" | grep -q '^{"event":"seal_refused",'; then
+	fail "na sealed its queued message to nb's old key first"
+fi
+for name in na2 nb3 nc nx; do
+	stop_client "$name"
+done
+
 echo "==> [e2ee] secrets: no client printed its encryption private key or a plaintext log"
 for marker in "$marker_one" "$marker_two" "e2ee-room-marker" "e2ee-dm-marker"; do
 	if grep -rqF -- "$marker" "$work_dir"/*.err; then
 		fail "a client logged the text of an encrypted message"
 	fi
 done
-for profile in a b m c d ra rb rc rf rg ph ka kb kf qa qb qc; do
+for profile in a b m c d ra rb rc rf rg ph ka kb kf qa qb qc na nb nc nx; do
 	secret=$(config_value "$profile" encryption_private_key)
 	[[ ${#secret} -eq 64 ]] || fail "profile $profile has no encryption private key"
 	if grep -rqF -- "$secret" "$work_dir"/*.out "$work_dir"/*.err; then

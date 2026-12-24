@@ -52,28 +52,22 @@ routerTestEnvelope :: proc(
 	return envelope
 }
 
-// A version 1 DirectMessage envelope with two wraps (42 and 43), as no client seals since
-// protocol 40. The caller frees it.
+// A DirectMessage envelope of version 1 or 2 with two wraps (42 and 43), as no client seals since
+// protocol 49. The caller frees it.
 @(private = "file")
-routerTestEnvelopeV1 :: proc(senderKey: common.IdentityPrivateKeyBytes) -> []u8 {
+routerTestOldEnvelope :: proc(senderKey: common.IdentityPrivateKeyBytes, version: u8) -> []u8 {
 	first, _ := common.generateEncryptionKeyPair()
 	second, _ := common.generateEncryptionKeyPair()
 	recipients := [2]common.EnvelopeRecipient {
-		{42, first.publicKey, nil},
-		{43, second.publicKey, nil},
+		{42, first.publicKey, serverTestKEMKey()},
+		{43, second.publicKey, serverTestKEMKey()},
 	}
 	aad := [4]u8{1, 2, 3, 4}
 	plaintext := [4]u8{5, 6, 7, 8}
-	buffer: [common.SEALED_ENVELOPE_V1_MAX_BYTES]u8
-	n, err := common.sealEnvelope(
-		.DirectMessage,
-		aad[:],
-		plaintext[:],
-		recipients[:],
-		senderKey,
-		buffer[:],
-	)
-	assert(err == .None, fmt.tprintf("expected a version 1 envelope, got %v", err))
+	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	seal := version == 1 ? common.sealEnvelope : common.sealEnvelopeV2
+	n, err := seal(.DirectMessage, aad[:], plaintext[:], recipients[:], senderKey, buffer)
+	assert(err == .None, fmt.tprintf("expected a version %d envelope, got %v", version, err))
 	envelope := make([]u8, n)
 	copy(envelope, buffer[:n])
 	return envelope
@@ -223,9 +217,11 @@ testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
 	defer delete(envelope)
 	oversized := make([]u8, common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES + 1)
 	defer delete(oversized)
-	// Protocol 40: a version 1 envelope (two X25519-only wraps) is refused by its structure.
-	versionOne := routerTestEnvelopeV1(senderKey)
+	// The envelope versions before protocol 49 are refused by their structure.
+	versionOne := routerTestOldEnvelope(senderKey, 1)
 	defer delete(versionOne)
+	versionTwo := routerTestOldEnvelope(senderKey, 2)
+	defer delete(versionTwo)
 	garbage := make([]u8, 200)
 	defer delete(garbage)
 	for index in 0 ..< len(garbage) {
@@ -243,6 +239,7 @@ testMainRouterRefusesInvalidSealedDirectMessages :: proc(t: ^testing.T) {
 		{{43, clientMessageID, garbage, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
 		{{43, clientMessageID, truncated, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
 		{{43, clientMessageID, versionOne, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
+		{{43, clientMessageID, versionTwo, nil}, common.SEALED_DIRECT_MESSAGE_INVALID_MESSAGE},
 		{{42, clientMessageID, envelope, nil}, "Cannot send a direct message to yourself"},
 	}
 	for refused in cases {
