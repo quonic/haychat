@@ -80,7 +80,11 @@ No TLS certificate is involved: the pinned identity key takes its place.
 
 `ClientAuthRequest` stays readable because the server has no keys before it has checked it.
 Somebody on the network therefore sees `registering`: whether the client asked for the sign-up
-screen.
+screen. They can also change it, because the client's signature (`ClientAuthProof`) does not cover
+it. On an Open server a key without an account then gets the sign-up screen without having asked
+for it, or an account at once where the person wanted to enter a code first. A key that has an
+account signs in either way, and on the other servers `registering` changes nothing. Signing it
+too belongs to step 2 of #290, because it changes the handshake.
 
 **The server** picks the form from the session, never from the message type
 (`RouterPeerSession_packetForm`): a session with keys gets sealed packets only, and one that had
@@ -109,14 +113,20 @@ client's rule (`unsealedRefusalText` in `client/connection.odin`):
   connection, which the same person could cause anyway. Before protocol 48 it stopped the client
   until the user pressed **Retry now**.
 - Two sentences are read, compared as a whole and only as the first answer to `ClientHello`:
-  "Unsupported protocol version", which stops the client because retrying updates nobody, and
-  "Too many connections from your network; try again later", which is retried. Both sides must be
-  able to say them without sharing keys or even a protocol version.
+  "Unsupported protocol version" and "Too many connections from your network; try again later".
+  Both sides must be able to say them without sharing keys or even a protocol version. The client
+  shows them, and does not stop for them either: after the first it waits the longest back-off
+  (24 to 30 seconds), since only an update helps, after the second the usual one. A made-up
+  version refusal so delays a client once and no longer stops it.
 - An honest refusal loses nothing by this. What the server says about an account (a ban and its
   reason, a name in use, a key that does not match, sign-ups that are busy) it decides after the
   keys exist, so it comes sealed, is believed, and stops the client where retrying cannot help.
   What it still refuses unencrypted after the hello (a signature that does not verify, a packet
-  it cannot read) an unmodified client does not cause; the server logs a refused signature.
+  it cannot read) an unmodified client does not cause.
+- The server logs the reason of every unencrypted refusal, once per connection: `[Main] Refused a
+  sign-in on peer N before it had keys: REASON`. (The rate limit's has its own line, with
+  `HAYCHAT_LOG_LEVEL=debug`.) A client that reports such a refusal while the server's log has
+  none got it from somebody else.
 - The client ends the attempt instead of ignoring the packet and waiting: a forged reliable
   packet has already taken the place of the real one in ENet's order, so the real answer would
   not arrive.
@@ -124,28 +134,33 @@ client's rule (`unsealedRefusalText` in `client/connection.odin`):
 **What the network can still see:**
 
 - that a client signs in to this server, when, from which address, and the sizes and times of
-  all packets, from which one can guess how a sign-in ended;
+  all packets;
+- from those, how the sign-in ended. Sealing does not hide a packet's length, the answers are not
+  padded, and each kind has a length of its own: `ServerAuthSuccess` is the longest, and a ban
+  grows with its reason. What follows confirms it: a client that is signed in fetches its
+  lists, one that has to sign up waits, and one that is refused is disconnected;
 - in `ClientHello` the display name, the client's public identity key and its protocol version,
   so the same person can be recognised on another network;
 - `registering` in `ClientAuthRequest`, the server's public identity key, and the refusals above.
 
-It no longer sees whether the sign-in succeeded, the account's ID, its roles and restrictions,
-the server's limits, a ban with its reason, or that the server asks for an invite code. Hiding the
+It can no longer read what the answer says: the account's ID, its roles and restrictions, the
+server's settings and limits, the reason of a ban, or the text of any other refusal. Hiding the
 name and the client's key as well (step 2 of #290) needs another order of the handshake and is
 not part of this version.
 
-Somebody who can change packets, not only read them, can still stop a client until **Retry now**
-in two ways: with a made-up "Unsupported protocol version", or with a `ServerHello` signed by
-another key, which the client reports as a changed server key. Neither gets past the pin.
+Somebody who can change packets, not only read them, can still stop a client until the user acts:
+with a `ServerHello` signed by another key, which the client reports as a changed server key. It
+does not get past the pin.
 
 `dev/sign-in-proof.sh` (`./dev.sh live --sign-in`, part of CI) records the datagrams of real
-sign-ins and searches them for all of this.
+sign-ins and searches them for what must not be readable.
 
 ## Protocol Versions
 
 A client and a server must speak the same protocol version (`protocolVersion` in
 `common/protocol.odin`). Otherwise they refuse each other with "Unsupported protocol version",
-which the client shows as "This client and the server speak different protocol versions". Every
+which the client shows as "This client and the server speak different protocol versions" and
+tries again every half minute, so it connects by itself once the server is updated. Every
 version below therefore needs clients and servers rebuilt together.
 
 | Version | What it added |
@@ -188,7 +203,7 @@ version below therefore needs clients and servers rebuilt together.
 | 42 | Why a file was removed (#153, #167, [below](#why-a-file-was-removed-protocol-42)): `AttachmentRemovalKind` in `AttachmentRef.removalKind`, `ServerAttachmentRemoved.kind` and `ServerAttachmentRefused` (`removed`, `removalKind`), with schema migration 24 (`attachments.removal_kind`). The refusal of a message names it (#137, [below](#refused-messages-protocol-42)): `ServerProtocolError.clientMessageId`. No new message type |
 | 43 | Key digests and outdated accounts (#259, #260, [below](#key-digests-and-outdated-accounts-protocol-43)): `ClientFetchUserKeyDigests{userIds}` and `ServerUserKeyDigests{digests, missingUserIds, outdatedUserIds}` (wire values 247 and 248), so a sign-in no longer downloads every pinned bundle; `ServerUserKeys.outdatedUserIds`, the accounts with only a version 1 bundle (in `missingUserIds` before); and `UserSummary.encryptionKey` (`EncryptionKeyStatus`: None 0, Outdated 1, Current 2) in place of `hasEncryptionKey`. No schema migration |
 | 44 | Lost video fragments asked for again (#223) and the relay's drops told to the sender (#232, both in [Video](#video-protocol-36)): the channel 3 datagram kind `VIDEO_DATAGRAM_KIND_NACK` (`0x03`, client to server) carrying a `VideoNack`, the fragment flag `RESENT` (16), `fragmentsReceived` and `fragmentsLost` in `ClientVideoReceiverReport`, and `ServerVideoDrops` (wire value 249) with `VideoDropReason`. No schema migration |
-| 48 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-48)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
+| 48 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-48)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,

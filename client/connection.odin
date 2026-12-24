@@ -176,7 +176,8 @@ classifyConnectFailure :: proc(message: string) -> ClientConnectFailureKind {
 // an honest server says them:
 //
 // - "Unsupported protocol version": client and server need no common version to understand it.
-//   It is final (ProtocolMismatch), because retrying does not update either of them.
+//   Its text is shown (ProtocolMismatch), but it is retried too, at the longest back-off: only
+//   an update helps against a real one, and a made-up one must not stop the client for good.
 // - HANDSHAKE_ADDRESS_RATE_MESSAGE, which is retried like any other failure.
 //
 // Everything else becomes UNSEALED_REFUSAL_MESSAGE, which is retried with the usual back-off.
@@ -199,14 +200,16 @@ unsealedRefusalText :: proc(message: string, phase: common.HandshakePhase) -> st
 	return UNSEALED_REFUSAL_MESSAGE
 }
 
-// Retrying helps only when the cause can go away on its own (server down, network blip).
+// Retrying helps only when the cause can go away on its own (server down, network blip). A
+// version mismatch does when the server is updated, and its refusal arrives before any keys
+// exist, so anyone on the network can make one up (#290): it never stops the client, but waits
+// the longest delay (ClientServerTransport_connectFailed).
 connectFailureIsRetryable :: proc(kind: ClientConnectFailureKind) -> bool {
 	switch kind {
-	case .None, .Unreachable, .Other, .RegistrationBusy:
+	case .None, .Unreachable, .Other, .RegistrationBusy, .ProtocolMismatch:
 		return true
 	case .NameUnavailable,
 	     .ServerKeyChanged,
-	     .ProtocolMismatch,
 	     .InvalidName,
 	     .InvalidIdentity,
 	     .Kicked,
@@ -622,7 +625,11 @@ ClientServerTransport_connectFailed :: proc(
 
 	if event.retryable {
 		transport.connection.failedAttempts += 1
-		ClientServerTransport_scheduleRetry(transport, now)
+		ClientServerTransport_scheduleRetry(
+			transport,
+			now,
+			longest = event.failureKind == .ProtocolMismatch,
+		)
 		event.retryAt = transport.connection.nextAttemptAt
 	} else {
 		transport.connection.status = .Failed
@@ -935,9 +942,16 @@ ClientServerTransport_setRegistering :: proc(transport: ^ClientServerTransport, 
 	transport.registering = registering
 }
 
+// longest waits RECONNECT_MAX_DELAY (less the jitter) this once, however few attempts failed;
+// the next failure of another kind goes on with the usual steps.
 @(private = "file")
-ClientServerTransport_scheduleRetry :: proc(transport: ^ClientServerTransport, now: time.Tick) {
-	delay := reconnectDelay(transport.connection.failedAttempts, rand.float64())
+ClientServerTransport_scheduleRetry :: proc(
+	transport: ^ClientServerTransport,
+	now: time.Tick,
+	longest := false,
+) {
+	attempts := longest ? max(int) : transport.connection.failedAttempts
+	delay := reconnectDelay(attempts, rand.float64())
 	transport.connection.status = .Disconnected
 	transport.connection.nextAttemptAt = time.tick_add(now, delay)
 }

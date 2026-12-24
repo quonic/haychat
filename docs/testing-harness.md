@@ -49,7 +49,9 @@ At startup the harness starts the network worker, which connects in the backgrou
 the GUI does, and waits for the selected server to sign in. Every attempt prints a
 `connecting` event. An attempt that fails for a reason that can go away (the server is down or
 unreachable) prints `connect_failed` with `"retryable":true` and is retried after 1, 2, 4, …
-seconds, capped at 30 s. Startup ends with:
+seconds, capped at 30 s. A protocol version mismatch (`failure` `ProtocolMismatch`) is retried
+too, after 24 to 30 s each time, so with the default `--connect-timeout` it is the only attempt.
+Startup ends with:
 
 - `connected`: commands are read from then on.
 - `registration_required` (protocol 25): the key has no account and the server asks it to sign
@@ -57,8 +59,8 @@ seconds, capped at 30 s. Startup ends with:
   the server answered the code instead: `registration_result` (`pending`, `refused`), or
   `registration_result` `created` followed by `connected`.
 - `connect_failed` with `"retryable":false`: a failure retrying cannot fix (the name is taken,
-  the server key changed, a protocol version mismatch, an invalid name or identity key).
-  `message` explains it in the GUI's words; exit code 2.
+  the server key changed, an invalid name or identity key). `message` explains it in the GUI's
+  words; exit code 2.
 - `connect_failed` with `"failure":"Timeout"` when `--connect-timeout` passes first; exit
   code 2.
 
@@ -223,15 +225,15 @@ Every runtime event the client applies is printed first. Keys always come in the
 
 In `connect_failed`, `message` is the explanation the GUI shows, `detail` the raw reason from
 the transport or server, and `failure` its kind: `Unreachable` or `Other` (both retried),
-`NameUnavailable`, `ServerKeyChanged`, `ProtocolMismatch`, `InvalidName`, `InvalidIdentity`,
-`Kicked`, `Banned` (protocol 14: a banned account's sign-in; since protocol 48 every kind but
-`ProtocolMismatch` that comes from the server's words needs a sealed refusal, and an unencrypted
-one is `Other`, with the client's own text), `RegistrationRequired` (a
-sign-up session the server ended, "Sign-up ended: …"), `RegistrationPending` (a session that
-ended while its request waits; `reconnect` is Check again), `RegistrationDeclined`,
-`RegistrationBusy` ("Too many sign-ups are in progress", retried), or the harness's own
-`NoServer` and `Timeout`. `retryable` is true when the worker will try again
-in `retryInMS`; when it is false nothing retries until `reconnect` (or, at startup, the harness
+`NameUnavailable`, `ServerKeyChanged`, `ProtocolMismatch` (retried at the longest back-off since
+protocol 48), `InvalidName`, `InvalidIdentity`, `Kicked`, `Banned` (protocol 14: a banned
+account's sign-in; since protocol 48 every kind but `ProtocolMismatch` that comes from the
+server's words needs a sealed refusal, and an unencrypted one is `Other`, with the client's own
+text), `RegistrationRequired` (a sign-up session the server ended, "Sign-up ended: …"),
+`RegistrationPending` (a session that ended while its request waits; `reconnect` is Check again),
+`RegistrationDeclined`, `RegistrationBusy` ("Too many sign-ups are in progress", retried), or the
+harness's own `NoServer` and `Timeout`. `retryable` is true when the worker will try again in
+`retryInMS`; when it is false nothing retries until `reconnect` (or, at startup, the harness
 exits with code 2).
 
 After `disconnected` the worker reconnects with the same backoff; `retryInMS` is the delay
@@ -903,9 +905,9 @@ the agent's back.
 
 Protocol 25 (#43 G2, plan D12-D19). A key without an account on a server that is not Open, or
 any key sent with `registering` (`--register`, **Use an invite code**, or an invite link), gets
-the plaintext `ServerRegistrationRequired`; the transport is then active but registering, and
-the only thing it sends is a sealed `ClientRegister`. `status` reports `"connection":
-"registering"` meanwhile.
+`ServerRegistrationRequired` (sealed); the transport is then active but registering, and the only
+thing it sends is a sealed `ClientRegister`. `status` reports `"connection": "registering"`
+meanwhile.
 
 Start a client that signs up with a code:
 

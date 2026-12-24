@@ -118,8 +118,8 @@ ClientTransportRuntimeEventKind :: enum {
 	// Room permissions (protocol 24, room_permissions.odin). RoomPermissionsReceived is
 	// ServerAdminRoomPermissions: roomID and the payload in roomPermissions (arrays owned).
 	RoomPermissionsReceived,
-	// Registration (protocol 25, #43 G2, registration.odin). RegistrationRequired is the
-	// plaintext ServerRegistrationRequired: the transport is active and registering, with
+	// Registration (protocol 25, #43 G2, registration.odin). RegistrationRequired is
+	// ServerRegistrationRequired: the transport is active and registering, with
 	// registrationMode, registrationRequestStatus and the server's sentence in message.
 	// RegistrationResult is a ServerRegisterResponse other than Created: registerStatus Pending
 	// or Refused keep the session registering, Declined has already ended it (failureKind

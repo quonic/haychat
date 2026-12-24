@@ -174,6 +174,80 @@ testMainRouterRefusesAnotherVersionReadably :: proc(t: ^testing.T) {
 	}
 }
 
+// The reason of an unencrypted refusal is logged once per connection (protocol 48, #290): the
+// client cannot show it. The mark stays through a new ClientHello, so a peer that goes on
+// sending cannot flood the log. A sealed refusal and the handshake rate limit's (logged with
+// its address at debug level) leave no mark.
+@(test)
+testMainRouterLogsAnUnsealedRefusalOncePerConnection :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	marked :: proc(h: ^RouterTestHarness, peerID: u32) -> bool {
+		session, ok := MainRouterState_getPeerSession(&h.state, peerID)
+		assert(ok, "expected the peer's session")
+		return session.unsealedRefusalLogged
+	}
+	peerID := u32(1)
+	h.state.connectedPeers[peerID] = true
+	MainRouterState_setPeerSession(&h.state, peerID, RouterPeerSession_init())
+	MainRouterState_sendAuthFailure(
+		&h.pm,
+		&h.state,
+		peerID,
+		common.HANDSHAKE_ADDRESS_RATE_MESSAGE,
+	)
+	routerTestDropNetworkSend(&h)
+	assert(!marked(&h, peerID), "expected the rate limit's refusal left to its own log line")
+
+	// A packet that is no CBOR, twice, then a hello the server refuses for its key: the client
+	// is answered each time, the log only the first.
+	garbage := []u8{0xff}
+	for _ in 0 ..< 2 {
+		MainRouterState_handleNetworkDataReceived(
+			&h.pm,
+			&h.state,
+			NetworkDataReceived{peerId = peerID, channel = .Chat, data = garbage},
+		)
+		routerHandshakeExpectRefusal(&h, peerID, "Invalid CBOR packet")
+		assert(marked(&h, peerID), "expected the refusal marked as logged")
+	}
+	hello := common.ClientHello {
+		version  = common.protocolVersion,
+		nickname = "router-tester",
+	}
+	hello.clientKemPublicKey = 0xff
+	helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
+	assert(helloOK, "expected ClientHello to encode")
+	defer delete(helloBytes)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = peerID, channel = .Chat, data = helloBytes},
+	)
+	routerHandshakeExpectRefusal(&h, peerID, "Invalid key exchange key")
+	assert(marked(&h, peerID), "expected the mark to outlive a new ClientHello")
+
+	// Sealed: the client shows the reason itself.
+	signedInPeerID := u32(2)
+	h.state.connectedPeers[signedInPeerID] = true
+	MainRouterState_setPeerSession(&h.state, signedInPeerID, RouterPeerSession_init())
+	clientTransport := routerCompleteHandshake(&h, signedInPeerID)
+	defer common.TransportState_deinit(&clientTransport)
+	MainRouterState_sendProtocolError(&h.pm, &h.state, signedInPeerID, "Not a room member")
+	routerTestDropNetworkSend(&h)
+	assert(!marked(&h, signedInPeerID), "expected a sealed refusal not logged")
+}
+
+@(private = "file")
+routerTestDropNetworkSend :: proc(h: ^RouterTestHarness) {
+	send := routerPollNetworkSend(h)
+	delete(send.data)
+}
+
 // A ClientAuthRequest whose signature does not verify is refused readably, because the server
 // derives no keys for it, and before the database is asked: the refusal cannot say anything
 // about an account.

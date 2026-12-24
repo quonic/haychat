@@ -212,6 +212,9 @@ RouterPeerSession :: struct {
 	// session was told when it started signing up.
 	peerAddress:               RegistrationAddress,
 	registrationMode:          common.RegistrationMode,
+	// The reason of an unencrypted refusal was logged for this connection already
+	// (MainRouterState_logUnsealedRefusal). Like peerAddress it outlives a new ClientHello.
+	unsealedRefusalLogged:     bool,
 	// Protocol 34 (#78): ClientRejectRoomKeyEnvelope's limit, at most
 	// common.ROOM_KEY_REJECTS_PER_MINUTE in the minute that started at roomKeyRejectWindow.
 	roomKeyRejectWindow:       time.Tick,
@@ -620,6 +623,7 @@ MainRouterState_sendProtocolError :: proc(
 	message: string,
 	clientMessageID := common.ClientMessageID{},
 ) {
+	MainRouterState_logUnsealedRefusal(state, peerID, message)
 	MainRouterState_sendPeerMessage(
 		pm,
 		state,
@@ -627,6 +631,27 @@ MainRouterState_sendProtocolError :: proc(
 		common.MessageType.ServerProtocolError,
 		common.ProtocolErrorResponse{message = message, clientMessageId = clientMessageID},
 	)
+}
+
+// Logs why a peer without keys is refused (protocol 48, #290). Its client shows a sentence of
+// its own instead of the reason, because it cannot tell who sent an unencrypted packet, so the
+// log is the only place that says it, and says that this server refused at all. message is one
+// of the router's fixed sentences: before the keys exist none carries anything of the client's.
+//
+// Once per connection, however many packets the peer sends before its disconnect is through:
+// the network thread logs each connection too, so this never makes a flood of its own. The
+// handshake rate limit's refusal is not logged here, but with the address and at debug level
+// where it is decided (MainRouterState_handshakeAddressAdmits), and its client shows it.
+MainRouterState_logUnsealedRefusal :: proc(state: ^MainRouterState, peerID: u32, message: string) {
+	session, ok := &state.peerSessions[peerID]
+	if !ok ||
+	   session.unsealedRefusalLogged ||
+	   message == common.HANDSHAKE_ADDRESS_RATE_MESSAGE ||
+	   RouterPeerSession_packetForm(session) != .Plaintext {
+		return
+	}
+	session.unsealedRefusalLogged = true
+	fmt.printfln("[Main] Refused a sign-in on peer %d before it had keys: %s", peerID, message)
 }
 
 MainRouterState_disconnectPeer :: proc(pm: ^ProcessManager, peerID: u32) {
@@ -861,6 +886,7 @@ MainRouterState_sendAuthFailure :: proc(
 	peerID: u32,
 	message: string,
 ) {
+	MainRouterState_logUnsealedRefusal(state, peerID, message)
 	MainRouterState_sendPeerMessage(
 		pm,
 		state,
@@ -1054,8 +1080,8 @@ MainRouterState_handleClientHello :: proc(
 	payload: []u8,
 ) {
 	// #258: past its address's handshake limit a hello is refused before anything of it is
-	// decoded, parsed or encapsulated. Clients retry a ServerAuthFailure with this sentence on
-	// their own; some of the protocol violations below stop them until the user asks.
+	// decoded, parsed or encapsulated. Clients know this sentence as the first answer to their
+	// hello, show it and retry with their usual back-off (unsealedRefusalText).
 	if !MainRouterState_handshakeAddressAdmits(pm, state, peerID, time.tick_now()) {
 		MainRouterState_sendAuthFailure(
 			pm,
@@ -1093,16 +1119,19 @@ MainRouterState_handleClientHello :: proc(
 	}
 
 	// Reset the stored entry in place, so its keys are wiped and it never keeps a pointer to
-	// the nickname freed here if the handshake stops below. The peer address (#105) belongs
-	// to the connection, not the handshake, and stays.
+	// the nickname freed here if the handshake stops below. The peer address (#105) and whether
+	// a refusal was logged belong to the connection, not the handshake, and stay.
 	peerAddress := session.peerAddress
+	unsealedRefusalLogged := session.unsealedRefusalLogged
 	if stored, storedOK := &state.peerSessions[peerID]; storedOK {
 		RouterPeerSession_deinit(stored)
 		stored^ = RouterPeerSession_init()
 		stored.peerAddress = peerAddress
+		stored.unsealedRefusalLogged = unsealedRefusalLogged
 	}
 	session = RouterPeerSession_init()
 	session.peerAddress = peerAddress
+	session.unsealedRefusalLogged = unsealedRefusalLogged
 	// The map keeps its own copy (MainRouterState_setPeerSession); this one is wiped on return.
 	defer RouterPeerSession_wipeHandshakeSecrets(&session)
 
@@ -1235,8 +1264,7 @@ MainRouterState_handleClientAuthRequest :: proc(
 		req,
 	) {
 		// Still readable: the server has no keys before this check. It names nobody, and a
-		// client shows its own sentence for it (#290), so the reason is logged here.
-		fmt.printfln("[Main] Refused a sign-in on peer %d: invalid signature", peerID)
+		// client shows its own sentence for it (#290, MainRouterState_logUnsealedRefusal).
 		MainRouterState_sendAuthFailure(pm, state, peerID, "invalid client auth signature")
 		MainRouterState_disconnectPeer(pm, peerID)
 		return

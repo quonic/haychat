@@ -63,7 +63,7 @@ testConnectFailuresAreClassifiedForRetry :: proc(t: ^testing.T) {
 	} {
 		{"user identity is unavailable", .NameUnavailable, false},
 		{SERVER_KEY_CHANGED_MESSAGE, .ServerKeyChanged, false},
-		{"Unsupported protocol version", .ProtocolMismatch, false},
+		{"Unsupported protocol version", .ProtocolMismatch, true},
 		{CLIENT_INVALID_NICKNAME_MESSAGE, .InvalidName, false},
 		{CLIENT_INVALID_IDENTITY_MESSAGE, .InvalidIdentity, false},
 		{"timed out connecting to the server", .Unreachable, true},

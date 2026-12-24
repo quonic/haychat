@@ -407,18 +407,29 @@ testUnsealedRefusalIsNeverFinal :: proc(t: ^testing.T) {
 }
 
 // The two refusals an honest server sends before any keys exist stay understandable: another
-// protocol version (from an older or a newer server alike, final) and too many handshakes from
-// this address (retried).
+// protocol version (from an older or a newer server alike) and too many handshakes from this
+// address. Neither stops the client, because anybody can send them: the version waits the
+// longest back-off, once, and does not count as more than one failed attempt.
 @(test)
 testUnsealedVersionAndRateRefusalsStayReadable :: proc(t: ^testing.T) {
 	cases := []struct {
 		messageType: common.MessageType,
 		message:     string,
 		kind:        ClientConnectFailureKind,
-		retryable:   bool,
+		wait:        time.Duration, // less the jitter
 	} {
-		{.ServerProtocolError, SERVER_UNSUPPORTED_VERSION_MESSAGE, .ProtocolMismatch, false},
-		{.ServerAuthFailure, common.HANDSHAKE_ADDRESS_RATE_MESSAGE, .Other, true},
+		{
+			.ServerProtocolError,
+			SERVER_UNSUPPORTED_VERSION_MESSAGE,
+			.ProtocolMismatch,
+			RECONNECT_MAX_DELAY,
+		},
+		{
+			.ServerAuthFailure,
+			common.HANDSHAKE_ADDRESS_RATE_MESSAGE,
+			.Other,
+			RECONNECT_BASE_DELAY,
+		},
 	}
 	for c in cases {
 		session: SignInTestSession
@@ -429,19 +440,113 @@ testUnsealedVersionAndRateRefusalsStayReadable :: proc(t: ^testing.T) {
 			payload = common.ProtocolErrorResponse{message = c.message}
 		}
 		signInTestDeliver(&session, c.messageType, payload, sealed = false)
-		event := signInTestFailureEvent(&session)
+		now := time.tick_now()
+		event, _ := ClientServerTransport_connectFailed(
+			&session.transport,
+			now,
+			session.transport.lastError,
+		)
 		defer ClientTransportRuntimeEvent_deinit(&event)
 		testing.expectf(
 			t,
-			event.message == c.message &&
-			event.failureKind == c.kind &&
-			event.retryable == c.retryable,
-			"expected %q as %v, got %q as %v",
+			event.message == c.message && event.failureKind == c.kind && event.retryable,
+			"expected %q as %v and retried, got %q as %v",
 			c.message,
 			c.kind,
 			event.message,
 			event.failureKind,
 		)
+		connection := &session.transport.connection
+		wait := time.tick_diff(now, event.retryAt)
+		testing.expectf(
+			t,
+			connection.status == .Disconnected &&
+			connection.failedAttempts == 1 &&
+			wait <= c.wait &&
+			f64(wait) >= f64(c.wait) * (1 - RECONNECT_JITTER_FRACTION),
+			"expected the next attempt after %q in about %v, got %v",
+			c.message,
+			c.wait,
+			wait,
+		)
+	}
+}
+
+// The banner says that the versions differ and when the client tries again, not that it gave up.
+@(test)
+testVersionMismatchBannerCountsDown :: proc(t: ^testing.T) {
+	config := testConfigWithServers(
+		{Server{id = 4802, name = "Other version", host = "localhost", port = 1}},
+	)
+	defer Config_deinit(&config)
+	state := State_initFromConfig(config)
+	defer State_deinit(&state)
+	now := time.tick_now()
+	event := ClientTransportRuntimeEvent {
+		kind        = .ConnectFailed,
+		serverID    = 4802,
+		message     = strings.clone(SERVER_UNSUPPORTED_VERSION_MESSAGE),
+		failureKind = .ProtocolMismatch,
+		retryable   = true,
+		retryAt     = time.tick_add(now, RECONNECT_MAX_DELAY),
+	}
+	defer ClientTransportRuntimeEvent_deinit(&event)
+	State_connectionFailed(&state, &event)
+	banner := buildConnectionBanner(&state, now)
+	testing.expectf(
+		t,
+		banner.text ==
+			"Could not connect to Other version: This client and the server speak different " +
+			"protocol versions. Update the client or the server so they match. " +
+			"Reconnecting in 30 s" &&
+		banner.showRetry,
+		"expected the banner to explain the versions and count down, got %q",
+		banner.text,
+	)
+}
+
+// Packet 0 of a session is the answer to the sign-in. Any other type, even a sealed one from
+// the server itself, ends the attempt: nothing is signed in or registering by it.
+@(test)
+testSealedAnswerOfAnotherTypeIsRefused :: proc(t: ^testing.T) {
+	for messageType in common.MessageType {
+		#partial switch messageType {
+		case .ServerAuthSuccess,
+		     .ServerRegistrationRequired,
+		     .ServerAuthFailure,
+		     .ServerProtocolError:
+			continue
+		}
+		session: SignInTestSession
+		signInTestSession_init(&session)
+		defer signInTestSession_deinit(&session)
+		// The type most like an answer carries what would sign the client in.
+		payload: any = common.ServerAuthSuccessPayload{userId = 9, message = "ok"}
+		if messageType == .ServerRegisterResponse {
+			payload = common.ServerRegisterResponsePayload {
+				status = .Created,
+				message = "ok",
+				auth = {userId = 9, message = "ok"},
+			}
+		}
+		result, ok := signInTestDeliver(&session, messageType, payload)
+		event := signInTestFailureEvent(&session)
+		defer ClientTransportRuntimeEvent_deinit(&event)
+		testing.expectf(
+			t,
+			!ok &&
+			!result.hasRegistration &&
+			session.transport.authenticatedUserID == 0 &&
+			!common.TransportState_canEncrypt(&session.transport.transport) &&
+			event.retryable &&
+			event.failureKind == .Other &&
+			event.message == fmt.tprintf("unexpected answer to the sign-in: %v", messageType),
+			"expected a sealed %v refused as the answer to a sign-in, got %q as %v",
+			messageType,
+			event.message,
+			event.failureKind,
+		)
+		free_all(context.temp_allocator)
 	}
 }
 

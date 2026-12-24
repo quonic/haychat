@@ -148,7 +148,9 @@ ServerAuthChallengePayload :: struct {
 // when the server is Open. A key that already owns an account signs in as usual.
 //
 // The packet is readable on the network, registering with it: the server derives its keys only
-// after checking the signature in here, so it could not open a sealed one.
+// after checking the signature in here, so it could not open a sealed one. The signature covers
+// ClientAuthProof and not registering, so somebody on the way can also change registering
+// without anyone noticing (step 2 of #290).
 ClientAuthRequestPayload :: struct {
 	sessionID:   SessionID,
 	signature:   SignatureBytes,
