@@ -1255,7 +1255,8 @@ configTestExpectRefused :: proc(
 	)
 	text = ConfigError_text(err)
 	assert(
-		strings.contains(text, err.path) && strings.contains(text, "was left as it is"),
+		strings.contains(text, path) &&
+		(kind == .NotSaved || strings.contains(text, "was left as it is")),
 		fmt.tprintf("%s: expected the path in %q", what, text),
 	)
 	return
@@ -1295,6 +1296,12 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 	}
 	lastLine := 1 + strings.count(good, "\n")
 	secondServer := strings.last_index(good, `"pinned_server_public_key"`)
+	wide := strings.builder_make(context.temp_allocator)
+	for character in transmute([]u8)good {
+		strings.write_byte(&wide, character)
+		strings.write_byte(&wide, 0)
+	}
+	utf16 := strings.to_string(wide)
 	badHex := quoted(strings.concatenate({"zz", config.private_key[2:]}, context.temp_allocator))
 	otherSeed := quoted(strings.repeat("ab", common.KEM_SEED_SIZE, context.temp_allocator))
 
@@ -1310,6 +1317,15 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 		{"an empty file", "", .Empty, 0, ""},
 		{"a file of white space", " \r\n\t\n", .Empty, 0, ""},
 		{"a file of zeros", strings.repeat("\x00", 900, context.temp_allocator), .Empty, 0, ""},
+		{"UTF-16 with its mark", fmt.tprintf("\xff\xfe%s", utf16), .UTF16, 0, ""},
+		{"UTF-16 the other way round", fmt.tprintf("\xfe\xff\x00%s", utf16), .UTF16, 0, ""},
+		{"UTF-16 without its mark", utf16, .ZeroByte, 1, ""},
+		// To the JSON reader the first is only a name it does not know.
+		{"zeros in a name", replaced(good, `"device_id"`, "\"device\x00\x00\x00\""), .ZeroByte,
+			configTestLineOf(good, "device_id"), ""},
+		{"zeros in a value", replaced(good, `"Alice"`, "\"Al\x00ce\""), .ZeroByte,
+			configTestLineOf(good, "display_name"), ""},
+		{"zeros after the end", fmt.tprintf("%s\n\x00\x00", good), .ZeroByte, lastLine + 1, ""},
 		{"a file cut off in a key", good[:strings.index(good, config.public_key) + 20], .Syntax,
 			configTestLineOf(good, "public_key"), "public_key"},
 		{"a file without its last brace", strings.trim_right(good, "}\n"), .Syntax,
@@ -1325,6 +1341,9 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 		{"a key where a name should be",
 			replaced(good, `"display_name":`, fmt.tprintf(`"%s"`, config.private_key)), .Syntax,
 			configTestLineOf(good, "display_name"), "public_key"},
+		{"a key as a name, and later a mistake",
+			replaced(good, `"display_name":`, fmt.tprintf(`"%s": 1 1,`, config.private_key)),
+			.Syntax, configTestLineOf(good, "display_name"), ""},
 		{"something after the end", fmt.tprintf("%s\nx", good), .Syntax, lastLine + 1,
 			"encryption_kem_seed"},
 		{"text that is no JSON at all", config.private_key, .Syntax, 1, ""},
@@ -1332,6 +1351,7 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 		// It is JSON, but not a config.
 		{"a list", "[]", .Value, 1, ""},
 		{"a string", quoted(config.private_key), .Value, 1, ""},
+		{"nothing, said in JSON", "// was a config\nnull", .Value, 2, ""},
 		{"a key that is a number", configTestWithValue(good, "private_key", "12"), .Value,
 			configTestLineOf(good, "private_key"), "private_key"},
 		{"servers that are a string", replaced(good, `"servers": [`, `"servers": "", "x": [`),
@@ -1375,6 +1395,25 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 		{"no private encryption key", configTestWithValue(good, "encryption_private_key", ""),
 			.KeyMissing, configTestLineOf(good, "encryption_public_key"),
 			"encryption_public_key"},
+		{"an ML-KEM seed without the other encryption keys",
+			configTestWithValue(
+				configTestWithValue(good, "encryption_private_key", ""),
+				"encryption_public_key",
+				"",
+			),
+			.KeyMissing, configTestLineOf(good, "encryption_kem_seed"), "encryption_kem_seed"},
+		{"a signature without the encryption keys",
+			configTestWithValue(
+				configTestWithValue(
+					configTestWithValue(good, "encryption_private_key", ""),
+					"encryption_public_key",
+					"",
+				),
+				"encryption_kem_seed",
+				`""`,
+			),
+			.KeyMissing, configTestLineOf(good, "encryption_key_signature"),
+			"encryption_key_signature"},
 		{"no public encryption key", configTestWithValue(good, "encryption_public_key", ""),
 			.KeyMissing, configTestLineOf(good, "encryption_private_key"),
 			"encryption_private_key"},
@@ -1433,6 +1472,20 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 				text,
 			),
 		)
+		dialog := ConfigError_dialogText(err)
+		words, _ := strings.replace_all(dialog, "\n", " ", context.temp_allocator)
+		assert(
+			strings.contains(words, text) &&
+			strings.contains(words, ConfigError_advice(err)) &&
+			strings.contains(words, CONFIG_ERROR_DOCS_SECTION),
+			fmt.tprintf("%s: expected the text and the advice in %q", entry.what, dialog),
+		)
+		for line in strings.split_lines(dialog, context.temp_allocator) {
+			assert(
+				len(line) <= CONFIG_ERROR_DIALOG_COLUMNS || !strings.contains(line, " "),
+				fmt.tprintf("%s: expected short lines, got %q", entry.what, line),
+			)
+		}
 		for secret in secrets {
 			for at := 0; at + 8 <= len(secret); at += 1 {
 				assert(
@@ -1587,6 +1640,8 @@ testConfigWithUnknownAndOutOfRangeSettingsLoads :: proc(t: ^testing.T) {
 	extra := `{"later": {"private_key": [1, {"port": "x"}]}, "later": 1, "voice_input_gain": 900,` +
 		` "video_screen_resolution": "9p", "video_camera_fps": -4, // by hand` + "\n"
 	text, _ := strings.replace(good, "{", extra, 1, context.temp_allocator)
+	// As Notepad saves UTF-8.
+	text = strings.concatenate({"\xef\xbb\xbf", text}, context.temp_allocator)
 	assert(os.write_entire_file(path, text) == nil, "expected the config written")
 	loaded := configTestLoadFrom(configHome)
 	defer Config_deinit(&loaded)
@@ -1600,6 +1655,132 @@ testConfigWithUnknownAndOutOfRangeSettingsLoads :: proc(t: ^testing.T) {
 	)
 	after, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
 	assert(readErr == nil && string(after) == text, "expected no save without a change")
+}
+
+// #298: new keys that cannot be saved would be lost with whatever a server or a contact ties to
+// them, so the client does not start on them. What it can make or find again is no reason to stop.
+@(test)
+testNewKeysThatCannotBeSaved :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc298_unsaved")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+	configHome := configTestJoinPath({root, "xdg"})
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	defer fileWriteTestHook = nil
+	diskFull :: proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Write
+	}
+
+	fileWriteTestHook = diskFull
+	config, err := configTestTryLoadFrom(configHome)
+	defer Config_deinit(&config)
+	defer ConfigError_deinit(&err)
+	assert(
+		err.kind == .NotSaved &&
+		len(config.private_key) == 0 &&
+		strings.contains(ConfigError_text(err), path) &&
+		ConfigError_failure(err) == "ConfigNotSaved" &&
+		len(keyBackupTestNames(os.dir(path))) == 0,
+		fmt.tprintf("expected a new profile refused, got %q", ConfigError_text(err)),
+	)
+
+	fileWriteTestHook = nil
+	good, complete := configTestCompleteProfile(configHome)
+	defer Config_deinit(&complete)
+	fileWriteTestHook = diskFull
+	Case :: struct {
+		what:   string,
+		text:   string,
+		starts: bool,
+	}
+	for entry in ([]Case {
+			{"a whole profile", good, true},
+			{"one without a device ID", configTestWithValue(good, "device_id", ""), true},
+			{"one with an identity key only",
+				configTestWithValue(
+					configTestWithValue(
+						configTestWithValue(
+							configTestWithValue(good, "encryption_private_key", ""),
+							"encryption_public_key",
+							"",
+						),
+						"encryption_kem_seed",
+						`""`,
+					),
+					"encryption_key_signature",
+					"",
+				),
+				false},
+		}) {
+		assert(os.write_entire_file(path, entry.text) == nil, "expected the config written")
+		if !entry.starts {
+			_, notSaved := configTestExpectRefused(configHome, .NotSaved, entry.what)
+			ConfigError_deinit(&notSaved)
+			continue
+		}
+		loaded := configTestLoadFrom(configHome)
+		defer Config_deinit(&loaded)
+		assert(
+			loaded.private_key == complete.private_key &&
+			loaded.encryption_kem_seed == complete.encryption_kem_seed,
+			fmt.tprintf("expected %s to start with its keys", entry.what),
+		)
+	}
+}
+
+// config.json is written at a sign-in only when the server's key is new, not at each reconnect.
+@(test)
+testSignInSavesOnlyANewPin :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc298_pins")
+	defer configTestRemovePathIfExists(root)
+	XDG_CONFIG_HOME = root
+	@(thread_local)
+	saves: int
+	saves = 0
+	defer fileWriteTestHook = nil
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		saves += int(step == .Rename && strings.has_suffix(path, "config.json"))
+		return false
+	}
+
+	config := Config {
+		display_name = strings.clone("Alice"),
+	}
+	append(&config.servers, Server{id = 1, name = strings.clone("home"), port = 12345})
+	defer Config_deinit(&config)
+	state := State_initFromConfig(config)
+	defer State_deinit(&state)
+	state.persistConfig = true
+	signIn :: proc(state: ^State, kind: ClientTransportRuntimeEventKind, key: string) {
+		event := ClientTransportRuntimeEvent {
+			kind              = kind,
+			serverID          = 1,
+			userID            = 2,
+			serverPublicKey   = strings.clone(key),
+			serverFingerprint = strings.clone("ccdd"),
+		}
+		State_applyRuntimeEvent(state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	for kind in ([]ClientTransportRuntimeEventKind{.RegistrationRequired, .Connected}) {
+		before := saves
+		signIn(&state, kind, kind == .Connected ? "aabb" : "0011")
+		assert(saves == before + 1, fmt.tprintf("%v: expected a new pin saved once", kind))
+		signIn(&state, kind, kind == .Connected ? "aabb" : "0011")
+		assert(saves == before + 1, fmt.tprintf("%v: expected no save for the same pin", kind))
+	}
 }
 
 // Keys in a config built elsewhere (a key import) are not replaced either.

@@ -677,7 +677,7 @@ HeadlessConnectingJSON :: struct {
 }
 
 // Startup refused before any connection. failure is "ProfileLocked" (#81: another client uses the
-// profile) or "ConfigUnreadable" (#298: loadConfig returned an error).
+// profile), or "ConfigUnreadable" or "ConfigNotSaved" (#298, ConfigError_failure).
 HeadlessStartupFailedJSON :: struct {
 	event:   string,
 	message: string,
@@ -4311,7 +4311,7 @@ headlessMain :: proc(args: []string) -> int {
 		headlessWriteStartupFailed(
 			os.to_writer(jsonOut),
 			ConfigError_text(configErr),
-			"ConfigUnreadable",
+			ConfigError_failure(configErr),
 		)
 		return HEADLESS_EXIT_ERROR
 	}

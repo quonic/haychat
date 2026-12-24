@@ -294,8 +294,9 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	// The worker pinned the server's key on first use; remember it for the next start.
 	if len(event.serverPublicKey) > 0 {
 		if server, ok := State_serverConfig(state, event.serverID); ok {
-			Server_setPins(server, event.serverPublicKey, event.serverFingerprint)
-			State_saveConfig(state)
+			if Server_setPins(server, event.serverPublicKey, event.serverFingerprint) {
+				State_saveConfig(state)
+			}
 		}
 	}
 

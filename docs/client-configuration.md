@@ -2,7 +2,9 @@
 
 The client keeps its settings, its identity key, and its list of servers in one `config.json`
 per profile. The client writes it itself (Settings and Server settings); editing it by hand is
-rarely needed. How to use those screens is in the [user guide](user-guide.md).
+rarely needed. Close HayChat first: it reads the file only when it starts, and what you change in
+it while a client runs is lost at that client's next save. How to use those screens is in the
+[user guide](user-guide.md).
 
 ## Location
 
@@ -29,11 +31,19 @@ file, where in it, and which key is the problem, never its value:
 
 - **Not readable:** the file cannot be opened (its permissions, a disk error, a link to a disk that
   is not mounted), or it is empty.
-- **Not a config:** it is not valid JSON (comments and trailing commas are accepted), a value has
-  the wrong type or is a number too large for it, or a key is there twice in one object.
+- **Not a config:** it is not valid JSON (comments and trailing commas are accepted) or not an
+  object, a value has the wrong type or is a number too large for it, a key is there twice in one
+  object, or there is a zero byte in it, which damage leaves and no text has. Save the file as
+  UTF-8 (with or without a byte order mark): one saved as UTF-16 ("Unicode" in some editors) is
+  refused too.
 - **Keys that are not right:** half of a key pair is missing, a key is not hex of the right length,
   the halves of a pair do not belong together, or `encryption_key_signature` does not verify for
   the identity and encryption keys next to it.
+
+Nor does the client start when it made new keys, for a new profile or one without encryption keys,
+and cannot save them, because the folder is read-only or the disk is full: an account made with keys
+that are only in memory would be lost when the client ends (`ConfigNotSaved` in place of
+`ConfigUnreadable` below, also when the folder itself cannot be made).
 
 The window shows this in an error dialog (and on stderr) and exits with code 1. `--headless` prints
 `{"event":"startup_failed","message":"…","failure":"ConfigUnreadable"}` and exits with code 1;
@@ -41,7 +51,9 @@ The window shows this in an error dialog (and on stderr) and exits with code 1. 
 
 Correct the file or put a copy of it back; the client writes it as one line, so the message has the
 column too. With a [key backup](#key-backups) you can also move the file away, start the client,
-which then makes a new profile, and restore the backup over that.
+which then makes a new profile, and restore the backup over that. When `encryption_key_signature`
+does not verify because you changed one of the keys yourself, delete that entry: the client signs
+the keys that are there at the next start.
 
 The client makes new keys only for a profile that has none: an identity key when there is no
 `config.json` or neither `private_key` nor `public_key` is in it, an encryption key when none of the

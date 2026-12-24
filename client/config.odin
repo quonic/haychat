@@ -206,13 +206,11 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 	}
 
 	Config_validateServers(&config)
-	if ensureIdentityKeys(&config) {
-		shouldPersist = true
-	}
-	if ensureDeviceID(&config) {
-		shouldPersist = true
-	}
+	newKeys := ensureIdentityKeys(&config)
 	if ensureEncryptionKey(&config) {
+		newKeys = true
+	}
+	if ensureDeviceID(&config) || newKeys {
 		shouldPersist = true
 	}
 
@@ -232,8 +230,12 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		removeLeftoverTemporaryFiles(keyStoreDir)
 	}
 
-	if shouldPersist {
-		saveConfig(config)
+	// Keys that are only in memory are no account: whatever a server or a contact ties to them is
+	// lost when the client ends. Anything else that cannot be saved is made or found again.
+	if shouldPersist && !saveConfig(config) && newKeys {
+		Config_deinit(&config)
+		err = {kind = .NotSaved, path = strings.clone(path)}
+		fmt.eprintfln("[Error] %s", ConfigError_text(err))
 	}
 	return
 }
@@ -672,12 +674,18 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	return true
 }
 
-// Replaces a server's pins with clones of the given hex key and fingerprint.
-Server_setPins :: proc(server: ^Server, publicKey, fingerprint: string) {
+// Replaces a server's pins with clones of the given hex key and fingerprint. Returns whether they
+// were others.
+Server_setPins :: proc(server: ^Server, publicKey, fingerprint: string) -> bool {
+	if server.pinned_server_public_key == publicKey &&
+	   server.pinned_server_fingerprint == fingerprint {
+		return false
+	}
 	delete(server.pinned_server_public_key)
 	delete(server.pinned_server_fingerprint)
 	server.pinned_server_public_key = strings.clone(publicKey)
 	server.pinned_server_fingerprint = strings.clone(fingerprint)
+	return true
 }
 
 // Config values are owned: every string and array is heap allocated. Clone before storing a

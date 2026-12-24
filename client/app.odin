@@ -2,6 +2,7 @@ package client
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -108,7 +109,7 @@ appShowProfileLockedError :: proc() {
 // The GUI's answer to a config.json it cannot read all of (#298), next to loadConfig's stderr line.
 @(private = "file")
 appShowConfigError :: proc(err: ConfigError) {
-	message := fmt.ctprintf("%s.\n\n%s", ConfigError_text(err), ConfigError_advice(err))
+	message := strings.clone_to_cstring(ConfigError_dialogText(err), context.temp_allocator)
 	_ = SDL.ShowSimpleMessageBox({.ERROR}, "HayChat", message, nil)
 }
 
