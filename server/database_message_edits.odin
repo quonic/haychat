@@ -449,7 +449,8 @@ databaseMessageParamsAddHex :: proc(params: ^DatabaseMessageParams, bytes: []u8)
 		return
 	}
 	text := common.encodeBytesToHex(bytes)
-	defer delete(text)
+	// A report's message key goes through here (#267).
+	defer common.wipeAndDeleteString(&text)
 	databaseMessageParamsAdd(params, text)
 }
 

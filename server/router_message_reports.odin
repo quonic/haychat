@@ -47,21 +47,70 @@ MessageReportAction :: enum u8 {
 	Sweep, // no peer
 }
 
+// One session's requests about reports, a token each: common.MESSAGE_REPORT_REQUESTS_BURST at
+// once, refilled at MESSAGE_REPORT_REQUESTS_PER_SECOND. spent counts the tokens gone, so a new
+// session's zero value is a full bucket.
+MessageReportRequestBucket :: struct {
+	spent: f64,
+	at:    time.Tick,
+}
+
+// Takes one token at now: false when session has none left.
+MainRouterState_takeMessageReportRequest :: proc(
+	session: ^RouterPeerSession,
+	now: time.Tick,
+) -> bool {
+	bucket := &session.messageReportRequests
+	if elapsed := time.tick_diff(bucket.at, now); elapsed > 0 {
+		refilled := time.duration_seconds(elapsed) * common.MESSAGE_REPORT_REQUESTS_PER_SECOND
+		bucket.spent = max(bucket.spent - refilled, 0)
+		bucket.at = now
+	}
+	if bucket.spent + 1 > common.MESSAGE_REPORT_REQUESTS_BURST {
+		return false
+	}
+	bucket.spent += 1
+	return true
+}
+
+// The session a request about reports came from. ok is false once the request was refused: for
+// a peer that is not signed in, or a session past its limit, which costs neither a decode nor a
+// statement.
+@(private = "file")
+MainRouterState_messageReportSession :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+) -> (
+	session: RouterPeerSession,
+	ok: bool,
+) {
+	held, known := &state.peerSessions[peerID]
+	if !known || !held.isAuthenticated {
+		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated message report")
+		return {}, false
+	}
+	if !MainRouterState_takeMessageReportRequest(held, time.tick_now()) {
+		MainRouterState_sendProtocolError(pm, state, peerID, common.MESSAGE_REPORT_LIMIT_MESSAGE)
+		return {}, false
+	}
+	return held^, true
+}
+
 MainRouterState_handleClientReportMessage :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
 	peerID: u32,
 	payload: []u8,
 ) {
-	req: common.ClientReportMessagePayload
-	defer common.ClientReportMessagePayload_deinit(&req)
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
-	session, ok := MainRouterState_getPeerSession(state, peerID)
-	if !ok || !session.isAuthenticated {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated message report")
+	session, ok := MainRouterState_messageReportSession(pm, state, peerID)
+	if !ok {
 		return
 	}
-	if err != nil {
+	req: common.ClientReportMessagePayload
+	defer common.ClientReportMessagePayload_deinit(&req)
+	// It carries the key of the reported message.
+	if common.unmarshalSecretPayload(payload, &req) != nil {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -114,9 +163,8 @@ MainRouterState_handleClientListMessageReports :: proc(
 	peerID: u32,
 	payload: []u8,
 ) {
-	session, ok := MainRouterState_getPeerSession(state, peerID)
-	if !ok || !session.isAuthenticated {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated message report")
+	session, ok := MainRouterState_messageReportSession(pm, state, peerID)
+	if !ok {
 		return
 	}
 	req: common.ClientListMessageReportsPayload
@@ -156,9 +204,8 @@ MainRouterState_handleClientCloseMessageReport :: proc(
 	peerID: u32,
 	payload: []u8,
 ) {
-	session, ok := MainRouterState_getPeerSession(state, peerID)
-	if !ok || !session.isAuthenticated {
-		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated message report")
+	session, ok := MainRouterState_messageReportSession(pm, state, peerID)
+	if !ok {
 		return
 	}
 	req: common.ClientCloseMessageReportPayload

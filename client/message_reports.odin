@@ -74,9 +74,10 @@ ClientServerTransport_translateMessageReportPacket :: proc(
 			true
 	case .ServerMessageReports:
 		payload: common.ServerMessageReportsPayload
+		// The entries hold the keys of the reported messages, so every copy the decoder outgrows
+		// is wiped.
 		valid :=
-			cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) ==
-				nil &&
+			common.unmarshalSecretPayload(innerPacket.payload, &payload) == nil &&
 			payload.beforeId >= 0 &&
 			payload.openCount >= 0 &&
 			len(payload.entries) <= common.MESSAGE_REPORTS_PAGE_MAX
@@ -208,8 +209,7 @@ MessageReportVersion :: struct {
 
 MessageReportVersion_deinit :: proc(version: ^MessageReportVersion) {
 	crypto.zero_explicit(&version.messageKey, size_of(version.messageKey))
-	wipeString(version.text)
-	delete(version.text)
+	common.wipeAndDeleteString(&version.text)
 	delete(version.at)
 	delete(version.sealed)
 	version^ = {}
@@ -314,11 +314,12 @@ messageReportAddVersion :: proc(
 		entry.recipientId = source.readerID
 	}
 	finding := common.checkMessageReport(entry, keys.server, keys.sender)
-	defer MessageReportFinding_wipe(&finding)
+	defer common.MessageReportFinding_deinit(&finding)
 	if finding.verdict != .Verified || finding.content != version.text {
 		return
 	}
 	copied := version
+	defer crypto.zero_explicit(&copied.messageKey, size_of(copied.messageKey))
 	copied.at = strings.clone(version.at)
 	copied.text = strings.clone(version.text)
 	copied.sealed = nil
@@ -326,14 +327,7 @@ messageReportAddVersion :: proc(
 		copied.sealed = make([]u8, len(version.sealed))
 		copy(copied.sealed, version.sealed)
 	}
-	append(&source.versions, copied)
-}
-
-// A finding's text and file keys are somebody's message: wiped before they are freed.
-MessageReportFinding_wipe :: proc(finding: ^common.MessageReportFinding) {
-	wipeString(finding.content)
-	wipeString(finding.sealed.content)
-	common.MessageReportFinding_deinit(finding)
+	common.appendWiping(&source.versions, copied)
 }
 
 // Fills in what a sealed version's evidence needs: the key that opens it and no other message,
@@ -379,7 +373,6 @@ State_messageReportDisclose :: proc(
 		ownKEMKey = open.ownKEMKey,
 		disclosedKey = &version.messageKey,
 	)
-	wipeString(opened.content)
 	common.SealedDirectMessagePlaintext_deinit(&opened)
 	if err != .None {
 		return false
@@ -588,9 +581,7 @@ MessageReportRow :: struct {
 
 @(private = "file")
 MessageReportRow_clearFinding :: proc(row: ^MessageReportRow) {
-	wipeString(row.text)
-	delete(row.text)
-	row.text = ""
+	common.wipeAndDeleteString(&row.text)
 	MessageFiles_deinit(&row.files)
 	row.filesChanged = false
 	row.verdict = .None
@@ -599,12 +590,13 @@ MessageReportRow_clearFinding :: proc(row: ^MessageReportRow) {
 
 MessageReportRow_deinit :: proc(row: ^MessageReportRow) {
 	MessageReportRow_clearFinding(row)
-	wipeString(row.entry.content)
 	common.MessageReportEntry_deinit(&row.entry)
 	row^ = {}
 }
 
-// The held part of one list, newest first and without gaps.
+// The held part of one list, newest first and without gaps. The rows hold the disclosed keys in
+// place, so whatever grows, shrinks or merges them wipes what it leaves behind
+// (common/wiping_allocator.odin).
 MessageReportList :: struct {
 	rows:       [dynamic]MessageReportRow,
 	loaded:     bool,
@@ -845,12 +837,7 @@ State_messageReportsReceived :: proc(
 	serverID: int,
 	page: ^common.ServerMessageReportsPayload,
 ) {
-	defer {
-		for &entry in page.entries {
-			wipeString(entry.content)
-		}
-		common.ServerMessageReportsPayload_deinit(page)
-	}
+	defer common.ServerMessageReportsPayload_deinit(page)
 	reports := State_messageReports(state, serverID)
 	if reports == nil || reports.scope == 0 {
 		// The account lost its rights while the answer was on its way.
@@ -877,21 +864,21 @@ State_messageReportsReceived :: proc(
 	keptOlder := false
 	for &row in held {
 		if row.entry.id >= high {
-			append(&merged, row)
+			common.appendWiping(&merged, row)
 			row = {}
 		}
 	}
 	senders := make([dynamic]int, 0, len(page.entries), context.temp_allocator)
 	first := len(merged)
 	for &entry in page.entries {
-		append(&merged, MessageReportRow{entry = entry})
+		common.appendWiping(&merged, MessageReportRow{entry = entry})
 		append(&senders, entry.senderId)
 		entry = {}
 	}
 	last := len(merged)
 	for &row in held {
 		if row.entry.id > 0 && row.entry.id < low && !gap {
-			append(&merged, row)
+			common.appendWiping(&merged, row)
 			row = {}
 			keptOlder = true
 		}
@@ -942,7 +929,7 @@ State_messageReportCheckRow :: proc(state: ^State, serverID: int, row: ^MessageR
 		return
 	}
 	finding := common.checkMessageReport(row.entry, keys.serverIdentityPublicKey, identity)
-	defer MessageReportFinding_wipe(&finding)
+	defer common.MessageReportFinding_deinit(&finding)
 	row.verdict = finding.verdict
 	row.checkedWith = identity
 	if finding.verdict != .Verified {
@@ -1006,10 +993,11 @@ State_messageReportChanged :: proc(
 	MessageReportsPage_closed(&reports.page, change.reportId)
 	open, closed := &reports.lists[0], &reports.lists[1]
 	moved: MessageReportRow
-	for row, index in open.rows {
+	defer crypto.zero_explicit(&moved.entry.messageKey, size_of(moved.entry.messageKey))
+	for &row, index in open.rows {
 		if row.entry.id == change.reportId {
 			moved = row
-			ordered_remove(&open.rows, index)
+			common.orderedRemoveWiping(&open.rows, index)
 			break
 		}
 	}
@@ -1030,7 +1018,7 @@ State_messageReportChanged :: proc(
 	moved.entry.note = change.note
 	change.note = ""
 	position := len(closed.rows)
-	for row, index in closed.rows {
+	for &row, index in closed.rows {
 		if row.entry.id < moved.entry.id {
 			position = index
 			break
@@ -1041,6 +1029,7 @@ State_messageReportChanged :: proc(
 		MessageReportRow_deinit(&moved)
 		return
 	}
+	common.reserveWiping(&closed.rows, len(closed.rows) + 1)
 	inject_at(&closed.rows, position, moved)
 }
 

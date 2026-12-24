@@ -23,6 +23,9 @@ MESSAGE_REPORT_CONNECTION_LOST_TEXT ::
 	"The connection was lost before the server answered. Try again."
 MESSAGE_REPORT_GONE_TEXT ::
 	"The message was deleted meanwhile. You can still report the copy you saw."
+// In the confirmation of what a handler does about a report without a verified finding.
+MESSAGE_REPORT_UNVERIFIED_TEXT ::
+	"This report could not be checked: the message may not say what the report claims."
 MESSAGE_REPORTS_PAGE_NOTE ::
 	"Verified means this client checked the sender's signature itself. It does not prove when " +
 	"the message was sent, who else got it, or what was said around it. The times and who " +
@@ -50,6 +53,7 @@ MessageReportDialog :: struct {
 MessageReportDialog_deinit :: proc(dialog: ^MessageReportDialog) {
 	MessageReportSource_deinit(&dialog.source)
 	delete(dialog.senderName)
+	wipeBuffer(&dialog.reason)
 	delete(dialog.reason)
 	delete(dialog.error)
 	dialog^ = {}
@@ -425,6 +429,7 @@ MessageReportsPage :: struct {
 }
 
 MessageReportsPage_deinit :: proc(page: ^MessageReportsPage) {
+	wipeBuffer(&page.note)
 	delete(page.note)
 	delete(page.closeError)
 	delete(page.error)
@@ -434,7 +439,7 @@ MessageReportsPage_deinit :: proc(page: ^MessageReportsPage) {
 @(private = "file")
 MessageReportsPage_clearForm :: proc(page: ^MessageReportsPage) {
 	page.closing = 0
-	clear(&page.note)
+	wipeBuffer(&page.note)
 	page.noteFocused = false
 	page.closeSent = false
 	delete(page.closeError)
@@ -590,6 +595,7 @@ MessageReportRowView :: struct {
 	close:         AdminControl,
 	deleteMessage: AdminControl,
 	deleteArmed:   bool,
+	deleteWarning: string, // While armed, for a report that is not verified
 	kick:          AdminControl,
 	ban:           AdminControl,
 	unban:         bool,
@@ -780,6 +786,9 @@ buildMessageReportsView :: proc(
 			row.deleteMessage = {
 				label   = row.deleteArmed ? "Delete for everyone" : "Delete message…",
 				enabled = true,
+			}
+			if row.deleteArmed && !row.showText {
+				row.deleteWarning = MESSAGE_REPORT_UNVERIFIED_TEXT
 			}
 		}
 		if isAdmin {

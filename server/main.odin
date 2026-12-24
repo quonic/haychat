@@ -223,6 +223,9 @@ RouterPeerSession :: struct {
 	// common.ROOM_KEY_REJECTS_PER_MINUTE in the minute that started at roomKeyRejectWindow.
 	roomKeyRejectWindow:       time.Tick,
 	roomKeyRejects:            int,
+	// Protocol 47 (#267): the requests about message reports this session may still send
+	// (MainRouterState_takeMessageReportRequest).
+	messageReportRequests:     MessageReportRequestBucket,
 }
 
 @(private)

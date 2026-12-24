@@ -342,6 +342,8 @@ What to know:
 - SQL has none of the client's guards: it can ban an admin or take the last admin's role.
 - Changes to rooms, their permissions and members, or the deletion of an account made in SQL
   are not announced. Clients see them when they connect or fetch the list again.
+- Deleting an account with SQL also deletes every report about it, open or closed, with the copy
+  of the reported message. The reports it filed or closed stay, without its name.
 - If the server's listener connection drops, it reconnects and reads every account and role
   again, so nothing is missed. A change it could not read (`[Main] Could not read accounts and
   roles changed in the database (retrying)`) is read again after 1 to 30 seconds until that

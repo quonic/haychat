@@ -465,6 +465,7 @@ viewMessageReportRow :: proc(
 			}
 		}
 	}
+	serverSettingsWrapped(ctx, column, row.deleteWarning, statusToneColor(ctx, .Warning))
 	serverSettingsWrapped(ctx, column, row.error, ctx.theme.danger)
 	if row.closing {
 		if clicked := viewMessageReportCloseForm(state, ctx, column, serverID, row);
@@ -557,7 +558,9 @@ runMessageReportsAction :: proc(
 		reportID = action.reportID,
 		index    = action.index,
 	}
+	unverified := false
 	if row, _ := State_messageReportRow(state, serverID, action.reportID); row != nil {
+		unverified = row.check != .Verified
 		// The same reference buildMessageReportsView gives the file's card.
 		direct := row.entry.kind == .Direct
 		file.kind = direct ? .Direct : .Room
@@ -582,9 +585,9 @@ runMessageReportsAction :: proc(
 	case .DeleteMessage:
 		State_pressDeleteReportedMessage(state, serverID, action.reportID)
 	case .Kick:
-		State_openAdminConfirm(state, serverID, .Kick, action.userID)
+		State_openAdminConfirm(state, serverID, .Kick, action.userID, unverified)
 	case .Ban:
-		State_openAdminConfirm(state, serverID, .Ban, action.userID)
+		State_openAdminConfirm(state, serverID, .Ban, action.userID, unverified)
 	case .Unban:
 		State_adminUnban(state, serverID, action.userID)
 	case .SaveFile:

@@ -477,3 +477,138 @@ testRouterMessageReportsTickRunsHourly :: proc(t: ^testing.T) {
 	MainRouterState_messageReportsTick(&h.pm, &h.state, time.tick_add(start, time.Hour))
 	expectSweep(&h)
 }
+
+// Every request about reports costs its session a token, also one that is refused or answers
+// nothing. Without one the server neither decodes it nor asks the database; other sessions, the
+// account's own included, go on, and so do the counts the server sends by itself.
+@(test)
+testRouterMessageReportRequestsAreLimited :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	test: ReportRouterTest
+	reportRouterBegin(&test)
+	defer routerTestHarness_deinit(&test.h)
+	h := &test.h
+
+	invalid := reportRouterReport()
+	invalid.messageId = 0
+	send :: proc(test: ^ReportRouterTest, kind: int, report: common.ClientReportMessagePayload) {
+		switch kind {
+		case 0:
+			routerTestSendSealed(&test.h, &test.bob, 2, .ClientReportMessage, report)
+		case 1:
+			routerTestSendSealed(
+				&test.h,
+				&test.bob,
+				2,
+				.ClientListMessageReports,
+				common.ClientListMessageReportsPayload{},
+			)
+		case 2:
+			routerTestSendSealed(
+				&test.h,
+				&test.bob,
+				2,
+				.ClientCloseMessageReport,
+				common.ClientCloseMessageReportPayload{reportId = 5},
+			)
+		}
+	}
+	bob := &h.state.peerSessions[2]
+	// Refilled an hour from now: nothing comes back while the test runs.
+	bob.messageReportRequests.at = time.tick_add(time.tick_now(), time.Hour)
+	for kind in 0 ..< 3 {
+		send(&test, kind, invalid)
+		assert(
+			bob.messageReportRequests.spent == f64(kind + 1),
+			fmt.tprintf("expected request %d to cost one, got %v", kind, bob.messageReportRequests),
+		)
+		if kind == 0 {
+			assert(
+				reportRouterStatus(&test) == .Invalid,
+				"expected the malformed report answered and counted",
+			)
+			continue
+		}
+		IPC__database_query_request_deinit(routerPollDatabaseQuery(h).request)
+	}
+	bob.messageReportRequests.spent = common.MESSAGE_REPORT_REQUESTS_BURST
+	for kind in 0 ..< 3 {
+		send(&test, kind, reportRouterReport())
+		routerTestExpectProtocolError(h, test.peers[:], common.MESSAGE_REPORT_LIMIT_MESSAGE)
+		routerTestExpectNoDatabaseQuery(h, "expected no statement past the limit")
+	}
+
+	// carol's two sessions have a bucket each.
+	carol := &h.state.peerSessions[3]
+	carol.messageReportRequests = bob.messageReportRequests
+	routerTestSendSealed(
+		h,
+		&test.carolsSecond,
+		4,
+		.ClientListMessageReports,
+		common.ClientListMessageReportsPayload{},
+	)
+	IPC__database_query_request_deinit(routerPollDatabaseQuery(h).request)
+
+	// The count after a database outage is the server's own doing.
+	before := bob.messageReportRequests
+	MainRouterState_messageReportsDatabaseBack(&h.pm, &h.state, time.tick_now())
+	for _ in 0 ..< 4 {
+		query := routerPollDatabaseQuery(h)
+		_, counted := query.request.(common.DatabaseListMessageReportsRequest)
+		assert(counted, fmt.tprintf("expected every session's count, got %v", query.request))
+	}
+	assert(bob.messageReportRequests == before, "expected the server's count to cost nothing")
+}
+
+// The status of the one ServerMessageReportResult the router sent bob.
+@(private = "file")
+reportRouterStatus :: proc(test: ^ReportRouterTest) -> common.MessageReportStatus {
+	messages := reportRouterDrain(test)
+	defer reportRouterFree(&messages)
+	assert(len(messages) == 1, fmt.tprintf("expected one answer, got %d", len(messages)))
+	answer: common.ServerMessageReportResultPayload
+	reportRouterDecode(messages[0], .ServerMessageReportResult, &answer)
+	return answer.status
+}
+
+// The bucket: a burst at once, then one more for every second, never more than the burst.
+@(test)
+testMessageReportRequestBucketRefills :: proc(t: ^testing.T) {
+	_ = t
+	session: RouterPeerSession
+	taken :: proc(session: ^RouterPeerSession, now: time.Tick) -> int {
+		count := 0
+		for count <= common.MESSAGE_REPORT_REQUESTS_BURST &&
+		    MainRouterState_takeMessageReportRequest(session, now) {
+			count += 1
+		}
+		return count
+	}
+	start := time.tick_now()
+	at :: proc(start: time.Tick, after: time.Duration) -> time.Tick {
+		return time.tick_add(start, after)
+	}
+	Step :: struct {
+		after:    time.Duration,
+		expected: int,
+	}
+	steps := []Step {
+		{0, common.MESSAGE_REPORT_REQUESTS_BURST},
+		{time.Second / 2, 0},
+		{time.Second, common.MESSAGE_REPORT_REQUESTS_PER_SECOND},
+		{11 * time.Second, 10 * common.MESSAGE_REPORT_REQUESTS_PER_SECOND},
+		// An earlier time gives nothing back.
+		{0, 0},
+		{time.Hour, common.MESSAGE_REPORT_REQUESTS_BURST},
+	}
+	for step in steps {
+		got := taken(&session, at(start, step.after))
+		assert(
+			got == step.expected,
+			fmt.tprintf("after %v: expected %d requests, got %d", step.after, step.expected, got),
+		)
+	}
+}

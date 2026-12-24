@@ -182,7 +182,8 @@ databaseGetHexBytes :: proc(result: pg.Result, row: i32, column: i32, dst: []u8)
 		return false
 	}
 	text := databaseGetText(result, row, column)
-	defer delete(text)
+	// A report's message key comes back through here (#267).
+	defer common.wipeAndDeleteString(&text)
 	return common.decodeHexIntoBuffer(text, dst)
 }
 

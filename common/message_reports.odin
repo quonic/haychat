@@ -26,6 +26,12 @@ import "core:crypto"
 // Reports one account may file in any 60 minutes, and have open at any time.
 MESSAGE_REPORTS_PER_HOUR :: 10
 MESSAGE_REPORTS_OPEN_MAX :: 50
+// Requests about reports (ClientReportMessage, ClientListMessageReports, ClientCloseMessageReport
+// together) one session may send at once, and how many of those come back per second. The limits
+// above count only reports that were filed; this one also counts what was refused, so that no
+// session keeps the database busy. Far more than people or their clients need.
+MESSAGE_REPORT_REQUESTS_BURST :: 60
+MESSAGE_REPORT_REQUESTS_PER_SECOND :: 1
 // Reports one ServerMessageReports page carries.
 MESSAGE_REPORTS_PAGE_MAX :: 20
 // How long a closed report is kept, with everything it holds.
@@ -64,8 +70,8 @@ ClientReportMessagePayload :: struct {
 
 ClientReportMessagePayload_deinit :: proc(payload: ^ClientReportMessagePayload) {
 	crypto.zero_explicit(&payload.messageKey, size_of(payload.messageKey))
-	delete(payload.reason)
-	delete(payload.content)
+	wipeAndDeleteString(&payload.reason)
+	wipeAndDeleteString(&payload.content)
 	delete(payload.sealed)
 	payload^ = {}
 }
@@ -166,13 +172,13 @@ MessageReportEntry_deinit :: proc(entry: ^MessageReportEntry) {
 	crypto.zero_explicit(&entry.messageKey, size_of(entry.messageKey))
 	delete(entry.roomName)
 	delete(entry.versionAt)
-	delete(entry.content)
+	wipeAndDeleteString(&entry.content)
 	delete(entry.sealed)
 	AttachmentRefs_deinit(&entry.attachments)
-	delete(entry.reason)
+	wipeAndDeleteString(&entry.reason)
 	delete(entry.reportedAt)
 	delete(entry.closedAt)
-	delete(entry.note)
+	wipeAndDeleteString(&entry.note)
 	entry^ = {}
 }
 
@@ -233,8 +239,7 @@ ClientCloseMessageReportPayload :: struct {
 }
 
 ClientCloseMessageReportPayload_deinit :: proc(payload: ^ClientCloseMessageReportPayload) {
-	delete(payload.note)
-	payload.note = ""
+	wipeAndDeleteString(&payload.note)
 }
 
 // ServerMessageReportChanged: a report was filed (closed false) or closed, to every session of
@@ -252,14 +257,15 @@ ServerMessageReportChangedPayload :: struct {
 
 ServerMessageReportChangedPayload_deinit :: proc(payload: ^ServerMessageReportChangedPayload) {
 	delete(payload.closedAt)
-	delete(payload.note)
 	payload.closedAt = ""
-	payload.note = ""
+	wipeAndDeleteString(&payload.note)
 }
 
 // Refusals as ServerProtocolError messages. Clients match them; never reword one.
 MESSAGE_REPORT_NOT_FOUND_MESSAGE :: "Report not found"
 MESSAGE_REPORT_CLOSED_MESSAGE :: "This report is already closed"
+// Past MESSAGE_REPORT_REQUESTS_BURST; nothing of the request was looked at.
+MESSAGE_REPORT_LIMIT_MESSAGE :: "Too many report requests; try again in a minute"
 MESSAGE_REPORT_NOTE_INVALID_MESSAGE ::
 	"The note must be at most 500 bytes, without control characters"
 
@@ -293,7 +299,7 @@ MessageReportFinding_deinit :: proc(
 	finding: ^MessageReportFinding,
 	allocator := context.allocator,
 ) {
-	delete(finding.content, allocator)
+	wipeAndDeleteString(&finding.content, allocator)
 	SealedDirectMessagePlaintext_deinit(&finding.sealed, allocator)
 	finding^ = {}
 }
@@ -501,11 +507,9 @@ DatabaseReportMessageRequest :: struct {
 
 DatabaseReportMessageRequest_deinit :: proc(request: ^DatabaseReportMessageRequest) {
 	crypto.zero_explicit(&request.messageKey, size_of(request.messageKey))
-	delete(request.reason)
-	delete(request.content)
+	wipeAndDeleteString(&request.reason)
+	wipeAndDeleteString(&request.content)
 	delete(request.sealed)
-	request.reason = ""
-	request.content = ""
 	request.sealed = nil
 }
 
@@ -545,8 +549,7 @@ DatabaseCloseMessageReportRequest :: struct {
 }
 
 DatabaseCloseMessageReportRequest_deinit :: proc(request: ^DatabaseCloseMessageReportRequest) {
-	delete(request.note)
-	request.note = ""
+	wipeAndDeleteString(&request.note)
 }
 
 MessageReportCloseOutcome :: enum u8 {
@@ -565,7 +568,7 @@ DatabaseCloseMessageReportResult :: struct {
 
 DatabaseCloseMessageReportResult_deinit :: proc(result: ^DatabaseCloseMessageReportResult) {
 	delete(result.closedAt)
-	delete(result.note)
+	wipeAndDeleteString(&result.note)
 	delete(result.handlerUserIds)
 	result^ = {}
 }

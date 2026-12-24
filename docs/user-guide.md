@@ -913,7 +913,8 @@ admin's, and no direct messages).
 - **What you can do.** **Save…** a file while it is still there; **Delete message…** (a second
   click deletes it for everyone in the room; the report keeps its copy); and as an admin
   **Remove…** a file, **Kick…** and **Ban…** the writer. Direct messages cannot be deleted by
-  others.
+  others. On a report that is not verified, the confirmation to delete, kick or ban also says:
+  "This report could not be checked: the message may not say what the report claims."
 - **Close report…** when it is dealt with, with an optional note for the others who handle reports.
   They see who closed it, when, and the note. A closed report cannot be opened again; if needed
   the message can be reported again. It is deleted 90 days after it was closed, with its copy of

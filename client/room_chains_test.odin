@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:encoding/cbor"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -3516,6 +3517,260 @@ testRoomChainsReportsOpenOneVersionForAnAdmin :: proc(t: ^testing.T) {
 		State_messageReportFile(&carol, server, 9, 0) == nil,
 		fmt.tprintf("expected the changed file list said, got %v", view.rows[0]),
 	)
+}
+
+// #267: bob offers only a version that a handler can open with what he hands over. With a chain
+// key that no longer opens the message, a text the message does not have, or a chain no message
+// has proven (#78), there is nothing to report, instead of a report that reads "not verified".
+@(test)
+testRoomChainsReportsOfferOnlyWhatAHandlerCanOpen :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	server, room := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	bob := &pair.bob
+	roomChainTestEditPair(&pair)
+	entry := roomChainTestEntry(bob, 100)
+	offered :: proc(bob: ^State) -> (versions: int, errorMessage: string) {
+		source: MessageReportSource
+		source, errorMessage = State_messageReportSource(
+			bob,
+			ROOM_CHAIN_TEST_SERVER,
+			.Room,
+			ROOM_CHAIN_TEST_ROOM,
+			100,
+		)
+		defer MessageReportSource_deinit(&source)
+		return len(source.versions), errorMessage
+	}
+	expect :: proc(bob: ^State, versions: int, what: string) {
+		got, errorMessage := offered(bob)
+		wanted := versions > 0 ? "" : MESSAGE_REPORT_NO_VERSION_TEXT
+		assert(
+			got == versions && errorMessage == wanted,
+			fmt.tprintf("%s: expected %d versions, got %d %q", what, versions, got, errorMessage),
+		)
+	}
+	expect(bob, 1, "an opened message")
+
+	header := entry.security.header
+	e2ee, _ := State_e2eeEnsureStore(bob, server)
+	chain, held := KeyStore_roomChain(
+		&e2ee.store,
+		room,
+		header.epoch,
+		ROOM_CHAIN_TEST_ALICE,
+		header.chainID,
+	)
+	assert(held && !chain.unchecked, "expected bob to hold alice's proven chain")
+	chain.chainKey[0] ~= 1
+	expect(bob, 0, "a chain key that opens nothing")
+	chain.chainKey[0] ~= 1
+
+	chain.unchecked = true
+	_, keyOK := State_roomMessageKey(bob, server, room, ROOM_CHAIN_TEST_ALICE, entry.sealed)
+	assert(!keyOK, "expected no key from a chain nothing has proven")
+	expect(bob, 0, "an unchecked chain")
+	chain.unchecked = false
+	_, keyOK = State_roomMessageKey(bob, server, room, ROOM_CHAIN_TEST_ALICE, entry.sealed)
+	assert(keyOK, "expected the key from the proven chain")
+
+	shown := entry.content
+	entry.content = "words alice never sent"
+	expect(bob, 0, "another text than the message has")
+	entry.content = shown
+	expect(bob, 1, "the message again")
+}
+
+// #267: the keys a report discloses and the texts they open leave no copy behind: in bob's
+// dialog with every version of an edited message, and in carol's lists as pages arrive, reports
+// are closed and she looks away.
+@(test)
+testRoomChainsReportsLeaveNoKeyBehind :: proc(t: ^testing.T) {
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	messageReportTestBegin(t, ROOM_CHAIN_TEST_SERVER)
+	defer free_all(context.temp_allocator)
+	server, room := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	roomChainTestEditPair(&pair)
+	// More versions than an array of them has room for at first.
+	edits := make([dynamic]RoomChainTestSent, 0, 10, context.temp_allocator)
+	for id in 1 ..= 10 {
+		text := fmt.tprintf("hello, edited %d", id)
+		assert(State_editRoomMessage(alice, server, room, 100, text) == "", "expected an edit")
+		append(&edits, roomChainTestLast(.SealedEdit))
+		roomChainTestDeliverEdit(alice, edits[id - 1], id)
+		roomChainTestDeliverEdit(bob, edits[id - 1], id)
+	}
+	list := ClientTransportRuntimeEvent {
+		kind      = .MessageEditsReceived,
+		serverID  = server,
+		editKind  = .Room,
+		roomID    = room,
+		messageID = 100,
+	}
+	secrets := make([dynamic]string, 0, 16, context.temp_allocator)
+	append(&secrets, "hello room", "hello, edited")
+	addKey :: proc(secrets: ^[dynamic]string, bob: ^State, sealed: []u8) {
+		key, ok := State_roomMessageKey(
+			bob,
+			ROOM_CHAIN_TEST_SERVER,
+			ROOM_CHAIN_TEST_ROOM,
+			ROOM_CHAIN_TEST_ALICE,
+			sealed,
+		)
+		assert(ok, "expected bob to hold the key")
+		append(secrets, strings.clone(string(key[:]), context.temp_allocator))
+	}
+	addKey(&secrets, bob, roomChainTestEntry(bob, 100).sealed)
+	for edit, index in edits {
+		addKey(&secrets, bob, edit.request.bytes)
+		sealed := make([]u8, len(edit.request.bytes))
+		copy(sealed, edit.request.bytes)
+		append(
+			&list.messageEdits,
+			common.MessageEdit {
+				id = index + 1,
+				clientMessageId = edit.request.clientMessageID,
+				timestamp = strings.clone("t"),
+				content = strings.clone(""),
+				sealed = sealed,
+			},
+		)
+	}
+	roomChainTestApply(bob, &list)
+
+	recorder := SecretFreeRecorder {
+		backing = context.allocator,
+		secrets = secrets[:],
+	}
+	reports: [3]common.ClientReportMessagePayload
+	{
+		context.allocator = secretFreeRecorderAllocator(&recorder)
+		errorMessage := State_openMessageReportDialog(bob, server, .Room, room, 100)
+		assert(errorMessage == "", errorMessage)
+		dialog := &bob.messageReportDialog
+		assert(
+			len(dialog.source.versions) == 11,
+			fmt.tprintf("expected 11 versions, got %d", len(dialog.source.versions)),
+		)
+		for &report, index in reports {
+			dialog.selected = dialog.source.versions[index].clientMessageID
+			dialog.sent = false
+			State_submitMessageReportDialog(bob)
+			report = messageReportTestLast(.ClientReportMessage).report
+			assert(
+				string(report.messageKey[:]) == secrets[2 + index],
+				fmt.tprintf("expected version %d's key sent", index),
+			)
+		}
+		State_closeMessageReportDialog(bob)
+	}
+	secretFreeRecorderExpectWiped(recorder, "the report dialog")
+
+	carol := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_CAROL)
+	defer State_deinit(&carol)
+	account := ClientTransportRuntimeEvent {
+		kind     = .AccountUpdated,
+		serverID = server,
+		isAdmin  = true,
+		nickname = strings.clone("carol"),
+	}
+	roomChainTestApply(&carol, &account)
+	roomChainTestPin(&carol, roomChainTestBundle(alice, ROOM_CHAIN_TEST_ALICE))
+	// A page as it comes from the server: IDs reportIDs, each a version of the same message.
+	page :: proc(
+		carol: ^State,
+		recorder: ^SecretFreeRecorder,
+		reports: []common.ClientReportMessagePayload,
+		reportIDs: []int,
+		beforeID := 0,
+		hasMore := false,
+		closed := false,
+	) {
+		payload := common.ServerMessageReportsPayload {
+			beforeId = beforeID,
+			hasMore  = hasMore,
+			closed   = closed,
+		}
+		for id in reportIDs {
+			entry := messageReportTestEntry(
+				reports[id % len(reports)],
+				id,
+				ROOM_CHAIN_TEST_ALICE,
+				ROOM_CHAIN_TEST_BOB,
+			)
+			if closed {
+				entry.closedAt = strings.clone("2026-12-23 12:00:00+00")
+			}
+			append(&payload.entries, entry)
+		}
+		bytes, err := cbor.marshal_into_bytes(payload)
+		assert(err == nil, "expected the page to encode")
+		defer delete(bytes)
+		common.ServerMessageReportsPayload_deinit(&payload)
+		transport := ClientServerTransport {
+			serverID = ROOM_CHAIN_TEST_SERVER,
+		}
+		context.allocator = secretFreeRecorderAllocator(recorder)
+		event, ok := ClientServerTransport_translateMessageReportPacket(
+			&transport,
+			common.Packet{messageType = .ServerMessageReports, payload = bytes},
+		)
+		assert(
+			ok && event.kind == .MessageReportsReceived,
+			fmt.tprintf("expected the page to decode, got %v", event.kind),
+		)
+		roomChainTestApply(carol, &event)
+	}
+	close :: proc(carol: ^State, recorder: ^SecretFreeRecorder, reportID: int) {
+		context.allocator = secretFreeRecorderAllocator(recorder)
+		event := ClientTransportRuntimeEvent {
+			kind = .MessageReportChanged,
+			serverID = ROOM_CHAIN_TEST_SERVER,
+			messageReportChanged = {
+				reportId = reportID,
+				closed = true,
+				closedAt = strings.clone("2026-12-24 12:00:00+00"),
+			},
+		}
+		roomChainTestApply(carol, &event)
+	}
+	held := State_messageReports(&carol, server)
+	// A page's list has no room to spare, so the first report that is closed makes it grow.
+	page(&carol, &recorder, reports[:], {2, 1}, closed = true)
+	page(&carol, &recorder, reports[:], {9, 8, 7, 6}, hasMore = true)
+	page(&carol, &recorder, reports[:], {5, 4, 3}, beforeID = 6)
+	page(&carol, &recorder, reports[:], {10, 9, 7}, hasMore = true)
+	for row in held.lists[0].rows {
+		assert(
+			row.check == .Verified && strings.has_prefix(row.text, "hello"),
+			fmt.tprintf("expected report %d verified, got %v", row.entry.id, row.check),
+		)
+	}
+	assert(
+		len(held.lists[0].rows) == 7,
+		fmt.tprintf("expected 10 9 7 6 5 4 3, got %d reports", len(held.lists[0].rows)),
+	)
+	for reportID in ([]int{9, 3, 5, 10}) {
+		close(&carol, &recorder, reportID)
+	}
+	assert(
+		len(held.lists[0].rows) == 3 && len(held.lists[1].rows) == 6,
+		"expected four reports moved to the closed list",
+	)
+	secretFreeRecorderExpectWiped(recorder, "a handler's lists")
+	{
+		context.allocator = secretFreeRecorderAllocator(&recorder)
+		State_messageReportsDrop(&carol, server)
+	}
+	secretFreeRecorderExpectWiped(recorder, "a handler who looks away")
 }
 
 // #197: the text of encrypted room messages from the draft to the end of the cache.

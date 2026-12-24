@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "ui"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
@@ -803,6 +804,205 @@ testMessageReportPagesAndCountFollowTheServer :: proc(t: ^testing.T) {
 		!State_hasAdminSection(&state, server),
 		"expected no count and no section without the grant",
 	)
+}
+
+// The session ends: what was held goes with it, since nobody knows what this account may read
+// when it is back. The next session asks for the count, or for the list that is on screen.
+@(test)
+testMessageReportsGoWithTheConnection :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	state := messageReportTestState(true)
+	defer State_deinit(&state)
+	reports := State_messageReports(&state, server)
+	for onScreen in ([]bool{false, true}) {
+		if onScreen {
+			assert(State_openServerSettings(&state, server), "expected Server settings to open")
+		}
+		closed := messageReportTestSimple(4)
+		delete(closed.closedAt)
+		closed.closedAt = strings.clone("2026-12-23 12:00:00+00")
+		messageReportTestPage(&state, server, messageReportTestSimple(9), openCount = 3)
+		messageReportTestPage(&state, server, closed, closed = true, openCount = 3)
+		State_openMessageReportClose(&state, server, 9)
+		assert(
+			reports.openCount == 3 &&
+			len(reports.lists[0].rows) == 1 &&
+			len(reports.lists[1].rows) == 1 &&
+			reports.page.closing == 9,
+			"expected a page of each list and the count held",
+		)
+		sent := len(messageReportTestSends)
+		lost := ClientTransportRuntimeEvent {
+			kind     = .Disconnected,
+			serverID = server,
+		}
+		State_applyRuntimeEvent(&state, &lost)
+		ClientTransportRuntimeEvent_deinit(&lost)
+		assert(
+			reports.openCount == 0 &&
+			!reports.lists[0].loaded &&
+			!reports.lists[1].loaded &&
+			len(reports.lists[0].rows) == 0 &&
+			len(reports.lists[1].rows) == 0 &&
+			reports.page.closing == 0 &&
+			State_openMessageReportCount(&state, server) == 0 &&
+			!buildMessageReportsView(&state, server).visible &&
+			len(messageReportTestSends) == sent,
+			fmt.tprintf("expected nothing held without a connection, got %v", reports^),
+		)
+		testApplyConnectedAs(&state, server, MESSAGE_REPORT_TEST_SELF, true)
+		asked := messageReportTestLast(.ClientListMessageReports).list
+		assert(
+			len(messageReportTestSends) == sent + 1 && asked == {countOnly = !onScreen},
+			fmt.tprintf("on screen %v: expected one request again, got %v", onScreen, asked),
+		)
+	}
+}
+
+// A report is checked with the pin this client has now: with another key for the sender, what
+// was verified is not any more and its text goes, and the other way round.
+@(test)
+testMessageReportsFollowTheSendersPin :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	reporter := messageReportTestState(false)
+	defer State_deinit(&reporter)
+	messageReportTestChat(&reporter, MESSAGE_REPORT_TEST_PEER, 11, "words")
+	report := messageReportTestFile(&reporter, 11, "")
+
+	admin := messageReportTestState(true)
+	defer State_deinit(&admin)
+	testMessageSigner(&admin, server, MESSAGE_REPORT_TEST_PEER)
+	messageReportTestPage(
+		&admin,
+		server,
+		messageReportTestEntry(report, 1, MESSAGE_REPORT_TEST_PEER, MESSAGE_REPORT_TEST_SELF),
+		openCount = 1,
+	)
+	expect :: proc(state: ^State, check: MessageReportCheck, text: string) {
+		row, _ := State_messageReportRow(state, MESSAGE_REPORT_TEST_SERVER, 1)
+		assert(
+			row.check == check && row.text == text,
+			fmt.tprintf("expected %v %q, got %v %q", check, text, row.check, row.text),
+		)
+	}
+	expect(&admin, .Verified, "words")
+	// Whoever holds this account's key now is somebody else (the user trusted a changed key).
+	for userID in ([]int{MESSAGE_REPORT_TEST_OTHER, MESSAGE_REPORT_TEST_PEER}) {
+		_, key := testMessageIdentity(userID)
+		e2ee, _ := State_e2eeEnsureStore(&admin, server)
+		KeyStore_setPin(
+			&e2ee.store,
+			KeyPin{userID = MESSAGE_REPORT_TEST_PEER, identityPublicKey = key},
+		)
+		State_directKeysChanged(&admin, server)
+		signer := userID == MESSAGE_REPORT_TEST_PEER
+		expect(&admin, signer ? .Verified : .NotVerified, signer ? "words" : "")
+	}
+}
+
+// What a handler does about a report this client could not verify needs a second click that says
+// so: deleting the message, kicking and banning. For a verified one it says nothing of the kind.
+@(test)
+testMessageReportActionsSayWhenNothingIsVerified :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestHoldChanges(t)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	reporter := messageReportTestState(false)
+	defer State_deinit(&reporter)
+	messageReportTestChat(&reporter, MESSAGE_REPORT_TEST_PEER, 11, "words")
+	report := messageReportTestFile(&reporter, 11, "")
+	entryOf :: proc(
+		report: common.ClientReportMessagePayload,
+		reportID: int,
+	) -> common.MessageReportEntry {
+		return messageReportTestEntry(
+			report,
+			reportID,
+			MESSAGE_REPORT_TEST_PEER,
+			MESSAGE_REPORT_TEST_SELF,
+		)
+	}
+
+	state := messageReportTestState(true)
+	defer State_deinit(&state)
+	testMessageSigner(&state, server, MESSAGE_REPORT_TEST_PEER)
+	assert(State_openServerSettings(&state, server), "expected Server settings to open")
+	forged := entryOf(report, 2)
+	forged.signature[0] ~= 1
+	messageReportTestPage(&state, server, forged, entryOf(report, 1), openCount = 2)
+	// Another admin's client has no key of the sender yet.
+	stranger := messageReportTestState(true)
+	defer State_deinit(&stranger)
+	assert(State_openServerSettings(&stranger, server), "expected Server settings to open")
+	messageReportTestPage(&stranger, server, entryOf(report, 3), openCount = 1)
+	Case :: struct {
+		state:    ^State,
+		reportID: int,
+		check:    MessageReportCheck,
+	}
+	cases := []Case {
+		{&state, 1, .Verified},
+		{&state, 2, .NotVerified},
+		{&stranger, 3, .Pending},
+	}
+	for c in cases {
+		row, _ := State_messageReportRow(c.state, server, c.reportID)
+		assert(row.check == c.check, fmt.tprintf("expected %v, got %v", c.check, row.check))
+		says := c.check != .Verified
+		rowView :: proc(c: Case) -> MessageReportRowView {
+			for view in buildMessageReportsView(c.state, MESSAGE_REPORT_TEST_SERVER).rows {
+				if view.reportID == c.reportID {
+					return view
+				}
+			}
+			return {}
+		}
+		ctx: ui.Context
+		press :: proc(c: Case, ctx: ^ui.Context, kind: MessageReportsActionKind) {
+			failure := runMessageReportsAction(
+				c.state,
+				ctx,
+				MESSAGE_REPORT_TEST_SERVER,
+				{kind = kind, reportID = c.reportID, userID = MESSAGE_REPORT_TEST_PEER},
+			)
+			assert(failure == "", failure)
+		}
+		assert(rowView(c).deleteWarning == "", "expected nothing said before the first click")
+		press(c, &ctx, .DeleteMessage)
+		armed := rowView(c)
+		messageReportTestExpect(
+			armed.deleteWarning,
+			says ? MESSAGE_REPORT_UNVERIFIED_TEXT : "",
+			fmt.tprintf("deleting a message with a %v report", c.check),
+		)
+		assert(
+			armed.deleteArmed && armed.deleteMessage.enabled,
+			"expected the delete still offered",
+		)
+		for kind in ([]MessageReportsActionKind{.Kick, .Ban}) {
+			press(c, &ctx, kind)
+			confirm := buildAdminSectionView(c.state, server).confirm
+			assert(
+				confirm.kind == (kind == .Kick ? AdminConfirmKind.Kick : .Ban) &&
+				confirm.userID == MESSAGE_REPORT_TEST_PEER &&
+				strings.contains(confirm.note, "Ends every session") &&
+				strings.has_prefix(confirm.note, MESSAGE_REPORT_UNVERIFIED_TEXT) == says,
+				fmt.tprintf("%v after a %v report: got %v", kind, c.check, confirm),
+			)
+		}
+		// Opened from the list of members it is about no report.
+		State_openAdminConfirm(c.state, server, .Kick, MESSAGE_REPORT_TEST_PEER)
+		confirm := buildAdminSectionView(c.state, server).confirm
+		assert(
+			!strings.contains(confirm.note, MESSAGE_REPORT_UNVERIFIED_TEXT),
+			fmt.tprintf("expected no word of a report, got %q", confirm.note),
+		)
+	}
 }
 
 // The dialog: what it says, which version it reports, every answer, and a delete or a lost

@@ -438,20 +438,22 @@ databaseExecuteListMessageReports :: proc(
 	}
 	listed.hasMore = int(rows) > common.MESSAGE_REPORTS_PAGE_MAX
 	count := min(rows, common.MESSAGE_REPORTS_PAGE_MAX)
-	listed.entries = make([dynamic]common.MessageReportEntry, 0, count)
-	for row in 0 ..< count {
-		append(&listed.entries, databaseGetMessageReportEntry(result, row))
+	// Read into place: the entries hold keys, of which no copy should be left behind.
+	listed.entries = make([dynamic]common.MessageReportEntry, count)
+	for &entry, row in listed.entries {
+		databaseGetMessageReportEntry(result, i32(row), &entry)
 	}
 	return databaseSuccess(listed)
 }
 
-// One row of DATABASE_LIST_MESSAGE_REPORTS_SQL. Owned strings and bytes.
+// One row of DATABASE_LIST_MESSAGE_REPORTS_SQL into an empty entry. Owned strings and bytes.
 @(private = "file")
 databaseGetMessageReportEntry :: proc(
 	result: pg.Result,
 	row: i32,
-) -> common.MessageReportEntry {
-	entry := common.MessageReportEntry {
+	entry: ^common.MessageReportEntry,
+) {
+	entry^ = common.MessageReportEntry {
 		id             = databaseGetIntOrZero(result, row, 1),
 		roomId         = databaseGetIntOrZero(result, row, 2),
 		roomName       = databaseGetText(result, row, 3),
@@ -479,7 +481,6 @@ databaseGetMessageReportEntry :: proc(
 	attachments := databaseGetText(result, row, 16)
 	defer delete(attachments)
 	entry.attachments = databaseParseAttachmentRefs(attachments)
-	return entry
 }
 
 databaseExecuteCloseMessageReport :: proc(

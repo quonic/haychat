@@ -41,6 +41,9 @@ AdminConfirm :: struct {
 	lockName: bool,
 	// The view scrolls the member's row into view on its next frame (opened from a menu).
 	scrollTo: bool,
+	// Kick and Ban: opened from a report this client could not verify (#267), which the
+	// confirmation says.
+	unverifiedReport: bool,
 }
 
 AdminConfirm_deinit :: proc(confirm: ^AdminConfirm) {
@@ -191,6 +194,7 @@ State_openAdminConfirm :: proc(
 	serverID: int,
 	kind: AdminConfirmKind,
 	userID: int,
+	unverifiedReport := false,
 ) -> bool {
 	if !State_isServerAdmin(state, serverID) {
 		return false
@@ -210,6 +214,7 @@ State_openAdminConfirm :: proc(
 	clear(&confirm.text)
 	confirm.lockName = true
 	confirm.scrollTo = true
+	confirm.unverifiedReport = unverifiedReport
 	State_noteAdminMemberActed(state, serverID, userID)
 	return true
 }
@@ -221,6 +226,7 @@ State_cancelAdminConfirm :: proc(state: ^State) {
 	clear(&confirm.text)
 	confirm.lockName = false
 	confirm.scrollTo = false
+	confirm.unverifiedReport = false
 }
 
 // Rename: toggles the lock.
@@ -694,6 +700,14 @@ buildAdminConfirmView :: proc(
 			"Ends every session of the account and refuses its sign-in until you unban it. " +
 			"Sign-up is open, so they can still join with a new key as a new account."
 	case .None:
+	}
+	if confirm.unverifiedReport {
+		view.note = fmt.aprintf(
+			"%s %s",
+			MESSAGE_REPORT_UNVERIFIED_TEXT,
+			view.note,
+			allocator = allocator,
+		)
 	}
 	return
 }

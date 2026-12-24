@@ -653,6 +653,12 @@ message. Nothing the server says replaces a step of this:
 4. Only then is it `Verified` and its text shown. The text of any other report is never shown,
    and neither is that of a report whose sender's key the client cannot get.
 
+**How often.** The limits above count reports that were filed. Besides them, a session has 60
+requests about reports (`ClientReportMessage`, `ClientListMessageReports` and
+`ClientCloseMessageReport` together, refused ones included; `MESSAGE_REPORT_REQUESTS_BURST`), and
+gets one back every second. Without one left, a request is refused unread with a
+`ServerProtocolError` "Too many report requests; try again in a minute". The session stays.
+
 A verified report does not prove when the message was sent, that others received it, that the
 sender was still a member then, or what was said around it; and the reporter's name and both
 times are the server's word.
