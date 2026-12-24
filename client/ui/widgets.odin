@@ -238,6 +238,7 @@ scrollBegin :: proc(
 		ctx.input.wheel.y = 0
 	}
 	scrollResolve(scroll, items, contentH, r.h, delta, followBottom)
+	automationScrollArea(ctx, r, scroll.offset, scrollMaxOffset(contentH, r.h))
 
 	// The thumb is handled before the content so a drag on it is not taken by a widget below.
 	if thumb, hasThumb := scrollThumbRect(ctx, scroll, r); hasThumb {
