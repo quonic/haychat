@@ -1,7 +1,10 @@
 package common
 
 import "core:fmt"
+import "core:math/rand"
+import "core:strings"
 import "core:testing"
+import "core:unicode/utf8"
 
 @(test)
 testNameHasHiddenCharacters :: proc(t: ^testing.T) {
@@ -163,4 +166,150 @@ testQuoteName :: proc(t: ^testing.T) {
 		quoted := quoteName(fmt.tprintf("a%rb", mark))
 		testing.expect_value(t, quoted, fmt.tprintf("\"a\\%rb\"", mark))
 	}
+}
+
+@(test)
+testNameMarksAndForms :: proc(t: ^testing.T) {
+	// Vietnamese, Hebrew with points, Tibetan, Bengali with a mark after a joiner, a keycap, and
+	// one form of a character in a Japanese family name.
+	taken := []string {
+		"Nguye\u0302\u0303n",
+		"שִׁיר",
+		"བསྒྲུབས",
+		"র\u200d্যাব",
+		"1\ufe0f\u20e3",
+		"葛\U000e0100城",
+		"辻\U000e0101",
+		"a\u0301\u0301\u0301\u0301b\u0301\u0301\u0301\u0301",
+	}
+	for name in taken {
+		testing.expectf(t, nameIsClear(name), "expected %s taken", name)
+		testing.expect_value(t, nameCleaned(name), name)
+		testing.expect_value(t, textCleaned(name), name)
+		testing.expect_value(t, quoteName(name), fmt.tprintf(`"%s"`, name))
+	}
+	// Each with what is left of it as a name, and how a sentence quotes it.
+	refused := [][3]string {
+		{"a\u0301\u0301\u0301\u0301\u0301\u0301b", "a\u0301\u0301\u0301\u0301b", ""},
+		{"\u0301Al", "Al", `"\u0301Al"`},
+		{"Al \u0301x", "Al x", `"Al \u0301x"`},
+		{"a\u0301\u0301\u0301\u0301\u200d\u0301b", "a\u0301\u0301\u0301\u0301b", ""},
+		{"Al\U000e0100", "Al", `"Al\U000e0100"`},
+		{"\U000e0100葛", "葛", `"\U000e0100葛"`},
+		{"葛\U000e0100\U000e0101", "葛\U000e0100", "\"葛\U000e0100" + `\U000e0101"`},
+		{"Al\xffx", "Alx", `"Al\xffx"`},
+		{"Al\xe2\x80", "Al", `"Al\xe2\x80"`},
+	}
+	for entry in refused {
+		testing.expectf(t, !nameIsClear(entry[0]), "expected %q refused", entry[0])
+		testing.expect_value(t, nameProblem(entry[0]), NAME_HIDDEN_MESSAGE)
+		testing.expect_value(t, nameCleaned(entry[0]), entry[1])
+		if len(entry[2]) > 0 {
+			testing.expect_value(t, quoteName(entry[0]), entry[2])
+		}
+	}
+	// U+FFFD itself is a character like any other.
+	testing.expect(t, nameIsClear("Al\ufffd"), "expected U+FFFD taken")
+}
+
+@(test)
+testNameCleaned :: proc(t: ^testing.T) {
+	cases := [][2]string {
+		{"Al B", "Al B"},
+		{"  Al \u200b  B\u202e ", "Al B"},
+		{"Al\nB\u0000", "AlB"},
+		{"山田\u3000 太郎", "山田\u3000太郎"},
+		{"Al\u200dice\u200d", "Al\u200dice"},
+		{" \u200b\u2800\u3164 ", ""},
+		{"", ""},
+	}
+	for entry in cases {
+		testing.expect_value(t, nameCleaned(entry[0]), entry[1])
+	}
+	testing.expect_value(t, nameProblem("Al B"), "")
+	testing.expect_value(t, nameProblem("Al  B"), NAME_SPACES_MESSAGE)
+
+	// Whatever comes in, what is left is a name that somebody could have typed.
+	pieces := []string {
+		"a", "葛", "👩", "\U0001f3f4", " ", "\u3000", "\u0301", "\u20e3", "\u200c", "\u200d",
+		"\ufe0f", "\U000e0100", "\u200b", "\u202e", "\u2066", "\u200f", "\n", "\t", "\xff",
+		"\xe2\x80",
+		"\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f",
+	}
+	for _ in 0 ..< 20_000 {
+		builder := strings.builder_make(context.temp_allocator)
+		for _ in 0 ..< rand.int_max(12) {
+			strings.write_string(&builder, rand.choice(pieces))
+		}
+		name := strings.to_string(builder)
+		cleaned := nameCleaned(name)
+		if !nameIsClear(cleaned) || nameIsClear(name) && cleaned != name {
+			testing.expectf(t, false, "%q became %q", name, cleaned)
+			return
+		}
+		text := textCleaned(name, true)
+		if !utf8.valid_string(text) || textCleaned(text, true) != text {
+			testing.expectf(t, false, "the text %q became %q", name, text)
+			return
+		}
+		free_all(context.temp_allocator)
+	}
+}
+
+@(test)
+testTextCleaned :: proc(t: ^testing.T) {
+	// Each with what is left on one line, and with its lines.
+	cases := [][3]string {
+		{"spam", "spam", "spam"},
+		{"one\ntwo\tthree", "one two three", "one\ntwo three"},
+		{"one\r\ntwo\u2028three\u2029four", "one two three four", "one\ntwo three four"},
+		// Stretches in another direction go, closed or not; the marks stay.
+		{"\u202enab\u202c \u2067x\u2069 \u202b5", "nab x 5", "nab x 5"},
+		{"\u200fשלום\u200e (!)", "\u200fשלום\u200e (!)", "\u200fשלום\u200e (!)"},
+		{"ภาษา\u200bไทย", "ภาษาไทย", "ภาษาไทย"},
+		{"می\u200cخواهم  نه", "می\u200cخواهم  نه", "می\u200cخواهم  نه"},
+		{"ന\u200d a\ufe0f", "ന\u200d a\ufe0f", "ന\u200d a\ufe0f"},
+		{"a\xffb", "a\ufffdb", "a\ufffdb"},
+		{"\x1b[31m", "[31m", "[31m"},
+		{"\u0301", "", ""},
+		{
+			"a\u0301\u0301\u0301\u0301\u0301b",
+			"a\u0301\u0301\u0301\u0301b",
+			"a\u0301\u0301\u0301\u0301b",
+		},
+	}
+	for entry in cases {
+		testing.expect_value(t, textCleaned(entry[0]), entry[1])
+		testing.expect_value(t, textCleaned(entry[0], true), entry[2])
+	}
+	// Nothing is allocated for a text that stays as it is.
+	text := "Zoë – 日本語"
+	testing.expect(t, raw_data(textCleaned(text)) == raw_data(text), "expected the text itself")
+
+	reasons := [][2]string {
+		{"", ""},
+		{"  \u200b\u202e\u2800 \u200f\n", ""},
+		{" \u200b spam \n", "spam"},
+		{"one\ntwo", "one\ntwo"},
+		{"\u200fשלום.\u200f", "\u200fשלום.\u200f"},
+	}
+	for entry in reasons {
+		testing.expect_value(t, reasonNormalized(entry[0]), entry[1])
+	}
+}
+
+// The pattern is run by PostgreSQL in server.testLookAlikeNamesAgainstPostgreSQL.
+@(test)
+testNameHiddenPattern :: proc(t: ^testing.T) {
+	pattern := nameHiddenPattern(context.temp_allocator)
+	testing.expect(
+		t,
+		strings.has_prefix(string(pattern), `[\U00000001-\U0000001f\U0000007f-\U0000009f`),
+		"expected the ranges without the null character",
+	)
+	testing.expect(
+		t,
+		strings.has_suffix(string(pattern), `\U000e0000-\U000e0fff\u200c\u200d\ufe0e\ufe0f]`),
+		"expected the joiners and the style selectors",
+	)
 }

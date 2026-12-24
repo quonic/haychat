@@ -61,6 +61,8 @@ testSuggestedSaveNamesAreSanitized :: proc(t: ^testing.T) {
 		{"", "attachment"},
 		{"....", "attachment"},
 		{"héllo wörld.pdf", "héllo wörld.pdf"},
+		{"photo\u202egnp.exe", "photognp.exe"},
+		{"\u200b.\u200bexe", "exe"},
 	}
 	for entry in cases {
 		got := attachmentSuggestedSaveName(entry[0])

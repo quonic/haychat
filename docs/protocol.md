@@ -816,8 +816,17 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   that the requester may not see), "You cannot kick yourself" and so on, "You can only kick people
   who rank below you", and "A ban needs a reason" for a ban without one by someone who is no admin.
 - **Reasons** are at most 256 bytes without control characters (`common.adminReasonIsValid`); the
-  server trims them, and one of only spaces and invisible characters is empty
-  (`common.adminReasonNormalized`). An unban carries one too; it is only logged.
+  server cleans them as below, and one of only spaces and invisible characters is empty. An unban
+  carries one too; it is only logged.
+- **Names, reasons and notes** (#304, `common/name_text.odin`; no version of its own, since neither
+  a payload nor a message type changed). A room's, a role's and an admin's new name for an account
+  that has characters that do not show, or spaces that do not show for what they are, is refused
+  with a `ServerProtocolError` that says which (`common.nameProblem`). The nickname of a
+  `ClientHello` is taken as sent, since the handshake's signatures cover it, and cleaned before it
+  is stored (`common.nameCleaned`): `ServerAuthSuccess.nickname` is the account's name. Reasons,
+  notes and room descriptions are stored as `common.reasonNormalized` makes them, so what comes back
+  may be shorter than what was sent. Clients must still expect any text in all of them: a database
+  may hold older ones.
 - **Limits.** Kicks, bans and unbans count together, `common.ADMIN_REMOVALS_PER_MINUTE` (30) a
   minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
   A requester who is banned while a request waits in the server's queue holds no permission and no
@@ -971,7 +980,7 @@ D7-D19). The rules in user terms are in
   encrypted `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the
   session with a sealed `ServerProtocolError`, and a plaintext `ClientRegister` is refused. The
   invite code never travels in plaintext.
-- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname):
+- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname, cleaned):
   `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes ignored,
   either case, O for 0, I and L for 1); empty only on an Open server, which then creates a plain
   account. `reason` 0..500 characters, needed (1..) when the code needs approval; clients leave

@@ -238,6 +238,9 @@ testAttachmentNamesAndMediaTypes :: proc(t: ^testing.T) {
 		{"notes.txt", "notes.txt"},
 		{"/tmp/tab\there.txt", "tab_here.txt"},
 		{"/tmp/", "file"},
+		// #304: this one would read as photoexe.png.
+		{"/tmp/photo\u202egnp.exe", "photognp.exe"},
+		{"/tmp/\u200b", "file"},
 	}
 	for c in cases {
 		name := attachmentNameFromPath(c[0])

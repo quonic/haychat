@@ -64,12 +64,18 @@ serverSettingsHeading :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string) 
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
 }
 
-serverSettingsWrapped :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string, color: ui.Color) {
+serverSettingsWrapped :: proc(
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	text: string,
+	color: ui.Color,
+	kind := ui.TextKind.Sentence,
+) {
 	if len(text) == 0 {
 		return
 	}
-	height := ui.wrappedTextHeight(ctx, text, column.w)
-	ui.wrappedLabel(ctx, ui.cutTop(column, height), text, color)
+	height := ui.wrappedTextHeight(ctx, text, column.w, kind = kind)
+	ui.wrappedLabel(ctx, ui.cutTop(column, height), text, color, kind = kind)
 }
 
 // A single-line field in r. Returns true when Enter was pressed in it.

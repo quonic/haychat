@@ -168,7 +168,7 @@ testAdminReasons :: proc(t: ^testing.T) {
 		{".", "."},
 	}
 	for entry in cases {
-		got := adminReasonNormalized(entry.reason)
+		got := reasonNormalized(entry.reason)
 		assert(
 			got == entry.expected,
 			fmt.tprintf("expected %q to be kept as %q, got %q", entry.reason, entry.expected, got),

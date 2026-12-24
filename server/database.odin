@@ -6,6 +6,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import "core:unicode/utf8"
 import "pg"
 
 DATABASE_CONNECT_TIMEOUT_SECONDS :: 5
@@ -28,6 +29,27 @@ DATABASE_CLAIMED_ADMIN_CTE_SQL ::
 	"WHERE EXISTS (SELECT 1 FROM user_server_roles usr JOIN server_roles sr " +
 	"ON sr.id = usr.role_id WHERE usr.user_id = inserted.id AND sr.builtin)), "
 
+// What a display name is compared by, so that two people have not the same name to the eye (#304):
+// without the characters that show nothing (the pattern is common.nameHiddenPattern), with
+// letters, spaces and widths that are written in several ways written in one (NFKC), and in lower
+// case. Letters of two scripts that look alike (Latin and Cyrillic a) stay different.
+//
+// Built as OPEN + the name + PATTERN + the pattern's parameter + CLOSE. Names from before may be
+// alike by this rule, so no index asks for it: each statement does that gives somebody a new name.
+DATABASE_NAME_KEY_OPEN_SQL :: "lower(normalize(regexp_replace("
+DATABASE_NAME_KEY_PATTERN_SQL :: "::text, "
+DATABASE_NAME_KEY_CLOSE_SQL :: "::text, '', 'g'), NFKC))"
+
+// The identity statement's `existing`, below.
+@(private = "file")
+DATABASE_EXISTING_NAME_CTE_SQL ::
+	"existing AS (SELECT id, nickname FROM users WHERE $1::text <> '' " +
+	"AND NOT EXISTS (SELECT 1 FROM by_key WHERE by_key.nickname = $1) " +
+	"AND id NOT IN (SELECT id FROM by_key) AND " + DATABASE_NAME_KEY_OPEN_SQL + "nickname" +
+	DATABASE_NAME_KEY_PATTERN_SQL + "$7" + DATABASE_NAME_KEY_CLOSE_SQL + " = " +
+	DATABASE_NAME_KEY_OPEN_SQL + "$1" + DATABASE_NAME_KEY_PATTERN_SQL + "$7" +
+	DATABASE_NAME_KEY_CLOSE_SQL + "), "
+
 // Binds a client identity key to a nickname. The key is the identity; the nickname is the
 // account's current display name. One statement, so the checks and the write cannot race:
 //
@@ -38,6 +60,13 @@ DATABASE_CLAIMED_ADMIN_CTE_SQL ::
 //   A keyless account can be claimed only when it holds no server roles; privileged keyless
 //   accounts (such as the seeded admin) can only be claimed by HAYCHAT_ADMIN_PUBLIC_KEY ($3).
 //   A nickname bound to another key is refused.
+//
+// #304: $1 is the name without what does not show (common.nameCleaned), '' when no display name is
+// left of it, and $6 the name as the client sent it. `existing` is every other account whose name
+// looks the same (DATABASE_NAME_KEY_OPEN_SQL, $7), so a new name must differ from all of them; an
+// account that signs in under the name it has is not compared. A name from before the rule
+// becomes its cleaned one at the next sign-in, or stays when there is none or somebody else has
+// it: nobody is locked out by a name they already had.
 //
 // Whoever claims an account that holds the admin role is an admin from then on, which nobody
 // gave them in a client: `claimed_admin` writes it to the moderation log as an operator's grant
@@ -118,10 +147,10 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"decision_reason = $5::text, decided_at = CURRENT_TIMESTAMP FROM request q " +
 	"WHERE rr.id = q.id AND q.status = 2 AND NOT EXISTS (SELECT 1 FROM approved) " +
 	"AND NOT (SELECT ok FROM may_create) RETURNING rr.*), " +
-	"existing AS (SELECT id FROM users WHERE nickname = $1), " +
+	DATABASE_EXISTING_NAME_CTE_SQL +
 	"renamed AS (" +
 	"UPDATE users SET nickname = $1 FROM by_key " +
-	"WHERE users.id = by_key.id AND by_key.nickname <> $1 " +
+	"WHERE users.id = by_key.id AND by_key.nickname <> $1 AND $1::text <> '' " +
 	"AND NOT by_key.nickname_locked AND NOT by_key.banned " +
 	"AND NOT EXISTS (SELECT 1 FROM existing) " +
 	"RETURNING users.id, by_key.nickname::text AS previous_nickname, by_key.restricted), " +
@@ -130,6 +159,7 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"SELECT $1, decode($2, 'hex'), COALESCE((SELECT restricted FROM approved), false), " +
 	"(SELECT invite_id FROM approved) " +
 	"WHERE NOT EXISTS (SELECT 1 FROM by_key) AND (SELECT ok FROM may_create) " +
+	"AND $1::text <> '' AND NOT EXISTS (SELECT 1 FROM existing WHERE nickname <> $1) " +
 	"ON CONFLICT (nickname) DO UPDATE SET public_key = EXCLUDED.public_key, " +
 	"restricted = users.restricted OR EXCLUDED.restricted, " +
 	"invite_id = COALESCE(users.invite_id, EXCLUDED.invite_id) " +
@@ -156,6 +186,7 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"SELECT id, false AS is_rename, ''::text AS previous_nickname, nickname::text, " +
 	"restricted, 0::bigint AS granted, false AS is_new " +
 	"FROM by_key WHERE nickname = $1 OR nickname_locked OR banned " +
+	"OR ((nickname = $6 OR $1::text = '') AND NOT EXISTS (SELECT 1 FROM renamed)) " +
 	"UNION ALL SELECT id, true, previous_nickname, $1::text, restricted, 0, false FROM renamed " +
 	"UNION ALL SELECT id, false, '', $1::text, restricted, " +
 	"COALESCE((SELECT bit_or(sr.permissions) FROM approved a " +
@@ -397,8 +428,17 @@ databaseExecuteUserIdentityResolution :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseUserIdentityRequest,
 ) -> common.DatabaseQueryResponse {
-	nicknameCString, _ := strings.clone_to_cstring(request.nickname)
+	cleanedNickname := common.nameCleaned(request.nickname, context.allocator)
+	defer delete(cleanedNickname)
+	nickname := common.nicknameIsValid(cleanedNickname) ? cleanedNickname : ""
+	nicknameCString, _ := strings.clone_to_cstring(nickname)
 	defer delete(nicknameCString)
+	// PostgreSQL takes only UTF-8, and has no name that is not.
+	sentNickname := utf8.valid_string(request.nickname) ? request.nickname : ""
+	sentNicknameCString, _ := strings.clone_to_cstring(sentNickname)
+	defer delete(sentNicknameCString)
+	hiddenPattern := common.nameHiddenPattern()
+	defer delete(hiddenPattern)
 	publicKeyHex := common.identityPublicKeyToHex(request.publicKey)
 	defer delete(publicKeyHex)
 	publicKeyHexCString, _ := strings.clone_to_cstring(publicKeyHex)
@@ -419,6 +459,8 @@ databaseExecuteUserIdentityResolution :: proc(
 		transmute([^]byte)adminPublicKeyHexCString,
 		transmute([^]byte)registeringCString,
 		transmute([^]byte)staleReasonCString,
+		transmute([^]byte)sentNicknameCString,
+		transmute([^]byte)hiddenPattern,
 	}
 	result := databaseExecParams(conn, DATABASE_RESOLVE_USER_IDENTITY_SQL, params[:])
 	if result == nil {

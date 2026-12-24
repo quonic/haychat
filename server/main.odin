@@ -1662,6 +1662,11 @@ MainRouterState_handleClientCreateRoom :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room metadata")
 		return
 	}
+	if problem := common.nameProblem(req.name); len(problem) > 0 {
+		MainRouterState_sendProtocolError(pm, state, peerID, problem)
+		return
+	}
+	common.normalizeReason(&req.description)
 	// Protocol 18: encrypting a room anyone joins protects nothing (e2ee-design.md 6.1).
 	if req.encrypted && req.access == .Public {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTED_ROOM_PUBLIC_MESSAGE)
@@ -1714,6 +1719,11 @@ MainRouterState_handleClientEditRoom :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room edit")
 		return
 	}
+	if problem := common.nameProblem(req.name); len(problem) > 0 {
+		MainRouterState_sendProtocolError(pm, state, peerID, problem)
+		return
+	}
+	common.normalizeReason(&req.description)
 	userID, ok := MainRouterState_authenticatedUserForAdminRequest(pm, state, peerID)
 	if !ok {
 		return

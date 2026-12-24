@@ -585,7 +585,7 @@ SETTINGS_FILE_UNCLEAR_NAME ::
 // Whether a name shows what it is. An empty one is a key that is not there.
 @(private = "file")
 settingsFileNameIsClear :: proc(name: string) -> bool {
-	return common.nameSpacesAreClear(name) && !common.nameHasHiddenCharacters(name)
+	return common.nameIsClear(name)
 }
 
 @(private = "file")

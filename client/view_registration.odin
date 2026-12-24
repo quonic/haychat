@@ -462,10 +462,15 @@ viewRegistrationAdmin :: proc(
 			ui.popClip(ctx)
 			indent := ui.dp(ctx, 12)
 			if len(request.reason) > 0 {
-				reasonH := ui.wrappedTextHeight(ctx, request.reason, column.w - indent)
+				reasonH := ui.wrappedTextHeight(
+					ctx,
+					request.reason,
+					column.w - indent,
+					kind = .Lines,
+				)
 				reasonRect := ui.cutTop(column, reasonH)
 				_ = ui.cutLeft(&reasonRect, indent)
-				ui.wrappedLabel(ctx, reasonRect, request.reason, ctx.theme.fg)
+				ui.wrappedLabel(ctx, reasonRect, request.reason, ctx.theme.fg, kind = .Lines)
 			}
 			detailH := ui.wrappedTextHeight(ctx, request.detail, column.w - indent)
 			detail := ui.cutTop(column, detailH)

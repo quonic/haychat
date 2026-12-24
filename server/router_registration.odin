@@ -749,6 +749,9 @@ MainRouterState_handleClientRegister :: proc(
 		MainRouterState_registerRefused(pm, state, peerID, common.REGISTRATION_ADDRESS_RATE_MESSAGE)
 		return
 	}
+	// Cleaned as a sign-in's is (#304, databaseExecuteUserIdentityResolution).
+	nickname := common.nameCleaned(session.clientNickname, context.allocator)
+	defer delete(nickname)
 	refusal := ""
 	code: common.InviteCodeBytes
 	hasCode := false
@@ -756,6 +759,8 @@ MainRouterState_handleClientRegister :: proc(
 	   len(req.inviteCode) > common.INVITE_CODE_TEXT_MAX_BYTES ||
 	   !common.registrationTextIsValid(req.reason, 0, common.REGISTRATION_REASON_MAX_CHARS) {
 		refusal = common.REGISTRATION_INVALID_MESSAGE
+	} else if !common.nicknameIsValid(nickname) {
+		refusal = common.REGISTRATION_NAME_INVALID_MESSAGE
 	} else if len(strings.trim_space(req.inviteCode)) > 0 {
 		parsed, parsedOK := common.parseInviteCode(req.inviteCode)
 		if !parsedOK {
@@ -774,6 +779,7 @@ MainRouterState_handleClientRegister :: proc(
 	}
 	hash := common.inviteCodeHash(code)
 	crypto.zero_explicit(&code, size_of(code))
+	common.normalizeReason(&req.reason)
 	reserved, requestRefused := MainRouterState_registrationReserveRequest(
 		pm,
 		state,
@@ -797,7 +803,7 @@ MainRouterState_handleClientRegister :: proc(
 		peerID,
 		common.DatabaseRegisterRequest {
 			publicKey = session.clientIdentityPublicKey,
-			nickname = strings.clone(session.clientNickname),
+			nickname = strings.clone(nickname),
 			codeHash = hash,
 			hasCode = hasCode,
 			reason = strings.clone(req.reason),
@@ -1207,6 +1213,7 @@ MainRouterState_handleClientCreateInvite :: proc(
 		MainRouterState_sendProtocolError(pm, state, peerID, common.INVITE_INVALID_REQUEST_MESSAGE)
 		return
 	}
+	common.normalizeReason(&req.note)
 	code, codeOK := common.generateInviteCode()
 	if !codeOK {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Could not create an invite code")
@@ -1490,6 +1497,7 @@ MainRouterState_handleClientDecideRegistration :: proc(
 		)
 		return
 	}
+	common.normalizeReason(&req.reason)
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
 		state,

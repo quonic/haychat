@@ -134,6 +134,7 @@ SQL_TESTS=$SQL_FAILURE_TEST
 SQL_TESTS+=,server.testDirectMessageStatementsAgainstPostgreSQL
 SQL_TESTS+=,server.testDefaultRoomStatementAgainstPostgreSQL
 SQL_TESTS+=,server.testUserIdentityStatementAgainstPostgreSQL
+SQL_TESTS+=,server.testLookAlikeNamesAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsCreateFreshSchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsAdoptRC1SchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsAdoptProtocol7RoomsAgainstPostgreSQL

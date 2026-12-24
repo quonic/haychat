@@ -1,7 +1,5 @@
 package common
 
-import "core:strings"
-import "core:unicode"
 import "core:unicode/utf8"
 
 // The moderation log and the ban list (protocol 47, #113).
@@ -176,7 +174,8 @@ ADMIN_REMOVALS_LIMIT_MESSAGE :: "Too many kicks and bans at once; wait a minute"
 // ── Reasons ──────────────────────────────────────────────────────────────────────────────
 
 // A kick's, ban's or unban's reason: 0..ADMIN_REASON_MAX_BYTES bytes of valid UTF-8 without a
-// control character (C0, DEL or C1), so that it fits one line of a log and a dialog.
+// control character (C0, DEL or C1), so that it fits one line of a log and a dialog. The server
+// keeps what reasonNormalized leaves of it.
 adminReasonIsValid :: proc(reason: string) -> bool {
 	if len(reason) > ADMIN_REASON_MAX_BYTES || !utf8.valid_string(reason) {
 		return false
@@ -187,34 +186,6 @@ adminReasonIsValid :: proc(reason: string) -> bool {
 		}
 	}
 	return true
-}
-
-// The reason as the server keeps it: without the spaces around it, and "" when it shows
-// nothing at all, so that a required reason cannot be filled with invisible characters.
-// Borrowed from reason.
-adminReasonNormalized :: proc(reason: string) -> string {
-	for r in reason {
-		if !unicode.is_space(r) && !runeIsInvisible(r) {
-			return strings.trim_space(reason)
-		}
-	}
-	return ""
-}
-
-// The characters that draw nothing without being spaces: soft hyphen, the zero-width and
-// direction marks, word joiner and the invisible operators, the fillers, variation selectors,
-// the byte order mark and the tag characters.
-@(private = "file")
-runeIsInvisible :: proc(r: rune) -> bool {
-	switch r {
-	case 0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFEFF, 0xFFA0:
-		return true
-	case 0x180B ..= 0x180F, 0x200B ..= 0x200F, 0x202A ..= 0x202E, 0x2060 ..= 0x206F:
-		return true
-	case 0xFE00 ..= 0xFE0F, 0xE0000 ..= 0xE0FFF:
-		return true
-	}
-	return false
 }
 
 // ── Database IPC ─────────────────────────────────────────────────────────────────────────

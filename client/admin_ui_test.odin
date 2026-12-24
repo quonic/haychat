@@ -236,7 +236,7 @@ testAdminConfirmationsSendTheRightRequest :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		view.admin.statusTone == .Error &&
-		strings.has_prefix(view.admin.status, "Names must be 3 to 32 bytes"),
+		strings.has_prefix(view.admin.status, "Names must have at least 3 characters"),
 		fmt.tprintf("expected the reason as the status, got %q", view.admin.status),
 	)
 	State_cancelAdminConfirm(&state)

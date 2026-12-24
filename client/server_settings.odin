@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -100,7 +101,7 @@ serverSettingsSetBuffer :: proc(buffer: ^[dynamic]u8, value: string) {
 // Fills the fields from the server's config entry and disarms both confirmations.
 @(private = "file")
 ServerSettingsForm_load :: proc(form: ^ServerSettingsForm, server: Server) {
-	serverSettingsSetBuffer(&form.displayName, server.display_name)
+	serverSettingsSetBuffer(&form.displayName, common.nameCleaned(server.display_name))
 	serverSettingsSetBuffer(&form.label, server.name)
 	serverSettingsSetBuffer(&form.shortLabel, server.short_name)
 	serverSettingsSetBuffer(&form.host, server.host)
