@@ -307,6 +307,29 @@ testHeadlessRendersRuntimeEvents :: proc(t: ^testing.T) {
 	)
 	delete(line)
 
+	// Protocol 44 (#232): the relay's drops of a stream this client sends.
+	drops := ClientTransportRuntimeEvent {
+		kind = .VideoDropsReceived,
+		serverID = 1,
+		roomID = 4,
+		videoKind = .Screen,
+		videoDrops = {roomId = 4, kind = .Screen, streamSessionId = {0 = 0xab}},
+	}
+	append(&drops.videoDrops.streamDrops, common.VideoDropCount{.StreamRateLimited, 7})
+	append(&drops.videoDrops.sessionDrops, common.VideoDropCount{.ByteLimited, 2})
+	defer ClientTransportRuntimeEvent_deinit(&drops)
+	line, kind, ok = headlessRenderRuntimeEvent(&drops)
+	testing.expect(t, ok && kind == .VideoDrops, "expected a video_drops event")
+	testExpectString(
+		t,
+		line,
+		`{"event":"video_drops","serverID":1,"roomID":4,"kind":"screen",` +
+		`"streamSessionID":"ab000000000000000000000000000000",` +
+		`"streamDrops":{"StreamRateLimited":7},"sessionDrops":{"ByteLimited":2}}`,
+		"the video_drops JSON",
+	)
+	delete(line)
+
 	protocolError := ClientTransportRuntimeEvent {
 		kind     = .ProtocolError,
 		serverID = 1,
