@@ -65,6 +65,13 @@ its own that can reach neither your files nor the network: keep it next to haych
   Ubuntu 25.04+ / Debian 13+:     sudo apt install libwebp7
   Arch Linux:                     sudo pacman -S libwebp
 
+Text in Chinese, Arabic, Thai and other scripts is drawn with your system's fonts, found through
+fontconfig (libfontconfig.so.1), which every desktop has. If it shows as boxes, install fonts:
+
+  Fedora 44:                      sudo dnf install google-noto-sans-cjk-vf-fonts
+  Ubuntu 25.04+ / Debian 13+:     sudo apt install fonts-noto-cjk fonts-noto-core
+  Arch Linux:                     sudo pacman -S noto-fonts-cjk noto-fonts
+
 Push-to-talk in other windows loads libX11 (on X11) or libdbus-1 (on Wayland, for the
 desktop's GlobalShortcuts portal) when you first use it in voice; every desktop has them.
 

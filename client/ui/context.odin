@@ -3,6 +3,8 @@ package ui
 import "core:fmt"
 import "core:math"
 import "core:strings"
+import "core:sync"
+import "../systemfont"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
 
@@ -32,6 +34,7 @@ Context :: struct {
 	fontData:          FontData,
 	fonts:             [FontID]^ttf.Font,
 	emojiFonts:        [FontID]^ttf.Font, // Fallbacks, sized to match each main font
+	systemFonts:       SystemFonts, // Behind those, for what they do not have (system_fonts.odin)
 	theme:             Theme,
 	scale:             f32, // Render pixels per logical point
 	pixelDensity:      f32, // Render pixels per window coordinate
@@ -105,6 +108,7 @@ destroy :: proc(ctx: ^Context) {
 		_ = SDL.StopTextInput(ctx.window)
 	}
 	closeFonts(ctx)
+	destroySystemFonts(ctx)
 	if ctx.engine != nil {
 		ttf.DestroyRendererTextEngine(ctx.engine)
 	}
@@ -157,20 +161,27 @@ openFontBytes :: proc(data: []u8, size: f32) -> ^ttf.Font {
 	return ttf.OpenFontIO(stream, true, size)
 }
 
+// The font alone, without its fallbacks. The caller holds systemfont.openCloseMutex.
+@(private)
+openEmbeddedFont :: proc(ctx: ^Context, fontID: FontID) -> ^ttf.Font {
+	size := ctx.theme.fontSize * ctx.scale
+	switch fontID {
+	case .Regular:
+		return openFontBytes(ctx.fontData.regular, size)
+	case .Bold:
+		return openFontBytes(ctx.fontData.bold, size)
+	case .Italic:
+		return openFontBytes(ctx.fontData.italic, size)
+	}
+	return nil
+}
+
 @(private = "file")
 openFonts :: proc(ctx: ^Context) -> bool {
+	sync.guard(&systemfont.openCloseMutex)
 	size := ctx.theme.fontSize * ctx.scale
 	for fontID in FontID {
-		data: []u8
-		switch fontID {
-		case .Regular:
-			data = ctx.fontData.regular
-		case .Bold:
-			data = ctx.fontData.bold
-		case .Italic:
-			data = ctx.fontData.italic
-		}
-		ctx.fonts[fontID] = openFontBytes(data, size)
+		ctx.fonts[fontID] = openEmbeddedFont(ctx, fontID)
 		if ctx.fonts[fontID] == nil {
 			fmt.eprintln("[Error] Failed to open the UI font:", SDL.GetError())
 			return false
@@ -189,6 +200,7 @@ openFonts :: proc(ctx: ^Context) -> bool {
 @(private = "file")
 closeFonts :: proc(ctx: ^Context) {
 	clearTextCaches(ctx)
+	sync.guard(&systemfont.openCloseMutex)
 	for fontID in FontID {
 		if ctx.fonts[fontID] != nil {
 			ttf.CloseFont(ctx.fonts[fontID])
@@ -199,6 +211,7 @@ closeFonts :: proc(ctx: ^Context) {
 			ctx.emojiFonts[fontID] = nil
 		}
 	}
+	closeSystemFonts(ctx)
 }
 
 // Converts logical points to render pixels.
@@ -275,6 +288,7 @@ endFrame :: proc(ctx: ^Context) {
 	drawTooltip(ctx)
 	updateTextInput(ctx)
 	updateCursor(ctx)
+	systemFontsAsk(ctx)
 	evictCaches(ctx)
 	if ctx.automation != nil {
 		automationCapture(ctx)

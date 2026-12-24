@@ -214,6 +214,12 @@ collection. No other GUI library is needed.
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.
 
+- **The system's fonts** (`client/systemfont`) are found through libfontconfig, loaded at runtime.
+  Its tests make fonts of their own (`client/systemfont/testfont`), so none has to be installed;
+  `./check.sh` sets `HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=1` so they fail instead of skipping without
+  the library. The list of fonts for Windows is tested on Windows only
+  (`testWindowsFonts`, see [windows-vm.md](windows-vm.md)).
+
 ### Bundled Fonts
 
 The UI fonts (Inter, under the SIL Open Font License, and Twemoji, under CC-BY 4.0) are embedded

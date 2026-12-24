@@ -70,6 +70,7 @@ missing **optional** one only turns that feature off in the client, which still 
 | Echo cancellation | `webrtc-audio-processing-devel gcc-c++` | not packaged (Debian has only 1.3; 2.x is needed) | `webrtc-audio-processing` |
 | Video | `libvpx-devel libyuv-devel` | `libvpx-dev libyuv-dev` | `libvpx libyuv` |
 | WebP pictures | `libwebp` | `libwebp7` | `libwebp` |
+| Text in Chinese, Arabic, Thai and other scripts | `fontconfig` | `libfontconfig1` | `fontconfig` |
 | Screen sharing on Wayland | `pipewire-devel` | `libpipewire-0.3-dev` | `libpipewire` |
 | Screen sharing and push-to-talk on X11 | `libX11 libXext libXfixes` | `libx11-6 libxext6 libxfixes3` | `libx11 libxext libxfixes` |
 | Push-to-talk and screen sharing on Wayland | `dbus-libs` | `libdbus-1-3` | `dbus` |
