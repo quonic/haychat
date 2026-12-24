@@ -1826,8 +1826,8 @@ the sender says which key a tag names, never the server:
 | --- | --- |
 | by a device of the account, and every named list is known | Shows it, as before |
 | by a device it does not know, or names a list it does not have | Holds it back ("Checking who sent this message…"), asks for the lists, and looks again when they are here. If it knows the device, it also seals nothing to the account until then |
-| by a device that a known list removes, in an encrypted conversation | Shows it with a mark on the row: "⚠ From a device that Alice removed on 2026-03-03. It arrived afterwards." Only the server says when it was written, so its date counts for nothing. What this computer had shown before it heard of the removal stays unmarked, also in its message cache |
-| by such a device, in an unencrypted room or as an unencrypted direct message | The cache keeps nothing of these. The message is marked only when it arrives live or when the server itself dates it after the removal. Otherwise a quiet line in its menu says "Signed by a device that Alice removed on 2026-03-03." |
+| by a device that a known list removes, in an encrypted room or a direct conversation that was ever encrypted (then also a message or edit that is not) | Shows it with a mark on the row: "⚠ From a device that Alice removed on 2026-03-03. It arrived afterwards." Only the server says when it was written, so its date counts for nothing. What this computer had shown before it heard of the removal stays unmarked, also in its message cache |
+| by such a device, in an unencrypted room or in a direct conversation that this profile has never known encrypted | The cache keeps nothing of these. The message is marked only when it arrives live or when the server itself dates it after the removal. Otherwise a quiet line in its menu says "Signed by a device that Alice removed on 2026-03-03." |
 | by the account key, which a known list removes (the account is locked, a later package) | Older messages are shown without a mark, and a quiet line in the message's menu says so. One that arrives live, or that the server itself dates after the removal, is marked |
 | anything else | Not shown (#82) |
 
@@ -1871,8 +1871,8 @@ beside the text: "Somebody else may have used it." A deleted message has no `sig
 the server keeps the tag of the device that had signed the original and each of its edits
 (`signer_tag`, 8 bytes, empty for the account key without a wrapper), and takes a report of it only
 with evidence by that device. Otherwise whoever has the key of a removed device could make up what a
-deleted message said. The tag goes to nobody. For messages deleted before schema migration 34 it is
-not known, and evidence by any device of the account counts.
+deleted message said. The tag goes to nobody. Messages deleted before schema migration 34 have none,
+which means the account key too: until then it signed everything.
 
 **What the server learns:** which device wrote a message, and how many devices both sides have. It
 stores the device lists and one key bundle for each device anyway. **What is stored from before**

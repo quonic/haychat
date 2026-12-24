@@ -137,8 +137,9 @@ DATABASE_REPORT_DIRECT_TARGET_SQL ::
 // the worker checks the reporter's bytes against: the sender and its identity key, the recipient
 // and its identity key (0 and '' for a room message), the version's chain position (hex, '' for
 // none, and the index), the message's files, the keys of the sender's devices, removed ones too,
-// and what is known of the version's signer (signer_tag: hex, '' for the account key without a
-// signer, or DATABASE_REPORT_SIGNER_UNKNOWN on a tombstone from before migration 34).
+// and the tag of the device that signed the version (signer_tag: hex, '' for the account key
+// without a signer). A tombstone from before migration 34 has NULL there, which means the same:
+// until then the account key signed everything.
 @(private = "file")
 DATABASE_REPORT_STORE_SQL ::
 	"evidence AS (SELECT CASE WHEN v.stored THEN v.content ELSE $9::text END AS content, " +
@@ -194,10 +195,7 @@ DATABASE_REPORT_STORE_SQL ::
 	DATABASE_MESSAGE_ATTACHMENTS_CLOSE_SQL + " ELSE '' END, " +
 	"COALESCE((SELECT string_agg(encode(d.device_key, 'hex'), ',') FROM user_devices d, target t " +
 	"WHERE d.user_id = t.sender_user_id), ''), COALESCE((SELECT encode(signer_tag, 'hex') " +
-	"FROM version), '" + DATABASE_REPORT_SIGNER_UNKNOWN + "') FROM decision d"
-
-@(private = "file")
-DATABASE_REPORT_SIGNER_UNKNOWN :: "unknown"
+	"FROM version), '') FROM decision d"
 
 DATABASE_REPORT_ROOM_MESSAGE_SQL :: DATABASE_REPORT_ROOM_TARGET_SQL + DATABASE_REPORT_STORE_SQL
 DATABASE_REPORT_DIRECT_MESSAGE_SQL ::
@@ -429,9 +427,6 @@ databaseReportSignerIsTheOriginals :: proc(
 ) -> bool {
 	expected := databaseGetText(result, 0, 11)
 	defer delete(expected)
-	if expected == DATABASE_REPORT_SIGNER_UNKNOWN {
-		return true
-	}
 	tag, _, isDevice := common.MessageSigner_read(signer) or_return
 	if !isDevice {
 		return expected == ""

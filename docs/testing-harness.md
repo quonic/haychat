@@ -1044,7 +1044,7 @@ nothing to see: every account has one device. An event about a message or an edi
 | `device` | Meaning |
 | --- | --- |
 | `removed` | The account had removed this device when the client first saw the message; the window marks the row |
-| `removed_later` | The same in an unencrypted room or of an unencrypted direct message, in a page, and dated before the removal by the server; the window says so in the message's menu |
+| `removed_later` | The same in an unencrypted room or in a direct conversation that this profile has never known encrypted, in a page, and dated before the removal by the server; the window says so in the message's menu |
 | `account_key_removed` | Signed by the account key itself, which a known list has removed; the window says so in the message's menu |
 
 `room_chat`, `room_history`, `room_opened`, `direct_message`, `direct_history`, `message_edited`,

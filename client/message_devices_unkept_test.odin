@@ -5,10 +5,10 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
-// Removed devices in conversations that the message cache does not keep: unencrypted rooms and
-// unencrypted direct messages (#86 MD3, design 5.5). After a restart nothing here remembers what
-// was read before the removal, so there the server's date decides between the mark on the row and a
-// quiet line in the menu. In encrypted conversations it does not. The other cases are in
+// Removed devices in conversations of which the message cache keeps nothing: unencrypted rooms and
+// direct conversations that were never encrypted (#86 MD3, design 5.5). After a restart nothing
+// here remembers what was read before the removal, so there the server's date decides between the
+// mark on the row and a quiet line in the menu. In other conversations it does not. More cases: in
 // message_devices_test.odin and message_devices_room_test.odin.
 
 @(private = "file")
@@ -505,9 +505,103 @@ testUnkeptDeletesByRemovedDevices :: proc(t: ^testing.T) {
 			deliver(&net, kind, 60, "deleted", net.desktopKey, false, BEFORE, change)
 			expectDeleted("an active device", &net, kind, 60, true)
 		}
-		// A message says itself whether it was encrypted, so this one goes by its date.
-		deliver(&net, .Direct, 61, "not encrypted", net.laptopKey, false, BEFORE)
-		expectRow("in a conversation that is", &net, .Direct, 61, "not encrypted", QUIET)
+	}
+}
+
+// In a conversation that was ever encrypted the date counts for nothing, also for what is not:
+// otherwise a server with the stolen key could put a message with an earlier date there, unmarked.
+@(test)
+testUnencryptedMessagesInEncryptedConversations :: proc(t: ^testing.T) {
+	net: Net
+	netBegin(t, &net)
+	defer netEnd(&net)
+	netRemoveLaptop(&net)
+	State_directMarkEncrypted(&net.reader, SERVER, ALICE)
+	for arrival, index in ARRIVALS {
+		id := 80 + index
+		text := fmt.tprintf("message %d", id)
+		deliver(&net, .Direct, id, text, net.laptopKey, arrival.isLive, arrival.timestamp)
+		expectRow(arrival.what, &net, .Direct, id, text, MARKED)
+	}
+	edit := editBy(&net, .Direct, 90, "edited", net.laptopKey, BEFORE)
+	deliver(&net, .Direct, 90, "as written", net.desktopKey, false, BEFORE, edit)
+	expectRow("the edit", &net, .Direct, 90, "edited", MARKED)
+	deliver(&net, .Direct, 91, "the desktop's", net.desktopKey, false, BEFORE)
+	expectRow("an active device", &net, .Direct, 91, "the desktop's", {})
+	// Rooms never change.
+	deliver(&net, .Room, 92, "in the room", net.laptopKey, false, BEFORE)
+	expectRow("a room", &net, .Room, 92, "in the room", QUIET)
+}
+
+// What is loaded when the first encrypted message comes is said like after a restart.
+@(test)
+testConversationsThatBecomeEncrypted :: proc(t: ^testing.T) {
+	net: Net
+	netBegin(t, &net)
+	defer netEnd(&net)
+	deliver(&net, .Direct, 100, "read before", net.laptopKey, true, BEFORE)
+	netRemoveLaptop(&net)
+	for kind in KINDS {
+		deliver(&net, kind, 101, "the laptop's", net.laptopKey, false, BEFORE)
+		edit := editBy(&net, kind, 102, "edited", net.laptopKey, BEFORE)
+		deliver(&net, kind, 102, "as written", net.desktopKey, false, BEFORE, edit)
+		deletion := deleteBy(&net, kind, 103, net.laptopKey, BEFORE)
+		deliver(&net, kind, 103, "deleted", net.desktopKey, false, BEFORE, deletion)
+		deletion = deleteBy(&net, kind, 104, net.desktopKey, BEFORE)
+		deliver(&net, kind, 104, "deleted", net.desktopKey, false, BEFORE, deletion)
+	}
+	expect :: proc(
+		what: string,
+		net: ^Net,
+		kind: common.ReadMarkerKind,
+		device: MessageDeviceView,
+		loc := #caller_location,
+	) {
+		expectRow(what, net, kind, 101, "the laptop's", device, loc)
+		expectRow(what, net, kind, 102, "edited", device, loc)
+		line, _ := rowOf(net, kind, 103)
+		expected := device == QUIET ? MESSAGE_DELETED_TEXT : MESSAGE_REMOVED_BY_SERVER_TEXT
+		assert(line.content == expected, fmt.tprintf("%s: got %q", what, line.content), loc)
+		line, _ = rowOf(net, kind, 104)
+		assert(
+			line.content == MESSAGE_DELETED_TEXT,
+			fmt.tprintf("%s: expected the desktop's delete, got %q", what, line.content),
+			loc,
+		)
+	}
+	State_directMarkEncrypted(&net.reader, SERVER, 99)
+	for kind in KINDS {
+		expect("another conversation", &net, kind, QUIET)
+	}
+	State_directMarkEncrypted(&net.reader, SERVER, ALICE)
+	expect("the conversation", &net, .Direct, MARKED)
+	expect("a room", &net, .Room, QUIET)
+	expectRow("read before the removal", &net, .Direct, 100, "read before", {})
+}
+
+// A removed device's delete never erases anything, also one that reads as the author's.
+@(test)
+testDeletesThatErase :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	key := common.VerifyingKey(TestDeviceAccount_key(testDeviceAccount(ALICE)))
+	for state in MessageDeviceState {
+		erases := state == .Current || state == .AccountKeyRemoved
+		for verdict in MessageSignedByVerdict {
+			found := messageDeleteKey({verdict, key, {state, REMOVED_AT}})
+			expected: Maybe(common.VerifyingKey)
+			if erases && verdict == .Check {
+				expected = key
+			}
+			testing.expectf(
+				t,
+				found == expected,
+				"%v, %v: expected %v, got %v",
+				verdict,
+				state,
+				expected,
+				found,
+			)
+		}
 	}
 }
 

@@ -679,8 +679,9 @@ after every restart, and on every server. Therefore:
 
 **Messages from a removed device:** the server takes no new ones, in the statement that would store
 them. It takes none as evidence either: a report of a deleted message counts only with the signature
-of the device that had signed the message, whose tag the server keeps on the tombstone (`signer_tag`;
-deletes from before migration 34 have none). What a reader makes of a message that it is shown:
+of the device that had signed the message, whose tag the server keeps on the tombstone
+(`signer_tag`). Deletes from before migration 34 have no tag; there the account key had signed, so
+only its own signature without a `signer` counts. What a reader makes of a message that it is shown:
 
 - Encrypted room messages, from MD4 on: the epoch decides. The device must have been active in the
   member log at that epoch, and the messages of an epoch are bound to one log (section 8.1).
@@ -694,12 +695,16 @@ removal. One that the client had already shown before stays as it was. How it te
 
 - **What the message cache keeps** (encrypted rooms and encrypted direct messages): the cache
   remembers what was shown before. Everything else by a removed device has the mark, whatever date
-  the server gives it.
-- **What it does not keep** (unencrypted rooms and unencrypted direct messages): after a restart
-  nothing remembers it. So there the message is marked only if it arrives live, or if the server
-  itself gives it a time after the removal, or none that can be read. A list has whole seconds, so
-  a message from the same second counts as later. Otherwise a quiet line in its menu says "Signed by
-  a device that Alice removed on 3 March".
+  the server gives it. In a direct conversation that was ever encrypted, this includes a message or
+  edit that is not encrypted: a device signs one there only after **Send without encryption**, which
+  is rare, and a server with a stolen key could otherwise put a backdated one there without a mark.
+  (The cache does not keep these, so after a restart an honest old one has the mark too.)
+- **Conversations of which it keeps nothing** (unencrypted rooms, and direct conversations in which
+  this client has never sent or opened anything encrypted): after a restart nothing remembers them.
+  So there the message is marked only if it arrives live, or if the server itself gives it a time
+  after the removal, or none that can be read. A list has whole seconds, so a message from the same
+  second counts as later. Otherwise a quiet line in its menu says "Signed by a device that Alice
+  removed on 3 March".
   - *Why:* people replace computers all the time. Every old message of theirs in #general would
     carry a warning for every reader, for good, and "It arrived afterwards" would be untrue for most
     of them. Nobody would read warnings any more.

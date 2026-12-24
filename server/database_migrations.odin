@@ -2311,7 +2311,8 @@ DATABASE_HELD_FILES_CHECKS ::
 // - signer_tag on every tombstone, also of an edit that went with its message: the tag of the
 //   device that had signed the original, empty for one that the account key signed without a
 //   signer. Nobody is sent it. A report of a deleted message is held to it
-//   (database_message_reports.odin). NULL on a tombstone from before, where nobody knows.
+//   (database_message_reports.odin). NULL on a tombstone from before, which means the account key
+//   too: nothing had a signer then.
 //
 // device_id is no foreign key on purpose: it would cost a lookup for each wrap of each message, and
 // there is nothing to clean up. A device's row goes only with its account, whose messages go too,

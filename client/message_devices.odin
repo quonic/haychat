@@ -20,8 +20,8 @@ import "core:slice"
 // - A message by a removed device is shown and its row is marked: only the server's word says that
 //   it is from before the removal. What this profile had verified before it heard of the removal
 //   stays unmarked, in memory and in the message cache. The cache keeps nothing of unencrypted
-//   rooms and unencrypted direct messages: there only what cannot be from before is marked, and
-//   for the rest the message's menu says it quietly (messageDeviceSettle).
+//   rooms and of direct conversations that were never encrypted: there only what cannot be from
+//   before is marked, and for the rest the message's menu says it quietly (messageDeviceSettle).
 // - Sealed direct messages go to every device of both accounts whose keys may be used, this
 //   account's others and this device included (State_directRecipients).
 //
@@ -33,9 +33,9 @@ MessageDeviceState :: enum u8 {
 	Current, // Nothing to say
 	// The device had been removed when this profile first saw the message: the row is marked.
 	Removed,
-	// The same, of a message that the cache does not keep and that the server dates before the
-	// removal. This profile may have read it then, so this is a quiet line in the message's menu
-	// and no mark.
+	// The same in a conversation of which the cache keeps nothing, of a message that the server
+	// dates before the removal. This profile may have read it then, so this is a quiet line in the
+	// message's menu and no mark.
 	RemovedLater,
 	// Signed by the account key itself, which signs nothing any more since the account was locked
 	// (design 4.2). Everything from before that is, so this is a quiet line too.
@@ -95,9 +95,10 @@ messageSignedBy :: proc(
 // Whether a message by a removed device is marked, or only its menu says so. It is marked when it
 // cannot be from before the removal: it arrives live, or the server itself dates it afterwards.
 // Dated before, two kinds are not marked, because a warning on everything old would teach people to
-// ignore warnings: what the account key of a locked account signed, and what the message cache does
-// not keep (isKept false: unencrypted rooms and unencrypted direct messages), where nothing here
-// remembers what was read before the removal. timestamp is the server's.
+// ignore warnings: what the account key of a locked account signed, and what is said in
+// conversations of which the message cache keeps nothing (isKept false: unencrypted rooms and
+// direct conversations that were never encrypted), where nothing here remembers what was read
+// before the removal. timestamp is the server's.
 messageDeviceSettle :: proc(
 	device: ^MessageDeviceView,
 	timestamp: string,

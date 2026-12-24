@@ -557,6 +557,9 @@ testReportsOfMessagesByDevices :: proc(t: ^testing.T) {
 			signer                  = message.signer,
 		}
 		inject_at(&entries, 0, messageReportTestEntry(report, message.id, ALICE, BOB))
+		// From before the removal below. A report says that all the same.
+		delete(entries[0].versionAt)
+		entries[0].versionAt = strings.clone(BEFORE_REMOVAL)
 	}
 	clear(&dmTestFetches)
 	messageReportTestPage(&net.bob, SERVER, ..entries[:], openCount = len(entries))

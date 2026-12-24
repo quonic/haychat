@@ -1540,7 +1540,7 @@ testReportsOfDeletedMessagesNeedTheirDeviceAgainstPostgreSQL :: proc(t: ^testing
 
 	Kinds :: [2]common.MessageEditsKind{.Room, .Direct}
 	Deleted :: struct {
-		original, edit, old, earlier: Version,
+		original, edit, old, earlier, earlierEdit: Version,
 	}
 	deleted: [2]Deleted
 	for kind, index in Kinds {
@@ -1549,13 +1549,15 @@ testReportsOfDeletedMessagesNeedTheirDeviceAgainstPostgreSQL :: proc(t: ^testing
 		it.edit = change(world, it.original, alice, bob, phone, "corrected")
 		it.old = write(world, kind, alice, bob, desk)
 		it.earlier = write(world, kind, alice, bob, desk)
-		// One from before protocol 54, which the account key signed without a signer.
+		// Two from before protocol 54, which the account key signed without a signer.
 		devicesTestExec(
 			world.conn,
-			"UPDATE %s SET signer = NULL WHERE id = %d",
+			"UPDATE %s SET signer = NULL WHERE id IN (%d, %d)",
 			kind == .Room ? "chat_messages" : "direct_messages",
 			it.old.messageID,
+			it.earlier.messageID,
 		)
+		it.earlierEdit = change(world, it.earlier, alice, bob, desk, "corrected")
 	}
 	removeDevice(world, &alice, phone)
 	account := common.SigningKey(alice.key.private)
@@ -1566,11 +1568,17 @@ testReportsOfDeletedMessagesNeedTheirDeviceAgainstPostgreSQL :: proc(t: ^testing
 		for version in ([?]Version{it.original, it.old, it.earlier}) {
 			change(world, version, alice, bob, desk)
 		}
-		// One that was deleted before the server kept the tag.
+		// This one was deleted then too, so there is no tag.
 		devicesTestExec(
 			world.conn,
 			"UPDATE %s SET signer_tag = NULL WHERE id = %d",
 			kind == .Room ? "chat_messages" : "direct_messages",
+			it.earlier.messageID,
+		)
+		devicesTestExec(
+			world.conn,
+			"UPDATE %s SET signer_tag = NULL WHERE message_id = %d",
+			kind == .Room ? "chat_message_removed_edits" : "direct_message_removed_edits",
 			it.earlier.messageID,
 		)
 		report(world, "forged", it.original, alice, bob, "never said", stolen, .NoEvidence)
@@ -1580,8 +1588,11 @@ testReportsOfDeletedMessagesNeedTheirDeviceAgainstPostgreSQL :: proc(t: ^testing
 		report(world, "the edit", it.edit, alice, bob, "corrected", stolen, .Filed)
 		report(world, "forged, old", it.old, alice, bob, "never said", stolen, .NoEvidence)
 		report(world, "the old message", it.old, alice, bob, "said", account, .Filed)
-		// Nobody knows who signed this one, so every device of the account may have.
-		report(world, "from before", it.earlier, alice, bob, "never said", stolen, .Filed)
+		report(world, "forged, before", it.earlier, alice, bob, "never said", stolen, .NoEvidence)
+		report(world, "with a signer", it.earlier, alice, bob, "never said", genuine, .NoEvidence)
+		report(world, "deleted before", it.earlier, alice, bob, "said", account, .Filed)
+		report(world, "its edit", it.earlierEdit, alice, bob, "never said", stolen, .NoEvidence)
+		report(world, "that edit", it.earlierEdit, alice, bob, "corrected", account, .Filed)
 	}
 }
 

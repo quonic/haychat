@@ -178,7 +178,8 @@ MessageChangeCheck :: struct {
 	// The message itself is sealed: its edits must be sealed too (D11).
 	sealed:                  bool,
 	// The message cache keeps the conversation: an encrypted room, or a direct conversation that
-	// was ever encrypted. Deletes go by it, because a tombstone does not say what was deleted.
+	// was ever encrypted. Then the date of an edit or delete by a removed device counts for
+	// nothing, sealed or not (messageDeviceSettle); a tombstone does not even say what was deleted.
 	isKept:                  bool,
 	messageID:               int, // The message's, for the message cache
 	liveEditID:              int, // MessageEditView's
@@ -467,7 +468,7 @@ State_messageEditSignerSettle :: proc(
 		&verdict.device,
 		edit.timestamp,
 		edit.id == check.liveEditID,
-		isKept = check.sealed,
+		isKept = check.sealed || check.isKept,
 	)
 }
 
@@ -778,6 +779,40 @@ State_directMessageCheck :: proc(
 		hasAttachments = len(entry.attachments) > 0,
 		recipientIdentity = State_directIdentityFor(state, serverID, keys, entry.recipientId),
 		recipientMayArrive = State_directKeyMayArrive(state, serverID, entry.recipientId),
+	}
+}
+
+// The conversation with peerUserID was not encrypted until now: what a removed device signed in it
+// without encryption is marked from here on, as it is after a restart (messageDeviceSettle).
+State_directRemovedDevicesMark :: proc(state: ^State, serverID, peerUserID: int) {
+	mark :: proc(device: ^MessageDeviceView) {
+		if device.state == .RemovedLater {
+			device.state = .Removed
+		}
+	}
+	cacheIndex := State_serverDirectCacheIndex(state^, serverID)
+	if cacheIndex < 0 {
+		return
+	}
+	for &conversation in state.serverDirectCaches[cacheIndex].caches {
+		if conversation.peerUserID != peerUserID {
+			continue
+		}
+		for &entry in conversation.messages {
+			if entry.deleted && !entry.edit.authorDeleteSeen {
+				check := State_directMessageCheck(state, serverID, entry)
+				entry.edit.deleteStatus, _ = messageDeleteCheck(
+					check,
+					entry.deletion,
+					entry.edit.deletedLive,
+				)
+			}
+			mark(&entry.security.device)
+			mark(&entry.edit.shownDevice)
+			for &device in entry.edit.editDevices {
+				mark(&device)
+			}
+		}
 	}
 }
 
