@@ -751,13 +751,18 @@ transferTestBeginDownload :: proc(
 	h: ^TransferTestHarness,
 	blobId: common.AttachmentBlobID,
 	size: u64,
+	offset := u64(0),
 	loc := #caller_location,
 ) {
 	transferTestTakeDownload(h, blobId, loc)
 	transferTestAnswer(
 		h,
 		.ServerAttachmentDownloadBegin,
-		common.ServerAttachmentDownloadBeginPayload{blobId = blobId, size = size},
+		common.ServerAttachmentDownloadBeginPayload {
+			blobId = blobId,
+			size = size,
+			offset = offset,
+		},
 	)
 }
 
@@ -1785,6 +1790,8 @@ testTransferTamperedEncryptedDownloadIsRefused :: proc(t: ^testing.T) {
 
 @(private = "file")
 TransferTestLocalFailure :: enum {
+	EmptyStart,
+	LateStart,
 	OtherSize,
 	OtherLayout,
 	NoPartFile,
@@ -1818,8 +1825,14 @@ testTransferFailedDownloadIsCancelledOnTheServer :: proc(t: ^testing.T) {
 		path := transferTestPath(h, "given-up.bin")
 		wanted := expect
 		message := common.ATTACHMENT_CHANGED_MESSAGE
-		beginSize := u64(len(stored))
+		beginSize, beginOffset := u64(len(stored)), u64(0)
 		#partial switch failure {
+		case .EmptyStart:
+			beginSize = 0
+			message = "unexpected download start"
+		case .LateStart:
+			beginOffset = CHUNK
+			message = "unexpected download start"
 		case .OtherSize:
 			beginSize += 1
 		case .OtherLayout:
@@ -1834,7 +1847,7 @@ testTransferFailedDownloadIsCancelledOnTheServer :: proc(t: ^testing.T) {
 			wanted.sha256[0] ~= 1
 		}
 		id := ClientTransferWorker_downloadVerified(h.worker, SERVER_ID, blobId, path, wanted)
-		transferTestBeginDownload(h, blobId, beginSize)
+		transferTestBeginDownload(h, blobId, beginSize, beginOffset)
 		#partial switch failure {
 		case .UnexpectedChunk:
 			transferTestSendPacket(h, .DownloadChunk, blobId, CHUNK, stored[CHUNK:2 * CHUNK])
