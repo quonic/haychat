@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 43
+protocolVersion: ProtocolVersion = 48
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -39,9 +39,10 @@ NICKNAME_MAX_BYTES :: 32
 ADMIN_REASON_MAX_BYTES :: 256
 
 // Packet is the logical application packet format.
-// Handshake packets are encoded directly as Packet values.
-// After authentication succeeds, application packets are encoded as Packet values,
-// encrypted, and carried inside EncryptedPacket.
+// Packets of the handshake are encoded directly as Packet values: ClientHello, ServerHello,
+// ServerAuthChallenge, ClientAuthRequest and a refusal before the session has keys.
+// From the answer to ClientAuthRequest on (protocol 48, #290), packets are encoded as Packet
+// values, encrypted, and carried inside EncryptedPacket.
 Packet :: struct {
 	messageType: MessageType,
 	payload:     []u8,
@@ -145,6 +146,9 @@ ServerAuthChallengePayload :: struct {
 
 // registering (protocol 25, plan D12): the client asks to sign up with an invite code even
 // when the server is Open. A key that already owns an account signs in as usual.
+//
+// The packet is readable on the network, registering with it: the server derives its keys only
+// after checking the signature in here, so it could not open a sealed one.
 ClientAuthRequestPayload :: struct {
 	sessionID:   SessionID,
 	signature:   SignatureBytes,
@@ -219,9 +223,9 @@ MessageType :: enum {
 	ServerRegisterResponse, // ServerRegisterResponsePayload: the answer to a ClientRegister
 	ServerAuthChallenge, // Signed challenge that the client must answer to authenticate
 	ClientAuthRequest, // Challenge response signed by the client's long-lived identity key
-	ServerAuthSuccess, // Authentication succeeded and encrypted application traffic may begin
-	ServerAuthFailure, // Authentication failed and the session should be closed
-	EncryptedPacket, // Outer encrypted transport envelope for all post-auth application packets
+	ServerAuthSuccess, // Authentication succeeded; sealed, the session's first (protocol 48)
+	ServerAuthFailure, // Authentication failed; sealed once the session has keys (protocol 48)
+	EncryptedPacket, // Outer envelope of every packet once the session has keys
 
 	// User management: all retired. An account's name comes from its sign-in or from
 	// ClientAdminRenameUser, and travels in ServerUserList and ServerUserUpdated. Roles and
@@ -452,7 +456,7 @@ MessageType :: enum {
 	ServerAdminRoomPermissions, // ServerAdminRoomPermissionsPayload: a room's grants
 	// Registration (protocol 25, #43 G1), appended so no existing wire value moves.
 	// ClientRegister and ServerRegisterResponse above carry the sign-up itself.
-	ServerRegistrationRequired, // ServerRegistrationRequiredPayload: plaintext, sign up first
+	ServerRegistrationRequired, // ServerRegistrationRequiredPayload: sign up first (sealed)
 	ClientAdminSetRegistrationMode, // ClientAdminSetRegistrationModePayload: admins
 	ServerRegistrationMode, // ServerRegistrationModePayload: the mode changed, to everyone
 	ClientCreateInvite, // ClientCreateInvitePayload: CreateInvites holders

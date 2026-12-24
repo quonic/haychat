@@ -681,10 +681,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// send an error refuses (#137: ProtocolErrorResponse.clientMessageId); 43 added the key
 	// digests of the sign-in (#259: ClientFetchUserKeyDigests, ServerUserKeyDigests) and accounts
 	// with only a version 1 bundle apart from accounts without one (#260: outdatedUserIds, and
-	// UserSummary.encryptionKey in place of hasEncryptionKey).
+	// UserSummary.encryptionKey in place of hasEncryptionKey); 48 sealed the answer to the
+	// sign-in (#290: ServerAuthSuccess, ServerRegistrationRequired and ServerAuthFailure once the
+	// session has keys; no payload or enum changed, 44 to 47 belong to other branches).
 	assert(
-		protocolVersion == 43,
-		fmt.tprintf("expected protocol version 43 for the key digests, got %d", protocolVersion),
+		protocolVersion == 48,
+		fmt.tprintf("expected protocol version 48 for the sealed answer, got %d", protocolVersion),
 	)
 }
 

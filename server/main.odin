@@ -496,17 +496,41 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 	}
 }
 
-MainRouterState_isPlaintextHandshakeResponse :: proc(messageType: common.MessageType) -> bool {
-	#partial switch messageType {
-	case .ServerHello,
-	     .ServerRegistrationRequired,
-	     .ServerAuthChallenge,
-	     .ServerAuthSuccess,
-	     .ServerAuthFailure:
-		return true
-	case:
-		return false
+// How a packet for a peer leaves the router (protocol 48, #290).
+RouterPacketForm :: enum u8 {
+	Plaintext, // the handshake: the session has no keys yet
+	Sealed, // the session has its keys, whether or not it is signed in
+	Unsendable, // the session had keys and has ended, or lacks keys it should have
+}
+
+// The form follows from the session alone, never from the message: from the moment
+// handleClientAuthRequest activates the transport, everything the peer hears is sealed, the
+// sign-in's answer (ServerAuthSuccess, ServerRegistrationRequired, ServerAuthFailure) first. A
+// session that ended keeps its keys until it is removed (phase Failed), and falls back to
+// nothing at all: its peer has had its last words, and anything more could only go out
+// readable. A session marked signed in or registering without keys is a bug, and sends nothing.
+RouterPeerSession_packetForm :: proc(session: ^RouterPeerSession) -> RouterPacketForm {
+	if common.TransportState_canEncrypt(&session.transport) {
+		return .Sealed
 	}
+	if common.TransportState_hasKeys(&session.transport) ||
+	   session.isAuthenticated ||
+	   session.isRegistering {
+		return .Unsendable
+	}
+	return .Plaintext
+}
+
+// What a peer without keys may be told: the handshake's own two messages and a refusal, none of
+// which says anything about an account (the database is asked only once the keys exist). This
+// list can only refuse. It never makes a message readable, so a type missing from it is not
+// sent, and one that carries account data cannot go out readable by a mistake elsewhere.
+MainRouterState_isHandshakeMessage :: proc(messageType: common.MessageType) -> bool {
+	#partial switch messageType {
+	case .ServerHello, .ServerAuthChallenge, .ServerAuthFailure, .ServerProtocolError:
+		return true
+	}
+	return false
 }
 
 MainRouterState_sendPeerPacket :: proc(pm: ^ProcessManager, peerID: u32, packetBytes: []u8) {
@@ -524,11 +548,13 @@ MainRouterState_sendPeerMessage :: proc(
 	messageType: common.MessageType,
 	payload: any,
 ) -> bool {
-	// Registering sessions (protocol 25) have an active transport too.
-	if session, ok := MainRouterState_getPeerSession(state, peerID);
-	   ok &&
-	   (session.isAuthenticated || session.isRegistering) &&
-	   !MainRouterState_isPlaintextHandshakeResponse(messageType) {
+	// A peer without a session has sent nothing the router could read, so it has no keys.
+	session, ok := MainRouterState_getPeerSession(state, peerID)
+	form := ok ? RouterPeerSession_packetForm(&session) : RouterPacketForm.Plaintext
+	switch form {
+	case .Unsendable:
+		return false
+	case .Sealed:
 		sealedPacket, sealOK := common.sealPacketForSession(
 			&session.transport,
 			messageType,
@@ -553,8 +579,13 @@ MainRouterState_sendPeerMessage :: proc(
 		MainRouterState_setPeerSession(state, peerID, session)
 		MainRouterState_sendPeerPacket(pm, peerID, packetBytes)
 		return true
+	case .Plaintext:
 	}
 
+	if !MainRouterState_isHandshakeMessage(messageType) {
+		fmt.printfln("[Main] Not sending %v unencrypted to peer %d", messageType, peerID)
+		return false
+	}
 	payloadBytes, payloadErr := cbor.marshal(payload)
 	if payloadErr != nil {
 		fmt.printfln("[Main] Failed to encode payload for peer %d: %v\n", peerID, payloadErr)
@@ -659,8 +690,8 @@ MainRouterState_sendAuthSuccess :: proc(
 }
 
 // Finishes a handshake whose identity resolved to userID. The session counts as authenticated
-// only once ServerAuthSuccess is out (it is a plaintext handshake response, so it does not need
-// the flag). Marking it first would let a failed send reach MainRouterState_protocolViolation
+// only once ServerAuthSuccess is out (it is sealed because the session has keys, so it does not
+// need the flag). Marking it first would let a failed send reach MainRouterState_protocolViolation
 // as an authenticated session, which announces offline a user nobody heard come online.
 // sendAuthSuccess exists so router tests can make the send fail.
 //
@@ -1203,6 +1234,9 @@ MainRouterState_handleClientAuthRequest :: proc(
 		clientAuthProof,
 		req,
 	) {
+		// Still readable: the server has no keys before this check. It names nobody, and a
+		// client shows its own sentence for it (#290), so the reason is logged here.
+		fmt.printfln("[Main] Refused a sign-in on peer %d: invalid signature", peerID)
 		MainRouterState_sendAuthFailure(pm, state, peerID, "invalid client auth signature")
 		MainRouterState_disconnectPeer(pm, peerID)
 		return
@@ -1249,6 +1283,8 @@ MainRouterState_handleClientAuthRequest :: proc(
 	common.TransportState_activate(&session.transport, session.sessionID, keys, .Trusted)
 	common.DirectionalTransportKeys_wipe(&keys)
 	RouterPeerSession_wipeHandshakeSecrets(&session)
+	// Stored before anything can be sent: from here on every answer is sealed (protocol 48),
+	// the first of them with sequence 0.
 	MainRouterState_setPeerSession(state, peerID, session)
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,

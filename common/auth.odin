@@ -1576,6 +1576,13 @@ TransportState_canEncrypt :: proc(state: ^TransportState) -> bool {
 	return state.phase == .Established
 }
 
+// Whether the state holds session keys: from TransportState_activate until it is reset or wiped,
+// also after the session ended (phase Failed). A state that has keys never goes back to
+// readable packets (protocol 48, #290).
+TransportState_hasKeys :: proc(state: ^TransportState) -> bool {
+	return state.controlSend.active || state.controlReceive.active
+}
+
 TransportState_nextSendSequence :: proc(state: ^TransportState) -> (u64, bool) {
 	if !TransportState_canEncrypt(state) {
 		return 0, false

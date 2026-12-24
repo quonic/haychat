@@ -4,6 +4,7 @@ import "../common"
 import "core:crypto/ecdh"
 import "core:encoding/cbor"
 import "core:fmt"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 
@@ -135,5 +136,95 @@ routerHandshakeExpectRefusalSealed :: proc(h: ^RouterTestHarness, peerID: u32) {
 	assert(
 		disconnect.peerId == peerID,
 		fmt.tprintf("expected peer %d to be disconnected, got %d", peerID, disconnect.peerId),
+	)
+}
+
+// A client of another protocol version is told so readably: neither side has keys then, and the
+// two may not even agree on how to make them (protocol 48, #290). Older and newer alike.
+@(test)
+testMainRouterRefusesAnotherVersionReadably :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	versions := []common.ProtocolVersion {
+		43, // the last one whose sign-in answer was readable
+		common.protocolVersion - 1,
+		common.protocolVersion + 1,
+	}
+	for version, index in versions {
+		peerID := u32(index + 1)
+		h.state.connectedPeers[peerID] = true
+		MainRouterState_setPeerSession(&h.state, peerID, RouterPeerSession_init())
+		hello := common.ClientHello {
+			version  = version,
+			nickname = "router-tester",
+		}
+		helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
+		assert(helloOK, "expected ClientHello to encode")
+		defer delete(helloBytes)
+		MainRouterState_handleNetworkDataReceived(
+			&h.pm,
+			&h.state,
+			NetworkDataReceived{peerId = peerID, channel = .Chat, data = helloBytes},
+		)
+		routerHandshakeExpectRefusal(&h, peerID, "Unsupported protocol version")
+	}
+}
+
+// A ClientAuthRequest whose signature does not verify is refused readably, because the server
+// derives no keys for it, and before the database is asked: the refusal cannot say anything
+// about an account.
+@(test)
+testMainRouterRefusesABadSignatureBeforeItHasKeys :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	peerID := u32(1)
+	_, identityPublic, identityOK := common.generateIdentityKeyPair()
+	assert(identityOK, "expected a client identity key")
+	session := RouterPeerSession_init()
+	session.clientNickname = strings.clone("router-tester")
+	session.clientIdentityPublicKey = identityPublic
+	session.transport.phase = .AwaitingChallengeResponse
+	MainRouterState_setPeerSession(&h.state, peerID, session)
+	authBytes, authOK := common.buildPacketBytes(
+		.ClientAuthRequest,
+		common.ClientAuthRequestPayload{},
+	)
+	assert(authOK, "expected ClientAuthRequest to encode")
+	defer delete(authBytes)
+	MainRouterState_handleNetworkDataReceived(
+		&h.pm,
+		&h.state,
+		NetworkDataReceived{peerId = peerID, channel = .Chat, data = authBytes},
+	)
+
+	send := routerPollNetworkSend(&h)
+	defer delete(send.data)
+	packet := routerDecodePacketBytes(send.data)
+	defer delete(packet.payload)
+	assert(
+		packet.messageType == .ServerAuthFailure,
+		fmt.tprintf("expected a readable ServerAuthFailure, got %v", packet.messageType),
+	)
+	failure: common.ServerAuthFailurePayload
+	assert(cbor.unmarshal(packet.payload, &failure) == nil, "expected the failure payload")
+	defer delete(failure.message)
+	assert(
+		failure.message == "invalid client auth signature",
+		fmt.tprintf("expected the signature refused, got %q", failure.message),
+	)
+	assert(routerPollDisconnect(&h).peerId == peerID, "expected the peer disconnected")
+	routerTestExpectNoDatabaseQuery(&h, "expected no account looked up for a bad signature")
+	stored, _ := MainRouterState_getPeerSession(&h.state, peerID)
+	assert(
+		!common.TransportState_hasKeys(&stored.transport),
+		"expected no keys for a bad signature",
 	)
 }

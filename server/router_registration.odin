@@ -13,9 +13,9 @@ import "core:time"
 // session state, and fans out.
 //
 // Handshake (D12): a ClientAuthRequest whose identity statement reports needsRegistration gets
-// the plaintext ServerRegistrationRequired instead of ServerAuthSuccess. The server's transport
-// is already active (handleClientAuthRequest activates it before the identity lookup), so the
-// session becomes registering (RouterPeerSession.isRegistering): sendPeerMessage seals for it,
+// ServerRegistrationRequired instead of ServerAuthSuccess, sealed like it (protocol 48: the
+// server's transport is active before the identity lookup, handleClientAuthRequest). The
+// session becomes registering (RouterPeerSession.isRegistering),
 // and MainRouterState_handleRegisteringPacket accepts only encrypted ClientRegister and Ping.
 // The invite code therefore never travels in plaintext.
 //
@@ -572,8 +572,8 @@ MainRouterState_registrationRequiredMessage :: proc(
 	return strings.clone(common.REGISTRATION_REQUIRED_MESSAGE)
 }
 
-// The identity statement said the key must sign up (D12): answer ServerRegistrationRequired in
-// plaintext and make the session registering. Its transport is already active.
+// The identity statement said the key must sign up (D12): answer ServerRegistrationRequired and
+// make the session registering. Its transport is already active, so the answer is sealed.
 MainRouterState_beginRegistration :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

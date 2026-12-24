@@ -1,0 +1,539 @@
+#+feature dynamic-literals
+package client
+
+import "../common"
+import "core:encoding/cbor"
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+import "core:time"
+
+// Protocol 48 (#290): once the challenge derived the session's keys, the client takes the
+// answer to its sign-in only sealed with them. What still arrives unencrypted is believed only
+// as far as a dropped connection.
+
+// The text of refusals that stop a client until the user acts. None of them may come from an
+// unencrypted packet.
+@(private = "file")
+SIGN_IN_TEST_FINAL_MESSAGES :: []string {
+	SERVER_BANNED_MESSAGE,
+	SERVER_BANNED_MESSAGE + ": go to evil.example to appeal",
+	SERVER_IDENTITY_UNAVAILABLE_MESSAGE,
+	SERVER_KEY_CHANGED_MESSAGE,
+	CLIENT_KICKED_MESSAGE,
+	CLIENT_INVALID_NICKNAME_MESSAGE,
+	CLIENT_INVALID_IDENTITY_MESSAGE,
+	CLIENT_REGISTRATION_ENDED_MESSAGE,
+	common.REGISTRATION_PENDING_MESSAGE,
+	common.REGISTRATION_DECLINED_MESSAGE,
+}
+
+@(private = "file")
+SignInTestSession :: struct {
+	config:    Config,
+	transport: ClientServerTransport,
+	// The server's end, once the client has its keys.
+	server:    common.TransportState,
+}
+
+// A client that has reached phase: ClientHelloSent, ServerHelloSent or AwaitingAuthResult.
+@(private = "file")
+signInTestSession_init :: proc(
+	session: ^SignInTestSession,
+	phase := common.HandshakePhase.AwaitingAuthResult,
+) {
+	session.config = testConfigWithServers(
+		{Server{id = 4801, name = "Sealed", host = "localhost", port = 1}},
+	)
+	message: string
+	ok: bool
+	session.transport, message, ok = ClientServerTransport_init(
+		session.config.servers[0],
+		session.config,
+	)
+	assert(ok, message)
+	serverPrivateKey, serverPublicKey, identityOK := common.generateIdentityKeyPair()
+	assert(identityOK, "expected a server identity key")
+	#partial switch phase {
+	case .ClientHelloSent, .ServerHelloSent:
+		helloBytes, helloOK := ClientServerTransport_beginHandshake(&session.transport)
+		delete(helloBytes)
+		assert(helloOK, "expected a ClientHello")
+		if phase == .ServerHelloSent {
+			_, ephemeral, _ := common.generateKeyExchangeKeyPair()
+			sessionID, _ := common.generateSessionID()
+			bytes, bytesOK := buildServerHelloPacketBytes(
+				&session.transport,
+				serverPrivateKey,
+				serverPublicKey,
+				ephemeral,
+				sessionID,
+			)
+			assert(bytesOK, "expected a ServerHello")
+			defer delete(bytes)
+			_, handled := ClientServerTransport_handleIncomingPacket(&session.transport, bytes)
+			assert(handled, "expected ServerHello accepted")
+		}
+	case .AwaitingAuthResult:
+		session.server, ok = testHandshakeUntilAuthRequest(
+			&session.transport,
+			serverPrivateKey,
+			serverPublicKey,
+		)
+		assert(ok, "expected the handshake to reach ClientAuthRequest")
+	case:
+		assert(false, "expected a phase of the handshake")
+	}
+	assert(
+		session.transport.transport.phase == phase,
+		fmt.tprintf("expected phase %v, got %v", phase, session.transport.transport.phase),
+	)
+	session.transport.connection.status = .Handshaking
+}
+
+@(private = "file")
+signInTestSession_deinit :: proc(session: ^SignInTestSession) {
+	common.TransportState_deinit(&session.server)
+	ClientServerTransport_deinit(&session.transport)
+	Config_deinit(&session.config)
+}
+
+@(private = "file")
+signInTestDeliver :: proc(
+	session: ^SignInTestSession,
+	messageType: common.MessageType,
+	payload: any,
+	sealed := true,
+) -> (
+	ClientTransportResult,
+	bool,
+) {
+	packetBytes: []u8
+	if sealed {
+		packetBytes = testSealedServerPacket(&session.server, messageType, payload)
+	} else {
+		ok: bool
+		packetBytes, ok = common.buildPacketBytes(messageType, payload)
+		assert(ok, "expected the packet to encode")
+	}
+	defer delete(packetBytes)
+	return ClientServerTransport_handleIncomingPacket(&session.transport, packetBytes)
+}
+
+// What the connect state machine makes of the failed transport. The caller frees the event.
+@(private = "file")
+signInTestFailureEvent :: proc(session: ^SignInTestSession) -> ClientTransportRuntimeEvent {
+	event, _ := ClientServerTransport_connectFailed(
+		&session.transport,
+		time.tick_now(),
+		session.transport.lastError,
+	)
+	return event
+}
+
+// Seals one message as the client does and opens it at the server's end, whose strict counter
+// takes it only if it carries the next number.
+@(private = "file")
+signInTestExpectClientPacket :: proc(
+	t: ^testing.T,
+	session: ^SignInTestSession,
+	messageType: common.MessageType,
+	sequence: u64,
+) {
+	packetBytes, ok := ClientServerTransport_buildEncryptedPacketBytes(
+		&session.transport,
+		messageType,
+		common.ClientListRoomsPayload{},
+	)
+	defer delete(packetBytes)
+	testing.expectf(t, ok, "expected the client to seal %v", messageType)
+	outer: common.Packet
+	assert(cbor.unmarshal(packetBytes, &outer) == nil, "expected a packet")
+	defer delete(outer.payload)
+	envelope: common.EncryptedPacket
+	assert(cbor.unmarshal(outer.payload, &envelope) == nil, "expected the sealed envelope")
+	delete(envelope.ciphertext)
+	inner, openOK := common.openPacketForSession(&session.server, outer)
+	defer delete(inner.payload)
+	testing.expectf(
+		t,
+		openOK && inner.messageType == messageType && envelope.sequence == sequence,
+		"expected the server to open %v with sequence %d, got %d (opened %v)",
+		messageType,
+		sequence,
+		envelope.sequence,
+		openOK,
+	)
+}
+
+@(test)
+testSealedAuthSuccessIsPacketZeroOfBothCounters :: proc(t: ^testing.T) {
+	session: SignInTestSession
+	signInTestSession_init(&session)
+	defer signInTestSession_deinit(&session)
+	transport := &session.transport
+	testing.expect(
+		t,
+		!common.TransportState_canEncrypt(&transport.transport),
+		"expected the client to seal nothing before the server answered",
+	)
+
+	_, ok := signInTestDeliver(
+		&session,
+		.ServerAuthSuccess,
+		common.ServerAuthSuccessPayload{userId = 12, nickname = "alice", isAdmin = true},
+	)
+	testing.expect(
+		t,
+		ok &&
+		transport.transport.phase == .Established &&
+		transport.authenticatedUserID == 12 &&
+		transport.authenticatedIsAdmin &&
+		transport.authenticatedNickname == "alice" &&
+		!transport.pendingKeysReady,
+		"expected the sealed answer to sign the client in",
+	)
+	testing.expect(
+		t,
+		transport.transport.controlReceive.nextSequence == 1 &&
+		transport.transport.controlSend.nextSequence == 0,
+		"expected the answer to be the server's packet 0 and the client to have sent none",
+	)
+	signInTestExpectClientPacket(t, &session, .ClientListRooms, 0)
+	signInTestExpectClientPacket(t, &session, .ClientUserList, 1)
+
+	// The next server packet is number 1, through the runtime handler.
+	event := testDeliverServerControl(
+		transport,
+		&session.server,
+		.ServerProtocolError,
+		common.ProtocolErrorResponse{message = "later"},
+	)
+	defer ClientTransportRuntimeEvent_deinit(&event)
+	testing.expect(
+		t,
+		event.message == "later" && transport.transport.controlReceive.nextSequence == 2,
+		"expected the counter to go on from the answer",
+	)
+}
+
+// Registration required, then registered in the same session, at once or after an approval:
+// the counters go on, and nothing activates the keys a second time.
+@(test)
+testSealedRegistrationKeepsCounting :: proc(t: ^testing.T) {
+	for approvedLive in ([]bool{false, true}) {
+		session: SignInTestSession
+		signInTestSession_init(&session)
+		defer signInTestSession_deinit(&session)
+		transport := &session.transport
+
+		result, ok := signInTestDeliver(
+			&session,
+			.ServerRegistrationRequired,
+			common.ServerRegistrationRequiredPayload{mode = .InviteApproval, message = "code?"},
+		)
+		defer common.ServerRegistrationRequiredPayload_deinit(&result.registration)
+		testing.expect(t, ok && result.hasRegistration, "expected the sealed notice accepted")
+		transport.connection.status = .Registering
+		signInTestExpectClientPacket(t, &session, .ClientRegister, 0)
+
+		statuses := []common.RegisterStatus{.Created}
+		if approvedLive {
+			statuses = {.Pending, .Created}
+		}
+		for status, index in statuses {
+			event, eventOK := testDeliverRegistering(
+				transport,
+				&session.server,
+				.ServerRegisterResponse,
+				common.ServerRegisterResponsePayload{status = status, auth = {userId = 31}},
+			)
+			defer ClientTransportRuntimeEvent_deinit(&event)
+			testing.expectf(
+				t,
+				eventOK && transport.transport.controlReceive.nextSequence == u64(index + 2),
+				"expected %v as the server's packet %d",
+				status,
+				index + 1,
+			)
+		}
+		testing.expect(
+			t,
+			transport.connection.status == .Established && transport.authenticatedUserID == 31,
+			"expected the sign-up to connect",
+		)
+		signInTestExpectClientPacket(t, &session, .ClientListRooms, 1)
+	}
+}
+
+// A sealed refusal comes from the server, so its text decides as before: a ban or a name in use
+// waits for the user, a busy server is tried again.
+@(test)
+testSealedRefusalIsBelieved :: proc(t: ^testing.T) {
+	cases := []struct {
+		message:   string,
+		kind:      ClientConnectFailureKind,
+		retryable: bool,
+	} {
+		{SERVER_BANNED_MESSAGE + ": spam", .Banned, false},
+		{SERVER_IDENTITY_UNAVAILABLE_MESSAGE, .NameUnavailable, false},
+		{common.REGISTRATION_BUSY_MESSAGE, .RegistrationBusy, true},
+	}
+	for c in cases {
+		session: SignInTestSession
+		signInTestSession_init(&session)
+		defer signInTestSession_deinit(&session)
+		_, ok := signInTestDeliver(
+			&session,
+			.ServerAuthFailure,
+			common.ServerAuthFailurePayload{message = c.message},
+		)
+		testing.expect(t, !ok, "expected the refusal to end the attempt")
+		event := signInTestFailureEvent(&session)
+		defer ClientTransportRuntimeEvent_deinit(&event)
+		testing.expectf(
+			t,
+			event.message == c.message &&
+			event.failureKind == c.kind &&
+			event.retryable == c.retryable,
+			"expected %q as %v (retryable %v), got %q as %v (%v)",
+			c.message,
+			c.kind,
+			c.retryable,
+			event.message,
+			event.failureKind,
+			event.retryable,
+		)
+	}
+}
+
+// An unencrypted ServerAuthSuccess or ServerRegistrationRequired is not the server's: the
+// attempt ends, nothing in it is taken, and the client tries again.
+@(test)
+testUnsealedSignInAnswerIsRefused :: proc(t: ^testing.T) {
+	Answer :: struct {
+		messageType: common.MessageType,
+		payload:     any,
+	}
+	answers := []Answer {
+		{.ServerAuthSuccess, common.ServerAuthSuccessPayload{userId = 1, isAdmin = true}},
+		{
+			.ServerRegistrationRequired,
+			common.ServerRegistrationRequiredPayload{mode = .InviteOnly, message = "code?"},
+		},
+	}
+	for answer in answers {
+		for phase in ([]common.HandshakePhase{
+			.ClientHelloSent,
+			.ServerHelloSent,
+			.AwaitingAuthResult,
+		}) {
+			session: SignInTestSession
+			signInTestSession_init(&session, phase)
+			defer signInTestSession_deinit(&session)
+			result, ok := signInTestDeliver(
+				&session,
+				answer.messageType,
+				answer.payload,
+				sealed = false,
+			)
+			testing.expectf(
+				t,
+				!ok &&
+				!result.hasRegistration &&
+				session.transport.transport.phase == .Failed &&
+				session.transport.authenticatedUserID == 0 &&
+				!session.transport.pendingKeysReady &&
+				!common.TransportState_hasKeys(&session.transport.transport),
+				"expected an unencrypted %v refused in phase %v",
+				answer.messageType,
+				phase,
+			)
+			event := signInTestFailureEvent(&session)
+			defer ClientTransportRuntimeEvent_deinit(&event)
+			testing.expect(
+				t,
+				event.retryable && event.message == UNSEALED_SIGN_IN_ANSWER_MESSAGE,
+				"expected the client to try again",
+			)
+		}
+	}
+}
+
+// An unencrypted refusal can come from anyone on the network. Whatever it says and whenever it
+// comes, its text is not shown and the client tries again with its usual back-off, exactly as
+// after a dropped connection.
+@(test)
+testUnsealedRefusalIsNeverFinal :: proc(t: ^testing.T) {
+	phases := []common.HandshakePhase{.ClientHelloSent, .ServerHelloSent, .AwaitingAuthResult}
+	for phase in phases {
+		messages := make([dynamic]string, context.temp_allocator)
+		append(&messages, ..SIGN_IN_TEST_FINAL_MESSAGES)
+		append(&messages, "", "invalid client auth signature", "visit evil.example")
+		if phase != .ClientHelloSent {
+			// A server that sent ServerHello has accepted the version.
+			append(&messages, SERVER_UNSUPPORTED_VERSION_MESSAGE)
+		}
+		for message in messages {
+			for messageType in ([]common.MessageType{.ServerAuthFailure, .ServerProtocolError}) {
+				session: SignInTestSession
+				signInTestSession_init(&session, phase)
+				defer signInTestSession_deinit(&session)
+				payload: any = common.ServerAuthFailurePayload{message = message}
+				if messageType == .ServerProtocolError {
+					payload = common.ProtocolErrorResponse{message = message}
+				}
+				_, ok := signInTestDeliver(&session, messageType, payload, sealed = false)
+				event := signInTestFailureEvent(&session)
+				defer ClientTransportRuntimeEvent_deinit(&event)
+				testing.expectf(
+					t,
+					!ok &&
+					event.retryable &&
+					event.failureKind == .Other &&
+					event.message == UNSEALED_REFUSAL_MESSAGE &&
+					session.transport.connection.status == .Disconnected,
+					"expected an unencrypted %v %q in phase %v retried in the client's own " +
+					"words, got %q as %v",
+					messageType,
+					message,
+					phase,
+					event.message,
+					event.failureKind,
+				)
+			}
+		}
+	}
+}
+
+// The two refusals an honest server sends before any keys exist stay understandable: another
+// protocol version (from an older or a newer server alike, final) and too many handshakes from
+// this address (retried).
+@(test)
+testUnsealedVersionAndRateRefusalsStayReadable :: proc(t: ^testing.T) {
+	cases := []struct {
+		messageType: common.MessageType,
+		message:     string,
+		kind:        ClientConnectFailureKind,
+		retryable:   bool,
+	} {
+		{.ServerProtocolError, SERVER_UNSUPPORTED_VERSION_MESSAGE, .ProtocolMismatch, false},
+		{.ServerAuthFailure, common.HANDSHAKE_ADDRESS_RATE_MESSAGE, .Other, true},
+	}
+	for c in cases {
+		session: SignInTestSession
+		signInTestSession_init(&session, .ClientHelloSent)
+		defer signInTestSession_deinit(&session)
+		payload: any = common.ServerAuthFailurePayload{message = c.message}
+		if c.messageType == .ServerProtocolError {
+			payload = common.ProtocolErrorResponse{message = c.message}
+		}
+		signInTestDeliver(&session, c.messageType, payload, sealed = false)
+		event := signInTestFailureEvent(&session)
+		defer ClientTransportRuntimeEvent_deinit(&event)
+		testing.expectf(
+			t,
+			event.message == c.message &&
+			event.failureKind == c.kind &&
+			event.retryable == c.retryable,
+			"expected %q as %v, got %q as %v",
+			c.message,
+			c.kind,
+			event.message,
+			event.failureKind,
+		)
+	}
+}
+
+// A sealed answer that does not open with the session's keys (made up, or not the first of
+// its session) ends the attempt, which is tried again.
+@(test)
+testSealedAnswerThatDoesNotOpenIsRetried :: proc(t: ^testing.T) {
+	for wrongKey in ([]bool{false, true}) {
+		session: SignInTestSession
+		signInTestSession_init(&session)
+		defer signInTestSession_deinit(&session)
+		if wrongKey {
+			session.server.controlSend.key[0] ~= 1
+		} else {
+			session.server.controlSend.nextSequence = 1
+		}
+		_, ok := signInTestDeliver(
+			&session,
+			.ServerAuthFailure,
+			common.ServerAuthFailurePayload{message = SERVER_BANNED_MESSAGE},
+		)
+		event := signInTestFailureEvent(&session)
+		defer ClientTransportRuntimeEvent_deinit(&event)
+		testing.expectf(
+			t,
+			!ok && event.retryable && !strings.contains(event.message, "banned"),
+			"expected the answer refused and retried, got %q",
+			event.message,
+		)
+	}
+	// Nothing sealed can arrive before the client has keys.
+	session: SignInTestSession
+	signInTestSession_init(&session, .ServerHelloSent)
+	defer signInTestSession_deinit(&session)
+	packetBytes, encodeOK := common.buildPacketBytes(.EncryptedPacket, common.EncryptedPacket{})
+	assert(encodeOK, "expected the packet to encode")
+	defer delete(packetBytes)
+	_, ok := ClientServerTransport_handleIncomingPacket(&session.transport, packetBytes)
+	testing.expect(
+		t,
+		!ok && !common.TransportState_hasKeys(&session.transport.transport),
+		"expected a sealed packet without keys to end the attempt",
+	)
+}
+
+// After the sign-in too, an unencrypted error is not the server's: it ends the session like any
+// other packet that does not belong there, and its text is not shown.
+@(test)
+testUnsealedErrorAfterTheSignInIsNotShown :: proc(t: ^testing.T) {
+	forged, encodeOK := common.buildPacketBytes(
+		.ServerProtocolError,
+		common.ProtocolErrorResponse{message = "visit evil.example"},
+	)
+	assert(encodeOK, "expected the packet to encode")
+	defer delete(forged)
+
+	for registering in ([]bool{false, true}) {
+		session: SignInTestSession
+		signInTestSession_init(&session)
+		defer signInTestSession_deinit(&session)
+		transport := &session.transport
+		event: ClientTransportRuntimeEvent
+		ok: bool
+		if registering {
+			result, requiredOK := signInTestDeliver(
+				&session,
+				.ServerRegistrationRequired,
+				common.ServerRegistrationRequiredPayload{mode = .InviteOnly},
+			)
+			assert(requiredOK, "expected the sealed notice accepted")
+			common.ServerRegistrationRequiredPayload_deinit(&result.registration)
+			transport.connection.status = .Registering
+			event, ok = ClientServerTransport_handleRegisteringPacketBytes(transport, {}, forged)
+		} else {
+			_, successOK := signInTestDeliver(
+				&session,
+				.ServerAuthSuccess,
+				common.ServerAuthSuccessPayload{userId = 12},
+			)
+			assert(successOK, "expected the sealed answer accepted")
+			transport.connection.status = .Established
+			event, ok = ClientServerTransport_handleRuntimePacketBytes(transport, forged)
+		}
+		defer ClientTransportRuntimeEvent_deinit(&event)
+		testing.expectf(
+			t,
+			ok &&
+			!strings.contains(event.message, "evil") &&
+			!strings.contains(transport.lastError, "evil") &&
+			transport.transport.phase == .Failed,
+			"expected the session ended without the packet's text, got %q",
+			event.message,
+		)
+	}
+}
