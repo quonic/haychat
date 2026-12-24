@@ -12,6 +12,7 @@ import "core:testing"
 // paging, when they are asked for and dropped, what the rows say, and the harness.
 
 MODERATION_TEST_SERVER :: 1911
+MODERATION_TEST_HARNESS_SERVER :: 1912
 MODERATION_TEST_SELF :: 3
 MODERATION_TEST_BOB :: 9
 
@@ -20,12 +21,18 @@ moderationTestSends: [ModerationSend]int
 @(private = "file")
 moderationTestBefore: int
 
+// Every test that opens Server settings as an admin asks for the log through the bridge, without
+// holding the mutex, so only the requests of this file's servers count.
 @(private = "file")
 moderationTestStub :: proc(
 	transport: ^ClientServerTransport,
 	send: ModerationSend,
 	beforeID: int,
 ) -> bool {
+	if transport.serverID != MODERATION_TEST_SERVER &&
+	   transport.serverID != MODERATION_TEST_HARNESS_SERVER {
+		return ClientServerTransport_sendModerationRequest(transport, send, beforeID)
+	}
 	moderationTestSends[send] += 1
 	moderationTestBefore = beforeID
 	return true
@@ -448,10 +455,16 @@ testHeadlessRankAndModerationCommands :: proc(t: ^testing.T) {
 	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
 
 	builder := strings.builder_make()
-	harness := testHeadlessHarness(&builder, 1912)
+	harness := testHeadlessHarness(&builder, MODERATION_TEST_HARNESS_SERVER)
 	defer testHeadlessHarnessDeinit(&harness, &builder)
-	testApplyConnectedAs(&harness.state, 1912, 3, true)
-	testApplyRoles(&harness.state, 1912, {"admin", {}}, {"mods", {}}, {"helpers", {}})
+	testApplyConnectedAs(&harness.state, MODERATION_TEST_HARNESS_SERVER, 3, true)
+	testApplyRoles(
+		&harness.state,
+		MODERATION_TEST_HARNESS_SERVER,
+		{"admin", {}},
+		{"mods", {}},
+		{"helpers", {}},
+	)
 
 	Command :: struct {
 		line, output: string,
@@ -510,7 +523,7 @@ testHeadlessRankAndModerationCommands :: proc(t: ^testing.T) {
 
 	log := ClientTransportRuntimeEvent {
 		kind          = .ModerationLogReceived,
-		serverID      = 1912,
+		serverID      = MODERATION_TEST_HARNESS_SERVER,
 		moderationLog = {beforeId = 40, hasMore = true},
 	}
 	append(
@@ -543,7 +556,7 @@ testHeadlessRankAndModerationCommands :: proc(t: ^testing.T) {
 	)
 	bans := ClientTransportRuntimeEvent {
 		kind     = .AdminBansReceived,
-		serverID = 1912,
+		serverID = MODERATION_TEST_HARNESS_SERVER,
 	}
 	append(
 		&bans.adminBans.bans,
