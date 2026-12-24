@@ -119,7 +119,7 @@ host has other work.
   a licence is for you to know.
 - **Two snapshots.** `clean` is the system as it comes from the ISO. `update` starts from there,
   installs what Windows Update has (without previews and drivers) with as many restarts as it
-  takes, prints the build and takes the snapshot `updated`: an hour or more. `revert updated` goes
+  takes, prints the build and takes the snapshot `updated`: about an hour. `revert updated` goes
   back to that one. The VM reaches the internet only during `update`, and because it begins with
   `clean`, nothing that you test is in it then.
 - **During the installation** the script fetches the OpenSSH server from Windows Update, because it
@@ -127,6 +127,21 @@ host has other work.
   (for Windows 10 KB5020683 and KB5026037). The build stays the ISO's.
 - **SmartScreen** stays on, as people have it, but cannot ask Microsoft: for a program that is
   marked as downloaded it says that it cannot be reached.
+- **Smart App Control** (Windows 11) evaluates the computer after the installation and lets
+  everything run. To see what people get who have it on, switch it on, which only `revert` takes
+  back:
+
+  ```sh
+  dev/windows-vm.sh ssh 'Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy `
+    VerifiedAndReputablePolicyState 1; citool.exe -r -json'
+  dev/windows-vm.sh stop && dev/windows-vm.sh start
+  dev/windows-vm.sh ssh '(Get-MpComputerStatus).SmartAppControlState'        # On
+  ```
+
+  It then refuses HayChat, whose programs are not signed: "Smart App Control blocked an app that
+  may be unsafe", with no way to run it anyway. The VM cannot ask Microsoft; with a connection
+  Windows does, and refuses unsigned programs that are not known there. Copy the files in **after**
+  switching it on: programs that Windows ran while it evaluated may still start.
 - **Telemetry** is at the lowest setting that Pro has ("required"), and the firewall lets none of
   it out except during `update`.
 - **Windows 11** starts with UEFI, Secure Boot with Microsoft's keys and an emulated TPM 2.0
@@ -134,7 +149,9 @@ host has other work.
   1920x1080, for the basic adapter cannot change it under UEFI: use one of the others to test
   changes of the resolution. Its disk is not encrypted, because a snapshot does not bring the TPM
   back. Windows 10 has the Server's hardware: BIOS, no TPM.
-- **Disk:** up to 80 GB each, about 30 GB with both snapshots.
+- **Time and disk:** on a busy host the installation took 12 minutes (10) and 30 (11), and
+  `update` 40 and 60, in three rounds. Each disk may grow to 80 GB; with both snapshots they take
+  about 24 GB (10) and 30 GB (11).
 
 ## Running the Client
 
