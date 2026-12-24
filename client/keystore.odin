@@ -16,14 +16,14 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 6, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// Format 7, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
-// without ML-KEM keys, and format 5 without devices, sign_in_number and signed_in_name; an older
-// file loads as is and is written back as format 6, which an older build reads only read-only, so
-// it never drops what it does not know):
+// without ML-KEM keys, and formats 5 and 6 without devices, sign_in_number and signed_in_name; an
+// older file loads as is and is written back as format 7, which an older build reads only
+// read-only, so it never drops what it does not know). Format 6 belongs to the message cache (#85):
 //
 //   {
-//     "format": 6,
+//     "format": 7,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
@@ -86,7 +86,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 6
+KEY_STORE_FORMAT :: 7
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -95,13 +95,13 @@ KeyStoreFileUser :: struct {
 	identity_public_key:       string,
 	verified:                  bool,
 	first_seen:                i64,
-	// Format 6.
+	// Format 7.
 	bundles:                   [dynamic]KeyStoreFileBundle `json:"bundles,omitempty"`,
 	devices:                   string `json:"devices,omitempty"`,
 	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
 	older_device_lists:        string `json:"older_device_lists,omitempty"`,
 	awaited_device_lists:      [dynamic]KeyStoreFileAwaitedList `json:"awaited_device_lists,omitempty"`,
-	// Up to format 5, where an account had one bundle: read, and never written.
+	// Up to format 6, where an account had one bundle: read, and never written.
 	encryption_public_key:     string `json:"encryption_public_key,omitempty"`,
 	encryption_key_created_at: Maybe(u64) `json:"encryption_key_created_at,omitempty"`,
 	kem_algorithm:             Maybe(int) `json:"kem_algorithm,omitempty"`,

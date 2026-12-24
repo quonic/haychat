@@ -606,7 +606,7 @@ testKeyStoreKeepsNamedListsInFull :: proc(t: ^testing.T) {
 	assert(KeyPin_sealingBundle(read) != nil, "expected the pinned bundle to cover the removal")
 }
 
-// The files of the formats before 6 had one bundle for each account.
+// The files of the formats before 7 had one bundle for each account.
 @(test)
 testKeyStoreReadsTheOldFormats :: proc(t: ^testing.T) {
 	_ = t
@@ -620,9 +620,9 @@ testKeyStoreReadsTheOldFormats :: proc(t: ^testing.T) {
 		defer delete(text)
 		return strings.clone(text, context.temp_allocator)
 	}
-	for format in 1 ..= 5 {
+	for format in 1 ..= 6 {
 		kem := ""
-		if format == 5 {
+		if format >= 5 {
 			kem = fmt.tprintf(`, "kem_algorithm": 1, "kem_public_key_sha256": "%s"`,
 				hex(kemDigest[:]))
 		}
@@ -648,8 +648,8 @@ testKeyStoreReadsTheOldFormats :: proc(t: ^testing.T) {
 			len(pin.bundles) == 1 &&
 			pin.bundles[0].deviceKey == bob.first.key &&
 			pin.bundles[0].createdAt == 1_234 &&
-			pin.bundles[0].kemAlgorithm == (format == 5 ? .MLKEM768 : .None) &&
-			pin.bundles[0].kemDigest == (format == 5 ? kemDigest : {}),
+			pin.bundles[0].kemAlgorithm == (format >= 5 ? .MLKEM768 : .None) &&
+			pin.bundles[0].kemDigest == (format >= 5 ? kemDigest : {}),
 			fmt.tprintf("expected format %d's pin, got %v", format, pin^),
 		)
 		assert(
@@ -658,7 +658,7 @@ testKeyStoreReadsTheOldFormats :: proc(t: ^testing.T) {
 		)
 		answer := KeyPin_takeKeys(pin, serverKey, {bundle}, nil, true)
 		// Formats up to 4 lack the ML-KEM key, so the bundle that has it must be newer.
-		expected := format == 5 ? KeyPinAnswer{} : KeyPinAnswer{refused = true}
+		expected := format >= 5 ? KeyPinAnswer{} : KeyPinAnswer{refused = true}
 		expectAnswer(fmt.tprintf("format %d's bundle", format), answer, expected)
 	}
 }

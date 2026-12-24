@@ -378,7 +378,7 @@ headless harness (`--config-dir`), never by tests.
 
 ```json
 {
-  "format": 6,
+  "format": 7,
   "server_public_key": "<the server's identity key, hex>",
   "sign_in_number": 12,
   "signed_in_name": "alice",
@@ -425,7 +425,7 @@ headless harness (`--config-dir`), never by tests.
 
 | Key | Purpose |
 | --- | --- |
-| `format` | The file format, 6 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`; an older file loads as is and is written back as 6). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
+| `format` | The file format, 7 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`; an older file loads as is and is written back as 7). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
 | `server_public_key` | The server the file belongs to; a file for another key is not used for writing |
 | `sign_in_number` | The number of this profile's last sign-in on the server (protocol 50), 0 before the first one. The client confirms it to the server once it is written here. If the server has seen a later one, a copy of this profile has signed in since, and the client writes a warning to its log ([protocol.md](protocol.md#several-devices-per-account-protocol-50)) |
 | `signed_in_name` | The display name this profile last signed in with (protocol 50). The client asks the server to rename the account only when your name here is another one ([Display Names](rooms-and-accounts.md#display-names)) |

@@ -272,7 +272,7 @@ SHA-256 of its ML-KEM public key. The key itself is kept in memory only, taken f
 the 20 ms budget; see `docs/e2ee-measurements.md`). A pin with an ML-KEM key is never replaced
 by a bundle without one.
 
-**Changed in protocol 50 (#86):** key store format 6 keeps a pin's encryption keys per device, with
+**Changed in protocol 50 (#86):** key store format 7 keeps a pin's encryption keys per device, with
 what is known of the account's device lists, the number of this profile's last sign-in and the name
 it went out with. See `docs/plan/2026-12-24-multi-device.md` section 5.6 and
 `docs/client-configuration.md` (Key Store).
