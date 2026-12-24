@@ -193,13 +193,14 @@ State_moderatesRoomMessages :: proc(state: ^State, serverID, roomID: int) -> boo
 }
 
 // Whether this account may moderate senderID's messages in roomID: a holder of ManageMessages
-// who is not an admin has no say over an admin's.
+// who is not an admin has a say only over its own and those of accounts that rank below it
+// (protocol 46, #113, State_outranks).
 State_moderatesRoomMessagesOf :: proc(state: ^State, serverID, roomID, senderID: int) -> bool {
-	if State_isServerAdmin(state, serverID) {
-		return true
-	}
-	sender, _ := State_directoryUser(state, serverID, senderID)
-	return !sender.isAdmin && State_moderatesRoomMessages(state, serverID, roomID)
+	return(
+		State_moderatesRoomMessages(state, serverID, roomID) &&
+		(senderID == State_selfUserID(state, serverID) ||
+				State_outranks(state, serverID, senderID)) \
+	)
 }
 
 // Whether this account may edit roomID's name, description and type and its grants:
@@ -884,7 +885,7 @@ ROOM_PERMISSIONS_INTRO ::
 	"Permissions add up and nothing denies one: a member may do what the Everyone row or any " +
 	"of their roles allows. Admins may do everything; Manage rooms implies Edit room and " +
 	"Manage room members implies Manage members in every room. Manage messages lets a role " +
-	"delete other people's messages here, except an admin's; Everyone cannot have it."
+	"delete messages of people who rank below it here; Everyone cannot have it."
 
 buildRoomPermissionsView :: proc(
 	state: ^State,

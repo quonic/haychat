@@ -130,6 +130,10 @@ keyHasCtrl :: proc(mod: SDL.Keymod) -> bool {
 	}
 }
 
+keyHasAlt :: proc(mod: SDL.Keymod) -> bool {
+	return mod & SDL.KMOD_ALT != {}
+}
+
 keyHasShift :: proc(mod: SDL.Keymod) -> bool {
 	return mod & SDL.KMOD_SHIFT != {}
 }

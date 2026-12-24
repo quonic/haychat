@@ -3,6 +3,7 @@ package client
 import "../common"
 import "core:fmt"
 import "core:strings"
+import SDL "vendor:sdl3"
 import "ui"
 
 // The Server settings screen (server_settings.odin), drawn in the main pane in place of the
@@ -13,8 +14,8 @@ import "ui"
 // server-settings (the sidebar header's gear), server-settings-name, -label, -short, -host,
 // -port, -save, -close, -forget-key, -remove, server-voice-volume, server-voice-mute.
 //
-// The Admin section (admins only, admin_ui.odin), all with the server ID and then the user or
-// room ID: admin-members-search (server ID only), admin-members-clear (server ID only),
+// The Admin section (admins and holders of a permission used there, who see only the parts it
+// opens, admin_ui.odin), all with the server ID and then the user or room ID: admin-members-search (server ID only), admin-members-clear (server ID only),
 // admin-members-role (role ID, 0 any), admin-members-state (AdminMemberStateFilter: 0 any, 1
 // only banned, 2 not banned), admin-members-previous and admin-members-next (0 above the table,
 // 1 below); admin-member-rename, admin-member-role (Make admin / Remove admin),
@@ -23,18 +24,20 @@ import "ui"
 // admin-room-members, admin-room-permissions (rooms this account may edit), admin-room-edit,
 // admin-room-delete, and admin-room-create (server ID only).
 //
-// Roles (protocol 23, roles.odin; admins): admin-member-roles (the member's Roles… button,
+// Roles (protocol 23, roles.odin; ManageRoles): admin-member-roles (the member's Roles… button,
 // server and user ID), admin-member-role-toggle (server, user and role ID),
-// admin-member-roles-close (server, user ID); admin-role-new (server ID), admin-role-edit
-// (server, role ID), and in the open role form admin-role-name, admin-role-permission (server,
-// role ID, then the ServerPermission value), admin-role-save, admin-role-delete and
-// admin-role-cancel (server, role ID; 0 for a new role). Holders of ManageRooms or
-// ManageRoomMembers see the section with the room list only.
+// admin-member-roles-close (server, user ID); admin-role-new (server ID), and per role
+// admin-role-select (its name: picks it for the keyboard), admin-role-up, admin-role-down and
+// admin-role-edit (server, role ID); admin-role-list (server ID) has the keyboard once a role
+// was picked. In the open role form admin-role-name, admin-role-permission (server, role ID,
+// then the ServerPermission value), admin-role-save, admin-role-delete and admin-role-cancel
+// (server, role ID; 0 for a new role).
 //
 // Storage (attachments plan F4; admins), after the Admin section: admin-storage-refresh
 // (server ID). Removed files (protocol 29; admins), after Storage: admin-removals-refresh and
-// admin-removals-more (server ID). Member logs (protocol 35, #196; admins), after Removed
-// files: admin-room-logs-check (server ID), and per damaged room admin-room-log-truncate,
+// admin-removals-more (server ID). Moderation log (protocol 46; admins), after Removed files:
+// admin-moderation-refresh and admin-moderation-more (server ID), in view_moderation.odin.
+// Member logs (protocol 35, #196; admins), after the Moderation log: admin-room-logs-check (server ID), and per damaged room admin-room-log-truncate,
 // then in its confirmation admin-room-log-truncate-confirm and admin-room-log-truncate-cancel
 // (server and room ID). Video (#208; admins), after Member logs: admin-video-camera,
 // admin-video-screen, admin-video-field (server ID, then the VideoAdminField value),
@@ -407,21 +410,25 @@ viewServerSettings :: proc(
 		_ = ui.cutTop(&column, sectionGap)
 	}
 
-	// ── Admin (admins only) ──
+	// ── Admin (admins, and holders of a permission used there) ──
 	adminAction: AdminSectionAction
 	storageRefresh := false
 	removalsAction := AttachmentRemovalsAction.None
+	moderationAction := ModerationLogAction.None
 	roomLogAction: RoomLogRepairAction
 	videoAdminAction := VideoAdminAction.None
 	if view.admin.visible {
 		adminAction = viewAdminSection(state, ctx, &column, view.admin, serverID, area, scrollID)
 		_ = ui.cutTop(&column, sectionGap)
-		// Admin → Storage (attachments plan F4, D22): admins only, like the account controls.
-		if view.admin.showMembers {
+		// Admin → Storage (attachments plan F4, D22) and what follows: admins only.
+		if view.admin.isAdmin {
 			storageRefresh = viewAdminStorage(state, ctx, &column, serverID)
 			_ = ui.cutTop(&column, sectionGap)
 			// Removed files (protocol 29, #138): the removal log, next to Storage.
 			removalsAction = viewAttachmentRemovals(state, ctx, &column, serverID)
+			_ = ui.cutTop(&column, sectionGap)
+			// Moderation log (protocol 46, #113): who did what to accounts and roles.
+			moderationAction = viewModerationLog(state, ctx, &column, serverID)
 			_ = ui.cutTop(&column, sectionGap)
 			// Member logs (protocol 35, #196): damaged encrypted rooms and their repair.
 			roomLogAction = viewRoomLogRepair(state, ctx, &column, serverID)
@@ -522,6 +529,18 @@ viewServerSettings :: proc(
 		delete(state.serverSettings.error)
 		state.serverSettings.error = strings.clone(removalsError)
 	}
+	moderationError := ""
+	switch moderationAction {
+	case .None:
+	case .Refresh:
+		moderationError = State_requestModerationLog(state, serverID)
+	case .LoadMore:
+		moderationError = State_requestMoreModerationLog(state, serverID)
+	}
+	if len(moderationError) > 0 {
+		delete(state.serverSettings.error)
+		state.serverSettings.error = strings.clone(moderationError)
+	}
 	if roomLogError := runRoomLogRepairAction(state, serverID, roomLogAction);
 	   len(roomLogError) > 0 {
 		delete(state.serverSettings.error)
@@ -588,6 +607,8 @@ viewServerSettings :: proc(
 		State_toggleMemberRole(state, serverID, adminAction.userID, adminAction.roleID)
 	case .OpenRoleEditor:
 		State_openRoleEditor(state, serverID, adminAction.roleID)
+	case .MoveRoleUp, .MoveRoleDown:
+		State_moveRole(state, serverID, adminAction.roleID, adminAction.kind == .MoveRoleUp)
 	case .CloseRoleEditor:
 		State_closeRoleEditor(state)
 	case .SubmitRoleEditor:
@@ -610,7 +631,7 @@ viewServerSettings :: proc(
 }
 
 SERVER_SETTINGS_LOCKED_NAME_NOTE ::
-	"Set by an admin of this server. It stays this way whatever name you choose in Settings."
+	"Set by this server. It stays this way whatever name you choose in Settings."
 
 // What the Admin section asks for this frame; viewServerSettings runs it after drawing.
 @(private = "file")
@@ -637,6 +658,9 @@ AdminSectionActionKind :: enum u8 {
 	CloseMemberRoles,
 	ToggleMemberRole,
 	OpenRoleEditor,
+	// Protocol 46.
+	MoveRoleUp,
+	MoveRoleDown,
 	CloseRoleEditor,
 	SubmitRoleEditor,
 	DeleteRole,
@@ -660,7 +684,7 @@ AdminSectionAction :: struct {
 }
 
 // A small button laid out from the left of row. A disabled control is drawn muted, never
-// clicks, and says why in its tooltip.
+// clicks, and says why in its tooltip; a hidden one takes no room.
 adminButton :: proc(
 	ctx: ^ui.Context,
 	row: ^ui.Rect,
@@ -668,6 +692,9 @@ adminButton :: proc(
 	control: AdminControl,
 	danger := false,
 ) -> bool {
+	if control.hidden {
+		return false
+	}
 	width := ui.textSize(ui.textGet(ctx, 0, .Regular, control.label)).x
 	width += ui.dp(ctx, ctx.theme.padding * 3)
 	rect := ui.cutLeft(row, width)
@@ -797,6 +824,14 @@ viewAdminSection :: proc(
 			ui.label(ctx, line, text, ctx.theme.fgMuted)
 			ui.popClip(ctx)
 		}
+		// Protocol 46: a ban's date, who set it and the reason, for those who may lift it.
+		if len(member.banNote) > 0 {
+			inset := ui.dp(ctx, 8) + gap
+			height := ui.wrappedTextHeight(ctx, member.banNote, column.w - inset)
+			line := ui.cutTop(column, height)
+			_ = ui.cutLeft(&line, inset)
+			ui.wrappedLabel(ctx, line, member.banNote, ctx.theme.fgMuted)
+		}
 		// Line 2: the controls.
 		{
 			line := ui.cutTop(column, rowH)
@@ -840,18 +875,17 @@ viewAdminSection :: proc(
 				ctx,
 				&line,
 				ui.idOf("admin-member-roles", serverID, userID),
-				member.rolesControl,
+				member.controls.roles,
 			) {
 				action = {kind = .OpenMemberRoles, userID = userID}
 			}
 			// Protocol 25: lifting a restriction (D11) joins the account to every Public room.
-			if member.isRestricted &&
-			   adminButton(
-				   ctx,
-				   &line,
-				   ui.idOf("admin-member-unrestrict", serverID, userID),
-				   member.restriction,
-			   ) {
+			if adminButton(
+				ctx,
+				&line,
+				ui.idOf("admin-member-unrestrict", serverID, userID),
+				member.restriction,
+			) {
 				action = {kind = .Unrestrict, userID = userID}
 			}
 		}
@@ -895,7 +929,7 @@ viewAdminSection :: proc(
 
 	if view.showRoles {
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
-		if rolesAction := viewAdminRoles(state, ctx, column, view, serverID);
+		if rolesAction := viewAdminRoles(state, ctx, column, view, serverID, area, scrollID);
 		   rolesAction.kind != .None {
 			action = rolesAction
 		}
@@ -1165,7 +1199,8 @@ adminBox :: proc(ctx: ^ui.Context, column: ^ui.Rect, boxH: f32) -> ui.Rect {
 	return ui.shrink(box, padding)
 }
 
-// The role picker under a member: one checkbox per role other than admin, and Done.
+// The role picker under a member: one checkbox per role other than admin, those this account
+// cannot give disabled with the reason, and Done.
 @(private = "file")
 viewAdminMemberRoles :: proc(
 	ctx: ^ui.Context,
@@ -1179,22 +1214,20 @@ viewAdminMemberRoles :: proc(
 	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
 	rowH := ui.dp(ctx, ROW_HEIGHT)
 	boxH := padding * 2 + ui.lineHeight(ctx, .Bold) + labelGap
-	boxH += f32(len(member.roles)) * rowH + labelGap * 2 + rowH
+	boxH += f32(len(member.roleRows)) * rowH + labelGap * 2 + rowH
 	inner := adminBox(ctx, column, boxH)
 	title := fmt.tprintf("Roles of %s", member.label)
 	ui.label(ctx, ui.cutTop(&inner, ui.lineHeight(ctx, .Bold)), title, ctx.theme.fg, .Bold)
 	_ = ui.cutTop(&inner, labelGap)
 	userID := member.userID
-	for role in member.roles {
-		if adminCheckbox(
-			ctx,
-			&inner,
-			ui.idOf("admin-member-role-toggle", serverID, userID, role.roleID),
-			role.name,
-			role.held,
-			true,
-		) {
+	for role in member.roleRows {
+		toggleID := ui.idOf("admin-member-role-toggle", serverID, userID, role.roleID)
+		row := ui.Rect{inner.x, inner.y, inner.w, rowH}
+		if adminCheckbox(ctx, &inner, toggleID, role.name, role.held, len(role.reason) == 0) {
 			action = {kind = .ToggleMemberRole, userID = userID, roleID = role.roleID}
+		}
+		if len(role.reason) > 0 {
+			ui.tooltip(ctx, toggleID, row, role.reason)
 		}
 	}
 	_ = ui.cutTop(&inner, labelGap * 2)
@@ -1211,8 +1244,10 @@ viewAdminMemberRoles :: proc(
 	return
 }
 
-// Roles: every role with what it allows and how many accounts hold it, New role…, and the
-// open role form under its role (or under the header for a new one).
+// Roles: every role, highest rank first, with what it allows and how many accounts hold it, Up
+// and Down, New role…, and the open role form under its role (or under the header for a new
+// one). A click on a role's name picks it and gives the list the keyboard: the arrow keys pick
+// another, Alt with them moves it, and Enter opens its form.
 @(private = "file")
 viewAdminRoles :: proc(
 	state: ^State,
@@ -1220,11 +1255,15 @@ viewAdminRoles :: proc(
 	column: ^ui.Rect,
 	view: AdminSectionView,
 	serverID: int,
+	area: ui.Rect,
+	scrollID: ui.ID,
 ) -> (
 	action: AdminSectionAction,
 ) {
 	rowH := ui.dp(ctx, ROW_HEIGHT)
 	gap := ui.dp(ctx, PANEL_PADDING)
+	form := &state.serverSettings
+	listID := ui.idOf("admin-role-list", serverID)
 	{
 		header := ui.cutTop(column, rowH)
 		newControl := AdminControl{label = "New role…", enabled = true}
@@ -1237,6 +1276,14 @@ viewAdminRoles :: proc(
 		}
 		ui.label(ctx, header, "Roles", ctx.theme.fgMuted, .Bold)
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+		serverSettingsWrapped(ctx, column, ADMIN_ROLES_ORDER_NOTE, ctx.theme.fgMuted)
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	}
+	focused := ui.hasFocus(ctx, listID)
+	if focused {
+		if key := viewAdminRoleKeys(state, ctx, serverID); key.kind != .None {
+			action = key
+		}
 	}
 	if view.roleEditor.open && view.roleEditor.roleID == 0 {
 		if editorAction := viewAdminRoleEditor(state, ctx, column, view.roleEditor, serverID);
@@ -1245,32 +1292,74 @@ viewAdminRoles :: proc(
 		}
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP * 2))
 	}
-	for role in view.roles {
+	for role, index in view.roles {
+		rowTop := column.y
+		inset := ui.dp(ctx, 12)
+		detail := fmt.tprintf(
+			"%d %s · %s",
+			role.holders,
+			role.holders == 1 ? "account" : "accounts",
+			role.permissionsLabel,
+		)
+		detailH := ui.wrappedTextHeight(ctx, detail, column.w - inset * 2)
+		if role.selected {
+			row := ui.Rect{column.x, column.y, column.w, rowH + detailH}
+			color := focused ? ctx.theme.selected : ctx.theme.surface
+			ui.fillRoundedRect(ctx, row, ui.dp(ctx, ctx.theme.cornerRadius), color)
+		}
 		line := ui.cutTop(column, rowH)
-		editControl := AdminControl{label = "Edit…", enabled = true}
-		editW := ui.textSize(ui.textGet(ctx, 0, .Regular, editControl.label)).x
-		editW += ui.dp(ctx, ctx.theme.padding * 3)
-		buttons := ui.cutRight(&line, editW)
+		controls := [?]AdminControl{role.up, role.down, role.edit}
+		buttonsW: f32 = 0
+		for control in controls {
+			if !control.hidden {
+				buttonsW += ui.textSize(ui.textGet(ctx, 0, .Regular, control.label)).x
+				buttonsW += ui.dp(ctx, ctx.theme.padding * 3 + PANEL_PADDING / 2)
+			}
+		}
+		buttons := ui.cutRight(&line, buttonsW)
+		upID := ui.idOf("admin-role-up", serverID, role.roleID)
+		if adminButton(ctx, &buttons, upID, role.up) {
+			action = {kind = .MoveRoleUp, roleID = role.roleID}
+			ui.takeFocus(ctx, listID)
+		}
+		downID := ui.idOf("admin-role-down", serverID, role.roleID)
+		if adminButton(ctx, &buttons, downID, role.down) {
+			action = {kind = .MoveRoleDown, roleID = role.roleID}
+			ui.takeFocus(ctx, listID)
+		}
 		editID := ui.idOf("admin-role-edit", serverID, role.roleID)
-		if adminButton(ctx, &buttons, editID, editControl) {
+		if adminButton(ctx, &buttons, editID, role.edit) {
 			action = {kind = .OpenRoleEditor, roleID = role.roleID}
 		}
 		_ = ui.cutRight(&line, gap)
-		holders := fmt.tprintf("%d %s", role.holders, role.holders == 1 ? "account" : "accounts")
-		holdersW := ui.textSize(ui.textGet(ctx, 0, .Regular, holders)).x
-		holdersRect := ui.cutRight(&line, holdersW)
-		_ = ui.cutRight(&line, gap)
-		ui.label(ctx, holdersRect, holders, ctx.theme.fgMuted)
+		selectID := ui.idOf("admin-role-select", serverID, role.roleID)
+		if ui.button(ctx, selectID, line, "", ui.ButtonOptions{align = .Left}) {
+			State_selectRole(state, role.roleID)
+			ui.takeFocus(ctx, listID)
+			ui.requestFrame(ctx)
+		}
 		{
 			ui.pushClip(ctx, line)
 			defer ui.popClip(ctx)
-			ui.label(ctx, line, role.name, ctx.theme.fg, .Bold)
+			text := line
+			_ = ui.cutLeft(&text, inset)
+			nameW := ui.textSize(ui.textGet(ctx, 0, .Bold, role.name)).x
+			nameColor := role.canManage ? ctx.theme.fg : ctx.theme.fgMuted
+			ui.label(ctx, ui.cutLeft(&text, nameW), role.name, nameColor, .Bold)
+			_ = ui.cutLeft(&text, gap)
+			if role.isOwn {
+				adminBadge(ctx, &text, "Your highest role", ctx.theme.primary)
+			}
 		}
-		permissionsLine := ui.cutTop(column, ui.lineHeight(ctx))
-		_ = ui.cutLeft(&permissionsLine, ui.dp(ctx, 12))
-		ui.pushClip(ctx, permissionsLine)
-		ui.label(ctx, permissionsLine, role.permissionsLabel, ctx.theme.fgMuted)
-		ui.popClip(ctx)
+		detailRow := ui.cutTop(column, detailH)
+		_ = ui.cutLeft(&detailRow, inset)
+		_ = ui.cutRight(&detailRow, inset)
+		ui.wrappedLabel(ctx, detailRow, detail, ctx.theme.fgMuted)
+		// The keyboard may pick or move a role that is out of view.
+		if role.selected && focused && index != form.selectedRoleIndex {
+			form.selectedRoleIndex = index
+			adminRowIntoView(ctx, form, scrollID, area, rowTop, column.y)
+		}
 		if view.roleEditor.open && view.roleEditor.roleID == role.roleID {
 			_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 			if editorAction := viewAdminRoleEditor(state, ctx, column, view.roleEditor, serverID);
@@ -1284,6 +1373,65 @@ viewAdminRoles :: proc(
 		serverSettingsWrapped(ctx, column, "The role list has not arrived yet.", ctx.theme.fgMuted)
 	}
 	return
+}
+
+ADMIN_ROLES_ORDER_NOTE ::
+	"The highest rank comes first, and people rank by their highest role. Move a role with Up " +
+	"and Down, or click it and hold Alt with the arrow keys."
+
+// The keyboard on the role list, while it has it.
+@(private = "file")
+viewAdminRoleKeys :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	serverID: int,
+) -> (
+	action: AdminSectionAction,
+) {
+	selected := state.serverSettings.selectedRoleID
+	for event in ctx.input.events {
+		key, isKey := event.(ui.KeyPress)
+		if !isKey {
+			continue
+		}
+		switch key.key {
+		case SDL.K_UP, SDL.K_DOWN:
+			up := key.key == SDL.K_UP
+			if ui.keyHasAlt(key.mod) {
+				action = {kind = up ? .MoveRoleUp : .MoveRoleDown, roleID = selected}
+			} else {
+				State_selectNextRole(state, serverID, up)
+				ui.requestFrame(ctx)
+			}
+		case SDL.K_RETURN, SDL.K_KP_ENTER:
+			if selected > 0 {
+				action = {kind = .OpenRoleEditor, roleID = selected}
+			}
+		}
+	}
+	return
+}
+
+// Scrolls the screen as far as needed to show the row between rowTop and bottom (screen y).
+@(private = "file")
+adminRowIntoView :: proc(
+	ctx: ^ui.Context,
+	form: ^ServerSettingsForm,
+	scrollID: ui.ID,
+	area: ui.Rect,
+	rowTop, bottom: f32,
+) {
+	margin := ui.dp(ctx, PANEL_PADDING * 2)
+	delta: f32 = 0
+	if rowTop - margin < area.y {
+		delta = rowTop - margin - area.y
+	} else if bottom + margin > area.y + area.h {
+		delta = bottom + margin - (area.y + area.h)
+	}
+	if delta != 0 {
+		ui.scrollBy(ctx, scrollID, delta)
+		ui.requestFrame(ctx)
+	}
 }
 
 // The role form: the name (fixed for the built-in role), one checkbox per delegable permission
@@ -1366,12 +1514,15 @@ viewAdminRoleEditor :: proc(
 	   ) {
 		action = {kind = .SubmitRoleEditor, roleID = roleID}
 	}
-	if view.canDelete &&
+	deleteID := ui.idOf("admin-role-delete", serverID, roleID)
+	if view.canDelete && !view.deleteControl.enabled {
+		_ = adminButton(ctx, &buttons, deleteID, view.deleteControl)
+	} else if view.canDelete &&
 	   serverSettingsButton(
 		   ctx,
 		   &buttons,
-		   ui.idOf("admin-role-delete", serverID, roleID),
-		   view.deleteLabel,
+		   deleteID,
+		   view.deleteControl.label,
 		   view.confirmDelete ? .DangerArmed : .Danger,
 	   ) {
 		action = {kind = .DeleteRole, roleID = roleID}
@@ -1525,10 +1676,14 @@ viewAdminConfirm :: proc(
 	serverSettingsWrapped(ctx, &inner, view.note, ctx.theme.fgMuted)
 	_ = ui.cutTop(&inner, labelGap * 2)
 	buttons := ui.cutTop(&inner, rowH)
-	if serverSettingsButton(
+	confirmID := ui.idOf("admin-confirm", serverID, userID)
+	if len(view.missing) > 0 {
+		waiting := AdminControl{label = view.confirmLabel, reason = view.missing}
+		_ = adminButton(ctx, &buttons, confirmID, waiting)
+	} else if serverSettingsButton(
 		ctx,
 		&buttons,
-		ui.idOf("admin-confirm", serverID, userID),
+		confirmID,
 		view.confirmLabel,
 		view.danger ? .DangerArmed : .Primary,
 	) {

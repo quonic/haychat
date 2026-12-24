@@ -17,8 +17,9 @@ import "core:unicode/utf8"
 //     fingerprint with Forget key, and Remove server.
 //   - Voice: a volume (0 to 200 %) and Mute for me per user (user_voice.odin), applied to the
 //     running voice engine at once.
-//   - Admin (admins only, admin_ui.odin): the server's accounts with Rename, the admin role,
-//     Kick and Ban, and its rooms with their type, Edit, Delete and Create.
+//   - Admin (admins, and holders of a permission used there, admin_ui.odin): the server's
+//     accounts with Rename, the admin role, Kick and Ban, its roles, and its rooms with their
+//     type, Edit, Delete and Create.
 //
 // State_openServerSettings opens it for a server (the sidebar header's gear and the rail
 // button's context menu). Switching servers or rooms, opening a conversation, the room form or
@@ -47,9 +48,12 @@ ServerSettingsForm :: struct {
 	adminConfirm:     AdminConfirm,
 	// Which accounts the Admin section's Members table lists (#70, admin_members.odin).
 	memberFilter:     AdminMemberFilter,
-	// Protocol 23 (roles.odin): the open role form, and the member whose role picker is open
-	// (0 for none).
+	// Protocol 23 (roles.odin): the open role form, the role picked in the list (0 for none,
+	// protocol 46), and the member whose role picker is open (0 for none).
 	roleEditor:       RoleEditorForm,
+	selectedRoleID:   int,
+	// Where the picked role was last drawn: the view follows it when the keyboard moves it.
+	selectedRoleIndex: int,
 	memberRolesUserID: int,
 	// Protocol 35 (#196, room_log_repair.odin): the damaged room whose Truncate log to version
 	// N… confirmation is open (0 for none), and N.
@@ -134,6 +138,7 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 	State_clearAdminMemberFilter(state)
 	State_closeRoleEditor(state)
 	State_closeMemberRoles(state)
+	form.selectedRoleID = 0
 	State_clearAdminRequestStatus(state)
 	// The Admin section lists every room, also those the admin is not in (protocol 15).
 	State_requestAdminRooms(state, serverID)
@@ -147,6 +152,8 @@ State_openServerSettings :: proc(state: ^State, serverID: int) -> bool {
 		// Admin → Video's load (#237): now, then every VIDEO_LOAD_REFRESH_MS while open.
 		_ = State_requestVideoLoad(state, serverID)
 	}
+	// Admin → Moderation log and the bans' reasons (protocol 46).
+	State_moderationSettingsOpened(state, serverID)
 	return true
 }
 

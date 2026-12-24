@@ -4,8 +4,9 @@ import "../common"
 import "core:strings"
 
 // Admin actions on accounts (protocol 14): grant or revoke the admin role, rename an account
-// and lock its name, kick, ban and unban. Like room management, the client only decides which
-// controls to offer (State_isServerAdmin); the server checks the role and every guard in the
+// and lock its name, kick, ban and unban. Since protocol 46 roles other than admin can hold the
+// last four (role_rank.odin). Like room management, the client only decides which controls to
+// offer (adminUserControls); the server checks the role, the rank and every guard in the
 // database (no kick or ban of yourself or of another admin, no revoke of the last admin) and
 // answers with ServerAdminActionResult (.AdminActionResult) or a ServerProtocolError.
 //
@@ -22,14 +23,15 @@ AdminRequest :: struct {
 	flag:        bool,
 	// Rename: the new name, or empty to change only the lock.
 	nickname:    string,
-	// Kick and ban: the reason, at most common.ADMIN_REASON_MAX_BYTES.
+	// Kick, ban and (protocol 46) unban: the reason, at most common.ADMIN_REASON_MAX_BYTES.
 	reason:      string,
-	// Protocol 23 (roles.odin). SaveRole: roleID (0 creates), roleName, permissions and
-	// position. DeleteRole: roleID. SetUserRoles: userID and roleIDs[:roleIDCount].
+	// Protocol 23 (roles.odin). SaveRole: roleID (0 creates), roleName and permissions.
+	// DeleteRole: roleID. SetUserRoles: userID and roleIDs[:roleIDCount]. MoveRole (protocol
+	// 46): roleID, and belowRoleID, the role it will rank just below.
 	roleID:      int,
 	roleName:    string,
 	permissions: common.ServerPermissions,
-	position:    int,
+	belowRoleID: int,
 	roleIDs:     [common.SERVER_ROLES_MAX]int,
 	roleIDCount: int,
 	// Protocol 25 (registration.odin). RevokeInvite: inviteID. SetRegistrationMode: mode.
@@ -82,10 +84,15 @@ ClientServerTransport_sendAdminRequest :: proc(
 			request.roleID,
 			request.roleName,
 			request.permissions,
-			request.position,
 		)
 	case .DeleteRole:
 		return ClientServerTransport_adminDeleteRole(transport, request.roleID)
+	case .MoveRole:
+		return ClientServerTransport_adminMoveRole(
+			transport,
+			request.roleID,
+			request.belowRoleID,
+		)
 	case .SetUserRoles:
 		roleIDs := request.roleIDs
 		return ClientServerTransport_adminSetUserRoles(
@@ -126,7 +133,7 @@ AdminRequestState :: struct {
 	serverID: int,
 	action:   common.AdminAction,
 	userID:   int,
-	// The role a SaveRole or DeleteRole names (protocol 23); a created role's ID once answered.
+	// The role a SaveRole, DeleteRole or MoveRole names; a created role's ID once answered.
 	roleID:   int,
 	// Protocol 25: the code a RevokeInvite and the request a DecideRegistration names.
 	inviteID:  int,
@@ -174,13 +181,21 @@ validateAdminRequest :: proc(request: AdminRequest) -> string {
 		if !common.roleNameIsValid(request.roleName) {
 			return "Role names are 3 to 32 characters, without spaces at either end."
 		}
-		if request.roleID < 0 || request.position < 0 {
+		if request.roleID < 0 {
 			return "That role cannot be saved."
 		}
 		return ""
 	case .DeleteRole:
 		if request.roleID <= 0 {
 			return "No role selected."
+		}
+		return ""
+	case .MoveRole:
+		if request.roleID <= 0 || request.belowRoleID <= 0 {
+			return "No role selected."
+		}
+		if request.roleID == request.belowRoleID {
+			return "A role cannot rank below itself."
 		}
 		return ""
 	case .RevokeInvite:
@@ -250,8 +265,8 @@ validateAdminRequest :: proc(request: AdminRequest) -> string {
 			return "The name cannot contain line breaks or tabs."
 		}
 	case .Kick, .Ban:
-		if len(request.reason) > common.ADMIN_REASON_MAX_BYTES {
-			return "The reason must be at most 256 bytes long."
+		if !common.adminReasonIsValid(request.reason) {
+			return "The reason must be at most 256 bytes long, without control characters."
 		}
 	}
 	return ""
@@ -262,7 +277,13 @@ validateAdminRequest :: proc(request: AdminRequest) -> string {
 State_sendAdminRequest :: proc(state: ^State, serverID: int, request: AdminRequest) -> string {
 	request := request
 	request.nickname = strings.trim_space(request.nickname)
-	request.reason = strings.trim_space(request.reason)
+	#partial switch request.action {
+	case .Kick, .Ban:
+		// As the server keeps it: a reason that shows nothing is none.
+		request.reason = common.adminReasonNormalized(request.reason)
+	case:
+		request.reason = strings.trim_space(request.reason)
+	}
 	request.roleName = strings.trim_space(request.roleName)
 	if errorMessage := validateAdminRequest(request); len(errorMessage) > 0 {
 		return errorMessage
@@ -339,6 +360,7 @@ State_sendAdminRenameUser :: proc(
 }
 
 // Ends every session of the account (D5). It can sign in again; its client waits for the user.
+// reason is optional: the account sees it, and it is kept in the moderation log.
 State_sendAdminKickUser :: proc(state: ^State, serverID, userID: int, reason: string) -> string {
 	return State_sendAdminRequest(
 		state,
@@ -348,7 +370,8 @@ State_sendAdminKickUser :: proc(state: ^State, serverID, userID: int, reason: st
 }
 
 // Bans (banned true) or unbans the account (D4). A ban ends its sessions and refuses its
-// sign-in; an unban drops the reason.
+// sign-in with the reason, which the server wants from everyone who is not an admin; an unban
+// drops it, and a reason for the unban goes only to the moderation log.
 State_sendAdminBanUser :: proc(
 	state: ^State,
 	serverID, userID: int,
@@ -358,20 +381,20 @@ State_sendAdminBanUser :: proc(
 	return State_sendAdminRequest(
 		state,
 		serverID,
-		AdminRequest{action = .Ban, userID = userID, flag = banned, reason = banned ? reason : ""},
+		AdminRequest{action = .Ban, userID = userID, flag = banned, reason = reason},
 	)
 }
 
-// Roles (protocol 23, roles.odin). Admins only, which the server checks with every guard: the
-// built-in admin role keeps its name and every permission, and only the delegable permissions
-// go to other roles. Every account hears ServerRoleUpdated or ServerRoleDeleted; holders whose
-// permissions changed hear ServerAccountUpdated.
+// Roles (protocol 23, roles.odin): admins, and since protocol 46 holders of ManageRoles for the
+// roles below their own rank. The server checks every guard: the built-in admin role keeps its
+// name and every permission, and only the delegable permissions go to other roles. Every
+// account hears ServerRoleUpdated, ServerRoleDeleted or, for a move, ServerRoleList; holders
+// whose permissions changed hear ServerAccountUpdated.
 State_sendAdminSaveRole :: proc(
 	state: ^State,
 	serverID, roleID: int,
 	name: string,
 	permissions: common.ServerPermissions,
-	position: int,
 ) -> string {
 	return State_sendAdminRequest(
 		state,
@@ -381,8 +404,16 @@ State_sendAdminSaveRole :: proc(
 			roleID = roleID,
 			roleName = name,
 			permissions = permissions,
-			position = position,
 		},
+	)
+}
+
+// Puts roleID just below belowRoleID in the order (protocol 46); admin's ID is the top.
+State_sendAdminMoveRole :: proc(state: ^State, serverID, roleID, belowRoleID: int) -> string {
+	return State_sendAdminRequest(
+		state,
+		serverID,
+		AdminRequest{action = .MoveRole, roleID = roleID, belowRoleID = belowRoleID},
 	)
 }
 

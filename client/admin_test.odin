@@ -269,7 +269,7 @@ testKickedAndBannedConnectionsExplainThemselves :: proc(t: ^testing.T) {
 		banner.tone == .Error &&
 		banner.summary == "Kicked" &&
 		banner.showRetry &&
-		strings.contains(banner.text, "An admin removed you from this server") &&
+		strings.contains(banner.text, "You were removed from this server") &&
 		strings.contains(banner.text, "cool off") &&
 		strings.contains(banner.text, "Press Retry"),
 		fmt.tprintf("expected the kick explained, got %v", banner),
@@ -290,7 +290,7 @@ testKickedAndBannedConnectionsExplainThemselves :: proc(t: ^testing.T) {
 		banner.showRetry &&
 		strings.contains(banner.text, "This account is banned from this server") &&
 		!strings.contains(banner.text, "reason") &&
-		strings.contains(banner.text, "lift the ban"),
+		strings.contains(banner.text, "ban has to be lifted"),
 		fmt.tprintf("expected the ban explained, got %v", banner),
 	)
 }
@@ -418,8 +418,14 @@ testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
 			true,
 			strings.repeat("r", common.ADMIN_REASON_MAX_BYTES + 1, context.temp_allocator),
 		),
-		"The reason must be at most 256 bytes long.",
+		"The reason must be at most 256 bytes long, without control characters.",
 		"the long reason error",
+	)
+	testExpectString(
+		t,
+		State_sendAdminKickUser(&state, server.id, 9, "two\nlines"),
+		"The reason must be at most 256 bytes long, without control characters.",
+		"the two-line reason error",
 	)
 	testing.expect(t, adminSendBridgeTestCount == 0, "expected no request for a bad one")
 
@@ -448,9 +454,22 @@ testAdminRequestsGoThroughTheBridgeAndTrackTheAnswer :: proc(t: ^testing.T) {
 		},
 		{
 			proc(state: ^State, serverID: int) -> string {
-				return State_sendAdminBanUser(state, serverID, 9, false, "dropped")
+				return State_sendAdminBanUser(state, serverID, 9, false, "appealed")
 			},
-			{action = .Ban, userID = 9},
+			{action = .Ban, userID = 9, reason = "appealed"},
+		},
+		{
+			// A reason that shows nothing is none, as the server counts it.
+			proc(state: ^State, serverID: int) -> string {
+				return State_sendAdminBanUser(state, serverID, 9, true, "\u200b \u2060")
+			},
+			{action = .Ban, userID = 9, flag = true},
+		},
+		{
+			proc(state: ^State, serverID: int) -> string {
+				return State_sendAdminMoveRole(state, serverID, 4, 2)
+			},
+			{action = .MoveRole, roleID = 4, belowRoleID = 2},
 		},
 	}
 	for entry, index in sends {
@@ -539,6 +558,7 @@ testAdminTransportBuildsEachRequest :: proc(t: ^testing.T) {
 		{{action = .Rename, userID = 9, nickname = "robert", flag = true}, .ClientAdminRenameUser},
 		{{action = .Kick, userID = 9, reason = "cool off"}, .ClientAdminKickUser},
 		{{action = .Ban, userID = 9, flag = true, reason = "spam"}, .ClientAdminBanUser},
+		{{action = .MoveRole, roleID = 4, belowRoleID = 2}, .ClientAdminMoveRole},
 	}
 	for testCase in cases {
 		// Built the way sendAdminRequest builds them, and opened on the server side.
@@ -556,6 +576,8 @@ testAdminTransportBuildsEachRequest :: proc(t: ^testing.T) {
 			payload = common.ClientAdminKickUserPayload{userId = 9, reason = "cool off"}
 		case .Ban:
 			payload = common.ClientAdminBanUserPayload{userId = 9, banned = true, reason = "spam"}
+		case .MoveRole:
+			payload = common.ClientAdminMoveRolePayload{roleId = 4, belowRoleId = 2}
 		}
 		packetBytes, built := ClientServerTransport_buildEncryptedPacketBytes(
 			&transport,
@@ -648,6 +670,11 @@ testHeadlessAdminCommandsAndEvents :: proc(t: ^testing.T) {
 			`{"ok":true,"cmd":"admin-unban","serverID":955,"userID":9}`,
 			{action = .Ban, userID = 9},
 		},
+		{
+			"admin-unban 9 appealed it",
+			`{"ok":true,"cmd":"admin-unban","serverID":955,"userID":9}`,
+			{action = .Ban, userID = 9, reason = "appealed it"},
+		},
 	}
 	for command in commands {
 		headlessHandleLine(&harness, command.line)
@@ -733,8 +760,8 @@ testHeadlessAdminCommandsAndEvents :: proc(t: ^testing.T) {
 				message = strings.clone("You were kicked from this server: cool off"),
 				detail = strings.clone("cool off"),
 			},
-			`{"event":"session_ended","serverID":955,"kind":"kicked","message":"An admin ` +
-			`removed you from this server (reason: cool off). Press Retry to connect again.",` +
+			`{"event":"session_ended","serverID":955,"kind":"kicked","message":"You ` +
+			`were removed from this server (reason: cool off). Press Retry to connect again.",` +
 			`"reason":"cool off","retryable":false}`,
 			.SessionEnded,
 		},

@@ -326,6 +326,10 @@ HeadlessEventKind :: enum {
 	AttachmentUsage,
 	// Protocol 29 (#138): ServerAdminAttachmentRemovals, a page of the removal log.
 	AttachmentRemovals,
+	// Protocol 46 (#113, headless_moderation.odin): ServerAdminModerationLog, a page of the
+	// moderation log, and ServerAdminBans.
+	ModerationLog,
+	AdminBans,
 	// Protocol 30 (#76, headless_message_edits.odin): an edit, a tombstone and an edit list,
 	// printed after State checked them.
 	MessageEdited,
@@ -404,6 +408,8 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.AttachmentRemoved = "attachment_removed",
 	.AttachmentUsage = "attachment_usage",
 	.AttachmentRemovals = "attachment_removals",
+	.ModerationLog = "moderation_log",
+	.AdminBans      = "admin_bans",
 	.MessageEdited  = "message_edited",
 	.MessageDeleted = "message_deleted",
 	.MessageEdits   = "message_edits",
@@ -589,8 +595,9 @@ HeadlessAccountUpdatedJSON :: struct {
 }
 
 // ServerAdminActionResult: this session's admin request succeeded. action is "role", "rename",
-// "kick" or "ban" (an unban is a ban), or (protocol 23) "role-save", "role-delete" or
-// "role-assign"; userID is the target and roleID the role a role-save or role-delete named.
+// "kick" or "ban" (an unban is a ban), or (protocol 23) "role-save", "role-delete",
+// "role-assign" or (protocol 46) "role-move"; userID is the target and roleID the role a
+// role-save, role-delete or role-move named.
 // Protocol 25: "invite-revoke" (inviteID), "registration-mode", "registration-decide"
 // (requestID) and "restricted" (userID).
 HeadlessAdminResultJSON :: struct {
@@ -641,6 +648,7 @@ HEADLESS_ADMIN_ACTION_NAMES := [common.AdminAction]string {
 	.RemoveAttachment = "attachment-remove",
 	.TruncateRoomLog = "room-log-truncate",
 	.SetVideoSettings = "video-settings",
+	.MoveRole = "role-move",
 }
 
 // The words room-create and room-edit take for a room type, and what room_created,
@@ -1385,6 +1393,8 @@ headlessRenderRuntimeEvent :: proc(
 		return headlessRenderRoomPermissionsEvent(event, allocator)
 	case .AttachmentRemoved, .AttachmentUsageReceived, .AttachmentRemovalsReceived:
 		return headlessRenderAttachmentModerationEvent(event, allocator)
+	case .ModerationLogReceived, .AdminBansReceived:
+		return headlessRenderModerationEvent(event, allocator)
 	case .RoomLogStatusReceived:
 		return headlessRenderRoomLogStatusEvent(event, allocator)
 	case .RegistrationRequired,
@@ -2106,14 +2116,24 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"admins: grants or revokes the admin role; answered by admin_result",
 		headlessCommandAdminRole},
 	{"admin-rename", 2, 0, .Optional, "admin-rename USER_ID lock|unlock [NAME...]",
-		"admins: renames an account (no NAME: only the lock); locked names survive sign-in",
+		"rename-members: renames an account (no NAME: only the lock); locked names survive " +
+		"sign-in",
 		headlessCommandAdminRename},
 	{"admin-kick", 1, 0, .Optional, "admin-kick USER_ID [REASON...]",
-		"admins: ends every session of an account", headlessCommandAdminKick},
+		"kick-members: ends every session of an account", headlessCommandAdminKick},
 	{"admin-ban", 1, 0, .Optional, "admin-ban USER_ID [REASON...]",
-		"admins: bans an account and ends its sessions", headlessCommandAdminBan},
-	{"admin-unban", 1, 0, .None, "admin-unban USER_ID", "admins: lifts a ban",
+		"ban-members: bans an account and ends its sessions (REASON is required for everyone " +
+		"but admins)", headlessCommandAdminBan},
+	{"admin-unban", 1, 0, .Optional, "admin-unban USER_ID [REASON...]",
+		"ban-members: lifts a ban; REASON goes to the moderation log",
 		headlessCommandAdminUnban},
+	{"admin-bans", 0, 0, .None, "admin-bans",
+		"ban-members: the bans, newest first, with their reasons; answered by admin_bans",
+		headlessCommandAdminBans},
+	{"moderation-log", 0, 1, .None, "moderation-log [BEFORE_ID]",
+		"admins: a page of the moderation log, newest first (BEFORE_ID: the oldest id held, " +
+		"for the next page); answered by moderation_log (entries, hasMore)",
+		headlessCommandModerationLog},
 	{"room-log-status", 0, 1, .None, "room-log-status [ROOM_ID]",
 		"admins: replays the member log of an encrypted room, or of every one (no ROOM_ID: " +
 		"lists the damaged ones); answered by room_log_status", headlessCommandRoomLogStatus},
@@ -2125,14 +2145,17 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"the server's roles from the cache; asks for them (role_list) when they have not arrived",
 		headlessCommandRolesList},
 	{"roles-save", 2, 0, .Required, "roles-save ROLE_ID PERMISSIONS|none NAME...",
-		"admins: creates (ROLE_ID 0) or edits a role; PERMISSIONS is a comma list of " +
+		"manage-roles: creates (ROLE_ID 0) or edits a role; PERMISSIONS is a comma list of " +
 		"manage-rooms, manage-room-members, create-invites, approve-registrations, " +
-		"manage-messages",
+		"manage-messages, manage-roles, kick-members, ban-members, rename-members",
 		headlessCommandRolesSave},
+	{"roles-move", 2, 0, .None, "roles-move ROLE_ID BELOW_ROLE_ID|top",
+		"manage-roles: puts a role just below another one, or below admin",
+		headlessCommandRolesMove},
 	{"roles-delete", 1, 0, .None, "roles-delete ROLE_ID",
-		"admins: deletes a role; its holders lose it", headlessCommandRolesDelete},
+		"manage-roles: deletes a role; its holders lose it", headlessCommandRolesDelete},
 	{"roles-assign", 2, 0, .None, "roles-assign USER_ID ROLE_ID,ROLE_ID|none",
-		"admins: makes the list every role of the account other than admin",
+		"manage-roles: makes the list every role of the account other than admin",
 		headlessCommandRolesAssign},
 	{"register", 1, 0, .Optional, "register CODE|-|form [REASON...]",
 		"while registering: signs up with an invite code (- for none, Open servers only; " +
@@ -3895,7 +3918,8 @@ headlessCommandAdminUnban :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		return
 	}
 	state := &harness.state
-	errorMessage := State_sendAdminBanUser(state, state.selected_server_id, userID, false, "")
+	reason := command.argCount > 1 ? command.args[1] : ""
+	errorMessage := State_sendAdminBanUser(state, state.selected_server_id, userID, false, reason)
 	headlessWriteAdminRequest(harness, command, errorMessage, userID)
 }
 

@@ -1367,7 +1367,7 @@ State_deleteRoomMessage :: proc(
 			entry := State_roomMessageEntry(state, serverID, roomID, messageID)
 			if entry != nil &&
 			   !State_moderatesRoomMessagesOf(state, serverID, roomID, entry.senderId) {
-				return common.MESSAGE_OF_ADMIN_MESSAGE
+				return common.MESSAGE_OUTRANKED_MESSAGE
 			}
 		}
 		return State_sendMessageChange(

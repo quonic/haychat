@@ -1334,13 +1334,14 @@ testRegistrationAdminActionsGoThroughTheAdminBridge :: proc(t: ^testing.T) {
 	testing.expect(t, state.decisionForm.requestID == 0, "expected the decline form closed")
 
 	// Lift restriction is offered for a restricted account only.
-	restricted := adminUserControls(common.UserSummary{id = 12, isRestricted = true}, false)
-	plain := adminUserControls(common.UserSummary{id = 13}, false)
+	admin := AdminActor{isAdmin = true, permissions = common.SERVER_PERMISSIONS_ALL, outranks = true}
+	restricted := adminUserControls(common.UserSummary{id = 12, isRestricted = true}, admin)
+	plain := adminUserControls(common.UserSummary{id = 13}, admin)
 	testing.expect(
 		t,
 		restricted.isRestricted && restricted.restriction.enabled &&
 		restricted.restriction.label == "Lift restriction" &&
-		len(plain.restriction.label) == 0,
+		plain.restriction.hidden,
 		"expected Lift restriction only for a restricted account",
 	)
 }
