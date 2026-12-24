@@ -29,6 +29,11 @@ Usage (once; the output is pasted into common/e2ee_test.odin):
     /tmp/e2ee-venv/bin/python -I dev/tools/e2ee-vectors.py
 
 Every input is derived from a label with SHA-256, so the vectors need no randomness.
+
+For several devices per account (#86) it also makes a device list, its hash and tag, device
+signatures, the version 3 key bundle, the account's key digest, the additional data of the key
+envelopes that name the log's hash, and a member log of format 2. common/device_list_test.odin,
+common/device_signature_test.odin and common/room_log_devices_test.odin compare them.
 """
 
 import hashlib
@@ -1096,6 +1101,174 @@ def key_backup_vectors():
     show("KAT_KEY_BACKUP_WITH_STORE", sealed)
 
 
+# Several devices per account (#86, docs/plan/2026-12-24-multi-device.md, sections 5 and 18) ------
+#
+# Compared by common/device_list_test.odin, device_signature_test.odin and
+# room_log_devices_test.odin. alice has three devices: her account key, a phone and a laptop that
+# was removed later. bob has two. carol has no list, so her account key is her only device.
+
+ALICE_PHONE_PRIVATE, ALICE_PHONE_PUBLIC = ed25519_key(
+    label_bytes("haychat-e2ee-test-alice-phone-identity")
+)
+_, ALICE_LAPTOP_PUBLIC = ed25519_key(label_bytes("haychat-e2ee-test-alice-laptop-identity"))
+_, BOB_PHONE_PUBLIC = ed25519_key(label_bytes("haychat-e2ee-test-bob-phone-identity"))
+DAY = 86_400
+
+
+def device_entries(entries):
+    """entries: (device key, addedAt, removedAt or 0)."""
+    return b"".join(key + u64(added) + u64(removed) for key, added, removed in sorted(entries))
+
+
+def device_list(account_private, account_public, created_at, entries):
+    data = bytes([1]) + account_public + u64(created_at) + u16(len(entries))
+    data += device_entries(entries)
+    data += account_private.sign(b"haychat-device-list-v1" + data)
+    assert len(data) == 107 + 48 * len(entries)
+    return data
+
+
+def device_list_hash(data):
+    return hashlib.sha256(b"haychat-device-list-hash-v1" + data).digest()
+
+
+ALICE_DEVICES = [
+    (ALICE_PUBLIC, CREATED_AT, 0),
+    (ALICE_PHONE_PUBLIC, CREATED_AT + DAY, 0),
+    (ALICE_LAPTOP_PUBLIC, CREATED_AT + 2 * DAY, CREATED_AT + 3 * DAY),
+]
+ALICE_LIST = device_list(ALICE_PRIVATE, ALICE_PUBLIC, CREATED_AT + 3 * DAY, ALICE_DEVICES)
+# The same devices before the laptop was removed.
+ALICE_OLD_LIST = device_list(
+    ALICE_PRIVATE,
+    ALICE_PUBLIC,
+    CREATED_AT + 2 * DAY,
+    ALICE_DEVICES[:2] + [(ALICE_LAPTOP_PUBLIC, CREATED_AT + 2 * DAY, 0)],
+)
+BOB_LIST = device_list(
+    BOB_PRIVATE,
+    BOB_PUBLIC,
+    CREATED_AT + DAY,
+    [(BOB_PUBLIC, CREATED_AT, 0), (BOB_PHONE_PUBLIC, CREATED_AT + DAY, 0)],
+)
+
+
+def device_list_vectors():
+    show("KAT_DEVICE_LIST", ALICE_LIST)
+    show("KAT_DEVICE_LIST_HASH", device_list_hash(ALICE_LIST))
+    show("KAT_DEVICE_TAG", hashlib.sha256(ALICE_PHONE_PUBLIC).digest()[:8])
+
+
+def device_sign(device_private, account_public, names, body):
+    """What a device signs: the bytes signed without devices, behind the account and its lists."""
+    prefix = b"haychat-device-sig-v1" + account_public + bytes([len(names)])
+    return device_private.sign(prefix + b"".join(sorted(names)) + body)
+
+
+def device_signature_vectors():
+    body = (
+        b"haychat-room-plain-v1"
+        + SERVER_PUBLIC
+        + i64(ROOM_ID)
+        + i64(ALICE_ID)
+        + label_bytes("haychat-e2ee-test-room-plain-client-message-id", 16)
+        + "room hello".encode()
+    )
+    name = device_list_hash(ALICE_LIST)[:16]
+    four = [label_bytes(f"haychat-e2ee-test-device-list-{i}", 16) for i in range(4)]
+    show("KAT_DEVICE_SIGNATURE_0", device_sign(ALICE_PRIVATE, ALICE_PUBLIC, [], body))
+    show("KAT_DEVICE_SIGNATURE_1", device_sign(ALICE_PHONE_PRIVATE, ALICE_PUBLIC, [name], body))
+    show("KAT_DEVICE_SIGNATURE_4", device_sign(ALICE_PHONE_PRIVATE, ALICE_PUBLIC, four, body))
+
+    # The phone's encryption key bundle, version 3.
+    kem_hash = hashlib.sha256(test_kem_public_key()).digest()
+    body = b"haychat-e2ee-encryption-key-v3" + SERVER_PUBLIC + ALICE_ENCRYPTION_PUBLIC
+    body += bytes([1]) + kem_hash + u64(CREATED_AT)
+    assert len(body) == 135
+    show("KAT_DEVICE_BUNDLE", device_sign(ALICE_PHONE_PRIVATE, ALICE_PUBLIC, [name], body))
+
+    # alice's key digest, version 2: the laptop is among the devices, but not among the bundles.
+    digests = [
+        hashlib.sha256(
+            b"haychat-e2ee-key-digest-v1"
+            + device_key
+            + encryption_public
+            + bytes([1])
+            + kem_hash
+            + u64(CREATED_AT)
+        ).digest()
+        for device_key, encryption_public in sorted(
+            [(ALICE_PUBLIC, BOB_ENCRYPTION_PUBLIC), (ALICE_PHONE_PUBLIC, ALICE_ENCRYPTION_PUBLIC)]
+        )
+    ]
+    data = b"haychat-e2ee-key-digest-v2" + ALICE_PUBLIC
+    data += u16(3) + device_entries(ALICE_DEVICES) + bytes([2]) + b"".join(digests)
+    show("KAT_DEVICE_KEY_DIGEST", hashlib.sha256(data).digest())
+
+
+def key_aad_v2_vectors():
+    """The additional data of the key envelopes, which name the hash of the room's log."""
+    log_hash = label_bytes("haychat-e2ee-test-log-hash")
+    chain_id = label_bytes("haychat-e2ee-test-chain-id", 16)
+    room = SERVER_PUBLIC + i64(ROOM_ID) + i64(3) + i64(ALICE_ID)
+    aad = b"haychat-room-key-v2" + room + chain_id + log_hash
+    assert len(aad) == 123
+    show("KAT_ROOM_KEY_V2_AAD", aad)
+    aad = b"haychat-room-key-forward-v2" + room + chain_id + i64(BOB_ID) + i64(CAROL_ID) + log_hash
+    assert len(aad) == 147
+    show("KAT_ROOM_KEY_FORWARD_V2_AAD", aad)
+    session = label_bytes("haychat-e2ee-test-voice-session", 16)
+    aad = b"haychat-voice-key-v2" + room + session + u32(VOICE_GENERATION) + i64(CREATED_AT)
+    aad += log_hash
+    assert len(aad) == 136
+    show("KAT_VOICE_KEY_V2_AAD", aad)
+
+
+def room_log_devices_vectors():
+    """A member log of format 2 with every action, signed by alice's phone or carol."""
+    nobody = (0, b"\0" * 32)
+    alice, bob, carol = (ALICE_ID, ALICE_PUBLIC), (BOB_ID, BOB_PUBLIC), (CAROL_ID, CAROL_PUBLIC)
+    old_name, new_name = device_list_hash(ALICE_OLD_LIST), device_list_hash(ALICE_LIST)
+    by_phone = (alice, ALICE_PHONE_PRIVATE, ALICE_PHONE_PUBLIC)
+    by_carol = (carol, CAROL_PRIVATE, CAROL_PUBLIC)
+    managers = i64(ALICE_ID) + ALICE_PUBLIC + old_name + i64(CAROL_ID) + CAROL_PUBLIC + b"\0" * 32
+    steps = [
+        # action, target, actor (None: the server), the actor's list, the target's list, settings.
+        # Create, Add, SetDevices, AddManager, RemoveManager, SetAccess, Remove, Leave.
+        (1, alice, by_phone, old_name, old_name, bytes([3, 2, 1]) + u16(2) + managers),
+        (2, bob, by_phone, old_name, device_list_hash(BOB_LIST), None),
+        (8, alice, None, None, new_name, None),
+        (4, bob, by_carol, None, device_list_hash(BOB_LIST), None),
+        (5, carol, by_phone, new_name, None, None),
+        (7, nobody, by_phone, new_name, None, bytes([2, 2, 0]) + u16(0)),
+        (3, bob, None, None, None, None),
+        (6, alice, by_phone, new_name, None, None),
+    ]
+    log, previous = [], b"\0" * 32
+    for index, (action, target, by, own_list, target_list, settings) in enumerate(steps):
+        actor, device_private, device_public = by or (nobody, None, b"\0" * 32)
+        names = [own_list[:16]] if own_list else []
+        entry = bytes([2]) + i64(ROOM_ID) + i64(index + 1) + previous + bytes([action])
+        entry += i64(target[0]) + target[1] + i64(actor[0]) + actor[1] + u64(CREATED_AT + index)
+        entry += device_public + bytes([len(names)]) + b"".join(names)
+        entry += target_list or b"\0" * 32
+        entry += bytes([1]) + settings if settings else b"\0"
+        if by:
+            body = b"haychat-room-log-v2" + SERVER_PUBLIC + entry
+            entry += device_sign(device_private, actor[1], names, body)
+        else:
+            entry += b"\0" * 64
+        previous = hashlib.sha256(entry).digest()
+        log.append(entry)
+    show("KAT_ROOM_LOG_V2_CREATE", log[0])
+    show("KAT_ROOM_LOG_V2_SET_DEVICES", log[2])
+    # Each entry holds the hash of the one before it, so these cover every byte of the log.
+    print("KAT_ROOM_LOG_V2_HASHES := [?]string {")
+    for entry in log:
+        print(f'\t"{hashlib.sha256(entry).hexdigest()}",')
+    print("}")
+
+
 def main():
     check_hchacha20()
     check_argon2id()
@@ -1126,6 +1299,10 @@ def main():
     edit_delete_vectors()
     sealed_edit_vector()
     key_backup_vectors()
+    device_list_vectors()
+    device_signature_vectors()
+    key_aad_v2_vectors()
+    room_log_devices_vectors()
 
 
 if __name__ == "__main__":

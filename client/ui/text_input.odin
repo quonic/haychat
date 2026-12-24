@@ -293,7 +293,7 @@ textInput :: proc(
 	fillRoundedRect(ctx, shrink(r, max(1, dp(ctx, 1))), radius, ctx.theme.surface)
 
 	pushClip(ctx, inner)
-	origin := Vec2{inner.x, inner.y - scroll.offset}
+	origin := wholePixel({inner.x, inner.y - scroll.offset})
 	if focused && preeditAt < 0 && TextEdit_hasSelection(ctx.edit) {
 		lo, hi := TextEdit_selectionRange(ctx.edit)
 		fillTextRange(ctx, text, origin, lo, hi, ctx.theme.selection)

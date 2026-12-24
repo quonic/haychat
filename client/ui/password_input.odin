@@ -133,7 +133,7 @@ passwordInput :: proc(
 	pushClip(ctx, inner)
 	defer popClip(ctx)
 	text, scrollX := passwordText(ctx, id, buf[:], inner.w)
-	origin := Vec2{inner.x - scrollX, inner.y}
+	origin := wholePixel({inner.x - scrollX, inner.y})
 	if focused && TextEdit_hasSelection(ctx.edit) {
 		lo, hi := TextEdit_selectionRange(ctx.edit)
 		from, to := passwordBulletOffset(buf[:], lo), passwordBulletOffset(buf[:], hi)

@@ -4,12 +4,14 @@ import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
+import "core:time"
 
 // Admin actions on accounts (protocol 14): ClientAdminSetRole, ClientAdminRenameUser,
 // ClientAdminKickUser and ClientAdminBanUser, and the banned sign-in. Each request is checked
 // for shape here and then becomes one DatabaseAdminUserRequest, whose statement
-// (database_admin.odin) checks the requester's admin role and the guards in the same statement
-// as the change. The router only fans the result out:
+// (database_admin.odin) checks the requester's right (the admin role, or since protocol 47 the
+// action's permission and rank) and the guards in the same statement as the change. The router
+// only fans the result out:
 //
 // - ServerAdminActionResult to the session that asked; a refusal is a ServerProtocolError with
 //   a sentence for people, and the session stays up.
@@ -23,6 +25,10 @@ import "core:strings"
 //   from, ServerRoomLog with the server's unsigned Remove and ServerRoomMembershipChanged, as
 //   for an admin's ClientRemoveRoomMember; ServerAdminActionResult.failedRoomIds names the
 //   encrypted rooms it could not change.
+//
+// The request outlives its requester's session (removePendingRequestsForPeer): what the database
+// applied, and the moderation log lists, is always carried out, and only the answer needs the
+// session that asked.
 
 // The ServerAuthFailure message for a banned account, followed by ": reason" when the ban has
 // one. Clients match the prefix (client/connection.odin), so keep it stable.
@@ -69,6 +75,7 @@ MainRouterState_enqueueAdminUserAction :: proc(
 	if !ok {
 		return
 	}
+	session, _ := MainRouterState_getPeerSession(state, peerID)
 	request := common.DatabaseAdminUserRequest {
 		action       = action,
 		actorUserId  = actorUserID,
@@ -93,6 +100,8 @@ MainRouterState_enqueueAdminUserAction :: proc(
 		request,
 		PendingDBRequest {
 			requestType = .AdminUserAction,
+			sessionID = session.sessionID,
+			requesterUserID = actorUserID,
 			targetUserID = targetUserID,
 			adminAction = action,
 			adminFlag = flag,
@@ -154,8 +163,11 @@ MainRouterState_handleClientAdminKickUser :: proc(
 	defer common.ClientAdminKickUserPayload_deinit(&req)
 	if cbor.unmarshal(payload, &req) != nil ||
 	   req.userId <= 0 ||
-	   len(req.reason) > common.ADMIN_REASON_MAX_BYTES {
+	   !common.adminReasonIsValid(req.reason) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
+		return
+	}
+	if !MainRouterState_allowAdminRemoval(pm, state, peerID) {
 		return
 	}
 	MainRouterState_enqueueAdminUserAction(
@@ -165,7 +177,7 @@ MainRouterState_handleClientAdminKickUser :: proc(
 		.Kick,
 		req.userId,
 		false,
-		reason = req.reason,
+		reason = common.adminReasonNormalized(req.reason),
 	)
 }
 
@@ -179,11 +191,15 @@ MainRouterState_handleClientAdminBanUser :: proc(
 	defer common.ClientAdminBanUserPayload_deinit(&req)
 	if cbor.unmarshal(payload, &req) != nil ||
 	   req.userId <= 0 ||
-	   len(req.reason) > common.ADMIN_REASON_MAX_BYTES {
+	   !common.adminReasonIsValid(req.reason) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
-	// An unban keeps no reason.
+	if !MainRouterState_allowAdminRemoval(pm, state, peerID) {
+		return
+	}
+	// Whether a ban needs a reason depends on the requester's role, which the statement knows.
+	// An unban's is only written to the moderation log.
 	MainRouterState_enqueueAdminUserAction(
 		pm,
 		state,
@@ -191,8 +207,41 @@ MainRouterState_handleClientAdminBanUser :: proc(
 		.Ban,
 		req.userId,
 		req.banned,
-		reason = req.banned ? req.reason : "",
+		reason = common.adminReasonNormalized(req.reason),
 	)
+}
+
+// Every kick and every ban writes to the moderation log, also when it changes nothing, so a
+// session may ask for only so many. False when the minute's are used up, and refused.
+@(private = "file")
+MainRouterState_allowAdminRemoval :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	peerID: u32,
+) -> bool {
+	session, ok := &state.peerSessions[peerID]
+	if !ok || !session.isAuthenticated {
+		return true // MainRouterState_enqueueAdminUserAction refuses it by name.
+	}
+	if MainRouterState_takeAdminRemoval(session, time.tick_now()) {
+		return true
+	}
+	MainRouterState_sendProtocolError(pm, state, peerID, common.ADMIN_REMOVALS_LIMIT_MESSAGE)
+	return false
+}
+
+// Counts one kick, ban or unban against session's limit at now.
+MainRouterState_takeAdminRemoval :: proc(session: ^RouterPeerSession, now: time.Tick) -> bool {
+	if session.adminRemovals == 0 ||
+	   time.tick_diff(session.adminRemovalWindow, now) >= time.Minute {
+		session.adminRemovalWindow = now
+		session.adminRemovals = 0
+	}
+	if session.adminRemovals >= common.ADMIN_REMOVALS_PER_MINUTE {
+		return false
+	}
+	session.adminRemovals += 1
+	return true
 }
 
 // The sentence for a refused admin action.
@@ -213,6 +262,10 @@ MainRouterState_adminRefusalMessage :: proc(
 			return "You cannot kick yourself"
 		case .Ban:
 			return "You cannot ban yourself"
+		case .Rename:
+			return "You cannot rename yourself here"
+		case .SetUserRoles:
+			return "You cannot change your own roles"
 		}
 		return "You cannot remove your own admin role"
 	case .AdminTarget:
@@ -235,6 +288,9 @@ MainRouterState_adminRefusalMessage :: proc(
 		if action == .DeleteRole {
 			return "The admin role cannot be deleted"
 		}
+		if action == .MoveRole {
+			return "The admin role always ranks highest"
+		}
 		return "The admin role cannot be renamed or given fewer permissions"
 	case .RoleNameTaken:
 		return "Another role already has that name"
@@ -242,16 +298,64 @@ MainRouterState_adminRefusalMessage :: proc(
 		return "Only the admin role can hold that permission"
 	case .TooManyRoles:
 		return "The server already has as many roles as it keeps"
+	case .NotPermitted:
+		#partial switch action {
+		case .Kick:
+			return "You do not have permission to kick people"
+		case .Ban:
+			return "You do not have permission to ban or unban people"
+		case .Rename:
+			return "You do not have permission to rename people"
+		}
+		return "You do not have permission to manage roles"
+	case .Outranked:
+		#partial switch action {
+		case .Kick:
+			return "You can only kick people who rank below you"
+		case .Ban:
+			return "You can only ban or unban people who rank below you"
+		case .Rename:
+			return "You can only rename people who rank below you"
+		}
+		return "You can only change the roles of people who rank below you"
+	case .ReasonRequired:
+		return "A ban needs a reason"
+	case .RoleOutranks:
+		if action == .SetUserRoles {
+			return "You can only give roles that rank below your own"
+		}
+		return "You can only manage roles that rank below your own"
+	case .NotGrantable:
+		#partial switch action {
+		case .DeleteRole:
+			return "This role gives something you do not have yourself, so you cannot delete it"
+		case .SetUserRoles:
+			return "You can only give a role if you have all of its permissions and rooms yourself"
+		}
+		return "You can only add or remove permissions that you have yourself"
+	case .HolderOutranks:
+		if action == .DeleteRole {
+			return "Someone who does not rank below you has this role"
+		}
+		return "This would change what someone who does not rank below you may do"
+	case .RestrictedRoom:
+		return(
+			"This account is restricted, and the role opens a room whose members " +
+			"you do not manage"
+		)
 	}
 	return "The server refused the admin request"
 }
 
-// The sentence ServerAdminActionResult carries for a success. Heap allocated; the caller frees
-// it (the router loop never frees the temporary allocator).
+// The sentence ServerAdminActionResult carries for a success. managesRooms is whether the
+// requester may know which rooms the account is in (ManageRoomMembers); anyone else is told of
+// a ban's encrypted rooms only when an admin has to look after them. Heap allocated; the caller
+// frees it (the router loop never frees the temporary allocator).
 @(private = "file")
 MainRouterState_adminSuccessMessage :: proc(
 	request: PendingDBRequest,
 	result: common.DatabaseAdminUserResult,
+	managesRooms: bool,
 ) -> string {
 	nickname := result.user.nickname
 	switch request.adminAction {
@@ -278,6 +382,15 @@ MainRouterState_adminSuccessMessage :: proc(
 	case .Ban:
 		if !request.adminFlag {
 			return fmt.aprintf("Unbanned %s", nickname)
+		}
+		if !managesRooms {
+			if len(result.failedRoomIDs) > 0 {
+				return fmt.aprintf(
+					"Banned %s, but not every encrypted room could be changed: tell an admin",
+					nickname,
+				)
+			}
+			return fmt.aprintf("Banned %s", nickname)
 		}
 		builder := strings.builder_make()
 		fmt.sbprintf(&builder, "Banned %s", nickname)
@@ -342,7 +455,8 @@ MainRouterState_adminSuccessMessage :: proc(
 	     .DecideRegistration,
 	     .RemoveAttachment,
 	     .TruncateRoomLog,
-	     .SetVideoSettings:
+	     .SetVideoSettings,
+	     .MoveRole:
 	}
 	return strings.clone("Done")
 }
@@ -427,33 +541,54 @@ MainRouterState_handleAdminUserResult :: proc(
 	response: common.DatabaseQueryResponse,
 ) {
 	result, resultOK := response.result.(common.DatabaseAdminUserResult)
-	if MainRouterState_databaseFailed(pm, state, request.peerID, response, resultOK) {
+	session, asking := MainRouterState_askingSession(state, request.peerID, request.sessionID)
+	if !response.success || !resultOK {
+		if asking {
+			MainRouterState_databaseFailed(pm, state, request.peerID, response, resultOK)
+		}
 		return
 	}
 	if result.outcome != .Applied {
-		MainRouterState_sendProtocolError(
-			pm,
-			state,
-			request.peerID,
-			MainRouterState_adminRefusalMessage(request.adminAction, result.outcome),
-		)
+		if asking {
+			MainRouterState_sendProtocolError(
+				pm,
+				state,
+				request.peerID,
+				MainRouterState_adminRefusalMessage(request.adminAction, result.outcome),
+			)
+		}
 		return
 	}
 
-	message := MainRouterState_adminSuccessMessage(request, result)
-	defer delete(message)
-	MainRouterState_sendPeerMessage(
-		pm,
-		state,
-		request.peerID,
-		.ServerAdminActionResult,
-		common.ServerAdminActionResultPayload {
-			action = request.adminAction,
-			userId = result.user.id,
+	// The encrypted rooms a ban reached, and their log entries, go only to a requester who may
+	// see every room: a moderator (protocol 47) hears of the ban, not of the account's rooms.
+	roomRequesterPeerID := u32(ROUTER_NO_PEER_ID)
+	if asking {
+		managesRooms := .ManageRoomMembers in session.permissions
+		if managesRooms {
+			roomRequesterPeerID = request.peerID
+		}
+		message := MainRouterState_adminSuccessMessage(request, result, managesRooms)
+		defer delete(message)
+		answer := common.ServerAdminActionResultPayload {
+			action  = request.adminAction,
+			userId  = result.user.id,
 			message = message,
-			failedRoomIds = result.failedRoomIDs,
-		},
-	)
+		}
+		if managesRooms {
+			answer.failedRoomIds = result.failedRoomIDs
+		}
+		MainRouterState_sendPeerMessage(pm, state, request.peerID, .ServerAdminActionResult, answer)
+	}
+	if len(result.failedRoomIDs) > 0 {
+		fmt.printfln(
+			"[Admin] Account %d was banned by account %d, but encrypted room(s) %v could not be " +
+			"changed and still list it",
+			result.user.id,
+			request.requesterUserID,
+			result.failedRoomIDs[:],
+		)
+	}
 
 	userID := result.user.id
 	switch request.adminAction {
@@ -514,7 +649,7 @@ MainRouterState_handleAdminUserResult :: proc(
 			state,
 			userID,
 			result.banRemovals[:],
-			request.peerID,
+			roomRequesterPeerID,
 		)
 	case .SetRestricted:
 		if !result.changed {
@@ -534,7 +669,8 @@ MainRouterState_handleAdminUserResult :: proc(
 	     .DecideRegistration,
 	     .RemoveAttachment,
 	     .TruncateRoomLog,
-	     .SetVideoSettings:
+	     .SetVideoSettings,
+	     .MoveRole:
 	// Role actions are DatabaseRoleRequests (router_roles.odin), registration ones
 	// router_registration.odin's, attachment removal router_attachment_moderation.odin's,
 	// (protocol 35) a member log truncation router_room_log_repair.odin's, and (protocol 36)
@@ -545,8 +681,8 @@ MainRouterState_handleAdminUserResult :: proc(
 // Protocol 32 (#72): the encrypted rooms a ban removed userID from, sent as an admin's removal
 // is (router_room_access.odin), and the remaining members move to the new epoch. The account
 // has no session left; the eviction only drops it from the room's voice members. Protocol 33
-// (#195): then its RemoveManager. requesterPeerID is the admin's session, or ROUTER_NO_PEER_ID
-// for a ban made in the database (#75).
+// (#195): then its RemoveManager. requesterPeerID is the requester's session, or
+// ROUTER_NO_PEER_ID for one who may not see the rooms and for a ban made in the database (#75).
 MainRouterState_sendBanRemovals :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

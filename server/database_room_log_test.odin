@@ -1165,6 +1165,15 @@ roomLogTestBan :: proc(
 	return
 }
 
+// The rooms the newest moderation log entry names as not changed, after its action's number.
+@(private = "file")
+roomLogTestLogged :: proc(conn: pg.Conn) -> string {
+	return databaseAdminTestValue(
+		conn,
+		"SELECT action::text || ':' || rooms_failed FROM moderation_log ORDER BY id DESC LIMIT 1",
+	)
+}
+
 // An encrypted Admin invite room alice creates and joins, with members added by her.
 @(private = "file")
 roomLogTestBanRoom :: proc(
@@ -1257,10 +1266,10 @@ testBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	damaged := roomLogTestBanRoom(conn, serverKey, alice, "ban-damaged", {bob})
 	roomLogTestDamage(conn, &damaged, carol)
 
-	// carol is no admin: the statement's guards decide before any room is touched.
+	// carol holds no role: the statement's guards decide before any room is touched.
 	refused := roomLogTestBan(conn, serverKey, carol.userID, bob.userID, true)
 	assert(
-		refused.outcome == .NotAdmin && refused.removed == "" && refused.failed == "",
+		refused.outcome == .NotPermitted && refused.removed == "" && refused.failed == "",
 		fmt.tprintf("expected carol's ban refused with nothing removed, got %v", refused),
 	)
 	assert(
@@ -1349,6 +1358,82 @@ testBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		roomLogTestLogVersion(conn, member.roomID) == "5",
 		"expected the unban to leave the member room as it was",
 	)
+}
+
+// Protocol 47 (#113): a ban by someone who is no admin reaches the encrypted rooms like an
+// admin's, although they are in none of them and do not manage room members: the ban's own
+// guards decide, and the entry is the server's. A refused one touches no log.
+@(test)
+testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "room_log_mod_ban")
+	_, serverKey, serverKeyOK := common.generateIdentityKeyPair()
+	assert(serverKeyOK, "expected a server key")
+	alice := roomLogTestAccount(conn, "modban-alice")
+	databaseAdminTestGrant(conn, alice.userID)
+	bob := roomLogTestAccount(conn, "modban-bob")
+	carol := roomLogTestAccount(conn, "modban-carol")
+	mod := roomLogTestAccount(conn, "modban-mod")
+	databaseRoleTestGrant(conn, mod.userID, "modban-role", {.BanMembers})
+
+	member := roomLogTestBanRoom(conn, serverKey, alice, "modban-member", {bob, carol})
+	roomLogTestExpect(conn, serverKey, &member, alice.userID,
+		roomLogTestSign(serverKey, member, {action = .AddManager, actor = alice, target = bob}),
+		.Applied, "bob a manager")
+	damaged := roomLogTestBanRoom(conn, serverKey, alice, "modban-damaged", {bob})
+	roomLogTestDamage(conn, &damaged, carol)
+
+	refused := roomLogTestBan(conn, serverKey, mod.userID, alice.userID, true)
+	assert(
+		refused.outcome == .Outranked && refused.removed == "" &&
+		roomLogTestLogVersion(conn, member.roomID) == "4",
+		fmt.tprintf("expected the ban of an admin refused, got %v", refused),
+	)
+
+	ban := roomLogTestBan(conn, serverKey, mod.userID, bob.userID, true)
+	assert(
+		ban.outcome == .Applied &&
+		ban.changed &&
+		ban.removed == fmt.tprintf("%d@5", member.roomID) &&
+		ban.demoted == fmt.tprintf("%d@6", member.roomID) &&
+		ban.failed == roomLogTestIDs({damaged.roomID}),
+		fmt.tprintf("expected bob out of the member room as a manager too, got %v", ban),
+	)
+	// Bob's moderator is not told which room; an admin reads it in the log.
+	assert(
+		roomLogTestLogged(conn) == "5:modban-damaged",
+		fmt.tprintf("expected the ban's entry to name the room, got %s", roomLogTestLogged(conn)),
+	)
+	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
+	removal, decodeErr := common.decodeRoomLogEntry(ban.entry, managers[:])
+	assert(
+		decodeErr == .None &&
+		removal.action == .Remove &&
+		removal.actorUserID == 0 &&
+		removal.targetUserID == bob.userID,
+		fmt.tprintf("expected the server's unsigned Remove, got %v (%v)", removal, decodeErr),
+	)
+	assert(
+		roomLogTestMembers(conn, member.roomID) == roomLogTestIDs({alice.userID, carol.userID}) &&
+		roomLogTestLogVersion(conn, member.roomID) == "6",
+		"expected alice and carol left at version 6",
+	)
+	// The stored log still replays for the members.
+	roomLogTestAdvance(&member, ban.entry)
+	roomLogTestAdvance(&member, ban.managerEntry)
+	roomLogTestExpect(conn, serverKey, &member, alice.userID,
+		roomLogTestSign(serverKey, member, {action = .Remove, actor = alice, target = carol}),
+		.Applied, "alice's removal after the ban's")
+
+	unban := roomLogTestBan(conn, serverKey, mod.userID, bob.userID, false)
+	assert(
+		unban.outcome == .Applied && unban.changed && unban.removed == "",
+		fmt.tprintf("expected the unban applied alone, got %v", unban),
+	)
+	assert(roomLogTestLogged(conn) == "6:", "expected no room in the unban's entry")
 }
 
 // #75: a ban made with SQL, which the change notification brings to the database worker, takes
@@ -1499,8 +1584,20 @@ testBanReportsLockedEncryptedRoomAgainstPostgreSQL :: proc(t: ^testing.T) {
 		roomLogTestMembers(conn, unheld.roomID) == roomLogTestIDs({alice.userID}),
 		"expected bob still in the held room only",
 	)
+	assert(
+		roomLogTestLogged(conn) == "5:lock-held",
+		fmt.tprintf("expected the held room in the entry, got %s", roomLogTestLogged(conn)),
+	)
 	// Once released, banning again removes him there too.
 	again := roomLogTestBan(conn, serverKey, alice.userID, bob.userID, true)
+	assert(
+		roomLogTestLogged(conn) == "5:" &&
+		databaseAdminTestValue(
+			conn,
+			"SELECT string_agg(rooms_failed, '|' ORDER BY id) FROM moderation_log",
+		) == "lock-held|",
+		"expected the second ban's entry without a room, and the first one's as it was",
+	)
 	assert(
 		again.removed == fmt.tprintf("%d@3", held.roomID) && again.failed == "",
 		fmt.tprintf("expected the retry to remove bob from room %d, got %v", held.roomID, again),
