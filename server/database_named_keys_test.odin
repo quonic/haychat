@@ -11,7 +11,7 @@ import "pg"
 // HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql): the database's name for a key
 // is the clients' one; the four statements that store an envelope refuse one whose wrap names no
 // current key of its account, name the account and store nothing; a real envelope for many
-// members is stored and opens for each with what a fetch returns; and migration 26 on a version
+// members is stored and opens for each with what a fetch returns; and migration 27 on a version
 // 25 database with version 1 and 2 envelopes. Each runs in a schema of its own that is rolled
 // back.
 
@@ -570,10 +570,10 @@ testRoomKeyEnvelopeOpensForEveryMemberAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 }
 
-// Migration 26: a version 25 database's keys get their names, its version 1 and 2 envelopes stay
+// Migration 27: a version 26 database's keys get their names, its version 1 and 2 envelopes stay
 // byte for byte, and version 3 rows fit next to them.
 @(test)
-testNamedKeysMigrationUpgradesVersion25AgainstPostgreSQL :: proc(t: ^testing.T) {
+testNamedKeysMigrationUpgradesVersion26AgainstPostgreSQL :: proc(t: ^testing.T) {
 	_ = t
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
@@ -581,7 +581,7 @@ testNamedKeysMigrationUpgradesVersion25AgainstPostgreSQL :: proc(t: ^testing.T) 
 	conn, schema := databaseMigrationTestOpen(t, "named_keys_v25")
 	_ = schema
 
-	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:25])
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:26])
 	keys := serverTestKeys()
 	publicKeyHex := common.encodeBytesToHex(keys.encryption.publicKey[:])
 	defer delete(publicKeyHex)
@@ -589,7 +589,7 @@ testNamedKeysMigrationUpgradesVersion25AgainstPostgreSQL :: proc(t: ^testing.T) 
 	defer delete(kemPublicKeyHex)
 	databaseDefaultRoomTestExec(
 		conn,
-		"fill version 25 schema",
+		"fill version 26 schema",
 		fmt.tprintf(
 			"%s; UPDATE rooms SET encrypted = true, access = 3, log_version = 1 WHERE id = 2; " +
 			"INSERT INTO user_encryption_keys (user_id, encryption_public_key, " +
@@ -618,12 +618,12 @@ testNamedKeysMigrationUpgradesVersion25AgainstPostgreSQL :: proc(t: ^testing.T) 
 	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
 	envelopes := databaseMigrationTestValue(conn, ENVELOPES_SQL)
 
-	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:26])
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:27])
 	assert(
-		outcome == DatabaseMigrationOutcome{previousVersion = 25, version = 26},
-		fmt.tprintf("expected only migration 26 to run, got %v", outcome),
+		outcome == DatabaseMigrationOutcome{previousVersion = 26, version = 27},
+		fmt.tprintf("expected only migration 27 to run, got %v", outcome),
 	)
-	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:26])
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:27])
 	assert(
 		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept &&
 		databaseMigrationTestValue(conn, ENVELOPES_SQL) == envelopes,
@@ -679,17 +679,17 @@ testNamedKeysMigrationUpgradesVersion25AgainstPostgreSQL :: proc(t: ^testing.T) 
 @(test)
 testNamedKeysMigrationKeepsItsShape :: proc(t: ^testing.T) {
 	_ = t
-	migration := DATABASE_MIGRATIONS[25]
+	migration := DATABASE_MIGRATIONS[26]
 	assert(
-		migration.version == 26 && migration.name == "named encryption keys",
-		fmt.tprintf("expected migration 26 to be the named keys, got %v", migration),
+		migration.version == 27 && migration.name == "named encryption keys",
+		fmt.tprintf("expected migration 27 to be the named keys, got %v", migration),
 	)
 	assert(
 		!strings.contains(migration.sql, "DROP TABLE") &&
 		!strings.contains(migration.sql, "DROP COLUMN") &&
 		!strings.contains(migration.sql, "DELETE") &&
 		!strings.contains(migration.sql, "UPDATE"),
-		"expected migration 26 to change no row and to drop no table or column",
+		"expected migration 27 to change no row and to drop no table or column",
 	)
 	for required in ([]string {
 			fmt.tprintf("'%s'::bytea", common.ENCRYPTION_KEY_ID_DOMAIN),
@@ -704,7 +704,7 @@ testNamedKeysMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		}) {
 		assert(
 			strings.contains(migration.sql, required),
-			fmt.tprintf("expected migration 26 to contain %q", required),
+			fmt.tprintf("expected migration 27 to contain %q", required),
 		)
 	}
 	// The store statement cuts the wraps at the wrap size.
@@ -722,6 +722,6 @@ testNamedKeysMigrationKeepsItsShape :: proc(t: ^testing.T) {
 	assert(
 		strings.contains(DATABASE_SCHEMA_VALIDATION_SQL, "named key columns") &&
 		strings.contains(DATABASE_SCHEMA_VALIDATION_SQL, "envelope v3 checks"),
-		"expected schema validation to require migration 26's checks",
+		"expected schema validation to require migration 27's checks",
 	)
 }

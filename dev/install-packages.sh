@@ -61,6 +61,11 @@ build_packages=(
 	libXext
 	libXfixes
 	libX11-devel
+	# Pictures (#142): the picture decoder loads libwebp.so.7 at runtime; its tests need it.
+	# Not libwebp-devel: nothing links it.
+	libwebp
+	# AddressSanitizer for the picture decoder's fuzzing (dev/picture-fuzz.sh).
+	compiler-rt
 	# Global push-to-talk tests (client/hotkey): a private D-Bus daemon for the mock
 	# GlobalShortcuts portal (libdbus-1.so.3 is loaded at runtime), and an Xvfb display with
 	# XTest for the X11 key-state poller.

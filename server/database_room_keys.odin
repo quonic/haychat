@@ -22,7 +22,7 @@ import "pg"
 // hashes (hex, common.envelopeV3LeafHashes).
 //
 // Protocol 40 (migration 22, PQ2): the row keeps the signed core, and each wrap goes into
-// room_key_envelope_wraps with its recipient in the same statement. Protocol 49 (migration 26,
+// room_key_envelope_wraps with its recipient in the same statement. Protocol 49 (migration 27,
 // forward secrecy design 7.1): with its position, and the row keeps the leaf hashes, from which a
 // fetch computes the wrap's path to the root in the core. Nothing is stored while a wrap names no
 // current key of its account (DATABASE_OUTDATED_KEYS_*).
@@ -39,6 +39,9 @@ import "pg"
 // earlier than the recipient's current encryption key (user_encryption_keys.updated_at), and
 // always for a recipient without a stored key.
 //
+// A storing account that was banned while the envelope waited in the queue is no member (a ban
+// takes it out of the room only where the member log can be changed).
+//
 // One row: whether the room exists, its flag, the storing account's membership, its log version,
 // whether the chain is known, how many wraps name non-members, the stored row's ID, the room's
 // history visibility, whether every wrap's key already holds the chain, how many wraps were
@@ -47,7 +50,9 @@ DATABASE_STORE_ROOM_KEY_ENVELOPE_SQL ::
 	"WITH room AS (SELECT encrypted, log_version, history_visibility FROM rooms " +
 	"WHERE id = $1::bigint), " +
 	"member AS (SELECT 1 FROM room_members WHERE room_id = $1::bigint " +
-	"AND user_id = CASE WHEN $7::bigint > 0 THEN $7::bigint ELSE $2::bigint END), " +
+	"AND user_id = " + DATABASE_ACTING_ACCOUNT_OPEN_SQL +
+	"CASE WHEN $7::bigint > 0 THEN $7::bigint ELSE $2::bigint END" +
+	DATABASE_ACTING_ACCOUNT_CLOSE_SQL + "), " +
 	"known AS (SELECT 1 FROM room_key_envelopes WHERE room_id = $1::bigint " +
 	"AND sender_user_id = $2::bigint AND epoch = $3::bigint " +
 	"AND chain_id = decode($4::text, 'hex') LIMIT 1), " +
@@ -141,6 +146,7 @@ DATABASE_ROOM_KEY_REQUEST_CHECK_SQL ::
 // answering its request), otherwise only its user ID leaves recipient_user_ids, so the other
 // recipients keep the envelope and the requester no longer fetches it or counts as holding the
 // chain. Protocol 40 (migration 22): its wrap row goes with it (with the row, by the cascade).
+// Nothing is taken off for a requester who was banned while the reject waited in the queue.
 // Protocol 49: the leaf hashes stay, so the other recipients' paths still reach the root. One
 // row: whether it was taken off, whether the row went, and the envelope's room, epoch, sender and
 // forwarder (0 for a SenderKey envelope).
@@ -148,7 +154,8 @@ DATABASE_REJECT_ROOM_KEY_ENVELOPE_SQL ::
 	"WITH target AS (SELECT id, room_id, epoch, sender_user_id, " +
 	"COALESCE(forwarder_user_id, 0) AS forwarder_user_id, " +
 	"cardinality(recipient_user_ids) AS recipients FROM room_key_envelopes " +
-	"WHERE id = $2::bigint AND $1::bigint = ANY (recipient_user_ids) " +
+	"WHERE id = $2::bigint AND " + DATABASE_ACTOR_ACCOUNT_SQL +
+	" = ANY (recipient_user_ids) " +
 	"AND sender_user_id <> $1::bigint FOR UPDATE), " +
 	"deleted AS (DELETE FROM room_key_envelopes e USING target t " +
 	"WHERE e.id = t.id AND t.recipients = 1 RETURNING e.id), " +

@@ -293,6 +293,23 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(loaded.servers), 2)
 }
 
+// A directory at link that is target. Windows lets only administrators make a symbolic link,
+// but everybody a junction.
+@(private = "file")
+keyBackupTestLinkDirectory :: proc(target, link: string) -> bool {
+	when ODIN_OS == .Windows {
+		windowsTarget, _ := strings.replace_all(target, "/", "\\", context.temp_allocator)
+		windowsLink, _ := strings.replace_all(link, "/", "\\", context.temp_allocator)
+		state, _, _, err := os.process_exec(
+			{command = {"cmd.exe", "/c", "mklink", "/J", windowsLink, windowsTarget}},
+			context.temp_allocator,
+		)
+		return err == nil && state.exit_code == 0
+	} else {
+		return os.symlink(target, link) == nil
+	}
+}
+
 // Makes profileDir this process's profile until keyBackupTestLeaveProfile, with its lock held as
 // in a running client. Without the lock it is a client where the file system has none
 // (profile_lock.odin). Tests that do the same wait meanwhile.
@@ -303,11 +320,16 @@ keyBackupTestEnterProfile :: proc(profileDir: string, locked := true) -> ConfigT
 	home := strings.concatenate({profileDir, "_home"}, context.temp_allocator)
 	if !os.exists(home) {
 		assert(os.make_directory(home) == nil, "expected a config home")
-		linked := os.symlink(profileDir, keyBackupTestJoin(home, "haychat"))
-		assert(linked == nil, "expected the profile linked into the config home")
+		linked := keyBackupTestLinkDirectory(profileDir, keyBackupTestJoin(home, "haychat"))
+		assert(linked, "expected the profile linked into the config home")
 	}
-	configTestSetEnv("XDG_CONFIG_HOME", home)
-	XDG_CONFIG_HOME = ""
+	when ODIN_OS == .Windows {
+		configTestSetEnv("APPDATA", home)
+		APP_DATA = ""
+	} else {
+		configTestSetEnv("XDG_CONFIG_HOME", home)
+		XDG_CONFIG_HOME = ""
+	}
 	if locked {
 		assert(profileLockTakeForProcess() == .Acquired, "expected the profile's lock")
 	}
@@ -319,14 +341,32 @@ keyBackupTestLeaveProfile :: proc(profileDir: string, snapshot: ConfigTestEnvSna
 		profileLockReleaseForProcess()
 		os.remove(keyBackupTestJoin(profileDir, PROFILE_LOCK_FILE_NAME))
 	}
-	delete(XDG_CONFIG_HOME)
-	XDG_CONFIG_HOME = ""
+	when ODIN_OS == .Windows {
+		delete(APP_DATA)
+		APP_DATA = ""
+	} else {
+		delete(XDG_CONFIG_HOME)
+		XDG_CONFIG_HOME = ""
+	}
 	configTestRestoreEnv(snapshot)
 	sync.mutex_unlock(&configTestMutex)
 }
 
 // loadConfig on the profile in profileDir. The caller frees the config.
 keyBackupTestLoadConfig :: proc(profileDir: string, locked := true) -> Config {
+	config, err := keyBackupTestTryLoadConfig(profileDir, locked)
+	assert(err.kind == .None, ConfigError_text(err))
+	return config
+}
+
+// The same for a profile that may be refused. The caller frees both.
+keyBackupTestTryLoadConfig :: proc(
+	profileDir: string,
+	locked := true,
+) -> (
+	config: Config,
+	err: ConfigError,
+) {
 	snapshot := keyBackupTestEnterProfile(profileDir, locked)
 	defer keyBackupTestLeaveProfile(profileDir, snapshot)
 	return loadConfig()
@@ -946,6 +986,46 @@ testKeyBackupKeepsLastStores :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(retired), "expected the old stores deleted")
 }
 
+// #298: a key import whose stores still have to move in keeps them while config.json, which names
+// them, cannot be read. Corrected, it finishes.
+@(test)
+testKeyBackupStoresSurviveAnUnreadableConfig :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc298_staging")
+	defer configTestRemovePathIfExists(root)
+	dir := keyBackupTestJoin(root, "bob")
+	bob := keyBackupTestProfile(dir, "Bob", "home server")
+	defer Config_deinit(&bob)
+	bobPin, _ := keyBackupTestStoredPin(t, dir, bob.servers[0])
+	stagingName := "keys.import-0123456789abcdef0123456789abcdef"
+	staging := keyBackupTestJoin(dir, stagingName)
+	err := os.rename(keyBackupTestJoin(dir, KEY_STORE_DIR_NAME), staging)
+	assert(err == nil, "expected the stores moved")
+	bob.restored_key_stores = strings.clone(stagingName)
+	path := keyBackupTestJoin(dir, "config.json")
+	assert(writeConfigFile(path, bob), "expected it saved")
+	whole := keyBackupTestReadFile(path)
+
+	assert(os.write_entire_file(path, whole[:len(whole) - 1]) == nil, "expected it written")
+	refused, configErr := keyBackupTestTryLoadConfig(dir)
+	defer Config_deinit(&refused)
+	defer ConfigError_deinit(&configErr)
+	testing.expect_value(t, configErr.kind, ConfigErrorKind.Syntax)
+	testing.expect_value(t, len(keyBackupTestNames(staging)), 1)
+	testing.expect(
+		t,
+		slice.equal(keyBackupTestReadFile(path), whole[:len(whole) - 1]),
+		"expected the config as it was",
+	)
+
+	assert(os.write_entire_file(path, whole) == nil, "expected it written")
+	loaded := keyBackupTestLoadConfig(dir)
+	defer Config_deinit(&loaded)
+	pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0])
+	testing.expect_value(t, pin, bobPin)
+	testing.expect_value(t, loaded.private_key, bob.private_key)
+	testing.expect(t, !os.exists(staging), "expected the stores moved in")
+}
+
 // A restored_key_stores no import wrote is not followed, out of the profile or anywhere else.
 @(test)
 testKeyBackupStagingName :: proc(t: ^testing.T) {
@@ -1271,6 +1351,54 @@ testKeyBackupKeepsLocalSettings :: proc(t: ^testing.T) {
 		volume, muted := Server_userVoice(next.servers[0], 2)
 		testing.expect(t, volume == 0.5 && !muted, "expected the volume kept")
 		testing.expect_value(t, len(next.servers[1].user_voice), 0)
+	}
+}
+
+// #307: entries of the config that this version does not know may be keys of its account. An import
+// keeps them for the same account, a server's only next to the same pinned key, and drops them all
+// for another one.
+@(test)
+testKeyBackupUnknownEntries :: proc(t: ^testing.T) {
+	contents := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&contents)
+	made, madeErr := keyBackupMakeConfig(&contents, {})
+	defer Config_deinit(&made)
+	testing.expect_value(t, madeErr, KeyBackupError.None)
+	keyHex := common.identityPublicKeyToHex(contents.servers[0].pinnedKey)
+	defer delete(keyHex)
+	otherKey := strings.repeat("5e", 32, context.temp_allocator)
+	Case :: struct {
+		what:                   string,
+		account:                string,
+		pin:                    string,
+		keepsTop, keepsServers: bool,
+	}
+	for entry in ([]Case {
+			{"the same account", made.public_key, keyHex, true, true},
+			{"the same account in capitals",
+				strings.to_upper(made.public_key, context.temp_allocator), keyHex, true, true},
+			{"another key on the server", made.public_key, otherKey, true, false},
+			{"another account", otherKey, keyHex, false, false},
+			{"a profile without an account", "", keyHex, false, false},
+		}) {
+		current := testConfigWithServers({Server{id = 6, name = "Old", host = "old", port = 1}})
+		defer Config_deinit(&current)
+		delete(current.public_key)
+		current.public_key = strings.clone(entry.account)
+		current.unknown = strings.clone(`"later":"top"`)
+		Server_setPins(&current.servers[0], entry.pin, "")
+		current.servers[0].unknown = strings.clone(`"later":"server"`)
+		next, err := keyBackupMakeConfig(&contents, current)
+		defer Config_deinit(&next)
+		testing.expect_value(t, err, KeyBackupError.None)
+		testing.expect(
+			t,
+			next.unknown == (entry.keepsTop ? `"later":"top"` : "") &&
+			len(next.servers) == 2 &&
+			next.servers[0].unknown == (entry.keepsServers ? `"later":"server"` : "") &&
+			next.servers[1].unknown == "",
+			fmt.tprintf("%s: got %s and %v", entry.what, next.unknown, next.servers),
+		)
 	}
 }
 

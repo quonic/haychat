@@ -1033,6 +1033,30 @@ State_roomSealedEditOpen :: proc(
 	return verdict
 }
 
+// The message key of one sealed message or edit of roomID, to hand over with a report (#267): it
+// opens that one position of the sender's chain, and neither the chain key nor any other
+// position follows from it. Only from a chain a message has proven (#78); false without one.
+State_roomMessageKey :: proc(
+	state: ^State,
+	serverID, roomID, senderID: int,
+	sealed: []u8,
+) -> (
+	key: common.MessageKey,
+	ok: bool,
+) {
+	decoded, decodeErr := common.decodeSealedRoomMessage(sealed)
+	store := State_roomChainStore(state, serverID)
+	if decodeErr != .None || store == nil {
+		return {}, false
+	}
+	header := decoded.header
+	chain, held := KeyStore_roomChain(store, roomID, header.epoch, senderID, header.chainID)
+	if !held || chain.unchecked {
+		return {}, false
+	}
+	return common.deriveSenderChainMessageKey(chain.chainKey, chain.startIndex, header.index)
+}
+
 // Marks the later of two opened messages from one sender with the same client message ID or
 // the same chain index a replay (the server refuses both; this catches one that did not).
 //

@@ -133,7 +133,7 @@ passwordInput :: proc(
 	pushClip(ctx, inner)
 	defer popClip(ctx)
 	text, scrollX := passwordText(ctx, id, buf[:], inner.w)
-	origin := Vec2{inner.x - scrollX, inner.y}
+	origin := wholePixel({inner.x - scrollX, inner.y})
 	if focused && TextEdit_hasSelection(ctx.edit) {
 		lo, hi := TextEdit_selectionRange(ctx.edit)
 		from, to := passwordBulletOffset(buf[:], lo), passwordBulletOffset(buf[:], hi)
@@ -240,7 +240,8 @@ passwordInsert :: proc(
 			kept += 1
 		}
 	}
-	changed := TextEdit_insert(st, buf, text[:kept], maxBytes)
+	// Nothing left to insert changes nothing: it must not delete what is selected.
+	changed := kept > 0 && TextEdit_insert(st, buf, text[:kept], maxBytes)
 	crypto.zero_explicit(raw_data(bytes), len(bytes))
 	return changed
 }

@@ -917,10 +917,14 @@ from a report, compares it before opening the body, and refuses the message if i
 - **Older material has none.** Stored version 1 and 2 envelopes and version 1 room messages stay
   as they are, and what a reported one proves stays as limited as [e2ee-design.md](e2ee-design.md)
   6.8 says.
-- **Checking a report** (#267, PR #296) needs three things for version 3. The evidence of a direct
-  message is the core alone, so its wraps cannot be compared with the two sides; the AAD already
-  names both. After the signature and *before* opening, the disclosed key is compared with the
-  commitment (`messageKeyIsCommitted`). For room messages `openRoomMessage` does it.
+- **Checking a report** (#267, PR #296, done in F0). The evidence of a direct message is the core
+  alone, so its wraps cannot be compared with the two sides; the AAD already names both. After the
+  signature and *before* opening, the disclosed key is compared with the commitment; a difference
+  reads like any other wrong key. All bodies are opened by one procedure that compares first
+  (`openMessageBody`), so no opener can leave it out.
+- **Who enforces it.** The server takes only the new versions. A client that gets an old one cannot
+  tell whether it is history, and opens it. Only voice keys are never stored, so there the client
+  refuses older versions itself.
 
 *Rejected:* another cipher that commits to its key by itself. `core:crypto` has none, and 32 bytes
 are cheap next to a wrap of 1152.
@@ -965,12 +969,19 @@ are outdated. The client fetches their bundles, compares them with its pins as a
 From MD3 on the same answer also says that the sender does not know the newest device list of one of
 the two accounts ([MD] 7.2). The client then fetches the lists too.
 
-There are three tries for each message, edit and chain. A refused message waits at the front of its
-conversation's queue under the same client message ID, so messages keep their order and a lost
-connection does not lose it; a refused edit waits in the same way. After the third try, a direct
-message or edit goes back to where it was typed. A new chain is sent without wraps for the accounts
-still named, so that one member cannot stop a whole room; they ask for the key later. An answer to a
-key request or a forward is dropped, and the other side asks again.
+There are three tries for each message and edit, and for each account in a chain. A refused message
+waits at the front of its conversation's queue under the same client message ID, so messages keep
+their order and a lost connection does not lose it; a refused edit waits in the same way. After the
+third try, a direct message or edit goes back to where it was typed. A new chain is sent without a
+wrap for an account named three times (or named at all after nine envelopes), so that one member
+cannot stop a whole room; that account asks for the key later. An answer to a key request or a
+forward is dropped, and the other side asks again.
+
+The sender's *own* account is never left out of a chain: the server hands an envelope only to the
+accounts in it, and the messages wait for the sender's copy. (F0 did leave it out at first, and the
+messages then waited for good. The review of PR #314 found it.) When the own key is refused three
+times, the chain waits a minute until the bundle may go out again, at most twice, and then the
+messages go back to where they were typed.
 
 *Rejected:* accepting an outdated key during a grace time. A sender who gets the answer is online
 and needs one more round trip, so a grace time helps nobody. Without one, "no new message can be

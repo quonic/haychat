@@ -1240,33 +1240,53 @@ cryptoBenchVoiceKeyOpen :: proc(fixture: ^CryptoBenchFixture, row: ^CryptoBenchR
 	layout := cryptoBenchLayout(row)
 	n := cryptoBenchVoiceKeySealOnce(fixture, row.wraps, layout)
 	last := row.wraps
-	fields := cryptoBenchVoiceKeyFields(fixture)
 	data, own := cryptoBenchRecipientView(fixture, n, last, layout)
 	for _ in 0 ..< cryptoBenchWarmup(row) {
-		_, _ = openVoiceKey(
-			data,
-			fields,
-			fixture.identityPublic[0],
-			last + 1,
-			fixture.encryption[last],
-			own,
-			&fixture.kem[last].decapsulation,
-		)
+		cryptoBenchVoiceKeyOpenOnce(fixture, data, own, last, layout)
 	}
 	started := time.tick_now()
 	for _ in 0 ..< row.iterations {
-		_, err := openVoiceKey(
+		cryptoBenchVoiceKeyOpenOnce(fixture, data, own, last, layout)
+	}
+	cryptoBenchFinish(row, time.tick_since(started), len(data) + len(own.wrap) + len(own.path))
+}
+
+// openVoiceKey takes only version 3, so the rows of the older ones open the envelope alone.
+@(private = "file")
+cryptoBenchVoiceKeyOpenOnce :: proc(
+	fixture: ^CryptoBenchFixture,
+	data: []u8,
+	own: EnvelopeRecipientWrap,
+	recipient, layout: int,
+) {
+	fields := cryptoBenchVoiceKeyFields(fixture)
+	err: E2EEError
+	if layout == 3 {
+		_, err = openVoiceKey(
 			data,
 			fields,
 			fixture.identityPublic[0],
-			last + 1,
-			fixture.encryption[last],
+			recipient + 1,
+			fixture.encryption[recipient],
 			own,
-			&fixture.kem[last].decapsulation,
+			&fixture.kem[recipient].decapsulation,
 		)
-		assert(err == .None, fmt.tprintf("expected the voice key to open, got %v", err))
+	} else {
+		aad := makeVoiceKeyAAD(fields)
+		buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
+		_, err = openEnvelope(
+			data,
+			.VoiceKey,
+			aad[:],
+			fixture.identityPublic[0],
+			recipient + 1,
+			fixture.encryption[recipient],
+			buffer[:],
+			own,
+			&fixture.kem[recipient].decapsulation,
+		)
 	}
-	cryptoBenchFinish(row, time.tick_since(started), len(data) + len(own.wrap) + len(own.path))
+	assert(err == .None, fmt.tprintf("expected the voice key to open, got %v", err))
 }
 
 // The router's check of a ClientVoiceKey before it keeps and fans it out.

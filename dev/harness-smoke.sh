@@ -23,6 +23,9 @@ set -euo pipefail
 #      C. A second session of D (the same profile) is connected when D runs `read`; it must
 #      receive both read_marker events and then list 0, and a third session started afterwards
 #      must list 0 from the server
+#   7. pictures:       (#142) `--picture-check` with the decoder next to the client shows one
+#      picture of each format and refuses another file; without the decoder there are no
+#      pictures; and a decoder that never answers ends with a client that is killed
 #
 # dev/live-proof.sh --harness runs it against its throwaway server. It needs bash, coreutils,
 # and psql (for step 5, which reaches the server's database through the HAYCHAT_DATABASE_*
@@ -62,6 +65,52 @@ source "$repo_dir/dev/harness-lib.sh"
 cd "$repo_dir"
 echo "==> [harness] building the client"
 odin build client -out:"$client_bin"
+
+echo "==> [harness] pictures: --picture-check"
+picture_files=("$repo_dir"/picture-decoder/testdata/{png-rgba.png,jpeg-420.jpg,gif-keep.gif})
+picture_files+=("$repo_dir/picture-decoder/testdata/webp-lossy.webp")
+# Prints the output and expects the exit status and, for each file, the result.
+expect_pictures() {
+	local expected_status=$1 expected_results=$2 status=0 output results
+	shift 2
+	output=$("$client_bin" --picture-check "$@") || status=$?
+	echo "$output" | sed "s|$repo_dir/||; s/^/    /"
+	results=$(sed -n 's/.*"event":"picture".*"result":"\([A-Za-z]*\)".*/\1/p' <<<"$output" | xargs)
+	((status == expected_status)) || fail "[pictures] exit status $status, not $expected_status"
+	[[ "$results" == "$expected_results" ]] ||
+		fail "[pictures] results '$results', not '$expected_results'"
+}
+expect_pictures 3 "" "${picture_files[@]}"
+odin build picture-decoder -o:speed -out:"$work_dir/haychat-picture-decoder"
+expect_pictures 0 "Shown Shown Shown Shown" "${picture_files[@]}"
+expect_pictures 1 "NotAPicture Shown" "$repo_dir/LICENSE" "${picture_files[0]}"
+# The test build loops for ever when a "picture" asks for it (picture-decoder/attempts_*.odin).
+odin build picture-decoder -o:speed -define:HAYCHAT_TEST_PICTURE_ATTEMPTS=true \
+	-out:"$work_dir/hc-pic-loops"
+loops_running() {
+	cat /proc/[0-9]*/comm 2>/dev/null | grep -cx hc-pic-loops || true
+}
+wait_for_loops() {
+	local tries
+	for tries in {1..40}; do
+		(($(loops_running) == $1)) && return
+		sleep 0.1
+	done
+	fail "[pictures] $(loops_running) decoders run, not $1 (after $tries tries)"
+}
+printf 'HAYCHAT_TEST_ATTEMPT\020' >"$work_dir/endless-loop" # 16 is Attempt.EndlessLoop
+HAYCHAT_PICTURE_DECODER="$work_dir/hc-pic-loops" \
+	"$client_bin" --picture-check "$work_dir/endless-loop" >"$work_dir/loops.out" &
+loops_client=$!
+for _ in {1..40}; do
+	grep -q '"status":"Ready"' "$work_dir/loops.out" && break
+	sleep 0.1
+done
+wait_for_loops 1
+kill -KILL "$loops_client"
+wait "$loops_client" || true
+wait_for_loops 0
+echo "==> [harness] pictures passed"
 
 echo "==> [harness] single client: connect, status, rooms"
 start_client a "harness-a-$run_tag"
@@ -265,6 +314,70 @@ lock_line+='"failure":"ProfileLocked"}'
 [[ "$(cat "$work_dir/d-locked.out")" == "$lock_line" ]] ||
 	fail "[lock] unexpected output from the second client: $(cat "$work_dir/d-locked.out")"
 echo "    a second client on d1's profile: exit 3, $lock_line"
+# #298: a client that cannot read all of config.json says where, says no key, and leaves the file.
+copy_profile d broken
+broken_config="$work_dir/profile-broken/haychat/config.json"
+broken_key=$(sed -n 's/.*"private_key":[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' "$broken_config")
+[[ ${#broken_key} -eq 64 ]] || fail "[config] no identity key in the copied profile"
+sed -i "s/\"$broken_key\"/\"$broken_key/" "$broken_config" # without its closing quote
+broken_sum=$(sha256sum <"$broken_config")
+broken_files=$(ls -A "$work_dir/profile-broken/haychat")
+broken_status=0
+"$client_bin" --headless --server "$server_address" --config-dir "$work_dir/profile-broken" \
+	--name "$nickname_d" </dev/null >"$work_dir/broken.out" 2>"$work_dir/broken.err" ||
+	broken_status=$?
+((broken_status == 1)) || fail "[config] a client on a broken config exited with $broken_status"
+broken_pattern="^\\{\"event\":\"startup_failed\",\"message\":\"HayChat did not start: "
+broken_pattern+="[^{}]*/profile-broken/haychat/config\\.json \\(near line 1, column [0-9]+: "
+broken_pattern+="[^{}]*private_key[^{}]*\",\"failure\":\"ConfigUnreadable\"\\}\$"
+[[ "$(cat "$work_dir/broken.out")" =~ $broken_pattern ]] ||
+	fail "[config] unexpected output on a broken config: $(cat "$work_dir/broken.out")"
+for ((at = 0; at + 8 <= ${#broken_key}; at++)); do
+	if grep -Fq -- "${broken_key:at:8}" "$work_dir/broken.out" "$work_dir/broken.err"; then
+		fail "[config] a part of the identity key was printed"
+	fi
+done
+# The lock file came with the copy.
+[[ "$(sha256sum <"$broken_config")" == "$broken_sum" &&
+	"$(ls -A "$work_dir/profile-broken/haychat")" == "$broken_files" ]] ||
+	fail "[config] the client changed the profile it could not read"
+echo "    a client on a broken config.json: exit 1, $(cat "$work_dir/broken.out")"
+# #307: what a client does not know in config.json it keeps when it saves, and names in its log
+# without the value; and it does not start on a profile that a newer client has saved.
+copy_profile d newer
+newer_config="$work_dir/profile-newer/haychat/config.json"
+later_key=$(printf '5c%.0s' {1..32})
+sed -i -e "s/^{/{\"later_key\":\"$later_key\",/" \
+	-e "s/\"servers\":\[{/&\"later_server_key\":[\"$later_key\"],/" \
+	-e "s/\"display_name\":\"$nickname_d\"/\"display_name\":\"Somebody\"/" "$newer_config"
+[[ "$(grep -o "$later_key" "$newer_config" | wc -l)" == 2 ]] &&
+	grep -Fq '"display_name":"Somebody"' "$newer_config" ||
+	fail "[config] could not add entries to the copied profile"
+"$client_bin" --headless --server "$server_address" --config-dir "$work_dir/profile-newer" \
+	--name "$nickname_d" </dev/null >"$work_dir/newer.out" 2>"$work_dir/newer.err" ||
+	fail "[config] a client did not start on entries it does not know: $(cat "$work_dir/newer.out")"
+grep -Fq "\"display_name\":\"$nickname_d\"" "$newer_config" &&
+	grep -Fq "\"later_server_key\":[\"$later_key\"]}" "$newer_config" &&
+	grep -Eq "\"later_key\":\"$later_key\"\}\$" "$newer_config" ||
+	fail "[config] a save lost entries the client does not know"
+grep -Fq "later_key, servers[0].later_server_key" "$work_dir/newer.err" ||
+	fail "[config] the log does not name the entries the client does not know"
+if grep -Fq "${later_key:0:8}" "$work_dir/newer.out" "$work_dir/newer.err"; then
+	fail "[config] the value of an entry the client does not know was printed"
+fi
+sed -i 's/"config_version":1,/"config_version":1000,/' "$newer_config"
+newer_sum=$(sha256sum <"$newer_config")
+newer_status=0
+"$client_bin" --headless --server "$server_address" --config-dir "$work_dir/profile-newer" \
+	--name "Another name" </dev/null >"$work_dir/newer.out" 2>"$work_dir/newer.err" ||
+	newer_status=$?
+newer_pattern="^\\{\"event\":\"startup_failed\",\"message\":\"HayChat did not start: this "
+newer_pattern+="profile was used by a newer HayChat, [^{}]*\",\"failure\":\"ConfigNewer\"\\}\$"
+[[ $newer_status == 1 && "$(cat "$work_dir/newer.out")" =~ $newer_pattern ]] ||
+	fail "[config] a newer profile: exit $newer_status, $(cat "$work_dir/newer.out")"
+[[ "$(sha256sum <"$newer_config")" == "$newer_sum" ]] ||
+	fail "[config] the client changed the profile of a newer one"
+echo "    unknown entries are kept; a newer profile: exit 1, $(cat "$work_dir/newer.out")"
 expect_ok d1 wait room_list 5000
 expect_ok d1 wait conversations 5000
 expect_room_unread d1 2 "after reconnecting"

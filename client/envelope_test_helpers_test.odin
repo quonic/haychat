@@ -60,6 +60,7 @@ testMoveEncryptionKey :: proc(state: ^State, loc := #caller_location) {
 	config := &state.config
 	lastCreatedAt := config.encryption_key_created_at
 	common.wipeAndDeleteString(&config.encryption_private_key)
+	common.wipeAndDeleteString(&config.encryption_public_key)
 	common.wipeAndDeleteString(&config.encryption_kem_seed)
 	assert(ensureEncryptionKey(config), "expected another encryption key", loc)
 	if config.encryption_key_created_at <= lastCreatedAt {

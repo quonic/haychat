@@ -38,10 +38,8 @@ says "wire"). Counts: `HAYCHAT_E2EE_MEASURE_RECONNECTS` (50), `_DMS` (500), `_ME
   (Fedora 44) under podman on the same host, server, PostgreSQL and every client together.
 - **Odin:** dev-2026-12-nightly:709b1cf (the pin in `dev/toolchain.env`), everything built
   `-o:speed`.
-- **Windows (runepad-win):** not run. The VM was shut off on 2026-12-04, and it is another
-  project's CI runner, so it was not started for this. Both bench tests compile for Windows
-  (`odin test common` and `odin test client` with `-target:windows_amd64 -build-mode:obj`); run them
-  there with the same commands when the VM is up, and record the numbers here.
+- **Windows:** not run for the baseline. It was measured later, see
+  [Windows (protocol 44)](#windows-protocol-44).
 
 ### Crypto bench
 
@@ -230,9 +228,8 @@ design 7.4, the same tools as the [Baseline](#baseline) on the same machine.
   33a0e4c; it matched the morning's baseline within 3 % on the reconnect, direct message and
   voice times and within 2 bytes on every count (the room step's times vary more between runs:
   its Add took 11.7 ms in the morning and 6.7 ms here).
-- **Windows was not measured in this round.** runepad-win is another project's CI runner and
-  was off; it was not started. The design's 16 ms seal budget ("on every measured machine")
-  is therefore proven on Linux only.
+- **Windows** was not measured in this round, but afterwards in a VM:
+  [Windows (protocol 44)](#windows-protocol-44).
 
 ### Budgets
 
@@ -246,8 +243,8 @@ Design 7.1. "Change" is after minus baseline; µs from the bench, ms from the li
 | Direct message seal | at most +0.2 ms | 159.6, 164.4 µs (v1) | 250.1, 256.6 µs (v2) | +91 µs | met |
 | Direct message open | at most +0.2 ms | 98.1, 95.6 µs (v1) | 138.6, 135.9 µs (v2) | +40 µs | met |
 | Opening a 50-message direct history page | at most +5 ms | 5.10, 4.97 ms (v1) | 7.19, 6.97 ms (v2) | +2.0 ms | met (see below for the live page load) |
-| SenderKey seal, 100 wraps (UI thread) | under 16 ms | 4.05, 3.89 ms (v1) | 7.78, 7.63 ms (v2) | +3.7 ms | met (Linux only) |
-| VoiceKey seal, 100 wraps (UI thread) | under 16 ms | 3.95, 3.89 ms (v1) | 7.69, 7.64 ms (v2) | +3.7 ms | met (Linux only) |
+| SenderKey seal, 100 wraps (UI thread) | under 16 ms | 4.05, 3.89 ms (v1) | 7.78, 7.63 ms (v2) | +3.7 ms | met, on Windows too (9.3 ms) |
+| VoiceKey seal, 100 wraps (UI thread) | under 16 ms | 3.95, 3.89 ms (v1) | 7.69, 7.64 ms (v2) | +3.7 ms | met, on Windows too (9.3 ms) |
 | One recipient's download per chain or voice key, 100 wraps | at most 1.1 × v1 | 6000 B | 5545 B | 0.92 × | met |
 | The same, 50 wraps | at most 1.1 × v1 | 3200 B | 3545 B | 1.11 × | missed by 1 % (the crossing is at 52 wraps), with the small rooms |
 | The same, 10 wraps | at most 1.1 × v1 | 960 B | 1945 B | 2.03 × | **missed, accepted by the lead** |
@@ -279,8 +276,8 @@ baseline's v4 row, since v4 is gone from the code; Q1 measured both in one sessi
   sender chain, a follow-up) is what would bring it back; neither the router nor the database
   changed.
 - **Seal time on the UI thread:** 7.6 to 7.8 ms for 100 recipients, half a 60 Hz frame on this
-  machine, so sealing stays on the UI thread (design 5.4). A slower machine (or Windows, not
-  measured) could exceed a frame; the client seals once per chain or voice key generation, not
+  machine, so sealing stays on the UI thread (design 5.4); on Windows it is 9.3 ms. A slower machine
+  could exceed a frame; the client seals once per chain or voice key generation, not
   per message.
 
 ### Bytes per session
@@ -365,6 +362,63 @@ Key store (`client.testKeyStoreBench`, dev image; its temporary directory is in 
 | 5, v1 pins | 1000 | 312080 | 4.27, 4.28 | 2.18, 2.17 | - |
 | 5, v2 pins | 100 | 43178 | 0.72, 0.72 | 0.25, 0.24 | 0.67, 0.66 |
 | 5, v2 pins | 1000 | 431080 | 6.25, 6.41 | 2.95, 2.77 | 6.36, 6.30 |
+
+## Windows (protocol 44)
+
+Both bench tests on Windows (#261), 2026-12-24, branch `test/windows-vm` (the crypto and key store
+code of `main`, protocol 44).
+
+- **Machine:** the [Windows test VM](windows-vm.md), Windows Server 2025 Standard Evaluation 24H2
+  (build 26100.32230), 8 virtual CPUs and 10 GB on the same Threadripper 7960X host as the
+  baseline. It is a virtual machine on a fast desktop processor, not a typical Windows laptop.
+- **Build:** cross-built on Linux with `-o:speed` and the pinned Odin (dev-2026-12-nightly:709b1cf),
+  as the release is.
+- **Runs:** the host had other work, so the crypto bench ran ten times with nothing else in the
+  VM, while the host's load average (48 logical CPUs) fell from 57 to 8. The table gives the
+  median, lowest and highest of the ten. "Linux beside it" is the same bench on the host right
+  after, three runs at a load of 19 to 49.
+
+| Group | Operation | Version | Wraps | µs/op, median | Lowest to highest | Linux beside it, median of 3 | Bytes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| handshake | client half | v5 | - | 316.6 | 310.7 to 382.6 | 310.2 | 1521 |
+| handshake | server half | v5 | - | 258.8 | 254.9 to 308.0 | 242.7 | 1464 |
+| bundle | sign | v2 | - | 139.6 | 136.3 to 164.1 | 132.2 | 1360 |
+| bundle | verify | v2 | - | 114.7 | 112.5 to 141.5 | 106.9 | 1420 |
+| bundle | ML-KEM key from seed | v2 | - | 48.5 | 47.5 to 54.9 | 39.8 | 64 |
+| bundle | pin ML-KEM key | v2 | - | 7.8 | 7.6 to 9.4 | 6.5 | 1184 |
+| envelope DirectMessage | seal | v2 | 2 | 293.0 | 287.4 to 344.8 | 269.7 | 2769 |
+| envelope DirectMessage | open | v2 | 2 | 168.0 | 165.4 to 199.6 | 160.7 | 2769 |
+| envelope DirectMessage | server check | v2 | 2 | 66.0 | 64.4 to 82.7 | 76.8 | 2769 |
+| envelope SenderKey | seal | v2 | 2 | 265.0 | 257.5 to 331.7 | 253.7 | 2769 |
+| envelope SenderKey | seal | v2 | 10 | 970.5 | 961.8 to 1158.4 | 1061.5 | 12241 |
+| envelope SenderKey | seal | v2 | 50 | 4651.0 | 4622.2 to 5374.2 | 4915.0 | 59601 |
+| envelope SenderKey | seal | v2 | 100 | 9274.4 | 9052.2 to 10058.0 | 8817.6 | 118801 |
+| envelope SenderKey | seal | v1 | 100 | 4370.4 | 4295.9 to 4648.3 | 5243.2 | 6000 |
+| envelope SenderKey | open | v2 | 100 | 188.8 | 185.9 to 191.6 | 213.4 | 5545 |
+| envelope SenderKey | server check | v2 | 100 | 157.9 | 156.8 to 159.3 | 158.1 | 118801 |
+| envelope RoomKeyForward | seal | v2 | 1 | 175.3 | 171.8 to 179.8 | 188.5 | 1585 |
+| envelope RoomKeyForward | open | v2 | 1 | 168.2 | 164.8 to 188.6 | 189.5 | 1585 |
+| envelope VoiceKey | seal | v2 | 10 | 971.1 | 948.3 to 1000.3 | 1052.9 | 12241 |
+| envelope VoiceKey | seal | v2 | 100 | 9316.0 | 9097.3 to 9723.5 | 9472.9 | 118801 |
+| envelope VoiceKey | open | v2 | 100 | 191.2 | 187.1 to 214.9 | 211.6 | 5545 |
+| envelope VoiceKey | server check | v2 | 100 | 160.8 | 157.9 to 173.4 | 166.4 | 118801 |
+| history | open 50 direct messages | v2 | 2 | 8383.5 | 8338.7 to 9891.3 | 9010.4 | 138450 |
+
+**The 16 ms budget for sealing to 100 recipients is met:** SenderKey 9.3 ms (9.1 to 10.1), VoiceKey
+9.3 ms (9.1 to 9.7), so sealing stays on the UI thread on Windows too. Fourteen earlier runs on a host
+at a load of 47 to 209 had medians of 9.9 and 11.1 ms; one of their 28 values was above the budget
+(VoiceKey 16.6 ms, while the load rose from 59 to 116), which measures the host and not HayChat. A
+processor half as fast would be over it: nobody has measured one yet.
+
+Key store (`client.testKeyStoreBench`), ten runs at a host load of 40 to 88, median with lowest to
+highest. The save of 1000 pins stays under its 20 ms:
+
+| Format | Pins | File bytes | Save ms | Encode ms | Load ms | Fill ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5, v1 pins | 100 | 31278 | 1.25 (1.01 to 1.76) | 0.70 (0.65 to 0.82) | 0.39 (0.26 to 0.65) | - |
+| 5, v2 pins | 100 | 43178 | 1.67 (1.26 to 2.23) | 1.02 (0.91 to 1.48) | 0.41 (0.32 to 0.73) | 0.83 (0.77 to 1.31) |
+| 5, v1 pins | 1000 | 312080 | 7.74 (6.83 to 14.99) | 6.75 (6.28 to 8.64) | 3.53 (2.96 to 6.11) | - |
+| 5, v2 pins | 1000 | 431080 | 10.95 (9.70 to 17.49) | 9.46 (9.11 to 12.88) | 4.50 (3.93 to 5.68) | 8.46 (7.80 to 11.53) |
 
 ## Q1 (transport v5)
 
@@ -652,7 +706,7 @@ What the pins alone add to a sign-in (the row with pins minus the row without):
 
 ## F0 (envelope v3)
 
-Branch `feat/envelope-v3`, protocol 49, migration 26, 2026-12-24 (#85, package F0 of
+Branch `feat/envelope-v3`, protocol 49, migration 27, 2026-12-24 (#85, package F0 of
 `docs/plan/2026-12-24-forward-secrecy.md`): every new envelope is version 3. Its wraps name the
 encryption key they were made for, the signed core holds the root of a hash tree over the wraps
 instead of a directory of them, and a commitment to the message key

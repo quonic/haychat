@@ -182,6 +182,13 @@ ClientTransportRuntimeEventKind :: enum {
 	VideoLoadReceived,
 	// Protocol 44 (#232): ServerVideoDrops in videoDrops (its arrays owned).
 	VideoDropsReceived,
+	// Message reports (protocol 48, #267, message_reports.odin). MessageReportResult is the answer
+	// to this session's own report (messageReportResult, nothing owned), MessageReportsReceived a
+	// page of the reports this account handles (messageReports, entries owned), and
+	// MessageReportChanged one of them filed or closed (messageReportChanged, owned).
+	MessageReportResult,
+	MessageReportsReceived,
+	MessageReportChanged,
 	// Protocol 49 (#85, seal_refused.odin): ServerSealRefused in sealRefused (its IDs owned).
 	SealRefused,
 }
@@ -308,6 +315,10 @@ ClientTransportRuntimeEvent :: struct {
 	messageEdit:               common.MessageEdit,
 	messageDeletion:           common.MessageDeletion,
 	messageEdits:              [dynamic]common.MessageEdit,
+	// Protocol 47.
+	messageReportResult:       common.ServerMessageReportResultPayload,
+	messageReports:            common.ServerMessageReportsPayload,
+	messageReportChanged:      common.ServerMessageReportChangedPayload,
 	// Protocol 31.
 	adminRoomChange:           common.AdminRoomChange,
 	// Protocol 35.
@@ -620,6 +631,8 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.MessageEdit_deinit(&event.messageEdit)
 	common.MessageDeletion_deinit(&event.messageDeletion)
 	common.MessageEdits_deinit(&event.messageEdits)
+	common.ServerMessageReportsPayload_deinit(&event.messageReports)
+	common.ServerMessageReportChangedPayload_deinit(&event.messageReportChanged)
 	event^ = {}
 }
 
@@ -2610,6 +2623,9 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 	     .ServerDirectMessageDeleted,
 	     .ServerMessageEdits:
 		return ClientServerTransport_translateMessageEditPacket(transport, innerPacket)
+
+	case .ServerMessageReportResult, .ServerMessageReports, .ServerMessageReportChanged:
+		return ClientServerTransport_translateMessageReportPacket(transport, innerPacket)
 
 	case .ServerRoleList:
 		payload: common.ServerRoleListPayload

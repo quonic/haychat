@@ -226,7 +226,9 @@ databaseAttachmentHexText :: proc(hex: string) -> (string, bool) {
 // shared subquery (admins hold every bit), and the room's encryption flag; a direct message
 // upload needs a recipient that exists and is not the owner, whom the owner may meet
 // (DATABASE_USERS_MAY_MEET_*, the direct message send's rule); a recipient the owner does not
-// know (DATABASE_DIRECT_PEER_KNOWN_*) is refused as unknown, never as restricted (D17, #103).
+// know (DATABASE_DIRECT_PEER_KNOWN_*) is refused as unknown, never as restricted (D17, #103), and
+// so is every recipient of an owner who was banned while the request waited in the queue (the
+// room permissions refuse that owner's room uploads).
 // The quota sums the owner's rows that are not Removed, the rate every row of the owner created
 // in the last hour, the capacity every row that is not Removed; the insert reserves the
 // declared size at once, so later begins see it. One row: each check (member, send, chat,
@@ -240,8 +242,8 @@ DATABASE_ATTACHMENT_BEGIN_SQL ::
 	") = " + DATABASE_ATTACHMENT_ROOM_PERMISSIONS_REQUIRED_SQL + ") AS ok FROM (SELECT " +
 	DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$1" + DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "$2" +
 	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + " AS mask) p), " +
-	"peer AS (SELECT id FROM users WHERE id = $3::bigint AND id <> $1::bigint " +
-	"AND $3::bigint > 0 AND " + DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" +
+	"peer AS (SELECT id FROM users WHERE id = $3::bigint AND id <> " + DATABASE_ACTOR_ACCOUNT_SQL +
+	" AND $3::bigint > 0 AND " + DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" +
 	DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$3" + DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL + "), " +
 	"allowed AS (SELECT " + DATABASE_USERS_MAY_MEET_OPEN_SQL + "$1" +
 	DATABASE_USERS_MAY_MEET_MIDDLE_SQL + "$3" + DATABASE_USERS_MAY_MEET_CLOSE_SQL + " AS ok), " +
@@ -318,9 +320,11 @@ DATABASE_ATTACHMENT_DELETE_NEW_SQL ::
 //   created after $2 joined;
 // - a Bound blob of a direct message: $2 is its sender or its recipient (a restricted account
 //   keeps its direct message history, D17, so it keeps these files too);
-// - the owner's own Ready blob, before any message binds it.
+// - the owner's own Ready blob, before any message binds it;
+// - (protocol 48, #267) a Bound blob that a message report lists, for the accounts that handle
+//   the report (DATABASE_HANDLES_REPORT_SQL), as long as the report is kept.
 //
-// Admins get no bypass, as for history. A Removed blob (state 3) and an Uploading one are never
+// Admins get no other bypass, as for history. A Removed blob (state 3) and an Uploading one are never
 // downloadable. One row when allowed: the stored size, the hash as hex, and (protocol 28)
 // whether the file was removed and (protocol 42) why, for a reader of a bound tombstone, so its
 // refusal can say so (common.attachmentRemovedMessage) instead of "not found".
@@ -336,7 +340,10 @@ DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL ::
 	"AND cm.created_at > COALESCE(" + DATABASE_HISTORY_SINCE_OPEN_SQL + "cm.room_id" +
 	DATABASE_HISTORY_SINCE_MIDDLE_SQL + "$2::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL +
 	", '-infinity'::timestamptz)) OR " +
-	"(dm.id IS NOT NULL AND $2::bigint IN (dm.sender_user_id, dm.recipient_user_id)))))"
+	"(dm.id IS NOT NULL AND $2::bigint IN (dm.sender_user_id, dm.recipient_user_id)) OR " +
+	"EXISTS (SELECT 1 FROM message_report_files rf JOIN message_reports mr " +
+	"ON mr.id = rf.report_id CROSS JOIN (SELECT $2::bigint AS user_id) h " +
+	"WHERE rf.blob_id = a.blob_id AND " + DATABASE_HANDLES_REPORT_SQL + "))))"
 
 // The rows the sweeper may delete (D17), for an alias a of attachments and $1 the pending window
 // in hours: never one younger than an hour, never one bound to a message; an upload with no

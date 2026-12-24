@@ -671,7 +671,7 @@ EncryptionKeyBundleV2SignedBytes :: [ENCRYPTION_KEY_BUNDLE_V2_SIGNED_SIZE]u8
 // What a profile publishes (ClientPublishEncryptionKey) and peers fetch (UserKeyBundle). Since
 // protocol 39 every bundle on the wire is version 2: kemAlgorithm is MLKEM768 and kemPublicKey
 // the profile's ML-KEM-768 encapsulation key. A version 1 bundle (kemAlgorithm None, no ML-KEM
-// key) is what signEncryptionKeyBundleV1 makes, for the benchmarks only.
+// key) is what signEncryptionKeyBundleV1 makes, for tests and benchmarks only.
 EncryptionKeyBundle :: struct {
 	identityPublicKey:   IdentityPublicKeyBytes,
 	encryptionPublicKey: EncryptionPublicKeyBytes,
@@ -979,7 +979,8 @@ signEncryptionKeyBundleV1 :: proc(
 		true
 }
 
-// Version 1's check (see signEncryptionKeyBundleV1).
+// Version 1's check (see signEncryptionKeyBundleV1). The client checks a profile from then with it
+// before it signs the key again (configCheckKeys).
 verifyEncryptionKeyBundleV1 :: proc(bundle: EncryptionKeyBundle) -> bool {
 	if !encryptionPublicKeyIsValid(bundle.encryptionPublicKey) {
 		return false
@@ -2694,7 +2695,8 @@ envelopeV3OwnWrap :: proc(
 
 // The second half of openEnvelope, for an envelope whose signature and kind were checked.
 // ownWrap is the recipient's version 2 or 3 wrap (empty for version 1 and for a whole version 3
-// envelope).
+// envelope). disclosedKey, when set, receives the envelope's message key once the envelope
+// opened (protocol 48, a message report); the caller wipes it.
 @(private = "file")
 openVerifiedEnvelope :: proc(
 	envelope: SealedEnvelope,
@@ -2704,14 +2706,11 @@ openVerifiedEnvelope :: proc(
 	ownWrap: EnvelopeRecipientWrap,
 	ownKEMKey: ^mlkem.Decapsulation_Key,
 	dst: []u8,
+	disclosedKey: ^MessageKey = nil,
 ) -> (
 	plaintext: []u8,
 	err: E2EEError,
 ) {
-	paddedSize := len(envelope.ciphertext) - E2EE_TAG_SIZE
-	if len(dst) < paddedSize {
-		return nil, .BufferTooSmall
-	}
 	messageKey: MessageKey
 	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
 	switch envelope.version {
@@ -2763,9 +2762,6 @@ openVerifiedEnvelope :: proc(
 			ownKEMDigest,
 			&messageKey,
 		) or_return
-		if !messageKeyIsCommitted(messageKey, envelope.commitment) {
-			return nil, .BadKeyCommitment
-		}
 	case:
 		wrap, found := SealedEnvelope_findWrap(envelope, recipientUserID)
 		if !found {
@@ -2773,14 +2769,70 @@ openVerifiedEnvelope :: proc(
 		}
 		unwrapEnvelopeKey(envelope, wrap, aad, recipientKeyPair, &messageKey) or_return
 	}
+	plaintext = openEnvelopeBody(envelope, aad, &messageKey, dst) or_return
+	if disclosedKey != nil {
+		disclosedKey^ = messageKey
+	}
+	return plaintext, .None
+}
 
+// Opens the body of an envelope whose signature was checked, with its message key: a recipient's
+// own (openVerifiedEnvelope) or a disclosed one (openDirectMessageEvidence). Every version but
+// the first two commits to the key.
+@(private = "file")
+openEnvelopeBody :: proc(
+	envelope: SealedEnvelope,
+	aad: []u8,
+	messageKey: ^MessageKey,
+	dst: []u8,
+) -> (
+	plaintext: []u8,
+	err: E2EEError,
+) {
+	commitment: Maybe(KeyCommitment)
+	if envelope.version != SEALED_ENVELOPE_VERSION &&
+	   envelope.version != SEALED_ENVELOPE_V2_VERSION {
+		commitment = envelope.commitment
+	}
+	return openMessageBody(messageKey, commitment, envelope.nonce, aad, envelope.ciphertext, dst)
+}
+
+// Opens the body of an envelope or a room message and strips the padding. The only procedure that
+// opens one, so that no caller can leave out the first step: messageKey must be the key that the
+// signed bytes commit to. commitment is nil only for formats without one (envelope versions 1 and
+// 2, room message version 1). dst needs len(ciphertext) - 16 bytes and holds no plaintext after a
+// failure.
+@(private = "file")
+openMessageBody :: proc(
+	messageKey: ^MessageKey,
+	commitment: Maybe(KeyCommitment),
+	nonce: E2EENonce,
+	aad: []u8,
+	ciphertext: []u8,
+	dst: []u8,
+) -> (
+	plaintext: []u8,
+	err: E2EEError,
+) {
+	if committed, hasCommitment := commitment.?; hasCommitment {
+		if !messageKeyIsCommitted(messageKey^, committed) {
+			return nil, .BadKeyCommitment
+		}
+	}
+	paddedSize := len(ciphertext) - E2EE_TAG_SIZE
+	if paddedSize <= 0 {
+		return nil, .BadCiphertextLength
+	}
+	if len(dst) < paddedSize {
+		return nil, .BufferTooSmall
+	}
 	body := dst[:paddedSize]
 	if !e2eeOpen(
 		messageKey[:],
-		envelope.nonce,
+		nonce,
 		aad,
-		envelope.ciphertext[:paddedSize],
-		envelope.ciphertext[paddedSize:],
+		ciphertext[:paddedSize],
+		ciphertext[paddedSize:],
 		body,
 	) {
 		return nil, .BadCiphertext
@@ -3410,8 +3462,9 @@ verifyDirectMessageEnvelope :: proc(
 // Opens a direct message envelope (a whole one, of any version) as ownUserID (the sender or
 // the recipient) and decodes its plaintext. aadFields.senderIdentityPublicKey must be the
 // client's pin for the sender: the signature is checked against it. ownKEMKey, this profile's
-// ML-KEM-768 decapsulation key, opens versions 2 and 3. Free the result with
-// SealedDirectMessagePlaintext_deinit.
+// ML-KEM-768 decapsulation key, opens versions 2 and 3. disclosedKey, when set, receives the
+// message key of an envelope that opened, for a message report (protocol 48); the caller wipes
+// it. Free the result with SealedDirectMessagePlaintext_deinit.
 openDirectMessage :: proc(
 	data: []u8,
 	aadFields: DirectMessageAADFields,
@@ -3419,6 +3472,7 @@ openDirectMessage :: proc(
 	ownKeyPair: EncryptionKeyPair,
 	allocator := context.allocator,
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
+	disclosedKey: ^MessageKey = nil,
 ) -> (
 	plaintext: SealedDirectMessagePlaintext,
 	err: E2EEError,
@@ -3447,7 +3501,92 @@ openDirectMessage :: proc(
 		ownWrap,
 		ownKEMKey,
 		buffer[:],
+		disclosedKey,
 	) or_return
+	return decodeSealedDirectMessagePlaintext(opened, allocator)
+}
+
+// ── A direct message as evidence (protocol 48, #267) ─────────────────────────────────────────
+//
+// A message report hands a direct message to somebody without a wrap in its envelope, together
+// with the envelope's message key K. K is random per envelope and used for one thing, the body:
+// it opens that message and no other. It says nothing about the wraps either, which seal K under
+// keys agreed with each recipient, so the recipients' keys stay as secret as before. An edit is
+// an envelope of its own with its own K.
+
+// What of a stored direct message envelope a report keeps: exactly the bytes the sender's
+// signature covers and the signature. The wraps of version 2 and 3 come after the signed core and
+// are left out; a version 1 signature covers its wraps, so all of it is needed. The result
+// borrows data; false for anything that is not a direct message envelope.
+directMessageEvidence :: proc(data: []u8) -> (evidence: []u8, ok: bool) {
+	envelope, length, err := decodeEnvelopePrefix(data)
+	if err != .None || envelope.kind != .DirectMessage {
+		return nil, false
+	}
+	return data[:length], true
+}
+
+// Whether evidence (directMessageEvidence's) is a direct message its sender signed: the size,
+// structure and kind, wraps for exactly the two sides where the core names them (versions 1 and
+// 2), and the signature against aadFields.senderIdentityPublicKey. Needs no key that opens
+// anything, so the server can check what a reporter sends for a message it no longer has.
+//
+// A version 3 core has only the root over its wraps, and the wraps are no evidence. That leaves
+// no gap: the signature covers both accounts and both identity keys, and the server took the
+// message only with wraps for exactly these two (checkEnvelopeV3Structure and
+// verifyDirectMessageEnvelope).
+verifyDirectMessageEvidence :: proc(
+	evidence: []u8,
+	aadFields: DirectMessageAADFields,
+) -> E2EEError {
+	_ = checkDirectMessageEvidence(evidence, aadFields) or_return
+	return .None
+}
+
+@(private = "file")
+checkDirectMessageEvidence :: proc(
+	evidence: []u8,
+	aadFields: DirectMessageAADFields,
+) -> (
+	envelope: SealedEnvelope,
+	err: E2EEError,
+) {
+	envelope = decodeSealedEnvelope(evidence) or_return
+	aad := makeDirectMessageAAD(aadFields)
+	verifySealedEnvelopeSignature(envelope, aad[:], aadFields.senderIdentityPublicKey) or_return
+	if envelope.kind != .DirectMessage {
+		return {}, .WrongKind
+	}
+	if SealedEnvelope_recipientsKnown(envelope) {
+		checkDirectMessageWraps(envelope, aadFields) or_return
+	} else if aadFields.senderUserID == aadFields.recipientUserID {
+		return {}, .WrongRecipients
+	}
+	return envelope, .None
+}
+
+// Opens evidence with the message key its recipient disclosed, in openDirectMessage's order: the
+// signature against the sender's pin (aadFields.senderIdentityPublicKey) first, then (version 3)
+// that the key is the one the core commits to, then the body. The signature covers the
+// ciphertext and the commitment, so a key that opens it opens what the sender sealed, and for
+// version 3 it is the key every recipient had. Free the result with
+// SealedDirectMessagePlaintext_deinit.
+openDirectMessageEvidence :: proc(
+	evidence: []u8,
+	aadFields: DirectMessageAADFields,
+	messageKey: MessageKey,
+	allocator := context.allocator,
+) -> (
+	plaintext: SealedDirectMessagePlaintext,
+	err: E2EEError,
+) {
+	envelope := checkDirectMessageEvidence(evidence, aadFields) or_return
+	messageKey := messageKey
+	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
+	aad := makeDirectMessageAAD(aadFields)
+	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
+	defer crypto.zero_explicit(&buffer, size_of(buffer))
+	opened := openEnvelopeBody(envelope, aad[:], &messageKey, buffer[:]) or_return
 	return decodeSealedDirectMessagePlaintext(opened, allocator)
 }
 
@@ -4458,9 +4597,11 @@ verifyVoiceKeyEnvelope :: proc(
 	return .None
 }
 
-// Opens a VoiceKey envelope for ownUserID (this profile) with its key pair (and, since version 2,
-// the core with its wrap from ServerVoiceKey and its ML-KEM key, as openEnvelope takes them).
-// Order: structure, the signature against the sender's PINNED identity key, the kind and the
+// Opens a VoiceKey envelope for ownUserID (this profile) with its key pair, the core with its wrap
+// from ServerVoiceKey and its ML-KEM key, as openEnvelope takes them. Only version 3: nobody
+// stores a voice key, so an older one that arrives was made now, and without a commitment its
+// key could be another one for each listener. Order: structure and version, the signature
+// against the sender's PINNED identity key, the kind and the
 // wraps, this recipient's wrap, the body, and that the plaintext repeats every AAD field. The
 // caller also checks, in its verified log, that the sender is a member of the epoch, and the
 // key's freshness (e2ee-voice-design.md 4.2, 4.3). Every failure is final for the envelope.
@@ -4477,6 +4618,9 @@ openVoiceKey :: proc(
 	err: E2EEError,
 ) {
 	envelope, ownWrap := decodeEnvelopeForRecipient(data, own, ownUserID) or_return
+	if envelope.version != SEALED_ENVELOPE_V3_VERSION {
+		return {}, .UnsupportedVersion
+	}
 	verifyVoiceKeyEnvelope(envelope, aadFields, senderIdentityPublicKey) or_return
 	aad := makeVoiceKeyAAD(aadFields)
 	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
@@ -4753,38 +4897,37 @@ openRoomMessage :: proc(
 	plaintext: []u8,
 	err: E2EEError,
 ) {
-	paddedSize := len(message.ciphertext) - E2EE_TAG_SIZE
-	if paddedSize <= 0 {
-		return nil, .BadCiphertextLength
-	}
-	if len(dst) < paddedSize {
-		return nil, .BufferTooSmall
-	}
 	verifyRoomMessageSignature(message, roomContext, senderIdentityPublicKey) or_return
 	messageKey := messageKey
 	defer crypto.zero_explicit(&messageKey, size_of(messageKey))
-	if message.version == SEALED_ROOM_MESSAGE_VERSION &&
-	   !messageKeyIsCommitted(messageKey, message.commitment) {
-		return nil, .BadKeyCommitment
+	return openRoomMessageBody(message, roomContext, &messageKey, dst)
+}
+
+// The second half of openRoomMessage, for a message whose signature was checked. Every version but
+// the first commits to the key.
+@(private = "file")
+openRoomMessageBody :: proc(
+	message: SealedRoomMessage,
+	roomContext: RoomMessageContext,
+	messageKey: ^MessageKey,
+	dst: []u8,
+) -> (
+	plaintext: []u8,
+	err: E2EEError,
+) {
+	commitment: Maybe(KeyCommitment)
+	if message.version != SEALED_ROOM_MESSAGE_V1_VERSION {
+		commitment = message.commitment
 	}
 	aad := makeRoomMessageAAD(roomContext, message.header)
-	body := dst[:paddedSize]
-	if !e2eeOpen(
-		messageKey[:],
+	return openMessageBody(
+		messageKey,
+		commitment,
 		message.nonce,
 		aad[:],
-		message.ciphertext[:paddedSize],
-		message.ciphertext[paddedSize:],
-		body,
-	) {
-		return nil, .BadCiphertext
-	}
-	unpadded, padErr := unpadPlaintext(body)
-	if padErr != .None {
-		crypto.zero_explicit(raw_data(body), len(body))
-		return nil, padErr
-	}
-	return unpadded, .None
+		message.ciphertext,
+		dst,
+	)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4953,6 +5096,18 @@ RoomLogError :: enum u8 {
 	// Protocol 33 (#195): a server RemoveManager whose target is still a member (the server
 	// removes the member first).
 	ManagerStillMember,
+	// Format 2, several devices per account (common/room_log_devices.odin, #86). No client or
+	// server produces these yet.
+	FormatNotAllowed, // a format 1 entry after the first one of format 2
+	BadListNames, // more than DEVICE_LISTS_NAMED_MAX names, or not in ascending order
+	BadTargetList, // a list where none belongs, none where one must be, or two for the creator
+	SignedSetDevices, // only the server writes SetDevices
+	NoListAllowed, // an entry that names no list, signed by another key than the account key
+	UnknownDevice, // the signing device is on no list that the log names for the actor
+	RemovedDevice, // a list that the log names removes the signing device
+	UnknownList, // the caller has no list with a hash the entry names: fetch it and try again
+	BadList, // the list is not a valid one of the account the entry names it for
+	NoDeviceChange, // a SetDevices whose list has no device and no removal that the log lacks
 }
 
 ROOM_LOG_ENTRY_FORMAT :: u8(1)
@@ -5202,7 +5357,14 @@ RoomLogState_apply :: proc(
 ) {
 	managers: [ROOM_LOG_MANAGERS_MAX]RoomLogManager
 	entry = validateRoomLogEntry(state, data, ctx, managers[:]) or_return
+	RoomLogState_commit(state, entry, hashRoomLogEntry(data))
+	entry.settings.managers = nil
+	return entry, .None
+}
 
+// What a validated entry with this hash changes. The same for both formats.
+@(private)
+RoomLogState_commit :: proc(state: ^RoomLogState, entry: RoomLogEntry, hash: RoomLogHash) {
 	switch entry.action {
 	case .Create:
 		state.access = entry.settings.access
@@ -5232,9 +5394,7 @@ RoomLogState_apply :: proc(
 		state.identities[entry.actorUserID] = entry.actorIdentityKey
 	}
 	state.version = entry.version
-	state.headHash = hashRoomLogEntry(data)
-	entry.settings.managers = nil
-	return entry, .None
+	state.headHash = hash
 }
 
 // Replays a whole log (every entry from version 1, in order) and returns the state it proves.
@@ -5275,7 +5435,7 @@ replayRoomLog :: proc(
 	return state, .None, 0
 }
 
-@(private = "file")
+@(private)
 validateRoomLogEntry :: proc(
 	state: ^RoomLogState,
 	data: []u8,
@@ -5286,21 +5446,7 @@ validateRoomLogEntry :: proc(
 	err: RoomLogError,
 ) {
 	entry = decodeRoomLogEntry(data, managers) or_return
-	if entry.roomID != state.roomID {
-		return {}, .WrongRoom
-	}
-	if entry.version != state.version + 1 {
-		return {}, .VersionNotNext
-	}
-	if entry.prevHash != state.headHash {
-		return {}, .BadPrevHash
-	}
-	if state.version == 0 && entry.action != .Create {
-		return {}, .FirstEntryNotCreate
-	}
-	if state.version > 0 && entry.action == .Create {
-		return {}, .UnexpectedCreate
-	}
+	checkRoomLogEntryPosition(state, entry) or_return
 
 	// The signature. Only a Remove or (protocol 33, #195) a RemoveManager may be unsigned: the
 	// server's own entry, which carries no actor at all.
@@ -5331,11 +5477,46 @@ validateRoomLogEntry :: proc(
 		}
 	}
 
+	checkRoomLogEntryNames(state, entry, ctx) or_return
+	checkRoomLogEntryRules(state, entry) or_return
+	return entry, .None
+}
+
+// The checks below do not depend on the entry's format: room_log_devices.odin uses them for
+// format 2 as well.
+
+// The entry is the next one of this room's log.
+@(private)
+checkRoomLogEntryPosition :: proc(state: ^RoomLogState, entry: RoomLogEntry) -> RoomLogError {
+	if entry.roomID != state.roomID {
+		return .WrongRoom
+	}
+	if entry.version != state.version + 1 {
+		return .VersionNotNext
+	}
+	if entry.prevHash != state.headHash {
+		return .BadPrevHash
+	}
+	if state.version == 0 && entry.action != .Create {
+		return .FirstEntryNotCreate
+	}
+	if state.version > 0 && entry.action == .Create {
+		return .UnexpectedCreate
+	}
+	return .None
+}
+
+@(private)
+checkRoomLogEntryNames :: proc(
+	state: ^RoomLogState,
+	entry: RoomLogEntry,
+	ctx: RoomLogContext,
+) -> RoomLogError {
 	// Every identity key the entry names must agree with the log so far, with the client's pins
 	// and with the entry's other mentions of the same user.
 	named: [ROOM_LOG_MANAGERS_MAX + 2]RoomLogManager
 	namedCount := 0
-	if signed {
+	if entry.actorUserID != 0 {
 		named[namedCount] = {entry.actorUserID, entry.actorIdentityKey}
 		namedCount += 1
 	}
@@ -5352,28 +5533,34 @@ validateRoomLogEntry :: proc(
 	for mention, index in named[:namedCount] {
 		for earlier in named[:index] {
 			if earlier.userID == mention.userID && earlier.identityKey != mention.identityKey {
-				return {}, .IdentityKeyMismatch
+				return .IdentityKeyMismatch
 			}
 		}
 		if known, found := state.identities[mention.userID]; found {
 			if known != mention.identityKey {
-				return {}, .IdentityKeyMismatch
+				return .IdentityKeyMismatch
 			}
 		}
 		if ctx.lookupPin != nil {
 			pin, pinned := ctx.lookupPin(ctx.pinUserData, mention.userID)
 			if pinned && pin != mention.identityKey {
-				return {}, .PinMismatch
+				return .PinMismatch
 			}
 		}
 	}
+	return .None
+}
 
+// Who may do what, for the seven actions of RoomLogAction.
+@(private)
+checkRoomLogEntryRules :: proc(state: ^RoomLogState, entry: RoomLogEntry) -> RoomLogError {
+	signed := entry.actorUserID != 0
 	actorIsManager := signed && entry.actorUserID in state.managers
 	actorIsMember := signed && entry.actorUserID in state.members
 	switch entry.action {
 	case .Create:
 		if entry.targetUserID != entry.actorUserID {
-			return {}, .CreatorNotTarget
+			return .CreatorNotTarget
 		}
 		creatorListed := false
 		for manager in entry.settings.managers {
@@ -5382,41 +5569,41 @@ validateRoomLogEntry :: proc(
 			}
 		}
 		if !creatorListed {
-			return {}, .CreatorNotManager
+			return .CreatorNotManager
 		}
 	case .Add:
 		if entry.targetUserID in state.members {
-			return {}, .AlreadyMember
+			return .AlreadyMember
 		}
 		if !actorIsManager && !(state.access == .MemberInvite && actorIsMember) {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if len(state.members) >= ENCRYPTED_ROOM_MEMBERS_MAX {
-			return {}, .RoomFull
+			return .RoomFull
 		}
 	case .Remove:
 		if signed && !actorIsManager {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if entry.targetUserID not_in state.members {
-			return {}, .NotMember
+			return .NotMember
 		}
 	case .AddManager:
 		if !actorIsManager {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if entry.targetUserID in state.managers {
-			return {}, .AlreadyManager
+			return .AlreadyManager
 		}
 		if len(state.managers) >= ROOM_LOG_MANAGERS_MAX {
-			return {}, .TooManyManagers
+			return .TooManyManagers
 		}
 	case .RemoveManager:
 		if signed && !actorIsManager {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if entry.targetUserID not_in state.managers {
-			return {}, .NotManager
+			return .NotManager
 		}
 		if !signed {
 			// Protocol 33 (#195): the server's RemoveManager (a ban) only of an account it has
@@ -5424,31 +5611,31 @@ validateRoomLogEntry :: proc(
 			// may leave the room with no manager: nothing can then add members (Admin invite),
 			// change the managers or the access, and members still talk.
 			if entry.targetUserID in state.members {
-				return {}, .ManagerStillMember
+				return .ManagerStillMember
 			}
 		} else if len(state.managers) == 1 && len(state.members) > 0 {
-			return {}, .LastManager
+			return .LastManager
 		}
 	case .Leave:
 		if entry.actorUserID != entry.targetUserID {
-			return {}, .LeaveNotSelf
+			return .LeaveNotSelf
 		}
 		if entry.targetUserID not_in state.members {
-			return {}, .NotMember
+			return .NotMember
 		}
 	case .SetAccess:
 		if !actorIsManager {
-			return {}, .NotAuthorized
+			return .NotAuthorized
 		}
 		if entry.settings.historyVisibility != state.historyVisibility {
-			return {}, .HistoryVisibilityChanged
+			return .HistoryVisibilityChanged
 		}
 	}
-	return entry, .None
+	return .None
 }
 
 // The structural rules shared by the encoder and the decoder.
-@(private = "file")
+@(private)
 checkRoomLogEntryShape :: proc(entry: RoomLogEntry) -> RoomLogError {
 	if entry.action < .Create || entry.action > .SetAccess {
 		return .UnknownAction
@@ -5867,7 +6054,7 @@ verifyWithDomain :: proc(
 	return .None
 }
 
-@(private = "file")
+@(private)
 bytesCompare :: proc(a, b: []u8) -> int {
 	for index in 0 ..< min(len(a), len(b)) {
 		if a[index] != b[index] {
@@ -5879,24 +6066,24 @@ bytesCompare :: proc(a, b: []u8) -> int {
 
 // A cursor over a buffer whose size the caller has already checked; writes are unchecked
 // beyond the slice bounds check.
-@(private = "file")
+@(private)
 E2EEWriter :: struct {
 	buffer: []u8,
 	offset: int,
 }
 
-@(private = "file")
+@(private)
 e2eeWriter :: proc(buffer: []u8) -> E2EEWriter {
 	return E2EEWriter{buffer = buffer}
 }
 
-@(private = "file")
+@(private)
 e2eeWriteU8 :: proc(writer: ^E2EEWriter, value: u8) {
 	writer.buffer[writer.offset] = value
 	writer.offset += 1
 }
 
-@(private = "file")
+@(private)
 e2eeWriteU16 :: proc(writer: ^E2EEWriter, value: u16) {
 	endian.unchecked_put_u16le(writer.buffer[writer.offset:writer.offset + 2], value)
 	writer.offset += 2
@@ -5908,24 +6095,24 @@ e2eeWriteU32 :: proc(writer: ^E2EEWriter, value: u32) {
 	writer.offset += 4
 }
 
-@(private = "file")
+@(private)
 e2eeWriteU64 :: proc(writer: ^E2EEWriter, value: u64) {
 	endian.unchecked_put_u64le(writer.buffer[writer.offset:writer.offset + 8], value)
 	writer.offset += 8
 }
 
-@(private = "file")
+@(private)
 e2eeWriteInt :: proc(writer: ^E2EEWriter, value: int) {
 	e2eeWriteU64(writer, u64(i64(value)))
 }
 
-@(private = "file")
+@(private)
 e2eeWriteBytes :: proc(writer: ^E2EEWriter, bytes: []u8) {
 	copy(writer.buffer[writer.offset:writer.offset + len(bytes)], bytes)
 	writer.offset += len(bytes)
 }
 
-@(private = "file")
+@(private)
 e2eeWriteString :: proc(writer: ^E2EEWriter, text: string) {
 	copy(writer.buffer[writer.offset:writer.offset + len(text)], text)
 	writer.offset += len(text)
@@ -5933,7 +6120,7 @@ e2eeWriteString :: proc(writer: ^E2EEWriter, text: string) {
 
 // A cursor that records a short read in failed and returns zeros from then on, so a decoder
 // can read every field and check once.
-@(private = "file")
+@(private)
 E2EEReader :: struct {
 	data:   []u8,
 	offset: int,
@@ -5943,12 +6130,12 @@ E2EEReader :: struct {
 @(private = "file", rodata)
 E2EE_READER_ZEROS: [64]u8
 
-@(private = "file")
+@(private)
 e2eeReader :: proc(data: []u8) -> E2EEReader {
 	return E2EEReader{data = data}
 }
 
-@(private = "file")
+@(private)
 e2eeReadBytes :: proc(reader: ^E2EEReader, count: int) -> []u8 {
 	if reader.failed || len(reader.data) - reader.offset < count {
 		reader.failed = true
@@ -5960,7 +6147,7 @@ e2eeReadBytes :: proc(reader: ^E2EEReader, count: int) -> []u8 {
 	return bytes
 }
 
-@(private = "file")
+@(private)
 e2eeReadU8 :: proc(reader: ^E2EEReader) -> u8 {
 	return e2eeReadBytes(reader, 1)[0]
 }
@@ -5970,12 +6157,12 @@ e2eeReadU32 :: proc(reader: ^E2EEReader) -> u32 {
 	return endian.unchecked_get_u32le(e2eeReadBytes(reader, 4))
 }
 
-@(private = "file")
+@(private)
 e2eeReadU64 :: proc(reader: ^E2EEReader) -> u64 {
 	return endian.unchecked_get_u64le(e2eeReadBytes(reader, 8))
 }
 
-@(private = "file")
+@(private)
 e2eeReadInt :: proc(reader: ^E2EEReader) -> int {
 	return int(i64(e2eeReadU64(reader)))
 }

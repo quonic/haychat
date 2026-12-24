@@ -191,8 +191,15 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ServerAdminModerationLog, 252},
 	{.ClientAdminListBans, 253},
 	{.ServerAdminBans, 254},
+	// Protocol 48 (#267: message reports).
+	{.ClientReportMessage, 255},
+	{.ServerMessageReportResult, 256},
+	{.ClientListMessageReports, 257},
+	{.ServerMessageReports, 258},
+	{.ClientCloseMessageReport, 259},
+	{.ServerMessageReportChanged, 260},
 	// Protocol 49 (#85, F0: an envelope with a wrap for an outdated key is refused by name).
-	{.ServerSealRefused, 255},
+	{.ServerSealRefused, 261},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -294,15 +301,24 @@ testPayloadEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		int(RoomLogError.Truncated) == 3 &&
 		int(RoomLogError.VersionNotNext) == 18 &&
 		int(RoomLogError.BadSignature) == 25 &&
-		int(RoomLogError.Rollback) == 41,
+		int(RoomLogError.Rollback) == 41 &&
+		int(RoomLogError.ManagerStillMember) == 42 &&
+		int(RoomLogError.FormatNotAllowed) == 43 &&
+		int(RoomLogError.NoDeviceChange) == 52 &&
+		len(RoomLogError) == 53,
 		fmt.tprintf(
 			"expected RoomLogError None 0, Truncated 3, VersionNotNext 18, BadSignature 25, " +
-			"Rollback 41, got %d, %d, %d, %d, %d",
+			"Rollback 41, ManagerStillMember 42, FormatNotAllowed 43, NoDeviceChange 52 and " +
+			"53 values, got %d, %d, %d, %d, %d, %d, %d, %d and %d",
 			int(RoomLogError.None),
 			int(RoomLogError.Truncated),
 			int(RoomLogError.VersionNotNext),
 			int(RoomLogError.BadSignature),
 			int(RoomLogError.Rollback),
+			int(RoomLogError.ManagerStillMember),
+			int(RoomLogError.FormatNotAllowed),
+			int(RoomLogError.NoDeviceChange),
+			len(RoomLogError),
 		),
 	)
 	assert(
@@ -731,10 +747,11 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ServerAuthFailure once the session has keys; no payload or enum changed); 47 made role
 	// management, kick, ban and rename permissions for roles, limited by rank (#113:
 	// RoleSummary.position, ClientAdminMoveRole in place of ClientAdminSaveRole.position), and
-	// added the moderation log and the bans; 49 made every envelope version 3, whose wraps name
-	// the key they are for under one tree root and which commits to its message key, as sealed
-	// room messages do since their version 2 (#85, F0: RoomKeyEnvelope and ServerVoiceKeyPayload
-	// carry wrapPosition and wrapPath), and added ServerSealRefused.
+	// added the moderation log and the bans; 48 added message reports (#267: ClientReportMessage to
+	// ServerMessageReportChanged, message_reports.odin); 49 made every envelope version 3, whose
+	// wraps name the key they are for under one tree root and which commits to its message key, as
+	// sealed room messages do since their version 2 (#85, F0: RoomKeyEnvelope and
+	// ServerVoiceKeyPayload carry wrapPosition and wrapPath), and added ServerSealRefused.
 	assert(
 		protocolVersion == 49,
 		fmt.tprintf("expected protocol version 49 for the named keys, got %d", protocolVersion),

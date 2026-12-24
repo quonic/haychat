@@ -2,7 +2,9 @@
 
 The client keeps its settings, its identity key, and its list of servers in one `config.json`
 per profile. The client writes it itself (Settings and Server settings); editing it by hand is
-rarely needed. How to use those screens is in the [user guide](user-guide.md).
+rarely needed. Close HayChat first: it reads the file only when it starts, and what you change in
+it while a client runs is lost at that client's next save. How to use those screens is in the
+[user guide](user-guide.md).
 
 ## Location
 
@@ -18,15 +20,97 @@ that loses it is a new account on every server, and its end-to-end encrypted mes
 read again (see [Backing up your keys](user-guide.md#backing-up-your-keys)).
 
 Older Linux clients wrote to a malformed path, `$HOME$XDG_CONFIG_HOME/haychat/config.json`
-(`$HOME$HOME/.config/haychat/config.json` with the default). Startup moves a config found there
-to the right place.
+(`$HOME$HOME/.config/haychat/config.json` with the default). When there is no config in the right
+place, startup copies one found there and leaves the old file as it is.
+
+### A config that cannot be read
+
+`config.json` is your account, so the client takes it whole or not at all (#298). When it is there
+but cannot all be read, the client does not start, writes nothing in the profile, and says which
+file, where in it, and which key is the problem, never its value:
+
+- **Not readable:** the file cannot be opened (its permissions, a disk error, a link to a disk that
+  is not mounted), or it is empty.
+- **Not a config:** it is not valid JSON (comments and trailing commas are accepted) or not an
+  object, a value has the wrong type or is a number that does not fit, a key is there twice in one
+  object, or there is a zero byte in it, which damage leaves and no text has. Save the file as
+  UTF-8 (with or without a byte order mark): one saved as UTF-16 ("Unicode" in some editors) is
+  refused too.
+- **Keys that are not right:** half of a key pair is missing, a key is not hex of the right length,
+  the halves of a pair do not belong together, or `encryption_key_signature` does not verify for
+  the identity and encryption keys next to it.
+
+Nor does the client start when it made new keys, for a new profile or one without encryption keys,
+and cannot save them, because the folder is read-only or the disk is full: an account made with keys
+that are only in memory would be lost when the client ends (`ConfigNotSaved` in place of
+`ConfigUnreadable` below, also when the folder itself cannot be made).
+
+The window shows this in an error dialog (and on stderr) and exits with code 1. `--headless` prints
+`{"event":"startup_failed","message":"…","failure":"ConfigUnreadable"}` and exits with code 1;
+`--ui-script` prints `{"ok":false,"cmd":"start","error":"…"}` and exits with code 1.
+
+Correct the file or put a copy of it back; the client writes it as one line, so the message has the
+column too. With a [key backup](#key-backups) you can also move the file away, start the client,
+which then makes a new profile, and restore the backup over that. When `encryption_key_signature`
+does not verify because you changed one of the keys yourself, delete that entry: the client signs
+the keys that are there at the next start.
+
+The client makes new keys only for a profile that has none: an identity key when there is no
+`config.json` or neither `private_key` nor `public_key` is in it, an encryption key when none of the
+`encryption_*` values but the time is in it. These are no errors either: entries this version does
+not know [are kept](#entries-this-version-does-not-know), settings out of their range are corrected
+as the table below says, and a profile of an older version is completed.
+
+### Entries this version does not know
+
+An entry with a name this version does not know has no effect: a newer HayChat wrote it, or the name
+is mistyped (`"server"` for `"servers"` gives a client without servers). It is not lost, though
+(#307). The client keeps such entries as they are, at the top level and in a server's block, and
+writes them back into the same object at every save, after its own. At start a `[Warning]` line
+names the first 20 of them, never their values, which may be secrets; a name with anything but
+letters, digits, `_` and `-`, or longer than 40 characters, is not printed either. Correct a
+mistyped name while no client runs. Entries in a `user_voice` entry are not kept, and neither is
+`friends`, which only the first versions used.
+
+Because kept entries are written back as they were, a file with single quotes, names without quotes
+or comments inside a value stays the lenient JSON that HayChat reads, and tools such as `jq` may
+refuse it. The spaces and comments between a name and its value are not kept.
+
+Restoring a [key backup](#key-backups) keeps them only when the backup is of the account the profile
+has already, those of a server only when both also pin the same key for it. For another account they
+are dropped: they may be keys of the old one. A backup never holds them.
+
+**A profile a newer HayChat has used.** For some changes keeping an entry is not enough, because an
+older client that does not act on it would do harm. So `config_version` says which version of the
+file the client that used the profile last writes, now 1. A client that finds a lower one, or none,
+writes its own when it starts. When it is higher than the client knows, the client does not start,
+whatever else is in the file, and leaves the file as it is: "this profile was used by a newer
+HayChat" (`ConfigNewer` in place of `ConfigUnreadable` above). Start the newer HayChat, or update
+the older one; do not lower the number by hand.
+
+For developers: `CONFIG_VERSION` in `client/config_unknown.odin` must be raised by a change that
+adds or alters
+
+- state that has to move on, or to be used, together with something an older client still does (a
+  ratchet, a list of the account's computers)
+- a secret of the account, which an older client would leave out of a key backup; it raises
+  `KEY_BACKUP_VERSION` (`client/key_backup.odin`) too, because a backup carries no unknown entries
+- the meaning or the type of an entry that is there already, or takes one away (an older client
+  makes a new key where it finds none)
+- an entry in a server's block that belongs to the server's key, unless it carries the pin it
+  belongs to: unknown entries stay when the address changes and the pin is cleared
+- something in `servers[].user_voice[]` that must not be lost
+
+It is not raised for a setting that an older client can leave alone. Once a client with a raised
+version has started on a profile, no older one does, so raising it is a breaking change.
 
 ## Keys
 
 | Key | Purpose |
 | --- | --- |
+| `config_version` | Which version of this file the client that used it last writes (now 1), not a setting. Missing in a file from before there was one; a lower or missing one is replaced at the next start, a negative one is [an error](#a-config-that-cannot-be-read). A client does not start on a higher one than it knows: see [Entries this version does not know](#entries-this-version-does-not-know) |
 | `display_name` | The nickname sent to every server that has no `servers[].display_name` of its own. A server's account belongs to the identity key: a new key gets an account under this name, and a new name renames that key's account (see [Display names](rooms-and-accounts.md#display-names)) |
-| `private_key`, `public_key` | The client's Ed25519 identity, generated on first start |
+| `private_key`, `public_key` | The client's Ed25519 identity in hex (64 characters each), generated on first start. A new one is made only when both are missing; one that is not valid is [an error](#a-config-that-cannot-be-read) |
 | `servers[]` | Configured servers: `id`, `name`, `short_name` (rail label), `host`, `port` |
 | `servers[].pinned_server_public_key`, `servers[].pinned_server_fingerprint` | The server identity pinned on first connect. Cleared when the server's address changes or by **Forget key** in Server settings; replaced by **Trust the new key** |
 | `servers[].display_name` | The display name used on this server only, set in Server settings. Default unset: the global `display_name`. Surrounding spaces are dropped when the config is read; a name of the wrong length is refused by the client like a bad global name ("Choose another name") |
@@ -34,8 +118,8 @@ to the right place.
 | `servers[].video_screen_restore_token` | The Wayland screen sharing portal's restore token from the last screen share on this server (#210): passed to the next share, so a desktop that supports it (ScreenCast portal version 4 or later) can share the same monitor or window again without asking. Every share replaces it with the new token the portal hands out (tokens are single use; a share that gets none clears it), and a cancelled share keeps it. Default unset: the portal's picker asks. A value longer than 256 characters or with anything but printable ASCII is ignored. Not used on X11 or Windows. Delete it to be asked again |
 | `servers[].user_voice[]` | Voice playback per user of this server, set in Server settings → Voice: `user_id` (the server's account ID), `volume` (linear, 0 to 2, i.e. 0 to 200 %; unset is 1) and `muted` (Mute for me: this client does not play that user). Only entries that differ from the default are written, at most 256 per server. When the config is read, entries without a valid `user_id` or equal to the default are dropped, volumes are clamped, and of repeated users the last entry wins. Local only: the server never learns about them |
 | `encryption_private_key`, `encryption_public_key` | This profile's X25519 encryption key pair in hex (64 characters each), generated on first start. The private half is a secret like `private_key` and is never printed. One key for every server |
-| `encryption_key_signature`, `encryption_key_created_at` | The identity key's Ed25519 signature (hex, 128 characters) over the encryption key bundle, and the bundle's creation time in Unix seconds. The client publishes the bundle to every server it signs in to. At start, a missing key, one that does not parse, a public key that is not the private key's, or a signature that does not verify against `public_key` (for example after the identity key was replaced) is replaced with a new key; other users then see "<name> set up encryption again". Since protocol 39 the signature covers a version 2 bundle (both keys and the ML-KEM-768 key, see `encryption_kem_seed`): a profile with a version 1 signature keeps its X25519 key and is signed again with a newer `encryption_key_created_at`, which other users accept with no notice |
-| `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start when missing or malformed, from which the client derives the key pair at every start. A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key means a new bundle that others accept with "<name> set up encryption again" |
+| `encryption_key_signature`, `encryption_key_created_at` | The identity key's Ed25519 signature (hex, 128 characters) over the encryption key bundle, and the bundle's creation time in Unix seconds. The client publishes the bundle to every server it signs in to. A key that is not valid, or a signature that does not verify against `public_key`, is [an error](#a-config-that-cannot-be-read), never replaced. To go on with the same encryption key after you replaced the identity key by hand, delete `encryption_key_signature`: the client signs again at the next start. To get a new encryption key, delete every `encryption_*` key; other users then see "<name> set up encryption again", and messages sealed to the old key do not open any more. Since protocol 39 the signature covers a version 2 bundle (both keys and the ML-KEM-768 key, see `encryption_kem_seed`): a profile with a version 1 signature keeps its X25519 key and is signed again with a newer `encryption_key_created_at`, which other users accept with no notice |
+| `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start for a profile without one, from which the client derives the key pair at every start. A malformed one, or one that `encryption_key_signature` does not cover, is [an error](#a-config-that-cannot-be-read). A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key means a new bundle that others accept with "<name> set up encryption again" |
 | `device_id` | This profile's voice device ID: 32 lowercase hex characters, random, generated on first start and sent with every voice join. The server compares it only when the client re-joins voice by itself after a reconnect, to tell this device's stale voice session (replaced) from another device's (left alone). Not a secret, but not logged either. A missing or malformed value is replaced with a new one at start, so deleting the key resets it. A profile directory copied to another machine keeps the same ID, and the two then count as one device for re-joins: delete `device_id` in the copy. Restoring a [key backup](#key-backups) always makes a new one |
 | `restored_key_stores` | Written only by restoring a [key backup](#key-backups), together with the restored keys: the name of the directory (`keys.import-<random>`) that holds the restored key stores until it has become `keys`. Not a setting. The next save after that leaves it out; do not add, change or delete it by hand |
 | `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default |
@@ -55,12 +139,15 @@ to the right place.
 | `video_camera_resolution` | The largest camera picture to capture: `"360p"` (640×360), `"480p"` (854×480, so a 4:3 camera's 640×480 fits) or `"720p"` (default, 1280×720). The camera's own mode nearest to it that does not exceed it is used where the camera has one (see [Camera](#camera)); the server's video caps always win |
 | `video_camera_fps` | The camera's frame rate: `15` or `30` (default). Another number reads as the nearer of the two |
 | `video_receive_cameras` | Whether the cameras of the voice room you are in play at once (#207, V5): `true` (default, left unset) receives every camera at the small size; `false` asks the server for no camera until you watch one. Screen shares always wait for **Watch** |
-| `remove_photo_details` | Whether PNG, JPEG, GIF and WebP pictures are uploaded without their location, time, camera and comments (#287; Settings → Files): `true` (default, left unset) or `false`. Read when a file is attached or tried again. If the config file cannot be read to its end, for example because of a value of the wrong type, it is `true`. See [Files](user-guide.md#files) in the user guide for what is removed and what stays |
+| `remove_photo_details` | Whether PNG, JPEG, GIF and WebP pictures are uploaded without their location, time, camera and comments (#287; Settings → Files): `true` (default, left unset) or `false`. Read when a file is attached or tried again. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `false` does not start the client. See [Files](user-guide.md#files) in the user guide for what is removed and what stays |
 | `register_url_handler` | `true` (default: the window registers this executable as the handler for `haychat://` links when it starts, unless it already is; see [`haychat://` links](#haychat-links)) or `false` (leave the handler as it is; `--register-url-handler` still registers) |
 
 Settings → Voice writes the voice keys only when they differ from the default, so a later change
 of a default reaches everyone who did not choose otherwise. When the config is read,
 out-of-range numbers are clamped and invalid strings fall back to the default.
+
+A `servers[].short_name` of more than 3 characters or 8 bytes is made again from `name` when the
+config is read.
 
 Video settings follow the same rule: defaults are left unset, an unknown `video_camera_resolution`
 reads as `"720p"` and a rate other than 15 or 30 as the nearer of the two.
@@ -83,7 +170,8 @@ and are not synced between devices.
 ## haychat:// Links
 
 `haychat://` links (protocol 25, plan D19) are handed from the process the link starts to a
-HayChat window that already runs through a file only the user can read: `link-handoff` in
+HayChat window that already runs, which comes to the front, through a file only the user can
+read: `link-handoff` in
 `$XDG_RUNTIME_DIR/haychat/` (or, without a runtime directory, the config directory; on Windows
 `%APPDATA%\haychat\`), created new with mode 0600 and deleted once read. The window records
 its process ID in `instance` there so the second process knows it runs. Only one window owns
@@ -150,7 +238,8 @@ asked for each time, and the passphrase is never stored.
   `encryption_key_created_at`, so no contact takes it for an old key served again. `device_id` is
   new. The voice, video and link handler keys of this computer stay, and so do
   `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
-  profiles pin to the same key.
+  profiles pin to the same key. Entries this version does not know stay only when the backup is of
+  the same account ([above](#entries-this-version-does-not-know)).
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that

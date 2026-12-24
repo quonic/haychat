@@ -512,8 +512,10 @@ testHeadlessVoiceFlushWritesTheFileSinkOut :: proc(t: ^testing.T) {
 
 	time.sleep(300 * time.Millisecond)
 	output := testHeadlessVoiceRun(&harness, &builder, "voice-flush")
+	// A Windows path's backslashes are escaped in JSON.
+	jsonPath, _ := strings.replace_all(path, `\`, `\\`, context.temp_allocator)
 	prefix := strings.concatenate(
-		{`{"ok":true,"cmd":"voice-flush","path":"`, path, `","bytes":`},
+		{`{"ok":true,"cmd":"voice-flush","path":"`, jsonPath, `","bytes":`},
 		context.temp_allocator,
 	)
 	testing.expectf(t, strings.has_prefix(output, prefix), "unexpected flush result %s", output)

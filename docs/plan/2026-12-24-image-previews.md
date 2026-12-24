@@ -1,7 +1,8 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
-> **Status (2026-12-24).** Design for #142, no code yet. Revised after two reviews and the
-> maintainer's answers: the decisions are in section 13, no question is open.
+> **Status (2026-12-24).** Design for #142. Package I1, the decoder on Linux, is written; what it
+> changed or decided is worked in below. The maintainer's decisions are in section 13. Still open
+> from I1: a run inside Flatpak and on an older kernel (section 14).
 > Protocol and migration numbers are placeholders: each package takes the next free number when
 > it merges.
 
@@ -189,6 +190,7 @@ through three versions, the last two after the reviews. The third does this:
    every crash: it took 80 ms and could have kept a copy of the picture.
 5. It sets hard limits: memory (below), 8 MB of stack, no new files, no children, no file writes.
 6. It sets `no_new_privs` and a seccomp filter: a list of the 11 system calls it may still make.
+   The filter counts for every thread of the process, in case a library started one.
    `read` works only on standard input and `write` only on standard output. `mmap` and `mprotect`
    work without executable memory, and `mmap` only with the flags an ordinary allocation uses
    (private, anonymous, fixed, no-reserve, stack), so not with `MAP_SHARED` or `MAP_GROWSDOWN`.
@@ -210,11 +212,16 @@ old one. With `EPERM` it gives up. Tested with glibc 2.43 and 2.41 and a filter 
 `clone3` and `faccessat2`: with `EPERM`, starting a thread, `faccessat` and `posix_spawn` all
 failed; with `ENOSYS` all three worked.
 
+**A call through the kernel's entry for 32-bit programs ends the process** (`SIGSYS`). Calls have
+other numbers there: the number of `munmap`, which is allowed, starts a program. So the filter
+looks at the kind of call before it looks at the number.
+
 What happened when the locked-down process tried to misbehave:
 
 | Attempt | Result |
 | --- | --- |
 | Open a file, open a socket, start a program, copy itself, signal a process, map executable memory, take a priority lock, write to standard error | `ENOSYS`; nothing happens |
+| Start a program through the entry for 32-bit programs | The kernel ends it |
 | Write to a bad address; index out of bounds | It ends; the client knows after 0.9 ms |
 | Allocate for ever | It ends at 248 MB |
 | Share 1 GB of memory (`MAP_SHARED`), map a stack that grows down | `ENOSYS`. Before the change: 949 MB in use under a limit of 256 MB |
@@ -229,9 +236,11 @@ failed. The first prototype hung for ever in three of these cases and let the pr
 the terminal, as the review found. I reproduced all four.
 
 The third version ran on Fedora 44 (glibc 2.43) inside rootless podman. The first one also worked
-on Debian 13 (glibc 2.41, libwebp 1.5) and inside Flatpak (Freedesktop runtime 26.08); I1 repeats
-that. The lock-down needs no user namespaces, which some distributions and
-Flatpak forbid. `seccomp()` needs Linux 3.17
+on Debian 13 (glibc 2.41, libwebp 1.5) and inside Flatpak (Freedesktop runtime 26.08). I1's program
+and its tests ran on Debian 12 and 13 and Ubuntu 22.04 and 26.04 (glibc 2.35 to 2.43). **It has not
+run inside Flatpak yet**: that is still open. The check below decides there as everywhere, so the
+worst case is file cards and a reason in Settings. The lock-down needs no user namespaces, which
+some distributions and Flatpak forbid. `seccomp()` needs Linux 3.17
 ([man page](https://man7.org/linux/man-pages/man2/seccomp.2.html)), and closing the inherited files
 needs glibc 2.34, which the release already asks for. I tried only kernel 7.3. Landlock is not
 needed: the filter already refuses every call that opens a file.
@@ -241,8 +250,11 @@ architecture there are no pictures until someone writes and tests its list, and 
 available on this kind of computer".
 
 **A check before the first picture.** One process locks itself down, tries to open a file and a
-socket, and decodes four tiny built-in pictures. If an attempt succeeds or a picture fails,
-pictures are off and Settings says why.
+socket, to write to standard error and to map executable memory, and decodes four tiny built-in
+pictures. Each attempt must fail with the filter's own error (`ENOSYS`); any other answer means
+that the kernel looked at the call. If an attempt gets through or a picture fails, pictures are off
+and Settings says why. A check that is not done in 5 s, on a computer that is starved for a moment,
+runs once more.
 
 ### The client's side of the pipe
 
@@ -256,7 +268,16 @@ The process may be under someone else's control, so the client treats its answer
 - **Why the kill cannot hit a stranger:** a process that has ended keeps its ID until it is
   collected, so the ID cannot belong to another program yet. This holds only as long as nothing
   else in the client collects "any child" (`waitpid(-1)`) or ignores `SIGCHLD`. Nothing does
-  today: Odin and SDL wait for their own processes. It becomes a rule in `client/AGENTS.md`.
+  today: Odin and SDL wait for their own processes. It is a rule in `client/AGENTS.md`. But a
+  program that ignores `SIGCHLD` passes that on to the ones it starts, and then the kernel collects
+  a decoder the moment it ends. So the client sets `SIGCHLD` back to its default before every start,
+  which its other child processes need as well. And it kills only after a look (`wait4` with
+  `WNOHANG`) has shown that the process is still its child; if it is not, nothing is killed and the
+  client's log says so. A file descriptor for the process (`pidfd`) would need neither, but
+  `posix_spawn` returns one only since glibc 2.39, HayChat supports 2.34, and `pidfd_open` right
+  after the start has the same gap.
+- **A failed preparation is a failed start.** Every step that sets up the new process is checked.
+  Without the two pipes in place the decoder would use the client's own input and output.
 - **Pipes are made close-on-exec** (`pipe2` with `O_CLOEXEC`). Otherwise a program that another
   thread starts at that moment would hold them open, and the end of the file would never arrive.
 - **One decode thread** serves all processes in one loop. It starts with the first picture and
@@ -288,7 +309,7 @@ program (`show`, `play` or `check`), because the limits must be set before anyth
 
 | Field | Width | Allowed | Otherwise |
 | --- | --- | --- | --- |
-| Magic number and version | u32 | Exactly ours | Failed |
+| Magic number and version | u32 | Exactly ours | Failed; with another version the check runs again (below) |
 | Result | u8 | Shown, failed, too large, not a picture | Failed |
 | Animated | u8 | 0 or 1 | Failed |
 | Real width and height, after the EXIF orientation | u16 each | 1 to 16,383 each | Failed |
@@ -298,14 +319,19 @@ program (`show`, `play` or `check`), because the limits must be set before anyth
 The buffer for the pixels is allocated after these checks. A process that was taken over can then
 only show a wrong picture. It cannot read a file, reach the network or see another message.
 
+**Another version** in the answer means that HayChat was updated while it runs, or that a picture
+took its decoder over and wants pictures turned off. So that picture counts as failed, the check
+runs again, and only the check decides: it has never seen a picture from anyone.
+
 **Pixels** are red, green, blue, alpha, 8 bits each, with the alpha not multiplied in: what SDL
 calls `RGBA32`. A picture is shrunk by averaging the area behind each pixel, with the alpha
 multiplied in while it averages, so that transparent edges get no dark rim.
 
 **An animation** (`play`) sends the answer once. Then every picture follows as its time in
-milliseconds (u16; under 20 counts as 100, as in browsers) and its pixels. The first picture simply
-follows the last one again; there is no sign for the restart. The deadline of 1 s for a picture
-runs only while the client waits for one, not while the process waits on a full pipe.
+milliseconds (u16; under 20 counts as 100, as in browsers) and its pixels. The decoder joins
+pictures shorter than 33 ms, one beat of section 7, and the client refuses a shorter time. The first
+picture simply follows the last one again; there is no sign for the restart. The deadline of 1 s for
+a picture runs only while the client waits for one, not while the process waits on a full pipe.
 
 **What it costs** (first prototype, started from a small program):
 
@@ -364,12 +390,16 @@ HayChat never falls back to decoding without the isolation. Linux may have pictu
 
 ### Details for package I1
 
-- **Where the code is.** `client/picture`: the header reader, the limits and the two blocks above;
-  the client and the decoder both use it. `picture-decoder/`: the program, with the decoders and
-  the lock-down.
-- **The header reader** also runs inside the client, for files the user picks (section 7) and for
-  #287. A failed bounds check would end the client there. So it never indexes the file directly:
-  one procedure returns the bytes at a place or "not there", and everything goes through it.
+- **Where the code is.** `client/picture`: the header reader, the limits and the two blocks above,
+  next to #287's cleaning; the client and the decoder both use it. `picture-decoder/`: the program,
+  with the decoders and the lock-down.
+- **The header reader** also runs inside the client, for files the user picks (section 7). A failed
+  bounds check would end the client there. So it never indexes the file directly: #287's `Reader`
+  returns the bytes at a place or "not there", and everything goes through it.
+- **One step through the parts of a file for each format** (`parts.odin`): JPEG segments, PNG chunks
+  and WebP chunks. The cleaning and the header reader both use it, so they cannot see different
+  parts in the same file.
+- **One rule for the turn** (`exif.odin`), below.
 - **Environment.** The decoder gets `LANG=C` and, if they are set, `LD_LIBRARY_PATH` and
   `HAYCHAT_WEBP_LIBRARY`. Nothing else.
 - **Process group.** The decoder gets its own, so that Ctrl-C and Ctrl-Z in the client's terminal
@@ -389,6 +419,23 @@ HayChat never falls back to decoding without the isolation. Linux may have pictu
 - **Failures** are remembered by server and blob ID. Only a crash or a passed deadline counts for
   the rule of three in section 4, not "too large" or "not a picture".
 
+**The turn (EXIF orientation).** The sender's client states the size as shown (section 7), the
+cleaning (#287) decides what stays in the file, and the decoder turns the picture. All three must
+get the same answer from the same bytes, so there is one rule and one procedure for it:
+
+- JPEG, PNG and WebP are turned, GIF never: it has no EXIF.
+- The first EXIF block that asks for a turn counts. Asking means: the orientation is in the first
+  directory, is one SHORT, and is 2 to 8. Everything else, such as a LONG, asks for nothing.
+- JPEG: only blocks (`APP1`) before the first scan.
+- PNG: only an `eXIf` chunk before the picture data (`IDAT`). The current PNG standard allows it
+  only there. A later one is ignored, and the picture is shown as it is stored.
+- WebP: an `EXIF` chunk anywhere in a file of the extended form (`VP8X`), also at the end, where the
+  format puts it. The flag in the file's header that announces it is not believed.
+- Nothing after a damaged part of the file counts.
+
+The cleaning writes what it keeps by the same rule. A test changes pictures at random and compares
+the size and the turn before and after the cleaning, and so does the fuzzer.
+
 ## 4. Limits (P5)
 
 | Limit | Value | Why |
@@ -396,7 +443,7 @@ HayChat never falls back to decoding without the isolation. Linux may have pictu
 | Automatic loading | 10 MB, fixed | Covers phone photos and most GIFs |
 | **Show picture** | 32 MB; above it there is only **Save…** | More than the server's usual 25 MiB, but an operator can raise that |
 | Width and height | 16,383 each | The most WebP can have |
-| Pixels, still picture | JPEG and lossy WebP 25 million; PNG, GIF and lossless WebP 16 million | 24 MP is what many phones and cameras take by default. The others need more memory for each pixel. |
+| Pixels, still picture | JPEG and lossy WebP 25 million; PNG, GIF, lossless WebP and JPEG with four colours (ink) 16 million; PNG and JPEG with more than 8 bits for each colour 9 million | 24 MP is what many phones and cameras take by default. The others need more memory for each pixel. A 4K screenshot with 16 bits has 8.3 million. |
 | Pixels, playing animation | 4 million | 1920×1080 is 2 million; larger ones show their first picture |
 | Time, still picture | 5 s for the whole exchange | Largest allowed: 0.4 s here; leaves room for a much slower PC |
 | Time, animation | 5 s to the first picture, 1 s for each further one | |
@@ -408,7 +455,7 @@ classes:
 
 | Class | For | Limit | Measured peak | At once |
 | --- | --- | --- | --- | --- |
-| Normal | One picture | 256 MB | 24 MP: JPEG 129 to 174, lossy WebP 169 MB; 16 MP: PNG 210, lossless WebP 153 MB | 2 |
+| Normal | One picture | 256 MB | With files of up to 32 MB. 25 MP: JPEG 200, lossy WebP 175 MB; 16 MP: PNG 186, lossless WebP 154, JPEG with four colours 198, GIF 141 MB; 9 MP: PNG with 16 bits 205 MB | 2 |
 | Playing | An animation, up to 4 MP | 96 MB | GIF: 4 to 41 MB (320×240 to 2000×2000) | 4 |
 
 So all decoders together can never take more than 2 × 256 + 4 × 96 MB, about **0.9 GB** (and the
@@ -418,7 +465,9 @@ some desktops (systemd-oomd) end all processes of an application at once, not a 
 
 **A picture over its limit shows "too large", with Save….** A 24 MP PNG needs more than the 256 MB,
 so PNG and lossless WebP stay at 16 MP; photos are hardly ever sent that way. A third class for up
-to 50 MP was in an earlier version and is left out to keep the first version small.
+to 50 MP was in an earlier version and is left out to keep the first version small. Odin's PNG
+decoder needs up to about 20 bytes for each pixel with 16 bits, so at 16 MP such a file would run
+out of memory and read "cannot be shown". Its limit of 9 MP makes that a clear "too large".
 
 The size is read from the file's header, by about 100 lines of our own, and checked **before** any
 decoder is called and before anything is allocated. That is what stops decompression bombs. If a
@@ -432,6 +481,7 @@ decoder then reports another size, the picture is refused.
 | 200 MB of zeros behind a 16×16 PNG | stb takes 201 MB | Refused |
 | SVG, BMP, TIFF, XCF or text under a picture's name | SDL3_image opens three of the five | Refused |
 | GIF with 100,000 pictures | – | First picture in 13 ms; the rest one at a time |
+| GIF of 1.6 MB, 1×1, with a picture of 65,535×65,535 | – | I1 draws only what falls on the canvas; before that it took 5 s of a core |
 
 Other cases:
 
@@ -443,7 +493,8 @@ Other cases:
 - **Cut-off files.** They cannot happen on the way, because the hash is checked first. A sender's
   file can be cut off already: a JPEG then shows what there is, a PNG or WebP is refused, a GIF
   shows its first picture.
-- **EXIF orientation** is applied, or phone photos lie on their side (P20).
+- **EXIF orientation** is applied, or phone photos lie on their side (P20). The rule is in
+  section 3, Details for package I1.
 - **Colour profiles** are ignored; every picture is treated as sRGB. Photos in a wider colour
   space (iPhone) look slightly paler than they should. A follow-up if someone minds.
 - **Transparency** (P16). A black drawing on a transparent background disappears on a dark window,
@@ -603,8 +654,9 @@ Without it, the row must grow when the picture arrives. Rows above the view do n
 but one in view does, and new memes arrive exactly there. So the reference to a file gets a width
 and a height.
 
-- **Which size:** the size as shown, after the EXIF orientation is applied. A phone photo stored
-  lying down but shown upright states the upright size.
+- **Which size:** the size as shown, after the EXIF orientation is applied, of the file as it is
+  sent (`readHeaderFrom` and `Header_shownSize` in `client/picture`). A phone photo stored lying
+  down but shown upright states the upright size.
 - **Valid:** both 0 (not known, not a picture) or both 1 to 65,535.
 - **Unencrypted messages:** two fields at the end of `AttachmentRef`, `width` and `height` (u16),
   covered by the sender's signature. This raises the protocol version.
@@ -802,7 +854,7 @@ rewrites the file's list of parts and keeps the orientation and the colour profi
 
 It is separate because it changes what the user *sends*, while everything here changes what they
 *see*. It needs nothing from this plan. Its reader of a file's parts and the size reader of
-section 7 are the same code, so whichever comes second uses the first one's.
+section 7 are the same code (`client/picture`, section 3).
 
 ## 9. Building and shipping (P22)
 
@@ -814,8 +866,8 @@ section 7 are the same code, so whichever comes second uses the first one's.
 
 - **The decoder program** is one more file next to the client in both archives. `./build.sh`,
   `build.ps1`, `deploy/release-artifacts.sh`, `dev.sh` and `check.sh` build it. One left over from
-  another version is noticed by the version in its answer: pictures are off, and Settings asks for
-  a restart.
+  another version is noticed by the version in its answer: the check runs again, pictures are off,
+  and Settings asks for a restart.
 - **Development image:** `libwebp` is in it already, as part of another package; it gets its own
   line in `dev/install-packages.sh`. New is `compiler-rt` (41 MB), which AddressSanitizer needs.
 - **No C code of our own.** libwebp's interface is small and stable, so Odin binds it directly, as
@@ -845,7 +897,13 @@ section 7 are the same code, so whichever comes second uses the first one's.
 - **A misbehaving process**, one test per row of the table: one byte and then nothing, a flood, a
   false size and a flood, never reading, ending in the middle of a 2 MB write. Each must end by
   the deadline, leave no process behind, and let the next picture show. One more: the decoder
-  starts with `SIGPIPE` not blocked, and with no file open but its three.
+  starts with `SIGPIPE` not blocked, and with no file open but its three, also when the client has
+  one that programs would inherit. And: the client was started with `SIGCHLD` ignored; the
+  decoder's process ID belongs to another program by now.
+- **Every protection by itself**: the limits, the process group, the closed `/proc` entry and the
+  rest are read back from the kernel for a decoder that has locked itself down, because most of them
+  stop what the filter stops as well. For I1 each one was taken out once, and a test failed each
+  time.
 - **Signatures**: a message with sizes still verifies after its file was removed by an admin, by
   the SQL helper and with a deleted message; sizes outside the range are refused by the router,
   and read as 0 and 0 in a sealed message.
@@ -870,9 +928,10 @@ section 7 are the same code, so whichever comes second uses the first one's.
 
 **Fuzzing** (decoding files with random changes, to find crashes) starts small: a fixed number of
 cases with a fixed seed in `check.sh`, on every pull request, with AddressSanitizer: 100,000 each
-for PNG (with the checksums put right again), JPEG, GIF and the header reader. In the prototype
-JPEG took 23 s, GIF 9 s and PNG about 3 s of one core on a busy computer, so well under a minute in
-all. The cases are the same everywhere, so this catches what we broke and not much else.
+for PNG (with the checksums put right again), JPEG, GIF and the header reader, which must find the
+same size and turn again after #287's cleaning. In the prototype JPEG took 23 s, GIF 9 s and PNG
+about 3 s of one core on a busy computer, so well under a minute in all. The cases are the same
+everywhere, so this catches what we broke and not much else.
 
 **Later, as a follow-up:** a nightly run on `main` with a random seed that is printed first, also
 over libwebp built with the sanitizer, and a release that waits for it. Until then the long run is
@@ -904,7 +963,7 @@ by hand, `dev/picture-fuzz.sh`, by whoever changes the Odin pin or a decoder.
 | P20 | **EXIF orientation is applied, colour profiles are ignored.** |
 | P21 | **Location and camera data is removed before sending, on by default:** #287, its own package. |
 | P22 | **System libwebp on Linux; on Windows our own pinned build, inside the decoder program.** Missing libwebp turns off only WebP. |
-| P23 | **All decoders together take at most about 0.9 GB**, in two classes with a hard limit each, on the address space. Still pictures: JPEG and lossy WebP up to 25 MP, the rest up to 16 MP. |
+| P23 | **All decoders together take at most about 0.9 GB**, in two classes with a hard limit each, on the address space. Still pictures: JPEG and lossy WebP up to 25 MP, the rest up to 16 MP, with more than 8 bits for each colour up to 9 MP. |
 | P24 | **In Public rooms of a server with open registration, a button.** Per room, **Always load pictures here** turns loading on; on the device, off at first. |
 | P25 | **A picture never looks like HayChat:** always a frame and a plate of another colour, and a bar of our own in the larger view. Pictures are decoded only in the chat and in the larger view. |
 | P26 | **The client trusts nothing the process does:** one deadline for the whole exchange, always kill and then collect, `SIGPIPE` blocked, every field checked. Failures count per sender, not per room. |
@@ -919,7 +978,7 @@ Each package can be reviewed and merged alone.
 | **I0** Windows trial | Section 3: which lock-down, imports, pipes, memory limit, folders, start cost. One working day at most; the result goes into this document. No product code. | Small | None by itself |
 | **I1** Decoder | `client/picture` and `picture-decoder/`: signatures, header reader, limits, orientation, GIF, libwebp, shrinking; the Linux lock-down and the client's side of the pipe; the check before the first picture; `--picture-check`; test files, fuzzing; the program in the Linux builds. Nothing is visible yet. | Large | High: the untrusted bytes |
 | **I2** Windows | The lock-down as I0 found it, its proof, libwebp for Windows, licences, `build.ps1`. If it cannot be proven, Windows keeps file cards. | Medium | High: untried |
-| **I3** Size in the message | Protocol, migration, v3 signatures, sealed keys, vectors, the router's check, tombstones. The header reader comes from I1 or #287. | Medium | Low |
+| **I3** Size in the message | Protocol, migration, v3 signatures, sealed keys, vectors, the router's check, tombstones. The header reader comes from I1. | Medium | Low |
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
 | **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, docs (D19), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
 | **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting. | Small to medium | Low: measured, and all of it exists as a prototype |
@@ -928,7 +987,7 @@ Each package can be reviewed and merged alone.
 | **#287** | Section 8, metadata. Can start now. | Medium | Medium: changes what users send |
 
 I0 and I1 can both start now and do not wait for each other. I2 needs both. I4 can run beside I1.
-I3 needs the header reader, from I1 or #287, whichever is first. I5 needs I1, I3 and I4, and I6
+I3 needs the header reader, from I1. I5 needs I1, I3 and I4, and I6
 follows it directly, because GIFs that do not move will be the first thing people miss. Testers on
 Linux see pictures after I5, on Windows when I2 is in as well.
 
@@ -989,11 +1048,15 @@ time.
 After the first round the PC was busy with other work (a load of 80 to 160 on 48 cores), so
 read its times as upper values. The percentages are processor time, which suffers less from that.
 
-**Not measured:** anything on Windows; Arch and older kernels; a slow PC (the limits assume four
-times slower); a real screen, whose refresh rate only lowers the number of redraws; playing
-animated WebP in the client. The GIFs were made by a script, with noise that is harder to decode
-than most memes. The comparison with Pillow uses pictures I generated plus PngSuite, not a large
-collection of real photos.
+**Measured for I1:** the memory of each kind of picture at its limit, with files close to 32 MB (at
+least 52 MB were left), and its tests on Debian 12 and 13 and Ubuntu 22.04 and 26.04.
+
+**Not measured:** anything on Windows; I1's program inside Flatpak (only the first prototype ran
+there); Arch, and older kernels, because a container uses the computer's own, 7.3; a slow PC (the
+limits assume four times slower); a real screen, whose refresh rate only lowers the number of
+redraws; playing animated WebP in the client. The GIFs were made by a script, with noise that is
+harder to decode than most memes. The comparison with Pillow uses pictures I generated plus
+PngSuite, not a large collection of real photos.
 
 **Sources:** [SDL_image README](https://github.com/libsdl-org/SDL_image/blob/main/README.md) ·
 [SDL_image advisories](https://github.com/libsdl-org/SDL_image/security/advisories) ·

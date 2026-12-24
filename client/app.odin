@@ -2,6 +2,7 @@ package client
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -59,6 +60,10 @@ main :: proc() {
 	if videoCaptureCheckRequested(os.args[1:]) {
 		os.exit(videoCaptureCheckMain(os.args[1:]))
 	}
+	// Shows what the picture decoder makes of files (picture_check.odin): no window, no server.
+	if pictureCheckRequested(os.args[1:]) {
+		os.exit(pictureCheckMain(os.args[1:]))
+	}
 	// Lists cameras and grabs frames from one (video_camera_probe.odin), no window.
 	if cameraProbeRequested(os.args[1:]) {
 		os.exit(cameraProbeMain(os.args[1:]))
@@ -105,6 +110,13 @@ appShowProfileLockedError :: proc() {
 	_ = SDL.ShowSimpleMessageBox({.ERROR}, "HayChat", message, nil)
 }
 
+// The GUI's answer to a config.json it cannot read all of (#298), next to loadConfig's stderr line.
+@(private = "file")
+appShowConfigError :: proc(err: ConfigError) {
+	message := strings.clone_to_cstring(ConfigError_dialogText(err), context.temp_allocator)
+	_ = SDL.ShowSimpleMessageBox({.ERROR}, "HayChat", message, nil)
+}
+
 AppOptions :: struct {
 	// Set by --ui-script: the loop runs one script step per iteration and ends with the script.
 	script:       ^UIScriptRunner,
@@ -116,6 +128,17 @@ AppOptions :: struct {
 }
 
 runApp :: proc(options: AppOptions = {}) -> bool {
+	// Before there is a window: with a config that cannot be read there will be none.
+	config, configErr := loadConfig()
+	defer Config_deinit(&config)
+	defer ConfigError_deinit(&configErr)
+	if configErr.kind != .None {
+		if options.script == nil {
+			appShowConfigError(configErr)
+		}
+		return false
+	}
+
 	_ = SDL.SetAppMetadata("HayChat", nil, "chat.haychat.client")
 	// The text input draws IME composition itself.
 	_ = SDL.SetHint(SDL.HINT_IME_IMPLEMENTED_UI, "composition")
@@ -183,7 +206,8 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 
 	// init returns at once: the network worker connects in the background and the first frame
 	// shows the connection status (or the first-run screen).
-	state := init(wakeProc, &wake)
+	state := init(config, wakeProc, &wake)
+	Config_deinit(&config) // the state has its own copy
 	// Deferred last so it runs first: the worker stops before the window and SDL go away.
 	defer State_deinit(&state)
 	// The haychat:// handler (#169), on its own thread; joined at exit, before State_deinit.
@@ -346,11 +370,16 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollKeyBackup(&state) {
 			redraw = true
 		}
-		// A link another process passed on shows its confirmation.
+		// A link another process passed on shows its confirmation, in front of the browser it was
+		// opened in.
 		if State_pollLinkHandoff(&state) {
 			redraw = true
+			if script == nil {
+				windowRaise(window)
+			}
 		}
 		if WindowRaiseWatch_poll(&raiseWatch) {
+			fmt.eprintln("[Info] Another start of HayChat on this profile asked for this window")
 			windowRaise(window)
 		}
 		// Encrypted voice (voice_e2ee.odin): timed rotations, epoch grace and key requests.

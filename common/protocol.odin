@@ -551,6 +551,13 @@ MessageType :: enum {
 	ServerAdminModerationLog, // ServerAdminModerationLogPayload: the page, newest first
 	ClientAdminListBans, // ClientAdminListBansPayload: BanMembers, asks for the bans
 	ServerAdminBans, // ServerAdminBansPayload: the answer, to the asking session
+	// Protocol 48 (#267, message_reports.odin): reporting a message to those who moderate.
+	ClientReportMessage, // ClientReportMessagePayload: a reader reports a message
+	ServerMessageReportResult, // ServerMessageReportResultPayload: the answer, to that session
+	ClientListMessageReports, // ClientListMessageReportsPayload: a handler asks for a page
+	ServerMessageReports, // ServerMessageReportsPayload: the page, or the open count alone
+	ClientCloseMessageReport, // ClientCloseMessageReportPayload: a handler closes a report
+	ServerMessageReportChanged, // ServerMessageReportChangedPayload: to the report's handlers
 	// Protocol 49 (#85, forward secrecy design 7.1): an envelope sealed to a key its account no
 	// longer has.
 	ServerSealRefused, // ServerSealRefusedPayload: to the session that sent it
@@ -1578,7 +1585,8 @@ ServerVoiceKeyRequestPayload :: struct {
 // never empty) are the accounts whose keys are outdated, the sender's own included when it is.
 //
 // The client fetches their bundles, which it checks against its pins as always, and seals again:
-// at most SEAL_TRIES_MAX tries for each message, edit and chain. Voice keys are never refused like
+// at most SEAL_TRIES_MAX tries for each message and edit, and for each account in a chain, which
+// then goes out without it (never without the sender's own). Voice keys are never refused like
 // this: the router keeps them in memory and does not know the accounts' keys.
 ServerSealRefusedPayload :: struct {
 	clientMessageId: ClientMessageID,
@@ -1609,7 +1617,8 @@ sealRefusedPayloadIsValid :: proc(payload: ServerSealRefusedPayload) -> bool {
 	return namesMessage != namesChain
 }
 
-// How often a client seals one message, edit or chain, the first time included.
+// How often a client seals one message or edit, or a chain for one account that the server keeps
+// naming, the first time included.
 SEAL_TRIES_MAX :: 3
 
 VOICE_KEY_OUT_OF_DATE_MESSAGE :: "Voice key is out of date"
@@ -2659,6 +2668,11 @@ DatabaseQueryRequest :: union {
 	DatabaseAttachmentRequest,
 	// Message edits and deletes (protocol 30, common/message_edits.odin).
 	DatabaseMessageChangeRequest,
+	// Protocol 48 (#267, common/message_reports.odin).
+	DatabaseReportMessageRequest,
+	DatabaseListMessageReportsRequest,
+	DatabaseCloseMessageReportRequest,
+	DatabaseSweepMessageReportsRequest,
 	// Protocol 34 (#78): a rejected key envelope.
 	DatabaseRejectRoomKeyEnvelopeRequest,
 	// Member log repair (protocol 35, common/room_log_repair.odin).
@@ -3002,6 +3016,11 @@ DatabaseQueryResult :: union {
 	DatabaseAccountChangesResult,
 	DatabaseAttachmentResult,
 	DatabaseMessageChangeResult,
+	// Protocol 48 (#267, common/message_reports.odin).
+	DatabaseReportMessageResult,
+	DatabaseListMessageReportsResult,
+	DatabaseCloseMessageReportResult,
+	DatabaseSweepMessageReportsResult,
 	DatabaseRejectRoomKeyEnvelopeResult,
 	DatabaseRoomLogRepairResult,
 	DatabaseModerationResult,

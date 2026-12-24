@@ -83,7 +83,10 @@ DATABASE_SERVER_PERMISSIONS_CLOSE_SQL :: ")"
 // do. Its requests may still wait in the database queue when the ban goes through, and its roles
 // stay with it. Built as OPEN + the account ID expression + CLOSE.
 //
-// Every fragment about a requester below and in database_room_permissions.odin goes through it.
+// Every fragment about a requester below and in database_room_permissions.odin goes through it, and
+// so does the requester of a statement that asks for no permission (a direct message, a read
+// marker, a key): each compares with it where it looks for the room's membership or the other
+// account, so that a NULL finds neither and the statement refuses as it does for a stranger.
 // DATABASE_SERVER_PERMISSIONS_* and DATABASE_ACCOUNT_RANK_* do not: they also say what a target
 // holds, which a ban does not change (its rank still protects it from an unban by someone below).
 DATABASE_ACTING_ACCOUNT_OPEN_SQL ::

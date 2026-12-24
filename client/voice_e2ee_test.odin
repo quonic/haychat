@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -901,6 +902,97 @@ testVoiceKeysRotateForAParticipantsNewKey :: proc(t: ^testing.T) {
 		) == testOwnEncryptionKeyID(bob),
 		"expected one rotation after it",
 	)
+}
+
+// A good voice key of alice's in an older envelope version is refused for good: nobody stores voice
+// keys, so it was made now, by a client that could give each listener another key.
+@(test)
+testVoiceKeysInOlderEnvelopesAreRefused :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	voiceKeyTestBegin()
+	defer voiceKeyTestEnd()
+	defer free_all(context.temp_allocator)
+	trio := voiceKeyTestTrio()
+	defer voiceKeyTestTrioDeinit(&trio)
+	alice, bob := &trio.alice, &trio.bob
+	voiceKeyTestJoin(bob, VOICE_KEY_TEST_ALICE, VOICE_KEY_TEST_BOB)
+	A :: VOICE_KEY_TEST_ALICE
+	createdAt := VOICE_KEY_TEST_NOW_MS / 1000
+	aliceKey, _ := common.identityPrivateKeyFromHex(alice.config.private_key)
+	alicePublic, _ := common.identityPublicKeyFromPrivateKey(aliceKey)
+	bobPair, _, _ := Config_encryptionKey(bob.config)
+	defer common.EncryptionKeyPair_wipe(&bobPair)
+	bobKEM, _ := Config_kemEncapsulationKey(bob.config)
+	bobOwnKEM, _ := Config_kemDecapsulationKey(bob.config)
+	recipients := [1]common.EnvelopeRecipient{{VOICE_KEY_TEST_BOB, bobPair.publicKey, bobKEM}}
+
+	good: VoiceKeyTestSent
+	for version, index in ([2]u8 {
+			common.SEALED_ENVELOPE_VERSION,
+			common.SEALED_ENVELOPE_V2_VERSION,
+		}) {
+		sent := voiceKeyTestCraft(&trio, alice, A, 2, 1, u32(index), createdAt, bob)
+		aad := common.makeVoiceKeyAAD(
+			{
+				serverIdentityPublicKey = trio.serverKey,
+				roomID = VOICE_KEY_TEST_ROOM,
+				epoch = 2,
+				senderUserID = A,
+				voiceSessionID = sent.request.voiceSessionID,
+				generation = sent.request.generation,
+				createdAtUnix = createdAt,
+			},
+		)
+		// The same plaintext in the older format, signed by alice.
+		plainBuffer: [common.SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
+		plaintext, openErr := common.openEnvelope(
+			sent.request.envelope,
+			.VoiceKey,
+			aad[:],
+			alicePublic,
+			VOICE_KEY_TEST_BOB,
+			bobPair,
+			plainBuffer[:],
+			ownKEMKey = bobOwnKEM,
+		)
+		assert(openErr == .None, fmt.tprintf("expected the good key to open, got %v", openErr))
+		seal := common.sealEnvelopeV2
+		if version == common.SEALED_ENVELOPE_VERSION {
+			seal = common.sealEnvelope
+		}
+		older := make([]u8, common.SEALED_ENVELOPE_CORE_MAX_BYTES, context.temp_allocator)
+		n, sealErr := seal(.VoiceKey, aad[:], plaintext, recipients[:], aliceKey, older)
+		assert(sealErr == .None && older[0] == version, fmt.tprintf("version %d", version))
+		event := ClientTransportRuntimeEvent {
+			kind = .VoiceKeyReceived,
+			serverID = VOICE_KEY_TEST_SERVER,
+			roomID = VOICE_KEY_TEST_ROOM,
+			voiceKey = common.ServerVoiceKeyPayload {
+				roomId = VOICE_KEY_TEST_ROOM,
+				senderId = A,
+				epoch = 2,
+				voiceSessionId = sent.request.voiceSessionID,
+				generation = sent.request.generation,
+				createdAt = createdAt,
+				envelope = slice.clone(older[:n]),
+			},
+		}
+		voiceKeyTestApply(bob, &event)
+		note, _ := voiceKeyTestLastNote(bob, .Refused)
+		assert(
+			note.refusal == .Failed && note.error == .UnsupportedVersion,
+			fmt.tprintf("expected version %d refused, got %v", version, note),
+		)
+		_, found := voiceKeyTestEngineKeys(bob, A)
+		assert(!found, "expected no key in the engine")
+		good = sent
+	}
+	// The version 3 envelope around the same bytes is taken.
+	voiceKeyTestDeliver(bob, good)
+	keys, accepted := voiceKeyTestEngineKeys(bob, A)
+	assert(accepted && keys.current.generation == 1, "expected the version 3 key in the engine")
 }
 
 // A voice key sealed to a key bob does not have: he asks alice once more, not once for every such

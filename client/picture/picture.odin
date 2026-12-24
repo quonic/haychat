@@ -1,8 +1,12 @@
 package picture
 
 // Reads the parts a picture file is made of, for PNG, JPEG, GIF and WebP, without decoding it.
-// clean.odin uses it to leave out what a photo says about where, when and with what it was
-// taken (#287). The package knows no HayChat types.
+//   - clean.odin leaves out what a photo says about where, when and with what it was taken (#287).
+//   - header.odin reads a picture's size and how it is turned (#142).
+//   - parts.odin has the steps from one part of a file to the next, which both of them take, and
+//     exif.odin the one rule for how a picture is turned.
+//   - blocks.odin is what the client and the picture decoder say to each other, and the limits.
+// Like client/ui, this package must not import HayChat types.
 //
 // The files are chosen by the user but can come from anywhere, so nothing in them is trusted:
 //   - No code indexes a file. Reader_bytes returns the bytes at a place, or that they are not
@@ -13,13 +17,15 @@ package picture
 
 import "core:bytes"
 
+// The numbers are on the pipe to the picture decoder (blocks.odin).
 Format :: enum u8 {
-	None,
-	PNG,
-	JPEG,
-	GIF,
-	WebP,
+	None = 0,
+	PNG  = 1,
+	JPEG = 2,
+	GIF  = 3,
+	WebP = 4,
 }
+Formats :: distinct bit_set[Format;u8]
 
 // How many of a file's first bytes formatOf needs to know every format.
 SIGNATURE_BYTES :: 12
@@ -83,6 +89,12 @@ Reader_init :: proc(reader: ^Reader, source: Source, allocator := context.alloca
 	}
 }
 
+// A reader of a file that is in memory already: the file is the window. Nothing to free.
+@(private)
+readerOfBytes :: proc(file: []u8) -> Reader {
+	return Reader{source = {size = u64(len(file))}, window = file, length = len(file)}
+}
+
 @(private)
 Reader_deinit :: proc(reader: ^Reader, allocator := context.allocator) {
 	delete(reader.window, allocator)
@@ -135,6 +147,16 @@ bigU16 :: proc(data: []u8) -> u16 {
 @(private)
 bigU32 :: proc(data: []u8) -> u32 {
 	return u32(data[0]) << 24 | u32(data[1]) << 16 | u32(data[2]) << 8 | u32(data[3])
+}
+
+@(private)
+littleU16 :: proc(data: []u8) -> u16 {
+	return u16(data[1]) << 8 | u16(data[0])
+}
+
+@(private)
+littleU24 :: proc(data: []u8) -> u32 {
+	return u32(data[2]) << 16 | u32(data[1]) << 8 | u32(data[0])
 }
 
 @(private)

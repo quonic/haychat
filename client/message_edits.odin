@@ -506,7 +506,6 @@ messageDeleteCheck :: proc(
 
 // The identity a room member's edits and deletes are checked against: this profile's own, the
 // pin, or (an encrypted room) the key the verified member log names.
-@(private = "file")
 State_messageSenderIdentity :: proc(
 	state: ^State,
 	serverID, roomID, senderID: int,

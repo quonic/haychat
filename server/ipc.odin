@@ -418,6 +418,12 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	case common.DatabaseMessageChangeRequest:
 		request := r
 		common.DatabaseMessageChangeRequest_deinit(&request)
+	case common.DatabaseReportMessageRequest:
+		request := r
+		common.DatabaseReportMessageRequest_deinit(&request)
+	case common.DatabaseCloseMessageReportRequest:
+		request := r
+		common.DatabaseCloseMessageReportRequest_deinit(&request)
 	case common.DatabaseRestrictedChangesRequest:
 		delete(r.userIds)
 		delete(r.restrictedUserIds)
@@ -425,7 +431,9 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 		delete(r.userIds)
 		delete(r.roleIds)
 		delete(r.bannedUserIds)
-	case common.DatabaseRegistrationModeRequest,
+	case common.DatabaseListMessageReportsRequest,
+	     common.DatabaseSweepMessageReportsRequest,
+	     common.DatabaseRegistrationModeRequest,
 	     common.DatabaseRestrictedUsersRequest,
 	     common.DatabaseKnownAccountsRequest,
 	     common.DatabaseModerationRequest,
@@ -596,6 +604,16 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 	case common.DatabaseMessageChangeResult:
 		result := r
 		common.DatabaseMessageChangeResult_deinit(&result)
+	case common.DatabaseReportMessageResult:
+		result := r
+		common.DatabaseReportMessageResult_deinit(&result)
+	case common.DatabaseListMessageReportsResult:
+		result := r
+		common.DatabaseListMessageReportsResult_deinit(&result)
+	case common.DatabaseCloseMessageReportResult:
+		result := r
+		common.DatabaseCloseMessageReportResult_deinit(&result)
+	case common.DatabaseSweepMessageReportsResult:
 	case common.DatabaseRoomLogRepairResult:
 		result := r
 		common.DatabaseRoomLogRepairResult_deinit(&result)

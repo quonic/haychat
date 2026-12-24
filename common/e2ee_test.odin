@@ -451,7 +451,6 @@ testOpenAsBob :: proc(data: []u8, fields: DirectMessageAADFields) -> E2EEError {
 
 // Replaces data's trailing envelope signature with signer's signature over aad and the rest, as
 // a sender who tampers with their own envelope could. Exercises the layers under the signature.
-@(private = "file")
 testResign :: proc(data: []u8, domain: string, aad: []u8, signer: IdentityPrivateKeyBytes) {
 	builder := strings.builder_make(context.temp_allocator)
 	strings.write_string(&builder, domain)
@@ -3337,37 +3336,129 @@ testSealVectorVoiceKey :: proc(dst: []u8) -> []u8 {
 	return dst[:n]
 }
 
+// alice's envelope around plaintext under the voice key AAD, as version 3, whatever kind and
+// plaintext the test needs.
+@(private = "file")
+testSealRawVoiceKey :: proc(
+	kind: EnvelopeKind,
+	plaintext: []u8,
+	recipients: []EnvelopeRecipient,
+	dst: []u8,
+) -> []u8 {
+	aad := makeVoiceKeyAAD(testVoiceKeyFields())
+	n, err := sealEnvelopeV3(
+		kind,
+		aad[:],
+		plaintext,
+		recipients,
+		testUser("alice", TEST_ALICE_ID).privateKey,
+		dst,
+	)
+	assert(err == .None, fmt.tprintf("expected the raw envelope to seal, got %v", err))
+	return dst[:n]
+}
+
+// Opens a whole voice key envelope as userID with name's keys, against alice's pin.
+@(private = "file")
+testOpenVoiceKeyAs :: proc(
+	data: []u8,
+	fields: VoiceKeyAADFields,
+	name: string,
+	userID: int,
+) -> (
+	VoiceKey,
+	E2EEError,
+) {
+	return openVoiceKey(
+		data,
+		fields,
+		testUser("alice", TEST_ALICE_ID).publicKey,
+		userID,
+		testEncryptionKeyPair(name),
+		ownKEMKey = &testKEMKey(name).decapsulation,
+	)
+}
+
+// The vector pins the AAD and the plaintext, which no envelope version changed. It is a version 1
+// envelope, which openEnvelope still reads and openVoiceKey refuses.
 @(test)
 testVoiceKeyVectorAndRoundTrip :: proc(t: ^testing.T) {
 	_ = t
 	alice := testUser("alice", TEST_ALICE_ID)
 	bob := testUser("bob", TEST_BOB_ID)
 	fields := testVoiceKeyFields()
-	buffer: [SEALED_ENVELOPE_V1_MAX_BYTES]u8
-	vector := testSealVectorVoiceKey(buffer[:])
+	oldBuffer: [SEALED_ENVELOPE_V1_MAX_BYTES]u8
+	vector := testSealVectorVoiceKey(oldBuffer[:])
 	assert(testHexEqual(vector, KAT_VOICE_KEY_ENVELOPE), "expected the voice key vector bytes")
 	kat: [SEALED_ENVELOPE_V1_MAX_BYTES]u8
 	katBytes := testHex(KAT_VOICE_KEY_ENVELOPE, kat[:])
+	aad := makeVoiceKeyAAD(fields)
+	plaintext := testVoiceKeyPlaintext(fields, testVoiceKey())
+	openedBuffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
+	read, readErr := openEnvelope(
+		katBytes,
+		.VoiceKey,
+		aad[:],
+		alice.publicKey,
+		TEST_BOB_ID,
+		testEncryptionKeyPair("bob"),
+		openedBuffer[:],
+	)
+	assert(
+		readErr == .None && string(read) == string(plaintext[:]),
+		fmt.tprintf("expected the vector's plaintext, got %v", readErr),
+	)
 
-	// Both recipients open it with alice's pin; the server's check accepts it.
+	// A voice key is never stored, so one in an older format was made now: refused, however good.
+	_, err := testOpenVoiceKeyAs(katBytes, fields, "bob", TEST_BOB_ID)
+	assert(err == .UnsupportedVersion, fmt.tprintf("version 1: got %v", err))
+	recipients := [2]EnvelopeRecipient {
+		testRecipient("bob", TEST_BOB_ID),
+		testRecipient("carol", TEST_CAROL_ID),
+	}
+	buffer: [SEALED_ENVELOPE_CORE_MAX_BYTES]u8
+	n, sealErr := sealEnvelopeV2(
+		.VoiceKey,
+		aad[:],
+		plaintext[:],
+		recipients[:],
+		alice.privateKey,
+		buffer[:],
+	)
+	assert(sealErr == .None, fmt.tprintf("expected version 2 to seal, got %v", sealErr))
+	_, readErr = openEnvelope(
+		buffer[:n],
+		.VoiceKey,
+		aad[:],
+		alice.publicKey,
+		TEST_BOB_ID,
+		testEncryptionKeyPair("bob"),
+		openedBuffer[:],
+		ownKEMKey = &testKEMKey("bob").decapsulation,
+	)
+	assert(readErr == .None, fmt.tprintf("expected a good version 2 envelope, got %v", readErr))
+	_, err = testOpenVoiceKeyAs(buffer[:n], fields, "bob", TEST_BOB_ID)
+	assert(err == .UnsupportedVersion, fmt.tprintf("version 2: got %v", err))
+
+	// Both recipients open today's with alice's pin; the server's check accepts it.
+	voiceKey, keyOK := generateVoiceKey()
+	assert(keyOK, "expected a random voice key")
+	n, sealErr = sealVoiceKey(fields, voiceKey, recipients[:], alice.privateKey, buffer[:])
+	assert(sealErr == .None, fmt.tprintf("expected the voice key to seal, got %v", sealErr))
+	sealed := buffer[:n]
+	assert(sealed[0] == SEALED_ENVELOPE_V3_VERSION, "expected a version 3 voice key")
+	key: VoiceKey
 	for recipient in ([2]struct {
 			id:   int,
 			name: string,
 		}{{TEST_BOB_ID, "bob"}, {TEST_CAROL_ID, "carol"}}) {
-		key, err := openVoiceKey(
-			katBytes,
-			fields,
-			alice.publicKey,
-			recipient.id,
-			testEncryptionKeyPair(recipient.name),
-		)
+		key, err = testOpenVoiceKeyAs(sealed, fields, recipient.name, recipient.id)
 		assert(
-			err == .None,
+			err == .None && key == voiceKey,
 			fmt.tprintf("expected %s to open the voice key, got %v", recipient.name, err),
 		)
-		assert(key == testVoiceKey(), fmt.tprintf("expected %s's voice key", recipient.name))
 	}
-	decoded, decodeErr := decodeSealedEnvelope(katBytes)
+	decoded, decodeErr := checkEnvelopeV3Structure(sealed)
 	assert(decodeErr == .None && decoded.kind == .VoiceKey, "expected a VoiceKey envelope")
 	assert(
 		verifyVoiceKeyEnvelope(decoded, fields, alice.publicKey) == .None,
@@ -3375,15 +3466,19 @@ testVoiceKeyVectorAndRoundTrip :: proc(t: ^testing.T) {
 	)
 
 	// A member without a wrap, and a wrong pin, which fails before any key material is used.
-	bobKeys := testEncryptionKeyPair("bob")
-	daveKeys := testEncryptionKeyPair("dave")
-	_, err := openVoiceKey(katBytes, fields, alice.publicKey, TEST_DAVE_ID, daveKeys)
+	_, err = testOpenVoiceKeyAs(sealed, fields, "dave", TEST_DAVE_ID)
 	assert(err == .NoWrapForRecipient, fmt.tprintf("expected no wrap for dave, got %v", err))
-	_, err = openVoiceKey(katBytes, fields, bob.publicKey, TEST_BOB_ID, bobKeys)
+	_, err = openVoiceKey(
+		sealed,
+		fields,
+		bob.publicKey,
+		TEST_BOB_ID,
+		testEncryptionKeyPair("bob"),
+		ownKEMKey = &testKEMKey("bob").decapsulation,
+	)
 	assert(err == .BadSignature, fmt.tprintf("expected the wrong pin to fail, got %v", err))
-	carolKeys := testEncryptionKeyPair("carol")
-	_, err = openVoiceKey(katBytes, fields, alice.publicKey, TEST_BOB_ID, carolKeys)
-	assert(err == .BadWrap, fmt.tprintf("expected carol's key to fail bob's wrap, got %v", err))
+	_, err = testOpenVoiceKeyAs(sealed, fields, "carol", TEST_BOB_ID)
+	assert(err == .UnknownWrapKey, fmt.tprintf("expected bob's wrap to name his key, got %v", err))
 
 	// Every AAD field is bound: a change to any of them fails the signature.
 	tampered: [7]VoiceKeyAADFields
@@ -3398,7 +3493,7 @@ testVoiceKeyVectorAndRoundTrip :: proc(t: ^testing.T) {
 	tampered[5].generation += 1
 	tampered[6].createdAtUnix += 1
 	for field, index in tampered {
-		_, err = openVoiceKey(katBytes, field, alice.publicKey, TEST_BOB_ID, bobKeys)
+		_, err = testOpenVoiceKeyAs(sealed, field, "bob", TEST_BOB_ID)
 		assert(err == .BadSignature, fmt.tprintf("AAD field %d: BadSignature: %v", index, err))
 		assert(
 			verifyVoiceKeyEnvelope(decoded, field, alice.publicKey) == .BadSignature,
@@ -3407,58 +3502,36 @@ testVoiceKeyVectorAndRoundTrip :: proc(t: ^testing.T) {
 	}
 
 	// The kind byte and the signature are covered by the signature.
-	copied: [SEALED_ENVELOPE_V1_MAX_BYTES]u8
-	data := copied[:len(katBytes)]
-	copy(data, katBytes)
+	copied: [SEALED_ENVELOPE_CORE_MAX_BYTES]u8
+	data := copied[:len(sealed)]
+	copy(data, sealed)
 	data[1] = u8(EnvelopeKind.SenderKey)
-	_, err = openVoiceKey(data, fields, alice.publicKey, TEST_BOB_ID, bobKeys)
+	_, err = testOpenVoiceKeyAs(data, fields, "bob", TEST_BOB_ID)
 	assert(err == .BadSignature, fmt.tprintf("expected a changed kind to fail, got %v", err))
-	copy(data, katBytes)
-	data[len(data) - 1] ~= 1
-	_, err = openVoiceKey(data, fields, alice.publicKey, TEST_BOB_ID, bobKeys)
+	copy(data, sealed)
+	data[len(decoded.core) - 1] ~= 1
+	_, err = testOpenVoiceKeyAs(data, fields, "bob", TEST_BOB_ID)
 	assert(err == .BadSignature, fmt.tprintf("expected a changed signature to fail, got %v", err))
-
-	// A fresh key through the public procedure.
-	key, keyOK := generateVoiceKey()
-	assert(keyOK, "expected a random voice key")
-	recipients := [1]EnvelopeRecipient{testRecipient("bob", TEST_BOB_ID)}
-	n, sealErr := sealVoiceKey(fields, key, recipients[:], alice.privateKey, buffer[:])
-	assert(sealErr == .None, fmt.tprintf("expected the voice key to seal, got %v", sealErr))
-	assert(buffer[0] == SEALED_ENVELOPE_V3_VERSION, "expected a version 3 voice key")
-	opened, openErr := openVoiceKey(
-		buffer[:n],
-		fields,
-		alice.publicKey,
-		TEST_BOB_ID,
-		bobKeys,
-		ownKEMKey = &testKEMKey("bob").decapsulation,
-	)
-	assert(openErr == .None && opened == key, fmt.tprintf("expected the round trip: %v", openErr))
 }
 
 @(test)
 testVoiceKeyRefusesWhatItMustNot :: proc(t: ^testing.T) {
 	_ = t
 	alice := testUser("alice", TEST_ALICE_ID)
-	bobKeys := testEncryptionKeyPair("bob")
 	fields := testVoiceKeyFields()
-	buffer: [SEALED_ENVELOPE_V1_MAX_BYTES]u8
-	bobOnly := [1]EnvelopeRecipient{{TEST_BOB_ID, bobKeys.publicKey, nil}}
+	buffer: [SEALED_ENVELOPE_CORE_MAX_BYTES]u8
+	bobOnly := [1]EnvelopeRecipient{testRecipient("bob", TEST_BOB_ID)}
 
 	// The speaker never wraps its own key, and the server refuses an envelope that does.
 	withSender := [2]EnvelopeRecipient {
-		{TEST_BOB_ID, bobKeys.publicKey, nil},
-		{TEST_ALICE_ID, testEncryptionKeyPair("alice").publicKey, nil},
+		testRecipient("bob", TEST_BOB_ID),
+		testRecipient("alice", TEST_ALICE_ID),
 	}
 	_, err := sealVoiceKey(fields, testVoiceKey(), withSender[:], alice.privateKey, buffer[:])
 	assert(err == .WrongRecipients, fmt.tprintf("expected the sender's wrap refused: %v", err))
 	plaintext := testVoiceKeyPlaintext(fields, testVoiceKey())
-	aad := makeVoiceKeyAAD(fields)
-	n: int
-	signer := alice.privateKey
-	n, err = sealEnvelope(.VoiceKey, aad[:], plaintext[:], withSender[:], signer, buffer[:])
-	assert(err == .None, "expected the raw envelope to seal")
-	decoded, decodeErr := decodeSealedEnvelope(buffer[:n])
+	sealed := testSealRawVoiceKey(.VoiceKey, plaintext[:], withSender[:], buffer[:])
+	decoded, decodeErr := checkEnvelopeV3Structure(sealed)
 	assert(decodeErr == .None, "expected the raw envelope to decode")
 	assert(
 		verifyVoiceKeyEnvelope(decoded, fields, alice.publicKey) == .WrongRecipients,
@@ -3466,9 +3539,8 @@ testVoiceKeyRefusesWhatItMustNot :: proc(t: ^testing.T) {
 	)
 
 	// Another kind under the voice key AAD.
-	n, err = sealEnvelope(.SenderKey, aad[:], plaintext[:], bobOnly[:], alice.privateKey, buffer[:])
-	assert(err == .None, "expected the SenderKey envelope to seal")
-	_, err = openVoiceKey(buffer[:n], fields, alice.publicKey, TEST_BOB_ID, bobKeys)
+	sealed = testSealRawVoiceKey(.SenderKey, plaintext[:], bobOnly[:], buffer[:])
+	_, err = testOpenVoiceKeyAs(sealed, fields, "bob", TEST_BOB_ID)
 	assert(err == .WrongKind, fmt.tprintf("expected WrongKind, got %v", err))
 
 	// A plaintext that does not repeat the AAD's fields, correctly signed by the sender.
@@ -3483,9 +3555,8 @@ testVoiceKeyRefusesWhatItMustNot :: proc(t: ^testing.T) {
 	mismatched[4].createdAtUnix -= 1
 	for other, index in mismatched {
 		otherPlaintext := testVoiceKeyPlaintext(other, testVoiceKey())
-		n, err = sealEnvelope(.VoiceKey, aad[:], otherPlaintext[:], bobOnly[:], signer, buffer[:])
-		assert(err == .None, "expected the mismatched envelope to seal")
-		_, err = openVoiceKey(buffer[:n], fields, alice.publicKey, TEST_BOB_ID, bobKeys)
+		sealed = testSealRawVoiceKey(.VoiceKey, otherPlaintext[:], bobOnly[:], buffer[:])
+		_, err = testOpenVoiceKeyAs(sealed, fields, "bob", TEST_BOB_ID)
 		assert(
 			err == .MismatchedVoiceKey,
 			fmt.tprintf("field %d: expected MismatchedVoiceKey, got %v", index, err),
@@ -3494,13 +3565,11 @@ testVoiceKeyRefusesWhatItMustNot :: proc(t: ^testing.T) {
 	// A plaintext of the wrong version or length.
 	badVersion := plaintext
 	badVersion[0] = 2
-	n, err = sealEnvelope(.VoiceKey, aad[:], badVersion[:], bobOnly[:], alice.privateKey, buffer[:])
-	assert(err == .None, "expected the version 2 envelope to seal")
-	_, err = openVoiceKey(buffer[:n], fields, alice.publicKey, TEST_BOB_ID, bobKeys)
-	assert(err == .BadPlaintext, fmt.tprintf("expected version 2 to be refused, got %v", err))
-	n, err = sealEnvelope(.VoiceKey, aad[:], plaintext[:76], bobOnly[:], signer, buffer[:])
-	assert(err == .None, "expected the short envelope to seal")
-	_, err = openVoiceKey(buffer[:n], fields, alice.publicKey, TEST_BOB_ID, bobKeys)
+	sealed = testSealRawVoiceKey(.VoiceKey, badVersion[:], bobOnly[:], buffer[:])
+	_, err = testOpenVoiceKeyAs(sealed, fields, "bob", TEST_BOB_ID)
+	assert(err == .BadPlaintext, fmt.tprintf("expected plaintext version 2 refused: %v", err))
+	sealed = testSealRawVoiceKey(.VoiceKey, plaintext[:76], bobOnly[:], buffer[:])
+	_, err = testOpenVoiceKeyAs(sealed, fields, "bob", TEST_BOB_ID)
 	assert(err == .BadPlaintext, fmt.tprintf("expected a short plaintext refused: %v", err))
 
 	// Field rules.
@@ -5024,6 +5093,139 @@ testDirectMessageEnvelopeV2Vector :: proc(t: ^testing.T) {
 		verifyDirectMessageEnvelope(data, testDirectMessageFields()) == .None,
 		"expected the server's check to pass on the vector",
 	)
+}
+
+// A direct message as evidence (protocol 48, #267), against the envelope vectors: the message
+// key a recipient takes out of an envelope is the one the script sealed with, and the evidence
+// opens with it without either side's own keys. The evidence of versions 2 and 3 is the core.
+@(test)
+testDirectMessageEvidenceVectors :: proc(t: ^testing.T) {
+	_ = t
+	fields := testDirectMessageFields()
+	bobKeys := testEncryptionKeyPair("bob")
+	bobKEM := testKEMKey("bob")
+	Vector :: struct {
+		hexValue: string,
+		label:    string,
+		size:     int, // the evidence's, of the vector's bytes
+	}
+	vectors := [3]Vector {
+		{KAT_DM_ENVELOPE, "haychat-e2ee-test-dm-message-key", len(KAT_DM_ENVELOPE) / 2},
+		{
+			KAT_DM_V2_ENVELOPE,
+			"haychat-e2ee-test-dm-v2-message-key",
+			len(KAT_DM_V2_ENVELOPE) / 2 - 2 * ENVELOPE_V2_WRAP_SIZE,
+		},
+		{
+			KAT_DM_V3_ENVELOPE,
+			"haychat-e2ee-test-dm-v3-message-key",
+			len(KAT_DM_V3_ENVELOPE) / 2 - 2 * ENVELOPE_V3_WRAP_SIZE,
+		},
+	}
+	for vector, index in vectors {
+		buffer: [SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
+		data := testHex(vector.hexValue, buffer[:])
+		disclosed: MessageKey
+		opened, openErr := openDirectMessage(
+			data,
+			fields,
+			TEST_BOB_ID,
+			bobKeys,
+			ownKEMKey = &bobKEM.decapsulation,
+			disclosedKey = &disclosed,
+		)
+		SealedDirectMessagePlaintext_deinit(&opened)
+		assert(openErr == .None, fmt.tprintf("vector %d: %v", index, openErr))
+		assert(
+			disclosed == MessageKey(testLabel(vector.label)),
+			fmt.tprintf("vector %d: expected the script's message key", index),
+		)
+
+		evidence, ok := directMessageEvidence(data)
+		assert(
+			ok && len(evidence) == vector.size,
+			fmt.tprintf("vector %d: evidence of %d bytes", index, len(evidence)),
+		)
+		assert(
+			verifyDirectMessageEvidence(evidence, fields) == .None,
+			fmt.tprintf("vector %d: expected the signature check without a key", index),
+		)
+		read, readErr := openDirectMessageEvidence(evidence, fields, disclosed)
+		defer SealedDirectMessagePlaintext_deinit(&read)
+		assert(readErr == .None, fmt.tprintf("vector %d: %v", index, readErr))
+		assert(read.content == "hello, bob", fmt.tprintf("vector %d: %q", index, read.content))
+
+		// Another key: version 3 says so before the body is touched, the others by the body.
+		wrong := disclosed
+		wrong[31] ~= 1
+		_, wrongErr := openDirectMessageEvidence(evidence, fields, wrong)
+		wanted: E2EEError =
+			evidence[0] == SEALED_ENVELOPE_V3_VERSION ? .BadKeyCommitment : .BadCiphertext
+		assert(wrongErr == wanted, fmt.tprintf("vector %d, wrong key: %v", index, wrongErr))
+		// The evidence is the signed part and nothing after it.
+		if len(evidence) < len(data) {
+			assert(
+				verifyDirectMessageEvidence(data, fields) == .TrailingBytes &&
+				verifyDirectMessageEvidence(data[:len(evidence) + 1], fields) == .TrailingBytes,
+				fmt.tprintf("vector %d: expected wraps to be no evidence", index),
+			)
+		}
+	}
+}
+
+// A version 3 core does not name its recipients, so as evidence it is held to what its signature
+// covers: both accounts, both identity keys and the message ID. Asking a core for its recipients
+// is a programming error (SealedEnvelope_recipientUserID), which no evidence may reach.
+@(test)
+testDirectMessageEvidenceVersion3Core :: proc(t: ^testing.T) {
+	_ = t
+	fields := testDirectMessageFields()
+	buffer: [SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
+	data := testHex(KAT_DM_V3_ENVELOPE, buffer[:])
+	core, ok := directMessageEvidence(data)
+	assert(ok, "expected evidence")
+	assert(verifyDirectMessageEvidence(core, fields) == .None, "expected the core to verify")
+
+	Case :: struct {
+		change: proc(fields: ^DirectMessageAADFields),
+		what:   string,
+	}
+	cases := [?]Case {
+		{proc(fields: ^DirectMessageAADFields) {fields.recipientUserID += 1}, "the recipient"},
+		{proc(fields: ^DirectMessageAADFields) {fields.senderUserID += 1}, "the sender"},
+		{
+			proc(fields: ^DirectMessageAADFields) {fields.recipientIdentityPublicKey[0] ~= 1},
+			"the recipient's identity key",
+		},
+		{proc(fields: ^DirectMessageAADFields) {fields.clientMessageID[0] ~= 1}, "the ID"},
+		{proc(fields: ^DirectMessageAADFields) {fields.serverIdentityPublicKey[0] ~= 1}, "the server"},
+	}
+	for test in cases {
+		changed := fields
+		test.change(&changed)
+		assert(
+			verifyDirectMessageEvidence(core, changed) == .BadSignature,
+			fmt.tprintf("expected %s to be signed", test.what),
+		)
+	}
+
+	// Nobody writes to themselves: signed by alice, but no direct message.
+	toSelf := fields
+	toSelf.recipientUserID = toSelf.senderUserID
+	toSelf.recipientIdentityPublicKey = toSelf.senderIdentityPublicKey
+	aad := makeDirectMessageAAD(toSelf)
+	sealed: [SEALED_ENVELOPE_CORE_MAX_BYTES]u8
+	n, err := sealEnvelopeV3(
+		.DirectMessage,
+		aad[:],
+		transmute([]u8)string("a note"),
+		{testRecipient("alice", TEST_ALICE_ID)},
+		testUser("alice", TEST_ALICE_ID).privateKey,
+		sealed[:],
+	)
+	assert(err == .None, fmt.tprintf("expected the note to seal, got %v", err))
+	core, ok = directMessageEvidence(sealed[:n])
+	assert(ok && verifyDirectMessageEvidence(core, toSelf) == .WrongRecipients, "to alice herself")
 }
 
 // ── Envelope version 3 (protocol 49, forward secrecy design 7.1) ──
