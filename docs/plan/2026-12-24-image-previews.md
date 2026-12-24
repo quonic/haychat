@@ -138,10 +138,10 @@ as sizes, not as exact values.
   every desktop has it). An animated WebP shows its first picture at first. The prototype finds it
   with about 15 lines of our own and gives it to libwebp; the result was the same as Pillow's. So
   libwebpdemux is needed only when animated WebP is to play. On Windows our own build, inside the
-  decoder program: the decoding half of libwebp 1.6.0 cross-compiled in the test in one second,
-  323 KB as a DLL, needing nothing but Windows' own libraries. The 1.3.2 in Odin's folder does contain the fix for
-  [CVE-2023-4863](https://github.com/advisories/GHSA-j7hp-h8jx-5ppr), the libwebp hole that was
-  exploited in 2023, but we could not update it without waiting for Odin.
+  decoder program: the decoding half of libwebp 1.6.0 cross-compiled in the test in one second, 323
+  KB as a DLL, needing nothing but Windows' own libraries. The 1.3.2 in Odin's folder does contain
+  the fix for [CVE-2023-4863](https://github.com/advisories/GHSA-j7hp-h8jx-5ppr), the libwebp hole
+  that was exploited in 2023, but we could not update it without waiting for Odin.
 - **GIF: a decoder of our own in Odin.** The format is small. The prototype (local and global
   palettes, interlacing, transparency, all disposal modes) matched Pillow on all 82 pictures of
   five test files and takes 0.2 to 0.7 ms for a simple 480×360 picture (section 7 has the whole
@@ -412,9 +412,9 @@ classes:
 | Playing | An animation, up to 4 MP | 96 MB | GIF: 4 to 41 MB (320×240 to 2000×2000) | 4 |
 
 So all decoders together can never take more than 2 × 256 + 4 × 96 MB, about **0.9 GB** (and the
-few MB each program needs to start), and only if someone posts pictures made for that. Memes stay in the tens of megabytes. The total matters more
-than the hint to the out-of-memory killer, because some desktops (systemd-oomd) end all processes
-of an application at once, not a single one.
+few MB each program needs to start), and only if someone posts pictures made for that. Memes stay
+in the tens of megabytes. The total matters more than the hint to the out-of-memory killer, because
+some desktops (systemd-oomd) end all processes of an application at once, not a single one.
 
 **A picture over 16 MP shows "too large", with Save….** A third class for up to 50 MP was in the
 version before and is left out to keep the first version small. Worth knowing for later: 24 MP is
