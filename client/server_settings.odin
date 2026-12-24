@@ -8,7 +8,8 @@ import "core:unicode/utf8"
 // Server settings: one screen per configured server, in the main pane like the room form
 // (view_server_settings.odin), with settings that apply to that server only. They are kept in
 // the server's entry in config.json (decision D1 of docs/plan/2026-11-14-admin-settings-menus.md),
-// so they are local to this profile and never sent anywhere except the name:
+// so they are local to this profile and never sent anywhere except the name (a settings file,
+// settings_file.odin, takes them to another profile):
 //
 //   - Profile: the display name on this server (Server.display_name); empty uses the global
 //     one. The transport signs in with it (Server_displayName), so changing it renames the
