@@ -92,7 +92,9 @@ virsh -c qemu:///system edit haychat-win    # delete <graphics …> up to </grap
 
 The snapshot `by-hand` holds the disk and the display. `start` works again now, with their files in
 the VM. After `revert` their state is one command away, `dev/windows-vm.sh revert by-hand`, which
-brings the display back too. Delete that snapshot only when its owner says so.
+brings the display back too; to leave it again, take the display out once more. Delete that
+snapshot only when its owner says so (`virsh -c qemu:///system snapshot-delete haychat-win
+by-hand`, after `revert`).
 
 ### Windows 10 and 11
 
