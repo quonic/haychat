@@ -411,11 +411,9 @@ levelLine :: proc(
 	data.h = bottom - top
 }
 
-when ODIN_TEST {
-	// Changes a line to how another version of SDL3_ttf would lay it out.
-	@(private, thread_local)
-	layLineTestHook: proc(text: ^ttf.Text)
-}
+// Changes a line to how another version of SDL3_ttf would lay it out. Only test builds ask it.
+@(private, thread_local)
+layLineTestHook: proc(text: ^ttf.Text)
 
 // Has SDL3_ttf lay a line out.
 @(private)
