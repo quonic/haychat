@@ -4202,6 +4202,276 @@ testRoomChainsRefusedSealForOurselvesOrStrangers :: proc(t: ^testing.T) {
 	)
 }
 
+// The server names alice's own key: two profiles of her account publish different ones, and her
+// changes are used up. She refuses try 1..SEAL_TRIES_MAX of the chain, with others when given.
+@(private = "file")
+roomChainTestRefuseOwnKey :: proc(alice: ^State, others: ..int) {
+	named := make([dynamic]int, 0, 4, context.temp_allocator)
+	append(&named, ROOM_CHAIN_TEST_ALICE)
+	append(&named, ..others)
+	for try in 1 ..= common.SEAL_TRIES_MAX {
+		envelopes := roomChainTestOfKind(.KeyEnvelope)
+		assert(
+			len(envelopes) == try,
+			fmt.tprintf("expected envelope %d, got %d", try, len(envelopes)),
+		)
+		if try == 2 {
+			// The server's answer to the bundle that went out before this envelope.
+			sentTestRefuse(alice, ROOM_CHAIN_TEST_SERVER, common.ENCRYPTION_KEY_RATE_MESSAGE)
+		}
+		roomChainTestRefuseSeal(alice, envelopes[try - 1], ..named[:])
+	}
+}
+
+// An account never leaves itself out: the queue goes out when its own copy of the chain comes
+// back. While the server refuses the key, the chain waits for the bundle and the message with it.
+@(test)
+testRoomChainsNeverLeaveOutTheirOwnAccount :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	roomChainTestPublishes = 0
+	roomChainTestSend(alice, "patience")
+	roomChainTestRefuseOwnKey(alice)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == common.SEAL_TRIES_MAX &&
+		roomChainTestPublishes == common.SEAL_TRIES_MAX - 1,
+		fmt.tprintf("expected no fourth envelope yet, %d publishes", roomChainTestPublishes),
+	)
+	server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	assert(
+		State_roomKeyRetryText(alice, server, roomID) == ROOM_KEY_RETRY_TEXT,
+		"expected the composer to say that the message waits",
+	)
+
+	// Neither another message nor time before the server's minute brings it forward.
+	roomChainTestSend(alice, "still here")
+	minute := i64(common.ENCRYPTION_KEY_RETRY_SECONDS * 1000)
+	e2eeRetryTestAdvance(alice, minute - 1)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == common.SEAL_TRIES_MAX &&
+		roomChainTestPublishes == common.SEAL_TRIES_MAX - 1,
+		"expected nothing sent before the minute passed",
+	)
+	e2eeRetryTestAdvance(alice, 1)
+	envelopes := roomChainTestOfKind(.KeyEnvelope)
+	assert(
+		len(envelopes) == common.SEAL_TRIES_MAX + 1 &&
+		roomChainTestPublishes == common.SEAL_TRIES_MAX,
+		"expected the bundle and the chain once more after it",
+	)
+	last := envelopes[len(envelopes) - 1]
+	assert(last.request.chainID == envelopes[0].request.chainID, "expected the same chain")
+	roomChainTestExpectWraps(last, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB)
+	assert(
+		testEnvelopeKeyIDFor(last.request.bytes, ROOM_CHAIN_TEST_ALICE) ==
+		testOwnEncryptionKeyID(alice),
+		"expected alice's own wrap",
+	)
+	roomChainTestDeliverEnvelope(alice, last, 1)
+	roomChainTestDeliverEnvelope(bob, last, 1)
+	messages := roomChainTestOfKind(.SealedMessage)
+	assert(
+		len(messages) == 2 &&
+		alice.chat_status_message == "" &&
+		State_roomKeyRetryText(alice, server, roomID) == "",
+		fmt.tprintf("expected both messages sent, got %d", len(messages)),
+	)
+	for message, index in messages {
+		roomChainTestDeliverMessage(bob, message, 100 + index)
+	}
+	assert(
+		roomChainTestEntry(bob, 100).content == "patience" &&
+		roomChainTestEntry(bob, 101).content == "still here",
+		"expected bob to read both",
+	)
+}
+
+// Named together with carol: she is left out after her tries, alice's own wrap stays.
+@(test)
+testRoomChainsOwnKeyRefusedWithAnotherAccounts :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestEpoch3()
+	defer roomChainTestTrioDeinit(&trio)
+	alice, bob, carol := &trio.alice, &trio.bob, &trio.carol
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	carolBundle := roomChainTestBundle(carol, ROOM_CHAIN_TEST_CAROL)
+	roomChainTestSend(alice, "for bob")
+	for try in 1 ..= common.SEAL_TRIES_MAX {
+		envelopes := roomChainTestOfKind(.KeyEnvelope)
+		assert(len(envelopes) == try, fmt.tprintf("try %d: %d envelopes", try, len(envelopes)))
+		roomChainTestExpectWraps(
+			envelopes[try - 1],
+			ROOM_CHAIN_TEST_ALICE,
+			ROOM_CHAIN_TEST_BOB,
+			ROOM_CHAIN_TEST_CAROL,
+		)
+		roomChainTestRefuseSeal(
+			alice,
+			envelopes[try - 1],
+			ROOM_CHAIN_TEST_ALICE,
+			ROOM_CHAIN_TEST_CAROL,
+		)
+		// Her bundle arrives during alice's wait as well, and does not end it.
+		roomChainTestPin(alice, carolBundle)
+	}
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == common.SEAL_TRIES_MAX &&
+		len(roomChainTestFetched) == common.SEAL_TRIES_MAX,
+		"expected the chain to wait for alice's own key",
+	)
+	e2eeRetryTestAdvance(alice, common.ENCRYPTION_KEY_RETRY_SECONDS * 1000)
+	last := roomChainTestLast(.KeyEnvelope)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == common.SEAL_TRIES_MAX + 1,
+		"expected the chain again after the wait",
+	)
+	roomChainTestExpectWraps(last, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB)
+	roomChainTestDeliverEnvelope(alice, last, 10)
+	roomChainTestDeliverEnvelope(bob, last, 10)
+	roomChainTestDeliverMessage(bob, roomChainTestLast(.SealedMessage), 100)
+	wanted := fmt.tprintf(
+		ROOM_KEY_LEFT_OUT_FORMAT,
+		State_e2eeUserName(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_CAROL),
+	)
+	assert(
+		roomChainTestEntry(bob, 100).content == "for bob" && alice.chat_status_message == wanted,
+		fmt.tprintf("expected only carol left out, got %q", alice.chat_status_message),
+	)
+}
+
+// A server that never takes the own key: the chain waits ROOM_OWN_KEY_WAITS_MAX times, then the
+// messages are back in the draft with the reason, and a new one starts over.
+@(test)
+testRoomChainsOwnKeyAlwaysRefusedGivesTheMessagesBack :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice := &pair.alice
+	alice.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	roomChainTestSend(alice, "never")
+	roomChainTestRefuseOwnKey(alice)
+	server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	for wait in 1 ..= ROOM_OWN_KEY_WAITS_MAX {
+		room := State_roomChainRoom(alice, server, roomID)
+		assert(
+			len(roomChainTestOfKind(.KeyEnvelope)) == common.SEAL_TRIES_MAX + wait - 1 &&
+			len(room.queued) == 1,
+			fmt.tprintf("expected the message to wait, wait %d", wait),
+		)
+		e2eeRetryTestAdvance(alice, common.ENCRYPTION_KEY_RETRY_SECONDS * 1000)
+		assert(
+			len(roomChainTestOfKind(.KeyEnvelope)) == common.SEAL_TRIES_MAX + wait,
+			fmt.tprintf("expected the chain again after wait %d", wait),
+		)
+		roomChainTestRefuseSeal(alice, roomChainTestLast(.KeyEnvelope), ROOM_CHAIN_TEST_ALICE)
+	}
+	room := State_roomChainRoom(alice, server, roomID)
+	draft := string(State_selectedRoomDraft(alice)[:])
+	assert(
+		len(room.queued) == 0 &&
+		!room.hasSending &&
+		draft == "never" &&
+		alice.chat_status_message == ROOM_OWN_KEY_REFUSED_TEXT,
+		fmt.tprintf("expected %q back, got %q", draft, alice.chat_status_message),
+	)
+	sent := len(roomChainTestOfKind(.KeyEnvelope))
+	e2eeRetryTestAdvance(alice, common.ENCRYPTION_KEY_RETRY_SECONDS * 1000)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == sent,
+		"expected nothing more for a message that was given back",
+	)
+
+	roomChainTestSend(alice, "again")
+	fresh := roomChainTestLast(.KeyEnvelope)
+	assert(len(roomChainTestOfKind(.KeyEnvelope)) == sent + 1, "expected a new chain")
+	roomChainTestRefuseSeal(alice, fresh, ROOM_CHAIN_TEST_ALICE)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == sent + 2,
+		"expected the new chain to have its own tries",
+	)
+}
+
+// Every account has its own tries: bob, named for the first time in the last refusal of carol's,
+// keeps his wrap.
+@(test)
+testRoomChainsCountRefusalsPerAccount :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestEpoch3()
+	defer roomChainTestTrioDeinit(&trio)
+	alice := &trio.alice
+	bundles := [2]common.UserKeyBundle {
+		roomChainTestBundle(&trio.bob, ROOM_CHAIN_TEST_BOB),
+		roomChainTestBundle(&trio.carol, ROOM_CHAIN_TEST_CAROL),
+	}
+	roomChainTestSend(alice, "who is out")
+	for try in 1 ..= common.SEAL_TRIES_MAX {
+		last := roomChainTestLast(.KeyEnvelope)
+		if try < common.SEAL_TRIES_MAX {
+			// Twice in one refusal is one refusal.
+			roomChainTestRefuseSeal(alice, last, ROOM_CHAIN_TEST_CAROL, ROOM_CHAIN_TEST_CAROL)
+		} else {
+			roomChainTestRefuseSeal(alice, last, ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL)
+		}
+		for bundle in bundles {
+			roomChainTestPin(alice, bundle)
+		}
+		assert(
+			len(roomChainTestOfKind(.KeyEnvelope)) == try + 1,
+			fmt.tprintf("expected the chain again after refusal %d", try),
+		)
+	}
+	roomChainTestExpectWraps(
+		roomChainTestLast(.KeyEnvelope),
+		ROOM_CHAIN_TEST_ALICE,
+		ROOM_CHAIN_TEST_BOB,
+	)
+	// He has two tries left.
+	roomChainTestRefuseSeal(alice, roomChainTestLast(.KeyEnvelope), ROOM_CHAIN_TEST_BOB)
+	roomChainTestPin(alice, bundles[0])
+	roomChainTestExpectWraps(
+		roomChainTestLast(.KeyEnvelope),
+		ROOM_CHAIN_TEST_ALICE,
+		ROOM_CHAIN_TEST_BOB,
+	)
+
+	// Past ROOM_CHAIN_DISTRIBUTION_SEALS_MAX envelopes nobody gets a second one.
+	room := State_roomChainRoom(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	RoomChainRoom_dropSending(room)
+	State_roomChainsPump(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	room = State_roomChainRoom(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	room.distributionSeals = ROOM_CHAIN_DISTRIBUTION_SEALS_MAX - 1
+	fresh := roomChainTestLast(.KeyEnvelope)
+	roomChainTestRefuseSeal(alice, fresh, ROOM_CHAIN_TEST_CAROL)
+	roomChainTestPin(alice, bundles[1])
+	roomChainTestExpectWraps(
+		roomChainTestLast(.KeyEnvelope),
+		ROOM_CHAIN_TEST_ALICE,
+		ROOM_CHAIN_TEST_BOB,
+		ROOM_CHAIN_TEST_CAROL,
+	)
+	roomChainTestRefuseSeal(alice, roomChainTestLast(.KeyEnvelope), ROOM_CHAIN_TEST_BOB)
+	roomChainTestExpectWraps(
+		roomChainTestLast(.KeyEnvelope),
+		ROOM_CHAIN_TEST_ALICE,
+		ROOM_CHAIN_TEST_CAROL,
+	)
+}
+
 // An answer to a key request, sealed to an outdated key: sealed again to the requester's new one,
 // at most three times for one request.
 @(test)

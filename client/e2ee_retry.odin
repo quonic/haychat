@@ -109,6 +109,18 @@ State_e2eePublishRefusedForNow :: proc(state: ^State, serverID: int) {
 	}
 }
 
+// The server goes on refusing what is sealed to this profile's own key (room_chains.odin): the
+// bundle goes out again (State_e2eeTick) once the server gives back a change, or after as long
+// when it did not say that the changes are used up. Returns when that is.
+State_e2eePublishLater :: proc(state: ^State, serverID: int) -> i64 {
+	e2ee := State_e2eeServer(state, serverID)
+	nowMS := State_e2eeNowMS(state)
+	if e2ee.publishRetryMS <= nowMS {
+		e2ee.publishRetryMS = nowMS + common.ENCRYPTION_KEY_RETRY_SECONDS * 1000
+	}
+	return e2ee.publishRetryMS
+}
+
 // Protocol errors do not say which request failed, so the key requests in flight count as failed
 // and are sent again after a pause. The publish is not repeated: a refused bundle ("Invalid
 // encryption key") would be refused again.

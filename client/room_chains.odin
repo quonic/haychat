@@ -44,10 +44,14 @@ import "core:time/datetime"
 //   whose chain is being distributed, and never a message in flight.
 // - A refused key (protocol 49, seal_refused.odin): the server stores no envelope with a wrap for
 //   an outdated key and names the accounts (State_roomChainsSealRefused). Their bundles are
-//   fetched and the same chain is sealed again: no message was sent on it yet. After
-//   SEAL_TRIES_MAX tries it goes out without wraps for the accounts still named, who ask for it
-//   later, so one member cannot stop a room. An answer to a key request or a forward is tried as
-//   often, then dropped: its requester asks again.
+//   fetched and the same chain is sealed again: no message was sent on it yet. An account named
+//   SEAL_TRIES_MAX times gets no wrap in the next one and asks for the chain later, so one
+//   member cannot stop a room. This account itself always gets one: the queue waits for its own
+//   copy to come back. While the server still refuses its key (another profile of the account
+//   keeps publishing another key), the chain waits until this profile's bundle may go out
+//   again, at most ROOM_OWN_KEY_WAITS_MAX times, and then the queue goes back to the draft. An
+//   answer to a key request or a forward is tried SEAL_TRIES_MAX times, then dropped: its
+//   requester asks again.
 // - Receiving: a distribution is opened only when the verified log shows its sender as a member
 //   of its epoch, with the sender's pinned identity key (this profile's own for itself, else the
 //   pin, else the identity the verified log names) and this profile's encryption key; its chain
@@ -97,6 +101,14 @@ ROOM_NO_ENCRYPTION_KEY_NOTE :: "This profile has no valid encryption key"
 ROOM_KEY_LEFT_OUT_FORMAT ::
 	"%s cannot read new messages in this room yet. Their encryption key could not be used."
 ROOM_KEY_LEFT_OUT_NAMES_MAX :: 3
+ROOM_OWN_KEY_REFUSED_TEXT ::
+	"Not sent: the server keeps refusing your encryption key. This happens when your account is " +
+	"also open somewhere else with a key of its own. Try again in a minute."
+// How often one chain waits for this account's own key (State_e2eePublishLater).
+ROOM_OWN_KEY_WAITS_MAX :: 2
+// After this many envelopes for one chain an account is left out the first time it is named, so
+// a server that names another one each time does not get SEAL_TRIES_MAX tries for each.
+ROOM_CHAIN_DISTRIBUTION_SEALS_MAX :: 3 * common.SEAL_TRIES_MAX
 
 // Every room message must be signed by its sender (#90): one whose signature was not verified
 // against the sender's pin (or this profile's own key, or for a sealed message the identity
@@ -271,6 +283,14 @@ ROOM_CHAIN_RETRIES_MAX :: 3
 ROOM_CHAIN_RETRY_DELAYS_MS := [ROOM_CHAIN_RETRIES_MAX]i64{2_000, 8_000, 30_000}
 ROOM_CHAIN_REANSWER_MS :: 1_500
 
+// How often the server refused a wrap for userID's key in the current chain's distribution.
+// leftOut: the next envelopes have none for it.
+RoomChainKeyRefusal :: struct {
+	userID:  int,
+	count:   int,
+	leftOut: bool,
+}
+
 RoomChainRoom :: struct {
 	roomID:           int,
 	// The chain this session sends with (never stored, see the top of this file).
@@ -279,12 +299,14 @@ RoomChainRoom :: struct {
 	sendingEpoch:     int,
 	distribution:     RoomChainDistribution,
 	// Protocol 49, all about the current chain's distribution: how often it was sealed and to
-	// whom the last time, the accounts whose keys the server refused, and those left out of it
-	// after SEAL_TRIES_MAX tries.
+	// whom the last time, and the accounts whose keys the server refused.
 	distributionSeals: int,
 	sealedTo:         [dynamic]int,
-	refusedMembers:   [dynamic]int,
-	leftOut:          [dynamic]int,
+	refusals:         [dynamic]RoomChainKeyRefusal,
+	// This account's own key is still refused: when the chain is sealed again (0 when it does
+	// not wait for that), and how often it waited.
+	ownKeyDueMS:      i64,
+	ownKeyWaits:      int,
 	// Who got no wrap after a refusal, shown once the queue went out (owned, or "").
 	leftOutNote:      string,
 	// Messages waiting for the chain (owned, wiped), oldest first, and the ones sent whose
@@ -318,10 +340,33 @@ RoomChainRoom_dropSending :: proc(room: ^RoomChainRoom) {
 	room.distribution = .None
 	room.distributionSeals = 0
 	clear(&room.sealedTo)
-	clear(&room.refusedMembers)
-	clear(&room.leftOut)
+	clear(&room.refusals)
+	room.ownKeyDueMS = 0
+	room.ownKeyWaits = 0
 	delete(room.leftOutNote)
 	room.leftOutNote = ""
+}
+
+RoomChainRoom_leavesOut :: proc(room: RoomChainRoom, userID: int) -> bool {
+	for refusal in room.refusals {
+		if refusal.userID == userID {
+			return refusal.leftOut
+		}
+	}
+	return false
+}
+
+// userID's key was refused once more. The result is valid until the next one is added.
+@(private = "file")
+RoomChainRoom_countRefusal :: proc(room: ^RoomChainRoom, userID: int) -> ^RoomChainKeyRefusal {
+	for &refusal in room.refusals {
+		if refusal.userID == userID {
+			refusal.count += 1
+			return &refusal
+		}
+	}
+	append(&room.refusals, RoomChainKeyRefusal{userID = userID, count = 1})
+	return &room.refusals[len(room.refusals) - 1]
 }
 
 // Adds answer to the ones waiting for its requester's key, once: a requester may ask again
@@ -357,8 +402,7 @@ RoomChainRoom_deinit :: proc(room: ^RoomChainRoom) {
 	delete(room.rejectedEnvelopes)
 	delete(room.retries)
 	delete(room.sealedTo)
-	delete(room.refusedMembers)
-	delete(room.leftOut)
+	delete(room.refusals)
 	room^ = {}
 }
 
@@ -1600,14 +1644,21 @@ State_roomChainsRetrySetup :: proc(state: ^State) {
 			continue
 		}
 		for &room in chains.rooms {
-			if room.setupRetry.dueMS == 0 || E2EERetry_paused(room.setupRetry, nowMS) {
-				continue
+			ownKeyDue := room.ownKeyDueMS != 0 && nowMS >= room.ownKeyDueMS
+			setupDue := room.setupRetry.dueMS != 0 && !E2EERetry_paused(room.setupRetry, nowMS)
+			if ownKeyDue {
+				// State_e2eeTick sent the bundle again.
+				room.ownKeyDueMS = 0
 			}
-			room.setupRetry.dueMS = 0
-			if room.distribution == .Sent {
-				room.distribution = .None
+			if setupDue {
+				room.setupRetry.dueMS = 0
+				if room.distribution == .Sent {
+					room.distribution = .None
+				}
 			}
-			append(&due, [2]int{chains.serverID, room.roomID})
+			if ownKeyDue || setupDue {
+				append(&due, [2]int{chains.serverID, room.roomID})
+			}
 		}
 	}
 	for item in due {
@@ -1635,7 +1686,10 @@ State_roomKeyRetryText :: proc(state: ^State, serverID, roomID: int) -> string {
 	   index >= 0 && room.hasSending && room.distribution == .None {
 		failures = max(failures, state.e2ee[index].keyRetry.failures)
 	}
-	return failures >= E2EE_RETRY_NOTE_AFTER ? ROOM_KEY_RETRY_TEXT : ""
+	if failures >= E2EE_RETRY_NOTE_AFTER || room.ownKeyDueMS != 0 {
+		return ROOM_KEY_RETRY_TEXT
+	}
+	return ""
 }
 
 // ── Receiving distributions ──────────────────────────────────────
@@ -2404,7 +2458,7 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 	}
 	switch room.distribution {
 	case .None:
-		if !E2EERetry_paused(room.setupRetry, State_e2eeNowMS(state)) {
+		if room.ownKeyDueMS == 0 && !E2EERetry_paused(room.setupRetry, State_e2eeNowMS(state)) {
 			State_roomChainsDistribute(state, serverID, roomID)
 		}
 		return
@@ -2477,11 +2531,12 @@ State_roomChainsDistribute :: proc(state: ^State, serverID, roomID: int) {
 	defer delete(recipients)
 	fetch := make([dynamic]int, 0, 4, context.temp_allocator)
 	for userID in members {
-		if slice.contains(room.leftOut[:], userID) {
+		if userID == selfUserID {
+			// Always: the queue goes out when this session's own copy comes back.
+			append(&recipients, common.EnvelopeRecipient{userID, keyPair.publicKey, ownKEMKey})
 			continue
 		}
-		if userID == selfUserID {
-			append(&recipients, common.EnvelopeRecipient{userID, keyPair.publicKey, ownKEMKey})
+		if RoomChainRoom_leavesOut(room^, userID) {
 			continue
 		}
 		info := State_e2eePeerKeyInfo(state, serverID, userID)
@@ -2558,10 +2613,9 @@ State_roomChainsNoteLeftOut :: proc(state: ^State, serverID: int, room: ^RoomCha
 	delete(room.leftOutNote)
 	room.leftOutNote = ""
 	names := make([dynamic]string, 0, 4, context.temp_allocator)
-	for userID in room.refusedMembers {
-		if !slice.contains(room.sealedTo[:], userID) &&
-		   userID != State_selfUserID(state, serverID) {
-			append(&names, State_e2eeUserName(state, serverID, userID))
+	for refusal in room.refusals {
+		if !slice.contains(room.sealedTo[:], refusal.userID) {
+			append(&names, State_e2eeUserName(state, serverID, refusal.userID))
 		}
 	}
 	if len(names) == 0 {
@@ -2606,15 +2660,36 @@ State_roomChainsDistributionRefused :: proc(
 ) {
 	// No message was sent on the chain yet, so the same one is sealed again.
 	room.distribution = .None
+	roomID := room.roomID
+	selfUserID := State_selfUserID(state, serverID)
+	ownKeyWaits := false
 	outdated := make([dynamic]int, 0, len(userIDs), context.temp_allocator)
 	for userID in userIDs {
-		if !slice.contains(room.sealedTo[:], userID) {
+		if !slice.contains(room.sealedTo[:], userID) || slice.contains(outdated[:], userID) {
 			continue
 		}
-		append(&outdated, userID)
-		if !slice.contains(room.refusedMembers[:], userID) {
-			append(&room.refusedMembers, userID)
+		refusal := RoomChainRoom_countRefusal(room, userID)
+		if userID == selfUserID && refusal.count >= common.SEAL_TRIES_MAX {
+			// Sent again now, the bundle would be refused like before.
+			ownKeyWaits = true
+			continue
 		}
+		refusal.leftOut =
+			userID != selfUserID &&
+			(refusal.count >= common.SEAL_TRIES_MAX ||
+					room.distributionSeals >= ROOM_CHAIN_DISTRIBUTION_SEALS_MAX)
+		append(&outdated, userID)
+	}
+	if ownKeyWaits {
+		room.ownKeyWaits += 1
+		if room.ownKeyWaits > ROOM_OWN_KEY_WAITS_MAX {
+			State_roomChainsRefuseQueue(state, serverID, roomID, ROOM_OWN_KEY_REFUSED_TEXT)
+			return
+		}
+		room.ownKeyDueMS = State_e2eePublishLater(state, serverID)
+		// The others' bundles are fetched meanwhile.
+		State_e2eeKeysOutdated(state, serverID, outdated[:])
+		return
 	}
 	if len(outdated) == 0 {
 		// It names nobody this envelope was for. There is nothing to do better, so the next try
@@ -2622,10 +2697,6 @@ State_roomChainsDistributionRefused :: proc(
 		E2EERetry_failed(&room.setupRetry, State_e2eeNowMS(state), rand.float64())
 		return
 	}
-	if room.distributionSeals >= common.SEAL_TRIES_MAX {
-		append(&room.leftOut, ..outdated[:])
-	}
-	roomID := room.roomID
 	State_e2eeKeysOutdated(state, serverID, outdated[:])
 	State_roomChainsPump(state, serverID, roomID)
 }
@@ -3095,6 +3166,8 @@ State_roomChainsConnectionReset :: proc(state: ^State, serverID: int) {
 			room.keysFetching = false
 			room.keysFetched = false
 			room.setupRetry = {}
+			// The next session starts with this profile's bundle.
+			room.ownKeyDueMS = 0
 			clear(&room.requested)
 			clear(&room.answered)
 			for entry in room.inFlight {
