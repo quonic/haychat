@@ -269,21 +269,6 @@ static void setCodecError(HcvEncoder *encoder, const char *what) {
 		} \
 	} while (0)
 
-/* Gives every temporal layer the configuration's quantizers. In SVC mode libvpx goes by the
- * layers' own, so a change of cfg alone would do nothing. */
-static int setLayerQuantizers(HcvEncoder *encoder) {
-	vpx_svc_extra_cfg_t svc;
-	memset(&svc, 0, sizeof(svc));
-	for (int layer = 0; layer < encoder->config.temporalLayers; layer++) {
-		svc.max_quantizers[layer] = (int)encoder->cfg.rc_max_quantizer;
-		svc.min_quantizers[layer] = (int)encoder->cfg.rc_min_quantizer;
-	}
-	svc.scaling_factor_num[0] = 1;
-	svc.scaling_factor_den[0] = 1;
-	HCV_CONTROL(encoder, VP9E_SET_SVC_PARAMETERS, &svc);
-	return 1;
-}
-
 static int openEncoder(HcvEncoder *encoder, const HcvEncoderConfig *config) {
 	if (!fillEncoderConfig(encoder, config)) {
 		snprintf(encoder->error, sizeof(encoder->error), "no default VP9 configuration");
@@ -324,7 +309,15 @@ static int openEncoder(HcvEncoder *encoder, const HcvEncoderConfig *config) {
 	HCV_CONTROL(encoder, VP8E_SET_MAX_INTRA_BITRATE_PCT, screen ? 0u : 900u);
 	if (config->temporalLayers > 1) {
 		HCV_CONTROL(encoder, VP9E_SET_SVC, 1);
-		return setLayerQuantizers(encoder);
+		vpx_svc_extra_cfg_t svc;
+		memset(&svc, 0, sizeof(svc));
+		for (int layer = 0; layer < config->temporalLayers; layer++) {
+			svc.max_quantizers[layer] = (int)encoder->cfg.rc_max_quantizer;
+			svc.min_quantizers[layer] = (int)encoder->cfg.rc_min_quantizer;
+		}
+		svc.scaling_factor_num[0] = 1;
+		svc.scaling_factor_den[0] = 1;
+		HCV_CONTROL(encoder, VP9E_SET_SVC_PARAMETERS, &svc);
 	}
 	return 1;
 }
@@ -504,15 +497,13 @@ static int32_t encodeOnce(HcvEncoder *encoder, const vpx_image_t *raw, int64_t p
 	return HCV_OK;
 }
 
-/* The finest and coarsest quantizer from the next frame on. */
+/* The finest and coarsest quantizer from the next frame on. libvpx gives them to every temporal
+ * layer; in the bypass mode used here it does not look at VP9E_SET_SVC_PARAMETERS' own again. */
 static int32_t setQuantizers(HcvEncoder *encoder, int finest, int coarsest) {
 	encoder->cfg.rc_min_quantizer = (unsigned int)finest;
 	encoder->cfg.rc_max_quantizer = (unsigned int)coarsest;
 	if (vpx_codec_enc_config_set(&encoder->codec, &encoder->cfg) != VPX_CODEC_OK) {
 		setCodecError(encoder, "vpx_codec_enc_config_set");
-		return HCV_ERROR_CODEC;
-	}
-	if (encoder->config.temporalLayers > 1 && !setLayerQuantizers(encoder)) {
 		return HCV_ERROR_CODEC;
 	}
 	return HCV_OK;

@@ -169,8 +169,9 @@ and the client runs without it.
 So a change to a wrapper's C code reaches a client built this way only when the pin moves to a
 release that has it. One change is missing in `v0.1.0-rc6`, the release pinned now: its
 `haychat-video.dll` does not make the frames of a very detailed screen small enough to send
-(#351). Sharing a screen full of text at 3840x2160 may then show no picture, and the client says
-"Your screen has too much detail to be shared at this size."
+(#351). A screen full of text at 3840x2160 then takes up to about three seconds to show its first
+picture, and may stop for as long when it changes completely. While no frame is small enough, the
+client says "Your screen has too much detail to be shared at this size."
 
 ## Release Archives
 

@@ -717,6 +717,16 @@ the frame rates down; frames a second at 60 fps say nothing here.
 | 60 fps | Plaintext | No picture, up to 34 Mbit/s sent | 1.2 s | 25.9 fps | 1 of 307 | 1 |
 | 30 fps | Encrypted | No picture, 130 of 130 frames keyframes | 1.1 s | 18.7 fps | 1 of 232 | 1 |
 
+**The new client with the wrapper from before**, which is what a source build on Windows has until the
+next release's DLL (load average 78 to 109): the sender drops what is too large, asks for keyframes
+and holds back what nobody could decode, until one fits.
+
+| Screen | Room | First picture | Decoded | Keyframes | Too large | Held back |
+| --- | --- | --- | --- | --- | --- | --- |
+| 30 fps | Plaintext | 1.6 s | 16.5 fps | 3 of 203 | 2 | 13 |
+| 60 fps | Plaintext | 2.6 s | 17.6 fps | 5 of 249 | 2 | 18 |
+| 30 fps | Encrypted | 1.5 s | 19.5 fps | 3 of 242 | 2 | 15 |
+
 **What it costs** (`HAYCHAT_VIDEO_FRAME_LIMIT=1 odin test client/vpx -o:speed
 -define:ODIN_TEST_NAMES=vpx.testMeasureFrameLimit`, libvpx 1.17.0, the wrapper from before and the new
 one side by side, load average 63 to 68): the first picture, then two seconds in which every picture
