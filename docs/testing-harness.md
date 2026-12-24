@@ -966,9 +966,17 @@ B is refused `attach-remove`, and the `deploy/sql/attachment-usage.sql` and
 `remove-attachment.sql` helpers are checked, the second seen by B on its next `history`; then
 (protocol 29) `attachment_removed` names the message, and A's `attach-removals` lists the
 helper's removal (no admin, its `-v reason`) and then A's with A's reason, a page before the
-first starts at A's, and B is refused the list.
+first starts at A's, and B is refused the list. A save that fails on the client only (a directory
+that does not exist) must not keep the blob busy on the server: the next save in the same session
+works.
 
-Then it starts a second server from the same binary, on a fresh database it creates and drops,
+Last on that server, the passes its hourly timer runs (#144, "Hourly Passes on Request" below):
+an upload that stopped mid-file and one that was never sent, both backdated with `psql`, lose
+their rows and files, and the file removed with `remove-attachment.sql`, on disk until then, is
+deleted while its row stays; a file on a live message and an unsent upload within the pending
+window, backdated too, stay.
+
+Then it starts a second server from a plain build, on a fresh database it creates and drops,
 with its own blob directory, 2 MiB per file, a 3 MiB quota and a 512 KiB/s pace
 (`HAYCHAT_ATTACHMENT_PROOF_PORT`, default 12347), so the first server's limits stay as they
 are and the proof may restart it. There: the client and then (with `--unchecked`) the server
@@ -990,6 +998,30 @@ attachments` every file is kept with the empty-table warning, and one start with
 It prints one `[attachments] latency` line per client and phase and fails when a p95 during a
 transfer exceeds `ATTACHMENT_PROOF_P95_LIMIT_MS` (default 250 ms; the measured p95s have been
 11 to 16 ms).
+
+### Hourly Passes on Request
+
+The server's attachment sweeper and its tombstone file pass run at startup and then every hour,
+which no proof can wait for. A server built with `-define:HAYCHAT_TEST_SWEEP=true`
+(`server/attachment_sweep_trigger.odin`) runs both when it gets SIGUSR1:
+
+```sh
+odin build server -define:HAYCHAT_TEST_SWEEP=true -out:/tmp/haychat-server-sweep
+kill -USR1 "$server_pid"
+```
+
+The signal only makes the two timers due, so the passes start in the code that starts them every
+hour, and the hour counts from there. The rules about age still hold: a row under an hour old is
+never swept, so a proof backdates its rows first. The server logs `[Attachments] Running the
+hourly passes on request`, and then what they deleted.
+
+A normal build compiles none of it, and SIGUSR1 ends such a server as it ends any process without
+a handler. `check.sh` builds the server without the define and fails when the binary contains a
+`HAYCHAT_TEST_` name or a release build file sets one, and runs the trigger's unit test in a
+build with it. For the attachment proof (also under `--all`) `dev/live-proof.sh` builds the main
+server with the define and passes the proof its process ID in
+`HAYCHAT_ATTACHMENT_PROOF_SERVER_PID`; the proof checks the running binary for the trigger before
+it sends the signal, and that the plain server it uses for its second server has none.
 
 ## Message Edits
 
