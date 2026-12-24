@@ -23,9 +23,10 @@ SHARED_BYTES_MAX :: 8 << 20
 
 @(private = "file")
 PIPE_BYTES :: 64 << 10
-// Ending a process that hangs in the kernel must not hold up the others for ever.
+// How long to wait for a process to be gone. All other pictures wait meanwhile, and one that hangs
+// in the kernel would hold them up for nothing: only the figures of its end are missing then.
 @(private = "file")
-END_PATIENCE_MS :: 5000
+END_PATIENCE_MS :: 1000
 
 @(private)
 ProcessHandles :: struct {
@@ -89,6 +90,7 @@ Process_start :: proc(
 			failure.step,
 			failure.code,
 		)
+		endProcess(handles.process)
 		ProcessHandles_close(&handles)
 		return failure.error
 	}
@@ -118,13 +120,18 @@ closeHandles :: proc(handles: ..windows.HANDLE) {
 	}
 }
 
-// The process must have ended, or never have run. Nothing is lent to Windows any more afterwards.
+@(private = "file")
+endProcess :: proc(process: windows.HANDLE) {
+	if process != nil {
+		// One that is about to end keeps its own exit code.
+		windows.TerminateProcess(process, 1)
+		windows.WaitForSingleObject(process, END_PATIENCE_MS)
+	}
+}
+
+// Nothing is lent to Windows any more afterwards, also when the process is still not gone.
 @(private = "file")
 ProcessHandles_close :: proc(handles: ^ProcessHandles) {
-	if handles.process != nil {
-		windows.TerminateProcess(handles.process, 1)
-		windows.WaitForSingleObject(handles.process, END_PATIENCE_MS)
-	}
 	if transfers := handles.transfers; transfers != nil {
 		PendingTransfer_cancel(&transfers.reading, handles.output)
 		PendingTransfer_cancel(&transfers.writing, handles.input)
@@ -183,9 +190,7 @@ Process_end :: proc(process: ^Process, measure: bool) -> (usage: Usage, ending: 
 	if measure {
 		usage.duration = time.tick_since(process.started)
 	}
-	// One that is about to end keeps its own exit code.
-	windows.TerminateProcess(process.process, 1)
-	windows.WaitForSingleObject(process.process, END_PATIENCE_MS)
+	endProcess(process.process)
 	exitCode: u32
 	windows.GetExitCodeProcess(process.process, &exitCode)
 	ending.exitCode = int(exitCode)
@@ -344,16 +349,52 @@ Process_takesTooMuch :: proc(process: ^Process, now: time.Tick, atOnce: bool) ->
 		return false
 	}
 	process.lastLook = now
-	bytes, known := sharedMemoryOf(process.process)
-	return !known || bytes > SHARED_BYTES_MAX
+	bytes, answered := sharedMemoryOf(process.process)
+	return !answered || bytes > SHARED_BYTES_MAX
 }
 
-// What Windows promised the process as shared memory, looked at or not. Known since Windows 10
-// 22H2 (with the update of September 2023) and Windows 11 22H2.
+// What Windows promised the process as shared memory, looked at or not.
 @(private)
-sharedMemoryOf :: proc(process: windows.HANDLE) -> (bytes: u64, known: bool) {
+SharedMemoryCounter :: #type proc(process: windows.HANDLE) -> (bytes: u64, answered: bool)
+
+// The number is there since Windows 10 22H2 (with the update of September 2023) and Windows 11
+// 22H2. What it is before that, countsSharedMemory finds out.
+@(private)
+sharedMemoryOf :: proc(process: windows.HANDLE) -> (bytes: u64, answered: bool) {
 	counters: windows.PROCESS_MEMORY_COUNTERS_EX2
 	counters.cb = size_of(counters)
-	known = bool(K32GetProcessMemoryInfo(process, &counters.counter, size_of(counters)))
-	return counters.SharedCommitUsage, known
+	answered = bool(K32GetProcessMemoryInfo(process, &counters.counter, size_of(counters)))
+	return counters.SharedCommitUsage, answered
+}
+
+// Whether the watch above can see anything on this Windows. An older one probably does not refuse
+// the question: it fills in the numbers it knows, says that this worked, and the one that counts
+// here stays 0 for ever. So it is tried, with memory that the client reserves for a moment, without
+// ever looking at it.
+@(private)
+countsSharedMemory :: proc(counter: SharedMemoryCounter) -> bool {
+	RESERVED_BYTES :: 16 << 20
+	// Another thread of the client may give some back at the same moment.
+	TRIES :: 3
+	client := windows.GetCurrentProcess()
+	for _ in 0 ..< TRIES {
+		before := counter(client) or_return
+		section := windows.CreateFileMappingW(
+			windows.INVALID_HANDLE_VALUE,
+			nil,
+			windows.PAGE_READWRITE,
+			0,
+			RESERVED_BYTES,
+			nil,
+		)
+		if section == nil {
+			continue
+		}
+		after, answered := counter(client)
+		windows.CloseHandle(section)
+		if answered && after >= before + RESERVED_BYTES * 3 / 4 {
+			return true
+		}
+	}
+	return false
 }

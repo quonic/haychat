@@ -32,10 +32,6 @@ Rules :: distinct bit_set[Rule;u8]
 @(private)
 ALL_RULES :: ~Rules{}
 
-// What a decoder has before it reads anything. The job counts it too.
-@(private = "file")
-START_MEMORY_BYTES :: 16 << 20
-
 // Starts the process and leaves it and its job in handles, whether it failed or not.
 @(private)
 startLockedDown :: proc(
@@ -44,6 +40,9 @@ startLockedDown :: proc(
 	mode: picture.Mode,
 	decoderInput, decoderOutput: windows.HANDLE,
 ) -> StartFailure {
+	if !program.countsSharedMemory {
+		return {.NotLockedDown, "counting shared memory", 0}
+	}
 	attributes: Attributes
 	defer Attributes_close(&attributes)
 	if failure := Attributes_open(&attributes); failure != {} {
@@ -72,7 +71,8 @@ startLockedDown :: proc(
 		)
 	}
 	if .Job in program.rules {
-		memoryBytes := START_MEMORY_BYTES + picture.MODE_MEMORY_BYTES[mode]
+		memoryBytes :=
+			picture.WINDOWS_START_MEMORY_BYTES + picture.MODE_MEMORY_BYTES[mode]
 		if failure := createJob(&handles.job, memoryBytes); failure != {} {
 			return failure
 		}
@@ -158,9 +158,6 @@ startLockedDown :: proc(
 	handles.pid = information.dwProcessId
 	thread := information.hThread
 	defer windows.CloseHandle(thread)
-	if _, known := sharedMemoryOf(handles.process); !known {
-		return lastFailure("counting shared memory", .NotLockedDown)
-	}
 	if tokens.start != nil && !SetThreadToken(&thread, tokens.start) {
 		return lastFailure("SetThreadToken", .NotLockedDown)
 	}
@@ -275,7 +272,7 @@ Tokens_open :: proc(tokens: ^Tokens) -> StartFailure {
 	}
 	if !CreateRestrictedToken(
 		own,
-		SANDBOX_INERT,
+		0,
 		u32(len(everybody)),
 		raw_data(everybody),
 		privileges.count,
@@ -291,7 +288,7 @@ Tokens_open :: proc(tokens: ^Tokens) -> StartFailure {
 	better: windows.HANDLE
 	if !CreateRestrictedToken(
 		own,
-		SANDBOX_INERT,
+		0,
 		0,
 		nil,
 		0,

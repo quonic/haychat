@@ -67,6 +67,10 @@ MODE_MEMORY_BYTES := [Mode]int {
 	.Check = 96 << 20,
 }
 
+// Windows: the job's limit has this on top, for what a decoder has before it is locked down. The
+// job counts from the start.
+WINDOWS_START_MEMORY_BYTES :: 16 << 20
+
 // The decoder's exit code when it could not lock itself down.
 EXIT_NOT_LOCKED_DOWN :: 3
 

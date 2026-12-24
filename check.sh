@@ -130,6 +130,24 @@ odin check picture-decoder -target:windows_amd64 -vet -strict-style \
 odin check picture-decoder/attempts/targeting -no-entry-point -target:windows_amd64 \
 	-vet -strict-style
 odin check client/picturehost -no-entry-point -target:windows_amd64 -vet -strict-style
+# `odin check` leaves tests out without a word, and a program for Windows cannot be linked without
+# Microsoft's libraries, which the dev image does not have. So the tests are checked as ordinary
+# files, in a copy without the mark that makes them tests.
+echo "==> odin check their tests (windows_amd64)"
+mkdir -p "$picture_dir/windows-tests/client"
+cp -r client/picture client/picturehost "$picture_dir/windows-tests/client/"
+cp -r picture-decoder "$picture_dir/windows-tests/"
+find "$picture_dir/windows-tests" -name '*_test.odin' -exec sed -i '/^#+test$/d' {} +
+if ! grep -q '^testEveryAttemptIsRefused ::' \
+	"$picture_dir/windows-tests/client/picturehost/host_windows_amd64_test.odin" ||
+	grep -rq '^#+test' "$picture_dir/windows-tests"; then
+	echo "The Windows tests moved, or are still marked as tests" >&2
+	exit 1
+fi
+odin check "$picture_dir/windows-tests/client/picturehost" -no-entry-point \
+	-target:windows_amd64 -vet -strict-style
+odin check "$picture_dir/windows-tests/picture-decoder" -target:windows_amd64 -vet -strict-style \
+	-define:HAYCHAT_PICTURE_WEBP=true
 
 echo "==> odin check client (linux_amd64)"
 odin check client -target:linux_amd64

@@ -9,8 +9,10 @@ import "core:time"
 
 Platform :: struct {
 	wakeEvent: windows.HANDLE, // nil before the thread starts
-	// Only tests change it: what the decoders of this host are not locked down with.
+	// Only tests change these: what the decoders of this host are not locked down with,
 	leftOut:   Rules,
+	// and a Windows that cannot count (nil: this one).
+	counter:   SharedMemoryCounter,
 }
 
 @(private)
@@ -38,9 +40,10 @@ Platform_destroy :: proc(platform: ^Platform) {
 // environment only the variable that Windows' loader wants.
 @(private)
 Program :: struct {
-	path, folder: windows.wstring,
-	environment:  windows.wstring,
-	rules:        Rules,
+	path, folder:       windows.wstring,
+	environment:        windows.wstring,
+	rules:              Rules,
+	countsSharedMemory: bool,
 }
 
 @(private)
@@ -59,6 +62,8 @@ Program_open :: proc(program: ^Program, host: ^Host) {
 		context.allocator,
 	)
 	program.rules = ALL_RULES - host.platform.leftOut
+	counter := host.platform.counter
+	program.countsSharedMemory = countsSharedMemory(counter != nil ? counter : sharedMemoryOf)
 }
 
 @(private)

@@ -24,6 +24,13 @@ foreign ntdll {
 		data: rawptr,
 		length: u32,
 	) -> windows.NTSTATUS ---
+	NtQueryInformationThread :: proc(
+		thread: windows.HANDLE,
+		class: i32,
+		data: rawptr,
+		length: u32,
+		resultLength: ^u32,
+	) -> windows.NTSTATUS ---
 	NtQueryInformationToken :: proc(
 		token: windows.HANDLE,
 		class: i32,
@@ -77,6 +84,37 @@ HandleEntry :: struct {
 }
 #assert(size_of(HandleEntry) == 40)
 
+// THREAD_BASIC_INFORMATION
+@(private = "file")
+ThreadInformation :: struct {
+	exitStatus:          windows.NTSTATUS,
+	environment:         rawptr,
+	process, thread:     uintptr,
+	affinity:            uintptr,
+	priority, basic:     i32,
+}
+#assert(size_of(ThreadInformation) == 48)
+
+// The kinds of handles a decoder may keep: with these a program waits, wakes its own threads and
+// keeps their work in order, and nothing else can be reached or changed. Handles of its own threads
+// and the two pipes may stay too. What is not named here is closed, so that a kind which only
+// another Windows leaves from the start does not stay unseen. The trial (dev/tools/
+// picture-lockdown-trial) shows which kinds a computer has.
+@(rodata)
+KINDS_THAT_MAY_STAY := [?]string {
+	"Event",
+	"Mutant",
+	"Semaphore",
+	"Timer",
+	"IRTimer",
+	"IoCompletion",
+	"TpWorkerFactory",
+	"WaitCompletionPacket",
+	"EtwRegistration",
+}
+@(private = "file")
+THREAD :: "Thread"
+
 prepareProcess :: proc() {
 	when TEST_ATTEMPTS {
 		prepareAttempts()
@@ -90,7 +128,16 @@ lockDown :: proc(memoryBytes: int) -> (ok: bool) {
 		showUsage(NO_LOCKDOWN_MARK)
 		return true
 	} else {
-		return giveUpStartToken() && lowerIntegrity() && closeHandlesOfTheStart()
+		keepIntegrity, keepToken := false, false
+		when TEST_ATTEMPTS {
+			// What the check must notice by itself: the decoder ends when one of its steps fails.
+			keepIntegrity, keepToken = isStandIn(.KeepsIntegrity), isStandIn(.KeepsToken)
+		}
+		return(
+			giveUpStartToken() &&
+			(keepIntegrity || lowerIntegrity()) &&
+			closeHandlesOfTheStart(keepToken) \
+		)
 	}
 }
 
@@ -132,21 +179,19 @@ lowerIntegrity :: proc() -> bool {
 	}
 	handles: OwnHandles
 	for entry in OwnHandles_list(&handles) or_return {
-		if (kindOf(entry.handle) or_return) == .Token &&
-		   NtSetInformationToken(
-			   entry.handle,
-			   TOKEN_INTEGRITY_LEVEL,
-			   &label,
-			   size_of(label) + size_of(untrusted),
-		   ) ==
-			   STATUS_SUCCESS {
-			return true
+		if (kindOf(entry.handle) or_return) == .Token {
+			// It need not be this process's own, so what counts is what the process has afterwards.
+			NtSetInformationToken(
+				entry.handle,
+				TOKEN_INTEGRITY_LEVEL,
+				&label,
+				size_of(label) + size_of(untrusted),
+			)
 		}
 	}
-	return false
+	return hasLowestIntegrity()
 }
 
-// For the check: what lowerIntegrity did, read back.
 hasLowestIntegrity :: proc() -> bool {
 	CURRENT_PROCESS_TOKEN := windows.HANDLE(~uintptr(3))
 	buffer: [16]u64
@@ -166,26 +211,29 @@ hasLowestIntegrity :: proc() -> bool {
 // Rights are checked when something is opened and not when it is used, so what Windows' libraries
 // opened with the better token stays open: a connection to csrss.exe (an ALPC port), the folder
 // System32, the list of the system's libraries (\KnownDlls) and two registry keys. The libraries
-// need none of it for what the decoder still does. Everything of such a kind is closed, whatever it
-// is, so that what another Windows opens goes too. So is every token: a thread can take one it has
-// a handle of.
+// need none of it for what the decoder still does. So everything is closed that is not of a kind
+// that may stay, a token too: a thread can take one it has a handle of. A decoder that still holds
+// something else afterwards decodes nothing.
 @(private = "file")
-closeHandlesOfTheStart :: proc() -> bool {
+closeHandlesOfTheStart :: proc(keepToken: bool) -> bool {
 	handles: OwnHandles
 	for entry in OwnHandles_list(&handles) or_return {
-		if (kindOf(entry.handle) or_return) != .Harmless &&
-		   NtClose(entry.handle) != STATUS_SUCCESS {
+		kind := kindOf(entry.handle) or_return
+		if kind == .MayStay || kind == .Token && keepToken {
+			continue
+		}
+		if NtClose(entry.handle) != STATUS_SUCCESS {
 			return false
 		}
 	}
-	return true
+	return keepToken || holdsNothingElse()
 }
 
-// For the check: whether the process holds nothing any more that leads out of it, or a token.
+// Whether the process holds only what it may.
 holdsNothingElse :: proc() -> bool {
 	handles: OwnHandles
 	for entry in OwnHandles_list(&handles) or_return {
-		if (kindOf(entry.handle) or_return) != .Harmless {
+		if (kindOf(entry.handle) or_return) != .MayStay {
 			return false
 		}
 	}
@@ -214,17 +262,15 @@ OwnHandles_list :: proc(handles: ^OwnHandles) -> (entries: []HandleEntry, ok: bo
 
 @(private = "file")
 HandleKind :: enum u8 {
-	// The two pipes too, whatever kind they are.
-	Harmless,
-	// Another file, key or connection could be reached with it.
-	LeadsOut,
+	MayStay,
 	Token,
+	Other,
 }
 
 @(private = "file")
 kindOf :: proc(handle: windows.HANDLE) -> (kind: HandleKind, known: bool) {
 	if isStandardHandle(handle) {
-		return .Harmless, true
+		return .MayStay, true
 	}
 	buffer: [64]u64
 	length: u32
@@ -236,19 +282,37 @@ kindOf :: proc(handle: windows.HANDLE) -> (kind: HandleKind, known: bool) {
 		&length,
 	)
 	if status != STATUS_SUCCESS {
-		return .LeadsOut, false
+		return .Other, false
 	}
 	name := (^windows.UNICODE_STRING)(&buffer)
 	text := ([^]u16)(name.Buffer)[:name.Length / 2]
 	if isText(text, "Token") {
 		return .Token, true
 	}
-	for type in ([?]string{"ALPC Port", "Directory", "File", "Key", "Section", "SymbolicLink"}) {
+	for type in KINDS_THAT_MAY_STAY {
 		if isText(text, type) {
-			return .LeadsOut, true
+			return .MayStay, true
 		}
 	}
-	return .Harmless, true
+	return isText(text, THREAD) && isOwnThread(handle) ? .MayStay : .Other, true
+}
+
+@(private = "file")
+isOwnThread :: proc(handle: windows.HANDLE) -> bool {
+	THREAD_BASIC_INFORMATION :: 0
+	information: ThreadInformation
+	length: u32
+	return(
+		NtQueryInformationThread(
+			handle,
+			THREAD_BASIC_INFORMATION,
+			&information,
+			size_of(information),
+			&length,
+		) ==
+			STATUS_SUCCESS &&
+		information.process == uintptr(windows.GetCurrentProcessId()) \
+	)
 }
 
 @(private = "file")

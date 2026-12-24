@@ -8,7 +8,16 @@ import "../client/picture"
 import "attempts"
 import "core:mem"
 import "core:strings"
+import "core:sys/windows"
 import "core:time"
+
+foreign import kernel32 "system:Kernel32.lib"
+
+@(private = "file")
+@(default_calling_convention = "system")
+foreign kernel32 {
+	CreateJobObjectW :: proc(attributes: rawptr, name: windows.wstring) -> windows.HANDLE ---
+}
 
 StandIn :: enum u8 {
 	Silent, // ends without an answer
@@ -16,19 +25,51 @@ StandIn :: enum u8 {
 	Nonsense,
 	OtherVersion,
 	Slow, // never answers
+	// The real decoder, but
+	KeepsHandle, // with a handle that cannot be closed,
+	KeepsIntegrity, // without lowering its integrity,
+	KeepsToken, // or without closing the handle of its token.
 }
 
 @(rodata)
 STAND_IN_NAMES := [StandIn]string {
-	.Silent       = "stand-in-silent.exe",
-	.Refused      = "stand-in-refused.exe",
-	.Nonsense     = "stand-in-nonsense.exe",
-	.OtherVersion = "stand-in-other-version.exe",
-	.Slow         = "stand-in-slow.exe",
+	.Silent         = "stand-in-silent.exe",
+	.Refused        = "stand-in-refused.exe",
+	.Nonsense       = "stand-in-nonsense.exe",
+	.OtherVersion   = "stand-in-other-version.exe",
+	.Slow           = "stand-in-slow.exe",
+	.KeepsHandle    = "stand-in-keeps-handle.exe",
+	.KeepsIntegrity = "stand-in-keeps-integrity.exe",
+	.KeepsToken     = "stand-in-keeps-token.exe",
+}
+
+@(private = "file")
+standIn: Maybe(StandIn)
+
+isStandIn :: proc(which: StandIn) -> bool {
+	return standIn == which
 }
 
 prepareAttempts :: proc() {
 	attempts.loadWindowSystemCalls()
+	// As if this Windows left handles of kinds from the start that it does not leave: a job, and the
+	// process itself. The attempt KeepHandle looks for them.
+	_ = makeJob()
+	itself: windows.HANDLE
+	windows.DuplicateHandle(
+		windows.GetCurrentProcess(),
+		windows.GetCurrentProcess(),
+		windows.GetCurrentProcess(),
+		&itself,
+		0,
+		false,
+		windows.DUPLICATE_SAME_ACCESS,
+	)
+}
+
+@(private = "file")
+makeJob :: proc() -> windows.HANDLE {
+	return CreateJobObjectW(nil, nil)
 }
 
 attemptOnThisSystem :: proc(what: Attempt, rest: []u8) -> u32 {
@@ -93,13 +134,14 @@ testWithoutPicture :: proc(arguments: []string) -> int {
 	return EXIT_USAGE
 }
 
-// Does not return when this program stands for another one.
+// Returns when this program is the real decoder, though perhaps one that leaves something out.
 beStandIn :: proc(program: string) {
-	for name, standIn in STAND_IN_NAMES {
+	for name, which in STAND_IN_NAMES {
 		if !strings.has_suffix(program, name) {
 			continue
 		}
-		switch standIn {
+		standIn = which
+		switch which {
 		case .Silent:
 			exitProcess(0)
 		case .Refused:
@@ -115,6 +157,13 @@ beStandIn :: proc(program: string) {
 		case .Slow:
 			time.sleep(100 * time.Second)
 			exitProcess(0)
+		case .KeepsHandle:
+			windows.SetHandleInformation(
+				makeJob(),
+				windows.HANDLE_FLAG_PROTECT_FROM_CLOSE,
+				windows.HANDLE_FLAG_PROTECT_FROM_CLOSE,
+			)
+		case .KeepsIntegrity, .KeepsToken:
 		}
 	}
 }

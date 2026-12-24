@@ -18,15 +18,17 @@ RECOMMENDED :: LockDown {
 	COMMON_LAYERS + {.RestrictedToken, .ContainedStart},
 }
 
-USAGE :: `usage: haychat-lockdown-trial.exe [attempts] [layers] [cost] [folders] [FOLDER...]
+USAGE :: `usage: haychat-lockdown-trial.exe [PART...] [FOLDER...]
        haychat-lockdown-trial.exe decode PICTURE...
 
-Without a part's name, all of them run. A FOLDER is another place to start the decoder from,
-such as D:\ or a network share; the trial makes a folder of its own there and removes it.
+The parts: product, attempts, layers, cost, folders. Without one, all of them run. A FOLDER is
+another place to start the decoder from, such as D:\ or a network share; the trial makes a folder
+of its own there and removes it.
 `
 
 @(private = "file")
 Part :: enum u8 {
+	Product,
 	Attempts,
 	Layers,
 	Cost,
@@ -42,6 +44,27 @@ say :: proc(format: string, arguments: ..any) {
 	fmt.println(line)
 	strings.write_string(&result, line)
 	strings.write_string(&result, "\r\n")
+}
+
+// What is to be seen on a computer where HayChat can show pictures, for the short list at the end.
+@(private = "file")
+Finding :: struct {
+	text:     string,
+	asWanted: bool,
+}
+@(private = "file")
+findings: [dynamic]Finding
+
+expect :: proc(asWanted: bool, text: string) {
+	append(&findings, Finding{text, asWanted})
+}
+
+@(private = "file")
+showFindings :: proc() {
+	say("\n== In short\n")
+	for finding in findings {
+		say("%s  %s", finding.asWanted ? "yes" : "NO ", finding.text)
+	}
 }
 
 main :: proc() {
@@ -64,6 +87,8 @@ run :: proc() -> int {
 	pictures: []string
 	arguments: for argument, index in os.args[1:] {
 		switch argument {
+		case "product":
+			parts += {.Product}
 		case "attempts":
 			parts += {.Attempts}
 		case "layers":
@@ -134,6 +159,10 @@ run :: proc() -> int {
 	}
 
 	describeComputer(ownFolder)
+	countSharedMemory()
+	if .Product in parts {
+		showProduct(ownFolder, folder)
+	}
 	showDecoding(program)
 	if .Attempts in parts {
 		showAttempts(program, &targets)
@@ -158,6 +187,8 @@ run :: proc() -> int {
 		)
 		showFolders(programPath, places[:], &targets)
 	}
+
+	showFindings()
 
 	resultPath := strings.concatenate({ownFolder, "\\", RESULT_NAME})
 	if os.write_entire_file(resultPath, strings.to_string(result)) != nil {

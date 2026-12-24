@@ -711,12 +711,14 @@ listHandles :: proc() -> Result {
 	return {outcome = .Worked, text = strings.to_string(lines)}
 }
 
-// Of a kind that another file, key or connection could be reached with, or that a thread could act
-// as somebody else with.
+// Of a kind that something outside the process could be reached with, or that a thread could act as
+// somebody else with. On purpose not the decoder's own list.
 @(private = "file")
 leadsOut :: proc(type: string) -> bool {
 	switch type {
-	case "ALPC Port", "Directory", "File", "Key", "Section", "SymbolicLink", "Token":
+	case "ALPC Port", "Desktop", "Device", "Directory", "File", "Job", "Key", "Partition",
+	     "Process", "RegistryTransaction", "Section", "Session", "SymbolicLink", "Token",
+	     "WindowStation":
 		return true
 	}
 	return false

@@ -131,17 +131,40 @@ hasEveryRule :: proc() -> bool {
 		priorities:         [2]u32,
 		io:                 [6]u64,
 		processMemory:      uint,
-		others:             [3]uint,
+		jobMemory:          uint,
+		peaks:              [2]uint,
 	}
-	EXTENDED_LIMITS :: 9
-	ACTIVE_PROCESS, PROCESS_MEMORY, KILL_ON_JOB_CLOSE :: 0x8, 0x100, 0x2000
-	WANTED :: ACTIVE_PROCESS | PROCESS_MEMORY | KILL_ON_JOB_CLOSE
-	length: u32
+	#assert(size_of(limits) == 144)
+	EXTENDED_LIMITS, UI_RESTRICTIONS :: 9, 4
+	ACTIVE_PROCESS, PROCESS_MEMORY, JOB_MEMORY :: 0x8, 0x100, 0x200
+	DIE_ON_UNHANDLED_EXCEPTION, KILL_ON_JOB_CLOSE :: 0x400, 0x2000
+	WANTED ::
+		ACTIVE_PROCESS |
+		PROCESS_MEMORY |
+		JOB_MEMORY |
+		DIE_ON_UNHANDLED_EXCEPTION |
+		KILL_ON_JOB_CLOSE
+	// The eight that Windows 10 has. Newer versions have more.
+	EVERY_UI_RESTRICTION :: 0xff
+	restrictions, length: u32
+	if !QueryInformationJobObject(nil, EXTENDED_LIMITS, &limits, size_of(limits), &length) ||
+	   !QueryInformationJobObject(
+			   nil,
+			   UI_RESTRICTIONS,
+			   &restrictions,
+			   size_of(restrictions),
+			   &length,
+		   ) {
+		return false
+	}
+	memoryBytes := uint(
+		picture.WINDOWS_START_MEMORY_BYTES + picture.MODE_MEMORY_BYTES[.Check],
+	)
 	return(
-		bool(
-			QueryInformationJobObject(nil, EXTENDED_LIMITS, &limits, size_of(limits), &length),
-		) &&
 		limits.flags & WANTED == WANTED &&
-		limits.activeProcessLimit == 1 \
+		limits.activeProcessLimit == 1 &&
+		limits.processMemory == memoryBytes &&
+		limits.jobMemory == memoryBytes &&
+		restrictions & EVERY_UI_RESTRICTION == EVERY_UI_RESTRICTION \
 	)
 }

@@ -330,6 +330,55 @@ function Copy-ReleaseDLLs($Pins) {
 	}
 }
 
+# The libraries a 64-bit program names, as "Import kernel32.dll" for one that Windows loads at the
+# start and "DelayImport ..." for one that waits for its first use. Read from the file, because
+# Microsoft's tool for it is not on PATH.
+function Get-ImportedLibraries([string]$Path) {
+	$bytes = [IO.File]::ReadAllBytes($Path)
+	$header = [BitConverter]::ToInt32($bytes, 0x3c)
+	$sectionCount = [BitConverter]::ToUInt16($bytes, $header + 6)
+	$firstSection = $header + 24 + [BitConverter]::ToUInt16($bytes, $header + 20)
+	# Where in the file something is that the program finds at this address.
+	$positionOf = {
+		param([int64]$Address)
+		for ($index = 0; $index -lt $sectionCount; $index++) {
+			$section = $firstSection + 40 * $index
+			$start = [BitConverter]::ToUInt32($bytes, $section + 12)
+			$length = [BitConverter]::ToUInt32($bytes, $section + 16)
+			if ($Address -ge $start -and $Address -lt $start + $length) {
+				return [int]($Address - $start + [BitConverter]::ToUInt32($bytes, $section + 20))
+			}
+		}
+		throw "$Path names a library at an address it does not have"
+	}
+	foreach ($list in @{ Kind = 'Import'; Directory = 1; EntryBytes = 20; NameAt = 12 },
+		@{ Kind = 'DelayImport'; Directory = 13; EntryBytes = 32; NameAt = 4 }) {
+		$address = [BitConverter]::ToUInt32($bytes, $header + 136 + 8 * $list.Directory)
+		if ($address -eq 0) {
+			continue
+		}
+		$entry = & $positionOf $address
+		while (($name = [BitConverter]::ToUInt32($bytes, $entry + $list.NameAt)) -ne 0) {
+			$first = & $positionOf $name
+			$end = [Array]::IndexOf($bytes, [byte]0, $first)
+			"$($list.Kind) " +
+				[Text.Encoding]::ASCII.GetString($bytes, $first, $end - $first).ToLowerInvariant()
+			$entry += $list.EntryBytes
+		}
+	}
+}
+
+# The client's lock-down lets the decoder load nothing else, and only at the start: see
+# deploy/build-windows-picture-decoder.sh, which checks the same.
+function Assert-DecoderImports([string]$Path) {
+	$expected = 'DelayImport bcrypt.dll, Import kernel32.dll, Import ntdll.dll'
+	$found = (Get-ImportedLibraries $Path | Sort-Object) -join ', '
+	if ($found -ne $expected) {
+		Remove-Item -Force $Path
+		Stop-Build "the picture decoder may name only: $expected. It has: $found"
+	}
+}
+
 function Build-Client($Pins) {
 	Write-Step 'Building the Windows client'
 	New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -352,6 +401,7 @@ function Build-Client($Pins) {
 		if ($LASTEXITCODE -ne 0) {
 			Stop-Build "odin build failed with exit code $LASTEXITCODE"
 		}
+		Assert-DecoderImports "$OutDir\haychat-picture-decoder.exe"
 	} finally {
 		Pop-Location
 	}

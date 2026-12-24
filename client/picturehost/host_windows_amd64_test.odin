@@ -97,6 +97,79 @@ testCheckNoticesEachMissingRule :: proc(t: ^testing.T) {
 	expectNoPictures(t, open, .NotLockedDown)
 }
 
+// What an older Windows does with a question about the newer numbers: it fills in those it knows,
+// and says that it worked.
+@(private = "file")
+olderCounter :: proc(process: windows.HANDLE) -> (bytes: u64, answered: bool) {
+	counters: windows.PROCESS_MEMORY_COUNTERS_EX2
+	answered = bool(
+		K32GetProcessMemoryInfo(
+			process,
+			&counters.counter,
+			size_of(windows.PROCESS_MEMORY_COUNTERS),
+		),
+	)
+	return counters.SharedCommitUsage, answered
+}
+
+@(test)
+testNoPicturesWhereSharedMemoryIsNotCounted :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ORDINARY)
+	if !ok {
+		return
+	}
+	_, answered := olderCounter(windows.GetCurrentProcess())
+	testing.expect(t, answered, "expected an answer from the shorter question")
+	testing.expect(t, !countsSharedMemory(olderCounter), "a number that stays 0 counts nothing")
+	testing.expect(t, countsSharedMemory(sharedMemoryOf), "expected this Windows to count")
+	expectNoPictures(t, path, .NotLockedDown, {counter = olderCounter})
+}
+
+// A handle that leads out of the decoder and cannot be closed.
+@(test)
+testNoPicturesWithAHandleThatStays :: proc(t: ^testing.T) {
+	if _, ok := decoderFor(t, ATTEMPTS); !ok {
+		return
+	}
+	folder, err := os.make_directory_temp("", "haychat-picture-test-*", context.temp_allocator)
+	testing.expect(t, err == nil, "expected a folder")
+	defer os.remove(folder)
+	path := makeDecoderStandIn(t, folder, .KeepsHandle)
+	defer os.remove(path)
+	expectNoPictures(t, path, .NotLockedDown)
+}
+
+// Two steps of the decoder's own that nothing else would miss: it ends itself when one of them
+// fails, so here it leaves one out, and only the check can say so.
+@(test)
+testCheckNoticesADecoderThatSkipsAStep :: proc(t: ^testing.T) {
+	if _, ok := decoderFor(t, ATTEMPTS); !ok {
+		return
+	}
+	folder, err := os.make_directory_temp("", "haychat-picture-test-*", context.temp_allocator)
+	testing.expect(t, err == nil, "expected a folder")
+	defer os.remove(folder)
+	for expected in ([?]struct {
+			standIn: decoder.StandIn,
+			escapes: picture.Escapes,
+		}{{.KeepsIntegrity, {.MissingRule}}, {.KeepsToken, {.HandleLeft}}}) {
+		path := makeDecoderStandIn(t, folder, expected.standIn)
+		defer os.remove(path)
+		process := startWith(t, path, ALL_RULES, nil, mode = .Check)
+		defer Process_end(&process, false)
+		event, _ := waitForEvent(&process)
+		testing.expectf(
+			t,
+			event == .Checked && process.checkAnswer.escapes == expected.escapes,
+			"%v: %v, %v",
+			expected.standIn,
+			event,
+			process.checkAnswer.escapes,
+		)
+		expectNoPictures(t, path, .NotLockedDown)
+	}
+}
+
 @(test)
 testCheckGivesUpAfterTheSecondTime :: proc(t: ^testing.T) {
 	if _, ok := decoderFor(t, ATTEMPTS); !ok {
@@ -124,6 +197,7 @@ startWith :: proc(
 	path: string,
 	rules: Rules,
 	file: []u8,
+	mode := picture.Mode.Show,
 	loc := #caller_location,
 ) -> (
 	process: Process,
@@ -138,7 +212,7 @@ startWith :: proc(
 	err := Process_start(
 		&process,
 		&program,
-		{job = {mode = .Show, file = file, boxWidth = 9, boxHeight = 9}},
+		{job = {mode = mode, file = file, boxWidth = 9, boxHeight = 9}},
 		PATIENCE,
 	)
 	testing.expectf(t, err == .None, "%s: %v", path, err, loc = loc)
@@ -158,8 +232,8 @@ waitForEvent :: proc(process: ^Process) -> (event: Event, outcome: Outcome) {
 }
 
 // Windows ends a program with the rule Hardening that uses a handle it has closed. Its own
-// libraries do that when they are to load another one or start a program, because the decoder closed
-// what they had opened (closeHandlesOfTheStart).
+// libraries do that when they are to load another one or start a program, because the decoder
+// closed what they had opened (closeHandlesOfTheStart).
 @(private = "file")
 STATUS_INVALID_HANDLE :: 0xc000_0008
 
@@ -197,7 +271,7 @@ tryWith :: proc(
 		},
 		context.temp_allocator,
 	)
-	process := startWith(t, path, rules, transmute([]u8)file, loc)
+	process := startWith(t, path, rules, transmute([]u8)file, loc = loc)
 	if process.pid == 0 {
 		return
 	}

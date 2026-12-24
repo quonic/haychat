@@ -153,8 +153,11 @@ decodeAll :: proc(program: windows.wstring, layers: Layers) -> (text: string, ok
 showDecoding :: proc(program: windows.wstring) {
 	say("\n== Does the decoder start and decode?\n")
 	for lockDown in LOCK_DOWNS {
-		text, _ := decodeAll(program, lockDown.layers)
+		text, ok := decodeAll(program, lockDown.layers)
 		say("%-15s %s", lockDown.name, text)
+		if lockDown.name == RECOMMENDED.name {
+			expect(ok, "a decoder decodes under \"" + RECOMMENDED.name + "\"")
+		}
 	}
 }
 

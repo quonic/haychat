@@ -6,6 +6,7 @@ package picturehost
 // What each system does its own way is in platform_*.odin and process_*.odin.
 
 import "../picture"
+import "core:fmt"
 import "core:sync"
 import "core:time"
 
@@ -284,7 +285,11 @@ stepProcess :: proc(decoding: ^Decoding, process: ^Process, now: time.Tick) {
 	case .Checked:
 		answer := process.checkAnswer
 		Process_end(process, false)
-		endCheck(decoding, statusFromCheck(answer), u32(answer.webpVersion))
+		status := statusFromCheck(answer)
+		if status == .NotLockedDown {
+			fmt.eprintfln("[Error] The picture decoder is not locked down: %v", answer.escapes)
+		}
+		endCheck(decoding, status, u32(answer.webpVersion))
 	case .OtherVersion:
 		// HayChat was updated while it runs, or a picture took its decoder over and says so to turn
 		// pictures off. Only the check is believed, which has seen no picture. Until it is done no
