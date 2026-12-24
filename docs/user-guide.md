@@ -58,6 +58,10 @@ conversations closes them again. They apply to that server only and are kept in 
   The same goes for "Too many connections from your network; try again later": many people
   behind one address (a school, a VPN) connected at the same moment, and the client gets in as
   soon as the server lets that address through again.
+- **"The sign-in was refused before the connection was encrypted".** Nobody can tell who sent
+  such a refusal, the server or someone on the network, so the client does not repeat what it said
+  and just tries again. If it keeps happening, update the client, or ask the server's operator
+  what its log says. A ban or a name in use is always reported encrypted, with its own text.
 
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:

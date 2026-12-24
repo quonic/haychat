@@ -224,7 +224,9 @@ Every runtime event the client applies is printed first. Keys always come in the
 In `connect_failed`, `message` is the explanation the GUI shows, `detail` the raw reason from
 the transport or server, and `failure` its kind: `Unreachable` or `Other` (both retried),
 `NameUnavailable`, `ServerKeyChanged`, `ProtocolMismatch`, `InvalidName`, `InvalidIdentity`,
-`Kicked`, `Banned` (protocol 14: a banned account's sign-in), `RegistrationRequired` (a
+`Kicked`, `Banned` (protocol 14: a banned account's sign-in; since protocol 48 every kind but
+`ProtocolMismatch` that comes from the server's words needs a sealed refusal, and an unencrypted
+one is `Other`, with the client's own text), `RegistrationRequired` (a
 sign-up session the server ended, "Sign-up ended: …"), `RegistrationPending` (a session that
 ended while its request waits; `reconnect` is Check again), `RegistrationDeclined`,
 `RegistrationBusy` ("Too many sign-ups are in progress", retried), or the harness's own
@@ -1356,6 +1358,24 @@ so the proofs after it find the server as it was. Steps 8 and 9 need a database 
 create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh`
 passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 
+`./dev.sh live --sign-in` runs `dev/sign-in-proof.sh` (also part of `--all`, after the
+registration proof): what somebody on the network can read of a sign-in (protocol 48, #290).
+Headless clients connect through `dev/tools/udp-tap SERVER_IP:PORT CAPTURE`, a UDP forwarder on
+a free port of 127.0.0.1 that writes every datagram to `CAPTURE.to-server` and
+`CAPTURE.to-client`, and the proof searches those files:
+
+1. bob signs in. His name and the field names of `ClientHello`, `ClientAuthRequest` and
+   `ServerHello` are readable; none of the field names of `ServerAuthSuccess` is.
+2. A ban with a reason, made in SQL, ends his session and refuses his `reconnect`. The harness
+   prints the reason (`session_ended`, `connect_failed` `Banned`); the recording has neither it
+   nor the sentence.
+3. The server is Invite only and carol gets `registration_required`: neither the text nor the
+   mode is in the recording. She registers with a code from `create-invite.sql`, which is not in
+   it either.
+
+Every search first has to find something that is readable, so an empty recording fails. The proof
+restores the server's registration mode.
+
 `./dev.sh live --all` runs it after the live client tests. Step 2 relies on Public rooms: a new
 account joins every Public room, and the server creates `#general` (room 1) on an empty
 database before it reports readiness, which `dev/live-proof.sh` checks before any client
@@ -1373,7 +1393,7 @@ times a normal run, the compile included:
 | Step | Limit |
 | --- | --- |
 | Live client tests (startup auth, room chat, direct message, in-process voice) | 20 min |
-| `dev/harness-smoke.sh`, `dev/admin-proof.sh`, `dev/room-access-proof.sh`, `dev/registration-proof.sh` | 10 min each |
+| `dev/harness-smoke.sh`, `dev/admin-proof.sh`, `dev/room-access-proof.sh`, `dev/registration-proof.sh`, `dev/sign-in-proof.sh` | 10 min each |
 | `dev/voice-proof.sh`, `dev/ui-smoke.sh` | 15 min each |
 | `dev/e2ee-proof.sh` | 20 min |
 | Server SQL proof (`HAYCHAT_DATABASE_SQL_TEST=1 odin test server`) | 20 min |

@@ -32,6 +32,9 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   or does any key exchange work. Clients retry it by themselves with their usual back-off, as
   any failure that is not about their key, name or version
   ([server-configuration.md](server-configuration.md#handshake-limit)).
+- **The answer to a sign-in.** Since protocol 48 everything the server says once the session has
+  keys is sealed, the answer to `ClientAuthRequest` included
+  ([below](#what-a-sign-in-shows-protocol-48)).
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
@@ -65,6 +68,79 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
 
 No TLS certificate is involved: the pinned identity key takes its place.
 
+### What a Sign-in Shows (protocol 48)
+
+| Packet | Form | Keys |
+| --- | --- | --- |
+| `ClientHello` | readable | neither side has any |
+| `ServerHello` (signed by the server), `ServerAuthChallenge` | readable | the client derives its keys from them |
+| `ClientAuthRequest{sessionID, signature, registering}` | readable | the server derives its keys once it has checked the signature |
+| The answer: `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` or `ServerProtocolError` | **sealed** (#290) | both have them |
+| Everything after it | sealed, as before | |
+
+`ClientAuthRequest` stays readable because the server has no keys before it has checked it.
+Somebody on the network therefore sees `registering`: whether the client asked for the sign-up
+screen.
+
+**The server** picks the form from the session, never from the message type
+(`RouterPeerSession_packetForm`): a session with keys gets sealed packets only, and one that had
+keys and ended, or should have them and does not, gets nothing rather than a readable packet. A
+session without keys can only be sent `ServerHello`, `ServerAuthChallenge` and a refusal.
+
+**Counters.** The answer is packet 0 of the server's control counter, and the client's first
+sealed packet is packet 0 of the client's: both sides start at 0 when they activate the keys,
+which each does once per session. The server activates them when it has checked
+`ClientAuthRequest`, the client when the first sealed packet arrives. Signing up in the same
+session, and being approved live in it, keep counting where they were. Until protocol 47 the
+answer was outside the counters and packet 0 was the first packet after it.
+
+**The client** takes the answer only sealed. An unencrypted `ServerAuthSuccess` or
+`ServerRegistrationRequired` is a protocol error, and so is a sealed answer that does not open;
+both end the attempt, which is then retried.
+
+**Unencrypted refusals.** A `ServerAuthFailure` or `ServerProtocolError` can still arrive
+unencrypted, because a server without keys has no other way to refuse. Nothing vouches for such a
+packet: anybody who can send datagrams to the client under the server's address can make one. The
+client's rule (`unsealedRefusalText` in `client/connection.odin`):
+
+- Its text is neither shown nor believed. The client says in its own words that the sign-in was
+  refused before the connection was encrypted, and retries with the usual back-off. A made-up
+  "banned", "name in use" or "key does not match" is then worth no more than a dropped
+  connection, which the same person could cause anyway. Before protocol 48 it stopped the client
+  until the user pressed **Retry now**.
+- Two sentences are read, compared as a whole and only as the first answer to `ClientHello`:
+  "Unsupported protocol version", which stops the client because retrying updates nobody, and
+  "Too many connections from your network; try again later", which is retried. Both sides must be
+  able to say them without sharing keys or even a protocol version.
+- An honest refusal loses nothing by this. What the server says about an account (a ban and its
+  reason, a name in use, a key that does not match, sign-ups that are busy) it decides after the
+  keys exist, so it comes sealed, is believed, and stops the client where retrying cannot help.
+  What it still refuses unencrypted after the hello (a signature that does not verify, a packet
+  it cannot read) an unmodified client does not cause; the server logs a refused signature.
+- The client ends the attempt instead of ignoring the packet and waiting: a forged reliable
+  packet has already taken the place of the real one in ENet's order, so the real answer would
+  not arrive.
+
+**What the network can still see:**
+
+- that a client signs in to this server, when, from which address, and the sizes and times of
+  all packets, from which one can guess how a sign-in ended;
+- in `ClientHello` the display name, the client's public identity key and its protocol version,
+  so the same person can be recognised on another network;
+- `registering` in `ClientAuthRequest`, the server's public identity key, and the refusals above.
+
+It no longer sees whether the sign-in succeeded, the account's ID, its roles and restrictions,
+the server's limits, a ban with its reason, or that the server asks for an invite code. Hiding the
+name and the client's key as well (step 2 of #290) needs another order of the handshake and is
+not part of this version.
+
+Somebody who can change packets, not only read them, can still stop a client until **Retry now**
+in two ways: with a made-up "Unsupported protocol version", or with a `ServerHello` signed by
+another key, which the client reports as a changed server key. Neither gets past the pin.
+
+`dev/sign-in-proof.sh` (`./dev.sh live --sign-in`, part of CI) records the datagrams of real
+sign-ins and searches them for all of this.
+
 ## Protocol Versions
 
 A client and a server must speak the same protocol version (`protocolVersion` in
@@ -92,7 +168,7 @@ version below therefore needs clients and servers rebuilt together.
 | 22 | Signed room messages (#90): `ClientChatMessagePayload`, `ServerChatMessagePayload` and `StoredChatMessage` gain `signature`, and every plaintext room message carries a random `clientMessageId` and its sender's signature (`signPlaintextRoomMessage`); the server refuses unsigned plaintext ("Invalid room message signature") and a reused client message ID, and clients show no room or direct message without its sender's valid signature (#82). Schema migration 10 deletes every unsigned message ([below](#signed-messages-protocol-22)) |
 | 23 | Roles and server permissions (#95, [below](#roles-and-server-permissions-protocol-23)): `ServerPermission`/`ServerPermissions`, `RoleSummary`, `UserSummary.roleIds`, `permissions` in `ServerAuthSuccess` and `ServerAccountUpdated`, `ClientAdminListRoles`/`ServerRoleList`, `ClientAdminSaveRole`, `ClientAdminDeleteRole`, `ClientAdminSetUserRoles`, `ServerRoleUpdated`, `ServerRoleDeleted`, the `SaveRole`, `DeleteRole` and `SetUserRoles` admin actions with `ServerAdminActionResult.roleId`, with schema migration 11. Room management and member management check the permissions instead of the admin role. The never-sent role placeholders `ClientGetRoles` … `ServerRemovedRole` are retired |
 | 24 | Room permissions and role rooms (#96, [below](#room-permissions-and-role-rooms-protocol-24)): `RoomPermission`/`RoomPermissions`, `RoomSummary.myPermissions`, `RoomAccess.Role` (4) with `accessRoleIds` on `ClientCreateRoom` and `ClientEditRoom`, `ClientAdminSetRoomPermissions`, `ClientAdminFetchRoomPermissions`/`ServerAdminRoomPermissions`, with schema migration 12. Posts, voice, member changes and edits check room permissions; role changes add and remove Role room members |
-| 25 | Registration (#43 G1, [below](#registration-protocol-25)): the plaintext handshake answer `ServerRegistrationRequired`, `ClientAuthRequestPayload.registering`, encrypted `ClientRegister{inviteCode, reason}` and `ServerRegisterResponse{status, message, auth}` (wire values 14 and 15 kept), the registration mode, invite codes, sign-up requests, restricted accounts (`UserSummary.isRestricted`, `registrationMode` and `isRestricted` in `ServerAuthSuccess`, `isRestricted` in `ServerAccountUpdated`), with schema migration 13. Restricted accounts see and message only accounts they share a room with |
+| 25 | Registration (#43 G1, [below](#registration-protocol-25)): the handshake answer `ServerRegistrationRequired` (plaintext until protocol 48), `ClientAuthRequestPayload.registering`, encrypted `ClientRegister{inviteCode, reason}` and `ServerRegisterResponse{status, message, auth}` (wire values 14 and 15 kept), the registration mode, invite codes, sign-up requests, restricted accounts (`UserSummary.isRestricted`, `registrationMode` and `isRestricted` in `ServerAuthSuccess`, `isRestricted` in `ServerAccountUpdated`), with schema migration 13. Restricted accounts see and message only accounts they share a room with |
 | 26 | Attachment transfers (attachments F1, [below](#attachment-transfers-protocol-26)): the transport key schedule `"haychat transport v3"` (six keys, adding the file channel's pair), ENet channel 5 on both sides (six channels), `ClientAttachmentUploadBegin` … `ServerAttachmentRefused` (wire values 203 to 211) and the binary chunks of `common/attachment_wire.odin`, with schema migration 14 (`attachments`). The never-sent `ClientUploadFile` … `ServerDeleteFileResponse` (123 to 128) are retired. Files are not on messages yet: only a blob's owner may download it |
 | 27 | Attachments on messages (attachments F2, [below](#attachments-on-messages-protocol-27)): `AttachmentRef` on every room and direct message payload (`attachments`) and `DirectConversationSummary.lastAttachments`, the v2 plaintext signatures (`"haychat-room-plain-v2"`, `"haychat-dm-plain-v2"`) for messages with files, the sealed plaintext's `"attachments"` key and the encrypted file format (`common/attachment_e2ee.odin`), `RoomPermission.AttachFiles` (4), `ServerAuthSuccess.attachments` (`AttachmentLimits`), the refusals "Invalid message attachments", "An attachment cannot be sent with this message" and "You cannot attach files in this room", with schema migration 15 (`attachment_count` on both message tables, the `attachments.position`/`name`/`media_type` columns, and Attach files added to every room's Everyone grant). The message inserts bind the listed blobs, and whoever may read a message may download its files |
 | 28 | Attachment moderation (attachments F3, [below](#attachment-moderation-protocol-28)): `ClientAdminAttachmentUsage`, `ServerAdminAttachmentUsage`, `ClientAdminRemoveAttachment` and `ServerAttachmentRemoved` (wire values 212 to 215), `AdminAction.RemoveAttachment` (11) and `ServerAdminActionResult.blobId`. Admins see storage use per account and remove any file; the message stays and lists it as removed, and a reader's download of it is refused with "Attachment removed by an admin". No schema migration |
@@ -112,6 +188,7 @@ version below therefore needs clients and servers rebuilt together.
 | 42 | Why a file was removed (#153, #167, [below](#why-a-file-was-removed-protocol-42)): `AttachmentRemovalKind` in `AttachmentRef.removalKind`, `ServerAttachmentRemoved.kind` and `ServerAttachmentRefused` (`removed`, `removalKind`), with schema migration 24 (`attachments.removal_kind`). The refusal of a message names it (#137, [below](#refused-messages-protocol-42)): `ServerProtocolError.clientMessageId`. No new message type |
 | 43 | Key digests and outdated accounts (#259, #260, [below](#key-digests-and-outdated-accounts-protocol-43)): `ClientFetchUserKeyDigests{userIds}` and `ServerUserKeyDigests{digests, missingUserIds, outdatedUserIds}` (wire values 247 and 248), so a sign-in no longer downloads every pinned bundle; `ServerUserKeys.outdatedUserIds`, the accounts with only a version 1 bundle (in `missingUserIds` before); and `UserSummary.encryptionKey` (`EncryptionKeyStatus`: None 0, Outdated 1, Current 2) in place of `hasEncryptionKey`. No schema migration |
 | 44 | Lost video fragments asked for again (#223) and the relay's drops told to the sender (#232, both in [Video](#video-protocol-36)): the channel 3 datagram kind `VIDEO_DATAGRAM_KIND_NACK` (`0x03`, client to server) carrying a `VideoNack`, the fragment flag `RESENT` (16), `fragmentsReceived` and `fragmentsLost` in `ClientVideoReceiverReport`, and `ServerVideoDrops` (wire value 249) with `VideoDropReason`. No schema migration |
+| 48 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-48)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -667,13 +744,15 @@ D7-D19). The rules in user terms are in
   `ServerAuthSuccess` whatever the mode and `registering` say. A key without one gets an
   account at once only when the server is Open and `registering` is false, the key has an
   approved request, or it is `HAYCHAT_ADMIN_PUBLIC_KEY` (D15: never restricted, never pending,
-  in every mode). Otherwise the answer is the **plaintext**
+  in every mode). Otherwise the answer is
   `ServerRegistrationRequired{mode, status, message}` (`status`: None 0, Pending 1, Declined 3
-  with the approver's reason in `message`), and both sides activate the transport exactly as on
-  `ServerAuthSuccess`. The session is then registering: the server accepts only encrypted
-  `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the session with a sealed
-  `ServerProtocolError`, and a plaintext `ClientRegister` is refused. The invite code never
-  travels in plaintext.
+  with the approver's reason in `message`), sealed like every answer to a sign-in since
+  protocol 48 ([above](#what-a-sign-in-shows-protocol-48); before that it was plaintext), and it
+  leaves the client's keys active exactly as `ServerAuthSuccess` does. Only `registering` in
+  `ClientAuthRequest` stays readable. The session is then registering: the server accepts only
+  encrypted `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the
+  session with a sealed `ServerProtocolError`, and a plaintext `ClientRegister` is refused. The
+  invite code never travels in plaintext.
 - **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname):
   `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes ignored,
   either case, O for 0, I and L for 1); empty only on an Open server, which then creates a plain

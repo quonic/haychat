@@ -138,7 +138,7 @@ expect_hidden() {
 # The field names of ServerAuthSuccess that no readable message has.
 SUCCESS_FIELDS=(userId isAdmin nicknameLocked permissions registrationMode isRestricted
 	attachments videoSession)
-# What a sign-in shows, on purpose (docs/protocol.md, "What the network can still see").
+# What a sign-in shows, on purpose (docs/protocol.md, "What a Sign-in Shows").
 CLIENT_READABLE=(clientIdentityPublicKey clientKemPublicKey registering ciphertext)
 SERVER_READABLE=(serverIdentityPublicKey serverKemCiphertext ciphertext)
 
