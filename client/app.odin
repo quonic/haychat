@@ -2,6 +2,7 @@ package client
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
@@ -59,6 +60,10 @@ main :: proc() {
 	if videoCaptureCheckRequested(os.args[1:]) {
 		os.exit(videoCaptureCheckMain(os.args[1:]))
 	}
+	// Shows what the picture decoder makes of files (picture_check.odin): no window, no server.
+	if pictureCheckRequested(os.args[1:]) {
+		os.exit(pictureCheckMain(os.args[1:]))
+	}
 	// Lists cameras and grabs frames from one (video_camera_probe.odin), no window.
 	if cameraProbeRequested(os.args[1:]) {
 		os.exit(cameraProbeMain(os.args[1:]))
@@ -108,7 +113,7 @@ appShowProfileLockedError :: proc() {
 // The GUI's answer to a config.json it cannot read all of (#298), next to loadConfig's stderr line.
 @(private = "file")
 appShowConfigError :: proc(err: ConfigError) {
-	message := fmt.ctprintf("%s.\n\n%s", ConfigError_text(err), ConfigError_advice(err))
+	message := strings.clone_to_cstring(ConfigError_dialogText(err), context.temp_allocator)
 	_ = SDL.ShowSimpleMessageBox({.ERROR}, "HayChat", message, nil)
 }
 

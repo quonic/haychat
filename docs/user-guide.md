@@ -35,9 +35,9 @@ conversations closes them again. They apply to that server only and are kept in 
 [settings file](#exporting-and-importing-settings) carries them there.
 
 - **Profile:** a display name for this server only; empty uses the global one. Saving a new one
-  renames your account on this server and reconnects only this server. When an admin of the
-  server renamed you and locked the name, the section shows that name with "Set by an admin of
-  this server" instead of the field.
+  renames your account on this server and reconnects only this server. When somebody who may
+  rename people did so and locked the name, the section shows that name with "Set by this server"
+  instead of the field.
 - **Server:** the label (headers and the rail tooltip) and short label (the rail button, up to 3
   characters; empty fields are filled in from the address), the host and port (a new address
   reconnects only this server and pins its key afresh), the pinned key's fingerprint with
@@ -49,8 +49,8 @@ conversations closes them again. They apply to that server only and are kept in 
   and the server are not told. A muted user's voice is dropped before it is decoded.
 - **Signing up:** **Use an invite code** asks this server for its sign-up screen on the next
   connection even if anyone may sign up there. It changes nothing once you have an account.
-- **Admin** (admins, and accounts whose roles allow managing rooms, invites or sign-ups): see
-  [Administration](#administration).
+- **Admin** (admins, and accounts whose roles allow managing rooms, invites, sign-ups, people or
+  roles): see [Administration](#administration).
 
 ### Exporting and Importing Settings
 
@@ -107,6 +107,16 @@ on another computer, or to go back to how it was.
   The same goes for "Too many connections from your network; try again later": many people
   behind one address (a school, a VPN) connected at the same moment, and the client gets in as
   soon as the server lets that address through again.
+- **"This client and the server speak different protocol versions".** Update the client, or wait
+  until the server is updated: the client tries again every half minute and connects as soon as
+  the versions match (see [protocol.md](protocol.md)).
+- **"The sign-in was refused before the connection was encrypted".** Nobody can tell who sent
+  such a refusal, the server or someone on the network, so the client does not repeat what it said
+  and just tries again. If it keeps happening, ask the server's operator to look for
+  `Refused a sign-in` in the server's log: the line gives the reason. Without such a line the
+  refusal did not come from the server, or it was the limit on connections from one network,
+  which the server logs only at the debug level. A ban or a name in use is always reported
+  encrypted, with its own text.
 
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:
@@ -116,10 +126,9 @@ what to do:
   settings** in the banner goes to the one the server uses).
 - The server's identity key does not match the pinned one (expected after a server reset or
   reinstall): **Trust the new key** replaces the pin, saves the config, and reconnects.
-- The client and server speak different protocol versions (see [protocol.md](protocol.md)).
 - The display name is too short or too long, or the identity key in the config is corrupt.
-- An admin kicked or banned the account: the banner says **Kicked** or **Banned** with the
-  admin's reason, and **Retry now** connects again (after a kick, or once the ban is lifted).
+- The account was kicked or banned: the banner says **Kicked** or **Banned** with the reason,
+  and **Retry now** connects again (after a kick, or once the ban is lifted).
   Voice is not rejoined by itself afterwards.
 - A sign-up was declined, or is waiting for approval (see [Signing up](#signing-up)).
 
@@ -267,8 +276,11 @@ Enter picks, and Esc or a click outside closes it (that click does nothing else)
 Account rows, voice participants and sender names also show the account's roles ("Roles: …",
 greyed) to everyone. Admins also get **Rename…**, **Make admin** or **Remove admin**, **Kick…**,
 **Ban…** or **Unban**, and, once the server has a role to give, **Roles…** (Server settings →
-Admin with that account's role checkboxes open), greyed out where the server refuses them. **Rename…**, **Kick…** and **Ban…** open Server settings → Admin with that
-account's confirmation open, since they need a name or a reason.
+Admin with that account's role checkboxes open), greyed out where the server refuses them.
+Accounts whose [roles](#roles) allow one of these (**Rename people**, **Kick people**, **Ban
+people**, **Manage roles**) get that entry only, greyed out for everyone who does not rank below
+them. **Rename…**, **Kick…** and **Ban…** open Server settings → Admin with that account's
+confirmation open, since they need a name or a reason.
 
 ## Editing and Deleting Messages
 
@@ -687,6 +699,9 @@ people you mean.
   what is wrong and where, and leaves the file as it is, so that your keys are still in it. Correct
   the file, put a copy of it back, or move it away and restore a key backup (see
   [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)).
+- **"This profile was used by a newer HayChat."** An older HayChat does not start on a
+  `config.json` that a newer one has changed in a way the older one would damage. Nothing is lost:
+  start the newer HayChat, or update the older one.
 
 ### Backing Up Your Keys
 
@@ -807,8 +822,9 @@ you have no backup, nobody can give the account back, not even the server's admi
 Admins are accounts holding the server's `admin` role; how to get the first one is in
 [deploy/README.md "First-Time Setup"](../deploy/README.md#first-time-setup). Admins can also
 give other accounts **roles** that let them manage rooms or room members, create invite codes,
-approve sign-ups or delete other people's messages (see [Roles](#roles)); such an account gets the
-matching controls below and, for all but the last, a smaller Admin section.
+approve sign-ups, kick, ban or rename people, manage lower roles, or delete other people's messages
+(see [Roles](#roles)); such an account gets the matching controls below and, for all but the last,
+a smaller Admin section.
 Every other account sees none of these controls, and the server checks the permission for every
 request. The rules the server enforces are in
 [rooms-and-accounts.md](rooms-and-accounts.md#admin-actions).
@@ -896,17 +912,38 @@ the server, you included, with an online dot, **Admin** and **Banned** badges, a
   making a banned account an admin.
 - **Rename…**, **Kick…** and **Ban…** open a short confirmation under the account: a new name
   with **Lock name** (on by default; an empty name with the lock off unlocks the name the account
-  has), or an optional reason the person is shown.
+  has), or a reason the person is shown. The reason is optional, except for a ban by someone who
+  is not an admin: **Ban** stays grey until it is written.
+- A ban also takes the person out of every encrypted room, also rooms you are not in. **Unban**
+  does not bring them back: somebody has to add them to each room again.
 - **Make admin**, **Remove admin** and **Unban** act at once.
+- Under a banned account stands when it was banned, by whom, and why.
 - The server's answer, or its refusal, is shown under the account it concerns.
 
 Below the accounts, every room on the server is listed, also those you are not in (greyed, "not
 joined"), with its type, access mode and member count, **Members…**, **Permissions…** (rooms
 whose [permissions](#room-permissions) you may change), **Edit…**, **Delete…** and
-**Create room…**. An account that is not an admin but holds a role with **Manage rooms** or
-**Manage room members** sees this room list, with the buttons its permissions allow, and one
-with **Create invites** or **Approve sign-ups** sees the parts in
-[Sign-up and Invites](#sign-up-and-invites); none of them sees the accounts.
+**Create room…**.
+
+An account that is not an admin sees only the parts its roles are for: the room list with **Manage
+rooms** or **Manage room members**, with the buttons these allow; the parts in
+[Sign-up and Invites](#sign-up-and-invites) with **Create invites** or **Approve sign-ups**; the
+accounts with **Kick people**, **Ban people**, **Rename people** or **Manage roles**, with the
+buttons for these (others are not shown at all); and the [roles](#roles) with **Manage roles**. A
+line at the top names its highest role: a button is greyed out for everyone, and every role, that
+does not rank below it.
+
+### Moderation Log
+
+Admins (only admins) find **Moderation log** in Server settings after **Removed files**. It lists
+everything done to accounts and roles, newest first, by admins and by holders of roles: who made
+or removed an admin, renamed, kicked, banned, unbanned or restricted somebody, gave or took roles,
+and who made, changed, moved or deleted a role, with the time, the reason, and what was different
+before. Names are those of that time, with today's behind them when it changed. Under a ban stand
+the encrypted rooms that could not be changed and still listed the person, also when a moderator
+made the ban: ban them again to retry. **Load more** goes back further; nothing is ever deleted
+from it. What it covers is in
+[rooms-and-accounts.md](rooms-and-accounts.md#moderation-log).
 
 ### Deleting Messages
 
@@ -919,8 +956,9 @@ messages](#editing-and-deleting-messages).
 To let others help, give a role **Manage messages**: in [Roles](#roles) for every room its
 holders are in, or on one room's [Permissions](#room-permissions) page for that room only. The
 holders get **Delete message…** in the same menu, at once and without reconnecting, for other
-people's messages they can read. They cannot delete an admin's message, and the permission lets
-them do nothing else: not edit a message, not remove a single file, not see the Admin section.
+people's messages they can read. They can delete the messages of people who [rank](#roles) below
+them, so never an admin's or those of someone of their own rank, and the permission lets them do
+nothing else: not edit a message, not remove a single file, not see the Admin section.
 
 ### Removing Files and Storage
 
@@ -972,21 +1010,32 @@ server's connection allows) or lower the per-stream bitrates.
 
 ### Roles
 
-Under the accounts, admins see **Roles**: every role with what it allows and how many accounts
-hold it, **New role…**, and **Edit…** on each.
+Under the accounts, admins and holders of **Manage roles** see **Roles**: every role with what it
+allows and how many accounts hold it, **New role…**, and **Up**, **Down** and **Edit…** on each.
 
+- The order is a **rank**: the highest role comes first, and people rank by their highest role.
+  Someone who is not an admin can kick, ban, rename or give roles only to people who rank below
+  them. `admin` always comes first.
+- Move a role with **Up** and **Down**, or click it and use the keyboard: the arrow keys pick
+  another role, Alt with the arrow keys moves the picked one, and Enter opens its form. A new role
+  starts at the bottom.
+- With **Manage roles** alone you manage the roles below your own (**Your highest role** marks it).
+  Those above are grey, and so is a permission you do not have yourself: you can neither add nor
+  remove it. You cannot change your own roles. The server refuses a change that would touch what
+  someone of your rank or above may do, and says so.
 - The role form has a **Name** (3 to 32 characters) and a checkbox per permission a role can
   hold, with what it lets the role do under it: **Manage rooms**, **Manage room members**,
   **Create invites** and **Approve sign-ups** (see [Sign-up and
-  Invites](#sign-up-and-invites)), and **Manage messages** (see [Deleting
-  Messages](#deleting-messages)). **Create** or **Save** sends it, **Delete…** asks for a second
-  click, and **Cancel** closes it.
+  Invites](#sign-up-and-invites)), **Manage roles**, **Kick people**, **Ban people** and **Rename
+  people**, and **Manage messages** (see [Deleting Messages](#deleting-messages)). **Create** or
+  **Save** sends it, **Delete…** asks for a second click, and **Cancel** closes it.
 - `admin` is built in: its form shows every permission ticked and greyed, and it has no Save or
   Delete. Admins are made with **Make admin**.
 - Each account's row lists its roles ("Roles: …") and has **Roles…**, which opens a checkbox per
   role under it; a click gives or takes that role at once. The account's sessions get their new
   controls without reconnecting.
-- Kicking, banning and renaming cannot be given to a role.
+- What each permission allows in detail, and what stays with admins, is in
+  [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permissions).
 
 ### Sign-up and Invites
 

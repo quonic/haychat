@@ -2,7 +2,9 @@
 
 The client keeps its settings, its identity key, and its list of servers in one `config.json`
 per profile. The client writes it itself (Settings and Server settings); editing it by hand is
-rarely needed. How to use those screens is in the [user guide](user-guide.md).
+rarely needed. Close HayChat first: it reads the file only when it starts, and what you change in
+it while a client runs is lost at that client's next save. How to use those screens is in the
+[user guide](user-guide.md).
 
 ## Location
 
@@ -29,11 +31,19 @@ file, where in it, and which key is the problem, never its value:
 
 - **Not readable:** the file cannot be opened (its permissions, a disk error, a link to a disk that
   is not mounted), or it is empty.
-- **Not a config:** it is not valid JSON (comments and trailing commas are accepted), a value has
-  the wrong type or is a number too large for it, or a key is there twice in one object.
+- **Not a config:** it is not valid JSON (comments and trailing commas are accepted) or not an
+  object, a value has the wrong type or is a number that does not fit, a key is there twice in one
+  object, or there is a zero byte in it, which damage leaves and no text has. Save the file as
+  UTF-8 (with or without a byte order mark): one saved as UTF-16 ("Unicode" in some editors) is
+  refused too.
 - **Keys that are not right:** half of a key pair is missing, a key is not hex of the right length,
   the halves of a pair do not belong together, or `encryption_key_signature` does not verify for
   the identity and encryption keys next to it.
+
+Nor does the client start when it made new keys, for a new profile or one without encryption keys,
+and cannot save them, because the folder is read-only or the disk is full: an account made with keys
+that are only in memory would be lost when the client ends (`ConfigNotSaved` in place of
+`ConfigUnreadable` below, also when the folder itself cannot be made).
 
 The window shows this in an error dialog (and on stderr) and exits with code 1. `--headless` prints
 `{"event":"startup_failed","message":"…","failure":"ConfigUnreadable"}` and exits with code 1;
@@ -41,18 +51,64 @@ The window shows this in an error dialog (and on stderr) and exits with code 1. 
 
 Correct the file or put a copy of it back; the client writes it as one line, so the message has the
 column too. With a [key backup](#key-backups) you can also move the file away, start the client,
-which then makes a new profile, and restore the backup over that.
+which then makes a new profile, and restore the backup over that. When `encryption_key_signature`
+does not verify because you changed one of the keys yourself, delete that entry: the client signs
+the keys that are there at the next start.
 
 The client makes new keys only for a profile that has none: an identity key when there is no
 `config.json` or neither `private_key` nor `public_key` is in it, an encryption key when none of the
-`encryption_*` values but the time is in it. These are no errors either: keys this version does not
-know are ignored (and gone after the next save), settings out of their range are corrected as the
-table below says, and a profile of an older version is completed.
+`encryption_*` values but the time is in it. These are no errors either: entries this version does
+not know [are kept](#entries-this-version-does-not-know), settings out of their range are corrected
+as the table below says, and a profile of an older version is completed.
+
+### Entries this version does not know
+
+An entry with a name this version does not know has no effect: a newer HayChat wrote it, or the name
+is mistyped (`"server"` for `"servers"` gives a client without servers). It is not lost, though
+(#307). The client keeps such entries as they are, at the top level and in a server's block, and
+writes them back into the same object at every save, after its own. At start a `[Warning]` line
+names the first 20 of them, never their values, which may be secrets; a name with anything but
+letters, digits, `_` and `-`, or longer than 40 characters, is not printed either. Correct a
+mistyped name while no client runs. Entries in a `user_voice` entry are not kept, and neither is
+`friends`, which only the first versions used.
+
+Because kept entries are written back as they were, a file with single quotes, names without quotes
+or comments inside a value stays the lenient JSON that HayChat reads, and tools such as `jq` may
+refuse it. The spaces and comments between a name and its value are not kept.
+
+Restoring a [key backup](#key-backups) keeps them only when the backup is of the account the profile
+has already, those of a server only when both also pin the same key for it. For another account they
+are dropped: they may be keys of the old one. A backup never holds them.
+
+**A profile a newer HayChat has used.** For some changes keeping an entry is not enough, because an
+older client that does not act on it would do harm. So `config_version` says which version of the
+file the client that used the profile last writes, now 1. A client that finds a lower one, or none,
+writes its own when it starts. When it is higher than the client knows, the client does not start,
+whatever else is in the file, and leaves the file as it is: "this profile was used by a newer
+HayChat" (`ConfigNewer` in place of `ConfigUnreadable` above). Start the newer HayChat, or update
+the older one; do not lower the number by hand.
+
+For developers: `CONFIG_VERSION` in `client/config_unknown.odin` must be raised by a change that
+adds or alters
+
+- state that has to move on, or to be used, together with something an older client still does (a
+  ratchet, a list of the account's computers)
+- a secret of the account, which an older client would leave out of a key backup; it raises
+  `KEY_BACKUP_VERSION` (`client/key_backup.odin`) too, because a backup carries no unknown entries
+- the meaning or the type of an entry that is there already, or takes one away (an older client
+  makes a new key where it finds none)
+- an entry in a server's block that belongs to the server's key, unless it carries the pin it
+  belongs to: unknown entries stay when the address changes and the pin is cleared
+- something in `servers[].user_voice[]` that must not be lost
+
+It is not raised for a setting that an older client can leave alone. Once a client with a raised
+version has started on a profile, no older one does, so raising it is a breaking change.
 
 ## Keys
 
 | Key | Purpose |
 | --- | --- |
+| `config_version` | Which version of this file the client that used it last writes (now 1), not a setting. Missing in a file from before there was one; a lower or missing one is replaced at the next start, a negative one is [an error](#a-config-that-cannot-be-read). A client does not start on a higher one than it knows: see [Entries this version does not know](#entries-this-version-does-not-know) |
 | `display_name` | The nickname sent to every server that has no `servers[].display_name` of its own. A server's account belongs to the identity key: a new key gets an account under this name, and a new name renames that key's account (see [Display names](rooms-and-accounts.md#display-names)) |
 | `private_key`, `public_key` | The client's Ed25519 identity in hex (64 characters each), generated on first start. A new one is made only when both are missing; one that is not valid is [an error](#a-config-that-cannot-be-read) |
 | `servers[]` | Configured servers: `id`, `name`, `short_name` (rail label), `host`, `port` |
@@ -89,6 +145,9 @@ table below says, and a profile of an older version is completed.
 Settings → Voice writes the voice keys only when they differ from the default, so a later change
 of a default reaches everyone who did not choose otherwise. When the config is read,
 out-of-range numbers are clamped and invalid strings fall back to the default.
+
+A `servers[].short_name` of more than 3 characters or 8 bytes is made again from `name` when the
+config is read.
 
 Video settings follow the same rule: defaults are left unset, an unknown `video_camera_resolution`
 reads as `"720p"` and a rate other than 15 or 30 as the nearer of the two.
@@ -238,7 +297,8 @@ asked for each time, and the passphrase is never stored.
   `encryption_key_created_at`, so no contact takes it for an old key served again. `device_id` is
   new. The voice, video and link handler keys of this computer stay, and so do
   `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
-  profiles pin to the same key.
+  profiles pin to the same key. Entries this version does not know stay only when the backup is of
+  the same account ([above](#entries-this-version-does-not-know)).
 - **What a failure leaves.** Until `config.json` is renamed into place the profile is the old
   one, afterwards it is the restored one; there is nothing between. The restored key stores are
   written first, to `keys.import-<random>` next to `keys`, and the new `config.json` names that

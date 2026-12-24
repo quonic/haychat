@@ -29,8 +29,6 @@ STARTUP_AUTH_CHANNEL_COUNT :: uint(6)
 ClientTransportResult :: struct {
 	responsePacketBytes: []u8,
 	hasResponse:         bool,
-	openedPacket:        common.Packet,
-	hasOpenedPacket:     bool,
 	// Protocol 25: the decoded ServerRegistrationRequired (message owned) when the handshake
 	// ended in the registering state.
 	registration:        common.ServerRegistrationRequiredPayload,
@@ -120,8 +118,8 @@ ClientTransportRuntimeEventKind :: enum {
 	// Room permissions (protocol 24, room_permissions.odin). RoomPermissionsReceived is
 	// ServerAdminRoomPermissions: roomID and the payload in roomPermissions (arrays owned).
 	RoomPermissionsReceived,
-	// Registration (protocol 25, #43 G2, registration.odin). RegistrationRequired is the
-	// plaintext ServerRegistrationRequired: the transport is active and registering, with
+	// Registration (protocol 25, #43 G2, registration.odin). RegistrationRequired is
+	// ServerRegistrationRequired: the transport is active and registering, with
 	// registrationMode, registrationRequestStatus and the server's sentence in message.
 	// RegistrationResult is a ServerRegisterResponse other than Created: registerStatus Pending
 	// or Refused keep the session registering, Declined has already ended it (failureKind
@@ -148,6 +146,10 @@ ClientTransportRuntimeEventKind :: enum {
 	AttachmentRemoved,
 	AttachmentUsageReceived,
 	AttachmentRemovalsReceived,
+	// Protocol 47 (moderation.odin): ServerAdminModerationLog (moderationLog, owned) and
+	// ServerAdminBans (adminBans, owned).
+	ModerationLogReceived,
+	AdminBansReceived,
 	// Editing and deleting messages (protocol 30, message_edits.odin). editKind says Room
 	// (roomID) or Direct (senderID and peerUserID the message's sender and recipient; for
 	// MessageEditsReceived peerUserID is the conversation's peer). MessageEdited carries the
@@ -294,6 +296,9 @@ ClientTransportRuntimeEvent :: struct {
 	attachmentRemoved:         common.ServerAttachmentRemovedPayload,
 	attachmentUsage:           common.ServerAdminAttachmentUsagePayload,
 	attachmentRemovals:        common.ServerAdminAttachmentRemovalsPayload,
+	// Protocol 47.
+	moderationLog:             common.ServerAdminModerationLogPayload,
+	adminBans:                 common.ServerAdminBansPayload,
 	blobID:                    common.AttachmentBlobID,
 	// Protocol 30.
 	editKind:                  common.MessageEditsKind,
@@ -602,6 +607,8 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.AttachmentRefs_deinit(&event.attachments)
 	common.ServerAdminAttachmentUsagePayload_deinit(&event.attachmentUsage)
 	common.ServerAdminAttachmentRemovalsPayload_deinit(&event.attachmentRemovals)
+	common.ServerAdminModerationLogPayload_deinit(&event.moderationLog)
+	common.ServerAdminBansPayload_deinit(&event.adminBans)
 	common.ServerAdminRoomLogStatusPayload_deinit(&event.roomLogStatus)
 	delete(event.videoStreams)
 	common.ServerVideoDropsPayload_deinit(&event.videoDrops)
@@ -809,8 +816,12 @@ ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) 
 	return common.buildPacketBytes(.ClientHello, clientHello)
 }
 
-// Handles one plaintext handshake packet from the server. Runs on the network worker thread,
-// so it reads the pins from the transport's own copies rather than the shared config.
+// Handles one packet of the handshake. ServerHello and ServerAuthChallenge arrive unencrypted;
+// once the challenge derived the keys the answer to the sign-in must be sealed (protocol 46,
+// #290, ClientServerTransport_handleSignInAnswer), and of the unencrypted packets only a
+// refusal still means anything (ClientServerTransport_refusedUnsealed). Runs on the network
+// worker thread, so it reads the pins from the transport's own copies rather than the shared
+// config.
 ClientServerTransport_handleIncomingPacket :: proc(
 	transport: ^ClientServerTransport,
 	packetBytes: []u8,
@@ -968,86 +979,42 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		result.hasResponse = true
 		return result, true
 
-	case .ServerAuthSuccess:
+	case .EncryptedPacket:
+		// The server's first sealed packet, sequence 0, answers the sign-in. The keys the
+		// challenge derived become active for it, exactly once: activating them again would
+		// start both counters over.
 		if transport.transport.phase != .AwaitingAuthResult || !transport.pendingKeysReady {
-			ClientServerTransport_fail(transport, "unexpected auth success")
-			return result, false
-		}
-
-		authSuccess: common.ServerAuthSuccessPayload
-		if cbor.unmarshal(outerPacket.payload, &authSuccess) != nil {
-			common.ServerAuthSuccessPayload_deinit(&authSuccess)
-			ClientServerTransport_fail(transport, "invalid auth success payload")
-			return result, false
-		}
-		defer common.ServerAuthSuccessPayload_deinit(&authSuccess)
-
-		ClientServerTransport_activatePendingKeys(transport)
-		ClientServerTransport_takeAuthSuccess(transport, &authSuccess)
-		return result, true
-
-	case .ServerRegistrationRequired:
-		// Protocol 25 (#43, D12): the key has no account the server will create at sign-in.
-		// The server's transport is already active, so this side activates its own exactly as
-		// on ServerAuthSuccess; the session is then registering, and the only packet it sends
-		// is a sealed ClientRegister (ClientServerTransport_sendRegister).
-		if transport.transport.phase != .AwaitingAuthResult || !transport.pendingKeysReady {
-			ClientServerTransport_fail(transport, "unexpected registration notice")
-			return result, false
-		}
-		required: common.ServerRegistrationRequiredPayload
-		if cbor.unmarshal(outerPacket.payload, &required) != nil ||
-		   !common.registrationModeIsSupported(required.mode) {
-			common.ServerRegistrationRequiredPayload_deinit(&required)
-			ClientServerTransport_fail(transport, "invalid registration notice")
+			ClientServerTransport_fail(transport, "encrypted packet received before the keys exist")
 			return result, false
 		}
 		ClientServerTransport_activatePendingKeys(transport)
-		transport.authenticatedRegistrationMode = required.mode
-		transport.registerInFlight = false
-		transport.registrationPending = required.status == .Pending
-		result.registration = required
-		result.hasRegistration = true
-		return result, true
+		innerPacket, openOK := common.openPacketForSession(&transport.transport, outerPacket)
+		if !openOK {
+			ClientServerTransport_fail(transport, "failed to open the server's sign-in answer")
+			return result, false
+		}
+		// The decrypted payload is wiped once it is handled (#189).
+		defer common.wipeAndDeleteBytes(&innerPacket.payload)
+		return ClientServerTransport_handleSignInAnswer(transport, innerPacket)
 
 	case .ServerAuthFailure:
 		authFailure: common.ServerAuthFailurePayload
-		if cbor.unmarshal(outerPacket.payload, &authFailure) != nil {
-			ClientServerTransport_fail(transport, "invalid auth failure payload")
-			return result, false
-		}
+		_ = cbor.unmarshal(outerPacket.payload, &authFailure)
 		defer delete(authFailure.message)
-		ClientServerTransport_fail(transport, authFailure.message)
+		ClientServerTransport_refusedUnsealed(transport, authFailure.message)
 		return result, false
-
-	case .EncryptedPacket:
-		if !common.TransportState_canEncrypt(&transport.transport) {
-			ClientServerTransport_fail(transport, "encrypted packet received before auth success")
-			return result, false
-		}
-
-		innerPacket, openOK := common.openPacketForSession(&transport.transport, outerPacket)
-		if !openOK {
-			ClientServerTransport_fail(transport, "failed to open encrypted packet")
-			return result, false
-		}
-		result.openedPacket = innerPacket
-		result.hasOpenedPacket = true
-		return result, true
 
 	case .ServerProtocolError:
 		protocolError: common.ProtocolErrorResponse
-		if cbor.unmarshal(
-			   outerPacket.payload,
-			   &protocolError,
-			   temp_allocator = context.allocator,
-		   ) ==
-		   nil {
-			defer delete(protocolError.message)
-			ClientServerTransport_fail(transport, protocolError.message)
-		} else {
-			ClientServerTransport_fail(transport, "server protocol error")
-		}
+		_ = cbor.unmarshal(outerPacket.payload, &protocolError, temp_allocator = context.allocator)
+		defer delete(protocolError.message)
+		ClientServerTransport_refusedUnsealed(transport, protocolError.message)
+		return result, false
+
+	case .ServerAuthSuccess, .ServerRegistrationRequired:
+		// The server seals both since protocol 46, so whoever sent this is not a server that
+		// has the session's keys. Nothing in it is read.
+		ClientServerTransport_fail(transport, UNSEALED_SIGN_IN_ANSWER_MESSAGE)
 		return result, false
 
 	case:
@@ -1059,8 +1026,95 @@ ClientServerTransport_handleIncomingPacket :: proc(
 	}
 }
 
-// Activates the transport with the handshake's keys and wipes them (ServerAuthSuccess and
-// ServerRegistrationRequired alike, D12).
+// Handles the sealed answer to the sign-in (protocol 46, #290): the account, the sign-up notice
+// or the refusal. It opened with the session's keys, so it comes from the server that signed
+// ServerHello, and its text is believed: only here can a refusal be a ban, a name in use or
+// another reason not to try again (classifyConnectFailure). innerPacket is borrowed.
+@(private = "file")
+ClientServerTransport_handleSignInAnswer :: proc(
+	transport: ^ClientServerTransport,
+	innerPacket: common.Packet,
+) -> (
+	result: ClientTransportResult,
+	ok: bool,
+) {
+	#partial switch innerPacket.messageType {
+	case .ServerAuthSuccess:
+		authSuccess: common.ServerAuthSuccessPayload
+		decodeErr := cbor.unmarshal(innerPacket.payload, &authSuccess)
+		defer common.ServerAuthSuccessPayload_deinit(&authSuccess)
+		if decodeErr != nil {
+			ClientServerTransport_fail(transport, "invalid auth success payload")
+			return result, false
+		}
+		ClientServerTransport_takeAuthSuccess(transport, &authSuccess)
+		return result, true
+
+	case .ServerRegistrationRequired:
+		// Protocol 25 (#43, D12): the key has no account the server will create at sign-in.
+		// The session is registering from here on, and the only packet it sends is a sealed
+		// ClientRegister (ClientServerTransport_sendRegister).
+		required: common.ServerRegistrationRequiredPayload
+		if cbor.unmarshal(innerPacket.payload, &required) != nil ||
+		   !common.registrationModeIsSupported(required.mode) {
+			common.ServerRegistrationRequiredPayload_deinit(&required)
+			ClientServerTransport_fail(transport, "invalid registration notice")
+			return result, false
+		}
+		transport.authenticatedRegistrationMode = required.mode
+		transport.registerInFlight = false
+		transport.registrationPending = required.status == .Pending
+		result.registration = required
+		result.hasRegistration = true
+		return result, true
+
+	case .ServerAuthFailure:
+		authFailure: common.ServerAuthFailurePayload
+		decodeErr := cbor.unmarshal(innerPacket.payload, &authFailure)
+		defer delete(authFailure.message)
+		if decodeErr != nil {
+			ClientServerTransport_fail(transport, "invalid auth failure payload")
+			return result, false
+		}
+		ClientServerTransport_fail(transport, authFailure.message)
+		return result, false
+
+	case .ServerProtocolError:
+		protocolError: common.ProtocolErrorResponse
+		decodeErr := cbor.unmarshal(
+			innerPacket.payload,
+			&protocolError,
+			temp_allocator = context.allocator,
+		)
+		defer delete(protocolError.message)
+		ClientServerTransport_fail(
+			transport,
+			decodeErr == nil ? protocolError.message : "server protocol error",
+		)
+		return result, false
+	}
+	ClientServerTransport_fail(
+		transport,
+		fmt.tprintf("unexpected answer to the sign-in: %v", innerPacket.messageType),
+	)
+	return result, false
+}
+
+// Ends the attempt on an unencrypted ServerAuthFailure or ServerProtocolError (protocol 46,
+// #290). message is borrowed, and never shown or acted on as it is: see unsealedRefusalText.
+@(private = "file")
+ClientServerTransport_refusedUnsealed :: proc(
+	transport: ^ClientServerTransport,
+	message: string,
+) {
+	ClientServerTransport_fail(
+		transport,
+		unsealedRefusalText(message, transport.transport.phase),
+	)
+}
+
+// Activates the transport with the handshake's keys, for the server's first sealed packet, and
+// wipes the pending copy.
 ClientServerTransport_activatePendingKeys :: proc(transport: ^ClientServerTransport) {
 	common.TransportState_activate(
 		&transport.transport,
@@ -1631,7 +1685,6 @@ ClientServerTransport_adminSaveRole :: proc(
 	roleID: int,
 	name: string,
 	permissions: common.ServerPermissions,
-	position: int,
 ) -> bool {
 	return ClientServerTransport_sendEncryptedRuntimeMessage(
 		transport,
@@ -1640,8 +1693,18 @@ ClientServerTransport_adminSaveRole :: proc(
 			roleId = roleID,
 			name = name,
 			permissions = permissions,
-			position = position,
 		},
+	)
+}
+
+ClientServerTransport_adminMoveRole :: proc(
+	transport: ^ClientServerTransport,
+	roleID, belowRoleID: int,
+) -> bool {
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientAdminMoveRole,
+		common.ClientAdminMoveRolePayload{roleId = roleID, belowRoleId = belowRoleID},
 	)
 }
 
@@ -2502,6 +2565,9 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 			},
 			true
 
+	case .ServerAdminModerationLog, .ServerAdminBans:
+		// Protocol 47 (moderation.odin).
+		return ClientServerTransport_translateModerationPacket(transport, innerPacket)
 	case .ServerAttachmentRemoved, .ServerAdminAttachmentUsage, .ServerAdminAttachmentRemovals:
 		return ClientServerTransport_translateAttachmentModerationPacket(transport, innerPacket)
 
@@ -2750,10 +2816,9 @@ ClientServerTransport_handleRuntimePacketBytes :: proc(
 
 		return ClientServerTransport_translateRuntimeOpenedPacket(transport, innerPacket)
 
-	case .ServerProtocolError:
-		return ClientServerTransport_protocolErrorEvent(transport, outerPacket.payload), true
-
 	case:
+		// Everything the server says to a session with keys is sealed, an error too (protocol
+		// 46, #290): an unencrypted one is not the server's, and its text is not shown.
 		ClientServerTransport_fail(
 			transport,
 			fmt.tprintf("unexpected runtime outer message type: %v", outerPacket.messageType),

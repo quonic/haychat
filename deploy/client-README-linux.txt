@@ -57,6 +57,14 @@ client captures a monitor itself with libX11 and libXext.
   Ubuntu 25.04+ / Debian 13+:     sudo apt install libvpx9 libyuv0
   Arch Linux:                     sudo pacman -S libvpx libyuv
 
+Optional: libwebp (libwebp.so.7) reads WebP pictures, for a later version that shows pictures in
+the chat. haychat-picture-decoder, which is in this folder, reads each picture in a process of
+its own that can reach neither your files nor the network: keep it next to haychat-client.
+
+  Fedora 44:                      sudo dnf install libwebp
+  Ubuntu 25.04+ / Debian 13+:     sudo apt install libwebp7
+  Arch Linux:                     sudo pacman -S libwebp
+
 Push-to-talk in other windows loads libX11 (on X11) or libdbus-1 (on Wayland, for the
 desktop's GlobalShortcuts portal) when you first use it in voice; every desktop has them.
 
@@ -97,7 +105,8 @@ licences, and their copyright lines; the licence texts are in licenses/. They co
 Odin core library, the ENet library, the WebRTC header code in libhaychat-webrtc-apm.so, the
 libvpx and libyuv header code in libhaychat-video.so, the PipeWire header code in
 libhaychat-screencast.so, and the embedded Inter and Twemoji fonts. SDL3, SDL3_ttf, ENet,
-libopus, RNNoise, webrtc-audio-processing, libvpx, libyuv and PipeWire themselves come from
-your distribution, with its licences.
+libopus, RNNoise, webrtc-audio-processing, libvpx, libyuv, PipeWire and libwebp themselves come
+from your distribution, with its licences. haychat-picture-decoder is HayChat's own program and
+contains nothing but the Odin core library.
 
 Emoji: Twemoji by Twitter, Inc. and contributors — CC-BY 4.0 — https://twemoji.twitter.com

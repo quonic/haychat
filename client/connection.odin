@@ -36,7 +36,6 @@ NOT_CONNECTED_MESSAGE :: "Not connected to the server"
 // The server's replies for failures that retrying cannot fix (see server/main.odin).
 SERVER_IDENTITY_UNAVAILABLE_MESSAGE :: "user identity is unavailable"
 SERVER_UNSUPPORTED_VERSION_MESSAGE :: "Unsupported protocol version"
-SERVER_INVALID_NICKNAME_MESSAGE :: "Invalid nickname length"
 CLIENT_INVALID_NICKNAME_MESSAGE :: "client display name must be between 3 and 32 bytes"
 CLIENT_INVALID_IDENTITY_MESSAGE :: "client identity keys are missing or invalid"
 // Protocol 14. The server refuses a banned account's sign-in with this message, followed by
@@ -53,6 +52,14 @@ CLIENT_KICKED_MESSAGE :: "You were kicked from this server"
 // common.REGISTRATION_DECLINED_MESSAGE and is shown like a ban (D16).
 CLIENT_REGISTRATION_ENDED_MESSAGE :: "Sign-up ended"
 CLIENT_REGISTRATION_CLOSED_REASON :: "the server closed the connection"
+
+// Protocol 46 (#290): what the client says about an unencrypted refusal it cannot believe
+// (unsealedRefusalText) and about an unencrypted ServerAuthSuccess or
+// ServerRegistrationRequired. Both classify as Other: retried as usual.
+UNSEALED_REFUSAL_MESSAGE ::
+	"the sign-in was refused before the connection was encrypted, so HayChat cannot tell " +
+	"whether the server or someone on the network refused it"
+UNSEALED_SIGN_IN_ANSWER_MESSAGE :: "the answer to the sign-in was not encrypted"
 
 ClientConnectionStatus :: enum u8 {
 	Idle, // Never asked to connect
@@ -133,7 +140,7 @@ classifyConnectFailure :: proc(message: string) -> ClientConnectFailureKind {
 		return .ServerKeyChanged
 	case SERVER_UNSUPPORTED_VERSION_MESSAGE:
 		return .ProtocolMismatch
-	case SERVER_INVALID_NICKNAME_MESSAGE, CLIENT_INVALID_NICKNAME_MESSAGE:
+	case CLIENT_INVALID_NICKNAME_MESSAGE:
 		return .InvalidName
 	case CLIENT_INVALID_IDENTITY_MESSAGE:
 		return .InvalidIdentity
@@ -166,14 +173,47 @@ classifyConnectFailure :: proc(message: string) -> ClientConnectFailureKind {
 	return .Other
 }
 
-// Retrying helps only when the cause can go away on its own (server down, network blip).
+// What an unencrypted ServerAuthFailure or ServerProtocolError is taken to say (protocol 46,
+// #290). Nothing vouches for such a packet: anyone who can write to the network can send one
+// with any text. So its text is never shown and never decides anything, except for two
+// sentences, and those only as the first answer to ClientHello (phase ClientHelloSent), where
+// an honest server says them:
+//
+// - "Unsupported protocol version": client and server need no common version to understand it.
+//   Its text is shown (ProtocolMismatch), but it is retried too, at the longest back-off: only
+//   an update helps against a real one, and a made-up one must not stop the client for good.
+// - HANDSHAKE_ADDRESS_RATE_MESSAGE, which is retried like any other failure.
+//
+// Everything else becomes UNSEALED_REFUSAL_MESSAGE, which is retried with the usual back-off.
+// A made-up "banned", "name in use" or "server identity key changed" is then worth no more to
+// its sender than a dropped connection, which they could cause as well. An honest server says
+// what is about the account only sealed. What it still says unencrypted (a signature it could
+// not verify, a packet it could not read) an unmodified client does not cause, and the server
+// logs the reason (MainRouterState_logUnsealedRefusal).
+//
+// The returned string is a constant, never message.
+unsealedRefusalText :: proc(message: string, phase: common.HandshakePhase) -> string {
+	if phase == .ClientHelloSent {
+		switch message {
+		case SERVER_UNSUPPORTED_VERSION_MESSAGE:
+			return SERVER_UNSUPPORTED_VERSION_MESSAGE
+		case common.HANDSHAKE_ADDRESS_RATE_MESSAGE:
+			return common.HANDSHAKE_ADDRESS_RATE_MESSAGE
+		}
+	}
+	return UNSEALED_REFUSAL_MESSAGE
+}
+
+// Retrying helps only when the cause can go away on its own (server down, network blip). A
+// version mismatch does when the server is updated, and its refusal arrives before any keys
+// exist, so anyone on the network can make one up (#290): it never stops the client, but waits
+// the longest delay (ClientServerTransport_connectFailed).
 connectFailureIsRetryable :: proc(kind: ClientConnectFailureKind) -> bool {
 	switch kind {
-	case .None, .Unreachable, .Other, .RegistrationBusy:
+	case .None, .Unreachable, .Other, .RegistrationBusy, .ProtocolMismatch:
 		return true
 	case .NameUnavailable,
 	     .ServerKeyChanged,
-	     .ProtocolMismatch,
 	     .InvalidName,
 	     .InvalidIdentity,
 	     .Kicked,
@@ -459,9 +499,6 @@ ClientServerTransport_serviceHandshake :: proc(
 		packetBytes := ClientServerTransport_copyENetPacket(event.packet)
 		result, _ := ClientServerTransport_handleIncomingPacket(transport, packetBytes)
 		delete(packetBytes)
-		if result.hasOpenedPacket {
-			common.wipeAndDeleteBytes(&result.openedPacket.payload)
-		}
 		if result.hasResponse {
 			sent :=
 				ClientServerTransport_hasLiveENetSession(transport) &&
@@ -593,7 +630,11 @@ ClientServerTransport_connectFailed :: proc(
 
 	if event.retryable {
 		transport.connection.failedAttempts += 1
-		ClientServerTransport_scheduleRetry(transport, now)
+		ClientServerTransport_scheduleRetry(
+			transport,
+			now,
+			longest = event.failureKind == .ProtocolMismatch,
+		)
 		event.retryAt = transport.connection.nextAttemptAt
 	} else {
 		transport.connection.status = .Failed
@@ -749,17 +790,7 @@ ClientServerTransport_handleRegisteringPacketBytes :: proc(
 			true
 	}
 	defer delete(outerPacket.payload)
-	if outerPacket.messageType == .ServerProtocolError {
-		protocolError: common.ProtocolErrorResponse
-		_ = cbor.unmarshal(
-			outerPacket.payload,
-			&protocolError,
-			temp_allocator = context.allocator,
-		)
-		defer delete(protocolError.message)
-		return ClientServerTransport_registrationProtocolError(transport, protocolError.message),
-			true
-	}
+	// Sealed only, an error too (protocol 46, #290): whatever else arrives is not the server's.
 	if outerPacket.messageType != .EncryptedPacket ||
 	   !common.TransportState_canEncrypt(&transport.transport) {
 		return ClientServerTransport_registrationEnded(
@@ -916,9 +947,16 @@ ClientServerTransport_setRegistering :: proc(transport: ^ClientServerTransport, 
 	transport.registering = registering
 }
 
+// longest waits RECONNECT_MAX_DELAY (less the jitter) this once, however few attempts failed;
+// the next failure of another kind goes on with the usual steps.
 @(private = "file")
-ClientServerTransport_scheduleRetry :: proc(transport: ^ClientServerTransport, now: time.Tick) {
-	delay := reconnectDelay(transport.connection.failedAttempts, rand.float64())
+ClientServerTransport_scheduleRetry :: proc(
+	transport: ^ClientServerTransport,
+	now: time.Tick,
+	longest := false,
+) {
+	attempts := longest ? max(int) : transport.connection.failedAttempts
+	delay := reconnectDelay(attempts, rand.float64())
 	transport.connection.status = .Disconnected
 	transport.connection.nextAttemptAt = time.tick_add(now, delay)
 }

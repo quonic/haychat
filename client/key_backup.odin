@@ -66,6 +66,8 @@ import "core:unicode/utf8"
 // store. Names, hosts and ports must be ones the settings would take (keyBackupCheckNames).
 
 KEY_BACKUP_MAGIC :: "HCKEYBAK"
+// A new secret in config.json that makes the account raises this and CONFIG_VERSION
+// (config_unknown.odin): a backup does not carry entries its client does not know.
 KEY_BACKUP_VERSION :: 1
 KEY_BACKUP_SALT_SIZE :: 16
 KEY_BACKUP_NONCE_SIZE :: chacha20poly1305.XIV_SIZE

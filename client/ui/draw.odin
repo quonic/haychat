@@ -5,6 +5,13 @@ import SDL "vendor:sdl3"
 
 ROUNDED_CORNER_SEGMENTS :: 5
 
+// The whole pixel nearest to pos. Layout is in render pixels at every display scale (dp), but
+// centring leaves halves, and glyphs drawn between two pixels lose rows or columns in the software
+// renderer and blur in the others. Halves always go the same way, also left of and above 0.
+wholePixel :: proc(pos: Vec2) -> Vec2 {
+	return {math.floor(pos.x + 0.5), math.floor(pos.y + 0.5)}
+}
+
 setDrawColor :: proc(ctx: ^Context, color: Color) {
 	_ = SDL.SetRenderDrawColor(ctx.renderer, color.r, color.g, color.b, color.a)
 }

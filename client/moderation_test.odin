@@ -1,0 +1,638 @@
+#+feature dynamic-literals
+package client
+
+import "../common"
+import "core:encoding/cbor"
+import "core:fmt"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+
+// The moderation log and the bans on the client (protocol 47, #113, moderation.odin): decoding,
+// paging, when they are asked for and dropped, what the rows say, and the harness.
+
+MODERATION_TEST_SERVER :: 1911
+MODERATION_TEST_HARNESS_SERVER :: 1912
+MODERATION_TEST_SELF :: 3
+MODERATION_TEST_BOB :: 9
+
+@(private = "file")
+moderationTestSends: [ModerationSend]int
+@(private = "file")
+moderationTestBefore: int
+
+// Every test that opens Server settings as an admin asks for the log through the bridge, without
+// holding the mutex, so only the requests of this file's servers count.
+@(private = "file")
+moderationTestStub :: proc(
+	transport: ^ClientServerTransport,
+	send: ModerationSend,
+	beforeID: int,
+) -> bool {
+	if transport.serverID != MODERATION_TEST_SERVER &&
+	   transport.serverID != MODERATION_TEST_HARNESS_SERVER {
+		return ClientServerTransport_sendModerationRequest(transport, send, beforeID)
+	}
+	moderationTestSends[send] += 1
+	moderationTestBefore = beforeID
+	return true
+}
+
+// Signed in as MODERATION_TEST_SELF with permissions, bob (now "robert") in the directory.
+@(private = "file")
+moderationTestState :: proc(permissions: common.ServerPermissions, isAdmin: bool) -> State {
+	state := testUpdateStateForServer(testRoomAdminServer(MODERATION_TEST_SERVER))
+	event := ClientTransportRuntimeEvent {
+		kind        = .Connected,
+		serverID    = MODERATION_TEST_SERVER,
+		userID      = MODERATION_TEST_SELF,
+		nickname    = strings.clone("mira"),
+		isAdmin     = isAdmin,
+		permissions = permissions,
+	}
+	State_applyRuntimeEvent(&state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	testApplyRoles(
+		&state,
+		MODERATION_TEST_SERVER,
+		{"admin", {}},
+		{"mods", {.BanMembers}},
+		{"helpers", {}},
+	)
+	testApplyUserList(
+		&state,
+		MODERATION_TEST_SERVER,
+		{
+			id = MODERATION_TEST_SELF,
+			nickname = "mira",
+			isAdmin = isAdmin,
+			roleIds = testRoleIDs(isAdmin ? 1 : 2),
+		},
+		{id = MODERATION_TEST_BOB, nickname = "robert", isBanned = true},
+	)
+	return state
+}
+
+// Decodes payload as the worker does and applies the event. Returns its kind.
+@(private = "file")
+moderationTestReceive :: proc(
+	state: ^State,
+	messageType: common.MessageType,
+	payload: any,
+) -> ClientTransportRuntimeEventKind {
+	transport := testAdminTransport(MODERATION_TEST_SERVER)
+	defer ClientServerTransport_deinit(&transport)
+	event := testAdminTranslate(&transport, messageType, payload)
+	defer ClientTransportRuntimeEvent_deinit(&event)
+	kind := event.kind
+	State_applyRuntimeEvent(state, &event)
+	return kind
+}
+
+@(private = "file")
+moderationTestEntries :: proc(ids: ..int) -> [dynamic]common.ModerationLogEntry {
+	entries := make([dynamic]common.ModerationLogEntry, 0, len(ids), context.temp_allocator)
+	for id in ids {
+		append(
+			&entries,
+			common.ModerationLogEntry {
+				id = id,
+				action = .Kick,
+				createdAt = "2026-12-24 10:00:00+00",
+				actorUserId = MODERATION_TEST_SELF,
+				actorName = "mira",
+				targetUserId = MODERATION_TEST_BOB,
+				targetName = "bob",
+			},
+		)
+	}
+	return entries
+}
+
+@(private = "file")
+moderationTestIDs :: proc(state: ^State) -> string {
+	ids := make([dynamic]string, 0, context.temp_allocator)
+	for row in buildModerationLogView(state, MODERATION_TEST_SERVER).rows {
+		append(&ids, fmt.tprintf("%d", row.id))
+	}
+	return strings.join(ids[:], ",", context.temp_allocator)
+}
+
+@(test)
+testModerationLogPagesAndRights :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&adminSendBridgeTestMutex)
+	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	moderationTestSends = {}
+	moderationSendBridge = moderationTestStub
+	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	state := moderationTestState({}, true)
+	defer State_deinit(&state)
+
+	testing.expect(
+		t,
+		State_openServerSettings(&state, MODERATION_TEST_SERVER) &&
+		moderationTestSends == [ModerationSend]int{.Log = 1, .Bans = 1},
+		"expected an admin's Server settings to ask for the log and the bans",
+	)
+	Page :: common.ServerAdminModerationLogPayload
+	testing.expect(
+		t,
+		moderationTestReceive(
+			&state,
+			.ServerAdminModerationLog,
+			Page{entries = moderationTestEntries(9, 8, 7), hasMore = true},
+		) == .ModerationLogReceived,
+		"expected the page to decode",
+	)
+	testExpectString(t, moderationTestIDs(&state), "9,8,7", "the newest page")
+	_ = State_requestMoreModerationLog(&state, MODERATION_TEST_SERVER)
+	testing.expect(t, moderationTestBefore == 7, "expected older entries than the oldest held")
+	view := buildModerationLogView(&state, MODERATION_TEST_SERVER)
+	testing.expect(t, view.pending && view.hasMore, "expected to wait for the next page")
+	// A page that starts with an entry held already adds only the older ones.
+	_ = moderationTestReceive(
+		&state,
+		.ServerAdminModerationLog,
+		Page{beforeId = 8, entries = moderationTestEntries(7, 5)},
+	)
+	testExpectString(t, moderationTestIDs(&state), "9,8,7,5", "the pages joined")
+	view = buildModerationLogView(&state, MODERATION_TEST_SERVER)
+	testing.expect(t, !view.pending && !view.hasMore, "expected the end of the log")
+
+	// Pages a server never sends: out of order, and not older than the cursor.
+	for page in ([?]Page {
+			{entries = moderationTestEntries(3, 4)},
+			{beforeId = 5, entries = moderationTestEntries(5)},
+			{entries = moderationTestEntries(0)},
+		}) {
+		testing.expectf(
+			t,
+			moderationTestReceive(&state, .ServerAdminModerationLog, page) == .ProtocolError ||
+			moderationTestIDs(&state) == "9,8,7,5",
+			"expected %v refused",
+			page,
+		)
+	}
+
+	// What this admin does is asked for again, since it is in the log now.
+	result := ClientTransportRuntimeEvent {
+		kind        = .AdminActionResult,
+		serverID    = MODERATION_TEST_SERVER,
+		adminAction = .Kick,
+		peerUserID  = MODERATION_TEST_BOB,
+		message     = strings.clone("Kicked robert"),
+	}
+	State_applyRuntimeEvent(&state, &result)
+	ClientTransportRuntimeEvent_deinit(&result)
+	testing.expect(
+		t,
+		moderationTestSends[.Log] == 3 && moderationTestBefore == 0,
+		"expected the newest page again after one's own action",
+	)
+
+	// The admin role goes: the log goes with it, and an answer on its way is not kept.
+	account := ClientTransportRuntimeEvent {
+		kind        = .AccountUpdated,
+		serverID    = MODERATION_TEST_SERVER,
+		permissions = {.BanMembers},
+	}
+	State_applyRuntimeEvent(&state, &account)
+	_ = moderationTestReceive(
+		&state,
+		.ServerAdminModerationLog,
+		Page{entries = moderationTestEntries(9)},
+	)
+	view = buildModerationLogView(&state, MODERATION_TEST_SERVER)
+	testing.expect(
+		t,
+		!view.loaded && len(view.rows) == 0,
+		"expected no log without the admin role",
+	)
+}
+
+@(test)
+testBansFollowTheRightAndTheDirectory :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&adminSendBridgeTestMutex)
+	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	moderationTestSends = {}
+	moderationSendBridge = moderationTestStub
+	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+	state := moderationTestState({.KickMembers}, false)
+	defer State_deinit(&state)
+
+	account :: proc(state: ^State, permissions: common.ServerPermissions) {
+		event := ClientTransportRuntimeEvent {
+			kind        = .AccountUpdated,
+			serverID    = MODERATION_TEST_SERVER,
+			permissions = permissions,
+		}
+		State_applyRuntimeEvent(state, &event)
+	}
+	userUpdated :: proc(state: ^State, isBanned: bool) {
+		event := ClientTransportRuntimeEvent {
+			kind     = .UserUpdated,
+			serverID = MODERATION_TEST_SERVER,
+			user     = {
+				id = MODERATION_TEST_BOB,
+				nickname = strings.clone("robert"),
+				isBanned = isBanned,
+			},
+		}
+		State_applyRuntimeEvent(state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	bans :: proc(state: ^State, bans: ..common.AdminBan) {
+		payload: common.ServerAdminBansPayload
+		payload.bans = make([dynamic]common.AdminBan, 0, len(bans), context.temp_allocator)
+		append(&payload.bans, ..bans)
+		_ = moderationTestReceive(state, .ServerAdminBans, payload)
+	}
+	note :: proc(state: ^State) -> string {
+		for member in buildServerSettingsView(state).admin.members {
+			if member.userID == MODERATION_TEST_BOB {
+				return member.banNote
+			}
+		}
+		return "no row"
+	}
+
+	_ = State_openServerSettings(&state, MODERATION_TEST_SERVER)
+	testing.expect(t, moderationTestSends == {}, "expected nothing asked without the rights")
+	testExpectString(t, note(&state), "", "no reason without BanMembers")
+
+	account(&state, {.BanMembers})
+	testing.expect(
+		t,
+		moderationTestSends == [ModerationSend]int{.Bans = 1, .Log = 0},
+		"expected the bans, and not the log, once BanMembers was given",
+	)
+	bans(
+		&state,
+		{
+			userId = MODERATION_TEST_BOB,
+			reason = "spam",
+			bannedAt = "2026-12-24 10:00:00+00",
+			bannedByUserId = MODERATION_TEST_SELF,
+			bannedByName = "myra",
+		},
+	)
+	testExpectString(
+		t,
+		note(&state),
+		"Banned 2026-12-24 10:00 UTC by myra (now mira): spam",
+		"a ban with who set it, by the name they had",
+	)
+	// Made in SQL, before the log: nobody to name, and no reason.
+	bans(&state, {userId = MODERATION_TEST_BOB, bannedAt = "2026-12-24 10:00:00+00"})
+	testExpectString(
+		t,
+		note(&state),
+		"Banned 2026-12-24 10:00 UTC, without a reason",
+		"a ban without a name or reason",
+	)
+
+	// Unbanned and banned again before the answer is there: asked once more, after it.
+	moderationTestSends = {}
+	userUpdated(&state, false)
+	testing.expect(t, moderationTestSends[.Bans] == 1, "expected the bans after an unban")
+	userUpdated(&state, true)
+	testing.expect(t, moderationTestSends[.Bans] == 1, "expected one request at a time")
+	bans(&state)
+	testing.expect(t, moderationTestSends[.Bans] == 2, "expected the bans again")
+	bans(&state)
+	userUpdated(&state, true)
+	testing.expect(t, moderationTestSends[.Bans] == 2, "expected no request without a change")
+
+	// The permission goes, and the reasons with it, also those on their way.
+	bans(&state, {userId = MODERATION_TEST_BOB, reason = "spam"})
+	account(&state, {.KickMembers})
+	testExpectString(t, note(&state), "", "no reason once BanMembers went")
+	bans(&state, {userId = MODERATION_TEST_BOB, reason = "spam"})
+	testExpectString(t, note(&state), "", "no reason from a late answer")
+}
+
+@(test)
+testModerationLogRowsSayWhatHappened :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	state := moderationTestState({}, true)
+	defer State_deinit(&state)
+	Case :: struct {
+		entry:    common.ModerationLogEntry,
+		expected: string, // The sentence, then the lines, with "|" between them
+	}
+	MOD :: 12
+	for testCase in ([?]Case {
+			{{action = .GrantAdmin}, "vera made bob (now robert) an admin"},
+			{
+				{action = .RevokeAdmin, permissionsBefore = common.SERVER_PERMISSIONS_ALL},
+				"vera took the admin role from bob (now robert)",
+			},
+			{
+				{action = .Rename, newName = "robert", nameLocked = true},
+				"vera renamed bob to robert|The name is locked.",
+			},
+			{
+				{action = .Rename, newName = "rob"},
+				"vera renamed bob (now robert) to rob|The name is not locked.",
+			},
+			{
+				{action = .Rename, nameLocked = true, targetName = "robert"},
+				"vera locked the name of robert",
+			},
+			{{action = .Rename, targetName = "robert"}, "vera unlocked the name of robert"},
+			{{action = .Kick, targetName = "robert"}, "vera kicked robert"},
+			{
+				{action = .Ban, targetName = "robert", reason = "spam, again"},
+				"vera banned robert|Reason: spam, again",
+			},
+			{
+				{action = .Unban, targetName = "robert", reason = "appealed"},
+				"vera unbanned robert|Reason: appealed",
+			},
+			{{action = .Restrict, targetName = "robert"}, "vera restricted robert"},
+			{
+				{action = .Unrestrict, targetName = "robert"},
+				"vera lifted the restriction on robert",
+			},
+			{
+				{
+					action = .CreateRole,
+					roleName = "helpers",
+					permissionsAfter = {.KickMembers, .ManageMessages},
+				},
+				"vera created the role helpers|Permissions: Kick people, Manage messages",
+			},
+			{
+				{
+					action = .EditRole,
+					roleName = "helpers",
+					newName = "aides",
+					permissionsBefore = {.KickMembers, .ManageMessages},
+					permissionsAfter = {.BanMembers, .ManageMessages},
+				},
+				"vera edited the role helpers|New name: aides|Permissions added: Ban people|" +
+				"Permissions removed: Kick people",
+			},
+			{
+				{action = .DeleteRole, roleName = "helpers"},
+				"vera deleted the role helpers|Permissions: No permissions",
+			},
+			{
+				{action = .MoveRole, roleName = "helpers", placeBefore = 3, placeAfter = 1},
+				"vera moved the role helpers from place 3 to place 1",
+			},
+			{
+				{
+					action = .SetRoles,
+					targetName = "robert",
+					rolesAdded = "helpers, mods",
+					rolesRemoved = "guests",
+					permissionsAfter = {.KickMembers},
+				},
+				"vera changed the roles of robert|Given: helpers, mods|Taken away: guests|" +
+				"Permissions added: Kick people",
+			},
+			{
+				{
+					action = .Ban,
+					targetName = "robert",
+					reason = "spam",
+					roomsFailed = "vault, den",
+				},
+				"vera banned robert|Reason: spam|" +
+				"Encrypted rooms that still listed them: vault, den|" +
+				"Ban them again to take them out of these rooms.",
+			},
+			// Who: an operator in SQL, this account, and an account without a name.
+			{
+				{action = .Kick, actorUserId = -1, targetName = "robert"},
+				"An operator kicked robert",
+			},
+			{
+				{action = .Kick, actorUserId = MODERATION_TEST_SELF, targetName = "robert"},
+				"You kicked robert",
+			},
+			{
+				{action = common.ModerationAction(200)},
+				"vera did something this version of HayChat cannot show",
+			},
+		}) {
+		entry := testCase.entry
+		entry.id = 1
+		entry.createdAt = "2026-12-24 10:00:00+00"
+		switch entry.actorUserId {
+		case -1:
+			entry.actorUserId = 0
+		case 0:
+			entry.actorUserId, entry.actorName = MOD, "vera"
+		}
+		if int(entry.action) <= int(common.ModerationAction.Unrestrict) ||
+		   entry.action == .SetRoles {
+			entry.targetUserId = MODERATION_TEST_BOB
+			if len(entry.targetName) == 0 {
+				entry.targetName = "bob"
+			}
+		}
+		payload: common.ServerAdminModerationLogPayload
+		payload.entries = make([dynamic]common.ModerationLogEntry, 0, 1, context.temp_allocator)
+		append(&payload.entries, entry)
+		_ = moderationTestReceive(&state, .ServerAdminModerationLog, payload)
+		rows := buildModerationLogView(&state, MODERATION_TEST_SERVER).rows
+		assert(len(rows) == 1, "expected one row")
+		lines := make([dynamic]string, 0, context.temp_allocator)
+		append(&lines, rows[0].title)
+		append(&lines, ..rows[0].details)
+		testExpectString(
+			t,
+			strings.join(lines[:], "|", context.temp_allocator),
+			testCase.expected,
+			fmt.tprintf("%v", testCase.entry.action),
+		)
+		testExpectString(t, rows[0].time, "2026-12-24 10:00 UTC", "the time")
+	}
+}
+
+@(test)
+testHeadlessRankAndModerationCommands :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&adminSendBridgeTestMutex)
+	defer sync.mutex_unlock(&adminSendBridgeTestMutex)
+	testAdminUseStub()
+	defer testAdminRestore()
+	moderationTestSends = {}
+	moderationSendBridge = moderationTestStub
+	defer moderationSendBridge = ClientServerTransport_sendModerationRequest
+
+	builder := strings.builder_make()
+	harness := testHeadlessHarness(&builder, MODERATION_TEST_HARNESS_SERVER)
+	defer testHeadlessHarnessDeinit(&harness, &builder)
+	testApplyConnectedAs(&harness.state, MODERATION_TEST_HARNESS_SERVER, 3, true)
+	testApplyRoles(
+		&harness.state,
+		MODERATION_TEST_HARNESS_SERVER,
+		{"admin", {}},
+		{"mods", {}},
+		{"helpers", {}},
+	)
+
+	Command :: struct {
+		line, output: string,
+	}
+	for command in ([?]Command {
+			{
+				"roles-move 3 1",
+				`{"ok":true,"cmd":"roles-move","serverID":1912,"roleID":3,"userID":0}`,
+			},
+			{
+				"roles-move 3 top",
+				`{"ok":true,"cmd":"roles-move","serverID":1912,"roleID":3,"userID":0}`,
+			},
+			{
+				"roles-move 3 bottom",
+				`{"ok":false,"cmd":"roles-move","error":"usage: roles-move ROLE_ID ` +
+				`BELOW_ROLE_ID|top"}`,
+			},
+			{
+				"roles-save 0 kick-members,ban-members,rename-members,manage-roles watch",
+				`{"ok":true,"cmd":"roles-save","serverID":1912,"roleID":0,"userID":0}`,
+			},
+			{"moderation-log", `{"ok":true,"cmd":"moderation-log","serverID":1912}`},
+			{"moderation-log 40", `{"ok":true,"cmd":"moderation-log","serverID":1912}`},
+			{
+				"moderation-log soon",
+				`{"ok":false,"cmd":"moderation-log","error":"BEFORE_ID must be an entry ID ` +
+				`(0 or more)"}`,
+			},
+			{"admin-bans", `{"ok":true,"cmd":"admin-bans","serverID":1912}`},
+		}) {
+		headlessHandleLine(&harness, command.line)
+		testExpectString(
+			t,
+			testHeadlessTakeOutput(&builder),
+			fmt.tprintf("%s\n", command.output),
+			command.line,
+		)
+		if command.line == "roles-move 3 top" {
+			testing.expect(
+				t,
+				adminSendBridgeTestLast ==
+				AdminRequest{action = .MoveRole, roleID = 3, belowRoleID = 1},
+				"expected the top to be below admin",
+			)
+		}
+	}
+	testing.expect(
+		t,
+		adminSendBridgeTestLast.permissions ==
+		common.ServerPermissions{.KickMembers, .BanMembers, .RenameMembers, .ManageRoles} &&
+		moderationTestSends == [ModerationSend]int{.Log = 2, .Bans = 1} &&
+		moderationTestBefore == 0,
+		"expected the new permissions by name and both lists asked for",
+	)
+
+	log := ClientTransportRuntimeEvent {
+		kind          = .ModerationLogReceived,
+		serverID      = MODERATION_TEST_HARNESS_SERVER,
+		moderationLog = {beforeId = 40, hasMore = true},
+	}
+	append(
+		&log.moderationLog.entries,
+		common.ModerationLogEntry {
+			id = 39,
+			action = .EditRole,
+			createdAt = strings.clone("2026-12-24 10:00:00+00"),
+			actorUserId = 3,
+			actorName = strings.clone("mira"),
+			roleId = 2,
+			roleName = strings.clone("mods"),
+			permissionsAfter = {.BanMembers},
+			roomsFailed = strings.clone("vault, den"),
+		},
+	)
+	defer ClientTransportRuntimeEvent_deinit(&log)
+	line, kind, ok := headlessRenderRuntimeEvent(&log)
+	defer delete(line)
+	testing.expect(t, ok && kind == .ModerationLog, "expected a moderation_log event")
+	testExpectString(
+		t,
+		line,
+		`{"event":"moderation_log","serverID":1912,"beforeID":40,"hasMore":true,"entries":[` +
+		`{"id":39,"action":"edit-role","createdAt":"2026-12-24 10:00:00+00","actorID":3,` +
+		`"actorName":"mira","targetID":0,"targetName":"","roleID":2,"roleName":"mods",` +
+		`"newName":"","nameLocked":false,"reason":"","permissionsBefore":[],` +
+		`"permissionsAfter":["ban-members"],"rolesAdded":"","rolesRemoved":"",` +
+		`"placeBefore":0,"placeAfter":0,"roomsFailed":"vault, den"}]}`,
+		"the moderation_log line",
+	)
+	bans := ClientTransportRuntimeEvent {
+		kind     = .AdminBansReceived,
+		serverID = MODERATION_TEST_HARNESS_SERVER,
+	}
+	append(
+		&bans.adminBans.bans,
+		common.AdminBan {
+			userId = 9,
+			reason = strings.clone("spam"),
+			bannedAt = strings.clone("2026-12-24 10:00:00+00"),
+			bannedByUserId = 3,
+			bannedByName = strings.clone("mira"),
+		},
+	)
+	defer ClientTransportRuntimeEvent_deinit(&bans)
+	bansLine, bansKind, bansOK := headlessRenderRuntimeEvent(&bans)
+	defer delete(bansLine)
+	testing.expect(t, bansOK && bansKind == .AdminBans, "expected an admin_bans event")
+	testExpectString(
+		t,
+		bansLine,
+		`{"event":"admin_bans","serverID":1912,"hasMore":false,"bans":[{"userID":9,` +
+		`"reason":"spam","bannedAt":"2026-12-24 10:00:00+00","bannedByID":3,` +
+		`"bannedByName":"mira"}]}`,
+		"the admin_bans line",
+	)
+}
+
+// Both requests as the server decodes them.
+@(test)
+testModerationRequestsReachTheServer :: proc(t: ^testing.T) {
+	server := testRoomAdminServer(1913)
+	config := testConfigWithServers({server})
+	defer Config_deinit(&config)
+	transport, serverTransport, ok := buildEstablishedTransportPair(server, config)
+	assert(ok, "expected transport pair setup to succeed")
+	defer ClientServerTransport_deinit(&transport)
+	packetBytes, built := ClientServerTransport_buildEncryptedPacketBytes(
+		&transport,
+		.ClientAdminListModerationLog,
+		common.ClientAdminListModerationLogPayload{beforeId = 40},
+	)
+	assert(built, "expected the request packet to build")
+	defer delete(packetBytes)
+	outer: common.Packet
+	assert(cbor.unmarshal(packetBytes, &outer) == nil, "expected the outer packet to decode")
+	defer delete(outer.payload)
+	inner, openOK := common.openPacketForSession(&serverTransport, outer)
+	assert(openOK, "expected the server to open the packet")
+	defer delete(inner.payload)
+	request: common.ClientAdminListModerationLogPayload
+	testing.expect(
+		t,
+		inner.messageType == .ClientAdminListModerationLog &&
+		cbor.unmarshal(inner.payload, &request) == nil &&
+		request.beforeId == 40,
+		"expected the cursor to arrive",
+	)
+	// Without a live session both report it.
+	offline := testAdminTransport(1914)
+	defer ClientServerTransport_deinit(&offline)
+	for send in ModerationSend {
+		testing.expect(
+			t,
+			!ClientServerTransport_sendModerationRequest(&offline, send, 0) &&
+			offline.lastError == NOT_CONNECTED_MESSAGE,
+			"expected no request without a live session",
+		)
+	}
+}

@@ -23,7 +23,7 @@ RouterRegistrationTestClient :: struct {
 }
 
 // Runs ClientHello .. ClientAuthRequest for peerID (registering as given), answers the identity
-// statement with needsRegistration, and checks the plaintext ServerRegistrationRequired.
+// statement with needsRegistration, and checks the sealed ServerRegistrationRequired.
 routerRegistrationTestBegin :: proc(
 	h: ^RouterTestHarness,
 	peerID: u32,
@@ -45,76 +45,7 @@ routerRegistrationTestBegin :: proc(
 		h.state.connectedPeers[peerID] = true
 		MainRouterState_setPeerSession(&h.state, peerID, RouterPeerSession_init())
 	}
-	clientPrivateKey, clientPublicKey, identityOK := common.generateIdentityKeyPair()
-	assert(identityOK, "expected a client identity key")
-	if identityKey != nil {
-		if identityKey^ == {} {
-			identityKey^ = clientPrivateKey
-		} else {
-			clientPrivateKey = identityKey^
-			clientPublicKey, identityOK = common.identityPublicKeyFromPrivateKey(clientPrivateKey)
-			assert(identityOK, "expected the given identity key's public key")
-		}
-	}
-	ephemeralPrivate, ephemeralPublic, ephemeralOK := common.generateKeyExchangeKeyPair()
-	assert(ephemeralOK, "expected a client ephemeral key")
-	defer ecdh.private_key_clear(&ephemeralPrivate)
-	kemPrivate := new(mlkem.Decapsulation_Key)
-	defer free(kemPrivate)
-	defer mlkem.decapsulation_key_clear(kemPrivate)
-	kemPublic, kemOK := common.generateTransportKemKeyPair(kemPrivate)
-	assert(kemOK, "expected a client ML-KEM key")
-
-	hello := common.ClientHello {
-		version                  = common.protocolVersion,
-		nickname                 = nickname,
-		clientIdentityPublicKey  = clientPublicKey,
-		clientEphemeralPublicKey = ephemeralPublic,
-		clientKemPublicKey       = kemPublic,
-	}
-	helloBytes, helloOK := common.buildPacketBytes(.ClientHello, hello)
-	assert(helloOK, "expected ClientHello to encode")
-	defer delete(helloBytes)
-	MainRouterState_handleNetworkDataReceived(
-		&h.pm,
-		&h.state,
-		NetworkDataReceived{peerId = peerID, channel = .Chat, data = helloBytes},
-	)
-	serverHelloSend := routerPollNetworkSend(h)
-	defer delete(serverHelloSend.data)
-	serverHelloPacket := routerDecodePacketBytes(serverHelloSend.data)
-	defer delete(serverHelloPacket.payload)
-	serverHello: common.ServerHello
-	assert(cbor.unmarshal(serverHelloPacket.payload, &serverHello) == nil, "expected ServerHello")
-	challengeSend := routerPollNetworkSend(h)
-	defer delete(challengeSend.data)
-	challengePacket := routerDecodePacketBytes(challengeSend.data)
-	defer delete(challengePacket.payload)
-	challenge: common.ServerAuthChallengePayload
-	assert(cbor.unmarshal(challengePacket.payload, &challenge) == nil, "expected a challenge")
-
-	proof := common.buildClientAuthProof(
-		challenge.sessionID,
-		challenge.challenge,
-		nickname,
-		clientPublicKey,
-		ephemeralPublic,
-		kemPublic,
-		serverHello.serverIdentityPublicKey,
-		serverHello.serverEphemeralPublicKey,
-		serverHello.serverKemCiphertext,
-	)
-	authRequest, signOK := common.signClientAuthRequest(clientPrivateKey, proof)
-	assert(signOK, "expected ClientAuthRequest to sign")
-	authRequest.registering = registering
-	authBytes, authOK := common.buildPacketBytes(.ClientAuthRequest, authRequest)
-	assert(authOK, "expected ClientAuthRequest to encode")
-	defer delete(authBytes)
-	MainRouterState_handleNetworkDataReceived(
-		&h.pm,
-		&h.state,
-		NetworkDataReceived{peerId = peerID, channel = .Chat, data = authBytes},
-	)
+	signIn := routerTestSignIn(h, peerID, nickname, registering, identityKey)
 
 	identityQuery := routerPollDatabaseQuery(h)
 	defer IPC__database_query_request_deinit(identityQuery.request)
@@ -150,18 +81,17 @@ routerRegistrationTestBegin :: proc(
 
 	client := RouterRegistrationTestClient {
 		peerID    = peerID,
-		publicKey = clientPublicKey,
+		transport = signIn.transport,
+		publicKey = signIn.publicKey,
 	}
 	if !expectRequired {
 		return client
 	}
-	requiredSend := routerPollNetworkSend(h)
-	defer delete(requiredSend.data)
-	requiredPacket := routerDecodePacketBytes(requiredSend.data)
+	requiredPacket := routerTestOpenInnerPacket(h, &client.transport)
 	defer delete(requiredPacket.payload)
 	assert(
 		requiredPacket.messageType == .ServerRegistrationRequired,
-		fmt.tprintf("expected plaintext ServerRegistrationRequired, got %v", requiredPacket),
+		fmt.tprintf("expected a sealed ServerRegistrationRequired, got %v", requiredPacket),
 	)
 	required: common.ServerRegistrationRequiredPayload
 	assert(cbor.unmarshal(requiredPacket.payload, &required) == nil, "expected its payload")
@@ -170,39 +100,6 @@ routerRegistrationTestBegin :: proc(
 		required.mode == mode && required.status == status && len(required.message) > 0,
 		fmt.tprintf("expected the mode and status, got %v", required),
 	)
-
-	sharedSecret, secretOK := common.deriveSharedSecret(
-		&ephemeralPrivate,
-		serverHello.serverEphemeralPublicKey,
-	)
-	assert(secretOK, "expected a shared secret")
-	kemSecret, kemSecretOK := common.transportKemDecapsulate(
-		kemPrivate,
-		serverHello.serverKemCiphertext,
-	)
-	assert(kemSecretOK, "expected an ML-KEM shared secret")
-	serverProof := common.buildServerHelloProof(
-		challenge.sessionID,
-		nickname,
-		clientPublicKey,
-		ephemeralPublic,
-		kemPublic,
-		serverHello.serverIdentityPublicKey,
-		serverHello.serverEphemeralPublicKey,
-		serverHello.serverKemCiphertext,
-	)
-	transcript, transcriptOK := common.deriveHandshakeTranscriptHash(serverProof, proof)
-	assert(transcriptOK, "expected a transcript hash")
-	keys := common.deriveDirectionalTransportKeys(
-		.Client,
-		challenge.sessionID,
-		kemSecret,
-		sharedSecret,
-		transcript,
-	)
-	client.transport = common.TransportState_init(.Client)
-	common.TransportState_activate(&client.transport, challenge.sessionID, keys, .Trusted)
-	common.DirectionalTransportKeys_wipe(&keys)
 	session, _ := MainRouterState_getPeerSession(&h.state, peerID)
 	assert(
 		session.isRegistering && !session.isAuthenticated,
@@ -298,11 +195,6 @@ testRegistrationHandshakeGatesTheSession :: proc(t: ^testing.T) {
 	delete(plainError.data)
 	assert(routerPollDisconnect(&h).peerId == 2, "expected a plaintext ClientRegister refused")
 	routerTestExpectNoDatabaseQuery(&h, "a plaintext ClientRegister")
-	assert(
-		!MainRouterState_isPlaintextHandshakeResponse(.ServerRegisterResponse) &&
-		MainRouterState_isPlaintextHandshakeResponse(.ServerRegistrationRequired),
-		"expected ServerRegisterResponse sealed and ServerRegistrationRequired plaintext",
-	)
 }
 
 // D13: a Created sign-up authenticates the session without a second handshake; the code goes
@@ -451,9 +343,7 @@ testRegistrationCapsConcurrentSessions :: proc(t: ^testing.T) {
 		MainRouterState_setPeerSession(&h.state, u32(1000 + index), session)
 	}
 	client := routerRegistrationTestBegin(&h, 1, expectRequired = false)
-	busy := routerPollNetworkSend(&h)
-	defer delete(busy.data)
-	packet := routerDecodePacketBytes(busy.data)
+	packet := routerTestOpenInnerPacket(&h, &client.transport)
 	defer delete(packet.payload)
 	failure: common.ServerAuthFailurePayload
 	assert(cbor.unmarshal(packet.payload, &failure) == nil, "expected an auth failure")
@@ -1431,7 +1321,6 @@ testServerDeclinedRequestReachesApprovers :: proc(t: ^testing.T) {
 			answer = &answer,
 			disconnectFirst = leaves,
 		)
-		_ = applicant
 		toldApprovers: [2]bool
 		for _ in 0 ..< 2 {
 			recipient, packet := routerTestReceive(&h, peers)
@@ -1459,13 +1348,10 @@ testServerDeclinedRequestReachesApprovers :: proc(t: ^testing.T) {
 		}
 		assert(toldApprovers == {true, true}, "expected both approver sessions told once")
 		if !leaves {
-			// The applicant still gets its own plaintext answer.
-			requiredSend := routerPollNetworkSend(&h)
-			defer delete(requiredSend.data)
-			requiredPacket := routerDecodePacketBytes(requiredSend.data)
+			// The applicant still gets its own answer, sealed with its keys.
+			requiredPacket := routerTestOpenInnerPacket(&h, &applicant.transport)
 			defer delete(requiredPacket.payload)
 			assert(
-				requiredSend.peerId == applicantPeer &&
 				requiredPacket.messageType == .ServerRegistrationRequired,
 				fmt.tprintf("expected the applicant told, got %v", requiredPacket.messageType),
 			)

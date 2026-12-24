@@ -32,6 +32,9 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   or does any key exchange work. Clients retry it by themselves with their usual back-off, as
   any failure that is not about their key, name or version
   ([server-configuration.md](server-configuration.md#handshake-limit)).
+- **The answer to a sign-in.** Since protocol 46 everything the server says once the session has
+  keys is sealed, the answer to `ClientAuthRequest` included
+  ([below](#what-a-sign-in-shows-protocol-46)).
 - **Channels.** Everything runs over ENet on one UDP port. The control channel (ENet channel 1)
   carries CBOR packets and keeps a strict sequence counter; the voice channel (ENet channel 2)
   carries binary voice datagrams with a 64-packet replay window, and each datagram's kind byte
@@ -65,11 +68,100 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
 
 No TLS certificate is involved: the pinned identity key takes its place.
 
+### What a Sign-in Shows (protocol 46)
+
+| Packet | Form | Keys |
+| --- | --- | --- |
+| `ClientHello` | readable | neither side has any |
+| `ServerHello` (signed by the server), `ServerAuthChallenge` | readable | the client derives its keys from them |
+| `ClientAuthRequest{sessionID, signature, registering}` | readable | the server derives its keys once it has checked the signature |
+| The answer: `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` or `ServerProtocolError` | **sealed** (#290) | both have them |
+| Everything after it | sealed, as before | |
+
+`ClientAuthRequest` stays readable because the server has no keys before it has checked it.
+Somebody on the network therefore sees `registering`: whether the client asked for the sign-up
+screen. They can also change it, because the client's signature (`ClientAuthProof`) does not cover
+it. On an Open server a key without an account then gets the sign-up screen without having asked
+for it, or an account at once where the person wanted to enter a code first. A key that has an
+account signs in either way, and on the other servers `registering` changes nothing. Signing it
+too belongs to step 2 of #290, because it changes the handshake.
+
+**The server** picks the form from the session, never from the message type
+(`RouterPeerSession_packetForm`): a session with keys gets sealed packets only, and one that had
+keys and ended, or should have them and does not, gets nothing rather than a readable packet. A
+session without keys can only be sent `ServerHello`, `ServerAuthChallenge` and a refusal.
+
+**Counters.** The answer is packet 0 of the server's control counter, and the client's first
+sealed packet is packet 0 of the client's: both sides start at 0 when they activate the keys,
+which each does once per session. The server activates them when it has checked
+`ClientAuthRequest`, the client when the first sealed packet arrives. Signing up in the same
+session, and being approved live in it, keep counting where they were. Until protocol 45 the
+answer was outside the counters and packet 0 was the first packet after it.
+
+**The client** takes the answer only sealed. An unencrypted `ServerAuthSuccess` or
+`ServerRegistrationRequired` is a protocol error, and so is a sealed answer that does not open;
+both end the attempt, which is then retried.
+
+**Unencrypted refusals.** A `ServerAuthFailure` or `ServerProtocolError` can still arrive
+unencrypted, because a server without keys has no other way to refuse. Nothing vouches for such a
+packet: anybody who can send datagrams to the client under the server's address can make one. The
+client's rule (`unsealedRefusalText` in `client/connection.odin`):
+
+- Its text is neither shown nor believed. The client says in its own words that the sign-in was
+  refused before the connection was encrypted, and retries with the usual back-off. A made-up
+  "banned", "name in use" or "key does not match" is then worth no more than a dropped
+  connection, which the same person could cause anyway. Before protocol 46 it stopped the client
+  until the user pressed **Retry now**.
+- Two sentences are read, compared as a whole and only as the first answer to `ClientHello`:
+  "Unsupported protocol version" and "Too many connections from your network; try again later".
+  Both sides must be able to say them without sharing keys or even a protocol version. The client
+  shows them, and does not stop for them either: after the first it waits the longest back-off
+  (24 to 30 seconds), since only an update helps, after the second the usual one. A made-up
+  version refusal so delays a client once and no longer stops it.
+- An honest refusal loses nothing by this. What the server says about an account (a ban and its
+  reason, a name in use, a key that does not match, sign-ups that are busy, a database it cannot
+  reach) it decides after the keys exist, so it comes sealed, is believed, and stops the client
+  where retrying cannot help.
+  What it still refuses unencrypted after the hello (a signature that does not verify, a packet
+  it cannot read) an unmodified client does not cause.
+- The server logs the reason of every unencrypted refusal, once per connection: `[Main] Refused a
+  sign-in on peer N before it had keys: REASON`. (The rate limit's has its own line, with
+  `HAYCHAT_LOG_LEVEL=debug`.) A client that reports such a refusal while the server's log has
+  none got it from somebody else.
+- The client ends the attempt instead of ignoring the packet and waiting: a forged reliable
+  packet has already taken the place of the real one in ENet's order, so the real answer would
+  not arrive.
+
+**What the network can still see:**
+
+- that a client signs in to this server, when, from which address, and the sizes and times of
+  all packets;
+- from those, how the sign-in ended. Sealing does not hide a packet's length, the answers are not
+  padded, and each kind has a length of its own: `ServerAuthSuccess` is the longest, and a ban
+  grows with its reason. What follows confirms it: a client that is signed in fetches its
+  lists, one that has to sign up waits, and one that is refused is disconnected;
+- in `ClientHello` the display name, the client's public identity key and its protocol version,
+  so the same person can be recognised on another network;
+- `registering` in `ClientAuthRequest`, the server's public identity key, and the refusals above.
+
+It can no longer read what the answer says: the account's ID, its roles and restrictions, the
+server's settings and limits, the reason of a ban, or the text of any other refusal. Hiding the
+name and the client's key as well (step 2 of #290) needs another order of the handshake and is
+not part of this version.
+
+Somebody who can change packets, not only read them, can still stop a client until the user acts:
+with a `ServerHello` signed by another key, which the client reports as a changed server key. It
+does not get past the pin.
+
+`dev/sign-in-proof.sh` (`./dev.sh live --sign-in`, part of CI) records the datagrams of real
+sign-ins and searches them for what must not be readable.
+
 ## Protocol Versions
 
 A client and a server must speak the same protocol version (`protocolVersion` in
 `common/protocol.odin`). Otherwise they refuse each other with "Unsupported protocol version",
-which the client shows as "This client and the server speak different protocol versions". Every
+which the client shows as "This client and the server speak different protocol versions" and
+tries again every half minute, so it connects by itself once the server is updated. Every
 version below therefore needs clients and servers rebuilt together.
 
 | Version | What it added |
@@ -92,7 +184,7 @@ version below therefore needs clients and servers rebuilt together.
 | 22 | Signed room messages (#90): `ClientChatMessagePayload`, `ServerChatMessagePayload` and `StoredChatMessage` gain `signature`, and every plaintext room message carries a random `clientMessageId` and its sender's signature (`signPlaintextRoomMessage`); the server refuses unsigned plaintext ("Invalid room message signature") and a reused client message ID, and clients show no room or direct message without its sender's valid signature (#82). Schema migration 10 deletes every unsigned message ([below](#signed-messages-protocol-22)) |
 | 23 | Roles and server permissions (#95, [below](#roles-and-server-permissions-protocol-23)): `ServerPermission`/`ServerPermissions`, `RoleSummary`, `UserSummary.roleIds`, `permissions` in `ServerAuthSuccess` and `ServerAccountUpdated`, `ClientAdminListRoles`/`ServerRoleList`, `ClientAdminSaveRole`, `ClientAdminDeleteRole`, `ClientAdminSetUserRoles`, `ServerRoleUpdated`, `ServerRoleDeleted`, the `SaveRole`, `DeleteRole` and `SetUserRoles` admin actions with `ServerAdminActionResult.roleId`, with schema migration 11. Room management and member management check the permissions instead of the admin role. The never-sent role placeholders `ClientGetRoles` … `ServerRemovedRole` are retired |
 | 24 | Room permissions and role rooms (#96, [below](#room-permissions-and-role-rooms-protocol-24)): `RoomPermission`/`RoomPermissions`, `RoomSummary.myPermissions`, `RoomAccess.Role` (4) with `accessRoleIds` on `ClientCreateRoom` and `ClientEditRoom`, `ClientAdminSetRoomPermissions`, `ClientAdminFetchRoomPermissions`/`ServerAdminRoomPermissions`, with schema migration 12. Posts, voice, member changes and edits check room permissions; role changes add and remove Role room members |
-| 25 | Registration (#43 G1, [below](#registration-protocol-25)): the plaintext handshake answer `ServerRegistrationRequired`, `ClientAuthRequestPayload.registering`, encrypted `ClientRegister{inviteCode, reason}` and `ServerRegisterResponse{status, message, auth}` (wire values 14 and 15 kept), the registration mode, invite codes, sign-up requests, restricted accounts (`UserSummary.isRestricted`, `registrationMode` and `isRestricted` in `ServerAuthSuccess`, `isRestricted` in `ServerAccountUpdated`), with schema migration 13. Restricted accounts see and message only accounts they share a room with |
+| 25 | Registration (#43 G1, [below](#registration-protocol-25)): the handshake answer `ServerRegistrationRequired` (plaintext until protocol 46), `ClientAuthRequestPayload.registering`, encrypted `ClientRegister{inviteCode, reason}` and `ServerRegisterResponse{status, message, auth}` (wire values 14 and 15 kept), the registration mode, invite codes, sign-up requests, restricted accounts (`UserSummary.isRestricted`, `registrationMode` and `isRestricted` in `ServerAuthSuccess`, `isRestricted` in `ServerAccountUpdated`), with schema migration 13. Restricted accounts see and message only accounts they share a room with |
 | 26 | Attachment transfers (attachments F1, [below](#attachment-transfers-protocol-26)): the transport key schedule `"haychat transport v3"` (six keys, adding the file channel's pair), ENet channel 5 on both sides (six channels), `ClientAttachmentUploadBegin` … `ServerAttachmentRefused` (wire values 203 to 211) and the binary chunks of `common/attachment_wire.odin`, with schema migration 14 (`attachments`). The never-sent `ClientUploadFile` … `ServerDeleteFileResponse` (123 to 128) are retired. Files are not on messages yet: only a blob's owner may download it |
 | 27 | Attachments on messages (attachments F2, [below](#attachments-on-messages-protocol-27)): `AttachmentRef` on every room and direct message payload (`attachments`) and `DirectConversationSummary.lastAttachments`, the v2 plaintext signatures (`"haychat-room-plain-v2"`, `"haychat-dm-plain-v2"`) for messages with files, the sealed plaintext's `"attachments"` key and the encrypted file format (`common/attachment_e2ee.odin`), `RoomPermission.AttachFiles` (4), `ServerAuthSuccess.attachments` (`AttachmentLimits`), the refusals "Invalid message attachments", "An attachment cannot be sent with this message" and "You cannot attach files in this room", with schema migration 15 (`attachment_count` on both message tables, the `attachments.position`/`name`/`media_type` columns, and Attach files added to every room's Everyone grant). The message inserts bind the listed blobs, and whoever may read a message may download its files |
 | 28 | Attachment moderation (attachments F3, [below](#attachment-moderation-protocol-28)): `ClientAdminAttachmentUsage`, `ServerAdminAttachmentUsage`, `ClientAdminRemoveAttachment` and `ServerAttachmentRemoved` (wire values 212 to 215), `AdminAction.RemoveAttachment` (11) and `ServerAdminActionResult.blobId`. Admins see storage use per account and remove any file; the message stays and lists it as removed, and a reader's download of it is refused with "Attachment removed by an admin". No schema migration |
@@ -113,6 +205,8 @@ version below therefore needs clients and servers rebuilt together.
 | 43 | Key digests and outdated accounts (#259, #260, [below](#key-digests-and-outdated-accounts-protocol-43)): `ClientFetchUserKeyDigests{userIds}` and `ServerUserKeyDigests{digests, missingUserIds, outdatedUserIds}` (wire values 247 and 248), so a sign-in no longer downloads every pinned bundle; `ServerUserKeys.outdatedUserIds`, the accounts with only a version 1 bundle (in `missingUserIds` before); and `UserSummary.encryptionKey` (`EncryptionKeyStatus`: None 0, Outdated 1, Current 2) in place of `hasEncryptionKey`. No schema migration |
 | 44 | Lost video fragments asked for again (#223) and the relay's drops told to the sender (#232, both in [Video](#video-protocol-36)): the channel 3 datagram kind `VIDEO_DATAGRAM_KIND_NACK` (`0x03`, client to server) carrying a `VideoNack`, the fragment flag `RESENT` (16), `fragmentsReceived` and `fragmentsLost` in `ClientVideoReceiverReport`, and `ServerVideoDrops` (wire value 249) with `VideoDropReason`. No schema migration |
 | 45 | Deleting other people's room messages as a permission (#154): `ServerPermission.ManageMessages` (9, [assignable](#roles-and-server-permissions-protocol-23)) and `RoomPermission.ManageMessages` (7, [for roles only](#room-permissions-and-role-rooms-protocol-24)); a [moderation delete](#editing-and-deleting-messages-protocol-30) is an admin's or a holder's. No new message type and no schema migration |
+| 46 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-46)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
+| 47 | Role hierarchy (#113, [below](#role-hierarchy-and-moderation-log-protocol-47)): `RoleSummary.position` is the role's rank, `ServerPermission` ManageRoles 4, KickMembers 6, BanMembers 7 and RenameMembers 8 can be given to roles, `ClientAdminMoveRole` (`AdminAction.MoveRole` 14; `ClientAdminSaveRole` lost `position`), `ClientAdminListModerationLog`/`ServerAdminModerationLog` and `ClientAdminListBans`/`ServerAdminBans` (wire values 250 to 254), with schema migration 25 |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -471,8 +565,9 @@ ID, so history pagination and read markers stay stable.
   `RoomPermission.ManageMessages` in that room, from a role's grant there or from
   `ServerPermission.ManageMessages`, and membership of the room, also with the server
   permission. It deletes only what it can read, so a message from before its From join cut is
-  "Message not found" like one that does not exist, and never an admin's message ("Only an admin
-  can delete an admin's message"). The permission allows no edit, nothing in direct
+  "Message not found" like one that does not exist, and (protocol 47) only its own messages and
+  those of accounts it [outranks](#role-hierarchy-and-moderation-log-protocol-47) ("You can only
+  delete messages of people who rank below you"). The permission allows no edit, nothing in direct
   conversations and no `ClientAdminRemoveAttachment`. Encrypted rooms work the same: the delete
   is unsigned there too. Who deleted the message is in the server's log and database only.
 - **Notices.** `ServerRoomMessageEdited{roomId, messageId, senderId, editCount, edit}` and
@@ -499,10 +594,10 @@ ID, so history pagination and read markers stay stable.
   message is (message N)", "This message cannot be edited again (message N)", "Duplicate
   message edit (message N)", "Manage messages permission required (message N)" (a member's
   moderation delete without the permission; anyone else's is "Not a room member (message N)"),
-  "Only an admin can delete an admin's message (message N)", and the D10 refusals of a new
-  message ("Not a room member", "You cannot send messages in this room", "Chat is disabled in
-  this room", "Room key is out of date", "You no longer share a room with this person",
-  "Invalid encrypted direct message") with " (message N)" added.
+  "You can only delete messages of people who rank below you (message N)", and the D10 refusals
+  of a new message ("Not a room member", "You cannot send messages in this room", "Chat is
+  disabled in this room", "Room key is out of date", "You no longer share a room with this
+  person", "Invalid encrypted direct message") with " (message N)" added.
 - **Clients.** A client shows an edit only when its signature verifies against the author's
   pinned identity key; one that does not is not shown, and the last good version stays, marked
   "An edit could not be verified". A sealed edit is opened like a new sealed message of the
@@ -564,18 +659,20 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permiss
 - **Permissions** are `common.ServerPermission` bit numbers carried as one unsigned integer, the
   `ServerPermissions` `bit_set` (u64), and stored as `server_roles.permissions` (BIGINT). Pinned
   values: ManageRooms 0, ManageRoomMembers 1, CreateInvites 2, ApproveRegistrations 3,
-  ManageRoles 4, ManageRegistration 5, KickUsers 6, BanUsers 7, RenameUsers 8, and (protocol 45)
-  ManageMessages 9. Only the first four and ManageMessages can be given to a role other than
-  admin. Receivers drop unknown bits.
+  ManageRoles 4, ManageRegistration 5, KickMembers 6, BanMembers 7, RenameMembers 8, and
+  (protocol 45) ManageMessages 9. All but ManageRegistration can be given to a role other than
+  admin (4, 6, 7 and 8 since protocol 47). Receivers drop unknown bits.
 - `ServerAuthSuccess.permissions` and `ServerAccountUpdated.permissions` are the account's
   effective set (every bit for an admin). `ServerAccountUpdated` now also goes out when only the
   set changed. `isAdmin` stays.
 - `RoleSummary{id, name, permissions, builtin, position}`: `builtin` is true only for `admin`,
-  whose permissions read as every bit; `position` orders the list and means nothing else.
+  whose permissions read as every bit; `position` is the role's
+  [rank](#role-hierarchy-and-moderation-log-protocol-47) (since protocol 47; before, only the
+  order of the list).
   `UserSummary.roleIds` lists every role an account holds, `admin` included.
 - `ClientAdminListRoles` (any account) is answered by `ServerRoleList`. `ClientAdminSaveRole`
   (role ID 0 creates), `ClientAdminDeleteRole` and `ClientAdminSetUserRoles` (every role of one
-  account other than admin) are admins only and answered by `ServerAdminActionResult` (action
+  account other than admin) need ManageRoles and are answered by `ServerAdminActionResult` (action
   `SaveRole` 4, `DeleteRole` 5 or `SetUserRoles` 6, with `roleId`) or a `ServerProtocolError`.
   A change sends `ServerRoleUpdated` or `ServerRoleDeleted` (no `ServerUserUpdated` follows for
   the deleted role's holders: clients drop the ID themselves) or `ServerUserUpdated` to every
@@ -587,6 +684,70 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#roles-and-permiss
   `ClientAdminDeleteRole` 183, `ClientAdminSetUserRoles` 184, `ServerRoleUpdated` 185,
   `ServerRoleDeleted` 186. The retired placeholders `ClientGetRoles` … `ServerRemovedRole` keep
   24..31 and are never sent.
+
+## Role hierarchy and moderation log (protocol 47)
+
+The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
+
+- **Rank.** `RoleSummary.position`: 0 is `admin`, alone, and of two roles the one with the smaller
+  position ranks higher. Positions are unique but not consecutive (a deleted role leaves a gap). An
+  account's rank is the smallest position among `UserSummary.roleIds`, and an account without roles
+  ranks below every role (`common.ACCOUNT_RANK_NONE`). A client takes a role ID that it does not
+  know as out of reach on another account, and as nothing on its own.
+- **Accounts.** `ClientAdminKickUser` needs KickMembers, `ClientAdminBanUser` (ban and unban)
+  BanMembers, `ClientAdminRenameUser` RenameMembers, and every one of them, from an account that is
+  no admin, a rank strictly above the target's. `ClientAdminSetRole` and
+  `ClientAdminSetRestricted` stay with admins. Refusals (`ServerProtocolError`): "You do not have
+  permission to kick people" (likewise "ban or unban", "rename"), "Unknown user" (also for a target
+  that the requester may not see), "You cannot kick yourself" and so on, "You can only kick people
+  who rank below you", and "A ban needs a reason" for a ban without one by someone who is no admin.
+- **Reasons** are at most 256 bytes without control characters (`common.adminReasonIsValid`); the
+  server trims them, and one of only spaces and invisible characters is empty
+  (`common.adminReasonNormalized`). An unban carries one too; it is only logged.
+- **Limits.** Kicks, bans and unbans count together, `common.ADMIN_REMOVALS_PER_MINUTE` (30) a
+  minute per session; the rest is refused with "Too many kicks and bans at once; wait a minute".
+  A requester who is banned while a request waits in the server's queue holds no permission and no
+  rank and is in no room for the statement that carries it out, which refuses the change like one
+  from an account that never had them. Requests that need no permission are refused as well: a
+  direct message ("Unknown direct message recipient"), its edit or delete ("Message not found", or
+  "Invalid encrypted direct message" for a sealed edit), an upload to an account, a read marker
+  and a room key; an encryption key and the rejection of a room key are dropped without an answer.
+- **Roles.** `ClientAdminSaveRole` creates a role below every other and never moves one.
+  `ClientAdminMoveRole{roleId, belowRoleId}` puts a role just below another (the ID of `admin`: at
+  the top), answered by `ServerAdminActionResult{MoveRole, roleId}`; a move that changes the order
+  sends the whole `ServerRoleList` to every session, since it may have renumbered every role. The
+  checks for a requester who is no admin, all in the statement, and their refusals: "You can only
+  manage roles that rank below your own" (the role, or its new place), "You can only add or remove
+  permissions that you have yourself", "This would change what someone who does not rank below you
+  may do", "This role gives something you do not have yourself, so you cannot delete it", "Someone
+  who does not rank below you has this role", and for `ClientAdminSetUserRoles` "You cannot change
+  your own roles", "You can only change the roles of people who rank below you", "You can only give
+  roles that rank below your own", "You can only give a role if you have all of its permissions and
+  rooms yourself" and "This account is restricted, and the role opens a room whose members you do
+  not manage".
+- **Encrypted rooms.** A ban by a holder of BanMembers writes the server's Remove and RemoveManager
+  entries like an admin's (protocols [32](#bans-and-encrypted-rooms-protocol-32) and
+  [33](#bans-and-log-managers-protocol-33)). `ServerAdminActionResult.failedRoomIds` and the rooms
+  in its message are sent only to a requester who holds ManageRoomMembers; admins read the rooms'
+  names in the ban's moderation log entry, whoever made the ban.
+- **Moderation log.** `ClientAdminListModerationLog{beforeId}` (admins; 0 for the newest page,
+  otherwise the oldest entry ID held) is answered by
+  `ServerAdminModerationLog{beforeId, entries, hasMore}`, at most 50 entries newest first.
+  `ModerationLogEntry{id, action, createdAt, actorUserId, actorName, targetUserId, targetName,
+  roleId, roleName, newName, nameLocked, reason, permissionsBefore, permissionsAfter, rolesAdded,
+  rolesRemoved, placeBefore, placeAfter, roomsFailed}`: `actorUserId` is 0 for an operator's SQL
+  helper and for the admin role claimed with `HAYCHAT_ADMIN_PUBLIC_KEY` (GrantAdmin, with that as
+  its reason), `roomsFailed` holds the names of the encrypted rooms that a ban could not change and
+  that still listed the account, and a field that the action has no use for is empty.
+  `ModerationAction` is pinned: GrantAdmin 1,
+  RevokeAdmin 2, Rename 3, Kick 4, Ban 5, Unban 6, Restrict 7, Unrestrict 8, CreateRole 9, EditRole
+  10, DeleteRole 11, MoveRole 12, SetRoles 13; a client shows a newer value neutrally.
+- **Bans.** `ClientAdminListBans{}` (BanMembers) is answered by `ServerAdminBans{bans, hasMore}`,
+  the 500 newest bans of accounts the requester may see: `AdminBan{userId, reason, bannedAt,
+  bannedByUserId, bannedByName}`, the last two 0 and empty for a ban made in SQL or before the log.
+  The banned account itself learns the reason only.
+- Wire values: `ClientAdminMoveRole` 250, `ClientAdminListModerationLog` 251,
+  `ServerAdminModerationLog` 252, `ClientAdminListBans` 253, `ServerAdminBans` 254.
 
 ## Room permissions and role rooms (protocol 24)
 
@@ -687,13 +848,15 @@ D7-D19). The rules in user terms are in
   `ServerAuthSuccess` whatever the mode and `registering` say. A key without one gets an
   account at once only when the server is Open and `registering` is false, the key has an
   approved request, or it is `HAYCHAT_ADMIN_PUBLIC_KEY` (D15: never restricted, never pending,
-  in every mode). Otherwise the answer is the **plaintext**
+  in every mode). Otherwise the answer is
   `ServerRegistrationRequired{mode, status, message}` (`status`: None 0, Pending 1, Declined 3
-  with the approver's reason in `message`), and both sides activate the transport exactly as on
-  `ServerAuthSuccess`. The session is then registering: the server accepts only encrypted
-  `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the session with a sealed
-  `ServerProtocolError`, and a plaintext `ClientRegister` is refused. The invite code never
-  travels in plaintext.
+  with the approver's reason in `message`), sealed like every answer to a sign-in since
+  protocol 46 ([above](#what-a-sign-in-shows-protocol-46); before that it was plaintext), and it
+  leaves the client's keys active exactly as `ServerAuthSuccess` does. Only `registering` in
+  `ClientAuthRequest` stays readable. The session is then registering: the server accepts only
+  encrypted `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the
+  session with a sealed `ServerProtocolError`, and a plaintext `ClientRegister` is refused. The
+  invite code never travels in plaintext.
 - **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname):
   `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes ignored,
   either case, O for 0, I and L for 1); empty only on an Open server, which then creates a plain
