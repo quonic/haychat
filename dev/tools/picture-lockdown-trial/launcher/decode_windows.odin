@@ -272,12 +272,14 @@ showCost :: proc(programPath, folder: string) {
 
 	say("\n%d at once, until the last one's pixels are here; and one that waited, from the", AT_ONCE)
 	say("request to the pixels, with what it holds while it waits:\n")
+	decoded := false // all of them, under the recommended lock-down
 	for lockDown, index in LOCK_DOWNS {
 		if problems[index] != "" {
 			continue
 		}
 		program := windows.utf8_to_wstring(paths[index], context.allocator)
 		startedMS, doneMS, problem := decodeAtOnce(program, lockDown.layers)
+		atOnce := problem == ""
 		waited: [WAITING_STARTS]f64
 		memory: windows.PROCESS_MEMORY_COUNTERS_EX2
 		for &ms in waited {
@@ -290,6 +292,9 @@ showCost :: proc(programPath, folder: string) {
 			_ = Decoding_ask(&decoding, CHECK_GIF)
 			problem = problem == "" ? Decoding_read(&decoding) : problem
 			ms = decoding.answeredMS
+		}
+		if lockDown.name == RECOMMENDED.name {
+			decoded = atOnce && problem == ""
 		}
 		if problem != "" {
 			say("%-15s %s", lockDown.name, problem)
@@ -310,6 +315,16 @@ showCost :: proc(programPath, folder: string) {
 			sharedText(memory),
 		)
 	}
+	expect(
+		decoded,
+		fmt.tprintf(
+			"under \"%s\" %d decoders in turn, %d at once and %d that waited all decode",
+			RECOMMENDED.name,
+			STARTS,
+			AT_ONCE,
+			WAITING_STARTS,
+		),
+	)
 }
 
 // All of them from one thread, as the client's decode thread would do it.
@@ -407,10 +422,12 @@ showFolders :: proc(programPath: string, places: []Place, targets: ^targeting.Ta
 	say("In each one, the decoder in a new folder \"HayChat trial ä 日\", without a change to")
 	say("anybody's permissions. Then whether an attempt can read a file beside it: FAT and")
 	say("exFAT keep no permissions of their own.\n")
+	failed := make([dynamic]string)
 	for place in places {
 		folder := strings.concatenate({place.folder, "\\HayChat trial ä 日 ", randomName("")})
 		if os.make_directory(folder) != nil {
 			say("%s: no folder can be made there", place.name)
+			append(&failed, place.name)
 			continue
 		}
 		defer os.remove(folder)
@@ -425,11 +442,15 @@ showFolders :: proc(programPath: string, places: []Place, targets: ^targeting.Ta
 		ok &&= os.write_entire_file(secret, "only the launcher may read this\n") == nil
 		say("%s%s", place.name, ok ? "" : ": the decoder cannot be copied there")
 		if !ok {
+			append(&failed, place.name)
 			continue
 		}
 		for lockDown in LOCK_DOWNS {
 			program := windows.utf8_to_wstring(path)
-			text, _ := decodeAll(program, lockDown.layers)
+			text, decoded := decodeAll(program, lockDown.layers)
+			if lockDown.name == RECOMMENDED.name && !decoded {
+				append(&failed, place.name)
+			}
 			say(
 				"    %-15s %s; %s",
 				lockDown.name,
@@ -438,4 +459,14 @@ showFolders :: proc(programPath: string, places: []Place, targets: ^targeting.Ta
 			)
 		}
 	}
+	text := fmt.tprintf(
+		"under \"%s\" a decoder decodes from all %d folders",
+		RECOMMENDED.name,
+		len(places),
+	)
+	if len(failed) > 0 {
+		names := strings.join(failed[:], "; ", context.temp_allocator)
+		text = fmt.tprintf("%s, but NOT from: %s", text, names)
+	}
+	expect(len(failed) == 0, text)
 }

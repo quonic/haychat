@@ -24,7 +24,8 @@ What to do
 4. In the same folder there is now a file "haychat-trial-result" (or haychat-trial-result.txt).
    Please send that file back.
 
-   It has your Windows version and the results. It has no names of accounts, files or folders.
+   It has your Windows version and the results. It has no names of your accounts, files or
+   folders, only some of Windows' own.
 
 Please also write
 -----------------

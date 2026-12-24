@@ -38,9 +38,33 @@ Part :: enum u8 {
 @(private = "file")
 result: strings.Builder
 
-// To the console and to the result file.
+// What comes after these is somebody's own: the number of an account (the second one is that of a
+// work or school account), and what is in a person's folder or registry.
+@(private = "file", rodata)
+PRIVATE_BEGINNINGS := [?]string {
+	"\\REGISTRY\\USER\\",
+	"\\Users\\",
+	"S-1-5-21-",
+	"S-1-12-1-",
+}
+
+// The line up to the first of them. All that follows goes, for a name may have anything in it.
+@(private = "file")
+withoutPrivateNames :: proc(line: string) -> string {
+	for at in 0 ..< len(line) {
+		for beginning in PRIVATE_BEGINNINGS {
+			end := at + len(beginning)
+			if end <= len(line) && strings.equal_fold(line[at:end], beginning) {
+				return strings.concatenate({line[:end], "(left out)"}, context.temp_allocator)
+			}
+		}
+	}
+	return line
+}
+
+// To the console and to the result file, which goes to other people.
 say :: proc(format: string, arguments: ..any) {
-	line := fmt.tprintf(format, ..arguments)
+	line := withoutPrivateNames(fmt.tprintf(format, ..arguments))
 	fmt.println(line)
 	strings.write_string(&result, line)
 	strings.write_string(&result, "\r\n")
@@ -56,7 +80,28 @@ Finding :: struct {
 findings: [dynamic]Finding
 
 expect :: proc(asWanted: bool, text: string) {
-	append(&findings, Finding{text, asWanted})
+	append(&findings, Finding{strings.clone(text), asWanted})
+}
+
+// A list with only "yes" in it says nothing about a part that did not run.
+@(private = "file")
+expectParts :: proc(asked, ran: bit_set[Part]) {
+	names :: proc(parts: bit_set[Part]) -> string {
+		names := make([dynamic]string, context.temp_allocator)
+		for part in parts {
+			append(&names, strings.to_lower(fmt.tprint(part), context.temp_allocator))
+		}
+		return strings.join(names[:], ", ", context.temp_allocator)
+	}
+	text := fmt.tprintf(
+		"%s ran: %s",
+		asked == ~{} ? "all parts of the trial" : "the parts that were asked for",
+		names(ran),
+	)
+	if ran != asked {
+		text = fmt.tprintf("%s; NOT %s", text, names(asked - ran))
+	}
+	expect(ran == asked, text)
 }
 
 @(private = "file")
@@ -160,18 +205,22 @@ run :: proc() -> int {
 
 	describeComputer(ownFolder)
 	countSharedMemory()
-	if .Product in parts {
-		showProduct(ownFolder, folder)
+	ran: bit_set[Part]
+	if .Product in parts && showProduct(ownFolder, folder) {
+		ran += {.Product}
 	}
 	showDecoding(program)
 	if .Attempts in parts {
 		showAttempts(program, &targets)
+		ran += {.Attempts}
 	}
 	if .Layers in parts {
 		showLayers(program, &targets)
+		ran += {.Layers}
 	}
 	if .Cost in parts {
 		showCost(programPath, folder)
+		ran += {.Cost}
 	}
 	if .Folders in parts {
 		inject_at(
@@ -186,7 +235,9 @@ run :: proc() -> int {
 			},
 		)
 		showFolders(programPath, places[:], &targets)
+		ran += {.Folders}
 	}
+	expectParts(parts, ran)
 
 	showFindings()
 

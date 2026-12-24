@@ -28,19 +28,25 @@ do: extract it, double-click one program, wait about a minute, send one text fil
 ## What the result must show
 
 The result ends with a short list, "In short". On a computer where HayChat can show pictures every
-line of it starts with "yes". In full:
+line of it starts with "yes", and one of them says "all parts of the trial ran: product, attempts,
+layers, cost, folders". In full:
 
 | Part | What must be there |
 | --- | --- |
 | Shared memory of the launcher | "counted", with about 16 MB more in the second number |
 | HayChat's own picture decoder | "its check: Ready", "Shown" for all five pictures, "200 of 200 starts" |
 | Does the decoder start and decode? | `token+start`: "PNG, JPEG and GIF decoded" |
-| What still works | `token+start`: "worked 2 of 31", both about shared memory |
+| What still works | `token+start`: "worked 2 of 31", both about shared memory. `nothing`: "31 of 31". An attempt that is refused there too, perhaps by a virus scanner or a firewall, says nothing about the lock-down on that computer: the short list then has a "NO" with its name, which is no fault of HayChat's |
 | What Windows counts for shared memory | In the row "reserve shared memory at once", 1024 under "taken" and **1024 or a little more under "shared"**. "not counted", or a number near 0, means that a decoder could take the computer's memory without HayChat noticing. Then HayChat shows no pictures there, and its own decoder's check must say "NotLockedDown" and the log line "counting shared memory failed" |
 | The token for nobody | `token+start`: "denied" |
+| What a start costs, From which folders? | `token+start`: a time in every table, and "PNG, JPEG and GIF decoded" for every folder |
 | The kinds of handles | Anything. HayChat's decoder keeps only the kinds in its list and closes all others; "Ready" above shows that this works with the kinds of this Windows |
 
 Anything else is worth a message, and so is a window that opened or a warning.
+
+The result has names of Windows' own folders, registry keys and objects, from the list of handles.
+What would come after `\REGISTRY\USER\`, after `\Users\` or in the number of an account is
+"(left out)".
 
 ## For maintainers
 

@@ -378,12 +378,22 @@ showAttempts :: proc(program: windows.wstring, targets: ^targeting.Targets) {
 		gotOut == {.SharedMemory, .SharedReserve},
 		"from \"" + RECOMMENDED.name + "\" only the two about shared memory got out",
 	)
-	for what in controlFailed {
-		say(
-			"\"%s\" does not work here without a lock-down either: it shows nothing.",
-			ATTEMPT_NAMES[what],
+	control := "every attempt works without a lock-down, so a refusal means something"
+	if controlFailed != {} {
+		names := make([dynamic]string, context.temp_allocator)
+		for what in controlFailed {
+			say(
+				"\"%s\" does not work here without a lock-down either: it shows nothing.",
+				ATTEMPT_NAMES[what],
+			)
+			append(&names, ATTEMPT_NAMES[what])
+		}
+		control = fmt.tprintf(
+			"every attempt works without a lock-down. These do not, so their rows show nothing: %s",
+			strings.join(names[:], "; ", context.temp_allocator),
 		)
 	}
+	expect(controlFailed == {}, control)
 
 	say("\n== A crash, an endless loop, and what the token says\n")
 	for lockDown in LOCK_DOWNS {
@@ -515,11 +525,6 @@ sayLines :: proc(text: string) {
 		if at := strings.index(entry, " to process "); at >= 0 {
 			pid, _ := strconv.parse_uint(entry[at + len(" to process "):], 10)
 			say("%s (%s)", entry, processName(u32(pid)))
-			continue
-		}
-		// The numbers of the user's account are nobody's business.
-		if at := strings.index(entry, "S-1-5-21-"); at >= 0 {
-			say("%s(the user)", entry[:at])
 		} else {
 			say("%s", entry)
 		}

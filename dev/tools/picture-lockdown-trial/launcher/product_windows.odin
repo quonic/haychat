@@ -35,12 +35,13 @@ EXAMPLES := [?]Example {
 	{"a GIF that plays", .Play, #load("../../../../picture-decoder/testdata/gif-background.gif")},
 }
 
-showProduct :: proc(ownFolder, temporaryFolder: string) {
+// Whether there was a decoder to try.
+showProduct :: proc(ownFolder, temporaryFolder: string) -> bool {
 	say("\n== HayChat's own picture decoder, started as HayChat starts it\n")
 	path := strings.concatenate({ownFolder, "\\", PRODUCT_NAME})
 	if !os.is_file(path) {
 		expect(false, PRODUCT_NAME + " is beside this program")
-		return
+		return false
 	}
 	// What HayChat would write to its log belongs to the result.
 	logPath := strings.concatenate({temporaryFolder, "\\log.txt"})
@@ -61,6 +62,7 @@ showProduct :: proc(ownFolder, temporaryFolder: string) {
 	}
 	expect(ready, "HayChat's own decoder is locked down and ready")
 	expect(shown, "HayChat's own decoder shows PNG, JPEG, GIF and WebP pictures")
+	return true
 }
 
 @(private = "file")
