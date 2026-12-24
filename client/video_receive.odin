@@ -40,6 +40,13 @@ package client
 // keyframes are the trouble is not helped by more of them. A stream that the server does not
 // forward (Off, Paused) is never asked for anything.
 //
+// Those waits are each viewer's own: viewers that begin together also ask together. What bounds
+// that for the sender is the server, which passes on one request per stream every 500 ms. And a
+// fragment does not say when the relay sent it: a keyframe from before a pause, or of the stream's
+// last run, that arrives after the stream is forwarded again counts as the first. If the one the
+// relay then waits for is lost too, this viewer does not ask; that takes a datagram that was on its
+// way for longer than the pause.
+//
 // Threads: the worker pushes under the ring's mutex (lock order: worker mutex, then the ring's);
 // the UI thread changes the stream list and the sinks under controlMutex and reads the published
 // statistics under statsMutex. Everything else belongs to the receive thread. Buffers are
@@ -809,9 +816,11 @@ VideoReceiveStream_close :: proc(stream: ^VideoReceiveStream) {
 }
 
 // The server forwards the stream since sinceMS (0: not): the wait for its first keyframe starts.
+// The relay begins with another one, so what the last one was does not matter any more.
 @(private = "file")
 VideoReceiveStream_setForwarded :: proc(stream: ^VideoReceiveStream, sinceMS: i64) {
 	stream.config.forwardedSinceMS = sinceMS
+	stream.tooLargeHold = false
 	stream.firstRequestMS = sinceMS + VIDEO_FIRST_KEYFRAME_WAIT_MS
 	stream.firstRetryWaitMS = VIDEO_FIRST_KEYFRAME_WAIT_MS
 }
