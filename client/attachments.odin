@@ -47,7 +47,9 @@ MessageFile :: struct {
 	mediaType:  string,
 	encrypted:  bool,
 	key:        common.AttachmentFileKey,
-	removed:    bool, // F3: an admin removed the file (the server's tombstone flag)
+	removed:    bool, // F3: the file was removed (the server's tombstone flag)
+	// Protocol 42: why, as the server says; attachmentRemovedMessage is the text to show.
+	removalKind: common.AttachmentRemovalKind,
 }
 
 MessageFile_deinit :: proc(file: ^MessageFile) {
@@ -82,6 +84,7 @@ messageFilesFromPlain :: proc(refs: []common.AttachmentRef) -> [dynamic]MessageF
 				name = strings.clone(ref.name),
 				mediaType = strings.clone(ref.mediaType),
 				removed = ref.removed,
+				removalKind = ref.removalKind,
 			},
 		)
 	}
@@ -91,7 +94,7 @@ messageFilesFromPlain :: proc(refs: []common.AttachmentRef) -> [dynamic]MessageF
 // The files of an opened sealed message: inner is the list inside the seal (trusted, the
 // sender's), outer what the server bound. They must name the same blobs in the same order, and
 // each stored size must be the one the sealed file's size gives (D12); otherwise changed is
-// true and there are no files. removed comes from the outer list.
+// true and there are no files. removed and removalKind come from the outer list.
 messageFilesFromSealed :: proc(
 	outer: []common.AttachmentRef,
 	inner: []common.SealedAttachment,
@@ -127,6 +130,7 @@ messageFilesFromSealed :: proc(
 				encrypted = true,
 				key = attachment.key,
 				removed = outer[index].removed,
+				removalKind = outer[index].removalKind,
 			},
 		)
 	}
@@ -586,7 +590,7 @@ State_downloadMessageAttachment :: proc(
 	}
 	file := files[index]
 	if file.removed {
-		return 0, common.ATTACHMENT_REMOVED_MESSAGE
+		return 0, common.attachmentRemovedMessage(file.removalKind)
 	}
 	worker := State_transferWorker(state)
 	if worker == nil {

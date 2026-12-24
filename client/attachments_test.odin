@@ -196,6 +196,7 @@ testSealedMessageFilesMustMatchTheOuterList :: proc(t: ^testing.T) {
 		}
 	}
 	outer[1].removed = true
+	outer[1].removalKind = .Missing
 	files, changed := messageFilesFromSealed(outer[:], inner[:])
 	defer MessageFiles_deinit(&files)
 	assert(!changed && len(files) == 2, "expected matching lists to give both files")
@@ -204,7 +205,8 @@ testSealedMessageFilesMustMatchTheOuterList :: proc(t: ^testing.T) {
 		files[0].key == inner[0].key &&
 		files[0].fileSize == 1000 &&
 		files[0].storedSize == outer[0].size &&
-		files[1].removed,
+		files[1].removed &&
+		files[1].removalKind == .Missing,
 		"expected the sealed fields, the stored size and the server's removed flag",
 	)
 	// The server listed other blobs, another order, more or fewer, or another size.
@@ -438,6 +440,7 @@ testRemovedAttachmentsStaySignedAndAreMarked :: proc(t: ^testing.T) {
 	// list still verifies.
 	fromHistory := refs
 	fromHistory[1].removed = true
+	fromHistory[1].removalKind = .Admin
 	attachmentTestDeliver(&state, 40, "report", peerKey, serverKey, refs[:], fromHistory[:])
 	entry := attachmentTestEntry(&state, 40)
 	assert(
@@ -495,14 +498,20 @@ testRemovedAttachmentsStaySignedAndAreMarked :: proc(t: ^testing.T) {
 			blobId = refs[0].blobId,
 			roomId = common.GENERAL_ROOM_ID,
 			senderId = ATTACHMENT_TEST_SELF,
+			kind = .Operator,
 		},
 	}
 	State_applyRuntimeEvent(&state, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
 	entry = attachmentTestEntry(&state, 40)
 	assert(
-		entry.files[0].removed && entry.attachments[0].removed && entry.files[1].removed,
-		"expected the first file marked removed in the entry and its reference",
+		entry.files[0].removed &&
+		entry.files[0].removalKind == .Operator &&
+		entry.attachments[0].removed &&
+		entry.attachments[0].removalKind == .Operator &&
+		entry.files[1].removed &&
+		entry.files[1].removalKind == .Admin,
+		"expected the first file marked removed, and why, in the entry and its reference",
 	)
 	assert(len(state.attachmentUploads) == 0, "expected the unsent upload forgotten")
 	limits := State_attachmentLimits(&state, ATTACHMENT_TEST_SERVER)
@@ -546,6 +555,170 @@ testRemovedAttachmentsStaySignedAndAreMarked :: proc(t: ^testing.T) {
 		again.files[0].removed && again.files[1].removed && again.attachments[0].removed,
 		"expected a history page to mark a cached message's files removed",
 	)
+}
+
+// Protocol 42 (#153, #167): a removed file says the same sentence however this client learns of
+// it: from the live notice, from a history page, and from the refusal of a save that was already
+// asked for. A kind from a newer server decodes and reads as the neutral sentence.
+@(test)
+testRemovalKindsReadTheSameEverywhere :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	e2eeFetchBridge = attachmentTestFetchBridge
+	defer e2eeFetchBridge = ClientServerTransport_fetchUserKeys
+	defer free_all(context.temp_allocator)
+
+	server := testDirectServer(ATTACHMENT_TEST_SERVER)
+	state := testUpdateStateForServer(server)
+	defer State_deinit(&state)
+	testPrepareRoomSend(&state, ATTACHMENT_TEST_SERVER, ATTACHMENT_TEST_SELF)
+	serverKey, peerKey := testMessageSigner(&state, ATTACHMENT_TEST_SERVER, ATTACHMENT_TEST_PEER)
+	refs := attachmentTestRefs()
+	transport := testAdminTransport(ATTACHMENT_TEST_SERVER)
+	defer ClientServerTransport_deinit(&transport)
+
+	card :: proc(state: ^State, messageID, index: int) -> FileCardView {
+		entry := attachmentTestEntry(state, messageID)
+		return buildFileCardViews(
+			state,
+			ATTACHMENT_TEST_SERVER,
+			.Room,
+			common.GENERAL_ROOM_ID,
+			messageID,
+			entry.files[:],
+		)[index]
+	}
+	cases := [?]struct {
+		kind:     common.AttachmentRemovalKind,
+		expected: string,
+	} {
+		{.Unknown, "Attachment removed"},
+		{.Admin, "Attachment removed by an admin"},
+		{.Operator, "Attachment removed"},
+		{.Missing, "This file is no longer on the server"},
+		{.MessageDeleted, "The message with this file was deleted"},
+		{common.AttachmentRemovalKind(200), "Attachment removed"},
+	}
+	for testCase, index in cases {
+		// Live: the packet, the event, the card and a save asked for after it.
+		liveID := 100 + index
+		attachmentTestDeliver(&state, liveID, "live", peerKey, serverKey, refs[:], refs[:])
+		event := testAdminTranslate(
+			&transport,
+			.ServerAttachmentRemoved,
+			common.ServerAttachmentRemovedPayload {
+				blobId = refs[0].blobId,
+				roomId = common.GENERAL_ROOM_ID,
+				senderId = ATTACHMENT_TEST_PEER,
+				chatMessageId = liveID,
+				kind = testCase.kind,
+			},
+		)
+		State_applyRuntimeEvent(&state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+		live := card(&state, liveID, 0)
+		_, saveError := State_beginAttachmentSave(
+			&state,
+			AttachmentFileRef{ATTACHMENT_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, liveID, 0},
+		)
+		assert(
+			live.state == .Removed &&
+			!live.canSave &&
+			live.status == testCase.expected &&
+			saveError == testCase.expected &&
+			card(&state, liveID, 1).state == .Idle,
+			fmt.tprintf("expected %q live, got %v and %q", testCase.expected, live, saveError),
+		)
+
+		// History: the reference carries the kind, and the signature over the list still holds.
+		historyID := 200 + index
+		listed := refs
+		listed[1].removed = true
+		listed[1].removalKind = testCase.kind
+		attachmentTestDeliver(&state, historyID, "page", peerKey, serverKey, refs[:], listed[:])
+		fetched := card(&state, historyID, 1)
+		assert(
+			attachmentTestEntry(&state, historyID).security.protection == .Plain &&
+			fetched.state == .Removed &&
+			fetched.status == testCase.expected,
+			fmt.tprintf("expected %q from history, got %v", testCase.expected, fetched),
+		)
+		// The same page over a message already cached.
+		cachedID := 300 + index
+		attachmentTestDeliver(&state, cachedID, "cached", peerKey, serverKey, refs[:], refs[:])
+		page := [1]common.StoredChatMessage {
+			{
+				id = cachedID,
+				roomId = common.GENERAL_ROOM_ID,
+				attachments = common.AttachmentRefs_clone(listed[:]),
+			},
+		}
+		State_receiveRoomHistory(
+			&state,
+			ATTACHMENT_TEST_SERVER,
+			common.GENERAL_ROOM_ID,
+			page[:],
+			false,
+		)
+		common.AttachmentRefs_deinit(&page[0].attachments)
+		merged := card(&state, cachedID, 1)
+		assert(
+			merged.state == .Removed && merged.status == testCase.expected,
+			fmt.tprintf("expected %q over a cached message, got %v", testCase.expected, merged),
+		)
+
+		// A download the server refuses because the file is removed (a zero worker: only its
+		// inbox is used).
+		worker: ClientTransferWorker
+		transport.transfers = &worker
+		payload, err := cbor.marshal(
+			common.ServerAttachmentRefusedPayload {
+				requestId = 5,
+				blobId = refs[0].blobId,
+				message = "the server's own words",
+				removed = true,
+				removalKind = testCase.kind,
+			},
+		)
+		assert(err == nil, "expected the refusal to encode")
+		ClientServerTransport_receiveAttachmentControl(
+			&transport,
+			common.Packet{messageType = .ServerAttachmentRefused, payload = payload},
+		)
+		delete(payload)
+		transport.transfers = nil
+		assert(
+			len(worker.inbound) == 1 &&
+			worker.inbound[0].kind == .Refused &&
+			attachmentSaveErrorText(worker.inbound[0].message) == testCase.expected,
+			fmt.tprintf("expected %q refused, got %v", testCase.expected, worker.inbound),
+		)
+		for inbound in worker.inbound {
+			delete(inbound.message)
+		}
+		delete(worker.inbound)
+	}
+	// Any other refusal keeps the server's message.
+	worker: ClientTransferWorker
+	transport.transfers = &worker
+	payload, err := cbor.marshal(
+		common.ServerAttachmentRefusedPayload{message = common.ATTACHMENT_NOT_FOUND_MESSAGE},
+	)
+	assert(err == nil, "expected the refusal to encode")
+	ClientServerTransport_receiveAttachmentControl(
+		&transport,
+		common.Packet{messageType = .ServerAttachmentRefused, payload = payload},
+	)
+	delete(payload)
+	transport.transfers = nil
+	assert(
+		len(worker.inbound) == 1 &&
+		worker.inbound[0].message == common.ATTACHMENT_NOT_FOUND_MESSAGE,
+		"expected a file the server cannot find to keep its own refusal",
+	)
+	delete(worker.inbound[0].message)
+	delete(worker.inbound)
 }
 
 // Protocol 29 (#138): a notice that names its message marks only that entry, in the room or
@@ -840,7 +1013,12 @@ testAttachmentModerationPacketsTranslate :: proc(t: ^testing.T) {
 	blobId: common.AttachmentBlobID
 	blobId[0] = 0xaa
 	payload, err := cbor.marshal(
-		common.ServerAttachmentRemovedPayload{blobId = blobId, senderId = 3, recipientId = 4},
+		common.ServerAttachmentRemovedPayload {
+			blobId = blobId,
+			senderId = 3,
+			recipientId = 4,
+			kind = .Missing,
+		},
 	)
 	assert(err == nil, "expected the notice to encode")
 	event, handled := ClientServerTransport_translateAttachmentModerationPacket(
@@ -853,7 +1031,8 @@ testAttachmentModerationPacketsTranslate :: proc(t: ^testing.T) {
 		event.kind == .AttachmentRemoved &&
 		event.serverID == 7 &&
 		event.attachmentRemoved.blobId == blobId &&
-		event.attachmentRemoved.recipientId == 4,
+		event.attachmentRemoved.recipientId == 4 &&
+		event.attachmentRemoved.kind == .Missing,
 		fmt.tprintf("expected the removal event, got %v", event),
 	)
 	ClientTransportRuntimeEvent_deinit(&event)

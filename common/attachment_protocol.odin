@@ -33,7 +33,7 @@ AttachmentState :: enum u8 {
 	Uploading = 0,
 	Ready     = 1, // stored and hashed, not yet bound to a message
 	Bound     = 2, // bound to exactly one message (F2)
-	Removed   = 3, // the file is gone; a tombstone (cancelled, mismatched, or AttachmentRemovalKind)
+	Removed   = 3, // the file is gone; a tombstone (cancelled, mismatched, or a removal kind)
 }
 
 // Why a Removed blob's file is gone (protocol 42, #153, #167; attachments.removal_kind). Set by

@@ -79,6 +79,7 @@ DirectConversationCache :: struct {
 	peerUserID:           int,
 	messages:             [dynamic]DirectMessageEntry, // Owned, ordered by ID
 	draft:                [dynamic]u8, // Client-local, edited in place by the composer
+	draftReturned:        DraftReturned, // Refused messages at its front (sent_messages.odin)
 	initialHistoryLoaded: bool,
 	isLoadingHistory:     bool,
 	oldestMessageID:      int,
@@ -619,8 +620,10 @@ State_receiveDirectMessage :: proc(
 	if peerUserID <= 0 {
 		return
 	}
-	// Protocol 27: this account's own message bound these uploads.
+	// This account's own message is stored: it is not in flight any more, and (protocol 27) it
+	// bound these uploads.
 	if message.senderId == selfUserID {
+		State_sentMessageEchoed(state, serverID, message.clientMessageId)
 		State_attachmentsNoteBound(state, serverID, message.attachments[:])
 	}
 	keys := State_directOpenKeys(state, serverID)

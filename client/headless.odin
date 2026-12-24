@@ -683,10 +683,13 @@ HeadlessDisconnectedJSON :: struct {
 	retryInMS: int,
 }
 
+// protocol_error: clientMessageID (protocol 42, hex) is the refused message send's, "" for a
+// refusal that answers none.
 HeadlessMessageEventJSON :: struct {
-	event:    string,
-	serverID: int,
-	message:  string,
+	event:           string,
+	serverID:        int,
+	message:         string,
+	clientMessageID: string,
 }
 
 // Protocol 19: encrypted is whether the message is sealed, protection what the client
@@ -725,17 +728,36 @@ HeadlessRoomChatJSON :: struct {
 }
 
 // One checked file of a message (protocol 27): its blob ID, the stored size and the file's own
-// size, the stored blob's hash, name, media type, whether it is encrypted, and whether an admin
-// removed it (F3). attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
+// size, the stored blob's hash, name, media type, whether it is encrypted, whether it was
+// removed (F3) and (protocol 42) why: removalKind is "" for a file that was not, else a name of
+// headlessRemovalKind. attach-download ROOM_ID|@USER_ID MESSAGE_ID INDEX OUT saves it.
 HeadlessAttachmentJSON :: struct {
-	blobID:    string,
-	size:      u64,
-	fileSize:  u64,
-	sha256:    string,
-	name:      string,
-	mediaType: string,
-	encrypted: bool,
-	removed:   bool,
+	blobID:      string,
+	size:        u64,
+	fileSize:    u64,
+	sha256:      string,
+	name:        string,
+	mediaType:   string,
+	encrypted:   bool,
+	removed:     bool,
+	removalKind: string,
+}
+
+// The harness's name of a removal kind; one this build does not know is "unknown", as its
+// cards read.
+headlessRemovalKind :: proc(kind: common.AttachmentRemovalKind) -> string {
+	switch kind {
+	case .Unknown:
+	case .Admin:
+		return "admin"
+	case .Operator:
+		return "operator"
+	case .Missing:
+		return "missing"
+	case .MessageDeleted:
+		return "message_deleted"
+	}
+	return "unknown"
 }
 
 // The JSON of a message's checked files (temp).
@@ -748,14 +770,15 @@ headlessAttachmentsJSON :: proc(files: []MessageFile) -> []HeadlessAttachmentJSO
 		blobId := file.blobId
 		sha := file.sha256
 		list[index] = HeadlessAttachmentJSON {
-			blobID    = headlessHex(blobId[:], context.temp_allocator),
-			size      = file.storedSize,
-			fileSize  = file.fileSize,
-			sha256    = headlessHex(sha[:], context.temp_allocator),
-			name      = file.name,
-			mediaType = file.mediaType,
-			encrypted = file.encrypted,
-			removed   = file.removed,
+			blobID      = headlessHex(blobId[:], context.temp_allocator),
+			size        = file.storedSize,
+			fileSize    = file.fileSize,
+			sha256      = headlessHex(sha[:], context.temp_allocator),
+			name        = file.name,
+			mediaType   = file.mediaType,
+			encrypted   = file.encrypted,
+			removed     = file.removed,
+			removalKind = file.removed ? headlessRemovalKind(file.removalKind) : "",
 		}
 	}
 	return list
@@ -1521,11 +1544,14 @@ headlessRenderRuntimeEvent :: proc(
 		)
 	case .ProtocolError:
 		kind = .ProtocolError
+		refusedID := event.clientMessageID
+		named := common.clientMessageIDIsSet(refusedID)
 		line = headlessMarshal(
 			HeadlessMessageEventJSON {
 				event = HEADLESS_EVENT_NAMES[kind],
 				serverID = event.serverID,
 				message = event.message,
+				clientMessageID = named ? headlessHex(refusedID[:], context.temp_allocator) : "",
 			},
 			allocator,
 		)

@@ -317,8 +317,22 @@ testHeadlessRendersRuntimeEvents :: proc(t: ^testing.T) {
 	testExpectString(
 		t,
 		line,
-		`{"event":"protocol_error","serverID":1,"message":"not a member"}`,
+		`{"event":"protocol_error","serverID":1,"message":"not a member","clientMessageID":""}`,
 		"the protocol_error JSON",
+	)
+	delete(line)
+	// Protocol 42: the refusal of a message names it.
+	protocolError.clientMessageID = {
+		0  = 0xab,
+		15 = 0x01,
+	}
+	line, _, _ = headlessRenderRuntimeEvent(&protocolError)
+	testExpectString(
+		t,
+		line,
+		`{"event":"protocol_error","serverID":1,"message":"not a member",` +
+		`"clientMessageID":"ab000000000000000000000000000001"}`,
+		"the protocol_error JSON of a refused message",
 	)
 	delete(line)
 

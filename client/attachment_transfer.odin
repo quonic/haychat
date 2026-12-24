@@ -430,7 +430,7 @@ ClientTransferWorker_cancelTransfer :: proc(
 
 // Ends every active download of blobId on serverID with an Error event saying message (static),
 // and deletes its part file, without telling the server (protocol 28: the server ended them
-// when an admin removed the file). Returns the command's local ID.
+// when the file was removed). Returns the command's local ID.
 ClientTransferWorker_abandonDownloads :: proc(
 	worker: ^ClientTransferWorker,
 	serverID: int,
@@ -539,6 +539,14 @@ ClientServerTransport_receiveAttachmentControl :: proc(
 			inbound.kind = .Refused
 			inbound.requestId = payload.requestId
 			inbound.blobId = payload.blobId
+			// Protocol 42: a removed file reads as its card does, from the kind alone, so a kind
+			// this client does not know gives the neutral text too.
+			if payload.removed {
+				delete(payload.message)
+				payload.message = strings.clone(
+					common.attachmentRemovedMessage(payload.removalKind),
+				)
+			}
 			inbound.message = payload.message
 		} else {
 			common.ServerAttachmentRefusedPayload_deinit(&payload)

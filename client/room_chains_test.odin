@@ -589,6 +589,229 @@ testRoomChainsStaleEpochSendsAgainWithANewChain :: proc(t: ^testing.T) {
 	assert(header.header.epoch == 3 && header.header.index == 1, "expected epoch 3 index 1")
 }
 
+// Protocol 42 (#137): five sealed messages in flight, two refused by name. Each comes back to
+// the draft once, in the order they were sent, with its files; the others stay in flight and the
+// chain goes on. A refusal that names no message still gives everything back.
+@(test)
+testRoomChainsNamedRefusalReturnsOnlyThatMessage :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice := &pair.alice
+	server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	roomChainTestSend(alice, "one")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+
+	// Two messages with a file each, as the composer sends them.
+	blobs: [2]common.AttachmentBlobID
+	for name, index in ([]string{"two.txt", "four.txt"}) {
+		blobs[index] = sentTestUpload(alice, server, roomID, 0, u8(0x31 + index), name, true)
+	}
+	sendWithFile :: proc(state: ^State, text: string, blobId: common.AttachmentBlobID) {
+		testSetDraft(State_selectedRoomDraft(state), text)
+		blobIds := [1]common.AttachmentBlobID{blobId}
+		assert(
+			State_sendChannelChat(state, attachments = blobIds[:]),
+			fmt.tprintf("expected %q sent, got %q", text, state.chat_status_message),
+		)
+	}
+	sendWithFile(alice, "two", blobs[0])
+	roomChainTestSend(alice, "three")
+	sendWithFile(alice, "four", blobs[1])
+	roomChainTestSend(alice, "five")
+	sent := roomChainTestOfKind(.SealedMessage)
+	room := State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(sent) == 5 && len(room.inFlight) == 5 && len(alice.sentMessages) == 0,
+		fmt.tprintf("expected five sealed messages in flight, got %d", len(room.inFlight)),
+	)
+	testSetDraft(State_selectedRoomDraft(alice), "typing")
+	log := State_findRoomLog(alice, server, roomID)
+	log.fetching = true
+
+	reason := common.ATTACHMENT_BIND_REFUSED_MESSAGE
+	sentTestRefuse(alice, server, reason, sent[1].request.clientMessageID)
+	assert(
+		string(State_selectedRoomDraft(alice)[:]) == "two\ntyping" &&
+		alice.chat_status_message == reason &&
+		State_findRoomLog(alice, server, roomID).fetching,
+		fmt.tprintf("expected only the second back, got %q", State_selectedRoomDraft(alice)^),
+	)
+	// Again, and an ID nobody sent: nothing more comes back.
+	sentTestRefuse(alice, server, reason, sent[1].request.clientMessageID)
+	sentTestRefuse(alice, server, reason, testMessageClientID(9, 9))
+	// Whatever the reason says, a named refusal is about that message.
+	sentTestRefuse(alice, server, "Not a room member", sent[3].request.clientMessageID)
+	chips := State_composerFiles(alice, server, roomID, 0)
+	assert(
+		string(State_selectedRoomDraft(alice)[:]) == "two\nfour\ntyping" &&
+		len(chips) == 2 &&
+		chips[0].blobId == blobs[0] &&
+		chips[1].blobId == blobs[1] &&
+		chips[0].name == "two.txt" &&
+		chips[0].status == .Ready &&
+		chips[0].encrypted,
+		fmt.tprintf("expected both in order with their files, got %v", chips),
+	)
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.inFlight) == 3 &&
+		room.inFlight[0].content == "one" &&
+		room.inFlight[1].content == "three" &&
+		room.inFlight[2].content == "five" &&
+		room.hasSending &&
+		room.distribution == .Stored &&
+		room.sending.chainID == distribution.request.chainID,
+		"expected the other three in flight and the chain in use",
+	)
+	// The returned draft goes out again with both files on the same chain, never with an index
+	// used before.
+	State_composerSend(alice, server, roomID, 0)
+	resent := roomChainTestLast(.SealedMessage)
+	header, _ := common.decodeSealedRoomMessage(resent.request.bytes)
+	assert(
+		header.header.chainID == distribution.request.chainID &&
+		header.header.index == 5 &&
+		len(resent.request.attachments) == 2 &&
+		resent.request.clientMessageID != sent[1].request.clientMessageID,
+		fmt.tprintf("expected index 5 of the same chain, got %v", header.header),
+	)
+	// Echoes settle the rest.
+	for index in ([]int{0, 2, 4}) {
+		roomChainTestDeliverMessage(alice, sent[index], 100 + index)
+	}
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.inFlight) == 1 && room.inFlight[0].content == "two\nfour\ntyping",
+		"expected only the message sent again in flight",
+	)
+
+	// A refusal that names no message: everything in flight comes back, with the files.
+	roomChainTestSend(alice, "six")
+	testSetDraft(State_selectedRoomDraft(alice), "typing")
+	sentTestRefuse(alice, server, common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE)
+	room = State_roomChainRoom(alice, server, roomID)
+	chips = State_composerFiles(alice, server, roomID, 0)
+	assert(
+		string(State_selectedRoomDraft(alice)[:]) == "two\nfour\ntyping\nsix\ntyping" &&
+		len(chips) == 2 &&
+		len(room.inFlight) == 0 &&
+		!room.hasSending,
+		fmt.tprintf("expected everything back, got %q", State_selectedRoomDraft(alice)^),
+	)
+}
+
+// Protocol 42: "Room key is out of date" for one message concerns it and the later ones of its
+// epoch, never an earlier one, which may be stored. Their own refusals, and an edit's, change
+// nothing about the new epoch's chain.
+@(test)
+testRoomChainsNamedStaleRefusalResendsFromThatMessage :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice := &pair.alice
+	carol := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_CAROL)
+	defer State_deinit(&carol)
+	roomChainTestPin(alice, roomChainTestBundle(&carol, ROOM_CHAIN_TEST_CAROL))
+	server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	roomChainTestEditPair(&pair)
+
+	roomChainTestSend(alice, "stored")
+	roomChainTestSend(alice, "late")
+	assert(
+		State_editRoomMessage(alice, server, roomID, 100, "hello, edited") == "",
+		"expected the edit sent",
+	)
+	roomChainTestSend(alice, "later")
+	sent := roomChainTestOfKind(.SealedMessage)
+	assert(len(sent) == 4, fmt.tprintf("expected three more messages sent, got %d", len(sent)))
+
+	stale := common.ROOM_KEY_OUT_OF_DATE_MESSAGE
+	sentTestRefuse(alice, server, stale, sent[2].request.clientMessageID)
+	room := State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.queued) == 2 &&
+		room.queued[0].content == "late" &&
+		room.queued[1].content == "later" &&
+		len(room.inFlight) == 2 &&
+		room.inFlight[0].content == "stored" &&
+		room.inFlight[1].editMessageID == 100 &&
+		!room.hasSending &&
+		len(State_selectedRoomDraft(alice)) == 0,
+		fmt.tprintf("expected the message and the later one queued, got %v", room.queued),
+	)
+
+	// The log says why: epoch 3 (carol was added). A new chain is distributed.
+	adds := [2]^State{&pair.bob, &carol}
+	log := roomChainTestLog(
+		pair.serverKey,
+		alice,
+		adds[:],
+		{ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL},
+	)
+	roomChainTestDeliverLog(alice, 2, 3, log[2])
+	distribution := roomChainTestLast(.KeyEnvelope)
+	assert(distribution.request.epoch == 3, "expected a chain for epoch 3")
+	State_clearChatStatus(alice)
+
+	// The later message's own refusal, and the edit's, come after: the message is not queued
+	// twice, the edit goes again first, and the new chain stays.
+	sentTestRefuse(alice, server, stale, sent[3].request.clientMessageID)
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.queued) == 2 && len(alice.chat_status_message) == 0,
+		"expected the refusal of a message already sent again to change nothing",
+	)
+	sentTestRefuse(alice, server, common.messageRefusal(stale, 100, context.temp_allocator))
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.queued) == 3 &&
+		room.queued[0].editMessageID == 100 &&
+		room.sendingEpoch == 3 &&
+		room.sending.chainID == distribution.request.chainID,
+		"expected the edit queued and the new epoch's chain kept",
+	)
+	roomChainTestDeliverEnvelope(alice, distribution, 2)
+	resent := roomChainTestOfKind(.SealedMessage)
+	assert(len(resent) == 6, fmt.tprintf("expected two sent again, got %d", len(resent) - 4))
+	for index in 4 ..< 6 {
+		header, _ := common.decodeSealedRoomMessage(resent[index].request.bytes)
+		assert(
+			header.header.epoch == 3 && int(header.header.index) == index - 3,
+			fmt.tprintf("expected epoch 3 in order after the edit, got %v", header.header),
+		)
+	}
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.inFlight) == 4 && room.inFlight[0].content == "stored" && len(room.queued) == 0,
+		"expected the earlier message still in flight and the rest sent",
+	)
+	// A message of epoch 2 refused now leaves epoch 3's chain and its messages alone.
+	sentTestRefuse(alice, server, stale, sent[1].request.clientMessageID)
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.queued) == 1 &&
+		room.queued[0].content == "stored" &&
+		len(room.inFlight) == 3 &&
+		room.sending.chainID == distribution.request.chainID,
+		"expected only the old epoch's message queued again",
+	)
+	// The log's answer, with nothing new, sends it.
+	roomChainTestDeliverLog(alice, 3, 3)
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.queued) == 0 && len(room.inFlight) == 4 && room.inFlight[3].content == "stored",
+		"expected the last one sent on epoch 3's chain",
+	)
+}
+
 @(test)
 testRoomChainsMissingKeyIsFetchedThenRequestedAndAnsweredForMembersOnly :: proc(t: ^testing.T) {
 	roomChainTestBegin()

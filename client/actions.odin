@@ -281,7 +281,8 @@ State_switchToChannel :: proc(state: ^State, serverID: int, roomID: int) {
 }
 
 // Sends the selected room's draft. The draft is cleared only once the transport accepted it;
-// the message itself appears when the server echoes it back.
+// the message itself appears when the server echoes it back, and comes back to the draft when
+// the server refuses it (sent_messages.odin).
 // checkPermission false (the headless harness) leaves the SendMessages check to the server, so
 // an agent sees its refusal.
 // Protocol 27: attachments names finished uploads to this room (attachments.odin) that the
@@ -412,6 +413,15 @@ State_sendChannelChat :: proc(
 	defer if !sent do delete(sendError)
 
 	if sent {
+		State_noteSentMessage(
+			state,
+			state.selected_server_id,
+			state.selected_channel_id,
+			0,
+			send.clientMessageID,
+			newMessage,
+			attachments,
+		)
 		clear(draft)
 		State_clearChatStatus(state)
 	} else if len(sendError) > 0 {
@@ -453,8 +463,10 @@ State_receiveRoomChat :: proc(
 	if State_selectedTransportIndexForServerID(state^, serverID) < 0 {
 		return
 	}
-	// Protocol 27: this account's own message bound these uploads.
+	// This account's own message is stored: it is not in flight any more, and (protocol 27) it
+	// bound these uploads.
 	if senderID == State_selfUserID(state, serverID) {
+		State_sentMessageEchoed(state, serverID, clientMessageID)
 		State_attachmentsNoteBound(state, serverID, attachments)
 	}
 	cache := State_serverRoomCache(state, serverID)
@@ -652,8 +664,19 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 }
 
 // Message is borrowed. The loading flag is cleared on the selected room of the reporting
-// server's cache, because protocol errors do not say which request failed.
-State_transportProtocolError :: proc(state: ^State, serverID: int, message: string) {
+// server's cache, because protocol errors do not say which request failed, except the refusal of
+// a message (protocol 42), which names it: that one goes back to its draft and nothing else
+// changes (sent_messages.odin).
+State_transportProtocolError :: proc(
+	state: ^State,
+	serverID: int,
+	message: string,
+	clientMessageID := common.ClientMessageID{},
+) {
+	if common.clientMessageIDIsSet(clientMessageID) {
+		State_messageRefused(state, serverID, clientMessageID, message)
+		return
+	}
 	cache := State_serverRoomCache(state, serverID)
 	if state.selected_channel_id != 0 {
 		ServerRoomCache_roomCache(cache, state.selected_channel_id).isLoadingHistory = false
@@ -734,7 +757,12 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_roomLogRoomCreated(state, event.serverID, event.room)
 		State_roomCreated(state, event.serverID, &event.room, event.isMember)
 	case .ProtocolError:
-		State_transportProtocolError(state, event.serverID, event.message)
+		State_transportProtocolError(
+			state,
+			event.serverID,
+			event.message,
+			event.clientMessageID,
+		)
 	case .Connecting:
 		State_connectionStarted(state, event)
 	case .Connected:
