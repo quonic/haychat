@@ -468,7 +468,11 @@ for hearing, real devices and games.
     one microphone (#357): hold the window by its title bar, unplug the microphone and plug in
     another one, and speak. Nobody hears you while you hold it; let go, and the voice bar says
     "Microphone found: …" and that you are muted. Once more with both plugged in: unplug the
-    system's default while you hold the window, and the others hear you with the other one.
+    system's default while you hold the window, and the others hear you with the other one. On
+    Linux with PipeWire (#362): put two microphones on one USB hub, make one of them the system's
+    default, and pull out the hub several times while you are in voice with **System default**.
+    HayChat goes on each time, and hears you with the microphone that is left, or says that there
+    is none.
 11. **Bluetooth headset (if you have one):** opening the microphone can switch the headset to
     its hands-free profile, which changes the sound quality. Note what Windows does, and
     whether HayChat keeps playing.

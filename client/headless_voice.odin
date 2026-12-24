@@ -323,7 +323,7 @@ headlessPollVoice :: proc(harness: ^HeadlessHarness) {
 	tracker := &harness.voice
 	voice := &state.voice
 	headlessPollAudioDevices(state)
-	_ = State_voiceMicrophoneTick(state)
+	_ = State_voiceDevicesTick(state)
 	// Encrypted voice's periodic work, then its notes (protocol 21).
 	State_voiceE2EETick(state)
 	for note in voice.e2ee.notes {
