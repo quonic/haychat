@@ -162,7 +162,7 @@ keyBackupErrorText :: proc(err: KeyBackupError) -> string {
 	case .StoreUnreadable:
 		return "A saved contact list could not be read, so nothing was exported."
 	case .RefusedPath:
-		return "Choose another file: this one is part of the profile itself."
+		return "Choose another folder: this one is HayChat's own profile folder."
 	case .WriteFailed:
 		return "The file could not be written."
 	case .ProfileWriteFailed:

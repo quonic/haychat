@@ -1,0 +1,535 @@
+package client
+
+import "../common"
+import "core:crypto"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:time"
+
+// Taking a key backup from a profile and putting one into it, on disk (#84). The format is
+// key_backup.odin's; key_backup_state.odin connects this to the running client.
+//
+// An import replaces config.json and the whole key store directory, and a crash or a full disk
+// between the two must never leave new keys with old stores, or the other way round: the old
+// account's pins would be taken for the restored one's, or a restored account would trust its
+// contacts on first use. So the order is:
+//
+//   1. Write every restored key store into keys.import-<device_id> next to keys, flushed.
+//      <device_id> is the new one the import gives the profile (decision 3), so the directory's
+//      name says which config.json it belongs to.
+//   2. Write the new config.json, flushed, over the old one (writeFileAtomically). This rename
+//      is the commit: before it the profile is the old one, after it the restored one.
+//   3. Rename keys to keys.old, keys.import-<device_id> to keys, and delete keys.old.
+//
+// keyBackupFinishInstall does step 3, now and at every start (loadConfig): a staging directory
+// that carries the config's device_id is finished, any other belongs to an import that never
+// committed and is deleted. When the renames fail (a virus scanner holds a file open), the
+// client uses the staging directory as its key store directory until a later start succeeds
+// (keyStoreDirForProfile), so a restored account never runs with the old stores.
+
+KEY_BACKUP_STAGING_PREFIX :: "keys.import-"
+KEY_BACKUP_RETIRED_DIR_NAME :: "keys.old"
+
+@(private = "file")
+joinPath :: proc(dir, name: string) -> string {
+	when ODIN_OS == .Windows {
+		return strings.concatenate({dir, "\\", name})
+	} else {
+		return strings.concatenate({dir, "/", name})
+	}
+}
+
+@(private = "file")
+stagingPath :: proc(profileDir, deviceID: string) -> string {
+	name := strings.concatenate({KEY_BACKUP_STAGING_PREFIX, deviceID})
+	defer delete(name)
+	return joinPath(profileDir, name)
+}
+
+// The key store directory of the profile in profileDir whose config has deviceID: keys, unless
+// an import's stores could not be moved there yet. The caller frees it.
+keyStoreDirForProfile :: proc(profileDir, deviceID: string) -> string {
+	if len(profileDir) == 0 {
+		return ""
+	}
+	if common.voiceDeviceIDIsValid(deviceID) {
+		staging := stagingPath(profileDir, deviceID)
+		if os.is_directory(staging) {
+			return staging
+		}
+		delete(staging)
+	}
+	return joinPath(profileDir, KEY_STORE_DIR_NAME)
+}
+
+// ── Export ───────────────────────────────────────────────────────
+
+// Fills contents with config's keys, names and servers, and with the key stores: loaded, the
+// ones the client holds in memory (borrowed, and copied), and every other one in keyStoreDir,
+// also of servers that are no longer in the list, so adding one again still finds its pins.
+// Fails rather than leave out a store it cannot read, because the backup would then restore a
+// server whose contacts are trusted on first use; failedFile (temp-allocated) names it.
+// contents must be empty, and is empty again on an error.
+keyBackupCollect :: proc(
+	contents: ^KeyBackupContents,
+	config: Config,
+	loaded: []^KeyStore,
+	keyStoreDir: string,
+) -> (
+	err: KeyBackupError,
+	failedFile: string,
+) {
+	err, failedFile = keyBackupCollectInto(contents, config, loaded, keyStoreDir)
+	if err != .None {
+		KeyBackupContents_deinit(contents)
+	}
+	return
+}
+
+@(private = "file")
+keyBackupCollectInto :: proc(
+	contents: ^KeyBackupContents,
+	config: Config,
+	loaded: []^KeyStore,
+	keyStoreDir: string,
+) -> (
+	KeyBackupError,
+	string,
+) {
+	keyPair, _, keysOK := Config_encryptionKey(config)
+	defer common.EncryptionKeyPair_wipe(&keyPair)
+	if !keysOK ||
+	   !common.decodeHexIntoBuffer(config.private_key, contents.identityPrivateKey[:]) ||
+	   !common.decodeHexIntoBuffer(config.encryption_kem_seed, contents.kemSeed[:]) {
+		return .NoIdentity, ""
+	}
+	contents.encryptionPrivateKey = keyPair.privateKey
+	contents.encryptionKeyCreatedAt = config.encryption_key_created_at
+	contents.createdAt = time.time_to_unix(time.now())
+	contents.displayName = strings.clone(config.display_name)
+	for server in config.servers {
+		entry := KeyBackupServer {
+			port = server.port,
+		}
+		if len(server.pinned_server_public_key) > 0 {
+			key, keyOK := common.identityPublicKeyFromHex(server.pinned_server_public_key)
+			if !keyOK {
+				return .BadServerPin, ""
+			}
+			entry.pinned = true
+			entry.pinnedKey = key
+		}
+		entry.name = strings.clone(server.name)
+		entry.shortName = strings.clone(server.short_name)
+		entry.host = strings.clone(server.host)
+		entry.displayName = strings.clone(server.display_name)
+		append(&contents.servers, entry)
+	}
+
+	for store in loaded {
+		if !store.loaded {
+			continue
+		}
+		if !store.writable {
+			return .StoreUnreadable, fmt.tprint(store.path)
+		}
+		append(&contents.stores, KeyStore_cloneForBackup(store^))
+	}
+	if len(keyStoreDir) == 0 || !os.exists(keyStoreDir) {
+		return .None, ""
+	}
+	entries, readErr := os.read_all_directory_by_path(keyStoreDir, context.allocator)
+	if readErr != nil {
+		return .StoreUnreadable, fmt.tprint(keyStoreDir)
+	}
+	defer os.file_info_slice_delete(entries, context.allocator)
+	for entry in entries {
+		fingerprint := strings.trim_suffix(entry.name, ".json")
+		if len(fingerprint) == len(entry.name) || !keyStoreFingerprintIsValid(fingerprint) {
+			continue // a leftover temporary file, or none of ours
+		}
+		path := keyStorePath(keyStoreDir, fingerprint)
+		defer delete(path)
+		if keyBackupHasStoreOf(contents, fingerprint) {
+			continue // the copy in memory is at least as new
+		}
+		store := keyStoreLoadForBackup(path, fingerprint)
+		if !store.writable {
+			KeyStore_deinit(&store)
+			return .StoreUnreadable, fmt.tprint(path)
+		}
+		KeyStore_dropRoomChains(&store)
+		append(&contents.stores, store)
+	}
+	return .None, ""
+}
+
+@(private = "file")
+keyBackupHasStoreOf :: proc(contents: ^KeyBackupContents, fingerprint: string) -> bool {
+	for store in contents.stores {
+		if serverFingerprintMatches(store.serverPublicKey, fingerprint) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+serverFingerprintMatches :: proc(key: common.IdentityPublicKeyBytes, fingerprint: string) -> bool {
+	actual := common.fingerprintToHex(common.fingerprintIdentityPublicKey(key))
+	defer delete(actual)
+	return actual == fingerprint
+}
+
+// Loads a key store file by its name alone: the server's key is the one inside, which must have
+// the fingerprint the file is named after.
+@(private = "file")
+keyStoreLoadForBackup :: proc(path, fingerprint: string) -> KeyStore {
+	data, readErr := os.read_entire_file_from_path(path, context.allocator)
+	if readErr != nil {
+		return {}
+	}
+	defer common.wipeAndDeleteBytes(&data)
+	key, keyOK := keyStoreFileServerKey(data)
+	if !keyOK || !serverFingerprintMatches(key, fingerprint) {
+		return {}
+	}
+	return keyStoreParse(data, key)
+}
+
+// Whether a backup may be written to path: anywhere but inside the profile directory, where a
+// file dialog would happily let it replace config.json or a key store (and where it would be
+// lost together with the profile).
+keyBackupExportPathIsAllowed :: proc(path, profileDir: string) -> bool {
+	if len(profileDir) == 0 {
+		return true
+	}
+	// The directory, because on Linux only something that exists has an absolute path.
+	separators := "/\\" when ODIN_OS == .Windows else "/"
+	separator := strings.last_index_any(path, separators)
+	directory := "." if separator < 0 else path[:separator + 1]
+	target, targetErr := os.get_absolute_path(directory, context.temp_allocator)
+	profile, profileErr := os.get_absolute_path(profileDir, context.temp_allocator)
+	if targetErr != nil || profileErr != nil {
+		return true // no such directory: writing there fails by itself
+	}
+	when ODIN_OS == .Windows {
+		// NTFS and FAT ignore case.
+		target = strings.to_lower(target, context.temp_allocator)
+		profile = strings.to_lower(profile, context.temp_allocator)
+	}
+	if !strings.has_prefix(target, profile) {
+		return true
+	}
+	rest := target[len(profile):]
+	return len(rest) > 0 && rest[0] != '/' && rest[0] != '\\'
+}
+
+// Seals contents under passphrase and writes the file, 0600 where the file system knows modes,
+// through a temporary file and a rename: a failure leaves an old backup at path as it was. Slow
+// (keyBackupDeriveKey).
+keyBackupWriteFile :: proc(
+	contents: ^KeyBackupContents,
+	passphrase: string,
+	parameters: KeyBackupParameters,
+	path: string,
+) -> KeyBackupError {
+	header := keyBackupNewHeader(parameters) or_return
+	file := keyBackupSeal(contents, passphrase, header) or_return
+	defer delete(file)
+	if os.is_directory(path) {
+		return .WriteFailed
+	}
+	if err := writeFileAtomically(path, file, {.Flush, .AnyMode}); err != nil {
+		fmt.println("[Error] Failed to write the key backup:", err)
+		return .WriteFailed
+	}
+	return .None
+}
+
+// ── Import ───────────────────────────────────────────────────────
+
+// Reads and opens the backup at path into contents, which must be empty (keyBackupOpen). The
+// size is checked before anything is read. Slow (keyBackupDeriveKey).
+keyBackupReadFile :: proc(
+	path, passphrase: string,
+	contents: ^KeyBackupContents,
+) -> KeyBackupError {
+	info, statErr := os.stat(path, context.allocator)
+	defer os.file_info_delete(info, context.allocator)
+	// A pipe or a device has no size to check and may never end.
+	if statErr != nil || info.type != .Regular {
+		return .ReadFailed
+	}
+	if info.size > KEY_BACKUP_FILE_MAX_BYTES {
+		return .TooLarge
+	}
+	file, openErr := os.open(path)
+	if openErr != nil {
+		return .ReadFailed
+	}
+	defer os.close(file)
+	data := make([]u8, int(info.size))
+	defer delete(data)
+	count, readErr := os.read_full(file, data)
+	if readErr != nil && count == 0 && len(data) > 0 {
+		return .ReadFailed
+	}
+	return keyBackupOpen(data[:count], passphrase, contents)
+}
+
+// The profile's config with contents' keys, names and servers. Everything else (voice, video,
+// the link handler) is this computer's and stays; so do current's per-user volumes and screen
+// sharing token on a server that contents pins to the same key.
+//
+// The profile gets a new device_id: two running installs of one account are two devices
+// (decision 3).
+//
+// The encryption key bundle is signed again with a createdAt of now. The server takes whatever
+// valid bundle is published last, whatever its age, and hands it to every contact, but contacts
+// refuse one that is older than the one they pinned (design 3.4, no rollback). A backup made
+// before the account changed its encryption key would therefore end as a dead account: nobody
+// could write to it. A new signature makes it an ordinary change: contacts with the same key
+// pinned notice nothing (the keys are equal), and those who pinned a newer one get the "set up
+// encryption again" notice. The caller frees next with Config_deinit.
+keyBackupMakeConfig :: proc(
+	contents: ^KeyBackupContents,
+	current: Config,
+) -> (
+	next: Config,
+	err: KeyBackupError,
+) {
+	publicKey, publicOK := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	encryptionKeys := common.encryptionKeyPairFromPrivateKey(contents.encryptionPrivateKey)
+	defer common.EncryptionKeyPair_wipe(&encryptionKeys)
+	if !publicOK {
+		return {}, .BadContents
+	}
+	deviceID, deviceOK := common.generateVoiceDeviceID()
+	if !deviceOK {
+		return {}, .NoRandomness
+	}
+
+	next = Config_clone(current)
+	common.wipeAndDeleteString(&next.private_key)
+	common.wipeAndDeleteString(&next.encryption_private_key)
+	common.wipeAndDeleteString(&next.encryption_kem_seed)
+	delete(next.public_key)
+	delete(next.encryption_public_key)
+	delete(next.encryption_key_signature)
+	next.private_key = common.encodeBytesToHex(contents.identityPrivateKey[:])
+	next.public_key = common.identityPublicKeyToHex(publicKey)
+	next.encryption_private_key = common.encodeBytesToHex(contents.encryptionPrivateKey[:])
+	next.encryption_public_key = common.encodeBytesToHex(encryptionKeys.publicKey[:])
+	next.encryption_kem_seed = common.encodeBytesToHex(contents.kemSeed[:])
+	// Without a signature ensureEncryptionKey keeps both keys and signs a bundle newer than
+	// encryption_key_created_at.
+	next.encryption_key_signature = ""
+	next.encryption_key_created_at = contents.encryptionKeyCreatedAt
+	if contents.encryptionKeyCreatedAt == max(u64) || !ensureEncryptionKey(&next) {
+		Config_deinit(&next)
+		return {}, .BadContents
+	}
+
+	delete(next.device_id)
+	next.device_id = common.voiceDeviceIDToHex(deviceID)
+	if len(contents.displayName) > 0 {
+		delete(next.display_name)
+		next.display_name = strings.clone(contents.displayName)
+	}
+
+	for &server in next.servers {
+		Server_deinit(&server)
+	}
+	clear(&next.servers)
+	// IDs only live in this profile. New ones start above the old, so nothing a running client
+	// still keeps by server ID can be taken for one of the restored servers.
+	serverID := 0
+	for server in current.servers {
+		serverID = max(serverID, server.id)
+	}
+	for entry in contents.servers {
+		entry := entry
+		serverID += 1
+		server := Server {
+			id           = serverID,
+			name         = strings.clone(entry.name),
+			short_name   = strings.clone(entry.shortName),
+			host         = strings.clone(entry.host),
+			port         = entry.port,
+			display_name = strings.clone(entry.displayName),
+		}
+		if entry.pinned {
+			keyHex := common.identityPublicKeyToHex(entry.pinnedKey)
+			defer delete(keyHex)
+			fingerprint := common.fingerprintToHex(
+				common.fingerprintIdentityPublicKey(entry.pinnedKey),
+			)
+			defer delete(fingerprint)
+			Server_setPins(&server, keyHex, fingerprint)
+			for old in current.servers {
+				if old.pinned_server_public_key != keyHex {
+					continue
+				}
+				clear(&server.user_voice)
+				append(&server.user_voice, ..old.user_voice[:])
+				delete(server.video_screen_restore_token)
+				server.video_screen_restore_token = strings.clone(old.video_screen_restore_token)
+			}
+		}
+		append(&next.servers, server)
+	}
+	Config_validateServers(&next)
+	return next, .None
+}
+
+// Step 1: the restored key stores, in the staging directory of deviceID. A failure leaves no
+// staging directory behind.
+keyBackupStageStores :: proc(
+	contents: ^KeyBackupContents,
+	profileDir, deviceID: string,
+) -> KeyBackupError {
+	staging := stagingPath(profileDir, deviceID)
+	defer delete(staging)
+	if err := os.make_directory(staging, os.perm(0o700)); err != nil {
+		fmt.println("[Error] Failed to create the restored key stores' directory:", err)
+		return .ProfileWriteFailed
+	}
+	for store in contents.stores {
+		fingerprint := common.fingerprintToHex(
+			common.fingerprintIdentityPublicKey(store.serverPublicKey),
+		)
+		defer delete(fingerprint)
+		path := keyStorePath(staging, fingerprint)
+		defer delete(path)
+		data, encoded := keyStoreEncode(store)
+		defer common.wipeAndDeleteBytes(&data)
+		if !encoded {
+			os.remove_all(staging)
+			return .ProfileWriteFailed
+		}
+		if err := writeFileAtomically(path, data, {.Flush}); err != nil {
+			fmt.println("[Error] Failed to write a restored key store:", err)
+			os.remove_all(staging)
+			return .ProfileWriteFailed
+		}
+	}
+	return .None
+}
+
+// Puts contents into the profile in profileDir, whose config is current (steps 1 to 3 above).
+// On success next is the config now on disk, which the caller frees; on an error the profile on
+// disk is the old one, and next is empty.
+keyBackupInstall :: proc(
+	contents: ^KeyBackupContents,
+	current: Config,
+	profileDir: string,
+) -> (
+	next: Config,
+	err: KeyBackupError,
+) {
+	made := keyBackupMakeConfig(contents, current) or_return
+	if stageErr := keyBackupStageStores(contents, profileDir, made.device_id);
+	   stageErr != .None {
+		Config_deinit(&made)
+		return {}, stageErr
+	}
+	configPath := joinPath(profileDir, "config.json")
+	defer delete(configPath)
+	if !writeConfigFile(configPath, made, {.Flush}) {
+		staging := stagingPath(profileDir, made.device_id)
+		defer delete(staging)
+		os.remove_all(staging)
+		Config_deinit(&made)
+		return {}, .ProfileWriteFailed
+	}
+	keyBackupFinishInstall(profileDir, made.device_id)
+	return made, .None
+}
+
+// Step 3, and the clean-up of an import that was cut off (see the top of this file). Safe to
+// call at any time while the profile lock is held; without a staging directory it does nothing.
+keyBackupFinishInstall :: proc(profileDir, deviceID: string) {
+	if len(profileDir) == 0 || !common.voiceDeviceIDIsValid(deviceID) {
+		return
+	}
+	staging := stagingPath(profileDir, deviceID)
+	defer delete(staging)
+	keyBackupDropStaleStaging(profileDir, staging)
+	keys := joinPath(profileDir, KEY_STORE_DIR_NAME)
+	defer delete(keys)
+	retired := joinPath(profileDir, KEY_BACKUP_RETIRED_DIR_NAME)
+	defer delete(retired)
+	if os.is_directory(staging) {
+		if os.exists(keys) {
+			os.remove_all(retired)
+			if err := os.rename(keys, retired); err != nil {
+				fmt.println("[Warning] The old key stores could not be moved away yet:", err)
+				return
+			}
+		}
+		if err := os.rename(staging, keys); err != nil {
+			fmt.println("[Warning] The restored key stores could not be moved in yet:", err)
+			return
+		}
+		fmt.println("[Info] Moved the restored key stores into the profile")
+	}
+	// Only once the stores in keys are the config's own.
+	if os.exists(retired) && os.exists(keys) {
+		if err := os.remove_all(retired); err != nil {
+			fmt.println("[Warning] The old key stores could not be deleted yet:", err)
+		}
+	}
+}
+
+// Deletes staging directories other than current: their import never wrote its config.json.
+@(private = "file")
+keyBackupDropStaleStaging :: proc(profileDir, current: string) {
+	entries, readErr := os.read_all_directory_by_path(profileDir, context.allocator)
+	if readErr != nil {
+		return
+	}
+	defer os.file_info_slice_delete(entries, context.allocator)
+	for entry in entries {
+		if !strings.has_prefix(entry.name, KEY_BACKUP_STAGING_PREFIX) {
+			continue
+		}
+		path := joinPath(profileDir, entry.name)
+		defer delete(path)
+		if path != current {
+			os.remove_all(path)
+		}
+	}
+}
+
+// Whether the profile has been someone: a server knows its identity, or it holds key stores.
+// Importing then loses that account, so it takes a second confirmation. A profile that only
+// went through the first start has fresh keys nobody has seen.
+keyBackupProfileIsUsed :: proc(config: Config, keyStoreDir: string) -> bool {
+	for server in config.servers {
+		if len(server.pinned_server_public_key) > 0 {
+			return true
+		}
+	}
+	if len(keyStoreDir) == 0 {
+		return false
+	}
+	entries, readErr := os.read_all_directory_by_path(keyStoreDir, context.allocator)
+	if readErr != nil {
+		return false
+	}
+	defer os.file_info_slice_delete(entries, context.allocator)
+	for entry in entries {
+		if strings.has_suffix(entry.name, ".json") {
+			return true
+		}
+	}
+	return false
+}
+
+// The backup's identity public key, for telling whether it is this profile's own account.
+keyBackupIdentity :: proc(contents: ^KeyBackupContents) -> common.IdentityPublicKeyBytes {
+	key, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	return key
+}

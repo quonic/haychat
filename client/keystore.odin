@@ -550,6 +550,19 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 	return store
 }
 
+// The server identity key a key store file names, for a file whose server is not known yet
+// (key_backup_profile.odin). keyStoreParse still checks everything.
+keyStoreFileServerKey :: proc(data: []u8) -> (key: common.IdentityPublicKeyBytes, ok: bool) {
+	file: struct {
+		server_public_key: string,
+	}
+	defer delete(file.server_public_key)
+	if json.unmarshal(data, &file) != nil {
+		return {}, false
+	}
+	return common.identityPublicKeyFromHex(file.server_public_key)
+}
+
 @(private = "file")
 KeyStore_refuseWrites :: proc(store: ^KeyStore, reason: string) {
 	store.writable = false
@@ -654,7 +667,12 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		crypto.zero_explicit(&chainKey, size_of(chainKey))
 	}
 	append(&file.direct_conversations, ..store.directConversations[:])
-	data, err := json.marshal(file, {pretty = true})
+	// The encoder's outgrown copies hold chain keys too. The block it returns is the context
+	// allocator's own (WipingAllocator).
+	wiping := common.WipingAllocator {
+		backing = context.allocator,
+	}
+	data, err := json.marshal(file, {pretty = true}, common.WipingAllocator_allocator(&wiping))
 	if err != nil {
 		return nil, false
 	}

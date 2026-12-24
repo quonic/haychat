@@ -195,7 +195,7 @@ loadConfig :: proc() -> (config: Config) {
 			fmt.println("[Error] Failed to read config file: ", err)
 			return {}
 		}
-		defer delete(data)
+		defer common.wipeAndDeleteBytes(&data)
 		json.unmarshal(data, &config)
 	}
 
@@ -213,50 +213,100 @@ loadConfig :: proc() -> (config: Config) {
 	if shouldPersist {
 		saveConfig(config)
 	}
+	// A key import that was cut off after its config.json landed still has to bring its key
+	// stores in; one cut off before it leaves only its staging directory (#84).
+	configDir := getConfigDir()
+	defer delete(configDir)
+	keyBackupFinishInstall(configDir, config.device_id)
 
 	return config
 }
 
-saveConfig :: proc(config: Config) {
+// Writes config.json. Returns whether it did; a failed write leaves the old file.
+saveConfig :: proc(config: Config) -> bool {
 	if !ensureConfigDirExists() {
-		return
+		return false
 	}
-
-	jsonData, json_err := json.marshal(config)
-	if json_err != nil {
-		fmt.println("[Error] Failed to marshal config to JSON: ", json_err)
-		return
-	}
-	defer delete(jsonData)
-
-	// The config holds the client's private identity and encryption keys, so only the user may
-	// read it.
 	configPath := getConfigPath()
 	defer delete(configPath)
-	write_err := writeFileAtomically(configPath, jsonData)
-	if write_err != nil {
-		fmt.println("[Error] Failed to write config file: ", write_err)
-		return
+	if !writeConfigFile(configPath, config) {
+		return false
 	}
 	fmt.println("[Info] Config saved successfully to: ", configPath)
+	return true
 }
+
+// Writes config as path's contents, atomically. The file holds the client's private identity
+// and encryption keys, so only the user may read it and the bytes are wiped here, with every
+// copy the encoder outgrew.
+writeConfigFile :: proc(path: string, config: Config, options := FileWriteOptions{}) -> bool {
+	wiping := common.WipingAllocator {
+		backing = context.allocator,
+	}
+	wipingAllocator := common.WipingAllocator_allocator(&wiping)
+	jsonData, jsonErr := json.marshal(config, allocator = wipingAllocator)
+	if jsonErr != nil {
+		fmt.println("[Error] Failed to marshal config to JSON: ", jsonErr)
+		return false
+	}
+	defer delete(jsonData, wipingAllocator)
+	if writeErr := writeFileAtomically(path, jsonData, options); writeErr != nil {
+		fmt.println("[Error] Failed to write config file: ", writeErr)
+		return false
+	}
+	return true
+}
+
+FileWriteOption :: enum {
+	// Flush the file to the disk before it replaces the old one, so that not even a power cut
+	// leaves a new name with old or no contents.
+	Flush,
+	// Write the file even where its mode cannot be set, as on a USB stick's FAT file system.
+	// Only for contents that are encrypted themselves.
+	AnyMode,
+}
+FileWriteOptions :: bit_set[FileWriteOption]
 
 // Writes data to path so that a reader sees either the old file or the new one, never a part:
 // it goes to path + ".tmp" (mode 0600, only the user may read it) and is renamed over path.
 // A failed write leaves path as it was.
-writeFileAtomically :: proc(path: string, data: []u8) -> os.Error {
+writeFileAtomically :: proc(
+	path: string,
+	data: []u8,
+	options := FileWriteOptions{},
+) -> os.Error {
 	tempPath := strings.concatenate({path, ".tmp"})
 	defer delete(tempPath)
 	err := os.write_entire_file_from_bytes(tempPath, data, os.perm(0o600))
 	if err == nil {
 		// The mode only applies to a new file; an old temporary file keeps its own.
-		err = os.change_mode(tempPath, os.perm(0o600))
+		modeErr := os.change_mode(tempPath, os.perm(0o600))
+		if .AnyMode not_in options {
+			err = modeErr
+		}
+	}
+	if err == nil && .Flush in options {
+		err = flushFile(tempPath)
 	}
 	if err == nil {
 		err = os.rename(tempPath, path)
 	}
 	if err != nil {
 		os.remove(tempPath)
+	}
+	return err
+}
+
+// Flushes a written file to the disk.
+@(private = "file")
+flushFile :: proc(path: string) -> os.Error {
+	file, openErr := os.open(path, {.Read, .Write})
+	if openErr != nil {
+		return openErr
+	}
+	err := os.sync(file)
+	if closeErr := os.close(file); err == nil {
+		err = closeErr
 	}
 	return err
 }
@@ -378,7 +428,7 @@ ensureIdentityKeys :: proc(config: ^Config) -> bool {
 		return false
 	}
 
-	delete(config.private_key)
+	common.wipeAndDeleteString(&config.private_key)
 	delete(config.public_key)
 	config.private_key = common.identityPrivateKeyToHex(privateKeyBytes)
 	config.public_key = common.identityPublicKeyToHex(publicKeyBytes)
@@ -624,7 +674,7 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 	hadKey := len(config.encryption_public_key) > 0
 	hadSeed := len(config.encryption_kem_seed) > 0
 	if !keptKey {
-		delete(config.encryption_private_key)
+		common.wipeAndDeleteString(&config.encryption_private_key)
 		delete(config.encryption_public_key)
 		config.encryption_private_key = common.encodeBytesToHex(keyPair.privateKey[:])
 		config.encryption_public_key = common.encodeBytesToHex(keyPair.publicKey[:])
@@ -864,8 +914,9 @@ Config_registerURLHandler :: proc(config: Config) -> bool {
 	return config.register_url_handler.? or_else true
 }
 
+// Frees the config, wiping its secrets.
 Config_deinit :: proc(config: ^Config) {
-	delete(config.private_key)
+	common.wipeAndDeleteString(&config.private_key)
 	delete(config.public_key)
 	delete(config.display_name)
 	for index in 0 ..< len(config.servers) {
@@ -880,7 +931,7 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.video_camera_device)
 	delete(config.video_camera_resolution)
 	delete(config.device_id)
-	delete(config.encryption_private_key)
+	common.wipeAndDeleteString(&config.encryption_private_key)
 	delete(config.encryption_public_key)
 	delete(config.encryption_key_signature)
 	wipeString(config.encryption_kem_seed)
