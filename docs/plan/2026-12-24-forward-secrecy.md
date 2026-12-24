@@ -612,7 +612,7 @@ without asking the server.
 | What gets into the cache | What the client shows: history pages, live messages, edits | F2: everything |
 | After damage | The history pages fill the gap | Section 4.4 |
 | Leaving a room, removal, server deletion | Section 4.6 | – |
-| Key backup | Version 2: the storage key and the cache files, and the import **Only add the messages this computer lacks** (section 9) | Cursors travel inside the cache files, chain positions and encryption keys inside the key stores. No further version is needed. |
+| Key backup (F1b) | Version 2: the cache files with their keys, and the import **Only add the messages this computer lacks** (section 9) | Cursors travel inside the cache files, chain positions and encryption keys inside the key stores. No further version is needed. |
 
 ### 4.9 What building it changed
 
@@ -635,8 +635,14 @@ without asking the server.
 - **`cache_files` also has `erase_at` and `ended_at`** (Unix seconds), so that a week can pass
   while the conversation is never opened.
 - **Rows never wait for the file** (section 4.5), and the index is four times larger than estimated.
-- **A key import over another account** puts an empty cache in place of the old one, in the same
-  steps as the key stores (`cache.import-<random>`, `cache.old-<random>`). F1b fills it.
+- **A key import over another account** puts a new cache in place of the old one, in the same steps
+  as the key stores (`cache.import-<random>`, `cache.old-<random>`), with the backup's messages
+  when it has any.
+- **The storage key is not in the backup** (F1b, section 9), and is no secret of the account: only
+  this computer's files need it. Each file's own key is in the backup next to the file.
+- **A second thread works on the files** while a backup is written or its messages are added: the
+  backup's job. It holds a lock that the cache's thread otherwise has (`filesMutex`), for one file
+  or one append at a time. The UI thread never waits for it.
 - **Only conversations that are encrypted are cached.** Messages sent with "Send without encryption"
   are not: they have no sealed evidence, and the server can read them anyway. A signed plaintext
   message could be kept with an evidence kind of its own later.
@@ -1771,26 +1777,45 @@ Both bring the cache with them, so the old messages are there. Without a cache, 
 starts with Full history rooms and what comes from then on. From F5 on the server no longer has the
 old messages either, so F5 needs MD6 and backups that contain the messages. Both are there by then.
 
-**The key backup** (PR #278, read at b9fb5b7) gets version 2 with F1b:
+**The key backup** (#84) has version 2 since F1b. The layouts are at the top of
+`client/key_backup.odin` and `client/key_backup_messages.odin`:
 
 ```
-header, 64 bytes                 as version 1, with version = 2
+header, 68 bytes                 as version 1, with version = 2, and then the block's length (4)
 block                            as version 1; after the last key store:
   1   messages: 1 if a stream follows, else 0
-  32  the profile's storage key (section 4.2), or zero
 stream, only if messages = 1     chunks of 64 KiB, the last one shorter, each with a 16-byte tag
   key   = HKDF-SHA256(ikm = the block's argon2id key, salt = none,
                       info = "haychat-key-backup-cache-v1")
   nonce = chunk number (u64) || 1 for the last chunk, else 0 (u8) || 15 zero bytes
-  AAD   = the 64-byte header
-  plaintext, for each cache file: 1, server identity key (32), conversation kind (1),
-              room or peer ID (8), length (8), the file; then one 0
+  AAD   = the 68-byte header
+  plaintext: pieces of cache files, each whole within its chunk, then zeros:
+              what the file's header says in the clear (104), the file's key (32),
+              where in the file the data belongs (8), its length (4), the data
 ```
 
-- The counter nonces are safe because the salt, and with it the key, is new for every backup. The
-  32 MiB limit applies to the block. The stream has none; the client checks the free space first.
-- A checkbox **Include my messages (57 MB)**, on by default (decision 2). The cache worker makes the
-  copy between two appends, up to the last flushed record.
+- The counter nonces are safe because the salt, and with it the key, is new for every backup. A
+  chunk opens only in its own backup and in its own place, and a file that was cut has no last
+  chunk.
+- **Every chunk stands alone,** so a damaged one costs what is in it. The first draft had each file
+  in one row with its length in front, where one damaged chunk would have cost everything after it.
+  The cache file's own records then say what is missing.
+- **The storage key stays at home.** The first draft put it into the block. Then the importing
+  profile would have had to open every header with a foreign key, and the key of all the exporting
+  computer's files would have been in a file that people carry around. Each piece has its file's own
+  key instead.
+- The 32 MiB limit applies to the block, whose length is in the header. The stream has none, and is
+  written and read chunk by chunk: of 100,000 messages only the index is ever in memory, and only
+  while messages are added. The free space is not checked before: "The disk is full." comes when it
+  is, and the unfinished file is deleted.
+- **Files that do not open are left out,** and the page says of how many conversations. A file that
+  cannot be read from the disk fails the export: the backup may be made because the disk is going.
+  `.damaged` and `.unreadable-N` copies are never included.
+- `KEY_BACKUP_VERSION` is 2, also for a backup without messages. `CONFIG_VERSION` stays: nothing in
+  `config.json` changed. An older client says "This backup was made by a newer version of HayChat.
+  Update HayChat to import it."
+- A checkbox **Include my messages (57 MB)**, on by default (decision 2). The copy is made between
+  two appends, up to the last flushed record.
 - From MD5 on the same dialog also opens from **Add a computer…**. Whoever removes the tick then
   reads: "A computer that you set up with this file will not have your encrypted messages."
   ([MD] 11.2)
@@ -1798,14 +1823,32 @@ stream, only if messages = 1     chunks of 64 KiB, the last one shorter, each wi
   key while it writes the file. Only the header changes. Into a new profile, or over another
   account, the files go into a directory next to the key stores' and become valid in the same step
   (`restored_key_stores` in PR #278). Over the *same* account, the files on the computer stay and
-  get the records they lack, by client message ID; what they list as removed stays removed.
-  A message that arrives this way no longer counts as left behind.
+  get the records they lack, by client message ID, after the restore and in the same way as below.
+  A message that arrives this way no longer counts as left behind. When this profile's
+  `storage.key` cannot be used, a restore with messages is refused and changes nothing.
 - **Importing only the messages.** When the file belongs to the account that is signed in, the
   dialog asks: **Only add the messages this computer lacks** · **Replace everything with the
   backup**. The first one takes the cache files and nothing else: no keys, no settings, no contacts.
-  So it makes no new device either, also after MD5. **F1b builds it.** The signature of every record
-  that comes in this way is checked against this computer's pins, since another computer wrote it.
-  Without a pin to check with, the client fetches the sender's bundle first, as for any message.
+  So it makes no new device either, also after MD5. **F1b built it**
+  (`client/message_cache_import.odin`), with these rules:
+  - Another computer wrote the records, or somebody who knows the passphrase. Each one is checked
+    as if the server had just sent it: the sender's identity key is this computer's **pin** (both
+    sides' in a direct conversation), the signature and the commitment to the message key hold, an
+    edit names its message, and in a room the sender was a member of that epoch in the log this
+    computer verified. Without a pin the client fetches the sender's bundle first, and the room's
+    log if it is older than the room; after 30 seconds it goes on without them.
+  - What does not pass is left out and counted. So are rooms the user is not in, and servers that
+    are not in the list, not connected, or know this identity as another account.
+  - **It never deletes, and takes nothing over about deletions.** What this computer has as deleted,
+    by its author or on the server's word, is not added, and neither are edits of it. A message
+    that the exporting computer had hidden for less than a week is added like any other, and the
+    next page hides it again.
+  - The message's ID and time are only the backup's word: no signature covers them. A wrong ID makes
+    the message a copy of another one, which is not shown.
+  - Messages the server does not list stay unseen, as always. They are in the file.
+  - Stopping it, or a full disk, leaves what was added. The next time goes on from there.
+  - An added message of the user's own does not switch pictures on for the other person (#142):
+    from the cache it says nothing about the key that person has now.
 - **From MD5 on** the second choice is not offered on a computer that is an active device of the
   account ([MD] 10.4). It would only make one more device.
 - **Cursors after an import:** each conversation's cursor is the one in its cache file, or 0 without

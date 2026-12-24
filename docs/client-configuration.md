@@ -288,9 +288,9 @@ in the [user guide](user-guide.md#backing-up-your-keys). It has no setting: the 
 asked for each time, and the passphrase is never stored.
 
 - **The file** (`*.hckeys`) holds the identity key, both encryption keys (X25519 and the ML-KEM
-  seed), the global and per-server display names, the server list with each pinned server key,
-  and every [key store](#key-store) without its `room_chains`, which the client fetches from the
-  server again. It is sealed with XChaCha20-Poly1305 under a key that argon2id derives from the
+  seed), the global and per-server display names, the server list with each pinned server key, and
+  every [key store](#key-store) without its `room_chains`, which the client fetches from the server
+  again. That part is sealed with XChaCha20-Poly1305 under a key that argon2id derives from the
   passphrase (64 MiB, 3 passes, parallelism 1: RFC 9106's second recommended option; the header
   says what a file used). The layout is documented at the top of `client/key_backup.odin`. It is
   written with mode `0600` through a new temporary file and a rename, so a link planted at either
@@ -298,6 +298,15 @@ asked for each time, and the passphrase is never stored.
   be lost with the profile. An export that is killed half-way leaves its temporary file,
   `haychat-<32 hex characters>.tmp`, in the folder; the next export into that folder that succeeds
   deletes it once it is a day old (a younger one may be another client's).
+- **The messages in it** (#85, the box **Include my messages**) are the [message
+  cache](#message-cache)'s files, with the key of each file, in sealed pieces of 64 KiB after the
+  keys (`client/key_backup_messages.odin`). A damaged piece costs only what is in it. `storage.key`
+  is never in a backup. Neither are the `.damaged` and `.unreadable-N` copies, and files that do
+  not open are left out; the page says how many. A cache file that cannot be read from the disk
+  stops the export.
+- **Versions.** Since messages can be in it, a backup is of version 2, with or without them. This
+  version reads both. An older client refuses version 2: "This backup was made by a newer version
+  of HayChat. Update HayChat to import it."
 - **What is checked.** Display names, hosts and ports must be ones Settings would accept, both when
   a backup is written and when it is opened. An export says which one it is and of which server; a
   file with any other is refused as damaged. The
@@ -486,7 +495,12 @@ at the top of `client/message_cache_format.odin`.
   or a `storage.key` that a newer client wrote is left as it is, and nothing is cached for it.
 - **Copying a profile** copies the cache with it. Without `storage.key` the copy starts an empty
   one.
-- **A restored key backup** (above) does not bring messages. Over the same account the cache
-  stays; over another one it is deleted, in the same steps as the key stores: an empty
-  `cache.import-<random>` takes the place of `cache`, which becomes `cache.old-<random>` and is then
-  deleted.
+- **A restored key backup** (above) brings its messages. Over another account, and into a new
+  profile, they are written to `cache.import-<random>` under this profile's own `storage.key`,
+  which takes the place of `cache` in the same steps as the key stores; the old one becomes
+  `cache.old-<random>` and is then deleted. Without messages in the backup the new one is empty.
+  Over the same account the cache stays, and the backup's messages are added to it afterwards.
+- **Adding messages from a backup** reads them into a `cache.import-<random>` that nothing else
+  uses, checks each one, and appends what is lacking to this profile's files. The directory is
+  deleted at the end, or at the next start. Nothing is taken from the backup about deleted
+  messages.
