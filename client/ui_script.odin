@@ -43,7 +43,7 @@ UI_SCRIPT_USAGE ::
 	"usage: client --ui-script FILE [--name NAME] [--server HOST:PORT] [--config-dir DIR]\n" +
 	"                           [--window WxH]\n" +
 	"  --ui-script FILE       run the window from FILE (one command per line, # comments)\n" +
-	"  --name NAME            display name (3 characters to 32 bytes); saved to the profile\n" +
+	"  --name NAME            display name (2 characters to 32 bytes); saved to the profile\n" +
 	"  --server HOST:PORT     the profile's only server; saved to the profile\n" +
 	"  --config-dir DIR       config root for this profile (like XDG_CONFIG_HOME)\n" +
 	"  --window WxH           window size in window coordinates (default 1280x800)\n" +
@@ -467,8 +467,9 @@ uiScriptParseLine :: proc(
 			return {}, false, UI_SCRIPT_SCROLL_USAGE
 		}
 	case "scroll-until":
-		// Turns the wheel N notches at a time until TEXT is drawn (in view), for widgets
-		// whose place on a long screen depends on how much the server lists above them.
+		// Turns the wheel N notches at a time until TEXT is drawn, and then until it is in the
+		// middle of the view (uiScriptScrollTurn), for widgets whose place on a long screen
+		// depends on how much the server lists above them.
 		// OVER, always quoted, names a drawn text instead of a point, for a scroll area whose
 		// own place is not known either (a popover next to a message).
 		command.kind = .ScrollUntil
@@ -1061,6 +1062,42 @@ uiScriptWindowPoint :: proc(ctx: ^ui.Context, r: ui.Rect) -> ui.Vec2 {
 	return ui.rectCentre(r) / density
 }
 
+// The next turn of scroll-until over area, in notches of the wheel, or done: its text is in the
+// middle, or as near to it as the page goes. step is a notch in render pixels.
+//
+// A text is first seen at the view's edge, with the button under it or the line over it still
+// out of view. Which of them depends on where the page stood and on when the server's list
+// arrived, so what a script did next worked on one day and not on another. Brought to the middle,
+// text has what is around it in view as well. At the page's end the search turns back: a list
+// that arrives late may put text above what is in view by then.
+uiScriptScrollTurn :: proc(
+	automation: ^ui.Automation,
+	command: ^UIScriptCommand,
+	area: ui.ScrollArea,
+	step: f32,
+) -> (
+	notches: int,
+	done: bool,
+) {
+	text, found := ui.Automation_findTextInArea(automation, command.text, area.rect)
+	if found {
+		distance := ui.rectCentre(text).y - ui.rectCentre(area.rect).y
+		distance = clamp(distance, -area.offset, area.maxOffset - area.offset)
+		// Rounded down, so that it ends within a notch and never goes back and forth.
+		limit := UI_SCRIPT_MAX_SCROLL_NOTCHES
+		notches = clamp(int(distance / step), -limit, limit)
+		return notches, notches == 0
+	}
+	if ui.Automation_countText(automation, command.text) > 0 {
+		// Not in this area, so the wheel does not move it.
+		return 0, true
+	}
+	if command.count > 0 ? area.offset >= area.maxOffset : area.offset <= 0 {
+		command.count = -command.count
+	}
+	return command.count, false
+}
+
 // Whether a click on r has to wait: the button there appeared by itself a moment ago and is held
 // back (ui/guard.odin), like for a user who sees it disabled. Fails the command, and returns true
 // as well, when it has waited for too long.
@@ -1238,7 +1275,22 @@ UIScriptRunner_step :: proc(
 		if overShown {
 			result.x, result.y = point.x, point.y
 		}
-		if ui.Automation_countText(automation, command.text) > 0 {
+		shown := ui.Automation_countText(automation, command.text) > 0
+		notches, done := command.count, shown
+		if len(command.over) == 0 {
+			density := ctx.pixelDensity > 0 ? ctx.pixelDensity : 1
+			area, found := ui.Automation_scrollAreaAt(
+				automation,
+				point * density,
+				ctx.overlay.nextID,
+				ctx.overlay.next,
+			)
+			if found {
+				step := ui.dp(ctx, ui.SCROLL_WHEEL_STEP)
+				notches, done = uiScriptScrollTurn(automation, command, area, step)
+			}
+		}
+		if done || shown && elapsed >= command.timeoutMS {
 			result.waitedMS = elapsed
 			uiScriptAdvance(runner, result)
 		} else if !overShown {
@@ -1252,7 +1304,7 @@ UIScriptRunner_step :: proc(
 					command.timeoutMS,
 				),
 			)
-		} else if !uiScriptPushWheel(window, point, command.count) {
+		} else if !uiScriptPushWheel(window, point, notches) {
 			uiScriptFail(runner, result, "SDL could not queue the input event")
 		} else {
 			// The same command runs again once the turn is drawn and settled.

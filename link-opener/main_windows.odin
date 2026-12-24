@@ -20,7 +20,7 @@ main :: proc() {
 
 @(private = "file")
 run :: proc() -> int {
-	link, linkOK := linkOfArguments(os.args[1:])
+	link, linkOK := linkForClient(os.args[1:])
 	if !linkOK {
 		return EXIT_USAGE
 	}

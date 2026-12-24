@@ -71,6 +71,7 @@ MainRouterState_handleClientAdminRemoveAttachment :: proc(
 		},
 		PendingDBRequest {
 			sessionID = session.transport.sessionID,
+			requesterUserID = userID,
 			targetUserID = userID,
 			description = req.reason,
 		},
@@ -193,7 +194,9 @@ MainRouterState_attachmentRemoveResult :: proc(
 				pm,
 				state,
 				request.peerID,
-				common.ATTACHMENT_NOT_FOUND_MESSAGE,
+				request.outcomeLookup \
+				? common.MESSAGE_CHANGE_NOT_STORED_MESSAGE \
+				: common.ATTACHMENT_NOT_FOUND_MESSAGE,
 			)
 		}
 		return
