@@ -1,7 +1,8 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
 > **Status (2026-12-24).** Design for #142. Packages I1, the decoder on Linux, I3, the size in
-> the message, and I4, loading, are written; what they changed or decided is worked in below. The
+> the message, I4, loading, and I5, pictures in the chat, are written; what they changed or decided
+> is worked in below (for I5 in section 7, Details for package I5). The
 > maintainer's decisions are in section 13. Still open from I1: a run inside Flatpak and on an
 > older kernel (section 14). Package I0, the trial on Windows, is done: the decoder can be locked
 > down there (section 3, What the trial found).
@@ -891,7 +892,8 @@ program. It decodes a file only to show it as a picture; only if its first bytes
 PNG, JPEG, GIF or WebP; only after the whole file has passed the checks of D2 and D12; and only in
 the isolated process. Every other file is a file card, as before. **Save…** works as before.* The
 old sentence stands in `docs/user-guide.md`, `docs/rooms-and-accounts.md` (lines 448 and 631),
-`client/AGENTS.md` and two code comments. The package that shows the first picture changes them.
+`client/AGENTS.md` and two code comments. I5, the package that shows the first picture, changed
+them.
 
 One thing happens in the client itself, and only to a file the user picks to send: our own code
 reads its header for the size (section 7) and, with #287, its list of parts. It decodes nothing.
@@ -1002,6 +1004,37 @@ untrusted bytes in every message for half a second of display.
 | Removed | The sentence of protocol 42, as today |
 | Not connected | "Not connected"; loads after the reconnect |
 | Pictures are not possible here (section 3) | The file card of today |
+
+### Details for package I5
+
+What the plan left open, or what turned out differently:
+
+- **The least a plate takes is 240 × 60 points**, not 120 × 60: a button with a size, or "This
+  picture could not be shown", needs that much.
+- **No progress bar while a picture is saved.** The one line under it says "Saving… 43%" and what
+  a file card says after that.
+- **A removed file becomes a file card** with its reason, so that row does change its height, like
+  one whose message was deleted.
+- **The decoder is checked when the window opens**, not before the first picture. Until it has
+  answered, messages keep the space, so nothing moves when it is ready. Where it cannot run, all
+  files are file cards, and Settings → General says why.
+- **When the pictures in view need more than the 64 MB there is**, the ones that do not fit get
+  **Show picture** instead of loading for ever. The user decides which one takes the place.
+- **Three crashes (P26)** count per sender and conversation. The user can still ask for more of that
+  sender's pictures, one at a time.
+- **The choice for a conversation** is "Always load pictures here" and, once chosen, "Stop loading
+  pictures here", in the menu of a picture, of a direct conversation and of a Public room while
+  anyone can sign up. It is left out where it would change nothing.
+- **A failed download can be tried again** from the menu (**Show picture**). A file that arrived
+  and could not be decoded cannot: its bytes are freed, and **Save…** downloads it again.
+- **From the keyboard**: Alt+Up and Alt+Down go from file to file, Enter does what the button does,
+  Shift+F10 or the menu key opens the menu, Esc leaves. It works on every file card, because until
+  now none could be reached without a mouse.
+- **The switch is in Settings → General**, as decided, although a **Files** tab came in between
+  with #287. It says next to it what the server learns.
+- **A click on a picture does nothing** until I7 brings the larger view.
+- **The decoder ends when it finds that its parent is not the client that started it.** Asking the
+  kernel for a signal at the client's death does not cover a client that died before the request.
 
 ### GIFs and other animations (P17)
 

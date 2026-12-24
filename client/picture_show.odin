@@ -559,6 +559,7 @@ State_pictureRow :: proc(
 		if !connected {
 			row.text = "Not connected"
 		} else if load == nil &&
+		   picturesInView(&state.pictures, ref) &&
 		   !picturesRoomFor(&state.pictures, int(file.fileSize), false) {
 			// Those in view hold all the memory there is for pictures. The user decides which.
 			row.state = .Waiting

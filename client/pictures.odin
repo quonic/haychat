@@ -259,7 +259,8 @@ State_showPicture :: proc(state: ^State, ref: AttachmentFileRef) -> string {
 // What there is of the file ref names, or nil. Valid until the next call that changes pictures.
 State_picture :: proc(state: ^State, ref: AttachmentFileRef) -> ^PictureLoad {
 	for &load in state.pictures.loads {
-		if load.ref == ref {
+		// The message first: a frame asks this for every picture of the conversation.
+		if load.ref.messageID == ref.messageID && load.ref == ref {
 			return &load
 		}
 	}
