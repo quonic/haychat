@@ -654,7 +654,7 @@ testRoomChainsNamedRefusalReturnsOnlyThatMessage :: proc(t: ^testing.T) {
 	log := State_findRoomLog(alice, server, roomID)
 	log.fetching = true
 
-	reason := common.ATTACHMENT_BIND_REFUSED_MESSAGE
+	reason := common.ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE
 	sentTestRefuse(alice, server, reason, sent[1].request.clientMessageID)
 	assert(
 		string(State_selectedRoomDraft(alice)[:]) == "two\ntyping" &&
@@ -982,6 +982,79 @@ testRoomChainsGivenUpChainSendsItsQueueOnANewOne :: proc(t: ^testing.T) {
 	assert(
 		len(room.queued) == 0 && len(room.inFlight) == 1 && room.inFlight[0].content == "old epoch",
 		fmt.tprintf("expected the waiting message sent, got %v", room.queued),
+	)
+}
+
+// The files of sealed messages: one refused for its files comes back with Retry, and what was in
+// flight when the connection ended takes its upload and file key along, while a queued message
+// keeps its own.
+@(test)
+testRoomChainsRefusedAndLostFiles :: proc(t: ^testing.T) {
+	_ = t
+	roomChainTestBegin()
+	defer roomChainTestEnd()
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice := &pair.alice
+	server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+	send :: proc(
+		state: ^State,
+		fill: u8,
+		name: string,
+	) -> (
+		blobId: common.AttachmentBlobID,
+	) {
+		server, roomID := ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM
+		blobId = sentTestUpload(state, server, roomID, 0, fill, name, true)
+		testSetDraft(State_selectedRoomDraft(state), name)
+		blobIds := [1]common.AttachmentBlobID{blobId}
+		sent := State_sendChannelChat(state, attachments = blobIds[:])
+		assert(sent, fmt.tprintf("expected %q sent, got %q", name, state.chat_status_message))
+		return
+	}
+	roomChainTestSend(alice, "one")
+	roomChainTestDeliverEnvelope(alice, roomChainTestLast(.KeyEnvelope), 1)
+
+	swept := send(alice, 0x61, "swept.txt")
+	sentTestRefuse(
+		alice,
+		server,
+		common.ATTACHMENT_BIND_REFUSED_MESSAGE,
+		roomChainTestLast(.SealedMessage).request.clientMessageID,
+	)
+	chips := State_composerFiles(alice, server, roomID, 0)
+	assert(
+		len(chips) == 1 &&
+		chips[0].status == .Failed &&
+		chips[0].retry == .Again &&
+		chips[0].path == "/nowhere/swept.txt" &&
+		State_findUploadedAttachment(alice, server, swept) == nil,
+		fmt.tprintf("expected the file back with Retry, got %v", chips),
+	)
+
+	lost := send(alice, 0x62, "lost.txt")
+	// The next one waits for a new chain.
+	RoomChainRoom_dropSending(State_roomChainRoom(alice, server, roomID))
+	waiting := send(alice, 0x63, "waiting.txt")
+	room := State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.inFlight) == 2 && len(room.queued) == 1,
+		fmt.tprintf("expected two in flight and one queued, got %v", room^),
+	)
+	State_roomChainsConnectionReset(alice, server + 1)
+	assert(
+		State_findUploadedAttachment(alice, server, lost) != nil,
+		"expected another server's connection not to matter",
+	)
+	State_roomChainsConnectionReset(alice, server)
+	room = State_roomChainRoom(alice, server, roomID)
+	assert(
+		len(room.inFlight) == 0 &&
+		len(room.queued) == 1 &&
+		State_findUploadedAttachment(alice, server, lost) == nil &&
+		State_findUploadedAttachment(alice, server, waiting) != nil,
+		"expected only the upload of the message in flight forgotten",
 	)
 }
 

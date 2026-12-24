@@ -942,7 +942,7 @@ testRefusedDirectMessagesReturnToTheirDraftAlone :: proc(t: ^testing.T) {
 	sentTestRefuse(
 		&alice,
 		DM_E2EE_TEST_SERVER,
-		common.ATTACHMENT_BIND_REFUSED_MESSAGE,
+		common.DIRECT_MESSAGE_RESTRICTED_MESSAGE,
 		directMessageSendBridgeTestSend.clientMessageID,
 	)
 	chips := State_composerFiles(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_CAROL)
@@ -1067,7 +1067,7 @@ testQueuedDirectMessagesKeepTheirFilesAndOrder :: proc(t: ^testing.T) {
 	sentTestRefuse(
 		&alice,
 		DM_E2EE_TEST_SERVER,
-		common.ATTACHMENT_BIND_REFUSED_MESSAGE,
+		common.DIRECT_MESSAGE_RESTRICTED_MESSAGE,
 		sent[1].clientMessageID,
 	)
 	chips := State_composerFiles(&alice, DM_E2EE_TEST_SERVER, 0, DM_E2EE_TEST_BOB)

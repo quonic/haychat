@@ -23,6 +23,7 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 import "vendor:ENet"
@@ -2195,6 +2196,14 @@ testComposerRetryResumesTheUpload :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the upload still there to resume, got %v", file^),
 	)
 	State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+	// A second click before the chip is drawn again changes nothing.
+	resumedID := state.composerFiles[0].transferID
+	State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+	file = &state.composerFiles[0]
+	assert(
+		file.transferID == resumedID && file.status == .Uploading && file.blobId == blobId,
+		fmt.tprintf("expected the one resume to go on, got %v", file^),
+	)
 	transferTestTakeResume(h, blobId)
 	transferTestReady(h, blobId, CHUNK)
 	transferTestCompleteUpload(h, blobId, &stored, size)
@@ -2269,6 +2278,192 @@ testComposerRetryUploadsAgainWhenItCannotResume :: proc(t: ^testing.T) {
 		len(state.attachmentUploads) == 1 &&
 		len(state.attachmentPendingUploads) == 0,
 		fmt.tprintf("expected the changed file uploaded, got %v", file^),
+	)
+	transferTestExpectQuiet(h)
+}
+
+// Either sign of another file, its size or the time of its last change, is enough for a new
+// upload.
+@(test)
+testComposerRetryNeverResumesAChangedFile :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	h := transferTestStart()
+	defer transferTestStop(h)
+	state: State
+	transferTestComposer(h, &state)
+	defer transferTestComposerEnd(h, &state)
+	content := transferTestContent(2 * CHUNK, 36)
+	defer delete(content)
+	path := transferTestPath(h, "notes.txt")
+	for sizeChanges, index in ([?]bool{true, false}) {
+		transferTestWriteFile(path, content)
+		first, second := transferTestBlob(u8(51 + 2 * index)), transferTestBlob(u8(52 + 2 * index))
+		_ = transferTestAttach(h, path, first)
+		transferTestReconnect(h)
+		modified := transferTestWaitChip(h, .Failed).modified
+		h.taken = len(h.packets)
+		if sizeChanges {
+			transferTestWriteFile(path, content[:len(content) - 1])
+		} else {
+			modified = time.time_add(modified, time.Second)
+		}
+		timeErr := os.change_times(path, modified, modified)
+		assert(timeErr == nil, fmt.tprintf("expected the file's time set, got %v", timeErr))
+
+		State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+		file := &state.composerFiles[0]
+		assert(
+			(file.fileSize != u64(len(content))) == sizeChanges && file.modified == modified,
+			fmt.tprintf("expected only one of the two changed, got %v", file^),
+		)
+		transferTestExpectCancel(h, first)
+		size := transferTestAnswerBegin(h, second)
+		assert(size == file.fileSize, fmt.tprintf("expected the whole file again, got %d", size))
+		for !state.composerFiles[0].hasBlobId {
+			transferTestPump(h)
+		}
+		State_composerRemoveFile(&state, SERVER_ID, 5, 0, 0)
+		transferTestExpectCancel(h, second)
+		transferTestSettle(h)
+		h.taken = len(h.packets)
+		h.inFlight = 0
+	}
+}
+
+// A direct conversation: its file was sealed while the peer's key was on its way, and the peer
+// turned out to have none. While nothing can be sent there is no Retry; with the plaintext
+// switch on, Retry uploads the file again, signed, since the sealed upload fits no message.
+@(test)
+testComposerRetryFollowsTheConversationsEncryption :: proc(t: ^testing.T) {
+	_ = t
+	// The key answer below must not meet another test's bridge.
+	sync.mutex_lock(&e2eeSendBridgeTestMutex)
+	defer sync.mutex_unlock(&e2eeSendBridgeTestMutex)
+	defer free_all(context.temp_allocator)
+	PEER :: 12
+	h := transferTestStart()
+	defer transferTestStop(h)
+	state: State
+	transferTestComposer(h, &state)
+	defer transferTestComposerEnd(h, &state)
+	content := transferTestContent(2 * CHUNK, 37)
+	defer delete(content)
+	path := transferTestPath(h, "notes.txt")
+	transferTestWriteFile(path, content)
+	takeBegin :: proc(h: ^TransferTestHarness, encrypted: bool, loc := #caller_location) -> u32 {
+		begin := transferTestTakeControl(
+			h,
+			.ClientAttachmentUploadBegin,
+			common.ClientAttachmentUploadBeginPayload,
+			loc,
+		)
+		assert(
+			begin.recipientUserId == PEER && begin.encrypted == encrypted,
+			fmt.tprintf("expected an upload with encrypted %v, got %v", encrypted, begin),
+			loc,
+		)
+		return begin.requestId
+	}
+
+	sealed, signed := transferTestBlob(55), transferTestBlob(56)
+	reason := State_composerAddFile(&state, SERVER_ID, 0, PEER, path)
+	assert(len(reason) == 0, fmt.tprintf("expected the file attached, got %q", reason))
+	transferTestReady(h, sealed, 0, takeBegin(h, true))
+	transferTestReconnect(h)
+	file := transferTestWaitChip(h, .Failed)
+	assert(
+		file.retry == .Resume && file.encrypted && State_composerCanRetryFile(&state, file),
+		fmt.tprintf("expected a sealed upload to resume, got %v", file^),
+	)
+	h.taken = len(h.packets)
+
+	event := ClientTransportRuntimeEvent {
+		kind     = .UserKeysReceived,
+		serverID = SERVER_ID,
+	}
+	append(&event.missingUserIDs, PEER)
+	State_applyRuntimeEvent(&state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	assert(!State_directCanSend(&state, SERVER_ID, PEER), "expected the conversation blocked")
+	assert(!State_composerCanRetryFile(&state, file), "expected no Retry while nothing can be sent")
+	State_composerRetryFile(&state, SERVER_ID, 0, PEER, 0)
+	transferTestExpectQuiet(h)
+	assert(file.status == .Failed, fmt.tprintf("expected the chip left alone, got %v", file^))
+
+	State_setDirectFallback(&state, SERVER_ID, PEER, true)
+	State_confirmDirectFallback(&state, SERVER_ID, PEER)
+	assert(State_composerCanRetryFile(&state, file), "expected Retry with the switch on")
+	State_composerRetryFile(&state, SERVER_ID, 0, PEER, 0)
+	transferTestExpectCancel(h, sealed)
+	transferTestReady(h, signed, 0, takeBegin(h, false))
+	stored := make([dynamic]u8, 0, len(content))
+	defer delete(stored)
+	transferTestCompleteUpload(h, signed, &stored, u64(len(content)))
+	file = transferTestWaitChip(h, .Ready)
+	assert(
+		file.blobId == signed && !file.encrypted && slice.equal(stored[:], content),
+		fmt.tprintf("expected the file uploaded as it is, got %v", file^),
+	)
+	transferTestExpectQuiet(h)
+}
+
+// The server swept a finished upload that waited too long for its message, so it refuses the
+// message for its files: the chip comes back with Retry, which uploads the file again.
+@(test)
+testRefusedFilesUploadAgain :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	h := transferTestStart()
+	defer transferTestStop(h)
+	state: State
+	transferTestComposer(h, &state)
+	defer transferTestComposerEnd(h, &state)
+	content := transferTestContent(CHUNK + 5, 38)
+	defer delete(content)
+	path := transferTestPath(h, "notes.txt")
+	transferTestWriteFile(path, content)
+	stored := make([dynamic]u8, 0, len(content))
+	defer delete(stored)
+	swept, fresh := transferTestBlob(57), transferTestBlob(58)
+	size := transferTestAttach(h, path, swept)
+	transferTestCompleteUpload(h, swept, &stored, size)
+	file := transferTestWaitChip(h, .Ready)
+
+	// Sent, and refused by the server.
+	messageID := common.ClientMessageID{0 = 7}
+	State_noteSentMessage(&state, SERVER_ID, 5, 0, messageID, "see the notes", {swept})
+	ComposerFile_deinit(file)
+	clear(&state.composerFiles)
+	State_messageRefused(&state, SERVER_ID, messageID, common.ATTACHMENT_BIND_REFUSED_MESSAGE)
+	file = &state.composerFiles[0]
+	blocked, reason := State_composerSendGate(&state, SERVER_ID, 5, 0)
+	assert(
+		len(state.composerFiles) == 1 &&
+		file.status == .Failed &&
+		file.name == "notes.txt" &&
+		file.error == ATTACHMENT_RETURNED_REFUSED_TEXT &&
+		State_composerCanRetryFile(&state, file) &&
+		blocked &&
+		reason == "Retry or remove the file that could not be uploaded to send",
+		fmt.tprintf("expected the file back with Retry, got %v and %q", file^, reason),
+	)
+	assert(
+		len(state.attachmentUploads) == 0,
+		"expected the refused upload forgotten with its file key",
+	)
+
+	clear(&stored)
+	State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+	size = transferTestAnswerBegin(h, fresh)
+	transferTestCompleteUpload(h, fresh, &stored, size)
+	file = transferTestWaitChip(h, .Ready)
+	assert(
+		file.blobId == fresh &&
+		slice.equal(stored[:], content) &&
+		len(state.attachmentUploads) == 1 &&
+		state.attachmentUploads[0].blobId == fresh,
+		fmt.tprintf("expected the file uploaded again, got %v", file^),
 	)
 	transferTestExpectQuiet(h)
 }

@@ -2530,7 +2530,14 @@ State_roomChainsReturnItems :: proc(
 				name   = attachment.name,
 			}
 		}
-		append(&returned, ReturnedMessage{content = item.content, files = files})
+		append(
+			&returned,
+			ReturnedMessage {
+				content = item.content,
+				files = files,
+				filesRefused = sentFilesRefused(reason),
+			},
+		)
 	}
 	if len(returned) > 0 {
 		State_returnToDraft(state, serverID, roomID, 0, returned[:])
@@ -2764,8 +2771,9 @@ State_roomChainsEditRefused :: proc(state: ^State, serverID, messageID: int, bas
 }
 
 // Requests in flight died with the session: fetches and requests start over, a distribution
-// that was never acknowledged takes its chain with it, and messages in flight are dropped (they
-// may have been stored; the next history page shows them).
+// that was never acknowledged takes its chain with it, and messages in flight are dropped with
+// their uploads (they may have been stored; the next history page shows them). Queued messages
+// keep theirs.
 State_roomChainsConnectionReset :: proc(state: ^State, serverID: int) {
 	for &chains in state.roomChains {
 		if chains.serverID != serverID {
@@ -2776,6 +2784,11 @@ State_roomChainsConnectionReset :: proc(state: ^State, serverID: int) {
 			room.keysFetched = false
 			clear(&room.requested)
 			clear(&room.answered)
+			for entry in room.inFlight {
+				for attachment in entry.attachments {
+					State_forgetUploadedAttachment(state, serverID, attachment.blobId)
+				}
+			}
 			RoomChainRoom_clearInFlight(&room)
 			if room.distribution == .Sent {
 				RoomChainRoom_dropSending(&room)

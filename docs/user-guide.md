@@ -301,7 +301,10 @@ yourself.
   the message box, in front of anything you typed since, its files return as chips, and the
   reason is shown. Other messages you sent are not affected. This also holds for messages
   without files. A chip that says "This file can no longer be sent; attach it again" has to be
-  removed first.
+  removed first. One that says "Could not be sent with the message" has **Retry**: the server
+  deletes a file that waited too long for its message (a day, unless the server sets another
+  time), and **Retry** uploads it again. The server does not say which file it was, so every file
+  of that message comes back this way.
 - **Encryption.** In encrypted rooms and encrypted direct conversations your client encrypts
   each file before it uploads it, and the file's key, name and type travel inside the encrypted
   message: the server stores only ciphertext, padded to a coarse size, and sees how many files a

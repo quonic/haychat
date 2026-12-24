@@ -51,6 +51,7 @@ sentTestUpload :: proc(
 		storedSize      = 1000,
 		name            = strings.clone(name),
 		mediaType       = strings.clone("text/plain"),
+		path            = fmt.aprintf("/nowhere/%s", name),
 	}
 	upload.blobId[0] = fill
 	upload.sha256[0] = fill
@@ -295,7 +296,8 @@ testRefusedRoomMessagesReturnToTheDraftAlone :: proc(t: ^testing.T) {
 		"expected another server's refusal and echo to change nothing",
 	)
 
-	sentTestRefuse(&state, SENT_TEST_SERVER, common.ATTACHMENT_BIND_REFUSED_MESSAGE, first)
+	reason := common.ATTACHMENT_SEND_NOT_PERMITTED_MESSAGE
+	sentTestRefuse(&state, SENT_TEST_SERVER, reason, first)
 	chips := State_composerFiles(&state, SENT_TEST_SERVER, common.GENERAL_ROOM_ID, 0)
 	assert(
 		sentTestDraft(&state) == "first\ntyping" &&
@@ -308,13 +310,13 @@ testRefusedRoomMessagesReturnToTheDraftAlone :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the first back, got %q with %v", sentTestDraft(&state), chips),
 	)
 	assert(
-		state.chat_status_message == common.ATTACHMENT_BIND_REFUSED_MESSAGE &&
+		state.chat_status_message == reason &&
 		len(state.sentMessages) == 2 &&
 		roomCache.isLoadingHistory,
 		"expected the reason shown, two messages in flight and the history fetch still running",
 	)
 	// The same refusal again finds nothing in flight.
-	sentTestRefuse(&state, SENT_TEST_SERVER, common.ATTACHMENT_BIND_REFUSED_MESSAGE, first)
+	sentTestRefuse(&state, SENT_TEST_SERVER, reason, first)
 	assert(
 		sentTestDraft(&state) == "first\ntyping" && len(state.composerFiles) == 1,
 		"expected a message to come back only once",

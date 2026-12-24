@@ -434,11 +434,17 @@ testRetryChecksTheFileAgain :: proc(t: ^testing.T) {
 		!view.canRetry,
 		fmt.tprintf("expected the size checked again, got %v", view),
 	)
+	// Without the button nothing starts, also when the file would fit now.
+	assert(os.write_entire_file(path, "12345") == nil, "expected the small file")
 	State_composerRetryFile(&state, UI_TEST_SERVER, room, 0, 0)
+	file, view = chip(&state)
+	assert(
+		file.fileSize == 2000 && view.detail == common.ATTACHMENT_TOO_LARGE_MESSAGE,
+		fmt.tprintf("expected the chip without Retry left as it was, got %v", view),
+	)
 	State_composerRemoveFile(&state, UI_TEST_SERVER, room, 0, 0)
 
 	// It fits: the checks pass, and only the transfer worker is missing in this test.
-	assert(os.write_entire_file(path, "12345") == nil, "expected the small file")
 	State_composerAddFile(&state, UI_TEST_SERVER, room, 0, path)
 	file, view = chip(&state)
 	assert(

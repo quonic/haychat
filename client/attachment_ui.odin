@@ -46,6 +46,7 @@ import "core:unicode/utf8"
 ATTACHMENT_UNAVAILABLE_TEXT :: "Attachment unavailable"
 ATTACHMENT_FILES_MAX_TEXT :: "A message can carry at most 4 files"
 ATTACHMENT_RETURNED_GONE_TEXT :: "This file can no longer be sent; attach it again"
+ATTACHMENT_RETURNED_REFUSED_TEXT :: "Could not be sent with the message"
 ATTACHMENT_SAVE_CHOOSING_TEXT :: "Choose where to save it…"
 // How long a failed save's reason has been on screen before leaving its conversation drops it.
 ATTACHMENT_SAVE_ERROR_MIN_MS :: 10_000
@@ -84,7 +85,7 @@ ComposerFile :: struct {
 	blobId:     common.AttachmentBlobID,
 	hasBlobId:  bool,
 	encrypted:  bool, // uploaded sealed
-	path:       string, // what Retry uploads again; "" for a file a refused message gave back
+	path:       string, // what Retry uploads again; "" for an upload a message gave back
 	modified:   time.Time, // when the file at path was last changed, as its upload started
 	retry:      ComposerFileRetry, // Failed only
 	resuming:   bool, // Uploading: a resume the server has not taken up yet
@@ -504,11 +505,14 @@ State_composerClearFiles :: proc(state: ^State, serverID, roomID, peerUserID: in
 
 // Puts the files of a message the server refused back among the chips of its draft
 // (sent_messages.odin). The uploads are still this client's to send; one that is gone (an admin
-// removed it) comes back failed.
+// removed it) comes back failed. filesRefused: the server did not take the message for its files
+// (sentFilesRefused). Sending the same uploads again would end the same way, so they are
+// forgotten and the chips offer Retry, which uploads the files again.
 State_composerReturnFiles :: proc(
 	state: ^State,
 	serverID, roomID, peerUserID: int,
 	files: []SentFile,
+	filesRefused := false,
 ) {
 	returning: for file in files {
 		for chip in State_composerFiles(state, serverID, roomID, peerUserID) {
@@ -521,18 +525,27 @@ State_composerReturnFiles :: proc(
 			roomID     = max(roomID, 0),
 			peerUserID = max(peerUserID, 0),
 			name       = strings.clone(file.name),
-			blobId     = file.blobId,
-			hasBlobId  = true,
 		}
-		if upload := State_findUploadedAttachment(state, serverID, file.blobId); upload != nil {
+		upload := State_findUploadedAttachment(state, serverID, file.blobId)
+		switch {
+		case upload == nil:
+			chip.status = .Failed
+			chip.error = strings.clone(ATTACHMENT_RETURNED_GONE_TEXT)
+		case filesRefused:
+			chip.status = .Failed
+			chip.error = strings.clone(ATTACHMENT_RETURNED_REFUSED_TEXT)
+			chip.retry = .Again
+			chip.path = strings.clone(upload.path)
+			chip.fileSize = upload.fileSize
+			State_forgetUploadedAttachment(state, serverID, file.blobId)
+		case:
 			chip.status = .Ready
+			chip.blobId = file.blobId
+			chip.hasBlobId = true
 			chip.fileSize = upload.fileSize
 			chip.bytes = upload.storedSize
 			chip.total = upload.storedSize
 			chip.encrypted = upload.encrypted
-		} else {
-			chip.status = .Failed
-			chip.error = strings.clone(ATTACHMENT_RETURNED_GONE_TEXT)
 		}
 		append(&state.composerFiles, chip)
 	}

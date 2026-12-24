@@ -155,9 +155,11 @@ UploadedAttachment :: struct {
 	sha256:          common.AttachmentSHA256,
 	name:            string,
 	mediaType:       string,
+	path:            string, // where the file was, to upload it again (State_composerReturnFiles)
 }
 
 UploadedAttachment_deinit :: proc(upload: ^UploadedAttachment) {
+	delete(upload.path)
 	delete(upload.name)
 	delete(upload.mediaType)
 	crypto.zero_explicit(&upload.key, size_of(upload.key))
@@ -175,9 +177,11 @@ PendingAttachmentUpload :: struct {
 	hasBlobId:       bool,
 	name:            string, // owned
 	mediaType:       string, // owned
+	path:            string, // owned
 }
 
 PendingAttachmentUpload_deinit :: proc(pending: ^PendingAttachmentUpload) {
+	delete(pending.path)
 	delete(pending.name)
 	delete(pending.mediaType)
 	pending^ = {}
@@ -370,6 +374,7 @@ State_uploadAttachment :: proc(
 			encrypted = encrypted,
 			name = strings.clone(name),
 			mediaType = strings.clone(attachmentMediaTypeFor(name)),
+			path = strings.clone(path),
 		},
 	)
 	return transferID, ""
@@ -445,6 +450,7 @@ State_popTransferEvent :: proc(state: ^State) -> (event: ClientTransferEvent, ok
 		sha256          = event.sha256,
 		name            = pending.name,
 		mediaType       = pending.mediaType,
+		path            = pending.path,
 	}
 	append(&state.attachmentUploads, upload)
 	ordered_remove(&state.attachmentPendingUploads, pendingIndex)
