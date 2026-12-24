@@ -1079,10 +1079,17 @@ testDirectPreviewShowsEditsAndTombstones :: proc(t: ^testing.T) {
 	expect(t, &state, summary, "hello, edited", "the loaded message's edit")
 	entry.edit.status = .Failed
 	entry.edit.failure = .Signature
+	entry.lastEdit = {
+		id      = 4,
+		content = strings.clone("forged text"),
+	}
 	expect(t, &state, summary, "hello, edited", "the last good version after a failed edit")
-	summary.lastEdit.id = 4
+	summary.lastEdit = {
+		id      = 5,
+		content = "newer forged text",
+	}
 	expect(t, &state, summary, "hello there", "a list newer than the loaded message")
-	summary.lastEdit.id = 0
+	summary.lastEdit = {}
 	protection := entry.security.protection
 	entry.security.protection = .Hidden
 	expect(t, &state, summary, "", "a message whose signature did not verify")
@@ -1208,4 +1215,28 @@ testDirectPreviewNamesFiles :: proc(t: ^testing.T) {
 	preview, _ = State_directPreviewText(&state, server, conversation)
 	messageEditUITestExpect(t, preview, "Attachment: photo.png", "a loaded message's file")
 	messageEditUITestExpect(t, conversation.previewFileName, "photo.png", "the list's copy")
+
+	// Deleted: the file's name goes with the message, from the list's copy too.
+	deleted := ClientTransportRuntimeEvent {
+		kind       = .MessageDeleted,
+		serverID   = server,
+		editKind   = .Direct,
+		senderID   = peer,
+		peerUserID = MESSAGE_EDIT_UI_TEST_SELF,
+		messageID  = 91,
+	}
+	State_applyRuntimeEvent(&state, &deleted)
+	ClientTransportRuntimeEvent_deinit(&deleted)
+	conversation = cache.conversations[0]
+	tombstone: bool
+	preview, tombstone = State_directPreviewText(&state, server, conversation)
+	messageEditUITestExpect(t, preview, MESSAGE_REMOVED_BY_SERVER_TEXT, "the deleted message")
+	testing.expect(
+		t,
+		tombstone &&
+		conversation.lastDeleted &&
+		conversation.previewFileName == "" &&
+		len(conversation.lastAttachments) == 0,
+		"expected nothing of the deleted message's file kept",
+	)
 }

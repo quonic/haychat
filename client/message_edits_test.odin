@@ -448,6 +448,7 @@ testRoomHistoryCarriesTheLatestEditAndTombstones :: proc(t: ^testing.T) {
 	state := messageEditTestState()
 	defer State_deinit(&state)
 	room := common.GENERAL_ROOM_ID
+	state.recordMessageEditNotes = true
 	page := messageEditTestPage(&state)
 	event := ClientTransportRuntimeEvent {
 		kind     = .RoomHistoryReceived,
@@ -469,7 +470,22 @@ testRoomHistoryCarriesTheLatestEditAndTombstones :: proc(t: ^testing.T) {
 		tombstone.deleted && tombstone.edit.deleteStatus == .Author,
 		"expected history's signed tombstone",
 	)
-	_ = room
+	assert(
+		len(state.messageEditNotes) == 0,
+		fmt.tprintf("expected no note without a wait, got %v", state.messageEditNotes),
+	)
+}
+
+// #156: only an edit that waited is noted as settled, not one checked at once or checked again.
+@(test)
+testOnlyAnEditThatWaitedSettles :: proc(t: ^testing.T) {
+	for before in MessageEditStatus {
+		for after in MessageEditStatus {
+			settled := messageEditSettled(before, after)
+			expected := before == .Pending && (after == .Verified || after == .Failed)
+			testing.expectf(t, settled == expected, "%v to %v: got %v", before, after, settled)
+		}
+	}
 }
 
 // History page: 30 edited twice (its latest edit signed), 31 deleted by its author.
@@ -920,6 +936,63 @@ testDirectMessageEditsAndTombstones :: proc(t: ^testing.T) {
 		summary.unreadCount == max(unread - 1, 0),
 		fmt.tprintf("expected the preview tombstoned and not unread, got %v", summary.unreadCount),
 	)
+}
+
+// The conversation list's own copy of an edited message, before the conversation is loaded: its
+// latest edit when the author signed it, else the message as it was sent.
+@(test)
+testDirectPreviewShowsOnlyAVerifiedEditOfTheList :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	cases := [?]struct {
+		signerID: int,
+		expected: string,
+	}{{MESSAGE_EDIT_TEST_PEER, "list, edited"}, {MESSAGE_EDIT_TEST_OTHER, "list, as sent"}}
+	for testCase in cases {
+		state := messageEditTestState()
+		defer State_deinit(&state)
+		testMessageSigner(&state, MESSAGE_EDIT_TEST_SERVER, MESSAGE_EDIT_TEST_PEER)
+		summary := common.DirectConversationSummary {
+			peerUserId    = MESSAGE_EDIT_TEST_PEER,
+			peerNickname  = strings.clone("peer"),
+			lastMessageID = 90,
+			lastSenderId  = MESSAGE_EDIT_TEST_PEER,
+			lastTimestamp = strings.clone("t"),
+			lastContent   = strings.clone("list, as sent"),
+			lastEditCount = 1,
+		}
+		testSignDirectPreview(&state, MESSAGE_EDIT_TEST_SERVER, &summary)
+		summary.lastEdit = messageEditTestEdit(
+			&state,
+			.Direct,
+			MESSAGE_EDIT_TEST_SELF,
+			MESSAGE_EDIT_TEST_PEER,
+			testCase.signerID,
+			summary.lastClientMessageId,
+			3,
+			"list, edited",
+		)
+		event := ClientTransportRuntimeEvent {
+			kind     = .DirectConversationsReceived,
+			serverID = MESSAGE_EDIT_TEST_SERVER,
+		}
+		append(&event.conversations, summary)
+		State_applyRuntimeEvent(&state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+		cache := State_serverDirectCache(&state, MESSAGE_EDIT_TEST_SERVER)
+		preview, _ := State_directPreviewText(
+			&state,
+			MESSAGE_EDIT_TEST_SERVER,
+			cache.conversations[0],
+		)
+		testing.expectf(
+			t,
+			preview == testCase.expected,
+			"signed by %d: expected %q, got %q",
+			testCase.signerID,
+			testCase.expected,
+			preview,
+		)
+	}
 }
 
 // #76 M2: an opened sealed edit must name its message, carry no files, be empty only when the

@@ -1592,6 +1592,10 @@ testServerTimestampsParseToUnixSeconds :: proc(t: ^testing.T) {
 		{"2024-11-14 21:30:00+05:30", 1731600000, true},
 		{"2024-11-14T16:00:00Z", 0, false},
 		{"not a time", 0, false},
+		{"2024-02-29 00:00:00+00", 1709164800, true},
+		{"2023-02-29 00:00:00+00", 0, false},
+		{"2024-13-01 00:00:00+00", 0, false},
+		{"2024-11-14 24:00:00+00", 0, false},
 	}
 	for c in cases {
 		seconds, ok := parseServerTimestampUnix(c.text)

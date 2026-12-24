@@ -614,7 +614,8 @@ wait-text "Display name on this server" 5000
 scroll-until "Only banned" 760 400 2 30000
 click-id admin-members-search 1
 type "UI-BOB-$run_tag"
-wait-text "1 of $account_count accounts" 5000
+# The count stands below the filter's choices, so it may be just out of view too.
+scroll-until "1 of $account_count accounts" 760 400 1 10000
 # His row is below the filter, which may be at the bottom of the view.
 scroll-until "Make admin" 760 400 1 10000
 wait-id 5000 admin-member-ban 1 $user_bob

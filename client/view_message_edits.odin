@@ -405,10 +405,11 @@ viewTranscriptEditMarker :: proc(
 	}
 }
 
-// At the start of the frame, before any widget: the wheel over the history, its title too, scrolls
-// its rows; a pinned history closes on a press outside it and takes the keys that belong to it from the focused widget: Esc closes it, and the arrows
-// and Page Up and Page Down scroll it when it is longer than its popover. Everything else still
-// goes to the widgets, so typing continues in the composer or the inline edit.
+// At the start of the frame, before any widget: the wheel over the history, its title too,
+// scrolls its rows; a pinned history closes on a press outside it and takes the keys that belong
+// to it from the focused widget: Esc closes it, and the arrows and Page Up and Page Down scroll
+// it when it is longer than its popover. Everything else still goes to the widgets, so typing
+// continues in the composer or the inline edit.
 viewEditHistoryBeginFrame :: proc(state: ^State, ctx: ^ui.Context) {
 	popover := &state.editHistory
 	input := &ctx.input

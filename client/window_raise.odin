@@ -34,6 +34,9 @@ WINDOW_RAISE_REQUEST :: "haychat-raise-v1\n"
 // LINK_HANDOFF_POLL_MS; one that is just starting needs a little longer.
 WINDOW_RAISE_WAIT_MS :: 3000
 WINDOW_RAISE_STEP_MS :: 20
+// A request still under its writer's name after this long was left by a process that died: one
+// is moved into place right after it is written.
+WINDOW_RAISE_LEFTOVER_AGE :: time.Minute
 
 // Where the requests for the window on profileDir are left in handoffDir. The profile's full
 // path is hashed only to make a file name of it, the same for both processes however each was
@@ -65,6 +68,7 @@ windowRaisePath :: proc(
 windowRaiseRequest :: proc(path: string, wait: time.Duration) -> bool {
 	// Written under a name of its own and then moved into place, so the window never takes a
 	// file that is still being written.
+	windowRaiseRemoveLeftovers(path)
 	written := fmt.tprintf("%s.%d", path, os.get_pid())
 	if !writePrivateFileNew(written, transmute([]u8)string(WINDOW_RAISE_REQUEST)) {
 		return false
@@ -82,6 +86,36 @@ windowRaiseRequest :: proc(path: string, wait: time.Duration) -> bool {
 	}
 	// A request that is gone by now was taken in the last moment.
 	return os.remove(path) != nil && !os.exists(path)
+}
+
+// Deletes requests for this window whose writer died before moving them into place ("PATH.PID"),
+// which nothing else would: on Windows the directory outlives the session. Names that are not
+// exactly that, other profiles' and young files are left alone.
+@(private = "file")
+windowRaiseRemoveLeftovers :: proc(path: string) {
+	slash := strings.last_index_byte(path, '/')
+	if slash < 0 {
+		return
+	}
+	entries, err := os.read_all_directory_by_path(path[:slash], context.temp_allocator)
+	if err != nil {
+		return
+	}
+	prefix := strings.concatenate({path[slash + 1:], "."}, context.temp_allocator)
+	now := time.now()
+	for entry in entries {
+		if entry.type != .Regular || !strings.has_prefix(entry.name, prefix) {
+			continue
+		}
+		pid := entry.name[len(prefix):]
+		if len(pid) == 0 || len(strings.trim_left(pid, "0123456789")) > 0 {
+			continue
+		}
+		if time.diff(entry.modification_time, now) > WINDOW_RAISE_LEFTOVER_AGE {
+			leftover := fmt.tprintf("%s/%s", path[:slash], entry.name)
+			_ = os.remove(leftover)
+		}
+	}
 }
 
 // The running window: whether a request was left at path. It is deleted either way.

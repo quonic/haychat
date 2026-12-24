@@ -53,6 +53,9 @@ testLocalTimeTextFollowsTheShownDay :: proc(t: ^testing.T) {
 		// A day (and a year) further on, and a server that sends another offset.
 		{"2026-12-31 23:30:00+00", "2027-01-01 00:30"},
 		{"2026-07-15 12:00:00-05:30", "2026-07-15 19:30"},
+		// A leap day, and the last second SDL can count.
+		{"2028-02-29 12:00:00+00", "2028-02-29 13:00"},
+		{"2262-04-11 23:47:16+00", "2262-04-12 01:47"},
 	}
 	for entry in cases {
 		got := localTimeText(entry[0])
@@ -66,6 +69,29 @@ testLocalTimeTextFollowsTheShownDay :: proc(t: ^testing.T) {
 @(test)
 testLocalTimeTextKeepsWhatItCannotRead :: proc(t: ^testing.T) {
 	_ = t
-	assert(localTimeText("soon") == "soon", "expected an unreadable time as it came")
-	assert(localTimeText("") == "", "expected no time to stay empty")
+	kept := [?]string {
+		"",
+		"soon",
+		// Outside what SDL can count, by a second and by far.
+		"2262-04-11 23:47:17+00",
+		"9999-12-31 23:59:59+00",
+		"1677-09-21 00:12:43+00",
+		"0001-01-01 00:00:00+00",
+		// Fields out of their range, which would otherwise read as some later time.
+		"2026-13-45 99:99:99+00",
+		"2026-00-10 12:00:00+00",
+		"2026-13-10 12:00:00+00",
+		"2026-01-00 12:00:00+00",
+		"2026-04-31 12:00:00+00",
+		"2026-02-29 12:00:00+00",
+		"2026-01-10 24:00:00+00",
+		"2026-01-10 12:60:00+00",
+		"2026-01-10 12:00:60+00",
+		"2026-01-10 12:00:00+16",
+		"2026-01-10 12:00:00+05:60",
+	}
+	for text in kept {
+		got := localTimeText(text)
+		assert(got == text, fmt.tprintf("expected %q as it came, got %q", text, got))
+	}
 }

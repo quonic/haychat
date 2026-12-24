@@ -83,6 +83,55 @@ testWindowRaiseGivesUpWithoutAWindow :: proc(t: ^testing.T) {
 	)
 }
 
+// A second start that died between writing its request and moving it into place leaves it under
+// its own name; the next one for the profile deletes it once it is old, and nothing else.
+@(test)
+testWindowRaiseRemovesOldLeftovers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := configTestCreateTempDir("haychat_raise_leftover")
+	defer os.remove_all(dir)
+	path := windowRaisePath(dir, dir)
+	other := windowRaisePath(dir, fmt.tprintf("%s/other", dir))
+	age := WINDOW_RAISE_LEFTOVER_AGE + 5 * time.Second
+	cases := [?]struct {
+		path: string,
+		age:  time.Duration,
+		kept: bool,
+	} {
+		{fmt.tprintf("%s.123", path), age, false},
+		{fmt.tprintf("%s.9", path), 30 * 24 * time.Hour, false},
+		// Another second start may be about to move this one into place.
+		{fmt.tprintf("%s.124", path), 0, true},
+		{fmt.tprintf("%s.125", path), WINDOW_RAISE_LEFTOVER_AGE - 20 * time.Second, true},
+		// Not a request of this profile's: another profile's, and names nobody here gives.
+		{fmt.tprintf("%s.123", other), age, true},
+		{fmt.tprintf("%s.", path), age, true},
+		{fmt.tprintf("%s.123x", path), age, true},
+		{fmt.tprintf("%s.old", path), age, true},
+		{fmt.tprintf("%s123", path), age, true},
+		{fmt.tprintf("%s/link-handoff", dir), age, true},
+		{fmt.tprintf("%s/config.json", dir), age, true},
+	}
+	for entry in cases {
+		assert(windowRaiseTestLeave(entry.path, WINDOW_RAISE_REQUEST), "expected the file")
+		then := time.time_add(time.now(), -entry.age)
+		assert(os.change_times(entry.path, then, then) == nil, "expected its time set")
+	}
+	folder := fmt.tprintf("%s.777", path)
+	assert(os.make_directory(folder) == nil, "expected a folder")
+	then := time.time_add(time.now(), -age)
+	assert(os.change_times(folder, then, then) == nil, "expected its time set")
+
+	assert(!windowRaiseRequest(path, 10 * time.Millisecond), "expected no window to answer")
+	for entry in cases {
+		assert(
+			os.exists(entry.path) == entry.kept,
+			fmt.tprintf("expected %s kept: %v", entry.path[len(dir) + 1:], entry.kept),
+		)
+	}
+	assert(os.is_dir(folder), "expected the folder left alone")
+}
+
 @(private = "file")
 windowRaiseTestLeave :: proc(path, content: string) -> bool {
 	return writePrivateFileNew(path, transmute([]u8)content)
