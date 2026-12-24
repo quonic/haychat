@@ -144,12 +144,19 @@ messagesStateTestExpectShown :: proc(
 
 // What the key store says of the file of bob's conversation with alice.
 @(private = "file")
-messagesStateTestCacheFile :: proc(state: ^State, loc := #caller_location) -> KeyStoreCacheFile {
-	serverID := state.config.servers[0].id
-	e2ee, loaded := State_e2eeEnsureStore(state, serverID)
-	assert(loaded, "expected the key store", loc)
+messagesStateTestCacheFile :: proc(
+	t: ^testing.T,
+	state: ^State,
+	loc := #caller_location,
+) -> KeyStoreCacheFile {
+	e2ee, loaded := State_e2eeEnsureStore(state, state.config.servers[0].id)
+	if !testing.expect(t, loaded, "expected the key store", loc = loc) {
+		return {}
+	}
 	file, known := KeyStore_cacheFile(&e2ee.store, .Direct, DM_E2EE_TEST_ALICE)
-	assert(known, "expected the key store to name the file", loc)
+	if !testing.expect(t, known, "expected the key store to name the file", loc = loc) {
+		return {}
+	}
 	return file^
 }
 
@@ -247,11 +254,11 @@ testKeyBackupWithoutMessages :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(store.cacheFiles), 0)
 	}
 	// Restored over the same account: the messages here stay, and so does what is known of them.
-	known := messagesStateTestCacheFile(&test.bob)
+	known := messagesStateTestCacheFile(t, &test.bob)
 	messagesStateTestAccept(&test.bob)
 	testing.expect(t, test.bob.keyBackup.restored, "expected the restore done")
 	testing.expect_value(t, test.bob.keyBackup.phase, KeyBackupPhase.Idle)
-	testing.expect_value(t, messagesStateTestCacheFile(&test.bob), known)
+	testing.expect_value(t, messagesStateTestCacheFile(t, &test.bob), known)
 	messagesStateTestRestart(t, &test, {"one", "two", "three"})
 }
 
@@ -276,12 +283,12 @@ testKeyBackupOverTheSameAccount :: proc(t: ^testing.T) {
 
 		messagesStateTestOpen(t, bob, test.path)
 		testing.expect(t, keyBackupCanAdd(bob.keyBackup.confirmation), "expected the choice")
-		known := messagesStateTestCacheFile(bob)
+		known := messagesStateTestCacheFile(t, bob)
 		if whole {
 			messagesStateTestAccept(bob)
 			testing.expect(t, bob.keyBackup.restored, "expected the restore done")
 			// This computer's file, not the one in the backup, which had the same name.
-			testing.expect_value(t, messagesStateTestCacheFile(bob).fileID, known.fileID)
+			testing.expect_value(t, messagesStateTestCacheFile(t, bob).fileID, known.fileID)
 			testing.expect(t, bob.config.device_id != deviceID, "expected a new device ID")
 			// The sessions ended, and the job waits for the next one.
 			serverID := bob.config.servers[0].id
