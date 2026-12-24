@@ -73,7 +73,7 @@ again, so an agent can `wait connected` to see it come back.
 | Code | When |
 | --- | --- |
 | 0 | `quit`, EOF on stdin, or SIGTERM or SIGINT |
-| 1 | Bad arguments, the config and identity key could not be loaded or created, or the profile has no display name (pass `--name`) |
+| 1 | Bad arguments, a `config.json` that cannot be read or has keys that are not valid (`{"event":"startup_failed","message":"…","failure":"ConfigUnreadable"}` is the only line, and nothing in the profile was written; #298, see [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)), no identity key could be made, or the profile has no display name (pass `--name`) |
 | 2 | No server is configured, connecting failed for a reason retrying cannot fix, or `--connect-timeout` passed (a `connect_failed` event says why) |
 | 3 | Another client runs on this profile directory: `{"event":"startup_failed","message":"HayChat is already running with this profile","failure":"ProfileLocked"}` is the only line, and nothing in the profile was read or written (#81, see [One Client per Profile](client-configuration.md#one-client-per-profile)) |
 
@@ -1340,7 +1340,9 @@ grep -F '"cmd":"send"' alice.out
 6. Read state: a new client D signs up and quits; a new client C sends two messages to room 1
    and a direct message to D. D comes back from its profile and must list 2 unread in room 1
    (`rooms`) and 1 from C (`conversations`). While it runs, another client on D's profile
-   must exit with code 3 and print only the `startup_failed` `ProfileLocked` line (#81). A
+   must exit with code 3 and print only the `startup_failed` `ProfileLocked` line (#81), and one
+   on a copy of it whose `config.json` lacks a quote must exit with code 1, print only the
+   `startup_failed` `ConfigUnreadable` line and no part of a key, and change no file (#298). A
    second session of D, from a copy of its profile (the same identity key), is connected when
    D loads both conversations and sends `read room 1` and `read dm C`; the second session must
    print both `read_marker` events with `unreadCount` 0 and then list 0, and a third session
@@ -1872,7 +1874,7 @@ bad line prints `{"ok":false,"cmd":"parse","line":N,"error":"..."}` before anyth
 | Code | Meaning |
 | --- | --- |
 | 0 | Every command succeeded. |
-| 1 | Usage error: bad options, an unreadable script, a parse error, a profile whose config and identity key could not be loaded or created, or SDL could not start. |
+| 1 | Usage error: bad options, an unreadable script, a parse error, a profile that another client uses or whose config cannot be read (a `start` result with the `error`; see [A config that cannot be read](client-configuration.md#a-config-that-cannot-be-read)), or SDL could not start. |
 | 3 | A wait timed out, an assertion failed, a lookup found nothing, or the window was closed before the script finished. |
 
 ### Screenshot of a Given State

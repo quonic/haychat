@@ -1739,6 +1739,26 @@ echo "    with a headless client: status $second_status after $((SECONDS - raise
 	fail "[raise] the second start left its request behind"
 stop_client raise-setup
 
+echo "==> [ui] a config.json that cannot be read is left alone (#298)"
+# A second identity key in the file: which one is the account's?
+sed -i '0,/{/s//{"private_key": "",/' "$raise_config"
+broken_sum=$(sha256sum <"$raise_config")
+broken_status=0
+broken=$(start_window 2>&1) || broken_status=$?
+echo "    the window: status $broken_status, $broken"
+[[ $broken_status -eq 1 && "$broken" == *"HayChat did not start: "*"$raise_config"*"line 1"* &&
+	"$broken" == *'"private_key" is there twice'* ]] ||
+	fail "[config] the window did not say what is wrong"
+echo 'quit' >"$work_dir/broken.ui"
+broken_status=0
+broken=$("$client_bin" --ui-script "$work_dir/broken.ui" --config-dir "$raise_profile" \
+	2>/dev/null) || broken_status=$?
+echo "    a script: status $broken_status, $broken"
+[[ $broken_status -eq 1 && "$broken" == '{"ok":false,"cmd":"start",'*'is there twice'* ]] ||
+	fail "[config] the script did not say what is wrong"
+[[ "$(sha256sum <"$raise_config")" == "$broken_sum" ]] ||
+	fail "[config] the config that could not be read was changed"
+
 echo "==> [ui] carol, no admin, deletes bob's message with a role's Manage messages (#154)"
 moderation_start=$(wc -l <"$work_dir/bob.out")
 expect_ok bob send 1 "$moderated_message"

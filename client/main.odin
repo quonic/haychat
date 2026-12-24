@@ -364,16 +364,15 @@ State_deinit :: proc(state: ^State) {
 	state^ = {}
 }
 
-// onEventQueued is called from the network worker thread whenever it queues runtime events, so
-// the UI loop can wake up and drain them.
+// config stays the caller's. onEventQueued is called from the network worker thread whenever it
+// queues runtime events, so the UI loop can wake up and drain them.
 init :: proc(
+	config: Config,
 	onEventQueued: NetworkWorkerEventQueuedProc = nil,
 	onEventQueuedData: rawptr = nil,
 ) -> (
 	init_state: State,
 ) {
-	config := loadConfig()
-	defer Config_deinit(&config)
 	init_state = State_initFromConfig(config)
 	init_state.persistConfig = true
 	profileDir := getConfigDir()

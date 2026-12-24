@@ -6,6 +6,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -196,8 +197,9 @@ testLoadConfigMigratesHistoricalLegacyLinuxConfigToCurrentXdgPath :: proc(t: ^te
 		"expected legacy config write to succeed",
 	)
 
-	loadedConfig := loadConfig()
+	loadedConfig, loadErr := loadConfig()
 	defer Config_deinit(&loadedConfig)
+	assert(loadErr.kind == .None, "expected the legacy config to load")
 	// loadConfig allocates the process-lifetime XDG_CONFIG_HOME global; release it per test.
 	defer delete(XDG_CONFIG_HOME)
 
@@ -280,8 +282,9 @@ testLoadConfigMigratesHistoricalLegacyLinuxConfigFromDefaultConfigHome :: proc(t
 		"expected legacy config write to succeed",
 	)
 
-	loadedConfig := loadConfig()
+	loadedConfig, loadErr := loadConfig()
 	defer Config_deinit(&loadedConfig)
+	assert(loadErr.kind == .None, "expected the legacy config to load")
 	// loadConfig allocates the process-lifetime XDG_CONFIG_HOME global; release it per test.
 	defer delete(XDG_CONFIG_HOME)
 
@@ -474,12 +477,20 @@ testVoiceConfigKeysRoundTripAndStoreDefaultsAsUnset :: proc(t: ^testing.T) {
 // copy loadConfig allocates, so a test can load the same profile several times.
 @(private = "file")
 configTestLoadFrom :: proc(configHome: string) -> Config {
+	config, err := configTestTryLoadFrom(configHome)
+	assert(err.kind == .None, ConfigError_text(err))
+	return config
+}
+
+// The same for a profile that may be refused. The caller frees both.
+@(private = "file")
+configTestTryLoadFrom :: proc(configHome: string) -> (config: Config, err: ConfigError) {
 	configTestSetEnv("XDG_CONFIG_HOME", configHome)
 	XDG_CONFIG_HOME = ""
-	config := loadConfig()
+	config, err = loadConfig()
 	delete(XDG_CONFIG_HOME)
 	XDG_CONFIG_HOME = ""
-	return config
+	return
 }
 
 // Rewrites device_id in configHome's config.json; an empty value removes the key.
@@ -728,9 +739,10 @@ testConfigRemovePhotoDetailsDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
 	)
 }
 
-// Only a plain false turns it off: a mistyped value must not send photos with their details.
+// Only a plain false turns it off. A mistyped value must not send photos with their details: no
+// client starts on it.
 @(test)
-testConfigRemovePhotoDetailsStaysOnWhenMistyped :: proc(t: ^testing.T) {
+testConfigRemovePhotoDetailsMistyped :: proc(t: ^testing.T) {
 	_ = t
 	when ODIN_OS != .Linux {
 		return
@@ -747,15 +759,16 @@ testConfigRemovePhotoDetailsStaysOnWhenMistyped :: proc(t: ^testing.T) {
 	configTestSetEnv("HOME", home)
 	cases := [?]struct {
 		value: string,
+		loads: bool,
 		on:    bool,
 	} {
-		{"false", false},
-		{"true", true},
-		{"null", true},
-		{`"no"`, true},
-		{`"false"`, true},
-		{"0", true},
-		{"{}", true},
+		{"false", true, false},
+		{"true", true, true},
+		{"null", true, true},
+		{`"no"`, false, false},
+		{`"false"`, false, false},
+		{"0", false, false},
+		{"{}", false, false},
 	}
 	for entry, index in cases {
 		profile := configTestJoinPath({root, fmt.tprintf("profile%d", index)})
@@ -764,11 +777,13 @@ testConfigRemovePhotoDetailsStaysOnWhenMistyped :: proc(t: ^testing.T) {
 		assert(os.make_directory_all(directory) == nil, "expected a profile directory")
 		content := fmt.tprintf(`{{"remove_photo_details":%s}}`, entry.value)
 		assert(os.write_entire_file(path, content) == nil, "expected a config written")
-		config := configTestLoadFrom(profile)
+		config, err := configTestTryLoadFrom(profile)
 		defer Config_deinit(&config)
+		defer ConfigError_deinit(&err)
 		assert(
-			Config_removePhotoDetails(config) == entry.on,
-			fmt.tprintf("expected %s to read as %v", content, entry.on),
+			(err.kind == .None) == entry.loads &&
+			(!entry.loads || Config_removePhotoDetails(config) == entry.on),
+			fmt.tprintf("expected %s to load: %v, on: %v", content, entry.loads, entry.on),
 		)
 	}
 }
@@ -990,10 +1005,10 @@ configTestReadStored :: proc(configHome: string) -> Config {
 }
 
 // The encryption key (e2ee-design.md 2.2, 9.3) is generated once, signed by the identity key,
-// kept across a save and a load, and replaced when it is missing, damaged, does not match its
-// private key, or does not verify against the profile's identity key.
+// kept across a save and a load, and completed when a part is missing that an older version did
+// not write or that the user took out. testConfigNeverOverwritten has what is refused.
 @(test)
-testEncryptionKeyIsGeneratedOnceAndReplacedWhenInvalid :: proc(t: ^testing.T) {
+testEncryptionKeyIsGeneratedOnceAndCompleted :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux {
 		_ = t
 		return
@@ -1067,34 +1082,29 @@ testEncryptionKeyIsGeneratedOnceAndReplacedWhenInvalid :: proc(t: ^testing.T) {
 	Case :: struct {
 		label:     string,
 		edit:      proc(config: ^Config),
-		// Whether the X25519 key and the ML-KEM seed survive the repair: a valid key is kept
-		// and only the bundle is signed again, newer.
+		// Whether the X25519 key and the ML-KEM seed stay: a kept key's bundle is signed again,
+		// newer.
 		keepsKey:  bool,
 		keepsSeed: bool,
 	}
 	cases := [?]Case {
-		{"a missing key", proc(config: ^Config) {
-				delete(config.encryption_private_key)
-				config.encryption_private_key = ""
-			}, false, true},
-		{"a signature that does not verify", proc(config: ^Config) {
-				config.encryption_key_created_at += 1
+		{"no encryption key", proc(config: ^Config) {
+				common.wipeAndDeleteString(&config.encryption_private_key)
+				common.wipeAndDeleteString(&config.encryption_public_key)
+				common.wipeAndDeleteString(&config.encryption_key_signature)
+				common.wipeAndDeleteString(&config.encryption_kem_seed)
+			}, false, false},
+		{"a key without a signature", proc(config: ^Config) {
+				common.wipeAndDeleteString(&config.encryption_key_signature)
 			}, true, true},
-		{"a public key that is not the private key's", proc(config: ^Config) {
-				delete(config.encryption_public_key)
-				config.encryption_public_key = strings.repeat("09", 32)
-			}, false, true},
-		{"bad hex", proc(config: ^Config) {
-				delete(config.encryption_key_signature)
-				config.encryption_key_signature = strings.clone("zz")
-			}, true, true},
-		// A key signed by another identity (a profile whose identity key was replaced).
-		{"a key for another identity", proc(config: ^Config) {
+		// The way to use the keys under another identity (docs/client-configuration.md).
+		{"a key without a signature and another identity", proc(config: ^Config) {
 				privateKey, publicKey, _ := common.generateIdentityKeyPair()
 				delete(config.private_key)
 				delete(config.public_key)
 				config.private_key = common.identityPrivateKeyToHex(privateKey)
 				config.public_key = common.identityPublicKeyToHex(publicKey)
+				common.wipeAndDeleteString(&config.encryption_key_signature)
 			}, true, true},
 		// A profile from before protocol 39: a version 1 bundle and no seed.
 		{"a version 1 profile", proc(config: ^Config) {
@@ -1108,10 +1118,6 @@ testEncryptionKeyIsGeneratedOnceAndReplacedWhenInvalid :: proc(t: ^testing.T) {
 				delete(config.encryption_kem_seed)
 				config.encryption_kem_seed = ""
 			}, true, false},
-		{"a bad seed", proc(config: ^Config) {
-				delete(config.encryption_kem_seed)
-				config.encryption_kem_seed = strings.repeat("ab", 63)
-			}, true, false},
 	}
 	previous := Config_clone(first)
 	defer Config_deinit(&previous)
@@ -1119,22 +1125,22 @@ testEncryptionKeyIsGeneratedOnceAndReplacedWhenInvalid :: proc(t: ^testing.T) {
 		configTestEditStored(configHome, testCase.edit)
 		edited := configTestReadStored(configHome)
 		defer Config_deinit(&edited)
-		repaired := configTestLoadFrom(configHome)
-		defer Config_deinit(&repaired)
-		repairedPair, repairedBundle, repairedOK := Config_encryptionKey(repaired)
-		common.EncryptionKeyPair_wipe(&repairedPair)
-		repairedIdentity, _ := common.identityPublicKeyFromHex(repaired.public_key)
-		_, repairedKEM := Config_kemDecapsulationKey(repaired)
+		complete := configTestLoadFrom(configHome)
+		defer Config_deinit(&complete)
+		completePair, completeBundle, completeOK := Config_encryptionKey(complete)
+		common.EncryptionKeyPair_wipe(&completePair)
+		completeIdentity, _ := common.identityPublicKeyFromHex(complete.public_key)
+		_, completeKEM := Config_kemDecapsulationKey(complete)
 		assert(
-			repairedOK &&
-			repairedKEM &&
-			repairedBundle.identityPublicKey == repairedIdentity &&
-			repairedBundle.kemAlgorithm == .MLKEM768 &&
-			(repaired.encryption_public_key == previous.encryption_public_key) ==
+			completeOK &&
+			completeKEM &&
+			completeBundle.identityPublicKey == completeIdentity &&
+			completeBundle.kemAlgorithm == .MLKEM768 &&
+			(complete.encryption_public_key == previous.encryption_public_key) ==
 				testCase.keepsKey &&
-			(repaired.encryption_kem_seed == previous.encryption_kem_seed) == testCase.keepsSeed,
+			(complete.encryption_kem_seed == previous.encryption_kem_seed) == testCase.keepsSeed,
 			fmt.tprintf(
-				"expected %s to be repaired with a valid bundle (key kept %v, seed kept %v)",
+				"expected %s to be completed with a valid bundle (key kept %v, seed kept %v)",
 				testCase.label,
 				testCase.keepsKey,
 				testCase.keepsSeed,
@@ -1143,22 +1149,511 @@ testEncryptionKeyIsGeneratedOnceAndReplacedWhenInvalid :: proc(t: ^testing.T) {
 		if testCase.keepsKey {
 			// Peers upgrade or replace their pin only for a newer bundle.
 			assert(
-				repaired.encryption_key_created_at > edited.encryption_key_created_at,
+				complete.encryption_key_created_at > edited.encryption_key_created_at,
 				fmt.tprintf("expected %s's new bundle to be newer than the stored one",
 					testCase.label),
 			)
 		}
-		// The replacement was saved: the next load keeps it.
+		// They were saved: the next load keeps them.
 		again := configTestLoadFrom(configHome)
 		defer Config_deinit(&again)
 		assert(
-			again.encryption_public_key == repaired.encryption_public_key &&
-			again.encryption_kem_seed == repaired.encryption_kem_seed &&
-			again.encryption_key_signature == repaired.encryption_key_signature,
-			fmt.tprintf("expected the key that replaced %s to be saved", testCase.label),
+			again.encryption_public_key == complete.encryption_public_key &&
+			again.encryption_kem_seed == complete.encryption_kem_seed &&
+			again.encryption_key_signature == complete.encryption_key_signature,
+			fmt.tprintf("expected the keys completed for %s to be saved", testCase.label),
 		)
 		Config_deinit(&previous)
-		previous = Config_clone(repaired)
+		previous = Config_clone(complete)
+	}
+}
+
+// A finished profile's config.json with one entry on each line, as somebody who edits it by hand
+// may have it, and the config in it. The caller frees the config.
+@(private = "file")
+configTestCompleteProfile :: proc(configHome: string) -> (text: string, config: Config) {
+	made := configTestLoadFrom(configHome)
+	Config_deinit(&made)
+	configTestEditStored(configHome, proc(config: ^Config) {
+		config.display_name = strings.clone("Alice")
+		for name, index in ([]string{"home", "work"}) {
+			server := Server {
+				id                        = index + 1,
+				name                      = strings.clone(name),
+				host                      = strings.clone("127.0.0.1"),
+				port                      = 12345,
+				pinned_server_public_key  = strings.repeat("5e", 32),
+				pinned_server_fingerprint = strings.repeat("c7", 32),
+			}
+			append(&server.user_voice, ServerUserVoice{user_id = 7, muted = true})
+			append(&server.user_voice, ServerUserVoice{user_id = 8, muted = true})
+			append(&config.servers, server)
+		}
+	})
+	config = configTestReadStored(configHome)
+	encoded, err := json.marshal(config, {pretty = true}, context.temp_allocator)
+	assert(err == nil, "expected the config to encode")
+	return string(encoded), config
+}
+
+// text with the value of its first entry called name replaced; an empty value leaves an empty line.
+@(private = "file")
+configTestWithValue :: proc(text, name, value: string) -> string {
+	key := fmt.tprintf("\"%s\": ", name)
+	at := strings.index(text, key)
+	assert(at > 0, fmt.tprintf("expected %s in the config", name))
+	end := at + strings.index_byte(text[at:], '\n')
+	if len(value) == 0 {
+		return strings.concatenate({text[:at], text[end:]}, context.temp_allocator)
+	}
+	comma := text[end - 1] == ',' ? "," : ""
+	return strings.concatenate(
+		{text[:at], key, value, comma, text[end:]},
+		context.temp_allocator,
+	)
+}
+
+// The line of the first entry called name, or after it.
+@(private = "file")
+configTestLineOf :: proc(text, name: string, from := 0) -> int {
+	at := strings.index(text[from:], fmt.tprintf("\"%s\"", name))
+	assert(at >= 0, fmt.tprintf("expected %s in the config", name))
+	return 1 + strings.count(text[:from + at], "\n")
+}
+
+// Starts on configHome as it is, which must be refused with kind, and the profile must be the same
+// afterwards: the same files, the same bytes. Returns what the client says.
+@(private = "file")
+configTestExpectRefused :: proc(
+	configHome: string,
+	kind: ConfigErrorKind,
+	what: string,
+) -> (
+	text: string,
+	err: ConfigError,
+) {
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	directory := os.dir(path)
+	before := keyBackupTestNames(directory)
+	bytes, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
+	config: Config
+	config, err = configTestTryLoadFrom(configHome)
+	defer Config_deinit(&config)
+	assert(err.kind == kind, fmt.tprintf("%s: expected %v, got %v", what, kind, err))
+	assert(
+		len(config.private_key) == 0 && len(config.servers) == 0,
+		fmt.tprintf("%s: expected no part of the config", what),
+	)
+	assert(
+		slice.equal(keyBackupTestNames(directory), before),
+		fmt.tprintf("%s: expected no other file made or removed", what),
+	)
+	after, readAgainErr := os.read_entire_file_from_path(path, context.temp_allocator)
+	assert(
+		readErr == readAgainErr && slice.equal(after, bytes),
+		fmt.tprintf("%s: expected the file as it was", what),
+	)
+	text = ConfigError_text(err)
+	assert(
+		strings.contains(text, err.path) && strings.contains(text, "was left as it is"),
+		fmt.tprintf("%s: expected the path in %q", what, text),
+	)
+	return
+}
+
+// #298: a client that cannot read all of config.json, or finds keys in it that are not valid, does
+// not start and changes nothing. It used to go on with a part of the file, make a new identity key
+// for what was missing and save that over the account.
+@(test)
+testConfigNeverOverwritten :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc298_refused")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+	configHome := configTestJoinPath({root, "xdg"})
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	good, config := configTestCompleteProfile(configHome)
+	defer Config_deinit(&config)
+
+	otherPrivate, otherPublic, _ := common.generateIdentityKeyPair()
+	otherPrivateHex := common.identityPrivateKeyToHex(otherPrivate)
+	defer delete(otherPrivateHex)
+	otherPublicHex := common.identityPublicKeyToHex(otherPublic)
+	defer delete(otherPublicHex)
+	quoted :: proc(value: string) -> string {
+		return fmt.tprintf("\"%s\"", value)
+	}
+	replaced :: proc(text, old, new: string) -> string {
+		assert(strings.contains(text, old), fmt.tprintf("expected %s in the config", old))
+		result, _ := strings.replace(text, old, new, 1, context.temp_allocator)
+		return result
+	}
+	lastLine := 1 + strings.count(good, "\n")
+	secondServer := strings.last_index(good, `"pinned_server_public_key"`)
+	badHex := quoted(strings.concatenate({"zz", config.private_key[2:]}, context.temp_allocator))
+	otherSeed := quoted(strings.repeat("ab", common.KEM_SEED_SIZE, context.temp_allocator))
+
+	Case :: struct {
+		what: string,
+		text: string,
+		kind: ConfigErrorKind,
+		line: int, // 0: none is named
+		name: string,
+	}
+	cases := []Case {
+		// Not all of it is there, or it is not JSON.
+		{"an empty file", "", .Empty, 0, ""},
+		{"a file of white space", " \r\n\t\n", .Empty, 0, ""},
+		{"a file of zeros", strings.repeat("\x00", 900, context.temp_allocator), .Empty, 0, ""},
+		{"a file cut off in a key", good[:strings.index(good, config.public_key) + 20], .Syntax,
+			configTestLineOf(good, "public_key"), "public_key"},
+		{"a file without its last brace", strings.trim_right(good, "}\n"), .Syntax,
+			lastLine - 1, "encryption_kem_seed"},
+		{"a missing comma",
+			replaced(good, `"Alice",`, `"Alice"`), .Syntax,
+			configTestLineOf(good, "display_name") + 1, "display_name"},
+		{"a missing quote",
+			replaced(good, quoted(config.private_key), quoted(config.private_key)[1:]), .Syntax,
+			configTestLineOf(good, "private_key"), "private_key"},
+		{"a value without a colon", replaced(good, `"display_name":`, `"display_name"`), .Syntax,
+			configTestLineOf(good, "display_name"), "public_key"},
+		{"a key where a name should be",
+			replaced(good, `"display_name":`, fmt.tprintf(`"%s"`, config.private_key)), .Syntax,
+			configTestLineOf(good, "display_name"), "public_key"},
+		{"something after the end", fmt.tprintf("%s\nx", good), .Syntax, lastLine + 1,
+			"encryption_kem_seed"},
+		{"text that is no JSON at all", config.private_key, .Syntax, 1, ""},
+
+		// It is JSON, but not a config.
+		{"a list", "[]", .Value, 1, ""},
+		{"a string", quoted(config.private_key), .Value, 1, ""},
+		{"a key that is a number", configTestWithValue(good, "private_key", "12"), .Value,
+			configTestLineOf(good, "private_key"), "private_key"},
+		{"servers that are a string", replaced(good, `"servers": [`, `"servers": "", "x": [`),
+			.Value, configTestLineOf(good, "servers"), "servers"},
+		{"a port that is a word", configTestWithValue(good, "port", `"a"`), .Value,
+			configTestLineOf(good, "port"), "port"},
+		{"a port that does not fit", configTestWithValue(good, "port", "4294979641"), .Value,
+			configTestLineOf(good, "port"), "port"},
+		{"a mistyped setting", replaced(good, "{", `{"remove_photo_details": "no",`), .Value, 1,
+			"remove_photo_details"},
+		{"a second identity key",
+			replaced(good, `"display_name"`, `"private_key": "", "display_name"`), .Repeated,
+			configTestLineOf(good, "display_name"), "private_key"},
+		// Both servers have the names once, and that is fine.
+		{"a second pin in one server",
+			strings.concatenate(
+				{good[:secondServer], `"host": "", `, good[secondServer:]},
+				context.temp_allocator,
+			),
+			.Repeated, configTestLineOf(good, "pinned_server_public_key", secondServer), "host"},
+
+		// The identity key.
+		{"no private key", configTestWithValue(good, "private_key", ""), .KeyMissing,
+			configTestLineOf(good, "public_key"), "public_key"},
+		{"an empty private key", configTestWithValue(good, "private_key", `""`), .KeyMissing,
+			configTestLineOf(good, "public_key"), "public_key"},
+		{"no public key", configTestWithValue(good, "public_key", ""), .KeyMissing,
+			configTestLineOf(good, "private_key"), "private_key"},
+		{"a private key that is not hex", configTestWithValue(good, "private_key", badHex),
+			.KeyInvalid, configTestLineOf(good, "private_key"), "private_key"},
+		{"a private key that is too short",
+			configTestWithValue(good, "private_key", quoted(config.private_key[2:])),
+			.KeyInvalid, configTestLineOf(good, "private_key"), "private_key"},
+		{"a public key that is not hex", configTestWithValue(good, "public_key", badHex),
+			.KeyInvalid, configTestLineOf(good, "public_key"), "public_key"},
+		{"another account's public key",
+			configTestWithValue(good, "public_key", quoted(otherPublicHex)),
+			.KeyMismatch, configTestLineOf(good, "public_key"), "public_key"},
+
+		// The encryption keys.
+		{"no private encryption key", configTestWithValue(good, "encryption_private_key", ""),
+			.KeyMissing, configTestLineOf(good, "encryption_public_key"),
+			"encryption_public_key"},
+		{"no public encryption key", configTestWithValue(good, "encryption_public_key", ""),
+			.KeyMissing, configTestLineOf(good, "encryption_private_key"),
+			"encryption_private_key"},
+		{"a private encryption key that is not hex",
+			configTestWithValue(good, "encryption_private_key", badHex), .KeyInvalid,
+			configTestLineOf(good, "encryption_private_key"), "encryption_private_key"},
+		{"a public encryption key that is too short",
+			configTestWithValue(good, "encryption_public_key", `"ab"`), .KeyInvalid,
+			configTestLineOf(good, "encryption_public_key"), "encryption_public_key"},
+		{"another public encryption key",
+			configTestWithValue(good, "encryption_public_key", quoted(otherPublicHex)),
+			.KeyMismatch, configTestLineOf(good, "encryption_public_key"),
+			"encryption_public_key"},
+		{"an ML-KEM seed that is too short",
+			configTestWithValue(good, "encryption_kem_seed", `"abab"`), .KeyInvalid,
+			configTestLineOf(good, "encryption_kem_seed"), "encryption_kem_seed"},
+		{"another ML-KEM seed", configTestWithValue(good, "encryption_kem_seed", otherSeed),
+			.KeyMismatch, configTestLineOf(good, "encryption_key_signature"),
+			"encryption_key_signature"},
+		{"a lost ML-KEM seed",
+			replaced(good, `"encryption_kem_seed"`, `"encryption_kem_sead"`), .KeyMismatch,
+			configTestLineOf(good, "encryption_key_signature"), "encryption_key_signature"},
+		{"a signature that is not hex",
+			configTestWithValue(good, "encryption_key_signature", `"zz"`), .KeyMismatch,
+			configTestLineOf(good, "encryption_key_signature"), "encryption_key_signature"},
+		{"a signature from another time",
+			configTestWithValue(good, "encryption_key_created_at", "1"), .KeyMismatch,
+			configTestLineOf(good, "encryption_key_signature"), "encryption_key_signature"},
+		{"another account's identity key",
+			configTestWithValue(
+				configTestWithValue(good, "private_key", quoted(otherPrivateHex)),
+				"public_key",
+				quoted(otherPublicHex),
+			),
+			.KeyMismatch, configTestLineOf(good, "encryption_key_signature"),
+			"encryption_key_signature"},
+	}
+	secrets := []string {
+		config.private_key,
+		config.encryption_private_key,
+		config.encryption_kem_seed,
+		config.encryption_key_signature,
+		otherPrivateHex,
+	}
+	for entry in cases {
+		assert(os.write_entire_file(path, entry.text) == nil, "expected the config written")
+		text, err := configTestExpectRefused(configHome, entry.kind, entry.what)
+		defer ConfigError_deinit(&err)
+		assert(
+			err.place.line == entry.line && err.name == entry.name,
+			fmt.tprintf(
+				"%s: expected line %d and %q, got %q",
+				entry.what,
+				entry.line,
+				entry.name,
+				text,
+			),
+		)
+		for secret in secrets {
+			for at := 0; at + 8 <= len(secret); at += 1 {
+				assert(
+					!strings.contains(text, secret[at:at + 8]),
+					fmt.tprintf("%s: expected no part of a key in the message", entry.what),
+				)
+			}
+		}
+	}
+
+	// Corrected, it is the same account again.
+	assert(os.write_entire_file(path, good) == nil, "expected the config written")
+	loaded := configTestLoadFrom(configHome)
+	defer Config_deinit(&loaded)
+	assert(
+		loaded.private_key == config.private_key &&
+		loaded.encryption_private_key == config.encryption_private_key &&
+		loaded.encryption_kem_seed == config.encryption_kem_seed &&
+		loaded.encryption_key_signature == config.encryption_key_signature &&
+		len(loaded.servers) == 2,
+		"expected the account and its servers back",
+	)
+}
+
+// #298, what is not in the file's text: something else is in its place, it cannot be read, or it
+// is a link to a file that is not there now.
+@(test)
+testConfigThatCannotBeOpenedIsNotReplaced :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc298_unopened")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+
+	directoryHome := configTestJoinPath({root, "directory"})
+	assert(
+		os.make_directory_all(configTestExpectedCurrentLinuxConfigPath(directoryHome)) == nil,
+		"expected a directory in the file's place",
+	)
+	_, directoryErr := configTestExpectRefused(directoryHome, .ReadFailed, "a directory")
+	ConfigError_deinit(&directoryErr)
+
+	deniedHome := configTestJoinPath({root, "denied"})
+	made := configTestLoadFrom(deniedHome)
+	defer Config_deinit(&made)
+	deniedPath := configTestExpectedCurrentLinuxConfigPath(deniedHome)
+	assert(os.change_mode(deniedPath, os.perm(0o000)) == nil, "expected the mode changed")
+	// root, as in the dev container, reads it all the same.
+	if _, readErr := os.read_entire_file(deniedPath, context.temp_allocator); readErr != nil {
+		text, deniedErr := configTestExpectRefused(deniedHome, .ReadFailed, "a denied file")
+		ConfigError_deinit(&deniedErr)
+		assert(strings.contains(strings.to_lower(text, context.temp_allocator), "permission"), text)
+	}
+	assert(os.change_mode(deniedPath, os.perm(0o600)) == nil, "expected the mode changed")
+	loaded := configTestLoadFrom(deniedHome)
+	defer Config_deinit(&loaded)
+	assert(loaded.private_key == made.private_key, "expected the same account again")
+
+	linkHome := configTestJoinPath({root, "link"})
+	path := configTestExpectedCurrentLinuxConfigPath(linkHome)
+	assert(os.make_directory_all(os.dir(path)) == nil, "expected a profile directory")
+	target := configTestJoinPath({root, "not-mounted"})
+	assert(os.symlink(target, path) == nil, "expected a link")
+	_, linkErr := configTestExpectRefused(linkHome, .ReadFailed, "a link to nowhere")
+	ConfigError_deinit(&linkErr)
+	points, pointsErr := os.read_link(path, context.temp_allocator)
+	assert(pointsErr == nil && points == target, "expected the link as it was")
+
+	// The profile's directory cannot be made: its parent is a file.
+	fileHome := configTestJoinPath({root, "file"})
+	assert(os.write_entire_file(fileHome, "x") == nil, "expected a file")
+	config, err := configTestTryLoadFrom(fileHome)
+	defer Config_deinit(&config)
+	defer ConfigError_deinit(&err)
+	assert(
+		err.kind == .NoDirectory && strings.contains(ConfigError_text(err), fileHome),
+		fmt.tprintf("expected the directory named, got %q", ConfigError_text(err)),
+	)
+}
+
+// #298: a config of an old version is not written to when it is moved to its new place, and one
+// that cannot be read is no reason to start a new account there. Nor does an old config take the
+// place of a broken new one.
+@(test)
+testLegacyConfigIsNeverOverwritten :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc298_legacy")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+	configHome := configTestJoinPath({root, "xdg"})
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	legacyPath := configTestExpectedHistoricalLegacyLinuxConfigPath(root, configHome)
+	assert(os.make_directory_all(os.dir(legacyPath)) == nil, "expected the old directory")
+	unchanged :: proc(path, text: string) -> bool {
+		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+		return err == nil && string(data) == text
+	}
+
+	broken := `{"display_name": "Old", "servers": [}`
+	assert(os.write_entire_file(legacyPath, broken) == nil, "expected the old config written")
+	config, err := configTestTryLoadFrom(configHome)
+	Config_deinit(&config)
+	assert(
+		err.kind == .Syntax && err.path == legacyPath && err.name == "servers",
+		fmt.tprintf("expected the old file named, got %v", err),
+	)
+	ConfigError_deinit(&err)
+	assert(!os.exists(path) && unchanged(legacyPath, broken), "expected nothing written")
+
+	old := `{"display_name": "Old"}`
+	assert(os.write_entire_file(legacyPath, old) == nil, "expected the old config written")
+	assert(os.write_entire_file(path, broken) == nil, "expected the new config written")
+	_, newErr := configTestExpectRefused(configHome, .Syntax, "a broken config and an old one")
+	assert(newErr.path == path, "expected the new file named")
+	ConfigError_deinit(&newErr)
+
+	assert(os.remove(path) == nil, "expected the new config removed")
+	moved := configTestLoadFrom(configHome)
+	defer Config_deinit(&moved)
+	assert(
+		moved.display_name == "Old" && os.exists(path) && unchanged(legacyPath, old),
+		"expected the old config copied, and kept",
+	)
+}
+
+// #298: what a newer version wrote and a setting out of its range are no errors, and the keys are
+// not made again for them.
+@(test)
+testConfigWithUnknownAndOutOfRangeSettingsLoads :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc298_loads")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+	configHome := configTestJoinPath({root, "xdg"})
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	good, config := configTestCompleteProfile(configHome)
+	defer Config_deinit(&config)
+	extra := `{"later": {"private_key": [1, {"port": "x"}]}, "later": 1, "voice_input_gain": 900,` +
+		` "video_screen_resolution": "9p", "video_camera_fps": -4, // by hand` + "\n"
+	text, _ := strings.replace(good, "{", extra, 1, context.temp_allocator)
+	assert(os.write_entire_file(path, text) == nil, "expected the config written")
+	loaded := configTestLoadFrom(configHome)
+	defer Config_deinit(&loaded)
+	assert(
+		loaded.private_key == config.private_key &&
+		loaded.encryption_key_signature == config.encryption_key_signature &&
+		len(loaded.servers) == 2 &&
+		Config_voiceSettings(loaded).inputGain <= VOICE_INPUT_GAIN_MAX &&
+		Config_videoCameraSettings(loaded).fps == videoCameraFPSClamp(-4),
+		"expected the account, with the settings corrected",
+	)
+	after, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
+	assert(readErr == nil && string(after) == text, "expected no save without a change")
+}
+
+// Keys in a config built elsewhere (a key import) are not replaced either.
+@(test)
+testEnsureKeysNeverReplacesKeys :: proc(t: ^testing.T) {
+	_ = t
+	privateKey, publicKey, _ := common.generateIdentityKeyPair()
+	config := Config {
+		private_key = common.identityPrivateKeyToHex(privateKey),
+		public_key  = common.identityPublicKeyToHex(publicKey),
+	}
+	defer Config_deinit(&config)
+	assert(!ensureIdentityKeys(&config), "expected the identity key kept")
+	assert(ensureEncryptionKey(&config), "expected an encryption key made")
+
+	Case :: struct {
+		what: string,
+		edit: proc(config: ^Config),
+	}
+	for entry in ([]Case {
+			{"half an identity key", proc(config: ^Config) {
+					common.wipeAndDeleteString(&config.public_key)
+				}},
+			{"a bad identity key", proc(config: ^Config) {
+					common.wipeAndDeleteString(&config.private_key)
+					config.private_key = strings.clone("zz")
+				}},
+			{"half an encryption key", proc(config: ^Config) {
+					common.wipeAndDeleteString(&config.encryption_private_key)
+				}},
+			{"a bad encryption key", proc(config: ^Config) {
+					common.wipeAndDeleteString(&config.encryption_public_key)
+					config.encryption_public_key = strings.repeat("09", 32)
+				}},
+			{"a bad ML-KEM seed", proc(config: ^Config) {
+					common.wipeAndDeleteString(&config.encryption_kem_seed)
+					config.encryption_kem_seed = strings.clone("ab")
+				}},
+		}) {
+		edited := Config_clone(config)
+		defer Config_deinit(&edited)
+		entry.edit(&edited)
+		before := Config_clone(edited)
+		defer Config_deinit(&before)
+		ensureIdentityKeys(&edited)
+		ensureEncryptionKey(&edited)
+		assert(
+			edited.private_key == before.private_key &&
+			edited.public_key == before.public_key &&
+			edited.encryption_private_key == before.encryption_private_key &&
+			edited.encryption_public_key == before.encryption_public_key &&
+			edited.encryption_kem_seed == before.encryption_kem_seed,
+			fmt.tprintf("expected %s left as it is", entry.what),
+		)
 	}
 }
 
