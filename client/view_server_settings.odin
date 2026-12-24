@@ -539,6 +539,7 @@ viewServerSettings :: proc(
 	switch adminAction.kind {
 	case .None:
 	case .Unrestrict:
+		State_noteAdminMemberActed(state, serverID, adminAction.userID)
 		State_setRestricted(state, serverID, adminAction.userID, false)
 	case .OpenConfirm:
 		State_openAdminConfirm(state, serverID, adminAction.confirmKind, adminAction.userID)
@@ -985,6 +986,11 @@ viewAdminSection :: proc(
 			ui.pushClip(ctx, line)
 			defer ui.popClip(ctx)
 			ui.label(ctx, line, room.label, room.isMember ? ctx.theme.fg : ctx.theme.fgMuted)
+			// The buttons leave a long name too little room.
+			if ui.textSize(ui.textGet(ctx, 0, .Regular, room.label)).x > line.w {
+				nameID := ui.idOf("admin-room-name", serverID, room.roomID)
+				ui.tooltip(ctx, nameID, line, room.label)
+			}
 		}
 		// The type goes under the name with the access mode: four buttons leave no room beside it.
 		detail := room.typeLabel
@@ -1059,8 +1065,9 @@ viewAdminMembersFilter :: proc(
 	_ = ui.cutTop(column, labelGap)
 	if filter.scrollToTop {
 		filter.scrollToTop = false
-		if column.y < area.y {
-			ui.scrollState(ctx, scrollID).pendingDelta = column.y - area.y
+		tableTop := column.y - labelGap
+		if tableTop < area.y {
+			ui.scrollState(ctx, scrollID).pendingDelta = tableTop - area.y
 			ui.requestFrame(ctx)
 		}
 	}
