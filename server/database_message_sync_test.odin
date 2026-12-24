@@ -1081,7 +1081,8 @@ syncTestStoredMarks :: proc(conn: pg.Conn) -> string {
 }
 
 // Marks are the device's own, may go down, and are stored only for this history, up to the
-// newest number, in a place the account is in. They go with the device, its key and the room.
+// newest number, in a place the account is in. They go with the device, its key and the room. One
+// that says what is stored already writes nothing.
 @(test)
 testSyncMarksAgainstPostgreSQL :: proc(t: ^testing.T) {
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
@@ -1102,6 +1103,16 @@ testSyncMarksAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	syncTestDirectPost(conn, serverKey, bob, alice)
 	syncTestDirectPost(conn, serverKey, bob, carol)
+	// Four envelopes, the last one in a room that Alice is not in.
+	for place in ([]int{roomID, roomID, second, elsewhere}) {
+		syncTestExec(
+			conn,
+			"INSERT INTO room_key_envelopes (room_id, epoch, sender_user_id, chain_id, " +
+			"recipient_user_ids, envelope) VALUES (%d, 1, %d, decode(repeat('01', 16), 'hex'), " +
+			"ARRAY[%d]::bigint[], '\\x01')",
+			place, b, a,
+		)
+	}
 	newest := syncTestPage(conn, a, roomID, 0, 0)
 	history := newest.history
 	expect :: proc(conn: pg.Conn, what: string, stored, expectedStored: int, expected: string) {
@@ -1132,6 +1143,58 @@ testSyncMarksAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	marks := fmt.tprintf("%d:d%d:9 %d:r%d:5:3 %d:r%d:%d:0", a, b, a, roomID, a, second, newest.upTo)
 	expect(conn, "only the places the account is in", stored, 3, marks)
+
+	// The same again writes nothing at all, and beside something new only that is written.
+	syncTestExec(conn, "UPDATE room_sync_marks SET updated_at = '2020-01-01'")
+	syncTestExec(conn, "UPDATE direct_sync_marks SET updated_at = '2020-01-01'")
+	expectOld :: proc(conn: pg.Conn, what: string, rooms, directs: int) {
+		got := [2]int {
+			syncTestInt(
+				conn,
+				"SELECT count(*)::text FROM room_sync_marks WHERE updated_at < '2021-01-01'",
+			),
+			syncTestInt(
+				conn,
+				"SELECT count(*)::text FROM direct_sync_marks WHERE updated_at < '2021-01-01'",
+			),
+		}
+		assert(
+			got == {rooms, directs},
+			fmt.tprintf("%s: expected %d and %d untouched, got %v", what, rooms, directs, got),
+		)
+	}
+	stored = syncTestMarks(
+		conn,
+		a,
+		alice.identityPublicKey,
+		history,
+		{roomId = roomID, changeId = 5, envelopeId = 3},
+		{peerUserId = b, changeId = 9},
+		{roomId = second, changeId = newest.upTo},
+	)
+	expect(conn, "the same marks again", stored, 0, marks)
+	expectOld(conn, "the same marks again", 2, 1)
+	// An envelope ID above the newest one there is counts as that one's, 4.
+	stored = syncTestMarks(
+		conn,
+		a,
+		alice.identityPublicKey,
+		history,
+		{roomId = roomID, changeId = 5, envelopeId = 1 << 40},
+		{roomId = second, changeId = newest.upTo},
+		{peerUserId = b, changeId = 9},
+	)
+	marks = fmt.tprintf("%d:d%d:9 %d:r%d:5:4 %d:r%d:%d:0", a, b, a, roomID, a, second, newest.upTo)
+	expect(conn, "an envelope that is not there", stored, 1, marks)
+	expectOld(conn, "an envelope that is not there", 1, 1)
+	stored = syncTestMarks(
+		conn,
+		a,
+		alice.identityPublicKey,
+		history,
+		{roomId = roomID, changeId = 5, envelopeId = 5},
+	)
+	expect(conn, "another one that is not there", stored, 0, marks)
 
 	// Lower is stored too, one above the newest number is not, and the old one stays then.
 	stored = syncTestMarks(
@@ -1378,6 +1441,82 @@ testHistoryIDAgainstPostgreSQL :: proc(t: ^testing.T) {
 		renamed != first && renamed != {} && page.history == renamed && len(page.items) == 1,
 		fmt.tprintf("expected another name and the same messages, got %v and %v", renamed, page),
 	)
+}
+
+// A row that is no item, as only somebody's SQL can make one: the page is not given out without it,
+// because the client would take it for something it has. The answer says which one it was, for the
+// log, and a page that ends before it is given out.
+@(test)
+testUnreadableSyncItemFailsItsPageAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, _ := syncTestOpen(t, "sync_unreadable")
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	alice := databaseTestAccount(conn, "unreadable-alice")
+	bob := databaseTestAccount(conn, "unreadable-bob")
+	a, b := alice.userID, bob.userID
+	roomID := syncTestRoom(conn, "unreadable", true, SYNC_TEST_FULL, a, b)
+	first := syncTestPost(conn, roomID, a)
+	broken := syncTestPost(conn, roomID, a)
+	syncTestPost(conn, roomID, a)
+	syncTestDirectPost(conn, serverKey, alice, bob)
+	brokenDirect, told := syncTestDirectPost(conn, serverKey, bob, alice)
+	for table in ([]string{"chat_messages", "direct_messages"}) {
+		syncTestExec(
+			conn,
+			"ALTER TABLE %s DROP CONSTRAINT %s_content_or_%s",
+			table, table, table == "chat_messages" ? "sealed" : "envelope",
+		)
+	}
+	syncTestExec(conn, "UPDATE chat_messages SET sealed = '' WHERE id = %d", broken.messageID)
+	syncTestExec(
+		conn,
+		"UPDATE direct_messages SET envelope = '' WHERE id = %d",
+		brokenDirect.messageID,
+	)
+	expectFailure :: proc(
+		conn: pg.Conn,
+		userID: int,
+		request: common.ClientSyncMessagesPayload,
+		expected: string,
+	) {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseSyncMessagesRequest{userId = userID, request = request},
+		)
+		defer IPC__database_query_response_deinit(response)
+		assert(
+			!response.success && response.result == nil && response.message == expected,
+			fmt.tprintf("expected %q, got %v %q", expected, response.success, response.message),
+		)
+	}
+	expectFailure(
+		conn,
+		b,
+		{roomId = roomID, limit = 50},
+		fmt.tprintf(
+			"Change %d of room %d cannot be read; its members cannot sync the room",
+			broken.changeID, roomID,
+		),
+	)
+	expectFailure(
+		conn,
+		a,
+		{peerUserId = b, limit = 50},
+		fmt.tprintf(
+			"Change %d of the direct conversation of users %d and %d cannot be read; " +
+			"they cannot sync it",
+			told.id, a, b,
+		),
+	)
+	page := syncTestPage(conn, b, roomID, 0, 0, limit = 1)
+	assert(
+		page.hasMore && page.upTo == first.changeID && len(page.items) == 1,
+		fmt.tprintf("expected the page before the broken item, got %v", page),
+	)
+	page = syncTestPage(conn, b, roomID, 0, broken.changeID)
+	assert(len(page.items) == 1, fmt.tprintf("expected the item after it, got %v", page))
 }
 
 // ServerRoomKeys.upTo: the last envelope's ID on a full page, then the newest ID of all rooms,

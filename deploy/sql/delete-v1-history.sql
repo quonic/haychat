@@ -52,6 +52,9 @@
 \endif
 
 BEGIN;
+-- The server waits for what this transaction locks. Should the session stall in the middle of it,
+-- PostgreSQL ends it.
+SET LOCAL idle_in_transaction_session_timeout = '60s';
 
 SELECT set_config('haychat.confirm', :'confirm', true) = '1' AS confirmed;
 

@@ -24,6 +24,11 @@ SYNC_PAGE_MAX_ITEMS :: HISTORY_PAGE_MAX_MESSAGES
 CHANGED_DIRECTS_MAX :: 200
 // Most marks in one ClientSyncMarks.
 SYNC_MARKS_MAX :: 100
+// How many ClientSyncMarks one session may send at once, and how many of those come back per second
+// (three in ten seconds). The server drops what is above that and tells nobody, so a client has to
+// stay below it by itself: one message has room for SYNC_MARKS_MAX conversations.
+SYNC_MARKS_REQUESTS_BURST :: 5
+SYNC_MARKS_REQUESTS_PER_SECOND :: 0.3
 
 // ServerProtocolError's sentence for a sync request or a list of marks that is not well formed.
 SYNC_REQUEST_INVALID_MESSAGE :: "Invalid sync request"
@@ -89,13 +94,20 @@ ClientSyncMessagesPayload :: struct {
 // historyId; the client then starts from 0, as with another historyId.
 //
 // refused: the conversation is not there for this account: a room it is not a member of or that is
-// not encrypted, or a user it does not know. Nothing else is set then but historyId. It is no
-// ServerProtocolError because that would not say which of several questions it answers.
+// not encrypted, or a user it does not know. Beside the repeated question only historyId is set.
+//
+// failed: the server could not answer this time: its database is away or gave an error, or one of
+// the items cannot be read. Beside the repeated question nothing is set, historyId neither. The
+// client knows no more than before and asks again later, after a pause that grows.
+//
+// Neither is a ServerProtocolError, because that would not say which of several questions it
+// answers.
 ServerSyncedMessagesPayload :: struct {
 	roomId:        int,
 	peerUserId:    int,
 	afterChangeId: int,
 	refused:       bool,
+	failed:        bool,
 	historyId:     HistoryID,
 	upTo:          int,
 	hasMore:       bool,
@@ -124,11 +136,12 @@ ChangedDirect :: struct {
 }
 
 // ServerChangedDirects: at most CHANGED_DIRECTS_MAX conversations, ascending by lastChangeId.
-// afterChangeId repeats the request; upTo, hasMore and historyId as in ServerSyncedMessages. A
-// conversation that changes between two pages moves to the end and is named again, never left out.
-// Every conversation named here can be synced.
+// afterChangeId repeats the request; failed, upTo, hasMore and historyId are as in
+// ServerSyncedMessages. A conversation that changes between two pages moves to the end and is named
+// again, never left out. Every conversation named here can be synced.
 ServerChangedDirectsPayload :: struct {
 	afterChangeId: int,
+	failed:        bool,
 	historyId:     HistoryID,
 	upTo:          int,
 	hasMore:       bool,
@@ -152,9 +165,11 @@ SyncMark :: struct {
 }
 
 // ClientSyncMarks: at most SYNC_MARKS_MAX marks, no conversation twice. They are the marks of the
-// device that signed in. Nothing answers them. The server ignores them all when historyId is not
-// its own, and each one above the newest number it has given out, of a room that is not encrypted
-// or that the account is not in, and of an account it has no conversation with.
+// device that signed in. Nothing answers them, also not when the session sends too many of them
+// (SYNC_MARKS_REQUESTS_BURST). The server ignores them all when historyId is not its own, and each
+// one with a changeId above the newest number it has given out, of a room that is not encrypted or
+// that the account is not in, and of an account it has no conversation with. An envelopeId above
+// the newest envelope there is counts as that one's: a truncated member log can delete the newest.
 ClientSyncMarksPayload :: struct {
 	historyId: HistoryID,
 	marks:     [dynamic]SyncMark,
@@ -231,7 +246,8 @@ DatabaseSyncMarksRequest :: struct {
 	marks:     [dynamic]SyncMark,
 }
 
-// How many of the marks were stored.
+// How many of the marks were written: not those the server ignores, nor those that say what is
+// stored already.
 DatabaseSyncMarksResult :: struct {
 	stored: int,
 }

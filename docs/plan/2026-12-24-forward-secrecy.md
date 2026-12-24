@@ -775,9 +775,29 @@ before (section 6.2). The statement that makes the change reads it from its own 
 sessions at once could give the same "before" to two changes. The server is one session. The
 `deploy/sql` helpers that change messages begin with `LOCK TABLE chat_messages, chat_message_edits,
 direct_messages, direct_message_edits IN SHARE ROW EXCLUSIVE MODE`, which stops writers and lets
-readers go on. Somebody's own SQL without that line cannot make a client miss anything for good:
-only a client that is connected at that moment moves on without it, and sees the deletion with the
-next history page.
+readers go on.
+
+Somebody's own SQL without that line breaks this, however fast it commits. A message that the server
+stores at the same time waits for the lock on the numbers, but its statement read the number before
+from a snapshot that is older than the wait. So it names a number from before the operator's change,
+and its own is above it. A connected client that had everything up to the former moves its cursor to
+the latter and has stepped over the change. No sync names it again. Only a history page that has the
+message repairs what the client shows. (An earlier version of this section said that nothing can be
+missed for good this way. The review of PR #355 showed that it can.)
+
+In F2 this does no harm beyond that: the cursor decides nothing yet, and everything is still on the
+server. **It is a condition for F4**, which deletes keys because the cursor has passed what they
+open. Before the cursor is trusted, such a change has to be impossible and not only forbidden: the
+triggers refuse a change by another session that has not locked the table first, or the server takes
+the lock on the numbers in a statement of its own before the one that stores a message, so that the
+snapshot is from after the wait, or something as strong.
+
+**An open transaction stops everyone.** The lock on the numbers is held until the commit, so an
+operator who deletes a message in an open `psql` and does not commit holds up every message, edit,
+delete and sync, and every new member of an encrypted From join room. After the statement limit
+(#291) the server counts its connection as lost, again and again. That is the price of numbers that
+are visible in their order. `deploy/README.md` says to commit at once, and the helpers let
+PostgreSQL end a transaction that stalls (`idle_in_transaction_session_timeout`).
 
 **What the numbers say to whom.** A member of a From join room is never told that something from
 before they joined has changed. `lastChangeId`, the number before, and the pages are computed for
@@ -810,9 +830,10 @@ first device does when an account's key is replaced in SQL.
   count.) `upTo` says "you now know everything up to this number": the last item's number if
   there are more, otherwise the newest number the server has given out. A conversation that is not
   there for the account is answered with `refused` and not with an error: the client visits many by
-  itself and has to know which one is meant. From MD3 on an item brings
-  only the wrap of the device that asks ([MD] 7.2), or one for an older key it still has (section
-  9).
+  itself and has to know which one is meant. For the same reason a question that the database could
+  not answer comes back with `failed`, and the client asks it again later. From MD3 on an item
+  brings only the wrap of the device that asks ([MD] 7.2), or one for an older key it still has
+  (section 9).
 - `ClientFetchRoomKeys` is answered with an `upTo` too, for envelope IDs.
 - Live messages, edits and deletes carry their own number and the conversation's previous one, both
   as the recipient may know them. A client whose cursor is not below the previous one moves on
@@ -845,7 +866,9 @@ deletes keys on the strength of it.
 The statement does not search for changes. It goes through the account's conversations, one peer
 after the other, in the two indexes by pair, and looks up the newest item of each
 (`DATABASE_CHANGED_DIRECTS_SQL`, `server/database_message_sync.odin`). So it costs the same however
-long a client was away, and in the database above it took:
+long a client was away. Every page goes through all of them again: a client that begins at 0 with
+5,000 conversations asks for 25 pages of about 100 ms each. That is accepted, because it happens
+once per device and history. In the database above it took:
 
 | Question | Time |
 | --- | --- |
@@ -881,7 +904,11 @@ seconds per conversation and on connect, up to 100 conversations in one message.
 of the device whose key signed the sign-in; a client cannot name another. Nothing answers them. The
 server ignores them all with another `historyId` (section 8.4), and each one that is above its
 newest number, for a room that is not encrypted or that the account is not in, or for an account
-without a conversation.
+without a conversation. An `envelopeId` above the newest envelope counts as that one's. A session
+may send 5 such messages at once and 3 more every ten seconds, and the rest is dropped, so the
+client collects its marks. A mark that says what is stored already writes nothing; `updated_at` is
+when it last changed. (F5's rule needs no "last heard of": it goes by the mark and the age of the
+message, section 8.1.)
 
 **The mark is per device** and can go down. A damaged file (section 4.4) knows less than the
 device's last mark. The client then reports its new, lower one, and the server keeps what is still
@@ -1751,13 +1778,12 @@ of them once. The statement for direct messages was tested earlier, on simplifie
   because the edit is a complete sealed message.
 - **Restored databases** (built in F2). `historyId` is 16 random bytes made by the migration, and
   every sign-in, every page and every list of changed conversations names it
-  (`ServerAuthSuccess.historyId`). After restoring an
-  older backup, change numbers and envelope IDs are handed out a second time, so the operator has to
-  run a small helper that makes a new ID (`deploy/sql/new-history-id.sql`; the restore instructions
-  say so). It needs no restart. The marks in the restored database stay: whatever they speak of is
-  in the backup too. When the ID differs
-  from the one a client knows, the client sets its change and envelope cursors to 0 and syncs
-  again. The cache files stay, because content is found by its signed client message ID and never by
+  (`ServerAuthSuccess.historyId`). After restoring an older backup, and after a failover to a
+  standby that was behind, change numbers and envelope IDs are handed out a second time, so the
+  operator has to run a small helper that makes a new ID (`deploy/sql/new-history-id.sql`; the
+  restore instructions say so). It needs no restart. The marks in the restored database stay:
+  whatever they speak of is in the backup too. When the ID differs from the one a client knows, the
+  client sets its change and envelope cursors to 0 and syncs again. The cache files stay, because content is found by its signed client message ID and never by
   the server's number. A mark or a line (section 7.3) with another ID is ignored. A cursor above
   the server's newest number is treated the same way without the helper.
 - **What a restore costs.** The server then also has older key bundles, and calls those the current
@@ -2160,7 +2186,7 @@ Each package is one pull request that can be reviewed and merged alone.
 | **F2** Sync | Section 6, in two parts: the server with the whole protocol (built), then the client | yes: 53 | yes: 31, `change_id`, marks, `history_id` | Complete local copy, smaller pages |
 | **F3** Chain keys | 7.2 with its two tables, positions in the backup, ascending indexes checked by the server (D38) | no: one more case of an existing refusal | no | The client no longer keeps the keys that open other people's old room messages (it keeps those of its own chains until F4, D14, and the server has all of them until F5) |
 | **MD1 to MD6** Devices | [MD] 15 | yes | yes | Every computer has its own keys, and a lost one can be locked out |
-| **F4** Key rotation | 7.3 to 7.5 per device, backup reminder, export dialog, both models as a test | yes: confirmation with a line, signed refusal, newest chain | no: bundle version 3 is MD2's | **Forward secrecy** for direct messages, From join rooms and voice |
+| **F4** Key rotation | 7.3 to 7.5 per device, backup reminder, export dialog, both models as a test. First: no change can get past the cursor (6.1, "The number before") | yes: confirmation with a line, signed refusal, newest chain | no: bundle version 3 is MD2's | **Forward secrecy** for direct messages, From join rooms and voice |
 | **F5** Retention | Section 8 with readers per device, admin setting, SQL helpers | yes | yes: `expired_at`, settings | Encrypted content leaves the server |
 | **F6** Ratchet | Section 10, after #83 | yes | yes: `direct_ratchet_steps` | Per-message forward secrecy in direct messages |
 

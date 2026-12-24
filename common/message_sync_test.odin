@@ -21,6 +21,11 @@ testSyncWireValuesArePinned :: proc(t: ^testing.T) {
 		SYNC_PAGE_MAX_ITEMS == 50 && CHANGED_DIRECTS_MAX == 200 && SYNC_MARKS_MAX == 100,
 		"expected 50 items, 200 conversations and 100 marks",
 	)
+	// Clients pace their marks by these: fewer would drop what a client in use sends.
+	assert(
+		SYNC_MARKS_REQUESTS_BURST == 5 && SYNC_MARKS_REQUESTS_PER_SECOND == 0.3,
+		"expected 5 messages with marks at once and 3 more in ten seconds",
+	)
 }
 
 @(private = "file")
@@ -115,6 +120,7 @@ testSyncPayloadsRoundTrip :: proc(t: ^testing.T) {
 			decoded.peerUserId == 0 &&
 			decoded.afterChangeId == 40 &&
 			!decoded.refused &&
+			!decoded.failed &&
 			decoded.historyId == history &&
 			decoded.upTo == 45 &&
 			decoded.hasMore &&
@@ -141,6 +147,45 @@ testSyncPayloadsRoundTrip :: proc(t: ^testing.T) {
 			)
 		}
 	}
+	// The two answers without a page: a client tells them apart, and knows what was asked.
+	for sent in ([]ServerSyncedMessagesPayload {
+			{roomId = 4, afterChangeId = 40, refused = true, historyId = history},
+			{peerUserId = 5, afterChangeId = 41, failed = true},
+		}) {
+		encoded, err := cbor.marshal(sent)
+		assert(err == nil, "expected ServerSyncedMessages to encode")
+		defer delete(encoded)
+		decoded: ServerSyncedMessagesPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected ServerSyncedMessages to decode")
+		defer ServerSyncedMessagesPayload_deinit(&decoded)
+		assert(
+			decoded.roomId == sent.roomId &&
+			decoded.peerUserId == sent.peerUserId &&
+			decoded.afterChangeId == sent.afterChangeId &&
+			decoded.refused == sent.refused &&
+			decoded.failed == sent.failed &&
+			decoded.historyId == sent.historyId &&
+			decoded.upTo == 0 &&
+			len(decoded.items) == 0,
+			fmt.tprintf("expected %v, got %v", sent, decoded),
+		)
+	}
+	{
+		sent := ServerChangedDirectsPayload {
+			afterChangeId = 90,
+			failed        = true,
+		}
+		encoded, err := cbor.marshal(sent)
+		assert(err == nil, "expected ServerChangedDirects to encode")
+		defer delete(encoded)
+		decoded: ServerChangedDirectsPayload
+		assert(cbor.unmarshal(encoded, &decoded) == nil, "expected ServerChangedDirects to decode")
+		defer ServerChangedDirectsPayload_deinit(&decoded)
+		assert(
+			decoded.afterChangeId == 90 && decoded.failed && decoded.historyId == {},
+			fmt.tprintf("expected %v, got %v", sent, decoded),
+		)
+	}
 	{
 		entries := make([dynamic]ChangedDirect, context.temp_allocator)
 		append(&entries, ChangedDirect{5, 100}, ChangedDirect{3, 107})
@@ -159,6 +204,7 @@ testSyncPayloadsRoundTrip :: proc(t: ^testing.T) {
 		defer ServerChangedDirectsPayload_deinit(&decoded)
 		assert(
 			decoded.afterChangeId == 90 &&
+			!decoded.failed &&
 			decoded.historyId == history &&
 			decoded.upTo == 107 &&
 			decoded.hasMore &&

@@ -198,6 +198,9 @@ PendingDBRequest :: struct {
 	changedRoleIDs:              [dynamic]int,
 	// Devices (protocol 50): which action.
 	devicesAction:               common.DatabaseDevicesAction,
+	// SyncMessages and ChangedDirects (protocol 53): what was asked after, which the answer
+	// repeats, also when the database has none. roomID and targetUserID name the conversation.
+	syncAfterChangeID:           int,
 	// PublishEncryptionKey and Devices: the key change that was taken for it, which comes back if
 	// nothing is stored (MainRouterState_settleEncryptionKeyChange).
 	keyChange:                   EncryptionKeyChange,
@@ -264,6 +267,9 @@ RouterPeerSession :: struct {
 	// Protocol 48 (#267): the requests about message reports this session may still send
 	// (MainRouterState_takeMessageReportRequest).
 	messageReportRequests:     RequestBucket,
+	// Protocol 53 (#85): the ClientSyncMarks this session may still send
+	// (MainRouterState_takeSyncMarksRequest).
+	syncMarksRequests:         RequestBucket,
 	// Protocol 50 (#86, router_devices.odin): the rest of ClientAuthRequest's claims, and the
 	// device lists that the session brought to sign in (owned), which are stored with an account
 	// that it creates later.
@@ -1105,8 +1111,6 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .FetchRoomLog,
 		     .StoreRoomKeyEnvelope,
 		     .FetchRoomKeys,
-		     .SyncMessages,
-		     .ChangedDirects,
 		     .InviteAction,
 		     .RegistrationRequests,
 		     .RegistrationMode,
@@ -1160,6 +1164,10 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			if live && !isConfirmation {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
+		case .SyncMessages:
+			MainRouterState_sendSyncMessagesFailed(pm, state, request)
+		case .ChangedDirects:
+			MainRouterState_sendChangedDirectsFailed(pm, state, request)
 		case .RoomKeyRequestCheck, .RejectRoomKeyEnvelope, .SyncMarks:
 		// Never answered (router_room_keys.odin, router_message_sync.odin).
 		case .JoinVoiceMemberCheck:

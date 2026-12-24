@@ -38,6 +38,9 @@
 \set ON_ERROR_STOP on
 
 BEGIN;
+-- The server waits for what this transaction locks. Should the session stall in the middle of it,
+-- PostgreSQL ends it.
+SET LOCAL idle_in_transaction_session_timeout = '60s';
 
 SELECT set_config('haychat.room_id', :'room_id', true) AS room_id,
 	set_config('haychat.to_version', :'to_version', true) AS to_version;

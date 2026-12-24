@@ -851,9 +851,16 @@ items in the order of their numbers:
   last item's; otherwise it is the newest number the server has given out, in any conversation.
 - `refused`: the conversation is not there for this account (not a member, not encrypted, an account
   it does not know). It is no error, so that a client that visits many conversations by itself knows
-  which one is meant. A question that is not well formed is refused with a `ServerProtocolError`
-  "Invalid sync request".
+  which one is meant. Only the question and `historyId` are set beside it.
+- `failed`: the server could not answer this time, because its database is away or gave an error, or
+  because one of the items cannot be read. Nothing but the question is set beside it. The client
+  knows no more than before and asks again later, with a pause that grows. The server's log says
+  why, for an unreadable item with the room or the two accounts and the change number (`[Sync]
+  Change … cannot be read`).
 - `historyId`: see below.
+
+A question that is not well formed is refused with a `ServerProtocolError` "Invalid sync request",
+which names nothing.
 
 The rules are those of the history: only members read a room, and in a From join room only messages
 from after they joined, with their edits and deletions.
@@ -862,9 +869,9 @@ from after they joined, with their edits and deletions.
 number of the room's newest item that the recipient may read, 0 in an unencrypted room. Direct
 conversations: `ClientFetchChangedDirects{afterChangeId}` is answered by `ServerChangedDirects`,
 which names at most 200 conversations with an item above that number, ordered by their newest one,
-with `upTo`, `hasMore` and `historyId` as above. A conversation that changes between two pages is
-named again at the end. (The conversation list cannot answer this. It ends after 100, and an edit
-in an old conversation does not move it up.)
+with `failed`, `upTo`, `hasMore` and `historyId` as above. A conversation that changes between two
+pages is named again at the end. (The conversation list cannot answer this. It ends after 100, and
+an edit in an old conversation does not move it up.)
 
 **Live.** `ServerChatMessage`, `ServerSealedDirectMessage` and the four notices of an edit or a
 deletion carry `change{id, previousId}`: the item's number, and that of the item before it in the
@@ -877,9 +884,14 @@ for an admin who deletes a message of a room they are not in.
 room the same for the IDs of its key envelopes (`envelopeId`, from `ServerRoomKeys.upTo`). At most
 100 conversations in one message, none twice. They count for the device whose key signed the
 sign-in. A mark may be lower than the one before. Nothing answers it. The server ignores marks for
-another `historyId`, above its newest number, for a room that is not encrypted or that the account
-is not in, and for an account without a conversation. Nothing uses the marks yet. They are for the
-retention of a later version: a message can only leave the server when every device has it.
+another `historyId`, with a `changeId` above its newest number, for a room that is not encrypted or
+that the account is not in, and for an account without a conversation. An `envelopeId` above the
+newest envelope there is counts as that one's, because an admin who truncates a damaged member log
+can delete the newest ones. A session may send 5 of these messages at once and 3 more every ten
+seconds (`SYNC_MARKS_REQUESTS_BURST`). The server drops what is above that without a word, so a
+client puts many conversations into one message and paces itself. Nothing uses the marks yet. They
+are for the retention of a later version: a message can only leave the server when every device has
+it.
 
 **Room keys.** `ServerRoomKeys.upTo` says the same for key envelopes: with this page the client has
 every envelope up to this ID that is meant for it (from `sinceEpoch` on).
@@ -889,8 +901,9 @@ every envelope up to this ID that is meant for it (from `sinceEpoch` on).
 latest edits. Such rows have `sealedOmitted` set. It is for a client that has them on its own disk.
 
 **The history's name.** `historyId` is 16 random bytes that belong to one database. Change numbers
-and envelope IDs mean something only together with it. After a restore from a backup the server
-gives the numbers after the backup a second time, so the operator makes a new name
+and envelope IDs mean something only together with it. After a restore from a backup, or a failover
+to a standby that was behind, the server gives the numbers after that point a second time, so the
+operator makes a new name
 ([`deploy/sql/new-history-id.sql`](../deploy/sql/new-history-id.sql), see
 [Backups](../deploy/README.md#backups)). A client that is told another name starts again from 0. So
 does one whose own number is above `upTo`: that is a database restored without a new name.

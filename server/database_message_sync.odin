@@ -208,8 +208,12 @@ DATABASE_CHANGED_DIRECTS_SQL ::
 // their change numbers and $6 their envelope IDs, $7 the direct peers with $8 their change numbers
 // (all bigint arrays, no conversation twice). Nothing is stored for another history, an unknown or
 // removed device, or a banned account, and no mark above the newest number, of a room that is not
-// encrypted or that the account is not in, or of an account without a conversation. A mark
-// replaces the one before, also when it is lower (common.SyncMark). One row: how many were stored.
+// encrypted or that the account is not in, or of an account without a conversation. An envelope ID
+// above the newest envelope there is becomes that one's. It is no reason to ignore the mark: a
+// truncated member log can delete the newest envelopes, which the device had. A mark replaces the
+// one before, also when it is lower (common.SyncMark). One that says what is stored already writes
+// nothing, so updated_at is when the mark last changed, not when the device was last heard of. One
+// row: how many were written.
 DATABASE_STORE_SYNC_MARKS_SQL ::
 	"WITH device AS (SELECT d.id, d.user_id FROM user_devices d " +
 	"WHERE d.user_id = " + DATABASE_ACTOR_ACCOUNT_SQL +
@@ -217,14 +221,18 @@ DATABASE_STORE_SYNC_MARKS_SQL ::
 	"AND EXISTS (SELECT 1 FROM server_settings WHERE history_id = decode($3::text, 'hex'))), " +
 	"newest AS (SELECT CASE WHEN is_called THEN last_value ELSE 0 END AS change_id " +
 	"FROM message_changes), " +
+	"newest_envelope AS (SELECT COALESCE(max(id), 0) AS id FROM room_key_envelopes), " +
 	"rooms_stored AS (INSERT INTO room_sync_marks AS k (device_id, room_id, change_id, " +
-	"envelope_id) SELECT d.id, a.room_id, a.change_id, a.envelope_id FROM device d CROSS JOIN " +
+	"envelope_id) SELECT d.id, a.room_id, a.change_id, " +
+	"LEAST(a.envelope_id, (SELECT id FROM newest_envelope)) FROM device d CROSS JOIN " +
 	"unnest($4::bigint[], $5::bigint[], $6::bigint[]) AS a(room_id, change_id, envelope_id) " +
 	"JOIN room_members rm ON rm.room_id = a.room_id AND rm.user_id = d.user_id " +
 	"JOIN rooms r ON r.id = a.room_id AND r.encrypted " +
 	"JOIN newest n ON a.change_id <= n.change_id " +
 	"ON CONFLICT (device_id, room_id) DO UPDATE SET change_id = EXCLUDED.change_id, " +
-	"envelope_id = EXCLUDED.envelope_id, updated_at = now() RETURNING 1), " +
+	"envelope_id = EXCLUDED.envelope_id, updated_at = now() " +
+	"WHERE (k.change_id, k.envelope_id) <> (EXCLUDED.change_id, EXCLUDED.envelope_id) " +
+	"RETURNING 1), " +
 	"directs_stored AS (INSERT INTO direct_sync_marks AS k (device_id, peer_user_id, change_id) " +
 	"SELECT d.id, a.peer_user_id, a.change_id FROM device d CROSS JOIN " +
 	"unnest($7::bigint[], $8::bigint[]) AS a(peer_user_id, change_id) " +
@@ -233,7 +241,7 @@ DATABASE_STORE_SYNC_MARKS_SQL ::
 	"AND m.recipient_user_id = a.peer_user_id) OR EXISTS (SELECT 1 FROM direct_messages m " +
 	"WHERE m.sender_user_id = a.peer_user_id AND m.recipient_user_id = d.user_id) " +
 	"ON CONFLICT (device_id, peer_user_id) DO UPDATE SET change_id = EXCLUDED.change_id, " +
-	"updated_at = now() RETURNING 1) " +
+	"updated_at = now() WHERE k.change_id <> EXCLUDED.change_id RETURNING 1) " +
 	"SELECT ((SELECT count(*) FROM rooms_stored) + (SELECT count(*) FROM directs_stored))::text"
 
 // The number up to which the caller's next statement sees every item. It waits for a transaction
@@ -255,9 +263,18 @@ databaseNewestMessageChange :: proc(
 	}
 	number, numberOK := databaseGetInt(result, 0, 0)
 	if !numberOK {
-		return 0, databaseErrorResponse(strings.clone("no newest change number")), false
+		return 0, databaseSyncError("The database gave no newest change number"), false
 	}
 	return number, {}, true
+}
+
+// What a sync could not read, for the operator. The client is told that its question failed, and
+// nothing about why.
+@(private = "file")
+databaseSyncError :: proc(format: string, args: ..any) -> common.DatabaseQueryResponse {
+	line := fmt.aprintf(format, ..args)
+	fmt.eprintfln("[Sync] %s", line)
+	return databaseErrorResponse(line)
 }
 
 @(private = "file")
@@ -306,7 +323,7 @@ databaseExecuteSyncMessages :: proc(
 	}
 	historyID, historyOK := databaseGetHistoryID(result, 0, 0)
 	if !historyOK {
-		return databaseErrorResponse(strings.clone("the server settings have no history ID"))
+		return databaseSyncError("The server settings have no history ID")
 	}
 	answer := common.ServerSyncedMessagesPayload {
 		roomId        = wanted.roomId,
@@ -331,9 +348,23 @@ databaseExecuteSyncMessages :: proc(
 		item, itemOK := databaseGetSyncedItem(result, row, wanted.roomId > 0)
 		if !itemOK {
 			// Never skipped: the client would take it for something it has.
+			changeID := item.changeId
 			common.SyncedItem_deinit(&item)
 			common.ServerSyncedMessagesPayload_deinit(&answer)
-			return databaseErrorResponse(strings.clone("database returned an invalid sync item"))
+			if wanted.roomId > 0 {
+				return databaseSyncError(
+					"Change %d of room %d cannot be read; its members cannot sync the room",
+					changeID,
+					wanted.roomId,
+				)
+			}
+			return databaseSyncError(
+				"Change %d of the direct conversation of users %d and %d cannot be read; " +
+				"they cannot sync it",
+				changeID,
+				request.userId,
+				wanted.peerUserId,
+			)
 		}
 		append(&answer.items, item)
 	}
@@ -428,7 +459,7 @@ databaseExecuteChangedDirects :: proc(
 	}
 	historyID, historyOK := databaseGetHistoryID(result, 0, 0)
 	if !historyOK {
-		return databaseErrorResponse(strings.clone("the server settings have no history ID"))
+		return databaseSyncError("The server settings have no history ID")
 	}
 	answer := common.ServerChangedDirectsPayload {
 		afterChangeId = request.afterChangeId,
@@ -448,7 +479,12 @@ databaseExecuteChangedDirects :: proc(
 		changeID, changeOK := databaseGetInt(result, row, 2)
 		if !peerOK || !changeOK {
 			common.ServerChangedDirectsPayload_deinit(&answer)
-			return databaseErrorResponse(strings.clone("database returned an invalid change"))
+			return databaseSyncError(
+				"A changed direct conversation of user %d cannot be read (user %d, change %d)",
+				request.userId,
+				peerID,
+				changeID,
+			)
 		}
 		append(&answer.entries, common.ChangedDirect{peerID, changeID})
 	}

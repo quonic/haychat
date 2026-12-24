@@ -1,15 +1,17 @@
 -- Gives this database's message history a new name (protocol 53, #85). Run it once after
--- restoring a backup, before the server starts on it:
+-- restoring a backup, or after a failover to a standby that was behind, before the server starts
+-- on it:
 --
 --   psql -f new-history-id.sql
 --
 -- Every message, edit and delete has a number that only goes up, and each client remembers up to
 -- which number it has fetched everything. A restored backup is older than what the clients have
--- seen, so the server gives the numbers after the backup a second time, to other messages. A
--- client that was away while that happened would take the new messages for the ones it has
--- fetched, and leave them out. With a new name every client starts to count from the beginning
--- and fetches its encrypted conversations once more. That costs some traffic and nothing else:
--- what clients keep on their own disks stays there.
+-- seen, and so is a standby that had not received everything when it was promoted. The server then
+-- gives the numbers after that point a second time, to other messages. A client that was away
+-- while that happened would take the new messages for the ones it has fetched, and leave them out.
+-- With a new name every client starts to count from the beginning and fetches its encrypted
+-- conversations once more. That costs some traffic and nothing else: what clients keep on their
+-- own disks stays there.
 --
 -- Running it when it was not needed does no harm beyond that traffic. A new name is not needed
 -- after an upgrade, or after a restore from a backup made before protocol 53: the server then
@@ -19,6 +21,9 @@
 \set ON_ERROR_STOP on
 
 BEGIN;
+-- The server waits for what this transaction locks. Should the session stall in the middle of it,
+-- PostgreSQL ends it.
+SET LOCAL idle_in_transaction_session_timeout = '60s';
 
 -- The server's SQL tests run this block as it is (server/database_message_sync_test.odin): keep
 -- it one DO block.

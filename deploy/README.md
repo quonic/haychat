@@ -373,17 +373,31 @@ What to know:
 
 **Messages** are another matter: a running server does not notice when SQL changes them. Use the
 helpers in `deploy/sql`, or delete from a client. If you do write a statement of your own that
-deletes or edits messages, begin its transaction with
+deletes or edits messages, put it into a file like this one, as the helpers do, and run that with
+`psql -f`:
 
 ```sql
+\set ON_ERROR_STOP on
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout = '60s';
 LOCK TABLE chat_messages, chat_message_edits, direct_messages, direct_message_edits
   IN SHARE ROW EXCLUSIVE MODE;
+-- your statement
+COMMIT;
 ```
 
-as the helpers do. Everyone who writes a message then waits until you commit, and reading goes on.
-Without it a client that is connected at that moment may not hear of your change before it opens the
-conversation again (the numbers behind this are in
-[the protocol notes](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/protocol.md#message-sync-protocol-53)).
+- **Commit at once.** From the first message that your transaction changes until it ends, with or
+  without the `LOCK TABLE`, nobody on the server can send, edit or delete a message, fetch what
+  changed, or add a member to an encrypted room whose history begins at joining. The server does one
+  thing after the other in its database, so everything else waits behind the first who tries. After
+  `HAYCHAT_DATABASE_STATEMENT_SECONDS` (60) it gives that request up and counts its connection as
+  lost, and so on with the next one for as long as your transaction is open. So never type `BEGIN` and an `UPDATE` into an open `psql` to look at the
+  result first. Count with a `SELECT` before you begin. The timeout makes PostgreSQL end a
+  transaction that was left open after all.
+- **Do not leave out the `LOCK TABLE`.** Without it a client that is connected at that moment can
+  step over your change for good: fetching what changed never names it again, and the client shows
+  the old text until it loads that part of the history once more. (The numbers behind this are in
+  [the protocol notes](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/protocol.md#message-sync-protocol-53).)
 
 ### Server Identity Key and HAYCHAT_ADMIN_PUBLIC_KEY
 
@@ -567,6 +581,12 @@ off while it is set. The hourly sweeper is not guarded: it deletes files only wi
    new encrypted messages. With it every client fetches its encrypted conversations once more. A
    dump from before protocol 53 does not need it: the helper refuses it, and the server names the
    history when it migrates the dump.
+
+   A failover to a standby is the same case when the standby was behind, by however little: what
+   the old primary had stored and the standby had not is gone, and its numbers are given a second
+   time. Run the helper after promoting the standby, before the server uses it. Only a standby that
+   had everything does not need it: with synchronous replication, or when the old primary was shut
+   down cleanly while the standby was connected.
 6. Start the server again (`systemctl start haychat-server.service` or `podman start
    haychat-server`).
 

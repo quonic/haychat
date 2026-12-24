@@ -307,6 +307,7 @@ SQL_TESTS+=,server.testDirectSyncMatchesTheRuleAgainstPostgreSQL
 SQL_TESTS+=,server.testChangedDirectsAreCompleteAgainstPostgreSQL
 SQL_TESTS+=,server.testChangeNumbersCommitInOrderAgainstPostgreSQL
 SQL_TESTS+=,server.testSyncMarksAgainstPostgreSQL
+SQL_TESTS+=,server.testUnreadableSyncItemFailsItsPageAgainstPostgreSQL
 SQL_TESTS+=,server.testHistoryWithoutSealedBytesAgainstPostgreSQL
 SQL_TESTS+=,server.testHistoryIDAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomKeysSayHowFarTheyGoAgainstPostgreSQL

@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 
 // Router tests for message sync (protocol 53, router_message_sync.odin): what is refused before
 // the database, whose account and device a request is about, and who hears the answer. What the
@@ -117,6 +118,7 @@ testRouterSyncAnswersTheSessionThatAsked :: proc(t: ^testing.T) {
 			page.peerUserId == request.peerUserId &&
 			page.afterChangeId == request.afterChangeId &&
 			!page.refused &&
+			!page.failed &&
 			page.historyId == history &&
 			page.upTo == 41 &&
 			page.hasMore &&
@@ -154,7 +156,10 @@ testRouterSyncAnswersTheSessionThatAsked :: proc(t: ^testing.T) {
 		common.ServerSyncedMessagesPayload,
 	)
 	defer common.ServerSyncedMessagesPayload_deinit(&refused)
-	assert(refused.roomId == 9 && refused.refused, "expected the refusal to name its room")
+	assert(
+		refused.roomId == 9 && refused.refused && !refused.failed,
+		"expected the refusal to name its room",
+	)
 
 	routerTestSendSealed(
 		&h,
@@ -190,6 +195,7 @@ testRouterSyncAnswersTheSessionThatAsked :: proc(t: ^testing.T) {
 	defer common.ServerChangedDirectsPayload_deinit(&changed)
 	assert(
 		changed.afterChangeId == 40 &&
+		!changed.failed &&
 		changed.historyId == history &&
 		changed.upTo == 60 &&
 		!changed.hasMore &&
@@ -197,27 +203,184 @@ testRouterSyncAnswersTheSessionThatAsked :: proc(t: ^testing.T) {
 		changed.entries[0] == {peerUserId = 43, lastChangeId = 41},
 		fmt.tprintf("expected the list as the statement gave it, got %v", changed),
 	)
+}
 
-	// A question that the database could not answer is told, so that the client asks again.
-	routerTestSendSealed(
-		&h,
-		&sessions.first,
-		1,
-		.ClientFetchChangedDirects,
-		common.ClientFetchChangedDirectsPayload{},
+// How a question can go without an answer from the database.
+@(private = "file")
+SyncTestFailure :: enum {
+	Refused, // the database said no, or is away (#276)
+	WrongResult, // a result that is none of this question's
+	Restarted, // the worker went away with the question
+}
+
+// A question that the database could not answer is answered with itself and failed, so that a
+// client with many questions knows which one to ask again.
+@(test)
+testRouterSyncFailuresNameTheirQuestion :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	sessions: RouterReadMarkerTestSessions
+	routerTestReadMarkerSessions(&h, &sessions)
+	peers := [?]RouterTestPeer {
+		{1, &sessions.first},
+		{2, &sessions.other},
+		{3, &sessions.second},
+	}
+	fail :: proc(h: ^RouterTestHarness, failure: SyncTestFailure) {
+		query := routerPollDatabaseQuery(h)
+		switch failure {
+		case .Refused:
+			message := strings.clone("Database query failed")
+			syncTestAnswer(h, query, {success = false, message = message})
+		case .WrongResult:
+			syncTestAnswer(
+				h,
+				query,
+				{success = true, result = common.DatabaseSyncMarksResult{stored = 1}},
+			)
+		case .Restarted:
+			IPC__database_query_request_deinit(query.request)
+			MainRouterState_failPendingDatabaseRequests(&h.pm, &h.state, "database restarting")
+		}
+	}
+	for failure in SyncTestFailure {
+		for request in ([]common.ClientSyncMessagesPayload {
+				{roomId = 9, afterChangeId = 40, limit = 50},
+				{peerUserId = 43, afterChangeId = 41, limit = 1},
+			}) {
+			routerTestSendSealed(&h, &sessions.first, 1, .ClientSyncMessages, request)
+			fail(&h, failure)
+			page := syncTestExpect(
+				&h,
+				peers[:],
+				.ServerSyncedMessages,
+				common.ServerSyncedMessagesPayload,
+			)
+			defer common.ServerSyncedMessagesPayload_deinit(&page)
+			assert(
+				page.roomId == request.roomId &&
+				page.peerUserId == request.peerUserId &&
+				page.afterChangeId == request.afterChangeId &&
+				page.failed &&
+				!page.refused &&
+				!page.hasMore &&
+				page.upTo == 0 &&
+				page.historyId == {} &&
+				len(page.items) == 0,
+				fmt.tprintf("%v: expected only the question %v, got %v", failure, request, page),
+			)
+		}
+		routerTestSendSealed(
+			&h,
+			&sessions.first,
+			1,
+			.ClientFetchChangedDirects,
+			common.ClientFetchChangedDirectsPayload{afterChangeId = 42},
+		)
+		fail(&h, failure)
+		changed := syncTestExpect(
+			&h,
+			peers[:],
+			.ServerChangedDirects,
+			common.ServerChangedDirectsPayload,
+		)
+		defer common.ServerChangedDirectsPayload_deinit(&changed)
+		assert(
+			changed.afterChangeId == 42 &&
+			changed.failed &&
+			!changed.hasMore &&
+			changed.upTo == 0 &&
+			changed.historyId == {} &&
+			len(changed.entries) == 0,
+			fmt.tprintf("%v: expected the question and nothing else, got %v", failure, changed),
+		)
+	}
+}
+
+// A session that sends marks without end reaches the database with a few of them. The rest is
+// dropped before it is decoded, and nobody hears of it. Every session has its own limit.
+@(test)
+testRouterSyncMarksAreLimited :: proc(t: ^testing.T) {
+	_ = t
+	sync.mutex_lock(&routerTestMutex)
+	defer sync.mutex_unlock(&routerTestMutex)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	sessions: RouterReadMarkerTestSessions
+	routerTestReadMarkerSessions(&h, &sessions)
+	marks := make([dynamic]common.SyncMark, context.temp_allocator)
+	append(&marks, common.SyncMark{roomId = 9, changeId = 41})
+	payload := common.ClientSyncMarksPayload {
+		historyId = routerTestHistoryID(),
+		marks     = marks,
+	}
+	expectMarks :: proc(h: ^RouterTestHarness) {
+		query := routerPollDatabaseQuery(h)
+		_, isMarks := query.request.(common.DatabaseSyncMarksRequest)
+		assert(isMarks, fmt.tprintf("expected the marks, got %v", query.request))
+		syncTestAnswer(
+			h,
+			query,
+			{success = true, result = common.DatabaseSyncMarksResult{stored = 1}},
+		)
+	}
+	// The bucket fills up again while the test runs, by one in more than three seconds, so its
+	// clock is set to now before each message.
+	send :: proc(
+		h: ^RouterTestHarness,
+		transport: ^common.TransportState,
+		peerID: u32,
+		payload: $P,
+	) {
+		session := &h.state.peerSessions[peerID]
+		session.syncMarksRequests.at = time.tick_now()
+		routerTestSendSealed(h, transport, peerID, .ClientSyncMarks, payload)
+	}
+	for _ in 0 ..< common.SYNC_MARKS_REQUESTS_BURST {
+		send(&h, &sessions.first, 1, payload)
+		expectMarks(&h)
+	}
+	send(&h, &sessions.first, 1, payload)
+	send(&h, &sessions.first, 1, "nothing of the kind")
+	routerTestExpectNoDatabaseQuery(&h, "expected the marks past the limit to be dropped")
+	routerTestExpectNoNetworkMessage(&h, "expected no word about dropped marks")
+	assert(
+		h.state.peerSessions[1].messageReportRequests == {},
+		"expected the marks to take nothing from the session's requests about reports",
 	)
-	syncTestAnswer(
-		&h,
-		routerPollDatabaseQuery(&h),
-		{success = false, message = strings.clone("Database query failed")},
-	)
-	failure := syncTestExpect(
-		&h,
-		peers[:],
-		.ServerProtocolError,
-		common.ProtocolErrorResponse,
-	)
-	delete(failure.message)
+	// The same account's other session.
+	send(&h, &sessions.second, 3, payload)
+	expectMarks(&h)
+
+	// And how it fills up again: three in ten seconds.
+	session: RouterPeerSession
+	start := time.tick_now()
+	Step :: struct {
+		after:    time.Duration,
+		expected: int,
+	}
+	for step in ([]Step {
+			{0, common.SYNC_MARKS_REQUESTS_BURST},
+			{3 * time.Second, 0},
+			{4 * time.Second, 1},
+			{14 * time.Second, 3},
+			// An earlier time gives nothing back.
+			{0, 0},
+			{time.Hour, common.SYNC_MARKS_REQUESTS_BURST},
+		}) {
+		got := 0
+		for got <= common.SYNC_MARKS_REQUESTS_BURST &&
+		    MainRouterState_takeSyncMarksRequest(&session, time.tick_add(start, step.after)) {
+			got += 1
+		}
+		assert(
+			got == step.expected,
+			fmt.tprintf("after %v: expected %d, got %d", step.after, step.expected, got),
+		)
+	}
 }
 
 @(test)
