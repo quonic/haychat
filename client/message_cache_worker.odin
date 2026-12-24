@@ -42,6 +42,8 @@ MessageCacheCommandKind :: enum u8 {
 	Remove,
 	Page,
 	Relist,
+	Cursor,
+	Release,
 	DeleteConversation,
 	DeleteServer,
 	Usage,
@@ -58,6 +60,7 @@ MessageCacheCommand :: struct {
 	remove:       MessageCacheRemove,
 	page:         MessageCachePage, // rows is owned
 	ref:          MessageCacheMessageRef, // Relist
+	cursor:       MessageCacheCursorChange, // Its list is owned
 	fingerprint:  string, // DeleteServer: owned
 }
 
@@ -65,6 +68,8 @@ MessageCacheEventKind :: enum u8 {
 	Loaded, // key's file was read; damage says what was wrong with it
 	Imported, // key's file got messages from a key backup
 	Report, // How far key's file is flushed, for the key store
+	// A cursor for key's file was not taken: something it covers was lost. The file's own counts.
+	CursorRefused,
 	WriteFailed, // The disk is full, or refuses for another reason: reason
 	Usage,
 	Stats,
@@ -79,6 +84,11 @@ MessageCacheReport :: struct {
 	lastSequence: u64,
 	// When the first hidden message is due to be erased, Unix µs.
 	eraseAt:      Maybe(i64),
+	// How far the file is complete, and what of that the server may be told. The numbers are
+	// historyID's.
+	historyID:    common.HistoryID,
+	cursor:       int,
+	mark:         int,
 }
 
 // One server's part of the cache on the disk.
@@ -159,7 +169,8 @@ MessageCacheWorker :: struct {
 	storageKeyState: StorageKeyState,
 	dirty:           [dynamic]^MessageCacheConversation,
 	dirtySince:      time.Tick,
-	// A write failed and none has worked since: it is said once.
+	// A write failed and none has worked since: it is said once. The UI thread reads it too
+	// (MessageCacheWorker_canWrite).
 	writeFailed:     bool,
 	lastReport:      time.Tick,
 	lastExpire:      time.Tick,
@@ -249,6 +260,7 @@ MessageCacheCommand_deinit :: proc(command: ^MessageCacheCommand) {
 		free(command.message)
 	}
 	delete(command.page.rows)
+	delete(command.cursor.cursor.leftBehind)
 	delete(command.fingerprint)
 	command^ = {}
 }
@@ -329,6 +341,27 @@ MessageCacheWorker_relist :: proc(
 	ref: MessageCacheMessageRef,
 ) {
 	MessageCacheWorker_queue(worker, {kind = .Relist, conversation = conversation, ref = ref})
+}
+
+// The file is complete up to change.cursor once everything that was queued before this is in it. The
+// cursor's list is copied.
+MessageCacheWorker_moveCursor :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+	change: MessageCacheCursorChange,
+) {
+	owned := change
+	owned.cursor.leftBehind = slice.clone(change.cursor.leftBehind)
+	MessageCacheWorker_queue(worker, {kind = .Cursor, conversation = conversation, cursor = owned})
+}
+
+// Gives conversation back: the worker closes its file and frees it once everything that was asked
+// for before is done. The caller has forgotten it, and nobody else may hold it.
+MessageCacheWorker_release :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+) {
+	MessageCacheWorker_queue(worker, {kind = .Release, conversation = conversation})
 }
 
 MessageCacheWorker_deleteConversation :: proc(
@@ -561,8 +594,9 @@ MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
 	}
 	for &command in commands {
 		// In the order they were asked for: a page or a report finds what was put before it. A
-		// delete looks to that itself (MessageCacheConversation_remove).
-		if command.kind != .Put && command.kind != .Remove {
+		// delete looks to that itself (MessageCacheConversation_remove). A cursor goes into the same
+		// append as what it covers.
+		if command.kind != .Put && command.kind != .Remove && command.kind != .Cursor {
 			messageCacheFlushDirty(worker)
 		}
 		messageCacheHandle(worker, &command)
@@ -588,6 +622,12 @@ MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
 	}
 	if everything || isExpireDue {
 		messageCacheWriteOwed(worker)
+	}
+	for conversation in worker.conversations {
+		if conversation.cursorRefused {
+			conversation.cursorRefused = false
+			messageCacheEmit(worker, {kind = .CursorRefused, key = conversation.key})
+		}
 	}
 	if everything || messageCacheUntilReport(worker) <= 0 {
 		messageCacheReport(worker)
@@ -625,7 +665,8 @@ messageCacheHandle :: proc(worker: ^MessageCacheWorker, command: ^MessageCacheCo
 	switch command.kind {
 	case .Load:
 		messageCacheReadStorageKey(worker)
-		if worker.storageKeyState == .Unusable {
+		if worker.storageKeyState == .Unusable ||
+		   !messageCacheReleaseOther(worker, conversation) {
 			sync.guard(&conversation.mutex)
 			conversation.state = .Unavailable
 		} else {
@@ -655,6 +696,9 @@ messageCacheHandle :: proc(worker: ^MessageCacheWorker, command: ^MessageCacheCo
 		if err == nil {
 			err = MessageCacheConversation_put(conversation, command.message^, worker.storageKey)
 		}
+		if err != nil {
+			MessageCacheConversation_noteLoss(conversation)
+		}
 		messageCacheCollect(worker, conversation)
 	case .Remove:
 		if conversation.handle == nil && command.remove.signature != {} {
@@ -667,12 +711,32 @@ messageCacheHandle :: proc(worker: ^MessageCacheWorker, command: ^MessageCacheCo
 		}
 		removeErr := MessageCacheConversation_remove(conversation, command.remove, now, key)
 		err = err != nil ? err : removeErr
+		if err != nil {
+			MessageCacheConversation_noteLoss(conversation)
+		}
 		MessageCacheConversation_rewriteWhenDue(conversation, worker.storageKey)
 		messageCacheCollect(worker, conversation)
 	case .Page:
 		err = MessageCacheConversation_applyPage(conversation, command.page, now)
 	case .Relist:
 		err = MessageCacheConversation_relist(conversation, command.ref, now)
+	case .Cursor:
+		// Cursor records are small and there are many of them.
+		MessageCacheConversation_rewriteWhenDue(conversation, worker.storageKey)
+		err = messageCacheMakeStorageKey(worker)
+		taken := false
+		if err == nil {
+			taken, err = MessageCacheConversation_moveCursor(
+				conversation,
+				command.cursor,
+				worker.storageKey,
+			)
+		}
+		conversation.cursorRefused ||= !taken
+		messageCacheCollect(worker, conversation)
+	case .Release:
+		messageCacheRelease(worker, conversation)
+		return
 	case .DeleteConversation:
 		messageCacheReadStorageKey(worker)
 		MessageCacheConversation_deleteFiles(
@@ -722,7 +786,12 @@ messageCacheNoteWrite :: proc(worker: ^MessageCacheWorker, err: os.Error) {
 		reason := fileErrorIsDiskFull(err) ? "the disk is full" : "the disk refused it"
 		messageCacheEmit(worker, {kind = .WriteFailed, reason = reason})
 	}
-	worker.writeFailed = true
+	sync.atomic_store(&worker.writeFailed, true)
+}
+
+// Whether the last write to a cache file worked. For any thread.
+MessageCacheWorker_canWrite :: proc(worker: ^MessageCacheWorker) -> bool {
+	return !sync.atomic_load(&worker.writeFailed)
 }
 
 @(private = "file")
@@ -732,7 +801,7 @@ messageCacheFlushDirty :: proc(worker: ^MessageCacheWorker) {
 		err := MessageCacheConversation_flush(conversation)
 		if err == nil && hadRecords && worker.writeFailed {
 			// There is room again.
-			worker.writeFailed = false
+			sync.atomic_store(&worker.writeFailed, false)
 			messageCacheWriteOwed(worker)
 		}
 		messageCacheNoteWrite(worker, err)
@@ -756,16 +825,76 @@ messageCacheReport :: proc(worker: ^MessageCacheWorker) {
 		if !conversation.reportDue {
 			continue
 		}
-		conversation.reportDue = false
-		conversation.isReported = conversation.handle != nil
 		worker.lastReport = time.tick_now()
-		report := MessageCacheReport {
-			fileID       = conversation.header.fileID,
-			lastSequence = max(conversation.nextSequence, 1) - 1,
-			eraseAt      = MessageCacheConversation_eraseAt(conversation),
-		}
-		messageCacheEmit(worker, {kind = .Report, key = conversation.key, report = report})
+		messageCacheReportOne(worker, conversation)
 	}
+}
+
+@(private = "file")
+messageCacheReportOne :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+) {
+	conversation.reportDue = false
+	conversation.isReported = conversation.handle != nil
+	report := MessageCacheReport {
+		fileID       = conversation.header.fileID,
+		lastSequence = max(conversation.nextSequence, 1) - 1,
+		eraseAt      = MessageCacheConversation_eraseAt(conversation),
+		historyID    = conversation.cursor.historyID,
+		cursor       = conversation.cursor.changeID,
+		mark         = messageCacheCursorMark(conversation.cursor),
+	}
+	messageCacheEmit(worker, {kind = .Report, key = conversation.key, report = report})
+}
+
+// Closes the file of a conversation that the UI thread gave back, and frees it. What was queued is
+// in the file by now (MessageCacheWorker_pump). A delete that the disk did not take is still owed,
+// and its messages stay readable until it is written: such a conversation is kept, which is
+// tried again when it is wanted again (messageCacheReleaseOther).
+@(private = "file")
+messageCacheRelease :: proc(worker: ^MessageCacheWorker, conversation: ^MessageCacheConversation) {
+	if MessageCacheConversation_owes(conversation) {
+		messageCacheNoteWrite(worker, MessageCacheConversation_flush(conversation))
+		if MessageCacheConversation_owes(conversation) {
+			return
+		}
+	}
+	if conversation.reportDue {
+		messageCacheReportOne(worker, conversation)
+	}
+	if conversation.cursorRefused {
+		messageCacheEmit(worker, {kind = .CursorRefused, key = conversation.key})
+	}
+	for candidate, index in worker.conversations {
+		if candidate == conversation {
+			unordered_remove(&worker.conversations, index)
+			break
+		}
+	}
+	MessageCacheConversation_reset(conversation)
+	delete(conversation.path)
+	free(conversation)
+}
+
+// Before the file of conversation is read: false when one that was given back still has it.
+@(private = "file")
+messageCacheReleaseOther :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+) -> bool {
+	for other in worker.conversations {
+		if other != conversation && other.path == conversation.path {
+			messageCacheRelease(worker, other)
+			break
+		}
+	}
+	for other in worker.conversations {
+		if other != conversation && other.path == conversation.path {
+			return false
+		}
+	}
+	return true
 }
 
 @(private = "file")
@@ -1007,6 +1136,7 @@ messageCacheDeleteServer :: proc(worker: ^MessageCacheWorker, fingerprint: strin
 			conversation.damage = {}
 			conversation.reportDue = true
 			conversation.deletions += 1
+			conversation.losses += 1
 		}
 	}
 	entries, readErr := os.read_all_directory_by_path(directory, context.allocator)

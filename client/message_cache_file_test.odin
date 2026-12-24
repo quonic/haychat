@@ -1037,6 +1037,70 @@ testMessageCacheFileFailedWrites :: proc(t: ^testing.T) {
 	messageCacheTestExpect(t, &test, 5, 6)
 }
 
+// The cursor is a record behind what it covers. It is kept when the file is written anew, it is not
+// written when something before it was not, and it does not count when something before it is gone,
+// also when that left no trace but its number.
+@(test)
+testMessageCacheFileCursor :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_cursor")
+	defer messageCacheTestDeinit(&test)
+	conversation := &test.conversation
+	defer fileWriteTestHook = nil
+	move :: proc(test: ^MessageCacheTest, changeID: int, losses: u64) -> bool {
+		change := MessageCacheCursorChange{{historyID = {0 = 7}, changeID = changeID}, losses}
+		taken, err := MessageCacheConversation_moveCursor(
+			&test.conversation,
+			change,
+			test.storageKey,
+		)
+		assert(err == nil, "expected the cursor queued or refused")
+		return taken
+	}
+	messageCacheTestPut(&test, 1, 3)
+	testing.expect(t, move(&test, 30, 0))
+	testing.expect_value(t, MessageCacheConversation_flush(conversation), nil)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	testing.expect(t, MessageCacheConversation_rewrite(conversation, test.storageKey))
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+
+	// A message and its cursor in one append that fails.
+	fileWriteTestHook = failFlushAt
+	failingFlushes, failingFlushAt = 0, 1
+	message := messageCacheTestMessage(&test, 4)
+	assert(MessageCacheConversation_put(conversation, message, test.storageKey) == nil)
+	losses := conversation.losses
+	testing.expect(t, move(&test, 40, losses))
+	testing.expect(t, MessageCacheConversation_flush(conversation) != nil, "expected an error")
+	fileWriteTestHook = nil
+	testing.expect(t, conversation.cursorRefused)
+	testing.expect_value(t, conversation.losses, losses + 1)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	testing.expect(t, !move(&test, 40, losses), "it does not know of the loss")
+
+	messageCacheTestPut(&test, 4, 5)
+	testing.expect(t, move(&test, 50, losses + 1))
+	testing.expect_value(t, MessageCacheConversation_flush(conversation), nil)
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.cursor.changeID, 50)
+	// Message 4 is cut out, to the byte: the numbers of the records jump.
+	data := messageCacheTestRead(&test)
+	offsets := messageCacheTestOffsets(data)
+	testing.expect_value(t, len(offsets), 8)
+	cut := slice.concatenate(
+		[][]u8{data[:offsets[4]], data[offsets[5]:]},
+		context.temp_allocator,
+	)
+	messageCacheTestClose(&test)
+	messageCacheTestWrite(&test, cut)
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	messageCacheTestExpect(t, &test, 4, 4, .Missing)
+	messageCacheTestExpect(t, &test, 5, 5)
+}
+
 // What did not read may be what somebody deletes: their delete takes the copies of the damaged
 // parts, also when the file does not know the message. Nobody else's word does.
 @(test)

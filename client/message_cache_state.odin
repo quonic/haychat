@@ -1176,7 +1176,7 @@ State_pollMessageCache :: proc(state: ^State) -> (changed: bool) {
 			event.usage = nil
 			cache.usageLoaded = true
 			changed = true
-		case .Stats:
+		case .Stats, .CursorRefused:
 		case .KeyStoreFailed:
 			State_setChatStatus(
 				state,

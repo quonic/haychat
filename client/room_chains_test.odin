@@ -2227,7 +2227,7 @@ testKeyStoreKeepsRoomChains :: proc(t: ^testing.T) {
 	data, ok := keyStoreEncode(store)
 	assert(ok, "expected the store to encode")
 	defer delete(data)
-	assert(strings.contains(string(data), `"format": 7`), "expected format 7")
+	assert(strings.contains(string(data), `"format": 8`), "expected format 8")
 	parsed := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&parsed)
 	got, found := KeyStore_roomChain(&parsed, 5, 3, 2, chain.chainID)
@@ -2322,7 +2322,7 @@ testKeyStoreKeepsCacheFiles :: proc(t: ^testing.T) {
 	}
 	older, _ := strings.replace(
 		string(data),
-		`"format": 7`,
+		`"format": 8`,
 		`"format": 5`,
 		1,
 		context.temp_allocator,

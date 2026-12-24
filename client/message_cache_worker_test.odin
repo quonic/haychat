@@ -407,8 +407,11 @@ testMessageCacheWorkerSaysOnceThatItCannotWrite :: proc(t: ^testing.T) {
 	cacheWorkerTestDiskIsFull = true
 	put(&test, conversation, 1)
 	testing.expect_value(t, failures(test.worker), 1)
+	// No cursor may say that the file has it (MessageCacheCursorChange).
+	testing.expect_value(t, conversation.losses, 1)
 	put(&test, conversation, 2)
 	testing.expect_value(t, failures(test.worker), 0)
+	testing.expect_value(t, conversation.losses, 2)
 	testing.expect(t, conversation.state == .Ready, "expected the conversation still usable")
 	result, _ := MessageCacheConversation_lookup(conversation, messageCacheTestRef(1), 1001, false)
 	testing.expect_value(t, result, MessageCacheLookup.Missing)
@@ -430,8 +433,11 @@ testMessageCacheWorkerSaysOnceThatItCannotWrite :: proc(t: ^testing.T) {
 	testing.expect_value(t, failures(test.worker), 0)
 	testing.expect_value(t, MessageCacheIndex_counts(conversation.index).erased, 1)
 	testing.expect(t, MessageCacheConversation_owes(conversation), "expected its record owed")
-	cacheWorkerTestDiskIsFull = false
 	other := cacheWorkerTestConversation(&test, cacheWorkerTestFingerprint("d"))
+	MessageCacheWorker_remove(test.worker, other, remove)
+	testing.expect_value(t, failures(test.worker), 0)
+	testing.expect_value(t, other.losses, 1)
+	cacheWorkerTestDiskIsFull = false
 	put(&test, other, 4)
 	MessageCacheWorker_requestStats(test.worker, other)
 	MessageCacheWorker_pump(test.worker, false)
