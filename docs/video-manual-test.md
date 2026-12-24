@@ -635,7 +635,7 @@ divided by the frame rate. The last column is the most the relay must keep: ever
 - **A 4K screen at 50 Mbit/s starts with a keyframe of 1.68 MB, over the 1 MiB a frame may have**
   (`common.VIDEO_FRAME_MAX_BYTES`), so the sender drops it, and at 30 fps every later one too. The
   last two rows leave them out of the cache needed. That is a fault of its own, which a larger
-  cache does not change.
+  cache does not change (#351, below).
 
 **Repairs with these keyframes** (`client.testVideoRepairAtHighBitrates` with
 `HAYCHAT_VIDEO_REPAIR_TABLE=1`: 60 s, the largest keyframe of each row above, at 50 Mbit/s the
@@ -686,6 +686,62 @@ instructions instead of 791.8 (0.05 % more), and its median of 40 runs in turn w
 523,000 resealed datagrams a second against 520,000, at a load average of 121. A stream at the
 default bitrates has one cache as before, and a viewer 256 bytes less until it first asks for a
 repair.
+
+### 2026-12-24, frames that are too large (#351)
+
+The same machine and versions, on main e88b136a. A frame may be 1 MiB (1.05 MB), and 18 bytes less
+in an encrypted room. The rate control plans averages, not single frames, so a very detailed screen
+starts with a larger one at any bitrate, and one that changes completely makes another.
+
+**The first keyframe of a screen full of small text, before:** 1.39, 2.12 and 3.80 MB for 3840x2160
+at 3, 16 and 50 Mbit/s; 0.62, 1.02 and 1.62 MB for 2560x1440 at 3, 8 and 20 Mbit/s. libvpx's limit for
+keyframes (`rc_max_intra_bitrate_pct`) left it at 3.80 MB. What helps is a coarser quantizer:
+
+| First keyframe, MB, at quantizer | 8 | 16 | 24 | 32 | 40 | 46 | 52 | 60 | 63 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Text, 3840x2160 | 5.65 | 4.78 | 4.22 | 3.44 | 2.66 | 2.01 | 1.39 | 0.70 | 0.46 |
+| Noise, 3840x2160 | 9.25 | 7.87 | 6.98 | 5.76 | 4.45 | 3.41 | 2.38 | 0.99 | 0.39 |
+| Text, 2560x1440 | 2.47 | 2.09 | 1.85 | 1.50 | 1.16 | 0.87 | 0.60 | 0.30 | 0.19 |
+
+An ordinary frame stops at 52, so for 3840x2160 that was not enough. The wrapper now encodes a
+picture again, at 52, 60 or 63.
+
+**Live** (`HAYCHAT_VIDEO_MEASURE_STAGES=7 HAYCHAT_VIDEO_MEASURE_SECONDS=12 ./dev.sh live --measure`):
+the synthetic 3840x2160 screen at 50 Mbit/s to one viewer that watches from the start. Before, 11 s
+of the same with main fe185bbf. The load average was 107 to 150 of 48 threads, which is what holds
+the frame rates down; frames a second at 60 fps say nothing here.
+
+| Screen | Room | Before | Now: first picture | Decoded | Keyframes | Encoded again |
+| --- | --- | --- | --- | --- | --- | --- |
+| 30 fps | Plaintext | No picture, up to 45 Mbit/s sent | 1.1 s | 28.2 fps | 1 of 348 | 1 |
+| 60 fps | Plaintext | No picture, up to 34 Mbit/s sent | 1.2 s | 25.9 fps | 1 of 307 | 1 |
+| 30 fps | Encrypted | No picture, 130 of 130 frames keyframes | 1.1 s | 18.7 fps | 1 of 232 | 1 |
+
+**What it costs** (`HAYCHAT_VIDEO_FRAME_LIMIT=1 odin test client/vpx -o:speed
+-define:ODIN_TEST_NAMES=vpx.testMeasureFrameLimit`, libvpx 1.17.0, the wrapper from before and the new
+one side by side, load average 63 to 68): the first picture, then two seconds in which every picture
+is a new one, the worst there is. Target 50 Mbit/s.
+
+| Screen | Picture | First frame: before | Now | Mean encode after it: before | Now | Too large: before | Now | Encoded again |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 3840x2160, 60 fps | Text | 3.81 MB, 163 ms | 0.71 MB, 2 encodes, 252 ms | 86 ms | 67 ms | 120 of 120 | 0 | 0 |
+| 3840x2160, 60 fps | Noise | 6.67 MB, 180 ms | 0.66 MB, 3 encodes, 266 ms | 128 ms | 85 ms | 120 of 120 | 0 | 0 |
+| 3840x2160, 30 fps | Text | 3.81 MB, 158 ms | 0.71 MB, 2 encodes, 199 ms | 105 ms | 84 ms | 60 of 60 | 0 | 0 |
+| 3840x2160, 30 fps | Noise | 6.67 MB, 141 ms | 0.66 MB, 3 encodes, 284 ms | 140 ms | 106 ms | 60 of 60 | 0 | 0 |
+| 2560x1440, 60 fps | Text | 2.21 MB, 53 ms | 0.62 MB, 2 encodes, 77 ms | 49 ms | 38 ms | 0 | 0 | 0 |
+| 2560x1440, 60 fps | Noise | 3.81 MB, 102 ms | 0.60 MB, 2 encodes, 118 ms | 61 ms | 51 ms | 120 of 120 | 0 | 0 |
+| 1920x1080, 60 fps | Text | 1.46 MB, 36 ms | 0.35 MB, 2 encodes, 44 ms | 32 ms | 23 ms | 0 | 0 | 0 |
+| 1920x1080, 60 fps | Noise | 2.46 MB, 69 ms | 0.68 MB, 2 encodes, 91 ms | 38 ms | 32 ms | 1 of 120 | 0 | 0 |
+
+- A screen that changes all the time costs less than before, since coarse frames are quicker to
+  encode, and nothing of it was encoded again in these runs. At 20 fps, where the rate control has
+  more room for each frame, it is one picture in 40 (`testChangingNoiseIsRarelyEncodedAgain`).
+- In between are screens that stand still and then change completely: about one encode more for each
+  change. A new page of text every 0.7 s made it 2 in four seconds at 30 fps and 5 in three seconds
+  at 60 fps, never more than 2 in one second.
+- Whatever the picture, it is at most three encodes more in half a second: a tenth more at 60 fps.
+- A page that stays sharpens within about two seconds. Letting it do so at once, as soon as the rate
+  control has room, made the very next frame too large again, and the page blinked.
 
 ### What the numbers say about the defaults
 
