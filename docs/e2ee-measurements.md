@@ -18,6 +18,7 @@ use today is envelope version 3: [F0](#f0-envelope-v3).
 | `dev/e2ee-measure.sh` | Live: reconnects, direct messages, an encrypted Full history room, encrypted voice, database sizes (see [testing-harness.md](testing-harness.md#e2ee-measurements)) | `./dev.sh live --e2ee-measure` |
 | `dev/e2ee-signin-measure.sh` | Live: the bytes of a sign-in with 100 and 1000 pinned contacts, against the same sign-in with none (#259) | The same command runs it last; alone: `HAYCHAT_E2EE_MEASURE_ONLY=sign-in ./dev.sh live --e2ee-measure` |
 | `client.testMessageCacheBench` | The message cache (#85) with 1000, 10,000 and 100,000 messages in one room: reading the file, a page from it and the same page without it, an append, writing the file anew. Set `TMPDIR` to a directory on a real disk, or the fsyncs cost nothing | `HAYCHAT_CRYPTO_BENCH=1 TMPDIR=/var/tmp odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testMessageCacheBench` |
+| `client.testKeyBackupMessagesBench` | The same messages in a key backup (#85, F1b): export, opening, restoring, "Only add the messages this computer lacks", and the memory for them | As above with `-define:ODIN_TEST_NAMES=client.testKeyBackupMessagesBench` |
 | `dev/message-cache-measure.sh` | Live: starting the client and showing a room's first page with 0, 60 and 100,000 cached messages (#85) | The same command as `dev/e2ee-measure.sh`; alone: `HAYCHAT_E2EE_MEASURE_ONLY=message-cache ./dev.sh live --e2ee-measure` |
 
 The bench tests print Markdown table rows prefixed `[crypto-bench]` or `[keystore-bench]`; they
@@ -834,8 +835,8 @@ encrypted room, messages of 68 characters.
 ### Starting the client
 
 `dev/message-cache-measure.sh` in a throwaway pod, with protocol 47: the same account and room with
-three copies of the profile, 15 starts each, in turn. The room's newest page has 50 messages. Milliseconds from the
-start of the process, median / largest; memory is the process's peak.
+three copies of the profile, 15 starts each, in turn. The room's newest page has 50 messages.
+Milliseconds from the start of the process, median / largest; memory is the process's peak.
 
 | Messages in the room's file | Signed in | First page shown | File read | Peak memory, KiB |
 | --- | --- | --- | --- | --- |
@@ -852,3 +853,24 @@ start of the process, median / largest; memory is the process's peak.
   saved, #298.) A conversation with 10,000 cached messages opens within 50 ms: met, its file
   takes 15 ms to read, and the page does not wait for it.
 - **Not measured on Windows.**
+
+### Messages in a key backup
+
+`client.testKeyBackupMessagesBench`, built `-o:speed`, on btrfs over LUKS, with protocol 50, branch
+`feat/key-backup-messages`, 2026-12-24 (load average about 130). The same messages in one encrypted
+room. Deriving the key from the passphrase (0.1 s) comes on top once for each export and opening.
+
+| Messages | Backup MB | Export ms | Open ms | Restore ms | Only add ms | Again ms | Only add, memory MB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1000 | 0.6 | 16 | 1 | 24 | 201 | 33 | 9.6 |
+| 10 000 | 5.7 | 28 | 14 | 38 | 1208 | 80 | 14.9 |
+| 100 000 | 56.7 | 126 | 52 | 144 | 10 451 | 532 | 120.1 |
+
+- All of it runs on the job's own thread. **Export**, **Open** (the backup read through once, before
+  the confirmation) and **Restore** (over another account, or into a new profile) copy sealed
+  records in pieces of 64 KiB. The process did not grow by a measurable amount for them.
+- **Only add** opens every message that is lacking, about 0.1 ms each, nearly all of it for the
+  sender's signature. **Again** is the same when nothing is lacking. The page shows how far it is
+  and has a Stop button.
+- Its memory is the index of both files, the backup's and this computer's (44 MB each with 100,000
+  messages), and the list of what is lacking. The messages themselves are in memory 1 MB at a time.

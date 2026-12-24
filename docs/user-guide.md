@@ -209,7 +209,8 @@ pinned for that address is refused, because it may not lead to the real server. 
 server where you already have an account only says so. The buttons are grey for half a second when
 the question appears, so that a double click in the browser does not answer it, and again when
 the HayChat window gets the keyboard. The same goes for other questions that appear by themselves,
-such as the one about a server's changed key.
+such as the one about a server's changed key, and what the page asks before it restores a key
+backup.
 
 ## Rooms, Direct Messages and Unread Counts
 
@@ -864,13 +865,16 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **What is in it.** Your identity and encryption keys, your display names, your list of
   servers with each server's key, and for every server the people whose keys you pinned, whom
   you verified, which conversations are encrypted, and the state of your encrypted rooms' member
-  lists. No messages and no files: those are on the servers, and the restored keys open them. The
-  [messages kept on this device](#messages-kept-on-this-device) are not in it either, and no
-  voice, video or volume settings: those go in a
+  lists. Also the [messages kept on this device](#messages-kept-on-this-device), unless you untick
+  **Include my messages**, which shows how large they are. They make the file larger, and on a new
+  computer you have them without asking the servers. Not in it: files that were sent with messages,
+  which stay on the servers, and voice, video or volume settings, which go in a
   [settings file](#exporting-and-importing-settings).
+- **Messages in a backup stay as they were that day.** If somebody deletes a message later, it is
+  still in the backup file. Whoever has the file and its passphrase can read it.
 - **When to make a new one.** Your keys do not change, so an old backup still gives you your
   account and your old messages back. Make a new one after you joined a server or verified
-  someone, so a restore knows them too.
+  someone, so a restore knows them too, and now and then for the messages.
 - **Restore only a backup you made yourself.** Whoever made the file holds the same keys. If
   someone gives you "their" backup, or one they made for you, they can sign in as that account,
   read what is sent to it and write in its name, and the file decides which servers HayChat
@@ -880,16 +884,30 @@ you have no backup, nobody can give the account back, not even the server's admi
   backup holds and the address of every server it will connect to; nothing has changed yet. If
   they are yours, tick **I made this backup myself** and click **Restore the backup**. You are
   signed in to the same servers as the same account, the people you verified are still verified,
-  and your contacts notice nothing.
+  and your contacts notice nothing. The backup's messages are there too. Pictures in direct
+  messages wait for a click until you have written to that person from this computer. While HayChat
+  writes the messages, stay on the page: the account changes only when they are written. If you
+  leave the page or close Settings before, nothing is restored and nothing has changed.
 - **Restore over an account.** Settings → Keys → **Restore a backup** replaces the account this
   copy of HayChat has now. The same page then first shows which accounts are lost that way, with
   their servers, and offers **Export the current keys first**. **Replace the account** works only
   once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
   no account is lost, but people you verified and servers you added since the backup are forgotten
   (tick **I accept that what changed since then is forgotten**, then **Restore the backup**).
-  The [messages kept on this device](#messages-kept-on-this-device) belong to the account: they
-  stay when the backup is of the same one, and are deleted with a replaced one, which the page
-  says.
+  The [messages kept on this device](#messages-kept-on-this-device) belong to the account: when the
+  backup is of the same one they stay, and the backup's are added to them. With a replaced account
+  they are deleted, which the page says.
+- **Only add the messages.** If the backup is of the account you are signed in with, the page also
+  offers **Only add the messages this computer lacks**. Your keys, your servers and the contacts you
+  have stay as they are here. People this computer has not met yet are looked up on the server, as
+  when you meet them in a conversation: they become contacts that you have not verified. Use it to
+  bring messages from another computer with the same account, or to get back what you deleted under
+  Settings → Storage. HayChat checks each message as if a server had sent it: against the contacts
+  and the member lists of rooms this computer knows. It leaves out what it cannot check, what was
+  deleted here, and rooms you are not in any more, and says how much that was, at the top of the
+  page. If you were not looking, it is there the next time you open Settings → Keys. So be
+  connected to the servers first. **Stop** keeps what was added until then, and doing it again goes
+  on from there. As always, you see a message in its conversation when the server lists it.
 - **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
   backup knows. People you met since are pinned on first contact again. If your encryption key
   changed after the backup (it does only when `config.json` lost it), your contacts see "<name>
@@ -905,6 +923,23 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **"The passphrase is wrong, or the backup file is damaged."** The two cannot be told apart.
   Check the keyboard layout and Caps Lock, then try another copy of the file. Nothing changed:
   your current account and settings are as they were.
+- **"A part of these messages is damaged."** The keys in the backup are fine, and every message that
+  can be read is used.
+- **"The backup file has changed since it was checked, and less of it can be read now."** HayChat
+  reads the messages twice: once before it asks you, and once when it restores them. Something cut,
+  damaged or replaced the file in between, for example a USB stick that is failing. Nothing was
+  restored. Copy the file somewhere else and choose the copy.
+- **"This profile's storage.key cannot be used."** The backup's messages are kept under this
+  computer's own [`storage.key`](client-configuration.md#message-cache), and a newer HayChat wrote
+  the one that is here, or it cannot be read. You can click **Restore without the messages**: you
+  get the account back, and HayChat keeps no encrypted messages on this computer for now. To add
+  them later, update HayChat if a newer one wrote the file, or make the file readable again. If you
+  cannot, move it away: HayChat makes a new one, and only messages it kept here under the old one are
+  lost. Then start HayChat again, open the same backup and choose **Only add the messages this
+  computer lacks**.
+- **"This backup was made by a newer version of HayChat."** Backups with messages have a new format,
+  also when the box was unticked. Update HayChat on the computer where you restore. Backups you made
+  earlier can still be restored.
 
 ### Encrypted Direct Messages
 
@@ -999,13 +1034,16 @@ conversations, in files on your computer. You do nothing for it, and there is no
     until you look at that place in the conversation again.
   - *The disk may keep old copies.* SSDs, file systems that never write in the same place (btrfs, or
     any with snapshots) and backups can still have the text that HayChat overwrote. HayChat cannot
-    reach those. Encrypting the disk protects them from somebody who takes it.
+    reach those. Encrypting the disk protects them from somebody who takes it. A
+    [key backup](#backing-up-your-keys) that you made before has the message too, sealed with your
+    passphrase.
 - **Leaving.** Leaving an encrypted room deletes its messages from this device at once; the
   second click says so. If someone removes you from a room, or the room is deleted, they are
   erased a week later. Removing a server from HayChat deletes everything kept for it.
 - **Settings → Storage** shows how much is kept for each server, also for servers no longer in
   your list, with **Delete messages from this device…**. The messages stay on the server, and are
   kept again when you open the conversations the next time.
+- **To another computer** they go with a [key backup](#backing-up-your-keys).
 - **If a file is damaged,** the messages in the damaged part are fetched from the server again, and
   the others are not touched. HayChat keeps the damaged part beside the file for a week, in case
   somebody can still make sense of it, and then deletes it
