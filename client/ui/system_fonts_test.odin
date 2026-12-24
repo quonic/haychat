@@ -222,7 +222,7 @@ FontsTest_settleBold :: proc(test: ^FontsTest, text: string) {
 	assert(false, "expected the text to have what fonts it can get")
 }
 
-@(private = "file")
+@(private)
 FontsTest_answer :: proc(test: ^FontsTest) {
 	start := time.tick_now()
 	for !updateSystemFonts(&test.ctx) {

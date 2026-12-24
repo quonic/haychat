@@ -1,6 +1,7 @@
 package ui
 
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import "../systemfont/testfont"
 import ttf "vendor:sdl3/ttf"
@@ -195,6 +196,86 @@ testWhatReachesOutHasRoom :: proc(t: ^testing.T) {
 			pictures[index] = FontsTest_pixels(&test, x, 0, 24, 40)
 		}
 		testing.expectf(t, slice.equal(pictures[0], pictures[1]), "%d: an emoji moved", ascent)
+	}
+}
+
+// A text is as high with the system's fonts as it was while they were looked for, so nothing moves
+// when they come. Two things need more room then: letters that reach out of a line, and the lines
+// of a text led by a font of the system that wants them further from each other. The message one
+// reads stays where it is.
+@(test)
+testRowsStayWhenFontsCome :: proc(t: ^testing.T) {
+	ttfTestAlone(t)
+	for ascent in ASCENTS {
+		test: FontsTest
+		Baseline_init(&test, ascent)
+		defer FontsTest_destroy(&test)
+		ctx := &test.ctx
+
+		// Of each text in one line, and between two others with the room that its font wants
+		// between lines taken off.
+		heightsOf :: proc(
+			t: ^testing.T,
+			test: ^FontsTest,
+		) -> (
+			heights: [len(MIXED)][2]f32,
+			missing: int,
+		) {
+			ctx := &test.ctx
+			beginFrame(ctx)
+			for str, index in MIXED {
+				lines := strings.concatenate({"a\n", str, " a a a a\na"}, context.temp_allocator)
+				one := textGet(ctx, 0, .Regular, str)
+				wrapped := textGet(ctx, 60, .Regular, lines, 0, .Message)
+				pieces := textPieces(ctx, wrapped.entry)
+				wanted := wrapped.entry.layout.lineSkip - lineHeight(ctx)
+				if wrapped.entry.leadFont == ctx.fonts[.Regular] {
+					testing.expect_value(t, wanted, 0)
+				}
+				wanted *= f32(pieces[len(pieces) - 1].line)
+				heights[index] = {textHeight(ctx, one), textHeight(ctx, wrapped) - wanted}
+				missing += int(one.entry.missesFonts)
+			}
+			endFrame(ctx)
+			return
+		}
+		before, missing := heightsOf(t, &test)
+		testing.expect_value(t, missing, len(MIXED))
+		FontsTest_settle(&test, ..MIXED[:])
+		after: [len(MIXED)][2]f32
+		after, missing = heightsOf(t, &test)
+		testing.expect_value(t, missing, 0)
+		testing.expect_value(t, after, before)
+
+		// Each other message has a letter that reaches below its line.
+		units: [40]TranscriptUnit
+		for &unit, index in units {
+			unit = {key = u64(index + 1), text = index % 2 == 0 && index < 20 ? "\u5e95" : "a"}
+			unit.color = WHITE
+		}
+		chat :: proc(test: ^FontsTest, units: []TranscriptUnit) -> (contentH: f32, view: [][4]u8) {
+			ctx := &test.ctx
+			beginFrame(ctx)
+			fillRect(ctx, {0, 0, 2000, 200}, {0, 0, 0, 255})
+			_ = transcript(ctx, ID(4), {0, 0, 300, 100}, units)
+			endFrame(ctx)
+			return scrollState(ctx, ID(4)).contentH, FontsTest_pixels(test, 0, 0, 200, 100)
+		}
+		_, _ = chat(&test, units[:])
+		scroll := scrollState(ctx, ID(4))
+		scroll.pendingDelta = lineHeight(ctx) * 25.5 - scroll.offset
+		height, view := chat(&test, units[:])
+		testing.expect(t, !scroll.stick && ctx.systemFonts.loader.waiting, "expected a look back")
+		for _ in 0 ..< 100 {
+			if !ctx.systemFonts.loader.waiting {
+				break
+			}
+			FontsTest_answer(&test)
+			_, _ = chat(&test, units[:])
+		}
+		higher, same := chat(&test, units[:])
+		testing.expectf(t, higher > height, "%d: expected more room, %v high", ascent, higher)
+		testing.expectf(t, slice.equal(view, same), "%d: what one reads moved", ascent)
 	}
 }
 
