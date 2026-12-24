@@ -63,17 +63,21 @@ VideoScreenOpener :: struct {
 
 // One local stream kind.
 VideoLocalStream :: struct {
-	kind:       common.VideoStreamKind,
+	kind:         common.VideoStreamKind,
 	// The user wants this kind shared; kept through a reconnect's re-join.
-	wanted:     bool,
-	status:     VideoLocalStatus,
-	sender:     ^VideoStreamSender,
-	opener:     ^VideoScreenOpener,
+	wanted:       bool,
+	status:       VideoLocalStatus,
+	sender:       ^VideoStreamSender,
+	opener:       ^VideoScreenOpener,
 	// The last ServerVideoBitrate for it.
-	hasBitrate: bool,
-	bitrate:    common.ServerVideoBitratePayload,
+	hasBitrate:   bool,
+	bitrate:      common.ServerVideoBitratePayload,
+	// The last ServerVideoDrops for this run: what the server's relay dropped of what this client
+	// sent, of this stream and before it knew the stream (protocol 44, #232).
+	streamDrops:  [common.VideoDropReason]int,
+	sessionDrops: [common.VideoDropReason]int,
 	// The harness's video-source spec (owned); empty uses the settings.
-	spec:       string,
+	spec:         string,
 }
 
 // What this client asks the server for of one remote stream.
@@ -428,6 +432,8 @@ State_videoCloseLocal :: proc(state: ^State, kind: common.VideoStreamKind) {
 	local.status = .Off
 	local.hasBitrate = false
 	local.bitrate = {}
+	local.streamDrops = {}
+	local.sessionDrops = {}
 	// The other kind may have the session's whole rate again.
 	State_videoApplyTargets(state)
 }
@@ -683,6 +689,27 @@ State_videoBitrate :: proc(
 	)
 	VideoSender_setPaused(&sender.sender, payload.paused)
 	local.status = .Live
+}
+
+// ServerVideoDrops: the relay's drop counts of this client's stream since it began. They are
+// totals, so the last message is the whole truth; one about an earlier run is ignored.
+State_videoDrops :: proc(state: ^State, serverID: int, payload: common.ServerVideoDropsPayload) {
+	if !State_videoSessionIs(state, serverID, payload.roomId) ||
+	   !common.videoStreamKindIsKnown(payload.kind) {
+		return
+	}
+	local := &state.video.local[payload.kind]
+	if local.sender == nil || local.sender.streamSessionID != payload.streamSessionId {
+		return
+	}
+	local.streamDrops = {}
+	for entry in payload.streamDrops {
+		local.streamDrops[entry.reason] = entry.count
+	}
+	local.sessionDrops = {}
+	for entry in payload.sessionDrops {
+		local.sessionDrops[entry.reason] = entry.count
+	}
 }
 
 // ServerVideoKeyframeRequest: a viewer needs a keyframe of kind.

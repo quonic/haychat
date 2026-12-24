@@ -829,6 +829,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_videoKeyframeRequested(state, event.serverID, event.roomID, event.videoKind)
 	case .VideoBitrateReceived:
 		State_videoBitrate(state, event.serverID, event.videoBitrate)
+	case .VideoDropsReceived:
+		State_videoDrops(state, event.serverID, event.videoDrops)
 	case .VideoSettingsChanged:
 		State_videoSettingsChanged(state, event.serverID, event.videoSettings)
 	case .VideoLoadReceived:

@@ -28,6 +28,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:sync"
+import "core:time"
 import "vendor:ENet"
 
 _ :: fmt
@@ -89,6 +90,7 @@ ClientVideoNetworkStats :: struct {
 	receiveDropped:     [ClientVideoReceiveDropReason]u64,
 	datagramsSent:      u64,
 	sendFailed:         u64,
+	nacksSent:          u64, // of datagramsSent, the VideoNacks
 }
 
 // Whether transport.video names a session made in the current transport session. Needs the lock.
@@ -154,13 +156,15 @@ ClientServerTransport_receiveVideoDatagram :: proc(
 		stats.receiveDropped[.WrongRoom] += 1
 		return
 	}
+	arrivedAtMS := videoMonotonicMS()
 	when HAYCHAT_TEST_FAULTS {
 		if videoFaultsDrop(&transport.videoFaults) {
 			stats.receiveDropped[.FaultDropped] += 1
 			return
 		}
+		arrivedAtMS += transport.videoFaults.delayMS
 	}
-	VideoReceiver_pushFragment(&transport.video.session.receiver, &fragment)
+	VideoReceiver_pushFragment(&transport.video.session.receiver, &fragment, arrivedAtMS)
 	stats.fragmentsDelivered += 1
 }
 
@@ -227,18 +231,77 @@ ClientServerTransport_sendVideoFragment :: proc(
 	return true
 }
 
+// Sends nack on channel 3 of session's transport while the binding is still this session's,
+// under the worker lock, and flushes it: a repair is worth its round trip only. It counts against
+// the session's packet and byte limits like a fragment, and is not sent when they are used up.
+// Receive thread.
+VideoSession_sendNack :: proc(session: ^VideoSession, nack: common.VideoNack) -> bool {
+	plaintext: [common.VIDEO_NACK_MAX_SIZE]u8
+	datagram: [common.VIDEO_NACK_DATAGRAM_MAX_SIZE]u8
+	plaintextLength, encodeOK := common.encodeVideoNack(nack, plaintext[:])
+	if !encodeOK {
+		return false
+	}
+	datagramLength := plaintextLength + common.VIDEO_DATAGRAM_OVERHEAD
+
+	ClientNetworkWorker_lock(session.worker)
+	defer ClientNetworkWorker_unlock(session.worker)
+	transport := session.transport
+	if !ClientServerTransport_videoBindingIsLive(transport) || transport.video.session != session {
+		return false
+	}
+	nowNS := time.tick_now()._nsec
+	packets, bytes := session.packetsPerSecond, session.bytesPerSecond
+	if VideoPacer_waitNS(&session.packetPacer, nowNS, packets, 1) > 0 ||
+	   VideoPacer_waitNS(&session.bytePacer, nowNS, bytes, datagramLength) > 0 {
+		return false
+	}
+	_ = VideoPacer_take(&session.packetPacer, nowNS, packets, 1)
+	_ = VideoPacer_take(&session.bytePacer, nowNS, bytes, datagramLength)
+	stats := &transport.videoStats
+	when HAYCHAT_TEST_FAULTS {
+		// A lossy network loses what asks for repairs as often as what it asks for.
+		if videoFaultsDrop(&transport.videoFaults) {
+			stats.datagramsSent += 1
+			stats.nacksSent += 1
+			return true
+		}
+	}
+	sealedLength, sealOK := common.sealVideoNackDatagram(
+		&transport.transport.videoSend,
+		transport.transport.sessionID,
+		plaintext[:plaintextLength],
+		datagram[:],
+	)
+	if !sealOK || !videoDatagramSendBridge(transport, datagram[:sealedLength]) {
+		stats.sendFailed += 1
+		return false
+	}
+	stats.datagramsSent += 1
+	stats.nacksSent += 1
+	ClientServerTransport_flushVideo(transport)
+	return true
+}
+
 // ── Test faults (HAYCHAT_TEST_FAULTS builds only) ─────────────────
 
 // HAYCHAT_TEST_VIDEO_LOSS=0.05 drops that share of the video datagrams the network worker
 // receives (after they opened), as a lossy network would; the harness's `video-loss FRACTION`
-// changes it at run time. HAYCHAT_TEST_VIDEO_SEED sets the generator's seed (default 1). Without
-// the define none of it is compiled and ClientVideoFaults is empty.
+// changes it at run time. HAYCHAT_TEST_VIDEO_SEED sets the generator's seed (default 1).
+// HAYCHAT_TEST_VIDEO_DELAY_MS=100 (`video-delay MS`) hands each on that much later: to the relay
+// and the receiver the same as a round trip that much longer, since a repair is only ever asked
+// for after its original should have arrived. Without the define none of it is compiled and
+// ClientVideoFaults is empty.
+VIDEO_FAULTS_DELAY_MAX_MS :: 2000
+
 when HAYCHAT_TEST_FAULTS {
 	ClientVideoFaults :: struct {
 		initialized: bool,
 		// Parts per million, atomic.
 		lossPPM:     u64,
 		random:      u64,
+		// Under the worker lock.
+		delayMS:     i64,
 	}
 
 	videoFaultsInit :: proc(faults: ^ClientVideoFaults) {
@@ -256,6 +319,15 @@ when HAYCHAT_TEST_FAULTS {
 				sync.atomic_store(&faults.lossPPM, u64(value * 1_000_000))
 			} else {
 				fmt.eprintfln("video faults: ignoring HAYCHAT_TEST_VIDEO_LOSS=%q", text)
+			}
+		}
+		text := os.get_env("HAYCHAT_TEST_VIDEO_DELAY_MS", context.temp_allocator)
+		if len(text) > 0 {
+			value, ok := strconv.parse_i64(text)
+			if ok && value >= 0 && value <= VIDEO_FAULTS_DELAY_MAX_MS {
+				faults.delayMS = value
+			} else {
+				fmt.eprintfln("video faults: ignoring HAYCHAT_TEST_VIDEO_DELAY_MS=%q", text)
 			}
 		}
 	}

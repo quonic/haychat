@@ -14,10 +14,13 @@ set -euo pipefail
 #                network thread (the relay), frames, bitrates, per-frame encode, convert and
 #                decode times, and capture-to-decode latency (p50, p95, max) read from the marks
 #   3. loss:     the camera and the 15 fps screen at 1 %, 5 % and 10 % of the viewer's video
-#                datagrams dropped (the faults build's video-loss): decoded frame rate, frames
-#                lost, keyframes, keyframe requests sent and heard by the sender, the layer, the
+#                datagrams dropped (the faults build's video-loss, which hits its NACKs too):
+#                decoded frame rate, frames lost, fragments lost, asked for and repaired,
+#                keyframes, keyframe requests sent and heard by the sender, the layer, the
 #                time spent waiting for a keyframe, the longest freeze, and the time back to the
-#                top layer once the loss stops
+#                top layer once the loss stops. The round trip on one host is near zero, which
+#                flatters repairs (#223), so the runs repeat with each of
+#                HAYCHAT_VIDEO_MEASURE_DELAYS (50 and 100 ms) added to it (video-delay)
 #   4. bitrate:  sent against target while an admin lowers the camera's and the screen's cap to
 #                half and back
 #   5. relay:    two senders with a camera and a 30 fps screen each and
@@ -37,7 +40,9 @@ set -euo pipefail
 # dev/live-proof.sh --measure runs it against its throwaway server (`./dev.sh live --measure`)
 # and passes the server's PID; it never runs in CI. It changes the server's video settings and
 # restores them, also after a failure. The raw samples stay in HAYCHAT_VIDEO_MEASURE_KEEP (a
-# directory) when it is set; HAYCHAT_VIDEO_MEASURE_SECONDS sets the measuring windows (20).
+# directory) when it is set; HAYCHAT_VIDEO_MEASURE_SECONDS sets the measuring windows (20) and
+# HAYCHAT_VIDEO_MEASURE_STAGES the stages to run ("1 2 3 4 5"; without 1, CPU is not relative to
+# idle).
 #
 # Usage: dev/video-measure.sh [HOST:PORT]   (default 127.0.0.1:12345)
 
@@ -46,6 +51,8 @@ server_address=${1:-127.0.0.1:12345}
 server_pid=${HAYCHAT_MEASURE_SERVER_PID:-}
 window_secs=${HAYCHAT_VIDEO_MEASURE_SECONDS:-20}
 relay_viewers=${HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS:-12}
+delays=${HAYCHAT_VIDEO_MEASURE_DELAYS-50 100}
+stages=" ${HAYCHAT_VIDEO_MEASURE_STAGES:-1 2 3 4 5} "
 keep_dir=${HAYCHAT_VIDEO_MEASURE_KEEP:-}
 command_timeout_secs=15
 smoke_label=measure
@@ -265,12 +272,19 @@ measure() {
 		"${user_id[a]}" "$viewers"
 }
 
-# loss_run LABEL KIND LOSS: B drops LOSS of its video datagrams for the window, then none.
+# wants_stage N: whether HAYCHAT_VIDEO_MEASURE_STAGES names it.
+wants_stage() {
+	[[ "$stages" == *" $1 "* ]]
+}
+
+# loss_run LABEL KIND LOSS DELAY_MS: B gets its video DELAY_MS later throughout, and drops LOSS
+# of the datagrams for the window, then none.
 loss_run() {
-	local label=$1 kind=$2 loss=$3 file astart heard deadline line recovered
-	file="$samples/loss-$kind-$loss.samples"
+	local label=$1 kind=$2 loss=$3 delay=$4 file astart heard deadline line recovered
+	file="$samples/loss-$kind-$loss-$delay.samples"
 	: >"$file"
 	quiet b video-sink "${user_id[a]}" "$kind" synthetic
+	quiet b video-delay "$delay"
 	sleep 3
 	astart=$(lines a)
 	quiet b video-loss "$loss"
@@ -292,7 +306,9 @@ loss_run() {
 		[[ "$line" =~ $recovered ]] && break
 		sleep 0.5
 	done
-	"${report[@]}" loss "$samples" "$label" "$loss" "$file" "${user_id[a]}" "$kind" "$heard"
+	quiet b video-delay 0
+	"${report[@]}" loss "$samples" "$label" "$loss" "$file" "${user_id[a]}" "$kind" "$heard" \
+		"$delay"
 }
 
 # bitrate_run LABEL KIND KEY FULL HALF: B watches; A's cap goes to HALF and back to FULL.
@@ -368,113 +384,127 @@ for client in a b c d; do
 done
 
 # ── 1. idle ─────────────────────────────────────────────────────────
-echo "==> [measure] 1. idle in voice, nothing streaming (${window_secs} s)"
-sleep 3
-snapshot idle.before a b c d
-sleep "$window_secs"
-snapshot idle.after a b c d
-"${report[@]}" idle "$samples" idle.before idle.after a b c d server
+if wants_stage 1; then
+	echo "==> [measure] 1. idle in voice, nothing streaming (${window_secs} s)"
+	sleep 3
+	snapshot idle.before a b c d
+	sleep "$window_secs"
+	snapshot idle.after a b c d
+	"${report[@]}" idle "$samples" idle.before idle.after a b c d server
+fi
 
 # ── 2. streams ──────────────────────────────────────────────────────
-echo "==> [measure] 2. streams (${window_secs} s windows after 5 s to settle)"
-# Cameras arrive at Low without asking: C and D stay off until the three-viewer case.
-start_stream camera synthetic:camera:1280x720@30
-unwatch camera c d
-watch camera b
-measure "camera 1280x720@30, 1 viewer" camera b
-watch camera c d
-measure "camera 1280x720@30, 3 viewers" camera b c d
-stop_stream camera
+if wants_stage 2; then
+	echo "==> [measure] 2. streams (${window_secs} s windows after 5 s to settle)"
+	# Cameras arrive at Low without asking: C and D stay off until the three-viewer case.
+	start_stream camera synthetic:camera:1280x720@30
+	unwatch camera c d
+	watch camera b
+	measure "camera 1280x720@30, 1 viewer" camera b
+	watch camera c d
+	measure "camera 1280x720@30, 3 viewers" camera b c d
+	stop_stream camera
 
-start_stream screen synthetic:screen:1920x1080@15
-watch screen b
-measure "screen 1920x1080@15, 1 viewer" screen b
-stop_stream screen
-start_stream screen synthetic:screen:1920x1080@30
-watch screen b
-measure "screen 1920x1080@30, 1 viewer" screen b
-stop_stream screen
+	start_stream screen synthetic:screen:1920x1080@15
+	watch screen b
+	measure "screen 1920x1080@15, 1 viewer" screen b
+	stop_stream screen
+	start_stream screen synthetic:screen:1920x1080@30
+	watch screen b
+	measure "screen 1920x1080@30, 1 viewer" screen b
+	stop_stream screen
+fi
 
 # ── 3. loss ─────────────────────────────────────────────────────────
-echo "==> [measure] 3. loss at B (${window_secs} s each, then up to 45 s to recover)"
-start_stream camera synthetic:camera:1280x720@30
-unwatch camera c d
-watch camera b
-for loss in 0.01 0.05 0.10; do
-	loss_run "camera 1280x720@30" camera "$loss"
-done
-stop_stream camera
-start_stream screen synthetic:screen:1920x1080@15
-watch screen b
-for loss in 0.01 0.05 0.10; do
-	loss_run "screen 1920x1080@15" screen "$loss"
-done
-stop_stream screen
+if wants_stage 3; then
+	echo "==> [measure] 3. loss at B (${window_secs} s each, then up to 45 s to recover)"
+	start_stream camera synthetic:camera:1280x720@30
+	unwatch camera c d
+	watch camera b
+	for delay in 0 $delays; do
+		for loss in 0.01 0.05 0.10; do
+			loss_run "camera 1280x720@30" camera "$loss" "$delay"
+		done
+	done
+	stop_stream camera
+	start_stream screen synthetic:screen:1920x1080@15
+	watch screen b
+	for delay in 0 $delays; do
+		for loss in 0.01 0.05 0.10; do
+			loss_run "screen 1920x1080@15" screen "$loss" "$delay"
+		done
+	done
+	stop_stream screen
+fi
 
 # ── 4. bitrate ──────────────────────────────────────────────────────
-echo "==> [measure] 4. bitrate: the cap at half and back (15 s per phase)"
-camera_kbps=$(json_number "$(json_object "$initial_settings" camera)" maxKbps)
-screen_kbps=$(json_number "$(json_object "$initial_settings" screen)" maxKbps)
-start_stream camera synthetic:camera:1280x720@30
-unwatch camera c d
-watch camera b
-bitrate_run "camera 1280x720@30" camera camera-kbps "$camera_kbps" "$((camera_kbps / 2))"
-stop_stream camera
-start_stream screen synthetic:screen:1920x1080@30
-watch screen b
-bitrate_run "screen 1920x1080@30" screen screen-kbps "$screen_kbps" "$((screen_kbps / 2))"
-stop_stream screen
+if wants_stage 4; then
+	echo "==> [measure] 4. bitrate: the cap at half and back (15 s per phase)"
+	camera_kbps=$(json_number "$(json_object "$initial_settings" camera)" maxKbps)
+	screen_kbps=$(json_number "$(json_object "$initial_settings" screen)" maxKbps)
+	start_stream camera synthetic:camera:1280x720@30
+	unwatch camera c d
+	watch camera b
+	bitrate_run "camera 1280x720@30" camera camera-kbps "$camera_kbps" "$((camera_kbps / 2))"
+	stop_stream camera
+	start_stream screen synthetic:screen:1920x1080@30
+	watch screen b
+	bitrate_run "screen 1920x1080@30" screen screen-kbps "$screen_kbps" "$((screen_kbps / 2))"
+	stop_stream screen
+fi
 
 # ── 5. relay ────────────────────────────────────────────────────────
-echo "==> [measure] 5. relay: 2 senders x (camera + 30 fps screen) to $relay_viewers viewers"
-quiet c voice-leave
-quiet d voice-leave
-client_bin=$nolib_client_bin
-relay_list=()
-for index in $(seq 1 "$relay_viewers"); do
-	start_client "v$index" "measure-v$index-$run_tag"
-	relay_list+=("v$index")
-done
-client_bin=$plain_client_bin
-for viewer in "${relay_list[@]}"; do
-	connect "$viewer"
-	join "$viewer"
-done
-start_stream camera synthetic:camera:1280x720@30
-start_stream screen synthetic:screen:1920x1080@30
-# B shares as well: the faults build with no loss.
-for kind in camera screen; do
-	size=1920x1080
-	[[ "$kind" == camera ]] && size=1280x720
-	quiet b video-source "$kind" "synthetic:$kind:$size@30"
-	start=$(lines b)
-	quiet b video-start "$kind"
-	wait_for_match b "^\\{\"event\":\"video_bitrate\",.*\"kind\":\"$kind\"," "$start" \
-		>/dev/null || fail "B's $kind never got a target"
-done
-quiet a video-unwatch "${user_id[b]}" camera
-quiet b video-unwatch "${user_id[a]}" camera
-for viewer in "${relay_list[@]}"; do
-	for sender in a b; do
-		quiet "$viewer" video-watch "${user_id[$sender]}" camera full
-		quiet "$viewer" video-watch "${user_id[$sender]}" screen full
+if wants_stage 5; then
+	echo "==> [measure] 5. relay: 2 senders x (camera + 30 fps screen) to $relay_viewers viewers"
+	quiet c voice-leave
+	quiet d voice-leave
+	client_bin=$nolib_client_bin
+	relay_list=()
+	for index in $(seq 1 "$relay_viewers"); do
+		start_client "v$index" "measure-v$index-$run_tag"
+		relay_list+=("v$index")
 	done
-done
-sleep 8
-snapshot relay.before a b "${relay_list[@]}"
-sleep "$window_secs"
-snapshot relay.after a b "${relay_list[@]}"
-"${report[@]}" relay "$samples" relay.before relay.after a,b "$(
-	IFS=,
-	echo "${relay_list[*]}"
-)"
-for viewer in "${relay_list[@]}"; do
-	stop_client "$viewer"
-done
-quiet a video-stop camera
-quiet a video-stop screen
-quiet b video-stop camera
-quiet b video-stop screen
+	client_bin=$plain_client_bin
+	for viewer in "${relay_list[@]}"; do
+		connect "$viewer"
+		join "$viewer"
+	done
+	start_stream camera synthetic:camera:1280x720@30
+	start_stream screen synthetic:screen:1920x1080@30
+	# B shares as well: the faults build with no loss.
+	for kind in camera screen; do
+		size=1920x1080
+		[[ "$kind" == camera ]] && size=1280x720
+		quiet b video-source "$kind" "synthetic:$kind:$size@30"
+		start=$(lines b)
+		quiet b video-start "$kind"
+		wait_for_match b "^\\{\"event\":\"video_bitrate\",.*\"kind\":\"$kind\"," "$start" \
+			>/dev/null || fail "B's $kind never got a target"
+	done
+	quiet a video-unwatch "${user_id[b]}" camera
+	quiet b video-unwatch "${user_id[a]}" camera
+	for viewer in "${relay_list[@]}"; do
+		for sender in a b; do
+			quiet "$viewer" video-watch "${user_id[$sender]}" camera full
+			quiet "$viewer" video-watch "${user_id[$sender]}" screen full
+		done
+	done
+	sleep 8
+	snapshot relay.before a b "${relay_list[@]}"
+	sleep "$window_secs"
+	snapshot relay.after a b "${relay_list[@]}"
+	"${report[@]}" relay "$samples" relay.before relay.after a,b "$(
+		IFS=,
+		echo "${relay_list[*]}"
+	)"
+	for viewer in "${relay_list[@]}"; do
+		stop_client "$viewer"
+	done
+	quiet a video-stop camera
+	quiet a video-stop screen
+	quiet b video-stop camera
+	quiet b video-stop screen
+fi
 
 echo
 echo "==> [measure] summary (CPU in % of one core)"
