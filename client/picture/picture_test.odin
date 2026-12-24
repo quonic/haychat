@@ -933,11 +933,96 @@ testWebPChunks :: proc(t: ^testing.T) {
 	_ = t
 }
 
+// ── How a picture is turned ──────────────────────────────────────
+
+// The rule in exif.odin, for what the sender's client reads from a file, what the receiver's
+// decoder reads from the cleaned one, and what planClean keeps: always the same turn.
+@(test)
+testEveryClientReadsTheSameTurn :: proc(t: ^testing.T) {
+	Case :: struct {
+		what:        string,
+		file:        []u8,
+		orientation: Orientation,
+	}
+	jpegFrame := segment(0xC0, {8, 0, 2, 0, 3, 1, 1, 0x11, 0})
+	jpeg :: proc(parts: ..[]u8) -> []u8 {
+		return join(JPEG_START, join(..parts), JPEG_SCAN, JPEG_END)
+	}
+	png :: proc(before, after: []u8) -> []u8 {
+		header := chunk("IHDR", {0, 0, 0, 3, 0, 0, 0, 2, 8, 0, 0, 0, 0})
+		pixels := chunk("IDAT", text("data"))
+		return join(PNG_SIGNATURE[:], header, before, pixels, after, chunk("IEND", nil))
+	}
+	exif :: proc(orientation: u8, type: u8 = EXIF_TYPE_SHORT) -> []u8 {
+		return chunk("eXIf", tiff(orientation, type))
+	}
+	webpExif :: proc(orientation: u8, type: u8 = EXIF_TYPE_SHORT) -> []u8 {
+		return webpChunk("EXIF", tiff(orientation, type))
+	}
+	// 3 x 2 pixels, in the canvas and in the picture.
+	extended := webpChunk("VP8X", {0, 0, 0, 0, 2, 0, 0, 1, 0, 0})
+	still := webpChunk("VP8 ", text("abc\x9d\x01\x2a\x03\x00\x02\x00picture"))
+	for c in ([]Case {
+			{"a JPEG", jpeg(jpegFrame), 1},
+			{"a JPEG with 6", jpeg(exifSegment(6), jpegFrame), 6},
+			{"a LONG entry in a JPEG", jpeg(exifSegment(6, type = 4), jpegFrame), 1},
+			{"9 in a JPEG", jpeg(exifSegment(9), jpegFrame), 1},
+			{"1, then 5 in a JPEG", jpeg(exifSegment(1), exifSegment(5), jpegFrame), 5},
+			{"5, then 3 in a JPEG", jpeg(exifSegment(5), exifSegment(3), jpegFrame), 5},
+			{"EXIF behind a JPEG's frame", jpeg(jpegFrame, exifSegment(8)), 8},
+			{"EXIF between two scans", jpeg(jpegFrame, JPEG_SCAN, exifSegment(8)), 1},
+			{"EXIF behind a JPEG", join(jpeg(jpegFrame), exifSegment(8)), 1},
+			{"a PNG", png(nil, nil), 1},
+			{"a PNG with 6", png(exif(6), nil), 6},
+			{"a LONG entry in a PNG", png(exif(6, type = 4), nil), 1},
+			{"eXIf behind the pixels", png(nil, exif(7)), 1},
+			{"1 before and 7 behind them", png(exif(1), exif(7)), 1},
+			{"1, then 5 in a PNG", png(join(exif(1), exif(5), exif(3)), nil), 5},
+			{"3 before and 7 behind them", png(exif(3), exif(7)), 3},
+			{"eXIf behind the PNG", join(png(nil, nil), exif(7)), 1},
+			{"a WebP", webpWith(extended, still), 1},
+			{"EXIF at a WebP's end", webpWith(extended, still, webpExif(5)), 5},
+			{"EXIF before the picture", webpWith(extended, webpExif(5), still), 5},
+			{"1, then 5 in a WebP", webpWith(extended, still, webpExif(1), webpExif(5)), 5},
+			{"a LONG entry in a WebP", webpWith(extended, still, webpExif(5, type = 4)), 1},
+			{"EXIF in a simple WebP", webpWith(still, webpExif(5)), 1},
+			{"EXIF behind a WebP", join(webpWith(extended, still), webpExif(5)), 1},
+		}) {
+		out, _, error := cleaned(c.file)
+		assert(error == .None, fmt.tprintf("expected %s to be cleaned, got %v", c.what, error))
+		for file in ([][]u8{c.file, out}) {
+			header, ok := readHeader(file)
+			assert(
+				ok && header.orientation == c.orientation,
+				fmt.tprintf("expected the turn %d for %s, got %v", c.orientation, c.what, header),
+			)
+			width, height := Header_shownSize(header)
+			wide := !Orientation_swapsSides(c.orientation)
+			assert(
+				width == (wide ? 3 : 2) && height == (wide ? 2 : 3),
+				fmt.tprintf("unexpected size of %s: %d x %d", c.what, width, height),
+			)
+		}
+	}
+	// What follows damage does not count, and does not make the picture unreadable.
+	damaged := png(join({0xFF, 0xFF, 0xFF, 0xFF}, text("tEXt"), exif(7)), nil)
+	header, ok := readHeader(damaged)
+	assert(ok && header.orientation == 1, fmt.tprintf("expected no turn, got %v", header))
+	for fixture in fixtures() {
+		header, ok = readHeader(fixture.file)
+		assert(
+			ok && header.orientation == Orientation(max(1, fixture.orientation)),
+			fmt.tprintf("expected the turn %d in %s", fixture.orientation, fixture.name),
+		)
+	}
+	_ = t
+}
+
 // ── Mutations ────────────────────────────────────────────────────
 
 // Files changed at random must never lead outside the file (a failed bounds check would end the
-// client) or give a plan that is wrong; cleaned checks every plan. The seeds are fixed, so a
-// failure comes back.
+// client) or give a plan that is wrong; cleaned checks every plan. Nor may a file change its size or
+// its turn by being cleaned. The seeds are fixed, so a failure comes back.
 @(private = "file")
 mutate :: proc(format: Format, seed: u64) {
 	ROUNDS :: 6000
@@ -991,9 +1076,20 @@ mutate :: proc(format: Format, seed: u64) {
 			rounds += 1
 			if error == .None {
 				accepted += 1
+				before, beforeOK := readHeader(file[:])
+				after, afterOK := readHeader(out)
 				assert(
-					formatOf(out) == formatOf(file[:]),
-					fmt.tprintf("%s, round %d: the format changed", fixture.name, round),
+					after.format == before.format &&
+					afterOK == beforeOK &&
+					(!afterOK || (after.width == before.width && after.height == before.height)) &&
+					(!afterOK || after.orientation == before.orientation),
+					fmt.tprintf(
+						"%s, round %d: %v became %v",
+						fixture.name,
+						round,
+						before,
+						after,
+					),
 				)
 			}
 			free_all(context.temp_allocator)

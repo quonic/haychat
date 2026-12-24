@@ -572,6 +572,7 @@ cmd_client() {
 				printf "{\"display_name\": \"%s\", \"servers\": [%s]}\n" "$1" "$server" \
 					>"$config"
 			fi
+			odin build picture-decoder -out:/tmp/haychat-picture-decoder
 			odin build client -out:/tmp/haychat-client && exec /tmp/haychat-client' \
 		"$profile"
 }

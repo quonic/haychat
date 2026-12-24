@@ -25,7 +25,8 @@ apm_dir=$(mktemp -d -t haychat-webrtc-apm.XXXXXX)
 video_dir=$(mktemp -d -t haychat-video.XXXXXX)
 screencast_dir=$(mktemp -d -t haychat-screencast.XXXXXX)
 server_dir=$(mktemp -d -t haychat-server.XXXXXX)
-trap 'rm -rf "$apm_dir" "$video_dir" "$screencast_dir" "$server_dir"' EXIT
+picture_dir=$(mktemp -d -t haychat-picture.XXXXXX)
+trap 'rm -rf "$apm_dir" "$video_dir" "$screencast_dir" "$server_dir" "$picture_dir"' EXIT
 echo "==> deploy/build-linux-webrtc-apm.sh"
 if deploy/build-linux-webrtc-apm.sh "$apm_dir"; then
 	export HAYCHAT_WEBRTC_APM_LIBRARY="$apm_dir/libhaychat-webrtc-apm.so"
@@ -78,6 +79,22 @@ if grep -q HAYCHAT_TEST_ "$server_dir/haychat-server"; then
 	exit 1
 fi
 
+# The picture decoder (#142): the ordinary program, and the two builds that prove its lock-down
+# (one tries to get out, the other never locks itself down).
+echo "==> odin build picture-decoder"
+odin check picture-decoder -vet -strict-style
+odin build picture-decoder -o:speed -out:"$picture_dir/haychat-picture-decoder"
+odin build picture-decoder -o:speed -out:"$picture_dir/test-attempts" \
+	-define:HAYCHAT_TEST_PICTURE_ATTEMPTS=true
+odin build picture-decoder -o:speed -out:"$picture_dir/test-no-lockdown" \
+	-define:HAYCHAT_TEST_PICTURE_NO_LOCKDOWN=true
+if grep -q HAYCHAT_TEST_ "$picture_dir/haychat-picture-decoder" ||
+	! grep -q HAYCHAT_TEST_ "$picture_dir/test-attempts" ||
+	! grep -q HAYCHAT_TEST_ "$picture_dir/test-no-lockdown"; then
+	echo "The normal picture decoder has a HAYCHAT_TEST_ hook, or a test build has none" >&2
+	exit 1
+fi
+
 echo "==> odin check client (linux_amd64)"
 odin check client -target:linux_amd64
 
@@ -104,9 +121,6 @@ odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 echo "==> odin test client/ui"
 odin test client/ui "${test_flags[@]}"
 
-echo "==> odin test client/picture"
-odin test client/picture "${test_flags[@]}" -vet -strict-style
-
 # The global push-to-talk backends against Xvfb and a mock portal on a private dbus-daemon
 # (dev/install-packages.sh installs them); without them the tests would only skip.
 echo "==> odin test client/hotkey"
@@ -126,6 +140,41 @@ odin test client/webrtcapm "${test_flags[@]}" -vet -strict-style
 
 echo "==> odin test client/vpx"
 odin test client/vpx "${test_flags[@]}" -vet -strict-style
+
+# Pictures: files read for their size and turn and cleaned of their details (#142, #287), the
+# decoders on our own and on hostile files, and the client's side with real processes, which must
+# not get out of the lock-down. Without libwebp or the builds above they would skip;
+# HAYCHAT_REQUIRE_PICTURE_TESTS=0 allows it.
+export HAYCHAT_REQUIRE_PICTURE_TESTS=${HAYCHAT_REQUIRE_PICTURE_TESTS:-1}
+echo "==> odin test client/picture"
+odin test client/picture "${test_flags[@]}" -vet -strict-style
+
+echo "==> odin test picture-decoder"
+odin test picture-decoder "${test_flags[@]}" -vet -strict-style
+
+echo "==> odin test client/picturehost"
+HAYCHAT_PICTURE_TEST_DECODERS="$picture_dir" \
+	odin test client/picturehost "${test_flags[@]}" -vet -strict-style
+
+# The same 100,000 changed pictures of each kind every time, so this finds what a change broke.
+# For new ones: dev/picture-fuzz.sh.
+echo "==> dev/tools/picture-fuzz with AddressSanitizer"
+odin build dev/tools/picture-fuzz -o:speed -sanitize:address -vet -strict-style \
+	-out:"$picture_dir/picture-fuzz"
+fuzz_jobs=()
+for kind in png jpeg gif header; do
+	# A decoder leaves its memory to the end of its process, so leaks are not looked for.
+	ASAN_OPTIONS=detect_leaks=0 "$picture_dir/picture-fuzz" "$kind" 0 100000 \
+		"$picture_dir/$kind.number" &
+	fuzz_jobs+=("$kind:$!")
+done
+for job in "${fuzz_jobs[@]}"; do
+	if ! wait "${job#*:}"; then
+		echo "dev/tools/picture-fuzz ${job%:*} failed at case" \
+			"$(cat "$picture_dir/${job%:*}.number")" >&2
+		exit 1
+	fi
+done
 
 echo "==> odin test client/toneanalysis"
 odin test client/toneanalysis "${test_flags[@]}"

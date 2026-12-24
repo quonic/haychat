@@ -795,7 +795,7 @@ Release assets:
 | Asset                                    | Contents                                                                                                                                                                                                                |
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `haychat-server-TAG-linux-x86_64.tar.gz` | Server binary, SQL helpers, `DEPLOY.md`, `env.example`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, pg)                                                                                       |
-| `haychat-client-TAG-linux-x86_64.tar.gz` | `haychat-client`, `libhaychat-webrtc-apm.so` (#171), `libhaychat-video.so` (#206), `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, ENet, Inter, Twemoji, WebRTC, libvpx, libyuv) |
+| `haychat-client-TAG-linux-x86_64.tar.gz` | `haychat-client`, `haychat-picture-decoder` (#142), `libhaychat-webrtc-apm.so` (#171), `libhaychat-video.so` (#206), `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, ENet, Inter, Twemoji, WebRTC, libvpx, libyuv) |
 | `haychat-client-TAG-windows-x86_64.zip`  | `haychat-client.exe`, `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (the Linux set plus SDL3, SDL3_ttf, FreeType, HarfBuzz, PlutoSVG, PlutoVG, Opus, RNNoise, WebRTC's third-party code, Abseil, x86inc, MinGW-w64) |
 | `SHA256SUMS`                             | Checksums of the three archives                                                                                                                                                                                         |
 
@@ -841,6 +841,9 @@ Video (#206) ships the same way as `libhaychat-video.so`, built by `deploy/build
 against the build host's `libvpx-devel` and `libyuv-devel`; at runtime it needs the
 distribution's `libvpx.so.9` and `libyuv.so.0` (Fedora and Arch `libvpx libyuv`, Debian 13 and
 Ubuntu 25.04+ `libvpx9 libyuv0`), and without them the client runs without video.
+`haychat-picture-decoder` (#142) is a second program that the client starts for each picture,
+built from `picture-decoder/`; at runtime it needs the distribution's `libwebp.so.7` for WebP
+only. It is in the Linux archive and not yet in the Windows one.
 
 **The Windows client is cross-compiled on Linux.** The pinned Odin refuses a Windows target
 without `-windows-sdk-root:PATH` and links it with `lld-link`, which needs the MSVC CRT and

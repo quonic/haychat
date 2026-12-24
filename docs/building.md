@@ -43,7 +43,7 @@ To move to a new Odin release, run `./build.sh odin-latest`, put the lines it pr
 | --- | --- |
 | `./build.sh` or `./build.sh linux` | The server and the Linux client in `build/linux/` |
 | `./build.sh server` | `build/linux/haychat-server` |
-| `./build.sh client` | `build/linux/haychat-client` and its wrapper libraries |
+| `./build.sh client` | `build/linux/haychat-client`, `haychat-picture-decoder` and the wrapper libraries |
 | `./build.sh windows` | The Windows client in `build/windows/` (see [Windows client from Linux](#windows-client-from-linux)) |
 | `./build.sh all` | Both |
 | `./build.sh deps` | Only the dependency check |
@@ -69,6 +69,7 @@ missing **optional** one only turns that feature off in the client, which still 
 | Noise suppression | `rnnoise` | not packaged in Debian 13 | `rnnoise` |
 | Echo cancellation | `webrtc-audio-processing-devel gcc-c++` | not packaged (Debian has only 1.3; 2.x is needed) | `webrtc-audio-processing` |
 | Video | `libvpx-devel libyuv-devel` | `libvpx-dev libyuv-dev` | `libvpx libyuv` |
+| WebP pictures | `libwebp` | `libwebp7` | `libwebp` |
 | Screen sharing on Wayland | `pipewire-devel` | `libpipewire-0.3-dev` | `libpipewire` |
 | Screen sharing and push-to-talk on X11 | `libX11 libXext libXfixes` | `libx11-6 libxext6 libxfixes3` | `libx11 libxext libxfixes` |
 | Push-to-talk and screen sharing on Wayland | `dbus-libs` | `libdbus-1-3` | `dbus` |
@@ -78,7 +79,8 @@ The client links the system SDL3 (3.2 or newer), SDL3_ttf and ENet, and loads th
 runtime. Echo cancellation, video and Wayland screen sharing go through small wrapper libraries
 that `./build.sh client` builds next to the client (`libhaychat-webrtc-apm.so`,
 `libhaychat-video.so`, `libhaychat-screencast.so`, with `deploy/build-linux-*.sh`); a wrapper
-whose libraries are missing is skipped with a warning. The build was tried in fresh Fedora 44,
+whose libraries are missing is skipped with a warning. `haychat-picture-decoder` is a program of
+its own, which the client starts for each picture; keep it next to the client too. The build was tried in fresh Fedora 44,
 Debian 13 and Arch containers with the packages `./build.sh deps` suggested.
 
 ### Running
@@ -89,8 +91,8 @@ Debian 13 and Arch containers with the packages `./build.sh deps` suggested.
 
 Run it from a terminal: desktop file managers may refuse to launch it. The client uses your
 normal profile, `~/.config/haychat/config.json` (see
-[client-configuration.md](client-configuration.md)), and loads its wrapper libraries from
-`build/linux/`.
+[client-configuration.md](client-configuration.md)), and takes its wrapper libraries and the
+picture decoder from `build/linux/`.
 
 The server needs PostgreSQL. Create a role and database for it (the role must be able to
 create objects in its schema; the server migrates it at startup), then start it from the

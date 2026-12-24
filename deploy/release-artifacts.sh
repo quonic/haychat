@@ -13,7 +13,9 @@ set -euo pipefail
 # Output in OUT_DIR:
 #   haychat-server-VERSION-linux-x86_64.tar.gz    server binary, SQL helpers, deploy docs,
 #                                                 notices, licences
-#   haychat-client-VERSION-linux-x86_64.tar.gz    client binary, the echo canceller wrapper
+#   haychat-client-VERSION-linux-x86_64.tar.gz    client binary, the picture decoder
+#                                                 (haychat-picture-decoder), the echo
+#                                                 canceller wrapper
 #                                                 (libhaychat-webrtc-apm.so), the video
 #                                                 codec wrapper (libhaychat-video.so),
 #                                                 the PipeWire screen capture wrapper
@@ -31,8 +33,8 @@ set -euo pipefail
 # toolchain, that SDL3.dll and SDL3_ttf.dll are still the builds THIRD_PARTY_NOTICES.md
 # describes, that rnnoise.dll, haychat-webrtc-apm.dll and haychat-video.dll (built from
 # source by deploy/build-windows-rnnoise.sh, deploy/build-windows-webrtc-apm.sh and
-# deploy/build-windows-video.sh) and the Linux libhaychat-webrtc-apm.so and
-# libhaychat-video.so are named where they ship, and that the required credits are
+# deploy/build-windows-video.sh) and the Linux libhaychat-webrtc-apm.so, libhaychat-video.so
+# and haychat-picture-decoder are named where they ship, and that the required credits are
 # present; ./check.sh runs it, and every build
 # runs it first. --stage-licences copies one artifact's notices and
 # licences into DIR, which is what the builds below and deploy/Containerfile use.
@@ -270,6 +272,8 @@ check_licences() {
 			|| problems+=("$file does not name libhaychat-video.so (#206)")
 		grep -qF "libhaychat-screencast.so" "$repo_dir/$file" \
 			|| problems+=("$file does not name libhaychat-screencast.so (#210)")
+		grep -qF "haychat-picture-decoder" "$repo_dir/$file" \
+			|| problems+=("$file does not name haychat-picture-decoder (#142)")
 	done
 	for file in THIRD_PARTY_NOTICES.md deploy/client-README-windows.txt \
 		deploy/client-README-linux.txt; do
@@ -375,6 +379,8 @@ log_step "Building the Linux client"
 linux_dir="$work_dir/haychat-$version-linux"
 mkdir -p "$linux_dir"
 odin build client -o:speed -out:"$linux_dir/haychat-client"
+# The program the client starts for each picture (#142), from next to itself.
+odin build picture-decoder -o:speed -out:"$linux_dir/haychat-picture-decoder"
 # The echo canceller's wrapper (#171), the video codec's (#206) and the PipeWire screen
 # capture's (#210), next to the client, which loads them from there.
 "$repo_dir/deploy/build-linux-webrtc-apm.sh" "$linux_dir"

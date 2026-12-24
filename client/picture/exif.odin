@@ -1,6 +1,23 @@
 package picture
 
-// The one EXIF entry a cleaned picture keeps: how the picture is to be turned.
+// The one EXIF entry HayChat looks at, and a cleaned picture keeps: how the picture is to be turned.
+//
+// The client that cleans and sends a picture, the one that receives it and the picture decoder must
+// agree on it, or the size in a message would not be the picture's. So there is one rule, which
+// goes by the file's bytes alone:
+//
+// The first EXIF block that asks for a turn (an orientation from 2 to 8) counts. Blocks are looked
+// for
+//   - in JPEG before the first scan;
+//   - in PNG before the pixels (IDAT): the third edition of the format allows eXIf only there;
+//   - in WebP anywhere in a file that begins with VP8X, so also at its end, which is the usual
+//     place. The flag in VP8X that announces the block does not matter;
+//   - never in GIF, which has none.
+// What comes after the first part that is not built as the format says does not count.
+//
+// header.odin follows it, and planClean keeps just that block, so a picture is turned the same way
+// before and after it was cleaned. (Without one in the right place planClean keeps a later one from
+// a JPEG or PNG, for programs that look there. HayChat does not, before or after.)
 
 @(private)
 EXIF_TAG_ORIENTATION :: 0x0112
@@ -48,7 +65,7 @@ exifOrientation :: proc(reader: ^Reader, offset, length: u64) -> u8 {
 		return 0
 	}
 	u16At :: proc(data: []u8, little: bool) -> u16 {
-		return little ? u16(data[1]) << 8 | u16(data[0]) : bigU16(data)
+		return little ? littleU16(data) : bigU16(data)
 	}
 	u32At :: proc(data: []u8, little: bool) -> u32 {
 		return little ? littleU32(data) : bigU32(data)
@@ -83,4 +100,28 @@ exifOrientation :: proc(reader: ^Reader, offset, length: u64) -> u8 {
 		position += 12
 	}
 	return 0
+}
+
+// Where the EXIF block (in TIFF form) of a JPEG's segment is, if it has one.
+@(private)
+jpegExif :: proc(segment: JPEGSegment) -> (offset, length: u64, ok: bool) {
+	NAME_BYTES :: 6
+	if segment.code != JPEG_CODE_APP1 ||
+	   !hasText(segment.data, "Exif\x00") ||
+	   len(segment.data) <= NAME_BYTES {
+		return 0, 0, false
+	}
+	return segment.dataStart + NAME_BYTES, u64(len(segment.data) - NAME_BYTES), true
+}
+
+// The same for a WebP's EXIF chunk. The name in front belongs to JPEG only, but some programs write
+// it here too.
+@(private)
+webpExif :: proc(reader: ^Reader, chunk: WebPChunk) -> (offset, length: u64) {
+	NAME :: "Exif\x00\x00"
+	name, _ := Reader_bytes(reader, chunk.dataStart, int(min(chunk.length, len(NAME))))
+	if hasText(name, NAME) {
+		return chunk.dataStart + len(NAME), chunk.length - len(NAME)
+	}
+	return chunk.dataStart, chunk.length
 }

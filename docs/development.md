@@ -192,6 +192,19 @@ collection. No other GUI library is needed.
   the codec tests skip. To run a client you built with video, put `libhaychat-video.so` next to
   it or set `HAYCHAT_VIDEO_LIBRARY`. `deploy/build-windows-video.sh` cross-builds
   `haychat-video.dll` in the dev image with no Windows SDK (see `deploy/README.md`).
+- **Pictures** (`client/picture`, `client/picturehost`, `picture-decoder`, #142): the client never
+  decodes a picture itself. It starts `haychat-picture-decoder`, a small program next to it, for
+  each one. To run a client you built with pictures, build that too
+  (`odin build picture-decoder -o:speed -out:haychat-picture-decoder`) and put it next to the
+  client, or name it in `HAYCHAT_PICTURE_DECODER`. The decoder loads `libwebp.so.7` for WebP
+  (another path: `HAYCHAT_WEBP_LIBRARY`); without it the other formats work. Nothing in the
+  client shows pictures yet; `client --picture-check FILE...` tries them
+  ([testing-harness.md](testing-harness.md)). `./check.sh` builds the decoder and two test
+  versions of it, points `HAYCHAT_PICTURE_TEST_DECODERS` at their folder and sets
+  `HAYCHAT_REQUIRE_PICTURE_TESTS=1`; set it to `0` to let those tests skip. It also decodes
+  four times 100,000 changed pictures with AddressSanitizer (`dev/tools/picture-fuzz`, which needs
+  `compiler-rt`, in the dev image). **After changing the Odin pin or a decoder**, run
+  `./dev.sh shell dev/picture-fuzz.sh 3600` as well, which looks for new ones.
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.

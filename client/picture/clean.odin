@@ -10,8 +10,8 @@ package picture
 //
 // Each format has a list of what is kept, and everything else goes, also what this code has never
 // heard of. Kept are the picture data, the colour information (with the ICC profile), animation,
-// transparency and the pixel density. Of EXIF only the orientation stays, in a new block, because
-// phones store every photo the way the sensor sees it. A file that is not built as its format says
+// transparency and the pixel density. Of EXIF only the orientation stays (exif.odin says which one
+// counts), in a new block, because phones store every photo the way the sensor sees it. A file that is not built as its format says
 // is refused as a whole (CleanError): its details might be where nobody looks.
 
 import "core:bytes"
@@ -242,42 +242,20 @@ planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 	position := u64(2)
 	sawFrame, sawScan, sawExif := false, false, false
 	for plan.error == .None {
-		start := position
-		// Any number of 0xFF may come before the code.
-		code := u8(0xFF)
-		for code == 0xFF {
-			marker, markerOK := Reader_bytes(reader, position, 1)
-			if !markerOK || (position == start && marker[0] != 0xFF) {
-				return .Damaged
-			}
-			code = marker[0]
-			position += 1
+		segment, segmentOK := jpegSegmentAt(reader, position)
+		if !segmentOK {
+			return .Damaged
 		}
-		if code == 0xD9 {
+		start, data := segment.start, segment.data
+		position = segment.end
+		switch segment.code {
+		case JPEG_CODE_END:
 			if !sawScan {
 				return .Damaged
 			}
 			CleanPlan_keep(plan, start, position - start)
 			CleanPlan_end(plan, reader, position)
 			return .None
-		}
-		lengthBytes, lengthOK := Reader_bytes(reader, position, 2)
-		if !lengthOK {
-			return .Damaged
-		}
-		length := u64(bigU16(lengthBytes))
-		if length < 2 {
-			return .Damaged
-		}
-		// The whole segment is at hand from here on: it is smaller than the reader's window.
-		segment, segmentOK := Reader_bytes(reader, position, int(length))
-		if !segmentOK {
-			return .Damaged
-		}
-		data := segment[2:]
-		dataStart := position + 2
-		position += length
-		switch code {
 		case 0xC0 ..= 0xC3, 0xC9 ..= 0xCB:
 			// The frame header. A second one, or one of the kinds left out here, means a file of
 			// several pictures in one, which nobody makes.
@@ -289,7 +267,7 @@ planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 		case 0xC4, 0xCC, 0xDB, 0xDC, 0xDD:
 			// Tables, the number of lines, the restart interval.
 			CleanPlan_keep(plan, start, position - start)
-		case 0xDA:
+		case JPEG_CODE_SCAN:
 			if !sawFrame {
 				return .Damaged
 			}
@@ -309,10 +287,11 @@ planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 				CleanPlan_insert(plan, header[:])
 				plan.removed += {.Thumbnail}
 			}
-		case 0xE1:
+		case JPEG_CODE_APP1:
+			offset, length, isExif := jpegExif(segment)
 			switch {
-			case hasText(data, "Exif\x00") && len(data) > 6:
-				fate, orientation := exifFate(reader, dataStart + 6, u64(len(data) - 6))
+			case isExif:
+				fate, orientation := exifFate(reader, offset, length)
 				switch {
 				case sawExif || fate == .Drop:
 					plan.removed += {.Exif}
@@ -366,9 +345,6 @@ planJPEG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 			plan.removed += {.Other}
 		case 0xFE:
 			plan.removed += {.Comment}
-		case 0x00 ..= 0x01, 0xD0 ..= 0xD8:
-			// Nothing of these has a length, or a place outside a scan.
-			return .Damaged
 		case:
 			return .Unsupported
 		}
@@ -430,27 +406,13 @@ planPNG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 	position := u64(len(PNG_SIGNATURE))
 	sawData, sawExif := false, false
 	for plan.error == .None {
-		start := position
-		head, headOK := Reader_bytes(reader, start, 8)
-		if !headOK {
+		chunk, chunkOK := pngChunkAt(reader, position)
+		if !chunkOK {
 			return .Damaged
 		}
-		length := u64(bigU32(head))
-		kind: [4]u8
-		copy(kind[:], head[4:])
-		if length > 0x7FFF_FFFF || length + 12 > reader.source.size - start {
-			return .Damaged
-		}
-		for letter in kind {
-			if (letter | 0x20) < 'a' || (letter | 0x20) > 'z' {
-				return .Damaged
-			}
-		}
-		position = start + length + 12
-		if (start == len(PNG_SIGNATURE)) != (string(kind[:]) == "IHDR") {
-			return .Damaged
-		}
-		switch string(kind[:]) {
+		start, length := chunk.start, chunk.length
+		position = chunk.end
+		switch string(chunk.kind[:]) {
 		case "IEND":
 			if !sawData || length != 0 {
 				return .Damaged
@@ -468,7 +430,7 @@ planPNG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 		case "acTL", "fcTL", "fdAT":
 			CleanPlan_keep(plan, start, position - start)
 		case "eXIf":
-			fate, orientation := exifFate(reader, start + 8, length)
+			fate, orientation := exifFate(reader, chunk.dataStart, length)
 			switch {
 			case sawExif || fate == .Drop:
 				plan.removed += {.Exif}
@@ -493,12 +455,16 @@ planPNG :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 			}
 		case "tEXt", "zTXt", "iTXt":
 			XMP_KEYWORD :: "XML:com.adobe.xmp"
-			keyword, _ := Reader_bytes(reader, start + 8, int(min(length, len(XMP_KEYWORD))))
+			keyword, _ := Reader_bytes(
+				reader,
+				chunk.dataStart,
+				int(min(length, len(XMP_KEYWORD))),
+			)
 			plan.removed += {hasText(keyword, XMP_KEYWORD) ? .XMP : .Text}
 		case "tIME":
 			plan.removed += {.Time}
 		case:
-			if kind[0] & 0x20 == 0 {
+			if chunk.kind[0] & 0x20 == 0 {
 				return .Unsupported
 			}
 			plan.removed += {.Other}
@@ -640,10 +606,9 @@ WEBP_FLAG_XMP :: 0x04
 // say what else there is.
 @(private)
 planWebP :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
-	HEADER_BYTES :: 12
 	// Where VP8X's flags are in plan.inserted: after the header and the chunk's own eight bytes.
-	FLAGS_INDEX :: HEADER_BYTES + 8
-	header := [HEADER_BYTES]u8 {
+	FLAGS_INDEX :: WEBP_HEADER_BYTES + 8
+	header := [WEBP_HEADER_BYTES]u8 {
 		0  = 'R',
 		1  = 'I',
 		2  = 'F',
@@ -653,37 +618,24 @@ planWebP :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 		10 = 'B',
 		11 = 'P',
 	}
-	head, headOK := Reader_bytes(reader, 0, HEADER_BYTES)
-	if !headOK {
-		return .Damaged
-	}
-	end := u64(littleU32(head[4:])) + 8
-	if end > reader.source.size {
+	end, endOK := webpEnd(reader)
+	if !endOK {
 		return .Damaged
 	}
 	// The size and the flags are filled in at the end.
 	CleanPlan_insert(plan, header[:])
-	position := u64(HEADER_BYTES)
+	position := u64(WEBP_HEADER_BYTES)
 	extended, sawImage, sawFrame, sawExif := false, false, false, false
 	for plan.error == .None && position < end {
-		start := position
-		if end - start < 8 {
-			return .Damaged
-		}
-		chunk, chunkOK := Reader_bytes(reader, start, 8)
+		chunk, chunkOK := webpChunkAt(reader, position, end)
 		if !chunkOK {
 			return .Damaged
 		}
-		kind: [4]u8
-		copy(kind[:], chunk)
-		length := u64(littleU32(chunk[4:]))
-		if length > end - start - 8 {
-			return .Damaged
-		}
-		first := start == HEADER_BYTES
-		position = start + 8 + length + length & 1
+		start, length := chunk.start, chunk.length
+		first := start == WEBP_HEADER_BYTES
+		position = chunk.end
 		keep := false
-		switch string(kind[:]) {
+		switch string(chunk.kind[:]) {
 		case "VP8X":
 			if !first || length != 10 {
 				return .Damaged
@@ -709,21 +661,16 @@ planWebP :: proc(reader: ^Reader, plan: ^CleanPlan) -> CleanError {
 			if !extended || sawImage {
 				return .Damaged
 			}
-			webpCheckFrame(reader, start + 8, length) or_return
+			webpCheckFrame(reader, chunk.dataStart, length) or_return
 			sawFrame = true
 			keep = true
 		case "EXIF":
-			offset := start + 8
-			// The name in front belongs to JPEG only, but some programs write it here too.
-			if name, _ := Reader_bytes(reader, offset, int(min(length, 6)));
-			   hasText(name, "Exif\x00\x00") {
-				offset += 6
-			}
-			fate, orientation := exifFate(reader, offset, start + 8 + length - offset)
+			offset, exifLength := webpExif(reader, chunk)
+			fate, orientation := exifFate(reader, offset, exifLength)
 			switch {
 			case !extended || sawExif || fate == .Drop:
 				plan.removed += {.Exif}
-			case fate == .Keep && offset == start + 8:
+			case fate == .Keep && offset == chunk.dataStart:
 				sawExif = true
 				keep = true
 			case:
@@ -779,26 +726,18 @@ webpCheckFrame :: proc(reader: ^Reader, start, length: u64) -> CleanError {
 	position, end := start + 16, start + length
 	sawImage := false
 	for position < end {
-		if end - position < 8 {
+		chunk, ok := webpChunkAt(reader, position, end)
+		if !ok || chunk.end > end {
 			return .Damaged
 		}
-		chunk, ok := Reader_bytes(reader, position, 8)
-		if !ok {
-			return .Damaged
-		}
-		switch string(chunk[:4]) {
+		switch string(chunk.kind[:]) {
 		case "VP8 ", "VP8L":
 			sawImage = true
 		case "ALPH":
 		case:
 			return .Unsupported
 		}
-		chunkLength := u64(littleU32(chunk[4:]))
-		chunkLength += chunkLength & 1
-		if chunkLength > end - position - 8 {
-			return .Damaged
-		}
-		position += 8 + chunkLength
+		position = chunk.end
 	}
 	return sawImage ? .None : .Damaged
 }
