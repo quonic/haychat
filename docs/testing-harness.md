@@ -719,7 +719,8 @@ fragments again from the relay, decodes at least three of four frames and keeps 
 with 80 ms more round trip; at 30 % its layer falls to the base, the server coalesces its keyframe
 requests, and its layer is back at the top about 15 s after the loss stops; frames of A that claim
 a seal in the plaintext room are dropped by the relay, which A hears of (`video_drops`,
-`relayDrops`); as an admin A refuses a second stream at one per room, ends the
+`relayDrops`); when that happens to the keyframe with which A's screen starts for B, B asks for
+another one by itself after 2 s and sees the screen (#358); as an admin A refuses a second stream at one per room, ends the
 camera by turning camera video off, lowers the camera bitrate (the target reaches A and its sent
 rate follows within seconds: from a few hundred kbps to under 100), scales both targets into a 600
 kbps budget (and `video-load` shows A both streams lowered, the budget in use and measured egress,
