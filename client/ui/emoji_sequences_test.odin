@@ -7,8 +7,6 @@ import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
 import "../../common"
-import SDL "vendor:sdl3"
-import ttf "vendor:sdl3/ttf"
 
 // Emoji of several characters with the real emoji font, beside the fonts of system_fonts_test.odin,
 // whose Latin letters are half as wide as an emoji.
@@ -93,16 +91,11 @@ expectLikePlain :: proc(
 			plainStr,
 			loc = loc,
 		)
-		count: i32
-		boxes := ttf.GetTextSubStringsForRange(text.ptr, i32(start), i32(len(part)), &count)
-		defer SDL.free(boxes)
-		if !testing.expect(t, count > 0, "expected a box to select", loc = loc) {
-			continue
-		}
-		box := boxes[count - 1].rect // After one for the end of the line before, without a width
+		piece := text.entry.layout.pieces[textPieceAt(ctx, text.entry, start)]
+		box := pieceRangeBox(ctx, text.entry, piece, start, end)
 		testing.expectf(
 			t,
-			box.w == EMOJI_WIDTH && (count == 1 || boxes[0].rect.w == 0),
+			box.w == EMOJI_WIDTH,
 			"expected byte %d of %q as wide as an emoji, got %v",
 			start,
 			str,
@@ -118,9 +111,9 @@ expectLikePlain :: proc(
 			str,
 			loc = loc,
 		)
-		y := f32(box.y + 5)
-		testing.expect_value(t, textOffsetAtPoint(text, {f32(box.x + 5), y}), start, loc)
-		testing.expect_value(t, textOffsetAtPoint(text, {f32(box.x + 15), y}), end, loc)
+		y := box.y + 5
+		testing.expect_value(t, textOffsetAtPoint(ctx, text, {box.x + 5, y}), start, loc)
+		testing.expect_value(t, textOffsetAtPoint(ctx, text, {box.x + 15, y}), end, loc)
 	}
 }
 
@@ -169,12 +162,12 @@ testEmojiSequencesWrapAndFit :: proc(t: ^testing.T) {
 			expectLikePlain(t, &test, str, alone, words, f32(width * LETTER_WIDTH + 5))
 		}
 
-		// A line narrower than an emoji tears it apart, below an empty one. It is still whole.
+		// A line narrower than an emoji has all of it.
 		for width in 4 ..= 14 {
-			_ = FontsTest_frameWrapped(&test, str, f32(width))
-			line := int(lineHeight(ctx))
-			torn := FontsTest_pixels(&test, 0, line, EMOJI_WIDTH, len(alone) / EMOJI_WIDTH)
-			testing.expectf(t, slice.equal(torn, alone), "expected all of %q in %d", str, width)
+			narrow := FontsTest_frameWrapped(&test, str, f32(width))
+			testing.expect_value(t, textHeight(ctx, narrow), lineHeight(ctx))
+			drawn := FontsTest_pixels(&test, 0, 0, EMOJI_WIDTH, len(alone) / EMOJI_WIDTH)
+			testing.expectf(t, slice.equal(drawn, alone), "expected all of %q in %d", str, width)
 		}
 
 		whole := strings.concatenate(five, context.temp_allocator)
@@ -227,7 +220,7 @@ testUnknownEmojiSequences :: proc(t: ^testing.T) {
 					whole,
 				)
 				for step in 0 ..< 4 {
-					offset := textOffsetAtPoint(text, {f32(x + step * 5), 5})
+					offset := textOffsetAtPoint(ctx, text, {f32(x + step * 5), 5})
 					testing.expectf(
 						t,
 						offset == 2 || offset == end,
@@ -454,7 +447,7 @@ testNoStandInsThatWouldShow :: proc(t: ^testing.T) {
 		defer FontsTest_destroy(&test)
 		testing.expect_value(t, test.ctx.standInWidths[.Regular], 0)
 		text := FontsTest_frameWrapped(&test, STR, 0)
-		testing.expect_value(t, string(cstring(text.ptr.text)), STR)
+		testing.expect_value(t, text.entry.laidOut, STR)
 	}
 
 	test: FontsTest
@@ -465,20 +458,20 @@ testNoStandInsThatWouldShow :: proc(t: ^testing.T) {
 	for script in ([?]string{"ก", "త"}) {
 		str := strings.concatenate({STR, script}, context.temp_allocator)
 		before := textGet(&test.ctx, 7, .Regular, str)
-		testing.expect(t, string(cstring(before.ptr.text)) != str, "expected stand-ins without the font")
+		testing.expect(t, before.entry.laidOut != str, "expected stand-ins without the font")
 		FontsTest_settle(&test, str)
 		text := textGet(&test.ctx, 7, .Regular, str)
 		testing.expect(
 			t,
-			ttf.GetTextFont(text.ptr) != test.ctx.fonts[.Regular],
+			text.entry.leadFont != test.ctx.fonts[.Regular],
 			"expected the script's font first",
 		)
-		laidOut := string(cstring(text.ptr.text))
+		laidOut := text.entry.laidOut
 		thai := script == "ก"
 		testing.expect(t, (laidOut != str) == thai, "expected stand-ins with Thai only")
 		// The same object goes back to the embedded font.
 		text = textGet(&test.ctx, 7, .Regular, STR)
-		testing.expect(t, string(cstring(text.ptr.text)) != STR, "expected stand-ins again")
+		testing.expect(t, text.entry.laidOut != STR, "expected stand-ins again")
 	}
 }
 
@@ -518,7 +511,7 @@ testTextLaidOutKeepsItsLength :: proc(t: ^testing.T) {
 		str := strings.to_string(builder)
 		laidOut := textLaidOut(ctx, .Regular, str)
 		// The caret can stand before and after each character that a person sees.
-		text := textGet(ctx, 1, .Regular, str, 0, .Message)
+		text := textGet(ctx, 1, .Regular, str, 100, .Message)
 		sequences := false
 		for start := 0; start < len(str); start = graphemeEnd(str, start) {
 			end := graphemeEnd(str, start)
@@ -526,16 +519,11 @@ testTextLaidOutKeepsItsLength :: proc(t: ^testing.T) {
 			if laidOut[start:end] == str[start:end] || strings.has_suffix(str[:start], "\u200d") {
 				continue // HarfBuzz joins an emoji to anything before the joiner.
 			}
-			sub: ttf.SubString
-			_ = ttf.GetTextSubString(text.ptr, i32(start), &sub)
-			testing.expectf(
-				t,
-				int(sub.offset) == start,
-				"expected a cluster at byte %d of %q, got one at %d",
-				start,
-				str,
-				sub.offset,
-			)
+			own := false
+			for place in text.entry.layout.places {
+				own ||= int(place.offset) == start
+			}
+			testing.expectf(t, own, "expected a cluster at byte %d of %q", start, str)
 		}
 		testing.expectf(
 			t,

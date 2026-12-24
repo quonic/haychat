@@ -103,6 +103,18 @@ start_client_at() {
 	client_fd[$client]=$fd
 }
 
+# start_offline_client NAME PROFILE: a client that does not connect, for a profile that may
+# still be empty.
+start_offline_client() {
+	local client=$1 profile=$2 fd
+	mkfifo "$work_dir/$client.in"
+	"$client_bin" --headless --offline --config-dir "$work_dir/profile-$profile" \
+		<"$work_dir/$client.in" >"$work_dir/$client.out" 2>"$work_dir/$client.err" &
+	client_pid[$client]=$!
+	exec {fd}>"$work_dir/$client.in"
+	client_fd[$client]=$fd
+}
+
 # wait_for_line CLIENT FIXED_TEXT [START_LINE]: waits until a complete stdout line after
 # START_LINE contains FIXED_TEXT and prints it.
 wait_for_line() {
@@ -246,4 +258,19 @@ stop_client() {
 	wait "${client_pid[$client]}" || status=$?
 	unset "client_pid[$client]"
 	[[ $status -eq 0 ]] || fail "client $client exited with status $status after quit"
+}
+
+# key_command CLIENT COMMAND PATH PASSPHRASE: key-export, key-import and their like, with the
+# passphrase left out of what the script prints. Its result line is in last_result.
+key_command() {
+	local client=$1 command=$2 path=$3 passphrase=$4
+	echo "    $client> $command $path (passphrase)"
+	last_result=$(client_command "$client" "$command" "$path" "$passphrase") ||
+		fail "client $client: no result for $command"
+	echo "    $client< $last_result"
+}
+
+expect_key_error() {
+	local why=$1 text=$2
+	[[ "$last_result" == '{"ok":false,'*"$text"* ]] || fail "$why: $last_result"
 }

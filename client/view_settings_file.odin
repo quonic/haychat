@@ -84,9 +84,23 @@ viewSettingsFile :: proc(
 	return
 }
 
+// What the Import button would do, for its guard: what other lines say is another question.
+@(private = "file")
+settingsImportGuard :: proc(summary: SettingsFileSummary) -> ui.ID {
+	hash := u64(ui.idOf("settings-import-guard"))
+	for lines, section in summary {
+		hash = u64(ui.idOf("section", int(hash), int(section)))
+		for line in lines {
+			hash = ui.hashString(hash, line)
+		}
+	}
+	return ui.ID(hash)
+}
+
 // What an import does. A server that is not in the list, and a name, each wait for a box of
 // their own below the lines that say which, so nothing is connected to, and nobody is renamed,
-// by the Import button alone.
+// by the Import button alone. All of this appears by itself, when the file dialog has closed or
+// when the settings changed under it, so Import takes no click for a moment (ui/guard.odin).
 viewSettingsImport :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 	form := &state.settingsFile
 	theme := ctx.theme
@@ -144,9 +158,11 @@ viewSettingsImport :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 	style := ready ? ServerSettingsButtonStyle.Primary : ServerSettingsButtonStyle.Inactive
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 	importID := ui.idOf("settings-import-confirm")
+	ui.beginGuard(ctx, settingsImportGuard(form.summary))
 	if serverSettingsButton(ctx, &row, importID, "Import", style) && ready {
 		action = .Import
 	}
+	ui.endGuard(ctx)
 	if serverSettingsButton(ctx, &row, ui.idOf("settings-import-cancel"), "Cancel", .Plain) {
 		action = .Cancel
 	}

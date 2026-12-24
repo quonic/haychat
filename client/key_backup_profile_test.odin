@@ -207,8 +207,8 @@ keyBackupTestPinIn :: proc(
 	return store.pins[0], len(store.roomChains)
 }
 
-// What a key store says of the message cache's files is about the files next to it: it is not in a
-// backup, whether the store is loaded or only on the disk, and an import takes none.
+// What a key store says of the message cache's files is about the files next to it: it goes with
+// them into a backup, whether the store is loaded or only on the disk, and never without them.
 @(test)
 testKeyBackupLeavesCacheFilesOut :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc85_cache_files")
@@ -235,26 +235,37 @@ testKeyBackupLeavesCacheFilesOut :: proc(t: ^testing.T) {
 		err, _ := keyBackupCollect(&contents, alice, stores, keys)
 		testing.expect_value(t, err, KeyBackupError.None)
 		if testing.expect_value(t, len(contents.stores), 1) {
-			testing.expect_value(t, len(contents.stores[0].cacheFiles), 0)
+			testing.expect_value(t, len(contents.stores[0].cacheFiles), 1)
 			testing.expect_value(t, len(contents.stores[0].pins), 1)
 		}
-		// A build that left them in.
-		KeyStore_setCacheFile(&contents.stores[0], store.cacheFiles[0])
-		plaintext: [dynamic]u8
-		defer delete(plaintext)
-		testing.expect_value(
-			t,
-			keyBackupEncodeContents(&plaintext, &contents),
-			KeyBackupError.None,
-		)
-		opened: KeyBackupContents
-		defer KeyBackupContents_deinit(&opened)
-		testing.expect_value(
-			t,
-			keyBackupDecodeContents(plaintext[:], &opened),
-			KeyBackupError.None,
-		)
-		testing.expect_value(t, len(opened.stores[0].cacheFiles), 0)
+		for hasMessages in ([]bool{false, true}) {
+			plaintext: [dynamic]u8
+			defer delete(plaintext)
+			testing.expect_value(
+				t,
+				keyBackupEncodeContents(&plaintext, &contents, hasMessages),
+				KeyBackupError.None,
+			)
+			opened: KeyBackupContents
+			defer KeyBackupContents_deinit(&opened)
+			testing.expect_value(
+				t,
+				keyBackupDecodeContents(plaintext[:], &opened),
+				KeyBackupError.None,
+			)
+			if hasMessages {
+				testing.expect_value(t, len(opened.stores[0].cacheFiles), 1)
+				// A build that left them in, without the messages.
+				plaintext[len(plaintext) - 1] = 0
+				KeyBackupContents_deinit(&opened)
+				testing.expect_value(
+					t,
+					keyBackupDecodeContents(plaintext[:], &opened),
+					KeyBackupError.None,
+				)
+			}
+			testing.expect_value(t, len(opened.stores[0].cacheFiles), 0)
+		}
 	}
 }
 
@@ -1270,6 +1281,123 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 	testing.expect_value(t, keyBackupTestCache(aliceDir, loaded), "Alice")
 }
 
+// What the restored key stores say of cache files is true of the files the profile then has: of
+// this computer's own for the same account, of the ones that arrived with the backup, and of none
+// for another account without messages, whether or not there was a cache before.
+@(test)
+testKeyBackupInstallSettlesTheCacheFiles :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc85_import_cache_files")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	aliceDir := keyBackupTestJoin(root, "alice")
+	alice := keyBackupTestProfile(aliceDir, "Alice", "home server")
+	defer Config_deinit(&alice)
+	serverKeyHash := common.hashBytes(transmute([]u8)string("home server"))
+	serverKey := cast(common.IdentityPublicKeyBytes)serverKeyHash
+	file :: proc(id: int, mark: u8) -> KeyStoreCacheFile {
+		return {kind = .Direct, id = id, fileID = {0 = mark}, lastSequence = u64(mark)}
+	}
+	for what in ([]string{"same account", "staged", "empty", "empty, no cache"}) {
+		dir := aliceDir
+		current := alice
+		bob: Config
+		defer Config_deinit(&bob)
+		contents: KeyBackupContents
+		defer KeyBackupContents_deinit(&contents)
+		aliceKeys := keyBackupTestJoin(aliceDir, KEY_STORE_DIR_NAME)
+		err, _ := keyBackupCollect(&contents, alice, nil, aliceKeys)
+		testing.expect_value(t, err, KeyBackupError.None)
+		clear(&contents.stores[0].cacheFiles)
+		append(&contents.stores[0].cacheFiles, file(2, 20), file(3, 30), file(4, 40))
+		if what != "same account" {
+			dir = keyBackupTestJoin(root, what)
+			bob = keyBackupTestProfile(dir, "Bob", "home server")
+			current = bob
+		}
+		fingerprint := current.servers[0].pinned_server_fingerprint
+		// This computer's own.
+		keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+		store := keyStoreLoad(keyStorePath(keys, fingerprint), serverKey)
+		KeyStore_setCacheFile(&store, file(2, 99))
+		saved, reason := KeyStore_save(&store)
+		assert(saved, reason)
+		KeyStore_deinit(&store)
+		if what != "empty, no cache" {
+			keyBackupTestAddCache(dir, current, what)
+		}
+		importID := ""
+		expected: []KeyStoreCacheFile
+		switch what {
+		case "same account":
+			expected = {file(2, 99)}
+		case "staged":
+			// The files of 3 did not arrive.
+			importID = "0123456789abcdef0123456789abcdef"
+			staged := keyBackupStagedCachePath(dir, importID)
+			defer delete(staged)
+			server := keyBackupTestJoin(staged, fingerprint)
+			assert(os.make_directory_all(server) == nil, "expected the staged directory")
+			for name in ([]string{"d2.hcmsgs", "d4.hcmsgs"}) {
+				staged := keyBackupTestJoin(server, name)
+				assert(os.write_entire_file(staged, "Alice") == nil, "expected a staged file")
+			}
+			expected = {file(2, 20), file(4, 40)}
+		}
+
+		next, installErr := keyBackupInstall(&contents, current, dir, true, importID)
+		defer Config_deinit(&next)
+		testing.expect_value(t, installErr, KeyBackupError.None)
+		loaded := keyBackupTestLoadConfig(dir)
+		defer Config_deinit(&loaded)
+		restored := keyStoreLoad(keyStorePath(keys, fingerprint), serverKey)
+		defer KeyStore_deinit(&restored)
+		testing.expectf(
+			t,
+			slice.equal(restored.cacheFiles[:], expected),
+			"%s: got %v",
+			what,
+			restored.cacheFiles,
+		)
+		names := keyBackupTestNames(dir)
+		hasCache := slice.contains(names, MESSAGE_CACHE_DIR_NAME)
+		testing.expectf(t, hasCache == (what != "empty, no cache"), "%s: %v", what, names)
+		for name in names {
+			left := strings.contains(name, "import-") || strings.contains(name, "old-")
+			testing.expectf(t, !left, "%s: %s is left", what, name)
+		}
+	}
+}
+
+// Without messages a backup says nothing of the cache files it does not have.
+@(test)
+testKeyBackupLeavesOutTheCacheFiles :: proc(t: ^testing.T) {
+	encode :: proc(contents: ^KeyBackupContents, hasMessages: bool) -> []u8 {
+		data := make([dynamic]u8, context.temp_allocator)
+		err := keyBackupEncodeContents(&data, contents, hasMessages)
+		assert(err == .None, "expected it encoded")
+		return data[:len(data) - 1] // Without the byte that says whether there are messages
+	}
+	defer free_all(context.temp_allocator)
+	contents := testKeyBackupContents()
+	defer KeyBackupContents_deinit(&contents)
+	clear(&contents.stores[0].cacheFiles)
+	without := encode(&contents, false)
+	append(
+		&contents.stores[0].cacheFiles,
+		KeyStoreCacheFile{kind = .Room, id = 5, fileID = {0 = 1}, lastSequence = 7},
+	)
+	testing.expect(
+		t,
+		slice.equal(encode(&contents, false), without),
+		"expected nothing of the files without messages",
+	)
+	testing.expect(
+		t,
+		!slice.equal(encode(&contents, true), without),
+		"expected the files with messages",
+	)
+}
+
 // A restored_key_stores no import wrote is not followed, out of the profile or anywhere else.
 @(test)
 testKeyBackupStagingName :: proc(t: ^testing.T) {
@@ -1498,9 +1626,15 @@ testKeyBackupReadFileBounds :: proc(t: ^testing.T) {
 	large := keyBackupTestJoin(root, "large")
 	file, openErr := os.open(large, {.Write, .Create})
 	assert(openErr == nil, "expected the large file")
-	assert(os.truncate(file, KEY_BACKUP_FILE_MAX_BYTES + 1) == nil, "expected it grown")
+	assert(os.truncate(file, KEY_BACKUP_BLOCK_MAX_BYTES + 1) == nil, "expected it grown")
 	testing.expect_value(t, read(large, &contents), KeyBackupError.NotABackup)
-	header := keyBackupWriteHeader({parameters = KEY_BACKUP_TEST_PARAMETERS})
+	header := keyBackupWriteHeader(
+		{parameters = KEY_BACKUP_TEST_PARAMETERS, blockLength = KEY_BACKUP_BLOCK_MAX_BYTES + 1},
+	)
+	os.write_at(file, header[:], 0)
+	testing.expect_value(t, read(large, &contents), KeyBackupError.BadParameters)
+	// Version 1 has only its size to go by.
+	header[8] = 1
 	os.write_at(file, header[:], 0)
 	testing.expect_value(t, read(large, &contents), KeyBackupError.TooLarge)
 	// A newer client's backup may be larger, and is told by its version whatever its size.

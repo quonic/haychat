@@ -117,6 +117,15 @@ viewSignUp :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	}
 	_ = ui.cutTop(&column, gap * 3)
 	buttons := ui.cutTop(&column, rowH)
+	// The server decides when this screen is there and which of its buttons it has.
+	guardID := ui.idOf(
+		"signup-guard",
+		serverID,
+		int(view.showForm),
+		int(view.showCheckAgain),
+		int(view.showStartAgain),
+	)
+	ui.beginGuard(ctx, guardID)
 	if view.showForm {
 		submitID := ui.idOf("signup-submit", serverID)
 		if view.submitEnabled {
@@ -145,6 +154,7 @@ viewSignUp :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 			startAgain = serverSettingsButton(ctx, &buttons, id, label, .Primary)
 		}
 	}
+	ui.endGuard(ctx)
 
 	switch {
 	case paste:
@@ -210,6 +220,9 @@ viewLinkConfirm :: proc(state: ^State, ctx: ^ui.Context) {
 	row := ui.cutTop(&content, rowH)
 	confirm := false
 	if view.canConfirm {
+		// A web page can open a link, and get a second click that lands here (#311).
+		ui.beginGuard(ctx, ui.idOf("link-guard", state.linksOpened))
+		defer ui.endGuard(ctx)
 		confirm = serverSettingsButton(
 			ctx,
 			&row,
@@ -388,6 +401,11 @@ viewRegistrationAdmin :: proc(
 			serverSettingsWrapped(ctx, column, view.createError, ctx.theme.danger)
 			_ = ui.cutTop(column, labelGap)
 		}
+		// Codes made elsewhere move the list by themselves, as the requests below do.
+		guard := ui.hashString(0, "admin-invites-guard")
+		for invite in view.invites {
+			guard = ui.hashInt(guard, invite.inviteID)
+		}
 		for invite in view.invites {
 			line := ui.cutTop(column, rowH)
 			if invite.canRevoke {
@@ -397,9 +415,11 @@ viewRegistrationAdmin :: proc(
 				buttons := ui.cutRight(&line, revokeW)
 				_ = ui.cutRight(&line, gap)
 				revokeID := ui.idOf("admin-invite-revoke", serverID, invite.inviteID)
+				ui.beginGuard(ctx, ui.ID(guard))
 				if adminButton(ctx, &buttons, revokeID, control, danger = true) {
 					action = {kind = .Revoke, id = invite.inviteID}
 				}
+				ui.endGuard(ctx)
 			}
 			ui.pushClip(ctx, line)
 			color := invite.revoked ? ctx.theme.fgMuted : ctx.theme.fg
@@ -433,6 +453,11 @@ viewRegistrationAdmin :: proc(
 			action = {kind = .ShowRequests, id = picked}
 		}
 		_ = ui.cutTop(column, labelGap * 2)
+		// Requests come and go by themselves, which puts another one's buttons under the pointer.
+		guard := ui.hashString(0, "admin-requests-guard")
+		for request in view.requests {
+			guard = ui.hashInt(guard, request.requestID)
+		}
 		for request in view.requests {
 			line := ui.cutTop(column, rowH)
 			if request.pending {
@@ -444,6 +469,7 @@ viewRegistrationAdmin :: proc(
 					ui.dp(ctx, ctx.theme.padding * 6 + PANEL_PADDING)
 				buttons := ui.cutRight(&line, buttonsW)
 				_ = ui.cutRight(&line, gap)
+				ui.beginGuard(ctx, ui.ID(guard))
 				approveID := ui.idOf("admin-request-approve", serverID, request.requestID)
 				if adminButton(ctx, &buttons, approveID, approve) {
 					action = {kind = .Approve, id = request.requestID}
@@ -452,6 +478,7 @@ viewRegistrationAdmin :: proc(
 				if adminButton(ctx, &buttons, declineID, decline, danger = true) {
 					action = {kind = .OpenDecline, id = request.requestID}
 				}
+				ui.endGuard(ctx)
 			} else {
 				statusW := ui.textSize(ui.textGet(ctx, 0, .Regular, request.statusLabel)).x
 				statusRect := ui.cutRight(&line, statusW)

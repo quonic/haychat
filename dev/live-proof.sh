@@ -542,6 +542,10 @@ echo "==> [live] starting server against $database_target"
 # The encryption measurements time many reconnects from one address, which must not wait for its
 # handshake limit (#258). Everything else runs under the default.
 [[ "$run_e2ee_measure" == true ]] && export HAYCHAT_HANDSHAKE_IP_BURST=0
+# The video measurements have a stream of 20 Mbit/s (#284), which the defaults hold below 17. No
+# other stream there comes near either.
+[[ "$run_measure" == true ]] && export HAYCHAT_VIDEO_MAX_KBPS_PER_SESSION=60000 \
+	HAYCHAT_VIDEO_MAX_PACKETS_PER_SECOND=9000
 "$server_bin" >"$server_log" 2>&1 &
 server_pid=$!
 wait_for_server_ready

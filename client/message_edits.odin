@@ -499,6 +499,17 @@ State_messageEditListCheck :: proc(
 	}
 }
 
+// A key backup's messages came into the cache, and an edit that could not be read may be among
+// them: it is checked once more. What failed for another reason fails again.
+MessageEditView_retryFailed :: proc(view: ^MessageEditView) {
+	if view.status == .Failed {
+		view.status = .Pending
+	}
+	for &status in view.editStatuses {
+		status = .None if status == .Failed else status
+	}
+}
+
 // Whether a view still has an edit waiting (the latest or one of the list).
 messageEditViewHasPending :: proc(view: MessageEditView) -> bool {
 	if view.status == .Pending {
