@@ -1803,6 +1803,16 @@ DATABASE_MESSAGE_REPORTS_CHECKS ::
 	"('message_report_files blob index', " +
 	"to_regclass('message_report_files_by_blob') IS NOT NULL)"
 
+// Migration 29 (the moderation log by person, protocol 51, #303): the index for what one account
+// did, next to moderation_log_by_target for what was done to one. Never edit it; append a
+// migration instead.
+DATABASE_MIGRATION_29_MODERATION_BY_ACTOR_SQL ::
+	"CREATE INDEX moderation_log_by_actor ON moderation_log (actor_user_id, id);"
+
+// What migration 29 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_MODERATION_BY_ACTOR_CHECKS ::
+	"('moderation_log actor index', to_regclass('moderation_log_by_actor') IS NOT NULL)"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1956,6 +1966,13 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_26_MESSAGE_REPORTS_SQL,
 		checks = DATABASE_MESSAGE_REPORTS_CHECKS,
 	},
+	{
+		// 29 once #314 (27) and the device server (28) are merged: the list has no gaps.
+		version = 27,
+		name = "moderation log by actor",
+		sql = DATABASE_MIGRATION_29_MODERATION_BY_ACTOR_SQL,
+		checks = DATABASE_MODERATION_BY_ACTOR_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -2106,6 +2123,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_ROLE_HIERARCHY_CHECKS +
 	", " +
 	DATABASE_MESSAGE_REPORTS_CHECKS +
+	", " +
+	DATABASE_MODERATION_BY_ACTOR_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

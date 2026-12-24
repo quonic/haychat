@@ -28,6 +28,13 @@ DATABASE_CLAIMED_ADMIN_CTE_SQL ::
 	"WHERE EXISTS (SELECT 1 FROM user_server_roles usr JOIN server_roles sr " +
 	"ON sr.id = usr.role_id WHERE usr.user_id = inserted.id AND sr.builtin)), "
 
+// The same of `logged_roles`: the roles an approved request's code gave the account (#303).
+@(private = "file")
+DATABASE_IDENTITY_INVITE_ROLES_CTE_SQL ::
+	DATABASE_MODERATION_INVITE_ROLES_OPEN_SQL + "$1::text" +
+	DATABASE_MODERATION_INVITE_ROLES_CODE_SQL + "(SELECT invite_id FROM approved)" +
+	DATABASE_MODERATION_INVITE_ROLES_CLOSE_SQL
+
 // Binds a client identity key to a nickname. The key is the identity; the nickname is the
 // account's current display name. One statement, so the checks and the write cannot race:
 //
@@ -65,7 +72,8 @@ DATABASE_CLAIMED_ADMIN_CTE_SQL ::
 // Registration (protocol 25, migration 13, #43 G1): a key without an account gets one only
 // when `may_create` holds: it is HAYCHAT_ADMIN_PUBLIC_KEY ($3, D15: never restricted, never
 // pending, in every mode), it has an approved sign-up request (D14: the account takes the
-// request's code's roles, its restriction and its room, and Role rooms of those roles, and the
+// request's code's roles, which `logged_roles` writes to the moderation log by the code's maker
+// (#303), its restriction and its room, and Role rooms of those roles, and the
 // request is deleted), or the server is Open and the client did not ask to register ($4).
 // Otherwise nothing is written and the needs_registration column is true, which the router
 // answers with ServerRegistrationRequired (the key's request status and a decline's reason in
@@ -140,7 +148,8 @@ DATABASE_RESOLVE_USER_IDENTITY_SQL ::
 	"granted AS (INSERT INTO user_server_roles (user_id, role_id) " +
 	"SELECT inserted.id, ir.role_id FROM inserted CROSS JOIN approved " +
 	"JOIN invite_roles ir ON ir.invite_id = approved.invite_id " +
-	"JOIN server_roles sr ON sr.id = ir.role_id AND NOT sr.builtin ON CONFLICT DO NOTHING), " +
+	"JOIN server_roles sr ON sr.id = ir.role_id AND NOT sr.builtin ON CONFLICT DO NOTHING " +
+	"RETURNING user_id, role_id), " + DATABASE_IDENTITY_INVITE_ROLES_CTE_SQL +
 	"joined AS (" +
 	"INSERT INTO room_members (room_id, user_id) " +
 	"SELECT r.id, inserted.id FROM rooms r CROSS JOIN inserted " +

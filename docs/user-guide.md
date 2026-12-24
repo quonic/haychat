@@ -971,8 +971,13 @@ or removed an admin, renamed, kicked, banned, unbanned or restricted somebody, g
 and who made, changed, moved or deleted a role, with the time, the reason, and what was different
 before. Names are those of that time, with today's behind them when it changed. Under a ban stand
 the encrypted rooms that could not be changed and still listed the person, also when a moderator
-made the ban: ban them again to retry. **Load more** goes back further; nothing is ever deleted
-from it. What it covers is in
+made the ban: ban them again to retry. Roles that somebody got from an invite code are there too,
+as given by whoever made the code. **Load more** goes back further; nothing is ever deleted
+from it.
+
+To see one person's part of it, type some of their name into **Search for a person** and click
+them. **What was done to them** and **What they did** switch between the two sides, and **Show
+everybody** goes back to the whole log. What it covers is in
 [rooms-and-accounts.md](rooms-and-accounts.md#moderation-log).
 
 The number beside the gear counts what waits for you: open reports and, if you approve sign-ups,

@@ -73,8 +73,10 @@ ServerConnection :: struct {
 	attachmentRemovalsHasMore: bool,
 	attachmentRemovalsPending: bool,
 	// Protocol 47 (#113, moderation.odin): the moderation log pages received, newest first, and
-	// the bans (both owned), whether a page arrived and older ones follow, and whether a request
-	// waits for its answer. adminBansStale: ask again once it is there.
+	// the bans, the highest account ID first (both owned), whether a page arrived and older ones
+	// follow, and whether a request waits for its answer. Protocol 51 (#303): whose entries the
+	// pages are; adminBansStale: ask for the bans again once their last page is there.
+	moderationLogFilter:       common.ModerationLogFilter,
 	moderationLog:             [dynamic]common.ModerationLogEntry,
 	hasModerationLog:          bool,
 	moderationLogHasMore:      bool,

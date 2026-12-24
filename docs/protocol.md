@@ -208,6 +208,7 @@ version below therefore needs clients and servers rebuilt together.
 | 46 | The answer to a sign-in is sealed (#290 step 1, [above](#what-a-sign-in-shows-protocol-46)): `ServerAuthSuccess`, `ServerRegistrationRequired`, `ServerAuthFailure` and `ServerProtocolError` are sent sealed as soon as the session has keys, so the answer is packet 0 of the server's control counter, and clients neither accept an unencrypted answer nor believe an unencrypted refusal; "Unsupported protocol version" no longer stops a client, which tries again every half minute. No payload, message type or schema migration changed. A version refusal still comes before any keys and is readable in both directions |
 | 47 | Role hierarchy (#113, [below](#role-hierarchy-and-moderation-log-protocol-47)): `RoleSummary.position` is the role's rank, `ServerPermission` ManageRoles 4, KickMembers 6, BanMembers 7 and RenameMembers 8 can be given to roles, `ClientAdminMoveRole` (`AdminAction.MoveRole` 14; `ClientAdminSaveRole` lost `position`), `ClientAdminListModerationLog`/`ServerAdminModerationLog` and `ClientAdminListBans`/`ServerAdminBans` (wire values 250 to 254), with schema migration 25 |
 | 48 | Reporting a message to those who moderate, with the sender's signature as proof (#267, [below](#message-reports-protocol-48)): `ClientReportMessage`, `ServerMessageReportResult`, `ClientListMessageReports`, `ServerMessageReports`, `ClientCloseMessageReport` and `ServerMessageReportChanged` (wire values 255 to 260), with schema migration 26 (`message_reports`, `message_report_files`) |
+| 51 | The moderation log of one person and every ban (#303, [below](#role-hierarchy-and-moderation-log-protocol-47)): `filter` (`ModerationLogFilter{targetUserId, actorUserId}`) in `ClientAdminListModerationLog` and `ServerAdminModerationLog`, `ModerationAction.InviteRoles` 14 for the roles an invite code gave, and `beforeId` in `ClientAdminListBans` and `ServerAdminBans`, which now come in pages by account ID; no new message, with schema migration 29 (an index) |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -844,9 +845,15 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   [33](#bans-and-log-managers-protocol-33)). `ServerAdminActionResult.failedRoomIds` and the rooms
   in its message are sent only to a requester who holds ManageRoomMembers; admins read the rooms'
   names in the ban's moderation log entry, whoever made the ban.
-- **Moderation log.** `ClientAdminListModerationLog{beforeId}` (admins; 0 for the newest page,
-  otherwise the oldest entry ID held) is answered by
-  `ServerAdminModerationLog{beforeId, entries, hasMore}`, at most 50 entries newest first.
+- **Moderation log.** `ClientAdminListModerationLog{beforeId, filter}` (admins; 0 for the newest
+  page, otherwise the oldest entry ID held) is answered by
+  `ServerAdminModerationLog{beforeId, filter, entries, hasMore}`, at most 50 entries newest first.
+  `filter` (protocol 51, #303) is `ModerationLogFilter{targetUserId, actorUserId}`: only entries
+  about the one account, only those of what the other did, or with both what one did to the
+  other; 0 is anybody. Accounts are matched by ID, so a renamed one keeps its entries, and an
+  operator's entries cannot be asked for by themselves. `hasMore` counts what passes the filter.
+  The answer repeats `beforeId` and `filter`, by which a client that changed its filter meanwhile
+  drops it. A negative cursor or ID is refused with "Invalid admin request".
   `ModerationLogEntry{id, action, createdAt, actorUserId, actorName, targetUserId, targetName,
   roleId, roleName, newName, nameLocked, reason, permissionsBefore, permissionsAfter, rolesAdded,
   rolesRemoved, placeBefore, placeAfter, roomsFailed}`: `actorUserId` is 0 for an operator's SQL
@@ -855,11 +862,20 @@ The rules are in [rooms-and-accounts.md](rooms-and-accounts.md#rank).
   that still listed the account, and a field that the action has no use for is empty.
   `ModerationAction` is pinned: GrantAdmin 1,
   RevokeAdmin 2, Rename 3, Kick 4, Ban 5, Unban 6, Restrict 7, Unrestrict 8, CreateRole 9, EditRole
-  10, DeleteRole 11, MoveRole 12, SetRoles 13; a client shows a newer value neutrally.
-- **Bans.** `ClientAdminListBans{}` (BanMembers) is answered by `ServerAdminBans{bans, hasMore}`,
-  the 500 newest bans of accounts the requester may see: `AdminBan{userId, reason, bannedAt,
-  bannedByUserId, bannedByName}`, the last two 0 and empty for a ban made in SQL or before the log.
-  The banned account itself learns the reason only.
+  10, DeleteRole 11, MoveRole 12, SetRoles 13, InviteRoles 14; a client shows a newer value
+  neutrally. InviteRoles (protocol 51) is written when a new account gets roles from its invite
+  code, at the sign-up or, with approval, when the approved account is made: the account is the
+  target, whoever made the code the actor (0 for a code made in SQL), with `rolesAdded` and the
+  permissions before and after. The entry names neither the code nor who approved the request.
+- **Bans.** `ClientAdminListBans{beforeId}` (BanMembers) is answered by
+  `ServerAdminBans{beforeId, bans, hasMore}`, at most 500 bans of accounts the requester may see:
+  `AdminBan{userId, reason, bannedAt, bannedByUserId, bannedByName}`, the last two 0 and empty for
+  a ban made in SQL or before the log. Since protocol 51 they come in pages, the highest account
+  ID first: `beforeId` 0 asks for the first page and the last `userId` of a page for the one after
+  it. (Until then the answer was the 500 newest bans.) An account's ID stays what it is, so that a
+  ban or unban between two pages neither repeats nor skips anybody else. A client asks for every
+  page, since it shows the reason beside each banned account. The banned account itself learns the
+  reason only.
 - Wire values: `ClientAdminMoveRole` 250, `ClientAdminListModerationLog` 251,
   `ServerAdminModerationLog` 252, `ClientAdminListBans` 253, `ServerAdminBans` 254.
 

@@ -746,10 +746,11 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// management, kick, ban and rename permissions for roles, limited by rank (#113:
 	// RoleSummary.position, ClientAdminMoveRole in place of ClientAdminSaveRole.position), and
 	// added the moderation log and the bans; 48 added message reports (#267: ClientReportMessage to
-	// ServerMessageReportChanged, message_reports.odin).
+	// ServerMessageReportChanged, message_reports.odin); 51 added the moderation log's filter and
+	// ModerationAction.InviteRoles, and pages to the bans (#303, moderation.odin).
 	assert(
-		protocolVersion == 48,
-		fmt.tprintf("expected protocol version 48 for message reports, got %d", protocolVersion),
+		protocolVersion == 51,
+		fmt.tprintf("expected protocol version 51 for the log's filter, got %d", protocolVersion),
 	)
 }
 

@@ -89,6 +89,13 @@ DATABASE_ACTOR_SEES_CLOSE_SQL :: DATABASE_USERS_MAY_MEET_CLOSE_SQL + ")"
 DATABASE_REGISTRATION_MODE_SQL ::
 	"COALESCE((SELECT registration_mode FROM server_settings WHERE id = 1), 1)"
 
+// `logged_roles` of the statement below: the roles the code gave the account (#303).
+@(private = "file")
+DATABASE_REGISTER_INVITE_ROLES_CTE_SQL ::
+	DATABASE_MODERATION_INVITE_ROLES_OPEN_SQL + "$3::text" +
+	DATABASE_MODERATION_INVITE_ROLES_CODE_SQL + "(SELECT id FROM code)" +
+	DATABASE_MODERATION_INVITE_ROLES_CLOSE_SQL
+
 // One ClientRegister. $1 sha256 of the code (hex, '' for no code), $2 the identity key (hex),
 // $3 the session's nickname, $4 the reason ('' for none).
 //
@@ -102,8 +109,9 @@ DATABASE_REGISTRATION_MODE_SQL ::
 // the second one no longer matches.
 //
 // created inserts the account (restricted and with the code's ID when the code has a room),
-// gives it the code's roles, joins it to the Public rooms (unless restricted), the code's room
-// and its roles' Role rooms, and deletes an older request of the key; pending inserts or
+// gives it the code's roles (which `logged_roles` writes to the moderation log, by the code's
+// maker), joins it to the Public rooms (unless restricted), the code's room and its roles'
+// Role rooms, and deletes an older request of the key; pending inserts or
 // replaces the request. Either one counts a use. The insert's ON CONFLICT turns a name or key
 // taken in between into name_taken, which counts nothing.
 //
@@ -153,7 +161,8 @@ DATABASE_REGISTER_SQL ::
 	"granted AS (INSERT INTO user_server_roles (user_id, role_id) " +
 	"SELECT inserted.id, ir.role_id FROM inserted CROSS JOIN code " +
 	"JOIN invite_roles ir ON ir.invite_id = code.id " +
-	"JOIN server_roles sr ON sr.id = ir.role_id AND NOT sr.builtin ON CONFLICT DO NOTHING), " +
+	"JOIN server_roles sr ON sr.id = ir.role_id AND NOT sr.builtin ON CONFLICT DO NOTHING " +
+	"RETURNING user_id, role_id), " + DATABASE_REGISTER_INVITE_ROLES_CTE_SQL +
 	"joined AS (INSERT INTO room_members (room_id, user_id) " +
 	"SELECT r.id, inserted.id FROM rooms r CROSS JOIN inserted " +
 	"WHERE r.access = 1 AND NOT inserted.restricted " +

@@ -1639,3 +1639,172 @@ testRoomChangeRevokesItsCodesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the kept room's code to work, got %v", registered.outcome),
 	)
 }
+
+// The roles that an invite code gives a new account are in the moderation log (#303): by whoever
+// made the code, once, and only the roles the account did not have.
+@(test)
+testInviteRolesAreLoggedAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "invite_roles_logged")
+	low := registrationTestRole(conn, "log-low", {.CreateInvites})
+	databaseDefaultRoomTestExec(
+		conn,
+		"a role that ranks above it",
+		"INSERT INTO server_roles (name, permissions, position) VALUES ('log-high', 64, 900)",
+	)
+	databaseDefaultRoomTestExec(
+		conn,
+		"its place",
+		fmt.tprintf("UPDATE server_roles SET position = 901 WHERE id = %d", low),
+	)
+	high, highOK := databaseParseTestInt(
+		databaseAdminTestValue(conn, "SELECT id::text FROM server_roles WHERE name = 'log-high'"),
+	)
+	assert(highOK, "expected the role's ID")
+	maker := databaseAdminTestUser(conn, "log-maker")
+	registrationTestMode(conn, .InviteOnly)
+
+	// A code by maker (NULL: an operator's) that gives roles.
+	codeWithRoles :: proc(
+		conn: pg.Conn,
+		maker: string,
+		roles: ..int,
+	) -> (
+		common.InviteCodeBytes,
+		int,
+	) {
+		code, id := registrationTestCode(conn, "created_by_user_id", maker)
+		for role in roles {
+			databaseDefaultRoomTestExec(
+				conn,
+				"a role for the code",
+				fmt.tprintf("INSERT INTO invite_roles VALUES (%d, %d)", id, role),
+			)
+		}
+		return code, id
+	}
+	// Everything the log says since the last call, but for the times.
+	logged :: proc(conn: pg.Conn) -> string {
+		text := databaseAdminTestValue(
+			conn,
+			"SELECT COALESCE(string_agg(concat_ws('|', action, COALESCE(actor_user_id, 0), " +
+			"actor_name, target_user_id, target_name, permissions_before, permissions_after, " +
+			"roles_added, roles_removed, reason), ';' ORDER BY action), '') FROM moderation_log",
+		)
+		databaseDefaultRoomTestExec(conn, "read", "DELETE FROM moderation_log")
+		return text
+	}
+	expect :: proc(conn: pg.Conn, what, expected: string) {
+		got := logged(conn)
+		assert(got == expected, fmt.tprintf("%s: expected %q, got %q", what, expected, got))
+	}
+	makerText := fmt.tprintf("%d", maker)
+
+	// With a code: both roles, the higher first, and what they allow.
+	code, _ := codeWithRoles(conn, makerText, low, high)
+	key := databaseIdentityTestKey()
+	created := registrationTestRegister(conn, key, "log-new", code)
+	assert(created.outcome == .Created, fmt.tprintf("expected an account, got %v", created))
+	expect(
+		conn,
+		"a code with roles",
+		fmt.tprintf(
+			"14|%d|log-maker|%d|log-new|0|%d|log-high, log-low||",
+			maker,
+			created.userId,
+			common.serverPermissionsMask({.CreateInvites}) | 64,
+		),
+	)
+	_ = registrationTestIdentity(conn, "log-new", key)
+	expect(conn, "the next sign-in", "")
+
+	// Without roles, and refused.
+	plain, _ := codeWithRoles(conn, makerText)
+	assert(
+		registrationTestRegister(conn, databaseIdentityTestKey(), "log-plain", plain).outcome ==
+		.Created,
+		"expected an account without roles",
+	)
+	expect(conn, "a code without roles", "")
+	assert(
+		registrationTestRegister(conn, databaseIdentityTestKey(), "log-new", code).outcome ==
+		.NameTaken,
+		"expected the name refused",
+	)
+	expect(conn, "a refused sign-up", "")
+
+	// An operator's code.
+	byHand, _ := codeWithRoles(conn, "NULL", low)
+	created = registrationTestRegister(conn, databaseIdentityTestKey(), "log-by-hand", byHand)
+	expect(
+		conn,
+		"a code made in SQL",
+		fmt.tprintf(
+			"14|0||%d|log-by-hand|0|%d|log-low||",
+			created.userId,
+			common.serverPermissionsMask({.CreateInvites}),
+		),
+	)
+
+	// With approval: nothing while it is asked for, and the entry when the account is made.
+	registrationTestMode(conn, .InviteApproval)
+	key = databaseIdentityTestKey()
+	asked := registrationTestRegister(conn, key, "log-asked", code, reason = "please")
+	assert(asked.outcome == .Pending, fmt.tprintf("expected a request, got %v", asked))
+	expect(conn, "a request", "")
+	databaseDefaultRoomTestExec(
+		conn,
+		"approve",
+		fmt.tprintf(
+			"UPDATE registration_requests SET status = 2, decided_by_user_id = %d",
+			created.userId,
+		),
+	)
+	approved := registrationTestIdentity(conn, "log-asked", key)
+	assert(approved.userId > 0, "expected the approved account")
+	expect(
+		conn,
+		"an approved request",
+		fmt.tprintf(
+			"14|%d|log-maker|%d|log-asked|0|%d|log-high, log-low||",
+			maker,
+			approved.userId,
+			common.serverPermissionsMask({.CreateInvites}) | 64,
+		),
+	)
+
+	// The operator's key claims a keyless account that has one of the code's roles: only the other
+	// one is new.
+	keyless := databaseAdminTestUser(conn, "log-keyless")
+	registrationTestHold(conn, keyless, low)
+	key = databaseIdentityTestKey()
+	asked = registrationTestRegister(conn, key, "log-other", code, reason = "please")
+	assert(asked.outcome == .Pending, fmt.tprintf("expected a request, got %v", asked))
+	databaseDefaultRoomTestExec(
+		conn,
+		"approve",
+		"UPDATE registration_requests SET status = 2",
+	)
+	claimed := registrationTestIdentity(
+		conn,
+		"log-keyless",
+		key,
+		adminKey = key,
+		hasAdminKey = true,
+	)
+	assert(claimed.userId == keyless, fmt.tprintf("expected the account claimed, got %v", claimed))
+	expect(
+		conn,
+		"a claimed account",
+		fmt.tprintf(
+			"14|%d|log-maker|%d|log-keyless|%d|%d|log-high||",
+			maker,
+			keyless,
+			common.serverPermissionsMask({.CreateInvites}),
+			common.serverPermissionsMask({.CreateInvites}) | 64,
+		),
+	)
+}

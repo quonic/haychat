@@ -2436,3 +2436,42 @@ testMessageReportsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		"expected the message reports migration to change no other table",
 	)
 }
+
+// The position in DATABASE_MIGRATIONS of the migration that indexes the moderation log by who did
+// it (#303), and the version its test upgrades to.
+@(private = "file")
+MODERATION_BY_ACTOR_VERSION :: 27
+
+// It adds the index to a log with entries and changes nothing else.
+@(test)
+testModerationByActorMigrationKeepsTheLogAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, schema := databaseMigrationTestOpen(t, "moderation_by_actor")
+	_ = schema
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MODERATION_BY_ACTOR_VERSION - 1])
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill the log",
+		"INSERT INTO moderation_log (action, actor_user_id, actor_name, target_user_id, reason) " +
+		"SELECT 4, NULLIF(n % 3, 0), 'mod', n, 'entry ' || n FROM generate_series(1, 30) n",
+	)
+	LOG_SQL :: "SELECT md5(string_agg(l::text, ';' ORDER BY id)) FROM moderation_log l"
+	kept := databaseMigrationTestValue(conn, LOG_SQL)
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:MODERATION_BY_ACTOR_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = MODERATION_BY_ACTOR_VERSION - 1,
+				version = MODERATION_BY_ACTOR_VERSION,
+			},
+		fmt.tprintf("expected only this migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(
+		conn,
+		DATABASE_MIGRATIONS[:MODERATION_BY_ACTOR_VERSION],
+	)
+	assert(databaseMigrationTestValue(conn, LOG_SQL) == kept, "expected the log as it was")
+}
