@@ -75,6 +75,13 @@ MessageCacheImportSender :: struct {
 	identity: Maybe(common.IdentityPublicKeyBytes),
 }
 
+// An account that was looked up and is not known here, and whose key the server may still send.
+@(private = "file")
+MessageCacheImportMissing :: struct {
+	serverID: int,
+	userID:   int,
+}
+
 @(private = "file")
 MessageCacheImportConversation :: struct {
 	key:           MessageCacheKey,
@@ -520,9 +527,10 @@ State_messageCacheImportAnswer :: proc(state: ^State, task: ^MessageCacheImport)
 	patience := task.patience > 0 ? task.patience : MESSAGE_CACHE_IMPORT_PATIENCE
 	isLate := time.tick_since(task.askedAt) >= patience
 	isDone := true
+	missing := make([dynamic]MessageCacheImportMissing, context.temp_allocator)
 	for &item in task.conversations {
 		if !item.isSettled {
-			State_messageCacheImportSettle(state, task, &item, isLate)
+			State_messageCacheImportSettle(state, task, &item, isLate, &missing)
 		}
 		isDone &&= item.isSettled
 	}
@@ -532,19 +540,14 @@ State_messageCacheImportAnswer :: proc(state: ^State, task: ^MessageCacheImport)
 		return
 	}
 	for server in state.config.servers {
-		missing := make([dynamic]int, context.temp_allocator)
-		for item in task.conversations {
-			if item.isSettled || item.serverID != server.id {
-				continue
-			}
-			for sender in item.senders {
-				if sender.identity == nil {
-					append(&missing, sender.userID)
-				}
+		userIDs := make([dynamic]int, context.temp_allocator)
+		for sender in missing {
+			if sender.serverID == server.id {
+				append(&userIDs, sender.userID)
 			}
 		}
-		if len(missing) > 0 {
-			State_e2eeRequestUserKeys(state, server.id, missing[:])
+		if len(userIDs) > 0 {
+			State_e2eeRequestUserKeys(state, server.id, userIDs[:])
 		}
 	}
 }
@@ -574,13 +577,16 @@ State_messageCacheImportServer :: proc(
 }
 
 // Fills in what the job needs of item, or why it is left out. Leaves it unsettled while something
-// may still come from the server.
+// may still come from the server. Appends to missing whose bundles that takes: nobody before the
+// senders are looked up, which is after the room's list and log are here. A pinned account's
+// bundle is not fetched for this (#259), and one the server does not have is not asked for again.
 @(private = "file")
 State_messageCacheImportSettle :: proc(
 	state: ^State,
 	task: ^MessageCacheImport,
 	item: ^MessageCacheImportConversation,
 	isLate: bool,
+	missing: ^[dynamic]MessageCacheImportMissing,
 ) {
 	leaveOut :: proc(
 		item: ^MessageCacheImportConversation,
@@ -643,9 +649,11 @@ State_messageCacheImportSettle :: proc(
 			sender.userID,
 			keys,
 		)
-		isMissing ||=
-			sender.identity == nil &&
-			State_directKeyMayArrive(state, item.serverID, sender.userID)
+		if sender.identity == nil &&
+		   State_directKeyMayArrive(state, item.serverID, sender.userID) {
+			append(missing, MessageCacheImportMissing{item.serverID, sender.userID})
+			isMissing = true
+		}
 	}
 	if isMissing && !isLate {
 		return

@@ -740,6 +740,109 @@ testMessageCacheImportChecksRoomMessages :: proc(t: ^testing.T) {
 	importTestAdd(t, bob, path, leftOut(.BadRoomLog))
 }
 
+// The accounts whose bundles were asked for, in order. Guarded by e2eeSendBridgeTestMutex.
+@(private = "file")
+importTestFetched: [dynamic]int
+
+@(private = "file")
+importTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int) -> bool {
+	append(&importTestFetched, ..userIDs)
+	return true
+}
+
+// #259: a job asks the server only for the keys of accounts it looked up and does not know. Alice
+// is pinned, so nobody asks for her bundle, however long the room's list and its log take; carol
+// and dave are not. And whom the server has no key for is not asked for again.
+@(test)
+testMessageCacheImportAsksOnlyForUnknownSenders :: proc(t: ^testing.T) {
+	CAROL :: ROOM_CHAIN_TEST_CAROL
+	DAVE :: ROOM_CHAIN_TEST_CAROL + 1
+	test: CacheTestRoom
+	cacheTestRoomInit(&test, "hc259_import_asks")
+	defer cacheTestRoomDeinit(&test)
+	e2eeFetchBridge = importTestFetchBridge // cacheTestRoomDeinit puts the client's back
+	defer {
+		delete(importTestFetched)
+		importTestFetched = nil
+	}
+	bob := &test.pair.bob
+	path := keyBackupTestJoin(test.root, "bob.hckeys")
+	room := State_messageCacheConversation(
+		bob,
+		ROOM_CHAIN_TEST_SERVER,
+		.Room,
+		ROOM_CHAIN_TEST_ROOM,
+	)
+	lookup, found := MessageCacheConversation_lookup(
+		room,
+		{ROOM_CHAIN_TEST_ALICE, test.messages[0].request.clientMessageID},
+		100,
+		false,
+	)
+	defer MessageCacheFound_deinit(&found)
+	assert(lookup == .Found, "expected the message in the file")
+	for senderID in ([]int{CAROL, DAVE}) {
+		message := found.message
+		message.senderUserID = senderID
+		message.messageID = 100 + senderID
+		err := MessageCacheWorker_add(bob.messageCache.worker, room, {message})
+		assert(err == nil, "expected it written")
+	}
+	importTestExport(bob, path)
+	clear(&bob.e2ee[0].store.roomChains)
+	importTestForget(bob, test.root)
+	clear(&importTestFetched)
+
+	// The server answers whatever it is asked, so that nothing is held back as on its way.
+	poll :: proc(state: ^State, missing: ..int) {
+		State_pollKeyBackup(state)
+		event := ClientTransportRuntimeEvent {
+			kind     = .UserKeysReceived,
+			serverID = ROOM_CHAIN_TEST_SERVER,
+		}
+		append(&event.missingUserIDs, ..missing)
+		roomChainTestApply(state, &event)
+	}
+	testing.expect_value(t, importTestStart(bob, path), KeyBackupError.None)
+	importTestWaitAsking(bob)
+	for isListed in ([]bool{false, true}) {
+		if isListed {
+			roomChainTestListRoom(bob, 2)
+		}
+		for _ in 0 ..< 3 {
+			poll(bob, ..importTestFetched[:])
+		}
+		testing.expectf(
+			t,
+			len(importTestFetched) == 0,
+			"expected nobody asked for without the log, listed %v, got %v",
+			isListed,
+			importTestFetched,
+		)
+	}
+
+	clear(&importTestFetched)
+	cacheTestRoomSignIn(&test)
+	State_pollKeyBackup(bob)
+	for _ in 0 ..< 3 {
+		poll(bob, CAROL)
+	}
+	testing.expectf(
+		t,
+		slice.equal(importTestFetched[:], []int{CAROL, DAVE}),
+		"expected carol and dave asked for once, got %v",
+		importTestFetched,
+	)
+	testing.expect(t, bob.keyBackup.job != nil, "expected the job to wait for dave's key")
+	poll(bob, DAVE)
+	testing.expect_value(
+		t,
+		importTestFinish(bob).result,
+		MessageCacheImportResult{messages = 2, edits = 1, refused = 2},
+	)
+	testing.expect_value(t, len(importTestFetched), 2)
+}
+
 // What is left out as a whole, and a job that ends early.
 @(test)
 testMessageCacheImportLeavesOut :: proc(t: ^testing.T) {
