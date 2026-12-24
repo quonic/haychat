@@ -357,6 +357,8 @@ HeadlessEventKind :: enum {
 	VideoLoad,
 	// Protocol 44 (#232): what the server dropped of a stream this client sends.
 	VideoDrops,
+	// Protocol 49 (seal_refused.odin): ServerSealRefused.
+	SealRefused,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -433,6 +435,7 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.VideoSettings  = "video_settings",
 	.VideoLoad      = "video_load",
 	.VideoDrops     = "video_drops",
+	.SealRefused    = "seal_refused",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -1596,6 +1599,24 @@ headlessRenderRuntimeEvent :: proc(
 				serverID = event.serverID,
 				message = event.message,
 				clientMessageID = headlessClientMessageID(event.clientMessageID),
+			},
+			allocator,
+		)
+	case .SealRefused:
+		kind = .SealRefused
+		chainID := ""
+		if event.sealRefused.roomId > 0 {
+			chainID = headlessHex(event.sealRefused.chainId[:], context.temp_allocator)
+		}
+		line = headlessMarshal(
+			HeadlessSealRefusedJSON {
+				event = HEADLESS_EVENT_NAMES[kind],
+				serverID = event.serverID,
+				clientMessageID = headlessClientMessageID(event.clientMessageID),
+				roomID = event.sealRefused.roomId,
+				epoch = event.sealRefused.epoch,
+				chainID = chainID,
+				userIDs = event.sealRefused.userIds[:],
 			},
 			allocator,
 		)

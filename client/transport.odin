@@ -182,6 +182,8 @@ ClientTransportRuntimeEventKind :: enum {
 	VideoLoadReceived,
 	// Protocol 44 (#232): ServerVideoDrops in videoDrops (its arrays owned).
 	VideoDropsReceived,
+	// Protocol 49 (#85, seal_refused.odin): ServerSealRefused in sealRefused (its IDs owned).
+	SealRefused,
 }
 
 ClientTransportRuntimeEvent :: struct {
@@ -321,6 +323,8 @@ ClientTransportRuntimeEvent :: struct {
 	videoSessionLimits:        common.VideoSessionLimits,
 	// Protocol 44.
 	videoDrops:                common.ServerVideoDropsPayload,
+	// Protocol 49.
+	sealRefused:               common.ServerSealRefusedPayload,
 }
 
 ClientServerTransport :: struct {
@@ -561,6 +565,7 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	}
 	delete(event.roomKeyEnvelopes)
 	common.ServerVoiceKeyPayload_deinit(&event.voiceKey)
+	common.ServerSealRefusedPayload_deinit(&event.sealRefused)
 	delete(event.room.name)
 	delete(event.room.description)
 	delete(event.nickname)
@@ -1893,7 +1898,8 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 		   payload.epoch <= 0 ||
 		   len(payload.envelope) == 0 ||
 		   len(payload.envelope) > common.SEALED_ENVELOPE_MAX_BYTES ||
-		   (len(payload.wrap) != 0 && len(payload.wrap) != common.ENVELOPE_V2_WRAP_SIZE) {
+		   (len(payload.wrap) != 0 && len(payload.wrap) != common.ENVELOPE_V3_WRAP_SIZE) ||
+		   len(payload.wrapPath) > common.ENVELOPE_V3_PATH_MAX_BYTES {
 			common.ServerVoiceKeyPayload_deinit(&payload)
 			return ClientServerTransport_invalidPayloadEvent(
 					transport,
@@ -1907,6 +1913,30 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				roomID = payload.roomId,
 				senderID = payload.senderId,
 				voiceKey = payload,
+			},
+			true
+
+	// Protocol 49: a sealed message, edit or chain with a wrap for an outdated key
+	// (seal_refused.odin). Fixed-size byte fields decode through CBOR's temporary allocator: the
+	// heap here.
+	case .ServerSealRefused:
+		payload: common.ServerSealRefusedPayload
+		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=
+			   nil ||
+		   !common.sealRefusedPayloadIsValid(payload) {
+			common.ServerSealRefusedPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid seal refused payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .SealRefused,
+				serverID = transport.serverID,
+				roomID = payload.roomId,
+				clientMessageID = payload.clientMessageId,
+				sealRefused = payload,
 			},
 			true
 

@@ -4,6 +4,7 @@ import "core:crypto/_mlkem"
 import "core:crypto/chacha20poly1305"
 import crypto_hash "core:crypto/hash"
 import "core:crypto/mlkem"
+import "core:crypto/sha2"
 import "core:crypto/x25519"
 import "core:encoding/cbor"
 import "core:encoding/endian"
@@ -129,6 +130,102 @@ KAT_DM_V2_ENVELOPE ::
 	"dceea928fdc5f6f5335b32e88104a7fdb3fec91e1485f71146b80e97109dcab86b9c78d413bebaca" +
 	"aa5827a253b58be8a5"
 @(private = "file")
+KAT_KEY_ID_ALICE :: "a5c18d91bc956dc6"
+@(private = "file")
+KAT_KEY_ID_BOB :: "05f351d261c76dc7"
+@(private = "file")
+KAT_TREE_ROOT_1 :: "08f87c7a45a56c705857022a58f114f55bdfc8d285d5431d7dbee76b4f4049e5"
+@(private = "file")
+KAT_TREE_ROOT_2 :: "8d43a4f6ea21240b93f821821f9ba39424ba6a24e8811c7db5f8b81f81ecb20a"
+@(private = "file")
+KAT_TREE_ROOT_3 :: "ea7bbc81578ffbb877c147004eec86d7d298f8b77ebe5de4c1c3e4c3d53f8dcf"
+@(private = "file")
+KAT_TREE_ROOT_100 :: "bbd30f82ff75830bd20b20bfc00da534af1443f418be456c4f9ea430cf199025"
+@(private = "file")
+KAT_TREE_PATH_100_68 ::
+	"fee33360fbbb7be8551289edbe7520cb9f237838041135152060fd126c691f93420825e7db67ad41" +
+	"004525522637148f034114f9e3f902cc88537784b439caa5bb38e607ded4a2dde58243a7bc451f59" +
+	"b965dea95c3e815b95302510ed86369f52ffe87b4690d6b09fd17107e4ce450156fd7a355cecbb03" +
+	"cc6bc3437dce46d4b93228cb48fbc210ca0aeb2962d7bdca6b67199cc669c5498553b9fbbb720a39" +
+	"0b066c03be04e27c4c17020b1e836877250058e232da601f5d04d38c2fec1c94ca714accc6815195" +
+	"fabe45a7fedd2633933b70db6f4455f919e236c76d10bd90"
+@(private = "file")
+KAT_TREE_ALL_SHA256 :: "388487d496498b633499b762a8ae9d894f30376a083b58ed4b88bb9abe8f88cf"
+@(private = "file")
+KAT_DM_V3_ENVELOPE ::
+	"0301011f0e0ef9472b432e1b04d08449391901548d56e6e73496aedefb15f6e3ac5422020021a68f" +
+	"a93bede05b5383d862bcb064e8a6ba3e751df619dd58b3a93a233fa9f5382237366ae956374c8949" +
+	"2fcebcfe6e841291dc33a9c0091bd960de843508ecbecc2aa5f40c55d9a2f61cf23b20c7cf1228d1" +
+	"baf6eff2dd10010000c146f523ee4d5e162981d9d4ebabb7a9a8c0770c3253692abfe244afe5d74a" +
+	"3b609be8e84bd071f83d68bebf8ca96647c0ff2cd4bcc4423a796b4162a0bc74d4198fcf7ce4daf0" +
+	"68d0791ea57adcc6e0ca1457b6bba5301d203e941adb09f7a02f39e91e2214f83418564dbffb047a" +
+	"e645c15e1bf3275db1269abee08a6aa25ebf17ea4293e3b5585942aa3be4eba3daf56d70b45c3c9d" +
+	"682d88b91c95d95583670c169fdc573eb55b813a299d41f051566c08ef168c798a70152229f0c76e" +
+	"97b5e2f8f0f2bd18a13ba2be0ae26994d715a5f61e860ba627ea4dabe972c46beb819d6c282637cc" +
+	"15718b3af6f38a9443cc5b63be7cfb452f964b975f886a6c954a5837dcc506c562c8a727da7438b1" +
+	"dc14e7a1e0805a1e3850b0be6043b53516b0385e314562a7411920b8adc345b003d921a6961cbae1" +
+	"88b1eeeae95cbbbfcacfe0a3c895f5f92729b8bc277edb22030700000000000000a5c18d91bc956d" +
+	"c624dcd32f52f93192c82ce2940aef9c8a9459abb7f4ab29581532bc32363506f4005d1f16aa40a1" +
+	"acdf5e28c1b06f55282878c14bd74e516d63c444cbe02b541592cdb11abb361727b0efe41b1d2786" +
+	"0b495adc55b36e247a426cbc2bc21c1a36a97e948b693cc1dddab0b8f09b040f4fadcfa67e103a7c" +
+	"1a1e52432e24da49424696215bb4dddfc576edcb47375f1d4ab13250d3ab1073149beaf0eed80acb" +
+	"0808175a7c359844989286e8795b56fc1401c18297e16825dc2c177a994ee498ba0ee108c5356f4f" +
+	"92beea18ca9624da14a77f9cdc81ecdf444e5df2a5ee2ba009d13512b3707e7f9e7dd1d19a0dbd4f" +
+	"385f42b5ecdb3ede7898b07707b55b631908c246251b6bac73488a9b4ab6791c8ef41d7ae9bbebcf" +
+	"75d71caa39967e8b6d0fffabd741bb119d59863a3d3fe9dd28a44afc39b3f32ccf97053eabd6d918" +
+	"acc6f2c671df38b637555cbc77c9fd40b70fa39520bca95fb862c94feca11a866791d92a52e6d6a9" +
+	"1328a08d484f30d739ceb805a3059f816f8c84158f3c05213bfdf33eef8028e36cfe308439123d97" +
+	"6e9116a87a1ea5a78946f49156a6aaf52028e9ffd86d11386faae0196d35e813f421ba2003212f78" +
+	"3c67ad3efdb305154ee344d498d9b00ce1c9d4c3a1e9f1c21a3b0c843b77c65412d70f90a38dd265" +
+	"8bd4a414f9a88c16d153b4e0fc60dcd9c57821ce00f418f0e9192a58b01b08f14c0b508480690ea3" +
+	"6cffbcf6cd1721ba139608b1e073c8f8030dfab4bafd2698aa1f999c30f57013f15bf3d3fd5420b6" +
+	"b19e8daf2c176fdccd831597575aa70570b406ffba4dae0ce7f16b2d816dde17d992565ed5d405ce" +
+	"f7159e83337a05108a1e2268e6a0255d09da123ef0e7867a941cf7ba70fb95b84f8dc3723187c6fb" +
+	"f6e0add83b7a8a1a766e136ecb05939f4e093bf038c52d22d791228f7a697a1a31f918ec692a9787" +
+	"a2dea85dc9934bbb25ee0dd148f0ced63c95b17f71d4a041c863e9c6fc7696bc38b960502db64623" +
+	"111ec6d41fc9c244b3ada2a91acc1de1878e058037d24624a2d98ffcc73eb5c40c6e37dcd1339c58" +
+	"e2f25b5fa0c68c13999f664c616db258ee5cbb81a0756a93f77169febd3d2c41f0cb9f9e0c8dacc4" +
+	"01cb91bb6c235f108496e767dd5d0e729612a66b24197e6f471c1e8cb73b63acd7c54b3a9974e1a5" +
+	"f1e6b35ff8b9a27e6954505949fe43de4a5792f8b9ab44d47ab94953852989c24a172e248a40e08f" +
+	"0ca35c6489eef417d16da1aa1421fd6b90fc1db042240c99b05c6a1d9883404aaf9d549df3eb1ec8" +
+	"1434d118991f44c6022ea2ad5750ceaee98fcc623fad0e5f5b28170f7e9599ee3a1a9005442db32c" +
+	"35dbcc4ea0c786b8ef0d7534088afcc9d4a817820517f14954968dcf96833998cc01b9da0c36576d" +
+	"99354d2827645ecb0a019bd873500c05eda7fe63fe6d52a8a197591455623cb211a0cb8a2ccfe229" +
+	"d3e442eef70fda012e9d8ca0cd67dc5ef53f9c2c279c7f3b245bc5309b9e5dd260356a455511c7ea" +
+	"e595db06de925cd3d4c2d2c192f1ec5158843d2681ba69d1cff5a624de3b158d37b76e05602e8376" +
+	"838f71ea846dbc9dbaf2421f6c8f78f04e090000000000000005f351d261c76dc72b18a667123f1e" +
+	"f7b306094d0da66f3e534ebbbd5ad5871573dd2ee95f8572f7d1773b738ce387958ff245a4f30e97" +
+	"1b6d7089c44a564c75b3029ef1a8696625ed5b6d771e4db7db949d0ec0f996d0fbfb99cca0bb12e1" +
+	"c6c9ed97ee7f347f6f73e3a27a2902017fd9dc8e738b683ce40b8fd2c548c41fa40238e7a0681780" +
+	"330388c8da10bb49a5282fdc9b10df9a4ef023aae46967ea2c85bb8f206fcc273f81044b035f4912" +
+	"05939b3c4738636e64c54021d510e2f70e481d2a664ee6f955d9d8e26971ba64663fc398eaf39e16" +
+	"4261f24f095854076849d81ee54e075113b113c6f0662ff6fff503c548d1210063ac97ad350a6925" +
+	"c8d8721f050e9aeae1f3ba07e24d18f57098e6d571c45e2507b4551235eb4b1b1ed2688181e84fc1" +
+	"c8c25ed5a799f70d036a34af9e086bf89a9e13493fb44d9b3a415c0534abaa8dc28544835af49a2d" +
+	"c9e5f294d6c7f9a6f3e2f4d840b114a105786262e5479623fee5b2ecc81f8c7797a8f6d110eb7899" +
+	"690061a538b9dcddec18cc3bdf342a5fb5c64273459de3bd17e12857e631a8cba6cf1e2ff8451822" +
+	"dc5a77ec92ae962641195e8aa868e77a94bd09a9b3e8155f2b186a4738207700ec5244c4c56209d7" +
+	"24d6713f053ad541b38fc5d85bb52cdf589cfb1a9b59be48f08d240b0f0b7cfcd71d5e62c0d29306" +
+	"b04b771c4d70605e38120cfa59f61fa6fd2598f5413ca4ad22d550bfd73c1cc542265a9c16c07aa3" +
+	"da71a057188e820659f1a4848fbe2e3455ea38269bd55bf5eacf7167b8ff38d1b4a33d9e43425ae8" +
+	"cf6f4bfc3c691ffd02e05113d7397de0dff7ba432b1d66201987423da8c44f58d983221f5839bb17" +
+	"80c2f209d395ed17b8b553a730b4b674ad2e1c2f01a6157c8eb124be2059cdaf2ecd2146e9bcddc9" +
+	"8e9fc7085f766c7331ac392a16962d0007c19e0254839d24d6c615885d37e6726f9839a1a4fcce46" +
+	"25c1ca93a62ec7d6363444545551ea2b3e940db55a1f56a0e86aa93a1dc818ff16b02177ef87a35c" +
+	"a22b164815e5464c3f7423852606ae0594aca455719d2822b162081cd4f28b99121746644f0be2a2" +
+	"18ea26c8f92b9a421d240d8d32d1182ef728ffaf1255749715ed91eb7d303527615d48276eb77ef4" +
+	"27a218d90747c248de4dea4ba9da09f864aee631e8496f879247a02a83127c3f8e80e82cc0b7f88a" +
+	"6db955bd842ac180b6efd4c9ce5fdbbf2b8cfe0bb25522598f2a84ec033f4435086ab2c9bef2bfa4" +
+	"ba83542f935dd78481b520794a1bc16c3b687f9834165f339100da6c661b8999df78fcdd8f32014d" +
+	"157e8df914e4aee2852b4d216ed6445fc40ee1d7a52168cb308a131aac36c4b6e2fc9a7509a6479a" +
+	"9f4141b160f30df07efa1e26c6e7918e1f07f25b1097dd71cce37c9793e3018d943c005f26b6a6f9" +
+	"1c1a31776b59633c3c8accf6aab978986bb58a3b480e2fb67f84f7997ac973a0170b71c353c92496" +
+	"c3611fe991bba89d5bcec88298f950cbeb3ad84062ca1cd7211dc17fc6b8524b5526185d4609b8eb" +
+	"efa5a30174c1291a840672bdd68979fb04cfd035d68cb3d926f5963926cfe6e1b41c9d463d41b089" +
+	"0b45040f660d8c8c8a"
+@(private = "file")
+KAT_DM_V3_KEY_COMMITMENT :: "382237366ae956374c89492fcebcfe6e841291dc33a9c0091bd960de843508ec"
+@(private = "file")
 KAT_CHAIN_KEY_1 :: "56c6c28fa4c40d5544b238975d00641a8b4143f30b04c2ddd79a9613820d97dd"
 @(private = "file")
 KAT_CHAIN_MESSAGE_KEY_0 :: "8c1fd106a8833eb19bced9f5bd7c7bb26f72f9b0c6301e162ca8b2dc81440944"
@@ -150,6 +247,19 @@ KAT_ROOM_MESSAGE ::
 	"4b47781c3170da763558f175dfb8ad0e734527241558dcdcc9904d36d2eeafad6772a1b24cfcc1a2" +
 	"8ff0aa06bbfe3907f6b8e6ee852644d98e4ece67d2eed7685beca1b1b2178a0a922a11bb97faba2d" +
 	"5e50c0e1be4a0e90dc12f9d8e403bf690fe39dfde7333f2f1dc78396e0ad06a900"
+@(private = "file")
+KAT_ROOM_MESSAGE_V2 ::
+	"0203000000000000009896c8d6960bef7816ab5b42c5bc942705000000daab49b8d0b30f1af3bfb6" +
+	"86fbba5a480ceafdc550daae901733789247042e5c7724d82d05f8759620fd8d4e7857a32369d66a" +
+	"a3f35e95d010010000c588ab855607a2b2c134f6893ddd0d13ee68532f7c7510b46614361d68aea7" +
+	"d3717f2ac31502d4e00e24693df35cc7f55919b1ca6aa58eabc0b527c7c97872aa081d07e9d0cf9d" +
+	"957e71352f836e788ff03c9741709cca25160ac6749556bd3c749fe88c345e2b83d192f9b7ac5d43" +
+	"284ba305eb2f21bd7e369824a1417301f1e552361aabb45bf776e2b88a96e895a2f314dbb104944e" +
+	"135b2af9a22e9c64d0974cdcfd50ec3a9de09e57d8bf83bb237804ca0fc81bc45a40c48ae6548138" +
+	"60490b41c9716c3e65142d9b3724529bbef14fdcf1580dcff211d9a2ae49a7c54b47781c3170da76" +
+	"3558f175dfb8ad0e734527241558dcdcc9904d36d2eeafad6772a1b24cfcc1a28ff0aa06bbfe3907" +
+	"f67549ee1d26c774f9a6a05ec5bf5a7b665e4a86b3e1dfdcc5593d2b34db5cf72c67667d9259f10f" +
+	"8790f11b92f49d71a3a1cabd311a528772d9de5b90bee6ad0c"
 @(private = "file")
 KAT_ROOM_LOG_CREATE ::
 	"012a0000000000000001000000000000000000000000000000000000000000000000000000000000" +
@@ -390,7 +500,7 @@ testE2EEConstants :: proc(t: ^testing.T) {
 	assert(SENDER_KEY_DISTRIBUTION_SIZE == 69, "expected a 69-byte key distribution")
 	assert(KEY_WRAP_SIZE == 56, "expected 56-byte wraps")
 	assert(SEALED_ENVELOPE_OVERHEAD == 144, "expected 144 bytes of envelope overhead")
-	assert(SEALED_ROOM_MESSAGE_OVERHEAD == 137, "expected 137 bytes of room message overhead")
+	assert(SEALED_ROOM_MESSAGE_OVERHEAD == 169, "expected 169 bytes of room message overhead")
 	assert(ROOM_LOG_ENTRY_MIN_BYTES == 203, "expected 203-byte minimal log entries")
 	assert(ROOM_LOG_ENTRY_MAX_BYTES == 4208, "expected 4208-byte maximal log entries")
 	assert(
@@ -1159,8 +1269,9 @@ testEnvelopeTruncationAndStructure :: proc(t: ^testing.T) {
 		_, err := decodeSealedEnvelope(data)
 		return err
 	}
-	assert(structureCase(vector, 0, 3) == .UnsupportedVersion, "version 3")
+	assert(structureCase(vector, 0, 4) == .UnsupportedVersion, "version 4")
 	assert(structureCase(vector, 0, 2) != .None, "a version 1 body read as version 2")
+	assert(structureCase(vector, 0, 3) != .None, "a version 1 body read as version 3")
 	assert(structureCase(vector, 1, 0) == .UnknownKind, "kind 0")
 	assert(structureCase(vector, 1, 5) == .UnknownKind, "kind 5")
 	assert(structureCase(vector, 34, 0) == .BadWrapCount, "zero wraps")
@@ -1357,8 +1468,8 @@ testDirectMessageSealOpenAndServerCheck :: proc(t: ^testing.T) {
 	)
 	assert(err == .None, fmt.tprintf("expected the message to seal, got %v", err))
 	assert(verifyDirectMessageEnvelope(buffer[:n], fields) == .None, "expected the server check")
-	assert(buffer[0] == SEALED_ENVELOPE_V2_VERSION, "expected a version 2 envelope")
-	assert(n == sealedEnvelopeV2Size(2, 22), fmt.tprintf("expected the v2 size, got %d", n))
+	assert(buffer[0] == SEALED_ENVELOPE_V3_VERSION, "expected a version 3 envelope")
+	assert(n == sealedEnvelopeV3Size(2, 22), fmt.tprintf("expected the v3 size, got %d", n))
 	for reader in ([?]struct {
 			id:   int,
 			keys: EncryptionKeyPair,
@@ -1743,12 +1854,52 @@ testRoomMessageVectorAndTampering :: proc(t: ^testing.T) {
 		buffer[:],
 	)
 	assert(err == .None, fmt.tprintf("expected the vector to seal, got %v", err))
+	assert(testHexEqual(buffer[:n], KAT_ROOM_MESSAGE_V2), fmt.tprintf("got %x", buffer[:n]))
+	n, err = sealRoomMessageWithNonce(
+		roomContext,
+		header,
+		messageKey,
+		plaintext[:plaintextLength],
+		alice.privateKey,
+		nonce,
+		buffer[:],
+		SEALED_ROOM_MESSAGE_V1_VERSION,
+	)
+	assert(err == .None, fmt.tprintf("expected the version 1 vector to seal, got %v", err))
 	assert(testHexEqual(buffer[:n], KAT_ROOM_MESSAGE), fmt.tprintf("got %x", buffer[:n]))
 
+	testRoomMessageVector(KAT_ROOM_MESSAGE, SEALED_ROOM_MESSAGE_V1_VERSION)
+	testRoomMessageVector(KAT_ROOM_MESSAGE_V2, SEALED_ROOM_MESSAGE_VERSION)
+
+	badHeader := header
+	badHeader.index = SENDER_CHAIN_MAX_MESSAGES
+	_, err = sealRoomMessage(roomContext, badHeader, messageKey, {'x'}, alice.privateKey, buffer[:])
+	assert(err == .BadIndex, fmt.tprintf("expected BadIndex, got %v", err))
+	badHeader = header
+	badHeader.epoch = 0
+	_, err = sealRoomMessage(roomContext, badHeader, messageKey, {'x'}, alice.privateKey, buffer[:])
+	assert(err == .BadEpoch, fmt.tprintf("expected BadEpoch, got %v", err))
+}
+
+// The vector of one version: it opens, and nothing about it can be changed.
+@(private = "file")
+testRoomMessageVector :: proc(hex: string, version: u8) {
+	alice := testUser("alice", TEST_ALICE_ID)
+	bob := testUser("bob", TEST_BOB_ID)
+	roomContext := testRoomContext()
+	header := testRoomHeader()
+	messageKey, _ := deriveSenderChainMessageKey(testChainKey0(), 0, header.index)
 	vectorBuffer: [SEALED_ROOM_MESSAGE_MAX_BYTES + 1]u8
-	vector := testHex(KAT_ROOM_MESSAGE, vectorBuffer[:])
+	vector := testHex(hex, vectorBuffer[:])
 	message, decodeErr := decodeSealedRoomMessage(vector)
 	assert(decodeErr == .None && message.header == header, "expected the vector header")
+	assert(message.version == version, fmt.tprintf("expected version %d", version))
+	if version == SEALED_ROOM_MESSAGE_VERSION {
+		assert(
+			message.commitment == messageKeyCommitment(messageKey),
+			"expected the commitment to the message key",
+		)
+	}
 	opened: [SEALED_ROOM_MESSAGE_MAX_BYTES]u8
 	result, openErr := openRoomMessage(message, roomContext, alice.publicKey, messageKey, opened[:])
 	assert(openErr == .None, fmt.tprintf("expected the vector to open, got %v", openErr))
@@ -1791,28 +1942,31 @@ testRoomMessageVectorAndTampering :: proc(t: ^testing.T) {
 	assert(wrongSigner == .BadSignature, "expected another member's key to fail")
 	otherKey, _ := deriveSenderChainMessageKey(testChainKey0(), 0, header.index + 1)
 	wrongKey := testOpenRoomMessage(vector, roomContext, alice.publicKey, otherKey)
-	assert(wrongKey == .BadCiphertext, fmt.tprintf("expected BadCiphertext, got %v", wrongKey))
+	// Version 2 says so before the body is opened.
+	wanted: E2EEError =
+		version == SEALED_ROOM_MESSAGE_VERSION ? .BadKeyCommitment : .BadCiphertext
+	assert(wrongKey == wanted, fmt.tprintf("expected %v, got %v", wanted, wrongKey))
 
 	// Structure.
 	for length in 0 ..< len(vector) {
 		_, lengthErr := decodeSealedRoomMessage(vector[:length])
 		assert(lengthErr != .None, fmt.tprintf("expected %d bytes to be refused", length))
 	}
-	_, err = decodeSealedRoomMessage(vectorBuffer[:len(vector) + 1])
+	_, err := decodeSealedRoomMessage(vectorBuffer[:len(vector) + 1])
 	assert(err == .TrailingBytes, fmt.tprintf("expected TrailingBytes, got %v", err))
-	vector[0] = 2
-	_, err = decodeSealedRoomMessage(vector)
-	assert(err == .UnsupportedVersion, "expected version 2 to be refused")
-	vector[0] = 1
+	for other in ([2]u8{0, 3}) {
+		vector[0] = other
+		_, err = decodeSealedRoomMessage(vector)
+		assert(err == .UnsupportedVersion, fmt.tprintf("expected version %d refused", other))
+	}
+	// One version read as the other: the fields are elsewhere, and the version byte is signed.
+	vector[0] = 3 - version
+	assert(
+		testOpenRoomMessage(vector, roomContext, alice.publicKey, messageKey) != .None,
+		"expected the other version's byte to be refused",
+	)
+	vector[0] = version
 
-	badHeader := header
-	badHeader.index = SENDER_CHAIN_MAX_MESSAGES
-	_, err = sealRoomMessage(roomContext, badHeader, messageKey, {'x'}, alice.privateKey, buffer[:])
-	assert(err == .BadIndex, fmt.tprintf("expected BadIndex, got %v", err))
-	badHeader = header
-	badHeader.epoch = 0
-	_, err = sealRoomMessage(roomContext, badHeader, messageKey, {'x'}, alice.privateKey, buffer[:])
-	assert(err == .BadEpoch, fmt.tprintf("expected BadEpoch, got %v", err))
 	endian.unchecked_put_u32le(vector[25:29], SENDER_CHAIN_MAX_MESSAGES)
 	_, err = decodeSealedRoomMessage(vector)
 	assert(err == .BadIndex, fmt.tprintf("expected a decoded BadIndex, got %v", err))
@@ -1833,19 +1987,66 @@ testRoomMessageBadPaddingIsRefused :: proc(t: ^testing.T) {
 	endian.unchecked_put_u64le(data[1:9], u64(header.epoch))
 	copy(data[9:25], header.chainID[:])
 	endian.unchecked_put_u32le(data[25:29], header.index)
-	endian.unchecked_put_u32le(data[53:57], 256 + E2EE_TAG_SIZE)
-	body := data[57:57 + 256]
+	commitment := messageKeyCommitment(messageKey)
+	copy(data[29:61], commitment[:])
+	endian.unchecked_put_u32le(data[85:89], 256 + E2EE_TAG_SIZE)
+	body := data[89:89 + 256]
 	for &value in body {
 		value = 'A' // no 0x80 marker
 	}
 	ctx: chacha20poly1305.Context
 	keyCopy := messageKey
 	chacha20poly1305.init_xchacha(&ctx, keyCopy[:])
-	chacha20poly1305.seal(&ctx, body, data[57 + 256:57 + 256 + 16], data[29:53], aad[:], body)
+	chacha20poly1305.seal(&ctx, body, data[89 + 256:89 + 256 + 16], data[61:85], aad[:], body)
 	chacha20poly1305.reset(&ctx)
 	testResign(data[:], ROOM_MESSAGE_SIGNATURE_DOMAIN, aad[:], alice.privateKey)
 	err := testOpenRoomMessage(data[:], roomContext, alice.publicKey, messageKey)
 	assert(err == .BadPadding, fmt.tprintf("expected BadPadding, got %v", err))
+}
+
+// A room message whose signed bytes commit to another key than the one the reader's chain gives
+// is not opened, although the signature, the body and the padding are all right.
+@(test)
+testRoomMessageKeyCommitment :: proc(t: ^testing.T) {
+	_ = t
+	alice := testUser("alice", TEST_ALICE_ID)
+	roomContext := testRoomContext()
+	header := testRoomHeader()
+	messageKey, _ := deriveSenderChainMessageKey(testChainKey0(), 0, header.index)
+	otherKey, _ := deriveSenderChainMessageKey(testChainKey0(), 0, header.index + 1)
+	aad := makeRoomMessageAAD(roomContext, header)
+	buffer: [SEALED_ROOM_MESSAGE_MAX_BYTES]u8
+	vector := testHex(KAT_ROOM_MESSAGE_V2, buffer[:])
+	resign :: proc(data: []u8, commitment: KeyCommitment, aad: []u8) {
+		commitment := commitment
+		copy(data[29:61], commitment[:])
+		testResign(
+			data,
+			ROOM_MESSAGE_SIGNATURE_DOMAIN,
+			aad,
+			testUser("alice", TEST_ALICE_ID).privateKey,
+		)
+	}
+	resign(vector, messageKeyCommitment(otherKey), aad[:])
+	message, decodeErr := decodeSealedRoomMessage(vector)
+	assert(decodeErr == .None, "expected the changed message to decode")
+	assert(
+		verifyRoomMessageSignature(message, roomContext, alice.publicKey) == .None,
+		"expected the sender's signature over the wrong commitment",
+	)
+	opened: [SEALED_ROOM_MESSAGE_MAX_BYTES]u8
+	_, err := openRoomMessage(message, roomContext, alice.publicKey, messageKey, opened[:])
+	assert(err == .BadKeyCommitment, fmt.tprintf("expected BadKeyCommitment, got %v", err))
+	assert(opened == {}, "expected no text after a refused key")
+	_, err = openRoomMessage(message, roomContext, alice.publicKey, otherKey, opened[:])
+	assert(err == .BadCiphertext, fmt.tprintf("expected the committed key to fail, got %v", err))
+
+	// The right commitment again: the message opens.
+	resign(vector, messageKeyCommitment(messageKey), aad[:])
+	assert(
+		testOpenRoomMessage(vector, roomContext, alice.publicKey, messageKey) == .None,
+		"expected the message to open with its own commitment",
+	)
 }
 
 @(test)
@@ -2087,7 +2288,7 @@ testRoomKeyForwardVectorAndRoundTrip :: proc(t: ^testing.T) {
 		buffer[:],
 	)
 	assert(sealErr == .None, fmt.tprintf("expected the forward to seal, got %v", sealErr))
-	assert(buffer[0] == SEALED_ENVELOPE_V2_VERSION, "expected a version 2 forward")
+	assert(buffer[0] == SEALED_ENVELOPE_V3_VERSION, "expected a version 3 forward")
 	distribution, err = openRoomKeyForward(
 		buffer[:n],
 		fields,
@@ -2103,10 +2304,13 @@ testRoomKeyForwardVectorAndRoundTrip :: proc(t: ^testing.T) {
 	daveFields.recipientUserID = TEST_DAVE_ID
 	daveKeys := testEncryptionKeyPair("dave")
 	daveKEM := &testKEMKey("dave").decapsulation
-	_, err = openRoomKeyForward(buffer[:n], daveFields, bob.publicKey, daveKeys, nil, daveKEM)
+	_, err = openRoomKeyForward(buffer[:n], daveFields, bob.publicKey, daveKeys, {}, daveKEM)
 	assert(err == .BadSignature, fmt.tprintf("expected dave's AAD to fail, got %v", err))
-	_, err = openRoomKeyForward(buffer[:n], fields, bob.publicKey, daveKeys, nil, daveKEM)
-	assert(err == .BadWrap, fmt.tprintf("expected dave's key to fail the wrap, got %v", err))
+	_, err = openRoomKeyForward(buffer[:n], fields, bob.publicKey, daveKeys, {}, daveKEM)
+	assert(
+		err == .UnknownWrapKey,
+		fmt.tprintf("expected dave's key not to be the wrap's, got %v", err),
+	)
 
 	// The field rules: a forwarder is never the sender, nor the recipient.
 	carolPublic := carolKeys.publicKey
@@ -3220,7 +3424,7 @@ testVoiceKeyVectorAndRoundTrip :: proc(t: ^testing.T) {
 	recipients := [1]EnvelopeRecipient{testRecipient("bob", TEST_BOB_ID)}
 	n, sealErr := sealVoiceKey(fields, key, recipients[:], alice.privateKey, buffer[:])
 	assert(sealErr == .None, fmt.tprintf("expected the voice key to seal, got %v", sealErr))
-	assert(buffer[0] == SEALED_ENVELOPE_V2_VERSION, "expected a version 2 voice key")
+	assert(buffer[0] == SEALED_ENVELOPE_V3_VERSION, "expected a version 3 voice key")
 	opened, openErr := openVoiceKey(
 		buffer[:n],
 		fields,
@@ -4343,7 +4547,7 @@ testEnvelopeV2RoundTripAndSplit :: proc(t: ^testing.T) {
 			ids[index],
 			testEncryptionKeyPair(name),
 			plaintextBuffer[:],
-			wrap,
+			{wrap = wrap},
 			kem,
 		)
 		assert(openErr == .None, fmt.tprintf("expected core + wrap to open: %v", openErr))
@@ -4497,8 +4701,8 @@ testEnvelopeV2StructureCheck :: proc(t: ^testing.T) {
 		"expected zero wraps refused")
 	assert(check(copied, data, proc(data: []u8) {data[35] = 101}) == .BadWrapCount,
 		"expected 101 wraps refused")
-	assert(check(copied, data, proc(data: []u8) {data[0] = 3}) == .UnsupportedVersion,
-		"expected version 3 refused")
+	assert(check(copied, data, proc(data: []u8) {data[0] = 4}) == .UnsupportedVersion,
+		"expected version 4 refused")
 
 	// A version 1 envelope is not a version 2 one, and the server takes no version 1 upload.
 	vectorBuffer: [SEALED_ENVELOPE_V1_MAX_BYTES]u8
@@ -4820,4 +5024,915 @@ testDirectMessageEnvelopeV2Vector :: proc(t: ^testing.T) {
 		verifyDirectMessageEnvelope(data, testDirectMessageFields()) == .None,
 		"expected the server's check to pass on the vector",
 	)
+}
+
+// ── Envelope version 3 (protocol 49, forward secrecy design 7.1) ──
+
+TEST_V3_PLAINTEXT :: TEST_V2_PLAINTEXT
+
+// The name of name's key.
+@(private = "file")
+testKeyID :: proc(name: string) -> EncryptionKeyID {
+	return encryptionKeyID(
+		testEncryptionKeyPair(name).publicKey,
+		kemPublicKeyDigest(testKEMKey(name).publicKey),
+	)
+}
+
+@(test)
+testEncryptionKeyIDVector :: proc(t: ^testing.T) {
+	_ = t
+	alice, bob := testKeyID("alice"), testKeyID("bob")
+	assert(testHexEqual(alice[:], KAT_KEY_ID_ALICE), fmt.tprintf("expected alice's ID: %x", alice))
+	assert(testHexEqual(bob[:], KAT_KEY_ID_BOB), fmt.tprintf("expected bob's ID: %x", bob))
+
+	// Each half of the key changes it.
+	encryptionKey := testEncryptionKeyPair("alice").publicKey
+	digest := kemPublicKeyDigest(testKEMKey("alice").publicKey)
+	changedKey := encryptionKey
+	changedKey[31] ~= 1
+	assert(encryptionKeyID(changedKey, digest) != alice, "expected the X25519 key to count")
+	changedDigest := digest
+	changedDigest[31] ~= 1
+	assert(
+		encryptionKeyID(encryptionKey, changedDigest) != alice,
+		"expected the ML-KEM key to count",
+	)
+}
+
+// The leaf hashes of the vector's first count entries (dev/tools/e2ee-vectors.py, tree_vectors):
+// 1152 bytes each, a label's hash 36 times.
+@(private = "file")
+testTreeLeaves :: proc(count: int) -> []u8 {
+	wraps := make([]u8, count * ENVELOPE_V3_WRAP_SIZE, context.temp_allocator)
+	for index in 0 ..< count {
+		label := testLabel(fmt.tprintf("haychat-e2ee-test-tree-%d", index))
+		wrap := envelopeV3Wrap(wraps, index)
+		for offset := 0; offset < len(wrap); offset += len(label) {
+			copy(wrap[offset:], label[:])
+		}
+	}
+	leaves := make([]u8, count * ENVELOPE_TREE_HASH_SIZE, context.temp_allocator)
+	envelopeV3LeafHashes(wraps, leaves)
+	return leaves
+}
+
+@(private = "file")
+testTreeLeaf :: proc(leaves: []u8, index: int) -> EnvelopeTreeHash {
+	leaf: EnvelopeTreeHash
+	copy(leaf[:], leaves[index * ENVELOPE_TREE_HASH_SIZE:])
+	return leaf
+}
+
+@(test)
+testEnvelopeTreeVectors :: proc(t: ^testing.T) {
+	_ = t
+	leaves := testTreeLeaves(SEALED_ENVELOPE_MAX_WRAPS)
+	tree := new(EnvelopeTree, context.temp_allocator)
+	roots := [?]struct {
+		count: int,
+		hex:   string,
+	}{{1, KAT_TREE_ROOT_1}, {2, KAT_TREE_ROOT_2}, {3, KAT_TREE_ROOT_3}, {100, KAT_TREE_ROOT_100}}
+	for expected in roots {
+		assert(
+			EnvelopeTree_build(tree, leaves[:expected.count * ENVELOPE_TREE_HASH_SIZE]),
+			"expected a tree",
+		)
+		root := EnvelopeTree_root(tree)
+		assert(
+			testHexEqual(root[:], expected.hex),
+			fmt.tprintf("expected the root over %d, got %x", expected.count, root),
+		)
+	}
+	buffer: [ENVELOPE_V3_PATH_MAX_BYTES]u8
+	path := EnvelopeTree_path(tree, 68, &buffer)
+	assert(testHexEqual(path, KAT_TREE_PATH_100_68), "expected the path of leaf 68 of 100")
+
+	// Every root and path of 1 to 100 leaves, as the RFC's recursive definition gives them.
+	hash: sha2.Context_256
+	sha2.init_256(&hash)
+	for count in 1 ..= SEALED_ENVELOPE_MAX_WRAPS {
+		built := EnvelopeTree_build(tree, leaves[:count * ENVELOPE_TREE_HASH_SIZE])
+		assert(built, "expected a tree")
+		root := EnvelopeTree_root(tree)
+		sha2.update(&hash, root[:])
+		for position in 0 ..< count {
+			sha2.update(&hash, EnvelopeTree_path(tree, position, &buffer))
+		}
+	}
+	all: [32]u8
+	sha2.final(&hash, all[:])
+	assert(testHexEqual(all[:], KAT_TREE_ALL_SHA256), fmt.tprintf("expected all paths: %x", all))
+}
+
+@(test)
+testEnvelopeTreePaths :: proc(t: ^testing.T) {
+	_ = t
+	leaves := testTreeLeaves(SEALED_ENVELOPE_MAX_WRAPS)
+	tree := new(EnvelopeTree, context.temp_allocator)
+	buffer: [ENVELOPE_V3_PATH_MAX_BYTES]u8
+	longer: [ENVELOPE_V3_PATH_MAX_BYTES + ENVELOPE_TREE_HASH_SIZE]u8
+	leads :: proc(
+		leaf: EnvelopeTreeHash,
+		position, count: int,
+		path: []u8,
+		root: EnvelopeTreeHash,
+	) -> bool {
+		reached, ok := envelopeTreePathRoot(leaf, position, count, path)
+		return ok && reached == root
+	}
+	for count in 1 ..= SEALED_ENVELOPE_MAX_WRAPS {
+		built := EnvelopeTree_build(tree, leaves[:count * ENVELOPE_TREE_HASH_SIZE])
+		assert(built, "expected a tree")
+		root := EnvelopeTree_root(tree)
+		for position in 0 ..< count {
+			leaf := testTreeLeaf(leaves, position)
+			path := EnvelopeTree_path(tree, position, &buffer)
+			name := fmt.tprintf("leaf %d of %d", position, count)
+			assert(leads(leaf, position, count, path, root), fmt.tprintf("%s: right path", name))
+			changed := leaf
+			changed[position % 32] ~= 1
+			assert(!leads(changed, position, count, path, root), fmt.tprintf("%s: leaf", name))
+			for other in 0 ..< count {
+				assert(
+					other == position || !leads(leaf, other, count, path, root),
+					fmt.tprintf("%s: position %d accepted", name, other),
+				)
+			}
+			assert(
+				!leads(leaf, -1, count, path, root) && !leads(leaf, count, count, path, root),
+				fmt.tprintf("%s: a position outside the tree", name),
+			)
+			// One hash more or less, a part of one, and a changed one.
+			copy(longer[:], path)
+			extended := longer[:len(path) + ENVELOPE_TREE_HASH_SIZE]
+			assert(
+				!leads(leaf, position, count, extended, root),
+				fmt.tprintf("%s: long path", name),
+			)
+			assert(
+				!leads(leaf, position, count, longer[:len(path) + 1], root),
+				fmt.tprintf("%s: path with one byte more", name),
+			)
+			if len(path) == 0 {
+				continue
+			}
+			short := path[:len(path) - ENVELOPE_TREE_HASH_SIZE]
+			assert(!leads(leaf, position, count, short, root), fmt.tprintf("%s: short path", name))
+			for hash := 0; hash < len(path); hash += ENVELOPE_TREE_HASH_SIZE {
+				longer[hash + position % 32] ~= 1
+				assert(
+					!leads(leaf, position, count, longer[:len(path)], root),
+					fmt.tprintf("%s: changed hash %d", name, hash / ENVELOPE_TREE_HASH_SIZE),
+				)
+				longer[hash + position % 32] ~= 1
+			}
+		}
+		assert(EnvelopeTree_path(tree, count, &buffer) == nil, "expected no path past the leaves")
+		assert(EnvelopeTree_path(tree, -1, &buffer) == nil, "expected no path before them")
+	}
+	assert(!EnvelopeTree_build(tree, nil), "expected no tree over nothing")
+	assert(!EnvelopeTree_build(tree, leaves[:33]), "expected no tree over a part of a hash")
+	tooMany := make([]u8, len(leaves) + ENVELOPE_TREE_HASH_SIZE, context.temp_allocator)
+	assert(!EnvelopeTree_build(tree, tooMany), "expected no tree over 101 leaves")
+	_, ok := envelopeTreePathRoot({}, 0, SEALED_ENVELOPE_MAX_WRAPS + 1, nil)
+	assert(!ok, "expected no path among 101 leaves")
+	// A node never reads as a leaf: the hashes are in different domains.
+	pair: [2 * ENVELOPE_TREE_HASH_SIZE]u8
+	left, right := testTreeLeaf(leaves, 0), testTreeLeaf(leaves, 1)
+	copy(pair[:], left[:])
+	copy(pair[ENVELOPE_TREE_HASH_SIZE:], right[:])
+	assert(
+		envelopeTreeLeafHash(pair[:]) != envelopeTreeNodeHash(left, right),
+		"expected leaves and nodes hashed apart",
+	)
+}
+
+// Seals TEST_V3_PLAINTEXT from alice to carol, alice and bob (in that order) into dst.
+@(private = "file")
+testSealV3Three :: proc(dst: []u8) -> []u8 {
+	return testSealV3(
+		{
+			testRecipient("carol", TEST_CAROL_ID),
+			testRecipient("alice", TEST_ALICE_ID),
+			testRecipient("bob", TEST_BOB_ID),
+		},
+		dst,
+	)
+}
+
+@(private = "file")
+testSealV3 :: proc(recipients: []EnvelopeRecipient, dst: []u8) -> []u8 {
+	aad := testV2AAD()
+	n, err := sealEnvelopeV3(
+		.SenderKey,
+		aad[:],
+		transmute([]u8)string(TEST_V3_PLAINTEXT),
+		recipients,
+		testUser("alice", TEST_ALICE_ID).privateKey,
+		dst,
+	)
+	assert(err == .None, fmt.tprintf("expected a v3 envelope, got %v", err))
+	return dst[:n]
+}
+
+// The core of a whole version 3 envelope and what the server hands the recipient of the wrap at
+// index with it.
+@(private = "file")
+testV3Split :: proc(data: []u8, index: int) -> (core: []u8, own: EnvelopeRecipientWrap) {
+	envelope, err := checkEnvelopeV3Structure(data)
+	assert(err == .None, fmt.tprintf("expected a valid v3 envelope, got %v", err))
+	return envelope.core, testV3OwnWrap(envelope.wraps, index)
+}
+
+@(private = "file")
+testV3OwnWrap :: proc(wraps: []u8, index: int) -> EnvelopeRecipientWrap {
+	leaves: [SEALED_ENVELOPE_MAX_WRAPS * ENVELOPE_TREE_HASH_SIZE]u8
+	leafHashes := leaves[:len(wraps) / ENVELOPE_V3_WRAP_SIZE * ENVELOPE_TREE_HASH_SIZE]
+	envelopeV3LeafHashes(wraps, leafHashes)
+	tree := new(EnvelopeTree, context.temp_allocator)
+	assert(EnvelopeTree_build(tree, leafHashes), "expected a tree over the wraps")
+	path := new([ENVELOPE_V3_PATH_MAX_BYTES]u8, context.temp_allocator)
+	return {envelopeV3Wrap(wraps, index), index, EnvelopeTree_path(tree, index, path)}
+}
+
+// Opens a core with own, or a whole envelope with none, as name (id) with the test AAD.
+@(private = "file")
+testOpenV3As :: proc(
+	data: []u8,
+	own: EnvelopeRecipientWrap,
+	name: string,
+	id: int,
+	withKEM := true,
+	kind := EnvelopeKind.SenderKey,
+	signer := "alice",
+) -> E2EEError {
+	aad := testV2AAD()
+	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
+	kem: ^mlkem.Decapsulation_Key = withKEM ? &testKEMKey(name).decapsulation : nil
+	plaintext, err := openEnvelope(
+		data,
+		kind,
+		aad[:],
+		testUser(signer, TEST_ALICE_ID).publicKey,
+		id,
+		testEncryptionKeyPair(name),
+		buffer[:],
+		own,
+		kem,
+	)
+	if err == .None {
+		assert(string(plaintext) == TEST_V3_PLAINTEXT, "expected the v3 plaintext")
+	} else {
+		assert(plaintext == nil, "expected no plaintext with an error")
+	}
+	return err
+}
+
+// Offsets in a version 3 core and wrap (design 7.1).
+TEST_V3_ROOT_OFFSET :: SEALED_ENVELOPE_V2_HEADER_SIZE
+TEST_V3_WRAP_KEY_ID_OFFSET :: 8
+TEST_V3_WRAP_KEM_OFFSET :: 16
+TEST_V3_WRAP_KEY_OFFSET :: 16 + KEM_CIPHERTEXT_SIZE
+
+@(test)
+testEnvelopeV3RoundTripAndSplit :: proc(t: ^testing.T) {
+	_ = t
+	assert(ENVELOPE_V3_WRAP_SIZE == 1152, "expected 1152-byte wraps")
+	assert(SEALED_ENVELOPE_V3_HEADER_SIZE == 101, "expected a 101-byte v3 header")
+	assert(
+		SEALED_ENVELOPE_V3_CORE_OVERHEAD == 193 + E2EE_TAG_SIZE,
+		"expected 193 bytes and the tag around the padded plaintext",
+	)
+	assert(
+		sealedEnvelopeV3Size(SEALED_ENVELOPE_MAX_WRAPS, VOICE_KEY_PLAINTEXT_SIZE) <=
+		SEALED_ENVELOPE_MAX_BYTES,
+		"expected a 100-member envelope to fit",
+	)
+	assert(ENVELOPE_V3_PATH_MAX_BYTES == 224, "expected 224 bytes of path at most")
+
+	buffer := make([]u8, SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	data := testSealV3Three(buffer)
+	assert(data[0] == 3 && data[2] == 1, "expected version 3 and ML-KEM-768")
+	assert(
+		len(data) == sealedEnvelopeV3Size(3, len(TEST_V3_PLAINTEXT)),
+		fmt.tprintf("expected %d bytes, got %d", sealedEnvelopeV3Size(3, 32), len(data)),
+	)
+	envelope, err := checkEnvelopeV3Structure(data)
+	assert(err == .None, fmt.tprintf("expected the structure check to pass, got %v", err))
+	assert(
+		envelope.wrapCount == 3 && len(envelope.wraps) == 3 * ENVELOPE_V3_WRAP_SIZE,
+		"expected three wraps",
+	)
+	assert(
+		len(envelope.core) == sealedEnvelopeV3CoreSize(len(TEST_V3_PLAINTEXT)),
+		"expected the core's size",
+	)
+	aad := testV2AAD()
+	alicePublic := testUser("alice", TEST_ALICE_ID).publicKey
+	assert(
+		verifySealedEnvelopeSignature(envelope, aad[:], alicePublic) == .None,
+		"expected the core's signature to verify",
+	)
+
+	// A core on its own decodes, but does not say who its recipients are.
+	decoded, decodeErr := decodeSealedEnvelope(envelope.core)
+	assert(decodeErr == .None && decoded.wrapCount == 3, "expected the core to decode alone")
+	assert(!SealedEnvelope_recipientsKnown(decoded), "expected a core not to name recipients")
+	assert(!SealedEnvelope_hasRecipient(decoded, TEST_BOB_ID), "expected no recipient in a core")
+	_, decodeErr = decodeSealedEnvelope(data)
+	assert(decodeErr == .TrailingBytes, "expected decodeSealedEnvelope to take only a core")
+
+	// The wraps are in order of the accounts, whatever the caller's order, and name the keys.
+	names := [3]string{"alice", "bob", "carol"}
+	ids := [3]int{TEST_ALICE_ID, TEST_BOB_ID, TEST_CAROL_ID}
+	for name, index in names {
+		assert(
+			SealedEnvelope_recipientUserID(envelope, index) == ids[index],
+			fmt.tprintf("expected %s's wrap at %d", name, index),
+		)
+		core, own := testV3Split(data, index)
+		assert(
+			envelopeV3WrapKeyID(own.wrap) == testKeyID(name),
+			"expected the wrap to name the key",
+		)
+		assert(
+			testOpenV3As(core, own, name, ids[index]) == .None,
+			fmt.tprintf("expected %s to open the core and its wrap", name),
+		)
+		assert(
+			testOpenV3As(data, {}, name, ids[index]) == .None,
+			fmt.tprintf("expected %s to open the whole envelope", name),
+		)
+	}
+
+	// One recipient: no path. 100: the first, a middle and the last open.
+	data = testSealV3({testRecipient("bob", TEST_BOB_ID)}, buffer)
+	core, own := testV3Split(data, 0)
+	assert(len(own.path) == 0, "expected an empty path for the only wrap")
+	assert(testOpenV3As(core, own, "bob", TEST_BOB_ID) == .None, "expected one wrap to open")
+
+	many := make([]EnvelopeRecipient, SEALED_ENVELOPE_MAX_WRAPS + 1, context.temp_allocator)
+	for &recipient, index in many {
+		recipient = testRecipient(fmt.tprintf("member-%d", index), 100 + index)
+	}
+	data = testSealV3(many[:SEALED_ENVELOPE_MAX_WRAPS], buffer)
+	for index in ([3]int{0, 57, SEALED_ENVELOPE_MAX_WRAPS - 1}) {
+		core, own = testV3Split(data, index)
+		assert(
+			testOpenV3As(core, own, fmt.tprintf("member-%d", index), 100 + index) == .None,
+			fmt.tprintf("expected member %d to open", index),
+		)
+	}
+	assert(
+		len(core) + len(own.wrap) + len(own.path) <=
+		sealedEnvelopeV3RecipientSize(SEALED_ENVELOPE_MAX_WRAPS, len(TEST_V3_PLAINTEXT)),
+		"expected the recipient's size to be the most it gets",
+	)
+	_, err = sealEnvelopeV3(
+		.SenderKey,
+		aad[:],
+		transmute([]u8)string(TEST_V3_PLAINTEXT),
+		many,
+		testUser("alice", TEST_ALICE_ID).privateKey,
+		buffer,
+	)
+	assert(err == .BadWrapCount, fmt.tprintf("expected BadWrapCount, got %v", err))
+}
+
+// One account with two keys (one per device later): two wraps, in order of the key IDs, and each
+// key opens only its own.
+@(test)
+testEnvelopeV3TwoKeysOfOneAccount :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	names := [2]string{"bob", "bob-second"}
+	firstID, secondID := testKeyID(names[0]), testKeyID(names[1])
+	if string(firstID[:]) > string(secondID[:]) {
+		names = {"bob-second", "bob"}
+	}
+	for order in ([2][2]string{{names[0], names[1]}, {names[1], names[0]}}) {
+		data := testSealV3(
+			{
+				testRecipient(order[0], TEST_BOB_ID),
+				testRecipient("alice", TEST_ALICE_ID),
+				testRecipient(order[1], TEST_BOB_ID),
+			},
+			buffer,
+		)
+		for name, index in names {
+			core, own := testV3Split(data, 1 + index)
+			assert(
+				envelopeV3WrapKeyID(own.wrap) == testKeyID(name),
+				"expected the key IDs in order",
+			)
+			assert(testOpenV3As(core, own, name, TEST_BOB_ID) == .None, "expected its key to open")
+			assert(testOpenV3As(data, {}, name, TEST_BOB_ID) == .None, "expected it to be found")
+			assert(
+				testOpenV3As(core, own, names[1 - index], TEST_BOB_ID) == .UnknownWrapKey,
+				"expected the account's other key not to open it",
+			)
+		}
+	}
+}
+
+@(test)
+testEnvelopeV3SealRefusals :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	plaintext := transmute([]u8)string(TEST_V3_PLAINTEXT)
+	seal :: proc(
+		recipients: []EnvelopeRecipient,
+		plaintext: []u8,
+		dst: []u8,
+		kind := EnvelopeKind.SenderKey,
+	) -> E2EEError {
+		aad := testV2AAD()
+		n, err := sealEnvelopeV3(
+			kind,
+			aad[:],
+			plaintext,
+			recipients,
+			testUser("alice", TEST_ALICE_ID).privateKey,
+			dst,
+		)
+		assert(err == .None || n == 0, "expected no envelope with an error")
+		return err
+	}
+	bob := testRecipient("bob", TEST_BOB_ID)
+	alice := testRecipient("alice", TEST_ALICE_ID)
+	noKEM := bob
+	noKEM.kemPublicKey = nil
+	assert(seal({noKEM}, plaintext, buffer) == .MissingKEMKey, "expected MissingKEMKey")
+	unset: mlkem.Encapsulation_Key
+	badKEM := bob
+	badKEM.kemPublicKey = &unset
+	assert(seal({badKEM}, plaintext, buffer) == .BadRecipientKEMKey, "expected BadRecipientKEMKey")
+	assert(seal({bob, bob}, plaintext, buffer) == .DuplicateRecipient, "expected a duplicate")
+	assert(
+		seal({bob, alice, bob}, plaintext, buffer) == .DuplicateRecipient,
+		"expected a duplicate that is not next to the first",
+	)
+	zeroID := bob
+	zeroID.userID = 0
+	assert(seal({zeroID}, plaintext, buffer) == .BadRecipientUserID, "expected a bad user ID")
+	assert(seal(nil, plaintext, buffer) == .NoRecipients, "expected NoRecipients")
+	large := make([]u8, SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES, context.temp_allocator)
+	assert(seal({bob}, large, buffer) == .PlaintextTooLarge, "expected PlaintextTooLarge")
+	assert(
+		seal({bob}, plaintext, buffer[:sealedEnvelopeV3Size(1, 32) - 1]) == .BufferTooSmall,
+		"expected BufferTooSmall",
+	)
+	assert(seal({bob}, plaintext, buffer, EnvelopeKind(9)) == .UnknownKind, "expected UnknownKind")
+}
+
+// Writes the root over data's wraps (after a core of coreLength bytes) into the core.
+@(private = "file")
+testV3FixRoot :: proc(data: []u8, coreLength: int) {
+	wraps := data[coreLength:]
+	leaves: [SEALED_ENVELOPE_MAX_WRAPS * ENVELOPE_TREE_HASH_SIZE]u8
+	leafHashes := leaves[:len(wraps) / ENVELOPE_V3_WRAP_SIZE * ENVELOPE_TREE_HASH_SIZE]
+	envelopeV3LeafHashes(wraps, leafHashes)
+	tree := new(EnvelopeTree, context.temp_allocator)
+	assert(EnvelopeTree_build(tree, leafHashes), "expected a tree over the wraps")
+	root := EnvelopeTree_root(tree)
+	copy(data[TEST_V3_ROOT_OFFSET:], root[:])
+}
+
+@(private = "file")
+testV3SwapWraps :: proc(wraps: []u8, first, second: int) {
+	swap: [ENVELOPE_V3_WRAP_SIZE]u8
+	copy(swap[:], envelopeV3Wrap(wraps, first))
+	copy(envelopeV3Wrap(wraps, first), envelopeV3Wrap(wraps, second))
+	copy(envelopeV3Wrap(wraps, second), swap[:])
+}
+
+@(test)
+testEnvelopeV3StructureCheck :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, SEALED_ENVELOPE_MAX_BYTES + 1, context.temp_allocator)
+	data := testSealV3Three(buffer)
+	CORE :: SEALED_ENVELOPE_V3_CORE_OVERHEAD + E2EE_PADDING_BLOCK
+	assert(CORE == sealedEnvelopeV3CoreSize(len(TEST_V3_PLAINTEXT)), "expected one padding block")
+	copied := make([]u8, len(data) + 1, context.temp_allocator)
+	check :: proc(copied: []u8, data: []u8, change: proc(data: []u8)) -> E2EEError {
+		modified := copied[:len(data)]
+		copy(modified, data)
+		change(modified)
+		_, err := checkEnvelopeV3Structure(modified)
+		return err
+	}
+	_, err := checkEnvelopeV3Structure(data[:len(data) - 1])
+	assert(err == .Truncated, fmt.tprintf("expected a short wrap Truncated, got %v", err))
+	copy(copied, data)
+	copied[len(data)] = 0
+	_, err = checkEnvelopeV3Structure(copied[:len(data) + 1])
+	assert(err == .TrailingBytes, fmt.tprintf("expected TrailingBytes, got %v", err))
+	_, err = checkEnvelopeV3Structure(data[:CORE])
+	assert(err == .Truncated, fmt.tprintf("expected a core alone Truncated, got %v", err))
+	_, err = checkEnvelopeV3Structure(buffer[:SEALED_ENVELOPE_MAX_BYTES + 1])
+	assert(err == .TooLarge, fmt.tprintf("expected TooLarge, got %v", err))
+	_, err = checkEnvelopeV3Structure(nil)
+	assert(err == .Truncated, fmt.tprintf("expected nothing Truncated, got %v", err))
+
+	// Every wrap byte is under the root, and so is the root itself.
+	for offset := CORE; offset < len(data); offset += 97 {
+		copy(copied, data)
+		copied[offset] ~= 1
+		_, err = checkEnvelopeV3Structure(copied[:len(data)])
+		assert(
+			err == .BadWrapRoot || err == .BadWrapOrder || err == .BadRecipientUserID,
+			fmt.tprintf("expected a change at %d refused, got %v", offset, err),
+		)
+	}
+	assert(check(copied, data, proc(data: []u8) {
+			data[CORE + ENVELOPE_V3_WRAP_SIZE + TEST_V3_WRAP_KEM_OFFSET + 5] ~= 1
+		}) == .BadWrapRoot, "expected a changed ML-KEM ciphertext refused")
+	assert(check(copied, data, proc(data: []u8) {data[len(data) - 1] ~= 1}) == .BadWrapRoot,
+		"expected a changed wrapped key refused")
+	assert(check(copied, data, proc(data: []u8) {data[TEST_V3_ROOT_OFFSET + 31] ~= 1}) ==
+		.BadWrapRoot, "expected a changed root refused")
+
+	// The order is checked on its own: a sender could put a root over any order.
+	assert(check(copied, data, proc(data: []u8) {
+			testV3SwapWraps(data[CORE:], 0, 1)
+			testV3FixRoot(data, CORE)
+		}) == .BadWrapOrder, "expected swapped wraps refused")
+	assert(check(copied, data, proc(data: []u8) {
+			copy(envelopeV3Wrap(data[CORE:], 1), envelopeV3Wrap(data[CORE:], 0))
+			testV3FixRoot(data, CORE)
+		}) == .BadWrapOrder, "expected the same wrap twice refused")
+	assert(check(copied, data, proc(data: []u8) {
+			// The same account and key, but another ciphertext.
+			copy(envelopeV3Wrap(data[CORE:], 1)[:16], envelopeV3Wrap(data[CORE:], 0)[:16])
+			testV3FixRoot(data, CORE)
+		}) == .BadWrapOrder, "expected one key twice refused")
+	assert(check(copied, data, proc(data: []u8) {
+			// One account, the higher key ID first.
+			first, second := envelopeV3Wrap(data[CORE:], 0), envelopeV3Wrap(data[CORE:], 1)
+			copy(second[:8], first[:8])
+			first[8], second[8] = 2, 1
+			testV3FixRoot(data, CORE)
+		}) == .BadWrapOrder, "expected key IDs out of order refused")
+	assert(check(copied, data, proc(data: []u8) {
+			first, second := envelopeV3Wrap(data[CORE:], 0), envelopeV3Wrap(data[CORE:], 1)
+			copy(second[:8], first[:8])
+			first[8], second[8] = 1, 2
+			testV3FixRoot(data, CORE)
+		}) == .None, "expected two keys of one account in order accepted")
+	for bad in ([2]i64{0, -1}) {
+		copy(copied, data)
+		endian.unchecked_put_u64le(copied[CORE:CORE + 8], u64(bad))
+		testV3FixRoot(copied[:len(data)], CORE)
+		_, err = checkEnvelopeV3Structure(copied[:len(data)])
+		assert(err == .BadRecipientUserID, fmt.tprintf("expected user %d refused: %v", bad, err))
+	}
+
+	assert(check(copied, data, proc(data: []u8) {data[2] = 2}) == .UnsupportedKEMAlgorithm,
+		"expected an unknown KEM algorithm refused")
+	assert(check(copied, data, proc(data: []u8) {data[1] = 0}) == .UnknownKind,
+		"expected an unknown kind refused")
+	assert(check(copied, data, proc(data: []u8) {data[35] = 0}) == .BadWrapCount,
+		"expected zero wraps refused")
+	assert(check(copied, data, proc(data: []u8) {data[35] = 101}) == .BadWrapCount,
+		"expected 101 wraps refused")
+	assert(check(copied, data, proc(data: []u8) {data[35] = 2}) == .TrailingBytes,
+		"expected a wrap more than the core counts refused")
+
+	// The server takes no older envelope any more.
+	older := testSealV2Three(buffer)
+	_, err = checkEnvelopeV3Structure(older)
+	assert(err == .UnsupportedVersion, fmt.tprintf("expected v2 UnsupportedVersion, got %v", err))
+	older = testSealVectorDirectMessage(buffer)
+	_, err = checkEnvelopeV3Structure(older)
+	assert(err == .UnsupportedVersion, fmt.tprintf("expected v1 UnsupportedVersion, got %v", err))
+}
+
+@(test)
+testEnvelopeV3OpenRefusals :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	data := testSealV3Three(buffer)
+	core, bob := testV3Split(data, 1)
+	_, carol := testV3Split(data, 2)
+	open :: proc(core: []u8, own: EnvelopeRecipientWrap) -> E2EEError {
+		return testOpenV3As(core, own, "bob", TEST_BOB_ID)
+	}
+	expect :: proc(got, wanted: E2EEError, what: string) {
+		assert(got == wanted, fmt.tprintf("%s: expected %v, got %v", what, wanted, got))
+	}
+	expect(open(core, bob), .None, "bob")
+	expect(
+		testOpenV3As(core, bob, "bob", TEST_BOB_ID, withKEM = false),
+		.MissingKEMKey,
+		"no ML-KEM key",
+	)
+	expect(open(core, {}), .NoWrapForRecipient, "a core without a wrap")
+	expect(open(core, carol), .WrongWrapRecipient, "carol's wrap with its own path")
+	expect(open(core, {bob.wrap, 2, bob.path}), .BadWrapRoot, "another position")
+	expect(open(core, {bob.wrap, -1, bob.path}), .BadWrapRoot, "a negative position")
+	expect(open(core, {bob.wrap, 3, bob.path}), .BadWrapRoot, "a position past the wraps")
+	expect(open(core, {bob.wrap, 1, carol.path}), .BadWrapRoot, "another path")
+	expect(open(core, {bob.wrap, 1, nil}), .BadWrapRoot, "no path")
+	expect(open(core, {bob.wrap, 1, bob.path[:63]}), .BadWrapRoot, "a cut path")
+	expect(open(core, {bob.wrap[:1151], 1, bob.path}), .BadWrapSize, "a short wrap")
+	expect(open(core, {bob.wrap[8:], 1, bob.path}), .BadWrapSize, "a version 2 sized wrap")
+	expect(
+		testOpenV3As(core, bob, "bob", TEST_BOB_ID, kind = .VoiceKey),
+		.WrongKind,
+		"another kind",
+	)
+	expect(
+		testOpenV3As(core, bob, "bob", TEST_BOB_ID, signer = "mallory"),
+		.BadSignature,
+		"another signer",
+	)
+	expect(testOpenV3As(data, {}, "dave", TEST_DAVE_ID), .NoWrapForRecipient, "no wrap for dave")
+	expect(testOpenV3As(data, bob, "bob", TEST_BOB_ID), .TrailingBytes, "a whole one and a wrap")
+	expect(open(core[:len(core) - 1], bob), .Truncated, "a cut core")
+
+	// Bob made a new key since: the wrap says which one it was made for, and nothing is tried.
+	expect(testOpenV3As(core, bob, "carol", TEST_BOB_ID), .UnknownWrapKey, "another key, split")
+	expect(testOpenV3As(data, {}, "carol", TEST_BOB_ID), .UnknownWrapKey, "another key, whole")
+
+	// Every byte of the core is under the signature, every byte of the wrap under the root.
+	modified := make([]u8, len(data), context.temp_allocator)
+	for offset in 0 ..< len(core) {
+		copy(modified, data)
+		modified[offset] ~= 1
+		err := open(modified[:len(core)], bob)
+		assert(err != .None, fmt.tprintf("expected a change at core byte %d refused", offset))
+	}
+	for offset := 0; offset < ENVELOPE_V3_WRAP_SIZE; offset += 7 {
+		changed: [ENVELOPE_V3_WRAP_SIZE]u8
+		copy(changed[:], bob.wrap)
+		changed[offset] ~= 1
+		expect(open(core, {changed[:], 1, bob.path}), .BadWrapRoot, "a changed wrap")
+	}
+
+	// Below the signature, as a sender who tampers with its own envelope could: the root and the
+	// signature are made again after the change.
+	resign :: proc(data: []u8, coreLength: int) {
+		testV3FixRoot(data, coreLength)
+		aad := testV2AAD()
+		testResign(
+			data[:coreLength],
+			ENVELOPE_V3_SIGNATURE_DOMAIN,
+			aad[:],
+			testUser("alice", TEST_ALICE_ID).privateKey,
+		)
+	}
+	tampered :: proc(modified, data: []u8, coreLength: int) -> (wraps: []u8) {
+		copy(modified, data)
+		return modified[coreLength:]
+	}
+	{
+		wraps := tampered(modified, data, len(core))
+		envelopeV3Wrap(wraps, 1)[TEST_V3_WRAP_KEM_OFFSET + 100] ~= 1
+		resign(modified, len(core))
+		expect(open(modified[:len(core)], testV3OwnWrap(wraps, 1)), .BadWrap, "ML-KEM ciphertext")
+		expect(open(modified, {}), .BadWrap, "ML-KEM ciphertext, whole")
+		carolErr := testOpenV3As(
+			modified[:len(core)],
+			testV3OwnWrap(wraps, 2),
+			"carol",
+			TEST_CAROL_ID,
+		)
+		expect(carolErr, .None, "carol's wrap untouched")
+	}
+	{
+		wraps := tampered(modified, data, len(core))
+		envelopeV3Wrap(wraps, 1)[TEST_V3_WRAP_KEY_OFFSET] ~= 1
+		resign(modified, len(core))
+		expect(open(modified[:len(core)], testV3OwnWrap(wraps, 1)), .BadWrap, "wrapped key")
+	}
+	{
+		// Alice's wrap under bob's name: the wrap key binds the recipient's keys.
+		wraps := tampered(modified, data, len(core))
+		wrap := envelopeV3Wrap(wraps, 1)
+		copy(wrap[16:], envelopeV3Wrap(wraps, 0)[16:])
+		resign(modified, len(core))
+		expect(open(modified[:len(core)], testV3OwnWrap(wraps, 1)), .BadWrap, "another's wrap")
+	}
+	{
+		// Wraps out of order open for nobody who sees them all.
+		wraps := tampered(modified, data, len(core))
+		testV3SwapWraps(wraps, 1, 2)
+		resign(modified, len(core))
+		expect(open(modified, {}), .BadWrapOrder, "swapped wraps")
+	}
+	{
+		tampered(modified, data, len(core))
+		for index in 3 ..< 3 + ENCRYPTION_PUBLIC_KEY_SIZE {
+			modified[index] = 0
+		}
+		resign(modified, len(core))
+		expect(open(modified[:len(core)], bob), .BadEphemeralKey, "a zero ephemeral key")
+	}
+	{
+		tampered(modified, data, len(core))
+		modified[len(core) - AUTH_SIGNATURE_SIZE - 1] ~= 1
+		resign(modified, len(core))
+		expect(open(modified[:len(core)], bob), .BadCiphertext, "a changed body")
+	}
+	{
+		// The core commits to another key than the wraps carry. The server cannot tell, so every
+		// recipient refuses it, whole or split.
+		tampered(modified, data, len(core))
+		commitment := messageKeyCommitment(MessageKey(testLabel("haychat-e2ee-test-other-key")))
+		copy(modified[SEALED_ENVELOPE_V3_HEADER_SIZE - KEY_COMMITMENT_SIZE:], commitment[:])
+		resign(modified, len(core))
+		_, structureErr := checkEnvelopeV3Structure(modified)
+		expect(structureErr, .None, "another key's commitment, the server's check")
+		expect(open(modified[:len(core)], bob), .BadKeyCommitment, "another key's commitment")
+		expect(open(modified, {}), .BadKeyCommitment, "another key's commitment, whole")
+	}
+	{
+		// A signed root of zeros, which is also what a path of the wrong length leads to.
+		tampered(modified, data, len(core))
+		root := modified[SEALED_ENVELOPE_V2_HEADER_SIZE:][:ENVELOPE_TREE_HASH_SIZE]
+		for &value in root {
+			value = 0
+		}
+		aad := testV2AAD()
+		testResign(
+			modified[:len(core)],
+			ENVELOPE_V3_SIGNATURE_DOMAIN,
+			aad[:],
+			testUser("alice", TEST_ALICE_ID).privateKey,
+		)
+		short := EnvelopeRecipientWrap{bob.wrap, bob.position, nil}
+		expect(open(modified[:len(core)], short), .BadWrapRoot, "a zero root and no path")
+	}
+	// A whole envelope has exactly its wraps after the core.
+	longer := make([]u8, len(data) + 1, context.temp_allocator)
+	copy(longer, data)
+	expect(open(longer, {}), .TrailingBytes, "a byte after a whole envelope")
+	expect(open(data[:len(data) - 1], {}), .Truncated, "a whole envelope cut short")
+	// A signature under another version's label.
+	for domain in ([2]string{ENVELOPE_SIGNATURE_DOMAIN, ENVELOPE_V2_SIGNATURE_DOMAIN}) {
+		tampered(modified, data, len(core))
+		aad := testV2AAD()
+		alicePrivate := testUser("alice", TEST_ALICE_ID).privateKey
+		testResign(modified[:len(core)], domain, aad[:], alicePrivate)
+		expect(open(modified[:len(core)], bob), .BadSignature, "another version's label")
+	}
+}
+
+// What was stored before protocol 49 keeps opening through the same procedures: a version 2
+// envelope whole and split (its wrap has no position and no path), and with a key it was not made
+// for it fails at the wrap, since it does not name one.
+@(test)
+testEnvelopeV2StillOpens :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	data := testSealV2Three(buffer)
+	core, wrap := testV2Split(data, TEST_BOB_ID)
+	assert(testOpenV3As(data, {}, "bob", TEST_BOB_ID) == .None, "expected a whole v2 to open")
+	assert(testOpenV3As(core, {wrap = wrap}, "bob", TEST_BOB_ID) == .None, "expected v2 split")
+	err := testOpenV3As(core, {wrap = wrap}, "carol", TEST_BOB_ID)
+	assert(err == .BadWrap, fmt.tprintf("expected another key to fail the wrap, got %v", err))
+}
+
+// The KAT_DM_V3_ENVELOPE vector: alice's direct message to bob as a version 3 envelope, every
+// random input from a label.
+@(test)
+testDirectMessageEnvelopeV3Vector :: proc(t: ^testing.T) {
+	_ = t
+	fields := testDirectMessageFields()
+	aad := makeDirectMessageAAD(fields)
+	plaintext: [DIRECT_MESSAGE_PLAINTEXT_MAX_SIZE]u8
+	plaintextLength, encodeOK := encodeSealedDirectMessagePlaintext("hello, bob", plaintext[:])
+	assert(encodeOK, "expected the vector plaintext to encode")
+	randomness: EnvelopeV2Randomness
+	defer EnvelopeV2Randomness_wipe(&randomness)
+	randomness.messageKey = MessageKey(testLabel("haychat-e2ee-test-dm-v3-message-key"))
+	randomness.ephemeralPrivateKey = EncryptionPrivateKeyBytes(
+		testLabel("haychat-e2ee-test-dm-v3-ephemeral"),
+	)
+	nonceLabel := testLabel("haychat-e2ee-test-dm-v3-nonce")
+	copy(randomness.nonce[:], nonceLabel[:E2EE_NONCE_SIZE])
+	for index in 0 ..< 2 {
+		randomness.kem[index] = KEMEncapsulationRandomness(
+			testLabel(fmt.tprintf("haychat-e2ee-test-dm-v3-kem-%d", index)),
+		)
+	}
+	buffer: [SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
+	n, err := sealEnvelopeV3WithRandomness(
+		.DirectMessage,
+		aad[:],
+		plaintext[:plaintextLength],
+		{testRecipient("bob", TEST_BOB_ID), testRecipient("alice", TEST_ALICE_ID)},
+		testUser("alice", TEST_ALICE_ID).privateKey,
+		&randomness,
+		buffer[:],
+	)
+	assert(err == .None, fmt.tprintf("expected the v3 vector envelope to seal, got %v", err))
+	data := buffer[:n]
+	expectedBuffer: [SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES]u8
+	expected := testHex(KAT_DM_V3_ENVELOPE, expectedBuffer[:])
+	assert(
+		string(data) == string(expected),
+		fmt.tprintf("expected the v3 envelope vector (%d bytes, got %d)", len(expected), n),
+	)
+	assert(n == 2769, fmt.tprintf("expected a short message of 2769 bytes, got %d", n))
+	assert(
+		verifyDirectMessageEnvelope(data, fields) == .None,
+		"expected the server's check to pass on the vector",
+	)
+	commitment := messageKeyCommitment(randomness.messageKey)
+	assert(testHexEqual(commitment[:], KAT_DM_V3_KEY_COMMITMENT), "expected the commitment vector")
+	assert(messageKeyIsCommitted(randomness.messageKey, commitment), "expected the key's own")
+	commitment[31] ~= 1
+	assert(!messageKeyIsCommitted(randomness.messageKey, commitment), "expected another's refused")
+	userIDs := [2]int{TEST_ALICE_ID, TEST_BOB_ID}
+	for name, index in ([2]string{"alice", "bob"}) {
+		opened, openErr := openDirectMessage(
+			data,
+			fields,
+			userIDs[index],
+			testEncryptionKeyPair(name),
+			ownKEMKey = &testKEMKey(name).decapsulation,
+		)
+		assert(openErr == .None, fmt.tprintf("expected %s to open it, got %v", name, openErr))
+		assert(opened.content == "hello, bob", "expected the vector's content")
+		SealedDirectMessagePlaintext_deinit(&opened)
+	}
+}
+
+// Who a version 3 direct message, forward and voice key may be for: the wraps say it, one or
+// several for each account.
+@(test)
+testEnvelopeV3Recipients :: proc(t: ^testing.T) {
+	_ = t
+	buffer := make([]u8, SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+	alice := testUser("alice", TEST_ALICE_ID)
+	aliceWrap := testRecipient("alice", TEST_ALICE_ID)
+	bobWrap := testRecipient("bob", TEST_BOB_ID)
+	secondWrap := testRecipient("bob-second", TEST_BOB_ID)
+	carolWrap := testRecipient("carol", TEST_CAROL_ID)
+	check :: proc(
+		what: string,
+		wanted: E2EEError,
+		recipients: []EnvelopeRecipient,
+		buffer: []u8,
+	) {
+		fields := testDirectMessageFields()
+		aad := makeDirectMessageAAD(fields)
+		n, err := sealEnvelopeV3(
+			.DirectMessage,
+			aad[:],
+			transmute([]u8)string(TEST_V3_PLAINTEXT),
+			recipients,
+			testUser("alice", TEST_ALICE_ID).privateKey,
+			buffer,
+		)
+		assert(err == .None, fmt.tprintf("%s: expected an envelope, got %v", what, err))
+		err = verifyDirectMessageEnvelope(buffer[:n], fields)
+		assert(err == wanted, fmt.tprintf("%s: expected %v, got %v", what, wanted, err))
+	}
+	check("both sides", .None, {aliceWrap, bobWrap}, buffer)
+	check("two keys of bob", .None, {aliceWrap, bobWrap, secondWrap}, buffer)
+	check("only bob", .WrongRecipients, {bobWrap}, buffer)
+	check("only bob twice", .WrongRecipients, {bobWrap, secondWrap}, buffer)
+	check("only alice", .WrongRecipients, {aliceWrap}, buffer)
+	check("carol too", .WrongRecipients, {aliceWrap, bobWrap, carolWrap}, buffer)
+	check("carol for bob", .WrongRecipients, {aliceWrap, carolWrap}, buffer)
+
+	forward := RoomKeyForwardAADFields {
+		serverIdentityPublicKey = testServerPublicKey(),
+		roomID                  = TEST_ROOM_ID,
+		epoch                   = 3,
+		senderUserID            = TEST_DAVE_ID,
+		forwarderUserID         = TEST_ALICE_ID,
+		recipientUserID         = TEST_BOB_ID,
+	}
+	forwardAAD := makeRoomKeyForwardAAD(forward)
+	forwardCases := [?]struct {
+		recipients: []EnvelopeRecipient,
+		wanted:     E2EEError,
+	} {
+		{{bobWrap}, .None},
+		{{bobWrap, secondWrap}, .None},
+		{{bobWrap, carolWrap}, .WrongRecipients},
+		{{carolWrap}, .WrongRecipients},
+	}
+	for forwardCase, index in forwardCases {
+		n, err := sealEnvelopeV3(
+			.RoomKeyForward,
+			forwardAAD[:],
+			transmute([]u8)string(TEST_V3_PLAINTEXT),
+			forwardCase.recipients,
+			alice.privateKey,
+			buffer,
+		)
+		assert(err == .None, fmt.tprintf("expected forward %d to seal, got %v", index, err))
+		envelope, structureErr := checkEnvelopeV3Structure(buffer[:n])
+		assert(structureErr == .None, "expected the forward's structure to pass")
+		err = verifyRoomKeyForwardEnvelope(envelope, forward, alice.publicKey)
+		assert(
+			err == forwardCase.wanted,
+			fmt.tprintf("forward %d: expected %v, got %v", index, forwardCase.wanted, err),
+		)
+	}
 }

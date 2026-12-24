@@ -28,6 +28,10 @@ import "pg"
 // when the message is sealed, with the size and (plaintext) hash the message names: the
 // seventh column (bind_ok). The insert stores the count and the bound CTE binds the blobs, in
 // this statement.
+//
+// Protocol 49: $13 and $14 are the accounts and keys the envelope's wraps name
+// (databaseWrapKeyParams). It is stored only while each names a current key of its account; the
+// ninth column lists the accounts for which one does not.
 DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	"WITH recipient AS (SELECT id, nickname FROM users " +
 	"WHERE id = $2::bigint AND id <> $1::bigint " +
@@ -41,12 +45,15 @@ DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	DATABASE_ATTACHMENT_BIND_CHECK_OPEN_SQL + "$1" + DATABASE_ATTACHMENT_BIND_CHECK_SEALED_SQL +
 	"$6::text <> ''" + DATABASE_ATTACHMENT_BIND_CHECK_CONVERSATION_SQL +
 	"a.peer_user_id IS DISTINCT FROM $2::bigint" + DATABASE_ATTACHMENT_BIND_CHECK_CLOSE_SQL +
+	DATABASE_OUTDATED_KEYS_OPEN_SQL + "$13" + DATABASE_OUTDATED_KEYS_MIDDLE_SQL + "$14" +
+	DATABASE_OUTDATED_KEYS_CLOSE_SQL + ", " +
 	"stored AS (INSERT INTO direct_messages (sender_user_id, recipient_user_id, content, " +
 	"client_message_id, signature, envelope, attachment_count) " +
 	"SELECT $1::bigint, recipient.id, $3::text, decode(NULLIF($4::text, ''), 'hex'), " +
 	"decode(NULLIF($5::text, ''), 'hex'), decode(NULLIF($6::text, ''), 'hex'), " +
 	"(SELECT count(*) FROM bind_in)::smallint FROM recipient " +
 	"WHERE (SELECT ok FROM allowed) AND (SELECT ok FROM bind_ok) " +
+	"AND NOT EXISTS (SELECT 1 FROM outdated) " +
 	"AND NOT EXISTS (SELECT 1 FROM " + DATABASE_USED_DIRECT_EDITS_SQL +
 	" e WHERE e.sender_user_id = $1::bigint " +
 	"AND e.client_message_id = decode(NULLIF($4::text, ''), 'hex')) " +
@@ -59,7 +66,8 @@ DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	"COALESCE((SELECT nickname FROM recipient), ''), (SELECT ok FROM allowed)::text, " +
 	"(SELECT ok FROM bind_ok)::text, " + DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" +
 	DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$2" + DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL +
-	"::text FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
+	"::text, " + DATABASE_OUTDATED_KEYS_LIST_SQL +
+	" FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
 
 // The identity key of the recipient $2 of a message from $1, as hex ('' for an account without
 // one); no row for an unknown account, the sender itself, or (D17, #103) a peer the sender does
@@ -226,6 +234,9 @@ databaseExecutePostDirectMessage :: proc(
 	defer for param in bindParams {
 		delete(param)
 	}
+	wrapUsersParam, wrapKeysParam := databaseWrapKeyParams(directEnvelopeWraps(request.envelope))
+	defer delete(wrapUsersParam)
+	defer delete(wrapKeysParam)
 	params := [?][^]byte {
 		transmute([^]byte)senderIDParam,
 		transmute([^]byte)recipientIDParam,
@@ -239,6 +250,8 @@ databaseExecutePostDirectMessage :: proc(
 		transmute([^]byte)bindParams[2],
 		transmute([^]byte)bindParams[3],
 		transmute([^]byte)bindParams[4],
+		transmute([^]byte)wrapUsersParam,
+		transmute([^]byte)wrapKeysParam,
 	}
 	result := databaseExecParams(conn, DATABASE_POST_DIRECT_MESSAGE_SQL, params[:])
 	if result == nil {
@@ -269,6 +282,16 @@ databaseExecutePostDirectMessage :: proc(
 		return databaseSuccess(
 			common.DatabasePostDirectMessageResult{outcome = .AttachmentsRefused},
 		)
+	}
+	if outdated := databaseGetOutdatedUserIDs(result, 8); len(outdated) > 0 {
+		return databaseSuccess(
+			common.DatabasePostDirectMessageResult {
+				outcome = .OutdatedKeys,
+				outdatedUserIDs = outdated,
+			},
+		)
+	} else {
+		delete(outdated)
 	}
 	if pg.get_is_null(result, 0, 1) {
 		return databaseSuccess(common.DatabasePostDirectMessageResult{outcome = .Duplicate})
@@ -337,13 +360,13 @@ databaseDirectMessageRecipientKey :: proc(
 // The server's check of an envelope (design 4.5): every AAD field is known here, the sender's
 // identity key is the session's and the recipient's is the database's, so a valid envelope is
 // one the sender sealed for exactly this conversation on this server. Pure, for tests.
-// Protocol 40: only a version 2 envelope (at most SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES).
+// Protocol 49: only a version 3 envelope (at most SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES).
 databaseCheckSealedDirectMessage :: proc(
 	request: common.DatabasePostDirectMessageRequest,
 	recipientIdentityPublicKey: common.IdentityPublicKeyBytes,
 ) -> common.DirectMessagePostOutcome {
 	if len(request.envelope) == 0 ||
-	   request.envelope[0] != common.SEALED_ENVELOPE_V2_VERSION ||
+	   request.envelope[0] != common.SEALED_ENVELOPE_V3_VERSION ||
 	   len(request.envelope) > common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES ||
 	   !common.clientMessageIDIsSet(request.clientMessageId) ||
 	   recipientIdentityPublicKey == {} {
@@ -361,6 +384,13 @@ databaseCheckSealedDirectMessage :: proc(
 		},
 	)
 	return verifyErr == .None ? .Stored : .InvalidEnvelope
+}
+
+// The wraps of a whole version 3 direct message envelope (borrowed); nil for anything else, which
+// the checks before the store refuse.
+directEnvelopeWraps :: proc(envelope: []u8) -> []u8 {
+	checked, err := common.checkEnvelopeV3Structure(envelope)
+	return err == .None ? checked.wraps : nil
 }
 
 // The protocol 17 columns of a history or conversation row, starting at first: client message

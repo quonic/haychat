@@ -177,6 +177,9 @@ State :: struct {
 	// Signed room messages and direct messages in flight (sent_messages.odin, protocol 42):
 	// what a refusal gives back to the draft.
 	sentMessages:                   [dynamic]SentMessage,
+	// Sealed edits of direct messages in flight, or waiting for a key after the server refused
+	// them for an outdated one (seal_refused.odin, protocol 49).
+	directEditsSent:                [dynamic]DirectEditSent,
 	// Each server's roles (roles.odin, protocol 23).
 	serverRoles:                    [dynamic]ServerRoleCache,
 	// Registration (protocol 25, #43 G2, registration.odin): each server's invites and sign-up
@@ -357,6 +360,7 @@ State_deinit :: proc(state: ^State) {
 	State_roomLogDeinit(state)
 	State_roomChainsDeinit(state)
 	State_sentMessagesDeinit(state)
+	State_directEditsDeinit(state)
 	delete(state.directNotes)
 	delete(state.messageEditNotes)
 	for &event in state.heldUserKeys {

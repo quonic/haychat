@@ -299,10 +299,11 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 		)
 		return
 	}
-	// Protocol 40: a version 2 envelope only, its two wraps matching the signed directory. The
-	// database worker checks the signature with the recipient's key.
-	if envelope, _, structureErr := common.checkEnvelopeV2Structure(req.envelope);
-	   structureErr != .None || envelope.kind != .DirectMessage || envelope.wrapCount != 2 {
+	// Protocol 49: a version 3 envelope only, its wraps in order and under the signed root. The
+	// database worker checks the signature with the recipient's key, whom the wraps name, and
+	// that they name current keys.
+	if envelope, structureErr := common.checkEnvelopeV3Structure(req.envelope);
+	   structureErr != .None || envelope.kind != .DirectMessage {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -483,6 +484,18 @@ MainRouterState_handlePostDirectMessageResult :: proc(
 		refusal = common.DIRECT_MESSAGE_RESTRICTED_MESSAGE
 	case .AttachmentsRefused:
 		refusal = common.ATTACHMENT_BIND_REFUSED_MESSAGE
+	case .OutdatedKeys:
+		MainRouterState_sendPeerMessage(
+			pm,
+			state,
+			request.peerID,
+			.ServerSealRefused,
+			common.ServerSealRefusedPayload {
+				clientMessageId = request.clientMessageID,
+				userIds = posted.outdatedUserIDs,
+			},
+		)
+		return
 	}
 	if len(refusal) > 0 {
 		// Names the message it answers (protocol 42).

@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 """Known-answer vectors for common/e2ee.odin, from an independent implementation.
 
-This rebuilds every layout of docs/plan/e2ee-design.md that common/e2ee_test.odin pins
-(the encryption key bundle, version 1 and 2, a direct message envelope and its wrap key, the
-sender chain, a sealed room message, a member log Create entry, the plaintext fallback signature, a signed
-plaintext room message, the safety number, a RoomKeyForward envelope, and, for encrypted voice,
-a VoiceKey envelope and a sealed voice payload; for attachments (protocol 27) the v2 plaintext
-signatures, the sealed plaintext with an "attachments" array, Padme and the encrypted file
-format; for protocol 30 the signed edits and deletes and the sealed plaintext of an edit, with
-"replaces"; for video (protocol 36) the video key derivation and a sealed video frame; for
+This rebuilds every layout of docs/plan/e2ee-design.md that common/e2ee_test.odin pins (the
+encryption key bundle, version 1 and 2, a direct message envelope and its wrap key, the sender
+chain, a sealed room message, a member log Create entry, the plaintext fallback signature, a
+signed plaintext room message, the safety number, a RoomKeyForward envelope, and, for encrypted
+voice, a VoiceKey envelope and a sealed voice payload; for attachments (protocol 27) the v2
+plaintext signatures, the sealed plaintext with an "attachments" array, Padme and the encrypted
+file format; for protocol 30 the signed edits and deletes and the sealed plaintext of an edit,
+with "replaces"; for video (protocol 36) the video key derivation and a sealed video frame; for
 protocol 40 a version 2 direct message envelope with hybrid ML-KEM-768 + X25519 wraps; for
-protocol 43 the digest of a version 2 bundle), and the key backup file of client/key_backup.odin
-(#84), with argon2id checked against RFC 9106, with Python's `cryptography` package (OpenSSL),
-not with the Odin code. ML-KEM-768 is written out below from FIPS 203 and checked against NIST
-ACVP vectors (dev/tools/acvp-ml-kem-768.json).
-The Odin tests (common/e2ee_test.odin, common/voice_e2ee_test.odin,
-common/video_e2ee_test.odin, common/attachment_e2ee_test.odin and client/key_backup_test.odin)
-compare their own output byte for byte with the values printed here.
+protocol 43 the digest of a version 2 bundle; for protocol 49 the name of an encryption key, the
+hash tree over an envelope's wraps, the commitment to a message key, a version 3 direct message
+envelope and a version 2 room message), and the key backup file of client/key_backup.odin (#84),
+with argon2id checked against RFC 9106, with Python's `cryptography` package (OpenSSL), not with
+the Odin code. ML-KEM-768 is written out below from FIPS 203 and checked against NIST ACVP vectors
+(dev/tools/acvp-ml-kem-768.json). The Odin tests (common/e2ee_test.odin,
+common/voice_e2ee_test.odin, common/video_e2ee_test.odin, common/attachment_e2ee_test.odin and
+client/key_backup_test.odin) compare their own output byte for byte with the values printed here.
 
 `cryptography` has no XChaCha20-Poly1305, so HChaCha20 (draft-irtf-cfrg-xchacha-03,
 section 2.2) is written out below and checked against the draft's test vector; the AEAD is
@@ -604,6 +605,123 @@ def direct_message_v2_vector():
     show("KAT_DM_V2_ENVELOPE", core + wraps)
 
 
+# Protocol 49 (forward secrecy design 7.1): the name of an encryption key, from the X25519 key and
+# the SHA-256 of the ML-KEM key.
+def key_id(encryption_public, kem_public):
+    return hashlib.sha256(
+        b"haychat-e2ee-key-id-v1" + encryption_public + hashlib.sha256(kem_public).digest()
+    ).digest()[:8]
+
+
+# Protocol 49 (forward secrecy design D39): what the signed bytes say about the message key.
+def key_commitment(message_key):
+    return hkdf_sha256(message_key, None, b"haychat-e2ee-key-commitment-v1")
+
+
+def key_id_vectors():
+    show("KAT_KEY_ID_ALICE", key_id(ALICE_ENCRYPTION_PUBLIC, kem_key("alice")[0]))
+    show("KAT_KEY_ID_BOB", key_id(BOB_ENCRYPTION_PUBLIC, kem_key("bob")[0]))
+
+
+# The hash tree over the wraps, straight from RFC 9162: MTH of section 2.1.1 and PATH of section
+# 2.1.3.1, both recursive. common/e2ee.odin builds the same tree level by level.
+def tree_split(count):
+    """The largest power of two smaller than count."""
+    k = 1
+    while 2 * k < count:
+        k *= 2
+    return k
+
+
+def tree_root(entries):
+    if len(entries) == 1:
+        return hashlib.sha256(b"\x00" + entries[0]).digest()
+    k = tree_split(len(entries))
+    return hashlib.sha256(b"\x01" + tree_root(entries[:k]) + tree_root(entries[k:])).digest()
+
+
+def tree_path(position, entries):
+    if len(entries) == 1:
+        return []
+    k = tree_split(len(entries))
+    if position < k:
+        return tree_path(position, entries[:k]) + [tree_root(entries[k:])]
+    return tree_path(position - k, entries[k:]) + [tree_root(entries[:k])]
+
+
+def tree_vectors():
+    # 100 entries of a wrap's size, 1152 bytes: a label's hash 36 times.
+    entries = [label_bytes(f"haychat-e2ee-test-tree-{index}") * 36 for index in range(100)]
+    for count in (1, 2, 3, 100):
+        show(f"KAT_TREE_ROOT_{count}", tree_root(entries[:count]))
+    show("KAT_TREE_PATH_100_68", b"".join(tree_path(68, entries)))
+    # Every root and every path of the trees over the first 1 to 100 entries, in one hash: for
+    # each count the root, then each position's path.
+    everything = hashlib.sha256()
+    for count in range(1, 101):
+        everything.update(tree_root(entries[:count]))
+        for position in range(count):
+            everything.update(b"".join(tree_path(position, entries[:count])))
+    show("KAT_TREE_ALL_SHA256", everything.digest())
+
+
+# Envelope version 3: version 2 with a wrap that names its recipient's key and the tree's root in
+# place of the directory. The wrap key's derivation is version 2's.
+def direct_message_v3_vector():
+    client_message_id = label_bytes("haychat-e2ee-test-dm-client-message-id", 16)
+    aad = (
+        b"haychat-dm-v1"
+        + SERVER_PUBLIC
+        + i64(ALICE_ID)
+        + i64(BOB_ID)
+        + ALICE_PUBLIC
+        + BOB_PUBLIC
+        + client_message_id
+    )
+    message_key = label_bytes("haychat-e2ee-test-dm-v3-message-key")
+    ephemeral_private = label_bytes("haychat-e2ee-test-dm-v3-ephemeral")
+    nonce = label_bytes("haychat-e2ee-test-dm-v3-nonce", 24)
+    ephemeral_public = x25519_public(ephemeral_private)
+    kind = 1
+    kem_algorithm = 1
+
+    recipients = []
+    for user_id, encryption_public, name in (
+        (BOB_ID, BOB_ENCRYPTION_PUBLIC, "bob"),
+        (ALICE_ID, ALICE_ENCRYPTION_PUBLIC, "alice"),
+    ):
+        kem_public, _ = kem_key(name)
+        recipients.append(
+            (user_id, key_id(encryption_public, kem_public), encryption_public, kem_public)
+        )
+    recipients.sort(key=lambda recipient: recipient[:2])
+    wraps = []
+    for index, (user_id, name, encryption_public, kem_public) in enumerate(recipients):
+        kem_secret, kem_ciphertext = mlkem_encaps(
+            kem_public, label_bytes(f"haychat-e2ee-test-dm-v3-kem-{index}")
+        )
+        wrap_key = hkdf_sha256(
+            kem_secret + x25519(ephemeral_private, encryption_public),
+            ephemeral_public + encryption_public,
+            b"haychat-e2ee-wrap-v2"
+            + bytes([kind, kem_algorithm])
+            + hashlib.sha256(kem_ciphertext).digest()
+            + hashlib.sha256(kem_public).digest()
+            + aad,
+        )
+        wrap = i64(user_id) + name + kem_ciphertext
+        wrap += xchacha_seal(wrap_key, b"\0" * 24, message_key, b"")
+        assert len(wrap) == 1152
+        wraps.append(wrap)
+    body = xchacha_seal(message_key, nonce, pad(cbor_content("hello, bob")), aad)
+    core = bytes([3, kind, kem_algorithm]) + ephemeral_public + u16(len(wraps)) + tree_root(wraps)
+    core += key_commitment(message_key) + nonce + u32(len(body)) + body
+    core += ALICE_PRIVATE.sign(b"haychat-e2ee-envelope-v3" + aad + core)
+    assert len(core) + 2 * 1152 == 2769
+    show("KAT_DM_V3_KEY_COMMITMENT", key_commitment(message_key))
+    show("KAT_DM_V3_ENVELOPE", core + b"".join(wraps))
+
+
 def chain_vector():
     chain_key = label_bytes("haychat-e2ee-test-chain-key-0")
     message_keys = []
@@ -638,6 +756,11 @@ def room_message_vector(message_keys):
     message = bytes([1]) + i64(epoch) + chain_id + u32(index) + nonce + u32(len(body)) + body
     message += ALICE_PRIVATE.sign(b"haychat-room-message-v1" + aad + message)
     show("KAT_ROOM_MESSAGE", message)
+    # Version 2 (protocol 49): the same message with the commitment to its key.
+    message = bytes([2]) + i64(epoch) + chain_id + u32(index)
+    message += key_commitment(message_keys[index]) + nonce + u32(len(body)) + body
+    message += ALICE_PRIVATE.sign(b"haychat-room-message-v1" + aad + message)
+    show("KAT_ROOM_MESSAGE_V2", message)
 
 
 def room_log_vector():
@@ -1109,6 +1232,9 @@ def main():
     bundle_digest_vector()
     direct_message_vector()
     direct_message_v2_vector()
+    key_id_vectors()
+    tree_vectors()
+    direct_message_v3_vector()
     message_keys = chain_vector()
     room_message_vector(message_keys)
     room_log_vector()

@@ -259,6 +259,7 @@ State_resetPendingRequests :: proc(state: ^State, serverID: int, reloadHistory: 
 	State_roomLogPendingConnectionReset(state, serverID)
 	State_roomChainsConnectionReset(state, serverID)
 	State_sentMessagesReset(state, serverID)
+	State_directEditsReset(state, serverID, removed = false)
 	State_adminConnectionReset(state, serverID)
 	State_registrationConnectionReset(state, serverID)
 	cacheIndex := State_serverRoomCacheIndex(state^, serverID)

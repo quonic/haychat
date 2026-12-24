@@ -37,6 +37,26 @@ DATABASE_PUBLISH_ENCRYPTION_KEY_SQL ::
 	"up.kem_algorithm::text, encode(up.signature, 'hex'), encode(up.kem_public_key, 'hex') " +
 	"FROM upserted up JOIN users u ON u.id = up.user_id"
 
+// The accounts an envelope has a wrap for whose current key it does not name (protocol 49,
+// forward secrecy design 7.1, D30), as the CTE outdated(user_id) of the statement that stores the
+// envelope, so no message is stored for a key its account has replaced:
+//
+//   DATABASE_OUTDATED_KEYS_OPEN_SQL + accounts + DATABASE_OUTDATED_KEYS_MIDDLE_SQL + key IDs +
+//   DATABASE_OUTDATED_KEYS_CLOSE_SQL
+//
+// with the two array parameters of databaseWrapKeyParams (both '{}' without an envelope). A wrap
+// is right when it names any current key of its account (user_encryption_keys.key_id, which the
+// database computes itself, as common.encryptionKeyID does). DATABASE_OUTDATED_KEYS_LIST_SQL is
+// the answer's column.
+DATABASE_OUTDATED_KEYS_OPEN_SQL :: "outdated AS (SELECT DISTINCT od_w.user_id FROM unnest("
+DATABASE_OUTDATED_KEYS_MIDDLE_SQL :: "::bigint[], "
+DATABASE_OUTDATED_KEYS_CLOSE_SQL ::
+	"::bytea[]) AS od_w(user_id, key_id) WHERE NOT EXISTS (" +
+	"SELECT 1 FROM user_encryption_keys od_k " +
+	"WHERE od_k.user_id = od_w.user_id AND od_k.key_id = od_w.key_id))"
+DATABASE_OUTDATED_KEYS_LIST_SQL ::
+	"COALESCE((SELECT string_agg(user_id::text, ',' ORDER BY user_id) FROM outdated), '')"
+
 // What the server holds of the bundle of the users row aliased u, as common.EncryptionKeyStatus
 // (protocol 43, #260), for UserSummary.encryptionKey: Current for a version 2 bundle (a stored
 // row with an ML-KEM key, protocol 39), Outdated for a version 1 row, which ServerUserKeys never
@@ -357,6 +377,45 @@ databaseIntArrayParam :: proc(userIDs: []int) -> cstring {
 	strings.write_byte(&builder, '}')
 	text, _ := strings.clone_to_cstring(strings.to_string(builder))
 	return text
+}
+
+// The accounts and the key IDs that a version 3 envelope's wraps name (ENVELOPE_V3_WRAP_SIZE bytes
+// each, none for an empty wraps), as a bigint and a bytea array literal in wrap order, for
+// DATABASE_OUTDATED_KEYS_*. The caller frees both.
+databaseWrapKeyParams :: proc(wraps: []u8) -> (userIDs, keyIDs: cstring) {
+	users := strings.builder_make()
+	defer strings.builder_destroy(&users)
+	keys := strings.builder_make()
+	defer strings.builder_destroy(&keys)
+	strings.write_byte(&users, '{')
+	strings.write_byte(&keys, '{')
+	for index in 0 ..< len(wraps) / common.ENVELOPE_V3_WRAP_SIZE {
+		wrap := common.envelopeV3Wrap(wraps, index)
+		if index > 0 {
+			strings.write_byte(&users, ',')
+			strings.write_byte(&keys, ',')
+		}
+		strings.write_int(&users, common.envelopeV3WrapUserID(wrap))
+		keyID := common.envelopeV3WrapKeyID(wrap)
+		keyIDHex := common.encodeBytesToHex(keyID[:])
+		defer delete(keyIDHex)
+		// bytea's hex input form, with its backslash escaped for the array literal.
+		strings.write_string(&keys, `"\\x`)
+		strings.write_string(&keys, keyIDHex)
+		strings.write_byte(&keys, '"')
+	}
+	strings.write_byte(&users, '}')
+	strings.write_byte(&keys, '}')
+	userIDs, _ = strings.clone_to_cstring(strings.to_string(users))
+	keyIDs, _ = strings.clone_to_cstring(strings.to_string(keys))
+	return
+}
+
+// A DATABASE_OUTDATED_KEYS_LIST_SQL column as owned IDs, empty when every wrap was right.
+databaseGetOutdatedUserIDs :: proc(result: pg.Result, column: i32) -> [dynamic]int {
+	list := databaseGetText(result, 0, column)
+	defer delete(list)
+	return databaseParseIDList(list)
 }
 
 databaseExecuteFetchUserKeys :: proc(

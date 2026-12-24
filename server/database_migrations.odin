@@ -1683,6 +1683,53 @@ DATABASE_ROLE_HIERARCHY_CHECKS ::
 	"AND conname IN ('moderation_log_action_check', 'moderation_log_subject_check'))), " +
 	"('moderation_log target index', to_regclass('moderation_log_by_target') IS NOT NULL)"
 
+// Migration 26 (named encryption keys and envelope version 3, protocol 49, #85, forward secrecy
+// design 7.1).
+//
+// - user_encryption_keys.key_id: the name of the stored key (common.encryptionKeyID), computed by
+//   the database, so nothing has to keep it up to date. NULL for a version 1 bundle, which has no
+//   ML-KEM key and to which nothing can be sealed.
+// - room_key_envelopes.wrap_hashes: a version 3 envelope's leaf hashes, 32 bytes per wrap, from
+//   which a fetch computes a wrap's path to the root in the core. NULL for older envelopes.
+// - room_key_envelope_wraps.position (where the wrap is in the envelope) and key_id (the key the
+//   wrap names, computed from its bytes 8..16): NULL for a version 2 wrap, which names none. The
+//   size check allows version 3's 1152 bytes next to version 2's 1144.
+//
+// Stored envelopes and wraps stay as they are. Never edit it; append a migration instead.
+DATABASE_MIGRATION_26_NAMED_KEYS_SQL ::
+	"ALTER TABLE user_encryption_keys ADD COLUMN key_id BYTEA GENERATED ALWAYS AS (substring(" +
+	"sha256('haychat-e2ee-key-id-v1'::bytea || encryption_public_key || sha256(kem_public_key)) " +
+	"FROM 1 FOR 8)) STORED; " +
+	"ALTER TABLE room_key_envelopes ADD COLUMN wrap_hashes BYTEA, " +
+	"ADD CONSTRAINT room_key_envelopes_wrap_hashes_size " +
+	"CHECK (octet_length(wrap_hashes) > 0 AND octet_length(wrap_hashes) % 32 = 0); " +
+	"ALTER TABLE room_key_envelope_wraps ADD COLUMN position SMALLINT, " +
+	"ADD COLUMN key_id BYTEA GENERATED ALWAYS AS (CASE WHEN octet_length(wrap) = 1152 " +
+	"THEN substring(wrap FROM 9 FOR 8) END) STORED, " +
+	"DROP CONSTRAINT room_key_envelope_wraps_wrap_size, " +
+	"ADD CONSTRAINT room_key_envelope_wraps_wrap_size " +
+	"CHECK (octet_length(wrap) IN (1144, 1152)), " +
+	"ADD CONSTRAINT room_key_envelope_wraps_position " +
+	"CHECK ((position IS NOT NULL) = (octet_length(wrap) = 1152) AND position >= 0);"
+
+// What migration 26 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_NAMED_KEYS_CHECKS ::
+	"('named key columns', (SELECT count(*) = 2 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND column_name = 'key_id' " +
+	"AND data_type = 'bytea' AND is_generated = 'ALWAYS' " +
+	"AND table_name IN ('user_encryption_keys', 'room_key_envelope_wraps'))), " +
+	"('envelope v3 columns', (SELECT count(*) = 2 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND is_nullable = 'YES' " +
+	"AND ((table_name = 'room_key_envelopes' AND column_name = 'wrap_hashes' " +
+	"AND data_type = 'bytea') OR (table_name = 'room_key_envelope_wraps' " +
+	"AND column_name = 'position' AND data_type = 'smallint')))), " +
+	"('envelope v3 checks', (SELECT count(*) = 3 FROM pg_constraint WHERE contype = 'c' " +
+	"AND ((conrelid = to_regclass('room_key_envelopes') " +
+	"AND conname = 'room_key_envelopes_wrap_hashes_size') " +
+	"OR (conrelid = to_regclass('room_key_envelope_wraps') " +
+	"AND conname IN ('room_key_envelope_wraps_wrap_size', 'room_key_envelope_wraps_position') " +
+	"AND pg_get_constraintdef(oid) LIKE '%1152%'))))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1829,6 +1876,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "role hierarchy",
 		sql = DATABASE_MIGRATION_25_ROLE_HIERARCHY_SQL,
 		checks = DATABASE_ROLE_HIERARCHY_CHECKS,
+	},
+	{
+		version = 26,
+		name = "named encryption keys",
+		sql = DATABASE_MIGRATION_26_NAMED_KEYS_SQL,
+		checks = DATABASE_NAMED_KEYS_CHECKS,
 	},
 }
 
@@ -1978,6 +2031,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_REMOVAL_KINDS_CHECKS +
 	", " +
 	DATABASE_ROLE_HIERARCHY_CHECKS +
+	", " +
+	DATABASE_NAMED_KEYS_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

@@ -16,27 +16,33 @@ import "pg"
 // Nothing here allocates from the temporary allocator.
 
 // $1 room, $2 the chain's sender, $3 epoch, $4 chain ID (hex), $5 the wraps' user IDs (an array
-// literal), $6 the envelope's core (hex), $7 the forwarder (0 for a SenderKey envelope, which $2
-// sealed), $8 the wraps (hex), one ENVELOPE_V2_WRAP_SIZE (1144) bytes each in $5's order.
+// literal, one per wrap), $6 the envelope's core (hex), $7 the forwarder (0 for a SenderKey
+// envelope, which $2 sealed), $8 the wraps (hex), one ENVELOPE_V3_WRAP_SIZE (1152) bytes each in
+// $5's order, $9 the key IDs they name (an array literal in the same order), $10 the wraps' leaf
+// hashes (hex, common.envelopeV3LeafHashes).
 //
 // Protocol 40 (migration 22, PQ2): the row keeps the signed core, and each wrap goes into
-// room_key_envelope_wraps with its recipient in the same statement.
+// room_key_envelope_wraps with its recipient in the same statement. Protocol 49 (migration 26,
+// forward secrecy design 7.1): with its position, and the row keeps the leaf hashes, from which a
+// fetch computes the wrap's path to the root in the core. Nothing is stored while a wrap names no
+// current key of its account (DATABASE_OUTDATED_KEYS_*).
 //
 // A SenderKey envelope is stored only when the room is encrypted, the sender is a member, every
 // wrap names a member, and the epoch is the room's log version or, for a re-seal answering a
 // key request, an older epoch whose chain is already stored. A RoomKeyForward (protocol 20)
 // needs the forwarder to be a member, every wrap a member, the room's history Full, an epoch
-// whose chain (sender, chain ID) is already stored, and no stored envelope of that chain with a
-// wrap for the recipient (the first forward wins; later ones are dropped). Protocol 34 (#78):
-// a wrap counts as held only when it was stored no earlier than the recipient's current
-// encryption key (user_encryption_keys.updated_at): a wrap from before the recipient set up
-// encryption again was made for a key it no longer has, so it no longer blocks a forward. An
-// envelope does not name the key its wraps were made for, so the times decide; a bundle stored
-// again with the same key only lets one more copy through. A recipient without a stored key
-// keeps every wrap. One row: whether the room exists, its flag, the storing account's
-// membership, its log version, whether the chain is known, how many wraps name non-members,
-// the stored row's ID, the room's history visibility, and whether a recipient already holds
-// the chain.
+// whose chain (sender, chain ID) is already stored, and at least one wrap for a key that does not
+// hold the chain yet (the first forward wins; later ones are dropped). A key holds the chain when
+// a stored envelope of it has a wrap that names the key and the key is still current, so a wrap
+// for a key its account has replaced no longer blocks a forward. A wrap from before protocol 49
+// names no key, and for it the times decide (protocol 34, #78): it counts when it was stored no
+// earlier than the recipient's current encryption key (user_encryption_keys.updated_at), and
+// always for a recipient without a stored key.
+//
+// One row: whether the room exists, its flag, the storing account's membership, its log version,
+// whether the chain is known, how many wraps name non-members, the stored row's ID, the room's
+// history visibility, whether every wrap's key already holds the chain, how many wraps were
+// stored, and the accounts whose keys are outdated.
 DATABASE_STORE_ROOM_KEY_ENVELOPE_SQL ::
 	"WITH room AS (SELECT encrypted, log_version, history_visibility FROM rooms " +
 	"WHERE id = $1::bigint), " +
@@ -45,27 +51,37 @@ DATABASE_STORE_ROOM_KEY_ENVELOPE_SQL ::
 	"known AS (SELECT 1 FROM room_key_envelopes WHERE room_id = $1::bigint " +
 	"AND sender_user_id = $2::bigint AND epoch = $3::bigint " +
 	"AND chain_id = decode($4::text, 'hex') LIMIT 1), " +
-	"held AS (SELECT 1 FROM room_key_envelopes WHERE $7::bigint > 0 AND room_id = $1::bigint " +
-	"AND sender_user_id = $2::bigint AND epoch = $3::bigint " +
-	"AND chain_id = decode($4::text, 'hex') AND recipient_user_ids && $5::bigint[] " +
-	"AND created_at >= COALESCE((SELECT max(k.updated_at) FROM user_encryption_keys k " +
-	"WHERE k.user_id = ANY ($5::bigint[])), '-infinity'::timestamptz) LIMIT 1), " +
+	DATABASE_OUTDATED_KEYS_OPEN_SQL + "$5" + DATABASE_OUTDATED_KEYS_MIDDLE_SQL + "$9" +
+	DATABASE_OUTDATED_KEYS_CLOSE_SQL + ", " +
+	"held AS (SELECT 1 WHERE $7::bigint > 0 AND NOT EXISTS (" +
+	"SELECT 1 FROM unnest($5::bigint[], $9::bytea[]) AS n(user_id, key_id) WHERE NOT EXISTS (" +
+	"SELECT 1 FROM room_key_envelopes e LEFT JOIN room_key_envelope_wraps w " +
+	"ON w.envelope_id = e.id AND w.user_id = n.user_id WHERE e.room_id = $1::bigint " +
+	"AND e.sender_user_id = $2::bigint AND e.epoch = $3::bigint " +
+	"AND e.chain_id = decode($4::text, 'hex') AND n.user_id = ANY (e.recipient_user_ids) " +
+	"AND CASE WHEN w.key_id IS NOT NULL THEN w.key_id = n.key_id " +
+	"AND NOT EXISTS (SELECT 1 FROM outdated o WHERE o.user_id = n.user_id) " +
+	"ELSE e.created_at >= COALESCE((SELECT max(k.updated_at) FROM user_encryption_keys k " +
+	"WHERE k.user_id = n.user_id), '-infinity'::timestamptz) END))), " +
 	"outsiders AS (SELECT count(*) AS n FROM unnest($5::bigint[]) AS r(user_id) " +
 	"WHERE NOT EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = $1::bigint " +
 	"AND rm.user_id = r.user_id)), " +
 	"ok AS (SELECT 1 FROM room WHERE encrypted AND EXISTS (SELECT 1 FROM member) " +
-	"AND (SELECT n FROM outsiders) = 0 AND (($7::bigint = 0 " +
+	"AND (SELECT n FROM outsiders) = 0 AND NOT EXISTS (SELECT 1 FROM outdated) " +
+	"AND (($7::bigint = 0 " +
 	"AND ($3::bigint = log_version OR ($3::bigint < log_version " +
 	"AND EXISTS (SELECT 1 FROM known)))) OR ($7::bigint > 0 AND history_visibility = 2 " +
 	"AND $3::bigint <= log_version AND EXISTS (SELECT 1 FROM known) " +
 	"AND NOT EXISTS (SELECT 1 FROM held)))), " +
 	"stored AS (INSERT INTO room_key_envelopes (room_id, epoch, sender_user_id, chain_id, " +
-	"recipient_user_ids, envelope, forwarder_user_id) SELECT $1::bigint, $3::bigint, " +
-	"$2::bigint, decode($4::text, 'hex'), $5::bigint[], decode($6::text, 'hex'), " +
-	"NULLIF($7::bigint, 0) WHERE EXISTS (SELECT 1 FROM ok) RETURNING id), " +
-	"wraps AS (INSERT INTO room_key_envelope_wraps (envelope_id, user_id, wrap) " +
+	"recipient_user_ids, envelope, forwarder_user_id, wrap_hashes) SELECT $1::bigint, " +
+	"$3::bigint, $2::bigint, decode($4::text, 'hex'), " +
+	"ARRAY(SELECT DISTINCT u.id FROM unnest($5::bigint[]) AS u(id) ORDER BY u.id), " +
+	"decode($6::text, 'hex'), NULLIF($7::bigint, 0), decode($10::text, 'hex') " +
+	"WHERE EXISTS (SELECT 1 FROM ok) RETURNING id), " +
+	"wraps AS (INSERT INTO room_key_envelope_wraps (envelope_id, user_id, wrap, position) " +
 	"SELECT s.id, r.user_id, substring(decode($8::text, 'hex') " +
-	"FROM ((r.ord - 1) * 1144 + 1)::int FOR 1144) FROM stored s, " +
+	"FROM ((r.ord - 1) * 1152 + 1)::int FOR 1152), (r.ord - 1)::smallint FROM stored s, " +
 	"unnest($5::bigint[]) WITH ORDINALITY AS r(user_id, ord) RETURNING 1) " +
 	"SELECT EXISTS (SELECT 1 FROM room)::text, " +
 	"COALESCE((SELECT encrypted FROM room), false)::text, " +
@@ -73,26 +89,29 @@ DATABASE_STORE_ROOM_KEY_ENVELOPE_SQL ::
 	"COALESCE((SELECT log_version FROM room), 0)::text, " +
 	"EXISTS (SELECT 1 FROM known)::text, (SELECT n FROM outsiders)::text, s.id::text, " +
 	"COALESCE((SELECT history_visibility FROM room), 0)::text, " +
-	"EXISTS (SELECT 1 FROM held)::text, (SELECT count(*) FROM wraps)::text " +
-	"FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
+	"EXISTS (SELECT 1 FROM held)::text, (SELECT count(*) FROM wraps)::text, " +
+	DATABASE_OUTDATED_KEYS_LIST_SQL +
+	" FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
 
 // $1 the requester, $2 the room, $3 sinceEpoch, $4 afterId, $5 the page size plus one. Members
 // only; only envelopes with a wrap for the requester, forwards (protocol 20) included with
 // their forwarder (0 for a SenderKey envelope), and (protocol 40) the requester's own wrap of a
-// version 2 envelope, NULL for a version 1 row. One row with NULL envelope columns when there
-// is nothing to send.
+// version 2 or 3 envelope, NULL for a version 1 row; for version 3 also the wrap's position and
+// the row's leaf hashes. One row per wrap for the requester (one per account today), and one with
+// NULL envelope columns when there is nothing to send.
 DATABASE_FETCH_ROOM_KEYS_SQL ::
 	"WITH allowed AS (SELECT EXISTS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
 	"AND user_id = $1::bigint) AS ok) " +
 	"SELECT a.ok::text, e.id::text, e.epoch::text, e.sender_user_id::text, " +
 	"encode(e.chain_id, 'hex'), encode(e.envelope, 'hex'), " +
-	"COALESCE(e.forwarder_user_id, 0)::text, encode(w.wrap, 'hex') FROM allowed a " +
+	"COALESCE(e.forwarder_user_id, 0)::text, encode(w.wrap, 'hex'), w.position::text, " +
+	"encode(e.wrap_hashes, 'hex') FROM allowed a " +
 	"LEFT JOIN LATERAL (SELECT id, epoch, sender_user_id, chain_id, envelope, " +
-	"forwarder_user_id FROM room_key_envelopes WHERE a.ok AND room_id = $2::bigint " +
+	"forwarder_user_id, wrap_hashes FROM room_key_envelopes WHERE a.ok AND room_id = $2::bigint " +
 	"AND epoch >= $3::bigint AND id > $4::bigint AND $1::bigint = ANY (recipient_user_ids) " +
 	"ORDER BY id LIMIT $5::bigint) e ON true " +
 	"LEFT JOIN room_key_envelope_wraps w ON w.envelope_id = e.id AND w.user_id = $1::bigint " +
-	"ORDER BY e.id"
+	"ORDER BY e.id, w.position"
 
 // $1 the requester, $2 the room, $3 the epoch, $4 the chain's sender, $5 the chain ID (hex).
 // One row: whether the request may go out (an encrypted room, the requester a member, the chain
@@ -121,8 +140,10 @@ DATABASE_ROOM_KEY_REQUEST_CHECK_SQL ::
 // row is deleted when the requester was its only recipient (every forward, and a re-seal
 // answering its request), otherwise only its user ID leaves recipient_user_ids, so the other
 // recipients keep the envelope and the requester no longer fetches it or counts as holding the
-// chain. Protocol 40 (migration 22): its wrap row goes with it (with the row, by the cascade). One row: whether it was taken off, whether the row went, and the envelope's room,
-// epoch, sender and forwarder (0 for a SenderKey envelope).
+// chain. Protocol 40 (migration 22): its wrap row goes with it (with the row, by the cascade).
+// Protocol 49: the leaf hashes stay, so the other recipients' paths still reach the root. One
+// row: whether it was taken off, whether the row went, and the envelope's room, epoch, sender and
+// forwarder (0 for a SenderKey envelope).
 DATABASE_REJECT_ROOM_KEY_ENVELOPE_SQL ::
 	"WITH target AS (SELECT id, room_id, epoch, sender_user_id, " +
 	"COALESCE(forwarder_user_id, 0) AS forwarder_user_id, " +
@@ -186,17 +207,31 @@ databaseExecuteStoreRoomKeyEnvelope :: proc(
 	defer delete(chainHex)
 	chainParam, _ := strings.clone_to_cstring(chainHex)
 	defer delete(chainParam)
-	recipientsParam := databaseIntArrayParam(request.recipientUserIDs[:])
-	defer delete(recipientsParam)
 	coreLength := clamp(request.coreLength, 0, len(request.envelope))
 	core := request.envelope[:coreLength]
 	wraps := request.envelope[coreLength:]
-	if len(core) == 0 || len(wraps) != len(request.recipientUserIDs) * common.ENVELOPE_V2_WRAP_SIZE {
-		// The router passes only what checkEnvelopeV2Structure accepted.
+	wrapCount := len(wraps) / common.ENVELOPE_V3_WRAP_SIZE
+	if len(core) == 0 ||
+	   wrapCount == 0 ||
+	   wrapCount > common.SEALED_ENVELOPE_MAX_WRAPS ||
+	   len(wraps) != wrapCount * common.ENVELOPE_V3_WRAP_SIZE ||
+	   len(request.recipientUserIDs) != wrapCount {
+		// The router passes only what checkEnvelopeV3Structure accepted.
 		return databaseSuccess(
 			common.DatabaseStoreRoomKeyEnvelopeResult{outcome = .WrongRecipients},
 		)
 	}
+	// The accounts come from the wraps themselves, like the keys they name.
+	recipientsParam, keyIDsParam := databaseWrapKeyParams(wraps)
+	defer delete(recipientsParam)
+	defer delete(keyIDsParam)
+	leaves: [common.SEALED_ENVELOPE_MAX_WRAPS * common.ENVELOPE_TREE_HASH_SIZE]u8
+	leafHashes := leaves[:wrapCount * common.ENVELOPE_TREE_HASH_SIZE]
+	common.envelopeV3LeafHashes(wraps, leafHashes)
+	leafHashesHex := common.encodeBytesToHex(leafHashes)
+	defer delete(leafHashesHex)
+	leafHashesParam, _ := strings.clone_to_cstring(leafHashesHex)
+	defer delete(leafHashesParam)
 	envelopeHex := common.encodeBytesToHex(core)
 	defer delete(envelopeHex)
 	envelopeParam, _ := strings.clone_to_cstring(envelopeHex)
@@ -216,6 +251,8 @@ databaseExecuteStoreRoomKeyEnvelope :: proc(
 		transmute([^]byte)envelopeParam,
 		transmute([^]byte)forwarderParam,
 		transmute([^]byte)wrapsParam,
+		transmute([^]byte)keyIDsParam,
+		transmute([^]byte)leafHashesParam,
 	}
 	result := databaseExecParams(conn, DATABASE_STORE_ROOM_KEY_ENVELOPE_SQL, params[:])
 	if result == nil {
@@ -251,6 +288,19 @@ databaseExecuteStoreRoomKeyEnvelope :: proc(
 	case request.epoch > logVersion:
 		outcome = .StaleEpoch
 	}
+	if outcome == .Stored {
+		// Last, since a client answers it by sealing again.
+		outdated := databaseGetOutdatedUserIDs(result, 10)
+		if len(outdated) > 0 {
+			return databaseSuccess(
+				common.DatabaseStoreRoomKeyEnvelopeResult {
+					outcome = .OutdatedKeys,
+					outdatedUserIDs = outdated,
+				},
+			)
+		}
+		delete(outdated)
+	}
 	storedID, storedOK := databaseGetInt(result, 0, 6)
 	if outcome != .Stored || !storedOK {
 		if outcome == .Stored {
@@ -259,7 +309,7 @@ databaseExecuteStoreRoomKeyEnvelope :: proc(
 		return databaseSuccess(common.DatabaseStoreRoomKeyEnvelopeResult{outcome = outcome})
 	}
 	storedWraps, _ := databaseGetInt(result, 0, 9)
-	if storedWraps != len(request.recipientUserIDs) {
+	if storedWraps != wrapCount {
 		return databaseErrorResponse(strings.clone("room key envelope wraps were not stored"))
 	}
 	envelope := make([]u8, len(core))
@@ -325,21 +375,26 @@ databaseExecuteFetchRoomKeys :: proc(
 		return databaseSuccess(answer)
 	}
 	answer.envelopes = make([dynamic]common.RoomKeyEnvelope, 0, limit)
-	rows := 0
+	envelopes := 0
+	lastID := 0
 	for row in 0 ..< pg.n_tuples(result) {
 		if pg.get_is_null(result, row, 1) {
 			continue
-		}
-		rows += 1
-		if rows > limit {
-			answer.hasMore = true
-			break
 		}
 		envelope := common.RoomKeyEnvelope {
 			roomId = request.roomId,
 		}
 		idOK, epochOK, senderOK, forwarderOK: bool
 		envelope.id, idOK = databaseGetInt(result, row, 1)
+		// The page counts envelopes, so all of one's rows are in the same page.
+		if envelopes == 0 || envelope.id != lastID {
+			envelopes += 1
+			lastID = envelope.id
+		}
+		if envelopes > limit {
+			answer.hasMore = true
+			break
+		}
 		envelope.epoch, epochOK = databaseGetInt(result, row, 2)
 		envelope.senderId, senderOK = databaseGetInt(result, row, 3)
 		chainOK := databaseGetHexBytes(result, row, 4, envelope.chainId[:])
@@ -347,6 +402,7 @@ databaseExecuteFetchRoomKeys :: proc(
 		envelope.forwarderId, forwarderOK = databaseGetInt(result, row, 6)
 		if !pg.get_is_null(result, row, 7) {
 			envelope.wrap = databaseGetOwnedHexBytes(result, row, 7)
+			envelope.wrapPosition, envelope.wrapPath = databaseGetWrapPath(result, row, 8)
 		}
 		if !idOK ||
 		   !epochOK ||
@@ -354,13 +410,44 @@ databaseExecuteFetchRoomKeys :: proc(
 		   !forwarderOK ||
 		   !chainOK ||
 		   len(envelope.envelope) == 0 {
-			delete(envelope.envelope)
-			delete(envelope.wrap)
+			common.RoomKeyEnvelope_deinit(&envelope)
 			continue
 		}
 		append(&answer.envelopes, envelope)
 	}
 	return databaseSuccess(answer)
+}
+
+// A version 3 wrap's position and its path (owned) to the root in the core, from the wrap's
+// position column at first and the envelope's leaf hashes after it. Zero and nil for a version 2
+// wrap, which has neither, and for a damaged row, which the recipient then refuses.
+@(private = "file")
+databaseGetWrapPath :: proc(
+	result: pg.Result,
+	row: i32,
+	first: i32,
+) -> (
+	position: u16,
+	path: []u8,
+) {
+	if pg.get_is_null(result, row, first) || pg.get_is_null(result, row, first + 1) {
+		return 0, nil
+	}
+	leaves := databaseGetOwnedHexBytes(result, row, first + 1)
+	defer delete(leaves)
+	stored, storedOK := databaseGetInt(result, row, first)
+	tree: common.EnvelopeTree
+	if !storedOK ||
+	   !common.EnvelopeTree_build(&tree, leaves) ||
+	   stored < 0 ||
+	   stored >= tree.count {
+		return 0, nil
+	}
+	buffer: [common.ENVELOPE_V3_PATH_MAX_BYTES]u8
+	hashes := common.EnvelopeTree_path(&tree, stored, &buffer)
+	path = make([]u8, len(hashes))
+	copy(path, hashes)
+	return u16(stored), path
 }
 
 databaseExecuteRoomKeyRequestCheck :: proc(
