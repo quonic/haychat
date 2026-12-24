@@ -305,16 +305,22 @@ viewMessageReports :: proc(
 		serverSettingsWrapped(ctx, column, text, ctx.theme.fgMuted)
 	}
 	page := &State_messageReports(state, serverID).page
+	// Reports come and go by themselves, which puts another one's buttons under the pointer.
+	listHash := ui.hashString(0, "admin-reports-guard")
+	for row in view.rows {
+		listHash = ui.hashInt(listHash, row.reportID)
+	}
+	guard := ui.ID(listHash)
 	for row in view.rows {
 		rowTop := column.y
-		if clicked := viewMessageReportRow(state, ctx, column, serverID, row);
+		if clicked := viewMessageReportRow(state, ctx, column, serverID, row, guard);
 		   clicked.kind != .None {
 			action = clicked
 		}
 		// Close report… may open its form below the window's edge.
 		if row.closing && page.scrollTo {
 			form := &state.serverSettings
-			adminScrollIntoView(ctx, form, scrollID, area, rowTop, column.y, &page.scrollTo)
+			adminScrollIntoView(ctx, form.contentH, scrollID, area, rowTop, column.y, &page.scrollTo)
 		}
 	}
 	if view.hasMore {
@@ -334,6 +340,7 @@ viewMessageReports :: proc(
 	return
 }
 
+// guard holds back the buttons that do something (ui/guard.odin).
 @(private = "file")
 viewMessageReportRow :: proc(
 	state: ^State,
@@ -341,6 +348,7 @@ viewMessageReportRow :: proc(
 	column: ^ui.Rect,
 	serverID: int,
 	row: MessageReportRowView,
+	guard: ui.ID,
 ) -> (
 	action: MessageReportsAction,
 ) {
@@ -392,6 +400,7 @@ viewMessageReportRow :: proc(
 			}
 		}
 		if row.removeFiles && file.state != .Removed {
+			ui.beginGuard(ctx, guard)
 			if adminButton(
 				ctx,
 				&line,
@@ -401,6 +410,7 @@ viewMessageReportRow :: proc(
 			) {
 				action = {kind = .RemoveFile, reportID = reportID, index = file.index}
 			}
+			ui.endGuard(ctx)
 		}
 		// The name is somebody else's text: a label of its own.
 		nameW := min(ui.textSize(ui.textGet(ctx, 0, .Regular, file.title)).x, line.w / 2)
@@ -424,6 +434,7 @@ viewMessageReportRow :: proc(
 	}
 
 	line := ui.cutTop(column, rowH)
+	ui.beginGuard(ctx, guard)
 	if len(row.close.label) > 0 {
 		// Kept in place while its form is open, so no other button moves under the pointer.
 		control := row.close
@@ -468,10 +479,11 @@ viewMessageReportRow :: proc(
 			}
 		}
 	}
+	ui.endGuard(ctx)
 	serverSettingsWrapped(ctx, column, row.deleteWarning, statusToneColor(ctx, .Warning))
 	serverSettingsWrapped(ctx, column, row.error, ctx.theme.danger)
 	if row.closing {
-		if clicked := viewMessageReportCloseForm(state, ctx, column, serverID, row);
+		if clicked := viewMessageReportCloseForm(state, ctx, column, serverID, row, guard);
 		   clicked.kind != .None {
 			action = clicked
 		}
@@ -488,6 +500,7 @@ viewMessageReportCloseForm :: proc(
 	column: ^ui.Rect,
 	serverID: int,
 	row: MessageReportRowView,
+	guard: ui.ID,
 ) -> (
 	action: MessageReportsAction,
 ) {
@@ -521,6 +534,7 @@ viewMessageReportCloseForm :: proc(
 	serverSettingsWrapped(ctx, column, row.closeError, ctx.theme.danger)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 	line := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT))
+	ui.beginGuard(ctx, guard)
 	if adminButton(
 		   ctx,
 		   &line,
@@ -533,6 +547,7 @@ viewMessageReportCloseForm :: proc(
 	   submitted {
 		action = {kind = .SubmitClose, reportID = reportID}
 	}
+	ui.endGuard(ctx)
 	if adminButton(
 		ctx,
 		&line,

@@ -73,6 +73,27 @@ keysPassphrase :: proc(
 	return result.submitted
 }
 
+// Scrolls to what an export or import came to, drawn from top to bottom, when it was just said: at
+// a large scale it is not in what a small window shows. Once, and not at all when it is in view.
+@(private = "file")
+keysShowResult :: proc(
+	ctx: ^ui.Context,
+	form: ^KeyBackupForm,
+	result: KeyBackupResult,
+	scrollID: ui.ID,
+	area: ui.Rect,
+	top, bottom: f32,
+) {
+	if form.scrollTo != result {
+		return
+	}
+	pending := true
+	adminScrollIntoView(ctx, form.contentH, scrollID, area, top, bottom, &pending)
+	if !pending {
+		form.scrollTo = .None
+	}
+}
+
 @(private = "file")
 KeysAction :: enum u8 {
 	None,
@@ -105,9 +126,9 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 
 	action := KeysAction.None
 	if form.phase == .Confirming {
-		action = viewKeyBackupConfirmation(ctx, &column, &form.confirmation)
+		action = viewKeyBackupConfirmation(ctx, &column, &form.confirmation, form.asked)
 	} else {
-		action = viewKeyBackupForms(state, ctx, &column)
+		action = viewKeyBackupForms(state, ctx, &column, scrollID, area)
 	}
 	contentH := column.y + ui.dp(ctx, SETTINGS_SECTION_GAP) - top
 	ui.scrollEnd(ctx, scrollID, area)
@@ -167,10 +188,14 @@ viewKeyBackupProgress :: proc(
 		line = fmt.tprintf("%s %d %%", text, percent)
 	}
 	// Nothing to stop for before that: a second at most.
-	if percent >= 0 || state.keyBackup.phase == .Adding {
+	phase := state.keyBackup.phase
+	if percent >= 0 || phase == .Adding {
+		// It comes by itself, and must not take the second half of the click that began this.
+		ui.beginGuard(ctx, ui.idOf("keys-stop-guard", int(phase)))
 		if serverSettingsButton(ctx, row, ui.idOf("keys-stop"), "Stop", .Plain) {
 			action = .Stop
 		}
+		ui.endGuard(ctx)
 	}
 	ui.label(ctx, row^, line, ctx.theme.fgMuted)
 	ui.requestFrameAt(ctx, ctx.nowMS + KEY_BACKUP_PROGRESS_MS)
@@ -187,16 +212,20 @@ viewKeyBackupConfirmed :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
 ) -> (
 	action: KeysAction,
 ) {
 	form := &state.keyBackup
+	top := column.y
 	if form.phase == .Adding || form.phase == .Staging {
 		doing := "Adding the backup's messages…"
 		if form.phase == .Staging {
 			doing = "Writing the backup's messages…"
 		}
 		row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+		form.addingOutOfView = ui.intersect(row, area).h <= 0
 		action = viewKeyBackupProgress(state, ctx, &row, doing)
 		if form.phase == .Staging {
 			_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
@@ -215,6 +244,12 @@ viewKeyBackupConfirmed :: proc(
 	} else {
 		return
 	}
+	isNew := form.scrollTo == .Confirmed
+	keysShowResult(ctx, form, .Confirmed, scrollID, area, top, column.y)
+	if form.added.isDone && !form.added.isSeen {
+		isWhole := top >= area.y && column.y <= area.y + area.h
+		form.added.isSeen = isWhole || (isNew && form.scrollTo == .None)
+	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 	return
 }
@@ -224,6 +259,8 @@ viewKeyBackupForms :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
 ) -> (
 	action: KeysAction,
 ) {
@@ -244,18 +281,22 @@ viewKeyBackupForms :: proc(
 		)
 		serverSettingsWrapped(ctx, column, note, theme.success)
 		_ = ui.cutTop(column, labelGap)
+		// Above the warning, which fills a small window alone and is not to be scrolled away.
+		action = viewKeyBackupConfirmed(state, ctx, column, scrollID, area)
 		serverSettingsWrapped(ctx, column, KEY_BACKUP_OLD_INSTALL_WARNING, theme.warning)
 		_ = ui.cutTop(column, sectionGap)
-		action = viewKeyBackupConfirmed(state, ctx, column)
-		// Alone, so the warning is read: the forms are back the next time.
+		// Alone, so the warning is read: the forms are back the next time. It comes by itself,
+		// and a click that was meant for the page before must not close it.
 		row := ui.cutTop(column, buttonH)
+		ui.beginGuard(ctx, ui.idOf("keys-done-guard", 1))
 		if serverSettingsButton(ctx, &row, ui.idOf("keys-done"), "Done", .Primary) {
 			action = .Done
 		}
+		ui.endGuard(ctx)
 		return
 	}
 
-	action = viewKeyBackupConfirmed(state, ctx, column)
+	action = viewKeyBackupConfirmed(state, ctx, column, scrollID, area)
 
 	// A first run has nothing worth a backup yet, unless its servers were all removed.
 	if !firstRun || keyBackupProfileIsUsed(state.config, state.keyStoreDir) {
@@ -297,6 +338,7 @@ viewKeyBackupForms :: proc(
 		if form.phase == .Exporting {
 			action = viewKeyBackupProgress(state, ctx, &row, "Writing the backup…")
 		}
+		resultTop := column.y
 		if len(form.exportError) > 0 {
 			_ = ui.cutTop(column, labelGap)
 			serverSettingsWrapped(ctx, column, form.exportError, theme.danger)
@@ -314,6 +356,7 @@ viewKeyBackupForms :: proc(
 			}
 			serverSettingsWrapped(ctx, column, KEY_BACKUP_EXPORTED_NOTE, theme.fgMuted)
 		}
+		keysShowResult(ctx, form, .Export, scrollID, area, resultTop, column.y)
 		_ = ui.cutTop(column, sectionGap)
 		ui.divider(ctx, ui.cutTop(column, ui.dp(ctx, 4)))
 		_ = ui.cutTop(column, sectionGap)
@@ -348,16 +391,23 @@ viewKeyBackupForms :: proc(
 		action = .Restore
 	}
 	doneText := firstRun ? "Back" : "Done"
+	if form.phase == .Staging {
+		// Leaving gives the restore up: not with the second half of the click that confirmed it.
+		ui.beginGuard(ctx, ui.idOf("keys-done-guard", 0))
+	}
 	if serverSettingsButton(ctx, &row, ui.idOf("keys-done"), doneText, .Plain) {
 		action = .Done
 	}
+	ui.endGuard(ctx)
 	if form.phase == .Opening {
 		action = viewKeyBackupProgress(state, ctx, &row, "Opening the backup…")
 	}
+	resultTop := column.y
 	if len(form.importError) > 0 && !form.confirmedFailed {
 		_ = ui.cutTop(column, labelGap)
 		serverSettingsWrapped(ctx, column, form.importError, theme.danger)
 	}
+	keysShowResult(ctx, form, .Import, scrollID, area, resultTop, column.y)
 	return
 }
 
@@ -384,11 +434,15 @@ keyBackupServerAddress :: proc(server: KeyBackupServer) -> string {
 // The confirmation: what is lost, where HayChat will connect, and saving the current keys first
 // as the button that stands out. The box and the button below it are apart and have the same
 // place and size whether the box is ticked or not (KeyBackupConfirmation.accepted).
+//
+// It opens by itself, when a job is done. Everything on it but Cancel is held back for a moment
+// (ui/guard.odin), and again when it asks something else: asked is another number then.
 @(private = "file")
 viewKeyBackupConfirmation :: proc(
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
 	confirmation: ^KeyBackupConfirmation,
+	asked: int,
 ) -> (
 	action: KeysAction,
 ) {
@@ -438,13 +492,14 @@ viewKeyBackupConfirmation :: proc(
 			attachmentSizeText(u64(messages.summary.bytes)),
 		)
 		serverSettingsWrapped(ctx, column, held, theme.fgMuted)
-		if !keyBackupMessagesAreWhole(messages.summary) {
+		if !keyBackupMessagesAreWhole(messages.summary) && !confirmation.withoutMessages {
 			damaged :: "A part of these messages is damaged. All that can be read is used."
 			serverSettingsWrapped(ctx, column, damaged, theme.warning)
 		}
 	}
 	_ = ui.cutTop(column, sectionGap)
 
+	ui.beginGuard(ctx, ui.idOf("keys-confirm-guard", asked))
 	if canAdd {
 		row := ui.cutTop(column, buttonH)
 		label :: "Only add the messages this computer lacks"
@@ -539,6 +594,7 @@ viewKeyBackupConfirmation :: proc(
 	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm"), confirmText, style) && accepted {
 		action = .ConfirmRestore
 	}
+	ui.endGuard(ctx)
 	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm-cancel"), "Cancel", .Plain) {
 		action = .Cancel
 	}

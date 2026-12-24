@@ -197,12 +197,17 @@ An invite link (`haychat://HOST:PORT/invite/CODE?key=…`) holds the server's ad
 and the server's identity key. Opening one (HayChat registers itself as the handler for
 `haychat://` links when it starts; see
 [client configuration](client-configuration.md#haychat-links)) hands it to the running window,
-which comes to the front, or starts HayChat, which asks first: **Sign up on SERVER with an
+which comes to the front (at most every five seconds; after that it only asks for attention), or
+starts HayChat, which asks first: **Sign up on SERVER with an
 invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
 server if it is new, pins the link's key, switches to it and opens the sign-up screen with the
 code filled in; you still press **Sign up**. A link that names another key than the one already
 pinned for that address is refused, because it may not lead to the real server. A link for a
-server where you already have an account only says so.
+server where you already have an account only says so. The buttons are grey for half a second when
+the question appears, so that a double click in the browser does not answer it, and again when
+the HayChat window gets the keyboard. The same goes for other questions that appear by themselves,
+such as the one about a server's changed key, and what the page asks before it restores a key
+backup.
 
 ## Rooms, Direct Messages and Unread Counts
 
@@ -594,6 +599,14 @@ the echo of what it plays when WebRTC audio processing is available (see
   speaking dot, an input level meter, and **Mute**, **Deafen** and **Leave**; "Joining voice…"
   and "Rejoining voice…" while on the way; the error ("Voice unavailable: libopus not found",
   "Microphone not available: …", or the server's refusal) with **Dismiss** when voice failed.
+  When your only microphone goes away while you are in voice, you stay in the room and hear the
+  others; the bar says that they do not hear you. When it is back, it is used as before, muted or
+  not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
+  then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
+  press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
+  until you press **Unmute**. The same goes for another microphone after a reconnect. HayChat
+  tells microphones apart by their names, so two with the same name count as the same one. Joining
+  needs a microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before
@@ -881,13 +894,14 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **Only add the messages.** If the backup is of the account you are signed in with, the page also
   offers **Only add the messages this computer lacks**. Your keys, your servers and the contacts you
   have stay as they are here. People this computer has not met yet are looked up on the server, as
-  when you meet them in a conversation: they become contacts that you have not verified. Use it to bring messages from another computer with the same account, or to get back
-  what you deleted under Settings → Storage. HayChat checks each message as if a server had sent
-  it: against the contacts and the member lists of rooms this computer knows. It leaves out what it
-  cannot check, what was deleted here, and rooms you are not in any more, and says how much that
-  was. So be connected to the servers first. **Stop** keeps what was added until then, and doing it
-  again goes on from there. As always, you see a message in its conversation when the server lists
-  it.
+  when you meet them in a conversation: they become contacts that you have not verified. Use it to
+  bring messages from another computer with the same account, or to get back what you deleted under
+  Settings → Storage. HayChat checks each message as if a server had sent it: against the contacts
+  and the member lists of rooms this computer knows. It leaves out what it cannot check, what was
+  deleted here, and rooms you are not in any more, and says how much that was, at the top of the
+  page. If you were not looking, it is there the next time you open Settings → Keys. So be
+  connected to the servers first. **Stop** keeps what was added until then, and doing it again goes
+  on from there. As always, you see a message in its conversation when the server lists it.
 - **An old backup is safe to use.** Encrypted rooms catch up with the server from the point the
   backup knows. People you met since are pinned on first contact again. If your encryption key
   changed after the backup (it does only when `config.json` lost it), your contacts see "<name>

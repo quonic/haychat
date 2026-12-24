@@ -167,10 +167,12 @@ testMessageCacheImportAddsWhatIsLacking :: proc(t: ^testing.T) {
 	)
 	// Shown on Settings → Keys the next time, and then forgotten.
 	testing.expect(t, !bob.keyBackup.added.isSeen, "expected nobody to have seen it")
+	testing.expect_value(t, bob.keyBackup.scrollTo, KeyBackupResult.Confirmed)
 	State_openSettings(bob, .Keys)
 	State_pollKeyBackup(bob)
 	text := keyBackupAddedText(bob.keyBackup.added)
 	testing.expect_value(t, text, "2 messages were added.")
+	bob.keyBackup.added.isSeen = true // as when the page draws it in view
 	State_closeSettings(bob)
 	State_pollKeyBackup(bob)
 	testing.expect(t, !bob.keyBackup.added.isDone, "expected it forgotten")

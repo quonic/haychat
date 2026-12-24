@@ -107,7 +107,7 @@ KeyBackupConfirmation :: struct {
 // What the last Add job did.
 KeyBackupAdded :: struct {
 	isDone: bool,
-	isSeen: bool, // It was on screen, and is dropped with the rest of the section
+	isSeen: bool, // It was in view, and is dropped with the rest of the section
 	err:    KeyBackupError,
 	result: MessageCacheImportResult,
 }
@@ -123,6 +123,14 @@ KeyBackupConfirmation_deinit :: proc(confirmation: ^KeyBackupConfirmation) {
 	confirmation^ = {}
 }
 
+// Where the section says how it went.
+KeyBackupResult :: enum u8 {
+	None,
+	Export, // exportedPath or exportError
+	Import, // importError
+	Confirmed, // where the page begins: added, or importError with confirmedFailed
+}
+
 KeyBackupForm :: struct {
 	phase:            KeyBackupPhase,
 	job:              ^KeyBackupJob,
@@ -132,6 +140,8 @@ KeyBackupForm :: struct {
 	importPassphrase: [dynamic]u8,
 	importPath:       string, // owned: the chosen file
 	confirmation:     KeyBackupConfirmation, // Confirming
+	// How many confirmations there were: each is a question of its own (viewKeyBackupConfirmation).
+	asked:            int,
 	// Without the messages of this device: the box was unticked.
 	leaveOutMessages: bool,
 	exportedPath:     string, // owned: where the last export went
@@ -145,12 +155,16 @@ KeyBackupForm :: struct {
 	// about the old installation (decision 3).
 	restored:         bool,
 	added:            KeyBackupAdded,
+	// The user scrolled away from the line that says how far adding is, or never saw it.
+	addingOutOfView:  bool,
 	// Tests set cheaper ones; zero is KEY_BACKUP_ARGON2ID.
 	parameters:       KeyBackupParameters,
 	addPatience:      time.Duration, // MessageCacheImport.patience
 	contentH:         f32, // the section's height as last drawn, for its scrollbar
 	// The section shows something else now, to be read from the top (viewKeyBackup).
 	scrollToTop:      bool,
+	// What was just said, to be brought into view once: the section can be longer than the window.
+	scrollTo:         KeyBackupResult,
 }
 
 // Waits for a running job, so nothing of it outlives State.
@@ -176,6 +190,21 @@ KeyBackupForm_deinit :: proc(form: ^KeyBackupForm) {
 setText :: proc(text: ^string, value: string) {
 	delete(text^)
 	text^ = strings.clone(value)
+}
+
+// Says value in text, one of the form's results, and has it shown. "" takes back what was said.
+// What was confirmed says it in another place (State_keyBackupConfirmedFailed).
+@(private = "file")
+setResult :: proc(form: ^KeyBackupForm, text: ^string, value: string) {
+	setText(text, value)
+	isImport := text == &form.importError
+	if isImport {
+		form.confirmedFailed = false
+	}
+	form.scrollTo = .None
+	if len(value) > 0 {
+		form.scrollTo = isImport ? .Import : .Export
+	}
 }
 
 // ── The job ──────────────────────────────────────────────────────
@@ -384,6 +413,7 @@ State_keyBackupForget :: proc(state: ^State) {
 	kept := KeyBackupForm {
 		job         = form.job,
 		phase       = form.job != nil ? form.phase : .Idle,
+		asked       = form.asked,
 		added       = form.added.isSeen ? {} : form.added,
 		parameters  = form.parameters,
 		addPatience = form.addPatience,
@@ -420,11 +450,15 @@ keyBackupFormHolds :: proc(form: KeyBackupForm) -> bool {
 State_pollKeyBackup :: proc(state: ^State) -> bool {
 	form := &state.keyBackup
 	shown := State_keyBackupShown(state)
-	if !shown && keyBackupFormHolds(form^) {
-		State_keyBackupForget(state)
-	}
-	if shown {
-		form.added.isSeen = form.added.isDone
+	if !shown {
+		if keyBackupFormHolds(form^) {
+			State_keyBackupForget(state)
+		}
+		// What became of adding, if nobody saw it, is in view the next time.
+		form.addingOutOfView = false
+		if form.added.isDone && !form.added.isSeen {
+			form.scrollTo = .Confirmed
+		}
 	}
 	if form.job == nil {
 		return false
@@ -442,9 +476,13 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 	if job.kind == .Add {
 		form.added = {
 			isDone = true,
-			isSeen = shown,
 			err    = job.err,
 			result = job.add.result,
+		}
+		// Adding takes its time, and the rest of the section can be used meanwhile. Whoever is
+		// not looking at how far it is goes on reading: the result waits, unseen.
+		if !form.addingOutOfView {
+			form.scrollTo = .Confirmed
 		}
 		// The cache's worker did not write them, so nothing else says that the sizes changed.
 		State_storageFilesChanged(state)
@@ -456,31 +494,28 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 	switch job.kind {
 	case .Export:
 		if job.err != .None {
-			setText(&form.exportError, keyBackupErrorText(job.err))
+			setResult(form, &form.exportError, keyBackupErrorText(job.err))
 			return true
 		}
-		setText(&form.exportedPath, job.path)
+		setResult(form, &form.exportedPath, job.path)
 		form.exportedSkipped = job.export.skipped
 		ui.wipePassword(&form.exportPassphrase)
 		ui.wipePassword(&form.exportRepeat)
 	case .Open:
 		if job.err != .None {
-			setText(&form.importError, keyBackupErrorText(job.err))
+			setResult(form, &form.importError, keyBackupErrorText(job.err))
 			return true
 		}
 		ui.wipePassword(&form.importPassphrase)
-		KeyBackupConfirmation_deinit(&form.confirmation)
-		form.confirmation = State_keyBackupConfirmation(state, &job.contents)
-		form.phase = .Confirming
-		// What is lost comes first. The page is longer than a small window, and Restore… was at
-		// the end of the one before.
-		form.scrollToTop = true
+		State_keyBackupAsk(state, &job.contents)
 	case .Stage:
 		#partial switch job.err {
 		case .None:
 			State_keyBackupFinishStage(state, job)
 		case .StorageKeyUnusable:
-			State_keyBackupAskWithoutMessages(state, &job.contents)
+			// The profile refuses the backup's messages, not its keys: whoever has only this
+			// backup needs a way to the account.
+			State_keyBackupAsk(state, &job.contents, withoutMessages = true)
 		case:
 			State_keyBackupConfirmedFailed(state, job.err)
 		}
@@ -489,15 +524,21 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 	return true
 }
 
-// The profile refuses the backup's messages, not its keys: whoever has only this backup needs a way
-// to the account. Takes contents.
+// Opens the confirmation. Takes contents.
 @(private = "file")
-State_keyBackupAskWithoutMessages :: proc(state: ^State, contents: ^KeyBackupContents) {
+State_keyBackupAsk :: proc(
+	state: ^State,
+	contents: ^KeyBackupContents,
+	withoutMessages := false,
+) {
 	form := &state.keyBackup
 	KeyBackupConfirmation_deinit(&form.confirmation)
 	form.confirmation = State_keyBackupConfirmation(state, contents)
-	form.confirmation.withoutMessages = true
+	form.confirmation.withoutMessages = withoutMessages
+	form.asked += 1
 	form.phase = .Confirming
+	// What is lost comes first. The page is longer than a small window, and Restore… was at the
+	// end of the one before.
 	form.scrollToTop = true
 }
 
@@ -573,8 +614,8 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 	if form.phase != .Idle {
 		return
 	}
-	setText(&form.exportedPath, "")
-	setText(&form.exportError, State_keyBackupExportProblem(state))
+	setResult(form, &form.exportedPath, "")
+	setResult(form, &form.exportError, State_keyBackupExportProblem(state))
 	if len(form.exportError) > 0 {
 		return
 	}
@@ -591,7 +632,7 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 		keyBackupSuggestedName(time.now()),
 		.SaveKeyBackup,
 	)
-	setText(&form.exportError, reason)
+	setResult(form, &form.exportError, reason)
 }
 
 // "haychat-keys-2026-12-24.hckeys", temp-allocated.
@@ -607,20 +648,20 @@ State_keyBackupExportTo :: proc(state: ^State, path: string) {
 	if form.phase != .Idle {
 		return
 	}
-	setText(&form.exportedPath, "")
+	setResult(form, &form.exportedPath, "")
 	form.exportedSkipped = 0
-	setText(&form.exportError, State_keyBackupExportProblem(state))
+	setResult(form, &form.exportError, State_keyBackupExportProblem(state))
 	if len(form.exportError) > 0 {
 		return
 	}
 	if !keyBackupExportPathIsAllowed(path, State_profileDir(state)) {
-		setText(&form.exportError, keyBackupErrorText(.RefusedPath))
+		setResult(form, &form.exportError, keyBackupErrorText(.RefusedPath))
 		return
 	}
 	job := new(KeyBackupJob)
 	job.kind = .Export
 	if _, message := State_collectKeyBackup(state, &job.contents); len(message) > 0 {
-		setText(&form.exportError, message)
+		setResult(form, &form.exportError, message)
 		keyBackupJobFree(job)
 		return
 	}
@@ -651,7 +692,7 @@ State_requestKeyBackupFile :: proc(state: ^State, window: ^SDL.Window) {
 		return
 	}
 	reason := fileDialogShowOpen(State_fileDialogs(state), window, {}, .OpenKeyBackup)
-	setText(&form.importError, reason)
+	setResult(form, &form.importError, reason)
 }
 
 // The file to restore from was picked, or dropped on the window.
@@ -661,8 +702,7 @@ State_keyBackupChoose :: proc(state: ^State, path: string) {
 		return
 	}
 	setText(&form.importPath, path)
-	setText(&form.importError, "")
-	form.confirmedFailed = false
+	setResult(form, &form.importError, "")
 }
 
 // A key backup dialog closed, or automation picked a file for the section on screen.
@@ -674,7 +714,7 @@ State_keyBackupDialogAnswered :: proc(state: ^State, answer: ^FileDialogAnswer) 
 	saving := answer.kind == .SaveKeyBackup
 	if len(answer.error) > 0 {
 		reason := fmt.tprintf("The file dialog could not open: %s", answer.error)
-		setText(saving ? &form.exportError : &form.importError, reason)
+		setResult(form, saving ? &form.exportError : &form.importError, reason)
 		return
 	}
 	if len(answer.paths) == 0 {
@@ -690,9 +730,10 @@ State_keyBackupDialogAnswered :: proc(state: ^State, answer: ^FileDialogAnswer) 
 // What was confirmed did not work.
 @(private = "file")
 State_keyBackupConfirmedFailed :: proc(state: ^State, err: KeyBackupError) {
-	setText(&state.keyBackup.importError, keyBackupErrorText(err))
-	state.keyBackup.confirmedFailed = true
-	state.keyBackup.scrollToTop = true
+	form := &state.keyBackup
+	setText(&form.importError, keyBackupErrorText(err))
+	form.confirmedFailed = true
+	form.scrollTo = .Confirmed
 }
 
 // Restore…: opens the chosen file with the form's passphrase. Nothing changes yet.
@@ -701,16 +742,15 @@ State_keyBackupOpen :: proc(state: ^State) {
 	if form.phase != .Idle {
 		return
 	}
-	setText(&form.importError, "")
-	form.confirmedFailed = false
+	setResult(form, &form.importError, "")
 	form.added = {}
 	if len(form.importPath) == 0 {
-		setText(&form.importError, "Choose the backup file first.")
+		setResult(form, &form.importError, "Choose the backup file first.")
 		return
 	}
 	// One that is too short cannot have made a backup, so there is nothing to wait for.
 	if err := keyBackupCheckPassphrase(string(form.importPassphrase[:])); err != .None {
-		setText(&form.importError, keyBackupErrorText(err))
+		setResult(form, &form.importError, keyBackupErrorText(err))
 		return
 	}
 	job := new(KeyBackupJob)
@@ -799,6 +839,7 @@ State_keyBackupConfirm :: proc(state: ^State) {
 		KeyBackupMessages_drop(&contents.messages)
 	}
 	State_keyBackupCancel(state)
+	form.scrollToTop = true // another page: what comes of it is said where that begins
 	if !State_keyBackupStages(state, &contents) {
 		State_keyBackupRestore(state, &contents)
 		return
@@ -808,7 +849,6 @@ State_keyBackupConfirm :: proc(state: ^State) {
 		State_keyBackupConfirmedFailed(state, err)
 		return
 	}
-	form.scrollToTop = true
 	State_keyBackupStart(state, job, .Staging)
 }
 
@@ -864,6 +904,7 @@ State_keyBackupStartAdd :: proc(state: ^State, contents: ^KeyBackupContents) -> 
 		patience  = state.keyBackup.addPatience,
 	}
 	state.keyBackup.added = {}
+	state.keyBackup.addingOutOfView = false
 	State_keyBackupStart(state, job, .Adding)
 	return .None
 }
@@ -965,6 +1006,7 @@ State_applyKeyBackup :: proc(
 				isDone = true,
 				err    = addErr,
 			}
+			state.keyBackup.scrollTo = .Confirmed
 		}
 	}
 	return err
@@ -1020,6 +1062,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 		roomChainForgeForwards = state.roomChainForgeForwards,
 	}
 	muted, deafened := state.voice.muted, state.voice.deafened
+	microphone := state.voice.microphone
 	globalPushToTalk := state.voice.globalPushToTalk
 	engineTemplate := state.voice.engineTemplate
 	recordVoiceNotes := state.voice.e2ee.recordNotes
@@ -1032,6 +1075,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.fileDialogs = nil
 	state.linkHandoffWatch = false
 	state.voice.globalPushToTalk = nil
+	state.voice.microphone = {}
 	state.voice.engineTemplate = {}
 	state.video.store = nil
 	state.videoUI.caches = nil
@@ -1056,6 +1100,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.roomChainNowOverrideMS = kept.roomChainNowOverrideMS
 	state.roomChainForgeForwards = kept.roomChainForgeForwards
 	state.voice.muted, state.voice.deafened = muted, deafened
+	state.voice.microphone = microphone
 	state.voice.globalPushToTalk = globalPushToTalk
 	State_setVoiceEngineTemplate(state, engineTemplate)
 	VoiceEngineConfig_deleteStrings(&engineTemplate)

@@ -1,7 +1,9 @@
 package client
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 import "ui"
@@ -9,27 +11,33 @@ import SDL "vendor:sdl3"
 import "vendor:sdl3/ttf"
 
 // Settings → Keys as it is drawn and clicked (view_key_backup.odin), on SDL's software renderer:
-// no window and no video driver.
+// no window and no video driver. The clock is the test's: it stands still but where a test, or a
+// click that waits for a button to be ready, moves it on.
 
 // The section's place in a 1280x600 window, and the pointer in it.
 @(private = "file")
 KeysViewTest :: struct {
-	surface:  ^SDL.Surface,
-	renderer: ^SDL.Renderer,
-	ctx:      ui.Context,
-	state:    ^State,
-	area:     ui.Rect,
+	surface:     ^SDL.Surface,
+	renderer:    ^SDL.Renderer,
+	ctx:         ui.Context,
+	state:       ^State,
+	area:        ui.Rect,
+	// Draws the whole window instead of the section alone in area.
+	wholeWindow: bool,
+	// Frames do not take what the job came to.
+	jobHeld:     bool,
 }
 
 @(private = "file")
-KeysViewTest_init :: proc(test: ^KeysViewTest, state: ^State) {
+KeysViewTest_init :: proc(test: ^KeysViewTest, state: ^State, size := [2]i32{1280, 600}) {
 	assert(ttf.Init(), "expected SDL_ttf")
-	test.surface = SDL.CreateSurface(1280, 600, .RGBA32)
+	test.surface = SDL.CreateSurface(size.x, size.y, .RGBA32)
 	test.renderer = SDL.CreateSoftwareRenderer(test.surface)
 	assert(test.renderer != nil, "expected a software renderer")
 	fonts := ui.FontData{FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_EMOJI}
 	assert(ui.init(&test.ctx, nil, test.renderer, fonts), "expected the UI context")
 	ui.enableAutomation(&test.ctx)
+	ui.Automation_holdClock(test.ctx.automation)
 	test.ctx.input.mouseInWindow = true
 	test.state = state
 	test.area = {432, 132, 480, 444}
@@ -46,22 +54,50 @@ KeysViewTest_destroy :: proc(test: ^KeysViewTest) {
 // One pass of the UI loop: what the job finished first, then a frame with the input so far.
 @(private = "file")
 KeysViewTest_frame :: proc(test: ^KeysViewTest) {
-	State_pollKeyBackup(test.state)
+	if !test.jobHeld {
+		State_pollKeyBackup(test.state)
+	}
 	ui.beginFrame(&test.ctx)
-	viewKeyBackup(test.state, &test.ctx, test.area)
+	if test.wholeWindow {
+		viewApp(test.state, &test.ctx)
+	} else {
+		viewKeyBackup(test.state, &test.ctx, test.area)
+	}
 	ui.endFrame(&test.ctx)
 	ui.Input_reset(&test.ctx.input)
 }
 
+// Presses at, or lets go there. clicks is 2 for the second half of a double click.
+@(private = "file")
+KeysViewTest_button :: proc(test: ^KeysViewTest, at: ui.Vec2, down: bool, clicks: u8 = 1) {
+	event: SDL.Event
+	event.button = SDL.MouseButtonEvent {
+		type   = down ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP,
+		button = SDL.BUTTON_LEFT,
+		down   = down,
+		clicks = clicks,
+		x      = at.x,
+		y      = at.y,
+	}
+	_ = ui.handleEvent(&test.ctx, &event)
+	KeysViewTest_frame(test)
+}
+
+// A click that comes at once, whether what is there is ready or not (ui/guard.odin).
+@(private = "file")
+KeysViewTest_clickNow :: proc(test: ^KeysViewTest, at: ui.Vec2, clicks: u8 = 1) {
+	KeysViewTest_button(test, at, true, clicks)
+	KeysViewTest_button(test, at, false, clicks)
+	KeysViewTest_frame(test)
+}
+
 @(private = "file")
 KeysViewTest_click :: proc(test: ^KeysViewTest, at: ui.Vec2) {
-	input := &test.ctx.input
-	input.mousePos = at
-	input.mousePressed[.Left], input.mouseDown[.Left] = true, true
-	KeysViewTest_frame(test)
-	input.mouseReleased[.Left], input.mouseDown[.Left] = true, false
-	KeysViewTest_frame(test)
-	KeysViewTest_frame(test)
+	if ui.Automation_heldAt(test.ctx.automation, at) {
+		ui.Automation_advanceClock(test.ctx.automation, ui.GUARD_MS)
+		KeysViewTest_frame(test)
+	}
+	KeysViewTest_clickNow(test, at)
 }
 
 @(private = "file")
@@ -94,17 +130,96 @@ KeysViewTest_shows :: proc(test: ^KeysViewTest, text: string) -> bool {
 	return false
 }
 
-// Draws until the backup is open.
+// Whether the paragraph with text in it is in view from its first line to its last.
 @(private = "file")
-KeysViewTest_opened :: proc(t: ^testing.T, test: ^KeysViewTest) {
+KeysViewTest_showsWhole :: proc(test: ^KeysViewTest, text: string) -> bool {
+	for drawn in test.ctx.automation.texts {
+		paragraph := ui.Automation_text(test.ctx.automation, drawn)
+		if strings.contains(paragraph, text) {
+			height := ui.wrappedTextHeight(&test.ctx, paragraph, drawn.rect.w)
+			return drawn.rect.h > height - 1
+		}
+	}
+	return false
+}
+
+// Draws until a new page is where it scrolls to by itself.
+@(private = "file")
+KeysViewTest_settle :: proc(test: ^KeysViewTest) {
+	for _ in 0 ..< 4 {
+		KeysViewTest_frame(test)
+	}
+}
+
+// Draws until the job is done and what it came to is on screen.
+@(private = "file")
+KeysViewTest_wait :: proc(test: ^KeysViewTest) {
 	start := time.tick_now()
 	for test.state.keyBackup.job != nil {
 		assert(time.tick_since(start) < 20 * time.Second, "expected the job to finish")
 		time.sleep(time.Millisecond)
 		KeysViewTest_frame(test)
 	}
-	KeysViewTest_frame(test)
+	KeysViewTest_settle(test)
+}
+
+// Draws until the backup is open.
+@(private = "file")
+KeysViewTest_opened :: proc(t: ^testing.T, test: ^KeysViewTest) {
+	KeysViewTest_wait(test)
 	testing.expect_value(t, test.state.keyBackup.importError, "")
+}
+
+// Clicks the middle of a widget that is in view.
+@(private = "file")
+KeysViewTest_clickID :: proc(
+	t: ^testing.T,
+	test: ^KeysViewTest,
+	id: string,
+	loc := #caller_location,
+) {
+	rect, ok := KeysViewTest_find(test, id)
+	if testing.expectf(t, ok, "expected %s in view", id, loc = loc) {
+		KeysViewTest_click(test, ui.rectCentre(rect))
+	}
+}
+
+// The same at once, whether it is ready or not. clicks is 2 for the second half of a double click.
+@(private = "file")
+KeysViewTest_clickIDNow :: proc(
+	t: ^testing.T,
+	test: ^KeysViewTest,
+	id: string,
+	clicks: u8,
+	loc := #caller_location,
+) {
+	rect, ok := KeysViewTest_find(test, id)
+	if testing.expectf(t, ok, "expected %s in view", id, loc = loc) {
+		KeysViewTest_clickNow(test, ui.rectCentre(rect), clicks)
+	}
+}
+
+// Lets the time pass in which what appeared by itself is held back.
+@(private = "file")
+KeysViewTest_pass :: proc(test: ^KeysViewTest) {
+	ui.Automation_advanceClock(test.ctx.automation, ui.GUARD_MS)
+	KeysViewTest_frame(test)
+}
+
+// Opens the backup in file up to its confirmation, by the page's own button.
+@(private = "file")
+KeysViewTest_open :: proc(t: ^testing.T, test: ^KeysViewTest, file: string) {
+	KeysViewTest_click(test, KeysViewTest_ready(test, file))
+	KeysViewTest_opened(t, test)
+	testing.expect_value(t, test.state.keyBackup.phase, KeyBackupPhase.Confirming)
+}
+
+// The smallest window at 150 %, where little of the section is in view.
+@(private = "file")
+KeysViewTest_initSmallest :: proc(test: ^KeysViewTest, state: ^State) {
+	KeysViewTest_init(test, state, {WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT})
+	assert(ui.setScale(&test.ctx, 1.5), "expected the fonts at 150 %")
+	test.wholeWindow = true
 }
 
 // The end of the forms with the file and its passphrase entered, as before a click on Restore….
@@ -339,6 +454,55 @@ testKeyBackupWithoutMessagesOnThePage :: proc(t: ^testing.T) {
 	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
 }
 
+// Writes a backup of state with its messages.
+@(private = "file")
+testKeysExportMessages :: proc(t: ^testing.T, state: ^State, path: string) {
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	_, message := State_collectKeyBackup(state, &contents)
+	testing.expect_value(t, message, "")
+	export := KeyBackupMessageExport {
+		worker = state.messageCache.worker,
+	}
+	err := keyBackupWriteFile(
+		&contents,
+		KEY_BACKUP_TEST_PASSPHRASE,
+		KEY_BACKUP_TEST_PARAMETERS,
+		path,
+		&export,
+	)
+	testing.expect_value(t, err, KeyBackupError.None)
+}
+
+// Makes a directory with a backup of another account with a message. Frees everything that is
+// temp-allocated (cacheTestDirectDeinit), so it comes first in a test.
+@(private = "file")
+testKeysExportOthers :: proc(prefix: string) -> (root, path: string) {
+	name :: "messages.hckeys"
+	kept := strings.clone(configTestCreateTempDir(prefix))
+	defer delete(kept)
+	{
+		direct: CacheTestDirect
+		cacheTestDirectInit(&direct, "hc85_view_others")
+		defer cacheTestDirectDeinit(&direct)
+		cacheTestDirectSend(&direct, "one")
+		cacheTestDirectPage(&direct, direct.rows[:])
+		cacheTestPump(&direct.bob)
+		importTestExport(&direct.bob, keyBackupTestJoin(kept, name))
+	}
+	return strings.clone(kept, context.temp_allocator), keyBackupTestJoin(kept, name)
+}
+
+// Copies the backup in file with its last chunk damaged, and returns the copy.
+@(private = "file")
+testKeysDamaged :: proc(file: string) -> string {
+	backup := keyBackupTestReadFile(file)
+	backup[len(backup) - 1] ~= 1
+	damaged := strings.concatenate({file, ".damaged"}, context.temp_allocator)
+	assert(os.write_entire_file(damaged, backup) == nil, "expected a damaged copy")
+	return damaged
+}
+
 // A backup with messages (#85) on the page: the box and the size at the export, and at a backup
 // of this account the button that only adds them, which stands out and needs no box ticked.
 @(test)
@@ -357,12 +521,6 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	test: KeysViewTest
 	KeysViewTest_init(&test, state)
 	defer KeysViewTest_destroy(&test)
-	click :: proc(t: ^testing.T, test: ^KeysViewTest, id: string, loc := #caller_location) {
-		rect, ok := KeysViewTest_find(test, id)
-		if testing.expectf(t, ok, "expected %s in view", id, loc = loc) {
-			KeysViewTest_click(test, ui.rectCentre(rect))
-		}
-	}
 
 	State_openSettings(state, .Keys)
 	KeysViewTest_frame(&test)
@@ -375,26 +533,12 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	size := attachmentSizeText(u64(State_keyBackupMessageBytes(state)))
 	label := fmt.tprintf("Include my messages (%s)", size)
 	testing.expectf(t, KeysViewTest_shows(&test, label), "expected %q", label)
-	click(t, &test, "keys-export-messages")
+	KeysViewTest_clickID(t, &test, "keys-export-messages")
 	testing.expect(t, state.keyBackup.leaveOutMessages, "expected them left out")
-	click(t, &test, "keys-export-messages")
+	KeysViewTest_clickID(t, &test, "keys-export-messages")
 	testing.expect(t, !state.keyBackup.leaveOutMessages, "expected them taken along")
 
-	contents: KeyBackupContents
-	defer KeyBackupContents_deinit(&contents)
-	_, message := State_collectKeyBackup(state, &contents)
-	testing.expect_value(t, message, "")
-	export := KeyBackupMessageExport {
-		worker = state.messageCache.worker,
-	}
-	err := keyBackupWriteFile(
-		&contents,
-		KEY_BACKUP_TEST_PASSPHRASE,
-		KEY_BACKUP_TEST_PARAMETERS,
-		path,
-		&export,
-	)
-	testing.expect_value(t, err, KeyBackupError.None)
+	testKeysExportMessages(t, state, path)
 	importTestForget(state, direct.root)
 	state.keyBackup.parameters = KEY_BACKUP_TEST_PARAMETERS
 	State_openSettings(state, .Keys)
@@ -404,7 +548,7 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	held := "It holds the messages of 1 encrypted conversation ("
 	testing.expect(t, KeysViewTest_shows(&test, held), "expected what the backup holds")
 	state.messageCache.worker.lastReport = time.tick_now()
-	click(t, &test, "keys-add-messages")
+	KeysViewTest_clickID(t, &test, "keys-add-messages")
 	KeysViewTest_opened(t, &test)
 	testing.expect_value(t, state.keyBackup.added.result.messages, 1)
 	// In view without scrolling, though the button was pressed on another page.
@@ -423,13 +567,425 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	KeysViewTest_click(&test, KeysViewTest_ready(&test, path))
 	KeysViewTest_opened(t, &test)
 	KeysViewTest_scroll(&test, -100)
-	click(t, &test, "keys-accept")
+	KeysViewTest_clickID(t, &test, "keys-accept")
 	fileWriteTestHook = keyBackupTestConfigFails
 	defer fileWriteTestHook = nil
-	click(t, &test, "keys-confirm")
+	KeysViewTest_clickID(t, &test, "keys-confirm")
 	fileWriteTestHook = nil
 	KeysViewTest_frame(&test)
 	reason := keyBackupErrorText(.ProfileWriteFailed)
 	testing.expect_value(t, state.keyBackup.importError, reason)
 	testing.expect(t, KeysViewTest_shows(&test, reason), "expected the reason in view")
+}
+
+// "Saved to …" and what went wrong are at the end of a form that is longer than the smallest
+// window at 150 % scale (#310): the page scrolls to them.
+@(test)
+testKeyBackupResultIsInView :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc310_view_result")
+	defer configTestRemovePathIfExists(root)
+	state, _ := testKeysState(root, 1)
+	defer State_deinit(&state)
+	form := &state.keyBackup
+
+	test: KeysViewTest
+	KeysViewTest_initSmallest(&test, &state)
+	defer KeysViewTest_destroy(&test)
+	export :: proc(test: ^KeysViewTest) {
+		State_requestKeyBackupExport(test.state, nil)
+		KeysViewTest_wait(test)
+	}
+	KeysViewTest_settle(&test)
+	testing.expect(t, KeysViewTest_shows(&test, "Back up your keys"), "expected the section")
+
+	export(&test)
+	testing.expect_value(t, form.exportError, keyBackupErrorText(.PassphraseTooShort))
+	testing.expect(t, KeysViewTest_shows(&test, "at least 12"), "expected the refusal in view")
+	testing.expect_value(t, form.scrollTo, KeyBackupResult.None)
+
+	append(&form.exportPassphrase, KEY_BACKUP_TEST_PASSPHRASE)
+	append(&form.exportRepeat, KEY_BACKUP_TEST_PASSPHRASE)
+	KeysViewTest_scroll(&test, 100)
+	testing.expect(t, KeysViewTest_shows(&test, "Back up your keys"), "expected the page's start")
+	file := keyBackupTestJoin(root, "a backup.hckeys")
+	FileDialogQueue_setNextSavePath(State_fileDialogs(&state), file)
+	export(&test)
+	testing.expect_value(t, form.exportedPath, file)
+	testing.expect(t, KeysViewTest_shows(&test, "Saved to"), "expected \"Saved to …\" in view")
+	testing.expect(t, KeysViewTest_shows(&test, "has your account."), "expected the whole note")
+	// Once: the user can scroll away.
+	KeysViewTest_scroll(&test, 100)
+	KeysViewTest_settle(&test)
+	testing.expect(t, KeysViewTest_shows(&test, "Back up your keys"), "expected the page left alone")
+
+	State_keyBackupOpen(&state)
+	KeysViewTest_settle(&test)
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, "Choose the backup file first."),
+		"expected the import's refusal in view",
+	)
+}
+
+// The same for what became of adding the messages (#85): where the page begins, on the page of a
+// restore too. It is not pulled into view while the user looks at something else, but then it is
+// there the next time.
+@(test)
+testKeyBackupAddedIsInView :: proc(t: ^testing.T) {
+	direct: CacheTestDirect
+	cacheTestDirectInit(&direct, "hc85_view_added")
+	defer cacheTestDirectDeinit(&direct)
+	outside := configTestCreateTempDir("hc85_view_added_outside")
+	defer configTestRemovePathIfExists(outside)
+	state := &direct.bob
+	cacheTestDirectSend(&direct, "one")
+	cacheTestDirectPage(&direct, direct.rows[:])
+	cacheTestPump(state)
+	path := keyBackupTestJoin(outside, "bob.hckeys")
+	testKeysExportMessages(t, state, path)
+	importTestForget(state, direct.root)
+	state.keyBackup.parameters = KEY_BACKUP_TEST_PARAMETERS
+	State_openSettings(state, .Keys)
+	form := &state.keyBackup
+	test: KeysViewTest
+	KeysViewTest_initSmallest(&test, state)
+	defer KeysViewTest_destroy(&test)
+	KeysViewTest_settle(&test)
+	beginning :: "Back up your keys"
+
+	// A damaged backup is called that before it is used, and after.
+	KeysViewTest_open(t, &test, testKeysDamaged(path))
+	before :: "A part of these messages is damaged. All that can be read is used."
+	testing.expect(t, KeysViewTest_showsWhole(&test, before), "expected the damage in view")
+	KeysViewTest_scroll(&test, -3)
+	KeysViewTest_clickID(t, &test, "keys-add-messages")
+	KeysViewTest_wait(&test)
+	testing.expect(t, form.added.result.isDamaged, "expected the damage found")
+	after :: "A part of the backup is damaged"
+	testing.expect(t, KeysViewTest_showsWhole(&test, after), "expected it in view")
+	testing.expect_value(t, form.scrollTo, KeyBackupResult.None)
+	testing.expect(t, form.added.isSeen, "expected it seen")
+	KeysViewTest_scroll(&test, -100)
+	KeysViewTest_settle(&test)
+	testing.expect(t, !KeysViewTest_shows(&test, after), "expected the page left alone")
+
+	// The user reads on while the messages are added.
+	added :: "1 message was added."
+	KeysViewTest_open(t, &test, path)
+	test.jobHeld = true
+	State_keyBackupAddOnly(state)
+	KeysViewTest_settle(&test)
+	doing := KeysViewTest_shows(&test, "Adding the backup's messages…")
+	testing.expect(t, doing, "expected the page from its start")
+	KeysViewTest_scroll(&test, -100)
+	test.jobHeld = false
+	KeysViewTest_wait(&test)
+	testing.expect_value(t, form.added.result.messages, 1)
+	testing.expect(t, !KeysViewTest_shows(&test, added), "expected the page left alone")
+	_, restoreShown := KeysViewTest_find(&test, "keys-restore")
+	testing.expect(t, restoreShown, "expected the end of the page still in view")
+	testing.expect(t, !form.added.isSeen, "expected it not seen")
+	for shown in ([]bool{true, false}) {
+		State_closeSettings(state)
+		KeysViewTest_settle(&test)
+		State_openSettings(state, .Keys)
+		KeysViewTest_settle(&test)
+		testing.expect_value(t, KeysViewTest_showsWhole(&test, added), shown)
+		testing.expect_value(t, form.added.isSeen, shown)
+		KeysViewTest_scroll(&test, -100)
+		KeysViewTest_settle(&test)
+		testing.expect(t, !KeysViewTest_shows(&test, added), "expected it shown once")
+	}
+
+	// The progress line was half in view, or Settings were closed before it was done.
+	present :: "This computer has them already."
+	for closed in ([]bool{false, true}) {
+		KeysViewTest_open(t, &test, path)
+		test.jobHeld = true
+		State_keyBackupAddOnly(state)
+		KeysViewTest_settle(&test)
+		KeysViewTest_scroll(&test, closed ? -100 : -0.4)
+		if closed {
+			State_closeSettings(state)
+		}
+		test.jobHeld = false
+		KeysViewTest_wait(&test)
+		if closed {
+			testing.expect(t, form.added.isDone && !form.added.isSeen, "expected it kept")
+			State_openSettings(state, .Keys)
+			KeysViewTest_settle(&test)
+		}
+		testing.expect(t, KeysViewTest_showsWhole(&test, present), "expected all of it in view")
+	}
+
+	// Nor does it matter whether anything else was typed on the page since it was opened.
+	KeysViewTest_open(t, &test, path)
+	test.jobHeld = true
+	State_keyBackupAddOnly(state)
+	State_closeSettings(state)
+	State_keyBackupForget(state)
+	State_openSettings(state, .Keys)
+	KeysViewTest_settle(&test)
+	KeysViewTest_scroll(&test, -100)
+	test.jobHeld = false
+	KeysViewTest_wait(&test)
+	testing.expect(t, !KeysViewTest_shows(&test, present), "expected the page left alone")
+	State_closeSettings(state)
+	KeysViewTest_settle(&test)
+	State_openSettings(state, .Keys)
+	KeysViewTest_settle(&test)
+	testing.expect(t, KeysViewTest_showsWhole(&test, present), "expected it in view then")
+
+	// After a restore: together with the note that says so, and before the warning, whose page
+	// the messages do not scroll.
+	KeysViewTest_open(t, &test, path)
+	State_keyBackupToggleAccepted(state)
+	KeysViewTest_scroll(&test, -100)
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	// The sessions ended, and the job waits for the next one.
+	testApplyConnectedAs(state, state.config.servers[0].id, DM_E2EE_TEST_BOB, false)
+	KeysViewTest_wait(&test)
+	testing.expect(t, form.restored && form.added.isDone, "expected both done")
+	for text in ([]string{"Your keys are restored.", present}) {
+		testing.expectf(t, KeysViewTest_showsWhole(&test, text), "expected %q in view", text)
+	}
+	testing.expect(t, !KeysViewTest_shows(&test, beginning), "expected nothing below the warning")
+}
+
+// What was confirmed and did not work is said where the page begins, once, and what the form says
+// after that where it always does. A page that asks again begins with the reason.
+@(test)
+testKeyBackupConfirmedResultIsInView :: proc(t: ^testing.T) {
+	for what in ([]string{"changed", "storage"}) {
+		root, path := testKeysExportOthers(fmt.tprintf("hc85_view_%s", what))
+		defer configTestRemovePathIfExists(root)
+		state, _ := testKeysState(root, 1)
+		defer State_deinit(&state)
+		profile := keyBackupTestJoin(root, "bob")
+		state.messageCacheDir = messageCacheDirForProfile(profile, state.config)
+		form := &state.keyBackup
+		test: KeysViewTest
+		KeysViewTest_initSmallest(&test, &state)
+		defer KeysViewTest_destroy(&test)
+		KeysViewTest_settle(&test)
+		if what == "storage" {
+			storageKeyPath := keyBackupTestJoin(profile, STORAGE_KEY_FILE_NAME)
+			assert(os.make_directory(storageKeyPath) == nil, "expected a directory")
+			path = testKeysDamaged(path)
+		}
+
+		KeysViewTest_open(t, &test, path)
+		title :: "Replace this profile's account?"
+		testing.expect(t, KeysViewTest_showsWhole(&test, title), "expected the page's start")
+		if what == "changed" {
+			messages := form.confirmation.contents.messages
+			whole := keyBackupTestReadFile(path)
+			assert(os.write_entire_file(path, whole[:messages.offset]) == nil, "expected it cut")
+		}
+		State_keyBackupToggleAccepted(&state)
+		KeysViewTest_scroll(&test, -100)
+		test.jobHeld = true
+		KeysViewTest_clickID(t, &test, "keys-confirm")
+		testing.expect_value(t, form.phase, KeyBackupPhase.Staging)
+		if what == "storage" {
+			test.jobHeld = false
+			KeysViewTest_wait(&test)
+			testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+			for text in ([]string{"Restore without the messages?", "storage.key cannot be used"}) {
+				testing.expectf(t, KeysViewTest_showsWhole(&test, text), "expected %q", text)
+			}
+			KeysViewTest_scroll(&test, -6)
+			testing.expect(t, KeysViewTest_shows(&test, "It holds the messages"), "expected both")
+			// Nothing of these messages is used.
+			used := KeysViewTest_shows(&test, "All that can be read is used.")
+			testing.expect(t, !used, "expected no word about their damage")
+			continue
+		}
+
+		// It is looked for even by who scrolled away: this is what the page was waiting for.
+		testing.expect(
+			t,
+			KeysViewTest_showsWhole(&test, KEY_BACKUP_STAGING_NOTE),
+			"expected what goes on in view",
+		)
+		KeysViewTest_scroll(&test, -100)
+		test.jobHeld = false
+		KeysViewTest_wait(&test)
+		changed := keyBackupErrorText(.BackupChanged)
+		testing.expect_value(t, form.importError, changed)
+		testing.expect(t, KeysViewTest_showsWhole(&test, changed), "expected the reason in view")
+		testing.expect_value(t, form.scrollTo, KeyBackupResult.None)
+		KeysViewTest_scroll(&test, -100)
+		KeysViewTest_settle(&test)
+		testing.expect(t, !KeysViewTest_shows(&test, changed), "expected the page left alone")
+
+		// The form's own words are at its end again, by its button and by the file dialog.
+		KeysViewTest_clickID(t, &test, "keys-restore")
+		KeysViewTest_settle(&test)
+		short := keyBackupErrorText(.PassphraseTooShort)
+		testing.expect_value(t, form.importError, short)
+		testing.expect(t, KeysViewTest_showsWhole(&test, short), "expected the refusal in view")
+		_, restoreShown := KeysViewTest_find(&test, "keys-restore")
+		testing.expect(t, restoreShown, "expected it next to its button")
+		form.confirmedFailed = true
+		KeysViewTest_scroll(&test, 100)
+		answer := FileDialogAnswer{kind = .OpenKeyBackup, error = "no portal"}
+		State_keyBackupDialogAnswered(&state, &answer)
+		KeysViewTest_settle(&test)
+		testing.expect(t, KeysViewTest_showsWhole(&test, "no portal"), "expected it in view")
+		_, restoreShown = KeysViewTest_find(&test, "keys-restore")
+		testing.expect(t, restoreShown, "expected it next to its button, too")
+	}
+}
+
+// #311: pages that open by themselves when a job is done, in a window that shows all of them. What
+// comes to lie under the pointer takes neither the second half of a double click nor a click in
+// the first half second, and a page that asks something else holds its buttons back again.
+@(test)
+testKeyBackupHoldsClicksBack :: proc(t: ^testing.T) {
+	root, path := testKeysExportOthers("hc85_view_guard_bob")
+	defer configTestRemovePathIfExists(root)
+	state, _ := testKeysState(root, 1)
+	defer State_deinit(&state)
+	identity := strings.clone(state.config.public_key, context.temp_allocator)
+	profile := keyBackupTestJoin(root, "bob")
+	state.messageCacheDir = messageCacheDirForProfile(profile, state.config)
+	form := &state.keyBackup
+	test: KeysViewTest
+	KeysViewTest_init(&test, &state, {1280, 1500})
+	defer KeysViewTest_destroy(&test)
+	test.area = {432, 20, 480, 1460}
+	KeysViewTest_frame(&test)
+
+	// The second half of the double click on Restore…, at once and late, and single clicks.
+	KeysViewTest_open(t, &test, path)
+	for clicks in ([]u8{2, 1}) {
+		form.confirmation.accepted = false
+		KeysViewTest_clickIDNow(t, &test, "keys-accept", clicks)
+		testing.expect(t, !form.confirmation.accepted, "expected the box held back")
+		KeysViewTest_clickIDNow(t, &test, "keys-confirm-export", clicks)
+		testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+		form.confirmation.accepted = true
+		KeysViewTest_clickIDNow(t, &test, "keys-confirm", clicks)
+		testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	}
+	testing.expect_value(t, state.config.public_key, identity)
+	// Cancel changes nothing, and is ready.
+	KeysViewTest_clickIDNow(t, &test, "keys-confirm-cancel", 1)
+	testing.expect_value(t, form.phase, KeyBackupPhase.Idle)
+	KeysViewTest_open(t, &test, path)
+	KeysViewTest_pass(&test)
+	form.confirmation.accepted = true
+	KeysViewTest_clickIDNow(t, &test, "keys-confirm", 2)
+	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+
+	// Confirmed at last. Done would give the restore up, and Stop too.
+	KeysViewTest_pass(&test)
+	test.jobHeld = true
+	KeysViewTest_clickIDNow(t, &test, "keys-confirm", 1)
+	testing.expect_value(t, form.phase, KeyBackupPhase.Staging)
+	start := time.tick_now()
+	for State_keyBackupPercent(&state) < 0 && time.tick_since(start) < 20 * time.Second {
+		time.sleep(time.Millisecond)
+	}
+	KeysViewTest_frame(&test)
+	KeysViewTest_clickIDNow(t, &test, "keys-stop", 2)
+	testing.expect(t, !sync.atomic_load(&form.job.progress.cancelled), "expected it to go on")
+	KeysViewTest_clickIDNow(t, &test, "keys-done", 2)
+	testing.expect(t, state.settingsOpen, "expected Settings open")
+
+	// The warning on the page that opens then is there to be read.
+	test.jobHeld = false
+	KeysViewTest_wait(&test)
+	testing.expect(t, form.restored, "expected the backup restored")
+	KeysViewTest_clickIDNow(t, &test, "keys-done", 2)
+	testing.expect(t, state.settingsOpen && form.restored, "expected the warning still there")
+	KeysViewTest_pass(&test)
+	KeysViewTest_clickIDNow(t, &test, "keys-done", 1)
+	testing.expect(t, !state.settingsOpen, "expected Settings closed")
+}
+
+// The same when the page asks again whether to restore the rest, so soon that the window drew no
+// other page between the two.
+@(test)
+testKeyBackupHoldsTheNextQuestionBack :: proc(t: ^testing.T) {
+	root, path := testKeysExportOthers("hc85_view_next_bob")
+	defer configTestRemovePathIfExists(root)
+	state, _ := testKeysState(root, 1)
+	defer State_deinit(&state)
+	profile := keyBackupTestJoin(root, "bob")
+	state.messageCacheDir = messageCacheDirForProfile(profile, state.config)
+	storageKeyPath := keyBackupTestJoin(profile, STORAGE_KEY_FILE_NAME)
+	assert(os.make_directory(storageKeyPath) == nil, "expected a directory")
+	form := &state.keyBackup
+	test: KeysViewTest
+	KeysViewTest_init(&test, &state, {1280, 1500})
+	defer KeysViewTest_destroy(&test)
+	test.area = {432, 20, 480, 1460}
+	KeysViewTest_frame(&test)
+
+	KeysViewTest_open(t, &test, path)
+	KeysViewTest_pass(&test)
+	State_keyBackupToggleAccepted(&state)
+	State_keyBackupConfirm(&state)
+	start := time.tick_now()
+	for form.job != nil {
+		State_pollKeyBackup(&state)
+		assert(time.tick_since(start) < 20 * time.Second, "expected the job to finish")
+		time.sleep(time.Millisecond)
+	}
+	KeysViewTest_frame(&test)
+	testing.expect(t, form.confirmation.withoutMessages, "expected the other question")
+	form.confirmation.accepted = true
+	// A single click first: an ignored one holds the button back for longer by itself.
+	for clicks in ([]u8{1, 2}) {
+		KeysViewTest_clickIDNow(t, &test, "keys-confirm", clicks)
+		testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	}
+	KeysViewTest_pass(&test)
+	KeysViewTest_clickIDNow(t, &test, "keys-confirm", 1)
+	testing.expect(t, form.restored, "expected the rest restored")
+}
+
+// The same for the button that only adds the messages, which needs no box ticked, and for Stop,
+// which would undo it.
+@(test)
+testKeyBackupHoldsOnlyAddBack :: proc(t: ^testing.T) {
+	direct: CacheTestDirect
+	cacheTestDirectInit(&direct, "hc85_view_only_add")
+	defer cacheTestDirectDeinit(&direct)
+	outside := configTestCreateTempDir("hc85_view_only_add_outside")
+	defer configTestRemovePathIfExists(outside)
+	state := &direct.bob
+	cacheTestDirectSend(&direct, "one")
+	cacheTestDirectPage(&direct, direct.rows[:])
+	cacheTestPump(state)
+	path := keyBackupTestJoin(outside, "bob.hckeys")
+	testKeysExportMessages(t, state, path)
+	form := &state.keyBackup
+	form.parameters = KEY_BACKUP_TEST_PARAMETERS
+	State_openSettings(state, .Keys)
+	test: KeysViewTest
+	KeysViewTest_init(&test, state, {1280, 1500})
+	defer KeysViewTest_destroy(&test)
+	test.area = {432, 20, 480, 1460}
+	KeysViewTest_frame(&test)
+
+	KeysViewTest_open(t, &test, path)
+	for clicks in ([]u8{2, 1}) {
+		KeysViewTest_clickIDNow(t, &test, "keys-add-messages", clicks)
+		testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	}
+	KeysViewTest_pass(&test)
+	test.jobHeld = true
+	KeysViewTest_clickIDNow(t, &test, "keys-add-messages", 1)
+	testing.expect_value(t, form.phase, KeyBackupPhase.Adding)
+	KeysViewTest_clickIDNow(t, &test, "keys-stop", 2)
+	testing.expect(t, !sync.atomic_load(&form.job.progress.cancelled), "expected it to go on")
+	KeysViewTest_pass(&test)
+	KeysViewTest_clickIDNow(t, &test, "keys-stop", 1)
+	testing.expect(t, sync.atomic_load(&form.job.progress.cancelled), "expected it stopped")
+	test.jobHeld = false
+	KeysViewTest_wait(&test)
+	testing.expect(t, form.added.isDone, "expected it said what was done")
 }

@@ -142,6 +142,9 @@ set -euo pipefail
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
 #      the second start gives up after a few seconds with the error and code 1.
+#      Links (#311): of two haychat:// links in a row the plain window takes both, but only the
+#      first brings it to the front. In a scripted window whose clock is held, a link's dialog
+#      appears by itself: a click on Join does nothing until half a second has passed without one.
 #  19. moderation (protocol 45, #154): a window of carol's, who is no admin. bob's message in
 #      #general offers her no Delete message… until alice's account gives her the role from step
 #      13: the entry appears in the menu she has open. She deletes bob's message, which goes from
@@ -1970,7 +1973,33 @@ mkdir -m 700 -- "$raise_runtime"
 start_window() {
 	exec env -u DISPLAY -u WAYLAND_DISPLAY HOME="$raise_runtime" XDG_CONFIG_HOME="$raise_profile" \
 		XDG_RUNTIME_DIR="$raise_runtime" SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy \
-		SDL_CAMERA_DRIVER=dummy "$client_bin"
+		SDL_CAMERA_DRIVER=dummy "$client_bin" "$@"
+}
+# wait_for_raise_line LINE: until the plain window has logged LINE.
+wait_for_raise_line() {
+	local attempt
+	for ((attempt = 0; attempt < 100; attempt++)); do
+		grep -Fqx -- "$1" "$work_dir/raise.err" && return
+		sleep 0.05
+	done
+	fail "[raise] the window did not log '$1': $(cat "$work_dir/raise.err")"
+}
+# wait_for_instance FILE: until the window gui_pid takes links and requests; FILE is its stderr.
+wait_for_instance() {
+	local attempt
+	for ((attempt = 0; attempt < 100; attempt++)); do
+		[[ "$(cat "$raise_runtime/haychat/instance" 2>/dev/null)" == "$gui_pid" ]] && return
+		kill -0 "$gui_pid" 2>/dev/null || fail "[raise] the window exited: $(cat "$1")"
+		sleep 0.1
+	done
+	fail "[raise] the window never took links"
+}
+# open_link URL: what a browser does with a haychat:// link. The running window must take it.
+open_link() {
+	local output status=0
+	output=$(start_window "$1" 2>&1) || status=$?
+	[[ $status -eq 0 && "$output" == *"Passed the link to the running HayChat window"* ]] ||
+		fail "[raise] the window did not get the link: status $status, $output"
 }
 # One headless start writes the profile's config.json, so the window can find its opt-out.
 start_client raise-setup "ui-raise-$run_tag" raise
@@ -1980,26 +2009,64 @@ raise_config="$raise_profile/haychat/config.json"
 sed -i '0,/{/s//{"register_url_handler": false,/' "$raise_config"
 start_window >"$work_dir/raise.out" 2>"$work_dir/raise.err" &
 gui_pid=$!
-for ((attempt = 0; attempt < 100; attempt++)); do
-	[[ -e "$raise_runtime/haychat/instance" ]] && break
-	kill -0 "$gui_pid" 2>/dev/null || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
-	sleep 0.1
-done
+wait_for_instance "$work_dir/raise.err"
 second_status=0
 second=$(start_window 2>&1) || second_status=$?
 echo "    second start: status $second_status${second:+, $second}"
 [[ $second_status -eq 0 && "$second" != *"already running"* ]] ||
 	fail "[raise] the second start was not answered by the window"
 raised="[Info] Another start of HayChat on this profile asked for this window"
-for ((attempt = 0; attempt < 50; attempt++)); do
-	grep -Fqx -- "$raised" "$work_dir/raise.err" && break
-	sleep 0.1
-done
+wait_for_raise_line "$raised"
 [[ $(grep -Fcx -- "$raised" "$work_dir/raise.err") == 1 ]] ||
 	fail "[raise] the window was not asked once: $(cat "$work_dir/raise.err")"
+link_raised="[Info] A haychat link brought the window to the front"
+open_link haychat://127.0.0.1:1
+wait_for_raise_line "$link_raised"
+open_link haychat://127.0.0.1:2
+wait_for_raise_line "[Info] Another haychat link so soon only asks for attention"
+[[ $(grep -Fcx -- "$link_raised" "$work_dir/raise.err") == 1 ]] ||
+	fail "[raise] a second link raised the window again: $(cat "$work_dir/raise.err")"
 kill "$gui_pid" || fail "[raise] the window exited: $(cat "$work_dir/raise.err")"
 wait "$gui_pid" || fail "[raise] the window did not close cleanly"
 gui_pid=""
+
+echo "==> [ui] a dialog that a link opened takes no click for half a second (#311)"
+# The second click comes a millisecond early and starts the half second again.
+cat >"$work_dir/link.ui" <<EOF
+clock hold
+wait-text "Join" 20000
+click-now "Join"
+wait 300
+assert-text "Join"
+clock advance 499
+click-now "Join"
+wait 300
+assert-text "Join"
+screenshot "$screenshot_dir/98-link-held.bmp"
+clock advance 500
+click "Join"
+wait-gone "Join"
+clock run
+screenshot "$screenshot_dir/99-link-taken.bmp"
+quit
+EOF
+start_window --ui-script "$work_dir/link.ui" --window 1280x800 \
+	>"$work_dir/link.out" 2>"$work_dir/link.err" &
+gui_pid=$!
+wait_for_instance "$work_dir/link.err"
+open_link haychat://127.0.0.1:1
+gui_status=0
+wait "$gui_pid" || gui_status=$?
+gui_pid=""
+sed 's/^/    link< /' "$work_dir/link.out"
+if [[ $gui_status -ne 0 ]] ||
+	! grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/link.out"; then
+	fail "[raise] the link's script exited with status $gui_status: $(cat "$work_dir/link.err")"
+fi
+grep -Eq '"port": ?1,' "$raise_config" ||
+	fail "[raise] the link that was accepted added no server"
+
+echo "==> [ui] with a headless client on the profile a second start reports it (#168)"
 rm -f -- "$work_dir/raise-setup.in"
 start_client raise-setup "ui-raise-$run_tag" raise
 expect_connected raise-setup

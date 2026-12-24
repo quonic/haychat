@@ -218,3 +218,22 @@ testWindowRaiseWatchPollsAtItsInterval :: proc(t: ^testing.T) {
 	none: WindowRaiseWatch
 	assert(!WindowRaiseWatch_poll(&none), "expected a window without a directory not to look")
 }
+
+// Links bring the window to the front only every few seconds (#311).
+@(test)
+testWindowRaisesForLinksAreLimited :: proc(t: ^testing.T) {
+	raises: WindowRaises
+	start := time.tick_now()
+	after :: proc(start: time.Tick, wait: time.Duration) -> time.Tick {
+		return time.tick_add(start, wait)
+	}
+	assert(WindowRaises_takeLink(&raises, start), "expected the first link to raise the window")
+	// Links that keep coming do not put the next raise off.
+	for step in 1 ..< 5 {
+		at := after(start, time.Duration(step) * WINDOW_RAISE_LINK_INTERVAL / 5)
+		assert(!WindowRaises_takeLink(&raises, at), "expected no raise so soon")
+	}
+	again := after(start, WINDOW_RAISE_LINK_INTERVAL)
+	assert(WindowRaises_takeLink(&raises, again), "expected the next raise after the interval")
+	assert(!WindowRaises_takeLink(&raises, after(again, time.Second)), "expected a new interval")
+}
