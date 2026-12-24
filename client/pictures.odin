@@ -293,6 +293,9 @@ State_pictureTransferEvent :: proc(state: ^State, event: ^ClientTransferEvent) {
 			load.data = event.data
 			event.data = nil
 		case .Error:
+			if kind, removed := event.removed.?; removed {
+				State_pictureFileRemoved(state, load, kind)
+			}
 			if !pictureErrorPasses(event.message) {
 				load.status = .Failed
 				load.error = strings.clone(event.message)
@@ -303,6 +306,38 @@ State_pictureTransferEvent :: proc(state: ^State, event: ^ClientTransferEvent) {
 		}
 		return
 	}
+}
+
+// The server refused a picture because its file was removed. The notice of that goes only to who is
+// connected, so a message that was here before a reconnect, or came from the message cache (#85),
+// may not know. It says so now, and the next poll drops the picture as after a notice. "Attachment
+// not found" is not that: a server that misses its file directory says so too.
+@(private = "file")
+State_pictureFileRemoved :: proc(
+	state: ^State,
+	load: PictureLoad,
+	kind: common.AttachmentRemovalKind,
+) {
+	ref := load.ref
+	if ref.reportID > 0 {
+		if file, ok := State_attachmentFile(state, ref); ok && file.blobId == load.blobID {
+			file.removed = true
+			file.removalKind = kind
+		}
+		return
+	}
+	notice := common.ServerAttachmentRemovedPayload {
+		blobId = load.blobID,
+		kind   = kind,
+	}
+	if ref.kind == .Room {
+		notice.roomId = ref.conversationID
+		notice.chatMessageId = ref.messageID
+	} else {
+		notice.senderId = ref.conversationID
+		notice.directMessageId = ref.messageID
+	}
+	State_attachmentRemoved(state, ref.serverID, notice)
 }
 
 // The transfer worker is gone and its downloads with it. Another one starts with the first

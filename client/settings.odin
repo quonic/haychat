@@ -25,6 +25,8 @@ SettingsTab :: enum u8 {
 	Keys,
 	// #287: what happens to files before they are sent.
 	Files,
+	// #85: what the message cache keeps (view_storage.odin).
+	Storage,
 }
 
 SETTINGS_TAB_LABELS := [SettingsTab]string {
@@ -33,6 +35,7 @@ SETTINGS_TAB_LABELS := [SettingsTab]string {
 	.Video   = "Video",
 	.Keys    = "Keys",
 	.Files   = "Files",
+	.Storage = "Storage",
 }
 
 SettingsForm :: struct {
@@ -256,6 +259,15 @@ State_openSettings :: proc(state: ^State, tab := SettingsTab.General) {
 		}
 	}
 	State_settingsEditServer(state, editID)
+	State_settingsTabShown(state)
+}
+
+@(private = "file")
+State_settingsTabShown :: proc(state: ^State) {
+	if state.settings.tab == .Storage {
+		State_storageCancelDelete(state)
+		State_messageCacheRequestUsage(state)
+	}
 }
 
 // Puts the config's display name into the form.
@@ -268,6 +280,7 @@ State_selectSettingsTab :: proc(state: ^State, tab: SettingsTab) {
 		return
 	}
 	state.settings.tab = tab
+	State_settingsTabShown(state)
 }
 
 // Closing is refused until first-run setup is complete, since there is nothing to show.
@@ -373,8 +386,13 @@ State_applySettings :: proc(state: ^State) -> bool {
 }
 
 // Removes a server from the config and disconnects it. Removing the last one returns to the
-// first-run screen.
+// first-run screen. The messages cached from it go too (#85), which the confirmations say; its
+// pins stay, for when it is added again.
 State_settingsRemoveServer :: proc(state: ^State, serverID: int) {
+	if State_messageCacheGoesWithServer(state, serverID) {
+		server, _ := State_serverConfig(state, serverID)
+		State_messageCacheDeleteServer(state, server.pinned_server_fingerprint)
+	}
 	for index in 0 ..< len(state.config.servers) {
 		if state.config.servers[index].id == serverID {
 			Server_deinit(&state.config.servers[index])

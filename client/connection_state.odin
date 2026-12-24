@@ -364,6 +364,7 @@ State_connectionFailed :: proc(state: ^State, event: ^ClientTransportRuntimeEven
 		event.serverFingerprint = ""
 	}
 	State_resetPendingRequests(state, event.serverID, false)
+	State_messageCacheSessionEnded(state, event.serverID)
 	State_voiceConnectionLost(state, event.serverID)
 	// A kick or ban is not undone by Retry's reconnect, and neither is the voice it ended.
 	// A declined sign-up is shown like a ban (D16).
@@ -396,6 +397,7 @@ State_connectionLost :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	connection.nicknameLocked = false
 	ServerConnection_setDetail(connection, &event.message)
 	State_resetPendingRequests(state, event.serverID, false)
+	State_messageCacheSessionEnded(state, event.serverID)
 	State_voiceConnectionLost(state, event.serverID)
 	State_registrationConnectionChanged(state, event)
 }
