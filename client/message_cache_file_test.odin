@@ -1180,8 +1180,9 @@ testMessageCacheFileNotesDeletesOfUnknownMessages :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, nil)
 	testing.expect_value(t, flush(&test), size)
 
-	// The messages come after their deletes, one of which is not written yet; so does an edit.
+	// The messages come after their deletes, and so do edits; one delete is not written yet.
 	testing.expect_value(t, remove(&test, 24), 1)
+	messageCacheTestPutEdit(&test, 31, 24)
 	messageCacheTestPut(&test, 24, 24)
 	messageCacheTestPut(&test, 21, 21)
 	messageCacheTestPutEdit(&test, 30, 22)
@@ -1209,6 +1210,9 @@ testMessageCacheFileNotesDeletesOfUnknownMessages :: proc(t: ^testing.T) {
 		remove(&test, number, now = MESSAGE_CACHE_TEST_NOW + 2 * HOUR)
 		testing.expect_value(t, len(messageCacheTestNames(&test)), 2)
 	}
+	err = MessageCacheConversation_remove(conversation, moved, MESSAGE_CACHE_TEST_NOW + 2 * HOUR)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, len(messageCacheTestNames(&test)), 2)
 	remove(&test, 25, now = MESSAGE_CACHE_TEST_NOW + 2 * HOUR)
 	testing.expect_value(t, len(messageCacheTestNames(&test)), 1)
 	messageCacheTestExpect(t, &test, 1, 4)
@@ -1216,6 +1220,18 @@ testMessageCacheFileNotesDeletesOfUnknownMessages :: proc(t: ^testing.T) {
 	testing.expect_value(t, conversation.damage, MessageCacheDamage{})
 	messageCacheTestExpect(t, &test, 25, 25, .Missing) // It was not written: listed again later
 	messageCacheTestExpect(t, &test, 21, 24, .DeletedByAuthor)
+
+	// An edit of a message that is there, and that waits to be written, goes with the message.
+	edit := messageCacheTestMessage(&test, 32, 1)
+	err = MessageCacheConversation_put(conversation, edit, test.storageKey)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, remove(&test, 1), 0)
+	flush(&test)
+	testing.expect_value(
+		t,
+		MessageCacheIndex_counts(conversation.index),
+		MessageCacheCounts{messages = 3, erased = 5},
+	)
 }
 
 // A record that did not read when it was wanted is still in the file when the message is taken
