@@ -152,6 +152,7 @@ SQL_TESTS+=,server.testRenameWhenAskedWithHiddenCharactersAgainstPostgreSQL
 SQL_TESTS+=,server.testUnknownKeysReadNoUsersAgainstPostgreSQL
 SQL_TESTS+=,server.testNameCaseIgnoresTheLocaleAgainstPostgreSQL
 SQL_TESTS+=,server.testClaimBesideALookAlikeAgainstPostgreSQL
+SQL_TESTS+=,server.testUserIdentityErrorsThatPassAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsCreateFreshSchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsAdoptRC1SchemaAgainstPostgreSQL
 SQL_TESTS+=,server.testMigrationsAdoptProtocol7RoomsAgainstPostgreSQL
@@ -258,6 +259,8 @@ SQL_TESTS+=,server.testDatabaseWorkerGivesUpOnAnotherDatabaseAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseExecAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerWaitsForItsOwnSessionAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseReopenerKnowsItsOwnSessionsAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerReportsItsMigrationsAgainstPostgreSQL
+SQL_TESTS+=,server.testDatabaseWorkerStopsASlowMigrationAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerIsNotSurprisedByAStatementItGaveUpAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesATransactionUpAsAWholeAgainstPostgreSQL
 SQL_TESTS+=,server.testDatabaseWorkerGivesDeviceListsUpAsAWholeAgainstPostgreSQL
@@ -659,8 +662,8 @@ if [[ "$run_reports" == true ]]; then
 		dev/message-report-proof.sh 127.0.0.1:12345
 fi
 
-# It leaves the running server and its database alone: its own servers (UDP ports 12348 to 12350)
-# run on a PostgreSQL cluster it may stop, and on a database it creates and drops.
+# It leaves the running server and its database alone: its own servers (UDP ports 12348 to 12353)
+# run on a PostgreSQL cluster it may stop, and on databases it creates and drops.
 if [[ "$run_database" == true ]]; then
 	echo "==> [live] running dev/database-proof.sh"
 	run_step 600 "dev/database-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \

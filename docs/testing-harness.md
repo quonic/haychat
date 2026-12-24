@@ -389,7 +389,7 @@ members of the room's verified member log and sends it before any frame under it
  "speakers":[{"userID":3,"volumePercent":100,"speaking":true,"levelDB":-9.0,"bufferedFrames":3,
  "targetDepth":3,"jitterMS":1.18}],
  "network":{"datagramsReceived":211,"framesDelivered":211,"receiveDropped":{"Malformed":0,...},
- "framesSent":0,"sendDropped":{"NotJoined":0,...}},"userVoice":[],
+ "framesSent":0,"enetDropped":0,"sendDropped":{"NotJoined":0,...}},"userVoice":[],
  "e2ee":{"encrypted":false,"sendGeneration":-1,"framesSealed":0,"framesOpened":0,...}}
 ```
 
@@ -420,7 +420,7 @@ members of the room's verified member log and sends it before any frame under it
 | `engine` | `VoiceEngineStats` (`client/voice_engine.odin`): capture, gate, encode, inbound, decode and sink counters |
 | `jitter` | `JitterStats` (`client/voice_jitter.odin`) summed over every speaker |
 | `speakers` | Each current remote speaker: `userID`, `volumePercent` (the per-user volume the engine applies), `speaking`, `levelDB`, `bufferedFrames`, `targetDepth`, `jitterMS` |
-| `network` | The transport's `ClientVoiceNetworkStats` for the voice server, read under the network worker's lock: datagrams received and delivered, frames sent, and every drop by reason |
+| `network` | The transport's `ClientVoiceNetworkStats` for the voice server, read under the network worker's lock: datagrams received and delivered, frames sent, `enetDropped` (of the frames sent, those ENet threw away instead: 0 unless the connection ended or the server limits its bandwidth, #335), and every drop by reason |
 | `userVoice` | Every per-user volume and mute stored for that server (`voice-volume`, `voice-mute-user`, Server settings), each as in the `voice-volume` result: `userID`, `volumePercent`, `muted`, `engineRunning`, `engineVolumePercent`, `engineMuted` |
 | `e2ee` | Encrypted voice (protocol 21): `encrypted`, `sendGeneration` (-1 for none), `framesSealed` and `framesOpened`, `sendNoKey` (encoded frames held back because no key had gone out yet), `sequenceRefused`, the inbound drops `dropNoKey`, `dropUnknownKeyID` (a key ID neither held key matches, typically a few frames right after a rotation), `dropBadTag`, `dropNotSealed` and `dropBadDuration`, then `keysSent`, `keysAccepted`, `keysRefused` (by reason, only the reasons that happened), `requestsSent` and `requestsReceived` |
 
@@ -676,9 +676,10 @@ sealed and opened), `error` (why the last stream failed or ended), and:
   one host, whose monotonic clock both clients read).
 - `network`: channel 3's `datagramsReceived`, `fragmentsDelivered`, `dropped` (by reason:
   `Malformed`, `Replayed`, `TooOld`, `BadTag`, `Inactive`, `FragmentMalformed`, `NotJoined`,
-  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `sendFailed`, `nacksSent` (of
-  the datagrams sent), `inboundOverflow` (the receive thread fell behind), `unknownStream`
-  (fragments of no listed stream) and `reportsSent` (receiver reports).
+  `WrongRoom`, `FaultDropped`, `BeforeSession`), `datagramsSent`, `enetDropped` (of the datagrams
+  sent, those ENet threw away, as in `voice-stats`), `sendFailed`, `nacksSent` (of the datagrams
+  sent), `inboundOverflow` (the receive thread fell behind), `unknownStream` (fragments of no
+  listed stream) and `reportsSent` (receiver reports).
 - `relayDrops`: the relay's drops by reason, one entry `{"kind":"camera","session":false,
   "reasons":{"StreamRateLimited":12}}` per local stream that lost something, `session` true for
   the drops counted for the whole session; empty when the server reported none. The reasons are
@@ -1718,11 +1719,17 @@ clients of its own.
    so this one stays, with ivy connected: ivy's messages are refused, the log says every minute
    that the server's own session still holds the lock, and once that session goes on and ends, the
    same server process sends messages again.
+8. On a database of its own, one migration takes 20 seconds more, which is longer than the 16
+   everything else at a start may take: an event trigger the proof puts there waits in it. The log
+   says when the migration begins, that it still runs and when it is done, and the server starts
+   (beside the other steps). On another database it takes 10 minutes: SIGINT ends the server at once
+   with status 1 and a line that names the migration, SIGTERM ends the next one with 143, nothing of
+   the migrations is left, and the server after them starts.
 
 It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second cluster in a
 temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
 `COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
-throwaway pod. Its servers use UDP ports 12348 to 12351 (`HAYCHAT_DATABASE_PROOF_PORT`).
+throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`).
 
 ### Step Timeouts
 

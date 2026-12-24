@@ -807,6 +807,7 @@ HeadlessVideoNetworkJSON :: struct {
 	fragmentsDelivered: u64,
 	dropped:            map[string]u64,
 	datagramsSent:      u64,
+	enetDropped:        u64,
 	sendFailed:         u64,
 	nacksSent:          u64,
 	inboundOverflow:    u64,
@@ -1005,6 +1006,7 @@ headlessCommandVideoStats :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		result.network.datagramsReceived = network.datagramsReceived
 		result.network.fragmentsDelivered = network.fragmentsDelivered
 		result.network.datagramsSent = network.datagramsSent
+		result.network.enetDropped = network.enetDropped
 		result.network.sendFailed = network.sendFailed
 		result.network.nacksSent = network.nacksSent
 		for count, reason in network.receiveDropped {

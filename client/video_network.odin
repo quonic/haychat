@@ -89,6 +89,7 @@ ClientVideoNetworkStats :: struct {
 	fragmentsDelivered: u64,
 	receiveDropped:     [ClientVideoReceiveDropReason]u64,
 	datagramsSent:      u64,
+	enetDropped:        u64, // of datagramsSent, those ENet never sent (enetdatagram.send)
 	sendFailed:         u64,
 	nacksSent:          u64, // of datagramsSent, the VideoNacks
 }
@@ -181,25 +182,14 @@ ClientServerTransport_sendVideoDatagram :: proc(
 	transport: ^ClientServerTransport,
 	datagram: []u8,
 ) -> bool {
-	if !ClientServerTransport_hasLiveENetSession(transport) || len(datagram) == 0 {
-		return false
-	}
-	packet := ENet.packet_create(raw_data(datagram), uint(len(datagram)), {.UNSEQUENCED})
-	if packet == nil {
-		return false
-	}
-	if ENet.peer_send(transport.enetPeer, STARTUP_AUTH_CHANNEL_VIDEO, packet) != 0 {
-		ENet.packet_destroy(packet)
-		return false
-	}
-	ClientNetStats_countSent(&transport.netStats, STARTUP_AUTH_CHANNEL_VIDEO, len(datagram))
-	return true
+	return ClientServerTransport_queueDatagram(transport, STARTUP_AUTH_CHANNEL_VIDEO, datagram)
 }
 
 // Sends what the encode thread queued. Needs the lock.
 ClientServerTransport_flushVideo :: proc(transport: ^ClientServerTransport) {
 	if transport.enetHost != nil {
 		ENet.host_flush(transport.enetHost)
+		ClientServerTransport_collectENetDrops(transport)
 	}
 }
 
