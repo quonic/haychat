@@ -161,10 +161,10 @@ to upload, passphrases) is taken as it is, quotes included.
 | `read room\|dm ID [MESSAGE_ID]` | Marks room ID, or the direct conversation with user ID, read up to MESSAGE_ID; without it, up to the newest message loaded for that conversation (an `ok:false` result when nothing is loaded: fetch it with `history` or `dm-history` first). `ok` means the request went out (`serverID`, `kind`, `conversationID`, `messageID`). When the marker moved, every session of your account, this one included, gets a `read_marker` event; a read that moves nothing (the marker is already there) gets no answer. Not a member, or no such user, is a `protocol_error` (`Not a room member`, `Unknown user`). |
 | `voice-join ROOM_ID` | Joins the room's voice on the selected server (leaving any other first). `ok` (`serverID`, `roomID`, `status` `joining`) means the request went out; the join completes with `voice_participants` carrying `"recipientJoined":true`, then `voice_status` `joined` once the engine runs. A refusal arrives as `voice_join_rejected`. See [Voice](#voice). |
 | `voice-leave` | Leaves voice and stops the engine (`serverID` and `roomID` it left, 0 when it was not in voice, and the `status` after it). A file sink is closed, complete, at this point. |
-| `voice-source SPEC` | What the next join sends: `tone:HZ[:AMP]` (a sine, amplitude 0 to 1, default 0.5), `file:PATH` (raw F32LE mono 48 kHz, silent after its end), `silence` (the default), or `device[:NAME]` (an SDL recording device; the only way SDL audio is initialised). A name with spaces needs quotes around the whole word: `voice-source "device:Microphone (High Definition Audio Device)"`. |
+| `voice-source SPEC` | What the next join sends: `tone:HZ[:AMP]` (a sine, amplitude 0 to 1, default 0.5), `file:PATH` (raw F32LE mono 48 kHz, silent after its end), `silence` (the default), `none` (listen only, #320: no microphone, nothing is sent whatever the gate, and the others see the client as muted), or `device[:NAME]` (an SDL recording device; the only way SDL audio is initialised). A name with spaces needs quotes around the whole word: `voice-source "device:Microphone (High Definition Audio Device)"`. |
 | `voice-sink SPEC` | Where the next join plays: `file:PATH` (every speaker mixed into raw F32LE mono 48 kHz, silence written while nobody speaks), `null` (the default: decode and discard), or `device[:NAME]` (an SDL playback device; quoted as for `voice-source`). |
 | `voice-gate vad [THRESHOLD_DB]\|ptt\|open` | Voice activity (threshold in dBFS, -100 to below 0, default -45), push-to-talk, or `open`: push-to-talk with the key held, so every frame is sent. Applies at once and to the next join. |
-| `voice-mute on\|off`, `voice-deafen on\|off` | Mute closes the gate at once and deafen stops playback at once; both are then sent to the server (which shows them in `voice_participants`) and carried by the next join. |
+| `voice-mute on\|off`, `voice-deafen on\|off` | Mute closes the gate at once and deafen stops playback at once; both are then sent to the server (which shows them in `voice_participants`) and carried by the next join. In voice without a microphone `voice-mute off` is refused with the reason (#320). |
 | `voice-ptt down\|up` | Presses or releases push-to-talk (local only). |
 | `voice-volume USER_ID PERCENT` | How loud this client plays that user on the selected server, 0 to 200 (percent), through the same action as the Server settings slider: stored in the server's config entry for this run (the harness does not write `config.json` back) and applied at once to a running engine, otherwise from the next join. Local only: the server and the user are not told. The result is the user's setting: `serverID`, `userID`, `volumePercent`, `muted`, and what the engine applies (`engineRunning`, `engineVolumePercent`, `engineMuted`; 100 and false without an engine on that server). 100 with mute off removes the entry. |
 | `voice-mute-user USER_ID on\|off` | Mute for me: this client stops playing that user's voice (frames are dropped before decoding and counted in `engine.inboundLocallyMuted`) and keeps its volume. Same result as `voice-volume`. |
@@ -333,7 +333,9 @@ writes 20 ms of silence for every frame nobody speaks, so the file's time base i
   microphone than the one before, taken muted until `voice-mute off`; when the one before comes
   back first, only `microphoneFound` goes back to false. Another one is taken muted when there was
   none, after a reconnect, in place of a named one, and when none of those in the list before is
-  left; the system default moves on unmuted while one of them stays.
+  left; the system default moves on unmuted while one of them stays. A join goes on without a
+  microphone too (#320), with any source of kind `device` that has none and with `none`; whichever
+  comes next is then taken muted. `muted` is what the others see: true without a microphone.
 - `voice_speaking` is printed on each edge of a speaker being heard. For another participant
   (`"self":false`, `userID` is the sender) it follows the engine's talk spurt for that speaker:
   it starts with the first frame and ends on the sender's end-of-spurt flag, or 200 ms after
@@ -390,9 +392,9 @@ members of the room's verified member log and sends it before any frame under it
 
 ```json
 {"ok":true,"cmd":"voice-stats","status":"joined","serverID":1,"roomID":1,"running":true,
- "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"late":0,"jitterMS":1.18,
- "depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,"injectedLoss":0,
- "inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
+ "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"givenBack":0,"late":0,
+ "jitterMS":1.18,"depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,
+ "injectedLoss":0,"inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
  "engine":{"framesCaptured":233,"framesSent":0,...},"jitter":{"received":211,...},
  "speakers":[{"userID":3,"volumePercent":100,"speaking":true,"levelDB":-9.0,"bufferedFrames":3,
  "targetDepth":3,"jitterMS":1.18}],
@@ -412,7 +414,8 @@ members of the room's verified member log and sends it before any frame under it
 | `sent` | Frames this client encoded and handed to the network |
 | `received` | Frames accepted into the jitter buffers (every speaker, expired ones included) |
 | `lost`, `fec`, `plc` | Frames missing at playout (`fec + plc + silent - held`), those rebuilt from the next frame's redundancy, and those concealed |
-| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends, at most five frames and one more every 50 s |
+| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends or it is given back, at most five frames and one more every 50 s |
+| `givenBack` | Frames of background between two words that were left out to give 20 ms of delay back each (#345): in a long talk spurt at most one every 50 s, and only while the delay is not needed. They are not in `lost` |
 | `late` | Frames that arrived after their playout time |
 | `jitterMS`, `depth` | The largest interarrival jitter estimate and jitter-buffer target depth (frames) over the current speakers |
 | `maxGapRun` | The longest run of frames inside a talk spurt that were heard as neither decoded nor rebuilt by FEC (concealed, or silent after the PLC limit; pre-roll does not count). A maximum over every speaker, not a sum |
@@ -500,7 +503,9 @@ threshold) from a fixed seed. `--max-floor DB` and `--min-floor DB` then check a
 noise floor, the 25th percentile of its 20 ms block levels between the first and the last block
 within 20 dB of the expected tone level (silence before the join and after the leave does not
 count), which lies in the gaps: the check fails when it is above `--max-floor` or below
-`--min-floor`, and prints the floor.
+`--min-floor`, and prints the floor. `--bursts N --burst S` (#345) fails when there are fewer than
+`N` bursts before the last one, or one of them is more than 10 ms shorter than `S`, so one frame
+missing in a burst shows.
 
 For echo cancellation (#171), `FILE --freq HZ --tone-level S` measures instead of checking: the
 RMS level of `--freq` alone (the mean Goertzel power of half-second Hann-windowed blocks, so
@@ -517,7 +522,9 @@ dBFS. `--max-level DB` and `--min-level DB` make it fail above or below a level.
    `voice-stats` and A leaves; B must print A's `voice_speaking` `false` and a list with only
    itself, then `voice-flush`. `voice-check` must pass on B's file with at least 3 s of tone,
    A must have sent at least 95 % of `joinedMS / 20` frames, B must have received at least
-   95 % of what A sent, and FEC plus PLC must stay under 2 % of what B received.
+   95 % of what A sent, and FEC plus PLC must stay under 2 % of what B received. B's source is
+   `none` with an open gate (#320): A must see it muted, it must send nothing, and its
+   `voice-mute off` must be refused.
    Then noise suppression (#170): N sends a `voice-check --write-noisy-tone` file (440 Hz at
    0.5, 1.5 s on and 1 s off, over −34 dBFS of noise) with `voice-gate open` to M for
    `HAYCHAT_VOICE_PROOF_NOISE_SECONDS` (default 6), once with `voice-noise off` and once with
@@ -555,6 +562,26 @@ dBFS. `--max-level DB` and `--min-level DB` make it fail above or below a level.
    spurt is pre-roll rather than a repair); `maxGapRun` is at most 2; and F received at least
    95 % of what E sent and the hook did not drop. The script also checks that the normal
    client binary does not contain the hook. `HAYCHAT_VOICE_PROOF_FAULTS=0` skips the stage.
+   Then delay given back (#345), with the same build: I (`voice-sink device` on the disk driver)
+   and K (a file sink) hear J's open microphone, a noisy tone with bursts of 0.8 s for words and
+   0.8 s of noise at −50 dBFS between them: the stall falls into a pause, and the periods of 2 s
+   end in words too, so a frame that goes too early is taken from one.
+   `HAYCHAT_TEST_VOICE_STALL_MS` (100 for I, 140 for K) makes their jitter buffers wait for late
+   frames once, and `HAYCHAT_TEST_VOICE_PERIOD=100` makes the period 2 s instead of 50 s. Both
+   must count at least one `givenBack`, one of them three (fewer may all fall into pauses by
+   chance), and nothing `lost` or `late`, and `voice-check` must find at least five whole
+   bursts and a noise floor between −60 and −50 dBFS in both recordings. K's mean playout delay
+   is measured before the stall, after it and at the end (66, 146 and 66 ms with 4 frames). It
+   must move by 20 ms for each frame waited for and given back (within 10 ms) and by nothing
+   that is not counted: a busy machine also makes K's sink skip time (`playoutSkippedMS`) or J
+   send later (`captureDropped`, 20 ms each). At the end it must still be what the buffer's
+   `depth` asks for (20 ms a frame, 10 ms less allowed): a client that gives back what it needs
+   is 20 to 45 ms below. Only the file sink can show the delay. SDL's disk driver sleeps 20 ms
+   for each buffer and never makes up for a longer sleep, so it plays 1 to 3 % too slowly, and
+   I's delay grows by itself by 200 to 700 ms in these 24 s. I therefore gives back more than K
+   (usually 8 frames), and may need to wait for no frame of the stall. The stage holds with 16
+   busy loops beside it on 4 cores, but not on a machine that freezes for most of a second (40
+   of them).
 4. One session per user (protocol 13): G and H share one identity key (H's profile is a copy
    of G's, with the copy's `device_id` changed in its `config.json`), so both sign in as the
    same user. G joins room 1, then H joins room 1: G must print `voice_left` "joined voice on
@@ -586,6 +613,8 @@ engine's inbound queue on the voice thread:
 | --- | --- |
 | `HAYCHAT_TEST_VOICE_LOSS` | Fraction of received frames dropped, 0 to 1 (e.g. `0.05`) |
 | `HAYCHAT_TEST_VOICE_JITTER_MS` | Each kept frame is held for a uniformly random 0 to N ms (at most 500), so frames also arrive out of order |
+| `HAYCHAT_TEST_VOICE_STALL_MS` | One stall (#345): frames that arrive within N ms (at most 500) from 3 s after the first one all come at its end, in order |
+| `HAYCHAT_TEST_VOICE_PERIOD` | Frames in the period of the jitter buffer after which it may give delay back (#345), 25 to 2500; 2500 (50 s) in a normal build, where nothing can change it |
 | `HAYCHAT_TEST_VOICE_SEED` | Seed of the splitmix64 generator (default 1). One sender gives the same loss pattern on every run |
 
 The network counters still count every frame as delivered; the drops and delays are counted
@@ -631,7 +660,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-load` | Asks for the server's video load as an admin (`ClientAdminVideoLoad`, protocol 37): `ok` at once, then `video_load`. A non-admin gets `protocol_error "Admin permission required"`. |
 | `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. In a plaintext room they claim to be sealed instead, so the server's relay drops them and tells this client (`video_drops`, reason `UnexpectedSeal`). |
 | `video-delay MS` | Hands on the video datagrams this client receives MS (0 to 2000) later, as if the round trip were that much longer; see [Video Loss Injection](#video-loss-injection). |
-| `video-loss FRACTION` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened; see [Video Loss Injection](#video-loss-injection). |
+| `video-loss FRACTION [even]` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened: each by chance, or with `even` exactly that share of the original fragments; see [Video Loss Injection](#video-loss-injection). |
 
 ### Video Events
 
@@ -673,7 +702,8 @@ all too large), and:
   subscription), `fragments`, `bytes`, `kbps`, `layer` (the highest temporal layer received in
   the last second, -1 for none), the reassembly counters `duplicates`, `late`, `mismatched`,
   `framesComplete`, `framesIncomplete`, `framesLost` (frames of the layers received that never
-  came or stayed incomplete: the base layer always, a higher one while its frames keep coming),
+  came or stayed incomplete: the base layer always, a higher one while its frames keep coming;
+  never what was not sent to this client while the stream was `off` or `paused`),
   the repairs (protocol 44): `fragmentsLost` (by the network, before any repair, as the receiver
   report counts them), `fragmentsAsked` (each try counts), `nacksSent`, `fragmentsRepaired`,
   `repairsUnused` (came too late, or the original did after all), `framesRepaired` (complete only
@@ -708,6 +738,12 @@ build refuses it). The drops are counted in `video-stats` as `network.dropped.Fa
 same share of the `VideoNack`s the client sends is lost too, and of the repairs like of
 everything else.
 
+Each datagram is lost by chance, so in some seconds much more is lost than the share says: at 5 %
+two receiver reports in a row can hold over 10 %, and the server then lowers the layer, as it
+should. A proof of what the server does at a given loss uses `video-loss FRACTION even`: of the
+original fragments exactly that share is lost, at 0.05 one of every 20 at a random place among
+them, while NACKs and repairs are still lost by chance.
+
 The round trip on one host is near zero, which makes repairs look better than they are.
 `HAYCHAT_TEST_VIDEO_DELAY_MS` (0 to 2000), or `video-delay MS` while the client runs, hands each
 received datagram on that much later. All of the added round trip is on the way to the viewer,
@@ -726,15 +762,19 @@ fragments again from the relay, decodes at least three of four frames and keeps 
 with 80 ms more round trip; at 30 % its layer falls to the base, the server coalesces its keyframe
 requests, and its layer is back at the top about 15 s after the loss stops; frames of A that claim
 a seal in the plaintext room are dropped by the relay, which A hears of (`video_drops`,
-`relayDrops`); as an admin A refuses a second stream at one per room, ends the
-camera by turning camera video off, lowers the camera bitrate (the target reaches A and its sent
-rate follows within seconds: from a few hundred kbps to under 100), scales both targets into a 600
-kbps budget (and `video-load` shows A both streams lowered, the budget in use and measured egress,
-while B, no admin, is refused) and pauses the screen nobody watches; taking `share-screen` from the
-room ends B's share and refuses a new one; A leaving voice empties B's list; and in an encrypted
-room A's camera opens for B and C, at B also under 5 % loss with repairs, frames with a forged
-header fail to open at both, and after A removes C only B keeps decoding. It restores the server's
-video settings, also after a failure, and takes about two minutes.
+`relayDrops`); when that happens to the keyframe with which A's screen starts for B, B asks for
+another one by itself after 2 s and sees the screen (#358); while B looks at another room for 10 s
+(`video-viewing 0`) and a third client D goes on watching A's camera, what B is not sent does not
+count as lost, so B keeps the top layer when it comes back (#376); as an admin A refuses a second
+stream at one per room, ends the camera by turning camera video off, lowers the camera bitrate
+(the target reaches A and its sent rate follows within seconds: from a few hundred kbps to under
+100), scales both targets into a 600 kbps budget (and `video-load` shows A both streams lowered,
+the budget in use and measured egress, while B, no admin, is refused) and pauses the screen nobody
+watches; taking `share-screen` from the room ends B's share and refuses a new one; A leaving voice
+empties B's list; and in an encrypted room A's camera opens for B and C, at B also under 5 % loss
+with repairs, frames with a forged header fail to open at both, and after A removes C only B keeps
+decoding. It restores the server's video settings, also after a failure, and takes a little over
+two minutes.
 `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and `HAYCHAT_VIDEO_PROOF_LOSS` sets
 the injected loss that is repaired.
 
@@ -1263,7 +1303,9 @@ Last on that server, the passes its hourly timer runs (#144, "Hourly Passes on R
 an upload that stopped mid-file and one that was never sent, both backdated with `psql`, lose
 their rows and files, and the file removed with `remove-attachment.sql`, on disk until then, is
 deleted while its row stays; a file on a live message and an unsent upload within the pending
-window, backdated too, stay.
+window, backdated too, stay. So do two files of reported messages, one deleted with its message and
+one removed by its sender (#316), until their 30 days are made to be over: the next pass deletes
+them.
 
 Then it starts a second server from a plain build, on a fresh database it creates and drops,
 with its own blob directory, 2 MiB per file, a 3 MiB quota and a 512 KiB/s pace
@@ -1430,7 +1472,7 @@ empty until the report's `check` is `verified` (see "Message Reports" in `client
 | `reports [open\|closed] [BEFORE_ID]` | Asks for a page of the reports this account handles, newest first; answered by `message_reports`. Refused locally for an account that handles none. |
 | `report-close REPORT_ID [NOTE...]` | Closes an open report. Answered by `message_report_changed`, or by a `protocol_error` (`Report not found`, also for one this account does not handle, `This report is already closed`). |
 | `report-delete REPORT_ID` | Deletes the reported room message, as `msg-delete … admin` does. The report must have been listed. |
-| `report-download REPORT_ID INDEX OUT...` | Saves a listed, verified report's file (INDEX from 0). Answered by `attachment_done` or `attachment_failed` with the result's `id`. |
+| `report-download REPORT_ID INDEX OUT...` | Saves a listed, verified report's file (INDEX from 0), also after its sender deleted the message, as long as `reports` lists it without `removed`. Answered by `attachment_done` or `attachment_failed` with the result's `id`. |
 
 `status` has `openReports`, the count the GUI's gear shows.
 
@@ -1446,8 +1488,11 @@ empty until the report's `check` is `verified` (see "Message Reports" in `client
 
 `dev/message-report-proof.sh` (`./dev.sh live --reports`, part of `--all`) drives it with six
 clients: C reports B's message in an encrypted room, and admin D, who is not in that room, reads it
-verified; B deletes it and D still reads it; a report with a file, which D saves until B deletes
-the message; an encrypted direct message, reported before and after an edit, where D reads both
+verified; B deletes it and D still reads it; a report with a file, in an encrypted room and in
+`#general`, which D saves also after B deleted the message, until D closes the report, while B, C
+and E are refused and B and C are told what they are told of a message nobody reported (#316; the
+file is looked for on the server's disk); the same with a file that admin A removes from their own
+reported message, which admin D saves in both rooms, only one of which D is in; an encrypted direct message, reported before and after an edit, where D reads both
 versions; E, with `manage-messages` in `#general` only, who hears of the report there and of no
 other, closes it with a note, gets neither a report about itself nor one about admin A, while A
 does not get the one about A; C with the same role as E, whose client asks again by itself and has
@@ -2306,8 +2351,10 @@ she opens the server's settings from the sidebar header (`click-id server-settin
 bob for herself in the Voice section and unmutes him again, and closes them; she clicks
 **+ New room**, types a name, clicks **Create**, and waits until the room is drawn;
 bob must receive `room_membership` and list the room. Then, on SDL's dummy audio driver, she
-clicks **Join voice**, waits for "Voice connected", mutes, opens Settings → Voice, and leaves
-again, while bob must see her join, mute and leave in `voice_participants`. Last come the
+clicks **Join voice**, waits for "Voice connected", mutes and unmutes, and chooses **No microphone
+(listen only)** in Settings → Voice (#320): the voice bar says so, and **Unmute** does nothing and
+says why. She chooses the system default again, which comes muted, unmutes, and leaves, while bob
+must see her join, each change of her mute, and leave in `voice_participants`. Last come the
 context menus: she right-clicks her `#general` message, clicks **Copy message**, right-clicks
 the empty composer, clicks **Paste** and sends it again (bob must receive it a second time);
 then bob posts in her new room, which she is not viewing, and once its unread badge is drawn
@@ -2514,7 +2561,7 @@ odin build client -out:haychat-client
 | Option | Meaning |
 | --- | --- |
 | `--seconds N` | How long to run, 1 to 600 (default 10) |
-| `--source SPEC` | `device[:NAME]` (default: the system default microphone), `tone:HZ[:AMP]`, `file:PATH` (raw F32LE mono 48 kHz), or `silence` |
+| `--source SPEC` | `device[:NAME]` (default: the system default microphone), `tone:HZ[:AMP]`, `file:PATH` (raw F32LE mono 48 kHz), `silence`, or `none` (no microphone: nothing is sent) |
 | `--sink SPEC` | `device[:NAME]` (default: the system default output), `file:PATH` (every speaker mixed, raw F32LE mono 48 kHz, silence included), or `null` |
 | `--loss PCT` | Drop this share of loopback frames (0 to 90) |
 | `--threshold DB` | Voice activity threshold in dBFS (default -45) |

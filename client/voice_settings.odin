@@ -10,6 +10,7 @@ package client
 import "base:runtime"
 import "core:math"
 import "core:strings"
+import "core:time"
 import "hotkey"
 import "opus"
 import SDL "vendor:sdl3"
@@ -32,6 +33,8 @@ VOICE_PTT_KEY_MAX_BYTES :: 64
 // The user's voice settings, validated. Strings borrow from wherever they were read.
 VoiceSettings :: struct {
 	inputDevice:      string, // "" is the system default
+	// No microphone at all (#320), whatever inputDevice says.
+	listenOnly:       bool,
 	outputDevice:     string, // "" is the system default
 	mode:             VoiceGateMode,
 	pttKey:           string,
@@ -125,6 +128,7 @@ voiceModeFromConfigValue :: proc(value: string) -> VoiceGateMode {
 Config_voiceSettings :: proc(config: Config) -> VoiceSettings {
 	settings := VOICE_DEFAULT_SETTINGS
 	settings.inputDevice = config.voice_input_device
+	settings.listenOnly = config.voice_listen_only.? or_else false
 	settings.outputDevice = config.voice_output_device
 	settings.mode = voiceModeFromConfigValue(config.voice_mode)
 	if len(config.voice_ptt_key) > 0 {
@@ -174,6 +178,10 @@ Config_setVoiceSettings :: proc(config: ^Config, settings: VoiceSettings) {
 	pttKey := strings.clone(valid.pttKey, context.temp_allocator)
 	voiceSetConfigString(&config.voice_input_device, inputDevice, "")
 	voiceSetConfigString(&config.voice_output_device, outputDevice, "")
+	config.voice_listen_only = nil
+	if valid.listenOnly {
+		config.voice_listen_only = true
+	}
 	mode := voiceModeConfigValue(valid.mode)
 	voiceSetConfigString(&config.voice_mode, mode, VOICE_MODE_VOICE_ACTIVITY)
 	voiceSetConfigString(&config.voice_ptt_key, pttKey, VOICE_DEFAULT_PTT_KEY)
@@ -219,6 +227,7 @@ voiceEngineConfigWithSettings :: proc(
 ) -> VoiceEngineConfig {
 	config := base
 	config.source.deviceName = settings.inputDevice
+	config.source.listenOnly = settings.listenOnly
 	config.sink.deviceName = settings.outputDevice
 	config.gateMode = settings.mode
 	config.vadThresholdDB = settings.vadThresholdDB
@@ -252,14 +261,16 @@ VoiceEngine_applySettings :: proc(engine: ^VoiceEngine, settings: VoiceSettings)
 }
 
 // Whether a settings change needs the engine reopened rather than applied in place: a new
-// input or output device, or (on Windows) a change of whether HayChat processes the
-// microphone itself, since SDL reads the raw stream hint (voiceSDLRawStream) only when it
-// opens a device.
+// input or output device, no microphone or one again, or (on Windows) a change of whether HayChat
+// processes the microphone itself, since SDL reads the raw stream hint (voiceSDLRawStream) only
+// when it opens a device.
 voiceSettingsNeedReopen :: proc(
 	previous, next: VoiceSettings,
 	os: runtime.Odin_OS_Type = ODIN_OS,
 ) -> bool {
-	if previous.inputDevice != next.inputDevice || previous.outputDevice != next.outputDevice {
+	if previous.inputDevice != next.inputDevice ||
+	   previous.listenOnly != next.listenOnly ||
+	   previous.outputDevice != next.outputDevice {
 		return true
 	}
 	previousRaw := voiceSDLRawStream(os, previous.noiseSuppression, previous.echoCancellation)
@@ -288,7 +299,7 @@ State_voiceUpdateTemplate :: proc(state: ^State, settings: VoiceSettings) {
 // persist is set; a slider being dragged passes false until it is released), updates the
 // template, and reapplies them to the joined engine and the microphone test. A new input or
 // output device (or on Windows a change of the raw stream, voiceSettingsNeedReopen) reopens
-// the engine; the session stays joined and the server is not told.
+// the engine; the session stays joined, and the server is told only of a mute that comes with it.
 State_applyVoiceSettings :: proc(state: ^State, settings: VoiceSettings, persist := true) {
 	// settings may borrow from the config fields that are about to be replaced.
 	next := voiceSettingsValidate(settings)
@@ -344,10 +355,13 @@ State_voicePushToTalkChanged :: proc(state: ^State, held: bool) {
 
 // ── Global push-to-talk (issue 45) ────────────────────────────────
 
-// Whether push-to-talk can matter now: voice is joining or joined, or the microphone test
-// runs. Only then is the global monitor armed, so it reads no key and (on Wayland) shows no
-// desktop dialog at any other time.
+// Whether push-to-talk can matter now: voice is joining or joined with a microphone to open, or
+// the microphone test runs. Only then is the global monitor armed, so it reads no key and (on
+// Wayland) shows no desktop dialog at any other time.
 State_voicePushToTalkInUse :: proc(state: ^State) -> bool {
+	if voiceSourceIsNone(state.voice.engineTemplate.source) {
+		return false
+	}
 	return(
 		state.voice.status == .Joining ||
 		state.voice.status == .Joined ||
@@ -497,13 +511,14 @@ State_setVoiceSettingsVisible :: proc(state: ^State, visible: bool) {
 
 // Starts the microphone test: the template's source and sink in loopback, so the user hears
 // themselves through Opus and sees the level against the threshold without joining a room.
-// Not while in voice, which already uses the microphone (the meter then shows that engine).
+// Not while in voice, which already uses the microphone (the meter then shows that engine), and
+// not for somebody who wants no microphone.
 State_startVoiceTest :: proc(state: ^State) -> bool {
 	panel := &state.voicePanel
 	if panel.testEngine != nil {
 		return true
 	}
-	if state.voice.engine != nil {
+	if state.voice.engine != nil || voiceSourceIsNone(state.voice.engineTemplate.source) {
 		return false
 	}
 	config := state.voice.engineTemplate
@@ -529,6 +544,7 @@ State_stopVoiceTest :: proc(state: ^State) {
 	}
 	VoiceEngine_destroy(panel.testEngine)
 	panel.testEngine = nil
+	state.voice.devices.reopenTest = false
 }
 
 // Keeps the test from running beside a voice session (the user may join, or re-join after a
@@ -656,45 +672,128 @@ voiceDeviceListed :: proc(names: []string, name: string) -> bool {
 }
 
 // The window got the focus while voice has no microphone: the user may come back from the system's
-// settings, where they let HayChat use it, and no device event tells of that. Returns whether
-// there is one now.
+// settings, where they let HayChat use it, and no device event tells of that. While the devices
+// have not settled that waits for State_voiceDevicesTick. Returns whether there is one now.
 State_voiceRetryMicrophone :: proc(state: ^State) -> bool {
+	watch := &state.voice.devices
 	engine := state.voice.engine
-	if engine == nil || !engine.microphoneMissing {
+	watch.retry = engine != nil && engine.microphoneMissing
+	if !watch.retry || !State_voiceDevicesMayOpen(state) {
 		return false
 	}
+	watch.retry = false
 	opens, went := VoiceEngine_microphoneOpens(engine)
 	state.voice.microphone.missing ||= went || !engine.microphonePending
 	if opens {
 		State_voiceRestartEngine(state, hotplug = true)
+	} else {
+		State_voiceSyncMuted(state)
 	}
 	return opens
 }
 
 // SDL reported an audio device added or removed: refresh the panel's lists, and reopen an
-// engine whose named device went away (it falls back to the system default) or came back.
+// engine whose named device went away (it falls back to the system default) or came back; on
+// PipeWire once the devices have settled (State_voiceDevicesTick).
 // Without a microphone the joined engine goes on playing (VoiceEngineConfig.captureOptional),
 // and takes the next one that is plugged in, muted unless it is the user's own
 // (voice_microphone.odin). The microphone test ends then, and says why.
 State_voiceAudioDevicesChanged :: proc(state: ^State) {
 	State_refreshVoiceDevices(state)
+	watch := &state.voice.devices
+	watch.changedAt = time.tick_now()
 	if state.voice.engine != nil {
-		State_voiceEngineDevicesChanged(state)
+		State_voiceMicrophoneNoteUsed(state)
+		reopen, went := voiceEngineNeedsReopen(state.voice.engine)
+		state.voice.microphone.missing ||= went
+		watch.reopen ||= reopen
 	}
 	if state.voicePanel.testEngine != nil {
-		if reopen, _ := voiceEngineNeedsReopen(state.voicePanel.testEngine); reopen {
-			State_stopVoiceTest(state)
-			State_startVoiceTest(state)
-		}
+		reopen, _ := voiceEngineNeedsReopen(state.voicePanel.testEngine)
+		watch.reopenTest ||= reopen
 	}
+	_ = State_voiceReopenSettled(state)
 }
 
+// Opens what the last device events left to be opened again, unless they are too recent. Returns
+// whether it did.
 @(private = "file")
-State_voiceEngineDevicesChanged :: proc(state: ^State) {
-	State_voiceMicrophoneNoteUsed(state)
-	reopen, went := voiceEngineNeedsReopen(state.voice.engine)
-	state.voice.microphone.missing ||= went
+State_voiceReopenSettled :: proc(state: ^State) -> bool {
+	watch := &state.voice.devices
+	if (!watch.reopen && !watch.reopenTest) || !State_voiceDevicesMayOpen(state) {
+		return false
+	}
+	reopen, reopenTest := watch.reopen, watch.reopenTest
+	watch.reopen, watch.reopenTest = false, false
 	if reopen {
 		State_voiceRestartEngine(state, hotplug = true)
 	}
+	if reopenTest && state.voicePanel.testEngine != nil {
+		State_stopVoiceTest(state)
+		State_startVoiceTest(state)
+	}
+	return true
+}
+
+// How long no device has to come or go before one is opened that the user did not just ask for.
+@(private = "file")
+State_voiceDevicesSettle :: proc(state: ^State) -> time.Duration {
+	devices := state.voice.engineTemplate.devices
+	devices = devices == nil ? &voiceSDLDevices : devices
+	return devices->settle()
+}
+
+// For the poll below this is all: the microphone it would replace is there and works.
+@(private = "file")
+State_voiceDevicesSettled :: proc(state: ^State) -> bool {
+	return time.tick_since(state.voice.devices.changedAt) >= State_voiceDevicesSettle(state)
+}
+
+// Whether what waits in State.voice.devices may open its device now: the devices have settled, or
+// it has waited for VOICE_DEVICES_WAITS_MAX. After that the next one waits anew. The time counts
+// from the first event that something waits for, not from earlier ones that changed nothing for
+// voice: else a device could be opened within milliseconds of the event that it goes with.
+@(private = "file")
+State_voiceDevicesMayOpen :: proc(state: ^State) -> bool {
+	watch := &state.voice.devices
+	if !State_voiceDevicesSettled(state) {
+		if watch.waitsSince == {} {
+			watch.waitsSince = time.tick_now()
+		}
+		longest := VOICE_DEVICES_WAITS_MAX * State_voiceDevicesSettle(state)
+		if time.tick_since(watch.waitsSince) < longest {
+			return false
+		}
+	}
+	watch.waitsSince = {}
+	return true
+}
+
+// On every pass of the client's loop: opens again what waited for the devices to settle, and
+// follows the system to another default microphone where SDL does not. Returns whether the window
+// has to be drawn again.
+State_voiceDevicesTick :: proc(state: ^State) -> bool {
+	changed := State_voiceReopenSettled(state)
+	watch := &state.voice.devices
+	if watch.retry {
+		// Once it has looked, the reason why there is none may be another one.
+		changed = State_voiceRetryMicrophone(state) || !watch.retry || changed
+	}
+	if !watch.reopen && !watch.reopenTest && !watch.retry {
+		// Also what waited for an engine that is closed by now.
+		watch.waitsSince = {}
+	}
+	engine := State_voiceMeterEngine(state)
+	if engine != nil &&
+	   engine.captureByName &&
+	   time.tick_since(watch.askedAt) >= VOICE_DEFAULT_INPUT_POLL &&
+	   State_voiceDevicesSettled(state) {
+		watch.askedAt = time.tick_now()
+		if voiceEngineDefaultMoved(engine) {
+			watch.reopen = engine == state.voice.engine
+			watch.reopenTest = !watch.reopen
+			changed = State_voiceReopenSettled(state) || changed
+		}
+	}
+	return State_voiceMicrophoneTick(state) || changed
 }

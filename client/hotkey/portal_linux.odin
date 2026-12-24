@@ -8,8 +8,14 @@ package hotkey
 // sends Activated and Deactivated signals for press and release. The session lives as long
 // as the monitor, so the dialog appears once per run at most; the desktop remembers the
 // choice for the app ID. Disarming only makes the monitor ignore the signals.
+//
+// No bus and no portal can hold the thread: every wait ends within dbusload.DBUS_STEP once the
+// monitor stops (#368). Until then it waits as long as they take, so a desktop that answers late,
+// as one can that has just started, still gives push-to-talk its shortcut; meanwhile the status
+// says that there is no answer.
 
 import "core:sync"
+import "core:time"
 
 @(private)
 PORTAL_BUS_NAME :: "org.freedesktop.portal.Desktop"
@@ -25,32 +31,56 @@ PORTAL_SESSION :: "org.freedesktop.portal.Session"
 PORTAL_REGISTRY :: "org.freedesktop.host.portal.Registry"
 @(private)
 DBUS_PROPERTIES :: "org.freedesktop.DBus.Properties"
-@(private)
-DBUS_LOCAL :: "org.freedesktop.DBus.Local"
 // The same ID as SDL_SetAppMetadata in app.odin; the desktop keys the shortcut by it.
 PORTAL_APP_ID :: "chat.haychat.client"
 PORTAL_SHORTCUT_ID :: "push-to-talk"
 PORTAL_SHORTCUT_DESCRIPTION :: "HayChat push-to-talk"
-@(private)
-PORTAL_CALL_TIMEOUT_MS :: 10_000
+// How long the desktop may take before the status says that it does not answer.
+PORTAL_PATIENCE :: 10 * time.Second
 // How long one pass of the signal loop waits for the bus before it checks the owner's flags.
 @(private)
-PORTAL_PUMP_WAIT_MS :: 100
+PORTAL_PUMP_WAIT :: 100 * time.Millisecond
 
 @(private)
 PortalClient :: struct {
-	dbus:          DBusSymbols,
-	connection:    ^DBusConnection,
+	bus:           DBusClient,
+	monitor:       ^Monitor,
+	// What the status says that is being done, and whether it says instead that the desktop does
+	// not answer.
+	step:          string,
+	slow:          bool,
 	version:       u32,
 	sessionBuffer: [REPORT_TEXT_BYTES]u8,
 	sessionLength: int,
 	tokenCounter:  int,
-	disconnected:  bool,
 }
 
 @(private)
 PortalClient_session :: proc(client: ^PortalClient) -> string {
 	return string(client.sessionBuffer[:client.sessionLength])
+}
+
+@(private)
+portalStep :: proc(client: ^PortalClient, step: string) {
+	client.step = step
+	setStatus(client.monitor, .Starting, "%s", step)
+}
+
+// DBusClient.slow: an answer takes long. The wait goes on.
+@(private)
+portalIsSlow :: proc(data: rawptr) {
+	client := (^PortalClient)(data)
+	client.slow = true
+	setStatus(client.monitor, .Unavailable, "the desktop has not answered yet")
+}
+
+// After every wait: back to the step when the answer came after all.
+@(private)
+portalWaited :: proc(client: ^PortalClient, answered: bool) {
+	if client.slow && answered {
+		portalStep(client, client.step)
+	}
+	client.slow = false
 }
 
 @(private)
@@ -62,17 +92,26 @@ portalRun :: proc(monitor: ^Monitor) {
 	if isStopping(monitor) {
 		return
 	}
-	client: PortalClient
+	client := PortalClient {
+		monitor = monitor,
+	}
+	client.bus.cancel = &monitor.stopping
+	client.bus.slow = portalIsSlow
+	client.bus.slowData = &client
+	client.bus.slowAfter = monitor.options.patience
+	if client.bus.slowAfter <= 0 {
+		client.bus.slowAfter = PORTAL_PATIENCE
+	}
 	defer portalClose(&client)
 	message: [REPORT_TEXT_BYTES]u8
-	setStatus(monitor, .Starting, "connecting to the desktop portal")
+	portalStep(&client, "connecting to the desktop portal")
 	length, ok := portalConnect(&client, monitor, message[:])
 	if ok {
-		setStatus(monitor, .Starting, "starting a shortcut session")
+		portalStep(&client, "starting a shortcut session")
 		length, ok = portalCreateSession(&client, monitor, message[:])
 	}
 	if ok {
-		setStatus(monitor, .Starting, "waiting for the desktop to accept the shortcut")
+		portalStep(&client, "waiting for the desktop to accept the shortcut")
 		length, ok = portalBindShortcut(&client, monitor, message[:])
 	}
 	if !ok {
@@ -85,7 +124,7 @@ portalRun :: proc(monitor: ^Monitor) {
 		return
 	}
 	setStatus(monitor, .Active)
-	for !isStopping(monitor) && !client.disconnected {
+	for !isStopping(monitor) && !client.bus.disconnected {
 		if !isArmed(monitor) {
 			setHeld(monitor, false)
 		}
@@ -95,7 +134,7 @@ portalRun :: proc(monitor: ^Monitor) {
 		_ = portalPump(&client, monitor, "")
 	}
 	setHeld(monitor, false)
-	if client.disconnected && !isStopping(monitor) {
+	if client.bus.disconnected && !isStopping(monitor) {
 		setStatus(monitor, .Unavailable, "the desktop portal connection closed")
 		for !isStopping(monitor) {
 			waitForOwner(monitor, IDLE_WAIT)
@@ -105,34 +144,16 @@ portalRun :: proc(monitor: ^Monitor) {
 
 @(private)
 portalConnect :: proc(client: ^PortalClient, monitor: ^Monitor, message: []u8) -> (int, bool) {
-	if length, ok := dbusLoad(&client.dbus, message); !ok {
+	length, connected := DBusClient_open(&client.bus, monitor.options.busAddress, 0, message)
+	portalWaited(client, connected)
+	if !connected {
 		return length, false
 	}
-	dbus := &client.dbus
-	error: DBusError
-	dbus.error_init(&error)
-	defer dbus.error_free(&error)
-	if len(monitor.options.busAddress) > 0 {
-		address: [REPORT_TEXT_BYTES]u8
-		client.connection = dbus.connection_open_private(
-			cstringIn(address[:], monitor.options.busAddress),
-			&error,
-		)
-		if client.connection != nil && !dbus.bus_register(client.connection, &error) {
-			dbus.connection_close(client.connection)
-			dbus.connection_unref(client.connection)
-			client.connection = nil
-		}
-	} else {
-		client.connection = dbus.bus_get_private(DBUS_BUS_SESSION, &error)
-	}
-	if client.connection == nil {
-		return len(bprint(message, "no session bus (%s)", string(error.message))), false
-	}
-	dbus.connection_set_exit_on_disconnect(client.connection, false)
+	dbus := &client.bus.symbols
 
 	// A host (unsandboxed) app tells the portal its app ID first, so the desktop can name it
-	// and remember the shortcut. Portals older than 1.19 lack the registry; that is fine.
+	// and remember the shortcut. Portals older than 1.19 lack the registry; that is fine, and so
+	// is no answer: what follows reaches the portal after it.
 	if register := dbus.message_new_method_call(
 		PORTAL_BUS_NAME,
 		PORTAL_OBJECT_PATH,
@@ -144,7 +165,7 @@ portalConnect :: proc(client: ^PortalClient, monitor: ^Monitor, message: []u8) -
 		DBusWriter_open(&writer, .Array, "{sv}")
 		DBusWriter_close(&writer)
 		if writer.ok {
-			reply := portalCall(client, register, nil)
+			reply := portalCall(client, register, nil, PORTAL_PATIENCE)
 			if reply != nil {
 				dbus.message_unref(reply)
 			}
@@ -161,22 +182,17 @@ portalConnect :: proc(client: ^PortalClient, monitor: ^Monitor, message: []u8) -
 	}
 	client.version = version
 
-	matchError: DBusError
-	dbus.error_init(&matchError)
-	defer dbus.error_free(&matchError)
-	dbus.bus_add_match(
-		client.connection,
+	RULES :: [?]string {
 		"type='signal',interface='" + PORTAL_REQUEST + "',member='Response'",
-		&matchError,
-	)
-	dbus.bus_add_match(
-		client.connection,
 		"type='signal',interface='" + PORTAL_SHORTCUTS + "'",
-		&matchError,
-	)
-	if dbus.error_is_set(&matchError) {
-		return len(bprint(message, "cannot watch the portal (%s)", string(matchError.message))),
-			false
+	}
+	for rule in RULES {
+		watched := DBusClient_addMatch(&client.bus, rule, 0, reason[:])
+		portalWaited(client, watched)
+		if !watched {
+			text := string(reason[:cstringLength(reason[:])])
+			return len(bprint(message, "cannot watch the portal (%s)", text)), false
+		}
 	}
 	return 0, true
 }
@@ -185,7 +201,7 @@ portalConnect :: proc(client: ^PortalClient, monitor: ^Monitor, message: []u8) -
 // in message when the interface is missing.
 @(private)
 portalVersion :: proc(client: ^PortalClient, message: []u8) -> (u32, bool) {
-	dbus := &client.dbus
+	dbus := &client.bus.symbols
 	get := dbus.message_new_method_call(PORTAL_BUS_NAME, PORTAL_OBJECT_PATH, DBUS_PROPERTIES, "Get")
 	if get == nil {
 		_ = cstringIn(message, "out of memory")
@@ -217,28 +233,17 @@ portalVersion :: proc(client: ^PortalClient, message: []u8) -> (u32, bool) {
 	return version, ok
 }
 
-// Sends a method call and waits for its reply (owned by the caller). On an error the
-// D-Bus message goes NUL-terminated into errorText when it is given.
+// Sends a method call and waits for its reply (owned by the caller), without a limit unless one is
+// given. On an error the D-Bus message goes NUL-terminated into errorText when it is given.
 @(private)
 portalCall :: proc(
 	client: ^PortalClient,
 	call: ^DBusMessage,
 	errorText: []u8,
+	limit := time.Duration(0),
 ) -> ^DBusMessage {
-	dbus := &client.dbus
-	error: DBusError
-	dbus.error_init(&error)
-	defer dbus.error_free(&error)
-	reply := dbus.connection_send_with_reply_and_block(
-		client.connection,
-		call,
-		PORTAL_CALL_TIMEOUT_MS,
-		&error,
-	)
-	if reply == nil && errorText != nil {
-		text := string(error.message) if dbus.error_is_set(&error) else "no reply"
-		_ = cstringIn(errorText, text)
-	}
+	reply := DBusClient_call(&client.bus, call, limit, errorText)
+	portalWaited(client, reply != nil)
 	return reply
 }
 
@@ -256,10 +261,10 @@ portalReadRequestPath :: proc(
 	buffer: []u8,
 ) -> (string, bool) {
 	args: DBusMessageIter
-	if !client.dbus.message_iter_init(reply, &args) {
+	if !client.bus.symbols.message_iter_init(reply, &args) {
 		return "", false
 	}
-	path, ok := dbusReadString(&client.dbus, &args)
+	path, ok := dbusReadString(&client.bus.symbols, &args)
 	if !ok {
 		return "", false
 	}
@@ -272,7 +277,7 @@ portalCreateSession :: proc(
 	monitor: ^Monitor,
 	message: []u8,
 ) -> (int, bool) {
-	dbus := &client.dbus
+	dbus := &client.bus.symbols
 	call := dbus.message_new_method_call(
 		PORTAL_BUS_NAME,
 		PORTAL_OBJECT_PATH,
@@ -317,7 +322,7 @@ portalBindShortcut :: proc(
 	monitor: ^Monitor,
 	message: []u8,
 ) -> (int, bool) {
-	dbus := &client.dbus
+	dbus := &client.bus.symbols
 	call := dbus.message_new_method_call(
 		PORTAL_BUS_NAME,
 		PORTAL_OBJECT_PATH,
@@ -378,7 +383,7 @@ portalRequest :: proc(
 	length: int,
 	ok: bool,
 ) {
-	dbus := &client.dbus
+	dbus := &client.bus.symbols
 	errorText: [REPORT_TEXT_BYTES]u8
 	reply := portalCall(client, call, errorText[:])
 	if reply == nil {
@@ -415,15 +420,15 @@ portalResponseResults :: proc(
 	response: ^DBusMessage,
 	results: ^DBusMessageIter,
 ) {
-	if client.dbus.message_iter_init(response, results) {
-		_ = client.dbus.message_iter_next(results)
+	if client.bus.symbols.message_iter_init(response, results) {
+		_ = client.bus.symbols.message_iter_next(results)
 	}
 }
 
 // Takes the trigger description of our shortcut from an a(sa{sv}) list.
 @(private)
 portalApplyShortcuts :: proc(client: ^PortalClient, monitor: ^Monitor, list: ^DBusMessageIter) {
-	dbus := &client.dbus
+	dbus := &client.bus.symbols
 	if dbus.message_iter_get_arg_type(list) != .Array {
 		return
 	}
@@ -455,7 +460,7 @@ portalConfigure :: proc(client: ^PortalClient) {
 	if client.version < 2 {
 		return
 	}
-	dbus := &client.dbus
+	dbus := &client.bus.symbols
 	call := dbus.message_new_method_call(
 		PORTAL_BUS_NAME,
 		PORTAL_OBJECT_PATH,
@@ -473,34 +478,23 @@ portalConfigure :: proc(client: ^PortalClient) {
 	DBusWriter_close(&writer)
 	if writer.ok {
 		// The dialog may stay open for a long time, so the reply is not awaited.
-		_ = dbus.connection_send(client.connection, call, nil)
-		dbus.connection_flush(client.connection)
+		_ = DBusClient_send(&client.bus, call)
 	}
 }
 
-// Reads the bus for up to PORTAL_PUMP_WAIT_MS and handles every queued message: shortcut
-// signals of our session, and the disconnect. With waitPath set it keeps going (while the
-// monitor is not stopped) until the Response signal on that path arrives and returns it.
+// Waits up to PORTAL_PUMP_WAIT for the bus and handles every message that is there: shortcut
+// signals of our session. With waitPath set it keeps going (while the monitor is not stopped and
+// the bus is there) until the Response signal on that path arrives and returns it.
 @(private)
 portalPump :: proc(
 	client: ^PortalClient,
 	monitor: ^Monitor,
 	waitPath: string,
 ) -> ^DBusMessage {
-	dbus := &client.dbus
-	for {
-		if isStopping(monitor) || client.disconnected {
-			return nil
-		}
-		if !dbus.connection_read_write(client.connection, PORTAL_PUMP_WAIT_MS) {
-			client.disconnected = true
-			return nil
-		}
-		for {
-			message := dbus.connection_pop_message(client.connection)
-			if message == nil {
-				break
-			}
+	dbus := &client.bus.symbols
+	for !isStopping(monitor) && !client.bus.disconnected {
+		message := DBusClient_next(&client.bus, PORTAL_PUMP_WAIT)
+		for message != nil {
 			if len(waitPath) > 0 &&
 			   dbusMessageIs(dbus, message, DBUS_MESSAGE_TYPE_SIGNAL, PORTAL_REQUEST, "Response") &&
 			   string(dbus.message_get_path(message)) == waitPath {
@@ -508,20 +502,18 @@ portalPump :: proc(
 			}
 			portalHandleMessage(client, monitor, message)
 			dbus.message_unref(message)
+			message = DBusClient_queued(&client.bus)
 		}
 		if len(waitPath) == 0 {
-			return nil
+			break
 		}
 	}
+	return nil
 }
 
 @(private)
 portalHandleMessage :: proc(client: ^PortalClient, monitor: ^Monitor, message: ^DBusMessage) {
-	dbus := &client.dbus
-	if dbusMessageIs(dbus, message, DBUS_MESSAGE_TYPE_SIGNAL, DBUS_LOCAL, "Disconnected") {
-		client.disconnected = true
-		return
-	}
+	dbus := &client.bus.symbols
 	if dbus.message_get_type(message) != DBUS_MESSAGE_TYPE_SIGNAL ||
 	   string(dbus.message_get_interface(message)) != PORTAL_SHORTCUTS ||
 	   client.sessionLength == 0 {
@@ -550,21 +542,16 @@ portalHandleMessage :: proc(client: ^PortalClient, monitor: ^Monitor, message: ^
 
 @(private)
 portalClose :: proc(client: ^PortalClient) {
-	dbus := &client.dbus
-	if client.connection != nil {
-		if client.sessionLength > 0 && !client.disconnected {
-			buffer: [REPORT_TEXT_BYTES]u8
-			path := cstringIn(buffer[:], PortalClient_session(client))
-			close := dbus.message_new_method_call(PORTAL_BUS_NAME, path, PORTAL_SESSION, "Close")
-			if close != nil {
-				_ = dbus.connection_send(client.connection, close, nil)
-				dbus.connection_flush(client.connection)
-				dbus.message_unref(close)
-			}
+	dbus := &client.bus.symbols
+	if client.sessionLength > 0 && !client.bus.disconnected {
+		buffer: [REPORT_TEXT_BYTES]u8
+		path := cstringIn(buffer[:], PortalClient_session(client))
+		close := dbus.message_new_method_call(PORTAL_BUS_NAME, path, PORTAL_SESSION, "Close")
+		if close != nil {
+			_ = DBusClient_send(&client.bus, close)
+			dbus.message_unref(close)
 		}
-		dbus.connection_close(client.connection)
-		dbus.connection_unref(client.connection)
 	}
-	dbusUnload(dbus)
+	DBusClient_close(&client.bus)
 	client^ = {}
 }

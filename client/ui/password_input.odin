@@ -57,7 +57,7 @@ passwordInput :: proc(
 	own :: proc(ctx: ^Context, id: ID, buf: []u8) {
 		if ctx.editOwner != id {
 			ctx.editOwner = id
-			ctx.edit = TextEditState{len(buf), len(buf)}
+			ctx.edit = TextEditState_at(len(buf))
 		}
 	}
 	focused := hasFocus(ctx, id)

@@ -14,6 +14,8 @@ set -euo pipefail
 #                   tone in B's file, and the counters must show nothing lost on loopback:
 #                   A sent at least 95 % of the frames its time in voice calls for, B received
 #                   at least 95 % of what A sent, and FEC plus PLC stayed under 2 % of that.
+#                   B has no microphone (`voice-source none`, #320): A must see it muted, it
+#                   sends nothing with an open gate, and it cannot unmute.
 #   1b. noise suppression (#170, #171): N sends tone bursts over white noise (voice-check
 #                   --write-noisy-tone: 440 Hz at 0.5 amplitude, 1.5 s on and 1 s off, over
 #                   -34 dBFS of noise) from a file with an open gate, with `voice-noise off`,
@@ -51,6 +53,18 @@ set -euo pipefail
 #                   than 2 frames in a row inside the spurt as neither decoded nor rebuilt by
 #                   FEC (maxGapRun); and F received at least 95 % of what E sent and the hook
 #                   did not drop.
+#   3b. delay given back (#345): I (SDL's playback device on the disk driver) and K (file sink)
+#                   hear J's open microphone. J sends tone bursts for words (0.8 s, and 0.8 s of
+#                   noise at -50 dBFS between them). I and K are the faults build: what arrives
+#                   within 100 ms (K: 140 ms) comes at its end, once, so the jitter buffer waits
+#                   for it, and the period of 50 s after which a frame of delay may be given back
+#                   takes 2 s (HAYCHAT_TEST_VOICE_STALL_MS and HAYCHAT_TEST_VOICE_PERIOD). Both
+#                   must have given back (givenBack; one of them three times) and lost nothing. K's
+#                   delay (playoutDelayMS over a stretch before the stall, after it and at the
+#                   end) must move by 20 ms for each frame waited for (held) and given back, and
+#                   by what a busy machine skipped (playoutSkippedMS, J's captureDropped), and
+#                   must not end below what the jitter buffer needs (depth). voice-check must find
+#                   every burst whole (--bursts) and the noise between them as before.
 #   4. one session per user (protocol 13): G and H share one identity key (H's profile is a
 #                   copy of G's) but have different device IDs (the copy's `device_id` is
 #                   changed in its config.json). G joins room 1, then H joins room 1: G must get
@@ -71,8 +85,9 @@ set -euo pipefail
 # dev/live-proof.sh --voice runs it against its throwaway server (and --all, so CI does too).
 # HAYCHAT_VOICE_PROOF_SECONDS sets how long A talks while both are joined (default 4), and
 # HAYCHAT_VOICE_PROOF_FAULT_SECONDS how long E talks (default 8, so 5 % is about 20 frames).
-# HAYCHAT_VOICE_PROOF_FAULTS=0 skips the faults stage; HAYCHAT_TEST_VOICE_SEED changes its
-# loss pattern (default 1). HAYCHAT_VOICE_PROOF_NOISE=0 skips the noise suppression stage, and
+# HAYCHAT_VOICE_PROOF_FAULTS=0 skips the faults stage and the one after it (delay given back);
+# HAYCHAT_TEST_VOICE_SEED changes the faults stage's loss pattern (default 1).
+# HAYCHAT_VOICE_PROOF_NOISE=0 skips the noise suppression stage, and
 # HAYCHAT_VOICE_PROOF_NOISE_SECONDS sets how long N talks in it (default 6, over two bursts).
 # HAYCHAT_VOICE_PROOF_ECHO=0 skips the echo cancellation stage, and
 # HAYCHAT_VOICE_PROOF_ECHO_SECONDS sets how long Y talks in each of its rounds (default 8; the
@@ -282,6 +297,56 @@ check_fault_counters() {
 		"(max $(json_number "$listener_stats" playoutDelayMaxMS) ms)"
 }
 
+# delay_counters LISTENER SENDER: everything that has moved the listener's delay so far, in
+# delay_moves, and what it adds up to in milliseconds, in delay_moved: a frame that was waited for
+# adds 20 ms and one given back takes them away. On a machine that is too busy, a sink that skipped
+# time adds it, and a sender that did takes it away: its frames come that much later (sent_later).
+# The listener's voice-stats are in delay_stats.
+delay_counters() {
+	local held given_back skipped
+	expect_ok "$2" voice-stats
+	sent_later=$(json_number "$last_result" captureDropped)
+	expect_ok "$1" voice-stats
+	delay_stats=$last_result
+	held=$(json_number "$delay_stats" held)
+	given_back=$(json_number "$delay_stats" givenBack)
+	skipped=$(json_number "$delay_stats" playoutSkippedMS)
+	delay_moves="$held $given_back $skipped $sent_later $(json_number "$delay_stats" faultDelayed)"
+	delay_moved=$(awk -v frames="$((held - given_back - sent_later))" -v skipped="$skipped" \
+		'BEGIN { printf "%.1f", 20 * frames + skipped }')
+}
+
+# mean_delay_over LISTENER SENDER SECONDS: how long the frames that the listener plays in the next
+# SECONDS wait between arriving and being decoded, in mean_delay. Measured again when something
+# moved the delay meanwhile.
+mean_delay_over() {
+	local moves frames total attempt
+	for attempt in 1 2 3 4 5 6; do
+		delay_counters "$1" "$2"
+		moves=$delay_moves
+		frames=$(json_number "$delay_stats" playoutDelayFrames)
+		total=$(json_number "$delay_stats" playoutDelayTotalMS)
+		sleep "$3"
+		delay_counters "$1" "$2"
+		[[ "$delay_moves" != "$moves" ]] || break
+		((attempt < 6)) || fail "[delay] $1's delay never kept still for $3 s: $delay_stats"
+	done
+	mean_delay=$(awk -v frames="$(json_number "$delay_stats" playoutDelayFrames)" \
+		-v total="$(json_number "$delay_stats" playoutDelayTotalMS)" \
+		-v frames0="$frames" -v total0="$total" \
+		'BEGIN { if (frames > frames0) printf "%.1f", (total - total0) / (frames - frames0) }')
+	[[ -n "$mean_delay" ]] || fail "$1 played nothing for $3 s: $delay_stats"
+}
+
+# check_given_back STATS: the stall held frames back, and the listener gave at least one frame of
+# delay back and lost none.
+check_given_back() {
+	(($(json_number "$1" faultDelayed) >= 1)) || fail "[delay] nothing was stalled: $1"
+	(($(json_number "$1" givenBack) >= 1)) || fail "[delay] expected frames given back: $1"
+	(($(json_number "$1" lost) == 0 && $(json_number "$1" late) == 0)) ||
+		fail "[delay] a frame was lost: $1"
+}
+
 cd "$repo_dir"
 echo "==> [voice] building the client and dev/tools/voice-check"
 odin build client -out:"$client_bin"
@@ -292,11 +357,13 @@ deploy/build-linux-webrtc-apm.sh "$work_dir"
 if [[ "$run_faults" == 1 ]]; then
 	odin build client -define:HAYCHAT_TEST_FAULTS=true -out:"$faults_client_bin"
 	# The hook must be absent from the normal build: its environment names are not in it.
-	if grep -q HAYCHAT_TEST_VOICE_LOSS "$plain_client_bin"; then
+	if grep -q HAYCHAT_TEST_VOICE_ "$plain_client_bin"; then
 		fail "the normal client build contains the voice fault hook"
 	fi
-	grep -q HAYCHAT_TEST_VOICE_LOSS "$faults_client_bin" ||
-		fail "the HAYCHAT_TEST_FAULTS build lacks the voice fault hook"
+	for name in LOSS STALL_MS PERIOD; do
+		grep -q "HAYCHAT_TEST_VOICE_$name" "$faults_client_bin" ||
+			fail "the HAYCHAT_TEST_FAULTS build lacks HAYCHAT_TEST_VOICE_$name"
+	done
 fi
 min_tone_seconds=$((talk_seconds - 1))
 
@@ -311,7 +378,16 @@ sink_file="$work_dir/b.f32"
 expect_ok a voice-source "tone:$tone_hz:$tone_amplitude"
 expect_ok a voice-gate open
 expect_ok b voice-sink "file:$sink_file"
+expect_ok b voice-source none
+expect_ok b voice-gate open
 talk a b "$user_a" "$user_b"
+listens_only="${participants_acked}.*\"userID\":$user_b,\"nickname\":\"[^\"]*\",\"muted\":true,"
+expect_event a "$listens_only" 0 "never saw B, who has no microphone, muted"
+[[ "$listener_stats" == *'"sent":0,'* ]] || fail "[file] B sent something without a microphone"
+unmuted=$(client_command b voice-mute off) || fail "[file] no answer to voice-mute off"
+[[ "$unmuted" == '{"ok":false,'*'You cannot unmute'* ]] ||
+	fail "[file] B could unmute without a microphone: $unmuted"
+echo "    b< $unmuted"
 expect_ok b voice-flush
 flushed_bytes=$(json_number "$last_result" bytes)
 ((flushed_bytes > 0)) || fail "[file] voice-flush reported an empty file"
@@ -558,6 +634,108 @@ if [[ "$run_faults" == 1 ]]; then
 	stop_client e
 	stop_client f
 	echo "==> [voice] faults passed"
+
+	echo "==> [voice] delay given back: I (device) and K (file) hear J's open microphone, which" \
+		"stalls once"
+	words_file="$work_dir/words.f32"
+	device_file="$work_dir/heard-device.f32"
+	file_file="$work_dir/heard-file.f32"
+	# The stall, 3 s after the first frame, is in a pause: concealing it would fade a word out. The
+	# periods of 2 s that follow end in words too. In step with them (0.8 and 1.2 s) every frame
+	# would go in a pause by itself, and a client that takes one from a word would pass.
+	"$check_bin" --write-noisy-tone "$words_file" --freq "$tone_hz" --seconds 60 \
+		--amplitude "$tone_amplitude" --noise-db -50 --burst 0.8 --gap 0.8 >/dev/null
+	client_bin=$faults_client_bin
+	export HAYCHAT_TEST_VOICE_PERIOD=100
+	HAYCHAT_TEST_VOICE_STALL_MS=140 start_client k "voice-k-$run_tag"
+	# SDL's disk driver sleeps whole milliseconds for each buffer: 21 for the usual 1024 samples
+	# (21.3 ms), so it plays a little too fast and takes the delay back by itself. 960 are 20 ms.
+	# It never makes up for a sleep that took longer, so it plays 1 to 3 % too slowly, and I's delay
+	# grows by 10 to 30 ms a second: I may have enough for the stall and wait for no frame.
+	export SDL_AUDIO_DRIVER=disk SDL_AUDIO_DISK_OUTPUT_FILE="$device_file"
+	export SDL_AUDIO_DEVICE_SAMPLE_FRAMES=960
+	HAYCHAT_TEST_VOICE_STALL_MS=100 start_client i "voice-i-$run_tag"
+	unset HAYCHAT_TEST_VOICE_PERIOD SDL_AUDIO_DRIVER SDL_AUDIO_DISK_OUTPUT_FILE
+	unset SDL_AUDIO_DEVICE_SAMPLE_FRAMES
+	client_bin=$plain_client_bin
+	start_client j "voice-j-$run_tag"
+	expect_connected i
+	expect_connected k
+	expect_connected j
+	user_j=$(connected_user_id j)
+	expect_ok i voice-sink device
+	expect_ok k voice-sink "file:$file_file"
+	expect_ok j voice-source "file:$words_file"
+	expect_ok j voice-gate open
+	join_voice i
+	join_voice k
+	start=$(wc -l <"$work_dir/k.out")
+	join_voice j
+	expect_event k "${speaking_prefix}\"userID\":$user_j,\"speaking\":true,\"self\":false\\}$" \
+		"$start" "never heard j speaking"
+	# The stall comes 3 s after J's first frame, and its period does not count: the delay was
+	# needed in it. After each later one a frame may go, in the next pause, so one every 3.2 s. K
+	# has 120 to 160 ms after the stall and gives back two to four frames in 13 s: the rest it
+	# needs. A client that goes on has given six by the time the delay at the end is measured.
+	mean_delay_over k j 1.5
+	delay_before=$mean_delay
+	moved_before=$delay_moved
+	sleep 2.5
+	mean_delay_over k j 1
+	delay_stalled=$mean_delay
+	moved_stalled=$delay_moved
+	sleep 16.5
+	mean_delay_over k j 1.5
+	delay_after=$mean_delay
+	moved_after=$delay_moved
+	expect_ok i voice-stats
+	device_stats=$last_result
+	expect_ok k voice-flush
+	expect_ok i voice-leave
+	expect_ok k voice-leave
+	expect_ok j voice-leave
+	echo "    [delay] $delay_before ms before the stall, $delay_stalled ms after it," \
+		"$delay_after ms at the end (counted: $moved_before, $moved_stalled and $moved_after ms);" \
+		"$(json_number "$delay_stats" held) frames waited for," \
+		"$(json_number "$delay_stats" givenBack) given back, on the device" \
+		"$(json_number "$device_stats" held) and $(json_number "$device_stats" givenBack)"
+	check_given_back "$delay_stats"
+	check_given_back "$device_stats"
+	# A client that does not wait for a pause takes a frame from a word for certain only when it
+	# gives three, so one of the two recordings has to have that many. K has only two when a busy
+	# machine makes it need the third, but I's delay grows by itself.
+	given_most=$(json_number "$delay_stats" givenBack)
+	given_device=$(json_number "$device_stats" givenBack)
+	((given_most >= given_device)) || given_most=$given_device
+	((given_most >= 3)) || fail "[delay] neither gave three frames back: $delay_stats $device_stats"
+	# Only the file sink plays by the engine's own clock, so only there the delay moves by what is
+	# counted and nothing else.
+	awk -v before="$delay_before" -v stalled="$delay_stalled" -v after="$delay_after" \
+		-v moved_before="$moved_before" -v moved_stalled="$moved_stalled" \
+		-v moved_after="$moved_after" 'BEGIN {
+			grown = (stalled - before) - (moved_stalled - moved_before)
+			fallen = (after - stalled) - (moved_after - moved_stalled)
+			exit !(grown > -10 && grown < 10 && fallen > -10 && fallen < 10)
+		}' || fail "[delay] the delay did not move by 20 ms for each frame waited for or given back"
+	# A frame may go only while each one has 20 ms more than the buffer's depth asks for, so that
+	# much always stays, unless J's frames come later. A client that gives back more has to wait
+	# for frames again, but not until several seconds after this: its delay shows it, held does not.
+	delay_needed=$((20 * $(json_number "$delay_stats" depth)))
+	awk -v after="$delay_after" -v needed="$delay_needed" -v later="$sent_later" \
+		'BEGIN { exit !(after + 20 * later > needed - 10) }' ||
+		fail "[delay] $delay_after ms at the end: more was given back than the $delay_needed ms" \
+			"that the jitter buffer needs"
+	for heard in "$device_file 2" "$file_file 1"; do
+		read -r heard_file heard_channels <<<"$heard"
+		"$check_bin" "$heard_file" --channels "$heard_channels" --freq "$tone_hz" \
+			--tolerance 5 --min-seconds 0.7 --amplitude "$tone_amplitude" \
+			--bursts 5 --burst 0.8 --min-floor -60 --max-floor -50 ||
+			fail "[delay] voice-check rejected what was heard ($heard_file)"
+	done
+	stop_client i
+	stop_client k
+	stop_client j
+	echo "==> [voice] delay given back passed"
 fi
 
 echo "==> [voice] one session per user: G and H, one identity, two device IDs"

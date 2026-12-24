@@ -103,6 +103,7 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	// This computer's devices. Another one has others, perhaps with the same name, and the names
 	// tell what hardware somebody has.
 	"voice_input_device",
+	"voice_listen_only",
 	"voice_output_device",
 	"video_camera_device",
 	// Which installed HayChat opens haychat:// links on this computer.

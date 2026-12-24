@@ -16,6 +16,9 @@ package client
 // and the system default follows the system to another one. For a chosen one that goes the default
 // stands in at once, but muted if it is not the one used last: whoever chose a microphone wants to
 // be heard with that one.
+//
+// Whoever joined while there was none, or chose to have none (listen only), has not been heard in
+// this voice session, so the next one is taken muted whichever it is, their own too (#320).
 
 import "core:strings"
 import "core:time"
@@ -24,6 +27,9 @@ VoiceMicrophone :: struct {
 	used:    string, // Owned. The one used last, by name; "" before the first
 	listed:  [dynamic]string, // Owned. Those that the engine before this one saw last
 	missing: bool, // Voice was without one since the last one was used
+	silent:  bool, // The user joined without one or chose to have none, and none came since
+	opened:  bool, // An engine has run since the user joined
+	stoodIn: bool, // The engine before this one had the default in place of the chosen one
 	found:   string, // Owned. The other one that was taken muted, while the voice bar names it
 }
 
@@ -59,7 +65,12 @@ State_voiceMicrophoneOpened :: proc(
 	assert(engine.thread == nil, "the mute must be decided before the engine's thread runs")
 	microphone := &state.voice.microphone
 	source := engine.config.source
+	// Not always .Join: the connection may have gone before the server answered the user's.
+	first := !microphone.opened
+	microphone.opened = true
 	if source.kind != .Device {
+		microphone.silent = source.kind == .None
+		voiceSetOwnedText(&microphone.found, "")
 		return
 	}
 	if opening == .Join {
@@ -69,10 +80,16 @@ State_voiceMicrophoneOpened :: proc(
 		voiceSetOwnedText(&microphone.found, "")
 		voiceDeleteNames(&microphone.listed)
 	}
+	if first {
+		// Whoever joined to listen only and has chosen a microphone since is silent already.
+		microphone.silent ||= engine.microphoneMissing
+	}
 	went := voiceDevicesWent(microphone.listed[:], engine.microphonesSeen[:])
 	unasked := microphone.missing || went
 	if opening != .Join && len(microphone.used) > 0 {
-		unasked ||= opening == .Rejoin || engine.captureFellBack
+		// The default that stood in already follows the system like any other.
+		stoodIn := opening == .Hotplug && microphone.stoodIn
+		unasked ||= opening == .Rejoin || (engine.captureFellBack && !stoodIn)
 	}
 	if engine.microphoneMissing {
 		// While the system is about to name another default, voice still goes on with one.
@@ -84,7 +101,8 @@ State_voiceMicrophoneOpened :: proc(
 	chosen := len(source.deviceName) > 0 && !engine.captureFellBack
 	known := chosen || State_voiceMicrophoneIsUsed(state, name)
 	switch {
-	case unasked && !known:
+	case microphone.silent || (unasked && !known):
+		microphone.silent = false
 		State_voiceMicrophoneFound(state, name)
 	case len(microphone.found) == 0 || (known && name != microphone.found):
 		State_voiceMicrophoneOwn(state, engine, name)

@@ -1967,7 +1967,8 @@ ClientJoinVoicePayload :: struct {
 // which room the session is in.
 ClientLeaveVoicePayload :: struct {}
 
-// ClientVoiceState: mute or deafen changed while joined.
+// ClientVoiceState: mute or deafen changed while joined. A client without a microphone says that
+// it is muted (#320).
 ClientVoiceStatePayload :: struct {
 	muted:    bool,
 	deafened: bool,

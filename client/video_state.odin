@@ -103,6 +103,8 @@ VideoSubscription :: struct {
 	immediate:       bool,
 	// What the server has: its default for a new stream, then what this client sent.
 	sent:            common.VideoQuality,
+	// Since when the server forwards the stream with that (monotonic ms); 0 while it does not.
+	forwardedSinceMS: i64,
 	// Screens: the user clicked Watch.
 	watched:         bool,
 }
@@ -810,9 +812,9 @@ State_videoSyncStreams :: proc(state: ^State) {
 		}
 		count += 1
 	}
-	VideoReceiver_setStreams(&session.receiver, configs[:count])
 
 	// Subscriptions: drop the gone, start over for a new run, add the new.
+	nowMS := State_videoNowMS(state)
 	for index := len(state.video.subscriptions) - 1; index >= 0; index -= 1 {
 		sub := &state.video.subscriptions[index]
 		found := false
@@ -825,7 +827,8 @@ State_videoSyncStreams :: proc(state: ^State) {
 				if sub.streamSessionID != config.streamSessionID {
 					// A new run: the server starts it at its default again.
 					sub.streamSessionID = config.streamSessionID
-					sub.sent = State_videoServerDefault(config.kind)
+					sub.forwardedSinceMS = 0
+					VideoSubscription_setSent(sub, State_videoServerDefault(config.kind), nowMS)
 					sub.immediate = true
 				}
 			}
@@ -834,32 +837,48 @@ State_videoSyncStreams :: proc(state: ^State) {
 			ordered_remove(&state.video.subscriptions, index)
 		}
 	}
-	nowMS := State_videoNowMS(state)
-	for config in configs[:count] {
+	for &config in configs[:count] {
 		key := VideoStreamKey{session.serverID, session.roomID, config.userID, config.kind}
-		if State_videoSubscription(state, key) != nil {
+		if sub := State_videoSubscription(state, key); sub != nil {
+			config.forwardedSinceMS = sub.forwardedSinceMS
 			continue
 		}
 		wanted := common.VideoQuality.Off
 		if config.kind == .Camera && Config_videoReceiveCameras(state.config) {
 			wanted = .Low
 		}
-		append(
-			&state.video.subscriptions,
-			VideoSubscription {
-				serverID = session.serverID,
-				roomID = session.roomID,
-				userID = config.userID,
-				kind = config.kind,
-				streamSessionID = config.streamSessionID,
-				wanted = wanted,
-				wantedAtMS = nowMS,
-				immediate = true,
-				sent = State_videoServerDefault(config.kind),
-			},
-		)
+		sub := VideoSubscription {
+			serverID        = session.serverID,
+			roomID          = session.roomID,
+			userID          = config.userID,
+			kind            = config.kind,
+			streamSessionID = config.streamSessionID,
+			wanted          = wanted,
+			wantedAtMS      = nowMS,
+			immediate       = true,
+		}
+		VideoSubscription_setSent(&sub, State_videoServerDefault(config.kind), nowMS)
+		config.forwardedSinceMS = sub.forwardedSinceMS
+		append(&state.video.subscriptions, sub)
 	}
+	// Before anything is asked for: the receiver drops fragments of streams it does not know.
+	VideoReceiver_setStreams(&session.receiver, configs[:count])
 	State_videoFlushSubscriptions(state)
+}
+
+// Notes what the server has for sub since nowMS.
+@(private = "file")
+VideoSubscription_setSent :: proc(
+	sub: ^VideoSubscription,
+	quality: common.VideoQuality,
+	nowMS: i64,
+) {
+	sub.sent = quality
+	if !common.videoQualityForwards(quality) {
+		sub.forwardedSinceMS = 0
+	} else if sub.forwardedSinceMS == 0 {
+		sub.forwardedSinceMS = max(nowMS, 1)
+	}
 }
 
 // What the server starts a new viewer at (design 3, V5).
@@ -913,7 +932,15 @@ State_videoFlushSubscriptions :: proc(state: ^State) {
 		if !sub.immediate && nowMS - sub.wantedAtMS < VIDEO_WANTED_DEBOUNCE_MS {
 			continue
 		}
-		if VideoSession_sendControl(
+		asked := sub
+		VideoSubscription_setSent(&asked, quality, nowMS)
+		// The receiver knows of a beginning before the server does, whose first keyframe may be
+		// here at once, and of an end only when it was asked for: until then the stream goes on.
+		begins := sub.forwardedSinceMS == 0
+		if begins {
+			State_videoTellReceiver(session, &asked)
+		}
+		sent := VideoSession_sendControl(
 			session,
 			VideoControlRequest {
 				kind = .Subscribe,
@@ -922,11 +949,22 @@ State_videoFlushSubscriptions :: proc(state: ^State) {
 				streamKind = sub.kind,
 				quality = quality,
 			},
-		) {
-			sub.sent = quality
+		)
+		if sent {
+			sub = asked
 			sub.immediate = false
 		}
+		if sent != begins {
+			// An end that was asked for, or a beginning that was not after all.
+			State_videoTellReceiver(session, &sub)
+		}
 	}
+}
+
+// Tells session's receiver since when the server forwards sub's stream.
+@(private = "file")
+State_videoTellReceiver :: proc(session: ^VideoSession, sub: ^VideoSubscription) {
+	VideoReceiver_setForwarded(&session.receiver, sub.userID, sub.kind, sub.forwardedSinceMS)
 }
 
 // The key's subscription, or nil when the server lists no such stream in the voice room.

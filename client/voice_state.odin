@@ -56,6 +56,9 @@ ClientVoiceState :: struct {
 	// The user's choices; they survive leaving and are sent with every join.
 	muted:            bool,
 	deafened:         bool,
+	// What the server last heard about mute, which is more than the user's choice
+	// (ClientVoiceState_showsMuted).
+	mutedTold:        bool,
 	// Push-to-talk as the engine sees it: the window's key or the global hotkey
 	// (State_voiceSyncPushToTalk). The harness and tests set it directly.
 	pushToTalkHeld:   bool,
@@ -79,6 +82,8 @@ ClientVoiceState :: struct {
 	rejoining:        bool,
 	// Which microphone it was last, and one that was taken muted (voice_microphone.odin).
 	microphone:       VoiceMicrophone,
+	// Devices that came or went and have not settled yet (voice_devices.odin).
+	devices:          VoiceDeviceWatch,
 	// Non-nil only while Joined. engine's outbound userdata is link.
 	engine:           ^VoiceEngine,
 	link:             ^ClientVoiceLink,
@@ -211,6 +216,36 @@ State_voiceEngineSnapshot :: proc(state: ^State) -> (VoiceEngineSnapshot, bool) 
 	return VoiceEngine_snapshot(state.voice.engine), true
 }
 
+// Whether the others are shown that this client is muted: the user muted, or voice has no
+// microphone (#320). A session whose microphone went while there are others does not count as
+// without one: the system is about to name the next (VoiceMicrophone.missing).
+ClientVoiceState_showsMuted :: proc(voice: ^ClientVoiceState) -> bool {
+	missing := voice.engine != nil && voice.engine.microphoneMissing && voice.microphone.missing
+	return voice.muted || voice.microphone.silent || missing
+}
+
+// Whether the voice bar's button is Unmute: the user muted, or has not been heard in this session
+// for want of a microphone (#320). Whoever had one and lost it can still mute, for when it is back.
+ClientVoiceState_offersUnmute :: proc(voice: ^ClientVoiceState) -> bool {
+	return voice.muted || voice.microphone.silent
+}
+
+// Why the user cannot unmute now, "" when they can.
+State_voiceUnmuteBlocker :: proc(state: ^State) -> string {
+	voice := &state.voice
+	if voice.wantVoiceRoomID == 0 {
+		return ""
+	}
+	source, missing := voice.engineTemplate.source, voice.microphone.silent
+	if voice.engine != nil {
+		source, missing = voice.engine.config.source, voice.engine.microphoneMissing
+	}
+	if voiceSourceIsNone(source) {
+		return VOICE_UNMUTE_LISTEN_ONLY
+	}
+	return missing ? VOICE_UNMUTE_NO_MICROPHONE : ""
+}
+
 // Whether the session is in voice or on its way in, so a leave or a state change must reach
 // the server.
 @(private = "file")
@@ -259,13 +294,20 @@ State_voiceSendJoin :: proc(
 	string,
 ) {
 	state.voice.rejoining = rejoin
+	if !rejoin {
+		// Known before the engine opens, so the others never see such a client unmuted. That no
+		// microphone opens is known, and told, only once the server has answered.
+		state.voice.microphone.silent = voiceSourceIsNone(state.voice.engineTemplate.source)
+		state.voice.microphone.opened = false
+	}
+	state.voice.mutedTold = ClientVoiceState_showsMuted(&state.voice)
 	return State_voiceSendControl(
 		state,
 		serverID,
 		VoiceControlRequest {
 			kind = .Join,
 			roomID = roomID,
-			muted = state.voice.muted,
+			muted = state.voice.mutedTold,
 			deafened = state.voice.deafened,
 			rejoin = rejoin,
 			deviceID = state.config.device_id,
@@ -348,24 +390,34 @@ State_voiceSendState :: proc(state: ^State) {
 	if !State_voiceIsActive(state) {
 		return
 	}
+	muted := ClientVoiceState_showsMuted(&state.voice)
 	sent, sendError := State_voiceSendControl(
 		state,
 		state.voice.serverID,
-		VoiceControlRequest {
-			kind = .State,
-			muted = state.voice.muted,
-			deafened = state.voice.deafened,
-		},
+		VoiceControlRequest{kind = .State, muted = muted, deafened = state.voice.deafened},
 	)
 	if !sent {
 		ClientVoiceState_setError(&state.voice, sendError)
+		return
+	}
+	state.voice.mutedTold = muted
+}
+
+// Tells the server when voice lost its microphone or got one, and is muted or not by that.
+State_voiceSyncMuted :: proc(state: ^State) {
+	if ClientVoiceState_showsMuted(&state.voice) != state.voice.mutedTold {
+		State_voiceSendState(state)
 	}
 }
 
 // Mute closes the engine's gate at once (no audio leaves after this call), then tells the
-// server, which stops relaying the session's frames and shows it muted.
+// server, which stops relaying the session's frames and shows it muted. Without a microphone the
+// user cannot unmute (State_voiceUnmuteBlocker).
 State_setVoiceMuted :: proc(state: ^State, muted: bool) {
 	if state.voice.muted == muted {
+		return
+	}
+	if !muted && len(State_voiceUnmuteBlocker(state)) > 0 {
 		return
 	}
 	state.voice.muted = muted
@@ -376,6 +428,18 @@ State_setVoiceMuted :: proc(state: ^State, muted: bool) {
 		VoiceEngine_setMuted(state.voice.engine, muted || state.voice.speakDenied)
 	}
 	State_voiceSendState(state)
+}
+
+// The voice bar's Mute or Unmute. Without a microphone Unmute looks for one again: another program
+// may have had it when voice opened, and no event tells that it is free. It comes muted like any
+// that voice finds, so the user is heard after the next click.
+State_voiceToggleMuted :: proc(state: ^State) {
+	muted := ClientVoiceState_offersUnmute(&state.voice)
+	if muted && State_voiceUnmuteBlocker(state) == VOICE_UNMUTE_NO_MICROPHONE {
+		_ = State_voiceRetryMicrophone(state)
+		return
+	}
+	State_setVoiceMuted(state, !muted)
 }
 
 // Deafen stops playback at once, then tells the server, which stops relaying to the session.
@@ -434,9 +498,8 @@ State_voiceStartEngine :: proc(
 	config.outboundUserdata = link
 	config.resumeSequence = resumeSequence
 	config.resumeSequenceAt = resumeAt
-	// Whoever joins without a microphone is told so. A voice session that runs does not end
-	// because its microphone was pulled out before something else reopened the engine.
-	config.captureOptional = restart || state.voice.rejoining
+	// Voice without a microphone is for listening (#320); the voice bar says why there is none.
+	config.captureOptional = true
 	// Protocol 21: an encrypted room's engine seals and opens every frame; once known as
 	// encrypted, the room stays so (its flag never changes).
 	state.voice.encrypted ||= State_roomIsEncrypted(state, serverID, state.voice.roomID)
@@ -511,6 +574,7 @@ State_voiceStartEngine :: proc(
 	if config.encryption.enabled {
 		State_voiceE2EEEngineStarted(state, restart)
 	}
+	State_voiceSyncMuted(state)
 }
 
 // Unbinds and destroys the engine. The binding is cleared under the worker lock first, so
@@ -537,6 +601,7 @@ State_voiceStopEngine :: proc(
 		return
 	}
 	State_voiceMicrophoneNoteUsed(state)
+	state.voice.microphone.stoodIn = engine.captureFellBack && engine.captureStream != nil
 	ClientNetworkWorker_lock(link.worker)
 	if link.transport.voice.engine == engine {
 		link.transport.voice = {}
@@ -548,6 +613,7 @@ State_voiceStopEngine :: proc(
 	// For the next engine to compare with (State_voiceMicrophoneOpened).
 	listed := &state.voice.microphone.listed
 	listed^, engine.microphonesSeen = engine.microphonesSeen, listed^
+	state.voice.devices.reopen = false
 	VoiceEngine_destroy(engine)
 	free(link)
 	state.voice.engine = nil
@@ -556,11 +622,12 @@ State_voiceStopEngine :: proc(
 }
 
 // Reopens the joined engine from the current template (a new device, or a device that came
-// or went), keeping the session joined: the server is not told, and mute, deafen and
-// push-to-talk carry over. If the new engine cannot start, voice becomes Unavailable exactly
-// as on a join. The new engine continues the old one's frameSequence: listeners are still in
-// its spurt, and a sender that started over at 0 would have its frames dropped as late until
-// that spurt timed out. hotplug is set when a device came or went, not when the user chose one.
+// or went), keeping the session joined: the server is told only when that mutes or unmutes this
+// client, and mute, deafen and push-to-talk carry over. If the new engine cannot start, voice
+// becomes Unavailable exactly as on a join. The new engine continues the old one's frameSequence:
+// listeners are still in its spurt, and a sender that started over at 0 would have its frames
+// dropped as late until that spurt timed out. hotplug is set when a device came or went, not when
+// the user chose one.
 State_voiceRestartEngine :: proc(state: ^State, hotplug := false) {
 	if state.voice.status != .Joined || state.voice.engine == nil {
 		return
