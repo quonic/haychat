@@ -93,7 +93,12 @@ cacheTestRoomRestart :: proc(test: ^CacheTestRoom, nowUS: i64 = CACHE_TEST_NOW_U
 
 // The room's newest page, without a sealed byte unless they are asked for.
 @(private = "file")
-cacheTestRoomPage :: proc(test: ^CacheTestRoom, sealed := false, firstID := 100) {
+cacheTestRoomPage :: proc(
+	test: ^CacheTestRoom,
+	sealed := false,
+	firstID := 100,
+	timestamp := CACHE_TEST_TIME,
+) {
 	bob := &test.pair.bob
 	State_messageCacheHistoryRequested(
 		bob,
@@ -113,7 +118,7 @@ cacheTestRoomPage :: proc(test: ^CacheTestRoom, sealed := false, firstID := 100)
 			senderId        = ROOM_CHAIN_TEST_ALICE,
 			senderNickname  = strings.clone("alice"),
 			roomId          = ROOM_CHAIN_TEST_ROOM,
-			timestamp       = strings.clone(CACHE_TEST_TIME),
+			timestamp       = strings.clone(timestamp),
 			content         = strings.clone(""),
 			clientMessageId = sent.request.clientMessageID,
 			sealed          = sealed ? slice.clone(sent.request.bytes) : nil,
@@ -200,8 +205,14 @@ testMessageCacheShowsRoomMessagesWithoutTheirChain :: proc(t: ^testing.T) {
 	cacheTestRoomSignIn(&test)
 	_ = State_messageCacheConversation(bob, ROOM_CHAIN_TEST_SERVER, .Room, ROOM_CHAIN_TEST_ROOM)
 	cacheTestPump(bob)
-	cacheTestRoomPage(&test)
+	// Dated later than the first time, by a server that does so to every message.
+	cacheTestRoomPage(&test, timestamp = "2026-12-01 23:00:00+00")
 	cacheTestRoomExpect(t, &test)
+	first, _ := parseServerTimestampUS(CACHE_TEST_TIME)
+	for id in 100 ..= 101 {
+		shown, _ := parseServerTimestampUS(roomChainTestEntry(bob, id).timestamp)
+		testing.expect_value(t, shown, first)
+	}
 
 	// The same messages under other IDs, with all their bytes, are copies.
 	cacheTestRoomRestart(&test)

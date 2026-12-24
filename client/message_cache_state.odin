@@ -771,7 +771,9 @@ State_messageCacheHistoryRequested :: proc(
 	kind: MessageCacheConversationKind,
 	id, beforeMessageID: int,
 ) {
-	if len(state.messageCacheDir) == 0 {
+	// A room is encrypted from the beginning or never, and nobody asks after a page of the others.
+	if len(state.messageCacheDir) == 0 ||
+	   (kind == .Room && !State_roomIsEncrypted(state, serverID, id)) {
 		return
 	}
 	request := MessageCacheHistoryRequest {
@@ -783,7 +785,7 @@ State_messageCacheHistoryRequested :: proc(
 	conversation: ^MessageCacheConversation
 	if kind == .Direct {
 		conversation = State_messageCacheDirect(state, serverID, id, false)
-	} else if State_roomIsEncrypted(state, serverID, id) {
+	} else {
 		conversation = State_messageCacheConversation(state, serverID, .Room, id)
 	}
 	if conversation != nil {
@@ -907,6 +909,10 @@ State_messageCacheDelete :: proc(
 State_messageCacheRoomsListed :: proc(state: ^State, serverID: int) {
 	if len(state.messageCacheDir) == 0 {
 		return
+	}
+	if os.exists(state.messageCacheDir) {
+		// What it deletes when it starts has a time limit, also when no conversation is opened.
+		_ = State_messageCacheWorker(state)
 	}
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
 	if !ok || State_selfUserID(state, serverID) <= 0 {

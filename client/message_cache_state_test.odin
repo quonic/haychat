@@ -267,6 +267,25 @@ testMessageCacheShowsDirectMessagesAfterARestart :: proc(t: ^testing.T) {
 	)
 }
 
+// The client ends right after a message came: the key store on the disk knows how far the file
+// goes, which only the worker's last report says.
+@(test)
+testMessageCacheStopWritesTheKeyStores :: proc(t: ^testing.T) {
+	test: CacheTestDirect
+	cacheTestDirectInit(&test, "hc85_stop")
+	defer cacheTestDirectDeinit(&test)
+	for text in ([]string{"one", "two", "three"}) {
+		cacheTestDirectSend(&test, text)
+	}
+	cacheTestDirectPage(&test, test.rows[:])
+	cacheTestStart(&test.bob, test.root)
+	e2ee, ok := State_e2eeEnsureStore(&test.bob, DM_E2EE_TEST_SERVER)
+	assert(ok, "expected the key store")
+	file, known := KeyStore_cacheFile(&e2ee.store, .Direct, DM_E2EE_TEST_ALICE)
+	testing.expect(t, known && file.fileID != {}, "expected the key store to know the file")
+	testing.expect_value(t, file.lastSequence, 2)
+}
+
 // The conversation list, whose newest message in alice's conversation is row.
 @(private = "file")
 cacheTestDirectList :: proc(test: ^CacheTestDirect, row: CacheTestRow, stripped := false) {
@@ -534,6 +553,10 @@ testMessageCacheFollowsHistoryPages :: proc(t: ^testing.T) {
 	cacheTestDirectPage(&test, without)
 	testing.expect_value(t, cacheTestStats(bob, DM_E2EE_TEST_ALICE).hidden, 1)
 
+	// An answer that has newer rows than were asked for answers something else.
+	cacheTestDirectPage(&test, {test.rows[0], test.rows[3]}, before = 102)
+	testing.expect_value(t, cacheTestStats(bob, DM_E2EE_TEST_ALICE).hidden, 1)
+
 	// e arrives while an answer without it is on its way.
 	State_messageCacheHistoryRequested(
 		bob,
@@ -779,6 +802,10 @@ testMessageCacheKeepsOnlyEncryptedConversations :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(cacheDir), "expected no cache")
 	testing.expect(t, !os.exists(storageKeyPath), "expected no storage key")
 	testing.expect_value(t, len(bob.messageCache.conversations), 0)
+	// Nobody waits for the history pages of what is not encrypted.
+	State_messageCacheHistoryRequested(bob, DM_E2EE_TEST_SERVER, .Room, 5, 0)
+	cacheTestDirectPage(&test, {})
+	testing.expect_value(t, len(bob.messageCache.historyRequests), 0)
 	testing.expect(
 		t,
 		test.alice.messageCache.worker == nil,
