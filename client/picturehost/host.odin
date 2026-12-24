@@ -6,9 +6,9 @@ package picturehost
 // someone else's control, so everything it sends is checked, every wait has a deadline, and
 // however it ends, only its own picture fails.
 //
-// Before the first picture the thread runs the decoder's check of itself. If that fails, or
-// this is not Linux on x86-64, there are no pictures and Host_status says why. HayChat never
-// decodes a picture anywhere else.
+// Before the first picture the thread runs the decoder's check of itself. If that fails, or this is
+// neither Linux nor Windows on x86-64, there are no pictures and Host_status says why. HayChat
+// never decodes a picture anywhere else.
 //
 // Any thread may call the procedures here. Like client/ui, this package must not import
 // HayChat types.
@@ -219,7 +219,8 @@ decoderPathFrom :: proc(configured: string) -> string {
 	if err != nil {
 		return ""
 	}
-	path, _ := os.join_path({folder, picture.PROGRAM_NAME}, context.allocator)
+	NAME :: picture.PROGRAM_NAME + (".exe" when ODIN_OS == .Windows else "")
+	path, _ := os.join_path({folder, NAME}, context.allocator)
 	return path
 }
 

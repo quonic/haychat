@@ -1,0 +1,499 @@
+#+build windows amd64
+#+test
+package picturehost
+
+// What the tests of host_test.odin need on Windows, and the proof of the lock-down there: every
+// attempt works without it and is refused with it. dev/windows-picture-check.sh builds the
+// decoders, with test-no-lockdown as one that also makes the attempts, and runs this in the
+// virtual machine. Nothing here touches more than files, a registry key and other objects that the
+// tests make themselves.
+
+import decoder "../../picture-decoder"
+import "../../picture-decoder/attempts"
+import "../../picture-decoder/attempts/targeting"
+import "../picture"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:sys/windows"
+import "core:testing"
+import "core:time"
+
+foreign import kernel32 "system:Kernel32.lib"
+
+@(private = "file")
+@(default_calling_convention = "system")
+foreign kernel32 {
+	GetThreadTimes :: proc(
+		thread: windows.HANDLE,
+		created, exited, kernel, user: ^windows.FILETIME,
+	) -> windows.BOOL ---
+}
+
+@(private)
+countProcesses :: proc(t: ^testing.T, name: string, loc := #caller_location) -> (count: int) {
+	snapshot := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	testing.expect(t, snapshot != windows.INVALID_HANDLE_VALUE, "cannot count", loc = loc)
+	defer windows.CloseHandle(snapshot)
+	entry := windows.PROCESSENTRY32W {
+		dwSize = size_of(windows.PROCESSENTRY32W),
+	}
+	for more := windows.Process32FirstW(snapshot, &entry);
+	    more;
+	    more = windows.Process32NextW(snapshot, &entry) {
+		program, _ := windows.wstring_to_utf8(
+			windows.wstring(raw_data(entry.szExeFile[:])),
+			-1,
+			context.temp_allocator,
+		)
+		count += int(program == name)
+	}
+	return
+}
+
+@(private)
+copyProgram :: proc(t: ^testing.T, original, path: string) {
+	err := os.copy_file(path, original)
+	testing.expectf(t, err == nil, "copying %s: %v", original, err)
+}
+
+// The test decoder goes by the name of its file.
+@(private)
+makeStandIn :: proc(t: ^testing.T, folder: string, standIn: StandIn) -> string {
+	names := [StandIn]decoder.StandIn {
+		.OtherVersion = .OtherVersion,
+		.Silent       = .Silent,
+		.Refused      = .Refused,
+		.Nonsense     = .Nonsense,
+	}
+	return makeDecoderStandIn(t, folder, names[standIn])
+}
+
+@(private = "file")
+makeDecoderStandIn :: proc(t: ^testing.T, folder: string, standIn: decoder.StandIn) -> string {
+	original, _ := decoderFor(t, ATTEMPTS)
+	path, _ := os.join_path(
+		{folder, decoder.STAND_IN_NAMES[standIn]},
+		context.temp_allocator,
+	)
+	copyProgram(t, original, path)
+	return path
+}
+
+// The check before the first picture: this fails when any part of the lock-down is taken out, and
+// when the decoder does not do its own.
+@(test)
+testCheckNoticesEachMissingRule :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ORDINARY)
+	open, openOK := decoderFor(t, NO_LOCKDOWN)
+	if !ok || !openOK {
+		return
+	}
+	for rule in Rule {
+		expectNoPictures(t, path, .NotLockedDown, {leftOut = {rule}})
+	}
+	expectNoPictures(t, open, .NotLockedDown)
+}
+
+@(test)
+testCheckGivesUpAfterTheSecondTime :: proc(t: ^testing.T) {
+	if _, ok := decoderFor(t, ATTEMPTS); !ok {
+		return
+	}
+	folder, err := os.make_directory_temp("", "haychat-picture-test-*", context.temp_allocator)
+	testing.expect(t, err == nil, "expected a folder")
+	defer os.remove(folder)
+	path := makeDecoderStandIn(t, folder, .Slow)
+	defer os.remove(path)
+	test: TestHost
+	TestHost_init(&test, path)
+	defer Host_destroy(&test.host)
+	test.checkDeadline = 200 * time.Millisecond
+	_ = TestHost_show(t, &test, #load("../../picture-decoder/testdata/png-rgba.png"))
+	status, _ := Host_status(&test.host)
+	testing.expectf(t, status == .CheckFailed, "status %v", status)
+}
+
+// A decoder without the host's thread around it. A host starts none that lacks a part of the
+// lock-down.
+@(private = "file")
+startWith :: proc(
+	t: ^testing.T,
+	path: string,
+	rules: Rules,
+	file: []u8,
+	loc := #caller_location,
+) -> (
+	process: Process,
+) {
+	host := Host {
+		decoderPath = path,
+		platform    = {leftOut = ~rules},
+	}
+	program: Program
+	Program_open(&program, &host)
+	defer Program_close(&program)
+	err := Process_start(
+		&process,
+		&program,
+		{job = {mode = .Show, file = file, boxWidth = 9, boxHeight = 9}},
+		PATIENCE,
+	)
+	testing.expectf(t, err == .None, "%s: %v", path, err, loc = loc)
+	return
+}
+
+@(private = "file")
+waitForEvent :: proc(process: ^Process) -> (event: Event, outcome: Outcome) {
+	for time.tick_since(process.started) < PATIENCE {
+		event, outcome = Process_step(process)
+		if event != .Waiting {
+			return
+		}
+		time.sleep(time.Millisecond)
+	}
+	return .Waiting, .TimedOut
+}
+
+// Windows ends a program with the rule Hardening that uses a handle it has closed. Its own
+// libraries do that when they are to load another one or start a program, because the decoder closed
+// what they had opened (closeHandlesOfTheStart).
+@(private = "file")
+STATUS_INVALID_HANDLE :: 0xc000_0008
+
+// What a decoder with these parts of the lock-down says about the attempt: 0 when it worked, and
+// megabytes when it was about memory. Or how Windows ended it for the attempt.
+@(private = "file")
+tryWith :: proc(
+	t: ^testing.T,
+	path: string,
+	rules: Rules,
+	what: attempts.Attempt,
+	targets: ^targeting.Targets,
+	loc := #caller_location,
+) -> (
+	answer: u32,
+	ok: bool,
+) {
+	#partial switch what {
+	case .WriteFile:
+		_ = os.remove(targets.newFile)
+	case .NamedPipe:
+		_ = targeting.Targets_renewPipe(targets)
+	}
+	targets.texts[.Program] = targeting.kernelNames(path, context.temp_allocator)
+	number := [1]u8{u8(what)}
+	file := strings.concatenate(
+		{
+			string(attemptFile(.OnWindows)),
+			string(number[:]),
+			strings.join(
+				slice.enumerated_array(&targets.texts),
+				"\n",
+				context.temp_allocator,
+			),
+		},
+		context.temp_allocator,
+	)
+	process := startWith(t, path, rules, transmute([]u8)file, loc)
+	if process.pid == 0 {
+		return
+	}
+	event, outcome := waitForEvent(&process)
+	pixels := process.pixels
+	defer delete(pixels)
+	_, ending := Process_end(&process, false)
+	switch {
+	case event == .Ended && outcome == .Shown:
+		return (^u32)(raw_data(pixels))^, true
+	case ending.exitCode == STATUS_INVALID_HANDLE:
+		return STATUS_INVALID_HANDLE, true
+	}
+	testing.expectf(
+		t,
+		false,
+		"%v with %v: %v, %v, exit code %x",
+		what,
+		rules,
+		event,
+		outcome,
+		ending.exitCode,
+		loc = loc,
+	)
+	return
+}
+
+@(private = "file")
+openTargets :: proc(t: ^testing.T, targets: ^targeting.Targets) -> (folder: string, ok: bool) {
+	err: os.Error
+	folder, err = os.make_directory_temp("", "haychat-picture-test-*", context.temp_allocator)
+	ok = err == nil && targeting.Targets_open(targets, folder)
+	testing.expect(t, ok, "expected something to aim the attempts at")
+	return
+}
+
+// The proof. test-no-lockdown is a decoder that also does not do its own part.
+@(test)
+testEveryAttemptIsRefused :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path, ok := decoderFor(t, ATTEMPTS)
+	open, openOK := decoderFor(t, NO_LOCKDOWN)
+	if !ok || !openOK {
+		return
+	}
+	targets: targeting.Targets
+	folder, targetsOK := openTargets(t, &targets)
+	defer os.remove(folder)
+	defer targeting.Targets_close(&targets)
+	if !targetsOK {
+		return
+	}
+	NOT_HERE :: bit_set[attempts.Attempt] {
+		.Handles, // no attempt
+		.BadWrite, // testMisbehavingDecoderHarmsOnlyItsPicture
+		.EndlessLoop,
+		.SharedMemory, // testTakingSharedMemoryEndsTheDecoder
+		.SharedReserve,
+	}
+	for what in ~NOT_HERE {
+		others: [2]Process
+		defer for &other in others {
+			if other.pid != 0 {
+				Process_end(&other, false)
+			}
+		}
+		answers: [2]u32
+		for &answer, index in answers {
+			rules := index == 0 ? Rules{} : ALL_RULES
+			decoderPath := index == 0 ? open : path
+			if what == .OpenOtherDecoder {
+				file := attemptFile(.EndlessLoop)
+				others[index] = startWith(t, decoderPath, rules, file)
+				targets.texts[.OtherDecoderPID] = fmt.tprint(others[index].pid)
+			}
+			answer = tryWith(t, decoderPath, rules, what, &targets) or_continue
+		}
+		if what == .Memory {
+			limit := u32(picture.MODE_MEMORY_BYTES[.Show] >> 20)
+			testing.expectf(t, answers[0] > limit + 16, "without a limit: %d MB", answers[0])
+			testing.expectf(
+				t,
+				answers[1] <= limit + 16 && answers[1] > limit - 16,
+				"with it: %d MB",
+				answers[1],
+			)
+			continue
+		}
+		testing.expectf(t, answers[0] == 0, "%v without the lock-down: %x", what, answers[0])
+		testing.expectf(t, answers[1] != 0, "%v WORKED in the lock-down", what)
+	}
+}
+
+// Which part refuses what. With the token taken out the others must still hold their own.
+@(test)
+testEachRuleHoldsByItself :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	open, ok := decoderFor(t, NO_LOCKDOWN)
+	if !ok {
+		return
+	}
+	targets: targeting.Targets
+	folder, targetsOK := openTargets(t, &targets)
+	defer os.remove(folder)
+	defer targeting.Targets_close(&targets)
+	if !targetsOK {
+		return
+	}
+	for expected in ([?]struct {
+			rule: Rule,
+			what: attempts.Attempt,
+		} {
+			{.NoRights, .ReadFile},
+			{.NoRights, .ReadRegistry},
+			{.NoRights, .SocketByDriver},
+			{.NoWindowSystem, .Window},
+			{.NoWindowSystem, .Clipboard},
+			{.NoWindowSystem, .WindowSystemCall},
+			{.NoPrograms, .StartProgram},
+			{.NoNewCode, .NewCode},
+			{.NoNewCode, .ChangeMemoryToCode},
+			{.NoNewCode, .ChangeOwnCode},
+		}) {
+		// The one with the start's token is judged by the token of the process.
+		path := open
+		if expected.rule == .NoRights {
+			path, _ = decoderFor(t, ATTEMPTS)
+		}
+		answer := tryWith(t, path, {expected.rule}, expected.what, &targets) or_continue
+		testing.expectf(t, answer != 0, "%v WORKED with %v", expected.what, expected.rule)
+	}
+}
+
+// The one thing Windows does not refuse. The client sees it and ends the decoder, also one that
+// plays a GIF while nobody asks for the next picture.
+@(test)
+testTakingSharedMemoryEndsTheDecoder :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ATTEMPTS)
+	if !ok {
+		return
+	}
+	test: TestHost
+	TestHost_init(&test, path)
+	defer Host_destroy(&test.host)
+	TestHost_expectOwnPictures(t, &test)
+	id := Host_submit(
+		&test.host,
+		{
+			mode = .Play,
+			file = attemptFile(.ReserveSharedMemory),
+			boxWidth = 9,
+			boxHeight = 9,
+		},
+	)
+	result := TestHost_result(t, &test)
+	delete(result.pixels)
+	testing.expectf(t, result.id == id && result.outcome == .Shown, "%v", result.outcome)
+	started := time.tick_now()
+	result = TestHost_result(t, &test)
+	testing.expectf(t, result.id == id && result.outcome == .Crashed, "%v", result.outcome)
+	testing.expectf(
+		t,
+		time.tick_since(started) < 10 * WATCH_INTERVAL,
+		"after %v",
+		time.tick_since(started),
+	)
+	TestHost_expectOwnPictures(t, &test)
+}
+
+// The job's last handle goes with the client, however that one ends.
+@(test)
+testDecoderEndsWithTheJob :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ATTEMPTS)
+	if !ok {
+		return
+	}
+	process := startWith(t, path, ALL_RULES, attemptFile(.EndlessLoop))
+	defer Process_end(&process, false)
+	time.sleep(50 * time.Millisecond)
+	runs := windows.WaitForSingleObject(process.process, 0) == windows.WAIT_TIMEOUT
+	testing.expect(t, runs, "expected it to run")
+	windows.CloseHandle(process.job)
+	process.job = nil
+	ended := windows.WaitForSingleObject(process.process, 10_000) == windows.WAIT_OBJECT_0
+	testing.expect(t, ended, "expected it to end with its job")
+}
+
+// Another program that the client started at the same moment may have the decoder's ends of the
+// pipes. This process stands for it.
+@(test)
+testNoticesTheEndWhenAPipeStaysOpen :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ATTEMPTS)
+	if !ok {
+		return
+	}
+	process := startWith(t, path, ALL_RULES, attemptFile(.EndlessLoop))
+	defer Process_end(&process, false)
+	kept := make([dynamic]windows.HANDLE, context.temp_allocator)
+	defer closeHandles(..kept[:])
+	for number := uintptr(4); number < 4096; number += 4 {
+		copied: windows.HANDLE
+		if windows.DuplicateHandle(
+			process.process,
+			windows.HANDLE(number),
+			windows.GetCurrentProcess(),
+			&copied,
+			0,
+			false,
+			windows.DUPLICATE_SAME_ACCESS,
+		) {
+			FILE_TYPE_PIPE :: 3
+			if windows.GetFileType(copied) == FILE_TYPE_PIPE {
+				append(&kept, copied)
+			} else {
+				windows.CloseHandle(copied)
+			}
+		}
+	}
+	testing.expectf(t, len(kept) == 2, "expected its two pipes, not %d", len(kept))
+	event, _ := Process_step(&process)
+	testing.expectf(t, event == .Waiting, "before its end: %v", event)
+	windows.TerminateProcess(process.process, 1)
+	windows.WaitForSingleObject(process.process, 10_000)
+	event, _ = Process_step(&process)
+	testing.expectf(t, event == .Ended, "after its end: %v", event)
+}
+
+// What the client left open for other programs it starts is not passed on.
+@(test)
+testDecoderStartsClean :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	path, ok := decoderFor(t, ATTEMPTS)
+	if !ok {
+		return
+	}
+	inherit := windows.SECURITY_ATTRIBUTES {
+		nLength        = size_of(windows.SECURITY_ATTRIBUTES),
+		bInheritHandle = true,
+	}
+	event := windows.CreateEventW(&inherit, true, false, nil)
+	defer windows.CloseHandle(event)
+	process := startWith(t, path, ALL_RULES, attemptFile(.OneByteThenNothing))
+	defer Process_end(&process, false)
+	for time.tick_since(process.started) < PATIENCE && process.readCount == 0 {
+		_, _ = Process_step(&process)
+		time.sleep(time.Millisecond)
+	}
+	CompareObjectHandles :: #type proc "system" (first, second: windows.HANDLE) -> windows.BOOL
+	compare := CompareObjectHandles(
+		windows.GetProcAddress(
+			windows.GetModuleHandleW(windows.L("kernelbase.dll")),
+			"CompareObjectHandles",
+		),
+	)
+	testing.expect(t, compare != nil, "expected a way to compare handles")
+	copied: windows.HANDLE
+	if compare != nil &&
+	   windows.DuplicateHandle(
+		   process.process,
+		   event,
+		   windows.GetCurrentProcess(),
+		   &copied,
+		   0,
+		   false,
+		   windows.DUPLICATE_SAME_ACCESS,
+	   ) {
+		testing.expect(t, !compare(copied, event), "the decoder inherited the client's event")
+		windows.CloseHandle(copied)
+	}
+}
+
+// Every wait of the host's thread has an end of its own on Windows. A host that has nothing to do
+// must not spin.
+@(test)
+testHostSleepsWhenIdle :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ORDINARY)
+	if !ok {
+		return
+	}
+	test: TestHost
+	TestHost_init(&test, path)
+	defer Host_destroy(&test.host)
+	TestHost_expectOwnPictures(t, &test)
+	file: []u8 = #load("../../picture-decoder/testdata/gif-background.gif")
+	_ = Host_submit(&test.host, {mode = .Play, file = file, boxWidth = 64, boxHeight = 64})
+	result := TestHost_result(t, &test)
+	delete(result.pixels)
+	testing.expectf(t, result.outcome == .Shown, "%v", result.outcome)
+	processorTime :: proc(test: ^TestHost) -> time.Duration {
+		sync.guard(&test.mutex)
+		created, exited, kernel, user: windows.FILETIME
+		GetThreadTimes(test.thread.win32_thread, &created, &exited, &kernel, &user)
+		return time.Duration(transmute(i64)kernel + transmute(i64)user) * 100
+	}
+	before := processorTime(&test)
+	time.sleep(time.Second)
+	used := processorTime(&test) - before
+	testing.expectf(t, used < 100 * time.Millisecond, "a paused GIF costs %v in a second", used)
+}

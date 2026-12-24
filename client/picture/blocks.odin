@@ -15,7 +15,7 @@ PROGRAM_NAME :: "haychat-picture-decoder"
 // The first four bytes of every block: "HCP" and the version of the blocks. A decoder left
 // over from another HayChat answers with its own version, whatever it was asked. Raise
 // PROTOCOL_VERSION with every change to a block, a value in it or what the decoder does.
-PROTOCOL_VERSION :: 1
+PROTOCOL_VERSION :: 2
 MAGIC :: u32(PROTOCOL_VERSION) << 24 | 'P' << 16 | 'C' << 8 | 'H'
 
 FILE_BYTES_MAX :: 32 << 20
@@ -58,8 +58,8 @@ MODE_ARGUMENTS := [Mode]cstring {
 	.Check = "check",
 }
 
-// The memory a decoder may use beyond what it has mapped when it locks itself down. The
-// kernel enforces it (RLIMIT_AS on Linux).
+// The memory a decoder may use beyond what it has when it is locked down. The kernel enforces it
+// (RLIMIT_AS on Linux, the job on Windows).
 @(rodata)
 MODE_MEMORY_BYTES := [Mode]int {
 	.Show  = 256 << 20,
@@ -115,13 +115,17 @@ Frame :: struct #packed {
 }
 #assert(size_of(Frame) == 2)
 
-// What the filter did not refuse to a decoder that locked itself down. Only the filter's own error
-// counts as refused: any other one says that the kernel looked at the call.
+// What was not refused to a decoder that is locked down. Only the lock-down's own error counts as
+// refused: any other one says that the system looked at the request.
 Escape :: enum u8 {
 	OpenFile         = 0,
 	OpenSocket       = 1,
-	WriteToError     = 2,
+	WriteToError     = 2, // Linux
 	ExecutableMemory = 3,
+	// Windows: it got the token for callers without a name.
+	AnonymousToken   = 4,
+	// Windows: the job or one of the rules for the process is not there.
+	MissingRule      = 5,
 }
 Escapes :: distinct bit_set[Escape;u8]
 

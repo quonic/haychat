@@ -11,11 +11,6 @@ package picture_decoder
 import "base:intrinsics"
 import "core:sys/linux"
 
-// Only for tests of the client's check: a decoder that never locks itself down. check.sh
-// keeps it out of release builds.
-@(private = "file")
-NO_LOCKDOWN :: #config(HAYCHAT_TEST_PICTURE_NO_LOCKDOWN, false)
-
 @(private = "file")
 PAGE_BYTES :: 4096
 @(private = "file")
@@ -102,7 +97,7 @@ prepareProcess :: proc() {
 // what the process may map beyond what it has mapped now.
 lockDown :: proc(memoryBytes: int) -> (ok: bool) {
 	when NO_LOCKDOWN {
-		_, _ = linux.write(2, transmute([]u8)string("HAYCHAT_TEST_PICTURE_NO_LOCKDOWN\n"))
+		_, _ = linux.write(2, transmute([]u8)string(NO_LOCKDOWN_MARK))
 		return true
 	} else {
 		mapped := mappedBytes() or_return

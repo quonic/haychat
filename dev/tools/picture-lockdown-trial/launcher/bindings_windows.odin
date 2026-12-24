@@ -37,15 +37,7 @@ foreign advapi32 {
 		type: i32,
 		newToken: ^windows.HANDLE,
 	) -> windows.BOOL ---
-	InitializeSecurityDescriptor :: proc(descriptor: rawptr, revision: u32) -> windows.BOOL ---
-	SetSecurityDescriptorDacl :: proc(
-		descriptor: rawptr,
-		present: windows.BOOL,
-		list: rawptr,
-		defaulted: windows.BOOL,
-	) -> windows.BOOL ---
 	FreeSid :: proc(sid: rawptr) -> rawptr ---
-	RegDeleteKeyW :: proc(key: windows.HKEY, name: windows.wstring) -> i32 ---
 	SetThreadToken :: proc(thread: ^windows.HANDLE, token: windows.HANDLE) -> windows.BOOL ---
 }
 
@@ -65,7 +57,6 @@ foreign kernel32 {
 		length: u32,
 		returned: ^u32,
 	) -> windows.BOOL ---
-	ProcessIdToSessionId :: proc(pid: u32, session: ^u32) -> windows.BOOL ---
 	GetConsoleProcessList :: proc(processes: [^]u32, count: u32) -> u32 ---
 	GetDriveTypeW :: proc(root: windows.wstring) -> u32 ---
 	GetVolumeInformationW :: proc(
@@ -79,7 +70,6 @@ foreign kernel32 {
 	GetTickCount64 :: proc() -> u64 ---
 	// The Windows folder of the computer, also when a session has one of its own.
 	GetSystemWindowsDirectoryW :: proc(buffer: [^]u16, length: u32) -> u32 ---
-	QueryDosDeviceW :: proc(name: windows.wstring, target: [^]u16, length: u32) -> u32 ---
 	K32GetPerformanceInfo :: proc(
 		information: ^windows.PERFORMANCE_INFORMATION,
 		length: u32,

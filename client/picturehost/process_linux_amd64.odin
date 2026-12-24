@@ -1,7 +1,6 @@
 package picturehost
 
-// One decoder process and what the client and it have sent each other so far. Neither pipe
-// ever blocks the client.
+// Starting, ending and talking to a decoder process on Linux.
 //
 // A process that ended keeps its ID until this file collects it, so the ID cannot belong to
 // another program and ending it cannot hit a stranger. That relies on nobody else collecting it:
@@ -13,7 +12,6 @@ package picturehost
 import "../picture"
 import "core:c"
 import "core:fmt"
-import "core:mem"
 import "core:strconv"
 import "core:strings"
 import "core:sys/linux"
@@ -57,75 +55,11 @@ POSIX_SPAWN_SETSIGMASK :: 0x08
 @(private = "file")
 O_WRONLY :: 1
 
-@(private = "file")
-WRITE_BYTES_MAX :: 1 << 20
-
+// This system's part of a Process.
 @(private)
-Reading :: enum u8 {
-	Answer,
-	Frame,
-	Pixels,
-	Nothing, // a Play job whose next picture nobody has asked for
-}
-
-@(private)
-Process :: struct {
-	id:            JobID, // 0 for the check
-	mode:          picture.Mode,
-	boxWidth:      int,
-	boxHeight:     int,
+ProcessHandles :: struct {
 	pid:           linux.Pid, // 0 when this slot is free
 	input, output: linux.Fd, // our ends
-	request:       picture.Request,
-	requestSent:   int,
-	file:          []u8, // what is left to write
-	reading:       Reading,
-	readCount:     int, // bytes of what is being read
-	answer:        picture.Answer,
-	checkAnswer:   picture.CheckAnswer,
-	frame:         picture.Frame,
-	pixels:        []u8,
-	started:       time.Tick,
-	deadline:      time.Tick, // while it reads something
-}
-
-@(private)
-Event :: enum u8 {
-	Waiting,
-	// A Play job's picture is complete.
-	Picture,
-	// The job has its outcome, and the process can go.
-	Ended,
-	// The check has its answer.
-	Checked,
-	// The answer says that the decoder belongs to another HayChat.
-	OtherVersion,
-}
-
-// The variables a decoder gets: LANG, and two for libraries.
-@(private)
-ENVIRONMENT_MAX :: 3
-
-@(private)
-Environment :: struct {
-	variables: [ENVIRONMENT_MAX + 1]cstring, // ends with a nil
-	count:     int,
-}
-
-@(private)
-Environment_add :: proc(environment: ^Environment, name, value: string) {
-	environment.variables[environment.count] = strings.clone_to_cstring(
-		strings.concatenate({name, "=", value}, context.temp_allocator),
-	)
-	environment.count += 1
-}
-
-@(private)
-Environment_destroy :: proc(environment: ^Environment) {
-	for variable in environment.variables[:environment.count] {
-		delete(variable)
-	}
-	environment^ = {}
 }
 
 // When SIGCHLD is ignored, the kernel collects children the moment they end. A program inherits that
@@ -155,8 +89,23 @@ keepEndedChildren :: proc() -> posix.Errno {
 @(private)
 Process_start :: proc(
 	process: ^Process,
-	path: cstring,
-	environment: ^Environment,
+	program: ^Program,
+	job: QueuedJob,
+	deadline: time.Duration,
+) -> StartError {
+	#partial switch start(process, program, job, deadline) {
+	case .NONE:
+		return .None
+	case .ENOENT, .EACCES, .ENOEXEC:
+		return .Missing
+	}
+	return .Failed
+}
+
+@(private = "file")
+start :: proc(
+	process: ^Process,
+	program: ^Program,
 	job: QueuedJob,
 	deadline: time.Duration,
 ) -> (
@@ -186,11 +135,11 @@ Process_start :: proc(
 	if err == .NONE {
 		err = posix.posix_spawn(
 			&pid,
-			path,
+			program.path,
 			&actions,
 			&attributes,
 			raw_data(arguments[:]),
-			raw_data(environment.variables[:]),
+			raw_data(program.variables[:]),
 		)
 	}
 	if err != .NONE {
@@ -198,29 +147,12 @@ Process_start :: proc(
 		linux.close(outputPipe[0])
 		return err
 	}
-	process^ = {
-		id        = job.id,
-		mode      = job.mode,
-		boxWidth  = job.boxWidth,
-		boxHeight = job.boxHeight,
-		file      = job.file,
-		pid       = linux.Pid(pid),
-		input     = inputPipe[1],
-		output    = outputPipe[0],
-	}
+	Process_begin(process, job, started, deadline)
+	process.pid = linux.Pid(pid)
+	process.input = inputPipe[1]
+	process.output = outputPipe[0]
 	_ = linux.fcntl_setfl(process.input, .SETFL, {.NONBLOCK})
 	_ = linux.fcntl_setfl(process.output, .SETFL, {.NONBLOCK})
-	process.request = {
-		magic      = u32le(picture.MAGIC),
-		boxWidth   = u16le(job.boxWidth),
-		boxHeight  = u16le(job.boxHeight),
-		fileLength = u32le(len(job.file)),
-	}
-	if job.mode == .Check {
-		process.requestSent = size_of(process.request) // it gets none
-	}
-	process.started = started
-	process.deadline = time.tick_add(started, deadline)
 	return .NONE
 }
 
@@ -318,132 +250,49 @@ Process_end :: proc(process: ^Process, measure: bool) -> (usage: Usage, ending: 
 	return
 }
 
-// Moves what can be moved in both directions. The outcome counts for .Ended only.
+// How much came, if anything did. Never waits.
 @(private)
-Process_step :: proc(process: ^Process) -> (event: Event, outcome: Outcome) {
-	writeFile(process)
+Process_read :: proc(process: ^Process, target: []u8) -> (count: int, transfer: Transfer) {
 	for {
-		target: []u8
-		switch process.reading {
-		case .Answer:
-			target =
-				process.mode == .Check \
-				? mem.ptr_to_bytes(&process.checkAnswer) \
-				: mem.ptr_to_bytes(&process.answer)
-		case .Frame:
-			target = mem.ptr_to_bytes(&process.frame)
-		case .Pixels:
-			target = process.pixels
-		case .Nothing:
-			return .Waiting, nil
-		}
-		count, err := linux.read(process.output, target[process.readCount:])
-		if err == .EINTR {
-			continue
-		}
-		if err == .EAGAIN {
-			return .Waiting, nil
-		}
-		if err != .NONE || count <= 0 {
-			return .Ended, .Crashed
-		}
-		process.readCount += count
-		if process.readCount < len(target) {
-			continue
-		}
-		process.readCount = 0
-
-		switch process.reading {
-		case .Answer:
-			if process.mode == .Check {
-				return .Checked, nil
-			}
-			if picture.magicIsOfOtherVersion(process.answer.magic) {
-				return .OtherVersion, nil
-			}
-			if !picture.Answer_isValid(process.answer, process.boxWidth, process.boxHeight) {
-				return .Ended, .Crashed
-			}
-			switch picture.AnswerResult(process.answer.result) {
-			case .Shown:
-			case .Failed:
-				return .Ended, .Failed
-			case .TooLarge:
-				return .Ended, .TooLarge
-			case .NotAPicture:
-				return .Ended, .NotAPicture
-			case .MissingLibrary:
-				return .Ended, .MissingLibrary
-			}
-			process.reading = process.mode == .Play ? .Frame : .Pixels
-			allocatePixels(process)
-		case .Frame:
-			if !picture.Frame_isValid(process.frame) {
-				return .Ended, .Crashed
-			}
-			process.reading = .Pixels
-		case .Pixels:
-			if process.mode == .Play {
-				process.reading = .Nothing
-				process.file = nil // no longer ours after the first picture
-				return .Picture, .Shown
-			}
-			return .Ended, .Shown
-		case .Nothing:
+		err: linux.Errno
+		count, err = linux.read(process.output, target)
+		#partial switch err {
+		case .EINTR:
+		case .EAGAIN:
+			return 0, .Later
+		case .NONE:
+			return count, count > 0 ? .Done : .Gone
+		case:
+			return 0, .Gone
 		}
 	}
-}
-
-// A Play job's next picture.
-@(private)
-Process_next :: proc(process: ^Process, deadline: time.Duration) {
-	if process.reading != .Nothing {
-		return
-	}
-	process.reading = .Frame
-	process.deadline = time.tick_add(time.tick_now(), deadline)
-	allocatePixels(process)
-}
-
-// The answer's size is checked, so this is never more than the box.
-@(private = "file")
-allocatePixels :: proc(process: ^Process) {
-	process.pixels = make([]u8, int(process.answer.width) * int(process.answer.height) * 4)
 }
 
 @(private)
-Process_hasToWrite :: proc(process: ^Process) -> bool {
-	return process.requestSent < size_of(process.request) || len(process.file) > 0
-}
-
-@(private = "file")
-writeFile :: proc(process: ^Process) {
-	for Process_hasToWrite(process) {
-		part := process.file[:min(len(process.file), WRITE_BYTES_MAX)]
-		isRequest := process.requestSent < size_of(process.request)
-		if isRequest {
-			part = mem.ptr_to_bytes(&process.request)[process.requestSent:]
-		}
-		count, err := linux.write(process.input, part)
-		if err == .EINTR {
-			continue
-		}
-		if err == .EAGAIN {
-			return
-		}
-		if err != .NONE {
-			// It reads no more. It may have refused the file from its first bytes, so its
-			// answer still counts.
-			process.requestSent = size_of(process.request)
-			process.file = nil
-			return
-		}
-		if isRequest {
-			process.requestSent += count
-		} else {
-			process.file = process.file[count:]
+Process_write :: proc(process: ^Process, bytes: []u8) -> (count: int, transfer: Transfer) {
+	for {
+		err: linux.Errno
+		count, err = linux.write(process.input, bytes)
+		#partial switch err {
+		case .EINTR:
+		case .EAGAIN:
+			return 0, .Later
+		case .NONE:
+			return count, .Done
+		case:
+			return 0, .Gone
 		}
 	}
+}
+
+// Nothing reads the file once Process_write has returned.
+@(private)
+Process_stopWriting :: proc(process: ^Process) {}
+
+// The kernel holds a decoder to its limit (RLIMIT_AS counts everything).
+@(private)
+Process_takesTooMuch :: proc(process: ^Process, now: time.Tick) -> bool {
+	return false
 }
 
 // The peak of the memory in use and the page tables, from /proc. The kernel's own numbers for

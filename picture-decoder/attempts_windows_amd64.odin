@@ -1,0 +1,101 @@
+package picture_decoder
+
+// The attempts (attempts.odin) that need Windows' own calls: those of picture-decoder/attempts,
+// and a decoder that takes the computer's memory. And stand-ins for other programs, where the tests
+// on Linux use shell scripts: which one it is says the name of the program's file.
+
+import "../client/picture"
+import "attempts"
+import "core:mem"
+import "core:strings"
+import "core:time"
+
+StandIn :: enum u8 {
+	Silent, // ends without an answer
+	Refused, // says that it could not be locked down
+	Nonsense,
+	OtherVersion,
+	Slow, // never answers
+}
+
+@(rodata)
+STAND_IN_NAMES := [StandIn]string {
+	.Silent       = "stand-in-silent.exe",
+	.Refused      = "stand-in-refused.exe",
+	.Nonsense     = "stand-in-nonsense.exe",
+	.OtherVersion = "stand-in-other-version.exe",
+	.Slow         = "stand-in-slow.exe",
+}
+
+prepareAttempts :: proc() {
+	attempts.loadWindowSystemCalls()
+}
+
+attemptOnThisSystem :: proc(what: Attempt, rest: []u8) -> u32 {
+	#partial switch what {
+	case .OnWindows:
+		if !readAll(rest) || len(rest) == 0 || rest[0] > u8(max(attempts.Attempt)) {
+			return max(u32)
+		}
+		return attemptOf(attempts.Attempt(rest[0]), string(rest[1:]))
+	case .ReserveSharedMemory:
+		answerAnimation()
+		first: struct #packed {
+			frame: picture.Frame,
+			pixel: [4]u8,
+		}
+		first.frame.delayMS = picture.ANIMATION_BEAT_MS
+		_ = writeAll(mem.ptr_to_bytes(&first))
+		targets: attempts.TargetTexts
+		_ = attempts.attempt(.SharedReserve, &targets)
+		loopForEver()
+	}
+	return max(u32)
+}
+
+// The targets come one on each line. 0 when the attempt worked, and megabytes when it was about
+// memory.
+@(private = "file")
+attemptOf :: proc(what: attempts.Attempt, targetLines: string) -> u32 {
+	targets: attempts.TargetTexts
+	lines := targetLines
+	for &target in targets {
+		target, _ = strings.split_iterator(&lines, "\n")
+	}
+	result := attempts.attempt(what, &targets)
+	#partial switch what {
+	case .Memory, .SharedMemory, .SharedReserve:
+		return result.megabytes
+	}
+	return result.outcome == .Worked ? 0 : max(result.code, 1)
+}
+
+testWithoutPicture :: proc(arguments: []string) -> int {
+	return EXIT_USAGE
+}
+
+// Does not return when this program stands for another one.
+beStandIn :: proc(program: string) {
+	for name, standIn in STAND_IN_NAMES {
+		if !strings.has_suffix(program, name) {
+			continue
+		}
+		switch standIn {
+		case .Silent:
+			exitProcess(0)
+		case .Refused:
+			exitProcess(picture.EXIT_NOT_LOCKED_DOWN)
+		case .Nonsense:
+			for writeAll(transmute([]u8)string("y\ny\ny\ny\n")) {}
+			exitProcess(0)
+		case .OtherVersion:
+			answer: [size_of(picture.Answer)]u8
+			copy(answer[:], "HCP\x7f")
+			_ = writeAll(answer[:])
+			loopForEver()
+		case .Slow:
+			time.sleep(100 * time.Second)
+			exitProcess(0)
+		}
+	}
+}

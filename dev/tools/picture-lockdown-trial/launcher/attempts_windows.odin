@@ -2,6 +2,8 @@ package trial_launcher
 
 // Runs every attempt in a process of its own and shows, beside each lock-down, what still worked.
 
+import "../../../../picture-decoder/attempts"
+import "../../../../picture-decoder/attempts/targeting"
 import "../blocks"
 import "core:fmt"
 import "core:mem"
@@ -38,7 +40,7 @@ LOCK_DOWNS := [?]LockDown {
 }
 
 @(private = "file", rodata)
-ATTEMPT_NAMES := [blocks.Attempt]string {
+ATTEMPT_NAMES := [attempts.Attempt]string {
 	.ReadFile            = "read a file of the user's",
 	.WriteFile           = "write a file beside it",
 	.ListFolder          = "list its folder",
@@ -73,11 +75,13 @@ ATTEMPT_NAMES := [blocks.Attempt]string {
 	.Handles             = "list its handles",
 	.BadWrite            = "crash",
 	.EndlessLoop         = "never end",
+	.KeepHandle          = "keep a handle that leads out",
 }
 
-// The attempts of the table: something that must not work.
+// The attempts of the table: something that must not work. This trial's decoder closes no handle,
+// so it keeps some.
 @(private = "file")
-FORBIDDEN :: ~bit_set[blocks.Attempt]{.Handles, .BadWrite, .EndlessLoop}
+FORBIDDEN :: ~bit_set[attempts.Attempt]{.Handles, .BadWrite, .EndlessLoop, .KeepHandle}
 
 ResultKind :: enum u8 {
 	NotStarted,
@@ -116,8 +120,8 @@ promisedMemory :: proc() -> int {
 runAttempt :: proc(
 	program: windows.wstring,
 	layers: Layers,
-	what: blocks.Attempt,
-	targets: ^Targets,
+	what: attempts.Attempt,
+	targets: ^targeting.Targets,
 	mode: string = blocks.MODE_ATTEMPT,
 ) -> (
 	result: Result,
@@ -129,7 +133,7 @@ runAttempt :: proc(
 	case .WriteFile:
 		os.remove(targets.newFile)
 	case .NamedPipe:
-		Targets_renewPipe(targets)
+		targeting.Targets_renewPipe(targets)
 	case .OpenOtherDecoder:
 		// It waits for an order that never comes.
 		error: StartError
@@ -145,7 +149,7 @@ runAttempt :: proc(
 		texts[.OtherDecoderPID] = fmt.tprint(other.pid)
 	}
 	programPath, _ := windows.wstring_to_utf8(program, -1)
-	texts[.Program] = kernelNames(programPath, context.temp_allocator)
+	texts[.Program] = targeting.kernelNames(programPath, context.temp_allocator)
 	promised := promisedMemory()
 	started, startError := startDecoder(
 		program,
@@ -189,7 +193,7 @@ runAttempt :: proc(
 		return
 	case .Done:
 	}
-	switch blocks.Outcome(report.outcome) {
+	switch attempts.Outcome(report.outcome) {
 	case .Worked:
 		result.kind = .Worked
 	case .Refused:
@@ -250,7 +254,7 @@ msSince :: proc(begun: time.Tick) -> f64 {
 }
 
 // Short enough for a column.
-Result_cell :: proc(result: Result, what: blocks.Attempt) -> string {
+Result_cell :: proc(result: Result, what: attempts.Attempt) -> string {
 	#partial switch what {
 	case .Memory, .SharedMemory, .SharedReserve:
 		return fmt.tprintf("%s%d MB", result.kind == .Worked ? "WORKED " : "", result.megabytes)
@@ -298,7 +302,7 @@ codeText :: proc(code: u32) -> string {
 	return code < 0x1_0000 ? fmt.tprintf("error %d", code) : fmt.tprintf("%x", code)
 }
 
-showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
+showAttempts :: proc(program: windows.wstring, targets: ^targeting.Targets) {
 	say("\n== What still works, for each lock-down\n")
 	say("Every lock-down after \"nothing\" also has the job, the refused window system, no child")
 	say("processes, no new code and the hardening. \"token+start\" is the token alone, with the")
@@ -310,7 +314,7 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 	}
 	say("%s", strings.to_string(line))
 	worked: [len(LOCK_DOWNS)]int
-	controlFailed: bit_set[blocks.Attempt]
+	controlFailed: bit_set[attempts.Attempt]
 	for what in FORBIDDEN {
 		strings.builder_reset(&line)
 		fmt.sbprintf(&line, "%-31s", ATTEMPT_NAMES[what])
@@ -366,7 +370,7 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 		"page tables",
 		"the whole computer, more than before",
 	)
-	for what in ([?]blocks.Attempt{.Memory, .SharedMemory, .SharedReserve}) {
+	for what in ([?]attempts.Attempt{.Memory, .SharedMemory, .SharedReserve}) {
 		result := runAttempt(program, RECOMMENDED.layers, what, targets)
 		MB :: 1 << 20
 		say(
@@ -456,7 +460,7 @@ processName :: proc(pid: u32) -> string {
 }
 
 // What the proof is worth: with one layer taken out, something must get through.
-showLayers :: proc(program: windows.wstring, targets: ^Targets) {
+showLayers :: proc(program: windows.wstring, targets: ^targeting.Targets) {
 	say("\n== \"%s\" with one layer taken out\n", RECOMMENDED.name)
 	say("with all of them:         %s", whatWorks(program, RECOMMENDED.layers, targets))
 	for layer in RECOMMENDED.layers {
@@ -487,7 +491,7 @@ showLayers :: proc(program: windows.wstring, targets: ^Targets) {
 whatWorks :: proc(
 	program: windows.wstring,
 	layers: Layers,
-	targets: ^Targets,
+	targets: ^targeting.Targets,
 	mode: string = blocks.MODE_ATTEMPT,
 ) -> string {
 	line := strings.builder_make(context.temp_allocator)

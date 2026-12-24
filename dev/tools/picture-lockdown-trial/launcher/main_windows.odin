@@ -2,6 +2,7 @@ package trial_launcher
 
 // The launcher of the Windows trial (../README.md): stands for the client.
 
+import "../../../../picture-decoder/attempts/targeting"
 import "../blocks"
 import "core:fmt"
 import "core:os"
@@ -125,9 +126,9 @@ run :: proc() -> int {
 		return 1
 	}
 	defer os.remove(folder)
-	targets: Targets
-	defer Targets_close(&targets)
-	if !Targets_open(&targets, folder) {
+	targets: targeting.Targets
+	defer targeting.Targets_close(&targets)
+	if !targeting.Targets_open(&targets, folder) {
 		fmt.eprintln("the trial's own file, key, pipe, memory or port cannot be made")
 		return 1
 	}

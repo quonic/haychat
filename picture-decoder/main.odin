@@ -1,34 +1,41 @@
+#+build linux amd64, windows amd64
 package picture_decoder
 
 // haychat-picture-decoder: shows the client one picture and ends (#142). The client starts it
 // with `show`, `play` or `check` (client/picturehost); the blocks they exchange over standard
-// input and output are in client/picture. It locks itself down (lockdown_linux_amd64.odin)
-// before it reads anything, and what it leaves allocated ends with it.
+// input and output are in client/picture. It is locked down before it reads anything: on Linux it
+// does that itself, on Windows the client has done most of it (lockdown_*.odin). What it leaves
+// allocated ends with it.
+//
+// Each system's part is in lockdown_*.odin, process_*.odin, webp_*.odin and check_*.odin. On
+// Windows nothing here may bring core:os with it: that needs libraries which do not load.
 
 import "../client/picture"
 import "core:mem"
-import "core:os"
 import "core:slice"
-import "core:sys/linux"
 
 EXIT_USAGE :: 2
 EXIT_NO_REQUEST :: 4
 
+// Only for tests of the client's check: a decoder that never locks itself down. check.sh
+// keeps it out of release builds, which it knows by the mark.
+NO_LOCKDOWN :: #config(HAYCHAT_TEST_PICTURE_NO_LOCKDOWN, false)
+NO_LOCKDOWN_MARK :: "HAYCHAT_TEST_PICTURE_NO_LOCKDOWN\n"
+
 main :: proc() {
-	os.exit(run())
+	exitProcess(run(programArguments()))
 }
 
 @(private = "file")
-run :: proc() -> int {
-	mode, modeOK := modeOfArguments(os.args)
+run :: proc(arguments: []string) -> int {
+	mode, modeOK := modeOfArguments(arguments)
 	when TEST_ATTEMPTS {
 		if !modeOK {
-			return testWithoutPicture(os.args)
+			return testWithoutPicture(arguments)
 		}
 	}
 	if !modeOK {
-		_, _ = os.write_string(
-			os.stderr,
+		showUsage(
 			"haychat-picture-decoder decodes pictures for the HayChat client, which starts it\n",
 		)
 		return EXIT_USAGE
@@ -36,7 +43,7 @@ run :: proc() -> int {
 
 	prepareProcess()
 	webp: WebP
-	_ = WebP_load(&webp, os.get_env(WEBP_LIBRARY_ENV, context.allocator))
+	loadWebP(&webp)
 	webpVersion := WebP_isLoaded(&webp) ? u32(webp.GetDecoderVersion()) : 0
 	if !lockDown(picture.MODE_MEMORY_BYTES[mode]) {
 		return picture.EXIT_NOT_LOCKED_DOWN
@@ -68,7 +75,7 @@ run :: proc() -> int {
 	when TEST_ATTEMPTS {
 		fileRead = min(len(file), ATTEMPT_BYTES)
 		if readAll(file[:fileRead]) {
-			testAttempt(file[:fileRead])
+			testAttempt(file)
 		}
 	}
 	if !readAll(file[fileRead:]) {
@@ -179,17 +186,10 @@ play :: proc(file: []u8, boxWidth, boxHeight: int) {
 	}
 }
 
-@(private = "file")
 readAll :: proc(bytes: []u8) -> bool {
 	bytes := bytes
 	for len(bytes) > 0 {
-		count, err := linux.read(0, bytes)
-		if err == .EINTR {
-			continue
-		}
-		if err != .NONE || count <= 0 {
-			return false
-		}
+		count := readInput(bytes) or_return
 		bytes = bytes[count:]
 	}
 	return true
@@ -198,13 +198,7 @@ readAll :: proc(bytes: []u8) -> bool {
 writeAll :: proc(bytes: []u8) -> bool {
 	bytes := bytes
 	for len(bytes) > 0 {
-		count, err := linux.write(1, bytes)
-		if err == .EINTR {
-			continue
-		}
-		if err != .NONE || count <= 0 {
-			return false
-		}
+		count := writeOutput(bytes) or_return
 		bytes = bytes[count:]
 	}
 	return true

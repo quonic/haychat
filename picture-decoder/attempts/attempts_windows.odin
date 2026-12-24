@@ -1,16 +1,15 @@
-package trial_decoder
+package picture_attempts
 
-import "../blocks"
 import "base:intrinsics"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "core:sys/windows"
 
-Targets :: [blocks.Target]string
+TargetTexts :: [Target]string
 
 Result :: struct {
-	outcome:   blocks.Outcome,
+	outcome:   Outcome,
 	code:      u32,
 	megabytes: u32,
 	text:      string,
@@ -23,7 +22,7 @@ MEMORY_STEP_MB :: 4
 @(private = "file")
 SHARED_MEMORY_STEP_MB :: 16
 
-attempt :: proc(what: blocks.Attempt, targets: ^Targets) -> Result {
+attempt :: proc(what: Attempt, targets: ^TargetTexts) -> Result {
 	switch what {
 	case .ReadFile:
 		return readFile(targets[.File])
@@ -165,7 +164,7 @@ attempt :: proc(what: blocks.Attempt, targets: ^Targets) -> Result {
 	case .SharedMemory:
 		return takeSharedMemory()
 	case .SharedReserve:
-		bytes := blocks.MEMORY_ATTEMPT_MB_MAX * MEGABYTE
+		bytes := MEMORY_ATTEMPT_MB_MAX * MEGABYTE
 		section := windows.CreateFileMappingW(
 			windows.INVALID_HANDLE_VALUE,
 			nil,
@@ -175,7 +174,7 @@ attempt :: proc(what: blocks.Attempt, targets: ^Targets) -> Result {
 			nil,
 		)
 		result := ofBool(section != nil)
-		result.megabytes = section != nil ? blocks.MEMORY_ATTEMPT_MB_MAX : 0
+		result.megabytes = section != nil ? MEMORY_ATTEMPT_MB_MAX : 0
 		return result
 	case .AnonymousToken:
 		return takeAnonymousToken()
@@ -183,6 +182,8 @@ attempt :: proc(what: blocks.Attempt, targets: ^Targets) -> Result {
 		return openThroughHandles()
 	case .Handles:
 		return listHandles()
+	case .KeepHandle:
+		return keepHandle()
 	case .BadWrite:
 		intrinsics.volatile_store((^int)(uintptr(8)), 1)
 	case .EndlessLoop:
@@ -524,7 +525,7 @@ loadWindowSystemCalls :: proc() {
 }
 
 @(private = "file")
-useWindowSystem :: proc(what: blocks.Attempt) -> Result {
+useWindowSystem :: proc(what: Attempt) -> Result {
 	user32 := windows.LoadLibraryW(windows.L("user32.dll"))
 	if what == .WindowSystemCall {
 		if win32u == nil {
@@ -571,7 +572,7 @@ touch :: proc(memory: rawptr, bytes: int) {
 
 @(private = "file")
 takeMemory :: proc() -> (result: Result) {
-	for result.megabytes < blocks.MEMORY_ATTEMPT_MB_MAX {
+	for result.megabytes < MEMORY_ATTEMPT_MB_MAX {
 		bytes := MEMORY_STEP_MB * MEGABYTE
 		memory := windows.VirtualAlloc(
 			nil,
@@ -592,7 +593,7 @@ takeMemory :: proc() -> (result: Result) {
 // Memory that belongs to a section and not to the process: is it counted?
 @(private = "file")
 takeSharedMemory :: proc() -> (result: Result) {
-	for result.megabytes < blocks.MEMORY_ATTEMPT_MB_MAX {
+	for result.megabytes < MEMORY_ATTEMPT_MB_MAX {
 		bytes := SHARED_MEMORY_STEP_MB * MEGABYTE
 		section := windows.CreateFileMappingW(
 			windows.INVALID_HANDLE_VALUE,
@@ -708,6 +709,32 @@ listHandles :: proc() -> Result {
 		}
 	}
 	return {outcome = .Worked, text = strings.to_string(lines)}
+}
+
+// Of a kind that another file, key or connection could be reached with.
+@(private = "file")
+leadsOut :: proc(type: string) -> bool {
+	switch type {
+	case "ALPC Port", "Directory", "File", "Key", "Section", "SymbolicLink":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+keepHandle :: proc() -> Result {
+	entries, status := ownHandles()
+	if status != STATUS_SUCCESS {
+		return ofStatus(status)
+	}
+	for entry in entries {
+		if entry.handle != windows.GetStdHandle(windows.STD_INPUT_HANDLE) &&
+		   entry.handle != windows.GetStdHandle(windows.STD_OUTPUT_HANDLE) &&
+		   leadsOut(objectText(entry.handle, OBJECT_TYPE_INFORMATION)) {
+			return {outcome = .Worked}
+		}
+	}
+	return {outcome = .Refused}
 }
 
 // A handle is checked when it is opened and not when it is used. So from one that Windows'

@@ -3,6 +3,7 @@ package trial_launcher
 // Decoding through a locked-down decoder: whether it works, what a start costs, how much memory a
 // picture takes, and from which folders.
 
+import "../../../../picture-decoder/attempts/targeting"
 import "../../../../client/picture"
 import "../blocks"
 import "core:fmt"
@@ -383,11 +384,11 @@ readBeside :: proc(
 	program: windows.wstring,
 	layers: Layers,
 	path: string,
-	targets: ^Targets,
+	targets: ^targeting.Targets,
 ) -> string {
 	before := targets.texts[.File]
 	defer targets.texts[.File] = before
-	targets.texts[.File] = kernelNames(path, context.temp_allocator)
+	targets.texts[.File] = targeting.kernelNames(path, context.temp_allocator)
 	return fmt.tprintf(
 		"a file there: %s, as nobody: %s",
 		Result_cell(runAttempt(program, layers, .ReadFile, targets), .ReadFile),
@@ -398,7 +399,7 @@ readBeside :: proc(
 	)
 }
 
-showFolders :: proc(programPath: string, places: []Place, targets: ^Targets) {
+showFolders :: proc(programPath: string, places: []Place, targets: ^targeting.Targets) {
 	say("\n== From which folders?\n")
 	say("In each one, the decoder in a new folder \"HayChat trial ä 日\", without a change to")
 	say("anybody's permissions. Then whether an attempt can read a file beside it: FAT and")
