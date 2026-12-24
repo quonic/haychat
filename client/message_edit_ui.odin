@@ -737,7 +737,8 @@ EditHistoryPopover :: struct {
 	seenFrame:      u64,
 }
 
-// Opens the history of messageID at anchor and asks for its edits (once per session, D14).
+// Opens the history of messageID at anchor and asks for its edits (once per session, D14). The
+// transcript follows either its marker or the picked file (State.filePick), so that pick ends.
 State_openEditHistory :: proc(
 	state: ^State,
 	serverID: int,
@@ -746,6 +747,7 @@ State_openEditHistory :: proc(
 	anchor: ui.Rect,
 	pinned: bool,
 ) {
+	state.filePick = {}
 	popover := &state.editHistory
 	same :=
 		popover.open &&

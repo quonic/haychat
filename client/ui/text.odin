@@ -21,6 +21,7 @@ TextEntry :: struct {
 	mayHaveEmoji:  bool,
 	lastUsedFrame: u64,
 	// system_fonts.odin:
+	standInWidth:    i32, // With the font it has first
 	systemFonts:     SystemFontSet, // The ones it is drawn with
 	missesFonts:     bool, // Characters that a font may still be found for
 	fontsGeneration: u32, // SystemFonts.generation when the two were found out
@@ -38,6 +39,7 @@ Text :: struct {
 	str:          string,
 	font:         FontID,
 	mayHaveEmoji: bool,
+	standInWidth: i32, // 0: laid out as it is, without stand-ins (textLaidOut)
 }
 
 // What a text drawn with key 0 is (textGet), which says what is taken out of it first.
@@ -93,6 +95,7 @@ textGet :: proc(
 		if text == nil {
 			return Text{font = font}
 		}
+		_ = ttf.SetTextDirection(text, textDirection(str))
 		_ = ttf.SetTextWrapWidth(text, wrap)
 		ctx.texts[key] = TextEntry {
 			text          = text,
@@ -103,28 +106,53 @@ textGet :: proc(
 			lastUsedFrame = ctx.frame,
 		}
 		entry = &ctx.texts[key]
-		systemFontsScan(ctx, entry)
-		systemFontsUse(ctx, entry.systemFonts)
-		return Text{entry.text, entry.str, font, entry.mayHaveEmoji}
+		return textWithFonts(ctx, entry, true)
 	}
 	entry.lastUsedFrame = ctx.frame
 	changed := entry.font != font || entry.str != str
 	entry.font = font // systemFontsScan sets the text's.
 	if entry.str != str {
-		_ = ttf.SetTextString(entry.text, ttfString(str), uint(len(str)))
+		entry.mayHaveEmoji = mayHaveEmoji(ctx, font, str)
+		_ = ttf.SetTextDirection(entry.text, textDirection(str))
 		delete(entry.str)
 		entry.str = strings.clone(str)
-		entry.mayHaveEmoji = mayHaveEmoji(ctx, font, str)
 	}
 	if entry.wrapW != wrap {
 		_ = ttf.SetTextWrapWidth(entry.text, wrap)
 		entry.wrapW = wrap
 	}
+	return textWithFonts(ctx, entry, changed)
+}
+
+// Gives a text its fonts and what is laid out for it with them, where either may be another now.
+@(private = "file")
+textWithFonts :: proc(ctx: ^Context, entry: ^TextEntry, changed: bool) -> Text {
 	if changed || systemFontsStale(ctx, entry) {
 		systemFontsScan(ctx, entry)
+		laidOut := entry.str
+		if entry.mayHaveEmoji && entry.standInWidth > 0 {
+			laidOut = textLaidOut(ctx, entry.font, entry.str)
+		}
+		_ = ttf.SetTextString(entry.text, ttfString(laidOut), uint(len(laidOut)))
 	}
 	systemFontsUse(ctx, entry.systemFonts)
-	return Text{entry.text, entry.str, font, entry.mayHaveEmoji}
+	return Text{entry.text, entry.str, entry.font, entry.mayHaveEmoji, entry.standInWidth}
+}
+
+// SDL3_ttf 3.2 guesses from a line's first two glyphs whether it goes to the left, and is wrong
+// where both belong to one cluster: a flag, a Hindi syllable, "e" and an accent. The caret and the
+// mouse would then be off, so it is told, unless there is text that does go to the left.
+@(private = "file")
+textDirection :: proc(str: string) -> ttf.Direction {
+	for char in str {
+		switch char {
+		case 0x590 ..= 0x8ff, 0xfb1d ..= 0xfdff, 0xfe70 ..= 0xfefe:
+			return .INVALID
+		case 0x10800 ..= 0x10fff, 0x1e800 ..= 0x1efff:
+			return .INVALID
+		}
+	}
+	return .LTR
 }
 
 // Whether the emoji font has any character of str. It may still be the text font's to draw: "©".
@@ -139,7 +167,7 @@ mayHaveEmoji :: proc(ctx: ^Context, font: FontID, str: string) -> bool {
 }
 
 // The emoji font has the digits too, for keycaps.
-@(private = "file")
+@(private)
 isEmoji :: proc(ctx: ^Context, font: FontID, char: rune) -> bool {
 	emoji := ctx.emojiFonts[font]
 	return char >= 0x80 && emoji != nil && ttf.FontHasGlyph(emoji, u32(char))
@@ -176,14 +204,14 @@ textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> stri
 	if room > 0 && whole.ptr != nil {
 		_ = ttf.MeasureString(
 			ttf.GetTextFont(whole.ptr),
-			ttfString(str),
-			c.size_t(len(str)),
+			whole.ptr.text, // Not whole.str, see textLaidOut.
+			c.size_t(len(whole.str)),
 			c.int(room),
 			nil,
 			&fitted,
 		)
 	}
-	cut := textCut(str, int(fitted))
+	cut := textCut(whole.str, int(fitted))
 	return strings.concatenate({cut, ELLIPSIS}, context.temp_allocator)
 }
 
@@ -202,35 +230,32 @@ drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 		return
 	}
 	pos := wholePixel(pos)
+	if text.mayHaveEmoji {
+		drawColorGlyphs(ctx, text, pos) // Before the marks on them
+	}
 	_ = ttf.SetTextColor(text.ptr, color.r, color.g, color.b, color.a)
 	_ = ttf.DrawRendererText(text.ptr, pos.x, pos.y)
-	if text.mayHaveEmoji {
-		drawColorGlyphs(ctx, text, pos)
-	}
 }
 
 // SDL3_ttf 3.2's renderer text engine lays out color glyphs (emoji) but emits no draw
-// operation for them, so they render as blank space. Emoji with no glyph operation are
-// rendered here through the surface renderer, which does support color glyphs. If a later
-// SDL3_ttf draws them itself, every cluster has an operation and this does nothing.
+// operation for them, so they render as blank space. Emoji with no glyph operation, and those
+// with a stand-in, whose operations are those of the marks on it, are rendered here through the
+// surface renderer, which does support color glyphs. If a later SDL3_ttf draws them itself, there
+// are no stand-ins (standInWidth), every cluster has an operation and this does nothing.
 @(private = "file")
 drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
-	data := text.ptr.internal
-	if data == nil || data.num_clusters == 0 {
+	if !ttf.UpdateText(text.ptr) || text.ptr.internal.num_clusters == 0 {
 		return
 	}
+	data := text.ptr.internal
 	str := text.str
+	laidOut := string(text.ptr.text[:len(str)])
 	drawn := drawnClusters(data, len(str))
 	clip := currentClip(ctx)
 	for cluster in data.clusters[:data.num_clusters] {
 		offset := int(cluster.offset)
 		length := int(cluster.length)
-		if length == 0 || cluster.rect.w <= 0 || offset + length > len(str) || drawn[offset] {
-			continue
-		}
-		clusterText := str[offset:offset + length]
-		r, _ := utf8.decode_rune_in_string(clusterText)
-		if !isEmoji(ctx, text.font, r) {
+		if length == 0 || cluster.rect.w <= 0 || offset + length > len(str) {
 			continue
 		}
 		dest := Rect {
@@ -239,10 +264,22 @@ drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
 			f32(cluster.rect.w),
 			f32(cluster.rect.h),
 		}
+		standIn := text.standInWidth > 0 ? standInSize(laidOut[offset:]) : 0
+		if standIn > 0 {
+			// Without the marks on it. Where a line is narrower than an emoji, it may have been
+			// torn apart: the picture is that of the whole.
+			length = standIn
+			dest.w = f32(text.standInWidth)
+		} else {
+			r, _ := utf8.decode_rune_in_string(laidOut[offset:])
+			if drawn[offset] || !isEmoji(ctx, text.font, r) {
+				continue
+			}
+		}
 		if intersect(dest, clip).h <= 0 {
 			continue
 		}
-		glyph := emojiTexture(ctx, text.font, clusterText)
+		glyph := emojiTexture(ctx, text.font, str[offset:offset + length])
 		if glyph == nil || glyph.texture == nil {
 			continue
 		}
@@ -294,10 +331,12 @@ emojiTexture :: proc(ctx: ^Context, font: FontID, cluster: string) -> ^EmojiText
 	glyph := EmojiTexture {
 		lastUsedFrame = ctx.frame,
 	}
+	// By the emoji font itself, not as a fallback: it has to see a sequence as a whole.
+	picture := emojiPicture(ctx, font, cluster)
 	surface := ttf.RenderText_Blended(
-		ctx.fonts[font],
-		raw_data(cluster),
-		uint(len(cluster)),
+		ctx.emojiFonts[font],
+		ttfString(picture),
+		uint(len(picture)),
 		SDL.Color{255, 255, 255, 255},
 	)
 	if surface != nil {
@@ -381,10 +420,19 @@ textOffsetAtPoint :: proc(text: Text, p: Vec2) -> int {
 	if text.ptr == nil || !ttf.GetTextSubStringForPoint(text.ptr, c.int(p.x), c.int(p.y), &sub) {
 		return 0
 	}
+	offset := int(sub.offset)
 	if sub.length > 0 && p.x > f32(sub.rect.x) + f32(sub.rect.w) / 2 {
-		return int(sub.offset + sub.length)
+		offset += int(sub.length)
 	}
-	return int(sub.offset)
+	if text.mayHaveEmoji {
+		// Between the pictures of one sequence (writeStandIns) there is no place for a caret.
+		start := prevGraphemeBoundary(text.str, offset + 1)
+		end := nextGraphemeBoundary(text.str, start)
+		if start < offset && offset < end {
+			return offset - start < end - offset ? start : end
+		}
+	}
+	return offset
 }
 
 // Fills the boxes covering bytes [lo, hi) of text as drawText draws it at origin.
