@@ -1,13 +1,13 @@
 # HayChat: several devices per account (2026-12-24)
 
-> **Status (2026-12-24).** Design for #86, revised after three reviews. Built: MD1 (the
-> formats and rules, in `common/`) and MD2 (sections 5.3, 5.5, 5.6, 6 and 10.1, protocol 50), whose
-> server refuses a second device until MD5 (D36). **No question is open:** the maintainer has
-> answered the last seven, and section 15.3 records the answers. Two
-> things were decided earlier: several devices come before the weekly key change (section 13.1), and
-> adding a computer with a typed code and a separate transfer of old messages are left for later
-> (section 17). Protocol and migration numbers are left open: each package takes the next free
-> number when it merges.
+> **Status (2026-12-24).** Design for #86, revised after three reviews. Built: MD1 (the formats and
+> rules, in `common/`), MD2 (sections 5.3, 5.5, 5.6, 6 and 10.1, protocol 50), whose server refuses
+> a second device until MD5 (D36), and MD3 (sections 5.4, 5.5, 7.2 and 18.4, protocol 54). What
+> building MD3 changed is in those sections. **No question is open:** the maintainer has answered
+> the last seven, and section 15.3 records the answers. Two things were decided earlier: several
+> devices come before the weekly key change (section 13.1), and adding a computer with a typed code
+> and a separate transfer of old messages are left for later (section 17). Protocol and migration
+> numbers are left open: each package takes the next free number when it merges.
 
 An account *is* one identity key, and that key lives in one profile directory. Someone with a
 desktop and a laptop can only copy the directory. That works today because the server keeps every
@@ -590,14 +590,19 @@ signature = Ed25519(device key,
     || exactly the bytes that are signed today, their own label first)
 ```
 
-The payloads get the fields `deviceTag` and `deviceLists` (9 to 73 bytes, normally 25). The wrapper
-applies to room messages (plaintext and sealed), direct messages, edits, deletes, envelope cores,
-member log entries and key bundles. Four newest lists are more than two forks can make in practice.
-Above that the client asks for the passphrase and joins them before it sends.
+The payloads of messages get one field `signer` beside the signature, the device's tag and the lists
+(8 bytes without a list, normally 24, at most 72; `common/message_signer.odin`), key bundles have
+`deviceTag` and `deviceLists`. The wrapper applies to room messages (plaintext and sealed), direct
+messages, edits, deletes, envelope cores, member log entries and key bundles. An empty `signer`
+means a signature from before MD3, by the account key and without the wrapper. Four newest lists are
+more than two forks can make in practice. Above that the client asks for the passphrase and joins
+them before it sends.
 
 **Who has no list?** (D31) Only an account that has not signed in since MD5. A signature with count
 0 is valid only from the account key itself, and only if no list that the reader knows removes the
-account key's entry. The server takes nothing new with count 0 from an account whose list it has.
+account key's entry. If one does, the message is from before the account was locked, or pretends to
+be: that is a result of its own (section 18.4). The server takes nothing new with count 0 from an
+account whose list it has.
 
 - **At its first sign-in after MD5, every client publishes a list,** also with a single device. A
   new account publishes it when it is created. This costs 155 bytes per account.
@@ -643,9 +648,11 @@ A signed message names a list the client does not have. Then, for that account:
    device list". Log entries by that account wait too.
 
 An honest server always has the list, because it refuses a message that names an unknown one
-(`Unknown device list`; the client then uploads its lists and sends again). A hostile server that
-holds the list back stops the conversation, which it can do anyway. It cannot make it go on
-*without* the removal.
+(`Unknown device list`). The client then gives the text back to the draft at once, says why, and
+exchanges lists with the server. It does not send again by itself: a client uploads the lists that
+the server lacks at every sign-in, so this is rare, and a second try would be one more message that
+waits for an answer. A hostile server that holds the list back stops the conversation, which it can
+do anyway. It cannot make it go on *without* the removal.
 
 If the client knows the signing device, it checks the signature first, and the waiting survives a
 restart. If the device is unknown too, the signature cannot be checked yet, and the client waits
@@ -670,16 +677,29 @@ after every restart, and on every server. Therefore:
 - As long as the stolen device has not been removed, it can stop the conversation this way. That
   ends with its removal.
 
-**Messages from a removed device** are refused when they are new. For older ones:
+**Messages from a removed device:** the server takes no new ones, in the statement that would store
+them. What a reader makes of one that it is shown:
 
-- Encrypted room messages: the epoch decides. The device must have been active in the member log at
-  that epoch, and the messages of an epoch are bound to one log (section 8.1).
+- Encrypted room messages, from MD4 on: the epoch decides. The device must have been active in the
+  member log at that epoch, and the messages of an epoch are bound to one log (section 8.1).
 - Direct messages and unencrypted room messages: only the server's time says whether the message was
-  sent before the removal, and a server can lie about it.
+  sent before the removal, and a server can lie about it. So the message is shown, with the mark
+  below, also when it arrives live.
 
 Either way, if the message arrives only after this client knew of the removal, the row itself is
 marked, not just its details: "⚠ From a device that Alice removed on 3 March. It arrived
-afterwards." A message that the client had already shown before stays as it was.
+afterwards." A message that the client had already shown before stays as it was. For encrypted
+messages the message cache remembers that. Messages of unencrypted rooms are kept nowhere, so there
+every message of a removed device has the mark after the next start.
+
+- **The account key of a locked account** (section 4.2) is the exception: until MD3 it signed
+  everything, and a mark on every old message would teach people to ignore marks. Such a message is
+  shown without one, and a quiet line in its menu says "Signed with the account key that Alice used
+  before 3 March". It gets the mark if it arrives live, or if the server itself gives it a time
+  after the removal.
+- **For a device of the user's own** the mark says "a device that you removed".
+- **A delete signed by a removed device** counts as the server's word (F1's rule: hidden, and erased
+  a week later), since it takes something away and nobody can say when it was signed.
 
 ### 5.6 What contacts keep and see (D11, D12)
 
@@ -987,18 +1007,39 @@ signature per wrap:** it would need more bytes and one signature per device.
 - The sender seals for every active device of the contact and for **its own other devices and
   itself**. That is how the laptop shows what was written on the desktop.
 - F0 still stores a direct message in one piece. MD3 splits it: the core and the leaf hashes with
-  the message, each wrap in `direct_message_wraps(message_id, device_id, key_id, position, wrap)`.
-  History pages and live messages carry the core and one wrap with its path, which the server
-  computes. One device downloads 1.6 KB per short message instead of 2.8 KB today, so a page of 50
-  shrinks from 138 to about 82 KB. The server stores about 1.2 KB more per extra device.
-- **A device that is missing.** The message also says which lists of both accounts the sender knew.
-  If the server has newer ones, it refuses with F0's `ServerSealRefused`, and the client fetches,
-  checks and seals again. So a device that was added a minute ago gets the next message. In rooms
-  the epoch does this.
+  the message, each wrap in `direct_message_wraps(message_id, device_id, position, wrap)`, whose
+  bytes begin with the account and the key's name. The edits' wraps have a table of their own.
+  History pages, live messages, the conversation list, message sync (FS F2) and edit histories carry
+  the core and one wrap with its path, which the server computes. One device downloads 1.65 KB per
+  short message instead of 2.8 KB today, so a page of 50 shrinks from 138 to about 83 KB. The server
+  stores about 1.2 KB more per extra device.
+- **A device that is missing.** The server compares the wraps with the keys that it has of both
+  accounts' active devices. If a wrap names another key, or a device with a key has none, it stores
+  nothing and answers with F0's `ServerSealRefused`, and the client fetches, checks and seals again,
+  three times at most (`SEAL_TRIES_MAX`). So a device that was added a minute ago gets the next
+  message. In rooms the epoch does this. *An earlier version* let the message say which lists the
+  sender knew. Comparing the keys says the same without telling the server more, and it also catches
+  a renewed key.
+- **A refusal never adds a key.** Who gets a wrap is the sender's decision alone, from lists that
+  the sender's client checked itself. A refusal only makes it fetch and check again.
+- **A key left out on purpose.** The sender may know more than the server, for instance a removal
+  that a server lost with a restored database. The server would then miss the wrap of a device that
+  must not get one. So the request names the keys that were left out (`leftOutKeys`, at most 10),
+  and the server takes the message without them. It does not store the names and passes them on to
+  nobody.
+- **After a restored database** two things meet. The sender's client gives the server the forgotten
+  list back at its sign-in, and from then on the honest server hands out no key from before the
+  removal (section 10.5). So the message is not sent to anybody until a device of the contact has
+  signed in with a new key. Until MD5 it goes back to the draft with "The server is not providing
+  Bob's key"; MD5 has the better text of section 10.5, and lets it wait.
 - **A device without a usable key bundle** gets no wrap. It shows the row with "This message was
   written before this device could receive it".
 - **Messages from before MD3** stay in one piece, with their two wraps. They open with the key that
   all copies of the profile had then (section 10.5).
+- **Older keys.** A device names the older keys that it still has (`ClientHeldKeys`, good for the
+  session), and the server gives it the wrap for such a key where it has none for the device itself
+  (section 6.3). MD3 has the server's part; the first client that sends it is MD5's, with a restored
+  backup.
 - **Messages to yourself** stay refused. They would now make sense as notes, but that is a feature
   of its own.
 - Edits are the same envelopes. Any device of the author may edit or delete, also a message that
@@ -1357,8 +1398,11 @@ preselected.
   the account that is signed in, the dialog offers **Only add the messages this computer lacks**. It
   takes the messages and nothing else: no keys, no contacts, no settings. No device is made, and
   this computer stays the device it is. Each message's signature is checked against this computer's
-  pins. This is the way for a computer that slept through the first key change (section 13.1), and
-  for one that was off for longer than the hold time.
+  pins. One by a device that has been removed meanwhile is taken and marked, like the same message
+  from the server (section 5.5); one that this computer already has unmarked stays unmarked. A
+  message by a device, or with a list, that this computer does not know is left out, and the file
+  never changes lists or pins. This is the way for a computer that slept through the first key
+  change (section 13.1), and for one that was off for longer than the hold time.
 - The other choice there, **Replace everything with the backup**, goes away from MD5 on for a
   computer that is an active device of that account. It would only make another device and use up
   one of the 64 places.
@@ -1664,7 +1708,7 @@ keys, and until each of them has, nobody encrypts for it (section 10.5). After t
 | | What changes |
 | --- | --- |
 | Sign-in | Refused for good |
-| Direct messages | The server refuses a message sealed for an older list. Contacts seal for the devices that are left. |
+| Direct messages | The server refuses a message with a wrap for it. Contacts seal for the devices that are left. |
 | Encrypted rooms | New chains at once, from everybody who hears of it, and a new epoch with `SetDevices` |
 | A running call | New voice keys at once, 10 seconds in which the old ones of others are still heard |
 | Unencrypted rooms | Closed with the session |
@@ -1791,6 +1835,21 @@ A list for its author. Nothing was changed there. It is about 44e9790.
     with the first removal of a device (section 13.1 here).
 12. **Section 11,** "these are the twelve points of [MD] 13.3" refers to the first version of this
     list. They are in the table of section 13.2 now.
+
+Building MD3 added four (its document is in the repository by now, and MD3 did not change it):
+
+13. **Section 4.3, evidence that a device signed:** the names of the lists have 16 bytes each, as
+    there. The top bit of the byte with their number says that the row has the mark of section 5.5
+    here. For a direct message the order is device key, number, names, the recipient's identity key,
+    then the core.
+14. **Section 4.3, the Removed record:** it has the delete's signature and not its `signer`. The
+    signature is checked before the record is written and never again, so nothing is missing.
+15. **Section 7.1, "From MD3 on the same answer also says that the sender does not know the newest
+    device list":** it says that a wrap is missing or outdated (section 7.2 here). The client
+    fetches keys and lists alike, because one answer has both.
+16. **Section 6.3's table, "The sender's device list has not arrived":** also when the signing
+    *device* is unknown. That wait ends with the server's answer: if nothing there explains the
+    device, the message counts as finished and is not shown (section 5.5 here).
 
 ## 14. Before or after MLS (#268)? (D30)
 
@@ -2136,9 +2195,10 @@ the server do not yet:
 | Result | When | What follows |
 | --- | --- | --- |
 | `BadFormat` | Count over 4, hashes not ascending | Refused |
-| `NoListAllowed` | Count 0, and the key is not the account key itself, or a known list exists that removes it | Refused |
+| `NoListAllowed` | Count 0, and the key is not the account key itself | Refused |
 | `UnknownDevice` | The tag fits no device of the merged state | If a named list is missing, fetch it and check again. If not, or if it is still so after the server's answer: refused. |
 | `BadSignature` | The device is known, and the signature does not fit | Refused |
+| `AccountKeyRemoved` | The signature fits and is the account key's own, and the merged state removes the account key's entry, whatever lists the signature names | The server takes nothing new. A reader shows the message with a quiet line in its menu, and marks the row only if it arrives live or the server dates it after the removal (section 5.5). A bundle is refused. |
 | `RemovedDevice` | The signature fits, the device is removed in the merged state, whatever lists it names | New messages are refused, older ones are marked. Nobody fetches the lists it names or waits for them (section 5.5). |
 | `WaitingForLists` | The signature fits, a named list is missing | Section 5.5: hold back the account until it is there, or until every device that named it is known to be removed |
 | `Valid` | Everything else | |
@@ -2146,9 +2206,11 @@ the server do not yet:
 ### 18.5 When is a count of 0 valid?
 
 For the account key itself, as long as the reader knows no list that removes its entry (section
-5.4). Another device with the same tag does not count as the account key, not even if it comes
-before it (section 5.2). The server accepts new things with count 0 only from an account that has no
-list there.
+5.4). After that its signatures have the result `AccountKeyRemoved`, with a count of 0 or not: that
+is every message from before MD3 of everybody who has set a passphrase, so it is not refused, and it
+does not get the mark of a stolen device either. Another device with the same tag does not count as
+the account key, not even if it comes before it (section 5.2). The server accepts new things with
+count 0 only from an account that has no list there.
 
 ### 18.6 Bundle version 3
 

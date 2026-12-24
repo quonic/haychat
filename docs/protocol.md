@@ -73,7 +73,8 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   Unencrypted rooms (every Public room, and invite rooms
   created without **Encrypt this room**) are not end-to-end encrypted: the server decrypts
   their messages and stores them unencrypted in its PostgreSQL database, so the server and its
-  operator can read them; since protocol 22 each one is signed by its sender, so the server
+  operator can read them; since protocol 22 each one is signed by its sender (since protocol 54 by
+  the sender's device), so the server
   cannot forge one ([below](#signed-messages-protocol-22)). Voice is relayed and
   never stored or logged; since protocol 21 voice in an encrypted room is end-to-end encrypted
   too ([below](#encrypted-voice-protocol-21)), while voice in an unencrypted room is readable
@@ -229,6 +230,7 @@ version below therefore needs clients and servers rebuilt together.
 | 51 | The moderation log of one person and every ban (#303, [below](#role-hierarchy-and-moderation-log-protocol-47)): `filter` (`ModerationLogFilter{targetUserId, actorUserId}`) in `ClientAdminListModerationLog` and `ServerAdminModerationLog`, `ModerationAction.InviteRoles` 14 for the roles an invite code gave, and `beforeId` in `ClientAdminListBans` and `ServerAdminBans`, which now come in pages by account ID; no new message, with schema migration 29 (an index) |
 | 52 | The size of a picture in the message (#142, [below](#a-pictures-size-protocol-52)): `AttachmentRef` gains `width` and `height`, signed under the labels `"haychat-room-plain-v3"` and `"haychat-dm-plain-v3"` when a file has a size, and the entries of the sealed `"attachments"` array the optional keys `"width"` and `"height"`. No new message types. Schema migration 30. Stored messages keep their v1 and v2 signatures |
 | 53 | [Message sync](#message-sync-protocol-53) (#85): `ClientSyncMessages`, `ServerSyncedMessages`, `ClientFetchChangedDirects`, `ServerChangedDirects` and `ClientSyncMarks` (269 to 273); `change` on live messages, edits and deletes, `RoomSummary.lastChangeId`, `ServerAuthSuccess.historyId`, `ServerRoomKeys.upTo`, `omitSealed` on the history requests and `sealedOmitted` on their rows (schema migration 31) |
+| 54 | [Messages from several devices](#messages-from-several-devices-protocol-54) (#86): `signer` (`MessageSigner`: the signing device's tag and the device lists it knew) beside every signature of a message, an edit, an author's delete and a report, which are now made by the device; `leftOutKeys` on `ClientSealedDirectMessage` and `ClientEditDirectMessage`; `ownWrap` wherever an encrypted direct message or its edit goes to a client, which gets the core and its own wrap; `ClientHeldKeys` (274). `ServerSealRefused` also comes when a device has no wrap (schema migration 33) |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -574,12 +576,14 @@ ID, so history pagination and read markers stay stable.
   message's, which the signature covers and the server compares with the stored message. A
   plaintext edit is signed by the author (`signRoomMessageEdit`, `signDirectMessageEdit`;
   layouts at the top of `common/e2ee.odin`) and checked by the router against the session's
-  identity key. An edit of a sealed message must be sealed (D11): a `SealedRoomMessage` at the
-  room's current epoch on the sender's chain, checked like a new sealed message, or a direct
-  message envelope, verified by the database worker against the recipient's current identity
-  key; the server stores it byte for byte. An edit changes the text only (D9): the message keeps
-  its files, and an edit may be empty only when the message has some. At most
-  `MESSAGE_EDITS_MAX` (100) edits per message (D12), with no time limit.
+  identity key, since [protocol 54](#messages-from-several-devices-protocol-54) its device key: any
+  device of the author edits and deletes what another one wrote, and every payload here with a
+  signature has a `signer`. An edit of a sealed message must be sealed (D11): a `SealedRoomMessage`
+  at the room's current epoch on the sender's chain, checked like a new sealed message, or a direct
+  message envelope, verified by the database worker against the recipient's current identity key;
+  the server stores it byte for byte. An edit changes the text only (D9): the message keeps its
+  files, and an edit may be empty only when the message has some. At most `MESSAGE_EDITS_MAX` (100)
+  edits per message (D12), with no time limit.
 - **Sealed edits.** A sealed edit's `clientMessageId` is the edit's own, bound into the seal's
   AAD like a new message's, and its plaintext (the sealed message plaintext at the top of
   `common/e2ee.odin`) carries `"replaces": bytes(16)`, the edited message's `clientMessageId`,
@@ -823,10 +827,11 @@ admins only.
 identity key and the pinned server key. A sender it has not met is fetched and pinned as for any
 message. Nothing the server says replaces a step of this:
 
-1. The signature. It covers the server, the room or both sides of a direct conversation, the
-   sender, the client message ID, a plaintext message's files, a plaintext edit's original and,
-   in a room's sealed message, its epoch, chain and index. If it does not verify, the report is
-   `NotSigned`.
+1. The signature, by a device of the sender's since [protocol
+   54](#messages-from-several-devices-protocol-54). It covers the server, the room or both sides of
+   a direct conversation, the sender, the client message ID, a plaintext message's files, a
+   plaintext edit's original and, in a room's sealed message, its epoch, chain and index. If it does
+   not verify, the report is `NotSigned`.
 2. For a sealed version, the disclosed key must fit the key commitment inside the signed bytes
    (since protocol 49) and then open the body, else `WrongKey`. A direct message's envelope of
    version 3 comes without its wraps, so its signature alone says whose conversation it is.
@@ -1444,12 +1449,13 @@ computer is a **device** with an Ed25519 key of its own, and lists that the acco
 which devices an account has. The first device's key is the account key itself, so an account that
 has never had another device looks as it always did.
 
-**The gate.** Messages, room keys and voice do not know devices yet, so a second device would miss
-them. Until they do, the server refuses every device list ("This server does not support more than
-one device yet") and every device key that is not the account key (`ServerDeviceRefused`
-NotSupported). One constant decides it (`DEVICE_LISTS_ENABLED` in `server/database_devices.odin`).
-Everything below that needs a list works only in a server built with
-`-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which is for tests.
+**The gate.** Room keys, voice and the member log do not know devices yet, so a second device would
+miss them. Messages do since [protocol 54](#messages-from-several-devices-protocol-54). Until all of
+them do, the server refuses every device list ("This server does not support more than one device
+yet") and every device key that is not the account key (`ServerDeviceRefused` NotSupported). One
+constant decides it (`DEVICE_LISTS_ENABLED` in `server/database_devices.odin`). Everything below
+that needs a list works only in a server built with `-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which
+is for tests.
 
 **Signing in.** `ClientHello.clientDeviceKey` is the device's key, and it signs `ClientAuthRequest`,
 whose `claims` name the account. `registering` is as before protocol 50. `renameAccount` asks the
@@ -1673,7 +1679,8 @@ wrap names the key it was made for, and the server refuses an outdated name.
   A path of any other length than the position and `wrapCount` ask for is refused. The server
   stores the leaf hashes (`room_key_envelopes.wrap_hashes`) and each wrap's `position` and
   `key_id` (`room_key_envelope_wraps`), so a rejected wrap can be deleted and the other paths stay
-  right. Direct messages travel whole; the recipient computes the root.
+  right. Direct messages travel whole, and the recipient computes the root; since
+  [protocol 54](#messages-from-several-devices-protocol-54) they are split in the same way.
 - **Server checks.** The router checks the structure and the root without any key
   (`checkEnvelopeV3Structure`) and refuses versions 1 and 2. The statement that stores a direct
   message, a direct message edit, a chain, an answer to a key request or a forward stores nothing
@@ -1718,7 +1725,8 @@ wrap names the key it was made for, and the server refuses an outdated name.
   bundle a client publishes again at every sign-in costs nothing. Past that the server refuses
   with "Too many encryption key changes; try again in a minute", and the client publishes again a
   minute later by itself.
-- **Sizes.** A short direct message is 2769 bytes, as in version 2. A recipient downloads at most
+- **Sizes.** A short direct message is 2769 bytes, as in version 2 (since protocol 54 a device
+  downloads 1,651 of them). A recipient downloads at most
   `1617 + 32 × ⌈log2 n⌉` bytes of an envelope with n wraps: 1841 for 100, where version 2 had
   5545. A short room message grows from 393 to 425 bytes. Measurements are in
   [e2ee-measurements.md](e2ee-measurements.md#f0-envelope-v3).
@@ -1735,6 +1743,89 @@ wrap names the key it was made for, and the server refuses an outdated name.
   them that way: nobody else can sign for that sender. So nobody can be blamed for words that
   somebody else put there.
 
+### Messages from several devices (protocol 54)
+
+Package MD3 of #86 ([plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-device.md), sections
+5.4, 5.5, 7.2 and 18.4). Every device of an account writes, edits and deletes, and every device of
+both sides reads direct messages. No user can add a device yet
+([the gate](#several-devices-per-account-protocol-50)); for an account with one device only the
+signatures and the size of a download change. Room keys, voice keys and the member log still belong
+to the account.
+
+**The device signs.** What the account key signed until now (a message, encrypted or not, an edit,
+an author's delete), the device signs, in the wrapper for everything a device signs
+(`common/device_signature.odin`): the account key and the names of the newest device lists that the
+device knows come before the bytes that were signed before, which stay the same. Beside every such
+signature travels its `signer` (`common/message_signer.odin`), a byte string:
+
+| `signer` | Who signed |
+| --- | --- |
+| Empty | The account key, without the wrapper: everything from before protocol 54. Also a moderator's delete, which has no signature. |
+| `deviceTag (8) ‖ n × list name (16)`, n from 0 to 4 | The device with this tag, which knew these lists |
+
+It is not signed itself, but nobody can change it unnoticed: the names are inside the wrapper, and
+another tag names another key. An account without a list signs with its account key and n = 0, so
+its messages carry 8 bytes more.
+
+**What the server checks.** The signature must be the session's device's
+(`messageSignerKeyOfDevice`); an empty `signer` is refused like a bad signature. The statement that
+stores the message then asks whether the device still counts, so nothing of a device that is removed
+meanwhile is stored, and whether the server has every list that is named. If not, or if none is
+named although the account has some, the answer is "Unknown device list" (with the message's
+number for an edit or a delete). The client gives the text back at once, says why, and asks for its
+account's keys: the answer brings the lists it lacks, and it uploads those that the server lacks.
+
+**What a reader makes of it** (`messageSignedBy` in `client/message_devices.odin`). Its own pin of
+the sender says which key a tag names, never the server:
+
+| The signature is | What the client does |
+| --- | --- |
+| by a device of the account, and every named list is known | Shows it, as before |
+| by a device it does not know, or names a list it does not have | Holds it back ("Checking who sent this message…"), asks for the lists, and looks again when they are here. If it knows the device, it also seals nothing to the account until then |
+| by a device that a known list removes | Shows it with a mark on the row: "⚠ From a device that Alice removed on 2026-03-03. It arrived afterwards." Only the server says when it was written. What this computer had shown before it heard of the removal stays unmarked, also in its message cache |
+| by the account key, which a known list removes (the account is locked, a later package) | Older messages are shown without a mark, and a quiet line in the message's menu says so. One that arrives live, or that the server itself dates after the removal, is marked |
+| anything else | Not shown (#82) |
+
+**One wrap for each device.** A direct message is sealed for every active device of the contact and
+of the sender, the writing one included, as far as the sender's pins have keys that may be used.
+The server compares the wraps with the keys it has:
+
+- A wrap for a key that no active device has now, or an active device with a key and without a wrap:
+  nothing is stored, and `ServerSealRefused` names the accounts. The client fetches their keys and
+  seals the same message again, [three times at
+  most](#named-keys-and-envelope-version-3-protocol-49). So a device that was added a minute ago
+  gets the next message.
+- **The refusal never adds a key.** The client decides from device lists that it checked itself. A
+  device that the server has keys of and that the client leaves out on purpose, above all one whose
+  removal it knows and the server does not, it names by its key in `leftOutKeys` (at most 10).
+  The server then takes the message without it. It does not store these names, and nobody else
+  hears of them.
+- A device without a bundle gets no wrap. It shows "This message was written before this device
+  could receive it."
+
+**What a device downloads.** The server stores the envelope's core with the leaf hashes of its wraps
+(`direct_messages.envelope`, `wrap_hashes`) and every wrap in a row of its own
+(`direct_message_wraps`, `direct_message_edit_wraps`). A device gets the core and in `ownWrap` its
+own part: `position (u16) ‖ wrap (1152) ‖ the hashes from there to the root (32 each)`, live (also
+when the server lost its database while it stored the message and announces it afterwards), in
+history pages, in the conversation list, in edit histories and in
+[message sync](#message-sync-protocol-53). It checks the path against the root that the sender
+signed. An empty `ownWrap` means that there is none for this device, or that the message is from
+before protocol 54: those stay in one piece, and `envelope` has all of it.
+
+**Older keys.** With `ClientHeldKeys{keyIds}` (274, at most 16, no answer, until the session ends) a
+device names older encryption keys of its account that it still has, for instance from a key backup.
+For a message without a wrap for the device itself the server then hands it the one for such a key.
+It is of no use without the key, so claiming one gains nothing. No client sends it yet.
+
+**Reports.** A [report](#message-reports-protocol-48) carries the `signer` too, and the handler's
+client checks with its own pin which device signed. A device that has been removed by now is named
+beside the text: "Somebody else may have used it."
+
+**What the server learns:** which device wrote a message, and how many devices both sides have. It
+stores the device lists and one key bundle for each device anyway. **What is stored from before**
+keeps its signatures and wraps; nothing is signed or sealed again.
+
 ## Encrypted direct messages (protocol 17)
 
 The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.md), sections
@@ -1744,8 +1835,10 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
   for the peer (since protocol 40 also the pinned ML-KEM key, loaded this session: see
   [Sealed envelope version 2](#sealed-envelope-version-2-protocol-40)). It picks 16 random bytes as
   the message's client message ID and seals the text with `sealDirectMessage` (`common/e2ee.odin`):
-  one random message key, wrapped for the sender's and the recipient's encryption keys, the body
-  padded to 256-byte steps, and the envelope signed by the sender's identity key. The envelope's AAD
+  one random message key, wrapped for the sender's and the recipient's encryption keys (since
+  [protocol 54](#messages-from-several-devices-protocol-54) those of every device of both), the body
+  padded to 256-byte steps, and the envelope signed by the sender's identity key (since protocol 54
+  the device's). The envelope's AAD
   binds the server's identity key, both user IDs, both pinned identity keys and the client message
   ID, so it opens in no other conversation and on no other server. While the peer's key is still
   being fetched the message waits ("Setting up encryption…") and goes out as soon as the key
@@ -1754,9 +1847,10 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
 - **The server.** `ClientSealedDirectMessage` carries the recipient, the client message ID and
   the envelope (at most 16 KiB; version 3 only since protocol 49). The server
   checks its structure, then verifies its signature (`verifyDirectMessageEnvelope`) against the
-  session's identity key and the recipient's identity key from its database, and stores it byte
-  for byte with an empty content, only while the recipient still has that key and both wraps name
-  current encryption keys (`ServerSealRefused` otherwise, protocol 49). It refuses an
+  session's device key and the recipient's identity key from its database, and stores it byte
+  for byte (since protocol 54 the core and the wraps apart) with an empty content, only while the
+  recipient still has that key and the wraps are for the current encryption keys
+  (`ServerSealRefused` otherwise, protocol 49). It refuses an
   envelope that does not verify ("Invalid encrypted direct message") and a client message ID the
   sender used before ("Duplicate direct message"); a refusal names its message ([Refused
   messages](#refused-messages-protocol-42)). The stored message goes to every session of both
@@ -1795,7 +1889,9 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
 ## Signed messages (protocol 22)
 
 Every message a client shows is signed by its sender (#82, #90), so a server can no longer
-write a message in anyone's name.
+write a message in anyone's name. Since
+[protocol 54](#messages-from-several-devices-protocol-54) it is the sender's device that signs, and
+"identity key" below means the key that the message's `signer` names.
 
 - **Room messages.** A plaintext room message carries a random, non-zero client message ID and
   the sender's signature (`signPlaintextRoomMessage`: `"haychat-room-plain-v1"`, the server's
