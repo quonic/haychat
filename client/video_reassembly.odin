@@ -22,9 +22,11 @@ package client
 // simply have stopped forwarding), and never when the answer would come more than
 // VIDEO_REPAIR_DEADLINE_MS after the notice.
 //
-// Memory: how large a frame is, is its sender's claim, made with whichever fragment comes first.
-// Every slot has a buffer of its own for small frames, and all of them share a few for large
-// ones, so what a sender can make each viewer hold is bounded however much it claims.
+// Memory: how large a frame is, is its sender's claim, made with whichever fragment comes first,
+// so nothing is set aside for it. The payloads that arrived are kept one by one in a store all
+// slots share (VideoFragmentStore) and put together when the frame is complete. A sender can
+// then only make a viewer hold what it really sends, and the relay forwards no more than 1.5
+// times the stream's target; the store's own limit is above what the highest target needs.
 //
 // Not worth asking or waiting for: frames older than a keyframe that began to arrive; anything
 // but a keyframe (and what follows it) while the stream needs one; and frames of a higher
@@ -45,16 +47,14 @@ import "core:math"
 
 // A third of a second at 60 frames a second: what can wait for one repair within its deadline.
 VIDEO_REASSEMBLY_SLOTS :: 20
-// Frames of more fragments than this, mostly keyframes, need one of the large buffers. As many
-// large frames can be held at once as before there were repairs (#223), and together with the
-// slots' own buffers a stream takes at most 5.8 MB: with a large buffer in every slot it would
-// be 21 MB, for one fragment each.
-VIDEO_REASSEMBLY_SMALL_FRAGMENTS :: 64
-VIDEO_REASSEMBLY_LARGE_BUFFERS :: 4
-VIDEO_REASSEMBLY_BYTES_MAX ::
-	(VIDEO_REASSEMBLY_SLOTS * VIDEO_REASSEMBLY_SMALL_FRAGMENTS +
-		VIDEO_REASSEMBLY_LARGE_BUFFERS * common.VIDEO_FRAME_FRAGMENTS_MAX) *
-	common.VIDEO_FRAGMENT_PAYLOAD_MAX
+// The most fragments a stream's unfinished frames may hold together, 4.2 MB of payload: a third of
+// a second (every slot in use at 60 frames a second) at the 50 Mbit/s an admin may allow a stream
+// is 2.1 MB, and the largest keyframe 1 MB. When they are all in use the oldest frame goes. With
+// the frame being handed out (1 MB) and the slots' repairs and places (23 KB each) a stream takes
+// at most 5.7 MB, and one that sends a single fragment of each frame 0.5 MB, whatever it claims.
+VIDEO_REASSEMBLY_CHUNK_FRAGMENTS :: 64
+VIDEO_REASSEMBLY_CHUNKS :: 55
+VIDEO_REASSEMBLY_FRAGMENTS_MAX :: VIDEO_REASSEMBLY_CHUNKS * VIDEO_REASSEMBLY_CHUNK_FRAGMENTS
 VIDEO_REASSEMBLY_TIMEOUT_MS :: 500
 VIDEO_FRAGMENT_BITMAP_WORDS :: (common.VIDEO_FRAME_FRAGMENTS_MAX + 63) / 64
 #assert(VIDEO_FRAGMENT_BITMAP_WORDS == common.VIDEO_NACK_BLOCKS_MAX)
@@ -118,10 +118,22 @@ VideoAssemblySlot :: struct {
 	// When its last fragment arrived; for an unseen frame, when it was noticed.
 	lastAtMS:      i64,
 	unseen:        VideoFragmentRepair, // the whole frame's, while Unseen
-	data:          []u8, // where the frame is: small, or the assembler's large buffer
-	small:         []u8, // the slot's own
-	large:         int, // the index of the large buffer, for a frame that needs one
 	repairs:       []VideoFragmentRepair, // by fragmentIndex, meaningful where noticed
+	places:        []u16, // by fragmentIndex, in the store, meaningful where it arrived
+}
+
+VideoFragmentChunk :: struct {
+	payloads: [VIDEO_REASSEMBLY_CHUNK_FRAGMENTS][common.VIDEO_FRAGMENT_PAYLOAD_MAX]u8,
+	nextFree: [VIDEO_REASSEMBLY_CHUNK_FRAGMENTS]u16, // of a free place
+}
+
+// The payloads of the fragments that arrived, each at a place from 1 up (0 is none). It grows by a
+// chunk when no place is free and never shrinks, so allocating soon ends.
+VideoFragmentStore :: struct {
+	chunks:     [VIDEO_REASSEMBLY_CHUNKS]^VideoFragmentChunk,
+	chunkCount: int,
+	firstFree:  u16,
+	used:       int,
 }
 
 // A frame the reassembler is done with: complete, or given up incomplete.
@@ -132,7 +144,7 @@ VideoResolvedFrame :: struct {
 	complete:    bool,
 }
 
-// A complete frame. data borrows the reassembler's slot until the next VideoReassembler call.
+// A complete frame. data borrows the reassembler's buffer until the next VideoReassembler_next.
 VideoAssembledFrame :: struct {
 	frameNumber: u32,
 	flags:       u8,
@@ -181,8 +193,8 @@ VideoRepairProbe :: struct {
 
 VideoReassembler :: struct {
 	slots:        [VIDEO_REASSEMBLY_SLOTS]VideoAssemblySlot,
-	large:        [VIDEO_REASSEMBLY_LARGE_BUFFERS][]u8,
-	largeUsed:    [VIDEO_REASSEMBLY_LARGE_BUFFERS]bool,
+	store:        VideoFragmentStore,
+	frame:        []u8, // the last complete frame, put together
 	// The newest frame handed out or given up: fragments of it or older are late.
 	hasDone:      bool,
 	doneUpTo:     u32,
@@ -219,13 +231,69 @@ VideoReassembler_init :: proc(
 
 VideoReassembler_destroy :: proc(assembler: ^VideoReassembler) {
 	for &slot in assembler.slots {
-		delete(slot.small, assembler.allocator)
 		delete(slot.repairs, assembler.allocator)
+		delete(slot.places, assembler.allocator)
 	}
-	for buffer in assembler.large {
-		delete(buffer, assembler.allocator)
+	for chunk in assembler.store.chunks[:assembler.store.chunkCount] {
+		free(chunk, assembler.allocator)
 	}
+	delete(assembler.frame, assembler.allocator)
 	assembler^ = {}
+}
+
+// ── The store ─────────────────────────────────────────────────────
+
+// Takes a free place, or returns 0 when VIDEO_REASSEMBLY_FRAGMENTS_MAX are in use (or there is no
+// memory for more).
+@(private = "file")
+VideoFragmentStore_take :: proc(
+	store: ^VideoFragmentStore,
+	allocator: runtime.Allocator,
+) -> (
+	place: u16,
+) {
+	if store.firstFree == 0 {
+		if store.chunkCount == VIDEO_REASSEMBLY_CHUNKS {
+			return 0
+		}
+		chunk := new(VideoFragmentChunk, allocator)
+		if chunk == nil {
+			return 0
+		}
+		first := store.chunkCount * VIDEO_REASSEMBLY_CHUNK_FRAGMENTS + 1
+		for &next, index in chunk.nextFree[:VIDEO_REASSEMBLY_CHUNK_FRAGMENTS - 1] {
+			next = u16(first + index + 1)
+		}
+		store.chunks[store.chunkCount] = chunk
+		store.chunkCount += 1
+		store.firstFree = u16(first)
+	}
+	place = store.firstFree
+	chunk, index := VideoFragmentStore_at(store, place)
+	store.firstFree = chunk.nextFree[index]
+	store.used += 1
+	return place
+}
+
+@(private = "file")
+VideoFragmentStore_release :: proc(store: ^VideoFragmentStore, place: u16) {
+	chunk, index := VideoFragmentStore_at(store, place)
+	chunk.nextFree[index] = store.firstFree
+	store.firstFree = place
+	store.used -= 1
+}
+
+@(private = "file")
+VideoFragmentStore_at :: proc(
+	store: ^VideoFragmentStore,
+	place: u16,
+) -> (
+	chunk: ^VideoFragmentChunk,
+	index: int,
+) {
+	at := int(place) - 1
+	return store.chunks[at / VIDEO_REASSEMBLY_CHUNK_FRAGMENTS],
+		at % VIDEO_REASSEMBLY_CHUNK_FRAGMENTS
 }
 
 // ── Slots ─────────────────────────────────────────────────────────
@@ -253,21 +321,10 @@ VideoReassembler_freeSlot :: proc(assembler: ^VideoReassembler) -> ^VideoAssembl
 	return nil
 }
 
-// Whether slot's buffer holds a frame, whole or in part.
+// Whether anything of slot's frame arrived.
 @(private = "file")
 VideoAssemblySlot_holdsFrame :: proc(slot: ^VideoAssemblySlot) -> bool {
 	return slot.state == .Assembling || slot.state == .Complete
-}
-
-// A large buffer no frame is in, or -1.
-@(private = "file")
-VideoReassembler_freeLarge :: proc(assembler: ^VideoReassembler) -> int {
-	for used, index in assembler.largeUsed {
-		if !used {
-			return index
-		}
-	}
-	return -1
 }
 
 // Grows buffer, whose content is not needed any more, to hold perFragment elements for each of
@@ -284,34 +341,6 @@ videoReassemblyGrow :: proc(
 	delete(buffer^, allocator)
 	fragments := min(math.next_power_of_two(count), common.VIDEO_FRAME_FRAGMENTS_MAX)
 	buffer^ = make([]T, fragments * perFragment, allocator)
-}
-
-// Gives slot a buffer for a frame of count fragments. Returns false when it is a large frame and
-// every large buffer is in use.
-@(private = "file")
-VideoReassembler_takeBuffer :: proc(
-	assembler: ^VideoReassembler,
-	slot: ^VideoAssemblySlot,
-	count: int,
-) -> bool {
-	buffer := &slot.small
-	if count > VIDEO_REASSEMBLY_SMALL_FRAGMENTS {
-		index := VideoReassembler_freeLarge(assembler)
-		if index < 0 {
-			return false
-		}
-		slot.large = index
-		assembler.largeUsed[index] = true
-		buffer = &assembler.large[index]
-	}
-	videoReassemblyGrow(
-		buffer,
-		count,
-		common.VIDEO_FRAGMENT_PAYLOAD_MAX,
-		assembler.allocator,
-	)
-	slot.data = buffer^
-	return true
 }
 
 // The slot with the lowest frame number above after (or of all, with any set).
@@ -361,8 +390,7 @@ VideoReassembler_isWaiting :: proc(assembler: ^VideoReassembler) -> bool {
 	return VideoReassembler_oldest(assembler) != nil
 }
 
-// The slot's frame is done: later fragments of it, and of older frames, are late. Its bytes stay
-// where they are until the next frame begins.
+// The slot's frame is done: later fragments of it, and of older frames, are late.
 @(private = "file")
 VideoReassembler_finish :: proc(assembler: ^VideoReassembler, slot: ^VideoAssemblySlot) {
 	if slot.state != .Unseen {
@@ -370,8 +398,10 @@ VideoReassembler_finish :: proc(assembler: ^VideoReassembler, slot: ^VideoAssemb
 		assembler.windowReceived += int(slot.originals)
 		assembler.windowLost += lost
 		assembler.stats.fragmentsLost += u64(lost)
-		if slot.fragmentCount > VIDEO_REASSEMBLY_SMALL_FRAGMENTS {
-			assembler.largeUsed[slot.large] = false
+		for index in 0 ..< int(slot.fragmentCount) {
+			if slot.bitmap[index / 64] & (u64(1) << uint(index % 64)) != 0 {
+				VideoFragmentStore_release(&assembler.store, slot.places[index])
+			}
 		}
 	}
 	slot.state = .Free
@@ -505,21 +535,18 @@ VideoReassembler_noticeBefore :: proc(
 
 // ── Adding ────────────────────────────────────────────────────────
 
-// Makes slot an assembling one for fragment's frame, or returns false when there is no buffer for
-// it. An unseen frame that was already asked for whole counts as asked for in each of the
-// fragments that covered.
+// Makes slot an assembling one for fragment's frame. An unseen frame that was already asked for
+// whole counts as asked for in each of the fragments that covered.
 @(private = "file")
 VideoReassembler_beginFrame :: proc(
 	assembler: ^VideoReassembler,
 	slot: ^VideoAssemblySlot,
 	fragment: ^VideoInboundFragment,
 	flags: u8,
-) -> bool {
+) {
 	count := int(fragment.fragmentCount)
-	if !VideoReassembler_takeBuffer(assembler, slot, count) {
-		return false
-	}
 	videoReassemblyGrow(&slot.repairs, count, 1, assembler.allocator)
+	videoReassemblyGrow(&slot.places, count, 1, assembler.allocator)
 	wasUnseen := slot.state == .Unseen
 	slot.state = .Assembling
 	slot.frameNumber = fragment.frameNumber
@@ -541,7 +568,6 @@ VideoReassembler_beginFrame :: proc(
 			slot.repairs[index] = slot.unseen
 		}
 	}
-	return true
 }
 
 // Adds one fragment that arrived at nowMS. Call VideoReassembler_next until it has nothing
@@ -580,13 +606,14 @@ VideoReassembler_add :: proc(
 	slot := VideoReassembler_find(assembler, frameNumber)
 	if slot == nil {
 		slot = VideoReassembler_freeSlot(assembler)
+		if slot == nil {
+			// Never, while the caller takes what next has: it always leaves a slot free.
+			assembler.stats.late += 1
+			return .Late
+		}
 	}
-	if slot == nil ||
-	   (!VideoAssemblySlot_holdsFrame(slot) &&
-			   !VideoReassembler_beginFrame(assembler, slot, fragment, flags)) {
-		// Never, while the caller takes what next has: it always leaves room for a frame.
-		assembler.stats.late += 1
-		return .Late
+	if !VideoAssemblySlot_holdsFrame(slot) {
+		VideoReassembler_beginFrame(assembler, slot, fragment, flags)
 	}
 	if slot.fragmentCount != fragment.fragmentCount ||
 	   slot.flags != flags ||
@@ -609,9 +636,16 @@ VideoReassembler_add :: proc(
 		}
 		return .Duplicate
 	}
+	place := VideoFragmentStore_take(&assembler.store, assembler.allocator)
+	if place == 0 {
+		// Nor this: next leaves a place free too.
+		assembler.stats.late += 1
+		return .Late
+	}
+	slot.places[index] = place
 	slot.bitmap[word] |= bit
-	offset := index * common.VIDEO_FRAGMENT_PAYLOAD_MAX
-	copy(slot.data[offset:offset + length], fragment.payload[:length])
+	chunk, at := VideoFragmentStore_at(&assembler.store, place)
+	copy(chunk.payloads[at][:length], fragment.payload[:length])
 	if index == count - 1 {
 		slot.lastLength = length
 	}
@@ -807,6 +841,20 @@ VideoReassembler_worthRepair :: proc(
 	return assembler.rttMS <= videoRepairMaxRTT(layer, assembler.layers)
 }
 
+// Puts slot's complete frame together in the assembler's one buffer for that.
+@(private = "file")
+VideoReassembler_join :: proc(assembler: ^VideoReassembler, slot: ^VideoAssemblySlot) -> []u8 {
+	PAYLOAD_MAX :: common.VIDEO_FRAGMENT_PAYLOAD_MAX
+	count := int(slot.fragmentCount)
+	videoReassemblyGrow(&assembler.frame, count, PAYLOAD_MAX, assembler.allocator)
+	for index in 0 ..< count {
+		chunk, at := VideoFragmentStore_at(&assembler.store, slot.places[index])
+		length := PAYLOAD_MAX if index < count - 1 else slot.lastLength
+		copy(assembler.frame[index * PAYLOAD_MAX:], chunk.payloads[at][:length])
+	}
+	return assembler.frame[:(count - 1) * PAYLOAD_MAX + slot.lastLength]
+}
+
 // Takes the next resolved frame, in frame order. resolved.complete says whether frame holds it
 // or it was given up. Returns false when there is none yet; time alone can change that, so it is
 // also called without new fragments while VideoReassembler_isWaiting.
@@ -838,14 +886,13 @@ VideoReassembler_next :: proc(
 			complete    = slot.state == .Complete,
 		}
 		if slot.state == .Complete {
-			lastOffset := (int(slot.fragmentCount) - 1) * common.VIDEO_FRAGMENT_PAYLOAD_MAX
 			frame^ = VideoAssembledFrame {
 				frameNumber = slot.frameNumber,
 				flags       = slot.flags,
 				layer       = slot.layer,
 				codec       = slot.codec,
 				timestamp   = slot.timestamp,
-				data        = slot.data[:lastOffset + slot.lastLength],
+				data        = VideoReassembler_join(assembler, slot),
 			}
 			assembler.stats.framesComplete += 1
 			if slot.originals < slot.fragmentCount {
@@ -861,7 +908,7 @@ VideoReassembler_next :: proc(
 		case hasKeyframe && slot.frameNumber < keyframe:
 			giveUp = true
 		case VideoReassembler_freeSlot(assembler) == nil,
-		     VideoReassembler_freeLarge(assembler) < 0:
+		     assembler.store.used == VIDEO_REASSEMBLY_FRAGMENTS_MAX:
 			giveUp = true
 		case nowMS - slot.lastAtMS >= VIDEO_REASSEMBLY_TIMEOUT_MS:
 			giveUp = true

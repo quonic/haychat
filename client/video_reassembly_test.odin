@@ -182,88 +182,123 @@ testVideoReassemblerGivesUpWhenSlotsRunOut :: proc(t: ^testing.T) {
 	assert(VideoReassembler_add(&assembler, &newer, 0) == .Accepted, "expected room for another")
 }
 
-// What the assembler's frame buffers take, which must stay within VIDEO_REASSEMBLY_BYTES_MAX.
-@(private = "file")
-testFrameBytes :: proc(assembler: ^VideoReassembler) -> int {
-	bytes := 0
-	for slot in assembler.slots {
-		bytes += len(slot.small)
-	}
-	for buffer in assembler.large {
-		bytes += len(buffer)
-	}
-	return bytes
-}
-
-// A sender that claims the largest frames there are and sends one fragment of each costs its
-// viewers a few of them, not one for every slot, and nothing is allocated any more once they are
-// there.
+// Memory follows what arrives, not what a sender claims: one fragment each of the largest frames
+// there are costs next to nothing. A sender that really sends them reaches the store's limit, and
+// only then does the oldest frame go. Nothing is allocated any more once the buffers are there.
 @(test)
-testVideoReassemblerBoundsClaimedSizes :: proc(t: ^testing.T) {
+testVideoReassemblerBoundsItsMemory :: proc(t: ^testing.T) {
 	MAX :: common.VIDEO_FRAME_FRAGMENTS_MAX
-	SMALL :: VIDEO_REASSEMBLY_SMALL_FRAGMENTS
 	tracking: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&tracking, context.allocator)
 	defer mem.tracking_allocator_destroy(&tracking)
 	assembler: VideoReassembler
 	VideoReassembler_init(&assembler, 1, mem.tracking_allocator(&tracking))
 	defer VideoReassembler_destroy(&assembler)
+	expectMemory :: proc(tracking: ^mem.Tracking_Allocator, limit: i64, what: string) {
+		got := tracking.current_memory_allocated
+		assert(got <= limit, fmt.tprintf("%s: expected %d bytes at most, got %d", what, limit, got))
+	}
 
 	n := u32(0)
-	start :: proc(assembler: ^VideoReassembler, n: u32, count: int) -> string {
-		fragment := testVideoFragment(n, 0, count, FULL)
-		outcome := VideoReassembler_add(assembler, &fragment, 0)
-		assert(outcome == .Accepted, fmt.tprintf("frame %d: %v", n, outcome))
-		return testResolved(assembler, 0)
+	for ; n < 3 * VIDEO_REASSEMBLY_SLOTS; n += 1 {
+		fragment := testVideoFragment(n, 0, MAX, FULL)
+		assert(VideoReassembler_add(&assembler, &fragment, 0) == .Accepted, "expected room")
+		_ = testResolved(&assembler, 0)
 	}
-	for ; n < VIDEO_REASSEMBLY_LARGE_BUFFERS - 1; n += 1 {
-		expectText(start(&assembler, n, MAX), "", "large frames kept while there is a buffer")
-	}
-	expectText(start(&assembler, n, MAX), "-0", "the oldest given up for the last one")
-	n += 1
-	// Small frames need none of them: the large ones go on waiting for their fragments.
-	for ; n < VIDEO_REASSEMBLY_SLOTS; n += 1 {
-		expectText(start(&assembler, n, SMALL), "", "small frames kept beside the large ones")
-	}
-	for size in ([?]int{MAX, SMALL + 1, SMALL, 2, MAX}) {
-		for _ in 0 ..< 3 * VIDEO_REASSEMBLY_SLOTS {
-			_ = start(&assembler, n, size)
-			n += 1
+	expectMemory(&tracking, 550_000, "a fragment each")
+
+	// Whole but for one fragment. The first makes the 19 frames held so far obsolete.
+	first := n
+	given := ""
+	sent := 0
+	for ; given == ""; n += 1 {
+		assert(n < first + 5, "expected the store full with the fifth frame")
+		for index in 1 ..< MAX {
+			flags := KEYFRAME if n == first else u8(0)
+			fragment := testVideoFragment(n, index, MAX, FULL, flags = flags)
+			assert(VideoReassembler_add(&assembler, &fragment, 0) == .Accepted, "expected room")
+			sent += 1
+			resolved := testResolved(&assembler, 0)
+			if n > first && resolved != "" {
+				given = resolved
+				break
+			}
 		}
-		bytes := testFrameBytes(&assembler)
-		assert(
-			bytes <= VIDEO_REASSEMBLY_BYTES_MAX && bytes < 6_000_000,
-			fmt.tprintf("expected at most %d bytes, got %d", VIDEO_REASSEMBLY_BYTES_MAX, bytes),
-		)
 	}
+	expectText(given, fmt.tprintf("-%d", first), "only the oldest given up")
+	assert(
+		sent == VIDEO_REASSEMBLY_FRAGMENTS_MAX,
+		fmt.tprintf("expected it given up when the store is full, got %d fragments", sent),
+	)
+
+	// The largest frame, last fragment first, comes out whole, from a store used many times over.
+	frame: VideoAssembledFrame
+	for index := MAX - 1; index >= 0; index -= 1 {
+		length := FULL if index < MAX - 1 else 7
+		fragment := testVideoFragment(n, index, MAX, length, flags = KEYFRAME, fill = 3)
+		_ = VideoReassembler_add(&assembler, &fragment, 0)
+		if index > 0 {
+			_ = testResolved(&assembler, 0)
+		}
+	}
+	resolved, ok := VideoReassembler_next(&assembler, 0, false, &frame)
+	assert(ok && resolved.complete, "expected the large frame whole")
+	assert(frame.frameNumber == n && len(frame.data) == (MAX - 1) * FULL + 7, "its length")
+	for value, at in frame.data {
+		if value != 3 + u8(at / FULL) { // formatting a message for every byte would take seconds
+			panic(fmt.tprintf("byte %d of the large frame is %d", at, value))
+		}
+	}
+	assert(assembler.store.used == 0, "expected every fragment's place free again")
+	expectMemory(&tracking, 5_750_000, "everything in use at once")
+
 	allocations := tracking.total_allocation_count
-	for index in 0 ..< 2000 {
+	for step in 0 ..< 5000 {
 		// Every size, large and small in turn.
-		_ = start(&assembler, n, 2 + index * 397 % (MAX - 1))
-		n += 1
+		count := 2 + step * 397 % (MAX - 1)
+		fragment := testVideoFragment(n + 1 + u32(step / 3), step % 3 % count, count, FULL)
+		_ = VideoReassembler_add(&assembler, &fragment, 0)
+		_ = testResolved(&assembler, 0)
 	}
 	assert(
 		tracking.total_allocation_count == allocations,
 		fmt.tprintf("%d more allocations", tracking.total_allocation_count - allocations),
 	)
+}
 
-	// And a frame that really is that large comes out whole.
-	for index in 0 ..< MAX {
-		fragment := testVideoFragment(n, index, MAX, FULL if index < MAX - 1 else 7)
-		_ = VideoReassembler_add(&assembler, &fragment, 0)
-	}
-	frame: VideoAssembledFrame
-	for {
-		resolved, ok := VideoReassembler_next(&assembler, 1000, false, &frame)
-		assert(ok, "expected the large frame")
-		if resolved.complete {
-			break
+// Large frames wait for a repair of an older one as small ones do: a keyframe of 100 fragments
+// that misses one is still there when its repair comes a round trip of 100 ms later, with three
+// frames as large behind it.
+@(test)
+testVideoRepairReachesLargeFrames :: proc(t: ^testing.T) {
+	COUNT :: 100
+	assembler: VideoReassembler
+	VideoReassembler_init(&assembler, 3)
+	defer VideoReassembler_destroy(&assembler)
+	resolved := ""
+	asked := ""
+	for nowMS := i64(0); nowMS <= 130; nowMS += 1 {
+		if nowMS % 33 == 0 {
+			n := u32(nowMS / 33)
+			for index in 0 ..< COUNT {
+				if n == 0 && index == 5 {
+					continue
+				}
+				_ = testAdd(&assembler, nowMS, n, index, COUNT)
+				resolved = fmt.tprintf("%s%s", resolved, testResolved(&assembler, nowMS))
+			}
 		}
+		if nowMS == 111 {
+			outcome := testAdd(&assembler, nowMS, 0, 5, COUNT, resent = true)
+			assert(outcome == .Completed, fmt.tprintf("expected the repair used, got %v", outcome))
+		}
+		if nowMS % VIDEO_REPAIR_POLL_MS == 0 {
+			asked = fmt.tprintf("%s%s", asked, testAsked(&assembler, nowMS))
+		}
+		resolved = fmt.tprintf("%s%s", resolved, testResolved(&assembler, nowMS))
 	}
-	assert(frame.frameNumber == n && len(frame.data) == (MAX - 1) * FULL + 7, "its length")
-	for index in 0 ..< MAX {
-		assert(frame.data[index * FULL] == u8(index), fmt.tprintf("fragment %d misplaced", index))
-	}
+	expectText(asked, "0/0:20", "fragment 5 asked for once")
+	expectText(resolved, "+0+1+2+3", "every frame, in order")
 }
 
 // ── Asking ────────────────────────────────────────────────────────
@@ -657,13 +692,17 @@ testVideoRepairMeasuresTheRoundTrip :: proc(t: ^testing.T) {
 
 // ── A stream over a lossy path ────────────────────────────────────
 
-// A 720p30 camera at 1500 kbit/s in fragments: what each layer's frame and a keyframe take.
+// A stream in fragments: what each layer's frame and a keyframe take.
 @(private = "file")
-SIMULATED_FRAGMENTS :: [3]int{9, 6, 4}
+VideoSimulatedStream :: struct {
+	name:      string,
+	fps:       int,
+	fragments: [3]int,
+	keyframe:  int,
+}
+
 @(private = "file")
-SIMULATED_KEYFRAME_FRAGMENTS :: 40
-@(private = "file")
-SIMULATED_FPS :: 30
+SIMULATED_CAMERA :: VideoSimulatedStream{"720p30, 1.5 Mbit/s", 30, {9, 6, 4}, 40}
 @(private = "file")
 SIMULATED_SECONDS :: 60
 @(private = "file")
@@ -683,11 +722,16 @@ VideoSimulatedFrame :: struct {
 	layer:   u8,
 	count:   int,
 	sentMS:  i64,
-	repeats: [SIMULATED_KEYFRAME_FRAGMENTS]int,
+	first:   int, // how many fragments were sent before it
+	repeats: [common.VIDEO_FRAME_FRAGMENTS_MAX]u8,
 }
 
 @(private = "file")
 VideoSimulation :: struct {
+	stream:        VideoSimulatedStream,
+	seconds:       int,
+	// How many fragments the relay keeps for repairs besides their 300 ms, 0 for any number.
+	relayKeeps:    int,
 	rttMS:         i64,
 	laterRTTMS:    i64, // the round trip in the second half
 	loss:          f64,
@@ -706,6 +750,7 @@ VideoSimulation :: struct {
 	resent:        int,
 	originals:     int,
 	longestGapMS:  i64,
+	mostHeld:      int, // fragments in the reassembler's store at once
 }
 
 // splitmix64, as the faults build's generator.
@@ -740,25 +785,28 @@ VideoSimulation_forward :: proc(
 VideoSimulation_encode :: proc(simulation: ^VideoSimulation, nowMS: i64, base: ^u32) {
 	number := u32(len(simulation.frames))
 	frame := VideoSimulatedFrame{sentMS = nowMS}
-	fragments := SIMULATED_FRAGMENTS
+	if number > 0 {
+		last := simulation.frames[number - 1]
+		frame.first = last.first + last.count
+	}
 	if number == 0 || simulation.keyframeAsked {
 		simulation.keyframeAsked = false
 		simulation.keyframes += 1
 		base^ = number
 		frame.flags = KEYFRAME
-		frame.count = SIMULATED_KEYFRAME_FRAGMENTS
+		frame.count = simulation.stream.keyframe
 	} else {
 		frame.layer = u8(videoTemporalLayer(i64(number) - i64(base^), 3))
-		frame.count = fragments[frame.layer]
+		frame.count = simulation.stream.fragments[frame.layer]
 	}
 	append(&simulation.frames, frame)
 	for index in 0 ..< frame.count {
-		dueMS := nowMS + i64(index * (1000 / SIMULATED_FPS / 2) / frame.count)
+		dueMS := nowMS + i64(index * (1000 / simulation.stream.fps / 2) / frame.count)
 		append(&simulation.toRelay, VideoSimulatedPacket{dueMS, number, index, false})
 	}
 }
 
-// Runs SIMULATED_SECONDS of the stream through a relay that keeps fragments for 300 ms and
+// Runs simulation.seconds of the stream through a relay that keeps fragments for 300 ms and
 // repeats each at most three times, as server/video_relay_cache.odin does, into the real
 // reassembler and tracker, in steps of a millisecond.
 @(private = "file")
@@ -771,7 +819,7 @@ VideoSimulation_run :: proc(simulation: ^VideoSimulation) {
 	base: u32
 	lastDecodedMS := simulation.rttMS
 	requestedMS := i64(-VIDEO_KEYFRAME_RETRY_MS)
-	totalMS := i64(SIMULATED_SECONDS * 1000)
+	totalMS := i64(simulation.seconds * 1000)
 	for nowMS := i64(0); nowMS < totalMS; nowMS += 1 {
 		if nowMS == totalMS / 2 {
 			simulation.rttMS = simulation.laterRTTMS
@@ -780,7 +828,7 @@ VideoSimulation_run :: proc(simulation: ^VideoSimulation) {
 			simulation.requestDueMS = 0
 			simulation.keyframeAsked = true
 		}
-		if nowMS * SIMULATED_FPS / 1000 >= i64(len(simulation.frames)) {
+		if nowMS * i64(simulation.stream.fps) / 1000 >= i64(len(simulation.frames)) {
 			VideoSimulation_encode(simulation, nowMS, &base)
 		}
 		for len(simulation.toRelay) > 0 && simulation.toRelay[0].dueMS <= nowMS {
@@ -795,10 +843,14 @@ VideoSimulation_run :: proc(simulation: ^VideoSimulation) {
 			ordered_remove(&simulation.nackDueMS, 0)
 			for entry in nack.entries[:nack.entryCount] {
 				frame := &simulation.frames[entry.frameNumber]
-				for index in 0 ..< frame.count {
-					if (entry.mask >> uint(index)) & 1 == 0 ||
+				start := int(entry.block) * common.VIDEO_NACK_BLOCK_FRAGMENTS
+				end := min(start + common.VIDEO_NACK_BLOCK_FRAGMENTS, frame.count)
+				for index in start ..< end {
+					behind := simulation.originals - (frame.first + index)
+					if (entry.mask >> uint(index - start)) & 1 == 0 ||
 					   frame.repeats[index] >= 3 ||
-					   nowMS - frame.sentMS > 300 {
+					   nowMS - frame.sentMS > 300 ||
+					   (simulation.relayKeeps > 0 && behind > simulation.relayKeeps) {
 						continue
 					}
 					frame.repeats[index] += 1
@@ -828,6 +880,7 @@ VideoSimulation_run :: proc(simulation: ^VideoSimulation) {
 				length        = u16(length),
 			}
 			_ = VideoReassembler_add(&assembler, &fragment, nowMS)
+			simulation.mostHeld = max(simulation.mostHeld, assembler.store.used)
 			VideoSimulation_take(simulation, &assembler, &tracker, nowMS, &lastDecodedMS)
 		}
 		if nowMS % VIDEO_REPAIR_POLL_MS != 0 {
@@ -898,6 +951,8 @@ testVideoRepairOverARoundTrip :: proc(t: ^testing.T) {
 				continue
 			}
 			simulation := VideoSimulation {
+				stream     = SIMULATED_CAMERA,
+				seconds    = SIMULATED_SECONDS,
 				rttMS      = rttMS,
 				laterRTTMS = rttMS,
 				loss       = loss,
@@ -936,12 +991,86 @@ testVideoRepairOverARoundTrip :: proc(t: ^testing.T) {
 	}
 }
 
+// What server/video_relay_cache.odin keeps of full fragments: 512 KiB of them.
+@(private = "file")
+SIMULATED_RELAY_KEEPS :: 512 * 1024 / common.SERVER_VIDEO_FRAGMENT_MAX_SIZE
+
+// Repairs work up to the 50 Mbit/s an admin may allow a stream, with frames and keyframes many
+// times the default's: the frames that wait for one always fit the store, so its limit, which is
+// there for a sender that means harm, changes nothing. With HAYCHAT_VIDEO_REPAIR_TABLE=1 the test
+// logs a minute of each, also with a relay that keeps only what the real one does.
+@(test)
+testVideoRepairAtHighBitrates :: proc(t: ^testing.T) {
+	_, table := os.lookup_env("HAYCHAT_VIDEO_REPAIR_TABLE", context.temp_allocator)
+	// The base layer has 40 % of the bits, as the encoder is told, except in the second: a stream
+	// whose base-layer frames alone are large. A keyframe takes up to 9 times the average frame.
+	streams := [?]VideoSimulatedStream {
+		{"1080p30, 3 Mbit/s (default)", 30, {16, 11, 7}, 94},
+		{"1440p30, 8 Mbit/s, large base", 30, {80, 16, 8}, 250},
+		{"1440p30, 20 Mbit/s", 30, {109, 72, 48}, 625},
+		{"1440p60, 40 Mbit/s", 60, {109, 72, 48}, 625},
+		{"2160p60, 50 Mbit/s", 60, {136, 90, 60}, 782},
+		{"2160p30, 50 Mbit/s", 30, {272, 180, 121}, common.VIDEO_FRAME_FRAGMENTS_MAX},
+	}
+	for stream in streams {
+		for rttMS in ([3]i64{50, 100, 200}) {
+			for loss in ([2]f64{0.01, 0.05}) {
+				for relayKeeps in ([2]int{0, SIMULATED_RELAY_KEEPS}) {
+					if !table && (relayKeeps > 0 || rttMS == 100) {
+						continue
+					}
+					simulation := VideoSimulation {
+						stream     = stream,
+						seconds    = SIMULATED_SECONDS if table else 5,
+						relayKeeps = relayKeeps,
+						rttMS      = rttMS,
+						laterRTTMS = rttMS,
+						loss       = loss,
+						random     = 7,
+					}
+					VideoSimulation_run(&simulation)
+					VideoSimulation_destroy(&simulation)
+					fps := f64(simulation.decoded) / f64(simulation.seconds)
+					if table {
+						log.infof(
+							"| %s | %d ms | %.0f %% | %s | %.1f, %d | %d |",
+							stream.name,
+							rttMS,
+							loss * 100,
+							"300 ms" if relayKeeps == 0 else "and 512 KiB",
+							fps,
+							simulation.keyframes,
+							simulation.mostHeld,
+						)
+					}
+					assert(
+						simulation.mostHeld < VIDEO_REASSEMBLY_FRAGMENTS_MAX,
+						fmt.tprintf(
+							"%s, %d ms, %v loss: expected the store never full, got %d",
+							stream.name,
+							rttMS,
+							loss,
+							simulation.mostHeld,
+						),
+					)
+					assert(
+						rttMS != 50 || relayKeeps > 0 || fps >= f64(stream.fps) * 0.9,
+						fmt.tprintf("%s, %v loss: got only %.1f fps", stream.name, loss, fps),
+					)
+				}
+			}
+		}
+	}
+}
+
 // A round trip that grows or shrinks at once (another route, a queue filling up) costs a few
 // frames, not the repairs from then on.
 @(test)
 testVideoRepairFollowsAChangedRoundTrip :: proc(t: ^testing.T) {
 	for change in ([4][2]i64{{4, 84}, {10, 200}, {100, 10}, {200, 50}}) {
 		simulation := VideoSimulation {
+			stream     = SIMULATED_CAMERA,
+			seconds    = SIMULATED_SECONDS,
 			rttMS      = change[0],
 			laterRTTMS = change[1],
 			loss       = 0.02,
@@ -973,6 +1102,7 @@ testVideoReassemblerSurvivesArbitraryFragments :: proc(t: ^testing.T) {
 	}
 	frame := new(VideoAssembledFrame)
 	defer free(frame)
+	joined := 0
 	for run in 0 ..< 40 {
 		simulation.random = u64(run)
 		assembler: VideoReassembler
@@ -993,7 +1123,8 @@ testVideoReassemblerSurvivesArbitraryFragments :: proc(t: ^testing.T) {
 			}
 			// Usually what a frame of this number would have, else anything.
 			n := newest - min(newest, u32(below(&simulation, 6)))
-			count := 1 + int(n % 5) * 40
+			// Small ones in half of the runs, or hardly any larger frame would be complete.
+			count := 1 + int(n % 5) * (40 if run % 2 == 0 else 1)
 			flags := u8(0)
 			if n % 50 == 0 || step == 0 {
 				flags = KEYFRAME
@@ -1009,7 +1140,15 @@ testVideoReassemblerSurvivesArbitraryFragments :: proc(t: ^testing.T) {
 			}
 			index := below(&simulation, max(count, 1) + 1)
 			length := FULL if index != count - 1 else 1 + below(&simulation, FULL)
-			fragment := testVideoFragment(n, index, count, length, flags = flags, layer = layer)
+			fragment := testVideoFragment(
+				n,
+				index,
+				count,
+				length,
+				flags = flags,
+				layer = layer,
+				fill = u8(n),
+			)
 			_ = VideoReassembler_add(&assembler, &fragment, nowMS)
 			keyframeOnly := below(&simulation, 5) == 0
 			for {
@@ -1022,11 +1161,26 @@ testVideoReassemblerSurvivesArbitraryFragments :: proc(t: ^testing.T) {
 					fmt.tprintf("run %d: frame %d after %d", run, resolved.frameNumber, last),
 				)
 				last = i64(resolved.frameNumber)
-				assert(
-					!resolved.complete || len(frame.data) > 0,
-					"expected a complete frame to have its bytes",
-				)
+				if resolved.complete {
+					assert(len(frame.data) > 0, "expected a complete frame to have its bytes")
+					joined += int(len(frame.data) > FULL)
+					for at := 0; at < len(frame.data); at += FULL {
+						end := min(at + FULL, len(frame.data)) - 1
+						expected := u8(resolved.frameNumber) + u8(at / FULL)
+						assert(
+							frame.data[at] == expected && frame.data[end] == expected,
+							"expected every fragment where it belongs",
+						)
+					}
+				}
 			}
+			held := 0
+			for slot in assembler.slots {
+				if slot.state == .Assembling || slot.state == .Complete {
+					held += int(slot.received)
+				}
+			}
+			assert(held == assembler.store.used, "expected only held fragments in the store")
 			nack: common.VideoNack
 			if VideoReassembler_collectNack(&assembler, nowMS, keyframeOnly, &nack) {
 				plaintext: [common.VIDEO_NACK_MAX_SIZE]u8
@@ -1037,7 +1191,7 @@ testVideoReassemblerSurvivesArbitraryFragments :: proc(t: ^testing.T) {
 			received, lost := VideoReassembler_takeLoss(&assembler)
 			assert(received >= 0 && lost >= 0, "expected no negative counts")
 		}
-		assert(testFrameBytes(&assembler) <= VIDEO_REASSEMBLY_BYTES_MAX, "expected the limit kept")
 		assert(asked > 10, fmt.tprintf("run %d: expected NACKs, got %d", run, asked))
 	}
+	assert(joined > 100, fmt.tprintf("expected frames of several fragments, got %d", joined))
 }
