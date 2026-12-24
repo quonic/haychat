@@ -357,6 +357,12 @@ HeadlessEventKind :: enum {
 	VideoLoad,
 	// Protocol 44 (#232): what the server dropped of a stream this client sends.
 	VideoDrops,
+	// Protocol 48 (#267, headless_message_reports.odin).
+	MessageReportResult,
+	MessageReports,
+	MessageReportCount,
+	MessageReportChecked,
+	MessageReportChanged,
 }
 
 HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
@@ -433,6 +439,11 @@ HEADLESS_EVENT_NAMES := [HeadlessEventKind]string {
 	.VideoSettings  = "video_settings",
 	.VideoLoad      = "video_load",
 	.VideoDrops     = "video_drops",
+	.MessageReportResult = "message_report_result",
+	.MessageReports = "message_reports",
+	.MessageReportCount = "message_report_count",
+	.MessageReportChecked = "message_report_checked",
+	.MessageReportChanged = "message_report_changed",
 }
 
 headlessEventKindFromName :: proc(name: string) -> (HeadlessEventKind, bool) {
@@ -1400,6 +1411,9 @@ headlessRenderRuntimeEvent :: proc(
 		// Printed as message_edited, message_deleted and message_edits after State checked
 		// them (headless_message_edits.odin).
 		return "", {}, false
+	case .MessageReportResult, .MessageReportsReceived, .MessageReportChanged:
+		// Printed after State checked them (headless_message_reports.odin).
+		return "", {}, false
 	case .RoleListReceived, .RoleUpdated, .RoleDeleted:
 		return headlessRenderRoleEvent(event, allocator)
 	case .RoomPermissionsReceived:
@@ -1850,6 +1864,8 @@ HeadlessStatusJSON :: struct {
 	registrationMode: string,
 	isRestricted:   bool,
 	pendingRegistrations: int,
+	// Protocol 48 (#267): the open reports this account handles.
+	openReports:    int,
 }
 
 HeadlessRoomsJSON :: struct {
@@ -2357,6 +2373,23 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"msg-edits", 3, 0, .None, "msg-edits room|dm ID MESSAGE_ID",
 		"fetches a message's edit history, oldest first; answered by message_edits",
 		headlessCommandMessageEdits},
+	{"msg-report", 3, 0, .Optional,
+		"msg-report room|dm ID MESSAGE_ID [--original|--edit N] [--forge-key] [REASON...]",
+		"reports someone else's message (protocol 48): the version shown, the original, or " +
+		"edit N of a loaded edit history (msg-edits); answered by message_report_result. " +
+		"--forge-key hands over a key that does not open it", headlessCommandMessageReport},
+	{"reports", 0, 2, .None, "reports [open|closed] [BEFORE_ID]",
+		"the reports this account handles, newest first (BEFORE_ID: the oldest id held, for " +
+		"the next page); answered by message_reports, and message_report_checked for one that " +
+		"waited for its sender's key", headlessCommandReports},
+	{"report-close", 1, 0, .Optional, "report-close REPORT_ID [NOTE...]",
+		"closes a report; answered by message_report_changed", headlessCommandReportClose},
+	{"report-delete", 1, 0, .None, "report-delete REPORT_ID",
+		"deletes a listed report's room message for everyone; answered by message_reports " +
+		"(messageDeleted)", headlessCommandReportDelete},
+	{"report-download", 2, 0, .Required, "report-download REPORT_ID INDEX OUT...",
+		"downloads a file of a listed, verified report; attachment_done carries its sha256",
+		headlessCommandReportDownload},
 	{"chat-latency", 2, 1, .None, "chat-latency ROOM_ID|@USER_ID COUNT [INTERVAL_MS]",
 		"sends COUNT room or direct messages INTERVAL_MS apart (default 50) and reports their " +
 		"echo times, until each opened (p50MS, p95MS, maxMS, meanMS)",
@@ -2630,7 +2663,10 @@ headlessHandleRuntimeEvent :: proc(harness: ^HeadlessHarness, event: ^ClientTran
 		headlessWriteUserKeysEvent(harness, event.serverID, event.userKey.userId)
 	case .MessageEdited, .MessageDeleted, .MessageEditsReceived:
 		headlessWriteMessageEditEvent(harness, event)
+	case .MessageReportResult, .MessageReportsReceived, .MessageReportChanged:
+		headlessWriteMessageReportEvent(harness, event)
 	}
+	headlessWriteSettledReports(harness, event.serverID)
 	if event.kind == .RegistrationRequired {
 		headlessAutoRegister(harness, event)
 	}
@@ -3193,6 +3229,7 @@ headlessCommandStatus :: proc(harness: ^HeadlessHarness, command: ^HeadlessParse
 			state,
 			state.selected_server_id,
 		)
+		result.openReports = State_openMessageReportCount(state, state.selected_server_id)
 	}
 	headlessWriteJSON(harness, result)
 }

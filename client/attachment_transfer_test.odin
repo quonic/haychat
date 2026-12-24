@@ -1845,6 +1845,50 @@ testTransferTamperedEncryptedDownloadIsRefused :: proc(t: ^testing.T) {
 	}
 }
 
+// The hash covers the stored blob, not what was written: a file saved with a part of its padding
+// (or without its end) is refused by its size, although the blob is the message's.
+@(test)
+testTransferSavedSizeIsChecked :: proc(t: ^testing.T) {
+	content := transferTestContent(CHUNK + 500, 17)
+	defer delete(content)
+	key := transferTestFileKey(5)
+	stored := transferTestSealBlob(key, content)
+	defer delete(stored)
+	fileSize := u64(len(content))
+	for written in ([?]u64{fileSize - 1, fileSize, fileSize + 1, u64(len(stored))}) {
+		buffer := make([]u8, common.ATTACHMENT_E2EE_SEALED_CHUNK_MAX)
+		defer delete(buffer)
+		output := make([]u8, common.ATTACHMENT_E2EE_CHUNK_BYTES)
+		defer delete(output)
+		opener, openerErr := common.AttachmentOpener_init(key, fileSize, u64(len(stored)), buffer)
+		assert(openerErr == .None, "expected the opener to start")
+		for position := 0; position < len(stored); {
+			consumed, _, err := common.AttachmentOpener_feed(&opener, stored[position:], output)
+			assert(err == .None, "expected the blob to open")
+			position += consumed
+		}
+		transfer := ClientTransfer {
+			opener  = opener,
+			written = written,
+			expect  = {
+				set        = true,
+				storedSize = u64(len(stored)),
+				sha256     = transferTestHash(stored),
+				encrypted  = true,
+				key        = key,
+				fileSize   = fileSize,
+			},
+		}
+		testing.expectf(
+			t,
+			clientTransferDownloadChecks(&transfer) == (written == fileSize),
+			"expected only %d written bytes accepted, not %d",
+			fileSize,
+			written,
+		)
+	}
+}
+
 @(private = "file")
 TransferTestLocalFailure :: enum {
 	EmptyStart,
@@ -1942,6 +1986,7 @@ TRANSFER_TEST_SIZES := [?]int {
 	2 * CHUNK + 1,
 	WINDOW * CHUNK,
 	WINDOW * CHUNK + 1,
+	4 * 1024 * 1024 + 1, // sealed, its last chunk holds only padding
 }
 
 // #197: once a file's key went through the worker's queues (the upload's Done event, the

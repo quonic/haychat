@@ -90,6 +90,9 @@ State :: struct {
 	messageEditComposer:            MessageEditComposer,
 	messageDeleteDialog:            MessageDeleteDialog,
 	editHistory:                    EditHistoryPopover,
+	// #267 (message_report_ui.odin): the Report message… dialog. The reports this account handles
+	// are in ServerConnection.messageReports.
+	messageReportDialog:            MessageReportDialog,
 	editHistorySerial:              int,
 	// Esc closed the history and may still be held: its repeats must not reach the inline edit.
 	editHistoryEscHeld:             bool,
@@ -328,6 +331,7 @@ State_deinit :: proc(state: ^State) {
 	SettingsFileForm_deinit(&state.settingsFile)
 	State_attachmentUIDeinit(state)
 	State_messageEditUIDeinit(state)
+	State_messageReportUIDeinit(state)
 	State_attachmentsDeinit(state)
 	Config_deinit(&state.config)
 	ClientTransportCatalog_deinit(&state.serverTransports)

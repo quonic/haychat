@@ -213,6 +213,40 @@ testAttachmentVectorsAndRoundTrip :: proc(t: ^testing.T) {
 	assert(emptyErr == .None && len(emptyFile) == 0, "expected an empty file to round trip")
 }
 
+// A file whose padding goes on for more than a chunk: none of it is written, all of it is
+// checked.
+@(test)
+testAttachmentPaddingOfWholeChunks :: proc(t: ^testing.T) {
+	_ = t
+	key := testAttachmentKey()
+	data := make([]u8, 4 * 1024 * 1024 + 1, context.temp_allocator)
+	for &value, index in data {
+		value = u8(index % 251) + 1
+	}
+	size := u64(len(data))
+	layout, _ := attachmentEncryptedLayout(size)
+	lastIndex := layout.chunkCount - 1
+	assert(
+		u64(lastIndex) * ATTACHMENT_E2EE_CHUNK_BYTES > size,
+		"expected a last chunk of padding only",
+	)
+	blob, digest := testSealAttachment(key, data)
+	file, err := testOpenAttachment(key, size, blob, digest, ATTACHMENT_CHUNK_BYTES)
+	assert(err == .None, fmt.tprintf("expected the file to open, got %v", err))
+	assert(
+		len(file) == len(data) && string(file) == string(data),
+		fmt.tprintf("expected the %d file bytes and no padding, got %d", len(data), len(file)),
+	)
+
+	plain := make([]u8, attachmentChunkPlainLength(layout, lastIndex), context.temp_allocator)
+	plain[0] = 1
+	offset := ATTACHMENT_E2EE_HEADER_SIZE + int(lastIndex) * ATTACHMENT_E2EE_SEALED_CHUNK_MAX
+	_, sealErr := sealAttachmentChunk(key, layout, lastIndex, plain, blob[offset:])
+	assert(sealErr == .None, "expected the padding chunk to seal")
+	_, err = testOpenAttachment(key, size, blob, digest, ATTACHMENT_CHUNK_BYTES)
+	assert(err == .BadPadding, fmt.tprintf("expected non-zero padding refused, got %v", err))
+}
+
 @(test)
 testAttachmentTampering :: proc(t: ^testing.T) {
 	_ = t

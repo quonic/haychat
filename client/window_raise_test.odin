@@ -113,6 +113,9 @@ testWindowRaiseRemovesOldLeftovers :: proc(t: ^testing.T) {
 		{fmt.tprintf("%s/config.json", dir), age, true},
 	}
 	for entry in cases {
+		if windowRaiseTestLosesItsDot(entry.path) {
+			continue
+		}
 		assert(windowRaiseTestLeave(entry.path, WINDOW_RAISE_REQUEST), "expected the file")
 		then := time.time_add(time.now(), -entry.age)
 		assert(os.change_times(entry.path, then, then) == nil, "expected its time set")
@@ -124,12 +127,21 @@ testWindowRaiseRemovesOldLeftovers :: proc(t: ^testing.T) {
 
 	assert(!windowRaiseRequest(path, 10 * time.Millisecond), "expected no window to answer")
 	for entry in cases {
+		if windowRaiseTestLosesItsDot(entry.path) {
+			continue
+		}
 		assert(
 			os.exists(entry.path) == entry.kept,
 			fmt.tprintf("expected %s kept: %v", entry.path[len(dir) + 1:], entry.kept),
 		)
 	}
 	assert(os.is_dir(folder), "expected the folder left alone")
+}
+
+// Windows drops a dot at the end of a file's name, so there "raise-HASH." is the request itself.
+@(private = "file")
+windowRaiseTestLosesItsDot :: proc(path: string) -> bool {
+	return ODIN_OS == .Windows && strings.has_suffix(path, ".")
 }
 
 @(private = "file")
@@ -150,9 +162,9 @@ testWindowRaiseAcceptsOnlyTheRequest :: proc(t: ^testing.T) {
 		len(name) == len(WINDOW_RAISE_FILE_PREFIX) + 16,
 		fmt.tprintf("expected raise- and 16 digits, got %q", name),
 	)
+	base := dir[strings.last_index_any(dir, "/\\") + 1:]
 	assert(
-		windowRaisePath(dir, fmt.tprintf("%s/../%s", dir, dir[strings.last_index(dir, "/") + 1:])) ==
-		path,
+		windowRaisePath(dir, fmt.tprintf("%s/../%s", dir, base)) == path,
 		"expected the same name however the directory is written",
 	)
 

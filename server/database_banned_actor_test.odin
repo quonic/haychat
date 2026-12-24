@@ -57,7 +57,7 @@ BannedActorTestWorld :: struct {
 	// Between each actor and regular: the actor's own, plaintext and sealed, and regular's answer.
 	directs:        [BannedActorTestKind]BannedActorTestMessage,
 	sealedDirects:  [BannedActorTestKind]BannedActorTestMessage,
-	answers:        [BannedActorTestKind]int,
+	answers:        [BannedActorTestKind]BannedActorTestMessage,
 	regularMessage: int, // regular's message in the room
 	regularID:      common.ClientMessageID,
 	blob:           common.AttachmentBlobID, // regular's file, uploaded to the room
@@ -65,6 +65,7 @@ BannedActorTestWorld :: struct {
 	ownInvite:      int, // The moderator's
 	orphanInvite:   int, // Of an account that is gone
 	application:    int, // A pending sign-up request
+	report:         int, // About another message of regular's in the room (#267)
 }
 
 @(private = "file")
@@ -77,7 +78,8 @@ BannedActorTestRow :: struct {
 	// Part of the refused answer, for the requests that ask for no permission: which of the
 	// refusals that clients know it is.
 	refusal: string,
-	// A direct message request about its other side, regular: a ban of that one changes nothing.
+	// A request about regular, as the other side of a direct message or the author of a reported
+	// one: a ban of that account changes nothing.
 	peer:    bool,
 }
 
@@ -405,7 +407,7 @@ bannedActorTestWorld :: proc(conn: pg.Conn) -> (w: BannedActorTestWorld) {
 		w.envelopes[kind] = result.stored.id
 		w.directs[kind] = bannedActorTestPostDirect(conn, &w, account, w.regular)
 		w.sealedDirects[kind] = bannedActorTestPostDirect(conn, &w, account, w.regular, true)
-		w.answers[kind] = bannedActorTestPostDirect(conn, &w, w.regular, account).id
+		w.answers[kind] = bannedActorTestPostDirect(conn, &w, w.regular, account)
 	}
 
 	invite :: proc(conn: pg.Conn, code: int, creator: string) -> int {
@@ -431,7 +433,38 @@ bannedActorTestWorld :: proc(conn: pg.Conn) -> (w: BannedActorTestWorld) {
 			w.invite,
 		),
 	)
+
+	reported: BannedActorTestMessage
+	reported.id, reported.clientMessageID = bannedActorTestPost(conn, w.room, w.regular.userID)
+	filed := bannedActorTestRun(
+		conn,
+		"a report",
+		bannedActorTestReport(&w, .Member, .Room, w.room, reported),
+	)
+	defer IPC__database_query_response_deinit(filed)
+	w.report = filed.result.(common.DatabaseReportMessageResult).reportId
+	assert(w.report > 0, "expected the world's report filed")
 	return
+}
+
+// reporter's report of a plaintext message, whose text and signature the server has itself.
+@(private = "file")
+bannedActorTestReport :: proc(
+	w: ^BannedActorTestWorld,
+	reporter: BannedActorTestKind,
+	kind: common.MessageEditsKind,
+	conversation: int,
+	message: BannedActorTestMessage,
+) -> common.DatabaseReportMessageRequest {
+	return {
+		reporterId = w.actors[reporter].userID,
+		kind = kind,
+		conversationId = conversation,
+		messageId = message.id,
+		originalClientMessageId = message.clientMessageID,
+		clientMessageId = message.clientMessageID,
+		serverIdentityPublicKey = w.serverKey,
+	}
 }
 
 // Every request that acts for its account, from the actor of kind.
@@ -592,6 +625,17 @@ bannedActorTestRows :: proc(
 		Change{action = .DeleteRoom, actorUserId = id, roomId = w.room,
 			messageId = w.regularMessage, originalClientMessageId = w.regularID,
 			moderation = true})
+	open(&rows, "report a room's message", "NotFound",
+		bannedActorTestReport(w, kind, .Room, w.room, {w.regularMessage, w.regularID}),
+		peer = true)
+	open(&rows, "report a direct message", "NotFound",
+		bannedActorTestReport(w, kind, .Direct, regular, w.answers[kind]), peer = true)
+	add(&rows, "list the reports", ROLES,
+		common.DatabaseListMessageReportsRequest{actorUserId = id}, true)
+	add(&rows, "count the reports", ROLES,
+		common.DatabaseListMessageReportsRequest{actorUserId = id, countOnly = true}, true)
+	add(&rows, "close a report", ROLES,
+		common.DatabaseCloseMessageReportRequest{actorUserId = id, reportId = w.report})
 	open(&rows, "delete one's own message", "NotMember",
 		Change{action = .DeleteRoom, actorUserId = id, roomId = w.room,
 			messageId = w.messages[kind], originalClientMessageId = w.messageIDs[kind],
@@ -641,7 +685,7 @@ bannedActorTestRows :: proc(
 			recipientUserId = regular, size = 100, maxBytes = 1_000_000}, peer = true)
 	open(&rows, "mark a conversation read", "allowed = false",
 		common.DatabaseMarkReadRequest{userId = id, kind = .Direct, conversationId = regular,
-			messageId = w.answers[kind]}, peer = true)
+			messageId = w.answers[kind].id}, peer = true)
 	open(&rows, "mark a room read", "allowed = false",
 		common.DatabaseMarkReadRequest{userId = id, kind = .Room, conversationId = w.room,
 			messageId = w.regularMessage})

@@ -375,7 +375,7 @@ testMessageMenuEntriesAndActions :: proc(t: ^testing.T) {
 	contextMenuTestExpect(
 		t,
 		contextMenuTestEntries(&state),
-		"Copy message,Copy name,Quote,|Send message to sender",
+		"Copy message,Copy name,Quote,|Send message to sender,|Report message…",
 		"someone else's message",
 	)
 	effect := State_runContextMenuAction(&state, .CopyMessage, now)
@@ -385,7 +385,7 @@ testMessageMenuEntriesAndActions :: proc(t: ^testing.T) {
 	contextMenuTestExpect(
 		t,
 		contextMenuTestEntries(&state),
-		"Copy message,Copy selected text,Copy name,Quote,|Send message to sender",
+		"Copy message,Copy selected text,Copy name,Quote,|Send message to sender,|Report message…",
 		"a message with a selection",
 	)
 	effect = State_runContextMenuAction(&state, .CopySelection, now)
@@ -426,7 +426,7 @@ testMessageMenuEntriesAndActions :: proc(t: ^testing.T) {
 	contextMenuTestExpect(
 		t,
 		contextMenuTestEntries(&state),
-		"Copy message,Copy name,Quote",
+		"Copy message,Copy name,Quote,|Report message…",
 		"a direct message",
 	)
 	effect = State_runContextMenuAction(&state, .Quote, now)

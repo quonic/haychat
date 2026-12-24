@@ -191,6 +191,13 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ServerAdminModerationLog, 252},
 	{.ClientAdminListBans, 253},
 	{.ServerAdminBans, 254},
+	// Protocol 48 (#267: message reports).
+	{.ClientReportMessage, 255},
+	{.ServerMessageReportResult, 256},
+	{.ClientListMessageReports, 257},
+	{.ServerMessageReports, 258},
+	{.ClientCloseMessageReport, 259},
+	{.ServerMessageReportChanged, 260},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -738,10 +745,11 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// ServerAuthFailure once the session has keys; no payload or enum changed); 47 made role
 	// management, kick, ban and rename permissions for roles, limited by rank (#113:
 	// RoleSummary.position, ClientAdminMoveRole in place of ClientAdminSaveRole.position), and
-	// added the moderation log and the bans.
+	// added the moderation log and the bans; 48 added message reports (#267: ClientReportMessage to
+	// ServerMessageReportChanged, message_reports.odin).
 	assert(
-		protocolVersion == 47,
-		fmt.tprintf("expected protocol version 47 for the role hierarchy, got %d", protocolVersion),
+		protocolVersion == 48,
+		fmt.tprintf("expected protocol version 48 for message reports, got %d", protocolVersion),
 	)
 }
 

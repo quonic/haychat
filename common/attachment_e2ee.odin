@@ -454,7 +454,8 @@ AttachmentOpener_feed :: proc(
 		return consumed, 0, openErr
 	}
 	// The bytes past the file's end are padding and must be zero (D13).
-	fileLeft := opener.layout.plainSize - opener.plainOffset
+	// From about 4 MiB on, the padding can fill whole chunks after the one with the file's end.
+	fileLeft := opener.layout.plainSize - min(opener.plainOffset, opener.layout.plainSize)
 	produced = int(min(u64(plainLength), fileLeft))
 	for index in produced ..< plainLength {
 		if out[index] != 0 {

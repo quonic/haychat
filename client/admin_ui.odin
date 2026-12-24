@@ -48,6 +48,9 @@ AdminConfirm :: struct {
 	lockName: bool,
 	// The view scrolls the member's row into view on its next frame (opened from a menu).
 	scrollTo: bool,
+	// Kick and Ban: opened from a report this client could not verify (#267), which the
+	// confirmation says.
+	unverifiedReport: bool,
 }
 
 AdminConfirm_deinit :: proc(confirm: ^AdminConfirm) {
@@ -239,6 +242,7 @@ State_openAdminConfirm :: proc(
 	serverID: int,
 	kind: AdminConfirmKind,
 	userID: int,
+	unverifiedReport := false,
 ) -> bool {
 	controls, known := buildAdminUserControls(state, serverID, userID)
 	if !known || !adminConfirmAllowed(controls, kind) {
@@ -255,6 +259,7 @@ State_openAdminConfirm :: proc(
 	clear(&confirm.text)
 	confirm.lockName = true
 	confirm.scrollTo = true
+	confirm.unverifiedReport = unverifiedReport
 	State_noteAdminMemberActed(state, serverID, userID)
 	return true
 }
@@ -266,6 +271,7 @@ State_cancelAdminConfirm :: proc(state: ^State) {
 	clear(&confirm.text)
 	confirm.lockName = false
 	confirm.scrollTo = false
+	confirm.unverifiedReport = false
 }
 
 // Rename: toggles the lock.
@@ -478,6 +484,11 @@ AdminSectionView :: struct {
 	// requests, and the pending count for the badge (D18).
 	registration: RegistrationAdminView,
 	pendingCount: int,
+	// #267 (message_report_ui.odin): this account handles reports.
+	showReports:  bool,
+	// The open reports, on a line at the top of the section when more than the list follows.
+	openReports:  int,
+	reportsLine:  bool,
 }
 
 // The Admin section for serverID; visible only to an admin of it and to holders of a permission
@@ -501,6 +512,12 @@ buildAdminSectionView :: proc(
 	view.isAdmin = isAdmin
 	view.showMembers = permissions & ADMIN_MEMBERS_PERMISSIONS != {}
 	view.showRoles = .ManageRoles in permissions
+	view.showReports = State_handlesMessageReports(state, serverID)
+	view.openReports = State_openMessageReportCount(state, serverID)
+	// A moderator may have nothing above the reports, whose own heading shows the count.
+	view.reportsLine =
+		view.showReports &&
+		(view.showMembers || view.registration.showInvites || view.registration.showRequests)
 	view.canManageRooms = State_hasPermission(state, serverID, .ManageRooms)
 	view.canManageRoomMembers = State_hasPermission(state, serverID, .ManageRoomMembers)
 	view.showRooms = view.canManageRooms || view.canManageRoomMembers
@@ -772,6 +789,14 @@ buildAdminConfirmView :: proc(
 			"Ends every session of the account and refuses its sign-in until you unban it. " +
 			"Sign-up is open, so they can still join with a new key as a new account."
 	case .None:
+	}
+	if confirm.unverifiedReport {
+		view.note = fmt.aprintf(
+			"%s %s",
+			MESSAGE_REPORT_UNVERIFIED_TEXT,
+			view.note,
+			allocator = allocator,
+		)
 	}
 	return
 }

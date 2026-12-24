@@ -360,6 +360,43 @@ testVideoPacerHoldsToTheRate :: proc(t: ^testing.T) {
 	assert(videoFragmentDueNS(1000, interval, 0, 1) == 1000, "a one-fragment frame at once")
 }
 
+// time.sleep drops the part of a millisecond on Windows (Sleep): a wait must be rounded up there,
+// or the send loop spins through the end of each.
+@(test)
+testVideoPaceSleepIsNeverCutShort :: proc(t: ^testing.T) {
+	for wait in ([]time.Duration{1, 999_999, time.Millisecond, 2_100_000, 19_999_999}) {
+		whole := videoPaceSleepDuration(wait, true)
+		assert(
+			whole % time.Millisecond == 0 && whole >= wait && whole < wait + time.Millisecond,
+			fmt.tprintf("expected %v rounded up to a whole millisecond, got %v", wait, whole),
+		)
+		exact := videoPaceSleepDuration(wait, false)
+		assert(exact == wait, fmt.tprintf("expected %v unchanged, got %v", wait, exact))
+	}
+	assert(videoPaceSleepDuration(0, true) == 0, "expected no wait to stay none")
+}
+
+// The wait between fragments lasts as long as asked, with the timer Windows has for it and
+// without one (a Windows before 10 1803: the zero value).
+@(test)
+testVideoPaceTimerWaitsLongEnough :: proc(t: ^testing.T) {
+	timer, none: VideoPaceTimer
+	VideoPaceTimer_open(&timer)
+	defer VideoPaceTimer_close(&timer)
+	when ODIN_OS == .Windows {
+		assert(timer.handle != nil, "expected a high resolution timer")
+	}
+	for used in ([?]^VideoPaceTimer{&timer, &none}) {
+		start := time.tick_now()
+		for _ in 0 ..< 5 {
+			VideoPaceTimer_sleep(used, 2_100 * time.Microsecond)
+		}
+		VideoPaceTimer_sleep(used, 0)
+		waited := time.tick_since(start)
+		assert(waited >= 10 * time.Millisecond, fmt.tprintf("expected 10.5 ms, got %v", waited))
+	}
+}
+
 // The session's rates stay under the caps the server announced (#231), so that the relay's
 // bucket, which has the caps' own rate and burst, drops nothing although datagrams take up to
 // 40 ms more or less to arrive.

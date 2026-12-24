@@ -102,6 +102,9 @@ described here is one.
   ([#85](https://git.spyingwind.com/quonic/haychat/issues/85)).
 - **Members can let others in.** The people who may add members to an encrypted room can add
   whomever they like. Every addition shows in the room.
+- **Reporting a message hands it over.** When a reader reports an encrypted message, the server
+  and the people who handle reports can read that message and its files from then on. No other
+  message is opened by it, and the client says so first.
 - **Only the encryption is made to resist quantum computers.** Identities and signatures are
   not ([#255](https://git.spyingwind.com/quonic/haychat/issues/255)), and neither are encrypted
   messages stored before that was added.

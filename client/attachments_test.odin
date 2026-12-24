@@ -653,7 +653,7 @@ testRemovalKindsReadTheSameEverywhere :: proc(t: ^testing.T) {
 		live := card(&state, liveID, 0)
 		_, saveError := State_beginAttachmentSave(
 			&state,
-			AttachmentFileRef{ATTACHMENT_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, liveID, 0},
+			AttachmentFileRef{ATTACHMENT_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, liveID, 0, 0},
 		)
 		assert(
 			live.state == .Removed &&
