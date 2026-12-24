@@ -308,8 +308,12 @@ Enter picks, and Esc or a click outside closes it (that click does nothing else)
 | Direct Messages and Members rows, sender names above messages | Send message, Mark as read (for an existing conversation with unread messages), Copy name, Verify encryption… (for someone else, see [Encryption keys](#encryption-keys)), Invite to room… (for someone else, when you may add people to a room: it lists those rooms) |
 | Voice participant in the channel list | Send message and Copy name, Invite to room… (as above), and for anyone but you **Mute for me** / **Unmute for me** and a volume slider (0 to 200 %, kept like the Voice section of Server settings) |
 | Message | Copy message, Copy selected text (with a selection in the transcript), Copy name, Quote (adds the message as `> ` lines to your draft and focuses the composer; both use the latest version of an edited message), and in rooms Send message to sender for other people's messages; for your own messages **Edit message** and **Delete message…**, and with the [Manage messages](#deleting-messages) permission **Delete message…** on other people's room messages (see [Editing and deleting messages](#editing-and-deleting-messages)). For other people's messages **Report message…** (see [Reporting a message](#reporting-a-message)); a message whose sender your client could not verify shows it greyed out as "Report message (not verified)". A deleted message offers only Copy name |
+| File or picture in a message | **Save…**, Copy file name, for admins **Remove attachment…**, and for a picture that waits for you **Show picture** |
 | Server button in the rail | Server settings, Retry now (while not connected), Copy address, Remove server… (the entry turns into "Click again to remove", with the size of the messages kept on this device; the second click removes it and them) |
 | Text fields (the composer and the Settings fields) | Cut, Copy, Paste, Select all |
+
+Pictures, direct conversations and, while anyone can sign up on the server, public rooms also get
+**Always load pictures here** or **Stop loading pictures here** (see [Pictures](#pictures)).
 
 Account rows, voice participants and sender names also show the account's roles ("Roles: …",
 greyed) to everyone. Admins also get **Rename…**, **Make admin** or **Remove admin**, **Kick…**,
@@ -399,8 +403,9 @@ not.
 ## Files
 
 A message in a room or a direct conversation can carry up to four files, with or without text.
-HayChat never opens, runs or previews a file someone sent: it only saves it where you choose,
-and you open it yourself.
+HayChat never runs a file someone sent and never hands one to another program: it saves it where
+you choose, and you open it yourself. The one kind of file it shows is a picture, see
+[Pictures](#pictures).
 
 - **Attaching.** Click the paperclip at the left of the composer ("Attach files (or drop them
   on the window)") and pick one or more files, or drop files on the window. Each becomes a chip
@@ -477,7 +482,13 @@ and you open it yourself.
   is there. If it cannot, the text and the files are back in the draft and nothing was sent.
 - **File cards.** A file in a message is a card with 📄, its name, "SIZE · type" and **Save…**. A
   message with only files shows only its cards. Right-click a card for **Save…**, **Copy file
-  name** and, for admins, **Remove attachment…**.
+  name** and, for admins, **Remove attachment…**. Pictures are shown instead
+  ([Pictures](#pictures)), with the same menu.
+- **Files from the keyboard.** Alt+Up goes to the newest file or picture of the conversation, and
+  pressed again to the one before it; Alt+Down goes back to a newer one. A frame shows where you
+  are, and the conversation scrolls there. Enter does what the file's button does (**Save…**,
+  **Cancel** or **Show picture**), Shift+F10 or the menu key opens its menu, and Esc leaves it.
+  Any other key leaves it too and does what it always does, so you can go on typing.
 - **Saving.** **Save…** opens your system's save dialog in your Downloads folder with the file's
   name, cleaned up so it is safe on every system: separators, control characters and
   `: * ? " < > |` become `_`, leading dots and trailing dots or spaces go, Windows device names
@@ -506,6 +517,54 @@ and you open it yourself.
 - **Who can download.** Whoever can read the message: the room's members (in a From join room,
   only files sent after they joined) and the two sides of a direct conversation. Admins get no
   way around that.
+
+### Pictures
+
+On Linux, PNG, JPEG, GIF and WebP pictures are shown in the message, at most 460 × 320 points
+large and never enlarged, with the name, the size and **Save…** below. On Windows they are file
+cards for now.
+
+- **What loads by itself.** Pictures of up to 10 MB load as you scroll to them, two at a time.
+  Your own do so in every conversation. Everything else waits with a button, **Show picture
+  (SIZE)**:
+  - larger pictures;
+  - in a direct conversation, pictures from someone you have never written to. Write to them once
+    and their pictures load from then on;
+  - in a public room, as long as anyone can sign up on the server;
+  - pictures of someone who sent three in the same conversation that made the program that reads
+    pictures crash or hang, until you start HayChat again.
+- **For one conversation.** Right-click a picture, the public room in the channel list or the
+  direct conversation for **Always load pictures here** or **Stop loading pictures here**. The
+  entry is there only where the choice makes a difference. It is about the pictures of others.
+- **For all of them.** Turn off **Settings → General → Load pictures automatically**, and every
+  picture waits for its button.
+- **What the server learns.** Loading a picture is a download like **Save…**. So when pictures
+  load by themselves, the server can tell that you are at the screen and which messages you look
+  at, also older ones you scroll back to. In an encrypted room or conversation it cannot see the
+  picture or its type, but it can guess that a file everyone fetches at once is one. The sender
+  learns nothing. Nothing loads while the window is minimised or hidden.
+- **Space for pictures.** A message says how large its pictures are, so the space is there before
+  the picture is and nothing moves when it arrives or fails. For messages from older versions of
+  HayChat it is 460 × 240 points, whatever the picture's shape.
+- **The frame.** Every picture stands in a frame on a plate, so that a picture of a chat message
+  cannot pass for one. Transparent parts are gray.
+- **GIFs** show their first picture and say **GIF** in a corner. They do not play yet: save one to
+  watch it.
+- **When there is no picture.** Its place says why, and **Save…** still works:
+  - "This picture is too large to show": files over 32 MB, JPEG and most WebP pictures over
+    25 megapixels, and others over 16 (over 9 with more than 8 bits for each colour);
+  - "This picture could not be shown": it is damaged, or no picture at all;
+  - "WebP pictures need libwebp": install your distribution's `libwebp` package and start HayChat
+    again;
+  - "This attachment was changed on the server" and the other reasons a file cannot be saved, see
+    above. When another try can help, the menu has **Show picture**.
+- **How pictures are read.** A picture is a file someone else made, and reading such files is where
+  programs have often been broken into. So HayChat reads each one in a program of its own,
+  `haychat-picture-decoder`, that can do nothing but take the file and give back the pixels: it can
+  open no files, reach no network and start nothing. If it cannot be locked down like that on your
+  computer, or is missing, HayChat shows file cards, and Settings → General says why.
+- **What is kept.** Pictures are only in memory, up to 64 MB of files and as much of what is on
+  screen, and never on your disk. After a restart they load again.
 
 ## Voice
 

@@ -26,13 +26,11 @@ SETTINGS_PHOTO_DETAILS_OTHERS ::
 	"Other files, HEIC photos and videos too, are sent with everything in them. A change here " +
 	"applies to the files you attach from now on."
 
-@(private = "file")
 settingsLabel :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string) {
 	ui.label(ctx, ui.cutTop(column, ui.lineHeight(ctx)), text, ctx.theme.fgMuted, .Bold)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 }
 
-@(private = "file")
 settingsWrapped :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string, color: ui.Color) {
 	height := ui.wrappedTextHeight(ctx, text, column.w)
 	ui.wrappedLabel(ctx, ui.cutTop(column, height), text, color)
@@ -309,9 +307,12 @@ viewGeneralSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, f
 	}
 
 	fileAction := SettingsFileAction.None
+	picturesClicked := false
 	if !firstRun {
 		_ = ui.cutTop(column, sectionGap)
 		ui.divider(ctx, ui.cutTop(column, ui.dp(ctx, 4)))
+		_ = ui.cutTop(column, sectionGap)
+		picturesClicked = viewPictureSettings(state, ctx, column)
 		_ = ui.cutTop(column, sectionGap)
 		fileAction = viewSettingsFile(ctx, column, state.settingsFile)
 	}
@@ -326,6 +327,8 @@ viewGeneralSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, f
 		State_closeSettings(state)
 	case restoreClicked:
 		State_openKeyRestore(state)
+	case picturesClicked:
+		State_setPictureAutoLoad(state, !Config_pictureAutoLoad(state.config))
 	case fileAction != .None:
 		State_settingsFileAct(state, ctx, fileAction)
 	case openServerID != 0:
