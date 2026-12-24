@@ -1595,7 +1595,10 @@ camera and one screen stream.
   more than 300 ms after it was missed; frames after it wait that long at most. The top layer is
   repaired only up to a round trip of 60 ms and a middle one up to 150 ms, since waiting for
   frames others do not need would stall the ones that arrived. A frame that cannot be repaired is
-  given up, as is one older than a keyframe that began to arrive. From the
+  given up, as is one older than a keyframe that began to arrive. Unfinished frames hold at most
+  3520 fragments a stream (4.2 MB; the oldest goes when they are used up), and a frame's
+  `fragmentCount` alone reserves nothing, so a viewer's memory is bounded by what a sender sends:
+  5.7 MB a stream at most, 0.5 MB for one fragment each of the largest frames. From the
   stream's `temporalLayers` (protocol 41, #233) and the frames since the last keyframe a client
   knows each frame number's layer (three layers repeat 0, 2, 1, 2 after a keyframe, two repeat
   0, 1, one has only layer 0; a sender must follow these patterns), so frames of the

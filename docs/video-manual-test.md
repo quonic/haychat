@@ -512,6 +512,36 @@ fragments, the repairs and the NACKs, all three layers forwarded throughout):
   not forwarded, above the layer, no longer cached, or over the viewer's budget).
 - The loss is uniform and the delay constant. Bursts and jitter on a real link are not measured.
 
+**The same at raised bitrates** (`client.testVideoRepairAtHighBitrates` with the same variable:
+60 s, keyframes of 9 times the average frame, which is the most the encoder may make a camera's,
+or the largest frame there is). Each cell is frames a second and keyframes. The receiver keeps
+what arrived of unfinished frames, at most 3520 fragments; the column before it is an earlier
+version that held only three frames of more than 64 fragments. The first two columns have a relay
+that keeps every fragment for 300 ms, the third one that keeps 512 KiB of them, as the real one
+does.
+
+| Stream | Round trip, loss | Three large frames | Now | Now, relay's 512 KiB | Most fragments held |
+| --- | --- | --- | --- | --- | --- |
+| 1080p30, 3 Mbit/s (default) | 50 ms, 5 % | 30.0, 1 | 30.0, 1 | 30.0, 1 | 119 |
+| 1080p30, 3 Mbit/s (default) | 200 ms, 1 % | 28.6, 2 | 28.6, 2 | 28.6, 2 | 159 |
+| 1440p30, 8 Mbit/s, large base frames | 50 ms, 5 % | 29.4, 4 | 29.4, 4 | 29.4, 4 | 316 |
+| 1440p30, 8 Mbit/s, large base frames | 200 ms, 5 % | 11.6, 30 | 11.6, 30 | 8.0, 38 | 471 |
+| 1440p30, 20 Mbit/s | 50 ms, 5 % | 26.8, 13 | 29.6, 2 | 0.0, 61 | 828 |
+| 1440p30, 20 Mbit/s | 200 ms, 1 % | 0.0, 61 | 19.8, 16 | 0.0, 61 | 1163 |
+| 1440p60, 40 Mbit/s | 50 ms, 5 % | 2.5, 61 | 59.2, 3 | 0.0, 61 | 1326 |
+| 2160p60, 50 Mbit/s | 50 ms, 5 % | 0.8, 61 | 58.8, 4 | 0.0, 61 | 1437 |
+| 2160p30, 50 Mbit/s | 50 ms, 5 % | 0.1, 61 | 29.1, 6 | 0.0, 61 | 1408 |
+| 2160p30, 50 Mbit/s | 200 ms, 5 % | 0.0, 61 | 0.2, 61 | 0.0, 61 | 3237 |
+
+- In all 36 cases with the 300 ms relay the result is the one without any limit on the receiver,
+  since the limit is never reached: 3237 fragments are the most any stream held.
+- **At raised bitrates the relay's cache is now the limit.** 512 KiB is 428 full fragments, less
+  than one keyframe of the 20 Mbit/s stream (625 here), so a keyframe's first fragments are gone
+  before anyone can ask for them. The 20 Mbit/s stream still works at 50 ms and 1 % loss (29.6
+  frames a second) and stops at 5 % or from 100 ms on; the 40 and 50 Mbit/s streams stop in every
+  case. At 8 Mbit/s only 200 ms with 5 % is worse, at the default 3 Mbit/s nothing is. How large
+  a real encoder's keyframes are at these bitrates is not measured.
+
 **Relay.** At the 100 Mbps budget (twelve viewers, four streams) the server's network thread took
 7.1 % of a core for 98.1 Mbps, against 6.1 % for 99.7 before; the machine was busier. The
 benchmark (`testVideoRelayThroughputBenchmark`, `-o:speed`, five runs of each build in turn) gives
