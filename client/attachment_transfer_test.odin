@@ -725,12 +725,11 @@ transferTestCompleteUpload :: proc(
 	)
 }
 
-// Takes a download's request and answers it with DownloadBegin.
+// Takes the worker's request for a download of blobId.
 @(private = "file")
-transferTestBeginDownload :: proc(
+transferTestTakeDownload :: proc(
 	h: ^TransferTestHarness,
 	blobId: common.AttachmentBlobID,
-	size: u64,
 	loc := #caller_location,
 ) {
 	request := transferTestTakeControl(
@@ -744,6 +743,17 @@ transferTestBeginDownload :: proc(
 		fmt.tprintf("expected the whole blob asked for, got %v", request),
 		loc,
 	)
+}
+
+// Takes a download's request and answers it with DownloadBegin.
+@(private = "file")
+transferTestBeginDownload :: proc(
+	h: ^TransferTestHarness,
+	blobId: common.AttachmentBlobID,
+	size: u64,
+	loc := #caller_location,
+) {
+	transferTestTakeDownload(h, blobId, loc)
 	transferTestAnswer(
 		h,
 		.ServerAttachmentDownloadBegin,
@@ -1182,6 +1192,42 @@ transferTestExpectCancel :: proc(
 	assert(cancel.blobId == blobId, "expected the server told to stop this blob", loc)
 }
 
+// Cancels a download the server has not answered yet.
+@(private = "file")
+transferTestCancelDownload :: proc(
+	h: ^TransferTestHarness,
+	blobId: common.AttachmentBlobID,
+	id: int,
+	byBlob: bool,
+	loc := #caller_location,
+) {
+	if byBlob {
+		ClientTransferWorker_cancel(h.worker, SERVER_ID, blobId)
+	} else {
+		ClientTransferWorker_cancelTransfer(h.worker, SERVER_ID, id)
+	}
+	transferTestExpectError(h, id, "cancelled", loc)
+}
+
+// Saves a whole blob, from the request to the file, which it removes again.
+@(private = "file")
+transferTestSaveAgain :: proc(
+	h: ^TransferTestHarness,
+	blobId: common.AttachmentBlobID,
+	content: []u8,
+	loc := #caller_location,
+) {
+	path := transferTestPath(h, "saved-again.bin")
+	id := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+	transferTestBeginDownload(h, blobId, u64(len(content)), loc = loc)
+	transferTestServeDownload(h, blobId, content, loc = loc)
+	done := transferTestWaitEvent(h, id, .Done, loc)
+	ClientTransferEvent_deinit(&done)
+	transferTestExpectQuiet(h, loc)
+	assert(transferTestFileIs(path, content), "expected the file saved", loc)
+	assert(os.remove(path) == nil, "expected the saved file removed", loc)
+}
+
 // A cancelled upload tells the server, sends nothing more (also when an acknowledgement still
 // arrives) and cannot be resumed.
 @(test)
@@ -1241,6 +1287,110 @@ testTransferCancelBeforeReadyStopsTheServer :: proc(t: ^testing.T) {
 	transferTestExpectCancel(h, blobId)
 	transferTestReady(h, blobId, 0, begin.requestId)
 	transferTestExpectQuiet(h)
+}
+
+// The server has no download to stop until it has checked the request, so a download cancelled
+// before its begin is cancelled there when the begin comes, once. Its chunks go nowhere.
+@(test)
+testTransferCancelBeforeBeginStopsTheServer :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 22)
+	defer delete(content)
+	path := transferTestPath(h, "early-save.bin")
+	for index in 0 ..< 2 {
+		blobId := transferTestBlob(u8(31 + index))
+		id := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+		transferTestTakeDownload(h, blobId)
+		transferTestCancelDownload(h, blobId, id, byBlob = index == 0)
+		transferTestExpectQuiet(h)
+		transferTestAnswer(
+			h,
+			.ServerAttachmentDownloadBegin,
+			common.ServerAttachmentDownloadBeginPayload{blobId = blobId, size = u64(len(content))},
+		)
+		transferTestExpectCancel(h, blobId)
+		transferTestSendPacket(h, .DownloadChunk, blobId, 0, content[:CHUNK])
+		transferTestExpectQuiet(h)
+		transferTestExpectNoFile(path)
+		// The blob can be saved after all, with a request of its own.
+		transferTestSaveAgain(h, blobId, content)
+	}
+}
+
+// Cancel, then save the same file again before the server answered: one begin comes for the one
+// request it got, and it is the new download's. A second request or a cancel for the first would
+// race the server's check, which could then refuse or stop the new download.
+@(test)
+testTransferDownloadAgainBeforeTheBegin :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(2 * CHUNK, 23)
+	defer delete(content)
+	blobId := transferTestBlob(33)
+	firstPath := transferTestPath(h, "first-try.bin")
+	path := transferTestPath(h, "second-try.bin")
+	for byBlob in ([?]bool{true, false}) {
+		// Twice, so the request passes on from a download that took it over itself.
+		for _ in 0 ..< 2 {
+			id := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, firstPath)
+			transferTestCancelDownload(h, blobId, id, byBlob)
+		}
+		id := ClientTransferWorker_download(h.worker, SERVER_ID, blobId, path)
+		transferTestBeginDownload(h, blobId, u64(len(content)))
+		transferTestServeDownload(h, blobId, content)
+		done := transferTestWaitEvent(h, id, .Done)
+		ClientTransferEvent_deinit(&done)
+		transferTestExpectQuiet(h)
+		assert(transferTestFileIs(path, content), "expected the second try saved")
+		transferTestExpectNoFile(firstPath)
+		assert(os.remove(path) == nil, "expected the saved file removed")
+	}
+}
+
+// What the server may say instead of a begin also answers the request: nothing is left to
+// cancel, and the next download asks again. So it does in a new session, whose server side
+// never heard of the first request.
+@(test)
+testTransferDownloadAsksAgainOnceAnswered :: proc(t: ^testing.T) {
+	_ = t
+	h := transferTestStart()
+	defer transferTestStop(h)
+	content := transferTestContent(CHUNK + 5, 24)
+	defer delete(content)
+	path := transferTestPath(h, "asked-again.bin")
+	refusal := common.ServerAttachmentRefusedPayload {
+		blobId  = transferTestBlob(34),
+		message = common.ATTACHMENT_NOT_FOUND_MESSAGE,
+	}
+	id := ClientTransferWorker_download(h.worker, SERVER_ID, refusal.blobId, path)
+	transferTestCancelDownload(h, refusal.blobId, id, byBlob = false)
+	transferTestTakeDownload(h, refusal.blobId)
+	transferTestAnswer(h, .ServerAttachmentRefused, refusal)
+	transferTestExpectQuiet(h)
+	transferTestSaveAgain(h, refusal.blobId, content)
+
+	// The refusal reaches a download that took the request over.
+	for index in 0 ..< 2 {
+		id = ClientTransferWorker_download(h.worker, SERVER_ID, refusal.blobId, path)
+		if index == 0 {
+			transferTestCancelDownload(h, refusal.blobId, id, byBlob = true)
+		}
+	}
+	transferTestTakeDownload(h, refusal.blobId)
+	transferTestAnswer(h, .ServerAttachmentRefused, refusal)
+	transferTestExpectError(h, id, common.ATTACHMENT_NOT_FOUND_MESSAGE)
+	transferTestExpectQuiet(h)
+
+	lost := transferTestBlob(35)
+	id = ClientTransferWorker_download(h.worker, SERVER_ID, lost, path)
+	transferTestCancelDownload(h, lost, id, byBlob = false)
+	transferTestTakeDownload(h, lost)
+	transferTestExpectQuiet(h)
+	transferTestReconnect(h)
+	transferTestSaveAgain(h, lost, content)
 }
 
 // ── Downloads: the part file ─────────────────────────────────────
@@ -1492,13 +1642,14 @@ testTransferAbandonEndsOnlyThatBlobsDownloads :: proc(t: ^testing.T) {
 	assert(!transferTestHasEvent(h, keptID, .Error), "expected a finished download left alone")
 	assert(transferTestFileIs(keptPath, content), "expected the saved file kept")
 
-	// One the server has not answered yet ends too, and its late begin makes no file.
+	// One the server has not answered yet ends too: its late begin is cancelled and makes no file.
 	waiting := transferTestBlob(52)
 	waitingPath := transferTestPath(h, "waiting.bin")
 	waitingID := ClientTransferWorker_download(h.worker, SERVER_ID, waiting, waitingPath)
 	ClientTransferWorker_abandonDownloads(h.worker, SERVER_ID, waiting, message)
 	transferTestExpectError(h, waitingID, message)
 	transferTestBeginDownload(h, waiting, u64(len(content)))
+	transferTestExpectCancel(h, waiting)
 	transferTestExpectQuiet(h)
 	transferTestExpectNoFile(waitingPath)
 }

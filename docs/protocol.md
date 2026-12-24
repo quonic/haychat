@@ -158,12 +158,15 @@ conversation's readers download them.
   answers `ServerAttachmentUploadDone{blobId, size, sha256}`), `ClientAttachmentDownload{blobId,
   offset}` is answered by `ServerAttachmentDownloadBegin{blobId, size, offset}`, and
   `ClientAttachmentCancel{blobId}` stops an upload (for good: it becomes a tombstone) or a
-  download, with no answer. Every refusal is `ServerAttachmentRefused{requestId, blobId,
-  message}` (the sentences are under [Attachment lifecycle](#attachment-lifecycle)).
-  `ServerAttachmentDownloadBegin` carries no hash: the downloading client checks the one in the
-  signed or sealed message. Since protocol 27 an upload to a room
-  needs AttachFiles too ("You cannot attach files in this room"), and a download is allowed to
-  whoever may read the message the blob is bound to (below), or to its owner before then.
+  download, with no answer. The server opens a download only once it has checked the request, so
+  a cancel that arrives before then stops nothing: a client that no longer wants the file
+  cancels when `ServerAttachmentDownloadBegin` comes. Every refusal is
+  `ServerAttachmentRefused{requestId, blobId, message}` (the sentences are under
+  [Attachment lifecycle](#attachment-lifecycle)). `ServerAttachmentDownloadBegin` carries no
+  hash: the downloading client checks the one in the signed or sealed message. Since protocol 27
+  an upload to a room needs AttachFiles too ("You cannot attach files in this room"), and a
+  download is allowed to whoever may read the message the blob is bound to (below), or to its
+  owner before then.
 - **Chunks** (binary, channel 5). `kind u8 ‖ blobId 16 ‖ offset u64 LE ‖ data`, kinds
   UploadChunk 1, UploadAck 2, DownloadChunk 3, DownloadAck 4; a chunk carries 1 to 65536 bytes
   and an ack none. Each is sealed as `kind ‖ sequence u64 LE ‖ ciphertext ‖ tag` with the
