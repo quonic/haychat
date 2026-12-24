@@ -24,12 +24,15 @@ JITTER_MAX_PLC_RUN :: 5
 // slower, or the sender's clock runs a little slower than the playback device's. The buffer then
 // conceals once and keeps its place, so the frame still plays and every later one has 20 ms more
 // to arrive. Without that, frames that come a few milliseconds late are all lost until the
-// spurt ends. The delay this adds stays until the spurt ends. It is at most this many frames at
-// once, ...
+// spurt ends. The delay this adds stays until the spurt ends or, in a long one, until it was not
+// needed for a while (JitterBuffer_canGiveBack). It is at most this many frames at once, ...
 JITTER_MAX_HELD_FRAMES :: 5
 // ... and one more every 50 s, because one is forgotten after this many played frames. Clocks that
 // differ by up to 400 ppm need that one, and there it adds no delay, only makes up for the drift.
 // Where the path becomes slower for minutes, the delay of an open microphone grows with it.
+// This is also the period after which one frame of delay may be given back (#345). Giving back
+// faster (one every 10 s) made a path that stalls every 90 s conceal three times as many frames,
+// because it needs them again at the next stall (docs/voice-manual-test.md, Delay Given Back).
 JITTER_HELD_DECAY_FRAMES :: 2500
 // Arrivals measured before the depth adapts; until then it stays at JITTER_DEFAULT_DEPTH.
 JITTER_MIN_SAMPLES_TO_ADAPT :: 16
@@ -64,6 +67,7 @@ JitterStats :: struct {
 	plc:        u64, // missing frames concealed
 	silent:     u64, // missing frames after the PLC limit, played as silence
 	held:       u64, // of plc, those that kept the place of a late frame; no frame is missing
+	givenBack:  u64, // of played, those that took a frame of delay back (JitterBuffer_giveBack)
 	resets:     u64, // far-ahead frames that restarted the buffer
 	spurts:     u64,
 	// The longest run of frames inside a spurt that the listener heard as neither a decoded
@@ -115,6 +119,10 @@ JitterBuffer :: struct {
 	held:          int,
 	heldRun:       int,
 	playedSince:   int,
+	// Whether a frame came too late, since playedSince was 0, for one frame less of delay, and
+	// whether a whole period went by without one, so that a frame can be given back.
+	delayNeeded:   bool,
+	delaySpare:    bool,
 	// RFC 3550-style interarrival jitter, in milliseconds.
 	hasTransit:    bool,
 	lastTransitMS: f64,
@@ -142,6 +150,15 @@ jitterDepthForJitter :: proc(jitterMS: f64) -> int {
 	return clamp(JITTER_MIN_DEPTH + extra, JITTER_MIN_DEPTH, JITTER_MAX_DEPTH)
 }
 
+// Measures from here whether the delay is needed. What was spare before is not any more: a frame
+// has just been waited for, or another spurt has another depth.
+@(private = "file")
+JitterBuffer_startPeriod :: proc(jb: ^JitterBuffer) {
+	jb.playedSince = 0
+	jb.delayNeeded = false
+	jb.delaySpare = false
+}
+
 @(private = "file")
 JitterBuffer_startSpurt :: proc(jb: ^JitterBuffer, sequence: u32) {
 	JitterBuffer_clearSlots(jb)
@@ -157,7 +174,7 @@ JitterBuffer_startSpurt :: proc(jb: ^JitterBuffer, sequence: u32) {
 	jb.gapRun = 0
 	jb.held = 0
 	jb.heldRun = 0
-	jb.playedSince = 0
+	JitterBuffer_startPeriod(jb)
 	jb.stats.spurts += 1
 }
 
@@ -243,6 +260,8 @@ JitterBuffer_push :: proc(
 	} else {
 		ahead := voiceSequenceDiff(sequence, jb.playoutSeq)
 		if ahead < 0 {
+			jb.delayNeeded = true
+			jb.delaySpare = false
 			jb.stats.late += 1
 			return false
 		}
@@ -294,7 +313,11 @@ JitterBuffer_waiting :: proc(jb: ^JitterBuffer) -> bool {
 // JitterBuffer_next decides what to play for the next 20 ms of this speaker. Call it once
 // per frame of output; it advances the playout position whenever it returns anything but
 // Idle or a concealment that keeps the place of a late frame (JITTER_MAX_HELD_FRAMES).
-JitterBuffer_next :: proc(jb: ^JitterBuffer) -> JitterOutput {
+//
+// playsAtMS is when the output will be heard, on the clock of arrivalMS: now, plus what the sink
+// still has to play before it. sinkMS is how much earlier than that a frame has to be there for the
+// sink. Both only decide whether delay can be given back; without them none is.
+JitterBuffer_next :: proc(jb: ^JitterBuffer, playsAtMS: f64 = 0, sinkMS: f64 = 0) -> JitterOutput {
 	if !jb.inSpurt {
 		return {action = .Idle}
 	}
@@ -312,9 +335,18 @@ JitterBuffer_next :: proc(jb: ^JitterBuffer) -> JitterOutput {
 		jb.plcRun = 0
 		jb.gapRun = 0
 		jb.heldRun = 0
+		// The buffer's own fill level would not do: a device sink keeps two frames or more in
+		// SDL's queue, and how many depends on the device.
+		needed := max(f64(jb.targetDepth) * VOICE_FRAME_MS, sinkMS)
+		if playsAtMS - slot.arrivalMS < needed + VOICE_FRAME_MS {
+			jb.delayNeeded = true
+			jb.delaySpare = false
+		}
 		jb.playedSince += 1
-		if jb.playedSince >= JITTER_HELD_DECAY_FRAMES {
-			jb.playedSince = 0
+		if jb.playedSince >= jitterPeriodFrames {
+			spare := !jb.delayNeeded
+			JitterBuffer_startPeriod(jb)
+			jb.delaySpare = spare
 			jb.held = max(jb.held - 1, 0)
 		}
 		jb.stats.played += 1
@@ -349,13 +381,32 @@ JitterBuffer_next :: proc(jb: ^JitterBuffer) -> JitterOutput {
 			jb.playoutSeq = sequence
 			jb.held += 1
 			jb.heldRun += 1
-			jb.playedSince = 0
+			JitterBuffer_startPeriod(jb)
 			jb.stats.held += 1
 		}
 		return {action = .Conceal, sequence = sequence}
 	}
 	jb.stats.silent += 1
 	return {action = .Silence, sequence = sequence}
+}
+
+// JitterBuffer_canGiveBack is true when the frame JitterBuffer_next returned last can be left out
+// for the one after it, to give back 20 ms of delay (#345). Delay grows in a spurt because late
+// frames are waited for, or because the sender's clock runs a little faster than the playback
+// device's (6 ms a minute at 100 ppm). The next pause takes it back, but an open microphone has
+// none. So one frame may go for each period (JITTER_HELD_DECAY_FRAMES) in which every frame had at
+// least 20 ms more than it needed. A path that stalls more often than that keeps its delay.
+JitterBuffer_canGiveBack :: proc(jb: ^JitterBuffer) -> bool {
+	return jb.delaySpare && jb.inSpurt && JitterBuffer_slotFor(jb, jb.playoutSeq) != nil
+}
+
+// JitterBuffer_giveBack returns the next frame, for the place of the one returned last. Only after
+// JitterBuffer_canGiveBack; the last output's data is not valid any more.
+JitterBuffer_giveBack :: proc(jb: ^JitterBuffer, playsAtMS, sinkMS: f64) -> JitterOutput {
+	jb.delaySpare = false
+	jb.held = max(jb.held - 1, 0)
+	jb.stats.givenBack += 1
+	return JitterBuffer_next(jb, playsAtMS, sinkMS)
 }
 
 // JitterBuffer_buffered is how many frames are waiting at or after the playout position.

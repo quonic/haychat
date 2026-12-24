@@ -344,14 +344,12 @@ voiceTestOnOutbound :: proc(userdata: rawptr, frame: VoiceOutboundFrame) {
 	record.count += 1
 }
 
-@(private = "file")
 voiceTestReadSamples :: proc(path: string) -> []f32 {
 	bytes, err := os.read_entire_file_from_path(path, context.allocator)
 	assert(err == nil, fmt.tprintf("expected to read %s, got %v", path, err))
 	return mem.slice_data_cast([]f32, bytes[:len(bytes) / 4 * 4])
 }
 
-@(private = "file")
 voiceTestFreeSamples :: proc(samples: []f32) {
 	delete(mem.slice_to_bytes(samples))
 }

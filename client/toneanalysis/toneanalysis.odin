@@ -364,6 +364,41 @@ noiseFloorDB :: proc(
 	return levels[int(f64(blocks - 1) * NOISE_FLOOR_PERCENTILE)], blocks
 }
 
+// The block shortestBurst works in: fine enough to see one missing voice frame.
+BURST_BLOCK_SECONDS :: 0.005
+
+// shortestBurst is the length of the shortest tone burst in a recording and how many there are,
+// but for the last one, which may be cut off by the end of the talk (#345's proof: a burst that a
+// frame of speech was left out of is 20 ms shorter).
+shortestBurst :: proc(
+	samples: []f32,
+	sampleRate: f64,
+	activeLevelDB: f64,
+) -> (
+	seconds: f64,
+	bursts: int,
+) {
+	block := max(int(sampleRate * BURST_BLOCK_SECONDS), 1)
+	// The last burst that ended, and the one under way.
+	ended, run := 0, 0
+	shortest := max(int)
+	for start := 0; start + block <= len(samples); start += block {
+		if rmsDB(samples[start:][:block]) >= activeLevelDB {
+			if run == 0 && ended > 0 {
+				shortest = min(shortest, ended)
+				bursts += 1
+			}
+			run += 1
+		} else if run > 0 {
+			ended, run = run, 0
+		}
+	}
+	if bursts == 0 {
+		return 0, 0
+	}
+	return f64(shortest * block) / sampleRate, bursts
+}
+
 // TONE_LEVEL_BLOCK_SECONDS is the block toneLevelDB measures in.
 TONE_LEVEL_BLOCK_SECONDS :: 0.5
 

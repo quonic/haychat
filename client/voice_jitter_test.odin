@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:math"
 import "core:testing"
 
 // Each test frame's payload starts with its sequence's low byte, so a test can tell which
@@ -284,66 +285,302 @@ testJitterBufferLimitsTheDelayOfLateFrames :: proc(t: ^testing.T) {
 	_ = start(&jb, next + 100)
 }
 
-// A model of a device sink: SDL takes a buffer at a time from the speaker's stream, and the
-// voice thread fills it every 5 ms by voiceDeviceTakesFrame. The path becomes slower for good
-// while a spurt is running, for every position of the device's clock. No frame may be lost, and
-// the delay may only grow by what the path did; a device that takes 43 ms at once needs up to two
-// frames more than the spurt's pre-roll from the start.
+// A model of a sink and the path to it, for voiceTestPlayPath. bufferSamples 0 is a file sink,
+// which takes a frame every 20 ms. A device sink takes a buffer at a time from the speaker's SDL
+// stream, and the voice thread fills that every 5 ms by voiceDeviceTakesFrame. phase is where the
+// device's clock stands at the start, in tenths of its buffer.
+@(private = "file")
+VoiceTestPath :: struct {
+	name:             string,
+	bufferSamples:    int,
+	phase:            int,
+	frames:           int,
+	// How much later than on a steady path a frame sent at sentMS arrives.
+	laterMS:          proc(sequence: int, sentMS: f64) -> f64,
+	// Parts per million by which the sender's clock runs faster than the listener's.
+	fasterPPM:        f64,
+	// Give delay back, as the engine does in the half second of background every 3 s.
+	givesBack:        bool,
+}
+
+@(private = "file")
+VoiceTestPlayed :: struct {
+	stats:           JitterStats,
+	underruns:       int,
+	// From sending to playing, without the device's own buffer: the mean of the first 500 frames,
+	// of the last 500, and the largest.
+	firstMS, lastMS: f64,
+	largestMS:       f64,
+	// The fewest frames played between two that gave delay back.
+	closestGiven:    int,
+}
+
+@(private = "file")
+voiceTestPlayPath :: proc(path: VoiceTestPath) -> (result: VoiceTestPlayed) {
+	TICK_MS :: 5.0
+	MEAN_FRAMES :: 500
+	sentAt :: proc(path: VoiceTestPath, sequence: int) -> f64 {
+		return f64(sequence) * VOICE_FRAME_MS * (1 - path.fasterPPM / 1e6)
+	}
+	arrivesAt :: proc(path: VoiceTestPath, sequence: int, lastMS: f64) -> f64 {
+		sent := sentAt(path, sequence)
+		later := path.laterMS == nil ? 0 : path.laterMS(sequence, sent)
+		return max(sent + later, lastMS)
+	}
+	jb: JitterBuffer
+	JitterBuffer_init(&jb)
+	isFile := path.bufferSamples == 0
+	needed := path.bufferSamples + VOICE_PLAYBACK_MARGIN_SAMPLES
+	target := max(VOICE_PLAYBACK_TARGET_FRAMES * common.VOICE_FRAME_SAMPLES, needed)
+	sinkMS := isFile ? 0 : f64(needed) / VOICE_SAMPLES_PER_MS
+	bufferMS := isFile ? VOICE_FRAME_MS : f64(path.bufferSamples) / VOICE_SAMPLES_PER_MS
+	pullAt := bufferMS * f64(path.phase) / 10
+	queued, sequence, played, givenAt: int
+	result.closestGiven = max(int)
+	arrival := arrivesAt(path, 0, 0)
+	for now := 0.0; now < f64(path.frames) * VOICE_FRAME_MS; now += TICK_MS {
+		takes := 0
+		for ; pullAt <= now; pullAt += bufferMS {
+			takes += 1
+			if !isFile {
+				result.underruns += int(jb.inSpurt && queued < path.bufferSamples)
+				queued = max(queued - path.bufferSamples, 0)
+			}
+		}
+		for arrival <= now {
+			_ = jitterPush(&jb, u32(sequence), arrivalMS = arrival)
+			sequence += 1
+			arrival = arrivesAt(path, sequence, arrival)
+		}
+		for isFile ? takes > 0 : voiceDeviceTakesFrame(&jb, queued, needed, target) {
+			takes -= 1
+			playsAtMS := now + f64(queued) / VOICE_SAMPLES_PER_MS
+			output := JitterBuffer_next(&jb, playsAtMS, sinkMS)
+			if output.action == .Idle {
+				break
+			}
+			if output.action == .Decode {
+				played += 1
+				if path.givesBack && output.sequence % 150 < 25 && JitterBuffer_canGiveBack(&jb) {
+					output = JitterBuffer_giveBack(&jb, playsAtMS, sinkMS)
+					assert(output.action == .Decode, "expected the next frame")
+					if givenAt > 0 {
+						result.closestGiven = min(result.closestGiven, played - givenAt)
+					}
+					givenAt = played
+					played += 1
+				}
+				delay := playsAtMS - sentAt(path, int(output.sequence))
+				result.largestMS = max(result.largestMS, delay)
+				if played <= MEAN_FRAMES {
+					result.firstMS += delay / MEAN_FRAMES
+				}
+				// Near enough a mean of the last MEAN_FRAMES.
+				result.lastMS += (delay - result.lastMS) / min(f64(played), MEAN_FRAMES / 5)
+			}
+			if !isFile {
+				queued += common.VOICE_FRAME_SAMPLES
+			}
+		}
+	}
+	result.stats = jb.stats
+	return
+}
+
+// Frames of the talk that were not played as sent; one that was only waited for is not missing.
+@(private = "file")
+voiceTestMissing :: proc(stats: JitterStats) -> u64 {
+	return stats.late + stats.fec + stats.silent + stats.plc - stats.held
+}
+
+// The path becomes slower for good while a spurt is running, for every position of the device's
+// clock. No frame may be lost, and the delay may only grow by what the path did; a device that
+// takes 43 ms at once needs up to two frames more than the spurt's pre-roll from the start.
 @(test)
 testVoiceDevicePlayoutLosesNoLateFrame :: proc(t: ^testing.T) {
-	TICK_MS :: 5.0
 	FRAMES :: 300
 	DeviceBuffer :: struct {
 		samples, heldAtStart: int,
 	}
+	Later :: struct {
+		ms:    f64,
+		later: proc(sequence: int, sentMS: f64) -> f64,
+	}
 	for buffer in ([]DeviceBuffer{{480, 0}, {1024, 0}, {2048, 2}}) {
-		bufferSamples := buffer.samples
-		needed := bufferSamples + VOICE_PLAYBACK_MARGIN_SAMPLES
-		target := max(VOICE_PLAYBACK_TARGET_FRAMES * common.VOICE_FRAME_SAMPLES, needed)
-		bufferMS := f64(bufferSamples) / VOICE_SAMPLES_PER_MS
-		for laterMS in ([]f64{0, 15, 40, 60}) {
+		for path in ([]Later {
+				{0, nil},
+				{15, proc(sequence: int, _: f64) -> f64 {return sequence >= FRAMES / 2 ? 15 : 0}},
+				{40, proc(sequence: int, _: f64) -> f64 {return sequence >= FRAMES / 2 ? 40 : 0}},
+				{60, proc(sequence: int, _: f64) -> f64 {return sequence >= FRAMES / 2 ? 60 : 0}},
+			}) {
 			for phase in 0 ..< 10 {
-				jb: JitterBuffer
-				JitterBuffer_init(&jb)
-				pullAt := bufferMS * f64(phase) / 10
-				queued, sequence, underruns: int
-				for now := 0.0; now < FRAMES * VOICE_FRAME_MS; now += TICK_MS {
-					for ; pullAt <= now; pullAt += bufferMS {
-						underruns += int(jb.inSpurt && queued < bufferSamples)
-						queued = max(queued - bufferSamples, 0)
-					}
-					for {
-						arrival := f64(sequence) * VOICE_FRAME_MS
-						arrival += sequence >= FRAMES / 2 ? laterMS : 0
-						if arrival > now {
-							break
-						}
-						_ = jitterPush(&jb, u32(sequence), arrivalMS = arrival)
-						sequence += 1
-					}
-					for voiceDeviceTakesFrame(&jb, queued, needed, target) {
-						if JitterBuffer_next(&jb).action == .Idle {
-							break
-						}
-						queued += common.VOICE_FRAME_SAMPLES
-					}
-				}
-				stats := jb.stats
-				missing := stats.late + stats.fec + stats.silent + stats.plc - stats.held
+				result := voiceTestPlayPath(
+					{
+						bufferSamples = buffer.samples,
+						phase = phase,
+						frames = FRAMES,
+						laterMS = path.later,
+					},
+				)
 				testing.expectf(
 					t,
-					missing == 0 &&
-					underruns == 0 &&
-					int(stats.held) <= int(laterMS / VOICE_FRAME_MS) + buffer.heldAtStart,
+					voiceTestMissing(result.stats) == 0 &&
+					result.underruns == 0 &&
+					int(result.stats.held) <= int(path.ms / VOICE_FRAME_MS) + buffer.heldAtStart,
 					"device buffer %d, phase %d, %.0f ms later: %d underruns, %v",
-					bufferSamples,
+					buffer.samples,
 					phase,
-					laterMS,
-					underruns,
-					stats,
+					path.ms,
+					result.underruns,
+					result.stats,
 				)
 			}
 		}
+	}
+}
+
+// One stall of 100 ms after 30 s, and what a path does that stalls again and again.
+@(private = "file")
+voiceTestStall :: proc(sentMS, everyMS: f64) -> f64 {
+	STALL_MS :: 100.0
+	since := everyMS > 0 ? math.mod(sentMS, everyMS) : sentMS
+	since -= everyMS > 0 ? everyMS / 2 : 30_000
+	return since >= 0 && since < STALL_MS ? STALL_MS - since : 0
+}
+
+// 20 ms slower every minute for 10 minutes, then as fast as at the start.
+@(private = "file")
+voiceTestSlowerForTenMinutes :: proc(_: int, sentMS: f64) -> f64 {
+	minutes := sentMS / 60_000
+	return minutes < 10 ? 20 * minutes : 0
+}
+
+// #345: a talk of 20 minutes without a pause gives back the delay it does not need any more, one
+// frame for each period, and only that: a path that is steady or stalls often keeps its delay, and
+// nothing given back costs a frame of the talk.
+@(test)
+testJitterBufferGivesDelayBackInALongTalk :: proc(t: ^testing.T) {
+	Case :: struct {
+		using path: VoiceTestPath,
+		// What the listener keeps of the delay above the start's, and the frames given back.
+		keepsMS:    f64,
+		given:      [2]int,
+	}
+	// 1024 samples are SDL's default, and 4096 a slow Bluetooth device's.
+	for bufferSamples in ([]int{0, 480, 1024, 2048, 4096}) {
+		for testCase in ([]Case {
+				{path = {name = "steady"}, keepsMS = 1},
+				{
+					path = {
+						name = "30 ms of jitter",
+						laterMS = proc(sequence: int, _: f64) -> f64 {
+							return f64(sequence * 7 % 31)
+						},
+					},
+					keepsMS = 25,
+				},
+				{
+					path = {
+						name = "one stall",
+						laterMS = proc(_: int, sentMS: f64) -> f64 {
+							return voiceTestStall(sentMS, 0)
+						},
+					},
+					keepsMS = 25,
+					given = {0, 4},
+				},
+				{
+					path = {
+						name = "a stall every 40 s",
+						laterMS = proc(_: int, sentMS: f64) -> f64 {
+							return voiceTestStall(sentMS, 40_000)
+						},
+					},
+					keepsMS = 105,
+				},
+				{
+					path = {
+						name = "a stall every 2 min",
+						laterMS = proc(_: int, sentMS: f64) -> f64 {
+							return voiceTestStall(sentMS, 120_000)
+						},
+					},
+					keepsMS = 105,
+					given = {4, 10},
+				},
+				{
+					path = {name = "slower, then not", laterMS = voiceTestSlowerForTenMinutes},
+					keepsMS = 25,
+					given = {7, 10},
+				},
+				{
+					path = {name = "the sender's clock is fast", fasterPPM = 200},
+					keepsMS = 45,
+					given = {9, 12},
+				},
+			}) {
+			path := testCase.path
+			path.bufferSamples = bufferSamples
+			path.phase = 3
+			path.frames = 20 * 60 * 50
+			before := voiceTestPlayPath(path)
+			path.givesBack = true
+			result := voiceTestPlayPath(path)
+			givenBack := int(result.stats.givenBack)
+			extraHeld := int(result.stats.held) - int(before.stats.held)
+			testing.expectf(
+				t,
+				result.lastMS <= result.firstMS + testCase.keepsMS &&
+				givenBack >= testCase.given[0] &&
+				givenBack <= testCase.given[1] &&
+				extraHeld <= givenBack &&
+				result.closestGiven > jitterPeriodFrames - 200 &&
+				result.underruns == before.underruns &&
+				voiceTestMissing(result.stats) == voiceTestMissing(before.stats),
+				"buffer %d, %s: delay %.0f ms at the start, %.0f at the end (%.0f without), %v " +
+				"and before %v",
+				bufferSamples,
+				path.name,
+				result.firstMS,
+				result.lastMS,
+				before.lastMS,
+				result,
+				before.stats,
+			)
+		}
+	}
+}
+
+// A frame can only be left out when the one it fades into is there: not before a gap, and not at
+// the end of a spurt.
+@(test)
+testJitterBufferGivesNoDelayBackWithoutTheNextFrame :: proc(t: ^testing.T) {
+	for endsSpurt in ([2]bool{false, true}) {
+		jb := JitterBuffer{}
+		JitterBuffer_init(&jb)
+		// Every frame waits for 200 ms, three times what it needs.
+		last := u32(2 * JITTER_HELD_DECAY_FRAMES)
+		for sequence in 0 ..= last {
+			if sequence >= 10 {
+				_ = JitterBuffer_next(&jb, f64(sequence) * VOICE_FRAME_MS)
+			}
+			flags := endsSpurt && sequence == last ? common.VOICE_FRAME_FLAG_END_OF_SPURT : 0
+			assert(jitterPush(&jb, sequence, flags), "expected every frame to be taken")
+		}
+		assert(jb.delaySpare, "expected delay to spare after a long talk")
+		output := JitterOutput{}
+		for now := f64(last + 1) * VOICE_FRAME_MS; output.sequence != last; now += VOICE_FRAME_MS {
+			assert(
+				output.action != .Decode || JitterBuffer_canGiveBack(&jb),
+				fmt.tprintf("expected frame %d to be one that may go", output.sequence),
+			)
+			output = JitterBuffer_next(&jb, now)
+		}
+		assert(output.action == .Decode, "expected the last frame to be decoded")
+		assert(
+			!JitterBuffer_canGiveBack(&jb),
+			fmt.tprintf("nothing follows frame %d (end of spurt %v)", last, endsSpurt),
+		)
 	}
 }
 

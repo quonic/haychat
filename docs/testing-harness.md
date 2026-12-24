@@ -372,9 +372,9 @@ members of the room's verified member log and sends it before any frame under it
 
 ```json
 {"ok":true,"cmd":"voice-stats","status":"joined","serverID":1,"roomID":1,"running":true,
- "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"late":0,"jitterMS":1.18,
- "depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,"injectedLoss":0,
- "inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
+ "joinedMS":4104,"sent":0,"received":211,"lost":0,"fec":0,"plc":0,"held":0,"givenBack":0,"late":0,
+ "jitterMS":1.18,"depth":3,"maxGapRun":0,"playoutDelayMS":60.4,"playoutDelayMaxMS":66.1,
+ "injectedLoss":0,"inputLevelDB":-100.0,"transmitting":false,"frameSequence":233,
  "engine":{"framesCaptured":233,"framesSent":0,...},"jitter":{"received":211,...},
  "speakers":[{"userID":3,"volumePercent":100,"speaking":true,"levelDB":-9.0,"bufferedFrames":3,
  "targetDepth":3,"jitterMS":1.18}],
@@ -394,7 +394,8 @@ members of the room's verified member log and sends it before any frame under it
 | `sent` | Frames this client encoded and handed to the network |
 | `received` | Frames accepted into the jitter buffers (every speaker, expired ones included) |
 | `lost`, `fec`, `plc` | Frames missing at playout (`fec + plc + silent - held`), those rebuilt from the next frame's redundancy, and those concealed |
-| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends, at most five frames and one more every 50 s |
+| `held` | Of `plc`, the concealments that only waited for a late frame, which then still played. Each adds 20 ms of delay until the talk spurt ends or it is given back, at most five frames and one more every 50 s |
+| `givenBack` | Frames of background between two words that were left out to give 20 ms of delay back each (#345): in a long talk spurt at most one every 50 s, and only while the delay is not needed. They are not in `lost` |
 | `late` | Frames that arrived after their playout time |
 | `jitterMS`, `depth` | The largest interarrival jitter estimate and jitter-buffer target depth (frames) over the current speakers |
 | `maxGapRun` | The longest run of frames inside a talk spurt that were heard as neither decoded nor rebuilt by FEC (concealed, or silent after the PLC limit; pre-roll does not count). A maximum over every speaker, not a sum |
@@ -482,7 +483,9 @@ threshold) from a fixed seed. `--max-floor DB` and `--min-floor DB` then check a
 noise floor, the 25th percentile of its 20 ms block levels between the first and the last block
 within 20 dB of the expected tone level (silence before the join and after the leave does not
 count), which lies in the gaps: the check fails when it is above `--max-floor` or below
-`--min-floor`, and prints the floor.
+`--min-floor`, and prints the floor. `--bursts N --burst S` (#345) fails when there are fewer than
+`N` bursts before the last one, or one of them is more than 10 ms shorter than `S`, so one frame
+missing in a burst shows.
 
 For echo cancellation (#171), `FILE --freq HZ --tone-level S` measures instead of checking: the
 RMS level of `--freq` alone (the mean Goertzel power of half-second Hann-windowed blocks, so
@@ -537,6 +540,17 @@ dBFS. `--max-level DB` and `--min-level DB` make it fail above or below a level.
    spurt is pre-roll rather than a repair); `maxGapRun` is at most 2; and F received at least
    95 % of what E sent and the hook did not drop. The script also checks that the normal
    client binary does not contain the hook. `HAYCHAT_VOICE_PROOF_FAULTS=0` skips the stage.
+   Then delay given back (#345), with the same build: I (`voice-sink device` on the disk driver)
+   and K (a file sink) hear J's open microphone, a noisy tone with bursts of 0.8 s for words and
+   1.2 s of noise at −50 dBFS between them. `HAYCHAT_TEST_VOICE_STALL_MS` (100 for I, 140 for K)
+   makes their jitter buffers wait for late frames once, and `HAYCHAT_TEST_VOICE_PERIOD=100` makes
+   the period 2 s instead of 50 s. Both must count at least two `held` and one `givenBack`, and
+   nothing `lost` or `late`. K's mean playout delay over a stretch must rise by at least 30 ms
+   after the stall and fall by 20 ms for each frame given back (within 10 ms) by the end (66, 146
+   and 66 ms with 4 frames). `voice-check` must find at least five whole bursts and a noise floor
+   between −60 and −50 dBFS in both recordings. Only the file sink can show the delay: SDL's disk
+   driver sleeps whole milliseconds for each buffer, so its clock is off (by about 0.5 % with 1024
+   samples) and moves the delay by itself.
 4. One session per user (protocol 13): G and H share one identity key (H's profile is a copy
    of G's, with the copy's `device_id` changed in its `config.json`), so both sign in as the
    same user. G joins room 1, then H joins room 1: G must print `voice_left` "joined voice on
@@ -568,6 +582,8 @@ engine's inbound queue on the voice thread:
 | --- | --- |
 | `HAYCHAT_TEST_VOICE_LOSS` | Fraction of received frames dropped, 0 to 1 (e.g. `0.05`) |
 | `HAYCHAT_TEST_VOICE_JITTER_MS` | Each kept frame is held for a uniformly random 0 to N ms (at most 500), so frames also arrive out of order |
+| `HAYCHAT_TEST_VOICE_STALL_MS` | One stall (#345): frames that arrive within N ms (at most 500) from 3 s after the first one all come at its end, in order |
+| `HAYCHAT_TEST_VOICE_PERIOD` | Frames in the period of the jitter buffer after which it may give delay back (#345), 25 to 2500; 2500 (50 s) in a normal build, where nothing can change it |
 | `HAYCHAT_TEST_VOICE_SEED` | Seed of the splitmix64 generator (default 1). One sender gives the same loss pattern on every run |
 
 The network counters still count every frame as delivered; the drops and delays are counted
