@@ -60,6 +60,27 @@ keysPassphrase :: proc(
 	return result.submitted
 }
 
+// Scrolls to what an export or import came to, drawn from top to bottom, when it was just said: at
+// a large scale it is below what a small window shows.
+@(private = "file")
+keysShowResult :: proc(
+	ctx: ^ui.Context,
+	form: ^KeyBackupForm,
+	result: KeyBackupResult,
+	scrollID: ui.ID,
+	area: ui.Rect,
+	top, bottom: f32,
+) {
+	if form.scrollTo != result {
+		return
+	}
+	pending := true
+	adminScrollIntoView(ctx, form.contentH, scrollID, area, top, bottom, &pending)
+	if !pending {
+		form.scrollTo = .None
+	}
+}
+
 @(private = "file")
 KeysAction :: enum u8 {
 	None,
@@ -91,7 +112,7 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	if form.phase == .Confirming {
 		action = viewKeyBackupConfirmation(ctx, &column, &form.confirmation)
 	} else {
-		action = viewKeyBackupForms(state, ctx, &column)
+		action = viewKeyBackupForms(state, ctx, &column, scrollID, area)
 	}
 	contentH := column.y + ui.dp(ctx, SETTINGS_SECTION_GAP) - top
 	ui.scrollEnd(ctx, scrollID, area)
@@ -134,6 +155,8 @@ viewKeyBackupForms :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
 ) -> (
 	action: KeysAction,
 ) {
@@ -194,6 +217,7 @@ viewKeyBackupForms :: proc(
 		if form.phase == .Exporting {
 			ui.label(ctx, row, "Writing the backup…", theme.fgMuted)
 		}
+		resultTop := column.y
 		if len(form.exportError) > 0 {
 			_ = ui.cutTop(column, labelGap)
 			serverSettingsWrapped(ctx, column, form.exportError, theme.danger)
@@ -203,6 +227,7 @@ viewKeyBackupForms :: proc(
 			serverSettingsWrapped(ctx, column, saved, theme.success)
 			serverSettingsWrapped(ctx, column, KEY_BACKUP_EXPORTED_NOTE, theme.fgMuted)
 		}
+		keysShowResult(ctx, form, .Export, scrollID, area, resultTop, column.y)
 		_ = ui.cutTop(column, sectionGap)
 		ui.divider(ctx, ui.cutTop(column, ui.dp(ctx, 4)))
 		_ = ui.cutTop(column, sectionGap)
@@ -243,10 +268,12 @@ viewKeyBackupForms :: proc(
 	if form.phase == .Opening {
 		ui.label(ctx, row, "Opening the backup…", theme.fgMuted)
 	}
+	resultTop := column.y
 	if len(form.importError) > 0 {
 		_ = ui.cutTop(column, labelGap)
 		serverSettingsWrapped(ctx, column, form.importError, theme.danger)
 	}
+	keysShowResult(ctx, form, .Import, scrollID, area, resultTop, column.y)
 	return
 }
 

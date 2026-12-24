@@ -29,7 +29,12 @@ import SDL "vendor:sdl3"
 // one cannot use it. The compositor then marks the window as asking for attention.
 //
 // A link handed over (schemeHandler) raises the window that takes it in the same way, without a
-// request of its own.
+// request of its own, but only every WINDOW_RAISE_LINK_INTERVAL (#311): a web page can open links
+// by itself, and could otherwise keep the window in front of everything else. A link that comes
+// sooner is taken all the same, and the window asks for attention.
+//
+// Whatever raised it, the user did not ask for the window at that moment. With the focus, what it
+// shows is held back again (ui/guard.odin).
 
 WINDOW_RAISE_FILE_PREFIX :: "raise-"
 WINDOW_RAISE_REQUEST :: "haychat-raise-v1\n"
@@ -40,6 +45,8 @@ WINDOW_RAISE_STEP_MS :: 20
 // A request still under its writer's name after this long was left by a process that died: one
 // is moved into place right after it is written.
 WINDOW_RAISE_LEFTOVER_AGE :: time.Minute
+// How long links leave the window where it is after one raised it.
+WINDOW_RAISE_LINK_INTERVAL :: 5 * time.Second
 
 // Where the requests for the window on profileDir are left in handoffDir. The profile's full
 // path is hashed only to make a file name of it, the same for both processes however each was
@@ -185,6 +192,21 @@ WindowRaiseWatch_poll :: proc(watch: ^WindowRaiseWatch) -> bool {
 	return windowRaiseTake(watch.path)
 }
 
+// When a link last brought the window to the front; zero for never.
+WindowRaises :: struct {
+	linkRaisedAt: time.Tick,
+}
+
+// Whether a link may bring the window to the front at now, and if so notes that it did.
+WindowRaises_takeLink :: proc(raises: ^WindowRaises, now: time.Tick) -> bool {
+	if raises.linkRaisedAt != {} &&
+	   time.tick_diff(raises.linkRaisedAt, now) < WINDOW_RAISE_LINK_INTERVAL {
+		return false
+	}
+	raises.linkRaisedAt = now
+	return true
+}
+
 // Brings the window to the front as far as the desktop lets it, and asks for attention when it
 // did not get the focus.
 windowRaise :: proc(window: ^SDL.Window) {
@@ -192,6 +214,11 @@ windowRaise :: proc(window: ^SDL.Window) {
 		_ = SDL.RestoreWindow(window)
 	}
 	_ = SDL.RaiseWindow(window)
+	windowAskAttention(window)
+}
+
+// Marks the window in the task bar, or however the desktop does it, unless the user is in it.
+windowAskAttention :: proc(window: ^SDL.Window) {
 	if .INPUT_FOCUS not_in SDL.GetWindowFlags(window) {
 		// Ends by itself once the window has the focus.
 		_ = SDL.FlashWindow(window, .UNTIL_FOCUSED)

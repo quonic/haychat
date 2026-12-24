@@ -91,6 +91,13 @@ KeyBackupConfirmation_deinit :: proc(confirmation: ^KeyBackupConfirmation) {
 	confirmation^ = {}
 }
 
+// Where the section says how it went.
+KeyBackupResult :: enum u8 {
+	None,
+	Export, // exportedPath or exportError
+	Import, // importError
+}
+
 KeyBackupForm :: struct {
 	phase:            KeyBackupPhase,
 	job:              ^KeyBackupJob,
@@ -111,6 +118,9 @@ KeyBackupForm :: struct {
 	contentH:         f32, // the section's height as last drawn, for its scrollbar
 	// The section shows something else now, to be read from the top (viewKeyBackup).
 	scrollToTop:      bool,
+	// What was just said, to be brought into view: it is at the end of a form that can be longer
+	// than the window.
+	scrollTo:         KeyBackupResult,
 }
 
 // Waits for a running job, so nothing of it outlives State.
@@ -136,6 +146,16 @@ KeyBackupForm_deinit :: proc(form: ^KeyBackupForm) {
 setText :: proc(text: ^string, value: string) {
 	delete(text^)
 	text^ = strings.clone(value)
+}
+
+// Says value in text, one of the form's results, and has it shown. "" takes back what was said.
+@(private = "file")
+setResult :: proc(form: ^KeyBackupForm, text: ^string, value: string) {
+	setText(text, value)
+	form.scrollTo = .None
+	if len(value) > 0 {
+		form.scrollTo = text == &form.importError ? .Import : .Export
+	}
 }
 
 // ── The job ──────────────────────────────────────────────────────
@@ -266,15 +286,15 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 	switch job.kind {
 	case .Export:
 		if job.err != .None {
-			setText(&form.exportError, keyBackupErrorText(job.err))
+			setResult(form, &form.exportError, keyBackupErrorText(job.err))
 			return true
 		}
-		setText(&form.exportedPath, job.path)
+		setResult(form, &form.exportedPath, job.path)
 		ui.wipePassword(&form.exportPassphrase)
 		ui.wipePassword(&form.exportRepeat)
 	case .Open:
 		if job.err != .None {
-			setText(&form.importError, keyBackupErrorText(job.err))
+			setResult(form, &form.importError, keyBackupErrorText(job.err))
 			return true
 		}
 		ui.wipePassword(&form.importPassphrase)
@@ -334,8 +354,8 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 	if form.phase != .Idle {
 		return
 	}
-	setText(&form.exportedPath, "")
-	setText(&form.exportError, State_keyBackupExportProblem(state))
+	setResult(form, &form.exportedPath, "")
+	setResult(form, &form.exportError, State_keyBackupExportProblem(state))
 	if len(form.exportError) > 0 {
 		return
 	}
@@ -352,7 +372,7 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 		keyBackupSuggestedName(time.now()),
 		.SaveKeyBackup,
 	)
-	setText(&form.exportError, reason)
+	setResult(form, &form.exportError, reason)
 }
 
 // "haychat-keys-2026-12-24.hckeys", temp-allocated.
@@ -368,19 +388,19 @@ State_keyBackupExportTo :: proc(state: ^State, path: string) {
 	if form.phase != .Idle {
 		return
 	}
-	setText(&form.exportedPath, "")
-	setText(&form.exportError, State_keyBackupExportProblem(state))
+	setResult(form, &form.exportedPath, "")
+	setResult(form, &form.exportError, State_keyBackupExportProblem(state))
 	if len(form.exportError) > 0 {
 		return
 	}
 	if !keyBackupExportPathIsAllowed(path, State_profileDir(state)) {
-		setText(&form.exportError, keyBackupErrorText(.RefusedPath))
+		setResult(form, &form.exportError, keyBackupErrorText(.RefusedPath))
 		return
 	}
 	job := new(KeyBackupJob)
 	job.kind = .Export
 	if _, message := State_collectKeyBackup(state, &job.contents); len(message) > 0 {
-		setText(&form.exportError, message)
+		setResult(form, &form.exportError, message)
 		keyBackupJobFree(job)
 		return
 	}
@@ -399,7 +419,7 @@ State_requestKeyBackupFile :: proc(state: ^State, window: ^SDL.Window) {
 		return
 	}
 	reason := fileDialogShowOpen(State_fileDialogs(state), window, {}, .OpenKeyBackup)
-	setText(&form.importError, reason)
+	setResult(form, &form.importError, reason)
 }
 
 // The file to restore from was picked, or dropped on the window.
@@ -409,7 +429,7 @@ State_keyBackupChoose :: proc(state: ^State, path: string) {
 		return
 	}
 	setText(&form.importPath, path)
-	setText(&form.importError, "")
+	setResult(form, &form.importError, "")
 }
 
 // A key backup dialog closed, or automation picked a file for the section on screen.
@@ -421,7 +441,7 @@ State_keyBackupDialogAnswered :: proc(state: ^State, answer: ^FileDialogAnswer) 
 	saving := answer.kind == .SaveKeyBackup
 	if len(answer.error) > 0 {
 		reason := fmt.tprintf("The file dialog could not open: %s", answer.error)
-		setText(saving ? &form.exportError : &form.importError, reason)
+		setResult(form, saving ? &form.exportError : &form.importError, reason)
 		return
 	}
 	if len(answer.paths) == 0 {
@@ -440,14 +460,14 @@ State_keyBackupOpen :: proc(state: ^State) {
 	if form.phase != .Idle {
 		return
 	}
-	setText(&form.importError, "")
+	setResult(form, &form.importError, "")
 	if len(form.importPath) == 0 {
-		setText(&form.importError, "Choose the backup file first.")
+		setResult(form, &form.importError, "Choose the backup file first.")
 		return
 	}
 	// One that is too short cannot have made a backup, so there is nothing to wait for.
 	if err := keyBackupCheckPassphrase(string(form.importPassphrase[:])); err != .None {
-		setText(&form.importError, keyBackupErrorText(err))
+		setResult(form, &form.importError, keyBackupErrorText(err))
 		return
 	}
 	job := new(KeyBackupJob)
@@ -541,7 +561,7 @@ State_keyBackupConfirm :: proc(state: ^State) {
 @(private = "file")
 State_keyBackupRestore :: proc(state: ^State, contents: ^KeyBackupContents) {
 	if err := State_applyKeyBackup(state, contents); err != .None {
-		setText(&state.keyBackup.importError, keyBackupErrorText(err))
+		setResult(&state.keyBackup, &state.keyBackup.importError, keyBackupErrorText(err))
 		return
 	}
 	// Not State_selectSettingsTab, which a backup without a server would leave on General:
@@ -642,6 +662,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 		roomChainForgeForwards = state.roomChainForgeForwards,
 	}
 	muted, deafened := state.voice.muted, state.voice.deafened
+	microphone := state.voice.microphone
 	globalPushToTalk := state.voice.globalPushToTalk
 	engineTemplate := state.voice.engineTemplate
 	recordVoiceNotes := state.voice.e2ee.recordNotes
@@ -654,6 +675,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.fileDialogs = nil
 	state.linkHandoffWatch = false
 	state.voice.globalPushToTalk = nil
+	state.voice.microphone = {}
 	state.voice.engineTemplate = {}
 	state.video.store = nil
 	state.videoUI.caches = nil
@@ -678,6 +700,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.roomChainNowOverrideMS = kept.roomChainNowOverrideMS
 	state.roomChainForgeForwards = kept.roomChainForgeForwards
 	state.voice.muted, state.voice.deafened = muted, deafened
+	state.voice.microphone = microphone
 	state.voice.globalPushToTalk = globalPushToTalk
 	State_setVoiceEngineTemplate(state, engineTemplate)
 	VoiceEngineConfig_deleteStrings(&engineTemplate)

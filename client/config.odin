@@ -172,7 +172,12 @@ initConfigHome :: proc() {
 			fmt.println(
 				"[Warning] APPDATA environment variable is not set. Defaulting to current directory.",
 			)
-			APP_DATA = "."
+			APP_DATA = strings.clone(".")
+		}
+		// core:os reaches files past 260 characters only by an absolute path (windows_path.odin).
+		if absolute, err := os.get_absolute_path(APP_DATA, context.allocator); err == nil {
+			delete(APP_DATA)
+			APP_DATA = absolute
 		}
 	} else when ODIN_OS == .Linux {
 		delete(XDG_CONFIG_HOME)

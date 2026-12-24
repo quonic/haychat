@@ -200,12 +200,16 @@ An invite link (`haychat://HOST:PORT/invite/CODE?key=…`) holds the server's ad
 and the server's identity key. Opening one (HayChat registers itself as the handler for
 `haychat://` links when it starts; see
 [client configuration](client-configuration.md#haychat-links)) hands it to the running window,
-which comes to the front, or starts HayChat, which asks first: **Sign up on SERVER with an
+which comes to the front (at most every five seconds; after that it only asks for attention), or
+starts HayChat, which asks first: **Sign up on SERVER with an
 invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
 server if it is new, pins the link's key, switches to it and opens the sign-up screen with the
 code filled in; you still press **Sign up**. A link that names another key than the one already
 pinned for that address is refused, because it may not lead to the real server. A link for a
-server where you already have an account only says so.
+server where you already have an account only says so. The buttons are grey for half a second when
+the question appears, so that a double click in the browser does not answer it, and again when
+the HayChat window gets the keyboard. The same goes for other questions that appear by themselves,
+such as the one about a server's changed key.
 
 ## Rooms, Direct Messages and Unread Counts
 
@@ -597,6 +601,17 @@ the echo of what it plays when WebRTC audio processing is available (see
   speaking dot, an input level meter, and **Mute**, **Deafen** and **Leave**; "Joining voice…"
   and "Rejoining voice…" while on the way; the error ("Voice unavailable: libopus not found",
   "Microphone not available: …", or the server's refusal) with **Dismiss** when voice failed.
+  When your only microphone goes away while you are in voice, you stay in the room and hear the
+  others; the bar says that they do not hear you. When it is back, it is used as before, muted or
+  not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
+  then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
+  press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
+  until you press **Unmute**. The same goes for another microphone after a reconnect. As long as
+  there is a microphone, **System default** follows your system to another one without muting you,
+  for example when you unplug a headset; if you want to be heard with one microphone only, choose
+  it by name in Settings → Voice: when it goes, any other is taken muted. HayChat tells microphones
+  apart by their names, so two with the same name count as the same one. Joining needs a
+  microphone.
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before
@@ -634,7 +649,7 @@ unencrypted room is not: the server can hear it as it relays it.
 ### Settings → Voice
 
 - Input and output device lists ("System default" first; a chosen device that is unplugged stays
-  listed as "(not connected)", and the default plays meanwhile).
+  listed as "(not connected)", and the default takes its place meanwhile, a microphone muted).
 - Voice activity or push-to-talk, and the push-to-talk key (click it, press a key; Esc cancels).
 - **Noise suppression** and **Echo cancellation** on or off (see below). While echo
   cancellation is unavailable or off, a note at the top of the section says to use headphones.
@@ -646,8 +661,8 @@ unencrypted room is not: the server can hear it as it relays it.
 Every change applies at once: levels, mode and bitrate to the running voice session in place, a
 new device by reopening the audio devices while the session stays joined (listeners do not drop
 what follows). Devices are listed only while the section is open, and refreshed on hotplug; a
-session on a named device that is unplugged reopens on the system default, and returns to the
-named device when it is plugged back in.
+session on a named device that is unplugged reopens on the system default, a microphone muted
+until you press **Unmute**, and returns to the named device when it is plugged back in.
 
 ### Noise suppression
 

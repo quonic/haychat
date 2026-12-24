@@ -126,7 +126,7 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start for a profile without one, from which the client derives the key pair at every start. A malformed one, or one that `encryption_key_signature` does not cover, is [an error](#a-config-that-cannot-be-read). A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key means a new bundle that others accept with "<name> set up encryption again" |
 | `device_id` | This profile's voice device ID: 32 lowercase hex characters, random, generated on first start and sent with every voice join. The server compares it only when the client re-joins voice by itself after a reconnect, to tell this device's stale voice session (replaced) from another device's (left alone). Not a secret, but not logged either. A missing or malformed value is replaced with a new one at start, so deleting the key resets it. A profile directory copied to another machine keeps the same ID, and the two then count as one device for re-joins: delete `device_id` in the copy. Restoring a [key backup](#key-backups) always makes a new one |
 | `restored_key_stores` | Written only by restoring a [key backup](#key-backups), together with the restored keys: the name of the directory (`keys.import-<random>`) that holds the restored key stores until it has become `keys`. Not a setting. The next save after that leaves it out; do not add, change or delete it by hand |
-| `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default |
+| `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default, muted when the microphone goes during a voice session |
 | `voice_output_device` | Speakers or headphones, by SDL device name. Default `""`: the system default |
 | `voice_mode` | `"voice_activity"` (default: send while louder than the threshold) or `"push_to_talk"` (send while the push-to-talk key is held) |
 | `voice_ptt_key` | The push-to-talk key as an SDL key name, e.g. `"Space"`. Default `"Left Ctrl"`; an unknown name uses the default |
@@ -177,7 +177,8 @@ Server settings (`servers[].display_name`, labels, `servers[].user_voice[]`,
 ## haychat:// Links
 
 `haychat://` links (protocol 25, plan D19) are handed from the process the link starts to a
-HayChat window that already runs, which comes to the front, through a file only the user can
+HayChat window that already runs, which comes to the front (at most every five seconds, since a web
+page can open links by itself, #311), through a file only the user can
 read: `link-handoff` in
 `$XDG_RUNTIME_DIR/haychat/` (or, without a runtime directory, the config directory; on Windows
 `%APPDATA%\haychat\`), created new with mode 0600 and deleted once read. The window records
@@ -198,7 +199,7 @@ The window registers this executable as the handler for `haychat://` links for t
 user when it starts, on its own thread, unless the handler already points at it (#169). On
 Linux that is when `haychat.desktop` already holds exactly what HayChat would write and
 `xdg-mime query default x-scheme-handler/haychat` prints `haychat.desktop`; on Windows when
-`shell\open\command` is `"EXECUTABLE" "%1"` for this executable and `URL Protocol` exists.
+`shell\open\command` is what HayChat would write and `URL Protocol` exists.
 So the last HayChat started takes the handler, also after the client moved. `--headless`,
 `--ui-script` and a start that only hands a link to a running window never register. A
 failure (no `xdg-mime`, say) only logs a `[Warning]`; the window works as before.
@@ -215,7 +216,13 @@ handler while running a development build.
   installed.
 - **Windows:** writes `HKEY_CURRENT_USER\Software\Classes\haychat` (no administrator rights
   needed): the default value `URL:HayChat Protocol`, an empty `URL Protocol` value, and
-  `shell\open\command` = `"EXECUTABLE" "%1"`.
+  `shell\open\command` = `"EXECUTABLE" "%1"`. EXECUTABLE is `haychat-link-opener.exe` in the
+  client's folder, a program without a console that starts `haychat-client.exe` with the link and
+  without a terminal window. If a browser started the client itself, a console program, Windows
+  would open a terminal window for each link, and put HayChat in front when it closes, before
+  HayChat has read the link and however often a page opens one (#311). Without
+  `haychat-link-opener.exe` in the folder the client is registered itself. The link opener passes
+  on nothing but one `haychat://` link. A HayChat that a link started has no window with its log.
 
 ## Settings Files
 

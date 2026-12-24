@@ -231,6 +231,13 @@ headlessApplyOptions :: proc(config: ^Config, options: HeadlessOptions) -> bool 
 // Points loadConfig and saveConfig at dir by setting the variable they read the config root
 // from. On Linux that is XDG_CONFIG_HOME, so the profile lives in DIR/haychat/config.json.
 headlessUseConfigDir :: proc(dir: string) -> bool {
+	dir := dir
+	when ODIN_OS == .Windows {
+		// core:os makes directories past 248 characters only by an absolute path.
+		if absolute, err := os.get_absolute_path(dir, context.temp_allocator); err == nil {
+			dir = absolute
+		}
+	}
 	if err := os.make_directory_all(dir); err != nil && !os.exists(dir) {
 		fmt.eprintln("[Error] Failed to create config directory:", dir, err)
 		return false
@@ -2484,7 +2491,7 @@ HeadlessParseError :: enum {
 	BadArguments,
 }
 
-// Arguments are borrowed from the parsed line.
+// Arguments are borrowed from the parsed line, without the quotes around them.
 HeadlessParsedCommand :: struct {
 	command:  ^HeadlessCommand, // nil unless the command name is known
 	name:     string,
@@ -2497,15 +2504,26 @@ isHeadlessSpace :: proc(c: byte) -> bool {
 	return c == ' ' || c == '\t'
 }
 
+// The next word, or what "quotes" around it hold, spaces and all (an audio device's name). ok is
+// false at the end of the line, and for a quote that no quote at a word's end closes.
 @(private = "file")
-headlessNextWord :: proc(rest: ^string) -> string {
+headlessNextWord :: proc(rest: ^string) -> (word: string, ok: bool) {
 	value := strings.trim_left(rest^, " \t")
+	if len(value) > 0 && value[0] == '"' {
+		length := strings.index_byte(value[1:], '"')
+		after := length + 2
+		if length < 0 || (after < len(value) && !isHeadlessSpace(value[after])) {
+			return "", false
+		}
+		rest^ = value[after:]
+		return value[1:][:length], true
+	}
 	end := 0
 	for end < len(value) && !isHeadlessSpace(value[end]) {
 		end += 1
 	}
 	rest^ = value[end:]
-	return value[:end]
+	return value[:end], end > 0
 }
 
 headlessParseCommand :: proc(
@@ -2519,7 +2537,7 @@ headlessParseCommand :: proc(
 	if len(rest) == 0 || rest[0] == '#' {
 		return parsed, .Empty
 	}
-	parsed.name = headlessNextWord(&rest)
+	parsed.name, _ = headlessNextWord(&rest)
 	for index in 0 ..< len(commands) {
 		if commands[index].name == parsed.name {
 			parsed.command = &commands[index]
@@ -2536,8 +2554,8 @@ headlessParseCommand :: proc(
 		"too many command args",
 	)
 	for parsed.argCount < positional {
-		word := headlessNextWord(&rest)
-		if len(word) == 0 {
+		word, ok := headlessNextWord(&rest)
+		if !ok {
 			break
 		}
 		parsed.args[parsed.argCount] = word
