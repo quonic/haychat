@@ -19,8 +19,9 @@ TRANSCRIPT_PICTURE_LINE_GAP :: 2
 // Exactly behind the picture: a transparent one can be read on it whether it is drawn in black or
 // in white.
 TRANSCRIPT_PICTURE_BACKGROUND :: Color{0x75, 0x75, 0x75, 0xff}
-// TranscriptResult.cardAction of the button in a picture's place.
+// TranscriptResult.cardAction of the button in a picture's place, and of the picture itself.
 TRANSCRIPT_PICTURE_BUTTON :: TRANSCRIPT_CARD_MAX_ACTIONS
+TRANSCRIPT_PICTURE_CLICK :: TRANSCRIPT_PICTURE_BUTTON + 1
 
 TranscriptPicture :: struct {
 	id:          ID, // of what the plate shows now, for automation
@@ -30,7 +31,11 @@ TranscriptPicture :: struct {
 	texture:     ^SDL.Texture,
 	textureSize: Vec2,
 	pixelSize:   Vec2, // the texture's own
-	badge:       string, // on the picture's corner; empty for none
+	// What a click on it does, which is on its corner, always or only while the pointer or the
+	// keyboard is on the picture. 0 and empty when a click does nothing.
+	clickID:     ID,
+	clickText:   string,
+	clickHidden: bool,
 	// Without a texture: a sentence, or a button with it (buttonID).
 	text:        string,
 	buttonID:    ID,
@@ -75,7 +80,8 @@ transcriptPictureLayout :: proc(
 	return
 }
 
-// Draws the row at position. Returns the index of the button clicked, or -1.
+// Draws the row at position. Returns the index of the button clicked, TRANSCRIPT_PICTURE_BUTTON
+// or TRANSCRIPT_PICTURE_CLICK, or -1.
 @(private)
 transcriptDrawPicture :: proc(ctx: ^Context, card: ^TranscriptCard, row: Rect) -> int {
 	picture := card.picture
@@ -110,17 +116,27 @@ transcriptDrawPicture :: proc(ctx: ^Context, card: ^TranscriptCard, row: Rect) -
 		rect := toFRect(target)
 		_ = SDL.RenderTexture(ctx.renderer, picture.texture, nil, &rect)
 		automationWidget(ctx, picture.id, target)
-		if len(picture.badge) > 0 {
-			padding := dp(ctx, 4)
-			badgeSize := textSize(textGet(ctx, 0, .Bold, picture.badge))
-			badge := Rect {
-				plate.x + dp(ctx, TRANSCRIPT_PICTURE_MARGIN) + padding,
-				plate.y + dp(ctx, TRANSCRIPT_PICTURE_MARGIN) + padding,
-				badgeSize.x + padding * 2,
-				badgeSize.y,
+		if picture.clickID != 0 {
+			// The whole space, so that a small picture and the text beside it are one thing.
+			interaction := interact(ctx, picture.clickID, shrink(plate, border))
+			if interaction.hovered {
+				ctx.wantCursor = .POINTER
 			}
-			fillRoundedRect(ctx, badge, radius, ctx.theme.elevated)
-			label(ctx, badge, picture.badge, ctx.theme.fg, .Bold, .Center)
+			if interaction.clicked {
+				clicked = TRANSCRIPT_PICTURE_CLICK
+			}
+			if !picture.clickHidden || interaction.hovered || card.selected {
+				padding := dp(ctx, 4)
+				textW := textSize(textGet(ctx, 0, .Bold, picture.clickText)).x
+				corner := Rect {
+					plate.x + dp(ctx, TRANSCRIPT_PICTURE_MARGIN) + padding,
+					plate.y + dp(ctx, TRANSCRIPT_PICTURE_MARGIN) + padding,
+					textW + padding * 3,
+					lineHeight(ctx, .Bold) + padding,
+				}
+				fillRoundedRect(ctx, corner, radius, ctx.theme.elevated)
+				label(ctx, corner, picture.clickText, ctx.theme.fg, .Bold, .Center)
+			}
 		}
 	case picture.buttonID != 0:
 		padding := dp(ctx, ctx.theme.padding)

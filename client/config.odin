@@ -61,6 +61,9 @@ Config :: struct {
 	remove_photo_details:    Maybe(bool) `json:"remove_photo_details,omitempty"`,
 	// Whether pictures in view load by themselves (#142, picture_settings.odin; on when unset).
 	picture_auto_load:       Maybe(bool) `json:"picture_auto_load,omitempty"`,
+	// Whether GIFs play by themselves (the desktop's setting for reduced motion when unset). Read
+	// it through Config_picturesPlay.
+	picture_play_animations: Maybe(bool) `json:"picture_play_animations,omitempty"`,
 	// Camera video (#209, video_camera.odin). Read them through Config_videoCameraSettings,
 	// which validates them and fills in the defaults; Config_setVideoCameraSettings leaves a
 	// default unset. video_camera_device is an SDL camera name, empty for the default camera;
@@ -939,6 +942,7 @@ Config_clone :: proc(config: Config) -> Config {
 		register_url_handler = config.register_url_handler,
 		remove_photo_details = config.remove_photo_details,
 		picture_auto_load = config.picture_auto_load,
+		picture_play_animations = config.picture_play_animations,
 		video_camera_device = strings.clone(config.video_camera_device),
 		video_camera_resolution = strings.clone(config.video_camera_resolution),
 		video_camera_fps = config.video_camera_fps,

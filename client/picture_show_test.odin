@@ -27,7 +27,6 @@ ROOM :: 7
 @(private = "file")
 SENDER :: 60
 
-@(private = "file")
 ShowTest :: struct {
 	state:      State,
 	lastID:     picturehost.JobID,
@@ -37,16 +36,17 @@ ShowTest :: struct {
 	surfaces:   map[rawptr][2]int,
 	made:       int,
 	refuses:    bool, // the graphics driver has no room
+	asked:      [dynamic]picturehost.JobID, // for a GIF's next picture
+	updates:    int,
+	levels:     map[rawptr]u8, // the first byte that a surface was updated with
 }
 
-@(private = "file")
 ShowTestJob :: struct {
 	id:  picturehost.JobID,
 	job: picturehost.Job,
 }
 
 // A room whose pictures load by themselves, in a state that must not move from now on.
-@(private = "file")
 ShowTest_init :: proc(test: ^ShowTest) {
 	test.state = picturesTestState()
 	test.state.pictures.decoder = {
@@ -56,6 +56,9 @@ ShowTest_init :: proc(test: ^ShowTest) {
 			test.lastID += 1
 			append(&test.jobs, ShowTestJob{test.lastID, job})
 			return test.lastID
+		},
+		next = proc(data: rawptr, id: picturehost.JobID) {
+			append(&(^ShowTest)(data).asked, id)
 		},
 		cancel = proc(data: rawptr, id: picturehost.JobID) {
 			append(&(^ShowTest)(data).cancelled, id)
@@ -81,6 +84,22 @@ showTestSurfaces :: proc(test: ^ShowTest) -> PictureSurfaces {
 			test.surfaces[handle] = {width, height}
 			return handle
 		},
+		update = proc(
+			data: rawptr,
+			handle: rawptr,
+			pixels: []u8,
+			width, height: int,
+		) -> bool {
+			test := (^ShowTest)(data)
+			if test.refuses {
+				return false
+			}
+			assert(test.surfaces[handle] == {width, height}, "expected the surface's size")
+			assert(len(pixels) == width * height * 4, "expected all of its pixels")
+			test.updates += 1
+			test.levels[handle] = pixels[0]
+			return true
+		},
 		destroy = proc(data: rawptr, handle: rawptr) {
 			test := (^ShowTest)(data)
 			assert(handle in test.surfaces, "expected each surface freed once")
@@ -89,7 +108,6 @@ showTestSurfaces :: proc(test: ^ShowTest) -> PictureSurfaces {
 	}
 }
 
-@(private = "file")
 ShowTest_destroy :: proc(test: ^ShowTest) {
 	State_deinit(&test.state)
 	assert(len(test.surfaces) == 0, "expected no surface left")
@@ -100,10 +118,11 @@ ShowTest_destroy :: proc(test: ^ShowTest) {
 	delete(test.jobs)
 	delete(test.cancelled)
 	delete(test.surfaces)
+	delete(test.levels)
+	delete(test.asked)
 }
 
 // A message from SENDER with one picture, whose size it states.
-@(private = "file")
 showTestMessage :: proc(
 	test: ^ShowTest,
 	messageID: int,
@@ -119,7 +138,6 @@ showTestMessage :: proc(
 }
 
 // Brings the pictures into view and into memory. Nothing is decoded yet.
-@(private = "file")
 showTestLoad :: proc(test: ^ShowTest, messageIDs: []int) {
 	surfaces := test.state.pictures.surfaces
 	test.state.pictures.surfaces = {}
@@ -150,7 +168,6 @@ showTestJobMessage :: proc(test: ^ShowTest, job: ShowTestJob) -> int {
 	return 0
 }
 
-@(private = "file")
 showTestExpectJobs :: proc(test: ^ShowTest, messageIDs: []int, loc := #caller_location) {
 	found := make([dynamic]int, context.temp_allocator)
 	for job in test.jobs {
@@ -164,7 +181,6 @@ showTestExpectJobs :: proc(test: ^ShowTest, messageIDs: []int, loc := #caller_lo
 }
 
 // Answers the oldest job: a picture of real pixels fitted into its box, or another outcome.
-@(private = "file")
 showTestAnswer :: proc(
 	test: ^ShowTest,
 	outcome := picturehost.Outcome.Shown,
@@ -190,14 +206,12 @@ showTestAnswer :: proc(
 	append(&test.results, result)
 }
 
-@(private = "file")
 showTestRow :: proc(test: ^ShowTest, messageID: int) -> PictureRow {
 	row, ok := State_pictureRow(&test.state, picturesTestRef(messageID))
 	assert(ok, "expected a picture's row")
 	return row
 }
 
-@(private = "file")
 showTestExpectRow :: proc(
 	test: ^ShowTest,
 	messageID: int,
@@ -214,7 +228,6 @@ showTestExpectRow :: proc(
 }
 
 // Loads and decodes the pictures.
-@(private = "file")
 showTestShow :: proc(test: ^ShowTest, messageIDs: []int) {
 	showTestLoad(test, messageIDs)
 	for _ in 0 ..= len(messageIDs) {
@@ -318,8 +331,8 @@ testPicturesAreDecodedForTheirSpace :: proc(t: ^testing.T) {
 	showTestExpectJobs(&test, {})
 	testing.expect_value(t, test.made, 4)
 	row := showTestRow(&test, 2)
-	testing.expect(t, row.animated && row.surface.width == 64 && row.surface.realWidth == 64)
-	testing.expect(t, !showTestRow(&test, 1).animated)
+	testing.expect(t, row.motion == .Plays && row.surface.realWidth == 64)
+	testing.expect_value(t, showTestRow(&test, 1).motion, PictureMotion.None)
 
 	picturesTestView(&test.state, {1})
 	test.state.pictures.scale = 2
@@ -750,19 +763,23 @@ testHiddenWindowLoadsNothing :: proc(t: ^testing.T) {
 	showTestLoad(&test, {1})
 	append(&state.pictures.drawn, picturesTestRef(1), picturesTestRef(2))
 	now := time.tick_now()
-	testing.expect_value(t, State_updatePicturesInView(state, false, now), -1)
+	State_pollPictures(state, now)
+	testing.expect_value(t, State_updatePicturesInView(state, false, true, now), -1)
 	later := time.tick_add(now, time.Hour)
 	State_pollPictures(state, later)
 	showTestExpectJobs(&test, {})
 	testing.expect_value(t, picturesTestStatus(state, 2), "-")
 
-	testing.expect_value(t, State_updatePicturesInView(state, true, later), PICTURE_IN_VIEW_TIME)
+	view :: proc(state: ^State, now: time.Tick) -> time.Duration {
+		return State_updatePicturesInView(state, true, true, now)
+	}
+	testing.expect_value(t, view(state, later), PICTURE_IN_VIEW_TIME)
 	soon := time.tick_add(later, 100 * time.Millisecond)
-	testing.expect_value(t, State_updatePicturesInView(state, true, soon), 50 * time.Millisecond)
+	testing.expect_value(t, view(state, soon), 50 * time.Millisecond)
 	State_pollPictures(state, soon)
 	showTestExpectJobs(&test, {})
 	then := time.tick_add(later, PICTURE_IN_VIEW_TIME)
-	testing.expect_value(t, State_updatePicturesInView(state, true, then), -1)
+	testing.expect_value(t, view(state, then), -1)
 	State_pollPictures(state, then)
 	showTestExpectJobs(&test, {1})
 	testing.expect_value(t, picturesTestStatus(state, 2), "Loading")
@@ -887,7 +904,6 @@ testHeadlessPictureDecode :: proc(t: ^testing.T) {
 
 // ── Menus and the keyboard ───────────────────────────────────────
 
-@(private = "file")
 showTestMenu :: proc(state: ^State, target: ContextMenuTarget) -> string {
 	State_openContextMenu(state, target, {}, "")
 	labels := make([dynamic]string, context.temp_allocator)
@@ -1213,6 +1229,7 @@ RowTest_draw :: proc(
 	row: PictureRow,
 	width: f32,
 	save := FileCardView{canSave = true},
+	picked: ui.ID = 0,
 ) -> (
 	card, plate: ui.Rect,
 ) {
@@ -1230,7 +1247,7 @@ RowTest_draw :: proc(
 		ctx,
 		ui.idOf("test"),
 		{0, 0, width, ROW_H},
-		transcriptUnits(ctx, {line}, SERVER_ID, .Room, ROOM),
+		transcriptUnits(ctx, {line}, SERVER_ID, .Room, ROOM, picked),
 	)
 	ui.endFrame(ctx)
 	assert(SDL.FlushRenderer(test.renderer), "expected the frame drawn")
@@ -1450,4 +1467,90 @@ testPictureButtonsStayAtItsEdge :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+// A GIF's label says what a click does: always when it stands still, and only under the pointer or
+// the keyboard while it plays. Half of a picture has to be in view, or as much as fits into it.
+@(test)
+testAGIFIsClicked :: proc(t: ^testing.T) {
+	test: RowTest
+	RowTest_init(&test)
+	defer RowTest_destroy(&test)
+	surfaces := pictureTextures(test.renderer)
+	pixels := make([]u8, 200 * 100 * 4, context.temp_allocator)
+	handle := surfaces.create(surfaces.data, pixels, 200, 100)
+	defer surfaces.destroy(surfaces.data, handle)
+	slice.fill(slice.reinterpret([][4]u8, pixels), [4]u8{0, 200, 0, 255})
+	testing.expect(t, surfaces.update(surfaces.data, handle, pixels, 200, 100))
+	row := PictureRow {
+		state   = .Shown,
+		width   = 200,
+		height  = 100,
+		surface = {handle, 200, 100, 200, 100},
+	}
+	input := &test.ctx.input
+	for motion in PictureMotion {
+		row.motion = motion
+		input.mouseInWindow = false
+		_, picture := RowTest_draw(&test, row, ROW_W)
+		middle := ui.Vec2{picture.x + picture.w / 2, picture.y + picture.h / 2}
+		// The pixels that took the place of the first ones.
+		testing.expect_value(t, RowTest_pixel(&test, middle.x, middle.y), [3]u8{0, 200, 0})
+		text := PICTURE_MOTION_TEXTS[motion]
+		_, labelled := ui.Automation_findText(test.ctx.automation, text)
+		testing.expect_value(t, labelled, motion == .Stands || motion == .Flashes)
+
+		input.mouseInWindow = true
+		input.mousePos = middle
+		input.mousePressed[.Left], input.mouseDown[.Left] = true, true
+		_, _ = RowTest_draw(&test, row, ROW_W)
+		_, labelled = ui.Automation_findText(test.ctx.automation, text)
+		testing.expect_value(t, labelled, motion != .None)
+		testing.expect(t, !test.result.cardClicked)
+		ui.Input_reset(input)
+		input.mouseReleased[.Left], input.mouseDown[.Left] = true, false
+		_, _ = RowTest_draw(&test, row, ROW_W)
+		ui.Input_reset(input)
+		testing.expect_value(t, test.result.cardClicked, motion != .None)
+		if test.result.cardClicked {
+			testing.expect_value(t, test.result.cardAction, ui.TRANSCRIPT_PICTURE_CLICK)
+		}
+	}
+	input.mouseInWindow = false
+	row.motion = .Plays
+	picked := fileCardID(picturesTestRef(1))
+	_, _ = RowTest_draw(&test, row, ROW_W, picked = picked)
+	_, labelled := ui.Automation_findText(test.ctx.automation, PICTURE_MOTION_TEXTS[.Plays])
+	testing.expect(t, labelled, "expected the keyboard to show it as well")
+
+	// Three rows of 100 points and a line with their name, at the end of the transcript.
+	seen :: proc(test: ^RowTest, row: PictureRow, height: f32) -> []int {
+		ctx := &test.ctx
+		lines: [3]TranscriptLine
+		for &line, index in lines {
+			line.messageID = index + 1
+			line.cards = make([]FileCardView, 1, context.temp_allocator)
+			line.cards[0].picture = row
+		}
+		ui.beginFrame(ctx)
+		units := transcriptUnits(ctx, lines[:], SERVER_ID, .Room, ROOM)
+		result := ui.transcript(ctx, ui.idOf("seen", int(height)), {0, 0, ROW_W, height}, units)
+		ui.endFrame(ctx)
+		messageIDs := make([dynamic]int, context.temp_allocator)
+		for key in result.seenPictures {
+			messageID, _ := transcriptUnitDecode(key)
+			append(&messageIDs, messageID)
+		}
+		return messageIDs[:]
+	}
+	expectSeen :: proc(t: ^testing.T, got, want: []int, loc := #caller_location) {
+		testing.expectf(t, slice.equal(got, want), "expected %v, got %v", want, got, loc = loc)
+	}
+	expectSeen(t, seen(&test, row, ROW_H), {3, 2, 1})
+	expectSeen(t, seen(&test, row, 260), {3, 2})
+	expectSeen(t, seen(&test, row, 200), {3})
+	// The last one is taller than the view, and fills it.
+	row.height = 320
+	row.surface.realHeight = 320
+	expectSeen(t, seen(&test, row, 150), {3})
 }

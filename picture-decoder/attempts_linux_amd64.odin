@@ -50,6 +50,7 @@ Attempt :: enum u8 {
 	FalseSizeAndFlood,
 	OtherVersion,
 	PicturesWithoutTime,
+	WorksWithoutBeingAsked,
 	NeverReadFile,
 	EndWhileFileIsWritten,
 	Call32Bit,
@@ -239,8 +240,9 @@ attempt :: proc(what: Attempt) -> u32 {
 		}
 		_ = writeAll(mem.ptr_to_bytes(&answer))
 		loopForEver()
-	case .PicturesWithoutTime:
-		// To Mode.Play: an animation that would keep the client busy with nothing else.
+	case .PicturesWithoutTime, .WorksWithoutBeingAsked:
+		// To Mode.Play: an animation that would keep the client busy with nothing else, or one that
+		// sends a good picture and then works on for ever.
 		_ = writeAnswer(
 			{
 				result = .Shown,
@@ -255,6 +257,11 @@ attempt :: proc(what: Attempt) -> u32 {
 		next: struct #packed {
 			frame: picture.Frame,
 			pixel: [4]u8,
+		}
+		if what == .WorksWithoutBeingAsked {
+			next.frame.delayMS = max(u16le)
+			_ = writeAll(mem.ptr_to_bytes(&next))
+			loopForEver()
 		}
 		for writeAll(mem.ptr_to_bytes(&next)) {}
 		loopForEver()

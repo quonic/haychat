@@ -58,6 +58,8 @@ PictureSurfaces :: struct {
 	// pixels holds width * height * 4 bytes, red, green, blue, alpha, and is the caller's. nil
 	// when it cannot be kept.
 	create:  proc(data: rawptr, pixels: []u8, width, height: int) -> rawptr,
+	// Other pixels for the same picture, of the same size. False when that failed.
+	update:  proc(data: rawptr, handle: rawptr, pixels: []u8, width, height: int) -> bool,
 	destroy: proc(data: rawptr, handle: rawptr),
 }
 
@@ -65,14 +67,18 @@ PictureSurfaces :: struct {
 PictureDecoder :: struct {
 	data:   rawptr,
 	submit: proc(data: rawptr, job: picturehost.Job) -> picturehost.JobID,
+	next:   proc(data: rawptr, id: picturehost.JobID),
 	cancel: proc(data: rawptr, id: picturehost.JobID),
 	take:   proc(data: rawptr) -> (picturehost.Result, bool),
 }
 
+// While the host may read the picture's file: until it has answered, or sent a GIF's first picture.
 PictureJob :: struct {
 	id:   picturehost.JobID,
 	ref:  AttachmentFileRef,
 	box:  PictureBox,
+	// The first picture of a GIF that is to play (picture_play.odin), not a still one.
+	plays: bool,
 	// The picture is gone: its bytes, which the host may still read (owned, wiped).
 	gone: bool,
 	file: []u8,
@@ -92,6 +98,9 @@ pictureDecoderOf :: proc(host: ^picturehost.Host) -> PictureDecoder {
 		data = host,
 		submit = proc(data: rawptr, job: picturehost.Job) -> picturehost.JobID {
 			return picturehost.Host_submit((^picturehost.Host)(data), job)
+		},
+		next = proc(data: rawptr, id: picturehost.JobID) {
+			picturehost.Host_next((^picturehost.Host)(data), id)
 		},
 		cancel = proc(data: rawptr, id: picturehost.JobID) {
 			picturehost.Host_cancel((^picturehost.Host)(data), id)
@@ -118,6 +127,7 @@ State_pictureSurfacesLost :: proc(state: ^State) {
 }
 
 picturesForgetSurface :: proc(pictures: ^Pictures, load: ^PictureLoad) {
+	picturesEndPlayer(pictures, load)
 	if load.surface.handle != nil {
 		pictures.surfaces.destroy(pictures.surfaces.data, load.surface.handle)
 	}
@@ -212,7 +222,14 @@ State_decodePictures :: proc(state: ^State, now: time.Tick) {
 	if pictures.surfaces.create == nil || State_pictureStatusNow(state) != .Ready {
 		return
 	}
-	for len(pictures.jobs) < PICTURE_DECODES_AT_ONCE {
+	for {
+		decoding := 0
+		for job in pictures.jobs {
+			decoding += int(!job.plays)
+		}
+		if decoding >= PICTURE_DECODES_AT_ONCE {
+			return
+		}
 		next: ^PictureLoad
 		box: PictureBox
 		for shown in pictures.view {
@@ -260,26 +277,38 @@ State_pictureMayBeShown :: proc(state: ^State, load: PictureLoad) -> bool {
 }
 
 // Takes what the decoder has finished. Returns whether the view shows something else now.
-State_takeDecodedPictures :: proc(state: ^State) -> (changed: bool) {
+State_takeDecodedPictures :: proc(state: ^State, now: time.Tick) -> (changed: bool) {
 	pictures := &state.pictures
-	for len(pictures.jobs) > 0 {
+	for pictures.decoder.take != nil {
 		result, ok := pictures.decoder.take(pictures.decoder.data)
 		if !ok {
 			return
 		}
 		defer common.wipeAndDeleteBytes(&result.pixels)
+		plays := true
 		for &job, index in pictures.jobs {
 			if job.id != result.id {
 				continue
 			}
+			plays = job.plays
 			if job.gone {
 				common.wipeAndDeleteBytes(&job.file)
-			} else {
+			} else if !plays {
 				State_pictureDecoded(state, State_picture(state, job.ref), job.box, result)
 				changed = true
 			}
 			ordered_remove(&pictures.jobs, index)
 			break
+		}
+		if !plays {
+			continue
+		}
+		// What comes for a player that has ended meanwhile is thrown away.
+		for &load in pictures.loads {
+			if load.player != nil && load.player.id == result.id {
+				changed |= State_playerAnswered(state, &load, &result, now)
+				break
+			}
 		}
 	}
 	return
@@ -397,7 +426,6 @@ State_pictureSender :: proc(
 	return
 }
 
-@(private = "file")
 State_pictureStrike :: proc(state: ^State, load: PictureLoad) {
 	senderID, _ := State_pictureSender(state, load.ref)
 	strike := PictureStrike {
@@ -446,7 +474,9 @@ State_pictureSenderHasStruck :: proc(state: ^State, ref: AttachmentFileRef) -> b
 picturesSurfaceRoomFor :: proc(pictures: ^Pictures, box: PictureBox) -> bool {
 	taken := pictureSurfaceBytes(box.width, box.height)
 	for job in pictures.jobs {
-		taken += pictureSurfaceBytes(job.box.width, job.box.height)
+		if !job.plays {
+			taken += pictureSurfaceBytes(job.box.width, job.box.height)
+		}
 	}
 	for load in pictures.loads {
 		if load.surface.handle != nil && picturesInView(pictures, load.ref) {
@@ -494,6 +524,14 @@ PictureRowState :: enum u8 {
 	Problem,
 }
 
+// What a click on a picture that is shown does, and its label with it.
+PictureMotion :: enum u8 {
+	None, // nothing: it is no GIF, or one that cannot be played
+	Plays, // stops it. Also for one that moves only once it is in view.
+	Stands, // plays it
+	Flashes, // the same, and the label says what it does
+}
+
 // What stands in a picture's place. Text is static, temp or borrowed from State.
 PictureRow :: struct {
 	state:    PictureRowState,
@@ -502,9 +540,28 @@ PictureRow :: struct {
 	height:   f32,
 	text:     string, // Loading and Problem; what the button says when Waiting
 	surface:  PictureSurface, // Shown
-	animated: bool,
+	motion:   PictureMotion, // the same
 	// The menu offers to load it: it waits, or its download failed.
 	canShow:  bool,
+}
+
+State_pictureMotion :: proc(state: ^State, load: PictureLoad) -> PictureMotion {
+	if !load.animated || load.still == .Broken {
+		return .None
+	}
+	if !State_pictureWantsToPlay(state, load) {
+		return load.still == .Flashes ? .Flashes : .Stands
+	}
+	if load.plays {
+		return .Plays
+	}
+	// It has no place while as many others play as may, and so it seems for a moment when it has
+	// just come into view.
+	playing := 0
+	for other in state.pictures.loads {
+		playing += int(other.plays)
+	}
+	return playing >= PICTURES_PLAYING_MAX ? .Stands : .Plays
 }
 
 // Whether messages keep a picture's space for their pictures. They do from the moment the window
@@ -550,7 +607,7 @@ State_pictureRow :: proc(
 	case load != nil && load.surface.handle != nil:
 		row.state = .Shown
 		row.surface = load.surface
-		row.animated = load.animated
+		row.motion = State_pictureMotion(state, load^)
 	case status != .Ready && status != .Checking:
 		row.state = .Problem
 		row.text = PICTURE_BROKEN_MESSAGE

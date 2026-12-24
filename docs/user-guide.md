@@ -548,8 +548,22 @@ cards for now.
   HayChat it is 460 × 240 points, whatever the picture's shape.
 - **The frame.** Every picture stands in a frame on a plate, so that a picture of a chat message
   cannot pass for one. Transparent parts are gray.
-- **GIFs** show their first picture and say **GIF** in a corner. They do not play yet: save one to
-  watch it.
+- **GIFs play** while at least half of them is in view and you work in HayChat's window: not in the
+  background, and not while a menu or a dialog is open. At most four play at once, the lowest ones.
+  - **Click a GIF** to stop it, and click again to let it go on. **Pause GIF** and **Play GIF** are
+    in its menu too, so the keyboard has them (Shift+F10). A GIF that stands still says **Play GIF**
+    in a corner. HayChat keeps your choice until you start it again, or until the GIF has been out
+    of view for long.
+  - **To let none play by itself,** turn off **Settings → General → Play GIFs**. If your desktop is
+    set to reduce motion, it is off until you turn it on: on Linux that is "Reduce motion" or
+    "Animations" in the desktop's accessibility settings, on Windows "Animation effects". HayChat
+    looks when it starts.
+  - **Flashing pictures** can cause seizures. A GIF that would flash more than three times within a
+    second, on a part of the screen large enough to matter, stops before the fourth flash and then
+    says **Play flashing GIF**. This finds large flashes, not fine patterns, and it is no medical
+    guarantee: if flashing can harm you, turn **Play GIFs** off.
+  - GIFs that take much work play slower, so that HayChat and your computer do not. One over 4
+    megapixels shows its first picture, and so does every WebP that would move.
 - **When there is no picture.** Its place says why, and **Save…** still works:
   - "This picture is too large to show": files over 32 MB, JPEG and most WebP pictures over
     25 megapixels, and others over 16 (over 9 with more than 8 bits for each colour);

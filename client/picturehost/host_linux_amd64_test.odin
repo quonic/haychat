@@ -799,10 +799,12 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 	test: TestHost
 	TestHost_init(&test, path)
 	defer Host_destroy(&test.host)
+	test.nextDeadline = time.Second
 	file: []u8 = #load("../../picture-decoder/testdata/gif-background.gif")
 	expected: []u8 = #load("../../picture-decoder/testdata/gif-background.rgba")
 	id := Host_submit(&test.host, {mode = .Play, file = file, boxWidth = 64, boxHeight = 64})
 	bytes := 32 * 24 * 4
+	processor: time.Duration
 	// Twice around its four pictures and one more.
 	for index in 0 ..< 9 {
 		if index > 0 {
@@ -812,6 +814,7 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 		defer delete(result.pixels)
 		testing.expectf(t, result.id == id && result.outcome == .Shown, "%v", result.outcome)
 		testing.expectf(t, result.animated && result.delayMS == 80, "%d ms", result.delayMS)
+		processor += result.processor
 		testing.expectf(
 			t,
 			slice.equal(result.pixels, expected[index % 4 * bytes:][:bytes]),
@@ -822,9 +825,12 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 			return // there will be no other
 		}
 	}
+	// Each says what it took since the one before, which may be nothing: some wait in the pipe.
+	limit := PLAY_PROCESSOR_SECONDS * time.Second
+	testing.expectf(t, processor > 0 && processor < limit, "they took %v", processor)
 	// It waits for as long as nobody asks, and ends when told to.
 	testing.expect(t, countProcesses(t, name) == 1, "expected one process for all pictures")
-	time.sleep(NEXT_DEADLINE + 300 * time.Millisecond)
+	time.sleep(test.nextDeadline + 300 * time.Millisecond)
 	_, early := Host_take(&test.host)
 	testing.expect(t, !early, "expected nothing without asking")
 	Host_next(&test.host, id)
@@ -841,6 +847,53 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 	_ = Host_submit(&test.host, {mode = .Play, file = other, boxWidth = 64, boxHeight = 64})
 	result = TestHost_result(t, &test)
 	testing.expectf(t, result.outcome == .Failed, "playing a PNG: %v", result.outcome)
+}
+
+// A player that was taken over works on without being asked for anything. The kernel ends it, and
+// the client hears of that when it wants the next picture.
+@(test)
+testPlayersHaveLittleProcessorTime :: proc(t: ^testing.T) {
+	path, name, ok := ownDecoder(t, ATTEMPTS, "w")
+	if !ok {
+		return
+	}
+	defer removeDecoder(path)
+	test: TestHost
+	TestHost_init(&test, path)
+	defer Host_destroy(&test.host)
+	job := Job {
+		mode      = .Play,
+		file      = attemptFile(.WorksWithoutBeingAsked),
+		boxWidth  = 9,
+		boxHeight = 9,
+	}
+	id := Host_submit(&test.host, job)
+	result := TestHost_result(t, &test)
+	testing.expectf(t, result.outcome == .Shown, "its picture: %v", result.outcome)
+	delete(result.pixels)
+
+	started := time.tick_now()
+	for !processHasEnded(name) && time.tick_since(started) < PATIENCE {
+		time.sleep(100 * time.Millisecond)
+	}
+	testing.expect(t, processHasEnded(name), "expected the kernel to end it")
+	Host_next(&test.host, id)
+	result = TestHost_result(t, &test)
+	testing.expectf(t, result.outcome == .Crashed, "after that: %v", result.outcome)
+	used := result.usage.processor
+	limit := (PLAY_PROCESSOR_SECONDS + 2) * time.Second
+	testing.expectf(t, used >= PLAY_PROCESSOR_SECONDS * time.Second && used < limit, "%v", used)
+}
+
+// Whether a process of this name is over and only waits for the client to notice.
+@(private = "file")
+processHasEnded :: proc(name: string) -> bool {
+	command := `cat /proc/[0-9]*/stat 2>/dev/null | grep -qF "($1) Z"`
+	state, _, _, err := os.process_exec(
+		{command = {"/bin/sh", "-c", command, "sh", name}},
+		context.temp_allocator,
+	)
+	return err == nil && state.exit_code == 0
 }
 
 @(private = "file")

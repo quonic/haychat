@@ -209,7 +209,8 @@ collection. No other GUI library is needed.
   shell dev/picture-fuzz.sh 3600` as well, which looks for new ones.
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
-  `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.
+  `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them. The same holds for
+  `client/motion`, which asks the desktop whether to show less motion.
 
 - **The system's fonts** (`client/systemfont`) are found through libfontconfig, loaded at runtime.
   Its tests make fonts of their own (`client/systemfont/testfont`), so none has to be installed;

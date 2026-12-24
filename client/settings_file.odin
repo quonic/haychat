@@ -113,6 +113,8 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	// The same: whether pictures load by themselves, and the rooms where they do although anyone
 	// can post there (#142).
 	"picture_auto_load",
+	// The same: movement and flashes can do harm (#142).
+	"picture_play_animations",
 	"servers.picture_rooms",
 	// Whom the user has written to.
 	"servers.picture_people",

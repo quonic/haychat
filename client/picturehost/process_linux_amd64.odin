@@ -11,6 +11,7 @@ package picturehost
 // one afterwards comes too late when the ID is free already.)
 
 import "../picture"
+import "base:intrinsics"
 import "core:c"
 import "core:fmt"
 import "core:mem"
@@ -87,6 +88,9 @@ Process :: struct {
 	pixels:        []u8,
 	started:       time.Tick,
 	deadline:      time.Tick, // while it reads something
+	// Of a Play job: what it has used up to its last picture, and what that one took.
+	processor:     time.Duration,
+	pictureTook:   time.Duration,
 }
 
 @(private)
@@ -229,7 +233,41 @@ Process_start :: proc(
 	}
 	process.started = started
 	process.deadline = time.tick_add(started, deadline)
+	if job.mode == .Play {
+		Process_limitProcessor(process)
+	}
 	return .NONE
+}
+
+// What a Play job's decoder has used since the last call. From now on it may use
+// PLAY_PROCESSOR_SECONDS more. The limit is on the outside because a decoder in someone's hands
+// cannot change it there: its filter refuses the call.
+@(private = "file")
+Process_limitProcessor :: proc(process: ^Process) -> (used: time.Duration) {
+	// The kernel's number for the clock of a whole process (CPUCLOCK_SCHED), as glibc's
+	// clock_getcpuclockid makes it.
+	clock := linux.Clock_Id(~int(process.pid) << 3 | 2)
+	if now, err := linux.clock_gettime(clock); err == .NONE {
+		total := time.Duration(now.time_sec) * time.Second + time.Duration(now.time_nsec)
+		used = total - process.processor
+		process.processor = total
+	}
+	RLIMIT_CPU :: 0
+	NO_LIMIT :: ~uint(0)
+	// In whole seconds. At the first number it gets SIGXCPU, which ends it.
+	limit := [2]uint {
+		uint(process.processor / time.Second) + 1 + PLAY_PROCESSOR_SECONDS,
+		NO_LIMIT,
+	}
+	// It fails only for a process that has ended.
+	_ = intrinsics.syscall(
+		linux.SYS_prlimit64,
+		uintptr(process.pid),
+		RLIMIT_CPU,
+		uintptr(&limit),
+		0,
+	)
+	return used
 }
 
 // What the new process has instead of the client's: its three files and no other, no blocked
@@ -394,6 +432,7 @@ Process_step :: proc(process: ^Process) -> (event: Event, outcome: Outcome) {
 			if process.mode == .Play {
 				process.reading = .Nothing
 				process.file = nil // no longer ours after the first picture
+				process.pictureTook = Process_limitProcessor(process)
 				return .Picture, .Shown
 			}
 			return .Ended, .Shown

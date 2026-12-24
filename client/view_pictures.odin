@@ -16,9 +16,17 @@ import SDL "vendor:sdl3"
 // - room-file-picture-loading / dm-file-picture-loading and room-file-picture-failed /
 //   dm-file-picture-failed: the plate while it loads, and when it says why there is no picture;
 // - room-file-picture-waiting / dm-file-picture-waiting: the plate with the button
-//   room-file-picture-show / dm-file-picture-show.
+//   room-file-picture-show / dm-file-picture-show;
+// - room-file-picture-pause / dm-file-picture-pause and room-file-picture-play /
+//   dm-file-picture-play: a GIF that plays and one that stands still, to be clicked.
 
-PICTURE_ANIMATED_BADGE :: "GIF"
+// On a GIF and in its menu: what a click does.
+PICTURE_MOTION_TEXTS := [PictureMotion]string {
+	.None    = "",
+	.Plays   = "Pause GIF",
+	.Stands  = "Play GIF",
+	.Flashes = "Play flashing GIF",
+}
 
 // The file of a conversation the keyboard is on (viewFilePickKeys).
 FilePick :: struct {
@@ -57,7 +65,19 @@ transcriptPicture :: proc(row: PictureRow, ref: AttachmentFileRef) -> ^ui.Transc
 		)
 		result.textureSize = {width, height}
 		result.pixelSize = {f32(row.surface.width), f32(row.surface.height)}
-		result.badge = row.animated ? PICTURE_ANIMATED_BADGE : ""
+		result.clickText = PICTURE_MOTION_TEXTS[row.motion]
+		switch row.motion {
+		case .None:
+		case .Plays:
+			result.clickID = pictureWidgetID(
+				ref,
+				"room-file-picture-pause",
+				"dm-file-picture-pause",
+			)
+			result.clickHidden = true
+		case .Stands, .Flashes:
+			result.clickID = pictureWidgetID(ref, "room-file-picture-play", "dm-file-picture-play")
+		}
 	case .Loading:
 		result.id = pictureWidgetID(ref, "room-file-picture-loading", "dm-file-picture-loading")
 		result.text = row.text
@@ -75,6 +95,7 @@ transcriptPicture :: proc(row: PictureRow, ref: AttachmentFileRef) -> ^ui.Transc
 // At the start of a frame: nothing is in view until a transcript says so.
 viewPicturesBeginFrame :: proc(state: ^State, ctx: ^ui.Context) {
 	clear(&state.pictures.drawn)
+	clear(&state.pictures.halfInView)
 	state.pictures.scale = ctx.scale
 }
 
@@ -86,30 +107,44 @@ viewTranscriptPictures :: proc(
 	kind: common.ReadMarkerKind,
 	conversationID: int,
 ) {
-	for key in result.nearPictures {
-		messageID, slot := transcriptUnitDecode(key)
-		append(
-			&state.pictures.drawn,
-			AttachmentFileRef {
-				serverID = serverID,
-				kind = kind,
-				conversationID = conversationID,
-				messageID = messageID,
-				index = slot - TRANSCRIPT_SLOT_FIRST_CARD,
-			},
-		)
+	note :: proc(refs: ^[dynamic]AttachmentFileRef, keys: []u64, conversation: AttachmentFileRef) {
+		for key in keys {
+			ref := conversation
+			messageID, slot := transcriptUnitDecode(key)
+			ref.messageID = messageID
+			ref.index = slot - TRANSCRIPT_SLOT_FIRST_CARD
+			append(refs, ref)
+		}
 	}
+	conversation := AttachmentFileRef {
+		serverID       = serverID,
+		kind           = kind,
+		conversationID = conversationID,
+	}
+	note(&state.pictures.drawn, result.nearPictures, conversation)
+	note(&state.pictures.halfInView, result.seenPictures, conversation)
 }
 
-// Once per turn of the loop: the pictures the last frame drew are in view, and none are while
-// nobody can see the window. Returns how long until something is to start, or -1.
+// Once per turn of the loop, after its frame: the pictures that frame drew are in view, and none
+// are while nobody can see the window. watched says that the user works in the window and that
+// nothing covers the chat, without which no GIF plays. Returns how long until something is to be
+// done, 0 when the view already shows something else, or -1.
 State_updatePicturesInView :: proc(
 	state: ^State,
 	windowShown: bool,
+	watched: bool,
 	now: time.Tick,
 ) -> time.Duration {
 	State_setPicturesInView(state, windowShown ? state.pictures.drawn[:] : nil, now)
-	return State_picturesWait(state, now)
+	State_updatePlayingPictures(state, windowShown && watched, now)
+	if state.pictures.news {
+		return 0
+	}
+	wait := State_picturesWait(state, now)
+	if kept := State_picturesKeptWait(state, now); kept >= 0 && (wait < 0 || kept < wait) {
+		wait = kept
+	}
+	return wait
 }
 
 // ── The keyboard ─────────────────────────────────────────────────
@@ -335,21 +370,56 @@ SETTINGS_PICTURES_NOTE ::
 	"server can tell that you are at the screen and which messages you look at. Off, every " +
 	"picture has a button."
 #assert(PICTURE_AUTO_BYTES_MAX == 10 * 1024 * 1024)
+SETTINGS_PICTURES_PLAY_LABEL :: "Play GIFs"
+SETTINGS_PICTURES_PLAY_NOTE ::
+	"GIFs play while they are in view and you work in this window. A click on one stops it or " +
+	"lets it play. One that flashes more than three times a second stops by itself."
+SETTINGS_PICTURES_PLAY_REDUCED :: "Your desktop is set to reduce motion."
 
-// The switch, and why there are no pictures on this computer when there are none. It applies at
-// once. Returns whether it was clicked.
-viewPictureSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) -> bool {
+PictureSettingsClick :: enum u8 {
+	None,
+	Load,
+	Play,
+}
+
+// The switches, and why there are no pictures on this computer when there are none. They apply at
+// once. Returns which one was clicked.
+viewPictureSettings :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+) -> (
+	clicked: PictureSettingsClick,
+) {
 	settingsLabel(ctx, column, "Pictures")
-	clicked := adminCheckbox(
+	if adminCheckbox(
 		ctx,
 		column,
 		ui.idOf("settings-pictures-load"),
 		SETTINGS_PICTURES_LABEL,
 		Config_pictureAutoLoad(state.config),
 		true,
-	)
+	) {
+		clicked = .Load
+	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 	settingsWrapped(ctx, column, SETTINGS_PICTURES_NOTE, ctx.theme.fgMuted)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	if adminCheckbox(
+		ctx,
+		column,
+		ui.idOf("settings-pictures-play"),
+		SETTINGS_PICTURES_PLAY_LABEL,
+		State_picturesPlay(state),
+		true,
+	) {
+		clicked = .Play
+	}
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	settingsWrapped(ctx, column, SETTINGS_PICTURES_PLAY_NOTE, ctx.theme.fgMuted)
+	if state.pictures.motionReduced {
+		settingsWrapped(ctx, column, SETTINGS_PICTURES_PLAY_REDUCED, ctx.theme.fgMuted)
+	}
 	#partial switch status := State_pictureStatusNow(state); status {
 	case .NotChecked, .Checking, .Ready:
 	case:

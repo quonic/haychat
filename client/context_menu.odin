@@ -231,6 +231,7 @@ ContextMenuAction :: enum u8 {
 	ReportMessage,
 	// Pictures (#142): Show picture, and whether the conversation's load by themselves.
 	ShowPicture,
+	TogglePicture, // Pause GIF or Play GIF
 	PicturesLoadHere,
 	PicturesAskHere,
 }
@@ -575,6 +576,16 @@ buildContextMenu :: proc(
 			append(
 				&entries,
 				ContextMenuEntry{action = .ShowPicture, label = "Show picture", enabled = true},
+			)
+		}
+		if isPicture && row.motion != .None {
+			append(
+				&entries,
+				ContextMenuEntry {
+					action = .TogglePicture,
+					label = PICTURE_MOTION_TEXTS[row.motion],
+					enabled = true,
+				},
 			)
 		}
 		append(
@@ -1212,6 +1223,8 @@ State_runContextMenuAction :: proc(
 		#partial switch action {
 		case .ShowPicture:
 			State_showPictureOrSay(state, ref)
+		case .TogglePicture:
+			State_togglePicture(state, ref)
 		case .PicturesLoadHere, .PicturesAskHere:
 			State_choosePicturesHere(
 				state,

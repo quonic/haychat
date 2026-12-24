@@ -307,7 +307,7 @@ viewGeneralSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, f
 	}
 
 	fileAction := SettingsFileAction.None
-	picturesClicked := false
+	picturesClicked := PictureSettingsClick.None
 	if !firstRun {
 		_ = ui.cutTop(column, sectionGap)
 		ui.divider(ctx, ui.cutTop(column, ui.dp(ctx, 4)))
@@ -327,8 +327,10 @@ viewGeneralSettings :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect, f
 		State_closeSettings(state)
 	case restoreClicked:
 		State_openKeyRestore(state)
-	case picturesClicked:
+	case picturesClicked == .Load:
 		State_setPictureAutoLoad(state, !Config_pictureAutoLoad(state.config))
+	case picturesClicked == .Play:
+		State_setPicturesPlay(state, !State_picturesPlay(state))
 	case fileAction != .None:
 		State_settingsFileAct(state, ctx, fileAction)
 	case openServerID != 0:

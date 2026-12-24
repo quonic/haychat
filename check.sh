@@ -161,6 +161,12 @@ echo "==> odin test client/hotkey"
 HAYCHAT_REQUIRE_HOTKEY_TESTS=${HAYCHAT_REQUIRE_HOTKEY_TESTS:-1} \
 	odin test client/hotkey "${test_flags[@]}" -vet -strict-style
 
+# Whether the desktop asks for less motion (#142), against a mock portal on a dbus-daemon like the
+# hotkeys' one.
+echo "==> odin test client/motion"
+HAYCHAT_REQUIRE_HOTKEY_TESTS=${HAYCHAT_REQUIRE_HOTKEY_TESTS:-1} \
+	odin test client/motion "${test_flags[@]}" -vet -strict-style
+
 # Screen capture on Linux (#210): the ScreenCast portal client against a mock portal on a
 # private dbus-daemon, and XShm capture on Xvfb.
 echo "==> odin test client/screencast"

@@ -164,18 +164,32 @@ tryCase :: proc(kind: Kind, webp: ^decoder.WebP, file: []u8) -> (shown: bool) {
 		return headerOK
 	}
 	decoded := decoder.decodeFile(webp, file, 64, 64)
-	if kind != .GIF || !headerOK || !picture.Header_isWithinLimits(header, .Play) {
-		return decoded.result == .Shown
-	}
-	// What Mode.Play does.
-	gif: decoder.GIF
-	if decoder.GIF_open(&gif, file, header.width, header.height) {
-		for _ in 0 ..< 2 {
-			for decoder.GIF_findPicture(&gif) && decoder.GIF_drawPicture(&gif) {}
-			decoder.GIF_rewind(&gif)
-		}
+	if kind == .GIF {
+		play(file)
 	}
 	return decoded.result == .Shown
+}
+
+// What Mode.Play does: the test files have at most 5 pictures, so the last ones come
+// after the first of the file again.
+@(private)
+play :: proc(file: []u8) {
+	PICTURES :: 7
+	player: decoder.GIFPlayer
+	defer decoder.GIFPlayer_close(&player)
+	if decoder.GIFPlayer_open(&player, file, 64, 64).result != .Shown {
+		return
+	}
+	for _ in 0 ..< PICTURES {
+		delayMS, ok := decoder.GIFPlayer_next(&player)
+		if !ok {
+			return
+		}
+		frame := picture.Frame {
+			delayMS = u16le(delayMS),
+		}
+		assert(picture.Frame_isValid(frame), "the client refuses this picture's time")
+	}
 }
 
 // The sender's client removes a photo's details and the reader's shows what is left (#287), so

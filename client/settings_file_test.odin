@@ -58,6 +58,7 @@ testFullConfig :: proc() -> (config: Config) {
 	config.register_url_handler = false
 	config.remove_photo_details = false
 	config.picture_auto_load = false
+	config.picture_play_animations = false
 	config.video_camera_device = strings.clone("Alice's camera")
 	config.video_camera_resolution = strings.clone("360p")
 	config.video_camera_fps = 15

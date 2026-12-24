@@ -936,6 +936,7 @@ testPictureConfigKeysRoundTrip :: proc(t: ^testing.T) {
 	defer delete(keys[1])
 	Server_setPins(server, keys[0], "")
 	Config_setPictureAutoLoad(&config, false)
+	Config_setPicturesPlay(&config, false, motionReduced = false)
 	testing.expect(t, Server_setPictureRoom(server, 3, true), "expected room 3 chosen")
 	testing.expect(t, !Server_setPictureRoom(server, 3, true), "expected nothing new")
 	testing.expect(t, Server_setPictureRoom(server, 4, true), "expected room 4 chosen")
@@ -967,6 +968,7 @@ testPictureConfigKeysRoundTrip :: proc(t: ^testing.T) {
 	for copyOf in ([2]^Config{&loaded, &clone}) {
 		back := &copyOf.servers[0]
 		testing.expect(t, !Config_pictureAutoLoad(copyOf^), "expected the switch off")
+		testing.expect_value(t, copyOf.picture_play_animations, false)
 		testing.expect(t, Server_pictureRoom(back^, 3) && !Server_pictureRoom(back^, 4))
 		testing.expect_value(t, Server_picturePerson(back^, 7, seven), true)
 		testing.expect_value(t, Server_picturePerson(back^, 8, eight), false)
@@ -2323,6 +2325,14 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 	State_setPicturesLoadHere(&state, 1, .Room, 3, true)
 	State_setPictureAutoLoad(&state, false)
 	expectSaved(2, `"picture_auto_load":false`)
+	State_setPicturesPlay(&state, true) // as it is
+	expectSaved(2, "")
+	state.pictures.motionReduced = true
+	State_setPicturesPlay(&state, true)
+	expectSaved(3, `"picture_play_animations":true`)
+	State_setPicturesPlay(&state, false)
+	expectSaved(4, "")
+	testing.expect_value(t, state.config.picture_play_animations, nil)
 	for id in 52 ..= 53 {
 		// One key for both, so that the file is easy to compare.
 		store := &State_e2eeServer(&state, 1).store
@@ -2336,11 +2346,11 @@ testPictureChoicesAreSaved :: proc(t: ^testing.T) {
 		}
 		State_pictureNoteOwnMessage(&state, 1, 50, message, .Encrypted)
 	}
-	expectSaved(2, "")
+	expectSaved(4, "")
 	State_pollPictures(&state, {})
 	State_pollPictures(&state, {})
-	expectSaved(3, `"picture_people":[{"user_id":52,"load":true,"identity_sha256":"f5411ec7`)
-	expectSaved(3, `{"user_id":53,"load":true,"identity_sha256":"f5411ec7e51e4615`)
+	expectSaved(5, `"picture_people":[{"user_id":52,"load":true,"identity_sha256":"f5411ec7`)
+	expectSaved(5, `{"user_id":53,"load":true,"identity_sha256":"f5411ec7e51e4615`)
 }
 
 // Keys in a config built elsewhere (a key import) are not replaced either.

@@ -720,6 +720,8 @@ UIScriptResultJSON :: struct {
 	y:        Maybe(f32) `json:"y,omitempty"`,
 	ms:       Maybe(int) `json:"ms,omitempty"`,
 	waitedMS: Maybe(int) `json:"waitedMS,omitempty"`,
+	// How many frames the window has drawn since it opened.
+	frame:    Maybe(u64) `json:"frame,omitempty"`,
 	error:    string `json:"error,omitempty"`,
 }
 
@@ -1048,6 +1050,7 @@ UIScriptRunner_step :: proc(
 	}
 	elapsed := int(now - runner.commandStartMS)
 	result := uiScriptResult(command, ui.hasPasswordFocus(ctx))
+	result.frame = ctx.frame
 	automation := ctx.automation
 	pushed := false
 	pushOK := true

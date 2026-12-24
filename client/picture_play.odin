@@ -1,0 +1,499 @@
+package client
+
+// GIFs that play (#142, docs/plan/2026-12-24-image-previews.md section 7). pictures.odin has the
+// files and picture_show.odin the still pictures; a GIF is one of those first, and only then is it
+// decided here whether it moves.
+//
+// - It plays while at least half of it is in view in the window the user works in, and nothing
+//   covers the chat (State_updatePlayingPictures): PICTURES_PLAYING_MAX at once, the lowest ones.
+//   When one of these ends, it stops at once. Its decoder then waits on a full pipe, and is ended
+//   after PICTURE_PLAY_KEPT, or as soon as another GIF needs its place.
+// - A process for each (picturehost, Mode.Play) sends picture after picture. Here are the one on
+//   screen, as the texture of the still picture, and the next one.
+// - One clock for all of them (State_playPictures): the window draws at most once in a beat because
+//   of GIFs, however many play, and while it shows video they change with the video's own frames.
+//   Where drawing takes much of the processor, the beat is longer (State_notePictureDrawn).
+// - All of them together get PICTURE_PLAY_PROCESSOR of one processor core. The ones that need
+//   little keep their speed, and the others share what is left and play slower. Pictures that come
+//   late are not caught up.
+// - One that flashes stops before its fourth flash within a second (picture_flash.odin).
+// - The user has the last word: a click stops one or lets it play (State_togglePicture), whatever
+//   the setting says, and also one that flashes, until it goes from memory. The setting is
+//   picture_play_animations, and without it the desktop's own (client/motion).
+
+import "../common"
+import "core:slice"
+import "core:time"
+import "picture"
+import "picturehost"
+
+PICTURES_PLAYING_MAX :: picturehost.PLAY_SLOTS
+PICTURE_PLAY_BEAT :: picture.ANIMATION_BEAT_MS * time.Millisecond
+// How long a decoder whose GIF has stopped waits for it to go on.
+PICTURE_PLAY_KEPT :: 10 * time.Second
+// Of a processor core, for all GIFs together. Their decoders also have a low priority.
+PICTURE_PLAY_PROCESSOR :: 0.5
+
+// Where the window has no graphics card, each frame of it takes 15 to 25 ms of the processor. Above
+// the first number GIFs take the longer beat, and below the second they take it no more.
+PICTURE_PLAY_SLOW_BEAT :: 100 * time.Millisecond
+PICTURE_DRAWING_SLOW :: 8 * time.Millisecond
+PICTURE_DRAWING_FAST :: 5 * time.Millisecond
+// Frames that the mean goes over.
+PICTURE_DRAWING_SAMPLES :: 20
+
+// What keeps a GIF from playing by itself, whatever the setting says.
+PictureStill :: enum u8 {
+	None,
+	Flashes, // the user can still play it
+	Broken, // its decoder failed: not tried again
+}
+
+// What the user said about one GIF.
+PictureChoice :: enum u8 {
+	None,
+	Play,
+	Pause,
+}
+
+PicturePlayer :: struct {
+	id:       picturehost.JobID,
+	next:     []u8, // the picture after the one on screen, once it is here (owned)
+	nextTime: time.Duration, // how long next is to be shown
+	due:      time.Tick, // when next may be shown
+	// How long the picture on screen is to be shown, and the processor time that one takes, a mean.
+	shownFor: time.Duration,
+	cost:     time.Duration,
+	pictures: int, // that have come
+	paused:   bool,
+	pausedAt: time.Tick,
+	flashes:  PictureFlashes,
+	flashing: f32, // what flashed too often at its last picture, in square points
+}
+
+// How much of the processor a frame of the window takes (State_notePictureDrawn).
+PictureDrawing :: struct {
+	// The client's processor time after the last frame, and when that was.
+	before:  Maybe(time.Duration),
+	at:      time.Tick,
+	mean:    time.Duration,
+	samples: int,
+	slow:    bool,
+}
+
+// ── What plays ───────────────────────────────────────────────────
+
+State_picturesPlay :: proc(state: ^State) -> bool {
+	return Config_picturesPlay(state.config, state.pictures.motionReduced)
+}
+
+// Whether the GIF is to move when there is a place for it.
+State_pictureWantsToPlay :: proc(state: ^State, load: PictureLoad) -> bool {
+	if !load.animated || load.surface.handle == nil || load.still == .Broken {
+		return false
+	}
+	switch load.choice {
+	case .Play:
+		return true
+	case .Pause:
+		return false
+	case .None:
+	}
+	return(
+		load.still == .None &&
+		State_picturesPlay(state) &&
+		!State_pictureSenderHasStruck(state, load.ref) \
+	)
+}
+
+// Stops a GIF, or lets it play. For the user.
+State_togglePicture :: proc(state: ^State, ref: AttachmentFileRef) {
+	load := State_picture(state, ref)
+	if load == nil || !load.animated || load.still == .Broken {
+		return
+	}
+	// What its label says.
+	load.choice = State_pictureMotion(state, load^) == .Plays ? .Pause : .Play
+	// One that waits for a place gets it.
+	state.pictures.clicks += 1
+	load.clicked = state.pictures.clicks
+	if load.still == .Flashes {
+		load.mayFlash = true // its label says that it does
+	}
+	state.pictures.news = true
+}
+
+// Chooses what plays, from what the last frame drew; for every turn of the UI loop, after its
+// frame. active says whether the user sees the chat and works in its window.
+State_updatePlayingPictures :: proc(state: ^State, active: bool, now: time.Tick) {
+	pictures := &state.pictures
+	chosen: [PICTURES_PLAYING_MAX]AttachmentFileRef
+	count := 0
+	for count < len(chosen) {
+		// The one the user clicked last, and without one the lowest.
+		best: ^PictureLoad
+		for ref in pictures.halfInView {
+			load := State_picture(state, ref)
+			if load != nil &&
+			   !slice.contains(chosen[:count], ref) &&
+			   State_pictureWantsToPlay(state, load^) &&
+			   (best == nil || load.clicked > best.clicked) {
+				best = load
+			}
+		}
+		if best == nil {
+			break
+		}
+		chosen[count] = best.ref
+		count += 1
+	}
+	for &load in pictures.loads {
+		plays := slice.contains(chosen[:count], load.ref)
+		if plays != load.plays {
+			load.plays = plays
+			pictures.news = true // its label changes
+		}
+		player := load.player
+		switch {
+		case player == nil:
+		case plays && active:
+			if player.paused {
+				player.paused = false
+				player.due = now
+			}
+		case !player.paused:
+			player.paused = true
+			player.pausedAt = now
+		case time.tick_diff(player.pausedAt, now) >= PICTURE_PLAY_KEPT:
+			picturesEndPlayer(pictures, &load)
+		}
+	}
+	if active {
+		for ref in chosen[:count] {
+			State_startPlayer(state, State_picture(state, ref))
+		}
+	}
+}
+
+@(private = "file")
+State_startPlayer :: proc(state: ^State, load: ^PictureLoad) {
+	pictures := &state.pictures
+	if load.player != nil ||
+	   load.status != .Loaded ||
+	   State_pictureStatusNow(state) != .Ready ||
+	   // It is being decoded for another display scale, or a player that was ended has not let go
+	   // of the file yet.
+	   picturesJobOf(pictures, load.ref) != nil {
+		return
+	}
+	running := 0
+	longest: ^PictureLoad
+	for &other in pictures.loads {
+		if other.player == nil {
+			continue
+		}
+		running += 1
+		if other.player.paused &&
+		   (longest == nil ||
+				   time.tick_diff(other.player.pausedAt, longest.player.pausedAt) > 0) {
+			longest = &other
+		}
+	}
+	if running >= PICTURES_PLAYING_MAX {
+		if longest == nil {
+			return // not while at most that many are chosen
+		}
+		picturesEndPlayer(pictures, longest)
+	}
+	job := picturehost.Job {
+		mode      = .Play,
+		file      = load.data,
+		boxWidth  = load.decodedFor.width,
+		boxHeight = load.decodedFor.height,
+	}
+	load.player = new(PicturePlayer)
+	load.player.id = pictures.decoder.submit(pictures.decoder.data, job)
+	append(
+		&pictures.jobs,
+		PictureJob{id = load.player.id, ref = load.ref, box = load.decodedFor, plays = true},
+	)
+}
+
+// Ends its decoder and frees what it sent. The GIF keeps the picture that is on screen.
+picturesEndPlayer :: proc(pictures: ^Pictures, load: ^PictureLoad) {
+	if load.player == nil {
+		return
+	}
+	pictures.decoder.cancel(pictures.decoder.data, load.player.id)
+	common.wipeAndDeleteBytes(&load.player.next)
+	free(load.player)
+	load.player = nil
+}
+
+// ── Its pictures ─────────────────────────────────────────────────
+
+// Takes what the decoder of a GIF sent, and its pixels with it. Returns whether the view shows
+// something else now.
+State_playerAnswered :: proc(
+	state: ^State,
+	load: ^PictureLoad,
+	result: ^picturehost.Result,
+	now: time.Tick,
+) -> bool {
+	pictures := &state.pictures
+	player := load.player
+	#partial switch result.outcome {
+	case .Shown:
+		// The host has checked all of this, but nothing else stands between a decoder in
+		// someone's hands and the graphics driver.
+		if result.width != load.surface.width ||
+		   result.height != load.surface.height ||
+		   len(result.pixels) != result.width * result.height * 4 ||
+		   result.delayMS < picture.ANIMATION_BEAT_MS ||
+		   player.next != nil {
+			State_pictureCannotPlay(state, load)
+			return true
+		}
+		player.next = result.pixels
+		result.pixels = nil
+		player.nextTime = time.Duration(result.delayMS) * time.Millisecond
+		if player.pictures == 0 {
+			player.due = now
+			player.cost = result.processor
+		} else {
+			player.cost += (result.processor - player.cost) / 4
+		}
+		player.pictures += 1
+		return false
+	case .Cancelled, .Unavailable:
+		// Nothing about the GIF.
+		picturesEndPlayer(pictures, load)
+		return false
+	case .Crashed:
+		// Not for .TimedOut: a player goes after everything else, so on a busy computer that is
+		// nobody's fault. One that worked all that time has crashed: the kernel ended it.
+		State_pictureStrike(state, load^)
+	}
+	State_pictureCannotPlay(state, load)
+	return true
+}
+
+@(private = "file")
+State_pictureCannotPlay :: proc(state: ^State, load: ^PictureLoad) {
+	load.still = .Broken
+	load.plays = false
+	picturesEndPlayer(&state.pictures, load)
+}
+
+// Shows the pictures that are due, and asks for the ones after them. drawing says that the window
+// draws a frame now whatever this returns, and withVideo that video is on screen, whose frames GIFs
+// wait for. Returns whether there is something new to draw.
+State_playPictures :: proc(
+	state: ^State,
+	drawing: bool,
+	withVideo: bool,
+	now: time.Tick,
+) -> (
+	changed: bool,
+) {
+	pictures := &state.pictures
+	if !drawing && State_picturesPlayWait(state, withVideo, now) != 0 {
+		return false
+	}
+	for &load in pictures.loads {
+		player := load.player
+		if player == nil || player.paused || player.next == nil ||
+		   time.tick_diff(player.due, now) < 0 {
+			continue
+		}
+		changed = true
+		pixels := player.next
+		surface := load.surface
+		if !load.mayFlash && State_picturesWouldFlash(state, &load, now) {
+			load.still = .Flashes
+			load.choice = .None
+			load.plays = false
+			picturesEndPlayer(pictures, &load)
+			continue
+		}
+		if !pictures.surfaces.update(
+			pictures.surfaces.data,
+			surface.handle,
+			pixels,
+			surface.width,
+			surface.height,
+		) {
+			State_pictureCannotPlay(state, &load)
+			continue
+		}
+		common.wipeAndDeleteBytes(&player.next)
+		player.shownFor = player.nextTime
+		// From when it was due, so that the beat does not slow it down; from now when it is late.
+		shown := time.tick_diff(player.due, now) < PICTURE_PLAY_BEAT ? player.due : now
+		player.due = time.tick_add(shown, State_picturePlayPeriod(state, player))
+		pictures.decoder.next(pictures.decoder.data, player.id)
+	}
+	if changed {
+		pictures.playedAt = now
+	}
+	return
+}
+
+// Whether all GIFs together would flash too much with this one's next picture.
+@(private = "file")
+State_picturesWouldFlash :: proc(state: ^State, load: ^PictureLoad, now: time.Tick) -> bool {
+	player := load.player
+	surface := load.surface
+	share := PictureFlashes_add(
+		&player.flashes,
+		player.next,
+		surface.width,
+		surface.height,
+		now,
+	)
+	player.flashing = share * State_pictureArea(state, load^)
+	if player.flashing == 0 {
+		return false
+	}
+	all: f32
+	for other in state.pictures.loads {
+		if other.player != nil && !other.player.paused {
+			all += other.player.flashing
+		}
+	}
+	return all >= PICTURE_FLASH_AREA
+}
+
+// How long until State_playPictures has something to show when nothing else makes the window
+// draw: 0 when it has, -1 when nothing plays, or its next picture is not here yet.
+State_picturesPlayWait :: proc(state: ^State, withVideo: bool, now: time.Tick) -> time.Duration {
+	pictures := &state.pictures
+	beat := pictures.drawing.slow ? PICTURE_PLAY_SLOW_BEAT : PICTURE_PLAY_BEAT
+	beatLeft := time.tick_diff(now, time.tick_add(pictures.playedAt, beat))
+	wait := time.Duration(-1)
+	for load in pictures.loads {
+		player := load.player
+		if player == nil || player.paused || player.next == nil {
+			continue
+		}
+		left := time.tick_diff(now, player.due)
+		if withVideo {
+			left += PICTURE_PLAY_BEAT
+		}
+		left = max(left, beatLeft, 0)
+		if wait < 0 || left < wait {
+			wait = left
+		}
+	}
+	return wait
+}
+
+// How long until a decoder that waits is ended, or -1.
+State_picturesKeptWait :: proc(state: ^State, now: time.Tick) -> time.Duration {
+	wait := time.Duration(-1)
+	for load in state.pictures.loads {
+		if load.player == nil || !load.player.paused {
+			continue
+		}
+		left := max(PICTURE_PLAY_KEPT - time.tick_diff(load.player.pausedAt, now), 0)
+		if wait < 0 || left < wait {
+			wait = left
+		}
+	}
+	return wait
+}
+
+// What the picture takes on screen, in square points.
+@(private = "file")
+State_pictureArea :: proc(state: ^State, load: PictureLoad) -> f32 {
+	file, ok := State_attachmentFile(state, load.ref)
+	if !ok {
+		return 0
+	}
+	spaceWidth, spaceHeight := pictureSpace(file^)
+	width, height := pictureFitSpace(
+		load.surface.realWidth,
+		load.surface.realHeight,
+		spaceWidth,
+		spaceHeight,
+	)
+	return width * height
+}
+
+// ── The processor ────────────────────────────────────────────────
+
+// How long the picture on screen stays so that all GIFs that play keep within their share.
+@(private = "file")
+State_picturePlayPeriod :: proc(state: ^State, player: ^PicturePlayer) -> time.Duration {
+	costs, times: [PICTURES_PLAYING_MAX]time.Duration
+	count, own := 0, 0
+	for load in state.pictures.loads {
+		if load.player == nil || load.player.paused || count == len(costs) {
+			continue
+		}
+		if load.player == player {
+			own = count
+		}
+		costs[count] = load.player.cost
+		times[count] = load.player.shownFor
+		count += 1
+	}
+	return picturePlayPeriod(costs[:count], times[:count], own)
+}
+
+// The same for the GIF at index, by what a picture of each costs and how long each is to be shown.
+// The ones that need less than their part leave the rest to the others.
+picturePlayPeriod :: proc(costs, times: []time.Duration, index: int) -> time.Duration {
+	left, others := PICTURE_PLAY_PROCESSOR, len(costs)
+	served: [PICTURES_PLAYING_MAX]bool
+	for changed := true; changed && others > 0; {
+		changed = false
+		part := left / f64(others)
+		for cost, other in costs {
+			if served[other] || f64(cost) > part * f64(times[other]) {
+				continue
+			}
+			served[other] = true
+			changed = true
+			// A picture of no time at all does not come (picture.Frame_isValid).
+			left -= f64(cost) / f64(max(times[other], 1))
+			others -= 1
+		}
+	}
+	if served[index] {
+		return times[index]
+	}
+	return time.Duration(f64(costs[index]) * f64(others) / left)
+}
+
+// After a frame of the window while a GIF plays. forGIFs says that nothing else asked for it, and
+// processor is what the client has used since it started, 0 where that is not known. The clock does
+// not tell a computer without a graphics card, because other threads draw there, nor does the
+// renderer's name. Nothing is learned in a call, whose own work would count.
+State_notePictureDrawn :: proc(
+	state: ^State,
+	forGIFs: bool,
+	processor: time.Duration,
+	inCall: bool,
+	now: time.Tick,
+) {
+	drawing := &state.pictures.drawing
+	before, known := drawing.before.?
+	recent := time.tick_diff(drawing.at, now) < time.Second
+	drawing.before = processor
+	drawing.at = now
+	if processor == 0 || inCall {
+		drawing.before = nil
+		return
+	}
+	if !known || !recent || !forGIFs {
+		return
+	}
+	took := processor - before
+	drawing.samples = min(drawing.samples + 1, PICTURE_DRAWING_SAMPLES)
+	drawing.mean += (took - drawing.mean) / time.Duration(drawing.samples)
+	if drawing.samples == PICTURE_DRAWING_SAMPLES {
+		drawing.slow =
+			drawing.mean > (drawing.slow ? PICTURE_DRAWING_FAST : PICTURE_DRAWING_SLOW)
+	}
+}

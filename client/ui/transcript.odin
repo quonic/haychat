@@ -29,8 +29,8 @@ TranscriptResult :: struct {
 	// The transcript's selected text when the right press came, in the temp allocator, or ""
 	// when nothing in this transcript is selected.
 	selectionText: string,
-	// A card's button was clicked: the card unit's key and the action's index, or
-	// TRANSCRIPT_PICTURE_BUTTON.
+	// A card's button was clicked: the card unit's key and the action's index,
+	// TRANSCRIPT_PICTURE_BUTTON or TRANSCRIPT_PICTURE_CLICK.
 	cardClicked:   bool,
 	cardKey:       u64,
 	cardAction:    int,
@@ -47,6 +47,9 @@ TranscriptResult :: struct {
 	// The keys of the pictures in view or within the transcript's height of it, in the temp
 	// allocator.
 	nearPictures:  []u64,
+	// The same for the pictures of which half is in view, or that fill half of the view, the
+	// lowest first.
+	seenPictures:  []u64,
 }
 
 // Where a marker of size markerSize goes after text: on its last line after a gap when it fits
@@ -253,6 +256,7 @@ transcript :: proc(
 	// Cards go first: their buttons take a press before the transcript's selection does.
 	overCard := false
 	nearPictures := make([dynamic]u64, context.temp_allocator)
+	seenPictures := make([dynamic]u64, context.temp_allocator)
 	for unit, index in units {
 		if unit.card == nil {
 			continue
@@ -270,6 +274,13 @@ transcript :: proc(
 			result.trackedShown = true
 			result.trackedRect = cardRect
 		}
+		if unit.card.picture != nil {
+			plate := transcriptPictureLayout(ctx, unit.card.picture, wrapW).plate
+			seen := intersect({origin.x, top, plate.w, plate.h}, clip).h
+			if seen >= min(plate.h, clip.h) / 2 {
+				inject_at(&seenPictures, 0, unit.key)
+			}
+		}
 		overCard ||= mouseOver(ctx, cardRect)
 		if action := transcriptDrawCard(ctx, unit.card, cardRect); action >= 0 {
 			result.cardClicked = true
@@ -279,6 +290,7 @@ transcript :: proc(
 	}
 
 	result.nearPictures = nearPictures[:]
+	result.seenPictures = seenPictures[:]
 
 	// Markers go before the selection too: a press on one opens what it stands for.
 	overMarker := false

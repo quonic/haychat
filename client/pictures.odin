@@ -80,9 +80,17 @@ PictureLoad :: struct {
 	// Decoded (picture_show.odin). It goes with the file.
 	surface:    PictureSurface,
 	decodedFor: PictureBox, // what surface was asked for; {} without one
-	animated:   bool,
 	// It arrived and cannot be shown. There is no point in asking again.
 	unreadable: bool,
+	// A GIF with more than one picture (picture_play.odin): what the user said, why it stands
+	// still, whether it may flash, whether it is one of those that play, and what plays it.
+	animated:   bool,
+	choice:     PictureChoice,
+	clicked:    u64, // Pictures.clicks when they said it last
+	still:      PictureStill,
+	mayFlash:   bool,
+	plays:      bool,
+	player:     ^PicturePlayer,
 }
 
 @(private = "file")
@@ -104,6 +112,11 @@ Pictures :: struct {
 	decoder:         PictureDecoder, // the host, or a test
 	surfaces:        PictureSurfaces,
 	drawn:           [dynamic]AttachmentFileRef, // by the last frame, in view or near it
+	halfInView:      [dynamic]AttachmentFileRef, // at least half of each, the lowest first
+	motionReduced:   bool, // the desktop's setting (client/motion)
+	clicks:          u64, // on GIFs
+	playedAt:        time.Tick, // when a GIF last changed on screen
+	drawing:         PictureDrawing,
 	jobs:            [dynamic]PictureJob,
 	scale:           f32, // of the display, for PictureBox; 0 is 1
 	strikes:         [dynamic]PictureStrike,
@@ -130,6 +143,7 @@ Pictures_deinit :: proc(pictures: ^Pictures) {
 	delete(pictures.loads)
 	delete(pictures.view)
 	delete(pictures.drawn)
+	delete(pictures.halfInView)
 	delete(pictures.strikes)
 	pictures^ = {}
 }
@@ -304,7 +318,7 @@ State_pollPictures :: proc(state: ^State, now: time.Tick) -> bool {
 		pictures.knownStatus = State_pictureStatusNow(state)
 		changed = true
 	}
-	if State_takeDecodedPictures(state) {
+	if State_takeDecodedPictures(state, now) {
 		changed = true
 	}
 	State_decodePictures(state, now)

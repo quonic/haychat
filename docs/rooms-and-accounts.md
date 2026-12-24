@@ -862,7 +862,7 @@ newest message.
   them.
 - Roles do not rank accounts, so kick, ban and rename cannot be delegated. Room permissions
   only allow, never deny: a room cannot take something from a role another grant gives.
-- Only pictures are shown, on Linux only so far, and GIFs do not play yet. There is no download
+- Only pictures are shown, on Linux only so far. There is no download
   cache on the disk: each **Save…** downloads again unless the picture is still in memory. A
   direct message with files is not queued while the other person's key is being fetched; it
   stays in the draft. The server is not a backup of its files: a file whose row the server keeps

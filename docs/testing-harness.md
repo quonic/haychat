@@ -2172,12 +2172,15 @@ never finds what was typed.
 stdout carries one JSON line per command and a final summary; diagnostics go to stderr.
 
 ```json
-{"ok":true,"cmd":"wait-text","line":2,"text":"# general","waitedMS":42}
-{"ok":true,"cmd":"click","line":3,"text":"# general","x":184.0,"y":107.0}
-{"ok":true,"cmd":"screenshot","line":4,"file":"shots/01.bmp"}
-{"ok":false,"cmd":"assert-text","line":5,"text":"bye","error":"the text is not drawn in the current frame"}
+{"ok":true,"cmd":"wait-text","line":2,"text":"# general","waitedMS":42,"frame":57}
+{"ok":true,"cmd":"click","line":3,"text":"# general","x":184.0,"y":107.0,"frame":57}
+{"ok":true,"cmd":"screenshot","line":4,"file":"shots/01.bmp","frame":61}
+{"ok":false,"cmd":"assert-text","line":5,"text":"bye","error":"the text is not drawn in the current frame","frame":61}
 {"event":"ui_script_done","failed":1,"skipped":1}
 ```
+
+`frame` counts the frames the window has drawn. The window draws only when something changes, so the
+difference over a `wait` tells whether something keeps it busy.
 
 The script stops at the first failed command; the commands after it count as `skipped`. A
 bad line prints `{"ok":false,"cmd":"parse","line":N,"error":"..."}` before anything runs.
@@ -2382,12 +2385,16 @@ from alice's screenshots, so it also knows that the picture is the right way up 
   it with Alt+Up, opens its menu with Shift+F10 and shows it with Return. The message above it must
   be in the same place before and after.
 - With **Settings → General → Load pictures automatically** off, pictures in bob's own room wait as
-  well, and she shows one with its button. With it on again the others come by themselves: a file
-  that is cut off says "This picture could not be shown", and a GIF has its label.
-- bob sends another while she looks. She removes one from its menu as an admin, and bob deletes
-  another's message: both go from the window.
+  well, and she shows one with its button. With it on again the others come by themselves, and a
+  file that is cut off says "This picture could not be shown".
+- A GIF of three colours plays: screenshots 0.4 s apart have more than one of them. While a menu is
+  open and after a click on the GIF it keeps one colour, and the window draws at most 3 frames in
+  1.2 s (`frame`; the text box's caret needs those). Its menu lets it go on. With **Settings →
+  General → Play GIFs** off, one that bob sends stands until the setting is on again.
+- She removes a picture from its menu as an admin, and bob deletes another's message: both go from
+  the window.
 
-Its screenshots are `pictures-01-…` to `pictures-10-…`, kept like those of the smoke test. A
+Its screenshots are `pictures-01-…` to `pictures-16-…`, kept like those of the smoke test. A
 script waits for what is drawn in a picture's place by widget (server, room or peer, message,
 file index from 0; `dm-…` in direct conversations):
 
@@ -2397,9 +2404,14 @@ file index from 0; `dm-…` in direct conversations):
 | `room-file-picture-loading` | it loads, or waits for the connection |
 | `room-file-picture-failed` | there is a reason instead of a picture |
 | `room-file-picture-waiting`, with the button `room-file-picture-show` | it waits for **Show picture** |
+| `room-file-picture-pause` | beside `room-file-picture`: a GIF that plays, and a click on it stops it |
+| `room-file-picture-play` | beside `room-file-picture`: a GIF that stands, and a click lets it play |
 
-`settings-pictures-load` is the switch in Settings → General. The menu entries are **Show
-picture**, **Always load pictures here** and **Stop loading pictures here**.
+**Play GIF** is drawn whenever a GIF stands, **Pause GIF** only while the pointer or the keyboard is
+on it. A script's window counts as the active one, and does not ask the desktop about less motion.
+`settings-pictures-load` and `settings-pictures-play` are the switches in Settings → General. The
+menu entries are **Show picture**, **Pause GIF** or **Play GIF**, **Always load pictures here** and
+**Stop loading pictures here**. The headless client shows a GIF's first picture and plays none.
 
 ## Voice Engine Loopback
 

@@ -421,6 +421,85 @@ testPlaysGIFs :: proc(t: ^testing.T) {
 	}
 }
 
+// What the client gets of a GIF: every picture with its time, round after round, and never one that
+// is shorter than its beat, whatever the file asks for.
+@(test)
+testPlaysGIFsForTheClient :: proc(t: ^testing.T) {
+	arena: TestArena
+	TestArena_begin(t, &arena)
+	defer TestArena_end(&arena)
+	context.allocator = virtual.arena_allocator(&arena.arena)
+	original: []u8 = #load("testdata/gif-keep.gif")
+	expected: []u8 = #load("testdata/gif-keep.rgba")
+	bytes := TEST_WIDTH * TEST_HEIGHT * 4
+	SHORT :: 0xffff // for each picture's time in this test: leave it as it is
+	for test in ([?]struct {
+			hundredths: int, // every picture's time in the file
+			pictures:   []int, // the ones that are sent, of the file's four
+			delays:     []int,
+		} {
+			{SHORT, {0, 1, 2, 3}, {40, 70, 100, 200}},
+			// Two at a time: only the later one is seen.
+			{2, {1, 3}, {40, 40}},
+			{3, {1, 3}, {60, 60}},
+			// Nothing, and less than browsers take, are a tenth of a second.
+			{0, {0, 1, 2, 3}, {100, 100, 100, 100}},
+			{1, {0, 1, 2, 3}, {100, 100, 100, 100}},
+			// More than the answer can say.
+			{0xfffe, {0, 1, 2, 3}, {65535, 65535, 65535, 65535}},
+		}) {
+		file := slice.clone(original)
+		for offset in 0 ..< len(file) - 8 {
+			isControl := file[offset] == 0x21 && file[offset + 1] == 0xf9
+			if isControl && file[offset + 2] == 4 && test.hundredths != SHORT {
+				file[offset + 4] = u8(test.hundredths)
+				file[offset + 5] = u8(test.hundredths >> 8)
+			}
+		}
+		player: GIFPlayer
+		answer := GIFPlayer_open(&player, file, 100, 100)
+		testing.expectf(
+			t,
+			answer.result == .Shown && answer.animated && answer.width == TEST_WIDTH,
+			"%v",
+			answer,
+		)
+		for index in 0 ..< len(test.pictures) * 3 {
+			which := index % len(test.pictures)
+			name := fmt.tprintf("%d hundredths, picture %d", test.hundredths, index)
+			delayMS, ok := GIFPlayer_next(&player)
+			testing.expectf(t, ok && delayMS == test.delays[which], "%s: %d ms", name, delayMS)
+			valid := picture.Frame_isValid({u16le(delayMS)})
+			testing.expectf(t, valid, "%s: the client would refuse %d ms", name, delayMS)
+			seen := expected[test.pictures[which] * bytes:][:bytes]
+			expectPixels(t, name, player.pixels, seen, 0)
+		}
+		GIFPlayer_close(&player)
+	}
+
+	// Smaller, as Mode.Show makes the first one.
+	player: GIFPlayer
+	answer := GIFPlayer_open(&player, original, 13, 13)
+	_, ok := GIFPlayer_next(&player)
+	still := decodeFile(&arena.webp, original, 13, 13)
+	testing.expect(t, ok && answer.width == still.width && answer.height == still.height)
+	expectPixels(t, "smaller", player.pixels, slice.to_bytes(still.pixels), 0)
+
+	// What cannot be played.
+	large := slice.clone(original)
+	large[6], large[7], large[8], large[9] = 0xd1, 0x07, 0xd0, 0x07 // 2001 x 2000
+	cutOff := original[:len(original) / 40]
+	png: []u8 = #load("testdata/png-rgb.png")
+	for test in ([?]struct {
+			file:   []u8,
+			result: picture.AnswerResult,
+		}{{large, .TooLarge}, {cutOff, .Failed}, {png, .Failed}, {original[:5], .Failed}}) {
+		refused: GIFPlayer
+		result := GIFPlayer_open(&refused, test.file, 100, 100).result
+		testing.expectf(t, result == test.result, "%d bytes: %v", len(test.file), result)
+	}
+}
+
 @(test)
 testShrinksByAveraging :: proc(t: ^testing.T) {
 	arena: TestArena

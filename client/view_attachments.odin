@@ -213,7 +213,8 @@ transcriptCard :: proc(
 	return result
 }
 
-// Answers a click on a card's button (ui.transcript's result): Show picture, Save… or Cancel.
+// Answers a click on a card's button (ui.transcript's result), Show picture, Save… or Cancel, or
+// on a GIF.
 viewTranscriptCardAction :: proc(
 	state: ^State,
 	ctx: ^ui.Context,
@@ -237,6 +238,11 @@ viewTranscriptCardAction :: proc(
 				continue
 			}
 			ref := AttachmentFileRef{serverID, kind, conversationID, messageID, index, 0}
+			if result.cardAction == ui.TRANSCRIPT_PICTURE_CLICK {
+				State_togglePicture(state, ref)
+				ui.requestFrame(ctx)
+				return
+			}
 			viewFileCardAction(
 				state,
 				ctx,

@@ -7,7 +7,12 @@ import SDL "vendor:sdl3"
 // transcript draws them (client/ui/transcript_picture.odin). UI thread only, between frames.
 
 pictureTextures :: proc(renderer: ^SDL.Renderer) -> PictureSurfaces {
-	return {data = renderer, create = pictureTextureCreate, destroy = pictureTextureDestroy}
+	return {
+		data = renderer,
+		create = pictureTextureCreate,
+		update = pictureTextureUpdate,
+		destroy = pictureTextureDestroy,
+	}
 }
 
 @(private = "file")
@@ -30,6 +35,17 @@ pictureTextureCreate :: proc(data: rawptr, pixels: []u8, width, height: int) -> 
 	// A narrow window draws it smaller than it was decoded for.
 	_ = SDL.SetTextureScaleMode(texture, .LINEAR)
 	return texture
+}
+
+// A playing GIF's next picture.
+@(private = "file")
+pictureTextureUpdate :: proc(
+	data: rawptr,
+	handle: rawptr,
+	pixels: []u8,
+	width, height: int,
+) -> bool {
+	return SDL.UpdateTexture((^SDL.Texture)(handle), nil, raw_data(pixels), c.int(width * 4))
 }
 
 @(private = "file")

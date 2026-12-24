@@ -4,6 +4,7 @@ package client
 // loads them is pictures.odin. All of this stays in config.json on this device:
 //
 // - picture_auto_load, the switch for everything.
+// - picture_play_animations: whether GIFs play by themselves (picture_play.odin).
 // - A server's picture_rooms: Public rooms of a server where anyone can sign up wait for the user
 //   (P24), but not the rooms in this list.
 // - A server's picture_people: direct conversations wait until the user has written to that person
@@ -45,6 +46,19 @@ Config_setPictureAutoLoad :: proc(config: ^Config, load: bool) {
 	config.picture_auto_load = nil
 	if !load {
 		config.picture_auto_load = false
+	}
+}
+
+// Whether GIFs play by themselves. Until the user has said so, the desktop does.
+Config_picturesPlay :: proc(config: Config, motionReduced: bool) -> bool {
+	return config.picture_play_animations.? or_else !motionReduced
+}
+
+// Only what differs from the desktop's own setting is stored.
+Config_setPicturesPlay :: proc(config: ^Config, play, motionReduced: bool) {
+	config.picture_play_animations = nil
+	if play == motionReduced {
+		config.picture_play_animations = play
 	}
 }
 
@@ -339,6 +353,13 @@ State_setPicturesLoadHere :: proc(
 State_setPictureAutoLoad :: proc(state: ^State, load: bool) {
 	if Config_pictureAutoLoad(state.config) != load {
 		Config_setPictureAutoLoad(&state.config, load)
+		State_saveConfig(state)
+	}
+}
+
+State_setPicturesPlay :: proc(state: ^State, play: bool) {
+	if State_picturesPlay(state) != play {
+		Config_setPicturesPlay(&state.config, play, state.pictures.motionReduced)
 		State_saveConfig(state)
 	}
 }
