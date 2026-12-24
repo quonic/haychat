@@ -158,7 +158,9 @@ HCV_EXPORT int32_t hcv_encoder_set_bitrate(HcvEncoder *encoder, int32_t targetKb
  *
  * A frame larger than HCV_MAX_FRAME_BYTES is encoded again as a coarser keyframe, up to
  * HCV_MAX_ENCODES_PER_FRAME encodes in all, and the frames after it get finer step by step, over
- * two seconds or more. When the last one is still too large it is put out as it is. */
+ * two seconds or more. When the last one is still too large it is put out as it is.
+ *
+ * The picture is only read: what is changed for libvpx's sake is changed in a copy. */
 HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image, int64_t pts,
 	int32_t forceKeyframe, HcvEncodedFrameCallback callback, void *userdata);
 /* For tests: the encoder's own copy of the frame it put out last, which is what later frames are
@@ -167,6 +169,9 @@ HCV_EXPORT int32_t hcv_encoder_encode(HcvEncoder *encoder, const HcvImage *image
  * leaves its copy unfinished. Valid until the next call on this encoder. The client does not load
  * this one. */
 HCV_EXPORT int32_t hcv_encoder_last_picture(HcvEncoder *encoder, HcvImage *out);
+/* For tests: in how many blocks of 64x64 pixels the last picture went to libvpx with one pixel
+ * changed by one level, so that it looks for motion there (showStaleBlocks in haychat_video.c). */
+HCV_EXPORT int32_t hcv_encoder_blocks_changed(const HcvEncoder *encoder);
 /* The last error's text; valid until the next call on this encoder. */
 HCV_EXPORT const char *hcv_encoder_error(const HcvEncoder *encoder);
 HCV_EXPORT void hcv_encoder_destroy(HcvEncoder *encoder);
