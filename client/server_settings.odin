@@ -359,6 +359,14 @@ State_applyServerSettings :: proc(state: ^State) -> bool {
 	return true
 }
 
+// The button beside the name that the server has: asks it for the name that is set here.
+State_serverSettingsUseName :: proc(state: ^State) {
+	form := &state.serverSettings
+	if form.open && State_useDisplayNameOnServer(state, form.serverID) {
+		ServerSettingsForm_setMessages(form, "", "Reconnecting to this server…")
+	}
+}
+
 // Forget key: the first call arms it, the second clears the pinned key and reconnects this
 // server, which then pins whatever key it presents (trust on first use, as for a new
 // server). Use it when the server was reinstalled on purpose; a key that changed unexpectedly
@@ -441,6 +449,10 @@ ServerSettingsView :: struct {
 	// shows lockedName, the name the server keeps, instead of the field.
 	nameLocked:       bool,
 	lockedName:       string,
+	// The server has the account under another name than the one this client would sign in with
+	// ("" otherwise): a note says so, and useNameLabel asks for the rename.
+	otherNameNote:    string,
+	useNameLabel:     string,
 	// Users for the Voice section: those in voice first, then the server's directory order
 	// (online first, then by name), then users with a stored setting who are not in the
 	// directory (the server is not connected yet).
@@ -591,6 +603,14 @@ buildServerSettingsView :: proc(
 		connection := &state.serverConnections[index]
 		view.nameLocked = connection.nicknameLocked
 		view.lockedName = connection.nickname
+	}
+	if onServer, here, differs := State_displayNameOnServer(state, server^); differs {
+		view.otherNameNote = fmt.aprintf(
+			"This server has you as %s.",
+			common.quoteName(onServer),
+			allocator = allocator,
+		)
+		view.useNameLabel = fmt.aprintf("Use %s", common.quoteName(here), allocator = allocator)
 	}
 	view.admin = buildAdminSectionView(state, form.serverID, allocator)
 	view.voiceUsers = buildServerVoiceUserRows(state, form.serverID, allocator)

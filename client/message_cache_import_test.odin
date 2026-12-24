@@ -596,9 +596,8 @@ testMessageCacheImportChecksDirectMessages :: proc(t: ^testing.T) {
 	importTestExport(bob, path)
 	importTestForget(bob, test.root)
 	pinned, _ := KeyStore_pin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
-	pin := pinned^
-	other := pin
-	other.identityPublicKey = otherKey
+	pin, other := KeyPin_clone(pinned^), KeyPin_clone(pinned^)
+	other.known.accountKey = otherKey
 	KeyStore_setPin(&bob.e2ee[0].store, other)
 	importTestAdd(t, bob, path, {refused = 3})
 	testing.expect_value(
@@ -876,7 +875,7 @@ testMessageCacheImportLeavesOut :: proc(t: ^testing.T) {
 	importTestAdd(t, bob, path, leftOut(.NoServer))
 	bob.config.servers[0].pinned_server_public_key = serverKey
 	// Nobody knows alice, and her key does not come in time.
-	clear(&bob.e2ee[0].store.pins)
+	testRemovePin(&bob.e2ee[0].store, DM_E2EE_TEST_ALICE)
 	importTestAdd(t, bob, path, {refused = 2})
 	// It does, a little later.
 	bob.keyBackup.addPatience = 0

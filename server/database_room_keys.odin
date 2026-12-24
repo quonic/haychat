@@ -110,7 +110,8 @@ DATABASE_FETCH_ROOM_KEYS_SQL ::
 	"SELECT a.ok::text, e.id::text, e.epoch::text, e.sender_user_id::text, " +
 	"encode(e.chain_id, 'hex'), encode(e.envelope, 'hex'), " +
 	"COALESCE(e.forwarder_user_id, 0)::text, encode(w.wrap, 'hex'), w.position::text, " +
-	"encode(e.wrap_hashes, 'hex') FROM allowed a " +
+	"encode(e.wrap_hashes, 'hex'), " +
+	"COALESCE((SELECT max(id) FROM room_key_envelopes), 0)::text FROM allowed a " +
 	"LEFT JOIN LATERAL (SELECT id, epoch, sender_user_id, chain_id, envelope, " +
 	"forwarder_user_id, wrap_hashes FROM room_key_envelopes WHERE a.ok AND room_id = $2::bigint " +
 	"AND epoch >= $3::bigint AND id > $4::bigint AND $1::bigint = ANY (recipient_user_ids) " +
@@ -382,6 +383,9 @@ databaseExecuteFetchRoomKeys :: proc(
 		return databaseSuccess(answer)
 	}
 	answer.envelopes = make([dynamic]common.RoomKeyEnvelope, 0, limit)
+	// Protocol 53: the newest envelope there is, in any room. Never below what was asked after,
+	// although a truncated member log can delete the newest ones.
+	answer.upTo = max(databaseGetIntOrZero(result, 0, 10), request.afterId)
 	envelopes := 0
 	lastID := 0
 	for row in 0 ..< pg.n_tuples(result) {
@@ -394,12 +398,14 @@ databaseExecuteFetchRoomKeys :: proc(
 		idOK, epochOK, senderOK, forwarderOK: bool
 		envelope.id, idOK = databaseGetInt(result, row, 1)
 		// The page counts envelopes, so all of one's rows are in the same page.
+		previousID := lastID
 		if envelopes == 0 || envelope.id != lastID {
 			envelopes += 1
 			lastID = envelope.id
 		}
 		if envelopes > limit {
 			answer.hasMore = true
+			answer.upTo = previousID
 			break
 		}
 		envelope.epoch, epochOK = databaseGetInt(result, row, 2)

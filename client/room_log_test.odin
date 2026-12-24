@@ -608,7 +608,7 @@ testRoomLogDetectsForksRollbacksAndKeySwaps :: proc(t: ^testing.T) {
 		swapped.identityPublicKey = otherKey
 		KeyStore_setPin(
 			&carol.e2ee[0].store,
-			KeyPin{userID = ROOM_LOG_TEST_ALICE, identityPublicKey = otherKey},
+			KeyPin_init(ROOM_LOG_TEST_ALICE, otherKey),
 		)
 		roomLogTestListRoom(&carol, 1, true)
 		roomLogTestDeliver(&carol, 0, 1, create)

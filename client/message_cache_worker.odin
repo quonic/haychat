@@ -69,6 +69,8 @@ MessageCacheEventKind :: enum u8 {
 	Usage,
 	Stats,
 	KeyStoreFailed, // reason
+	// The key store of key.serverKey is on the disk with the sign-in number signInNumber.
+	SignInStored,
 }
 
 MessageCacheReport :: struct {
@@ -96,13 +98,14 @@ MessageCacheStats :: struct {
 }
 
 MessageCacheEvent :: struct {
-	kind:   MessageCacheEventKind,
-	key:    MessageCacheKey,
-	damage: MessageCacheDamage,
-	report: MessageCacheReport,
-	usage:  []MessageCacheUsage, // Owned
-	stats:  MessageCacheStats,
-	reason: string, // Not owned
+	kind:         MessageCacheEventKind,
+	key:          MessageCacheKey,
+	damage:       MessageCacheDamage,
+	report:       MessageCacheReport,
+	usage:        []MessageCacheUsage, // Owned
+	stats:        MessageCacheStats,
+	reason:       string, // Not owned
+	signInNumber: u64,
 }
 
 MessageCacheEvent_deinit :: proc(event: ^MessageCacheEvent) {
@@ -115,8 +118,10 @@ MessageCacheEvent_deinit :: proc(event: ^MessageCacheEvent) {
 
 @(private = "file")
 KeyStoreWrite :: struct {
-	path: string, // Owned
-	data: []u8, // Owned; it holds chain keys
+	path:         string, // Owned
+	data:         []u8, // Owned; it holds chain keys
+	serverKey:    common.IdentityPublicKeyBytes,
+	signInNumber: u64, // Reported once it is written; 0 for none
 }
 
 @(private = "file")
@@ -373,18 +378,29 @@ MessageCacheWorker_pollEvent :: proc(
 }
 
 // Writes data to the key store file at path, in place of an earlier write that did not start yet.
-// Takes data.
-MessageCacheWorker_saveKeyStore :: proc(worker: ^MessageCacheWorker, path: string, data: []u8) {
+// Takes data. If it has a sign-in number that is not confirmed yet (signInNumber, else 0),
+// SignInStored says when it is on the disk.
+MessageCacheWorker_saveKeyStore :: proc(
+	worker: ^MessageCacheWorker,
+	path: string,
+	data: []u8,
+	serverKey := common.IdentityPublicKeyBytes{},
+	signInNumber := u64(0),
+) {
 	sync.guard(&worker.mutex)
 	for &write in worker.keyStoreWrites {
 		if write.path == path {
 			wipeBytes(write.data)
 			delete(write.data)
 			write.data = data
+			write.signInNumber = signInNumber
 			return
 		}
 	}
-	append(&worker.keyStoreWrites, KeyStoreWrite{strings.clone(path), data})
+	append(
+		&worker.keyStoreWrites,
+		KeyStoreWrite{strings.clone(path), data, serverKey, signInNumber},
+	)
 	sync.cond_broadcast(&worker.cond)
 }
 
@@ -769,6 +785,13 @@ messageCacheWriteKeyStores :: proc(worker: ^MessageCacheWorker) {
 		}
 		if ok, reason := keyStoreWriteFile(write.path, write.data, {.Flush}); !ok {
 			messageCacheEmit(worker, {kind = .KeyStoreFailed, reason = reason})
+		} else if write.signInNumber > 0 {
+			event := MessageCacheEvent {
+				kind         = .SignInStored,
+				signInNumber = write.signInNumber,
+			}
+			event.key.serverKey = write.serverKey
+			messageCacheEmit(worker, event)
 		}
 		KeyStoreWrite_deinit(&write)
 	}

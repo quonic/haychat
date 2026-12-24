@@ -73,13 +73,15 @@ keyBackupTestProfile :: proc(dir, name, serverKeySeed: string) -> (config: Confi
 	contact := common.hashBytes(transmute([]u8)fmt.tprintf("%s's contact", name))
 	KeyStore_setPin(
 		&store,
-		KeyPin {
-			userID = 2,
-			identityPublicKey = cast(common.IdentityPublicKeyBytes)contact,
-			encryptionPublicKey = cast(common.EncryptionPublicKeyBytes)contact,
-			createdAt = 1,
+		testKeyPin(
+			common.UserKeyBundle {
+				userId = 2,
+				identityPublicKey = cast(common.IdentityPublicKeyBytes)contact,
+				encryptionPublicKey = cast(common.EncryptionPublicKeyBytes)contact,
+				createdAt = 1,
+			},
 			verified = true,
-		},
+		),
 	)
 	KeyStore_setRoomHead(&store, 5, {version = 3, hash = contact})
 	chain := common.hashBytes(transmute([]u8)fmt.tprintf("%s's chain", name))
@@ -180,7 +182,7 @@ keyBackupTestStoredPin :: proc(
 	server: Server,
 	loc := #caller_location,
 ) -> (
-	pin: KeyPin,
+	pin: string,
 	chains: int,
 ) {
 	return keyBackupTestPinIn(t, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME), server, loc)
@@ -193,7 +195,7 @@ keyBackupTestPinIn :: proc(
 	server: Server,
 	loc := #caller_location,
 ) -> (
-	pin: KeyPin,
+	pin: string,
 	chains: int,
 ) {
 	serverKey, keyOK := common.identityPublicKeyFromHex(server.pinned_server_public_key)
@@ -204,7 +206,7 @@ keyBackupTestPinIn :: proc(
 	if !testing.expect_value(t, len(store.pins), 1, loc) {
 		return
 	}
-	return store.pins[0], len(store.roomChains)
+	return testKeyPinText(&store.pins[0]), len(store.roomChains)
 }
 
 // What a key store says of the message cache's files is about the files next to it: it goes with
@@ -339,7 +341,11 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	pin, chains := keyBackupTestStoredPin(t, freshDir, next.servers[0])
 	expected, _ := keyBackupTestStoredPin(t, aliceDir, alice.servers[0])
 	testing.expect_value(t, pin, expected)
-	testing.expect(t, pin.verified, "expected the contact still verified")
+	testing.expect(
+		t,
+		strings.contains(pin, `"verified": true`),
+		"expected the contact still verified",
+	)
 	testing.expect_value(t, chains, 0)
 	testing.expect(
 		t,
@@ -452,7 +458,7 @@ testKeyBackupCollectStores :: proc(t: ^testing.T) {
 		serverKey,
 	)
 	defer KeyStore_deinit(&inMemory)
-	KeyStore_setPin(&inMemory, KeyPin{userID = 9, identityPublicKey = {0 = 9}})
+	KeyStore_setPin(&inMemory, KeyPin_init(9, {0 = 9}))
 	removedKey := cast(common.IdentityPublicKeyBytes)common.hashBytes(transmute([]u8)string("gone"))
 	removedFingerprint := common.fingerprintToHex(common.fingerprintIdentityPublicKey(removedKey))
 	defer delete(removedFingerprint)
@@ -523,7 +529,7 @@ testKeyBackupCollectNames :: proc(t: ^testing.T) {
 	contents: KeyBackupContents
 	err, problem := keyBackupCollect(&contents, state.config, nil, state.keyStoreDir)
 	testing.expect_value(t, err, KeyBackupError.BadNames)
-	testing.expect_value(t, problem, `the short name "N\eJ" of the server "Never joined"`)
+	testing.expect_value(t, problem, `the short name "N\u001bJ" of the server "Never joined"`)
 	testing.expect(t, contents.servers == nil, "expected nothing kept")
 
 	message: string
@@ -695,7 +701,7 @@ testProfileIsRestored :: proc(
 	t: ^testing.T,
 	dir: string,
 	alice, bob: Config,
-	alicePin, bobPin: KeyPin,
+	alicePin, bobPin: string,
 	what: string,
 	loc := #caller_location,
 ) -> bool {
@@ -908,7 +914,7 @@ testKeyBackupKeepsNamedStaging :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, KeyBackupError.None)
 	testing.expect(t, !os.exists(abandoned), "expected the abandoned one deleted")
 	staging := keyBackupTestJoin(dir, next.restored_key_stores)
-	expectStaged :: proc(t: ^testing.T, dir, staging: string, config: Config, pin: KeyPin) {
+	expectStaged :: proc(t: ^testing.T, dir, staging: string, config: Config, pin: string) {
 		keyStoreDir := keyStoreDirForProfile(dir, config)
 		defer delete(keyStoreDir)
 		testing.expect_value(t, keyStoreDir, staging)
@@ -929,7 +935,7 @@ testKeyBackupKeepsNamedStaging :: proc(t: ^testing.T) {
 	fileWriteTestHook = nil
 	testing.expect(
 		t,
-		testProfileIsRestored(t, dir, alice, bob, alicePin, {}, "a start without trouble"),
+		testProfileIsRestored(t, dir, alice, bob, alicePin, "", "a start without trouble"),
 		"expected Alice",
 	)
 }
@@ -1368,6 +1374,156 @@ testKeyBackupInstallSettlesTheCacheFiles :: proc(t: ^testing.T) {
 	}
 }
 
+// A restore over the same account keeps what this computer has learned since the backup: its last
+// sign-in number, or the client would take itself for a copy from then on, and the contacts' device
+// lists, or a server could bring a removed device back. Everything else is the backup's, and over
+// another account all of it.
+@(test)
+testKeyBackupKeepsWhatWasLearnedSince :: proc(t: ^testing.T) {
+	_ = t
+	root := configTestCreateTempDir("hc86_import_learned")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	serverKeyHash := common.hashBytes(transmute([]u8)string("home server"))
+	serverKey := cast(common.IdentityPublicKeyBytes)serverKeyHash
+
+	BOB :: 2
+	CAROL :: 3
+	DAVE :: 4
+	bob := testDeviceAccount(BOB)
+	phone := TestDeviceAccount_add(&bob, 1_500)
+	both := TestDeviceAccount_list(bob, 1_500)
+	first := testBundleOf(bob, bob.first, serverKey, 1_600, both)
+	ofPhone := testBundleOf(bob, phone, serverKey, 1_600, both)
+	TestDeviceAccount_remove(&bob, phone, 1_700)
+	removal := TestDeviceAccount_list(bob, 1_700)
+	carol := testDeviceAccount(CAROL)
+	ofCarol := testBundleOf(carol, carol.first, serverKey, 1_600)
+	dave, otherDave := testDeviceAccount(DAVE), testDeviceAccount(DAVE)
+	ofDaves := testBundleOf(dave, dave.first, serverKey, 1_600)
+	TestDeviceAccount_add(&otherDave, 1_500)
+	otherList := TestDeviceAccount_list(otherDave, 1_500)
+	ofOtherDaves := testBundleOf(otherDave, otherDave.first, serverKey, 1_600, otherList)
+
+	// Pins an account in store as the server's answer would.
+	pin :: proc(
+		store: ^KeyStore,
+		account: TestDeviceAccount,
+		bundles: []common.UserKeyBundle,
+		lists: [][]u8,
+	) {
+		made := KeyPin_init(account.userID, TestDeviceAccount_key(account), 1_731_600_000)
+		KeyPin_takeKeys(&made, store.serverPublicKey, bundles, lists, true)
+		KeyStore_setPin(store, made)
+	}
+	// Writes the store and empties it for the next one.
+	save :: proc(store: ^KeyStore, number: u64, name: string) {
+		store.signInNumber = number
+		delete(store.signedInName)
+		store.signedInName = strings.clone(name)
+		saved, reason := KeyStore_save(store)
+		assert(saved, reason)
+		for &pin in store.pins {
+			KeyPin_deinit(&pin)
+		}
+		clear(&store.pins)
+	}
+
+	for what in ([]string{"this computer is ahead", "the backup is ahead", "another account"}) {
+		aliceDir := keyBackupTestJoin(root, fmt.tprintf("alice, %s", what))
+		alice := keyBackupTestProfile(aliceDir, "Alice", "home server")
+		defer Config_deinit(&alice)
+		fingerprint := alice.servers[0].pinned_server_fingerprint
+		keys := keyBackupTestJoin(aliceDir, KEY_STORE_DIR_NAME)
+		store := keyStoreLoad(keyStorePath(keys, fingerprint), serverKey)
+		defer KeyStore_deinit(&store)
+		pin(&store, bob, {first, ofPhone}, {both})
+		pin(&store, dave, {ofDaves}, nil)
+		save(&store, 5, "Alice")
+		contents: KeyBackupContents
+		defer KeyBackupContents_deinit(&contents)
+		err, _ := keyBackupCollect(&contents, alice, nil, keys)
+		assert(err == .None, fmt.tprintf("%s: expected a backup, got %v", what, err))
+
+		dir, current := aliceDir, alice
+		other: Config
+		defer Config_deinit(&other)
+		if what == "another account" {
+			dir = keyBackupTestJoin(root, "erin")
+			other = keyBackupTestProfile(dir, "Erin", "home server")
+			current = other
+			delete(store.path)
+			keys = keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+			store.path = keyStorePath(keys, fingerprint)
+		}
+		// Since then bob removed the phone, and their first computer signed for a list that the
+		// server keeps back. Carol is new, and dave has another key.
+		pin(&store, bob, {first}, {both, removal})
+		later, _ := KeyStore_pin(&store, BOB)
+		KeyPin_awaitLists(later, bob.first.key, {{0 = 7}})
+		pin(&store, carol, {ofCarol}, nil)
+		pin(&store, otherDave, {ofOtherDaves}, {otherList})
+		save(&store, what == "the backup is ahead" ? 3 : 12, "Alicia")
+
+		next, installErr := keyBackupInstall(&contents, current, dir, true)
+		defer Config_deinit(&next)
+		assert(
+			installErr == .None,
+			fmt.tprintf("%s: expected it restored, got %v", what, installErr),
+		)
+		restored := keyStoreLoad(keyStorePath(keys, fingerprint), serverKey)
+		defer KeyStore_deinit(&restored)
+		number := u64(what == "this computer is ahead" ? 12 : 5)
+		assert(
+			restored.signInNumber == number && restored.signedInName == "Alice",
+			fmt.tprintf(
+				"%s: expected sign-in %d as Alice, got %d as %s",
+				what,
+				number,
+				restored.signInNumber,
+				restored.signedInName,
+			),
+		)
+		ofBob, hasBob := KeyStore_pin(&restored, BOB)
+		ofDave, hasDave := KeyStore_pin(&restored, DAVE)
+		assert(
+			hasBob && hasDave && KeyStore_pinIndex(restored, CAROL) < 0,
+			fmt.tprintf("%s: expected the backup's contacts", what),
+		)
+		assert(
+			ofDave.known.accountKey == TestDeviceAccount_key(dave) &&
+			len(ofDave.known.devices) == 0,
+			fmt.tprintf("%s: expected dave's key and nothing of the other one", what),
+		)
+		learned := what != "another account"
+		assert(
+			KeyPin_deviceIsKnownRemoved(ofBob^, phone.key) == learned &&
+			(KeyPin_bundle(ofBob, phone.key) == nil) == learned &&
+			(len(ofBob.awaited) == 1) == learned,
+			fmt.tprintf(
+				"%s: expected the removal and the awaited list %v, got %v, awaited %v",
+				what,
+				learned ? "kept" : "unknown",
+				ofBob.known.devices,
+				ofBob.awaited,
+			),
+		)
+		assert(
+			KeyPin_bundle(ofBob, bob.first.key) != nil,
+			fmt.tprintf("%s: expected the keys of bob's first computer", what),
+		)
+	}
+	// What that is for: the server confirmed 12 to this computer.
+	device := common.SignInDevice {
+		number    = 13,
+		confirmed = 12,
+	}
+	_, isCopy := common.signInNumberToConfirm(device, 12)
+	assert(!isCopy, "expected no copy with the kept number")
+	_, isCopy = common.signInNumberToConfirm(device, 5)
+	assert(isCopy, "expected a copy with the backup's number")
+}
+
 // Without messages a backup says nothing of the cache files it does not have.
 @(test)
 testKeyBackupLeavesOutTheCacheFiles :: proc(t: ^testing.T) {
@@ -1645,7 +1801,7 @@ testKeyBackupReadFileBounds :: proc(t: ^testing.T) {
 }
 
 // An old backup's encryption key, signed again on import, is never a rollback to a contact:
-// the same key says nothing, an older one is a change to confirm.
+// the same key is the pinned one signed again, and an older one counts as a newer key.
 @(test)
 testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 	made := testConfigWithServers({})
@@ -1658,7 +1814,7 @@ testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 	now := u64(time.time_to_unix(time.now()))
 	contents.encryptionKeyCreatedAt = now - 90 * 24 * 3600
 
-	verdict :: proc(contents: ^KeyBackupContents, pin: KeyPin) -> E2EEBundleVerdict {
+	verdict :: proc(contents: ^KeyBackupContents, pinned: KeyPinBundle) -> E2EEBundleVerdict {
 		empty: Config
 		next, err := keyBackupMakeConfig(contents, empty)
 		defer Config_deinit(&next)
@@ -1676,17 +1832,14 @@ testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 			signature           = signed.signature,
 			bundleVersion       = common.KEY_BUNDLE_VERSION_ACCOUNT,
 		}
-		pin := pin
-		return e2eeEvaluateBundle(&pin, {}, {}, &bundle)
+		pinned := pinned
+		return e2eeEvaluateBundle(&pinned, bundle)
 	}
 	keyPair, bundle, _ := Config_encryptionKey(made)
 	common.EncryptionKeyPair_wipe(&keyPair)
-	pin := KeyPin {
-		userID              = 7,
-		identityPublicKey   = bundle.identityPublicKey,
+	pin := KeyPinBundle {
 		encryptionPublicKey = bundle.encryptionPublicKey,
 		createdAt           = contents.encryptionKeyCreatedAt,
-		verified            = true,
 		kemAlgorithm        = .MLKEM768,
 		kemDigest           = common.kemPublicKeyDigest(bundle.kemPublicKey),
 	}
@@ -1694,7 +1847,7 @@ testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 	// The account made another key a month ago, after the backup, and the contact pinned it.
 	pin.encryptionPublicKey[0] ~= 1
 	pin.createdAt = now - 30 * 24 * 3600
-	testing.expect_value(t, verdict(&contents, pin), E2EEBundleVerdict.NewEncryptionKey)
+	testing.expect_value(t, verdict(&contents, pin), E2EEBundleVerdict.Renewed)
 	// A clock that went back still gives a newer bundle than the backup's own.
 	contents.encryptionKeyCreatedAt = now + 1000
 	empty: Config

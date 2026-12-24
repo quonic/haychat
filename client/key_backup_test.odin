@@ -133,16 +133,16 @@ testKeyBackupContents :: proc() -> (contents: KeyBackupContents) {
 	}
 	KeyStore_setPin(
 		&store,
-		KeyPin {
-			userID = 2,
-			identityPublicKey = cast(common.IdentityPublicKeyBytes)testLabelBytes("bob"),
-			encryptionPublicKey = cast(common.EncryptionPublicKeyBytes)testLabelBytes("bob x"),
-			createdAt = 1_763_000_000,
+		testKeyPin(
+			common.UserKeyBundle {
+				userId = 2,
+				identityPublicKey = cast(common.IdentityPublicKeyBytes)testLabelBytes("bob"),
+				encryptionPublicKey = cast(common.EncryptionPublicKeyBytes)testLabelBytes("bob x"),
+				createdAt = 1_763_000_000,
+				kemAlgorithm = .MLKEM768,
+			},
 			verified = true,
-			firstSeen = 1_763_000_001,
-			kemAlgorithm = .MLKEM768,
-			kemDigest = cast(common.KEMPublicKeyDigest)testLabelBytes("bob kem"),
-		},
+		),
 	)
 	KeyStore_setRoomHead(&store, 5, {version = 3, hash = testLabelBytes("head")})
 	KeyStore_markConversationEncrypted(&store, 2)
@@ -324,11 +324,7 @@ testKeyBackupRoundTrip :: proc(t: ^testing.T) {
 	testing.expect(t, after.writable, "expected a usable key store")
 	testing.expect_value(t, len(after.pins), 1)
 	testing.expect_value(t, after.pins[0].verified, true)
-	testing.expect_value(t, after.pins[0].identityPublicKey, before.pins[0].identityPublicKey)
-	testing.expect_value(t, after.pins[0].encryptionPublicKey, before.pins[0].encryptionPublicKey)
-	testing.expect_value(t, after.pins[0].kemDigest, before.pins[0].kemDigest)
-	testing.expect_value(t, after.pins[0].createdAt, before.pins[0].createdAt)
-	testing.expect_value(t, after.pins[0].firstSeen, before.pins[0].firstSeen)
+	testing.expect_value(t, testKeyPinText(&after.pins[0]), testKeyPinText(&before.pins[0]))
 	testing.expect_value(t, KeyStore_roomHead(after^, 5), KeyStore_roomHead(before^, 5))
 	testing.expect(t, KeyStore_conversationEncrypted(after^, 2), "expected the no-downgrade flag")
 }
@@ -690,18 +686,18 @@ testKeyBackupNames :: proc(t: ^testing.T) {
 			{
 				field = .ServerName,
 				text = "Home\n•  good.example",
-				says = `the name of the server "Home\n•  good.example"`,
+				says = `the name of the server "Home\u000a• \u0020good.example"`,
 			},
 			{
 				field = .ShortName,
 				text = "H\x1b",
-				says = `the short name "H\e" of the server "Never joined"`,
+				says = `the short name "H\u001b" of the server "Never joined"`,
 			},
 			{field = .ServerDisplayName, text = "", ok = true},
 			{
 				field = .ServerDisplayName,
 				text = "A\tB C",
-				says = `your display name "A\tB C" on the server "Never joined"`,
+				says = `your display name "A\u0009B C" on the server "Never joined"`,
 			},
 			{field = .Host, text = "::1", ok = true},
 			{field = .Host, text = ""},

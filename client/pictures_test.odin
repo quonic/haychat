@@ -33,7 +33,7 @@ picturesTestState :: proc(rooms := []int{ROOM}, access := common.RoomAccess.Memb
 	State_serverConnection(&state, SERVER_ID).registrationMode = .Open
 	KeyStore_setPin(
 		&State_e2eeServer(&state, SERVER_ID).store,
-		{userID = PEER, identityPublicKey = {0 = 5}},
+		KeyPin_init(PEER, {0 = 5}),
 	)
 	state.pictures.statusOverride = .Ready
 	state.transferWorker = new(ClientTransferWorker)
