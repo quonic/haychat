@@ -12,15 +12,17 @@ import "pg"
 // PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql).
 
 // Signs a new or known key in under nickname and expects the account's name after it, "" for a
-// refused sign-in. Returns the account's ID.
+// refused sign-in. Without renameAccount the client does not ask for that name (protocol 50).
+// Returns the account's ID.
 @(private = "file")
 expectSignIn :: proc(
 	conn: pg.Conn,
 	key: common.IdentityPublicKeyBytes,
 	nickname, expected: string,
+	renameAccount := true,
 	loc := #caller_location,
 ) -> int {
-	identity := databaseIdentityTestResolve(conn, nickname, key)
+	identity := databaseIdentityTestResolve(conn, nickname, key, renameAccount)
 	defer delete(identity.previousNickname)
 	assert(
 		identity.nickname == expected && (identity.userId > 0) == (len(expected) > 0),
@@ -28,6 +30,16 @@ expectSignIn :: proc(
 		loc,
 	)
 	return identity.userId
+}
+
+// Gives an account a name that could not be given to it today.
+@(private = "file")
+oldName :: proc(conn: pg.Conn, userID: int, nickname: string) {
+	databaseDefaultRoomTestExec(
+		conn,
+		"give an account an old name",
+		fmt.tprintf("UPDATE users SET nickname = '%s' WHERE id = %d", nickname, userID),
+	)
 }
 
 @(test)
@@ -83,11 +95,13 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	for name in lookAlikes {
 		expectSignIn(conn, databaseIdentityTestKey(), name, "")
+		key := databaseIdentityTestKey()
 		response := databaseExecuteRequest(
 			conn,
 			common.DatabaseRegisterRequest {
-				publicKey = databaseIdentityTestKey(),
+				publicKey = key,
 				nickname = common.nameCleaned(name),
+				deviceKey = common.DevicePublicKeyBytes(key),
 			},
 		)
 		registered, isRegistered := response.result.(common.DatabaseRegisterResult)
@@ -118,13 +132,6 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 
 	// Whoever has a name from before keeps the account: under the cleaned name when nobody
 	// else has it, else under the old one, and also when no name is left of it.
-	oldName :: proc(conn: pg.Conn, userID: int, nickname: string) {
-		databaseDefaultRoomTestExec(
-			conn,
-			"give an account an old name",
-			fmt.tprintf("UPDATE users SET nickname = '%s' WHERE id = %d", nickname, userID),
-		)
-	}
 	oldName(conn, bob, "B\u200bob")
 	testing.expect_value(t, expectSignIn(conn, bobKey, "B\u200bob", "Bob"), bob)
 	oldName(conn, bob, "Al\u200bicé")
@@ -159,6 +166,50 @@ testLookAlikeNamesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	rename.nickname = ""
 	rename.locked = false
 	databaseAdminTestExpect(conn, rename, .Applied, "unlocking it")
+}
+
+// A sign-in that does not ask for its name (protocol 50, #86) leaves the account's as it is,
+// whatever it sent, and one that does gets the cleaned name.
+@(test)
+testRenameWhenAskedWithHiddenCharactersAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "names_asked")
+	key := databaseIdentityTestKey()
+	alice := expectSignIn(conn, key, "Alice", "Alice")
+	expectSignIn(conn, databaseIdentityTestKey(), "Bob", "Bob")
+
+	// Another name, one that somebody has, one of which nothing is left, and one too short.
+	sent := []string {
+		"Ca\u200brol",
+		"B\u202eob",
+		"Al\u200bice",
+		"\u200b\u200b\u200b",
+		"\xff\u200b",
+		"李",
+	}
+	oldNames := []string{"Alice", "Al\u200bice", "\u200b\u200b\u200b", "bob"}
+	for stored in oldNames {
+		oldName(conn, alice, stored)
+		for name in sent {
+			userID := expectSignIn(conn, key, name, stored, renameAccount = false)
+			testing.expect_value(t, userID, alice)
+		}
+	}
+
+	oldName(conn, alice, "Al\u200bice")
+	testing.expect_value(t, expectSignIn(conn, key, "Ca\u200brol", "Carol"), alice)
+	oldName(conn, alice, "Al\u200bice")
+	testing.expect_value(t, expectSignIn(conn, key, "Al\u200bice", "Alice"), alice)
+	// Asked for a name of which nothing is left, the account keeps its own; one that somebody
+	// has is refused, as without hidden characters.
+	testing.expect_value(t, expectSignIn(conn, key, "\u200b\u200b\u200b", "Alice"), alice)
+	expectSignIn(conn, key, "B\u202eob", "")
+
+	// A new account has a name either way, and not one that looks like another's.
+	expectSignIn(conn, databaseIdentityTestKey(), "Da\u200bna", "Dana", renameAccount = false)
+	expectSignIn(conn, databaseIdentityTestKey(), "ALI\u200bCE", "", renameAccount = false)
 }
 
 // The rows of users that sign-ins read one after another, so far in this test's transaction.
@@ -205,6 +256,7 @@ testUnknownKeysReadNoUsersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	expectSignIn(conn, key, "Alice", "Alice")
 	expectSignIn(conn, lockedKey, "Other", "Locked")
 	expectSignIn(conn, bannedKey, "Other", "Banned")
+	expectSignIn(conn, key, "Alicia", "Alice", renameAccount = false)
 	testing.expect_value(t, usersScanned(conn) - before, 0)
 
 	// A new name is compared with every other.
@@ -276,6 +328,8 @@ testClaimBesideALookAlikeAgainstPostgreSQL :: proc(t: ^testing.T) {
 				publicKey = key,
 				adminPublicKey = key,
 				hasAdminPublicKey = true,
+				deviceKey = common.DevicePublicKeyBytes(key),
+				renameAccount = true,
 			},
 		)
 		defer IPC__database_query_response_deinit(response)

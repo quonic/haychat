@@ -57,30 +57,60 @@ testClientAuthProofBindsNickname :: proc(t: ^testing.T) {
 	assert(ephemeralOK, "expected client ephemeral key generation to succeed")
 	_, serverEphemeralPublicKey, serverEphemeralOK := generateKeyExchangeKeyPair()
 	assert(serverEphemeralOK, "expected server ephemeral key generation to succeed")
+	deviceKey := DevicePublicKeyBytes(publicKey)
 
 	proof := buildClientAuthProof(
 		sessionID,
 		challenge,
 		"hayseed",
-		publicKey,
+		deviceKey,
 		ephemeralPublicKey,
 		{},
 		{},
 		serverEphemeralPublicKey,
 		{},
+		ClientSignInClaims{accountKey = publicKey},
 	)
 	request, requestOK := signClientAuthRequest(privateKey, proof)
 	assert(requestOK, "expected client auth request signing to succeed")
 	assert(
-		verifyClientAuthRequestSignature(publicKey, proof, request),
+		verifyClientAuthRequestSignature(deviceKey, proof, request),
 		"expected original nickname proof to verify",
 	)
 
 	tamperedProof := proof
 	tamperedProof.nickname = "other-user"
 	assert(
-		!verifyClientAuthRequestSignature(publicKey, tamperedProof, request),
+		!verifyClientAuthRequestSignature(deviceKey, tamperedProof, request),
 		"expected changed nickname to invalidate client auth signature",
+	)
+
+	// Protocol 50 (#86): nobody on the way can change what the device claims, neither in the
+	// request alone nor in what the server makes of it.
+	changes := [?]proc(claims: ^ClientSignInClaims) {
+		proc(claims: ^ClientSignInClaims) {claims.accountKey[0] ~= 1},
+		proc(claims: ^ClientSignInClaims) {claims.registering = !claims.registering},
+		proc(claims: ^ClientSignInClaims) {claims.renameAccount = !claims.renameAccount},
+	}
+	for change, index in changes {
+		changed := request
+		change(&changed.claims)
+		assert(
+			!verifyClientAuthRequestSignature(deviceKey, proof, changed),
+			fmt.tprintf("expected claim %d to be the proof's", index),
+		)
+		serverProof := proof
+		serverProof.claims = changed.claims
+		assert(
+			!verifyClientAuthRequestSignature(deviceKey, serverProof, changed),
+			fmt.tprintf("expected the signature to cover claim %d", index),
+		)
+	}
+	other := deviceKey
+	other[0] ~= 1
+	assert(
+		!verifyClientAuthRequestSignature(other, proof, request),
+		"expected another device's key to refuse the signature",
 	)
 }
 
@@ -1694,7 +1724,7 @@ testHandshakeV5Begin :: proc(handshake: ^TestHandshakeV5) {
 	handshake.clientHello = ClientHello {
 		version                  = protocolVersion,
 		nickname                 = "hayseed",
-		clientIdentityPublicKey  = handshake.clientIdentityPublic,
+		clientDeviceKey          = DevicePublicKeyBytes(handshake.clientIdentityPublic),
 		clientEphemeralPublicKey = clientEphemeralPublic,
 		clientKemPublicKey       = clientKemPublic,
 	}
@@ -1723,7 +1753,7 @@ testHandshakeV5ServerHello :: proc(handshake: ^TestHandshakeV5) {
 		buildServerHelloProof(
 			handshake.sessionID,
 			hello.nickname,
-			hello.clientIdentityPublicKey,
+			hello.clientDeviceKey,
 			hello.clientEphemeralPublicKey,
 			hello.clientKemPublicKey,
 			handshake.serverIdentityPublic,
@@ -1748,12 +1778,13 @@ testHandshakeV5Client :: proc(
 		handshake.sessionID,
 		handshake.challenge,
 		hello.nickname,
-		hello.clientIdentityPublicKey,
+		hello.clientDeviceKey,
 		hello.clientEphemeralPublicKey,
 		hello.clientKemPublicKey,
 		serverHello.serverIdentityPublicKey,
 		serverHello.serverEphemeralPublicKey,
 		serverHello.serverKemCiphertext,
+		ClientSignInClaims{accountKey = handshake.clientIdentityPublic},
 	)
 	request, signOK := signClientAuthRequest(handshake.clientIdentityPrivate, proof)
 	assert(signOK, "expected a signed auth request")
@@ -1771,7 +1802,7 @@ testHandshakeV5Client :: proc(
 		buildServerHelloProof(
 			handshake.sessionID,
 			hello.nickname,
-			hello.clientIdentityPublicKey,
+			hello.clientDeviceKey,
 			hello.clientEphemeralPublicKey,
 			hello.clientKemPublicKey,
 			serverHello.serverIdentityPublicKey,
@@ -1806,7 +1837,7 @@ testHandshakeV5Server :: proc(
 	serverProof := buildServerHelloProof(
 		handshake.sessionID,
 		hello.nickname,
-		hello.clientIdentityPublicKey,
+		hello.clientDeviceKey,
 		hello.clientEphemeralPublicKey,
 		hello.clientKemPublicKey,
 		serverHello.serverIdentityPublicKey,
@@ -1817,15 +1848,16 @@ testHandshakeV5Server :: proc(
 		handshake.sessionID,
 		handshake.challenge,
 		hello.nickname,
-		hello.clientIdentityPublicKey,
+		hello.clientDeviceKey,
 		hello.clientEphemeralPublicKey,
 		hello.clientKemPublicKey,
 		serverHello.serverIdentityPublicKey,
 		serverHello.serverEphemeralPublicKey,
 		serverHello.serverKemCiphertext,
+		request.claims,
 	)
 	verified := verifyClientAuthRequestSignature(
-		hello.clientIdentityPublicKey,
+		hello.clientDeviceKey,
 		clientProof,
 		request,
 	)
@@ -1955,7 +1987,7 @@ testTransportHandshakeV5BindsKemCiphertext :: proc(t: ^testing.T) {
 	proof := buildServerHelloProof(
 		handshake.sessionID,
 		hello.nickname,
-		hello.clientIdentityPublicKey,
+		hello.clientDeviceKey,
 		hello.clientEphemeralPublicKey,
 		hello.clientKemPublicKey,
 		handshake.serverIdentityPublic,

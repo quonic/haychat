@@ -20,17 +20,23 @@ databaseIdentityTestKey :: proc() -> common.IdentityPublicKeyBytes {
 	return publicKey
 }
 
-// Resolves nickname for publicKey. The caller frees the result's previousNickname; the
-// account's nickname, ban reason (protocol 14) and role IDs (#102) are moved to the temp
-// allocator.
+// Resolves nickname for publicKey, whose client asks for that name unless renameAccount is false.
+// The caller frees the result's previousNickname; the account's nickname, ban reason (protocol 14)
+// and role IDs (#102) are moved to the temp allocator.
 databaseIdentityTestResolve :: proc(
 	conn: pg.Conn,
 	nickname: string,
 	publicKey: common.IdentityPublicKeyBytes,
+	renameAccount := true,
 ) -> common.DatabaseUserIdentityResult {
 	response := databaseExecuteRequest(
 		conn,
-		common.DatabaseUserIdentityRequest{nickname = nickname, publicKey = publicKey},
+		common.DatabaseUserIdentityRequest {
+			nickname = nickname,
+			publicKey = publicKey,
+			deviceKey = common.DevicePublicKeyBytes(publicKey),
+			renameAccount = renameAccount,
+		},
 	)
 	identity, identityOK := response.result.(common.DatabaseUserIdentityResult)
 	assert(

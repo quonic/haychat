@@ -53,7 +53,7 @@ testMainRouterRefusesMalformedKemKey :: proc(t: ^testing.T) {
 	hello := common.ClientHello {
 		version                  = common.protocolVersion,
 		nickname                 = "router-tester",
-		clientIdentityPublicKey  = identityPublic,
+		clientDeviceKey          = common.DevicePublicKeyBytes(identityPublic),
 		clientEphemeralPublicKey = ephemeralPublic,
 	}
 	for index in 0 ..< len(hello.clientKemPublicKey) {

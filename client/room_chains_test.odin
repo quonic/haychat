@@ -79,7 +79,7 @@ roomChainTestPublishes: int
 @(private = "file")
 roomChainTestPublishBridge :: proc(
 	transport: ^ClientServerTransport,
-	bundle: common.EncryptionKeyBundle,
+	bundle: common.DeviceKeyBundle,
 ) -> bool {
 	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
 		return false

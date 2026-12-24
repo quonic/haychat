@@ -16,28 +16,42 @@ import "pg"
 // digests of the bundles, and version 1 rows named as outdated. Each runs in a schema of its own
 // that is rolled back.
 
-// A publish request with recognisable bytes; nothing here checks signatures.
-@(private = "file")
+// A publish request of an account's first device with recognisable bytes; nothing here checks
+// signatures.
 databaseKeysTestRequest :: proc(
+	conn: pg.Conn,
 	userID: int,
 	fill: u8,
-	createdAt: u64,
+	createdAt := u64(1_700_000_000),
 ) -> common.DatabasePublishEncryptionKeyRequest {
-	request := common.DatabasePublishEncryptionKeyRequest {
-		userId       = userID,
-		createdAt    = createdAt,
-		kemAlgorithm = .MLKEM768,
+	keyHex := databaseAdminTestValue(
+		conn,
+		fmt.tprintf("SELECT encode(public_key, 'hex') FROM users WHERE id = %d", userID),
+	)
+	accountKey: common.IdentityPublicKeyBytes
+	assert(
+		common.decodeHexIntoBuffer(keyHex, accountKey[:]),
+		fmt.tprintf("expected account %d to have a key", userID),
+	)
+	deviceKey := common.DevicePublicKeyBytes(accountKey)
+	bundle := common.UserKeyBundle {
+		userId            = userID,
+		identityPublicKey = accountKey,
+		createdAt         = createdAt,
+		kemAlgorithm      = .MLKEM768,
+		bundleVersion     = common.KEY_BUNDLE_VERSION_DEVICE,
+		deviceTag         = common.deviceTag(deviceKey),
 	}
-	for index in 0 ..< len(request.encryptionPublicKey) {
-		request.encryptionPublicKey[index] = fill
+	for index in 0 ..< len(bundle.encryptionPublicKey) {
+		bundle.encryptionPublicKey[index] = fill
 	}
-	for index in 0 ..< len(request.signature) {
-		request.signature[index] = fill + 1
+	for index in 0 ..< len(bundle.signature) {
+		bundle.signature[index] = fill + 1
 	}
-	for index in 0 ..< len(request.kemPublicKey) {
-		request.kemPublicKey[index] = fill + u8(index)
+	for index in 0 ..< len(bundle.kemPublicKey) {
+		bundle.kemPublicKey[index] = fill + u8(index)
 	}
-	return request
+	return common.DatabasePublishEncryptionKeyRequest{deviceKey = deviceKey, bundle = bundle}
 }
 
 @(private = "file")
@@ -108,41 +122,107 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(alice.userId > 0 && bob.userId > 0, "expected two accounts")
 
 	// A first publish stores the bundle and returns it with the account's identity key.
-	first := databaseKeysTestRequest(alice.userId, 0x11, 1_700_000_000)
+	first := databaseKeysTestRequest(conn, alice.userId, 0x11, 1_700_000_000)
 	stored := databaseKeysTestPublish(conn, first)
 	assert(
 		stored.stored &&
 		!stored.replaced &&
-		stored.bundle.userId == alice.userId &&
-		stored.bundle.identityPublicKey == aliceKey &&
-		stored.bundle.encryptionPublicKey == first.encryptionPublicKey &&
-		stored.bundle.createdAt == first.createdAt &&
-		stored.bundle.signature == first.signature &&
-		stored.bundle.kemAlgorithm == .MLKEM768 &&
-		stored.bundle.kemPublicKey == first.kemPublicKey,
+		stored.refusal == .None &&
+		stored.bundle == first.bundle &&
+		stored.bundle.identityPublicKey == aliceKey,
 		"expected alice's first bundle stored with its ML-KEM key",
 	)
 	// The identical bundle again changes nothing.
 	again := databaseKeysTestPublish(conn, first)
 	assert(!again.stored, fmt.tprintf("expected an identical bundle to be a no-op, got %v", again))
 	// A different bundle replaces it.
-	second := databaseKeysTestRequest(alice.userId, 0x21, 1_700_000_100)
+	second := databaseKeysTestRequest(conn, alice.userId, 0x21, 1_700_000_100)
 	replaced := databaseKeysTestPublish(conn, second)
 	assert(
 		replaced.stored &&
 		replaced.replaced &&
-		replaced.bundle.encryptionPublicKey == second.encryptionPublicKey &&
-		replaced.bundle.createdAt == second.createdAt,
+		replaced.bundle == second.bundle,
 		"expected the new bundle to replace the old one",
 	)
+	// Keys that are not newer than the device's do not come back, as contacts would refuse them.
+	olderKeys := databaseKeysTestRequest(conn, alice.userId, 0x11, 1_700_000_099)
+	sameTime := databaseKeysTestRequest(conn, alice.userId, 0x11, 1_700_000_100)
+	otherKEMKey := second
+	otherKEMKey.bundle.kemPublicKey[0] ~= 0xff
+	for request in ([?]common.DatabasePublishEncryptionKeyRequest {
+			first,
+			olderKeys,
+			sameTime,
+			otherKEMKey,
+		}) {
+		older := databaseKeysTestPublish(conn, request)
+		assert(
+			older.refusal == .Older && !older.stored,
+			fmt.tprintf("expected keys from %d refused, got %v", request.bundle.createdAt, older),
+		)
+	}
+	// The same keys signed at another time, as a second copy of the profile does: the newest stays,
+	// and nobody hears anything.
+	olderSignature := second
+	olderSignature.bundle.createdAt -= 50
+	olderSignature.bundle.signature[0] ~= 0xff
+	quiet := databaseKeysTestPublish(conn, olderSignature)
+	assert(
+		!quiet.stored && quiet.refusal == .None,
+		fmt.tprintf("expected an older signature to change nothing, got %v", quiet),
+	)
+	expectTime :: proc(conn: pg.Conn, what: string, expected: string) {
+		value := databaseAdminTestValue(
+			conn,
+			"SELECT created_at_unix::text || ' ' || bundle_version::text FROM user_encryption_keys",
+		)
+		assert(value == expected, fmt.tprintf("%s: expected %q, got %q", what, expected, value))
+	}
+	expectTime(conn, "refused bundles", "1700000100 3")
+	// Except in the place of a bundle from before protocol 50, which contacts cannot use for the
+	// device's messages.
+	databaseDefaultRoomTestExec(
+		conn,
+		"a bundle of version 2",
+		"UPDATE user_encryption_keys SET bundle_version = 2",
+	)
+	assert(
+		databaseKeysTestPublish(conn, olderSignature).stored,
+		"expected the first version 3 bundle in the place of a version 2 one",
+	)
+	expectTime(conn, "the first version 3 bundle", "1700000050 3")
+	// A bundle without an ML-KEM key, from before protocol 39, is no use to anybody, so other keys
+	// take its place although they are older.
+	databaseDefaultRoomTestExec(
+		conn,
+		"a bundle of version 1",
+		"UPDATE user_encryption_keys SET bundle_version = 2, kem_algorithm = NULL, " +
+		"kem_public_key = NULL, created_at_unix = 1700000200",
+	)
+	assert(
+		databaseKeysTestPublish(conn, olderKeys).stored,
+		"expected a bundle stored in the place of one without an ML-KEM key",
+	)
+	expectTime(conn, "the bundle after one without an ML-KEM key", "1700000099 3")
+	// A key backup from before the keys changed is restored: its keys are signed again as of then
+	// (keyBackupMakeConfig), so they are the device's next ones.
+	restored := databaseKeysTestRequest(conn, alice.userId, 0x11, 1_700_000_101)
+	assert(
+		databaseKeysTestPublish(conn, restored).stored,
+		"expected the keys of a restored backup stored",
+	)
+	second.bundle.createdAt = 1_700_000_102
+	assert(databaseKeysTestPublish(conn, second).stored, "expected alice's newer keys again")
+
 	// Only the ML-KEM key differs: still another bundle.
 	third := second
-	third.kemPublicKey[0] ~= 0xff
+	third.bundle.createdAt += 1
+	third.bundle.kemPublicKey[0] ~= 0xff
 	kemChanged := databaseKeysTestPublish(conn, third)
 	assert(
 		kemChanged.stored &&
 		kemChanged.replaced &&
-		kemChanged.bundle.kemPublicKey == third.kemPublicKey,
+		kemChanged.bundle == third.bundle,
 		"expected a changed ML-KEM key to replace the bundle",
 	)
 	second = third
@@ -150,7 +230,7 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		conn,
 		"SELECT count(*)::text FROM user_encryption_keys",
 	)
-	assert(count == "1", fmt.tprintf("expected one row per account, got %s", count))
+	assert(count == "1", fmt.tprintf("expected one row per device, got %s", count))
 
 	// Protocol 39: bob's version 1 row (stored before migration 21, no ML-KEM key) is no bundle,
 	// in the fetch and in the directory. Protocol 43 (#260) names it apart from having none.
@@ -158,9 +238,9 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		conn,
 		"insert bob's version 1 bundle",
 		fmt.tprintf(
-			"INSERT INTO user_encryption_keys (user_id, encryption_public_key, " +
-			"created_at_unix, signature) VALUES (%d, decode(repeat('cc', 32), 'hex'), 1, " +
-			"decode(repeat('dd', 64), 'hex'))",
+			"INSERT INTO user_encryption_keys (device_id, user_id, encryption_public_key, " +
+			"created_at_unix, signature) SELECT id, user_id, decode(repeat('cc', 32), 'hex'), 1, " +
+			"decode(repeat('dd', 64), 'hex') FROM user_devices WHERE user_id = %d",
 			bob.userId,
 		),
 	)
@@ -180,30 +260,18 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 	}
 
-	// A keyless account's row (a seeded account) is never served: it has no identity key.
-	databaseDefaultRoomTestExec(
+	// A keyless account (a seeded one) has no device, so it can have no bundle.
+	devices := databaseAdminTestValue(
 		conn,
-		"insert a keyless account's bundle",
-		fmt.tprintf(
-			"INSERT INTO user_encryption_keys (user_id, encryption_public_key, " +
-			"created_at_unix, signature) VALUES (%d, decode(repeat('aa', 32), 'hex'), 1, " +
-			"decode(repeat('bb', 64), 'hex'))",
-			keyless,
-		),
+		fmt.tprintf("SELECT count(*)::text FROM user_devices WHERE user_id = %d", keyless),
 	)
+	assert(devices == "0", fmt.tprintf("expected no device without a key, got %s", devices))
 
 	response := databaseKeysTestFetch(conn, bob.userId, 999_999, alice.userId, keyless)
 	defer IPC__database_query_response_deinit(response)
 	fetched := response.result.(common.DatabaseFetchUserKeysResult)
 	assert(
-		len(fetched.keys) == 1 &&
-		fetched.keys[0].userId == alice.userId &&
-		fetched.keys[0].identityPublicKey == aliceKey &&
-		fetched.keys[0].encryptionPublicKey == second.encryptionPublicKey &&
-		fetched.keys[0].createdAt == second.createdAt &&
-		fetched.keys[0].signature == second.signature &&
-		fetched.keys[0].kemAlgorithm == .MLKEM768 &&
-		fetched.keys[0].kemPublicKey == second.kemPublicKey,
+		len(fetched.keys) == 1 && fetched.keys[0] == second.bundle && len(fetched.deviceLists) == 0,
 		fmt.tprintf("expected only alice's current bundle, got %d bundles", len(fetched.keys)),
 	)
 	assert(
@@ -352,12 +420,12 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 
 	// bob's client publishes a version 2 bundle: it replaces the version 1 row and is served.
-	bobBundle := databaseKeysTestRequest(bob.userId, 0x31, 1_700_000_200)
+	bobBundle := databaseKeysTestRequest(conn, bob.userId, 0x31, 1_700_000_200)
 	upgraded := databaseKeysTestPublish(conn, bobBundle)
 	assert(
 		upgraded.stored &&
 		upgraded.replaced &&
-		upgraded.bundle.kemPublicKey == bobBundle.kemPublicKey,
+		upgraded.bundle == bobBundle.bundle,
 		"expected bob's version 2 bundle to replace his version 1 row",
 	)
 	bobFetch := databaseKeysTestFetch(conn, bob.userId)
@@ -367,7 +435,7 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		len(bobKeys.keys) == 1 &&
 		len(bobKeys.missingUserIds) == 0 &&
 		len(bobKeys.outdatedUserIds) == 0 &&
-		bobKeys.keys[0].kemPublicKey == bobBundle.kemPublicKey,
+		bobKeys.keys[0] == bobBundle.bundle,
 		"expected bob's version 2 bundle served",
 	)
 

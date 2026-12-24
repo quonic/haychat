@@ -1,9 +1,10 @@
 package common
 
 import crypto_hash "core:crypto/hash"
+import "core:crypto/mlkem"
 
-// What a device signs (#86, docs/plan/2026-12-24-multi-device.md, sections 5.4 to 5.6). Nothing
-// uses this yet (package MD1).
+// What a device signs (#86, docs/plan/2026-12-24-multi-device.md, sections 5.4 to 5.6). Key bundles
+// use it since protocol 50 (MD2); messages and envelopes follow with MD3.
 //
 // The wrapper. A device signs exactly the bytes that an identity key signs today, with one prefix:
 //
@@ -295,6 +296,36 @@ signDeviceKeyBundle :: proc(
 	return bundle, .None
 }
 
+// signDeviceKeyBundle with the ML-KEM key that a profile's seed makes.
+signDeviceKeyBundleFromSeed :: proc(
+	devicePrivateKey: IdentityPrivateKeyBytes,
+	accountKey: IdentityPublicKeyBytes,
+	lists: DeviceListNames,
+	serverIdentityPublicKey: IdentityPublicKeyBytes,
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	kemSeed: KEMSeedBytes,
+	createdAt: u64,
+) -> (
+	DeviceKeyBundle,
+	EncryptionKeyBundleError,
+) {
+	decapsulationKey: mlkem.Decapsulation_Key
+	defer mlkem.decapsulation_key_clear(&decapsulationKey)
+	kemPublicKey, ok := kemKeyPairFromSeed(kemSeed, &decapsulationKey)
+	if !ok {
+		return {}, .BadKEMPublicKey
+	}
+	return signDeviceKeyBundle(
+		devicePrivateKey,
+		accountKey,
+		lists,
+		serverIdentityPublicKey,
+		encryptionPublicKey,
+		kemPublicKey,
+		createdAt,
+	)
+}
+
 // Checks the keys and then the signature. Without an error of the keys, result says what the
 // signature is worth. Valid alone is not enough to seal to the bundle, because a sixth active
 // device can sign as well: the device also has to be one of activeDevices, and after a removal
@@ -332,6 +363,39 @@ checkDeviceKeyBundle :: proc(
 		return result, device, .BadSignature
 	}
 	return result, device, .None
+}
+
+// Checks a bundle that has to be of one device, whose key the reader has: the server for the device
+// of a session. Whether that device counts and whether the lists are known is not looked at.
+checkDeviceKeyBundleOf :: proc(
+	bundle: ^DeviceKeyBundle,
+	serverIdentityPublicKey: IdentityPublicKeyBytes,
+	accountKey: IdentityPublicKeyBytes,
+	deviceKey: DevicePublicKeyBytes,
+) -> EncryptionKeyBundleError {
+	checkDeviceKeyBundleKeys(bundle) or_return
+	lists := &bundle.signed.lists
+	if bundle.signed.tag != deviceTag(deviceKey) ||
+	   lists.count < 0 ||
+	   lists.count > DEVICE_LISTS_NAMED_MAX ||
+	   (lists.count == 0 && IdentityPublicKeyBytes(deviceKey) != accountKey) {
+		return .BadSignature
+	}
+	body := makeDeviceKeyBundleSignedBytes(
+		serverIdentityPublicKey,
+		bundle.encryptionPublicKey,
+		bundle.kemAlgorithm,
+		kemPublicKeyDigest(bundle.kemPublicKey),
+		bundle.createdAt,
+	)
+	valid := verifyWithDeviceKey(
+		deviceKey,
+		accountKey,
+		lists.names[:lists.count],
+		bundle.signed.signature,
+		body[:],
+	)
+	return valid ? .None : .BadSignature
 }
 
 @(private = "file")

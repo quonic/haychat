@@ -25,10 +25,14 @@ account holds; banned accounts stay listed because history names them. A
 
 ### Display Names
 
-When the same key connects with a different display name, the server renames that account in
-place: same user ID, same rooms, same direct messages. The rename succeeds only while no other
-account holds the new name or one that looks the same; otherwise the login is refused and the
-client says the name is already in use. The old name is then free for anyone.
+When the same key connects with a different display name and asks for it, the server renames that
+account in place: same user ID, same rooms, same direct messages. The rename succeeds only while no
+other account holds the new name or one that looks the same; otherwise the login is refused and the
+client says the name is already in use. The old name is then free for anyone. Since protocol 50 a
+sign-in says whether it asks (`renameAccount`,
+[protocol.md](protocol.md#several-devices-per-account-protocol-50)), so that later several devices
+of one account cannot rename it back and forth; without it the account keeps its name and the client
+learns which one that is. Today's client always asks.
 
 A display name has at least 3 characters and at most 32 bytes, and reads as it is written (#304):
 
@@ -53,9 +57,9 @@ A display name has at least 3 characters and at most 32 bytes, and reads as it i
   place of a Latin `a` makes another name. Compare the account's
   [safety number](user-guide.md#encryption-keys) when it matters who somebody is.
 - **Names from before this rule** are not changed in the database. Clients show them without the
-  characters in question, and an account's name becomes the cleaned one when it next signs in,
-  unless another account has that. A name from before in the client's own settings stays there
-  until you change it.
+  characters in question, and an account's name becomes the cleaned one when a client next signs in
+  and asks for its name, unless another account has that. A name from before in the client's own
+  settings stays there until you change it.
 
 Room names and role names follow the same rule about characters and spaces, and are refused when
 they break it; they are compared exactly. So two of them may still differ in case, in letters that
@@ -76,7 +80,9 @@ breaks, right-to-left text and its direction marks. Messages are kept and shown 
 
 A display name can only change through the client's own key or an admin's rename. The key is the
 account: a [key backup](user-guide.md#backing-up-your-keys) (#84) brings it to another computer,
-where it is the same account with the same name. An account cannot be given another key.
+where it is the same account with the same name. An account cannot be given another key, and it has
+one device for now. The server knows several (protocol 50, #86), but it refuses a second one, and
+every device list, until messages, room keys and voice reach all of them.
 
 ## Rooms
 

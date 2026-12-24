@@ -366,6 +366,8 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	switch r in request {
 	case common.DatabaseUserIdentityRequest:
 		delete(r.nickname)
+		lists := r.deviceLists
+		common.deviceListsDelete(&lists)
 	case common.DatabasePostRoomChatMessageRequest:
 		content := r.content
 		common.wipeAndDeleteString(&content)
@@ -405,6 +407,11 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 		delete(r.nickname)
 		reason := r.reason
 		common.wipeAndDeleteString(&reason)
+		lists := r.deviceLists
+		common.deviceListsDelete(&lists)
+	case common.DatabaseDevicesRequest:
+		request := r
+		common.DatabaseDevicesRequest_deinit(&request)
 	case common.DatabaseInviteRequest:
 		delete(r.note)
 		delete(r.roleIds)
@@ -560,6 +567,8 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.roleIds)
 		declined := r.declinedRequest
 		common.RegistrationRequestSummary_deinit(&declined)
+		device := r.device
+		common.DatabaseSignInDevice_deinit(&device)
 	case common.DatabaseAdminUserResult:
 		IPC__admin_user_result_deinit(r)
 	case common.DatabaseRestrictedChangesResult:
@@ -583,6 +592,11 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.roleIds)
 		request := r.request
 		common.RegistrationRequestSummary_deinit(&request)
+		device := r.device
+		common.DatabaseSignInDevice_deinit(&device)
+	case common.DatabaseDevicesResult:
+		result := r
+		common.DatabaseDevicesResult_deinit(&result)
 	case common.DatabaseInviteResult:
 		invite := r.invite
 		common.InviteSummary_deinit(&invite)
@@ -651,10 +665,8 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.accessRoleIds)
 		delete(r.memberUserIDs)
 	case common.DatabaseFetchUserKeysResult:
-		delete(r.keys)
-		delete(r.digests)
-		delete(r.missingUserIds)
-		delete(r.outdatedUserIds)
+		result := r
+		common.DatabaseFetchUserKeysResult_deinit(&result)
 	case common.DatabaseAppendRoomLogResult:
 		delete(r.entry)
 		delete(r.memberUserIDs)
