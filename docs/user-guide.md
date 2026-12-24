@@ -776,6 +776,13 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   camera** and **Share screen** room permissions), or the video library is missing. Why a stream
   failed or ended ("Camera video is turned off on this server", "The camera was disconnected",
   …) is shown under the buttons until your next start.
+- **"Your screen has too much detail to be shared at this size":** nobody can see your screen at
+  the moment, because its pictures stay too large to send. HayChat first makes a very detailed
+  screen, such as small text at 4K, coarser until it fits, so this should be rare. Choose a lower
+  resolution in Settings → Video; the message goes away as soon as a picture gets through.
+- **A blurred start** of a large, detailed screen is normal, also when all of it changes at once:
+  it sharpens within a few seconds. A Windows screen on which nothing moves takes longer, about ten
+  seconds, because HayChat sends it only twice a second.
 - **Choosing a screen:** on Wayland, **Share screen** opens your desktop's own dialog, where you
   pick a monitor or a window; cancelling it shares nothing. On X11 and Windows HayChat lists your
   monitors and shares the one you click. The desktop may remember your choice for the next share on

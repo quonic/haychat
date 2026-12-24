@@ -647,17 +647,21 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 ### Video Stats
 
 `video-stats` prints `serverID`, `roomID`, `encrypted` (the voice room is encrypted: every frame
-sealed and opened), `error` (why the last stream failed or ended), and:
+sealed and opened), `error` (why the last stream failed or ended, or that a running one's frames are
+all too large), and:
 
 - `local`: per kind, `status` (`off`, `opening`, `starting`, `live`), `wanted`,
   `streamSessionID`, the server's `targetKbps`, `maxWidth`, `maxHeight`, `maxFps`, `paused`; the
   encoder's `width`, `height`, `encoderKbps` (the target it uses), `framesCaptured`,
-  `framesEncoded`, `keyframes`, `encodeErrors`, `convertTotalUS` (the capture thread's
-  conversions to I420), `encodeTotalUS` and `encodeMaxUS` (wall-clock time of the encode
+  `framesEncoded`, `keyframes`, `encodeErrors`, `encodesRepeated` (encodes on top of one for
+  each frame, because a frame was too large to send, #351), `convertTotalUS` (the capture
+  thread's conversions to I420), `encodeTotalUS` and `encodeMaxUS` (wall-clock time of the encode
   calls, libvpx's own threads working inside them), `framesReplaced` (captured pictures a
   newer one replaced before the encoder took them); the network half's `framesSent`,
   `keyframesSent`, `fragmentsSent`, `bytesSent`, `sentKbps` (payload over the last second),
-  `framesNoKey` (an encrypted room without a send key), `framesTooLarge`, `framesSealFailed`,
+  `framesNoKey` (an encrypted room without a send key), `framesTooLarge` (larger than a frame
+  may be), `framesUndecodable` (held back after one of those, until a keyframe goes out; #351),
+  `framesSealFailed`,
   `framesNotJoined`, `fragmentsFailed`, `paceWaits` and `paceWaitTotalMS` (the pacer held the
   encode thread back); and what the server's relay dropped of this run, as far as it told
   (`video_drops`): `relayDropped` of the stream's own fragments and `relaySessionDropped` of the
@@ -740,19 +744,25 @@ name from `/proc`: `hc-vcapture`, `hc-vencode` and libvpx's `vpx_enc_worker` at 
 it carries the relay), capture-to-decode latency from the marks, loss at 1, 5 and 10 % (also
 with a longer round trip), the sent bitrate across a cap change, the server at the default
 100 Mbps budget with viewers that have no video library (they reassemble and report but decode
-nothing), and a 1440p screen at 20 Mbit/s at 1 and 5 % loss and 50 ms more round trip, for which
-the script's server runs with higher per-connection video limits. The client threads are named by `common.setThreadName`. `HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
+nothing), a 1440p screen at 20 Mbit/s at 1 and 5 % loss and 50 ms more round trip, and a 4K screen
+at 50 Mbit/s in a plaintext and an encrypted room (#351: the time to its first picture and what the
+encoder does about frames that are too large). For the last two the script's server runs with
+higher per-connection video limits. The client threads are named by `common.setThreadName`.
+`HAYCHAT_VIDEO_MEASURE_SECONDS` sets the windows (20 s),
 `HAYCHAT_VIDEO_MEASURE_DELAYS` the milliseconds added to the round trip in the second and later
 loss runs ("50 100"), `HAYCHAT_VIDEO_MEASURE_RELAY_VIEWERS` the relay's viewers (12) and
-`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5 6": idle, streams, loss,
-bitrate, relay, large); `dev/tools/video-measure-report.py` works out the numbers.
+`HAYCHAT_VIDEO_MEASURE_STAGES` which parts run ("1 2 3 4 5 6 7": idle, streams, loss,
+bitrate, relay, large, detail); `dev/tools/video-measure-report.py` works out the numbers.
 
 The repair schedule alone, without a server, codec or clock, runs in a unit test over simulated
 round trips of 10 to 200 ms; `HAYCHAT_VIDEO_REPAIR_TABLE=1 odin test client
 -define:ODIN_TEST_NAMES=client.testVideoRepairOverARoundTrip` prints its table, and
 `client.testVideoRepairAtHighBitrates` one for streams of 3 to 50 Mbit/s. How large real keyframes
 are at those bitrates is measured by `HAYCHAT_VIDEO_KEYFRAMES=1 odin test client -o:speed
--define:ODIN_TEST_NAMES=client.testVideoKeyframeSizes` (it needs the video library).
+-define:ODIN_TEST_NAMES=client.testVideoKeyframeSizes` (it needs the video library). What it costs
+that no frame is larger than one may be is measured by `HAYCHAT_VIDEO_FRAME_LIMIT=1 odin test
+client/vpx -o:speed -define:ODIN_TEST_NAMES=vpx.testMeasureFrameLimit`: text and noise that change
+in every picture, up to 4K at 60 fps (#351).
 
 The results and what they say about the defaults are in
 [video-manual-test.md](video-manual-test.md#measurements).
