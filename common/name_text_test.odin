@@ -13,7 +13,8 @@ testNameHasHiddenCharacters :: proc(t: ^testing.T) {
 		{0, 0x1f},
 		{0x7f, 0x9f},
 		{0x061c, 0x061c},
-		{0x200b, 0x200f},
+		{0x200b, 0x200b},
+		{0x200e, 0x200f},
 		{0x2028, 0x202e},
 		{0x2060, 0x2069},
 		{0xfeff, 0xfeff},
@@ -26,7 +27,41 @@ testNameHasHiddenCharacters :: proc(t: ^testing.T) {
 	}
 	// The characters around the ranges.
 	for character in ([]rune{0x20, 0x7e, 0xa0, 0x200a, 0x2010, 0x2027, 0x202f, 0x205f, 0x206a}) {
-		testing.expectf(t, !nameCharacterIsHidden(character), "U+%04X", character)
+		name := fmt.tprintf("a%rb", character)
+		testing.expectf(t, !nameHasHiddenCharacters(name), "expected U+%04X taken", character)
+	}
+}
+
+// The joiner and the non-joiner are part of a name between two characters, and nowhere else.
+@(test)
+testNameJoiners :: proc(t: ^testing.T) {
+	names := []string {
+		"👨\u200d👩\u200d👧\u200d👦",
+		"Zoë 🏳\ufe0f\u200d🌈",
+		"👩🏽\u200d🚀",
+		"علی\u200cرضا",
+		"क्\u200dष",
+		"র\u200d্য",
+		"a\u200db\u200cc",
+	}
+	for name in names {
+		testing.expectf(t, !nameHasHiddenCharacters(name), "expected %s taken", name)
+		testing.expect_value(t, quoteName(name), fmt.tprintf(`"%s"`, name))
+	}
+
+	refused := [][2]string {
+		{"\u200d", `"\u200d"`},
+		{"\u200dAl", `"\u200dAl"`},
+		{"Al\u200c", `"Al\u200c"`},
+		{"👨\u200d", `"👨\u200d"`},
+		{"A\u200d\u200dl", `"A\u200d\u200dl"`},
+		{"A\u200c\u200dl", `"A\u200c\u200dl"`},
+		{"A\u200d\u200b\u200dl", `"A\u200d\u200b\u200dl"`},
+		{"A\u202e\u200dl", `"A\u202e\u200dl"`},
+	}
+	for entry in refused {
+		testing.expectf(t, nameHasHiddenCharacters(entry[0]), "expected %s refused", entry[1])
+		testing.expect_value(t, quoteName(entry[0]), entry[1])
 	}
 }
 

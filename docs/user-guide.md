@@ -91,7 +91,7 @@ on another computer, or to go back to how it was.
 - **A file that is damaged**, was edited to a value HayChat does not take, or comes from a newer
   version is refused as a whole, with the reason, and nothing changes. That includes a name with a
   space at an end or with characters that do not show. An export refuses such a name too and says
-  which one to change; an emoji joined from several (a family, for example) has them.
+  which one to change.
 
 ## Connection Status and Reconnecting
 

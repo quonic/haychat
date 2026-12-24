@@ -197,8 +197,9 @@ table above under the same names, and has nothing that is not a preference:
   them. Anything else that is not as the table above says refuses the whole file: a wrong type, a
   number out of its range (an import does not clamp), an address or a person twice, a name with a
   space at an end or with characters that do not show (control characters and U+061C, U+200B to
-  U+200F, U+2028 to U+202E, U+2060 to U+2069 and U+FEFF), a `version` above 1. The same key under
-  two addresses is fine: a profile may have a server by its address inside and outside.
+  U+200F, U+2028 to U+202E, U+2060 to U+2069 and U+FEFF; but U+200C and U+200D, which emoji and
+  some scripts need, are fine between two other characters), a `version` above 1. The same key
+  under two addresses is fine: a profile may have a server by its address inside and outside.
 - **Servers** are matched by `pinned_server_public_key`; by address only when neither side has a
   key. An import never changes `host`, `port` or the pinned key of a server in the profile. A
   server it adds is pinned to the file's key, as an invite link does.

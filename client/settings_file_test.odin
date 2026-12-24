@@ -705,6 +705,9 @@ testSettingsFileRefusesUnclearNames :: proc(t: ^testing.T) {
 		`A\u2066c`,
 		`A\ufeffc`,
 		`Ac\u3000`,
+		`\u200dAc`,
+		`Ac\u200c`,
+		`A\u200d\u200dc`,
 	}
 	for name in names {
 		texts := []string {
@@ -722,6 +725,44 @@ testSettingsFileRefusesUnclearNames :: proc(t: ^testing.T) {
 	defer Config_deinit(&config)
 	problem := settingsFileExport(config, "", "/dev/null/nowhere")
 	testing.expectf(t, strings.contains(problem, "a name of the server a.example:7"), problem)
+}
+
+// Names with joiners where they belong, in an emoji of several or in Persian, go into a file and
+// come back as they were.
+@(test)
+testSettingsFileKeepsJoinedNames :: proc(t: ^testing.T) {
+	family :: "👨\u200d👩\u200d👧"
+	persian :: "علی\u200cرضا"
+	config := testOtherConfig(
+		{
+			Server {
+				id = 1,
+				name = family,
+				short_name = "ی\u200cر",
+				host = "a.example",
+				port = 7,
+				display_name = persian,
+			},
+			// Its automatic short label ends in a joiner, and stays out of the file.
+			Server{id = 2, name = family, short_name = "👨\u200d", host = "b.example", port = 7},
+		},
+	)
+	defer Config_deinit(&config)
+	delete(config.display_name)
+	config.display_name = strings.clone("Al 🏳\ufe0f\u200d🌈")
+	text := testText(config)
+
+	other := testOtherConfig({})
+	defer Config_deinit(&other)
+	summary := testApply(&other, text, {.AddServers, .TakeNames})
+	defer SettingsFileSummary_deinit(&summary)
+	testing.expect_value(t, other.display_name, config.display_name)
+	assert(len(other.servers) == 2, "expected both servers added")
+	for server, index in other.servers {
+		testing.expect_value(t, server.name, config.servers[index].name)
+		testing.expect_value(t, server.short_name, config.servers[index].short_name)
+		testing.expect_value(t, server.display_name, config.servers[index].display_name)
+	}
 }
 
 // A name on one server is taken with its box only, as the one for all servers is, for a server
