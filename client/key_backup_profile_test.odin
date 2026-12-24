@@ -207,8 +207,8 @@ keyBackupTestPinIn :: proc(
 	return store.pins[0], len(store.roomChains)
 }
 
-// What a key store says of the message cache's files is about the files next to it: it is not in a
-// backup, whether the store is loaded or only on the disk, and an import takes none.
+// What a key store says of the message cache's files is about the files next to it: it goes with
+// them into a backup, whether the store is loaded or only on the disk, and never without them.
 @(test)
 testKeyBackupLeavesCacheFilesOut :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc85_cache_files")
@@ -235,26 +235,37 @@ testKeyBackupLeavesCacheFilesOut :: proc(t: ^testing.T) {
 		err, _ := keyBackupCollect(&contents, alice, stores, keys)
 		testing.expect_value(t, err, KeyBackupError.None)
 		if testing.expect_value(t, len(contents.stores), 1) {
-			testing.expect_value(t, len(contents.stores[0].cacheFiles), 0)
+			testing.expect_value(t, len(contents.stores[0].cacheFiles), 1)
 			testing.expect_value(t, len(contents.stores[0].pins), 1)
 		}
-		// A build that left them in.
-		KeyStore_setCacheFile(&contents.stores[0], store.cacheFiles[0])
-		plaintext: [dynamic]u8
-		defer delete(plaintext)
-		testing.expect_value(
-			t,
-			keyBackupEncodeContents(&plaintext, &contents),
-			KeyBackupError.None,
-		)
-		opened: KeyBackupContents
-		defer KeyBackupContents_deinit(&opened)
-		testing.expect_value(
-			t,
-			keyBackupDecodeContents(plaintext[:], &opened),
-			KeyBackupError.None,
-		)
-		testing.expect_value(t, len(opened.stores[0].cacheFiles), 0)
+		for hasMessages in ([]bool{false, true}) {
+			plaintext: [dynamic]u8
+			defer delete(plaintext)
+			testing.expect_value(
+				t,
+				keyBackupEncodeContents(&plaintext, &contents, hasMessages),
+				KeyBackupError.None,
+			)
+			opened: KeyBackupContents
+			defer KeyBackupContents_deinit(&opened)
+			testing.expect_value(
+				t,
+				keyBackupDecodeContents(plaintext[:], &opened),
+				KeyBackupError.None,
+			)
+			if hasMessages {
+				testing.expect_value(t, len(opened.stores[0].cacheFiles), 1)
+				// A build that left them in, without the messages.
+				plaintext[len(plaintext) - 1] = 0
+				KeyBackupContents_deinit(&opened)
+				testing.expect_value(
+					t,
+					keyBackupDecodeContents(plaintext[:], &opened),
+					KeyBackupError.None,
+				)
+			}
+			testing.expect_value(t, len(opened.stores[0].cacheFiles), 0)
+		}
 	}
 }
 
@@ -1498,9 +1509,15 @@ testKeyBackupReadFileBounds :: proc(t: ^testing.T) {
 	large := keyBackupTestJoin(root, "large")
 	file, openErr := os.open(large, {.Write, .Create})
 	assert(openErr == nil, "expected the large file")
-	assert(os.truncate(file, KEY_BACKUP_FILE_MAX_BYTES + 1) == nil, "expected it grown")
+	assert(os.truncate(file, KEY_BACKUP_BLOCK_MAX_BYTES + 1) == nil, "expected it grown")
 	testing.expect_value(t, read(large, &contents), KeyBackupError.NotABackup)
-	header := keyBackupWriteHeader({parameters = KEY_BACKUP_TEST_PARAMETERS})
+	header := keyBackupWriteHeader(
+		{parameters = KEY_BACKUP_TEST_PARAMETERS, blockLength = KEY_BACKUP_BLOCK_MAX_BYTES + 1},
+	)
+	os.write_at(file, header[:], 0)
+	testing.expect_value(t, read(large, &contents), KeyBackupError.BadParameters)
+	// Version 1 has only its size to go by.
+	header[8] = 1
 	os.write_at(file, header[:], 0)
 	testing.expect_value(t, read(large, &contents), KeyBackupError.TooLarge)
 	// A newer client's backup may be larger, and is told by its version whatever its size.

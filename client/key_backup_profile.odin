@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:crypto"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -38,9 +39,10 @@ import "core:time"
 // or a keys.import-from-laptop, is somebody's own copy of their keys and is never touched.
 //
 // The message cache (#85) goes with the account it belongs to: when the backup is of another
-// account, step 1 also makes an empty cache.import-<random> (the same random part), which step 3
-// moves to cache, and the old account's messages to cache.old-<random>, by the same rules. The
-// same account keeps its cache.
+// account, step 1 also makes cache.import-<random> (the same random part), with the backup's
+// messages (keyBackupStageMessages, before the rest) or empty. Step 3 moves it to cache, and the
+// old account's messages to cache.old-<random>, by the same rules. The same account keeps its
+// cache; the backup's messages may be added to it afterwards (message_cache_import.odin).
 
 KEY_BACKUP_STAGING_PREFIX :: "keys.import-"
 KEY_BACKUP_RETIRED_PREFIX :: "keys.old-"
@@ -73,12 +75,11 @@ joinPath :: proc(dir, name: string) -> string {
 	}
 }
 
-// The name of a new staging directory; the caller frees it.
-@(private = "file")
-newStagingName :: proc() -> (name: string, ok: bool) {
-	random := newRandomName() or_return
-	defer delete(random)
-	return strings.concatenate({KEY_BACKUP_STAGING_PREFIX, random}), true
+// Where the messages of the import importID (newRandomName) are staged. The caller frees it.
+keyBackupStagedCachePath :: proc(profileDir, importID: string) -> string {
+	name := strings.concatenate({KEY_BACKUP_PARTS[.MessageCache].stagingPrefix, importID})
+	defer delete(name)
+	return joinPath(profileDir, name)
 }
 
 // The random part (borrowed) of the name an import gave a directory: exactly prefix and what
@@ -250,8 +251,6 @@ keyBackupCollectInto :: proc(
 			return .StoreUnreadable, fmt.tprint(path)
 		}
 		KeyStore_dropRoomChains(&store)
-		// What it says of this computer's cache files is not true anywhere else.
-		clear(&store.cacheFiles)
 		append(&contents.stores, store)
 	}
 	return .None, ""
@@ -282,7 +281,6 @@ keyBackupHasStoreOf :: proc(contents: ^KeyBackupContents, fingerprint: string) -
 	return false
 }
 
-@(private = "file")
 serverFingerprintMatches :: proc(key: common.IdentityPublicKeyBytes, fingerprint: string) -> bool {
 	actual := common.fingerprintToHex(common.fingerprintIdentityPublicKey(key))
 	defer delete(actual)
@@ -334,29 +332,53 @@ keyBackupExportPathIsAllowed :: proc(path, profileDir: string) -> bool {
 }
 
 // Seals contents under passphrase and writes the file, 0600 where the file system knows modes,
-// through a temporary file and a rename: a failure leaves an old backup at path as it was. Slow
+// through a temporary file and a rename: a failure leaves an old backup at path as it was. With
+// messages the message cache's files are in it too, and messages says how many. Slow
 // (keyBackupDeriveKey).
 keyBackupWriteFile :: proc(
 	contents: ^KeyBackupContents,
 	passphrase: string,
 	parameters: KeyBackupParameters,
 	path: string,
+	messages: ^KeyBackupMessageExport = nil,
+	progress: ^KeyBackupProgress = nil,
 ) -> KeyBackupError {
 	header := keyBackupNewHeader(parameters) or_return
-	file := keyBackupSeal(contents, passphrase, header) or_return
-	defer delete(file)
+	messagesKey: KeyBackupMessagesKey
+	defer crypto.zero_explicit(&messagesKey, size_of(messagesKey))
+	hasMessages := false
+	if messages != nil {
+		MessageCacheWorker_sync(messages.worker)
+		hasMessages = keyBackupHasCacheFiles(messages.worker.directory)
+	}
+	begin := keyBackupSeal(
+		contents,
+		passphrase,
+		header,
+		&messagesKey if hasMessages else nil,
+	) or_return
+	defer delete(begin)
 	if os.is_directory(path) {
 		return .WriteFailed
 	}
-	if err := writeFileAtomically(path, file, {.Flush}); err != nil {
-		fmt.println("[Error] Failed to write the key backup:", err)
-		return .WriteFailed
+	target, beginErr := AtomicFile_begin(path)
+	keyBackupWriteError(beginErr) or_return
+	err := keyBackupWriteError(AtomicFile_write(&target, begin))
+	if err == .None && hasMessages {
+		headerBytes: KeyBackupHeaderBytes
+		copy(headerBytes[:], begin)
+		err = keyBackupWriteMessages(messages, &target, messagesKey, headerBytes, progress)
 	}
+	if err != .None {
+		AtomicFile_abort(&target)
+		return err
+	}
+	keyBackupWriteError(AtomicFile_commit(&target, {.Flush})) or_return
 	// So that a USB stick pulled right after "Saved" has the file. It is written either way.
 	separator := strings.last_index_any(path, "/\\" when ODIN_OS == .Windows else "/")
 	directory := "." if separator < 0 else path[:separator + 1]
-	if err := syncDirectory(directory); err != nil {
-		fmt.println("[Warning] The key backup may not be on the disk yet:", err)
+	if syncErr := syncDirectory(directory); syncErr != nil {
+		fmt.println("[Warning] The key backup may not be on the disk yet:", syncErr)
 		return .None
 	}
 	// Now that there is a whole one: what an export that was killed left here.
@@ -366,9 +388,9 @@ keyBackupWriteFile :: proc(
 
 // ── Import ───────────────────────────────────────────────────────
 
-// Reads and opens the backup at path into contents, which must be empty (keyBackupOpen). The
-// size is checked before anything but the header is read, and the version before the size: what a
-// newer client wrote may be larger, and says so itself. Slow (keyBackupDeriveKey).
+// Reads and opens the backup at path into contents, which must be empty (keyBackupOpen), except
+// for its messages: contents.messages says where they are (keyBackupReadMessages). Nothing but
+// the header is read before the sizes in it are checked. Slow (keyBackupDeriveKey).
 keyBackupReadFile :: proc(
 	path, passphrase: string,
 	contents: ^KeyBackupContents,
@@ -384,21 +406,26 @@ keyBackupReadFile :: proc(
 		return .ReadFailed
 	}
 	defer os.close(file)
-	if info.size > KEY_BACKUP_FILE_MAX_BYTES {
-		header: [KEY_BACKUP_HEADER_SIZE + KEY_BACKUP_TAG_SIZE]u8
-		if count, _ := os.read_full(file, header[:]); count != len(header) {
-			return .ReadFailed
-		}
-		_, err := keyBackupReadHeader(header[:])
-		return .TooLarge if err == .None else err
-	}
-	data := make([]u8, int(info.size))
-	defer delete(data)
-	count, readErr := os.read_full(file, data)
-	if readErr != nil && count == 0 && len(data) > 0 {
+	headerBytes: KeyBackupHeaderBytes
+	headerLength, readErr := os.read_full(file, headerBytes[:])
+	if readErr != nil && headerLength == 0 && info.size > 0 {
 		return .ReadFailed
 	}
-	return keyBackupOpen(data[:count], passphrase, contents)
+	header := keyBackupReadHeader(headerBytes[:headerLength], info.size) or_return
+	size := header.blockOffset + header.blockLength
+	if header.blockLength == 0 {
+		size = int(info.size)
+	}
+	data := make([]u8, size)
+	defer delete(data)
+	if count, _ := os.read_full_at(file, data, 0); count != size {
+		return .ReadFailed
+	}
+	keyBackupOpen(data, passphrase, contents, info.size) or_return
+	if contents.messages.present {
+		contents.messages.path = strings.clone(path)
+	}
+	return .None
 }
 
 // The profile's config with contents' keys, names and servers. Everything else (voice, video,
@@ -418,9 +445,12 @@ keyBackupReadFile :: proc(
 // could write to it. A new signature makes it an ordinary change: contacts with the same key
 // pinned notice nothing (the keys are equal), and those who pinned a newer one get the "set up
 // encryption again" notice. The caller frees next with Config_deinit.
+//
+// importID is the random part of the import's directories, "" for a new one.
 keyBackupMakeConfig :: proc(
 	contents: ^KeyBackupContents,
 	current: Config,
+	importID := "",
 ) -> (
 	next: Config,
 	err: KeyBackupError,
@@ -432,15 +462,17 @@ keyBackupMakeConfig :: proc(
 		return {}, .BadContents
 	}
 	deviceID, deviceOK := common.generateVoiceDeviceID()
-	stagingName, stagingOK := newStagingName()
-	if !deviceOK || !stagingOK {
-		delete(stagingName)
+	random, randomOK := newRandomName()
+	defer delete(random)
+	if !deviceOK || !randomOK {
 		return {}, .NoRandomness
 	}
 
 	next = Config_clone(current)
 	delete(next.restored_key_stores)
-	next.restored_key_stores = stagingName
+	next.restored_key_stores = strings.concatenate(
+		{KEY_BACKUP_STAGING_PREFIX, random if len(importID) == 0 else importID},
+	)
 	common.wipeAndDeleteString(&next.private_key)
 	common.wipeAndDeleteString(&next.encryption_private_key)
 	common.wipeAndDeleteString(&next.encryption_kem_seed)
@@ -529,27 +561,38 @@ keyBackupMakeConfig :: proc(
 	return next, .None
 }
 
-// Step 1: the restored key stores, in config's staging directory and on the disk, and with
-// newCache an empty message cache next to them. A failure leaves no staging directory behind.
+// What an import does with the profile's message cache.
+KeyBackupCacheChange :: enum u8 {
+	Keep, // The same account's, or there is none
+	Empty, // Another account's: it goes, and a new one begins
+	// The same, but the new one has the backup's messages, which keyBackupStageMessages wrote
+	Staged,
+}
+
+// Step 1: the restored key stores, in config's staging directory and on the disk, and the new
+// message cache next to them when there is to be one. A failure leaves neither behind.
 keyBackupStageStores :: proc(
 	contents: ^KeyBackupContents,
 	profileDir: string,
 	config: Config,
-	newCache := false,
+	cacheChange := KeyBackupCacheChange.Keep,
 ) -> KeyBackupError {
 	staging := committedStagingPath(profileDir, config)
 	defer delete(staging)
-	if err := os.make_directory(staging, os.perm(0o700)); err != nil {
-		fmt.println("[Error] Failed to create the restored key stores' directory:", err)
-		return .ProfileWriteFailed
-	}
 	cache := committedStagingPath(profileDir, config, .MessageCache)
 	defer delete(cache)
-	if (newCache && os.make_directory(cache, os.perm(0o700)) != nil) ||
+	if err := os.make_directory(staging, os.perm(0o700)); err != nil {
+		fmt.println("[Error] Failed to create the restored key stores' directory:", err)
+		if cacheChange == .Staged {
+			os.remove_all(cache)
+		}
+		return .ProfileWriteFailed
+	}
+	if (cacheChange == .Empty && os.make_directory(cache, os.perm(0o700)) != nil) ||
 	   !stageStoresInto(contents, staging) ||
 	   syncDirectory(profileDir) != nil {
 		fmt.println("[Error] Failed to write the restored key stores")
-		keyBackupTakeBackStaged(profileDir, config, newCache)
+		keyBackupTakeBackStaged(profileDir, config, cacheChange)
 		return .ProfileWriteFailed
 	}
 	return .None
@@ -557,14 +600,65 @@ keyBackupStageStores :: proc(
 
 // Deletes what step 1 of an import that failed made, and only that: the names are new and random.
 @(private = "file")
-keyBackupTakeBackStaged :: proc(profileDir: string, config: Config, newCache: bool) {
+keyBackupTakeBackStaged :: proc(
+	profileDir: string,
+	config: Config,
+	cacheChange: KeyBackupCacheChange,
+) {
 	staging := committedStagingPath(profileDir, config)
 	defer delete(staging)
 	os.remove_all(staging)
-	if newCache {
+	if cacheChange != .Keep {
 		cache := committedStagingPath(profileDir, config, .MessageCache)
 		defer delete(cache)
-		os.remove(cache) // It is empty
+		os.remove_all(cache)
+	}
+}
+
+// What the restored key stores say of cache files, made true of the ones the profile will have:
+// the backup's, those of them that arrived, or this computer's own, which stay.
+@(private = "file")
+keyBackupSettleCacheFiles :: proc(
+	contents: ^KeyBackupContents,
+	profileDir: string,
+	current, next: Config,
+	cacheChange: KeyBackupCacheChange,
+) {
+	staged := committedStagingPath(profileDir, next, .MessageCache)
+	defer delete(staged)
+	keys := keyStoreDirForProfile(profileDir, current)
+	defer delete(keys)
+	for &store in contents.stores {
+		fingerprint := common.fingerprintToHex(
+			common.fingerprintIdentityPublicKey(store.serverPublicKey),
+		)
+		defer delete(fingerprint)
+		switch cacheChange {
+		case .Empty:
+			clear(&store.cacheFiles)
+		case .Staged:
+			directory := joinPath(staged, fingerprint)
+			defer delete(directory)
+			for index := len(store.cacheFiles) - 1; index >= 0; index -= 1 {
+				name := messageCacheFileName(
+					store.cacheFiles[index].kind,
+					store.cacheFiles[index].id,
+				)
+				defer delete(name)
+				path := joinPath(directory, name)
+				defer delete(path)
+				if !os.exists(path) {
+					ordered_remove(&store.cacheFiles, index)
+				}
+			}
+		case .Keep:
+			clear(&store.cacheFiles)
+			path := keyStorePath(keys, fingerprint)
+			defer delete(path)
+			old := keyStoreLoadForBackup(path, fingerprint)
+			defer KeyStore_deinit(&old)
+			append(&store.cacheFiles, ..old.cacheFiles[:])
+		}
 	}
 }
 
@@ -588,32 +682,46 @@ stageStoresInto :: proc(contents: ^KeyBackupContents, staging: string) -> bool {
 
 // Puts contents into the profile in profileDir, whose config is current (steps 1 to 3 above).
 // locked is whether this process holds the profile's lock; without it the old key stores are
-// moved away but not deleted. On success next is the profile's new config, which the caller
-// frees; on an error the profile on disk is the old one, and next is empty.
+// moved away but not deleted. importID, unless it is "", names a message cache that is staged
+// already (keyBackupStagedCachePath), which takes the place of the profile's. On success next is
+// the profile's new config, which the caller frees; on an error the profile on disk is the old
+// one, next is empty, and a staged cache is gone.
 keyBackupInstall :: proc(
 	contents: ^KeyBackupContents,
 	current: Config,
 	profileDir: string,
 	locked: bool,
+	importID := "",
 ) -> (
 	next: Config,
 	err: KeyBackupError,
 ) {
+	made: Config
+	defer if err != .None {
+		Config_deinit(&made)
+		if len(importID) > 0 {
+			cache := keyBackupStagedCachePath(profileDir, importID)
+			defer delete(cache)
+			os.remove_all(cache)
+		}
+	}
 	// Messages an earlier import left in its staging directory must not go with that name.
 	if !keyBackupFinishPart(profileDir, current, .MessageCache) {
 		return {}, .ProfileWriteFailed
 	}
-	made := keyBackupMakeConfig(contents, current) or_return
-	newCache := made.public_key != current.public_key && profileHasMessageCache(profileDir)
-	if stageErr := keyBackupStageStores(contents, profileDir, made, newCache); stageErr != .None {
-		Config_deinit(&made)
-		return {}, stageErr
+	made = keyBackupMakeConfig(contents, current, importID) or_return
+	cacheChange := KeyBackupCacheChange.Keep
+	if len(importID) > 0 {
+		cacheChange = .Staged
+	} else if made.public_key != current.public_key && profileHasMessageCache(profileDir) {
+		cacheChange = .Empty
 	}
+	keyBackupSettleCacheFiles(contents, profileDir, current, made, cacheChange)
+	keyBackupStageStores(contents, profileDir, made, cacheChange) or_return
 	configPath := joinPath(profileDir, "config.json")
 	defer delete(configPath)
 	if !writeConfigFile(configPath, made, {.Flush}) {
-		keyBackupTakeBackStaged(profileDir, made, newCache)
-		Config_deinit(&made)
+		keyBackupTakeBackStaged(profileDir, made, cacheChange)
 		return {}, .ProfileWriteFailed
 	}
 	// config.json keeps a restored_key_stores without a directory until its next save, which
@@ -626,6 +734,9 @@ keyBackupInstall :: proc(
 }
 
 profileHasMessageCache :: proc(profileDir: string) -> bool {
+	if len(profileDir) == 0 {
+		return false
+	}
 	path := joinPath(profileDir, MESSAGE_CACHE_DIR_NAME)
 	defer delete(path)
 	return os.exists(path)

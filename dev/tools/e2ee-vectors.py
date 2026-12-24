@@ -1182,13 +1182,47 @@ def key_backup_plaintext(stores):
     return plaintext
 
 
-def key_backup_file(label, plaintext, memory_kib, passes, lanes):
+def key_backup_file(label, plaintext, memory_kib, passes, lanes, version=1, pieces=None):
+    """Version 1 is the header and one sealed block. Version 2 also says how long the block is,
+    and has the messages' pieces behind it, in sealed chunks of 64 KiB."""
     salt = label_bytes(label + "-salt", 16)
     nonce = label_bytes(label + "-nonce", 24)
-    header = b"HCKEYBAK" + u32(1) + u32(memory_kib) + u32(passes) + u32(lanes) + salt + nonce
+    header = b"HCKEYBAK" + u32(version) + u32(memory_kib) + u32(passes) + u32(lanes) + salt + nonce
     assert len(header) == 64
     key = argon2id(KEY_BACKUP_PASSPHRASE, salt, memory_kib, passes, lanes)
-    return header + xchacha_seal(key, nonce, plaintext, header)
+    if version == 1:
+        return header + xchacha_seal(key, nonce, plaintext, header)
+    plaintext += b"\x00" if pieces is None else b"\x01"
+    header += u32(len(plaintext) + 16)
+    file = header + xchacha_seal(key, nonce, plaintext, header)
+    if pieces is None:
+        return file
+    chunks = [b""]
+    for fields, file_key, offset, data in pieces:
+        while data:
+            room = 65536 - len(chunks[-1]) - len(fields) - 32 - 8 - 4
+            if room <= 0:
+                chunks[-1] = chunks[-1].ljust(65536, b"\0")
+                chunks.append(b"")
+                continue
+            part, data = data[:room], data[room:]
+            chunks[-1] += fields + file_key + i64(offset) + u32(len(part)) + part
+            offset += len(part)
+    messages_key = hkdf_sha256(key, None, b"haychat-key-backup-cache-v1")
+    for number, chunk in enumerate(chunks):
+        is_last = number == len(chunks) - 1
+        assert is_last or len(chunk) == 65536
+        chunk_nonce = u64(number) + bytes([is_last]) + b"\0" * 15
+        file += xchacha_seal(messages_key, chunk_nonce, chunk, header)
+    return file
+
+
+def cache_header_fields(kind, conversation_id, label):
+    """The clear part of a cache file's header (message_cache_vectors has a whole file)."""
+    fields = b"HCMSGLOG" + bytes([1, 1, kind]) + b"\0" * 5 + i64(BOB_ID) + i64(conversation_id)
+    fields += SERVER_PUBLIC + label_bytes(label + "-file-id", 16) + b"\0" * 16 + u64(0)
+    assert len(fields) == 104
+    return fields
 
 
 def key_backup_vectors():
@@ -1226,6 +1260,28 @@ def key_backup_vectors():
     with_store = key_backup_plaintext([(SERVER_PUBLIC, store)])
     sealed = key_backup_file("haychat-key-backup-test-2", with_store, 32, 1, 1)
     show("KAT_KEY_BACKUP_WITH_STORE", sealed)
+
+    # Version 2: without messages, with two conversations in one chunk, and with a conversation
+    # over several chunks, of which only the digest is kept.
+    nothing = key_backup_plaintext([])
+    sealed = key_backup_file("haychat-key-backup-test-3", nothing, 32, 1, 1, version=2)
+    show("KAT_KEY_BACKUP_2", sealed)
+    room = cache_header_fields(1, ROOM_ID, "haychat-key-backup-test-room")
+    direct = cache_header_fields(2, ALICE_ID, "haychat-key-backup-test-direct")
+    room_key = label_bytes("haychat-key-backup-test-room-key")
+    direct_key = label_bytes("haychat-key-backup-test-direct-key")
+    pieces = [(room, room_key, 176, b"the room's records"), (direct, direct_key, 176, b"direct")]
+    sealed = key_backup_file(
+        "haychat-key-backup-test-4", nothing, 32, 1, 1, version=2, pieces=pieces
+    )
+    show("KAT_KEY_BACKUP_2_MESSAGES", sealed)
+    data = b"".join(label_bytes(f"haychat-key-backup-test-data-{i}") for i in range(4688))[:150000]
+    # The first conversation leaves no room for another piece in the first chunk.
+    pieces = [(direct, direct_key, 176, data[: 65536 - 200]), (room, room_key, 176, data)]
+    sealed = key_backup_file(
+        "haychat-key-backup-test-5", nothing, 32, 1, 1, version=2, pieces=pieces
+    )
+    show("KAT_KEY_BACKUP_2_LARGE_SHA256", hashlib.sha256(sealed).digest())
 
 
 # Several devices per account (#86, docs/plan/2026-12-24-multi-device.md, sections 5 and 18) ------
