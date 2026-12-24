@@ -103,6 +103,16 @@ testServerHandsOut :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) {
 		)
 	case .MessageDeleted:
 		// The event has no client message ID, so the test says whose delete it is.
+	case .MessagesSynced:
+		isDirect := event.syncedMessages.peerUserId > 0
+		for &item in event.syncedMessages.items {
+			testFillSigner(&item.signer, item.clientMessageId)
+			if isDirect {
+				testFillWrap(state, event.serverID, item.signer, &item.sealed, &item.ownWrap)
+			}
+			testFillEdit(isDirect ? state : nil, event.serverID, &item.edit)
+			testFillDeletion(&item.deletion, item.clientMessageId)
+		}
 	case .MessageEditsReceived:
 		for &edit in event.messageEdits {
 			testFillEdit(event.editKind == .Direct ? state : nil, event.serverID, &edit)

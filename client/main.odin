@@ -147,6 +147,8 @@ State :: struct {
 	// init and the headless harness set the directory.
 	messageCacheDir:                string,
 	messageCache:                   ClientMessageCache,
+	// How far each server's conversations are fetched into the cache (message_sync_state.odin).
+	messageSyncs:                   [dynamic]^ServerMessageSync,
 	// The Verify encryption… dialog (e2ee_view_model.odin).
 	verifyDialog:                   VerifyDialogState,
 	// Settings → Keys (#84, key_backup_state.odin): the export and import forms, their

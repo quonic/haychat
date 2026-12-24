@@ -4,6 +4,7 @@ import "../common"
 import "core:crypto"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -111,6 +112,7 @@ State_messageCacheStart :: proc(state: ^State) {
 
 // Writes everything down and stops the worker, before the key stores and the profile go.
 State_messageCacheStop :: proc(state: ^State) {
+	State_messageSyncsDeinit(state)
 	cache := &state.messageCache
 	if cache.worker != nil {
 		State_keyBackupLeaveWorker(state)
@@ -201,6 +203,29 @@ State_messageCacheConversation :: proc(
 		return nil // The server started over and gave this identity another account
 	}
 	return conversation
+}
+
+// Closes the conversation's file until it is wanted again. False when it is in use: a history page
+// that was asked for is compared with what the file had then.
+State_messageCacheClose :: proc(
+	state: ^State,
+	serverID: int,
+	kind: MessageCacheConversationKind,
+	id: int,
+) -> bool {
+	conversation := State_messageCacheConversation(state, serverID, kind, id, false)
+	worker := state.messageCache.worker
+	if conversation == nil || worker == nil || !MessageCacheWorker_canWrite(worker) {
+		return false
+	}
+	for request in state.messageCache.historyRequests {
+		if request.serverID == serverID && request.kind == kind && request.id == id {
+			return false
+		}
+	}
+	delete_key(&state.messageCache.conversations, conversation.key)
+	MessageCacheWorker_release(worker, conversation)
+	return true
 }
 
 // The direct conversation's, when it has ever been encrypted: others are not cached.
@@ -657,6 +682,49 @@ State_messageCacheDirectPreview :: proc(
 	return false
 }
 
+// ── Reports ──────────────────────────────────────────────────────
+
+// The key and the signed bytes of a message for a report of it. version.sealed is borrowed, and
+// keeps pointing into the same bytes. False when the file does not have exactly this message.
+State_messageCacheDisclose :: proc(
+	state: ^State,
+	source: MessageReportSource,
+	version: ^MessageReportVersion,
+	messageID: int,
+	isEdit: bool,
+) -> bool {
+	kind := source.kind == .Room ? MessageCacheConversationKind.Room : .Direct
+	conversation := State_messageCacheConversation(
+		state,
+		source.serverID,
+		kind,
+		source.conversationID,
+		false,
+	)
+	if conversation == nil {
+		return false
+	}
+	ref := MessageCacheMessageRef{source.senderID, version.clientMessageID}
+	result, found := MessageCacheConversation_lookup(conversation, ref, messageID, isEdit)
+	defer MessageCacheFound_deinit(&found)
+	if result != .Found {
+		return false
+	}
+	evidence := version.sealed
+	if kind == .Direct {
+		ok: bool
+		if evidence, ok = common.directMessageEvidence(version.sealed); !ok {
+			return false
+		}
+	}
+	if !slice.equal(evidence, found.message.evidence) {
+		return false
+	}
+	version.sealed = evidence
+	version.messageKey = found.message.messageKey
+	return true
+}
+
 // ── Edits ────────────────────────────────────────────────────────
 
 @(private = "file")
@@ -854,6 +922,41 @@ State_messageCacheHistoryRequested :: proc(
 	append(&state.messageCache.historyRequests, request)
 }
 
+@(private = "file")
+messageCacheTakeRequest :: proc(
+	cache: ^ClientMessageCache,
+	serverID: int,
+	kind: MessageCacheConversationKind,
+	id: int,
+) -> (
+	request: MessageCacheHistoryRequest,
+	ok: bool,
+) {
+	for candidate, index in cache.historyRequests {
+		if candidate.serverID == serverID && candidate.kind == kind && candidate.id == id {
+			ordered_remove(&cache.historyRequests, index)
+			return candidate, true
+		}
+	}
+	return {}, false
+}
+
+// Forgets the request for the page that just arrived, which is asked for again
+// (message_sync_pages.odin).
+State_messageCacheTakeRequest :: proc(
+	state: ^State,
+	serverID: int,
+	kind: MessageCacheConversationKind,
+	id: int,
+) -> (
+	beforeMessageID: int,
+	ok: bool,
+) {
+	request: MessageCacheHistoryRequest
+	request, ok = messageCacheTakeRequest(&state.messageCache, serverID, kind, id)
+	return request.beforeMessageID, ok
+}
+
 // Compares a history page, oldest row first, with the cache: what the page should list and does
 // not is gone from the server (design 4.6). rows is borrowed.
 State_messageCacheHistoryReceived :: proc(
@@ -866,15 +969,7 @@ State_messageCacheHistoryReceived :: proc(
 	if len(state.messageCacheDir) == 0 {
 		return
 	}
-	request: MessageCacheHistoryRequest
-	wasRequested := false
-	for candidate, index in state.messageCache.historyRequests {
-		if candidate.serverID == serverID && candidate.kind == kind && candidate.id == id {
-			request, wasRequested = candidate, true
-			ordered_remove(&state.messageCache.historyRequests, index)
-			break
-		}
-	}
+	request, wasRequested := messageCacheTakeRequest(&state.messageCache, serverID, kind, id)
 	conversation := State_messageCacheConversation(state, serverID, kind, id, false)
 	if !wasRequested || conversation == nil || len(rows) == 0 {
 		return
@@ -899,6 +994,7 @@ State_messageCacheHistoryReceived :: proc(
 
 // The session ended: what the next one lists is compared with the files again.
 State_messageCacheSessionEnded :: proc(state: ^State, serverID: int) {
+	State_messageSyncSessionEnded(state, serverID)
 	State_messageCacheForgetRequests(state, serverID)
 	for listed, index in state.messageCache.listedServers {
 		if listed == serverID {
@@ -1116,6 +1212,8 @@ State_messageCacheDeleteServer :: proc(state: ^State, fingerprint: string) {
 			continue
 		}
 		e2ee, ok := State_e2eeEnsureStore(state, server.id)
+		// Also when no file was heard of yet: a page may be on its way.
+		State_messageSyncDeleted(state, server.id)
 		if ok && len(e2ee.store.cacheFiles) > 0 {
 			clear(&e2ee.store.cacheFiles)
 			if e2ee.store.writable {
@@ -1164,6 +1262,8 @@ State_pollMessageCache :: proc(state: ^State) -> (changed: bool) {
 		case .Report:
 			State_messageCacheReported(state, event.key, event.report, &reported)
 			State_storageFilesChanged(state)
+		case .CursorRefused:
+			State_messageSyncCursorRefused(state, event.key)
 		case .WriteFailed:
 			State_setChatStatus(
 				state,
@@ -1176,7 +1276,7 @@ State_pollMessageCache :: proc(state: ^State) -> (changed: bool) {
 			event.usage = nil
 			cache.usageLoaded = true
 			changed = true
-		case .Stats, .CursorRefused:
+		case .Stats:
 		case .KeyStoreFailed:
 			State_setChatStatus(
 				state,
@@ -1218,9 +1318,20 @@ State_messageCacheReported :: proc(
 			fileID       = report.fileID,
 			lastSequence = report.lastSequence,
 		}
-		if existing, known := KeyStore_cacheFile(&server.store, key.kind, key.id); known {
-			file.endedAt = existing.endedAt
+		existing: KeyStoreCacheFile
+		if known, isKnown := KeyStore_cacheFile(&server.store, key.kind, key.id); isKnown {
+			existing = known^
 		}
+		file.endedAt = existing.endedAt
+		State_messageSyncFileReported(
+			state,
+			server.serverID,
+			&server.store,
+			{key.kind, key.id},
+			report,
+			existing,
+			&file,
+		)
 		if eraseAt, isSet := report.eraseAt.?; isSet {
 			file.eraseAt = eraseAt / 1_000_000 + 1
 		}
@@ -1243,6 +1354,7 @@ State_messageCacheLoaded :: proc(state: ^State, key: MessageCacheKey) {
 @(private = "file")
 State_messageCacheImported :: proc(state: ^State, key: MessageCacheKey) {
 	State_messageCacheApply(state, key, true)
+	State_messageSyncImported(state, key)
 }
 
 @(private = "file")

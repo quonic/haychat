@@ -201,6 +201,7 @@ roomChainTestListRoom :: proc(
 	logVersion: int,
 	history := common.RoomHistoryVisibility.FromJoin,
 	roomIDs := []int{ROOM_CHAIN_TEST_ROOM},
+	lastChangeID := 0,
 ) {
 	event := ClientTransportRuntimeEvent {
 		kind     = .RoomListReceived,
@@ -219,6 +220,7 @@ roomChainTestListRoom :: proc(
 				encrypted = true,
 				logVersion = logVersion,
 				myPermissions = common.ROOM_PERMISSIONS_DEFAULT,
+				lastChangeId = lastChangeID,
 			},
 		)
 	}

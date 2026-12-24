@@ -97,6 +97,8 @@ import "core:time/datetime"
 // - Plaintext is never logged, and wiped from memory when it is freed.
 
 ROOM_WAITING_FOR_KEY_FORMAT :: "Waiting for this message's key from %s"
+// The client gave up on its chain (message_sync.odin). A key that comes late still opens it.
+ROOM_KEY_NEVER_CAME_TEXT :: "You can't read this message. Its key never reached this device."
 ROOM_NOT_A_LOG_MEMBER_NOTE :: "You are not a member of this room's member list"
 ROOM_NO_ENCRYPTION_KEY_NOTE :: "This profile has no valid encryption key"
 ROOM_KEY_LEFT_OUT_FORMAT ::
@@ -1323,8 +1325,10 @@ State_roomChainsOpenNew :: proc(state: ^State, serverID, roomID: int) {
 
 // Opens again what waited in roomID (keys or the log arrived). Failures are never reopened.
 State_roomChainsReopenPending :: proc(state: ^State, serverID, roomID: int) {
+	State_messageSyncRecheck(state, serverID, .Room, roomID)
 	cache := State_roomCache(state, serverID, roomID)
 	if cache == nil {
+		State_roomChainsFollowUp(state, serverID, roomID)
 		return
 	}
 	keys := State_roomChainKeys(state, serverID)
@@ -1436,17 +1440,17 @@ State_roomChainsEditWaits :: proc(
 
 // After messages were opened: fetch the log when it is behind them, the room's envelopes once
 // per session when a chain is missing, and then ask the senders of the chains still missing.
-// #76 M2: sealed edits that wait count too.
+// #76 M2: sealed edits that wait count too, and #85 what the message sync waits for, also in rooms
+// whose messages are not loaded.
 @(private = "file")
 State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 	cache := State_roomCache(state, serverID, roomID)
-	if cache == nil {
-		return
-	}
+	messages := cache != nil ? cache.messages[:] : nil
 	waitsForLog, waitsForKey := false, false
 	senders := make([dynamic]int, 0, 4, context.temp_allocator)
 	editChains := make([dynamic]RoomChainRef, 0, 4, context.temp_allocator)
-	for entry in cache.messages {
+	State_messageSyncRoomWaits(state, serverID, roomID, &waitsForLog, &editChains)
+	for entry in messages {
 		editWaitsForSender := false
 		State_roomChainsEditWaits(
 			state,
@@ -1492,7 +1496,8 @@ State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 		State_roomChainsRequestKey(state, serverID, roomID, ref)
 	}
 	cache = State_roomCache(state, serverID, roomID)
-	for entry in cache.messages {
+	messages = cache != nil ? cache.messages[:] : nil
+	for entry in messages {
 		if entry.security.protection != .Pending || entry.security.wait != .Key {
 			continue
 		}
@@ -2194,8 +2199,9 @@ State_roomChainsForwardHistory :: proc(
 	}
 }
 
-// A member of serverID's Full history rooms came online (presence): the chains this session
-// still waits for are asked for again, since that member may hold them.
+// A member of serverID's encrypted rooms came online (presence): the chains this session still
+// waits for are asked for again, since that member may hold them: in a Full history room any chain,
+// in others their own.
 State_roomChainsPeerOnline :: proc(state: ^State, serverID, userID: int) {
 	if userID <= 0 || userID == State_selfUserID(state, serverID) {
 		return
@@ -2213,12 +2219,21 @@ State_roomChainsPeerOnline :: proc(state: ^State, serverID, userID: int) {
 			log := State_findRoomLog(state, serverID, room.roomID)
 			if log == nil ||
 			   log.status != .Verified ||
-			   log.state.historyVisibility != .Full ||
 			   !common.RoomLogState_isMember(log.state, userID) {
 				continue
 			}
-			clear(&room.requested)
-			append(&rooms, room.roomID)
+			before := len(room.requested)
+			if log.state.historyVisibility == .Full {
+				clear(&room.requested)
+			}
+			for index := len(room.requested) - 1; index >= 0; index -= 1 {
+				if room.requested[index].senderUserID == userID {
+					unordered_remove(&room.requested, index)
+				}
+			}
+			if len(room.requested) < before {
+				append(&rooms, room.roomID)
+			}
 		}
 	}
 	for roomID in rooms {
@@ -3429,6 +3444,11 @@ roomMessageDisplay :: proc(
 			return DIRECT_CHECKING_TEXT, true, ""
 		}
 		if entry.security.wait == .Key {
+			header := entry.security.header
+			chain := RoomChainRef{header.epoch, entry.senderId, header.chainID}
+			if State_messageSyncLeftBehind(state, serverID, entry.roomId, chain) {
+				return ROOM_KEY_NEVER_CAME_TEXT, true, ""
+			}
 			name := entry.senderNickname
 			if len(name) == 0 {
 				name = State_e2eeUserName(state, serverID, entry.senderId)

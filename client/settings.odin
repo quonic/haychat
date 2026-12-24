@@ -427,6 +427,7 @@ State_removeServerRoomCache :: proc(state: ^State, serverID: int) {
 	// A different address or name is a different account, so its conversations go too, and
 	// its key store is loaded again (pins are per server key, keystore.odin).
 	State_removeServerDirectCache(state, serverID)
+	State_removeServerMessageSync(state, serverID)
 	State_removeServerE2EE(state, serverID)
 	State_removeServerRoomLogs(state, serverID)
 	State_removeServerRoomChains(state, serverID)

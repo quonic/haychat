@@ -335,6 +335,7 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	// After the key store is loaded: messages queued for a key fetch again (protocol 17).
 	State_directRequestQueuedKeys(state, event.serverID)
 	State_roomChainsConnected(state, event.serverID)
+	State_messageSyncConnected(state, event.serverID, event.historyID)
 	State_voiceConnected(state, event.serverID)
 	State_rolesConnected(state, event.serverID)
 	State_registrationConnectionChanged(state, event)
