@@ -14,7 +14,6 @@ import "pg"
 
 // A new invite code stored with the given columns (SQL expressions); returns the code and the
 // row's ID.
-@(private = "file")
 registrationTestCode :: proc(
 	conn: pg.Conn,
 	columns := "",
@@ -95,6 +94,7 @@ registrationTestRegister :: proc(
 		conn,
 		common.DatabaseRegisterRequest {
 			publicKey = key,
+			deviceKey = common.DevicePublicKeyBytes(key),
 			nickname = nickname,
 			codeHash = common.inviteCodeHash(code),
 			hasCode = hasCode,
@@ -141,6 +141,8 @@ registrationTestIdentity :: proc(
 		common.DatabaseUserIdentityRequest {
 			nickname = nickname,
 			publicKey = key,
+			deviceKey = common.DevicePublicKeyBytes(key),
+			renameAccount = true,
 			adminPublicKey = adminKey,
 			hasAdminPublicKey = hasAdminKey,
 			registering = registering,
@@ -973,16 +975,10 @@ testRestrictedVisibilityAgainstPostgreSQL :: proc(t: ^testing.T) {
 	ghost := frank + 1000
 	everyone := [?]int{erin, bob, carol, dave, frank, admin, approver}
 	for userID, index in everyone {
-		bundle := common.DatabasePublishEncryptionKeyRequest {
-			userId    = userID,
-			createdAt = 1_700_000_000,
-			// Protocol 39: only a version 2 row (with an ML-KEM key) is served.
-			kemAlgorithm = .MLKEM768,
-		}
-		for byteIndex in 0 ..< len(bundle.encryptionPublicKey) {
-			bundle.encryptionPublicKey[byteIndex] = u8(index + 1)
-		}
-		published := databaseExecuteRequest(conn, bundle)
+		published := databaseExecuteRequest(
+			conn,
+			databaseKeysTestRequest(conn, userID, u8(index + 1)),
+		)
 		assert(published.success, fmt.tprintf("expected a bundle: %s", published.message))
 		IPC__database_query_response_deinit(published)
 	}

@@ -622,6 +622,32 @@ Config_encryptionKey :: proc(
 	return derived, candidate, true
 }
 
+// This device's bundle for the server with serverKey, as ClientPublishEncryptionKey carries it
+// (version 3, protocol 50, #86). The bundle in the config, which has no server in it, is what this
+// profile checks its own keys with. The device is the account key itself, and names no lists.
+Config_deviceKeyBundle :: proc(
+	config: Config,
+	serverKey: common.IdentityPublicKeyBytes,
+) -> (
+	bundle: common.DeviceKeyBundle,
+	ok: bool,
+) {
+	keyPair, own := Config_encryptionKey(config) or_return
+	common.EncryptionKeyPair_wipe(&keyPair)
+	privateKey := common.identityPrivateKeyFromHex(config.private_key) or_return
+	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	signed, err := common.signDeviceKeyBundle(
+		privateKey,
+		own.identityPublicKey,
+		{},
+		serverKey,
+		own.encryptionPublicKey,
+		own.kemPublicKey,
+		own.createdAt,
+	)
+	return signed, err == .None
+}
+
 // Gives the config a valid version 2 encryption key bundle unless it holds one for its identity
 // key (see Config.encryption_private_key and encryption_kem_seed), and expands the ML-KEM key
 // into config.kem. Run after ensureIdentityKeys. An X25519 key that is there is kept: a profile

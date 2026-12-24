@@ -423,7 +423,7 @@ routerLimitsTestHelloBytes :: proc(kemKeyIsValid := true) -> []u8 {
 	hello := common.ClientHello {
 		version                  = common.protocolVersion,
 		nickname                 = "limits-tester",
-		clientIdentityPublicKey  = identityPublic,
+		clientDeviceKey          = common.DevicePublicKeyBytes(identityPublic),
 		clientEphemeralPublicKey = ephemeralPublic,
 	}
 	if kemKeyIsValid {

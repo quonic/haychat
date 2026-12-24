@@ -671,6 +671,7 @@ testAdminKeyClaimIsLoggedAgainstPostgreSQL :: proc(t: ^testing.T) {
 			common.DatabaseUserIdentityRequest {
 				nickname = nickname,
 				publicKey = key,
+				deviceKey = common.DevicePublicKeyBytes(key),
 				adminPublicKey = adminKey,
 				hasAdminPublicKey = true,
 			},

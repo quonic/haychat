@@ -758,16 +758,10 @@ testRestrictedMemberGetsRoomLogKeysAgainstPostgreSQL :: proc(t: ^testing.T) {
 		alice, carol, dave, erin, lena, mona, gina, hank, ivan, judy, kate, zed,
 	}
 	for account, index in everyone {
-		bundle := common.DatabasePublishEncryptionKeyRequest {
-			userId    = account.userID,
-			createdAt = 1_700_000_000,
-			// Protocol 39: only a version 2 row (with an ML-KEM key) is served.
-			kemAlgorithm = .MLKEM768,
-		}
-		for byteIndex in 0 ..< len(bundle.encryptionPublicKey) {
-			bundle.encryptionPublicKey[byteIndex] = u8(index + 1)
-		}
-		published := databaseExecuteRequest(conn, bundle)
+		published := databaseExecuteRequest(
+			conn,
+			databaseKeysTestRequest(conn, account.userID, u8(index + 1)),
+		)
 		assert(published.success, fmt.tprintf("expected a bundle: %s", published.message))
 		IPC__database_query_response_deinit(published)
 	}

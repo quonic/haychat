@@ -292,6 +292,7 @@ RouterTestSignIn :: struct {
 	transport:  common.TransportState,
 	privateKey: common.IdentityPrivateKeyBytes,
 	publicKey:  common.IdentityPublicKeyBytes,
+	deviceKey:  common.DevicePublicKeyBytes,
 }
 
 // Runs ClientHello, ServerHello, ServerAuthChallenge and ClientAuthRequest for peerID and leaves
@@ -304,6 +305,11 @@ routerTestSignIn :: proc(
 	registering := false,
 	// #188: a zeroed key is generated and written back, a set one is signed in with again.
 	identityKey: ^common.IdentityPrivateKeyBytes = nil,
+	// Protocol 50 (#86): the device that signs in; without one the account key itself.
+	deviceKey: ^common.IdentityPrivateKeyBytes = nil,
+	renameAccount := false,
+	// The router refuses the claims at once: nothing is queued for the database.
+	expectRefused := false,
 ) -> (
 	signIn: RouterTestSignIn,
 ) {
@@ -320,6 +326,11 @@ routerTestSignIn :: proc(
 		}
 	}
 
+	devicePrivateKey := deviceKey != nil ? deviceKey^ : signIn.privateKey
+	devicePublicKey, deviceOK := common.identityPublicKeyFromPrivateKey(devicePrivateKey)
+	assert(deviceOK, "expected the device key's public key")
+	signIn.deviceKey = common.DevicePublicKeyBytes(devicePublicKey)
+
 	ephemeralPrivateKey, ephemeralPublicKey, ephemeralOK := common.generateKeyExchangeKeyPair()
 	assert(ephemeralOK, "expected client ephemeral key generation to succeed")
 	defer ecdh.private_key_clear(&ephemeralPrivateKey)
@@ -332,7 +343,7 @@ routerTestSignIn :: proc(
 	clientHello := common.ClientHello {
 		version                  = common.protocolVersion,
 		nickname                 = nickname,
-		clientIdentityPublicKey  = signIn.publicKey,
+		clientDeviceKey          = signIn.deviceKey,
 		clientEphemeralPublicKey = ephemeralPublicKey,
 		clientKemPublicKey       = kemPublicKey,
 	}
@@ -377,16 +388,20 @@ routerTestSignIn :: proc(
 		challenge.sessionID,
 		challenge.challenge,
 		nickname,
-		signIn.publicKey,
+		signIn.deviceKey,
 		ephemeralPublicKey,
 		kemPublicKey,
 		serverHello.serverIdentityPublicKey,
 		serverHello.serverEphemeralPublicKey,
 		serverHello.serverKemCiphertext,
+		common.ClientSignInClaims {
+			accountKey = signIn.publicKey,
+			registering = registering,
+			renameAccount = renameAccount,
+		},
 	)
-	authRequest, authRequestOK := common.signClientAuthRequest(signIn.privateKey, clientAuthProof)
+	authRequest, authRequestOK := common.signClientAuthRequest(devicePrivateKey, clientAuthProof)
 	assert(authRequestOK, "expected ClientAuthRequest signing to succeed")
-	authRequest.registering = registering
 
 	sharedSecret, sharedSecretOK := common.deriveSharedSecret(
 		&ephemeralPrivateKey,
@@ -401,7 +416,7 @@ routerTestSignIn :: proc(
 	serverHelloProof := common.buildServerHelloProof(
 		challenge.sessionID,
 		nickname,
-		signIn.publicKey,
+		signIn.deviceKey,
 		ephemeralPublicKey,
 		kemPublicKey,
 		serverHello.serverIdentityPublicKey,
@@ -433,6 +448,9 @@ routerTestSignIn :: proc(
 		NetworkDataReceived{peerId = peerID, channel = .Chat, data = authBytes},
 	)
 
+	if expectRefused {
+		return signIn
+	}
 	session, sessionOK := MainRouterState_getPeerSession(&h.state, peerID)
 	assert(sessionOK, "expected router peer session to exist")
 	assert(

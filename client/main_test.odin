@@ -45,7 +45,7 @@ buildServerHelloPacketBytes :: proc(
 	clientHello := common.ClientHello {
 		version                  = common.protocolVersion,
 		nickname                 = transport.nickname,
-		clientIdentityPublicKey  = transport.clientIdentityPublicKey,
+		clientDeviceKey          = ClientServerTransport_deviceKey(transport^),
 		clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
 		clientKemPublicKey       = transport.clientKemPublicKey,
 	}
@@ -58,7 +58,7 @@ buildServerHelloPacketBytes :: proc(
 	serverHelloProof := common.buildServerHelloProof(
 		sessionID,
 		clientHello.nickname,
-		clientHello.clientIdentityPublicKey,
+		clientHello.clientDeviceKey,
 		clientHello.clientEphemeralPublicKey,
 		clientHello.clientKemPublicKey,
 		serverIdentityPublicKey,
