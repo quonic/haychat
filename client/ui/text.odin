@@ -89,17 +89,20 @@ textGet :: proc(
 	}
 	entry, found := &ctx.texts[key]
 	if !found {
-		text := ttf.CreateText(ctx.engine, ctx.fonts[font], ttfString(str), uint(len(str)))
+		hasEmoji := mayHaveEmoji(ctx, font, str)
+		laidOut := hasEmoji ? textLaidOut(ctx, font, str) : str
+		text := ttf.CreateText(ctx.engine, ctx.fonts[font], ttfString(laidOut), uint(len(str)))
 		if text == nil {
 			return Text{font = font}
 		}
+		_ = ttf.SetTextDirection(text, textDirection(str))
 		_ = ttf.SetTextWrapWidth(text, wrap)
 		ctx.texts[key] = TextEntry {
 			text          = text,
 			str           = strings.clone(str),
 			font          = font,
 			wrapW         = wrap,
-			mayHaveEmoji  = mayHaveEmoji(ctx, font, str),
+			mayHaveEmoji  = hasEmoji,
 			lastUsedFrame = ctx.frame,
 		}
 		entry = &ctx.texts[key]
@@ -111,10 +114,12 @@ textGet :: proc(
 	changed := entry.font != font || entry.str != str
 	entry.font = font // systemFontsScan sets the text's.
 	if entry.str != str {
-		_ = ttf.SetTextString(entry.text, ttfString(str), uint(len(str)))
+		entry.mayHaveEmoji = mayHaveEmoji(ctx, font, str)
+		laidOut := entry.mayHaveEmoji ? textLaidOut(ctx, font, str) : str
+		_ = ttf.SetTextString(entry.text, ttfString(laidOut), uint(len(str)))
+		_ = ttf.SetTextDirection(entry.text, textDirection(str))
 		delete(entry.str)
 		entry.str = strings.clone(str)
-		entry.mayHaveEmoji = mayHaveEmoji(ctx, font, str)
 	}
 	if entry.wrapW != wrap {
 		_ = ttf.SetTextWrapWidth(entry.text, wrap)
@@ -125,6 +130,22 @@ textGet :: proc(
 	}
 	systemFontsUse(ctx, entry.systemFonts)
 	return Text{entry.text, entry.str, font, entry.mayHaveEmoji}
+}
+
+// SDL3_ttf 3.2 guesses from a line's first two glyphs whether it goes to the left, and is wrong
+// where both belong to one cluster: a flag, a Hindi syllable, "e" and an accent. The caret and the
+// mouse would then be off, so it is told, unless there is text that does go to the left.
+@(private = "file")
+textDirection :: proc(str: string) -> ttf.Direction {
+	for char in str {
+		switch char {
+		case 0x590 ..= 0x8ff, 0xfb1d ..= 0xfdff, 0xfe70 ..= 0xfefe:
+			return .INVALID
+		case 0x10800 ..= 0x10fff, 0x1e800 ..= 0x1efff:
+			return .INVALID
+		}
+	}
+	return .LTR
 }
 
 // Whether the emoji font has any character of str. It may still be the text font's to draw: "©".
@@ -139,7 +160,7 @@ mayHaveEmoji :: proc(ctx: ^Context, font: FontID, str: string) -> bool {
 }
 
 // The emoji font has the digits too, for keycaps.
-@(private = "file")
+@(private)
 isEmoji :: proc(ctx: ^Context, font: FontID, char: rune) -> bool {
 	emoji := ctx.emojiFonts[font]
 	return char >= 0x80 && emoji != nil && ttf.FontHasGlyph(emoji, u32(char))
@@ -176,14 +197,14 @@ textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> stri
 	if room > 0 && whole.ptr != nil {
 		_ = ttf.MeasureString(
 			ttf.GetTextFont(whole.ptr),
-			ttfString(str),
-			c.size_t(len(str)),
+			whole.ptr.text, // Not whole.str, see textLaidOut.
+			c.size_t(len(whole.str)),
 			c.int(room),
 			nil,
 			&fitted,
 		)
 	}
-	cut := textCut(str, int(fitted))
+	cut := textCut(whole.str, int(fitted))
 	return strings.concatenate({cut, ELLIPSIS}, context.temp_allocator)
 }
 
@@ -220,6 +241,7 @@ drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
 		return
 	}
 	str := text.str
+	laidOut := string(text.ptr.text[:len(str)])
 	drawn := drawnClusters(data, len(str))
 	clip := currentClip(ctx)
 	for cluster in data.clusters[:data.num_clusters] {
@@ -228,8 +250,7 @@ drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
 		if length == 0 || cluster.rect.w <= 0 || offset + length > len(str) || drawn[offset] {
 			continue
 		}
-		clusterText := str[offset:offset + length]
-		r, _ := utf8.decode_rune_in_string(clusterText)
+		r, _ := utf8.decode_rune_in_string(laidOut[offset:])
 		if !isEmoji(ctx, text.font, r) {
 			continue
 		}
@@ -242,7 +263,7 @@ drawColorGlyphs :: proc(ctx: ^Context, text: Text, pos: Vec2) {
 		if intersect(dest, clip).h <= 0 {
 			continue
 		}
-		glyph := emojiTexture(ctx, text.font, clusterText)
+		glyph := emojiTexture(ctx, text.font, str[offset:offset + length])
 		if glyph == nil || glyph.texture == nil {
 			continue
 		}
@@ -294,10 +315,15 @@ emojiTexture :: proc(ctx: ^Context, font: FontID, cluster: string) -> ^EmojiText
 	glyph := EmojiTexture {
 		lastUsedFrame = ctx.frame,
 	}
+	// By the emoji font itself, not as a fallback: it has to see a sequence as a whole.
+	picture, ok := emojiPicture(ctx, font, cluster)
+	if !ok || picture == "" {
+		picture = cluster
+	}
 	surface := ttf.RenderText_Blended(
-		ctx.fonts[font],
-		raw_data(cluster),
-		uint(len(cluster)),
+		ctx.emojiFonts[font],
+		raw_data(picture),
+		uint(len(picture)),
 		SDL.Color{255, 255, 255, 255},
 	)
 	if surface != nil {
@@ -381,10 +407,19 @@ textOffsetAtPoint :: proc(text: Text, p: Vec2) -> int {
 	if text.ptr == nil || !ttf.GetTextSubStringForPoint(text.ptr, c.int(p.x), c.int(p.y), &sub) {
 		return 0
 	}
+	offset := int(sub.offset)
 	if sub.length > 0 && p.x > f32(sub.rect.x) + f32(sub.rect.w) / 2 {
-		return int(sub.offset + sub.length)
+		offset += int(sub.length)
 	}
-	return int(sub.offset)
+	if text.mayHaveEmoji {
+		// Between the pictures of one sequence (writeStandIns) there is no place for a caret.
+		start := prevGraphemeBoundary(text.str, offset + 1)
+		end := nextGraphemeBoundary(text.str, start)
+		if start < offset && offset < end {
+			return offset - start < end - offset ? start : end
+		}
+	}
+	return offset
 }
 
 // Fills the boxes covering bytes [lo, hi) of text as drawText draws it at origin.

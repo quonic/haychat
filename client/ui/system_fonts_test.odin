@@ -43,7 +43,7 @@ TEST_FIRST_CHAR :: '\u4e00'
 @(private = "file")
 TEST_FIRST_ADVANCE :: 1000
 
-@(private = "file")
+@(private)
 FontsTest :: struct {
 	surface:   ^SDL.Surface,
 	renderer:  ^SDL.Renderer,
@@ -54,7 +54,7 @@ FontsTest :: struct {
 	asked:     int, // How often a character was looked for
 }
 
-@(private = "file")
+@(private)
 FontsTest_init :: proc(test: ^FontsTest, enable := true, emoji: []u8 = nil) {
 	assert(ttf.Init(), "expected SDL_ttf")
 	test.surface = SDL.CreateSurface(2000, 200, .RGBA32)
@@ -84,7 +84,7 @@ FontsTest_init :: proc(test: ^FontsTest, enable := true, emoji: []u8 = nil) {
 	}
 }
 
-@(private = "file")
+@(private)
 FontsTest_destroy :: proc(test: ^FontsTest) {
 	destroy(&test.ctx)
 	SDL.DestroyRenderer(test.renderer)
@@ -170,7 +170,7 @@ FontsTest_frame :: proc(test: ^FontsTest, texts: ..string) {
 }
 
 // Draws the texts until nothing more is asked for, as the client's loop does.
-@(private = "file")
+@(private)
 FontsTest_settle :: proc(test: ^FontsTest, texts: ..string) {
 	for _ in 0 ..< 100 {
 		FontsTest_frame(test, ..texts)
@@ -452,7 +452,7 @@ testSystemFontsLeadTextsOfOneScript :: proc(t: ^testing.T) {
 }
 
 // The part of the surface that the last frame drew here.
-@(private = "file")
+@(private)
 FontsTest_pixels :: proc(test: ^FontsTest, x, y, w, h: int) -> [][4]u8 {
 	pixels := make([dynamic][4]u8, context.temp_allocator)
 	for line in y ..< y + h {
@@ -463,7 +463,7 @@ FontsTest_pixels :: proc(test: ^FontsTest, x, y, w, h: int) -> [][4]u8 {
 }
 
 // A frame with one text in red, wrapped at this width.
-@(private = "file")
+@(private)
 FontsTest_frameWrapped :: proc(test: ^FontsTest, str: string, wrapW: f32) -> Text {
 	ctx := &test.ctx
 	beginFrame(ctx)
