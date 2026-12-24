@@ -1181,7 +1181,6 @@ MainRouterState_handleClientAdminSetRegistrationMode :: proc(
 }
 
 // Everybody hears of a new mode, whether or not the admin who set it is still there.
-
 MainRouterState_handleRegistrationModeResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
