@@ -118,7 +118,8 @@ An invite link (`haychat://HOST:PORT/invite/CODE?key=…`) holds the server's ad
 and the server's identity key. Opening one (HayChat registers itself as the handler for
 `haychat://` links when it starts; see
 [client configuration](client-configuration.md#haychat-links)) hands it to the running window,
-or starts HayChat, which asks first: **Sign up on SERVER with an invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
+which comes to the front, or starts HayChat, which asks first: **Sign up on SERVER with an
+invite?** with the server key's fingerprint, **Continue** and **Cancel**. Continue adds the
 server if it is new, pins the link's key, switches to it and opens the sign-up screen with the
 code filled in; you still press **Sign up**. A link that names another key than the one already
 pinned for that address is refused, because it may not lead to the real server. A link for a
@@ -378,7 +379,9 @@ and you open it yourself.
   That line (or the reason a save failed) goes once you have seen it and moved on to another
   conversation; a failure stays until it was in view for ten seconds.
   HayChat writes to `NAME.part` next to the file and renames it only after checking every byte
-  against what the sender signed or sealed.
+  against what the sender signed or sealed. A file of more than 4 MiB that you saved from an
+  encrypted room or an encrypted direct message with an older version of HayChat may have extra
+  zeros at its end: save it again.
 - **When saving fails.** "This attachment was changed on the server" means the bytes the server
   sent are not the ones the sender sent; nothing is kept. "Attachment unavailable" means the
   server has no such file for you (it answered "Attachment not found"), also when the file is

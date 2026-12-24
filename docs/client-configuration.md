@@ -170,7 +170,8 @@ and are not synced between devices.
 ## haychat:// Links
 
 `haychat://` links (protocol 25, plan D19) are handed from the process the link starts to a
-HayChat window that already runs through a file only the user can read: `link-handoff` in
+HayChat window that already runs, which comes to the front, through a file only the user can
+read: `link-handoff` in
 `$XDG_RUNTIME_DIR/haychat/` (or, without a runtime directory, the config directory; on Windows
 `%APPDATA%\haychat\`), created new with mode 0600 and deleted once read. The window records
 its process ID in `instance` there so the second process knows it runs. Only one window owns

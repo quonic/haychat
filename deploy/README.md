@@ -873,8 +873,11 @@ libvpx's own configure supports that target and it needs no Windows SDK; reprodu
 (`--no-insert-timestamp`, `--disable-auto-image-base`, `-ffile-prefix-map`), about 2 MB,
 importing only `KERNEL32.dll` and the Universal CRT's `api-ms-win-crt-*` sets, and about 15
 seconds to build). The cross-built
-client was run under Wine in headless mode against the release image and connected and
-chatted; it has not been run on a real Windows machine yet.
+client was tested on Windows Server 2025 in a virtual machine
+([docs/windows-vm.md](../docs/windows-vm.md)), window, voice and screen sharing included; the
+results are with the checklists in [docs/voice-manual-test.md](../docs/voice-manual-test.md) and
+[docs/video-manual-test.md](../docs/video-manual-test.md). Never run it under Wine on a machine with
+sound: Wine reaches the real devices.
 
 To reproduce a release build locally (the archives land in `dist/`, which `.gitignore`
 excludes):
