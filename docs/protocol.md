@@ -985,11 +985,12 @@ D7-D19). The rules in user terms are in
   encrypted `ClientRegister` and `Ping` (a keepalive it never answers); anything else ends the
   session with a sealed `ServerProtocolError`, and a plaintext `ClientRegister` is refused. The
   invite code never travels in plaintext.
-- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname, cleaned):
-  `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes ignored,
-  either case, O for 0, I and L for 1); empty only on an Open server, which then creates a plain
-  account. `reason` 0..500 characters, needed (1..) when the code needs approval; clients leave
-  that check to the server, since only it knows whether the code skips approval. One at a time.
+- **`ClientRegister{inviteCode, reason}`** (sealed; the name is the `ClientHello` nickname,
+  cleaned): `inviteCode` at most 64 bytes, read by `common.parseInviteCode` (spaces and dashes
+  ignored, either case, O for 0, I and L for 1); empty only on an Open server, which then creates a
+  plain account. `reason` 0..500 characters, needed (1..) when the code needs approval; clients
+  leave that check to the server, since only it knows whether the code skips approval. One at a
+  time.
   The client wipes the sealed packet's CBOR plaintext before freeing it, and the copies
   `cbor.marshal` outgrew while encoding it (#111). The server wipes the opened payload, and
   decodes the code and reason with `common.unmarshalSecretPayload` and wipes them when it frees
