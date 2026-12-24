@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Live proof of the key backup (#84, docs/user-guide.md "Backing up your keys") with headless
+# clients (docs/testing-harness.md, "Key Backups") against a running server:
+#
+#   1. account:  alice (an admin) and bob pin and verify each other, exchange encrypted direct
+#                messages both ways, and send in an encrypted room alice creates.
+#   2. export:   alice writes a backup. A short passphrase and a path inside the profile are
+#                refused and leave no file; the file is mode 600 and holds none of her keys, her
+#                name or the server's address in the clear.
+#   3. moved on: after the export alice adds carol to the room, so the member log the backup
+#                knows is older than the server's. Then her client quits for good.
+#   4. import:   a new, empty profile (--offline) refuses the backup with a wrong passphrase and
+#                stays as it was, then takes it. It signs in as the same account, with a device
+#                ID of its own and the server's key pinned before the first connection.
+#   5. trust:    bob is still verified with no notice, the room's log verifies at the newer
+#                version, and the old direct messages and room messages open.
+#   6. contact:  bob's client, which ran the whole time, saw no key change: alice is still
+#                verified with no notice, and messages open both ways.
+#   7. old:      the account makes a new encryption key after the backup (bob gets the "set up
+#                encryption again" notice), then the old backup is restored over it. The old key
+#                is signed again, so bob gets the notice once more, not a refused key, and
+#                messages open both ways.
+#   8. secrets:  no client printed or logged a passphrase or a private key, and no plaintext is
+#                left next to the profiles.
+#
+# dev/live-proof.sh --key-backup (and --all) runs it against its throwaway server. It needs
+# bash, coreutils and psql (through the HAYCHAT_DATABASE_* variables, for make_admin).
+#
+# Usage: dev/key-backup-proof.sh [HOST:PORT]   (default 127.0.0.1:12345)
+
+repo_dir=$(cd -- "$(dirname -- "$0")/.." >/dev/null 2>&1 && pwd)
+server_address=${1:-127.0.0.1:12345}
+command_timeout_secs=10
+smoke_label="key-backup"
+
+work_dir=$(mktemp -d -t haychat-key-backup.XXXXXX)
+client_bin="$work_dir/haychat-client"
+run_tag=$(date +%s%N)
+run_tag=${run_tag: -9}
+
+declare -A client_pid=()
+declare -A client_fd=()
+
+on_exit() {
+	local status=$? client
+	for client in "${!client_pid[@]}"; do
+		kill "${client_pid[$client]}" 2>/dev/null || true
+	done
+	if [[ $status -ne 0 ]]; then
+		print_client_output
+	fi
+	rm -rf -- "$work_dir"
+	exit "$status"
+}
+trap on_exit EXIT
+
+# shellcheck source=dev/harness-lib.sh
+source "$repo_dir/dev/harness-lib.sh"
+
+lines() {
+	wc -l <"$work_dir/$1.out"
+}
+
+expect_event() {
+	local client=$1 pattern=$2 start=$3 why=$4 line
+	line=$(wait_for_match "$client" "$pattern" "$start") || fail "$why"
+	echo "    $client< $line" >&2
+	printf '%s\n' "$line"
+}
+
+# config_value PROFILE KEY: a string or number from a profile's config.json.
+config_value() {
+	local file="$work_dir/profile-$1/haychat/config.json"
+	[[ -f "$file" ]] || fail "no config.json for profile $1"
+	tr -d '\n' <"$file" | grep -oE "\"$2\":(\"[^\"]*\"|[0-9]+)" | head -n1 |
+		sed -E 's/^[^:]+://; s/"//g'
+}
+
+# user_id CLIENT NICKNAME: the account ID of NICKNAME from CLIENT's users.
+user_id() {
+	local client=$1 nickname=$2
+	expect_ok "$client" users >&2
+	[[ "$last_result" =~ \{\"id\":([0-9]+),\"nickname\":\"$nickname\", ]] ||
+		fail "client $client's users do not list $nickname"
+	printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+# fetch_keys CLIENT USER_ID: user-keys and the user_keys event that answers it.
+fetch_keys() {
+	local client=$1 userID=$2 start
+	start=$(lines "$client")
+	expect_ok "$client" user-keys "$userID" >&2
+	expect_event "$client" "^\\{\"event\":\"user_keys\",.*\"userID\":$userID," "$start" \
+		"client $client got no user_keys for user $userID"
+}
+
+field() {
+	local line=$1 name=$2
+	[[ "$line" =~ \"$name\":(\"[^\"]*\"|[a-z0-9]+) ]] || fail "no $name in $line"
+	local value=${BASH_REMATCH[1]}
+	value=${value#\"}
+	printf '%s\n' "${value%\"}"
+}
+
+# key_command CLIENT COMMAND PATH PASSPHRASE: key-export or key-import, with the passphrase left
+# out of what this script prints. Its result line is in last_result.
+key_command() {
+	local client=$1 command=$2 path=$3 passphrase=$4
+	echo "    $client> $command $path (passphrase)"
+	last_result=$(client_command "$client" "$command" "$path" "$passphrase") ||
+		fail "client $client: no result for $command"
+	echo "    $client< $last_result"
+}
+
+expect_key_error() {
+	local why=$1 text=$2
+	[[ "$last_result" == '{"ok":false,'*"$text"* ]] || fail "$why: $last_result"
+}
+
+# start_offline_client NAME PROFILE: a client that does not connect, for a profile that may
+# still be empty.
+start_offline_client() {
+	local client=$1 profile=$2 fd
+	mkfifo "$work_dir/$client.in"
+	"$client_bin" --headless --offline --config-dir "$work_dir/profile-$profile" \
+		<"$work_dir/$client.in" >"$work_dir/$client.out" 2>"$work_dir/$client.err" &
+	client_pid[$client]=$!
+	exec {fd}>"$work_dir/$client.in"
+	client_fd[$client]=$fd
+}
+
+encrypted_pattern() {
+	printf '%s' "^\\{\"event\":\"direct_message\",.*\"encrypted\":true,\"signed\":true,"
+	printf '%s' "\"decryptError\":\"\",\"protection\":\"encrypted\",\"content\":\"$1\"\\}$"
+}
+
+# send_direct FROM TO TO_USER_ID TEXT: an encrypted direct message the other client opens.
+send_direct() {
+	local from=$1 to=$2 peerID=$3 text=$4 start
+	start=$(lines "$to")
+	expect_ok "$from" dm "$peerID" "$text"
+	[[ "$last_result" == *'"queued":true'* || "$last_result" == *'"encrypted":true'* ]] ||
+		fail "$from's message was neither encrypted nor queued: $last_result"
+	expect_event "$to" "$(encrypted_pattern "$text")" "$start" \
+		"$to did not open $from's message $text" >/dev/null
+}
+
+# room_message CLIENT TEXT START: waits for an opened message of the encrypted room.
+room_message() {
+	local pattern="^\\{\"event\":\"room_(chat|opened)\",\"serverID\":[0-9]+,\"roomID\":$room_id,.*"
+	pattern+="\"encrypted\":true,\"decryptError\":\"\",\"epoch\":[0-9]+,\"protection\":\"encrypted\","
+	pattern+="\"content\":\"$2\"\\}$"
+	expect_event "$1" "$pattern" "$3" "client $1 did not open the room message $2" >/dev/null
+}
+
+# room_log CLIENT VERSION START: waits for the room's log verified at VERSION.
+room_log() {
+	local pattern="^\\{\"event\":\"room_log\",\"serverID\":[0-9]+,\"roomID\":$room_id,"
+	pattern+="\"status\":\"verified\",\"logVersion\":$2,"
+	expect_event "$1" "$pattern" "$3" "client $1 never verified the room's log at version $2"
+}
+
+# opened_history CLIENT COMMAND ID room|direct TEXT...: fetches a history page and waits until
+# every TEXT was shown encrypted, in the page or once its key came.
+opened_history() {
+	local client=$1 command=$2 id=$3 kind=$4 start text pattern
+	shift 4
+	start=$(lines "$client")
+	expect_ok "$client" "$command" "$id"
+	for text in "$@"; do
+		pattern="^\\{\"event\":\"${kind}_(history|opened)\",.*\"protection\":\"encrypted\","
+		pattern+="\"content\":\"$text\""
+		expect_event "$client" "$pattern" "$start" "$client's $command does not open $text" \
+			>/dev/null
+	done
+}
+
+cd "$repo_dir"
+echo "==> [key-backup] building the client"
+odin build client -out:"$client_bin"
+
+alice="kba-$run_tag"
+bob="kbb-$run_tag"
+carol="kbc-$run_tag"
+passphrase="correct horse battery $run_tag"
+backup="$work_dir/alice.hckeys"
+
+echo "==> [key-backup] account: alice and bob verify each other and exchange messages"
+start_client a "$alice"
+start_client b "$bob"
+start_client c "$carol"
+expect_connected a
+make_admin "$alice"
+reconnect_client a
+for client in b c; do
+	expect_connected "$client"
+	expect_ok "$client" wait room_list 5000
+done
+alice_id=$(user_id b "$alice")
+bob_id=$(user_id a "$bob")
+carol_id=$(user_id a "$carol")
+fetch_keys a "$bob_id" >/dev/null
+fetch_keys a "$carol_id" >/dev/null
+fetch_keys b "$alice_id" >/dev/null
+expect_ok a verify "$bob_id"
+expect_ok b verify "$alice_id"
+verified_at=$(lines b)
+safety_number=$(field "$(fetch_keys a "$bob_id")" safetyNumber)
+send_direct a b "$bob_id" "backup-dm-one-$run_tag"
+send_direct b a "$alice_id" "backup-dm-two-$run_tag"
+
+start=$(lines a)
+expect_ok a room-create "text,admin-invite,encrypted,managers=none" "backup-$run_tag"
+created=$(expect_event a "^\\{\"event\":\"room_created\",.*\"name\":\"backup-$run_tag\"" \
+	"$start" "alice never got room_created for the encrypted room")
+room_id=$(field "$created" roomID)
+room_log a 1 "$start" >/dev/null
+bstart=$(lines b)
+expect_ok a room-add "$room_id" "$bob_id"
+room_log a 2 "$start" >/dev/null
+room_log b 2 "$bstart" >/dev/null
+expect_ok a send "$room_id" "backup-room-one-$run_tag"
+room_message b "backup-room-one-$run_tag" "$bstart"
+expect_ok b send "$room_id" "backup-room-two-$run_tag"
+room_message a "backup-room-two-$run_tag" "$start"
+
+echo "==> [key-backup] export: refused passphrase and path, then the file"
+key_command a key-export "$backup" "only eleven"
+expect_key_error "an 11 character passphrase was accepted" "at least 12 characters"
+key_command a key-export "$work_dir/profile-a/haychat/mine.hckeys" "$passphrase"
+expect_key_error "a backup inside the profile was accepted" "folder"
+[[ ! -e "$backup" && ! -e "$work_dir/profile-a/haychat/mine.hckeys" ]] ||
+	fail "a refused export left a file"
+key_command a key-export "$backup" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "alice's export failed"
+[[ $(field "$last_result" servers) == 1 && $(field "$last_result" stores) == 1 ]] ||
+	fail "the backup does not hold one server and its key store"
+[[ $(field "$last_result" identityPublicKey) == "$(config_value a public_key)" ]] ||
+	fail "the backup names another account"
+mode=$(stat -c %a "$backup")
+[[ "$mode" == 600 ]] || fail "the backup is mode $mode, not 600"
+[[ $(head -c 8 "$backup") == HCKEYBAK ]] || fail "the backup does not start with its magic"
+for key in private_key public_key encryption_private_key encryption_kem_seed display_name; do
+	value=$(config_value a "$key")
+	[[ -n "$value" ]] || fail "alice's profile has no $key"
+	if grep -qaF -- "$value" "$backup"; then
+		fail "the backup shows $key in the clear"
+	fi
+	if [[ "$value" =~ ^[0-9a-f]+$ ]] &&
+		od -An -v -tx1 "$backup" | tr -d ' \n' | grep -qF -- "$value"; then
+		fail "the backup holds the bytes of $key in the clear"
+	fi
+done
+
+echo "==> [key-backup] moved on: alice adds carol after the export, then her client quits"
+start=$(lines a)
+expect_ok a room-add "$room_id" "$carol_id"
+room_log a 3 "$start" >/dev/null
+expect_ok a send "$room_id" "backup-room-three-$run_tag"
+room_message b "backup-room-three-$run_tag" "$bstart"
+stop_client a
+echo "    alice's own profile is not used again"
+
+echo "==> [key-backup] import: a wrong passphrase changes nothing, the right one restores"
+start_offline_client n new
+for _ in $(seq 1 100); do
+	[[ -f "$work_dir/profile-new/haychat/config.json" ]] && break
+	sleep 0.1
+done
+new_identity=$(config_value new public_key)
+new_device=$(config_value new device_id)
+before=$(sha256sum <"$work_dir/profile-new/haychat/config.json")
+key_command n key-import "$backup" "not the passphrase"
+expect_key_error "a wrong passphrase opened the backup" "wrong"
+[[ $(sha256sum <"$work_dir/profile-new/haychat/config.json") == "$before" ]] ||
+	fail "a refused import changed config.json"
+key_command n key-import "$backup" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "the import failed"
+expect_ok n wait connected 10000
+expect_ok n wait room_list 5000
+for key in private_key public_key encryption_public_key encryption_kem_seed display_name; do
+	[[ $(config_value new "$key") == "$(config_value a "$key")" ]] ||
+		fail "the restored profile has another $key"
+done
+[[ $(config_value new public_key) != "$new_identity" ]] || fail "the profile kept its own key"
+# The harness keeps a pin in memory only, so alice's is known from her key store's file name. An
+# import writes it: the server is known before the first connection.
+stores=("$work_dir"/profile-a/haychat/keys/*.json)
+fingerprint=$(config_value new pinned_server_fingerprint)
+[[ -n "$fingerprint" && "${stores[0]##*/}" == "$fingerprint.json" &&
+	$(config_value new pinned_server_public_key) =~ ^[0-9a-f]{64}$ ]] ||
+	fail "the restored profile does not pin the server ('$fingerprint')"
+device=$(config_value new device_id)
+[[ "$device" =~ ^[0-9a-f]{32}$ && "$device" != "$(config_value a device_id)" &&
+	"$device" != "$new_device" ]] || fail "the restored profile has no device ID of its own"
+expect_ok b users
+accounts=$(grep -oE "\{\"id\":[0-9]+,\"nickname\":\"$alice\"," <<<"$last_result")
+[[ "$accounts" == "{\"id\":$alice_id,\"nickname\":\"$alice\"," ]] ||
+	fail "alice's account changed: $accounts"
+if compgen -G "$work_dir/profile-new/haychat/keys.*" >/dev/null; then
+	fail "the import left a staging directory behind"
+fi
+
+echo "==> [key-backup] trust: pins, verified flags and the room's log are the old ones"
+n_sees_b=$(fetch_keys n "$bob_id")
+[[ $(field "$n_sees_b" keyState) == verified && $(field "$n_sees_b" notice) == "" ]] ||
+	fail "bob is not verified after the restore: $n_sees_b"
+[[ $(field "$n_sees_b" safetyNumber) == "$safety_number" ]] ||
+	fail "bob's safety number changed: $n_sees_b"
+start=$(lines n)
+expect_ok n room-log "$room_id"
+log=$(room_log n 3 "$start")
+[[ "$log" == *"\"members\":[$alice_id,$bob_id,$carol_id],"* ]] ||
+	fail "the restored client's room log has other members: $log"
+opened_history n dm-history "$bob_id" direct "backup-dm-one-$run_tag" "backup-dm-two-$run_tag"
+opened_history n history "$room_id" room "backup-room-one-$run_tag" \
+	"backup-room-two-$run_tag" "backup-room-three-$run_tag"
+
+echo "==> [key-backup] contact: bob saw nothing change, and messages open both ways"
+b_sees_a=$(fetch_keys b "$alice_id")
+[[ $(field "$b_sees_a" keyState) == verified && $(field "$b_sees_a" notice) == "" ]] ||
+	fail "alice is not verified for bob after the restore: $b_sees_a"
+# Every user_keys line about alice since bob verified her: the import published a bundle signed
+# anew, which his client was told about at once.
+b_heard=$(tail -n "+$((verified_at + 1))" "$work_dir/b.out" |
+	grep -F '{"event":"user_keys",' | grep -F "\"userID\":$alice_id,")
+if grep -vE '"keyState":"verified",.*"notice":"",' <<<"$b_heard"; then
+	fail "bob's client reported a key change of alice's"
+fi
+send_direct n b "$bob_id" "backup-dm-three-$run_tag"
+send_direct b n "$alice_id" "backup-dm-four-$run_tag"
+bstart=$(lines b)
+start=$(lines n)
+expect_ok n send "$room_id" "backup-room-four-$run_tag"
+room_message b "backup-room-four-$run_tag" "$bstart"
+expect_ok b send "$room_id" "backup-room-five-$run_tag"
+room_message n "backup-room-five-$run_tag" "$start"
+stop_client n
+
+echo "==> [key-backup] old: a backup older than the account's encryption key"
+# createdAt counts in seconds, and only a newer bundle replaces a pin.
+sleep 1.1
+old_encryption_key=$(config_value new encryption_public_key)
+sed -i -E 's/"(encryption_[a-z_]+)":( ?)"[^"]*"/"\1":\2""/g' \
+	"$work_dir/profile-new/haychat/config.json"
+bstart=$(lines b)
+start_client m "$alice" new
+expect_connected m
+expect_ok m wait room_list 5000
+moved_encryption_key=$(config_value new encryption_public_key)
+[[ ${#moved_encryption_key} -eq 64 && "$moved_encryption_key" != "$old_encryption_key" ]] ||
+	fail "the profile did not make a new encryption key"
+expect_event b "^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id,.*\"notice\":\"set_up_again\"" \
+	"$bstart" "bob got no notice for alice's new encryption key" >/dev/null
+send_direct m b "$bob_id" "backup-dm-moved-$run_tag"
+sleep 1.1
+bstart=$(lines b)
+key_command m key-import "$backup" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "the import over a used profile failed"
+expect_ok m wait connected 10000
+expect_ok m wait room_list 5000
+[[ $(config_value new encryption_public_key) == "$old_encryption_key" ]] ||
+	fail "the old backup's encryption key was not restored"
+restored=$(expect_event b \
+	"^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id,.*\"notice\":\"set_up_again\"" \
+	"$bstart" "bob got no notice for alice's restored encryption key")
+[[ $(field "$restored" encryptionPublicKey) == "$old_encryption_key" &&
+	$(field "$restored" canEncrypt) == true ]] ||
+	fail "bob does not encrypt to alice's restored key: $restored"
+send_direct b m "$alice_id" "backup-dm-five-$run_tag"
+send_direct m b "$bob_id" "backup-dm-six-$run_tag"
+
+echo "==> [key-backup] secrets: no passphrase or private key was printed or left behind"
+secrets=("$passphrase" "only eleven" "not the passphrase")
+for profile in a b c new; do
+	for key in private_key encryption_private_key encryption_kem_seed; do
+		value=$(config_value "$profile" "$key")
+		[[ ${#value} -ge 64 ]] || fail "profile $profile has no $key"
+		secrets+=("$value")
+	done
+done
+for value in "${secrets[@]}"; do
+	if grep -rqF -- "$value" "$work_dir"/*.out "$work_dir"/*.err; then
+		fail "a client printed a passphrase or a private key"
+	fi
+done
+if grep -rqF -- "$passphrase" "$work_dir"/profile-*; then
+	fail "a profile holds the passphrase"
+fi
+extra=$(find "$work_dir"/profile-new/haychat \( -name '*.tmp*' -o -name 'keys.*' \) | head -n 3)
+[[ -z "$extra" ]] || fail "an import left files behind: $extra"
+
+stop_client m
+stop_client b
+stop_client c
+echo "==> [key-backup] PASS"

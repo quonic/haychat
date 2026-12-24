@@ -631,6 +631,17 @@ testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
 	defer Config_deinit(&next)
 	testing.expect_value(t, nextErr, KeyBackupError.None)
 	testing.expect_value(t, next.encryption_key_created_at, now + 1001)
+
+	// Over the same account's profile, whose own bundle is newer still, it passes that one.
+	current := testConfigWithServers({})
+	defer Config_deinit(&current)
+	delete(current.public_key)
+	current.public_key = strings.clone(made.public_key)
+	current.encryption_key_created_at = now + 5000
+	over, overErr := keyBackupMakeConfig(&contents, current)
+	defer Config_deinit(&over)
+	testing.expect_value(t, overErr, KeyBackupError.None)
+	testing.expect_value(t, over.encryption_key_created_at, now + 5001)
 }
 
 // An import on top of a used profile keeps what is this computer's on a server both know, and

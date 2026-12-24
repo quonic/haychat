@@ -339,10 +339,17 @@ keyBackupMakeConfig :: proc(
 	next.encryption_public_key = common.encodeBytesToHex(encryptionKeys.publicKey[:])
 	next.encryption_kem_seed = common.encodeBytesToHex(contents.kemSeed[:])
 	// Without a signature ensureEncryptionKey keeps both keys and signs a bundle newer than
-	// encryption_key_created_at.
+	// encryption_key_created_at. Over the same account's profile that is the newer of the two:
+	// contacts may have pinned the key this restore takes back.
 	next.encryption_key_signature = ""
 	next.encryption_key_created_at = contents.encryptionKeyCreatedAt
-	if contents.encryptionKeyCreatedAt == max(u64) || !ensureEncryptionKey(&next) {
+	if next.public_key == current.public_key {
+		next.encryption_key_created_at = max(
+			contents.encryptionKeyCreatedAt,
+			current.encryption_key_created_at,
+		)
+	}
+	if next.encryption_key_created_at == max(u64) || !ensureEncryptionKey(&next) {
 		Config_deinit(&next)
 		return {}, .BadContents
 	}

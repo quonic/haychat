@@ -10,15 +10,16 @@ set -euo pipefail
 # which provides odin on PATH and a reachable database. The server's logs,
 # storage, and identity key live in a throwaway directory, so every run starts from scratch.
 #
-# Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --registration |
-#                          --attachments | --edits | --voice | --video | --ui | --sql |
-#                          --measure | --e2ee-measure | test_name...]
+# Usage: dev/live-proof.sh [--all | --harness | --admin | --access | --e2ee | --key-backup |
+#                          --registration | --attachments | --edits | --voice | --video |
+#                          --ui | --sql | --measure | --e2ee-measure | test_name...]
 #   (no arguments)  the startup auth proof
 #   --all           also the two-client room chat, direct message and voice proofs, the headless
 #                   harness smoke test, the admin proof, the room access proof, the encryption
-#                   key proof, the registration proof, the message edit proof, the two-process
-#                   voice proof, the GUI automation smoke test, the server SQL proofs, and the
-#                   startup failure exit check (what CI and `./dev.sh ci` run)
+#                   key proof, the key backup proof, the registration proof, the message edit
+#                   proof, the two-process voice proof, the GUI automation smoke test, the
+#                   server SQL proofs, and the startup failure exit check (what CI and
+#                   `./dev.sh ci` run)
 #   --harness       only the headless harness smoke test (dev/harness-smoke.sh)
 #   --admin         only the admin proof between two headless clients (dev/admin-proof.sh):
 #                   a role change pushed live, a locked rename that survives a reconnect, a
@@ -34,6 +35,11 @@ set -euo pipefail
 #                   in the database that shows as a key change until it is trusted, the
 #                   encrypted room steps, and (protocol 32) a ban that removes the account from
 #                   its encrypted rooms, which it does not read again after an unban
+#   --key-backup    only the key backup proof (dev/key-backup-proof.sh, #84): an export, an
+#                   empty profile that restores it and signs in as the same account with the
+#                   same pins, verified flags and room log and opens its old encrypted
+#                   messages, a contact who sees no key change, and a backup older than the
+#                   account's encryption key
 #   --registration  only the registration proof (dev/registration-proof.sh): Invite only,
 #                   invite codes (an inviter's, expired, revoked and used up), an invite link,
 #                   Invite + approval (approved live and declined), a room code that makes a
@@ -83,7 +89,7 @@ set -euo pipefail
 # Every step runs under `timeout` (run_step below), so a hung client, proof or test binary fails
 # the run within minutes instead of using up CI's job limit. The limits are generous (several
 # times a normal run, compile included): client tests 20 minutes, the harness, admin, access,
-# edit and registration proofs 10, the voice, video, GUI and attachment proofs 15, the
+# key backup, edit and registration proofs 10, the voice, video, GUI and attachment proofs 15, the
 # encryption proof 20, the SQL proof 20, its failing run 2, the failed startup check 1, and the
 # video and encryption measurements 30. HAYCHAT_LIVE_STEP_TIMEOUT_SECS replaces every limit
 # (for a slow machine, or a short one while debugging). A step that times out prints "[live]
@@ -192,6 +198,7 @@ run_harness=false
 run_admin=false
 run_access=false
 run_e2ee=false
+run_key_backup=false
 run_registration=false
 run_attachments=false
 run_edits=false
@@ -210,6 +217,7 @@ if [[ $# -gt 0 ]]; then
 			run_admin=true
 			run_access=true
 			run_e2ee=true
+			run_key_backup=true
 			run_registration=true
 			run_attachments=true
 			run_edits=true
@@ -234,6 +242,10 @@ if [[ $# -gt 0 ]]; then
 		--e2ee)
 			tests=()
 			run_e2ee=true
+			;;
+		--key-backup)
+			tests=()
+			run_key_backup=true
 			;;
 		--registration)
 			tests=()
@@ -444,6 +456,12 @@ fi
 if [[ "$run_e2ee" == true ]]; then
 	echo "==> [live] running dev/e2ee-proof.sh"
 	run_step 1200 "dev/e2ee-proof.sh" dev/e2ee-proof.sh 127.0.0.1:12345
+fi
+
+# After the GUI proof, so its accounts and room stay out of the lists that one scrolls through.
+if [[ "$run_key_backup" == true ]]; then
+	echo "==> [live] running dev/key-backup-proof.sh"
+	run_step 600 "dev/key-backup-proof.sh" dev/key-backup-proof.sh 127.0.0.1:12345
 fi
 
 # After the GUI and encryption proofs: it switches the server's registration mode (and back, also
