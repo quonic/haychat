@@ -1757,6 +1757,19 @@ testConfigKeepsUnknownEntries :: proc(t: ^testing.T) {
 		names,
 	)
 
+	many := Config {
+		unknown = strings.repeat(`"many":1,`, 25, context.temp_allocator),
+	}
+	append(&many.servers, Server{unknown = `"a":1,"b":2`})
+	defer delete(many.servers)
+	first20 := strings.repeat("many, ", 20, context.temp_allocator)
+	assert(
+		Config_unknownNames(many) == fmt.tprintf("%s and 7 more", first20[:len(first20) - 2]),
+		Config_unknownNames(many),
+	)
+	clear(&many.servers)
+	many.unknown = many.unknown[:20 * len(`"many":1,`)]
+	assert(Config_unknownNames(many) == first20[:len(first20) - 2], Config_unknownNames(many))
 	unusual := Config {
 		unknown = `"a key":1,'k"':1,"0123456789abcdef0123456789abcdef012345678":1,"":1,k:1`,
 	}
@@ -1893,22 +1906,100 @@ testConfigOfANewerVersionIsRefused :: proc(t: ^testing.T) {
 			fmt.tprintf("%s: got %q", entry[0], message),
 		)
 	}
-	// This version's own file, and those from before there was a number. One elsewhere is another.
-	for entry in ([][2]string {
-			{"this version", good},
-			{"no version", configTestWithValue(good, "config_version", "")},
-			{"version 0", configTestWithValue(good, "config_version", "0")},
-			{"one in a server's block", configTestWithValue(good, "host",
-				`"127.0.0.1", "config_version": 99`)},
-		}) {
-		assert(os.write_entire_file(path, entry[1]) == nil, "expected the config written")
-		loaded := configTestLoadFrom(configHome)
-		defer Config_deinit(&loaded)
+	// What is no version is damage like in any other entry.
+	for value in ([]string{"-1", `"-1"`, "-1e30", "true"}) {
 		assert(
-			loaded.private_key == complete.private_key && len(loaded.servers) == 2,
-			fmt.tprintf("%s: expected the profile loaded", entry[0]),
+			os.write_entire_file(path, configTestWithValue(good, "config_version", value)) == nil,
+			"expected the config written",
+		)
+		message, err := configTestExpectRefused(configHome, .Value, value)
+		defer ConfigError_deinit(&err)
+		assert(
+			err.name == "config_version" &&
+			err.place.line == configTestLineOf(good, "config_version") &&
+			ConfigError_failure(err) == "ConfigUnreadable",
+			fmt.tprintf("%s: got %q", value, message),
 		)
 	}
+}
+
+// This version's own file is only read. One of an older version, or from before there was a number,
+// gets this version's at once, so that no older client starts on what this one goes on with; but
+// not when it is refused. A number elsewhere is another entry.
+@(test)
+testConfigOfAnOlderVersionIsSavedAtStart :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	root := configTestCreateTempDir("hc307_older")
+	defer configTestRemovePathIfExists(root)
+	configTestSetEnv("HOME", root)
+	configHome := configTestJoinPath({root, "xdg"})
+	path := configTestExpectedCurrentLinuxConfigPath(configHome)
+	good, complete := configTestCompleteProfile(configHome)
+	defer Config_deinit(&complete)
+	complete.unknown = strings.clone(`"later":[1, 2]`)
+	expected, encodeErr := configEncode(complete)
+	defer common.wipeAndDeleteBytes(&expected)
+	assert(encodeErr == nil, "expected the config to encode")
+	text := configTestWithValue(good, "device_id",
+		fmt.tprintf("\"%s\", \"later\": [1, 2]", complete.device_id))
+
+	defer fileWriteTestHook = nil
+	@(thread_local)
+	flushed: int
+	Case :: struct {
+		what:  string,
+		text:  string,
+		saves: bool,
+	}
+	for entry in ([]Case {
+			{"this version", text, false},
+			{"one in a server's block", configTestWithValue(good, "host",
+				`"127.0.0.1", "config_version": 99`), false},
+			{"no version", configTestWithValue(text, "config_version", ""), true},
+			{"version 0", configTestWithValue(text, "config_version", "0"), true},
+		}) {
+		assert(os.write_entire_file(path, entry.text) == nil, "expected the config written")
+		flushed = 0
+		fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+			flushed += int(step == .Flush && strings.has_suffix(path, "config.json"))
+			return false
+		}
+		loaded := configTestLoadFrom(configHome)
+		defer Config_deinit(&loaded)
+		fileWriteTestHook = nil
+		after, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
+		assert(
+			readErr == nil &&
+			string(after) == (entry.saves ? string(expected) : entry.text) &&
+			flushed == int(entry.saves),
+			fmt.tprintf("%s: got %s after %d saves", entry.what, after, flushed),
+		)
+		assert(
+			loaded.private_key == complete.private_key && len(loaded.servers) == 2,
+			fmt.tprintf("%s: expected the profile loaded", entry.what),
+		)
+	}
+
+	older := configTestWithValue(good, "config_version", "")
+	assert(
+		os.write_entire_file(path, configTestWithValue(older, "public_key", "")) == nil,
+		"expected the config written",
+	)
+	_, err := configTestExpectRefused(configHome, .KeyMissing, "an older one that is damaged")
+	ConfigError_deinit(&err)
+	// A profile that cannot be written is still good to use.
+	assert(os.write_entire_file(path, older) == nil, "expected the config written")
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Write
+	}
+	unsaved := configTestLoadFrom(configHome)
+	defer Config_deinit(&unsaved)
+	assert(unsaved.private_key == complete.private_key, "expected the older profile loaded")
 }
 
 // #298: new keys that cannot be saved would be lost with whatever a server or a contact ties to

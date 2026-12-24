@@ -16,8 +16,8 @@ haychatFolder: string = "haychat" // Global variable to store the name of the ha
 
 Config :: struct {
 	// CONFIG_VERSION of the client that wrote the file; 0 from before there was one. Every save
-	// writes this client's own (configEncode). First, so that it is there in a file that was cut
-	// off.
+	// writes this client's own (configEncode), and loadConfig saves a file with a lower one.
+	// First, so that it is there in a file that was cut off.
 	config_version:         int `json:"config_version,omitempty"`,
 	private_key:            string,
 	public_key:             string,
@@ -227,6 +227,11 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		newKeys = true
 	}
 	if ensureDeviceID(&config) || newKeys {
+		shouldPersist = true
+	}
+	// From here on this client goes by what its version says, so an older one must not start on
+	// the profile any more, also when nothing else is ever changed (config_unknown.odin).
+	if config.config_version < CONFIG_VERSION {
 		shouldPersist = true
 	}
 

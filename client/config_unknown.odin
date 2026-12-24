@@ -25,13 +25,17 @@ import "core:strings"
 // setting. A change where it does harm must raise this number:
 //
 // - state that has to move on, or to be used, together with something an older client still does
-// - a secret of the account: an older client would leave it out of a key backup
+// - a secret of the account: an older client would leave it out of a key backup. It raises
+//   KEY_BACKUP_VERSION too (key_backup.odin), because a backup carries no unknown entries
 // - an entry that is there already but means something else, has another type, or is gone (an older
 //   client makes a new key where it finds none)
+// - an entry in a server's block that belongs to the server's key and does not carry the pin it
+//   belongs to: an older client keeps it when the address changes and the pin is cleared
 // - an entry in user_voice that must not be lost
 //
-// Every save writes the number, so from the first save on no older client starts on the profile:
-// that is a breaking change. A file without a number is from before there was one.
+// Every save writes the number, and loadConfig saves a file with a lower one, so from the first
+// start on no older client starts on the profile: that is a breaking change. A file without a
+// number is from before there was one.
 CONFIG_VERSION :: 1
 
 // Entries that earlier versions wrote and no version reads any more. A save leaves them out.
@@ -234,17 +238,23 @@ configEncode :: proc(config: Config) -> (data: []u8, err: json.Marshal_Error) {
 // ── The log ──────────────────────────────────────────────────────
 
 CONFIG_UNKNOWN_NAME_MAX_BYTES :: 40
+CONFIG_UNKNOWN_NAMES_MAX :: 20
 
 // The names of the entries in config that this version does not know, for the log, in the temporary
-// allocator: "server, servers[0].notes". "" without any. In a file that was changed by hand
-// anything can stand where a name should, a key too, so one that does not look like a name is not
-// in it.
+// allocator: "server, servers[0].notes", at most CONFIG_UNKNOWN_NAMES_MAX of them and then "and N
+// more". "" without any. In a file that was changed by hand anything can stand where a name should,
+// a key too, so one that does not look like a name is not in it.
 Config_unknownNames :: proc(config: Config) -> string {
 	names := make([dynamic]string, context.temp_allocator)
-	add :: proc(names: ^[dynamic]string, prefix, unknown: string) {
+	more := 0
+	add :: proc(names: ^[dynamic]string, more: ^int, prefix, unknown: string) {
 		entries := configEntries(unknown)
 		for {
 			token, _ := ConfigEntries_next(&entries) or_break
+			if len(names) == CONFIG_UNKNOWN_NAMES_MAX {
+				more^ += 1
+				continue
+			}
 			name := configEntryName(token)
 			usual := len(name) > 0 && len(name) <= CONFIG_UNKNOWN_NAME_MAX_BYTES
 			for character in transmute([]u8)name {
@@ -257,9 +267,12 @@ Config_unknownNames :: proc(config: Config) -> string {
 			append(names, fmt.tprintf("%s%s", prefix, usual ? name : "(not a usual name)"))
 		}
 	}
-	add(&names, "", config.unknown)
+	add(&names, &more, "", config.unknown)
 	for server, index in config.servers {
-		add(&names, fmt.tprintf("servers[%d].", index), server.unknown)
+		if len(server.unknown) > 0 {
+			add(&names, &more, fmt.tprintf("servers[%d].", index), server.unknown)
+		}
 	}
-	return strings.join(names[:], ", ", context.temp_allocator)
+	text := strings.join(names[:], ", ", context.temp_allocator)
+	return more > 0 ? fmt.tprintf("%s and %d more", text, more) : text
 }

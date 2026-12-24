@@ -31,7 +31,7 @@ ConfigErrorKind :: enum u8 {
 	ZeroByte, // no text has one: a part of the file was lost
 	Syntax, // not JSON
 	Repeated, // name is there twice in one object
-	Value, // name's value has the wrong type, or is a number too large for it
+	Value, // name's value has the wrong type, or is a number that does not fit
 	KeyMissing, // a key without the one it goes with: name is there, other is not
 	KeyInvalid, // name is not a key
 	KeyMismatch, // name does not belong to other, or, when that is "", to the file's other keys
@@ -99,9 +99,12 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 	case .Repeated:
 		what = fmt.tprintf("%q is there twice", err.name)
 	case .Value:
-		what = "a value has the wrong type or is too large"
+		what = "a value has the wrong type or is a number that does not fit"
 		if len(err.name) > 0 {
-			what = fmt.tprintf("the value of %q has the wrong type or is too large", err.name)
+			what = fmt.tprintf(
+				"the value of %q has the wrong type or is a number that does not fit",
+				err.name,
+			)
 		}
 	case .KeyMissing:
 		what = fmt.tprintf("%q is there, but %q is not", err.name, err.other)
@@ -223,12 +226,16 @@ readConfigFile :: proc(path: string) -> (config: Config, found: bool, err: Confi
 	defer common.wipeAndDeleteBytes(&data)
 
 	err = configParse(data, &config)
-	if err.kind == .None && config.config_version > CONFIG_VERSION {
-		err.kind = .Newer // in a form configIsNewer does not read
-	}
 	if err.kind == .None {
-		err.kind, err.name, err.other = configCheckKeys(config)
-		if err.kind != .None {
+		switch {
+		case config.config_version > CONFIG_VERSION:
+			err.kind = .Newer // in a form configIsNewer does not read
+		case config.config_version < 0:
+			err.kind, err.name = .Value, "config_version"
+		case:
+			err.kind, err.name, err.other = configCheckKeys(config)
+		}
+		if len(err.name) > 0 {
 			err.place = configNamePlace(data, err.name)
 		}
 	}
