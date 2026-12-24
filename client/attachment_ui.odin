@@ -15,10 +15,11 @@ package client
 //   switch); the chips go once the message went out or was queued, and come back
 //   (State_composerReturnFiles) with a message the server refused or a queue that could not be
 //   sent. A failed chip offers Retry (#140, State_composerRetryFile) where that can help
-//   (attachmentUploadRetry). When a room stops taking files, or the account leaves it, or its
-//   server is removed, the chips follow (State_composerRoomsChanged,
-//   State_attachmentsForgetServer); while the composer itself is replaced by a note they stay
-//   in view, without Send.
+//   (attachmentUploadRetry). A photo goes without its details (#287) and its chip says so; one
+//   whose details cannot be found is not sent until the user attaches it as it is. When a room
+//   stops taking files, or the account leaves it, or its server is removed, the chips follow
+//   (State_composerRoomsChanged, State_attachmentsForgetServer); while the composer itself is
+//   replaced by a note they stay in view, without Send.
 // - File cards: buildFileCardViews draws a message's files from State_messageFiles and the
 //   save each one has (AttachmentSave): Save… asks where (State_beginAttachmentSave, then the
 //   dialog's answer State_attachmentSaveChosen), the download goes through PATH.part and is
@@ -37,11 +38,14 @@ package client
 import "../common"
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
 import "core:time"
+import "core:time/datetime"
 import "core:unicode/utf8"
+import "picture"
 
 ATTACHMENT_UNAVAILABLE_TEXT :: "Attachment unavailable"
 ATTACHMENT_FILES_MAX_TEXT :: "A message can carry at most 4 files"
@@ -53,6 +57,16 @@ ATTACHMENT_SAVE_ERROR_MIN_MS :: 10_000
 ATTACHMENT_REMOVE_TITLE :: "Remove attachment"
 // An upload this client ended because files are no longer allowed in the room.
 ATTACHMENT_UPLOAD_STOPPED_TEXT :: "The upload was stopped"
+// Photos without their details (#287): the chip of one whose details could not be found (short,
+// to fit beside its button), the button, and what the composer and the tooltips say.
+PHOTO_DETAILS_KEPT_BACK_TEXT :: "Not cleaned"
+PHOTO_ATTACH_AS_IS_TEXT :: "Attach as is"
+PHOTO_ATTACH_AS_IS_TOOLTIP ::
+	"Upload the photo with everything it says about where, when and with what it was taken"
+PHOTO_DETAILS_GATE_TEXT ::
+	"Details could not be removed from a photo: attach it as it is, or remove it"
+PHOTO_DETAILS_REMOVED_TOOLTIP ::
+	"Sent without its location and camera details. The file on your disk is unchanged."
 
 // ── Composer chips ───────────────────────────────────────────────
 
@@ -62,12 +76,13 @@ ComposerFileStatus :: enum u8 {
 	Failed, // refused before the upload or failed during it (error says why)
 }
 
-// What Retry does with a failed file (#140). It is decided when the upload fails, from the
-// reason (attachmentUploadRetry).
+// What the button on a failed file does (#140), Retry but for AsItIs. It is decided when the
+// upload fails, from the reason (attachmentUploadRetry).
 ComposerFileRetry :: enum u8 {
 	No, // trying again would end the same way
 	Again, // a new upload of the same path
 	Resume, // the transfer is whole: go on where the server stopped acknowledging it (D9)
+	AsItIs, // a photo whose details could not be found (#287): upload it with them
 }
 
 // One file in a conversation's draft. name, path and error are owned.
@@ -77,7 +92,7 @@ ComposerFile :: struct {
 	peerUserID: int, // a direct conversation's draft, or 0
 	transferID: int, // 0 for a file refused before its upload
 	name:       string,
-	fileSize:   u64, // the file's own size, 0 when it could not be read
+	fileSize:   u64, // the size it is sent with, 0 when it could not be read
 	bytes:      u64, // stored bytes the server acknowledged
 	total:      u64, // stored bytes to upload
 	status:     ComposerFileStatus,
@@ -86,14 +101,20 @@ ComposerFile :: struct {
 	hasBlobId:  bool,
 	encrypted:  bool, // uploaded sealed
 	path:       string, // what Retry uploads again; "" for an upload a message gave back
-	modified:   time.Time, // when the file at path was last changed, as its upload started
+	diskSize:   u64, // the size of the file at path, as its upload started
+	modified:   time.Time, // when that file was last changed
 	retry:      ComposerFileRetry, // Failed only
 	resuming:   bool, // Uploading: a resume the server has not taken up yet
+	// Photos (#287): whether this upload leaves the details out, what it left out, and whether
+	// the user wants the file as it is.
+	removeDetails:  bool,
+	detailsRemoved: picture.Details,
+	asItIs:         bool,
 }
 
 ComposerFile_deinit :: proc(file: ^ComposerFile) {
-	delete(file.name)
-	delete(file.path)
+	common.wipeAndDeleteString(&file.name)
+	common.wipeAndDeleteString(&file.path)
 	delete(file.error)
 	file^ = {}
 }
@@ -234,7 +255,14 @@ State_composerStartUpload :: proc(state: ^State, file: ^ComposerFile) {
 	file.hasBlobId = false
 	file.resuming = false
 	file.bytes = 0
-	file.fileSize, file.modified = composerFileOnDisk(file.path)
+	size, modified := composerFileOnDisk(file.path)
+	if size != file.diskSize || modified != file.modified {
+		// Another photo than the one the user saw refused.
+		file.asItIs = false
+	}
+	file.diskSize, file.modified = size, modified
+	file.fileSize = size
+	file.removeDetails = composerFileRemovesDetails(state, file)
 	serverID, roomID, peerUserID := file.serverID, file.roomID, file.peerUserID
 	transferID, errorMessage := State_uploadAttachment(
 		state,
@@ -242,6 +270,7 @@ State_composerStartUpload :: proc(state: ^State, file: ^ComposerFile) {
 		roomID,
 		peerUserID,
 		file.path,
+		removeDetails = file.removeDetails,
 	)
 	if len(errorMessage) > 0 {
 		ComposerFile_fail(file, errorMessage)
@@ -255,6 +284,12 @@ State_composerStartUpload :: proc(state: ^State, file: ^ComposerFile) {
 			file.total = layout.storedSize
 		}
 	}
+}
+
+// Whether file, were it uploaded now, would go without a photo's details.
+@(private = "file")
+composerFileRemovesDetails :: proc(state: ^State, file: ^ComposerFile) -> bool {
+	return Config_removePhotoDetails(state.config) && !file.asItIs
 }
 
 // The size and the last change of the file at path, zero when it cannot be read.
@@ -312,12 +347,14 @@ attachmentUploadRetry :: proc(message: string) -> ComposerFileRetry {
 	     ATTACHMENT_FILE_EMPTY_TEXT,
 	     ATTACHMENT_RETURNED_GONE_TEXT:
 		return .No
+	case PHOTO_DETAILS_UNREADABLE_MESSAGE:
+		return .AsItIs
 	}
 	return .Again
 }
 
-// Whether a failed chip offers Retry now: its reason may pass, this client still knows the
-// file's path, and the conversation takes files.
+// Whether a failed chip offers Retry (or Attach as is) now: its reason may pass, this client
+// still knows the file's path, and the conversation takes files.
 State_composerCanRetryFile :: proc(state: ^State, file: ^ComposerFile) -> bool {
 	if file.status != .Failed || file.retry == .No || len(file.path) == 0 {
 		return false
@@ -330,8 +367,9 @@ State_composerCanRetryFile :: proc(state: ^State, file: ^ComposerFile) -> bool {
 }
 
 // Whether Retry goes on with the upload where it stopped: the transfer worker still has it, the
-// conversation is still encrypted (or not) as it was, and the file is the one the upload began
-// with. A resume would send the rest of a changed file after the start of the old one.
+// conversation is still encrypted (or not) as it was, a photo's details still go (or stay) as they
+// did, and the file is the one the upload began with. A resume would send the rest of a changed
+// file after the start of the old one.
 @(private = "file")
 State_composerCanResumeFile :: proc(state: ^State, file: ^ComposerFile) -> bool {
 	if state.transferWorker == nil || file.retry != .Resume || !file.hasBlobId {
@@ -344,11 +382,17 @@ State_composerCanResumeFile :: proc(state: ^State, file: ^ComposerFile) -> bool 
 		file.peerUserID,
 	)
 	size, modified := composerFileOnDisk(file.path)
-	return file.encrypted == encryptNow && size == file.fileSize && modified == file.modified
+	return(
+		file.encrypted == encryptNow &&
+		file.removeDetails == composerFileRemovesDetails(state, file) &&
+		size == file.diskSize &&
+		modified == file.modified \
+	)
 }
 
 // Retry on chip index (of State_composerFiles): goes on with the upload where it stopped if it
-// can (State_composerCanResumeFile), and otherwise uploads the path again.
+// can (State_composerCanResumeFile), and otherwise uploads the path again. On a photo whose
+// details could not be found the same button is Attach as is.
 State_composerRetryFile :: proc(state: ^State, serverID, roomID, peerUserID, index: int) {
 	files := State_composerFiles(state, serverID, roomID, peerUserID)
 	if index < 0 || index >= len(files) || !State_composerCanRetryFile(state, files[index]) {
@@ -360,6 +404,9 @@ State_composerRetryFile :: proc(state: ^State, serverID, roomID, peerUserID, ind
 		ComposerFile_uploading(file, resumedID)
 		file.resuming = true
 		return
+	}
+	if file.retry == .AsItIs {
+		file.asItIs = true
 	}
 	State_composerEndUpload(state, file)
 	State_composerStartUpload(state, file)
@@ -450,7 +497,7 @@ State_attachmentsForgetServer :: proc(state: ^State, serverID: int) {
 		upload := &state.attachmentUploads[index]
 		if upload.serverID == serverID {
 			UploadedAttachment_deinit(upload)
-			ordered_remove(&state.attachmentUploads, index)
+			common.orderedRemoveWiping(&state.attachmentUploads, index)
 		}
 	}
 	for index := len(state.attachmentPendingUploads) - 1; index >= 0; index -= 1 {
@@ -483,7 +530,7 @@ State_forgetUploadedAttachment :: proc(
 		upload := &state.attachmentUploads[index]
 		if upload.serverID == serverID && upload.blobId == blobId {
 			UploadedAttachment_deinit(upload)
-			ordered_remove(&state.attachmentUploads, index)
+			common.orderedRemoveWiping(&state.attachmentUploads, index)
 		}
 	}
 }
@@ -507,7 +554,9 @@ State_composerClearFiles :: proc(state: ^State, serverID, roomID, peerUserID: in
 // (sent_messages.odin). The uploads are still this client's to send; one that is gone (an admin
 // removed it) comes back failed. filesRefused: the server did not take the message for its files
 // (sentFilesRefused). Sending the same uploads again would end the same way, so they are
-// forgotten and the chips offer Retry, which uploads the files again.
+// forgotten and the chips offer Retry, which uploads the files again. They no longer count toward
+// the quota here either: the server most likely swept them, and nothing else says so. Counting too
+// little is harmless, for the server checks too.
 State_composerReturnFiles :: proc(
 	state: ^State,
 	serverID, roomID, peerUserID: int,
@@ -537,6 +586,7 @@ State_composerReturnFiles :: proc(
 			chip.retry = .Again
 			chip.path = strings.clone(upload.path)
 			chip.fileSize = upload.fileSize
+			State_attachmentsNoteFreed(state, serverID, upload.storedSize)
 			State_forgetUploadedAttachment(state, serverID, file.blobId)
 		case:
 			chip.status = .Ready
@@ -546,6 +596,7 @@ State_composerReturnFiles :: proc(
 			chip.bytes = upload.storedSize
 			chip.total = upload.storedSize
 			chip.encrypted = upload.encrypted
+			chip.detailsRemoved = upload.detailsRemoved
 		}
 		append(&state.composerFiles, chip)
 	}
@@ -555,7 +606,7 @@ State_composerReturnFiles :: proc(
 // static). encryptNow is whether the conversation's messages are sealed now: a file uploaded
 // the other way cannot go with them.
 composerSendGate :: proc(files: []^ComposerFile, encryptNow: bool) -> (blocked: bool, reason: string) {
-	uploading, failed, mismatched := 0, 0, 0
+	uploading, failed, photos, mismatched := 0, 0, 0, 0
 	retry := false
 	for file in files {
 		switch file.status {
@@ -564,6 +615,7 @@ composerSendGate :: proc(files: []^ComposerFile, encryptNow: bool) -> (blocked: 
 		case .Failed:
 			failed += 1
 			retry ||= file.retry != .No && len(file.path) > 0
+			photos += file.retry == .AsItIs ? 1 : 0
 		case .Ready:
 			if file.encrypted != encryptNow {
 				mismatched += 1
@@ -575,6 +627,8 @@ composerSendGate :: proc(files: []^ComposerFile, encryptNow: bool) -> (blocked: 
 		return true, "Waiting for 1 upload to finish…"
 	case uploading > 1:
 		return true, fmt.tprintf("Waiting for %d uploads to finish…", uploading)
+	case photos > 0:
+		return true, PHOTO_DETAILS_GATE_TEXT
 	case failed == 1 && retry:
 		return true, "Retry or remove the file that could not be uploaded to send"
 	case failed == 1:
@@ -982,6 +1036,11 @@ State_attachmentUITransferEvent :: proc(state: ^State, event: ^ClientTransferEve
 		if event.total > 0 {
 			file.total = event.total
 		}
+		if event.fileSize > 0 {
+			// A photo without its details is smaller than the file on disk.
+			file.fileSize = event.fileSize
+			file.detailsRemoved = event.detailsRemoved
+		}
 		switch event.kind {
 		case .Progress:
 			file.resuming = false
@@ -1069,8 +1128,11 @@ State_attachmentUITransfersStopped :: proc(state: ^State) {
 ComposerChipView :: struct {
 	name:     string,
 	detail:   string, // "8.0 MB", "45% of 8.0 MB", or the error
+	tooltip:  string, // "" for none
 	failed:   bool,
 	canRetry: bool,
+	retryText:    string, // on the button that canRetry shows
+	retryTooltip: string,
 	progress: f32, // 0..1 while uploading, -1 otherwise
 }
 
@@ -1114,10 +1176,22 @@ buildComposerAttachmentsView :: proc(
 			chip.detail = fmt.aprintf("%d%% of %s", int(fraction * 100), size, allocator = allocator)
 		case .Ready:
 			chip.detail = size
+			if file.detailsRemoved != {} {
+				chip.detail = fmt.aprintf("%s · details removed", size, allocator = allocator)
+				chip.tooltip = PHOTO_DETAILS_REMOVED_TOOLTIP
+			}
 		case .Failed:
 			chip.failed = true
 			chip.canRetry = State_composerCanRetryFile(state, file)
 			chip.detail = file.error
+			chip.tooltip = file.error
+			chip.retryText = "Retry"
+			chip.retryTooltip = "Upload the file again"
+			if file.retry == .AsItIs {
+				chip.detail = PHOTO_DETAILS_KEPT_BACK_TEXT
+				chip.retryText = PHOTO_ATTACH_AS_IS_TEXT
+				chip.retryTooltip = PHOTO_ATTACH_AS_IS_TOOLTIP
+			}
 		}
 		chips[index] = chip
 	}
@@ -1468,6 +1542,10 @@ ATTACHMENT_REMOVAL_OPERATOR :: "an operator"
 ATTACHMENT_REMOVAL_DIRECT :: "Direct message"
 ATTACHMENT_REMOVAL_DELETED_ROOM :: "A deleted room"
 
+// 1970-01-01 as core:time/datetime counts days (1 January of year 1 is day 1).
+@(private = "file")
+UNIX_EPOCH_ORDINAL :: 719_163
+
 AttachmentRemovalRow :: struct {
 	id:        int,
 	time:      string,
@@ -1485,10 +1563,6 @@ AttachmentRemovalsView :: struct {
 	rows:    []AttachmentRemovalRow,
 }
 
-// 2200-01-01, inside what time.Time's nanoseconds hold.
-@(private = "file")
-YEAR_2200_UNIX :: 7_258_118_400
-
 // A removal time as "YYYY-MM-DD HH:MM UTC" (the server's timestamptz text as it came when it
 // cannot be read).
 attachmentRemovalTimeText :: proc(text: string, allocator := context.temp_allocator) -> string {
@@ -1499,22 +1573,22 @@ attachmentRemovalTimeText :: proc(text: string, allocator := context.temp_alloca
 	return formatUnixTimeUTC(seconds, allocator)
 }
 
-// "YYYY-MM-DD HH:MM UTC", or "an unknown time" for one no calendar has (a file may say
-// anything).
+// "YYYY-MM-DD HH:MM UTC", or "an unknown time" for one outside the years 1 to 9999 (a file may
+// say anything).
 formatUnixTimeUTC :: proc(seconds: i64, allocator := context.temp_allocator) -> string {
-	if seconds < 0 || seconds >= YEAR_2200_UNIX {
+	// Not through core:time, whose nanoseconds only reach from 1677 to 2262.
+	days, second := math.floor_divmod(seconds, 24 * 60 * 60)
+	date, dateErr := datetime.ordinal_to_date(days + UNIX_EPOCH_ORDINAL)
+	if dateErr != nil || date.year < 1 || date.year > 9999 {
 		return strings.clone("an unknown time", allocator)
 	}
-	moment := time.unix(seconds, 0)
-	year, month, day := time.date(moment)
-	hour, minute, _ := time.clock(moment)
 	return fmt.aprintf(
 		"%04d-%02d-%02d %02d:%02d UTC",
-		year,
-		int(month),
-		day,
-		hour,
-		minute,
+		date.year,
+		date.month,
+		date.day,
+		second / 3600,
+		second / 60 % 60,
 		allocator = allocator,
 	)
 }

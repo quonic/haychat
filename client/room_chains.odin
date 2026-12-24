@@ -4,6 +4,7 @@ import "../common"
 import "core:crypto"
 import "core:crypto/mlkem"
 import "core:fmt"
+import "core:math/rand"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -145,9 +146,6 @@ RoomMessageEntry :: struct {
 }
 
 RoomMessageEntry_deinit :: proc(entry: ^RoomMessageEntry) {
-	if len(entry.sealed) > 0 {
-		wipeString(entry.content)
-	}
 	common.StoredChatMessage_deinit(&entry.message)
 	MessageFiles_deinit(&entry.files)
 	MessageEditView_deinit(&entry.edit)
@@ -203,7 +201,7 @@ sealedAttachments_clone :: proc(
 sealedAttachments_deinit :: proc(entries: ^[dynamic]common.SealedAttachment) {
 	for &entry in entries {
 		crypto.zero_explicit(&entry.key, size_of(entry.key))
-		delete(entry.name)
+		common.wipeAndDeleteString(&entry.name)
 		delete(entry.mediaType)
 	}
 	delete(entries^)
@@ -281,6 +279,9 @@ RoomChainRoom :: struct {
 	// #78: envelopes this session rejected (never opened again), and the chains it retries.
 	rejectedEnvelopes: [dynamic]int,
 	retries:          [dynamic]RoomChainRetry,
+	// #285: the pause after the server refused the chain's distribution or the fetch of the
+	// room's envelopes, then State_roomChainsTick goes on.
+	setupRetry:       E2EERetry,
 }
 
 RoomChainRoom_dropSending :: proc(room: ^RoomChainRoom) {
@@ -358,7 +359,6 @@ State_removeServerRoomChains :: proc(state: ^State, serverID: int) {
 	}
 }
 
-@(private = "file")
 State_findRoomChains :: proc(state: ^State, serverID, roomID: int) -> ^RoomChainRoom {
 	for &chains in state.roomChains {
 		if chains.serverID != serverID {
@@ -380,7 +380,8 @@ State_roomChainRoom :: proc(state: ^State, serverID, roomID: int) -> ^RoomChainR
 	}
 	for &chains in state.roomChains {
 		if chains.serverID == serverID {
-			append(&chains.rooms, RoomChainRoom{roomID = roomID})
+			// A room holds the chain key this session sends with (#197).
+			common.appendWiping(&chains.rooms, RoomChainRoom{roomID = roomID})
 			return &chains.rooms[len(chains.rooms) - 1]
 		}
 	}
@@ -1460,6 +1461,7 @@ State_roomChainsKeepChecked :: proc(
 // Retries whose back-off has passed (#78): the room's envelopes are fetched again and the chain
 // asked for again (State_roomChainsFollowUp). The frame loop and the harness call it.
 State_roomChainsTick :: proc(state: ^State) {
+	State_roomChainsRetrySetup(state)
 	now := State_roomChainsNowMS(state)
 	due := make([dynamic][2]int, context.temp_allocator)
 	for &chains in state.roomChains {
@@ -1499,6 +1501,57 @@ State_roomChainsTick :: proc(state: ^State) {
 	for item in due {
 		State_roomChainsFollowUp(state, item[0], item[1])
 	}
+}
+
+// #285: requests of a room that the server refused go out again once their pause passed. A
+// distribution nobody acknowledged is sealed again for the same chain: no message was sent on
+// it yet (they wait in the queue), and the server stores a second envelope of a chain if it did
+// store the first.
+@(private = "file")
+State_roomChainsRetrySetup :: proc(state: ^State) {
+	nowMS := State_e2eeNowMS(state)
+	due := make([dynamic][2]int, context.temp_allocator)
+	for &chains in state.roomChains {
+		if !State_isServerConnected(state, chains.serverID) {
+			continue
+		}
+		for &room in chains.rooms {
+			if room.setupRetry.dueMS == 0 || E2EERetry_paused(room.setupRetry, nowMS) {
+				continue
+			}
+			room.setupRetry.dueMS = 0
+			if room.distribution == .Sent {
+				room.distribution = .None
+			}
+			append(&due, [2]int{chains.serverID, room.roomID})
+		}
+	}
+	for item in due {
+		State_roomChainsFollowUp(state, item[0], item[1])
+		State_roomChainsPump(state, item[0], item[1])
+		if room := State_findRoomChains(state, item[0], item[1]);
+		   room != nil && len(room.queued) == 0 && !room.keysFetching {
+			room.setupRetry = {}
+		}
+	}
+}
+
+// What a room's composer says while messages wait for encryption and a few tries failed (#285),
+// or "".
+State_roomKeyRetryText :: proc(state: ^State, serverID, roomID: int) -> string {
+	room := State_findRoomChains(state, serverID, roomID)
+	if room == nil || len(room.queued) == 0 {
+		return ""
+	}
+	failures := room.setupRetry.failures
+	if log := State_findRoomLog(state, serverID, roomID); log != nil {
+		failures = max(failures, log.fetchRetry.failures)
+	}
+	if index := State_e2eeServerIndex(state^, serverID);
+	   index >= 0 && room.hasSending && room.distribution == .None {
+		failures = max(failures, state.e2ee[index].keyRetry.failures)
+	}
+	return failures >= E2EE_RETRY_NOTE_AFTER ? ROOM_KEY_RETRY_TEXT : ""
 }
 
 // ── Receiving distributions ──────────────────────────────────────
@@ -1699,6 +1752,14 @@ State_receiveRoomKeys :: proc(state: ^State, event: ^ClientTransportRuntimeEvent
 		return
 	}
 	room.keysFetched = true
+	// #285: the fetch is answered. The pause and the count of failures end with it, unless
+	// messages wait too: their chain's distribution shares both, and only a pause that stays set
+	// makes State_roomChainsRetrySetup try it again.
+	if len(room.queued) == 0 {
+		room.setupRetry = {}
+	} else {
+		E2EERetry_sooner(&room.setupRetry, State_e2eeNowMS(state), rand.float64())
+	}
 	State_roomChainsFollowUp(state, serverID, roomID)
 }
 
@@ -2074,15 +2135,19 @@ State_roomChainsAnswerPending :: proc(state: ^State, serverID, roomID: int) {
 	waiting := room.pendingAnswers
 	room.pendingAnswers = nil
 	defer delete(waiting)
+	fetch := make([dynamic]int, 0, 4, context.temp_allocator)
 	for answer in waiting {
 		if State_e2eePeerKeyInfo(state, serverID, answer.requesterUserID).blockReason ==
 		   .Pending {
 			room = State_roomChainRoom(state, serverID, roomID)
 			RoomChainRoom_addPendingAnswer(room, answer)
-			State_e2eeRequestUserKeys(state, serverID, {answer.requesterUserID})
+			append(&fetch, answer.requesterUserID)
 			continue
 		}
 		State_roomChainsAnswer(state, serverID, roomID, answer)
+	}
+	if len(fetch) > 0 {
+		State_e2eeRequestUserKeys(state, serverID, fetch[:])
 	}
 }
 
@@ -2144,6 +2209,7 @@ State_roomChainsSend :: proc(
 			attachments = sealedAttachments_clone(attachments),
 		},
 	)
+	State_roomChainsRetrySooner(state, serverID, room)
 	State_roomChainsPump(state, serverID, roomID)
 	room = State_roomChainRoom(state, serverID, roomID)
 	switch {
@@ -2181,6 +2247,7 @@ State_roomChainsSendEdit :: proc(
 			forge = forge,
 		},
 	)
+	State_roomChainsRetrySooner(state, serverID, room)
 	State_roomChainsPump(state, serverID, roomID)
 	room = State_roomChainRoom(state, serverID, roomID)
 	if room.givenBack != givenBack {
@@ -2193,9 +2260,20 @@ State_roomChainsSendEdit :: proc(
 	return ""
 }
 
+// The user sent another message: what the room waits for is tried again soon (#285).
+@(private = "file")
+State_roomChainsRetrySooner :: proc(state: ^State, serverID: int, room: ^RoomChainRoom) {
+	nowMS := State_e2eeNowMS(state)
+	E2EERetry_sooner(&room.setupRetry, nowMS, rand.float64())
+	if log := State_findRoomLog(state, serverID, room.roomID); log != nil {
+		E2EERetry_sooner(&log.fetchRetry, nowMS, rand.float64())
+	}
+	State_e2eeRetrySooner(state, serverID)
+}
+
 // Moves what is queued for roomID along: starts and distributes a chain when needed, sends the
 // queue once the distribution is stored, and gives the queue back to the draft when sending is
-// not possible at all.
+// not possible at all. Nothing is asked for during the pause after a refusal (#285).
 State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 	room := State_findRoomChains(state, serverID, roomID)
 	if room == nil || len(room.queued) == 0 || !State_isServerConnected(state, serverID) {
@@ -2230,7 +2308,9 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 	}
 	switch room.distribution {
 	case .None:
-		State_roomChainsDistribute(state, serverID, roomID)
+		if !E2EERetry_paused(room.setupRetry, State_e2eeNowMS(state)) {
+			State_roomChainsDistribute(state, serverID, roomID)
+		}
 		return
 	case .Sent:
 		return
@@ -2356,8 +2436,10 @@ State_roomChainsDistribute :: proc(state: ^State, serverID, roomID: int) {
 		},
 	)
 	if len(sendError) > 0 {
-		// Not connected: the chain stays and the next session distributes it again (a chain
-		// whose distribution was never acknowledged is dropped with its session).
+		// The chain stays, and goes out after a pause or in the next session (a chain whose
+		// distribution was never acknowledged is dropped with its session).
+		room = State_findRoomChains(state, serverID, roomID)
+		E2EERetry_failed(&room.setupRetry, State_e2eeNowMS(state), rand.float64())
 		return
 	}
 	room = State_findRoomChains(state, serverID, roomID)
@@ -2483,6 +2565,7 @@ State_roomChainsSendQueued :: proc(state: ^State, serverID, roomID: int, now: i6
 		)
 		room = State_findRoomChains(state, serverID, roomID)
 		if room != nil && len(room.queued) == 0 {
+			room.setupRetry = {}
 			State_clearChatStatus(state)
 		}
 	}
@@ -2498,6 +2581,7 @@ State_roomChainsRefuseQueue :: proc(state: ^State, serverID, roomID: int, reason
 		return
 	}
 	RoomChainRoom_dropSending(room)
+	room.setupRetry = {}
 	items := room.queued
 	room.queued = nil
 	if len(items) > 0 {
@@ -2689,13 +2773,20 @@ State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: str
 		message == common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE ||
 		message == common.ROOM_LOG_NOT_ENCRYPTED_MESSAGE
 	affected := make([dynamic]int, 0, 4, context.temp_allocator)
+	nowMS := State_e2eeNowMS(state)
 	for &chains in state.roomChains {
 		if chains.serverID != serverID {
 			continue
 		}
 		for &room in chains.rooms {
+			waited := room.keysFetching || room.distribution == .Sent
 			// A fetch may be what was refused ("Not a room member").
 			room.keysFetching = false
+			// #285: they are sent again after a pause. One refusal more during the pause is
+			// about the same try, and the two sentences handled below are answers.
+			if waited && !staleKey && !refused && !E2EERetry_paused(room.setupRetry, nowMS) {
+				E2EERetry_failed(&room.setupRetry, nowMS, rand.float64())
+			}
 			if room.distribution == .Sent {
 				append(&affected, room.roomID)
 			}
@@ -2783,6 +2874,7 @@ State_roomChainsConnectionReset :: proc(state: ^State, serverID: int) {
 		for &room in chains.rooms {
 			room.keysFetching = false
 			room.keysFetched = false
+			room.setupRetry = {}
 			clear(&room.requested)
 			clear(&room.answered)
 			for entry in room.inFlight {

@@ -3,6 +3,7 @@ package client
 import "../common"
 import "core:crypto"
 import "core:fmt"
+import "core:math/rand"
 import "core:slice"
 import "core:strings"
 import "core:time"
@@ -88,6 +89,9 @@ RoomLogRoom :: struct {
 	collecting:    [dynamic][]u8,
 	fetching:      bool,
 	serverHead:    int,
+	// #285: the pause after a fetch that failed; then it goes out again while anything waits for
+	// the log (State_roomLogsTick).
+	fetchRetry:    E2EERetry,
 }
 
 RoomLogRoom_deinit :: proc(room: ^RoomLogRoom) {
@@ -439,11 +443,19 @@ State_roomLogContext :: proc(
 
 // Asks for the part of roomID's log this session lacks: the whole log the first time, else
 // what follows the verified version. A Failed room is never fetched again.
-State_requestRoomLog :: proc(state: ^State, serverID, roomID: int) -> string {
+State_requestRoomLog :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	evenPaused := false,
+) -> string {
 	room := State_roomLogRoom(state, serverID, roomID)
 	if room.status == .Failed || room.fetching {
 		return ""
 	}
+	if !evenPaused && E2EERetry_paused(room.fetchRetry, State_e2eeNowMS(state)) {
+		return ""
+	}
+	room.fetchRetry.dueMS = 0
 	afterVersion := 0
 	if room.status == .Verified {
 		afterVersion = room.state.version
@@ -458,7 +470,10 @@ State_requestRoomLog :: proc(state: ^State, serverID, roomID: int) -> string {
 	)
 	if len(errorMessage) == 0 {
 		room.fetching = true
-	} else if room.status == .Loading {
+		return ""
+	}
+	E2EERetry_failed(&room.fetchRetry, State_e2eeNowMS(state), rand.float64())
+	if room.status == .Loading {
 		room.status = .Unknown
 	}
 	return errorMessage
@@ -530,17 +545,80 @@ State_roomLogsConnectionReset :: proc(state: ^State, serverID: int) {
 		return
 	}
 	for &room in state.roomLogs[index].rooms {
-		room.fetching = false
-		if room.status == .Loading {
-			RoomLogRoom_clearCollecting(&room)
-			room.status = .Unknown
-		}
+		RoomLogRoom_endFetch(&room)
+		room.fetchRetry = {}
 	}
 }
 
-// A protocol error may answer a fetch ("Not a room member"), so fetches in flight end.
+@(private = "file")
+RoomLogRoom_endFetch :: proc(room: ^RoomLogRoom) {
+	room.fetching = false
+	if room.status == .Loading {
+		RoomLogRoom_clearCollecting(room)
+		room.status = .Unknown
+	}
+}
+
+// A protocol error may answer a fetch ("Not a room member"), so fetches in flight end, and are
+// sent again after a pause while something waits for them (#285).
 State_roomLogsProtocolError :: proc(state: ^State, serverID: int) {
-	State_roomLogsConnectionReset(state, serverID)
+	index := State_roomLogsIndex(state^, serverID)
+	if index < 0 {
+		return
+	}
+	for &room in state.roomLogs[index].rooms {
+		if room.fetching {
+			E2EERetry_failed(&room.fetchRetry, State_e2eeNowMS(state), rand.float64())
+		}
+		RoomLogRoom_endFetch(&room)
+	}
+}
+
+// Fetches again the logs whose fetch failed, once the pause passed and while something waits
+// for them (#285). The frame loop and the harness call it (State_e2eeTick).
+State_roomLogsTick :: proc(state: ^State) {
+	nowMS := State_e2eeNowMS(state)
+	due := make([dynamic][2]int, context.temp_allocator)
+	for &logs in state.roomLogs {
+		if !State_isServerConnected(state, logs.serverID) {
+			continue
+		}
+		for &room in logs.rooms {
+			if room.fetchRetry.dueMS == 0 || E2EERetry_paused(room.fetchRetry, nowMS) {
+				continue
+			}
+			room.fetchRetry.dueMS = 0
+			if State_roomLogIsWaitedFor(state, logs.serverID, room) {
+				append(&due, [2]int{logs.serverID, room.roomID})
+			} else {
+				// Whoever needs it later asks for it.
+				room.fetchRetry = {}
+			}
+		}
+	}
+	for item in due {
+		State_requestRoomLog(state, item[0], item[1])
+	}
+}
+
+// Whether something cannot go on without a (newer) log of room: the open room, messages or keys
+// of its chains, a member change that waits, or its voice.
+@(private = "file")
+State_roomLogIsWaitedFor :: proc(state: ^State, serverID: int, room: RoomLogRoom) -> bool {
+	if state.selected_server_id == serverID && state.selected_channel_id == room.roomID {
+		return true
+	}
+	if chains := State_findRoomChains(state, serverID, room.roomID);
+	   chains != nil && (len(chains.queued) > 0 || len(chains.pendingEnvelopes) > 0) {
+		return true
+	}
+	for pending in state.roomLogPendingActions {
+		if pending.serverID == serverID && pending.roomID == room.roomID {
+			return true
+		}
+	}
+	voice := &state.voice.e2ee
+	return voice.active && voice.serverID == serverID && voice.roomID == room.roomID
 }
 
 // ServerRoomLog: takes the entries (event.logEntries) and clears the event's array.
@@ -560,6 +638,7 @@ State_receiveRoomLog :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		return
 	case .Unknown:
 		// A live entry before this session fetched anything: fetch the whole log instead.
+		E2EERetry_sooner(&room.fetchRetry, State_e2eeNowMS(state), rand.float64())
 		State_requestRoomLog(state, serverID, roomID)
 		return
 	case .Loading:
@@ -585,6 +664,7 @@ State_receiveRoomLog :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 			return
 		}
 		room.fetching = false
+		room.fetchRetry = {}
 		State_roomLogReplayCollected(state, serverID, room)
 	case .Verified:
 		if event.logHeadVersion < room.state.version {
@@ -596,6 +676,7 @@ State_receiveRoomLog :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		}
 		if event.logAfterVersion <= room.state.version {
 			room.fetching = false
+			room.fetchRetry = {}
 		}
 		State_roomLogApplyEntries(state, serverID, room, event.logEntries[:])
 	}
@@ -618,6 +699,7 @@ State_requestRoomLogPage :: proc(state: ^State, serverID: int, room: ^RoomLogRoo
 		room.fetching = true
 		return
 	}
+	E2EERetry_failed(&room.fetchRetry, State_e2eeNowMS(state), rand.float64())
 	RoomLogRoom_clearCollecting(room)
 	room.status = .Unknown
 }

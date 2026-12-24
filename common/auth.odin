@@ -1755,7 +1755,8 @@ sealPacketForSession :: proc(
 // WipingAllocator, so the copies cbor.unmarshal outgrows while it reads a payload of more than
 // 1 KiB are wiped too (#111). The returned payload is a block of the caller's context
 // allocator; the caller frees it with wipeAndDeleteBytes once its handler is done, and decodes
-// payloads that carry secrets with unmarshalSecretPayload (#189).
+// payloads that carry secrets with unmarshalSecretPayload (#189). An inner packet that does not
+// decode is freed and wiped here, with the part of its payload that did (#197).
 openPacketForSession :: proc(state: ^TransportState, outerPacket: Packet) -> (Packet, bool) {
 	if !TransportState_canEncrypt(state) {
 		return {}, false
@@ -1765,10 +1766,11 @@ openPacketForSession :: proc(state: ^TransportState, outerPacket: Packet) -> (Pa
 	}
 
 	envelope: EncryptedPacket
-	if cbor.unmarshal(outerPacket.payload, &envelope) != nil {
+	envelopeErr := cbor.unmarshal(outerPacket.payload, &envelope)
+	defer delete(envelope.ciphertext)
+	if envelopeErr != nil {
 		return {}, false
 	}
-	defer delete(envelope.ciphertext)
 
 	if !constantTimeEqual(envelope.sessionID[:], state.sessionID[:]) {
 		return {}, false
@@ -1810,6 +1812,7 @@ openPacketForSession :: proc(state: ^TransportState, outerPacket: Packet) -> (Pa
 		temp_allocator = wipingAllocator,
 	)
 	if decodeErr != nil {
+		wipeAndDeleteBytes(&innerPacket.payload)
 		return {}, false
 	}
 

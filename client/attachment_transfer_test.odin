@@ -20,6 +20,7 @@ import "../common"
 import "core:crypto/sha2"
 import "core:encoding/cbor"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -1943,6 +1944,27 @@ TRANSFER_TEST_SIZES := [?]int {
 	WINDOW * CHUNK + 1,
 }
 
+// #197: once a file's key went through the worker's queues (the upload's Done event, the
+// download's command), no copy is left in them, not even behind their end.
+@(private = "file")
+transferTestQueuesHoldNoKey :: proc(
+	h: ^TransferTestHarness,
+	key: common.AttachmentFileKey,
+	loc := #caller_location,
+) {
+	if key == {} {
+		return // a plaintext file
+	}
+	sync.mutex_lock(&h.worker.mutex)
+	defer sync.mutex_unlock(&h.worker.mutex)
+	for event in raw_data(h.worker.events)[:cap(h.worker.events)] {
+		assert(event.key != key, "expected no file key left among the events", loc)
+	}
+	for command in raw_data(h.worker.commands)[:cap(h.worker.commands)] {
+		assert(command.expect.key != key, "expected no file key left among the commands", loc)
+	}
+}
+
 // What an upload stores, a download for a message saves again, byte for byte. The download
 // arrives once in whole chunks and once in pieces that fit no chunk border.
 @(private = "file")
@@ -1974,6 +1996,7 @@ transferTestRoundTrips :: proc(encrypted: bool) {
 		transferTestCompleteUpload(h, blobId, &stored, storedSize)
 		uploaded := transferTestWaitEvent(h, id, .Done)
 		defer ClientTransferEvent_deinit(&uploaded)
+		transferTestQueuesHoldNoKey(h, uploaded.key)
 		assert(
 			uploaded.encrypted == encrypted && uploaded.fileSize == u64(size),
 			fmt.tprintf("expected the upload of %d bytes reported, got %v", size, uploaded),
@@ -2001,6 +2024,7 @@ transferTestRoundTrips :: proc(encrypted: bool) {
 			transferTestServeDownload(h, blobId, stored[:], pieceBytes = pieceBytes)
 			downloaded := transferTestWaitEvent(h, saveID, .Done)
 			defer ClientTransferEvent_deinit(&downloaded)
+			transferTestQueuesHoldNoKey(h, uploaded.key)
 			assert(
 				transferTestFileIs(saved, content),
 				fmt.tprintf("expected the %d byte file back", size),
@@ -2426,6 +2450,10 @@ testRefusedFilesUploadAgain :: proc(t: ^testing.T) {
 	stored := make([dynamic]u8, 0, len(content))
 	defer delete(stored)
 	swept, fresh := transferTestBlob(57), transferTestBlob(58)
+	// Room for the file once, beside 3 bytes of others.
+	quota := &State_serverConnection(&state, SERVER_ID).attachmentLimits
+	quota.usedBytes = 3
+	quota.quotaBytes = 3 + u64(len(content))
 	size := transferTestAttach(h, path, swept)
 	transferTestCompleteUpload(h, swept, &stored, size)
 	file := transferTestWaitChip(h, .Ready)
@@ -2452,6 +2480,12 @@ testRefusedFilesUploadAgain :: proc(t: ^testing.T) {
 		len(state.attachmentUploads) == 0,
 		"expected the refused upload forgotten with its file key",
 	)
+	// The server does not have it any more, so its quota has room for it again.
+	limits := &State_serverConnection(&state, SERVER_ID).attachmentLimits
+	assert(
+		limits.usedBytes == 3,
+		fmt.tprintf("expected only the other files counted, got %d", limits.usedBytes),
+	)
 
 	clear(&stored)
 	State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
@@ -2464,6 +2498,393 @@ testRefusedFilesUploadAgain :: proc(t: ^testing.T) {
 		len(state.attachmentUploads) == 1 &&
 		state.attachmentUploads[0].blobId == fresh,
 		fmt.tprintf("expected the file uploaded again, got %v", file^),
+	)
+	transferTestExpectQuiet(h)
+}
+
+// ── Photos without their details (#287) ──────────────────────────
+
+// A PNG of pixelBytes image bytes in two chunks, with a text that says SECRET before, between and
+// after them, and the same file without the texts. Both are owned.
+@(private = "file")
+transferTestPhoto :: proc(pixelBytes: int, seed: u64) -> (photo, clean: []u8) {
+	chunk :: proc(file: ^[dynamic]u8, kind: string, data: []u8) {
+		length := u32(len(data))
+		append(file, u8(length >> 24), u8(length >> 16), u8(length >> 8), u8(length))
+		start := len(file)
+		append(file, kind)
+		append(file, ..data)
+		sum := hash.crc32(file[start:])
+		append(file, u8(sum >> 24), u8(sum >> 16), u8(sum >> 8), u8(sum))
+	}
+	pixels := transferTestContent(pixelBytes, seed)
+	defer delete(pixels)
+	secret := strings.repeat("SECRET place, ", 700, context.temp_allocator)
+	text := strings.concatenate({"Comment\x00", secret}, context.temp_allocator)
+	header := [13]u8{3 = 8, 7 = 8, 8 = 8, 9 = 2}
+	files: [2][dynamic]u8
+	for &file, index in files {
+		append(&file, 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n')
+		chunk(&file, "IHDR", header[:])
+		for part in 0 ..< 3 {
+			if index == 0 {
+				chunk(&file, "tEXt", transmute([]u8)text)
+			}
+			if part < 2 {
+				half := pixelBytes / 2
+				chunk(&file, "IDAT", part == 0 ? pixels[:half] : pixels[half:])
+			}
+		}
+		chunk(&file, "IEND", nil)
+	}
+	return files[0][:], files[1][:]
+}
+
+// Starts an upload without details to room 5 and answers its begin.
+@(private = "file")
+transferTestBeginPhoto :: proc(
+	h: ^TransferTestHarness,
+	path: string,
+	blobId: common.AttachmentBlobID,
+	encrypted: bool,
+	loc := #caller_location,
+) -> (
+	id: int,
+	size: u64,
+) {
+	id = ClientTransferWorker_upload(h.worker, SERVER_ID, 5, 0, path, encrypted, true)
+	return id, transferTestAnswerBegin(h, blobId, loc)
+}
+
+// The size and hash the server gets are the cleaned file's, plaintext or sealed, also when most
+// chunks lie across a place where something was left out. The file on disk stays as it was.
+@(test)
+testPhotosGoUpWithoutTheirDetails :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	h := transferTestStart()
+	defer transferTestStop(h)
+	path := transferTestPath(h, "holiday.png")
+	tag := u8(120)
+	for pixelBytes in ([?]int{10, CHUNK, 3 * CHUNK + 17}) {
+		photo, clean := transferTestPhoto(pixelBytes, u64(pixelBytes))
+		defer delete(photo)
+		defer delete(clean)
+		transferTestWriteFile(path, photo)
+		for encrypted in ([?]bool{false, true}) {
+			tag += 1
+			blobId := transferTestBlob(tag)
+			id, size := transferTestBeginPhoto(h, path, blobId, encrypted)
+			stored := make([dynamic]u8, 0, int(size))
+			defer delete(stored)
+			transferTestCompleteUpload(h, blobId, &stored, size)
+			done := transferTestWaitEvent(h, id, .Done)
+			defer ClientTransferEvent_deinit(&done)
+			assert(
+				done.fileSize == u64(len(clean)) && done.detailsRemoved == {.Text},
+				fmt.tprintf("expected the text reported as left out, got %v", done),
+			)
+			sent := stored[:]
+			if encrypted {
+				sent = transferTestOpenBlob(done.key, len(clean), stored[:])
+			}
+			defer if encrypted {
+				delete(sent)
+			}
+			assert(slice.equal(sent, clean), "expected the cleaned photo stored")
+			assert(transferTestFileIs(path, photo), "expected the photo on disk unchanged")
+		}
+	}
+
+	// Asked for as it is, and a file that is no picture, go up byte for byte.
+	photo, clean := transferTestPhoto(100, 1)
+	defer delete(photo)
+	defer delete(clean)
+	notes := transmute([]u8)string("SECRET notes that are no picture")
+	for content, index in ([?][]u8{photo, notes}) {
+		transferTestWriteFile(path, content)
+		blobId := transferTestBlob(u8(130 + index))
+		id := ClientTransferWorker_upload(h.worker, SERVER_ID, 5, 0, path, false, index == 1)
+		size := transferTestAnswerBegin(h, blobId)
+		stored := make([dynamic]u8, 0, int(size))
+		defer delete(stored)
+		transferTestCompleteUpload(h, blobId, &stored, size)
+		done := transferTestWaitEvent(h, id, .Done)
+		defer ClientTransferEvent_deinit(&done)
+		assert(
+			slice.equal(stored[:], content) && done.detailsRemoved == {},
+			"expected the file sent as it is",
+		)
+	}
+	transferTestExpectQuiet(h)
+}
+
+// A photo whose details cannot be found is refused before the server hears of it, and so is one
+// that is too large or over the quota. It counts with the size it is sent with.
+@(test)
+testPhotosAreRefusedBeforeTheServerHears :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	h := transferTestStart()
+	defer transferTestStop(h)
+	photo, clean := transferTestPhoto(1000, 2)
+	defer delete(photo)
+	defer delete(clean)
+	path := transferTestPath(h, "holiday.png")
+	transferTestWriteFile(path, photo[:len(photo) - 1])
+	id := ClientTransferWorker_upload(h.worker, SERVER_ID, 5, 0, path, false, true)
+	transferTestExpectError(h, id, PHOTO_DETAILS_UNREADABLE_MESSAGE)
+
+	transferTestWriteFile(path, photo)
+	size := u64(len(clean))
+	layout, layoutOK := common.attachmentEncryptedLayout(size)
+	assert(layoutOK, "expected a layout")
+	for encrypted in ([?]bool{false, true}) {
+		stored := encrypted ? layout.storedSize : size
+		cases := [?]struct {
+			limits:  common.AttachmentLimits,
+			message: string,
+		} {
+			{{enabled = true, maxBytes = stored - 1}, common.ATTACHMENT_TOO_LARGE_MESSAGE},
+			{
+				{enabled = true, maxBytes = stored, quotaBytes = stored + 9, usedBytes = 10},
+				common.ATTACHMENT_QUOTA_MESSAGE,
+			},
+			{{enabled = true, maxBytes = stored, quotaBytes = stored + 10, usedBytes = 10}, ""},
+			// The harness leaves both checks to the server.
+			{{maxBytes = 1, quotaBytes = 1}, ""},
+		}
+		for entry, index in cases {
+			id = ClientTransferWorker_upload(
+				h.worker,
+				SERVER_ID,
+				5,
+				0,
+				path,
+				encrypted,
+				true,
+				entry.limits,
+			)
+			if len(entry.message) > 0 {
+				transferTestExpectError(h, id, entry.message)
+				continue
+			}
+			blobId := transferTestBlob(u8(140 + index + (encrypted ? 10 : 0)))
+			begun := transferTestAnswerBegin(h, blobId)
+			assert(begun == stored, fmt.tprintf("expected %d bytes begun, got %d", stored, begun))
+			ClientTransferWorker_cancelTransfer(h.worker, SERVER_ID, id)
+			transferTestExpectCancel(h, blobId)
+			transferTestExpectError(h, id, "cancelled")
+			transferTestSettle(h)
+			h.taken = len(h.packets)
+			h.inFlight = 0
+		}
+	}
+	transferTestExpectQuiet(h)
+}
+
+// The parts to send were chosen for the photo as it was. Once it changes, nothing more of it goes
+// out: neither in the running upload, nor in a resume, plaintext or sealed.
+@(test)
+testChangedPhotosAreNotSent :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	photo, clean := transferTestPhoto(12 * CHUNK, 3)
+	defer delete(photo)
+	defer delete(clean)
+	changed := slice.clone(photo)
+	defer delete(changed)
+	slice.fill(changed, 'S')
+	for encrypted in ([?]bool{false, true}) {
+		for resumes in ([?]bool{false, true}) {
+			h := transferTestStart()
+			defer transferTestStop(h)
+			path := transferTestPath(h, "holiday.png")
+			transferTestWriteFile(path, photo)
+			blobId := transferTestBlob(160)
+			id, size := transferTestBeginPhoto(h, path, blobId, encrypted)
+			stored := make([dynamic]u8, 0, int(size))
+			defer delete(stored)
+			transferTestStoreChunk(h, blobId, &stored)
+			transferTestSettle(h)
+			sent := len(h.packets)
+			if resumes {
+				transferTestReconnect(h)
+				transferTestExpectError(h, id, "connection lost")
+			}
+			info, statErr := os.stat(path, context.temp_allocator)
+			assert(statErr == nil, "expected the photo's time")
+			transferTestWriteFile(path, changed)
+			later := time.time_add(info.modification_time, time.Second)
+			assert(os.change_times(path, later, later) == nil, "expected the time set")
+			if resumes {
+				id = ClientTransferWorker_resume(h.worker, SERVER_ID, blobId)
+			} else {
+				transferTestSendPacket(h, .UploadAck, blobId, 0)
+			}
+			transferTestExpectError(h, id, PHOTO_CHANGED_MESSAGE)
+			transferTestSettle(h)
+			assert(len(h.packets) == sent, "expected nothing of the changed photo sent")
+		}
+	}
+}
+
+// Retry on a photo's chip goes on with the upload after a lost connection, and the chip tells
+// what was left out and how large the photo is without it.
+@(test)
+testPhotoChipsResumeAndTellWhatWent :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	h := transferTestStart()
+	defer transferTestStop(h)
+	state: State
+	transferTestComposer(h, &state)
+	defer transferTestComposerEnd(h, &state)
+	photo, clean := transferTestPhoto(2 * CHUNK, 4)
+	defer delete(photo)
+	defer delete(clean)
+	path := transferTestPath(h, "holiday.png")
+	transferTestWriteFile(path, photo)
+	// The size it is sent with counts: one byte less is too little for it, and the photo as it is
+	// on disk would not fit.
+	limits := &State_serverConnection(&state, SERVER_ID).attachmentLimits
+	limits.maxBytes = u64(len(clean)) - 1
+	State_composerAddFile(&state, SERVER_ID, 5, 0, path)
+	refused := transferTestWaitChip(h, .Failed)
+	assert(
+		refused.error == common.ATTACHMENT_TOO_LARGE_MESSAGE && refused.retry == .No,
+		fmt.tprintf("expected the photo too large, got %v", refused^),
+	)
+	State_composerRemoveFile(&state, SERVER_ID, 5, 0, 0)
+	limits.maxBytes += 1
+	blobId, again := transferTestBlob(170), transferTestBlob(171)
+	size := transferTestAttach(h, path, blobId)
+	stored := make([dynamic]u8, 0, len(clean))
+	defer delete(stored)
+	transferTestStoreChunk(h, blobId, &stored)
+	transferTestReconnect(h)
+	file := transferTestWaitChip(h, .Failed)
+	assert(
+		file.fileSize == u64(len(clean)) && file.diskSize == u64(len(photo)),
+		fmt.tprintf("expected the size it is sent with, got %v", file^),
+	)
+	h.taken = len(h.packets)
+	State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+	transferTestTakeResume(h, blobId)
+	transferTestReady(h, blobId, CHUNK)
+	transferTestCompleteUpload(h, blobId, &stored, size)
+	file = transferTestWaitChip(h, .Ready)
+	view := buildComposerAttachmentsView(&state, SERVER_ID, 5, 0)
+	assert(
+		slice.equal(stored[:], clean) &&
+		view.chips[0].detail == "128.1 KB · details removed" &&
+		view.chips[0].tooltip == PHOTO_DETAILS_REMOVED_TOOLTIP &&
+		!view.sendBlocked,
+		fmt.tprintf("expected the resumed photo without details, got %v", view),
+	)
+
+	// It comes back with a message the server refused, and still says so.
+	ComposerFile_deinit(file)
+	clear(&state.composerFiles)
+	State_composerReturnFiles(&state, SERVER_ID, 5, 0, {{blobId, "holiday.png"}})
+	view = buildComposerAttachmentsView(&state, SERVER_ID, 5, 0)
+	assert(
+		view.chips[0].detail == "128.1 KB · details removed",
+		fmt.tprintf("expected the returned chip to say so too, got %v", view),
+	)
+	State_composerRemoveFile(&state, SERVER_ID, 5, 0, 0)
+
+	// The setting turned off while the connection was lost: Retry begins again, with everything.
+	limits.maxBytes = u64(len(photo))
+	h.inFlight = 0
+	_ = transferTestAttach(h, path, blobId)
+	transferTestReconnect(h)
+	file = transferTestWaitChip(h, .Failed)
+	h.taken = len(h.packets)
+	Config_setRemovePhotoDetails(&state.config, false)
+	State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+	transferTestExpectCancel(h, blobId)
+	size = transferTestAnswerBegin(h, again)
+	clear(&stored)
+	transferTestCompleteUpload(h, again, &stored, size)
+	file = transferTestWaitChip(h, .Ready)
+	assert(
+		slice.equal(stored[:], photo) && file.detailsRemoved == {},
+		fmt.tprintf("expected the photo with everything, got %v", file^),
+	)
+	transferTestExpectQuiet(h)
+}
+
+// A photo whose details cannot be found stays with the user, who may send it as it is. That holds
+// for the file they saw refused, not for another one that took its place.
+@(test)
+testUnreadablePhotosWaitForTheUser :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	h := transferTestStart()
+	defer transferTestStop(h)
+	state: State
+	transferTestComposer(h, &state)
+	defer transferTestComposerEnd(h, &state)
+	photo, clean := transferTestPhoto(CHUNK, 5)
+	defer delete(photo)
+	defer delete(clean)
+	damaged := photo[:len(photo) - 1]
+	path := transferTestPath(h, "holiday.png")
+	blobId, mended := transferTestBlob(180), transferTestBlob(181)
+
+	transferTestWriteFile(path, damaged)
+	reason := State_composerAddFile(&state, SERVER_ID, 5, 0, path)
+	assert(len(reason) == 0, fmt.tprintf("expected the photo attached, got %q", reason))
+	file := transferTestWaitChip(h, .Failed)
+	view := buildComposerAttachmentsView(&state, SERVER_ID, 5, 0)
+	assert(
+		file.retry == .AsItIs &&
+		view.sendBlocked &&
+		view.gateReason == PHOTO_DETAILS_GATE_TEXT &&
+		view.chips[0].canRetry &&
+		view.chips[0].retryText == PHOTO_ATTACH_AS_IS_TEXT &&
+		view.chips[0].retryTooltip == PHOTO_ATTACH_AS_IS_TOOLTIP &&
+		view.chips[0].detail == PHOTO_DETAILS_KEPT_BACK_TEXT &&
+		view.chips[0].tooltip == "The photo's details could not be removed",
+		fmt.tprintf("expected the photo kept back with a question, got %v", view),
+	)
+	transferTestExpectQuiet(h)
+
+	// The user says yes. The choice holds for a retry after a lost connection too.
+	State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+	size := transferTestAnswerBegin(h, blobId)
+	transferTestReconnect(h)
+	file = transferTestWaitChip(h, .Failed)
+	h.taken = len(h.packets)
+	State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+	transferTestTakeResume(h, blobId)
+	transferTestReady(h, blobId, 0)
+	stored := make([dynamic]u8, 0, len(photo))
+	defer delete(stored)
+	transferTestCompleteUpload(h, blobId, &stored, size)
+	file = transferTestWaitChip(h, .Ready)
+	view = buildComposerAttachmentsView(&state, SERVER_ID, 5, 0)
+	assert(
+		slice.equal(stored[:], damaged) &&
+		view.chips[0].detail == attachmentSizeText(u64(len(damaged))) &&
+		len(view.chips[0].tooltip) == 0,
+		fmt.tprintf("expected the photo as it is, got %v", view),
+	)
+	State_composerRemoveFile(&state, SERVER_ID, 5, 0, 0)
+
+	// Another photo lies there by the time the user says yes: its details go.
+	State_composerAddFile(&state, SERVER_ID, 5, 0, path)
+	_ = transferTestWaitChip(h, .Failed)
+	transferTestWriteFile(path, photo)
+	State_composerRetryFile(&state, SERVER_ID, 5, 0, 0)
+	size = transferTestAnswerBegin(h, mended)
+	clear(&stored)
+	transferTestCompleteUpload(h, mended, &stored, size)
+	file = transferTestWaitChip(h, .Ready)
+	assert(
+		slice.equal(stored[:], clean) && file.detailsRemoved == {.Text},
+		fmt.tprintf("expected the new photo without details, got %v", file^),
 	)
 	transferTestExpectQuiet(h)
 }

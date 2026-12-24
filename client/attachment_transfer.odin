@@ -27,6 +27,12 @@ package client
 // padding is zero. A download is written to OUT.part next to OUT and renamed when every byte
 // arrived and checked (D19); a failed check deletes the part file and reports
 // common.ATTACHMENT_CHANGED_MESSAGE.
+//
+// Photos without their details (#287): an upload asked to remove them has client/picture plan which
+// ranges of the file to send (clientTransferPlanPhoto), and every read goes through that plan
+// (clientTransferReadFile). Sizes, hashes and offsets are those of the cleaned file, which exists
+// nowhere: not in memory as a whole, and never on disk. A plan fits only the file it was made
+// from, so nothing that was read goes out, and nothing is resumed, once the file has changed.
 
 import "../common"
 import "core:crypto"
@@ -38,6 +44,12 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "picture"
+
+// Why an upload failed (#287). The chip offers to attach the photo as it is after the first one,
+// and a new upload after the second.
+PHOTO_DETAILS_UNREADABLE_MESSAGE :: "the photo's details could not be removed"
+PHOTO_CHANGED_MESSAGE :: "the photo changed during the upload"
 
 CLIENT_TRANSFER_IDLE_WAIT :: 20 * time.Millisecond
 // At most one attachment_progress event per transfer this often (plus one at Ready).
@@ -75,6 +87,8 @@ ClientTransferEvent :: struct {
 	encrypted: bool,
 	fileSize:  u64,
 	key:       common.AttachmentFileKey,
+	// An upload: what was left out of a photo. path has it still, and fileSize is without it.
+	detailsRemoved: picture.Details,
 }
 
 ClientTransferEvent_deinit :: proc(event: ^ClientTransferEvent) {
@@ -118,6 +132,8 @@ ClientTransferCommand :: struct {
 	path:            string, // owned
 	blobId:          common.AttachmentBlobID,
 	encrypted:       bool, // Upload: seal the file (protocol 27)
+	removeDetails:   bool, // Upload: leave out a photo's details (#287)
+	limits:          common.AttachmentLimits, // Upload: what to refuse here, unless disabled
 	expect:          ClientTransferExpect, // Download: what to check (protocol 27)
 	message:         string, // Abandon: why (static, not owned)
 	transferID:      int, // Cancel (F4): the transfer to stop, by its local ID; 0 by blob ID
@@ -217,6 +233,13 @@ ClientTransfer :: struct {
 	// F4: an upload cancelled before the server named its blob. Its Ready, if one still
 	// comes, is answered with a cancel, so the server does not keep the upload open.
 	cancelled:     bool,
+	// #287, an upload of a photo without its details: which parts of the file to send, and the
+	// file's size and last change when that was decided.
+	planned:        bool,
+	plan:           picture.CleanPlan,
+	photoSize:      u64,
+	photoModified:  time.Time,
+	detailsRemoved: picture.Details,
 }
 
 ClientTransferWorker :: struct {
@@ -314,6 +337,7 @@ ClientTransferWorker_stop :: proc(worker: ^ClientTransferWorker) {
 	for &command in worker.commands {
 		delete(command.path)
 	}
+	clientTransferCommandsClear(&worker.commands)
 	delete(worker.commands)
 	for &inbound in worker.inbound {
 		ClientTransferInbound_deinit(&inbound)
@@ -341,19 +365,24 @@ clientTransferQueue :: proc(worker: ^ClientTransferWorker, command: ClientTransf
 	queued := command
 	queued.id = worker.nextID
 	worker.nextID += 1
-	append(&worker.commands, queued)
+	common.appendWiping(&worker.commands, queued)
 	sync.cond_broadcast(&worker.cond)
 	return queued.id
 }
 
 // Uploads path to a room (roomID) or a direct conversation (recipientUserID), sealed with a
-// fresh file key when encrypted (protocol 27). Returns the local transfer ID that its events
-// carry; the Done event of an encrypted upload carries the key and the file's size.
+// fresh file key when encrypted (protocol 27). removeDetails leaves out what a photo says about
+// where, when and with what it was taken; one whose details cannot be found fails with
+// PHOTO_DETAILS_UNREADABLE_MESSAGE. limits, when enabled, refuse a file that is too large or over
+// the quota, by the size it is sent with. Returns the local transfer ID that its events carry; the
+// Done event of an encrypted upload carries the key and the file's size.
 ClientTransferWorker_upload :: proc(
 	worker: ^ClientTransferWorker,
 	serverID, roomID, recipientUserID: int,
 	path: string,
 	encrypted := false,
+	removeDetails := false,
+	limits := common.AttachmentLimits{},
 ) -> int {
 	return clientTransferQueue(
 		worker,
@@ -364,6 +393,8 @@ ClientTransferWorker_upload :: proc(
 			recipientUserID = recipientUserID,
 			path = strings.clone(path),
 			encrypted = encrypted,
+			removeDetails = removeDetails,
+			limits = limits,
 		},
 	)
 }
@@ -485,7 +516,7 @@ ClientTransferWorker_popEvent :: proc(
 		return {}, false
 	}
 	event = worker.events[0]
-	ordered_remove(&worker.events, 0)
+	common.orderedRemoveWiping(&worker.events, 0)
 	return event, true
 }
 
@@ -639,8 +670,8 @@ clientTransferRun :: proc(data: rawptr) {
 			sync.cond_wait_with_timeout(&worker.cond, &worker.mutex, CLIENT_TRANSFER_IDLE_WAIT)
 		}
 		stopping := worker.stopping
-		append(&commands, ..worker.commands[:])
-		clear(&worker.commands)
+		common.appendWiping(&commands, ..worker.commands[:])
+		clientTransferCommandsClear(&worker.commands)
 		append(&inbound, ..worker.inbound[:])
 		clear(&worker.inbound)
 		sync.mutex_unlock(&worker.mutex)
@@ -648,6 +679,7 @@ clientTransferRun :: proc(data: rawptr) {
 			for &command in commands {
 				delete(command.path)
 			}
+			clientTransferCommandsClear(&commands)
 			for &item in inbound {
 				ClientTransferInbound_deinit(&item)
 			}
@@ -656,7 +688,7 @@ clientTransferRun :: proc(data: rawptr) {
 		for command in commands {
 			clientTransferHandleCommand(worker, command)
 		}
-		clear(&commands)
+		clientTransferCommandsClear(&commands)
 		for &item in inbound {
 			clientTransferHandleInbound(worker, &item)
 			ClientTransferInbound_deinit(&item)
@@ -667,13 +699,21 @@ clientTransferRun :: proc(data: rawptr) {
 	}
 }
 
+// Empties commands and wipes them: a download's holds the file's key (#197). What their other
+// fields own was freed or handed over.
+@(private = "file")
+clientTransferCommandsClear :: proc(commands: ^[dynamic]ClientTransferCommand) {
+	crypto.zero_explicit(raw_data(commands^), len(commands) * size_of(ClientTransferCommand))
+	clear(commands)
+}
+
 @(private = "file")
 clientTransferFree :: proc(transfer: ^ClientTransfer) {
 	delete(transfer.path)
 	delete(transfer.partPath)
 	clientTransferDropUnacked(transfer)
 	delete(transfer.unacked)
-	clientTransferWipeCrypto(transfer)
+	clientTransferWipe(transfer)
 	free(transfer)
 }
 
@@ -685,10 +725,11 @@ clientTransferDropUnacked :: proc(transfer: ^ClientTransfer) {
 	clear(&transfer.unacked)
 }
 
-// Wipes and frees what an encrypted transfer holds: the sealer (its key), the sealed bytes not
-// yet sent, the opener and its buffer. Called when the transfer can never continue.
+// Wipes and frees what only a transfer that goes on needs: an encrypted one's sealer (its key),
+// the sealed bytes not yet sent, the opener and its buffer, and a photo's plan. Called when the
+// transfer can never continue.
 @(private = "file")
-clientTransferWipeCrypto :: proc(transfer: ^ClientTransfer) {
+clientTransferWipe :: proc(transfer: ^ClientTransfer) {
 	common.AttachmentSealer_wipe(&transfer.sealer)
 	if len(transfer.pending) > 0 {
 		crypto.zero_explicit(raw_data(transfer.pending), len(transfer.pending))
@@ -700,6 +741,82 @@ clientTransferWipeCrypto :: proc(transfer: ^ClientTransfer) {
 	delete(transfer.openerBuffer)
 	transfer.openerBuffer = nil
 	crypto.zero_explicit(&transfer.expect.key, size_of(transfer.expect.key))
+	picture.CleanPlan_deinit(&transfer.plan)
+}
+
+// Bytes of the file as it lies on disk.
+@(private = "file")
+clientTransferReadOriginal :: proc(data: rawptr, buffer: []u8, offset: u64) -> bool {
+	transfer := cast(^ClientTransfer)data
+	n, err := os.read_at(transfer.file, buffer, i64(offset))
+	return err == nil && n == len(buffer)
+}
+
+@(private = "file")
+clientTransferPhotoSource :: proc(transfer: ^ClientTransfer) -> picture.Source {
+	return {size = transfer.photoSize, data = transfer, readAt = clientTransferReadOriginal}
+}
+
+// The open file's size and last change.
+@(private = "file")
+clientTransferFileState :: proc(file: ^os.File) -> (size: u64, modified: time.Time, ok: bool) {
+	info, err := os.fstat(file, context.temp_allocator)
+	if err != nil || info.size < 0 {
+		return
+	}
+	return u64(info.size), info.modification_time, true
+}
+
+// Whether the open file is still the one the plan was made from, by its size and its time. A
+// program that writes the same number of bytes and keeps or sets back the time is not noticed.
+@(private = "file")
+clientTransferPhotoUnchanged :: proc(transfer: ^ClientTransfer) -> bool {
+	size, modified, ok := clientTransferFileState(transfer.file)
+	return ok && size == transfer.photoSize && modified == transfer.photoModified
+}
+
+// Decides which parts of an upload's file are sent, when it is a photo (#287). Returns why the
+// upload cannot go on (static), or "".
+@(private = "file")
+clientTransferPlanPhoto :: proc(transfer: ^ClientTransfer, maxBytes: u64) -> string {
+	ok: bool
+	transfer.photoSize, transfer.photoModified, ok = clientTransferFileState(transfer.file)
+	if !ok {
+		return "cannot read the file"
+	}
+	plan, planErr := picture.planClean(clientTransferPhotoSource(transfer), maxBytes)
+	switch planErr {
+	case .None:
+	case .NotPicture:
+		return ""
+	case .TooLarge:
+		return common.ATTACHMENT_TOO_LARGE_MESSAGE
+	case .ReadFailed:
+		return "cannot read the file"
+	case .Damaged, .Unsupported:
+		return PHOTO_DETAILS_UNREADABLE_MESSAGE
+	}
+	transfer.planned = true
+	transfer.plan = plan
+	transfer.fileSize = plan.size
+	transfer.detailsRemoved = plan.removed
+	return ""
+}
+
+// Fills buffer with an upload's bytes from offset on, a photo's without its details. Returns why
+// not (static), or "". A photo is checked after each read, before anything of it is sent: were it
+// changed, the plan could name the bytes of its new details.
+@(private = "file")
+clientTransferReadFile :: proc(transfer: ^ClientTransfer, buffer: []u8, offset: u64) -> string {
+	if !transfer.planned {
+		return clientTransferReadOriginal(transfer, buffer, offset) ? "" : "cannot read the file"
+	}
+	source := clientTransferPhotoSource(transfer)
+	readOK := picture.CleanPlan_read(transfer.plan, source, buffer, offset)
+	if !clientTransferPhotoUnchanged(transfer) {
+		return PHOTO_CHANGED_MESSAGE
+	}
+	return readOK ? "" : "cannot read the file"
 }
 
 @(private = "file")
@@ -735,6 +852,7 @@ clientTransferEmit :: proc(
 		elapsedMS = i64(time.duration_milliseconds(time.tick_since(transfer.started))),
 		encrypted = transfer.encrypted || transfer.expect.encrypted,
 		fileSize  = transfer.fileSize,
+		detailsRemoved = transfer.detailsRemoved,
 	}
 	if kind == .Done {
 		hash := transfer.hash
@@ -745,7 +863,7 @@ clientTransferEmit :: proc(
 	}
 	transfer.lastProgress = time.tick_now()
 	sync.mutex_lock(&worker.mutex)
-	append(&worker.events, event)
+	common.appendWiping(&worker.events, event)
 	sync.mutex_unlock(&worker.mutex)
 	// F4: the GUI draws progress from these events, so they wake its loop like network events
 	// do (appWakeFromWorker coalesces wakes and is safe on any thread).
@@ -769,7 +887,7 @@ clientTransferFail :: proc(
 	clientTransferEmit(worker, transfer, .Error, message)
 	// Only an upload the server named a blob for can be resumed; nothing else needs its key.
 	if transfer.direction == .Download || !transfer.hasBlobId {
-		clientTransferWipeCrypto(transfer)
+		clientTransferWipe(transfer)
 	}
 }
 
@@ -953,11 +1071,18 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			return
 		}
 		transfer.fileSize = u64(size)
-		transfer.size = u64(size)
+		if command.removeDetails {
+			maxBytes := command.limits.enabled ? command.limits.maxBytes : 0
+			if message := clientTransferPlanPhoto(transfer, maxBytes); len(message) > 0 {
+				clientTransferFail(worker, transfer, message)
+				return
+			}
+		}
+		transfer.size = transfer.fileSize
 		if command.encrypted {
 			// A fresh key for this file only (D12); the stored size is the sealed layout's.
 			key, keyOK := common.generateAttachmentFileKey()
-			sealer, sealerErr := common.AttachmentSealer_init(key, u64(size))
+			sealer, sealerErr := common.AttachmentSealer_init(key, transfer.fileSize)
 			crypto.zero_explicit(&key, size_of(key))
 			if !keyOK || sealerErr != .None {
 				clientTransferFail(worker, transfer, "cannot encrypt the file")
@@ -970,6 +1095,10 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 				[]u8,
 				common.ATTACHMENT_CHUNK_BYTES + common.ATTACHMENT_E2EE_SEAL_OUTPUT_MAX,
 			)
+		}
+		if refusal := attachmentLimitRefusal(command.limits, transfer.size); len(refusal) > 0 {
+			clientTransferFail(worker, transfer, refusal)
+			return
 		}
 		transfer.requestId = worker.nextRequestID
 		worker.nextRequestID += 1
@@ -1022,6 +1151,11 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			return
 		}
 		transfer.file = file
+		if transfer.planned && !clientTransferPhotoUnchanged(transfer) {
+			clientTransferClose(transfer)
+			clientTransferEmit(worker, &refused, .Error, PHOTO_CHANGED_MESSAGE)
+			return
+		}
 		transfer.id = command.id
 		transfer.started = time.tick_now()
 		transfer.state = .Beginning
@@ -1118,7 +1252,7 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 				// A cancelled upload is a tombstone on the server: it cannot be resumed.
 				transfer.hasBlobId = direction == .Download
 				clientTransferDropUnacked(transfer)
-				clientTransferWipeCrypto(transfer)
+				clientTransferWipe(transfer)
 			}
 		}
 		if stopped := clientTransferFind(
@@ -1149,7 +1283,7 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 clientTransferForgetUpload :: proc(transfer: ^ClientTransfer) {
 	transfer.hasBlobId = false
 	clientTransferDropUnacked(transfer)
-	clientTransferWipeCrypto(transfer)
+	clientTransferWipe(transfer)
 }
 
 // Cancel by local transfer ID: the server is told when it named the blob already; an upload
@@ -1190,7 +1324,7 @@ clientTransferCancelByID :: proc(worker: ^ClientTransferWorker, serverID, transf
 			transfer.hasBlobId = false
 		}
 		clientTransferDropUnacked(transfer)
-		clientTransferWipeCrypto(transfer)
+		clientTransferWipe(transfer)
 		return
 	}
 }
@@ -1252,12 +1386,12 @@ clientTransferHandleInbound :: proc(
 		position := u64(0)
 		for position < inbound.offset {
 			length := min(u64(len(worker.chunk)), inbound.offset - position)
-			n, err := os.read_at(transfer.file, worker.chunk[:length], i64(position))
-			if err != nil || u64(n) != length {
-				clientTransferFail(worker, transfer, "cannot read the file")
+			problem := clientTransferReadFile(transfer, worker.chunk[:length], position)
+			if len(problem) > 0 {
+				clientTransferFail(worker, transfer, problem)
 				return
 			}
-			sha2.update(&transfer.hash, worker.chunk[:n])
+			sha2.update(&transfer.hash, worker.chunk[:length])
 			position += length
 		}
 		transfer.nextSend = inbound.offset
@@ -1291,11 +1425,11 @@ clientTransferHandleInbound :: proc(
 		if inbound.sha256 != mine || inbound.size != transfer.size {
 			transfer.failed = true
 			clientTransferEmit(worker, transfer, .Error, "the server stored different bytes")
-			clientTransferWipeCrypto(transfer)
+			clientTransferWipe(transfer)
 			return
 		}
 		clientTransferEmit(worker, transfer, .Done)
-		clientTransferWipeCrypto(transfer)
+		clientTransferWipe(transfer)
 	case .DownloadBegin:
 		clientTransferDownloadAnswered(worker, inbound.serverID, inbound.blobId)
 		transfer := clientTransferFind(worker, inbound.serverID, inbound.blobId, .Download, true)
@@ -1432,7 +1566,7 @@ clientTransferHandleInbound :: proc(
 			transfer.state = .Finished
 			transfer.fileSize = transfer.written
 			clientTransferEmit(worker, transfer, .Done)
-			clientTransferWipeCrypto(transfer)
+			clientTransferWipe(transfer)
 		} else if time.tick_since(transfer.lastProgress) >= CLIENT_TRANSFER_PROGRESS_INTERVAL {
 			clientTransferEmit(worker, transfer, .Progress)
 		}
@@ -1472,9 +1606,9 @@ clientTransferPumpUpload :: proc(worker: ^ClientTransferWorker, transfer: ^Clien
 	for transfer.encrypted &&
 	    transfer.nextSend < transfer.size &&
 	    len(transfer.unacked) < common.ATTACHMENT_WINDOW_CHUNKS {
-		data, ok := clientTransferNextSealedChunk(worker, transfer)
-		if !ok {
-			clientTransferFail(worker, transfer, "cannot read or encrypt the file")
+		data, problem := clientTransferNextSealedChunk(worker, transfer)
+		if len(problem) > 0 {
+			clientTransferFail(worker, transfer, problem)
 			return
 		}
 		// Kept before it is sent, so a lost connection resends exactly these bytes (D12).
@@ -1495,9 +1629,9 @@ clientTransferPumpUpload :: proc(worker: ^ClientTransferWorker, transfer: ^Clien
 	    transfer.nextSend < transfer.size &&
 	    len(transfer.unacked) < common.ATTACHMENT_WINDOW_CHUNKS {
 		length := min(u64(common.ATTACHMENT_CHUNK_BYTES), transfer.size - transfer.nextSend)
-		n, err := os.read_at(transfer.file, worker.chunk[:length], i64(transfer.nextSend))
-		if err != nil || u64(n) != length {
-			clientTransferFail(worker, transfer, "cannot read the file")
+		problem := clientTransferReadFile(transfer, worker.chunk[:length], transfer.nextSend)
+		if len(problem) > 0 {
+			clientTransferFail(worker, transfer, problem)
 			return
 		}
 		if !clientTransferSendPacket(
@@ -1563,27 +1697,28 @@ clientTransferSendChunk :: proc(
 }
 
 // The next wire chunk of an encrypted upload's stored bytes (owned): seals file chunks, each
-// exactly once and in order, until enough sealed bytes are pending, and cuts the chunk off.
+// exactly once and in order, until enough sealed bytes are pending, and cuts the chunk off. problem
+// (static) says why there is none, "" when there is.
 @(private = "file")
 clientTransferNextSealedChunk :: proc(
 	worker: ^ClientTransferWorker,
 	transfer: ^ClientTransfer,
 ) -> (
 	data: []u8,
-	ok: bool,
+	problem: string,
 ) {
 	need := int(min(u64(common.ATTACHMENT_CHUNK_BYTES), transfer.size - transfer.nextSend))
 	for transfer.pendingLength < need {
 		count, done := common.AttachmentSealer_nextFileBytes(&transfer.sealer)
 		if done {
-			return nil, false
+			return nil, "cannot encrypt the file"
 		}
 		fileBytes := worker.chunk[:count]
 		if count > 0 {
-			n, err := os.read_at(transfer.file, fileBytes, i64(transfer.sealer.fileBytes))
-			if err != nil || n != count {
+			problem = clientTransferReadFile(transfer, fileBytes, transfer.sealer.fileBytes)
+			if len(problem) > 0 {
 				crypto.zero_explicit(raw_data(fileBytes), count)
-				return nil, false
+				return nil, problem
 			}
 		}
 		sealedLength, sealErr := common.AttachmentSealer_next(
@@ -1595,7 +1730,7 @@ clientTransferNextSealedChunk :: proc(
 		crypto.zero_explicit(raw_data(worker.chunk), count)
 		if sealErr != .None ||
 		   transfer.pendingLength + sealedLength > len(transfer.pending) {
-			return nil, false
+			return nil, "cannot encrypt the file"
 		}
 		copy(transfer.pending[transfer.pendingLength:], worker.sealOutput[:sealedLength])
 		transfer.pendingLength += sealedLength
@@ -1604,7 +1739,7 @@ clientTransferNextSealedChunk :: proc(
 	copy(data, transfer.pending[:need])
 	copy(transfer.pending, transfer.pending[need:transfer.pendingLength])
 	transfer.pendingLength -= need
-	return data, true
+	return data, ""
 }
 
 // Ready for an encrypted upload: the first one starts at 0; a resume (D9) must start at the
