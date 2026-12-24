@@ -1489,7 +1489,8 @@ the server answers with `protocol_error "Not a room member"` and step 2 fails wi
 ### Database Connection Proof
 
 `./dev.sh live --database` runs `dev/database-proof.sh` (also part of `--all`): the server lock
-(#74) and a lost database connection (#276), with servers and headless clients of its own.
+(#74), a lost database connection (#276) and a frozen PostgreSQL (#291), with servers and headless
+clients of its own.
 
 1. A server started while another one runs on the same database logs that it waits, and starts
    once the first is stopped. That one is killed, and the next starts at once.
@@ -1511,7 +1512,17 @@ the server answers with `protocol_error "Not a room member"` and step 2 fails wi
    (`"queued":true`). PostgreSQL starts: ann's client asks for the key again by itself (#285) and
    the message goes out encrypted (`direct_queue` with `"state":"sent"`), cat gets in by herself,
    all three work, and the server's log has exactly one line for each loss and each return.
-5. On a database of its own, a `psql` session waits for the lock when the server's sessions are
+5. PostgreSQL is frozen (`SIGSTOP` to all its processes), so its host still answers and it does not,
+   under a server with `HAYCHAT_DATABASE_STATEMENT_SECONDS=8`. A message eve sends into a freeze of
+   2 seconds reaches fay after it. In a longer one, eve's message is given up after 8 seconds
+   ("... before it knew whether this worked ..."), fay's behind it is refused as never sent, and
+   eve's next at once; the log names the kind of request that was given up. PostgreSQL goes on, and
+   the same server process sends messages. Then only the server's own session is stopped: PostgreSQL
+   answers, but the server's new session waits for the server lock and requests are refused, until
+   the old session goes on and ends. Whether PostgreSQL stored the messages that were given up
+   (the proof prints it) is settled when the server is back, does not change afterwards, and is what
+   fay's `history` shows.
+6. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
    exits with status 1. This runs beside the other steps, so the proof takes a little over a minute.
 

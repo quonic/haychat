@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 configTestStorageConfig :: proc(storagePath: string) -> ServerConfig {
 	config := ServerConfig {
@@ -487,6 +488,61 @@ testConfigVideoKeysDefaultParseAndClamp :: proc(t: ^testing.T) {
 		config.videoMaxKbpsPerSession == VIDEO_MAX_KBPS_PER_SESSION_MIN,
 		fmt.tprintf("expected 100000/500 after clamping, got %v", config),
 	)
+}
+
+// #291: the statement limit defaults, parses, clamps, and is documented under the name the server
+// reads. 0 does not turn it off.
+@(test)
+testConfigDatabaseStatementSecondsDefaultParseAndClamp :: proc(t: ^testing.T) {
+	// ServerConfig is process-lifetime and never freed, so config tests run on the temp allocator.
+	context.allocator = context.temp_allocator
+	_ = t
+	saved := os.get_env(DATABASE_STATEMENT_SECONDS_KEY, context.temp_allocator)
+	defer if len(saved) > 0 {
+		os.set_env(DATABASE_STATEMENT_SECONDS_KEY, saved)
+	} else {
+		os.unset_env(DATABASE_STATEMENT_SECONDS_KEY)
+	}
+	cases := []struct {
+		value:   string,
+		seconds: int,
+	} {
+		{"", 60},
+		{"300", 300},
+		{"0", DATABASE_STATEMENT_SECONDS_MIN},
+		{"-1", DATABASE_STATEMENT_SECONDS_MIN},
+		{"1", DATABASE_STATEMENT_SECONDS_MIN},
+		{"a minute", DEFAULT_DATABASE_STATEMENT_SECONDS},
+		{"999999", DATABASE_STATEMENT_SECONDS_MAX},
+	}
+	for c in cases {
+		if len(c.value) > 0 {
+			os.set_env(DATABASE_STATEMENT_SECONDS_KEY, c.value)
+		} else {
+			os.unset_env(DATABASE_STATEMENT_SECONDS_KEY)
+		}
+		config: ServerConfig
+		loadDatabaseLimitConfig(&config)
+		assert(
+			config.databaseStatementLimit == time.Duration(c.seconds) * time.Second,
+			fmt.tprintf(
+				"expected %d s from %q, got %v",
+				c.seconds,
+				c.value,
+				config.databaseStatementLimit,
+			),
+		)
+	}
+	documented := [?]string {
+		#load("../docs/server-configuration.md", string),
+		#load("../.env.example", string),
+	}
+	for text, index in documented {
+		assert(
+			strings.contains(text, DATABASE_STATEMENT_SECONDS_KEY),
+			fmt.tprintf("expected document %d to name %s", index, DATABASE_STATEMENT_SECONDS_KEY),
+		)
+	}
 }
 
 // #258: the per-address handshake limit defaults, parses, clamps, and is documented under the

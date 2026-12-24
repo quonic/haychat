@@ -68,12 +68,13 @@ set -euo pipefail
 #                   edit history, refusals of someone else's message and of a forged edit, an
 #                   admin's delete shown as removed by the server, a From join newcomer hearing
 #                   nothing of older messages, and a deleted message's file refused
-#   --database      only the database connection proof (dev/database-proof.sh, #74, #276), with
-#                   servers and a second PostgreSQL cluster of its own: a second server on the
+#   --database      only the database connection proof (dev/database-proof.sh, #74, #276, #291),
+#                   with servers and a second PostgreSQL cluster of its own: a second server on the
 #                   same database is refused, or waits for one that stops; the server's sessions
 #                   ended with pg_terminate_backend, then PostgreSQL stopped for a few seconds,
-#                   with requests refused by name and working again without a server restart; and
-#                   a server whose lock another session took over gives up
+#                   with requests refused by name and working again without a server restart; the
+#                   same with a PostgreSQL that is frozen past the statement limit; and a server
+#                   whose lock another session took over gives up
 #   --voice         only the voice proof between two headless client processes
 #                   (dev/voice-proof.sh): a tone through the server into a file sink, checked
 #                   with dev/tools/voice-check, then the same through SDL's disk audio driver,

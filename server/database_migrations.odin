@@ -2048,7 +2048,7 @@ databaseSchemaValidationError :: proc(conn: pg.Conn, query: string) -> string {
 	}
 	defer delete(queryCString)
 
-	result := pg.exec(conn, queryCString)
+	result := databaseExec(conn, queryCString)
 	if result == nil {
 		return databaseMigrationDetail("database schema validation failed", pg.error_message(conn))
 	}
@@ -2092,7 +2092,7 @@ databaseMigrationExec :: proc(conn: pg.Conn, operation: string, query: string) -
 	}
 	defer delete(queryCString)
 
-	result := pg.exec(conn, queryCString)
+	result := databaseExec(conn, queryCString)
 	if result == nil {
 		return databaseMigrationDetail(operation, pg.error_message(conn))
 	}
@@ -2159,7 +2159,7 @@ DatabaseMigrationState :: struct {
 }
 
 databaseMigrationReadState :: proc(conn: pg.Conn) -> (DatabaseMigrationState, string) {
-	result := pg.exec(conn, DATABASE_MIGRATION_STATE_SQL)
+	result := databaseExec(conn, DATABASE_MIGRATION_STATE_SQL)
 	if result == nil {
 		return {}, databaseMigrationDetail(
 			"could not read the database schema version",

@@ -167,7 +167,7 @@ roomLogKeyTableLookup :: proc(
 
 @(private)
 databaseRoomLogExec :: proc(conn: pg.Conn, query: cstring) -> bool {
-	result := pg.exec(conn, query)
+	result := databaseExec(conn, query)
 	if result == nil {
 		return false
 	}

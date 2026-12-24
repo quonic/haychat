@@ -6,6 +6,7 @@ import "core:net"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:sys/linux"
 import "core:testing"
 import "core:thread"
@@ -269,23 +270,38 @@ testDatabaseWorkerRefusesEverythingWithoutAConnection :: proc(t: ^testing.T) {
 	)
 }
 
-// Stands in for PostgreSQL: lets one client in, reads its first statement and closes the
-// connection instead of answering. Nobody gets in after that.
+// What the stand-in does with the first statement.
 @(private = "file")
-ConnectionTestSilentServer :: struct {
+ConnectionTestStandInMode :: enum {
+	Closes, // reads it and closes the connection instead of answering
+	Freezes, // reads it and says nothing, while its host answers TCP still
+	Deaf, // does not even read it
+}
+
+// Stands in for PostgreSQL: lets one client in and then does what its mode says. Nobody gets in
+// after that. It hangs up in the end, so what waits for it without a limit fails its test and does
+// not hang the run.
+@(private = "file")
+CONNECTION_TEST_STAND_IN_PATIENCE :: 15 * time.Second
+
+@(private = "file")
+ConnectionTestStandIn :: struct {
 	listener: net.TCP_Socket,
 	thread:   ^thread.Thread,
+	mode:     ConnectionTestStandInMode,
 	served:   bool, // a statement was read; the thread's until it has ended
+	stop:     bool, // ends a deaf one
 }
 
 @(private = "file")
-connectionTestSilentServerRun :: proc(server: ^ConnectionTestSilentServer) {
+connectionTestStandInRun :: proc(server: ^ConnectionTestStandIn) {
 	client, _, acceptErr := net.accept_tcp(server.listener)
 	net.close(server.listener)
 	if acceptErr != nil {
 		return
 	}
 	defer net.close(client)
+	net.set_option(client, .Receive_Timeout, CONNECTION_TEST_STAND_IN_PATIENCE)
 	buffer: [4096]byte
 	for {
 		// Each of these is one message, and the client waits for the answer to it.
@@ -293,16 +309,64 @@ connectionTestSilentServerRun :: proc(server: ^ConnectionTestSilentServer) {
 		if err != nil || size < 8 {
 			return
 		}
+		if server.served {
+			continue // frozen: until the client hangs up
+		}
 		code := u32(buffer[4]) << 24 | u32(buffer[5]) << 16 | u32(buffer[6]) << 8 | u32(buffer[7])
 		switch code {
 		case 80877103, 80877104: // SSLRequest, GSSENCRequest: no
 			net.send_tcp(client, {'N'})
 		case 3 << 16: // StartupMessage: AuthenticationOk, ReadyForQuery (idle)
 			net.send_tcp(client, {'R', 0, 0, 0, 8, 0, 0, 0, 0, 'Z', 0, 0, 0, 5, 'I'})
+			for start := time.tick_now();
+			    server.mode == .Deaf &&
+			    !sync.atomic_load(&server.stop) &&
+			    time.tick_since(start) < CONNECTION_TEST_STAND_IN_PATIENCE; {
+				time.sleep(5 * time.Millisecond)
+			}
+			if server.mode == .Deaf {
+				return
+			}
 		case:
-			server.served = true
-			return
+			sync.atomic_store(&server.served, true)
+			if server.mode == .Closes {
+				return
+			}
 		}
+	}
+}
+
+// Starts a stand-in, and names it as a server's database. Start it before what connects to it:
+// its cleanup joins the thread, which ends with the connection.
+@(private = "file")
+connectionTestStandInStart :: proc(
+	t: ^testing.T,
+	mode: ConnectionTestStandInMode,
+) -> (
+	server: ^ConnectionTestStandIn,
+	config: ServerConfig,
+) {
+	listener, listenErr := net.listen_tcp({net.IP4_Loopback, 0})
+	assert(listenErr == nil, fmt.tprintf("expected a loopback listener, got %v", listenErr))
+	endpoint, endpointErr := net.bound_endpoint(listener)
+	assert(endpointErr == nil, "expected the listener's port")
+	server = new(ConnectionTestStandIn)
+	server.listener = listener
+	server.mode = mode
+	server.thread = thread.create_and_start_with_poly_data(server, connectionTestStandInRun)
+	assert(server.thread != nil, "expected the stand-in's thread")
+	testing.cleanup(t, proc(data: rawptr) {
+			server := (^ConnectionTestStandIn)(data)
+			sync.atomic_store(&server.stop, true)
+			thread.join(server.thread)
+			thread.destroy(server.thread)
+			free(server)
+		}, server)
+	return server, {
+		databaseURL = "127.0.0.1",
+		databasePort = endpoint.port,
+		databaseUser = "haychat",
+		databaseName = "haychat",
 	}
 }
 
@@ -315,31 +379,8 @@ testDatabaseWorkerTellsALostAnswerFromARefusal :: proc(t: ^testing.T) {
 		strings.contains(DATABASE_UNAVAILABLE_MESSAGE, "cannot reach its database"),
 		"expected each sentence to say what is known",
 	)
-	listener, listenErr := net.listen_tcp({net.IP4_Loopback, 0})
-	assert(listenErr == nil, fmt.tprintf("expected a loopback listener, got %v", listenErr))
-	endpoint, endpointErr := net.bound_endpoint(listener)
-	assert(endpointErr == nil, "expected the listener's port")
-	server := new(ConnectionTestSilentServer)
-	server.listener = listener
-	server.thread = thread.create_and_start_with_poly_data(server, connectionTestSilentServerRun)
-	assert(server.thread != nil, "expected the stand-in's thread")
-	// Runs after the worker's cleanup, which has closed the connection the thread may be reading.
-	testing.cleanup(t, proc(data: rawptr) {
-			server := (^ConnectionTestSilentServer)(data)
-			thread.join(server.thread)
-			thread.destroy(server.thread)
-			free(server)
-		}, server)
-	test := connectionTestStart(
-		t,
-		{
-			databaseURL = "127.0.0.1",
-			databasePort = endpoint.port,
-			databaseUser = "haychat",
-			databaseName = "haychat",
-		},
-		20 * time.Second,
-	)
+	server, config := connectionTestStandInStart(t, .Closes)
+	test := connectionTestStart(t, config, 20 * time.Second)
 	conn, openErr := databaseOpenRuntimeConnection(test.config)
 	assert(len(openErr) == 0, openErr)
 	test.worker.conn = conn
@@ -358,6 +399,141 @@ testDatabaseWorkerTellsALostAnswerFromARefusal :: proc(t: ^testing.T) {
 	}
 	thread.join(server.thread)
 	assert(server.served, "expected the first request sent")
+}
+
+// #291: PostgreSQL is frozen, and its host still answers TCP. The request under way is given up
+// after its limit with the answer of a lost connection, the ones behind it are refused at once,
+// and the router hears of the loss once.
+@(test)
+testDatabaseWorkerGivesAFrozenDatabaseUp :: proc(t: ^testing.T) {
+	server, config := connectionTestStandInStart(t, .Freezes)
+	config.databaseStatementLimit = 400 * time.Millisecond
+	test := connectionTestStart(t, config, 30 * time.Second)
+	conn, openErr := databaseOpenRuntimeConnection(test.config)
+	assert(len(openErr) == 0, openErr)
+	test.worker.conn = conn
+
+	start := time.tick_now()
+	success, message := connectionTestAsk(test)
+	took := time.tick_since(start)
+	assert(
+		!success && message == DATABASE_ANSWER_LOST_MESSAGE,
+		fmt.tprintf("expected the outcome unknown, got %v %q", success, message),
+	)
+	assert(
+		took >= config.databaseStatementLimit && took < 10 * time.Second,
+		fmt.tprintf("expected the request given up at its limit, got %v", took),
+	)
+	start = time.tick_now()
+	for _ in 0 ..< 200 {
+		success, message = connectionTestAsk(test)
+		assert(
+			!success && message == DATABASE_UNAVAILABLE_MESSAGE,
+			fmt.tprintf("expected later requests refused, got %v %q", success, message),
+		)
+	}
+	assert(time.tick_since(start) < 5 * time.Second, "expected the refusals not to wait")
+	thread.join(server.thread)
+	assert(server.served, "expected the first request sent")
+	changes, failure := connectionTestMessages(test)
+	defer delete(changes)
+	assert(
+		len(changes) == 1 && !changes[0] && failure == "",
+		fmt.tprintf("expected the loss reported once, got %v %q", changes, failure),
+	)
+}
+
+// Nor may sending wait: a statement larger than what the sockets hold, to a PostgreSQL that reads
+// nothing, ends at its limit too, and closing the connection does not wait for the rest to go.
+@(test)
+testDatabaseStatementIsGivenUpWhileItIsSent :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 30 * time.Second)
+	_, config := connectionTestStandInStart(t, .Deaf)
+	conn, openErr := databaseOpenRuntimeConnection(config)
+	assert(len(openErr) == 0, openErr)
+	parameter := make([]u8, 32 * 1024 * 1024 + 1)
+	defer delete(parameter)
+	for &character in parameter[:len(parameter) - 1] {
+		character = 'x'
+	}
+	params := [1][^]byte{raw_data(parameter)}
+	databaseStatementLimits = {
+		conn      = conn,
+		statement = 300 * time.Millisecond,
+	}
+	start := time.tick_now()
+	result := databaseExecParams(conn, "SELECT length($1)", params[:])
+	expired := databaseStatementLimits.expired
+	databaseStatementLimits = {}
+	failed := result == nil || pg.result_status(result) == .Fatal_Error
+	pg.clear(result)
+	assert(
+		failed && expired && pg.status(conn) == .Bad,
+		"expected the statement given up and the connection with it",
+	)
+	pg.finish(conn)
+	took := time.tick_since(start)
+	assert(
+		took >= 300 * time.Millisecond && took < 10 * time.Second,
+		fmt.tprintf("expected it to end at its limit, got %v", took),
+	)
+}
+
+// PostgreSQL lets the worker's next connection in and freezes at the first statement on it. The
+// statement is given up after limit, if there is one; whoever stops the server waits for neither.
+@(private = "file")
+connectionTestFreezeReopener :: proc(t: ^testing.T, limit: time.Duration) {
+	server, config := connectionTestStandInStart(t, .Freezes)
+	config.databaseStatementLimit = limit
+	test := connectionTestStart(t, config, 30 * time.Second)
+	// A connection in the state a lost one is in: nothing listens on port 1.
+	test.worker.conn = pg.connectdb("host=127.0.0.1 port=1")
+	success, message := connectionTestAsk(test)
+	assert(!success && message == DATABASE_UNAVAILABLE_MESSAGE, message)
+	for !sync.atomic_load(&server.served) {
+		time.sleep(5 * time.Millisecond)
+	}
+	start := time.tick_now()
+	if limit > 0 {
+		thread.join(server.thread) // it ends once the other side has hung up
+	}
+	DatabaseWorker_deinit(&test.worker)
+	took := time.tick_since(start)
+	assert(took < 5 * time.Second, fmt.tprintf("expected no wait for PostgreSQL, got %v", took))
+}
+
+@(test)
+testDatabaseReopenerGivesAFrozenDatabaseUp :: proc(t: ^testing.T) {
+	connectionTestFreezeReopener(t, 300 * time.Millisecond)
+}
+
+@(test)
+testDatabaseReopenerStopsWhileTheDatabaseIsFrozen :: proc(t: ^testing.T) {
+	connectionTestFreezeReopener(t, 0)
+}
+
+// The listener's own statements end too: at their limit, and at once when the server stops.
+@(test)
+testDatabaseListenerGivesALISTENUp :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 30 * time.Second)
+	for stopped in ([]bool{false, true}) {
+		server, config := connectionTestStandInStart(t, .Freezes)
+		conninfo := databaseListenerConninfo(config)
+		defer delete(conninfo)
+		limit := stopped ? 0 : 300 * time.Millisecond
+		stop := stopped
+		start := time.tick_now()
+		conn, openErr := databaseListenerOpen(conninfo, limit, &stop)
+		defer delete(openErr)
+		took := time.tick_since(start)
+		assert(conn == nil && len(openErr) > 0, "expected no connection that does not LISTEN")
+		assert(
+			took >= limit && took < 10 * time.Second,
+			fmt.tprintf("expected the LISTEN given up after %v, got %v", limit, took),
+		)
+		assert(databaseStatementLimits == {}, "expected no limits left behind")
+		thread.join(server.thread)
+	}
 }
 
 // Two sessions fight over the lock: the second is refused with the holder named, and gets it as
@@ -655,6 +831,116 @@ CONNECTION_TEST_GATE_SQL ::
 CONNECTION_TEST_RUNS_SQL ::
 	"SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM connection_test_runs"
 
+// A database of the test's own whose inserts into rooms wait at the gate, and an admin in it.
+@(private = "file")
+connectionTestGatedStart :: proc(
+	t: ^testing.T,
+) -> (
+	database: ^ConnectionTestDatabase,
+	userID: int,
+) {
+	database = connectionTestDatabaseStart(t)
+	// Longer than PostgreSQL takes to end a session, which a new one may wait for.
+	database.test.worker.lockWait = 15 * time.Second
+	userID = databaseSQLTestCreateUser(database.witness, "connection-test")
+	databaseDefaultRoomTestExec(
+		database.witness,
+		"make the account an admin",
+		fmt.tprintf(
+			"INSERT INTO user_server_roles (user_id, role_id) " +
+			"SELECT %d, id FROM server_roles WHERE name = 'admin'",
+			userID,
+		),
+	)
+	databaseDefaultRoomTestExec(database.witness, "make the gate", CONNECTION_TEST_GATE_SQL)
+	return database, userID
+}
+
+// Closes the gate (pg_advisory_lock) or opens it (pg_advisory_unlock).
+@(private = "file")
+connectionTestGate :: proc(witness: pg.Conn, function: string) {
+	databaseDefaultRoomTestExec(
+		witness,
+		"open or close the gate",
+		fmt.tprintf("SELECT %s(4711)", function),
+	)
+}
+
+@(private = "file")
+connectionTestAskRoom :: proc(
+	database: ^ConnectionTestDatabase,
+	userID: int,
+	name: string,
+) -> (
+	success: bool,
+	message: string,
+) {
+	return connectionTestAsk(
+		database.test,
+		common.DatabaseCreateRoomRequest {
+			creatorUserId = userID,
+			name = name,
+			roomType = .Chat,
+			access = .AdminInvite,
+			historyVisibility = .Full,
+			creatorJoins = true,
+		},
+	)
+}
+
+@(private = "file")
+connectionTestRooms :: proc(conn: pg.Conn, name: string) -> int {
+	return connectionTestCount(
+		conn,
+		fmt.ctprintf("SELECT count(*) FROM rooms WHERE name = '%s'", name),
+	)
+}
+
+@(private = "file")
+connectionTestAwaitRoom :: proc(conn: pg.Conn, name: string) {
+	for deadline := time.tick_add(time.tick_now(), 30 * time.Second);
+	    connectionTestRooms(conn, name) == 0; {
+		assert(time.tick_diff(time.tick_now(), deadline) > 0, "expected the insert committed")
+		time.sleep(10 * time.Millisecond)
+	}
+}
+
+// Once the worker is back, later requests are answered, and nothing is run for the lost one.
+@(private = "file")
+connectionTestExpectOnce :: proc(
+	database: ^ConnectionTestDatabase,
+	name: string,
+	rooms, runs: int,
+) {
+	connectionTestAwaitWorker(&database.test.worker)
+	// The lost session must have ended before the new one is used, or it could change something
+	// after the clients were told that all is well.
+	atTheGate := connectionTestCount(
+		database.witness,
+		"SELECT count(*) FROM pg_locks JOIN pg_database d ON d.oid = database " +
+		"WHERE datname = current_database() AND locktype = 'advisory' AND objid = 4711 " +
+		"AND NOT granted",
+	)
+	assert(atTheGate == 0, fmt.tprintf("expected the session of %q ended", name))
+	for _ in 0 ..< 3 {
+		success, message := connectionTestAsk(database.test)
+		assert(success, fmt.tprintf("expected the connection back after %q: %s", name, message))
+	}
+	stored := connectionTestRooms(database.witness, name)
+	ran := connectionTestCount(database.witness, CONNECTION_TEST_RUNS_SQL)
+	assert(
+		stored == rooms && ran == runs,
+		fmt.tprintf(
+			"expected %d rooms %q after run %d, got %d after run %d",
+			rooms,
+			name,
+			runs,
+			stored,
+			ran,
+		),
+	)
+}
+
 // Cuts the worker's connection, as a network would, once run number run of the insert waits at
 // the gate. PostgreSQL does not hear of it before it answers. It uses the test's own connections,
 // which the test leaves alone until it has joined the thread.
@@ -696,22 +982,8 @@ testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL :: proc(t: ^test
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
 	}
-	database := connectionTestDatabaseStart(t)
-	worker := &database.test.worker
-	// Longer than PostgreSQL takes to end a session, which the second half waits for.
-	worker.lockWait = 15 * time.Second
+	database, userID := connectionTestGatedStart(t)
 	witness := database.witness
-	userID := databaseSQLTestCreateUser(witness, "connection-test")
-	databaseDefaultRoomTestExec(
-		witness,
-		"make the account an admin",
-		fmt.tprintf(
-			"INSERT INTO user_server_roles (user_id, role_id) " +
-			"SELECT %d, id FROM server_roles WHERE name = 'admin'",
-			userID,
-		),
-	)
-	databaseDefaultRoomTestExec(witness, "make the gate", CONNECTION_TEST_GATE_SQL)
 
 	// lose asks for a room whose insert waits at the gate, and cuts the connection there.
 	lose :: proc(
@@ -722,17 +994,7 @@ testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL :: proc(t: ^test
 	) {
 		cut := cut
 		cutter := thread.create_and_start_with_poly_data(&cut, connectionTestCutRun)
-		success, message := connectionTestAsk(
-			database.test,
-			common.DatabaseCreateRoomRequest {
-				creatorUserId = userID,
-				name = name,
-				roomType = .Chat,
-				access = .AdminInvite,
-				historyVisibility = .Full,
-				creatorJoins = true,
-			},
-		)
+		success, message := connectionTestAskRoom(database, userID, name)
 		thread.join(cutter)
 		thread.destroy(cutter)
 		assert(
@@ -740,62 +1002,28 @@ testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL :: proc(t: ^test
 			fmt.tprintf("expected the outcome of %q unknown, got %v %q", name, success, message),
 		)
 	}
-	gate :: proc(witness: pg.Conn, function: string) {
-		databaseDefaultRoomTestExec(
-			witness,
-			"open or close the gate",
-			fmt.tprintf("SELECT %s(4711)", function),
-		)
-	}
-	// Later requests are answered, and nothing is run for the lost one.
-	expectOnce :: proc(database: ^ConnectionTestDatabase, name: string, rooms, runs: int) {
-		connectionTestAwaitWorker(&database.test.worker)
-		for _ in 0 ..< 3 {
-			success, message := connectionTestAsk(database.test)
-			assert(success, fmt.tprintf("expected the connection back after %q: %s", name, message))
-		}
-		query := fmt.ctprintf("SELECT count(*) FROM rooms WHERE name = '%s'", name)
-		stored := connectionTestCount(database.witness, query)
-		ran := connectionTestCount(database.witness, CONNECTION_TEST_RUNS_SQL)
-		assert(
-			stored == rooms && ran == runs,
-			fmt.tprintf(
-				"expected %d rooms %q after run %d, got %d after run %d",
-				rooms,
-				name,
-				runs,
-				stored,
-				ran,
-			),
-		)
-	}
 
 	// Committed: PostgreSQL finishes the statement after the connection went.
-	gate(witness, "pg_advisory_lock")
+	connectionTestGate(witness, "pg_advisory_lock")
 	lose(database, userID, "committed", {database = database, run = 1, close = true})
-	committed: cstring = "SELECT count(*) FROM rooms WHERE name = 'committed'"
-	assert(connectionTestCount(witness, committed) == 0, "expected the insert at the gate still")
+	assert(connectionTestRooms(witness, "committed") == 0, "expected the insert at the gate still")
 	success, message := connectionTestAsk(database.test)
 	assert(
 		!success && message == DATABASE_UNAVAILABLE_MESSAGE,
 		fmt.tprintf("expected the next request refused, got %v %q", success, message),
 	)
-	gate(witness, "pg_advisory_unlock")
-	for deadline := time.tick_add(time.tick_now(), 30 * time.Second);
-	    connectionTestCount(witness, committed) == 0; {
-		assert(time.tick_diff(time.tick_now(), deadline) > 0, "expected the insert committed")
-		time.sleep(10 * time.Millisecond)
-	}
+	connectionTestGate(witness, "pg_advisory_unlock")
+	connectionTestAwaitRoom(witness, "committed")
 	connectionTestDatabaseAllow(database, true)
-	expectOnce(database, "committed", 1, 1)
+	connectionTestExpectOnce(database, "committed", 1, 1)
 
 	// Not committed: the statement still waits at the gate when the server is back, in a session
 	// that holds the server lock. The server ends its own session, and the insert with it.
-	gate(witness, "pg_advisory_lock")
+	connectionTestGate(witness, "pg_advisory_lock")
 	lose(database, userID, "ended", {database = database, run = 2})
-	expectOnce(database, "ended", 0, 2)
-	gate(witness, "pg_advisory_unlock")
-	expectOnce(database, "ended", 0, 2)
+	connectionTestExpectOnce(database, "ended", 0, 2)
+	connectionTestGate(witness, "pg_advisory_unlock")
+	connectionTestExpectOnce(database, "ended", 0, 2)
 
 	changes, failure := connectionTestMessages(database.test)
 	defer delete(changes)
@@ -803,6 +1031,171 @@ testDatabaseWorkerNeverRunsALostStatementAgainAgainstPostgreSQL :: proc(t: ^test
 		len(changes) == 4 && !changes[0] && changes[1] && !changes[2] && changes[3],
 		fmt.tprintf("expected two losses and two returns, got %v %q", changes, failure),
 	)
+}
+
+// Asks with a statement limit of a second, which the request must pass, and says how long it took.
+// The requests after it have a generous one again, so a busy machine fails none of them.
+@(private = "file")
+connectionTestExpectGivenUp :: proc(
+	database: ^ConnectionTestDatabase,
+	ask: proc(database: ^ConnectionTestDatabase, userID: int) -> (bool, string),
+	userID: int,
+) {
+	LIMIT :: time.Second
+	config := &database.test.config
+	config.databaseStatementLimit = LIMIT
+	start := time.tick_now()
+	success, message := ask(database, userID)
+	took := time.tick_since(start)
+	config.databaseStatementLimit = time.Minute
+	assert(
+		!success && message == DATABASE_ANSWER_LOST_MESSAGE,
+		fmt.tprintf("expected the outcome unknown, got %v %q", success, message),
+	)
+	// What followed the statement in its transaction did not wait as well.
+	assert(
+		took >= LIMIT && took < 2 * LIMIT,
+		fmt.tprintf("expected the request given up after %v, got %v", LIMIT, took),
+	)
+}
+
+// #291: PostgreSQL still works on a statement the server has given up. It may finish and commit
+// it, but its session holds the server lock until then, so no new session uses the database before
+// the outcome is certain; or the new session ends it, and it never happened.
+@(test)
+testDatabaseWorkerIsNotSurprisedByAStatementItGaveUpAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	database, userID := connectionTestGatedStart(t)
+	witness := database.witness
+	lockIsFree :: proc(conn: pg.Conn) -> bool {
+		stop := false
+		outcome, holder, detail := databaseTakeServerLock(conn, DATABASE_SERVER_LOCK_KEY, 0, &stop)
+		delete(holder.session)
+		delete(detail)
+		return outcome == .Held
+	}
+
+	// Finished: no new session gets in to end it before the gate opens, as when all of PostgreSQL
+	// was frozen and thaws.
+	connectionTestGate(witness, "pg_advisory_lock")
+	connectionTestDatabaseAllow(database, false)
+	connectionTestExpectGivenUp(
+		database,
+		proc(database: ^ConnectionTestDatabase, userID: int) -> (bool, string) {
+			return connectionTestAskRoom(database, userID, "finished")
+		},
+		userID,
+	)
+	assert(
+		!lockIsFree(witness) && connectionTestRooms(witness, "finished") == 0,
+		"expected the statement running still, and its session to hold the server lock",
+	)
+	connectionTestGate(witness, "pg_advisory_unlock")
+	connectionTestAwaitRoom(witness, "finished")
+	connectionTestDatabaseAllow(database, true)
+	connectionTestExpectOnce(database, "finished", 1, 1)
+
+	// Ended: the statement waits at the gate when the next session comes.
+	connectionTestGate(witness, "pg_advisory_lock")
+	connectionTestExpectGivenUp(
+		database,
+		proc(database: ^ConnectionTestDatabase, userID: int) -> (bool, string) {
+			return connectionTestAskRoom(database, userID, "ended")
+		},
+		userID,
+	)
+	connectionTestExpectOnce(database, "ended", 0, 2)
+	connectionTestGate(witness, "pg_advisory_unlock")
+	connectionTestExpectOnce(database, "ended", 0, 2)
+}
+
+// A transaction is given up as a whole at the statement that passes the limit: here a ban, whose
+// second change waits after the first was made.
+@(test)
+testDatabaseWorkerGivesATransactionUpAsAWholeAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	database, userID := connectionTestGatedStart(t)
+	witness := database.witness
+	targetID := databaseSQLTestCreateUser(witness, "connection-target")
+	// An encrypted room that has lost its member log's entry, so the log counts as damaged: the ban
+	// cannot change it and notes its name in the moderation log, with a statement of its own.
+	databaseDefaultRoomTestExec(
+		witness,
+		"make a room whose log is damaged, and let the note wait at the gate",
+		fmt.tprintf(
+			"WITH room AS (INSERT INTO rooms (name, access, encrypted, log_version) " +
+			"VALUES ('damaged', 3, true, 1) RETURNING id) " +
+			"INSERT INTO room_members (room_id, user_id) SELECT id, %d FROM room; " +
+			"CREATE TRIGGER connection_test_note BEFORE UPDATE ON moderation_log FOR EACH ROW " +
+			"EXECUTE FUNCTION connection_test_gate()",
+			targetID,
+		),
+	)
+	ban :: proc(database: ^ConnectionTestDatabase, targetID: int) -> (bool, string) {
+		adminID := connectionTestCount(
+			database.witness,
+			"SELECT id FROM users WHERE nickname LIKE 'connection-test%'",
+		)
+		return connectionTestAsk(
+			database.test,
+			common.DatabaseAdminUserRequest {
+				action = .Ban,
+				actorUserId = adminID,
+				targetUserId = targetID,
+				banned = true,
+				reason = "testing",
+			},
+		)
+	}
+	state := fmt.ctprintf(
+		"SELECT (SELECT count(*) FROM users WHERE id = %d AND banned_at IS NOT NULL) + " +
+		"(SELECT count(*) FROM moderation_log WHERE target_user_id = %d)",
+		targetID,
+		targetID,
+	)
+	runs := connectionTestCount(witness, CONNECTION_TEST_RUNS_SQL)
+	connectionTestGate(witness, "pg_advisory_lock")
+	connectionTestExpectGivenUp(database, ban, targetID)
+	assert(
+		connectionTestCount(witness, CONNECTION_TEST_RUNS_SQL) == runs + 1,
+		"expected the ban to have reached its second change",
+	)
+	connectionTestAwaitWorker(&database.test.worker)
+	assert(connectionTestCount(witness, state) == 0, "expected nothing left of the ban")
+	connectionTestGate(witness, "pg_advisory_unlock")
+	success, message := ban(database, targetID)
+	assert(success, message)
+	assert(connectionTestCount(witness, state) == 2, "expected the next ban carried out")
+}
+
+// Deleting a room takes as long as its messages need, which may be more than one statement's time.
+@(test)
+testDatabaseWorkerLetsALongRequestFinishAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	database, userID := connectionTestGatedStart(t)
+	databaseDefaultRoomTestExec(
+		database.witness,
+		"make a room that takes long to delete",
+		"INSERT INTO rooms (name) VALUES ('large'); " +
+		"CREATE FUNCTION connection_test_slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN " +
+		"PERFORM pg_sleep(1.5); RETURN OLD; END $$; " +
+		"CREATE TRIGGER connection_test_slow BEFORE DELETE ON rooms FOR EACH ROW " +
+		"EXECUTE FUNCTION connection_test_slow()",
+	)
+	roomID := connectionTestCount(database.witness, "SELECT id FROM rooms WHERE name = 'large'")
+	database.test.config.databaseStatementLimit = time.Second
+	success, message := connectionTestAsk(
+		database.test,
+		common.DatabaseDeleteRoomRequest{actorUserId = userID, roomId = roomID},
+	)
+	assert(success, message)
+	assert(connectionTestRooms(database.witness, "large") == 0, "expected the room deleted")
 }
 
 // Ends the worker's session and expects it to give up for a reason that contains why.

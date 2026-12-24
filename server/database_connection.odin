@@ -32,7 +32,7 @@ import "pg"
 // - A database host that goes silent has not closed the connection. The statement under way
 //   waits, and every later request behind it, until TCP gives the connection up, about 30 s after
 //   the last sign of life (DATABASE_CONNECTION_OPTIONS). While the host still answers TCP and
-//   only PostgreSQL does not, nothing gives up: there is no limit on a statement's time.
+//   only PostgreSQL does not, the statement's own limit ends it (#291, database_statement.odin).
 // - DatabaseReopener opens the next connection on a thread of its own, so a connect that takes
 //   its whole timeout delays no refusal. Before the worker gets the connection it holds the
 //   server lock again and the database is the one from before at this server's schema version
@@ -341,10 +341,10 @@ DATABASE_SESSION_SQL ::
 DATABASE_SESSION_WITHOUT_CLUSTER_SQL :: DATABASE_SESSION_COLUMNS_SQL
 
 databaseReadSession :: proc(conn: pg.Conn) -> (session: DatabaseSession, err: string) {
-	result := pg.exec(conn, DATABASE_SESSION_SQL)
+	result := databaseExec(conn, DATABASE_SESSION_SQL)
 	if pg.result_status(result) != .Tuples_OK && pg.status(conn) == .Ok {
 		pg.clear(result)
-		result = pg.exec(conn, DATABASE_SESSION_WITHOUT_CLUSTER_SQL)
+		result = databaseExec(conn, DATABASE_SESSION_WITHOUT_CLUSTER_SQL)
 	}
 	defer pg.clear(result)
 	if pg.result_status(result) != .Tuples_OK || pg.n_tuples(result) != 1 {
@@ -503,6 +503,13 @@ databaseReopenCheck :: proc(
 	step: DatabaseReopenStep,
 	reason: string,
 ) {
+	// PostgreSQL may freeze again right here, and whoever stops the server must not wait for it.
+	databaseStatementLimits = {
+		conn      = conn,
+		statement = reopener.config.databaseStatementLimit,
+		stop      = &reopener.stop,
+	}
+	defer databaseStatementLimits = {}
 	databaseSessionKeepalive(conn)
 	databaseEndSession(conn, reopener.previous)
 	outcome, holder, detail := databaseTakeServerLock(
@@ -638,7 +645,7 @@ DatabaseWorker_deinit :: proc(worker: ^DatabaseWorker) {
 
 // The settings are a safety net: a server that refuses them (none known) still works.
 databaseSessionKeepalive :: proc(conn: pg.Conn) {
-	pg.clear(pg.exec(conn, DATABASE_SESSION_KEEPALIVE_SQL))
+	pg.clear(databaseExec(conn, DATABASE_SESSION_KEEPALIVE_SQL))
 }
 
 // The worker's start: connects, takes the server lock before it reads or changes anything, brings
@@ -694,9 +701,13 @@ databaseWorkerStart :: proc(worker: ^DatabaseWorker, stop: ^bool) -> string {
 }
 
 // The connection is gone: says so once, tells the router, and starts to open the next one.
+// abandoned (owned) says why when the server gave it up itself.
 @(private = "file")
-databaseWorkerConnectionLost :: proc(worker: ^DatabaseWorker) {
-	reason := databaseErrorLine(string(pg.error_message(worker.conn)))
+databaseWorkerConnectionLost :: proc(worker: ^DatabaseWorker, abandoned := "") {
+	reason := abandoned
+	if len(reason) == 0 {
+		reason = databaseErrorLine(string(pg.error_message(worker.conn)))
+	}
 	defer delete(reason)
 	fmt.printfln(
 		"[Database] Lost the database connection; refusing requests until it is back: %s",
@@ -760,7 +771,7 @@ databaseWorkerTick :: proc(worker: ^DatabaseWorker) {
 	IPC_Client_send(worker.ipcFd, DatabaseConnectionChanged{connected = true})
 }
 
-// Runs one request, once, or refuses it.
+// Runs one request, once and within its limits, or refuses it.
 databaseWorkerAnswer :: proc(
 	worker: ^DatabaseWorker,
 	request: common.DatabaseQueryRequest,
@@ -769,11 +780,21 @@ databaseWorkerAnswer :: proc(
 	if worker.conn == nil {
 		return databaseErrorResponse(strings.clone(DATABASE_UNAVAILABLE_MESSAGE))
 	}
+	databaseStatementLimits = databaseRequestLimits(
+		worker.conn,
+		request,
+		worker.config.databaseStatementLimit,
+	)
 	response := databaseExecuteRequest(worker.conn, request)
+	limits := databaseStatementLimits
+	databaseStatementLimits = {}
 	if pg.status(worker.conn) == .Ok {
 		return response
 	}
-	databaseWorkerConnectionLost(worker)
+	databaseWorkerConnectionLost(
+		worker,
+		limits.expired ? databaseAbandonedReason(limits, request) : "",
+	)
 	if response.success {
 		return response // it was answered; the connection went after that
 	}

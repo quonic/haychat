@@ -24,7 +24,8 @@ import "pg"
 //   ready and stops before it returns, so a restarted worker starts a new one. It holds a
 //   connection of its own, so waiting for notifications, reconnecting (connect_timeout is
 //   DATABASE_CONNECT_TIMEOUT_SECONDS) and its backoff never delay the worker's queries. It
-//   waits in poll() on the connection's socket for at most DATABASE_LISTENER_POLL_MS, reads
+//   waits in poll() on the connection's socket for at most DATABASE_LISTENER_POLL_MS, so a frozen
+//   PostgreSQL never holds it (LISTEN itself has the worker's statement limit, #291), reads
 //   with PQconsumeInput, and sends the router one DatabaseChangeNotification per channel per
 //   pass (the IDs distinct and ascending), so a bulk UPDATE becomes one message.
 // - A lost connection (a failed read, CONNECTION_BAD, or TCP keepalives giving up on a silent
@@ -174,8 +175,15 @@ databaseListenerConninfo :: proc(config: ServerConfig) -> cstring {
 }
 
 // Opens a connection with conninfo and LISTENs on every channel. On failure the connection is
-// closed and the error (owned) says why.
-databaseListenerOpen :: proc(conninfo: cstring) -> (pg.Conn, string) {
+// closed and the error (owned) says why. A LISTEN is given up after limit, or once stop is set.
+databaseListenerOpen :: proc(
+	conninfo: cstring,
+	limit: time.Duration = 0,
+	stop: ^bool = nil,
+) -> (
+	pg.Conn,
+	string,
+) {
 	conn := pg.connectdb(conninfo)
 	if conn == nil {
 		return nil, strings.clone("could not allocate a PostgreSQL connection")
@@ -185,9 +193,15 @@ databaseListenerOpen :: proc(conninfo: cstring) -> (pg.Conn, string) {
 		pg.finish(conn)
 		return nil, err
 	}
+	databaseStatementLimits = {
+		conn      = conn,
+		statement = limit,
+		stop      = stop,
+	}
+	defer databaseStatementLimits = {}
 	for channelName in DATABASE_CHANGE_CHANNEL_NAMES {
 		query := fmt.caprintf("LISTEN %s", channelName)
-		result := pg.exec(conn, query)
+		result := databaseExec(conn, query)
 		delete(query)
 		ok := result != nil && pg.result_status(result) == .Command_OK
 		err: string
@@ -264,6 +278,7 @@ databaseListenerSend :: proc(ipcFd: linux.Fd, batch: ^DatabaseChangeBatch) -> bo
 DatabaseChangeListener :: struct {
 	conninfo: cstring,
 	ipcFd:    linux.Fd,
+	limit:    time.Duration, // for a LISTEN; 0 for none
 	stop:     bool,
 	thread:   ^thread.Thread,
 }
@@ -299,7 +314,11 @@ databaseListenerRun :: proc(listener: ^DatabaseChangeListener) {
 
 	for !sync.atomic_load(&listener.stop) {
 		if conn == nil {
-			opened, openErr := databaseListenerOpen(listener.conninfo)
+			opened, openErr := databaseListenerOpen(
+				listener.conninfo,
+				listener.limit,
+				&listener.stop,
+			)
 			if opened == nil {
 				if !failing {
 					fmt.printfln(
@@ -349,10 +368,12 @@ databaseListenerRun :: proc(listener: ^DatabaseChangeListener) {
 databaseChangeListenerStart :: proc(
 	conninfo: cstring,
 	ipcFd: linux.Fd,
+	limit: time.Duration = 0,
 ) -> ^DatabaseChangeListener {
 	listener := new(DatabaseChangeListener)
 	listener.conninfo = conninfo
 	listener.ipcFd = ipcFd
+	listener.limit = limit
 	// The caller's context, so allocations the router frees come from the same allocator; the
 	// thread never uses the temporary allocator.
 	listener.thread = thread.create_and_start_with_poly_data(

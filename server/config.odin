@@ -32,6 +32,9 @@ ServerConfig :: struct {
 	databasePass:           string,
 	databaseName:           string,
 	databasePort:           int,
+	// How long PostgreSQL may take for a statement before the server gives the connection up
+	// (#291, database_statement.odin; loadDatabaseLimitConfig). 0, only in tests, is no limit.
+	databaseStatementLimit: time.Duration,
 
 	// Process management settings
 	maxRestarts:            int, // Maximum restart attempts before giving up
@@ -108,6 +111,15 @@ ServerIdentityFile :: struct {
 DEFAULT_LOG_PATH :: "logs"
 DEFAULT_FILE_STORAGE_PATH :: "storage"
 DEFAULT_SERVER_IDENTITY_FILE_NAME :: "server_identity.json"
+
+// The statement limit's default and range (#291). The default is far above what any of the
+// server's statements needs that does not work through a whole room, on a busy database too, and
+// those have ten times as long (DATABASE_REQUEST_LIMIT_FACTOR). A shorter limit than the least
+// one would end connections over an ordinary pause of the database's disk.
+DATABASE_STATEMENT_SECONDS_KEY :: "HAYCHAT_DATABASE_STATEMENT_SECONDS"
+DEFAULT_DATABASE_STATEMENT_SECONDS :: 60
+DATABASE_STATEMENT_SECONDS_MIN :: 5
+DATABASE_STATEMENT_SECONDS_MAX :: 3600
 
 // Voice defaults and the ranges validateVoiceConfig clamps to. Clients send 50 frames per
 // second, so the default rate leaves 20% headroom. The frame size cannot exceed the wire limit
@@ -234,6 +246,7 @@ loadConfig :: proc() -> (ServerConfig, string) {
 		serverPublicKey        = getEnvOr("HAYCHAT_SERVER_PUBLIC_KEY", ""),
 		adminPublicKey         = getEnvOr("HAYCHAT_ADMIN_PUBLIC_KEY", ""),
 	}
+	loadDatabaseLimitConfig(&config)
 	loadVoiceConfig(&config)
 	loadVideoConfig(&config)
 	loadAttachmentConfig(&config)
@@ -465,6 +478,14 @@ validateRegistrationLimitConfig :: proc(config: ^ServerConfig) {
 		0,
 		REGISTRATION_IP_REQUESTS_PER_HOUR_MAX,
 	)
+}
+
+// Reads HAYCHAT_DATABASE_STATEMENT_SECONDS and clamps it to its range. 0 does not turn it off:
+// without a limit one frozen PostgreSQL makes every client wait for as long as it lasts.
+loadDatabaseLimitConfig :: proc(config: ^ServerConfig) {
+	seconds := parseOr(DATABASE_STATEMENT_SECONDS_KEY, int(DEFAULT_DATABASE_STATEMENT_SECONDS))
+	seconds = clamp(seconds, DATABASE_STATEMENT_SECONDS_MIN, DATABASE_STATEMENT_SECONDS_MAX)
+	config.databaseStatementLimit = time.Duration(seconds) * time.Second
 }
 
 // Reads the HAYCHAT_HANDSHAKE_IP_* keys and clamps them to their ranges. A value that does not
