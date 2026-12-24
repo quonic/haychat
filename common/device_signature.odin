@@ -1,0 +1,447 @@
+package common
+
+import crypto_hash "core:crypto/hash"
+
+// What a device signs (#86, docs/plan/2026-12-24-multi-device.md, sections 5.4 to 5.6). Nothing
+// uses this yet (package MD1).
+//
+// The wrapper. A device signs exactly the bytes that an identity key signs today, with one prefix:
+//
+//   "haychat-device-sig-v1" || account public key (32) || n u8, 0..DEVICE_LISTS_NAMED_MAX
+//     || n * the names of the sender's newest device lists (16 each), in ascending order
+//     || the bytes signed today, their own label first
+//
+//   Next to the signature travel the device's tag and the names. A reader who has not seen a named
+//   list learns from it that there is one, so a server cannot hide a removal from anybody who has
+//   heard from the account since. n = 0 is for accounts without a list: valid only from the
+//   account key itself, and only while the reader knows no list that removes its entry.
+//
+// Encryption key bundle, version 3 (one per device): the wrapper over
+//
+//   "haychat-e2ee-encryption-key-v3" || serverIdentityPublicKey (32) || encryptionPublicKey (32)
+//     || kemAlgorithm (1) || SHA-256(kemPublicKey) (32) || createdAtUnixSeconds (u64)
+//
+//   135 bytes. It names the ML-KEM key by its hash, which is all a pin keeps of it. Account, device
+//   and lists are covered by the wrapper.
+//
+// Encryption key digest, version 2 (one per account): what a client compares at sign-in instead of
+// fetching every bundle. It proves nothing. SHA-256 over
+//
+//   "haychat-e2ee-key-digest-v2" || account public key (32)
+//     || n u16 || n * device entry (48, as in a device list), the merged ones by device key
+//     || m u8  || m * encryptionKeyBundleDigest (32) of each device that counts and has a bundle,
+//                 by device key; the bundle's identityPublicKey in it is the device's key
+//
+// The additional data of key envelopes, version 2 (section 18.2, D35): today's fields under new
+// labels, and at the end logHash (32), the hash of the member log entry at the envelope's epoch. A
+// reader checks the signature with the hash that was sent and only then compares it with its own
+// log, so it can tell another log from a damaged envelope.
+//
+//   "haychat-room-key-v2"          123 bytes (RoomKeyAADFields)
+//   "haychat-room-key-forward-v2"  147 bytes (RoomKeyForwardAADFields)
+//   "haychat-voice-key-v2"         136 bytes (VoiceKeyAADFields)
+
+DEVICE_SIGNATURE_DOMAIN :: "haychat-device-sig-v1"
+ENCRYPTION_KEY_BUNDLE_V3_DOMAIN :: "haychat-e2ee-encryption-key-v3"
+ENCRYPTION_KEY_DIGEST_V2_DOMAIN :: "haychat-e2ee-key-digest-v2"
+ROOM_KEY_V2_AAD_DOMAIN :: "haychat-room-key-v2"
+ROOM_KEY_FORWARD_V2_AAD_DOMAIN :: "haychat-room-key-forward-v2"
+VOICE_KEY_V2_AAD_DOMAIN :: "haychat-voice-key-v2"
+
+DEVICE_SIGNATURE_PREFIX_MAX_BYTES :: len(DEVICE_SIGNATURE_DOMAIN) + AUTH_IDENTITY_PUBLIC_KEY_SIZE +
+	1 + DEVICE_LISTS_NAMED_MAX * DEVICE_LIST_NAME_SIZE
+// The most that is signed today: a domain, an AAD and an envelope core (E2EE_SIGNED_BYTES_MAX).
+DEVICE_SIGNED_BYTES_MAX :: DEVICE_SIGNATURE_PREFIX_MAX_BYTES + 32 + E2EE_AAD_MAX_BYTES +
+	SEALED_ENVELOPE_CORE_MAX_BYTES
+
+// The names in one signature: names[:count], ascending (KnownDeviceLists_names).
+DeviceListNames :: struct {
+	names: [DEVICE_LISTS_NAMED_MAX]DeviceListName,
+	count: int,
+}
+
+// What travels next to a device's signature.
+DeviceSignature :: struct {
+	tag:       DeviceTag,
+	lists:     DeviceListNames,
+	signature: SignatureBytes,
+}
+
+// The results of verifyDeviceSignature. They are checked in this order, and the first that applies
+// is the result.
+DeviceSignatureResult :: enum u8 {
+	// More than DEVICE_LISTS_NAMED_MAX names, or not in ascending order. Refused.
+	BadFormat,
+	// No list named, and the key is not the account key, or a known list removes it. Refused.
+	NoListAllowed,
+	// The tag fits no device of the merged lists. If a named list is missing, the caller fetches it
+	// and checks again; if it is still so then, or if none was missing, refused.
+	UnknownDevice,
+	// Refused.
+	BadSignature,
+	// The signature fits, but a named list is missing: nothing goes to or from the account until it
+	// is there (section 5.5).
+	WaitingForLists,
+	// The signature fits, but the device was removed: refused if new, marked if old (section 5.5).
+	RemovedDevice,
+	Valid,
+}
+
+// The names must be ascending, without repeats and at most DEVICE_LISTS_NAMED_MAX.
+deviceListNamesAreValid :: proc(names: []DeviceListName) -> bool {
+	if len(names) > DEVICE_LISTS_NAMED_MAX {
+		return false
+	}
+	for index in 1 ..< len(names) {
+		if !deviceListNameIsBefore(names[index - 1], names[index]) {
+			return false
+		}
+	}
+	return true
+}
+
+// Signs with a device's key for its account. parts together are the bytes signed today, their own
+// label first. False if the names are not valid, if there are none and the device's key is not the
+// account key, or if parts are longer than anything signed today.
+signWithDevice :: proc(
+	devicePrivateKey: IdentityPrivateKeyBytes,
+	accountKey: IdentityPublicKeyBytes,
+	lists: DeviceListNames,
+	parts: ..[]u8,
+) -> (
+	signed: DeviceSignature,
+	ok: bool,
+) {
+	lists := lists
+	deviceKey := identityPublicKeyFromPrivateKey(devicePrivateKey) or_return
+	if lists.count < 0 ||
+	   lists.count > DEVICE_LISTS_NAMED_MAX ||
+	   !deviceListNamesAreValid(lists.names[:lists.count]) ||
+	   (lists.count == 0 && deviceKey != accountKey) {
+		return {}, false
+	}
+	buffer: [DEVICE_SIGNED_BYTES_MAX]u8
+	body := makeDeviceSignedBytes(accountKey, lists.names[:lists.count], parts, buffer[:]) or_return
+	signed.signature = signBytes(devicePrivateKey, body) or_return
+	signed.tag = deviceTag(DevicePublicKeyBytes(deviceKey))
+	signed.lists = lists
+	return signed, true
+}
+
+// Checks a signature that names its device by tag against what the reader knows of the account.
+// device is the one that signed, from BadSignature on.
+verifyDeviceSignature :: proc(
+	known: ^KnownDeviceLists,
+	tag: DeviceTag,
+	names: []DeviceListName,
+	signature: SignatureBytes,
+	parts: ..[]u8,
+) -> (
+	result: DeviceSignatureResult,
+	device: DeviceEntry,
+) {
+	if !deviceListNamesAreValid(names) {
+		return .BadFormat, {}
+	}
+	accountDevice := DevicePublicKeyBytes(known.accountKey)
+	if len(names) == 0 {
+		index, listed := deviceEntryIndex(known.devices[:], accountDevice)
+		if tag != deviceTag(accountDevice) ||
+		   (listed && known.devices[index].removedAt != 0) {
+			return .NoListAllowed, {}
+		}
+	}
+	found: bool
+	device, found = findDeviceByTag(known.accountKey, known.devices[:], tag)
+	if !found {
+		return .UnknownDevice, {}
+	}
+	if !verifyWithDeviceKey(device.deviceKey, known.accountKey, names, signature, ..parts) {
+		return .BadSignature, device
+	}
+	for name in names {
+		if !KnownDeviceLists_has(known, name) {
+			return .WaitingForLists, device
+		}
+	}
+	if device.removedAt != 0 {
+		return .RemovedDevice, device
+	}
+	return .Valid, device
+}
+
+// The signature alone, by a device key that the caller already has.
+verifyWithDeviceKey :: proc(
+	deviceKey: DevicePublicKeyBytes,
+	accountKey: IdentityPublicKeyBytes,
+	names: []DeviceListName,
+	signature: SignatureBytes,
+	parts: ..[]u8,
+) -> bool {
+	buffer: [DEVICE_SIGNED_BYTES_MAX]u8
+	body, ok := makeDeviceSignedBytes(accountKey, names, parts, buffer[:])
+	return ok && verifySignature(IdentityPublicKeyBytes(deviceKey), body, signature)
+}
+
+@(private = "file")
+makeDeviceSignedBytes :: proc(
+	accountKey: IdentityPublicKeyBytes,
+	names: []DeviceListName,
+	parts: [][]u8,
+	buffer: []u8,
+) -> (
+	body: []u8,
+	ok: bool,
+) {
+	total := DEVICE_SIGNATURE_PREFIX_MAX_BYTES
+	for part in parts {
+		total += len(part)
+	}
+	if total > len(buffer) || !deviceListNamesAreValid(names) {
+		return nil, false
+	}
+	accountKey := accountKey
+	writer := e2eeWriter(buffer)
+	e2eeWriteString(&writer, DEVICE_SIGNATURE_DOMAIN)
+	e2eeWriteBytes(&writer, accountKey[:])
+	e2eeWriteU8(&writer, u8(len(names)))
+	for name in names {
+		name := name
+		e2eeWriteBytes(&writer, name[:])
+	}
+	for part in parts {
+		e2eeWriteBytes(&writer, part)
+	}
+	return buffer[:writer.offset], true
+}
+
+// ---------------------------------------------------------------------------------------------
+// Encryption key bundle, version 3.
+
+DEVICE_KEY_BUNDLE_SIGNED_SIZE :: len(ENCRYPTION_KEY_BUNDLE_V3_DOMAIN) +
+	AUTH_IDENTITY_PUBLIC_KEY_SIZE + ENCRYPTION_PUBLIC_KEY_SIZE + 1 + KEM_PUBLIC_KEY_DIGEST_SIZE + 8
+DeviceKeyBundleSignedBytes :: [DEVICE_KEY_BUNDLE_SIGNED_SIZE]u8
+
+// One device's encryption keys. The account and the server are not fields: the reader knows them.
+DeviceKeyBundle :: struct {
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	kemAlgorithm:        KEMAlgorithm,
+	kemPublicKey:        KEMPublicKeyBytes,
+	createdAt:           u64,
+	signed:              DeviceSignature,
+}
+
+// The bytes inside the wrapper. They need no ML-KEM key, only its hash, so a client can check a
+// stored signature again from its pin.
+makeDeviceKeyBundleSignedBytes :: proc(
+	serverIdentityPublicKey: IdentityPublicKeyBytes,
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	kemAlgorithm: KEMAlgorithm,
+	kemDigest: KEMPublicKeyDigest,
+	createdAt: u64,
+) -> DeviceKeyBundleSignedBytes {
+	serverCopy := serverIdentityPublicKey
+	encryptionCopy := encryptionPublicKey
+	kemDigestCopy := kemDigest
+	signed: DeviceKeyBundleSignedBytes
+	writer := e2eeWriter(signed[:])
+	e2eeWriteString(&writer, ENCRYPTION_KEY_BUNDLE_V3_DOMAIN)
+	e2eeWriteBytes(&writer, serverCopy[:])
+	e2eeWriteBytes(&writer, encryptionCopy[:])
+	e2eeWriteU8(&writer, u8(kemAlgorithm))
+	e2eeWriteBytes(&writer, kemDigestCopy[:])
+	e2eeWriteU64(&writer, createdAt)
+	return signed
+}
+
+// Signs a device's bundle for one server. Both keys are checked first, as in
+// signEncryptionKeyBundle.
+signDeviceKeyBundle :: proc(
+	devicePrivateKey: IdentityPrivateKeyBytes,
+	accountKey: IdentityPublicKeyBytes,
+	lists: DeviceListNames,
+	serverIdentityPublicKey: IdentityPublicKeyBytes,
+	encryptionPublicKey: EncryptionPublicKeyBytes,
+	kemPublicKey: KEMPublicKeyBytes,
+	createdAt: u64,
+) -> (
+	bundle: DeviceKeyBundle,
+	err: EncryptionKeyBundleError,
+) {
+	bundle = DeviceKeyBundle {
+		encryptionPublicKey = encryptionPublicKey,
+		kemAlgorithm        = .MLKEM768,
+		kemPublicKey        = kemPublicKey,
+		createdAt           = createdAt,
+	}
+	if keyErr := checkDeviceKeyBundleKeys(&bundle); keyErr != .None {
+		return {}, keyErr
+	}
+	body := makeDeviceKeyBundleSignedBytes(
+		serverIdentityPublicKey,
+		encryptionPublicKey,
+		.MLKEM768,
+		kemPublicKeyDigest(kemPublicKey),
+		createdAt,
+	)
+	signed, ok := signWithDevice(devicePrivateKey, accountKey, lists, body[:])
+	if !ok {
+		return {}, .SigningFailed
+	}
+	bundle.signed = signed
+	return bundle, .None
+}
+
+// Checks the keys and then the signature. Without an error of the keys, result says what the
+// signature is worth: only a Valid one may be sealed to, and after a removal only if
+// KnownDeviceLists_coverRemovals holds for the lists it names.
+checkDeviceKeyBundle :: proc(
+	bundle: ^DeviceKeyBundle,
+	serverIdentityPublicKey: IdentityPublicKeyBytes,
+	known: ^KnownDeviceLists,
+) -> (
+	result: DeviceSignatureResult,
+	device: DeviceEntry,
+	err: EncryptionKeyBundleError,
+) {
+	checkDeviceKeyBundleKeys(bundle) or_return
+	lists := &bundle.signed.lists
+	if lists.count < 0 || lists.count > DEVICE_LISTS_NAMED_MAX {
+		return .BadFormat, {}, .BadSignature
+	}
+	body := makeDeviceKeyBundleSignedBytes(
+		serverIdentityPublicKey,
+		bundle.encryptionPublicKey,
+		bundle.kemAlgorithm,
+		kemPublicKeyDigest(bundle.kemPublicKey),
+		bundle.createdAt,
+	)
+	result, device = verifyDeviceSignature(
+		known,
+		bundle.signed.tag,
+		lists.names[:lists.count],
+		bundle.signed.signature,
+		body[:],
+	)
+	#partial switch result {
+	case .BadFormat, .NoListAllowed, .BadSignature:
+		return result, device, .BadSignature
+	}
+	return result, device, .None
+}
+
+@(private = "file")
+checkDeviceKeyBundleKeys :: proc(bundle: ^DeviceKeyBundle) -> EncryptionKeyBundleError {
+	if !encryptionPublicKeyIsValid(bundle.encryptionPublicKey) {
+		return .BadEncryptionKey
+	}
+	if bundle.kemAlgorithm != .MLKEM768 {
+		return .UnsupportedKEMAlgorithm
+	}
+	if !kemPublicKeyIsValid(bundle.kemAlgorithm, bundle.kemPublicKey) {
+		return .BadKEMPublicKey
+	}
+	return .None
+}
+
+// ---------------------------------------------------------------------------------------------
+// Encryption key digest, version 2.
+
+// One device's bundle in the account's digest: encryptionKeyBundleDigest with the device's key in
+// the place of the identity key.
+DeviceBundleDigest :: struct {
+	deviceKey: DevicePublicKeyBytes,
+	digest:    EncryptionKeyBundleDigest,
+}
+
+// The digest of everything a client keeps of an account: its merged devices and the bundles of
+// those that count. bundles may be in any order and may hold others, which are left out.
+accountKeyDigest :: proc(
+	accountKey: IdentityPublicKeyBytes,
+	devices: []DeviceEntry,
+	bundles: []DeviceBundleDigest,
+) -> EncryptionKeyBundleDigest {
+	assert(len(devices) <= DEVICES_EVER_MAX, "more devices than an account can have")
+	accountKey := accountKey
+	input: [len(ENCRYPTION_KEY_DIGEST_V2_DOMAIN) +
+	AUTH_IDENTITY_PUBLIC_KEY_SIZE +
+	2 +
+	DEVICES_EVER_MAX * DEVICE_ENTRY_SIZE +
+	1 +
+	DEVICES_ACTIVE_MAX * size_of(EncryptionKeyBundleDigest)]u8
+	writer := e2eeWriter(input[:])
+	e2eeWriteString(&writer, ENCRYPTION_KEY_DIGEST_V2_DOMAIN)
+	e2eeWriteBytes(&writer, accountKey[:])
+	e2eeWriteU16(&writer, u16(len(devices)))
+	for device in devices {
+		writeDeviceEntry(&writer, device)
+	}
+	countOffset := writer.offset
+	e2eeWriteU8(&writer, 0)
+	activeBuffer: [DEVICES_ACTIVE_MAX]DeviceEntry
+	for device in activeDevices(accountKey, devices, &activeBuffer) {
+		for bundle in bundles {
+			if bundle.deviceKey == device.deviceKey {
+				digest := bundle.digest
+				e2eeWriteBytes(&writer, digest[:])
+				input[countOffset] += 1
+				break
+			}
+		}
+	}
+	digest: EncryptionKeyBundleDigest
+	crypto_hash.hash_bytes_to_buffer(.SHA256, input[:writer.offset], digest[:])
+	return digest
+}
+
+// ---------------------------------------------------------------------------------------------
+// The additional data of key envelopes, version 2.
+
+ROOM_KEY_V2_AAD_SIZE :: ROOM_KEY_AAD_SIZE + ROOM_LOG_HASH_SIZE
+ROOM_KEY_FORWARD_V2_AAD_SIZE :: ROOM_KEY_FORWARD_AAD_SIZE + ROOM_LOG_HASH_SIZE
+VOICE_KEY_V2_AAD_SIZE :: VOICE_KEY_AAD_SIZE + ROOM_LOG_HASH_SIZE
+RoomKeyV2AAD :: [ROOM_KEY_V2_AAD_SIZE]u8
+RoomKeyForwardV2AAD :: [ROOM_KEY_FORWARD_V2_AAD_SIZE]u8
+VoiceKeyV2AAD :: [VOICE_KEY_V2_AAD_SIZE]u8
+
+#assert(ROOM_KEY_FORWARD_V2_AAD_SIZE <= E2EE_AAD_MAX_BYTES)
+
+makeRoomKeyV2AAD :: proc(fields: RoomKeyAADFields, logHash: RoomLogHash) -> RoomKeyV2AAD {
+	aad: RoomKeyV2AAD
+	version1 := makeRoomKeyAAD(fields)
+	appendLogHash(version1[len(ROOM_KEY_AAD_DOMAIN):], ROOM_KEY_V2_AAD_DOMAIN, logHash, aad[:])
+	return aad
+}
+
+makeRoomKeyForwardV2AAD :: proc(
+	fields: RoomKeyForwardAADFields,
+	logHash: RoomLogHash,
+) -> RoomKeyForwardV2AAD {
+	aad: RoomKeyForwardV2AAD
+	version1 := makeRoomKeyForwardAAD(fields)
+	appendLogHash(
+		version1[len(ROOM_KEY_FORWARD_AAD_DOMAIN):],
+		ROOM_KEY_FORWARD_V2_AAD_DOMAIN,
+		logHash,
+		aad[:],
+	)
+	return aad
+}
+
+makeVoiceKeyV2AAD :: proc(fields: VoiceKeyAADFields, logHash: RoomLogHash) -> VoiceKeyV2AAD {
+	aad: VoiceKeyV2AAD
+	version1 := makeVoiceKeyAAD(fields)
+	appendLogHash(version1[len(VOICE_KEY_AAD_DOMAIN):], VOICE_KEY_V2_AAD_DOMAIN, logHash, aad[:])
+	return aad
+}
+
+// domain || the fields of version 1 || logHash.
+@(private = "file")
+appendLogHash :: proc(fields: []u8, domain: string, logHash: RoomLogHash, aad: []u8) {
+	logHash := logHash
+	writer := e2eeWriter(aad)
+	e2eeWriteString(&writer, domain)
+	e2eeWriteBytes(&writer, fields)
+	e2eeWriteBytes(&writer, logHash[:])
+	assert(writer.offset == len(aad), "key envelope AAD size mismatch")
+}
