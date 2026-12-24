@@ -688,6 +688,14 @@ MessageReports_follows :: proc(reports: ^MessageReports, closed: bool) -> bool {
 		fetch.unanswered > fetch.outdated 	)
 }
 
+// Whether the page shows this list now.
+@(private = "file")
+State_messageReportsOnScreen :: proc(state: ^State, serverID: int, closed: bool) -> bool {
+	settings := state.serverSettings
+	reports := State_messageReports(state, serverID)
+	return settings.open && settings.serverID == serverID && reports.page.showClosed == closed
+}
+
 // Lets both lists go, with every request for them. One already on its way still gets its answer,
 // which State_messageReportsReceived then does not take in.
 @(private = "file")
@@ -784,11 +792,13 @@ State_messageReportsSync :: proc(state: ^State, serverID: int) {
 	}
 	// The page draws what is held, so with it on screen the list it shows is asked for again,
 	// also after a reconnect or for somebody who began to handle reports while looking.
-	settings := state.serverSettings
-	onScreen := settings.open && settings.serverID == serverID
 	showClosed := reports.page.showClosed
-	openWanted := MessageReports_follows(reports, false) || (onScreen && !showClosed)
-	closedWanted := MessageReports_follows(reports, true) || (onScreen && showClosed)
+	openWanted :=
+		MessageReports_follows(reports, false) ||
+		State_messageReportsOnScreen(state, serverID, false)
+	closedWanted :=
+		MessageReports_follows(reports, true) ||
+		State_messageReportsOnScreen(state, serverID, true)
 	MessageReports_letGo(reports)
 	if scope != reports.scope {
 		// Only while somebody's rank is all that changed does a note being written stay with its
@@ -1005,8 +1015,17 @@ State_messageReportsReceived :: proc(
 	if reports == nil {
 		return
 	}
+	list := &reports.lists[messageReportListIndex(page.closed)]
 	fetch := &reports.fetches[page.countOnly ? .Count : messageReportFetchKind(page.closed)]
-	outdated := fetch.outdated > 0
+	// Without a request left, the refusal that ended the wait was of something else (refusals do
+	// not say of what), and which requests were outdated is forgotten. So a list that is not held
+	// takes nothing from such an answer when nobody looks at it, or when it is about to be asked
+	// for again.
+	unasked := fetch.unanswered == 0 && !list.loaded
+	outdated :=
+		fetch.outdated > 0 ||
+		(unasked &&
+				(fetch.wanted || !State_messageReportsOnScreen(state, serverID, page.closed)))
 	fetch.outdated = max(fetch.outdated - 1, 0)
 	fetch.unanswered = max(fetch.unanswered - 1, 0)
 	fetch.asked &&= fetch.unanswered > 0
@@ -1024,7 +1043,6 @@ State_messageReportsReceived :: proc(
 	if page.countOnly || outdated {
 		return
 	}
-	list := &reports.lists[messageReportListIndex(page.closed)]
 	MessageReportList_setError(list, "")
 
 	high := page.beforeId == 0 ? max(int) : page.beforeId

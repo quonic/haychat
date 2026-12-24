@@ -249,6 +249,7 @@ SQL_TESTS+=,server.testBannedActorsAgainstPostgreSQL
 SQL_TESTS+=,server.testBannedTargetsKeepTheirRolesAgainstPostgreSQL
 SQL_TESTS+=,server.testAdminKeyClaimIsLoggedAgainstPostgreSQL
 SQL_TESTS+=,server.testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL
+SQL_TESTS+=,server.testRefusedStatementsDoNotShowTheRowAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

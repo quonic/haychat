@@ -125,7 +125,8 @@ messageReportTestEntry :: proc(
 	return entry
 }
 
-// ServerMessageReports to state. Takes the entries.
+// ServerMessageReports to state, as the answer to a request unless unasked: one that comes after
+// a refusal of something else ended the wait for it. Takes the entries.
 messageReportTestPage :: proc(
 	state: ^State,
 	serverID: int,
@@ -135,7 +136,12 @@ messageReportTestPage :: proc(
 	hasMore := false,
 	openCount := 0,
 	countOnly := false,
+	unasked := false,
 ) {
+	if reports := State_messageReports(state, serverID); reports != nil && !unasked {
+		fetch := &reports.fetches[countOnly ? .Count : messageReportFetchKind(closed)]
+		fetch.unanswered = max(fetch.unanswered, 1)
+	}
 	event := ClientTransportRuntimeEvent {
 		kind = .MessageReportsReceived,
 		serverID = serverID,
@@ -1237,6 +1243,128 @@ testMessageReportsIgnoreOutdatedAnswers :: proc(t: ^testing.T) {
 		messageReportTestLast(.ClientListMessageReports).list == {countOnly = true},
 		"expected the count asked for once the page closed",
 	)
+}
+
+// A refusal does not say of what it is. One of something else ends the wait for a list whose
+// answer still comes, and that answer brings its rows only to a list somebody looks at and that
+// is not asked for again.
+@(test)
+testMessageReportsLateAnswerAfterAnotherRefusal :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestHoldChanges(t)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	OTHER_REFUSAL :: "Message not found"
+	state := messageReportTestState(false, common.ROOM_PERMISSIONS_DEFAULT + {.ManageMessages})
+	defer State_deinit(&state)
+	reports := State_messageReports(&state, server)
+
+	// The page closed before the refusal.
+	_ = State_requestMessageReports(&state, server, false)
+	State_messageReportsDrop(&state, server)
+	State_transportProtocolError(&state, server, OTHER_REFUSAL)
+	messageReportTestPage(
+		&state,
+		server,
+		messageReportTestSimple(6),
+		openCount = 4,
+		unasked = true,
+	)
+	assert(
+		messageReportTestIDs(&state) == "" && !reports.lists[0].loaded && reports.openCount == 4,
+		fmt.tprintf("expected the count alone after the page closed, got %v", reports^),
+	)
+	messageReportTestLater(&state, E2EE_RETRY_DELAYS_MS[0] * 2)
+	messageReportTestPage(&state, server, openCount = 4, countOnly = true)
+	sent := len(messageReportTestSends)
+	messageReportTestChanged(&state, 7, false)
+	messageReportTestLater(&state)
+	assert(
+		reports.openCount == 5 && len(messageReportTestSends) == sent,
+		"expected no list asked for while nobody looks",
+	)
+
+	// The page is open, and a rank changed before the refusal: the rows are from before.
+	assert(State_openServerSettings(&state, server), "expected Server settings to open")
+	messageReportTestLater(&state)
+	messageReportTestPage(&state, server, messageReportTestSimple(7), openCount = 1)
+	messageReportTestLater(&state)
+	_ = State_requestMessageReports(&state, server, false)
+	messageReportTestUser(&state, MESSAGE_REPORT_TEST_PEER, 3)
+	State_transportProtocolError(&state, server, OTHER_REFUSAL)
+	messageReportTestPage(
+		&state,
+		server,
+		messageReportTestSimple(7),
+		openCount = 1,
+		unasked = true,
+	)
+	messageReportTestExpect(messageReportTestIDs(&state), "", "rows from before a rank changed")
+	messageReportTestLater(&state, E2EE_RETRY_DELAYS_MS[0] * 2)
+	assert(
+		messageReportTestLast(.ClientListMessageReports).list == {} &&
+		!reports.fetches[.Open].wanted,
+		"expected the list asked for again",
+	)
+	messageReportTestPage(&state, server, messageReportTestSimple(6), openCount = 1)
+	messageReportTestExpect(messageReportTestIDs(&state), "6", "the answer after it")
+
+	// The closed list was picked by the user, who is told of a refusal and asks for nothing more:
+	// its rows are welcome all the same.
+	reports.page.showClosed = true
+	_ = State_requestMessageReports(&state, server, true)
+	State_transportProtocolError(&state, server, OTHER_REFUSAL)
+	closed := messageReportTestSimple(4)
+	delete(closed.closedAt)
+	closed.closedAt = strings.clone("2026-12-23 12:00:00+00")
+	messageReportTestPage(&state, server, closed, closed = true, openCount = 1, unasked = true)
+	messageReportTestExpect(messageReportTestIDs(&state, true), "4", "the list on screen")
+	assert(
+		buildMessageReportsView(&state, server).error == "",
+		"expected no error beside what arrived",
+	)
+}
+
+// A report is closed while the closed list is on its way: that answer may be from before, so the
+// list is asked for once more instead of adding the report to a list that is not there.
+@(test)
+testMessageReportClosedWhileTheClosedListIsOnItsWay :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	messageReportTestBegin(t, MESSAGE_REPORT_TEST_SERVER)
+	server := MESSAGE_REPORT_TEST_SERVER
+	state := messageReportTestState(true)
+	defer State_deinit(&state)
+	reports := State_messageReports(&state, server)
+	messageReportTestPage(&state, server, openCount = 1, countOnly = true)
+	messageReportTestPage(&state, server, messageReportTestSimple(7), openCount = 1)
+	messageReportTestLater(&state)
+	_ = State_requestMessageReports(&state, server, true)
+	sent := len(messageReportTestSends)
+	messageReportTestChanged(&state, 7, true, MESSAGE_REPORT_TEST_OTHER, "done")
+	assert(
+		messageReportTestIDs(&state) == "" &&
+		messageReportTestIDs(&state, true) == "" &&
+		!reports.lists[1].loaded &&
+		reports.fetches[.Closed].wanted &&
+		len(messageReportTestSends) == sent,
+		fmt.tprintf("expected the closed list to wait for its answer, got %v", reports^),
+	)
+	closedEntry :: proc(reportID: int) -> common.MessageReportEntry {
+		entry := messageReportTestSimple(reportID)
+		delete(entry.closedAt)
+		entry.closedAt = strings.clone("2026-12-23 12:00:00+00")
+		return entry
+	}
+	// From before the close.
+	messageReportTestPage(&state, server, closedEntry(4), closed = true)
+	messageReportTestLater(&state)
+	assert(
+		len(messageReportTestSends) == sent + 1 &&
+		messageReportTestLast(.ClientListMessageReports).list == {closed = true},
+		"expected the closed list asked for once more",
+	)
+	messageReportTestPage(&state, server, closedEntry(7), closedEntry(4), closed = true)
+	messageReportTestExpect(messageReportTestIDs(&state, true), "7 4", "the closed list")
 }
 
 // The session ends: what was held goes with it, since nobody knows what this account may read

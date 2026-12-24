@@ -1,17 +1,19 @@
 package server
 
+import "../common"
 import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
 import "pg"
 
-// What the server says of a statement PostgreSQL refused (databaseResultErrorText), against a
-// migrated schema of its own (HAYCHAT_DATABASE_SQL_TEST=1). That text reaches the client that asked
-// and the log, and PostgreSQL's detail holds the refused row.
+// What the server says of a statement PostgreSQL refused, against a migrated schema of its own
+// (HAYCHAT_DATABASE_SQL_TEST=1): the log gets databaseResultErrorText, which must not hold the
+// refused row that PostgreSQL's detail shows, and the client a sentence without a word of
+// PostgreSQL's, whichever way the failure was noticed.
 
 @(test)
-testRefusedStatementsDoNotShowTheRow :: proc(t: ^testing.T) {
+testRefusedStatementsDoNotShowTheRowAgainstPostgreSQL :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
 		return
@@ -101,20 +103,44 @@ testRefusedStatementsDoNotShowTheRow :: proc(t: ^testing.T) {
 			strings.contains(whole, c.secret),
 			fmt.tprintf("%s: expected PostgreSQL to show the row, got %s", c.what, whole),
 		)
-		response := databaseResultError(&result)
-		defer IPC__database_query_response_deinit(response)
+		text := databaseResultErrorText(result)
+		defer delete(text)
 		for part in c.expected {
 			assert(
-				strings.contains(response.message, part),
-				fmt.tprintf("%s: expected %q in %q", c.what, part, response.message),
+				strings.contains(text, part),
+				fmt.tprintf("%s: expected %q in %q", c.what, part, text),
 			)
 		}
 		assert(
-			(c.secret == "" || !strings.contains(response.message, c.secret)) &&
-			!strings.contains(response.message, "DETAIL") &&
-			!strings.contains(response.message, "\n"),
-			fmt.tprintf("%s: expected no row in %q", c.what, response.message),
+			(c.secret == "" || !strings.contains(text, c.secret)) &&
+			!strings.contains(text, "DETAIL") &&
+			!strings.contains(text, "\n"),
+			fmt.tprintf("%s: expected no row in %q", c.what, text),
 		)
+		// The steps of a transaction ask the connection, which stands.
+		for response in ([]common.DatabaseQueryResponse {
+				databaseResultError(&result),
+				databaseConnectionError(conn),
+			}) {
+			assert(
+				!response.success && response.message == DATABASE_STATEMENT_FAILED_MESSAGE,
+				fmt.tprintf("%s: expected nothing of PostgreSQL's in %v", c.what, response),
+			)
+			IPC__database_query_response_deinit(response)
+		}
 		databaseDefaultRoomTestExec(conn, "roll back", "ROLLBACK TO SAVEPOINT refused")
 	}
+
+	// The schema's own functions refuse with a sentence for whoever asked, and with nothing else.
+	result := pg.exec(
+		conn,
+		"DO $$ BEGIN RAISE EXCEPTION 'There is no room for it' USING DETAIL = 'marmalade'; END $$",
+	)
+	defer pg.clear(result)
+	response := databaseResultError(&result)
+	defer IPC__database_query_response_deinit(response)
+	assert(
+		!response.success && response.message == "There is no room for it",
+		fmt.tprintf("expected the sentence alone, got %v", response),
+	)
 }
