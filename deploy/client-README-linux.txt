@@ -57,9 +57,9 @@ client captures a monitor itself with libX11 and libXext.
   Ubuntu 25.04+ / Debian 13+:     sudo apt install libvpx9 libyuv0
   Arch Linux:                     sudo pacman -S libvpx libyuv
 
-Optional: libwebp (libwebp.so.7) reads WebP pictures, for a later version that shows pictures in
-the chat. haychat-picture-decoder, which is in this folder, reads each picture in a process of
-its own that can reach neither your files nor the network: keep it next to haychat-client.
+Optional: libwebp (libwebp.so.7) shows WebP pictures in the chat. haychat-picture-decoder, which
+is in this folder, reads each picture in a process of its own that can reach neither your files nor
+the network: keep it next to haychat-client. Without it pictures are ordinary files to save.
 
   Fedora 44:                      sudo dnf install libwebp
   Ubuntu 25.04+ / Debian 13+:     sudo apt install libwebp7

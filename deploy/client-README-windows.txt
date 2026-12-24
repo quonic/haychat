@@ -19,8 +19,9 @@ Run it
    raw signal, without Windows' own processing, so a laptop's built-in microphones can sound
    quieter: raise Input gain if they do. haychat-video.dll is the video codec for camera
    video and screen sharing in voice rooms; without it chat and voice work without video.
-   haychat-picture-decoder.exe, for a later version that shows pictures in the chat, reads each
-   picture in a process of its own that can reach neither your files nor the network.
+   haychat-picture-decoder.exe shows the pictures in the chat: it reads each one in a process of
+   its own that can reach neither your files nor the network. Without it, and on Windows 10 and 11
+   before version 22H2, pictures are ordinary files to save.
 2. Double-click haychat-client.exe. Windows SmartScreen may warn that the app is from an
    unknown publisher, because test builds are not signed: choose "More info", then
    "Run anyway".

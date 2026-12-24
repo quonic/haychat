@@ -683,6 +683,13 @@ decoder. Each part of the lock-down is left out once, and the check must notice 
 rules, and what the decoder does itself. An older Windows is played by a question that asks for the
 old numbers only. CI has no Windows: there `./check.sh` only checks that these tests compile.
 
+**The window** (I5) needed nothing of its own on Windows. In the virtual machine it passed the
+script of `dev/ui-pictures-smoke.sh`. By hand, in an encrypted room: PNG with 16 bits, JPEG turned
+and in CMYK, WebP with and without loss, a damaged file and photos of 12 megapixels; **Show
+picture**, the menu and **Save…** with the mouse and the keyboard, the saved files the same byte for
+byte; a display scale of 150 %; and file cards without the decoder. No window but HayChat's appears
+while decoders run.
+
 ### When it cannot be locked down (P4)
 
 Then there are no pictures: the file card stays as it is today and Settings says why. **This is
