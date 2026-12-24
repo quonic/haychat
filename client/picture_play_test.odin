@@ -843,6 +843,36 @@ testGIFsWhoseDecoderFails :: proc(t: ^testing.T) {
 		playTestExpectMotion(&test, 1, again ? .Stands : .None)
 	}
 
+	// One picture with one thing wrong, which the host should have refused.
+	for wrong in 0 ..< 5 {
+		test: PlayTest
+		PlayTest_init(&test, {1}, 40, 30)
+		defer ShowTest_destroy(&test.show)
+		playTestView(&test, {1})
+		load := playTestLoad(&test, 1)
+		result := picturehost.Result {
+			id      = load.player.id,
+			outcome = .Shown,
+			width   = load.surface.width,
+			height  = load.surface.height,
+			delayMS = picture.ANIMATION_BEAT_MS,
+		}
+		bytes := result.width * result.height * 4
+		switch wrong {
+		case 1:
+			result.delayMS -= 1
+		case 2:
+			result.width -= 1
+		case 3:
+			result.height += 1
+		case 4:
+			bytes -= 4
+		}
+		result.pixels = make([]u8, bytes)
+		_ = playTestAnswer(&test, result)
+		testing.expectf(t, (load.player != nil) == (wrong == 0), "wrong: %d", wrong)
+	}
+
 	test: PlayTest
 	PlayTest_init(&test, {1})
 	defer ShowTest_destroy(&test.show)
