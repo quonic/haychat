@@ -100,6 +100,9 @@ ClientTransferEvent :: struct {
 	key:       common.AttachmentFileKey,
 	// An upload: what was left out of a photo. path has it still, and fileSize is without it.
 	detailsRemoved: picture.Details,
+	// An upload: a picture's size as shown, which its message states (protocol 52), or 0 and 0.
+	width:     u16,
+	height:    u16,
 	// #142: of a download into memory, whose Done brings the file (owned, and wiped by
 	// ClientTransferEvent_deinit unless it was taken).
 	toMemory:  bool,
@@ -272,6 +275,8 @@ ClientTransfer :: struct {
 	photoSize:      u64,
 	photoModified:  time.Time,
 	detailsRemoved: picture.Details,
+	width:          u16, // an upload of a picture: its size as shown
+	height:         u16,
 }
 
 @(private = "file")
@@ -947,6 +952,20 @@ clientTransferReadFile :: proc(transfer: ^ClientTransfer, buffer: []u8, offset: 
 	return readOK ? "" : "cannot read the file"
 }
 
+// Reads from an upload's file, as it is sent, how large the picture in it is shown. A file that is
+// none, or whose header does not say, has no size and is sent all the same.
+@(private = "file")
+clientTransferReadPictureSize :: proc(transfer: ^ClientTransfer) {
+	readAt :: proc(data: rawptr, buffer: []u8, offset: u64) -> bool {
+		return len(clientTransferReadFile(cast(^ClientTransfer)data, buffer, offset)) == 0
+	}
+	width, height, ok := picture.shownSizeFrom({transfer.fileSize, transfer, readAt})
+	if ok && common.attachmentPictureSizeIsValid(width, height) {
+		transfer.width = u16(width)
+		transfer.height = u16(height)
+	}
+}
+
 @(private = "file")
 clientTransferClose :: proc(transfer: ^ClientTransfer, discardPart := false) {
 	if transfer.file != nil {
@@ -985,6 +1004,8 @@ clientTransferEmit :: proc(
 		encrypted = transfer.encrypted || transfer.expect.encrypted,
 		fileSize  = transfer.fileSize,
 		detailsRemoved = transfer.detailsRemoved,
+		width     = transfer.width,
+		height    = transfer.height,
 		toMemory = transfer.toMemory,
 		removed = transfer.removed,
 	}
@@ -1408,6 +1429,8 @@ clientTransferHandleCommand :: proc(worker: ^ClientTransferWorker, command: Clie
 			clientTransferFail(worker, transfer, refusal)
 			return
 		}
+		// Only of a file that goes: a header may be as long as its file.
+		clientTransferReadPictureSize(transfer)
 		transfer.requestId = worker.nextRequestID
 		worker.nextRequestID += 1
 		generation, sent := clientTransferSendControl(

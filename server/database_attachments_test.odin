@@ -155,7 +155,8 @@ testDatabaseParsesAttachmentRemovalKinds :: proc(t: ^testing.T) {
 	_ = t
 	blob := "00112233445566778899aabbccddeeff"
 	text := fmt.tprintf(
-		"%s:5::::false:0,%s:6::::true:3,%s:7::::true:0,%s:8::::true:5,%s:9::::true",
+		"%s:5::::false:0:0:0,%s:6::::true:3:0:0,%s:7::::true:0:0:0,%s:8::::true:5:0:0," +
+		"%s:9::::true",
 		blob,
 		blob,
 		blob,
@@ -2311,4 +2312,300 @@ testAttachmentMissingFileMarkAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"expected an unknown blob not found",
 	)
 	assert(attachmentSQLTestLogCount(conn) == "3", "expected three log rows in all")
+}
+
+// ── A picture's size (protocol 52, #142) ─────────────────────────────────────────────────────
+
+// The size a message states for a picture is stored when the message is, comes back everywhere the
+// message is read, and stays on the file's tombstone, however the file went: without it the
+// message's v3 signature would no longer verify. A sealed message's file has none.
+@(test)
+testPictureSizeStaysSignedAgainstPostgreSQL :: proc(t: ^testing.T) {
+	_ = t
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "picture_size")
+	_, serverKey, serverKeyOK := common.generateIdentityKeyPair()
+	privateKey, publicKey, keyOK := common.generateIdentityKeyPair()
+	assert(serverKeyOK && keyOK, "expected the test's keys")
+	alice := databaseAdminTestUser(conn, "ps-alice")
+	bob := databaseAdminTestUser(conn, "ps-bob")
+	admin := databaseAdminTestUser(conn, "ps-admin")
+	databaseAdminTestGrant(conn, admin)
+	publicKeyHex := common.encodeBytesToHex(publicKey[:])
+	defer delete(publicKeyHex)
+	databaseDefaultRoomTestExec(
+		conn,
+		"give alice her key",
+		fmt.tprintf(
+			"UPDATE users SET public_key = decode('%s', 'hex') WHERE id = %d",
+			publicKeyHex,
+			alice,
+		),
+	)
+	room := attachmentSQLTestRoom(conn, "ps-room")
+	attachmentSQLTestJoin(conn, room, alice)
+	attachmentSQLTestJoin(conn, room, bob)
+
+	// A file without a size beside a picture with one, in a signed message.
+	fields := common.PlaintextRoomMessageFields {
+		serverIdentityPublicKey = serverKey,
+		roomID                  = room,
+		senderUserID            = alice,
+	}
+	Sent :: struct {
+		id:      int,
+		message: common.ClientMessageID,
+		sent:    common.SignatureBytes,
+		photo:   common.AttachmentBlobID,
+	}
+	post :: proc(
+		conn: pg.Conn,
+		fields: common.PlaintextRoomMessageFields,
+		privateKey: common.IdentityPrivateKeyBytes,
+	) -> Sent {
+		fields := fields
+		fields.clientMessageID = databaseTestClientMessageID()
+		sender := fields.senderUserID
+		note, noteSHA := attachmentSQLTestReady(conn, sender, 10, roomID = fields.roomID)
+		photo, photoSHA := attachmentSQLTestReady(conn, sender, 20, roomID = fields.roomID)
+		refs := [2]common.AttachmentRef {
+			attachmentSQLTestRef(note, 10, noteSHA),
+			attachmentSQLTestRef(photo, 20, photoSHA, "photo.jpg"),
+		}
+		refs[1].width = 3024
+		refs[1].height = 65_535
+		signature, ok := common.signPlaintextRoomMessage(fields, "look", privateKey, refs[:])
+		assert(ok, "expected the message signed")
+		request := common.DatabasePostRoomChatMessageRequest {
+			roomId          = fields.roomID,
+			senderId        = sender,
+			content         = strings.clone("look"),
+			clientMessageId = fields.clientMessageID,
+			signature       = signature,
+			attachments     = common.AttachmentRefs_clone(refs[:]),
+		}
+		defer IPC__database_query_request_deinit(request)
+		response := databaseExecuteRequest(conn, request)
+		defer IPC__database_query_response_deinit(response)
+		result, resultOK := response.result.(common.DatabasePostRoomChatMessageResult)
+		assert(response.success && resultOK, response.message)
+		assert(result.storedMessage.id > 0, fmt.tprintf("expected it stored, got %v", result))
+		return {result.storedMessage.id, fields.clientMessageID, signature, photo}
+	}
+	post(conn, fields, privateKey) // nothing happens to this one
+	byAdmin := post(conn, fields, privateKey)
+	byHelper := post(conn, fields, privateKey)
+	missing := post(conn, fields, privateKey)
+	deleted := post(conn, fields, privateKey)
+	reported := post(conn, fields, privateKey)
+
+	// Every message of the room, checked as bob's client does; how many photos are removed.
+	verify :: proc(
+		conn: pg.Conn,
+		fields: common.PlaintextRoomMessageFields,
+		publicKey: common.IdentityPublicKeyBytes,
+		reader: int,
+	) -> (
+		verified, removed: int,
+	) {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseRoomHistoryRequest{roomId = fields.roomID, userId = reader, limit = 50},
+		)
+		defer IPC__database_query_response_deinit(response)
+		history, ok := response.result.(common.DatabaseRoomHistoryResult)
+		assert(response.success && ok, response.message)
+		for message in history.messages {
+			fields := fields
+			fields.clientMessageID = message.clientMessageId
+			if message.deleted {
+				continue
+			}
+			assert(
+				common.verifyPlaintextRoomMessage(
+					fields,
+					message.content,
+					publicKey,
+					message.signature,
+					message.attachments[:],
+				),
+				fmt.tprintf("expected message %d to verify: %v", message.id, message.attachments),
+			)
+			verified += 1
+			removed += message.attachments[1].removed ? 1 : 0
+		}
+		return
+	}
+	verified, removed := verify(conn, fields, publicKey, bob)
+	assert(
+		verified == 6 && removed == 0,
+		fmt.tprintf("expected six messages with their photos, got %d and %d", verified, removed),
+	)
+	assert(attachmentSQLTestRemove(conn, admin, byAdmin.photo).outcome == .Applied, "admin")
+	assert(attachmentSQLTestRunHelper(conn, byHelper.photo, "") == "", "the SQL helper")
+	assert(attachmentSQLTestMarkMissing(conn, missing.photo).outcome == .Applied, "missing")
+	verified, removed = verify(conn, fields, publicKey, bob)
+	assert(
+		verified == 6 && removed == 3,
+		fmt.tprintf("expected three photos removed, got %d and %d", verified, removed),
+	)
+
+	// Reports, of a message that is there and of one its author deleted: the first takes the
+	// signature the server stores, the second is refused unless the reporter's verifies over the
+	// files as the tombstones have them. An admin's client then checks both again.
+	change := databaseExecuteRequest(
+		conn,
+		common.DatabaseMessageChangeRequest {
+			action = .DeleteRoom,
+			actorUserId = alice,
+			roomId = room,
+			messageId = deleted.id,
+			originalClientMessageId = deleted.message,
+			signature = DATABASE_TEST_SIGNATURE,
+		},
+	)
+	assert(change.success, change.message)
+	IPC__database_query_response_deinit(change)
+	verified, _ = verify(conn, fields, publicKey, bob)
+	assert(verified == 5, "expected the deleted message to be a tombstone")
+	for message in ([]Sent{reported, byAdmin, deleted}) {
+		response := databaseExecuteRequest(
+			conn,
+			common.DatabaseReportMessageRequest {
+				reporterId = bob,
+				kind = .Room,
+				conversationId = room,
+				messageId = message.id,
+				originalClientMessageId = message.message,
+				clientMessageId = message.message,
+				content = "look",
+				signature = message.sent,
+				serverIdentityPublicKey = serverKey,
+			},
+		)
+		filed, ok := response.result.(common.DatabaseReportMessageResult)
+		assert(
+			response.success && ok && filed.status == .Filed,
+			fmt.tprintf("expected message %d reported, got %v", message.id, response),
+		)
+		IPC__database_query_response_deinit(response)
+	}
+	response := databaseExecuteRequest(
+		conn,
+		common.DatabaseListMessageReportsRequest{actorUserId = admin},
+	)
+	defer IPC__database_query_response_deinit(response)
+	listed, listedOK := response.result.(common.DatabaseListMessageReportsResult)
+	assert(
+		response.success && listedOK && len(listed.entries) == 3,
+		fmt.tprintf("expected three reports, got %v", response),
+	)
+	for entry in listed.entries {
+		finding := common.checkMessageReport(entry, serverKey, publicKey)
+		defer common.MessageReportFinding_deinit(&finding)
+		assert(
+			finding.verdict == .Verified &&
+			entry.attachments[1].width == 3024 &&
+			entry.attachments[1].height == 65_535,
+			fmt.tprintf("expected report %d to verify, got %v", entry.id, finding.verdict),
+		)
+	}
+
+	// A direct message, in its history and in the conversation list.
+	photo, photoSHA := attachmentSQLTestReady(conn, alice, 30, recipientID = bob)
+	direct := common.PlaintextDirectMessageFields {
+		serverIdentityPublicKey = serverKey,
+		senderUserID            = alice,
+		recipientUserID         = bob,
+		clientMessageID         = databaseTestClientMessageID(),
+	}
+	refs := [1]common.AttachmentRef{attachmentSQLTestRef(photo, 30, photoSHA, "photo.png")}
+	refs[0].width, refs[0].height = 1, 2
+	signature, signOK := common.signPlaintextDirectMessage(direct, "", privateKey, refs[:])
+	assert(signOK, "expected the direct message signed")
+	request := common.DatabasePostDirectMessageRequest {
+		senderId        = alice,
+		recipientId     = bob,
+		content         = strings.clone(""),
+		clientMessageId = direct.clientMessageID,
+		signature       = signature,
+		attachments     = common.AttachmentRefs_clone(refs[:]),
+	}
+	posted := databaseExecuteRequest(conn, request)
+	IPC__database_query_request_deinit(request)
+	assert(
+		posted.success &&
+		posted.result.(common.DatabasePostDirectMessageResult).outcome == .Stored,
+		fmt.tprintf("expected the direct message stored, got %v", posted),
+	)
+	IPC__database_query_response_deinit(posted)
+	assert(attachmentSQLTestRemove(conn, admin, photo).outcome == .Applied, "expected it removed")
+	history := databaseExecuteRequest(
+		conn,
+		common.DatabaseDirectHistoryRequest{userId = bob, peerUserId = alice, limit = 10},
+	)
+	defer IPC__database_query_response_deinit(history)
+	messages := history.result.(common.DatabaseDirectHistoryResult).messages
+	assert(len(messages) == 1, "expected the direct message in its history")
+	assert(
+		common.verifyPlaintextDirectMessage(
+			direct,
+			"",
+			publicKey,
+			messages[0].signature,
+			messages[0].attachments[:],
+		),
+		fmt.tprintf("expected the direct message to verify, got %v", messages[0].attachments),
+	)
+	list := databaseExecuteRequest(
+		conn,
+		common.DatabaseDirectConversationListRequest{userId = bob},
+	)
+	defer IPC__database_query_response_deinit(list)
+	conversations := list.result.(common.DatabaseDirectConversationListResult).conversations
+	assert(
+		len(conversations) == 1 &&
+		conversations[0].lastAttachments[0].width == 1 &&
+		conversations[0].lastAttachments[0].height == 2,
+		fmt.tprintf("expected the size in the conversation list, got %v", conversations),
+	)
+}
+
+// A row's sizes as DATABASE_MESSAGE_ATTACHMENTS_* writes them: read back exactly, and an entry
+// with one that cannot be is left out, so the message fails its check in the client.
+@(test)
+testDatabaseParsesPictureSizes :: proc(t: ^testing.T) {
+	_ = t
+	Case :: struct {
+		text:          string,
+		width, height: u16,
+		ok:            bool,
+	}
+	for entry in ([]Case {
+			{"0:0", 0, 0, true},
+			{"3024:4032", 3024, 4032, true},
+			{"65535:1", 65_535, 1, true},
+			{"65536:1", 0, 0, false},
+			{"640:0", 0, 0, false},
+			{"-1:480", 0, 0, false},
+			{"640:", 0, 0, false},
+			{"640", 0, 0, false},
+			{"640:480:1", 0, 0, false},
+		}) {
+		text := fmt.tprintf("abababababababababababababababab:5::::false:0:%s", entry.text)
+		refs := databaseParseAttachmentRefs(text)
+		defer common.AttachmentRefs_deinit(&refs)
+		assert(
+			len(refs) == (entry.ok ? 1 : 0),
+			fmt.tprintf("expected %q to read as %v, got %v", text, entry.ok, refs),
+		)
+		if entry.ok {
+			assert(
+				refs[0].width == entry.width && refs[0].height == entry.height,
+				fmt.tprintf("expected the size of %q, got %v", text, refs[0]),
+			)
+		}
+	}
 }

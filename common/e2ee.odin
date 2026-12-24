@@ -208,11 +208,21 @@ import "core:unicode/utf8"
 //     "name"   text        attachmentNameIsValid
 //     "type"   text        attachmentMediaTypeIsValid
 //
+//   Protocol 52 (#142): a picture may have its size as shown after them, the way
+//   attachmentPictureSizeIsValid says, and an entry without one leaves both keys out:
+//
+//     "width"  uint        1..65535
+//     "height" uint        1..65535
+//
+//   A size the rule does not allow, or half of one, reads as none and the message stays valid. A
+//   side that is no unsigned integer is malformed, like any other key's value of a wrong type:
+//   the message does not open.
+//
 //   With attachments the content may be empty (0..CHAT_MESSAGE_MAX_BYTES bytes); without them
 //   it may not. encodeSealedMessagePlaintext writes the canonical form: the map A1 or A2 with
-//   "content" first, every entry map A6 with its keys in the order above, and every head in its
-//   shortest form. Old messages have no "attachments" key and decode as before. Blob IDs are
-//   distinct within a message.
+//   "content" first, every entry map A6 (A8 with a size) with its keys in the order above, and
+//   every head in its shortest form. Old messages have no "attachments" key and decode as before.
+//   Blob IDs are distinct within a message.
 //
 //   Protocol 30 (#76 M2, docs/plan/2026-11-19-message-edit-delete.md): a sealed edit is an
 //   ordinary sealed room message or direct message envelope, whose clientMessageId is the
@@ -273,9 +283,16 @@ import "core:unicode/utf8"
 //          blobId (16) || sha256 (32) || size u64 || nameLength u16 || name
 //          || typeLength u16 || type
 //
-//   The verifier picks the label from the attachment count, so a server that adds or strips
-//   attachments makes the signature fail either way. AttachmentRef.removed and removalKind are
-//   the server's and are not signed.
+//   Protocol 52 (#142): when any of the attachments states a picture's size, the labels are
+//   "haychat-dm-plain-v3" and "haychat-room-plain-v3", and every attachment, also one without a
+//   size, ends with
+//
+//          || width u16 || height u16
+//
+//   The verifier picks the label from the attachments (none v1, no size v2, else v3), so there is
+//   one form for each message, and a server that adds, changes or strips an attachment or a size
+//   makes the signature fail. AttachmentRef.removed and removalKind are the server's and are not
+//   signed.
 //
 // Signed edits and deletes (protocol 30, #76, docs/plan/2026-11-19-message-edit-delete.md).
 //   Every one is signed by the author's identity key. original is the edited or deleted
@@ -426,6 +443,9 @@ PLAINTEXT_ROOM_MESSAGE_DOMAIN :: "haychat-room-plain-v1"
 // Protocol 27 (attachments plan D14): the same messages when they carry attachments.
 PLAINTEXT_DIRECT_MESSAGE_V2_DOMAIN :: "haychat-dm-plain-v2"
 PLAINTEXT_ROOM_MESSAGE_V2_DOMAIN :: "haychat-room-plain-v2"
+// Protocol 52 (#142): when one of them states the size of a picture.
+PLAINTEXT_DIRECT_MESSAGE_V3_DOMAIN :: "haychat-dm-plain-v3"
+PLAINTEXT_ROOM_MESSAGE_V3_DOMAIN :: "haychat-room-plain-v3"
 ROOM_KEY_AAD_DOMAIN :: "haychat-room-key-v1"
 // Its own label (E0's note): no AAD label is a prefix of another.
 ROOM_KEY_FORWARD_AAD_DOMAIN :: "haychat-room-key-forward-v1"
@@ -2849,7 +2869,8 @@ openMessageBody :: proc(
 // Encrypted direct messages (design 4.4, 4.5).
 
 // One file of a sealed message (protocol 27): what the "attachments" entries carry. size is
-// the file's size before padding; sha256 is the stored blob's. key is wiped by
+// the file's size before padding; sha256 is the stored blob's. width and height (protocol 52) are
+// a picture's size as shown, or 0 and 0, as in AttachmentRef. key is wiped by
 // SealedDirectMessagePlaintext_deinit.
 SealedAttachment :: struct {
 	blobId:    AttachmentBlobID,
@@ -2858,6 +2879,8 @@ SealedAttachment :: struct {
 	size:      u64,
 	name:      string,
 	mediaType: string,
+	width:     u16,
+	height:    u16,
 }
 
 // The opened plaintext of a sealed direct or room message. content and the attachments' names
@@ -2888,10 +2911,10 @@ SealedDirectMessagePlaintext_deinit :: proc(
 }
 
 // The canonical CBOR of one "attachments" entry at its largest: the map head (1), "blobId"
-// (7 + 17), "key" (4 + 34), "sha256" (7 + 34), "size" (5 + 9), "name" (5 + 2 + 255) and
-// "type" (5 + 2 + 100).
+// (7 + 17), "key" (4 + 34), "sha256" (7 + 34), "size" (5 + 9), "name" (5 + 2 + 255), "type"
+// (5 + 2 + 100), "width" (6 + 3) and "height" (7 + 3).
 SEALED_ATTACHMENT_ENTRY_MAX_SIZE :: 1 + 24 + 38 + 41 + 14 + (7 + ATTACHMENT_NAME_MAX_BYTES) +
-	(7 + ATTACHMENT_MEDIA_TYPE_MAX_BYTES)
+	(7 + ATTACHMENT_MEDIA_TYPE_MAX_BYTES) + 9 + 10
 
 // The canonical CBOR of a sealed message plaintext at its largest: the map head (1),
 // "content" (1 + 7) with its text head (3) and CHAT_MESSAGE_MAX_BYTES of content, and (protocol
@@ -2954,7 +2977,8 @@ encodeSealedMessagePlaintext :: proc(
 		cborWriteHead(&writer, 4, u64(len(attachments)))
 		for attachment in attachments {
 			attachment := attachment
-			e2eeWriteU8(&writer, 0xA6)
+			hasSize := attachment.width != 0
+			e2eeWriteU8(&writer, hasSize ? 0xA8 : 0xA6)
 			cborWriteText(&writer, "blobId")
 			cborWriteHead(&writer, 2, ATTACHMENT_BLOB_ID_SIZE)
 			e2eeWriteBytes(&writer, attachment.blobId[:])
@@ -2970,6 +2994,12 @@ encodeSealedMessagePlaintext :: proc(
 			cborWriteText(&writer, attachment.name)
 			cborWriteText(&writer, "type")
 			cborWriteText(&writer, attachment.mediaType)
+			if hasSize {
+				cborWriteText(&writer, "width")
+				cborWriteHead(&writer, 0, u64(attachment.width))
+				cborWriteText(&writer, "height")
+				cborWriteHead(&writer, 0, u64(attachment.height))
+			}
 		}
 	}
 	return total, writer.offset == total
@@ -3050,7 +3080,8 @@ sealedMessageFieldsAreValid :: proc(
 	for attachment, index in attachments {
 		if !attachmentBlobIDIsSet(attachment.blobId) ||
 		   !attachmentNameIsValid(attachment.name) ||
-		   !attachmentMediaTypeIsValid(attachment.mediaType) {
+		   !attachmentMediaTypeIsValid(attachment.mediaType) ||
+		   !attachmentPictureSizeIsValid(attachment.width, attachment.height) {
 			return false
 		}
 		for earlier in attachments[:index] {
@@ -3062,7 +3093,8 @@ sealedMessageFieldsAreValid :: proc(
 	return true
 }
 
-// The canonical size of one "attachments" entry: the map head, six keys, and their values.
+// The canonical size of one "attachments" entry: the map head, six keys or (with a picture's
+// size) eight, and their values.
 @(private = "file")
 sealedAttachmentEntrySize :: proc(attachment: SealedAttachment) -> int {
 	size := 1
@@ -3073,6 +3105,10 @@ sealedAttachmentEntrySize :: proc(attachment: SealedAttachment) -> int {
 	size += 1 + len("name") + cborHeadSize(u64(len(attachment.name))) + len(attachment.name)
 	size += 1 + len("type") + cborHeadSize(u64(len(attachment.mediaType)))
 	size += len(attachment.mediaType)
+	if attachment.width != 0 {
+		size += 1 + len("width") + cborHeadSize(u64(attachment.width))
+		size += 1 + len("height") + cborHeadSize(u64(attachment.height))
+	}
 	return size
 }
 
@@ -3315,8 +3351,10 @@ SealedAttachmentField :: enum {
 }
 
 // One "attachments" entry: a map with unique text keys holding exactly one each of blobId,
-// key, sha256 (byte strings of their sizes), size (an unsigned integer), name and type (text);
-// unknown keys are skipped. The strings borrow the cursor's data.
+// key, sha256 (byte strings of their sizes), size (an unsigned integer), name and type (text), and
+// at most one each of width and height (unsigned integers); unknown keys are skipped. A picture's
+// size that is not valid is left out, since the file itself is all right. The strings borrow the
+// cursor's data.
 @(private = "file")
 cborReadSealedAttachment :: proc(cursor: ^CborCursor, attachment: ^SealedAttachment) -> bool {
 	major, count, headOK := cborReadHead(cursor)
@@ -3325,6 +3363,7 @@ cborReadSealedAttachment :: proc(cursor: ^CborCursor, attachment: ^SealedAttachm
 	}
 	keys: [CBOR_PLAINTEXT_MAX_KEYS]string
 	seen: bit_set[SealedAttachmentField]
+	width, height: u64
 	for index in 0 ..< int(count) {
 		key, keyOK := cborReadString(cursor, 3)
 		if !keyOK {
@@ -3379,11 +3418,25 @@ cborReadSealedAttachment :: proc(cursor: ^CborCursor, attachment: ^SealedAttachm
 			}
 			attachment.mediaType = string(text)
 			seen += {.Type}
+		case "width", "height":
+			sideMajor, side, sideOK := cborReadHead(cursor)
+			if !sideOK || sideMajor != 0 {
+				return false
+			}
+			if keys[index] == "width" {
+				width = side
+			} else {
+				height = side
+			}
 		case:
 			if !cborSkipValue(cursor, 2) {
 				return false
 			}
 		}
+	}
+	if attachmentPictureSizeIsValid(width, height) {
+		attachment.width = u16(width)
+		attachment.height = u16(height)
 	}
 	return seen == {.BlobID, .Key, .SHA256, .Size, .Name, .Type}
 }
@@ -3627,9 +3680,9 @@ PLAINTEXT_DIRECT_MESSAGE_FIELDS_SIZE :: AUTH_IDENTITY_PUBLIC_KEY_SIZE + 8 + 8 +
 // || recipientUserId (i64) || clientMessageId (16) || content. content must be
 // 1..CHAT_MESSAGE_MAX_BYTES bytes.
 //
-// Protocol 27 (D14): with attachments the label is "haychat-dm-plain-v2" and the body is the
-// v2 body (see the top of this file); content may then be empty, and the attachments must pass
-// attachmentRefsAreValid for a plaintext message.
+// Protocol 27 (D14): with attachments the label is "haychat-dm-plain-v2", or (protocol 52) v3 when
+// one states a picture's size, and the body is that label's (see the top of this file); content
+// may then be empty, and the attachments must pass attachmentRefsAreValid for a plaintext message.
 signPlaintextDirectMessage :: proc(
 	fields: PlaintextDirectMessageFields,
 	content: string,
@@ -3641,14 +3694,14 @@ signPlaintextDirectMessage :: proc(
 ) {
 	prefix := makePlaintextDirectMessagePrefix(fields)
 	if len(attachments) > 0 {
-		body: [PLAINTEXT_V2_BODY_MAX_SIZE]u8
-		bodyLength, ok := makePlaintextV2Body(content, attachments, body[:])
+		body: [PLAINTEXT_FILES_BODY_MAX_SIZE]u8
+		bodyLength, sized, ok := makePlaintextFilesBody(content, attachments, body[:])
 		if !ok {
 			return {}, false
 		}
 		return signWithDomain(
 			senderIdentityPrivateKey,
-			PLAINTEXT_DIRECT_MESSAGE_V2_DOMAIN,
+			sized ? PLAINTEXT_DIRECT_MESSAGE_V3_DOMAIN : PLAINTEXT_DIRECT_MESSAGE_V2_DOMAIN,
 			prefix[:],
 			body[:bodyLength],
 		)
@@ -3665,7 +3718,7 @@ signPlaintextDirectMessage :: proc(
 }
 
 // True when signature is the sender's (senderIdentityPublicKey, the client's pin) over these
-// fields, content and (protocol 27, the v2 label) attachments.
+// fields, content and (protocol 27, the v2 or v3 label) attachments.
 verifyPlaintextDirectMessage :: proc(
 	fields: PlaintextDirectMessageFields,
 	content: string,
@@ -3675,19 +3728,19 @@ verifyPlaintextDirectMessage :: proc(
 ) -> bool {
 	prefix := makePlaintextDirectMessagePrefix(fields)
 	if len(attachments) > 0 {
-		body: [PLAINTEXT_V2_BODY_MAX_SIZE]u8
-		bodyLength, ok := makePlaintextV2Body(content, attachments, body[:])
+		body: [PLAINTEXT_FILES_BODY_MAX_SIZE]u8
+		bodyLength, sized, ok := makePlaintextFilesBody(content, attachments, body[:])
 		if !ok {
 			return false
 		}
-		v2Result := verifyWithDomain(
+		filesResult := verifyWithDomain(
 			senderIdentityPublicKey,
-			PLAINTEXT_DIRECT_MESSAGE_V2_DOMAIN,
+			sized ? PLAINTEXT_DIRECT_MESSAGE_V3_DOMAIN : PLAINTEXT_DIRECT_MESSAGE_V2_DOMAIN,
 			prefix[:],
 			body[:bodyLength],
 			signature,
 		)
-		return v2Result == .None
+		return filesResult == .None
 	}
 	if len(content) == 0 || len(content) > CHAT_MESSAGE_MAX_BYTES {
 		return false
@@ -3702,37 +3755,44 @@ verifyPlaintextDirectMessage :: proc(
 	return result == .None
 }
 
-// The largest v2 body: the content with its length, the count, and four entries at their
+// The largest v3 body: the content with its length, the count, and four entries at their
 // largest.
-PLAINTEXT_V2_ATTACHMENT_MAX_SIZE :: ATTACHMENT_BLOB_ID_SIZE + ATTACHMENT_SHA256_SIZE + 8 + 2 +
-	ATTACHMENT_NAME_MAX_BYTES + 2 + ATTACHMENT_MEDIA_TYPE_MAX_BYTES
-PLAINTEXT_V2_BODY_MAX_SIZE :: 4 + CHAT_MESSAGE_MAX_BYTES + 1 +
-	ATTACHMENTS_PER_MESSAGE_MAX * PLAINTEXT_V2_ATTACHMENT_MAX_SIZE
+PLAINTEXT_FILES_ENTRY_MAX_SIZE :: ATTACHMENT_BLOB_ID_SIZE + ATTACHMENT_SHA256_SIZE + 8 + 2 +
+	ATTACHMENT_NAME_MAX_BYTES + 2 + ATTACHMENT_MEDIA_TYPE_MAX_BYTES + 2 + 2
+PLAINTEXT_FILES_BODY_MAX_SIZE :: 4 + CHAT_MESSAGE_MAX_BYTES + 1 +
+	ATTACHMENTS_PER_MESSAGE_MAX * PLAINTEXT_FILES_ENTRY_MAX_SIZE
 
-// Writes the v2 body (protocol 27, see the top of this file) into dst: contentLength u32 ||
-// content || count u8 || each attachment's blobId, sha256, size u64, name and type, the
-// strings with u16 lengths. False for content or attachments a plaintext message may not carry.
+// Writes the body of a message with attachments (see the top of this file) into dst:
+// contentLength u32 || content || count u8 || each attachment's blobId, sha256, size u64, name
+// and type, the strings with u16 lengths. When one of them states a picture's size it is a v3
+// body (sized), in which each attachment ends with its width and height, u16. False for content
+// or attachments a plaintext message may not carry.
 @(private = "file")
-makePlaintextV2Body :: proc(
+makePlaintextFilesBody :: proc(
 	content: string,
 	attachments: []AttachmentRef,
 	dst: []u8,
 ) -> (
 	n: int,
+	sized: bool,
 	ok: bool,
 ) {
 	if len(attachments) == 0 ||
 	   !messageContentLengthIsValid(len(content), len(attachments)) ||
 	   !attachmentRefsAreValid(attachments, sealed = false, fromServer = true) {
-		return 0, false
+		return 0, false, false
 	}
 	total := 4 + len(content) + 1
 	for attachment in attachments {
 		total += ATTACHMENT_BLOB_ID_SIZE + ATTACHMENT_SHA256_SIZE + 8 + 2 + len(attachment.name)
 		total += 2 + len(attachment.mediaType)
+		sized ||= attachment.width != 0
+	}
+	if sized {
+		total += len(attachments) * (2 + 2)
 	}
 	if len(dst) < total {
-		return 0, false
+		return 0, sized, false
 	}
 	writer := e2eeWriter(dst[:total])
 	e2eeWriteU32(&writer, u32(len(content)))
@@ -3747,8 +3807,12 @@ makePlaintextV2Body :: proc(
 		e2eeWriteString(&writer, attachment.name)
 		e2eeWriteU16(&writer, u16(len(attachment.mediaType)))
 		e2eeWriteString(&writer, attachment.mediaType)
+		if sized {
+			e2eeWriteU16(&writer, attachment.width)
+			e2eeWriteU16(&writer, attachment.height)
+		}
 	}
-	return total, true
+	return total, sized, true
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3769,8 +3833,9 @@ PLAINTEXT_ROOM_MESSAGE_FIELDS_SIZE :: AUTH_IDENTITY_PUBLIC_KEY_SIZE + 8 + 8 +
 // || senderUserId (i64) || clientMessageId (16) || content. content must be
 // 1..CHAT_MESSAGE_MAX_BYTES bytes, the room ID and sender positive and clientMessageId set.
 //
-// Protocol 27 (D14): with attachments the label is "haychat-room-plain-v2" and the body is the
-// v2 body (see the top of this file); content may then be empty.
+// Protocol 27 (D14): with attachments the label is "haychat-room-plain-v2", or (protocol 52) v3
+// when one states a picture's size, and the body is that label's (see the top of this file);
+// content may then be empty.
 signPlaintextRoomMessage :: proc(
 	fields: PlaintextRoomMessageFields,
 	content: string,
@@ -3785,14 +3850,14 @@ signPlaintextRoomMessage :: proc(
 	}
 	prefix := makePlaintextRoomMessagePrefix(fields)
 	if len(attachments) > 0 {
-		body: [PLAINTEXT_V2_BODY_MAX_SIZE]u8
-		bodyLength, ok := makePlaintextV2Body(content, attachments, body[:])
+		body: [PLAINTEXT_FILES_BODY_MAX_SIZE]u8
+		bodyLength, sized, ok := makePlaintextFilesBody(content, attachments, body[:])
 		if !ok {
 			return {}, false
 		}
 		return signWithDomain(
 			senderIdentityPrivateKey,
-			PLAINTEXT_ROOM_MESSAGE_V2_DOMAIN,
+			sized ? PLAINTEXT_ROOM_MESSAGE_V3_DOMAIN : PLAINTEXT_ROOM_MESSAGE_V2_DOMAIN,
 			prefix[:],
 			body[:bodyLength],
 		)
@@ -3806,7 +3871,7 @@ signPlaintextRoomMessage :: proc(
 }
 
 // True when signature is the sender's (senderIdentityPublicKey: the session's for the server,
-// the pin for a client) over these fields, content and (protocol 27, the v2 label)
+// the pin for a client) over these fields, content and (protocol 27, the v2 or v3 label)
 // attachments.
 verifyPlaintextRoomMessage :: proc(
 	fields: PlaintextRoomMessageFields,
@@ -3820,14 +3885,14 @@ verifyPlaintextRoomMessage :: proc(
 	}
 	prefix := makePlaintextRoomMessagePrefix(fields)
 	if len(attachments) > 0 {
-		body: [PLAINTEXT_V2_BODY_MAX_SIZE]u8
-		bodyLength, ok := makePlaintextV2Body(content, attachments, body[:])
+		body: [PLAINTEXT_FILES_BODY_MAX_SIZE]u8
+		bodyLength, sized, ok := makePlaintextFilesBody(content, attachments, body[:])
 		if !ok {
 			return false
 		}
 		result := verifyWithDomain(
 			senderIdentityPublicKey,
-			PLAINTEXT_ROOM_MESSAGE_V2_DOMAIN,
+			sized ? PLAINTEXT_ROOM_MESSAGE_V3_DOMAIN : PLAINTEXT_ROOM_MESSAGE_V2_DOMAIN,
 			prefix[:],
 			body[:bodyLength],
 			signature,
