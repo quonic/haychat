@@ -209,7 +209,9 @@ collection. No other GUI library is needed.
   shell dev/picture-fuzz.sh 3600` as well, which looks for new ones.
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
-  `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them.
+  `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them. The same goes
+  for `client/dbusload`, the client of the session bus that they and screen sharing use: its tests
+  run against buses that never answer (#368).
 
 - **Text from right to left** (`client/bidi`, #333; nothing draws with it yet) follows Unicode's
   bidirectional algorithm (UAX #9). Its tests run Unicode's own test files, which Fedora's package

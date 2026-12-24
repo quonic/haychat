@@ -760,7 +760,8 @@ before that.
   it assigned, with **Change shortcut** where the portal supports it. Inside the window the
   configured key works as well.
 - Where none of these is available (a Wayland desktop without the portal, or an unmapped key),
-  Settings → Voice says why, and push-to-talk works while the window has focus.
+  Settings → Voice says why, and push-to-talk works while the window has focus. It also says when
+  a desktop has not answered yet, and push-to-talk works in other windows as soon as it does.
 
 ## Video and Screen Sharing
 
