@@ -135,6 +135,11 @@ rescale :: proc(ctx: ^Context) -> bool {
 	if ctx.pixelDensity <= 0 {
 		ctx.pixelDensity = 1
 	}
+	return setScale(ctx, scale)
+}
+
+// rescale's work, for a scale the window did not say (tests).
+setScale :: proc(ctx: ^Context, scale: f32) -> bool {
 	if scale == ctx.scale && ctx.fonts[.Regular] != nil {
 		return true
 	}

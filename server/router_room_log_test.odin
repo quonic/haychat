@@ -399,6 +399,10 @@ testRoomLogRouterBanSendsRemovalsAndFailedRooms :: proc(t: ^testing.T) {
 	clients := routerRoomAccessTestClients()
 	routerVoiceTestConnect(&h, clients[:])
 	defer routerVoiceTestDisconnectAll(clients[:])
+	// Only who may see every room is told which ones the ban reached (protocol 47).
+	session, sessionOK := &h.state.peerSessions[1]
+	assert(sessionOK, "expected alice's session")
+	session.permissions = common.SERVER_PERMISSIONS_ALL
 
 	query, request := routerAdminTestSend(
 		&h,
@@ -505,6 +509,10 @@ testRoomLogRouterBanSendsManagerRemovals :: proc(t: ^testing.T) {
 	clients := routerRoomAccessTestClients()
 	routerVoiceTestConnect(&h, clients[:])
 	defer routerVoiceTestDisconnectAll(clients[:])
+	// Only who may see every room is told which ones the ban reached (protocol 47).
+	session, sessionOK := &h.state.peerSessions[1]
+	assert(sessionOK, "expected alice's session")
+	session.permissions = common.SERVER_PERMISSIONS_ALL
 
 	query, _ := routerAdminTestSend(
 		&h,

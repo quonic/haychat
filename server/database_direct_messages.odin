@@ -22,6 +22,9 @@ import "pg"
 // recipient it does not know is refused as unknown, never as restricted, so a restricted account
 // cannot tell it from a missing one.
 //
+// A sender who was banned while the message waited in the queue has no recipient at all: the
+// comparison with DATABASE_ACTOR_ACCOUNT_SQL is NULL then, so it is refused as unknown too.
+//
 // Protocol 27 (attachments plan D1, D11): $8..$12 list the message's attachments
 // (databaseAttachmentBindParams; all '' for none). Every listed blob must be the sender's, Ready
 // and unbound, uploaded to this conversation (peer_user_id the recipient), encrypted exactly
@@ -30,8 +33,8 @@ import "pg"
 // this statement.
 DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	"WITH recipient AS (SELECT id, nickname FROM users " +
-	"WHERE id = $2::bigint AND id <> $1::bigint " +
-	"AND ($7::text = '' OR public_key = decode($7::text, 'hex'))), " +
+	"WHERE id = $2::bigint AND id <> " + DATABASE_ACTOR_ACCOUNT_SQL +
+	" AND ($7::text = '' OR public_key = decode($7::text, 'hex'))), " +
 	"allowed AS (SELECT " + DATABASE_USERS_MAY_MEET_OPEN_SQL + "$1" +
 	DATABASE_USERS_MAY_MEET_MIDDLE_SQL + "$2" + DATABASE_USERS_MAY_MEET_CLOSE_SQL + " AS ok), " +
 	DATABASE_ATTACHMENT_BIND_INPUT_OPEN_SQL + "$8" + DATABASE_ATTACHMENT_BIND_INPUT_NEXT_SQL +
@@ -62,13 +65,15 @@ DATABASE_POST_DIRECT_MESSAGE_SQL ::
 	"::text FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
 
 // The identity key of the recipient $2 of a message from $1, as hex ('' for an account without
-// one); no row for an unknown account, the sender itself, or (D17, #103) a peer the sender does
-// not know (DATABASE_DIRECT_PEER_KNOWN_*), which must read as unknown. An envelope is checked
-// against it before DATABASE_POST_DIRECT_MESSAGE_SQL stores it under the same key.
+// one); no row for an unknown account, the sender itself, any recipient of a banned sender, or
+// (D17, #103) a peer the sender does not know (DATABASE_DIRECT_PEER_KNOWN_*), which must read as
+// unknown. An envelope is checked against it before DATABASE_POST_DIRECT_MESSAGE_SQL stores it
+// under the same key.
 DATABASE_DIRECT_MESSAGE_RECIPIENT_KEY_SQL ::
 	"SELECT COALESCE(encode(public_key, 'hex'), '') FROM users " +
-	"WHERE id = $2::bigint AND id <> $1::bigint AND " + DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL +
-	"$1" + DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$2" + DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL
+	"WHERE id = $2::bigint AND id <> " + DATABASE_ACTOR_ACCOUNT_SQL + " AND " +
+	DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" + DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$2" +
+	DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL
 
 // Returns the peer-exists flag on every row, with message columns NULL when the peer does
 // not exist or the page is empty. Messages in both directions between $1 and $2 form one

@@ -1596,6 +1596,93 @@ DATABASE_REMOVAL_KINDS_CHECKS ::
 	"WHERE conrelid = to_regclass('attachments') AND contype = 'c' " +
 	"AND conname = 'attachments_removal_kind_check'))"
 
+// Migration 25 (role hierarchy, protocol 47, #113).
+//
+// server_roles.position becomes the role's rank: the smaller, the higher.
+//
+// - The roles are numbered again in the order they were shown in (position, then ID): admin 0,
+//   the others 1, 2, 3, ... server_roles_position_unique keeps two roles from sharing a rank,
+//   and server_roles_position_admin keeps 0, and only 0, for admin, and the others within a
+//   billion.
+// - A role inserted without a position goes below every other
+//   (haychat_next_role_position), so SQL that names no position still works.
+// - ManageRoles, KickMembers, BanMembers and RenameMembers (bits 4, 6, 7 and 8, 464) were
+//   reserved for admin until now and meant nothing in another role. A mask written in SQL may
+//   have them all the same, so they are cleared: the upgrade gives nobody a power, and the
+//   order matters only once an admin grants one of them.
+//
+// moderation_log: what was done to accounts and roles, by whom and why
+// (common.ModerationLogEntry), written by the statement that makes the change. actor_user_id is
+// NULL for a change made in SQL with a helper from deploy/sql. IDs and names are plain values
+// without foreign keys, so that nothing deletes or empties an entry, and the log is kept for
+// good, like attachment_removals.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_25_ROLE_HIERARCHY_SQL ::
+	"UPDATE server_roles r SET position = o.place, " +
+	"permissions = CASE WHEN r.builtin THEN r.permissions " +
+	"ELSE r.permissions & ~(464::bigint) END FROM (SELECT id, CASE WHEN builtin THEN 0 " +
+	"ELSE row_number() OVER (PARTITION BY builtin ORDER BY position, id) END AS place " +
+	"FROM server_roles) o WHERE o.id = r.id; " +
+	"CREATE FUNCTION haychat_next_role_position() RETURNS INTEGER LANGUAGE plpgsql VOLATILE " +
+	"AS $$ DECLARE lowest INTEGER; BEGIN " +
+	"SELECT COALESCE(max(position), 0) INTO lowest FROM server_roles; " +
+	"IF lowest >= 1000000000 THEN RAISE EXCEPTION 'There is no place below the lowest role, " +
+	"whose position was written in SQL: give it a smaller one'; END IF; " +
+	"RETURN lowest + 1; END $$; " +
+	"ALTER TABLE server_roles ALTER COLUMN position SET DEFAULT haychat_next_role_position(), " +
+	"ADD CONSTRAINT server_roles_position_unique UNIQUE (position), " +
+	"ADD CONSTRAINT server_roles_position_admin " +
+	"CHECK (builtin = (position = 0) AND position <= 1000000000); " +
+	"CREATE TABLE moderation_log (" +
+	"id BIGSERIAL PRIMARY KEY, " +
+	"created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, " +
+	"action SMALLINT NOT NULL, " +
+	"actor_user_id BIGINT NULL, " +
+	"actor_name TEXT NOT NULL DEFAULT '', " +
+	"target_user_id BIGINT NULL, " +
+	"target_name TEXT NOT NULL DEFAULT '', " +
+	"role_id BIGINT NULL, " +
+	"role_name TEXT NOT NULL DEFAULT '', " +
+	"new_name TEXT NOT NULL DEFAULT '', " +
+	"name_locked BOOLEAN NOT NULL DEFAULT false, " +
+	"reason TEXT NOT NULL DEFAULT '', " +
+	"permissions_before BIGINT NOT NULL DEFAULT 0, " +
+	"permissions_after BIGINT NOT NULL DEFAULT 0, " +
+	"roles_added TEXT NOT NULL DEFAULT '', " +
+	"roles_removed TEXT NOT NULL DEFAULT '', " +
+	"place_before INTEGER NOT NULL DEFAULT 0, " +
+	"place_after INTEGER NOT NULL DEFAULT 0, " +
+	"rooms_failed TEXT NOT NULL DEFAULT '', " +
+	"CONSTRAINT moderation_log_action_check CHECK (action > 0), " +
+	"CONSTRAINT moderation_log_subject_check " +
+	"CHECK (target_user_id IS NOT NULL OR role_id IS NOT NULL)); " +
+	"CREATE INDEX moderation_log_by_target ON moderation_log (target_user_id, id);"
+
+// What migration 25 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_ROLE_HIERARCHY_CHECKS ::
+	"('server roles position unique', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('server_roles') AND contype = 'u' " +
+	"AND conname = 'server_roles_position_unique')), " +
+	"('server roles position admin', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('server_roles') AND contype = 'c' " +
+	"AND conname = 'server_roles_position_admin')), " +
+	"('server roles position default', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'server_roles' " +
+	"AND column_name = 'position' AND column_default LIKE '%haychat_next_role_position()%')), " +
+	"('moderation_log columns', (SELECT count(*) = 19 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'moderation_log' " +
+	"AND column_name IN ('id', 'created_at', 'action', 'actor_user_id', 'actor_name', " +
+	"'target_user_id', 'target_name', 'role_id', 'role_name', 'new_name', 'name_locked', " +
+	"'reason', 'permissions_before', 'permissions_after', 'roles_added', 'roles_removed', " +
+	"'place_before', 'place_after', 'rooms_failed'))), " +
+	"('moderation_log primary key', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('moderation_log') AND contype = 'p')), " +
+	"('moderation_log checks', (SELECT count(*) = 2 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('moderation_log') AND contype = 'c' " +
+	"AND conname IN ('moderation_log_action_check', 'moderation_log_subject_check'))), " +
+	"('moderation_log target index', to_regclass('moderation_log_by_target') IS NOT NULL)"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -1736,6 +1823,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		name = "attachment removal kinds",
 		sql = DATABASE_MIGRATION_24_REMOVAL_KINDS_SQL,
 		checks = DATABASE_REMOVAL_KINDS_CHECKS,
+	},
+	{
+		version = 25,
+		name = "role hierarchy",
+		sql = DATABASE_MIGRATION_25_ROLE_HIERARCHY_SQL,
+		checks = DATABASE_ROLE_HIERARCHY_CHECKS,
 	},
 }
 
@@ -1883,6 +1976,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_DATABASE_CHANGES_CHECKS +
 	", " +
 	DATABASE_REMOVAL_KINDS_CHECKS +
+	", " +
+	DATABASE_ROLE_HIERARCHY_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

@@ -449,8 +449,8 @@ MainRouterState_messageChangeRefusal :: proc(
 		return common.MESSAGE_NOT_AUTHOR_MESSAGE
 	case .NotModerator:
 		return common.MESSAGE_MODERATION_REQUIRED_MESSAGE
-	case .AdminMessage:
-		return common.MESSAGE_OF_ADMIN_MESSAGE
+	case .Outranked:
+		return common.MESSAGE_OUTRANKED_MESSAGE
 	case .Deleted:
 		return common.MESSAGE_ALREADY_DELETED_MESSAGE
 	case .ChatDisabled:

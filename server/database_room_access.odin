@@ -51,7 +51,8 @@ import "pg"
 DATABASE_ROOM_MEMBER_PREFIX_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_MANAGES_ROOM_MEMBERS_IN_ROOM_SQL + " AS is_admin, " +
 	"EXISTS (SELECT 1 FROM room_members " +
-	"WHERE room_id = $2::bigint AND user_id = $1::bigint) AS is_member), " +
+	"WHERE room_id = $2::bigint AND user_id = " + DATABASE_ACTOR_ACCOUNT_SQL +
+	") AS is_member), " +
 	"room AS (SELECT id, access, encrypted FROM rooms WHERE id = $2::bigint), " +
 	"target AS (SELECT id, restricted FROM users WHERE id = $3::bigint), "
 

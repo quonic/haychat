@@ -92,6 +92,9 @@ PendingDBRequestType :: enum {
 	// Video settings (video.odin, protocol 36): the startup load (no peer) and an admin's change.
 	LoadVideoSettings,
 	VideoSettings,
+	// Protocol 47 (router_moderation.odin): a page of the moderation log, and the bans.
+	ModerationLog,
+	ListBans,
 }
 
 PendingDBRequest :: struct {
@@ -122,9 +125,10 @@ PendingDBRequest :: struct {
 	roomEncrypted:    bool,
 	// RoomMemberAction: which one.
 	roomMemberAction: common.RoomMemberAction,
-	// Admin actions (protocol 14): which one, and its flag (isAdmin, locked, or banned). name
-	// holds a rename's nickname and description a kick or ban reason.
+	// Admin actions (protocol 14): which one, who asked, and its flag (isAdmin, locked, or
+	// banned). name holds a rename's nickname and description a kick or ban reason.
 	adminAction:      common.AdminAction,
+	requesterUserID:  int,
 	adminFlag:        bool,
 	// RoleAction (protocol 23): which role statement, and the role it names (0 for a create).
 	roleAction:       common.DatabaseRoleAction,
@@ -148,6 +152,8 @@ PendingDBRequest :: struct {
 	attachmentOffset:      u64,
 	// Removals (protocol 29): the page's cursor, echoed in ServerAdminAttachmentRemovals.
 	attachmentBeforeID:    int,
+	// ModerationLog (protocol 47): the page's cursor, echoed in ServerAdminModerationLog.
+	moderationBeforeID:    int,
 	// MessageChange (protocol 30): which statement, the message, a DM's peer, and whether a
 	// room delete is moderation (no signature). sessionID and targetUserID (the requester) say
 	// who asked; roomID names the room.
@@ -219,6 +225,10 @@ RouterPeerSession :: struct {
 	// common.ROOM_KEY_REJECTS_PER_MINUTE in the minute that started at roomKeyRejectWindow.
 	roomKeyRejectWindow:       time.Tick,
 	roomKeyRejects:            int,
+	// Protocol 47 (#113): the same for kicks, bans and unbans, at most
+	// common.ADMIN_REMOVALS_PER_MINUTE.
+	adminRemovalWindow:        time.Tick,
+	adminRemovals:             int,
 }
 
 @(private)
@@ -475,10 +485,11 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 	for requestID, request in state.pendingDatabaseRequests {
 		// A ClientRegister stays: its answer still tells the approvers of a new request. So does
 		// an attachment step, which must finish what the storage worker started, (protocol
-		// 30) a message edit or delete, whose readers must hear of it, and (#165, #166) the
+		// 30) a message edit or delete, whose readers must hear of it, (#165, #166) the
 		// identity statement, which may have created an account or declined a request that
-		// others must hear of. Each carries the asking session's ID and answers only it
-		// (MainRouterState_askingSession, #188).
+		// others must hear of, and (protocol 47, #113) an action on an account: a kick or a ban
+		// that the moderation log lists must also end the account's sessions. Each carries the
+		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
 		   request.requestType != .LoadRestrictedUsers &&
@@ -490,6 +501,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .ResolveUserIdentity &&
 		   request.requestType != .Attachment &&
 		   request.requestType != .MessageChange &&
+		   request.requestType != .AdminUserAction &&
 		   request.requestType != .RoomLogRepair {
 			append(&requestIDs, requestID)
 		}
@@ -990,7 +1002,6 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .ListDirectConversations,
 		     .ListUsers,
 		     .MarkRead,
-		     .AdminUserAction,
 		     .PublishEncryptionKey,
 		     .FetchUserKeys,
 		     .FetchUserKeyDigests,
@@ -1001,6 +1012,8 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .InviteAction,
 		     .RegistrationRequests,
 		     .RegistrationMode,
+		     .ModerationLog,
+		     .ListBans,
 		     .VideoSettings:
 			MainRouterState_sendProtocolError(
 				pm,
@@ -1038,7 +1051,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			state.video.loadPending = false
 		case .Attachment:
 			MainRouterState_attachmentDatabaseFailed(pm, state, request)
-		case .MessageChange, .RoomLogRepair:
+		case .MessageChange, .RoomLogRepair, .AdminUserAction:
 			if _, live := attachmentSession(state, request.peerID, request.sessionID); live {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
@@ -1835,6 +1848,12 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientAdminSaveRole(pm, state, peerID, packet.payload)
 	case .ClientAdminDeleteRole:
 		MainRouterState_handleClientAdminDeleteRole(pm, state, peerID, packet.payload)
+	case .ClientAdminMoveRole:
+		MainRouterState_handleClientAdminMoveRole(pm, state, peerID, packet.payload)
+	case .ClientAdminListModerationLog:
+		MainRouterState_handleClientAdminListModerationLog(pm, state, peerID, packet.payload)
+	case .ClientAdminListBans:
+		MainRouterState_handleClientAdminListBans(pm, state, peerID, packet.payload)
 	case .ClientAdminSetRoomPermissions:
 		MainRouterState_handleClientAdminSetRoomPermissions(pm, state, peerID, packet.payload)
 	case .ClientAdminFetchRoomPermissions:
@@ -2589,6 +2608,10 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleRoleListResult(pm, state, request, response)
 	case .RoleAction:
 		MainRouterState_handleRoleActionResult(pm, state, request, response)
+	case .ModerationLog:
+		MainRouterState_handleModerationLogResult(pm, state, request, response)
+	case .ListBans:
+		MainRouterState_handleListBansResult(pm, state, request, response)
 	case .RoomPermissions:
 		MainRouterState_handleRoomPermissionsResult(pm, state, request, response)
 	case .PublishEncryptionKey:

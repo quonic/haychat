@@ -249,8 +249,9 @@ testAdminActionStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	databaseAdminTestGrant(conn, admin)
 	unknown := carol + 1000
 
-	// Only an admin may act, and only on an account that exists. The role actions (protocol 23)
-	// are DatabaseRoleRequests, tested in database_roles_test.odin.
+	// An account without roles may do nothing, and an admin acts only on an account that exists.
+	// Other roles are database_role_hierarchy_test.odin; the role actions (protocol 23) are
+	// DatabaseRoleRequests, tested in database_roles_test.odin.
 	for action in ([]common.AdminAction{.SetRole, .Rename, .Kick, .Ban}) {
 		databaseAdminTestExpect(
 			conn,
@@ -262,8 +263,8 @@ testAdminActionStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 				nickname = "x-y-z",
 				banned = true,
 			},
-			.NotAdmin,
-			fmt.tprintf("%v by a non-admin", action),
+			action == .SetRole ? .NotAdmin : .NotPermitted,
+			fmt.tprintf("%v by an account without roles", action),
 		)
 		databaseAdminTestExpect(
 			conn,

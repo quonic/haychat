@@ -845,7 +845,15 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		// announced before it published its key (ServerUserKeyChanged follows). Its missing
 		// bundle is not "not set up yet": a send fetches the key first, as for presence.
 		isNew := !State_directoryHasUser(state, event.serverID, summary.id)
+		known, _ := State_directoryUser(state, event.serverID, summary.id)
+		wasBanned := known.isBanned
 		State_userUpdated(state, event.serverID, &event.user)
+		// Protocol 47: the bans' reasons (moderation.odin), and what this account may do to
+		// whom, now that someone's roles, its own perhaps, are others.
+		if summary.isBanned != wasBanned {
+			State_moderationBanChanged(state, event.serverID)
+		}
+		State_closeUnavailableAdminForms(state, event.serverID)
 		if !isNew || summary.encryptionKey != .None {
 			State_e2eeCheckDirectoryEntry(state, event.serverID, summary)
 			State_directFetchOpenPeerKey(state, event.serverID)
@@ -876,6 +884,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		if event.adminAction == .RemoveAttachment {
 			State_attachmentRemovalApplied(state, event.serverID)
 		}
+		State_moderationActionApplied(state, event.serverID)
 		if event.adminAction == .TruncateRoomLog {
 			State_roomLogTruncateApplied(state, event.serverID)
 		}
@@ -915,6 +924,10 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_attachmentUsageReceived(state, event.serverID, &event.attachmentUsage)
 	case .AttachmentRemovalsReceived:
 		State_attachmentRemovalsReceived(state, event.serverID, &event.attachmentRemovals)
+	case .ModerationLogReceived:
+		State_moderationLogReceived(state, event.serverID, &event.moderationLog)
+	case .AdminBansReceived:
+		State_adminBansReceived(state, event.serverID, &event.adminBans)
 	case .RoomLogStatusReceived:
 		State_roomLogStatusReceived(state, event.serverID, &event.roomLogStatus)
 	case .RoleListReceived:

@@ -14,11 +14,14 @@ import "pg"
 // marker (NULL when it did not move), and the unread count after the move. The upsert's
 // WHERE makes RETURNING empty for a marker that would not move forward, which is how the
 // router knows to send nothing; GREATEST keeps the stored value from ever going back even if
-// that WHERE were dropped. A clamped target of 0 (an empty conversation) stores nothing.
+// that WHERE were dropped. A clamped target of 0 (an empty conversation) stores nothing. A
+// requester who was banned while the request waited in the queue is no member and has no peer
+// (DATABASE_ACTOR_ACCOUNT_SQL).
 DATABASE_MARK_ROOM_READ_SQL ::
 	"WITH target AS (SELECT rm.room_id, rm.user_id, LEAST($3::bigint, COALESCE((" +
 	"SELECT max(cm.id) FROM chat_messages cm WHERE cm.room_id = rm.room_id), 0)) AS id " +
-	"FROM room_members rm WHERE rm.room_id = $2::bigint AND rm.user_id = $1::bigint), " +
+	"FROM room_members rm WHERE rm.room_id = $2::bigint AND rm.user_id = " +
+	DATABASE_ACTOR_ACCOUNT_SQL + "), " +
 	"stored AS (INSERT INTO room_read_markers (user_id, room_id, last_read_message_id) " +
 	"SELECT target.user_id, target.room_id, target.id FROM target WHERE target.id > 0 " +
 	"ON CONFLICT (user_id, room_id) DO UPDATE SET last_read_message_id = GREATEST(" +
@@ -42,7 +45,7 @@ DATABASE_MARK_DIRECT_READ_SQL ::
 	"WHERE d.sender_user_id = $1::bigint AND d.recipient_user_id = p.id), " +
 	"(SELECT max(d.id) FROM direct_messages d " +
 	"WHERE d.sender_user_id = p.id AND d.recipient_user_id = $1::bigint)), 0)) AS id " +
-	"FROM users p WHERE p.id = $2::bigint AND p.id <> $1::bigint AND " +
+	"FROM users p WHERE p.id = $2::bigint AND p.id <> " + DATABASE_ACTOR_ACCOUNT_SQL + " AND " +
 	DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL + "$1" + DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "p.id" +
 	DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL + "), " +
 	"stored AS (INSERT INTO direct_read_markers (user_id, peer_user_id, last_read_message_id) " +

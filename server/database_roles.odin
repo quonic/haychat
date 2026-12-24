@@ -28,21 +28,47 @@ import "pg"
 // expression may name any outer alias (for example "u.id"). serverPermissionsFromMask turns the
 // mask into the wire set. testServerPermissionBitsMatchTheEnum pins the bit constants.
 //
-// Role management (admins only, the requester's role checked in the statement):
+// Rank (protocol 47, migration 25, #113): server_roles.position, the smaller the higher, admin
+// always 0 and alone there, and no two roles the same. An account ranks by its highest role
+// (DATABASE_ACCOUNT_RANK_*), and acts on another only when it outranks it
+// (DATABASE_OUTRANKS_*): an admin always, anyone else when its rank is strictly higher. The
+// statements of database_admin.odin and the moderation delete (database_message_edits.odin) ask
+// the same fragment. What a role gives, and whether an account has all of it, is
+// DATABASE_ROLE_GRANTABLE_*.
 //
-// - Save (create or edit): not_admin; unknown_role (no role has the ID); builtin_role (an edit
-//   of admin that changes its name or does not send every permission; its position may
-//   change); admin_only (another role given a permission outside
-//   SERVER_PERMISSIONS_ASSIGNABLE); name_taken; too_many_roles (a create when SERVER_ROLES_MAX
-//   roles exist).
-// - Delete: not_admin; unknown_role; builtin_role (admin cannot be deleted).
-// - SetUserRoles: not_admin; unknown_user; unknown_role (an ID that names no role or the
-//   built-in one). The account's non-built-in roles become exactly the given set; its admin
-//   role is ClientAdminSetRole's (database_admin.odin).
+// Role management (ManageRoles, checked in the statement). The refusals, in order; those marked
+// * never concern an admin:
+//
+// - Save (create or edit): not_permitted; unknown_role (no role has the ID); role_outranks* (the
+//   role is not strictly below the requester's rank); builtin_role (an edit of admin that
+//   changes its name or does not send every permission); admin_only (another role given a
+//   permission outside SERVER_PERMISSIONS_ASSIGNABLE); not_grantable* (a permission that the
+//   edit adds or takes away is one the requester does not hold: adding it would hand out what
+//   they do not have, and taking it away is something they could not put right again);
+//   holder_outranks* (the edit changes what an account may do that the requester does not
+//   outrank; its own permissions may only shrink this way, since it holds what it adds);
+//   name_taken; too_many_roles (a create when SERVER_ROLES_MAX roles exist). A new role ranks
+//   below every other, and an edit keeps the role's place.
+// - Move (below another role; admin's ID is the top): not_permitted; unknown_role; builtin_role
+//   (admin stays at the top); role_outranks* (the role, or its new place, is not strictly below
+//   the requester's rank).
+// - Delete: not_permitted; unknown_role; role_outranks*; builtin_role (admin cannot be deleted);
+//   not_grantable* (the role gives something the requester does not have); holder_outranks* (an
+//   account the requester does not outrank holds it, and would lose it).
+// - SetUserRoles: not_permitted; unknown_user (also an account the requester may not see, D17);
+//   self*; outranked*; unknown_role (an ID that names no role or the built-in one);
+//   role_outranks* and not_grantable* (for the roles it adds); restricted_room (a role it adds
+//   opens a Role room to a restricted account, and the requester does not manage that room's
+//   members, D11). Taking a role away needs no more than the rank. The account's non-built-in
+//   roles become exactly the given set; its admin role is ClientAdminSetRole's
+//   (database_admin.odin).
 //
 // Save, Delete and SetUserRoles also return every account whose effective permissions the
 // change altered (before and after computed in the statement), so the router can send those
 // accounts ServerAccountUpdated. Listing needs no permission: role names show next to accounts.
+//
+// Every one of them that changes something writes its moderation_log row in the same statement
+// (database_moderation.odin).
 
 // The effective permissions of one account; see the file comment.
 DATABASE_SERVER_PERMISSIONS_OPEN_SQL ::
@@ -52,17 +78,42 @@ DATABASE_SERVER_PERMISSIONS_OPEN_SQL ::
 	"ON perm_role.id = perm_holder.role_id WHERE perm_holder.user_id = "
 DATABASE_SERVER_PERMISSIONS_CLOSE_SQL :: ")"
 
+// The account a request acts for: its ID, or NULL while it is banned, so that a banned account
+// holds no permission and no rank and is a member of nothing where a statement asks what it may
+// do. Its requests may still wait in the database queue when the ban goes through, and its roles
+// stay with it. Built as OPEN + the account ID expression + CLOSE.
+//
+// Every fragment about a requester below and in database_room_permissions.odin goes through it, and
+// so does the requester of a statement that asks for no permission (a direct message, a read
+// marker, a key): each compares with it where it looks for the room's membership or the other
+// account, so that a NULL finds neither and the statement refuses as it does for a stranger.
+// DATABASE_SERVER_PERMISSIONS_* and DATABASE_ACCOUNT_RANK_* do not: they also say what a target
+// holds, which a ban does not change (its rank still protects it from an unban by someone below).
+DATABASE_ACTING_ACCOUNT_OPEN_SQL ::
+	"(SELECT acting.id FROM users acting WHERE acting.banned_at IS NULL AND acting.id = ("
+DATABASE_ACTING_ACCOUNT_CLOSE_SQL :: ")::bigint)"
+
+// The requester ($1) as the account it acts for.
+DATABASE_ACTOR_ACCOUNT_SQL ::
+	DATABASE_ACTING_ACCOUNT_OPEN_SQL + "$1" + DATABASE_ACTING_ACCOUNT_CLOSE_SQL
+
 // The mask of each common.ServerPermission, 1 << its value, as SQL literals.
 DATABASE_PERMISSION_MANAGE_ROOMS_SQL :: "1"
 DATABASE_PERMISSION_MANAGE_ROOM_MEMBERS_SQL :: "2"
 DATABASE_PERMISSION_CREATE_INVITES_SQL :: "4"
 DATABASE_PERMISSION_APPROVE_REGISTRATIONS_SQL :: "8"
+// Protocol 47 (#113); each reaches only accounts and roles below its holder's rank.
+DATABASE_PERMISSION_MANAGE_ROLES_SQL :: "16"
+DATABASE_PERMISSION_KICK_MEMBERS_SQL :: "64"
+DATABASE_PERMISSION_BAN_MEMBERS_SQL :: "128"
+DATABASE_PERMISSION_RENAME_MEMBERS_SQL :: "256"
 // Protocol 45 (#154).
 DATABASE_PERMISSION_MANAGE_MESSAGES_SQL :: "512"
 
 // The requester's ($1) effective permissions.
 DATABASE_ACTOR_PERMISSIONS_SQL ::
-	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "$1::bigint" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL
+	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + DATABASE_ACTOR_ACCOUNT_SQL +
+	DATABASE_SERVER_PERMISSIONS_CLOSE_SQL
 
 // Whether the requester ($1) holds ManageRooms / ManageRoomMembers.
 DATABASE_ACTOR_MANAGES_ROOMS_SQL ::
@@ -72,12 +123,81 @@ DATABASE_ACTOR_MANAGES_ROOM_MEMBERS_SQL ::
 	"((" + DATABASE_ACTOR_PERMISSIONS_SQL + " & " + DATABASE_PERMISSION_MANAGE_ROOM_MEMBERS_SQL +
 	") <> 0)"
 
-// Whether the requester ($1) holds the built-in admin role. Role management, kick, ban and
-// rename stay keyed to it (D2, D3).
+// Whether the requester ($1) holds the built-in admin role.
 DATABASE_ACTOR_IS_ADMIN_SQL ::
 	"EXISTS (SELECT 1 FROM user_server_roles admin_holder JOIN server_roles admin_role " +
-	"ON admin_role.id = admin_holder.role_id WHERE admin_holder.user_id = $1::bigint " +
-	"AND admin_role.builtin)"
+	"ON admin_role.id = admin_holder.role_id WHERE admin_holder.user_id = " +
+	DATABASE_ACTOR_ACCOUNT_SQL + " AND admin_role.builtin)"
+
+// Whether the requester ($1) holds ManageRoles.
+DATABASE_ACTOR_MANAGES_ROLES_SQL ::
+	"((" + DATABASE_ACTOR_PERMISSIONS_SQL + " & " + DATABASE_PERMISSION_MANAGE_ROLES_SQL +
+	") <> 0)"
+
+// The rank of one account, a scalar integer: the position of its highest role, 0 for an admin,
+// and below every role (common.ACCOUNT_RANK_NONE) without one. Built as OPEN + the account ID
+// expression + CLOSE; its aliases start with rank_.
+DATABASE_ACCOUNT_RANK_OPEN_SQL ::
+	"(SELECT COALESCE(min(rank_role.position), 2147483647) " +
+	"FROM user_server_roles rank_holder JOIN server_roles rank_role " +
+	"ON rank_role.id = rank_holder.role_id WHERE rank_holder.user_id = "
+DATABASE_ACCOUNT_RANK_CLOSE_SQL :: ")"
+
+// The requester's ($1) rank.
+DATABASE_ACTOR_RANK_SQL ::
+	DATABASE_ACCOUNT_RANK_OPEN_SQL + DATABASE_ACTOR_ACCOUNT_SQL +
+	DATABASE_ACCOUNT_RANK_CLOSE_SQL
+
+// Whether one account outranks another, a scalar boolean: an admin outranks everyone (the
+// guards between admins are the statements' own), anyone else only accounts that rank strictly
+// lower, so nobody outranks itself, and a banned actor nobody. Built as
+//
+//   DATABASE_OUTRANKS_OPEN_SQL + "<actor's ID>" + DATABASE_OUTRANKS_TARGET_SQL +
+//   "<target's ID>" + DATABASE_OUTRANKS_CLOSE_SQL
+//
+// Its aliases start with outrank_ (and rank_). It says nothing about the permission to act.
+DATABASE_OUTRANKS_OPEN_SQL ::
+	"(SELECT outrank_ranks.actor = 0 OR outrank_ranks.actor < outrank_ranks.target " +
+	"FROM (SELECT " + DATABASE_ACCOUNT_RANK_OPEN_SQL + "outrank_ids.actor_id" +
+	DATABASE_ACCOUNT_RANK_CLOSE_SQL + " AS actor, " + DATABASE_ACCOUNT_RANK_OPEN_SQL +
+	"outrank_ids.target_id" + DATABASE_ACCOUNT_RANK_CLOSE_SQL + " AS target FROM (SELECT " +
+	DATABASE_ACTING_ACCOUNT_OPEN_SQL
+DATABASE_OUTRANKS_TARGET_SQL :: DATABASE_ACTING_ACCOUNT_CLOSE_SQL + " AS actor_id, ("
+DATABASE_OUTRANKS_CLOSE_SQL :: ")::bigint AS target_id) outrank_ids) outrank_ranks)"
+
+// Whether an account has everything a role gives its holders, a scalar boolean (NULL when the
+// role does not exist): the role's server permissions, its grants in every room (the account's
+// own room permissions there), and the Role rooms it opens (as a member, or as someone who
+// manages that room's members). An admin has everything. What else a member of such a room gets
+// there through roles it already holds is not asked, as when a member adds someone to a Member
+// invite room. Built as
+//
+//   DATABASE_ROLE_GRANTABLE_OPEN_SQL + "<account ID>" + DATABASE_ROLE_GRANTABLE_ROLE_SQL +
+//   "<role ID>" + DATABASE_ROLE_GRANTABLE_CLOSE_SQL
+//
+// Its aliases start with grantable_ (and those of the permission subqueries).
+DATABASE_ROLE_GRANTABLE_OPEN_SQL ::
+	"(SELECT (grantable_role.permissions & ~" + DATABASE_SERVER_PERMISSIONS_OPEN_SQL +
+	"grantable_ids.account_id" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL + ") = 0 " +
+	"AND NOT EXISTS (SELECT 1 FROM room_role_permissions grantable_grant " +
+	"WHERE grantable_grant.role_id = grantable_role.id AND (grantable_grant.permissions & ~" +
+	DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "grantable_ids.account_id" +
+	DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "grantable_grant.room_id" +
+	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + ") <> 0) " +
+	"AND NOT EXISTS (SELECT 1 FROM room_access_roles grantable_access " +
+	"JOIN rooms grantable_room ON grantable_room.id = grantable_access.room_id " +
+	"AND grantable_room.access = 4 WHERE grantable_access.role_id = grantable_role.id " +
+	"AND NOT EXISTS (SELECT 1 FROM room_members grantable_member " +
+	"WHERE grantable_member.room_id = grantable_room.id " +
+	"AND grantable_member.user_id = grantable_ids.account_id) " +
+	"AND (" + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "grantable_ids.account_id" +
+	DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "grantable_room.id" +
+	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + " & " + DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL +
+	") = 0) FROM (SELECT " + DATABASE_ACTING_ACCOUNT_OPEN_SQL
+DATABASE_ROLE_GRANTABLE_ROLE_SQL :: DATABASE_ACTING_ACCOUNT_CLOSE_SQL + " AS account_id, ("
+DATABASE_ROLE_GRANTABLE_CLOSE_SQL ::
+	")::bigint AS role_id) grantable_ids JOIN server_roles grantable_role " +
+	"ON grantable_role.id = grantable_ids.role_id)"
 
 // Columns of one role for databaseGetRoleSummary, for a server_roles row aliased r. The
 // built-in role reads as every permission.
@@ -97,60 +217,128 @@ DATABASE_AFFECTED_COLUMNS_SQL ::
 	"FROM user_server_roles ah JOIN server_roles ar ON ar.id = ah.role_id " +
 	"WHERE ah.user_id = a.user_id AND ar.builtin)::text, a.after::text"
 
-// $1 the requester, $2 the role (0 creates), $3 the name, $4 the permissions mask, $5 the
-// position (0 on a create puts it last), $6 the mask of every permission (what admin must
-// keep), $7 SERVER_ROLES_MAX, $8 the mask of SERVER_PERMISSIONS_ASSIGNABLE. Columns: outcome,
-// changed, the stored role (5 columns, DATABASE_ROLE_COLUMNS_SQL order), then one affected
-// account per row (5 columns).
+// The requester of a role statement ($1): whether it manages roles, whether it is an admin, its
+// permissions and its rank.
+@(private = "file")
+DATABASE_ROLE_ACTOR_SQL ::
+	"WITH actor AS (SELECT " + DATABASE_ACTOR_MANAGES_ROLES_SQL + " AS ok, " +
+	DATABASE_ACTOR_IS_ADMIN_SQL + " AS admin, " + DATABASE_ACTOR_PERMISSIONS_SQL + " AS mask, " +
+	DATABASE_ACTOR_RANK_SQL + " AS rank), "
+
+// $1 the requester, $2 the role (0 creates), $3 the name, $4 the permissions mask, $5 the mask
+// of every permission (what admin must keep), $6 SERVER_ROLES_MAX, $7 the mask of
+// SERVER_PERMISSIONS_ASSIGNABLE. Columns: outcome, changed, the stored role (5 columns,
+// DATABASE_ROLE_COLUMNS_SQL order), then one affected account per row (5 columns).
 DATABASE_SAVE_ROLE_SQL ::
-	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok), " +
+	DATABASE_ROLE_ACTOR_SQL +
 	"current AS (SELECT id, name, builtin, permissions, position FROM server_roles " +
 	"WHERE id = $2::bigint), " +
 	"taken AS (SELECT 1 FROM server_roles WHERE name = $3::text AND id <> $2::bigint), " +
+	// The role's holders, with their mask as if the role already had $4, and those of them
+	// whose mask that changes.
+	"after AS (SELECT h.user_id, CASE WHEN bool_or(r.builtin) THEN -1::bigint " +
+	"ELSE COALESCE(bit_or(CASE WHEN r.id = $2::bigint THEN $4::bigint " +
+	"ELSE r.permissions END), 0)::bigint END AS after " +
+	"FROM user_server_roles h JOIN server_roles r ON r.id = h.role_id WHERE h.user_id IN " +
+	"(SELECT user_id FROM user_server_roles WHERE role_id = $2::bigint) GROUP BY h.user_id), " +
+	"differs AS (SELECT a.user_id, a.after FROM after a WHERE a.after <> " +
+	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "a.user_id" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL +
+	"), " +
 	"decision AS (SELECT CASE " +
-	"WHEN NOT (SELECT ok FROM actor) THEN 'not_admin' " +
+	"WHEN NOT (SELECT ok FROM actor) THEN 'not_permitted' " +
 	"WHEN $2::bigint <> 0 AND NOT EXISTS (SELECT 1 FROM current) THEN 'unknown_role' " +
+	"WHEN $2::bigint <> 0 AND (SELECT NOT a.admin AND c.position <= a.rank " +
+	"FROM actor a, current c) THEN 'role_outranks' " +
 	"WHEN COALESCE((SELECT builtin FROM current), false) AND " +
-	"((SELECT name FROM current) <> $3::text OR $4::bigint <> $6::bigint) THEN 'builtin_role' " +
+	"((SELECT name FROM current) <> $3::text OR $4::bigint <> $5::bigint) THEN 'builtin_role' " +
 	"WHEN NOT COALESCE((SELECT builtin FROM current), false) " +
-	"AND ($4::bigint & ~$8::bigint) <> 0 THEN 'admin_only' " +
+	"AND ($4::bigint & ~$7::bigint) <> 0 THEN 'admin_only' " +
+	"WHEN (SELECT NOT a.admin AND ((COALESCE((SELECT permissions FROM current), 0) " +
+	"# $4::bigint) & ~a.mask) <> 0 FROM actor a) THEN 'not_grantable' " +
+	"WHEN EXISTS (SELECT 1 FROM differs f WHERE f.user_id <> $1::bigint AND NOT " +
+	DATABASE_OUTRANKS_OPEN_SQL + "$1" + DATABASE_OUTRANKS_TARGET_SQL + "f.user_id" +
+	DATABASE_OUTRANKS_CLOSE_SQL + ") THEN 'holder_outranks' " +
 	"WHEN EXISTS (SELECT 1 FROM taken) THEN 'name_taken' " +
-	"WHEN $2::bigint = 0 AND (SELECT count(*) FROM server_roles) >= $7::bigint " +
+	"WHEN $2::bigint = 0 AND (SELECT count(*) FROM server_roles) >= $6::bigint " +
 	"THEN 'too_many_roles' " +
 	"ELSE 'applied' END AS outcome), " +
-	"created AS (INSERT INTO server_roles (name, permissions, position) " +
-	"SELECT $3::text, $4::bigint, CASE WHEN $5::integer > 0 THEN $5::integer " +
-	"ELSE (SELECT COALESCE(max(position), 0) + 1 FROM server_roles) END " +
+	// The position's default is the place below every other role (migration 25).
+	"created AS (INSERT INTO server_roles (name, permissions) SELECT $3::text, $4::bigint " +
 	"FROM decision WHERE outcome = 'applied' AND $2::bigint = 0 " +
 	"RETURNING id, name, permissions, builtin, position), " +
 	"updated AS (UPDATE server_roles SET name = $3::text, " +
-	"permissions = CASE WHEN server_roles.builtin THEN $6::bigint ELSE $4::bigint END, " +
-	"position = GREATEST($5::integer, 0) FROM decision d " +
-	"WHERE server_roles.id = $2::bigint AND d.outcome = 'applied' " +
-	"AND (server_roles.name <> $3::text OR server_roles.position <> GREATEST($5::integer, 0) " +
-	"OR server_roles.permissions <> CASE WHEN server_roles.builtin THEN $6::bigint " +
-	"ELSE $4::bigint END) " +
+	"permissions = CASE WHEN server_roles.builtin THEN $5::bigint ELSE $4::bigint END " +
+	"FROM decision d WHERE server_roles.id = $2::bigint AND d.outcome = 'applied' " +
+	"AND (server_roles.name <> $3::text OR server_roles.permissions <> " +
+	"CASE WHEN server_roles.builtin THEN $5::bigint ELSE $4::bigint END) " +
 	"RETURNING server_roles.id, server_roles.name, server_roles.permissions, " +
 	"server_roles.builtin, server_roles.position), " +
 	"stored AS (SELECT * FROM created UNION ALL SELECT * FROM updated " +
 	"UNION ALL SELECT id, name, permissions, builtin, position FROM current " +
 	"WHERE (SELECT outcome FROM decision) = 'applied' " +
 	"AND NOT EXISTS (SELECT 1 FROM updated)), " +
-	// Holders of an edited role, with their mask as if the role already had $4.
-	"after AS (SELECT h.user_id, CASE WHEN bool_or(r.builtin) THEN -1::bigint " +
-	"ELSE COALESCE(bit_or(CASE WHEN r.id = $2::bigint THEN $4::bigint " +
-	"ELSE r.permissions END), 0)::bigint END AS after " +
-	"FROM user_server_roles h JOIN server_roles r ON r.id = h.role_id " +
-	"WHERE EXISTS (SELECT 1 FROM updated) AND h.user_id IN " +
-	"(SELECT user_id FROM user_server_roles WHERE role_id = $2::bigint) GROUP BY h.user_id), " +
-	"affected AS (SELECT a.user_id, a.after FROM after a WHERE a.after <> " +
-	DATABASE_SERVER_PERMISSIONS_OPEN_SQL + "a.user_id" + DATABASE_SERVER_PERMISSIONS_CLOSE_SQL +
-	") " +
+	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, role_id, " +
+	"role_name, new_name, permissions_before, permissions_after) " +
+	"SELECT " + DATABASE_MODERATION_CREATE_ROLE_SQL + ", " + DATABASE_MODERATION_ACTOR_SQL +
+	", n.id, n.name, '', 0, n.permissions FROM created n " +
+	// admin's row still holds the permissions there were when it was made. Saving the role
+	// brings it up to date, which changes nothing for anyone and is not logged.
+	"UNION ALL SELECT " + DATABASE_MODERATION_EDIT_ROLE_SQL + ", " +
+	DATABASE_MODERATION_ACTOR_SQL + ", n.id, c.name, CASE WHEN n.name <> c.name THEN n.name " +
+	"ELSE '' END, c.permissions, n.permissions FROM updated n JOIN current c ON NOT c.builtin), " +
+	"affected AS (SELECT f.user_id, f.after FROM differs f WHERE EXISTS (SELECT 1 FROM updated)) " +
 	"SELECT d.outcome, (EXISTS (SELECT 1 FROM created) OR EXISTS (SELECT 1 FROM updated))::text, " +
 	"r.id::text, r.name, (CASE WHEN r.builtin THEN -1 ELSE r.permissions END)::text, " +
 	"r.builtin::text, r.position::text, " + DATABASE_AFFECTED_COLUMNS_SQL + " " +
 	"FROM decision d LEFT JOIN stored r ON true LEFT JOIN affected a ON true " +
 	"LEFT JOIN users u ON u.id = a.user_id ORDER BY a.user_id"
+
+// Protocol 47 (#113). $1 the requester, $2 the role, $3 the role it goes directly below (admin's
+// ID is the top). One row per role, highest first: outcome, changed (the order did), then the
+// role after the move (DATABASE_ROLE_COLUMNS_SQL order), NULL for a refusal.
+//
+// The other roles keep their order; every role but admin gets a new position: the lowest run of
+// places in which no role is now, from 1 or from above one of the roles, so that no row ever
+// meets a position another row still has (server_roles_position_unique is checked row by row).
+// SERVER_ROLES_MAX roles leave such a run far below the largest position there may be, wherever
+// SQL put them.
+DATABASE_MOVE_ROLE_SQL ::
+	DATABASE_ROLE_ACTOR_SQL +
+	"roles AS (SELECT id, name, permissions, builtin, position FROM server_roles), " +
+	"places AS (SELECT id, row_number() OVER (ORDER BY position, id) AS place " +
+	"FROM roles WHERE NOT builtin), " +
+	"others AS (SELECT id, row_number() OVER (ORDER BY position, id) AS place " +
+	"FROM roles WHERE NOT builtin AND id <> $2::bigint), " +
+	// The place of $3 among the others, 0 for admin.
+	"anchor AS (SELECT COALESCE((SELECT place FROM others WHERE id = $3::bigint), 0) AS place), " +
+	"wanted AS (SELECT o.id, CASE WHEN o.place > a.place THEN o.place + 1 ELSE o.place END " +
+	"AS place FROM others o, anchor a UNION ALL SELECT $2::bigint, a.place + 1 FROM anchor a), " +
+	"decision AS (SELECT CASE " +
+	"WHEN NOT (SELECT ok FROM actor) THEN 'not_permitted' " +
+	"WHEN $2::bigint = $3::bigint OR (SELECT count(*) FROM roles " +
+	"WHERE id IN ($2::bigint, $3::bigint)) <> 2 THEN 'unknown_role' " +
+	"WHEN (SELECT builtin FROM roles WHERE id = $2::bigint) THEN 'builtin_role' " +
+	"WHEN (SELECT NOT a.admin AND (m.position <= a.rank OR b.position < a.rank) " +
+	"FROM actor a, roles m, roles b WHERE m.id = $2::bigint AND b.id = $3::bigint) " +
+	"THEN 'role_outranks' ELSE 'applied' END AS outcome), " +
+	"base AS (SELECT min(b.position) AS base FROM roles b WHERE NOT EXISTS (SELECT 1 " +
+	"FROM roles r WHERE r.position > b.position " +
+	"AND r.position <= b.position + (SELECT count(*) FROM places))), " +
+	"moved AS (UPDATE server_roles SET position = b.base + w.place FROM wanted w, base b, " +
+	"decision d WHERE server_roles.id = w.id AND d.outcome = 'applied' " +
+	"AND EXISTS (SELECT 1 FROM wanted x JOIN places p ON p.id = x.id " +
+	"WHERE x.id = $2::bigint AND x.place <> p.place) " +
+	"RETURNING server_roles.id, server_roles.position), " +
+	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, role_id, " +
+	"role_name, place_before, place_after) SELECT " + DATABASE_MODERATION_MOVE_ROLE_SQL + ", " +
+	DATABASE_MODERATION_ACTOR_SQL + ", r.id, r.name, p.place, w.place FROM moved m " +
+	"JOIN roles r ON r.id = m.id JOIN places p ON p.id = m.id JOIN wanted w ON w.id = m.id " +
+	"WHERE m.id = $2::bigint) " +
+	"SELECT d.outcome, EXISTS (SELECT 1 FROM moved)::text, r.id::text, r.name, " +
+	"(CASE WHEN r.builtin THEN -1 ELSE r.permissions END)::text, r.builtin::text, " +
+	"COALESCE(m.position, r.position)::text FROM decision d LEFT JOIN roles r " +
+	"ON d.outcome = 'applied' LEFT JOIN moved m ON m.id = r.id " +
+	"ORDER BY COALESCE(m.position, r.position)"
 
 // $1 the requester, $2 the role. Columns: outcome, changed, then one affected account per row
 // (5 columns). The holders' user_server_roles rows go with the role (ON DELETE CASCADE).
@@ -160,12 +348,21 @@ DATABASE_SAVE_ROLE_SQL ::
 // include this one and no other role it holds) and the role's holders, whose room permissions
 // may change (comma separated). The room's grants and access role rows go with the role too.
 DATABASE_DELETE_ROLE_SQL ::
-	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok), " +
-	"current AS (SELECT id, builtin FROM server_roles WHERE id = $2::bigint), " +
+	DATABASE_ROLE_ACTOR_SQL +
+	"current AS (SELECT id, name, permissions, builtin, position FROM server_roles " +
+	"WHERE id = $2::bigint), " +
 	"decision AS (SELECT CASE " +
-	"WHEN NOT (SELECT ok FROM actor) THEN 'not_admin' " +
+	"WHEN NOT (SELECT ok FROM actor) THEN 'not_permitted' " +
 	"WHEN NOT EXISTS (SELECT 1 FROM current) THEN 'unknown_role' " +
+	"WHEN (SELECT NOT a.admin AND c.position <= a.rank FROM actor a, current c) " +
+	"THEN 'role_outranks' " +
 	"WHEN (SELECT builtin FROM current) THEN 'builtin_role' " +
+	"WHEN NOT " + DATABASE_ROLE_GRANTABLE_OPEN_SQL + "$1" + DATABASE_ROLE_GRANTABLE_ROLE_SQL +
+	"$2" + DATABASE_ROLE_GRANTABLE_CLOSE_SQL + " THEN 'not_grantable' " +
+	"WHEN EXISTS (SELECT 1 FROM user_server_roles h WHERE h.role_id = $2::bigint " +
+	"AND h.user_id <> $1::bigint AND NOT " + DATABASE_OUTRANKS_OPEN_SQL + "$1" +
+	DATABASE_OUTRANKS_TARGET_SQL + "h.user_id" + DATABASE_OUTRANKS_CLOSE_SQL + ") " +
+	"THEN 'holder_outranks' " +
 	"ELSE 'applied' END AS outcome), " +
 	"deleted AS (DELETE FROM server_roles USING decision d " +
 	"WHERE server_roles.id = $2::bigint AND d.outcome = 'applied' RETURNING server_roles.id), " +
@@ -190,7 +387,11 @@ DATABASE_DELETE_ROLE_SQL ::
 	"left_rooms AS (DELETE FROM room_members m USING changes c " +
 	"WHERE m.room_id = c.room_id AND m.user_id = c.user_id), " +
 	"unmarked AS (DELETE FROM room_read_markers k USING changes c " +
-	"WHERE k.room_id = c.room_id AND k.user_id = c.user_id) " +
+	"WHERE k.room_id = c.room_id AND k.user_id = c.user_id), " +
+	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, role_id, " +
+	"role_name, permissions_before) SELECT " + DATABASE_MODERATION_DELETE_ROLE_SQL + ", " +
+	DATABASE_MODERATION_ACTOR_SQL + ", c.id, c.name, c.permissions " +
+	"FROM deleted x JOIN current c ON c.id = x.id) " +
 	"SELECT d.outcome, EXISTS (SELECT 1 FROM deleted)::text, " + DATABASE_AFFECTED_COLUMNS_SQL +
 	", " + DATABASE_ROLE_ROOM_CHANGES_COLUMN_SQL + ", COALESCE((SELECT string_agg(" +
 	"user_id::text, ',' ORDER BY user_id) FROM holders), '') " +
@@ -208,7 +409,7 @@ DATABASE_DELETE_ROLE_SQL ::
 // statement; column 12 lists those changes (DATABASE_ROLE_ROOM_CHANGES_COLUMN_SQL). Column 13
 // (protocol 25) is whether the account is restricted.
 DATABASE_SET_USER_ROLES_SQL ::
-	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok), " +
+	DATABASE_ROLE_ACTOR_SQL +
 	"target AS (SELECT u.id, u.nickname, u.nickname_locked, u.banned_at IS NOT NULL AS banned, " +
 	"u.restricted, COALESCE(encode(u.public_key, 'hex'), '') AS public_key_hex, " +
 	DATABASE_ENCRYPTION_KEY_STATUS_SQL + " AS key_status, " +
@@ -217,11 +418,28 @@ DATABASE_SET_USER_ROLES_SQL ::
 	"wanted AS (SELECT DISTINCT unnest($3::bigint[]) AS role_id), " +
 	"held AS (SELECT h.role_id, r.builtin FROM user_server_roles h " +
 	"JOIN server_roles r ON r.id = h.role_id WHERE h.user_id = $2::bigint), " +
+	"gained AS (SELECT role_id FROM wanted EXCEPT SELECT role_id FROM held), " +
 	"decision AS (SELECT CASE " +
-	"WHEN NOT (SELECT ok FROM actor) THEN 'not_admin' " +
-	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'unknown_user' " +
+	"WHEN NOT (SELECT ok FROM actor) THEN 'not_permitted' " +
+	"WHEN NOT EXISTS (SELECT 1 FROM target) OR NOT " + DATABASE_ACTOR_SEES_OPEN_SQL + "$2" +
+	DATABASE_ACTOR_SEES_CLOSE_SQL + " THEN 'unknown_user' " +
+	"WHEN $1::bigint = $2::bigint AND NOT (SELECT admin FROM actor) THEN 'self' " +
+	"WHEN NOT " + DATABASE_OUTRANKS_OPEN_SQL + "$1" + DATABASE_OUTRANKS_TARGET_SQL + "$2" +
+	DATABASE_OUTRANKS_CLOSE_SQL + " THEN 'outranked' " +
 	"WHEN EXISTS (SELECT 1 FROM wanted w LEFT JOIN server_roles r ON r.id = w.role_id " +
 	"WHERE r.id IS NULL OR r.builtin) THEN 'unknown_role' " +
+	"WHEN EXISTS (SELECT 1 FROM gained g JOIN server_roles r ON r.id = g.role_id, actor a " +
+	"WHERE NOT a.admin AND r.position <= a.rank) THEN 'role_outranks' " +
+	"WHEN EXISTS (SELECT 1 FROM gained g WHERE NOT " + DATABASE_ROLE_GRANTABLE_OPEN_SQL + "$1" +
+	DATABASE_ROLE_GRANTABLE_ROLE_SQL + "g.role_id" + DATABASE_ROLE_GRANTABLE_CLOSE_SQL +
+	") THEN 'not_grantable' " +
+	"WHEN (SELECT restricted FROM target) AND EXISTS (SELECT 1 FROM gained g " +
+	"JOIN room_access_roles ar ON ar.role_id = g.role_id " +
+	"JOIN rooms r ON r.id = ar.room_id AND r.access = 4 " +
+	"WHERE NOT EXISTS (SELECT 1 FROM room_members m WHERE m.room_id = r.id " +
+	"AND m.user_id = $2::bigint) AND (" + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$1" +
+	DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "r.id" + DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + " & " +
+	DATABASE_ROOM_PERMISSION_MANAGE_MEMBERS_SQL + ") = 0) THEN 'restricted_room' " +
 	"ELSE 'applied' END AS outcome), " +
 	"removed AS (DELETE FROM user_server_roles h USING server_roles r, decision d " +
 	"WHERE h.user_id = $2::bigint AND r.id = h.role_id AND NOT r.builtin " +
@@ -248,7 +466,16 @@ DATABASE_SET_USER_ROLES_SQL ::
 	"left_rooms AS (DELETE FROM room_members m USING changes c " +
 	"WHERE m.room_id = c.room_id AND m.user_id = c.user_id AND NOT c.joined), " +
 	"unmarked AS (DELETE FROM room_read_markers k USING changes c " +
-	"WHERE k.room_id = c.room_id AND k.user_id = c.user_id AND NOT c.joined) " +
+	"WHERE k.room_id = c.room_id AND k.user_id = c.user_id AND NOT c.joined), " +
+	"logged AS (INSERT INTO moderation_log (action, actor_user_id, actor_name, " +
+	"target_user_id, target_name, permissions_before, permissions_after, roles_added, " +
+	"roles_removed) SELECT " + DATABASE_MODERATION_SET_ROLES_SQL + ", " +
+	DATABASE_MODERATION_ACTOR_SQL + ", t.id, t.nickname, t.before, (SELECT mask FROM after), " +
+	"COALESCE((SELECT string_agg(r.name, ', ' ORDER BY r.position) FROM added x " +
+	"JOIN server_roles r ON r.id = x.role_id), ''), " +
+	"COALESCE((SELECT string_agg(r.name, ', ' ORDER BY r.position) FROM removed x " +
+	"JOIN server_roles r ON r.id = x.role_id), '') FROM target t " +
+	"WHERE EXISTS (SELECT 1 FROM removed) OR EXISTS (SELECT 1 FROM added)) " +
 	"SELECT d.outcome, (EXISTS (SELECT 1 FROM removed) OR EXISTS (SELECT 1 FROM added))::text, " +
 	"t.id::text, t.nickname, t.nickname_locked::text, " +
 	"EXISTS (SELECT 1 FROM held WHERE builtin)::text, t.banned::text, " +
@@ -319,6 +546,14 @@ databaseRoleOutcomeFromText :: proc(text: string) -> (common.DatabaseAdminOutcom
 		return .TooManyRoles, true
 	case "admin_only":
 		return .AdminOnlyPermission, true
+	case "role_outranks":
+		return .RoleOutranks, true
+	case "not_grantable":
+		return .NotGrantable, true
+	case "holder_outranks":
+		return .HolderOutranks, true
+	case "restricted_room":
+		return .RestrictedRoom, true
 	}
 	return databaseAdminOutcomeFromText(text)
 }
@@ -336,6 +571,8 @@ databaseExecuteRoleRequest :: proc(
 		return databaseExecuteDeleteRole(conn, request)
 	case .SetUserRoles:
 		return databaseExecuteSetUserRoles(conn, request)
+	case .Move:
+		return databaseExecuteMoveRole(conn, request)
 	}
 	return databaseErrorResponse(strings.clone("unknown role request"))
 }
@@ -397,8 +634,6 @@ databaseExecuteSaveRole :: proc(
 	defer delete(nameParam)
 	maskParam := fmt.caprintf("%d", common.serverPermissionsMask(request.permissions))
 	defer delete(maskParam)
-	positionParam := databaseIntParam(request.position)
-	defer delete(positionParam)
 	allParam := fmt.caprintf("%d", common.serverPermissionsMask(common.SERVER_PERMISSIONS_ALL))
 	defer delete(allParam)
 	maxParam := databaseIntParam(common.SERVER_ROLES_MAX)
@@ -413,7 +648,6 @@ databaseExecuteSaveRole :: proc(
 		transmute([^]byte)roleParam,
 		transmute([^]byte)nameParam,
 		transmute([^]byte)maskParam,
-		transmute([^]byte)positionParam,
 		transmute([^]byte)allParam,
 		transmute([^]byte)maxParam,
 		transmute([^]byte)assignableParam,
@@ -441,6 +675,51 @@ databaseExecuteSaveRole :: proc(
 	roleResult.affected = make([dynamic]common.DatabaseAccountPermissions)
 	for row in 0 ..< pg.n_tuples(result) {
 		databaseAppendAffectedAccount(&roleResult.affected, result, row, 7)
+	}
+	return databaseSuccess(roleResult)
+}
+
+@(private = "file")
+databaseExecuteMoveRole :: proc(
+	conn: pg.Conn,
+	request: common.DatabaseRoleRequest,
+) -> common.DatabaseQueryResponse {
+	actorParam := databaseIntParam(request.actorUserId)
+	defer delete(actorParam)
+	roleParam := databaseIntParam(request.roleId)
+	defer delete(roleParam)
+	belowParam := databaseIntParam(request.belowRoleId)
+	defer delete(belowParam)
+	params := [?][^]byte {
+		transmute([^]byte)actorParam,
+		transmute([^]byte)roleParam,
+		transmute([^]byte)belowParam,
+	}
+	result := databaseExecParams(conn, DATABASE_MOVE_ROLE_SQL, params[:])
+	if result == nil {
+		return databaseConnectionError(conn)
+	}
+	defer pg.clear(result)
+	if pg.result_status(result) != .Tuples_OK || pg.n_tuples(result) < 1 {
+		return databaseResultError(&result)
+	}
+	roleResult, failure, ok := databaseRoleOutcome(result)
+	if !ok {
+		return failure
+	}
+	if roleResult.outcome != .Applied {
+		return databaseSuccess(roleResult)
+	}
+	roleResult.roles = make([dynamic]common.RoleSummary, 0, pg.n_tuples(result))
+	for row in 0 ..< pg.n_tuples(result) {
+		role, roleOK := databaseGetRoleSummary(result, row, 2)
+		if !roleOK {
+			continue
+		}
+		append(&roleResult.roles, role)
+		if role.id == request.roleId {
+			roleResult.role = common.RoleSummary_clone(role)
+		}
 	}
 	return databaseSuccess(roleResult)
 }
