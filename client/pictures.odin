@@ -118,9 +118,9 @@ Pictures :: struct {
 	motionReduced:   bool, // the desktop's setting (client/motion)
 	motionAwaited:   bool, // it has not been read yet
 	clicks:          u64, // on GIFs
-	playedAt:        time.Tick, // when a GIF last changed on screen
+	playedAt:        time.Tick, // the frame that GIFs last changed for
 	drawing:         PictureDrawing,
-	flashes:         PictureScreenFlashes, // of all GIFs that play
+	counting:        PictureCounting,
 	flashing:        [dynamic]common.AttachmentSHA256, // GIFs that were stopped for it
 	jobs:            [dynamic]PictureJob,
 	scale:           f32, // of the display, for PictureBox; 0 is 1
@@ -151,7 +151,9 @@ Pictures_deinit :: proc(pictures: ^Pictures) {
 	delete(pictures.halfInView)
 	delete(pictures.strikes)
 	delete(pictures.flashing)
-	PictureScreenFlashes_destroy(&pictures.flashes)
+	if pictures.counting.worker != nil {
+		PictureFlashWorker_destroy(pictures.counting.worker)
+	}
 	pictures^ = {}
 }
 

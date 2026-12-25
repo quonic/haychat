@@ -614,9 +614,10 @@ cards for now.
     second, on a part of the screen large enough to matter, stops before the fourth flash. **Play
     flashing GIF** then means that HayChat stopped this one because it flashes, and that a click
     plays it anyway, flashes and all. Until you start HayChat again, the same GIF does not start by
-    itself any more, in no message. Flashes of several GIFs count together. Fast movement with
-    strong edges counts as flashing too: text that scrolls faster than one can read it, hard
-    shaking, the noise of an old television, or a film with four cuts in a second.
+    itself any more, in no message. Flashes of several GIFs count together. Something large that
+    blinks may stop from two flashes a second on. Fast movement with strong edges counts as flashing
+    too: large text that scrolls faster than one can read it, hard shaking, fast sport, or a film
+    with many cuts in a second. So does the rare GIF that is too hard to check.
     This is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
   - GIFs that take much work play slower, so that HayChat and your computer do not. One over 4
     megapixels shows its first picture, and so does every WebP that would move.

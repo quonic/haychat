@@ -1204,92 +1204,86 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   is not that. The client remembers the file for as long as it runs (the last 1,024 of them, in
   memory only), so that a GIF that comes back into memory, or comes in another message, does not
   get its three flashes again. It is no strike against the sender, because harmless GIFs are stopped
-  too. How it looks at a picture is below. **The limits:** it assumes that nobody sits closer than
-  usual; three flashes are allowed; and stripes that stand still, which harm some people too, are
-  not looked for. The guide names the setting for people who are at risk.
-- **How the check for flashes looks at a picture.** Each pixel is followed by itself: whether it
-  has changed by a tenth of the brightest there is, one way and back, more than three times in the
-  last second. The pixels for which that is so are counted in every field of 341 × 256 points, which
-  is what WCAG takes for ten degrees, and a quarter of a field is too much. They count together
-  also when they do not change in the same picture, so a pattern whose parts take turns is found.
-  Of a picture with more than 262,144 pixels, one is followed in each square of 2 × 2, 3 × 3 or
-  4 × 4, chosen by chance for each GIF, so that a sender cannot know which to keep still.
+  too. **The limits:** it assumes that nobody sits closer than usual; three flashes are allowed; and
+  stripes that stand still, which harm some people too, are not looked for. The guide names the
+  setting for people who are at risk.
+- **What counts as a flash** (`client/flash`). WCAG calls a pair of opposing changes a flash, and
+  adds up the areas that flash at the same time. So a pixel is *away* at some instant of a flash
+  when it is brighter by a tenth than it was at an earlier instant of that flash and than it is at a
+  later one, or darker than at both. There is a flash when the pixels that are away at one instant
+  cover a quarter of a field of 341 × 256 points, which is what WCAG takes for ten degrees. More
+  than three flashes a second are four of them **one after the other** in one field, with all their
+  changes within a second. Flashes that overlap are one, and their areas are added.
+  - Nothing else about the pixels matters, because each thing more that was asked could be used to
+    get past: which of them become brighter and which darker, when each of them began, whether it
+    changes in steps, or once more beforehand. The rule before this one asked for pixels that all go
+    the same way or began together. Three groups of which one half goes bright and the other dark a
+    picture later flashed 6.2 times a second past it, over a third of a field.
+  - No change is used in two flashes. A pixel that becomes brighter, darker and brighter again has
+    flashed bright or dark, not both. How the pixels are shared out among the four flashes is
+    checked too.
+  - **Two edges** follow, both on the strict side. The four flashes have to be complete within the
+    second, so a quarter of a field may blink exactly three times a second. And where half a field or
+    more blinks, one half can stand for the bright flashes and the other for the dark ones between
+    them: that stops when it blinks more than **twice** a second.
+  - What WCAG leaves out is fine patterns, with squares under a tenth of a degree (3.41 points):
+    noise, and the dots of a GIF with few colours. So what counts is the change of a pixel's **mean**
+    with its neighbours, or its own change when it lies in a square of 4 × 4 points in which every
+    pixel changes the same way. This goes by points as they are drawn, not by the GIF's own pixels:
+    a GIF that is drawn smaller is followed in cells of about a point, and of one with large pixels a
+    square has fewer of them. So a pattern does not become exempt by the size it is drawn in.
+  - Two simpler counts from before stay beside it, and each stops a GIF: how often **each pixel**
+    turns by itself (more than six times in a second), and a moment at which a quarter of a field
+    **goes back at once**. They catch some patterns just above three flashes a second, of which four
+    take slightly longer than a second, and add nothing on the clips below.
+- **How it is found.** Of each GIF the cells of the last second's pictures are kept, as they are and
+  as means. A quick look at counts for tiles of 8 × 8 points asks for less than the rule does, so it
+  misses nothing, and is all that most GIFs need. For the others the exact question is asked, for
+  all fields together first and then for halves of them down to one field, moved by 2 points. What an
+  ended GIF showed counts until it is a second old. A shorter form of it, which noted only in which
+  picture a cell had changed and not by how much, stopped 27 % of the clips below, because in a film
+  many small changes add up.
+- **A bound on what it may cost, whatever a sender makes.** The exact search is a search, and
+  patterns can be built that keep it busy for seconds and fill gigabytes. So for each picture it has
+  a fixed amount of work, which is counted and not timed and comes to about 0.15 s, and of memory:
+  64 MB for the search and 64 MB for the counts of the last second (`flash.BOUNDS`). **A GIF for which that is not
+  enough stops**, as if it flashed. That is the strict side: it is never let through and never left
+  running. A test holds patterns against it that were made to be as bad as possible.
+- **When it is asked.** On a thread of its own, because a bad picture takes longer than the window
+  may wait. No picture is shown before it was counted: when the count is late, the GIF waits. What
+  the count takes is part of the half of a processor core that all GIFs share, so one that is hard to
+  count plays more slowly.
+- **What it still cannot see.** Two HayChat windows, or HayChat and another program, on one screen:
+  each counts its own. And a GIF that the user started from **Play flashing GIF**: that is the
+  user's word, and it is not counted any more, nor for the others.
+- **What that costs harmless GIFs.** Where something moves, pixels go dark and bright too, and by
+  WCAG's words that is flashing. `dev/tools/gif-flashes` measures it with the client's own code; the
+  clips are not in the repository, and the tool says where they come from.
 
-- **The flashes of the window.** Two halves of a picture that take turns, or four GIFs one after the
-  other, show many flashes a second although no pixel makes more than three. So those are counted
-  too, over all GIFs that play. A flash is there when, at one moment (33 ms, the beat), pixels that
-  cover a quarter of a field go back on a change that is less than a second old, and either all of
-  them become brighter, or all darker, or their changes before came with one picture too. After three
-  within a second, the picture that would make the next is not shown. A change ends one flash only.
-  Where GIFs lie above each other, a field counts what it covers of each.
+  932 clips of 2 to 3 seconds, 10 to 30 pictures a second, at most 460 × 320, a third of them in 128
+  dithered colours, cut from the test films of xiph.org, *Sintel*, *Tears of Steel* and *Big Buck
+  Bunny*, or made of the 24 Kodak photos:
 
-  Counting whatever goes back at one moment would be simpler, and was tried: it stops 12.6 % of the
-  films below, because where something moves, some pixels go back at every moment, about as many up
-  as down, on changes of any age. **What is let through:** more than three flashes a second whose
-  pixels begin in several pictures, end half up and half down, and are too few each way; and an area
-  whose parts follow one another by a beat, each less than a quarter of a field.
-
-  Two versions of the check for each pixel before this one looked at the mean of cells (at first
-  16 × 16 for each picture, then 32 × 32 points) and at how many of a cell's pixels changed. Both
-  let patterns through that keep the mean, such as bars that change places in 62 % of each cell. A
-  cell is a compromise between such patterns and text that scrolls, and a sender knows on which
-  side it errs.
-
-  **What that costs harmless GIFs.** Where something moves, pixels go dark and bright too, and by
-  WCAG's words that is flashing. The client's own code was given simulated GIFs of 20 pictures a
-  second, 460 × 320 unless it says otherwise:
-
-  | | Stopped |
-  | --- | --- |
-  | Checkerboards and stripes of any width that change places, and parts of them that take turns | all |
-  | Noise, and photos in two colours whose dots change | all |
-  | Text of 11 to 28 pixels that scrolls, 720 kinds, also in GIFs down to 200 × 150 | 303 |
-  | … by 1 pixel a picture, 20 a second, which is about as fast as one can read | 0 of 72 |
-  | … by 2, 3, 4 and 5 pixels | 2, 14, 25 and 32 of 72 each |
-  | … by 6 to 14 pixels | 230 of 360 |
-  | Photos that pan by 3 to 25 pixels a picture, 12 kinds | 0 |
-  | … by 50 pixels | 1 of 4 |
-  | Photos as GIF makers save them (16 to 256 colours, dithered), panning by up to 7 pixels | 0 of 12 |
-  | Photos that tremble by up to 8 pixels, a new place in each picture, 16 kinds | 1 |
-  | Zooms, fades, snow, and cuts every 6th picture (3.3 a second) or slower | 0 |
-  | Cuts every 2nd or 4th picture, rain, confetti | all |
-  | Larger, 900 × 600: pans by 3 to 25 pixels | 2 of 12 |
-  | … trembling by 2 to 8 pixels | 13 of 16 |
-
-  And 932 clips of 2 to 3 seconds, 10 to 30 pictures a second, a third of them in 128 dithered
-  colours, cut from the test films of xiph.org, *Sintel*, *Tears of Steel* and *Big Buck Bunny*, or
-  made of the 24 Kodak photos. By itself means that the pixels flash too often; the others are
-  stopped by the flashes of the window alone:
-
-  | | Clips | By itself | Window |
-  | --- | --- | --- | --- |
-  | Talking heads | 90 | 0 | 0 |
-  | Hand-held cameras: a sled ride, a man on a building site, a walk with photographers' flashes | 63 | 13 | 4 |
-  | Sport, traffic, water, crowds | 117 | 26 | 0 |
-  | The three films, any place | 206 | 3 | 0 |
-  | Pans over photos, by 2, 4, 8 and 12 pixels a picture | 144 | 23 | 7 |
-  | Zooms over photos | 72 | 6 | 0 |
-  | Photos in a trembling hand | 72 | 8 | 0 |
-  | 1, 2 and 3 cuts a second, irregular | 36 each | 1, 1 and 0 | 1, 0 and 9 |
-  | Cartoons with flat colours | 24 | 0 | 0 |
-  | Screen recordings: typing, menus, windows, scrolling | 36 | 0 | 0 |
-  | All | 932 | 81 (8.7 %) | 21 (2.3 %) |
+  @CLIPS@
 
   The hard ones are many here on purpose: fast sport, strong shaking and pans by half a picture a
-  second. Of clips that play alone, the flashes of the window stop 1.2 % when two play at once,
-  3.5 % of three and 2.5 % of four (170 random sets each). Adding the GIFs' areas up wherever they
-  are would stop 6 % of three and 14 % of four. Of 20 real GIFs from Wikimedia Commons, 2 are
-  stopped by themselves (red and black letters that turn, and a dance in a light that flickers) and
-  1 by the window (a page of coloured letters that turns).
+  second. The kinds that people send most are at 0. The count before this one stopped 11 % of the
+  same clips.
 
-  What it stops does flash by that rule, or comes within a tenth of it, because a field is counted
-  a little too large. Two weaker rules were tried on the same texts, with a model of them. Counting
-  only what changes in one and the same picture would stop half as many, but let patterns through
-  whose parts take turns; counting one direction only would stop a tenth as many, but let through
-  bars of which half get brighter as the others get darker.
+  @TOGETHER@
 
-  One picture takes 0.7 to 1.8 ms for 460 × 320 and at most 3 ms, on a PC that was busy with other
-  work. 24 bytes are kept for each pixel that is followed, 4 to 6 MB for each GIF that plays.
+  @REAL@
+
+  Text that scrolls, 20 pictures a second, 11 to 28 pixels high, in GIFs of 200 × 150 to 460 × 320,
+  dark on light and light on dark:
+
+  @TEXTS@
+
+  Text is stopped more often than before, on purpose: large text that scrolls by several pixels a
+  picture turns a quarter of a field dark and bright again more than three times a second. At 1 pixel
+  a picture, which is about as fast as one can read, nothing stops.
+
+  @COST@
 - **How often a GIF repeats** is not followed: it goes on for as long as it is in view. Most files
   say "for ever", and a click stops one.
 - **For I2 (Windows):** the lower priority and the limit from outside need their own means there: a

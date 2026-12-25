@@ -207,6 +207,13 @@ collection. No other GUI library is needed.
   five times 100,000 changed pictures with AddressSanitizer (`dev/tools/picture-fuzz`, which needs
   `compiler-rt`, in the dev image). **After changing the Odin pin or a decoder**, run `./dev.sh
   shell dev/picture-fuzz.sh 3600` as well, which looks for new ones.
+- **Flashing GIFs** (`client/flash`, #142) are stopped by WCAG's rule for flashes. Its tests hold the
+  fast count against a slow and plain reading of the rule, on random patterns: 60 in `odin test
+  client/flash`, and as many as `HAYCHAT_FLASH_RUNS` says (`./check.sh`: 300). After a change to the
+  count run 1000 and more with `-o:speed`, and `dev/tools/gif-flashes`, which measures how many
+  harmless GIFs it stops. The clips for that are not in the repository; the head of its `clips.py`
+  says where they come from. The figures are in the
+  [design](plan/2026-12-24-image-previews.md).
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them. The same holds for

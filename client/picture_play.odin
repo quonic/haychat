@@ -16,8 +16,10 @@ package client
 // - All of them together get PICTURE_PLAY_PROCESSOR of one processor core. The ones that need
 //   little keep their speed, and the others share what is left and play slower. Pictures that come
 //   late are not caught up.
-// - One that flashes stops before its fourth flash within a second (picture_flash.odin), and does
-//   not start by itself any more while the client runs, wherever the same file is.
+// - One that flashes stops before its fourth flash within a second (client/flash), and does
+//   not start by itself any more while the client runs, wherever the same file is. A picture is
+//   shown only after a thread of its own has counted it (picture_flash_worker.odin). Until then
+//   the GIF waits.
 // - The user has the last word: a click stops one or lets it play (State_togglePicture), whatever
 //   the setting says, and also one that flashes, until it goes from memory. The setting is
 //   picture_play_animations, and without it the desktop's own (client/motion).
@@ -30,6 +32,9 @@ import "picturehost"
 
 PICTURES_PLAYING_MAX :: picturehost.PLAY_SLOTS
 PICTURE_PLAY_BEAT :: picture.ANIMATION_BEAT_MS * time.Millisecond
+// The least between two frames in which GIFs change, however often the window draws: a little less
+// than a beat, so that video at 30 pictures a second never leaves one out.
+PICTURE_PLAY_GAP :: PICTURE_PLAY_BEAT - 3 * time.Millisecond
 // How long a decoder whose GIF has stopped waits for it to go on.
 PICTURE_PLAY_KEPT :: 10 * time.Second
 // Of a processor core, for all GIFs together. Their decoders also have a low priority.
@@ -67,11 +72,20 @@ PicturePlayer :: struct {
 	// How long the picture on screen is to be shown, and the processor time that one takes, a mean.
 	shownFor: time.Duration,
 	cost:     time.Duration,
+	counting: time.Duration, // and that its flashes take, a mean too
 	pictures: int, // that have come
 	paused:   bool,
 	pausedAt: time.Tick,
-	flashes:  PictureFlashes,
-	flashing: f32, // what flashed too often at its last picture, in square points
+}
+
+// The pictures for the next frame, while their flashes are counted.
+PictureCounting :: struct {
+	worker:     ^PictureFlashWorker, // from the first GIF that plays
+	onThisSide: bool, // without a thread, for tests
+	asked:      bool, // its batch has pictures that are not on screen yet
+	askedAt:    time.Tick,
+	// When the window draws a frame for them. In one that it draws anyway they can be sooner.
+	drawAt:     time.Tick,
 }
 
 // How much of the processor a frame of the window takes (State_notePictureDrawn).
@@ -82,6 +96,7 @@ PictureDrawing :: struct {
 	mean:    time.Duration,
 	samples: int,
 	slow:    bool,
+	counted: time.Duration, // what counting flashes has used since the last frame
 }
 
 // ── What plays ───────────────────────────────────────────────────
@@ -252,8 +267,10 @@ picturesEndPlayer :: proc(pictures: ^Pictures, load: ^PictureLoad) {
 		return
 	}
 	pictures.decoder.cancel(pictures.decoder.data, load.player.id)
+	if pictures.counting.worker != nil {
+		PictureFlashWorker_forget(pictures.counting.worker, load.player.id)
+	}
 	common.wipeAndDeleteBytes(&load.player.next)
-	PictureFlashes_destroy(&load.player.flashes)
 	free(load.player)
 	load.player = nil
 }
@@ -313,9 +330,9 @@ State_pictureCannotPlay :: proc(state: ^State, load: ^PictureLoad) {
 	picturesEndPlayer(&state.pictures, load)
 }
 
-// Shows the pictures that are due, and asks for the ones after them. drawing says that the window
-// draws a frame now whatever this returns, and withVideo that video is on screen, whose frames GIFs
-// wait for. Returns whether there is something new to draw.
+// Has the pictures that are due counted, asks for the ones after them, and shows what is counted.
+// drawing says that the window draws a frame now whatever this returns, and withVideo that video is
+// on screen, whose frames GIFs wait for. Returns whether there is something new to draw.
 State_playPictures :: proc(
 	state: ^State,
 	drawing: bool,
@@ -324,9 +341,25 @@ State_playPictures :: proc(
 ) -> (
 	changed: bool,
 ) {
+	counting := &state.pictures.counting
+	if counting.asked && (drawing || time.tick_diff(counting.drawAt, now) >= 0) {
+		changed = State_showCountedPictures(state, now)
+	}
+	if counting.asked || !drawing && State_picturesPlayWait(state, withVideo, now) != 0 {
+		return
+	}
+	State_countPictures(state, withVideo, now)
+	// Without a thread they are counted already.
+	return State_showCountedPictures(state, now) || changed
+}
+
+// Hands the pictures that are due to the worker.
+@(private = "file")
+State_countPictures :: proc(state: ^State, withVideo: bool, now: time.Tick) {
 	pictures := &state.pictures
-	if !drawing && State_picturesPlayWait(state, withVideo, now) != 0 {
-		return false
+	counting := &pictures.counting
+	if time.tick_diff(pictures.playedAt, now) < PICTURE_PLAY_GAP {
+		return
 	}
 	for &load in pictures.loads {
 		player := load.player
@@ -334,42 +367,101 @@ State_playPictures :: proc(
 		   time.tick_diff(player.due, now) < 0 {
 			continue
 		}
-		changed = true
-		pixels := player.next
-		surface := load.surface
-		if !load.mayFlash && State_picturesWouldFlash(state, &load, now) {
-			load.still = .Flashes
-			State_pictureNoteFlashing(state, load.ref)
-			load.choice = .None
-			load.plays = false
-			picturesEndPlayer(pictures, &load)
-			continue
+		if counting.worker == nil {
+			counting.worker = PictureFlashWorker_create(
+				state.networkWake,
+				state.networkWakeData,
+				threaded = !counting.onThisSide,
+			)
 		}
-		if !pictures.surfaces.update(
-			pictures.surfaces.data,
-			surface.handle,
-			pixels,
-			surface.width,
-			surface.height,
-		) {
-			State_pictureCannotPlay(state, &load)
-			continue
-		}
-		common.wipeAndDeleteBytes(&player.next)
+		append(
+			&counting.worker.batch,
+			PictureToCount {
+				id = player.id,
+				pixels = player.next,
+				width = load.surface.width,
+				height = load.surface.height,
+				drawn = State_pictureDrawnSize(state, load),
+				top = load.top,
+				free = load.mayFlash,
+			},
+		)
+		player.next = nil
+		counting.asked = true
 		player.shownFor = player.nextTime
 		// From when it was due, so that the beat does not slow it down; from now when it is late.
 		shown := time.tick_diff(player.due, now) < PICTURE_PLAY_BEAT ? player.due : now
 		player.due = time.tick_add(shown, State_picturePlayPeriod(state, player))
+		// It is decoded meanwhile.
 		pictures.decoder.next(pictures.decoder.data, player.id)
 	}
-	if changed {
-		pictures.playedAt = now
+	if !counting.asked {
+		return
 	}
+	counting.askedAt = now
+	counting.drawAt = time.tick_add(pictures.playedAt, State_picturePlayBeat(state))
+	if withVideo {
+		// Its next frame has them.
+		counting.drawAt = time.tick_add(now, 2 * PICTURE_PLAY_BEAT)
+	}
+	pictures.playedAt = now
+	PictureFlashWorker_ask(counting.worker, now)
+}
+
+// Shows what was counted, and stops the GIFs that flash. Returns whether there was something.
+@(private = "file")
+State_showCountedPictures :: proc(state: ^State, now: time.Tick) -> (changed: bool) {
+	pictures := &state.pictures
+	counting := &pictures.counting
+	if !counting.asked || !PictureFlashWorker_counted(counting.worker) {
+		return false
+	}
+	late := time.tick_diff(counting.askedAt, now)
+	for one in counting.worker.batch {
+		pictures.drawing.counted += one.took
+		load: ^PictureLoad
+		for &other in pictures.loads {
+			if other.player != nil && other.player.id == one.id {
+				load = &other
+			}
+		}
+		if load == nil {
+			continue // it has ended meanwhile
+		}
+		// One that was paused meanwhile shows it too: it counts as shown.
+		changed = true
+		player := load.player
+		if one.tooMuch {
+			load.still = .Flashes
+			State_pictureNoteFlashing(state, load.ref)
+			load.choice = .None
+			load.plays = false
+			picturesEndPlayer(pictures, load)
+			continue
+		}
+		surface := load.surface
+		if !pictures.surfaces.update(
+			pictures.surfaces.data,
+			surface.handle,
+			one.pixels,
+			surface.width,
+			surface.height,
+		) {
+			State_pictureCannotPlay(state, load)
+			continue
+		}
+		player.counting += (one.took - player.counting) / 4
+		if late > 2 * PICTURE_PLAY_BEAT {
+			// It stays as long as it should.
+			player.due = time.tick_add(player.due, late)
+		}
+	}
+	PictureFlashWorker_shown(counting.worker, now)
+	counting.asked = false
 	return
 }
 
 // Another copy of the file stands still from the start, and so does this one when it comes back.
-@(private = "file")
 State_pictureNoteFlashing :: proc(state: ^State, ref: AttachmentFileRef) {
 	file, ok := State_attachmentFile(state, ref)
 	if !ok || State_pictureIsKnownToFlash(state, ref) {
@@ -387,43 +479,21 @@ State_pictureIsKnownToFlash :: proc(state: ^State, ref: AttachmentFileRef) -> bo
 	return ok && slice.contains(state.pictures.flashing[:], file.sha256)
 }
 
-// Whether all GIFs together would flash too much with this one's next picture.
-@(private = "file")
-State_picturesWouldFlash :: proc(state: ^State, load: ^PictureLoad, now: time.Tick) -> bool {
-	pictures := &state.pictures
-	player := load.player
-	surface := load.surface
-	back: PictureFlashTiles
-	player.flashing, back = PictureFlashes_add(
-		&player.flashes,
-		&pictures.flashes,
-		player.next,
-		surface.width,
-		surface.height,
-		State_pictureDrawnSize(state, load^),
-		load.top,
-		now,
-	)
-	if player.flashing > 0 {
-		all: f32
-		for other in pictures.loads {
-			if other.player != nil && !other.player.paused {
-				all += other.player.flashing
-			}
-		}
-		if all >= PICTURE_FLASH_AREA {
-			return true
-		}
-	}
-	return PictureScreenFlashes_add(&pictures.flashes, back, now)
-}
-
-// How long until State_playPictures has something to show when nothing else makes the window
-// draw: 0 when it has, -1 when nothing plays, or its next picture is not here yet.
+// How long until State_playPictures has something to do when nothing else makes the window draw: 0
+// when it has, -1 when nothing plays, or the next picture is not here or not counted yet. The
+// decoder and the worker wake the window then.
 State_picturesPlayWait :: proc(state: ^State, withVideo: bool, now: time.Tick) -> time.Duration {
 	pictures := &state.pictures
-	beat := pictures.drawing.slow ? PICTURE_PLAY_SLOW_BEAT : PICTURE_PLAY_BEAT
-	beatLeft := time.tick_diff(now, time.tick_add(pictures.playedAt, beat))
+	if pictures.counting.asked {
+		if !PictureFlashWorker_counted(pictures.counting.worker) {
+			return -1
+		}
+		return max(time.tick_diff(now, pictures.counting.drawAt), 0)
+	}
+	beatLeft := time.tick_diff(
+		now,
+		time.tick_add(pictures.playedAt, State_picturePlayBeat(state)),
+	)
 	wait := time.Duration(-1)
 	for load in pictures.loads {
 		player := load.player
@@ -440,6 +510,11 @@ State_picturesPlayWait :: proc(state: ^State, withVideo: bool, now: time.Tick) -
 		}
 	}
 	return wait
+}
+
+@(private = "file")
+State_picturePlayBeat :: proc(state: ^State) -> time.Duration {
+	return state.pictures.drawing.slow ? PICTURE_PLAY_SLOW_BEAT : PICTURE_PLAY_BEAT
 }
 
 // How long until a decoder may start, or one that waits is ended, or -1.
@@ -501,7 +576,7 @@ State_picturePlayPeriod :: proc(state: ^State, player: ^PicturePlayer) -> time.D
 		if load.player == player {
 			own = count
 		}
-		costs[count] = load.player.cost
+		costs[count] = load.player.cost + load.player.counting
 		times[count] = load.player.shownFor
 		count += 1
 	}
@@ -547,8 +622,10 @@ State_notePictureDrawn :: proc(
 	drawing := &state.pictures.drawing
 	before, known := drawing.before.?
 	recent := time.tick_diff(drawing.at, now) < time.Second
+	counted := drawing.counted
 	drawing.before = processor
 	drawing.at = now
+	drawing.counted = 0
 	if processor == 0 || inCall {
 		drawing.before = nil
 		return
@@ -556,7 +633,7 @@ State_notePictureDrawn :: proc(
 	if !known || !recent || !forGIFs {
 		return
 	}
-	took := processor - before
+	took := max(processor - before - counted, 0) // that is not drawing
 	drawing.samples = min(drawing.samples + 1, PICTURE_DRAWING_SAMPLES)
 	drawing.mean += (took - drawing.mean) / time.Duration(drawing.samples)
 	if drawing.samples == PICTURE_DRAWING_SAMPLES {
