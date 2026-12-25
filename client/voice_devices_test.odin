@@ -607,3 +607,70 @@ testVoiceKeyWithoutAWrapIsAskedForOnce :: proc(t: ^testing.T) {
 	waitAndTick(tower)
 	assert(requestsFrom(.Tower) == 1, "expected nothing asked for with a key in use")
 }
+
+// Whoever could not get a wrap gets one as soon as there is a key to seal it to, and a member's
+// question is never lost: it asks only once.
+@(test)
+testVoiceKeyGoesToWhoeverLacksIt :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	net: RoomNet
+	begin(t, &net)
+	defer roomNetEnd(&net)
+	laptop := &net.computers[.Laptop]
+	e2ee := &laptop.voice.e2ee
+	SECOND :: i64(1_000)
+	sentFor :: proc(net: ^RoomNet, count: int, rotation: VoiceKeyRotation) -> bool {
+		note := lastNote(net, .Laptop, .Sent)
+		return len(keysFrom(ALICE)) == count && note.rotation == rotation
+	}
+
+	// Bob's phone has not signed its key again yet.
+	bobs := roomNetBundles(&net, BOB)
+	assert(len(bobs) == 2, fmt.tprintf("expected two bundles, got %d", len(bobs)))
+	phones, _, _ := Config_encryptionKey(net.computers[.Phone].config)
+	towers := make([dynamic]common.UserKeyBundle, 0, 1, context.temp_allocator)
+	for bundle in bobs {
+		if bundle.encryptionPublicKey != phones.publicKey {
+			append(&towers, bundle)
+		}
+	}
+	roomChainTestAnswer(laptop, BOB, towers[:], net.bobList)
+	join(&net, .Laptop, .Tower)
+	assert(
+		wrapsOf(&net, lastKey(ALICE)) == {.Tower, .Carol},
+		fmt.tprintf("expected none for the phone, got %v", wrapsOf(&net, lastKey(ALICE))),
+	)
+	forgetSent()
+	roomNetKeys(&net, laptop)
+	assert(
+		sentFor(&net, 1, .ParticipantKey) &&
+		wrapsOf(&net, lastKey(ALICE)) == {.Tower, .Phone, .Carol},
+		"expected a key for the phone as well",
+	)
+	roomNetKeys(&net, laptop)
+	State_voiceE2EETick(laptop)
+	assert(len(keysFrom(ALICE)) == 1, "expected nothing more for the same keys")
+
+	// The first question is answered at once, and the next ones together after the interval.
+	State_voiceE2EEReceiveRequest(laptop, SERVER, ROOM, BOB)
+	assert(sentFor(&net, 2, .Request), "expected the first question answered")
+	e2ee.nowOverrideMS += 4 * SECOND
+	State_voiceE2EEReceiveRequest(laptop, SERVER, ROOM, BOB)
+	State_voiceE2EEReceiveRequest(laptop, SERVER, ROOM, CAROL)
+	State_voiceE2EETick(laptop)
+	assert(len(keysFrom(ALICE)) == 2, "expected at most one in ten seconds")
+	e2ee.nowOverrideMS += 6 * SECOND
+	State_voiceE2EETick(laptop)
+	State_voiceE2EETick(laptop)
+	assert(sentFor(&net, 3, .Request), "expected the questions answered, once")
+
+	// A key for another reason answers it as well.
+	State_voiceE2EEReceiveRequest(laptop, SERVER, ROOM, BOB)
+	assert(len(keysFrom(ALICE)) == 3, "expected this one to wait")
+	State_voiceE2EERotate(laptop, .Timer)
+	e2ee.nowOverrideMS += 20 * SECOND
+	State_voiceE2EETick(laptop)
+	assert(sentFor(&net, 4, .Timer), "expected no key more than that one")
+}
