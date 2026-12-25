@@ -43,6 +43,9 @@ exitProcess :: proc(code: int) -> ! {
 	windows.ExitProcess(u32(code))
 }
 
+// The client has started it so (client/picturehost/lockdown_windows_amd64.odin).
+goAfterOthers :: proc() {}
+
 // Seldom seen: the program has no console, so this needs an output that somebody gave it.
 showUsage :: proc(text: string) {
 	written: u32

@@ -265,6 +265,11 @@ or by the decoder, which the check must notice. FILEs are shown with `client --p
 well. **Run it after a change to `picture-decoder/`, `client/picturehost`, the Odin pin or libwebp,
 and before a release**, because CI cannot. The VM must be running and is left so.
 
+`HAYCHAT_PICTURE_LONG_MINUTES=35 dev/windows-picture-check.sh` then also lets four decoders play a
+GIF, or wait with one, for 35 minutes. Windows does work of its own in every process after a while:
+on Windows 11 and Server 2025 that once ended every GIF 300 s after its start. Run it on Windows 10,
+11 and the Server after a change to the lock-down.
+
 The attempts reach for nothing outside the VM: files, a registry key and other objects that the
 tests make for themselves and remove, one of Windows' own files and keys, and their own port on
 127.0.0.1.

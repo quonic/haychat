@@ -93,7 +93,7 @@ followCommand :: proc(decoding: ^Decoding, command: Command) {
 	for &process in decoding.slots {
 		if process.pid > 0 && process.id == command.id {
 			if command.kind == .Next {
-				Process_next(&process, NEXT_DEADLINE)
+				Process_next(&process, host.nextDeadline)
 				return
 			}
 			delete(process.pixels)
@@ -351,6 +351,7 @@ resultOf :: proc(process: ^Process, outcome: Outcome) -> Result {
 		result.width = int(answer.width)
 		result.height = int(answer.height)
 		result.delayMS = int(process.frame.delayMS)
+		result.processor = process.pictureTook
 		result.pixels = process.pixels
 	}
 	return result

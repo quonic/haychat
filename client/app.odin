@@ -7,6 +7,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "hotkey"
+import "motion"
 import "systemfont"
 import "ui"
 import SDL "vendor:sdl3"
@@ -269,7 +270,15 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 	State_usePictureSurfaces(&state, pictureTextures(renderer))
 	defer State_usePictureSurfaces(&state, {})
 	_ = State_pictureDecoderStatus(&state)
-	// How long until a picture in view may load (State_picturesWait), or -1.
+	// Whether GIFs play by themselves until the user says so. A scripted window does not ask the
+	// desktop it happens to run on.
+	motionReader: ^motion.Reader
+	if script == nil {
+		motionReader = motion.start(wakeProc, &wake)
+	}
+	defer motion.stop(motionReader)
+	// How long until something is to be done about the pictures in view
+	// (State_updatePicturesInView), or -1.
 	picturesWait := time.Duration(-1)
 	// How long until a stream that left the screen is paused (State_videoUpdateWanted), or -1.
 	videoWantedWait := i64(-1)
@@ -307,8 +316,19 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if readMarkerWait >= 0 {
 				waitMS = min(waitMS, u64(time.duration_milliseconds(readMarkerWait)) + 1)
 			}
-			if picturesWait >= 0 {
+			if picturesWait > 0 {
 				waitMS = min(waitMS, u64(time.duration_milliseconds(picturesWait)) + 1)
+			} else if picturesWait == 0 {
+				waitMS = 0
+			}
+			// GIFs (#142): the next picture of one.
+			playWait := State_picturesPlayWait(
+				&state,
+				state.videoUI.drawnVisible,
+				time.tick_now(),
+			)
+			if playWait >= 0 {
+				waitMS = min(waitMS, u64(time.duration_milliseconds(playWait)) + 1)
 			}
 			if len(state.keySeals) > 0 {
 				waitMS = min(waitMS, KEY_SEAL_POLL_MS)
@@ -394,6 +414,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollTransfers(&state) {
 			redraw = true
 		}
+		if reduced, settled := motion.result(motionReader);
+		   State_desktopMotion(&state, reduced, !settled) {
+			redraw = true
+		}
 		if State_pollPictures(&state, time.tick_now()) {
 			redraw = true
 		}
@@ -450,12 +474,13 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		}
 		// Video on screen redraws on the frame store's wake, at most at the fastest visible
 		// stream's rate (design 9.3); hidden video never redraws.
+		drawsAtMS := u64(SDL.GetTicks())
 		videoRedrawNow, _ := videoRedrawDecision(
 			state.videoUI.framePending,
 			state.videoUI.drawnVisible,
 			state.videoUI.drawnMaxFps,
 			state.videoUI.lastVideoFrameMS,
-			u64(SDL.GetTicks()),
+			drawsAtMS,
 		)
 		if videoRedrawNow {
 			redraw = true
@@ -463,14 +488,32 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if !state.videoUI.drawnVisible {
 			state.videoUI.framePending = false
 		}
-		if redraw {
-			frameMS := u64(SDL.GetTicks())
+		// GIFs (#142) change with a frame that is drawn anyway, and ask for one of their own at
+		// most once in a beat.
+		played := State_playPictures(
+			&state,
+			redraw,
+			state.videoUI.drawnVisible,
+			time.tick_now(),
+		)
+		if redraw || played {
 			ui.beginFrame(&ctx)
 			viewApp(&state, &ctx)
 			ui.endFrame(&ctx)
 			// The frame drew every new picture.
 			state.videoUI.framePending = false
-			state.videoUI.lastVideoFrameMS = frameMS
+			// From when it was decided: a GIF's new picture can wait for the frame before it,
+			// which must not make video slower.
+			state.videoUI.lastVideoFrameMS = drawsAtMS
+			if played {
+				State_notePictureDrawn(
+					&state,
+					!redraw,
+					processorTime(),
+					state.voice.status != .Idle,
+					time.tick_now(),
+				)
+			}
 		}
 		// What the frame drew becomes the quality each stream is asked for (design 9.2).
 		videoWantedWait = State_videoUpdateWanted(&state, u64(SDL.GetTicks()))
@@ -480,6 +523,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		picturesWait = State_updatePicturesInView(
 			&state,
 			SDL.GetWindowFlags(window) & {.HIDDEN, .MINIMIZED, .OCCLUDED} == {},
+			state.windowFocused && !ui.modalDrawn(&ctx),
 			time.tick_now(),
 		)
 		free_all(context.temp_allocator)

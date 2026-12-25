@@ -37,6 +37,10 @@ Process :: struct {
 	pixels:        []u8,
 	started:       time.Tick,
 	deadline:      time.Tick, // while it reads something
+	// Of a Play job: what it has used up to its last picture, and what that one took.
+	processor:     time.Duration,
+	pictureTook:   time.Duration,
+	hasLessTime:   bool, // than a player is to have, for the client's own hard limit
 }
 
 @(private)
@@ -125,7 +129,8 @@ Process_step :: proc(process: ^Process) -> (event: Event, outcome: Outcome) {
 		case .Later:
 			return .Waiting, nil
 		case .Gone:
-			return .Ended, .Crashed
+			// Nothing about the picture when the client's own limit may have ended it.
+			return .Ended, process.hasLessTime ? .Failed : .Crashed
 		}
 		process.readCount += count
 		if process.readCount < len(target) {
@@ -167,6 +172,11 @@ Process_step :: proc(process: ^Process) -> (event: Event, outcome: Outcome) {
 				process.reading = .Nothing
 				Process_stopWriting(process)
 				process.file = nil // no longer ours after the first picture
+				limited: bool
+				process.pictureTook, limited = Process_limitProcessor(process)
+				if !limited {
+					return .Ended, .Failed // nothing about the picture
+				}
 				return .Picture, .Shown
 			}
 			return .Ended, .Shown

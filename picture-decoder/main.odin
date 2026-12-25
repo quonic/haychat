@@ -45,6 +45,10 @@ run :: proc(arguments: []string) -> int {
 	if !prepareProcess(arguments[2:]) {
 		return EXIT_NO_CLIENT
 	}
+	if mode == .Play {
+		// It may work for hours. Voice, video and the window go first.
+		goAfterOthers()
+	}
 	webp: WebP
 	loadWebP(&webp)
 	webpVersion := WebP_isLoaded(&webp) ? u32(webp.GetDecoderVersion()) : 0
@@ -128,64 +132,20 @@ writeAnswer :: proc(decoded: Decoded) -> bool {
 // what makes it wait, so it is never more than a picture or two ahead.
 @(private = "file")
 play :: proc(file: []u8, boxWidth, boxHeight: int) {
-	header, headerOK := picture.readHeader(file)
-	gif: GIF
-	refusal := Decoded {
-		format = header.format,
-		result = .Failed,
-	}
-	if headerOK && !picture.Header_isWithinLimits(header, .Play) {
-		refusal.result = .TooLarge
-	}
-	if !headerOK ||
-	   refusal.result == .TooLarge ||
-	   header.format != .GIF ||
-	   !GIF_open(&gif, file, header.width, header.height) ||
-	   !GIF_findPicture(&gif) {
-		_ = writeAnswer(refusal)
+	player: GIFPlayer
+	answer := GIFPlayer_open(&player, file, boxWidth, boxHeight)
+	if !writeAnswer(answer) || answer.result != .Shown {
 		return
 	}
-	width, height := picture.fitInBox(header.width, header.height, boxWidth, boxHeight)
-	target := make([][4]u8, width * height)
-	shrinker: Shrinker
-	if target == nil || !Shrinker_open(&shrinker, header.width, header.height, width, height) {
-		_ = writeAnswer(refusal)
-		return
-	}
-	answered := writeAnswer(
-		{
-			result = .Shown,
-			format = .GIF,
-			animated = true,
-			realWidth = header.width,
-			realHeight = header.height,
-			width = width,
-			height = height,
-		},
-	)
-	if !answered {
-		return
-	}
-	delayMS := 0
 	for {
-		drawn := 0
-		for GIF_findPicture(&gif) && GIF_drawPicture(&gif) {
-			drawn += 1
-			delayMS += gif.delayMS
-			if delayMS < picture.ANIMATION_BEAT_MS {
-				continue // joined with the next one
-			}
-			Shrinker_shrink(&shrinker, GIF_pixels(&gif), target)
-			frame := picture.Frame{u16le(min(delayMS, int(max(u16))))}
-			if !writeAll(mem.ptr_to_bytes(&frame)) || !writeAll(slice.to_bytes(target)) {
-				return
-			}
-			delayMS = 0
-		}
-		if drawn == 0 {
+		delayMS, ok := GIFPlayer_next(&player)
+		if !ok {
 			return
 		}
-		GIF_rewind(&gif)
+		frame := picture.Frame{u16le(delayMS)}
+		if !writeAll(mem.ptr_to_bytes(&frame)) || !writeAll(slice.to_bytes(player.pixels)) {
+			return
+		}
 	}
 }
 

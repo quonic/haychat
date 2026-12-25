@@ -146,6 +146,7 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `video_receive_cameras` | Whether the cameras of the voice room you are in play at once (#207, V5): `true` (default, left unset) receives every camera at the small size; `false` asks the server for no camera until you watch one. Screen shares always wait for **Watch** |
 | `remove_photo_details` | Whether PNG, JPEG, GIF and WebP pictures are uploaded without their location, time, camera and comments (#287; Settings → Files): `true` (default, left unset) or `false`. Read when a file is attached or tried again. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `false` does not start the client. See [Files](user-guide.md#files) in the user guide for what is removed and what stays |
 | `picture_auto_load` | Whether pictures in view are downloaded by themselves (#142): `true` (default, left unset) or `false`, which makes every picture wait for the user. The size limit (10 MB as stored) and the rules for Public rooms and direct conversations (`servers[].picture_rooms[]`, `servers[].picture_people[]`) hold as well. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `false` does not start the client. In the window it is Settings → General → **Load pictures automatically**. See [Pictures](user-guide.md#pictures) in the user guide |
+| `picture_play_animations` | Whether GIFs play while they are in view and the window is active (#142): `true` or `false`. Unset, the default, it follows the desktop: they play unless it asks for less motion, which the window reads once when it starts (until then, for at most 2 seconds or so, none plays by itself; Linux: the settings portal's `org.freedesktop.appearance` `reduced-motion`, else GNOME's `enable-animations`; Windows: "Animation effects"). In the window it is Settings → General → **Play GIFs**, which always writes the key; take it out to follow the desktop again. Any other value is [an error](#a-config-that-cannot-be-read). See [Pictures](user-guide.md#pictures) in the user guide |
 | `register_url_handler` | `true` (default: the window registers this executable as the handler for `haychat://` links when it starts, unless it already is; see [`haychat://` links](#haychat-links)) or `false` (leave the handler as it is; `--register-url-handler` still registers) |
 
 Settings → Voice writes the voice keys only when they differ from the default, so a later change
@@ -271,10 +272,11 @@ table above under the same names, and has nothing that is not a preference:
   `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
   one computer: `voice_input_device`, `voice_listen_only`, `voice_output_device`,
   `video_camera_device` and `register_url_handler`; and what protects you, so that no file can weaken
-  it: `remove_photo_details`, `picture_auto_load` and `servers[].picture_rooms[]`; and
+  it: `remove_photo_details`, `picture_auto_load`, `picture_play_animations` (someone may need GIFs
+  to stand still) and `servers[].picture_rooms[]`; and
   `servers[].picture_people[]`, which says whom you have written to, with
-  `servers[].picture_server_key`. A key that a later version adds stays out until it is put in one of the two lists
-  (`client/settings_file.odin`).
+  `servers[].picture_server_key`. A key that a later version adds stays out until it is put in one
+  of the two lists (`client/settings_file.odin`).
 - **Reading one:** at most 1 MiB, 64 servers and 256 people per server. A key that is missing
   leaves its setting as it is. A key HayChat does not know is ignored, and the confirmation counts
   them; a key left out on purpose is ignored too, and named there. Anything else that is not as the

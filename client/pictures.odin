@@ -80,9 +80,20 @@ PictureLoad :: struct {
 	// Decoded (picture_show.odin). It goes with the file.
 	surface:    PictureSurface,
 	decodedFor: PictureBox, // what surface was asked for; {} without one
-	animated:   bool,
 	// It arrived and cannot be shown. There is no point in asking again.
 	unreadable: bool,
+	// A GIF with more than one picture (picture_play.odin): what the user said, why it stands
+	// still, whether it may flash, whether it is one of those that play, and what plays it.
+	animated:   bool,
+	choice:     PictureChoice,
+	clicked:    u64, // Pictures.clicks when they said it last
+	still:      PictureStill,
+	mayFlash:   bool,
+	plays:      bool,
+	player:     ^PicturePlayer,
+	restarted:  bool, // its player crashed after it had played well for long
+	seenSince:  Maybe(time.Tick), // since when at least half of it has been in view
+	top:        f32, // where it was in the window then, in points
 }
 
 @(private = "file")
@@ -104,6 +115,14 @@ Pictures :: struct {
 	decoder:         PictureDecoder, // the host, or a test
 	surfaces:        PictureSurfaces,
 	drawn:           [dynamic]AttachmentFileRef, // by the last frame, in view or near it
+	halfInView:      [dynamic]AttachmentFileRef, // at least half of each, the lowest first
+	motionReduced:   bool, // the desktop's setting (client/motion)
+	motionAwaited:   bool, // it has not been read yet
+	clicks:          u64, // on GIFs
+	playedAt:        time.Tick, // the frame that GIFs last changed for
+	drawing:         PictureDrawing,
+	counting:        PictureCounting,
+	flashing:        [dynamic]common.AttachmentSHA256, // GIFs that were stopped for it
 	jobs:            [dynamic]PictureJob,
 	scale:           f32, // of the display, for PictureBox; 0 is 1
 	strikes:         [dynamic]PictureStrike,
@@ -130,7 +149,12 @@ Pictures_deinit :: proc(pictures: ^Pictures) {
 	delete(pictures.loads)
 	delete(pictures.view)
 	delete(pictures.drawn)
+	delete(pictures.halfInView)
 	delete(pictures.strikes)
+	delete(pictures.flashing)
+	if pictures.counting.worker != nil {
+		PictureFlashWorker_destroy(pictures.counting.worker)
+	}
 	pictures^ = {}
 }
 
@@ -304,7 +328,7 @@ State_pollPictures :: proc(state: ^State, now: time.Tick) -> bool {
 		pictures.knownStatus = State_pictureStatusNow(state)
 		changed = true
 	}
-	if State_takeDecodedPictures(state) {
+	if State_takeDecodedPictures(state, now) {
 		changed = true
 	}
 	State_decodePictures(state, now)

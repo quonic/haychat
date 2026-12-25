@@ -260,6 +260,18 @@ echo "==> odin test client/hotkey"
 HAYCHAT_REQUIRE_HOTKEY_TESTS=${HAYCHAT_REQUIRE_HOTKEY_TESTS:-1} \
 	odin test client/hotkey "${test_flags[@]}" -vet -strict-style
 
+# Whether the desktop asks for less motion (#142), against a mock portal on a dbus-daemon like the
+# hotkeys' one.
+echo "==> odin test client/motion"
+HAYCHAT_REQUIRE_HOTKEY_TESTS=${HAYCHAT_REQUIRE_HOTKEY_TESTS:-1} \
+	odin test client/motion "${test_flags[@]}" -vet -strict-style
+
+# The count of flashes (#142) against WCAG's words, read slowly, with random patterns. As fast as
+# the client has it, because the bound on what a picture may cost is a time as well.
+echo "==> odin test client/flash"
+HAYCHAT_FLASH_RUNS=${HAYCHAT_FLASH_RUNS:-300} \
+	odin test client/flash "${test_flags[@]}" -o:speed -vet -strict-style
+
 # Screen capture on Linux (#210): the ScreenCast portal client against a mock portal on a
 # private dbus-daemon, and XShm capture on Xvfb.
 echo "==> odin test client/screencast"
@@ -308,6 +320,10 @@ for job in "${fuzz_jobs[@]}"; do
 		exit 1
 	fi
 done
+
+# Which GIFs the count of flashes stops (its clips are not in the repository).
+echo "==> odin check dev/tools/gif-flashes"
+odin check dev/tools/gif-flashes -vet -strict-style
 
 echo "==> odin test client/toneanalysis"
 odin test client/toneanalysis "${test_flags[@]}"

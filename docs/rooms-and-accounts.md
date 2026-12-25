@@ -901,16 +901,15 @@ newest message.
   them.
 - Roles do not rank accounts, so kick, ban and rename cannot be delegated. Room permissions
   only allow, never deny: a room cannot take something from a role another grant gives.
-- Only pictures are shown, and GIFs do not play yet. There is no download
-  cache on the disk: each **Save…** downloads again unless the picture is still in memory. A
-  direct message with files is not queued while the other person's key is being fetched; it
-  stays in the draft. The server is not a backup of its files: a file whose row the server keeps
-  but whose file is gone from its disk (a database restored without its blob directory) shows as
-  unavailable to the first reader who tries it, and the server then marks it removed, so its
-  card reads "This file is no longer on the server" (the removal log says "File missing from
-  storage", removed by "an operator"). A file removed before protocol 42 whose cause the database
-  could not prove reads only "Attachment removed". While the blob directory looks absent or
-  incomplete, or after 10 such marks in an hour, it marks nothing and the file only shows as
-  unavailable ([protocol.md](protocol.md), Missing files).
+- Only pictures are shown. There is no download cache on the disk: each **Save…** downloads again
+  unless the picture is still in memory. A direct message with files is not queued while the other
+  person's key is being fetched; it stays in the draft. The server is not a backup of its files: a
+  file whose row the server keeps but whose file is gone from its disk (a database restored
+  without its blob directory) shows as unavailable to the first reader who tries it, and the
+  server then marks it removed, so its card reads "This file is no longer on the server" (the
+  removal log says "File missing from storage", removed by "an operator"). A file removed before
+  protocol 42 whose cause the database could not prove reads only "Attachment removed". While the
+  blob directory looks absent or incomplete, or after 10 such marks in an hour, it marks nothing
+  and the file only shows as unavailable ([protocol.md](protocol.md), Missing files).
 - Room messages are end-to-end encrypted only in encrypted rooms, and direct messages only when
   both sides can (see [protocol.md](protocol.md)). The server sees who writes to whom and when.

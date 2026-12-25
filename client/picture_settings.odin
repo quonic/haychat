@@ -4,6 +4,7 @@ package client
 // loads them is pictures.odin. All of this stays in config.json on this device:
 //
 // - picture_auto_load, the switch for everything.
+// - picture_play_animations: whether GIFs play by themselves (picture_play.odin).
 // - A server's picture_rooms: Public rooms of a server where anyone can sign up wait for the user
 //   (P24), but not the rooms in this list.
 // - A server's picture_people: direct conversations wait until the user has written to that person
@@ -47,6 +48,12 @@ Config_setPictureAutoLoad :: proc(config: ^Config, load: bool) {
 		config.picture_auto_load = false
 	}
 }
+
+// Whether GIFs play by themselves. Until the user has said so, the desktop does.
+Config_picturesPlay :: proc(config: Config, motionReduced: bool) -> bool {
+	return config.picture_play_animations.? or_else !motionReduced
+}
+
 
 // Drops invalid and repeated entries (the last one of a person wins) and what is over the limits.
 Server_validatePictures :: proc(server: ^Server) {
@@ -339,6 +346,14 @@ State_setPicturesLoadHere :: proc(
 State_setPictureAutoLoad :: proc(state: ^State, load: bool) {
 	if Config_pictureAutoLoad(state.config) != load {
 		Config_setPictureAutoLoad(&state.config, load)
+		State_saveConfig(state)
+	}
+}
+
+State_setPicturesPlay :: proc(state: ^State, play: bool) {
+	// Also when the desktop says the same: it can change, and is not known at once.
+	if state.config.picture_play_animations != play {
+		state.config.picture_play_animations = play
 		State_saveConfig(state)
 	}
 }

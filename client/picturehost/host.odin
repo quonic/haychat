@@ -25,8 +25,15 @@ DECODER_PATH_ENV :: "HAYCHAT_PICTURE_DECODER"
 
 // Writing the file, the answer and all pixels; for an animation up to its first picture.
 DEADLINE :: 5 * time.Second
-// Each further picture of an animation, counted only while the client waits for it.
-NEXT_DEADLINE :: 1 * time.Second
+// Each further picture of an animation, counted only while the client waits for it. Long, because a
+// player goes after everything else on a busy computer. PLAY_PROCESSOR_SECONDS is what limits a
+// file that is made to take long.
+NEXT_DEADLINE :: 5 * time.Second
+// The processor time a player gets from one picture to the next. Then it is ended, also when it
+// works without being asked: on Linux by the kernel, up to a second later, and on Windows by the
+// host (WATCH_INTERVAL). The most a GIF's picture took is 0.13 s
+// (docs/plan/2026-12-24-image-previews.md, section 7).
+PLAY_PROCESSOR_SECONDS :: 1
 
 // How many decoders run at once. With picture.MODE_MEMORY_BYTES that is 0.9 GB at most.
 SHOW_SLOTS :: 2
@@ -77,6 +84,8 @@ Result :: struct {
 	height:     int,
 	// How long a Play job's picture is shown.
 	delayMS:    int,
+	// The processor time a Play job's decoder has used since the picture before.
+	processor:  time.Duration,
 	// width * height * 4 bytes, red, green, blue, alpha (SDL's RGBA32), for .Shown only. The
 	// caller deletes them with the allocator Host_init was called with.
 	pixels:     []u8,
@@ -151,8 +160,9 @@ Host :: struct {
 	stopping:    bool,
 	thread:      ^thread.Thread,
 	platform:    Platform,
-	// DEADLINE, for the check; only tests change it.
+	// DEADLINE, for the check, and NEXT_DEADLINE; only tests change them.
 	checkDeadline: time.Duration,
+	nextDeadline:  time.Duration,
 }
 
 @(private)
@@ -184,6 +194,7 @@ Host_init :: proc(host: ^Host, config: Config) {
 		host.config.deadline = DEADLINE
 	}
 	host.checkDeadline = DEADLINE
+	host.nextDeadline = NEXT_DEADLINE
 	host.queue.allocator = context.allocator
 	host.commands.allocator = context.allocator
 	host.results.allocator = context.allocator

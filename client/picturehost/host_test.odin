@@ -182,6 +182,19 @@ testShowsPicturesInAProcess :: proc(t: ^testing.T) {
 	testing.expectf(t, result.outcome == .Failed, "nothing: %v", result.outcome)
 }
 
+// Windows still lists a process for a millisecond or two after its end.
+@(private)
+processesLeft :: proc(t: ^testing.T, name: string, loc := #caller_location) -> (count: int) {
+	for _ in 0 ..< 20 {
+		count = countProcesses(t, name, loc)
+		if count == 0 {
+			return
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+	return
+}
+
 // The rest of section 3's table: every ending is quick, leaves no process, and the next
 // picture shows.
 @(test)
@@ -234,7 +247,7 @@ testMisbehavingDecoderHarmsOnlyItsPicture :: proc(t: ^testing.T) {
 				result.usage.duration,
 			)
 		}
-		testing.expectf(t, countProcesses(t, name) == 0, "%v left its process", test_.attempt)
+		testing.expectf(t, processesLeft(t, name) == 0, "%v left its process", test_.attempt)
 	}
 	TestHost_expectOwnPictures(t, &test)
 
@@ -259,7 +272,7 @@ testMisbehavingDecoderHarmsOnlyItsPicture :: proc(t: ^testing.T) {
 	status, webP := Host_status(&test.host)
 	testing.expectf(t, status == .Ready, "status %v", status)
 	testing.expect(t, webP != 0 || !testsAreRequired(), "expected libwebp's version again")
-	testing.expect(t, countProcesses(t, name) == 0, "expected no process left")
+	testing.expect(t, processesLeft(t, name) == 0, "expected no process left")
 }
 
 // Programs that are no decoder of ours.
@@ -331,10 +344,12 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 	test: TestHost
 	TestHost_init(&test, path)
 	defer Host_destroy(&test.host)
+	test.nextDeadline = time.Second
 	file: []u8 = #load("../../picture-decoder/testdata/gif-background.gif")
 	expected: []u8 = #load("../../picture-decoder/testdata/gif-background.rgba")
 	id := Host_submit(&test.host, {mode = .Play, file = file, boxWidth = 64, boxHeight = 64})
 	bytes := 32 * 24 * 4
+	processor: time.Duration
 	// Twice around its four pictures and one more.
 	for index in 0 ..< 9 {
 		if index > 0 {
@@ -344,6 +359,7 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 		defer delete(result.pixels)
 		testing.expectf(t, result.id == id && result.outcome == .Shown, "%v", result.outcome)
 		testing.expectf(t, result.animated && result.delayMS == 80, "%d ms", result.delayMS)
+		processor += result.processor
 		testing.expectf(
 			t,
 			slice.equal(result.pixels, expected[index % 4 * bytes:][:bytes]),
@@ -354,9 +370,14 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 			return // there will be no other
 		}
 	}
+	// Each says what it took since the one before, which may be nothing: some wait in the pipe.
+	limit := PLAY_PROCESSOR_SECONDS * time.Second
+	// Windows counts in steps that are longer than these small pictures take.
+	least := time.Duration(ODIN_OS == .Windows ? 0 : 1)
+	testing.expectf(t, processor >= least && processor < limit, "they took %v", processor)
 	// It waits for as long as nobody asks, and ends when told to.
 	testing.expect(t, countProcesses(t, name) == 1, "expected one process for all pictures")
-	time.sleep(NEXT_DEADLINE + 300 * time.Millisecond)
+	time.sleep(test.nextDeadline + 300 * time.Millisecond)
 	_, early := Host_take(&test.host)
 	testing.expect(t, !early, "expected nothing without asking")
 	Host_next(&test.host, id)
@@ -366,13 +387,39 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 	Host_cancel(&test.host, id)
 	result = TestHost_result(t, &test)
 	testing.expectf(t, result.id == id && result.outcome == .Cancelled, "%v", result.outcome)
-	testing.expect(t, countProcesses(t, name) == 0, "expected no process left")
+	testing.expect(t, processesLeft(t, name) == 0, "expected no process left")
 
 	// Only GIFs play.
 	other: []u8 = #load("../../picture-decoder/testdata/png-rgb.png")
 	_ = Host_submit(&test.host, {mode = .Play, file = other, boxWidth = 64, boxHeight = 64})
 	result = TestHost_result(t, &test)
 	testing.expectf(t, result.outcome == .Failed, "playing a PNG: %v", result.outcome)
+}
+
+// Two pictures of one pixel in 4 megapixels, which are all scaled down again for each.
+@(private)
+makeSlowGIF :: proc() -> []u8 {
+	file := make([dynamic]u8, context.temp_allocator)
+	append(&file, "GIF89a\xd0\x07\xd0\x07\x80\x00\x00\x00\x00\x00\xff\xff\xff")
+	for _ in 0 ..< 2 {
+		append(&file, "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00")
+	}
+	append(&file, 0x3b)
+	return file[:]
+}
+
+// As large, and each picture brings the one before it back first, from a second canvas that is made
+// for that. Two pictures of 100 ms.
+@(private)
+makeLargeGIF :: proc() -> []u8 {
+	file := make([dynamic]u8, context.temp_allocator)
+	append(&file, "GIF89a\xd0\x07\xd0\x07\x80\x00\x00\x00\x00\x00\xff\xff\xff")
+	for _ in 0 ..< 2 {
+		append(&file, "\x21\xf9\x04\x0c\x0a\x00\x00\x00")
+		append(&file, "\x2c\x00\x00\x00\x00\xd0\x07\xd0\x07\x00\x02\x02\x4c\x01\x00")
+	}
+	append(&file, 0x3b)
+	return file[:]
 }
 
 @(private)

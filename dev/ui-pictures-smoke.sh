@@ -12,9 +12,12 @@ set -euo pipefail
 #      above it stays where it was.
 #   2. With Load pictures automatically off in Settings, those in bob's own room wait too, and she
 #      shows one with its button. With the setting on again the others come by themselves: one that
-#      ends early says that it cannot be shown, and a GIF has its label.
-#   3. bob sends one more while she looks. She removes a picture from its menu, as an admin, and
-#      bob deletes another's message: both are gone from the window.
+#      ends early says that it cannot be shown.
+#   3. A GIF of three colours plays, stands still and draws nothing while a menu is open, goes on,
+#      and is stopped by a click and let go on from its menu. With Play GIFs off, the one that bob
+#      sends then stands until the setting is on again.
+#   4. She removes a picture from its menu, as an admin, and bob deletes another's message: both
+#      are gone from the window.
 #
 # alice takes a screenshot (BMP) at each step, kept as those of dev/ui-smoke.sh are.
 #
@@ -98,7 +101,8 @@ odin build picture-decoder -o:speed -out:"$work_dir/haychat-picture-decoder"
 quarters make 920x640 "$work_dir/quarters.png"
 quarters make 300x90 "$work_dir/small.png"
 head -c 200 "$work_dir/small.png" >"$work_dir/broken.png"
-animated="$repo_dir/client/picture/testdata/animated.gif"
+animated="$work_dir/colours.gif"
+quarters gif 200x120 "$animated" 400 ff0000 00ff00 0000ff
 
 echo "==> [ui-pictures] alice, an admin, makes a room for bob; bob sends pictures"
 start_client bob "ui-pic-bob-$run_tag"
@@ -176,14 +180,69 @@ click-id settings-pictures-load
 click-id rail-settings
 wait-id 15000 room-file-picture 1 $room_id $animated_message 0
 wait-id 15000 room-file-picture-failed 1 $room_id $broken_message 0
-assert-text "GIF"
 assert-text "This picture could not be shown"
 hover-id room-file-picture 1 $room_id $quarters_message 0
 screenshot $screenshot_dir/pictures-07-loaded.bmp
-# One that comes while she looks.
+# The GIF plays.
+wait-id 5000 room-file-picture-pause 1 $room_id $animated_message 0
+wait-gone "Pause GIF" 5000
+screenshot $screenshot_dir/pictures-08-plays-1.bmp
+wait 400
+screenshot $screenshot_dir/pictures-08-plays-2.bmp
+wait 400
+screenshot $screenshot_dir/pictures-08-plays-3.bmp
+# Not under a menu.
+right-click-id room-file-picture 1 $room_id $quarters_message 0
+wait-text "Copy file name" 5000
+wait 300
+screenshot $screenshot_dir/pictures-09-menu-1.bmp
+wait 301
+wait 1200
+screenshot $screenshot_dir/pictures-09-menu-2.bmp
+key Escape
+wait-gone "Copy file name" 5000
+# A click stops it.
+click-id room-file-picture-pause 1 $room_id $animated_message 0
+wait-id 5000 room-file-picture-play 1 $room_id $animated_message 0
+hover-id room-file-picture 1 $room_id $quarters_message 0
+assert-text "Play GIF"
+wait 302
+screenshot $screenshot_dir/pictures-10-stopped-1.bmp
+wait 303
+wait 1201
+screenshot $screenshot_dir/pictures-10-stopped-2.bmp
+# Its menu lets it go on.
+right-click-id room-file-picture 1 $room_id $animated_message 0
+wait-text "Copy file name" 5000
+screenshot $screenshot_dir/pictures-11-gif-menu.bmp
+key Down
+key Return
+wait-id 5000 room-file-picture-pause 1 $room_id $animated_message 0
+hover-id room-file-picture-pause 1 $room_id $animated_message 0
+wait-text "Pause GIF" 5000
+wait 304
+screenshot $screenshot_dir/pictures-12-goes-on-1.bmp
+wait 400
+screenshot $screenshot_dir/pictures-12-goes-on-2.bmp
+wait 400
+screenshot $screenshot_dir/pictures-12-goes-on-3.bmp
+# With the setting off, one that comes while she looks stands still. What she clicked goes on.
+click-id rail-settings
+scroll-until "Play GIFs" 760 400 3 20000
+click-id settings-pictures-play
+screenshot $screenshot_dir/pictures-13-play-off.bmp
+click-id rail-settings
+wait-id 5000 room-file-picture-pause 1 $room_id $animated_message 0
 wait-text "later $run_tag" 30000
-wait-count 2 "GIF" 15000
-screenshot $screenshot_dir/pictures-08-live.bmp
+wait-count 1 "Play GIF" 15000
+wait-id 5000 room-file-picture-pause 1 $room_id $animated_message 0
+screenshot $screenshot_dir/pictures-14-live.bmp
+click-id rail-settings
+scroll-until "Play GIFs" 760 400 3 20000
+click-id settings-pictures-play
+click-id rail-settings
+wait-text "later $run_tag" 5000
+wait-gone "Play GIF" 5000
 # Removed by her, and deleted by bob.
 right-click-id room-file-picture 1 $room_id $quarters_message 0
 wait-text "Remove attachment…" 5000
@@ -191,10 +250,9 @@ click "Remove attachment…"
 wait-text "Reason (optional)" 5000
 click-id attachment-remove-confirm 1
 wait-text "Attachment removed by an admin" 10000
-screenshot $screenshot_dir/pictures-09-removed.bmp
+screenshot $screenshot_dir/pictures-15-removed.bmp
 wait-text "Message deleted" 30000
-wait-count 1 "GIF" 5000
-screenshot $screenshot_dir/pictures-10-deleted.bmp
+screenshot $screenshot_dir/pictures-16-deleted.bmp
 quit
 EOF
 expected_shots=()
@@ -220,9 +278,9 @@ wait_for_shot() {
 	fail "alice's window never took $1"
 }
 
-wait_for_shot pictures-07-loaded
+wait_for_shot pictures-13-play-off
 bob_sends "$room_id" "$animated" "later $run_tag"
-wait_for_shot pictures-09-removed
+wait_for_shot pictures-15-removed
 expect_ok bob msg-delete "$room_id" "$sent_message"
 
 gui_status=0
@@ -262,6 +320,41 @@ expect_quarters() {
 echo "==> [ui-pictures] the screenshots show the pictures"
 expect_quarters pictures-04-shown "hover-id room-file-picture 1 1 $public_message 0"
 expect_quarters pictures-07-loaded "hover-id room-file-picture 1 $room_id $quarters_message 0"
+# The middle of the GIF, from the row of its widget in the script.
+result=$(script_result "click-id room-file-picture-pause 1 $room_id $animated_message 0")
+gif_at=$(json_field "$result" x),$(json_field "$result" y)
+# Beside the menu, and not on the label.
+gif_colours() {
+	local shot
+	for shot in "$@"; do
+		quarters pixels "$screenshot_dir/$shot.bmp" "$gif_at"
+	done
+}
+# expect_colours COUNT SHOT...: the GIF has so many colours in these, all of them its own.
+expect_colours() {
+	local count=$1 colours
+	shift
+	colours=$(gif_colours "$@" | sort -u | paste -sd' ')
+	echo "    $*: $colours"
+	[[ "$colours" =~ ^(ff0000|00ff00|0000ff)( (ff0000|00ff00|0000ff))*$ ]] ||
+		fail "the GIF is not in $*"
+	if [[ "$count" == 1 ]]; then
+		[[ "$colours" != *" "* ]] || fail "the GIF moved: $*"
+	else
+		[[ "$colours" == *" "* ]] || fail "the GIF did not move: $*"
+	fi
+}
+expect_colours 2 pictures-08-plays-{1,2,3}
+expect_colours 1 pictures-09-menu-{1,2}
+expect_colours 1 pictures-10-stopped-{1,2}
+expect_colours 2 pictures-12-goes-on-{1,2,3}
+# While it stands, the window draws nothing for it: what it draws in 1.2 s is the caret's.
+for lines in "301 1200" "303 1201"; do
+	from=$(json_field "$(script_result "wait ${lines% *}")" frame)
+	to=$(json_field "$(script_result "wait ${lines#* }")" frame)
+	echo "    $((to - from)) frames in 1.2 s"
+	((to - from <= 3)) || fail "a GIF that stands still draws the window"
+done
 before=$(json_field "$(script_result "hover \"$public_text\"" 1)" y)
 after=$(json_field "$(script_result "hover \"$public_text\"" 2)" y)
 [[ -n "$before" && "$before" == "$after" ]] ||
