@@ -1,4 +1,4 @@
-package trial_decoder
+package picture_attempts
 
 // The kernel's own calls. Whoever takes a program over is not bound to the libraries above them,
 // so a library that does not load is no protection, and the attempts go below it where they can.

@@ -111,9 +111,8 @@ while developing, `./dev.sh up` starts PostgreSQL and a server in podman instead
 
 ### Windows Client From Linux
 
-`./build.sh windows` cross-compiles `build/windows/haychat-client.exe` and
-`haychat-link-opener.exe`. It needs `lld-link`
-(`lld`) and `unzip`, and:
+`./build.sh windows` cross-compiles `build/windows/haychat-client.exe`, its picture decoder and
+`haychat-link-opener.exe`. It needs `lld-link` (`lld`), `llvm-readobj` (`llvm`) and `unzip`, and:
 
 - **The Odin release's Windows files.** The script adds the Windows archive to `odin/`.
 - **Microsoft's MSVC C runtime and Windows SDK libraries**, which the client links against.
@@ -122,6 +121,10 @@ while developing, `./dev.sh up` starts PostgreSQL and a server in podman instead
   Microsoft's licence terms for the Visual Studio build tools and the Windows SDK, so the
   script asks first. Set `HAYCHAT_ACCEPT_MSVC_LICENSE=1` to accept without the question, or
   `HAYCHAT_WINDOWS_SDK_ROOT` to a "winsysroot" you already have.
+- **For WebP pictures, `clang-cl` and `llvm-lib`** (Fedora and Arch `clang llvm`, Debian
+  `clang-tools llvm`). `deploy/build-windows-webp.sh` downloads libwebp's source release (4 MB) and
+  links its decoder into `haychat-picture-decoder.exe`. When that fails the script warns, and WebP
+  pictures do not show.
 
 `build/windows/` then holds the client and its DLLs, as [on Windows](#windows).
 
@@ -152,7 +155,7 @@ install the Visual Studio Build Tools with the "Desktop development with C++" wo
 
 | File | From |
 | --- | --- |
-| `haychat-client.exe` | The build |
+| `haychat-client.exe`, `haychat-picture-decoder.exe` | The build |
 | `haychat-link-opener.exe` | The build; Windows starts it for `haychat://` links (`link-opener/`) |
 | `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll` | Odin's `vendor` collection |
 | `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll` | The HayChat release named by `HAYCHAT_DLL_RELEASE` in `dev/toolchain.env` |
@@ -174,6 +177,11 @@ picture, and may stop for as long when it changes completely. While no frame is 
 client says "Your screen has too much detail to be shared at this size." Viewers may also see faint
 leftovers in the picture after somebody starts to watch (#384), and a detailed page may stand still
 or get coarse for a moment each time scrolling stops (#377).
+
+`haychat-picture-decoder.exe` is a program of its own, which the client starts for each picture;
+keep it next to the client. Built by `build.ps1` it has no libwebp, so WebP pictures do not show;
+`./build.sh windows` and the release archives have it. A DLL beside it would not help: the decoder
+is locked down and may load only libraries that Microsoft signed.
 
 ## Release Archives
 

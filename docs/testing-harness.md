@@ -2667,7 +2667,7 @@ stream.capture.sink=true out.wav`, and unload the module afterwards.
 
 `client --picture-check [--box WxH] [FILE...]` (`client/picture_check.odin`, #142) shows what the
 picture decoder makes of files, with no window, no server and no profile: for a picture that does
-not show, and for a system where none do. Linux on x86-64 only so far.
+not show, and for a system where none do. On Linux and Windows, x86-64 only.
 
 ```sh
 ./haychat-client --picture-check photo.jpg meme.gif
@@ -2682,8 +2682,10 @@ It prints one JSON line about the decoder and one for each file:
 
 - `status` is `Ready`, or why there are no pictures: `DecoderMissing` (no
   `haychat-picture-decoder` next to the client; `HAYCHAT_PICTURE_DECODER` names another),
-  `OtherVersion`, `NotLockedDown`, `CheckFailed` or `NotOnThisSystem`; `message` says it in a
-  sentence. `libwebp` is its version or `missing`.
+  `OtherVersion`, `NotLockedDown`, `SystemTooOld` (a Windows without the updates that the
+  lock-down needs), `CheckFailed` or `NotOnThisSystem`; `message` says it in a sentence. `libwebp`
+  is its version or `missing`. On Windows a line on standard error names the step of the start that
+  failed, if one did.
 - `result` is `Shown`; `Failed`, `TooLarge`, `NotAPicture` or `MissingLibrary` (WebP without
   libwebp) when the decoder refused the file; `Crashed` or `TimedOut` (5 seconds) when the file
   did harm; `NotAFile` or `NotReadable`.

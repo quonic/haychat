@@ -1,9 +1,9 @@
 #+build !linux, !amd64
+#+build !windows, !amd64
 package picturehost
 
-// Everywhere but on Linux on x86-64: no pictures, because no lock-down has been written and
-// proven for the decoder there (P4 of docs/plan/2026-12-24-image-previews.md; Windows is
-// package I2).
+// Everywhere but on Linux and Windows on x86-64: no pictures, because no lock-down has been
+// written and proven for the decoder there (P4 of docs/plan/2026-12-24-image-previews.md).
 
 Platform :: struct {}
 
