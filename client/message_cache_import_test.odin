@@ -683,6 +683,28 @@ testMessageCacheImportChecksRoomMessages :: proc(t: ^testing.T) {
 		importTestAdd(t, bob, path, {refused = 3})
 	}
 
+	// The log had alice's device, which is the account key, not yet, not any more, or it had only
+	// another one (#86).
+	accountKey := room.state.identities[ROOM_CHAIN_TEST_ALICE]
+	device := common.DevicePublicKeyBytes(accountKey)
+	for span, index in ([]common.RoomLogDeviceSpan {
+			{device, 0, 0},
+			{device, 3, 0},
+			{device, 0, 2},
+			{testDevice().key, 0, 0},
+		}) {
+		restart(&test)
+		room = State_findRoomLog(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+		spans := make([dynamic]common.RoomLogDeviceSpan, 0, 1)
+		append(&spans, span)
+		room.state.spans[ROOM_CHAIN_TEST_ALICE] = spans
+		result := MessageCacheImportResult{refused = 3}
+		if index == 0 {
+			result = {messages = 2, edits = 1}
+		}
+		importTestAdd(t, bob, path, result)
+	}
+
 	// Signed by somebody else, or opened with another key, under alice's name.
 	restart(&test)
 	importTestAdd(t, bob, path, {messages = 2, edits = 1})
@@ -747,6 +769,10 @@ importTestFetched: [dynamic]int
 
 @(private = "file")
 importTestFetchBridge :: proc(transport: ^ClientServerTransport, userIDs: []int) -> bool {
+	// Other tests run in parallel, and not every one that asks for keys holds the lock.
+	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
+		return false
+	}
 	append(&importTestFetched, ..userIDs)
 	return true
 }
@@ -980,8 +1006,9 @@ testMessageCacheImportMarksRemovedDevices :: proc(t: ^testing.T) {
 
 	cacheTestDirectPage(&test, test.rows[:], stripped = true)
 	cacheTestPump(bob)
-	marked := MessageDeviceView{.Removed, REMOVED_AT}
-	devices := [?]MessageDeviceView{{}, {}, marked, marked}
+	marked := MessageDeviceView{.Removed, .Afterwards, REMOVED_AT}
+	beforeRemoval := MessageDeviceView{.Removed, .Before, REMOVED_AT}
+	devices := [?]MessageDeviceView{{}, {}, marked, beforeRemoval}
 	for row, index in test.rows {
 		entry := dmTestEntry(bob, DM_E2EE_TEST_ALICE, row.id)
 		testing.expect_value(t, entry.security.protection, DirectMessageProtection.Encrypted)

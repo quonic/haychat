@@ -313,7 +313,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	assert(ok, "expected the store to encode")
 	defer delete(data)
 	assert(
-		strings.contains(string(data), `"format": 7`) &&
+		strings.contains(string(data), `"format": 9`) &&
 		strings.contains(string(data), `"log_head_hash"`) &&
 		strings.contains(string(data), `"users"`) &&
 		strings.contains(string(data), `"rooms"`) &&
@@ -346,7 +346,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	// A format 1 file (E1) loads as is and stays writable.
 	formatOne, _ := strings.replace(
 		string(data),
-		`"format": 7`,
+		`"format": 9`,
 		`"format": 1`,
 		1,
 		context.temp_allocator,
@@ -361,7 +361,7 @@ testKeyStoreRoundTripsAndRefusesToOverwriteWhatItCannotRead :: proc(t: ^testing.
 	// A store for another server key, a newer format, bad JSON, and a damaged entry are all
 	// used read-only and never written back.
 	text := string(data)
-	newer, _ := strings.replace(text, `"format": 7`, `"format": 8`, 1, context.temp_allocator)
+	newer, _ := strings.replace(text, `"format": 9`, `"format": 10`, 1, context.temp_allocator)
 	badRoom, _ := strings.replace(
 		text,
 		`"room_id": 7`,
@@ -638,7 +638,7 @@ testBundleVerdictsFollowTheTrustRules :: proc(t: ^testing.T) {
 }
 
 // Protocol 39 (#246): a format 4 store's version 1 pin is upgraded by a version 2 bundle of the
-// same keys, keeps verified and its safety number, and is saved as format 7 with the ML-KEM digest;
+// same keys, keeps verified and its safety number, and is saved as format 9 with the ML-KEM digest;
 // the key itself stays in memory only.
 @(test)
 testE2EEUpgradesAVersion1PinAndKeepsVerified :: proc(t: ^testing.T) {
@@ -672,11 +672,11 @@ testE2EEUpgradesAVersion1PinAndKeepsVerified :: proc(t: ^testing.T) {
 	)
 	pin, _ := KeyStore_pin(&e2ee.store, E2EE_TEST_BOB)
 	assert(!KeyPin_hasKEM(pin^) && pin.verified, "expected a verified version 1 pin")
-	// Saved again as format 7, a version 1 pin writes no ML-KEM fields.
+	// Saved again as format 9, a version 1 pin writes no ML-KEM fields.
 	v1Data, v1OK := keyStoreEncode(e2ee.store)
 	assert(v1OK, "expected the store with a version 1 pin to encode")
 	assert(
-		strings.contains(string(v1Data), `"format": 7`) &&
+		strings.contains(string(v1Data), `"format": 9`) &&
 		!strings.contains(string(v1Data), "kem_"),
 		fmt.tprintf("expected a version 1 pin without ML-KEM fields, got %s", string(v1Data)),
 	)
@@ -703,7 +703,7 @@ testE2EEUpgradesAVersion1PinAndKeepsVerified :: proc(t: ^testing.T) {
 	safetyAfter, _ := State_e2eeSafetyNumber(&state, E2EE_TEST_SERVER, E2EE_TEST_BOB)
 	assert(safetyAfter == safetyBefore, "expected the safety number unchanged")
 
-	// Saved as format 7 with the digest, never the key.
+	// Saved as format 9 with the digest, never the key.
 	data, ok := keyStoreEncode(e2ee.store)
 	assert(ok, "expected the store to encode")
 	defer delete(data)
@@ -711,12 +711,12 @@ testE2EEUpgradesAVersion1PinAndKeepsVerified :: proc(t: ^testing.T) {
 	keyHex := common.encodeBytesToHex(upgraded.kemPublicKey[:])
 	defer delete(keyHex)
 	assert(
-		strings.contains(string(data), `"format": 7`) &&
+		strings.contains(string(data), `"format": 9`) &&
 		strings.contains(string(data), `"kem_algorithm": 1`) &&
 		strings.contains(string(data), fmt.tprintf(`"kem_public_key_sha256": "%s"`,
 			hex(digest[:]))) &&
 		!strings.contains(string(data), keyHex),
-		"expected format 7 with the ML-KEM digest and without the key",
+		"expected format 9 with the ML-KEM digest and without the key",
 	)
 	// Loaded again (a restart): the digest is back, the key is not in memory.
 	reloaded := keyStoreParse(data, serverKey)
@@ -730,7 +730,7 @@ testE2EEUpgradesAVersion1PinAndKeepsVerified :: proc(t: ^testing.T) {
 		reloaded.pins[0].bundles[0].kemKey == nil,
 		"expected the digest reloaded and no key in memory",
 	)
-	// A format 7 entry with half of the ML-KEM fields, or an unknown algorithm, is damaged.
+	// A format 9 entry with half of the ML-KEM fields, or an unknown algorithm, is damaged.
 	noDigest, _ := strings.replace(string(data), `"kem_public_key_sha256"`, `"other"`, 1,
 		context.temp_allocator)
 	unknown, _ := strings.replace(string(data), `"kem_algorithm": 1`, `"kem_algorithm": 2`, 1,

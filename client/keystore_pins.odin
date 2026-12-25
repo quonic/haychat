@@ -153,7 +153,6 @@ KeyPin_sealingBundles :: proc(
 }
 
 // The bundle of a device that counts, when it may be used, or nil.
-@(private = "file")
 KeyPin_usableBundle :: proc(
 	pin: ^KeyPin,
 	deviceKey: common.DevicePublicKeyBytes,
@@ -165,9 +164,10 @@ KeyPin_usableBundle :: proc(
 	return bundle
 }
 
-// The bundle that a room key or a voice key for the account is sealed to, or nil if there is none
-// that may be used. Those have one wrap for each account until package MD4, so of several the first
-// device's is taken, those whose ML-KEM key is in memory before the others.
+// The bundle that stands for the account where one is enough, or nil if there is none that may be
+// used: whether anything can be sealed to the account, and what is shown of its keys. Of several
+// the first device's, those whose ML-KEM key is in memory before the others. What is sealed goes to
+// every device (KeyPin_sealingBundles, State_roomKeyRecipients).
 KeyPin_sealingBundle :: proc(pin: ^KeyPin) -> (found: ^KeyPinBundle) {
 	foundDevice: common.DeviceEntry
 	devices: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
@@ -213,14 +213,6 @@ KeyPinBundle_keyID :: proc(bundle: ^KeyPinBundle) -> common.EncryptionKeyID {
 		return {}
 	}
 	return common.encryptionKeyID(bundle.encryptionPublicKey, bundle.kemDigest)
-}
-
-// The name of the encryption key that KeyPin_sealingBundle has, as a wrap sealed to it carries it
-// (protocol 49). Zero without such a bundle or without its ML-KEM key's digest: nothing is sealed
-// then.
-KeyPin_encryptionKeyID :: proc(pin: ^KeyPin) -> common.EncryptionKeyID {
-	bundle := KeyPin_sealingBundle(pin)
-	return bundle != nil ? KeyPinBundle_keyID(bundle) : {}
 }
 
 // Whether digest, from ServerUserKeyDigests (protocol 43, #259), is that of an account of which the

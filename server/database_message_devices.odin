@@ -49,9 +49,22 @@ DATABASE_SIGNER_CLOSE_SQL :: "::text, 'hex') AS bytes) sg)"
 DATABASE_SIGNER_OUTCOME_SQL ::
 	"WHEN (SELECT verdict FROM signer) <> 'known' THEN (SELECT verdict FROM signer) "
 
-// Whether the wraps of a sealed direct message or edit are the right ones, as the CTEs
-// wrapped(ord, user_id, key_id, device_id, device_key), one row per wrap, and outdated(user_id),
-// the accounts that the sender has to fetch the keys of (common.ServerSealRefusedPayload):
+// The wraps of a sealed envelope with the device that each is for, as the CTE
+// wrapped(ord, user_id, key_id, device_id, device_key), one row per wrap: OPEN + accounts + KEYS +
+// key IDs + CLOSE, with the two arrays of databaseWrapKeyParams. device_id and device_key are NULL
+// for a wrap that names no current key of one of the account's active devices.
+DATABASE_WRAPPED_OPEN_SQL ::
+	"wrapped AS (SELECT dk_w.ord, dk_w.user_id, dk_w.key_id, dk_d.id AS device_id, " +
+	"dk_d.device_key FROM unnest("
+DATABASE_WRAPPED_KEYS_SQL :: "::bigint[], "
+DATABASE_WRAPPED_CLOSE_SQL ::
+	"::bytea[]) WITH ORDINALITY AS dk_w(user_id, key_id, ord) " +
+	"LEFT JOIN (user_encryption_keys dk_k JOIN user_devices dk_d ON dk_d.id = dk_k.device_id " +
+	"AND dk_d.removed_at = 0) ON dk_k.user_id = dk_w.user_id AND dk_k.key_id = dk_w.key_id)"
+
+// Whether the wraps of a sealed direct message or edit are the right ones, as the CTEs wrapped
+// (above) and outdated(user_id), the accounts that the sender has to fetch the keys of
+// (common.ServerSealRefusedPayload):
 //
 //   DATABASE_DEVICE_WRAPS_OPEN_SQL + accounts + DATABASE_DEVICE_WRAPS_KEYS_SQL + key IDs +
 //   DATABASE_DEVICE_WRAPS_LEFT_OUT_SQL + keys left out + DATABASE_DEVICE_WRAPS_SENDER_SQL +
@@ -62,15 +75,11 @@ DATABASE_SIGNER_OUTCOME_SQL ::
 // of one of its active devices, or when such a device has a key without a wrap that the sender did
 // not leave out by name. The names of the keys left out are not stored: whom a message is sealed
 // for is the sender's decision, and this check only finds the devices it did not know of.
-DATABASE_DEVICE_WRAPS_OPEN_SQL ::
-	"wrapped AS (SELECT dk_w.ord, dk_w.user_id, dk_w.key_id, dk_d.id AS device_id, " +
-	"dk_d.device_key FROM unnest("
-DATABASE_DEVICE_WRAPS_KEYS_SQL :: "::bigint[], "
+DATABASE_DEVICE_WRAPS_OPEN_SQL :: DATABASE_WRAPPED_OPEN_SQL
+DATABASE_DEVICE_WRAPS_KEYS_SQL :: DATABASE_WRAPPED_KEYS_SQL
 DATABASE_DEVICE_WRAPS_LEFT_OUT_SQL ::
-	"::bytea[]) WITH ORDINALITY AS dk_w(user_id, key_id, ord) " +
-	"LEFT JOIN (user_encryption_keys dk_k JOIN user_devices dk_d ON dk_d.id = dk_k.device_id " +
-	"AND dk_d.removed_at = 0) ON dk_k.user_id = dk_w.user_id AND dk_k.key_id = dk_w.key_id), " +
-	"outdated AS (SELECT dk_w.user_id FROM wrapped dk_w WHERE dk_w.device_id IS NULL " +
+	DATABASE_WRAPPED_CLOSE_SQL + ", outdated AS (" +
+	"SELECT dk_w.user_id FROM wrapped dk_w WHERE dk_w.device_id IS NULL " +
 	"UNION SELECT dk_k.user_id FROM user_encryption_keys dk_k " +
 	"JOIN user_devices dk_d ON dk_d.id = dk_k.device_id AND dk_d.removed_at = 0 " +
 	"WHERE EXISTS (SELECT 1 FROM wrapped) AND dk_k.key_id IS NOT NULL " +
@@ -262,7 +271,6 @@ databaseGetStoredDeviceWraps :: proc(
 }
 
 // One entry of either list, without its ownWrap; rest is what follows the position (borrowed).
-@(private = "file")
 databaseParseDeviceWrap :: proc(
 	entry: string,
 ) -> (

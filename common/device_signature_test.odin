@@ -29,13 +29,14 @@ KAT_ROOM_KEY_V2_AAD ::
 	"686179636861742d726f6f6d2d6b65792d7632bbf324b19315c060c0eeda3cfd001a3c80d529e2df" +
 	"b89fadc5156a993b996cc62a00000000000000030000000000000007000000000000009896c8d696" +
 	"0bef7816ab5b42c5bc9427676a620dae47e56cfbbc21f2756f54b3a12ecc3797f655c018990d1e68" +
-	"5cbe90"
+	"5cbe90d3be9547333ed2c9a39590d000166b65da46dcb3bb49f0105e19d2bed4025096"
 @(private = "file")
 KAT_ROOM_KEY_FORWARD_V2_AAD ::
 	"686179636861742d726f6f6d2d6b65792d666f72776172642d7632bbf324b19315c060c0eeda3cfd" +
 	"001a3c80d529e2dfb89fadc5156a993b996cc62a0000000000000003000000000000000700000000" +
 	"0000009896c8d6960bef7816ab5b42c5bc942709000000000000000b00000000000000676a620dae" +
-	"47e56cfbbc21f2756f54b3a12ecc3797f655c018990d1e685cbe90"
+	"47e56cfbbc21f2756f54b3a12ecc3797f655c018990d1e685cbe90d3be9547333ed2c9a39590d000" +
+	"166b65da46dcb3bb49f0105e19d2bed4025096"
 @(private = "file")
 KAT_VOICE_KEY_V2_AAD ::
 	"686179636861742d766f6963652d6b65792d7632bbf324b19315c060c0eeda3cfd001a3c80d529e2" +
@@ -683,20 +684,45 @@ testKeyEnvelopeV2AADs :: proc(t: ^testing.T) {
 		createdAtUnix           = i64(DEVICE_TEST_CREATED_AT),
 	}
 	copy(voice.voiceSessionID[:], sessionLabel[:])
-	assert(ROOM_KEY_V2_AAD_SIZE == 123, "room key AAD")
-	assert(ROOM_KEY_FORWARD_V2_AAD_SIZE == 147, "forward AAD")
+	assert(ROOM_KEY_V2_AAD_SIZE == 155, "room key AAD")
+	assert(ROOM_KEY_FORWARD_V2_AAD_SIZE == 179, "forward AAD")
 	assert(VOICE_KEY_V2_AAD_SIZE == 136, "voice key AAD")
-	roomAAD := makeRoomKeyV2AAD(roomKey, logHash)
-	deviceTestExpectHex("room key", roomAAD[:], KAT_ROOM_KEY_V2_AAD)
-	forwardAAD := makeRoomKeyForwardV2AAD(forward, logHash)
-	deviceTestExpectHex("forward", forwardAAD[:], KAT_ROOM_KEY_FORWARD_V2_AAD)
-	voiceAAD := makeVoiceKeyV2AAD(voice, logHash)
-	deviceTestExpectHex("voice key", voiceAAD[:], KAT_VOICE_KEY_V2_AAD)
-	otherHash := logHash
-	otherHash[31] ~= 1
-	assert(makeRoomKeyV2AAD(roomKey, otherHash) != roomAAD, "expected the hash to count")
-	assert(makeRoomKeyForwardV2AAD(forward, otherHash) != forwardAAD, "expected the hash to count")
-	assert(makeVoiceKeyV2AAD(voice, otherHash) != voiceAAD, "expected the hash to count")
+
+	// Without a log entry the envelope is one from before protocol 55.
+	buffer: E2EEAADBuffer
+	olderRoom, olderForward := makeRoomKeyAAD(roomKey), makeRoomKeyForwardAAD(forward)
+	olderVoice := makeVoiceKeyAAD(voice)
+	same := bytesCompare(writeRoomKeyAAD(roomKey, &buffer), olderRoom[:]) == 0
+	same &&= bytesCompare(writeRoomKeyForwardAAD(forward, &buffer), olderForward[:]) == 0
+	same &&= bytesCompare(writeVoiceKeyAAD(voice, &buffer), olderVoice[:]) == 0
+	assert(same, "expected the older labels")
+
+	roomKey.binding = {logHash, deviceTestKey("alice-phone").device}
+	forward.binding = roomKey.binding
+	voice.logHash = logHash
+	deviceTestExpectHex("room key", writeRoomKeyAAD(roomKey, &buffer), KAT_ROOM_KEY_V2_AAD)
+	deviceTestExpectHex(
+		"forward",
+		writeRoomKeyForwardAAD(forward, &buffer),
+		KAT_ROOM_KEY_FORWARD_V2_AAD,
+	)
+	deviceTestExpectHex("voice key", writeVoiceKeyAAD(voice, &buffer), KAT_VOICE_KEY_V2_AAD)
+	for change in 0 ..< 2 {
+		otherRoom, otherForward, otherVoice := roomKey, forward, voice
+		if change == 0 {
+			otherRoom.logHash[31] ~= 1
+			otherForward.logHash[31] ~= 1
+			otherVoice.logHash[31] ~= 1
+			differs := makeVoiceKeyV2AAD(otherVoice) != makeVoiceKeyV2AAD(voice)
+			assert(differs, "expected the hash to count")
+		} else {
+			otherRoom.chainDeviceKey[31] ~= 1
+			otherForward.chainDeviceKey[31] ~= 1
+		}
+		differs := makeRoomKeyV2AAD(otherRoom) != makeRoomKeyV2AAD(roomKey)
+		differs &&= makeRoomKeyForwardV2AAD(otherForward) != makeRoomKeyForwardV2AAD(forward)
+		assert(differs, "expected the hash and the chain's device to count")
+	}
 }
 
 // No label is the beginning of another, so no signed or hashed input can be read as one of

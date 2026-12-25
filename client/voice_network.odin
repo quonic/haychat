@@ -253,7 +253,9 @@ VoiceControlRequestKind :: enum u8 {
 	Leave, // ClientLeaveVoice
 	State, // ClientVoiceState{muted, deafened}
 	// Protocol 21 (voice_e2ee.odin).
-	Key, // ClientVoiceKey{roomID, epoch, voiceSessionID, generation, createdAt, envelope}
+	// ClientVoiceKey{roomID, epoch, voiceSessionID, generation, createdAt, logHash, signer,
+	// envelope}
+	Key,
 	RequestKey, // ClientRequestVoiceKey{roomID, senderID}
 }
 
@@ -267,12 +269,16 @@ VoiceControlRequest :: struct {
 	// (borrowed from State.config).
 	rejoin:   bool,
 	deviceID: string,
-	// Key and RequestKey only (protocol 21). envelope is borrowed for the call.
+	// Key and RequestKey only (protocol 21). envelope and inCall, the accounts whose wraps go
+	// first, are borrowed for the call.
 	epoch:          int,
 	voiceSessionID: common.VoiceSessionID,
 	generation:     u32,
 	createdAt:      i64,
+	logHash:        common.RoomLogHash,
+	signer:         common.MessageSigner,
 	envelope:       []u8,
+	inCall:         []int,
 	senderID:       int,
 }
 
@@ -315,17 +321,19 @@ ClientServerTransport_sendVoiceControl :: proc(
 			common.ClientVoiceStatePayload{muted = request.muted, deafened = request.deafened},
 		)
 	case .Key:
-		return ClientServerTransport_sendEncryptedRuntimeMessage(
+		return ClientServerTransport_sendKeyEnvelope(
 			transport,
-			.ClientVoiceKey,
 			common.ClientVoiceKeyPayload {
 				roomId = request.roomID,
 				epoch = request.epoch,
 				voiceSessionId = request.voiceSessionID,
 				generation = request.generation,
 				createdAt = request.createdAt,
+				logHash = request.logHash,
+				signer = request.signer,
 				envelope = request.envelope,
 			},
+			request.inCall,
 		)
 	case .RequestKey:
 		return ClientServerTransport_sendEncryptedRuntimeMessage(

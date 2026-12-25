@@ -28,6 +28,8 @@ import "pg"
 // 5. Make room_members the replayed members (a removed member's read marker goes, as for a
 //    removal; an added one starts with nothing unread), room_log_managers the replayed
 //    managers, rooms.access the replayed access and rooms.log_version toVersion.
+// 6. Protocol 55 (#86): make room_log_lists and room_log_devices what they were at toVersion, and
+//    write the SetDevices that the shorter log lacks (RoomLogWork_addDevices).
 //
 // The router then ends the room's voice and fans the change out (router_room_log_repair.odin).
 
@@ -100,6 +102,18 @@ DATABASE_ROOM_LOG_TRUNCATE_MEMBERS_SQL ::
 	"FROM wanted w JOIN users u ON u.id = w.user_id ON CONFLICT DO NOTHING RETURNING user_id) " +
 	"SELECT 'r', user_id::text FROM removed UNION ALL SELECT 'a', user_id::text FROM added"
 
+// What later versions named or compared goes. A device whose removal goes with them may sign again
+// until the SetDevices that follows.
+DATABASE_ROOM_LOG_TRUNCATE_LISTS_SQL ::
+	"DELETE FROM room_log_lists WHERE room_id = $1::bigint AND version > $2::bigint"
+
+DATABASE_ROOM_LOG_TRUNCATE_DEVICES_SQL ::
+	"DELETE FROM room_log_devices WHERE room_id = $1::bigint AND from_version > $2::bigint"
+
+DATABASE_ROOM_LOG_TRUNCATE_REMOVALS_SQL ::
+	"UPDATE room_log_devices SET until_version = NULL " +
+	"WHERE room_id = $1::bigint AND until_version > $2::bigint"
+
 databaseExecuteRoomLogRepair :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseRoomLogRepairRequest,
@@ -159,8 +173,8 @@ databaseRoomLogRepairRooms :: proc(
 }
 
 // Replays roomID's stored log (the caller holds the room's row, whose head is storedVersion).
-// With keepState, state is the replayed state at status.goodVersion (owned); otherwise it is
-// freed. ok is false only for a query failure.
+// With keepState, state is the replayed state at status.goodVersion and lists what the log names
+// (both owned); otherwise they are freed. ok is false only for a query failure.
 databaseRoomLogRepairInspect :: proc(
 	conn: pg.Conn,
 	roomID, storedVersion: int,
@@ -168,24 +182,31 @@ databaseRoomLogRepairInspect :: proc(
 	keepState := false,
 ) -> (
 	status: common.RoomLogStatus,
-	state: common.RoomLogState,
+	state: common.RoomLogDeviceState,
+	lists: RoomLogLists,
 	ok: bool,
 ) {
 	roomText := fmt.aprintf("%d", roomID)
 	defer delete(roomText)
 	result := databaseRoomLogQuery(conn, DATABASE_ROOM_LOG_ENTRIES_SQL, {roomText})
 	if result == nil {
-		return {}, {}, false
+		return {}, {}, nil, false
 	}
 	defer pg.clear(result)
 	if pg.result_status(result) != .Tuples_OK {
-		return {}, {}, false
+		return {}, {}, nil, false
+	}
+	if !databaseRoomLogLoadLists(conn, roomID, &lists) {
+		RoomLogLists_deinit(&lists)
+		return {}, {}, nil, false
 	}
 	status.roomId = roomID
 	status.storedVersion = storedVersion
-	state = common.RoomLogState_init(roomID)
-	ctx := common.RoomLogContext {
-		serverIdentityPublicKey = serverIdentityPublicKey,
+	state = common.RoomLogDeviceState_init(roomID)
+	ctx := common.RoomLogDeviceContext {
+		base = {serverIdentityPublicKey = serverIdentityPublicKey},
+		lookupList = roomLogListsLookup,
+		listUserData = &lists,
 	}
 	for row in 0 ..< pg.n_tuples(result) {
 		status.entryCount += 1
@@ -204,7 +225,7 @@ databaseRoomLogRepairInspect :: proc(
 			status.error = .Truncated
 			continue
 		}
-		_, applyErr := common.RoomLogState_apply(&state, entry, ctx)
+		_, applyErr := common.RoomLogDeviceState_apply(&state, entry, ctx)
 		delete(entry)
 		if applyErr != .None {
 			status.failingVersion = version
@@ -214,9 +235,10 @@ databaseRoomLogRepairInspect :: proc(
 		status.goodVersion = version
 	}
 	if !keepState {
-		common.RoomLogState_deinit(&state)
+		common.RoomLogDeviceState_deinit(&state)
+		RoomLogLists_deinit(&lists)
 	}
-	return status, state, true
+	return status, state, lists, true
 }
 
 // What a damaged log's [RoomLog] line and the admin UI say about it.
@@ -251,7 +273,7 @@ databaseRoomLogReportDamage :: proc(
 	roomID, storedVersion: int,
 	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
 ) {
-	status, _, ok := databaseRoomLogRepairInspect(
+	status, _, _, ok := databaseRoomLogRepairInspect(
 		conn,
 		roomID,
 		storedVersion,
@@ -314,7 +336,7 @@ databaseRoomLogRepairStatusOf :: proc(
 	}
 	storedVersion := databaseGetIntOrZero(locked, 0, 0)
 	pg.clear(locked)
-	inspected, _, inspectOK := databaseRoomLogRepairInspect(
+	inspected, _, _, inspectOK := databaseRoomLogRepairInspect(
 		conn,
 		roomID,
 		storedVersion,
@@ -474,7 +496,7 @@ databaseRoomLogTruncateInTransaction :: proc(
 	storedVersion := databaseGetIntOrZero(locked, 0, 0)
 	pg.clear(locked)
 
-	status, state, inspectOK := databaseRoomLogRepairInspect(
+	status, state, lists, inspectOK := databaseRoomLogRepairInspect(
 		conn,
 		request.roomId,
 		storedVersion,
@@ -484,7 +506,14 @@ databaseRoomLogTruncateInTransaction :: proc(
 	if !inspectOK {
 		return {}, true
 	}
-	defer common.RoomLogState_deinit(&state)
+	work := RoomLogWork_init(
+		conn,
+		request.roomId,
+		request.serverIdentityPublicKey,
+		state,
+		lists,
+	)
+	defer RoomLogWork_deinit(&work)
 	result.status = status
 	switch {
 	case !common.roomLogStatusIsDamaged(status):
@@ -536,8 +565,8 @@ databaseRoomLogTruncateInTransaction :: proc(
 		counts[index]^ = count
 	}
 
-	result.memberUserIDs = roomLogSortedUserIDs(state.members)
-	result.managerUserIDs = roomLogSortedUserIDs(state.managers)
+	result.memberUserIDs = roomLogSortedUserIDs(work.state.members)
+	result.managerUserIDs = roomLogSortedUserIDs(work.state.managers)
 	result.addedUserIDs = make([dynamic]int)
 	result.removedUserIDs = make([dynamic]int)
 	memberArray := databaseRoomLogIDArray(result.memberUserIDs[:])
@@ -573,7 +602,7 @@ databaseRoomLogTruncateInTransaction :: proc(
 	if !databaseRoomLogCommand(conn, DATABASE_ROOM_LOG_SET_MANAGERS_SQL, {roomText, managerArray}) {
 		return result, true
 	}
-	accessText := fmt.aprintf("%d", int(state.access))
+	accessText := fmt.aprintf("%d", int(work.state.access))
 	defer delete(accessText)
 	if !databaseRoomLogCommand(
 		conn,
@@ -582,5 +611,19 @@ databaseRoomLogTruncateInTransaction :: proc(
 	) {
 		return result, true
 	}
+	trims := [3]cstring {
+		DATABASE_ROOM_LOG_TRUNCATE_LISTS_SQL,
+		DATABASE_ROOM_LOG_TRUNCATE_DEVICES_SQL,
+		DATABASE_ROOM_LOG_TRUNCATE_REMOVALS_SQL,
+	}
+	for query in trims {
+		if !databaseRoomLogCommand(conn, query, {roomText, versionText}) {
+			return result, true
+		}
+	}
+	if !RoomLogWork_addDevices(&work) {
+		return result, true
+	}
+	result.update = RoomLogWork_takeUpdate(&work)
 	return result, false
 }

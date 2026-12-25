@@ -162,11 +162,15 @@ testRouterNamesWhatARefusedSealWas :: proc(t: ^testing.T) {
 			epoch = 4,
 			senderUserID = alice.userID,
 			chainID = chainID,
+			binding = {
+				serverTestLogHash(4),
+				common.DevicePublicKeyBytes(alice.identityPublicKey),
+			},
 		},
 		0,
 		common.ChainKey{0 = 1},
 		recipients[:],
-		alice.identityPrivateKey,
+		serverTestSigningKey(alice.identityPrivateKey),
 		buffer,
 	)
 	assert(err == .None, fmt.tprintf("expected the chain to seal, got %v", err))
@@ -180,6 +184,9 @@ testRouterNamesWhatARefusedSealWas :: proc(t: ^testing.T) {
 			epoch = 4,
 			chainId = chainID,
 			envelope = buffer[:n],
+			logHash = serverTestLogHash(4),
+			deviceKey = common.DevicePublicKeyBytes(alice.identityPublicKey),
+			signer = serverTestSigner(alice.identityPrivateKey),
 		},
 	)
 	expected := common.ServerSealRefusedPayload {
@@ -199,12 +206,15 @@ testRouterNamesWhatARefusedSealWas :: proc(t: ^testing.T) {
 			chainID = chainID,
 			forwarderUserID = alice.userID,
 			recipientUserID = carol.userID,
+			binding = {
+				serverTestLogHash(4),
+				common.DevicePublicKeyBytes(bob.identityPublicKey),
+			},
 		},
 		0,
 		common.ChainKey{0 = 1},
-		carol.keys.encryption.publicKey,
-		carol.keys.kemEncapsulation,
-		alice.identityPrivateKey,
+		{serverTestRecipient(carol)},
+		serverTestSigningKey(alice.identityPrivateKey),
 		buffer,
 	)
 	assert(err == .None, fmt.tprintf("expected the forward to seal, got %v", err))
@@ -219,6 +229,9 @@ testRouterNamesWhatARefusedSealWas :: proc(t: ^testing.T) {
 			chainId = chainID,
 			envelope = buffer[:n],
 			senderId = bob.userID,
+			logHash = serverTestLogHash(4),
+			deviceKey = common.DevicePublicKeyBytes(bob.identityPublicKey),
+			signer = serverTestSigner(alice.identityPrivateKey),
 		},
 	)
 	sealRefusedTestExpect(&h, peers[:], expected, "the forward")

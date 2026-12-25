@@ -35,17 +35,20 @@ ClientNetStats_countReceived :: proc(stats: ^ClientNetStats, event: ^ENet.Event)
 	stats.channels[event.channelID].receivedBytes += u64(event.packet.dataLength)
 }
 
-// Sends one reliable packet on the session's peer and counts it. Needs the lock.
+// Sends one reliable packet on the session's peer and counts it. inFlight, when given, is one more
+// until ENet is done with the packet, so it has to live as long as the ENet host. Needs the lock.
 ClientServerTransport_sendReliable :: proc(
 	transport: ^ClientServerTransport,
 	channelID: u8,
 	packetBytes: []u8,
+	inFlight: ^int = nil,
 ) -> bool {
 	if !ClientServerTransport_sendENetPacket(
 		transport.enetHost,
 		transport.enetPeer,
 		channelID,
 		packetBytes,
+		inFlight,
 	) {
 		return false
 	}
@@ -53,12 +56,15 @@ ClientServerTransport_sendReliable :: proc(
 	return true
 }
 
-// What enetdatagram.send counts for one ENet host: voice frames and video datagrams that ENet
-// threw away. The queued packets point here, so it is on the heap, where it stays when the
-// transport moves (a changed server list, settings.odin). Needs the lock.
-ClientENetDrops :: struct {
-	voice: u64,
-	video: u64,
+// What ENet says about the packets of one ENet host when it is done with them. The queued packets
+// point here, so it is on the heap, where it stays when the transport moves (a changed server list,
+// settings.odin). Needs the lock.
+ClientENetPackets :: struct {
+	// Voice frames and video datagrams that ENet threw away (enetdatagram.send).
+	voiceDrops:    u64,
+	videoDrops:    u64,
+	// Parts of large key envelopes that the server does not have yet (envelope_upload.odin).
+	envelopeParts: int,
 }
 
 // Queues one sealed voice or video datagram and counts it. The caller flushes, then collects the
@@ -72,10 +78,10 @@ ClientServerTransport_queueDatagram :: proc(
 		return false
 	}
 	drops: ^u64
-	if transport.enetDrops != nil {
-		drops = &transport.enetDrops.voice
+	if transport.enetPackets != nil {
+		drops = &transport.enetPackets.voiceDrops
 		if channelID == STARTUP_AUTH_CHANNEL_VIDEO {
-			drops = &transport.enetDrops.video
+			drops = &transport.enetPackets.videoDrops
 		}
 	}
 	if !enetdatagram.send(transport.enetPeer, channelID, datagram, drops) {
@@ -87,10 +93,11 @@ ClientServerTransport_queueDatagram :: proc(
 
 // Moves what ENet dropped into the voice and video counters. Needs the lock.
 ClientServerTransport_collectENetDrops :: proc(transport: ^ClientServerTransport) {
-	if transport.enetDrops == nil {
+	if transport.enetPackets == nil {
 		return
 	}
-	transport.voiceStats.enetDropped += transport.enetDrops.voice
-	transport.videoStats.enetDropped += transport.enetDrops.video
-	transport.enetDrops^ = {}
+	transport.voiceStats.enetDropped += transport.enetPackets.voiceDrops
+	transport.videoStats.enetDropped += transport.enetPackets.videoDrops
+	transport.enetPackets.voiceDrops = 0
+	transport.enetPackets.videoDrops = 0
 }

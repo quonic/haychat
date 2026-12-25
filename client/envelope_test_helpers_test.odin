@@ -7,11 +7,13 @@ import "core:strings"
 
 // What the server hands userID of a sealed envelope (split delivery): the core of a version 3 or
 // 2 envelope with userID's own wrap (none when it names no wrap for userID), for version 3 with
-// the wrap's place in the tree (protocol 49), or a version 1 envelope whole. The caller owns all
-// three byte strings (delete them, or RoomKeyEnvelope_deinit).
+// the wrap's place in the tree (protocol 49), or a version 1 envelope whole. Of several wraps for
+// userID it is the one that names keyID, else the first. The caller owns all three byte strings
+// (delete them, or RoomKeyEnvelope_deinit).
 testEnvelopeSplitFor :: proc(
 	full: []u8,
 	userID: int,
+	keyID := common.EncryptionKeyID{},
 ) -> (
 	core, wrap: []u8,
 	wrapPosition: u16,
@@ -27,6 +29,13 @@ testEnvelopeSplitFor :: proc(
 		index, found := common.SealedEnvelope_recipientIndex(envelope, userID)
 		if !found {
 			return
+		}
+		for other in index + 1 ..< envelope.wrapCount {
+			otherWrap := common.envelopeV3Wrap(envelope.wraps, other)
+			if common.envelopeV3WrapUserID(otherWrap) == userID &&
+			   common.envelopeV3WrapKeyID(otherWrap) == keyID {
+				index = other
+			}
 		}
 		leaves := make(
 			[]u8,

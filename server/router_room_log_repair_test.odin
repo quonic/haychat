@@ -162,7 +162,7 @@ testRoomLogRepairRouterTruncationFansOut :: proc(t: ^testing.T) {
 
 	// carol is in room 9's voice at epoch 6.
 	routerVoiceTestJoin(&h, &clients[3], 9, {43, 44})
-	h.state.roomLogVersions[9] = 6
+	h.state.roomLogHeads[9] = {version = 6}
 	setup := routerVoiceTestDrain(&h, clients[:])
 	RouterVoiceTestDrain_deinit(&setup)
 
@@ -207,7 +207,7 @@ testRoomLogRepairRouterTruncationFansOut :: proc(t: ^testing.T) {
 	)
 	routerTestExpectNoDatabaseQuery(&h, "expected the truncation to need one request")
 	assert(
-		h.state.roomLogVersions[9] == 4 && 9 not_in h.state.voiceRooms,
+		h.state.roomLogHeads[9].version == 4 && 9 not_in h.state.voiceRooms,
 		"expected room 9's log version back at 4 and its voice ended",
 	)
 

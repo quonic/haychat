@@ -339,19 +339,13 @@ MainRouterState_handleRoomMemberActionResult :: proc(
 			)
 		}
 		// Protocol 18: the unsigned Remove entry the server wrote for an encrypted room.
-		if len(result.logEntry) > 0 {
-			MainRouterState_sendRoomLogEntry(
-				pm,
-				state,
-				request.roomID,
-				result.logVersion,
-				result.logEntry,
-				result.memberUserIDs[:],
-				result.managerUserIDs[:],
-				request.targetUserID,
-				request.peerID,
-			)
-		}
+		MainRouterState_sendRoomLogUpdate(
+			pm,
+			state,
+			result.update,
+			request.targetUserID,
+			request.peerID,
+		)
 	case .Leave:
 		if result.changed {
 			MainRouterState_voiceEvictUser(

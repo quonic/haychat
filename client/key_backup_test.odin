@@ -921,7 +921,9 @@ testKeyBackupNewerKeyStore :: proc(t: ^testing.T) {
 	if !testing.expect(t, at > 0, "expected the key store's format in the plaintext") {
 		return
 	}
-	newer := fmt.tprintf(`"format": %d`, KEY_STORE_FORMAT + 1)
+	// As long as the one it replaces, because the backup has the store's length.
+	NAME :: `"format":`
+	newer := fmt.tprintf("%s%*d", NAME, len(current) - len(NAME), KEY_STORE_FORMAT + 1)
 	copy(plaintext[at:], newer)
 	contents: KeyBackupContents
 	testing.expect_value(

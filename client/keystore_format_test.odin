@@ -87,17 +87,21 @@ format6CacheFiles := []KeyStoreCacheFile {
 // number, and whoever merges two such changes has to look at both.
 @(test)
 testKeyStoreFormatHasTheseFields :: proc(t: ^testing.T) {
-	KEYS :: `cache_files.ended_at
+	KEYS :: `cache_files.cursor
+cache_files.ended_at
 cache_files.erase_at
 cache_files.file_id
 cache_files.last_sequence
+cache_files.mark
 cache_files.peer_user_id
 cache_files.room_id
+cache_files.sync_again
 direct_conversations.encrypted
 direct_conversations.peer_user_id
 format
 room_chains.chain_id
 room_chains.chain_key
+room_chains.device_key
 room_chains.epoch
 room_chains.room_id
 room_chains.sender_user_id
@@ -108,6 +112,13 @@ rooms.room_id
 server_public_key
 sign_in_number
 signed_in_name
+sync.direct_cursor
+sync.history_id
+sync.seen.change_id
+sync.seen.peer_user_id
+sync.seen.room_id
+sync.seen.seconds
+sync.signed_in_seconds
 users.awaited_device_lists.device_key
 users.awaited_device_lists.name
 users.bundles.created_at
@@ -130,7 +141,7 @@ users.verified`
 	keys := make([dynamic]string, 0, 64, context.temp_allocator)
 	collectKeys(KeyStoreFile, "", &keys)
 	slice.sort(keys[:])
-	testing.expect_value(t, KEY_STORE_FORMAT, 7)
+	testing.expect_value(t, KEY_STORE_FORMAT, 9)
 	testing.expect_value(t, strings.join(keys[:], "\n", context.temp_allocator), KEYS)
 }
 
@@ -146,6 +157,8 @@ collectKeys :: proc(type: typeid, prefix: string, keys: ^[dynamic]string) {
 		list, isList := base.variant.(^reflect.Type_Info_Dynamic_Array)
 		if isList && reflect.is_struct(list.elem) {
 			collectKeys(list.elem.id, fmt.tprintf("%s.", name), keys)
+		} else if reflect.is_struct(base) {
+			collectKeys(base.id, fmt.tprintf("%s.", name), keys)
 		} else {
 			append(keys, name)
 		}
@@ -166,11 +179,11 @@ testKeyStoreFormat6FileKeepsItsCacheFiles :: proc(t: ^testing.T) {
 	data, encoded := keyStoreEncode(store)
 	testing.expect(t, encoded, "expected the store to encode")
 	defer delete(data)
-	testing.expect(t, strings.contains(string(data), `"format": 7`), "expected format 7 written")
+	testing.expect(t, strings.contains(string(data), `"format": 9`), "expected format 9 written")
 	again := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&again)
 	testing.expectf(t, again.writable, "expected a writable store, got %q", again.loadError)
-	expectFormat6(t, &again, "the same as format 7")
+	expectFormat6(t, &again, "the same as format 9")
 }
 
 @(private = "file")
@@ -284,4 +297,174 @@ testKeyStoreFormat7HasBothSides :: proc(t: ^testing.T) {
 	testing.expect(t, fullEncoded, "expected the store to encode")
 	defer delete(full)
 	expectSame(t, &store, full, "both sides")
+}
+
+// How far the message sync is (format 8, #85 F2) comes back as it was, and a file without it, of an
+// older build, says that nothing was fetched yet.
+@(test)
+testKeyStoreFormat8HasTheSync :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	store := KeyStore {
+		loaded          = true,
+		serverPublicKey = serverKey,
+		writable        = true,
+	}
+	defer KeyStore_deinit(&store)
+	files := [?]KeyStoreCacheFile {
+		{kind = .Room, id = 5, fileID = 0x55, lastSequence = 812, cursor = 40210, mark = 40198},
+		{kind = .Direct, id = 2, fileID = 0x22, lastSequence = 3, syncAgain = true},
+		// Only that it has to be read again, before the first file.
+		{kind = .Direct, id = 3, syncAgain = true},
+	}
+	for file in files {
+		KeyStore_setCacheFile(&store, file)
+	}
+	store.sync.historyID = 0x77
+	store.sync.directCursor = 40180
+	store.sync.signedInSeconds = 90210
+	append(
+		&store.sync.seen,
+		KeyStoreSeen{kind = .Room, id = 5, changeID = 40215, atSeconds = 86_400},
+		KeyStoreSeen{kind = .Room, id = 5, changeID = 40220, atSeconds = 90_000},
+		KeyStoreSeen{kind = .Direct, id = 2, changeID = 7, atSeconds = 90_100},
+	)
+	data, encoded := keyStoreEncode(store)
+	testing.expect(t, encoded, "expected the store to encode")
+	defer delete(data)
+	parsed := keyStoreParse(data, serverKey)
+	defer KeyStore_deinit(&parsed)
+	testing.expectf(t, parsed.writable, "expected a writable store, got %q", parsed.loadError)
+	testing.expectf(t, slice.equal(parsed.cacheFiles[:], files[:]), "got %v", parsed.cacheFiles)
+	testing.expect_value(t, parsed.sync.historyID, store.sync.historyID)
+	testing.expect_value(t, parsed.sync.directCursor, 40180)
+	testing.expect_value(t, parsed.sync.signedInSeconds, 90210)
+	testing.expectf(
+		t,
+		slice.equal(parsed.sync.seen[:], store.sync.seen[:]),
+		"got %v",
+		parsed.sync.seen,
+	)
+
+	// As the build before wrote it.
+	text := string(data)
+	at := strings.index(text, ",\n\t\"sync\": {")
+	testing.expect(t, at > 0, "expected sync at the end of the file")
+	older := fmt.tprintf("%s\n}", text[:at])
+	wasThere: bool
+	older, wasThere = strings.replace(
+		older,
+		`"format": 9`,
+		`"format": 7`,
+		1,
+		context.temp_allocator,
+	)
+	testing.expect(t, wasThere, "expected the format in the file")
+	without := keyStoreParse(transmute([]u8)older, serverKey)
+	defer KeyStore_deinit(&without)
+	testing.expectf(t, without.writable, "expected a writable store, got %q", without.loadError)
+	testing.expect(
+		t,
+		without.sync.historyID == {} &&
+		without.sync.directCursor == 0 &&
+		without.sync.signedInSeconds == 0 &&
+		len(without.sync.seen) == 0,
+		"expected nothing of a sync",
+	)
+
+	// What cannot be is not written over.
+	for change in ([][2]string {
+			{`"direct_cursor": 40180`, `"direct_cursor": -1`},
+			{`"signed_in_seconds": 90210`, `"signed_in_seconds": -1`},
+			{`"change_id": 7`, `"change_id": 0`},
+			{`"seconds": 90100`, `"seconds": -5`},
+			{`"cursor": 40210`, `"cursor": -1`},
+			{`"mark": 40198`, `"mark": 40211`},
+			{`"mark": 40198`, `"mark": -1`},
+			{`"history_id": "`, `"history_id": "0`},
+		}) {
+		changed, isThere := strings.replace(text, change[0], change[1], 1, context.temp_allocator)
+		testing.expectf(t, isThere, "expected %s in the file", change[0])
+		refused := keyStoreParse(transmute([]u8)changed, serverKey)
+		testing.expectf(t, !refused.writable, "expected %s refused", change[1])
+		KeyStore_deinit(&refused)
+	}
+}
+
+// A format 8 file (protocol 54) keeps its cursors, its marks and what the sync knows, so nothing is
+// read a second time: every message up to there was judged as it would be now, because until then
+// only the account key wrote in encrypted rooms. Its chains are the account key's.
+@(test)
+testKeyStoreFormat8FileKeepsItsSync :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	_, serverKey, _ := common.generateIdentityKeyPair()
+	store := KeyStore {
+		loaded          = true,
+		serverPublicKey = serverKey,
+		writable        = true,
+	}
+	defer KeyStore_deinit(&store)
+	file := KeyStoreCacheFile {
+		kind         = .Room,
+		id           = 5,
+		fileID       = 0x55,
+		lastSequence = 812,
+		cursor       = 40210,
+		mark         = 40198,
+	}
+	KeyStore_setCacheFile(&store, file)
+	store.sync.historyID = 0x77
+	store.sync.directCursor = 40180
+	store.sync.signedInSeconds = 90210
+	seen := KeyStoreSeen{kind = .Room, id = 5, changeID = 40215, atSeconds = 86_400}
+	append(&store.sync.seen, seen)
+	chain := KeyStoreRoomChain {
+		roomID       = 5,
+		epoch        = 3,
+		senderUserID = 2,
+		chainID      = 0x66,
+		startIndex   = 4,
+		chainKey     = 0x99,
+	}
+	KeyStore_addRoomChain(&store, chain)
+	data, encoded := keyStoreEncode(store)
+	testing.expect(t, encoded, "expected the store to encode")
+	defer delete(data)
+	testing.expect(t, !strings.contains(string(data), "device_key"), "expected nothing of format 9")
+	text, wasThere := strings.replace(
+		string(data),
+		`"format": 9`,
+		`"format": 8`,
+		1,
+		context.temp_allocator,
+	)
+	testing.expect(t, wasThere, "expected the format in the file")
+
+	parsed := keyStoreParse(transmute([]u8)text, serverKey)
+	defer KeyStore_deinit(&parsed)
+	testing.expectf(t, parsed.writable, "expected a writable store, got %q", parsed.loadError)
+	testing.expectf(
+		t,
+		len(parsed.cacheFiles) == 1 && parsed.cacheFiles[0] == file,
+		"expected the cursor and the mark, got %v",
+		parsed.cacheFiles,
+	)
+	testing.expect(
+		t,
+		parsed.sync.historyID == store.sync.historyID &&
+		parsed.sync.directCursor == 40180 &&
+		parsed.sync.signedInSeconds == 90210 &&
+		len(parsed.sync.seen) == 1 &&
+		parsed.sync.seen[0] == seen,
+		"expected the sync as it was",
+	)
+	testing.expectf(
+		t,
+		len(parsed.roomChains) == 1 && parsed.roomChains[0] == chain,
+		"expected the account key's chain, got %v",
+		parsed.roomChains,
+	)
+	again, againEncoded := keyStoreEncode(parsed)
+	defer delete(again)
+	testing.expect(t, againEncoded && string(again) == string(data), "expected format 9 written")
 }

@@ -147,6 +147,8 @@ State :: struct {
 	// init and the headless harness set the directory.
 	messageCacheDir:                string,
 	messageCache:                   ClientMessageCache,
+	// How far each server's conversations are fetched into the cache (message_sync_state.odin).
+	messageSyncs:                   [dynamic]^ServerMessageSync,
 	// The Verify encryption… dialog (e2ee_view_model.odin).
 	verifyDialog:                   VerifyDialogState,
 	// Settings → Keys (#84, key_backup_state.odin): the export and import forms, their
@@ -176,6 +178,9 @@ State :: struct {
 	roomLogs:                       [dynamic]ServerRoomLogs,
 	roomLogPendingCreates:          [dynamic]RoomLogPendingCreate,
 	roomLogPendingActions:          [dynamic]RoomLogPendingAction,
+	roomLogSentChange:              RoomLogSentChange,
+	// Protocol 55: chains and voice keys that are being sealed on threads (key_sealing.odin).
+	keySeals:                       [dynamic]^KeySealJob,
 	recordRoomLogNotes:             bool,
 	roomLogNotes:                   [dynamic]RoomLogNote,
 	roomLogChanged:                 RoomLogChangedProc,
@@ -398,6 +403,7 @@ State_deinit :: proc(state: ^State) {
 	State_e2eeDeinit(state)
 	State_roomLogDeinit(state)
 	State_roomChainsDeinit(state)
+	State_keySealsDeinit(state)
 	State_sentMessagesDeinit(state)
 	State_directEditsDeinit(state)
 	delete(state.directNotes)

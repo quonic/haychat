@@ -30,13 +30,13 @@ HEADLESS_EDIT_FAILURE_NAMES := [MessageEditFailure]string {
 	.Empty       = "empty",
 	.Replayed    = "replayed",
 	.NotMember   = "not_member",
+	.NotInLog    = "not_in_log",
 	.BadIndex    = "bad_index",
 	.LogFailed   = "log_failed",
 }
 
 // What is said of the device that signed the shown version of a message, when it is anything
-// (messageRowDevice): "removed" (the row is marked), "removed_later" or "account_key_removed" (its
-// menu says it).
+// (messageRowDevice): "removed" (the row is marked) or "account_key_removed" (its menu says it).
 headlessMessageDevice :: proc(original: MessageDeviceView, view: MessageEditView) -> string {
 	return headlessDeviceName(messageRowDevice(original, view))
 }
@@ -45,8 +45,6 @@ headlessDeviceName :: proc(device: MessageDeviceView) -> string {
 	#partial switch device.state {
 	case .Removed:
 		return "removed"
-	case .RemovedLater:
-		return "removed_later"
 	case .AccountKeyRemoved:
 		return "account_key_removed"
 	}

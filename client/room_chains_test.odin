@@ -54,13 +54,40 @@ roomChainTestBridge :: proc(transport: ^ClientServerTransport, request: RoomChai
 	return true
 }
 
+// The entries that were sent to the server's member log, oldest first (owned), and how often the
+// log was fetched. Guarded by roomLogSendBridgeTestMutex.
+roomChainTestAppended: [dynamic][]u8
+roomChainTestLogFetches: int
+
 @(private = "file")
 roomChainTestLogBridge :: proc(transport: ^ClientServerTransport, request: RoomLogRequest) -> bool {
-	return transport.serverID == ROOM_CHAIN_TEST_SERVER
+	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
+		return false
+	}
+	switch request.kind {
+	case .Append:
+		append(&roomChainTestAppended, slice.clone(request.entry))
+	case .Fetch:
+		roomChainTestLogFetches += 1
+	}
+	return true
+}
+
+// The device lists that were uploaded, oldest first. Guarded by e2eeSendBridgeTestMutex.
+roomChainTestUploads: [dynamic]common.DeviceListName
+
+@(private = "file")
+roomChainTestUploadBridge :: proc(transport: ^ClientServerTransport, lists: [][]u8) -> bool {
+	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
+		return false
+	}
+	for list in lists {
+		append(&roomChainTestUploads, testListName(list))
+	}
+	return true
 }
 
 // The accounts whose bundles were fetched, in order. Guarded by e2eeSendBridgeTestMutex.
-@(private = "file")
 roomChainTestFetched: [dynamic]int
 
 @(private = "file")
@@ -98,21 +125,31 @@ roomChainTestBegin :: proc(t: ^testing.T) {
 	e2eeFetchBridge = roomChainTestFetchBridge
 	e2eeFetchDigestsBridge = testDigestsBridgeTakesAll
 	e2eeFetchListsBridge = testListsBridgeTakesAll
+	e2eeStoreListsBridge = roomChainTestUploadBridge
 	e2eePublishBridge = roomChainTestPublishBridge
 }
 
-@(private = "file")
 roomChainTestClear :: proc() {
 	for sent in roomChainTestSent {
 		delete(sent.request.bytes)
 	}
 	clear(&roomChainTestSent)
+	for entry in roomChainTestAppended {
+		delete(entry)
+	}
+	clear(&roomChainTestAppended)
+	roomChainTestLogFetches = 0
+	clear(&roomChainTestUploads)
 }
 
 roomChainTestEnd :: proc() {
 	roomChainTestClear()
 	delete(roomChainTestSent)
 	roomChainTestSent = nil
+	delete(roomChainTestAppended)
+	roomChainTestAppended = nil
+	delete(roomChainTestUploads)
+	roomChainTestUploads = nil
 	delete(roomChainTestFetched)
 	roomChainTestFetched = nil
 	roomChainSendBridge = ClientServerTransport_sendRoomChainRequest
@@ -120,6 +157,7 @@ roomChainTestEnd :: proc() {
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eeFetchListsBridge = ClientServerTransport_fetchDeviceLists
+	e2eeStoreListsBridge = ClientServerTransport_storeDeviceLists
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 }
 
@@ -185,6 +223,37 @@ roomChainTestPin :: proc(state: ^State, bundles: ..common.UserKeyBundle) {
 	roomChainTestApply(state, &event)
 }
 
+// The bundle that state's computer publishes when it knows lists.
+roomChainTestDeviceBundle :: proc(
+	state: ^State,
+	serverKey: common.IdentityPublicKeyBytes,
+	userID: int,
+	lists: ..[]u8,
+) -> common.UserKeyBundle {
+	bundle, ok := Config_deviceKeyBundle(state.config, serverKey, testListNames(..lists))
+	account, accountOK := common.identityPublicKeyFromHex(state.config.public_key)
+	assert(ok && accountOK, "expected the computer's bundle")
+	return common.UserKeyBundle_fromDeviceKeyBundle(bundle, account, userID)
+}
+
+// ServerUserKeys: all that the server has of one account with several devices.
+roomChainTestAnswer :: proc(
+	state: ^State,
+	userID: int,
+	bundles: []common.UserKeyBundle,
+	lists: ..[]u8,
+) {
+	event := ClientTransportRuntimeEvent {
+		kind     = .UserKeysReceived,
+		serverID = ROOM_CHAIN_TEST_SERVER,
+	}
+	append(&event.userKeys, ..bundles)
+	for list in lists {
+		append(&event.userDeviceLists, common.UserDeviceList{userID, slice.clone(list)})
+	}
+	roomChainTestApply(state, &event)
+}
+
 @(private = "file")
 roomChainTestName :: proc(userID: int) -> string {
 	switch userID {
@@ -201,6 +270,7 @@ roomChainTestListRoom :: proc(
 	logVersion: int,
 	history := common.RoomHistoryVisibility.FromJoin,
 	roomIDs := []int{ROOM_CHAIN_TEST_ROOM},
+	lastChangeID := 0,
 ) {
 	event := ClientTransportRuntimeEvent {
 		kind     = .RoomListReceived,
@@ -219,6 +289,7 @@ roomChainTestListRoom :: proc(
 				encrypted = true,
 				logVersion = logVersion,
 				myPermissions = common.ROOM_PERMISSIONS_DEFAULT,
+				lastChangeId = lastChangeID,
 			},
 		)
 	}
@@ -244,6 +315,71 @@ roomChainTestDeliverLog :: proc(
 		append(&event.logEntries, copied)
 	}
 	roomChainTestApply(state, &event)
+}
+
+// The next entry of the log that state has verified, by the server, with the list that it names.
+// The bytes are in the temp allocator.
+roomChainTestServerEntry :: proc(
+	state: ^State,
+	action: common.RoomLogAction,
+	account: TestDeviceAccount,
+	list: []u8 = nil,
+) -> []u8 {
+	verified := State_roomLogVerified(state, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	entry: common.RoomLogDeviceEntry
+	entry.base = {
+		roomID            = ROOM_CHAIN_TEST_ROOM,
+		version           = verified.version + 1,
+		prevHash          = verified.headHash,
+		action            = action,
+		targetUserID      = account.userID,
+		targetIdentityKey = TestDeviceAccount_key(account),
+		createdAt         = 1_731_600_000 + u64(verified.version),
+	}
+	if len(list) > 0 {
+		entry.targetList = common.hashDeviceList(list)
+	}
+	return roomChainTestEncode(entry)
+}
+
+roomChainTestEncode :: proc(entry: common.RoomLogDeviceEntry) -> []u8 {
+	buffer: [common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES]u8
+	n, err := common.encodeRoomLogDeviceEntry(entry, buffer[:])
+	assert(err == .None, fmt.tprintf("expected the log entry to encode, got %v", err))
+	return slice.clone(buffer[:n], context.temp_allocator)
+}
+
+// Delivers one entry at the head of the log that every one of states has verified, with the list
+// that it names (or none).
+roomChainTestAppend :: proc(entry, list: []u8, states: ..^State) {
+	for state in states {
+		verified := State_roomLogVerified(state, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+		version := verified.version
+		event := ClientTransportRuntimeEvent {
+			kind            = .RoomLogReceived,
+			serverID        = ROOM_CHAIN_TEST_SERVER,
+			roomID          = ROOM_CHAIN_TEST_ROOM,
+			logAfterVersion = version,
+			logHeadVersion  = version + 1,
+		}
+		append(&event.logEntries, slice.clone(entry))
+		if len(list) > 0 {
+			append(&event.logLists, slice.clone(list))
+		}
+		roomChainTestApply(state, &event)
+		epoch := State_roomLogEpoch(state, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+		assert(epoch == version + 1, fmt.tprintf("expected version %d, got %d", version + 1, epoch))
+	}
+}
+
+// The server writes that account's devices are those of list.
+roomChainTestSetDevices :: proc(account: TestDeviceAccount, list: []u8, states: ..^State) {
+	SET_DEVICES :: common.RoomLogAction.SetDevices
+	roomChainTestAppend(
+		roomChainTestServerEntry(states[0], SET_DEVICES, account, list),
+		list,
+		..states,
+	)
 }
 
 // A member log signed by alice: Create (alice joins and manages), then Add for each of adds.
@@ -346,6 +482,7 @@ roomChainTestDeliverEnvelope :: proc(state: ^State, sent: RoomChainTestSent, id:
 	envelope, wrap, wrapPosition, wrapPath := testEnvelopeSplitFor(
 		sent.request.bytes,
 		State_selfUserID(state, ROOM_CHAIN_TEST_SERVER),
+		Config_encryptionKeyID(state.config),
 	)
 	append(
 		&event.roomKeyEnvelopes,
@@ -355,6 +492,9 @@ roomChainTestDeliverEnvelope :: proc(state: ^State, sent: RoomChainTestSent, id:
 			epoch = sent.request.epoch,
 			senderId = sent.request.senderUserID > 0 ? sent.request.senderUserID : sent.userID,
 			chainId = sent.request.chainID,
+			logHash = sent.request.logHash,
+			deviceKey = sent.request.deviceKey,
+			signer = sent.request.signer,
 			envelope = envelope,
 			wrap = wrap,
 			wrapPosition = wrapPosition,
@@ -1327,6 +1467,7 @@ testRoomChainsMissingKeyIsFetchedThenRequestedAndAnsweredForMembersOnly :: proc(
 		roomID         = ROOM_CHAIN_TEST_ROOM,
 		roomKeyEpoch   = 2,
 		roomKeyChainID = distribution.request.chainID,
+		roomKeyDevice  = roomChainTestDevice(alice, ROOM_CHAIN_TEST_BOB),
 		peerUserID     = ROOM_CHAIN_TEST_BOB,
 		senderID       = ROOM_CHAIN_TEST_ALICE,
 	}
@@ -1358,6 +1499,7 @@ testRoomChainsMissingKeyIsFetchedThenRequestedAndAnsweredForMembersOnly :: proc(
 		roomID         = ROOM_CHAIN_TEST_ROOM,
 		roomKeyEpoch   = 2,
 		roomKeyChainID = distribution.request.chainID,
+		roomKeyDevice  = roomChainTestDevice(alice, ROOM_CHAIN_TEST_CAROL),
 		peerUserID     = ROOM_CHAIN_TEST_CAROL,
 		senderID       = ROOM_CHAIN_TEST_ALICE,
 	}
@@ -1812,6 +1954,109 @@ testRoomChainsAnswerARequestOnceTheRequestersKeyLoads :: proc(t: ^testing.T) {
 	)
 }
 
+// Who waits for a key asks as soon as its holder comes online, once (State_roomChainsPeerOnline).
+// The holder's client has then just signed in and has no verified log yet: it answers when it has.
+@(test)
+testRoomChainsAnswerARequestOnceTheLogIsVerified :: proc(t: ^testing.T) {
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	roomChainTestSend(alice, "asked for early")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+	message := roomChainTestLast(.SealedMessage)
+
+	// alice's next start, before the room list and the log.
+	again := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_ALICE)
+	defer State_deinit(&again)
+	again.recordRoomChainNotes = true
+	Config_deinit(&again.config)
+	again.config = Config_clone(alice.config)
+	e2ee, _ := State_e2eeEnsureStore(&again, ROOM_CHAIN_TEST_SERVER)
+	for chain in alice.e2ee[0].store.roomChains {
+		KeyStore_addRoomChain(&e2ee.store, chain)
+	}
+	carol := roomChainTestState(pair.serverKey, ROOM_CHAIN_TEST_CAROL)
+	defer State_deinit(&carol)
+	roomChainTestPin(
+		&again,
+		roomChainTestBundle(bob, ROOM_CHAIN_TEST_BOB),
+		roomChainTestBundle(&carol, ROOM_CHAIN_TEST_CAROL),
+	)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	chainID := distribution.request.chainID
+	for requesterID in ([]int{ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL, ROOM_CHAIN_TEST_BOB}) {
+		roomChainTestAsk(&again, ROOM_CHAIN_TEST_ALICE, requesterID, chainID)
+	}
+	roomChainTestListRoom(&again, 2)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == before &&
+		roomChainTestLastNote(&again, .Answered) == nil,
+		"expected no answer and no refusal without the log",
+	)
+
+	// With the log bob gets the key, once, and carol, who is no member, nothing.
+	roomChainTestDeliverLog(&again, 0, 2, ..pair.log)
+	answers := roomChainTestOfKind(.KeyEnvelope)[before:]
+	assert(len(answers) == 1, fmt.tprintf("expected one answer, got %d", len(answers)))
+	refused := roomChainTestLastNote(&again, .Answered)
+	assert(
+		refused.outcome == .Refused && refused.peerID == ROOM_CHAIN_TEST_CAROL,
+		"expected carol refused",
+	)
+	roomChainTestDeliverEnvelope(bob, answers[0], 2)
+	roomChainTestDeliverMessage(bob, message, 300)
+	assert(
+		roomChainTestEntry(bob, 300).content == "asked for early",
+		"expected bob's message to open with the answer",
+	)
+}
+
+// A member log that did not verify says nothing of who may have a key: a request is refused at
+// once. It does not wait for the requester's key either, which would be fetched for it.
+@(test)
+testRoomChainsRefuseARequestWithAFailedLog :: proc(t: ^testing.T) {
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	alice.recordRoomChainNotes = true
+	bobBundle := roomChainTestBundle(bob, ROOM_CHAIN_TEST_BOB)
+	roomChainTestSend(alice, "asked for in vain")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+	broken := slice.clone(pair.log[1], context.temp_allocator)
+	broken[len(broken) - 1] ~= 1
+	roomChainTestDeliverLog(alice, 2, 3, broken)
+	log := State_findRoomLog(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	assert(log.status == .Failed, "expected the log refused")
+
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	unknown := distribution.request.chainID
+	unknown[0] ~= 1
+	for chainID, index in ([]common.ChainID{distribution.request.chainID, unknown}) {
+		roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, chainID)
+		note := roomChainTestLastNote(alice, .Answered)
+		assert(
+			note != nil && note.ref.chainID == chainID && note.outcome == .Refused,
+			fmt.tprintf("expected request %d refused, got %v", index, note),
+		)
+	}
+	roomChainTestForgetKEMKeys(alice, bobBundle)
+	fetched := len(roomChainTestFetched)
+	chainID := distribution.request.chainID
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, chainID)
+	assert(len(roomChainTestFetched) == fetched, "expected bob's key not fetched")
+	roomChainTestPin(alice, bobBundle)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == before,
+		"expected no answer without a verified log",
+	)
+}
+
 // #285, acceptance for rooms: the distribution of the chain is refused (the server's database is
 // away), nothing else happens, and the messages go out once, in order, after a retry succeeds.
 // The same chain is distributed again: nothing was sealed on it, so its indexes start at 0.
@@ -2167,7 +2412,7 @@ testKeyStoreKeepsRoomChains :: proc(t: ^testing.T) {
 	data, ok := keyStoreEncode(store)
 	assert(ok, "expected the store to encode")
 	defer delete(data)
-	assert(strings.contains(string(data), `"format": 7`), "expected format 7")
+	assert(strings.contains(string(data), `"format": 9`), "expected format 9")
 	parsed := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&parsed)
 	got, found := KeyStore_roomChain(&parsed, 5, 3, 2, chain.chainID)
@@ -2262,7 +2507,7 @@ testKeyStoreKeepsCacheFiles :: proc(t: ^testing.T) {
 	}
 	older, _ := strings.replace(
 		string(data),
-		`"format": 7`,
+		`"format": 8`,
 		`"format": 5`,
 		1,
 		context.temp_allocator,
@@ -2420,6 +2665,7 @@ roomChainTestForge :: proc(
 	privateKey, _ := common.identityPrivateKeyFromHex(signer.config.private_key)
 	bundle := roomChainTestBundle(recipient, recipientID)
 	recipientKEM, _ := Config_kemEncapsulationKey(recipient.config)
+	binding := roomChainTestBinding(signer, epoch, senderID)
 	buffer: [common.SEALED_ENVELOPE_V1_MAX_BYTES]u8
 	n, err := common.sealRoomKeyForward(
 		common.RoomKeyForwardAADFields {
@@ -2430,11 +2676,11 @@ roomChainTestForge :: proc(
 			chainID = chainID,
 			forwarderUserID = forwarderID,
 			recipientUserID = recipientID,
+			binding = binding,
 		},
 		startIndex,
 		chainKey,
-		bundle.encryptionPublicKey,
-		recipientKEM,
+		{{recipientID, bundle.encryptionPublicKey, recipientKEM}},
 		privateKey,
 		buffer[:],
 	)
@@ -2448,10 +2694,32 @@ roomChainTestForge :: proc(
 			epoch = epoch,
 			senderUserID = senderID,
 			chainID = chainID,
+			logHash = binding.logHash,
+			deviceKey = binding.chainDeviceKey,
 			bytes = bytes,
 		},
 		userID = forwarderID,
 	}
+}
+
+// What an envelope of senderID's chain in epoch names when its device is the account key, as state
+// sees the log.
+@(private = "file")
+roomChainTestBinding :: proc(state: ^State, epoch, senderID: int) -> common.RoomKeyBinding {
+	logHash, _ := State_roomLogHashAt(
+		state,
+		ROOM_CHAIN_TEST_SERVER,
+		ROOM_CHAIN_TEST_ROOM,
+		epoch,
+	)
+	return {logHash, roomChainTestDevice(state, senderID)}
+}
+
+// The account key of userID as the device it is, as far as state knows it (zeros otherwise).
+@(private = "file")
+roomChainTestDevice :: proc(state: ^State, userID: int) -> common.DevicePublicKeyBytes {
+	known, _ := State_accountDevices(state, ROOM_CHAIN_TEST_SERVER, userID).?
+	return common.DevicePublicKeyBytes(known.accountKey)
 }
 
 // The same forward as clients sealed it before protocol 49 (version 1 or 2), by alice of bob's
@@ -2522,12 +2790,17 @@ roomChainTestAsk :: proc(
 	chainID: common.ChainID,
 	epoch := 2,
 ) {
+	device := roomChainTestDevice(state, requesterID)
+	if device == {} {
+		device[0] = 1 // Somebody whom state does not know
+	}
 	asked := ClientTransportRuntimeEvent {
 		kind           = .RoomKeyRequested,
 		serverID       = ROOM_CHAIN_TEST_SERVER,
 		roomID         = ROOM_CHAIN_TEST_ROOM,
 		roomKeyEpoch   = epoch,
 		roomKeyChainID = chainID,
+		roomKeyDevice  = device,
 		peerUserID     = requesterID,
 		senderID       = senderID,
 	}

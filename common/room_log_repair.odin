@@ -116,7 +116,8 @@ DatabaseRoomLogRepairOutcome :: enum u8 {
 // statuses (owned) as ServerAdminRoomLogStatus carries them. A Truncate that applied reports
 // the status before it (status), the members and managers after it (ascending, owned), the
 // members it added and removed (owned), every account that was a member or manager before
-// it (owned), and how many rows of each kind it deleted.
+// it (owned), and how many rows of each kind it deleted. Protocol 55: update (owned) is what the
+// server added to the shorter log, the SetDevices for whatever it lacks.
 DatabaseRoomLogRepairResult :: struct {
 	outcome:          DatabaseRoomLogRepairOutcome,
 	statuses:         [dynamic]RoomLogStatus,
@@ -132,6 +133,7 @@ DatabaseRoomLogRepairResult :: struct {
 	deletedEnvelopes: int,
 	deletedMessages:  int,
 	deletedEdits:     int,
+	update:           RoomLogUpdate,
 }
 
 DatabaseRoomLogRepairResult_deinit :: proc(result: ^DatabaseRoomLogRepairResult) {
@@ -141,5 +143,6 @@ DatabaseRoomLogRepairResult_deinit :: proc(result: ^DatabaseRoomLogRepairResult)
 	delete(result.addedUserIDs)
 	delete(result.removedUserIDs)
 	delete(result.formerUserIDs)
+	RoomLogUpdate_deinit(&result.update)
 	result^ = {}
 }

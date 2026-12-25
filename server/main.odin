@@ -70,6 +70,9 @@ PendingDBRequestType :: enum {
 	// loaded at start and at each resync, and those that changed in the database, read again
 	// (no peer).
 	LoadKnownAccounts,
+	// Protocol 55 (#86, router_devices.odin): devices in the member logs, at a start and after a
+	// lost database connection.
+	RepairDevices,
 	AccountChanges,
 	Register,
 	InviteAction,
@@ -296,6 +299,10 @@ RouterPeerSession :: struct {
 	// Protocol 54: the older encryption keys that the device says it still has (ClientHeldKeys).
 	heldKeys:                  [common.HELD_KEYS_MAX]common.EncryptionKeyID,
 	heldKeyCount:              int,
+	// Protocol 55: the name of the encryption key that the device published in this session (zero
+	// until the database has it), and its upload in parts.
+	encryptionKeyID:           common.EncryptionKeyID,
+	upload:                    EnvelopeUpload,
 }
 
 @(private)
@@ -352,6 +359,7 @@ RouterPeerSession_init :: proc() -> RouterPeerSession {
 }
 
 RouterPeerSession_deinit :: proc(session: ^RouterPeerSession) {
+	EnvelopeUpload_deinit(&session.upload)
 	delete(session.clientNickname)
 	common.deviceListsDelete(&session.deviceLists)
 	common.TransportState_deinit(&session.transport)
@@ -382,12 +390,14 @@ MainRouterState :: struct {
 	// peerID -> the room that session is in.
 	voiceRooms:               map[int]VoiceRoomState,
 	peerVoiceRoom:            map[u32]int,
-	// roomID -> the newest member log version the router has seen applied (ServerRoomLog
+	// When voice key wraps were last dropped to stay below VOICE_KEY_WRAPS_MAX_BYTES.
+	voiceWrapsDroppedAt:      time.Tick,
+	// roomID -> the newest member log head the router has seen applied (ServerRoomLog
 	// fan-out), kept whether or not the room has a voice session. A room's first voice join
-	// seeds its log version from the larger of this and the join check's, so an append that
+	// seeds its log head from the newer of this and the join check's, so an append that
 	// lands while that check is in the database is not lost (#77). Removed when a room is
 	// deleted.
-	roomLogVersions:          map[int]int,
+	roomLogHeads:             map[int]common.RoomLogHead,
 	// Voice datagrams that reached the router. The network thread's relay consumes channel 2,
 	// so this stays 0 unless something routes voice here by mistake.
 	unexpectedVoiceDatagrams: u64,
@@ -409,6 +419,9 @@ MainRouterState :: struct {
 	// #276: the database worker has no connection and refuses every request
 	// (router_database_connection.odin).
 	databaseDisconnected:     bool,
+	// Protocol 55 (#86): since when, until the router has read again which devices accounts have
+	// (MainRouterState_repairDevices). Zero otherwise.
+	databaseLostAt:           time.Tick,
 	// The log's lines about sign-ins that met an error which passes by itself (#328).
 	passingSignInErrors:      LogRepeats,
 	// Protocol 26 (router_attachments.odin): uploads, downloads and storage steps.
@@ -436,7 +449,7 @@ MainRouterState_init :: proc(pm: ^ProcessManager) -> MainRouterState {
 		nextRequestID           = 1,
 		voiceRooms              = make(map[int]VoiceRoomState),
 		peerVoiceRoom           = make(map[u32]int),
-		roomLogVersions         = make(map[int]int),
+		roomLogHeads            = make(map[int]common.RoomLogHead),
 		restrictedUserIDs       = make(map[int]bool),
 		knownAccounts           = make(map[int]common.DatabaseAccountState),
 		knownRoles              = make(map[int]common.RoleSummary),
@@ -478,7 +491,7 @@ MainRouterState_deinit :: proc(state: ^MainRouterState) {
 	delete(state.peerSessions)
 	delete(state.pendingDatabaseRequests)
 	delete(state.unknownOutcomes)
-	delete(state.roomLogVersions)
+	delete(state.roomLogHeads)
 	delete(state.restrictedUserIDs)
 	MainRouterState_clearKnownAccounts(state)
 	delete(state.knownAccounts)
@@ -586,8 +599,9 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// #166) the identity statement, which may have created an account or declined a request
 		// that others must hear of, (protocol 47, #113) an action on an account: a kick or a ban
 		// that the moderation log lists must also end the account's sessions, (protocol 48, #267)
-		// a message report, whose handlers must hear of it, and (protocol 50, #86) a device
-		// list, which must end the sessions of a removed device. Each carries the
+		// a message report, whose handlers must hear of it, (protocol 50, #86) a device
+		// list, which must end the sessions of a removed device, and (protocol 55) an entry of a
+		// member log, which members may be waiting for. Each carries the
 		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
@@ -595,6 +609,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .LoadVideoSettings &&
 		   request.requestType != .RestrictedChanges &&
 		   request.requestType != .LoadKnownAccounts &&
+		   request.requestType != .RepairDevices &&
 		   request.requestType != .AccountChanges &&
 		   request.requestType != .Register &&
 		   request.requestType != .ResolveUserIdentity &&
@@ -606,6 +621,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .AdminUserAction &&
 		   request.requestType != .MessageReport &&
 		   request.requestType != .RoomLogRepair &&
+		   request.requestType != .AppendRoomLog &&
 		   request.requestType != .Devices {
 			append(&requestIDs, requestID)
 		}
@@ -1129,7 +1145,6 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .PublishEncryptionKey,
 		     .FetchUserKeys,
 		     .FetchUserKeyDigests,
-		     .AppendRoomLog,
 		     .FetchRoomLog,
 		     .StoreRoomKeyEnvelope,
 		     .FetchRoomKeys,
@@ -1161,7 +1176,11 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 				)
 			}
 		case .VisibleRecipients, .InviteListUpdate:
-		case .LoadRestrictedUsers, .RestrictedChanges, .LoadKnownAccounts, .AccountChanges:
+		case .LoadRestrictedUsers,
+		     .RestrictedChanges,
+		     .LoadKnownAccounts,
+		     .AccountChanges,
+		     .RepairDevices:
 			// A server that shuts down has nobody left to announce a change to.
 			if !pm.shouldShutdown {
 				MainRouterState_databaseChangesFailed(state, request, message)
@@ -1174,6 +1193,7 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		case .MessageChange,
 		     .RegistrationMode,
 		     .RoomLogRepair,
+		     .AppendRoomLog,
 		     .AdminUserAction,
 		     .MessageReport,
 		     .Devices:
@@ -2051,6 +2071,8 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientRejectRoomKeyEnvelope(pm, state, peerID, packet.payload)
 	case .ClientVoiceKey:
 		MainRouterState_handleClientVoiceKey(pm, state, peerID, packet.payload)
+	case .ClientEnvelopeWraps:
+		MainRouterState_handleClientEnvelopeWraps(pm, state, peerID, packet.payload)
 	case .ClientRequestVoiceKey:
 		MainRouterState_handleClientRequestVoiceKey(pm, state, peerID, packet.payload)
 	case .ClientAdminSetRegistrationMode:
@@ -2522,6 +2544,10 @@ MainRouterState_handleDatabaseResult :: proc(
 				posted.signer,
 				common.ROOM_MESSAGE_SIGNATURE_INVALID_MESSAGE,
 			)
+		case posted.chain == .UnknownDevice:
+			refusal = common.ROOM_DEVICE_UNKNOWN_MESSAGE
+		case posted.chain == .OtherDevice:
+			refusal = common.SEALED_ROOM_MESSAGE_INVALID_MESSAGE
 		case posted.duplicate:
 			refusal = common.ROOM_MESSAGE_DUPLICATE_MESSAGE
 		case posted.notStored:
@@ -2814,7 +2840,7 @@ MainRouterState_handleDatabaseResult :: proc(
 		}
 		// Voice first, so a client leaves the room's voice session before it drops the room.
 		MainRouterState_voiceEvictRoom(pm, state, request.roomID, VOICE_LEFT_ROOM_DELETED)
-		delete_key(&state.roomLogVersions, request.roomID)
+		delete_key(&state.roomLogHeads, request.roomID)
 		deletePayload := common.ServerRoomMutationPayload {
 			roomId  = request.roomID,
 			changed = true,
@@ -2897,6 +2923,8 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleRestrictedChangesResult(pm, state, request, response)
 	case .LoadKnownAccounts:
 		MainRouterState_handleKnownAccountsResult(pm, state, request, response)
+	case .RepairDevices:
+		MainRouterState_handleRepairDevicesResult(pm, state, request, response)
 	case .AccountChanges:
 		MainRouterState_handleAccountChangesResult(pm, state, request, response)
 	case .Register:
@@ -3117,6 +3145,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 	// Protocol 25 (D17): which accounts are restricted, before presence goes out.
 	MainRouterState_loadRestrictedUsers(pm, &routerState)
 	MainRouterState_loadKnownAccounts(pm, &routerState)
+	MainRouterState_repairDevices(pm, &routerState)
 	// Protocol 36 (V20): the stored video settings, before any sign-in is answered (the
 	// database worker answers in order).
 	MainRouterState_videoLoadSettings(pm, &routerState)
@@ -3176,6 +3205,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 			lastRegistrationSweep = time.tick_now()
 			MainRouterState_expireRegisteringSessions(pm, &routerState, lastRegistrationSweep)
 			MainRouterState_expireBringingLists(pm, &routerState, lastRegistrationSweep)
+			MainRouterState_expireEnvelopeUploads(&routerState, lastRegistrationSweep)
 			// #105, #258: forget addresses whose buckets are full again.
 			MainRouterState_pruneRegistrationAddresses(
 				&routerState,

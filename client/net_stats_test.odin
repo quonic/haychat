@@ -24,7 +24,7 @@ testClientDatagramsPassAShutThrottle :: proc(t: ^testing.T) {
 	defer ClientServerTransport_releaseENetSession(&transport)
 	transport.enetHost = ENet.host_create(nil, 1, STARTUP_AUTH_CHANNEL_COUNT, 0, 0)
 	assert(transport.enetHost != nil, "expected a client ENet host")
-	transport.enetDrops = new(ClientENetDrops)
+	transport.enetPackets = new(ClientENetPackets)
 	target := serverHost.address
 	transport.enetPeer = ENet.host_connect(
 		transport.enetHost,

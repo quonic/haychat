@@ -135,6 +135,7 @@ testUserEncryptionKeyStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	// The identical bundle again changes nothing.
 	again := databaseKeysTestPublish(conn, first)
 	assert(!again.stored, fmt.tprintf("expected an identical bundle to be a no-op, got %v", again))
+	assert(again.bundle == first.bundle, "expected the bundle for the session that published it")
 	// A different bundle replaces it.
 	second := databaseKeysTestRequest(conn, alice.userId, 0x21, 1_700_000_100)
 	replaced := databaseKeysTestPublish(conn, second)

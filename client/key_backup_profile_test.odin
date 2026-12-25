@@ -1930,6 +1930,140 @@ testKeyBackupKeepsEncryptedConversations :: proc(t: ^testing.T) {
 	}
 }
 
+// How far the messages are fetched (#85 F2) is never the backup's to say: over the same account
+// this computer's own stays, also when the backup was further, and over another account nothing is
+// left. A backup that says something of it all the same is not believed either.
+@(test)
+testKeyBackupBringsNoCursor :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc85_restore_cursor")
+	defer configTestRemovePathIfExists(root)
+	defer free_all(context.temp_allocator)
+	fill :: proc(store: ^KeyStore, cursor: int, history: u8) {
+		KeyStore_setCacheFile(
+			store,
+			{
+				kind = .Direct,
+				id = 2,
+				fileID = MessageCacheFileID(history),
+				lastSequence = 9,
+				cursor = cursor,
+				mark = cursor - 1,
+			},
+		)
+		store.sync.historyID = common.HistoryID(history)
+		store.sync.directCursor = cursor
+		store.sync.signedInSeconds = i64(cursor) * 10
+		append(
+			&store.sync.seen,
+			KeyStoreSeen{kind = .Direct, id = 2, changeID = cursor + 1, atSeconds = 5},
+		)
+	}
+	// Not in the backup in the first place, only which files there are.
+	{
+		store := keyBackupTestStore()
+		defer KeyStore_deinit(&store)
+		fill(&store, 500, 0x11)
+		store.cacheFiles[0].syncAgain = true
+		backup := KeyStore_cloneForBackup(store)
+		defer KeyStore_deinit(&backup)
+		testing.expect(
+			t,
+			slice.equal(
+				backup.cacheFiles[:],
+				[]KeyStoreCacheFile {
+					{
+						kind = .Direct,
+						id = 2,
+						fileID = MessageCacheFileID(0x11),
+						lastSequence = 9,
+					},
+				},
+			),
+			"expected a backup without a cursor or a mark",
+		)
+		testing.expect_value(t, backup.sync.historyID, common.HistoryID{})
+		testing.expect_value(t, backup.sync.directCursor, 0)
+		testing.expect_value(t, backup.sync.signedInSeconds, 0)
+		testing.expect_value(t, len(backup.sync.seen), 0)
+	}
+	for overAnother in ([]bool{false, true}) {
+		for backedUpAt in ([]int{500, 50}) {
+			backedUp, now := keyBackupTestStore(), keyBackupTestStore()
+			defer KeyStore_deinit(&backedUp)
+			defer KeyStore_deinit(&now)
+			fill(&backedUp, backedUpAt, 0x11)
+			fill(&now, 100, 0x22)
+			restored, config := keyBackupTestRestoreOver(
+				root,
+				"cursor",
+				&backedUp,
+				&now,
+				overAnother,
+			)
+			defer KeyStore_deinit(&restored)
+			defer Config_deinit(&config)
+			if overAnother {
+				testing.expect_value(t, restored.sync.historyID, common.HistoryID{})
+				testing.expect_value(t, restored.sync.directCursor, 0)
+				testing.expect_value(t, restored.sync.signedInSeconds, 0)
+				testing.expect_value(t, len(restored.sync.seen), 0)
+				testing.expect_value(t, len(restored.cacheFiles), 0)
+			} else {
+				testing.expect_value(t, restored.sync.historyID, now.sync.historyID)
+				testing.expect_value(t, restored.sync.directCursor, 100)
+				testing.expect_value(t, restored.sync.signedInSeconds, 1000)
+				testing.expect(t, slice.equal(restored.sync.seen[:], now.sync.seen[:]))
+				testing.expect(t, slice.equal(restored.cacheFiles[:], now.cacheFiles[:]))
+			}
+			configTestRemovePathIfExists(keyBackupTestJoin(root, "cursor"))
+			configTestRemovePathIfExists(keyBackupTestJoin(root, "cursor, over Erin"))
+		}
+	}
+
+	// The staged files of a backup that names cursors: only the files count.
+	dir := keyBackupTestJoin(root, "staged")
+	alice := keyBackupTestProfile(dir, "Alice", "home server")
+	defer Config_deinit(&alice)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+	err, _ := keyBackupCollect(&contents, alice, nil, keys)
+	testing.expect_value(t, err, KeyBackupError.None)
+	fill(&contents.stores[0], 500, 0x11)
+	bobDir := keyBackupTestJoin(root, "bob")
+	bob := keyBackupTestProfile(bobDir, "Bob", "home server")
+	defer Config_deinit(&bob)
+	fingerprint := bob.servers[0].pinned_server_fingerprint
+	importID := "0123456789abcdef0123456789abcdef"
+	staged := keyBackupStagedCachePath(bobDir, importID)
+	defer delete(staged)
+	server := keyBackupTestJoin(staged, fingerprint)
+	assert(os.make_directory_all(server) == nil, "expected the staged directory")
+	written := os.write_entire_file(keyBackupTestJoin(server, "d2.hcmsgs"), "Alice")
+	assert(written == nil, "expected a staged file")
+	next, installErr := keyBackupInstall(&contents, bob, bobDir, true, importID)
+	defer Config_deinit(&next)
+	testing.expect_value(t, installErr, KeyBackupError.None)
+	path := keyStorePath(keyBackupTestJoin(bobDir, KEY_STORE_DIR_NAME), fingerprint)
+	restored := keyStoreLoad(path, keyBackupTestServerKey("home server"))
+	defer KeyStore_deinit(&restored)
+	testing.expect_value(t, restored.sync.historyID, common.HistoryID{})
+	testing.expect_value(t, restored.sync.directCursor, 0)
+	testing.expect_value(t, len(restored.sync.seen), 0)
+	expected := KeyStoreCacheFile {
+		kind         = .Direct,
+		id           = 2,
+		fileID       = MessageCacheFileID(0x11),
+		lastSequence = 9,
+	}
+	testing.expectf(
+		t,
+		slice.equal(restored.cacheFiles[:], []KeyStoreCacheFile{expected}),
+		"got %v",
+		restored.cacheFiles,
+	)
+}
+
 // Without messages a backup says nothing of the cache files it does not have.
 @(test)
 testKeyBackupLeavesOutTheCacheFiles :: proc(t: ^testing.T) {

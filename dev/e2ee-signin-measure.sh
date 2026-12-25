@@ -130,9 +130,9 @@ odin build dev/tools/key-seed -o:speed -out:"$seed_bin"
 start_client key "es-key-$run_tag"
 signed_in key >/dev/null
 stop_client key
-server_key=$(grep -oE '"pinned_server_public_key": ?"[0-9a-fA-F]{64}"' \
-	"$work_dir/profile-key/haychat/config.json" | grep -oE '[0-9a-fA-F]{64}') ||
-	fail "the first client pinned no server key"
+server_key=$(grep -ohE '"server_public_key": ?"[0-9a-fA-F]{64}"' \
+	"$work_dir"/profile-key/haychat/keys/*.json | grep -oE '[0-9a-fA-F]{64}') ||
+	fail "the first client wrote no key store"
 
 contact_prefix="es-$run_tag-"
 seeded=0

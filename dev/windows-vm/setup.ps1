@@ -4,8 +4,8 @@
 # - turns on OpenSSH Server with the host's key for Administrator, who controls the VM;
 # - makes a standard user "tester", signed in automatically: tests run in that desktop session,
 #   with the rights a person has, not as an administrator;
-# - turns off updates, telemetry and every upload of files, activates the evaluation licence
-#   once, and then blocks the VM's way to the internet and to the host's other networks;
+# - turns off updates, telemetry and every upload of files, activates the Server's evaluation
+#   licence once, and then blocks the VM's way to the internet and to the host's other networks;
 # - restarts, so that the VM comes up the way every later start does.
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -19,17 +19,40 @@ function Invoke-Optional([string]$What, [scriptblock]$Do) {
 	try { & $Do } catch { Write-Warning "$What failed: $_" }
 }
 
+# Windows 10 and 11 are not activated: they work without, and nobody gave a key.
+$server = (Get-CimInstance Win32_OperatingSystem).ProductType -ne 1
+
+# ── The SSH server's files ────────────────────────────────────────
+# The Server has them. Windows 10 and 11 get them from Windows Update, so this comes before the way
+# there is closed; the system itself stays as it is.
+Set-Policy 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' NoAutoUpdate 1
+for ($try = 1; $true; $try++) {
+	try {
+		$capability = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' |
+			Select-Object -First 1
+		if ($capability.State -ne 'Installed') {
+			Add-WindowsCapability -Online -Name $capability.Name | Out-Null
+		}
+		break
+	} catch {
+		# The network may not be up yet.
+		if ($try -eq 10) { throw }
+		Write-Warning "OpenSSH Server, try ${try}: $_"
+		Start-Sleep 20
+	}
+}
+
 # ── Nothing leaves the VM ─────────────────────────────────────────
 # Before anything is copied in: no updates, telemetry at its lowest setting, and Defender keeps
 # scanning but asks no cloud service and sends no samples of the programs under test.
 $windows = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows'
-Set-Policy "$windows\WindowsUpdate\AU" NoAutoUpdate 1
 Set-Policy "$windows\WindowsUpdate" DoNotConnectToWindowsUpdateInternetLocations 1
 Set-Policy "$windows\WindowsUpdate" DisableWindowsUpdateAccess 1
 Set-Policy "$windows\DataCollection" AllowTelemetry 0
 Set-Policy "$windows\DataCollection" DoNotShowFeedbackNotifications 1
 Set-Policy "$windows\CloudContent" DisableWindowsConsumerFeatures 1
-Set-Policy "$windows\System" EnableSmartScreen 0
+# On Windows 10 and 11 SmartScreen stays as people have it. The firewall below keeps it from asking.
+if ($server) { Set-Policy "$windows\System" EnableSmartScreen 0 }
 Set-Policy "$windows\Windows Error Reporting" Disabled 1
 Set-Policy 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet' SpynetReporting 0
 Set-Policy 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet' SubmitSamplesConsent 2
@@ -46,10 +69,6 @@ foreach ($service in 'wuauserv', 'UsoSvc', 'DiagTrack', 'dmwappushservice') {
 }
 
 # ── SSH ───────────────────────────────────────────────────────────
-$capability = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
-if ($capability.State -ne 'Installed') {
-	Add-WindowsCapability -Online -Name $capability.Name | Out-Null
-}
 # Administrators' keys come from this file, which sshd ignores unless only Administrators and
 # SYSTEM can write it. A native command's failure is no error to PowerShell, so check it.
 $keys = 'C:\ProgramData\ssh\administrators_authorized_keys'
@@ -79,8 +98,12 @@ New-NetFirewallRule -Name 'haychat-vm-link' -DisplayName 'haychat VM: UDP link f
 # ── The desktop user ──────────────────────────────────────────────
 $password = (Get-Content -Path (Join-Path $here 'haychat-tester-password.txt') -Raw).Trim()
 $secure = ConvertTo-SecureString $password -AsPlainText -Force
-New-LocalUser -Name tester -Password $secure -PasswordNeverExpires -AccountNeverExpires `
-	-Description 'haychat test desktop' | Out-Null
+if (Get-LocalUser -Name tester -ErrorAction SilentlyContinue) { # from the answer file
+	Set-LocalUser -Name tester -Password $secure -PasswordNeverExpires $true
+} else {
+	New-LocalUser -Name tester -Password $secure -PasswordNeverExpires -AccountNeverExpires `
+		-Description 'haychat test desktop' | Out-Null
+}
 Add-LocalGroupMember -Group Users -Member tester -ErrorAction SilentlyContinue
 Set-LocalUser -Name Administrator -PasswordNeverExpires $true
 
@@ -102,6 +125,9 @@ New-Item -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Network\NewNetworkWindowO
 foreach ($timeout in 'monitor-timeout-ac', 'standby-timeout-ac', 'hibernate-timeout-ac') {
 	powercfg.exe /change $timeout 0
 }
+# On Windows 10 and 11 shutting down would else keep a part of the system for the next start, and a
+# snapshot is to hold a whole one.
+if (-not $server) { powercfg.exe /hibernate off }
 Get-ScheduledTask -TaskName ServerManager -ErrorAction SilentlyContinue |
 	Disable-ScheduledTask | Out-Null
 Invoke-Optional 'removing the Azure Arc tray icon' {
@@ -132,11 +158,14 @@ foreach ($dir in 'C:\haychat-vm', 'C:\haychat-vm\jobs', 'C:\haychat-test') {
 Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private
 # The evaluation switches itself off every hour once ten days pass without an activation, so
 # activate it now, once; afterwards the VM needs no network beyond the host.
-Invoke-Optional 'activating the evaluation licence' {
-	cscript.exe //Nologo C:\Windows\System32\slmgr.vbs /ato
-	cscript.exe //Nologo C:\Windows\System32\slmgr.vbs /xpr
+if ($server) {
+	Invoke-Optional 'activating the evaluation licence' {
+		cscript.exe //Nologo C:\Windows\System32\slmgr.vbs /ato
+		cscript.exe //Nologo C:\Windows\System32\slmgr.vbs /xpr
+	}
 }
-# Everything except loopback, the libvirt network (192.168.122.0/24) and multicast.
+# Everything except loopback, the libvirt network (192.168.122.0/24) and multicast. update.ps1
+# turns this rule off while it runs.
 New-NetFirewallRule -Name 'haychat-vm-no-internet' -DisplayName 'haychat VM: no internet' `
 	-Direction Outbound -Action Block -RemoteAddress @(
 		'1.0.0.0-126.255.255.255', '128.0.0.0-192.168.121.255',

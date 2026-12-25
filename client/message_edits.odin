@@ -78,6 +78,7 @@ MessageEditFailure :: enum u8 {
 	Replayed, // A copy of an earlier edit, or of a message
 	Device, // Protocol 54: by a device that is not one of the author's, as far as anybody can tell
 	NotMember, // Room: the author was not a member of the edit's epoch
+	NotInLog, // Room: the member list did not have the device at the edit's epoch (protocol 55)
 	BadIndex, // Room: the index is outside the chain
 	LogFailed, // Room: the member log failed verification
 }
@@ -115,6 +116,9 @@ MessageEditView :: struct {
 	liveEditID:        int,
 	deletedLive:       bool,
 	deleteStatus:      MessageDeleteStatus,
+	// It is Author by the server's date alone: a device signed it that was known as removed then
+	// (messageDeleteCheck).
+	deletedByDate:     bool,
 	// #85: the author's signed delete was checked when the message cache was told of it, and the
 	// server lists the message again.
 	authorDeleteSeen:  bool,
@@ -178,8 +182,8 @@ MessageChangeCheck :: struct {
 	// The message itself is sealed: its edits must be sealed too (D11).
 	sealed:                  bool,
 	// The message cache keeps the conversation: an encrypted room, or a direct conversation that
-	// was ever encrypted. Then the date of an edit or delete by a removed device counts for
-	// nothing, sealed or not (messageDeviceSettle); a tombstone does not even say what was deleted.
+	// was ever encrypted. Then a delete by a removed device is the server's word, whatever its date
+	// (messageDeleteCheck); a tombstone does not even say whether what was deleted was sealed.
 	isKept:                  bool,
 	messageID:               int, // The message's, for the message cache
 	liveEditID:              int, // MessageEditView's
@@ -448,7 +452,7 @@ State_messageEditVerdict :: proc(
 }
 
 // Asks the server for what a Pending edit by a device or with a list that is not known here waits
-// for, or fails it when nothing more can come. One by a removed device is marked or not
+// for, or fails it when nothing more can come. One by a removed device is marked
 // (messageDeviceSettle).
 @(private = "file")
 State_messageEditSignerSettle :: proc(
@@ -459,17 +463,15 @@ State_messageEditSignerSettle :: proc(
 	verdict: ^MessageEditVerdict,
 ) {
 	if verdict.status == .Pending && verdict.device.state == .Waiting {
-		if !State_messageSignerWaits(state, serverID, check.senderUserID, edit.signer) {
+		// In an encrypted room the member log says whether it can still come
+		// (State_roomSealedEditOpen).
+		if !(check.sealed && check.kind == .Room) &&
+		   !State_messageSignerWaits(state, serverID, check.senderUserID, edit.signer) {
 			verdict^ = messageEditFailed(.Device)
 		}
 		return
 	}
-	messageDeviceSettle(
-		&verdict.device,
-		edit.timestamp,
-		edit.id == check.liveEditID,
-		isKept = check.sealed || check.isKept,
-	)
+	messageDeviceSettle(&verdict.device, edit.timestamp, edit.id == check.liveEditID)
 }
 
 // Whether edit repeats one of earlier (the same client message ID, or for a sealed room edit
@@ -640,12 +642,7 @@ messageDeleteCheck :: proc(
 		return .Server, {}
 	}
 	signedBy = messageSignedBy(account, deletion.signer)
-	messageDeviceSettle(
-		&signedBy.device,
-		deletion.deletedAt,
-		isLive,
-		isKept = check.sealed || check.isKept,
-	)
+	messageDeviceSettle(&signedBy.device, deletion.deletedAt, isLive)
 	if signedBy.verdict != .Check {
 		return .Server, signedBy
 	}
@@ -664,7 +661,10 @@ messageDeleteCheck :: proc(
 	if !verified {
 		return .Server, {verdict = .Refused}
 	}
-	isAuthors := messageDeleteKey(signedBy) != nil || signedBy.device.state == .RemovedLater
+	isAuthors := messageDeleteKey(signedBy) != nil
+	if signedBy.device.state == .Removed && !check.sealed && !check.isKept {
+		isAuthors = signedBy.device.timing == .Before
+	}
 	return isAuthors ? .Author : .Server, signedBy
 }
 
@@ -682,8 +682,8 @@ messageDeleteKey :: proc(signedBy: MessageSignedBy) -> Maybe(common.VerifyingKey
 	return nil
 }
 
-// messageDeleteCheck, asking the server for the device or the list that is missing here.
-@(private = "file")
+// messageDeleteCheck, asking the server for the device or the list that is missing here. waits: its
+// answer may still make the delete the author's.
 State_messageDeleteVerdict :: proc(
 	state: ^State,
 	serverID: int,
@@ -693,13 +693,14 @@ State_messageDeleteVerdict :: proc(
 ) -> (
 	status: MessageDeleteStatus,
 	key: Maybe(common.VerifyingKey),
+	waits: bool,
 ) {
 	signedBy: MessageSignedBy
 	status, signedBy = messageDeleteCheck(check, deletion, isLive)
 	if signedBy.device.state == .Waiting {
-		State_messageSignerWaits(state, serverID, check.senderUserID, deletion.signer)
+		waits = State_messageSignerWaits(state, serverID, check.senderUserID, deletion.signer)
 	}
-	return status, messageDeleteKey(signedBy)
+	return status, messageDeleteKey(signedBy), waits
 }
 
 // Whether a tombstone that read as the server's turns out to be the author's: only then does the
@@ -712,7 +713,7 @@ State_messageDeleteIsAuthors :: proc(
 	deletion: common.MessageDeletion,
 	view: MessageEditView,
 ) -> bool {
-	status, _ := State_messageDeleteVerdict(state, serverID, check, deletion, view.deletedLive)
+	status, _, _ := State_messageDeleteVerdict(state, serverID, check, deletion, view.deletedLive)
 	return status == .Author
 }
 
@@ -735,8 +736,7 @@ State_roomMessageCheck :: proc(
 	serverID, roomID: int,
 	entry: RoomMessageEntry,
 ) -> MessageChangeCheck {
-	keys := State_directOpenKeys(state, serverID)
-	defer DirectOpenKeys_wipe(&keys)
+	keys := State_directCheckKeys(state, serverID)
 	isEncrypted := State_roomIsEncrypted(state, serverID, roomID)
 	return MessageChangeCheck {
 		kind = .Room,
@@ -761,8 +761,7 @@ State_directMessageCheck :: proc(
 	serverID: int,
 	entry: DirectMessageEntry,
 ) -> MessageChangeCheck {
-	keys := State_directOpenKeys(state, serverID)
-	defer DirectOpenKeys_wipe(&keys)
+	keys := State_directCheckKeys(state, serverID)
 	peerUserID := directMessagePeerUserID(entry.message, State_selfUserID(state, serverID))
 	return MessageChangeCheck {
 		kind = .Direct,
@@ -782,14 +781,10 @@ State_directMessageCheck :: proc(
 	}
 }
 
-// The conversation with peerUserID was not encrypted until now: what a removed device signed in it
-// without encryption is marked from here on, as it is after a restart (messageDeviceSettle).
-State_directRemovedDevicesMark :: proc(state: ^State, serverID, peerUserID: int) {
-	mark :: proc(device: ^MessageDeviceView) {
-		if device.state == .RemovedLater {
-			device.state = .Removed
-		}
-	}
+// The conversation with peerUserID was not encrypted until now: from here on the server's date does
+// not make a removed device's delete the author's there, as after a restart (messageDeleteCheck).
+// What was judged before this profile heard of the removal stays.
+State_directDeletesRecheck :: proc(state: ^State, serverID, peerUserID: int) {
 	cacheIndex := State_serverDirectCacheIndex(state^, serverID)
 	if cacheIndex < 0 {
 		return
@@ -799,18 +794,8 @@ State_directRemovedDevicesMark :: proc(state: ^State, serverID, peerUserID: int)
 			continue
 		}
 		for &entry in conversation.messages {
-			if entry.deleted && !entry.edit.authorDeleteSeen {
-				check := State_directMessageCheck(state, serverID, entry)
-				entry.edit.deleteStatus, _ = messageDeleteCheck(
-					check,
-					entry.deletion,
-					entry.edit.deletedLive,
-				)
-			}
-			mark(&entry.security.device)
-			mark(&entry.edit.shownDevice)
-			for &device in entry.edit.editDevices {
-				mark(&device)
+			if entry.deleted && entry.edit.deletedByDate {
+				entry.edit.deleteStatus, entry.edit.deletedByDate = .Server, false
 			}
 		}
 	}
@@ -863,6 +848,7 @@ MessageEditView_clearForTombstone :: proc(view: ^MessageEditView) {
 		countedUnread    = view.countedUnread,
 		deletedLive      = view.deletedLive,
 		deleteStatus     = view.deleteStatus,
+		deletedByDate    = view.deletedByDate,
 		authorDeleteSeen = view.authorDeleteSeen,
 	}
 	MessageEditView_deinit(view)
@@ -876,15 +862,16 @@ State_roomEntrySettleEdits :: proc(state: ^State, serverID, roomID: int, entry: 
 		check := State_roomMessageCheck(state, serverID, roomID, entry^)
 		roomEntryTombstone(entry)
 		eraser: Maybe(common.VerifyingKey)
-		entry.edit.deleteStatus, eraser = State_messageDeleteVerdict(
+		entry.edit.deleteStatus, eraser, _ = State_messageDeleteVerdict(
 			state,
 			serverID,
 			check,
 			entry.deletion,
 			entry.edit.deletedLive,
 		)
+		entry.edit.deletedByDate = entry.edit.deleteStatus == .Author && eraser == nil
 		if entry.edit.authorDeleteSeen {
-			entry.edit.deleteStatus = .Author
+			entry.edit.deleteStatus, entry.edit.deletedByDate = .Author, false
 		}
 		remove := MessageCacheRemove {
 			senderUserID    = entry.senderId,
@@ -917,15 +904,16 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 		check := State_directMessageCheck(state, serverID, entry^)
 		directEntryTombstone(entry)
 		eraser: Maybe(common.VerifyingKey)
-		entry.edit.deleteStatus, eraser = State_messageDeleteVerdict(
+		entry.edit.deleteStatus, eraser, _ = State_messageDeleteVerdict(
 			state,
 			serverID,
 			check,
 			entry.deletion,
 			entry.edit.deletedLive,
 		)
+		entry.edit.deletedByDate = entry.edit.deleteStatus == .Author && eraser == nil
 		if entry.edit.authorDeleteSeen {
-			entry.edit.deleteStatus = .Author
+			entry.edit.deleteStatus, entry.edit.deletedByDate = .Author, false
 		}
 		peerUserID := directMessagePeerUserID(entry.message, State_selfUserID(state, serverID))
 		remove := MessageCacheRemove {
@@ -2092,6 +2080,7 @@ ClientServerTransport_translateMessageEditPacket :: proc(
 		event.senderID = payload.senderId
 		event.editCount = payload.editCount
 		event.messageEdit = payload.edit
+		event.change = payload.change
 	case .ServerDirectMessageEdited:
 		payload: common.ServerDirectMessageEditedPayload
 		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=
@@ -2112,6 +2101,7 @@ ClientServerTransport_translateMessageEditPacket :: proc(
 		event.peerUserID = payload.recipientId
 		event.editCount = payload.editCount
 		event.messageEdit = payload.edit
+		event.change = payload.change
 	case .ServerRoomMessageDeleted:
 		payload: common.ServerRoomMessageDeletedPayload
 		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=
@@ -2131,6 +2121,7 @@ ClientServerTransport_translateMessageEditPacket :: proc(
 		event.messageID = payload.messageId
 		event.senderID = payload.senderId
 		event.messageDeletion = payload.deletion
+		event.change = payload.change
 	case .ServerDirectMessageDeleted:
 		payload: common.ServerDirectMessageDeletedPayload
 		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=
@@ -2149,6 +2140,7 @@ ClientServerTransport_translateMessageEditPacket :: proc(
 		event.senderID = payload.senderId
 		event.peerUserID = payload.recipientId
 		event.messageDeletion = payload.deletion
+		event.change = payload.change
 	case .ServerMessageEdits:
 		payload: common.ServerMessageEditsPayload
 		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=

@@ -142,7 +142,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `room-permissions-set ROOM_ID EVERYONE\|none [ROLE_ID=PERMISSIONS\|none ...]` | The same accounts: replaces the room's grants, the everyone grant and each role's (comma lists of `send`, `speak`, `manage-members`, `edit-room`, `attach-files` (protocol 27), `share-camera`, `share-screen` (protocol 36), `manage-messages` (protocol 45, for roles only); a role left out or given `none` loses its grant). The answer is `room_permissions`, and every member's sessions get a fresh `room_list`. Refusals: `You cannot grant a room permission you do not hold`, `Only roles can be given Manage messages` (`manage-messages` for EVERYONE), `Invalid role request` (an unknown or the `admin` role). Like the other admin commands it checks nothing the server checks. |
 | `admin-rooms` | Admins: every room on the server, joined or not, as an `admin_rooms` event; others get `protocol_error "Admin permission required"`. Once listed, every `admin_room_changed` (protocol 31) fetches the list again and prints a fresh `admin_rooms`. |
 | `room-log ROOM_ID` | An encrypted room's member log as this client verified it (protocol 18): prints a `room_log` event at once, then its result (`serverID`, `roomID`), and fetches what the client lacks (the whole log the first time, else what follows its verified version), which prints another `room_log` once applied. A client whose log failed fetches nothing more. Non-members who are neither managers nor admins get `protocol_error "Not a room member"`. See [Encrypted Rooms](#encrypted-rooms). |
-| `room-keys ROOM_ID [fetch \| forge-forwards on\|off]` | Protocol 19: the sender chains of an encrypted room this profile holds (`chains`: epoch, sender, chain ID, start index and (#78) `unchecked` while no message of the chain has opened with it, never a key), the log's `epoch`, and how sending stands (`sending`, `sendingEpoch`, `sendingChain`, `nextIndex`, `distribution` none/sent/stored, `queued`, `inFlight`, `keysFetched`, `forgeForwards`). With `fetch` it first asks the server for the room's envelopes again (`room_key` events follow; a non-member gets `protocol_error` "Not a room member"). **Test only:** `forge-forwards on` makes this client's forwards and key answers (its own chain's re-seals too) carry a random chain key in a validly signed envelope, so a proof has a forged forward to reject (#78); `off` stops it. It changes nothing a real hostile client could not do. |
+| `room-keys ROOM_ID [fetch \| forge-forwards on\|off]` | Protocol 19: the sender chains of an encrypted room this profile holds (`chains`: epoch, sender, chain ID, start index and (#78) `unchecked` while no message of the chain has opened with it, never a key), the log's `epoch`, and how sending stands (`sending`, `sendingEpoch`, `sendingChain`, `nextIndex`, `distribution` none/sealing/sent/stored, `queued`, `inFlight`, `keysFetched`, `forgeForwards`). With `fetch` it first asks the server for the room's envelopes again (`room_key` events follow; a non-member gets `protocol_error` "Not a room member"). **Test only:** `forge-forwards on` makes this client's forwards and key answers (its own chain's re-seals too) carry a random chain key in a validly signed envelope, so a proof has a forged forward to reject (#78); `off` stops it. It changes nothing a real hostile client could not do. |
 | `room-manager ROOM_ID USER_ID on\|off` | Signs an AddManager or RemoveManager entry for an encrypted room. The account's key must be pinned (the change waits for a fetch otherwise). |
 | `room-access ROOM_ID member-invite\|admin-invite` | Signs a SetAccess entry (a manager who is also an admin). |
 | `room-log-entry ROOM_ID add\|remove\|add-manager\|remove-manager\|leave USER_ID [unsigned]` | Builds the next entry on this client's verified head, signed by this account or (`unsigned`) with no actor and no signature, and prints it as hex (`entry`, `version`) without sending it or checking the log's rules, so a proof can insert it behind the server's back. The target's key must be pinned or named by the log. |
@@ -155,6 +155,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
 | `key-add-messages PATH PASSPHRASE` | Adds the messages of this account's backup that the profile lacks, and changes nothing else. A `key_messages` event follows. See [Key Backups](#key-backups). |
 | `cache-stats room\|dm ID` | What the message cache's file of encrypted room ID, or of the direct conversation with account ID, holds (#85). `ok` means it was asked; the answer is a `message_cache` event with `action` `stats`, once everything cached before is on the disk. See [Message Cache](#message-cache). |
+| `sync-status` | How far this client has fetched the encrypted messages of the selected server (#85). See [Message Sync](#message-sync). |
 | `settings-export PATH` | Writes this profile's preferences as a settings file. See [Settings Files](#settings-files). |
 | `settings-import PATH [add-servers] [take-names]` | Takes a settings file's preferences, without asking, and prints what changed. See [Settings Files](#settings-files). |
 | `trust-key USER_ID` | Trust the new key: in `key_changed`, pins the key the server now offers, unverified (`ok:false` in any other state, or before the new bundle arrived). |
@@ -242,7 +243,7 @@ and U+2069 around a name with a letter from right to left, as in the window.
 | `voice_join_rejected` | `{"event":"voice_join_rejected","serverID":1,"roomID":1,"reason":"voice room is full"}` |
 | `voice_left` | `{"event":"voice_left","serverID":1,"roomID":1,"reason":"the room was deleted"}` (the server removed this session from that room's voice) |
 | `voice_status` | `{"event":"voice_status","serverID":1,"roomID":1,"status":"joined","wantRoomID":1,"error":"","encrypted":false,"sendGeneration":-1,"microphone":"","microphoneError":"","microphoneFound":false,"muted":false}` (the client's voice state changed: `idle`, `joining`, `joined`, or `unavailable`, or its microphone did; `encrypted` is set for an encrypted room's voice and `sendGeneration` is the generation of this client's voice key there, -1 while it has none; the microphone's fields are in [Voice](#voice); printed by the harness, not the server) |
-| `voice_key` | `{"event":"voice_key","serverID":1,"roomID":2,"kind":"accepted","userID":4,"epoch":3,"generation":0,"rotation":"","reason":"","error":""}` (encrypted voice, protocol 21: `kind` is `sent` (this client's new key; `rotation` is `join`, `engine`, `epoch`, `timer`, `request`, `keys` or (protocol 49) `participant_key`, when another participant's encryption key changed), `accepted` or `refused` (another participant's key; `reason` is `log_failed`, `not_member`, `no_pin`, `old_epoch`, `too_old`, `too_new`, `not_newer`, `no_wrap`, `unknown_key` (protocol 49), `failed` with the `E2EEError` in `error`, or `duplicate`), `requested` (this client asked `userID` for a key) or `request_received` (`userID` asked this client); printed by the harness) |
+| `voice_key` | `{"event":"voice_key","serverID":1,"roomID":2,"kind":"accepted","userID":4,"epoch":3,"generation":0,"rotation":"","reason":"","error":""}` (encrypted voice, protocol 21: `kind` is `sent` (this client's new key; `rotation` is `join`, `engine`, `epoch`, `timer`, `request`, `keys` or (protocol 49) `participant_key`, when another participant's encryption key changed or can be used for the first time, or (protocol 55) `removal`, when a member removed a device), `accepted` or `refused` (another participant's key; `reason` is `log_failed`, `not_member`, `no_pin`, `old_epoch`, `too_old`, `too_new`, `not_newer`, `no_wrap`, `unknown_key` (protocol 49), `removed_device` (protocol 55: signed by a device that its account removed), `failed` with the `E2EEError` in `error`, or `duplicate`), `requested` (this client asked `userID` for a key) or `request_received` (`userID` asked this client); printed by the harness) |
 | `voice_speaking` | `{"event":"voice_speaking","serverID":1,"roomID":1,"userID":3,"speaking":true,"self":false}` (a speaker started or stopped being heard; `self` is this client's own sending; printed by the harness) |
 
 In `connect_failed`, `message` is the explanation the GUI shows, `detail` the raw reason from
@@ -1000,8 +1001,8 @@ The harness caches encrypted messages in its profile like the window does (#85,
 {"event":"message_cache","action":"stats","serverID":1,"kind":"room","conversationID":5,"damage":"","reason":"","stats":{"usable":true,"messages":6,"edits":1,"hidden":1,"erased":1,"records":10,"bytes":5211,"fileID":"<hex>"}}
 ```
 
-- `loaded`: the conversation's file was read, which happens when its first message or a page of its
-  history needs it. `damage` says what was wrong with it, joined with commas, or is empty: `short`
+- `loaded`: the conversation's file was read, which happens when its first message, a page of its
+  history or the [message sync](#message-sync) needs it. `damage` says what was wrong with it, joined with commas, or is empty: `short`
   (it ends before what the key store says was on the disk), `other-file` (not the file the key
   store names), `records` (parts of it do not read), `unreadable` (the whole file did not open and
   was moved aside), `missing` (the key store names a file and there is none).
@@ -1035,23 +1036,65 @@ The harness caches encrypted messages in its profile like the window does (#85,
    `storage.key` of its own, and no import leaves a directory behind.
 9. alice removes bob from the room. The file stays for now, and still no text is in the clear.
 
+### Message Sync
+
+After every sign-in the harness fetches the encrypted messages it lacks, like the window does (#85,
+[protocol.md](protocol.md#message-sync-protocol-53)), without a command. `sync-status` says how far it
+is:
+
+```json
+{"ok":true,"cmd":"sync-status","serverID":1,"on":true,"complete":true,"historyID":"<hex>","signedInSeconds":41,"directCursor":88,"pages":2,"items":14,"fullPages":0,"refused":0,"restarts":0,"marksSent":3,"conversations":[{"kind":"room","id":5,"latest":87,"cursor":87,"mark":87,"toldMark":87,"waiting":0,"leftBehind":0}]}
+```
+
+- `on` is false while the client is not signed in, or cannot keep messages. `complete` means that
+  every conversation's cursor is at what the server last said and is on the disk, and nothing is
+  being asked. Wait for it instead of a time.
+- `pages` and `items` count what this session fetched. `fullPages` counts history pages that had to
+  be asked for a second time with their sealed bytes: anything but 0 means that the client thought
+  it had messages that it does not have. `refused` counts cursors that were not written because
+  a message before them was not, `restarts` how often everything was read from the beginning, and
+  `marksSent` the messages with marks.
+- In each conversation, `latest` is the number of the newest change it was told of, `cursor` and
+  `mark` are what is on the disk, and `toldMark` is what the server was told in this session (-1 for
+  nothing yet; a conversation's marks are at least 10 seconds apart). `waiting` counts items that
+  wait for a key, a member log, a sender or a device, and `leftBehind` those the client gave up on.
+
+`./dev.sh live --message-sync` runs `dev/message-sync-proof.sh` (also part of `--all`) with alice (an
+admin), bob, an encrypted room and a direct conversation. Nobody opens a conversation in it before
+it was fetched:
+
+1. While both are there, bob's cursors follow without a question, and the server has bob's marks.
+2. While bob is away alice writes, edits a message twice and deletes some, and SQL gives bob 120 more
+   direct conversations, each with a deleted message. bob's next start fetches everything. SQL then
+   replaces the sealed bytes on the server, and the history shows the messages from bob's disk.
+3. The next start asks what changed, and fetches nothing.
+4. alice writes on a new chain, SQL deletes bob's copy of its key, and alice goes away. The messages
+   wait, and bob's mark stays before them, until alice is there again.
+5. The end of bob's room file is cut off. The cursor goes back, and what is missing comes again.
+6. A copy of bob's profile without key store and messages fetches what the server still has.
+7. A key backup from before two messages is restored over bob's profile, which has nothing to fetch
+   afterwards, and into a new profile, which fetches the two.
+8. `deploy/sql/new-history-id.sql` runs. bob's next start reads everything once more and has it
+   already.
+
 ### Devices
 
-Messages between accounts with several devices (protocol 54, #86). Without device lists there is
-nothing to see: every account has one device. An event about a message or an edit has the field
-`device` only when there is something to say about the device that signed it:
+Messages, encrypted rooms and voice between accounts with several devices (protocols 54 and 55,
+#86). Without device lists there is nothing to see: every account has one device. An event about a
+message or an edit has the field `device` only when there is something to say about the device that
+signed it:
 
 | `device` | Meaning |
 | --- | --- |
-| `removed` | The account had removed this device when the client first saw the message; the window marks the row |
-| `removed_later` | The same in an unencrypted room or in a direct conversation that this profile has never known encrypted, in a page, and dated before the removal by the server; the window says so in the message's menu |
+| `removed` | The account had removed this device when the client first saw the message, or the client does not remember seeing it earlier; the window marks the row |
 | `account_key_removed` | Signed by the account key itself, which a known list has removed; the window says so in the message's menu |
 
 `room_chat`, `room_history`, `room_opened`, `direct_message`, `direct_history`, `message_edited`,
 `message_edits`, `message_reports` and `message_report_checked` have it. A message by a device, or
 with a device list, that the client does not know waits (`protection` `pending`, `decryptError`
 `unknown_device`), until the server has answered. One that has no wrap for this device has
-`decryptError` `NoWrapForRecipient`.
+`decryptError` `NoWrapForRecipient`. In an encrypted room a message by a device that the member log
+did not have at that epoch is `hidden` (protocol 55).
 
 No user can add a second device yet, so these commands exist only in a client built with
 `-define:HAYCHAT_TEST_DEVICE_LISTS=true` (`client/test_device.odin`; `check.sh` fails if a normal
@@ -1078,13 +1121,25 @@ and that server, and runs the server on a fresh database that it creates and dro
 4. The same in `#general`, where messages are signed and not encrypted.
 5. Another device of the author edits and deletes, in both places. Every edit is `verified` and
    every delete the author's.
-6. bob adds a third device. It cannot open the direct messages from before.
-7. That device's key is missing on the server while alice signs in, and is put back without a word.
-   Her next message is refused (`seal_refused`) and goes out again by itself, for all six.
-8. bob removes the third device. Its session ends and it cannot come back, new messages have no wrap
-   for it, and what it sent before is `removed` for a device of alice's that sees it only now, and
-   for no other. In `#general`, of which no client keeps anything, it is `removed_later`.
-9. The server is started again on rows from before the removal. alice's client gives it the list
+6. An encrypted room that one device of alice's makes and another lets bob into. The member log has
+   every device, everybody reads everybody, and a chain has one wrap for each device.
+7. A call in that room between a device of alice's and one of bob's. alice adds a fourth device: the
+   server writes it into the log, both make new voice keys and still hear each other. The new device
+   reads alice's messages from before, bob's only from then on, and takes the call over.
+8. That fourth device lets carol in, and carol reads along. alice removes it: its session and its
+   call end, bob's client makes a new voice key at once, everybody sees that carol was added by a
+   device that alice has removed since, and alice removes carol. Neither has a wrap for what
+   comes next.
+9. bob adds a third device. It cannot open the direct messages from before. The server shows it a
+   member log that differs in one byte from everybody else's. With the first key that it gets, it
+   says "This room's member list was changed on the server".
+10. That device's key is missing on the server while alice signs in, and is put back without a word.
+   Her next message is refused (`seal_refused`) and goes out again by itself, for all of them.
+11. bob removes the third device. Its session ends and it cannot come back, new messages have no
+   wrap for it, and what it sent before is `removed` for a device of alice's that sees it only now,
+   and for no other. In `#general`, of which no client keeps anything, it is `removed` for everybody
+   who starts again.
+12. The server is started again on rows from before the removal. alice's client gives it the list
    again, the removed device still cannot sign in, and her message is not sent for keys from before
    the removal, until a device of bob's has signed in.
 
@@ -1599,6 +1654,12 @@ it), timed from the start of the process to `connected`, to the room's first pag
 reading the file, with the process's memory. `HAYCHAT_CACHE_MEASURE_ROUNDS` (15) and
 `HAYCHAT_CACHE_MEASURE_MESSAGES` (100000) change the counts, and
 `HAYCHAT_E2EE_MEASURE_ONLY=message-cache` runs this part alone.
+
+`dev/message-sync-measure.sh` (#85) runs after that one: the first sync of a client that was away
+for 10,000 room messages and 2000 direct ones (`HAYCHAT_SYNC_MEASURE_ROOM`,
+`HAYCHAT_SYNC_MEASURE_DIRECT`), its next sign-in with nothing new, with 100 more direct
+conversations (`HAYCHAT_SYNC_MEASURE_PEERS`), and a page of a direct conversation, beside a profile
+that does not sync. `HAYCHAT_E2EE_MEASURE_ONLY=message-sync` runs this part alone.
 
 ## Example: Two Agents Chatting
 

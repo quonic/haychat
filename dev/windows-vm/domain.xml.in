@@ -1,4 +1,5 @@
-<!-- The Windows test VM (dev/windows-vm.sh fills in the @...@ placeholders).
+<!-- The Windows test VM (dev/windows-vm.sh fills in the @...@ placeholders, and keeps of the lines
+     between "only" and "end" those for the Windows that it installs).
 
      Sound: two emulated HD Audio cards, and no backend that reaches the host's sound. Card 1
      (speakers and a microphone) ends in QEMU's "none" driver: it swallows playback and records
@@ -9,13 +10,28 @@
   <name>@NAME@</name>
   <description>HayChat Windows test VM, made by dev/windows-vm.sh (docs/windows-vm.md)</description>
   <metadata>
-    <haychat:vm xmlns:haychat="@MARK_URI@" made-by="dev/windows-vm.sh"/>
+    <haychat:vm xmlns:haychat="@MARK_URI@" made-by="dev/windows-vm.sh"
+      windows="@WINDOWS@"/>
   </metadata>
   <memory unit="MiB">@MEMORY_MB@</memory>
   <vcpu>@VCPUS@</vcpu>
+  <!-- only: bios -->
   <os>
     <type arch="x86_64" machine="q35">hvm</type>
   </os>
+  <!-- end -->
+  <!-- only: uefi -->
+  <!-- Secure Boot with Microsoft's keys. The firmware's variables are a qcow2 file, which the
+       snapshots need. -->
+  <os firmware="efi">
+    <type arch="x86_64" machine="q35">hvm</type>
+    <firmware>
+      <feature enabled="yes" name="secure-boot"/>
+      <feature enabled="yes" name="enrolled-keys"/>
+    </firmware>
+    <loader format="qcow2"/>
+  </os>
+  <!-- end -->
   <features>
     <acpi/>
     <apic/>
@@ -70,9 +86,22 @@
     </interface>
     <controller type="usb" model="qemu-xhci"/>
     <input type="tablet" bus="usb"/>
+    <!-- only: bios -->
     <video>
       <model type="vga" vram="32768"/>
     </video>
+    <!-- end -->
+    <!-- only: uefi -->
+    <!-- Windows keeps the mode that the firmware set, and the firmware takes this one. -->
+    <video>
+      <model type="vga" vram="32768">
+        <resolution x="1920" y="1080"/>
+      </model>
+    </video>
+    <tpm model="tpm-crb">
+      <backend type="emulator" version="2.0"/>
+    </tpm>
+    <!-- end -->
     <sound model="ich9">
       <codec type="micro"/>
       <audio id="1"/>

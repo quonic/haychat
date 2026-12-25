@@ -330,6 +330,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if playWait >= 0 {
 				waitMS = min(waitMS, u64(time.duration_milliseconds(playWait)) + 1)
 			}
+			if len(state.keySeals) > 0 {
+				waitMS = min(waitMS, KEY_SEAL_POLL_MS)
+			}
 			if state.linkHandoffWatch || len(raiseWatch.path) > 0 {
 				waitMS = min(waitMS, LINK_HANDOFF_POLL_MS)
 			}
@@ -400,6 +403,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		}
 		// The message cache (#85): files that were read, and what was written.
 		if State_pollMessageCache(&state) {
+			redraw = true
+		}
+		// What this device missed is fetched into it (message_sync_state.odin).
+		if State_messageSyncTick(&state) {
 			redraw = true
 		}
 		// Attachments (F4): transfer progress onto the chips and cards, then the file dialogs'

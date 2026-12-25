@@ -1448,6 +1448,9 @@ headlessRenderRuntimeEvent :: proc(
 	case .RoomKeyEnvelopeReceived, .RoomKeysReceived, .RoomKeyRequested:
 		// Printed as room_key and room_key_request after State handled them.
 		return "", {}, false
+	case .MessagesSynced, .ChangedDirectsReceived:
+		// sync-status says what became of them.
+		return "", {}, false
 	case .MessageEdited, .MessageDeleted, .MessageEditsReceived:
 		// Printed as message_edited, message_deleted and message_edits after State checked
 		// them (headless_message_edits.odin).
@@ -2486,6 +2489,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"cache-stats", 2, 0, .None, "cache-stats room|dm ID",
 		"what this device's message cache holds of a conversation; answered by message_cache " +
 		"with action stats", headlessCommandCacheStats},
+	{"sync-status", 0, 0, .None, "sync-status",
+		"how far this client has fetched the server's encrypted conversations (#85)",
+		headlessCommandSyncStatus},
 	{"msg-report", 3, 0, .Optional,
 		"msg-report room|dm ID MESSAGE_ID [--original|--edit N] [--forge-key] [REASON...]",
 		"reports someone else's message (protocol 48): the version shown, the original, or " +
@@ -3139,6 +3145,14 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 		headlessHandleRuntimeEvent(harness, &event)
 		ClientTransportRuntimeEvent_deinit(&event)
 	}
+	for {
+		page, hasPage := State_messageSyncTakePage(&harness.state)
+		if !hasPage {
+			break
+		}
+		headlessHandleRuntimeEvent(harness, &page)
+		ClientTransportRuntimeEvent_deinit(&page)
+	}
 	// Speaking changes without any event, and commands change the voice status.
 	headlessPollVoice(harness)
 	headlessPollVideo(harness)
@@ -3147,6 +3161,7 @@ headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
 	// #285: key requests that failed go out again.
 	State_e2eeTick(&harness.state)
 	State_pollMessageCache(&harness.state)
+	State_messageSyncTick(&harness.state)
 	headlessWriteMessageCacheNotes(harness)
 	headlessPollKeyBackup(harness)
 	// #267: lists of reports that waited for a pause.
@@ -4687,7 +4702,12 @@ headlessWriteRoomLogEvent :: proc(harness: ^HeadlessHarness, serverID, roomID: i
 			slice.sort(managers[:])
 		}
 		for line in log.events {
-			append(&events, State_roomLogEventText(state, serverID, line))
+			if text := State_roomLogEventText(state, serverID, line); len(text) > 0 {
+				append(&events, text)
+			}
+			if note := State_roomLogRemovedDeviceText(state, serverID, line); len(note) > 0 {
+				append(&events, note)
+			}
 		}
 	}
 	defer delete(headHash)

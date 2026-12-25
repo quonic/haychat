@@ -192,9 +192,13 @@ no_text_in_cache() {
 	fi
 }
 
-# record_offsets FILE: where its records start.
-record_offsets() {
-	grep -abo HCR1 "$1" | cut -d: -f1
+# message_offsets FILE: where the records of its messages start (kind 1, the byte after a record's
+# name and length). The message sync's cursors stand between them.
+message_offsets() {
+	local offset
+	for offset in $(grep -abo HCR1 "$1" | cut -d: -f1); do
+		[[ $(od -An -tu1 -j$((offset + 8)) -N1 "$1") -ne 1 ]] || echo "$offset"
+	done
 }
 
 # flip_byte FILE OFFSET
@@ -275,8 +279,8 @@ stats b room messages=4 edits=1 hidden=1 erased=1
 stats b dm messages=3 edits=1 hidden=0 erased=1
 stop_client b
 cp -- "$room_file" "$work_dir/older.hcmsgs"
-# One record of the file, the third, is the erased message: zeros after its 20-byte header.
-mapfile -t offsets < <(record_offsets "$room_file")
+# The third message's record is the erased one: zeros after its 20-byte header.
+mapfile -t offsets < <(message_offsets "$room_file")
 erased=$(od -An -v -tx1 -j$((offsets[2] + 20)) -N64 "$room_file" | tr -d ' \n0')
 [[ -z "$erased" ]] || fail "the deleted message is still in bob's file"
 
@@ -341,8 +345,8 @@ stats b3 dm fileID="$file_id"
 stop_client b3
 
 echo "==> [message-cache] damaged: a changed byte in two records of the room's file"
-mapfile -t offsets < <(record_offsets "$room_file")
-# Messages 1 (the server's bytes are gone) and 4 are the file's first and fourth records.
+mapfile -t offsets < <(message_offsets "$room_file")
+# Messages 1 (the server's bytes are gone) and 4 are the file's first and fourth messages.
 flip_byte "$room_file" $((offsets[0] + 60))
 flip_byte "$room_file" $((offsets[3] + 60))
 start_bob b4

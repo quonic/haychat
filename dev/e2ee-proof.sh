@@ -277,7 +277,7 @@ store_files=("$work_dir"/profile-a/haychat/keys/*.json)
 [[ -f "${store_files[0]}" ]] || fail "alice has no key store file"
 grep -Eq "\"user_id\": ?$bob_id," "${store_files[0]}" ||
 	fail "alice's key store has no pin for bob"
-grep -Eq '"format": ?7' "${store_files[0]}" || fail "alice's key store is not format 7"
+grep -Eq '"format": ?9' "${store_files[0]}" || fail "alice's key store is not format 9"
 grep -Eq '"kem_public_key_sha256": ?"[0-9a-f]{64}"' "${store_files[0]}" ||
 	fail "alice's key store has no ML-KEM digest for bob"
 mode=$(stat -c %a "${store_files[0]}")
@@ -819,6 +819,21 @@ for marker in "$chat_one" "$chat_three" "$after_removal"; do
 	fi
 done
 
+# start_unsynced CLIENT NAME PROFILE: a client that lacks what it did not show, since the message sync
+# does not fetch it: its key store, which has to be there, says that it is from a newer build, so
+# it is read and not written.
+start_unsynced() {
+	local keys="$work_dir/profile-$3/haychat/keys"
+	cp -r -- "$keys" "$work_dir/keys-of-$3"
+	sed -i -E 's/("format": *)[0-9]+/\1999/' "$keys"/*.json
+	start_client "$@"
+}
+
+# synced_again PROFILE: its next client syncs, with the key store from before start_unsynced.
+synced_again() {
+	cp -- "$work_dir/keys-of-$1"/*.json "$work_dir/profile-$1/haychat/keys/"
+}
+
 echo "==> [e2ee] full: a Full history room forwards older chains to new members"
 full_bob_one="e2ee-room-marker-full-bob-one-$run_tag"
 full_alice="e2ee-room-marker-full-alice-$run_tag"
@@ -858,26 +873,26 @@ room_message rb3 "$full_id" "$full_bob_two" "$bstart" >/dev/null
 chains=$(run_sql "SELECT count(DISTINCT chain_id) FROM chat_messages
 	WHERE room_id = $full_id AND sender_user_id = $rb_id")
 [[ "$chains" == 2 ]] || fail "expected rb's messages in two chains, got $chains"
-start_client ra3 "$room_alice" ra
-expect_connected ra3
-expect_ok ra3 wait room_list 5000
-astart=$(lines ra3)
-expect_ok ra3 room-log "$full_id"
-room_log_line ra3 "$full_id" '"status":"verified","logVersion":2,' "$astart" >/dev/null
-expect_ok ra3 room-keys "$full_id"
+start_unsynced unsynced "$room_alice" ra
+expect_connected unsynced
+expect_ok unsynced wait room_list 5000
+astart=$(lines unsynced)
+expect_ok unsynced room-log "$full_id"
+room_log_line unsynced "$full_id" '"status":"verified","logVersion":2,' "$astart" >/dev/null
+expect_ok unsynced room-keys "$full_id"
 held=$(grep -o '"senderID"' <<<"$last_result" | wc -l)
 [[ "$held" == 2 ]] || fail "expected ra to hold exactly two chains of the room: $last_result"
 
 echo "==> [e2ee] full: ra invites rc and forwards the chains she holds"
-fetch_keys ra3 "$rc_id" >/dev/null
-astart=$(lines ra3)
+fetch_keys unsynced "$rc_id" >/dev/null
+astart=$(lines unsynced)
 cstart=$(lines rc)
-expect_ok ra3 room-add "$full_id" "$rc_id"
+expect_ok unsynced room-add "$full_id" "$rc_id"
 room_log_line rc "$full_id" '"status":"verified","logVersion":3,' "$cstart" >/dev/null
-own=$(key_line ra3 "$full_id" "\"epoch\":2,\"senderID\":$ra_id,.*\"requesterID\":$rc_id,\"outcome\":\"stored\"" \
+own=$(key_line unsynced "$full_id" "\"epoch\":2,\"senderID\":$ra_id,.*\"requesterID\":$rc_id,\"outcome\":\"stored\"" \
 	"$astart")
 [[ "$own" == *'"forwarderID":0}' ]] || fail "ra's own chain was not re-sealed as a SenderKey: $own"
-forwarded=$(key_line ra3 "$full_id" "\"epoch\":2,\"senderID\":$rb_id,.*\"requesterID\":$rc_id,\"outcome\":\"stored\"" \
+forwarded=$(key_line unsynced "$full_id" "\"epoch\":2,\"senderID\":$rb_id,.*\"requesterID\":$rc_id,\"outcome\":\"stored\"" \
 	"$astart")
 [[ "$forwarded" == *"\"forwarderID\":$ra_id}" ]] || fail "rb's chain was not forwarded by ra: $forwarded"
 cstart=$(lines rc)
@@ -891,18 +906,18 @@ done
 # rb's newest chain came from rb on request; ra was asked too and does not hold it.
 key_line rb3 "$full_id" ".*\"requesterID\":$rc_id,\"outcome\":\"stored\",.*\"forwarderID\":0}" \
 	"$bstart" >/dev/null
-key_line ra3 "$full_id" ".*\"senderID\":$rb_id,.*\"requesterID\":$rc_id,\"outcome\":\"not_held\"" \
+key_line unsynced "$full_id" ".*\"senderID\":$rb_id,.*\"requesterID\":$rc_id,\"outcome\":\"not_held\"" \
 	"$astart" >/dev/null
 
 echo "==> [e2ee] full: with rb offline, rc forwards rb's chain to re on request"
 stop_client rb3
-fetch_keys ra3 "$re_id" >/dev/null
-astart=$(lines ra3)
+fetch_keys unsynced "$re_id" >/dev/null
+astart=$(lines unsynced)
 cstart=$(lines rc)
 estart=$(lines re)
-expect_ok ra3 room-add "$full_id" "$re_id"
+expect_ok unsynced room-add "$full_id" "$re_id"
 room_log_line re "$full_id" '"status":"verified","logVersion":4,' "$estart" >/dev/null
-key_line ra3 "$full_id" "\"epoch\":2,\"senderID\":$rb_id,.*\"requesterID\":$re_id,\"outcome\":\"stored\"" \
+key_line unsynced "$full_id" "\"epoch\":2,\"senderID\":$rb_id,.*\"requesterID\":$re_id,\"outcome\":\"stored\"" \
 	"$astart" >/dev/null
 estart=$(lines re)
 expect_ok re history "$full_id"
@@ -915,6 +930,11 @@ done
 by_carol=$(key_line rc "$full_id" ".*\"senderID\":$rb_id,.*\"requesterID\":$re_id,\"outcome\":\"stored\"" \
 	"$cstart")
 [[ "$by_carol" == *"\"forwarderID\":$rc_id}" ]] || fail "rc did not forward rb's chain: $by_carol"
+stop_client unsynced
+synced_again ra
+start_client ra3 "$room_alice" ra
+expect_connected ra3
+expect_ok ra3 wait room_list 5000
 
 echo "==> [e2ee] full: forwards exist only in the Full history room"
 forwards=$(run_sql "SELECT count(*) FILTER (WHERE room_id = $full_id) || '/' || count(*) || '/' ||
@@ -1011,7 +1031,12 @@ stop_client rd
 
 echo "==> [e2ee] forged: rc forwards wrong keys to rf; rf rejects them and reads the history"
 room_frank="e2rf-$run_tag"
-start_client rf "$room_frank"
+start_client rf-first "$room_frank" rf
+expect_connected rf-first
+expect_ok rf-first wait user_list 5000
+stop_client rf-first
+# With the message sync rf would ask the others for the keys at once.
+start_unsynced rf "$room_frank" rf
 expect_connected rf
 expect_ok rf wait room_list 5000
 rf_id=$(user_id rc "$room_frank")

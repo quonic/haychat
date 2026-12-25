@@ -36,13 +36,14 @@ import "core:crypto/mlkem"
 //     || m u8  || m * encryptionKeyBundleDigest (32) of each device that counts and has a bundle,
 //                 by device key; the bundle's identityPublicKey in it is the device's key
 //
-// The additional data of key envelopes, version 2 (section 18.2, D35): today's fields under new
-// labels, and at the end logHash (32), the hash of the member log entry at the envelope's epoch. A
-// reader checks the signature with the hash that was sent and only then compares it with its own
-// log, so it can tell another log from a damaged envelope.
+// The additional data of key envelopes, version 2 (section 18.2, D35, D42): the fields of version 1
+// under new labels, then logHash (32), the hash of the member log entry at the envelope's epoch,
+// and for room keys the key of the device whose chain it is (32). A reader checks the signature
+// with the hash that was sent and only then compares it with its own log, so it can tell another
+// log from a damaged envelope.
 //
-//   "haychat-room-key-v2"          123 bytes (RoomKeyAADFields)
-//   "haychat-room-key-forward-v2"  147 bytes (RoomKeyForwardAADFields)
+//   "haychat-room-key-v2"          155 bytes (RoomKeyAADFields)
+//   "haychat-room-key-forward-v2"  179 bytes (RoomKeyForwardAADFields)
 //   "haychat-voice-key-v2"         136 bytes (VoiceKeyAADFields)
 
 DEVICE_SIGNATURE_DOMAIN :: "haychat-device-sig-v1"
@@ -495,8 +496,9 @@ accountKeyDigest :: proc(
 // ---------------------------------------------------------------------------------------------
 // The additional data of key envelopes, version 2.
 
-ROOM_KEY_V2_AAD_SIZE :: ROOM_KEY_AAD_SIZE + ROOM_LOG_HASH_SIZE
-ROOM_KEY_FORWARD_V2_AAD_SIZE :: ROOM_KEY_FORWARD_AAD_SIZE + ROOM_LOG_HASH_SIZE
+ROOM_KEY_V2_AAD_SIZE :: ROOM_KEY_AAD_SIZE + ROOM_LOG_HASH_SIZE + AUTH_IDENTITY_PUBLIC_KEY_SIZE
+ROOM_KEY_FORWARD_V2_AAD_SIZE :: ROOM_KEY_FORWARD_AAD_SIZE + ROOM_LOG_HASH_SIZE +
+	AUTH_IDENTITY_PUBLIC_KEY_SIZE
 VOICE_KEY_V2_AAD_SIZE :: VOICE_KEY_AAD_SIZE + ROOM_LOG_HASH_SIZE
 RoomKeyV2AAD :: [ROOM_KEY_V2_AAD_SIZE]u8
 RoomKeyForwardV2AAD :: [ROOM_KEY_FORWARD_V2_AAD_SIZE]u8
@@ -504,42 +506,86 @@ VoiceKeyV2AAD :: [VOICE_KEY_V2_AAD_SIZE]u8
 
 #assert(ROOM_KEY_FORWARD_V2_AAD_SIZE <= E2EE_AAD_MAX_BYTES)
 
-makeRoomKeyV2AAD :: proc(fields: RoomKeyAADFields, logHash: RoomLogHash) -> RoomKeyV2AAD {
-	aad: RoomKeyV2AAD
-	version1 := makeRoomKeyAAD(fields)
-	appendLogHash(version1[len(ROOM_KEY_AAD_DOMAIN):], ROOM_KEY_V2_AAD_DOMAIN, logHash, aad[:])
-	return aad
-}
-
-makeRoomKeyForwardV2AAD :: proc(
-	fields: RoomKeyForwardAADFields,
-	logHash: RoomLogHash,
-) -> RoomKeyForwardV2AAD {
-	aad: RoomKeyForwardV2AAD
-	version1 := makeRoomKeyForwardAAD(fields)
-	appendLogHash(
-		version1[len(ROOM_KEY_FORWARD_AAD_DOMAIN):],
-		ROOM_KEY_FORWARD_V2_AAD_DOMAIN,
-		logHash,
+makeRoomKeyV2AAD :: proc(fields: RoomKeyAADFields) -> (aad: RoomKeyV2AAD) {
+	fields := fields
+	older := makeRoomKeyAAD(fields)
+	writeKeyAADV2(
 		aad[:],
+		ROOM_KEY_V2_AAD_DOMAIN,
+		older[len(ROOM_KEY_AAD_DOMAIN):],
+		fields.logHash[:],
+		fields.chainDeviceKey[:],
 	)
 	return aad
 }
 
-makeVoiceKeyV2AAD :: proc(fields: VoiceKeyAADFields, logHash: RoomLogHash) -> VoiceKeyV2AAD {
-	aad: VoiceKeyV2AAD
-	version1 := makeVoiceKeyAAD(fields)
-	appendLogHash(version1[len(VOICE_KEY_AAD_DOMAIN):], VOICE_KEY_V2_AAD_DOMAIN, logHash, aad[:])
+makeRoomKeyForwardV2AAD :: proc(fields: RoomKeyForwardAADFields) -> (aad: RoomKeyForwardV2AAD) {
+	fields := fields
+	older := makeRoomKeyForwardAAD(fields)
+	writeKeyAADV2(
+		aad[:],
+		ROOM_KEY_FORWARD_V2_AAD_DOMAIN,
+		older[len(ROOM_KEY_FORWARD_AAD_DOMAIN):],
+		fields.logHash[:],
+		fields.chainDeviceKey[:],
+	)
 	return aad
 }
 
-// domain || the fields of version 1 || logHash.
+makeVoiceKeyV2AAD :: proc(fields: VoiceKeyAADFields) -> (aad: VoiceKeyV2AAD) {
+	fields := fields
+	older := makeVoiceKeyAAD(fields)
+	writeKeyAADV2(
+		aad[:],
+		VOICE_KEY_V2_AAD_DOMAIN,
+		older[len(VOICE_KEY_AAD_DOMAIN):],
+		fields.logHash[:],
+	)
+	return aad
+}
+
+// The additional data of a key envelope in the form that its fields say: version 2 if they name a
+// log entry, otherwise the one from before protocol 55. Nobody can pass one off as the other, since
+// the labels differ. For new envelopes the server takes only version 2, and so do clients for voice
+// keys, which nobody stores.
+writeRoomKeyAAD :: proc(fields: RoomKeyAADFields, buffer: ^E2EEAADBuffer) -> []u8 {
+	if fields.logHash == {} {
+		aad := makeRoomKeyAAD(fields)
+		return buffer[:copy(buffer[:], aad[:])]
+	}
+	aad := makeRoomKeyV2AAD(fields)
+	return buffer[:copy(buffer[:], aad[:])]
+}
+
+writeRoomKeyForwardAAD :: proc(
+	fields: RoomKeyForwardAADFields,
+	buffer: ^E2EEAADBuffer,
+) -> []u8 {
+	if fields.logHash == {} {
+		aad := makeRoomKeyForwardAAD(fields)
+		return buffer[:copy(buffer[:], aad[:])]
+	}
+	aad := makeRoomKeyForwardV2AAD(fields)
+	return buffer[:copy(buffer[:], aad[:])]
+}
+
+writeVoiceKeyAAD :: proc(fields: VoiceKeyAADFields, buffer: ^E2EEAADBuffer) -> []u8 {
+	if fields.logHash == {} {
+		aad := makeVoiceKeyAAD(fields)
+		return buffer[:copy(buffer[:], aad[:])]
+	}
+	aad := makeVoiceKeyV2AAD(fields)
+	return buffer[:copy(buffer[:], aad[:])]
+}
+
+// domain || the fields of version 1 || what is new.
 @(private = "file")
-appendLogHash :: proc(fields: []u8, domain: string, logHash: RoomLogHash, aad: []u8) {
-	logHash := logHash
+writeKeyAADV2 :: proc(aad: []u8, domain: string, fields: []u8, added: ..[]u8) {
 	writer := e2eeWriter(aad)
 	e2eeWriteString(&writer, domain)
 	e2eeWriteBytes(&writer, fields)
-	e2eeWriteBytes(&writer, logHash[:])
+	for bytes in added {
+		e2eeWriteBytes(&writer, bytes)
+	}
 	assert(writer.offset == len(aad), "key envelope AAD size mismatch")
 }

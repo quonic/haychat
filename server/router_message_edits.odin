@@ -494,6 +494,10 @@ MainRouterState_messageChangeRefusal :: proc(
 			return common.MESSAGE_DELETE_SIGNATURE_INVALID_MESSAGE
 		}
 		return common.MESSAGE_EDIT_SIGNATURE_INVALID_MESSAGE
+	case .UnknownDevice:
+		return common.ROOM_DEVICE_UNKNOWN_MESSAGE
+	case .OtherDevice:
+		return common.SEALED_ROOM_MESSAGE_INVALID_MESSAGE
 	case .NotApplied:
 		return common.MESSAGE_CHANGE_NOT_STORED_MESSAGE
 	}

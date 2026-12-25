@@ -723,13 +723,16 @@ databaseExecuteListRoomsForUser :: proc(
 // The room's type and members: one row per member, or one row with a NULL member for a room
 // without members, and no row for a room that does not exist. The last columns are the room's
 // encrypted flag (protocol 18) and its member log version (protocol 21: the epoch voice keys
-// must name). Protocol 24: the last is $2's permissions in the room (0 for no account), whose
-// SpeakInVoice decides whether the relay forwards a joiner's frames.
+// must name). Protocol 24: then $2's permissions in the room (0 for no account), whose
+// SpeakInVoice decides whether the relay forwards a joiner's frames. Protocol 55: and the hash of
+// the log's newest entry, which voice keys name too.
 DATABASE_LIST_ROOM_MEMBERS_SQL ::
 	"SELECT r.room_type::text, rm.user_id::text, r.encrypted::text, r.log_version::text, " +
 	DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$2" + DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "r.id" +
-	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + "::text FROM rooms r " +
-	"LEFT JOIN room_members rm ON rm.room_id = r.id WHERE r.id = $1"
+	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + "::text, " +
+	"COALESCE((SELECT encode(sha256(e.entry), 'hex') " +
+	"FROM room_log_entries e WHERE e.room_id = r.id AND e.version = r.log_version), '') " +
+	"FROM rooms r LEFT JOIN room_members rm ON rm.room_id = r.id WHERE r.id = $1"
 
 databaseExecuteListRoomMemberUserIDs :: proc(
 	conn: pg.Conn,
@@ -757,7 +760,8 @@ databaseExecuteListRoomMemberUserIDs :: proc(
 			members.roomFound = true
 			members.roomType = databaseGetRoomType(result, row, 0)
 			members.encrypted = databaseGetBool(result, row, 2)
-			members.logVersion, _ = databaseGetInt(result, row, 3)
+			members.logHead.version, _ = databaseGetInt(result, row, 3)
+			databaseGetHexBytes(result, row, 5, members.logHead.hash[:])
 			mask, _ := databaseGetInt(result, row, 4)
 			members.permissions = common.roomPermissionsFromMask(i64(mask))
 		}
@@ -799,10 +803,13 @@ databaseExecuteListRoomMemberUserIDs :: proc(
 // one before it (DATABASE_PREVIOUS_CHANGES_*); 0 in an unencrypted room.
 //
 // Protocol 54: $17 is the session's device key and $18 the signer it named (DATABASE_SIGNER_*);
-// the last column is the verdict on them, and nothing is stored unless it is 'known'.
+// the fourteenth column is the verdict on them, and nothing is stored unless it is 'known'.
+// Protocol 55: the last column says whether a sealed message is on its device's chain
+// (DATABASE_CHAIN_VERDICT_*), and nothing is stored unless it is 'ok'.
 DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"WITH " + DATABASE_SIGNER_OPEN_SQL + "$2" + DATABASE_SIGNER_DEVICE_SQL + "$17" +
 	DATABASE_SIGNER_BYTES_SQL + "$18" + DATABASE_SIGNER_CLOSE_SQL + ", " +
+	DATABASE_POST_ROOM_CHAIN_SQL + ", " +
 	"member AS (SELECT 1 FROM room_members WHERE room_id = $1 AND user_id = $2), " +
 	"perms AS (SELECT " + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$2" +
 	DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "$1" + DATABASE_ROOM_PERMISSIONS_CLOSE_SQL +
@@ -833,7 +840,8 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"CASE WHEN $4::text = '' THEN decode($9::text, 'hex') ELSE NULL END, " +
 	"(SELECT count(*) FROM bind_in)::smallint, decode(NULLIF($18::text, ''), 'hex') " +
 	"WHERE EXISTS (SELECT 1 FROM member) AND EXISTS (SELECT 1 FROM chat) " +
-	"AND (SELECT verdict FROM signer) = 'known' AND (SELECT ok FROM may_send) " +
+	"AND (SELECT verdict FROM signer) = 'known' AND (SELECT verdict FROM chain) = 'ok' " +
+	"AND (SELECT ok FROM may_send) " +
 	"AND (SELECT ok FROM may_attach) " +
 	"AND (SELECT ok FROM bind_ok) AND NOT EXISTS (SELECT 1 FROM " +
 	DATABASE_USED_ROOM_EDITS_SQL + " e " +
@@ -854,7 +862,20 @@ DATABASE_POST_ROOM_CHAT_MESSAGE_SQL ::
 	"(SELECT ok FROM may_attach)::text, (SELECT ok FROM bind_ok)::text, " +
 	"CASE WHEN (SELECT encrypted FROM room) THEN s.change_id ELSE 0 END::text, " +
 	"COALESCE((SELECT string_agg(change_id::text, ',' ORDER BY user_id) FROM previous), ''), " +
-	"(SELECT verdict FROM signer) FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
+	"(SELECT verdict FROM signer), (SELECT verdict FROM chain) " +
+	"FROM (SELECT 1) AS one LEFT JOIN stored s ON true"
+
+@(private = "file")
+DATABASE_POST_ROOM_CHAIN_SQL ::
+	DATABASE_CHAIN_VERDICT_OPEN_SQL + "$4::text <> ''" + DATABASE_CHAIN_VERDICT_SIGNER_SQL +
+	"$17" + DATABASE_CHAIN_VERDICT_WRITES_SQL +
+	DATABASE_ROOM_DEVICE_WRITES_OPEN_SQL + "$1::bigint" + DATABASE_ROOM_DEVICE_WRITES_ROOM_SQL +
+	"$2::bigint" + DATABASE_ROOM_DEVICE_WRITES_ACCOUNT_SQL + "decode($17::text, 'hex')" +
+	DATABASE_ROOM_DEVICE_WRITES_CLOSE_SQL + DATABASE_CHAIN_VERDICT_CHAIN_SQL +
+	DATABASE_CHAIN_DEVICE_OPEN_SQL + "$1::bigint" + DATABASE_CHAIN_DEVICE_SENDER_SQL +
+	"$2::bigint" + DATABASE_CHAIN_DEVICE_EPOCH_SQL + "$6::bigint" +
+	DATABASE_CHAIN_DEVICE_CHAIN_SQL + "decode($7::text, 'hex')" + DATABASE_CHAIN_DEVICE_CLOSE_SQL +
+	DATABASE_CHAIN_VERDICT_CLOSE_SQL
 
 databaseExecutePostRoomChatMessage :: proc(
 	conn: pg.Conn,
@@ -976,6 +997,15 @@ databaseExecutePostRoomChatMessage :: proc(
 	if verdict := databaseGetMessageSignerVerdict(result, 0, 13); verdict != .Known {
 		return databaseSuccess(
 			common.DatabasePostRoomChatMessageResult{isMember = true, signer = verdict},
+		)
+	}
+	if verdict := databaseGetRoomChainVerdict(result, 14); verdict != .Ok {
+		return databaseSuccess(
+			common.DatabasePostRoomChatMessageResult {
+				isMember = true,
+				staleEpoch = verdict == .Unknown,
+				chain = verdict,
+			},
 		)
 	}
 	if pg.get_is_null(result, 0, 1) {
@@ -1621,6 +1651,8 @@ databaseExecuteRequest :: proc(
 		return databaseExecuteRestrictedUsers(conn)
 	case common.DatabaseRestrictedChangesRequest:
 		return databaseExecuteRestrictedChanges(conn, r)
+	case common.DatabaseRepairDevicesRequest:
+		return databaseExecuteRepairDevices(conn, r)
 	case common.DatabaseKnownAccountsRequest:
 		return databaseExecuteKnownAccounts(conn)
 	case common.DatabaseAccountChangesRequest:

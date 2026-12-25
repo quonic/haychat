@@ -833,6 +833,7 @@ MainRouterState_handleClientRegister :: proc(
 			reason = strings.clone(req.reason),
 			deviceKey = session.clientDeviceKey,
 			deviceLists = common.deviceListsClone(session.deviceLists[:]),
+			serverIdentityPublicKey = state.serverIdentityPublicKey,
 		},
 		PendingDBRequest {
 			requestType = .Register,

@@ -384,6 +384,9 @@ MessageChangeOutcome :: enum u8 {
 	OutdatedKeys, // DirectMessagePostOutcome.OutdatedKeys, of a sealed direct message edit
 	UnknownDeviceList, // Protocol 54: MessageSignerVerdict.UnknownList
 	DeviceRefused, // Protocol 54: MessageSignerVerdict.Refused
+	// Protocol 55, of a sealed room edit: RoomChainVerdict's (Unknown is StaleEpoch).
+	UnknownDevice,
+	OtherDevice,
 	NotApplied, // #329: the answer to a DatabaseUnknownOutcomeRequest
 }
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Live proof of messages between accounts with several devices (#86, protocol 54,
-# docs/plan/2026-12-24-multi-device.md) with headless clients (docs/testing-harness.md, "Devices").
+# Live proof of messages, encrypted rooms and voice between accounts with several devices (#86,
+# protocols 54 and 55, docs/plan/2026-12-24-multi-device.md) with headless clients
+# (docs/testing-harness.md, "Devices").
 # No user can add a device yet, so the client and the proof's own server are built with
 # -define:HAYCHAT_TEST_DEVICE_LISTS=true: a server that takes device lists, and a client with
 # device-add, device-remove and device-list.
@@ -17,15 +18,28 @@ set -euo pipefail
 #   4. room:     the same in #general, whose messages are signed and not encrypted.
 #   5. changes:  another device of the author edits and deletes, in both places: everyone sees the
 #                edit verified and the delete as the author's.
-#   6. later:    bob adds a third device. It reads nothing from before it was added.
-#   7. missing:  that device's key is missing on the server while alice signs in, and comes back
+#   6. secret:   an encrypted room that a1 makes and a2 lets bob into. Its member log has every
+#                device, everybody reads everybody, and a chain has one wrap per device. Every
+#                device's message sync is done with all of it.
+#   7. call:     a2 and b2 hear each other in that room. alice adds a4 meanwhile: the server writes
+#                it into the log, both change their voice keys and go on. a4 reads alice's messages
+#                from before, and bob's only from then on: its sync waits for the one that it has
+#                no key for. It takes the call over from a2.
+#   8. stolen:   a4 lets carol in, and carol reads along. alice removes a4: its session and its
+#                part of the call end, bob's client makes a new key without it, everybody's log
+#                says that carol was added by a removed device, and alice removes carol. Neither
+#                has a wrap for what comes next.
+#   9. later:    bob adds a third device. It reads nothing from before it was added. The server
+#                shows it a member log that differs in one byte from everybody else's: with the
+#                first key that somebody gives out, it says that the list was changed.
+#  10. missing:  that device's key is missing on the server while alice signs in, and comes back
 #                behind the server's back. Alice's message is refused by name (seal_refused) and
 #                goes out again by itself, for all of them.
-#   8. removed:  bob takes the device off his list. Its session ends and it cannot come back, new
+#  11. removed:  bob takes the device off his list. Its session ends and it cannot come back, new
 #                messages have no wrap for it, and what it sent before is marked for a device of
 #                alice's that first sees it now. In #general the server's date makes that a word in
 #                the message's menu.
-#   9. restored: the server is started again on a database from before the removal, with none of
+#  12. restored: the server is started again on a database from before the removal, with none of
 #                bob's devices there. Alice's client gives it the list with the removal again, and
 #                the removed device still cannot come in. Bob's keys on the server are older than
 #                the removal and count for nothing (design 10.5), so her message is not sent, until
@@ -234,8 +248,9 @@ refused_as_removed() {
 		"$2" "the removed device could sign in" >/dev/null
 }
 
-# say FROM room|dm TEXT READER...: FROM sends TEXT, and FROM and every reader see it, verified, and
-# from a device nobody removed. Its ID is in message_id.
+# say FROM room|secret|dm TEXT READER...: FROM sends TEXT to #general, to the encrypted room or to
+# the other account, and FROM and every reader see it, verified, and from a device nobody removed.
+# Its ID is in message_id.
 say() {
 	local from=$1 kind=$2 text=$3 client pattern line protection=encrypted
 	shift 3
@@ -247,6 +262,9 @@ say() {
 		expect_ok "$from" send 1 "$text"
 		pattern="^\\{\"event\":\"room_(chat|opened)\","
 		protection=plain
+	elif [[ "$kind" == secret ]]; then
+		expect_ok "$from" send "$secret_id" "$text"
+		pattern="^\\{\"event\":\"room_(chat|opened)\",.*\"roomID\":$secret_id,"
 	else
 		expect_ok "$from" dm "$(peer_of "$from")" "$text"
 		pattern="^\\{\"event\":\"direct_(message|opened)\","
@@ -257,7 +275,7 @@ say() {
 			"$client does not read \"$text\" from $from")
 		[[ "$line" != *'"device":'* ]] || fail "$client marks a message of a known device: $line"
 	done
-	if [[ "$kind" == room ]]; then
+	if [[ "$kind" != dm ]]; then
 		message_id=$(field "$line" messageID)
 	else
 		message_id=$(field "$line" id)
@@ -284,13 +302,15 @@ changed() {
 	done
 }
 
-# history CLIENT room|dm: fetches the newest page into last_page.
+# history CLIENT room|secret|dm: fetches the newest page into last_page.
 history() {
 	local client=$1 kind=$2 start event=room
 	start=$(lines "$client")
 	if [[ "$kind" == dm ]]; then
 		event=direct
 		expect_ok "$client" dm-history "$(peer_of "$client")"
+	elif [[ "$kind" == secret ]]; then
+		expect_ok "$client" history "$secret_id"
 	else
 		expect_ok "$client" history 1
 	fi
@@ -309,6 +329,97 @@ shown() {
 wraps() {
 	run_sql "SELECT string_agg(d.id::text, ',' ORDER BY d.id) FROM direct_message_wraps w
 		JOIN user_devices d ON d.id = w.device_id WHERE w.message_id = $1"
+}
+
+# chain_wraps MESSAGE: the same for the first envelope of the chain that a message of the encrypted
+# room belongs to.
+chain_wraps() {
+	run_sql "SELECT string_agg(k.device_id::text, ',' ORDER BY k.device_id)
+		FROM room_key_envelope_wraps w
+		JOIN user_encryption_keys k ON k.user_id = w.user_id AND k.key_id = w.key_id
+		WHERE w.envelope_id = (SELECT min(e.id) FROM room_key_envelopes e
+			JOIN chat_messages m ON m.room_id = e.room_id AND m.epoch = e.epoch
+				AND m.sender_user_id = e.sender_user_id AND m.chain_id = e.chain_id
+			WHERE m.id = $1)"
+}
+
+# log_at VERSION CLIENT...: every client has verified the encrypted room's log at VERSION. Its last
+# line is in log_line.
+log_at() {
+	local version=$1 client pattern
+	shift
+	pattern="^\\{\"event\":\"room_log\",\"serverID\":[0-9]+,\"roomID\":$secret_id,"
+	pattern+="\"status\":\"verified\",\"logVersion\":$version,"
+	for client in "$@"; do
+		log_line=$(expect_event "$client" "$pattern" 0 \
+			"client $client did not verify the log at version $version")
+	done
+}
+
+# synced CLIENT WAITING: waits until CLIENT's message sync has read all of the secret room and
+# waits for WAITING items. Without one it is done with everything, else its mark stays before that.
+synced() {
+	local deadline=$((SECONDS + 2 * command_timeout_secs)) room="" latest mark
+	while true; do
+		expect_ok "$1" sync-status >/dev/null
+		if [[ "$last_result" =~ \{\"kind\":\"room\",\"id\":$secret_id,[^}]*\} ]]; then
+			room=${BASH_REMATCH[0]}
+			latest=$(field "$room" latest) mark=$(field "$room" mark)
+			if [[ $(field "$room" waiting) == "$2" && $(field "$room" leftBehind) == 0 ]] &&
+				((latest > 0 && ($2 == 0 ? mark == latest : mark < latest))); then
+				return 0
+			fi
+		fi
+		((SECONDS < deadline)) || fail "client $1's sync is not where it should be: $room"
+		sleep 0.2
+	done
+}
+
+# join_call CLIENT: joins the encrypted room's voice, sending a tone.
+join_call() {
+	local start
+	start=$(lines "$1")
+	expect_ok "$1" voice-source tone:440:0.2
+	expect_ok "$1" voice-gate open
+	expect_ok "$1" voice-join "$secret_id"
+	expect_event "$1" '^\{"event":"voice_status",.*"status":"joined",.*"encrypted":true,' "$start" \
+		"client $1 did not join the encrypted room's voice" >/dev/null
+}
+
+# voice_key CLIENT KIND USER EPOCH START [REST]: a voice_key event of the encrypted room.
+voice_key() {
+	expect_event "$1" "^\\{\"event\":\"voice_key\",\"serverID\":[0-9]+,\"roomID\":$secret_id,$(
+	)\"kind\":\"$2\",\"userID\":$3,\"epoch\":$4,.*${6:-}" "$5" \
+		"client $1 has no voice_key $2 for user $3 at version $4" >/dev/null
+}
+
+# opens_frames CLIENT COUNT: waits until the client has opened COUNT more voice frames.
+opens_frames() {
+	local client=$1 count=$2 first opened deadline=$((SECONDS + command_timeout_secs))
+	expect_ok "$client" voice-stats >/dev/null
+	first=$(field "$last_result" framesOpened)
+	opened=$first
+	while ((opened < first + count)); do
+		((SECONDS < deadline)) || fail "client $client hears nobody ($first to $opened frames)"
+		sleep 0.2
+		expect_ok "$client" voice-stats >/dev/null
+		opened=$(field "$last_result" framesOpened)
+	done
+}
+
+# hears CLIENT...: every client opens voice frames, and in the half second after that all of them.
+# The first frames of a device that takes a call over can come before its key. They name their key
+# by its number in the session alone, and so they are tried with the key of the device before.
+hears() {
+	local client failed
+	for client in "$@"; do
+		opens_frames "$client" 5
+		failed=$(field "$last_result" dropBadTag)
+		opens_frames "$client" 25
+		[[ $(field "$last_result" dropBadTag) == "$failed" ]] ||
+			fail "$client gets frames that do not open"
+		echo "    $client hears the other one"
+	done
 }
 
 # device_id NAME: the server's row of a device.
@@ -331,6 +442,7 @@ odin build server -define:HAYCHAT_TEST_DEVICE_LISTS=true -out:"$server_bin"
 
 alice="dva-$run_tag"
 bob="dvb-$run_tag"
+carol="dvc-$run_tag"
 
 echo "==> [devices] closed: a normal server takes no device list and no second device"
 start_client gate "dvg-$run_tag"
@@ -441,12 +553,143 @@ note_lines "${everyone[@]}"
 expect_ok a2 msg-delete 1 "${room[three]}"
 changed message_deleted room "${room[three]}" "\"removedByServer\":false" "${everyone[@]}"
 
+echo "==> [devices] secret: an encrypted room whose member log has every device"
+start=$(lines a1)
+proof_psql "$device_db" -v owner="$alice" -f deploy/sql/make-admin.sql >/dev/null ||
+	fail "could not make alice an admin"
+expect_event a1 '^\{"event":"account_updated",.*"isAdmin":true' "$start" \
+	"a1 did not hear that alice is an admin" >/dev/null
+start=$(lines a1)
+expect_ok a1 room-create "both,admin-invite,encrypted,managers=none" "secret-$run_tag"
+line=$(expect_event a1 "^\\{\"event\":\"room_created\",.*\"name\":\"secret-$run_tag\"" "$start" \
+	"a1 got no room_created")
+secret_id=$(field "$line" roomID)
+log_at 1 a1 a2 a3
+expect_ok a2 room-add "$secret_id" "$bob_id"
+log_at 2 "${everyone[@]}"
+declare -A secret=()
+say a2 secret "secret one of $run_tag" a1 a3 b1 b2
+secret[one]=$message_id
+[[ $(chain_wraps "$message_id") == "$all_devices" ]] ||
+	fail "a2's chain has wraps for $(chain_wraps "$message_id"), not for $all_devices"
+say b2 secret "secret two of $run_tag" a1 a2 a3 b1
+secret[two]=$message_id
+[[ $(chain_wraps "$message_id") == "$all_devices" ]] ||
+	fail "b2's chain has wraps for $(chain_wraps "$message_id"), not for $all_devices"
+note_lines "${everyone[@]}"
+expect_ok a3 msg-edit "$secret_id" "${secret[one]}" "secret one edited of $run_tag"
+changed message_edited room "${secret[one]}" \
+	"\"editStatus\":\"verified\",.*\"content\":\"secret one edited of $run_tag\"" "${everyone[@]}"
+for name in "${everyone[@]}"; do
+	synced "$name" 0
+done
+
+echo "==> [devices] call: a device is added while two others talk, and takes the call over"
+declare -A at=([a2]=$(lines a2) [b2]=$(lines b2))
+join_call a2
+join_call b2
+voice_key a2 accepted "$bob_id" 2 "${at[a2]}"
+voice_key b2 accepted "$alice_id" 2 "${at[b2]}"
+hears a2 b2
+at=([a2]=$(lines a2) [b2]=$(lines b2))
+add_device a1 a4
+listed a4
+log_at 3 "${everyone[@]}"
+voice_key a2 accepted "$bob_id" 3 "${at[a2]}"
+voice_key b2 accepted "$alice_id" 3 "${at[b2]}"
+hears a2 b2
+start_device a4 "$alice"
+log_at 3 a4
+say b1 secret "secret three of $run_tag" a1 a2 a3 a4 b2
+secret[three]=$message_id
+[[ $(chain_wraps "$message_id") == $(ids "${everyone[@]}" a4) ]] ||
+	fail "b1's chain has wraps for $(chain_wraps "$message_id")"
+start=$(lines a4)
+history a4 secret
+entry=$(shown "${secret[two]}")
+[[ "$entry" == *'"content":""}' ]] || fail "a4 reads what bob wrote before it was added: $entry"
+# Its sync asks for the keys too, so the edit may be there from the start.
+pattern="^\\{\"event\":\"room_(history|opened)\",.*\"content\":\"secret one( edited)? of $run_tag\""
+expect_event a4 "$pattern" "$start" "a4 did not get alice's older key from her other devices" \
+	>/dev/null
+synced a4 1
+at=([a2]=$(lines a2) [b2]=$(lines b2) [a4]=$(lines a4))
+join_call a4
+expect_event a2 '^\{"event":"voice_left",.*"reason":"joined voice on another device"' "${at[a2]}" \
+	"a2 is still in the call" >/dev/null
+voice_key b2 accepted "$alice_id" 3 "${at[b2]}"
+voice_key a4 accepted "$bob_id" 3 "${at[a4]}"
+hears a4 b2
+
+echo "==> [devices] stolen: what a device does is undone after it is removed"
+start_device c1 "$carol"
+carol_id=$(self_id c1)
+expect_ok a4 user-keys "$carol_id"
+expect_event a4 "^\\{\"event\":\"user_keys\",.*\"userID\":$carol_id,.*\"canEncrypt\":true," 0 \
+	"a4 got no keys for carol" >/dev/null
+expect_ok a4 room-add "$secret_id" "$carol_id"
+log_at 4 "${everyone[@]}" a4 c1
+[[ "$log_line" == *"added $carol"* ]] || fail "the log does not say who added carol: $log_line"
+say b2 secret "secret four of $run_tag" "${everyone[@]}" a4 c1
+sleep 1.1
+at=([a4]=$(lines a4) [b2]=$(lines b2))
+expect_ok a1 device-remove "${device_key[a4]}"
+expect_event a4 '^\{"event":"session_ended",.*"kind":"device_refused",' "${at[a4]}" \
+	"the removed device kept its session" >/dev/null
+log_at 5 "${everyone[@]}" c1
+for name in "${everyone[@]}" c1; do
+	expect_ok "$name" room-log "$secret_id"
+	owner=$alice
+	[[ "$name" == a* ]] && owner=you
+	expect_event "$name" "^\\{\"event\":\"room_log\",.*\"logVersion\":5,.*$(
+	)$carol was added by a device that $owner ha(s|ve) removed since\\." 0 \
+		"client $name does not say that a removed device added carol" >/dev/null
+done
+join_call a2
+voice_key b2 accepted "$alice_id" 5 "${at[b2]}"
+hears a2 b2
+expect_ok a1 room-remove "$secret_id" "$carol_id"
+log_at 6 "${everyone[@]}"
+start=$(lines c1)
+say b1 secret "secret five of $run_tag" a1 a2 a3 b2
+say a2 secret "secret six of $run_tag" a1 a3 b1 b2
+[[ $(chain_wraps "$message_id") == "$all_devices" ]] ||
+	fail "a2's chain has wraps for $(chain_wraps "$message_id"), not for $all_devices"
+hears a2 b2
+expect_ok c1 history 1
+! tail -n "+$((start + 1))" "$work_dir/c1.out" | grep -Eq "secret (five|six) of" ||
+	fail "carol reads a room that she was removed from"
+expect_ok a2 voice-leave
+expect_ok b2 voice-leave
+stop_client c1
+kill "${client_pid[a4]}" 2>/dev/null || true
+wait "${client_pid[a4]}" 2>/dev/null || true
+unset "client_pid[a4]"
+
 echo "==> [devices] later: a device reads nothing from before it was added"
 stop_client a1
 stop_client a2
 add_device b1 b3
 listed b3
+log_at 7 a3 b1 b2
+# While b3 reads the log for the first time, the last entry has another second in it. The server
+# writes such an entry without a signature, so nothing in it is wrong.
+other_second="UPDATE room_log_entries SET entry = set_byte(entry, 130, get_byte(entry, 130) # 1)
+	WHERE room_id = $secret_id AND version = 7"
+run_sql "$other_second"
 start_device b3 "$bob"
+log_at 7 b3
+other_head=$(field "$log_line" headHash)
+run_sql "$other_second"
+log_at 7 b1
+[[ "$other_head" != $(field "$log_line" headHash) ]] || fail "b3 has the same log as b1"
+start=$(lines b3)
+say b1 secret "secret seven of $run_tag" a3 b2
+expect_event b3 "^\\{\"event\":\"room_log\",.*\"roomID\":$secret_id,\"status\":\"failed\",.*$(
+)\"logError\":\"Fork\",\"warning\":\"This room's member list was changed on the server\"" "$start" \
+	"b3 did not notice that its log is another one" >/dev/null
+! tail -n "+$((start + 1))" "$work_dir/b3.out" | grep -q "secret seven of" ||
+	fail "b3 shows a message in a room with another log"
 history b3 dm
 for number in two three four; do
 	entry=$(shown "${direct[$number]}")
@@ -520,6 +763,10 @@ for number in seven eight; do
 	[[ $(wraps "${direct[$number]}") == "$all_devices" ]] ||
 		fail "direct message $number has wraps for $(wraps "${direct[$number]}")"
 done
+log_at 8 a1b a3 b1 b2
+say b2 secret "secret eight of $run_tag" a1b a3 b1
+[[ $(chain_wraps "$message_id") == "$all_devices" ]] ||
+	fail "b2's chain has wraps for $(chain_wraps "$message_id"), not for $all_devices"
 # a2 was away since before the device was added, and hears of it when it is gone already.
 start_device a2b "$alice" a2
 knows a2b "$bob_id" 2 1
@@ -530,12 +777,11 @@ entry=$(shown "${direct[six]}")
 	fail "a2 does not mark what the removed device sent: $entry"
 [[ $(shown "${direct[eight]}") != *'"device":'* ]] || fail "a2 marks a message of an active device"
 history a2b room
-# The room is not encrypted, so no client keeps what it read there, and the server dates this one
-# before the removal: no mark, only a word in the message's menu.
+# The room is not encrypted, so no client keeps what it read there. It is marked all the same.
 entry=$(shown "${room[four]}")
-[[ "$entry" == *'"device":"removed_later"'* &&
+[[ "$entry" == *'"device":"removed"'* &&
 	"$entry" == *"\"content\":\"room four of $run_tag\"}" ]] ||
-	fail "a2 does not say quietly what the removed device sent to the room: $entry"
+	fail "a2 does not mark what the removed device sent to the room: $entry"
 # a1 had both before it heard of the removal: its file has the direct message without a mark.
 history a1b dm
 [[ $(shown "${direct[six]}") != *'"device":'* ]] ||

@@ -606,8 +606,8 @@ Nice to have, if they cost nothing: shadow stacks and Control Flow Guard.
 
 ### Windows 10 and 11
 
-**The lock-down holds on both, once Windows has the updates of September 2023.** The trial's zip,
-exactly as a tester would get it, ran in two more of our own virtual machines
+**The lock-down holds on both, in version 22H2 or newer with the updates since September 2023.** The
+trial's zip, exactly as a tester would get it, ran in two more of our own virtual machines
 ([`docs/windows-vm.md`](../windows-vm.md)): put into Downloads, extracted with Explorer, by an
 ordinary user, with a double click. Each system ran it as installed from Microsoft's ISO and again
 with everything that Windows Update had on 2026-12-24.
@@ -628,11 +628,12 @@ attempts above is the same on every one of them. The times are from a busy compu
 
 - **Windows 10 without the updates** answers the question about shared memory with 0. The client
   finds that out with its own 16 MB, says `SystemTooOld`, shows file cards, and Settings → General
-  says to install Windows' updates. An answer that never comes, or stands still, is not taken for
-  an old Windows: that stays `NotLockedDown`. The lowest build that was tried and has pictures is
-  19045.6456. The counter came with the updates of 12 September 2023
+  says to install Windows' updates or a newer version. An answer that never comes, or stands still,
+  is not taken for an old Windows: that stays `NotLockedDown`. The lowest build that was tried and
+  has pictures is 19045.6456. The counter came with the updates of 12 September 2023
   ([19045.3448](https://support.microsoft.com/help/5030211)), by Microsoft's documentation, which
-  names the month.
+  names the month. It names no version before 22H2, so Windows 10 LTSC 2019 and 2021 and Windows 11
+  21H2 probably never get the counter (not tried).
 - **Kinds of handles:** none that Server 2025 does not have. Windows 10 has one kind less.
 - **Libraries in the decoder:** the program itself, `ntdll`, `kernel32` and `KernelBase`, and once
   for each new program file `apphelp.dll`, a part of Windows that looks for programs with known

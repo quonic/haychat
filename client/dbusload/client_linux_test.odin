@@ -20,7 +20,8 @@ import "silentbus"
 @(private = "file")
 TEST_WAIT :: 3 * time.Second
 
-// LEFT_BEHIND_MAX counts for the whole process, so the tests that leave threads behind take turns.
+// LEFT_BEHIND_MAX counts for the whole process, and one test fills it up. So every test that opens
+// a client takes this first.
 @(private = "file")
 leftBehindTestLock: sync.Mutex
 
@@ -210,6 +211,7 @@ testClientNoticesThatTheBusGoes :: proc(t: ^testing.T) {
 	if !libraryIsThere(t) {
 		return
 	}
+	holdLeftBehindLock(t)
 	bus: silentbus.Bus
 	silentbus.start(t, &bus, .Accepts)
 	client := DBusClient {
@@ -233,6 +235,7 @@ testClientTakesALateConnection :: proc(t: ^testing.T) {
 	if !libraryIsThere(t) {
 		return
 	}
+	holdLeftBehindLock(t)
 	bus: silentbus.Bus
 	silentbus.start(t, &bus, .Full)
 	defer silentbus.stop(&bus)
@@ -258,6 +261,7 @@ testClientClosesWhenTheBusReadsNothing :: proc(t: ^testing.T) {
 	if !libraryIsThere(t) {
 		return
 	}
+	holdLeftBehindLock(t)
 	bus: silentbus.Bus
 	silentbus.start(t, &bus, .Accepts)
 	defer silentbus.stop(&bus)
@@ -282,6 +286,7 @@ testClientClosesWhenTheBusReadsNothing :: proc(t: ^testing.T) {
 
 @(test)
 testSessionBusAddressIsFoundLikeLibdbusDoes :: proc(t: ^testing.T) {
+	holdLeftBehindLock(t)
 	NAMES :: [?]string{"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"}
 	before: [len(NAMES)]string
 	for name, index in NAMES {

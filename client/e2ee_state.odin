@@ -45,7 +45,7 @@ import "core:time"
 // - A request the server does not answer is sent again after a pause (#285, e2ee_retry.odin),
 //   and every session confirms the pins before anything is sealed to them.
 // - Protocol 49 (#85, forward secrecy design 7.1): every wrap names the key it is for
-//   (KeyPin_encryptionKeyID), and the server stores nothing with a wrap for a key that is no
+//   (KeyPinBundle_keyID), and the server stores nothing with a wrap for a key that is no
 //   longer its account's. State_e2eeKeysOutdated takes the accounts such a refusal names
 //   (seal_refused.odin).
 // - A key change or an invalid key is cleared only by a bundle that verifies against the pin, or
@@ -265,7 +265,6 @@ ServerE2EEState_user :: proc(server: ^ServerE2EEState, userID: int) -> ^E2EEUser
 	return &server.users[len(server.users) - 1]
 }
 
-@(private = "file")
 ServerE2EEState_findUser :: proc(server: ^ServerE2EEState, userID: int) -> (^E2EEUser, bool) {
 	for &user in server.users {
 		if user.userID == userID {
@@ -558,6 +557,19 @@ State_e2eeRequestUserKeys :: proc(
 		}
 	}
 	return State_e2eeSendWantedKeys(state, serverID, forceBundle)
+}
+
+// What the server said of the account's key in this session. This account's own always matches.
+State_e2eeServerKeyStatus :: proc(state: ^State, serverID, userID: int) -> E2EEServerKeyStatus {
+	if userID == State_selfUserID(state, serverID) {
+		return .Matches
+	}
+	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
+		if user, found := ServerE2EEState_findUser(&state.e2ee[index], userID); found {
+			return user.status
+		}
+	}
+	return .Unknown
 }
 
 // Whether a fetch of the account's bundle is on its way (the harness's user_key_digests).
@@ -1152,16 +1164,6 @@ e2eeEnvelopeBufferFree :: proc(buffer: []u8) {
 		crypto.zero_explicit(raw_data(buffer), len(buffer))
 	}
 	delete(buffer)
-}
-
-// The name of userID's pinned encryption key (protocol 49); zero without a pin.
-State_e2eePeerKeyID :: proc(state: ^State, serverID, userID: int) -> common.EncryptionKeyID {
-	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
-		if pin, hasPin := KeyStore_pin(&state.e2ee[index].store, userID); hasPin {
-			return KeyPin_encryptionKeyID(pin)
-		}
-	}
-	return {}
 }
 
 // The pinned ML-KEM-768 key of userID when it is in memory, the key an envelope wraps to

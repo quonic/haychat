@@ -16,14 +16,15 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 7, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// Format 9, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
-// without ML-KEM keys, format 5 without cache_files, and format 6 without devices,
-// sign_in_number and signed_in_name; an older file loads as is and is written back as format 7,
-// which an older build reads only read-only, so it never drops what it does not know):
+// without ML-KEM keys, format 5 without cache_files, format 6 without devices, sign_in_number and
+// signed_in_name, format 7 without sync and what cache_files says of cursors, and format 8 without
+// the device_key of room_chains; an older file loads as is and is written back as format 9, which
+// an older build reads only read-only, so it never drops what it does not know):
 //
 //   {
-//     "format": 7,
+//     "format": 9,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
@@ -36,11 +37,14 @@ import "core:strings"
 //                "older_device_lists": "<hex, 16 bytes for each name>",
 //                "awaited_device_lists": [{"name": "<hex 16>", "device_key": "<hex>"}]}],
 //     "rooms": [{"room_id": 5, "log_version": 3, "log_head_hash": "<hex SHA-256>"}],
-//     "room_chains": [{"room_id": 5, "epoch": 3, "sender_user_id": 2, "chain_id": "<hex 16>",
-//                      "start_index": 0, "chain_key": "<hex 32>"}],
+//     "room_chains": [{"room_id": 5, "epoch": 3, "sender_user_id": 2, "device_key": "<hex>",
+//                      "chain_id": "<hex 16>", "start_index": 0, "chain_key": "<hex 32>"}],
 //     "direct_conversations": [{"peer_user_id": 2, "encrypted": true}],
 //     "cache_files": [{"room_id": 5, "file_id": "<hex 16>", "last_sequence": 812,
-//                      "erase_at": 1731600000, "ended_at": 1731600000}]
+//                      "erase_at": 1731600000, "ended_at": 1731600000,
+//                      "cursor": 40210, "mark": 40198, "sync_again": true}],
+//     "sync": {"history_id": "<hex 16>", "direct_cursor": 40180, "signed_in_seconds": 90210,
+//              "seen": [{"room_id": 5, "change_id": 40215, "seconds": 86400}]}
 //   }
 //
 // cache_files (#85, docs/plan/2026-12-24-forward-secrecy.md 4.4) says of each conversation's
@@ -53,6 +57,19 @@ import "core:strings"
 // the list only together with the messages, and a restore makes it true of the files that the
 // profile then has (keyBackupSettleCacheFiles).
 //
+// cursor and mark (#85 F2, message_sync.odin) are copies of what the file's last cursor record
+// says: how far the file is complete, and what of that the server may be told. They belong to
+// history_id and are left out when they are 0. They tell whether a conversation has something new
+// without reading its file; the file's own record is what counts. sync_again says that it does not
+// count: the server's change numbers began again under the same history_id, and the conversation
+// has to be read from the beginning.
+//
+// sync has what belongs to the whole server: the history the numbers belong to, how far every
+// direct conversation is finished (direct_cursor), and how long this profile was signed in while it
+// could write its message cache (signed_in_seconds). seen notes that everything in a conversation
+// up to change_id had arrived when signed_in_seconds was seconds, while something in it waits for
+// its key. Nothing of the four goes into a key backup: a cursor there comes from the cache file.
+//
 // room_chains (E4b, design 6.3, 6.4) holds the sender chains this profile opened from verified
 // SenderKey distributions (its own included): the chain key at start_index, from which every
 // later message key of the chain is derived. It is a cache: the server keeps every envelope
@@ -60,6 +77,8 @@ import "core:strings"
 // (ClientFetchRoomKeys). It is secret like the private keys in config.json; chain keys are
 // wiped from memory when the store is freed. The sending side of a chain is never stored:
 // every run starts new chains (room_chains.odin), so a message index is never used twice.
+// device_key (protocol 55, #86) is the sender's device whose chain it is, the only one whose
+// messages count on it. It is left out when that is the account key.
 //
 // rooms (E4a, design 6.2) holds, per encrypted room, the head of its member log this profile
 // last verified: the newest entry's version and hash. A log that rewrites that entry (a fork)
@@ -99,7 +118,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 7
+KEY_STORE_FORMAT :: 9
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -156,6 +175,7 @@ KeyStoreFileRoomChain :: struct {
 	room_id:        int,
 	epoch:          int,
 	sender_user_id: int,
+	device_key:     string `json:"device_key,omitempty"`, // Format 9
 	chain_id:       string,
 	start_index:    u32,
 	chain_key:      string,
@@ -171,6 +191,8 @@ KeyStoreRoomChain :: struct {
 	roomID:       int,
 	epoch:        int,
 	senderUserID: int,
+	// The sender's device whose chain it is; zeros for the account key (roomChainDevice).
+	deviceKey:    common.DevicePublicKeyBytes,
 	chainID:      common.ChainID,
 	startIndex:   u32,
 	chainKey:     common.ChainKey,
@@ -193,6 +215,10 @@ KeyStoreFileCacheFile :: struct {
 	last_sequence: u64,
 	erase_at:      Maybe(i64) `json:"erase_at,omitempty"`,
 	ended_at:      Maybe(i64) `json:"ended_at,omitempty"`,
+	// Format 8.
+	cursor:        Maybe(int) `json:"cursor,omitempty"`,
+	mark:          Maybe(int) `json:"mark,omitempty"`,
+	sync_again:    Maybe(bool) `json:"sync_again,omitempty"`,
 }
 
 // The same in memory.
@@ -203,6 +229,42 @@ KeyStoreCacheFile :: struct {
 	lastSequence: u64,
 	eraseAt:      i64, // Unix seconds, 0 for never
 	endedAt:      i64, // Unix seconds, 0 while the account is in the room
+	// What the file's last cursor record said when this was last brought up to date.
+	cursor:       int,
+	mark:         int,
+	// The file's cursor does not count: the conversation has to be read from the beginning.
+	syncAgain:    bool,
+}
+
+// What the message sync keeps for the whole server (format 8).
+KeyStoreFileSync :: struct {
+	history_id:        string,
+	direct_cursor:     int,
+	signed_in_seconds: i64,
+	seen:              [dynamic]KeyStoreFileSeen,
+}
+
+KeyStoreFileSeen :: struct {
+	room_id:      Maybe(int) `json:"room_id,omitempty"`,
+	peer_user_id: Maybe(int) `json:"peer_user_id,omitempty"`,
+	change_id:    int,
+	seconds:      i64,
+}
+
+// The same in memory.
+KeyStoreSync :: struct {
+	historyID:       common.HistoryID,
+	directCursor:    int,
+	signedInSeconds: i64,
+	seen:            [dynamic]KeyStoreSeen, // Per conversation, ascending
+}
+
+// Everything in the conversation up to changeID had arrived when signedInSeconds was atSeconds.
+KeyStoreSeen :: struct {
+	kind:      MessageCacheConversationKind,
+	id:        int,
+	changeID:  int,
+	atSeconds: i64,
 }
 
 KeyStoreFile :: struct {
@@ -215,11 +277,13 @@ KeyStoreFile :: struct {
 	room_chains:          [dynamic]KeyStoreFileRoomChain,
 	direct_conversations: [dynamic]KeyStoreFileDirectConversation,
 	cache_files:          [dynamic]KeyStoreFileCacheFile,
+	sync:                 KeyStoreFileSync,
 }
 
 KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
 	for chain in file.room_chains {
 		delete(chain.chain_id)
+		delete(chain.device_key)
 		wipeString(chain.chain_key)
 		delete(chain.chain_key)
 	}
@@ -239,6 +303,8 @@ KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
 		delete(cacheFile.file_id)
 	}
 	delete(file.cache_files)
+	delete(file.sync.history_id)
+	delete(file.sync.seen)
 	file^ = {}
 }
 
@@ -287,6 +353,7 @@ KeyStore :: struct {
 	roomChains:          [dynamic]KeyStoreRoomChain,
 	directConversations: [dynamic]KeyStoreFileDirectConversation,
 	cacheFiles:          [dynamic]KeyStoreCacheFile,
+	sync:                KeyStoreSync,
 }
 
 KeyStore_deinit :: proc(store: ^KeyStore) {
@@ -301,6 +368,7 @@ KeyStore_deinit :: proc(store: ^KeyStore) {
 	delete(store.rooms)
 	delete(store.directConversations)
 	delete(store.cacheFiles)
+	delete(store.sync.seen)
 	store^ = {}
 }
 
@@ -319,7 +387,8 @@ KeyStore_dropRoomChains :: proc(store: ^KeyStore) {
 // A copy of what a key backup keeps of a store (key_backup.odin): everything but its room
 // chains, its path and the ML-KEM keys in memory (the pins keep their digests). The sign-in number
 // goes with it: a profile restored from the backup is a copy if the first one has signed in since.
-// Over the same account's profile the higher number counts (keyBackupKeepLearned).
+// Over the same account's profile the higher number counts (keyBackupKeepLearned). The sync's part
+// stays here, so a restored profile asks which direct conversations changed from the beginning.
 KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	clone := KeyStore {
 		loaded          = true,
@@ -335,7 +404,18 @@ KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	append(&clone.rooms, ..store.rooms[:])
 	append(&clone.directConversations, ..store.directConversations[:])
 	append(&clone.cacheFiles, ..store.cacheFiles[:])
+	// The cache file that goes with it says how far it is complete, and this may be ahead of it.
+	KeyStore_forgetSync(&clone)
 	return clone
+}
+
+// Forgets how far the messages of store's server are fetched, but not which files there are.
+KeyStore_forgetSync :: proc(store: ^KeyStore) {
+	for &file in store.cacheFiles {
+		file.cursor, file.mark, file.syncAgain = 0, 0, false
+	}
+	delete(store.sync.seen)
+	store.sync = {}
 }
 
 KeyStore_pinIndex :: proc(store: KeyStore, userID: int) -> int {
@@ -519,7 +599,7 @@ KeyStore_cacheFile :: proc(
 // Adds or replaces what is known of a cache file, and drops an entry that says nothing. Returns
 // true when that changed something (the caller saves then).
 KeyStore_setCacheFile :: proc(store: ^KeyStore, file: KeyStoreCacheFile) -> bool {
-	saysNothing := file.fileID == {} && file.endedAt == 0
+	saysNothing := file.fileID == {} && file.endedAt == 0 && !file.syncAgain
 	for existing, index in store.cacheFiles {
 		if existing.kind != file.kind || existing.id != file.id {
 			continue
@@ -629,6 +709,9 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 		}
 		idOK := common.decodeHexIntoBuffer(fileChain.chain_id, chain.chainID[:])
 		keyOK := common.decodeHexIntoBuffer(fileChain.chain_key, chain.chainKey[:])
+		if len(fileChain.device_key) > 0 {
+			idOK &&= common.decodeHexIntoBuffer(fileChain.device_key, chain.deviceKey[:])
+		}
 		added := idOK && keyOK && KeyStore_addRoomChain(&store, chain)
 		crypto.zero_explicit(&chain, size_of(chain))
 		if !added {
@@ -653,16 +736,75 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 			lastSequence = cacheFile.last_sequence,
 			eraseAt      = cacheFile.erase_at.? or_else 0,
 			endedAt      = cacheFile.ended_at.? or_else 0,
+			cursor       = cacheFile.cursor.? or_else 0,
+			mark         = cacheFile.mark.? or_else 0,
+			syncAgain    = cacheFile.sync_again.? or_else false,
 		}
 		idOK := common.decodeHexIntoBuffer(cacheFile.file_id, entry.fileID[:])
 		_, isDuplicate := KeyStore_cacheFile(&store, entry.kind, entry.id)
-		if isRoom == isDirect || entry.id <= 0 || !idOK || isDuplicate {
+		cursorOK := entry.mark >= 0 && entry.mark <= entry.cursor
+		if isRoom == isDirect || entry.id <= 0 || !idOK || !cursorOK || isDuplicate {
 			KeyStore_refuseWrites(&store, "the key store file has an invalid cache file entry")
 			continue
 		}
 		append(&store.cacheFiles, entry)
 	}
+	if !keyStoreSyncFromFile(file.sync, &store.sync) {
+		KeyStore_refuseWrites(&store, "the key store file has an invalid sync entry")
+	}
 	return store
+}
+
+@(private = "file")
+keyStoreSyncFromFile :: proc(file: KeyStoreFileSync, sync: ^KeyStoreSync) -> bool {
+	if len(file.history_id) == 0 {
+		return true // An older format, or a server that was never asked
+	}
+	if file.direct_cursor < 0 || file.signed_in_seconds < 0 {
+		return false
+	}
+	common.decodeHexIntoBuffer(file.history_id, sync.historyID[:]) or_return
+	sync.directCursor = file.direct_cursor
+	sync.signedInSeconds = file.signed_in_seconds
+	for entry in file.seen {
+		roomID, isRoom := entry.room_id.?
+		peerUserID, isDirect := entry.peer_user_id.?
+		seen := KeyStoreSeen {
+			kind      = isRoom ? .Room : .Direct,
+			id        = isRoom ? roomID : peerUserID,
+			changeID  = entry.change_id,
+			atSeconds = entry.seconds,
+		}
+		if isRoom == isDirect || seen.id <= 0 || seen.changeID <= 0 || seen.atSeconds < 0 {
+			return false
+		}
+		append(&sync.seen, seen)
+	}
+	return true
+}
+
+@(private = "file")
+keyStoreSyncToFile :: proc(sync: KeyStoreSync) -> (file: KeyStoreFileSync) {
+	historyID := sync.historyID
+	file = {
+		history_id        = common.encodeBytesToHex(historyID[:]),
+		direct_cursor     = sync.directCursor,
+		signed_in_seconds = sync.signedInSeconds,
+		seen              = make([dynamic]KeyStoreFileSeen, 0, len(sync.seen)),
+	}
+	for seen in sync.seen {
+		entry := KeyStoreFileSeen {
+			change_id = seen.changeID,
+			seconds   = seen.atSeconds,
+		}
+		if seen.kind == .Room {
+			entry.room_id = seen.id
+		} else {
+			entry.peer_user_id = seen.id
+		}
+		append(&file.seen, entry)
+	}
+	return
 }
 
 // One user entry of any format. The pin is owned, also when ok is false.
@@ -911,12 +1053,14 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		}
 		chainID := chain.chainID
 		chainKey := chain.chainKey
+		deviceKey := chain.deviceKey
 		append(
 			&file.room_chains,
 			KeyStoreFileRoomChain {
 				room_id = chain.roomID,
 				epoch = chain.epoch,
 				sender_user_id = chain.senderUserID,
+				device_key = deviceKey == {} ? "" : common.encodeBytesToHex(deviceKey[:]),
 				chain_id = common.encodeBytesToHex(chainID[:]),
 				start_index = chain.startIndex,
 				chain_key = common.encodeBytesToHex(chainKey[:]),
@@ -941,8 +1085,18 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		if cacheFile.endedAt != 0 {
 			entry.ended_at = cacheFile.endedAt
 		}
+		if cacheFile.cursor != 0 {
+			entry.cursor = cacheFile.cursor
+		}
+		if cacheFile.mark != 0 {
+			entry.mark = cacheFile.mark
+		}
+		if cacheFile.syncAgain {
+			entry.sync_again = true
+		}
 		append(&file.cache_files, entry)
 	}
+	file.sync = keyStoreSyncToFile(store.sync)
 	data, err := marshalSecretJSON(file, {pretty = true})
 	if err != nil {
 		return nil, false

@@ -423,7 +423,7 @@ ClientServerTransport_startConnect :: proc(
 			"failed to create ENet client host",
 		)
 	}
-	transport.enetDrops = new(ClientENetDrops)
+	transport.enetPackets = new(ClientENetPackets)
 
 	// The worker resolves the address before it takes its mutex. Without it (tests driving the
 	// state machine directly) the lookup runs here.
@@ -611,6 +611,7 @@ ClientServerTransport_connected :: proc(
 		videoSessionLimits = transport.authenticatedVideoSession,
 		signInDevice       = transport.authenticatedDevice,
 		signedInName       = strings.clone(transport.nickname),
+		historyID          = transport.authenticatedHistoryID,
 	}
 	// The event has them now. The account has the name if this sign-in asked for it, so the next
 	// one does not ask again.

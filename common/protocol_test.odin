@@ -215,6 +215,7 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ServerChangedDirects, 272},
 	{.ClientSyncMarks, 273},
 	{.ClientHeldKeys, 274},
+	{.ClientEnvelopeWraps, 275},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -779,10 +780,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// history requests and sealedOmitted on their rows); 54 made a device sign every message, edit
 	// and delete and sealed direct messages for every device of both accounts (#86, MD3,
 	// message_signer.odin and direct_message_wraps.odin: signer and ownWrap, leftOutKeys,
-	// ClientHeldKeys).
+	// ClientHeldKeys); 55 put devices into the member log and the room and voice keys (#86, MD4,
+	// room_log_devices.odin and envelope_parts.odin: ServerRoomLog.lists, logHash, deviceKey and
+	// signer of the key envelopes, ServerRoomKeyRequest.deviceKey, ClientEnvelopeWraps).
 	assert(
-		protocolVersion == 54,
-		fmt.tprintf("expected protocol version 54 for signing devices, got %d", protocolVersion),
+		protocolVersion == 55,
+		fmt.tprintf("expected protocol version 55 for devices in rooms, got %d", protocolVersion),
 	)
 }
 

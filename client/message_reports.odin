@@ -354,8 +354,15 @@ State_messageReportDisclose :: proc(
 	open: DirectOpenKeys,
 	sender: common.KnownDeviceLists,
 	version: ^MessageReportVersion,
+	messageID: int, // An edit's own ID with isEdit
+	isEdit: bool,
 ) -> bool {
 	if len(version.sealed) == 0 {
+		return true
+	}
+	// #85: what is on this disk says it without the key that opened it once. A history page may
+	// have come without a direct message's wraps (message_sync_pages.odin).
+	if State_messageCacheDisclose(state, source, version, messageID, isEdit) {
 		return true
 	}
 	if source.kind == .Room {
@@ -481,7 +488,7 @@ State_messageReportSource :: proc(
 		sender    = sender,
 		recipient = open.ownIdentityPublicKey,
 	}
-	if State_messageReportDisclose(state, source, open, sender, &original) {
+	if State_messageReportDisclose(state, source, open, sender, &original, messageID, false) {
 		messageReportAddVersion(&source, &keys, original, attachments)
 	}
 	crypto.zero_explicit(&original.messageKey, size_of(original.messageKey))
@@ -490,7 +497,7 @@ State_messageReportSource :: proc(
 			continue
 		}
 		version := messageReportEditVersion(edit, edit.content, index + 1)
-		if State_messageReportDisclose(state, source, open, sender, &version) {
+		if State_messageReportDisclose(state, source, open, sender, &version, edit.id, true) {
 			messageReportAddVersion(&source, &keys, version, nil)
 		}
 		crypto.zero_explicit(&version.messageKey, size_of(version.messageKey))
@@ -500,7 +507,7 @@ State_messageReportSource :: proc(
 	   lastEdit.id == view.shownEditID &&
 	   MessageReportSource_version(&source, lastEdit.clientMessageId) == nil {
 		version := messageReportEditVersion(lastEdit, view.shownContent, editCount)
-		if State_messageReportDisclose(state, source, open, sender, &version) {
+		if State_messageReportDisclose(state, source, open, sender, &version, lastEdit.id, true) {
 			messageReportAddVersion(&source, &keys, version, nil)
 		}
 		crypto.zero_explicit(&version.messageKey, size_of(version.messageKey))
@@ -1169,13 +1176,17 @@ State_messageReportCheckRow :: proc(state: ^State, serverID: int, row: ^MessageR
 	row.check = .Verified
 	#partial switch finding.signer {
 	case .RemovedDevice:
-		row.device = {.Removed, finding.device.removedAt}
+		row.device = {
+			state     = .Removed,
+			removedAt = finding.device.removedAt,
+		}
 	case .AccountKeyRemoved:
-		row.device = {.AccountKeyRemoved, finding.device.removedAt}
+		row.device = {
+			state     = .AccountKeyRemoved,
+			removedAt = finding.device.removedAt,
+		}
 	}
-	// isKept in every conversation: a removed device is always said, whatever the server's date,
-	// because somebody is judged by it.
-	messageDeviceSettle(&row.device, row.entry.versionAt, isLive = false, isKept = true)
+	messageDeviceSettle(&row.device, row.entry.versionAt, isLive = false)
 	row.text = finding.content
 	finding.content = ""
 	if len(row.entry.sealed) == 0 {

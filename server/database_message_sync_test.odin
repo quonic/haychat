@@ -104,6 +104,7 @@ syncTestPost :: proc(conn: pg.Conn, roomID, senderID: int, sealed := true) -> Sy
 		request.sealed = slice.clone([]u8{2, 7, u8(senderID)})
 		request.epoch = 2
 		request.chainId = common.ChainID(databaseTestClientMessageID())
+		request = databaseTestOnChain(conn, request)
 	}
 	defer delete(request.sealed)
 	response := databaseExecuteRequest(conn, request)
@@ -163,6 +164,7 @@ syncTestEdit :: proc(
 		request.sealed = []u8{2, 9, u8(actorID)}
 		request.epoch = 2
 		request.chainId = common.ChainID(databaseTestClientMessageID())
+		request = databaseTestOnChain(conn, request)
 	} else {
 		request.content = "edited"
 		request.signature = DATABASE_TEST_SIGNATURE
@@ -1176,7 +1178,8 @@ testSyncMarksAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	expect(conn, "the same marks again", stored, 0, marks)
 	expectOld(conn, "the same marks again", 2, 1)
-	// An envelope ID above the newest one there is counts as that one's, 4.
+	// An envelope ID above the newest one there is counts as that one's.
+	last := syncTestInt(conn, "SELECT max(id)::text FROM room_key_envelopes")
 	stored = syncTestMarks(
 		conn,
 		a,
@@ -1186,7 +1189,9 @@ testSyncMarksAgainstPostgreSQL :: proc(t: ^testing.T) {
 		{roomId = second, changeId = newest.upTo},
 		{peerUserId = b, changeId = 9},
 	)
-	marks = fmt.tprintf("%d:d%d:9 %d:r%d:5:4 %d:r%d:%d:0", a, b, a, roomID, a, second, newest.upTo)
+	marks = fmt.tprintf(
+		"%d:d%d:9 %d:r%d:5:%d %d:r%d:%d:0", a, b, a, roomID, last, a, second, newest.upTo,
+	)
 	expect(conn, "an envelope that is not there", stored, 1, marks)
 	expectOld(conn, "an envelope that is not there", 1, 1)
 	stored = syncTestMarks(
@@ -1194,7 +1199,7 @@ testSyncMarksAgainstPostgreSQL :: proc(t: ^testing.T) {
 		a,
 		alice.identityPublicKey,
 		history,
-		{roomId = roomID, changeId = 5, envelopeId = 5},
+		{roomId = roomID, changeId = 5, envelopeId = last + 1},
 	)
 	expect(conn, "another one that is not there", stored, 0, marks)
 
@@ -1536,7 +1541,12 @@ testRoomKeysSayHowFarTheyGoAgainstPostgreSQL :: proc(t: ^testing.T) {
 	fetch :: proc(conn: pg.Conn, userID, roomID, after: int) -> (count, upTo: int, more: bool) {
 		response := databaseExecuteRequest(
 			conn,
-			common.DatabaseFetchRoomKeysRequest{userId = userID, roomId = roomID, afterId = after},
+			common.DatabaseFetchRoomKeysRequest {
+				userId = userID,
+				roomId = roomID,
+				afterId = after,
+				reader = databaseTestReader(conn, userID),
+			},
 		)
 		defer IPC__database_query_response_deinit(response)
 		result, ok := response.result.(common.DatabaseFetchRoomKeysResult)
