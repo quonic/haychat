@@ -524,7 +524,7 @@ testVoiceKeysNameTheirDeviceAndTheLog :: proc(t: ^testing.T) {
 	)
 }
 
-// Another log from a device whose lists are not all here proves nothing yet: the key waits for them.
+// Another log from a device whose lists are not all here proves nothing yet: the key waits.
 @(test)
 testVoiceKeysOfAnotherLogWaitForDeviceLists :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {

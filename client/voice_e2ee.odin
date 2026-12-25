@@ -651,7 +651,8 @@ State_voiceE2EERotateForParticipant :: proc(state: ^State) {
 	e2ee := &state.voice.e2ee
 	nowMS := State_voiceE2EENowMS(state)
 	isDue :: proc(nowMS, lastMS: i64) -> bool {
-		return lastMS == 0 || nowMS - lastMS >= i64(common.VOICE_KEY_REQUEST_INTERVAL_SECONDS) * 1000
+		INTERVAL_MS :: i64(common.VOICE_KEY_REQUEST_INTERVAL_SECONDS) * 1000
+		return lastMS == 0 || nowMS - lastMS >= INTERVAL_MS
 	}
 	if e2ee.participantKeyNew && isDue(nowMS, e2ee.lastKeyRotateMS) {
 		e2ee.participantKeyNew = false

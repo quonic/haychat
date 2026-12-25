@@ -353,6 +353,8 @@ SQL_TESTS+=,server.testMemberLogPagesAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomKeysPerDeviceAgainstPostgreSQL
 SQL_TESTS+=,server.testSealedMessagesOnDeviceChainsAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL
+# Skipped here: it only measures, with HAYCHAT_CRYPTO_BENCH=1.
+SQL_TESTS+=,server.testRoomDevicesBenchAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false
