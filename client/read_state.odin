@@ -15,7 +15,8 @@ import "core:time"
 //
 // "Viewed" means the conversation is the one shown in the main pane of the selected server,
 // and State.windowFocused is set: only the GUI sets it, from SDL window focus, so the headless
-// harness never views anything and never marks read by itself. While a conversation is
+// harness never views anything and never marks read by itself. The larger view of a picture
+// covers the conversation, so nothing is viewed while it is open. While a conversation is
 // viewed, State_updateReadMarkers marks it read up to its newest loaded message, at most once
 // per READ_MARKER_MIN_INTERVAL per conversation and only when that ID moved past both the
 // marker and what was last sent. The client never lowers a count on its own: the badge clears
@@ -82,6 +83,7 @@ State_isConversationViewed :: proc(
 ) -> bool {
 	if !state.windowFocused ||
 	   state.settingsOpen ||
+	   state.pictures.large.open ||
 	   conversationID <= 0 ||
 	   serverID != state.selected_server_id ||
 	   State_roomEditorVisible(state) ||

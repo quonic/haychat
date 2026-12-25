@@ -833,7 +833,9 @@ restart and follow the account to every device. The server stops counting at 100
 - Your own messages never count.
 - The client marks the conversation you are looking at (selected, with the window focused) read
   up to its newest loaded message, when you open it and as new messages arrive, at most once per
-  second. The server then tells every connected session of your account.
+  second. The server then tells every connected session of your account. While you look at a
+  picture in its larger view, the conversation behind it is not marked: what arrives meanwhile is
+  unread until you close the view.
 
 A server upgraded to read state (schema migration 2) starts with nothing unread: the migration
 gives every existing room member and both sides of every existing conversation a marker at the
