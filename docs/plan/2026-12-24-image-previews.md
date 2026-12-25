@@ -648,12 +648,18 @@ attempts above is the same on every one of them. The times are from a busy compu
   was thought not to happen, after decoders that had played or waited for five minutes, which was
   a little too short. With I6 every GIF ended there on Windows 11 and Server 2025 (build 26100;
   not on Windows 10). So the lock-down closes the thread pool's handles too, and no thread starts.
-  Decoders that played or waited, with small and large pictures, then worked for 35 minutes on all
-  three. Windows does more such work of its own that nobody writes down, so after a change to the
-  lock-down run `HAYCHAT_PICTURE_LONG_MINUTES=35 dev/windows-picture-check.sh` on each of them.
-  A thread that comes **from outside** should still end the decoder: a debugger's, a trace's, or
-  that of security software which starts one in every process. This is reasoned and not tried. A GIF
-  that has played for a minute by then starts again once and stands still after the next time.
+  Decoders that played or waited, with small and large pictures, then worked for 35 minutes, four of
+  four on each of Windows 11 (26100.9711), Server 2025 (26100.32230) and Windows 10 (19045.6456).
+  Windows does more such work of its own that nobody writes down, so after a change to the lock-down
+  run `HAYCHAT_PICTURE_LONG_MINUTES=35 dev/windows-picture-check.sh` on each of them.
+- **A trace does not end the decoder** (tried on Server 2025 only). A session that turns on the
+  providers which the decoder has registered ended all four decoders in the same way (`C0000008`) as
+  long as the thread pool's handles could stay. With them closed, all four lived through three such
+  traces and three `wpr` profiles, and decoders also start and play while a trace is on. Whether
+  Windows drops its notification because the pool is gone is not known.
+- **A thread from outside** should still end the decoder: a debugger's, or that of security software
+  which starts one in every process. This is reasoned and not tried. A GIF that has played for a
+  minute by then starts again once and stands still after the next time.
 - **SmartScreen** asks before the first start, as for every program that is not signed. Without a
   connection it says that it cannot be reached and offers **Run**.
 - **Smart App Control** (Windows 11 only) is in its evaluation on a fresh installation, and then
