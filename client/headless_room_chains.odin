@@ -72,6 +72,8 @@ headlessRoomSecurity :: proc(
 			fields.decryptError = "no_sender_key"
 		case .Device:
 			fields.decryptError = "unknown_device"
+		case .NotInLog:
+			fields.decryptError = "device_not_in_log"
 		}
 	case .Plain, .Encrypted:
 	}
@@ -363,9 +365,10 @@ HeadlessRoomKeysJSON :: struct {
 }
 
 HEADLESS_ROOM_DISTRIBUTION_NAMES := [RoomChainDistribution]string {
-	.None   = "none",
-	.Sent   = "sent",
-	.Stored = "stored",
+	.None    = "none",
+	.Sealing = "sealing",
+	.Sent    = "sent",
+	.Stored  = "stored",
 }
 
 headlessCommandRoomKeys :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {

@@ -98,6 +98,7 @@ direct_conversations.peer_user_id
 format
 room_chains.chain_id
 room_chains.chain_key
+room_chains.device_key
 room_chains.epoch
 room_chains.room_id
 room_chains.sender_user_id
@@ -130,7 +131,7 @@ users.verified`
 	keys := make([dynamic]string, 0, 64, context.temp_allocator)
 	collectKeys(KeyStoreFile, "", &keys)
 	slice.sort(keys[:])
-	testing.expect_value(t, KEY_STORE_FORMAT, 7)
+	testing.expect_value(t, KEY_STORE_FORMAT, 9)
 	testing.expect_value(t, strings.join(keys[:], "\n", context.temp_allocator), KEYS)
 }
 
@@ -166,11 +167,11 @@ testKeyStoreFormat6FileKeepsItsCacheFiles :: proc(t: ^testing.T) {
 	data, encoded := keyStoreEncode(store)
 	testing.expect(t, encoded, "expected the store to encode")
 	defer delete(data)
-	testing.expect(t, strings.contains(string(data), `"format": 7`), "expected format 7 written")
+	testing.expect(t, strings.contains(string(data), `"format": 9`), "expected format 9 written")
 	again := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&again)
 	testing.expectf(t, again.writable, "expected a writable store, got %q", again.loadError)
-	expectFormat6(t, &again, "the same as format 7")
+	expectFormat6(t, &again, "the same as format 9")
 }
 
 @(private = "file")

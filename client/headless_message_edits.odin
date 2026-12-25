@@ -30,6 +30,7 @@ HEADLESS_EDIT_FAILURE_NAMES := [MessageEditFailure]string {
 	.Empty       = "empty",
 	.Replayed    = "replayed",
 	.NotMember   = "not_member",
+	.NotInLog    = "not_in_log",
 	.BadIndex    = "bad_index",
 	.LogFailed   = "log_failed",
 }

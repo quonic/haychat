@@ -45,7 +45,7 @@ import "core:time"
 // - A request the server does not answer is sent again after a pause (#285, e2ee_retry.odin),
 //   and every session confirms the pins before anything is sealed to them.
 // - Protocol 49 (#85, forward secrecy design 7.1): every wrap names the key it is for
-//   (KeyPin_encryptionKeyID), and the server stores nothing with a wrap for a key that is no
+//   (KeyPinBundle_keyID), and the server stores nothing with a wrap for a key that is no
 //   longer its account's. State_e2eeKeysOutdated takes the accounts such a refusal names
 //   (seal_refused.odin).
 // - A key change or an invalid key is cleared only by a bundle that verifies against the pin, or
@@ -1152,16 +1152,6 @@ e2eeEnvelopeBufferFree :: proc(buffer: []u8) {
 		crypto.zero_explicit(raw_data(buffer), len(buffer))
 	}
 	delete(buffer)
-}
-
-// The name of userID's pinned encryption key (protocol 49); zero without a pin.
-State_e2eePeerKeyID :: proc(state: ^State, serverID, userID: int) -> common.EncryptionKeyID {
-	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
-		if pin, hasPin := KeyStore_pin(&state.e2ee[index].store, userID); hasPin {
-			return KeyPin_encryptionKeyID(pin)
-		}
-	}
-	return {}
 }
 
 // The pinned ML-KEM-768 key of userID when it is in memory, the key an envelope wraps to

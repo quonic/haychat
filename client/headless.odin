@@ -4687,7 +4687,12 @@ headlessWriteRoomLogEvent :: proc(harness: ^HeadlessHarness, serverID, roomID: i
 			slice.sort(managers[:])
 		}
 		for line in log.events {
-			append(&events, State_roomLogEventText(state, serverID, line))
+			if text := State_roomLogEventText(state, serverID, line); len(text) > 0 {
+				append(&events, text)
+			}
+			if note := State_roomLogRemovedDeviceText(state, serverID, line); len(note) > 0 {
+				append(&events, note)
+			}
 		}
 	}
 	defer delete(headHash)

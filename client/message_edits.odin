@@ -78,6 +78,7 @@ MessageEditFailure :: enum u8 {
 	Replayed, // A copy of an earlier edit, or of a message
 	Device, // Protocol 54: by a device that is not one of the author's, as far as anybody can tell
 	NotMember, // Room: the author was not a member of the edit's epoch
+	NotInLog, // Room: the member list did not have the device at the edit's epoch (protocol 55)
 	BadIndex, // Room: the index is outside the chain
 	LogFailed, // Room: the member log failed verification
 }

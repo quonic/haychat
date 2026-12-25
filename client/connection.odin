@@ -423,7 +423,7 @@ ClientServerTransport_startConnect :: proc(
 			"failed to create ENet client host",
 		)
 	}
-	transport.enetDrops = new(ClientENetDrops)
+	transport.enetPackets = new(ClientENetPackets)
 
 	// The worker resolves the address before it takes its mutex. Without it (tests driving the
 	// state machine directly) the lookup runs here.

@@ -23,10 +23,8 @@ import "core:slice"
 //   keeps nothing of unencrypted rooms and of direct conversations that were never encrypted, so
 //   there the same message is marked after a restart.
 // - Sealed direct messages go to every device of both accounts whose keys may be used, this
-//   account's others and this device included (State_directRecipients).
-//
-// Room keys, voice keys and the member log know no devices until MD4: there the account key signs,
-// and an account has one encryption key.
+//   account's others and this device included (State_directRecipients). So do room keys and voice
+//   keys, as far as the room's member log has the device (room_devices.odin).
 
 // What a message's row, or an edit's, says about the device that signed it.
 MessageDeviceState :: enum u8 {
@@ -63,9 +61,10 @@ MessageSignedByVerdict :: enum u8 {
 }
 
 MessageSignedBy :: struct {
-	verdict: MessageSignedByVerdict,
-	key:     common.VerifyingKey,
-	device:  MessageDeviceView,
+	verdict:   MessageSignedByVerdict,
+	key:       common.VerifyingKey,
+	deviceKey: common.DevicePublicKeyBytes, // Of Check; the account key when that signed
+	device:    MessageDeviceView,
 }
 
 // Whose signature a message with signer has to have, for an account of which this profile knows
@@ -88,14 +87,24 @@ messageSignedBy :: proc(
 	case .UnknownDevice:
 		return {verdict = .Unknown, device = {state = .Waiting}}
 	case .WaitingForLists:
-		return {.Check, key, {state = .Waiting}}
+		return {.Check, key, device.deviceKey, {state = .Waiting}}
 	case .RemovedDevice:
-		return {.Check, key, {state = .Removed, removedAt = device.removedAt}}
+		return {
+			.Check,
+			key,
+			device.deviceKey,
+			{state = .Removed, removedAt = device.removedAt},
+		}
 	case .AccountKeyRemoved:
-		return {.Check, key, {state = .AccountKeyRemoved, removedAt = device.removedAt}}
+		return {
+			.Check,
+			key,
+			device.deviceKey,
+			{state = .AccountKeyRemoved, removedAt = device.removedAt},
+		}
 	case .Valid:
 	}
-	return {.Check, key, {}}
+	return {.Check, key, device.deviceKey, {}}
 }
 
 // Settles what is said of something by a removed device that is not from the message cache. It is

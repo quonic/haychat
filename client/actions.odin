@@ -751,6 +751,10 @@ State_transportProtocolError :: proc(
 	   State_e2eePublishAsNewer(state, serverID) {
 		return
 	}
+	if message == common.ROOM_LOG_LIST_UNKNOWN_MESSAGE &&
+	   State_roomLogListRefused(state, serverID) {
+		return // Only a change of a member list is refused with it
+	}
 	cache := State_serverRoomCache(state, serverID)
 	if state.selected_channel_id != 0 {
 		ServerRoomCache_roomCache(cache, state.selected_channel_id).isLoadingHistory = false
@@ -817,6 +821,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.roomKeyEpoch,
 			event.senderID,
 			event.peerUserID,
+			event.roomKeyDevice,
 			event.roomKeyChainID,
 		)
 	case .RoomListReceived:

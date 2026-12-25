@@ -97,14 +97,16 @@ ClientTransportRuntimeEventKind :: enum {
 	DeviceListsReceived,
 	UserDevicesChanged,
 	// Encrypted rooms (protocol 18, room_log.odin). RoomLogReceived is ServerRoomLog: roomID,
-	// the entries after logAfterVersion in logEntries (owned), the server's head version in
-	// logHeadVersion, and hasOlder set when the server has more entries after these.
+	// the entries after logAfterVersion in logEntries, the device lists they name in logLists
+	// (both owned), the server's head version in logHeadVersion, and hasOlder set when the server
+	// has more entries after these.
 	RoomLogReceived,
 	// Sender chains (protocol 19, room_chains.odin). RoomKeyEnvelopeReceived is a live
 	// ServerRoomKeyEnvelope and RoomKeysReceived one page of ServerRoomKeys (roomID, hasOlder
 	// when more follow); both carry the envelopes in roomKeyEnvelopes (owned). RoomKeyRequested
 	// is ServerRoomKeyRequest: roomID, roomKeyEpoch, roomKeyChainID, the requester in
-	// peerUserID and the chain's sender in senderID (protocol 20). RoomChatReceived carries a
+	// peerUserID with its device in roomKeyDevice (protocol 55), and the chain's sender in senderID
+	// (protocol 20). RoomChatReceived carries a
 	// sealed message's clientMessageID and sealed (owned).
 	RoomKeyEnvelopeReceived,
 	RoomKeysReceived,
@@ -276,6 +278,7 @@ ClientTransportRuntimeEvent :: struct {
 	signedInName:      string,
 	// RoomLogReceived (protocol 18).
 	logEntries:        [dynamic][]u8,
+	logLists:          [dynamic][]u8,
 	logAfterVersion:   int,
 	logHeadVersion:    int,
 	// Protocol 19.
@@ -288,6 +291,7 @@ ClientTransportRuntimeEvent :: struct {
 	roomKeyEnvelopes:  [dynamic]common.RoomKeyEnvelope,
 	roomKeyEpoch:      int,
 	roomKeyChainID:    common.ChainID,
+	roomKeyDevice:     common.DevicePublicKeyBytes,
 	// Protocol 21.
 	voiceKey:          common.ServerVoiceKeyPayload,
 	// Protocol 23.
@@ -418,7 +422,9 @@ ClientServerTransport :: struct {
 	lastError:                 string,
 	enetHost:                  ^ENet.Host,
 	enetPeer:                  ^ENet.Peer,
-	enetDrops:                 ^ClientENetDrops, // made and freed with enetHost
+	enetPackets:               ^ClientENetPackets, // made and freed with enetHost
+	// Protocol 55 (envelope_upload.odin): the large key envelopes on their way up, in order.
+	envelopeUploads:           [dynamic]EnvelopeUpload,
 	// Owned copies of the server's pins, so the worker thread never reads State.config.
 	pinnedServerPublicKey:     string,
 	pinnedServerFingerprint:   string,
@@ -479,10 +485,11 @@ ClientServerTransport_releaseENetSession :: proc(transport: ^ClientServerTranspo
 		ENet.host_destroy(transport.enetHost)
 		transport.enetHost = nil
 	}
-	if transport.enetDrops != nil {
+	ClientServerTransport_clearEnvelopeUploads(transport)
+	if transport.enetPackets != nil {
 		ClientServerTransport_collectENetDrops(transport)
-		free(transport.enetDrops)
-		transport.enetDrops = nil
+		free(transport.enetPackets)
+		transport.enetPackets = nil
 	}
 }
 
@@ -657,10 +664,8 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	common.deviceListsDelete(&event.deviceLists)
 	delete(event.signInDevice.listNames)
 	delete(event.signedInName)
-	for entry in event.logEntries {
-		delete(entry)
-	}
-	delete(event.logEntries)
+	common.deviceListsDelete(&event.logEntries)
+	common.deviceListsDelete(&event.logLists)
 	common.AttachmentRefs_deinit(&event.attachments)
 	common.ServerAdminAttachmentUsagePayload_deinit(&event.attachmentUsage)
 	common.ServerAdminAttachmentRemovalsPayload_deinit(&event.attachmentRemovals)
@@ -844,6 +849,7 @@ ClientServerTransport_sendENetPacket :: proc(
 	peer: ^ENet.Peer,
 	channelID: u8,
 	packetBytes: []u8,
+	inFlight: ^int = nil,
 ) -> bool {
 	dataPtr: rawptr = nil
 	if len(packetBytes) > 0 {
@@ -858,6 +864,11 @@ ClientServerTransport_sendENetPacket :: proc(
 	if ENet.peer_send(peer, channelID, packet) != 0 {
 		ENet.packet_destroy(packet)
 		return false
+	}
+	if inFlight != nil {
+		inFlight^ += 1
+		packet.userData = inFlight
+		packet.freeCallback = clientENetPacketDone
 	}
 
 	ENet.host_flush(host)
@@ -1335,6 +1346,7 @@ ClientServerTransport_sendEncryptedRuntimeMessage :: proc(
 	transport: ^ClientServerTransport,
 	messageType: common.MessageType,
 	payload: any,
+	inFlight: ^int = nil,
 ) -> bool {
 	// Not being connected yet is normal while the worker connects or reconnects, so it only
 	// reports an error instead of failing (and tearing down) the session.
@@ -1351,7 +1363,12 @@ ClientServerTransport_sendEncryptedRuntimeMessage :: proc(
 		return false
 	}
 	defer delete(packetBytes)
-	if !ClientServerTransport_sendReliable(transport, STARTUP_AUTH_CHANNEL_CHAT, packetBytes) {
+	if !ClientServerTransport_sendReliable(
+		transport,
+		STARTUP_AUTH_CHANNEL_CHAT,
+		packetBytes,
+		inFlight,
+	) {
 		ClientServerTransport_fail(transport, "failed to send encrypted runtime packet")
 		return false
 	}
@@ -2019,7 +2036,8 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 		if cbor.unmarshal(innerPacket.payload, &payload) != nil ||
 		   payload.roomId <= 0 ||
 		   payload.epoch <= 0 ||
-		   payload.requesterId <= 0 {
+		   payload.requesterId <= 0 ||
+		   payload.deviceKey == {} {
 			return ClientServerTransport_invalidPayloadEvent(
 					transport,
 					"invalid room key request payload",
@@ -2033,6 +2051,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				roomKeyEpoch = payload.epoch,
 				roomKeyChainID = payload.chainId,
 				peerUserID = payload.requesterId,
+				roomKeyDevice = payload.deviceKey,
 				senderID = payload.senderId,
 			},
 			true
@@ -2388,6 +2407,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				serverID = transport.serverID,
 				roomID = payload.roomId,
 				logEntries = payload.entries,
+				logLists = payload.lists,
 				logAfterVersion = payload.afterVersion,
 				logHeadVersion = payload.headVersion,
 				hasOlder = payload.hasMore,

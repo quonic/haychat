@@ -98,6 +98,7 @@ ClientNetworkWorker_servicePass :: proc(worker: ^ClientNetworkWorker) {
 	sync.mutex_lock(&worker.mutex)
 	for index in 0 ..< len(worker.transports) {
 		transport := &worker.transports[index]
+		_ = ClientServerTransport_sendEnvelopeParts(transport)
 		for _ in 0 ..< NETWORK_WORKER_MAX_EVENTS_PER_SERVER {
 			event, hasEvent := ClientServerTransport_serviceRuntime(transport)
 			if !hasEvent {

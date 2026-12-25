@@ -575,7 +575,7 @@ testDeletesThatErase :: proc(t: ^testing.T) {
 	for state in MessageDeviceState {
 		erases := state == .Current || state == .AccountKeyRemoved
 		for verdict in MessageSignedByVerdict {
-			found := messageDeleteKey({verdict, key, {state, .Before, REMOVED_AT}})
+			found := messageDeleteKey({verdict, key, {}, {state, .Before, REMOVED_AT}})
 			expected: Maybe(common.VerifyingKey)
 			if erases && verdict == .Check {
 				expected = key
@@ -671,7 +671,12 @@ testRemovedDevicesInEncryptedRoomsStayMarked :: proc(t: ^testing.T) {
 	laptop := TestDeviceAccount_add(&account, 1_500)
 	both := TestDeviceAccount_list(account, 1_500)
 	alice.config.device = {true, laptop.privateKey, laptop.key}
-	State_ownListsLearn(alice, ROOM_CHAIN_TEST_SERVER, {both})
+	bundles := [2]common.UserKeyBundle {
+		testBundleOf(account, account.first, pair.serverKey, 1_600, both),
+		roomChainTestDeviceBundle(alice, pair.serverKey, ROOM_CHAIN_TEST_ALICE, both),
+	}
+	roomChainTestAnswer(alice, ROOM_CHAIN_TEST_ALICE, bundles[:], both)
+	roomChainTestSetDevices(account, both, alice, bob)
 	TestDeviceAccount_remove(&account, laptop, REMOVED_AT)
 	removal := TestDeviceAccount_list(account, REMOVED_AT)
 	testApplyDeviceLists(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ALICE, both, removal)

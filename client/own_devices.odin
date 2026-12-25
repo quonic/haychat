@@ -34,6 +34,22 @@ State_ownPin :: proc(state: ^State, serverID: int) -> ^KeyPin {
 	return pin
 }
 
+// Whether the account has another device than this one that counts, as far as this one knows.
+State_ownHasOtherDevices :: proc(state: ^State, serverID: int) -> bool {
+	pin := State_ownPin(state, serverID)
+	deviceKey, ok := Config_deviceKey(state.config)
+	if pin == nil || !ok {
+		return false
+	}
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	for device in common.activeDevices(pin.known.accountKey, pin.known.devices[:], &buffer) {
+		if device.deviceKey != deviceKey {
+			return true
+		}
+	}
+	return false
+}
+
 // Learns lists of this account, from an answer, another server's store or a file. Those that the
 // account key did not sign are left out. Whether something was new; the caller saves the store.
 State_ownListsLearn :: proc(state: ^State, serverID: int, lists: [][]u8) -> (learned: bool) {

@@ -31,10 +31,27 @@ import "core:time"
 //   ROOM_LOG_CHANGED_WARNING on the room and its Members page, no signing, nothing retried or
 //   accepted later. A restart replays the whole log again, against the same stored head.
 //
+// Devices (protocol 55, #86, docs/plan/2026-12-24-multi-device.md 8.1):
+//
+// - The log also says which devices of each account count at which version
+//   (common.RoomLogDeviceState). ServerRoomLog brings the device lists that its entries name. An
+//   entry whose list is missing cannot be checked, which is the only thing that is not fatal: the
+//   log is fetched again after a pause.
+// - A list from the log is worth as much as one from anywhere else, because the account key signed
+//   it: the pins learn it (State_roomLogLearnLists).
+// - Whoever has heard of the removal of a member's device that the log does not show yet writes
+//   nothing at a later version than the one at which it heard of it, until the log shows it or none
+//   of the account's devices can sign there any more (RoomLogRoom.removals, D34).
+// - Key envelopes name the hash of the entry at their epoch (State_roomLogHashAt). Another hash
+//   under a valid signature means that the server shows its members different logs, and fails the
+//   room like any other failure (State_roomLogDiffers, D35).
+//
 // Signing (State_roomLogAppend): an entry is built on the verified head, checked locally with
-// RoomLogState_validate (unless the caller is the harness, which wants the server's refusal),
-// signed with this profile's identity key over the pinned server key, and sent. Nothing changes
-// locally until the server's ServerRoomLog echo arrives and verifies like any other entry.
+// RoomLogDeviceState_validate (unless the caller is the harness, which wants the server's refusal),
+// signed with this device's key over the pinned server key, and sent. Nothing changes locally until
+// the server's ServerRoomLog echo arrives and verifies like any other entry. A change that the
+// server refuses because it lacks a device list named there is signed once more after the list was
+// uploaded (RoomLogSentChange).
 //
 // Sender chains (room_chains.odin, E4b) use State_roomLogVerified (the members of the current
 // epoch = its version), State_roomLogEpoch, State_roomLogWasMember (members of earlier epochs)
@@ -46,6 +63,20 @@ ROOM_LOG_CHANGED_WARNING :: "This room's member list was changed on the server"
 ROOM_LOG_NO_MANAGER_NOTE :: "This room has no manager left, so nobody can add members."
 ROOM_LOG_NO_MANAGER_MEMBERS_NOTE :: "This room has no manager left; only members can add people."
 ROOM_LOG_NOT_SET_UP_NOTE :: "This encrypted room's member list has not been set up yet"
+// Protocol 55 (#86).
+ROOM_LOG_REMOVAL_WAIT_FORMAT ::
+	"This server has not recorded that %s removed a device. Your messages wait until it does."
+ROOM_LOG_OWN_REMOVAL_WAIT_TEXT ::
+	"This server has not recorded that you removed a device. Your messages wait until it does."
+// How long messages wait for that before the room says so.
+ROOM_LOG_REMOVAL_NOTE_MS :: 30_000
+ROOM_LOG_REMOVED_DEVICE_ADDED_FORMAT :: "%s was added by a device that %s has removed since."
+ROOM_LOG_OWN_REMOVED_DEVICE_ADDED_FORMAT :: "%s was added by a device that you have removed since."
+ROOM_LOG_DEVICES_USED_UP_TEXT ::
+	"This device cannot take part in this room. Your account has used up its 64 devices here."
+ROOM_LOG_DEVICE_NOT_LISTED_TEXT ::
+	"This device cannot take part in this room. The server has not added it to the member list."
+#assert(common.DEVICES_EVER_MAX == 64)
 
 RoomLogStatus :: enum u8 {
 	Unknown, // Never fetched in this session
@@ -60,6 +91,7 @@ RoomLogEventLine :: struct {
 	version:         int,
 	action:          common.RoomLogAction,
 	actorUserID:     int, // 0 for the server
+	actorDeviceKey:  common.DevicePublicKeyBytes, // The account key in format 1
 	targetUserID:    int,
 	actorWasManager: bool,
 	access:          common.RoomLogAccess, // Create and SetAccess
@@ -76,38 +108,58 @@ RoomLogMembership :: struct {
 	untilEpoch: int,
 }
 
+// A removal that this profile knows of and the log does not show, of a device that could still sign
+// something in the room (common.RoomLogDeviceState_awaitsRemoval).
+RoomLogAwaitedRemoval :: struct {
+	userID:         int,
+	deviceKey:      common.DevicePublicKeyBytes,
+	// The version at which this client heard of it: only there it goes on writing. 0 when the log
+	// was read or moved on when it was already known.
+	heardAtVersion: int,
+}
+
 RoomLogRoom :: struct {
-	roomID:        int,
-	status:        RoomLogStatus,
-	state:         common.RoomLogState,
+	roomID:          int,
+	status:          RoomLogStatus,
+	state:           common.RoomLogDeviceState,
+	// The hash of every verified entry, in version order.
+	entryHashes:     [dynamic]common.RoomLogHash,
+	// The first entry of format 2, or 0: every envelope of its epoch or a later one names a hash.
+	deviceVersion:   int,
 	// Who was a member in which epochs, from the verified entries (E4b).
-	memberships:   [dynamic]RoomLogMembership,
-	failure:       common.RoomLogError,
-	failedVersion: int,
-	events:        [dynamic]RoomLogEventLine,
-	// A whole-log fetch's pages so far (owned), replayed once the last one arrived.
-	collecting:    [dynamic][]u8,
-	fetching:      bool,
-	serverHead:    int,
+	memberships:     [dynamic]RoomLogMembership,
+	failure:         common.RoomLogError,
+	failedVersion:   int,
+	events:          [dynamic]RoomLogEventLine,
+	// A whole-log fetch's pages so far (owned), replayed once the last one arrived, and the device
+	// lists that came with them (owned).
+	collecting:      [dynamic][]u8,
+	collectingLists: [dynamic][]u8,
+	fetching:        bool,
+	serverHead:      int,
 	// #285: the pause after a fetch that failed; then it goes out again while anything waits for
 	// the log (State_roomLogsTick).
-	fetchRetry:    E2EERetry,
+	fetchRetry:      E2EERetry,
+	// Protocol 55: what the log does not show yet, and since when nothing is written because of it
+	// (State_e2eeNowMS; 0: it does not wait).
+	removals:        [dynamic]RoomLogAwaitedRemoval,
+	waitsSinceMS:    i64,
+	waitNoteIsDue:   bool, // For ROOM_LOG_REMOVAL_NOTE_MS now
 }
 
 RoomLogRoom_deinit :: proc(room: ^RoomLogRoom) {
-	common.RoomLogState_deinit(&room.state)
+	common.RoomLogDeviceState_deinit(&room.state)
+	delete(room.entryHashes)
 	delete(room.events)
 	delete(room.memberships)
 	RoomLogRoom_clearCollecting(room)
-	delete(room.collecting)
+	delete(room.removals)
 	room^ = {}
 }
 
 RoomLogRoom_clearCollecting :: proc(room: ^RoomLogRoom) {
-	for entry in room.collecting {
-		delete(entry)
-	}
-	clear(&room.collecting)
+	common.deviceListsDelete(&room.collecting)
+	common.deviceListsDelete(&room.collectingLists)
 }
 
 ServerRoomLogs :: struct {
@@ -153,6 +205,28 @@ RoomLogPendingAction :: struct {
 	action:       common.RoomLogAction,
 	targetUserID: int,
 	checkRights:  bool,
+}
+
+// Protocol 55: the last change that was sent, until an entry of its room arrives. The server
+// refuses one that names a device list it does not have (ROOM_LOG_LIST_UNKNOWN_MESSAGE): it lost
+// the list, or this profile has it from another server. Then the accounts that the change names are
+// asked for again, which uploads what the server lacks, and the change is signed and sent once
+// more.
+RoomLogSentChange :: struct {
+	serverID:      int,
+	roomID:        int, // 0: there is none
+	action:        common.RoomLogAction,
+	targetUserID:  int,
+	access:        common.RoomLogAccess,
+	checkRights:   bool,
+	create:        RoomLogPendingCreate, // Owned; only of a Create
+	waitsForLists: bool,
+	isSecondTry:   bool,
+}
+
+RoomLogSentChange_deinit :: proc(change: ^RoomLogSentChange) {
+	RoomLogPendingCreate_deinit(&change.create)
+	change^ = {}
 }
 
 // What the headless harness prints after the event that caused it (recordRoomLogNotes).
@@ -273,7 +347,10 @@ State_roomIsEncrypted :: proc(state: ^State, serverID, roomID: int) -> bool {
 
 // The verified log of an encrypted room for E4b: members and managers (with the keys the log
 // names, which match the pins) at its current epoch (state.version). nil unless Verified.
-State_roomLogVerified :: proc(state: ^State, serverID, roomID: int) -> ^common.RoomLogState {
+State_roomLogVerified :: proc(
+	state: ^State,
+	serverID, roomID: int,
+) -> ^common.RoomLogDeviceState {
 	room := State_findRoomLog(state, serverID, roomID)
 	if room == nil || room.status != .Verified {
 		return nil
@@ -358,6 +435,149 @@ State_roomLogEpoch :: proc(state: ^State, serverID, roomID: int) -> int {
 	return 0
 }
 
+// The hash of the verified log's entry of version epoch, which every key envelope of that epoch
+// names. False unless the log is Verified and has reached it.
+State_roomLogHashAt :: proc(
+	state: ^State,
+	serverID, roomID, epoch: int,
+) -> (
+	hash: common.RoomLogHash,
+	ok: bool,
+) {
+	room := State_findRoomLog(state, serverID, roomID)
+	if room == nil || room.status != .Verified || epoch < 1 || epoch > len(room.entryHashes) {
+		return {}, false
+	}
+	return room.entryHashes[epoch - 1], true
+}
+
+// A key envelope of epoch, signed by a device that may sign, names another entry than the one that
+// the server showed this client: its members do not have the same log (D35).
+State_roomLogDiffers :: proc(state: ^State, serverID, roomID, epoch: int) {
+	room := State_findRoomLog(state, serverID, roomID)
+	if room != nil && room.status == .Verified {
+		State_roomLogFail(state, serverID, room, .Fork, epoch)
+	}
+}
+
+// Why this device cannot write in roomID as far as its verified log goes (static), or "". The
+// server writes the devices of every member into the log by itself, so there is nothing to do here.
+State_roomLogOwnDeviceNote :: proc(state: ^State, serverID, roomID: int) -> string {
+	verified := State_roomLogVerified(state, serverID, roomID)
+	deviceKey, ok := Config_deviceKey(state.config)
+	selfUserID := State_selfUserID(state, serverID)
+	if verified == nil ||
+	   !ok ||
+	   common.RoomLogDeviceState_mayWriteAt(verified, selfUserID, deviceKey, verified.version) {
+		return ""
+	}
+	if len(verified.devices[selfUserID]) >= common.DEVICES_EVER_MAX {
+		return ROOM_LOG_DEVICES_USED_UP_TEXT
+	}
+	return ROOM_LOG_DEVICE_NOT_LISTED_TEXT
+}
+
+// ── Removed devices that the log does not show (D34) ─────────────
+
+// How many removed devices of the room's members this profile knows of. A chain or a voice key made
+// before another one was learned is not used any more: the removed device has it. Who the members
+// are changes only with the version.
+State_roomLogKnownRemovals :: proc(state: ^State, serverID, roomID: int) -> (count: int) {
+	verified := State_roomLogVerified(state, serverID, roomID)
+	if verified == nil {
+		return 0
+	}
+	for userID in verified.members {
+		known, ok := State_accountDevices(state, serverID, userID).?
+		if !ok {
+			continue
+		}
+		for device in known.devices {
+			if device.removedAt != 0 {
+				count += 1
+			}
+		}
+	}
+	return count
+}
+
+// The account whose removed device keeps this client from writing in roomID or giving out keys
+// there, or 0.
+State_roomLogWaitsForRemoval :: proc(state: ^State, serverID, roomID: int) -> (userID: int) {
+	room := State_findRoomLog(state, serverID, roomID)
+	if room == nil || room.status != .Verified {
+		return 0
+	}
+	for removal in room.removals {
+		if removal.heardAtVersion != room.state.version {
+			return removal.userID
+		}
+	}
+	return 0
+}
+
+// What the room says when messages have waited for that for a while (temp), or "".
+State_roomLogRemovalNote :: proc(state: ^State, serverID, roomID: int) -> string {
+	userID := State_roomLogWaitsForRemoval(state, serverID, roomID)
+	room := State_findRoomLog(state, serverID, roomID)
+	if userID == 0 || !room.waitNoteIsDue {
+		return ""
+	}
+	if userID == State_selfUserID(state, serverID) {
+		return ROOM_LOG_OWN_REMOVAL_WAIT_TEXT
+	}
+	return fmt.tprintf(
+		ROOM_LOG_REMOVAL_WAIT_FORMAT,
+		common.nameInText(State_roomLogUserName(state, serverID, userID)),
+	)
+}
+
+// Looks at the removals again after the log (logMoved) or the pins changed.
+@(private = "file")
+State_roomLogSettleRemovals :: proc(
+	state: ^State,
+	serverID: int,
+	room: ^RoomLogRoom,
+	logMoved: bool,
+) {
+	awaited := make([dynamic]RoomLogAwaitedRemoval)
+	for userID in room.state.identities {
+		known, ok := State_accountDevices(state, serverID, userID).?
+		if !ok {
+			continue
+		}
+		for &device, index in known.devices {
+			if device.removedAt == 0 ||
+			   !common.RoomLogDeviceState_awaitsRemoval(
+					   &room.state,
+					   userID,
+					   known.devices[index:index + 1],
+				   ) {
+				continue
+			}
+			removal := RoomLogAwaitedRemoval {
+				userID         = userID,
+				deviceKey      = device.deviceKey,
+				heardAtVersion = logMoved ? 0 : room.state.version,
+			}
+			for earlier in room.removals {
+				if earlier.userID == userID && earlier.deviceKey == device.deviceKey {
+					removal.heardAtVersion = earlier.heardAtVersion
+				}
+			}
+			append(&awaited, removal)
+		}
+	}
+	delete(room.removals)
+	room.removals = awaited
+	if State_roomLogWaitsForRemoval(state, serverID, room.roomID) == 0 {
+		room.waitsSinceMS = 0
+		room.waitNoteIsDue = false
+	} else if room.waitsSinceMS == 0 {
+		room.waitsSinceMS = max(State_e2eeNowMS(state), 1)
+	}
+}
+
 // The sentence for a failed log, with the rule that failed.
 roomLogFailureText :: proc(room: ^RoomLogRoom, allocator := context.temp_allocator) -> string {
 	if room == nil || room.status != .Failed {
@@ -381,6 +601,8 @@ RoomLogPinSource :: struct {
 	ownUserID: int,
 	ownKey:    common.IdentityPublicKeyBytes,
 	hasOwnKey: bool,
+	// The device lists that came with the entries, by hash. Borrowed, in the temporary allocator.
+	lists:     map[common.DeviceListHash][]u8,
 }
 
 // This profile's own key for itself, the key store's pin for everyone else.
@@ -406,14 +628,51 @@ roomLogLookupPin :: proc(
 	return {}, false
 }
 
+// A list that an entry names: one that came with the entries, or one of the pins'. The log checks
+// what it gets.
 @(private = "file")
-State_roomLogPinSource :: proc(state: ^State, serverID: int) -> RoomLogPinSource {
+roomLogLookupList :: proc(
+	userData: rawptr,
+	hash: common.DeviceListHash,
+) -> (
+	data: []u8,
+	found: bool,
+) {
+	source := (^RoomLogPinSource)(userData)
+	if data, found = source.lists[hash]; found {
+		return data, true
+	}
+	index := State_e2eeServerIndex(source.state^, source.serverID)
+	if index < 0 {
+		return nil, false
+	}
+	for pin in source.state.e2ee[index].store.pins {
+		for list in pin.known.lists {
+			if list.hash == hash {
+				return list.data, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// lists are those that came with the entries to verify (borrowed).
+@(private = "file")
+State_roomLogPinSource :: proc(
+	state: ^State,
+	serverID: int,
+	lists: [][]u8 = nil,
+) -> RoomLogPinSource {
 	source := RoomLogPinSource {
 		state     = state,
 		serverID  = serverID,
 		ownUserID = State_selfUserID(state, serverID),
 	}
 	source.ownKey, source.hasOwnKey = common.identityPublicKeyFromHex(state.config.public_key)
+	source.lists = make(map[common.DeviceListHash][]u8, context.temp_allocator)
+	for list in lists {
+		source.lists[common.hashDeviceList(list)] = list
+	}
 	return source
 }
 
@@ -424,17 +683,21 @@ State_roomLogContext :: proc(
 	serverID: int,
 	source: ^RoomLogPinSource,
 ) -> (
-	ctx: common.RoomLogContext,
+	ctx: common.RoomLogDeviceContext,
 	ok: bool,
 ) {
 	e2ee, storeOK := State_e2eeEnsureStore(state, serverID)
 	if !storeOK || e2ee == nil {
 		return {}, false
 	}
-	return common.RoomLogContext {
-			serverIdentityPublicKey = e2ee.store.serverPublicKey,
-			lookupPin = roomLogLookupPin,
-			pinUserData = source,
+	return common.RoomLogDeviceContext {
+			base = {
+				serverIdentityPublicKey = e2ee.store.serverPublicKey,
+				lookupPin = roomLogLookupPin,
+				pinUserData = source,
+			},
+			lookupList = roomLogLookupList,
+			listUserData = source,
 		},
 		true
 }
@@ -575,15 +838,23 @@ State_roomLogsProtocolError :: proc(state: ^State, serverID: int) {
 }
 
 // Fetches again the logs whose fetch failed, once the pause passed and while something waits
-// for them (#285). The frame loop and the harness call it (State_e2eeTick).
-State_roomLogsTick :: proc(state: ^State) {
+// for them (#285). The frame loop and the harness call it (State_e2eeTick). Whether a room has
+// something else to say now.
+State_roomLogsTick :: proc(state: ^State) -> (changed: bool) {
 	nowMS := State_e2eeNowMS(state)
 	due := make([dynamic][2]int, context.temp_allocator)
+	State_roomLogSendAgain(state)
 	for &logs in state.roomLogs {
 		if !State_isServerConnected(state, logs.serverID) {
 			continue
 		}
 		for &room in logs.rooms {
+			if room.waitsSinceMS != 0 &&
+			   !room.waitNoteIsDue &&
+			   nowMS - room.waitsSinceMS >= ROOM_LOG_REMOVAL_NOTE_MS {
+				room.waitNoteIsDue = true
+				changed = true
+			}
 			if room.fetchRetry.dueMS == 0 || E2EERetry_paused(room.fetchRetry, nowMS) {
 				continue
 			}
@@ -599,6 +870,7 @@ State_roomLogsTick :: proc(state: ^State) {
 	for item in due {
 		State_requestRoomLog(state, item[0], item[1])
 	}
+	return changed
 }
 
 // Whether something cannot go on without a (newer) log of room: the open room, messages or keys
@@ -621,7 +893,8 @@ State_roomLogIsWaitedFor :: proc(state: ^State, serverID: int, room: RoomLogRoom
 	return voice.active && voice.serverID == serverID && voice.roomID == room.roomID
 }
 
-// ServerRoomLog: takes the entries (event.logEntries) and clears the event's array.
+// ServerRoomLog: takes the entries and the lists they name (event.logEntries, event.logLists) when
+// it collects a whole log, and clears the event's arrays.
 State_receiveRoomLog :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) {
 	if State_selectedTransportIndexForServerID(state^, event.serverID) < 0 {
 		return
@@ -649,6 +922,8 @@ State_receiveRoomLog :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 			append(&room.collecting, entry)
 		}
 		clear(&event.logEntries)
+		append(&room.collectingLists, ..event.logLists[:])
+		clear(&event.logLists)
 		// #196: a head below what this fetch collected (the log was truncated while it was on
 		// its way) ends the log there; the replay checks it against the stored head.
 		shrunk := event.logHeadVersion < len(room.collecting)
@@ -664,7 +939,6 @@ State_receiveRoomLog :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 			return
 		}
 		room.fetching = false
-		room.fetchRetry = {}
 		State_roomLogReplayCollected(state, serverID, room)
 	case .Verified:
 		if event.logHeadVersion < room.state.version {
@@ -676,9 +950,8 @@ State_receiveRoomLog :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 		}
 		if event.logAfterVersion <= room.state.version {
 			room.fetching = false
-			room.fetchRetry = {}
 		}
-		State_roomLogApplyEntries(state, serverID, room, event.logEntries[:])
+		State_roomLogApplyEntries(state, serverID, room, event.logEntries[:], event.logLists[:])
 	}
 	room = State_findRoomLog(state, serverID, roomID)
 	if room != nil && room.status == .Verified && room.state.version < room.serverHead {
@@ -713,8 +986,7 @@ roomLogEventFor :: proc(
 	line: RoomLogEventLine,
 	ok: bool,
 ) {
-	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
-	entry, err := common.decodeRoomLogEntry(data, managers[:])
+	entry, managerCount, err := roomLogDecodeEntry(data)
 	if err != .None {
 		return {}, false
 	}
@@ -722,38 +994,71 @@ roomLogEventFor :: proc(
 			version = entry.version,
 			action = entry.action,
 			actorUserID = entry.actorUserID,
+			actorDeviceKey = entry.actorDeviceKey,
 			targetUserID = entry.targetUserID,
 			actorWasManager = entry.actorUserID in before.managers,
 			access = entry.settings.access,
-			managerCount = len(entry.settings.managers),
+			managerCount = managerCount,
 			createdAt = entry.createdAt,
 		},
 		true
 }
 
+// Decodes an entry of either format, without its managers. One of format 1 is by the account key.
+@(private = "file")
+roomLogDecodeEntry :: proc(
+	data: []u8,
+) -> (
+	entry: common.RoomLogDeviceEntry,
+	managerCount: int,
+	err: common.RoomLogError,
+) {
+	managers := make([]common.RoomLogManager, common.ROOM_LOG_MANAGERS_MAX)
+	defer delete(managers)
+	if len(data) > 0 && data[0] == common.ROOM_LOG_ENTRY_FORMAT {
+		entry.base = common.decodeRoomLogEntry(data, managers) or_return
+		entry.actorDeviceKey = common.DevicePublicKeyBytes(entry.actorIdentityKey)
+	} else {
+		lists: [common.ROOM_LOG_MANAGERS_MAX]common.DeviceListHash
+		entry = common.decodeRoomLogDeviceEntry(data, managers, lists[:]) or_return
+	}
+	managerCount = len(entry.settings.managers)
+	entry.settings.managers = nil
+	entry.managerLists = nil
+	return entry, managerCount, .None
+}
+
 // Replays a whole log (room.collecting) against the pins and the stored head.
 @(private = "file")
 State_roomLogReplayCollected :: proc(state: ^State, serverID: int, room: ^RoomLogRoom) {
-	source := State_roomLogPinSource(state, serverID)
+	source := State_roomLogPinSource(state, serverID, room.collectingLists[:])
 	ctx, ctxOK := State_roomLogContext(state, serverID, &source)
 	if !ctxOK {
 		RoomLogRoom_clearCollecting(room)
+		room.fetchRetry = {}
 		room.status = .Unknown
 		return
 	}
 	e2eeIndex := State_e2eeServerIndex(state^, serverID)
 	known := KeyStore_roomHead(state.e2ee[e2eeIndex].store, room.roomID)
-	replayed := common.RoomLogState_init(room.roomID)
+	replayed := common.RoomLogDeviceState_init(room.roomID)
+	hashes := make([dynamic]common.RoomLogHash, 0, len(room.collecting))
+	deviceVersion := 0
 	events := make([dynamic]RoomLogEventLine, 0, len(room.collecting))
 	memberships := make([dynamic]RoomLogMembership, 0, len(room.collecting))
 	failure := common.RoomLogError.None
 	failedVersion := 0
 	for data, index in room.collecting {
 		line, lineOK := roomLogEventFor(&replayed, data)
-		if _, err := common.RoomLogState_apply(&replayed, data, ctx); err != .None || !lineOK {
+		if _, err := common.RoomLogDeviceState_apply(&replayed, data, ctx);
+		   err != .None || !lineOK {
 			failure = err != .None ? err : .Truncated
 			failedVersion = index + 1
 			break
+		}
+		append(&hashes, replayed.headHash)
+		if deviceVersion == 0 && replayed.hasDeviceEntries {
+			deviceVersion = replayed.version
 		}
 		append(&events, line)
 		roomLogNoteMemberships(&memberships, &replayed, line)
@@ -769,23 +1074,112 @@ State_roomLogReplayCollected :: proc(state: ^State, serverID: int, room: ^RoomLo
 		failure = .Rollback
 		failedVersion = replayed.version
 	}
-	RoomLogRoom_clearCollecting(room)
 	if failure != .None {
-		common.RoomLogState_deinit(&replayed)
+		RoomLogRoom_clearCollecting(room)
+		common.RoomLogDeviceState_deinit(&replayed)
+		delete(hashes)
 		delete(events)
 		delete(memberships)
+		if failure == .UnknownList {
+			State_roomLogListMissing(state, room)
+			room.status = .Unknown
+			return
+		}
 		State_roomLogFail(state, serverID, room, failure, failedVersion)
 		return
 	}
-	common.RoomLogState_deinit(&room.state)
+	room.fetchRetry = {}
+	common.RoomLogDeviceState_deinit(&room.state)
+	delete(room.entryHashes)
 	delete(room.events)
 	delete(room.memberships)
 	room.state = replayed
+	room.entryHashes = hashes
+	room.deviceVersion = deviceVersion
 	room.events = events
 	room.memberships = memberships
 	room.status = .Verified
 	room.failure = .None
-	State_roomLogVerifiedChanged(state, serverID, room.roomID)
+	roomID := room.roomID
+	lists := room.collectingLists
+	room.collectingLists = nil
+	defer {
+		common.deviceListsDelete(&lists)
+		delete(lists)
+	}
+	RoomLogRoom_clearCollecting(room)
+	State_roomLogAdvanced(state, serverID, roomID, lists[:])
+}
+
+// An entry names a list that did not come with it and that nobody here knows, so nothing can be
+// said of it yet: the log is asked for again after a pause.
+@(private = "file")
+State_roomLogListMissing :: proc(state: ^State, room: ^RoomLogRoom) {
+	fmt.printfln(
+		"[RoomLog] Room %d: a device list that its member list names is missing",
+		room.roomID,
+	)
+	E2EERetry_failed(&room.fetchRetry, State_e2eeNowMS(state), rand.float64())
+}
+
+// The verified log moved on, and lists came with it: the pins learn those, then everything that
+// follows from the log, and what follows from the pins.
+@(private = "file")
+State_roomLogAdvanced :: proc(state: ^State, serverID, roomID: int, lists: [][]u8) {
+	learned := State_roomLogLearnLists(state, serverID, lists)
+	State_roomLogVerifiedChanged(state, serverID, roomID)
+	if learned {
+		State_directKeysChanged(state, serverID)
+	}
+}
+
+// Tells the pins, on every server, what the lists of a verified log say. The keys of whom that is
+// news about are asked for again: a new device's are missing, and a removal makes old ones useless.
+@(private = "file")
+State_roomLogLearnLists :: proc(state: ^State, serverID: int, lists: [][]u8) -> (learned: bool) {
+	e2ee, ok := State_e2eeEnsureStore(state, serverID)
+	ownKey, keyOK := common.identityPublicKeyFromHex(state.config.public_key)
+	if !ok || !keyOK {
+		return false
+	}
+	changed := false
+	accounts := make([dynamic]common.IdentityPublicKeyBytes, context.temp_allocator)
+	for index in 0 ..< len(lists) {
+		accountKey, hasAccount := e2eeAnswerAccount(nil, lists[index:index + 1])
+		if !hasAccount {
+			continue
+		}
+		isNew := false
+		if accountKey == ownKey {
+			isNew = State_ownListsLearn(state, serverID, lists[index:index + 1])
+		} else if pin := KeyStore_pinOfAccount(&e2ee.store, accountKey); pin != nil {
+			answer := KeyPin_takeKeys(
+				pin,
+				e2ee.store.serverPublicKey,
+				nil,
+				lists[index:index + 1],
+				false,
+			)
+			isNew = answer.learned
+			changed ||= answer.changed
+		}
+		if isNew && !slice.contains(accounts[:], accountKey) {
+			append(&accounts, accountKey)
+		}
+	}
+	if changed || len(accounts) > 0 {
+		State_e2eeSaveStore(state, e2ee)
+	}
+	for accountKey in accounts {
+		State_e2eeShareLists(state, accountKey)
+		if accountKey == ownKey {
+			State_e2eeAskAgain(state, serverID, State_selfUserID(state, serverID))
+			State_e2eeOwnListsChanged(state, serverID)
+		} else if pin := KeyStore_pinOfAccount(&e2ee.store, accountKey); pin != nil {
+			State_e2eeAskAgain(state, serverID, pin.userID)
+		}
+	}
+	return len(accounts) > 0
 }
 
 // Applies entries that arrived for a verified room, in order.
@@ -795,21 +1189,21 @@ State_roomLogApplyEntries :: proc(
 	serverID: int,
 	room: ^RoomLogRoom,
 	entries: [][]u8,
+	lists: [][]u8,
 ) {
-	source := State_roomLogPinSource(state, serverID)
+	source := State_roomLogPinSource(state, serverID, lists)
 	ctx, ctxOK := State_roomLogContext(state, serverID, &source)
 	if !ctxOK {
 		return
 	}
-	changed := false
+	changed, isMissing := false, false
 	roomID := room.roomID
 	selfUserID := State_selfUserID(state, serverID)
 	// Adds this account signed, (newcomer, epoch): Full history rooms forward older chains.
 	signedAdds := make([dynamic][2]int, 0, 1)
 	defer delete(signedAdds)
 	for data in entries {
-		managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
-		decoded, decodeErr := common.decodeRoomLogEntry(data, managers[:])
+		decoded, _, decodeErr := roomLogDecodeEntry(data)
 		if decodeErr != .None {
 			State_roomLogFail(state, serverID, room, decodeErr, room.state.version + 1)
 			return
@@ -828,9 +1222,18 @@ State_roomLogApplyEntries :: proc(
 			break // A gap: the fetch after the verified version fills it
 		}
 		line, _ := roomLogEventFor(&room.state, data)
-		if _, err := common.RoomLogState_apply(&room.state, data, ctx); err != .None {
+		_, err := common.RoomLogDeviceState_apply(&room.state, data, ctx)
+		if err == .UnknownList {
+			isMissing = true
+			break
+		}
+		if err != .None {
 			State_roomLogFail(state, serverID, room, err, decoded.version)
 			return
+		}
+		append(&room.entryHashes, room.state.headHash)
+		if room.deviceVersion == 0 && room.state.hasDeviceEntries {
+			room.deviceVersion = room.state.version
 		}
 		append(&room.events, line)
 		roomLogNoteMemberships(&room.memberships, &room.state, line)
@@ -839,8 +1242,13 @@ State_roomLogApplyEntries :: proc(
 			append(&signedAdds, [2]int{line.targetUserID, line.version})
 		}
 	}
+	if isMissing {
+		State_roomLogListMissing(state, room)
+	} else if !room.fetching {
+		room.fetchRetry = {}
+	}
 	if changed {
-		State_roomLogVerifiedChanged(state, serverID, roomID)
+		State_roomLogAdvanced(state, serverID, roomID, lists)
 	}
 	for add in signedAdds {
 		State_roomChainsForwardHistory(state, serverID, roomID, add[0], add[1])
@@ -853,6 +1261,10 @@ State_roomLogVerifiedChanged :: proc(state: ^State, serverID, roomID: int) {
 	room := State_findRoomLog(state, serverID, roomID)
 	if room == nil || room.status != .Verified {
 		return
+	}
+	State_roomLogSettleRemovals(state, serverID, room, true)
+	if sent := &state.roomLogSentChange; sent.serverID == serverID && sent.roomID == roomID {
+		RoomLogSentChange_deinit(sent)
 	}
 	if e2ee, ok := State_e2eeEnsureStore(state, serverID); ok && e2ee != nil {
 		if KeyStore_setRoomHead(&e2ee.store, roomID, common.RoomLogState_head(room.state)) {
@@ -894,7 +1306,10 @@ State_roomLogFail :: proc(
 	failedVersion: int,
 ) {
 	roomID := room.roomID
-	common.RoomLogState_deinit(&room.state)
+	common.RoomLogDeviceState_deinit(&room.state)
+	clear(&room.entryHashes)
+	clear(&room.removals)
+	room.waitsSinceMS = 0
 	RoomLogRoom_clearCollecting(room)
 	room.status = .Failed
 	room.failure = failure
@@ -929,7 +1344,11 @@ State_roomLogsPinsChanged :: proc(state: ^State, serverID: int) {
 				break
 			}
 		}
+		if room.status == .Verified {
+			State_roomLogSettleRemovals(state, serverID, room, false)
+		}
 	}
+	State_roomLogSendAgain(state)
 	State_roomLogRunPendingActions(state, serverID)
 	State_roomLogRunPendingCreates(state, serverID)
 }
@@ -956,10 +1375,10 @@ State_roomLogNote :: proc(state: ^State, serverID, roomID: int) {
 State_roomLogSignAndSend :: proc(
 	state: ^State,
 	serverID, roomID: int,
-	entry: ^common.RoomLogEntry,
+	entry: ^common.RoomLogDeviceEntry,
 	checkRights: bool,
 ) -> string {
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
+	buffer: [common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES]u8
 	n, errorMessage := State_roomLogBuildEntry(
 		state,
 		serverID,
@@ -979,13 +1398,14 @@ State_roomLogSignAndSend :: proc(
 	)
 }
 
-// Fills entry's head fields, signs it (or, unsigned, leaves actor, key and signature zero),
-// encodes it into buffer and, with checkRights, checks it against the verified log.
+// Fills entry's head fields and device lists, signs it with this device's key (or, unsigned, leaves
+// actor, keys and signature zero), encodes it into buffer and, with checkRights, checks it against
+// the verified log. entry.managerLists is in the temporary allocator afterwards.
 @(private = "file")
 State_roomLogBuildEntry :: proc(
 	state: ^State,
 	serverID, roomID: int,
-	entry: ^common.RoomLogEntry,
+	entry: ^common.RoomLogDeviceEntry,
 	sign: bool,
 	checkRights: bool,
 	buffer: []u8,
@@ -1002,10 +1422,10 @@ State_roomLogBuildEntry :: proc(
 	if !ctxOK {
 		return 0, NOT_CONNECTED_MESSAGE
 	}
-	base: ^common.RoomLogState
-	empty: common.RoomLogState
+	base: ^common.RoomLogDeviceState
+	empty: common.RoomLogDeviceState
 	if entry.action == .Create {
-		empty = common.RoomLogState_init(roomID)
+		empty = common.RoomLogDeviceState_init(roomID)
 		base = &empty
 	} else {
 		room := State_findRoomLog(state, serverID, roomID)
@@ -1018,37 +1438,82 @@ State_roomLogBuildEntry :: proc(
 		}
 		base = &room.state
 	}
-	defer common.RoomLogState_deinit(&empty)
+	defer common.RoomLogDeviceState_deinit(&empty)
 	entry.roomID = roomID
 	entry.version = base.version + 1
 	entry.prevHash = base.headHash
 	entry.createdAt = u64(max(time.time_to_unix(time.now()), 0))
+	State_roomLogNameLists(state, serverID, entry)
 	if sign {
-		entry.actorUserID = selfUserID
-		privateKey, privateOK := common.identityPrivateKeyFromHex(state.config.private_key)
-		defer crypto.zero_explicit(&privateKey, size_of(privateKey))
-		if !privateOK {
-			return 0, "This profile has no valid identity key"
+		signingKey, signingError := State_messageSigningKey(state, serverID)
+		defer MessageSigningKey_wipe(&signingKey)
+		if len(signingError) > 0 {
+			return 0, signingError
 		}
-		if err := common.signRoomLogEntry(entry, ctx.serverIdentityPublicKey, privateKey);
-		   err != .None {
+		entry.actorUserID = selfUserID
+		entry.actorIdentityKey = signingKey.accountKey
+		entry.actorLists = signingKey.lists
+		if err := common.signRoomLogDeviceEntry(
+			entry,
+			ctx.serverIdentityPublicKey,
+			signingKey.privateKey,
+		); err != .None {
 			return 0, fmt.tprintf("The member list entry could not be signed (%v).", err)
 		}
 	} else {
 		entry.actorUserID = 0
 		entry.actorIdentityKey = {}
+		entry.actorDeviceKey = {}
+		entry.actorLists = {}
 		entry.signature = {}
 	}
-	encoded, encodeErr := common.encodeRoomLogEntry(entry^, buffer)
+	encoded, encodeErr := common.encodeRoomLogDeviceEntry(entry^, buffer)
 	if encodeErr != .None {
 		return 0, fmt.tprintf("The member list entry could not be encoded (%v).", encodeErr)
 	}
 	if checkRights {
-		if _, err := common.RoomLogState_validate(base, buffer[:encoded], ctx); err != .None {
-			return 0, State_roomLogRefusalText(state, serverID, roomID, entry^, err)
+		if _, err := common.RoomLogDeviceState_validate(base, buffer[:encoded], ctx);
+		   err != .None {
+			return 0, State_roomLogRefusalText(state, serverID, roomID, entry.base, err)
 		}
 	}
 	return encoded, ""
+}
+
+// Names the device lists of those whom entry lets in, as far as this profile knows any.
+@(private = "file")
+State_roomLogNameLists :: proc(
+	state: ^State,
+	serverID: int,
+	entry: ^common.RoomLogDeviceEntry,
+) {
+	listOf :: proc(
+		state: ^State,
+		serverID, userID: int,
+		isCreate: bool,
+	) -> common.DeviceListHash {
+		known, ok := State_accountDevices(state, serverID, userID).?
+		if !ok {
+			return {}
+		}
+		creator: common.DevicePublicKeyBytes
+		if isCreate && userID == State_selfUserID(state, serverID) {
+			creator, _ = Config_deviceKey(state.config)
+		}
+		return common.KnownDeviceLists_logList(&known, creator)
+	}
+	#partial switch entry.action {
+	case .Create, .Add, .AddManager:
+		entry.targetList = listOf(state, serverID, entry.targetUserID, entry.action == .Create)
+	}
+	if entry.action != .Create {
+		return
+	}
+	lists := make([]common.DeviceListHash, len(entry.settings.managers), context.temp_allocator)
+	for manager, index in entry.settings.managers {
+		lists[index] = listOf(state, serverID, manager.userID, true)
+	}
+	entry.managerLists = lists
 }
 
 // An entry for the harness's room-log-entry: action on targetUserID (this account for Leave),
@@ -1064,9 +1529,8 @@ State_roomLogEncodeEntry :: proc(
 	version: int,
 	errorMessage: string,
 ) {
-	entry := common.RoomLogEntry {
-		action       = action,
-		targetUserID = targetUserID,
+	entry := common.RoomLogDeviceEntry {
+		base = {action = action, targetUserID = targetUserID},
 	}
 	key, ok := State_roomLogIdentityFor(state, serverID, targetUserID)
 	if !ok {
@@ -1078,7 +1542,7 @@ State_roomLogEncodeEntry :: proc(
 		return "", 0, "No pinned key for that account; fetch it first (user-keys)."
 	}
 	entry.targetIdentityKey = key
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
+	buffer: [common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES]u8
 	n, buildError := State_roomLogBuildEntry(
 		state,
 		serverID,
@@ -1123,6 +1587,10 @@ State_roomLogRefusalText :: proc(
 		return common.ENCRYPTED_ROOM_FULL_MESSAGE + "."
 	case .PinMismatch:
 		return fmt.tprintf("%s's key does not match the one you pinned.", target)
+	case .UnknownDevice, .RemovedDevice:
+		if note := State_roomLogOwnDeviceNote(state, serverID, roomID); len(note) > 0 {
+			return note
+		}
 	}
 	return fmt.tprintf("The member list does not allow this change (%v).", err)
 }
@@ -1197,12 +1665,14 @@ State_roomLogAppend :: proc(
 	errorMessage: string,
 	queued: bool,
 ) {
-	entry := common.RoomLogEntry {
-		action = action,
+	entry := common.RoomLogDeviceEntry {
+		base = {action = action},
 	}
 	switch action {
 	case .Create:
 		return "Rooms are created through the room form.", false
+	case .SetDevices:
+		return "Only the server writes this entry.", false
 	case .SetAccess:
 		verified := State_roomLogVerified(state, serverID, roomID)
 		if verified == nil {
@@ -1262,7 +1732,90 @@ State_roomLogAppend :: proc(
 		entry.targetUserID = targetUserID
 		entry.targetIdentityKey = key
 	}
-	return State_roomLogSignAndSend(state, serverID, roomID, &entry, checkRights), false
+	errorMessage = State_roomLogSignAndSend(state, serverID, roomID, &entry, checkRights)
+	if len(errorMessage) == 0 {
+		State_roomLogNoteSent(
+			state,
+			RoomLogSentChange {
+				serverID = serverID,
+				roomID = roomID,
+				action = action,
+				targetUserID = targetUserID,
+				access = access,
+				checkRights = checkRights,
+			},
+		)
+	}
+	return errorMessage, false
+}
+
+// Takes over change.create.
+@(private = "file")
+State_roomLogNoteSent :: proc(state: ^State, change: RoomLogSentChange) {
+	RoomLogSentChange_deinit(&state.roomLogSentChange)
+	state.roomLogSentChange = change
+}
+
+// The accounts whose device lists a change names, this one first. Temporary.
+@(private = "file")
+RoomLogSentChange_accounts :: proc(change: RoomLogSentChange, selfUserID: int) -> [dynamic]int {
+	userIDs := make([dynamic]int, 0, 2, context.temp_allocator)
+	append(&userIDs, selfUserID)
+	if change.targetUserID > 0 {
+		append(&userIDs, change.targetUserID)
+	}
+	append(&userIDs, ..change.create.managers[:])
+	return userIDs
+}
+
+// ROOM_LOG_LIST_UNKNOWN_MESSAGE: the server lacks a list that the last change names. Whether the
+// change goes out again by itself once it has been uploaded; otherwise the user gets the text.
+State_roomLogListRefused :: proc(state: ^State, serverID: int) -> bool {
+	change := &state.roomLogSentChange
+	if change.roomID == 0 || change.serverID != serverID {
+		return false
+	}
+	if change.isSecondTry {
+		RoomLogSentChange_deinit(change)
+		return false
+	}
+	change.waitsForLists = true
+	for userID in RoomLogSentChange_accounts(change^, State_selfUserID(state, serverID)) {
+		State_e2eeAskAgain(state, serverID, userID)
+	}
+	return true
+}
+
+// Sends the change that waits for lists again, once the server has been given what it lacked.
+@(private = "file")
+State_roomLogSendAgain :: proc(state: ^State) {
+	if !state.roomLogSentChange.waitsForLists {
+		return
+	}
+	change := state.roomLogSentChange
+	serverID := change.serverID
+	for userID in RoomLogSentChange_accounts(change, State_selfUserID(state, serverID)) {
+		if !State_e2eeListsUploaded(state, serverID, userID) {
+			return
+		}
+	}
+	state.roomLogSentChange = {}
+	errorMessage := ""
+	if change.action == .Create {
+		errorMessage = State_roomLogSendCreate(state, change.roomID, change.create)
+	} else {
+		errorMessage, _ = State_roomLogAppend(
+			state,
+			serverID,
+			change.roomID,
+			change.action,
+			change.targetUserID,
+			change.access,
+			change.checkRights,
+		)
+	}
+	state.roomLogSentChange.isSecondTry = true
+	State_roomLogActionAnswered(state, serverID, change.roomID, errorMessage)
 }
 
 @(private = "file")
@@ -1503,6 +2056,54 @@ State_roomLogCreateFailed :: proc(state: ^State, serverID: int, message: string)
 	State_setChatStatus(state, message)
 }
 
+// Signs and sends the Create entry of a room that the server has made. Takes over create.
+@(private = "file")
+State_roomLogSendCreate :: proc(
+	state: ^State,
+	roomID: int,
+	create: RoomLogPendingCreate,
+) -> (
+	errorMessage: string,
+) {
+	create := create
+	serverID := create.serverID
+	defer if len(errorMessage) > 0 {
+		RoomLogPendingCreate_deinit(&create)
+	}
+	managers := make([dynamic]common.RoomLogManager, 0, len(create.managers))
+	defer delete(managers)
+	for userID in create.managers {
+		key, ok := State_roomLogIdentityFor(state, serverID, userID)
+		if !ok {
+			name := common.nameInText(State_roomLogUserName(state, serverID, userID))
+			return fmt.tprintf("%s's key is no longer pinned.", name)
+		}
+		append(&managers, common.RoomLogManager{userID = userID, identityKey = key})
+	}
+	selfUserID := State_selfUserID(state, serverID)
+	entry := common.RoomLogDeviceEntry {
+		base = {
+			action = .Create,
+			targetUserID = selfUserID,
+			settings = {
+				access = common.RoomLogAccess(u8(create.access)),
+				historyVisibility = common.RoomLogHistoryVisibility(u8(create.history)),
+				creatorJoins = create.creatorJoins,
+				managers = managers[:],
+			},
+		},
+	}
+	entry.targetIdentityKey, _ = State_roomLogIdentityFor(state, serverID, selfUserID)
+	errorMessage = State_roomLogSignAndSend(state, serverID, roomID, &entry, true)
+	if len(errorMessage) == 0 {
+		State_roomLogNoteSent(
+			state,
+			{serverID = serverID, roomID = roomID, action = .Create, create = create},
+		)
+	}
+	return errorMessage
+}
+
 // ServerCreateRoom for an encrypted room at version 0: if this session asked for it, sign and
 // send its Create entry.
 State_roomLogRoomCreated :: proc(state: ^State, serverID: int, room: common.RoomSummary) {
@@ -1514,42 +2115,14 @@ State_roomLogRoomCreated :: proc(state: ^State, serverID: int, room: common.Room
 		if pending.serverID != serverID || !pending.sent || pending.name != room.name {
 			continue
 		}
-		managers := make([dynamic]common.RoomLogManager, 0, len(pending.managers))
-		defer delete(managers)
-		missing := ""
-		for userID in pending.managers {
-			key, ok := State_roomLogIdentityFor(state, serverID, userID)
-			if !ok {
-				missing = State_roomLogUserName(state, serverID, userID)
-				break
-			}
-			append(&managers, common.RoomLogManager{userID = userID, identityKey = key})
-		}
-		entry := common.RoomLogEntry {
-			action = .Create,
-			settings = {
-				access = common.RoomLogAccess(u8(pending.access)),
-				historyVisibility = common.RoomLogHistoryVisibility(u8(pending.history)),
-				creatorJoins = pending.creatorJoins,
-				managers = managers[:],
-			},
-		}
-		errorMessage := ""
-		if len(missing) > 0 {
-			errorMessage = fmt.tprintf("%s's key is no longer pinned.", missing)
-		} else {
-			selfUserID := State_selfUserID(state, serverID)
-			entry.targetUserID = selfUserID
-			entry.targetIdentityKey, _ = State_roomLogIdentityFor(state, serverID, selfUserID)
-			errorMessage = State_roomLogSignAndSend(state, serverID, room.id, &entry, true)
-		}
-		RoomLogPendingCreate_deinit(pending)
+		create := pending^
 		ordered_remove(&state.roomLogPendingCreates, index)
+		errorMessage := State_roomLogSendCreate(state, room.id, create)
 		// The room starts as Verified at version 0 until its Create comes back.
 		log := State_roomLogRoom(state, serverID, room.id)
 		if log.status == .Unknown {
-			common.RoomLogState_deinit(&log.state)
-			log.state = common.RoomLogState_init(room.id)
+			common.RoomLogDeviceState_deinit(&log.state)
+			log.state = common.RoomLogDeviceState_init(room.id)
 			log.status = .Verified
 		}
 		if len(errorMessage) > 0 {
@@ -1575,6 +2148,9 @@ State_roomLogPendingConnectionReset :: proc(state: ^State, serverID: int) {
 			ordered_remove(&state.roomLogPendingActions, index)
 		}
 	}
+	if state.roomLogSentChange.serverID == serverID {
+		RoomLogSentChange_deinit(&state.roomLogSentChange)
+	}
 }
 
 State_roomLogDeinit :: proc(state: ^State) {
@@ -1587,6 +2163,7 @@ State_roomLogDeinit :: proc(state: ^State) {
 	}
 	delete(state.roomLogPendingCreates)
 	delete(state.roomLogPendingActions)
+	RoomLogSentChange_deinit(&state.roomLogSentChange)
 	delete(state.roomLogNotes)
 }
 
@@ -1660,8 +2237,39 @@ roomLogRights :: proc(state: ^State, serverID, roomID: int) -> (rights: RoomLogR
 	return
 }
 
-// One event line's text (temp): "alice added carol", "the server removed dave", "erin
-// (manager) added themselves".
+// The grey line below an event line (temp), or "": the device that let somebody in has been removed
+// by its owner since, so perhaps it was somebody else who did it (D33). The account key is not one
+// of these devices: before an account had others it signed everything, and locking it says nothing
+// about that.
+State_roomLogRemovedDeviceText :: proc(
+	state: ^State,
+	serverID: int,
+	line: RoomLogEventLine,
+) -> string {
+	if line.action != .Add || line.actorUserID == 0 {
+		return ""
+	}
+	known, ok := State_accountDevices(state, serverID, line.actorUserID).?
+	if !ok || common.IdentityPublicKeyBytes(line.actorDeviceKey) == known.accountKey {
+		return ""
+	}
+	for device in known.devices {
+		if device.deviceKey != line.actorDeviceKey || device.removedAt == 0 {
+			continue
+		}
+		target := common.nameInText(State_roomLogUserName(state, serverID, line.targetUserID))
+		if line.actorUserID == State_selfUserID(state, serverID) {
+			return fmt.tprintf(ROOM_LOG_OWN_REMOVED_DEVICE_ADDED_FORMAT, target)
+		}
+		actor := common.nameInText(State_roomLogUserName(state, serverID, line.actorUserID))
+		return fmt.tprintf(ROOM_LOG_REMOVED_DEVICE_ADDED_FORMAT, target, actor)
+	}
+	return ""
+}
+
+// The text of one event line (temp): "alice added carol", "the server removed dave", "erin
+// (manager) added themselves". None for a change of somebody's devices, which contacts are not
+// told either.
 State_roomLogEventText :: proc(state: ^State, serverID: int, line: RoomLogEventLine) -> string {
 	actor := common.nameInText(State_roomLogUserName(state, serverID, line.actorUserID))
 	target := common.nameInText(State_roomLogUserName(state, serverID, line.targetUserID))
@@ -1701,6 +2309,7 @@ State_roomLogEventText :: proc(state: ^State, serverID: int, line: RoomLogEventL
 			return fmt.tprintf("%s let members invite people", actor)
 		}
 		return fmt.tprintf("%s let only admins who manage the room invite people", actor)
+	case .SetDevices:
 	}
 	return ""
 }

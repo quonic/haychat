@@ -441,11 +441,22 @@ RoomLogDeviceState_mayWriteAt :: proc(
 	epoch: int,
 ) -> bool {
 	accountKey, isNamed := state.identities[userID]
-	if !isNamed || epoch < 1 || epoch > state.version {
-		return false
-	}
-	spans, hasSpans := state.spans[userID]
-	if !hasSpans {
+	return(
+		isNamed &&
+		epoch >= 1 &&
+		epoch <= state.version &&
+		roomLogSpansInclude(state.spans[userID][:], accountKey, deviceKey, epoch) 	)
+}
+
+// The same for a copy of RoomLogDeviceState.spans[userID], which is empty for an account of which
+// the log has named no list. The caller has checked the epoch.
+roomLogSpansInclude :: proc(
+	spans: []RoomLogDeviceSpan,
+	accountKey: IdentityPublicKeyBytes,
+	deviceKey: DevicePublicKeyBytes,
+	epoch: int,
+) -> bool {
+	if len(spans) == 0 {
 		return IdentityPublicKeyBytes(deviceKey) == accountKey
 	}
 	for span in spans {

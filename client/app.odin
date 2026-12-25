@@ -310,6 +310,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if picturesWait >= 0 {
 				waitMS = min(waitMS, u64(time.duration_milliseconds(picturesWait)) + 1)
 			}
+			if len(state.keySeals) > 0 {
+				waitMS = min(waitMS, KEY_SEAL_POLL_MS)
+			}
 			if state.linkHandoffWatch || len(raiseWatch.path) > 0 {
 				waitMS = min(waitMS, LINK_HANDOFF_POLL_MS)
 			}

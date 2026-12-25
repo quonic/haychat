@@ -4,6 +4,7 @@ import "../common"
 import "core:crypto"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -76,6 +77,8 @@ MessageCacheImportSender :: struct {
 	// The UI thread's: a copy of what this computer knows of the account.
 	account:  common.KnownDeviceLists,
 	isKnown:  bool,
+	// Of a room: copied from its log (common.roomLogSpansInclude).
+	spans:    []common.RoomLogDeviceSpan,
 }
 
 // An account that was looked up and is not known here, and whose key the server may still send.
@@ -134,6 +137,7 @@ MessageCacheImport_deinit :: proc(task: ^MessageCacheImport) {
 		delete(item.path)
 		for &sender in item.senders {
 			common.KnownDeviceLists_deinit(&sender.account)
+			delete(sender.spans)
 		}
 		delete(item.senders)
 		delete(item.memberships)
@@ -520,7 +524,13 @@ messageCacheImportCheck :: proc(
 	}
 	return(
 		header.epoch <= item.epoch &&
-		roomLogMembershipsInclude(item.memberships[:], message.senderUserID, header.epoch) \
+		roomLogMembershipsInclude(item.memberships[:], message.senderUserID, header.epoch) &&
+		common.roomLogSpansInclude(
+			sender.spans,
+			sender.account.accountKey,
+			signedBy.deviceKey,
+			header.epoch,
+		) \
 	)
 }
 
@@ -693,6 +703,9 @@ State_messageCacheImportSettle :: proc(
 		room := State_findRoomLog(state, item.serverID, roomID)
 		append(&item.memberships, ..room.memberships[:])
 		item.epoch = room.state.version
+		for &sender in item.senders {
+			sender.spans = slice.clone(room.state.spans[sender.userID][:])
+		}
 	}
 	sync.guard(&item.conversation.mutex)
 	item.deletions = item.conversation.deletions

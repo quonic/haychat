@@ -311,7 +311,8 @@ testRoomLogCreateAddAndReplay :: proc(t: ^testing.T) {
 
 	create := roomLogTestCreateRoom(&alice)
 	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
-	decoded, decodeErr := common.decodeRoomLogEntry(create, managers[:])
+	lists: [common.ROOM_LOG_MANAGERS_MAX]common.DeviceListHash
+	decoded, decodeErr := common.decodeRoomLogDeviceEntry(create, managers[:], lists[:])
 	assert(
 		decodeErr == .None &&
 		decoded.action == .Create &&
@@ -472,7 +473,8 @@ testRoomLogRefusesWhatTheServerForges :: proc(t: ^testing.T) {
 
 	// An unsigned Add of carol, written by the server: refused for good.
 	carolBundle := roomLogTestBundle(&carol, ROOM_LOG_TEST_CAROL)
-	forged := common.RoomLogEntry {
+	forged: common.RoomLogDeviceEntry
+	forged.base = {
 		roomID            = ROOM_LOG_TEST_ROOM,
 		version           = 2,
 		prevHash          = head.hash,
@@ -481,8 +483,8 @@ testRoomLogRefusesWhatTheServerForges :: proc(t: ^testing.T) {
 		targetIdentityKey = carolBundle.identityPublicKey,
 		createdAt         = 1,
 	}
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-	n, err := common.encodeRoomLogEntry(forged, buffer[:])
+	buffer: [common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES]u8
+	n, err := common.encodeRoomLogDeviceEntry(forged, buffer[:])
 	assert(err == .None, "expected the forged entry to encode")
 	roomLogTestDeliver(&alice, 1, 2, buffer[:n])
 	room := State_findRoomLog(&alice, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_ROOM)
@@ -790,7 +792,8 @@ roomLogTestServerEntry :: proc(
 ) -> []u8 {
 	verified := State_roomLogVerified(state, ROOM_LOG_TEST_SERVER, ROOM_LOG_TEST_ROOM)
 	assert(verified != nil, "expected a verified log to follow")
-	entry := common.RoomLogEntry {
+	entry: common.RoomLogDeviceEntry
+	entry.base = {
 		roomID            = ROOM_LOG_TEST_ROOM,
 		version           = verified.version + 1,
 		prevHash          = verified.headHash,
@@ -799,8 +802,8 @@ roomLogTestServerEntry :: proc(
 		targetIdentityKey = target.identityPublicKey,
 		createdAt         = 1,
 	}
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-	n, err := common.encodeRoomLogEntry(entry, buffer[:])
+	buffer: [common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES]u8
+	n, err := common.encodeRoomLogDeviceEntry(entry, buffer[:])
 	assert(err == .None, "expected the server's entry to encode")
 	data := make([]u8, n, context.temp_allocator)
 	copy(data, buffer[:n])
@@ -841,16 +844,16 @@ testRoomLogServerRemovesTheLastManager :: proc(t: ^testing.T) {
 	// The ban: alice out of the members, then out of the managers. The RemoveManager follows
 	// the Remove's hash, worked out on a replay of its own.
 	removeCopy := roomLogTestServerEntry(&bob, .Remove, aliceBundle)
-	scratch := common.RoomLogState_init(ROOM_LOG_TEST_ROOM)
-	defer common.RoomLogState_deinit(&scratch)
-	ctx := common.RoomLogContext {
-		serverIdentityPublicKey = serverKey,
-	}
+	scratch := common.RoomLogDeviceState_init(ROOM_LOG_TEST_ROOM)
+	defer common.RoomLogDeviceState_deinit(&scratch)
+	ctx := common.RoomLogDeviceContext{}
+	ctx.serverIdentityPublicKey = serverKey
 	for entry in ([][]u8{create, add, removeCopy}) {
-		_, err := common.RoomLogState_apply(&scratch, entry, ctx)
+		_, err := common.RoomLogDeviceState_apply(&scratch, entry, ctx)
 		assert(err == .None, fmt.tprintf("expected the scratch replay, got %v", err))
 	}
-	demotion := common.RoomLogEntry {
+	demotion: common.RoomLogDeviceEntry
+	demotion.base = {
 		roomID            = ROOM_LOG_TEST_ROOM,
 		version           = 4,
 		prevHash          = scratch.headHash,
@@ -859,8 +862,8 @@ testRoomLogServerRemovesTheLastManager :: proc(t: ^testing.T) {
 		targetIdentityKey = aliceBundle.identityPublicKey,
 		createdAt         = 1,
 	}
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-	n, encodeErr := common.encodeRoomLogEntry(demotion, buffer[:])
+	buffer: [common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES]u8
+	n, encodeErr := common.encodeRoomLogDeviceEntry(demotion, buffer[:])
 	assert(encodeErr == .None, "expected the RemoveManager to encode")
 	roomLogTestDeliver(&bob, 2, 4, removeCopy, buffer[:n])
 

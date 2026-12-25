@@ -372,6 +372,8 @@ voiceKeyTestDeliver :: proc(state: ^State, sent: VoiceKeyTestSent) {
 			voiceSessionId = sent.request.voiceSessionID,
 			generation = sent.request.generation,
 			createdAt = sent.request.createdAt,
+			logHash = sent.request.logHash,
+			signer = sent.request.signer,
 			envelope = envelope,
 			wrap = wrap,
 			wrapPosition = wrapPosition,
@@ -407,6 +409,7 @@ voiceKeyTestCraft :: proc(
 		epoch      = epoch,
 		generation = generation,
 		createdAt  = createdAt,
+		logHash    = common.hashRoomLogEntry(trio.log[clamp(epoch, 1, len(trio.log)) - 1]),
 	}
 	request.voiceSessionID[0] = session
 	key: common.VoiceKey
@@ -414,15 +417,8 @@ voiceKeyTestCraft :: proc(
 	key[1] = u8(generation)
 	buffer: [common.SEALED_ENVELOPE_V1_MAX_BYTES]u8
 	n, err := common.sealVoiceKey(
-		common.VoiceKeyAADFields {
-			serverIdentityPublicKey = trio.serverKey,
-			roomID = VOICE_KEY_TEST_ROOM,
-			epoch = epoch,
-			senderUserID = senderID,
-			voiceSessionID = request.voiceSessionID,
-			generation = generation,
-			createdAtUnix = createdAt,
-		},
+		voiceKeyTestFields(trio, {request, senderID}),
+
 		key,
 		wraps[:],
 		privateKey,
@@ -432,6 +428,24 @@ voiceKeyTestCraft :: proc(
 	request.envelope = make([]u8, n, context.temp_allocator)
 	copy(request.envelope, buffer[:n])
 	return VoiceKeyTestSent{request, senderID}
+}
+
+// What the envelope of sent is bound to.
+@(private = "file")
+voiceKeyTestFields :: proc(
+	trio: ^VoiceKeyTestTrio,
+	sent: VoiceKeyTestSent,
+) -> common.VoiceKeyAADFields {
+	return {
+		serverIdentityPublicKey = trio.serverKey,
+		roomID = sent.request.roomID,
+		epoch = sent.request.epoch,
+		senderUserID = sent.userID,
+		voiceSessionID = sent.request.voiceSessionID,
+		generation = sent.request.generation,
+		createdAtUnix = sent.request.createdAt,
+		logHash = sent.request.logHash,
+	}
 }
 
 // The last voice key note of kind on state, and how many there were.
@@ -923,23 +937,15 @@ testVoiceKeysInOlderEnvelopesAreRefused :: proc(t: ^testing.T) {
 			common.SEALED_ENVELOPE_V2_VERSION,
 		}) {
 		sent := voiceKeyTestCraft(&trio, alice, A, 2, 1, u32(index), createdAt, bob)
-		aad := common.makeVoiceKeyAAD(
-			{
-				serverIdentityPublicKey = trio.serverKey,
-				roomID = VOICE_KEY_TEST_ROOM,
-				epoch = 2,
-				senderUserID = A,
-				voiceSessionID = sent.request.voiceSessionID,
-				generation = sent.request.generation,
-				createdAtUnix = createdAt,
-			},
-		)
+		aadBuffer: common.E2EEAADBuffer
+		aad := common.writeVoiceKeyAAD(voiceKeyTestFields(&trio, sent), &aadBuffer)
+
 		// The same plaintext in the older format, signed by alice.
 		plainBuffer: [common.SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
 		plaintext, openErr := common.openEnvelope(
 			sent.request.envelope,
 			.VoiceKey,
-			aad[:],
+			aad,
 			alicePublic,
 			VOICE_KEY_TEST_BOB,
 			bobPair,
@@ -952,7 +958,7 @@ testVoiceKeysInOlderEnvelopesAreRefused :: proc(t: ^testing.T) {
 			seal = common.sealEnvelope
 		}
 		older := make([]u8, common.SEALED_ENVELOPE_CORE_MAX_BYTES, context.temp_allocator)
-		n, sealErr := seal(.VoiceKey, aad[:], plaintext, recipients[:], aliceKey, older)
+		n, sealErr := seal(.VoiceKey, aad, plaintext, recipients[:], aliceKey, older)
 		assert(sealErr == .None && older[0] == version, fmt.tprintf("version %d", version))
 		event := ClientTransportRuntimeEvent {
 			kind = .VoiceKeyReceived,
@@ -1014,18 +1020,10 @@ testVoiceKeysForAnUnknownKeyAreAskedForOnceMore :: proc(t: ^testing.T) {
 	first := voiceKeyTestCraft(&trio, alice, A, 2, 1, 0, createdAt, &other)
 	second := voiceKeyTestCraft(&trio, alice, A, 2, 1, 1, createdAt, &other)
 	uncommitted := voiceKeyTestCraft(&trio, alice, A, 2, 1, 5, createdAt, bob)
-	aad := common.makeVoiceKeyAAD(
-		{
-			serverIdentityPublicKey = trio.serverKey,
-			roomID = VOICE_KEY_TEST_ROOM,
-			epoch = 2,
-			senderUserID = A,
-			voiceSessionID = uncommitted.request.voiceSessionID,
-			generation = uncommitted.request.generation,
-			createdAtUnix = createdAt,
-		},
-	)
-	testResignEnvelopeWithCommitment(alice, uncommitted.request.envelope, aad[:])
+	aadBuffer: common.E2EEAADBuffer
+	aad := common.writeVoiceKeyAAD(voiceKeyTestFields(&trio, uncommitted), &aadBuffer)
+
+	testResignEnvelopeWithCommitment(alice, uncommitted.request.envelope, aad)
 
 	State_voiceE2EETick(bob)
 	voiceKeyTestDeliver(bob, first)
