@@ -606,6 +606,15 @@ testVoiceKeyWithoutAWrapIsAskedForOnce :: proc(t: ^testing.T) {
 	)
 	waitAndTick(tower)
 	assert(requestsFrom(.Tower) == 1, "expected nothing asked for with a key in use")
+
+	// The next one without a wrap is asked for although an older one is in use: the speaker's
+	// frames come under the new one.
+	State_voiceE2EERotate(&net.computers[.Laptop], .Timer)
+	deliver(&net, lastKey(ALICE), .Tower, isBare = true)
+	assert(heard(&net, .Tower, ALICE).current.set, "expected the older key kept")
+	waitAndTick(tower)
+	waitAndTick(tower)
+	assert(requestsFrom(.Tower) == 2, fmt.tprintf("got %d requests", requestsFrom(.Tower)))
 }
 
 // Whoever could not get a wrap gets one as soon as there is a key to seal it to, and a member's

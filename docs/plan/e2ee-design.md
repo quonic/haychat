@@ -88,7 +88,11 @@ sealed envelope in section 4 is built from the primitives directly.
   one, or move it to another conversation or server.
 - **Added readers.** In an encrypted room, the server cannot add an account that gets the keys:
   every addition needs the signature of someone the room's access mode allows to add (section
-  6.2).
+  6.2). Since protocol 55 (#86) every room key and voice key also names the log entry that it
+  belongs to, so a server that shows two members different logs is noticed with the first key that
+  one of them gets from the other. *With several devices:* a server that works with the thief of
+  a member's computer can let the thief add somebody, until that member's other devices have taken
+  the person out (`docs/plan/2026-12-24-multi-device.md`, section 3).
 - **Forged plaintext.** Even an unencrypted fallback direct message (4.6) is signed, so the server
   can read it but cannot forge or change it.
 - **Removed members.** A member removed from an encrypted room gets no key for anything sent after

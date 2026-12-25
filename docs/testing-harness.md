@@ -242,7 +242,7 @@ and U+2069 around a name with a letter from right to left, as in the window.
 | `voice_join_rejected` | `{"event":"voice_join_rejected","serverID":1,"roomID":1,"reason":"voice room is full"}` |
 | `voice_left` | `{"event":"voice_left","serverID":1,"roomID":1,"reason":"the room was deleted"}` (the server removed this session from that room's voice) |
 | `voice_status` | `{"event":"voice_status","serverID":1,"roomID":1,"status":"joined","wantRoomID":1,"error":"","encrypted":false,"sendGeneration":-1,"microphone":"","microphoneError":"","microphoneFound":false,"muted":false}` (the client's voice state changed: `idle`, `joining`, `joined`, or `unavailable`, or its microphone did; `encrypted` is set for an encrypted room's voice and `sendGeneration` is the generation of this client's voice key there, -1 while it has none; the microphone's fields are in [Voice](#voice); printed by the harness, not the server) |
-| `voice_key` | `{"event":"voice_key","serverID":1,"roomID":2,"kind":"accepted","userID":4,"epoch":3,"generation":0,"rotation":"","reason":"","error":""}` (encrypted voice, protocol 21: `kind` is `sent` (this client's new key; `rotation` is `join`, `engine`, `epoch`, `timer`, `request`, `keys` or (protocol 49) `participant_key`, when another participant's encryption key changed), `accepted` or `refused` (another participant's key; `reason` is `log_failed`, `not_member`, `no_pin`, `old_epoch`, `too_old`, `too_new`, `not_newer`, `no_wrap`, `unknown_key` (protocol 49), `failed` with the `E2EEError` in `error`, or `duplicate`), `requested` (this client asked `userID` for a key) or `request_received` (`userID` asked this client); printed by the harness) |
+| `voice_key` | `{"event":"voice_key","serverID":1,"roomID":2,"kind":"accepted","userID":4,"epoch":3,"generation":0,"rotation":"","reason":"","error":""}` (encrypted voice, protocol 21: `kind` is `sent` (this client's new key; `rotation` is `join`, `engine`, `epoch`, `timer`, `request`, `keys` or (protocol 49) `participant_key`, when another participant's encryption key changed or can be used for the first time, or (protocol 55) `removal`, when a member removed a device), `accepted` or `refused` (another participant's key; `reason` is `log_failed`, `not_member`, `no_pin`, `old_epoch`, `too_old`, `too_new`, `not_newer`, `no_wrap`, `unknown_key` (protocol 49), `removed_device` (protocol 55: signed by a device that its account removed), `failed` with the `E2EEError` in `error`, or `duplicate`), `requested` (this client asked `userID` for a key) or `request_received` (`userID` asked this client); printed by the harness) |
 | `voice_speaking` | `{"event":"voice_speaking","serverID":1,"roomID":1,"userID":3,"speaking":true,"self":false}` (a speaker started or stopped being heard; `self` is this client's own sending; printed by the harness) |
 
 In `connect_failed`, `message` is the explanation the GUI shows, `detail` the raw reason from
@@ -1037,9 +1037,10 @@ The harness caches encrypted messages in its profile like the window does (#85,
 
 ### Devices
 
-Messages between accounts with several devices (protocol 54, #86). Without device lists there is
-nothing to see: every account has one device. An event about a message or an edit has the field
-`device` only when there is something to say about the device that signed it:
+Messages, encrypted rooms and voice between accounts with several devices (protocols 54 and 55,
+#86). Without device lists there is nothing to see: every account has one device. An event about a
+message or an edit has the field `device` only when there is something to say about the device that
+signed it:
 
 | `device` | Meaning |
 | --- | --- |
@@ -1050,7 +1051,8 @@ nothing to see: every account has one device. An event about a message or an edi
 `message_edits`, `message_reports` and `message_report_checked` have it. A message by a device, or
 with a device list, that the client does not know waits (`protection` `pending`, `decryptError`
 `unknown_device`), until the server has answered. One that has no wrap for this device has
-`decryptError` `NoWrapForRecipient`.
+`decryptError` `NoWrapForRecipient`. In an encrypted room a message by a device that the member log
+did not have at that epoch is `hidden` (protocol 55).
 
 No user can add a second device yet, so these commands exist only in a client built with
 `-define:HAYCHAT_TEST_DEVICE_LISTS=true` (`client/test_device.odin`; `check.sh` fails if a normal
@@ -1077,14 +1079,25 @@ and that server, and runs the server on a fresh database that it creates and dro
 4. The same in `#general`, where messages are signed and not encrypted.
 5. Another device of the author edits and deletes, in both places. Every edit is `verified` and
    every delete the author's.
-6. bob adds a third device. It cannot open the direct messages from before.
-7. That device's key is missing on the server while alice signs in, and is put back without a word.
-   Her next message is refused (`seal_refused`) and goes out again by itself, for all six.
-8. bob removes the third device. Its session ends and it cannot come back, new messages have no wrap
-   for it, and what it sent before is `removed` for a device of alice's that sees it only now, and
-   for no other. In `#general`, of which no client keeps anything, it is `removed` for everybody
+6. An encrypted room that one device of alice's makes and another lets bob into. The member log has
+   every device, everybody reads everybody, and a chain has one wrap for each device.
+7. A call in that room between a device of alice's and one of bob's. alice adds a fourth device: the
+   server writes it into the log, both make new voice keys and still hear each other. The new device
+   reads alice's messages from before, bob's only from then on, and takes the call over.
+8. That fourth device lets carol in, and carol reads along. alice removes it: its session and its
+   call end, bob's client makes a new voice key at once, everybody sees that carol was added by a
+   device that alice has removed since, and alice removes carol. Neither has a wrap for what
+   comes next.
+9. bob adds a third device. It cannot open the direct messages from before. The server shows it a
+   member log that differs in one byte from everybody else's. With the first key that it gets, it
+   says "This room's member list was changed on the server".
+10. That device's key is missing on the server while alice signs in, and is put back without a word.
+   Her next message is refused (`seal_refused`) and goes out again by itself, for all of them.
+11. bob removes the third device. Its session ends and it cannot come back, new messages have no
+   wrap for it, and what it sent before is `removed` for a device of alice's that sees it only now,
+   and for no other. In `#general`, of which no client keeps anything, it is `removed` for everybody
    who starts again.
-9. The server is started again on rows from before the removal. alice's client gives it the list
+12. The server is started again on rows from before the removal. alice's client gives it the list
    again, the removed device still cannot sign in, and her message is not sent for keys from before
    the removal, until a device of bob's has signed in.
 
