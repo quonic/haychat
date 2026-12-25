@@ -546,13 +546,24 @@ State_messageSyncRoomsListed :: proc(state: ^State, serverID: int) {
 	for at := len(serverSync.conversations) - 1; at >= 0; at -= 1 {
 		conversation := serverSync.conversations[at]
 		if !conversation.isListed {
-			// This account is not in the room any more.
-			if messageSyncForgetSeen(&store.sync.seen, .Room, conversation.id) {
-				serverSync.saveDue = true
-			}
-			ServerMessageSync_remove(serverSync, conversation.key)
+			State_messageSyncRoomGone(state, serverID, conversation.id)
 		}
 	}
+}
+
+// This account is not in the room any more, or the room is deleted. At once, and not only with the
+// next room list: the message cache takes nothing of a room that is not in it, so a message whose
+// key comes now would open and count as finished without being kept.
+State_messageSyncRoomGone :: proc(state: ^State, serverID, roomID: int) {
+	serverSync := State_messageSync(state, serverID)
+	if serverSync == nil {
+		return
+	}
+	if store := State_messageSyncStore(state, serverID);
+	   store != nil && messageSyncForgetSeen(&store.sync.seen, .Room, roomID) {
+		serverSync.saveDue = true
+	}
+	ServerMessageSync_remove(serverSync, {.Room, roomID})
 }
 
 // ── Opening ──────────────────────────────────────────────────────
@@ -1946,6 +1957,16 @@ State_messageSyncGiveUp :: proc(
 		   conversation.latest > conversation.flushed &&
 		   State_e2eeServerKeyStatus(state, serverSync.serverID, conversation.id) == .Unknown {
 			append(&unknown, conversation.id)
+		}
+		if conversation.kind == .Room {
+			log := State_findRoomLog(state, serverSync.serverID, conversation.id)
+			if log != nil && log.status == .Failed {
+				// No key can be asked for or used. Once the log is repaired the time begins anew.
+				if messageSyncForgetSeen(seen, .Room, conversation.id) {
+					serverSync.saveDue = true
+				}
+				continue
+			}
 		}
 		if conversation.phase != .Ready || conversation.passTo != 0 {
 			continue

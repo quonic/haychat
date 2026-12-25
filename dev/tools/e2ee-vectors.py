@@ -1595,7 +1595,8 @@ def message_cache_vectors(room_message):
     file += cache_record(file_key, file_id, 3, 3, removed)
     show("KAT_MESSAGE_CACHE_FILE", file)
     # How far the file is complete, with a chain left behind and the entry for all others.
-    cursor = label_bytes("haychat-cache-test-history", 16) + u64(40210) + u32(2) + u32(0)
+    cursor = label_bytes("haychat-cache-test-history", 16) + file_id
+    cursor += u64(40210) + u32(2) + u32(0)
     cursor += i64(ALICE_ID) + i64(3) + label_bytes("haychat-cache-test-chain", 16)
     cursor += u64(40199) + u32(5)
     cursor += b"\0" * 32 + u64(40205) + u32(2)

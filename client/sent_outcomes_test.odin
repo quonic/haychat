@@ -36,7 +36,13 @@ outcomeTestBridge :: proc(
 	omitSealed: bool,
 ) -> bool {
 	if transport.serverID != OUTCOME_TEST_SERVER {
-		return ClientServerTransport_requestHistory(transport, kind, id, beforeMessageID, omitSealed)
+		return ClientServerTransport_requestHistory(
+			transport,
+			kind,
+			id,
+			beforeMessageID,
+			omitSealed,
+		)
 	}
 	append(&outcomeTestAsked, OutcomeTestAsked{kind, id, beforeMessageID})
 	return true

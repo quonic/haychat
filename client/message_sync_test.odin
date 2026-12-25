@@ -281,8 +281,8 @@ testMessageSyncLeavesBehindPerChain :: proc(t: ^testing.T) {
 	body: [dynamic]u8
 	defer delete(body)
 	cursor := MessageCacheCursor{{0 = 1}, progress.cursor, progress.leftBehind[:]}
-	messageCacheAppendCursorBody(&body, cursor)
-	read, ok := messageCacheReadCursorBody(body[:], context.temp_allocator)
+	messageCacheAppendCursorBody(&body, cursor, 5)
+	read, ok := messageCacheReadCursorBody(body[:], 5, context.temp_allocator)
 	testing.expect(t, ok && len(read.leftBehind) == len(progress.leftBehind))
 	free_all(context.temp_allocator)
 }

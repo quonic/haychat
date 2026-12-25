@@ -740,6 +740,13 @@ testMessageSyncGoesBackWhenTheFileIsGone :: proc(t: ^testing.T) {
 	syncTestDamage(t, "gone")
 }
 
+// The same after a build from before the sync, which found the damage first and wrote the file anew
+// without it.
+@(test)
+testMessageSyncGoesBackAfterAnOlderBuild :: proc(t: ^testing.T) {
+	syncTestDamage(t, "rewritten")
+}
+
 @(private = "file")
 syncTestDamage :: proc(t: ^testing.T, damage: string) {
 	test: SyncTest
@@ -774,12 +781,18 @@ syncTestDamage :: proc(t: ^testing.T, damage: string) {
 	case "middle":
 		data[size + 40] ~= 1
 		_ = os.write_entire_file(path, data)
+	case "rewritten":
+		data[size + 40] ~= 1
+		storageKey: StorageKey
+		copy(storageKey[:], keyBackupTestReadFile(keyBackupTestJoin(test.root, "storage.key"))[16:])
+		_ = os.write_entire_file(path, messageCacheTestRewriteAsBefore(data, storageKey))
 	case "gone":
 		os.remove(path)
 	}
 	clear(&test.server.marks)
 	syncTestSignIn(&test)
-	expected := first
+	// The file that was written anew has no cursor of its own.
+	expected := damage == "rewritten" ? 0 : first
 	if damage == "gone" {
 		// That is seen at once.
 		expected = 0

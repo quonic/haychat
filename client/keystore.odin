@@ -57,18 +57,18 @@ import "core:strings"
 // the list only together with the messages, and a restore makes it true of the files that the
 // profile then has (keyBackupSettleCacheFiles).
 //
-// cursor and mark (#85 F2, message_sync.odin) are copies of what the file's last cursor record says:
-// how far the file is complete, and what of that the server may be told. They belong to history_id
-// and are left out when they are 0. They tell whether a conversation has something new without
-// reading its file; the file's own record is what counts. sync_again says that it does not count: the
-// server's change numbers began again under the same history_id, and the conversation has to be read
-// from the beginning.
+// cursor and mark (#85 F2, message_sync.odin) are copies of what the file's last cursor record
+// says: how far the file is complete, and what of that the server may be told. They belong to
+// history_id and are left out when they are 0. They tell whether a conversation has something new
+// without reading its file; the file's own record is what counts. sync_again says that it does not
+// count: the server's change numbers began again under the same history_id, and the conversation
+// has to be read from the beginning.
 //
-// sync has what belongs to the whole server: the history the numbers belong to, how far every direct
-// conversation is finished (direct_cursor), and how long this profile was signed in while it could
-// write its message cache (signed_in_seconds). seen notes that everything in a conversation up to
-// change_id had arrived when signed_in_seconds was seconds, while something in it waits for its key.
-// Nothing of the four goes into a key backup: a cursor there comes from the cache file.
+// sync has what belongs to the whole server: the history the numbers belong to, how far every
+// direct conversation is finished (direct_cursor), and how long this profile was signed in while it
+// could write its message cache (signed_in_seconds). seen notes that everything in a conversation
+// up to change_id had arrived when signed_in_seconds was seconds, while something in it waits for
+// its key. Nothing of the four goes into a key backup: a cursor there comes from the cache file.
 //
 // room_chains (E4b, design 6.3, 6.4) holds the sender chains this profile opened from verified
 // SenderKey distributions (its own included): the chain key at start_index, from which every

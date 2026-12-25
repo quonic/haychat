@@ -360,8 +360,8 @@ State_messageReportDisclose :: proc(
 	if len(version.sealed) == 0 {
 		return true
 	}
-	// #85: what is on this disk says it without the key that opened it once. A history page may have
-	// come without a direct message's wraps (message_sync_pages.odin).
+	// #85: what is on this disk says it without the key that opened it once. A history page may
+	// have come without a direct message's wraps (message_sync_pages.odin).
 	if State_messageCacheDisclose(state, source, version, messageID, isEdit) {
 		return true
 	}

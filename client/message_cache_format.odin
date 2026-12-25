@@ -5,6 +5,7 @@ import "core:crypto"
 import "core:crypto/chacha20poly1305"
 import "core:crypto/hkdf"
 import "core:encoding/endian"
+import "core:slice"
 
 // The message cache's byte layouts (#85, docs/plan/2026-12-24-forward-secrecy.md 4.2 and 4.3), as
 // pure procedures on buffers. message_cache_file.odin reads and writes the files,
@@ -724,15 +725,18 @@ messageCacheReadRemovalBody :: proc(
 // (kind 4):
 //
 //   0   16  historyID, which the numbers belong to
-//   16  8   change number of the cursor
-//   24  4   p = number of entries left behind
-//   28  4   q = number of chains that moved since the last cursor record; 0 before F3
-//   32  44p sender's user ID (8), epoch (8), chain ID (16), first change number (8), count (4);
+//   16  16  fileID, of the file this was written for
+//   32  8   change number of the cursor
+//   40  4   p = number of entries left behind
+//   44  4   q = number of chains that moved since the last cursor record; 0 before F3
+//   48  44p sender's user ID (8), epoch (8), chain ID (16), first change number (8), count (4);
 //           sender, epoch and chain are zero in a direct conversation, and in a room for the entry
 //           that stands for every chain there was no room for (MESSAGE_CACHE_LEFT_BEHIND_MAX)
 //   ..  36q sender's user ID (8), epoch (8), chain ID (16), next index (4)
 //
-// It comes after what it covers, in the same append, and the last one counts.
+// It comes after what it covers, in the same append, and the last one counts. In a file with
+// another ID it says nothing: a build from before cursors, which finds a damaged part and writes
+// the file anew without it, copies the record as one of a kind that it does not know.
 MessageCacheCursor :: struct {
 	historyID:  common.HistoryID,
 	changeID:   int,
@@ -753,18 +757,23 @@ MessageCacheLeftBehind :: struct {
 MESSAGE_CACHE_LEFT_BEHIND_MAX :: 1000
 
 @(private = "file")
-MESSAGE_CACHE_CURSOR_FIXED_SIZE :: 32
+MESSAGE_CACHE_CURSOR_FIXED_SIZE :: 48
 @(private = "file")
 MESSAGE_CACHE_LEFT_BEHIND_SIZE :: 44
 @(private = "file")
 MESSAGE_CACHE_CHAIN_INDEX_SIZE :: 36
 
-messageCacheAppendCursorBody :: proc(out: ^[dynamic]u8, cursor: MessageCacheCursor) {
-	historyID := cursor.historyID
+messageCacheAppendCursorBody :: proc(
+	out: ^[dynamic]u8,
+	cursor: MessageCacheCursor,
+	fileID: MessageCacheFileID,
+) {
+	historyID, fileID := cursor.historyID, fileID
 	fixed: [MESSAGE_CACHE_CURSOR_FIXED_SIZE]u8
 	copy(fixed[:], historyID[:])
-	endian.unchecked_put_u64le(fixed[16:], u64(cursor.changeID))
-	endian.unchecked_put_u32le(fixed[24:], u32(len(cursor.leftBehind)))
+	copy(fixed[16:], fileID[:])
+	endian.unchecked_put_u64le(fixed[32:], u64(cursor.changeID))
+	endian.unchecked_put_u32le(fixed[40:], u32(len(cursor.leftBehind)))
 	append(out, ..fixed[:])
 	for entry in cursor.leftBehind {
 		entry := entry
@@ -778,22 +787,24 @@ messageCacheAppendCursorBody :: proc(out: ^[dynamic]u8, cursor: MessageCacheCurs
 	}
 }
 
-// Reads a cursor record's body; the list is allocated (allocator). False for one that says
-// something it cannot mean, which is then as good as none.
+// Reads a cursor record's body in the file fileID; the list is allocated (allocator). False for one
+// that was written for another file, or says something it cannot mean, which is as good as none.
 messageCacheReadCursorBody :: proc(
 	body: []u8,
+	fileID: MessageCacheFileID,
 	allocator := context.temp_allocator,
 ) -> (
 	cursor: MessageCacheCursor,
 	ok: bool,
 ) {
-	if len(body) < MESSAGE_CACHE_CURSOR_FIXED_SIZE {
+	fileID := fileID
+	if len(body) < MESSAGE_CACHE_CURSOR_FIXED_SIZE || !slice.equal(body[16:32], fileID[:]) {
 		return {}, false
 	}
 	copy(cursor.historyID[:], body[:16])
-	changeID := endian.unchecked_get_u64le(body[16:])
-	leftBehind := int(endian.unchecked_get_u32le(body[24:]))
-	chains := int(endian.unchecked_get_u32le(body[28:]))
+	changeID := endian.unchecked_get_u64le(body[32:])
+	leftBehind := int(endian.unchecked_get_u32le(body[40:]))
+	chains := int(endian.unchecked_get_u32le(body[44:]))
 	rest := body[MESSAGE_CACHE_CURSOR_FIXED_SIZE:]
 	if changeID > u64(max(int)) ||
 	   len(rest) !=

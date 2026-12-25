@@ -429,10 +429,11 @@ Body of a Removed record (kind 3)
 
 Body of a cursor record (kind 4), first written by F2
   0   16  historyId (section 8.4)
-  16  8   change number of the cursor (section 6.3)
-  24  4   p = number of entries left behind (section 6.3)
-  28  4   q = number of chains that moved since the last cursor record; 0 before F3
-  32  44p sender's user ID (8), epoch (8), chain ID (16), first change number (8), count (4);
+  16  16  fileId, the file that the record was written for
+  32  8   change number of the cursor (section 6.3)
+  40  4   p = number of entries left behind (section 6.3)
+  44  4   q = number of chains that moved since the last cursor record; 0 before F3
+  48  44p sender's user ID (8), epoch (8), chain ID (16), first change number (8), count (4);
           epoch and chain are zero in a direct conversation
   ..  36q sender's user ID (8), epoch (8), chain ID (16), next index (4)
 ```
@@ -441,6 +442,11 @@ Body of a cursor record (kind 4), first written by F2
   messages it covers, after them. It holds chain *indexes*, never chain keys: the file only grows,
   so an old key in it would open everything after it. The key store has the key at an index that
   is at most behind, and the client derives forward from there.
+- **A cursor record names its file,** and in a file with another ID it says nothing. A client from
+  before F2 that finds damage writes the readable records into a new file, and copies those of
+  kinds it does not know as they are. The cursor would come out of that behind a gap, and a newer
+  client could not see the gap any more. Whoever writes a file anew and knows cursors writes a new
+  cursor record with the new ID.
 - A Removed record has the delete's signature and not its `signer` ([MD] 5.4): the signature is
   checked before the record is written and never again.
 - While a message is only hidden, r is 0. A second Removed record with the list is written when it
@@ -964,7 +970,7 @@ still has its content for this device, and a key that comes late might open it. 
 | The key of the chain is missing, or the index is below the stored position and the message is not in the cache | waits | Fetch envelopes, ask the sender, ask again whenever a member who can answer comes online |
 | The chain key is unchecked and does not fit (protocol 34) | waits | Rejected and asked for again, as today |
 | The room's member log is not verified up to that epoch | waits | Fetch the log |
-| The room's member log failed its check | waits, without a limit | The room's cursor stands still until the log is repaired |
+| The room's member log failed its check | waits, without a limit | The room's cursor stands still until the log is repaired. The 24 hours begin only then, because no key could be asked for before. |
 | The sender's key bundle has not arrived | waits | Fetch it |
 | The cache worker cannot write | waits, without a limit | Nothing moves (section 4.4) |
 | It has waited 24 hours of signed-in time (R9) | **left behind** | "You can't read this message. Its key never reached this device." |
@@ -1015,6 +1021,9 @@ smaller pages.
 - **An item left behind is read again by going back:** the client fetches from the first one of the
   chain whose key came, up to the old cursor. The file keeps its cursor meanwhile, so a crash costs
   nothing.
+- **A room that is left, deleted or that this account is removed from goes out of the sync at once,**
+  not with the next room list. The cache takes nothing more for it, so a message whose key arrived in
+  between would open and count as finished without being kept.
 - **What only another key or a newer client could open** (a wrap for a key this profile does not
   have, no encryption key of its own, an unknown version) is left behind at once, not after a day.
 - **Messages, edits and deletes by a device that is not known here,** or that name a device list
@@ -2469,9 +2478,19 @@ everything.
 **Before F5**
 
 1. **Damage in a file is found when the file is read,** so the server may have too high a mark until
-   then (6.4). The time that messages are kept has to allow for that, or the files are read in turn.
+   then (6.4). The same goes for a file that was replaced by an older copy of itself. The time that
+   messages are kept has to allow for that, or the files are read in turn, or `cache_files` keeps
+   each file's length and the client compares it at sign-in.
 2. **A report brings the signed bytes with it** (4.10).
 3. **"It is in the file" does not mean "it was not deleted"** (4.10).
+
+**Whenever there is a reason**
+
+- **A server that lies can make the client use memory.** Each answer has a limit, but not what many
+  answers add up to: direct conversations that `ServerChangedDirects` names, history pages that wait
+  for a file to be read, and items that wait for a key, of which only the number is kept above 2000
+  in a conversation. It lasts at most until the client is closed. A limit has to tell a lie from a
+  long absence, because what it drops is missing from the copy.
 
 ### 15.5 The open question
 

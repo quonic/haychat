@@ -432,8 +432,10 @@ start_bob c second
 # not waited for, and the server is not told that this computer has it.
 expect_complete c unreadable
 line=$(conversation room)
-[[ $(field "$line" leftBehind) == 7 && $(field "$line" mark) == 0 ]] ||
-	fail "client c should have given up on seven items: $line"
+# Alice's first message is the first of them. Change numbers are the server's, not the room's.
+before_first=$(run_sql -c "SELECT min(change_id) - 1 FROM chat_messages WHERE room_id = $room_id")
+[[ $(field "$line" leftBehind) == 7 && $(field "$line" mark) == "$before_first" ]] ||
+	fail "client c should have given up on seven items after $before_first: $line"
 stats c room usable=true damage= messages=3 edits=0
 stats c dm usable=true damage= messages=1 edits=0
 stop_client c

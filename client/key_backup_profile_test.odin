@@ -1930,9 +1930,9 @@ testKeyBackupKeepsEncryptedConversations :: proc(t: ^testing.T) {
 	}
 }
 
-// How far the messages are fetched (#85 F2) is never the backup's to say: over the same account this
-// computer's own stays, also when the backup was further, and over another account nothing is left.
-// A backup that says something of it all the same is not believed either.
+// How far the messages are fetched (#85 F2) is never the backup's to say: over the same account
+// this computer's own stays, also when the backup was further, and over another account nothing is
+// left. A backup that says something of it all the same is not believed either.
 @(test)
 testKeyBackupBringsNoCursor :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc85_restore_cursor")
@@ -1957,6 +1957,34 @@ testKeyBackupBringsNoCursor :: proc(t: ^testing.T) {
 			&store.sync.seen,
 			KeyStoreSeen{kind = .Direct, id = 2, changeID = cursor + 1, atSeconds = 5},
 		)
+	}
+	// Not in the backup in the first place, only which files there are.
+	{
+		store := keyBackupTestStore()
+		defer KeyStore_deinit(&store)
+		fill(&store, 500, 0x11)
+		store.cacheFiles[0].syncAgain = true
+		backup := KeyStore_cloneForBackup(store)
+		defer KeyStore_deinit(&backup)
+		testing.expect(
+			t,
+			slice.equal(
+				backup.cacheFiles[:],
+				[]KeyStoreCacheFile {
+					{
+						kind = .Direct,
+						id = 2,
+						fileID = MessageCacheFileID(0x11),
+						lastSequence = 9,
+					},
+				},
+			),
+			"expected a backup without a cursor or a mark",
+		)
+		testing.expect_value(t, backup.sync.historyID, common.HistoryID{})
+		testing.expect_value(t, backup.sync.directCursor, 0)
+		testing.expect_value(t, backup.sync.signedInSeconds, 0)
+		testing.expect_value(t, len(backup.sync.seen), 0)
 	}
 	for overAnother in ([]bool{false, true}) {
 		for backedUpAt in ([]int{500, 50}) {

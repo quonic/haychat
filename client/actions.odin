@@ -657,6 +657,7 @@ State_roomMembershipChanged :: proc(
 	if !joined {
 		State_messageCacheRoomLeft(state, serverID, roomID)
 		ServerRoomCache_removeRoom(State_serverRoomCache(state, serverID), roomID)
+		State_messageSyncRoomGone(state, serverID, roomID)
 		State_fallBackFromRemovedRoom(state, serverID, roomID)
 		State_roomEditorRoomChanged(state, serverID, roomID)
 		State_voiceRoomRemoved(state, serverID, roomID)
@@ -715,6 +716,7 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 		}
 	}
 	ServerRoomCache_removeRoom(State_serverRoomCache(state, serverID), roomID)
+	State_messageSyncRoomGone(state, serverID, roomID)
 	State_fallBackFromRemovedRoom(state, serverID, roomID)
 	State_voiceRoomRemoved(state, serverID, roomID)
 	State_setPicturesLoadHere(state, serverID, .Room, roomID, false)

@@ -1874,6 +1874,49 @@ testRoomChainsAnswerARequestOnceTheLogIsVerified :: proc(t: ^testing.T) {
 	)
 }
 
+// A member log that did not verify says nothing of who may have a key: a request is refused at
+// once. It does not wait for the requester's key either, which would be fetched for it.
+@(test)
+testRoomChainsRefuseARequestWithAFailedLog :: proc(t: ^testing.T) {
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	alice.recordRoomChainNotes = true
+	bobBundle := roomChainTestBundle(bob, ROOM_CHAIN_TEST_BOB)
+	roomChainTestSend(alice, "asked for in vain")
+	distribution := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+	broken := slice.clone(pair.log[1], context.temp_allocator)
+	broken[len(broken) - 1] ~= 1
+	roomChainTestDeliverLog(alice, 2, 3, broken)
+	log := State_findRoomLog(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	assert(log.status == .Failed, "expected the log refused")
+
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	unknown := distribution.request.chainID
+	unknown[0] ~= 1
+	for chainID, index in ([]common.ChainID{distribution.request.chainID, unknown}) {
+		roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, chainID)
+		note := roomChainTestLastNote(alice, .Answered)
+		assert(
+			note != nil && note.ref.chainID == chainID && note.outcome == .Refused,
+			fmt.tprintf("expected request %d refused, got %v", index, note),
+		)
+	}
+	roomChainTestForgetKEMKeys(alice, bobBundle)
+	fetched := len(roomChainTestFetched)
+	chainID := distribution.request.chainID
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, chainID)
+	assert(len(roomChainTestFetched) == fetched, "expected bob's key not fetched")
+	roomChainTestPin(alice, bobBundle)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == before,
+		"expected no answer without a verified log",
+	)
+}
+
 // #285, acceptance for rooms: the distribution of the chain is refused (the server's database is
 // away), nothing else happens, and the messages go out once, in order, after a retry succeeds.
 // The same chain is distributed again: nothing was sealed on it, so its indexes start at 0.

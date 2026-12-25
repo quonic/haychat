@@ -496,8 +496,9 @@ messageCacheScanFile :: proc(scan: ^MessageCacheScan, handle: ^os.File, size: i6
 	scan.failed = reader.failed
 }
 
-// Reads the last cursor record that nothing is missing before. What comes after a damaged part says
-// that the file is complete up to a number, and it is not (design 4.4).
+// Reads the last cursor record that nothing is missing before and that was written for this file.
+// What comes after a damaged part says that the file is complete up to a number, and it is not
+// (design 4.4).
 @(private = "file")
 messageCacheScanCursor :: proc(
 	scan: ^MessageCacheScan,
@@ -513,7 +514,11 @@ messageCacheScanCursor :: proc(
 			continue
 		}
 		_, _, body, ok := messageCacheRecordAt(scan, reader, place.offset, opened)
-		cursor, readable := messageCacheReadCursorBody(body, context.allocator)
+		cursor, readable := messageCacheReadCursorBody(
+			body,
+			scan.header.fileID,
+			context.allocator,
+		)
 		if !ok || !readable {
 			delete(cursor.leftBehind)
 			scan.erasedBytes += size
@@ -1341,7 +1346,7 @@ MessageCacheConversation_moveCursor :: proc(
 	MessageCacheConversation_ensureFile(conversation, storageKey) or_return
 	body: [dynamic]u8
 	defer delete(body)
-	messageCacheAppendCursorBody(&body, change.cursor)
+	messageCacheAppendCursorBody(&body, change.cursor, conversation.header.fileID)
 	record := MessageCachePendingRecord {
 		cursor = change.cursor,
 	}
@@ -1933,7 +1938,7 @@ messageCacheWriteAnew :: proc(
 	if conversation.cursorBytes > 0 {
 		// Behind everything it covers, and only this one.
 		clear(&rewrite.body)
-		messageCacheAppendCursorBody(&rewrite.body, conversation.cursor)
+		messageCacheAppendCursorBody(&rewrite.body, conversation.cursor, rewrite.fileID)
 		messageCacheRewriteAdd(&rewrite, u8(MessageCacheRecordKind.Cursor), rewrite.body[:])
 	}
 	messageCacheRewriteFlush(&rewrite)

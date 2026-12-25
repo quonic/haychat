@@ -343,8 +343,8 @@ MessageCacheWorker_relist :: proc(
 	MessageCacheWorker_queue(worker, {kind = .Relist, conversation = conversation, ref = ref})
 }
 
-// The file is complete up to change.cursor once everything that was queued before this is in it. The
-// cursor's list is copied.
+// The file is complete up to change.cursor once everything that was queued before this is in it.
+// The cursor's list is copied.
 MessageCacheWorker_moveCursor :: proc(
 	worker: ^MessageCacheWorker,
 	conversation: ^MessageCacheConversation,
@@ -594,8 +594,8 @@ MessageCacheWorker_pump :: proc(worker: ^MessageCacheWorker, everything: bool) {
 	}
 	for &command in commands {
 		// In the order they were asked for: a page or a report finds what was put before it. A
-		// delete looks to that itself (MessageCacheConversation_remove). A cursor goes into the same
-		// append as what it covers.
+		// delete looks to that itself (MessageCacheConversation_remove). A cursor goes into the
+		// same append as what it covers.
 		if command.kind != .Put && command.kind != .Remove && command.kind != .Cursor {
 			messageCacheFlushDirty(worker)
 		}

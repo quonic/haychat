@@ -348,6 +348,170 @@ testMessageSyncRoomWithAFailedLog :: proc(t: ^testing.T) {
 	testing.expect_value(t, syncTestConversation(bob, SYNC_TEST_ROOM).cursor, 0)
 }
 
+// The time a message waits does not count while the member log does not verify, whether that began
+// here or in an earlier session: its key can be asked for only afterwards.
+@(test)
+testMessageSyncRoomWaitsAnewAfterAFailedLog :: proc(t: ^testing.T) {
+	syncTestRoomRepairedLog(t, false)
+}
+
+@(test)
+testMessageSyncRoomWaitsAnewAfterALogFailedAtTheStart :: proc(t: ^testing.T) {
+	syncTestRoomRepairedLog(t, true)
+}
+
+@(private = "file")
+syncTestRoomRepairedLog :: proc(t: ^testing.T, failsAtTheStart: bool) {
+	HOUR :: 60 * 60
+	test: SyncTestRoom
+	syncTestRoomInit(t, &test, "hc85_sync_room_repaired")
+	defer syncTestRoomDeinit(&test)
+	bob := &test.pair.bob
+	last := syncTestRoomMessage(&test, "one")
+	syncTestRoomSignIn(&test)
+	syncTestRun(bob, test.server)
+	syncTestRoomAnswerKeys(bob)
+	syncTestRoomStaySignedIn(&test, 2 * HOUR)
+	testing.expect_value(t, len(bob.e2ee[0].store.sync.seen), 1)
+
+	broken := slice.clone(test.pair.log[1], context.temp_allocator)
+	broken[len(broken) - 1] ~= 1
+	if failsAtTheStart {
+		syncTestRoomSignIn(&test, log = false)
+		roomChainTestDeliverLog(bob, 0, 2, test.pair.log[0], broken)
+	} else {
+		roomChainTestDeliverLog(bob, 2, 3, broken)
+	}
+	log := State_findRoomLog(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+	assert(log.status == .Failed, "expected the log refused")
+	syncTestRoomStaySignedIn(&test, 30 * HOUR)
+	testing.expect_value(t, len(bob.e2ee[0].store.sync.seen), 0)
+
+	// Repaired: the message has its 24 hours.
+	syncTestRoomSignIn(&test)
+	syncTestRun(bob, test.server)
+	syncTestRoomAnswerKeys(bob)
+	syncTestRoomStaySignedIn(&test, 23 * HOUR)
+	conversation := syncTestConversation(bob, SYNC_TEST_ROOM)
+	testing.expect_value(t, conversation.cursor, 0)
+	testing.expect_value(t, len(conversation.open), 1)
+	syncTestRoomStaySignedIn(&test, 2 * HOUR)
+	syncTestExpectStored(t, bob, last, 0, key = SYNC_TEST_ROOM)
+}
+
+@(private = "file")
+SyncTestRoomEnd :: enum {
+	Left, // By bob himself, which deletes its file
+	Removed, // Somebody else removed him
+	Deleted, // The server says so
+}
+
+// bob has two messages of the room, a third waits for its key, and the room is gone for him.
+@(private = "file")
+syncTestRoomGone :: proc(
+	t: ^testing.T,
+	test: ^SyncTestRoom,
+	end: SyncTestRoomEnd,
+) -> (
+	last: int,
+) {
+	syncTestRoomInit(t, test, "hc85_sync_room_gone_at_once")
+	bob := &test.pair.bob
+	syncTestRoomMessage(test, "one")
+	stored := syncTestRoomMessage(test, "two")
+	syncTestRoomSignIn(test)
+	roomChainTestDeliverEnvelope(bob, test.distribution, 1)
+	syncTestRun(bob, test.server)
+	syncTestExpectStored(t, bob, stored, stored, key = SYNC_TEST_ROOM)
+	clear(&bob.e2ee[0].store.roomChains)
+	last = syncTestRoomMessage(test, "three")
+	conversation := syncTestConversation(bob, SYNC_TEST_ROOM)
+	conversation.latest = last
+	syncTestRun(bob, test.server)
+	testing.expect_value(t, len(conversation.open), 1)
+	if end == .Deleted {
+		State_roomDeleted(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+		return
+	}
+	if end == .Left {
+		reason := State_leaveRoom(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+		testing.expect_value(t, reason, "")
+	}
+	State_roomMembershipChanged(
+		bob,
+		ROOM_CHAIN_TEST_SERVER,
+		ROOM_CHAIN_TEST_ROOM,
+		false,
+		ROOM_CHAIN_TEST_BOB,
+	)
+	return
+}
+
+@(test)
+testMessageSyncRoomLeftWhileAMessageWaits :: proc(t: ^testing.T) {
+	syncTestRoomKeyAfterTheEnd(t, .Left)
+}
+
+@(test)
+testMessageSyncRoomRemovedWhileAMessageWaits :: proc(t: ^testing.T) {
+	syncTestRoomKeyAfterTheEnd(t, .Removed)
+}
+
+@(test)
+testMessageSyncRoomDeletedWhileAMessageWaits :: proc(t: ^testing.T) {
+	syncTestRoomKeyAfterTheEnd(t, .Deleted)
+}
+
+// The key comes before the next room list. The message is not finished by that, since the cache
+// does not take it any more: it is read when the room is there again, with the others when their
+// file is gone.
+@(private = "file")
+syncTestRoomKeyAfterTheEnd :: proc(t: ^testing.T, end: SyncTestRoomEnd) {
+	test: SyncTestRoom
+	last := syncTestRoomGone(t, &test, end)
+	defer syncTestRoomDeinit(&test)
+	bob := &test.pair.bob
+	testing.expect(t, syncTestConversation(bob, SYNC_TEST_ROOM) == nil)
+	roomChainTestDeliverEnvelope(bob, test.distribution, 1)
+	State_messageSyncTick(bob)
+	kept := end == .Left ? 0 : last - 1
+	testing.expect_value(t, syncTestRoomCounts(bob).messages, kept)
+	syncTestExpectStored(t, bob, kept, kept, key = SYNC_TEST_ROOM)
+
+	syncTestRoomSignIn(&test)
+	roomChainTestDeliverEnvelope(bob, test.distribution, 1)
+	syncTestRun(bob, test.server)
+	syncTestExpectStored(t, bob, last, last, key = SYNC_TEST_ROOM)
+	testing.expect_value(t, syncTestRoomCounts(bob).messages, 3)
+}
+
+// bob is back before the worker deleted the file, so the sync goes on from its cursor. The next one
+// would say of the new file that it has what the old one had, and is refused.
+@(test)
+testMessageSyncRoomLeftAndBackAtOnce :: proc(t: ^testing.T) {
+	test: SyncTestRoom
+	last := syncTestRoomGone(t, &test, .Left)
+	defer syncTestRoomDeinit(&test)
+	bob := &test.pair.bob
+	roomChainTestListRoom(bob, 2, lastChangeID = last)
+	roomChainTestDeliverLog(bob, 0, 2, ..test.pair.log)
+	roomChainTestDeliverEnvelope(bob, test.distribution, 1)
+	conversation := syncTestConversation(bob, SYNC_TEST_ROOM)
+	for rounds := 0; conversation.cursor != last; rounds += 1 {
+		assert(rounds < 100, "expected the third message read")
+		State_messageSyncTick(bob)
+		syncTestAnswerOne(bob, test.server)
+	}
+	testing.expect_value(t, syncTestRoomCounts(bob).messages, 1)
+	testing.expect_value(t, State_messageSync(bob, ROOM_CHAIN_TEST_SERVER).stats.refused, 1)
+	syncTestExpectStored(t, bob, 0, 0, key = SYNC_TEST_ROOM)
+
+	syncTestRoomAdvance(&test, 30 * 60 * 1000)
+	syncTestRun(bob, test.server)
+	syncTestExpectStored(t, bob, last, last, key = SYNC_TEST_ROOM)
+	testing.expect_value(t, syncTestRoomCounts(bob).messages, 3)
+}
+
 // A room this account is not in any more is let go of, with what waited in it.
 @(test)
 testMessageSyncRoomThatEnded :: proc(t: ^testing.T) {
@@ -874,8 +1038,8 @@ testMessageSyncRoomAsksForTheSender :: proc(t: ^testing.T) {
 	testing.expect_value(t, syncTestRoomCounts(bob).messages, 0)
 }
 
-// A member hands out a key that is not the chain's (#78), before the messages are read and again while
-// they wait: they are not done with. The copy is rejected, and the right key opens them.
+// A member hands out a key that is not the chain's (#78), before the messages are read and again
+// while they wait: they are not done with. The copy is rejected, and the right key opens them.
 @(test)
 testMessageSyncRoomWaitsAfterAWrongKey :: proc(t: ^testing.T) {
 	test: SyncTestRoom
@@ -906,8 +1070,8 @@ testMessageSyncRoomWaitsAfterAWrongKey :: proc(t: ^testing.T) {
 	testing.expect_value(t, syncTestRoomCounts(bob).messages, 2)
 }
 
-// The database was exchanged while the client is signed in, which an answer says: everything is read
-// from the beginning, rooms too. What is here is recognized without its key.
+// The database was exchanged while the client is signed in, which an answer says: everything is
+// read from the beginning, rooms too. What is here is recognized without its key.
 @(test)
 testMessageSyncRoomStartsAgainInTheSameSession :: proc(t: ^testing.T) {
 	test: SyncTestRoom

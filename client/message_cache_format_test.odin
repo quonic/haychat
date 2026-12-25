@@ -67,11 +67,11 @@ KAT_MESSAGE_CACHE_FILE ::
 
 @(private = "file")
 KAT_MESSAGE_CACHE_CURSOR ::
-	"4843523188000000040000000400000000000000fb9979941731bb3acdc323c8ad6ec3cb5bf82271" +
-	"9e01735c8f10b4e8c562b66e259cf23207354522c6786f082d03b236376090d41b007c28ef51a9f2" +
-	"d07f57e1c1296d64c6305f4d85913c5e5ff693bd3eed0088f78f4c186d5bb5a1a94c6a91c0930c76" +
-	"6a0c23cf44736d4c1e04590848d28c52a9e92c75c38376afa5ca6acc088fbeba7fe9663d8ff75ca2" +
-	"8a4340638637044fe727cbd367eb7a1c02de2940"
+	"4843523198000000040000000400000000000000fb9979941731bb3acdc323c8ad6ec3cb5bf82271" +
+	"9e01735c8f10b4e8c562b66e259cf232073545229bca0d713852d2b821fea2181910a11dfacca9f2" +
+	"d07f57e1c0296d64c6305f4d54e1ee9279374480718f642e8e552133bcb6676d8f8dbdac89f168d0" +
+	"13d64ee443ee6d4c1e0459084dd28c52a9e92c75c38376afa5ca6acc088fbeba7274663d8ff75ca2" +
+	"8843406339ff175bc0620351c89f14efdc33150990a4688a106a62d1ea405d27c29f7e42"
 
 @(private = "file")
 KAT_MESSAGE_CACHE_ROOM_DEVICE_BODY ::
@@ -295,13 +295,14 @@ testMessageCacheCursorVector :: proc(t: ^testing.T) {
 		},
 	}
 	body := make([dynamic]u8, context.temp_allocator)
-	messageCacheAppendCursorBody(&body, cursor)
+	fileID := kat.header.fileID
+	messageCacheAppendCursorBody(&body, cursor, fileID)
 	record := make([dynamic]u8, context.temp_allocator)
 	nonce := katLabel("haychat-cache-test-nonce-4", MessageCacheNonce)
 	messageCacheAppendRecord(&record, kat.fileKey, kat.header.fileID, 4, 4, body[:], nonce)
 	testing.expect(t, slice.equal(record[:], kat.data), "expected the vector byte for byte")
 
-	read, ok := messageCacheReadCursorBody(katRecord(t, kat, 0, 4, 4))
+	read, ok := messageCacheReadCursorBody(katRecord(t, kat, 0, 4, 4), fileID)
 	expectCursor :: proc(t: ^testing.T, read, cursor: MessageCacheCursor, ok: bool) {
 		testing.expect(
 			t,
@@ -318,29 +319,36 @@ testMessageCacheCursorVector :: proc(t: ^testing.T) {
 
 	// A later build says how far chains moved. It is passed over.
 	later := slice.clone_to_dynamic(body[:], context.temp_allocator)
-	later[28] = 1
+	later[44] = 1
 	append(&later, ..make([]u8, 36, context.temp_allocator))
-	read, ok = messageCacheReadCursorBody(later[:])
+	read, ok = messageCacheReadCursorBody(later[:], fileID)
 	expectCursor(t, read, cursor, ok)
+	// In another file it says nothing.
+	for index in 0 ..< len(fileID) {
+		other := fileID
+		other[index] ~= 1
+		_, ok = messageCacheReadCursorBody(body[:], other)
+		testing.expectf(t, !ok, "expected another file's cursor refused, byte %d", index)
+	}
 	// Too short, too long, or with a number that cannot be.
 	for length in 0 ..< len(body) {
-		_, ok = messageCacheReadCursorBody(body[:length])
+		_, ok = messageCacheReadCursorBody(body[:length], fileID)
 		testing.expectf(t, !ok, "expected %d bytes refused", length)
 	}
-	_, ok = messageCacheReadCursorBody(later[:len(later) - 1])
+	_, ok = messageCacheReadCursorBody(later[:len(later) - 1], fileID)
 	testing.expect(t, !ok, "expected a list that is cut off refused")
 	refuses :: proc(t: ^testing.T, body: []u8, offset: int, bytes: []u8, what: string) {
 		changed := slice.clone(body, context.temp_allocator)
 		copy(changed[offset:], bytes)
-		_, ok := messageCacheReadCursorBody(changed)
+		_, ok := messageCacheReadCursorBody(changed, katFile().header.fileID)
 		testing.expectf(t, !ok, "expected %s refused", what)
 	}
-	refuses(t, body[:], 23, {0x80}, "a cursor below zero")
-	refuses(t, body[:], 24, {0xff, 0xff, 0xff, 0xff}, "more entries than there are")
-	refuses(t, body[:], 32 + 32, {0, 0}, "an entry at zero")
-	refuses(t, body[:], 32 + 39, {0x80}, "an entry below zero")
-	refuses(t, body[:], 32 + 34, {1}, "an entry above the cursor")
-	refuses(t, body[:], 32 + 40, {0}, "an entry of nothing")
+	refuses(t, body[:], 39, {0x80}, "a cursor below zero")
+	refuses(t, body[:], 40, {0xff, 0xff, 0xff, 0xff}, "more entries than there are")
+	refuses(t, body[:], 48 + 32, {0, 0}, "an entry at zero")
+	refuses(t, body[:], 48 + 39, {0x80}, "an entry below zero")
+	refuses(t, body[:], 48 + 34, {1}, "an entry above the cursor")
+	refuses(t, body[:], 48 + 40, {0}, "an entry of nothing")
 }
 
 // Opens the vector's record at offset, whose sequence and kind are known. Temp-allocated.

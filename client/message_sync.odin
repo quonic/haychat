@@ -215,8 +215,8 @@ MessageSyncOpenItem :: struct {
 	leftBehind:   bool, // Given up on: the cursor may pass it
 	isLive:       bool, // It came as it was made, and not with a page (messageDeviceSettle)
 	wait:         MessageSyncWait,
-	// What the answer depended on when it was looked at the last time (State_messageSyncReadiness): it
-	// is looked at again only when that is another one.
+	// What the answer depended on when it was looked at the last time (State_messageSyncReadiness):
+	// it is looked at again only when that is another one.
 	tried:        u64,
 	isHeld:       bool,
 	item:         common.SyncedItem, // Owned, when isHeld
