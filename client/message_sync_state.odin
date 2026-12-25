@@ -1014,9 +1014,9 @@ State_messageSyncLeftBehind :: proc(
 }
 
 // Whether the sync cannot go on in the room without a member log that is verified as far as the
-// server has it: something is new there, or an item is by a later epoch. The log's own pause after a
-// device list was missing ends only for whom somebody waits (State_roomLogsTick), and nobody may
-// have opened this room.
+// server has it: something is new there, or an item is by a later epoch. After a device list was
+// missing, the log is fetched again only if somebody waits for it (State_roomLogsTick), and nobody
+// may have opened this room.
 State_messageSyncWaitsForLog :: proc(state: ^State, serverID, roomID: int) -> bool {
 	serverSync := State_messageSync(state, serverID)
 	if serverSync == nil || !serverSync.isOn {

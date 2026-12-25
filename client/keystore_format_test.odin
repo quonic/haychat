@@ -352,7 +352,13 @@ testKeyStoreFormat8HasTheSync :: proc(t: ^testing.T) {
 	testing.expect(t, at > 0, "expected sync at the end of the file")
 	older := fmt.tprintf("%s\n}", text[:at])
 	wasThere: bool
-	older, wasThere = strings.replace(older, `"format": 9`, `"format": 7`, 1, context.temp_allocator)
+	older, wasThere = strings.replace(
+		older,
+		`"format": 9`,
+		`"format": 7`,
+		1,
+		context.temp_allocator,
+	)
 	testing.expect(t, wasThere, "expected the format in the file")
 	without := keyStoreParse(transmute([]u8)older, serverKey)
 	defer KeyStore_deinit(&without)

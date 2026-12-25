@@ -474,8 +474,8 @@ RoomLogDeviceState_tagMayWriteAt :: proc(
 	return false
 }
 
-// RoomLogDeviceState_mayWriteAt for a copy of RoomLogDeviceState.spans[userID], which is empty for an
-// account of which the log has named no list. The caller has checked the epoch.
+// RoomLogDeviceState_mayWriteAt for a copy of RoomLogDeviceState.spans[userID], which is empty for
+// an account of which the log has named no list. The caller has checked the epoch.
 roomLogSpansInclude :: proc(
 	spans: []RoomLogDeviceSpan,
 	accountKey: IdentityPublicKeyBytes,

@@ -275,8 +275,8 @@ testMessageSyncRoomWaitsForADeviceList :: proc(t: ^testing.T) {
 	expectCounts(t, &test, 1, 1)
 }
 
-// There was no pin of alice when the log was read, and the server then tells of her desktop only. The
-// log had her laptop, so its messages wait for the server to say more, and are not taken for a
+// There was no pin of alice when the log was read, and the server then tells of her desktop only.
+// The log had her laptop, so its messages wait for the server to say more, and are not taken for a
 // stranger's.
 @(test)
 testMessageSyncRoomWaitsForADeviceOfItsLog :: proc(t: ^testing.T) {
@@ -312,8 +312,8 @@ testMessageSyncRoomWaitsForADeviceOfItsLog :: proc(t: ^testing.T) {
 }
 
 // A log entry came without the device list that it names: the log stands still before it, and so
-// does the sync. The log is asked for again although nobody opened the room, and with the list
-// everything opens.
+// does the sync, although the chain's envelope is here: a device sealed it that is not known yet.
+// The log is asked for again without anybody opening the room, and with the list everything opens.
 @(test)
 testMessageSyncRoomWaitsForALogWithoutItsList :: proc(t: ^testing.T) {
 	test: Test
@@ -324,17 +324,24 @@ testMessageSyncRoomWaitsForALogWithoutItsList :: proc(t: ^testing.T) {
 	tablet := TestDeviceAccount_add(&account, 1_700)
 	newer := TestDeviceAccount_list(account, 1_700)
 	desktop := &test.computers[.Desktop]
-	append(&test.log, roomChainTestServerEntry(desktop, .SetDevices, account, newer))
+	entry := roomChainTestServerEntry(desktop, .SetDevices, account, newer)
+	append(&test.log, entry)
+	roomChainTestAppend(entry, newer, desktop)
 	EPOCH :: ROOM_NET_EPOCH + 1
-	chain := roomNetChain(.Desktop, EPOCH) // Its key came from her desktop.
+	chain := roomNetChain(.Desktop, EPOCH) // The tablet's, which has no client here.
 	byTablet := signingKey(&test, tablet, newer)
 	first := add(&test, roomNetSeal(&test.net, chain, 0, "from the tablet", signedAs = byTablet))
 	last := addEdit(&test, first, chain, 1, byTablet)
 
+	envelope := roomNetEnvelope(
+		&test.net,
+		chain,
+		{.Tower},
+		{signedAs = byTablet, chainDevice = tablet.key},
+	)
+
 	signIn(&test)
-	roomNetHold(&test.net, .Tower, chain)
-	chains := test.tower.e2ee[0].store.roomChains
-	chains[len(chains) - 1].deviceKey = tablet.key
+	roomNetPost(&test.net, envelope, .Tower)
 	hearLog(&test, EPOCH)
 	log := State_findRoomLog(test.tower, SERVER, ROOM)
 	testing.expect_value(t, log.status, RoomLogStatus.Verified)
@@ -360,9 +367,9 @@ testMessageSyncRoomWaitsForALogWithoutItsList :: proc(t: ^testing.T) {
 }
 
 // The chain's envelope has a wrap for bob's phone only, as one from before the log had the tower:
-// the messages wait for a key, and after a day they are left behind. A copy whose key opens nothing,
-// or that names another device than wrote them (D42), is tried and changes nothing; the right one
-// after it opens them, although it begins at the same position.
+// the messages wait for a key, and after a day they are left behind. A copy whose key opens
+// nothing, or that names another device than wrote them (D42), is tried and changes nothing; the
+// right one after it opens them, although it begins at the same position.
 @(test)
 testMessageSyncRoomComesBackForItsOwnWrap :: proc(t: ^testing.T) {
 	test: Test

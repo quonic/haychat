@@ -19,10 +19,12 @@ set -euo pipefail
 #   5. changes:  another device of the author edits and deletes, in both places: everyone sees the
 #                edit verified and the delete as the author's.
 #   6. secret:   an encrypted room that a1 makes and a2 lets bob into. Its member log has every
-#                device, everybody reads everybody, and a chain has one wrap per device.
+#                device, everybody reads everybody, and a chain has one wrap per device. Every
+#                device's message sync is done with all of it.
 #   7. call:     a2 and b2 hear each other in that room. alice adds a4 meanwhile: the server writes
 #                it into the log, both change their voice keys and go on. a4 reads alice's messages
-#                from before, and bob's only from then on. It takes the call over from a2.
+#                from before, and bob's only from then on: its sync waits for the one that it has
+#                no key for. It takes the call over from a2.
 #   8. stolen:   a4 lets carol in, and carol reads along. alice removes a4: its session and its
 #                part of the call end, bob's client makes a new key without it, everybody's log
 #                says that carol was added by a removed device, and alice removes carol. Neither
@@ -354,6 +356,25 @@ log_at() {
 	done
 }
 
+# synced CLIENT WAITING: waits until CLIENT's message sync has read all of the secret room and
+# waits for WAITING items. Without one it is done with everything, else its mark stays before that.
+synced() {
+	local deadline=$((SECONDS + 2 * command_timeout_secs)) room="" latest mark
+	while true; do
+		expect_ok "$1" sync-status >/dev/null
+		if [[ "$last_result" =~ \{\"kind\":\"room\",\"id\":$secret_id,[^}]*\} ]]; then
+			room=${BASH_REMATCH[0]}
+			latest=$(field "$room" latest) mark=$(field "$room" mark)
+			if [[ $(field "$room" waiting) == "$2" && $(field "$room" leftBehind) == 0 ]] &&
+				((latest > 0 && ($2 == 0 ? mark == latest : mark < latest))); then
+				return 0
+			fi
+		fi
+		((SECONDS < deadline)) || fail "client $1's sync is not where it should be: $room"
+		sleep 0.2
+	done
+}
+
 # join_call CLIENT: joins the encrypted room's voice, sending a tone.
 join_call() {
 	local start
@@ -559,6 +580,9 @@ note_lines "${everyone[@]}"
 expect_ok a3 msg-edit "$secret_id" "${secret[one]}" "secret one edited of $run_tag"
 changed message_edited room "${secret[one]}" \
 	"\"editStatus\":\"verified\",.*\"content\":\"secret one edited of $run_tag\"" "${everyone[@]}"
+for name in "${everyone[@]}"; do
+	synced "$name" 0
+done
 
 echo "==> [devices] call: a device is added while two others talk, and takes the call over"
 declare -A at=([a2]=$(lines a2) [b2]=$(lines b2))
@@ -586,6 +610,7 @@ entry=$(shown "${secret[two]}")
 [[ "$entry" == *'"content":""}' ]] || fail "a4 reads what bob wrote before it was added: $entry"
 expect_event a4 "^\\{\"event\":\"room_(history|opened)\",.*\"content\":\"secret one of $run_tag\"" \
 	"$start" "a4 did not get alice's older key from her other devices" >/dev/null
+synced a4 1
 at=([a2]=$(lines a2) [b2]=$(lines b2) [a4]=$(lines a4))
 join_call a4
 expect_event a2 '^\{"event":"voice_left",.*"reason":"joined voice on another device"' "${at[a2]}" \

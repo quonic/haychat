@@ -1429,6 +1429,23 @@ Points that the sections above leave open or that turned out differently. The wi
 - **Messages that are added from a backup** are held against the log's devices as well, like the
   ones that the server sends.
 
+**With the message sync (#85 F2)**
+
+The sync says of every message whether this computer is done with it, and later (F5) the server
+deletes what every device is done with. So the question is always whether something that is still to
+come could open it.
+
+- **Done with it:** a message or an edit by a device that the verified log did not have at its
+  epoch. The log does not change backwards, so no list and no key makes it right.
+- **Waiting:** a device that the log had, or a list named by it, that is not known here yet, also if
+  the server has nothing to say about the account; a log that stopped before an entry whose list is
+  missing; an envelope without a wrap for this computer, or with a wrong key or device. After 24
+  hours of being signed in the client leaves such a message behind. It then no longer holds up the
+  others, but the server is not told that it is done with, and it is read again when the list or
+  the key comes.
+- **A key store from before MD4 (format 8) keeps its cursors.** Until then only the account key
+  wrote in encrypted rooms, so nothing that was judged before would be judged differently now.
+
 
 ## 9. Everything else that counts per account
 
@@ -2036,7 +2053,7 @@ Building MD3 added four (its document is in the repository by now, and MD3 did n
     *device* is unknown. That wait ends with the server's answer: if nothing there explains the
     device, the message counts as finished and is not shown (section 5.5 here).
 
-Building MD4 added three, all for F5:
+Building MD4 added four, all for F5:
 
 17. **Sections 8.1 and 8.3, "`recipient_device_ids` from MD4 on":** MD4 did not add this column.
     `room_key_envelopes.recipient_user_ids` still names accounts, and each wrap names the *key* it
@@ -2050,6 +2067,10 @@ Building MD4 added three, all for F5:
     write until it makes a new one, and its client does not expect that.
 19. **Section 8.2, the primary key of the wraps** is account and key name now, not the account
     alone. A statement that deletes "a device's wrap" has to go by the name.
+20. **Sections 6.2 and 8.1, the mark of a new computer:** in a From join room it gets no key for
+    what others wrote before the log had it. Its sync leaves those messages behind, so its mark
+    stays before them, and the server would keep everything after them until the hold time. Before
+    F5 deletes anything it has to be settled where the mark of a new computer begins (section 19.2).
 
 ## 14. Before or after MLS (#268)? (D30)
 
@@ -2466,6 +2487,7 @@ device, nothing in the app speaks of devices, and a copied profile works as it d
 | Contacts' devices | The key store keeps the merged devices, waits for a list it lacks, seals for no device that is removed and with no bundle from before a removal | 5.5, 5.6, 10.5 |
 | Direct messages and #general | One wrap for each device; messages, edits and deletes by any device of the author; the mark for what a removed device wrote | 5.4, 5.5, 7.2 |
 | Encrypted rooms | Devices in the member log, written by the server and repaired after mistakes; chains, requests, forwards and rejects by device; the wait for a removal that the log does not show; the grey line for whom a removed device let in; different logs are noticed | 8.1, 8.2, 8.4 |
+| Message sync (#85 F2) | What only a list, a log entry or a wrap for this computer can open waits for it, and is never counted as done with | 8.4 |
 | Voice and video | Keys for every device, taking a call over, a new key after a removal, upload in parts, 64 MB on the server | 7.1, 8.3 |
 | Tests | `./dev.sh live --devices` builds a server with the gate open and a client that can add and remove a device (`-define:HAYCHAT_TEST_DEVICE_LISTS=true`). `check.sh` runs the server's tests a second time that way. | 15.1 |
 
@@ -2489,6 +2511,9 @@ Without these the gate must stay closed.
   words for the file, and the user guide (11).
 - **Notices:** "Bob added a device." in the conversation, the list of devices in the key dialog, and
   "A device was added to your account" for the user (5.6).
+- **Where a new computer's sync begins** (13.3, point 20). It also asks for the older keys of its
+  own account only once in each session. If no other computer of the account is online then, it asks
+  again only after it has connected anew, because nobody tells it when one of them comes.
 - `device_id` goes away, and the re-join in a call goes by the device alone (8.3).
 - The date from which contacts without a list are no longer written to (5.4, D31) counts from MD5.
 

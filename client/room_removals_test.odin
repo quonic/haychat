@@ -133,9 +133,10 @@ testRoomKeysForTheDeviceThatAsks :: proc(t: ^testing.T) {
 	}
 }
 
-// A new device asks as soon as the server's log has it, and once. Whoever has the log only up to the
-// entry before keeps the question and answers with that entry, if the device may have the key then;
-// one that nothing more can allow is refused at once. The entry can also be another than expected.
+// A new device asks as soon as the server's log has it, and once. Whoever has the log only up to
+// the entry before keeps the question and answers with that entry, if the device may have the key
+// then; one that nothing more can allow is refused at once. The entry can also be about something
+// else.
 @(test)
 testRoomKeyRequestsWaitForTheLog :: proc(t: ^testing.T) {
 	roomChainTestBegin(t)

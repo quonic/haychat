@@ -102,7 +102,7 @@ syncTestRoomEdit :: proc(test: ^SyncTestRoom, index, editID: int, text: string) 
 }
 
 // The server's entry 3 of the member log about alice's devices as list has them. alice hears of
-// it, and writes on phone from now on. bob does not before the test tells him (roomChainTestAppend).
+// it, and writes on phone from now on; bob hears of it when the test says so (roomChainTestAppend).
 syncTestRoomPhone :: proc(
 	test: ^SyncTestRoom,
 	account: TestDeviceAccount,
