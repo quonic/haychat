@@ -10,7 +10,8 @@
   <name>@NAME@</name>
   <description>HayChat Windows test VM, made by dev/windows-vm.sh (docs/windows-vm.md)</description>
   <metadata>
-    <haychat:vm xmlns:haychat="@MARK_URI@" made-by="dev/windows-vm.sh"/>
+    <haychat:vm xmlns:haychat="@MARK_URI@" made-by="dev/windows-vm.sh"
+      windows="@WINDOWS@"/>
   </metadata>
   <memory unit="MiB">@MEMORY_MB@</memory>
   <vcpu>@VCPUS@</vcpu>

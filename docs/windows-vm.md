@@ -61,7 +61,9 @@ secrets, after a question.
 
 `HAYCHAT_VM_NAME`, `HAYCHAT_VM_MEMORY_MB`, `HAYCHAT_VM_VCPUS` and `HAYCHAT_VM_DISK_GB` change the
 defaults (the last three are whole numbers). A VM with another name than `haychat-win` keeps its
-secrets in a directory of that name in `~/.local/share/haychat-vm/`.
+secrets in a directory of that name in `~/.local/share/haychat-vm/`. If it was made before that
+rule, without `HAYCHAT_VM_STATE`, they are in `~/.local/share/haychat-vm/` itself: set
+`HAYCHAT_VM_STATE` to it.
 
 ### Sound
 
@@ -79,11 +81,11 @@ Wine instead**: Wine reaches the host's real devices.
 
 ### A Display That Somebody Added
 
-`start` and `revert` refuse a VM that has a viewer (VNC or SPICE). The script never makes one, so
-somebody added it by hand, for example with virt-manager, to work in the VM. **Their files may be on
-its disk, and going back to a snapshot deletes everything written since.** So do not go back to
-`clean`, and do not delete the VM. First ask whose it is and what they still need. Then, with the VM
-shut down, keep its state and take the display out:
+`start`, `revert` and `destroy` refuse a VM that has a viewer (VNC or SPICE). The script never makes
+one, so somebody added it by hand, for example with virt-manager, to work in the VM. **Their files
+may be on its disk, and going back to a snapshot deletes everything written since.** So do not go
+back to `clean`, and do not delete the VM. First ask whose it is and what they still need. Then, with
+the VM shut down, keep its state and take the display out:
 
 ```sh
 virsh -c qemu:///system snapshot-create-as haychat-win by-hand
@@ -120,8 +122,12 @@ host has other work.
 - **Two snapshots.** `clean` is the system as it comes from the ISO. `update` starts from there,
   installs what Windows Update has (without previews and drivers) with as many restarts as it
   takes, prints the build and takes the snapshot `updated`: about an hour. `revert updated` goes
-  back to that one. The VM reaches the internet only during `update`, and because it begins with
-  `clean`, nothing that you test is in it then.
+  back to that one. After the installation the VM reaches the internet only during `update`, and
+  because that begins with `clean`, nothing that you test is in it then. An update that fails gets
+  a second try after the restart. When it fails again, or `update` ends early for another reason,
+  also by Ctrl+C, the script turns the VM off and goes back to `clean`. Only when the script itself
+  is killed or the host goes down it cannot: run `revert` then, before the next `start`. `update`
+  refuses the Server.
 - **During the installation** the script fetches the OpenSSH server from Windows Update, because it
   is not on these ISOs. The first-start screens fetch two or three updates of their own then, too
   (for Windows 10 KB5020683 and KB5026037). The build stays the ISO's.

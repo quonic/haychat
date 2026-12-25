@@ -2,8 +2,8 @@
 #
 #   update.ps1 open    let the VM reach the internet and turn Windows Update on
 #   update.ps1 start   one round in the background: search, download, install. update-result.txt
-#                      then has the number of installed updates, or why it failed, and
-#                      update-log.txt each update with its result
+#                      then has "N installed, N failed", both 0 when there is nothing more, or why
+#                      the round failed, and update-log.txt each update with its result
 #   update.ps1 close   turn both off again, as setup.ps1 left them
 #
 # Previews and drivers, which Windows itself installs only when somebody asks, stay out.
@@ -79,6 +79,7 @@ switch ($Do) {
 				$wanted.Add($update) | Out-Null
 			}
 			$installed = 0
+			$failed = 0
 			if ($wanted.Count -gt 0) {
 				$downloader = $session.CreateUpdateDownloader()
 				$downloader.Updates = $wanted
@@ -90,7 +91,7 @@ switch ($Do) {
 					$one = $results.GetUpdateResult($i)
 					# 2 is success, 3 success with errors
 					$fine = $one.ResultCode -in 2, 3
-					if ($fine) { $installed++ }
+					if ($fine) { $installed++ } else { $failed++ }
 					Add-Content $log ('{0} (0x{1:X8}): {2}' -f $(
 						if ($fine) { 'installed' } else { 'FAILED' }),
 						$one.HResult, $wanted.Item($i).Title)
@@ -98,7 +99,7 @@ switch ($Do) {
 			} else {
 				Add-Content $log 'nothing more to install'
 			}
-			Write-Result $installed
+			Write-Result "$installed installed, $failed failed"
 		} catch {
 			Write-Result "$_"
 		}

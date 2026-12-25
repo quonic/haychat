@@ -93,13 +93,26 @@ vm_exists() {
 	virsh dominfo "$VM" >/dev/null 2>&1
 }
 
+vm_mark() {
+	virsh metadata "$VM" "$MARK_URI" --config 2>/dev/null || true
+}
+
 # Every command that touches a domain calls this first.
 require_own_vm() {
 	vm_exists || die "there is no VM $VM; make it with: dev/windows-vm.sh create --iso ISO"
-	local mark
-	mark=$(virsh metadata "$VM" "$MARK_URI" --config 2>/dev/null || true)
-	[[ "$mark" == *made-by=?dev/windows-vm.sh?* ]] \
+	[[ "$(vm_mark)" == *made-by=?dev/windows-vm.sh?* ]] \
 		|| die "the domain $VM was not made by this script; leaving it alone"
+}
+
+# Before anything that deletes what is on the disk. The script never makes a display, so with one
+# somebody works in this VM by hand.
+require_no_display() {
+	local xml
+	xml=$(virsh dumpxml --inactive "$VM") \
+		|| die "cannot find out whether somebody added a display to $VM; leaving it alone"
+	[[ "$xml" != *'<graphics'* ]] \
+		|| die "somebody added a display to $VM and may have files in it, which $1 would" \
+			"delete (docs/windows-vm.md, A Display That Somebody Added)"
 }
 
 vm_state() {
@@ -376,7 +389,7 @@ cmd_create() {
 	virsh vol-create-as "$POOL" "$DISK_VOLUME" "${DISK_GB}G" --format qcow2 >/dev/null
 
 	log_step "Defining $VM: $VCPUS vCPUs, $MEMORY_MB MB, a $DISK_GB GB disk"
-	fill_template "$files_dir/domain.xml.in" NAME "$VM" MARK_URI "$MARK_URI" \
+	fill_template "$files_dir/domain.xml.in" NAME "$VM" MARK_URI "$MARK_URI" WINDOWS "$system" \
 		MEMORY_MB "$MEMORY_MB" VCPUS "$VCPUS" POOL "$POOL" DISK_VOLUME "$DISK_VOLUME" \
 		INSTALL_VOLUME "$INSTALL_VOLUME" ANSWER_VOLUME "$ANSWER_VOLUME" \
 		WAV_FILE "$wav_dir/played.wav" | virsh define /dev/stdin >/dev/null
@@ -425,13 +438,34 @@ update_round_is_done() {
 	vm_ssh 'if (Test-Path C:\haychat-vm\update-result.txt) { exit 0 } else { exit 1 }' </dev/null
 }
 
+# An update that did not come to its end leaves a VM that may reach the internet, also after the
+# next start. So it is turned off, before anything else can fail, and goes back to "clean".
+undo_update() {
+	local status=$?
+	trap '' INT TERM HUP
+	log_step "The update did not come to its end; turning $VM off"
+	virsh destroy "$VM" >/dev/null 2>&1 || true
+	(cmd_revert) || log_step "$VM MAY REACH THE INTERNET when it starts. Before that, run:" \
+		"dev/windows-vm.sh revert"
+	exit "$status"
+}
+
 # Round after round, with a restart after each, until Windows Update has nothing more. "clean"
 # first: while the VM can reach the internet, nothing that is under test is in it.
 cmd_update() {
-	local round=1 result before
+	local round=1 result installed failed failed_before=0 before
 	! has_snapshot "$UPDATED_SNAPSHOT" \
 		|| die "$VM has the snapshot \"$UPDATED_SNAPSHOT\" already"
+	# Asked before "clean" comes back, so that a forgotten HAYCHAT_VM_NAME costs nothing. The mark
+	# of a VM from before this check does not say it.
+	[[ "$(vm_mark)" == *' windows='?1[01]?* ]] \
+		|| die "$VM is not marked as Windows 10 or 11, which update is for" \
+			"(is HAYCHAT_VM_NAME set?)"
 	cmd_revert
+	trap undo_update EXIT
+	trap 'exit 129' HUP
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
 	cmd_start
 	vm_script 'C:\haychat-vm\update.ps1 open' </dev/null
 	while true; do
@@ -440,8 +474,14 @@ cmd_update() {
 		wait_for "Windows Update" 10800 update_round_is_done
 		vm_ssh 'Get-Content C:\haychat-vm\update-log.txt' </dev/null
 		result=$(vm_ssh 'Get-Content C:\haychat-vm\update-result.txt' </dev/null | tr -d '\r')
-		[[ "$result" =~ ^[0-9]+$ ]] || die "Windows Update failed: $result"
-		((result > 0)) || break
+		[[ "$result" =~ ^([0-9]+)\ installed,\ ([0-9]+)\ failed$ ]] \
+			|| die "Windows Update failed: $result"
+		installed=${BASH_REMATCH[1]} failed=${BASH_REMATCH[2]}
+		((installed + failed > 0)) || break
+		# What failed is offered again, and may work after the restart.
+		((failed == 0 || failed_before == 0)) \
+			|| die "updates failed in two rounds, one after the other (FAILED above)"
+		failed_before=$failed
 		((round++ < 12)) || die "Windows Update still finds something after 12 rounds"
 		before=$(boot_time | tr -d '\r')
 		vm_ssh 'Restart-Computer -Force' </dev/null || true
@@ -450,6 +490,7 @@ cmd_update() {
 	vm_script 'C:\haychat-vm\update.ps1 close' </dev/null
 	cmd_stop
 	take_snapshot "$UPDATED_SNAPSHOT" "all updates"
+	trap - EXIT HUP INT TERM
 }
 
 cmd_start() {
@@ -637,20 +678,18 @@ cmd_wav() {
 cmd_revert() {
 	local snapshot=${1:-$SNAPSHOT}
 	has_snapshot "$snapshot" || die "$VM has no snapshot $snapshot"
-	# The script never makes one, so somebody works in this VM by hand.
-	if grep -q '<graphics' <<<"$(virsh dumpxml --inactive "$VM")"; then
-		die "somebody added a display to $VM and may have files in it, which going back would" \
-			"delete (docs/windows-vm.md, A Display That Somebody Added)"
-	fi
+	require_no_display "going back"
+	# With "die", because undo_update asks how this went, and "set -e" does not count then.
 	if [[ "$(vm_state)" != "shut off" ]]; then
-		virsh destroy "$VM" >/dev/null
+		virsh destroy "$VM" >/dev/null || die "cannot turn $VM off"
 	fi
-	virsh snapshot-revert "$VM" "$snapshot"
+	virsh snapshot-revert "$VM" "$snapshot" || die "cannot go back to \"$snapshot\""
 	log_step "$VM is back at \"$snapshot\""
 }
 
 cmd_destroy() {
 	local answer snapshot volume
+	require_no_display "destroy"
 	read -r -p "Delete $VM, its disk, snapshot, SSH key and passwords? [y/N] " answer
 	[[ "$answer" == [yY] ]] || exit 1
 	if [[ "$(vm_state)" != "shut off" ]]; then
