@@ -50,7 +50,7 @@ KeySealJob :: struct {
 	length:           int,
 	err:              common.E2EEError,
 	thread:           ^thread.Thread,
-	isDone:           bool, // Atomic
+	isDone:           bool, // Atomic. Only the thread sets it
 }
 
 KeySealJob_free :: proc(job: ^KeySealJob) {

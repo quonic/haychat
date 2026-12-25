@@ -3058,7 +3058,8 @@ State_roomChainsDistribute :: proc(state: ^State, serverID, roomID: int) {
 }
 
 // The current chain's envelope is sealed. Nothing of it is used when the room has moved on to
-// another chain meanwhile, or the pump has to look at it again.
+// another chain meanwhile, or the pump has to look at it again. That can only be when a thread
+// sealed it: otherwise it is the pump that is asking, and calling it again would never end.
 State_roomChainsDistributionSealed :: proc(state: ^State, job: ^KeySealJob) {
 	serverID, roomID := job.serverID, job.roomID
 	fields := job.task.(KeySealChain).fields
@@ -3075,7 +3076,9 @@ State_roomChainsDistributionSealed :: proc(state: ^State, job: ^KeySealJob) {
 	   verified.version != room.sendingEpoch ||
 	   State_roomLogKnownRemovals(state, serverID, roomID) != room.sendingRemovals ||
 	   State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
-		State_roomChainsPump(state, serverID, roomID)
+		if job.isDone {
+			State_roomChainsPump(state, serverID, roomID)
+		}
 		return
 	}
 	if job.err != .None {

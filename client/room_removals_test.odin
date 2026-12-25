@@ -118,6 +118,18 @@ testRoomKeysForTheDeviceThatAsks :: proc(t: ^testing.T) {
 		roomNetRemoveLaptop(&net)
 		roomNetLearn(&net, .Tower, .Desktop)
 		for asked in ([]RoomNetComputer{.Tower, .Desktop}) {
+			// Nor is the question kept, or anything asked for because of it, although alice's
+			// other bundles count for nothing until they are signed again.
+			chain := roomNetChain(asked)
+			roomNetHold(&net, asked, chain)
+			roomNetForget(&net)
+			_, isAnswered := roomNetAsk(&net, asked, .Laptop, chain)
+			assert(
+				!isAnswered &&
+				len(roomOf(&net, asked).pendingAnswers) == 0 &&
+				len(roomChainTestFetched) == 0,
+				"expected a removed device's question dropped",
+			)
 			roomNetKeys(&net, &net.computers[asked])
 			for epoch in ([]int{ROOM_NET_LAPTOP_EPOCH, ROOM_NET_EPOCH}) {
 				chain := roomNetChain(asked, epoch)
