@@ -54,8 +54,8 @@ roomChainTestBridge :: proc(transport: ^ClientServerTransport, request: RoomChai
 	return true
 }
 
-// The entries that were sent to the server's member log, oldest first (owned), and how often the log
-// was fetched. Guarded by roomLogSendBridgeTestMutex.
+// The entries that were sent to the server's member log, oldest first (owned), and how often the
+// log was fetched. Guarded by roomLogSendBridgeTestMutex.
 roomChainTestAppended: [dynamic][]u8
 roomChainTestLogFetches: int
 
@@ -315,8 +315,8 @@ roomChainTestDeliverLog :: proc(
 	roomChainTestApply(state, &event)
 }
 
-// The next entry of the log that state has verified, by the server, with the list that it names. The
-// bytes are in the temp allocator.
+// The next entry of the log that state has verified, by the server, with the list that it names.
+// The bytes are in the temp allocator.
 roomChainTestServerEntry :: proc(
 	state: ^State,
 	action: common.RoomLogAction,

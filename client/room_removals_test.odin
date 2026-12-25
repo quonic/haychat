@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -85,6 +86,31 @@ testRoomKeysForTheDeviceThatAsks :: proc(t: ^testing.T) {
 			// The same question a moment later is the same answer on its way.
 			_, isAnswered = roomNetAsk(&net, question.asked, question.requester, chain)
 			assert(!isAnswered, fmt.tprintf("%s: expected one answer", what))
+		}
+
+		// Never to a device that the log does not show, although alice's lists have it.
+		roomNetForget(&net)
+		tablet := TestDeviceAccount_add(&net.alice, 1_600)
+		net.aliceList = TestDeviceAccount_list(net.alice, 1_600)
+		tablets := roomNetComputer(&net, .Desktop, tablet)
+		defer State_deinit(&tablets)
+		for asked in ([]RoomNetComputer{.Tower, .Desktop}) {
+			state := &net.computers[asked]
+			bundles := make([dynamic]common.UserKeyBundle, context.temp_allocator)
+			append(&bundles, ..roomNetBundles(&net, ALICE))
+			append(
+				&bundles,
+				roomChainTestDeviceBundle(&tablets, net.serverKey, ALICE, net.aliceList),
+			)
+			roomChainTestAnswer(state, ALICE, bundles[:], net.aliceList)
+			pin, _ := KeyStore_pin(&state.e2ee[0].store, ALICE)
+			assert(KeyPin_usableBundle(pin, tablet.key) != nil, "expected the tablet's key here")
+			chain := roomNetChain(asked)
+			roomNetHold(&net, asked, chain)
+			_, isAnswered := roomNetAsk(&net, asked, .Desktop, chain, tablet.key)
+			assert(!isAnswered, "expected nothing for a device that the log does not show")
+			_, isAnswered = roomNetAsk(&net, asked, .Laptop, chain)
+			assert(isAnswered, "expected the laptop to get it")
 		}
 
 		// Never to a device that is known as removed. The log does not say so yet.
@@ -286,6 +312,47 @@ testRoomWaitsForTheLogToShowARemoval :: proc(t: ^testing.T) {
 	assert(State_roomKeyRetryText(tower, SERVER, ROOM) == "", "expected the note gone")
 }
 
+// A computer that knew of the removal before it saw the log, as after a restart, cannot tell which
+// version it was at then, and waits too.
+@(test)
+testRoomWaitsForARemovalFromBeforeTheLog :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	before := net.aliceList
+	roomNetRemoveLaptop(&net)
+	phone := roomNetComputer(&net, .Tower, net.phone)
+	defer State_deinit(&phone)
+	roomNetKeys(&net, &phone)
+	roomChainTestListRoom(&phone, ROOM_NET_EPOCH)
+	event := ClientTransportRuntimeEvent {
+		kind           = .RoomLogReceived,
+		serverID       = SERVER,
+		roomID         = ROOM,
+		logHeadVersion = ROOM_NET_EPOCH,
+	}
+	for entry in net.log {
+		append(&event.logEntries, slice.clone(entry))
+	}
+	for list in ([][]u8{before, net.bobList}) {
+		append(&event.logLists, slice.clone(list))
+	}
+	roomChainTestApply(&phone, &event)
+	assert(
+		State_roomLogEpoch(&phone, SERVER, ROOM) == ROOM_NET_EPOCH &&
+		State_roomLogWaitsForRemoval(&phone, SERVER, ROOM) == ALICE,
+		"expected the room to wait for the log",
+	)
+	// The log brought a list of alice's that it did not have, so it asked for the keys again.
+	assert(slice.contains(roomChainTestFetched[:], ALICE), "expected alice's keys asked for")
+	roomNetKeys(&net, &phone)
+	roomNetForget(&net)
+	roomChainTestSend(&phone, "held back")
+	assert(len(roomChainTestOfKind(.KeyEnvelope)) == 0, "expected no key given out")
+	roomChainTestSetDevices(net.alice, net.aliceList, &phone)
+	assert(len(roomChainTestOfKind(.KeyEnvelope)) == 1, "expected it to go on then")
+}
+
 // What seals for many is a thread's. Its result counts only when the room is still as it was.
 @(test)
 testRoomKeySealingOnAThread :: proc(t: ^testing.T) {
@@ -294,6 +361,7 @@ testRoomKeySealingOnAThread :: proc(t: ^testing.T) {
 		Nothing,
 		Removal,
 		NewVersion,
+		OtherChain,
 		Closed,
 	}
 	roomChainTestBegin(t)
@@ -342,6 +410,9 @@ testRoomKeySealingOnAThread :: proc(t: ^testing.T) {
 			roomNetKeys(&net, tower)
 		case .NewVersion:
 			roomNetAppend(&net, .Remove, net.carol)
+		case .OtherChain:
+			// The room is sealing another chain by now, on a thread as well.
+			room.sending.chainID[0] ~= 1
 		case .Closed:
 			// State_deinit waits for the thread, and nothing is left behind.
 			continue
@@ -354,6 +425,13 @@ testRoomKeySealingOnAThread :: proc(t: ^testing.T) {
 			State_keySealsTick(tower)
 		}
 		sent := roomChainTestOfKind(.KeyEnvelope)
+		if meanwhile == .OtherChain {
+			assert(
+				len(sent) == 0 && roomOf(&net, .Tower).distribution == .Sealing,
+				"expected the room to wait for its own chain",
+			)
+			continue
+		}
 		assert(len(sent) == 1, fmt.tprintf("%v: got %d envelopes", meanwhile, len(sent)))
 		envelope, err := common.checkEnvelopeV3Structure(sent[0].request.bytes)
 		assert(err == .None, "expected an envelope")

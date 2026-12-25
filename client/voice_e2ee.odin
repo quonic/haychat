@@ -1110,6 +1110,8 @@ State_voiceE2EEKeysChanged :: proc(state: ^State, serverID: int) {
 		State_roomLogEpoch(state, serverID, e2ee.roomID) == e2ee.sendEpoch &&
 		State_roomLogKnownRemovals(state, serverID, e2ee.roomID) != e2ee.sendRemovals
 	if isRemoval || e2ee.rotatePending {
+		// A removal often waits for the account's new keys, and stays the reason.
+		isRemoval ||= e2ee.pendingRotation == .Removal
 		State_voiceE2EERotate(state, isRemoval ? .Removal : .Keys)
 		return
 	}

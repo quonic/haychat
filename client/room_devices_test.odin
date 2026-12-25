@@ -95,6 +95,14 @@ testRoomMessagesNeedTheirDeviceInTheLog :: proc(t: ^testing.T) {
 			{.Desktop, GONE, true},
 		}) {
 		what := fmt.tprintf("the %v at %d", test.computer, test.epoch)
+		// Nor is a key taken for such a device.
+		envelope := roomNetEnvelope(&net, roomNetChain(test.computer, test.epoch), {.Tower})
+		roomNetPost(&net, envelope, .Tower)
+		outcome := roomNetOutcome(&net, .Tower)
+		assert(
+			outcome == (test.isShown ? RoomChainKeyOutcome.Unchecked : .NotMember),
+			fmt.tprintf("%s: got %v for a key", what, outcome),
+		)
 		// The key is there, however it came.
 		chain := roomNetChain(test.computer, test.epoch)
 		store := &tower.e2ee[0].store
@@ -274,6 +282,43 @@ testRoomEnvelopesThatNameAnotherDevice :: proc(t: ^testing.T) {
 	// An honest copy by anybody still opens it.
 	roomNetPost(&net, roomNetEnvelope(&net, chain, {.Tower}, {signer = .Carol}), .Tower)
 	roomNetExpectText(&net, .Tower, id, "still here")
+}
+
+// A computer takes only its own signature for granted. A key from another one of its account, or
+// for that one's messages, proves itself with a message like everybody else's, so that a wrong one
+// does not stand in the way of the right one.
+@(test)
+testRoomKeysOfTheOwnAccountAreChecked :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	for author in ([]RoomNetComputer{.Desktop, .Laptop}) {
+		for signer in ([]RoomNetComputer{.Desktop, .Laptop}) {
+			chain := roomNetChain(author)
+			isOwn := author == .Desktop && signer == .Desktop
+			if !isOwn {
+				wrong := RoomNetEnvelope{signer = signer, wrongKey = true}
+				roomNetPost(&net, roomNetEnvelope(&net, chain, {.Desktop}, wrong), .Desktop)
+			}
+			good := roomNetEnvelope(&net, chain, {.Desktop}, {signer = signer})
+			what := fmt.tprintf("a key for the %v by the %v", author, signer)
+			id: int
+			if isOwn {
+				roomNetPost(&net, good, .Desktop)
+				outcome := roomNetOutcome(&net, .Desktop)
+				assert(outcome == .Stored, fmt.tprintf("%s: got %v", what, outcome))
+				id = roomNetDeliver(&net, roomNetSeal(&net, chain, 0, what), .Desktop)
+			} else {
+				outcome := roomNetOutcome(&net, .Desktop)
+				assert(outcome == .Unchecked, fmt.tprintf("%s: got %v", what, outcome))
+				id = roomNetDeliver(&net, roomNetSeal(&net, chain, 0, what), .Desktop)
+				entry := roomNetEntry(&net, .Desktop, id)
+				assert(entry.security.protection == .Pending, "expected the wrong key dropped")
+				roomNetPost(&net, good, .Desktop)
+			}
+			roomNetExpectText(&net, .Desktop, id, what)
+		}
+	}
 }
 
 // A key envelope names the member log's entry of its epoch (D35). Another one means different

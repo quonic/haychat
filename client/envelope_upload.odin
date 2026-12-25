@@ -80,7 +80,7 @@ ClientServerTransport_sendKeyEnvelope :: proc(
 		// Whatever key is on its way is an older one.
 		ClientServerTransport_dropVoiceUploads(transport)
 	}
-	decoded, err := common.decodeSealedEnvelope(envelope)
+	decoded, err := common.checkEnvelopeV3Structure(envelope)
 	if err != .None {
 		ClientServerTransport_setLastError(transport, "Invalid key envelope")
 		return false

@@ -237,7 +237,11 @@ roomNetWrite :: proc(
 	return roomChainTestLast(.SealedMessage)
 }
 
-roomNetDeliver :: proc(net: ^RoomNet, sent: RoomChainTestSent, computers: ..RoomNetComputer) -> int {
+roomNetDeliver :: proc(
+	net: ^RoomNet,
+	sent: RoomChainTestSent,
+	computers: ..RoomNetComputer,
+) -> int {
 	net.nextID += 1
 	for computer in computers {
 		roomChainTestDeliverMessage(&net.computers[computer], sent, net.nextID)
@@ -457,12 +461,13 @@ roomNetHold :: proc(net: ^RoomNet, computer: RoomNetComputer, chain: RoomNetChai
 	)
 }
 
-// The server passes requester's question for chain on to asked. Returns the envelope that asked
-// sends for it, if any.
+// The server passes requester's question for chain on to asked, or that of another device of the
+// requester's account. Returns the envelope that asked sends for it, if any.
 roomNetAsk :: proc(
 	net: ^RoomNet,
 	asked, requester: RoomNetComputer,
 	chain: RoomNetChain,
+	device: Maybe(common.DevicePublicKeyBytes) = nil,
 ) -> (
 	answer: RoomChainTestSent,
 	isAnswered: bool,
@@ -474,7 +479,7 @@ roomNetAsk :: proc(
 		roomID         = ROOM_CHAIN_TEST_ROOM,
 		roomKeyEpoch   = chain.epoch,
 		roomKeyChainID = chain.id,
-		roomKeyDevice  = roomNetDevice(net, requester),
+		roomKeyDevice  = device.? or_else roomNetDevice(net, requester),
 		peerUserID     = roomNetUserID(requester),
 		senderID       = roomNetUserID(chain.computer),
 	}
