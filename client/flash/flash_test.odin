@@ -1286,6 +1286,24 @@ testChangesAreSharedOut :: proc(t: ^testing.T) {
 				{"-bm-b-", "--bb--", "----b-", "------b-b-", "------b-b-", "", "", ""},
 				9,
 			},
+			{
+				// For the first flash there are two moments, after the first change and after the
+				// second one. With what is away at the earlier one there is too little for the
+				// flashes after it. With the later one there is enough.
+				"a flash that has to be found at its other moment",
+				{100, 100},
+				{
+					"-b-----b-",
+					"-bb--b",
+					"---bb-",
+					"---bb--b",
+					"-----bb-",
+					"--b----b-",
+					"--b-",
+					"",
+				},
+				8,
+			},
 		}) {
 		for without in ([]bit_set[Count]{{}, OTHERS}) {
 			window := Window {
