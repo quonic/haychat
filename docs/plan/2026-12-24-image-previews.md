@@ -1376,11 +1376,15 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
     between them: that stops when it blinks more than **twice** a second.
   - What WCAG leaves out is fine patterns, with squares under a tenth of a degree (3.41 points):
     noise, and the dots of a GIF with few colours. So what counts is the change of a pixel's
-    **mean** with its neighbours, or its own change when it lies in a square of 4 × 4 points in
-    which every pixel changes the same way. This goes by points as they are drawn, not by the GIF's
-    own pixels: a GIF that is drawn smaller is followed in cells of about a point, and of one with
-    large pixels a square has fewer of them. So a pattern does not become exempt by the size it is
-    drawn in.
+    **mean** with its neighbours, or its own change when it lies in a square of 3 × 3 points in
+    which every pixel changes the same way. The square is a little finer than a tenth of a degree,
+    because a diamond or a slanted stripe that wide has no larger upright one in it. This goes by
+    points as they are drawn, not by the GIF's own pixels: a GIF that is drawn smaller is followed
+    in cells of about a point, and of one with large pixels a square has fewer of them.
+  - **What stays open there** is weak and small at once. From a display scale of 2 up, where a cell
+    is the mean of 2 × 2 pixels or more, slanted stripes and diamonds less than 5 points wide that
+    change by a tenth to about a seventh can fill a field without being counted. At a scale of 1,
+    diamonds as small and weak that blink can fill three quarters of one, instead of half.
   - Two simpler counts from before stay beside it, and each stops a GIF: how often **each pixel**
     turns by itself (more than six times in a second), and a moment at which a quarter of a field
     **goes back at once**. They catch some patterns just above three flashes a second, of which four
@@ -1420,20 +1424,20 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   | Cartoons with flat colours, screen recordings | 24, 36 | 0, 0 |
   | Zooms over photos | 72 | 4 (6 %) |
   | Films | 206 | 13 (6 %) |
-  | Photos in a trembling hand | 72 | 5 (7 %) |
+  | Photos in a trembling hand | 72 | 6 (8 %) |
   | Films with 1, 2 and 3 cuts a second | 36 of each | 6, 7 and 17 (17, 19 and 47 %) |
-  | Pans over photos, by half a picture a second and slower | 144 | 38 (26 %) |
+  | Pans over photos, by half a picture a second and slower | 144 | 40 (28 %) |
   | Sport and fast scenes | 117 | 34 (29 %) |
   | Hand-held | 63 | 21 (33 %) |
-  | **All** | **932** | **145 (15.6 %)** |
+  | **All** | **932** | **148 (15.9 %)** |
 
   The hard ones are many here on purpose: fast sport, strong shaking and fast pans. The kinds that
-  people send most are at 0. The count before this one stopped 11 % of the same clips. 7 of the 145
-  stop only because they reach a bound.
+  people send most are at 0. The count before this one stopped 11 % of the same clips. 10 of the
+  148 stop only because they reach a bound.
 
   Of real GIFs with a free licence, 3 of 20 from Wikimedia Commons stop, and 5 of 239 from the
   Internet Archive (2 %), picked by chance. Several GIFs in view add up: of sets of clips that all
-  play alone, one stops in 2 of 48 pairs, 5 of 34 threes and 7 of 34 fours.
+  play alone, one stops in 2 of 47 pairs, 5 of 34 threes and 7 of 34 fours.
 
   Text that scrolls, 20 pictures a second, 11 to 28 pixels high, in GIFs of 200 × 150 to 460 × 320,
   dark on light and light on dark:
