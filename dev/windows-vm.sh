@@ -166,7 +166,8 @@ wait_for() {
 	local what=$1 seconds=$2 deadline
 	shift 2
 	deadline=$((SECONDS + seconds))
-	until "$@" >/dev/null 2>&1; do
+	# In a subshell, or what a trap says in the middle of it (undo_update) would go there too.
+	until ("$@") >/dev/null 2>&1; do
 		((SECONDS < deadline)) || die "$what: nothing after $seconds s"
 		sleep 3
 	done
@@ -439,14 +440,15 @@ update_round_is_done() {
 }
 
 # An update that did not come to its end leaves a VM that may reach the internet, also after the
-# next start. So it is turned off, before anything else can fail, and goes back to "clean".
+# next start. So it is turned off, before anything else can fail, and goes back to "clean". What
+# reads the output, such as tee, may have ended with the same Ctrl+C: then nobody hears of it.
 undo_update() {
 	local status=$?
-	trap '' INT TERM HUP
-	log_step "The update did not come to its end; turning $VM off"
+	trap '' INT TERM HUP PIPE
 	virsh destroy "$VM" >/dev/null 2>&1 || true
+	log_step "The update did not come to its end; going back to \"$SNAPSHOT\"" || true
 	(cmd_revert) || log_step "$VM MAY REACH THE INTERNET when it starts. Before that, run:" \
-		"dev/windows-vm.sh revert"
+		"dev/windows-vm.sh revert" || true
 	exit "$status"
 }
 
@@ -456,15 +458,15 @@ cmd_update() {
 	local round=1 result installed failed failed_before=0 before
 	! has_snapshot "$UPDATED_SNAPSHOT" \
 		|| die "$VM has the snapshot \"$UPDATED_SNAPSHOT\" already"
-	# Asked before "clean" comes back, so that a forgotten HAYCHAT_VM_NAME costs nothing. The mark
-	# of a VM from before this check does not say it.
+	# Asked before "clean" comes back, so that a forgotten HAYCHAT_VM_NAME costs nothing.
 	[[ "$(vm_mark)" == *' windows='?1[01]?* ]] \
-		|| die "$VM is not marked as Windows 10 or 11, which update is for" \
-			"(is HAYCHAT_VM_NAME set?)"
+		|| die "$VM is not marked as Windows 10 or 11, which update is for. Is HAYCHAT_VM_NAME" \
+			"set? The mark of an older VM does not say it: docs/windows-vm.md, Windows 10 and 11"
 	cmd_revert
 	trap undo_update EXIT
 	trap 'exit 129' HUP
 	trap 'exit 130' INT
+	trap 'exit 141' PIPE
 	trap 'exit 143' TERM
 	cmd_start
 	vm_script 'C:\haychat-vm\update.ps1 open' </dev/null
@@ -490,7 +492,7 @@ cmd_update() {
 	vm_script 'C:\haychat-vm\update.ps1 close' </dev/null
 	cmd_stop
 	take_snapshot "$UPDATED_SNAPSHOT" "all updates"
-	trap - EXIT HUP INT TERM
+	trap - EXIT HUP INT PIPE TERM
 }
 
 cmd_start() {

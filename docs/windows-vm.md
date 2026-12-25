@@ -126,8 +126,16 @@ host has other work.
   because that begins with `clean`, nothing that you test is in it then. An update that fails gets
   a second try after the restart. When it fails again, or `update` ends early for another reason,
   also by Ctrl+C, the script turns the VM off and goes back to `clean`. Only when the script itself
-  is killed or the host goes down it cannot: run `revert` then, before the next `start`. `update`
-  refuses the Server.
+  is killed or the host goes down it cannot: run `revert` then, before the next `start`.
+- **`update` refuses the Server**, and a VM that does not say which Windows it has, because it was
+  made before the script wrote that down. For Windows 10 or 11 you can add it (here for 10):
+
+  ```sh
+  virsh -c qemu:///system metadata haychat-win10 --config --key haychat \
+      https://git.spyingwind.com/quonic/haychat/windows-vm \
+      --set '<vm made-by="dev/windows-vm.sh" windows="10"/>'
+  ```
+
 - **During the installation** the script fetches the OpenSSH server from Windows Update, because it
   is not on these ISOs. The first-start screens fetch two or three updates of their own then, too
   (for Windows 10 KB5020683 and KB5026037). The build stays the ISO's.
