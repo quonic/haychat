@@ -65,7 +65,11 @@ DBusType :: enum c.int {
 	DictEntry  = 'e',
 }
 
-// Field names are the C names without the "dbus_" prefix (dynlib.initialize_symbols).
+// Field names are the C names without the "dbus_" prefix (dynlib.initialize_symbols). Those that
+// wait for the bus without a limit are for the tests' mock services only: bus_get_private and
+// bus_register (which hold a lock for the whole process meanwhile, and SDL uses the same library),
+// bus_add_match with an error, connection_send_with_reply_and_block and connection_flush. A client
+// uses DBusClient (client_linux.odin).
 DBusSymbols :: struct {
 	error_init:                         proc "c" (error: ^DBusError),
 	error_free:                         proc "c" (error: ^DBusError),
@@ -107,6 +111,7 @@ DBusSymbols :: struct {
 		message: ^DBusMessage,
 		serial: ^u32,
 	) -> b32,
+	connection_has_messages_to_send:    proc "c" (connection: ^DBusConnection) -> b32,
 	connection_flush:                   proc "c" (connection: ^DBusConnection),
 	connection_send_with_reply_and_block: proc "c" (
 		connection: ^DBusConnection,
@@ -430,8 +435,9 @@ DBusWriter_entryBool :: proc(writer: ^DBusWriter, key: string, value: bool) {
 	DBusWriter_close(writer)
 }
 
-// Opens a private connection to busAddress (a dbus-daemon address, for tests) or, when it is
-// empty, to the session bus, and registers it. message gets the reason on failure.
+// Opens a private connection to busAddress (a dbus-daemon's) and registers it, for the mock
+// services of the tests: it waits as long as the bus takes. A client uses DBusClient_open, which
+// can give up. message gets the reason on failure.
 dbusOpen :: proc(
 	symbols: ^DBusSymbols,
 	busAddress: string,
@@ -443,26 +449,21 @@ dbusOpen :: proc(
 	error: DBusError
 	symbols.error_init(&error)
 	defer symbols.error_free(&error)
-	if len(busAddress) > 0 {
-		address: [512]u8
-		connection = symbols.connection_open_private(cstringIn(address[:], busAddress), &error)
-		if connection != nil && !symbols.bus_register(connection, &error) {
-			symbols.connection_close(connection)
-			symbols.connection_unref(connection)
-			connection = nil
-		}
-	} else {
-		connection = symbols.bus_get_private(DBUS_BUS_SESSION, &error)
+	address: [512]u8
+	connection = symbols.connection_open_private(cstringIn(address[:], busAddress), &error)
+	if connection != nil && !symbols.bus_register(connection, &error) {
+		dbusCloseConnection(symbols, connection)
+		connection = nil
 	}
 	if connection == nil {
 		reason := symbols.error_is_set(&error) ? string(error.message) : "no reply"
-		return nil, len(bprint(message, "no session bus (%s)", reason))
+		return nil, len(bprint(message, "no bus (%s)", reason))
 	}
 	symbols.connection_set_exit_on_disconnect(connection, false)
 	return connection, 0
 }
 
-// Closes and releases a connection from dbusOpen.
+// Closes and releases a private connection; nil is none.
 dbusCloseConnection :: proc(symbols: ^DBusSymbols, connection: ^DBusConnection) {
 	if connection != nil {
 		symbols.connection_close(connection)

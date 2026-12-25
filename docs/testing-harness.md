@@ -660,7 +660,7 @@ it shared again with new `streamSessionId`s. Streams need the video wrapper
 | `video-load` | Asks for the server's video load as an admin (`ClientAdminVideoLoad`, protocol 37): `ok` at once, then `video_load`. A non-admin gets `protocol_error "Admin permission required"`. |
 | `video-forge camera\|screen COUNT` | **Test only:** the next COUNT frames of this client's stream go out with a clear header field (the timestamp) changed after sealing, as a hostile server could; in an encrypted room every receiver must fail to open them (`openFailures`), and frames depending on them wait for a keyframe. In a plaintext room they claim to be sealed instead, so the server's relay drops them and tells this client (`video_drops`, reason `UnexpectedSeal`). |
 | `video-delay MS` | Hands on the video datagrams this client receives MS (0 to 2000) later, as if the round trip were that much longer; see [Video Loss Injection](#video-loss-injection). |
-| `video-loss FRACTION` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened; see [Video Loss Injection](#video-loss-injection). |
+| `video-loss FRACTION [even]` | Drops that share (0 to 1) of the video datagrams this client receives, after they opened: each by chance, or with `even` exactly that share of the original fragments; see [Video Loss Injection](#video-loss-injection). |
 
 ### Video Events
 
@@ -702,7 +702,8 @@ all too large), and:
   subscription), `fragments`, `bytes`, `kbps`, `layer` (the highest temporal layer received in
   the last second, -1 for none), the reassembly counters `duplicates`, `late`, `mismatched`,
   `framesComplete`, `framesIncomplete`, `framesLost` (frames of the layers received that never
-  came or stayed incomplete: the base layer always, a higher one while its frames keep coming),
+  came or stayed incomplete: the base layer always, a higher one while its frames keep coming;
+  never what was not sent to this client while the stream was `off` or `paused`),
   the repairs (protocol 44): `fragmentsLost` (by the network, before any repair, as the receiver
   report counts them), `fragmentsAsked` (each try counts), `nacksSent`, `fragmentsRepaired`,
   `repairsUnused` (came too late, or the original did after all), `framesRepaired` (complete only
@@ -737,6 +738,12 @@ build refuses it). The drops are counted in `video-stats` as `network.dropped.Fa
 same share of the `VideoNack`s the client sends is lost too, and of the repairs like of
 everything else.
 
+Each datagram is lost by chance, so in some seconds much more is lost than the share says: at 5 %
+two receiver reports in a row can hold over 10 %, and the server then lowers the layer, as it
+should. A proof of what the server does at a given loss uses `video-loss FRACTION even`: of the
+original fragments exactly that share is lost, at 0.05 one of every 20 at a random place among
+them, while NACKs and repairs are still lost by chance.
+
 The round trip on one host is near zero, which makes repairs look better than they are.
 `HAYCHAT_TEST_VIDEO_DELAY_MS` (0 to 2000), or `video-delay MS` while the client runs, hands each
 received datagram on that much later. All of the added round trip is on the way to the viewer,
@@ -756,15 +763,18 @@ with 80 ms more round trip; at 30 % its layer falls to the base, the server coal
 requests, and its layer is back at the top about 15 s after the loss stops; frames of A that claim
 a seal in the plaintext room are dropped by the relay, which A hears of (`video_drops`,
 `relayDrops`); when that happens to the keyframe with which A's screen starts for B, B asks for
-another one by itself after 2 s and sees the screen (#358); as an admin A refuses a second stream at one per room, ends the
-camera by turning camera video off, lowers the camera bitrate (the target reaches A and its sent
-rate follows within seconds: from a few hundred kbps to under 100), scales both targets into a 600
-kbps budget (and `video-load` shows A both streams lowered, the budget in use and measured egress,
-while B, no admin, is refused) and pauses the screen nobody watches; taking `share-screen` from the
-room ends B's share and refuses a new one; A leaving voice empties B's list; and in an encrypted
-room A's camera opens for B and C, at B also under 5 % loss with repairs, frames with a forged
-header fail to open at both, and after A removes C only B keeps decoding. It restores the server's
-video settings, also after a failure, and takes about two minutes.
+another one by itself after 2 s and sees the screen (#358); while B looks at another room for 10 s
+(`video-viewing 0`) and a third client D goes on watching A's camera, what B is not sent does not
+count as lost, so B keeps the top layer when it comes back (#376); as an admin A refuses a second
+stream at one per room, ends the camera by turning camera video off, lowers the camera bitrate
+(the target reaches A and its sent rate follows within seconds: from a few hundred kbps to under
+100), scales both targets into a 600 kbps budget (and `video-load` shows A both streams lowered,
+the budget in use and measured egress, while B, no admin, is refused) and pauses the screen nobody
+watches; taking `share-screen` from the room ends B's share and refuses a new one; A leaving voice
+empties B's list; and in an encrypted room A's camera opens for B and C, at B also under 5 % loss
+with repairs, frames with a forged header fail to open at both, and after A removes C only B keeps
+decoding. It restores the server's video settings, also after a failure, and takes a little over
+two minutes.
 `HAYCHAT_VIDEO_PROOF_ENCRYPTED=0` skips the encrypted stage and `HAYCHAT_VIDEO_PROOF_LOSS` sets
 the injected loss that is repaired.
 
@@ -1024,6 +1034,59 @@ The harness caches encrypted messages in its profile like the window does (#85,
 8. A new profile restores the backup and shows messages whose bytes the server lost. It has a
    `storage.key` of its own, and no import leaves a directory behind.
 9. alice removes bob from the room. The file stays for now, and still no text is in the clear.
+
+### Devices
+
+Messages between accounts with several devices (protocol 54, #86). Without device lists there is
+nothing to see: every account has one device. An event about a message or an edit has the field
+`device` only when there is something to say about the device that signed it:
+
+| `device` | Meaning |
+| --- | --- |
+| `removed` | The account had removed this device when the client first saw the message; the window marks the row |
+| `removed_later` | The same in an unencrypted room or in a direct conversation that this profile has never known encrypted, in a page, and dated before the removal by the server; the window says so in the message's menu |
+| `account_key_removed` | Signed by the account key itself, which a known list has removed; the window says so in the message's menu |
+
+`room_chat`, `room_history`, `room_opened`, `direct_message`, `direct_history`, `message_edited`,
+`message_edits`, `message_reports` and `message_report_checked` have it. A message by a device, or
+with a device list, that the client does not know waits (`protection` `pending`, `decryptError`
+`unknown_device`), until the server has answered. One that has no wrap for this device has
+`decryptError` `NoWrapForRecipient`.
+
+No user can add a second device yet, so these commands exist only in a client built with
+`-define:HAYCHAT_TEST_DEVICE_LISTS=true` (`client/test_device.odin`; `check.sh` fails if a normal
+build has them), and only a server built the same way takes device lists:
+
+| Command | Meaning |
+| --- | --- |
+| `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","addedAt":1766534400,"removedAt":0,"self":true}]}` (`removedAt` 0 while it is active, `self` this one). A contact's come with its keys, so run `user-keys` for it first |
+| `device-add DIRECTORY` | Writes a profile for another device of this account into a new directory, with keys of its own, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
+| `device-remove KEY` | Takes a device off the list, by its key or the beginning of it |
+
+The device's key and the lists are in `test-device.json` next to `config.json`, never in
+`config.json` itself.
+
+`./dev.sh live --devices` runs `dev/device-proof.sh` (also part of `--all`). It builds that client
+and that server, and runs the server on a fresh database that it creates and drops (UDP port
+`HAYCHAT_DEVICE_PROOF_PORT`, default 12354). alice gets three devices, bob two and later a third:
+
+1. The live run's own server, a normal build, refuses a device list by name, stores none, and does
+   not let a second device in.
+2. On the proof's server every device signs in as its account, and everybody knows all five.
+3. Direct messages from devices whose keys are not the account's: all five read each one. The
+   server has the text nowhere, the core once and one wrap for each device.
+4. The same in `#general`, where messages are signed and not encrypted.
+5. Another device of the author edits and deletes, in both places. Every edit is `verified` and
+   every delete the author's.
+6. bob adds a third device. It cannot open the direct messages from before.
+7. That device's key is missing on the server while alice signs in, and is put back without a word.
+   Her next message is refused (`seal_refused`) and goes out again by itself, for all six.
+8. bob removes the third device. Its session ends and it cannot come back, new messages have no wrap
+   for it, and what it sent before is `removed` for a device of alice's that sees it only now, and
+   for no other. In `#general`, of which no client keeps anything, it is `removed_later`.
+9. The server is started again on rows from before the removal. alice's client gives it the list
+   again, the removed device still cannot sign in, and her message is not sent for keys from before
+   the removal, until a device of bob's has signed in.
 
 ## Encrypted Rooms
 
@@ -1829,7 +1892,8 @@ whose answer was lost (#329), with servers and headless clients of its own.
 It never stops the PostgreSQL that `HAYCHAT_DATABASE_*` names. It makes a second cluster in a
 temporary directory on the database host, on port 5433 (`HAYCHAT_DATABASE_PROOF_PG_PORT`), through
 `COPY ... TO PROGRAM`, and deletes it again; the role must therefore be a superuser, as in the
-throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`).
+throwaway pod. Its servers use UDP ports 12348 to 12353 (`HAYCHAT_DATABASE_PROOF_PORT`). The device
+proof's server uses 12354 ([Devices](#devices)).
 
 ### Step Timeouts
 
@@ -2602,7 +2666,7 @@ stream.capture.sink=true out.wav`, and unload the module afterwards.
 
 `client --picture-check [--box WxH] [FILE...]` (`client/picture_check.odin`, #142) shows what the
 picture decoder makes of files, with no window, no server and no profile: for a picture that does
-not show, and for a system where none do. Linux on x86-64 only so far.
+not show, and for a system where none do. On Linux and Windows, x86-64 only.
 
 ```sh
 ./haychat-client --picture-check photo.jpg meme.gif
@@ -2617,8 +2681,10 @@ It prints one JSON line about the decoder and one for each file:
 
 - `status` is `Ready`, or why there are no pictures: `DecoderMissing` (no
   `haychat-picture-decoder` next to the client; `HAYCHAT_PICTURE_DECODER` names another),
-  `OtherVersion`, `NotLockedDown`, `CheckFailed` or `NotOnThisSystem`; `message` says it in a
-  sentence. `libwebp` is its version or `missing`.
+  `OtherVersion`, `NotLockedDown`, `SystemTooOld` (a Windows without the updates that the
+  lock-down needs), `CheckFailed` or `NotOnThisSystem`; `message` says it in a sentence. `libwebp`
+  is its version or `missing`. On Windows a line on standard error names the step of the start that
+  failed, if one did.
 - `result` is `Shown`; `Failed`, `TooLarge`, `NotAPicture` or `MissingLibrary` (WebP without
   libwebp) when the decoder refused the file; `Crashed` or `TimedOut` (5 seconds) when the file
   did harm; `NotAFile` or `NotReadable`.

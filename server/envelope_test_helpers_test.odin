@@ -151,6 +151,27 @@ serverTestWrapV3 :: proc(wrap: []u8, userID: int, keyID: common.EncryptionKeyID,
 	copy(wrap[8:16], name[:])
 }
 
+// What the only device of an account without device lists signs messages with (protocol 54): the
+// account's own key, in the wrapper.
+serverTestSigningKey :: proc(key: common.IdentityPrivateKeyBytes) -> common.MessageSigningKey {
+	publicKey, ok := common.identityPublicKeyFromPrivateKey(key)
+	assert(ok, "expected the test key's public key")
+	return {privateKey = key, accountKey = publicKey}
+}
+
+serverTestSigner :: proc(key: common.IdentityPrivateKeyBytes) -> common.MessageSigner {
+	return common.MessageSigningKey_signer(serverTestSigningKey(key))
+}
+
+// request with the signer of the device whose key signed its message, as the router fills it in.
+serverTestSignedBy :: proc(request: $T, key: common.IdentityPrivateKeyBytes) -> T {
+	request := request
+	signingKey := serverTestSigningKey(key)
+	request.deviceKey = common.DevicePublicKeyBytes(signingKey.accountKey)
+	request.signer = common.MessageSigningKey_signer(signingKey)
+	return request
+}
+
 // One account with real keys, so its envelopes verify and open.
 ServerTestAccount :: struct {
 	userID:             int,
@@ -202,11 +223,15 @@ serverTestDirectEnvelope :: proc(
 			clientMessageID = clientMessageID,
 		},
 		content,
-		sender.keys.encryption.publicKey,
-		sender.keys.kemEncapsulation,
-		recipient.keys.encryption.publicKey,
-		recipient.keys.kemEncapsulation,
-		sender.identityPrivateKey,
+		{
+			{sender.userID, sender.keys.encryption.publicKey, sender.keys.kemEncapsulation},
+			{
+				recipient.userID,
+				recipient.keys.encryption.publicKey,
+				recipient.keys.kemEncapsulation,
+			},
+		},
+		serverTestSigningKey(sender.identityPrivateKey),
 		buffer,
 		replaces = replaces,
 	)
@@ -214,4 +239,33 @@ serverTestDirectEnvelope :: proc(
 	envelope := make([]u8, n)
 	copy(envelope, buffer[:n])
 	return envelope
+}
+
+// Frees what a posted direct message's result owns.
+serverTestPostedFree :: proc(result: common.DatabasePostDirectMessageResult) {
+	IPC__database_query_response_deinit(common.DatabaseQueryResponse{result = result})
+}
+
+// Whether part (as a device gets it) is a wrap of envelope for userID, and the right one of its
+// keys when keyID is given.
+serverTestWrapIsOf :: proc(
+	part: []u8,
+	envelope: []u8,
+	userID: int,
+	keyID: common.EncryptionKeyID = {},
+) -> bool {
+	checked, err := common.checkEnvelopeV3Structure(envelope)
+	assert(err == .None, fmt.tprintf("expected a whole envelope, got %v", err))
+	own := common.directMessageOwnWrap(part)
+	if len(own.wrap) != common.ENVELOPE_V3_WRAP_SIZE || own.position >= checked.wrapCount {
+		return false
+	}
+	wrap := checked.wraps[own.position * common.ENVELOPE_V3_WRAP_SIZE:][:len(own.wrap)]
+	owner, _ := endian.get_u64(own.wrap[:8], .Little)
+	name := keyID
+	return(
+		string(own.wrap) == string(wrap) &&
+		int(owner) == userID &&
+		(keyID == {} || string(own.wrap[8:][:len(name)]) == string(name[:])) \
+	)
 }

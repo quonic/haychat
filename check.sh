@@ -167,6 +167,35 @@ if grep -q HAYCHAT_TEST_ "$picture_dir/haychat-picture-decoder" ||
 	exit 1
 fi
 
+# The Windows one is only checked here, since nothing here can run it: dev/windows-picture-check.sh
+# builds and runs it in a virtual machine.
+echo "==> odin check picture-decoder and client/picturehost (windows_amd64)"
+odin check picture-decoder -target:windows_amd64 -vet -strict-style \
+	-define:HAYCHAT_PICTURE_WEBP=true
+odin check picture-decoder -target:windows_amd64 -vet -strict-style \
+	-define:HAYCHAT_TEST_PICTURE_ATTEMPTS=true -define:HAYCHAT_TEST_PICTURE_NO_LOCKDOWN=true
+odin check picture-decoder/attempts/targeting -no-entry-point -target:windows_amd64 \
+	-vet -strict-style
+odin check client/picturehost -no-entry-point -target:windows_amd64 -vet -strict-style
+# `odin check` leaves tests out without a word, and a program for Windows cannot be linked without
+# Microsoft's libraries, which the dev image does not have. So the tests are checked as ordinary
+# files, in a copy without the mark that makes them tests.
+echo "==> odin check their tests (windows_amd64)"
+mkdir -p "$picture_dir/windows-tests/client"
+cp -r client/picture client/picturehost "$picture_dir/windows-tests/client/"
+cp -r picture-decoder "$picture_dir/windows-tests/"
+find "$picture_dir/windows-tests" -name '*_test.odin' -exec sed -i '/^#+test$/d' {} +
+if ! grep -q '^testEveryAttemptIsRefused ::' \
+	"$picture_dir/windows-tests/client/picturehost/host_windows_amd64_test.odin" ||
+	grep -rq '^#+test' "$picture_dir/windows-tests"; then
+	echo "The Windows tests moved, or are still marked as tests" >&2
+	exit 1
+fi
+odin check "$picture_dir/windows-tests/client/picturehost" -no-entry-point \
+	-target:windows_amd64 -vet -strict-style
+odin check "$picture_dir/windows-tests/picture-decoder" -target:windows_amd64 -vet -strict-style \
+	-define:HAYCHAT_PICTURE_WEBP=true
+
 echo "==> odin check client (linux_amd64)"
 odin check client -target:linux_amd64
 
@@ -185,14 +214,24 @@ odin test common/enetdatagram "${test_flags[@]}" -vet -strict-style
 echo "==> odin test client"
 TZ="CET-1CEST,M3.5.0,M10.5.0/3" odin test client "${test_flags[@]}"
 
-# The voice fault hook (client/voice_faults.odin) exists only in a HAYCHAT_TEST_FAULTS build,
-# so its unit test runs in one; dev/voice-proof.sh exercises the hook end to end.
-echo "==> odin test client (HAYCHAT_TEST_FAULTS, fault hook only)"
+# The fault hooks (client/voice_faults.odin, ClientVideoFaults in client/video_network.odin) exist
+# only in a HAYCHAT_TEST_FAULTS build, so their unit tests run in one; dev/voice-proof.sh and
+# dev/video-proof.sh exercise the hooks end to end.
+echo "==> odin test client (HAYCHAT_TEST_FAULTS, fault hooks only)"
 fault_tests=client.testVoiceReceiveFaultsAreAbsentFromNormalBuilds
 fault_tests+=,client.testVoiceReceiveFaultsDropAndDelayDeterministically
 fault_tests+=,client.testVoiceReceiveFaultsStallOnce
+fault_tests+=,client.testVideoFaultsAreAbsentFromNormalBuilds,client.testVideoFaultsLoseEvenly
 odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 	-define:ODIN_TEST_NAMES="$fault_tests"
+
+# A second computer for an account (#86) exists only in a HAYCHAT_TEST_DEVICE_LISTS build until its
+# last package (client/test_device.odin), for dev/device-proof.sh.
+echo "==> odin test client (HAYCHAT_TEST_DEVICE_LISTS, the test device only)"
+device_tests=client.testDeviceFileIsAbsentFromNormalBuilds
+device_tests+=,client.testDeviceAddWritesAnotherComputer
+odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_DEVICE_LISTS=true \
+	-define:ODIN_TEST_NAMES="$device_tests"
 
 echo "==> odin test client/ui"
 odin test client/ui "${test_flags[@]}"
@@ -208,6 +247,12 @@ HAYCHAT_REQUIRE_BIDI_TESTS=${HAYCHAT_REQUIRE_BIDI_TESTS:-1} \
 echo "==> odin test client/systemfont"
 HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=${HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS:-1} \
 	odin test client/systemfont "${test_flags[@]}" -vet -strict-style
+
+# The session bus client that push-to-talk and screen sharing use, against buses that never answer
+# (#368).
+echo "==> odin test client/dbusload"
+HAYCHAT_REQUIRE_HOTKEY_TESTS=${HAYCHAT_REQUIRE_HOTKEY_TESTS:-1} \
+	odin test client/dbusload "${test_flags[@]}" -vet -strict-style
 
 # The global push-to-talk backends against Xvfb and a mock portal on a private dbus-daemon
 # (dev/install-packages.sh installs them); without them the tests would only skip.

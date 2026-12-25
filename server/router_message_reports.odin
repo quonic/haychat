@@ -159,6 +159,7 @@ MainRouterState_handleClientReportMessage :: proc(
 		reason                  = req.reason,
 		content                 = req.content,
 		signature               = req.signature,
+		signer                  = req.signer,
 		sealed                  = req.sealed,
 		serverIdentityPublicKey = state.serverIdentityPublicKey,
 	}

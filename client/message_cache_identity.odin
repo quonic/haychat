@@ -35,14 +35,7 @@ State_messageSentEarlierIdentity :: proc(
 	if signedWith == {} {
 		return false
 	}
-	keys := DirectOpenKeys {
-		ownUserID = State_selfUserID(state, serverID),
-	}
-	if senderID == keys.ownUserID {
-		own, ok := common.identityPublicKeyFromHex(state.config.public_key)
-		return ok && own != signedWith
-	}
-	identity, known := State_messageSenderIdentity(state, serverID, roomID, senderID, keys).?
+	identity, known := State_messageSenderIdentity(state, serverID, roomID, senderID).?
 	return known && identity != signedWith
 }
 
@@ -111,9 +104,11 @@ State_messagesIdentityTrusted :: proc(state: ^State, serverID, userID: int) {
 				if entry.senderId != userID {
 					continue
 				}
-				if entry.security.protection == .Hidden &&
-				   entry.security.failure == .Sealed &&
-				   entry.security.sealedError == .BadSignature {
+				isForgotten :=
+					entry.security.failure == .Device ||
+					(entry.security.failure == .Sealed &&
+							entry.security.sealedError == .BadSignature)
+				if entry.security.protection == .Hidden && isForgotten && len(entry.sealed) > 0 {
 					entry.security = {
 						protection = .Pending,
 						header     = entry.security.header,
@@ -155,19 +150,23 @@ State_messagesIdentityTrusted :: proc(state: ^State, serverID, userID: int) {
 directRefusedForSignature :: proc(security: DirectMessageSecurity) -> bool {
 	return(
 		security.protection == .Hidden &&
-		security.failure == .Envelope &&
-		security.envelopeError == .BadSignature \
+		(security.failure == .Device ||
+				(security.failure == .Envelope && security.envelopeError == .BadSignature)) \
 	)
 }
 
 // Lets edits that failed their signature check be checked again.
 @(private = "file")
 messageEditForgetBadSignature :: proc(view: ^MessageEditView) {
-	if view.status == .Failed && view.failure == .Signature {
+	isForgotten :: proc(status: MessageEditStatus, failure: MessageEditFailure) -> bool {
+		return status == .Failed && (failure == .Signature || failure == .Device)
+	}
+
+	if isForgotten(view.status, view.failure) {
 		view.status = .Pending
 	}
 	for &status, index in view.editStatuses {
-		if status == .Failed && view.editFailures[index] == .Signature {
+		if isForgotten(status, view.editFailures[index]) {
 			status = .Pending
 		}
 	}

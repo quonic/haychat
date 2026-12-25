@@ -19,6 +19,7 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "dbusload/silentbus"
 import "screencast"
 import "screencast/portalmock"
 import "vpx"
@@ -333,6 +334,7 @@ testVideoScreenPortalOpenReportsThePortalAndAStreamWithoutPictures :: proc(t: ^t
 	bus: portalmock.Bus
 	ok, reason := portalmock.start(&bus, config)
 	assert(ok, fmt.tprintf("the mock portal did not start: %s", reason))
+	silentbus.cleanUpAfter(t, bus.socket, bus.daemon.pid)
 	defer portalmock.stop(&bus)
 
 	result: VideoScreenOpenResult
@@ -378,6 +380,7 @@ testVideoScreenPortalOpenReportsACancelledPicker :: proc(t: ^testing.T) {
 	bus: portalmock.Bus
 	ok, reason := portalmock.start(&bus, config)
 	assert(ok, fmt.tprintf("the mock portal did not start: %s", reason))
+	silentbus.cleanUpAfter(t, bus.socket, bus.daemon.pid)
 	defer portalmock.stop(&bus)
 	result: VideoScreenOpenResult
 	_, opened := videoOpenScreenPortal({busAddress = bus.address, persist = true}, &result)
@@ -422,6 +425,7 @@ testVideoScreenPortalOpenCancelsWhileWaitingForThePicture :: proc(t: ^testing.T)
 	bus: portalmock.Bus
 	ok, reason := portalmock.start(&bus, portalmock.CONFIG_DEFAULT)
 	assert(ok, fmt.tprintf("the mock portal did not start: %s", reason))
+	silentbus.cleanUpAfter(t, bus.socket, bus.daemon.pid)
 	defer portalmock.stop(&bus)
 	run := new(ScreenTestCancel)
 	defer free(run)

@@ -43,6 +43,7 @@ TRANSCRIPT_SLOT_SENDER :: 0
 TRANSCRIPT_SLOT_TEXT :: 1
 TRANSCRIPT_SLOT_FIRST_CARD :: 2
 TRANSCRIPT_SLOT_FILES_CHANGED :: 6
+TRANSCRIPT_SLOT_DEVICE :: 7
 
 transcriptUnitKey :: proc(messageID, slot: int) -> u64 {
 	return u64(i64(messageID * 8 + slot))
@@ -123,6 +124,19 @@ transcriptUnits :: proc(
 						conversationID,
 						line.messageID,
 					),
+				},
+			)
+		}
+		if len(line.deviceNote) > 0 {
+			append(
+				&units,
+				ui.TranscriptUnit {
+					key = transcriptUnitKey(line.messageID, TRANSCRIPT_SLOT_DEVICE),
+					text = line.deviceNote,
+					font = .Regular,
+					color = ctx.theme.warning,
+					gapBefore = MESSAGE_LINE_GAP,
+					copySep = "\n",
 				},
 			)
 		}

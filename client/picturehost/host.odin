@@ -6,9 +6,9 @@ package picturehost
 // someone else's control, so everything it sends is checked, every wait has a deadline, and
 // however it ends, only its own picture fails.
 //
-// Before the first picture the thread runs the decoder's check of itself. If that fails, or
-// this is not Linux on x86-64, there are no pictures and Host_status says why. HayChat never
-// decodes a picture anywhere else.
+// Before the first picture the thread runs the decoder's check of itself. If that fails, or this is
+// neither Linux nor Windows on x86-64, there are no pictures and Host_status says why. HayChat
+// never decodes a picture anywhere else.
 //
 // Any thread may call the procedures here. Like client/ui, this package must not import
 // HayChat types.
@@ -33,6 +33,9 @@ NEXT_DEADLINE :: 5 * time.Second
 // kernel ends it, also one that works without being asked. The most a GIF's picture took is 0.13 s
 // (docs/plan/2026-12-24-image-previews.md, section 7).
 PLAY_PROCESSOR_SECONDS :: 1
+// Whether the client may play what somebody sent. On Windows nothing holds a player to its processor
+// time yet, or lets it go after everything else, so GIFs show their first picture there.
+PLAYS :: ODIN_OS == .Linux
 
 // How many decoders run at once. With picture.MODE_MEMORY_BYTES that is 0.9 GB at most.
 SHOW_SLOTS :: 2
@@ -112,6 +115,8 @@ Status :: enum u8 {
 	DecoderMissing,
 	OtherVersion,
 	NotLockedDown,
+	// Not locked down either, but updates of the system help.
+	SystemTooOld,
 	CheckFailed,
 }
 
@@ -125,6 +130,8 @@ STATUS_TEXTS := [Status]string {
 	.DecoderMissing  = "Pictures need " + picture.PROGRAM_NAME + " next to HayChat",
 	.OtherVersion    = "The picture decoder is from another version; restart HayChat",
 	.NotLockedDown   = "Pictures are off: the decoder could not be locked down on this system",
+	.SystemTooOld    = "Pictures are off: this Windows is too old to lock the decoder down. " +
+		"Install its updates and start HayChat again.",
 	.CheckFailed     = "Pictures are off: the decoder failed its own check",
 }
 
@@ -233,7 +240,8 @@ decoderPathFrom :: proc(configured: string) -> string {
 	if err != nil {
 		return ""
 	}
-	path, _ := os.join_path({folder, picture.PROGRAM_NAME}, context.allocator)
+	NAME :: picture.PROGRAM_NAME + (".exe" when ODIN_OS == .Windows else "")
+	path, _ := os.join_path({folder, NAME}, context.allocator)
 	return path
 }
 

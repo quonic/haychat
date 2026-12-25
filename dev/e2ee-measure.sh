@@ -468,6 +468,16 @@ say "direct_messages, all: $(db "SELECT count(*) || ' rows, ' ||
 	coalesce(sum(octet_length(envelope)), 0) || ' envelope bytes; table ' ||
 	pg_size_pretty(pg_total_relation_size('direct_messages'))
 	FROM direct_messages")"
+# Their wraps are in a table of their own since protocol 54, one for each device.
+say "direct_message_wraps, this run's: $(db "SELECT count(*) || ' rows, ' ||
+	coalesce(sum(octet_length(w.wrap)), 0) || ' wrap bytes'
+	FROM direct_message_wraps w JOIN direct_messages m ON m.id = w.message_id
+	WHERE m.sender_user_id IN (${user_id[a]}, ${user_id[b]})
+	AND m.recipient_user_id IN (${user_id[a]}, ${user_id[b]})")"
+say "direct_message_wraps, all: $(db "SELECT count(*) || ' rows, ' ||
+	coalesce(sum(octet_length(wrap)), 0) || ' wrap bytes; table ' ||
+	pg_size_pretty(pg_total_relation_size('direct_message_wraps'))
+	FROM direct_message_wraps")"
 
 for client in "${!client_pid[@]}"; do
 	stop_client "$client"

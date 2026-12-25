@@ -289,6 +289,9 @@ lineText :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece) -> ^ttf.Tex
 	key := LineKey{lineStyle(entry, piece), str}
 	if line, found := &ctx.lineTexts[key]; found {
 		line.lastUsedFrame = ctx.frame
+		if line.text.internal.needs_layout_update {
+			levelLine(ctx.engine, entry, key.style, line.text) // One of its fonts got a fallback.
+		}
 		return line.text
 	}
 	text := newText(ctx.engine, entry, key.style, str)
@@ -346,7 +349,9 @@ newText :: proc(
 	   len(letters) > 0 &&
 	   letters[len(letters) - 1] >= 0x80 {
 		last := letters[prevGraphemeBoundary(letters, len(letters)):]
-		if _, size := utf8.decode_rune_in_string(last); size < len(last) {
+		_, size := utf8.decode_rune_in_string(last)
+		// HarfBuzz takes the last vowel of Thai and Lao apart, into a mark and a letter.
+		if size < len(last) || last == "\u0e33" || last == "\u0eb3" {
 			str = strings.concatenate({str, LAST_CHARACTER}, context.temp_allocator)
 		}
 	}
@@ -358,8 +363,68 @@ newText :: proc(
 		if style.script != 0 {
 			_ = ttf.SetTextScript(text, style.script)
 		}
+		levelLine(engine, entry, style, text)
 	}
 	return text
+}
+
+// Puts all letters of a text with fonts of the system on one baseline, that of the embedded font.
+// SDL3_ttf's is that of the text's first font, which may be one of the system, and up to 3.2.2 it
+// puts the letters of each fallback on a baseline of their own (SystemFonts.ownAscents). Letters
+// that are then above the line push all of it down (lineAbove), and it ends below the lowest one,
+// as SDL3_ttf has it.
+@(private = "file")
+levelLine :: proc(
+	engine: ^ttf.TextEngine,
+	entry: ^TextEntry,
+	style: LineStyle,
+	text: ^ttf.Text,
+) {
+	if entry.systemFonts == {} {
+		return
+	}
+	_ = ttf.SetTextEngine(text, nil) // It draws the letters where they are when it gets them.
+	defer ttf.SetTextEngine(text, engine)
+	if !layLine(text) {
+		return
+	}
+	data := text.internal
+	letters := data.ops[:data.num_ops]
+	above := i32(lineAbove(text))
+	top, bottom: i32 = 0, entry.height
+	for &letter in letters {
+		font := entry.ownAscents ? letter.copy.glyph_font : style.font
+		place := &letter.copy.dst
+		place.y += entry.ascent - ttf.GetFontAscent(font) - above
+		top = min(top, place.y)
+		bottom = max(bottom, place.y + place.h)
+	}
+	for &letter in letters {
+		letter.copy.dst.y -= top
+	}
+	for &cluster in data.clusters[:data.num_clusters] {
+		if cluster.rect.h > 0 { // Else nothing of it shows (appendPlaces).
+			cluster.rect.y = -top
+			cluster.rect.h = entry.height
+		}
+	}
+	data.h = bottom - top
+}
+
+// Changes a line to how another version of SDL3_ttf would lay it out. Only test builds ask it.
+@(private, thread_local)
+layLineTestHook: proc(text: ^ttf.Text)
+
+// Has SDL3_ttf lay a line out.
+@(private)
+layLine :: proc(text: ^ttf.Text) -> bool {
+	laid := ttf.UpdateText(text)
+	when ODIN_TEST {
+		if laid && layLineTestHook != nil {
+			layLineTestHook(text)
+		}
+	}
+	return laid
 }
 
 // The runs of a text that goes both ways, of all its paragraphs.
@@ -455,8 +520,9 @@ shapeText :: proc(ctx: ^Context, entry: ^TextEntry) {
 	layoutForget(ctx, layout)
 	layout.shaped = true
 	layout.placed = entry.wrapW > 0 || entry.bothWays
-	layout.lineSkip = f32(ttf.GetFontLineSkip(entry.leadFont))
-	layout.rowHeight = layout.lineSkip
+	layout.rowHeight = lineHeight(ctx, entry.font)
+	// The first font's may need more: its script has marks above and below its letters.
+	layout.lineSkip = max(layout.rowHeight, f32(ttf.GetFontLineSkip(entry.leadFont)))
 	layout.width = 0
 	layout.runs = entry.bothWays ? textRuns(entry.str) : nil
 	runs := layout.runs
@@ -525,11 +591,9 @@ shapeRun :: proc(
 	height: i32
 	_ = ttf.GetTextSize(text, &width, &height)
 	if entry.bothWays {
-		above, rise := lineAbove(text), pieceRise(entry, run)
-		if above > 0 {
-			layout.top = max(layout.top, above - rise)
-		}
-		layout.rowHeight = max(layout.rowHeight, f32(height) - above + rise)
+		above := lineAbove(text)
+		layout.top = max(layout.top, above)
+		layout.rowHeight = max(layout.rowHeight, f32(height) - above)
 	} else {
 		layout.rowHeight = max(layout.rowHeight, f32(height))
 	}
@@ -564,10 +628,14 @@ fitRun :: proc(places: []TextPlace, at: i32) -> (width: i32) {
 // How far down SDL3_ttf puts a line because a mark on it is higher than the font's letters.
 @(private)
 lineAbove :: proc(text: ^ttf.Text) -> f32 {
-	if !ttf.UpdateText(text) || text.internal.num_clusters == 0 {
-		return 0
+	if ttf.UpdateText(text) {
+		for cluster in text.internal.clusters[:text.internal.num_clusters] {
+			if cluster.rect.h > 0 { // Else nothing of it shows (appendPlaces).
+				return f32(cluster.rect.y)
+			}
+		}
 	}
-	return f32(text.internal.clusters[0].rect.y)
+	return 0
 }
 
 // SDL3_ttf says where the ink of each cluster is. A line's width counts from pen to pen. All of it
@@ -646,6 +714,7 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 	places := layout.places
 	runs := layout.runs
 	lines: int
+	cutBottom: f32 // A letter may also reach further down where its word is cut.
 	next: int
 	for start := 0; start <= len(str); start = next {
 		end: int
@@ -670,7 +739,13 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 			}
 			if entry.bothWays {
 				first, runsBefore := len(pieces), runs
-				width, asPlaced := appendPieces(entry, &pieces, line, &runs, paragraph[:fitting])
+				width, asPlaced, cutHeight := appendPieces(
+					entry,
+					&pieces,
+					line,
+					&runs,
+					paragraph[:fitting],
+				)
 				excess := width - entry.wrapW
 				if entry.wrapW > 0 && excess > 0 && fitting > 1 && tries < CUT_TRIES_MAX {
 					// The letters at which a word is cut are wider than they were in it.
@@ -680,6 +755,7 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 					runs = runsBefore
 					continue
 				}
+				cutBottom = max(cutBottom, f32(lines) * layout.lineSkip + cutHeight)
 			} else {
 				append(&pieces, line)
 			}
@@ -707,7 +783,7 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 		return
 	}
 	bottom := layout.top + f32(lines - 1) * layout.lineSkip
-	bottom += f32(ttf.GetFontHeight(entry.leadFont))
+	bottom += f32(entry.height)
 	if lines > 1 && int(pieces[len(pieces) - 1].start) == len(str) {
 		lines -= 1
 	}
@@ -715,13 +791,14 @@ layoutLines :: proc(ctx: ^Context, entry: ^TextEntry) {
 	if entry.wrapW > 0 {
 		width = lines > 1 ? entry.wrapW : min(width, entry.wrapW)
 	}
-	layout.size = {f32(width), layout.rowHeight + f32(lines - 1) * layout.lineSkip}
+	height := layout.rowHeight + f32(lines - 1) * layout.lineSkip
+	layout.size = {f32(width), max(height, layout.top + cutBottom)}
 	layout.height = max(layout.size.y, bottom, line)
 }
 
 // The pieces of a line, from those runs that are on it and the places on it: beside each other in
 // the order in which they are seen. Runs that end on the line are taken off. Returns how wide the
-// line is, and how wide it would be if no word were cut.
+// line is, how wide it would be if no word were cut, and how high its cut parts are.
 @(private = "file")
 appendPieces :: proc(
 	entry: ^TextEntry,
@@ -731,6 +808,7 @@ appendPieces :: proc(
 	places: []TextPlace,
 ) -> (
 	width, asPlaced: i32,
+	cutHeight: f32,
 ) {
 	first := len(pieces)
 	// The spaces at the end of the line before
@@ -754,7 +832,9 @@ appendPieces :: proc(
 			piece.width = places[at - 1].to - places[begin].from
 			asPlaced += piece.width
 			if cutsWord(entry, run, piece) {
-				piece.width = cutWidth(entry, piece)
+				height: f32
+				piece.width, height = cutWidth(entry, piece)
+				cutHeight = max(cutHeight, height)
 			}
 		}
 		append(pieces, piece)
@@ -770,7 +850,7 @@ appendPieces :: proc(
 			empty.level, empty.base = runs[0].base, runs[0].base
 		}
 		append(pieces, empty)
-		return 0, 0
+		return 0, 0, 0
 	}
 	levels := make([]u8, len(added), context.temp_allocator)
 	order := make([]int, len(added), context.temp_allocator)
@@ -795,14 +875,16 @@ cutsWord :: proc(entry: ^TextEntry, run: TextRun, piece: TextPiece) -> bool {
 	)
 }
 
-// The width of a piece by itself. An Arabic letter has another shape where its word is cut, which
-// may be much wider, and others lose what kerning took off. The places of the letters stay those in
-// the whole word, so a caret inside of such a piece may be off by as much.
+// The width and height of a piece by itself. An Arabic letter has another shape where its word is
+// cut, which may be much wider or reach further down, and others lose what kerning took off. The
+// places of the letters stay those in the whole word, so a caret inside of such a piece may be off
+// by as much.
 @(private = "file")
-cutWidth :: proc(entry: ^TextEntry, piece: TextPiece) -> i32 {
+cutWidth :: proc(entry: ^TextEntry, piece: TextPiece) -> (width: i32, height: f32) {
 	places := make([dynamic]TextPlace, context.temp_allocator)
-	unused := entry.layout // Lines are as high as in the whole word, whatever their width.
-	return shapeRun(entry, &unused, {piece.start, piece.end, piece.way}, 0, &places)
+	alone: TextLayout // The text's own holds for each width, this piece only for one.
+	width = shapeRun(entry, &alone, {piece.start, piece.end, piece.way}, 0, &places)
+	return width, alone.rowHeight
 }
 
 // Puts the paragraphs from right to left at the right edge: that of the field that the text fills

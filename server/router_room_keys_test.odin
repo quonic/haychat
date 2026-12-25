@@ -87,7 +87,7 @@ routerRoomKeysTestMessage :: proc(
 		header,
 		messageKey,
 		plaintext[:n],
-		senderKey,
+		serverTestSigningKey(senderKey),
 		buffer[:],
 	)
 	assert(err == .None, fmt.tprintf("expected the message to seal, got %v", err))
@@ -203,6 +203,7 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 	}
 	sealed := routerRoomKeysTestMessage(&test, test.keys[0], 9, 42, clientMessageID, header)
 	defer delete(sealed)
+	signer := serverTestSigner(test.keys[0])
 	routerTestSendSealed(
 		h,
 		&test.transports[0],
@@ -212,6 +213,7 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 			roomId = 9,
 			clientMessageId = clientMessageID,
 			sealed = sealed,
+			signer = signer,
 		},
 	)
 	query := routerPollDatabaseQuery(h)
@@ -225,7 +227,9 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 		request.clientMessageId == clientMessageID &&
 		request.epoch == 3 &&
 		request.chainId == chainID &&
-		request.chainIndex == 5,
+		request.chainIndex == 5 &&
+		request.signer == signer &&
+		request.deviceKey == h.state.peerSessions[1].clientDeviceKey,
 		fmt.tprintf("expected the sealed message with its chain position, got %v", request),
 	)
 	IPC__database_query_request_deinit(query.request)
@@ -252,6 +256,7 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 					content = strings.clone(""),
 					clientMessageId = clientMessageID,
 					sealed = stored,
+					signer = signer,
 				},
 				recipientUserIDs = recipients,
 				changeId = 41,
@@ -316,8 +321,12 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 		{roomId = 9, clientMessageId = clientMessageID, sealed = garbage},
 		{roomId = 9, clientMessageId = clientMessageID, sealed = versionOne},
 		{roomId = 9, clientMessageId = clientMessageID, sealed = sealed[:len(sealed) - 1]},
+		{roomId = 9, clientMessageId = clientMessageID, sealed = sealed},
 	}
-	for refused in cases {
+	for refused, index in cases {
+		refused := refused
+		// Only the one thing is wrong with each: the last names no signer, as before protocol 54.
+		refused.signer = index < len(cases) - 1 ? signer : {}
 		routerTestSendSealed(h, &test.transports[0], 1, .ClientChatMessage, refused)
 		routerTestExpectProtocolError(
 			h,
@@ -335,6 +344,8 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 	} {
 		{{isMember = true, staleEpoch = true}, common.ROOM_KEY_OUT_OF_DATE_MESSAGE},
 		{{isMember = true, duplicate = true}, common.ROOM_MESSAGE_DUPLICATE_MESSAGE},
+		{{isMember = true, signer = .UnknownList}, common.MESSAGE_DEVICE_LIST_UNKNOWN_MESSAGE},
+		{{isMember = true, signer = .Refused}, common.ROOM_MESSAGE_SIGNATURE_INVALID_MESSAGE},
 		{{isMember = true, notEncrypted = true}, common.SEALED_ROOM_MESSAGE_NOT_ENCRYPTED_MESSAGE},
 		{{isMember = true, encryptedRoom = true}, common.ENCRYPTED_ROOM_CHAT_MESSAGE},
 		{{isMember = false}, "Not a room member"},
@@ -349,6 +360,7 @@ testRoomChainsRouterSealedMessageIsCheckedAndFannedOutByteForByte :: proc(t: ^te
 				roomId = 9,
 				clientMessageId = clientMessageID,
 				sealed = sealed,
+				signer = signer,
 			},
 		)
 		refusedQuery := routerPollDatabaseQuery(h)

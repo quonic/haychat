@@ -5,10 +5,10 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 
-// The devices of other accounts (protocol 50, #86, docs/plan/2026-12-24-multi-device.md, sections
-// 5.5 and 5.6): what a key answer says of an account, its device lists on every server this
-// profile knows it from, and this profile's own sign-in numbers. The pins are in
-// keystore_pins.odin.
+// The devices of accounts (protocol 50, #86, docs/plan/2026-12-24-multi-device.md, sections 5.5
+// and 5.6): what a key answer says of an account, its device lists on every server this profile
+// knows it from, this account's own devices (own_devices.odin), and this profile's own sign-in
+// numbers. The pins are in keystore_pins.odin.
 //
 // - ServerUserKeys has the bundles of an account's devices, the lists that those name and the
 //   account's newest ones. ServerUserDevicesChanged only says that a list was stored: the client
@@ -20,8 +20,6 @@ import "core:strings"
 // - A list that a device named and that nobody has sent yet is asked for by its name
 //   (ClientFetchDeviceLists) until it is here or the device is known to be removed. Nothing is
 //   sealed to the account meanwhile (E2EEKeyState.AwaitingLists), also after a restart.
-// - This account's own lists, and signing in as another device than the first, come with the
-//   package that lets an account have a second device (MD5).
 
 E2EEStoreListsBridge :: proc(transport: ^ClientServerTransport, lists: [][]u8) -> bool
 E2EEFetchListsBridge :: proc(
@@ -41,7 +39,6 @@ E2EE_LIST_UPLOAD_INTERVAL_MS :: 60_000 / common.DEVICE_LIST_PACKETS_PER_MINUTE
 
 // The account that an answer is about, or false if it is about none. The first bundle says it, or
 // without one the first list: what is of another account is refused when it is taken in.
-@(private = "file")
 e2eeAnswerAccount :: proc(
 	bundles: []common.UserKeyBundle,
 	lists: [][]u8,
@@ -71,11 +68,22 @@ State_e2eeApplyKeys :: proc(
 	complete: bool,
 ) {
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
-	if !ok || userID <= 0 || userID == State_selfUserID(state, serverID) {
+	if !ok || userID <= 0 {
 		return
 	}
 	user := ServerE2EEState_user(e2ee, userID)
 	E2EEUser_answered(user)
+	if complete {
+		clear(&user.servedKeys)
+		for &bundle in bundles {
+			append(&user.servedKeys, userKeyBundleKeyID(&bundle))
+		}
+		E2EEUser_signersAnswered(user)
+	}
+	if userID == State_selfUserID(state, serverID) {
+		State_e2eeApplyOwnKeys(state, serverID, bundles, lists, complete)
+		return
+	}
 	accountKey, hasAccount := e2eeAnswerAccount(bundles, lists)
 	if !hasAccount {
 		user.status = .Invalid
@@ -118,8 +126,18 @@ State_e2eeApplyKeys :: proc(
 	KeyPin_deinit(&fresh)
 }
 
-// State_e2eeApplyKeys for a pin whose account key is the answer's.
 @(private = "file")
+userKeyBundleKeyID :: proc(bundle: ^common.UserKeyBundle) -> common.EncryptionKeyID {
+	if bundle.kemAlgorithm == .None {
+		return {}
+	}
+	return common.encryptionKeyID(
+		bundle.encryptionPublicKey,
+		common.kemPublicKeyDigest(bundle.kemPublicKey),
+	)
+}
+
+// State_e2eeApplyKeys for a pin whose account key is the answer's.
 State_e2eeApplyToPin :: proc(
 	state: ^State,
 	serverID, userID: int,
@@ -176,13 +194,13 @@ listsHaveHash :: proc(lists: [][]u8, hash: common.DeviceListHash) -> bool {
 
 // What was confirmed about a pinned account no longer counts: its keys are asked for again, and
 // until then nothing is sealed to it. A warning stays.
-@(private = "file")
 State_e2eeAskAgain :: proc(state: ^State, serverID, userID: int) {
 	user := ServerE2EEState_user(State_e2eeServer(state, serverID), userID)
 	if user.status != .Changed && user.status != .Invalid {
 		user.status = .Unknown
 	}
-	State_e2eeRequestUserKeys(state, serverID, {userID}, forceBundle = true)
+	user.wanted = true
+	State_e2eeSendWantedKeys(state, serverID, forceBundle = true)
 }
 
 // Tells every pin of accountKey, on all servers, what the others know of its lists. The pins that
@@ -206,6 +224,9 @@ State_e2eeShareLists :: proc(state: ^State, accountKey: common.IdentityPublicKey
 		if learned {
 			State_e2eeSaveStore(state, &to)
 			State_e2eeAskAgain(state, to.serverID, pin.userID)
+			if pin == State_ownPin(state, to.serverID) {
+				State_e2eeOwnListsChanged(state, to.serverID)
+			}
 		}
 	}
 }
@@ -249,15 +270,15 @@ State_e2eeLoadStores :: proc(state: ^State) {
 }
 
 // ServerUserDevicesChanged: the server stored a list of the account. A pinned account's keys are
-// asked for again; anybody else's when they are needed.
+// asked for again, and this account's own; anybody else's when they are needed.
 State_e2eeUserDevicesChanged :: proc(state: ^State, serverID, userID: int) {
-	if State_selectedTransportIndexForServerID(state^, serverID) < 0 ||
-	   userID <= 0 ||
-	   userID == State_selfUserID(state, serverID) {
+	if State_selectedTransportIndexForServerID(state^, serverID) < 0 || userID <= 0 {
 		return
 	}
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
-	if ok && KeyStore_pinIndex(e2ee.store, userID) >= 0 {
+	if ok &&
+	   (KeyStore_pinIndex(e2ee.store, userID) >= 0 ||
+			   userID == State_selfUserID(state, serverID)) {
 		State_e2eeAskAgain(state, serverID, userID)
 	}
 }
@@ -297,6 +318,9 @@ State_e2eeReceiveDeviceLists :: proc(
 			State_e2eeShareLists(state, pin.known.accountKey)
 			State_e2eeAskAgain(state, serverID, userID)
 		}
+	}
+	if userID > 0 && userID == State_selfUserID(state, serverID) {
+		State_e2eeOwnListsChanged(state, serverID)
 	}
 	State_e2eeKeysAnswered(state, e2ee)
 }

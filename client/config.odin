@@ -107,6 +107,8 @@ Config :: struct {
 	// owned by this config: Config_clone copies it, Config_deinit wipes and frees it. Never
 	// written to config.json.
 	kem:                       ^ConfigKEMKey `json:"-"`,
+	// The key this computer signs with, when that is not private_key (device_key.odin).
+	device:                    ConfigDevice `json:"-"`,
 	// The entries of the file that this version does not know, as text, and possibly secret
 	// (config_unknown.odin).
 	unknown:                   string `json:"-"`,
@@ -268,6 +270,12 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		keyStoreDir := keyStoreDirForProfile(configDir, config)
 		defer delete(keyStoreDir)
 		removeLeftoverTemporaryFiles(keyStoreDir)
+	}
+
+	if !testDeviceLoad(&config, configDir) {
+		Config_deinit(&config)
+		err = {kind = .NoDirectory, path = strings.clone(configDir)}
+		return
 	}
 
 	// Keys that are only in memory are no account: whatever a server or a contact ties to them is
@@ -631,24 +639,39 @@ Config_encryptionKey :: proc(
 	return derived, candidate, true
 }
 
+// The name of this device's encryption key in the wraps that are for it. Zero without a valid key.
+Config_encryptionKeyID :: proc(config: Config) -> common.EncryptionKeyID {
+	keyPair, own, ok := Config_encryptionKey(config)
+	common.EncryptionKeyPair_wipe(&keyPair)
+	if !ok {
+		return {}
+	}
+	return common.encryptionKeyID(
+		own.encryptionPublicKey,
+		common.kemPublicKeyDigest(own.kemPublicKey),
+	)
+}
+
 // This device's bundle for the server with serverKey, as ClientPublishEncryptionKey carries it
 // (version 3, protocol 50, #86). The bundle in the config, which has no server in it, is what this
-// profile checks its own keys with. The device is the account key itself, and names no lists.
+// profile checks its own keys with. lists are the names of the account's newest device lists, none
+// for an account without a list.
 Config_deviceKeyBundle :: proc(
 	config: Config,
 	serverKey: common.IdentityPublicKeyBytes,
+	lists: common.DeviceListNames = {},
 ) -> (
 	bundle: common.DeviceKeyBundle,
 	ok: bool,
 ) {
 	keyPair, own := Config_encryptionKey(config) or_return
 	common.EncryptionKeyPair_wipe(&keyPair)
-	privateKey := common.identityPrivateKeyFromHex(config.private_key) or_return
+	privateKey, _, accountKey := Config_deviceKeys(config) or_return
 	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
 	signed, err := common.signDeviceKeyBundle(
 		privateKey,
-		own.identityPublicKey,
-		{},
+		accountKey,
+		lists,
 		serverKey,
 		own.encryptionPublicKey,
 		own.kemPublicKey,
@@ -975,6 +998,7 @@ Config_clone :: proc(config: Config) -> Config {
 		video_camera_fps = config.video_camera_fps,
 		video_receive_cameras = config.video_receive_cameras,
 		device_id = strings.clone(config.device_id),
+		device = config.device,
 		restored_key_stores = strings.clone(config.restored_key_stores),
 		encryption_private_key = strings.clone(config.encryption_private_key),
 		encryption_public_key = strings.clone(config.encryption_public_key),
@@ -1029,6 +1053,7 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.video_camera_device)
 	delete(config.video_camera_resolution)
 	delete(config.device_id)
+	ConfigDevice_wipe(&config.device)
 	delete(config.restored_key_stores)
 	common.wipeAndDeleteString(&config.encryption_private_key)
 	delete(config.encryption_public_key)

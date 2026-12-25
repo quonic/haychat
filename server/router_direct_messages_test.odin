@@ -136,7 +136,7 @@ routerTestPlainDirectMessage :: proc(
 	signature, ok := common.signPlaintextDirectMessage(
 		{h.state.serverIdentityPublicKey, senderID, recipientID, clientMessageID},
 		content,
-		senderKey,
+		serverTestSigningKey(senderKey),
 	)
 	assert(ok || len(content) == 0 || len(content) > common.CHAT_MESSAGE_MAX_BYTES,
 		"expected signing to succeed")
@@ -145,6 +145,7 @@ routerTestPlainDirectMessage :: proc(
 		content = content,
 		clientMessageId = clientMessageID,
 		signature = signature,
+		signer = serverTestSigner(senderKey),
 	}
 }
 
@@ -611,6 +612,7 @@ testMainRouterListsDirectConversations :: proc(t: ^testing.T) {
 			delete(conversation.lastTimestamp)
 			delete(conversation.lastContent)
 			delete(conversation.lastEnvelope)
+			delete(conversation.lastOwnWrap)
 			lastEdit := conversation.lastEdit
 			common.MessageEdit_deinit(&lastEdit)
 			lastDeletion := conversation.lastDeletion
@@ -1016,6 +1018,7 @@ testDirectMessageSQLChecksRecipientInOneStatement :: proc(t: ^testing.T) {
 		strings.contains(
 			DATABASE_POST_DIRECT_MESSAGE_SQL,
 			"FROM recipient WHERE (SELECT ok FROM allowed) AND (SELECT ok FROM bind_ok) " +
+			"AND (SELECT verdict FROM signer) = 'known' " +
 			"AND NOT EXISTS (SELECT 1 FROM outdated) AND NOT EXISTS (SELECT 1 FROM " +
 			DATABASE_USED_DIRECT_EDITS_SQL +
 			" e WHERE e.sender_user_id = $1::bigint",

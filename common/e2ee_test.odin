@@ -356,7 +356,7 @@ testUser :: proc(name: string, id: int) -> TestUser {
 	return user
 }
 
-@(private = "file")
+@(private)
 testEncryptionKeyPair :: proc(name: string) -> EncryptionKeyPair {
 	label := fmt.tprintf("haychat-e2ee-test-%s-encryption", name)
 	return encryptionKeyPairFromPrivateKey(EncryptionPrivateKeyBytes(testLabel(label)))
@@ -623,14 +623,14 @@ testKEMSeed :: proc(name: string) -> KEMSeedBytes {
 }
 
 // A test user's ML-KEM-768 key from testKEMSeed, parsed both ways (to open and to seal to).
-@(private = "file")
+@(private)
 TestKEMKey :: struct {
 	decapsulation: mlkem.Decapsulation_Key,
 	encapsulation: mlkem.Encapsulation_Key,
 	publicKey:     KEMPublicKeyBytes,
 }
 
-@(private = "file")
+@(private)
 testKEMKey :: proc(name: string) -> ^TestKEMKey {
 	key := new(TestKEMKey, context.temp_allocator)
 	publicKey, ok := kemKeyPairFromSeed(testKEMSeed(name), &key.decapsulation)
@@ -641,7 +641,7 @@ testKEMKey :: proc(name: string) -> ^TestKEMKey {
 }
 
 // A recipient with the test user's X25519 and ML-KEM keys.
-@(private = "file")
+@(private)
 testRecipient :: proc(name: string, id: int) -> EnvelopeRecipient {
 	return EnvelopeRecipient {
 		userID = id,
@@ -1240,10 +1240,18 @@ testEnvelopeWrongSigner :: proc(t: ^testing.T) {
 	_, err = sealDirectMessage(
 		fields,
 		"hi",
-		testEncryptionKeyPair("alice").publicKey,
-		&testKEMKey("alice").encapsulation,
-		testEncryptionKeyPair("bob").publicKey,
-		&testKEMKey("bob").encapsulation,
+		{
+			{
+				fields.senderUserID,
+				testEncryptionKeyPair("alice").publicKey,
+				&testKEMKey("alice").encapsulation,
+			},
+			{
+				fields.recipientUserID,
+				testEncryptionKeyPair("bob").publicKey,
+				&testKEMKey("bob").encapsulation,
+			},
+		},
 		bob.privateKey,
 		buffer[:],
 	)
@@ -1466,10 +1474,10 @@ testDirectMessageSealOpenAndServerCheck :: proc(t: ^testing.T) {
 	n, err := sealDirectMessage(
 		fields,
 		"ünïcödé ✓",
-		aliceKeys.publicKey,
-		&aliceKEM.encapsulation,
-		bobKeys.publicKey,
-		&bobKEM.encapsulation,
+		{
+			{fields.senderUserID, aliceKeys.publicKey, &aliceKEM.encapsulation},
+			{fields.recipientUserID, bobKeys.publicKey, &bobKEM.encapsulation},
+		},
 		alice.privateKey,
 		buffer[:],
 	)
@@ -1543,21 +1551,21 @@ testDirectMessageSealOpenAndServerCheck :: proc(t: ^testing.T) {
 	_, err = sealDirectMessage(
 		toSelf,
 		"me",
-		aliceKeys.publicKey,
-		&aliceKEM.encapsulation,
-		aliceKeys.publicKey,
-		&aliceKEM.encapsulation,
+		{
+			{toSelf.senderUserID, aliceKeys.publicKey, &aliceKEM.encapsulation},
+			{toSelf.recipientUserID, aliceKeys.publicKey, &aliceKEM.encapsulation},
+		},
 		alice.privateKey,
 		buffer[:],
 	)
-	assert(err == .DuplicateRecipient, fmt.tprintf("expected no message to self, got %v", err))
+	assert(err == .WrongRecipients, fmt.tprintf("expected no message to self, got %v", err))
 	_, err = sealDirectMessage(
 		fields,
 		"",
-		aliceKeys.publicKey,
-		&aliceKEM.encapsulation,
-		bobKeys.publicKey,
-		&bobKEM.encapsulation,
+		{
+			{fields.senderUserID, aliceKeys.publicKey, &aliceKEM.encapsulation},
+			{fields.recipientUserID, bobKeys.publicKey, &bobKEM.encapsulation},
+		},
 		alice.privateKey,
 		buffer[:],
 	)
@@ -4286,10 +4294,10 @@ testSealedPlaintextWithAttachments :: proc(t: ^testing.T) {
 	sealedLength, sealErr := sealDirectMessage(
 		fields,
 		string(text[:]),
-		aliceKeys.publicKey,
-		&testKEMKey("alice").encapsulation,
-		bobKeys.publicKey,
-		&bobKEM.encapsulation,
+		{
+			{fields.senderUserID, aliceKeys.publicKey, &testKEMKey("alice").encapsulation},
+			{fields.recipientUserID, bobKeys.publicKey, &bobKEM.encapsulation},
+		},
 		alice.privateKey,
 		envelope[:],
 		largest[:],
@@ -4797,10 +4805,10 @@ testSealedEditPlaintext :: proc(t: ^testing.T) {
 	sealedLength, sealErr := sealDirectMessage(
 		fields,
 		"edited",
-		aliceKeys.publicKey,
-		&testKEMKey("alice").encapsulation,
-		bobKeys.publicKey,
-		&bobKEM.encapsulation,
+		{
+			{fields.senderUserID, aliceKeys.publicKey, &testKEMKey("alice").encapsulation},
+			{fields.recipientUserID, bobKeys.publicKey, &bobKEM.encapsulation},
+		},
 		alice.privateKey,
 		envelope[:],
 		nil,

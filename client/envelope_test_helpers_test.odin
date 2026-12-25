@@ -132,6 +132,12 @@ testSealStoredEnvelope :: proc(
 	if version == common.SEALED_ENVELOPE_V2_VERSION {
 		size = common.sealedEnvelopeV2Size(len(recipients), len(plaintext))
 	}
+	if version == common.SEALED_ENVELOPE_V3_VERSION {
+		data := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
+		n, err := common.sealEnvelopeV3(kind, aad, plaintext, recipients, privateKey, data)
+		assert(err == .None && data[0] == version, fmt.tprint("not sealed:", err), loc)
+		return data[:n]
+	}
 	data := make([]u8, size, context.temp_allocator)
 	seal := common.sealEnvelope
 	if version == common.SEALED_ENVELOPE_V2_VERSION {
@@ -192,10 +198,30 @@ testStoredDirectEnvelope :: proc(
 	)
 }
 
-// Signs the last bytes of data (their signature) again, over domain, aad and what is before them.
-testResignSealed :: proc(signer: ^State, domain: string, aad, data: []u8) {
+// Signs the last bytes of data (their signature) again, over domain, aad and what is before them:
+// with the device's key for a message (protocol 54), with the account key for a room or voice key.
+testResignSealed :: proc(
+	signer: ^State,
+	domain: string,
+	aad, data: []u8,
+	byDevice := false,
+) {
 	privateKey, _ := common.identityPrivateKeyFromHex(signer.config.private_key)
 	bodyLength := len(data) - common.AUTH_SIGNATURE_SIZE
+	if byDevice {
+		account, _ := common.identityPublicKeyFromHex(signer.config.public_key)
+		signed, signedOK := common.signWithDevice(
+			privateKey,
+			account,
+			{},
+			transmute([]u8)domain,
+			aad,
+			data[:bodyLength],
+		)
+		assert(signedOK, "expected the change to sign with the device's key")
+		copy(data[bodyLength:], signed.signature[:])
+		return
+	}
 	signed := slice.concatenate(
 		[][]u8{transmute([]u8)domain, aad, data[:bodyLength]},
 		context.temp_allocator,
@@ -207,7 +233,11 @@ testResignSealed :: proc(signer: ^State, domain: string, aad, data: []u8) {
 
 // Makes a whole version 3 envelope commit to another key than its wraps carry, signed by its
 // sender again.
-testResignEnvelopeWithCommitment :: proc(signer: ^State, envelope, aad: []u8) {
+testResignEnvelopeWithCommitment :: proc(
+	signer: ^State,
+	envelope, aad: []u8,
+	byDevice := false,
+) {
 	decoded, err := common.checkEnvelopeV3Structure(envelope)
 	assert(err == .None, "expected a version 3 envelope")
 	commitment := common.messageKeyCommitment(common.MessageKey{0 = 1})
@@ -218,6 +248,7 @@ testResignEnvelopeWithCommitment :: proc(signer: ^State, envelope, aad: []u8) {
 		common.ENVELOPE_V3_SIGNATURE_DOMAIN,
 		aad,
 		envelope[:len(decoded.core)],
+		byDevice,
 	)
 }
 

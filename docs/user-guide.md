@@ -571,9 +571,8 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
 
 ### Pictures
 
-On Linux, PNG, JPEG, GIF and WebP pictures are shown in the message, at most 460 × 320 points
-large and never enlarged, with the name, the size and **Save…** below. On Windows they are file
-cards for now.
+PNG, JPEG, GIF and WebP pictures are shown in the message, at most 460 × 320 points large and never
+enlarged, with the name, the size and **Save…** below.
 
 - **What loads by itself.** Pictures of up to 10 MB load as you scroll to them, two at a time.
   Your own do so in every conversation. Everything else waits with a button, **Show picture
@@ -601,6 +600,7 @@ cards for now.
   cannot pass for one. Transparent parts are gray.
 - **GIFs play** while at least half of them is in view and you work in HayChat's window: not in the
   background, and not while a menu or a dialog is open. At most four play at once, the lowest ones.
+  On Windows they do not play yet and show their first picture.
   - **Click a GIF** to stop it, and click again to let it go on. **Pause GIF** and **Play GIF** are
     in its menu too, so the keyboard has them (Shift+F10). A GIF that stands still says **Play GIF**
     in a corner. HayChat keeps your choice until you start it again, or until the GIF has been out
@@ -625,15 +625,19 @@ cards for now.
   - "This picture is too large to show": files over 32 MB, JPEG and most WebP pictures over
     25 megapixels, and others over 16 (over 9 with more than 8 bits for each colour);
   - "This picture could not be shown": it is damaged, or no picture at all;
-  - "WebP pictures need libwebp": install your distribution's `libwebp` package and start HayChat
-    again;
+  - "WebP pictures need libwebp": on Linux, install your distribution's `libwebp` package and start
+    HayChat again. On Windows it is part of HayChat, but not of a client built with `build.ps1`;
   - "This attachment was changed on the server" and the other reasons a file cannot be saved, see
     above. When another try can help, the menu has **Show picture**.
 - **How pictures are read.** A picture is a file someone else made, and reading such files is where
   programs have often been broken into. So HayChat reads each one in a program of its own,
   `haychat-picture-decoder`, that can do nothing but take the file and give back the pixels: it can
   open no files, reach no network and start nothing. If it cannot be locked down like that on your
-  computer, or is missing, HayChat shows file cards, and Settings → General says why.
+  computer, or is missing, HayChat shows file cards, and Settings → General says why. On Windows,
+  pictures need version 22H2 or newer of Windows 10 or 11, with the updates since September 2023
+  (build 19045.3448 of Windows 10; `winver` shows yours). Without them there are file cards, and
+  the settings tell you to install Windows' updates. Older versions, such as Windows 10 LTSC 2019
+  and 2021, show file cards too, and there the updates are not known to help.
 - **What is kept.** Pictures are only in memory, up to 64 MB of files and as much of what is on
   screen, and never on your disk. After a restart they load again.
 
@@ -820,7 +824,8 @@ before that.
   it assigned, with **Change shortcut** where the portal supports it. Inside the window the
   configured key works as well.
 - Where none of these is available (a Wayland desktop without the portal, or an unmapped key),
-  Settings → Voice says why, and push-to-talk works while the window has focus.
+  Settings → Voice says why, and push-to-talk works while the window has focus. It also says when
+  a desktop has not answered yet, and push-to-talk works in other windows as soon as it does.
 
 ## Video and Screen Sharing
 

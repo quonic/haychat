@@ -809,7 +809,14 @@ testPictureRowsNeedADecoder :: proc(t: ^testing.T) {
 		assert(!ok || cards[0].detail == "100 bytes", "expected only the size under a picture")
 		return ok
 	}
-	for status in ([]picturehost.Status{.NotChecked, .NotOnThisSystem, .DecoderMissing}) {
+	statuses := [?]picturehost.Status {
+		.NotChecked,
+		.NotOnThisSystem,
+		.DecoderMissing,
+		.NotLockedDown,
+		.SystemTooOld,
+	}
+	for status in statuses {
 		state.pictures.statusOverride = status
 		testing.expectf(t, !isPicture(state), "expected a file card with %v", status)
 	}
