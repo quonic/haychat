@@ -49,7 +49,10 @@ newest release for your system:
 - **Windows:** `haychat-client-VERSION-windows-x86_64.zip`. Extract the whole zip into a folder
   (the `.dll` files must stay next to `haychat-client.exe`) and double-click
   `haychat-client.exe`. Test builds are not signed, so Windows SmartScreen may say the app is
-  from an unknown publisher: choose **More info**, then **Run anyway**. A console window with
+  from an unknown publisher: choose **More info**, then **Run anyway**. Windows 11 may refuse it
+  altogether, with "Smart App Control blocked an app that may be unsafe": then Smart App Control is
+  on (Windows Security → App & browser control), which runs no unsigned program that Microsoft does
+  not know and makes no exceptions. Such a computer cannot run a test build. A console window with
   the client's log opens next to the HayChat window; leave it open, it helps with bug reports.
   There is none when an invite link started HayChat.
 - **Linux:** `haychat-client-VERSION-linux-x86_64.tar.gz`. Install the libraries it needs

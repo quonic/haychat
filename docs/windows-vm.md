@@ -1,9 +1,10 @@
-# The Windows Test VM
+# The Windows Test VMs
 
-For maintainers. `dev/windows-vm.sh` makes and drives a Windows Server 2025 virtual machine with
-libvirt, to run the Windows client on a real Windows desktop from a Linux host. It is manual and
-never part of CI, which only cross-builds and type-checks Windows. `dev/windows-vm.sh help` lists
-the commands.
+For maintainers. `dev/windows-vm.sh` makes and drives virtual machines with Windows Server 2025,
+Windows 10 and Windows 11 with libvirt, to run the Windows client on a real Windows desktop from a
+Linux host. It is manual and never part of CI, which only cross-builds and type-checks Windows.
+`dev/windows-vm.sh help` lists the commands. This guide says "the VM" for the Server, which is the
+default, and [Windows 10 and 11](#windows-10-and-11) has what is different there.
 
 What the VM can show: loading of the DLLs, the window, screen capture through DXGI, WASAPI devices,
 push-to-talk, the profile's files, links, timings on this CPU. What it cannot:
@@ -59,7 +60,10 @@ secrets, after a question.
   never attached.
 
 `HAYCHAT_VM_NAME`, `HAYCHAT_VM_MEMORY_MB`, `HAYCHAT_VM_VCPUS` and `HAYCHAT_VM_DISK_GB` change the
-defaults (the last three are whole numbers); a second VM needs its own name and its own `HAYCHAT_VM_STATE`.
+defaults (the last three are whole numbers). A VM with another name than `haychat-win` keeps its
+secrets in a directory of that name in `~/.local/share/haychat-vm/`. If it was made before that
+rule, without `HAYCHAT_VM_STATE`, they are in `~/.local/share/haychat-vm/` itself: set
+`HAYCHAT_VM_STATE` to it.
 
 ### Sound
 
@@ -74,6 +78,94 @@ Before every start the script reads the QEMU command line that libvirt will use 
 start the VM when it names any other sound driver, or a SPICE or VNC connection. Never add one.
 There is no viewer: look with `screenshot`, act with scripts. **Never run the Windows build under
 Wine instead**: Wine reaches the host's real devices.
+
+### A Display That Somebody Added
+
+`start`, `revert` and `destroy` refuse a VM that has a viewer (VNC or SPICE). The script never makes
+one, so somebody added it by hand, for example with virt-manager, to work in the VM. **Their files
+may be on its disk, and going back to a snapshot deletes everything written since.** So do not go
+back to `clean`, and do not delete the VM. First ask whose it is and what they still need. Then, with
+the VM shut down, keep its state and take the display out:
+
+```sh
+virsh -c qemu:///system snapshot-create-as haychat-win by-hand
+virsh -c qemu:///system edit haychat-win    # delete <graphics …> up to </graphics>
+```
+
+The snapshot `by-hand` holds the disk and the display. `start` works again now, with their files in
+the VM. After `revert` their state is one command away, `dev/windows-vm.sh revert by-hand`, which
+brings the display back too; to leave it again, take the display out once more. Delete that
+snapshot only when its owner says so (`virsh -c qemu:///system snapshot-delete haychat-win
+by-hand`, after `revert`).
+
+### Windows 10 and 11
+
+HayChat's users have these, and some things differ from the Server: what is installed and running,
+SmartScreen, Smart App Control, Secure Boot, older kernels. Each is a VM of its own with its own
+name, which every later command needs too:
+
+```sh
+export HAYCHAT_VM_NAME=haychat-win11
+dev/windows-vm.sh create --iso ~/iso/Win11_24H2_English_x64.iso --windows 11
+dev/windows-vm.sh update                        # everything from Windows Update
+dev/windows-vm.sh start
+```
+
+`HAYCHAT_VM_NAME=haychat-win10` and `--windows 10` for the other one. Run one VM at a time if the
+host has other work.
+
+- **The ISO** is Microsoft's ordinary one, English (United States), 64-bit, with several editions.
+  The script installs Pro, which it chooses by name.
+- **No key and no activation.** Windows works without, with a note on the desktop and without
+  its personal settings. Nothing here gets around the activation. Whether your use is covered by
+  a licence is for you to know.
+- **Two snapshots.** `clean` is the system as it comes from the ISO. `update` starts from there,
+  installs what Windows Update has (without previews and drivers) with as many restarts as it
+  takes, prints the build and takes the snapshot `updated`: about an hour. `revert updated` goes
+  back to that one. After the installation the VM reaches the internet only during `update`, and
+  because that begins with `clean`, nothing that you test is in it then. An update that fails gets
+  a second try after the restart. When it fails again, or `update` ends early for another reason,
+  also by Ctrl+C, the script turns the VM off and goes back to `clean`. Only when the script itself
+  is killed or the host goes down it cannot: run `revert` then, before the next `start`.
+- **`update` refuses the Server**, and a VM that does not say which Windows it has, because it was
+  made before the script wrote that down. For Windows 10 or 11 you can add it (here for 10):
+
+  ```sh
+  virsh -c qemu:///system metadata haychat-win10 --config --key haychat \
+      https://git.spyingwind.com/quonic/haychat/windows-vm \
+      --set '<vm made-by="dev/windows-vm.sh" windows="10"/>'
+  ```
+
+- **During the installation** the script fetches the OpenSSH server from Windows Update, because it
+  is not on these ISOs. The first-start screens fetch two or three updates of their own then, too
+  (for Windows 10 KB5020683 and KB5026037). The build stays the ISO's.
+- **SmartScreen** stays on, as people have it, but cannot ask Microsoft: for a program that is
+  marked as downloaded it says that it cannot be reached.
+- **Smart App Control** (Windows 11) evaluates the computer after the installation and lets
+  everything run. To see what people get who have it on, switch it on, which only `revert` takes
+  back:
+
+  ```sh
+  dev/windows-vm.sh ssh 'Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy `
+    VerifiedAndReputablePolicyState 1; citool.exe -r -json'
+  dev/windows-vm.sh stop && dev/windows-vm.sh start
+  dev/windows-vm.sh ssh '(Get-MpComputerStatus).SmartAppControlState'        # On
+  ```
+
+  It then refuses HayChat, whose programs are not signed: "Smart App Control blocked an app that
+  may be unsafe", with no way to run it anyway. The VM cannot ask Microsoft; with a connection
+  Windows does, and refuses unsigned programs that are not known there. Copy the files in **after**
+  switching it on: programs that Windows ran while it evaluated may still start.
+- **Telemetry** is at the lowest setting that Pro has ("required"), and the firewall lets none of
+  it out except during `update`.
+- **Windows 11** starts with UEFI, Secure Boot with Microsoft's keys and an emulated TPM 2.0
+  (`swtpm`, `swtpm-tools` and `edk2-ovmf` on Fedora), as it demands. Its display has the one size
+  1920x1080, for the basic adapter cannot change it under UEFI: use one of the others to test
+  changes of the resolution. Its disk is not encrypted, because a snapshot does not bring the TPM
+  back. Windows 10 has the Server's hardware: BIOS, no TPM.
+- **Time and disk:** on a busy host the installation took 12 minutes (10) and 30 (11), and
+  `update` 40 and 60, in three rounds. Each disk may grow to 80 GB; with both snapshots they take
+  about 24 GB (10) and 30 GB (11).
 
 ## Running the Client
 
@@ -185,7 +277,8 @@ tests make for themselves and remove, one of Windows' own files and keys, and th
 - A camera.
 - Several monitors, mixed GPUs, rotation, HDR, a game in exclusive full screen: the VM has one
   display on a basic adapter.
-- Windows 10 and 11 themselves, their Privacy & security pages, and drivers of real hardware.
+- Drivers of real hardware, what computer makers and other virus scanners add to Windows 10 and 11,
+  and OneDrive, which needs an account.
 
 The checklists say which steps ran in the VM:
 [voice, links and the profile](voice-manual-test.md#windows-manual-checklist),

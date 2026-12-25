@@ -615,8 +615,8 @@ enlarged, with the name, the size and **Save…** below.
   computer, or is missing, HayChat shows file cards, and Settings → General says why. On Windows,
   pictures need version 22H2 or newer of Windows 10 or 11, with the updates since September 2023
   (build 19045.3448 of Windows 10; `winver` shows yours). Without them there are file cards, and
-  the settings tell you to install Windows' updates. Older versions, such as Windows 10 LTSC 2019
-  and 2021, show file cards too, and there the updates are not known to help.
+  the settings tell you to install Windows' updates or a newer version. For older versions, such as
+  Windows 10 LTSC 2019 and 2021, the updates are not known to help: they need the newer version.
 - **What is kept.** Pictures are only in memory, up to 64 MB of files and as much of what is on
   screen, and never on your disk. After a restart they load again.
 

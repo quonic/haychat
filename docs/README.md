@@ -24,7 +24,7 @@
 | --- | --- |
 | [building.md](building.md) | Building from source without containers: `./build.sh` (Linux, and the Windows client cross-built) and `build.ps1` (Windows), the pinned Odin release in `odin/`, the packages each distribution needs, and running the result |
 | [development.md](development.md) | The podman dev environment (`./dev.sh`), checks, the dev pod, client dependencies, and CI |
-| [windows-vm.md](windows-vm.md) | A Windows Server 2025 VM for trying the Windows client by hand from a Linux host (`dev/windows-vm.sh`): making it, running programs on its desktop, its sound that never reaches the host, and what it cannot show |
+| [windows-vm.md](windows-vm.md) | Windows Server 2025, Windows 10 and Windows 11 VMs for trying the Windows client by hand from a Linux host (`dev/windows-vm.sh`): making it, running programs on its desktop, its sound that never reaches the host, and what it cannot show |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | How to contribute: branches, code style, pull requests |
 | [AGENTS.md](../AGENTS.md), [client/AGENTS.md](../client/AGENTS.md), [server/AGENTS.md](../server/AGENTS.md) | Project conventions and component internals, written for coding agents and useful to anyone changing the code |
 | [protocol.md](protocol.md) | Transport encryption, what each protocol version added, attachments (transfers, files on messages, the encrypted file format, moderation, lifecycle), and the end-to-end encryption primitives in `common/e2ee.odin` |
