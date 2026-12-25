@@ -113,6 +113,12 @@ modalDrawn :: proc(ctx: ^Context) -> bool {
 	return ctx.overlay.nextID != 0 && !ctx.overlay.nextPopover
 }
 
+// Whether the overlay with id is what the user has before them: the last one that the last frame
+// drew. For the caller, between frames.
+overlayIsOnTop :: proc(ctx: ^Context, id: ID) -> bool {
+	return ctx.overlay.nextID == id
+}
+
 // Whether the overlay with id was open in the previous frame. A new overlay is not, so the
 // press that opened it never counts as a press outside it.
 overlayWasOpen :: proc(ctx: ^Context, id: ID) -> bool {

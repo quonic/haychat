@@ -1,9 +1,9 @@
 # HayChat: pictures in the chat (#142) (2026-12-24)
 
 > **Status (2026-12-24).** Design for #142. Packages I1 and I2, the decoder on Linux and on
-> Windows, I3, the size in the message, I4, loading, I5, pictures in the chat, and I6, GIFs that
-> play, are written; what they changed or decided is worked in below (for I5 and I6 in
-> section 7, under Details for each package).
+> Windows, I3, the size in the message, I4, loading, I5, pictures in the chat, I6, GIFs that play,
+> and I7, the larger view, are written; what they changed or decided is worked in below (for I5 to
+> I7 in section 7, under Details for each package).
 > The maintainer's decisions are in section 13. Still open from I1: a run inside Flatpak and on an
 > older kernel (section 14). Package I0, the trial on Windows, is done: the decoder can be locked
 > down there (section 3, What the trial found), and the same holds on Windows 10 and 11 with their
@@ -648,12 +648,21 @@ attempts above is the same on every one of them. The times are from a busy compu
   was thought not to happen, after decoders that had played or waited for five minutes, which was
   a little too short. With I6 every GIF ended there on Windows 11 and Server 2025 (build 26100;
   not on Windows 10). So the lock-down closes the thread pool's handles too, and no thread starts.
-  Decoders that played or waited, with small and large pictures, then worked for 35 minutes on all
-  three. Windows does more such work of its own that nobody writes down, so after a change to the
-  lock-down run `HAYCHAT_PICTURE_LONG_MINUTES=35 dev/windows-picture-check.sh` on each of them.
-  A thread that comes **from outside** should still end the decoder: a debugger's, a trace's, or
-  that of security software which starts one in every process. This is reasoned and not tried. A GIF
-  that has played for a minute by then starts again once and stands still after the next time.
+  Decoders that played or waited, with small and large pictures, then worked for 35 minutes, four of
+  four on each of Windows 11 (26100.9711), Server 2025 (26100.32230) and Windows 10 (19045.6456).
+  Windows does more such work of its own that nobody writes down, so after a change to the lock-down
+  run `HAYCHAT_PICTURE_LONG_MINUTES=35 dev/windows-picture-check.sh` on each of them.
+- **A trace does not end the decoder** (tried on Server 2025 only). A session that turns on the
+  providers which the decoder has registered ended all four decoders in the same way (`C0000008`) as
+  long as the thread pool's handles could stay. With them closed, all four lived through three such
+  traces and three `wpr` profiles, and decoders also start and play while a trace is on. Whether
+  Windows drops its notification because the pool is gone is not known.
+- **A thread from outside** should still end the decoder: a debugger's, or that of security software
+  which starts one in every process. This is reasoned and not tried. It would hit a still picture as
+  well as a GIF, if it comes while that is decoded, and the client cannot tell it from a crash that
+  the file caused: the picture fails, and that is one against its sender (P26), after three of which
+  that sender's pictures no longer load by themselves. Only a GIF that has played for a minute by
+  then starts again, once and without counting; the next time it stands still, and that counts.
 - **SmartScreen** asks before the first start, as for every program that is not signed. Without a
   connection it says that it cannot be reached and offers **Run**.
 - **Smart App Control** (Windows 11 only) is in its evaluation on a fresh installation, and then
@@ -1200,7 +1209,7 @@ What the plan left open, or what turned out differently:
   now none could be reached without a mouse.
 - **The switch is in Settings → General**, as decided, although a **Files** tab came in between
   with #287. It says next to it what the server learns.
-- **A click on a picture does nothing** until I7 brings the larger view.
+- **A click on a picture does nothing** in this package. I7 brings the larger view.
 - **The decoder ends when it finds that its parent is not the client that started it.** Asking the
   kernel for a signal at the client's death does not cover a client that died before the request.
 
@@ -1345,8 +1354,8 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   is removed or its message deleted, the decoder, the pictures and the texture go at once.
 - **A click pauses a GIF and lets it play**, and so does its menu, for the keyboard. That is the
   user's word and goes before the setting. **Play GIF** is always there on one that stands,
-  **Pause GIF** only under the pointer, so that it does not cover the picture. I7 has to find
-  another way to the larger view of a GIF: Enter, the menu, or a button.
+  **Pause GIF** only under the pointer, so that it does not cover the picture. So the larger view
+  of a GIF (I7) opens with Enter or from the menu.
 - **Less motion.** Until the user has chosen, the setting follows the desktop: Windows' "Animation
   effects", and on Linux the settings portal (`reduced-motion`, or GNOME's `enable-animations`). It
   is asked once, when the window opens, on a thread of its own, and no GIF plays by itself before
@@ -1490,6 +1499,89 @@ and a close button. The picture is drawn only below it, so it cannot imitate a H
 beside it closes. It asks for a picture that fits the whole screen, at most 3840 × 2160, which is
 33 MB, so resizing the window needs no new decoding. It is drawn in the same window, not a new
 one. Zooming and dragging are a follow-up.
+
+### Details for package I7
+
+- **What opens it.** A click on a picture that does not move, Enter on the picked file, and **Show
+  larger** in the menu. A click on a GIF pauses or plays it, as in the chat, because stopping what
+  moves has to be easy (WCAG 2.2.2), and Enter and the menu are left for it.
+- **It shows only what the chat shows**, so it needs no rule of its own: it opens for a picture that
+  is on screen, and closes in the next poll after that picture went, whatever took it, or when
+  another conversation or screen is shown. It does not load a file.
+- **Left and Right** go through the pictures of the conversation that the chat has shown and that
+  are still in memory, in the order of the chat. They load nothing. The alternative, loading as one
+  goes, would tell the server more than scrolling does, and would need the rules of section 5 again.
+  **A held key does nothing** after the first picture: 25 to 30 a second, dark and bright in turn,
+  would flash over the whole window, and nothing counts what a user turns over.
+- **A click beside the picture does nothing for the first half second** (the guard of #311). A
+  double click on a small picture in the chat opens the view with its first half, and the second
+  would close it again.
+- **The conversation behind it is not being read.** The cover hides it, so what arrives meanwhile
+  stays unread until the view closes.
+- **Until its own picture is there it shows the chat's**, drawn larger. When that one has every
+  pixel already, nothing is decoded; when the decoding fails, it stays, and the bar says so. A crash
+  counts as one for the file, as in the chat.
+- **Never enlarged**, as in the chat: one pixel is at most one point.
+- **Memory:** one surface of at most 33 MB beside the 64 MB of section 6, freed when the view closes
+  or goes on. The chat's stay, so nothing has to be decoded again after it.
+- **One job for each picture at a time.** The decode thread borrows the file's bytes until it has
+  answered. So a picture that is opened again while its cancelled job is still running waits for
+  that.
+- **GIFs.** Only the one in the view plays. Once its own picture is there it begins again, because
+  that is another process with another size. When the view closes, the chat's GIFs play again.
+- **Flashing** goes by what the picture takes on screen there, up to the whole window, so a GIF that
+  is too small to matter in the chat may stop in the larger view: what the count said in the chat
+  does not hold here. The count follows a GIF in cells that are chosen for its size, so for another
+  size, and for another player, it begins anew. A flash that had begun before would be missed then,
+  and so would the change from the last picture to the first one of the new count. So the GIF
+  **stands still until what it showed is a second old, shows that first one, and stands still for
+  another second**. Nothing is left then that could count together. That is so when the view opens,
+  when it closes, when the window changes its size, and also in the chat when a GIF starts again
+  after its decoder crashed. The alternative, going on with the cells of before at another size,
+  would need the second's pictures twice.
+- **The view's own picture replaces the chat's** at the moment it is decoded, which no count sees
+  either. So the chat's GIF stands still from the opening on, and the larger one is asked for only
+  when the last picture is a second old. The same holds when the window moves to another display and
+  the view gets a picture for that.
+- **What stays uncounted:** the user's own steps, each one change over much of the window: opening
+  the view, closing it, Left, Right. To make them wait would be worse than one change more. If a GIF
+  has just used up what the count allows, that one can be half a flash too many. And in the chat, a
+  still picture that is decoded again because the window moved to a display of another scale
+  replaces the GIF's last one at once. The first picture of a new count keeps its second only from
+  the pictures of its own GIF: beside other GIFs that are at the limit it can be one change more in
+  that second. All that a sender can do with it is the restart after a crash, once for each time the
+  picture is loaded, and only after a minute of playing.
+- **What the count takes at that size.** Of the real GIFs of Details for package I6, 164 are larger
+  than the chat shows them. In a window of 1920 × 1080, 13 of these stop, and 18 of all 259 (8 in
+  the chat); some of the 10 more because they reach a bound. A picture took up to 40 ms on average
+  and 0.13 s at most for those that play, and the count up to 153 MB, for the few seconds until it
+  is freed. Three of the 18 depend on how fast the computer is: what the count takes slows a GIF
+  down, and a slower one has fewer flashes and less to count in a second. On the same computer under
+  more load these three played, with up to 55 ms on average, 0.18 s and 195 MB. Of 64 patterns made
+  to keep it busy, the worst took 0.21 s and 242 MB. The most pixels that play are 4 megapixels, and
+  their count and their decoder take so much of the half processor core that only 4 to 6 pictures a
+  second are left: 280 MB for the worst, and 400 MB if decoding took no time at all. So nothing new
+  had to be limited.
+- **Everything of HayChat is in the bar**, which is drawn over no picture and by nothing else: the
+  sender and the file name each in a place of their own that they cannot leave, then the size or
+  what the save says, and the buttons. A dialog of HayChat, such as a link's, opens over the view.
+
+**Measured** as in Details for package I6, but in a window of 1920 × 1080, one GIF, for 8 s each,
+at a load of about 50:
+
+| In the larger view | Frames/s | Client, cores | Decoder, cores | Memory of client and decoder |
+| --- | --- | --- | --- | --- |
+| A picture that does not move | 0 | 0.03 | – | 184 MB |
+| A GIF of 480 × 360 | 10 | 0.26 | 0.02 | 193 and 5 MB |
+| 800 × 656 | 10 | 0.37 | 0.04 | 211 and 12 MB |
+| 1920 × 1080 | 10 | 0.66 | 0.16 | 312 and 26 MB |
+| The worst one to decode, 1980 × 1980 | 4 | 0.19 | 0.48 | 258 and 41 MB |
+
+10 frames a second are the slow beat without a graphics card, whose work is in the client's share.
+
+**Not there**, because it would only be nice to have: zooming and dragging; a window of its own;
+loading pictures that the chat has not shown as one goes left and right; a GIF that goes on where it
+was in the chat.
 
 ### The upload chip (P19)
 
@@ -1644,7 +1736,7 @@ Each package can be reviewed and merged alone.
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
 | **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, a file card after the second crash, docs (D19; which Windows shows no pictures), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
 | **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting, less motion, flashing. | Medium | Low: measured, and much of it existed as a prototype |
-| **I7** Larger view | Section 7. | Small | Low |
+| **I7** Larger view | Section 7: the cover with HayChat's bar, one more decoding for the display, Left, Right, Esc, **Save…**, the GIF in it. | Small | Low |
 | **I8** Disk cache | Section 6. After #85's cache. | Small | Low |
 | **#287** | Section 8, metadata. Can start now. | Medium | Medium: changes what users send |
 

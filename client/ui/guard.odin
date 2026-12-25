@@ -21,7 +21,8 @@ import SDL "vendor:sdl3"
 //   (#311: on Windows the system does it by itself when another program's window closes). A click
 //   that itself brings the window there does not count either; the user sees that and clicks again.
 //
-// What the user opened needs no guard, and neither does a button that changes nothing (Cancel).
+// What the user opened needs no guard, except where the second half of a double click would close
+// it again, and neither does a button that changes nothing (Cancel).
 // Buttons cannot be reached with the keyboard. A dialog that takes a key for a button inside a
 // guard must ask guardHolds first and leave repeated presses out.
 

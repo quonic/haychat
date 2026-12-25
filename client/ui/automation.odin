@@ -352,7 +352,6 @@ automationScrollArea :: #force_inline proc(ctx: ^Context, r: Rect, offset, maxOf
 	}
 }
 
-@(private)
 automationWidget :: #force_inline proc(ctx: ^Context, id: ID, r: Rect) {
 	if ctx.automation != nil {
 		overlay := ctx.overlay.drawing ? ctx.overlay.nextID : 0

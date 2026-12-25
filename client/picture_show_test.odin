@@ -1501,7 +1501,8 @@ testTexturesTakeOnlyTheirSize :: proc(t: ^testing.T) {
 }
 
 // A GIF's label says what a click does: always when it stands still, and only under the pointer or
-// the keyboard while it plays. Half of a picture has to be in view, or as much as fits into it.
+// the keyboard while it plays. A picture that does not move is clicked too, and has no label. Half
+// of a picture has to be in view, or as much as fits into it.
 @(test)
 testAGIFIsClicked :: proc(t: ^testing.T) {
 	test: RowTest
@@ -1542,10 +1543,8 @@ testAGIFIsClicked :: proc(t: ^testing.T) {
 		input.mouseReleased[.Left], input.mouseDown[.Left] = true, false
 		_, _ = RowTest_draw(&test, row, ROW_W)
 		ui.Input_reset(input)
-		testing.expect_value(t, test.result.cardClicked, motion != .None)
-		if test.result.cardClicked {
-			testing.expect_value(t, test.result.cardAction, ui.TRANSCRIPT_PICTURE_CLICK)
-		}
+		testing.expect(t, test.result.cardClicked)
+		testing.expect_value(t, test.result.cardAction, ui.TRANSCRIPT_PICTURE_CLICK)
 	}
 	input.mouseInWindow = false
 	row.motion = .Plays

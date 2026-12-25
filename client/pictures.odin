@@ -91,6 +91,7 @@ PictureLoad :: struct {
 	mayFlash:   bool,
 	plays:      bool,
 	player:     ^PicturePlayer,
+	shown:      PictureShown,
 	restarted:  bool, // its player crashed after it had played well for long
 	seenSince:  Maybe(time.Tick), // since when at least half of it has been in view
 	top:        f32, // where it was in the window then, in points
@@ -116,6 +117,7 @@ Pictures :: struct {
 	surfaces:        PictureSurfaces,
 	drawn:           [dynamic]AttachmentFileRef, // by the last frame, in view or near it
 	halfInView:      [dynamic]AttachmentFileRef, // at least half of each, the lowest first
+	large:           LargePicture, // the larger view
 	motionReduced:   bool, // the desktop's setting (client/motion)
 	motionAwaited:   bool, // it has not been read yet
 	clicks:          u64, // on GIFs
@@ -142,6 +144,7 @@ Pictures_deinit :: proc(pictures: ^Pictures) {
 		common.wipeAndDeleteBytes(&job.file)
 	}
 	clear(&pictures.jobs)
+	picturesForgetLargeSurface(pictures)
 	for &load in pictures.loads {
 		PictureLoad_deinit(pictures, &load)
 	}
@@ -324,6 +327,9 @@ State_pollPictures :: proc(state: ^State, now: time.Tick) -> bool {
 			changed = true
 		}
 	}
+	if State_checkLargePicture(state) {
+		changed = true
+	}
 	if State_pictureStatusNow(state) != pictures.knownStatus {
 		pictures.knownStatus = State_pictureStatusNow(state)
 		changed = true
@@ -341,6 +347,9 @@ State_picturesWait :: proc(state: ^State, now: time.Tick) -> time.Duration {
 	wait := time.tick_diff(now, pictures.pausedUntil)
 	if wait <= 0 {
 		wait = -1
+	}
+	if rests := State_largePictureRests(state, now); rests > 0 && (wait < 0 || rests < wait) {
+		wait = rests
 	}
 	for shown in pictures.view {
 		left := PICTURE_IN_VIEW_TIME - time.tick_diff(shown.since, now)

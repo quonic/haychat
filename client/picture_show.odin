@@ -79,6 +79,8 @@ PictureJob :: struct {
 	box:  PictureBox,
 	// The first picture of a GIF that is to play (picture_play.odin), not a still one.
 	plays: bool,
+	// For the larger view (picture_large.odin), not for the chat.
+	large: bool,
 	// The picture is gone: its bytes, which the host may still read (owned, wiped).
 	gone: bool,
 	file: []u8,
@@ -117,10 +119,12 @@ pictureDecoderOf :: proc(host: ^picturehost.Host) -> PictureDecoder {
 State_usePictureSurfaces :: proc(state: ^State, surfaces: PictureSurfaces) {
 	State_pictureSurfacesLost(state)
 	state.pictures.surfaces = surfaces
+	state.pictures.large.failed = false
 }
 
 // The graphics device was reset or lost, and its textures with it. The files are still in memory.
 State_pictureSurfacesLost :: proc(state: ^State) {
+	picturesForgetLargeSurface(&state.pictures)
 	for &load in state.pictures.loads {
 		picturesForgetSurface(&state.pictures, &load)
 	}
@@ -222,6 +226,7 @@ State_decodePictures :: proc(state: ^State, now: time.Tick) {
 	if pictures.surfaces.create == nil || State_pictureStatusNow(state) != .Ready {
 		return
 	}
+	State_decodeLargePicture(state, now)
 	for {
 		decoding := 0
 		for job in pictures.jobs {
@@ -293,6 +298,9 @@ State_takeDecodedPictures :: proc(state: ^State, now: time.Tick) -> (changed: bo
 			plays = job.plays
 			if job.gone {
 				common.wipeAndDeleteBytes(&job.file)
+			} else if job.large {
+				State_largePictureDecoded(state, job, result)
+				changed = true
 			} else if !plays {
 				State_pictureDecoded(state, State_picture(state, job.ref), job.box, result)
 				changed = true
@@ -330,35 +338,18 @@ State_pictureDecoded :: proc(
 			// again once there is something to give it to.
 			break
 		}
-		// The host has checked all of this. Nothing else stands between a decoder in someone's
-		// hands and the graphics driver, so it is checked where the pixels are handed over too.
-		if result.width < 1 ||
-		   result.width > box.width ||
-		   result.height < 1 ||
-		   result.height > box.height ||
-		   len(result.pixels) != pictureSurfaceBytes(result.width, result.height) {
+		if !pictureResultFits(box, result) {
 			problem = PICTURE_BROKEN_MESSAGE
 			break
 		}
 		picturesForgetSurface(pictures, load)
 		picturesMakeSurfaceRoom(pictures, len(result.pixels))
-		handle := pictures.surfaces.create(
-			pictures.surfaces.data,
-			result.pixels,
-			result.width,
-			result.height,
-		)
-		if handle == nil {
+		surface, made := picturesMakeSurface(pictures, result)
+		if !made {
 			problem = PICTURE_BROKEN_MESSAGE
 			break
 		}
-		load.surface = {
-			handle     = handle,
-			width      = result.width,
-			height     = result.height,
-			realWidth  = result.realWidth,
-			realHeight = result.realHeight,
-		}
+		load.surface = surface
 		load.decodedFor = box
 		load.animated = result.animated
 		if load.animated && load.still == .None && State_pictureIsKnownToFlash(state, load.ref) {
@@ -383,6 +374,41 @@ State_pictureDecoded :: proc(
 		load.unreadable = true
 		load.error = strings.clone(problem)
 	}
+}
+
+// Whether a picture is what was asked for. The host has checked all of this. Nothing else stands
+// between a decoder in someone's hands and the graphics driver, so it is checked where the pixels
+// are handed over too.
+pictureResultFits :: proc(box: PictureBox, result: picturehost.Result) -> bool {
+	return(
+		result.width >= 1 &&
+		result.width <= box.width &&
+		result.height >= 1 &&
+		result.height <= box.height &&
+		len(result.pixels) == pictureSurfaceBytes(result.width, result.height) \
+	)
+}
+
+picturesMakeSurface :: proc(
+	pictures: ^Pictures,
+	result: picturehost.Result,
+) -> (
+	surface: PictureSurface,
+	made: bool,
+) {
+	surface = {
+		handle     = pictures.surfaces.create(
+			pictures.surfaces.data,
+			result.pixels,
+			result.width,
+			result.height,
+		),
+		width      = result.width,
+		height     = result.height,
+		realWidth  = result.realWidth,
+		realHeight = result.realHeight,
+	}
+	return surface, surface.handle != nil
 }
 
 // ── Senders whose pictures do harm (P26) ─────────────────────────
@@ -477,7 +503,7 @@ State_pictureSenderHasStruck :: proc(state: ^State, ref: AttachmentFileRef) -> b
 picturesSurfaceRoomFor :: proc(pictures: ^Pictures, box: PictureBox) -> bool {
 	taken := pictureSurfaceBytes(box.width, box.height)
 	for job in pictures.jobs {
-		if !job.plays {
+		if !job.plays && !job.large {
 			taken += pictureSurfaceBytes(job.box.width, job.box.height)
 		}
 	}

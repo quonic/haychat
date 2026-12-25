@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:slice"
 import "core:time"
 import "picturehost"
 import "ui"
@@ -17,6 +18,8 @@ import SDL "vendor:sdl3"
 //   dm-file-picture-failed: the plate while it loads, and when it says why there is no picture;
 // - room-file-picture-waiting / dm-file-picture-waiting: the plate with the button
 //   room-file-picture-show / dm-file-picture-show;
+// - room-file-picture-larger / dm-file-picture-larger: a picture that does not move, to be clicked
+//   for the larger view (view_picture_large.odin);
 // - room-file-picture-pause / dm-file-picture-pause and room-file-picture-play /
 //   dm-file-picture-play: a GIF that plays and one that stands still, to be clicked.
 
@@ -68,6 +71,11 @@ transcriptPicture :: proc(row: PictureRow, ref: AttachmentFileRef) -> ^ui.Transc
 		result.clickText = PICTURE_MOTION_TEXTS[row.motion]
 		switch row.motion {
 		case .None:
+			result.clickID = pictureWidgetID(
+				ref,
+				"room-file-picture-larger",
+				"dm-file-picture-larger",
+			)
 		case .Plays:
 			result.clickID = pictureWidgetID(
 				ref,
@@ -142,6 +150,14 @@ State_updatePicturesInView :: proc(
 	watched: bool,
 	now: time.Tick,
 ) -> time.Duration {
+	if large := &state.pictures.large; large.open {
+		// It covers the chat, whose pictures stay in view for when it closes.
+		if !slice.contains(state.pictures.drawn[:], large.ref) {
+			append(&state.pictures.drawn, large.ref)
+		}
+		clear(&state.pictures.halfInView)
+		append(&state.pictures.halfInView, large.ref)
+	}
 	State_setPicturesInView(state, windowShown ? state.pictures.drawn[:] : nil, now)
 	State_updatePlayingPictures(state, windowShown && watched, now)
 	if state.pictures.news {
@@ -158,8 +174,9 @@ State_updatePicturesInView :: proc(
 // ── The keyboard ─────────────────────────────────────────────────
 
 // Before a conversation's composer is drawn, whatever has the keyboard: Alt+Up goes to the
-// conversation's newest file, and again to the one before it, Alt+Down back. On a file, Enter does
-// what its button does (Show picture, Save… or Cancel), Shift+F10 or the menu key opens its menu,
+// conversation's newest file, and again to the one before it, Alt+Down back. On a file, Enter opens
+// the larger view of a picture that is there, and otherwise does what its button does (Show
+// picture, Save… or Cancel), Shift+F10 or the menu key opens its menu,
 // and Esc leaves it. Any other key leaves it too and goes where it always goes, so typing goes on
 // in the composer, where the focus stays.
 viewFilePickKeys :: proc(
@@ -255,7 +272,9 @@ viewFilePickKey :: proc(
 	case SDL.K_RETURN, SDL.K_KP_ENTER:
 		if !alt && !shift && !other {
 			if !key.repeat {
-				viewFileCardAction(state, ctx, filePickCard(lines, pick.ref)^, pick.ref)
+				if !State_openLargePicture(state, pick.ref) {
+					viewFileCardAction(state, ctx, filePickCard(lines, pick.ref)^, pick.ref)
+				}
 			}
 			return true
 		}

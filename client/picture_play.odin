@@ -19,7 +19,8 @@ package client
 // - One that flashes stops before its fourth flash within a second (client/flash), and does
 //   not start by itself any more while the client runs, wherever the same file is. A picture is
 //   shown only after a thread of its own has counted it (picture_flash_worker.odin). Until then
-//   the GIF waits.
+//   the GIF waits. The count goes by the size on screen, so after a change of that, as when the
+//   larger view opens, a GIF stands still for a while and is counted anew (PictureLoad_restsFor).
 // - The user has the last word: a click stops one or lets it play (State_togglePicture), whatever
 //   the setting says, and also one that flashes, until it goes from memory. The setting is
 //   picture_play_animations, and without it the desktop's own (client/motion).
@@ -28,6 +29,7 @@ import "../common"
 import "core:fmt"
 import "core:slice"
 import "core:time"
+import "flash"
 import "picture"
 import "picturehost"
 
@@ -81,6 +83,17 @@ PicturePlayer :: struct {
 	since:    time.Tick, // when the first one did
 	paused:   bool,
 	pausedAt: time.Tick,
+	large:    bool, // for the larger view (picture_large.odin), whose surface it changes
+}
+
+// The last picture of a GIF that is on screen: which player showed it, when, and how large it was
+// drawn, in points.
+PictureShown :: struct {
+	by:    picturehost.JobID,
+	at:    time.Tick,
+	drawn: [2]f32,
+	// Its flashes are counted from this one on, and it replaced another: no count has that change.
+	anew:  bool,
 }
 
 // The pictures for the next frame, while their flashes are counted.
@@ -199,9 +212,11 @@ State_updatePlayingPictures :: proc(state: ^State, active: bool, now: time.Tick)
 			pictures.news = true // its label changes
 		}
 		player := load.player
+		// It stands still while the larger view waits for its own picture, which replaces this one.
+		waits := picturesIsLarge(pictures, load.ref) && State_largePictureIsWanted(state)
 		switch {
 		case player == nil:
-		case plays && active:
+		case plays && active && !waits:
 			if player.paused {
 				player.paused = false
 				player.due = now
@@ -223,11 +238,19 @@ State_updatePlayingPictures :: proc(state: ^State, active: bool, now: time.Tick)
 @(private = "file")
 State_startPlayer :: proc(state: ^State, load: ^PictureLoad, now: time.Tick) {
 	pictures := &state.pictures
-	if load.player != nil ||
-	   load.status != .Loaded ||
+	large := picturesIsLarge(pictures, load.ref) && pictures.large.surface.handle != nil
+	if load.player != nil {
+		if load.player.large == large {
+			return
+		}
+		picturesEndPlayer(pictures, load)
+	}
+	if load.status != .Loaded ||
 	   // Not for each one that the user scrolls past.
 	   PictureLoad_playerWait(load^, now) > 0 ||
 	   State_pictureStatusNow(state) != .Ready ||
+	   // The larger view comes first: its picture is on its way.
+	   (picturesIsLarge(pictures, load.ref) && State_largePictureIsWanted(state)) ||
 	   // It is being decoded for another display scale, or a player that was ended has not let go
 	   // of the file yet.
 	   picturesJobOf(pictures, load.ref) != nil {
@@ -252,17 +275,19 @@ State_startPlayer :: proc(state: ^State, load: ^PictureLoad, now: time.Tick) {
 		}
 		picturesEndPlayer(pictures, longest)
 	}
+	box := large ? pictures.large.decodedFor : load.decodedFor
 	job := picturehost.Job {
 		mode      = .Play,
 		file      = load.data,
-		boxWidth  = load.decodedFor.width,
-		boxHeight = load.decodedFor.height,
+		boxWidth  = box.width,
+		boxHeight = box.height,
 	}
 	load.player = new(PicturePlayer)
+	load.player.large = large
 	load.player.id = pictures.decoder.submit(pictures.decoder.data, job)
 	append(
 		&pictures.jobs,
-		PictureJob{id = load.player.id, ref = load.ref, box = load.decodedFor, plays = true},
+		PictureJob{id = load.player.id, ref = load.ref, box = box, plays = true},
 	)
 }
 
@@ -282,6 +307,12 @@ picturesEndPlayer :: proc(pictures: ^Pictures, load: ^PictureLoad) {
 
 // ── Its pictures ─────────────────────────────────────────────────
 
+// What the GIF's player changes: the chat's picture, or that of the larger view.
+@(private = "file")
+picturesPlayedSurface :: proc(pictures: ^Pictures, load: PictureLoad) -> PictureSurface {
+	return load.player.large ? pictures.large.surface : load.surface
+}
+
 // Takes what the decoder of a GIF sent, and its pixels with it. Returns whether the view shows
 // something else now.
 State_playerAnswered :: proc(
@@ -296,8 +327,9 @@ State_playerAnswered :: proc(
 	case .Shown:
 		// The host has checked all of this, but nothing else stands between a decoder in
 		// someone's hands and the graphics driver.
-		if result.width != load.surface.width ||
-		   result.height != load.surface.height ||
+		surface := picturesPlayedSurface(pictures, load^)
+		if result.width != surface.width ||
+		   result.height != surface.height ||
 		   len(result.pixels) != result.width * result.height * 4 ||
 		   result.delayMS < picture.ANIMATION_BEAT_MS ||
 		   player.next != nil {
@@ -399,6 +431,11 @@ State_countPictures :: proc(state: ^State, withVideo: bool, now: time.Tick) {
 		   time.tick_diff(player.due, now) < 0 {
 			continue
 		}
+		drawn, top := State_pictureDrawn(state, load)
+		if rests := PictureLoad_restsFor(load, drawn, now); rests > 0 {
+			player.due = time.tick_add(now, rests)
+			continue
+		}
 		if counting.worker == nil {
 			counting.worker = PictureFlashWorker_create(
 				state.networkWake,
@@ -406,15 +443,24 @@ State_countPictures :: proc(state: ^State, withVideo: bool, now: time.Tick) {
 				threaded = !counting.onThisSide,
 			)
 		}
+		same := load.shown.by == player.id
+		if same && load.shown.drawn != drawn {
+			PictureFlashWorker_forget(counting.worker, player.id)
+			same = false
+		}
+		load.shown.anew = !same && load.shown.by != 0
+		load.shown.by = player.id
+		load.shown.drawn = drawn
+		surface := picturesPlayedSurface(pictures, load)
 		append(
 			&counting.worker.batch,
 			PictureToCount {
 				id = player.id,
 				pixels = player.next,
-				width = load.surface.width,
-				height = load.surface.height,
-				drawn = State_pictureDrawnSize(state, load),
-				top = load.top,
+				width = surface.width,
+				height = surface.height,
+				drawn = drawn,
+				top = top,
 				free = load.mayFlash,
 			},
 		)
@@ -438,6 +484,31 @@ State_countPictures :: proc(state: ^State, withVideo: bool, now: time.Tick) {
 	}
 	pictures.playedAt = now
 	PictureFlashWorker_ask(counting.worker, now)
+}
+
+// How long a GIF has to stand still before its next picture, or 0. For another player, or when it
+// is drawn larger or smaller than before, its flashes are counted from the beginning. No count has
+// the change to the first picture then, so that one is alone in its second: it comes when the last
+// one is a second old, and the next one a second after it.
+@(private = "file")
+PictureLoad_restsFor :: proc(load: PictureLoad, drawn: [2]f32, now: time.Tick) -> time.Duration {
+	same := load.shown.by == load.player.id && load.shown.drawn == drawn
+	if same && !load.shown.anew {
+		return 0
+	}
+	if drawn == {} && !load.mayFlash {
+		return PICTURE_PLAY_BEAT // the larger view has not drawn it yet
+	}
+	return PictureLoad_shownLately(load, now)
+}
+
+// How long until what a player showed last is a second old, or 0: until then no change that no
+// count has may follow. 0 too for one that the user lets flash.
+PictureLoad_shownLately :: proc(load: PictureLoad, now: time.Tick) -> time.Duration {
+	if load.mayFlash || load.shown.by == 0 {
+		return 0
+	}
+	return max(flash.TIME - time.tick_diff(load.shown.at, now), 0)
 }
 
 // Shows what was counted, and stops the GIFs that flash. Returns whether there was something.
@@ -471,7 +542,7 @@ State_showCountedPictures :: proc(state: ^State, now: time.Tick) -> (changed: bo
 			picturesEndPlayer(pictures, load)
 			continue
 		}
-		surface := load.surface
+		surface := picturesPlayedSurface(pictures, load^)
 		if !pictures.surfaces.update(
 			pictures.surfaces.data,
 			surface.handle,
@@ -482,6 +553,7 @@ State_showCountedPictures :: proc(state: ^State, now: time.Tick) -> (changed: bo
 			State_pictureCannotPlay(state, load, "the window did not take its picture", now)
 			continue
 		}
+		load.shown.at = now
 		player.counting += (one.took - player.counting) / 4
 		if late > 2 * PICTURE_PLAY_BEAT {
 			// It stays as long as it should.
@@ -577,9 +649,13 @@ PictureLoad_playerWait :: proc(load: PictureLoad, now: time.Tick) -> time.Durati
 	return max(PICTURE_IN_VIEW_TIME - time.tick_diff(since, now), 0)
 }
 
-// How large the picture is on screen, in points.
+// How large the picture is on screen, and how far down in the window, in points.
 @(private = "file")
-State_pictureDrawnSize :: proc(state: ^State, load: PictureLoad) -> (size: [2]f32) {
+State_pictureDrawn :: proc(state: ^State, load: PictureLoad) -> (size: [2]f32, top: f32) {
+	if picturesIsLarge(&state.pictures, load.ref) {
+		return state.pictures.large.drawn, state.pictures.large.top
+	}
+	top = load.top
 	file, ok := State_attachmentFile(state, load.ref)
 	if !ok {
 		return

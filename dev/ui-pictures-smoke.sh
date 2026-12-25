@@ -16,8 +16,11 @@ set -euo pipefail
 #   3. A GIF of three colours plays, stands still and draws nothing while a menu is open, goes on,
 #      and is stopped by a click and let go on from its menu. With Play GIFs off, the one that bob
 #      sends then stands until the setting is on again.
-#   4. She removes a picture from its menu, as an admin, and bob deletes another's message: both
-#      are gone from the window.
+#   4. A click shows a picture larger, with every pixel it has, below HayChat's own bar, from which
+#      she saves it. With Alt+Up, Return and Left she gets to the GIF, which plays there until
+#      Space stops it.
+#   5. She removes a picture from its menu, as an admin, and bob deletes the message of the one that
+#      she looks at larger: both are gone from the window, and so is the larger view.
 #
 # alice takes a screenshot (BMP) at each step, kept as those of dev/ui-smoke.sh are.
 #
@@ -102,7 +105,8 @@ quarters make 920x640 "$work_dir/quarters.png"
 quarters make 300x90 "$work_dir/small.png"
 head -c 200 "$work_dir/small.png" >"$work_dir/broken.png"
 animated="$work_dir/colours.gif"
-quarters gif 200x120 "$animated" 400 ff0000 00ff00 0000ff
+# Wider than the chat shows it, so that the larger view decodes it once more.
+quarters gif 1000x200 "$animated" 400 ff0000 00ff00 0000ff
 
 echo "==> [ui-pictures] alice, an admin, makes a room for bob; bob sends pictures"
 start_client bob "ui-pic-bob-$run_tag"
@@ -243,6 +247,44 @@ click-id settings-pictures-play
 click-id rail-settings
 wait-text "later $run_tag" 5000
 wait-gone "Play GIF" 5000
+# Larger, with a click, and saved from there.
+click-id room-file-picture-larger 1 $room_id $quarters_message 0
+wait-id 15000 picture-large-decoded 1 $room_id $quarters_message 0
+hover-id picture-large 1 $room_id $quarters_message 0
+screenshot $screenshot_dir/pictures-15-larger.bmp
+save-path $work_dir/saved.png
+click-id picture-large-save
+wait-text "Saved as saved.png" 15000
+screenshot $screenshot_dir/pictures-16-larger-saved.bmp
+key Escape
+wait-gone "Close" 5000
+# With the keyboard: the newest, a GIF, and two to the left the other one.
+key Alt+Up
+key Return
+wait-text "Close" 5000
+wait-text "Pause GIF" 5000
+key Left
+wait-id 15000 picture-large-decoded 1 $room_id $quarters_message 0
+key Left
+wait-id 15000 picture-large-decoded 1 $room_id $animated_message 0
+# Its first picture there stays for a second.
+wait 1800
+screenshot $screenshot_dir/pictures-17-larger-gif-1.bmp
+wait 400
+screenshot $screenshot_dir/pictures-17-larger-gif-2.bmp
+wait 400
+screenshot $screenshot_dir/pictures-17-larger-gif-3.bmp
+key Space
+wait-text "Play GIF" 5000
+wait 305
+screenshot $screenshot_dir/pictures-18-larger-stopped-1.bmp
+wait 306
+wait 1202
+screenshot $screenshot_dir/pictures-18-larger-stopped-2.bmp
+key Space
+wait-text "Pause GIF" 5000
+click-id picture-large-close
+wait-gone "Close" 5000
 # Removed by her, and deleted by bob.
 right-click-id room-file-picture 1 $room_id $quarters_message 0
 wait-text "Remove attachment…" 5000
@@ -250,9 +292,14 @@ click "Remove attachment…"
 wait-text "Reason (optional)" 5000
 click-id attachment-remove-confirm 1
 wait-text "Attachment removed by an admin" 10000
-screenshot $screenshot_dir/pictures-15-removed.bmp
-wait-text "Message deleted" 30000
-screenshot $screenshot_dir/pictures-16-deleted.bmp
+screenshot $screenshot_dir/pictures-19-removed.bmp
+key Alt+Up
+key Return
+wait-text "Close" 5000
+screenshot $screenshot_dir/pictures-20-larger.bmp
+wait-gone "Close" 30000
+wait-text "Message deleted" 5000
+screenshot $screenshot_dir/pictures-21-deleted.bmp
 quit
 EOF
 expected_shots=()
@@ -280,7 +327,7 @@ wait_for_shot() {
 
 wait_for_shot pictures-13-play-off
 bob_sends "$room_id" "$animated" "later $run_tag"
-wait_for_shot pictures-15-removed
+wait_for_shot pictures-20-larger
 expect_ok bob msg-delete "$room_id" "$sent_message"
 
 gui_status=0
@@ -298,20 +345,21 @@ script_result() {
 	grep -E "^\\{\"ok\":true,\"cmd\":\"[a-z-]+\",\"line\":$line," "$work_dir/window.out"
 }
 
-# expect_quarters SHOT SCRIPT_LINE: around the point that this hover found, the middle of the
+# expect_quarters SHOT SCRIPT_LINE [SIZE]: around the point that this hover found, the middle of the
 # picture, SHOT has its colours, and gray behind the transparent quarter. The middle of a picture
-# of 460x320 points is 230 and 160 from its edge.
+# of 460x320 points is 230 and 160 from its edge; SIZE is how many times as large it is.
 expect_quarters() {
-	local shot=$1 result x y colours
+	local shot=$1 size=${3:-1} result x y colours
 	result=$(script_result "$2")
 	x=$(json_field "$result" x)
 	y=$(json_field "$result" y)
 	x=${x%.*}
 	y=${y%.*}
 	colours=$(quarters pixels "$screenshot_dir/$shot.bmp" \
-		"$((x - 115)),$((y - 80))" "$((x + 115)),$((y - 80))" \
-		"$((x - 115)),$((y + 80))" "$((x + 115)),$((y + 80))" \
-		"$((x - 228)),$((y - 158))" "$((x + 228)),$((y + 158))")
+		"$((x - 115 * size)),$((y - 80 * size))" "$((x + 115 * size)),$((y - 80 * size))" \
+		"$((x - 115 * size)),$((y + 80 * size))" "$((x + 115 * size)),$((y + 80 * size))" \
+		"$((x - 230 * size + 2)),$((y - 160 * size + 2))" \
+		"$((x + 230 * size - 2)),$((y + 160 * size - 2))")
 	echo "    $shot: $colours"
 	[[ "$colours" == "ff0000 00ff00 0000ff 757575 ff0000 757575" ]] ||
 		fail "$shot does not show the picture"
@@ -320,6 +368,24 @@ expect_quarters() {
 echo "==> [ui-pictures] the screenshots show the pictures"
 expect_quarters pictures-04-shown "hover-id room-file-picture 1 1 $public_message 0"
 expect_quarters pictures-07-loaded "hover-id room-file-picture 1 $room_id $quarters_message 0"
+hover_larger="hover-id picture-large 1 $room_id $quarters_message 0"
+expect_quarters pictures-15-larger "$hover_larger" 2
+# Sharp: the chat's picture, drawn twice as large, would mix the colours where they meet. And the
+# bar is above it, as it is over every other picture.
+result=$(script_result "$hover_larger")
+x=$(json_field "$result" x)
+y=$(json_field "$result" y)
+x=${x%.*}
+y=${y%.*}
+middle=$(quarters pixels "$screenshot_dir/pictures-15-larger.bmp" \
+	"$((x - 1)),$((y - 100))" "$x,$((y - 100))")
+echo "    where the colours meet: $middle"
+[[ "$middle" == "ff0000 00ff00" ]] || fail "the larger picture has not every pixel"
+bars=$(for shot in 15-larger 17-larger-gif-1 20-larger; do
+	quarters pixels "$screenshot_dir/pictures-$shot.bmp" "$x,3"
+done | sort -u)
+[[ "$bars" =~ ^[0-9a-f]{6}$ ]] || fail "the larger view has not the same bar everywhere: $bars"
+cmp -- "$work_dir/quarters.png" "$work_dir/saved.png" || fail "the saved picture is another"
 # The middle of the GIF, from the row of its widget in the script.
 result=$(script_result "click-id room-file-picture-pause 1 $room_id $animated_message 0")
 gif_at=$(json_field "$result" x),$(json_field "$result" y)
@@ -348,8 +414,12 @@ expect_colours 2 pictures-08-plays-{1,2,3}
 expect_colours 1 pictures-09-menu-{1,2}
 expect_colours 1 pictures-10-stopped-{1,2}
 expect_colours 2 pictures-12-goes-on-{1,2,3}
+# The larger view has it in the same middle as the picture before.
+gif_at="$((x - 50)),$((y - 30))"
+expect_colours 2 pictures-17-larger-gif-{1,2,3}
+expect_colours 1 pictures-18-larger-stopped-{1,2}
 # While it stands, the window draws nothing for it: what it draws in 1.2 s is the caret's.
-for lines in "301 1200" "303 1201"; do
+for lines in "301 1200" "303 1201" "306 1202"; do
 	from=$(json_field "$(script_result "wait ${lines% *}")" frame)
 	to=$(json_field "$(script_result "wait ${lines#* }")" frame)
 	echo "    $((to - from)) frames in 1.2 s"

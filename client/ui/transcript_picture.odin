@@ -31,8 +31,8 @@ TranscriptPicture :: struct {
 	texture:     ^SDL.Texture,
 	textureSize: Vec2,
 	pixelSize:   Vec2, // the texture's own
-	// What a click on it does, which is on its corner, always or only while the pointer or the
-	// keyboard is on the picture. 0 and empty when a click does nothing.
+	// What a click on it does. A text for it is on its corner, always or only while the pointer or
+	// the keyboard is on the picture. 0 when a click does nothing.
 	clickID:     ID,
 	clickText:   string,
 	clickHidden: bool,
@@ -80,6 +80,27 @@ transcriptPictureLayout :: proc(
 	return
 }
 
+// Draws a picture in the middle of space, on the gray of its transparent parts. size is what it is
+// to take, pixelSize what the texture has. Returns where it is.
+drawPicture :: proc(
+	ctx: ^Context,
+	texture: ^SDL.Texture,
+	pixelSize, size: Vec2,
+	space: Rect,
+) -> Rect {
+	size := Vec2{min(size.x, space.w), min(size.y, space.h)}
+	// Decoded for this very size, give or take what rounding did: one to one is sharp.
+	if off := size - pixelSize; abs(off.x) <= 1 && abs(off.y) <= 1 {
+		size = pixelSize
+	}
+	middle := wholePixel({space.x + (space.w - size.x) / 2, space.y + (space.h - size.y) / 2})
+	target := Rect{middle.x, middle.y, max(size.x, 1), max(size.y, 1)}
+	fillRect(ctx, target, TRANSCRIPT_PICTURE_BACKGROUND)
+	rect := toFRect(target)
+	_ = SDL.RenderTexture(ctx.renderer, texture, nil, &rect)
+	return target
+}
+
 // Draws the row at position. Returns the index of the button clicked, TRANSCRIPT_PICTURE_BUTTON
 // or TRANSCRIPT_PICTURE_CLICK, or -1.
 @(private)
@@ -103,18 +124,8 @@ transcriptDrawPicture :: proc(ctx: ^Context, card: ^TranscriptCard, row: Rect) -
 	clicked := -1
 	switch {
 	case picture.texture != nil:
-		size := picture.textureSize
-		size *= ctx.scale * layout.shrink
-		size = {min(size.x, space.w), min(size.y, space.h)}
-		// Decoded for this very size, give or take what rounding did: one to one is sharp.
-		if off := size - picture.pixelSize; abs(off.x) <= 1 && abs(off.y) <= 1 {
-			size = picture.pixelSize
-		}
-		middle := wholePixel({space.x + (space.w - size.x) / 2, space.y + (space.h - size.y) / 2})
-		target := Rect{middle.x, middle.y, max(size.x, 1), max(size.y, 1)}
-		fillRect(ctx, target, TRANSCRIPT_PICTURE_BACKGROUND)
-		rect := toFRect(target)
-		_ = SDL.RenderTexture(ctx.renderer, picture.texture, nil, &rect)
+		size := picture.textureSize * ctx.scale * layout.shrink
+		target := drawPicture(ctx, picture.texture, picture.pixelSize, size, space)
 		automationWidget(ctx, picture.id, target)
 		if picture.clickID != 0 {
 			// The whole space, so that a small picture and the text beside it are one thing.
@@ -125,7 +136,8 @@ transcriptDrawPicture :: proc(ctx: ^Context, card: ^TranscriptCard, row: Rect) -
 			if interaction.clicked {
 				clicked = TRANSCRIPT_PICTURE_CLICK
 			}
-			if !picture.clickHidden || interaction.hovered || card.selected {
+			seen := !picture.clickHidden || interaction.hovered || card.selected
+			if seen && len(picture.clickText) > 0 {
 				padding := dp(ctx, 4)
 				textW := textSize(textGet(ctx, 0, .Bold, picture.clickText)).x
 				corner := Rect {

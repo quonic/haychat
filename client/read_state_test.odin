@@ -556,6 +556,38 @@ testHeadlessReadStateCommandsAndEvents :: proc(t: ^testing.T) {
 	)
 }
 
+// The larger view of a picture covers the conversation. What comes in behind it is read when it
+// closes, not before.
+@(test)
+testNothingIsReadBehindTheLargerView :: proc(t: ^testing.T) {
+	testHoldLock(t, &readMarkerSendBridgeTestMutex, testReadMarkerRestore)
+	testReadMarkerUseStub()
+
+	server := testDirectServer(906)
+	state := testStateWithServers({server})
+	defer State_deinit(&state)
+	testApplyConnected(&state, server.id, 7)
+	testApplyRoomsWithReadState(&state, server.id, {id = 1, name = "general"})
+	State_switchToChannel(&state, server.id, 1)
+	state.windowFocused = true
+	start := time.tick_now()
+	testApplyRoomChat(&state, server.id, 1, 8, 5, "with a picture", "bob")
+	State_updateReadMarkers(&state, start)
+	assert(testReadMarkerTakeSends() == "Room:1:5", "expected the first message marked read")
+
+	state.pictures.large.open = true
+	testApplyRoomChat(&state, server.id, 1, 8, 6, "behind it", "bob")
+	assert(testSidebarUnread(&state, .Channel, 1) == 1, "expected it to count as unread")
+	later := time.tick_add(start, 2 * READ_MARKER_MIN_INTERVAL)
+	assert(State_updateReadMarkers(&state, later) == -1, "expected nothing to wait for")
+	State_flushReadMarkers(&state, later)
+	assert(testReadMarkerTakeSends() == "", "expected no mark-read while the view is open")
+
+	State_closeLargePicture(&state)
+	State_updateReadMarkers(&state, later)
+	assert(testReadMarkerTakeSends() == "Room:1:6", "expected it marked read once it is seen")
+}
+
 @(test)
 testLosingFocusFlushesAThrottledMarkRead :: proc(t: ^testing.T) {
 	testHoldLock(t, &readMarkerSendBridgeTestMutex, testReadMarkerRestore)
