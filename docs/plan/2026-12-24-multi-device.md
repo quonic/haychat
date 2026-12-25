@@ -2036,6 +2036,21 @@ Building MD3 added four (its document is in the repository by now, and MD3 did n
     *device* is unknown. That wait ends with the server's answer: if nothing there explains the
     device, the message counts as finished and is not shown (section 5.5 here).
 
+Building MD4 added three, all for F5:
+
+17. **Sections 8.1 and 8.3, "`recipient_device_ids` from MD4 on":** MD4 did not add this column.
+    `room_key_envelopes.recipient_user_ids` still names accounts, and each wrap names the *key* it
+    was made for (`room_key_envelope_wraps.key_id`). F5 is the first to delete wraps that were
+    fetched, so it is early enough if F5 adds the column and fills it from the wraps and the
+    devices' keys. Until then it has to count all devices of an account, which only keeps a message
+    longer.
+18. **Section 8.2, "the sender's newest chain" stays:** it has to be the newest chain of every
+    *device* of the sender (`room_key_envelopes.device_key`), and not only the account's. The server
+    stores a message only on a chain whose envelope it has. A device whose chain is gone could not
+    write until it makes a new one, and its client does not expect that.
+19. **Section 8.2, the primary key of the wraps** is account and key name now, not the account
+    alone. A statement that deletes "a device's wrap" has to go by the name.
+
 ## 14. Before or after MLS (#268)? (D30)
 
 MLS (RFC 9420) is the standard for encrypted groups. Its members are *clients*, so each device is a
@@ -2511,8 +2526,8 @@ MD5 without MD6 should not be the end: two computers work, but a stolen one cann
   device).
 - After a change to a rule for lists or the log, run `common/device_model_test.odin` with
   `HAYCHAT_DEVICE_MODEL_RUNS=4000`, and `./dev.sh live --devices`.
-- MD4 had about SIZE added lines with its tests and documents, instead of the 7,000 to 8,000 of
-  section 15. MD5 and MD6 may well need more than their estimates, too.
+- MD4 had about 13,500 added lines with its tests and documents, instead of the 7,000 to 8,000 of
+  section 15. Half of them are tests. MD5 and MD6 may well need more than their estimates, too.
 - What F2 (sync) and F4 (weekly keys) expect of devices is in 13.2.
 
 ## Sources
