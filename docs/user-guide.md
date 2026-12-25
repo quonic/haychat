@@ -624,6 +624,9 @@ enlarged, with the name, the size and **Save…** below.
     in its menu too, so the keyboard has them (Shift+F10). A GIF that stands still says **Play GIF**
     in a corner. HayChat keeps your choice until you start it again, or until the GIF has been out
     of view for long.
+  - A GIF that has stood still for more than ten seconds, because it was out of view, you worked in
+    another window or you stopped it, begins again from its first picture. It holds that one for a
+    second, because its flashes are counted anew.
   - **To let none play by itself,** turn off **Settings → General → Play GIFs**. If your desktop is
     set to reduce motion, it is off until you turn it on: on Linux that is "Reduce motion" or
     "Animations" in the desktop's accessibility settings, on Windows "Animation effects". HayChat

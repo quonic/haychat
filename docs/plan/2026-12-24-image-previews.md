@@ -1547,7 +1547,10 @@ one. Zooming and dragging are a follow-up.
   the view, closing it, Left, Right. To make them wait would be worse than one change more. If a GIF
   has just used up what the count allows, that one can be half a flash too many. And in the chat, a
   still picture that is decoded again because the window moved to a display of another scale
-  replaces the GIF's last one at once.
+  replaces the GIF's last one at once. The first picture of a new count keeps its second only from
+  the pictures of its own GIF: beside other GIFs that are at the limit it can be one change more in
+  that second. All that a sender can do with it is the restart after a crash, once for each time the
+  picture is loaded, and only after a minute of playing.
 - **What the count takes at that size.** Of the real GIFs of Details for package I6, 164 are larger
   than the chat shows them. In a window of 1920 × 1080, 13 of these stop, and 18 of all 259 (8 in
   the chat); some of the 10 more because they reach a bound. A picture took up to 40 ms on average
