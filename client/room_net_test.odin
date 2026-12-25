@@ -304,8 +304,8 @@ roomNetDevice :: proc(
 	return
 }
 
-// Text at index of chain, signed by signer (by default the computer whose chain it is), or an edit
-// of the message replaces.
+// Text at index of chain, signed by signer (by default the computer whose chain it is) or with the
+// key signedAs, or an edit of the message replaces.
 roomNetSeal :: proc(
 	net: ^RoomNet,
 	chain: RoomNetChain,
@@ -313,9 +313,10 @@ roomNetSeal :: proc(
 	text: string,
 	signer: Maybe(RoomNetComputer) = nil,
 	replaces: Maybe(common.ClientMessageID) = nil,
+	signedAs: Maybe(common.MessageSigningKey) = nil,
 ) -> RoomChainTestSent {
 	userID := roomNetUserID(chain.computer)
-	signingKey := roomNetSigningKey(net, signer.? or_else chain.computer)
+	signingKey := signedAs.? or_else roomNetSigningKey(net, signer.? or_else chain.computer)
 	messageKey, keyOK := common.deriveSenderChainMessageKey(chain.key, 0, index)
 	plaintext: [common.DIRECT_MESSAGE_PLAINTEXT_MAX_SIZE]u8
 	length, encoded := common.encodeSealedMessagePlaintext(text, nil, plaintext[:], replaces)

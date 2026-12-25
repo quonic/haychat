@@ -15,7 +15,7 @@ SyncTestRoom :: struct {
 	pair:         RoomChainTestPair,
 	server:       ^SyncTestServer,
 	nowMS:        i64,
-	distribution: RoomChainTestSent, // The key of alice's chain
+	distribution: RoomChainTestSent, // The key of alice's newest chain
 	sent:         [dynamic]RoomChainTestSent,
 }
 
@@ -47,9 +47,10 @@ syncTestSentClone :: proc(sent: RoomChainTestSent) -> RoomChainTestSent {
 // alice sends text to the room, as message 100 and so on, and the server has it. bob is away.
 syncTestRoomMessage :: proc(test: ^SyncTestRoom, text: string) -> int {
 	alice := &test.pair.alice
+	envelopes := len(roomChainTestOfKind(.KeyEnvelope))
 	roomChainTestSend(alice, text)
-	if len(test.sent) == 0 {
-		test.distribution = syncTestSentClone(roomChainTestLast(.KeyEnvelope))
+	if sent := roomChainTestOfKind(.KeyEnvelope); len(sent) > envelopes {
+		test.distribution = syncTestSentClone(sent[len(sent) - 1])
 		roomChainTestDeliverEnvelope(alice, test.distribution, 1)
 	}
 	sent := syncTestSentClone(roomChainTestLast(.SealedMessage))
@@ -98,6 +99,31 @@ syncTestRoomEdit :: proc(test: ^SyncTestRoom, index, editID: int, text: string) 
 			},
 		},
 	)
+}
+
+// The server's entry 3 of the member log about alice's devices as list has them. alice hears of
+// it, and writes on phone from now on. bob does not before the test tells him (roomChainTestAppend).
+syncTestRoomPhone :: proc(
+	test: ^SyncTestRoom,
+	account: TestDeviceAccount,
+	phone: TestDevice,
+	list: []u8,
+) -> (
+	entry: []u8,
+) {
+	alice := &test.pair.alice
+	entry = roomChainTestServerEntry(alice, .SetDevices, account, list)
+	alice.config.device = {true, phone.privateKey, phone.key}
+	syncTestTellDevices(
+		alice,
+		alice,
+		ROOM_CHAIN_TEST_SERVER,
+		ROOM_CHAIN_TEST_ALICE,
+		test.pair.serverKey,
+		list,
+	)
+	roomChainTestAppend(entry, list, alice)
+	return entry
 }
 
 // Starts bob again, without the chains, and signs it in: the room, its log and alice's key.
@@ -643,8 +669,8 @@ testMessageSyncRoomTakesWhatABackupBrings :: proc(t: ^testing.T) {
 	testing.expect(t, len(left) == 1 && left[0].count == 1 && left[0].firstChangeID == last)
 }
 
-// alice writes in the room on a phone that bob has not heard of: he has the chain's key, and waits
-// for the server to say whose signature it is.
+// alice writes in the room on a phone that bob has not heard of, and his copy of the member log
+// neither: he has the chain's key, and waits for the log, which says whose phone it is.
 @(test)
 testMessageSyncRoomWaitsForAnUnknownDevice :: proc(t: ^testing.T) {
 	test: SyncTestRoom
@@ -652,33 +678,27 @@ testMessageSyncRoomWaitsForAnUnknownDevice :: proc(t: ^testing.T) {
 	defer syncTestRoomDeinit(&test)
 	alice, bob := &test.pair.alice, &test.pair.bob
 	first := syncTestRoomMessage(&test, "on the desktop")
+	onDesktop := test.distribution
 
 	account := testDeviceAccountOf(alice, ROOM_CHAIN_TEST_ALICE)
 	phone := TestDeviceAccount_add(&account, 1_500)
 	list := TestDeviceAccount_list(account, 1_500)
-	alice.config.device = {true, phone.privateKey, phone.key}
-	syncTestTellDevices(
-		alice,
-		alice,
-		ROOM_CHAIN_TEST_SERVER,
-		ROOM_CHAIN_TEST_ALICE,
-		test.pair.serverKey,
-		list,
-	)
+	entry := syncTestRoomPhone(&test, account, phone, list)
 	syncTestRoomMessage(&test, "on the phone")
 	last := syncTestRoomEdit(&test, 0, 1, "edited on the phone")
 
 	syncTestRoomSignIn(&test)
-	roomChainTestDeliverEnvelope(bob, test.distribution, 1)
+	roomChainTestDeliverEnvelope(bob, onDesktop, 1)
+	roomChainTestDeliverEnvelope(bob, test.distribution, 2)
 	syncTestRun(bob, test.server)
 	syncTestExpectStored(t, bob, first, first, key = SYNC_TEST_ROOM)
 	conversation := syncTestConversation(bob, SYNC_TEST_ROOM)
 	if testing.expect_value(t, len(conversation.open), 2) {
-		testing.expect_value(t, conversation.open[0].wait, MessageSyncWait.Device)
-		testing.expect_value(t, conversation.open[1].wait, MessageSyncWait.Device)
+		testing.expect_value(t, conversation.open[0].wait, MessageSyncWait.Log)
+		testing.expect_value(t, conversation.open[1].wait, MessageSyncWait.Log)
 	}
 	requests := len(roomChainTestOfKind(.RequestKey))
-	testApplyDeviceLists(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ALICE, list)
+	roomChainTestAppend(entry, list, bob)
 	syncTestRun(bob, test.server)
 	syncTestExpectStored(t, bob, last, last, key = SYNC_TEST_ROOM)
 	counts := syncTestRoomCounts(bob)

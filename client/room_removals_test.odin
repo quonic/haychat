@@ -133,6 +133,85 @@ testRoomKeysForTheDeviceThatAsks :: proc(t: ^testing.T) {
 	}
 }
 
+// A new device asks as soon as the server's log has it, and once. Whoever has the log only up to the
+// entry before keeps the question and answers with that entry, if the device may have the key then;
+// one that nothing more can allow is refused at once. The entry can also be another than expected.
+@(test)
+testRoomKeyRequestsWaitForTheLog :: proc(t: ^testing.T) {
+	roomChainTestBegin(t)
+	Question :: struct {
+		asked, author: RoomNetComputer,
+		inFull:        bool, // Only a Full history room gives it out
+	}
+	questions := []Question {
+		{.Desktop, .Desktop, false}, // The own account's other device
+		{.Tower, .Tower, true}, // From before the tablet was there
+		{.Carol, .Tower, true},
+	}
+	for history in common.RoomLogHistoryVisibility {
+		for isAdded in ([]bool{true, false}) {
+			net: RoomNet
+			roomNetMake(&net, history)
+			defer roomNetEnd(&net)
+			tablet := TestDeviceAccount_add(&net.alice, 1_600)
+			net.aliceList = TestDeviceAccount_list(net.alice, 1_600)
+			tablets := roomNetComputer(&net, .Desktop, tablet)
+			defer State_deinit(&tablets)
+			bundles := make([dynamic]common.UserKeyBundle, context.temp_allocator)
+			append(&bundles, ..roomNetBundles(&net, ALICE))
+			append(
+				&bundles,
+				roomChainTestDeviceBundle(&tablets, net.serverKey, ALICE, net.aliceList),
+			)
+			roomHistory := common.RoomHistoryVisibility.FromJoin
+			if history == .Full {
+				roomHistory = .Full
+			}
+			for question in questions {
+				state := &net.computers[question.asked]
+				roomChainTestAnswer(state, ALICE, bundles[:], net.aliceList)
+				// The server says that there is one more entry.
+				roomChainTestListRoom(state, ROOM_NET_EPOCH + 1, roomHistory)
+				chain := roomNetChain(question.author)
+				roomNetHold(&net, question.asked, chain)
+				roomNetForget(&net)
+				_, isAnswered := roomNetAsk(&net, question.asked, .Desktop, chain, tablet.key)
+				mayCome := history == .Full || !question.inFull
+				what := fmt.tprintf("%v, %v", history, question)
+				assert(
+					!isAnswered && len(roomOf(&net, question.asked).pendingAnswers) == int(mayCome),
+					fmt.tprintf("%s: expected the question kept: %v", what, mayCome),
+				)
+
+				entry := roomChainTestServerEntry(state, .SetDevices, net.alice, net.aliceList)
+				if !isAdded {
+					entry = roomChainTestServerEntry(state, .Remove, net.carol)
+				}
+				if question.asked != .Carol || isAdded {
+					roomChainTestAppend(entry, isAdded ? net.aliceList : nil, state)
+				}
+				sent := roomChainTestOfKind(.KeyEnvelope)
+				assert(
+					len(sent) == int(mayCome && isAdded),
+					fmt.tprintf("%s: got %d answers", what, len(sent)),
+				)
+				if len(sent) == 0 {
+					continue
+				}
+				envelope, err := common.checkEnvelopeV3Structure(sent[0].request.bytes)
+				assert(
+					err == .None &&
+					envelope.wrapCount == 1 &&
+					common.envelopeV3WrapKeyID(common.envelopeV3Wrap(envelope.wraps, 0)) ==
+						Config_encryptionKeyID(tablets.config) &&
+					len(roomOf(&net, question.asked).pendingAnswers) == 0,
+					fmt.tprintf("%s: expected it for the tablet only", what),
+				)
+			}
+		}
+	}
+}
+
 // Full history: whoever lets somebody in sends each older chain in one envelope for all the
 // newcomer's devices, and the devices need not ask for it as well.
 @(test)

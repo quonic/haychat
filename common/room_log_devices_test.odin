@@ -662,8 +662,10 @@ testRoomLogDevicesByEpoch :: proc(t: ^testing.T) {
 			for version in versions {
 				expected ||= epoch == version
 			}
+			// Whoever knows only the tag of a signature gets the same answer.
 			assert(
-				RoomLogDeviceState_mayWriteAt(state, userID, key, epoch) == expected,
+				RoomLogDeviceState_mayWriteAt(state, userID, key, epoch) == expected &&
+				RoomLogDeviceState_tagMayWriteAt(state, userID, deviceTag(key), epoch) == expected,
 				fmt.tprintf("expected %v for epoch %d of %d", expected, epoch, state.version),
 			)
 		}
