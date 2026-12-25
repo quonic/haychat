@@ -311,6 +311,14 @@ MainRouterState_handlePublishEncryptionKeyResult :: proc(
 		return
 	}
 	MainRouterState_sendBundleRefusal(pm, state, request.peerID, published.refusal)
+	if session, ok := &state.peerSessions[request.peerID];
+	   ok && session.isAuthenticated && published.refusal == .None {
+		// Which of an account's wraps the router hands this session (voice.odin).
+		session.encryptionKeyID = common.encryptionKeyID(
+			published.bundle.encryptionPublicKey,
+			common.kemPublicKeyDigest(published.bundle.kemPublicKey),
+		)
+	}
 	MainRouterState_sendKeyChanged(pm, state, published)
 }
 

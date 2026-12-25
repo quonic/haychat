@@ -92,6 +92,11 @@ roomKeysTestPost :: proc(
 		if !common.clientMessageIDIsSet(request.clientMessageId) {
 			request.clientMessageId = databaseTestClientMessageID()
 		}
+	} else {
+		// Protocol 55: a sealed one is on a chain of the sender's that the server has.
+		databaseTestStoreChain(conn, roomID, senderID, epoch, chainID)
+		request.deviceKey = common.DevicePublicKeyBytes(databaseTestAccountKey(conn, senderID))
+		request.signer = databaseTestAccountSigner(conn, senderID)
 	}
 	defer IPC__database_query_request_deinit(request)
 	response := databaseExecuteRequest(conn, request)
@@ -130,17 +135,19 @@ roomKeysTestStore :: proc(
 		wrap := common.envelopeV3Wrap(owned[len(envelope):], index)
 		serverTestWrapV3(wrap, userID, keyID, u8(userID))
 	}
-	ids := make([dynamic]int, 0, len(recipients))
-	append(&ids, ..recipients)
+	storing := forwarderID > 0 ? forwarderID : senderID
 	request := common.DatabaseStoreRoomKeyEnvelopeRequest {
 		senderId         = senderID,
 		roomId           = roomID,
 		epoch            = epoch,
 		chainId          = chainID,
 		envelope         = owned,
-		recipientUserIDs = ids,
 		forwarderId      = forwarderID,
 		coreLength       = len(envelope),
+		logHash          = databaseTestRoomLogHash(conn, roomID, epoch),
+		deviceKey        = common.DevicePublicKeyBytes(databaseTestAccountKey(conn, senderID)),
+		sessionDeviceKey = common.DevicePublicKeyBytes(databaseTestAccountKey(conn, storing)),
+		signer           = databaseTestAccountSigner(conn, storing),
 	}
 	defer IPC__database_query_request_deinit(request)
 	response := databaseExecuteRequest(conn, request)
@@ -150,7 +157,7 @@ roomKeysTestStore :: proc(
 	if result.outcome == .Stored {
 		assert(
 			string(result.stored.envelope) == string(envelope) &&
-			len(result.recipientUserIDs) == len(recipients) &&
+			len(result.recipients) == len(recipients) &&
 			result.stored.forwarderId == forwarderID &&
 			string(result.wraps) == string(owned[len(envelope):]),
 			"expected the stored core, its recipients, its forwarder and its wraps back",
@@ -201,6 +208,7 @@ roomKeysTestFetch :: proc(conn: pg.Conn, userID, roomID: int, sinceEpoch := 0) -
 			userId = userID,
 			roomId = roomID,
 			sinceEpoch = sinceEpoch,
+			reader = databaseTestReader(conn, userID),
 		},
 	)
 	defer IPC__database_query_response_deinit(response)
@@ -482,7 +490,7 @@ testRoomSenderChainStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"expected a request for an unknown chain refused",
 	)
 	assert(
-		!roomKeysTestRequestAllowed(conn, bob, secret, 1, alice, chain),
+		!roomKeysTestRequestAllowed(conn, bob, secret, 4, alice, chain),
 		"expected a request naming the wrong epoch refused",
 	)
 	assert(
@@ -726,10 +734,11 @@ testRoomKeyForwardStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	got = roomKeysTestFetch(conn, bob, full)
 	assert(!strings.contains(got, ":f"), fmt.tprintf("expected no forward for bob, got %q", got))
 
-	// Key requests: in the Full room every member but the requester is asked, even after the
-	// sender left; in the From join room only the sender, who must still be a member.
+	// Key requests: in the Full room every member is asked, even after the sender left, and the
+	// requester too (protocol 55: it may have other devices; the router leaves out the one that
+	// asks). In the From join room only the sender, who must still be a member.
 	allowed, fullHistory, members := roomKeysTestRequestCheck(conn, carol, full, 2, alice, chain)
-	expectedMembers := fmt.tprintf("%d,%d,%d", alice, bob, dave)
+	expectedMembers := fmt.tprintf("%d,%d,%d,%d", alice, bob, carol, dave)
 	assert(
 		allowed && fullHistory && members == expectedMembers,
 		fmt.tprintf("expected %q asked in the Full room, got %v %v %q",
@@ -756,7 +765,7 @@ testRoomKeyForwardStatementsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 	}
 	allowed, fullHistory, members = roomKeysTestRequestCheck(conn, carol, full, 2, alice, chain)
-	expectedMembers = fmt.tprintf("%d,%d", bob, dave)
+	expectedMembers = fmt.tprintf("%d,%d,%d", bob, carol, dave)
 	assert(
 		allowed && fullHistory && members == expectedMembers,
 		fmt.tprintf("expected the others asked after alice left, got %q", members),
@@ -863,7 +872,11 @@ testRoomKeyForwardsMigrationKeepsItsShape :: proc(t: ^testing.T) {
 roomKeysTestReject :: proc(conn: pg.Conn, userID, envelopeID: int) -> (rejected, deleted: bool) {
 	response := databaseExecuteRequest(
 		conn,
-		common.DatabaseRejectRoomKeyEnvelopeRequest{userId = userID, envelopeId = envelopeID},
+		common.DatabaseRejectRoomKeyEnvelopeRequest {
+			userId = userID,
+			envelopeId = envelopeID,
+			reader = databaseTestReader(conn, userID),
+		},
 	)
 	defer IPC__database_query_response_deinit(response)
 	result, ok := response.result.(common.DatabaseRejectRoomKeyEnvelopeResult)
@@ -1193,26 +1206,23 @@ testRoomKeyEnvelopeWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	assert(got == expected, fmt.tprintf("expected %q, got %q", expected, got))
 
-	// A store whose wraps do not match its recipients stores nothing.
+	// A store whose wraps are not whole stores nothing.
 	owned := make([]u8, len(core) + common.ENVELOPE_V3_WRAP_SIZE)
 	copy(owned, core)
-	ids := make([dynamic]int, 0, 2)
-	append(&ids, alice, carol)
 	request := common.DatabaseStoreRoomKeyEnvelopeRequest {
-		senderId         = alice,
-		roomId           = full,
-		epoch            = 2,
-		chainId          = chain,
-		envelope         = owned,
-		recipientUserIDs = ids,
-		coreLength       = len(core),
+		senderId   = alice,
+		roomId     = full,
+		epoch      = 2,
+		chainId    = chain,
+		envelope   = owned,
+		coreLength = len(core) - 1,
 	}
 	defer IPC__database_query_request_deinit(request)
 	response := databaseExecuteRequest(conn, request)
 	defer IPC__database_query_response_deinit(response)
 	result, ok := response.result.(common.DatabaseStoreRoomKeyEnvelopeResult)
 	assert(response.success && ok && result.outcome == .WrongRecipients,
-		"expected wraps short of the recipients refused")
+		"expected the damaged wraps refused")
 }
 
 // Migration 22 (#247): a version 21 database's version 1 envelopes stay (no wraps rows), the

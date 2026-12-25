@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 54
+protocolVersion: ProtocolVersion = 55
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -586,6 +586,8 @@ MessageType :: enum {
 	ClientSyncMarks, // ClientSyncMarksPayload: what this device has on its disk, never answered
 	// Protocol 54 (#86, direct_message_wraps.odin): older encryption keys that the device has.
 	ClientHeldKeys, // ClientHeldKeysPayload
+	// Protocol 55 (#86, envelope_parts.odin): the wraps of a large key envelope.
+	ClientEnvelopeWraps, // ClientEnvelopeWrapsPayload
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -1303,7 +1305,7 @@ ServerAdminRoomChangedPayload :: struct {
 // common/e2ee.odin's RoomLogEntry binary layout, carried as a CBOR byte string and stored byte
 // for byte, so its signed bytes never depend on a CBOR encoder.
 //
-// The server validates every appended entry with RoomLogState_validate against the head it
+// The server validates every appended entry with RoomLogDeviceState_validate against the head it
 // stored (it has no pins: every identity key an entry names must be the named account's
 // users.public_key), applies its own rules of design 5.1 on top (an Add needs the server's
 // permission, an admin or a member of a Member invite room, as well as a valid signature; a
@@ -1314,12 +1316,18 @@ ServerAdminRoomChangedPayload :: struct {
 // write an unsigned Remove itself. ClientAddRoomMember and ClientLeaveRoom are refused for
 // encrypted rooms (ROOM_LOG_REQUIRED_MESSAGE); their members change only through the log.
 //
+// Since protocol 55 (#86, docs/plan/2026-12-24-multi-device.md 8.1) every new entry has format 2
+// (common/room_log_devices.odin): devices sign, entries name device lists, and the server adds
+// SetDevices whenever one of the lists it has says something new about a member or manager.
+//
 // The server stores what clients sign but proves nothing by it: clients replay the log against
 // their own pins and refuse a log that forks or rolls back what they verified before.
 
-// ClientAppendRoomLog: one entry, signed by the requester (its actorUserId must be the
-// session's account). Every accepted entry is fanned out as ServerRoomLog; refusals are
-// ServerProtocolError with a sentence.
+// ClientAppendRoomLog: one entry, signed by the requester's device (its actor must be the
+// session's account and device). Every accepted entry is fanned out as ServerRoomLog; refusals are
+// ServerProtocolError with a sentence. ROOM_LOG_LIST_UNKNOWN_MESSAGE: the entry names a device list
+// that the server does not have; the client uploads it (ClientStoreDeviceLists) and sends the
+// entry again.
 ClientAppendRoomLogPayload :: struct {
 	roomId: int,
 	entry:  []u8,
@@ -1342,24 +1350,27 @@ ClientFetchRoomLogPayload :: struct {
 // server's head version. The answer to ClientFetchRoomLog (hasMore when more entries follow
 // the last one sent), and the fan-out of each appended entry (afterVersion its version - 1) to
 // every session of the room's members and managers after it, of the account it removed or
-// that left, and to the session that sent it. entries and each entry are owned once decoded.
+// that left, and to the session that sent it. Protocol 55: lists are the device lists that these
+// entries name, each once and in no order, so that the log can be checked in one go. The reader
+// finds each by its hash and checks it, so one that is missing or wrong only makes the entry
+// that names it wait. entries, lists and what is in them are owned once decoded.
 ServerRoomLogPayload :: struct {
 	roomId:       int,
 	afterVersion: int,
 	entries:      [dynamic][]u8,
 	headVersion:  int,
 	hasMore:      bool,
+	lists:        [dynamic][]u8,
 }
 
 ServerRoomLogPayload_deinit :: proc(payload: ^ServerRoomLogPayload) {
-	for entry in payload.entries {
-		delete(entry)
-	}
-	delete(payload.entries)
-	payload.entries = nil
+	deviceListsDelete(&payload.entries)
+	deviceListsDelete(&payload.lists)
 }
 
 ROOM_LOG_FETCH_MAX_ENTRIES :: 128
+// Protocol 55: a page ends with the entry that brings it over this many bytes, lists included.
+ROOM_LOG_PAGE_BYTES :: 128 * 1024
 
 ENCRYPTED_ROOM_PUBLIC_MESSAGE :: "Public rooms cannot be encrypted"
 ENCRYPTED_ROOM_FLAG_MESSAGE :: "A room's encryption cannot change after it is created"
@@ -1373,6 +1384,13 @@ ROOM_LOG_CONFLICT_MESSAGE :: "The member list changed on the server; try again"
 ROOM_LOG_NOT_AUTHORIZED_MESSAGE :: "You may not make this change to the member list"
 ROOM_LOG_NOT_ENCRYPTED_MESSAGE :: "This room is not encrypted"
 ROOM_LOG_DAMAGED_MESSAGE :: "This room's member list is damaged on the server"
+// Protocol 55 (#86).
+ROOM_LOG_LIST_UNKNOWN_MESSAGE :: "The member list entry names an unknown device list"
+// The room's member log does not have the session's device among its account's: refuses an entry,
+// a sealed message or edit (which it names), a room key and a voice key. The server writes the
+// devices of every member into the log by itself, so usually the client only has not read it yet;
+// but a log has room for DEVICES_EVER_MAX devices of an account.
+ROOM_DEVICE_UNKNOWN_MESSAGE :: "This device is not in the room's member list"
 
 // Sender chains in encrypted rooms (protocol 19, e2ee-design.md 6.3-6.6). Each member that
 // sends in an epoch (a member log version) seals its chain to every member of that epoch as
@@ -1381,6 +1399,14 @@ ROOM_LOG_DAMAGED_MESSAGE :: "This room's member list is damaged on the server"
 // server, the room, the epoch, the sender and the chain. Envelopes are carried as CBOR byte
 // strings, once per chain (and once more per answer to a key request). Since protocol 40 the
 // server stores the core and the wraps apart.
+//
+// Since protocol 55 (#86, docs/plan/2026-12-24-multi-device.md 8.1, 8.2) a chain belongs to a
+// device of the sender's, every envelope has a wrap for each device of each member, and its AAD
+// (makeRoomKeyV2AAD, makeRoomKeyForwardV2AAD) also names the log's entry at that epoch and the
+// chain's device. The server takes an envelope only if both are right: the entry is the one it
+// has, a new chain is signed by its own device, and a known one still names the same device. A
+// sealed message is taken only from the device its chain belongs to. Envelopes from before have
+// neither (logHash and signer are empty) and are signed by the account key, whose device it was.
 //
 // The server checks an envelope's structure, kind and signature against the sender's identity
 // key, that the sender is a member, that every wrap names a current member and (protocol 49) a
@@ -1403,19 +1429,30 @@ ROOM_LOG_DAMAGED_MESSAGE :: "This room's member list is damaged on the server"
 // sender being the session's account. Protocol 20: with senderId set (another account), a
 // RoomKeyForward envelope of senderId's chain that the session's account forwards. Refused with
 // ROOM_KEY_ENVELOPE_INVALID_MESSAGE, ROOM_KEY_OUT_OF_DATE_MESSAGE,
-// ROOM_KEY_FORWARD_NOT_ALLOWED_MESSAGE or "Not a room member", or answered with ServerSealRefused
-// when a wrap is for an outdated key. Only version 3 envelopes are accepted (protocol 49).
+// ROOM_KEY_FORWARD_NOT_ALLOWED_MESSAGE, ROOM_DEVICE_UNKNOWN_MESSAGE or "Not a room member", or
+// answered with ServerSealRefused when a wrap is for an outdated key. Only version 3 envelopes are
+// accepted (protocol 49).
+//
+// Protocol 55: logHash is the hash of the log's entry of version epoch, deviceKey the device whose
+// chain it is, and signer the session's device, which signed the envelope. With leafHashes
+// (envelope_parts.odin) envelope is the core alone, and the wraps follow in ClientEnvelopeWraps.
 ClientRoomKeyEnvelopePayload :: struct {
-	roomId:   int,
-	epoch:    int,
-	chainId:  ChainID,
-	envelope: []u8,
-	senderId: int, // Protocol 20: the chain's sender for a RoomKeyForward; 0 for a SenderKey
+	roomId:     int,
+	epoch:      int,
+	chainId:    ChainID,
+	envelope:   []u8,
+	senderId:   int, // Protocol 20: the chain's sender for a RoomKeyForward; 0 for a SenderKey
+	logHash:    RoomLogHash,
+	deviceKey:  DevicePublicKeyBytes,
+	signer:     MessageSigner `cbor_tag:"signer"`,
+	leafHashes: []u8,
 }
 
 ClientRoomKeyEnvelopePayload_deinit :: proc(payload: ^ClientRoomKeyEnvelopePayload) {
 	delete(payload.envelope)
 	payload.envelope = nil
+	delete(payload.leafHashes)
+	payload.leafHashes = nil
 }
 
 // One stored envelope. id is the server's row ID, the fetch cursor. senderId is the chain's
@@ -1425,7 +1462,9 @@ ClientRoomKeyEnvelopePayload_deinit :: proc(payload: ^ClientRoomKeyEnvelopePaylo
 // (ENVELOPE_V2_WRAP_SIZE or ENVELOPE_V3_WRAP_SIZE bytes); for a version 1 envelope stored before
 // protocol 40, envelope is the whole envelope and wrap is empty. Protocol 49: wrapPosition and
 // wrapPath lead from a version 3 wrap to the root in the core (common/e2ee.odin; zero and empty
-// for older ones, and the path of an only wrap is empty). The byte strings are owned once decoded.
+// for older ones, and the path of an only wrap is empty). Protocol 55: logHash, deviceKey and
+// signer as in ClientRoomKeyEnvelope; for an envelope from before, logHash is zero, signer empty,
+// and deviceKey the sender's account key. The byte strings are owned once decoded.
 RoomKeyEnvelope :: struct {
 	id:           int,
 	roomId:       int,
@@ -1437,6 +1476,9 @@ RoomKeyEnvelope :: struct {
 	wrap:         []u8,
 	wrapPosition: u16,
 	wrapPath:     []u8,
+	logHash:      RoomLogHash,
+	deviceKey:    DevicePublicKeyBytes,
+	signer:       MessageSigner `cbor_tag:"signer"`,
 }
 
 RoomKeyEnvelope_deinit :: proc(envelope: ^RoomKeyEnvelope) {
@@ -1453,8 +1495,8 @@ RoomKeyEnvelope_ownWrap :: proc(envelope: RoomKeyEnvelope) -> EnvelopeRecipientW
 	return {envelope.wrap, int(envelope.wrapPosition), envelope.wrapPath}
 }
 
-// ServerRoomKeyEnvelope: a stored envelope, sent live to every session of the accounts its
-// wraps name (the sender's own included when it sealed a wrap for itself).
+// ServerRoomKeyEnvelope: a stored envelope, sent live to every session of the devices its wraps
+// are for (the sender's own included, which every new chain has a wrap for).
 ServerRoomKeyEnvelopePayload :: struct {
 	envelope: RoomKeyEnvelope,
 }
@@ -1463,8 +1505,9 @@ ServerRoomKeyEnvelopePayload_deinit :: proc(payload: ^ServerRoomKeyEnvelopePaylo
 	RoomKeyEnvelope_deinit(&payload.envelope)
 }
 
-// ClientFetchRoomKeys: the room's stored envelopes with a wrap for the requester, with epoch
-// at least sinceEpoch and ID above afterId (0 for the first page), oldest first, at most
+// ClientFetchRoomKeys: the room's stored envelopes with a wrap for the requester's device (its
+// current key, or one that it named in ClientHeldKeys; protocol 55), with epoch at least sinceEpoch
+// and ID above afterId (0 for the first page), oldest first, at most
 // ROOM_KEYS_FETCH_MAX_ENVELOPES. For members only ("Not a room member" otherwise, whether the
 // room exists or not).
 ClientFetchRoomKeysPayload :: struct {
@@ -1497,10 +1540,12 @@ ServerRoomKeysPayload_deinit :: proc(payload: ^ServerRoomKeysPayload) {
 // ClientRequestRoomKey: the requester met a message of senderId's chain chainId in epoch and
 // holds no key for it. The server checks that the requester is a member of the encrypted room
 // and that it stores an envelope for that chain. In a From join room it relays the request to
-// every session of senderId (who must be a member too) as ServerRoomKeyRequest; in a Full
-// history room (protocol 20) to every session of every other member, so whoever holds the chain
-// can forward it. Nothing is answered to the requester. Each client decides whether to answer
-// from its verified log (room_chains.odin).
+// senderId (who must be a member too) as ServerRoomKeyRequest: to the device whose chain it is, or
+// if that one is not signed in, to the account's other devices (protocol 55). In a Full history
+// room (protocol 20) it goes to every session of every member, so whoever holds the chain can
+// forward it. The requester's own device never gets it; its account's other devices do, also for a
+// chain of the account's own (protocol 55: senderId may be the requester). Nothing is answered to
+// the requester. Each client decides whether to answer from its verified log (room_chains.odin).
 ClientRequestRoomKeyPayload :: struct {
 	roomId:   int,
 	epoch:    int,
@@ -1514,6 +1559,8 @@ ServerRoomKeyRequestPayload :: struct {
 	chainId:     ChainID,
 	requesterId: int,
 	senderId:    int, // Protocol 20: the chain's sender (the recipient is not always it)
+	// Protocol 55: the requester's device, which the answer is sealed for.
+	deviceKey:   DevicePublicKeyBytes,
 }
 
 ROOM_KEYS_FETCH_MAX_ENVELOPES :: 32
@@ -1525,7 +1572,9 @@ ROOM_KEYS_FETCH_MAX_ENVELOPES :: 32
 // that checks it (it deletes the row when the requester was its only recipient, as for every
 // forward), so the next forward or re-seal of the chain is stored for the requester and other
 // recipients keep theirs. Nothing is answered; at most ROOM_KEY_REJECTS_PER_MINUTE per session
-// (ROOM_KEY_REJECT_LIMIT_MESSAGE past it).
+// (ROOM_KEY_REJECT_LIMIT_MESSAGE past it). Protocol 55: only the wraps for keys of the requester's
+// device go, its account's other devices keep theirs; and a chain is rejected also when it names
+// another device than the messages on it.
 ClientRejectRoomKeyEnvelopePayload :: struct {
 	envelopeId: int,
 }
@@ -1563,6 +1612,12 @@ SEALED_ROOM_MESSAGE_NOT_ENCRYPTED_MESSAGE :: "This room is not encrypted"
 // voiceSessionId and envelope are CBOR byte strings; createdAt is the key's creation time
 // (Unix seconds, the sender's clock), carried because the AAD binds it and the server checks
 // the signature. A decoded payload owns envelope: free it with the *_deinit helper.
+//
+// Protocol 55 (#86): a wrap for each device of every other member. logHash is the hash of the
+// log's entry of version epoch, which the signature covers, and signer the session's device. With
+// leafHashes (envelope_parts.odin) envelope is the core alone and the wraps follow in
+// ClientEnvelopeWraps; the server passes each on when it comes. Nobody takes a key without a
+// logHash: no voice key is older than the call it is for.
 
 ClientVoiceKeyPayload :: struct {
 	roomId:         int,
@@ -1571,17 +1626,24 @@ ClientVoiceKeyPayload :: struct {
 	generation:     u32,
 	createdAt:      i64,
 	envelope:       []u8,
+	logHash:        RoomLogHash,
+	signer:         MessageSigner `cbor_tag:"signer"`,
+	leafHashes:     []u8,
 }
 
 ClientVoiceKeyPayload_deinit :: proc(payload: ^ClientVoiceKeyPayload) {
 	delete(payload.envelope)
 	payload.envelope = nil
+	delete(payload.leafHashes)
+	payload.leafHashes = nil
 }
 
 // ServerVoiceKey: senderId's current voice key, to the other sessions in the room's voice.
 // Protocol 40 (PQ2): envelope is the envelope's core and wrap the recipient's own wrap (empty when
 // the sender sealed none for it, which the client opens as NoWrapForRecipient). Protocol 49:
-// wrapPosition and wrapPath as in RoomKeyEnvelope.
+// wrapPosition and wrapPath as in RoomKeyEnvelope. Protocol 55: logHash and signer as the speaker
+// sent them. A key without a wrap may be followed by the same one with it, when the speaker is
+// still uploading.
 ServerVoiceKeyPayload :: struct {
 	roomId:         int,
 	senderId:       int,
@@ -1593,6 +1655,8 @@ ServerVoiceKeyPayload :: struct {
 	wrap:           []u8,
 	wrapPosition:   u16,
 	wrapPath:       []u8,
+	logHash:        RoomLogHash,
+	signer:         MessageSigner `cbor_tag:"signer"`,
 }
 
 ServerVoiceKeyPayload_deinit :: proc(payload: ^ServerVoiceKeyPayload) {
@@ -2788,6 +2852,8 @@ DatabaseQueryRequest :: union {
 	DatabaseVideoSettingsRequest,
 	// Device lists and sign-in numbers (protocol 50, common/device_protocol.odin).
 	DatabaseDevicesRequest,
+	// Devices in the member logs, at a start and after a lost connection (protocol 55).
+	DatabaseRepairDevicesRequest,
 	// Message sync (protocol 53, common/message_sync.odin).
 	DatabaseSyncMessagesRequest,
 	DatabaseChangedDirectsRequest,
@@ -2808,6 +2874,8 @@ DatabaseUserIdentityRequest :: struct {
 	deviceKey:         DevicePublicKeyBytes,
 	renameAccount:     bool,
 	deviceLists:       [dynamic][]u8,
+	// Protocol 55: for the entries that a new list makes in the account's encrypted rooms.
+	serverIdentityPublicKey: IdentityPublicKeyBytes,
 }
 
 DatabaseRoomListRequest :: struct {
@@ -2849,26 +2917,31 @@ DatabasePostRoomChatMessageRequest :: struct {
 // name (owned). Protocol 20: forwarderId is the session's account for a RoomKeyForward
 // envelope of senderId's chain (one wrap), 0 for a SenderKey envelope sealed by senderId.
 // Protocol 49: envelope is a whole version 3 envelope (checkEnvelopeV3Structure), its first
-// coreLength bytes the core and the rest its wraps in recipientUserIDs order, one ID per wrap;
-// the statement stores the core, the wraps' leaf hashes and one wraps row per wrap, only while
-// every wrap names a current key of its account.
+// coreLength bytes the core and the rest its wraps; the statement stores the core, the wraps' leaf
+// hashes and one wraps row per wrap, only while every wrap names a current key of its account, and
+// takes the recipients from the wraps. Protocol 55: logHash, deviceKey and signer as in
+// ClientRoomKeyEnvelope, and sessionDeviceKey the device that signed it.
 DatabaseStoreRoomKeyEnvelopeRequest :: struct {
 	senderId:         int,
 	roomId:           int,
 	epoch:            int,
 	chainId:          ChainID,
 	envelope:         []u8,
-	recipientUserIDs: [dynamic]int,
 	forwarderId:      int,
 	coreLength:       int,
+	logHash:          RoomLogHash,
+	deviceKey:        DevicePublicKeyBytes,
+	sessionDeviceKey: DevicePublicKeyBytes,
+	signer:           MessageSigner,
 }
 
-// Protocol 19: a page of the envelopes with a wrap for userId.
+// Protocol 19: a page of the envelopes with a wrap for userId. Protocol 55: for its device reader.
 DatabaseFetchRoomKeysRequest :: struct {
 	userId:     int,
 	roomId:     int,
 	sinceEpoch: int,
 	afterId:    int,
+	reader:     MessageReaderDevice,
 }
 
 // Protocol 19: whether requesterId may ask for a stored chain of senderId (protocol 20: and who
@@ -2881,10 +2954,12 @@ DatabaseRoomKeyRequestCheckRequest :: struct {
 	chainId:     ChainID,
 }
 
-// Protocol 34 (#78): userId rejects its copy of envelope envelopeId.
+// Protocol 34 (#78): userId rejects its copy of envelope envelopeId. Protocol 55: the copies of
+// its device reader.
 DatabaseRejectRoomKeyEnvelopeRequest :: struct {
 	userId:     int,
 	envelopeId: int,
+	reader:     MessageReaderDevice,
 }
 
 // Returns a history page only when userId is a member of the room.
@@ -3119,6 +3194,35 @@ DatabaseFetchUserKeysRequest :: struct {
 	digestsOnly:     bool,
 }
 
+// What was written to an encrypted room's member log in one go, for the router's fan-out
+// (ServerRoomLogPayload): the entries after afterVersion, the device lists that they name, and the
+// room's members and managers after them (ascending). No entries: nothing was written. Everything
+// is owned.
+RoomLogUpdate :: struct {
+	roomId:         int,
+	afterVersion:   int,
+	entries:        [dynamic][]u8,
+	lists:          [dynamic][]u8,
+	memberUserIDs:  [dynamic]int,
+	managerUserIDs: [dynamic]int,
+}
+
+RoomLogUpdate_deinit :: proc(update: ^RoomLogUpdate) {
+	deviceListsDelete(&update.entries)
+	deviceListsDelete(&update.lists)
+	delete(update.memberUserIDs)
+	delete(update.managerUserIDs)
+	update^ = {}
+}
+
+roomLogUpdatesDelete :: proc(updates: ^[dynamic]RoomLogUpdate) {
+	for &update in updates {
+		RoomLogUpdate_deinit(&update)
+	}
+	delete(updates^)
+	updates^ = nil
+}
+
 // Protocol 18: one member log entry (owned) that actorUserId sent. The worker locks the room,
 // replays its stored log against serverIdentityPublicKey, validates the entry as the next one
 // (every identity key it names must be the named account's users.public_key), checks the
@@ -3128,6 +3232,7 @@ DatabaseAppendRoomLogRequest :: struct {
 	roomId:                  int,
 	entry:                   []u8,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
+	deviceKey:               DevicePublicKeyBytes, // Protocol 55: the session's device
 }
 
 // Protocol 18: the entries after afterVersion, for a member, a manager or an admin.
@@ -3191,6 +3296,7 @@ DatabaseQueryResult :: union {
 	DatabaseModerationResult,
 	DatabaseVideoSettingsResult,
 	DatabaseDevicesResult,
+	DatabaseRepairDevicesResult, // Protocol 55
 	DatabaseSyncMessagesResult,
 	DatabaseChangedDirectsResult,
 	DatabaseSyncMarksResult,
@@ -3256,9 +3362,9 @@ DatabaseRoomMemberListResult :: struct {
 	roomFound:  bool,
 	roomType:   RoomType,
 	encrypted:  bool,
-	// Protocol 21: the room's member log version (0 for an unencrypted room), the epoch a voice
-	// key must name (server/voice.odin).
-	logVersion: int,
+	// Protocol 21: the head of the room's member log (version 0 for an unencrypted room). A voice
+	// key must name its version, the epoch, and (protocol 55) its hash (server/voice.odin).
+	logHead:    RoomLogHead,
 	// Protocol 24: the request's userId's permissions in the room (empty without a userId).
 	permissions: RoomPermissions,
 }
@@ -3274,6 +3380,9 @@ DatabaseRoomMemberListResult :: struct {
 //
 // #329: notStored answers a DatabaseUnknownOutcomeRequest, whose storedMessage is as the message is
 // now: it may have been edited or deleted since.
+//
+// Protocol 55 (#86): chain says whether a sealed message is on a chain of the device that signed it;
+// anything but Ok stored nothing, and Unknown sets staleEpoch too.
 DatabasePostRoomChatMessageResult :: struct {
 	isMember:         bool,
 	notStored:        bool,
@@ -3294,9 +3403,17 @@ DatabasePostRoomChatMessageResult :: struct {
 	changeId:          int,
 	previousChangeIds: [dynamic]int,
 	signer:           MessageSignerVerdict, // Protocol 54: anything but Known stored nothing
+	chain:            RoomChainVerdict,
 	// The same for storedMessage.lastEdit, which only a DatabaseUnknownOutcomeRequest's answer has.
 	editChangeId:          int,
 	previousEditChangeIds: [dynamic]int,
+}
+
+RoomChainVerdict :: enum u8 {
+	Ok,
+	UnknownDevice, // The member log does not have the device among those of its account
+	Unknown, // The server has no envelope of the chain at that epoch
+	OtherDevice, // It has, and the chain is another device's
 }
 
 DatabaseRoomHistoryResult :: struct {
@@ -3360,17 +3477,14 @@ DatabaseRoomMemberOutcome :: enum u8 {
 // memberUserIDs (owned) are the room's members after the action, ascending; access is the
 // room's mode. Both are set only when outcome is Applied.
 //
-// Protocol 18: a removal from an encrypted room also returns the unsigned Remove entry the
-// server wrote (logEntry, owned, empty when nothing changed), its version, and the managers the
-// log names (managerUserIDs, owned), who get the entry too.
+// Protocol 18: a removal from an encrypted room also returns what the server wrote to its member
+// log (update, owned): the unsigned Remove, and before it whatever was missing there.
 DatabaseRoomMemberActionResult :: struct {
-	outcome:        DatabaseRoomMemberOutcome,
-	changed:        bool,
-	access:         RoomAccess,
-	memberUserIDs:  [dynamic]int,
-	logEntry:       []u8,
-	logVersion:     int,
-	managerUserIDs: [dynamic]int,
+	outcome:       DatabaseRoomMemberOutcome,
+	changed:       bool,
+	access:        RoomAccess,
+	memberUserIDs: [dynamic]int,
+	update:        RoomLogUpdate,
 }
 
 // allowed false means the requester holds neither ManageRooms nor ManageRoomMembers (protocol
@@ -3486,20 +3600,13 @@ DatabaseAdminUserResult :: struct {
 	failedRoomIDs:    [dynamic]int,
 }
 
-// One encrypted room a ban removed the account from (protocol 32, #72): the server's unsigned
-// Remove (logEntry, owned) at logVersion, and the room's members and log managers after it
-// (owned, ascending), as for an admin's ClientRemoveRoomMember. Protocol 33 (#195): then the
-// server's unsigned RemoveManager (managerLogEntry, owned) at managerLogVersion when the log
-// named the account as a manager. Either entry is nil when the account was not a member, or
-// not a manager; at least one is set.
+// One encrypted room a ban removed the account from (protocol 32, #72): what the server wrote to
+// its member log (owned), as for an admin's ClientRemoveRoomMember: the unsigned Remove of a member
+// (wasMember), and (protocol 33, #195) then the unsigned RemoveManager of a manager (wasManager).
 DatabaseBanRoomRemoval :: struct {
-	roomId:            int,
-	logEntry:          []u8,
-	logVersion:        int,
-	managerLogEntry:   []u8,
-	managerLogVersion: int,
-	memberUserIDs:     [dynamic]int,
-	managerUserIDs:    [dynamic]int,
+	wasMember:  bool,
+	wasManager: bool,
+	update:     RoomLogUpdate,
 }
 
 // Which role statement a DatabaseRoleRequest runs (protocol 23, server/database_roles.odin).
@@ -3692,28 +3799,34 @@ RoomLogAppendOutcome :: enum u8 {
 	NotAuthorized, // The server's own rules refuse it, or its actor is not the requester
 	RoomFull, // An Add past ENCRYPTED_ROOM_MEMBERS_MAX
 	Damaged, // The stored log does not replay
+	// Protocol 55 (#86):
+	UnknownList, // The entry names a device list that the server does not have
+	UnknownDevice, // The log does not have the session's device among those of its account
 }
 
-// Set when outcome is Applied: the stored entry (owned), its version and action, its target,
-// whether a room_members row changed, the room's members and managers after it (owned,
-// ascending), and its access after it.
+// update (owned) is what was written, whatever the outcome: with Applied the entry, and around it
+// the server's SetDevices for whatever the log lacked (protocol 55). These are written before the
+// entry is looked at, so an entry can be refused with Conflict because of them.
+//
+// Set when outcome is Applied: the entry's version and action, its target, whether a room_members
+// row changed, and the room's access after it.
 DatabaseAppendRoomLogResult :: struct {
 	outcome:           RoomLogAppendOutcome,
 	logError:          RoomLogError,
-	entry:             []u8,
+	update:            RoomLogUpdate,
 	version:           int,
 	action:            RoomLogAction,
 	targetUserId:      int,
 	membershipChanged: bool,
-	memberUserIDs:     [dynamic]int,
-	managerUserIDs:    [dynamic]int,
 	access:            RoomAccess,
 }
 
-// outcome is Applied, NotMember or NotEncrypted. entries (owned) are in version order.
+// outcome is Applied, NotMember or NotEncrypted. entries and lists (owned) as in
+// ServerRoomLogPayload.
 DatabaseFetchRoomLogResult :: struct {
 	outcome:     RoomLogAppendOutcome,
 	entries:     [dynamic][]u8,
+	lists:       [dynamic][]u8,
 	headVersion: int,
 	hasMore:     bool,
 }
@@ -3723,25 +3836,40 @@ RoomKeyEnvelopeOutcome :: enum u8 {
 	Stored,
 	NotMember, // No such room, or the sender is not a member
 	NotEncrypted,
-	StaleEpoch, // epoch is not the log version, and no envelope of the chain is stored
+	// epoch is not the log version, and no envelope of the chain is stored. Protocol 55: or logHash
+	// is not the hash of the log's entry of that version.
+	StaleEpoch,
 	WrongRecipients, // A wrap names an account that is not a member
 	// Protocol 20, forwards only.
 	NotFullHistory, // A RoomKeyForward in a room whose history is not Full
 	AlreadyHeld, // The recipient already has a wrap for the chain; dropped without an answer
 	OutdatedKeys, // Protocol 49: a wrap names no current key of its account (ServerSealRefused)
+	// Protocol 55 (#86):
+	UnknownDevice, // The log does not have the session's device among those of its account
+	// The chain is another device's than the envelope says, or the session's device was removed.
+	OtherDevice,
+	UnknownSigner, // The signer names a device list that the server does not have
 }
 
-// stored (owned), recipientUserIDs (owned) and wraps (owned) are set when outcome is Stored.
-// Protocol 40: stored.envelope is the core and stored.wrap empty; wraps holds every wrap in
-// recipientUserIDs order (ENVELOPE_V3_WRAP_SIZE bytes each), so the router sends each
-// recipient's sessions the core and its own wrap. outdatedUserIDs (owned, ascending) is set when
-// outcome is OutdatedKeys.
+// stored (owned), wraps (owned) and recipients (owned) are set when outcome is Stored. Protocol 40:
+// stored.envelope is the core and stored.wrap empty; wraps holds every wrap of the envelope
+// (ENVELOPE_V3_WRAP_SIZE bytes each), so the router sends each recipient the core and its own wrap.
+// outdatedUserIDs (owned, ascending) is set when outcome is OutdatedKeys. Protocol 55: recipients
+// are the stored wraps' devices, in wrap order. Of a forward only those are stored whose key does
+// not have the chain yet.
 DatabaseStoreRoomKeyEnvelopeResult :: struct {
-	outcome:          RoomKeyEnvelopeOutcome,
-	stored:           RoomKeyEnvelope,
-	recipientUserIDs: [dynamic]int,
-	wraps:            []u8,
-	outdatedUserIDs:  [dynamic]int,
+	outcome:         RoomKeyEnvelopeOutcome,
+	stored:          RoomKeyEnvelope,
+	wraps:           []u8,
+	recipients:      [dynamic]EnvelopeRecipientDevice,
+	outdatedUserIDs: [dynamic]int,
+}
+
+// Whom one wrap of a stored key envelope is for, and where it is in the envelope.
+EnvelopeRecipientDevice :: struct {
+	userId:    int,
+	deviceKey: DevicePublicKeyBytes,
+	position:  int,
 }
 
 // Protocol 34 (#78): rejected when the requester was taken off the envelope's wraps (deleted
@@ -3768,14 +3896,15 @@ DatabaseFetchRoomKeysResult :: struct {
 
 // allowed: the room is encrypted, the requester is a member, an envelope of the chain is
 // stored, and (From join) the sender is a member. fullHistory (protocol 20): the room's history
-// is Full, and memberUserIDs (owned) are the members to ask, the requester excluded; otherwise
-// only the sender is asked. The request's fields come back so the router needs no pending
-// state.
+// is Full, and memberUserIDs (owned) are the members to ask, the requester included (for its other
+// devices, protocol 55); otherwise only the sender is asked. chainDeviceKey is the device whose
+// chain it is. The request's fields come back so the router needs no pending state.
 DatabaseRoomKeyRequestCheckResult :: struct {
-	allowed:       bool,
-	request:       DatabaseRoomKeyRequestCheckRequest,
-	fullHistory:   bool,
-	memberUserIDs: [dynamic]int,
+	allowed:        bool,
+	request:        DatabaseRoomKeyRequestCheckRequest,
+	fullHistory:    bool,
+	memberUserIDs:  [dynamic]int,
+	chainDeviceKey: DevicePublicKeyBytes,
 }
 
 // ServerProtocolError. Protocol 42 (#137): clientMessageId names the send it refuses, copied from

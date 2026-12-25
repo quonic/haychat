@@ -188,6 +188,10 @@ reportTestStoreRoom :: proc(
 	world: ReportTestWorld,
 	request: common.DatabasePostRoomChatMessageRequest,
 ) -> int {
+	request := request
+	if len(request.sealed) > 0 {
+		request = databaseTestOnChain(world.conn, request)
+	}
 	response := databaseExecuteRequest(world.conn, request)
 	defer IPC__database_query_response_deinit(response)
 	posted, ok := response.result.(common.DatabasePostRoomChatMessageResult)

@@ -10,14 +10,16 @@ import "core:fmt"
 // the result out:
 //
 // - A refusal is a ServerProtocolError with a sentence; the session stays up.
-// - An applied entry goes out as ServerRoomLog to every session of the room's members and
+// - What was written goes out as one ServerRoomLog to every session of the room's members and
 //   managers after it, of the account it added, removed or that left, and to the session that
-//   sent it. A membership change also sends ServerRoomMembershipChanged like a protocol 15
-//   change, and a removal or leave takes the account out of the room's voice.
+//   asked. Since protocol 55 (#86) that can be more than the entry, and something also when the
+//   entry is refused: the server's SetDevices entries. A membership change also sends
+//   ServerRoomMembershipChanged like a protocol 15 change, and a removal or leave takes the account
+//   out of the room's voice.
 // - A fetch is answered with ServerRoomLog to the requester only.
 //
-// An admin's ClientRemoveRoomMember on an encrypted room arrives through router_room_access.odin
-// and ends here too (MainRouterState_sendRoomLogEntry), with the unsigned entry the server wrote.
+// Whatever else writes to a log ends here too (MainRouterState_sendRoomLogUpdate): an admin's
+// ClientRemoveRoomMember on an encrypted room, a ban, a stored device list, a truncation.
 
 MainRouterState_handleClientAppendRoomLog :: proc(
 	pm: ^ProcessManager,
@@ -30,7 +32,7 @@ MainRouterState_handleClientAppendRoomLog :: proc(
 	if err != nil ||
 	   req.roomId <= 0 ||
 	   len(req.entry) == 0 ||
-	   len(req.entry) > common.ROOM_LOG_ENTRY_MAX_BYTES {
+	   len(req.entry) > common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES {
 		common.ClientAppendRoomLogPayload_deinit(&req)
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ROOM_LOG_INVALID_MESSAGE)
 		return
@@ -51,8 +53,13 @@ MainRouterState_handleClientAppendRoomLog :: proc(
 			roomId = req.roomId,
 			entry = req.entry,
 			serverIdentityPublicKey = state.serverIdentityPublicKey,
+			deviceKey = session.clientDeviceKey,
 		},
-		PendingDBRequest{requestType = .AppendRoomLog, roomID = req.roomId},
+		PendingDBRequest {
+			requestType = .AppendRoomLog,
+			sessionID = session.sessionID,
+			roomID = req.roomId,
+		},
 	)
 }
 
@@ -106,74 +113,57 @@ MainRouterState_roomLogRefusalMessage :: proc(outcome: common.RoomLogAppendOutco
 		return common.ENCRYPTED_ROOM_FULL_MESSAGE
 	case .Damaged:
 		return common.ROOM_LOG_DAMAGED_MESSAGE
+	case .UnknownList:
+		return common.ROOM_LOG_LIST_UNKNOWN_MESSAGE
+	case .UnknownDevice:
+		return common.ROOM_DEVICE_UNKNOWN_MESSAGE
 	case .Applied:
 	}
 	return ""
 }
 
-// Sends one stored entry as ServerRoomLog to every session of memberUserIDs, managerUserIDs and
-// targetUserID, and to requesterPeerID.
-MainRouterState_sendRoomLogEntry :: proc(
+// Sends what was written to a room's member log as one ServerRoomLog, so that clients move to the
+// last epoch at once, to every session of the room's members and managers after it, of alsoUserID,
+// and to requesterPeerID. If it does not fit into a page (ROOM_LOG_PAGE_BYTES), they fetch the rest.
+MainRouterState_sendRoomLogUpdate :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
-	roomID, version: int,
-	entry: []u8,
-	memberUserIDs, managerUserIDs: []int,
-	targetUserID: int,
-	requesterPeerID: u32,
+	update: common.RoomLogUpdate,
+	alsoUserID := 0,
+	requesterPeerID := ROUTER_NO_PEER_ID,
 ) {
-	entries := [1][]u8{entry}
-	MainRouterState_sendRoomLogEntries(
-		pm,
-		state,
-		roomID,
-		version,
-		entries[:],
-		memberUserIDs,
-		managerUserIDs,
-		targetUserID,
-		requesterPeerID,
-	)
-}
-
-// Like MainRouterState_sendRoomLogEntry for consecutive stored entries from firstVersion on, in
-// one ServerRoomLog (protocol 33, #195: a ban's Remove and RemoveManager of one room), so
-// clients move to the last epoch at once. memberUserIDs and managerUserIDs are the room's after
-// the last entry.
-MainRouterState_sendRoomLogEntries :: proc(
-	pm: ^ProcessManager,
-	state: ^MainRouterState,
-	roomID, firstVersion: int,
-	entries: [][]u8,
-	memberUserIDs, managerUserIDs: []int,
-	targetUserID: int,
-	requesterPeerID: u32,
-) {
-	if len(entries) == 0 {
+	if len(update.entries) == 0 {
 		return
 	}
+	count, lists := common.roomLogPage(update.entries[:], update.lists[:])
+	defer delete(lists)
 	// The router never frees the temporary allocator, so this array is on the heap.
-	payloadEntries := make([dynamic][]u8, 0, len(entries))
-	defer delete(payloadEntries)
-	append(&payloadEntries, ..entries)
-	headVersion := firstVersion + len(entries) - 1
+	entries := make([dynamic][]u8, 0, count)
+	defer delete(entries)
+	append(&entries, ..update.entries[:count])
+	head := common.RoomLogHead {
+		version = update.afterVersion + len(update.entries),
+		hash    = common.hashRoomLogEntry(update.entries[len(update.entries) - 1]),
+	}
 	payload := common.ServerRoomLogPayload {
-		roomId       = roomID,
-		afterVersion = firstVersion - 1,
-		entries      = payloadEntries,
-		headVersion  = headVersion,
+		roomId       = update.roomId,
+		afterVersion = update.afterVersion,
+		entries      = entries,
+		headVersion  = head.version,
+		hasMore      = count < len(update.entries),
+		lists        = lists,
 	}
 	// Protocol 21: voice keys must name the new epoch from now on.
-	MainRouterState_voiceLogAdvanced(state, roomID, headVersion)
+	MainRouterState_voiceLogAdvanced(state, update.roomId, head)
 	for recipientPeerID, recipientSession in state.peerSessions {
 		if !recipientSession.isAuthenticated {
 			continue
 		}
 		recipientUserID := recipientSession.authenticatedUserID
 		if recipientPeerID == requesterPeerID ||
-		   recipientUserID == targetUserID ||
-		   MainRouterState_hasRecipientUserID(memberUserIDs, recipientUserID) ||
-		   MainRouterState_hasRecipientUserID(managerUserIDs, recipientUserID) {
+		   recipientUserID == alsoUserID ||
+		   MainRouterState_hasRecipientUserID(update.memberUserIDs[:], recipientUserID) ||
+		   MainRouterState_hasRecipientUserID(update.managerUserIDs[:], recipientUserID) {
 			MainRouterState_sendPeerMessage(pm, state, recipientPeerID, .ServerRoomLog, payload)
 		}
 	}
@@ -185,8 +175,24 @@ MainRouterState_handleAppendRoomLogResult :: proc(
 	request: PendingDBRequest,
 	response: common.DatabaseQueryResponse,
 ) {
+	// The requester may be gone, and the entry is in the log all the same.
+	_, live := MainRouterState_askingSession(state, request.peerID, request.sessionID)
+	requesterPeerID := live ? request.peerID : ROUTER_NO_PEER_ID
 	result, resultOK := response.result.(common.DatabaseAppendRoomLogResult)
-	if MainRouterState_databaseFailed(pm, state, request.peerID, response, resultOK) {
+	if !response.success || !resultOK {
+		if live {
+			MainRouterState_databaseFailed(pm, state, request.peerID, response, resultOK)
+		}
+		return
+	}
+	MainRouterState_sendRoomLogUpdate(
+		pm,
+		state,
+		result.update,
+		result.targetUserId,
+		requesterPeerID,
+	)
+	if result.outcome != .Applied && !live {
 		return
 	}
 	if result.outcome != .Applied {
@@ -203,17 +209,6 @@ MainRouterState_handleAppendRoomLogResult :: proc(
 		return
 	}
 	roomID := request.roomID
-	MainRouterState_sendRoomLogEntry(
-		pm,
-		state,
-		roomID,
-		result.version,
-		result.entry,
-		result.memberUserIDs[:],
-		result.managerUserIDs[:],
-		result.targetUserId,
-		request.peerID,
-	)
 	if !result.membershipChanged {
 		return
 	}
@@ -230,8 +225,8 @@ MainRouterState_handleAppendRoomLogResult :: proc(
 		roomID,
 		result.targetUserId,
 		joined,
-		result.memberUserIDs[:],
-		request.peerID,
+		result.update.memberUserIDs[:],
+		requesterPeerID,
 	)
 }
 
@@ -263,6 +258,7 @@ MainRouterState_handleFetchRoomLogResult :: proc(
 			roomId = request.roomID,
 			afterVersion = request.targetUserID,
 			entries = result.entries,
+			lists = result.lists,
 			headVersion = result.headVersion,
 			hasMore = result.hasMore,
 		},

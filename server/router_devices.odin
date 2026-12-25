@@ -48,6 +48,7 @@ MainRouterState_askForAccount :: proc(
 			deviceKey = session.clientDeviceKey,
 			renameAccount = session.renameAccount,
 			deviceLists = common.deviceListsClone(session.deviceLists[:]),
+			serverIdentityPublicKey = state.serverIdentityPublicKey,
 		},
 		MainRouterState_identityPendingRequest(session^),
 	)
@@ -348,6 +349,7 @@ MainRouterState_handleClientStoreDeviceLists :: proc(
 			bundle = req.bundle,
 			hasBundle = req.hasBundle,
 			deviceKey = deviceKey,
+			serverIdentityPublicKey = state.serverIdentityPublicKey,
 		},
 		keyChange,
 	)
@@ -540,6 +542,11 @@ MainRouterState_devicesChanged :: proc(
 			common.ServerDeviceRefusedPayload{refusal = refused.refusal, lists = change.lists},
 		)
 	}
+	// Protocol 55: with the lists, so that whoever is in a room with the account need not ask for
+	// them.
+	for update in change.roomUpdates {
+		MainRouterState_sendRoomLogUpdate(pm, state, update)
+	}
 	MainRouterState_sendAboutUser(
 		pm,
 		state,
@@ -548,4 +555,50 @@ MainRouterState_devicesChanged :: proc(
 		0,
 		MainRouterVisibilityPayload{kind = .DevicesChanged, devicesUserID = change.userId},
 	)
+}
+
+// Protocol 55 (docs/plan/2026-12-24-multi-device.md, 8.1): how long before the connection was lost
+// a device list can have been stored whose answer was lost with it. Much longer than any request
+// takes; what everybody has heard of already costs only another look at the account's keys.
+DEVICES_LOST_ANSWER_SECONDS :: 3600
+
+// At a start and whenever the database is back: has the member logs told about devices, and after a
+// lost connection finds out which accounts have new device lists.
+MainRouterState_repairDevices :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
+	changedWithinSeconds := 0
+	if state.databaseLostAt != {} {
+		lost := time.tick_since(state.databaseLostAt)
+		changedWithinSeconds = int(time.duration_seconds(lost)) + DEVICES_LOST_ANSWER_SECONDS
+	}
+	MainRouterState_enqueueChannelDatabaseRequest(
+		pm,
+		state,
+		0,
+		common.DatabaseRepairDevicesRequest {
+			changedWithinSeconds = changedWithinSeconds,
+			serverIdentityPublicKey = state.serverIdentityPublicKey,
+		},
+		PendingDBRequest{requestType = .RepairDevices},
+	)
+}
+
+MainRouterState_handleRepairDevicesResult :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	request: PendingDBRequest,
+	response: common.DatabaseQueryResponse,
+) {
+	result, resultOK := response.result.(common.DatabaseRepairDevicesResult)
+	for update in result.roomUpdates {
+		MainRouterState_sendRoomLogUpdate(pm, state, update)
+	}
+	if !response.success || !resultOK || result.incomplete {
+		MainRouterState_databaseChangesFailed(state, request, response.message)
+		return
+	}
+	MainRouterState_databaseChangesWorked(state)
+	for change in result.changes {
+		MainRouterState_devicesChanged(pm, state, change)
+	}
+	state.databaseLostAt = {}
 }

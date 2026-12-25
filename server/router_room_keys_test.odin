@@ -96,6 +96,42 @@ routerRoomKeysTestMessage :: proc(
 	return sealed
 }
 
+// What an envelope of a chain names: the log's entry at the epoch, and the device whose chain it is.
+@(private = "file")
+routerRoomKeysTestBinding :: proc(
+	epoch: int,
+	chainKey: common.IdentityPrivateKeyBytes,
+) -> common.RoomKeyBinding {
+	return {
+		logHash        = serverTestLogHash(epoch),
+		chainDeviceKey = common.DevicePublicKeyBytes(serverTestSigningKey(chainKey).accountKey),
+	}
+}
+
+// The payload of an envelope sealed by the device with signingKey, of the chain of the one with
+// chainKey, or of its own.
+@(private = "file")
+routerRoomKeysTestPayload :: proc(
+	roomID, epoch: int,
+	chainID: common.ChainID,
+	envelope: []u8,
+	signingKey: common.IdentityPrivateKeyBytes,
+	chainKey: Maybe(common.IdentityPrivateKeyBytes) = nil,
+	senderID := 0,
+) -> common.ClientRoomKeyEnvelopePayload {
+	binding := routerRoomKeysTestBinding(epoch, chainKey.? or_else signingKey)
+	return {
+		roomId    = roomID,
+		epoch     = epoch,
+		chainId   = chainID,
+		envelope  = envelope,
+		senderId  = senderID,
+		logHash   = binding.logHash,
+		deviceKey = binding.chainDeviceKey,
+		signer    = serverTestSigner(signingKey),
+	}
+}
+
 // A SenderKey envelope by senderKey for (room, epoch, senderID, chain) with wraps for
 // recipients; the caller frees it.
 @(private = "file")
@@ -120,18 +156,21 @@ routerRoomKeysTestEnvelope :: proc(
 		epoch                   = epoch,
 		senderUserID            = senderID,
 		chainID                 = chainID,
+		binding                 = routerRoomKeysTestBinding(epoch, senderKey),
 	}
 	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	n: int
 	err: common.E2EEError
+	signingKey := serverTestSigningKey(senderKey)
 	if kind == .SenderKey {
 		chainKey: common.ChainKey
 		chainKey[0] = 9
-		n, err = common.sealSenderKeyDistribution(fields, 0, chainKey, wraps, senderKey, buffer[:])
+		n, err = common.sealSenderKeyDistribution(fields, 0, chainKey, wraps, signingKey, buffer[:])
 	} else {
-		aad := common.makeRoomKeyAAD(fields)
+		aadBuffer: common.E2EEAADBuffer
+		aad := common.writeRoomKeyAAD(fields, &aadBuffer)
 		plaintext := [4]u8{1, 2, 3, 4}
-		n, err = common.sealEnvelopeV3(kind, aad[:], plaintext[:], wraps, senderKey, buffer[:])
+		n, err = common.sealEnvelopeV3(kind, aad, plaintext[:], wraps, signingKey, buffer[:])
 	}
 	assert(err == .None, fmt.tprintf("expected the envelope to seal, got %v", err))
 	envelope := make([]u8, n)
@@ -388,6 +427,7 @@ routerRoomKeysTestForward :: proc(
 	forwarderID, aadRecipient: int,
 	recipients: []int,
 	kind := common.EnvelopeKind.RoomKeyForward,
+	chainKey: Maybe(common.IdentityPrivateKeyBytes) = nil,
 ) -> []u8 {
 	wraps := make([]common.EnvelopeRecipient, len(recipients))
 	defer delete(wraps)
@@ -396,7 +436,8 @@ routerRoomKeysTestForward :: proc(
 		assert(ok, "expected a recipient key")
 		wraps[index] = {userID, keyPair.publicKey, serverTestKEMKey()}
 	}
-	aad := common.makeRoomKeyForwardAAD(
+	aadBuffer: common.E2EEAADBuffer
+	aad := common.writeRoomKeyForwardAAD(
 		common.RoomKeyForwardAADFields {
 			serverIdentityPublicKey = test.h.state.serverIdentityPublicKey,
 			roomID = roomID,
@@ -405,7 +446,10 @@ routerRoomKeysTestForward :: proc(
 			chainID = chainID,
 			forwarderUserID = forwarderID,
 			recipientUserID = aadRecipient,
+			// Everybody here forwards alice's chain, unless a test says whose.
+			binding = routerRoomKeysTestBinding(epoch, chainKey.? or_else test.keys[0]),
 		},
+		&aadBuffer,
 	)
 	plaintext: [common.SENDER_KEY_DISTRIBUTION_SIZE]u8
 	_, encodeErr := common.encodeSenderKeyDistribution(
@@ -414,7 +458,8 @@ routerRoomKeysTestForward :: proc(
 	)
 	assert(encodeErr == .None, "expected the forward plaintext to encode")
 	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
-	n, err := common.sealEnvelopeV3(kind, aad[:], plaintext[:], wraps, forwarderKey, buffer[:])
+	signingKey := serverTestSigningKey(forwarderKey)
+	n, err := common.sealEnvelopeV3(kind, aad, plaintext[:], wraps, signingKey, buffer[:])
 	assert(err == .None, fmt.tprintf("expected the forward to seal, got %v", err))
 	envelope := make([]u8, n)
 	copy(envelope, buffer[:n])
@@ -437,12 +482,7 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 		&test.transports[0],
 		1,
 		.ClientRoomKeyEnvelope,
-		common.ClientRoomKeyEnvelopePayload {
-			roomId = 9,
-			epoch = 2,
-			chainId = chainID,
-			envelope = envelope,
-		},
+		routerRoomKeysTestPayload(9, 2, chainID, envelope, test.keys[0]),
 	)
 	query := routerPollDatabaseQuery(h)
 	request, requestOK := query.request.(common.DatabaseStoreRoomKeyEnvelopeRequest)
@@ -453,10 +493,11 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 		request.epoch == 2 &&
 		request.chainId == chainID &&
 		string(request.envelope) == string(envelope) &&
-		len(request.recipientUserIDs) == 2 &&
-		request.recipientUserIDs[0] == 42 &&
-		request.recipientUserIDs[1] == 43,
-		fmt.tprintf("expected the envelope with its wraps' users, got %v", request),
+		request.logHash == serverTestLogHash(2) &&
+		request.deviceKey == h.state.peerSessions[1].clientDeviceKey &&
+		request.sessionDeviceKey == request.deviceKey &&
+		request.signer == serverTestSigner(test.keys[0]),
+		fmt.tprintf("expected the envelope as sent, got %v", request),
 	)
 	// The core's length, so the database stores the core and each wrap apart.
 	decoded, structureErr := common.checkEnvelopeV3Structure(envelope)
@@ -468,8 +509,12 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 	copy(stored, core)
 	storedWraps := make([]u8, len(envelopeWraps))
 	copy(storedWraps, envelopeWraps)
-	recipients := make([dynamic]int)
-	append(&recipients, 42, 43)
+	recipients := make([dynamic]common.EnvelopeRecipientDevice)
+	append(
+		&recipients,
+		common.EnvelopeRecipientDevice{42, h.state.peerSessions[1].clientDeviceKey, 0},
+		common.EnvelopeRecipientDevice{43, h.state.peerSessions[2].clientDeviceKey, 1},
+	)
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
 		&h.state,
@@ -486,7 +531,7 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 					chainId = chainID,
 					envelope = stored,
 				},
-				recipientUserIDs = recipients,
+				recipients = recipients,
 				wraps = storedWraps,
 			},
 		},
@@ -591,7 +636,15 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 		{roomId = 9, epoch = 0, chainId = chainID, envelope = envelope},
 	}
 	for refused in cases {
-		routerTestSendSealed(h, &test.transports[0], 1, .ClientRoomKeyEnvelope, refused)
+		// Only the one thing is wrong with each.
+		payload := routerRoomKeysTestPayload(
+			refused.roomId,
+			refused.epoch,
+			refused.chainId,
+			refused.envelope,
+			test.keys[0],
+		)
+		routerTestSendSealed(h, &test.transports[0], 1, .ClientRoomKeyEnvelope, payload)
 		routerTestExpectProtocolError(h, test.peers[:], common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE)
 		routerTestExpectNoDatabaseQuery(h, "expected an invalid envelope to stay local")
 	}
@@ -602,12 +655,7 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 		&test.transports[1],
 		2,
 		.ClientRoomKeyEnvelope,
-		common.ClientRoomKeyEnvelopePayload {
-			roomId = 9,
-			epoch = 2,
-			chainId = chainID,
-			envelope = envelope,
-		},
+		routerRoomKeysTestPayload(9, 2, chainID, envelope, test.keys[1]),
 	)
 	routerTestExpectProtocolError(h, test.peers[:], common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE)
 	routerTestExpectNoDatabaseQuery(h, "expected a replayed envelope to stay local")
@@ -621,6 +669,9 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 		{.WrongRecipients, common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE},
 		{.NotMember, "Not a room member"},
 		{.NotEncrypted, common.ROOM_LOG_NOT_ENCRYPTED_MESSAGE},
+		{.OtherDevice, common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE},
+		{.UnknownDevice, common.ROOM_DEVICE_UNKNOWN_MESSAGE},
+		{.UnknownSigner, common.MESSAGE_DEVICE_LIST_UNKNOWN_MESSAGE},
 	}
 	for refused in outcomes {
 		routerTestSendSealed(
@@ -628,12 +679,7 @@ testRoomChainsRouterKeyEnvelopeGoesToItsWrapsOnly :: proc(t: ^testing.T) {
 			&test.transports[0],
 			1,
 			.ClientRoomKeyEnvelope,
-			common.ClientRoomKeyEnvelopePayload {
-				roomId = 9,
-				epoch = 2,
-				chainId = chainID,
-				envelope = envelope,
-			},
+			routerRoomKeysTestPayload(9, 2, chainID, envelope, test.keys[0]),
 		)
 		refusedQuery := routerPollDatabaseQuery(h)
 		IPC__database_query_request_deinit(refusedQuery.request)
@@ -781,7 +827,11 @@ testRoomChainsRouterFetchAndKeyRequests :: proc(t: ^testing.T) {
 		checkQuery.request_id,
 		common.DatabaseQueryResponse {
 			success = true,
-			result = common.DatabaseRoomKeyRequestCheckResult{allowed = true, request = check},
+			result = common.DatabaseRoomKeyRequestCheckResult {
+				allowed = true,
+				request = check,
+				chainDeviceKey = h.state.peerSessions[1].clientDeviceKey,
+			},
 		},
 	)
 	requestPeer, requestPacket := routerTestReceive(h, test.peers[:])
@@ -802,13 +852,14 @@ testRoomChainsRouterFetchAndKeyRequests :: proc(t: ^testing.T) {
 			relayed.epoch == 2 &&
 			relayed.chainId == chainID &&
 			relayed.requesterId == 43 &&
+			relayed.deviceKey == h.state.peerSessions[2].clientDeviceKey &&
 			relayed.senderId == 42,
 			fmt.tprintf("expected bob's request as asked, got %v", relayed),
 		)
 	}
 	routerTestExpectNoNetworkMessage(h, "expected the request for alice only")
 
-	// A refused check answers nobody; asking oneself is refused at once.
+	// A refused check answers nobody.
 	routerTestSendSealed(
 		h,
 		&test.transports[1],
@@ -832,20 +883,6 @@ testRoomChainsRouterFetchAndKeyRequests :: proc(t: ^testing.T) {
 		},
 	)
 	routerTestExpectNoNetworkMessage(h, "expected a refused key request to reach nobody")
-	routerTestSendSealed(
-		h,
-		&test.transports[1],
-		2,
-		.ClientRequestRoomKey,
-		common.ClientRequestRoomKeyPayload {
-			roomId = 9,
-			epoch = 2,
-			senderId = 43,
-			chainId = chainID,
-		},
-	)
-	routerTestExpectProtocolError(h, test.peers[:], common.ROOM_KEY_REQUEST_INVALID_MESSAGE)
-	routerTestExpectNoDatabaseQuery(h, "expected a request to oneself to stay local")
 }
 
 // Protocol 20 (design 6.6): bob forwards alice's chain to carol. The router checks the forward
@@ -868,13 +905,7 @@ testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
 		&test.transports[1],
 		2,
 		.ClientRoomKeyEnvelope,
-		common.ClientRoomKeyEnvelopePayload {
-			roomId = 9,
-			epoch = 2,
-			chainId = chainID,
-			envelope = forward,
-			senderId = 42,
-		},
+		routerRoomKeysTestPayload(9, 2, chainID, forward, test.keys[1], test.keys[0], 42),
 	)
 	query := routerPollDatabaseQuery(h)
 	request, requestOK := query.request.(common.DatabaseStoreRoomKeyEnvelopeRequest)
@@ -886,8 +917,10 @@ testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
 		request.epoch == 2 &&
 		request.chainId == chainID &&
 		string(request.envelope) == string(forward) &&
-		len(request.recipientUserIDs) == 1 &&
-		request.recipientUserIDs[0] == 44,
+		request.logHash == serverTestLogHash(2) &&
+		request.deviceKey == h.state.peerSessions[1].clientDeviceKey &&
+		request.sessionDeviceKey == h.state.peerSessions[2].clientDeviceKey &&
+		request.signer == serverTestSigner(test.keys[1]),
 		fmt.tprintf("expected bob's forward of alice's chain to carol, got %v", request),
 	)
 	IPC__database_query_request_deinit(query.request)
@@ -898,8 +931,11 @@ testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
 	copy(stored, core)
 	storedWraps := make([]u8, len(decoded.wraps))
 	copy(storedWraps, decoded.wraps)
-	recipients := make([dynamic]int)
-	append(&recipients, 44)
+	recipients := make([dynamic]common.EnvelopeRecipientDevice)
+	append(
+		&recipients,
+		common.EnvelopeRecipientDevice{44, h.state.peerSessions[3].clientDeviceKey, 0},
+	)
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
 		&h.state,
@@ -917,7 +953,7 @@ testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
 					envelope = stored,
 					forwarderId = 43,
 				},
-				recipientUserIDs = recipients,
+				recipients = recipients,
 				wraps = storedWraps,
 			},
 		},
@@ -961,13 +997,7 @@ testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
 			&test.transports[1],
 			2,
 			.ClientRoomKeyEnvelope,
-			common.ClientRoomKeyEnvelopePayload {
-				roomId = 9,
-				epoch = 2,
-				chainId = chainID,
-				envelope = forward,
-				senderId = 42,
-			},
+			routerRoomKeysTestPayload(9, 2, chainID, forward, test.keys[1], test.keys[0], 42),
 		)
 		verdictQuery := routerPollDatabaseQuery(h)
 		IPC__database_query_request_deinit(verdictQuery.request)
@@ -1032,7 +1062,16 @@ testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
 		{roomId = 9, epoch = 2, chainId = chainID, envelope = forward, senderId = -1},
 	}
 	for refused, index in cases {
-		routerTestSendSealed(h, &test.transports[1], 2, .ClientRoomKeyEnvelope, refused)
+		payload := routerRoomKeysTestPayload(
+			refused.roomId,
+			refused.epoch,
+			refused.chainId,
+			refused.envelope,
+			test.keys[1],
+			refused.senderId == 0 ? test.keys[1] : test.keys[0],
+			refused.senderId,
+		)
+		routerTestSendSealed(h, &test.transports[1], 2, .ClientRoomKeyEnvelope, payload)
 		routerTestExpectProtocolError(h, test.peers[:], common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE)
 		routerTestExpectNoDatabaseQuery(
 			h,
@@ -1057,7 +1096,7 @@ testRoomChainsRouterForwardsAndFullHistoryRequests :: proc(t: ^testing.T) {
 	check, checkOK := checkQuery.request.(common.DatabaseRoomKeyRequestCheckRequest)
 	assert(checkOK && check.requesterId == 44, "expected carol's request checked")
 	members := make([dynamic]int)
-	append(&members, 42, 43)
+	append(&members, 42, 43, 44)
 	MainRouterState_handleDatabaseResult(
 		&h.pm,
 		&h.state,

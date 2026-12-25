@@ -26,6 +26,10 @@ import "core:time"
 //   member log entry of an encrypted room (clients fetch the log once a room's version in the list
 //   is above theirs). A client that signed in just before the outage got no
 //   lists at all. The room list also corrects voice (MainRouterState_voiceFollowRoomList).
+// - Which devices accounts have (#86): a device list may have been stored while its answer was lost.
+//   Every account with a list from that time is announced as if it had just come: the sessions of
+//   the devices it removed end, and whoever may see the account hears ServerUserDevicesChanged. The
+//   encrypted rooms whose member log lacks a device get it (MainRouterState_repairDevices).
 // - Every session gets its count of open message reports, and the pass that deletes old ones runs
 //   again (router_message_reports.odin).
 // - An attachment sweep or startup scan whose answer was lost may have deleted rows whose files
@@ -44,10 +48,6 @@ import "core:time"
 //   clients know, so they do not fetch it before their next append or message is refused.
 // - An encryption key: its client publishes it again when it next connects, and until then
 //   whoever seals to the old one is refused and fetches the new one (ServerSealRefused).
-//
-// And a device list (#86) that was stored while its answer was lost: a session of a device that it
-// removed goes on until it ends by itself, and nobody hears ServerUserDevicesChanged. No client can
-// send one before DEVICE_LISTS_ENABLED; whoever enables it has to read the lists again here.
 
 MainRouterState_databaseConnectionChanged :: proc(
 	pm: ^ProcessManager,
@@ -56,6 +56,9 @@ MainRouterState_databaseConnectionChanged :: proc(
 ) {
 	state.databaseDisconnected = !connected
 	if !connected {
+		if state.databaseLostAt == {} {
+			state.databaseLostAt = time.tick_now()
+		}
 		return
 	}
 	// First, so that the unread counts in the lists below include what readers hear of before.
@@ -64,6 +67,7 @@ MainRouterState_databaseConnectionChanged :: proc(
 	retry := &state.databaseChangesRetry
 	retry.loadRestricted = true
 	retry.loadAccounts = true
+	retry.repairDevices = true
 	retry.failures = 0
 	retry.waiting = true
 	retry.dueAt = time.tick_now()
@@ -75,7 +79,7 @@ MainRouterState_databaseConnectionChanged :: proc(
 	// Only what an append announced after a join check was sent matters here (#77), and nothing is
 	// in the database now. A version it is behind on comes with the room lists; one it is ahead
 	// of, from a member log an admin truncated in the lost request, would never be corrected.
-	clear(&state.roomLogVersions)
+	clear(&state.roomLogHeads)
 	for peerID, session in state.peerSessions {
 		if !session.isAuthenticated {
 			continue

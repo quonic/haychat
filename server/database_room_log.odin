@@ -2,8 +2,8 @@ package server
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
-import "core:time"
 import "pg"
 
 // Encrypted rooms' member logs (protocol 18, migration 7, e2ee-design.md 6.1, 6.2).
@@ -12,17 +12,21 @@ import "pg"
 //
 // 1. Lock the room row (FOR UPDATE) and read its flag, head version, mode, creator and the
 //    requester's ManageRooms and ManageRoomMembers permissions (protocol 23) and membership.
-// 2. Replay every stored entry with common.replayRoomLog (no pins: the server has none), so the
-//    state it validates against is the log's, never room_members. A stored log that does not
+// 2. Replay every stored entry with common.replayRoomLogDevices (no pins: the server has none), so
+//    the state it validates against is the log's, never room_members. A stored log that does not
 //    replay, or whose head is not rooms.log_version, refuses every append (Damaged).
-// 3. Validate the new entry with RoomLogState_validate. The server's "pins" are the accounts'
+// 3. Protocol 55 (#86): write a SetDevices for every device list that the log lacks something of
+//    (database_room_log_devices.odin). They stay whatever becomes of the entry, which is refused
+//    with Conflict because of them.
+// 4. Validate the new entry with RoomLogDeviceState_validate. The server's "pins" are the accounts'
 //    users.public_key: every identity key an entry names must be the named account's own key,
-//    and an account without one cannot be named.
-// 4. Check the server's own rules of design 5.1 on top (below).
+//    and an account without one cannot be named. Then check the server's own rules of design 5.1
+//    on top (below).
 // 5. Store the entry, move rooms.log_version, apply it to room_members (and room_log_managers,
-//    and rooms.access for SetAccess), and commit.
+//    and rooms.access for SetAccess), do 3 once more for the accounts it let in, and commit.
 //
-// The server's rules: every signed entry's actor is the requester. Create needs ManageRooms
+// The server's rules: every signed entry's actor is the requester, with the session's device
+// (protocol 55). Create needs ManageRooms
 // (protocol 23; the admin role before it) and the room's creator, on a room at version 0, with
 // the room's own access and history. Add needs ManageMembers in the room (protocol 24: the
 // server's ManageRoomMembers, an admin, or a member's room grant;
@@ -51,12 +55,13 @@ DATABASE_ROOM_LOG_LOCK_SQL ::
 	"FROM rooms r WHERE r.id = $2::bigint FOR UPDATE"
 
 // A ban's lock (protocol 32, #72) does not wait: a room another connection holds is reported
-// to the admin instead of holding up the database worker.
+// to the admin instead of holding up the database worker. Nor does the one for a stored device list
+// (protocol 55).
 DATABASE_ROOM_LOG_LOCK_NOWAIT_SQL :: DATABASE_ROOM_LOG_LOCK_SQL + " NOWAIT"
 
-// $1 the banned account: the encrypted rooms it is a member or (protocol 33, #195) a log
-// manager of, in the order a ban locks them.
-DATABASE_ROOM_LOG_BANNED_ROOMS_SQL ::
+// $1 an account: the encrypted rooms it is a member or (protocol 33, #195) a log manager of, in
+// the order in which a ban or a stored device list locks them.
+DATABASE_ROOM_LOG_ACCOUNT_ROOMS_SQL ::
 	"SELECT r.id::text FROM rooms r WHERE r.encrypted AND (" +
 	"EXISTS (SELECT 1 FROM room_members rm WHERE rm.room_id = r.id " +
 	"AND rm.user_id = $1::bigint) OR " +
@@ -127,7 +132,7 @@ DATABASE_FETCH_ROOM_LOG_SQL ::
 	"ORDER BY version LIMIT $4::bigint) e ON true ORDER BY e.version"
 
 // What the lock statement read.
-@(private = "file")
+@(private)
 RoomLogLockedRoom :: struct {
 	found:             bool,
 	encrypted:         bool,
@@ -254,7 +259,7 @@ databaseRoomLogIDArray :: proc(ids: []int) -> string {
 // Locks roomID's row and reads it. With noWait a row another connection holds is not waited
 // for: locked is true (ok too, nothing found), and the caller's transaction is aborted until it
 // rolls back to a savepoint.
-@(private = "file")
+@(private)
 databaseRoomLogLock :: proc(
 	conn: pg.Conn,
 	actorUserID, roomID: int,
@@ -301,10 +306,10 @@ databaseRoomLogLock :: proc(
 	return room, true, false
 }
 
-// The stored entries of roomID in version order (owned; free with databaseRoomLogFreeEntries).
-// ok is false for a query failure; damaged is true for a row that is not hex or a version that
-// is not the next.
-@(private = "file")
+// The stored entries of roomID in version order (owned; free with common.deviceListsDelete). ok is
+// false for a query failure; damaged is true for a row that is not hex or a version that is not the
+// next.
+@(private)
 databaseRoomLogLoadEntries :: proc(
 	conn: pg.Conn,
 	roomID: int,
@@ -351,52 +356,6 @@ databaseRoomLogHexBytes :: proc(result: pg.Result, row, column: i32) -> ([]u8, b
 	return bytes, true
 }
 
-@(private = "file")
-databaseRoomLogFreeEntries :: proc(entries: ^[dynamic][]u8) {
-	for entry in entries {
-		delete(entry)
-	}
-	delete(entries^)
-	entries^ = nil
-}
-
-// Replays the stored log of room. damaged is true when it does not replay or its head is not
-// the room's log_version; the state is then freed.
-@(private = "file")
-databaseRoomLogReplay :: proc(
-	conn: pg.Conn,
-	room: RoomLogLockedRoom,
-	roomID: int,
-	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
-) -> (
-	state: common.RoomLogState,
-	ok: bool,
-	damaged: bool,
-) {
-	entries, loadOK, loadDamaged := databaseRoomLogLoadEntries(conn, roomID)
-	defer databaseRoomLogFreeEntries(&entries)
-	if !loadOK {
-		return {}, false, false
-	}
-	if loadDamaged || len(entries) != room.logVersion {
-		databaseRoomLogReportDamage(conn, roomID, room.logVersion, serverIdentityPublicKey)
-		return {}, true, true
-	}
-	ctx := common.RoomLogContext {
-		serverIdentityPublicKey = serverIdentityPublicKey,
-	}
-	if len(entries) == 0 {
-		return common.RoomLogState_init(roomID), true, false
-	}
-	replayed, replayErr, _ := common.replayRoomLog(roomID, entries[:], ctx)
-	if replayErr != .None {
-		// Protocol 35 (#196): say which version to truncate to.
-		databaseRoomLogReportDamage(conn, roomID, room.logVersion, serverIdentityPublicKey)
-		return {}, true, true
-	}
-	return replayed, true, false
-}
-
 // Reads the identity keys of userIDs into table.keys.
 @(private = "file")
 databaseRoomLogLoadKeys :: proc(conn: pg.Conn, userIDs: []int, table: ^RoomLogKeyTable) -> bool {
@@ -439,15 +398,15 @@ roomLogSortedUserIDs :: proc(users: map[int]common.IdentityPublicKeyBytes) -> [d
 }
 
 // What storing an applied entry changed.
-@(private = "file")
+@(private)
 RoomLogStored :: struct {
 	ok:                bool,
 	membershipChanged: bool,
 }
 
 // Stores entry (already applied to state, which is the state after it) and applies it to the
-// room's tables. Runs inside the caller's transaction.
-@(private = "file")
+// room's tables. Runs inside the caller's transaction, as a part of RoomLogWork_write.
+@(private)
 databaseRoomLogStore :: proc(
 	conn: pg.Conn,
 	roomID: int,
@@ -551,6 +510,10 @@ roomLogAppendOutcomeFor :: proc(err: common.RoomLogError) -> common.RoomLogAppen
 		return .NotAuthorized
 	case .RoomFull:
 		return .RoomFull
+	case .UnknownList:
+		return .UnknownList
+	case .UnknownDevice, .RemovedDevice:
+		return .UnknownDevice
 	}
 	return .Invalid
 }
@@ -604,7 +567,7 @@ databaseExecuteAppendRoomLog :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseAppendRoomLogRequest,
 ) -> common.DatabaseQueryResponse {
-	if len(request.entry) == 0 || len(request.entry) > common.ROOM_LOG_ENTRY_MAX_BYTES {
+	if len(request.entry) == 0 || len(request.entry) > common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES {
 		return databaseSuccess(
 			common.DatabaseAppendRoomLogResult{outcome = .Invalid, logError = .TooLarge},
 		)
@@ -613,64 +576,74 @@ databaseExecuteAppendRoomLog :: proc(
 	if !beginOK {
 		return databaseConnectionError(conn)
 	}
-	result, failure, failed := databaseAppendRoomLogInTransaction(conn, request)
-	if failed {
-		databaseRoomLogRollback(conn, transaction)
-		return failure
-	}
-	if result.outcome != .Applied {
-		databaseRoomLogRollback(conn, transaction)
-		return databaseSuccess(result)
-	}
-	if !databaseRoomLogCommit(conn, transaction) {
-		delete(result.entry)
-		delete(result.memberUserIDs)
-		delete(result.managerUserIDs)
+	result, ok := databaseAppendRoomLogInTransaction(conn, request)
+	if !ok || !databaseRoomLogCommit(conn, transaction) {
+		common.RoomLogUpdate_deinit(&result.update)
 		return databaseRoomLogRollbackFailed(conn, transaction)
 	}
 	return databaseSuccess(result)
 }
 
-// Everything between BEGIN and COMMIT. failed with failure for a database error; otherwise
-// result says what happened (and owns its arrays when Applied).
+// Everything between BEGIN and COMMIT. Not ok after a database error; otherwise result says what
+// happened, and what was written stays, also when the entry was refused.
 @(private = "file")
 databaseAppendRoomLogInTransaction :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseAppendRoomLogRequest,
 ) -> (
 	result: common.DatabaseAppendRoomLogResult,
-	failure: common.DatabaseQueryResponse,
-	failed: bool,
+	ok: bool,
 ) {
 	room, lockOK, _ := databaseRoomLogLock(conn, request.actorUserId, request.roomId)
 	if !lockOK {
-		return {}, databaseConnectionError(conn), true
+		return {}, false
 	}
 	if !room.found {
-		return {outcome = .NotMember}, {}, false
+		return {outcome = .NotMember}, true
 	}
 	if !room.encrypted {
-		return {outcome = .NotEncrypted}, {}, false
+		return {outcome = .NotEncrypted}, true
 	}
-	state, replayOK, damaged := databaseRoomLogReplay(
+	work, loadOK, damaged := RoomLogWork_load(
 		conn,
-		room,
 		request.roomId,
+		room.logVersion,
 		request.serverIdentityPublicKey,
 	)
-	if !replayOK {
-		return {}, databaseConnectionError(conn), true
+	if !loadOK || damaged {
+		return {outcome = .Damaged}, loadOK
 	}
-	if damaged {
-		return {outcome = .Damaged}, {}, false
+	defer RoomLogWork_deinit(&work)
+	RoomLogWork_addDevices(&work) or_return
+	databaseAppendEntry(&work, room, request, &result) or_return
+	if result.outcome == .Applied {
+		RoomLogWork_addDevices(&work) or_return
 	}
-	defer common.RoomLogState_deinit(&state)
+	result.update = RoomLogWork_takeUpdate(&work)
+	return result, true
+}
 
+// The entry itself: result is everything but the update.
+@(private = "file")
+databaseAppendEntry :: proc(
+	work: ^RoomLogWork,
+	room: RoomLogLockedRoom,
+	request: common.DatabaseAppendRoomLogRequest,
+	result: ^common.DatabaseAppendRoomLogResult,
+) -> (
+	ok: bool,
+) {
 	// The accounts the entry names, so their keys can stand in for pins.
 	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
-	decoded, decodeErr := common.decodeRoomLogEntry(request.entry, managers[:])
+	managerLists: [common.ROOM_LOG_MANAGERS_MAX]common.DeviceListHash
+	decoded, decodeErr := common.decodeRoomLogDeviceEntry(
+		request.entry,
+		managers[:],
+		managerLists[:],
+	)
 	if decodeErr != .None {
-		return {outcome = .Invalid, logError = decodeErr}, {}, false
+		result^ = {outcome = .Invalid, logError = decodeErr}
+		return true
 	}
 	named := make([dynamic]int, 0, len(decoded.settings.managers) + 2)
 	defer delete(named)
@@ -689,52 +662,55 @@ databaseAppendRoomLogInTransaction :: proc(
 	}
 	defer delete(table.keys)
 	defer delete(table.restricted)
-	if len(named) > 0 && !databaseRoomLogLoadKeys(conn, named[:], &table) {
-		return {}, databaseConnectionError(conn), true
+	if len(named) > 0 {
+		databaseRoomLogLoadKeys(work.conn, named[:], &table) or_return
+		RoomLogWork_findLists(work, request.entry, named[:]) or_return
 	}
-	ctx := common.RoomLogContext {
-		serverIdentityPublicKey = request.serverIdentityPublicKey,
-		lookupPin               = roomLogKeyTableLookup,
-		pinUserData             = &table,
+	pins := common.RoomLogContext {
+		lookupPin   = roomLogKeyTableLookup,
+		pinUserData = &table,
 	}
-	entry, validateErr := common.RoomLogState_validate(&state, request.entry, ctx)
+	entry, validateErr := common.RoomLogDeviceState_validate(
+		&work.state,
+		request.entry,
+		RoomLogWork_context(work, pins),
+	)
 	if validateErr != .None {
-		return {outcome = roomLogAppendOutcomeFor(validateErr), logError = validateErr}, {}, false
+		result^ = {outcome = roomLogAppendOutcomeFor(validateErr), logError = validateErr}
+		return true
+	}
+	if entry.actorDeviceKey != request.deviceKey {
+		result.outcome = .NotAuthorized
+		return true
 	}
 	view := RoomLogLockedRoomView {
-		access            = room.access,
-		historyVisibility = room.historyVisibility,
-		createdBy         = room.createdBy,
+		access              = room.access,
+		historyVisibility   = room.historyVisibility,
+		createdBy           = room.createdBy,
 		actorManagesRooms   = room.actorManagesRooms,
 		actorIsMember       = room.actorIsMember,
 		actorManagesMembers = room.actorManagesMembers,
 		targetRestricted    = table.restricted[decoded.targetUserID],
 	}
-	if allowed := roomLogServerAllows(view, request.actorUserId, entry); allowed != .Applied {
-		return {outcome = allowed}, {}, false
+	allowed := roomLogServerAllows(view, request.actorUserId, entry.base)
+	if allowed != .Applied {
+		result.outcome = allowed
+		return true
 	}
-	if _, applyErr := common.RoomLogState_apply(&state, request.entry, ctx); applyErr != .None {
-		return {outcome = roomLogAppendOutcomeFor(applyErr), logError = applyErr}, {}, false
+	written, membershipChanged, writeErr := RoomLogWork_write(work, request.entry, pins) or_return
+	if writeErr != .None {
+		result^ = {outcome = roomLogAppendOutcomeFor(writeErr), logError = writeErr}
+		return true
 	}
-	stored := databaseRoomLogStore(conn, request.roomId, entry, request.entry, &state)
-	if !stored.ok {
-		return {}, databaseConnectionError(conn), true
+	result^ = {
+		outcome           = .Applied,
+		version           = written.version,
+		action            = written.action,
+		targetUserId      = written.action == .Create ? written.actorUserID : written.targetUserID,
+		membershipChanged = membershipChanged,
+		access            = common.RoomAccess(int(work.state.access)),
 	}
-	storedEntry := make([]u8, len(request.entry))
-	copy(storedEntry, request.entry)
-	return common.DatabaseAppendRoomLogResult {
-			outcome = .Applied,
-			entry = storedEntry,
-			version = entry.version,
-			action = entry.action,
-			targetUserId = entry.action == .Create ? entry.actorUserID : entry.targetUserID,
-			membershipChanged = stored.membershipChanged,
-			memberUserIDs = roomLogSortedUserIDs(state.members),
-			managerUserIDs = roomLogSortedUserIDs(state.managers),
-			access = common.RoomAccess(int(state.access)),
-		},
-		{},
-		false
+	return true
 }
 
 // An admin's ClientRemoveRoomMember on an encrypted room (design 6.2): the server writes the
@@ -748,33 +724,41 @@ databaseExecuteServerRoomLogRemove :: proc(
 	if !beginOK {
 		return databaseConnectionError(conn)
 	}
-	result, failure, failed, _ := databaseServerRoomLogRemoveInTransaction(conn, request)
-	if failed {
+	removal, _, ok := databaseServerRoomLogRemoveInTransaction(conn, request)
+	if ok && (removal.outcome != .Applied || !removal.changed) {
 		databaseRoomLogRollback(conn, transaction)
-		return failure
+		return databaseSuccess(removal.result)
 	}
-	if result.outcome != .Applied || !result.changed {
-		databaseRoomLogRollback(conn, transaction)
-		return databaseSuccess(result)
-	}
-	if !databaseRoomLogCommit(conn, transaction) {
-		delete(result.memberUserIDs)
-		delete(result.logEntry)
-		delete(result.managerUserIDs)
+	if !ok || !databaseRoomLogCommit(conn, transaction) {
+		RoomLogRemoval_deinit(&removal)
 		return databaseRoomLogRollbackFailed(conn, transaction)
 	}
-	return databaseSuccess(result)
+	return databaseSuccess(removal.result)
 }
 
-// The removal inside the caller's transaction. locked (only with noWait) means another
+// wasMember and wasManager: the account was one and is none any more.
+@(private = "file")
+RoomLogRemoval :: struct {
+	using result: common.DatabaseRoomMemberActionResult,
+	wasMember:    bool,
+	wasManager:   bool,
+}
+
+@(private = "file")
+RoomLogRemoval_deinit :: proc(removal: ^RoomLogRemoval) {
+	delete(removal.memberUserIDs)
+	common.RoomLogUpdate_deinit(&removal.update)
+	removal^ = {}
+}
+
+// The removal inside the caller's transaction, which is over after a database error (not ok). Before
+// it the log gets the devices that it lacks (protocol 55). locked (only with noWait) means another
 // connection holds the room: nothing changed, and the transaction is aborted until the caller
 // rolls back to a savepoint.
 //
-// With managerEntry (a ban, protocol 33, #195), a target the verified log names as a manager
+// With asManager (a ban, protocol 33, #195), a target the verified log names as a manager
 // is then removed as one too: the server's unsigned RemoveManager, after the Remove when it is
-// also a member, even when it is the last manager. managerEntry receives it (entry owned, nil
-// when the target was no manager), and result.changed is set for either entry; result.logEntry
-// is nil when the target was no member.
+// also a member, even when it is the last manager. changed is set for either entry.
 //
 // decided (a ban) skips the requester's permission: the ban's own statement, or whoever wrote it
 // to the database (#75), has decided already. Since protocol 47 (#113) a ban's requester need
@@ -784,13 +768,12 @@ databaseServerRoomLogRemoveInTransaction :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseRoomMemberActionRequest,
 	noWait := false,
-	managerEntry: ^RoomLogServerEntry = nil,
+	asManager := false,
 	decided := false,
 ) -> (
-	result: common.DatabaseRoomMemberActionResult,
-	failure: common.DatabaseQueryResponse,
-	failed: bool,
+	removal: RoomLogRemoval,
 	locked: bool,
+	ok: bool,
 ) {
 	room, lockOK, roomLocked := databaseRoomLogLock(
 		conn,
@@ -798,139 +781,76 @@ databaseServerRoomLogRemoveInTransaction :: proc(
 		request.roomId,
 		noWait,
 	)
-	if !lockOK {
-		return {}, databaseConnectionError(conn), true, false
-	}
-	if roomLocked {
-		return {}, {}, false, true
+	if !lockOK || roomLocked {
+		return {}, roomLocked, lockOK
 	}
 	// The same order of refusals as an unencrypted removal.
 	if !room.actorManagesMembers && !decided {
-		return {outcome = .AdminRequired}, {}, false, false
+		removal.outcome = .AdminRequired
+		return removal, false, true
 	}
 	if !room.found {
-		return {outcome = .UnknownRoom}, {}, false, false
+		removal.outcome = .UnknownRoom
+		return removal, false, true
 	}
 	if !databaseRoomLogUserExists(conn, request.targetUserId) {
-		return {outcome = .UnknownUser}, {}, false, false
+		removal.outcome = .UnknownUser
+		return removal, false, true
 	}
-	state, replayOK, damaged := databaseRoomLogReplay(
+	work, loadOK, damaged := RoomLogWork_load(
 		conn,
-		room,
 		request.roomId,
+		room.logVersion,
 		request.serverIdentityPublicKey,
 	)
-	if !replayOK {
-		return {}, databaseConnectionError(conn), true, false
+	if !loadOK || damaged {
+		removal.outcome = .LogDamaged
+		return removal, false, loadOK
 	}
-	if damaged {
-		return {outcome = .LogDamaged}, {}, false, false
+	defer RoomLogWork_deinit(&work)
+	removal.outcome = .Applied
+	removal.access = room.access
+	targetKey, isMember := work.state.members[request.targetUserId]
+	managerKey, isManager := work.state.managers[request.targetUserId]
+	if !isMember && !(isManager && asManager) {
+		return removal, false, true
 	}
-	defer common.RoomLogState_deinit(&state)
-	result.outcome = .Applied
-	result.access = room.access
-	targetKey, isMember := state.members[request.targetUserId]
-	managerKey, isManager := state.managers[request.targetUserId]
-	removeManager := managerEntry != nil && isManager
-	if !isMember && !removeManager {
-		return result, {}, false, false
+	if !RoomLogWork_addDevices(&work) {
+		return removal, false, false
 	}
-
+	refused: common.RoomLogError
 	if isMember {
-		written := databaseRoomLogWriteServerEntry(
-			conn,
-			request.roomId,
-			&state,
+		refused, ok = RoomLogWork_writeServerEntry(
+			&work,
 			.Remove,
 			request.targetUserId,
 			targetKey,
-			request.serverIdentityPublicKey,
 		)
-		if written.failed {
-			return {}, databaseConnectionError(conn), true, false
+		if !ok {
+			return removal, false, false
 		}
-		if written.refused {
-			return {outcome = .LogDamaged}, {}, false, false
-		}
-		result.logEntry = written.entry
-		result.logVersion = written.version
 	}
-	if removeManager {
-		written := databaseRoomLogWriteServerEntry(
-			conn,
-			request.roomId,
-			&state,
+	if isManager && asManager && refused == .None {
+		refused, ok = RoomLogWork_writeServerEntry(
+			&work,
 			.RemoveManager,
 			request.targetUserId,
 			managerKey,
-			request.serverIdentityPublicKey,
 		)
-		if written.failed || written.refused {
-			delete(result.logEntry)
-			if written.failed {
-				return {}, databaseConnectionError(conn), true, false
-			}
-			return {outcome = .LogDamaged}, {}, false, false
+		if !ok {
+			return removal, false, false
 		}
-		managerEntry^ = written
 	}
-	result.changed = true
-	result.memberUserIDs = roomLogSortedUserIDs(state.members)
-	result.managerUserIDs = roomLogSortedUserIDs(state.managers)
-	return result, {}, false, false
-}
-
-// One server entry databaseRoomLogWriteServerEntry wrote.
-@(private = "file")
-RoomLogServerEntry :: struct {
-	entry:   []u8, // owned; nil unless written
-	version: int,
-	refused: bool, // the log's rules refused it: nothing was stored
-	failed:  bool, // a database error: the caller's transaction must roll back
-}
-
-// Writes the server's unsigned action (Remove, or protocol 33's RemoveManager) of targetUserID
-// as the next entry of state, applies it to state and stores it, inside the caller's
-// transaction.
-@(private = "file")
-databaseRoomLogWriteServerEntry :: proc(
-	conn: pg.Conn,
-	roomID: int,
-	state: ^common.RoomLogState,
-	action: common.RoomLogAction,
-	targetUserID: int,
-	targetKey: common.IdentityPublicKeyBytes,
-	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
-) -> (
-	written: RoomLogServerEntry,
-) {
-	entry := common.RoomLogEntry {
-		roomID            = roomID,
-		version           = state.version + 1,
-		prevHash          = state.headHash,
-		action            = action,
-		targetUserID      = targetUserID,
-		targetIdentityKey = targetKey,
-		createdAt         = u64(max(time.time_to_unix(time.now()), 0)),
+	if refused != .None {
+		// The caller rolls back what was written before.
+		return {result = {outcome = .LogDamaged}}, false, true
 	}
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-	n, encodeErr := common.encodeRoomLogEntry(entry, buffer[:])
-	if encodeErr != .None {
-		return {refused = true}
-	}
-	ctx := common.RoomLogContext {
-		serverIdentityPublicKey = serverIdentityPublicKey,
-	}
-	if _, applyErr := common.RoomLogState_apply(state, buffer[:n], ctx); applyErr != .None {
-		return {refused = true}
-	}
-	if !databaseRoomLogStore(conn, roomID, entry, buffer[:n], state).ok {
-		return {failed = true}
-	}
-	written.entry = make([]u8, n)
-	copy(written.entry, buffer[:n])
-	written.version = entry.version
-	return
+	removal.changed = true
+	removal.wasMember = isMember
+	removal.wasManager = isManager && asManager
+	removal.memberUserIDs = roomLogSortedUserIDs(work.state.members)
+	removal.update = RoomLogWork_takeUpdate(&work)
+	return removal, false, true
 }
 
 // A ban (protocol 32, #72), inside the ban's transaction after DATABASE_ADMIN_BAN_SQL applied:
@@ -956,27 +876,21 @@ databaseRoomLogRemoveBanned :: proc(
 ) {
 	targetText := fmt.aprintf("%d", request.targetUserId)
 	defer delete(targetText)
-	rooms := databaseRoomLogQuery(conn, DATABASE_ROOM_LOG_BANNED_ROOMS_SQL, {targetText})
-	if rooms == nil {
+	roomIDs, roomsOK := databaseRoomLogReadIDs(
+		conn,
+		DATABASE_ROOM_LOG_ACCOUNT_ROOMS_SQL,
+		{targetText},
+	)
+	if !roomsOK {
 		return databaseConnectionError(conn), true
 	}
-	if pg.result_status(rooms) != .Tuples_OK {
-		pg.clear(rooms)
-		return databaseConnectionError(conn), true
-	}
-	roomIDs := make([dynamic]int, 0, int(pg.n_tuples(rooms)))
 	defer delete(roomIDs)
-	for row in 0 ..< pg.n_tuples(rooms) {
-		append(&roomIDs, databaseGetIntOrZero(rooms, row, 0))
-	}
-	pg.clear(rooms)
 
 	for roomID in roomIDs {
 		if !databaseRoomLogExec(conn, "SAVEPOINT haychat_ban_room") {
 			return databaseConnectionError(conn), true
 		}
-		managerEntry: RoomLogServerEntry
-		removal, removalFailure, removalFailed, locked := databaseServerRoomLogRemoveInTransaction(
+		removal, locked, removalOK := databaseServerRoomLogRemoveInTransaction(
 			conn,
 			common.DatabaseRoomMemberActionRequest {
 				action = .Remove,
@@ -986,20 +900,17 @@ databaseRoomLogRemoveBanned :: proc(
 				serverIdentityPublicKey = request.serverIdentityPublicKey,
 			},
 			noWait = true,
-			managerEntry = &managerEntry,
+			asManager = true,
 			decided = true,
 		)
-		if removalFailed {
-			return removalFailure, true
+		defer RoomLogRemoval_deinit(&removal)
+		if !removalOK {
+			return databaseConnectionError(conn), true
 		}
 		applied := !locked && removal.outcome == .Applied
 		if !applied || !removal.changed {
 			// Nothing of this room's is kept: a locked room's error aborted the transaction,
-			// and the other refusals wrote nothing.
-			delete(removal.memberUserIDs)
-			delete(removal.logEntry)
-			delete(removal.managerUserIDs)
-			delete(managerEntry.entry)
+			// and the other refusals wrote nothing that is needed.
 			rolledBack :=
 				databaseRoomLogExec(conn, "ROLLBACK TO SAVEPOINT haychat_ban_room") &&
 				databaseRoomLogExec(conn, "RELEASE SAVEPOINT haychat_ban_room")
@@ -1013,24 +924,17 @@ databaseRoomLogRemoveBanned :: proc(
 			continue
 		}
 		if !databaseRoomLogExec(conn, "RELEASE SAVEPOINT haychat_ban_room") {
-			delete(removal.memberUserIDs)
-			delete(removal.logEntry)
-			delete(removal.managerUserIDs)
-			delete(managerEntry.entry)
 			return databaseConnectionError(conn), true
 		}
 		append(
 			&result.banRemovals,
 			common.DatabaseBanRoomRemoval {
-				roomId = roomID,
-				logEntry = removal.logEntry,
-				logVersion = removal.logVersion,
-				managerLogEntry = managerEntry.entry,
-				managerLogVersion = managerEntry.version,
-				memberUserIDs = removal.memberUserIDs,
-				managerUserIDs = removal.managerUserIDs,
+				wasMember = removal.wasMember,
+				wasManager = removal.wasManager,
+				update = removal.update,
 			},
 		)
+		removal.update = {}
 	}
 	// #113: an admin reads in the moderation log which rooms still list the account, whoever
 	// banned it.
@@ -1140,6 +1044,27 @@ databaseExecuteFetchRoomLog :: proc(
 			break
 		}
 		append(&fetched.entries, entry)
+	}
+	// Protocol 55: with the lists that the entries name, a page may have to end earlier.
+	lists: RoomLogLists
+	defer RoomLogLists_deinit(&lists)
+	if !databaseRoomLogLoadLists(conn, request.roomId, &lists) {
+		common.deviceListsDelete(&fetched.entries)
+		return databaseConnectionError(conn)
+	}
+	stored := make([dynamic][]u8, 0, len(lists))
+	defer delete(stored)
+	for _, list in lists {
+		append(&stored, list)
+	}
+	count, named := common.roomLogPage(fetched.entries[:], stored[:])
+	defer delete(named)
+	for list in named {
+		append(&fetched.lists, slice.clone(list))
+	}
+	for len(fetched.entries) > count {
+		delete(pop(&fetched.entries))
+		fetched.hasMore = true
 	}
 	return databaseSuccess(fetched)
 }

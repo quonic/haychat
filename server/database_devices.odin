@@ -125,10 +125,10 @@ databaseHexParam :: proc(bytes: []u8) -> string {
 }
 
 // "{a,b}" of values that need no quoting: hex and numbers. The caller frees it.
-@(private = "file")
-databaseTextArray :: proc(values: []string) -> string {
+@(private)
+databaseTextArray :: proc(values: []string, allocator := context.allocator) -> string {
 	joined := strings.join(values, ",", context.temp_allocator)
-	return strings.concatenate({"{", joined, "}"})
+	return strings.concatenate({"{", joined, "}"}, allocator)
 }
 
 @(private)
@@ -270,14 +270,16 @@ databaseNewestLists :: proc(
 }
 
 // Stores the lists of an account that say something new (KnownDeviceLists_admit), and what follows
-// from them for its devices and key bundles. change is set if something was stored. For the
-// caller's transaction, which it rolls back when this fails.
+// from them for its devices, its key bundles and (protocol 55) the member logs of its encrypted
+// rooms. change is set if something was stored. For the caller's transaction, which it rolls back
+// when this fails.
 @(private = "file")
 databaseStoreLists :: proc(
 	conn: pg.Conn,
 	userID: int,
 	accountKey: common.IdentityPublicKeyBytes,
 	lists: [][]u8,
+	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
 	change: ^common.DatabaseDevicesChange,
 ) -> (
 	result: common.DeviceListsResult,
@@ -366,10 +368,16 @@ databaseStoreLists :: proc(
 		droppedBundles = droppedBundles,
 	}
 	append(&change.devices, ..stored.known.devices[:])
+	databaseRoomLogDevicesChanged(
+		conn,
+		userID,
+		serverIdentityPublicKey,
+		&change.roomUpdates,
+	) or_return
 	return .Stored, true
 }
 
-@(private = "file")
+@(private)
 databaseTempHex :: proc(bytes: []u8) -> string {
 	context.allocator = context.temp_allocator
 	return common.encodeBytesToHex(bytes)
@@ -506,6 +514,7 @@ databaseSignIn :: proc(
 			   request.publicKey,
 			   request.deviceKey,
 			   request.deviceLists[:],
+			   request.serverIdentityPublicKey,
 			   device,
 		   ) {
 		return databaseConnectionError(conn), false
@@ -524,6 +533,7 @@ databaseSignIn :: proc(
 		request.publicKey,
 		request.deviceKey,
 		userID == 0 ? request.deviceLists[:] : nil,
+		request.serverIdentityPublicKey,
 		device,
 	) {
 		failure := databaseConnectionError(conn)
@@ -551,6 +561,7 @@ databaseCheckSignInDevice :: proc(
 	accountKey: common.IdentityPublicKeyBytes,
 	deviceKey: common.DevicePublicKeyBytes,
 	lists: [][]u8,
+	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
 	device: ^common.DatabaseSignInDevice,
 ) -> bool {
 	if userID == 0 {
@@ -564,7 +575,14 @@ databaseCheckSignInDevice :: proc(
 		return true
 	}
 	if len(lists) > 0 {
-		_ = databaseStoreLists(conn, userID, accountKey, lists, &device.changed) or_return
+		_ = databaseStoreLists(
+			conn,
+			userID,
+			accountKey,
+			lists,
+			serverIdentityPublicKey,
+			&device.changed,
+		) or_return
 	}
 	devices := make([dynamic]common.DeviceEntry)
 	defer delete(devices)
@@ -590,10 +608,18 @@ databaseCompleteSignIn :: proc(
 	accountKey: common.IdentityPublicKeyBytes,
 	deviceKey: common.DevicePublicKeyBytes,
 	lists: [][]u8,
+	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
 	device: ^common.DatabaseSignInDevice,
 ) -> bool {
 	if len(lists) > 0 {
-		_ = databaseStoreLists(conn, userID, accountKey, lists, &device.changed) or_return
+		_ = databaseStoreLists(
+			conn,
+			userID,
+			accountKey,
+			lists,
+			serverIdentityPublicKey,
+			&device.changed,
+		) or_return
 		devices := make([dynamic]common.DeviceEntry)
 		defer delete(devices)
 		databaseLoadDevices(conn, userID, &devices) or_return
@@ -655,6 +681,7 @@ databaseExecuteRegisterDevice :: proc(
 			request.publicKey,
 			request.deviceKey,
 			request.deviceLists[:],
+			request.serverIdentityPublicKey,
 			&registered.device,
 		) {
 			failure := databaseConnectionError(conn)
@@ -790,6 +817,7 @@ databaseStoreListsAndBundle :: proc(
 		userID,
 		request.accountKey,
 		request.lists[:],
+		request.serverIdentityPublicKey,
 		&result.changed,
 	) or_return
 	if request.hasBundle && userID == request.requesterUserId {

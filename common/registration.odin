@@ -517,6 +517,7 @@ DatabaseRegisterRequest :: struct {
 	// Protocol 50 (#86): as in DatabaseUserIdentityRequest. Owned.
 	deviceKey:   DevicePublicKeyBytes,
 	deviceLists: [dynamic][]u8,
+	serverIdentityPublicKey: IdentityPublicKeyBytes, // Protocol 55, as in the same struct
 }
 
 // How a register statement ended.

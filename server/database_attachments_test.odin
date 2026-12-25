@@ -800,6 +800,7 @@ attachmentSQLTestPost :: proc(
 		}
 		request.epoch = 1
 		assert(common.generateRandomBytes(request.chainId[:]), "expected a chain ID")
+		request = databaseTestOnChain(conn, request)
 	} else {
 		request.signature = DATABASE_TEST_SIGNATURE
 	}

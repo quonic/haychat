@@ -3,6 +3,7 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
+import "core:slice"
 import "core:testing"
 
 // Router tests for voice keys in encrypted rooms (protocol 21, voice.odin): joins, the checks
@@ -88,7 +89,7 @@ routerVoiceKeysTestAnswerJoin :: proc(
 				roomFound = true,
 				roomType = .ChatAndVoice,
 				encrypted = encrypted,
-				logVersion = encrypted ? logVersion : 0,
+				logHead = encrypted ? serverTestLogHead(logVersion) : {},
 				permissions = common.ROOM_PERMISSIONS_DEFAULT,
 			},
 		},
@@ -108,12 +109,15 @@ routerVoiceKeysTestPayload :: proc(
 	roomID := VOICE_KEYS_TEST_ROOM,
 	kind := common.EnvelopeKind.VoiceKey,
 	version := 3,
+	logHash: Maybe(common.RoomLogHash) = nil,
 ) -> common.ClientVoiceKeyPayload {
 	payload := common.ClientVoiceKeyPayload {
 		roomId     = roomID,
 		epoch      = epoch,
 		generation = generation,
 		createdAt  = 1_763_078_400 + i64(generation),
+		logHash    = logHash.? or_else serverTestLogHash(epoch),
+		signer     = serverTestSigner(signer),
 	}
 	payload.voiceSessionId[0] = u8(senderID)
 	wraps := make([]common.EnvelopeRecipient, len(wrapUserIDs))
@@ -131,7 +135,9 @@ routerVoiceKeysTestPayload :: proc(
 		voiceSessionID          = payload.voiceSessionId,
 		generation              = generation,
 		createdAtUnix           = payload.createdAt,
+		logHash                 = payload.logHash,
 	}
+	signingKey := serverTestSigningKey(signer)
 	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	n: int
 	err: common.E2EEError
@@ -144,11 +150,12 @@ routerVoiceKeysTestPayload :: proc(
 		seal := version == 1 ? common.sealEnvelope : common.sealEnvelopeV2
 		n, err = seal(kind, aad[:], plaintext[:], wraps, signer, buffer[:])
 	} else if kind == .VoiceKey {
-		n, err = common.sealVoiceKey(fields, voiceKey, wraps, signer, buffer[:])
+		n, err = common.sealVoiceKey(fields, voiceKey, wraps, signingKey, buffer[:])
 	} else {
-		aad := common.makeVoiceKeyAAD(fields)
+		aadBuffer: common.E2EEAADBuffer
+		aad := common.writeVoiceKeyAAD(fields, &aadBuffer)
 		plaintext := [4]u8{1, 2, 3, 4}
-		n, err = common.sealEnvelopeV3(kind, aad[:], plaintext[:], wraps, signer, buffer[:])
+		n, err = common.sealEnvelopeV3(kind, aad, plaintext[:], wraps, signingKey, buffer[:])
 	}
 	assert(err == .None, fmt.tprintf("expected the voice key to seal, got %v", err))
 	payload.envelope = make([]u8, n)
@@ -516,7 +523,11 @@ testVoiceKeysRouterForgetsKeys :: proc(t: ^testing.T) {
 	// A log append moves the epoch: alice's epoch 3 key goes, and so does a late epoch 3 key.
 	drain = routerVoiceKeysTestJoin(&test, 2)
 	RouterVoiceTestDrain_deinit(&drain)
-	MainRouterState_voiceLogAdvanced(&test.h.state, room, VOICE_KEYS_TEST_EPOCH + 1)
+	MainRouterState_voiceLogAdvanced(
+		&test.h.state,
+		room,
+		serverTestLogHead(VOICE_KEYS_TEST_EPOCH + 1),
+	)
 	assert(storedKeys(&test) == 0, "expected the old epoch's keys dropped on a log append")
 	payload := routerVoiceKeysTestPayload(&test, test.keys[0], 42, 1, {43, 44})
 	drain = routerVoiceKeysTestSend(&test, 0, &payload)
@@ -553,19 +564,16 @@ testVoiceKeysRouterKeepsAppendDuringFirstJoin :: proc(t: ^testing.T) {
 		VOICE_KEYS_TEST_ROOM not_in test.h.state.voiceRooms,
 		"expected no voice room while the join check is pending",
 	)
-	entry := [4]u8{1, 2, 3, 4}
-	members := [3]int{42, 43, 44}
-	MainRouterState_sendRoomLogEntry(
-		&test.h.pm,
-		&test.h.state,
+	entry := slice.clone([]u8{1, 2, 3, 4})
+	update := routerRoomLogTestUpdate(
 		VOICE_KEYS_TEST_ROOM,
-		newEpoch,
-		entry[:],
-		members[:],
-		nil,
-		0,
-		0,
+		VOICE_KEYS_TEST_EPOCH,
+		{42, 43, 44},
+		{},
+		entry,
 	)
+	defer common.RoomLogUpdate_deinit(&update)
+	MainRouterState_sendRoomLogUpdate(&test.h.pm, &test.h.state, update)
 	drain := routerVoiceTestDrain(&test.h, test.clients[:])
 	RouterVoiceTestDrain_deinit(&drain)
 
@@ -576,12 +584,20 @@ testVoiceKeysRouterKeepsAppendDuringFirstJoin :: proc(t: ^testing.T) {
 	RouterVoiceTestDrain_deinit(&drain)
 	room := test.h.state.voiceRooms[VOICE_KEYS_TEST_ROOM]
 	assert(
-		room.logVersion == newEpoch,
-		fmt.tprintf("expected the voice room at log version %d, got %d", newEpoch, room.logVersion),
+		room.logHead == {newEpoch, common.hashRoomLogEntry(entry)},
+		fmt.tprintf("expected the voice room at log version %d, got %v", newEpoch, room.logHead),
 	)
 
 	// A key at the new epoch is accepted; one at the old epoch is out of date.
-	payload := routerVoiceKeysTestPayload(&test, test.keys[0], 42, 0, {43, 44}, epoch = newEpoch)
+	payload := routerVoiceKeysTestPayload(
+		&test,
+		test.keys[0],
+		42,
+		0,
+		{43, 44},
+		epoch = newEpoch,
+		logHash = common.hashRoomLogEntry(entry),
+	)
 	drain = routerVoiceKeysTestSend(&test, 0, &payload)
 	got := routerVoiceKeysTestError(&drain, 1)
 	assert(got == "", fmt.tprintf("expected the epoch %d key accepted, got %q", newEpoch, got))

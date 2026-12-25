@@ -347,6 +347,12 @@ SQL_TESTS+=,server.testRoomMessageSignersAgainstPostgreSQL
 SQL_TESTS+=,server.testReportsOfDeletedMessagesNeedTheirDeviceAgainstPostgreSQL
 SQL_TESTS+=,server.testSealedRoomSignersAgainstPostgreSQL
 SQL_TESTS+=,server.testLostAnswersKeepEveryDevicesWrapAgainstPostgreSQL
+SQL_TESTS+=,server.testMemberLogNamesDevicesAgainstPostgreSQL
+SQL_TESTS+=,server.testMemberLogDevicesAreRepairedAgainstPostgreSQL
+SQL_TESTS+=,server.testMemberLogPagesAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomKeysPerDeviceAgainstPostgreSQL
+SQL_TESTS+=,server.testSealedMessagesOnDeviceChainsAgainstPostgreSQL
+SQL_TESTS+=,server.testRoomDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL
 
 tests=("$STARTUP_AUTH_TEST")
 run_harness=false

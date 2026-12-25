@@ -1,3 +1,4 @@
+#+private file
 package server
 
 import "../common"
@@ -12,151 +13,27 @@ import "pg"
 // real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1. Like database_devices_test.odin these run in a
 // normal build: the statements do not know the gate, which is the router's.
 
-@(private = "file")
-Device :: struct {
-	key:  DevicesTestKey,
-	keys: ServerTestKeys,
-}
-
-// An account with the lists that it knows itself. The server may know fewer.
-@(private = "file")
-Account :: struct {
-	id:      int,
-	key:     DevicesTestKey,
-	list:    []u8, // the newest, nil for none
-	entries: [dynamic]common.DeviceEntry,
-}
-
-@(private = "file")
-World :: struct {
-	conn:      pg.Conn,
-	serverKey: common.IdentityPublicKeyBytes,
-	lastID:    ^u8,
-}
-
-@(private = "file")
-testWorld :: proc(t: ^testing.T, label: string) -> (world: World) {
-	world.conn = databaseAdminTestOpen(t, label)
-	_, serverKey, ok := common.generateIdentityKeyPair()
-	assert(ok, "expected the server's key")
-	world.serverKey = serverKey
-	world.lastID = new(u8, context.temp_allocator)
-	return
-}
-
-@(private = "file")
-newDevice :: proc() -> Device {
-	return {devicesTestKey(), serverTestKeys()}
-}
-
-// An account whose only device is its account key.
-@(private = "file")
-newAccount :: proc(world: World, name: string) -> (account: Account, first: Device) {
-	first = newDevice()
-	account.key = first.key
-	account.id = devicesTestSignIn(world.conn, account.key, first.key, nickname = name).userId
-	account.entries.allocator = context.temp_allocator
-	append(&account.entries, common.DeviceEntry{first.key.device, DEVICES_TEST_CREATED, 0})
-	publishKeys(world, account, first)
-	return
-}
-
-// Signs the account's next list, one second after the last. The server gets it when stored is set.
-@(private = "file")
-nextList :: proc(world: World, account: ^Account, stored := true) {
-	created := DEVICES_TEST_CREATED
-	for entry in account.entries {
-		created = max(created, entry.addedAt, entry.removedAt)
-	}
-	account.list = devicesTestList(account.key, created, ..account.entries[:])
-	if stored {
-		outcome := devicesTestStore(world.conn, account.id, account.key, account.list).result
-		assert(outcome == .Stored, fmt.tprintf("expected the list stored, got %v", outcome))
-	}
-}
-
-@(private = "file")
-addDevice :: proc(world: World, account: ^Account, stored := true) -> (device: Device) {
-	device = newDevice()
-	addedAt := DEVICES_TEST_CREATED + u64(len(account.entries))
-	append(&account.entries, common.DeviceEntry{device.key.device, addedAt, 0})
-	nextList(world, account, stored)
-	if stored {
-		publishKeys(world, account^, device)
-	}
-	return
-}
-
-@(private = "file")
-removeDevice :: proc(world: World, account: ^Account, device: Device, stored := true) {
-	for &entry in account.entries {
-		if entry.deviceKey == device.key.device {
-			entry.removedAt = DEVICES_TEST_CREATED + 100
-		}
-	}
-	nextList(world, account, stored)
-}
-
-@(private = "file")
-listNames :: proc(account: Account) -> common.DeviceListNames {
-	if account.list == nil {
-		return {}
-	}
-	return devicesTestNames(account.list)
-}
-
-@(private = "file")
-publishKeys :: proc(world: World, account: Account, device: Device, createdAt := u64(1)) {
-	response := databaseExecuteRequest(
-		world.conn,
-		common.DatabasePublishEncryptionKeyRequest {
-			deviceKey = device.key.device,
-			bundle = {
-				userId = account.id,
-				identityPublicKey = account.key.public,
-				encryptionPublicKey = device.keys.encryption.publicKey,
-				kemAlgorithm = .MLKEM768,
-				kemPublicKey = device.keys.kemPublicKey,
-				createdAt = DEVICES_TEST_CREATED + createdAt,
-				signature = DATABASE_TEST_SIGNATURE,
-				bundleVersion = common.KEY_BUNDLE_VERSION_DEVICE,
-				deviceTag = common.deviceTag(device.key.device),
-				deviceLists = listNames(account),
-			},
-		},
-	)
-	defer IPC__database_query_response_deinit(response)
-	result, ok := response.result.(common.DatabasePublishEncryptionKeyResult)
-	assert(
-		response.success && ok && result.stored,
-		fmt.tprintf("expected the device's keys stored: %s %v", response.message, result.refusal),
-	)
-}
-
-@(private = "file")
-signingKey :: proc(account: Account, device: Device) -> common.MessageSigningKey {
-	return {
-		privateKey = device.key.private,
-		accountKey = account.key.public,
-		lists = listNames(account),
-	}
-}
-
-@(private = "file")
-nextID :: proc(world: World) -> (id: common.ClientMessageID) {
-	world.lastID^ += 1
-	id[0], id[15] = world.lastID^, 0xD5
-	return
-}
+// The accounts and their devices (device_test_helpers_test.odin).
+World :: DeviceTestWorld
+Account :: DeviceTestAccount
+Device :: DeviceTestDevice
+testWorld :: deviceTestWorld
+newDevice :: deviceTestDevice
+newAccount :: deviceTestAccount
+nextList :: deviceTestNextList
+addDevice :: deviceTestAdd
+removeDevice :: deviceTestRemove
+listNames :: deviceTestListNames
+publishKeys :: deviceTestPublish
+signingKey :: deviceTestSigningKey
+nextID :: deviceTestNextID
 
 // Whom a device seals for: the account and the device.
-@(private = "file")
 To :: struct {
 	account: Account,
 	device:  Device,
 }
 
-@(private = "file")
 sealTo :: proc(
 	world: World,
 	sender: Account,
@@ -188,7 +65,6 @@ sealTo :: proc(
 	return buffer[:n]
 }
 
-@(private = "file")
 directFields :: proc(
 	world: World,
 	sender, recipient: Account,
@@ -206,7 +82,6 @@ directFields :: proc(
 
 // A direct message as a device sends it, and what the server answered; the owned parts are in the
 // temp allocator.
-@(private = "file")
 Posted :: struct {
 	outcome:  common.DirectMessagePostOutcome,
 	outdated: string, // the accounts, "1,2"
@@ -217,7 +92,6 @@ Posted :: struct {
 	wraps:    []common.DirectMessageDeviceWrap,
 }
 
-@(private = "file")
 post :: proc(
 	world: World,
 	sender: Account,
@@ -265,7 +139,6 @@ post :: proc(
 	return
 }
 
-@(private = "file")
 keyNames :: proc(devices: []Device) -> [dynamic]common.EncryptionKeyID {
 	names := make([dynamic]common.EncryptionKeyID, context.temp_allocator)
 	for device in devices {
@@ -274,7 +147,6 @@ keyNames :: proc(devices: []Device) -> [dynamic]common.EncryptionKeyID {
 	return names
 }
 
-@(private = "file")
 accountList :: proc(ids: []int) -> string {
 	builder := strings.builder_make(context.temp_allocator)
 	for id, index in ids {
@@ -283,7 +155,6 @@ accountList :: proc(ids: []int) -> string {
 	return strings.to_string(builder)
 }
 
-@(private = "file")
 copyWraps :: proc(
 	wraps: []common.DirectMessageDeviceWrap,
 ) -> []common.DirectMessageDeviceWrap {
@@ -297,14 +168,12 @@ copyWraps :: proc(
 // What device reads of the conversation with peer: the newest message's core and its own wrap, and
 // the same of its last edit, from the history, the conversation list, the message's edits and a
 // sync, which all have to agree. In the temp allocator.
-@(private = "file")
 Read :: struct {
 	core, wrap:         []u8,
 	editCore, editWrap: []u8,
 	signer, editSigner: common.MessageSigner,
 }
 
-@(private = "file")
 readLast :: proc(
 	world: World,
 	account: Account,
@@ -449,14 +318,12 @@ readLast :: proc(
 }
 
 // The item that a sync has with changeID, the number that the change was announced with.
-@(private = "file")
 SyncedChange :: struct {
 	kind:   common.SyncedItemKind,
 	signer: common.MessageSigner, // of the message, the edit or the delete
 	items:  int, // in the page
 }
 
-@(private = "file")
 syncChange :: proc(
 	world: World,
 	account: Account,
@@ -514,7 +381,6 @@ syncChange :: proc(
 }
 
 // Opens what a device read, as its client does.
-@(private = "file")
 opens :: proc(
 	world: World,
 	sender, recipient: Account,
@@ -543,7 +409,6 @@ opens :: proc(
 	return err
 }
 
-@(private = "file")
 expectPosted :: proc(
 	posted: Posted,
 	outcome: common.DirectMessagePostOutcome,
@@ -732,14 +597,12 @@ testDirectMessageGoesToEveryDeviceAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 }
 
-@(private = "file")
 databaseTestSignerHex :: proc(signer: common.MessageSigner) -> string {
 	signer := signer
 	context.allocator = context.temp_allocator
 	return common.encodeBytesToHex(common.messageSignerBytes(&signer))
 }
 
-@(private = "file")
 Edited :: struct {
 	outcome:  common.MessageChangeOutcome,
 	changeID: int,
@@ -749,7 +612,6 @@ Edited :: struct {
 	wraps:    int,
 }
 
-@(private = "file")
 editDirect :: proc(
 	world: World,
 	sender: Account,
@@ -798,7 +660,6 @@ editDirect :: proc(
 	return
 }
 
-@(private = "file")
 deleteDirect :: proc(
 	world: World,
 	sender: Account,
@@ -1631,6 +1492,9 @@ testSealedRoomSignersAgainstPostgreSQL :: proc(t: ^testing.T) {
 	defer delete(request.sealed)
 	request.epoch, request.chainId = 2, common.ChainID(databaseTestClientMessageID())
 	request.deviceKey, request.signer = phone.key.device, signers[0]
+	desks := common.ChainID(databaseTestClientMessageID())
+	deviceTestStoreChain(world, ROOM, 2, alice, phone, request.chainId)
+	deviceTestStoreChain(world, ROOM, 2, alice, desk, desks)
 	response := databaseExecuteRequest(world.conn, request)
 	defer IPC__database_query_response_deinit(response)
 	posted := response.result.(common.DatabasePostRoomChatMessageResult)
@@ -1649,7 +1513,7 @@ testSealedRoomSignersAgainstPostgreSQL :: proc(t: ^testing.T) {
 				clientMessageId         = nextID(world),
 				sealed                  = {2, 9, 1},
 				epoch                   = 2,
-				chainId                 = common.ChainID(databaseTestClientMessageID()),
+				chainId                 = desks,
 				deviceKey               = step == 1 ? desk.key.device : phone.key.device,
 				signer                  = signers[step],
 			}

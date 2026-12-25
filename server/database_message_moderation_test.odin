@@ -115,6 +115,7 @@ moderationTestPost :: proc(conn: pg.Conn, room, sender: int, sealed := false) ->
 		request.sealed = []u8{1, 2, 3}
 		request.epoch = 1
 		request.chainId[0] = 9
+		request = databaseTestOnChain(conn, request)
 	}
 	response := databaseExecuteRequest(conn, request)
 	defer IPC__database_query_response_deinit(response)

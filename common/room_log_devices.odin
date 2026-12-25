@@ -554,6 +554,38 @@ roomLogEntryLists :: proc(
 	}
 }
 
+// What of entries goes into one ServerRoomLog, which ends with the entry that brings it over
+// ROOM_LOG_PAGE_BYTES: the first count of them, and those of lists that they name, each once. named
+// borrows from lists; the caller deletes the array.
+roomLogPage :: proc(entries: [][]u8, lists: [][]u8) -> (count: int, named: [dynamic][]u8) {
+	Page :: struct {
+		lists:  map[DeviceListHash][]u8, // those that no entry has named yet
+		named:  [dynamic][]u8,
+		length: int,
+	}
+	page: Page
+	defer delete(page.lists)
+	for list in lists {
+		page.lists[hashDeviceList(list)] = list
+	}
+	for entry in entries {
+		count += 1
+		page.length += len(entry)
+		roomLogEntryLists(entry, &page, proc(userData: rawptr, hash: DeviceListHash) {
+			page := (^Page)(userData)
+			if list, found := page.lists[hash]; found {
+				append(&page.named, list)
+				page.length += len(list)
+				delete_key(&page.lists, hash)
+			}
+		})
+		if page.length > ROOM_LOG_PAGE_BYTES {
+			break
+		}
+	}
+	return count, page.named
+}
+
 // What a list that an entry names says: the entries are owned.
 @(private = "file")
 NamedDevices :: struct {

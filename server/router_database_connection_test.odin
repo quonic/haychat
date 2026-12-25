@@ -66,7 +66,7 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 		common.TransportState_deinit(&transport)
 	}
 	routerChangeTestSignIn(&h, &transports)
-	h.state.roomLogVersions[7] = 12
+	h.state.roomLogHeads[7] = {version = 12}
 
 	// The worker says the connection is gone before it refuses the request that found out.
 	MainRouterState_loadRestrictedUsers(&h.pm, &h.state)
@@ -89,10 +89,11 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 
 	connectionTestChanged(&h, true)
 	assert(!h.state.databaseDisconnected, "expected the router to know of the connection")
-	assert(len(h.state.roomLogVersions) == 0, "expected the member log versions forgotten")
+	assert(len(h.state.roomLogHeads) == 0, "expected the member log versions forgotten")
 	MainRouterState_databaseChangesTick(&h.pm, &h.state, time.tick_now())
 	MainRouterState_messageReportsTick(&h.pm, &h.state, time.tick_now())
 	video, restricted, accounts, rooms, conversations, users, reportCounts, reportSweeps: int
+	devices: int
 	for {
 		msg, err := IPC_Client_poll(h.databaseFd)
 		if err != nil {
@@ -111,6 +112,13 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 			restricted += 1
 		case common.DatabaseKnownAccountsRequest:
 			accounts += 1
+		case common.DatabaseRepairDevicesRequest:
+			// A list or a removal whose answer was lost with the connection.
+			assert(
+				request.changedWithinSeconds >= 3600,
+				fmt.tprintf("expected an hour before the outage too, got %v", request),
+			)
+			devices += 1
 		case common.DatabaseRoomListRequest:
 			rooms += 1
 		case common.DatabaseDirectConversationListRequest:
@@ -123,8 +131,10 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 		IPC__message_deinit(&msg)
 	}
 	assert(
-		video == 1 && restricted == 1 && accounts == 1,
-		fmt.tprintf("expected each load once, got %d %d %d", video, restricted, accounts),
+		video == 1 && restricted == 1 && accounts == 1 && devices == 1,
+		fmt.tprintf(
+			"expected each load once, got %d %d %d %d", video, restricted, accounts, devices,
+		),
 	)
 	assert(
 		rooms == 3 && conversations == 3 && users == 3,
@@ -330,7 +340,7 @@ testRoomListCorrectsVoice :: proc(t: ^testing.T) {
 	joined := routerVoiceTestDrain(&h, clients[:])
 	RouterVoiceTestDrain_deinit(&joined)
 	room := &h.state.voiceRooms[ROOM]
-	room.logVersion = 3
+	room.logHead = {version = 3}
 
 	// The reason peerID was told that it left voice, and that it was told before its room list.
 	leftBeforeList :: proc(drain: ^RouterVoiceTestDrain, peerID, listPeerID: u32) -> string {
@@ -361,8 +371,8 @@ testRoomListCorrectsVoice :: proc(t: ^testing.T) {
 	}
 	assert(
 		len(h.state.voiceRooms[ROOM].participants) == 2 &&
-		h.state.voiceRooms[ROOM].logVersion == 5 &&
-		h.state.roomLogVersions[ROOM] == 5,
+		h.state.voiceRooms[ROOM].logHead.version == 5 &&
+		h.state.roomLogHeads[ROOM].version == 5,
 		"expected both still in voice, and voice keys to need the new epoch",
 	)
 

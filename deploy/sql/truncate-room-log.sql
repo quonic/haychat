@@ -27,7 +27,10 @@
 --   messages' files lose their message, and the server's hourly sweeper deletes them),
 -- - makes the room's members, its log managers and its access the ones at to_version, read
 --   from the entries (a removed member's read marker goes too), and sets its head to
---   to_version.
+--   to_version,
+-- - takes back what the entries after to_version said about the members' devices. At its next
+--   start the server compares the log with the accounts' device lists again and adds what is
+--   missing.
 --
 -- It cannot reach a running server: restart the server afterwards. Until then, connected
 -- clients keep what they had and the room's voice keeps the old epoch. (Database change
@@ -123,13 +126,17 @@ BEGIN
 	DELETE FROM chat_messages WHERE room_id = targetRoomID AND epoch > toVersion;
 	GET DIAGNOSTICS deletedMessages = ROW_COUNT;
 
-	-- The log's state at toVersion, from the entries' fixed layout (common/e2ee.odin): action
-	-- at byte 49, target at 50 and actor at 90 (8 bytes little-endian each), Create's
-	-- creatorJoins at 141, its manager count at 142 (2 bytes) and its managers from 144 (an
-	-- 8-byte ID and a 32-byte key each), the access of Create and SetAccess at 139. Each
-	-- account's last member and manager event decides.
+	-- The log's state at toVersion, from the entries' layout (format 1 in common/e2ee.odin,
+	-- format 2 in common/room_log_devices.odin): action at byte 49, target at 50 and actor at 90
+	-- (8 bytes little-endian each). The settings of Create and SetAccess start at byte 139 in
+	-- format 1, and in format 2 after as many 16-byte names as byte 170 says: access, history,
+	-- creatorJoins, the manager count (2 bytes) and the managers, whose first 8 bytes are the ID.
+	-- Each account's last member and manager event decides.
 	CREATE TEMP TABLE haychat_log_state ON COMMIT DROP AS
 	WITH e AS (SELECT version, entry, get_byte(entry, 49) AS action,
+		CASE get_byte(entry, 0) WHEN 1 THEN 139 ELSE 204 + 16 * get_byte(entry, 170) END
+			AS settings,
+		CASE get_byte(entry, 0) WHEN 1 THEN 40 ELSE 72 END AS manager_size,
 		(SELECT bit_or(get_byte(entry, 50 + i)::bigint << (8 * i))
 			FROM generate_series(0, 7) AS i) AS target,
 		(SELECT bit_or(get_byte(entry, 90 + i)::bigint << (8 * i))
@@ -137,14 +144,13 @@ BEGIN
 		FROM room_log_entries WHERE room_id = targetRoomID AND version <= toVersion),
 	events AS (
 		SELECT version, 'member' AS kind, actor AS user_id, true AS joined FROM e
-		WHERE action = 1 AND get_byte(entry, 141) = 1
+		WHERE action = 1 AND get_byte(entry, settings + 2) = 1
 		UNION ALL SELECT version, 'member', target, action = 2 FROM e WHERE action IN (2, 3, 6)
 		UNION ALL SELECT e.version, 'manager',
-			(SELECT bit_or(get_byte(e.entry, 144 + 40 * m + i)::bigint << (8 * i))
-				FROM generate_series(0, 7) AS i), true
-		FROM e, generate_series(0, get_byte(e.entry, 142) + 256 * get_byte(e.entry, 143) - 1)
-			AS m
-		WHERE e.action = 1
+			(SELECT bit_or(get_byte(e.entry, e.settings + 5 + e.manager_size * m + i)::bigint
+				<< (8 * i)) FROM generate_series(0, 7) AS i), true
+		FROM (SELECT * FROM e WHERE action = 1) AS e, generate_series(0,
+			get_byte(e.entry, e.settings + 3) + 256 * get_byte(e.entry, e.settings + 4) - 1) AS m
 		UNION ALL SELECT version, 'manager', target, action = 4 FROM e WHERE action IN (4, 5))
 	SELECT kind, user_id FROM (SELECT DISTINCT ON (kind, user_id) kind, user_id, joined
 		FROM events ORDER BY kind, user_id, version DESC) AS latest WHERE joined;
@@ -165,7 +171,15 @@ BEGIN
 	WHERE s.kind = 'manager' ON CONFLICT DO NOTHING;
 	DROP TABLE haychat_log_state;
 
-	SELECT get_byte(entry, 139) INTO newAccess FROM room_log_entries
+	-- What the entries after toVersion said about devices (protocol 55), as
+	-- DATABASE_TRUNCATE_ROOM_LOG_* in server/database_room_log_repair.odin.
+	DELETE FROM room_log_lists WHERE room_id = targetRoomID AND version > toVersion;
+	DELETE FROM room_log_devices WHERE room_id = targetRoomID AND from_version > toVersion;
+	UPDATE room_log_devices SET until_version = NULL
+	WHERE room_id = targetRoomID AND until_version > toVersion;
+
+	SELECT get_byte(entry, CASE get_byte(entry, 0) WHEN 1 THEN 139
+		ELSE 204 + 16 * get_byte(entry, 170) END) INTO newAccess FROM room_log_entries
 	WHERE room_id = targetRoomID AND version <= toVersion AND get_byte(entry, 49) IN (1, 7)
 	ORDER BY version DESC LIMIT 1;
 	UPDATE rooms SET log_version = toVersion, access = newAccess WHERE id = targetRoomID;

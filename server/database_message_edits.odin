@@ -92,12 +92,14 @@ DATABASE_MESSAGE_READABLE_CLOSE_SQL :: ", '-infinity'::timestamptz)"
 // Edit of room message $3 in room $2 by $1: $4 the original's client message ID (hex), $5 the
 // edit's, $6 the content, $7 a plaintext edit's signature (hex, '' when sealed), $8 a sealed
 // edit's bytes (hex, '' when plaintext), $9 its epoch, $10 its chain ID (hex), $11 its index,
-// $12 the session's device key and $13 the signer it named (DATABASE_SIGNER_*).
+// $12 the session's device key and $13 the signer it named (DATABASE_SIGNER_*). A sealed edit has to
+// be on a chain of that device (DATABASE_CHAIN_VERDICT_*).
 // Columns: outcome, sender, edit count after, edit id, edit created_at, readers, and the change
 // number with the one before it for each reader (0 for a plaintext edit).
 DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 	"WITH " + DATABASE_SIGNER_OPEN_SQL + "$1" + DATABASE_SIGNER_DEVICE_SQL + "$12" +
 	DATABASE_SIGNER_BYTES_SQL + "$13" + DATABASE_SIGNER_CLOSE_SQL + ", " +
+	DATABASE_EDIT_ROOM_CHAIN_SQL + ", " +
 	"member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
 	"AND user_id = $1::bigint), " +
 	"perms AS (SELECT " + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$1" +
@@ -137,8 +139,21 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 	DATABASE_USED_ROOM_EDITS_SQL + " u " +
 	"WHERE u.sender_user_id = $1::bigint AND u.chain_id = decode($10::text, 'hex') " +
 	"AND u.chain_index = $11::integer))) THEN 'duplicate' " +
-	DATABASE_SIGNER_OUTCOME_SQL + "ELSE 'applied' END AS outcome), " +
-	DATABASE_EDIT_ROOM_MESSAGE_STORE_SQL
+	DATABASE_SIGNER_OUTCOME_SQL +
+	"WHEN (SELECT verdict FROM chain) <> 'ok' THEN (SELECT verdict FROM chain) " +
+	"ELSE 'applied' END AS outcome), " + DATABASE_EDIT_ROOM_MESSAGE_STORE_SQL
+
+@(private = "file")
+DATABASE_EDIT_ROOM_CHAIN_SQL ::
+	DATABASE_CHAIN_VERDICT_OPEN_SQL + "$8::text <> ''" + DATABASE_CHAIN_VERDICT_SIGNER_SQL +
+	"$12" + DATABASE_CHAIN_VERDICT_WRITES_SQL +
+	DATABASE_ROOM_DEVICE_WRITES_OPEN_SQL + "$2::bigint" + DATABASE_ROOM_DEVICE_WRITES_ROOM_SQL +
+	"$1::bigint" + DATABASE_ROOM_DEVICE_WRITES_ACCOUNT_SQL + "decode($12::text, 'hex')" +
+	DATABASE_ROOM_DEVICE_WRITES_CLOSE_SQL + DATABASE_CHAIN_VERDICT_CHAIN_SQL +
+	DATABASE_CHAIN_DEVICE_OPEN_SQL + "$2::bigint" + DATABASE_CHAIN_DEVICE_SENDER_SQL +
+	"$1::bigint" + DATABASE_CHAIN_DEVICE_EPOCH_SQL + "$9::bigint" +
+	DATABASE_CHAIN_DEVICE_CHAIN_SQL + "decode($10::text, 'hex')" +
+	DATABASE_CHAIN_DEVICE_CLOSE_SQL + DATABASE_CHAIN_VERDICT_CLOSE_SQL
 
 // The second half of it: a constant of more than a hundred parts is too deep for the compiler.
 @(private = "file")
@@ -497,6 +512,10 @@ databaseMessageChangeOutcome :: proc(word: string) -> (common.MessageChangeOutco
 		return .UnknownDeviceList, true
 	case "device_refused":
 		return .DeviceRefused, true
+	case "unknown_device":
+		return .UnknownDevice, true
+	case "other_device":
+		return .OtherDevice, true
 	}
 	return .NotFound, false
 }

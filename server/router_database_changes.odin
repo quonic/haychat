@@ -67,6 +67,7 @@ DatabaseChangesRetry :: struct {
 	roleIDs:           [dynamic]int,
 	loadRestricted:    bool,
 	loadAccounts:      bool,
+	repairDevices:     bool, // Protocol 55 (MainRouterState_repairDevices)
 	waiting:           bool,
 	dueAt:             time.Tick,
 	failures:          int, // Rounds with a failed read since everything last worked
@@ -100,6 +101,7 @@ DATABASE_CHANGES_READS :: bit_set[PendingDBRequestType] {
 	.AccountChanges,
 	.LoadRestrictedUsers,
 	.LoadKnownAccounts,
+	.RepairDevices,
 }
 
 DatabaseChangesRetry_deinit :: proc(retry: ^DatabaseChangesRetry) {
@@ -135,6 +137,8 @@ MainRouterState_databaseChangesFailed :: proc(
 		retry.loadRestricted = true
 	case .LoadKnownAccounts:
 		retry.loadAccounts = true
+	case .RepairDevices:
+		retry.repairDevices = true
 	}
 	if state.databaseDisconnected {
 		retry.waiting = true
@@ -231,6 +235,9 @@ MainRouterState_databaseChangesTick :: proc(
 	}
 	if failed.loadAccounts {
 		MainRouterState_loadKnownAccounts(pm, state)
+	}
+	if failed.repairDevices {
+		MainRouterState_repairDevices(pm, state)
 	}
 }
 

@@ -388,7 +388,6 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 		common.AttachmentRefs_deinit(&attachments)
 	case common.DatabaseStoreRoomKeyEnvelopeRequest:
 		delete(r.envelope)
-		delete(r.recipientUserIDs)
 	case common.DatabaseCreateRoomRequest:
 		delete(r.name)
 		delete(r.description)
@@ -469,11 +468,16 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	     common.DatabaseChangedDirectsRequest,
 	     common.DatabasePublishEncryptionKeyRequest,
 	     common.DatabaseFetchRoomLogRequest,
-	     common.DatabaseFetchRoomKeysRequest,
 	     common.DatabaseRoomKeyRequestCheckRequest,
-	     common.DatabaseRejectRoomKeyEnvelopeRequest,
 	     common.DatabaseUnknownOutcomeRequest,
-	     common.DatabaseRoomLogRepairRequest:
+	     common.DatabaseRoomLogRepairRequest,
+	     common.DatabaseRepairDevicesRequest:
+	case common.DatabaseFetchRoomKeysRequest:
+		reader := r.reader
+		common.MessageReaderDevice_deinit(&reader)
+	case common.DatabaseRejectRoomKeyEnvelopeRequest:
+		reader := r.reader
+		common.MessageReaderDevice_deinit(&reader)
 	case common.DatabaseDirectHistoryRequest:
 		reader := r.reader
 		common.MessageReaderDevice_deinit(&reader)
@@ -550,8 +554,8 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		delete(r.revokedInviteCreatorIDs)
 	case common.DatabaseRoomMemberActionResult:
 		delete(r.memberUserIDs)
-		delete(r.logEntry)
-		delete(r.managerUserIDs)
+		update := r.update
+		common.RoomLogUpdate_deinit(&update)
 	case common.DatabaseAdminRoomListResult:
 		for entry in r.rooms {
 			delete(entry.room.name)
@@ -625,6 +629,9 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		common.RegistrationRequestSummary_deinit(&request)
 		device := r.device
 		common.DatabaseSignInDevice_deinit(&device)
+	case common.DatabaseRepairDevicesResult:
+		result := r
+		common.DatabaseRepairDevicesResult_deinit(&result)
 	case common.DatabaseDevicesResult:
 		result := r
 		common.DatabaseDevicesResult_deinit(&result)
@@ -699,19 +706,17 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 		result := r
 		common.DatabaseFetchUserKeysResult_deinit(&result)
 	case common.DatabaseAppendRoomLogResult:
-		delete(r.entry)
-		delete(r.memberUserIDs)
-		delete(r.managerUserIDs)
+		update := r.update
+		common.RoomLogUpdate_deinit(&update)
 	case common.DatabaseFetchRoomLogResult:
-		for entry in r.entries {
-			delete(entry)
-		}
-		delete(r.entries)
+		result := r
+		common.deviceListsDelete(&result.entries)
+		common.deviceListsDelete(&result.lists)
 	case common.DatabaseStoreRoomKeyEnvelopeResult:
 		delete(r.stored.envelope)
 		delete(r.stored.wrap)
-		delete(r.recipientUserIDs)
 		delete(r.wraps)
+		delete(r.recipients)
 		delete(r.outdatedUserIDs)
 	case common.DatabaseFetchRoomKeysResult:
 		for envelope in r.envelopes {
@@ -758,10 +763,8 @@ IPC__admin_user_result_deinit :: proc(result: common.DatabaseAdminUserResult) {
 	delete(result.previousNickname)
 	delete(result.addedRoomIDs)
 	for removal in result.banRemovals {
-		delete(removal.logEntry)
-		delete(removal.managerLogEntry)
-		delete(removal.memberUserIDs)
-		delete(removal.managerUserIDs)
+		update := removal.update
+		common.RoomLogUpdate_deinit(&update)
 	}
 	delete(result.banRemovals)
 	delete(result.failedRoomIDs)

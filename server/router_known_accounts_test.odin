@@ -304,11 +304,8 @@ testBanInTheDatabaseEndsSessions :: proc(t: ^testing.T) {
 	append(
 		&banned.banRemovals,
 		common.DatabaseBanRoomRemoval {
-			roomId = 9,
-			logEntry = slice.clone([]u8{1, 2, 3}),
-			logVersion = 4,
-			memberUserIDs = slice.clone_to_dynamic([]int{2}),
-			managerUserIDs = slice.clone_to_dynamic([]int{2}),
+			wasMember = true,
+			update = routerRoomLogTestUpdate(9, 3, {2}, {2}, slice.clone([]u8{1, 2, 3})),
 		},
 	)
 	query, _ := knownTestNotify(&h, .Accounts, []int{5})
