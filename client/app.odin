@@ -385,6 +385,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollMessageCache(&state) {
 			redraw = true
 		}
+		// What this device missed is fetched into it (message_sync_state.odin).
+		if State_messageSyncTick(&state) {
+			redraw = true
+		}
 		// Attachments (F4): transfer progress onto the chips and cards, then the file dialogs'
 		// answers (picked files, where to save).
 		if State_pollTransfers(&state) {

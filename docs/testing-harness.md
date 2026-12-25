@@ -155,6 +155,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
 | `key-add-messages PATH PASSPHRASE` | Adds the messages of this account's backup that the profile lacks, and changes nothing else. A `key_messages` event follows. See [Key Backups](#key-backups). |
 | `cache-stats room\|dm ID` | What the message cache's file of encrypted room ID, or of the direct conversation with account ID, holds (#85). `ok` means it was asked; the answer is a `message_cache` event with `action` `stats`, once everything cached before is on the disk. See [Message Cache](#message-cache). |
+| `sync-status` | How far this client has fetched the encrypted messages of the selected server (#85). See [Message Sync](#message-sync). |
 | `settings-export PATH` | Writes this profile's preferences as a settings file. See [Settings Files](#settings-files). |
 | `settings-import PATH [add-servers] [take-names]` | Takes a settings file's preferences, without asking, and prints what changed. See [Settings Files](#settings-files). |
 | `trust-key USER_ID` | Trust the new key: in `key_changed`, pins the key the server now offers, unverified (`ok:false` in any other state, or before the new bundle arrived). |
@@ -1000,8 +1001,8 @@ The harness caches encrypted messages in its profile like the window does (#85,
 {"event":"message_cache","action":"stats","serverID":1,"kind":"room","conversationID":5,"damage":"","reason":"","stats":{"usable":true,"messages":6,"edits":1,"hidden":1,"erased":1,"records":10,"bytes":5211,"fileID":"<hex>"}}
 ```
 
-- `loaded`: the conversation's file was read, which happens when its first message or a page of its
-  history needs it. `damage` says what was wrong with it, joined with commas, or is empty: `short`
+- `loaded`: the conversation's file was read, which happens when its first message, a page of its
+  history or the [message sync](#message-sync) needs it. `damage` says what was wrong with it, joined with commas, or is empty: `short`
   (it ends before what the key store says was on the disk), `other-file` (not the file the key
   store names), `records` (parts of it do not read), `unreadable` (the whole file did not open and
   was moved aside), `missing` (the key store names a file and there is none).
@@ -1034,6 +1035,47 @@ The harness caches encrypted messages in its profile like the window does (#85,
 8. A new profile restores the backup and shows messages whose bytes the server lost. It has a
    `storage.key` of its own, and no import leaves a directory behind.
 9. alice removes bob from the room. The file stays for now, and still no text is in the clear.
+
+### Message Sync
+
+After every sign-in the harness fetches the encrypted messages it lacks, like the window does (#85,
+[protocol.md](protocol.md#message-sync-protocol-53)), without a command. `sync-status` says how far it
+is:
+
+```json
+{"ok":true,"cmd":"sync-status","serverID":1,"on":true,"complete":true,"historyID":"<hex>","signedInSeconds":41,"directCursor":88,"pages":2,"items":14,"fullPages":0,"refused":0,"restarts":0,"marksSent":3,"conversations":[{"kind":"room","id":5,"latest":87,"cursor":87,"mark":87,"toldMark":87,"waiting":0,"leftBehind":0}]}
+```
+
+- `on` is false while the client is not signed in, or cannot keep messages. `complete` means that
+  every conversation's cursor is at what the server last said and is on the disk, and nothing is
+  being asked. Wait for it instead of a time.
+- `pages` and `items` count what this session fetched. `fullPages` counts history pages that had to
+  be asked for a second time with their sealed bytes: anything but 0 means that the client thought
+  it had messages that it does not have. `refused` counts cursors that were not written because
+  a message before them was not, `restarts` how often everything was read from the beginning, and
+  `marksSent` the messages with marks.
+- In each conversation, `latest` is the number of the newest change it was told of, `cursor` and
+  `mark` are what is on the disk, and `toldMark` is what the server was told in this session (-1 for
+  nothing yet; a conversation's marks are at least 10 seconds apart). `waiting` counts items that
+  wait for a key, a member log, a sender or a device, and `leftBehind` those the client gave up on.
+
+`./dev.sh live --message-sync` runs `dev/message-sync-proof.sh` (also part of `--all`) with alice (an
+admin), bob, an encrypted room and a direct conversation. Nobody opens a conversation in it before
+it was fetched:
+
+1. While both are there, bob's cursors follow without a question, and the server has bob's marks.
+2. While bob is away alice writes, edits a message twice and deletes some, and SQL gives bob 120 more
+   direct conversations, each with a deleted message. bob's next start fetches everything. SQL then
+   replaces the sealed bytes on the server, and the history shows the messages from bob's disk.
+3. The next start asks what changed, and fetches nothing.
+4. alice writes on a new chain, SQL deletes bob's copy of its key, and alice goes away. The messages
+   wait, and bob's mark stays before them, until alice is there again.
+5. The end of bob's room file is cut off. The cursor goes back, and what is missing comes again.
+6. A copy of bob's profile without key store and messages fetches what the server still has.
+7. A key backup from before two messages is restored over bob's profile, which has nothing to fetch
+   afterwards, and into a new profile, which fetches the two.
+8. `deploy/sql/new-history-id.sql` runs. bob's next start reads everything once more and has it
+   already.
 
 ### Devices
 
@@ -1612,6 +1654,12 @@ it), timed from the start of the process to `connected`, to the room's first pag
 reading the file, with the process's memory. `HAYCHAT_CACHE_MEASURE_ROUNDS` (15) and
 `HAYCHAT_CACHE_MEASURE_MESSAGES` (100000) change the counts, and
 `HAYCHAT_E2EE_MEASURE_ONLY=message-cache` runs this part alone.
+
+`dev/message-sync-measure.sh` (#85) runs after that one: the first sync of a client that was away
+for 10,000 room messages and 2000 direct ones (`HAYCHAT_SYNC_MEASURE_ROOM`,
+`HAYCHAT_SYNC_MEASURE_DIRECT`), its next sign-in with nothing new, with 100 more direct
+conversations (`HAYCHAT_SYNC_MEASURE_PEERS`), and a page of a direct conversation, beside a profile
+that does not sync. `HAYCHAT_E2EE_MEASURE_ONLY=message-sync` runs this part alone.
 
 ## Example: Two Agents Chatting
 

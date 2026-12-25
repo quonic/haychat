@@ -66,6 +66,14 @@ KAT_MESSAGE_CACHE_FILE ::
 	"082c15fa3a1a32f215a6a838ee604352248458d75e"
 
 @(private = "file")
+KAT_MESSAGE_CACHE_CURSOR ::
+	"4843523198000000040000000400000000000000fb9979941731bb3acdc323c8ad6ec3cb5bf82271" +
+	"9e01735c8f10b4e8c562b66e259cf232073545229bca0d713852d2b821fea2181910a11dfacca9f2" +
+	"d07f57e1c0296d64c6305f4d54e1ee9279374480718f642e8e552133bcb6676d8f8dbdac89f168d0" +
+	"13d64ee443ee6d4c1e0459084dd28c52a9e92c75c38376afa5ca6acc088fbeba7274663d8ff75ca2" +
+	"8843406339ff175bc0620351c89f14efdc33150990a4688a106a62d1ea405d27c29f7e42"
+
+@(private = "file")
 KAT_MESSAGE_CACHE_ROOM_DEVICE_BODY ::
 	"ec03000000000000070000000000000004406557a7460600636f3e1c29539496c368bcc3c2f3b196" +
 	"5b371a06b0c9f8eff82e469f49f4b411a66b81d55c3469ac3b305f415271924504c1c2ce6fbdfac5" +
@@ -263,6 +271,84 @@ testMessageCacheFileVector :: proc(t: ^testing.T) {
 	messageCacheAppendRecord(&rebuilt, kat.fileKey, fileID, 3, 3, body[:], nonces[3])
 	testing.expect(t, slice.equal(rebuilt[:], kat.data), "expected the vector byte for byte")
 	free_all(context.temp_allocator)
+}
+
+// A cursor record, with a chain that was left behind and the entry that stands for all others.
+@(test)
+testMessageCacheCursorVector :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	kat := katFile()
+	kat.data = make([]u8, len(KAT_MESSAGE_CACHE_CURSOR) / 2, context.temp_allocator)
+	assert(common.decodeHexIntoBuffer(KAT_MESSAGE_CACHE_CURSOR, kat.data), "expected the record")
+	cursor := MessageCacheCursor {
+		historyID  = katLabel("haychat-cache-test-history", common.HistoryID),
+		changeID   = 40210,
+		leftBehind = {
+			{
+				senderUserID = 7,
+				epoch = 3,
+				chainID = katLabel("haychat-cache-test-chain", common.ChainID),
+				firstChangeID = 40199,
+				count = 5,
+			},
+			{firstChangeID = 40205, count = 2},
+		},
+	}
+	body := make([dynamic]u8, context.temp_allocator)
+	fileID := kat.header.fileID
+	messageCacheAppendCursorBody(&body, cursor, fileID)
+	record := make([dynamic]u8, context.temp_allocator)
+	nonce := katLabel("haychat-cache-test-nonce-4", MessageCacheNonce)
+	messageCacheAppendRecord(&record, kat.fileKey, kat.header.fileID, 4, 4, body[:], nonce)
+	testing.expect(t, slice.equal(record[:], kat.data), "expected the vector byte for byte")
+
+	read, ok := messageCacheReadCursorBody(katRecord(t, kat, 0, 4, 4), fileID)
+	expectCursor :: proc(t: ^testing.T, read, cursor: MessageCacheCursor, ok: bool) {
+		testing.expect(
+			t,
+			ok &&
+			read.historyID == cursor.historyID &&
+			read.changeID == cursor.changeID &&
+			slice.equal(read.leftBehind, cursor.leftBehind),
+			"expected the cursor read",
+		)
+	}
+	expectCursor(t, read, cursor, ok)
+	testing.expect_value(t, messageCacheCursorMark(read), 40198)
+	testing.expect_value(t, messageCacheCursorMark({changeID = 7}), 7)
+
+	// A later build says how far chains moved. It is passed over.
+	later := slice.clone_to_dynamic(body[:], context.temp_allocator)
+	later[44] = 1
+	append(&later, ..make([]u8, 36, context.temp_allocator))
+	read, ok = messageCacheReadCursorBody(later[:], fileID)
+	expectCursor(t, read, cursor, ok)
+	// In another file it says nothing.
+	for index in 0 ..< len(fileID) {
+		other := fileID
+		other[index] ~= 1
+		_, ok = messageCacheReadCursorBody(body[:], other)
+		testing.expectf(t, !ok, "expected another file's cursor refused, byte %d", index)
+	}
+	// Too short, too long, or with a number that cannot be.
+	for length in 0 ..< len(body) {
+		_, ok = messageCacheReadCursorBody(body[:length], fileID)
+		testing.expectf(t, !ok, "expected %d bytes refused", length)
+	}
+	_, ok = messageCacheReadCursorBody(later[:len(later) - 1], fileID)
+	testing.expect(t, !ok, "expected a list that is cut off refused")
+	refuses :: proc(t: ^testing.T, body: []u8, offset: int, bytes: []u8, what: string) {
+		changed := slice.clone(body, context.temp_allocator)
+		copy(changed[offset:], bytes)
+		_, ok := messageCacheReadCursorBody(changed, katFile().header.fileID)
+		testing.expectf(t, !ok, "expected %s refused", what)
+	}
+	refuses(t, body[:], 39, {0x80}, "a cursor below zero")
+	refuses(t, body[:], 40, {0xff, 0xff, 0xff, 0xff}, "more entries than there are")
+	refuses(t, body[:], 48 + 32, {0, 0}, "an entry at zero")
+	refuses(t, body[:], 48 + 39, {0x80}, "an entry below zero")
+	refuses(t, body[:], 48 + 34, {1}, "an entry above the cursor")
+	refuses(t, body[:], 48 + 40, {0}, "an entry of nothing")
 }
 
 // Opens the vector's record at offset, whose sequence and kind are known. Temp-allocated.

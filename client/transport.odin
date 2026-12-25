@@ -111,6 +111,10 @@ ClientTransportRuntimeEventKind :: enum {
 	RoomKeyEnvelopeReceived,
 	RoomKeysReceived,
 	RoomKeyRequested,
+	// Message sync (protocol 53, message_sync_state.odin): ServerSyncedMessages in syncedMessages
+	// and ServerChangedDirects in changedDirects, both owned.
+	MessagesSynced,
+	ChangedDirectsReceived,
 	// Encrypted voice (protocol 21, voice_e2ee.odin). VoiceKeyReceived carries ServerVoiceKey in
 	// voiceKey (its envelope owned); VoiceKeyRequested is ServerVoiceKeyRequest: roomID and the
 	// requester in peerUserID.
@@ -286,6 +290,12 @@ ClientTransportRuntimeEvent :: struct {
 	sealed:            []u8,
 	// Protocol 22: RoomChatReceived's plaintext message signature.
 	signature:         common.SignatureBytes,
+	// Protocol 53: which history the server's change numbers belong to (Connected), where a live
+	// message, edit or delete stands in its conversation, and the answers of the message sync.
+	historyID:         common.HistoryID,
+	change:            common.MessageChange,
+	syncedMessages:    common.ServerSyncedMessagesPayload,
+	changedDirects:    common.ServerChangedDirectsPayload,
 	// Protocol 54: RoomChatReceived's, in both forms.
 	signer:            common.MessageSigner,
 	roomKeyEnvelopes:  [dynamic]common.RoomKeyEnvelope,
@@ -399,6 +409,8 @@ ClientServerTransport :: struct {
 	authenticatedIsRestricted: bool,
 	// Protocol 50: what the server said of this device; owned until the Connected event takes it.
 	authenticatedDevice:       common.SignInDevice,
+	// Protocol 53: the history the server's change numbers belong to.
+	authenticatedHistoryID:    common.HistoryID,
 	// Protocol 27 (D18): the server's attachment limits and this account's stored bytes, from
 	// ServerAuthSuccess or ServerRegisterResponse{Created}.
 	authenticatedAttachments:  common.AttachmentLimits,
@@ -517,6 +529,7 @@ ClientServerTransport_clearSessionRuntimeState :: proc(transport: ^ClientServerT
 	transport.authenticatedIsRestricted = false
 	delete(transport.authenticatedDevice.listNames)
 	transport.authenticatedDevice = {}
+	transport.authenticatedHistoryID = {}
 	transport.authenticatedAttachments = {}
 	transport.authenticatedVideo = {}
 	transport.authenticatedVideoSession = {}
@@ -619,6 +632,8 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 		common.RoomKeyEnvelope_deinit(&envelope)
 	}
 	delete(event.roomKeyEnvelopes)
+	common.ServerSyncedMessagesPayload_deinit(&event.syncedMessages)
+	common.ServerChangedDirectsPayload_deinit(&event.changedDirects)
 	common.ServerVoiceKeyPayload_deinit(&event.voiceKey)
 	common.ServerSealRefusedPayload_deinit(&event.sealRefused)
 	delete(event.room.name)
@@ -1238,6 +1253,7 @@ ClientServerTransport_takeAuthSuccess :: proc(
 	delete(transport.authenticatedDevice.listNames)
 	transport.authenticatedDevice = authSuccess.device
 	authSuccess.device = {}
+	transport.authenticatedHistoryID = authSuccess.historyId
 	transport.authenticatedAttachments = authSuccess.attachments
 	transport.authenticatedVideo = authSuccess.video
 	transport.authenticatedVideoSession = authSuccess.videoSession
@@ -1388,6 +1404,7 @@ ClientServerTransport_requestRoomHistory :: proc(
 	roomID: int,
 	beforeMessageID: int,
 	limit: int,
+	omitSealed := false,
 ) -> bool {
 	return ClientServerTransport_sendEncryptedRuntimeMessage(
 		transport,
@@ -1396,6 +1413,7 @@ ClientServerTransport_requestRoomHistory :: proc(
 			roomId = ClientServerTransport_runtimeRoomID(roomID),
 			beforeMessageID = beforeMessageID,
 			limit = limit,
+			omitSealed = omitSealed,
 		},
 	)
 }
@@ -1457,6 +1475,7 @@ ClientServerTransport_requestDirectHistory :: proc(
 	peerUserID: int,
 	beforeMessageID: int,
 	limit: int,
+	omitSealed := false,
 ) -> bool {
 	return ClientServerTransport_sendEncryptedRuntimeMessage(
 		transport,
@@ -1465,6 +1484,7 @@ ClientServerTransport_requestDirectHistory :: proc(
 			peerUserId = peerUserID,
 			beforeMessageID = beforeMessageID,
 			limit = limit,
+			omitSealed = omitSealed,
 		},
 	)
 }
@@ -1988,6 +2008,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				signature = chatPayload.signature,
 				signer = chatPayload.signer,
 				attachments = chatPayload.attachments,
+				change = chatPayload.change,
 			},
 			true
 
@@ -2550,6 +2571,7 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 					signer = payload.signer,
 					ownWrap = payload.ownWrap,
 				},
+				change = payload.change,
 			},
 			true
 
@@ -2781,6 +2803,9 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 	     .ServerDirectMessageDeleted,
 	     .ServerMessageEdits:
 		return ClientServerTransport_translateMessageEditPacket(transport, innerPacket)
+
+	case .ServerSyncedMessages, .ServerChangedDirects:
+		return ClientServerTransport_translateMessageSyncPacket(transport, innerPacket)
 
 	case .ServerMessageReportResult, .ServerMessageReports, .ServerMessageReportChanged:
 		return ClientServerTransport_translateMessageReportPacket(transport, innerPacket)

@@ -117,6 +117,8 @@ import "core:time/datetime"
 // - Plaintext is never logged, and wiped from memory when it is freed.
 
 ROOM_WAITING_FOR_KEY_FORMAT :: "Waiting for this message's key from %s"
+// The client gave up on its chain (message_sync.odin). A key that comes late still opens it.
+ROOM_KEY_NEVER_CAME_TEXT :: "You can't read this message. Its key never reached this device."
 ROOM_NOT_A_LOG_MEMBER_NOTE :: "You are not a member of this room's member list"
 ROOM_NO_ENCRYPTION_KEY_NOTE :: "This profile has no valid encryption key"
 ROOM_KEY_LEFT_OUT_FORMAT ::
@@ -320,6 +322,8 @@ ROOM_CHAIN_REJECTS_MAX :: 4
 ROOM_CHAIN_RETRIES_MAX :: 3
 ROOM_CHAIN_RETRY_DELAYS_MS := [ROOM_CHAIN_RETRIES_MAX]i64{2_000, 8_000, 30_000}
 ROOM_CHAIN_REANSWER_MS :: 1_500
+// How many key requests of one room wait for a key or the log.
+ROOM_CHAIN_PENDING_ANSWERS_MAX :: 256
 
 // How often the server refused a wrap for userID's key in the current chain's distribution.
 // leftOut: the next envelopes have none for it.
@@ -367,7 +371,8 @@ RoomChainRoom :: struct {
 	// Envelopes that arrived before the verified log reached their epoch, or before the device that
 	// signed them was known (owned).
 	pendingEnvelopes: [dynamic]common.RoomKeyEnvelope,
-	// Key requests waiting for the requester's key, and the ones answered this session.
+	// Key requests waiting for the requester's key or the verified log, and the ones answered this
+	// session.
 	pendingAnswers:   [dynamic]RoomChainAnswer,
 	answered:         [dynamic]RoomChainAnswered,
 	// #78: envelopes this session rejected (never opened again), and the chains it retries.
@@ -407,10 +412,11 @@ RoomChainRoom_countRefusal :: proc(room: ^RoomChainRoom, userID: int) -> ^RoomCh
 	return &room.refusals[len(room.refusals) - 1]
 }
 
-// Adds answer to the ones waiting for its requester's key, once: a requester may ask again
-// before the key is here.
+// Adds answer to the ones waiting for its requester's key or for the room's log, once: a requester
+// may ask again before they are here.
 RoomChainRoom_addPendingAnswer :: proc(room: ^RoomChainRoom, answer: RoomChainAnswer) {
-	if !slice.contains(room.pendingAnswers[:], answer) {
+	if len(room.pendingAnswers) < ROOM_CHAIN_PENDING_ANSWERS_MAX &&
+	   !slice.contains(room.pendingAnswers[:], answer) {
 		append(&room.pendingAnswers, answer)
 	}
 }
@@ -852,6 +858,29 @@ State_roomChainsCompareWithCache :: proc(state: ^State, serverID, roomID: int, i
 	}
 }
 
+// What a sealed message or edit is whose device, or a device list that it names, is not known here
+// (protocol 55): whether to wait for that. The verified log, which has reached its epoch, is the
+// better witness. A device that it did not have then never counts, whatever lists still come. One
+// that it had is one of the sender's, so it is waited for even if the server says nothing of it:
+// the message sync must not count it as finished (message_sync.odin).
+@(private = "file")
+State_roomLogSignerMayArrive :: proc(
+	state: ^State,
+	serverID: int,
+	log: ^RoomLogRoom,
+	senderUserID: int,
+	signer: common.MessageSigner,
+	epoch: int,
+) -> bool {
+	tag, _, isDevice, _ := common.MessageSigner_read(signer)
+	if !isDevice ||
+	   !common.RoomLogDeviceState_tagMayWriteAt(&log.state, senderUserID, tag, epoch) {
+		return false
+	}
+	_ = State_messageSignerWaits(state, serverID, senderUserID, signer)
+	return true
+}
+
 @(private = "file")
 State_roomOpenEntryContent :: proc(
 	state: ^State,
@@ -929,12 +958,8 @@ State_roomOpenEntryContent :: proc(
 		return
 	}
 	signedBy := messageSignedBy(account, entry.signer)
-	if signedBy.verdict != .Check {
-		entry.security = State_roomSignerSecurity(state, serverID, entry^, signedBy)
-		entry.security.header = header
-		if entry.security.protection == .Hidden {
-			roomEntryHide(entry, entry.security)
-		}
+	if signedBy.verdict == .Refused {
+		roomEntryHide(entry, {protection = .Hidden, failure = .Device, header = header})
 		return
 	}
 	// The signature needs no chain key: a message its sender did not sign is not shown, and
@@ -945,19 +970,41 @@ State_roomOpenEntryContent :: proc(
 		senderUserID            = entry.senderId,
 		clientMessageID         = entry.clientMessageId,
 	}
-	if verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key);
-	   verifyErr != .None {
-		roomEntryHide(
-			entry,
-			{protection = .Hidden, failure = .Sealed, sealedError = verifyErr, header = header},
-		)
-		return
+	if signedBy.verdict == .Check {
+		verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key)
+		if verifyErr != .None {
+			roomEntryHide(
+				entry,
+				{
+					protection = .Hidden,
+					failure = .Sealed,
+					sealedError = verifyErr,
+					header = header,
+				},
+			)
+			return
+		}
 	}
 	if signedBy.device.state == .Waiting {
-		entry.security = State_roomSignerSecurity(state, serverID, entry^, signedBy)
-		entry.security.header = header
-		if entry.security.protection == .Hidden {
-			roomEntryHide(entry, entry.security)
+		if State_roomLogSignerMayArrive(
+			state,
+			serverID,
+			log,
+			entry.senderId,
+			entry.signer,
+			header.epoch,
+		) {
+			entry.security = {
+				protection = .Pending,
+				wait       = .Device,
+				header     = header,
+				device     = signedBy.device,
+			}
+		} else {
+			roomEntryHide(
+				entry,
+				{protection = .Hidden, failure = .NotInLog, header = header},
+			)
 		}
 		return
 	}
@@ -1150,10 +1197,8 @@ State_roomSealedEditOpen :: proc(
 		return {status = .Failed, failure = .NoKey, header = header}
 	}
 	signedBy := messageSignedBy(account, edit.signer)
-	if signedBy.verdict != .Check {
-		verdict := messageEditSignerVerdict(signedBy)
-		verdict.header = header
-		return verdict
+	if signedBy.verdict == .Refused {
+		return {status = .Failed, failure = .Device, header = header}
 	}
 	roomContext := common.RoomMessageContext {
 		serverIdentityPublicKey = keys.serverIdentityPublicKey,
@@ -1161,14 +1206,29 @@ State_roomSealedEditOpen :: proc(
 		senderUserID            = check.senderUserID,
 		clientMessageID         = edit.clientMessageId,
 	}
-	if verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key);
-	   verifyErr != .None {
-		return {status = .Failed, failure = .Signature, sealedError = verifyErr, header = header}
+	if signedBy.verdict == .Check {
+		verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key)
+		if verifyErr != .None {
+			return {
+				status = .Failed,
+				failure = .Signature,
+				sealedError = verifyErr,
+				header = header,
+			}
+		}
 	}
 	if signedBy.device.state == .Waiting {
-		verdict := messageEditSignerVerdict(signedBy)
-		verdict.header = header
-		return verdict
+		if State_roomLogSignerMayArrive(
+			state,
+			serverID,
+			log,
+			check.senderUserID,
+			edit.signer,
+			header.epoch,
+		) {
+			return {status = .Pending, device = signedBy.device, header = header}
+		}
+		return {status = .Failed, failure = .NotInLog, header = header}
 	}
 	if !common.RoomLogDeviceState_mayWriteAt(
 		&log.state,
@@ -1388,8 +1448,10 @@ State_roomChainsOpenNew :: proc(state: ^State, serverID, roomID: int) {
 
 // Opens again what waited in roomID (keys or the log arrived). Failures are never reopened.
 State_roomChainsReopenPending :: proc(state: ^State, serverID, roomID: int) {
+	State_messageSyncRecheck(state, serverID, .Room, roomID)
 	cache := State_roomCache(state, serverID, roomID)
 	if cache == nil {
+		State_roomChainsFollowUp(state, serverID, roomID)
 		return
 	}
 	keys := State_roomChainKeys(state, serverID)
@@ -1501,17 +1563,17 @@ State_roomChainsEditWaits :: proc(
 
 // After messages were opened: fetch the log when it is behind them, the room's envelopes once
 // per session when a chain is missing, and then ask the senders of the chains still missing.
-// #76 M2: sealed edits that wait count too.
+// #76 M2: sealed edits that wait count too, and #85 what the message sync waits for, also in rooms
+// whose messages are not loaded.
 @(private = "file")
 State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 	cache := State_roomCache(state, serverID, roomID)
-	if cache == nil {
-		return
-	}
+	messages := cache != nil ? cache.messages[:] : nil
 	waitsForLog, waitsForKey := false, false
 	senders := make([dynamic]int, 0, 4, context.temp_allocator)
 	editChains := make([dynamic]RoomChainRef, 0, 4, context.temp_allocator)
-	for entry in cache.messages {
+	State_messageSyncRoomWaits(state, serverID, roomID, &waitsForLog, &editChains)
+	for entry in messages {
 		editWaitsForSender := false
 		State_roomChainsEditWaits(
 			state,
@@ -1557,7 +1619,8 @@ State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 		State_roomChainsRequestKey(state, serverID, roomID, ref)
 	}
 	cache = State_roomCache(state, serverID, roomID)
-	for entry in cache.messages {
+	messages = cache != nil ? cache.messages[:] : nil
+	for entry in messages {
 		if entry.security.protection != .Pending || entry.security.wait != .Key {
 			continue
 		}
@@ -2380,8 +2443,9 @@ State_roomChainsForwardHistory :: proc(
 	}
 }
 
-// A member of serverID's Full history rooms came online (presence): the chains this session
-// still waits for are asked for again, since that member may hold them.
+// A member of serverID's encrypted rooms came online (presence): the chains this session still
+// waits for are asked for again, since that member may hold them: in a Full history room any chain,
+// in others their own.
 State_roomChainsPeerOnline :: proc(state: ^State, serverID, userID: int) {
 	if userID <= 0 || userID == State_selfUserID(state, serverID) {
 		return
@@ -2399,17 +2463,34 @@ State_roomChainsPeerOnline :: proc(state: ^State, serverID, userID: int) {
 			log := State_findRoomLog(state, serverID, room.roomID)
 			if log == nil ||
 			   log.status != .Verified ||
-			   log.state.historyVisibility != .Full ||
 			   !common.RoomLogState_isMember(log.state, userID) {
 				continue
 			}
-			clear(&room.requested)
-			append(&rooms, room.roomID)
+			before := len(room.requested)
+			if log.state.historyVisibility == .Full {
+				clear(&room.requested)
+			}
+			for index := len(room.requested) - 1; index >= 0; index -= 1 {
+				if room.requested[index].senderUserID == userID {
+					unordered_remove(&room.requested, index)
+				}
+			}
+			if len(room.requested) < before {
+				append(&rooms, room.roomID)
+			}
 		}
 	}
 	for roomID in rooms {
 		State_roomChainsFollowUp(state, serverID, roomID)
 	}
+}
+
+@(private = "file")
+RoomChainMayHave :: enum u8 {
+	No,
+	Yes,
+	// Not as far as this client has the log, which is not as far as the server has it.
+	LogBehind,
 }
 
 // Whether the requester may have answer's chain, by the verified log and what this profile knows of
@@ -2419,41 +2500,54 @@ State_roomChainsMayAnswer :: proc(
 	state: ^State,
 	serverID, roomID: int,
 	answer: RoomChainAnswer,
-) -> bool {
+) -> RoomChainMayHave {
 	log := State_findRoomLog(state, serverID, roomID)
 	selfUserID := State_selfUserID(state, serverID)
 	userID, deviceKey := answer.requesterUserID, answer.requesterDevice
 	ownDevice, hasDevice := Config_deviceKey(state.config)
-	if log == nil ||
-	   log.status != .Verified ||
-	   !hasDevice ||
+	if !hasDevice ||
 	   answer.senderUserID <= 0 ||
 	   (userID == selfUserID && (deviceKey == {} || deviceKey == ownDevice)) {
-		return false
+		return .No
+	}
+	if log == nil || log.status == .Unknown || log.status == .Loading {
+		return .LogBehind
+	}
+	if log.status != .Verified {
+		return .No
+	}
+	otherwise := RoomChainMayHave.No
+	if log.state.version < log.serverHead {
+		otherwise = .LogBehind
 	}
 	countsNow :=
 		deviceKey == {} || State_roomDeviceCounts(state, serverID, roomID, userID, deviceKey)
 	switch {
 	case log.state.historyVisibility == .Full:
 		// Any chain whose sender was a member of its epoch, to any current member.
-		return(
-			countsNow &&
-			common.RoomLogState_isMember(log.state, userID) &&
-			roomLogMembershipsInclude(log.memberships[:], answer.senderUserID, answer.epoch) \
-		)
+		if countsNow &&
+		   common.RoomLogState_isMember(log.state, userID) &&
+		   roomLogMembershipsInclude(log.memberships[:], answer.senderUserID, answer.epoch) {
+			return .Yes
+		}
+		return otherwise
 	case answer.senderUserID != selfUserID:
 		// From join: only this account's own chains,
-		return false
+		return .No
 	case userID == selfUserID:
 		// to its other devices,
-		return countsNow
+		return countsNow ? .Yes : otherwise
+	case State_deviceIsRemoved(state, serverID, userID, deviceKey):
+		return .No
+	case answer.epoch > log.state.version:
+		return otherwise
 	}
 	// and to a member of that epoch, on a device that the log had then.
-	return(
-		roomLogMembershipsInclude(log.memberships[:], userID, answer.epoch) &&
-		common.RoomLogDeviceState_mayWriteAt(&log.state, userID, deviceKey, answer.epoch) &&
-		!State_deviceIsRemoved(state, serverID, userID, deviceKey) \
-	)
+	if roomLogMembershipsInclude(log.memberships[:], userID, answer.epoch) &&
+	   common.RoomLogDeviceState_mayWriteAt(&log.state, userID, deviceKey, answer.epoch) {
+		return .Yes
+	}
+	return .No
 }
 
 // Whether something can be sealed for userID, another member or this account's other devices, or
@@ -2499,7 +2593,19 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 		}
 	}
 	store := State_roomChainStore(state, serverID)
-	if store == nil || !State_roomChainsMayAnswer(state, serverID, roomID, answer) {
+	mayHave := RoomChainMayHave.No
+	if store != nil {
+		mayHave = State_roomChainsMayAnswer(state, serverID, roomID, answer)
+	}
+	switch mayHave {
+	case .Yes:
+	case .LogBehind:
+		// A member that waits for a key asks as soon as this account comes online, and a new device
+		// as soon as the log has it, and nobody asks a second time. This session may not have the
+		// log yet, or not that entry (State_roomChainsLogChanged).
+		RoomChainRoom_addPendingAnswer(room, answer)
+		return
+	case .No:
 		State_roomChainNote(state, note)
 		return
 	}
@@ -2662,8 +2768,8 @@ RoomChainRoom_noteAnswered :: proc(room: ^RoomChainRoom, answer: RoomChainAnswer
 	)
 }
 
-// Requests that waited for a requester's key (after keys arrived, the log changed, or a new
-// session). A requester still Pending is fetched again unless that is under way: the fetch may
+// Requests that waited for a requester's key or the log (after keys arrived, the log changed, or a
+// new session). A requester still Pending is fetched again unless that is under way: the fetch may
 // have died with the last session, and sign-in no longer fetches every pinned bundle (#259).
 @(private = "file")
 State_roomChainsAnswerPending :: proc(state: ^State, serverID, roomID: int) {
@@ -3734,6 +3840,11 @@ roomMessageDisplay :: proc(
 			return DIRECT_CHECKING_TEXT, true, ""
 		}
 		if entry.security.wait == .Key {
+			header := entry.security.header
+			chain := RoomChainRef{header.epoch, entry.senderId, header.chainID}
+			if State_messageSyncLeftBehind(state, serverID, entry.roomId, chain) {
+				return ROOM_KEY_NEVER_CAME_TEXT, true, ""
+			}
 			name := entry.senderNickname
 			if len(name) == 0 {
 				name = State_e2eeUserName(state, serverID, entry.senderId)

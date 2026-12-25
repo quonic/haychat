@@ -611,6 +611,7 @@ ClientServerTransport_connected :: proc(
 		videoSessionLimits = transport.authenticatedVideoSession,
 		signInDevice       = transport.authenticatedDevice,
 		signedInName       = strings.clone(transport.nickname),
+		historyID          = transport.authenticatedHistoryID,
 	}
 	// The event has them now. The account has the name if this sign-in asked for it, so the next
 	// one does not ask again.

@@ -448,8 +448,34 @@ RoomLogDeviceState_mayWriteAt :: proc(
 		roomLogSpansInclude(state.spans[userID][:], accountKey, deviceKey, epoch) 	)
 }
 
-// The same for a copy of RoomLogDeviceState.spans[userID], which is empty for an account of which
-// the log has named no list. The caller has checked the epoch.
+// The same for a device of which the reader has only the tag that a message or edit names
+// (MessageSigner_read), because it lacks the lists that say more. False says that no list can
+// change anything about it: which devices counts at an epoch is settled with the log's entry.
+RoomLogDeviceState_tagMayWriteAt :: proc(
+	state: ^RoomLogDeviceState,
+	userID: int,
+	tag: DeviceTag,
+	epoch: int,
+) -> bool {
+	accountKey, isNamed := state.identities[userID]
+	if !isNamed || epoch < 1 || epoch > state.version {
+		return false
+	}
+	spans := state.spans[userID][:]
+	if len(spans) == 0 {
+		return deviceTag(DevicePublicKeyBytes(accountKey)) == tag
+	}
+	for span in spans {
+		if deviceTag(span.deviceKey) == tag &&
+		   roomLogSpansInclude(spans, accountKey, span.deviceKey, epoch) {
+			return true
+		}
+	}
+	return false
+}
+
+// RoomLogDeviceState_mayWriteAt for a copy of RoomLogDeviceState.spans[userID], which is empty for an
+// account of which the log has named no list. The caller has checked the epoch.
 roomLogSpansInclude :: proc(
 	spans: []RoomLogDeviceSpan,
 	accountKey: IdentityPublicKeyBytes,

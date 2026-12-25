@@ -1095,17 +1095,23 @@ you have no backup, nobody can give the account back, not even the server's admi
 
 ### Messages Kept on This Device
 
-HayChat keeps the encrypted messages you have seen, from encrypted rooms and encrypted direct
-conversations, in files on your computer. You do nothing for it, and there is no size limit:
-100,000 short messages take about 55 MB.
+HayChat keeps your encrypted messages, from encrypted rooms and encrypted direct conversations, in
+files on your computer. You do nothing for it, and there is no size limit: 100,000 short messages
+take about 55 MB. Each time it connects it fetches what it missed, with edits and deletes, also
+from conversations you do not open. The first time after an update, or on a new computer, that is
+everything, which can take a while in the background.
 
-- **What it is good for.** What you have read stays as you read it. The server cannot give a
+- **What it is good for.** What HayChat has kept stays as it is. The server cannot give a
   message another time afterwards, hand you an old message as a new one, or take a message's
   content away while it still lists it. The messages of a contact who starts over with a new
   identity stay readable too; they say **🔒 Sent with an earlier identity key**.
 - **What it is not.** You cannot read offline: the server still says which messages a
   conversation has. Files are not kept, only their cards, and messages in rooms that are not
   encrypted are not kept at all.
+- **Messages whose key is missing.** HayChat goes on asking for the key of a message that it cannot
+  read yet. After about a day of being connected without it, an encrypted room says **You can't read
+  this message. Its key never reached this device.** If the key comes later after all, the message
+  appears.
 - **Someone with your disk can read them.** The files are encrypted, but their key is on the same
   disk, in `storage.key`. Whoever gets the disk, or a copy of your HayChat folder, can read the
   messages in it without asking the server; before HayChat kept them, they needed the server for
@@ -1115,9 +1121,8 @@ conversations, in files on your computer. You do nothing for it, and there is no
   text and its edits in your files as soon as it hears of it. A message that somebody else removed,
   or that the server simply does not list any more, disappears at once and is overwritten a week
   later: if that was a mistake on the server, it can come back until then. This has two limits:
-  - *Your client has to hear of it.* It does while it is connected, or when it loads that part of
-    the conversation. A message that was deleted while HayChat was not running stays in the file
-    until you look at that place in the conversation again.
+  - *Your client has to hear of it.* A message that was deleted while HayChat was not running stays
+    in the file until HayChat connects the next time.
   - *The disk may keep old copies.* SSDs, file systems that never write in the same place (btrfs, or
     any with snapshots) and backups can still have the text that HayChat overwrote. HayChat cannot
     reach those. Encrypting the disk protects them from somebody who takes it. A
@@ -1127,8 +1132,8 @@ conversations, in files on your computer. You do nothing for it, and there is no
   second click says so. If someone removes you from a room, or the room is deleted, they are
   erased a week later. Removing a server from HayChat deletes everything kept for it.
 - **Settings → Storage** shows how much is kept for each server, also for servers no longer in
-  your list, with **Delete messages from this device…**. The messages stay on the server, and are
-  kept again when you open the conversations the next time.
+  your list, with **Delete messages from this device…**. The messages stay on the server, and
+  HayChat fetches them again the next time it connects.
 - **To another computer** they go with a [key backup](#backing-up-your-keys).
 - **If a file is damaged,** the messages in the damaged part are fetched from the server again, and
   the others are not touched. HayChat keeps the damaged part beside the file for a week, in case
@@ -1138,8 +1143,8 @@ conversations, in files on your computer. You do nothing for it, and there is no
   part therefore goes with it: often at once, otherwise when you look at that place in the
   conversation again, and at the latest after the week.
 - **"Messages are not being kept on this device: …"** means the files cannot be written, for
-  example because the disk is full. You can go on chatting; what arrives meanwhile is kept when
-  you see it again later.
+  example because the disk is full. You can go on chatting; what arrives meanwhile is fetched
+  again and kept once the files can be written.
 
 ## Administration
 

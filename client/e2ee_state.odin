@@ -265,7 +265,6 @@ ServerE2EEState_user :: proc(server: ^ServerE2EEState, userID: int) -> ^E2EEUser
 	return &server.users[len(server.users) - 1]
 }
 
-@(private = "file")
 ServerE2EEState_findUser :: proc(server: ^ServerE2EEState, userID: int) -> (^E2EEUser, bool) {
 	for &user in server.users {
 		if user.userID == userID {
@@ -558,6 +557,19 @@ State_e2eeRequestUserKeys :: proc(
 		}
 	}
 	return State_e2eeSendWantedKeys(state, serverID, forceBundle)
+}
+
+// What the server said of the account's key in this session. This account's own always matches.
+State_e2eeServerKeyStatus :: proc(state: ^State, serverID, userID: int) -> E2EEServerKeyStatus {
+	if userID == State_selfUserID(state, serverID) {
+		return .Matches
+	}
+	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
+		if user, found := ServerE2EEState_findUser(&state.e2ee[index], userID); found {
+			return user.status
+		}
+	}
+	return .Unknown
 }
 
 // Whether a fetch of the account's bundle is on its way (the harness's user_key_digests).

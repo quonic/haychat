@@ -874,14 +874,20 @@ State_roomLogsTick :: proc(state: ^State) -> (changed: bool) {
 }
 
 // Whether something cannot go on without a (newer) log of room: the open room, messages or keys
-// of its chains, a member change that waits, or its voice.
+// of its chains, a member change that waits, its voice, or the message sync.
 @(private = "file")
 State_roomLogIsWaitedFor :: proc(state: ^State, serverID: int, room: RoomLogRoom) -> bool {
 	if state.selected_server_id == serverID && state.selected_channel_id == room.roomID {
 		return true
 	}
 	if chains := State_findRoomChains(state, serverID, room.roomID);
-	   chains != nil && (len(chains.queued) > 0 || len(chains.pendingEnvelopes) > 0) {
+	   chains != nil &&
+	   (len(chains.queued) > 0 ||
+			   len(chains.pendingEnvelopes) > 0 ||
+			   len(chains.pendingAnswers) > 0) {
+		return true
+	}
+	if State_messageSyncWaitsForLog(state, serverID, room.roomID) {
 		return true
 	}
 	for pending in state.roomLogPendingActions {

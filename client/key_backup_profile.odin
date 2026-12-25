@@ -636,6 +636,10 @@ keyBackupSettleCacheFiles :: proc(
 			common.fingerprintIdentityPublicKey(store.serverPublicKey),
 		)
 		defer delete(fingerprint)
+		// How far the messages are fetched is never the backup's to say: a cursor that is ahead of
+		// the messages here would leave a hole. A file that comes with the backup has its own
+		// cursor in it, behind what it covers.
+		KeyStore_forgetSync(&store)
 		switch cacheChange {
 		case .Empty:
 			clear(&store.cacheFiles)
@@ -678,6 +682,8 @@ keyBackupSettleCacheFiles :: proc(
 // - The contacts (keyBackupKeepPins).
 // - The heads of the rooms' member logs (keyBackupLaterHead).
 // - The direct conversations that are encrypted: the ones of both.
+// - How far this computer has fetched its messages, which stay where they are. This is not the
+//   higher of two: the backup's says nothing about the files here (KeyStore_forgetSync).
 //
 // signedInName goes with the backup's display names, so that a restore is no change of the name by
 // the user.
@@ -699,6 +705,7 @@ keyBackupKeepLearned :: proc(restored, own: ^KeyStore, madeAt: i64) {
 			KeyStore_markConversationEncrypted(restored, conversation.peer_user_id)
 		}
 	}
+	restored.sync, own.sync = own.sync, restored.sync
 }
 
 // Whom this computer has pinned stays pinned as here, and of the others the backup's pins count.

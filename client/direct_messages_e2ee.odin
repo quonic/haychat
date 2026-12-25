@@ -66,7 +66,9 @@ DirectOpenKeys_wipe :: proc(keys: ^DirectOpenKeys) {
 	keys^ = {}
 }
 
-State_directOpenKeys :: proc(state: ^State, serverID: int) -> (keys: DirectOpenKeys) {
+// keys without the secret ones, for checking signatures: reading the profile's own encryption key
+// costs a signature check each time.
+State_directCheckKeys :: proc(state: ^State, serverID: int) -> (keys: DirectOpenKeys) {
 	e2ee, storeOK := State_e2eeEnsureStore(state, serverID)
 	selfUserID := State_selfUserID(state, serverID)
 	ownIdentity, ownOK := common.identityPublicKeyFromHex(state.config.public_key)
@@ -77,6 +79,14 @@ State_directOpenKeys :: proc(state: ^State, serverID: int) -> (keys: DirectOpenK
 	keys.serverIdentityPublicKey = e2ee.store.serverPublicKey
 	keys.ownUserID = selfUserID
 	keys.ownIdentityPublicKey = ownIdentity
+	return
+}
+
+State_directOpenKeys :: proc(state: ^State, serverID: int) -> (keys: DirectOpenKeys) {
+	keys = State_directCheckKeys(state, serverID)
+	if !keys.ready {
+		return
+	}
 	keyPair, _, keyOK := Config_encryptionKey(state.config)
 	keys.ownKeyPair = keyPair
 	keys.hasOwnKeyPair = keyOK
@@ -595,6 +605,7 @@ State_directKeyMayArrive :: proc(state: ^State, serverID, userID: int) -> bool {
 // the plaintext switch off wherever encryption works again.
 State_directKeysChanged :: proc(state: ^State, serverID: int) {
 	State_directReopenPending(state, serverID)
+	State_messageSyncKeysChanged(state, serverID)
 	State_directClearQueueStatus(state, serverID)
 	State_messageIdentitiesChanged(state, serverID)
 	State_directFlushQueued(state, serverID)

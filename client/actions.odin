@@ -206,11 +206,12 @@ State_requestRoomList :: proc(state: ^State, serverID: int) {
 }
 
 // Asks for a page of a room's or a direct conversation's history, before beforeMessageID (0: the
-// newest page).
+// newest page), without the sealed bytes when the message cache has them (omitSealed).
 HistoryRequestBridge :: #type proc(
 	transport: ^ClientServerTransport,
 	kind: common.ReadMarkerKind,
 	id, beforeMessageID: int,
+	omitSealed: bool,
 ) -> bool
 
 // Tests replace it to see which pages are asked for.
@@ -220,12 +221,13 @@ ClientServerTransport_requestHistory :: proc(
 	transport: ^ClientServerTransport,
 	kind: common.ReadMarkerKind,
 	id, beforeMessageID: int,
+	omitSealed: bool,
 ) -> bool {
-	limit := common.HISTORY_PAGE_MAX_MESSAGES
-	if kind == .Direct {
-		return ClientServerTransport_requestDirectHistory(transport, id, beforeMessageID, limit)
-	}
-	return ClientServerTransport_requestRoomHistory(transport, id, beforeMessageID, limit)
+	request :=
+		kind == .Direct \
+		? ClientServerTransport_requestDirectHistory \
+		: ClientServerTransport_requestRoomHistory
+	return request(transport, id, beforeMessageID, common.HISTORY_PAGE_MAX_MESSAGES, omitSealed)
 }
 
 State_requestRoomHistory :: proc(state: ^State, serverID: int, roomID: int, beforeMessageID: int) {
@@ -241,7 +243,8 @@ State_requestRoomHistory :: proc(state: ^State, serverID: int, roomID: int, befo
 	transport := &state.serverTransports[transportIndex]
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
-	if historyRequestBridge(transport, .Room, roomID, beforeMessageID) {
+	omits := State_messageSyncOmits(state, serverID, .Room, roomID)
+	if historyRequestBridge(transport, .Room, roomID, beforeMessageID, omits) {
 		roomCache.isLoadingHistory = true
 		roomCache.historyBeforeID = beforeMessageID
 		State_messageCacheHistoryRequested(state, serverID, .Room, roomID, beforeMessageID)
@@ -567,6 +570,7 @@ State_receiveRoomList :: proc(state: ^State, serverID: int, rooms: ^[dynamic]com
 		}
 	}
 	State_messageCacheRoomsListed(state, serverID)
+	State_messageSyncRoomsListed(state, serverID)
 	State_sentMessagesFindOut(state, serverID, direct = false)
 	if serverID != state.selected_server_id {
 		return
@@ -653,6 +657,7 @@ State_roomMembershipChanged :: proc(
 	if !joined {
 		State_messageCacheRoomLeft(state, serverID, roomID)
 		ServerRoomCache_removeRoom(State_serverRoomCache(state, serverID), roomID)
+		State_messageSyncRoomGone(state, serverID, roomID)
 		State_fallBackFromRemovedRoom(state, serverID, roomID)
 		State_roomEditorRoomChanged(state, serverID, roomID)
 		State_voiceRoomRemoved(state, serverID, roomID)
@@ -711,6 +716,7 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 		}
 	}
 	ServerRoomCache_removeRoom(State_serverRoomCache(state, serverID), roomID)
+	State_messageSyncRoomGone(state, serverID, roomID)
 	State_fallBackFromRemovedRoom(state, serverID, roomID)
 	State_voiceRoomRemoved(state, serverID, roomID)
 	State_setPicturesLoadHere(state, serverID, .Room, roomID, false)
@@ -755,6 +761,10 @@ State_transportProtocolError :: proc(
 	   State_roomLogListRefused(state, serverID) {
 		return // Only a change of a member list is refused with it
 	}
+	if message == common.SYNC_REQUEST_INVALID_MESSAGE {
+		State_messageSyncRequestRefused(state, serverID)
+		return
+	}
 	cache := State_serverRoomCache(state, serverID)
 	if state.selected_channel_id != 0 {
 		ServerRoomCache_roomCache(cache, state.selected_channel_id).isLoadingHistory = false
@@ -792,6 +802,7 @@ State_transportProtocolError :: proc(
 // Applies one decoded runtime event. Fields whose ownership moves into State are cleared on
 // the event, so the caller must still run ClientTransportRuntimeEvent_deinit afterwards.
 State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) {
+	State_messageSyncLive(state, event)
 	switch event.kind {
 	case .RoomChatReceived:
 		State_receiveRoomChat(
@@ -831,6 +842,9 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_voiceApplySpeakPermission(state)
 		State_messageReportsSync(state, event.serverID)
 	case .RoomHistoryReceived:
+		if !State_messageSyncCompletePage(state, event) {
+			return
+		}
 		State_receiveRoomHistory(
 			state,
 			event.serverID,
@@ -872,6 +886,9 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .DirectMessageReceived:
 		State_receiveDirectMessage(state, event.serverID, event.directMessage)
 	case .DirectHistoryReceived:
+		if !State_messageSyncCompletePage(state, event) {
+			return
+		}
 		State_receiveDirectHistory(
 			state,
 			event.serverID,
@@ -1021,6 +1038,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.messageID,
 		)
 		State_messageDeleted(state, event)
+	case .MessagesSynced, .ChangedDirectsReceived:
+		State_messageSyncAnswered(state, event)
 	case .MessageEditsReceived:
 		State_messageEditsReceived(state, event)
 	case .AttachmentRemoved:
@@ -1131,6 +1150,15 @@ State_drainNetworkEvents :: proc(state: ^State) -> bool {
 		}
 		State_applyRuntimeEvent(state, &runtimeEvent)
 		ClientTransportRuntimeEvent_deinit(&runtimeEvent)
+		applied = true
+	}
+	for {
+		page, hasPage := State_messageSyncTakePage(state)
+		if !hasPage {
+			break
+		}
+		State_applyRuntimeEvent(state, &page)
+		ClientTransportRuntimeEvent_deinit(&page)
 		applied = true
 	}
 	return applied

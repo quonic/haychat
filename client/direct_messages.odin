@@ -572,7 +572,8 @@ State_requestDirectHistory :: proc(
 	transport := &state.serverTransports[transportIndex]
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
-	if historyRequestBridge(transport, .Direct, peerUserID, beforeMessageID) {
+	omits := State_messageSyncOmits(state, serverID, .Direct, peerUserID)
+	if historyRequestBridge(transport, .Direct, peerUserID, beforeMessageID, omits) {
 		conversation.isLoadingHistory = true
 		conversation.historyBeforeID = beforeMessageID
 		State_messageCacheHistoryRequested(state, serverID, .Direct, peerUserID, beforeMessageID)
