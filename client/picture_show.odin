@@ -226,7 +226,7 @@ State_decodePictures :: proc(state: ^State, now: time.Tick) {
 	if pictures.surfaces.create == nil || State_pictureStatusNow(state) != .Ready {
 		return
 	}
-	State_decodeLargePicture(state)
+	State_decodeLargePicture(state, now)
 	for {
 		decoding := 0
 		for job in pictures.jobs {

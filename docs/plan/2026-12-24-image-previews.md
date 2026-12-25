@@ -658,8 +658,11 @@ attempts above is the same on every one of them. The times are from a busy compu
   traces and three `wpr` profiles, and decoders also start and play while a trace is on. Whether
   Windows drops its notification because the pool is gone is not known.
 - **A thread from outside** should still end the decoder: a debugger's, or that of security software
-  which starts one in every process. This is reasoned and not tried. A GIF that has played for a
-  minute by then starts again once and stands still after the next time.
+  which starts one in every process. This is reasoned and not tried. It would hit a still picture as
+  well as a GIF, if it comes while that is decoded, and the client cannot tell it from a crash that
+  the file caused: the picture fails, and that is one against its sender (P26), after three of which
+  that sender's pictures no longer load by themselves. Only a GIF that has played for a minute by
+  then starts again, once and without counting; the next time it stands still, and that counts.
 - **SmartScreen** asks before the first start, as for every program that is not signed. Without a
   connection it says that it cannot be reached and offers **Run**.
 - **Smart App Control** (Windows 11 only) is in its evaluation on a fresh installation, and then
@@ -1508,6 +1511,13 @@ one. Zooming and dragging are a follow-up.
 - **Left and Right** go through the pictures of the conversation that the chat has shown and that
   are still in memory, in the order of the chat. They load nothing. The alternative, loading as one
   goes, would tell the server more than scrolling does, and would need the rules of section 5 again.
+  **A held key does nothing** after the first picture: 25 to 30 a second, dark and bright in turn,
+  would flash over the whole window, and nothing counts what a user turns over.
+- **A click beside the picture does nothing for the first half second** (the guard of #311). A
+  double click on a small picture in the chat opens the view with its first half, and the second
+  would close it again.
+- **The conversation behind it is not being read.** The cover hides it, so what arrives meanwhile
+  stays unread until the view closes.
 - **Until its own picture is there it shows the chat's**, drawn larger. When that one has every
   pixel already, nothing is decoded; when the decoding fails, it stays, and the bar says so. A crash
   counts as one for the file, as in the chat.
@@ -1522,11 +1532,22 @@ one. Zooming and dragging are a follow-up.
 - **Flashing** goes by what the picture takes on screen there, up to the whole window, so a GIF that
   is too small to matter in the chat may stop in the larger view: what the count said in the chat
   does not hold here. The count follows a GIF in cells that are chosen for its size, so for another
-  size, and for another player, it begins anew. A flash that had begun before would be missed then.
-  So the GIF **stands still first, until what it showed is a second old**, and nothing is left that
-  could count together. That is so when the view opens, when it closes, when the window changes its
-  size, and also in the chat when a GIF starts again after its decoder crashed. The alternative,
-  going on with the cells of before at another size, would need the second's pictures twice.
+  size, and for another player, it begins anew. A flash that had begun before would be missed then,
+  and so would the change from the last picture to the first one of the new count. So the GIF
+  **stands still until what it showed is a second old, shows that first one, and stands still for
+  another second**. Nothing is left then that could count together. That is so when the view opens,
+  when it closes, when the window changes its size, and also in the chat when a GIF starts again
+  after its decoder crashed. The alternative, going on with the cells of before at another size,
+  would need the second's pictures twice.
+- **The view's own picture replaces the chat's** at the moment it is decoded, which no count sees
+  either. So the chat's GIF stands still from the opening on, and the larger one is asked for only
+  when the last picture is a second old. The same holds when the window moves to another display and
+  the view gets a picture for that.
+- **What stays uncounted:** the user's own steps, each one change over much of the window: opening
+  the view, closing it, Left, Right. To make them wait would be worse than one change more. If a GIF
+  has just used up what the count allows, that one can be half a flash too many. And in the chat, a
+  still picture that is decoded again because the window moved to a display of another scale
+  replaces the GIF's last one at once.
 - **What the count takes at that size.** Of the real GIFs of Details for package I6, 164 are larger
   than the chat shows them. In a window of 1920 × 1080, 13 of these stop, and 18 of all 259 (8 in
   the chat); some of the 10 more because they reach a bound. A picture took up to 40 ms on average

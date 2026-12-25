@@ -20,7 +20,7 @@ package client
 //   not start by itself any more while the client runs, wherever the same file is. A picture is
 //   shown only after a thread of its own has counted it (picture_flash_worker.odin). Until then
 //   the GIF waits. The count goes by the size on screen, so after a change of that, as when the
-//   larger view opens, a GIF stands still for a second and is counted anew.
+//   larger view opens, a GIF stands still for a while and is counted anew (PictureLoad_restsFor).
 // - The user has the last word: a click stops one or lets it play (State_togglePicture), whatever
 //   the setting says, and also one that flashes, until it goes from memory. The setting is
 //   picture_play_animations, and without it the desktop's own (client/motion).
@@ -92,6 +92,8 @@ PictureShown :: struct {
 	by:    picturehost.JobID,
 	at:    time.Tick,
 	drawn: [2]f32,
+	// Its flashes are counted from this one on, and it replaced another: no count has that change.
+	anew:  bool,
 }
 
 // The pictures for the next frame, while their flashes are counted.
@@ -210,9 +212,11 @@ State_updatePlayingPictures :: proc(state: ^State, active: bool, now: time.Tick)
 			pictures.news = true // its label changes
 		}
 		player := load.player
+		// It stands still while the larger view waits for its own picture, which replaces this one.
+		waits := picturesIsLarge(pictures, load.ref) && State_largePictureIsWanted(state)
 		switch {
 		case player == nil:
-		case plays && active:
+		case plays && active && !waits:
 			if player.paused {
 				player.paused = false
 				player.due = now
@@ -439,9 +443,12 @@ State_countPictures :: proc(state: ^State, withVideo: bool, now: time.Tick) {
 				threaded = !counting.onThisSide,
 			)
 		}
-		if load.shown.by == player.id && load.shown.drawn != drawn {
+		same := load.shown.by == player.id
+		if same && load.shown.drawn != drawn {
 			PictureFlashWorker_forget(counting.worker, player.id)
+			same = false
 		}
+		load.shown.anew = !same && load.shown.by != 0
 		load.shown.by = player.id
 		load.shown.drawn = drawn
 		surface := picturesPlayedSurface(pictures, load)
@@ -480,15 +487,26 @@ State_countPictures :: proc(state: ^State, withVideo: bool, now: time.Tick) {
 }
 
 // How long a GIF has to stand still before its next picture, or 0. For another player, or when it
-// is drawn larger or smaller than before, its flashes are counted from the beginning, so nothing
-// that it showed until then may be within the same second.
+// is drawn larger or smaller than before, its flashes are counted from the beginning. No count has
+// the change to the first picture then, so that one is alone in its second: it comes when the last
+// one is a second old, and the next one a second after it.
 @(private = "file")
 PictureLoad_restsFor :: proc(load: PictureLoad, drawn: [2]f32, now: time.Tick) -> time.Duration {
-	if load.mayFlash || load.shown.by == load.player.id && load.shown.drawn == drawn {
+	same := load.shown.by == load.player.id && load.shown.drawn == drawn
+	if same && !load.shown.anew {
 		return 0
 	}
-	if drawn == {} {
+	if drawn == {} && !load.mayFlash {
 		return PICTURE_PLAY_BEAT // the larger view has not drawn it yet
+	}
+	return PictureLoad_shownLately(load, now)
+}
+
+// How long until what a player showed last is a second old, or 0: until then no change that no
+// count has may follow. 0 too for one that the user lets flash.
+PictureLoad_shownLately :: proc(load: PictureLoad, now: time.Tick) -> time.Duration {
+	if load.mayFlash || load.shown.by == 0 {
+		return 0
 	}
 	return max(flash.TIME - time.tick_diff(load.shown.at, now), 0)
 }

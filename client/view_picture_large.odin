@@ -108,7 +108,10 @@ viewLargePicture :: proc(state: ^State, ctx: ^ui.Context) {
 			}
 		}
 	}
-	// Last: the picture has taken the presses on it.
+	// Last: the picture has taken the presses on it. A double click on a small picture in the chat
+	// opens the view, and its second half lands here: it must not close it again.
+	ui.beginGuard(ctx, ui.idOf("picture-large-guard"))
+	defer ui.endGuard(ctx)
 	if ui.interact(ctx, ui.idOf("picture-large-cover"), area).clicked {
 		State_closeLargePicture(state)
 		ui.requestFrame(ctx)
@@ -128,7 +131,9 @@ viewLargePictureKey :: proc(state: ^State, key: ui.KeyPress, view: LargePictureV
 		state.editHistoryEscHeld = true
 		return true
 	case SDL.K_LEFT, SDL.K_RIGHT:
-		return viewLargePictureStep(state, key.key == SDL.K_LEFT)
+		// One picture for each press. A held key would show 25 to 30 a second, and dark and bright
+		// ones in turn would flash over the whole window, which nothing counts.
+		return !key.repeat && viewLargePictureStep(state, key.key == SDL.K_LEFT)
 	case SDL.K_SPACE:
 		if view.motion != .None && !key.repeat {
 			State_togglePicture(state, view.ref)

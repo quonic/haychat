@@ -348,6 +348,9 @@ State_picturesWait :: proc(state: ^State, now: time.Tick) -> time.Duration {
 	if wait <= 0 {
 		wait = -1
 	}
+	if rests := State_largePictureRests(state, now); rests > 0 && (wait < 0 || rests < wait) {
+		wait = rests
+	}
 	for shown in pictures.view {
 		left := PICTURE_IN_VIEW_TIME - time.tick_diff(shown.since, now)
 		if left > 0 && (wait < 0 || left < wait) {

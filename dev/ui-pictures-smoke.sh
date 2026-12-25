@@ -267,8 +267,8 @@ key Left
 wait-id 15000 picture-large-decoded 1 $room_id $quarters_message 0
 key Left
 wait-id 15000 picture-large-decoded 1 $room_id $animated_message 0
-# It first stands still until what it showed in the chat is a second old.
-wait 1100
+# Its first picture there stays for a second.
+wait 1800
 screenshot $screenshot_dir/pictures-17-larger-gif-1.bmp
 wait 400
 screenshot $screenshot_dir/pictures-17-larger-gif-2.bmp

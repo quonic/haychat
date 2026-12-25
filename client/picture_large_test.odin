@@ -5,6 +5,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "flash"
 import "picturehost"
 import "ui"
 import SDL "vendor:sdl3"
@@ -169,6 +170,24 @@ testTheLargerViewIsClosedWhileItIsDecoded :: proc(t: ^testing.T) {
 	picturesTestPoll(state)
 	testing.expect_value(t, len(test.surfaces), 1)
 
+	// Nor is it for the picture that the view shows by then, which gets its own.
+	showTestMessage(&test, 2, 3000, 4000)
+	showTestShow(&test, {2, 1})
+	largeTestOpen(&test, 1)
+	picturesTestPoll(state)
+	testing.expect_value(t, len(test.jobs), 1)
+	largeTestOpen(&test, 2)
+	showTestAnswer(&test)
+	picturesTestPoll(state)
+	testing.expect(t, state.pictures.large.surface == {} && !state.pictures.large.failed)
+	testing.expect_value(t, len(test.surfaces), 2)
+	testing.expect(t, len(test.jobs) == 1 && test.jobs[0].job.priority == PICTURE_LARGE_PRIORITY)
+	showTestAnswer(&test, real = {3000, 4000})
+	picturesTestPoll(state)
+	testing.expect_value(t, state.pictures.large.surface.realHeight, 4000)
+	State_closeLargePicture(state)
+	testing.expect_value(t, len(test.surfaces), 2)
+
 	// The message is deleted: the view closes in the same poll, and the file is wiped once the
 	// host has let go of it.
 	largeTestOpen(&test, 1)
@@ -177,12 +196,12 @@ testTheLargerViewIsClosedWhileItIsDecoded :: proc(t: ^testing.T) {
 	picturesTestEntry(state, 1).security.protection = .Hidden
 	picturesTestPoll(state)
 	testing.expect_value(t, largeTestShown(state), 0)
-	testing.expect_value(t, len(test.surfaces), 0)
+	testing.expect_value(t, len(test.surfaces), 1)
 	testing.expect(t, len(state.pictures.jobs) == 1 && len(state.pictures.jobs[0].file) > 0)
 	showTestAnswer(&test)
 	picturesTestPoll(state)
 	testing.expect_value(t, len(state.pictures.jobs), 0)
-	testing.expect_value(t, len(test.surfaces), 0)
+	testing.expect_value(t, len(test.surfaces), 1)
 }
 
 // The chat's picture stays where there is nothing better: when it has every pixel already, and when
@@ -373,8 +392,9 @@ testTheLargerViewClosesWithItsConversation :: proc(t: ^testing.T) {
 	}
 }
 
-// While it is open, only its GIF plays: first the chat's surface, then its own from the beginning.
-// The others go on when it closes. How much flashes is what it takes on screen there.
+// While it is open, only its GIF plays, from the beginning once it has its own surface. Until then
+// it stands still, and that surface does not come within a second of the last picture. The others
+// go on when it closes.
 @(test)
 testTheLargerViewPlaysItsGIF :: proc(t: ^testing.T) {
 	test: PlayTest
@@ -402,7 +422,7 @@ testTheLargerViewPlaysItsGIF :: proc(t: ^testing.T) {
 			_ = State_updatePicturesInView(state, true, test.active, test.now)
 			playTestInViewForLong(test)
 			State_updatePlayingPictures(state, test.active, test.now)
-			picturesTestPoll(state)
+			State_pollPictures(state, test.now)
 			#reverse for job in test.jobs {
 				if slice.contains(test.cancelled[:], job.id) {
 					_ = playTestAnswer(test, {id = job.id, outcome = .Cancelled})
@@ -412,23 +432,28 @@ testTheLargerViewPlaysItsGIF :: proc(t: ^testing.T) {
 	}
 	largeTestOpen(&test.show, 3)
 	large.drawn = {640, 480}
+	playTestSend(&test, 3, 110)
+	for left in ([]time.Duration{time.Second, 1}) {
+		update(&test, {3, 2})
+		playTestExpectPlaying(&test, {})
+		testing.expect(t, len(test.jobs) == 0 && !playTestLoad(&test, 3).player.large)
+		testing.expect_value(t, State_picturesWait(state, test.now), left)
+		test.now = time.tick_add(test.now, left == 1 ? 1 : left - 1)
+		testing.expect(t, !playTestDraw(&test) && playTestLevel(&test, 3) == 100)
+	}
 	update(&test, {3, 2})
-	playTestExpectPlaying(&test, {3})
-	testing.expect(t, !playTestLoad(&test, 3).player.large, "expected it to go on in the meantime")
+	playTestExpectPlaying(&test, {})
 	assert(len(test.jobs) == 1, "expected it decoded for the screen")
 	testing.expect_value(
 		t,
 		PictureBox{test.jobs[0].job.boxWidth, test.jobs[0].job.boxHeight},
 		SCREEN,
 	)
-	playTestSend(&test, 3, 110)
-	test.now = time.tick_add(test.now, time.Second)
-	testing.expect(t, playTestDraw(&test) && playTestLevel(&test, 3) == 110)
 	chats := playTestLoad(&test, 3).surface
 
 	// Its own is there: another player, for that size, from the first picture on.
 	showTestAnswer(&test.show, real = {640, 480}, animated = true)
-	picturesTestPoll(state)
+	State_pollPictures(state, test.now)
 	testing.expect(t, large.surface.width == 640 && large.surface.height == 480)
 	update(&test, {3, 2})
 	playTestExpectPlaying(&test, {3})
@@ -440,7 +465,7 @@ testTheLargerViewPlaysItsGIF :: proc(t: ^testing.T) {
 	playTestSend(&test, 3, 120)
 	test.now = time.tick_add(test.now, time.Second)
 	testing.expect(t, playTestDraw(&test) && playTestLevel(&test, 3) == 120)
-	testing.expect_value(t, int(test.levels[chats.handle]), 110)
+	testing.expect_value(t, int(test.levels[chats.handle]), 100)
 	// One of the chat's size is refused: it would be written past the surface's end or beside it.
 	bad := State_picture(state, picturesTestRef(3)).player.id
 	test.now = time.tick_add(test.now, time.Second)
@@ -495,7 +520,6 @@ testAGIFThatFlashesInTheLargerView :: proc(t: ^testing.T) {
 	largeTestOpen(&test.show, 1)
 	for side in ([]f32{140, 150}) {
 		state.pictures.large.drawn = side
-		test.now = time.tick_add(test.now, time.Second)
 		playTestView(&test, {1})
 		_, plays = playTestFlash(&test, {1}, 50 * time.Millisecond, playTestBlackAndWhite)
 		testing.expectf(t, plays == (side < 150), "%v points: %v", side, plays)
@@ -504,8 +528,9 @@ testAGIFThatFlashesInTheLargerView :: proc(t: ^testing.T) {
 	testing.expect(t, ok && view.motion == .Flashes)
 }
 
-// The flashes are counted from the beginning at another size on screen, and for another player. So
-// the GIF stands still first, until what it showed before is a second old.
+// The flashes are counted from the beginning at another size on screen, and for another player. The
+// change to the first picture of a count is in no count. So that one comes when the last one is a
+// second old, and the next one a second later.
 @(test)
 testAGIFRestsWhenItIsCountedAnew :: proc(t: ^testing.T) {
 	test: PlayTest
@@ -527,12 +552,19 @@ testAGIFRestsWhenItIsCountedAnew :: proc(t: ^testing.T) {
 		test.now = time.tick_add(test.now, time.Millisecond)
 		testing.expect(t, playTestDraw(test), "expected it to go on", loc = loc)
 	}
+	anew :: proc(t: ^testing.T, test: ^PlayTest, loc := #caller_location) {
+		next(t, test, true, loc)
+		next(t, test, true, loc)
+		next(t, test, false, loc)
+		next(t, test, false, loc)
+	}
 	playTestView(&test, {1})
 	next(t, &test)
 	next(t, &test)
 
-	// The larger view has not drawn it yet. There is nothing to count by.
-	largeTestOpen(&test.show, 1)
+	// The larger view has not drawn it yet. There is nothing to count by, and no screen to decode
+	// it for.
+	testing.expect(t, State_openLargePicture(state, picturesTestRef(1)))
 	playTestSend(&test, 1)
 	test.now = time.tick_add(test.now, 2 * time.Second)
 	testing.expect(t, !playTestDraw(&test))
@@ -540,38 +572,140 @@ testAGIFRestsWhenItIsCountedAnew :: proc(t: ^testing.T) {
 	test.now = time.tick_add(test.now, PICTURE_PLAY_BEAT)
 	large.drawn = {640, 480}
 	testing.expect(t, playTestDraw(&test), "expected no more than a second")
+	next(t, &test, rests = true)
 	next(t, &test)
-	picturesTestPoll(state)
+
+	// Its own surface, and with it another player.
+	large.screen = SCREEN
+	playTestView(&test, {1})
+	test.now = time.tick_add(test.now, time.Second)
+	State_pollPictures(state, test.now)
 	showTestAnswer(&test.show, real = {640, 480}, animated = true)
-	picturesTestPoll(state)
+	State_pollPictures(state, test.now)
 	playTestView(&test, {1})
 	testing.expect(t, playTestLoad(&test, 1).player.large)
+	next(t, &test)
 	next(t, &test, rests = true)
 	next(t, &test)
 	large.drawn = {600, 450} // the window got smaller
-	next(t, &test, rests = true)
-	next(t, &test)
+	anew(t, &test)
 	large.top = 20
 	next(t, &test)
 
 	State_closeLargePicture(state)
 	playTestView(&test, {1})
-	next(t, &test, rests = true)
-	next(t, &test)
+	anew(t, &test)
 
 	// The same size, but another player: the last one crashed after it had played well for long.
 	test.now = time.tick_add(test.now, PICTURE_PLAYED_WELL)
 	next(t, &test)
 	_ = playTestAnswer(&test, {id = playTestLoad(&test, 1).player.id, outcome = .Crashed})
 	playTestView(&test, {1})
-	next(t, &test, rests = true)
-	next(t, &test)
+	anew(t, &test)
 
 	// One that the user lets flash is not counted.
 	playTestLoad(&test, 1).mayFlash = true
 	largeTestOpen(&test.show, 1)
+	large.failed = true
 	large.drawn = {640, 480}
 	next(t, &test)
+	next(t, &test)
+}
+
+// Whenever a count ends and another begins, all that is on screen, with the changes that neither of
+// them has, would pass one count. The GIF blinks from some pictures before that until it is
+// stopped.
+@(test)
+testNoFlashIsLostBetweenTwoCounts :: proc(t: ^testing.T) {
+	PERIOD :: 50 * time.Millisecond
+	Way :: enum {
+		TheViewOpens,
+		TheViewOpensWithTheChatsPicture,
+		TheViewCloses,
+		TheWindowGetsSmaller,
+		ItsDecoderCrashes,
+	}
+	MOMENT :: 40
+	for way in Way {
+		for before in 0 ..= 4 { // it is stopped at the fifth change
+			test: PlayTest
+			PlayTest_init(&test, {1}, 640, 480, scale = 0.25)
+			defer ShowTest_destroy(&test.show)
+			state := &test.state
+			large := &state.pictures.large
+			load := playTestLoad(&test, 1)
+			open :: proc(state: ^State, failed: bool) {
+				assert(State_openLargePicture(state, picturesTestRef(1)), "expected it open")
+				state.pictures.large.screen = {240, 180}
+				state.pictures.large.drawn = {640, 480}
+				state.pictures.large.failed = failed
+			}
+			if way == .TheViewCloses || way == .TheWindowGetsSmaller {
+				open(state, way == .TheWindowGetsSmaller)
+			}
+			playTestView(&test, {1})
+			all: flash.Window
+			defer flash.Window_destroy(&all)
+			shown, pictures := -1, 0
+			for step in 0 ..< MOMENT + 70 {
+				if step == MOMENT {
+					testing.expectf(
+						t,
+						load.player != nil && load.player.large == (way == .TheViewCloses),
+						"%v, %d before: expected it to play",
+						way,
+						before,
+					)
+					switch way {
+					case .TheViewOpens, .TheViewOpensWithTheChatsPicture:
+						open(state, way == .TheViewOpensWithTheChatsPicture)
+					case .TheViewCloses:
+						// This change is the user's own.
+						State_closeLargePicture(state)
+						flash.Window_destroy(&all)
+						shown = -1
+					case .TheWindowGetsSmaller:
+						large.drawn = {600, 450}
+					case .ItsDecoderCrashes:
+						load.player.since = time.tick_add(test.now, -PICTURE_PLAYED_WELL)
+						_ = playTestAnswer(&test, {id = load.player.id, outcome = .Crashed})
+					}
+				}
+				playTestView(&test, {1})
+				State_pollPictures(state, test.now)
+				if len(test.jobs) > 0 && test.jobs[0].job.mode == .Show {
+					showTestAnswer(&test.show, real = {640, 480}, animated = true)
+					State_pollPictures(state, test.now)
+					playTestView(&test, {1})
+				}
+				if load.player != nil && load.player.next == nil {
+					level := u8(step < MOMENT - before || shown > 0 ? 0 : 255)
+					playTestSend(&test, 1, level, PERIOD)
+				}
+				pictures += int(playTestDraw(&test))
+				// Of a surface without one it is 0.
+				onScreen := large.surface.handle != nil ? large.surface : load.surface
+				if level := int(test.levels[onScreen.handle]); level != shown {
+					shown = level
+					pixels: [64 * 48 * 4]u8
+					slice.fill(pixels[:], u8(level))
+					flash.Window_nextFrame(&all, test.now)
+					flashes := flash.Window_show(&all, 1, pixels[:], 64, 48, {640, 480}, 0)
+					testing.expectf(
+						t,
+						!flashes,
+						"%v, %d before: flashes at %d",
+						way,
+						before,
+						step,
+					)
+				}
+				test.now = time.tick_add(test.now, PERIOD)
+			}
+			testing.expectf(t, load.still == .Flashes, "%v, %d before: %v", way, before, load.still)
+			testing.expectf(t, pictures > MOMENT, "%v, %d before: %d", way, before, pictures)
+		}
+	}
 }
 
 // After a change of its size it is followed as finely as that size needs: squares of 5 points that
@@ -590,18 +724,18 @@ testFlashesAreCountedAnewAtAnotherSize :: proc(t: ^testing.T) {
 	for size in ([][2]f32{{128, 96}, {640, 480}}) {
 		large.drawn = size
 		test.now = time.tick_add(test.now, time.Second)
-		stops := false
-		for step in 0 ..< 20 {
-			level := playTestBlackAndWhite(step)
-			playTestSend(&test, 1, level, 50 * time.Millisecond, squares = 5)
+		load := playTestLoad(&test, 1)
+		for step := 0; step < 50 && load.player != nil; step += 1 {
+			// Not while it stands still with the one before.
+			if load.player.next == nil {
+				level := playTestBlackAndWhite(load.player.pictures)
+				playTestSend(&test, 1, level, 50 * time.Millisecond, squares = 5)
+			}
 			_ = playTestDraw(&test)
 			test.now = time.tick_add(test.now, 50 * time.Millisecond)
-			if playTestLoad(&test, 1).player == nil {
-				stops = true
-				break
-			}
 		}
-		testing.expectf(t, stops == (size.x > 128), "%v: %v", size, stops)
+		still := size.x > 128 ? PictureStill.Flashes : .None
+		testing.expectf(t, load.still == still, "%v: %v", size, load.still)
 	}
 	gifs := test.state.pictures.counting.worker.window.gifs
 	assert(len(gifs) > 0, "expected what it showed to count for a second")
@@ -638,6 +772,7 @@ ViewTest_init :: proc(test: ^ViewTest) {
 	fonts := ui.FontData{FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_EMOJI}
 	assert(ui.init(&test.ctx, nil, test.renderer, fonts), "expected the UI context")
 	ui.enableAutomation(&test.ctx)
+	ui.Automation_holdClock(test.ctx.automation)
 	State_usePictureSurfaces(&test.state, pictureTextures(test.renderer))
 }
 
@@ -694,15 +829,32 @@ viewTestKey :: proc(test: ^ViewTest, key: SDL.Keycode, mod := SDL.Keymod{}, repe
 	viewTestFrame(test)
 }
 
+// A click once whatever the view holds back (ui/guard.odin) is ready.
 @(private = "file")
 viewTestClick :: proc(test: ^ViewTest, at: ui.Vec2) {
+	viewTestFrame(test)
+	ui.Automation_advanceClock(test.ctx.automation, ui.GUARD_MS)
+	viewTestClickNow(test, at)
+}
+
+// clicks is 2 for the second half of a double click.
+@(private = "file")
+viewTestClickNow :: proc(test: ^ViewTest, at: ui.Vec2, clicks: u8 = 1) {
 	input := &test.ctx.input
-	viewTestFrame(test)
-	input.mouseInWindow, input.mousePos = true, at
-	input.mousePressed[.Left], input.mouseDown[.Left] = true, true
-	viewTestFrame(test)
-	input.mouseReleased[.Left], input.mouseDown[.Left] = true, false
-	viewTestFrame(test)
+	input.mouseInWindow = true
+	for down in ([]bool{true, false}) {
+		event: SDL.Event
+		event.button = SDL.MouseButtonEvent {
+			type   = down ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP,
+			button = SDL.BUTTON_LEFT,
+			down   = down,
+			clicks = clicks,
+			x      = at.x,
+			y      = at.y,
+		}
+		_ = ui.handleEvent(&test.ctx, &event)
+		viewTestFrame(test)
+	}
 	input.mouseInWindow = false
 	viewTestFrame(test)
 }
@@ -878,6 +1030,25 @@ testTheLargerViewIsUsed :: proc(t: ^testing.T) {
 	viewTestClick(&test, {4, WINDOW_H - 4})
 	expect(t, &test, 0)
 
+	// The second half of a double click on the chat's small picture, however late it comes, and a
+	// click within half a second change nothing.
+	BESIDE :: ui.Vec2{4, WINDOW_H - 4}
+	viewTestClickNow(&test, BESIDE) // the first half
+	open(&test, 2)
+	viewTestFrame(&test)
+	ui.Automation_advanceClock(test.ctx.automation, ui.GUARD_MS)
+	viewTestClickNow(&test, BESIDE, clicks = 2)
+	expect(t, &test, 2)
+	State_closeLargePicture(state)
+	viewTestFrame(&test)
+	open(&test, 2)
+	viewTestFrame(&test)
+	ui.Automation_advanceClock(test.ctx.automation, ui.GUARD_MS - 1)
+	viewTestClickNow(&test, BESIDE)
+	expect(t, &test, 2)
+	viewTestClick(&test, BESIDE)
+	expect(t, &test, 0)
+
 	// On the picture and on the bar a click changes nothing.
 	open(&test, 2)
 	press(&test, "picture-large")
@@ -891,7 +1062,11 @@ testTheLargerViewIsUsed :: proc(t: ^testing.T) {
 	_, found := viewTestWidget(&test, "picture-large-play")
 	testing.expect(t, !found, "expected no button for a still picture")
 
-	// Left is the older one. At either end the keys and the buttons do nothing.
+	// Left is the older one, one for each press. At either end the keys and the buttons do nothing.
+	for key in ([]SDL.Keycode{SDL.K_LEFT, SDL.K_RIGHT}) {
+		viewTestKey(&test, key, repeat = true)
+		expect(t, &test, 2)
+	}
 	viewTestKey(&test, SDL.K_LEFT)
 	expect(t, &test, 1)
 	viewTestKey(&test, SDL.K_LEFT)

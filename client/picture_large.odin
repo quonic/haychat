@@ -15,8 +15,10 @@ package client
 // - The host reads a file until it has answered, so there is one job for a picture at a time
 //   (picturesJobOf), whichever of the two it is for.
 // - While it is open it is the only GIF that may play (picture_play.odin), from the beginning once
-//   it has its own surface. Its flashes are counted at the size it has here.
+//   it has its own surface, for which it stands still. Its flashes are counted at the size it has
+//   here.
 
+import "core:time"
 import "picturehost"
 
 PICTURE_LARGE_WIDTH_MAX :: 3840
@@ -149,10 +151,12 @@ State_checkLargePicture :: proc(state: ^State) -> bool {
 }
 
 // Hands the picture to the decoder when it is to be decoded for the screen.
-State_decodeLargePicture :: proc(state: ^State) {
+State_decodeLargePicture :: proc(state: ^State, now: time.Tick) {
 	pictures := &state.pictures
 	large := &pictures.large
-	if !State_largePictureIsWanted(state) || picturesJobOf(pictures, large.ref) != nil {
+	if !State_largePictureIsWanted(state) ||
+	   State_largePictureRests(state, now) > 0 ||
+	   picturesJobOf(pictures, large.ref) != nil {
 		return
 	}
 	box := pictureLargeBox(large.screen)
@@ -165,6 +169,16 @@ State_decodeLargePicture :: proc(state: ^State) {
 	}
 	id := pictures.decoder.submit(pictures.decoder.data, job)
 	append(&pictures.jobs, PictureJob{id = id, ref = large.ref, box = box, large = true})
+}
+
+// How long a GIF has to stand still before the view's own picture may replace what is there, the
+// chat's or one for another screen, or 0. That happens as soon as it is decoded, and no count of
+// the flashes has that change.
+State_largePictureRests :: proc(state: ^State, now: time.Tick) -> time.Duration {
+	if !State_largePictureIsWanted(state) {
+		return 0
+	}
+	return PictureLoad_shownLately(State_picture(state, state.pictures.large.ref)^, now)
 }
 
 // Whether the view waits for a picture of its own.

@@ -686,7 +686,10 @@ playTestFlash :: proc(
 			if load.player == nil {
 				return
 			}
-			playTestSend(test, messageID, level(step), delay)
+			// Not while it stands still with the one before.
+			if load.player.next == nil {
+				playTestSend(test, messageID, level(step), delay)
+			}
 		}
 		_ = playTestDraw(test)
 		if now := playTestLevel(test, messageIDs[0]); now != shown && now >= 0 {
