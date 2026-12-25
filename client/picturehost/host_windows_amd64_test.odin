@@ -13,8 +13,10 @@ import "../../picture-decoder/attempts"
 import "../../picture-decoder/attempts/targeting"
 import "../picture"
 import "core:fmt"
+import "core:log"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/windows"
@@ -221,6 +223,7 @@ startWith :: proc(
 	rules: Rules,
 	file: []u8,
 	mode := picture.Mode.Show,
+	box := 9,
 	loc := #caller_location,
 ) -> (
 	process: Process,
@@ -235,7 +238,7 @@ startWith :: proc(
 	err := Process_start(
 		&process,
 		&program,
-		{job = {mode = mode, file = file, boxWidth = 9, boxHeight = 9}},
+		{job = {mode = mode, file = file, boxWidth = box, boxHeight = box}},
 		PATIENCE,
 	)
 	testing.expectf(t, err == .None, "%s: %v", path, err, loc = loc)
@@ -346,6 +349,29 @@ testEveryAttemptIsRefused :: proc(t: ^testing.T) {
 	defer targeting.Targets_close(&targets)
 	if !targetsOK {
 		return
+	}
+	// WindowSystemCall asks for the window in the foreground, and without one the kernel's answer
+	// looks like a refusal.
+	window: windows.HWND
+	if windows.GetForegroundWindow() == nil {
+		window = windows.CreateWindowExW(
+			windows.WS_EX_TOOLWINDOW,
+			windows.L("STATIC"),
+			nil,
+			windows.WS_POPUP | windows.WS_VISIBLE,
+			0,
+			0,
+			10,
+			10,
+			nil,
+			nil,
+			nil,
+			nil,
+		)
+		windows.SetForegroundWindow(window)
+	}
+	defer if window != nil {
+		windows.DestroyWindow(window)
 	}
 	NOT_HERE :: bit_set[attempts.Attempt] {
 		.Handles, // no attempt
@@ -568,6 +594,148 @@ testPlayersGoOnBehindOthers :: proc(t: ^testing.T) {
 		delete(process.pixels)
 		process.pixels = nil
 		Process_next(&process, PATIENCE)
+	}
+}
+
+// Players for as many minutes as LONG_ENV says; without it nothing happens here, because it takes
+// long to show something. Windows does work of its own in every process after a while. That ended
+// players 300 s after their start, as long as they had the handles of the thread pool.
+@(private = "file")
+LONG_ENV :: "HAYCHAT_PICTURE_LONG_MINUTES"
+
+@(test)
+testPlayersLiveLong :: proc(t: ^testing.T) {
+	minutes, _ := strconv.parse_int(os.get_env(LONG_ENV, context.temp_allocator))
+	path, ok := decoderFor(t, ORDINARY)
+	if !ok || minutes <= 0 {
+		return
+	}
+	Player :: struct {
+		name:     string,
+		file:     []u8,
+		waits:    bool, // after its first picture, until the end
+		process:  Process,
+		pictures: int,
+		asked:    bool, // for a picture that has not come yet
+		ended:    bool,
+	}
+	small: []u8 = #load("../../picture-decoder/testdata/gif-background.gif")
+	players := [?]Player {
+		{name = "small, plays", file = small},
+		{name = "small, waits", file = small, waits = true},
+		{name = "large, plays", file = makeLargeGIF()},
+		{name = "large, waits", file = makeLargeGIF(), waits = true},
+	}
+	for &player in players {
+		player.process = startWith(t, path, ALL_RULES, player.file, .Play, 1000)
+		player.asked = true // the first one comes by itself
+	}
+	defer for &player in players {
+		delete(player.process.pixels)
+		Process_end(&player.process, false)
+	}
+	ask :: proc(player: ^Player) {
+		if !player.asked && !player.ended {
+			player.asked = true
+			Process_next(&player.process, PATIENCE)
+		}
+	}
+	// Takes its picture, and says so when the player is no more.
+	step :: proc(t: ^testing.T, player: ^Player) {
+		process := &player.process
+		if player.ended {
+			return
+		}
+		if windows.WaitForSingleObject(process.process, 0) != windows.WAIT_TIMEOUT {
+			player.ended = true
+			exitCode: u32
+			windows.GetExitCodeProcess(process.process, &exitCode)
+			testing.expectf(
+				t,
+				false,
+				"%s: ended after %v and %d pictures, exit code %x",
+				player.name,
+				time.tick_since(process.started),
+				player.pictures,
+				exitCode,
+			)
+			return
+		}
+		if !player.asked {
+			return
+		}
+		if event, _ := Process_step(process); event == .Picture {
+			player.pictures += 1
+			player.asked = false
+			delete(process.pixels)
+			process.pixels = nil
+		}
+	}
+	started := time.tick_now()
+	for time.tick_since(started) < time.Duration(minutes) * time.Minute {
+		for &player in players {
+			step(t, &player)
+			if !player.waits {
+				ask(&player)
+			}
+		}
+		time.sleep(picture.ANIMATION_BEAT_MS * time.Millisecond)
+	}
+	for &player in players {
+		ask(&player)
+		before := player.pictures
+		since := time.tick_now()
+		for player.asked && !player.ended && time.tick_since(since) < PATIENCE {
+			step(t, &player)
+			time.sleep(time.Millisecond)
+		}
+		testing.expectf(
+			t,
+			player.ended || player.pictures > before,
+			"%s: no picture after %v, %d before",
+			player.name,
+			time.tick_since(started),
+			before,
+		)
+		log.infof("%s: %d pictures", player.name, player.pictures)
+	}
+}
+
+// Not even one that was taken over. A decoder that shows a picture has no such limit, so there the
+// same attempt works.
+@(test)
+testPlayersCannotRaiseTheirPriority :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ATTEMPTS)
+	if !ok {
+		return
+	}
+	for expected in ([?]struct {
+			mode:   picture.Mode,
+			length: int,
+			event:  Event,
+			class:  u32,
+		} {
+			{.Show, decoder.ATTEMPT_BYTES + 1, .Ended, windows.ABOVE_NORMAL_PRIORITY_CLASS},
+			{.Play, decoder.ATTEMPT_BYTES, .Picture, windows.BELOW_NORMAL_PRIORITY_CLASS},
+		}) {
+		file := attemptFile(.RaisePriority, expected.length)
+		process := startWith(t, path, ALL_RULES, file, expected.mode)
+		defer {
+			delete(process.pixels)
+			Process_end(&process, false)
+		}
+		// It sends its picture after the attempt.
+		event, outcome := waitForEvent(&process)
+		testing.expectf(
+			t,
+			event == expected.event && outcome == .Shown,
+			"%v: %v, %v",
+			expected.mode,
+			event,
+			outcome,
+		)
+		class := GetPriorityClass(process.process)
+		testing.expectf(t, class == expected.class, "%v has %x", expected.mode, class)
 	}
 }
 

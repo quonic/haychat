@@ -1389,7 +1389,7 @@ testSquares :: proc(t: ^testing.T) {
 		size := [2]int{1 + rand.int_max(40), 1 + rand.int_max(12)}
 		flashes: Flashes
 		defer Flashes_destroy(&flashes)
-		drawn := [2]f32{f32(size.x), f32(size.y)} * rand.choice([]f32{0.4, 1, 1.5, 2, 4})
+		drawn := [2]f32{f32(size.x), f32(size.y)} * rand.choice([]f32{0.4, 0.7, 1, 1.5, 2, 4})
 		pixels := make([]u8, size.x * size.y * 4, context.temp_allocator)
 		_ = Flashes_add(&flashes, pixels, size.x, size.y, drawn, 1)
 		columns, rows, square := flashes.columns, flashes.rows, flashes.square
@@ -1458,10 +1458,11 @@ testMeans :: proc(t: ^testing.T) {
 // scaled, and finer ones do not.
 @(test)
 testFineSquares :: proc(t: ^testing.T) {
-	for pixels in 1 ..= 3 { 	// for each point
-		for side in 1 ..= 7 * pixels {
+	// Pixels for each point.
+	for scale in ([]f32{1, 1.25, 1.5, 1.75, 2, 3}) {
+		for side in 1 ..= int(7 * scale) {
 			for light in ([]f32{0.12, 0.7}) {
-				size := [2]int{240, 160} * pixels
+				size := [2]int{int(240 * scale), int(160 * scale)}
 				window: Window
 				defer Window_destroy(&window)
 				picture := make([][4]u8, size.x * size.y, context.temp_allocator)
@@ -1477,11 +1478,47 @@ testFineSquares :: proc(t: ^testing.T) {
 					bytes := slice.to_bytes(picture)
 					stops ||= Window_show(&window, 1, bytes, size.x, size.y, {240, 160}, 0)
 				}
-				// Slightly finer ones may stop too, and of the strong ones the means change.
-				points := f32(side) / f32(pixels)
-				good := stops ? points > (light < 0.5 ? 2.9 : 1) : points < FINE
-				testing.expectf(t, good, "%d of %d, %v: stops %v", side, pixels, light, stops)
+				// Slightly finer ones may stop too, and below a scale of 2 all with 3 pixels each
+				// way. Of the strong ones the means change.
+				points := f32(side) / scale
+				finest := scale < 2 ? 2.9 / scale : 2.9
+				good := stops ? points > (light < 0.5 ? finest : 1) : points < FINE
+				testing.expectf(t, good, "%d of %v, %v: stops %v", side, scale, light, stops)
 				free_all(context.temp_allocator)
+			}
+		}
+	}
+}
+
+// Shapes of a tenth of a degree or more that do not stand upright: slanted stripes and diamonds
+// that change places, on a little more than a quarter of a field.
+@(test)
+testShapesThatAreNotUpright :: proc(t: ^testing.T) {
+	SIZE :: [2]int{341, 256}
+	for diamonds in ([]bool{false, true}) {
+		for width in 5 ..= 8 { 	// along a row, so 3.5 points to 5.7 across
+			for light in ([]f32{0.105, 0.12, 0.14}) {
+				window: Window
+				defer Window_destroy(&window)
+				picture := make([][4]u8, SIZE.x * SIZE.y)
+				defer delete(picture)
+				slice.fill(picture, lit(0.2))
+				start := time.tick_now()
+				stops := false
+				for step in 0 ..< 14 {
+					for &pixel, index in picture {
+						x, y := index % SIZE.x, index / SIZE.x
+						if x < SIZE.x / 3 {
+							shape := (x + y) / width
+							shape += diamonds ? (x - y + 100 * width) / width : 0
+							pixel = lit((shape + step) % 2 == 0 ? 0.2 : 0.2 + light)
+						}
+					}
+					testFrame(&window, start, step * 100)
+					bytes := slice.to_bytes(picture)
+					stops ||= Window_show(&window, 1, bytes, SIZE.x, SIZE.y, {341, 256}, 0)
+				}
+				testing.expectf(t, stops, "diamonds %v, %d, %v", diamonds, width, light)
 			}
 		}
 	}

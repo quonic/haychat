@@ -16,7 +16,7 @@
 // WCAG leaves out fine patterns, with squares of less than a tenth of a degree, such as noise and
 // the dots of a GIF with few colours. So what counts is the mean of a pixel and its neighbours. At
 // the edge of a small square that is much less than the pixel's own change, so that counts too
-// when all pixels of a square of about 4 points that it is in change the same way (inSquares).
+// when all pixels of a square of about 3 points that it is in change the same way (inSquares).
 //
 // What moves fast and has strong edges flashes too, such as text that scrolls by several pixels a
 // picture. dev/tools/gif-flashes measures which GIFs that stops.
@@ -38,8 +38,9 @@ FIELD :: [2]f32{341, 256}
 AREA :: 341 * 256 / 4
 // A tenth of a degree. A pattern of smaller squares does not flash.
 FINE :: 3.41
-// Cells are not much smaller than a point, so squares with more than this each way are not fine.
-SQUARE_MAX :: 4
+// The most cells each way that have to change together. A square of a tenth of a degree has 4 of
+// them or more, but a diamond or a slanted stripe that wide has no upright square of 4 in it.
+SQUARE_MAX :: 3
 // The width and height of the tiles in which flashing pixels are counted, in points.
 TILE :: 8
 

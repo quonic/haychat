@@ -642,9 +642,17 @@ attempts above is the same on every one of them. The times are from a busy compu
   of Windows. After the lock-down no library can be loaded.
 - **Nothing in the decoder may start a thread after the lock-down.** Windows' libraries then use a
   handle that the lock-down has closed, and Windows ends the process for it (`C0000008`; seen with
-  a build that did so on purpose). HayChat's decoder has one thread, and Windows' libraries start
-  none by themselves: decoders that played or waited for five minutes went on working (Server
-  2025). Package I6 must keep to this.
+  a build that did so on purpose). HayChat's decoder has one thread, but **Windows starts one by
+  itself**: 300 s after the start of a process it uses the thread pool that every process has. This
+  was thought not to happen, after decoders that had played or waited for five minutes, which was
+  a little too short. With I6 every GIF ended there on Windows 11 and Server 2025 (build 26100;
+  not on Windows 10). So the lock-down closes the thread pool's handles too, and no thread starts.
+  Decoders that played or waited, with small and large pictures, then worked for 35 minutes on all
+  three. Windows does more such work of its own that nobody writes down, so after a change to the
+  lock-down run `HAYCHAT_PICTURE_LONG_MINUTES=35 dev/windows-picture-check.sh` on each of them.
+  A thread that comes **from outside** should still end the decoder: a debugger's, a trace's, or
+  that of security software which starts one in every process. This is reasoned and not tried. A GIF
+  that has played for a minute by then starts again once and stands still after the next time.
 - **SmartScreen** asks before the first start, as for every program that is not signed. Without a
   connection it says that it cannot be reached and offers **Run**.
 - **Smart App Control** (Windows 11 only) is in its evaluation on a fresh installation, and then
@@ -671,8 +679,10 @@ above, except for 12. What the trial left open, and what I2 found or decided:
 
 - **The handles left from the start (point 4) can all go.** Once the start token is given up, the
   decoder closes every handle whose kind is not in a short list: the two pipes, its own threads,
-  and things that only wait, count or report (events, mutants, semaphores, timers, completion
-  ports, the threads' own pool, event registrations). So the connection to `csrss.exe` goes, and
+  and things that only wait, count or report (events, mutants, semaphores, event registrations).
+  Timers, completion ports and the thread pool do no harm by themselves either, but Windows 11 and
+  Server 2025 start a thread with them after 300 s, and that ends the decoder ("Nothing in the
+  decoder may start a thread", above). So they go too, like the connection to `csrss.exe`,
   folders, files, registry keys, sections, and any kind that nobody has seen yet. Then it looks
   again, and ends itself if something else is left. All four formats still decode, and it ends
   cleanly. It ends itself with `TerminateProcess`, because the usual way lets Windows' libraries
@@ -1174,7 +1184,11 @@ What the plan left open, or what turned out differently:
 - **When the pictures in view need more than the 64 MB there is**, the ones that do not fit get
   **Show picture** instead of loading for ever. The user decides which one takes the place.
 - **Three crashes (P26)** count per sender and conversation. The user can still ask for more of that
-  sender's pictures, one at a time.
+  sender's pictures, one at a time. A GIF whose decoder crashes after it has played for a minute or
+  longer starts again the first time, and that does not count: most have been seen to their end many
+  times by then, so it need not be the file. A second crash counts, whenever it comes. The client
+  remembers that only for as long as the file is in memory: a GIF that had to go and is loaded again
+  can crash once more in the same way, after another minute of playing.
 - **The choice for a conversation** is "Always load pictures here" and, once chosen, "Stop loading
   pictures here", in the menu of a picture, of a direct conversation and of a Public room while
   anyone can sign up. It is left out where it would change nothing.
@@ -1277,11 +1291,12 @@ Four of the last kind at their full speed would take 3.1 cores. So:
 - **Shortest time of a picture:** 33 ms. The decoder counts less than 20 ms as 100, joins shorter
   ones, and the client refuses anything under 33.
 - **Processor:** half a core for all that play. The decoders also run with a lower priority, so
-  voice, video and the window go first. And because a decoder in someone's hands would not wait to
-  be asked, the client sets each one a limit from outside, renewed with every picture: after 1 to
-  2 s of processor time it is ended. On Linux the kernel does that. The limits of a Windows job do
-  not count the time that a program spends in the kernel, so there the client looks every 100 ms, as
-  it does for shared memory (section 3). That counts as a crash (P26). A picture that only came
+  voice, video and the window go first. On Windows the job holds a player to that priority class,
+  which it could otherwise raise again. And because a decoder in someone's hands would not wait to
+  be asked, the client sets each one a limit from outside, renewed with every picture: it is ended
+  after 1 to 2 s of processor time. On Linux the kernel does that. The limits of a Windows job do
+  not count the time that a program spends in the kernel, so there the client looks every 100 ms,
+  as it does for shared memory (section 3). That counts as a crash (P26). A picture that only came
   late does not, because on a busy computer that is nobody's fault; the GIF then stands still. The
   client may itself have been started with a hard limit (`ulimit -t`, systemd's `LimitCPU`), which
   nobody can raise: the player's is then at most that. A player that cannot be limited is ended, and
@@ -1373,11 +1388,19 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
     between them: that stops when it blinks more than **twice** a second.
   - What WCAG leaves out is fine patterns, with squares under a tenth of a degree (3.41 points):
     noise, and the dots of a GIF with few colours. So what counts is the change of a pixel's
-    **mean** with its neighbours, or its own change when it lies in a square of 4 × 4 points in
-    which every pixel changes the same way. This goes by points as they are drawn, not by the GIF's
-    own pixels: a GIF that is drawn smaller is followed in cells of about a point, and of one with
-    large pixels a square has fewer of them. So a pattern does not become exempt by the size it is
-    drawn in.
+    **mean** with its neighbours, or its own change when it lies in a square of 3 × 3 points in
+    which every pixel changes the same way. The square is a little finer than a tenth of a degree,
+    because a diamond or a slanted stripe that wide has no larger upright one in it. This goes by
+    points as they are drawn, not by the GIF's own pixels: a GIF that is drawn smaller is followed
+    in cells of about a point, and of one with large pixels a square has fewer of them.
+  - **What stays open there** are shapes that do not stand upright, such as diamonds, discs and
+    slanted stripes, when they are small and weak at once. On a display with a scale of 2 or more,
+    and that is an ordinary laptop's, a cell is the mean of 2 × 2 pixels or more, and at a slanted
+    edge that changes less than the pixels do. So shapes up to about 7 points wide that change
+    places, and up to about 10 points wide that blink, can cover more of a field than they should
+    before they are stopped, as long as they change by about a fifth or less. The smallest and
+    weakest of them can fill it. At a scale below 2 those that change places are counted as they
+    should be, and those that blink can cover up to three quarters of a field instead of half.
   - Two simpler counts from before stay beside it, and each stops a GIF: how often **each pixel**
     turns by itself (more than six times in a second), and a moment at which a quarter of a field
     **goes back at once**. They catch some patterns just above three flashes a second, of which four
@@ -1417,20 +1440,20 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   | Cartoons with flat colours, screen recordings | 24, 36 | 0, 0 |
   | Zooms over photos | 72 | 4 (6 %) |
   | Films | 206 | 13 (6 %) |
-  | Photos in a trembling hand | 72 | 5 (7 %) |
+  | Photos in a trembling hand | 72 | 6 (8 %) |
   | Films with 1, 2 and 3 cuts a second | 36 of each | 6, 7 and 17 (17, 19 and 47 %) |
-  | Pans over photos, by half a picture a second and slower | 144 | 38 (26 %) |
+  | Pans over photos, by half a picture a second and slower | 144 | 40 (28 %) |
   | Sport and fast scenes | 117 | 34 (29 %) |
   | Hand-held | 63 | 21 (33 %) |
-  | **All** | **932** | **145 (15.6 %)** |
+  | **All** | **932** | **148 (15.9 %)** |
 
   The hard ones are many here on purpose: fast sport, strong shaking and fast pans. The kinds that
-  people send most are at 0. The count before this one stopped 11 % of the same clips. 7 of the 145
-  stop only because they reach a bound.
+  people send most are at 0. The count before this one stopped 11 % of the same clips. 10 of the
+  148 stop only because they reach a bound.
 
   Of real GIFs with a free licence, 3 of 20 from Wikimedia Commons stop, and 5 of 239 from the
   Internet Archive (2 %), picked by chance. Several GIFs in view add up: of sets of clips that all
-  play alone, one stops in 2 of 48 pairs, 5 of 34 threes and 7 of 34 fours.
+  play alone, one stops in 2 of 47 pairs, 5 of 34 threes and 7 of 34 fours.
 
   Text that scrolls, 20 pictures a second, 11 to 28 pixels high, in GIFs of 200 × 150 to 460 × 320,
   dark on light and light on dark:
@@ -1498,13 +1521,16 @@ one. Zooming and dragging are a follow-up.
   its size. The alternative, going on with the cells of before at another size, would need the
   second's pictures twice.
 - **What the count takes at that size.** Of the real GIFs of Details for package I6, 164 are larger
-  than the chat shows them. In a window of 1920 × 1080, 10 of these stop, and 15 of all 259 (8 in
-  the chat); some of the 7 more because they reach a bound. A picture took up to 55 ms on average
-  and 0.18 s at most for those that play, on a busy computer, and the count up to 195 MB, for the
-  few seconds until it is freed. Of 64 patterns made to keep it busy, the worst took 0.21 s and
-  242 MB. The most pixels that play are 4 megapixels, and their count and their decoder take so much
-  of the half processor core that only 4 to 6 pictures a second are left: 280 MB for the worst, and
-  400 MB if decoding took no time at all. So nothing new had to be limited.
+  than the chat shows them. In a window of 1920 × 1080, 13 of these stop, and 18 of all 259 (8 in
+  the chat); some of the 10 more because they reach a bound. A picture took up to 40 ms on average
+  and 0.13 s at most for those that play, and the count up to 153 MB, for the few seconds until it
+  is freed. Three of the 18 depend on how fast the computer is: what the count takes slows a GIF
+  down, and a slower one has fewer flashes and less to count in a second. On the same computer under
+  more load these three played, with up to 55 ms on average, 0.18 s and 195 MB. Of 64 patterns made
+  to keep it busy, the worst took 0.21 s and 242 MB. The most pixels that play are 4 megapixels, and
+  their count and their decoder take so much of the half processor core that only 4 to 6 pictures a
+  second are left: 280 MB for the worst, and 400 MB if decoding took no time at all. So nothing new
+  had to be limited.
 - **Everything of HayChat is in the bar**, which is drawn over no picture and by nothing else: the
   sender and the file name each in a place of their own that they cannot leave, then the size or
   what the save says, and the buttons. A dialog of HayChat, such as a link's, opens over the view.

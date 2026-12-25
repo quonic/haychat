@@ -75,9 +75,7 @@ startLockedDown :: proc(
 		)
 	}
 	if .Job in program.rules {
-		memoryBytes :=
-			picture.WINDOWS_START_MEMORY_BYTES + picture.MODE_MEMORY_BYTES[mode]
-		if failure := createJob(&handles.job, memoryBytes); failure != {} {
+		if failure := createJob(&handles.job, mode); failure != {} {
 			return failure
 		}
 		Attributes_set(&attributes, ATTRIBUTE_JOB_LIST, &handles.job, size_of(handles.job))
@@ -209,11 +207,12 @@ giveHandleOfOwnToken :: proc(process: windows.HANDLE) -> StartFailure {
 }
 
 @(private = "file")
-createJob :: proc(job: ^windows.HANDLE, memoryBytes: int) -> StartFailure {
+createJob :: proc(job: ^windows.HANDLE, mode: picture.Mode) -> StartFailure {
 	job^ = CreateJobObjectW(nil, nil)
 	if job^ == nil {
 		return lastFailure("CreateJobObject", .NotLockedDown)
 	}
+	memoryBytes := picture.WINDOWS_START_MEMORY_BYTES + picture.MODE_MEMORY_BYTES[mode]
 	limits := JobExtendedLimits {
 		flags              = JOB_LIMIT_ACTIVE_PROCESS |
 		JOB_LIMIT_PROCESS_MEMORY |
@@ -223,6 +222,11 @@ createJob :: proc(job: ^windows.HANDLE, memoryBytes: int) -> StartFailure {
 		activeProcessLimit = 1,
 		processMemory      = uint(memoryBytes),
 		jobMemory          = uint(memoryBytes),
+	}
+	if mode == .Play {
+		// What it was started with, so that a player in someone's hands cannot raise it again.
+		limits.flags |= JOB_LIMIT_PRIORITY_CLASS
+		limits.priorityClass = windows.BELOW_NORMAL_PRIORITY_CLASS
 	}
 	if !SetInformationJobObject(job^, JOB_EXTENDED_LIMITS, &limits, size_of(limits)) {
 		return lastFailure("the job's limits", .NotLockedDown)
