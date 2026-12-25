@@ -608,8 +608,10 @@ start=$(lines a4)
 history a4 secret
 entry=$(shown "${secret[two]}")
 [[ "$entry" == *'"content":""}' ]] || fail "a4 reads what bob wrote before it was added: $entry"
-expect_event a4 "^\\{\"event\":\"room_(history|opened)\",.*\"content\":\"secret one of $run_tag\"" \
-	"$start" "a4 did not get alice's older key from her other devices" >/dev/null
+# Its sync asks for the keys too, so the edit may be there from the start.
+pattern="^\\{\"event\":\"room_(history|opened)\",.*\"content\":\"secret one( edited)? of $run_tag\""
+expect_event a4 "$pattern" "$start" "a4 did not get alice's older key from her other devices" \
+	>/dev/null
 synced a4 1
 at=([a2]=$(lines a2) [b2]=$(lines b2) [a4]=$(lines a4))
 join_call a4
