@@ -2497,6 +2497,9 @@ MD5 without MD6 should not be the end: two computers work, but a stolen one cann
 - A dishonest member who keeps connecting anew can make a reader ask for a key again (8.2).
 - If the server never writes `SetDevices`, the room stops for those who know of the removal. This is
   on purpose (8.1).
+- Storing a list for an account in 50 encrypted rooms of 30 members keeps the database busy for
+  about 240 ms, not for the 100 ms that 15.1 wanted. It holds for about 20 rooms. The numbers and
+  what would help are in `docs/e2ee-measurements.md`.
 - A reader whom a stolen device added reads along until something by one of Alice's devices reaches
   a member (section 3).
 - Old messages of a computer that was simply replaced have the warning too, for everybody whose

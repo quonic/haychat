@@ -9,6 +9,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "pg"
 
 // Encrypted rooms of accounts with several devices (#86 package MD4, protocol 55, migration 35)
@@ -1223,4 +1224,62 @@ testRoomDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testin
 sha256Of :: proc(text: string) -> (digest: [32]u8) {
 	hash.hash_string_to_buffer(.SHA256, text, digest[:])
 	return
+}
+
+// How long the server's one database connection is busy with a device list of an account that is in
+// BENCH_ROOMS encrypted rooms of BENCH_MEMBERS members (design section 15.1: under 100 ms).
+// Skipped unless HAYCHAT_CRYPTO_BENCH=1, like common.testCryptoBench; needs a PostgreSQL as well:
+//
+//   HAYCHAT_CRYPTO_BENCH=1 HAYCHAT_DATABASE_SQL_TEST=1 odin test server -o:speed \
+//       -define:ODIN_TEST_NAMES=server.testRoomDevicesBenchAgainstPostgreSQL
+BENCH_ROOMS :: 50
+BENCH_MEMBERS :: 30
+BENCH_LISTS :: 4
+
+@(test)
+testRoomDevicesBenchAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" ||
+	   os.get_env("HAYCHAT_CRYPTO_BENCH", context.temp_allocator) != "1" {
+		return
+	}
+	world := deviceTestWorld(t, "room_devices_bench")
+	alice, desk := deviceTestAccount(world, "bench-alice")
+	members: [BENCH_MEMBERS - 1]Account
+	for &member, index in members {
+		member, _ = deviceTestAccount(world, fmt.tprintf("bench-%d", index))
+	}
+	for room in 0 ..< BENCH_ROOMS {
+		roomID := createRoom(world, alice, fmt.tprintf("bench-%d", room))
+		log := Log {
+			state = common.RoomLogDeviceState_init(roomID, context.temp_allocator),
+		}
+		create := Entry {
+			action   = .Create,
+			target   = alice,
+			managers = {alice},
+		}
+		update := change(world, roomID, log, {alice, desk}, create)
+		applyLog(world, &log, update.entries[:], update.lists[:])
+		for member in members {
+			add := Entry {
+				action = .Add,
+				target = member,
+			}
+			update = change(world, roomID, log, {alice, desk}, add)
+			applyLog(world, &log, update.entries[:], update.lists[:])
+		}
+	}
+	for index in 0 ..< BENCH_LISTS {
+		deviceTestAdd(world, &alice, stored = false)
+		start := time.tick_now()
+		updates := storeList(world, alice)
+		took := time.duration_milliseconds(time.tick_since(start))
+		assert(len(updates) == BENCH_ROOMS, "expected an entry in every room")
+		fmt.printfln("| list %d in %d rooms | %.1f ms |", index + 1, BENCH_ROOMS, took)
+	}
+	start := time.tick_now()
+	updates, _ := repair(world)
+	took := time.duration_milliseconds(time.tick_since(start))
+	assert(len(updates) == 0, "expected nothing left to write")
+	fmt.printfln("| repair with nothing to do | %.1f ms |", took)
 }
