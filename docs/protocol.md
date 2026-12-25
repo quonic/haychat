@@ -901,9 +901,8 @@ stay without its name.
 
 A client can fetch everything it is missing from its encrypted conversations, in order and with a
 definite end, also from conversations nobody opens. The design is
-[section 6](plan/2026-12-24-forward-secrecy.md#6-sync-f2) of the forward secrecy plan. **The server
-side is built; the client decodes the new fields and does not use them yet.** Types and checks are
-in `common/message_sync.odin`.
+[section 6](plan/2026-12-24-forward-secrecy.md#6-sync-f2) of the forward secrecy plan. Types and
+checks are in `common/message_sync.odin`.
 
 **Change numbers.** Every message, every edit and every deletion gets a number from one counter of
 the server, which only goes up. "What changed since my last visit" is therefore one number. What a
@@ -974,6 +973,31 @@ every envelope up to this ID that is meant for it (from `sinceEpoch` on).
 **History pages without the sealed bytes.** With `omitSealed` in `ClientFetchRoomHistory` or
 `ClientFetchDirectHistory` the server leaves out the sealed bytes of the messages and of their
 latest edits. Such rows have `sealedOmitted` set. It is for a client that has them on its own disk.
+A client that lacks the bytes of such a row after all asks for the same page again without
+`omitSealed`.
+
+**What the client does.** After every sign-in it asks which direct conversations changed since the
+number it noted for all of them, compares each encrypted room's `lastChangeId` with that room's own
+number, and asks for what came after it, one question at a time, the open conversation first. What it
+verified and opened goes into its
+[message cache](client-configuration.md#message-cache), and the conversation's number (its
+*cursor*) into the same file behind it. An item is one of three things:
+
+- *Finished*: it is in the cache, or this client can say for certain that it will never open it.
+  That is also so for a message without a wrap for this device, which was added to the account later
+  ([Messages from several devices](#messages-from-several-devices-protocol-54)).
+- *Waiting*: its chain's key, the member log, its sender's keys, or word of the device that signed
+  it are not here yet. The client asks for them, and the cursor stays before the item. What comes
+  after it is fetched all the same.
+- *Left behind*: the client gave up, after 24 hours of being signed in without the key, or because
+  only another key or a newer client could open it. The cursor goes on, but the mark that the
+  server is told stays before the item, because a late key still opens it. Once in every session,
+  and once a day in a long one, the client asks whether the first such item is still there. If the
+  server has let go of it, the mark moves on.
+
+A room whose member log failed its check stands still until the log is repaired. The rules and
+their reasons are in [section 6.3](plan/2026-12-24-forward-secrecy.md#63-the-cursor-the-mark-and-messages-that-do-not-open)
+of the plan.
 
 **The history's name.** `historyId` is 16 random bytes that belong to one database. Change numbers
 and envelope IDs mean something only together with it. After a restore from a backup, or a failover
@@ -2205,7 +2229,8 @@ protocol 20 ([below](#full-history-in-encrypted-rooms-protocol-20)).
   message's key from <name>"; after a fetch the client asks the sender with
   `ClientRequestRoomKey`, which the server relays to the sender's online sessions as
   `ServerRoomKeyRequest` when both are members and the chain is stored. The sender re-seals the
-  chain to the requester only if the requester was a member of that epoch in its verified log.
+  chain to the requester only if the requester was a member of that epoch in its verified log; a
+  request that arrives before the sender's client has verified the log waits until it has.
   Every other failure (a bad signature, a sender who was not a member, plaintext in an encrypted
   room, a replayed message) shows "This message could not be decrypted" and is never retried.
 - **What the server still can do.** Withhold, delay or delete messages and envelopes, refuse

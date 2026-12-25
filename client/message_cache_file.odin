@@ -48,7 +48,7 @@ MESSAGE_CACHE_UNREADABLE_SUFFIX :: ".unreadable-"
 MESSAGE_CACHE_HOLD_US :: 7 * 24 * 60 * 60 * 1_000_000
 // A file is written anew when more than a quarter of it, and at least this, was erased.
 MESSAGE_CACHE_REWRITE_MIN_BYTES :: 1024 * 1024
-// The largest record a reader takes: far above any message, and enough for F2's cursors.
+// The largest record a reader takes: far above any message and any cursor.
 MESSAGE_CACHE_RECORD_MAX_BYTES :: 16 * 1024 * 1024
 @(private = "file")
 MESSAGE_CACHE_WINDOW_BYTES :: 1024 * 1024
@@ -106,6 +106,7 @@ MessageCachePendingRecord :: struct {
 	message:    MessageCacheMessage, // Without its key and its evidence
 	position:   Maybe(common.RoomMessageHeader),
 	removal:    MessageCacheRemoval, // Its lists are owned
+	cursor:     MessageCacheCursor, // Its list is owned
 }
 
 // A message that was erased while the disk did not take its Removed record.
@@ -148,6 +149,16 @@ MessageCacheConversation :: struct {
 	// How often its file was deleted in this run: messages that somebody is still adding
 	// (message_cache_import.odin) must not come after that.
 	deletions:       u64,
+	// How far the file is complete, by its last cursor record: flushed, with everything it covers.
+	// Zero without one. Its list is owned.
+	cursor:          MessageCacheCursor,
+	// The size of that record, which the next one makes useless.
+	cursorBytes:     i64,
+	// How often in this run something that was to be written was not, or the file was deleted. A
+	// cursor counts only when it was made knowing of all of them (MessageCacheCursorChange).
+	losses:          u64,
+	// A cursor that was asked for is not in the file (MessageCacheWorker says so and clears it).
+	cursorRefused:   bool,
 	// Sealed records that are not in the file yet: messages and edits, or deletes of messages the
 	// file does not have, but never both (MessageCacheConversation_collectsDeletes).
 	pending:         [dynamic]u8,
@@ -253,6 +264,7 @@ MessageCacheConversation_reset :: proc(conversation: ^MessageCacheConversation) 
 	delete(conversation.owedRemovals)
 	conversation.owedRemovals = nil
 	crypto.zero_explicit(&conversation.fileKey, size_of(conversation.fileKey))
+	MessageCacheConversation_takeCursor(conversation, {}, 0)
 	conversation.header = {}
 	conversation.end = 0
 	conversation.nextSequence = 0
@@ -268,6 +280,7 @@ MessageCacheConversation_dropPending :: proc(conversation: ^MessageCacheConversa
 	for &record in conversation.pendingRecords {
 		delete(record.removal.editIDs)
 		delete(record.removal.erasedSequences)
+		delete(record.cursor.leftBehind)
 	}
 	clear(&conversation.pendingRecords)
 	clear(&conversation.pendingRefs)
@@ -282,6 +295,18 @@ MessageCacheConversation_dropOwed :: proc(conversation: ^MessageCacheConversatio
 		delete(owed.places)
 	}
 	clear(&conversation.owedRemovals)
+}
+
+// Takes cursor, with its list, in place of the one there was. bytes is its record's size.
+@(private = "file")
+MessageCacheConversation_takeCursor :: proc(
+	conversation: ^MessageCacheConversation,
+	cursor: MessageCacheCursor,
+	bytes: i64,
+) {
+	delete(conversation.cursor.leftBehind)
+	conversation.cursor = cursor
+	conversation.cursorBytes = bytes
 }
 
 // ── Reading a file ───────────────────────────────────────────────
@@ -352,6 +377,11 @@ MessageCacheScan :: struct {
 	spans:        [dynamic]MessageCacheSpan,
 	erased:       map[u64]bool, // Sequences the Removed records name
 	unerased:     [dynamic]MessageCachePlace, // Named as erased, and still readable or half so
+	// The cursor records, and where the first thing is missing: only one before that counts.
+	cursors:      [dynamic]MessageCachePlace,
+	damagedFrom:  Maybe(i64),
+	cursor:       MessageCacheCursor, // The one that counts, by its last record; owned
+	cursorBytes:  i64,
 	erasedBytes:  i64,
 	end:          i64, // Where the file's records end; what follows is an unfinished append
 	nextSequence: u64,
@@ -371,8 +401,17 @@ MessageCacheScan_deinit :: proc(scan: ^MessageCacheScan) {
 	delete(scan.spans)
 	delete(scan.erased)
 	delete(scan.unerased)
+	delete(scan.cursors)
+	delete(scan.cursor.leftBehind)
 	crypto.zero_explicit(&scan.fileKey, size_of(scan.fileKey))
 	scan^ = {}
+}
+
+// Something is missing at offset, or does not open there.
+@(private = "file")
+messageCacheScanDamaged :: proc(scan: ^MessageCacheScan, offset: i64) {
+	scan.damaged = true
+	scan.damagedFrom = min(offset, scan.damagedFrom.? or_else offset)
 }
 
 // Reads every record of the file in handle, whose header scan has.
@@ -396,9 +435,11 @@ messageCacheScanFile :: proc(scan: ^MessageCacheScan, handle: ^os.File, size: i6
 		if ok {
 			if record.sequence < scan.nextSequence {
 				// A copy of an earlier part of the file.
-				scan.damaged = true
+				messageCacheScanDamaged(scan, offset)
 			} else {
-				scan.damaged ||= record.sequence > scan.nextSequence
+				if record.sequence > scan.nextSequence {
+					messageCacheScanDamaged(scan, offset)
+				}
 				scan.nextSequence = record.sequence + 1
 				if scan.visit != nil {
 					scan.visit(scan, record, body)
@@ -433,12 +474,11 @@ messageCacheScanFile :: proc(scan: ^MessageCacheScan, handle: ^os.File, size: i6
 		append(&scan.spans, MessageCacheSpan{offset = offset, end = next})
 		offset = next
 	}
-	scan.failed = reader.failed
 
 	// What the Removed records name as erased is no damage; anything else is.
 	for span in scan.spans {
 		if !span.framed || !scan.erased[span.sequence] {
-			scan.damaged = true
+			messageCacheScanDamaged(scan, span.offset)
 			continue
 		}
 		scan.erasedBytes += span.end - span.offset
@@ -451,6 +491,41 @@ messageCacheScanFile :: proc(scan: ^MessageCacheScan, handle: ^os.File, size: i6
 				},
 			)
 		}
+	}
+	messageCacheScanCursor(scan, &reader, &opened)
+	scan.failed = reader.failed
+}
+
+// Reads the last cursor record that nothing is missing before and that was written for this file.
+// What comes after a damaged part says that the file is complete up to a number, and it is not
+// (design 4.4).
+@(private = "file")
+messageCacheScanCursor :: proc(
+	scan: ^MessageCacheScan,
+	reader: ^MessageCacheReader,
+	opened: ^[dynamic]u8,
+) {
+	damagedFrom := scan.damagedFrom.? or_else max(i64)
+	for index := len(scan.cursors) - 1; index >= 0; index -= 1 {
+		place := scan.cursors[index]
+		size := i64(MESSAGE_CACHE_RECORD_HEADER_SIZE + place.bodyLength)
+		if scan.cursorBytes != 0 || place.offset >= damagedFrom {
+			scan.erasedBytes += size
+			continue
+		}
+		_, _, body, ok := messageCacheRecordAt(scan, reader, place.offset, opened)
+		cursor, readable := messageCacheReadCursorBody(
+			body,
+			scan.header.fileID,
+			context.allocator,
+		)
+		if !ok || !readable {
+			delete(cursor.leftBehind)
+			scan.erasedBytes += size
+			continue
+		}
+		scan.cursor = cursor
+		scan.cursorBytes = size
 	}
 }
 
@@ -622,6 +697,8 @@ messageCacheScanTake :: proc(
 			scan.superseded = true
 		}
 		MessageCacheIndex_applyRemoval(&scan.index, removal, record.sequence)
+	case .Cursor:
+		append(&scan.cursors, MessageCachePlace{offset, record.bodyLength})
 	}
 }
 
@@ -752,6 +829,7 @@ MessageCacheConversation_load :: proc(
 		conversation.end = scan.end
 		conversation.nextSequence = scan.nextSequence
 		conversation.erasedBytes = scan.erasedBytes
+		MessageCacheConversation_takeCursor(conversation, scan.cursor, scan.cursorBytes)
 		conversation.index = scan.index
 		conversation.readOnly = scan.failed
 		conversation.searchedBytes = scan.searched[0] + scan.searched[1]
@@ -762,6 +840,7 @@ MessageCacheConversation_load :: proc(
 		conversation.reportDue = true
 	}
 	scan.index = {}
+	scan.cursor = {}
 	if scan.failed {
 		fmt.println("[Warning] A message cache file could only be read in part")
 		return
@@ -1172,6 +1251,10 @@ MessageCacheConversation_flush :: proc(conversation: ^MessageCacheConversation) 
 	}
 	if err != nil {
 		_ = os.truncate(conversation.handle, conversation.end)
+		MessageCacheConversation_noteLoss(conversation)
+		for record in conversation.pendingRecords {
+			conversation.cursorRefused ||= record.kind == .Cursor
+		}
 		return err
 	}
 	MessageCacheConversation_takePending(conversation)
@@ -1180,6 +1263,13 @@ MessageCacheConversation_flush :: proc(conversation: ^MessageCacheConversation) 
 	}
 	MessageCacheConversation_dropOwed(conversation)
 	return nil
+}
+
+// Something that was to be in the file is not. No cursor that was made without knowing this may be
+// written any more: it would say that the file has it.
+MessageCacheConversation_noteLoss :: proc(conversation: ^MessageCacheConversation) {
+	sync.guard(&conversation.mutex)
+	conversation.losses += 1
 }
 
 // Whether the records that wait are deletes of messages the file does not have. Such a delete waits
@@ -1200,7 +1290,7 @@ MessageCacheConversation_owes :: proc(conversation: ^MessageCacheConversation) -
 MessageCacheConversation_takePending :: proc(conversation: ^MessageCacheConversation) {
 	sync.guard(&conversation.mutex)
 	conversation.serial += 1
-	for record in conversation.pendingRecords {
+	for &record in conversation.pendingRecords {
 		#partial switch record.kind {
 		case .Message, .Edit:
 			MessageCacheIndex_addMessage(
@@ -1215,11 +1305,57 @@ MessageCacheConversation_takePending :: proc(conversation: ^MessageCacheConversa
 			)
 		case .Removed:
 			MessageCacheIndex_applyRemoval(&conversation.index, record.removal, record.sequence)
+		case .Cursor:
+			conversation.erasedBytes += conversation.cursorBytes
+			MessageCacheConversation_takeCursor(
+				conversation,
+				record.cursor,
+				i64(MESSAGE_CACHE_RECORD_HEADER_SIZE + record.bodyLength),
+			)
+			record.cursor.leftBehind = nil // The conversation's now
 		}
 	}
 	conversation.end += i64(len(conversation.pending))
 	conversation.nextSequence += u64(len(conversation.pendingRecords))
 	conversation.reportDue = true
+}
+
+// How far the file is complete, once everything that was queued before this is in it. losses is
+// MessageCacheConversation.losses when what cursor covers began to be queued.
+MessageCacheCursorChange :: struct {
+	cursor: MessageCacheCursor,
+	losses: u64,
+}
+
+// Queues a cursor record behind what waits for the next flush, in the same append. Its list is
+// copied. False, and nothing is queued, when something was lost that the UI thread did not know of
+// when it made the cursor, or when nothing can be written.
+MessageCacheConversation_moveCursor :: proc(
+	conversation: ^MessageCacheConversation,
+	change: MessageCacheCursorChange,
+	storageKey: StorageKey,
+) -> (
+	ok: bool,
+	err: os.Error,
+) {
+	if conversation.state != .Ready ||
+	   conversation.readOnly ||
+	   change.losses != conversation.losses {
+		return false, nil
+	}
+	MessageCacheConversation_ensureFile(conversation, storageKey) or_return
+	body: [dynamic]u8
+	defer delete(body)
+	messageCacheAppendCursorBody(&body, change.cursor, conversation.header.fileID)
+	record := MessageCachePendingRecord {
+		cursor = change.cursor,
+	}
+	record.cursor.leftBehind = slice.clone(change.cursor.leftBehind)
+	err = MessageCacheConversation_queue(conversation, .Cursor, body[:], record)
+	if err != nil {
+		delete(record.cursor.leftBehind)
+	}
+	return err == nil, err
 }
 
 @(private = "file")
@@ -1741,6 +1877,8 @@ MessageCacheConversation_rewrite :: proc(
 		MessageCacheIndex_deinit(&conversation.index)
 		conversation.index = fresh.index
 		fresh.index = {}
+		MessageCacheConversation_takeCursor(conversation, fresh.cursor, fresh.cursorBytes)
+		fresh.cursor = {}
 		conversation.header = fresh.header
 		conversation.fileKey = fresh.fileKey
 		conversation.end = fresh.end
@@ -1797,6 +1935,12 @@ messageCacheWriteAnew :: proc(
 	if old.failed {
 		return 0, .Unsupported
 	}
+	if conversation.cursorBytes > 0 {
+		// Behind everything it covers, and only this one.
+		clear(&rewrite.body)
+		messageCacheAppendCursorBody(&rewrite.body, conversation.cursor, rewrite.fileID)
+		messageCacheRewriteAdd(&rewrite, u8(MessageCacheRecordKind.Cursor), rewrite.body[:])
+	}
 	messageCacheRewriteFlush(&rewrite)
 	if rewrite.err != nil {
 		return 0, rewrite.err
@@ -1849,7 +1993,14 @@ messageCacheRewriteTake :: proc(
 		clear(&rewrite.body)
 		messageCacheAppendRemovalBody(&rewrite.body, removal)
 		body = rewrite.body[:]
+	case .Cursor:
+		return // messageCacheWriteAnew adds the one that counts
 	}
+	messageCacheRewriteAdd(rewrite, record.kind, body)
+}
+
+@(private = "file")
+messageCacheRewriteAdd :: proc(rewrite: ^MessageCacheRewrite, kind: u8, body: []u8) {
 	nonce: MessageCacheNonce
 	if !common.generateRandomBytes(nonce[:]) {
 		rewrite.err = .Unsupported
@@ -1860,7 +2011,7 @@ messageCacheRewriteTake :: proc(
 		rewrite.fileKey,
 		rewrite.fileID,
 		rewrite.sequence,
-		record.kind,
+		kind,
 		body,
 		nonce,
 	)
@@ -1907,6 +2058,11 @@ messageCacheReadBack :: proc(
 	}
 	messageCacheScanFile(fresh, handle, size)
 	if fresh.failed || fresh.damaged || fresh.superseded || fresh.end != size {
+		return false
+	}
+	if fresh.cursor.historyID != conversation.cursor.historyID ||
+	   fresh.cursor.changeID != conversation.cursor.changeID ||
+	   !slice.equal(fresh.cursor.leftBehind, conversation.cursor.leftBehind) {
 		return false
 	}
 	for entry in conversation.index.entries {
@@ -1964,6 +2120,7 @@ MessageCacheConversation_deleteFiles :: proc(
 		conversation.damage = {}
 		conversation.reportDue = true
 		conversation.deletions += 1
+		conversation.losses += 1
 	}
 	directory := messageCacheDirectoryOf(conversation.path)
 	entries, readErr := os.read_all_directory_by_path(directory, context.allocator)

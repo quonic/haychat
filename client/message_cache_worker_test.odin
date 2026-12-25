@@ -407,8 +407,11 @@ testMessageCacheWorkerSaysOnceThatItCannotWrite :: proc(t: ^testing.T) {
 	cacheWorkerTestDiskIsFull = true
 	put(&test, conversation, 1)
 	testing.expect_value(t, failures(test.worker), 1)
+	// No cursor may say that the file has it (MessageCacheCursorChange).
+	testing.expect_value(t, conversation.losses, 1)
 	put(&test, conversation, 2)
 	testing.expect_value(t, failures(test.worker), 0)
+	testing.expect_value(t, conversation.losses, 2)
 	testing.expect(t, conversation.state == .Ready, "expected the conversation still usable")
 	result, _ := MessageCacheConversation_lookup(conversation, messageCacheTestRef(1), 1001, false)
 	testing.expect_value(t, result, MessageCacheLookup.Missing)
@@ -430,12 +433,73 @@ testMessageCacheWorkerSaysOnceThatItCannotWrite :: proc(t: ^testing.T) {
 	testing.expect_value(t, failures(test.worker), 0)
 	testing.expect_value(t, MessageCacheIndex_counts(conversation.index).erased, 1)
 	testing.expect(t, MessageCacheConversation_owes(conversation), "expected its record owed")
-	cacheWorkerTestDiskIsFull = false
 	other := cacheWorkerTestConversation(&test, cacheWorkerTestFingerprint("d"))
+	MessageCacheWorker_remove(test.worker, other, remove)
+	testing.expect_value(t, failures(test.worker), 0)
+	testing.expect_value(t, other.losses, 1)
+	cacheWorkerTestDiskIsFull = false
 	put(&test, other, 4)
 	MessageCacheWorker_requestStats(test.worker, other)
 	MessageCacheWorker_pump(test.worker, false)
 	testing.expect(t, !MessageCacheConversation_owes(conversation), "expected it written")
+}
+
+// The user deletes the messages, of the conversation or of the whole server, while the client makes
+// a cursor: that says of the new file that it has what the old one had, and is refused.
+@(test)
+testMessageCacheWorkerRefusesACursorAfterADelete :: proc(t: ^testing.T) {
+	test: CacheWorkerTest
+	messageCacheTestInit(&test.source, "hc85_worker_delete_cursor")
+	test.root = test.source.root
+	defer cacheWorkerTestDeinit(&test)
+	cacheDir := keyBackupTestJoin(test.root, "cache")
+	test.worker = MessageCacheWorker_start(cacheDir, threaded = false)
+	for digit in ([]string{"c", "d"}) {
+		fingerprint := cacheWorkerTestFingerprint(digit)
+		conversation := cacheWorkerTestConversation(&test, fingerprint)
+		put :: proc(test: ^CacheWorkerTest, conversation: ^MessageCacheConversation, number: int) {
+			message := messageCacheTestMessage(&test.source, number)
+			MessageCacheWorker_put(test.worker, conversation, message)
+		}
+		move :: proc(
+			test: ^CacheWorkerTest,
+			conversation: ^MessageCacheConversation,
+			changeID: int,
+			losses: u64,
+		) -> (
+			refused: int,
+		) {
+			change := MessageCacheCursorChange {
+				{historyID = {0 = 7}, changeID = changeID},
+				losses,
+			}
+			MessageCacheWorker_moveCursor(test.worker, conversation, change)
+			MessageCacheWorker_pump(test.worker, true)
+			for {
+				event := MessageCacheWorker_pollEvent(test.worker) or_break
+				refused += int(event.kind == .CursorRefused)
+				MessageCacheEvent_deinit(&event)
+			}
+			return
+		}
+		MessageCacheWorker_pump(test.worker, true)
+		losses := conversation.losses
+		put(&test, conversation, 1)
+		testing.expect_value(t, move(&test, conversation, 10, losses), 0)
+		testing.expect_value(t, conversation.cursor.changeID, 10)
+		if digit == "c" {
+			MessageCacheWorker_deleteConversation(test.worker, conversation)
+		} else {
+			MessageCacheWorker_deleteServer(test.worker, fingerprint)
+		}
+		put(&test, conversation, 2)
+		testing.expect_value(t, move(&test, conversation, 20, losses), 1)
+		testing.expect_value(t, conversation.cursor.changeID, 0)
+		testing.expect_value(t, MessageCacheIndex_counts(conversation.index).messages, 1)
+		// One that knows of it counts.
+		testing.expect_value(t, move(&test, conversation, 20, conversation.losses), 0)
+		testing.expect_value(t, conversation.cursor.changeID, 20)
+	}
 }
 
 @(private = "file", thread_local)

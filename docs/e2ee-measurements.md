@@ -20,6 +20,7 @@ use today is envelope version 3: [F0](#f0-envelope-v3).
 | `client.testMessageCacheBench` | The message cache (#85) with 1000, 10,000 and 100,000 messages in one room: reading the file, a page from it and the same page without it, an append, writing the file anew. Set `TMPDIR` to a directory on a real disk, or the fsyncs cost nothing | `HAYCHAT_CRYPTO_BENCH=1 TMPDIR=/var/tmp odin test client -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=client.testMessageCacheBench` |
 | `client.testKeyBackupMessagesBench` | The same messages in a key backup (#85, F1b): export, opening, restoring, "Only add the messages this computer lacks", and the memory for them | As above with `-define:ODIN_TEST_NAMES=client.testKeyBackupMessagesBench` |
 | `dev/message-cache-measure.sh` | Live: starting the client and showing a room's first page with 0, 60 and 100,000 cached messages (#85) | The same command as `dev/e2ee-measure.sh`; alone: `HAYCHAT_E2EE_MEASURE_ONLY=message-cache ./dev.sh live --e2ee-measure` |
+| `dev/message-sync-measure.sh` | Live: the first sync of 10,000 room messages and 2000 direct ones, the bytes of a sign-in with nothing new, and of a page of a direct conversation, each beside a client that does not sync (#85) | The same command as `dev/e2ee-measure.sh`; alone: `HAYCHAT_E2EE_MEASURE_ONLY=message-sync ./dev.sh live --e2ee-measure` |
 
 The bench tests print Markdown table rows prefixed `[crypto-bench]` or `[keystore-bench]`; they
 warn when they were not built with `-o:speed`. Both are table-driven: a later package adds its
@@ -924,8 +925,42 @@ connection, which is what the server has: 2.13 ms per message with it and 2.00 m
 the scatter. Four connections that post to one room at once, which the server never does: 1587
 messages a second with it and 1901 without it. The lock call alone takes 0.13 µs.
 
-The client's part (the first sync of 10,000 messages, bytes per sign-in, a direct message page
-without the sealed bytes) is measured when the client is built.
+The client's part is the next section.
+
+## Message sync, the client's part (#85, F2)
+
+`HAYCHAT_E2EE_MEASURE_ONLY=message-sync ./dev.sh live --e2ee-measure`
+(`dev/message-sync-measure.sh`), branch `feat/message-sync-client` with protocol 54, 2026-12-24.
+One run, with client and server on one machine beside other builds (load average 50 to 90 on 48
+cores): the time says nothing about a slow line. Bytes are the payloads of the control channel.
+
+**The first sync.** Bob was away while alice wrote 10,000 messages in an encrypted room and 2000
+direct ones to him.
+
+| What | Value |
+| --- | --- |
+| From the sign-in until all 12,000 are on the disk | 10.1 s, 240 pages |
+| Received | 12.8 MB, about 1060 bytes a message |
+| Sent | 54 KB |
+| Largest memory use of the client | 26 MB |
+
+**A sign-in**, until nothing comes any more. "Without the sync" is the same profile with a key store
+that this build may read but not write, which it does not sync.
+
+| Sign-in | Sent | Received |
+| --- | --- | --- |
+| Nothing new, 1 room and 1 direct conversation | 4956 | 7369 |
+| The same without the sync | 4344 | 7136 |
+| 100 more direct conversations, each with one deleted message | 29,499 | 162,027 |
+| Nothing new, with these 102 conversations | 9731 | 91,051 |
+| The same without the sync | 4344 | 87,862 |
+
+So a sign-in with nothing new costs about 50 bytes up and 30 down for each conversation, most of it
+for the marks, which are all told again. The other 80 KB that 100 more conversations and their
+accounts add come without the sync as well.
+
+**The newest page of a direct conversation**, 50 messages: 30.8 KB for a client that has them, and
+113.5 KB for one that needs the sealed bytes.
 
 ## Messages from several devices (#86, MD3, protocol 54)
 

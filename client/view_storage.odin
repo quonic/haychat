@@ -21,7 +21,7 @@ STORAGE_OFF_NOTE :: "Messages are not kept on this device."
 STORAGE_EMPTY_NOTE :: "No messages are kept on this device yet."
 STORAGE_DELETE_LABEL :: "Delete messages from this device…"
 STORAGE_CONFIRM_TEXT ::
-	"Their messages stay on the server, and come back here when you open the conversations again."
+	"Their messages stay on the server, and HayChat fetches them again the next time it connects."
 
 StorageForm :: struct {
 	confirming: string, // The fingerprint whose deletion waits for its confirmation; owned

@@ -5,6 +5,7 @@ import "core:crypto"
 import "core:crypto/chacha20poly1305"
 import "core:crypto/hkdf"
 import "core:encoding/endian"
+import "core:slice"
 
 // The message cache's byte layouts (#85, docs/plan/2026-12-24-forward-secrecy.md 4.2 and 4.3), as
 // pure procedures on buffers. message_cache_file.odin reads and writes the files,
@@ -49,9 +50,9 @@ import "core:encoding/endian"
 //                              info = "haychat-message-cache-key-v1" || server identity key)
 //   fileKey      = 32 random bytes, new for every file and every rewrite of one
 //
-// The bodies are at MessageCacheMessage and MessageCacheRemoval. A reader skips record kinds and
-// evidence kinds it does not know; a change that older builds must not skip gets a new version in
-// the header, and they leave the file alone.
+// The bodies are at MessageCacheMessage, MessageCacheRemoval and MessageCacheCursor. A reader skips
+// record kinds and evidence kinds it does not know; a change that older builds must not skip gets a
+// new version in the header, and they leave the file alone.
 
 STORAGE_KEY_FILE_NAME :: "storage.key"
 STORAGE_KEY_FILE_SIZE :: 48
@@ -97,7 +98,7 @@ MessageCacheRecordKind :: enum u8 {
 	Message = 1,
 	Edit    = 2,
 	Removed = 3,
-	Cursor  = 4, // F2 writes them
+	Cursor  = 4, // How far the file is complete (message_sync.odin)
 }
 
 MessageCacheEvidenceKind :: enum u8 {
@@ -717,4 +718,123 @@ messageCacheReadRemovalBody :: proc(
 		sequence = endian.unchecked_get_u64le(rest[8 * index:])
 	}
 	return removal, true
+}
+
+// How far the file is complete (design 6.3): the client is finished with every item of the
+// conversation up to changeID, except for what it left behind. The body of a cursor record
+// (kind 4):
+//
+//   0   16  historyID, which the numbers belong to
+//   16  16  fileID, of the file this was written for
+//   32  8   change number of the cursor
+//   40  4   p = number of entries left behind
+//   44  4   q = number of chains that moved since the last cursor record; 0 before F3
+//   48  44p sender's user ID (8), epoch (8), chain ID (16), first change number (8), count (4);
+//           sender, epoch and chain are zero in a direct conversation, and in a room for the entry
+//           that stands for every chain there was no room for (MESSAGE_CACHE_LEFT_BEHIND_MAX)
+//   ..  36q sender's user ID (8), epoch (8), chain ID (16), next index (4)
+//
+// It comes after what it covers, in the same append, and the last one counts. In a file with
+// another ID it says nothing: a build from before cursors, which finds a damaged part and writes
+// the file anew without it, copies the record as one of a kind that it does not know.
+MessageCacheCursor :: struct {
+	historyID:  common.HistoryID,
+	changeID:   int,
+	leftBehind: []MessageCacheLeftBehind,
+}
+
+// Items of one sender chain that this device gave up on, although a key that comes late might
+// open them. Every one is at or below the cursor.
+MessageCacheLeftBehind :: struct {
+	senderUserID:  int,
+	epoch:         int,
+	chainID:       common.ChainID,
+	firstChangeID: int,
+	count:         int,
+}
+
+// Chains with an entry of their own; one more stands for all others.
+MESSAGE_CACHE_LEFT_BEHIND_MAX :: 1000
+
+@(private = "file")
+MESSAGE_CACHE_CURSOR_FIXED_SIZE :: 48
+@(private = "file")
+MESSAGE_CACHE_LEFT_BEHIND_SIZE :: 44
+@(private = "file")
+MESSAGE_CACHE_CHAIN_INDEX_SIZE :: 36
+
+messageCacheAppendCursorBody :: proc(
+	out: ^[dynamic]u8,
+	cursor: MessageCacheCursor,
+	fileID: MessageCacheFileID,
+) {
+	historyID, fileID := cursor.historyID, fileID
+	fixed: [MESSAGE_CACHE_CURSOR_FIXED_SIZE]u8
+	copy(fixed[:], historyID[:])
+	copy(fixed[16:], fileID[:])
+	endian.unchecked_put_u64le(fixed[32:], u64(cursor.changeID))
+	endian.unchecked_put_u32le(fixed[40:], u32(len(cursor.leftBehind)))
+	append(out, ..fixed[:])
+	for entry in cursor.leftBehind {
+		entry := entry
+		encoded: [MESSAGE_CACHE_LEFT_BEHIND_SIZE]u8
+		endian.unchecked_put_u64le(encoded[0:], u64(entry.senderUserID))
+		endian.unchecked_put_u64le(encoded[8:], u64(entry.epoch))
+		copy(encoded[16:], entry.chainID[:])
+		endian.unchecked_put_u64le(encoded[32:], u64(entry.firstChangeID))
+		endian.unchecked_put_u32le(encoded[40:], u32(min(entry.count, int(max(u32)))))
+		append(out, ..encoded[:])
+	}
+}
+
+// Reads a cursor record's body in the file fileID; the list is allocated (allocator). False for one
+// that was written for another file, or says something it cannot mean, which is as good as none.
+messageCacheReadCursorBody :: proc(
+	body: []u8,
+	fileID: MessageCacheFileID,
+	allocator := context.temp_allocator,
+) -> (
+	cursor: MessageCacheCursor,
+	ok: bool,
+) {
+	fileID := fileID
+	if len(body) < MESSAGE_CACHE_CURSOR_FIXED_SIZE || !slice.equal(body[16:32], fileID[:]) {
+		return {}, false
+	}
+	copy(cursor.historyID[:], body[:16])
+	changeID := endian.unchecked_get_u64le(body[32:])
+	leftBehind := int(endian.unchecked_get_u32le(body[40:]))
+	chains := int(endian.unchecked_get_u32le(body[44:]))
+	rest := body[MESSAGE_CACHE_CURSOR_FIXED_SIZE:]
+	if changeID > u64(max(int)) ||
+	   len(rest) !=
+		   leftBehind * MESSAGE_CACHE_LEFT_BEHIND_SIZE + chains * MESSAGE_CACHE_CHAIN_INDEX_SIZE {
+		return {}, false
+	}
+	cursor.changeID = int(changeID)
+	entries := make([]MessageCacheLeftBehind, leftBehind, allocator)
+	for &entry, index in entries {
+		encoded := rest[index * MESSAGE_CACHE_LEFT_BEHIND_SIZE:]
+		entry.senderUserID = int(endian.unchecked_get_u64le(encoded[0:]))
+		entry.epoch = int(endian.unchecked_get_u64le(encoded[8:]))
+		copy(entry.chainID[:], encoded[16:32])
+		entry.firstChangeID = int(endian.unchecked_get_u64le(encoded[32:]))
+		entry.count = int(endian.unchecked_get_u32le(encoded[40:]))
+		if entry.firstChangeID <= 0 || entry.firstChangeID > cursor.changeID || entry.count == 0 {
+			delete(entries, allocator)
+			return {}, false
+		}
+	}
+	cursor.leftBehind = entries
+	return cursor, true
+}
+
+// What the server may be told: everything up to here that this device will ever read is on its
+// disk. That stops in front of the first item left behind, which a late key may still open.
+messageCacheCursorMark :: proc(cursor: MessageCacheCursor) -> int {
+	mark := cursor.changeID
+	for entry in cursor.leftBehind {
+		mark = min(mark, entry.firstChangeID - 1)
+	}
+	return mark
 }

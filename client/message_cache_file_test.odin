@@ -269,6 +269,49 @@ messageCacheTestOffsets :: proc(data: []u8) -> []int {
 	return offsets[:]
 }
 
+// The file in data written anew as a build from before cursor records does it when it finds damage:
+// under a new ID and key, with every record that still opens, and those of kinds that it does not
+// know as they are.
+messageCacheTestRewriteAsBefore :: proc(data: []u8, storageKey: StorageKey) -> []u8 {
+	header, fileKey, problem := messageCacheDecodeHeader(data, storageKey)
+	assert(problem == .None, "expected the header to open")
+	offsets := messageCacheTestOffsets(data)
+	next := header
+	next.replacesFileID = header.fileID
+	next.replacesSequence = u64(len(offsets) - 2)
+	nextKey: MessageCacheFileKey
+	nonce: MessageCacheNonce
+	random := [][]u8{next.fileID[:], nextKey[:], nonce[:]}
+	for bytes in random {
+		assert(common.generateRandomBytes(bytes), "expected random bytes")
+	}
+	out := make([dynamic]u8, context.temp_allocator)
+	encoded := messageCacheEncodeHeader(next, storageKey, nextKey, nonce)
+	append(&out, ..encoded[:])
+	opened := make([]u8, len(data), context.temp_allocator)
+	sequence: u64
+	for offset, index in offsets[:len(offsets) - 1] {
+		record, _ := messageCacheReadRecordHeader(data[offset:])
+		sealed := data[offset:offsets[index + 1]]
+		body, ok := messageCacheOpenRecord(sealed, fileKey, header.fileID, opened)
+		if !ok {
+			continue
+		}
+		assert(common.generateRandomBytes(nonce[:]), "expected a nonce")
+		messageCacheAppendRecord(
+			&out,
+			nextKey,
+			next.fileID,
+			sequence,
+			record.kind,
+			body,
+			nonce,
+		)
+		sequence += 1
+	}
+	return out[:]
+}
+
 messageCacheTestNames :: proc(test: ^MessageCacheTest) -> []string {
 	return keyBackupTestNames(keyBackupTestJoin(test.root, "cache", "server"))
 }
@@ -1035,6 +1078,129 @@ testMessageCacheFileFailedWrites :: proc(t: ^testing.T) {
 	messageCacheTestExpect(t, &test, 5, 5)
 	messageCacheTestRestart(&test)
 	messageCacheTestExpect(t, &test, 5, 6)
+}
+
+// The cursor is a record behind what it covers. It is kept when the file is written anew, it is not
+// written when something before it was not, and it does not count when something before it is gone,
+// also when that left no trace but its number.
+@(test)
+testMessageCacheFileCursor :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_cursor")
+	defer messageCacheTestDeinit(&test)
+	conversation := &test.conversation
+	defer fileWriteTestHook = nil
+	move :: proc(test: ^MessageCacheTest, changeID: int, losses: u64) -> bool {
+		change := MessageCacheCursorChange{{historyID = {0 = 7}, changeID = changeID}, losses}
+		taken, err := MessageCacheConversation_moveCursor(
+			&test.conversation,
+			change,
+			test.storageKey,
+		)
+		assert(err == nil, "expected the cursor queued or refused")
+		return taken
+	}
+	messageCacheTestPut(&test, 1, 3)
+	testing.expect(t, move(&test, 30, 0))
+	testing.expect_value(t, MessageCacheConversation_flush(conversation), nil)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	testing.expect(t, MessageCacheConversation_rewrite(conversation, test.storageKey))
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+
+	// A message and its cursor in one append that fails.
+	fileWriteTestHook = failFlushAt
+	failingFlushes, failingFlushAt = 0, 1
+	message := messageCacheTestMessage(&test, 4)
+	assert(MessageCacheConversation_put(conversation, message, test.storageKey) == nil)
+	losses := conversation.losses
+	testing.expect(t, move(&test, 40, losses))
+	testing.expect(t, MessageCacheConversation_flush(conversation) != nil, "expected an error")
+	fileWriteTestHook = nil
+	testing.expect(t, conversation.cursorRefused)
+	testing.expect_value(t, conversation.losses, losses + 1)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	testing.expect(t, !move(&test, 40, losses), "it does not know of the loss")
+
+	messageCacheTestPut(&test, 4, 5)
+	testing.expect(t, move(&test, 50, losses + 1))
+	testing.expect_value(t, MessageCacheConversation_flush(conversation), nil)
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.cursor.changeID, 50)
+	// Message 4 is cut out, to the byte: the numbers of the records jump.
+	data := messageCacheTestRead(&test)
+	offsets := messageCacheTestOffsets(data)
+	testing.expect_value(t, len(offsets), 8)
+	cut := slice.concatenate(
+		[][]u8{data[:offsets[4]], data[offsets[5]:]},
+		context.temp_allocator,
+	)
+	messageCacheTestClose(&test)
+	messageCacheTestWrite(&test, cut)
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	messageCacheTestExpect(t, &test, 4, 4, .Missing)
+	messageCacheTestExpect(t, &test, 5, 5)
+}
+
+// A build from before cursor records finds a damaged part and writes the file anew without it, with
+// the cursor that stood behind it. Nothing in the new file is damaged, and the key store does not
+// say otherwise, but that cursor is not the new file's.
+@(test)
+testMessageCacheFileCursorAfterAnOlderBuild :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_cursor_older")
+	defer messageCacheTestDeinit(&test)
+	conversation := &test.conversation
+	move :: proc(test: ^MessageCacheTest, changeID: int) {
+		change := MessageCacheCursorChange {
+			{historyID = {0 = 7}, changeID = changeID},
+			test.conversation.losses,
+		}
+		taken, err := MessageCacheConversation_moveCursor(
+			&test.conversation,
+			change,
+			test.storageKey,
+		)
+		assert(taken && err == nil, "expected the cursor queued")
+		assert(MessageCacheConversation_flush(&test.conversation) == nil, "expected it written")
+	}
+	messageCacheTestPut(&test, 1, 1)
+	move(&test, 10)
+	messageCacheTestPut(&test, 2, 3)
+	move(&test, 30)
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	conversation.expected = {
+		known        = true,
+		fileID       = conversation.header.fileID,
+		lastSequence = conversation.nextSequence - 1,
+	}
+
+	data := slice.clone(messageCacheTestRead(&test), context.temp_allocator)
+	messageCacheTestClose(&test)
+	data[messageCacheTestOffsets(data)[2] + 100] ~= 1 // Message 2
+	messageCacheTestWrite(&test, messageCacheTestRewriteAsBefore(data, test.storageKey))
+	messageCacheTestOpen(&test)
+	testing.expect_value(t, conversation.damage, MessageCacheDamage{})
+	messageCacheTestExpect(t, &test, 1, 1)
+	messageCacheTestExpect(t, &test, 2, 2, .Missing)
+	messageCacheTestExpect(t, &test, 3, 3)
+	testing.expect_value(t, conversation.cursor.changeID, 0)
+	testing.expect_value(t, conversation.cursorBytes, 0)
+
+	// The file's own cursor counts, and writing it anew here takes that one with it and no other.
+	messageCacheTestPut(&test, 2, 2)
+	move(&test, 30)
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	testing.expect(t, MessageCacheConversation_rewrite(conversation, test.storageKey))
+	testing.expect_value(t, len(messageCacheTestOffsets(messageCacheTestRead(&test))) - 1, 4)
+	messageCacheTestRestart(&test)
+	testing.expect_value(t, conversation.cursor.changeID, 30)
+	messageCacheTestExpect(t, &test, 1, 3)
+	free_all(context.temp_allocator)
 }
 
 // What did not read may be what somebody deletes: their delete takes the copies of the damaged

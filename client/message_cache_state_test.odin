@@ -126,7 +126,6 @@ cacheTestDirectSend :: proc(
 	return &test.rows[len(test.rows) - 1]
 }
 
-@(private = "file")
 cacheTestStored :: proc(row: CacheTestRow, stripped: bool) -> common.StoredDirectMessage {
 	isBobs := row.senderID == DM_E2EE_TEST_BOB
 	message := common.StoredDirectMessage {
@@ -956,7 +955,7 @@ cacheTestDirectEdit :: proc(
 	alicePrivate, _ := common.identityPrivateKeyFromHex(test.alice.config.private_key)
 	alicePublic, _ := common.identityPublicKeyFromHex(test.alice.config.public_key)
 	bobPublic, _ := common.identityPublicKeyFromHex(test.bob.config.public_key)
-	// From before protocol 54, unless she has a phone (cacheTestDirectPhone).
+	// From before protocol 54, unless she has a device list (cacheTestDirectPhone).
 	signingKey := common.SigningKey(alicePrivate)
 	aliceKeys, _, _ := Config_encryptionKey(test.alice.config)
 	bobKeys, _, _ := Config_encryptionKey(test.bob.config)
@@ -968,7 +967,7 @@ cacheTestDirectEdit :: proc(
 		id = editID,
 	}
 	assert(common.generateRandomBytes(edit.clientMessageId[:]), "expected an ID")
-	if test.alice.config.device.isSet {
+	if State_ownPin(&test.alice, DM_E2EE_TEST_SERVER) != nil {
 		deviceKey, failure := State_messageSigningKey(&test.alice, DM_E2EE_TEST_SERVER)
 		assert(failure == "", failure)
 		signingKey = deviceKey
@@ -1247,15 +1246,23 @@ State_deinitKeepingConfig :: proc(
 	cacheTestStart(state, root)
 }
 
-// Alice writes on a phone from now on, a device with a key of its own. bob gets its list.
-cacheTestDirectPhone :: proc(test: ^CacheTestDirect) -> (TestDeviceAccount, TestDevice) {
+// Alice writes on a phone from now on, a device with a key of its own. bob gets its list, unless
+// bobKnows is false.
+cacheTestDirectPhone :: proc(
+	test: ^CacheTestDirect,
+	bobKnows := true,
+) -> (
+	TestDeviceAccount,
+	TestDevice,
+) {
 	account := testDeviceAccountOf(&test.alice, DM_E2EE_TEST_ALICE)
 	phone := TestDeviceAccount_add(&account, 1_500)
 	list := TestDeviceAccount_list(account, 1_500)
 	test.alice.config.device = {true, phone.privateKey, phone.key}
 	keys, ok := Config_deviceKeyBundle(test.alice.config, test.serverKey, testListNames(list))
 	assert(ok, "expected the phone's keys")
-	for state in ([]^State{&test.alice, &test.bob}) {
+	states := [2]^State{&test.alice, &test.bob}
+	for state in states[:bobKnows ? 2 : 1] {
 		event := ClientTransportRuntimeEvent {
 			kind     = .UserKeysReceived,
 			serverID = DM_E2EE_TEST_SERVER,

@@ -682,8 +682,8 @@ messageDeleteKey :: proc(signedBy: MessageSignedBy) -> Maybe(common.VerifyingKey
 	return nil
 }
 
-// messageDeleteCheck, asking the server for the device or the list that is missing here.
-@(private = "file")
+// messageDeleteCheck, asking the server for the device or the list that is missing here. waits: its
+// answer may still make the delete the author's.
 State_messageDeleteVerdict :: proc(
 	state: ^State,
 	serverID: int,
@@ -693,13 +693,14 @@ State_messageDeleteVerdict :: proc(
 ) -> (
 	status: MessageDeleteStatus,
 	key: Maybe(common.VerifyingKey),
+	waits: bool,
 ) {
 	signedBy: MessageSignedBy
 	status, signedBy = messageDeleteCheck(check, deletion, isLive)
 	if signedBy.device.state == .Waiting {
-		State_messageSignerWaits(state, serverID, check.senderUserID, deletion.signer)
+		waits = State_messageSignerWaits(state, serverID, check.senderUserID, deletion.signer)
 	}
-	return status, messageDeleteKey(signedBy)
+	return status, messageDeleteKey(signedBy), waits
 }
 
 // Whether a tombstone that read as the server's turns out to be the author's: only then does the
@@ -712,7 +713,7 @@ State_messageDeleteIsAuthors :: proc(
 	deletion: common.MessageDeletion,
 	view: MessageEditView,
 ) -> bool {
-	status, _ := State_messageDeleteVerdict(state, serverID, check, deletion, view.deletedLive)
+	status, _, _ := State_messageDeleteVerdict(state, serverID, check, deletion, view.deletedLive)
 	return status == .Author
 }
 
@@ -735,8 +736,7 @@ State_roomMessageCheck :: proc(
 	serverID, roomID: int,
 	entry: RoomMessageEntry,
 ) -> MessageChangeCheck {
-	keys := State_directOpenKeys(state, serverID)
-	defer DirectOpenKeys_wipe(&keys)
+	keys := State_directCheckKeys(state, serverID)
 	isEncrypted := State_roomIsEncrypted(state, serverID, roomID)
 	return MessageChangeCheck {
 		kind = .Room,
@@ -761,8 +761,7 @@ State_directMessageCheck :: proc(
 	serverID: int,
 	entry: DirectMessageEntry,
 ) -> MessageChangeCheck {
-	keys := State_directOpenKeys(state, serverID)
-	defer DirectOpenKeys_wipe(&keys)
+	keys := State_directCheckKeys(state, serverID)
 	peerUserID := directMessagePeerUserID(entry.message, State_selfUserID(state, serverID))
 	return MessageChangeCheck {
 		kind = .Direct,
@@ -876,7 +875,7 @@ State_roomEntrySettleEdits :: proc(state: ^State, serverID, roomID: int, entry: 
 		check := State_roomMessageCheck(state, serverID, roomID, entry^)
 		roomEntryTombstone(entry)
 		eraser: Maybe(common.VerifyingKey)
-		entry.edit.deleteStatus, eraser = State_messageDeleteVerdict(
+		entry.edit.deleteStatus, eraser, _ = State_messageDeleteVerdict(
 			state,
 			serverID,
 			check,
@@ -917,7 +916,7 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 		check := State_directMessageCheck(state, serverID, entry^)
 		directEntryTombstone(entry)
 		eraser: Maybe(common.VerifyingKey)
-		entry.edit.deleteStatus, eraser = State_messageDeleteVerdict(
+		entry.edit.deleteStatus, eraser, _ = State_messageDeleteVerdict(
 			state,
 			serverID,
 			check,
@@ -2092,6 +2091,7 @@ ClientServerTransport_translateMessageEditPacket :: proc(
 		event.senderID = payload.senderId
 		event.editCount = payload.editCount
 		event.messageEdit = payload.edit
+		event.change = payload.change
 	case .ServerDirectMessageEdited:
 		payload: common.ServerDirectMessageEditedPayload
 		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=
@@ -2112,6 +2112,7 @@ ClientServerTransport_translateMessageEditPacket :: proc(
 		event.peerUserID = payload.recipientId
 		event.editCount = payload.editCount
 		event.messageEdit = payload.edit
+		event.change = payload.change
 	case .ServerRoomMessageDeleted:
 		payload: common.ServerRoomMessageDeletedPayload
 		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=
@@ -2131,6 +2132,7 @@ ClientServerTransport_translateMessageEditPacket :: proc(
 		event.messageID = payload.messageId
 		event.senderID = payload.senderId
 		event.messageDeletion = payload.deletion
+		event.change = payload.change
 	case .ServerDirectMessageDeleted:
 		payload: common.ServerDirectMessageDeletedPayload
 		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=
@@ -2149,6 +2151,7 @@ ClientServerTransport_translateMessageEditPacket :: proc(
 		event.senderID = payload.senderId
 		event.peerUserID = payload.recipientId
 		event.messageDeletion = payload.deletion
+		event.change = payload.change
 	case .ServerMessageEdits:
 		payload: common.ServerMessageEditsPayload
 		if cbor.unmarshal(innerPacket.payload, &payload, temp_allocator = context.allocator) !=
