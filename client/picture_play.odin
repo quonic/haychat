@@ -447,9 +447,9 @@ State_countPictures :: proc(state: ^State, withVideo: bool, now: time.Tick) {
 	PictureFlashWorker_ask(counting.worker, now)
 }
 
-// How long a GIF has to stand still before its next picture, or 0. For another player, or when it is
-// drawn larger or smaller than before, its flashes are counted from the beginning, so nothing that
-// it showed until then may be within the same second.
+// How long a GIF has to stand still before its next picture, or 0. For another player, or when it
+// is drawn larger or smaller than before, its flashes are counted from the beginning, so nothing
+// that it showed until then may be within the same second.
 @(private = "file")
 PictureLoad_restsFor :: proc(load: PictureLoad, drawn: [2]f32, now: time.Tick) -> time.Duration {
 	if load.mayFlash || load.shown.by == load.player.id && load.shown.drawn == drawn {

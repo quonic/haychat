@@ -607,7 +607,9 @@ enlarged, with the name, the size and **Save…** below.
   - Left and Right, or **‹** and **›**, go to the other pictures of the conversation, as far as you
     have scrolled past them and they are still in memory.
   - Of all GIFs only the one you look at plays. Space, a click on it or the button in the bar stops
-    it and lets it go on.
+    it and lets it go on. It stands still for up to a second when you open or close the view or
+    change the window's size, because its flashes are counted anew. As it is larger here, one that
+    plays in the chat can stop here as a flashing one.
   - Esc, **Close** or a click beside the picture closes the view. It closes by itself when the
     picture is removed or its message deleted.
   - Until the picture is there with all its detail, you see the chat's, which is less sharp. "This

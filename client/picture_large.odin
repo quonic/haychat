@@ -14,8 +14,8 @@ package client
 //   goes to another picture.
 // - The host reads a file until it has answered, so there is one job for a picture at a time
 //   (picturesJobOf), whichever of the two it is for.
-// - While it is open it is the only GIF that may play (picture_play.odin): first with the chat's
-//   surface, and from the beginning again once it has its own.
+// - While it is open it is the only GIF that may play (picture_play.odin), from the beginning once
+//   it has its own surface. Its flashes are counted at the size it has here.
 
 import "picturehost"
 

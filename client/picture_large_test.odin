@@ -595,6 +595,12 @@ testFlashesAreCountedAnewAtAnotherSize :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, stops == (size.x > 128), "%v: %v", size, stops)
 	}
+	gifs := test.state.pictures.counting.worker.window.gifs
+	assert(len(gifs) > 0, "expected what it showed to count for a second")
+	for gif in gifs {
+		// Of its own picture, not of the chat's.
+		testing.expect_value(t, gif.flashes.width, 640)
+	}
 }
 
 // ── What it draws and takes ──────────────────────────────────────

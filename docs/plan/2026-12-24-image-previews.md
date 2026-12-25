@@ -1487,31 +1487,44 @@ one. Zooming and dragging are a follow-up.
 - **One job for each picture at a time.** The decode thread borrows the file's bytes until it has
   answered. So a picture that is opened again while its cancelled job is still running waits for
   that.
-- **GIFs.** Only the one in the view plays. It goes on with the chat's pictures and begins again
-  once its own is there, because that is another process with another size. When the view closes,
-  the chat's GIFs play again.
-- **Flashing** goes by what the picture takes on screen there and where it is, so a GIF that is too
-  small to matter in the chat may stop in the larger view. Its own picture comes from another
-  player, which begins to follow the pixels anew, but the flashes of the window go on: what flashed
-  in the chat within the last second still counts. Looking at a picture takes 2 to 3 ms of processor
-  time for 1920 × 1040 pixels and 5 ms for the largest that play, 4 megapixels, whose decoder gives
-  only 4 to 6 of them a second.
+- **GIFs.** Only the one in the view plays. Once its own picture is there it begins again, because
+  that is another process with another size. When the view closes, the chat's GIFs play again.
+- **Flashing** goes by what the picture takes on screen there, up to the whole window, so a GIF that
+  is too small to matter in the chat may stop in the larger view: what the count said in the chat
+  does not hold here. The count follows a GIF in cells that are chosen for its size, so for another
+  size, and for another player, it begins anew. A flash that had begun before would be missed then.
+  So the GIF **stands still first, until what it showed is a second old**, and nothing is left that
+  could count together. That is so when the view opens, when it closes, and when the window changes
+  its size. The alternative, going on with the cells of before at another size, would need the
+  second's pictures twice.
+- **What the count takes at that size.** Of the real GIFs of Details for package I6, 164 are larger
+  than the chat shows them. In a window of 1920 × 1080, 10 of these stop, and 15 of all 259 (8 in
+  the chat); some of the 7 more because they reach a bound. A picture took up to 55 ms on average
+  and 0.18 s at most for those that play, on a busy computer, and the count up to 195 MB, for the
+  few seconds until it is freed. Of 64 patterns made to keep it busy, the worst took 0.21 s and
+  242 MB. The most pixels that play are 4 megapixels, and their count and their decoder take so much
+  of the half processor core that only 4 to 6 pictures a second are left: 280 MB for the worst, and
+  400 MB if decoding took no time at all. So nothing new had to be limited.
 - **Everything of HayChat is in the bar**, which is drawn over no picture and by nothing else: the
   sender and the file name each in a place of their own that they cannot leave, then the size or
   what the save says, and the buttons. A dialog of HayChat, such as a link's, opens over the view.
 
 **Measured** as in Details for package I6, but in a window of 1920 × 1080, one GIF, for 8 s each,
-at a load of 130 to 150:
+at a load of about 50:
 
 | In the larger view | Frames/s | Client, cores | Decoder, cores | Memory of client and decoder |
 | --- | --- | --- | --- | --- |
-| A picture that does not move | 0 | 0.01 | – | 174 MB |
-| A GIF of 480 × 360 | 10 | 0.26 | 0.01 | 162 and 5 MB |
-| 800 × 800 | 10 | 0.32 | 0.05 | 185 and 12 MB |
-| 1920 × 1080 | 10 | 0.53 | 0.16 | 204 and 26 MB |
-| The worst one, 2000 × 2000 | 4 | 0.17 | 0.49 | 211 and 41 MB |
+| A picture that does not move | 0 | 0.03 | – | 184 MB |
+| A GIF of 480 × 360 | 10 | 0.26 | 0.02 | 193 and 5 MB |
+| 800 × 656 | 10 | 0.37 | 0.04 | 211 and 12 MB |
+| 1920 × 1080 | 10 | 0.66 | 0.16 | 312 and 26 MB |
+| The worst one to decode, 1980 × 1980 | 4 | 0.19 | 0.48 | 258 and 41 MB |
 
-10 frames a second are the slow beat without a graphics card.
+10 frames a second are the slow beat without a graphics card, whose work is in the client's share.
+
+**Not there**, because it would only be nice to have: zooming and dragging; a window of its own;
+loading pictures that the chat has not shown as one goes left and right; a GIF that goes on where it
+was in the chat.
 
 ### The upload chip (P19)
 
