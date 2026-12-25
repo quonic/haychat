@@ -170,13 +170,14 @@ feature off when it does not match. When the pinned release lacks one of them, b
 and the client runs without it.
 
 So a change to a wrapper's C code reaches a client built this way only when the pin moves to a
-release that has it. Three changes are missing in `v0.1.0-rc6`, the release pinned now. Its
+release that has it. Four changes are missing in `v0.1.0-rc6`, the release pinned now. Its
 `haychat-video.dll` does not make the frames of a very detailed screen small enough to send
 (#351). A screen full of text at 3840x2160 then takes up to about three seconds to show its first
 picture, and may stop for as long when it changes completely. While no frame is small enough, the
 client says "Your screen has too much detail to be shared at this size." Viewers may also see faint
 leftovers in the picture after somebody starts to watch (#384), and a detailed page may stand still
-or get coarse for a moment each time scrolling stops (#377).
+or get coarse for a moment each time scrolling stops (#377). A camera in poor light may show only a
+few pictures a second at a low bitrate (#393).
 
 `haychat-picture-decoder.exe` is a program of its own, which the client starts for each picture;
 keep it next to the client. Built by `build.ps1` it has no libwebp, so WebP pictures do not show;

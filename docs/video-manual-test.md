@@ -815,8 +815,86 @@ time. The errors, sizes and keyframes do not depend on the machine's load.
 
 - Comparing the blocks takes 1.05 ms for a 3840x2160 picture and 0.24 ms for 1920x1080, and 1.72 and
   0.35 ms when blocks are changed.
-- A window that jumps by 640 pixels in every picture costs more: 16 % more instructions at
-  3840x2160, 30 % more CPU time. At 120 pixels it is 1 %, and 10 % at 1920x1080.
+- A window that jumped by 640 pixels in every picture cost 16 % more instructions at 3840x2160.
+- Measured again with the merged change (60 pictures of text, 15 and 30 pictures a second, load
+  average 28 to 60), in instructions, since the CPU time of the same work differed by -19 to +25 % on
+  the busy machine. That is also how large the 23 to 29 % more CPU time were that one other run saw
+  for random scrolling at 1280x720:
+
+| Screen | 1280x720 | 1920x1080 | 3840x2160 |
+| --- | --- | --- | --- |
+| Scrolls in every picture, by up to 640 px | +0.3 to +0.8 % | +0.3 to +1.0 % | +0.3 to +0.5 % |
+| Scrolls with pauses | -9 to +0.6 % | -17 to -1 % | +9 %, one keyframe less |
+| A window moves over a page that stands still | +0.6 to +1.9 % | +0.4 to +2.5 % | 0 to +4 % |
+
+### 2026-12-24, a noisy camera at a low bitrate (#393)
+
+The same machine and libvpx, on main 557dac8a, load average 60 to 80 of 48 threads (the numbers here
+do not depend on it). The noise of a camera in poor light is new in every picture. An ordinary frame
+stops at quantizer 52, and there the noise alone could take several times a low target. The sender
+then holds pictures back, so the viewers see a few pictures a second. A camera that is behind its
+bitrate now gets coarser frames until they fit (`ordinaryCoarsest` in
+`client/vpx/native/haychat_video.c`).
+
+The camera is a drawn talking head in front of shelves, 30 pictures a second, three layers, ten
+seconds, the first two left out. Sigma is the standard deviation of its noise, of 255 levels; how much
+real cameras have was not measured. "Seen" is the PSNR of what a viewer has on the screen at each
+moment, late pictures included, against the scene without its noise. A bitrate of up to 1.5 times
+the target holds few pictures back, since the sender may send that fast.
+
+| Camera, target | Sigma | Bitrate: before | Now | Pictures a second: before | Now | Seen: before | Now |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1280x720, 150 kbit/s | 0 | 0.94 x | the same bytes | 30 | 30 | 38.4 dB | 38.4 dB |
+| | 3 | 1.04 x | 0.98 x | 30 | 30 | 37.8 dB | 37.8 dB |
+| | 6 | 3.5 x | 0.99 x | 10.6 | 30 | 32.8 dB | 35.2 dB |
+| | 9 | 7.5 x | 1.00 x | 5.4 | 30 | 30.6 dB | 32.5 dB |
+| | 16 | 25.5 x | 2.6 x | 1.8 | 13.5 | 25.2 dB | 27.2 dB |
+| 1280x720, 300 kbit/s | 6 | 1.8 x | 0.99 x | 25.1 | 30 | 34.5 dB | 35.4 dB |
+| | 9 | 3.8 x | 0.99 x | 11.0 | 30 | 32.1 dB | 33.0 dB |
+| | 16 | 12.8 x | 1.3 x | 3.4 | 29.2 | 26.1 dB | 28.2 dB |
+| 1280x720, 1500 kbit/s (default) | 0 to 9 | 1.00 to 1.05 x | the same bytes | 30 | 30 | | |
+| | 16 | 2.6 x | 1.01 x | 17.4 | 30 | 27.5 dB | 30.5 dB |
+| 854x480, 150 kbit/s | 6 | 1.7 x | 0.99 x | 26.4 | 30 | 34.4 dB | 34.9 dB |
+| | 9 | 3.7 x | 0.99 x | 11.0 | 30 | 31.9 dB | 32.5 dB |
+| | 16 | 12.2 x | 1.3 x | 3.6 | 29.2 | 25.9 dB | 27.9 dB |
+| 640x360, 150 kbit/s | 6 | 1.1 x | 1.00 x | 30 | 30 | 34.6 dB | 34.5 dB |
+| | 9 | 2.4 x | 0.99 x | 18.6 | 30 | 32.1 dB | 32.5 dB |
+| | 16 | 7.2 x | 1.00 x | 6.1 | 30 | 26.4 dB | 28.0 dB |
+
+At 5000 kbit/s nothing changes at any size.
+
+- **It is only the limit.** With each limit from 50 to 63 for the whole time, the best one was the
+  lowest that held the target: 53 at sigma 3, 59 at 6 and 62 or 63 at 9 (1280x720 at 150 kbit/s).
+- **A higher limit for every camera would cost the others.** With 63 the quiet cameras of the
+  next point lost up to 1.6 dB at 150 kbit/s and up to 1.1 dB at 300: libvpx goes by the limit as
+  soon as its buffer is a little below what it aims at. So the limit rises only while the camera is
+  behind by more than what half a second pays for, by one quantizer for each tenth of a second more.
+- **Cameras without noise are as before**: of 300 cases (five scenes, three sizes, 15 and 30 pictures
+  a second, sigma 0 and 1, 150 to 5000 kbit/s) 298 were the same bytes. The other two, a plain room
+  in 1280x720 at 150 kbit/s, were within 1 % of the size and 0.08 dB. A scene full of fine detail
+  that stays where it is counts as noise: 1.19 x the target before, 0.92 x now. So do keyframes twice
+  a second at 150 kbit/s: 1.5 to 1.7 x before, 1.1 x now, for 0.8 to 1.7 dB.
+- **Screens are as before.** A page of small text in 1280x720 at 300 kbit/s cannot be read at 63
+  (15.9 dB, 22.4 dB at 52). Fewer pictures of it are better.
+- **Frames that are too large** (#351) are still encoded again at 52, 60 or 63, always coarser than
+  the one before. A camera whose ordinary frames are at 60 already goes to 63 at once. There
+  3840x2160 pictures of nothing but noise are 0.55 to 0.73 MB, which can be sent.
+- After noise that is too much even for 63 the limit is back at 52 about five seconds after the
+  noise ends.
+
+**A smaller picture** would do more at such targets. Seen, against the same 1280x720 scene, eight
+seconds, scaled down by the client's own scaler:
+
+| Target | Sent as | Sigma 0 | 3 | 6 | 9 | 16 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 150 kbit/s | 1280x720 | 38.5 dB | 37.9 dB | 35.2 dB | 32.5 dB | 27.2 dB |
+| | 640x360 | 38.8 dB | 38.0 dB | 36.0 dB | 34.6 dB | 32.0 dB |
+| 300 kbit/s | 1280x720 | 40.0 dB | | 35.4 dB | 32.9 dB | 28.1 dB |
+| | 640x360 | 39.5 dB | | 36.3 dB | 34.9 dB | 32.7 dB |
+
+At 1280x720 and 150 kbit/s sigma 6 looks fine, and sigma 9 can be used but is blocky around the eyes;
+640x360 is clearly better there. From 500 kbit/s on 1280x720 is better without noise. The client does
+not change the size by itself: who has a dark room and a slow line can choose 360p in Settings.
 
 ### What the numbers say about the defaults
 

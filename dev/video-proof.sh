@@ -330,15 +330,16 @@ even_loss() {
 # loss_window SECONDS: watches B's camera of A for SECONDS: its lowest layer in lowest, the most
 # seconds in a row without the top layer in low_longest, its stats before and after in
 # window_before and window_after, the frames A sent meanwhile in window_sent. A second in which
-# nothing came at all (-1) says nothing about the layer.
+# nothing came at all (-1) says nothing about the layer. When the layer is down in the last second
+# only, up to three seconds more tell whether it stays there.
 loss_window() {
-	local seconds=$1 line layer low=0
+	local seconds=$1 line layer second low=0
 	window_before=$(remote_stats b "$user_a" camera)
 	window_sent=$(json_number "$(local_stats a camera)" framesSent)
 	window_heard=$(lines a)
 	lowest=2
 	low_longest=0
-	for _ in $(seq 1 "$seconds"); do
+	for ((second = 1; second <= seconds || (low == 1 && second <= seconds + 3); second++)); do
 		sleep 1
 		line=$(remote_stats b "$user_a" camera)
 		layer=$(json_number "$line" layer)

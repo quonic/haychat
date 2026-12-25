@@ -40,10 +40,11 @@ ScrolledPage :: struct {
 @(private = "file")
 scrollAndStop :: proc(
 	width, height, fps, kbps, scrolled, still: int,
+	layers := MAX_TEMPORAL_LAYERS,
 	loc := #caller_location,
 ) -> ScrolledPage {
 	result: ScrolledPage
-	test := LimitTest_open(width, height, fps, kbps)
+	test := LimitTest_open(width, height, fps, kbps, layers = layers)
 	defer LimitTest_close(&test)
 	// Taller than the screen, which shows a part of it, and with rows that are longer.
 	page := TestPicture_make(width + 48, height + scrolled * SCROLL_ROWS)
@@ -95,9 +96,10 @@ scrollAndStop :: proc(
 		}
 	}
 	log.infof(
-		"%dx%d, stopped at %d: %d bytes and an error of %.1f, then %d and %.1f, %d again",
+		"%dx%d, %d layers, stopped at %d: %d bytes and an error of %.1f, then %d and %.1f, %d again",
 		width,
 		height,
+		layers,
 		scrolled % 4,
 		result.scrolledBytes,
 		result.scrolledError,
@@ -134,27 +136,38 @@ testStoppingAtAnyPlaceCostsLittle :: proc(t: ^testing.T) {
 	if !requireLibrary(t) {
 		return
 	}
-	// The place of the first still picture, and how many get a change: the frames at even
-	// places, up to the next one of the base layer.
-	changes := [4]int{1, 0, 2, 1}
-	for expected, place in changes {
-		page := scrollAndStop(1280, 720, 30, 20000, 20 + place, 9)
-		assert(
-			page.changed == expected,
-			fmt.tprintf("place %d: expected %d, got %d", place, expected, page.changed),
-		)
-		assert(
-			page.stillBytes * 10 <= page.scrolledBytes * 17 &&
-			page.stillError <= page.scrolledError * 1.1,
-			fmt.tprintf(
-				"place %d: %d bytes and %.1f while it scrolled, then %d and %.1f",
-				place,
-				page.scrolledBytes,
-				page.scrolledError,
-				page.stillBytes,
-				page.stillError,
-			),
-		)
+	// For each number of layers and place of the first still picture, how many get a change: the
+	// frames at even places, up to the next one of the base layer. One layer always refers to the
+	// picture before.
+	changes := [MAX_TEMPORAL_LAYERS][]int{{0}, {1, 0}, {1, 0, 2, 1}}
+	for places, index in changes {
+		layers := index + 1
+		for expected, place in places {
+			page := scrollAndStop(1280, 720, 30, 20000, 20 + place, 9, layers)
+			assert(
+				page.changed == expected,
+				fmt.tprintf(
+					"%d layers, place %d: expected %d, got %d",
+					layers,
+					place,
+					expected,
+					page.changed,
+				),
+			)
+			assert(
+				page.stillBytes * 10 <= page.scrolledBytes * 17 &&
+				page.stillError <= page.scrolledError * 1.1,
+				fmt.tprintf(
+					"%d layers, place %d: %d bytes and %.1f while it scrolled, then %d and %.1f",
+					layers,
+					place,
+					page.scrolledBytes,
+					page.scrolledError,
+					page.stillBytes,
+					page.stillError,
+				),
+			)
+		}
 	}
 }
 
@@ -210,11 +223,14 @@ testOnlyStaleBlocksAreChanged :: proc(t: ^testing.T) {
 				period := 1 << uint(layers - 1)
 				place := 0
 				// Whether the block in each corner is as the base layer's last frame shows it:
-				// the first corner changes in pictures 5 and 6, the last one in 11 and 18.
+				// the first corner changes in pictures 5, 6 and 20, the last one in 11 and 18.
 				stale: [2]bool
 				total := 0
 				for index in 0 ..< FRAMES {
-					corners := [2]bool{index == 5 || index == 6, index == 11 || index == 18}
+					corners := [2]bool {
+						index == 5 || index == 6 || index == 20,
+						index == 11 || index == 18,
+					}
 					if corners[0] {
 						luma[0] += 1
 					}
@@ -225,7 +241,8 @@ testOnlyStaleBlocksAreChanged :: proc(t: ^testing.T) {
 					if oneBlock {
 						corners = corners[0] || corners[1]
 					}
-					keyframe := index == 0 || index == 19
+					// The last one comes where stale blocks would be changed. It refers to nothing.
+					keyframe := index == 0 || index == 19 || index == 21
 					if keyframe {
 						place = 0
 					}
