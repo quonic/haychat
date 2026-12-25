@@ -412,23 +412,21 @@ viewPictureSettings :: proc(
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 	settingsWrapped(ctx, column, SETTINGS_PICTURES_NOTE, ctx.theme.fgMuted)
-	when picturehost.PLAYS {
-		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
-		if adminCheckbox(
-			ctx,
-			column,
-			ui.idOf("settings-pictures-play"),
-			SETTINGS_PICTURES_PLAY_LABEL,
-			State_picturesPlay(state),
-			true,
-		) {
-			clicked = .Play
-		}
-		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
-		settingsWrapped(ctx, column, SETTINGS_PICTURES_PLAY_NOTE, ctx.theme.fgMuted)
-		if state.pictures.motionReduced {
-			settingsWrapped(ctx, column, SETTINGS_PICTURES_PLAY_REDUCED, ctx.theme.fgMuted)
-		}
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	if adminCheckbox(
+		ctx,
+		column,
+		ui.idOf("settings-pictures-play"),
+		SETTINGS_PICTURES_PLAY_LABEL,
+		State_picturesPlay(state),
+		true,
+	) {
+		clicked = .Play
+	}
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	settingsWrapped(ctx, column, SETTINGS_PICTURES_PLAY_NOTE, ctx.theme.fgMuted)
+	if state.pictures.motionReduced {
+		settingsWrapped(ctx, column, SETTINGS_PICTURES_PLAY_REDUCED, ctx.theme.fgMuted)
 	}
 	#partial switch status := State_pictureStatusNow(state); status {
 	case .NotChecked, .Checking, .Ready:

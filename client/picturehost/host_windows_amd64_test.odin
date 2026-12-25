@@ -30,6 +30,7 @@ foreign kernel32 {
 		thread: windows.HANDLE,
 		created, exited, kernel, user: ^windows.FILETIME,
 	) -> windows.BOOL ---
+	GetPriorityClass :: proc(process: windows.HANDLE) -> u32 ---
 }
 
 @(private)
@@ -501,6 +502,73 @@ testTakingSharedMemoryEndsTheDecoder :: proc(t: ^testing.T) {
 		)
 	}
 	TestHost_expectOwnPictures(t, &test)
+}
+
+// A player that was taken over works on without being asked for anything. The host sees it, and the
+// client hears of that at once.
+@(test)
+testPlayersHaveLittleProcessorTime :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ATTEMPTS)
+	if !ok {
+		return
+	}
+	test: TestHost
+	TestHost_init(&test, path)
+	defer Host_destroy(&test.host)
+	id := Host_submit(
+		&test.host,
+		{
+			mode = .Play,
+			file = attemptFile(.WorksWithoutBeingAsked),
+			boxWidth = 9,
+			boxHeight = 9,
+		},
+	)
+	result := TestHost_result(t, &test)
+	delete(result.pixels)
+	testing.expectf(t, result.id == id && result.outcome == .Shown, "%v", result.outcome)
+	result = TestHost_result(t, &test)
+	testing.expectf(t, result.id == id && result.outcome == .Crashed, "%v", result.outcome)
+	used := result.usage.processor
+	limit := PLAY_PROCESSOR_SECONDS * time.Second
+	testing.expectf(t, used > limit && used < 2 * limit, "it was ended after %v", used)
+	TestHost_expectOwnPictures(t, &test)
+}
+
+// The limit is for each picture, otherwise a GIF would end after a while. And what plays goes after
+// everything else.
+@(test)
+testPlayersGoOnBehindOthers :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ORDINARY)
+	if !ok {
+		return
+	}
+	shown := startWith(t, path, ALL_RULES, #load("../../picture-decoder/testdata/png-rgba.png"))
+	class := GetPriorityClass(shown.process)
+	testing.expectf(t, class == windows.NORMAL_PRIORITY_CLASS, "to show a picture: %x", class)
+	Process_end(&shown, false)
+
+	process := startWith(t, path, ALL_RULES, makeSlowGIF(), .Play)
+	defer {
+		delete(process.pixels)
+		Process_end(&process, false)
+	}
+	class = GetPriorityClass(process.process)
+	testing.expectf(t, class == windows.BELOW_NORMAL_PRIORITY_CLASS, "to play one: %x", class)
+	pictures := 0
+	for process.processor <= 2 * PLAY_PROCESSOR_SECONDS * time.Second {
+		event, outcome := waitForEvent(&process)
+		testing.expectf(t, event == .Picture, "picture %d: %v, %v", pictures, event, outcome)
+		if event != .Picture {
+			return
+		}
+		pictures += 1
+		tooMuch := Process_takesTooMuch(&process, time.tick_now(), true)
+		testing.expectf(t, !tooMuch, "ended at picture %d", pictures)
+		delete(process.pixels)
+		process.pixels = nil
+		Process_next(&process, PATIENCE)
+	}
 }
 
 // The job's last handle goes with the client, however that one ends.

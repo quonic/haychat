@@ -82,7 +82,7 @@ PictureLoad :: struct {
 	decodedFor: PictureBox, // what surface was asked for; {} without one
 	// It arrived and cannot be shown. There is no point in asking again.
 	unreadable: bool,
-	// A GIF that can play here (picture_play.odin): what the user said, why it stands
+	// A GIF with more than one picture (picture_play.odin): what the user said, why it stands
 	// still, whether it may flash, whether it is one of those that play, and what plays it.
 	animated:   bool,
 	choice:     PictureChoice,

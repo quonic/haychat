@@ -359,7 +359,9 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 	}
 	// Each says what it took since the one before, which may be nothing: some wait in the pipe.
 	limit := PLAY_PROCESSOR_SECONDS * time.Second
-	testing.expectf(t, processor > 0 && processor < limit, "they took %v", processor)
+	// Windows counts in steps that are longer than these small pictures take.
+	least := time.Duration(ODIN_OS == .Windows ? 0 : 1)
+	testing.expectf(t, processor >= least && processor < limit, "they took %v", processor)
 	// It waits for as long as nobody asks, and ends when told to.
 	testing.expect(t, countProcesses(t, name) == 1, "expected one process for all pictures")
 	time.sleep(test.nextDeadline + 300 * time.Millisecond)
@@ -379,6 +381,18 @@ testPlaysGIFsInAProcess :: proc(t: ^testing.T) {
 	_ = Host_submit(&test.host, {mode = .Play, file = other, boxWidth = 64, boxHeight = 64})
 	result = TestHost_result(t, &test)
 	testing.expectf(t, result.outcome == .Failed, "playing a PNG: %v", result.outcome)
+}
+
+// Two pictures of one pixel in 4 megapixels, which are all scaled down again for each.
+@(private)
+makeSlowGIF :: proc() -> []u8 {
+	file := make([dynamic]u8, context.temp_allocator)
+	append(&file, "GIF89a\xd0\x07\xd0\x07\x80\x00\x00\x00\x00\x00\xff\xff\xff")
+	for _ in 0 ..< 2 {
+		append(&file, "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00")
+	}
+	append(&file, 0x3b)
+	return file[:]
 }
 
 @(private)

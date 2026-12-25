@@ -641,14 +641,7 @@ testPlayersAreLimitedFromTheStart :: proc(t: ^testing.T) {
 	if !ok {
 		return
 	}
-	// Two pictures of one pixel in 4 megapixels, which are all scaled down again for each.
-	file := make([dynamic]u8, context.temp_allocator)
-	append(&file, "GIF89a\xd0\x07\xd0\x07\x80\x00\x00\x00\x00\x00\xff\xff\xff")
-	for _ in 0 ..< 2 {
-		append(&file, "\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00")
-	}
-	append(&file, 0x3b)
-	process, started := startPlayer(t, path, file[:])
+	process, started := startPlayer(t, path, makeSlowGIF())
 	if !started {
 		return
 	}

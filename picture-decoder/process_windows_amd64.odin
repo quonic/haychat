@@ -43,7 +43,7 @@ exitProcess :: proc(code: int) -> ! {
 	windows.ExitProcess(u32(code))
 }
 
-// Nothing yet: GIFs do not play on Windows (picturehost.PLAYS).
+// The client has started it so (client/picturehost/lockdown_windows_amd64.odin).
 goAfterOthers :: proc() {}
 
 // Seldom seen: the program has no console, so this needs an output that somebody gave it.

@@ -360,7 +360,7 @@ State_pictureDecoded :: proc(
 			realHeight = result.realHeight,
 		}
 		load.decodedFor = box
-		load.animated = result.animated && picturehost.PLAYS
+		load.animated = result.animated
 		if load.animated && load.still == .None && State_pictureIsKnownToFlash(state, load.ref) {
 			load.still = .Flashes
 		}

@@ -14,7 +14,7 @@ import "core:strings"
 import "core:sys/windows"
 import "core:time"
 
-// How often the client looks at what a decoder takes of the memory that no rule limits.
+// How often the client looks at what a decoder takes that no rule limits (Process_takesTooMuch).
 @(private)
 WATCH_INTERVAL :: 100 * time.Millisecond
 // A decoder at work has 0.3 MB of it.
@@ -202,7 +202,7 @@ Process_end :: proc(process: ^Process, measure: bool) -> (usage: Usage, ending: 
 			usage.memoryBytes = int(counters.PeakWorkingSetSize)
 			usage.pageTableBytes = int(counters.QuotaPeakPagedPoolUsage)
 		}
-		usage.processor = processorTimeOf(process.process)
+		usage.processor, _ = processorTimeOf(process.process)
 	}
 	ProcessHandles_close(&process.handles)
 	process^ = {}
@@ -210,20 +210,19 @@ Process_end :: proc(process: ^Process, measure: bool) -> (usage: Usage, ending: 
 }
 
 @(private = "file")
-processorTimeOf :: proc(process: windows.HANDLE) -> time.Duration {
+processorTimeOf :: proc(process: windows.HANDLE) -> (used: time.Duration, answered: bool) {
 	created, exited, kernel, user: windows.FILETIME
-	if !windows.GetProcessTimes(process, &created, &exited, &kernel, &user) {
-		return 0
-	}
+	windows.GetProcessTimes(process, &created, &exited, &kernel, &user) or_return
 	// In units of 100 ns.
-	return time.Duration(transmute(i64)kernel + transmute(i64)user) * 100
+	return time.Duration(transmute(i64)kernel + transmute(i64)user) * 100, true
 }
 
-// What a Play job's decoder has used since the last call. There is no limit yet, so no GIF of
-// anybody's plays here (PLAYS).
+// What a Play job's decoder has used since the last call. From now on it may use
+// PLAY_PROCESSOR_SECONDS more, which Process_takesTooMuch holds it to: a job's own limit does not
+// count the time in the kernel.
 @(private)
 Process_limitProcessor :: proc(process: ^Process) -> (used: time.Duration, limited: bool) {
-	total := processorTimeOf(process.process)
+	total := processorTimeOf(process.process) or_return
 	used = total - process.processor
 	process.processor = total
 	return used, true
@@ -355,16 +354,25 @@ Process_waitingFor :: proc(process: ^Process, handles: []windows.HANDLE) -> (cou
 	return
 }
 
-// The job limits the decoder's own memory. Windows has no limit for the memory it could take as
-// shared memory, which counts for nobody and which one call can take from all other programs. But
-// it can be seen, so the client looks for it as long as the decoder runs: every WATCH_INTERVAL, and
-// at once when the decoder hands over a picture. In between it has what it took.
+// What no limit of Windows' own covers, the client looks for as long as the decoder runs: every
+// WATCH_INTERVAL, and at once when the decoder hands over a picture. In between it has what it
+// took.
+//
+// One is a player's processor time, see Process_limitProcessor. The other is memory. The job limits
+// the decoder's own, but not what it could take as shared memory, which counts for nobody and which
+// one call can take from all other programs.
 @(private)
 Process_takesTooMuch :: proc(process: ^Process, now: time.Tick, atOnce: bool) -> bool {
 	if !atOnce && time.tick_diff(process.lastLook, now) < WATCH_INTERVAL {
 		return false
 	}
 	process.lastLook = now
+	if process.mode == .Play {
+		total, answered := processorTimeOf(process.process)
+		if !answered || total - process.processor > PLAY_PROCESSOR_SECONDS * time.Second {
+			return true
+		}
+	}
 	bytes, answered := sharedMemoryOf(process.process)
 	return !answered || bytes > SHARED_BYTES_MAX
 }

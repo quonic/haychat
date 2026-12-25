@@ -118,10 +118,15 @@ startLockedDown :: proc(
 		}
 	}
 	created: windows.BOOL
-	FLAGS ::
+	flags := u32(
 		windows.EXTENDED_STARTUPINFO_PRESENT |
 		windows.CREATE_UNICODE_ENVIRONMENT |
-		windows.CREATE_SUSPENDED
+		windows.CREATE_SUSPENDED,
+	)
+	if mode == .Play {
+		// It may work for hours. Voice, video and the window go first.
+		flags |= windows.BELOW_NORMAL_PRIORITY_CLASS
+	}
 	if tokens.process != nil {
 		created = windows.CreateProcessAsUserW(
 			tokens.process,
@@ -130,7 +135,7 @@ startLockedDown :: proc(
 			nil,
 			nil,
 			true,
-			FLAGS,
+			flags,
 			rawptr(program.environment),
 			program.folder,
 			&startup.StartupInfo,
@@ -143,7 +148,7 @@ startLockedDown :: proc(
 			nil,
 			nil,
 			true,
-			FLAGS,
+			flags,
 			rawptr(program.environment),
 			program.folder,
 			&startup.StartupInfo,

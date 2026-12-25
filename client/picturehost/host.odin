@@ -29,13 +29,11 @@ DEADLINE :: 5 * time.Second
 // player goes after everything else on a busy computer. PLAY_PROCESSOR_SECONDS is what limits a
 // file that is made to take long.
 NEXT_DEADLINE :: 5 * time.Second
-// The processor time a player gets from one picture to the next, and up to a second more. Then the
-// kernel ends it, also one that works without being asked. The most a GIF's picture took is 0.13 s
+// The processor time a player gets from one picture to the next. Then it is ended, also when it
+// works without being asked: on Linux by the kernel, up to a second later, and on Windows by the
+// host (WATCH_INTERVAL). The most a GIF's picture took is 0.13 s
 // (docs/plan/2026-12-24-image-previews.md, section 7).
 PLAY_PROCESSOR_SECONDS :: 1
-// Whether the client may play what somebody sent. On Windows nothing holds a player to its processor
-// time yet, or lets it go after everything else, so GIFs show their first picture there.
-PLAYS :: ODIN_OS == .Linux
 
 // How many decoders run at once. With picture.MODE_MEMORY_BYTES that is 0.9 GB at most.
 SHOW_SLOTS :: 2
