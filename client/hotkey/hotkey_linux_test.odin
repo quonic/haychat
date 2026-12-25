@@ -3,20 +3,24 @@ package hotkey
 
 // The Linux backends against real servers: the X11 poller on an Xvfb display, with XTest
 // pressing the key, and the portal client against a mock GlobalShortcuts portal served on a
-// private dbus-daemon. Without Xvfb, libXtst or dbus-daemon the tests are skipped with a
+// private dbus-daemon, which some tests freeze, and against buses that never answer
+// (client/dbusload/silentbus). Without Xvfb, libXtst or dbus-daemon the tests are skipped with a
 // warning, unless HAYCHAT_REQUIRE_HOTKEY_TESTS=1 (check.sh sets it) makes that a failure.
 
 import "core:c"
 import "core:dynlib"
 import "core:fmt"
 import "core:log"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:sys/linux"
 import "core:testing"
 import "core:thread"
 import "core:time"
 import SDL "vendor:sdl3"
+import "../dbusload/silentbus"
 
 HOTKEY_TEST_REQUIRE_ENV :: "HAYCHAT_REQUIRE_HOTKEY_TESTS"
 HOTKEY_TEST_WAIT :: 3 * time.Second
@@ -94,6 +98,16 @@ stopProcess :: proc(process: os.Process) {
 	_, _ = os.process_wait(process)
 }
 
+// Asked to end, Xvfb takes its lock file and socket in /tmp with it. Killed, it leaves them, and
+// no later test run uses that display number again.
+@(private = "file")
+stopXvfb :: proc(xvfb: os.Process) {
+	_ = os.process_terminate(xvfb)
+	if _, err := os.process_wait(xvfb, 5 * time.Second); err != nil {
+		stopProcess(xvfb)
+	}
+}
+
 // ── X11 ───────────────────────────────────────────────────────────
 
 @(private = "file")
@@ -146,7 +160,7 @@ testX11PollerFollowsTheConfiguredKeyOnXvfb :: proc(t: ^testing.T) {
 	displayName := fmt.tprintf(":%d", displayNumber)
 	xvfb, started := startProcess({"/usr/bin/Xvfb", displayName, "-nolisten", "tcp", "-noreset"})
 	assert(started, "Xvfb did not start")
-	defer stopProcess(xvfb)
+	defer stopXvfb(xvfb)
 
 	displayC := strings.clone_to_cstring(displayName, context.temp_allocator)
 	display: rawptr
@@ -243,8 +257,13 @@ MockPortal :: struct {
 	// Behaviour, set before the monitor arms.
 	version:          u32, // 0: the GlobalShortcuts interface is missing
 	bindResponse:     u32, // 0 success, 1 cancelled
+	responseFirst:    bool, // a request's Response before the answer that names the request
+	noResponse:       bool, // a request's answer, but no Response: the user still thinks
+	silentRegistry:   bool, // no answer to Register
 	// Commands from the test (atomic).
 	emit:             MockEmit,
+	hold:             bool, // answer nothing until it is false again
+	holdSession:      bool, // the same for CreateSession alone
 	// What the client did (mutex).
 	mutex:            sync.Mutex,
 	registeredAppID:  [128]u8,
@@ -289,8 +308,13 @@ mockRespond :: proc(
 	reply := dbus.message_new_method_return(call)
 	writer := dbusWriter(dbus, reply)
 	DBusWriter_string(&writer, path, .ObjectPath)
-	_ = dbus.connection_send(mock.connection, reply, nil)
-	dbus.message_unref(reply)
+	defer dbus.message_unref(reply)
+	if !mock.responseFirst {
+		_ = dbus.connection_send(mock.connection, reply, nil)
+	}
+	if mock.noResponse {
+		return
+	}
 
 	pathBuffer: [256]u8
 	signal := dbus.message_new_signal(
@@ -308,6 +332,9 @@ mockRespond :: proc(
 	DBusWriter_close(&writer)
 	_ = dbus.connection_send(mock.connection, signal, nil)
 	dbus.message_unref(signal)
+	if mock.responseFirst {
+		_ = dbus.connection_send(mock.connection, reply, nil)
+	}
 }
 
 @(private = "file")
@@ -362,7 +389,9 @@ mockHandleCall :: proc(mock: ^MockPortal, call: ^DBusMessage) {
 			_ = cstringIn(mock.registeredAppID[:], appID)
 			sync.mutex_unlock(&mock.mutex)
 		}
-		mockReplyEmpty(mock, call)
+		if !mock.silentRegistry {
+			mockReplyEmpty(mock, call)
+		}
 	case iface == DBUS_PROPERTIES && member == "Get":
 		if mock.version == 0 {
 			reply := dbus.message_new_error(
@@ -383,6 +412,9 @@ mockHandleCall :: proc(mock: ^MockPortal, call: ^DBusMessage) {
 		dbus.message_unref(reply)
 	case iface == PORTAL_SHORTCUTS && member == "CreateSession":
 		mockRecord(mock, &mock.createCalls)
+		for sync.atomic_load(&mock.holdSession) && !sync.atomic_load(&mock.stopping) {
+			time.sleep(2 * time.Millisecond)
+		}
 		mock.requestCounter += 1
 		path := fmt.tprintf("/org/freedesktop/portal/desktop/request/1_1/r%d", mock.requestCounter)
 		mockRespond(mock, call, path, 0, mockWriteSession)
@@ -465,6 +497,10 @@ mockServe :: proc(data: rawptr) {
 	mock := (^MockPortal)(data)
 	dbus := &mock.dbus
 	for !sync.atomic_load(&mock.stopping) {
+		if sync.atomic_load(&mock.hold) {
+			time.sleep(2 * time.Millisecond)
+			continue
+		}
 		if !dbus.connection_read_write(mock.connection, 10) {
 			return
 		}
@@ -523,6 +559,7 @@ mockBusStart :: proc(t: ^testing.T, bus: ^MockBus, version, bindResponse: u32) -
 		{"/usr/bin/dbus-daemon", "--session", "--nofork", fmt.tprintf("--address=%s", bus.address)},
 	)
 	assert(started, "dbus-daemon did not start")
+	silentbus.cleanUpAfter(t, bus.socket, bus.daemon.pid)
 
 	dbus := &bus.mock.dbus
 	addressC := strings.clone_to_cstring(bus.address, context.temp_allocator)
@@ -711,4 +748,374 @@ testPortalReportsAMissingGlobalShortcutsInterface :: proc(t: ^testing.T) {
 		fmt.tprintf("want a missing-portal reason, got %q", StatusReport_message(&snapshot)),
 	)
 	assert(mockCount(&bus.mock, &bus.mock.createCalls) == 0, "no session without the interface")
+}
+
+// ── A bus that does not answer (#368) ─────────────────────────────
+
+@(private = "file")
+monitorSaysNoAnswer :: proc(data: rawptr) -> bool {
+	snapshot := report((^Monitor)(data))
+	return(
+		snapshot.status == .Unavailable &&
+		strings.contains(StatusReport_message(&snapshot), "not answered yet") \
+	)
+}
+
+// Destroys the monitor, which joins its thread, and says how that went.
+@(private = "file")
+destroyInTime :: proc(monitor: ^Monitor, what: string) {
+	started := time.tick_now()
+	destroy(monitor)
+	took := time.tick_since(started)
+	log.debugf("%s: destroyed in %v", what, took)
+	assert(took < HOTKEY_TEST_WAIT, fmt.tprintf("%s: destroy took %v", what, took))
+}
+
+// Freezes the bus, or lets it go on.
+@(private = "file")
+mockBusFreeze :: proc(bus: ^MockBus, frozen: bool) {
+	err := linux.kill(linux.Pid(bus.daemon.pid), frozen ? .SIGSTOP : .SIGCONT)
+	assert(err == .NONE, "the private dbus-daemon takes no signal")
+}
+
+// Ends the bus, frozen or not. Everybody's connection closes.
+@(private = "file")
+mockBusEnd :: proc(bus: ^MockBus) {
+	stopProcess(bus.daemon)
+	bus.daemon = {}
+}
+
+@(test)
+testPortalStopsWhateverASilentBusDoes :: proc(t: ^testing.T) {
+	symbols: DBusSymbols
+	message: [REPORT_TEXT_BYTES]u8
+	_, loaded := dbusLoad(&symbols, message[:])
+	dbusUnload(&symbols)
+	if !hotkeyTestPrerequisite(t, loaded, "libdbus-1") {
+		return
+	}
+	for kind in silentbus.Kind {
+		// A thread that connect() holds is left behind and frees what it has when the bus goes.
+		tracker: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&tracker, context.allocator)
+		defer mem.tracking_allocator_destroy(&tracker)
+		bus: silentbus.Bus
+		silentbus.start(t, &bus, kind)
+		{
+			context.allocator = mem.tracking_allocator(&tracker)
+			monitor := create(
+				.Portal,
+				nil,
+				nil,
+				{busAddress = bus.address, patience = 100 * time.Millisecond},
+			)
+			setKey(monitor, SDL.K_F13)
+			setArmed(monitor, true)
+			told := waitUntil(monitorSaysNoAnswer, monitor)
+			destroyInTime(monitor, fmt.tprint(kind))
+			assert(told, fmt.tprintf("%v: the status says that nothing answers", kind))
+		}
+		silentbus.stop(&bus)
+		freed := waitUntil(proc(data: rawptr) -> bool {
+				tracker := (^mem.Tracking_Allocator)(data)
+				sync.mutex_lock(&tracker.mutex)
+				defer sync.mutex_unlock(&tracker.mutex)
+				return len(tracker.allocation_map) == 0
+			}, &tracker)
+		assert(freed, fmt.tprintf("%v: everything is freed in the end", kind))
+	}
+}
+
+@(test)
+testPortalStopsWhileTheBusOrThePortalStands :: proc(t: ^testing.T) {
+	Case :: enum {
+		BusBeforeHello,
+		PortalInACall,
+		BusInACall,
+		BusWhileActive,
+	}
+	for standing in Case {
+		bus: MockBus
+		if !mockBusStart(t, &bus, 2, 0) {
+			return
+		}
+		defer mockBusStop(&bus)
+		defer mockBusFreeze(&bus, false)
+		monitor := create(
+			.Portal,
+			nil,
+			nil,
+			{busAddress = bus.address, patience = 100 * time.Millisecond},
+		)
+		setKey(monitor, SDL.K_F13)
+		reached := false
+		switch standing {
+		case .BusBeforeHello:
+			mockBusFreeze(&bus, true)
+			setArmed(monitor, true)
+			reached = waitUntil(monitorSaysNoAnswer, monitor)
+		case .PortalInACall, .BusInACall:
+			sync.atomic_store(&bus.mock.hold, true)
+			setArmed(monitor, true)
+			reached = waitUntil(monitorSaysNoAnswer, monitor)
+			if standing == .BusInACall {
+				mockBusFreeze(&bus, true)
+			}
+		case .BusWhileActive:
+			setArmed(monitor, true)
+			reached = waitUntil(monitorIsActive, monitor)
+			mockBusFreeze(&bus, true)
+		}
+		destroyInTime(monitor, fmt.tprint(standing))
+		assert(reached, fmt.tprintf("%v: the monitor gets there", standing))
+	}
+}
+
+// The bus goes, as when the session ends or its daemon crashes.
+@(test)
+testPortalSaysThatTheBusHasGone :: proc(t: ^testing.T) {
+	Case :: enum {
+		WhileActive,
+		InACall,
+		FrozenInACall,
+	}
+	for going in Case {
+		bus: MockBus
+		if !mockBusStart(t, &bus, 2, 0) {
+			return
+		}
+		defer mockBusStop(&bus)
+		inACall := going != .WhileActive
+		sync.atomic_store(&bus.mock.hold, inACall)
+		monitor := create(
+			.Portal,
+			nil,
+			nil,
+			{busAddress = bus.address, patience = 100 * time.Millisecond},
+		)
+		setKey(monitor, SDL.K_F13)
+		setArmed(monitor, true)
+		reached := waitUntil(inACall ? monitorSaysNoAnswer : monitorIsActive, monitor)
+		if going == .FrozenInACall {
+			mockBusFreeze(&bus, true)
+		}
+		mockBusEnd(&bus)
+		told := waitUntil(proc(data: rawptr) -> bool {
+				snapshot := report((^Monitor)(data))
+				return(
+					snapshot.status == .Unavailable &&
+					strings.contains(StatusReport_message(&snapshot), "connection closed") \
+				)
+			}, monitor)
+		snapshot := report(monitor)
+		destroyInTime(monitor, fmt.tprint(going))
+		assert(reached, fmt.tprintf("%v: the monitor gets there", going))
+		assert(
+			told,
+			fmt.tprintf(
+				"%v: want the closed connection, got %v (%s)",
+				going,
+				snapshot.status,
+				StatusReport_message(&snapshot),
+			),
+		)
+	}
+}
+
+// Nothing depends on that answer, so it must not use up the patience for those that count.
+@(test)
+testPortalDoesNotWaitLongForTheRegistry :: proc(t: ^testing.T) {
+	bus: MockBus
+	if !mockBusStart(t, &bus, 2, 0) {
+		return
+	}
+	defer mockBusStop(&bus)
+	bus.mock.silentRegistry = true
+	monitor := create(.Portal, nil, nil, {busAddress = bus.address})
+	defer destroy(monitor)
+	setKey(monitor, SDL.K_F13)
+	setArmed(monitor, true)
+	assert(waitUntil(monitorIsActive, monitor), "the shortcut works without it")
+}
+
+@(test)
+testPortalWorksWhenTheAnswerIsLate :: proc(t: ^testing.T) {
+	for portalIsLate in ([2]bool{false, true}) {
+		what := portalIsLate ? "the portal" : "the bus"
+		bus: MockBus
+		if !mockBusStart(t, &bus, 2, 0) {
+			return
+		}
+		defer mockBusStop(&bus)
+		if portalIsLate {
+			sync.atomic_store(&bus.mock.hold, true)
+		} else {
+			mockBusFreeze(&bus, true)
+		}
+		monitor := create(
+			.Portal,
+			nil,
+			nil,
+			{busAddress = bus.address, patience = 100 * time.Millisecond},
+		)
+		setKey(monitor, SDL.K_F13)
+		setArmed(monitor, true)
+		told := waitUntil(monitorSaysNoAnswer, monitor)
+		// Later than the moment at which the status says so.
+		time.sleep(300 * time.Millisecond)
+		if portalIsLate {
+			sync.atomic_store(&bus.mock.hold, false)
+		} else {
+			mockBusFreeze(&bus, false)
+		}
+		assert(told, fmt.tprintf("%s: the status says that nothing answers", what))
+		assert(waitUntil(monitorIsActive, monitor), fmt.tprintf("%s: works after all", what))
+		mockEmitAndWait(&bus.mock, .Activate)
+		assert(waitUntil(monitorIsHeld, monitor), fmt.tprintf("%s: Activated holds", what))
+		mockEmitAndWait(&bus.mock, .Deactivate)
+		assert(waitUntil(monitorIsReleased, monitor), fmt.tprintf("%s: and releases", what))
+		assert(mockCount(&bus.mock, &bus.mock.bindCalls) == 1, "one dialog of the desktop")
+		destroyInTime(monitor, what)
+		assert(waitUntil(mockCloseCalled, &bus.mock), "destroy closes the portal session")
+	}
+}
+
+@(test)
+testPortalTakesAResponseBeforeItsAnswer :: proc(t: ^testing.T) {
+	bus: MockBus
+	if !mockBusStart(t, &bus, 2, 0) {
+		return
+	}
+	defer mockBusStop(&bus)
+	bus.mock.responseFirst = true
+	monitor := create(.Portal, nil, nil, {busAddress = bus.address})
+	defer destroy(monitor)
+	setKey(monitor, SDL.K_F13)
+	setArmed(monitor, true)
+	assert(
+		waitUntil(monitorIsActive, monitor),
+		"a Response that comes while the call waits for its answer is kept",
+	)
+}
+
+@(test)
+testPortalSaysWhatItWaitsForAfterALateAnswer :: proc(t: ^testing.T) {
+	bus: MockBus
+	if !mockBusStart(t, &bus, 2, 0) {
+		return
+	}
+	defer mockBusStop(&bus)
+	bus.mock.noResponse = true
+	sync.atomic_store(&bus.mock.holdSession, true)
+	monitor := create(
+		.Portal,
+		nil,
+		nil,
+		{busAddress = bus.address, patience = 100 * time.Millisecond},
+	)
+	defer destroy(monitor)
+	setKey(monitor, SDL.K_F13)
+	setArmed(monitor, true)
+	assert(waitUntil(monitorSaysNoAnswer, monitor), "the status says that nothing answers")
+	sync.atomic_store(&bus.mock.holdSession, false)
+	isBack := waitUntil(proc(data: rawptr) -> bool {
+			snapshot := report((^Monitor)(data))
+			text := StatusReport_message(&snapshot)
+			return snapshot.status == .Starting && text == "starting a shortcut session"
+		}, monitor)
+	assert(isBack, "the desktop has answered, and now the user has the time they want")
+}
+
+// A call may find the answers to others in front of its own: to a message that nobody waited for,
+// or to a call that was given up.
+@(test)
+testBusClientTakesOnlyTheAnswerToItsCall :: proc(t: ^testing.T) {
+	bus: MockBus
+	if !mockBusStart(t, &bus, 2, 0) {
+		return
+	}
+	defer mockBusStop(&bus)
+	client: DBusClient
+	defer DBusClient_close(&client)
+	message: [REPORT_TEXT_BYTES]u8
+	length, opened := DBusClient_open(&client, bus.address, HOTKEY_TEST_WAIT, message[:])
+	assert(opened, string(message[:length]))
+	dbus := &client.symbols
+	busCall :: proc(dbus: ^DBusSymbols, method: cstring) -> ^DBusMessage {
+		return dbus.message_new_method_call(
+			"org.freedesktop.DBus",
+			"/org/freedesktop/DBus",
+			"org.freedesktop.DBus",
+			method,
+		)
+	}
+	first := busCall(dbus, "GetId")
+	defer dbus.message_unref(first)
+	assert(DBusClient_send(&client, first), "a message is taken")
+	second := busCall(dbus, "ListNames")
+	defer dbus.message_unref(second)
+	answer := DBusClient_call(&client, second, HOTKEY_TEST_WAIT, message[:])
+	assert(answer != nil, "the call is answered")
+	defer dbus.message_unref(answer)
+	args: DBusMessageIter
+	assert(bool(dbus.message_iter_init(answer, &args)), "the answer has something in it")
+	kind := dbus.message_iter_get_arg_type(&args)
+	assert(kind == .Array, fmt.tprintf("a list of names, not the bus's ID: %v", kind))
+	other := DBusClient_queued(&client)
+	assert(other != nil, "the other answer is kept")
+	dbus.message_unref(other)
+}
+
+// What arrives while a call waits comes out in the order in which it was sent: a key that goes
+// down and up again must not stay down.
+@(test)
+testBusClientKeepsTheOrder :: proc(t: ^testing.T) {
+	bus: MockBus
+	if !mockBusStart(t, &bus, 2, 0) {
+		return
+	}
+	defer mockBusStop(&bus)
+	client: DBusClient
+	defer DBusClient_close(&client)
+	message: [REPORT_TEXT_BYTES]u8
+	length, opened := DBusClient_open(&client, bus.address, HOTKEY_TEST_WAIT, message[:])
+	assert(opened, string(message[:length]))
+	dbus := &client.symbols
+	INTERFACE :: "chat.haychat.Test"
+	rule := "type='signal',interface='" + INTERFACE + "'"
+	watched := DBusClient_addMatch(&client, rule, HOTKEY_TEST_WAIT, message[:])
+	assert(watched, "the bus takes the rule")
+	members := [?]cstring{"First", "Second", "Third", "Fourth"}
+	for member in members {
+		signal := dbus.message_new_signal("/chat/haychat/test", INTERFACE, member)
+		assert(DBusClient_send(&client, signal), "a signal is taken")
+		dbus.message_unref(signal)
+	}
+	// The bus sends the client its own signals back, and then the answer.
+	call := dbus.message_new_method_call(
+		"org.freedesktop.DBus",
+		"/org/freedesktop/DBus",
+		"org.freedesktop.DBus",
+		"GetId",
+	)
+	defer dbus.message_unref(call)
+	answer := DBusClient_call(&client, call, HOTKEY_TEST_WAIT, message[:])
+	assert(answer != nil, "the call is answered")
+	dbus.message_unref(answer)
+	next := 0
+	for {
+		kept := DBusClient_queued(&client)
+		if kept == nil {
+			break
+		}
+		defer dbus.message_unref(kept)
+		if dbus.message_get_interface(kept) != INTERFACE {
+			continue // the bus's own NameAcquired
+		}
+		got := string(dbus.message_get_member(kept))
+		assert(next < len(members), "every signal comes once")
+		assert(got == string(members[next]), fmt.tprintf("want %s, got %s", members[next], got))
+		next += 1
+	}
+	assert(next == len(members), fmt.tprintf("all signals are kept, not only %d", next))
 }

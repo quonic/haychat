@@ -495,6 +495,7 @@ testAGIFThatFlashesInTheLargerView :: proc(t: ^testing.T) {
 	largeTestOpen(&test.show, 1)
 	for side in ([]f32{140, 150}) {
 		state.pictures.large.drawn = side
+		test.now = time.tick_add(test.now, time.Second)
 		playTestView(&test, {1})
 		_, plays = playTestFlash(&test, {1}, 50 * time.Millisecond, playTestBlackAndWhite)
 		testing.expectf(t, plays == (side < 150), "%v points: %v", side, plays)
@@ -503,39 +504,97 @@ testAGIFThatFlashesInTheLargerView :: proc(t: ^testing.T) {
 	testing.expect(t, ok && view.motion == .Flashes)
 }
 
-// What flashed in the chat a moment ago still counts, although the larger view's own picture comes
-// from another player.
+// The flashes are counted from the beginning at another size on screen, and for another player. So
+// the GIF stands still first, until what it showed before is a second old.
 @(test)
-testFlashesGoOnInTheLargerView :: proc(t: ^testing.T) {
+testAGIFRestsWhenItsSizeChanges :: proc(t: ^testing.T) {
 	test: PlayTest
 	PlayTest_init(&test, {1}, 640, 480)
 	defer ShowTest_destroy(&test.show)
 	state := &test.state
-	playTestView(&test, {1})
-	stopsAt := -1
-	for step in 0 ..< 30 {
-		if step == 5 {
-			// After two flashes.
-			largeTestOpen(&test.show, 1)
-			state.pictures.large.drawn = {640, 480}
-			picturesTestPoll(state)
-			showTestAnswer(&test.show, real = {640, 480}, animated = true)
-			picturesTestPoll(state)
-			playTestView(&test, {1})
-			player := playTestLoad(&test, 1).player
-			assert(player != nil && player.large, "expected it to play in the larger view")
+	large := &state.pictures.large
+	// The next picture, 100 ms after the last one.
+	next :: proc(t: ^testing.T, test: ^PlayTest, rests := false, loc := #caller_location) {
+		playTestSend(test, 1)
+		test.now = time.tick_add(test.now, 100 * time.Millisecond)
+		testing.expect(t, playTestDraw(test) != rests, loc = loc)
+		if !rests {
+			return
 		}
-		playTestSend(&test, 1, playTestBlackAndWhite(step), 40 * time.Millisecond)
-		_ = playTestDraw(&test)
-		if playTestLoad(&test, 1).player == nil {
-			stopsAt = step
-			break
-		}
-		test.now = time.tick_add(test.now, 40 * time.Millisecond)
+		testing.expect_value(t, playTestWait(test), 900 * time.Millisecond, loc = loc)
+		test.now = time.tick_add(test.now, 899 * time.Millisecond)
+		testing.expect(t, !playTestDraw(test), "expected it to stand still", loc = loc)
+		test.now = time.tick_add(test.now, time.Millisecond)
+		testing.expect(t, playTestDraw(test), "expected it to go on", loc = loc)
 	}
-	// Picture 5 is the first one there, 7 ends the third flash.
-	testing.expect_value(t, stopsAt, 9)
-	testing.expect(t, playTestLoad(&test, 1).still == .Flashes)
+	playTestView(&test, {1})
+	next(t, &test)
+	next(t, &test)
+
+	// The larger view has not drawn it yet. There is nothing to count by.
+	largeTestOpen(&test.show, 1)
+	playTestSend(&test, 1)
+	test.now = time.tick_add(test.now, 2 * time.Second)
+	testing.expect(t, !playTestDraw(&test))
+	testing.expect_value(t, playTestWait(&test), PICTURE_PLAY_BEAT)
+	test.now = time.tick_add(test.now, PICTURE_PLAY_BEAT)
+	large.drawn = {640, 480}
+	testing.expect(t, playTestDraw(&test), "expected no more than a second")
+	next(t, &test)
+	picturesTestPoll(state)
+	showTestAnswer(&test.show, real = {640, 480}, animated = true)
+	picturesTestPoll(state)
+	playTestView(&test, {1})
+	testing.expect(t, playTestLoad(&test, 1).player.large)
+	next(t, &test, rests = true)
+	next(t, &test)
+	large.drawn = {600, 450} // the window got smaller
+	next(t, &test, rests = true)
+	next(t, &test)
+	large.top = 20
+	next(t, &test)
+
+	State_closeLargePicture(state)
+	playTestView(&test, {1})
+	next(t, &test, rests = true)
+	next(t, &test)
+
+	// One that the user lets flash is not counted.
+	playTestLoad(&test, 1).mayFlash = true
+	largeTestOpen(&test.show, 1)
+	large.drawn = {640, 480}
+	next(t, &test)
+}
+
+// After a change of its size it is followed as finely as that size needs: squares of 5 points that
+// were a point large before.
+@(test)
+testFlashesAreCountedAnewAtAnotherSize :: proc(t: ^testing.T) {
+	test: PlayTest
+	PlayTest_init(&test, {1}, 640, 480)
+	defer ShowTest_destroy(&test.show)
+	large := &test.state.pictures.large
+	largeTestOpen(&test.show, 1)
+	picturesTestPoll(&test.state)
+	showTestAnswer(&test.show, real = {640, 480}, animated = true)
+	picturesTestPoll(&test.state)
+	playTestView(&test, {1})
+	for size in ([][2]f32{{128, 96}, {640, 480}}) {
+		large.drawn = size
+		test.now = time.tick_add(test.now, time.Second)
+		stops := false
+		for step in 0 ..< 20 {
+			level := playTestBlackAndWhite(step)
+			playTestSend(&test, 1, level, 50 * time.Millisecond, squares = 5)
+			_ = playTestDraw(&test)
+			test.now = time.tick_add(test.now, 50 * time.Millisecond)
+			if playTestLoad(&test, 1).player == nil {
+				stops = true
+				break
+			}
+		}
+		testing.expectf(t, stops == (size.x > 128), "%v: %v", size, stops)
+	}
 }
 
 // ── What it draws and takes ──────────────────────────────────────

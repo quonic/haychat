@@ -159,6 +159,7 @@ MainRouterState_handleClientReportMessage :: proc(
 		reason                  = req.reason,
 		content                 = req.content,
 		signature               = req.signature,
+		signer                  = req.signer,
 		sealed                  = req.sealed,
 		serverIdentityPublicKey = state.serverIdentityPublicKey,
 	}
@@ -393,6 +394,19 @@ MainRouterState_handleMessageReportResult :: proc(
 				pending.reportID,
 				request.targetUserID,
 			)
+			// #316: what stayed for this report alone goes now, and the downloads through it end.
+			released := make([]common.AttachmentBlobID, len(result.releasedBlobs))
+			defer delete(released)
+			for blob, index in result.releasedBlobs {
+				MainRouterState_attachmentCancelDownloads(
+					pm,
+					state,
+					blob.blobId,
+					blob.removalKind,
+				)
+				released[index] = blob.blobId
+			}
+			MainRouterState_attachmentDeleteRemovedFiles(pm, state, released)
 			MainRouterState_announceMessageReport(
 				pm,
 				state,

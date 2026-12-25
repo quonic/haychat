@@ -23,6 +23,16 @@ package client
 // until the next frame of layer 1 or below; layer 2 frames are discardable. A frame whose layer
 // is not the one its number says means a keyframe was missed: the stream waits for the next one.
 //
+// What the relay does not forward is not loss either (#376). While the stream is Off or Paused its
+// numbers go on for the other viewers, and once it is wanted again the relay starts this viewer at
+// a keyframe. So both halves start over there (VideoReceiveStream_startOver): what follows that
+// keyframe counts as ever, a keyframe that did not get through as one lost frame, and nothing from
+// before it: neither frames never sent nor what was still open when the relay stopped, at most one
+// repair window (VIDEO_REPAIR_DEADLINE_MS). What still arrives of a stream that is Off or Paused
+// was on its way, perhaps half a frame, and is not looked at. A pause shorter than a round trip
+// can have such a frame arrive after its end: it then looks like the first one that the relay sent,
+// and counts as a keyframe that did not get through.
+//
 // Keyframe requests (design 3): when a stream needs a keyframe because repair failed (or the
 // frame could not be used), at once and then every VIDEO_KEYFRAME_RETRY_MS while it still needs
 // one and none is arriving, at most VIDEO_KEYFRAME_REQUESTS_PER_SECOND a
@@ -30,6 +40,22 @@ package client
 // the size limit (a keyframe would be as large), while the sender's voice key is missing (the
 // voice e2ee code asks for that key; the request follows once it arrived), or without the video
 // library (nothing would decode it).
+//
+// The first keyframe (#358): the relay forwards nothing to a viewer that starts to receive a
+// stream before a keyframe, which the server asks the sender for. When that one does not get
+// through, the viewer gets nothing at all, however much the sender sends. So a viewer that no
+// keyframe reached asks too, VIDEO_FIRST_KEYFRAME_WAIT_MS after the server began to forward the
+// stream (VideoReceiveStreamConfig.forwardedSinceMS), and again after waits that double up to
+// VIDEO_FIRST_KEYFRAME_WAIT_MAX_MS: it cannot know why nothing comes, and a sender whose
+// keyframes are the trouble is not helped by more of them. A stream that the server does not
+// forward (Off, Paused) is never asked for anything.
+//
+// Those waits are each viewer's own: viewers that begin together also ask together. What bounds
+// that for the sender is the server, which passes on one request per stream every 500 ms. And a
+// fragment does not say when the relay sent it: a keyframe from before a pause, or of the stream's
+// last run, that arrives after the stream is forwarded again counts as the first. If the one the
+// relay then waits for is lost too, this viewer does not ask; that takes a datagram that was on its
+// way for longer than the pause.
 //
 // Threads: the worker pushes under the ring's mutex (lock order: worker mutex, then the ring's);
 // the UI thread changes the stream list and the sinks under controlMutex and reads the published
@@ -49,6 +75,11 @@ VIDEO_INBOUND_CAPACITY :: 2048
 // Two kinds for every speaker the voice engine can hear.
 VIDEO_RECEIVE_STREAMS_MAX :: 2 * VOICE_MAX_SPEAKERS
 VIDEO_KEYFRAME_RETRY_MS :: 1000
+// How long a viewer waits for a stream's first keyframe before it asks for one (longer than the
+// server's own request, the encoder and a busy link take), and the longest wait between two such
+// requests, a little less than between a camera's own keyframes.
+VIDEO_FIRST_KEYFRAME_WAIT_MS :: 2000
+VIDEO_FIRST_KEYFRAME_WAIT_MAX_MS :: 8000
 VIDEO_RECEIVER_REPORT_INTERVAL_MS :: 1000
 // The most temporal layers the tracker follows (L1T3).
 VIDEO_TRACKED_LAYERS :: common.VIDEO_TEMPORAL_LAYERS_MAX
@@ -341,6 +372,8 @@ VideoFrameTracker :: struct {
 	hasReal:      [VIDEO_TRACKED_LAYERS]bool,
 	lastReal:     [VIDEO_TRACKED_LAYERS]u32,
 	needKeyframe: bool,
+	// The relay started this viewer over: the next frame it sent is a keyframe.
+	resuming:     bool,
 	// -1: nothing broken; else frames above this layer are skipped until one at or below it.
 	brokenLayer:  int,
 	// Frames counted lost since the last VideoFrameTracker_takeLost.
@@ -356,6 +389,16 @@ VideoFrameTracker_init :: proc(tracker: ^VideoFrameTracker, layers: int) {
 	tracker.layers = clamp(layers, 1, VIDEO_TRACKED_LAYERS)
 	tracker.needKeyframe = true
 	tracker.brokenLayer = -1
+}
+
+// The relay stopped forwarding the stream, or starts again, which it does at a keyframe (#376):
+// forgets which frames to expect. What was counted until now stays; what was still open is not
+// counted any more.
+VideoFrameTracker_startOver :: proc(tracker: ^VideoFrameTracker) {
+	before := tracker^
+	VideoFrameTracker_init(tracker, before.layers)
+	tracker.complete, tracker.lost, tracker.unseen = before.complete, before.lost, before.unseen
+	tracker.resuming = true
 }
 
 @(private = "file")
@@ -401,6 +444,14 @@ VideoFrameTracker_resolve :: proc(
 		layer = VIDEO_TRACKED_LAYERS - 1
 	}
 	isKeyframe := frame.flags & common.VIDEO_FRAGMENT_FLAG_KEYFRAME != 0
+	if tracker.resuming {
+		tracker.resuming = false
+		if !isKeyframe {
+			// Nothing came of the keyframe the relay started with.
+			tracker.lost += 1
+			tracker.unseen += 1
+		}
+	}
 	if isKeyframe {
 		if tracker.patternKnown && tracker.hasChecked[0] && n > tracker.checked[0] {
 			// Base frames of the old pattern that never came; the keyframe repairs them.
@@ -512,6 +563,9 @@ VideoReceiveStreamConfig :: struct {
 	streamSessionID: common.VideoStreamSessionID,
 	codec:           common.VideoCodec,
 	temporalLayers:  int,
+	// Since when the server forwards the stream to this session (videoMonotonicMS), taken before
+	// it was asked to; 0 while it does not (Off, Paused).
+	forwardedSinceMS: i64,
 }
 
 VideoSinkConfig :: struct {
@@ -601,6 +655,11 @@ VideoReceiveStream :: struct {
 	requestNeeded:   bool,
 	requestedAtMS:   i64,
 	tooLargeHold:    bool,
+	// The first keyframe since config.forwardedSinceMS: when a fragment of any keyframe last
+	// arrived, when to ask for one if none has, and how long to wait after that request.
+	lastKeyframeMS:   i64,
+	firstRequestMS:   i64,
+	firstRetryWaitMS: i64,
 	// The key table version when the voice key was found missing.
 	noKeyVersion:    u64,
 	// The report window.
@@ -664,6 +723,25 @@ VideoReceiver_setStreams :: proc(receiver: ^VideoReceiver, streams: []VideoRecei
 	receiver.streamCount = min(len(streams), VIDEO_RECEIVE_STREAMS_MAX)
 	copy(receiver.streamConfigs[:], streams[:receiver.streamCount])
 	receiver.controlVersion += 1
+	sync.mutex_unlock(&receiver.controlMutex)
+	VideoInboundRing_wake(&receiver.ring)
+}
+
+// The server forwards userID's stream of kind since sinceMS, or no longer (0). Unlike a new
+// stream list this never starts a stream over.
+VideoReceiver_setForwarded :: proc(
+	receiver: ^VideoReceiver,
+	userID: int,
+	kind: common.VideoStreamKind,
+	sinceMS: i64,
+) {
+	sync.mutex_lock(&receiver.controlMutex)
+	for &config in receiver.streamConfigs[:receiver.streamCount] {
+		if config.userID == userID && config.kind == kind && config.forwardedSinceMS != sinceMS {
+			config.forwardedSinceMS = sinceMS
+			receiver.controlVersion += 1
+		}
+	}
 	sync.mutex_unlock(&receiver.controlMutex)
 	VideoInboundRing_wake(&receiver.ring)
 }
@@ -768,6 +846,26 @@ VideoReceiveStream_close :: proc(stream: ^VideoReceiveStream) {
 	stream^ = {}
 }
 
+// The server forwards the stream since sinceMS (0: not): the wait for its first keyframe starts.
+// The relay begins with another one, so what the last one was does not matter any more.
+@(private = "file")
+VideoReceiveStream_setForwarded :: proc(stream: ^VideoReceiveStream, sinceMS: i64) {
+	stream.config.forwardedSinceMS = sinceMS
+	stream.tooLargeHold = false
+	stream.firstRequestMS = sinceMS + VIDEO_FIRST_KEYFRAME_WAIT_MS
+	stream.firstRetryWaitMS = VIDEO_FIRST_KEYFRAME_WAIT_MS
+}
+
+// The server stopped forwarding the stream, or forwards it again: from a keyframe, which it asks
+// the sender for itself.
+@(private = "file")
+VideoReceiveStream_startOver :: proc(stream: ^VideoReceiveStream) {
+	VideoReassembler_startOver(&stream.assembler)
+	VideoFrameTracker_startOver(&stream.tracker)
+	stream.requestNeeded = false
+	stream.stats.waitingForKeyframe = true
+}
+
 @(private = "file")
 VideoReceiveStream_open :: proc(
 	receiver: ^VideoReceiver,
@@ -778,6 +876,7 @@ VideoReceiveStream_open :: proc(
 	stream.active = true
 	stream.receiver = receiver
 	stream.config = config
+	VideoReceiveStream_setForwarded(stream, config.forwardedSinceMS)
 	stream.key = VideoStreamKey {
 		serverID = receiver.session.serverID,
 		roomID   = receiver.session.roomID,
@@ -838,6 +937,10 @@ VideoReceiver_applyControl :: proc(receiver: ^VideoReceiver) {
 			   config.codec == stream.config.codec &&
 			   config.temporalLayers == stream.config.temporalLayers {
 				keep = true
+				if config.forwardedSinceMS != stream.config.forwardedSinceMS {
+					VideoReceiveStream_setForwarded(&stream, config.forwardedSinceMS)
+					VideoReceiveStream_startOver(&stream)
+				}
 				break
 			}
 		}
@@ -899,6 +1002,26 @@ VideoReceiver_takeRequestToken :: proc(receiver: ^VideoReceiver, nowMS: i64) -> 
 	return true
 }
 
+// Whether a keyframe is to be asked for now: what arrives cannot be decoded without one, or
+// nothing arrives because the relay has seen none.
+@(private = "file")
+VideoReceiveStream_keyframeIsDue :: proc(stream: ^VideoReceiveStream, nowMS: i64) -> bool {
+	if stream.requestNeeded &&
+	   stream.lastFragmentMS != 0 &&
+	   nowMS - stream.lastFragmentMS <= 2 * VIDEO_KEYFRAME_RETRY_MS {
+		return(
+			stream.requestedAtMS == 0 ||
+			nowMS - stream.requestedAtMS >= VIDEO_KEYFRAME_RETRY_MS \
+		)
+	}
+	// After the first keyframe silence means nothing: a still screen's base layer may have a
+	// frame every few seconds.
+	return(
+		stream.lastKeyframeMS < stream.config.forwardedSinceMS &&
+		nowMS >= stream.firstRequestMS \
+	)
+}
+
 @(private = "file")
 VideoReceiver_maybeRequestKeyframe :: proc(
 	receiver: ^VideoReceiver,
@@ -907,30 +1030,28 @@ VideoReceiver_maybeRequestKeyframe :: proc(
 ) {
 	if !stream.tracker.needKeyframe {
 		stream.requestNeeded = false
-		return
+	}
+	if stream.config.forwardedSinceMS == 0 {
+		return // Off or Paused: whatever still arrives was on its way
 	}
 	if VideoReassembler_hasKeyframe(&stream.assembler) {
 		return // one is arriving, or being repaired; if that fails it is given up soon
 	}
 	// Without the video library nothing decodes, whatever the sender sends.
-	if !stream.requestNeeded || stream.tooLargeHold || stream.stats.decoderUnavailable {
+	if stream.tooLargeHold || stream.stats.decoderUnavailable {
 		return
 	}
 	if stream.stats.waitingForKey &&
 	   VideoKeyTable_version(&receiver.session.keys) == stream.noKeyVersion {
 		return
 	}
-	// Only while the stream reaches this viewer: a paused or unwatched one sends nothing.
-	if stream.lastFragmentMS == 0 || nowMS - stream.lastFragmentMS > 2 * VIDEO_KEYFRAME_RETRY_MS {
-		return
-	}
-	if stream.requestedAtMS != 0 && nowMS - stream.requestedAtMS < VIDEO_KEYFRAME_RETRY_MS {
-		return
-	}
-	if !VideoReceiver_takeRequestToken(receiver, nowMS) {
+	if !VideoReceiveStream_keyframeIsDue(stream, nowMS) ||
+	   !VideoReceiver_takeRequestToken(receiver, nowMS) {
 		return
 	}
 	stream.requestedAtMS = nowMS
+	stream.firstRequestMS = nowMS + stream.firstRetryWaitMS
+	stream.firstRetryWaitMS = min(2 * stream.firstRetryWaitMS, VIDEO_FIRST_KEYFRAME_WAIT_MAX_MS)
 	if VideoReceiver_sendControl(
 		receiver,
 		VideoControlRequest {
@@ -1204,8 +1325,11 @@ VideoReceiver_service :: proc(
 	}
 }
 
-// Adds receiver.current to its stream, at the time it arrived.
+// Adds receiver.current to its stream, at the time it arrived. What the UI thread said while the
+// thread waited for the fragment comes first: the first one after a pause may be the whole
+// keyframe that the relay starts with, and would be dropped as one of a paused stream (#376).
 VideoReceiver_handleFragment :: proc(receiver: ^VideoReceiver) {
+	VideoReceiver_applyControl(receiver)
 	fragment := &receiver.current
 	nowMS := fragment.arrivedAtMS
 	stream := VideoReceiver_findStream(receiver, int(fragment.senderUserID), fragment.kind)
@@ -1217,10 +1341,16 @@ VideoReceiver_handleFragment :: proc(receiver: ^VideoReceiver) {
 	stream.stats.bytes += u64(fragment.length)
 	stream.windowBytes += u64(fragment.length)
 	stream.lastFragmentMS = nowMS
+	if fragment.flags & common.VIDEO_FRAGMENT_FLAG_KEYFRAME != 0 {
+		stream.lastKeyframeMS = nowMS
+	}
 	stream.windowMaxLayer = max(
 		stream.windowMaxLayer,
 		int(common.videoLayerTemporalID(fragment.layer)),
 	)
+	if stream.config.forwardedSinceMS == 0 {
+		return // Off or Paused: it was on its way, and its frame may never get the rest
+	}
 	_ = VideoReassembler_add(&stream.assembler, fragment, nowMS)
 	VideoReceiver_service(receiver, stream, nowMS)
 }

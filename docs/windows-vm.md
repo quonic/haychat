@@ -162,6 +162,21 @@ done
 
 Both must end with "All tests were successful."
 
+### Pictures
+
+`dev/windows-picture-check.sh [FILE...]` builds the picture decoder with libwebp, two test versions
+of it and the tests of `picture-decoder` and `client/picturehost`, and runs them in the VM as
+`tester` (about two minutes, most of it building). These tests are the proof that Windows locks the
+decoder down (#142): 29 kinds of attempts to reach something outside it, each of which must work
+without the lock-down and fail with it, and each part of the lock-down left out once, by the client
+or by the decoder, which the check must notice. FILEs are shown with `client --picture-check` as
+well. **Run it after a change to `picture-decoder/`, `client/picturehost`, the Odin pin or libwebp,
+and before a release**, because CI cannot. The VM must be running and is left so.
+
+The attempts reach for nothing outside the VM: files, a registry key and other objects that the
+tests make for themselves and remove, one of Windows' own files and keys, and their own port on
+127.0.0.1.
+
 ## What Needs a Physical Machine
 
 - Hearing: how voice, noise suppression and echo cancellation sound with a real microphone and

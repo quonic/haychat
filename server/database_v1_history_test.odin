@@ -148,6 +148,14 @@ testDeleteV1HistoryHelperAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	conn := databaseAdminTestOpen(t, "v1_history")
 	databaseDefaultRoomTestExec(conn, "history of both versions", V1_HISTORY_TEST_ROWS_SQL)
+	// One edit from since protocol 54.
+	databaseDefaultRoomTestExec(
+		conn,
+		"an edit by a device",
+		"UPDATE chat_message_edits SET signer = " +
+		"'\\x0102030405060708090a0b0c0d0e0f101112131415161718' " +
+		"WHERE id = 202",
+	)
 	expect :: proc(conn: pg.Conn, what, query, expected: string) {
 		got := databaseAdminTestValue(conn, query)
 		assert(got == expected, fmt.tprintf("expected %s %q, got %q", what, expected, got))
@@ -225,6 +233,17 @@ testDeleteV1HistoryHelperAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"(SELECT string_agg(encode(substring(client_message_id FROM 1 FOR 1), 'hex') " +
 		"|| ':' || message_id, ',' ORDER BY client_message_id) FROM direct_message_removed_edits)",
 		"21:102:2,22:102:1,24:105:3,26:103:1 41:301,42:301,44:302,45:304",
+	)
+	expect(
+		conn,
+		"who signed what is gone, and nothing on what stays",
+		"SELECT (SELECT string_agg(COALESCE(encode(signer_tag, 'hex'), '-'), ',' ORDER BY id) " +
+		"FROM chat_messages) || ' ' || (SELECT string_agg(" +
+		"COALESCE(encode(signer_tag, 'hex'), '-'), ',' ORDER BY id) FROM direct_messages) || " +
+		"' ' || (SELECT string_agg(COALESCE(encode(signer_tag, 'hex'), '-'), ',' " +
+		"ORDER BY client_message_id) FROM chat_message_removed_edits) || ' ' || " +
+		"(SELECT count(*) FROM direct_message_removed_edits WHERE signer_tag = '')",
+		",,-,,-,-,- ,-,-,- ,0102030405060708,, 4",
 	)
 	expect(
 		conn,

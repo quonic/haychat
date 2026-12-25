@@ -1,7 +1,6 @@
 package client
 
 import "../common"
-import "core:crypto"
 
 // Signed plaintext room messages (protocol 22, #90). Every message in an unencrypted room is
 // signed by its sender: State_signRoomChat signs what this profile sends, and
@@ -62,20 +61,16 @@ State_roomCheckPlain :: proc(
 	if !keys.ready {
 		return {protection = .Pending, wait = .Sender}
 	}
-	identity, hasIdentity := State_directIdentityFor(
-		state,
-		serverID,
-		DirectOpenKeys {
-			ownUserID = keys.ownUserID,
-			ownIdentityPublicKey = keys.ownIdentityPublicKey,
-		},
-		entry.senderId,
-	).?
-	if !hasIdentity {
+	account, hasAccount := State_accountDevices(state, serverID, entry.senderId).?
+	if !hasAccount {
 		if State_directKeyMayArrive(state, serverID, entry.senderId) {
 			return {protection = .Pending, wait = .Sender}
 		}
 		return {protection = .Hidden, failure = .NoKey}
+	}
+	signedBy := messageSignedBy(account, entry.signer)
+	if signedBy.verdict != .Check {
+		return State_roomSignerSecurity(state, serverID, entry, signedBy)
 	}
 	verified := common.verifyPlaintextRoomMessage(
 		common.PlaintextRoomMessageFields {
@@ -85,14 +80,33 @@ State_roomCheckPlain :: proc(
 			clientMessageID = entry.clientMessageId,
 		},
 		entry.content,
-		identity,
+		signedBy.key,
 		entry.signature,
 		entry.attachments[:],
 	)
 	if !verified {
 		return {protection = .Hidden, failure = .BadSignature}
 	}
-	return {protection = .Plain}
+	if signedBy.device.state == .Waiting {
+		return State_roomSignerSecurity(state, serverID, entry, signedBy)
+	}
+	messageDeviceSettle(&signedBy.device, entry.timestamp, entry.isLive, isKept = false)
+	return {protection = .Plain, device = signedBy.device}
+}
+
+// What a room message is that says nothing yet, or never will, because of the device that signed
+// it: asks the server for the device or the list that is missing here (State_messageSignerWaits).
+State_roomSignerSecurity :: proc(
+	state: ^State,
+	serverID: int,
+	entry: RoomMessageEntry,
+	signedBy: MessageSignedBy,
+) -> RoomMessageSecurity {
+	if signedBy.verdict != .Refused &&
+	   State_messageSignerWaits(state, serverID, entry.senderId, entry.signer) {
+		return {protection = .Pending, wait = .Device, device = signedBy.device}
+	}
+	return {protection = .Hidden, failure = .Device}
 }
 
 // Keys of users on serverID changed (fetched, pushed, trusted, or reported missing): checks
@@ -105,7 +119,9 @@ State_roomMessagesKeysChanged :: proc(state: ^State, serverID: int) {
 	waiting := make([dynamic]int, 0, 4, context.temp_allocator)
 	for roomCache in state.server_room_caches[cacheIndex].roomCaches {
 		for entry in roomCache.messages {
-			if entry.security.protection == .Pending && entry.security.wait == .Sender {
+			waits := entry.security.wait == .Sender || entry.security.wait == .Device
+			if (entry.security.protection == .Pending && waits) ||
+			   entry.security.failure == .Device {
 				append(&waiting, roomCache.roomID)
 				break
 			}
@@ -141,15 +157,16 @@ State_signRoomChat :: proc(
 	if selfUserID <= 0 || !storeOK || e2ee == nil {
 		return {}, NOT_CONNECTED_MESSAGE
 	}
-	identityPrivateKey, privateOK := common.identityPrivateKeyFromHex(state.config.private_key)
-	defer crypto.zero_explicit(&identityPrivateKey, size_of(identityPrivateKey))
-	if !privateOK {
-		return {}, "This profile has no valid identity key"
+	signingKey, signingError := State_messageSigningKey(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
+	if len(signingError) > 0 {
+		return {}, signingError
 	}
 	send = RoomChatSend {
 		roomID      = ClientServerTransport_runtimeRoomID(roomID),
 		content     = content,
 		attachments = attachments,
+		signer      = common.MessageSigningKey_signer(signingKey),
 	}
 	if !common.generateRandomBytes(send.clientMessageID[:]) {
 		return {}, "Could not prepare the message"
@@ -164,7 +181,7 @@ State_signRoomChat :: proc(
 			clientMessageID = send.clientMessageID,
 		},
 		content,
-		identityPrivateKey,
+		signingKey,
 		attachments,
 	)
 	if !signOK {

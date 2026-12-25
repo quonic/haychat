@@ -33,6 +33,8 @@ VOICE_PTT_KEY_MAX_BYTES :: 64
 // The user's voice settings, validated. Strings borrow from wherever they were read.
 VoiceSettings :: struct {
 	inputDevice:      string, // "" is the system default
+	// No microphone at all (#320), whatever inputDevice says.
+	listenOnly:       bool,
 	outputDevice:     string, // "" is the system default
 	mode:             VoiceGateMode,
 	pttKey:           string,
@@ -126,6 +128,7 @@ voiceModeFromConfigValue :: proc(value: string) -> VoiceGateMode {
 Config_voiceSettings :: proc(config: Config) -> VoiceSettings {
 	settings := VOICE_DEFAULT_SETTINGS
 	settings.inputDevice = config.voice_input_device
+	settings.listenOnly = config.voice_listen_only.? or_else false
 	settings.outputDevice = config.voice_output_device
 	settings.mode = voiceModeFromConfigValue(config.voice_mode)
 	if len(config.voice_ptt_key) > 0 {
@@ -175,6 +178,10 @@ Config_setVoiceSettings :: proc(config: ^Config, settings: VoiceSettings) {
 	pttKey := strings.clone(valid.pttKey, context.temp_allocator)
 	voiceSetConfigString(&config.voice_input_device, inputDevice, "")
 	voiceSetConfigString(&config.voice_output_device, outputDevice, "")
+	config.voice_listen_only = nil
+	if valid.listenOnly {
+		config.voice_listen_only = true
+	}
 	mode := voiceModeConfigValue(valid.mode)
 	voiceSetConfigString(&config.voice_mode, mode, VOICE_MODE_VOICE_ACTIVITY)
 	voiceSetConfigString(&config.voice_ptt_key, pttKey, VOICE_DEFAULT_PTT_KEY)
@@ -220,6 +227,7 @@ voiceEngineConfigWithSettings :: proc(
 ) -> VoiceEngineConfig {
 	config := base
 	config.source.deviceName = settings.inputDevice
+	config.source.listenOnly = settings.listenOnly
 	config.sink.deviceName = settings.outputDevice
 	config.gateMode = settings.mode
 	config.vadThresholdDB = settings.vadThresholdDB
@@ -253,14 +261,16 @@ VoiceEngine_applySettings :: proc(engine: ^VoiceEngine, settings: VoiceSettings)
 }
 
 // Whether a settings change needs the engine reopened rather than applied in place: a new
-// input or output device, or (on Windows) a change of whether HayChat processes the
-// microphone itself, since SDL reads the raw stream hint (voiceSDLRawStream) only when it
-// opens a device.
+// input or output device, no microphone or one again, or (on Windows) a change of whether HayChat
+// processes the microphone itself, since SDL reads the raw stream hint (voiceSDLRawStream) only
+// when it opens a device.
 voiceSettingsNeedReopen :: proc(
 	previous, next: VoiceSettings,
 	os: runtime.Odin_OS_Type = ODIN_OS,
 ) -> bool {
-	if previous.inputDevice != next.inputDevice || previous.outputDevice != next.outputDevice {
+	if previous.inputDevice != next.inputDevice ||
+	   previous.listenOnly != next.listenOnly ||
+	   previous.outputDevice != next.outputDevice {
 		return true
 	}
 	previousRaw := voiceSDLRawStream(os, previous.noiseSuppression, previous.echoCancellation)
@@ -289,7 +299,7 @@ State_voiceUpdateTemplate :: proc(state: ^State, settings: VoiceSettings) {
 // persist is set; a slider being dragged passes false until it is released), updates the
 // template, and reapplies them to the joined engine and the microphone test. A new input or
 // output device (or on Windows a change of the raw stream, voiceSettingsNeedReopen) reopens
-// the engine; the session stays joined and the server is not told.
+// the engine; the session stays joined, and the server is told only of a mute that comes with it.
 State_applyVoiceSettings :: proc(state: ^State, settings: VoiceSettings, persist := true) {
 	// settings may borrow from the config fields that are about to be replaced.
 	next := voiceSettingsValidate(settings)
@@ -345,10 +355,13 @@ State_voicePushToTalkChanged :: proc(state: ^State, held: bool) {
 
 // ── Global push-to-talk (issue 45) ────────────────────────────────
 
-// Whether push-to-talk can matter now: voice is joining or joined, or the microphone test
-// runs. Only then is the global monitor armed, so it reads no key and (on Wayland) shows no
-// desktop dialog at any other time.
+// Whether push-to-talk can matter now: voice is joining or joined with a microphone to open, or
+// the microphone test runs. Only then is the global monitor armed, so it reads no key and (on
+// Wayland) shows no desktop dialog at any other time.
 State_voicePushToTalkInUse :: proc(state: ^State) -> bool {
+	if voiceSourceIsNone(state.voice.engineTemplate.source) {
+		return false
+	}
 	return(
 		state.voice.status == .Joining ||
 		state.voice.status == .Joined ||
@@ -498,13 +511,14 @@ State_setVoiceSettingsVisible :: proc(state: ^State, visible: bool) {
 
 // Starts the microphone test: the template's source and sink in loopback, so the user hears
 // themselves through Opus and sees the level against the threshold without joining a room.
-// Not while in voice, which already uses the microphone (the meter then shows that engine).
+// Not while in voice, which already uses the microphone (the meter then shows that engine), and
+// not for somebody who wants no microphone.
 State_startVoiceTest :: proc(state: ^State) -> bool {
 	panel := &state.voicePanel
 	if panel.testEngine != nil {
 		return true
 	}
-	if state.voice.engine != nil {
+	if state.voice.engine != nil || voiceSourceIsNone(state.voice.engineTemplate.source) {
 		return false
 	}
 	config := state.voice.engineTemplate
@@ -672,6 +686,8 @@ State_voiceRetryMicrophone :: proc(state: ^State) -> bool {
 	state.voice.microphone.missing ||= went || !engine.microphonePending
 	if opens {
 		State_voiceRestartEngine(state, hotplug = true)
+	} else {
+		State_voiceSyncMuted(state)
 	}
 	return opens
 }

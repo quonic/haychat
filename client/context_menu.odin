@@ -235,6 +235,8 @@ ContextMenuAction :: enum u8 {
 	TogglePicture, // Pause GIF or Play GIF
 	PicturesLoadHere,
 	PicturesAskHere,
+	// Protocol 54 (#86): who signed the message, when that is worth a word; always disabled.
+	MessageSigner,
 }
 
 // Item keys of the Invite to room… list: this plus the room ID, above every action's value.
@@ -499,6 +501,27 @@ buildContextMenu :: proc(
 			)
 		}
 		contextMenuAppendMessageChangeEntries(state, &entries, target)
+		// The quiet half of what is said of a device. A marked row has its own line.
+		if messageDeviceIsQuiet(message.device) && !message.deleted {
+			append(
+				&entries,
+				ContextMenuEntry {
+					action = .MessageSigner,
+					label = messageDeviceText(
+						message.device,
+						message.senderID == selfUserID,
+						contextMenuUserName(
+							state,
+							target.serverID,
+							message.senderID,
+							message.senderNickname,
+						),
+						allocator,
+					),
+					separatorBefore = true,
+				},
+			)
+		}
 	case SenderMenuTarget:
 		message, found := contextMenuMessage(
 			state,
@@ -954,6 +977,7 @@ ContextMenuMessage :: struct {
 	senderNickname: string,
 	content:        string,
 	deleted:        bool,
+	device:         MessageDeviceView, // messageRowDevice
 }
 
 @(private = "file")
@@ -984,6 +1008,7 @@ contextMenuMessage :: proc(
 						message.senderNickname,
 						messageEditCurrentText(message.content, message.edit),
 						message.deleted,
+						messageRowDevice(message.security.device, message.edit),
 					},
 					true
 			}
@@ -1005,6 +1030,7 @@ contextMenuMessage :: proc(
 						message.senderNickname,
 						messageEditCurrentText(message.content, message.edit),
 						message.deleted,
+						messageRowDevice(message.security.device, message.edit),
 					},
 					true
 			}

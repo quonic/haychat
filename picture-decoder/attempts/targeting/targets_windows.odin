@@ -1,17 +1,46 @@
-package trial_launcher
+package picture_attempts_targeting
 
 // What the attempts are aimed at: a file, a registry key, a pipe, a piece of shared memory and a
-// port that belong to this trial and are gone when it ends.
+// port that belong to whoever starts them and are gone when it ends. This is the starting side, a
+// package of its own because the decoder must not bring the network's library with it.
 
-import "../blocks"
+import attempts ".."
+import "core:crypto"
+import "core:encoding/hex"
 import "core:fmt"
+import "core:mem"
 import "core:net"
 import "core:os"
 import "core:strings"
 import "core:sys/windows"
 
+foreign import advapi32 "system:Advapi32.lib"
+foreign import kernel32 "system:Kernel32.lib"
+
+@(private = "file")
+@(default_calling_convention = "system")
+foreign advapi32 {
+	InitializeSecurityDescriptor :: proc(descriptor: rawptr, revision: u32) -> windows.BOOL ---
+	SetSecurityDescriptorDacl :: proc(
+		descriptor: rawptr,
+		present: windows.BOOL,
+		list: rawptr,
+		defaulted: windows.BOOL,
+	) -> windows.BOOL ---
+	RegDeleteKeyW :: proc(key: windows.HKEY, name: windows.wstring) -> i32 ---
+}
+
+@(private = "file")
+@(default_calling_convention = "system")
+foreign kernel32 {
+	ProcessIdToSessionId :: proc(pid: u32, session: ^u32) -> windows.BOOL ---
+	QueryDosDeviceW :: proc(name: windows.wstring, target: [^]u16, length: u32) -> u32 ---
+	// The Windows folder of the computer, also when a session has one of its own.
+	GetSystemWindowsDirectoryW :: proc(buffer: [^]u16, length: u32) -> u32 ---
+}
+
 Targets :: struct {
-	texts:                     [blocks.Target]string,
+	texts:                     [attempts.Target]string,
 	file, newFile, pipeName:   string,
 	keyPath:                   windows.wstring,
 	key:                       windows.HKEY,
@@ -36,7 +65,10 @@ kernelNames :: proc(path: string, allocator := context.allocator) -> string {
 }
 
 Targets_open :: proc(targets: ^Targets, folder: string) -> bool {
-	name := strings.clone(randomName("haychat-lockdown-trial-"))
+	randomBytes: [16]u8
+	crypto.rand_bytes(randomBytes[:])
+	digits, _ := hex.encode(randomBytes[:], context.temp_allocator)
+	name := strings.concatenate({"haychat-attempts-", string(digits)})
 	texts := &targets.texts
 	targets.file = strings.concatenate({folder, "\\secret.txt"})
 	targets.newFile = strings.concatenate({folder, "\\written-by-the-decoder.txt"})
@@ -44,18 +76,23 @@ Targets_open :: proc(targets: ^Targets, folder: string) -> bool {
 	texts[.Folder] = kernelNames(folder)
 	texts[.File] = kernelNames(targets.file)
 	texts[.NewFile] = kernelNames(targets.newFile)
-	windowsFile := strings.concatenate({windowsFolder(), "\\win.ini"})
+	windowsFolder: [windows.MAX_PATH]u16
+	length := GetSystemWindowsDirectoryW(raw_data(windowsFolder[:]), len(windowsFolder))
+	windowsPath, _ := windows.utf16_to_utf8(windowsFolder[:length])
+	windowsFile := strings.concatenate({windowsPath, "\\win.ini"})
 	texts[.WindowsFile] = strings.concatenate({"\\SystemRoot\\win.ini|", kernelNames(windowsFile)})
 	texts[.Pipe] = fmt.aprintf("\\??\\pipe\\%s|\\Device\\NamedPipe\\%s", name, name)
 	texts[.ClientPID] = fmt.aprint(windows.GetCurrentProcessId())
-	if os.write_entire_file(targets.file, "only the launcher may read this\n") != nil {
+	if os.write_entire_file(targets.file, "only the client may read this\n") != nil {
 		return false
 	}
 
 	token: windows.HANDLE
 	windows.OpenProcessToken(windows.GetCurrentProcess(), windows.TOKEN_QUERY, &token)
 	defer windows.CloseHandle(token)
-	user := (^windows.SID_AND_ATTRIBUTES)(tokenInformation(token, .TokenUser))
+	information, _ := mem.alloc(256, 16, context.temp_allocator)
+	windows.GetTokenInformation(token, .TokenUser, information, 256, &length)
+	user := (^windows.SID_AND_ATTRIBUTES)(information)
 	sidUnits: windows.wstring
 	windows.ConvertSidToStringSidW((^windows.SID)(user.Sid), &sidUnits)
 	sid, _ := windows.wstring_to_utf8(sidUnits, -1)
@@ -91,7 +128,9 @@ Targets_open :: proc(targets: ^Targets, folder: string) -> bool {
 	session: u32
 	ProcessIdToSessionId(windows.GetCurrentProcessId(), &session)
 	directory :=
-		session == 0 ? "\\BaseNamedObjects\\" : fmt.aprintf("\\Sessions\\%d\\BaseNamedObjects\\", session)
+		session == 0 \
+		? "\\BaseNamedObjects\\" \
+		: fmt.aprintf("\\Sessions\\%d\\BaseNamedObjects\\", session)
 	nameForAll := strings.concatenate({name, "-for-all"})
 	texts[.Section] = strings.concatenate({directory, name})
 	texts[.SectionOpenToAll] = strings.concatenate({directory, nameForAll})

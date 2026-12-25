@@ -651,7 +651,8 @@ podman exec -i haychat-db psql -U haychat -d haychat \
 
 The image carries them in `/usr/share/haychat/sql/` too. `attachment-usage.sql` prints the
 stored bytes (removed files count toward nothing), the top accounts (`-v limit=N`, default 100)
-and, with `-v owner=NAME`, that account's files with their blob IDs. `remove-attachment.sql`
+and, with `-v owner=NAME`, that account's files with their blob IDs. **held** counts the files of
+deleted messages that a report is open about (below). `remove-attachment.sql`
 makes the file a removed tombstone, as an admin's removal does: its message stays and lists it
 as removed, nobody can download it, and it frees its owner's quota. It refuses an unknown,
 uploading or already removed blob. SQL cannot reach the running server, so the file itself is
@@ -669,6 +670,30 @@ made in SQL reads "removed by an operator". Rows are kept indefinitely, since re
 and are not tied to the `attachments` row, so a row stays after the server deletes a removed
 file's row. An admin's reason also still goes to the server's log
 (`[Admin] Attachment ... removed by user ...: REASON`).
+
+**Files kept for a report.** When somebody deletes their own message, or an admin removes a file
+from their own, while a
+[report](https://git.spyingwind.com/quonic/haychat/src/branch/main/docs/rooms-and-accounts.md#reported-messages)
+that lists its files is open, they stay in the blob directory for those who handle the report. (A
+report of the original lists them, one of an edit does not.) The log says so (`[Reports] Keeping 2
+files of deleted message 31 for an open report, for at most 30 days`, or `[Reports] Keeping
+attachment BLOB for an open report, …`), and `attachments.held_until` is the latest date. The files
+go within the hour when the last open report that lists them is closed in SQL, at once when it is
+closed in a client, and in any case 30 days after the delete. The sender is not told: the files
+count toward `HAYCHAT_ATTACHMENT_CAPACITY_BYTES`, but not toward the sender's quota. So on a server
+at its capacity, or at the free space it keeps (`HAYCHAT_ATTACHMENT_MIN_FREE_BYTES`), deleting a
+message may not make room at once. An admin sees **Used** in Server settings → Storage without such
+files of their own, but beside it the disk's real free space, so on a quiet server they could
+compare the two. `remove-attachment.sql` removes such a file before its time, like any other, and
+`attachment-usage.sql -v owner=NAME` shows it as `held until DATE`. A backup made meanwhile has the
+file, as it has the report.
+
+Because kept files do not count toward the quota, somebody with a second account can use reports to
+store more than it allows: that account reports the messages, and the first deletes them. With the
+default size limit each reporting account can keep about 5 GiB that way (50 open reports, 4 files
+of 25 MiB each), and each file for at most 30 days. `HAYCHAT_ATTACHMENT_UPLOAD_BYTES_PER_HOUR`
+limits how fast, `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` how much there can be altogether (the default
+is no limit, only the free space that is kept), and closing the reports deletes the files.
 
 ### Damaged Encrypted Room Member Logs
 
@@ -885,7 +910,7 @@ Release assets:
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `haychat-server-TAG-linux-x86_64.tar.gz` | Server binary, SQL helpers, `DEPLOY.md`, `env.example`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, pg)                                                                                       |
 | `haychat-client-TAG-linux-x86_64.tar.gz` | `haychat-client`, `haychat-picture-decoder` (#142), `libhaychat-webrtc-apm.so` (#171), `libhaychat-video.so` (#206), `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (Odin, compiler-rt, ENet, Inter, Twemoji, WebRTC, libvpx, libyuv) |
-| `haychat-client-TAG-windows-x86_64.zip`  | `haychat-client.exe`, `haychat-link-opener.exe` (#311), `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (the Linux set plus SDL3, SDL3_ttf, FreeType, HarfBuzz, PlutoSVG, PlutoVG, Opus, RNNoise, WebRTC's third-party code, Abseil, x86inc, MinGW-w64) |
+| `haychat-client-TAG-windows-x86_64.zip`  | `haychat-client.exe`, `haychat-picture-decoder.exe` (#142), `haychat-link-opener.exe` (#311), `SDL3.dll`, `SDL3_ttf.dll`, `libopus-0.dll`, `rnnoise.dll`, `haychat-webrtc-apm.dll`, `haychat-video.dll`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`, `licenses/` (the Linux set plus SDL3, SDL3_ttf, FreeType, HarfBuzz, PlutoSVG, PlutoVG, Opus, RNNoise, WebRTC's third-party code, Abseil, x86inc, MinGW-w64, libwebp) |
 | `SHA256SUMS`                             | Checksums of the three archives                                                                                                                                                                                         |
 
 **Licences.** [THIRD_PARTY_NOTICES.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/THIRD_PARTY_NOTICES.md)
@@ -932,7 +957,7 @@ distribution's `libvpx.so.9` and `libyuv.so.0` (Fedora and Arch `libvpx libyuv`,
 Ubuntu 25.04+ `libvpx9 libyuv0`), and without them the client runs without video.
 `haychat-picture-decoder` (#142) is a second program that the client starts for each picture,
 built from `picture-decoder/`; at runtime it needs the distribution's `libwebp.so.7` for WebP
-only. It is in the Linux archive and not yet in the Windows one.
+only.
 
 **The Windows client is cross-compiled on Linux.** The pinned Odin refuses a Windows target
 without `-windows-sdk-root:PATH` and links it with `lld-link`, which needs the MSVC CRT and
@@ -961,7 +986,13 @@ HayChat's wrapper by the dev image's MinGW-w64 UCRT toolchain rather than clang-
 libvpx's own configure supports that target and it needs no Windows SDK; reproducible
 (`--no-insert-timestamp`, `--disable-auto-image-base`, `-ffile-prefix-map`), about 2 MB,
 importing only `KERNEL32.dll` and the Universal CRT's `api-ms-win-crt-*` sets, and about 15
-seconds to build). The cross-built
+seconds to build). `haychat-picture-decoder.exe` (`deploy/build-windows-picture-decoder.sh`)
+contains the decoding half of libwebp 1.6.0 from its pinned, checksummed source release
+(`deploy/build-windows-webp.sh`: clang-cl, static CRT, `/Brepro`, a few seconds). The script fails
+when the program imports anything but `KERNEL32.dll` and `ntdll.dll`, because in its lock-down
+Windows would not start it (`bcrypt.dll`, which Odin's library brings, is loaded on demand, which
+never happens). CI does not run it: before a release run `dev/windows-picture-check.sh`
+([docs/windows-vm.md](../docs/windows-vm.md#pictures)). The cross-built
 client was tested on Windows Server 2025 in a virtual machine
 ([docs/windows-vm.md](../docs/windows-vm.md)), window, voice and screen sharing included; the
 results are with the checklists in [docs/voice-manual-test.md](../docs/voice-manual-test.md) and
@@ -985,7 +1016,8 @@ Leave out `--windows` (and the variables) for the server and Linux client only.
 build tools and the Windows SDK; see [docs/building.md](../docs/building.md#windows). Its
 `rnnoise.dll`, `haychat-webrtc-apm.dll` and `haychat-video.dll` come from the HayChat release
 pinned in `dev/toolchain.env`, not from source, so changes to the wrappers since that release are
-missing in them (see [docs/building.md](../docs/building.md#windows) for what that means now), and
+missing in them (see [docs/building.md](../docs/building.md#windows) for what that means now). Its
+picture decoder has no libwebp, and
 `build\windows\` holds no licences. To
 ship such a build, add everything the release zip carries besides the binaries: `LICENSE`,
 `THIRD_PARTY_NOTICES.md`, `deploy/client-README-windows.txt` (it holds the FreeType credit), and

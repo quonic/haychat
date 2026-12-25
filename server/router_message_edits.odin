@@ -6,8 +6,8 @@ import "core:fmt"
 import "core:strings"
 
 // Editing and deleting messages (protocol 30, #76, docs/plan/2026-11-19-message-edit-delete.md).
-// The router checks the shape of each request and every signature it can check against the
-// session's identity key (the account's users.public_key):
+// The router checks the shape of each request and every signature it can check against the key of
+// the session's device (RouterPeerSession_signerKey):
 //
 // - a plaintext edit's signature (verifyRoomMessageEdit, verifyDirectMessageEdit) and an
 //   author delete's (verifyRoomMessageDelete, verifyDirectMessageDelete), both over the
@@ -69,7 +69,9 @@ MainRouterState_handleClientEditRoomMessage :: proc(
 		messageId               = req.messageId,
 		originalClientMessageId = req.originalClientMessageId,
 		clientMessageId         = req.clientMessageId,
+		signer                  = req.signer,
 	}
+	signer, signerOK := RouterPeerSession_signerKey(session, req.signer)
 	if len(req.sealed) > 0 {
 		// D11: a sealed edit is a sealed message on the sender's current chain, checked as one.
 		message, valid := MainRouterState_checkSealedRoomMessage(
@@ -79,9 +81,9 @@ MainRouterState_handleClientEditRoomMessage :: proc(
 				content = req.content,
 				clientMessageId = req.clientMessageId,
 				sealed = req.sealed,
+				signer = req.signer,
 			},
-			session.authenticatedUserID,
-			session.clientIdentityPublicKey,
+			session,
 		)
 		if !valid || req.signature != {} {
 			MainRouterState_sendMessageRefusal(
@@ -100,7 +102,7 @@ MainRouterState_handleClientEditRoomMessage :: proc(
 		request.sealed = req.sealed
 		req.sealed = nil
 	} else {
-		if !common.verifyRoomMessageEdit(
+		if !signerOK || !common.verifyRoomMessageEdit(
 			common.MessageChangeFields {
 				serverIdentityPublicKey = state.serverIdentityPublicKey,
 				conversationID = req.roomId,
@@ -109,7 +111,7 @@ MainRouterState_handleClientEditRoomMessage :: proc(
 				edit = req.clientMessageId,
 			},
 			req.content,
-			session.clientIdentityPublicKey,
+			signer,
 			req.signature,
 		) {
 			MainRouterState_sendMessageRefusal(
@@ -156,17 +158,19 @@ MainRouterState_handleClientDeleteRoomMessage :: proc(
 	// D5, D6: no signature asks for a moderation delete, which the statement checks: the admin
 	// role or (protocol 45, #154) ManageMessages in the room.
 	moderation := req.signature == {}
+	signer, signerOK := RouterPeerSession_signerKey(session, req.signer)
 	if !moderation &&
-	   !common.verifyRoomMessageDelete(
-		   common.MessageChangeFields {
-			   serverIdentityPublicKey = state.serverIdentityPublicKey,
-			   conversationID = req.roomId,
-			   senderUserID = session.authenticatedUserID,
-			   original = req.originalClientMessageId,
-		   },
-		   session.clientIdentityPublicKey,
-		   req.signature,
-	   ) {
+	   (!signerOK ||
+			   !common.verifyRoomMessageDelete(
+					   common.MessageChangeFields {
+						   serverIdentityPublicKey = state.serverIdentityPublicKey,
+						   conversationID = req.roomId,
+						   senderUserID = session.authenticatedUserID,
+						   original = req.originalClientMessageId,
+					   },
+					   signer,
+					   req.signature,
+				   )) {
 		MainRouterState_sendMessageRefusal(
 			pm,
 			state,
@@ -188,6 +192,7 @@ MainRouterState_handleClientDeleteRoomMessage :: proc(
 			messageId = req.messageId,
 			originalClientMessageId = req.originalClientMessageId,
 			signature = req.signature,
+			signer = moderation ? {} : req.signer,
 			moderation = moderation,
 		},
 	)
@@ -237,13 +242,16 @@ MainRouterState_handleClientEditDirectMessage :: proc(
 		clientMessageId         = req.clientMessageId,
 		serverIdentityPublicKey = state.serverIdentityPublicKey,
 		senderIdentityPublicKey = session.clientIdentityPublicKey,
+		signer                  = req.signer,
 	}
+	signer, signerOK := RouterPeerSession_signerKey(session, req.signer)
 	if len(req.envelope) > 0 {
 		// Protocol 49: a version 3 envelope only, as for a new direct message.
 		envelope, structureErr := common.checkEnvelopeV3Structure(req.envelope)
 		if len(req.content) != 0 ||
 		   req.signature != {} ||
 		   len(req.envelope) > common.SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES ||
+		   len(req.leftOutKeys) > common.DIRECT_MESSAGE_LEFT_OUT_KEYS_MAX ||
 		   structureErr != .None ||
 		   envelope.kind != .DirectMessage {
 			MainRouterState_sendMessageRefusal(
@@ -257,9 +265,11 @@ MainRouterState_handleClientEditDirectMessage :: proc(
 		}
 		request.content = strings.clone("")
 		request.sealed = req.envelope
+		request.leftOutKeys = req.leftOutKeys
 		req.envelope = nil
+		req.leftOutKeys = nil
 	} else {
-		if !common.verifyDirectMessageEdit(
+		if !signerOK || !common.verifyDirectMessageEdit(
 			common.MessageChangeFields {
 				serverIdentityPublicKey = state.serverIdentityPublicKey,
 				conversationID = req.peerUserId,
@@ -268,7 +278,7 @@ MainRouterState_handleClientEditDirectMessage :: proc(
 				edit = req.clientMessageId,
 			},
 			req.content,
-			session.clientIdentityPublicKey,
+			signer,
 			req.signature,
 		) {
 			MainRouterState_sendMessageRefusal(
@@ -314,14 +324,15 @@ MainRouterState_handleClientDeleteDirectMessage :: proc(
 		return
 	}
 	// D5: only the author deletes a direct message, always signed.
-	if !common.verifyDirectMessageDelete(
+	signer, signerOK := RouterPeerSession_signerKey(session, req.signer)
+	if !signerOK || !common.verifyDirectMessageDelete(
 		common.MessageChangeFields {
 			serverIdentityPublicKey = state.serverIdentityPublicKey,
 			conversationID = req.peerUserId,
 			senderUserID = senderID,
 			original = req.originalClientMessageId,
 		},
-		session.clientIdentityPublicKey,
+		signer,
 		req.signature,
 	) {
 		MainRouterState_sendMessageRefusal(
@@ -345,6 +356,7 @@ MainRouterState_handleClientDeleteDirectMessage :: proc(
 			messageId = req.messageId,
 			originalClientMessageId = req.originalClientMessageId,
 			signature = req.signature,
+			signer = req.signer,
 		},
 	)
 }
@@ -387,6 +399,7 @@ MainRouterState_handleClientFetchMessageEdits :: proc(
 		}
 		request.action = .FetchDirectEdits
 		request.peerUserId = req.conversationId
+		request.reader = RouterPeerSession_reader(session)
 	}
 	MainRouterState_sendMessageChange(pm, state, peerID, session, request)
 }
@@ -400,6 +413,8 @@ MainRouterState_sendMessageChange :: proc(
 	session: RouterPeerSession,
 	request: common.DatabaseMessageChangeRequest,
 ) {
+	request := request
+	request.deviceKey = session.clientDeviceKey
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
 		state,
@@ -472,6 +487,13 @@ MainRouterState_messageChangeRefusal :: proc(
 		return common.MESSAGE_EDITS_LIMIT_MESSAGE
 	case .Duplicate:
 		return common.MESSAGE_EDIT_DUPLICATE_MESSAGE
+	case .UnknownDeviceList:
+		return common.MESSAGE_DEVICE_LIST_UNKNOWN_MESSAGE
+	case .DeviceRefused:
+		if action == .DeleteRoom || action == .DeleteDirect {
+			return common.MESSAGE_DELETE_SIGNATURE_INVALID_MESSAGE
+		}
+		return common.MESSAGE_EDIT_SIGNATURE_INVALID_MESSAGE
 	case .NotApplied:
 		return common.MESSAGE_CHANGE_NOT_STORED_MESSAGE
 	}
@@ -539,21 +561,18 @@ MainRouterState_handleMessageChangeResult :: proc(
 			notice,
 		)
 	case .EditDirect:
-		notice := common.ServerDirectMessageEditedPayload {
-			senderId    = changed.senderId,
-			recipientId = changed.recipientId,
-			messageId   = request.messageID,
-			editCount   = changed.editCount,
-			edit        = changed.edit,
-		}
-		MainRouterState_sendToMessageReaders(
+		// Both sides are readers, and only a side edits, so nobody else has to hear.
+		MainRouterState_sendDirectMessageEdited(
 			pm,
 			state,
 			changed,
-			request,
-			live,
-			.ServerDirectMessageEdited,
-			notice,
+			common.ServerDirectMessageEditedPayload {
+				senderId = changed.senderId,
+				recipientId = changed.recipientId,
+				messageId = request.messageID,
+				editCount = changed.editCount,
+				edit = changed.edit,
+			},
 		)
 	case .DeleteRoom:
 		if request.messageModeration {
@@ -679,6 +698,10 @@ MainRouterState_sendToMessageReaders :: proc(
 // ServerAttachmentRemoved for each (notice names the message), so clients give the quota back
 // and abandon their downloads exactly as for an admin's removal, but are told the message was
 // deleted (protocol 42).
+//
+// Files held for a report (#316) only stay on the disk. Everything else happens to them too, and
+// to everybody: a handler's own download ends as well, and has to be started again, since an
+// exception here would be one more place that could tell somebody about the report.
 @(private = "file")
 MainRouterState_messageDeleteRemoveFiles :: proc(
 	pm: ^ProcessManager,
@@ -689,17 +712,24 @@ MainRouterState_messageDeleteRemoveFiles :: proc(
 	if len(changed.removedBlobs) == 0 {
 		return
 	}
-	blobs := make([dynamic]common.DatabaseAttachmentBlob, 0, len(changed.removedBlobs))
+	gone := make([dynamic]common.AttachmentBlobID, 0, len(changed.removedBlobs))
+	defer delete(gone)
 	for blobID in changed.removedBlobs {
 		MainRouterState_attachmentCancelDownloads(pm, state, blobID, .MessageDeleted)
-		append(&blobs, common.DatabaseAttachmentBlob{blobId = blobID, state = .Removed})
+		if !databaseBlobIsHeld(changed.heldBlobs[:], blobID) {
+			append(&gone, blobID)
+		}
 	}
-	attachmentStorageSend(
-		pm,
-		state,
-		StorageDeleteBlobs{blobs = blobs},
-		AttachmentPendingStorage{kind = .DeleteBlobs},
-	)
+	MainRouterState_attachmentDeleteRemovedFiles(pm, state, gone[:])
+	if len(changed.heldBlobs) > 0 {
+		fmt.printfln(
+			"[Reports] Keeping %d files of deleted message %d for an open report, for at most " +
+			"%d days",
+			len(changed.heldBlobs),
+			max(notice.chatMessageId, notice.directMessageId),
+			common.MESSAGE_REPORT_FILES_KEPT_DAYS,
+		)
+	}
 	for blobID in changed.removedBlobs {
 		removed := notice
 		removed.blobId = blobID

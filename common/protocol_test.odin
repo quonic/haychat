@@ -214,6 +214,7 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ClientFetchChangedDirects, 271},
 	{.ServerChangedDirects, 272},
 	{.ClientSyncMarks, 273},
+	{.ClientHeldKeys, 274},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -775,10 +776,13 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// labels of plaintext messages); 53 added message sync (#85, F2, message_sync.odin:
 	// ClientSyncMessages to ClientSyncMarks, MessageChange on live messages, edits and deletes,
 	// RoomSummary.lastChangeId, ServerAuthSuccess.historyId, ServerRoomKeys.upTo, omitSealed on the
-	// history requests and sealedOmitted on their rows).
+	// history requests and sealedOmitted on their rows); 54 made a device sign every message, edit
+	// and delete and sealed direct messages for every device of both accounts (#86, MD3,
+	// message_signer.odin and direct_message_wraps.odin: signer and ownWrap, leftOutKeys,
+	// ClientHeldKeys).
 	assert(
-		protocolVersion == 53,
-		fmt.tprintf("expected protocol version 53 for message sync, got %d", protocolVersion),
+		protocolVersion == 54,
+		fmt.tprintf("expected protocol version 54 for signing devices, got %d", protocolVersion),
 	)
 }
 
@@ -1225,7 +1229,7 @@ testDirectMessagePayloadsCarryEnvelopesAsByteStrings :: proc(t: ^testing.T) {
 			"expected the envelope and the client message ID verbatim in the encoding",
 		)
 		assert(
-			len(encoded) < len(envelope) + 80,
+			len(encoded) < len(envelope) + 110,
 			fmt.tprintf("expected byte strings, got %d bytes", len(encoded)),
 		)
 		decoded: ClientSealedDirectMessagePayload
@@ -1968,6 +1972,7 @@ testDirectHistoryPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 			delete(message.timestamp)
 			delete(message.content)
 			delete(message.envelope)
+			delete(message.ownWrap)
 			lastEdit := message.lastEdit
 			MessageEdit_deinit(&lastEdit)
 			deletion := message.deletion
@@ -2083,6 +2088,7 @@ testDirectConversationsPayloadRoundTripsOverCBOR :: proc(t: ^testing.T) {
 			delete(conversation.lastTimestamp)
 			delete(conversation.lastContent)
 			delete(conversation.lastEnvelope)
+			delete(conversation.lastOwnWrap)
 			lastEdit := conversation.lastEdit
 			MessageEdit_deinit(&lastEdit)
 			lastDeletion := conversation.lastDeletion

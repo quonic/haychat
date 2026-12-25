@@ -205,14 +205,26 @@ collection. No other GUI library is needed.
   decoder and two test versions of it, points `HAYCHAT_PICTURE_TEST_DECODERS` at their folder and
   sets `HAYCHAT_REQUIRE_PICTURE_TESTS=1`; set it to `0` to let those tests skip. It also decodes
   five times 100,000 changed pictures with AddressSanitizer (`dev/tools/picture-fuzz`, which needs
-  `compiler-rt`, in the dev image). **After changing the Odin pin or a decoder**, run `./dev.sh
-  shell dev/picture-fuzz.sh 3600` as well, which looks for new ones.
+  `compiler-rt`, in the dev image). **After changing the Odin pin or a decoder**, run
+  `./dev.sh shell dev/picture-fuzz.sh 3600` as well, which looks for new ones. Nothing in
+  `./check.sh` runs the Windows decoder. It checks that the decoder and its tests for Windows
+  compile, but cannot link them, because the dev image does not have Microsoft's libraries. Run
+  them with `dev/windows-picture-check.sh` in the [Windows test VM](windows-vm.md#pictures).
+- **Flashing GIFs** (`client/flash`, #142) are stopped by WCAG's rule for flashes. Its tests hold the
+  fast count against a slow and plain reading of the rule, on random patterns: 60 in `odin test
+  client/flash`, and as many as `HAYCHAT_FLASH_RUNS` says (`./check.sh`: 300). After a change to the
+  count run 1000 and more with `-o:speed`, and `dev/tools/gif-flashes`, which measures how many
+  harmless GIFs it stops. The clips for that are not in the repository; the head of its `clips.py`
+  says where they come from. The figures are in the
+  [design](plan/2026-12-24-image-previews.md).
 - **Push-to-talk hotkeys** (`client/hotkey`) load libX11 and libdbus-1 at runtime. Their tests
   need Xvfb, libXtst and dbus-daemon (in the dev image); `./check.sh` sets
-  `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them. The same holds for
-  `client/motion`, which asks the desktop whether to show less motion.
+  `HAYCHAT_REQUIRE_HOTKEY_TESTS=1` so they fail instead of skipping without them. The same goes
+  for `client/dbusload`, the client of the session bus that they and screen sharing use: its tests
+  run against buses that never answer (#368). And for `client/motion`, which asks the desktop
+  whether to show less motion.
 
-- **Text from right to left** (`client/bidi`, #333; nothing draws with it yet) follows Unicode's
+- **Text from right to left** (`client/bidi`, #333) follows Unicode's
   bidirectional algorithm (UAX #9). Its tests run Unicode's own test files, which Fedora's package
   `unicode-ucd` puts into `/usr/share/unicode/ucd` (in the dev image); `./check.sh` sets
   `HAYCHAT_REQUIRE_BIDI_TESTS=1` so they fail instead of skipping without them. The same folder is
@@ -220,6 +232,11 @@ collection. No other GUI library is needed.
   of Unicode. When the package is of a newer one, the tests warn about characters that are not in
   the table, and a failure says that the versions differ: run the script (`./dev.sh shell
   dev/tools/bidi-tables.py`) before you look for a mistake in the algorithm.
+  What such texts cost at worst (4,000 bytes that change direction at every letter) is held against
+  the client's limits by `client/ui/text_costs_test.odin`. `HAYCHAT_TEXT_BENCH=1 odin test
+  client/ui -o:speed -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_NAMES=ui.testTextBench` prints a
+  table of times and of a window of 3840 by 2160 full of them; run it before and after a change to
+  how texts are laid out.
 - **The system's fonts** (`client/systemfont`) are found through libfontconfig, loaded at runtime.
   Its tests make fonts of their own (`client/systemfont/testfont`), so none has to be installed;
   `./check.sh` sets `HAYCHAT_REQUIRE_SYSTEM_FONT_TESTS=1` so they fail instead of skipping without

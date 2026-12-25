@@ -788,6 +788,8 @@ HeadlessRoomChatJSON :: struct {
 	editStatus:         string,
 	deleted:            bool,
 	removedByServer:    bool,
+	// Protocol 54, only when set: headlessMessageDevice.
+	device:             string `json:"device,omitempty"`,
 	attachments:        []HeadlessAttachmentJSON,
 	attachmentsChanged: bool,
 	encrypted:          bool,
@@ -879,6 +881,8 @@ HeadlessHistoryMessageJSON :: struct {
 	editStatus:         string,
 	deleted:            bool,
 	removedByServer:    bool,
+	// Protocol 54, only when set: headlessMessageDevice.
+	device:             string `json:"device,omitempty"`,
 	attachments:        []HeadlessAttachmentJSON,
 	attachmentsChanged: bool,
 	encrypted:          bool,
@@ -1064,6 +1068,8 @@ HeadlessDirectMessageJSON :: struct {
 	editStatus:         string,
 	deleted:            bool,
 	removedByServer:    bool,
+	// Protocol 54, only when set: headlessMessageDevice.
+	device:             string `json:"device,omitempty"`,
 	// Protocol 27, as in HeadlessRoomChatJSON.
 	attachments:        []HeadlessAttachmentJSON,
 	attachmentsChanged: bool,
@@ -1090,6 +1096,8 @@ HeadlessDirectHistoryMessageJSON :: struct {
 	editStatus:         string,
 	deleted:            bool,
 	removedByServer:    bool,
+	// Protocol 54, only when set: headlessMessageDevice.
+	device:             string `json:"device,omitempty"`,
 	attachments:        []HeadlessAttachmentJSON,
 	attachmentsChanged: bool,
 	encrypted:          bool,
@@ -1285,6 +1293,8 @@ headlessDirectSecurity :: proc(
 			fields.decryptError = "unsigned"
 		case .BadSignature:
 			fields.decryptError = "bad_signature"
+		case .Device:
+			fields.decryptError = "unknown_device"
 		}
 	}
 	return fields
@@ -1351,6 +1361,7 @@ headlessDirectMessageFields :: proc(
 		editStatus = HEADLESS_EDIT_STATUS_NAMES[entry.edit.status],
 		deleted = entry.deleted,
 		removedByServer = entry.deleted && entry.edit.deleteStatus != .Author,
+		device = headlessMessageDevice(entry.security.device, entry.edit),
 	}
 }
 
@@ -2331,7 +2342,7 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"voice-join", 1, 0, .None, "voice-join ROOM_ID",
 		"joins a room's voice; done at voice_status joined", headlessCommandVoiceJoin},
 	{"voice-leave", 0, 0, .None, "voice-leave", "leaves voice", headlessCommandVoiceLeave},
-	{"voice-source", 1, 0, .None, "voice-source tone:HZ[:AMP]|file:PATH|silence|device[:NAME]",
+	{"voice-source", 1, 0, .None, "voice-source tone:HZ[:AMP]|file:PATH|silence|none|device[:NAME]",
 		"what the next join sends (files: raw F32LE mono 48 kHz)", headlessCommandVoiceSource},
 	{"voice-sink", 1, 0, .None, "voice-sink file:PATH|null|device[:NAME]",
 		"where the next join plays (files: raw F32LE mono 48 kHz)", headlessCommandVoiceSink},
@@ -2403,9 +2414,10 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"rooms: the relay drops them, video_drops)", headlessCommandVideoForge},
 	{"video-delay", 1, 0, .None, "video-delay MS",
 		"add MS to the round trip of received video (test builds)", headlessCommandVideoDelay},
-	{"video-loss", 1, 0, .None, "video-loss FRACTION",
-		"drops that share of received video datagrams (a -define:HAYCHAT_TEST_FAULTS=true " +
-		"build, whose environment can set it at start)", headlessCommandVideoLoss},
+	{"video-loss", 1, 1, .None, "video-loss FRACTION [even]",
+		"drops that share of received video datagrams, each by chance, or with even exactly " +
+		"that share of the original fragments (a -define:HAYCHAT_TEST_FAULTS=true build, " +
+		"whose environment can set it at start)", headlessCommandVideoLoss},
 	{"attach-upload", 1, 0, .Required,
 		"attach-upload ROOM_ID|@USER_ID [--unchecked] [--as-is] FILE...",
 		"uploads a file to a room or a direct conversation; attachment_progress, then " +
@@ -2842,6 +2854,7 @@ headlessWriteDirectMessageLine :: proc(
 			editStatus = fields.editStatus,
 			deleted = fields.deleted,
 			removedByServer = fields.removedByServer,
+			device = fields.device,
 		},
 	)
 	headlessRecordEvent(harness, kind)
@@ -3703,7 +3716,7 @@ headlessSendDirect :: proc(
 		peerUserID,
 	)
 	mode := directSendMode(
-		State_e2eePeerKeyInfo(state, serverID, peerUserID),
+		State_directKeyInfo(state, serverID, peerUserID),
 		conversation.fallbackOn,
 	)
 	blobIds, text, attachOK := headlessTakeAttachOptions(harness, command, command.args[1])
@@ -4566,7 +4579,7 @@ headlessMain :: proc(args: []string) -> int {
 	defer delete(messageCacheDir)
 	harness := HeadlessHarness {
 		out         = os.to_writer(jsonOut),
-		commands    = HEADLESS_COMMANDS[:],
+		commands    = headlessCommandTable(),
 		running     = true,
 		keyStoreDir = keyStoreDir,
 		messageCacheDir = messageCacheDir,

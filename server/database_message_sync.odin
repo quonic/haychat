@@ -109,20 +109,23 @@ DATABASE_DIRECT_CHANGE_LOOKS_SQL ::
 	"AND dc_e.change_id < dc_ids.below ORDER BY dc_e.change_id DESC LIMIT 1)) dc)"
 
 // The columns of one item, from a message m and an edit e: change number, common.SyncedItemKind,
-// the message's ID, sender, client message ID and time, a tombstone's time and signature, and an
-// edit's ID, client message ID and time. The sealed bytes of the message or edit follow them: a
-// direct message's through DATABASE_DIRECT_SEALED_*.
+// the message's ID, sender, client message ID and time, a tombstone's time and signature, an
+// edit's ID, client message ID and time, and who signed the item: the message, the edit or the
+// delete. The sealed bytes of the message or edit follow them: a direct message's through
+// DATABASE_DIRECT_SEALED_*, once for a message and once for an edit, whose wraps are in tables of
+// their own.
 @(private = "file")
 DATABASE_SYNC_MESSAGE_COLUMNS_SQL ::
 	"m.change_id, CASE WHEN m.deleted_at IS NULL THEN 1 ELSE 3 END AS kind, m.id, " +
-	"m.sender_user_id, m.client_message_id, m.created_at"
+	"m.sender_user_id, m.client_message_id, m.created_at, " +
+	"CASE WHEN m.deleted_at IS NULL THEN m.signer ELSE m.delete_signer END AS signer"
 @(private = "file")
 DATABASE_SYNC_TOMBSTONE_COLUMNS_SQL ::
 	", m.deleted_at, m.delete_signature, NULL::bigint AS edit_id, " +
 	"NULL::bytea AS edit_message_id, NULL::timestamptz AS edited_at"
 @(private = "file")
 DATABASE_SYNC_EDIT_COLUMNS_SQL ::
-	"e.change_id, 2 AS kind, m.id, m.sender_user_id, m.client_message_id, m.created_at"
+	"e.change_id, 2 AS kind, m.id, m.sender_user_id, m.client_message_id, m.created_at, e.signer"
 @(private = "file")
 DATABASE_SYNC_EDITED_COLUMNS_SQL ::
 	", NULL::timestamptz AS deleted_at, NULL::bytea AS delete_signature, e.id AS edit_id, " +
@@ -134,7 +137,8 @@ DATABASE_SYNC_ANSWER_COLUMNS_SQL ::
 	"COALESCE(encode(i.client_message_id, 'hex'), ''), i.created_at::text, " +
 	"COALESCE(i.deleted_at::text, ''), " +
 	"COALESCE(encode(i.delete_signature, 'hex'), ''), COALESCE(i.edit_id, 0)::text, " +
-	"COALESCE(encode(i.edit_message_id, 'hex'), ''), COALESCE(i.edited_at::text, ''), "
+	"COALESCE(encode(i.edit_message_id, 'hex'), ''), COALESCE(i.edited_at::text, ''), " +
+	"COALESCE(encode(i.signer, 'hex'), ''), "
 
 // One page of room $2 for $1: what is above $3, at most $4 items (one more than the page, to see
 // whether there is more), ascending. The first two columns are on every row: the history's name
@@ -170,20 +174,28 @@ DATABASE_SYNC_ROOM_SQL ::
 // FROM sent to TO.
 @(private = "file")
 DATABASE_SYNC_DIRECT_MESSAGES_SQL ::
-	"(SELECT " + DATABASE_SYNC_MESSAGE_COLUMNS_SQL + ", m.envelope AS sealed" +
+	"(SELECT " + DATABASE_SYNC_MESSAGE_COLUMNS_SQL + ", m.envelope AS sealed, m.wrap_hashes" +
 	DATABASE_SYNC_TOMBSTONE_COLUMNS_SQL + " FROM direct_messages m WHERE p.ok " +
 	"AND (m.envelope IS NOT NULL OR m.deleted_at IS NOT NULL) AND m.change_id > $3::bigint " +
 	"AND m.sender_user_id = "
 @(private = "file")
 DATABASE_SYNC_DIRECT_EDITS_SQL ::
-	"(SELECT " + DATABASE_SYNC_EDIT_COLUMNS_SQL + ", e.envelope AS sealed" +
+	"(SELECT " + DATABASE_SYNC_EDIT_COLUMNS_SQL + ", e.envelope AS sealed, e.wrap_hashes" +
 	DATABASE_SYNC_EDITED_COLUMNS_SQL + " FROM direct_message_edits e " +
 	"JOIN direct_messages m ON m.id = e.message_id WHERE p.ok AND e.envelope IS NOT NULL " +
 	"AND e.change_id > $3::bigint AND e.sender_user_id = "
 
-// The same page of the direct conversation between $1 and $2.
+// The same page of the direct conversation between $1 and $2, for the device with the key $5 that
+// says it holds the older keys $6 (DATABASE_READER_*).
 DATABASE_SYNC_DIRECT_SQL ::
-	"SELECT " + DATABASE_SYNC_ANSWER_COLUMNS_SQL + DATABASE_DIRECT_SEALED_OPEN_SQL + "i.sealed" +
+	"WITH " + DATABASE_READER_OPEN_SQL + "$1" + DATABASE_READER_DEVICE_SQL + "$5" +
+	DATABASE_READER_HELD_SQL + "$6" + DATABASE_READER_CLOSE_SQL + " " +
+	"SELECT " + DATABASE_SYNC_ANSWER_COLUMNS_SQL + DATABASE_DIRECT_SEALED_OPEN_SQL +
+	"CASE WHEN i.kind = 1 THEN i.sealed END" + DATABASE_DIRECT_SEALED_HASHES_SQL +
+	"i.wrap_hashes" + DATABASE_DIRECT_SEALED_MESSAGE_SQL + "CASE WHEN i.kind = 1 THEN i.id END" +
+	DATABASE_DIRECT_SEALED_CLOSE_SQL + ", " + DATABASE_DIRECT_SEALED_OPEN_SQL +
+	"CASE WHEN i.kind = 2 THEN i.sealed END" + DATABASE_DIRECT_SEALED_HASHES_SQL +
+	"i.wrap_hashes" + DATABASE_DIRECT_SEALED_EDIT_SQL + "i.edit_id" +
 	DATABASE_DIRECT_SEALED_CLOSE_SQL + " FROM (SELECT (EXISTS (SELECT 1 FROM users " +
 	"WHERE id = $2::bigint AND id <> $1::bigint) AND " + DATABASE_DIRECT_PEER_KNOWN_OPEN_SQL +
 	"$1" + DATABASE_DIRECT_PEER_KNOWN_MIDDLE_SQL + "$2" + DATABASE_DIRECT_PEER_KNOWN_CLOSE_SQL +
@@ -327,9 +339,12 @@ databaseExecuteSyncMessages :: proc(
 	databaseMessageParamsAddInt(&params, wanted.roomId > 0 ? wanted.roomId : wanted.peerUserId)
 	databaseMessageParamsAddInt(&params, wanted.afterChangeId)
 	databaseMessageParamsAddInt(&params, limit + 1)
-	query: cstring = DATABASE_SYNC_DIRECT_SQL
-	if wanted.roomId > 0 {
-		query = DATABASE_SYNC_ROOM_SQL
+	query: cstring = DATABASE_SYNC_ROOM_SQL
+	if wanted.roomId == 0 {
+		query = DATABASE_SYNC_DIRECT_SQL
+		deviceParam, heldParam := databaseReaderParams(request.reader)
+		databaseMessageParamsAddOwned(&params, deviceParam)
+		databaseMessageParamsAddOwned(&params, heldParam)
 	}
 	result := databaseMessageParamsRun(conn, query, &params)
 	if result == nil {
@@ -421,23 +436,32 @@ databaseGetSyncedItem :: proc(
 	if !changeOK || !kindOK || !messageOK || !senderOK {
 		return item, false
 	}
-	sealed :: proc(result: pg.Result, row: i32, room: bool) -> []u8 {
-		FIRST :: 13
-		if room {
-			return databaseGetOwnedHexBytes(result, row, FIRST)
-		}
-		return databaseGetDirectSealed(result, row, FIRST)
-	}
+	signer := databaseGetMessageSigner(result, row, 13)
+	SEALED_FIRST :: 14
 	switch kind {
 	case int(common.SyncedItemKind.Message):
 		item.kind = .Message
-		item.sealed = sealed(result, row, room)
+		item.signer = signer
+		if room {
+			item.sealed = databaseGetOwnedHexBytes(result, row, SEALED_FIRST)
+		} else {
+			item.sealed, item.ownWrap = databaseGetDirectSealed(result, row, SEALED_FIRST)
+		}
 		return item, len(item.sealed) > 0
 	case int(common.SyncedItemKind.Edit):
 		item.kind = .Edit
 		item.edit.id = databaseGetIntOrZero(result, row, 10)
 		item.edit.timestamp = databaseGetText(result, row, 12)
-		item.edit.sealed = sealed(result, row, room)
+		item.edit.signer = signer
+		if room {
+			item.edit.sealed = databaseGetOwnedHexBytes(result, row, SEALED_FIRST)
+		} else {
+			item.edit.sealed, item.edit.ownWrap = databaseGetDirectSealed(
+				result,
+				row,
+				SEALED_FIRST + DATABASE_DIRECT_SEALED_COLUMN_COUNT,
+			)
+		}
 		return item,
 			databaseGetHexBytes(result, row, 11, item.edit.clientMessageId[:]) &&
 			item.edit.id > 0 &&
@@ -448,6 +472,7 @@ databaseGetSyncedItem :: proc(
 		if !databaseGetHexBytes(result, row, 9, item.deletion.signature[:]) {
 			item.deletion.signature = {}
 		}
+		item.deletion.signer = signer
 		return item, true
 	}
 	return item, false

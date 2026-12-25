@@ -36,6 +36,9 @@ MESSAGE_REPORT_REQUESTS_PER_SECOND :: 1
 MESSAGE_REPORTS_PAGE_MAX :: 20
 // How long a closed report is kept, with everything it holds.
 MESSAGE_REPORTS_RETENTION_DAYS :: 90
+// How long the files of a message whose sender deleted it stay for the open reports that list them,
+// from the delete on (#316). They go sooner when the last of those reports is closed.
+MESSAGE_REPORT_FILES_KEPT_DAYS :: 30
 // A report's reason and a handler's closing note: at most this many bytes of UTF-8 without
 // control characters, both optional (messageReportTextIsValid).
 MESSAGE_REPORT_TEXT_MAX_BYTES :: ATTACHMENT_REMOVE_REASON_MAX_BYTES
@@ -66,6 +69,8 @@ ClientReportMessagePayload :: struct {
 	content:                 string,
 	signature:               SignatureBytes,
 	sealed:                  []u8,
+	// Protocol 54: the signer of these bytes, used only together with them.
+	signer:                  MessageSigner `cbor_tag:"signer"`,
 }
 
 ClientReportMessagePayload_deinit :: proc(payload: ^ClientReportMessagePayload) {
@@ -157,6 +162,7 @@ MessageReportEntry :: struct {
 	content:                    string,
 	signature:                  SignatureBytes,
 	sealed:                     []u8,
+	signer:                     MessageSigner `cbor_tag:"signer"`, // Protocol 54
 	messageKey:                 MessageKey,
 	recipientIdentityPublicKey: IdentityPublicKeyBytes,
 	attachments:                [dynamic]AttachmentRef,
@@ -274,8 +280,13 @@ MESSAGE_REPORT_NOTE_INVALID_MESSAGE ::
 // What a handler's client found out about a report by itself.
 MessageReportVerdict :: enum u8 {
 	None, // Not checked yet
-	// The sender signed exactly this version of this message, and this is its text.
+	// The sender signed exactly this version of this message, and this is its text. finding.signer
+	// says whether the device that signed it still counts.
 	Verified,
+	// Protocol 54: signed by a device of the sender's that the client does not know, or that names
+	// a device list it does not have. Nothing else was looked at: the client asks for the lists and
+	// checks again.
+	WaitingForLists,
 	// The bytes are not a message, or the sender's identity key did not sign them for this
 	// server, conversation, message ID and version: forged, altered, or somebody else's.
 	NotSigned,
@@ -291,6 +302,9 @@ MessageReportVerdict :: enum u8 {
 // sealed message, whose files carry their keys; MessageReportFinding_deinit wipes it.
 MessageReportFinding :: struct {
 	verdict: MessageReportVerdict,
+	// Of a Verified one (protocol 54): Valid, RemovedDevice or AccountKeyRemoved, and the device.
+	signer:  DeviceSignatureResult,
+	device:  DeviceEntry,
 	content: string,
 	sealed:  SealedDirectMessagePlaintext,
 }
@@ -305,8 +319,8 @@ MessageReportFinding_deinit :: proc(
 }
 
 // Checks a report against the caller's pins: serverIdentityPublicKey for the server it came from
-// and senderIdentityPublicKey for the account it names as the sender. Both must be the caller's
-// own; the server's idea of them proves nothing.
+// and sender, the account key and the device lists of the account it names as the sender. Both must
+// be the caller's own; the server's idea of them proves nothing.
 //
 // The signature binds the server, the room (or both sides), the sender, the version's client
 // message ID, an edit's original, and for a sealed room message its epoch, chain and index. So a
@@ -316,7 +330,7 @@ MessageReportFinding_deinit :: proc(
 checkMessageReport :: proc(
 	entry: MessageReportEntry,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	sender: ^KnownDeviceLists,
 	allocator := context.allocator,
 ) -> MessageReportFinding {
 	entry := entry
@@ -324,6 +338,15 @@ checkMessageReport :: proc(
 	if entry.kind != .Room && entry.kind != .Direct {
 		return {verdict = .NotSigned}
 	}
+	signedBy, device, signer := findMessageSigner(sender, entry.signer)
+	#partial switch signer {
+	case .Valid:
+	case .UnknownDevice:
+		return {verdict = .WaitingForLists}
+	case:
+		return {verdict = .NotSigned}
+	}
+	signer = judgeMessageSigner(sender, entry.signer, device, true)
 	isEdit := entry.clientMessageId != entry.originalClientMessageId
 	if len(entry.sealed) == 0 {
 		if !plaintextEvidenceIsSigned(
@@ -338,11 +361,19 @@ checkMessageReport :: proc(
 				attachments = entry.attachments[:],
 			},
 			serverIdentityPublicKey,
-			senderIdentityPublicKey,
+			signedBy,
 		) {
 			return {verdict = .NotSigned}
 		}
-		return {verdict = .Verified, content = cloneText(entry.content, allocator)}
+		if signer == .WaitingForLists {
+			return {verdict = .WaitingForLists}
+		}
+		return {
+			verdict = .Verified,
+			signer = signer,
+			device = device,
+			content = cloneText(entry.content, allocator),
+		}
 	}
 
 	plaintext: SealedDirectMessagePlaintext
@@ -356,7 +387,7 @@ checkMessageReport :: proc(
 				senderUserID = entry.senderId,
 				clientMessageID = entry.clientMessageId,
 			},
-			senderIdentityPublicKey,
+			signedBy,
 			entry.messageKey,
 			allocator,
 		)
@@ -367,12 +398,13 @@ checkMessageReport :: proc(
 				serverIdentityPublicKey = serverIdentityPublicKey,
 				senderUserID = entry.senderId,
 				recipientUserID = entry.recipientId,
-				senderIdentityPublicKey = senderIdentityPublicKey,
+				senderIdentityPublicKey = sender.accountKey,
 				recipientIdentityPublicKey = entry.recipientIdentityPublicKey,
 				clientMessageID = entry.clientMessageId,
 			},
 			entry.messageKey,
 			allocator,
+			signedBy,
 		)
 	}
 	#partial switch err {
@@ -386,13 +418,23 @@ checkMessageReport :: proc(
 	case:
 		return {verdict = .NotSigned}
 	}
+	if signer == .WaitingForLists {
+		SealedDirectMessagePlaintext_deinit(&plaintext, allocator)
+		return {verdict = .WaitingForLists}
+	}
 	namesOriginal := plaintext.hasReplaces && plaintext.replaces == entry.originalClientMessageId
 	if plaintext.hasReplaces != isEdit || isEdit && !namesOriginal {
 		SealedDirectMessagePlaintext_deinit(&plaintext, allocator)
 		return {verdict = .WrongVersion}
 	}
 	content := cloneText(plaintext.content, allocator)
-	return {verdict = .Verified, content = content, sealed = plaintext}
+	return {
+		verdict = .Verified,
+		signer = signer,
+		device = device,
+		content = content,
+		sealed = plaintext,
+	}
 }
 
 // Opens a sealed room message with the message key a member disclosed: the signature against
@@ -401,7 +443,7 @@ checkMessageReport :: proc(
 openRoomMessageEvidence :: proc(
 	sealed: []u8,
 	roomContext: RoomMessageContext,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	messageKey: MessageKey,
 	allocator := context.allocator,
 ) -> (
@@ -414,7 +456,7 @@ openRoomMessageEvidence :: proc(
 	opened := openRoomMessage(
 		message,
 		roomContext,
-		senderIdentityPublicKey,
+		signer,
 		messageKey,
 		buffer[:],
 	) or_return
@@ -435,12 +477,12 @@ PlaintextEvidence :: struct {
 	attachments:    []AttachmentRef,
 }
 
-// Whether the sender signed evidence. Shared by the handler's client (with its pin) and the
-// server (with the account's key, for a message it no longer has).
+// Whether signer signed evidence. Shared by the handler's client (with a device of its pin) and the
+// server (with one of the account's, for a message it no longer has).
 plaintextEvidenceIsSigned :: proc(
 	evidence: PlaintextEvidence,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 ) -> bool {
 	if evidence.version != evidence.original {
 		fields := MessageChangeFields {
@@ -451,7 +493,7 @@ plaintextEvidenceIsSigned :: proc(
 			edit                    = evidence.version,
 		}
 		verify := evidence.kind == .Room ? verifyRoomMessageEdit : verifyDirectMessageEdit
-		return verify(fields, evidence.content, senderIdentityPublicKey, evidence.signature)
+		return verify(fields, evidence.content, signer, evidence.signature)
 	}
 	if evidence.kind == .Room {
 		return verifyPlaintextRoomMessage(
@@ -462,7 +504,7 @@ plaintextEvidenceIsSigned :: proc(
 				clientMessageID = evidence.version,
 			},
 			evidence.content,
-			senderIdentityPublicKey,
+			signer,
 			evidence.signature,
 			evidence.attachments,
 		)
@@ -475,7 +517,7 @@ plaintextEvidenceIsSigned :: proc(
 			clientMessageID = evidence.version,
 		},
 		evidence.content,
-		senderIdentityPublicKey,
+		signer,
 		evidence.signature,
 		evidence.attachments,
 	)
@@ -504,6 +546,7 @@ DatabaseReportMessageRequest :: struct {
 	content:                 string,
 	signature:               SignatureBytes,
 	sealed:                  []u8,
+	signer:                  MessageSigner,
 	serverIdentityPublicKey: IdentityPublicKeyBytes,
 }
 
@@ -561,17 +604,21 @@ MessageReportCloseOutcome :: enum u8 {
 }
 
 // closedAt and note are owned; handlerUserIds (owned) as in DatabaseReportMessageResult.
+// releasedBlobs (owned) are the files that stayed for this report alone (#316) and go now, with
+// the kind of removal that everybody else has seen.
 DatabaseCloseMessageReportResult :: struct {
 	outcome:        MessageReportCloseOutcome,
 	closedAt:       string,
 	note:           string,
 	handlerUserIds: [dynamic]int,
+	releasedBlobs:  [dynamic]DatabaseAttachmentBlob,
 }
 
 DatabaseCloseMessageReportResult_deinit :: proc(result: ^DatabaseCloseMessageReportResult) {
 	delete(result.closedAt)
 	wipeAndDeleteString(&result.note)
 	delete(result.handlerUserIds)
+	delete(result.releasedBlobs)
 	result^ = {}
 }
 

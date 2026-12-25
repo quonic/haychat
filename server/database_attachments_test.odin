@@ -12,7 +12,6 @@ import "pg"
 // download check (D10, protocol 27), the sweeper's rules and the startup scan's lookup, and
 // (protocol 27) binding blobs in the room message insert.
 
-@(private = "file")
 AttachmentSQLTestLimits :: struct {
 	maxBytes, quota, perHour, capacity: i64,
 }
@@ -29,7 +28,6 @@ attachmentSQLTestBlob :: proc() -> common.AttachmentBlobID {
 	return blobId
 }
 
-@(private = "file")
 attachmentSQLTestRun :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseAttachmentRequest,
@@ -1339,7 +1337,6 @@ testAttachmentRoomDeletionSweepsItsFilesAgainstPostgreSQL :: proc(t: ^testing.T)
 
 // ── Moderation (protocol 28, attachments plan F3, D22) ───────────────────────────────────
 
-@(private = "file")
 attachmentSQLTestRemove :: proc(
 	conn: pg.Conn,
 	userID: int,
@@ -1805,7 +1802,6 @@ attachmentSQLTestHelperBlock :: proc() -> string {
 
 // Runs the SQL helper's block for blob with reason; "" when it removed the blob, otherwise the
 // error PostgreSQL raised.
-@(private = "file")
 attachmentSQLTestRunHelper :: proc(
 	conn: pg.Conn,
 	blob: common.AttachmentBlobID,
@@ -1834,7 +1830,6 @@ attachmentSQLTestRunHelper :: proc(
 
 // One log row of blob as text: owner/remover/reason/room/direct/encrypted/chat/direct
 // message/name ('-' for NULL), or 'none'.
-@(private = "file")
 attachmentSQLTestLogRow :: proc(conn: pg.Conn, blob: common.AttachmentBlobID) -> string {
 	return databaseAdminTestValue(
 		conn,
@@ -2376,16 +2371,24 @@ testPictureSizeStaysSignedAgainstPostgreSQL :: proc(t: ^testing.T) {
 		}
 		refs[1].width = 3024
 		refs[1].height = 65_535
-		signature, ok := common.signPlaintextRoomMessage(fields, "look", privateKey, refs[:])
+		signature, ok := common.signPlaintextRoomMessage(
+			fields,
+			"look",
+			serverTestSigningKey(privateKey),
+			refs[:],
+		)
 		assert(ok, "expected the message signed")
-		request := common.DatabasePostRoomChatMessageRequest {
-			roomId          = fields.roomID,
-			senderId        = sender,
-			content         = strings.clone("look"),
-			clientMessageId = fields.clientMessageID,
-			signature       = signature,
-			attachments     = common.AttachmentRefs_clone(refs[:]),
-		}
+		request := serverTestSignedBy(
+			common.DatabasePostRoomChatMessageRequest {
+				roomId = fields.roomID,
+				senderId = sender,
+				content = strings.clone("look"),
+				clientMessageId = fields.clientMessageID,
+				signature = signature,
+				attachments = common.AttachmentRefs_clone(refs[:]),
+			},
+			privateKey,
+		)
 		defer IPC__database_query_request_deinit(request)
 		response := databaseExecuteRequest(conn, request)
 		defer IPC__database_query_response_deinit(response)
@@ -2423,11 +2426,17 @@ testPictureSizeStaysSignedAgainstPostgreSQL :: proc(t: ^testing.T) {
 			if message.deleted {
 				continue
 			}
+			known := common.KnownDeviceLists {
+				accountKey = publicKey,
+			}
+			signer, _, found := common.findMessageSigner(&known, message.signer)
 			assert(
+				found == .Valid &&
+				common.messageSignerIsSet(message.signer) &&
 				common.verifyPlaintextRoomMessage(
 					fields,
 					message.content,
-					publicKey,
+					signer,
 					message.signature,
 					message.attachments[:],
 				),
@@ -2482,6 +2491,7 @@ testPictureSizeStaysSignedAgainstPostgreSQL :: proc(t: ^testing.T) {
 				clientMessageId = message.message,
 				content = "look",
 				signature = message.sent,
+				signer = serverTestSigner(privateKey),
 				serverIdentityPublicKey = serverKey,
 			},
 		)
@@ -2502,8 +2512,11 @@ testPictureSizeStaysSignedAgainstPostgreSQL :: proc(t: ^testing.T) {
 		response.success && listedOK && len(listed.entries) == 3,
 		fmt.tprintf("expected three reports, got %v", response),
 	)
+	known := common.KnownDeviceLists {
+		accountKey = publicKey,
+	}
 	for entry in listed.entries {
-		finding := common.checkMessageReport(entry, serverKey, publicKey)
+		finding := common.checkMessageReport(entry, serverKey, &known)
 		defer common.MessageReportFinding_deinit(&finding)
 		assert(
 			finding.verdict == .Verified &&
@@ -2523,16 +2536,24 @@ testPictureSizeStaysSignedAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	refs := [1]common.AttachmentRef{attachmentSQLTestRef(photo, 30, photoSHA, "photo.png")}
 	refs[0].width, refs[0].height = 1, 2
-	signature, signOK := common.signPlaintextDirectMessage(direct, "", privateKey, refs[:])
+	signature, signOK := common.signPlaintextDirectMessage(
+		direct,
+		"",
+		serverTestSigningKey(privateKey),
+		refs[:],
+	)
 	assert(signOK, "expected the direct message signed")
-	request := common.DatabasePostDirectMessageRequest {
-		senderId        = alice,
-		recipientId     = bob,
-		content         = strings.clone(""),
-		clientMessageId = direct.clientMessageID,
-		signature       = signature,
-		attachments     = common.AttachmentRefs_clone(refs[:]),
-	}
+	request := serverTestSignedBy(
+		common.DatabasePostDirectMessageRequest {
+			senderId = alice,
+			recipientId = bob,
+			content = strings.clone(""),
+			clientMessageId = direct.clientMessageID,
+			signature = signature,
+			attachments = common.AttachmentRefs_clone(refs[:]),
+		},
+		privateKey,
+	)
 	posted := databaseExecuteRequest(conn, request)
 	IPC__database_query_request_deinit(request)
 	assert(
@@ -2549,11 +2570,14 @@ testPictureSizeStaysSignedAgainstPostgreSQL :: proc(t: ^testing.T) {
 	defer IPC__database_query_response_deinit(history)
 	messages := history.result.(common.DatabaseDirectHistoryResult).messages
 	assert(len(messages) == 1, "expected the direct message in its history")
+	signer, _, found := common.findMessageSigner(&known, messages[0].signer)
 	assert(
+		found == .Valid &&
+		common.messageSignerIsSet(messages[0].signer) &&
 		common.verifyPlaintextDirectMessage(
 			direct,
 			"",
-			publicKey,
+			signer,
 			messages[0].signature,
 			messages[0].attachments[:],
 		),

@@ -130,6 +130,13 @@ textInputKey :: proc(id: ID) -> u64 {
 	return hashString(u64(id), "text")
 }
 
+// The input's text laid out, or display instead of it. Hebrew and Arabic begin at the field's right
+// edge.
+@(private = "file")
+textInputText :: proc(ctx: ^Context, id: ID, display: string, wrapW: f32) -> Text {
+	return textGet(ctx, textInputKey(id), .Regular, display, wrapW, fillsWidth = true)
+}
+
 // The text shown in the input: the buffer, plus any IME composition at the caret.
 @(private = "file")
 textInputDisplay :: proc(ctx: ^Context, id: ID, buf: []u8) -> (display: string, preeditAt: int) {
@@ -154,7 +161,7 @@ textInputPadding :: proc(ctx: ^Context) -> Vec2 {
 textInputHeight :: proc(ctx: ^Context, id: ID, buf: []u8, width: f32) -> f32 {
 	padding := textInputPadding(ctx)
 	display, _ := textInputDisplay(ctx, id, buf)
-	text := textGet(ctx, textInputKey(id), .Regular, display, max(1, width - padding.x * 2))
+	text := textInputText(ctx, id, display, max(1, width - padding.x * 2))
 	line := lineHeight(ctx)
 	contentH := clamp(textHeight(ctx, text), line, line * TEXT_INPUT_MAX_LINES)
 	return contentH + padding.y * 2
@@ -174,13 +181,12 @@ textInput :: proc(
 	inner := shrinkXY(r, padding.x, padding.y)
 	wrapW := max(1, inner.w)
 	scroll := scrollState(ctx, id)
-	key := textInputKey(id)
 
 	focused := hasFocus(ctx, id)
 	if focused && ctx.editOwner != id {
 		// Focus moved here from another input: start with the caret at the end.
 		ctx.editOwner = id
-		ctx.edit = TextEditState{len(buf), len(buf)}
+		ctx.edit = TextEditState_at(len(buf))
 	}
 	if ctx.editOwner == id {
 		TextEdit_clamp(&ctx.edit, buf[:])
@@ -191,27 +197,28 @@ textInput :: proc(
 		ctx.wantCursor = .TEXT
 	}
 	if it.pressed || it.held {
-		text := textGet(ctx, key, .Regular, string(buf[:]), wrapW)
+		text := textInputText(ctx, id, string(buf[:]), wrapW)
 		local := ctx.input.mousePos - Vec2{inner.x, inner.y - scroll.offset}
-		offset := textOffsetAtPoint(ctx, text, local)
+		offset, atLineEnd := textOffsetAtPoint(ctx, text, local)
 		if it.pressed {
 			takeFocus(ctx, id)
 			focused = true
 			if ctx.editOwner != id {
 				ctx.editOwner = id
-				ctx.edit = TextEditState{offset, offset}
+				ctx.edit = TextEditState_at(offset)
 			}
 			switch {
 			case ctx.input.clickCount >= 3:
 				TextEdit_selectAll(&ctx.edit, buf[:])
 			case ctx.input.clickCount == 2:
-				lo, hi := wordBounds(string(buf[:]), offset)
+				lo, hi := wordBounds(string(buf[:]), atLineEnd ? offset - 1 : offset)
 				ctx.edit = TextEditState{caret = hi, anchor = lo}
 			case:
-				TextEdit_setCaret(&ctx.edit, offset, keyHasShift(SDL.GetModState()))
+				extend := keyHasShift(SDL.GetModState())
+				TextEdit_setCaret(&ctx.edit, offset, extend, atLineEnd)
 			}
 		} else if ctx.input.clickCount < 2 {
-			TextEdit_setCaret(&ctx.edit, offset, true)
+			TextEdit_setCaret(&ctx.edit, offset, true, atLineEnd)
 			requestFrame(ctx)
 		}
 		ctx.caretBlinkStartMS = ctx.nowMS
@@ -223,7 +230,7 @@ textInput :: proc(
 		focused = true
 		if ctx.editOwner != id {
 			ctx.editOwner = id
-			ctx.edit = TextEditState{len(buf), len(buf)}
+			ctx.edit = TextEditState_at(len(buf))
 		}
 		ctx.textMenu.requested = id
 		ctx.textMenu.requestFrame = ctx.frame
@@ -236,7 +243,7 @@ textInput :: proc(
 		focused = true
 		if ctx.editOwner != id {
 			ctx.editOwner = id
-			ctx.edit = TextEditState{len(buf), len(buf)}
+			ctx.edit = TextEditState_at(len(buf))
 		}
 		TextEdit_clamp(&ctx.edit, buf[:])
 		if textInputApplyCommand(ctx, buf, command, maxBytes) {
@@ -263,13 +270,13 @@ textInput :: proc(
 	}
 
 	display, preeditAt := textInputDisplay(ctx, id, buf[:])
-	text := textGet(ctx, key, .Regular, display, wrapW)
+	text := textInputText(ctx, id, display, wrapW)
 	contentH := textHeight(ctx, text)
 	caretOffset := ctx.edit.caret
 	if preeditAt >= 0 {
 		caretOffset = preeditAt + len(ctx.preedit)
 	}
-	caret := caretRect(ctx, text, caretOffset)
+	caret := caretRect(ctx, text, caretOffset, ctx.edit.atLineEnd && preeditAt < 0)
 
 	// Keep the caret inside the visible part of a scrolled input.
 	scroll.contentH = contentH
@@ -306,7 +313,8 @@ textInput :: proc(
 		drawText(ctx, text, origin, ctx.theme.fg)
 	}
 	if preeditAt >= 0 {
-		underlineTextRange(ctx, text, origin, preeditAt, preeditAt + len(ctx.preedit))
+		end := preeditAt + len(ctx.preedit)
+		fillTextRange(ctx, text, origin, preeditAt, end, ctx.theme.fg, max(1, dp(ctx, 1)))
 	}
 	if focused {
 		elapsed := ctx.nowMS - ctx.caretBlinkStartMS
@@ -334,22 +342,6 @@ textInput :: proc(
 }
 
 @(private = "file")
-underlineTextRange :: proc(ctx: ^Context, text: Text, origin: Vec2, lo, hi: int) {
-	start := caretRect(ctx, text, lo)
-	end := caretRect(ctx, text, hi)
-	thickness := max(1, dp(ctx, 1))
-	if start.y == end.y {
-		underline := Rect {
-			origin.x + start.x,
-			origin.y + start.y + start.h - thickness,
-			end.x - start.x,
-			thickness,
-		}
-		fillRect(ctx, underline, ctx.theme.fg)
-	}
-}
-
-@(private = "file")
 textInputHandleKeys :: proc(
 	ctx: ^Context,
 	id: ID,
@@ -374,31 +366,33 @@ textInputHandleKeys :: proc(
 				continue
 			}
 			switch e.key {
-			case SDL.K_LEFT:
-				TextEdit_moveLeft(st, buf[:], ctrl, shift)
-			case SDL.K_RIGHT:
-				TextEdit_moveRight(st, buf[:], ctrl, shift)
-			case SDL.K_HOME:
-				if ctrl {
-					TextEdit_setCaret(st, 0, shift)
+			case SDL.K_LEFT, SDL.K_RIGHT:
+				// Left is forward in a paragraph from right to left, also in its words that go the
+				// other way: the caret moves back there for some letters, but gets through.
+				text := textInputText(ctx, id, string(buf[:]), wrapW)
+				if (e.key == SDL.K_LEFT) == textGoesLeftAt(ctx, text, st.caret) {
+					TextEdit_moveRight(st, buf[:], ctrl, shift)
 				} else {
-					lineStart, _ := textInputLineBounds(ctx, id, buf[:], wrapW, st.caret)
-					TextEdit_setCaret(st, lineStart, shift)
+					TextEdit_moveLeft(st, buf[:], ctrl, shift)
 				}
-			case SDL.K_END:
-				if ctrl {
+			case SDL.K_HOME, SDL.K_END:
+				text := textInputText(ctx, id, string(buf[:]), wrapW)
+				lineStart, lineEnd, wraps := textLineAt(ctx, text, st.caret, st.atLineEnd)
+				switch {
+				case e.key == SDL.K_HOME:
+					TextEdit_setCaret(st, ctrl ? 0 : lineStart, shift)
+				case ctrl:
 					TextEdit_setCaret(st, len(buf), shift)
-				} else {
-					_, lineEnd := textInputLineBounds(ctx, id, buf[:], wrapW, st.caret)
-					TextEdit_setCaret(st, lineEnd, shift)
+				case:
+					TextEdit_setCaret(st, lineEnd, shift, wraps)
 				}
 			case SDL.K_UP, SDL.K_DOWN:
 				up := e.key == SDL.K_UP
 				if up && len(buf) == 0 && !shift && !ctrl {
 					result.upInEmpty = true
 				}
-				target := textInputVerticalTarget(ctx, id, buf[:], wrapW, st.caret, up)
-				TextEdit_setCaret(st, target, shift)
+				text := textInputText(ctx, id, string(buf[:]), wrapW)
+				textInputMoveVertically(ctx, text, st, up, shift)
 			case SDL.K_BACKSPACE:
 				edited = TextEdit_deleteBackward(st, buf, ctrl)
 			case SDL.K_DELETE:
@@ -426,7 +420,7 @@ textInputHandleKeys :: proc(
 					edited = TextEdit_insertCleaned(st, buf, getClipboardText(), true, maxBytes)
 				}
 			case SDL.K_ESCAPE:
-				TextEdit_setCaret(st, st.caret, false)
+				st.anchor = st.caret
 				result.escaped = true
 			}
 		}
@@ -438,45 +432,36 @@ textInputHandleKeys :: proc(
 	return
 }
 
-// Returns the byte range of the visual line holding offset, excluding its line break.
+// Moves the caret one line up or down in its column, or on a shorter line to its end. From the
+// first line it goes to the text's start, from the last one to its end.
 @(private = "file")
-textInputLineBounds :: proc(
+textInputMoveVertically :: proc(
 	ctx: ^Context,
-	id: ID,
-	buf: []u8,
-	wrapW: f32,
-	offset: int,
-) -> (
-	lo, hi: int,
+	text: Text,
+	st: ^TextEditState,
+	up, extend: bool,
 ) {
-	text := textGet(ctx, textInputKey(id), .Regular, string(buf), wrapW)
-	lo, hi = textLineAt(ctx, text, offset)
-	if hi > lo && buf[hi - 1] == '\n' {
-		hi -= 1
-	}
-	return
-}
-
-// Returns the offset one visual line above or below offset, keeping the horizontal position.
-@(private = "file")
-textInputVerticalTarget :: proc(
-	ctx: ^Context,
-	id: ID,
-	buf: []u8,
-	wrapW: f32,
-	offset: int,
-	up: bool,
-) -> int {
-	text := textGet(ctx, textInputKey(id), .Regular, string(buf), wrapW)
-	caret := caretRect(ctx, text, offset)
-	if up {
-		if caret.y <= 0 {
-			return 0
+	column := st.column.? or_else caretRect(ctx, text, st.caret, st.atLineEnd).x
+	index := textPieceAt(ctx, text.entry, st.caret, st.atLineEnd)
+	layout := text.entry.layout
+	line := layout.pieces[index].line
+	offset: int
+	atLineEnd: bool
+	switch {
+	case up && line == 0:
+	case !up && line == layout.pieces[len(layout.pieces) - 1].line:
+		offset = len(text.str)
+	case:
+		line += up ? -1 : 1
+		middle := layout.top + (f32(line) + 0.5) * layout.lineSkip
+		offset, atLineEnd = textOffsetAtPoint(ctx, text, {column, middle})
+		// Where one character is on both lines, as a long emoji in a narrow field, only one of its
+		// ends is on the other.
+		if up && offset >= st.caret {
+			offset, atLineEnd = prevGraphemeBoundary(text.str, st.caret), false
+		} else if !up && offset <= st.caret {
+			offset, atLineEnd = nextGraphemeBoundary(text.str, st.caret), false
 		}
-		return textOffsetAtPoint(ctx, text, Vec2{caret.x, caret.y - caret.h / 2})
 	}
-	if caret.y + caret.h >= textHeight(ctx, text) {
-		return len(buf)
-	}
-	return textOffsetAtPoint(ctx, text, Vec2{caret.x, caret.y + caret.h * 1.5})
+	TextEdit_setCaret(st, offset, extend, atLineEnd, column)
 }

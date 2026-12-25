@@ -653,7 +653,7 @@ messageCacheScanNoteUnerased :: proc(scan: ^MessageCacheScan, removal: MessageCa
 // Where a sealed room message was in its sender's chain; nil for direct messages.
 @(private = "file")
 messageCachePositionOf :: proc(message: MessageCacheMessage) -> Maybe(common.RoomMessageHeader) {
-	if message.evidenceKind != .RoomMessage {
+	if messageCacheEvidenceIsDirect(message.evidenceKind) {
 		return nil
 	}
 	sealed, err := common.decodeSealedRoomMessage(message.evidence)
@@ -1241,8 +1241,8 @@ MessageCacheRemove :: struct {
 	// Zero when only the message ID is known: a live notice about a message that is not loaded.
 	clientMessageID: common.ClientMessageID,
 	signature:       common.SignatureBytes,
-	// The author's pinned identity key, when there is one.
-	identityKey:     Maybe(common.IdentityPublicKeyBytes),
+	// Whose signature it has to be to count as the author's (messageDeleteKey), if anybody's.
+	signedBy:        Maybe(common.VerifyingKey),
 }
 
 // A tombstone, or a message deleted while the client watched. The author's signature erases at
@@ -1359,8 +1359,8 @@ messageCacheAuthorDeleted :: proc(
 	ref: MessageCacheMessageRef,
 	remove: MessageCacheRemove,
 ) -> bool {
-	pinned, hasPin := remove.identityKey.?
-	if !hasPin || remove.signature == {} || ref.clientMessageID == {} {
+	signedBy, hasSigner := remove.signedBy.?
+	if !hasSigner || remove.signature == {} || ref.clientMessageID == {} {
 		return false
 	}
 	fields := common.MessageChangeFields {
@@ -1370,9 +1370,9 @@ messageCacheAuthorDeleted :: proc(
 		original                = ref.clientMessageID,
 	}
 	if conversation.key.kind == .Room {
-		return common.verifyRoomMessageDelete(fields, pinned, remove.signature)
+		return common.verifyRoomMessageDelete(fields, signedBy, remove.signature)
 	}
-	return common.verifyDirectMessageDelete(fields, pinned, remove.signature)
+	return common.verifyDirectMessageDelete(fields, signedBy, remove.signature)
 }
 
 // The conversation as the signatures name it: the room, or a direct message's recipient.

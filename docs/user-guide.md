@@ -112,15 +112,31 @@ HayChat has found a font for it. If it stays a box, the system has none:
 - **Windows** has fonts for nearly every script. Windows Server may lack them; the optional
   features named "Supplemental Fonts" in the system's settings add more.
 
+**Hebrew, Arabic and other text from right to left** can be mixed with Latin words and numbers in
+one line, and each part reads its own way. The first letter of a paragraph says which way the whole
+paragraph goes. One from right to left begins at the right: in the field you type in at the field's
+right edge, in a message where the message's longest line ends, so that a short one stays beside its
+sender's name. There, the Left key goes forward in the text and Right goes back, also through a
+Latin word, where the caret then moves the other way. Between a paragraph from right to left and one
+from left to right, a key you hold down goes back and forth, as in other programs' text fields: go
+on with Up, Down or the other key. Where the two directions meet, there is one caret: it stands
+beside the letter that follows it.
+
+HayChat orders such text by Unicode's rules, as other programs do, but for two things that keep a
+message from reading as something else than was sent:
+
+- No character turns letters or digits around. The two that are made for it (U+202D and U+202E, the
+  overrides) only put their text into the other direction, so `gpj.exe` never reads `exe.jpg`.
+- In a paragraph without a Hebrew, Arabic or similar letter, the characters that change the
+  direction do nothing.
+
+In a paragraph that has such a letter, those characters can still move whole words. Copying a
+message gives you its text in the order in which it was written, and with those characters.
+
 What does not work yet:
 
-- **Right-to-left text.** A line that begins with a Hebrew or Arabic letter is laid out from right
-  to left as a whole. Its letters are right, and Arabic ones are joined, but **numbers and Latin
-  words in it come out backwards**: `1234` reads `4321`. In a line that begins with a Latin
-  letter, each Hebrew or Arabic word is right and several in a row stand in the wrong order.
-  Such text is never changed: it is sent and copied as it was written.
-- **Accents and vowel signs** can be missing from the last letter of a Hebrew or Arabic word or
-  line.
+- **Vowel signs in a message with both Hebrew and Arabic** can be missing from the last letter of a
+  word, where the system has a font of its own for each of the two.
 - **Latin letters and digits beside Thai, Hindi and the like** come from the font of that script
   where it has them, so they look different from HayChat's own. So do a few symbols, such as ◼:
   one that is also an emoji is then not in color.
@@ -370,7 +386,10 @@ room messages.
 - **Deleting.** **Delete message…** asks first: deleting erases the message's text, its files
   and its edit history from the server for everyone. The message's place stays, as one grey
   line with its sender: **Message deleted**. Deleting does not recall anything: whoever already
-  read the message, saved its files or copied it keeps what they have.
+  read the message, saved its files or copied it keeps what they have. A message can be
+  [reported](#reporting-a-message) to those who moderate. A report has a copy of the text, and the
+  files of a reported message may be kept for a while, at most 30 days after they were deleted.
+  In HayChat only those who handle the report can open either.
 - **Deleted by someone else.** Admins can delete any room message, and accounts with **Manage
   messages** other people's messages in their rooms (see [Deleting messages](#deleting-messages));
   nobody but the author can delete a direct message. The confirmation of **Delete message…** says
@@ -404,8 +423,10 @@ not.
   that signature with their own copy of HayChat. Nobody can make up a message in someone else's
   name this way. That is also why a message your client could not verify cannot be reported.
 - **Deleting does not undo it.** The report keeps its own copy of the text, so it stays readable
-  when the sender deletes the message afterwards. The files go with the message. You cannot report
-  a message that is already deleted; if it is deleted while the dialog is open, you still can.
+  when the sender deletes the message afterwards. Its files may be kept for a while too, if you
+  reported the original and not only an edit, for those who handle the report and for nobody else.
+  You cannot report a message that is already deleted; if it is deleted while the dialog is open,
+  you still can, but its files are gone.
 - **Afterwards** you see "Thank you. The report was filed. You are not told what becomes of it."
   You can report the same version again once your first report of it is closed. There is a limit
   of 10 reports in an hour and 50 open ones.
@@ -551,9 +572,8 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
 
 ### Pictures
 
-On Linux, PNG, JPEG, GIF and WebP pictures are shown in the message, at most 460 × 320 points
-large and never enlarged, with the name, the size and **Save…** below. On Windows they are file
-cards for now.
+PNG, JPEG, GIF and WebP pictures are shown in the message, at most 460 × 320 points large and never
+enlarged, with the name, the size and **Save…** below.
 
 - **What loads by itself.** Pictures of up to 10 MB load as you scroll to them, two at a time.
   Your own do so in every conversation. Everything else waits with a button, **Show picture
@@ -607,9 +627,10 @@ cards for now.
     second, on a part of the screen large enough to matter, stops before the fourth flash. **Play
     flashing GIF** then means that HayChat stopped this one because it flashes, and that a click
     plays it anyway, flashes and all. Until you start HayChat again, the same GIF does not start by
-    itself any more, in no message. Flashes of several GIFs count together. Fast movement with
-    strong edges counts as flashing too: text that scrolls faster than one can read it, hard
-    shaking, the noise of an old television, or a film with four cuts in a second.
+    itself any more, in no message. Flashes of several GIFs count together. Something large that
+    blinks may stop from two flashes a second on. Fast movement with strong edges counts as flashing
+    too: text that scrolls, hard shaking, fast sport, or a film with many cuts in a second. So does
+    the rare GIF that is too hard to check.
     This is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
   - GIFs that take much work play slower, so that HayChat and your computer do not. One over 4
     megapixels shows its first picture, and so does every WebP that would move.
@@ -617,15 +638,19 @@ cards for now.
   - "This picture is too large to show": files over 32 MB, JPEG and most WebP pictures over
     25 megapixels, and others over 16 (over 9 with more than 8 bits for each colour);
   - "This picture could not be shown": it is damaged, or no picture at all;
-  - "WebP pictures need libwebp": install your distribution's `libwebp` package and start HayChat
-    again;
+  - "WebP pictures need libwebp": on Linux, install your distribution's `libwebp` package and start
+    HayChat again. On Windows it is part of HayChat, but not of a client built with `build.ps1`;
   - "This attachment was changed on the server" and the other reasons a file cannot be saved, see
     above. When another try can help, the menu has **Show picture**.
 - **How pictures are read.** A picture is a file someone else made, and reading such files is where
   programs have often been broken into. So HayChat reads each one in a program of its own,
   `haychat-picture-decoder`, that can do nothing but take the file and give back the pixels: it can
   open no files, reach no network and start nothing. If it cannot be locked down like that on your
-  computer, or is missing, HayChat shows file cards, and Settings → General says why.
+  computer, or is missing, HayChat shows file cards, and Settings → General says why. On Windows,
+  pictures need version 22H2 or newer of Windows 10 or 11, with the updates since September 2023
+  (build 19045.3448 of Windows 10; `winver` shows yours). Without them there are file cards, and
+  the settings tell you to install Windows' updates. Older versions, such as Windows 10 LTSC 2019
+  and 2021, show file cards too, and there the updates are not known to help.
 - **What is kept.** Pictures are only in memory, up to 64 MB of files and as much of what is on
   screen, up to 33 MB more while you look at one larger, and never on your disk. After a restart
   they load again.
@@ -654,26 +679,30 @@ the echo of what it plays when WebRTC audio processing is available (see
   participants under it, also for rooms you are not in. Each user is listed once; a dot ringed
   green means they are speaking (known for the room you are in), and "muted" or "deafened"
   follows the name.
-- **Voice bar** (bottom of the sidebar): "Voice connected: #room on Server" with your own
-  speaking dot, an input level meter, and **Mute**, **Deafen** and **Leave**; "Joining voice…"
-  and "Rejoining voice…" while on the way; the error ("Voice unavailable: libopus not found",
-  "Microphone not available: …", or the server's refusal) with **Dismiss** when voice failed.
-  When your only microphone goes away while you are in voice, you stay in the room and hear the
-  others; the bar says that they do not hear you. When it is back, it is used as before, muted or
-  not, and so is the one you chose in Settings → Voice. Any other microphone that you plug in
-  then is taken muted: the bar says "Microphone found: Webcam C920. You are muted." until you
-  press **Unmute**. If your own microphone comes back first, that note goes, but you stay muted
-  until you press **Unmute**. The same goes for another microphone after a reconnect, and for one
-  that you plug in in place of the only one, however quickly. **System default** follows your
-  system to another microphone without muting you when that one was connected already, for example
-  the laptop's own when you unplug a headset, or when you plug it in beside the one you have. On
-  Linux with PipeWire HayChat takes about half a second for any such change, and up to three
-  seconds while devices keep coming and going. If
-  you want to be heard with one microphone only, choose it by name in Settings → Voice: when it
-  goes, any other is taken muted. On Windows HayChat does nothing else while you move or resize
-  its window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
-  microphones apart by their names, so two with the same name count as the same one. Joining needs
-  a microphone.
+- **Voice bar** (bottom of the sidebar): "Voice connected: #room on Server" with your own speaking
+  dot, an input level meter, and **Mute**, **Deafen** and **Leave**; "Joining voice…" and "Rejoining
+  voice…" while on the way; the error ("Voice unavailable: libopus not found", "Speakers not
+  available: …", or the server's refusal) with **Dismiss** when voice failed. You can join without a
+  microphone, to listen: the bar says why there is none, and on Windows where to allow it when
+  Windows keeps it from programs. The others see you as "muted", and you cannot unmute until there
+  is one. **Unmute** looks for one again, for example after you closed another program that was
+  using it. The first microphone that comes then, also the one you always use or chose in Settings →
+  Voice, is taken muted, and the bar names it until you press **Unmute**. When your only microphone
+  goes away while you are in voice, you stay in the room and hear the others; the bar says that they
+  do not hear you. When it is back, it is used as before, muted or not, and so is the one you chose
+  in Settings → Voice. Any other microphone that you plug in then is taken muted: the bar says
+  "Microphone found: Webcam C920. You are muted." until you press **Unmute**. If your own microphone
+  comes back first, that note goes, but you stay muted until you press **Unmute**. The same goes for
+  another microphone after a reconnect, and for one that you plug in in place of the only one,
+  however quickly. **System default** follows your system to another microphone without muting you
+  when that one was connected already, for example the laptop's own when you unplug a headset, or
+  when you plug it in beside the one you have. On Linux with PipeWire HayChat takes about half a
+  second for any such change, and up to three seconds while devices keep coming and going. If you
+  want to be heard with one microphone only, choose it by name in Settings → Voice: when it goes,
+  any other is taken muted. On Windows HayChat does nothing else while you move or resize its
+  window: a microphone that you plug in meanwhile is not heard until you let go. HayChat tells
+  microphones apart by their names, so two with the same name count as the same one. While you have
+  no microphone the others see you as "muted".
 - **Per-user volume and mute:** Server settings → Voice, or a voice participant's right-click
   menu. Only you hear the change.
 - **Echo and noise on Linux:** PipeWire can cancel echo and suppress background noise before
@@ -714,6 +743,10 @@ unencrypted room is not: the server can hear it as it relays it.
   listed as "(not connected)", and the default takes its place meanwhile, a microphone muted).
   When the voice bar, which this screen covers, says something about your microphone ("Microphone
   found: …", "Microphone not available: …"), the same note is under **Input device**.
+- **No microphone (listen only)**, the last input device: HayChat opens no microphone at all, also
+  none that you plug in, and does not watch the push-to-talk key. In voice you hear the others,
+  they see you as "muted", and you cannot unmute. When you choose a microphone again while you are
+  in voice, it is taken muted until you press **Unmute**.
 - Voice activity or push-to-talk, and the push-to-talk key (click it, press a key; Esc cancels).
 - **Noise suppression** and **Echo cancellation** on or off (see below). While echo
   cancellation is unavailable or off, a note at the top of the section says to use headphones.
@@ -805,7 +838,8 @@ before that.
   it assigned, with **Change shortcut** where the portal supports it. Inside the window the
   configured key works as well.
 - Where none of these is available (a Wayland desktop without the portal, or an unmapped key),
-  Settings → Voice says why, and push-to-talk works while the window has focus.
+  Settings → Voice says why, and push-to-talk works while the window has focus. It also says when
+  a desktop has not answered yet, and push-to-talk works in other windows as soon as it does.
 
 ## Video and Screen Sharing
 
@@ -1318,6 +1352,14 @@ rooms, by people who [rank](#roles) below it, and no direct messages.
 - **What a verified report does not tell you:** when the message was sent (the time is the
   server's word), who else got it, and what was said before and after. It may be a quotation, or
   half of a story.
+- **Its files.** When the sender deletes a message while a report of the original is open, its
+  files stay for you: "The sender deleted this message. Its files stay here while a report about it
+  is open, for at most 30 days." Nobody else can open them any more. Closing the last open report
+  of the original deletes them, also when one of an edit is open still, so save what you need
+  first. A file that is gone reads "This file is no longer on the server". If you delete the
+  message yourself, its files go with it at once. A file that an admin removed from their own
+  message is kept in the same way: "The sender removed a file of this message. It stays here while
+  a report about it is open, for at most 30 days."
 - **What you can do.** **Save…** a file while it is still there; **Delete message…** (a second
   click deletes it for everyone in the room; the report keeps its copy); **Kick…** and **Ban…**
   the writer, if your role has those permissions (as in the Members list, a ban by anyone but an
@@ -1341,12 +1383,18 @@ stores.
   its removal log, which admins can see under **Removed files**; nobody else sees it. The file
   is deleted from the server at once, a download in
   progress stops, and the file no longer counts toward its owner's quota. The message stays,
-  and its card says "Attachment removed by an admin" for everyone who can read it.
+  and its card says "Attachment removed by an admin" for everyone who can read it. An admin's own
+  file may be kept for a while when their message was reported, as after
+  [deleting the message](#editing-and-deleting-messages).
+- **A file of a [report](#reports)** whose message was deleted, or that its sender removed, is only
+  there for those who handle the report. Removing it deletes it at once, and nobody else hears of
+  that.
 - **Server settings → Storage**, after the Admin section, shows **Used**, **Capacity** ("No
   limit" when the server has none), **Free space** on the server's disk ("unknown" when the
   server cannot read it) and the 100 accounts that store the most bytes, 20 to a page with
   **Previous** and **Next**, with **Refresh**. It is asked for again each time Server settings
-  opens. Removed files count toward nothing.
+  opens. Removed files count toward nothing. Files kept for a report are part of **Used** and of
+  no account's bytes.
 - **Server settings → Removed files**, after Storage, lists the files removed from the server,
   newest first: when, the file's name ("Encrypted file" for an encrypted one, whose name the
   server never sees, and "File never sent" for one that was not on a message yet), whose it

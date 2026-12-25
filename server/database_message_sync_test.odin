@@ -541,6 +541,7 @@ syncTestDirectPost :: proc(
 		serverIdentityPublicKey = serverKey,
 		senderIdentityPublicKey = sender.identityPublicKey,
 	}
+	request = serverTestSignedBy(request, sender.identityPrivateKey)
 	if sealed {
 		request.envelope = serverTestDirectEnvelope(
 			serverKey,
@@ -585,6 +586,7 @@ syncTestDirectChange :: proc(
 		serverIdentityPublicKey = serverKey,
 		senderIdentityPublicKey = author.identityPublicKey,
 	}
+	request = serverTestSignedBy(request, author.identityPrivateKey)
 	if action == .EditDirect {
 		request.clientMessageId = databaseTestClientMessageID()
 		if sealed {

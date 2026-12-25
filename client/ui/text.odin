@@ -5,6 +5,7 @@ import "core:math"
 import "core:strings"
 import "core:unicode/utf8"
 import "../../common"
+import "../bidi"
 import SDL "vendor:sdl3"
 import ttf "vendor:sdl3/ttf"
 
@@ -19,7 +20,8 @@ TextEntry :: struct {
 	laidOut:         string, // What SDL3_ttf gets for it: str, or with stand-ins, then owned
 	font:            FontID,
 	wrapW:           i32,
-	direction:       ttf.Direction,
+	fillsWidth:      bool, // Its paragraphs from right to left end at wrapW
+	bothWays:        bool, // It has letters from right to left (bidi.hasRightToLeft)
 	mayHaveEmoji:    bool,
 	layout:          TextLayout,
 	lastUsedFrame:   u64,
@@ -27,7 +29,12 @@ TextEntry :: struct {
 	// system_fonts.odin:
 	leadFont:        ^ttf.Font, // The first of those it is drawn with
 	script:          u32, // 0: SDL3_ttf's guess
-	standInWidth:    i32, // With leadFont
+	standInWidth:    i32, // With leadFont and rightFont
+	rightFont:       ^ttf.Font, // As leadFont, for its pieces from right to left
+	// Of its lines, and from their top to their baseline: the embedded font's, whatever they are
+	// drawn with (levelLine)
+	height, ascent:  i32,
+	ownAscents:      bool, // SystemFonts.ownAscents
 	systemFonts:     SystemFontSet, // The ones it is drawn with
 	missesFonts:     bool, // Characters that a font may still be found for
 	fontsGeneration: u32, // SystemFonts.generation when the two were found out
@@ -76,6 +83,9 @@ ttfString :: proc(str: string) -> [^]u8 {
 // Everything but messages and what is being typed is drawn with key 0, which is what makes this
 // the one place that keeps names from showing as something else: such a text is cleaned as kind
 // says. A text with a key is not, since offsets into it are used: its caller cleans it.
+//
+// A paragraph whose first letter is one from right to left ends at the right: at that of the text's
+// longest line, or with fillsWidth, as in a field, at wrapW.
 textGet :: proc(
 	ctx: ^Context,
 	key: u64,
@@ -83,6 +93,7 @@ textGet :: proc(
 	str: string,
 	wrapW: f32 = 0,
 	kind := TextKind.Sentence,
+	fillsWidth := false,
 ) -> Text {
 	wrap := wrapW > 0 ? i32(wrapW) : 0
 	key, str := key, str
@@ -99,15 +110,16 @@ textGet :: proc(
 		ctx.texts[key] = entry
 	}
 	entry.lastUsedFrame = ctx.frame
-	widthChanged := entry.wrapW != wrap
+	widthChanged := entry.wrapW != wrap || entry.fillsWidth != fillsWidth
 	entry.wrapW = wrap
+	entry.fillsWidth = fillsWidth
 	if changed {
 		entry.font = font
 		textFree(entry)
 		entry.str = strings.clone(str)
 		entry.laidOut = entry.str
 		entry.mayHaveEmoji = mayHaveEmoji(ctx, font, str)
-		entry.direction = textDirection(str)
+		entry.bothWays = bidi.hasRightToLeft(str)
 	}
 	if changed || systemFontsStale(ctx, entry) {
 		before := entry.systemFonts
@@ -150,22 +162,6 @@ textFree :: proc(entry: ^TextEntry) {
 	entry.laidOut = ""
 }
 
-// SDL3_ttf 3.2 guesses from a line's first two glyphs whether it goes to the left, and is wrong
-// where both belong to one cluster: a flag, a Hindi syllable, "e" and an accent. The caret and the
-// mouse would then be off, so it is told, unless there is text that does go to the left.
-@(private = "file")
-textDirection :: proc(str: string) -> ttf.Direction {
-	for char in str {
-		switch char {
-		case 0x590 ..= 0x8ff, 0xfb1d ..= 0xfdff, 0xfe70 ..= 0xfefe:
-			return .INVALID
-		case 0x10800 ..= 0x10fff, 0x1e800 ..= 0x1efff:
-			return .INVALID
-		}
-	}
-	return .LTR
-}
-
 // Whether the emoji font has any character of str. It may still be the text font's to draw: "©".
 @(private = "file")
 mayHaveEmoji :: proc(ctx: ^Context, font: FontID, str: string) -> bool {
@@ -201,7 +197,16 @@ textFitted :: proc(ctx: ^Context, font: FontID, str: string, width: f32) -> stri
 	room := width - textSize(textGet(ctx, 0, font, ELLIPSIS)).x
 	whole := textGet(ctx, 0, font, str)
 	fitted: c.size_t
-	if room > 0 {
+	if whole.entry.bothWays {
+		fitted = len(whole.str)
+		_ = textPieces(ctx, whole.entry)
+		for place in whole.entry.layout.places {
+			if f32(place.to) > room {
+				fitted = c.size_t(place.offset)
+				break
+			}
+		}
+	} else if room > 0 {
 		_ = ttf.MeasureString(
 			whole.entry.leadFont,
 			ttfString(whole.entry.laidOut),
@@ -244,6 +249,9 @@ drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 		if line == nil {
 			continue
 		}
+		if entry.bothWays {
+			at.y -= lineAbove(line)
+		}
 		if entry.mayHaveEmoji {
 			drawColorGlyphs(ctx, entry, piece, line, at) // Before the marks on them
 		}
@@ -254,7 +262,7 @@ drawText :: proc(ctx: ^Context, text: Text, pos: Vec2, color: Color) {
 
 @(private = "file")
 piecePlace :: proc(entry: ^TextEntry, piece: TextPiece) -> Vec2 {
-	return {f32(piece.x), f32(piece.line) * entry.layout.lineSkip}
+	return {f32(piece.x), entry.layout.top + f32(piece.line) * entry.layout.lineSkip}
 }
 
 // SDL3_ttf 3.2's renderer text engine lays out color glyphs (emoji) but emits no draw
@@ -396,34 +404,51 @@ evictTextCaches :: proc(ctx: ^Context) {
 	}
 }
 
-// SDL3_ttf's box of a cluster of a piece, or at its end. The piece may be empty.
+// SDL3_ttf's box of a cluster of a line that goes only from left to right, or at its end. The line
+// may be empty.
 @(private = "file")
-pieceBox :: proc(
-	ctx: ^Context,
-	entry: ^TextEntry,
-	piece: TextPiece,
-	offset: i32,
-) -> (
-	box: Rect,
-	toLeft: bool,
-) {
+pieceBox :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece, offset: i32) -> Rect {
 	sub: ttf.SubString
 	line := lineText(ctx, entry, piece)
 	// Not by what lineText may have put behind the last letter, but by that.
-	atEnd := entry.direction == .LTR && offset > 0 && piece.start + offset == piece.end
+	atEnd := offset > 0 && piece.start + offset == piece.end
 	at := atEnd ? offset - 1 : offset
 	if line == nil || !ttf.GetTextSubString(line, at, &sub) || sub.rect.h == 0 {
-		sub.rect.h = ttf.GetFontHeight(entry.leadFont)
+		sub.rect.h = entry.height
 	}
 	if atEnd {
 		sub.rect.x += sub.rect.w
 		sub.rect.w = 0
 	}
-	return toRect(sub.rect, piecePlace(entry, piece)), ttf.Direction(sub.flags.direction) == .RTL
+	return toRect(sub.rect, piecePlace(entry, piece))
 }
 
-// Returns the caret position for byte offset in text, relative to the text origin.
-caretRect :: proc(ctx: ^Context, text: Text, offset: int) -> Rect {
+// Of a text that goes both ways: where the character at a byte of a piece begins the way it is
+// read, or where the piece ends. All pieces of a line are as high as the line.
+@(private = "file")
+pieceEdge :: proc(entry: ^TextEntry, piece: TextPiece, offset: i32) -> f32 {
+	x: i32 // From where the piece begins the way it is read
+	if places := piecePlaces(entry, piece); offset >= piece.end {
+		x = piece.width
+	} else if index := textPlaceFrom(places, offset + 1) - 1; index > 0 {
+		// The places in a cut word may take more than it does (cutWidth).
+		x = min(places[index].from - places[0].from, piece.width)
+	}
+	return f32(goesLeft(piece) ? piece.x + piece.width - x : piece.x + x)
+}
+
+@(private = "file")
+pieceEdgeBox :: proc(entry: ^TextEntry, piece: TextPiece, x, width: f32) -> Rect {
+	y := piecePlace(entry, piece).y
+	return {x, y, width, f32(entry.height)}
+}
+
+// Returns the caret position for byte offset in text, relative to the text origin. Between two
+// letters of other directions it stands where the second one begins, on a line's end behind the
+// last one: there is one caret, and it says where the next letter goes only in one of the two.
+// Where a wrapped line ends and the next one begins at the same byte, it is at the next one's
+// begin, or with atLineEnd (textOffsetAtPoint, textLineAt) at the first one's end.
+caretRect :: proc(ctx: ^Context, text: Text, offset: int, atLineEnd := false) -> Rect {
 	entry := text.entry
 	if entry == nil {
 		return Rect{0, 0, max(1, dp(ctx, 1)), lineHeight(ctx)}
@@ -432,13 +457,21 @@ caretRect :: proc(ctx: ^Context, text: Text, offset: int) -> Rect {
 	if atEnd && entry.layout.hasEnd {
 		return entry.layout.endCaret
 	}
-	piece := textPieces(ctx, entry)[textPieceAt(ctx, entry, offset)]
+	index := textPieceAt(ctx, entry, offset, atLineEnd)
+	piece := entry.layout.pieces[index]
 	// Behind the spaces at a line's end it stands before them, and so inside of the field.
-	box, toLeft := pieceBox(ctx, entry, piece, min(i32(offset), piece.end) - piece.start)
-	if toLeft {
-		box.x += box.w // A right-to-left cluster starts at its right edge.
+	at := min(i32(offset), piece.end)
+	width := max(1, dp(ctx, 1))
+	box: Rect
+	if entry.bothWays {
+		box = pieceEdgeBox(entry, piece, pieceEdge(entry, piece, at), width)
+		if entry.wrapW > 0 {
+			box.x = max(0, min(box.x, f32(entry.wrapW) - width)) // Nor behind the right edge
+		}
+	} else {
+		box = pieceBox(ctx, entry, piece, at - piece.start)
+		box.w = width
 	}
-	box.w = max(1, dp(ctx, 1))
 	if atEnd {
 		entry.layout.endCaret = box
 		entry.layout.hasEnd = true
@@ -446,37 +479,67 @@ caretRect :: proc(ctx: ^Context, text: Text, offset: int) -> Rect {
 	return box
 }
 
+// The caret's box behind the text's last line, at its right end also where that is not the end of
+// the text: what follows the text goes there.
+textLastLineEnd :: proc(ctx: ^Context, text: Text) -> Rect {
+	box := caretRect(ctx, text, len(text.str))
+	if text.entry != nil && text.entry.bothWays {
+		box.x = text.entry.layout.lastRight
+	}
+	return box
+}
+
 // Returns the byte offset nearest to point p (relative to the text origin), choosing the
-// side of the cluster under p that p is closer to.
-textOffsetAtPoint :: proc(ctx: ^Context, text: Text, p: Vec2) -> int {
+// side of the cluster under p that p is closer to. atLineEnd says that the next line begins there
+// too, and that p is at the end of the one before it.
+textOffsetAtPoint :: proc(
+	ctx: ^Context,
+	text: Text,
+	p: Vec2,
+) -> (
+	offset: int,
+	atLineEnd: bool,
+) #optional_ok {
 	entry := text.entry
 	if entry == nil {
-		return 0
+		return 0, false
 	}
 	pieces := textPieces(ctx, entry)
-	index := clamp(int(math.floor(p.y / entry.layout.lineSkip)), 0, len(pieces) - 1)
-	offset := pieceOffsetAtPoint(ctx, entry, index, p.x)
+	lines := int(pieces[len(pieces) - 1].line) + 1
+	y := p.y - entry.layout.top
+	line := clamp(int(math.floor(y / entry.layout.lineSkip)), 0, lines - 1)
+	last := line // Its last piece
+	if entry.bothWays {
+		first := textLineFirst(pieces, line)
+		_, last = textLinePieces(pieces, first)
+		last -= 1
+		offset = lineOffsetAtPoint(entry, first, p.x)
+	} else {
+		offset = pieceOffsetAtPoint(ctx, entry, line, p.x)
+	}
 	if entry.mayHaveEmoji {
 		// Between the pictures of one sequence (writeStandIns) there is no place for a caret.
 		start := prevGraphemeBoundary(text.str, offset + 1)
 		end := nextGraphemeBoundary(text.str, start)
 		if start < offset && offset < end {
-			return offset - start < end - offset ? start : end
+			offset = offset - start < end - offset ? start : end
 		}
 	}
-	return offset
+	end, wraps := textLineEnd(entry, last)
+	return offset, wraps && offset == end
 }
 
 @(private = "file")
 pieceOffsetAtPoint :: proc(ctx: ^Context, entry: ^TextEntry, index: int, x: f32) -> int {
 	piece := entry.layout.pieces[index]
 	line := lineText(ctx, entry, piece)
+	end, _ := textLineEnd(entry, index)
 	if line == nil {
-		return x > 0 ? textPieceNext(entry, index) : int(piece.start)
+		return x > 0 ? end : int(piece.start)
 	}
 	sub: ttf.SubString
 	x := x - f32(piece.x)
-	middle := ttf.GetFontHeight(entry.leadFont) / 2
+	middle := entry.height / 2
 	if !ttf.GetTextSubStringForPoint(line, i32(x), middle, &sub) {
 		return int(piece.start)
 	}
@@ -484,22 +547,92 @@ pieceOffsetAtPoint :: proc(ctx: ^Context, entry: ^TextEntry, index: int, x: f32)
 	if x <= f32(sub.rect.x) + f32(sub.rect.w) / 2 {
 		return offset
 	}
-	// Beside a line is behind the space or newline at its end.
-	atEnd := offset == int(piece.end)
-	return atEnd ? textPieceNext(entry, index) : min(offset + int(sub.length), int(piece.end))
+	// Beside a line is behind the spaces at its end.
+	return offset == int(piece.end) ? end : min(offset + int(sub.length), int(piece.end))
 }
 
-// The bytes of the line that offset is on, up to where the next one begins.
-textLineAt :: proc(ctx: ^Context, text: Text, offset: int) -> (lo, hi: int) {
+// As pieceOffsetAtPoint, on the line of a text that goes both ways whose first piece this is.
+@(private = "file")
+lineOffsetAtPoint :: proc(entry: ^TextEntry, index: int, x: f32) -> int {
+	pieces := entry.layout.pieces
+	first, end := textLinePieces(pieces, index)
+	left, right := pieces[first].x, pieces[first].x
+	for piece in pieces[first:end] {
+		left = min(left, piece.x)
+		right = max(right, piece.x + piece.width)
+	}
+	if x < f32(left) || x >= f32(right) {
+		// Beside a line is before it or behind it, by the paragraph's direction.
+		if (x < f32(left)) == (pieces[first].base & 1 == 0) {
+			return int(pieces[first].start)
+		}
+		lineEnd, _ := textLineEnd(entry, end - 1)
+		return lineEnd
+	}
+	for piece in pieces[first:end] {
+		at := x - f32(piece.x)
+		if at < 0 || at >= f32(piece.width) {
+			continue
+		}
+		if goesLeft(piece) {
+			at = f32(piece.width) - at
+		}
+		places := piecePlaces(entry, piece)
+		for place, number in places {
+			end, next := piece.width, piece.end
+			if number + 1 < len(places) {
+				end, next = places[number + 1].from - places[0].from, places[number + 1].offset
+			}
+			if at < f32(end) {
+				middle := f32(place.from - places[0].from + end) / 2
+				return int(at < middle ? place.offset : next)
+			}
+		}
+		return int(piece.end)
+	}
+	return int(pieces[first].start)
+}
+
+// The bytes of the line that offset is on, without a newline at its end, and whether it wraps: then
+// the next line begins at hi too. atLineEnd is as in caretRect.
+textLineAt :: proc(
+	ctx: ^Context,
+	text: Text,
+	offset: int,
+	atLineEnd := false,
+) -> (
+	lo, hi: int,
+	wraps: bool,
+) {
 	if text.entry == nil {
-		return 0, 0
+		return
+	}
+	index := textPieceAt(ctx, text.entry, offset, atLineEnd)
+	pieces := text.entry.layout.pieces
+	first, end := textLinePieces(pieces, index)
+	hi, wraps = textLineEnd(text.entry, end - 1)
+	return int(pieces[first].start), hi, wraps
+}
+
+// Whether the paragraph that offset is in reads from right to left.
+textGoesLeftAt :: proc(ctx: ^Context, text: Text, offset: int) -> bool {
+	if text.entry == nil || !text.entry.bothWays {
+		return false
 	}
 	index := textPieceAt(ctx, text.entry, offset)
-	return int(text.entry.layout.pieces[index].start), textPieceNext(text.entry, index)
+	return text.entry.layout.pieces[index].base & 1 != 0
 }
 
-// Fills the boxes covering bytes [lo, hi) of text as drawText draws it at origin.
-fillTextRange :: proc(ctx: ^Context, text: Text, origin: Vec2, lo, hi: int, color: Color) {
+// Fills the boxes covering bytes [lo, hi) of text as drawText draws it at origin, or with a
+// thickness only so much of them at the bottom, as a line under the text.
+fillTextRange :: proc(
+	ctx: ^Context,
+	text: Text,
+	origin: Vec2,
+	lo, hi: int,
+	color: Color,
+	thickness: f32 = 0,
+) {
 	entry := text.entry
 	if entry == nil || hi <= lo {
 		return
@@ -514,6 +647,11 @@ fillTextRange :: proc(ctx: ^Context, text: Text, origin: Vec2, lo, hi: int, colo
 		}
 		if top + entry.layout.rowHeight >= clip.y {
 			box := pieceRangeBox(ctx, entry, pieces[index], lo, hi)
+			if thickness > 0 {
+				box = {box.x, box.y + box.h - thickness, box.w, thickness}
+			} else if pieces[index].line < pieces[len(pieces) - 1].line {
+				box.h = max(box.h, entry.layout.lineSkip) // Up to the next line
+			}
 			fillRect(ctx, {origin.x + box.x, origin.y + box.y, box.w, box.h}, color)
 		}
 	}
@@ -525,6 +663,20 @@ pieceRangeBox :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece, lo, hi
 	from := max(i32(lo), piece.start) - piece.start
 	to := min(i32(hi), piece.end) - piece.start
 	box: Rect
+	if entry.bothWays {
+		x := pieceEdge(entry, piece, piece.start + from)
+		if from < to {
+			other := pieceEdge(entry, piece, piece.start + to)
+			return pieceEdgeBox(entry, piece, min(x, other), abs(other - x))
+		}
+		// See below. Only a line's last piece has something behind it that is not drawn.
+		width := dp(ctx, 4)
+		x -= goesLeft(piece) ? width : 0
+		if entry.wrapW > 0 {
+			x = min(x, f32(entry.wrapW) - width)
+		}
+		return pieceEdgeBox(entry, piece, max(x, 0), width)
+	}
 	if from < to {
 		if line := lineText(ctx, entry, piece); line != nil {
 			count: i32
@@ -538,7 +690,7 @@ pieceRangeBox :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece, lo, hi
 	if box.w == 0 {
 		// A selected newline, or space at a line's end, has no width: a sliver makes the
 		// selection read as continuous, inside of the text's width.
-		box, _ = pieceBox(ctx, entry, piece, max(from, to))
+		box = pieceBox(ctx, entry, piece, max(from, to))
 		box.w = dp(ctx, 4)
 		if entry.wrapW > 0 {
 			box.x = max(0, min(box.x, f32(entry.wrapW) - box.w))

@@ -204,9 +204,12 @@ TestArena :: struct {
 @(private = "file")
 TestArena_begin :: proc(t: ^testing.T, arena: ^TestArena) {
 	assert(virtual.arena_init_growing(&arena.arena) == nil, "expected an arena")
-	path := os.get_env(WEBP_LIBRARY_ENV, virtual.arena_allocator(&arena.arena))
-	if !WebP_load(&arena.webp, path) && testsAreRequired() {
-		testing.expect(t, false, "libwebp.so.7 is missing (HAYCHAT_REQUIRE_PICTURE_TESTS=1)")
+	{
+		context.allocator = virtual.arena_allocator(&arena.arena)
+		loadWebP(&arena.webp)
+	}
+	if !WebP_isLoaded(&arena.webp) && testsAreRequired() {
+		testing.expect(t, false, "libwebp is missing (HAYCHAT_REQUIRE_PICTURE_TESTS=1)")
 	}
 }
 
@@ -794,7 +797,9 @@ testFailsWithoutMemory :: proc(t: ^testing.T) {
 @(test)
 testRefusesWebPWithoutItsLibrary :: proc(t: ^testing.T) {
 	none: WebP
-	testing.expect(t, !WebP_load(&none, "/nonexistent/libwebp.so"), "expected no library")
+	when ODIN_OS == .Linux {
+		testing.expect(t, !WebP_load(&none, "/nonexistent/libwebp.so"), "expected no library")
+	}
 	file: []u8 = #load("testdata/webp-lossy.webp")
 	decoded := decodeFile(&none, file, 100, 100)
 	testing.expectf(t, decoded.result == .MissingLibrary, "%v", decoded.result)

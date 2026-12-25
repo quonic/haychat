@@ -44,6 +44,8 @@ headlessRoomSecurity :: proc(
 			fields.decryptError = "log"
 		case .Sender:
 			fields.decryptError = "sender_key"
+		case .Device:
+			fields.decryptError = "sender_devices"
 		case .Cache:
 			fields.decryptError = "cache"
 		case .None:
@@ -68,6 +70,8 @@ headlessRoomSecurity :: proc(
 			fields.decryptError = "bad_signature"
 		case .NoKey:
 			fields.decryptError = "no_sender_key"
+		case .Device:
+			fields.decryptError = "unknown_device"
 		}
 	case .Plain, .Encrypted:
 	}
@@ -143,6 +147,7 @@ headlessRoomMessageFields :: proc(
 		editStatus = HEADLESS_EDIT_STATUS_NAMES[entry.edit.status],
 		deleted = entry.deleted,
 		removedByServer = entry.deleted && entry.edit.deleteStatus != .Author,
+		device = headlessMessageDevice(entry.security.device, entry.edit),
 	}
 }
 
@@ -177,6 +182,7 @@ headlessWriteRoomChatLine :: proc(
 			editStatus = fields.editStatus,
 			deleted = fields.deleted,
 			removedByServer = fields.removedByServer,
+			device = fields.device,
 		},
 	)
 	headlessRecordEvent(harness, kind)

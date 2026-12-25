@@ -25,7 +25,7 @@ What works today:
 | Right-click menus                    | Works. Rooms, people, messages, server buttons and text fields have a menu: mark as read, copy, quote, send a message, join voice, and more                                                               |
 | Editing and deleting messages        | Works. Right-click your own message for **Edit message** and **Delete message…**, or press Up in the empty message box. Edited messages say **(edited)**; rest the pointer on it for the history. See [Editing and deleting messages](user-guide.md#editing-and-deleting-messages) |
 | Creating rooms                       | Only for the maintainer and other admins. Testers do not see the **+ New room** and **Edit room** controls; ask the maintainer for a room                                                                 |
-| Files                                | Works. The paperclip left of the message box (or dropping files on the window) attaches up to four files to a message; **Save…** on a file saves it. On Linux, pictures are shown in the message and GIFs play; on Windows they are file cards for now. See [Files](user-guide.md#files) and [Pictures](user-guide.md#pictures) |
+| Files                                | Works. The paperclip left of the message box (or dropping files on the window) attaches up to four files to a message; **Save…** on a file saves it. Pictures are shown in the message and GIFs play. See [Files](user-guide.md#files) and [Pictures](user-guide.md#pictures) |
 | Changing your password               | Not in the client (there are no passwords: see [Your Identity](#your-identity))                                                                                                                            |
 
 > [!IMPORTANT]
@@ -237,10 +237,13 @@ one server, and keep chatting anywhere while you are.
   - In **Settings → Voice**, check that the right microphone and speakers are chosen.
   - On Windows, "Microphone not available: Windows keeps it from programs" means what it says:
     turn on **Let desktop apps access your microphone** in Windows' Settings → **Privacy &
-    security** → **Microphone**, and join again.
-  - Check that you are not muted or deafened. HayChat mutes you by itself when it had no
-    microphone and you plug in another one than before ("Microphone found: …" in the voice bar):
+    security** → **Microphone**, and go back to HayChat.
+  - Check that you are not muted or deafened. HayChat mutes you by itself when you joined without
+    a microphone, or lost it, and another one comes ("Microphone found: …" in the voice bar):
     press **Unmute**.
+  - **Unmute** does nothing: there is no microphone, or **No microphone (listen only)** is chosen
+    in Settings → Voice. The voice bar says which. If another program has the microphone, close
+    that and press **Unmute** again: it looks for a microphone each time.
   - Open **Test microphone** and speak: the meter should move, and its bar should cross the
     threshold line while you talk. If it stays under the line, move the **voice activity
     threshold** to the left (lower) or raise the **input gain**.
@@ -365,14 +368,15 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   than 4 MiB from an encrypted room or an encrypted direct message with an older version, save it
   again: that copy may have extra zeros at its end. On Windows, tell us if the properties of a
   saved file do not say that it came from another computer.
-- **Pictures** (Linux): send photos, screenshots and GIFs, in a room and in a direct message.
+- **Pictures:** send photos, screenshots and GIFs, in a room and in a direct message.
   Check that a photo from a phone is the right way up, that nothing jumps when a picture arrives,
   and that scrolling through many pictures is smooth. In a public room and in a message from
-  someone you never wrote to, a picture should wait for **Show picture**. GIFs should play while you
-  work in the window, stop when you go to another one, and stop and go on with a click; tell us if
-  something stutters or the fan starts, and which graphics card you have. Tell us about a picture
-  that "could not be shown" and opens elsewhere, best with the file, and if Settings → General says
-  that pictures are off, what it says and which distribution you use.
+  someone you never wrote to, a picture should wait for **Show picture**. GIFs should play while
+  you work in the window, stop when you go to another one, and stop and go on with a click;
+  tell us if something stutters or the fan starts, and which graphics card you have. Tell us about a
+  picture that "could not be shown" and opens elsewhere, best with the file, and if Settings →
+  General says that pictures are off, what it says and which distribution or version of Windows you
+  use.
 - **Editing and deleting:** edit your own messages from their menu and with Up in the empty
   message box, in a room and in a direct message; check that the others see the new text with
   **(edited)**, that resting on **(edited)** (or Ctrl+Up) lists every version with the right

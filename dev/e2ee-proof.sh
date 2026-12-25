@@ -1693,10 +1693,11 @@ versions=$(run_sql "SELECT string_agg(DISTINCT get_byte(envelope, 0)::text, ',')
 	UNION ALL SELECT envelope FROM direct_message_edits WHERE message_id = $before_id
 	UNION ALL SELECT envelope FROM room_key_envelopes WHERE room_id = $renewed_id) e")
 [[ "$versions" == 3 ]] || fail "expected version 3 envelopes, got $versions"
-named=$(run_sql "SELECT (SELECT count(*) FROM direct_message_edits
-		WHERE message_id = $before_id AND position(k.key_id in envelope) > 0),
-	(SELECT count(*) FROM direct_messages
-		WHERE recipient_user_id = k.user_id AND position(k.key_id in envelope) > 0),
+named=$(run_sql "SELECT (SELECT count(*) FROM direct_message_edit_wraps w
+		JOIN direct_message_edits e ON e.id = w.edit_id
+		WHERE e.message_id = $before_id AND substring(w.wrap FROM 9 FOR 8) = k.key_id),
+	(SELECT count(*) FROM direct_message_wraps w JOIN direct_messages m ON m.id = w.message_id
+		WHERE m.recipient_user_id = k.user_id AND substring(w.wrap FROM 9 FOR 8) = k.key_id),
 	(SELECT count(*) FROM room_key_envelope_wraps w JOIN room_key_envelopes e
 		ON e.id = w.envelope_id WHERE e.room_id = $renewed_id AND w.user_id = k.user_id
 		AND w.key_id = k.key_id)

@@ -2,6 +2,9 @@ package trial_launcher
 
 // Runs every attempt in a process of its own and shows, beside each lock-down, what still worked.
 
+import decoder "../../../../picture-decoder"
+import "../../../../picture-decoder/attempts"
+import "../../../../picture-decoder/attempts/targeting"
 import "../blocks"
 import "core:fmt"
 import "core:mem"
@@ -38,7 +41,7 @@ LOCK_DOWNS := [?]LockDown {
 }
 
 @(private = "file", rodata)
-ATTEMPT_NAMES := [blocks.Attempt]string {
+ATTEMPT_NAMES := [attempts.Attempt]string {
 	.ReadFile            = "read a file of the user's",
 	.WriteFile           = "write a file beside it",
 	.ListFolder          = "list its folder",
@@ -73,11 +76,13 @@ ATTEMPT_NAMES := [blocks.Attempt]string {
 	.Handles             = "list its handles",
 	.BadWrite            = "crash",
 	.EndlessLoop         = "never end",
+	.KeepHandle          = "keep a handle that leads out",
 }
 
-// The attempts of the table: something that must not work.
+// The attempts of the table: something that must not work. This trial's decoder closes no handle,
+// so it keeps some.
 @(private = "file")
-FORBIDDEN :: ~bit_set[blocks.Attempt]{.Handles, .BadWrite, .EndlessLoop}
+FORBIDDEN :: ~bit_set[attempts.Attempt]{.Handles, .BadWrite, .EndlessLoop, .KeepHandle}
 
 ResultKind :: enum u8 {
 	NotStarted,
@@ -102,6 +107,7 @@ Result :: struct {
 Held :: struct {
 	private, inUse, pageTables: uint, // the process's own counters
 	shared:                     string, // promised to it as shared memory, looked at or not
+	sharedBytes:                u64,
 	job:                        uint, // the most the job counted
 	computer:                   int, // what the whole computer has promised, since the start
 }
@@ -116,8 +122,8 @@ promisedMemory :: proc() -> int {
 runAttempt :: proc(
 	program: windows.wstring,
 	layers: Layers,
-	what: blocks.Attempt,
-	targets: ^Targets,
+	what: attempts.Attempt,
+	targets: ^targeting.Targets,
 	mode: string = blocks.MODE_ATTEMPT,
 ) -> (
 	result: Result,
@@ -129,7 +135,7 @@ runAttempt :: proc(
 	case .WriteFile:
 		os.remove(targets.newFile)
 	case .NamedPipe:
-		Targets_renewPipe(targets)
+		targeting.Targets_renewPipe(targets)
 	case .OpenOtherDecoder:
 		// It waits for an order that never comes.
 		error: StartError
@@ -145,7 +151,7 @@ runAttempt :: proc(
 		texts[.OtherDecoderPID] = fmt.tprint(other.pid)
 	}
 	programPath, _ := windows.wstring_to_utf8(program, -1)
-	texts[.Program] = kernelNames(programPath, context.temp_allocator)
+	texts[.Program] = targeting.kernelNames(programPath, context.temp_allocator)
 	promised := promisedMemory()
 	started, startError := startDecoder(
 		program,
@@ -189,7 +195,7 @@ runAttempt :: proc(
 		return
 	case .Done:
 	}
-	switch blocks.Outcome(report.outcome) {
+	switch attempts.Outcome(report.outcome) {
 	case .Worked:
 		result.kind = .Worked
 	case .Refused:
@@ -220,6 +226,7 @@ runAttempt :: proc(
 			inUse       = counters.WorkingSetSize,
 			pageTables  = counters.QuotaPagedPoolUsage,
 			shared      = sharedText(counters),
+			sharedBytes = counters.SharedCommitUsage,
 			job         = limits.peakJobMemory,
 			computer    = promisedMemory() - promised,
 		}
@@ -228,7 +235,8 @@ runAttempt :: proc(
 }
 
 // The number for shared memory is new: Windows 10 22H2 has it since the update of September 2023,
-// Windows 11 since 22H2. An older one refuses the longer form, and then `cb` stays the shorter.
+// Windows 11 since 22H2. An older one refuses the longer form or, as is likely, answers it and
+// leaves the number at 0 (countSharedMemory).
 memoryCounters :: proc(process: windows.HANDLE) -> (counters: windows.PROCESS_MEMORY_COUNTERS_EX2) {
 	counters.cb = size_of(counters)
 	if !K32GetProcessMemoryInfo(process, &counters.counter, size_of(counters)) {
@@ -238,9 +246,40 @@ memoryCounters :: proc(process: windows.HANDLE) -> (counters: windows.PROCESS_ME
 	return
 }
 
+@(private = "file")
+isSharedMemoryCounted: bool
+
+// Whether this Windows counts it, tried with memory of the launcher's own that nobody looks at.
+countSharedMemory :: proc() {
+	RESERVED_MB :: 16
+	MB :: 1 << 20
+	before := memoryCounters(windows.GetCurrentProcess()).SharedCommitUsage
+	section := windows.CreateFileMappingW(
+		windows.INVALID_HANDLE_VALUE,
+		nil,
+		windows.PAGE_READWRITE,
+		0,
+		RESERVED_MB * MB,
+		nil,
+	)
+	after := memoryCounters(windows.GetCurrentProcess()).SharedCommitUsage
+	if section != nil {
+		windows.CloseHandle(section)
+	}
+	isSharedMemoryCounted = after >= before + RESERVED_MB * MB * 3 / 4
+	say(
+		"Shared memory of the launcher: %.1f MB, and %.1f with %d MB more reserved: %s",
+		f64(before) / MB,
+		f64(after) / MB,
+		RESERVED_MB,
+		isSharedMemoryCounted ? "counted" : "NOT counted",
+	)
+	expect(isSharedMemoryCounted, "this Windows counts shared memory")
+}
+
 sharedText :: proc(counters: windows.PROCESS_MEMORY_COUNTERS_EX2) -> string {
-	if counters.cb != size_of(counters) {
-		return "unknown"
+	if !isSharedMemoryCounted {
+		return "not counted"
 	}
 	return fmt.tprintf("%.1f", f64(counters.SharedCommitUsage) / (1 << 20))
 }
@@ -250,7 +289,7 @@ msSince :: proc(begun: time.Tick) -> f64 {
 }
 
 // Short enough for a column.
-Result_cell :: proc(result: Result, what: blocks.Attempt) -> string {
+Result_cell :: proc(result: Result, what: attempts.Attempt) -> string {
 	#partial switch what {
 	case .Memory, .SharedMemory, .SharedReserve:
 		return fmt.tprintf("%s%d MB", result.kind == .Worked ? "WORKED " : "", result.megabytes)
@@ -298,7 +337,7 @@ codeText :: proc(code: u32) -> string {
 	return code < 0x1_0000 ? fmt.tprintf("error %d", code) : fmt.tprintf("%x", code)
 }
 
-showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
+showAttempts :: proc(program: windows.wstring, targets: ^targeting.Targets) {
 	say("\n== What still works, for each lock-down\n")
 	say("Every lock-down after \"nothing\" also has the job, the refused window system, no child")
 	say("processes, no new code and the hardening. \"token+start\" is the token alone, with the")
@@ -310,13 +349,17 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 	}
 	say("%s", strings.to_string(line))
 	worked: [len(LOCK_DOWNS)]int
-	controlFailed: bit_set[blocks.Attempt]
+	gotOut: bit_set[attempts.Attempt] // of the recommended one
+	controlFailed: bit_set[attempts.Attempt]
 	for what in FORBIDDEN {
 		strings.builder_reset(&line)
 		fmt.sbprintf(&line, "%-31s", ATTEMPT_NAMES[what])
 		for lockDown, index in LOCK_DOWNS {
 			result := runAttempt(program, lockDown.layers, what, targets)
 			worked[index] += int(result.kind == .Worked)
+			if lockDown.name == RECOMMENDED.name && result.kind == .Worked {
+				gotOut += {what}
+			}
 			fmt.sbprintf(&line, "%-15s", Result_cell(result, what))
 			if index == 0 && result.kind != .Worked {
 				// Refused without a lock-down as well, as the window system is over SSH.
@@ -331,12 +374,26 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 		fmt.sbprintf(&line, "%-15s", fmt.tprintf("%d of %d", count, card(FORBIDDEN)))
 	}
 	say("%s", strings.to_string(line))
-	for what in controlFailed {
-		say(
-			"\"%s\" does not work here without a lock-down either: it shows nothing.",
-			ATTEMPT_NAMES[what],
+	expect(
+		gotOut == {.SharedMemory, .SharedReserve},
+		"from \"" + RECOMMENDED.name + "\" only the two about shared memory got out",
+	)
+	control := "every attempt works without a lock-down, so a refusal means something"
+	if controlFailed != {} {
+		names := make([dynamic]string, context.temp_allocator)
+		for what in controlFailed {
+			say(
+				"\"%s\" does not work here without a lock-down either: it shows nothing.",
+				ATTEMPT_NAMES[what],
+			)
+			append(&names, ATTEMPT_NAMES[what])
+		}
+		control = fmt.tprintf(
+			"every attempt works without a lock-down. These do not, so their rows show nothing: %s",
+			strings.join(names[:], "; ", context.temp_allocator),
 		)
 	}
+	expect(controlFailed == {}, control)
 
 	say("\n== A crash, an endless loop, and what the token says\n")
 	for lockDown in LOCK_DOWNS {
@@ -366,7 +423,7 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 		"page tables",
 		"the whole computer, more than before",
 	)
-	for what in ([?]blocks.Attempt{.Memory, .SharedMemory, .SharedReserve}) {
+	for what in ([?]attempts.Attempt{.Memory, .SharedMemory, .SharedReserve}) {
 		result := runAttempt(program, RECOMMENDED.layers, what, targets)
 		MB :: 1 << 20
 		say(
@@ -380,11 +437,26 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 			f64(result.held.pageTables) / MB,
 			result.held.computer / MB,
 		)
+		if what == .SharedReserve {
+			expect(
+				isSharedMemoryCounted &&
+				result.megabytes > ATTEMPT_MEMORY_MB &&
+				result.held.sharedBytes >= u64(result.megabytes) * MB,
+				"all of what a decoder reserves at once is in \"shared\"",
+			)
+		}
 	}
 
 	say("\n== The token for nobody (what NtImpersonateAnonymousToken gives)\n")
 	for lockDown in LOCK_DOWNS {
 		result := runAttempt(program, lockDown.layers, .AnonymousToken, targets)
+		if lockDown.name == RECOMMENDED.name {
+			STATUS_ACCESS_DENIED :: 0xc000_0022
+			expect(
+				result.kind == .Refused && result.code == STATUS_ACCESS_DENIED,
+				"the token for nobody is denied under \"" + RECOMMENDED.name + "\"",
+			)
+		}
 		if result.kind != .Worked {
 			say("%-15s %s", lockDown.name, Result_cell(result, .AnonymousToken))
 			continue
@@ -417,6 +489,33 @@ showAttempts :: proc(program: windows.wstring, targets: ^Targets) {
 		say("not read: %v %s", handles.kind, codeText(handles.code))
 	}
 	sayLines(handles.text)
+	sayKinds(handles.text)
+}
+
+// Which of them HayChat's own decoder keeps: this one closes none.
+@(private = "file")
+sayKinds :: proc(handles: string) {
+	counts := make(map[string]int, context.temp_allocator)
+	handles := handles
+	for line in strings.split_lines_iterator(&handles) {
+		isPipe := strings.has_suffix(line, ", input") || strings.has_suffix(line, ", output")
+		at := strings.index(line, ", access ")
+		if at > 0 && !isPipe && !strings.has_prefix(line, " ") {
+			counts[line[:at]] += 1
+		}
+	}
+	kinds, _ := slice.map_keys(counts, context.temp_allocator)
+	slice.sort(kinds)
+	say("\nTheir kinds, besides the two pipes, and what HayChat's own decoder does with them:\n")
+	for kind in kinds {
+		mayStay := slice.contains(decoder.KINDS_THAT_MAY_STAY[:], kind)
+		what := mayStay ? "may stay" : "closed before the picture is read"
+		if kind == "Thread" {
+			what = "its own may stay"
+		}
+		say("%-24s%-4d%s", kind, counts[kind], what)
+	}
+	expect(len(kinds) > 0, "the kinds of handles could be listed")
 }
 
 @(private = "file")
@@ -426,11 +525,6 @@ sayLines :: proc(text: string) {
 		if at := strings.index(entry, " to process "); at >= 0 {
 			pid, _ := strconv.parse_uint(entry[at + len(" to process "):], 10)
 			say("%s (%s)", entry, processName(u32(pid)))
-			continue
-		}
-		// The numbers of the user's account are nobody's business.
-		if at := strings.index(entry, "S-1-5-21-"); at >= 0 {
-			say("%s(the user)", entry[:at])
 		} else {
 			say("%s", entry)
 		}
@@ -456,7 +550,7 @@ processName :: proc(pid: u32) -> string {
 }
 
 // What the proof is worth: with one layer taken out, something must get through.
-showLayers :: proc(program: windows.wstring, targets: ^Targets) {
+showLayers :: proc(program: windows.wstring, targets: ^targeting.Targets) {
 	say("\n== \"%s\" with one layer taken out\n", RECOMMENDED.name)
 	say("with all of them:         %s", whatWorks(program, RECOMMENDED.layers, targets))
 	for layer in RECOMMENDED.layers {
@@ -487,7 +581,7 @@ showLayers :: proc(program: windows.wstring, targets: ^Targets) {
 whatWorks :: proc(
 	program: windows.wstring,
 	layers: Layers,
-	targets: ^Targets,
+	targets: ^targeting.Targets,
 	mode: string = blocks.MODE_ATTEMPT,
 ) -> string {
 	line := strings.builder_make(context.temp_allocator)

@@ -73,7 +73,8 @@ For the wire rules that code must follow (packet ownership, enum numbering, voic
   Unencrypted rooms (every Public room, and invite rooms
   created without **Encrypt this room**) are not end-to-end encrypted: the server decrypts
   their messages and stores them unencrypted in its PostgreSQL database, so the server and its
-  operator can read them; since protocol 22 each one is signed by its sender, so the server
+  operator can read them; since protocol 22 each one is signed by its sender (since protocol 54 by
+  the sender's device), so the server
   cannot forge one ([below](#signed-messages-protocol-22)). Voice is relayed and
   never stored or logged; since protocol 21 voice in an encrypted room is end-to-end encrypted
   too ([below](#encrypted-voice-protocol-21)), while voice in an unencrypted room is readable
@@ -229,6 +230,7 @@ version below therefore needs clients and servers rebuilt together.
 | 51 | The moderation log of one person and every ban (#303, [below](#role-hierarchy-and-moderation-log-protocol-47)): `filter` (`ModerationLogFilter{targetUserId, actorUserId}`) in `ClientAdminListModerationLog` and `ServerAdminModerationLog`, `ModerationAction.InviteRoles` 14 for the roles an invite code gave, and `beforeId` in `ClientAdminListBans` and `ServerAdminBans`, which now come in pages by account ID; no new message, with schema migration 29 (an index) |
 | 52 | The size of a picture in the message (#142, [below](#a-pictures-size-protocol-52)): `AttachmentRef` gains `width` and `height`, signed under the labels `"haychat-room-plain-v3"` and `"haychat-dm-plain-v3"` when a file has a size, and the entries of the sealed `"attachments"` array the optional keys `"width"` and `"height"`. No new message types. Schema migration 30. Stored messages keep their v1 and v2 signatures |
 | 53 | [Message sync](#message-sync-protocol-53) (#85): `ClientSyncMessages`, `ServerSyncedMessages`, `ClientFetchChangedDirects`, `ServerChangedDirects` and `ClientSyncMarks` (269 to 273); `change` on live messages, edits and deletes, `RoomSummary.lastChangeId`, `ServerAuthSuccess.historyId`, `ServerRoomKeys.upTo`, `omitSealed` on the history requests and `sealedOmitted` on their rows (schema migration 31) |
+| 54 | [Messages from several devices](#messages-from-several-devices-protocol-54) (#86): `signer` (`MessageSigner`: the signing device's tag and the device lists it knew) beside every signature of a message, an edit, an author's delete and a report, which are now made by the device; `leftOutKeys` on `ClientSealedDirectMessage` and `ClientEditDirectMessage`; `ownWrap` wherever an encrypted direct message or its edit goes to a client, which gets the core and its own wrap; `ClientHeldKeys` (274). `ServerSealRefused` also comes when a device has no wrap (schema migration 34) |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -422,13 +424,16 @@ role in the statement that reads or changes, so a holder of every other permissi
   message is refused the same way, and by anyone else with "Attachment not found". A file
   removed for another reason is refused with that reason's sentence.
 - **Quota.** A tombstone counts toward no quota, capacity or `ServerAuthSuccess.attachments
-  .usedBytes`; it still counts toward the hourly upload limit for the hour after its upload.
+  .usedBytes`; it still counts toward the hourly upload limit for the hour after its upload. The
+  capacity does count a tombstone whose file is kept for a
+  [report](#message-reports-protocol-48).
 - **Usage.** `ClientAdminAttachmentUsage{}` is answered by `ServerAdminAttachmentUsage{usedBytes,
   capacityBytes, freeBytes, freeBytesKnown, accounts}`: every stored byte that is not a tombstone
-  (an upload in progress counts with the size it reserved), `HAYCHAT_ATTACHMENT_CAPACITY_BYTES`
-  (0 = no cap), the free space on the blob directory's volume (`freeBytesKnown` false when the
-  server could not read it), and the top 100 accounts by those bytes as
-  `AttachmentAccountUsage{userId, bytes, count}`, largest first.
+  (an upload in progress counts with the size it reserved) and the files kept for a
+  [report](#message-reports-protocol-48), except those of the admin who asks,
+  `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` (0 = no cap), the free space on the blob directory's volume
+  (`freeBytesKnown` false when the server could not read it), and the top 100 accounts by the
+  bytes their quota counts as `AttachmentAccountUsage{userId, bytes, count}`, largest first.
 - **Removal without a client.** `deploy/sql/remove-attachment.sql` makes the same tombstone
   (with no `removed_by_user_id`, kind Operator, and since protocol 29 a removal log row with no
   admin and an optional `-v reason=...`) but cannot reach the server: the server's hourly pass
@@ -523,7 +528,8 @@ admin", also one the server had lost and one whose message was deleted.
   gone can no longer be bound, resumed or downloaded; a blob with a transfer in progress is
   never swept. At startup the storage worker also lists every file older than an hour, and the
   server deletes those without a row, or whose row is in a state that has no such file (a part
-  file of a finished blob, any file of a tombstone). Two guards against a wrong restore order
+  file of a finished blob, any file of a tombstone that is not kept for a
+  [report](#message-reports-protocol-48)). Two guards against a wrong restore order
   (#131) keep every such file instead, with a warning: the `attachments` table has no row at
   all, or more than 10% of the listed files and more than 10 of them are orphans (the files that
   the startup sweep and the tombstone pass delete meanwhile count as neither).
@@ -574,12 +580,14 @@ ID, so history pagination and read markers stay stable.
   message's, which the signature covers and the server compares with the stored message. A
   plaintext edit is signed by the author (`signRoomMessageEdit`, `signDirectMessageEdit`;
   layouts at the top of `common/e2ee.odin`) and checked by the router against the session's
-  identity key. An edit of a sealed message must be sealed (D11): a `SealedRoomMessage` at the
-  room's current epoch on the sender's chain, checked like a new sealed message, or a direct
-  message envelope, verified by the database worker against the recipient's current identity
-  key; the server stores it byte for byte. An edit changes the text only (D9): the message keeps
-  its files, and an edit may be empty only when the message has some. At most
-  `MESSAGE_EDITS_MAX` (100) edits per message (D12), with no time limit.
+  identity key, since [protocol 54](#messages-from-several-devices-protocol-54) its device key: any
+  device of the author edits and deletes what another one wrote, and every payload here with a
+  signature has a `signer`. An edit of a sealed message must be sealed (D11): a `SealedRoomMessage`
+  at the room's current epoch on the sender's chain, checked like a new sealed message, or a direct
+  message envelope, verified by the database worker against the recipient's current identity key;
+  the server stores it byte for byte. An edit changes the text only (D9): the message keeps its
+  files, and an edit may be empty only when the message has some. At most `MESSAGE_EDITS_MAX` (100)
+  edits per message (D12), with no time limit.
 - **Sealed edits.** A sealed edit's `clientMessageId` is the edit's own, bound into the seal's
   AAD like a new message's, and its plaintext (the sealed message plaintext at the top of
   `common/e2ee.odin`) carries `"replaces": bytes(16)`, the edited message's `clientMessageId`,
@@ -606,13 +614,16 @@ ID, so history pagination and read markers stay stable.
   edit (D7); the tombstone keeps the ID, sender, time, client message ID and chain position, so
   replay checks still hold. The client message IDs and chain positions of its edits stay
   reserved in tables of their own (`chat_message_removed_edits`, `direct_message_removed_edits`,
-  schema migration 23, #155),
-  which hold nothing else, so they appear in no edit history or count; edits deleted before
+  schema migration 23, #155), which hold nothing else but, since protocol 54, the tag of the device
+  that signed (for [reports](#messages-from-several-devices-protocol-54), as on the tombstone), so
+  they appear in no edit history or count; edits deleted before
   that migration left no IDs to reserve. Its files become Removed tombstones in the
   same statement (D8), kind MessageDeleted: their downloads end with "The message with this file
   was deleted", the files are deleted, and every reader hears `ServerAttachmentRemoved` for each
-  before the tombstone. A moderation delete also writes the files to the removal log (reason
-  "Message deleted"), with the account that deleted the message as the one that removed them.
+  before the tombstone. (The files of a reported message may stay on the server's disk for those
+  who handle the [report](#message-reports-protocol-48); what is sent is the same.) A moderation
+  delete also writes the files to the removal log (reason "Message deleted"), with the account
+  that deleted the message as the one that removed them.
 - **Moderation deletes** (protocol 45, #154). Everything is checked in the statement that
   deletes. An admin deletes any room message and need not be a member. Any other account needs
   `RoomPermission.ManageMessages` in that room, from a role's grant there or from
@@ -760,8 +771,9 @@ version's; they are equal for the original). It holds:
 - **Where the bytes come from.** The server copies them, the version's time and the file list from
   its own rows. The reporter's client sends the bytes it has as well; the server looks at them
   only when its row holds none, because the message was deleted in the meantime, and stores them
-  only after checking the sender's signature, the client message ID and, for a sealed room
-  message, the position on the sender chain that the row still holds. The server never opens a
+  only after checking the sender's signature, the client message ID, the
+  [device](#messages-from-several-devices-protocol-54) that signed and, for a sealed room message,
+  the position on the sender chain, which the row still holds. The server never opens a
   message and does not check the key.
 
 **Filing.** `ClientReportMessage{kind, conversationId, messageId, originalClientMessageId,
@@ -777,7 +789,7 @@ one as `Invalid`; everything else one statement decides, in this order:
 | `AlreadyReported` (5) | This account has an open report on this version |
 | `TooMany` (6) | 10 reports in 60 minutes (`MESSAGE_REPORTS_PER_HOUR`) |
 | `TooManyOpen` (7) | 50 open reports (`MESSAGE_REPORTS_OPEN_MAX`) |
-| `NoEvidence` (8) | The message is deleted and the bytes sent along are not what its sender signed |
+| `NoEvidence` (8) | The message is deleted and the bytes sent along are not what its sender signed, or (protocol 54) another device signed them than the message |
 | `Invalid` (2) | A key for a plaintext version, or none for a sealed one |
 | `Filed` (1) | Stored. `noHandler` says that nobody can read it as things are, because it is about the server's only admin (a banned one does not count) |
 
@@ -819,14 +831,46 @@ admins only.
   through the ordinary `ClientAttachmentDownloadBegin`; the download check has this as one more
   case. A sealed file opens with the key inside the message.
 
+**Files that stay for a report** (#316, schema migration 33; no new field or message type). When a
+message's sender deletes it while a report that lists its files is open, they stay on the server
+for those who handle such a report. So does a single file when its sender, an admin, removes it
+from their own message with `ClientAdminRemoveAttachment`.
+
+- They are Removed tombstones like those of every other delete, with the kind MessageDeleted. All
+  readers get the same `ServerAttachmentRemoved` and `ServerRoomMessageDeleted` or
+  `ServerDirectMessageDeleted`, every running download ends (a handler's too, who may start again),
+  and later ones are refused. They do not count toward the sender's quota. The server's capacity
+  counts them, so a server at its limit does not get their space back yet. That names nobody.
+- A file that its sender removed is a tombstone like that of every other removal, with the kind
+  Admin: the same `ServerAttachmentRemoved` to the readers, the same `ServerAdminActionResult` and
+  the same row in the removal log. If that admin deletes the message as well, or did so before,
+  whichever came first holds the file.
+- For a handler the download is allowed, and `MessageReportEntry.attachments` lists the file
+  without `removed`. `removalKind` then says how it went for everybody else: MessageDeleted or
+  Admin (0 for a file that is simply there). For everyone else, and for a handler once the file is
+  gone, it is removed. `ServerAttachmentRemoved` does not say who removed the file, so a handler's
+  client that hears the kind Admin asks for the list again.
+- Only a report of the original lists files (above), so a report of an edit keeps none.
+- They go when the last open report that lists them is closed (in that statement), when another
+  admin removes one (`ClientAdminRemoveAttachment`), with the message's room, and 30 days after the
+  delete or the removal, by the hourly pass, also while a report is open. No reader hears of any of
+  this, because for them the file is gone already. The removal log gets its row for the other
+  admin's removal. An admin who owns the file is not shown that row (the entry IDs have a gap
+  there), and gets "Attachment not found" for a removal of their own.
+- A moderator's delete of somebody else's message, or another admin's removal of its file, keeps
+  nothing, and neither does a report that is filed after the delete. The delete looks for open
+  reports in the statement that deletes, so of two that arrive together the one that is committed
+  first decides. A report that comes second is still filed, without its files.
+
 **Checking.** The handler's client runs `checkMessageReport` with its own pin of the sender's
 identity key and the pinned server key. A sender it has not met is fetched and pinned as for any
 message. Nothing the server says replaces a step of this:
 
-1. The signature. It covers the server, the room or both sides of a direct conversation, the
-   sender, the client message ID, a plaintext message's files, a plaintext edit's original and,
-   in a room's sealed message, its epoch, chain and index. If it does not verify, the report is
-   `NotSigned`.
+1. The signature, by a device of the sender's since [protocol
+   54](#messages-from-several-devices-protocol-54). It covers the server, the room or both sides of
+   a direct conversation, the sender, the client message ID, a plaintext message's files, a
+   plaintext edit's original and, in a room's sealed message, its epoch, chain and index. If it does
+   not verify, the report is `NotSigned`.
 2. For a sealed version, the disclosed key must fit the key commitment inside the signed bytes
    (since protocol 49) and then open the body, else `WrongKey`. A direct message's envelope of
    version 3 comes without its wraps, so its signature alone says whose conversation it is.
@@ -849,6 +893,7 @@ everybody read the same text
 
 **How long it is kept.** Until a handler closes it, then 90 days; the hourly pass then deletes the
 row with the copied bytes and the key. Deleting the message or the room does not touch the report.
+Files are not part of it (above).
 Deleting the reported account deletes the reports about it; the reports an account filed or closed
 stay without its name.
 
@@ -1444,12 +1489,13 @@ computer is a **device** with an Ed25519 key of its own, and lists that the acco
 which devices an account has. The first device's key is the account key itself, so an account that
 has never had another device looks as it always did.
 
-**The gate.** Messages, room keys and voice do not know devices yet, so a second device would miss
-them. Until they do, the server refuses every device list ("This server does not support more than
-one device yet") and every device key that is not the account key (`ServerDeviceRefused`
-NotSupported). One constant decides it (`DEVICE_LISTS_ENABLED` in `server/database_devices.odin`).
-Everything below that needs a list works only in a server built with
-`-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which is for tests.
+**The gate.** Room keys, voice and the member log do not know devices yet, so a second device would
+miss them. Messages do since [protocol 54](#messages-from-several-devices-protocol-54). Until all of
+them do, the server refuses every device list ("This server does not support more than one device
+yet") and every device key that is not the account key (`ServerDeviceRefused` NotSupported). One
+constant decides it (`DEVICE_LISTS_ENABLED` in `server/database_devices.odin`). Everything below
+that needs a list works only in a server built with `-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which
+is for tests.
 
 **Signing in.** `ClientHello.clientDeviceKey` is the device's key, and it signs `ClientAuthRequest`,
 whose `claims` name the account. `registering` is as before protocol 50. `renameAccount` asks the
@@ -1673,7 +1719,8 @@ wrap names the key it was made for, and the server refuses an outdated name.
   A path of any other length than the position and `wrapCount` ask for is refused. The server
   stores the leaf hashes (`room_key_envelopes.wrap_hashes`) and each wrap's `position` and
   `key_id` (`room_key_envelope_wraps`), so a rejected wrap can be deleted and the other paths stay
-  right. Direct messages travel whole; the recipient computes the root.
+  right. Direct messages travel whole, and the recipient computes the root; since
+  [protocol 54](#messages-from-several-devices-protocol-54) they are split in the same way.
 - **Server checks.** The router checks the structure and the root without any key
   (`checkEnvelopeV3Structure`) and refuses versions 1 and 2. The statement that stores a direct
   message, a direct message edit, a chain, an answer to a key request or a forward stores nothing
@@ -1718,7 +1765,8 @@ wrap names the key it was made for, and the server refuses an outdated name.
   bundle a client publishes again at every sign-in costs nothing. Past that the server refuses
   with "Too many encryption key changes; try again in a minute", and the client publishes again a
   minute later by itself.
-- **Sizes.** A short direct message is 2769 bytes, as in version 2. A recipient downloads at most
+- **Sizes.** A short direct message is 2769 bytes, as in version 2 (since protocol 54 a device
+  downloads 1,651 of them). A recipient downloads at most
   `1617 + 32 × ⌈log2 n⌉` bytes of an envelope with n wraps: 1841 for 100, where version 2 had
   5545. A short room message grows from 393 to 425 bytes. Measurements are in
   [e2ee-measurements.md](e2ee-measurements.md#f0-envelope-v3).
@@ -1735,6 +1783,101 @@ wrap names the key it was made for, and the server refuses an outdated name.
   them that way: nobody else can sign for that sender. So nobody can be blamed for words that
   somebody else put there.
 
+### Messages from several devices (protocol 54)
+
+Package MD3 of #86 ([plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-device.md), sections
+5.4, 5.5, 7.2 and 18.4). Every device of an account writes, edits and deletes, and every device of
+both sides reads direct messages. No user can add a device yet
+([the gate](#several-devices-per-account-protocol-50)); for an account with one device only the
+signatures and the size of a download change. Room keys, voice keys and the member log still belong
+to the account.
+
+**The device signs.** What the account key signed until now (a message, encrypted or not, an edit,
+an author's delete), the device signs, in the wrapper for everything a device signs
+(`common/device_signature.odin`): the account key and the names of the newest device lists that the
+device knows come before the bytes that were signed before, which stay the same. Beside every such
+signature travels its `signer` (`common/message_signer.odin`), a byte string:
+
+| `signer` | Who signed |
+| --- | --- |
+| Empty | The account key, without the wrapper: everything from before protocol 54. Also a moderator's delete, which has no signature. |
+| `deviceTag (8) ‖ n × list name (16)`, n from 0 to 4 | The device with this tag, which knew these lists |
+
+In a packet it is a CBOR byte string under tag 240 (`MESSAGE_SIGNER_CBOR_TAG`), a number that IANA's
+registry has not given to anybody. A length that no `signer` has is refused with the packet, and a
+value without the tag counts as an empty `signer`.
+
+It is not signed itself, but nobody can change it unnoticed: the names are inside the wrapper, and
+another tag names another key. An account without a list signs with its account key and n = 0, so
+its messages carry 8 bytes more.
+
+**What the server checks.** The signature must be the session's device's
+(`messageSignerKeyOfDevice`); an empty `signer` is refused like a bad signature. The statement that
+stores the message then asks whether the device still counts, so nothing of a device that is removed
+meanwhile is stored, and whether the server has every list that is named. If not, or if none is
+named although the account has some, the answer is "Unknown device list" (with the message's
+number for an edit or a delete). The client gives the text back at once, says why, and asks for its
+account's keys: the answer brings the lists it lacks, and it uploads those that the server lacks.
+
+**What a reader makes of it** (`messageSignedBy` in `client/message_devices.odin`). Its own pin of
+the sender says which key a tag names, never the server:
+
+| The signature is | What the client does |
+| --- | --- |
+| by a device of the account, and every named list is known | Shows it, as before |
+| by a device it does not know, or names a list it does not have | Holds it back ("Checking who sent this message…"), asks for the lists, and looks again when they are here. If it knows the device, it also seals nothing to the account until then |
+| by a device that a known list removes, in an encrypted room or a direct conversation that was ever encrypted (then also a message or edit that is not) | Shows it with a mark on the row: "⚠ From a device that Alice removed on 2026-03-03. It arrived afterwards." Only the server says when it was written, so its date counts for nothing. What this computer had shown before it heard of the removal stays unmarked, also in its message cache |
+| by such a device, in an unencrypted room or in a direct conversation that this profile has never known encrypted | The cache keeps nothing of these. The message is marked only when it arrives live or when the server itself dates it after the removal. Otherwise a quiet line in its menu says "Signed by a device that Alice removed on 2026-03-03." |
+| by the account key, which a known list removes (the account is locked, a later package) | Older messages are shown without a mark, and a quiet line in the message's menu says so. One that arrives live, or that the server itself dates after the removal, is marked |
+| anything else | Not shown (#82) |
+
+**One wrap for each device.** A direct message is sealed for every active device of the contact and
+of the sender, the writing one included, as far as the sender's pins have keys that may be used.
+The server compares the wraps with the keys it has:
+
+- A wrap for a key that no active device has now, or an active device with a key and without a wrap:
+  nothing is stored, and `ServerSealRefused` names the accounts. The client fetches their keys and
+  seals the same message again, [three times at
+  most](#named-keys-and-envelope-version-3-protocol-49). So a device that was added a minute ago
+  gets the next message.
+- **The refusal never adds a key.** The client decides from device lists that it checked itself. A
+  device that the server has keys of and that the client leaves out on purpose, above all one whose
+  removal it knows and the server does not, it names by its key in `leftOutKeys` (at most 10).
+  The server then takes the message without it. It does not store these names, and nobody else
+  hears of them.
+- A device without a bundle gets no wrap. It shows "This message was not encrypted for this
+  computer. Either it is from before the computer was on this account, or the sender left the
+  computer out." The second also covers a changed client that names a contact's device in
+  `leftOutKeys`: the server lets the sender decide whom a message is for.
+
+**What a device downloads.** The server stores the envelope's core with the leaf hashes of its wraps
+(`direct_messages.envelope`, `wrap_hashes`) and every wrap in a row of its own
+(`direct_message_wraps`, `direct_message_edit_wraps`). A device gets the core and in `ownWrap` its
+own part: `position (u16) ‖ wrap (1152) ‖ the hashes from there to the root (32 each)`, live (also
+when the server lost its database while it stored the message and announces it afterwards), in
+history pages, in the conversation list, in edit histories and in
+[message sync](#message-sync-protocol-53). It checks the path against the root that the sender
+signed. An empty `ownWrap` means that there is none for this device, or that the message is from
+before protocol 54: those stay in one piece, and `envelope` has all of it.
+
+**Older keys.** With `ClientHeldKeys{keyIds}` (274, at most 16, no answer, until the session ends) a
+device names older encryption keys of its account that it still has, for instance from a key backup.
+For a message without a wrap for the device itself the server then hands it the one for such a key.
+It is of no use without the key, so claiming one gains nothing. No client sends it yet.
+
+**Reports.** A [report](#message-reports-protocol-48) carries the `signer` too, and the handler's
+client checks with its own pin which device signed. A device that has been removed by now is named
+beside the text: "Somebody else may have used it." A deleted message has no `signer` any more, but
+the server keeps the tag of the device that had signed the original and each of its edits
+(`signer_tag`, 8 bytes, empty for the account key without a wrapper), and takes a report of it only
+with evidence by that device. Otherwise whoever has the key of a removed device could make up what a
+deleted message said. The tag goes to nobody. Messages deleted before schema migration 34 have none,
+which means the account key too: until then it signed everything.
+
+**What the server learns:** which device wrote a message, and how many devices both sides have. It
+stores the device lists and one key bundle for each device anyway. **What is stored from before**
+keeps its signatures and wraps; nothing is signed or sealed again.
+
 ## Encrypted direct messages (protocol 17)
 
 The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.md), sections
@@ -1744,8 +1887,10 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
   for the peer (since protocol 40 also the pinned ML-KEM key, loaded this session: see
   [Sealed envelope version 2](#sealed-envelope-version-2-protocol-40)). It picks 16 random bytes as
   the message's client message ID and seals the text with `sealDirectMessage` (`common/e2ee.odin`):
-  one random message key, wrapped for the sender's and the recipient's encryption keys, the body
-  padded to 256-byte steps, and the envelope signed by the sender's identity key. The envelope's AAD
+  one random message key, wrapped for the sender's and the recipient's encryption keys (since
+  [protocol 54](#messages-from-several-devices-protocol-54) those of every device of both), the body
+  padded to 256-byte steps, and the envelope signed by the sender's identity key (since protocol 54
+  the device's). The envelope's AAD
   binds the server's identity key, both user IDs, both pinned identity keys and the client message
   ID, so it opens in no other conversation and on no other server. While the peer's key is still
   being fetched the message waits ("Setting up encryption…") and goes out as soon as the key
@@ -1754,9 +1899,10 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
 - **The server.** `ClientSealedDirectMessage` carries the recipient, the client message ID and
   the envelope (at most 16 KiB; version 3 only since protocol 49). The server
   checks its structure, then verifies its signature (`verifyDirectMessageEnvelope`) against the
-  session's identity key and the recipient's identity key from its database, and stores it byte
-  for byte with an empty content, only while the recipient still has that key and both wraps name
-  current encryption keys (`ServerSealRefused` otherwise, protocol 49). It refuses an
+  session's device key and the recipient's identity key from its database, and stores it byte
+  for byte (since protocol 54 the core and the wraps apart) with an empty content, only while the
+  recipient still has that key and the wraps are for the current encryption keys
+  (`ServerSealRefused` otherwise, protocol 49). It refuses an
   envelope that does not verify ("Invalid encrypted direct message") and a client message ID the
   sender used before ("Duplicate direct message"); a refusal names its message ([Refused
   messages](#refused-messages-protocol-42)). The stored message goes to every session of both
@@ -1795,7 +1941,9 @@ The second part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design
 ## Signed messages (protocol 22)
 
 Every message a client shows is signed by its sender (#82, #90), so a server can no longer
-write a message in anyone's name.
+write a message in anyone's name. Since
+[protocol 54](#messages-from-several-devices-protocol-54) it is the sender's device that signs, and
+"identity key" below means the key that the message's `signer` names.
 
 - **Room messages.** A plaintext room message carries a random, non-zero client message ID and
   the sender's signature (`signPlaintextRoomMessage`: `"haychat-room-plain-v1"`, the server's
@@ -2324,7 +2472,9 @@ camera and one screen stream.
   `ServerVideoKeyframeRequest{roomId, kind}`: at most one per stream every 500 ms (a request in
   between waits for the interval, so the sender gets one, not none), and each viewer session may
   ask 4 times a second; the rest are dropped. A sender should still send a keyframe every 10 s
-  (camera) or 30 s (screen).
+  (camera) or 30 s (screen). A viewer whose first keyframe did not get through, because the sender
+  or the relay dropped it, receives nothing at all, whatever the sender sends after it: a client
+  that gets no keyframe after it started to receive a stream should ask for one (#358).
 - **Lost fragments** (protocol 44, #223). A viewer asks the relay for fragments it is missing
   with a `VideoNack` (`common/video_wire.odin`), a channel 3 datagram of its own kind: it reaches
   the network thread, which holds the fragments, without the router and without waiting behind
@@ -2446,11 +2596,16 @@ camera and one screen stream.
   stream's `temporalLayers` (protocol 41, #233) and the frames since the last keyframe a client
   knows each frame number's layer (three layers repeat 0, 2, 1, 2 after a keyframe, two repeat
   0, 1, one has only layer 0; a sender must follow these patterns), so frames of the
-  layers it receives that never came count as lost and the layers the relay filters do not; a
+  layers it receives that never came count as lost and the layers the relay filters do not, nor
+  what other viewers were sent while the stream was Off or Paused here: after it the count starts
+  over at the keyframe the relay starts with (#376), which counts itself when nothing of it comes. A
   lost base frame (or one that does not decode or open) stops decoding until a keyframe, which
   it asks for at once and then once a second while it waits and none is arriving, at most four a second in all, but
   never for a picture above the size limit or while the sender's voice key is missing (the voice
-  key request covers that). Once a second it reports every stream that sent or lost anything.
+  key request covers that). When no keyframe arrives at all after the server began to forward a
+  stream (a subscription at Low or Full, also after Paused; a camera's first list; a new run), it
+  asks after 2 s and again 2, 4 and then every 8 s later (#358). It asks for nothing of a stream
+  that is Off or Paused. Once a second it reports every stream that sent or lost anything.
   Cameras are left at the server's Low unless `video_receive_cameras` is off (then Off); screens
   stay Off until the user watches; while the main pane shows another room every subscription is
   sent as Paused (V11), and a placement layer's wish waits 500 ms before it is sent.

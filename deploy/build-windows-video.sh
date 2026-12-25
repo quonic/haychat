@@ -82,8 +82,8 @@ LIBYUV_SOURCES=(
 	video_common.cc
 )
 
-# The wrapper's C API (client/vpx SYMBOL_NAMES), the only exports; deploy/build-linux-video.sh
-# checks the same list.
+# The wrapper's C API (client/vpx SYMBOL_NAMES, and two more for its tests), the only
+# exports; deploy/build-linux-video.sh checks the same list.
 VIDEO_EXPORTS=(
 	hcv_abi_version
 	hcv_vpx_version
@@ -92,6 +92,8 @@ VIDEO_EXPORTS=(
 	hcv_encoder_reconfigure
 	hcv_encoder_set_bitrate
 	hcv_encoder_encode
+	hcv_encoder_last_picture
+	hcv_encoder_blocks_changed
 	hcv_encoder_error
 	hcv_encoder_destroy
 	hcv_decoder_create
@@ -230,7 +232,7 @@ dll="$work_dir/build/haychat-video.dll"
 	-static -static-libgcc -static-libstdc++ \
 	-Wl,--no-insert-timestamp -Wl,--disable-auto-image-base -Wl,--exclude-libs,ALL
 
-# Every export the client calls, and nothing else.
+# Every export in the list, and nothing else.
 exports=$(llvm-readobj --coff-exports "$dll")
 for name in "${VIDEO_EXPORTS[@]}"; do
 	grep -q "Name: $name\$" <<<"$exports" || die "haychat-video.dll does not export $name"

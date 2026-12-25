@@ -1,6 +1,7 @@
 package server
 
 import "../common"
+import "core:slice"
 import "core:strings"
 import "pg"
 
@@ -31,21 +32,23 @@ import "pg"
 
 // A message's edit and tombstone columns, for the history and conversation statements, from a
 // message row aliased me and its latest edit aliased le (the joins below): edit_count, deleted,
-// deleted_at, delete_signature, and the edit's id, client_message_id, created_at, content and
-// signature. Read by databaseGetMessageEditColumns. The statement adds the edit's sealed bytes
-// (le.sealed) itself: a room message's as they are, a direct one's with DATABASE_DIRECT_SEALED_*.
+// deleted_at, delete_signature, delete_signer, and the edit's id, client_message_id, created_at,
+// content, signature and signer. Read by databaseGetMessageEditColumns. The statement adds the
+// edit's sealed bytes (le.sealed) itself: a room message's as they are, a direct one's with
+// DATABASE_DIRECT_SEALED_*.
 DATABASE_MESSAGE_EDIT_COLUMNS_SQL ::
 	"COALESCE(me.edit_count, 0)::text, (me.deleted_at IS NOT NULL)::text, " +
 	"COALESCE(me.deleted_at::text, ''), COALESCE(encode(me.delete_signature, 'hex'), ''), " +
+	"COALESCE(encode(me.delete_signer, 'hex'), ''), " +
 	"COALESCE(le.id, 0)::text, COALESCE(encode(le.client_message_id, 'hex'), ''), " +
 	"COALESCE(le.created_at::text, ''), COALESCE(le.content, ''), " +
-	"COALESCE(encode(le.signature, 'hex'), '')"
+	"COALESCE(encode(le.signature, 'hex'), ''), COALESCE(encode(le.signer, 'hex'), '')"
 
 // The same columns for a schema older than migration 17 (tests only).
 DATABASE_MESSAGE_NO_EDIT_COLUMNS_SQL ::
-	"'0', 'false', '', '', '0', '', '', '', ''"
+	"'0', 'false', '', '', '', '0', '', '', '', '', ''"
 
-DATABASE_MESSAGE_EDIT_COLUMN_COUNT :: 9
+DATABASE_MESSAGE_EDIT_COLUMN_COUNT :: 11
 
 // The joins DATABASE_MESSAGE_EDIT_COLUMNS_SQL reads, for a room message: OPEN + "<message id
 // expression>" + MIDDLE + "<the same>" + CLOSE. The message row is joined again by its primary
@@ -53,11 +56,12 @@ DATABASE_MESSAGE_EDIT_COLUMN_COUNT :: 9
 DATABASE_ROOM_MESSAGE_EDITS_JOIN_OPEN_SQL :: "LEFT JOIN chat_messages me ON me.id = "
 DATABASE_ROOM_MESSAGE_EDITS_JOIN_MIDDLE_SQL ::
 	" LEFT JOIN LATERAL (SELECT e.id, e.client_message_id, e.created_at, e.content, " +
-	"e.signature, e.sealed FROM chat_message_edits e WHERE e.message_id = "
+	"e.signature, e.signer, e.sealed FROM chat_message_edits e WHERE e.message_id = "
 DATABASE_DIRECT_MESSAGE_EDITS_JOIN_OPEN_SQL :: "LEFT JOIN direct_messages me ON me.id = "
 DATABASE_DIRECT_MESSAGE_EDITS_JOIN_MIDDLE_SQL ::
 	" LEFT JOIN LATERAL (SELECT e.id, e.client_message_id, e.created_at, e.content, " +
-	"e.signature, e.envelope AS sealed FROM direct_message_edits e WHERE e.message_id = "
+	"e.signature, e.signer, e.envelope AS sealed, e.wrap_hashes FROM direct_message_edits e " +
+	"WHERE e.message_id = "
 DATABASE_MESSAGE_EDITS_JOIN_CLOSE_SQL :: " ORDER BY e.id DESC LIMIT 1) le ON true "
 
 // D13: deleted messages never count as unread. Kept as their own pieces so the read marker
@@ -87,11 +91,14 @@ DATABASE_MESSAGE_READABLE_CLOSE_SQL :: ", '-infinity'::timestamptz)"
 
 // Edit of room message $3 in room $2 by $1: $4 the original's client message ID (hex), $5 the
 // edit's, $6 the content, $7 a plaintext edit's signature (hex, '' when sealed), $8 a sealed
-// edit's bytes (hex, '' when plaintext), $9 its epoch, $10 its chain ID (hex), $11 its index.
+// edit's bytes (hex, '' when plaintext), $9 its epoch, $10 its chain ID (hex), $11 its index,
+// $12 the session's device key and $13 the signer it named (DATABASE_SIGNER_*).
 // Columns: outcome, sender, edit count after, edit id, edit created_at, readers, and the change
 // number with the one before it for each reader (0 for a plaintext edit).
 DATABASE_EDIT_ROOM_MESSAGE_SQL ::
-	"WITH member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
+	"WITH " + DATABASE_SIGNER_OPEN_SQL + "$1" + DATABASE_SIGNER_DEVICE_SQL + "$12" +
+	DATABASE_SIGNER_BYTES_SQL + "$13" + DATABASE_SIGNER_CLOSE_SQL + ", " +
+	"member AS (SELECT 1 FROM room_members WHERE room_id = $2::bigint " +
 	"AND user_id = $1::bigint), " +
 	"perms AS (SELECT " + DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$1" +
 	DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "$2" + DATABASE_ROOM_PERMISSIONS_CLOSE_SQL +
@@ -130,18 +137,24 @@ DATABASE_EDIT_ROOM_MESSAGE_SQL ::
 	DATABASE_USED_ROOM_EDITS_SQL + " u " +
 	"WHERE u.sender_user_id = $1::bigint AND u.chain_id = decode($10::text, 'hex') " +
 	"AND u.chain_index = $11::integer))) THEN 'duplicate' " +
-	"ELSE 'applied' END AS outcome), " +
+	DATABASE_SIGNER_OUTCOME_SQL + "ELSE 'applied' END AS outcome), " +
+	DATABASE_EDIT_ROOM_MESSAGE_STORE_SQL
+
+// The second half of it: a constant of more than a hundred parts is too deep for the compiler.
+@(private = "file")
+DATABASE_EDIT_ROOM_MESSAGE_STORE_SQL ::
 	"bumped AS (UPDATE chat_messages SET edit_count = edit_count + 1, " +
 	"edited_at = CURRENT_TIMESTAMP WHERE id = $3::bigint " +
 	"AND (SELECT outcome FROM decision) = 'applied' RETURNING edit_count), " +
 	DATABASE_PREVIOUS_CHANGES_OPEN_SQL + "$2::bigint" + DATABASE_PREVIOUS_CHANGES_CLOSE_SQL +
 	"$2::bigint" + DATABASE_PREVIOUS_CHANGES_END_SQL + ", " +
 	"stored AS (INSERT INTO chat_message_edits (message_id, room_id, sender_user_id, " +
-	"client_message_id, content, sealed, signature, chain_id, chain_index) " +
+	"client_message_id, content, sealed, signature, chain_id, chain_index, signer) " +
 	"SELECT $3::bigint, $2::bigint, $1::bigint, decode($5::text, 'hex'), $6::text, " +
 	"decode(NULLIF($8::text, ''), 'hex'), decode(NULLIF($7::text, ''), 'hex'), " +
 	"decode(NULLIF($10::text, ''), 'hex'), " +
-	"CASE WHEN $10::text = '' THEN NULL ELSE $11::integer END FROM bumped " +
+	"CASE WHEN $10::text = '' THEN NULL ELSE $11::integer END, " +
+	"decode(NULLIF($13::text, ''), 'hex') FROM bumped " +
 	"RETURNING id, created_at, change_id), " +
 	DATABASE_CHANGE_READERS_OPEN_SQL +
 	DATABASE_HISTORY_SINCE_OPEN_SQL + "rm.room_id" + DATABASE_HISTORY_SINCE_MIDDLE_SQL +
@@ -201,13 +214,20 @@ DATABASE_ROOM_MESSAGE_DELETER_SQL ::
 // positions stay in chat_message_removed_edits, so they are never accepted again, #155), and the
 // message's files become Removed tombstones in the same statement (D8; removal kind
 // MessageDeleted, whoever deleted it, since protocol 42); a moderator's delete also writes them
-// to the removal log (protocol 29) with the moderator as the remover. Columns: outcome, sender,
-// deleted_at, readers, the removed blobs (hex, comma separated), how many files were logged and
-// edits dropped, and the tombstone's change number with the one before it for each reader (0 in an
-// unencrypted room). A requester who was banned while the delete waited in the queue is no member,
-// not even for a message of its own.
+// to the removal log (protocol 29) with the moderator as the remover. When the sender deletes a
+// message whose files an open report lists, by either way, they are held for the report (#316,
+// DATABASE_ATTACHMENT_HOLD_ON_DELETE_SQL) and are tombstones like any other to everyone else.
+// Columns: outcome, sender, deleted_at, readers, the removed blobs (hex, comma separated), how
+// many files were logged and edits dropped, the tombstone's change number with the one before it
+// for each reader (0 in an unencrypted room), and those of the removed blobs that are held. A
+// requester who was banned while the delete waited in the queue is no member, not even for a
+// message of its own. $6 is the session's device key and $7 the signer of an author's delete (''
+// for a moderator's), kept as delete_signer. Of the original's signer, and of each edit's, the
+// device's tag stays (signer_tag, DATABASE_SIGNER_TAG_SQL).
 DATABASE_DELETE_ROOM_MESSAGE_SQL ::
-	"WITH " + DATABASE_ROOM_MESSAGE_DELETER_SQL + ", " +
+	"WITH " + DATABASE_SIGNER_OPEN_SQL + "$1" + DATABASE_SIGNER_DEVICE_SQL + "$6" +
+	DATABASE_SIGNER_BYTES_SQL + "$7" + DATABASE_SIGNER_CLOSE_SQL + ", " +
+	DATABASE_ROOM_MESSAGE_DELETER_SQL + ", " +
 	"decision AS (SELECT CASE WHEN $5::text = '' THEN CASE " +
 	"WHEN NOT (SELECT ok FROM moderator) THEN CASE WHEN EXISTS (SELECT 1 FROM member) " +
 	"THEN 'not_moderator' ELSE 'not_member' END " +
@@ -220,26 +240,42 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"WHEN (SELECT sender_user_id FROM target) <> $1::bigint THEN 'not_author' " +
 	"WHEN (SELECT deleted FROM target) THEN 'deleted' " +
 	"WHEN (SELECT client_message_id FROM target) IS DISTINCT FROM decode($4::text, 'hex') " +
-	"THEN 'not_found' ELSE 'applied' END AS outcome), " +
+	"THEN 'not_found' " + DATABASE_SIGNER_OUTCOME_SQL + "ELSE 'applied' END AS outcome), " +
 	DATABASE_PREVIOUS_CHANGES_OPEN_SQL + "$2::bigint" + DATABASE_PREVIOUS_CHANGES_CLOSE_SQL +
 	"$2::bigint" + DATABASE_PREVIOUS_CHANGES_END_SQL + ", " +
+	DATABASE_DELETE_ROOM_MESSAGE_STORE_SQL
+
+// What a tombstone keeps of the signer of a message or an edit: the device's tag, or nothing for
+// the account key's own signature. The server needs it for a report of what is gone
+// (database_message_reports.odin), and nobody is sent it.
+@(private = "file")
+DATABASE_SIGNER_TAG_SQL :: "COALESCE(substring(signer FROM 1 FOR 8), ''::bytea)"
+
+// The second half of it, as above.
+@(private = "file")
+DATABASE_DELETE_ROOM_MESSAGE_STORE_SQL ::
 	"tombstone AS (UPDATE chat_messages SET content = '', sealed = NULL, signature = NULL, " +
+	"signer = NULL, signer_tag = " + DATABASE_SIGNER_TAG_SQL + ", " +
+	"delete_signer = decode(NULLIF($7::text, ''), 'hex'), " +
 	"attachment_count = 0, edit_count = 0, edited_at = NULL, " +
 	"deleted_at = CURRENT_TIMESTAMP, deleted_by_user_id = $1::bigint, " +
 	"delete_signature = decode(NULLIF($5::text, ''), 'hex') WHERE id = $3::bigint " +
 	"AND (SELECT outcome FROM decision) = 'applied' RETURNING id, deleted_at, change_id), " +
 	"dropped AS (DELETE FROM chat_message_edits WHERE message_id IN " +
 	"(SELECT id FROM tombstone) " +
-	"RETURNING message_id, sender_user_id, client_message_id, chain_id, chain_index), " +
+	"RETURNING message_id, sender_user_id, client_message_id, chain_id, chain_index, " +
+	DATABASE_SIGNER_TAG_SQL + " AS signer_tag), " +
 	"reserved AS (INSERT INTO chat_message_removed_edits (message_id, sender_user_id, " +
-	"client_message_id, chain_id, chain_index) SELECT message_id, sender_user_id, " +
-	"client_message_id, chain_id, chain_index FROM dropped ON CONFLICT DO NOTHING), " +
+	"client_message_id, chain_id, chain_index, signer_tag) SELECT message_id, " +
+	"sender_user_id, client_message_id, chain_id, chain_index, signer_tag FROM dropped " +
+	"ON CONFLICT DO NOTHING), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
 	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
-	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL +
+	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL + ", held_until = " +
+	DATABASE_ATTACHMENT_HOLD_ON_DELETE_SQL +
 	" FROM tombstone t WHERE a.chat_message_id = t.id " +
 	"AND a.state <> 3 RETURNING a.blob_id, a.owner_user_id, a.room_id, a.encrypted, a.name, " +
-	"a.chat_message_id), " +
+	"a.chat_message_id, a.held_until), " +
 	"logged AS (INSERT INTO attachment_removals (blob_id, owner_user_id, removed_by_user_id, " +
 	"removed_at, reason, room_id, direct, encrypted, chat_message_id, name) " +
 	"SELECT f.blob_id, f.owner_user_id, $1::bigint, CURRENT_TIMESTAMP, '" +
@@ -256,7 +292,13 @@ DATABASE_DELETE_ROOM_MESSAGE_SQL ::
 	"(SELECT count(*) FROM logged)::text, (SELECT count(*) FROM dropped)::text, " +
 	"CASE WHEN (SELECT encrypted FROM rooms WHERE id = $2::bigint) " +
 	"THEN COALESCE(t.change_id, 0) ELSE 0 END::text, " + DATABASE_CHANGE_READERS_PREVIOUS_SQL +
-	" FROM decision d LEFT JOIN tombstone t ON true"
+	", " + DATABASE_HELD_FILES_COLUMN_SQL + " FROM decision d LEFT JOIN tombstone t ON true"
+
+// The blobs of the CTE files that are held, as a column of both delete statements.
+@(private = "file")
+DATABASE_HELD_FILES_COLUMN_SQL ::
+	"COALESCE((SELECT string_agg(encode(blob_id, 'hex'), ',') FROM files " +
+	"WHERE held_until IS NOT NULL), '')"
 
 // The removal log's reason for the files of a message a moderator deleted.
 DATABASE_MESSAGE_DELETED_REMOVAL_REASON :: "Message deleted"
@@ -276,17 +318,23 @@ DATABASE_DIRECT_TARGET_SQL ::
 // ID, $5 the edit's, $6 the content, $7 a plaintext edit's signature, $8 a sealed edit's
 // envelope (hex, '' when plaintext), $9 the recipient's identity key the worker checked the
 // envelope against (hex, '' when plaintext), and (protocol 49) $10 and $11 the accounts and keys
-// its wraps name (databaseWrapKeyParams), each of which must be a current key of its account.
+// its wraps name (databaseWrapKeyParams). Protocol 54, all as for a new message
+// (DATABASE_POST_DIRECT_MESSAGE_SQL): $8 is the core alone, $12 names the keys left out, $13 is the
+// session's device key, $14 the signer, $15 the wraps and $16 their leaf hashes.
 // Columns: outcome, sender, recipient, edit count after, edit id, edit created_at, the accounts
-// whose keys are outdated, and the change number with the one before it (0 for a plaintext edit).
+// whose keys are outdated, the change number with the one before it (0 for a plaintext edit), and
+// the device that each wrap went to.
 DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 	"WITH " + DATABASE_DIRECT_TARGET_SQL + ", " +
 	"allowed AS (SELECT " + DATABASE_USERS_MAY_MEET_OPEN_SQL + "$1" +
 	DATABASE_USERS_MAY_MEET_MIDDLE_SQL + "$2" + DATABASE_USERS_MAY_MEET_CLOSE_SQL + " AS ok), " +
 	"recipient_key AS (SELECT 1 FROM users WHERE id = $2::bigint " +
 	"AND ($9::text = '' OR public_key = decode($9::text, 'hex'))), " +
-	DATABASE_OUTDATED_KEYS_OPEN_SQL + "$10" + DATABASE_OUTDATED_KEYS_MIDDLE_SQL + "$11" +
-	DATABASE_OUTDATED_KEYS_CLOSE_SQL + ", " +
+	DATABASE_DEVICE_WRAPS_OPEN_SQL + "$10" + DATABASE_DEVICE_WRAPS_KEYS_SQL + "$11" +
+	DATABASE_DEVICE_WRAPS_LEFT_OUT_SQL + "$12" + DATABASE_DEVICE_WRAPS_SENDER_SQL + "$1" +
+	DATABASE_DEVICE_WRAPS_RECIPIENT_SQL + "$2" + DATABASE_DEVICE_WRAPS_CLOSE_SQL + ", " +
+	DATABASE_SIGNER_OPEN_SQL + "$1" + DATABASE_SIGNER_DEVICE_SQL + "$13" +
+	DATABASE_SIGNER_BYTES_SQL + "$14" + DATABASE_SIGNER_CLOSE_SQL + ", " +
 	"decision AS (SELECT CASE " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'not_found' " +
 	"WHEN (SELECT sender_user_id FROM target) <> $1::bigint THEN 'not_author' " +
@@ -304,16 +352,20 @@ DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 	"OR EXISTS (SELECT 1 FROM " + DATABASE_USED_DIRECT_EDITS_SQL +
 	" u WHERE u.sender_user_id = $1::bigint " +
 	"AND u.client_message_id = decode($5::text, 'hex')) THEN 'duplicate' " +
+	DATABASE_SIGNER_OUTCOME_SQL +
 	"WHEN EXISTS (SELECT 1 FROM outdated) THEN 'outdated_keys' " +
 	"ELSE 'applied' END AS outcome), " +
 	"bumped AS (UPDATE direct_messages SET edit_count = edit_count + 1, " +
 	"edited_at = CURRENT_TIMESTAMP WHERE id = $3::bigint " +
 	"AND (SELECT outcome FROM decision) = 'applied' RETURNING edit_count), " +
 	"stored AS (INSERT INTO direct_message_edits (message_id, sender_user_id, " +
-	"recipient_user_id, client_message_id, content, envelope, signature) " +
+	"recipient_user_id, client_message_id, content, envelope, signature, signer, " +
+	"wrap_hashes) " +
 	"SELECT $3::bigint, $1::bigint, $2::bigint, decode($5::text, 'hex'), $6::text, " +
-	"decode(NULLIF($8::text, ''), 'hex'), decode(NULLIF($7::text, ''), 'hex') FROM bumped " +
-	"RETURNING id, created_at, change_id) " +
+	"decode(NULLIF($8::text, ''), 'hex'), decode(NULLIF($7::text, ''), 'hex'), " +
+	"decode(NULLIF($14::text, ''), 'hex'), decode(NULLIF($16::text, ''), 'hex') FROM bumped " +
+	"RETURNING id, created_at, change_id), " + DATABASE_DIRECT_EDIT_WRAPS_STORE_OPEN_SQL +
+	"$15" + DATABASE_WRAPS_STORE_CLOSE_SQL + " " +
 	"SELECT d.outcome, COALESCE((SELECT sender_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT recipient_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT edit_count FROM bumped), 0)::text, COALESCE(s.id, 0)::text, " +
@@ -321,36 +373,46 @@ DATABASE_EDIT_DIRECT_MESSAGE_SQL ::
 	", CASE WHEN $8::text <> '' THEN COALESCE(s.change_id, 0) ELSE 0 END::text, " +
 	"CASE WHEN $8::text <> '' AND s.id IS NOT NULL THEN " + DATABASE_DIRECT_LAST_CHANGE_OPEN_SQL +
 	"$1" + DATABASE_DIRECT_LAST_CHANGE_MIDDLE_SQL + "$2" + DATABASE_DIRECT_LAST_CHANGE_CLOSE_SQL +
-	" ELSE 0 END::text FROM decision d LEFT JOIN stored s ON true"
+	" ELSE 0 END::text, " + DATABASE_DEVICE_WRAPS_LIST_SQL +
+	" FROM decision d LEFT JOIN stored s ON true"
 
 // Delete of direct message $3 between $1 (its sender) and $2 with $5 the sender's signature
 // (hex) over $4, the message's client message ID. Only the sender deletes a direct message
-// (D5). The edits' client message IDs stay in direct_message_removed_edits (#155). Columns:
-// outcome, sender, recipient, deleted_at, the removed blobs, how many edits were dropped, and the
-// tombstone's change number with the one before it.
+// (D5). The edits' client message IDs stay in direct_message_removed_edits (#155). Its files are
+// held for an open report (#316) as in a room. Columns: outcome, sender, recipient, deleted_at,
+// the removed blobs, how many edits were dropped, the tombstone's change number with the one
+// before it, and those of the removed blobs that are held.
 DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"WITH " + DATABASE_DIRECT_TARGET_SQL + ", " +
+	DATABASE_SIGNER_OPEN_SQL + "$1" + DATABASE_SIGNER_DEVICE_SQL + "$6" +
+	DATABASE_SIGNER_BYTES_SQL + "$7" + DATABASE_SIGNER_CLOSE_SQL + ", " +
 	"decision AS (SELECT CASE " +
 	"WHEN NOT EXISTS (SELECT 1 FROM target) THEN 'not_found' " +
 	"WHEN (SELECT sender_user_id FROM target) <> $1::bigint THEN 'not_author' " +
 	"WHEN (SELECT deleted FROM target) THEN 'deleted' " +
 	"WHEN (SELECT client_message_id FROM target) IS DISTINCT FROM decode($4::text, 'hex') " +
-	"THEN 'not_found' ELSE 'applied' END AS outcome), " +
+	"THEN 'not_found' " + DATABASE_SIGNER_OUTCOME_SQL + "ELSE 'applied' END AS outcome), " +
 	"tombstone AS (UPDATE direct_messages SET content = '', envelope = NULL, signature = NULL, " +
+	"signer = NULL, signer_tag = " + DATABASE_SIGNER_TAG_SQL + ", wrap_hashes = NULL, " +
+	"delete_signer = decode(NULLIF($7::text, ''), 'hex'), " +
 	"attachment_count = 0, edit_count = 0, edited_at = NULL, " +
 	"deleted_at = CURRENT_TIMESTAMP, deleted_by_user_id = $1::bigint, " +
 	"delete_signature = decode($5::text, 'hex') WHERE id = $3::bigint " +
 	"AND (SELECT outcome FROM decision) = 'applied' RETURNING id, deleted_at, change_id), " +
+	"unwrapped AS (DELETE FROM direct_message_wraps WHERE message_id IN " +
+	"(SELECT id FROM tombstone)), " +
 	"dropped AS (DELETE FROM direct_message_edits WHERE message_id IN " +
-	"(SELECT id FROM tombstone) RETURNING message_id, sender_user_id, client_message_id), " +
+	"(SELECT id FROM tombstone) RETURNING message_id, sender_user_id, client_message_id, " +
+	DATABASE_SIGNER_TAG_SQL + " AS signer_tag), " +
 	"reserved AS (INSERT INTO direct_message_removed_edits (message_id, sender_user_id, " +
-	"client_message_id) SELECT message_id, sender_user_id, client_message_id FROM dropped " +
-	"ON CONFLICT DO NOTHING), " +
+	"client_message_id, signer_tag) SELECT message_id, sender_user_id, client_message_id, " +
+	"signer_tag FROM dropped ON CONFLICT DO NOTHING), " +
 	"files AS (UPDATE attachments a SET state = 3, removed_by_user_id = $1::bigint, " +
 	"removed_at = CURRENT_TIMESTAMP, removal_kind = " +
-	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL +
+	DATABASE_ATTACHMENT_REMOVAL_MESSAGE_DELETED_SQL + ", held_until = " +
+	DATABASE_ATTACHMENT_HOLD_ON_DELETE_SQL +
 	" FROM tombstone t WHERE a.direct_message_id = t.id " +
-	"AND a.state <> 3 RETURNING a.blob_id) " +
+	"AND a.state <> 3 RETURNING a.blob_id, a.held_until) " +
 	"SELECT d.outcome, COALESCE((SELECT sender_user_id FROM target), 0)::text, " +
 	"COALESCE((SELECT recipient_user_id FROM target), 0)::text, " +
 	"COALESCE(t.deleted_at::text, ''), " +
@@ -358,7 +420,8 @@ DATABASE_DELETE_DIRECT_MESSAGE_SQL ::
 	"(SELECT count(*) FROM dropped)::text, COALESCE(t.change_id, 0)::text, " +
 	"CASE WHEN t.id IS NOT NULL THEN " + DATABASE_DIRECT_LAST_CHANGE_OPEN_SQL + "$1" +
 	DATABASE_DIRECT_LAST_CHANGE_MIDDLE_SQL + "$2" + DATABASE_DIRECT_LAST_CHANGE_CLOSE_SQL +
-	" ELSE 0 END::text FROM decision d LEFT JOIN tombstone t ON true"
+	" ELSE 0 END::text, " + DATABASE_HELD_FILES_COLUMN_SQL +
+	" FROM decision d LEFT JOIN tombstone t ON true"
 
 // Every edit of room message $3 in room $2, for $1 when it may read the message, oldest first.
 // Every row: whether $1 is a member, whether the message is readable, then the edit's id,
@@ -372,18 +435,23 @@ DATABASE_FETCH_ROOM_MESSAGE_EDITS_SQL ::
 	"$1::bigint" + DATABASE_HISTORY_SINCE_CLOSE_SQL + DATABASE_MESSAGE_READABLE_CLOSE_SQL + ") " +
 	"SELECT (SELECT ok FROM member)::text, EXISTS (SELECT 1 FROM target)::text, e.id::text, " +
 	"encode(e.client_message_id, 'hex'), e.created_at::text, e.content, " +
-	"COALESCE(encode(e.signature, 'hex'), ''), COALESCE(encode(e.sealed, 'hex'), '') " +
+	"COALESCE(encode(e.signature, 'hex'), ''), COALESCE(encode(e.signer, 'hex'), ''), " +
+	"COALESCE(encode(e.sealed, 'hex'), '') " +
 	"FROM (SELECT 1) AS one LEFT JOIN LATERAL (SELECT * FROM chat_message_edits x " +
 	"WHERE x.message_id IN (SELECT id FROM target) ORDER BY x.id LIMIT 100) e ON true " +
 	"ORDER BY e.id"
 
 // The same for direct message $3 between $1 and $2 (the first column is always true).
 DATABASE_FETCH_DIRECT_MESSAGE_EDITS_SQL ::
-	"WITH " + DATABASE_DIRECT_TARGET_SQL + " " +
+	"WITH " + DATABASE_DIRECT_TARGET_SQL + ", " + DATABASE_READER_OPEN_SQL + "$1" +
+	DATABASE_READER_DEVICE_SQL + "$4" + DATABASE_READER_HELD_SQL + "$5" +
+	DATABASE_READER_CLOSE_SQL + " " +
 	"SELECT 'true', EXISTS (SELECT 1 FROM target)::text, e.id::text, " +
 	"encode(e.client_message_id, 'hex'), e.created_at::text, e.content, " +
-	"COALESCE(encode(e.signature, 'hex'), ''), " + DATABASE_DIRECT_SEALED_OPEN_SQL +
-	"e.envelope" + DATABASE_DIRECT_SEALED_CLOSE_SQL + " " +
+	"COALESCE(encode(e.signature, 'hex'), ''), COALESCE(encode(e.signer, 'hex'), ''), " +
+	DATABASE_DIRECT_SEALED_OPEN_SQL + "e.envelope" + DATABASE_DIRECT_SEALED_HASHES_SQL +
+	"e.wrap_hashes" + DATABASE_DIRECT_SEALED_EDIT_SQL + "e.id" +
+	DATABASE_DIRECT_SEALED_CLOSE_SQL + " " +
 	"FROM (SELECT 1) AS one LEFT JOIN LATERAL (SELECT * FROM direct_message_edits x " +
 	"WHERE x.message_id IN (SELECT id FROM target) ORDER BY x.id LIMIT 100) e ON true " +
 	"ORDER BY e.id"
@@ -425,11 +493,15 @@ databaseMessageChangeOutcome :: proc(word: string) -> (common.MessageChangeOutco
 		return .Duplicate, true
 	case "outdated_keys":
 		return .OutdatedKeys, true
+	case "unknown_device_list":
+		return .UnknownDeviceList, true
+	case "device_refused":
+		return .DeviceRefused, true
 	}
 	return .NotFound, false
 }
 
-// Reads DATABASE_MESSAGE_EDIT_COLUMNS_SQL's nine columns starting at first. Owned strings. If
+// Reads DATABASE_MESSAGE_EDIT_COLUMNS_SQL's eleven columns starting at first. Owned strings. If
 // lastEdit has an ID, the caller adds its sealed bytes.
 databaseGetMessageEditColumns :: proc(
 	result: pg.Result,
@@ -448,18 +520,19 @@ databaseGetMessageEditColumns :: proc(
 		if !databaseGetHexBytes(result, row, first + 3, deletion.signature[:]) {
 			deletion.signature = {}
 		}
+		deletion.signer = databaseGetMessageSigner(result, row, first + 4)
 		return 0, {}, true, deletion
 	}
-	editID := databaseGetIntOrZero(result, row, first + 4)
+	editID := databaseGetIntOrZero(result, row, first + 5)
 	if editID <= 0 {
 		return
 	}
-	lastEdit = databaseGetMessageEdit(result, row, first + 4)
+	lastEdit = databaseGetMessageEdit(result, row, first + 5)
 	return
 }
 
-// One edit without its sealed bytes from five columns starting at first: id, client message ID,
-// created_at, content and signature. Owned strings.
+// One edit without its sealed bytes from six columns starting at first: id, client message ID,
+// created_at, content, signature and signer. Owned strings.
 databaseGetMessageEdit :: proc(result: pg.Result, row: i32, first: i32) -> common.MessageEdit {
 	edit := common.MessageEdit {
 		id        = databaseGetIntOrZero(result, row, first),
@@ -472,13 +545,16 @@ databaseGetMessageEdit :: proc(result: pg.Result, row: i32, first: i32) -> commo
 	if !databaseGetHexBytes(result, row, first + 4, edit.signature[:]) {
 		edit.signature = {}
 	}
+	edit.signer = databaseGetMessageSigner(result, row, first + 5)
 	return edit
 }
 
 // Owned C strings for one statement's parameters, freed together. Used by
 // database_message_reports.odin too.
+DATABASE_MESSAGE_PARAMS_MAX :: 24
+
 DatabaseMessageParams :: struct {
-	values: [12]cstring,
+	values: [DATABASE_MESSAGE_PARAMS_MAX]cstring,
 	count:  int,
 }
 
@@ -489,7 +565,6 @@ databaseMessageParamsAdd :: proc(params: ^DatabaseMessageParams, text: string) {
 }
 
 // Takes value, which databaseMessageParamsFree frees.
-@(private = "file")
 databaseMessageParamsAddOwned :: proc(params: ^DatabaseMessageParams, value: cstring) {
 	params.values[params.count] = value
 	params.count += 1
@@ -522,7 +597,7 @@ databaseMessageParamsRun :: proc(
 	query: cstring,
 	params: ^DatabaseMessageParams,
 ) -> pg.Result {
-	raw: [12][^]byte
+	raw: [DATABASE_MESSAGE_PARAMS_MAX][^]byte
 	for index in 0 ..< params.count {
 		raw[index] = transmute([^]byte)params.values[index]
 	}
@@ -573,6 +648,17 @@ databaseMessageChangeRow :: proc(
 	return parsed, {}, true
 }
 
+// The session's device key and the signer it named, for DATABASE_SIGNER_*.
+@(private = "file")
+databaseMessageParamsAddSigner :: proc(
+	params: ^DatabaseMessageParams,
+	request: common.DatabaseMessageChangeRequest,
+) {
+	deviceKey, signer := request.deviceKey, request.signer
+	databaseMessageParamsAddHex(params, deviceKey[:])
+	databaseMessageParamsAddHex(params, common.messageSignerBytes(&signer))
+}
+
 databaseExecuteEditRoomMessage :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseMessageChangeRequest,
@@ -595,6 +681,7 @@ databaseExecuteEditRoomMessage :: proc(
 	databaseMessageParamsAddInt(&params, sealed ? request.epoch : 0)
 	databaseMessageParamsAddHex(&params, sealed ? chainID[:] : nil)
 	databaseMessageParamsAddInt(&params, sealed ? request.chainIndex : 0)
+	databaseMessageParamsAddSigner(&params, request)
 	result := databaseMessageParamsRun(conn, DATABASE_EDIT_ROOM_MESSAGE_SQL, &params)
 	defer if result != nil {
 		pg.clear(result)
@@ -611,7 +698,7 @@ databaseExecuteEditRoomMessage :: proc(
 		return databaseSuccess(changed)
 	}
 	changed.editCount = databaseGetIntOrZero(result, 0, 2)
-	changed.edit = databaseMessageChangeStoredEdit(result, 3, request, sealed)
+	changed.edit = databaseMessageChangeStoredEdit(result, 3, request, request.sealed)
 	readers := databaseGetText(result, 0, 5)
 	defer delete(readers)
 	changed.readerUserIds = databaseParseIDList(readers)
@@ -646,23 +733,24 @@ databaseDirectChangeNumbers :: proc(
 	}
 }
 
-// The edit a statement stored, from its id and created_at columns at first and the request.
+// The edit a statement stored, from its id and created_at columns at first and the request. sealed
+// is what it stored of a sealed one (borrowed), empty for a plaintext one.
 @(private = "file")
 databaseMessageChangeStoredEdit :: proc(
 	result: pg.Result,
 	first: i32,
 	request: common.DatabaseMessageChangeRequest,
-	sealed: bool,
+	sealed: []u8,
 ) -> common.MessageEdit {
 	edit := common.MessageEdit {
 		id              = databaseGetIntOrZero(result, 0, first),
 		clientMessageId = request.clientMessageId,
 		timestamp       = databaseGetText(result, 0, first + 1),
+		signer          = request.signer,
 	}
-	if sealed {
+	if len(sealed) > 0 {
 		edit.content = strings.clone("")
-		edit.sealed = make([]u8, len(request.sealed))
-		copy(edit.sealed, request.sealed)
+		edit.sealed = slice.clone(sealed)
 	} else {
 		edit.content = strings.clone(request.content)
 		edit.signature = request.signature
@@ -683,6 +771,7 @@ databaseExecuteDeleteRoomMessage :: proc(
 	databaseMessageParamsAddInt(&params, request.messageId)
 	databaseMessageParamsAddHex(&params, request.moderation ? nil : original[:])
 	databaseMessageParamsAddHex(&params, request.moderation ? nil : signature[:])
+	databaseMessageParamsAddSigner(&params, request)
 	result := databaseMessageParamsRun(conn, DATABASE_DELETE_ROOM_MESSAGE_SQL, &params)
 	defer if result != nil {
 		pg.clear(result)
@@ -701,12 +790,14 @@ databaseExecuteDeleteRoomMessage :: proc(
 	changed.deletion = common.MessageDeletion {
 		deletedAt = databaseGetText(result, 0, 2),
 		signature = request.moderation ? {} : request.signature,
+		signer    = request.moderation ? {} : request.signer,
 	}
 	readers := databaseGetText(result, 0, 3)
 	defer delete(readers)
 	changed.readerUserIds = databaseParseIDList(readers)
 	changed.removedBlobs = databaseParseBlobIDList(result, 4)
 	databaseMessageChangeNumbers(result, 7, &changed)
+	changed.heldBlobs = databaseParseBlobIDList(result, 9)
 	return databaseSuccess(changed)
 }
 
@@ -761,21 +852,19 @@ databaseExecuteEditDirectMessage :: proc(
 		recipientKey: common.IdentityPublicKeyBytes
 		if pg.n_tuples(keyResult) == 0 ||
 		   !databaseGetHexBytes(keyResult, 0, 0, recipientKey[:]) ||
-		   recipientKey == {} ||
-		   len(request.sealed) == 0 ||
-		   request.sealed[0] != common.SEALED_ENVELOPE_V3_VERSION ||
-		   common.verifyDirectMessageEnvelope(
-			   request.sealed,
-			   common.DirectMessageAADFields {
-				   serverIdentityPublicKey = request.serverIdentityPublicKey,
-				   senderUserID = request.actorUserId,
-				   recipientUserID = request.peerUserId,
-				   senderIdentityPublicKey = request.senderIdentityPublicKey,
-				   recipientIdentityPublicKey = recipientKey,
-				   clientMessageID = request.clientMessageId,
-			   },
-		   ) !=
-			   .None {
+		   !databaseDirectEnvelopeIsValid(
+				   request.sealed,
+				   common.DirectMessageAADFields {
+					   serverIdentityPublicKey = request.serverIdentityPublicKey,
+					   senderUserID = request.actorUserId,
+					   recipientUserID = request.peerUserId,
+					   senderIdentityPublicKey = request.senderIdentityPublicKey,
+					   recipientIdentityPublicKey = recipientKey,
+					   clientMessageID = request.clientMessageId,
+				   },
+				   request.signer,
+				   request.deviceKey,
+			   ) {
 			return databaseSuccess(
 				common.DatabaseMessageChangeResult{outcome = .InvalidEnvelope},
 			)
@@ -795,11 +884,17 @@ databaseExecuteEditDirectMessage :: proc(
 	databaseMessageParamsAddHex(&params, edit[:])
 	databaseMessageParamsAdd(&params, sealed ? "" : request.content)
 	databaseMessageParamsAddHex(&params, sealed ? nil : signature[:])
-	databaseMessageParamsAddHex(&params, request.sealed)
+	parts: DatabaseDirectEnvelope
+	databaseSplitDirectEnvelope(request.sealed, &parts)
+	databaseMessageParamsAddHex(&params, parts.core)
 	databaseMessageParamsAdd(&params, recipientKeyHex)
-	wrapUsersParam, wrapKeysParam := databaseWrapKeyParams(directEnvelopeWraps(request.sealed))
+	wrapUsersParam, wrapKeysParam := databaseWrapKeyParams(parts.wraps)
 	databaseMessageParamsAddOwned(&params, wrapUsersParam)
 	databaseMessageParamsAddOwned(&params, wrapKeysParam)
+	databaseMessageParamsAddOwned(&params, databaseKeyIDArrayParam(request.leftOutKeys[:]))
+	databaseMessageParamsAddSigner(&params, request)
+	databaseMessageParamsAddHex(&params, parts.wraps)
+	databaseMessageParamsAddHex(&params, parts.hashes)
 	result := databaseMessageParamsRun(conn, DATABASE_EDIT_DIRECT_MESSAGE_SQL, &params)
 	defer if result != nil {
 		pg.clear(result)
@@ -820,7 +915,8 @@ databaseExecuteEditDirectMessage :: proc(
 		return databaseSuccess(changed)
 	}
 	changed.editCount = databaseGetIntOrZero(result, 0, 3)
-	changed.edit = databaseMessageChangeStoredEdit(result, 4, request, sealed)
+	changed.edit = databaseMessageChangeStoredEdit(result, 4, request, parts.core)
+	changed.wraps = databaseGetDeviceWraps(result, 9, &parts)
 	changed.readerUserIds = databaseDirectReaders(changed.senderId, changed.recipientId)
 	databaseDirectChangeNumbers(result, 7, &changed)
 	return databaseSuccess(changed)
@@ -849,6 +945,7 @@ databaseExecuteDeleteDirectMessage :: proc(
 	databaseMessageParamsAddInt(&params, request.messageId)
 	databaseMessageParamsAddHex(&params, original[:])
 	databaseMessageParamsAddHex(&params, signature[:])
+	databaseMessageParamsAddSigner(&params, request)
 	result := databaseMessageParamsRun(conn, DATABASE_DELETE_DIRECT_MESSAGE_SQL, &params)
 	defer if result != nil {
 		pg.clear(result)
@@ -868,10 +965,12 @@ databaseExecuteDeleteDirectMessage :: proc(
 	changed.deletion = common.MessageDeletion {
 		deletedAt = databaseGetText(result, 0, 3),
 		signature = request.signature,
+		signer    = request.signer,
 	}
 	changed.readerUserIds = databaseDirectReaders(changed.senderId, changed.recipientId)
 	changed.removedBlobs = databaseParseBlobIDList(result, 4)
 	databaseDirectChangeNumbers(result, 6, &changed)
+	changed.heldBlobs = databaseParseBlobIDList(result, 8)
 	return databaseSuccess(changed)
 }
 
@@ -888,6 +987,9 @@ databaseExecuteFetchMessageEdits :: proc(
 	query: cstring = DATABASE_FETCH_ROOM_MESSAGE_EDITS_SQL
 	if !room {
 		query = DATABASE_FETCH_DIRECT_MESSAGE_EDITS_SQL
+		deviceParam, heldParam := databaseReaderParams(request.reader)
+		databaseMessageParamsAddOwned(&params, deviceParam)
+		databaseMessageParamsAddOwned(&params, heldParam)
 	}
 	result := databaseMessageParamsRun(conn, query, &params)
 	if result == nil {
@@ -912,10 +1014,11 @@ databaseExecuteFetchMessageEdits :: proc(
 			continue
 		}
 		edit := databaseGetMessageEdit(result, row, 2)
-		edit.sealed =
-			room \
-			? databaseGetOwnedHexBytes(result, row, 7) \
-			: databaseGetDirectSealed(result, row, 7)
+		if room {
+			edit.sealed = databaseGetOwnedHexBytes(result, row, 8)
+		} else {
+			edit.sealed, edit.ownWrap = databaseGetDirectSealed(result, row, 8)
+		}
 		append(&changed.edits, edit)
 	}
 	return databaseSuccess(changed)

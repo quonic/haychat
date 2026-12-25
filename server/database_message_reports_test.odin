@@ -12,7 +12,6 @@ import "pg"
 // closes and downloads, and what the retention pass and deleted accounts take with them.
 
 // An account with real keys that the database knows, so its messages verify and open.
-@(private = "file")
 ReportTestAccount :: struct {
 	id:         int,
 	privateKey: common.IdentityPrivateKeyBytes,
@@ -20,20 +19,17 @@ ReportTestAccount :: struct {
 	keys:       ServerTestKeys,
 }
 
-@(private = "file")
 ReportTestWorld :: struct {
 	conn:      pg.Conn,
 	serverKey: common.IdentityPublicKeyBytes,
 }
 
-@(private = "file")
 reportTestWorld :: proc(t: ^testing.T, label: string) -> ReportTestWorld {
 	_, serverKey, ok := common.generateIdentityKeyPair()
 	assert(ok, "expected a server key")
 	return ReportTestWorld{conn = databaseAdminTestOpen(t, label), serverKey = serverKey}
 }
 
-@(private = "file")
 reportTestAccount :: proc(
 	world: ReportTestWorld,
 	nickname: string,
@@ -63,20 +59,17 @@ reportTestAccount :: proc(
 	return account
 }
 
-@(private = "file")
 reportTestHex :: proc(bytes: []u8) -> string {
 	hex := common.encodeBytesToHex(bytes)
 	defer delete(hex)
 	return strings.clone(hex, context.temp_allocator)
 }
 
-@(private = "file")
 reportTestExec :: proc(world: ReportTestWorld, query: string, args: ..any) {
 	text := fmt.tprintf(query, ..args)
 	databaseDefaultRoomTestExec(world.conn, text, text)
 }
 
-@(private = "file")
 reportTestInt :: proc(world: ReportTestWorld, query: string, args: ..any) -> int {
 	text := fmt.tprintf(query, ..args)
 	value := databaseAdminTestValue(world.conn, text)
@@ -85,7 +78,6 @@ reportTestInt :: proc(world: ReportTestWorld, query: string, args: ..any) -> int
 	return number
 }
 
-@(private = "file")
 reportTestRoom :: proc(
 	world: ReportTestWorld,
 	name: string,
@@ -125,7 +117,6 @@ reportTestLeave :: proc(world: ReportTestWorld, room, user: int) {
 }
 
 // A role with Manage messages in room, given to user. Returns the role.
-@(private = "file")
 reportTestModerates :: proc(world: ReportTestWorld, room, user: int) -> int {
 	role := reportTestInt(
 		world,
@@ -147,7 +138,6 @@ reportTestModerates :: proc(world: ReportTestWorld, room, user: int) -> int {
 }
 
 // One signed version of a message as its reader has it, and how to report it.
-@(private = "file")
 ReportTestMessage :: struct {
 	kind:           common.MessageEditsKind,
 	conversationID: int, // as the reporter names it
@@ -157,10 +147,10 @@ ReportTestMessage :: struct {
 	content:        string,
 	signature:      common.SignatureBytes,
 	sealed:         []u8,
+	signer:         common.MessageSigner,
 	key:            common.MessageKey,
 }
 
-@(private = "file")
 reportTestPostRoom :: proc(
 	world: ReportTestWorld,
 	room: int,
@@ -176,11 +166,13 @@ reportTestPostRoom :: proc(
 			clientMessageID = request.clientMessageId,
 		},
 		content,
-		sender.privateKey,
+		serverTestSigningKey(sender.privateKey),
 	)
 	assert(ok, "expected the message signed")
 	request.signature = signature
+	request = serverTestSignedBy(request, sender.privateKey)
 	return ReportTestMessage {
+		signer = request.signer,
 		kind = .Room,
 		conversationID = room,
 		messageID = reportTestStoreRoom(world, request),
@@ -237,7 +229,7 @@ reportTestSealRoom :: proc(
 		common.RoomMessageHeader{epoch = 1, chainID = chainID, index = u32(index)},
 		key,
 		plaintext[:length],
-		sender.privateKey,
+		serverTestSigningKey(sender.privateKey),
 		buffer,
 	)
 	assert(err == .None, fmt.tprintf("expected the message to seal, got %v", err))
@@ -256,17 +248,21 @@ reportTestPostSealedRoom :: proc(
 	sealed, key, chainID := reportTestSealRoom(world, room, sender, content, id, index)
 	messageID := reportTestStoreRoom(
 		world,
-		common.DatabasePostRoomChatMessageRequest {
-			roomId = room,
-			senderId = sender.id,
-			clientMessageId = id,
-			sealed = sealed,
-			epoch = 1,
-			chainId = chainID,
-			chainIndex = index,
-		},
+		serverTestSignedBy(
+			common.DatabasePostRoomChatMessageRequest {
+				roomId = room,
+				senderId = sender.id,
+				clientMessageId = id,
+				sealed = sealed,
+				epoch = 1,
+				chainId = chainID,
+				chainIndex = index,
+			},
+			sender.privateKey,
+		),
 	)
 	return ReportTestMessage {
+		signer = serverTestSigner(sender.privateKey),
 		kind = .Room,
 		conversationID = room,
 		messageID = messageID,
@@ -300,9 +296,20 @@ reportTestDirectKey :: proc(
 	sender, recipient: ReportTestAccount,
 	id: common.ClientMessageID,
 	envelope: []u8,
+	signedByDevice := true, // false for a message from before protocol 54
 ) -> (
 	key: common.MessageKey,
 ) {
+	signer: Maybe(common.VerifyingKey)
+	if signedByDevice {
+		device, deviceOK := common.messageSignerKeyOfDevice(
+			serverTestSigner(sender.privateKey),
+			sender.publicKey,
+			common.DevicePublicKeyBytes(sender.publicKey),
+		)
+		assert(deviceOK, "expected the sender's device to have the signer's tag")
+		signer = device
+	}
 	opened, err := common.openDirectMessage(
 		envelope,
 		reportTestDirectFields(world, sender, recipient, id),
@@ -311,6 +318,7 @@ reportTestDirectKey :: proc(
 		context.temp_allocator,
 		recipient.keys.kemDecapsulation,
 		&key,
+		signer = signer,
 	)
 	assert(err == .None, fmt.tprintf("expected the recipient to open the message, got %v", err))
 	common.SealedDirectMessagePlaintext_deinit(&opened, context.temp_allocator)
@@ -329,11 +337,11 @@ reportTestSealDirect :: proc(
 	n, err := common.sealDirectMessage(
 		reportTestDirectFields(world, sender, recipient, id),
 		content,
-		sender.keys.encryption.publicKey,
-		sender.keys.kemEncapsulation,
-		recipient.keys.encryption.publicKey,
-		recipient.keys.kemEncapsulation,
-		sender.privateKey,
+		{
+			{sender.id, sender.keys.encryption.publicKey, sender.keys.kemEncapsulation},
+			{recipient.id, recipient.keys.encryption.publicKey, recipient.keys.kemEncapsulation},
+		},
+		serverTestSigningKey(sender.privateKey),
 		buffer,
 		replaces = original,
 	)
@@ -342,7 +350,6 @@ reportTestSealDirect :: proc(
 }
 
 // A direct message from sender, plaintext or sealed, as recipient has it.
-@(private = "file")
 reportTestPostDirect :: proc(
 	world: ReportTestWorld,
 	sender, recipient: ReportTestAccount,
@@ -351,6 +358,7 @@ reportTestPostDirect :: proc(
 ) -> ReportTestMessage {
 	id := databaseTestClientMessageID()
 	message := ReportTestMessage {
+		signer         = serverTestSigner(sender.privateKey),
 		kind           = .Direct,
 		conversationID = sender.id,
 		original       = id,
@@ -363,6 +371,7 @@ reportTestPostDirect :: proc(
 		serverIdentityPublicKey = world.serverKey,
 		senderIdentityPublicKey = sender.publicKey,
 	}
+	request = serverTestSignedBy(request, sender.privateKey)
 	if sealed {
 		request.envelope = reportTestSealDirect(world, sender, recipient, content, id)
 		evidence, evidenceOK := common.directMessageEvidence(request.envelope)
@@ -378,7 +387,7 @@ reportTestPostDirect :: proc(
 				clientMessageID = id,
 			},
 			content,
-			sender.privateKey,
+			serverTestSigningKey(sender.privateKey),
 		)
 		assert(ok, "expected the message signed")
 		request.content = content
@@ -414,7 +423,6 @@ reportTestChange :: proc(
 }
 
 // The sender's edit of message to content. For a sealed one index is its chain index.
-@(private = "file")
 reportTestEdit :: proc(
 	world: ReportTestWorld,
 	message: ReportTestMessage,
@@ -438,6 +446,8 @@ reportTestEdit :: proc(
 		clientMessageId         = edited.version,
 		senderIdentityPublicKey = sender.publicKey,
 	}
+	request = serverTestSignedBy(request, sender.privateKey)
+	signingKey := serverTestSigningKey(sender.privateKey)
 	switch {
 	case message.sealed == nil:
 		fields := common.MessageChangeFields {
@@ -449,9 +459,9 @@ reportTestEdit :: proc(
 		}
 		ok: bool
 		if message.kind == .Room {
-			edited.signature, ok = common.signRoomMessageEdit(fields, content, sender.privateKey)
+			edited.signature, ok = common.signRoomMessageEdit(fields, content, signingKey)
 		} else {
-			edited.signature, ok = common.signDirectMessageEdit(fields, content, sender.privateKey)
+			edited.signature, ok = common.signDirectMessageEdit(fields, content, signingKey)
 		}
 		assert(ok, "expected the edit signed")
 		edited.content = content
@@ -491,7 +501,6 @@ reportTestEdit :: proc(
 	return edited
 }
 
-@(private = "file")
 reportTestDelete :: proc(
 	world: ReportTestWorld,
 	message: ReportTestMessage,
@@ -513,7 +522,6 @@ reportTestDelete :: proc(
 }
 
 // What filing answered, the handlers as "id,id" in the temp allocator.
-@(private = "file")
 ReportTestFiled :: struct {
 	status:   common.MessageReportStatus,
 	id:       int,
@@ -541,6 +549,7 @@ reportTestFile :: proc(
 			content = message.content,
 			signature = message.signature,
 			sealed = message.sealed,
+			signer = message.signer,
 			serverIdentityPublicKey = world.serverKey,
 		},
 	)
@@ -565,7 +574,6 @@ reportTestIDs :: proc(ids: []int) -> string {
 	return strings.to_string(builder)
 }
 
-@(private = "file")
 reportTestExpect :: proc(
 	world: ReportTestWorld,
 	message: ReportTestMessage,
@@ -589,7 +597,6 @@ reportTestExpect :: proc(
 }
 
 // Runs a list; the caller frees the response.
-@(private = "file")
 reportTestList :: proc(
 	world: ReportTestWorld,
 	actor: int,
@@ -697,6 +704,7 @@ reportTestExpectEvidence :: proc(
 		string(entry.sealed) == string(message.sealed) &&
 		entry.content == message.content &&
 		entry.signature == message.signature &&
+		entry.signer == message.signer &&
 		entry.messageKey == message.key &&
 		entry.clientMessageId == message.version &&
 		entry.originalClientMessageId == message.original &&
@@ -709,7 +717,10 @@ reportTestExpectEvidence :: proc(
 		fmt.tprintf("%s: expected messageDeleted %v", what, deleted),
 		loc,
 	)
-	finding := common.checkMessageReport(entry, world.serverKey, sender.publicKey)
+	known := common.KnownDeviceLists {
+		accountKey = sender.publicKey,
+	}
+	finding := common.checkMessageReport(entry, world.serverKey, &known)
 	defer common.MessageReportFinding_deinit(&finding)
 	assert(
 		finding.verdict == expected,
@@ -1104,8 +1115,8 @@ testMessageReportEvidenceAgainstPostgreSQL :: proc(t: ^testing.T) {
 	reportTestExpectEvidence(world, admin.id, carol, early, .NotSigned, "another sender's name")
 }
 
-// A direct message's envelope as an earlier or a later client seals it: version 1, 2 or 3, with a
-// wrap for each of recipients, and the key that opens it.
+// A direct message's envelope as an earlier client sealed it: version 1, 2 or 3, signed by the
+// account's key itself, with a wrap for each of recipients, and the key that opens it.
 @(private = "file")
 reportTestSealVersion :: proc(
 	world: ReportTestWorld,
@@ -1123,21 +1134,20 @@ reportTestSealVersion :: proc(
 	assert(ok, "expected the plaintext to encode")
 	aad := common.makeDirectMessageAAD(reportTestDirectFields(world, sender, recipient, id))
 	buffer := make([]u8, common.SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
-	seal := common.sealEnvelopeV3
-	if version != 3 {
-		seal = version == 1 ? common.sealEnvelope : common.sealEnvelopeV2
+	n: int
+	err: common.E2EEError
+	text, private := plaintext[:length], sender.privateKey
+	switch version {
+	case 1:
+		n, err = common.sealEnvelope(.DirectMessage, aad[:], text, recipients, private, buffer)
+	case 2:
+		n, err = common.sealEnvelopeV2(.DirectMessage, aad[:], text, recipients, private, buffer)
+	case:
+		n, err = common.sealEnvelopeV3(.DirectMessage, aad[:], text, recipients, private, buffer)
 	}
-	n, err := seal(
-		.DirectMessage,
-		aad[:],
-		plaintext[:length],
-		recipients,
-		sender.privateKey,
-		buffer,
-	)
 	assert(err == .None, fmt.tprintf("expected version %d to seal, got %v", version, err))
 	envelope = buffer[:n]
-	return envelope, reportTestDirectKey(world, sender, recipient, id, envelope)
+	return envelope, reportTestDirectKey(world, sender, recipient, id, envelope, false)
 }
 
 // A report of a direct message keeps the envelope without its wraps, whatever its version and
@@ -1163,8 +1173,9 @@ testReportEnvelopeCoreSQLAgainstPostgreSQL :: proc(t: ^testing.T) {
 		}{{1, 2}, {2, 2}, {3, 2}, {3, 3}}) {
 		what := fmt.tprintf("version %d with %d wraps", test.version, test.wraps)
 		content := fmt.tprintf("sealed as %s", what)
-		// The server takes only version 3 with one wrap for each current key, so the row is
-		// changed to what an earlier server stored, or a later one will.
+		// The server takes only version 3 signed by a device and with one wrap for each current
+		// key, and stores it without its wraps (the other tests report those), so the row is
+		// changed to what an earlier server stored.
 		message := reportTestPostDirect(world, alice, bob, content, sealed = true)
 		envelope, key := reportTestSealVersion(
 			world,
@@ -1177,10 +1188,17 @@ testReportEnvelopeCoreSQLAgainstPostgreSQL :: proc(t: ^testing.T) {
 		)
 		reportTestExec(
 			world,
-			"UPDATE direct_messages SET envelope = decode('%s', 'hex') WHERE id = %d",
+			"UPDATE direct_messages SET envelope = decode('%s', 'hex'), signer = NULL, " +
+			"wrap_hashes = NULL WHERE id = %d",
 			reportTestHex(envelope),
 			message.messageID,
 		)
+		reportTestExec(
+			world,
+			"DELETE FROM direct_message_wraps WHERE message_id = %d",
+			message.messageID,
+		)
+		message.signer = {}
 		evidence, evidenceOK := common.directMessageEvidence(envelope)
 		assert(evidenceOK, fmt.tprintf("%s: expected evidence", what))
 		assert(
@@ -1579,7 +1597,10 @@ testMessageReportHandlersAgainstPostgreSQL :: proc(t: ^testing.T) {
 					entry.content == "elsewhere",
 					fmt.tprintf("expected the evidence without its room, got %v", entry),
 				)
-				finding := common.checkMessageReport(entry, world.serverKey, alice.publicKey)
+				known := common.KnownDeviceLists {
+					accountKey = alice.publicKey,
+				}
+				finding := common.checkMessageReport(entry, world.serverKey, &known)
 				defer common.MessageReportFinding_deinit(&finding)
 				assert(finding.verdict == .Verified, "expected it to verify without its room")
 			}
@@ -1718,7 +1739,6 @@ testMessageReportFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	}
 	directReport := reportTestExpect(world, direct, bob.id, .Filed, "the direct message")
 	roomReport := reportTestExpect(world, inRoom, bob.id, .Filed, "the room message")
-	_ = editReport
 	assert(
 		download(world, admin.id, directBlob) == .Applied &&
 		download(world, admin.id, roomBlob) == .Applied,
@@ -1792,14 +1812,28 @@ testMessageReportFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"expected its file list gone with it",
 	)
 
-	// The sender deletes the message: the file goes, the report says so.
+	// The sender deletes the message: the file stays for the open report that lists it (#316,
+	// database_held_files_test.odin). With that one it goes, and the report says so.
 	reportTestDelete(world, inRoom, alice)
+	got = files(world, admin.id, roomReport.id)
+	assert(
+		got == "a:b,c.txt text/plain 5 false MessageDeleted",
+		fmt.tprintf("expected the file kept for the report, got %q", got),
+	)
+	for report in ([]int{editReport.id, roomReport.id}) {
+		assert(
+			download(world, admin.id, roomBlob) == .Applied,
+			"expected the kept file for a handler",
+		)
+		outcome, _ = reportTestClose(world, admin.id, report)
+		assert(outcome == .Applied, "expected the reports closed")
+	}
 	assert(
 		download(world, admin.id, roomBlob) == .Removed &&
 		download(world, outsider.id, roomBlob) == .NotFound,
 		"expected a handler told that the file was removed, and nobody else",
 	)
-	got = files(world, admin.id, roomReport.id)
+	got = files(world, admin.id, roomReport.id, true)
 	assert(
 		got == "a:b,c.txt text/plain 5 true MessageDeleted",
 		fmt.tprintf("expected the removed file named, got %q", got),
@@ -1810,7 +1844,7 @@ testMessageReportFilesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"DELETE FROM attachments WHERE blob_id = decode('%s', 'hex')",
 		reportTestHex(roomBlob[:]),
 	)
-	got = files(world, admin.id, roomReport.id)
+	got = files(world, admin.id, roomReport.id, true)
 	assert(
 		got == "a:b,c.txt text/plain 5 true Missing",
 		fmt.tprintf("expected a file whose row is gone missing, got %q", got),

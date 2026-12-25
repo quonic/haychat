@@ -65,6 +65,8 @@ is written (#304):
   Letters of two scripts that only look alike are different ones to the server: a Cyrillic `а` in
   place of a Latin `a` makes another name. Compare the account's
   [safety number](user-guide.md#encryption-keys) when it matters who somebody is.
+  Two words from two directions are another such case: `abc אבג` and `אבג abc` are two names, and
+  can stand on the screen in the same way.
 - **Names from before this rule** are not changed in the database. Clients show them without the
   characters in question. An account's name becomes the cleaned one when its client asks for a name,
   so once you change yours or ask for it, unless another account has that. A name from before in
@@ -90,8 +92,9 @@ breaks, right-to-left text and its direction marks. Messages are kept and shown 
 A display name can only change through the client's own key or an admin's rename. The key is the
 account: a [key backup](user-guide.md#backing-up-your-keys) (#84) brings it to another computer,
 where it is the same account with the same name. An account cannot be given another key, and it has
-one device for now. The server knows several (protocol 50, #86), but it refuses a second one, and
-every device list, until messages, room keys and voice reach all of them.
+one device for now. The server knows several (protocol 50, #86), and since protocol 54 messages
+reach all of them, but it refuses a second one, and every device list, until room keys and voice do
+so too.
 
 ## Rooms
 
@@ -626,7 +629,8 @@ do nothing else ([Pictures](user-guide.md#pictures)).
   per-file limit and the account quota at sign-in, and the client refuses a file that cannot
   fit before it uploads; the server checks every limit again. An upload reserves its size
   when it begins, so two at once cannot overshoot the quota.
-- **What is kept.** A file stays as long as its message. A file uploaded but never sent is
+- **What is kept.** A file stays as long as its message, or somewhat longer when the message was
+  [reported](#reported-messages) before its sender deleted it. A file uploaded but never sent is
   deleted after `HAYCHAT_ATTACHMENT_PENDING_HOURS` (24 by default), a stalled upload after an
   hour without data, a cancelled one after an hour, and the files of a deleted room within an
   hour of the deletion (never before their upload is an hour old). An upload whose client quit or crashed is not resumed: the
@@ -644,7 +648,8 @@ section (see the [user guide](user-guide.md#removing-files-and-storage)).
 - **Storage use.** An admin sees the bytes stored on the server, the configured capacity, the
   free space on the server's disk, and the 100 accounts that store the most, with their file
   counts. Removed files count toward nothing; uploads in progress count with the size they
-  reserved.
+  reserved. Files kept for a [report](#reported-messages) are in the total and in what the capacity
+  allows, but not in the figure of the account that sent them, nor in its quota.
 - **Removing a file.** An admin may remove any finished file, including their own: the file is
   deleted from the server's disk, its message stays and shows "Attachment removed by an admin"
   where the file was, nobody can download it again, and it stops counting toward its owner's
@@ -777,7 +782,32 @@ optional reason.
   stays closed.
 - **What it holds stays.** The report has its own copy, so deleting the message (by its author, by
   a moderator, or with its room) does not change it. Files are not copied: a handler can download
-  them while they exist, and they go when the message is deleted.
+  them while the server has them.
+- **Files of a deleted message.** When the sender deletes a message while a report that lists its
+  files is open, the server keeps the files for that report. Only a report of the original lists
+  them; the report of an edit has no files, so it keeps none. For everybody else they are gone at
+  once, the sender and the reporter included: the message is deleted, nobody can download them, and
+  they no longer count toward the sender's quota. Whoever handles the report can still download
+  them, by the rule above. They are deleted when the last open report that lists them is closed,
+  when another admin [removes one](#moderation), with the room, and at the latest 30 days after the
+  message was deleted, also when a report is open still.
+- **An admin's own file.** The same holds when the sender is an admin and
+  [removes the file](#moderation) from their own message instead of deleting it: it stays for the
+  other admins who handle the report, as long as above. When another admin removes it, it is
+  deleted at once.
+- **When the files go with the message.** A moderator who deletes somebody else's message, from the
+  report or elsewhere, deletes its files too (one that its sender had removed before stays until
+  the report is closed). So does a delete that comes before the first report of the original: a
+  report about a message that is already deleted brings no file back. If a report and the delete
+  arrive together, the one the server stores first decides.
+- **The sender is not told** that files are kept, and nothing they can ask for shows it, unless
+  they are an admin. An admin who sent the message does not see their own kept files in **Storage**
+  or, when another admin removes one, in **Removed files**, but two traces are left. The entries of
+  **Removed files** are numbered, and the one that is left out leaves a gap: the client shows no
+  numbers, but the server sends them. And on a quiet server **Used** in **Storage** goes down by
+  the size of the file while **Free space** does not go up. People should know that files can be
+  kept, so the user guide says in general terms that those of a reported message may be kept for a
+  while.
 - **How long.** A report is kept until it is closed and for 90 days after that. Then the server
   deletes the whole of it, the key included. Deleting the reported account deletes the reports
   about it at once; those it filed or closed stay, without a name.
@@ -871,16 +901,15 @@ newest message.
   them.
 - Roles do not rank accounts, so kick, ban and rename cannot be delegated. Room permissions
   only allow, never deny: a room cannot take something from a role another grant gives.
-- Only pictures are shown, on Linux only so far. There is no download
-  cache on the disk: each **Save…** downloads again unless the picture is still in memory. A
-  direct message with files is not queued while the other person's key is being fetched; it
-  stays in the draft. The server is not a backup of its files: a file whose row the server keeps
-  but whose file is gone from its disk (a database restored without its blob directory) shows as
-  unavailable to the first reader who tries it, and the server then marks it removed, so its
-  card reads "This file is no longer on the server" (the removal log says "File missing from
-  storage", removed by "an operator"). A file removed before protocol 42 whose cause the database
-  could not prove reads only "Attachment removed". While the blob directory looks absent or
-  incomplete, or after 10 such marks in an hour, it marks nothing and the file only shows as
-  unavailable ([protocol.md](protocol.md), Missing files).
+- Only pictures are shown. There is no download cache on the disk: each **Save…** downloads again
+  unless the picture is still in memory. A direct message with files is not queued while the other
+  person's key is being fetched; it stays in the draft. The server is not a backup of its files: a
+  file whose row the server keeps but whose file is gone from its disk (a database restored
+  without its blob directory) shows as unavailable to the first reader who tries it, and the
+  server then marks it removed, so its card reads "This file is no longer on the server" (the
+  removal log says "File missing from storage", removed by "an operator"). A file removed before
+  protocol 42 whose cause the database could not prove reads only "Attachment removed". While the
+  blob directory looks absent or incomplete, or after 10 such marks in an hour, it marks nothing
+  and the file only shows as unavailable ([protocol.md](protocol.md), Missing files).
 - Room messages are end-to-end encrypted only in encrypted rooms, and direct messages only when
   both sides can (see [protocol.md](protocol.md)). The server sees who writes to whom and when.

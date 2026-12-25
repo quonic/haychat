@@ -6,10 +6,12 @@
 --
 -- Stored bytes are those of every blob that is not Removed: tombstones (removed by an admin,
 -- or a cancelled upload) count toward nothing, and an upload in progress counts with the size
--- it reserved. This is what Server settings, Admin, Storage shows an admin and what the
--- per-account quota (HAYCHAT_ATTACHMENT_ACCOUNT_QUOTA_BYTES) and the capacity
--- (HAYCHAT_ATTACHMENT_CAPACITY_BYTES) compare against. The blob IDs it lists are what
--- remove-attachment.sql takes. It changes nothing.
+-- it reserved. Held blobs (#316) are tombstones whose file stays for an open message report, for
+-- at most 30 days after the sender deleted the message: they are in the totals, which the capacity
+-- (HAYCHAT_ATTACHMENT_CAPACITY_BYTES) compares against, but not in the accounts' figures, which
+-- are what the per-account quota (HAYCHAT_ATTACHMENT_ACCOUNT_QUOTA_BYTES) compares against. The
+-- same figures are in Server settings, Admin, Storage, except that an admin's own held files are
+-- left out there. The blob IDs it lists are what remove-attachment.sql takes. It changes nothing.
 
 \set ON_ERROR_STOP on
 \if :{?limit}
@@ -17,12 +19,13 @@
 \set limit 100
 \endif
 
-SELECT count(*) FILTER (WHERE state <> 3) AS stored_blobs,
-	COALESCE(sum(size) FILTER (WHERE state <> 3), 0) AS stored_bytes,
-	pg_size_pretty(COALESCE(sum(size) FILTER (WHERE state <> 3), 0)) AS stored,
+SELECT count(*) FILTER (WHERE state <> 3 OR held) AS stored_blobs,
+	COALESCE(sum(size) FILTER (WHERE state <> 3 OR held), 0) AS stored_bytes,
+	pg_size_pretty(COALESCE(sum(size) FILTER (WHERE state <> 3 OR held), 0)) AS stored,
 	count(*) FILTER (WHERE state = 0) AS uploading,
-	count(*) FILTER (WHERE state = 3) AS tombstones
-FROM attachments;
+	count(*) FILTER (WHERE held) AS held,
+	count(*) FILTER (WHERE state = 3 AND NOT held) AS tombstones
+FROM (SELECT size, state, COALESCE(held_until > now(), false) AS held FROM attachments) a;
 
 SELECT u.id AS user_id, u.nickname, count(*) AS blobs, sum(a.size) AS bytes,
 	pg_size_pretty(sum(a.size)) AS stored
@@ -34,8 +37,9 @@ LIMIT :limit;
 
 \if :{?owner}
 SELECT encode(a.blob_id, 'hex') AS blob,
-	CASE a.state WHEN 0 THEN 'uploading' WHEN 1 THEN 'ready' WHEN 2 THEN 'bound'
-		ELSE 'removed' END AS state,
+	CASE WHEN a.held_until > now() THEN 'held until ' || a.held_until::date
+		WHEN a.state = 0 THEN 'uploading' WHEN a.state = 1 THEN 'ready'
+		WHEN a.state = 2 THEN 'bound' ELSE 'removed' END AS state,
 	a.size AS bytes, a.encrypted,
 	COALESCE(a.name, CASE WHEN a.encrypted THEN '(encrypted)' ELSE '' END) AS name,
 	CASE WHEN a.room_id IS NOT NULL THEN 'room ' || a.room_id::text

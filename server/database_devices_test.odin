@@ -68,7 +68,6 @@ devicesTestLists :: proc(lists: ..[]u8) -> [dynamic][]u8 {
 }
 
 // Signs in, and moves what the answer owns to the temp allocator.
-@(private = "file")
 devicesTestSignIn :: proc(
 	conn: pg.Conn,
 	account: DevicesTestKey,
@@ -117,7 +116,6 @@ devicesTestCopy :: proc(lists: [][]u8) -> [dynamic][]u8 {
 	return common.deviceListsClone(lists)
 }
 
-@(private = "file")
 devicesTestRun :: proc(
 	conn: pg.Conn,
 	request: common.DatabaseDevicesRequest,
@@ -138,7 +136,6 @@ devicesTestRun :: proc(
 	return result
 }
 
-@(private = "file")
 devicesTestStore :: proc(
 	conn: pg.Conn,
 	requesterID: int,
@@ -184,12 +181,10 @@ devicesTestPublish :: proc(
 	return result
 }
 
-@(private = "file")
 devicesTestExec :: proc(conn: pg.Conn, format: string, args: ..any) {
 	databaseDefaultRoomTestExec(conn, "devices test", fmt.tprintf(format, ..args))
 }
 
-@(private = "file")
 devicesTestExpect :: proc(conn: pg.Conn, what: string, expected: string, query: string) {
 	value := databaseAdminTestValue(conn, query)
 	assert(value == expected, fmt.tprintf("%s: expected %q, got %q", what, expected, value))

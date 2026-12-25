@@ -120,11 +120,11 @@ bannedActorTestSeal :: proc(
 			clientMessageID = clientMessageID,
 		},
 		"sealed",
-		sender.encryption,
-		bannedActorTestKEMKey(sender),
-		recipient.encryption,
-		bannedActorTestKEMKey(recipient),
-		sender.privateKey,
+		{
+			{sender.userID, sender.encryption, bannedActorTestKEMKey(sender)},
+			{recipient.userID, recipient.encryption, bannedActorTestKEMKey(recipient)},
+		},
+		serverTestSigningKey(sender.privateKey),
 		buffer,
 	)
 	assert(err == .None, fmt.tprintf("expected the test message to seal, got %v", err))
@@ -146,6 +146,7 @@ bannedActorTestDirect :: proc(
 		request.envelope = bannedActorTestSeal(w, sender, recipient, request.clientMessageId)
 		request.serverIdentityPublicKey = w.serverKey
 		request.senderIdentityPublicKey = sender.publicKey
+		request = serverTestSignedBy(request, sender.privateKey)
 	} else {
 		request.content = "a word"
 		request.signature = DATABASE_TEST_SIGNATURE
@@ -689,7 +690,9 @@ bannedActorTestRows :: proc(
 			originalClientMessageId = w.sealedDirects[kind].clientMessageID,
 			clientMessageId = editID,
 			sealed = bannedActorTestSeal(w, actor, w.regular, editID),
-			serverIdentityPublicKey = w.serverKey, senderIdentityPublicKey = actor.publicKey},
+			serverIdentityPublicKey = w.serverKey, senderIdentityPublicKey = actor.publicKey,
+			deviceKey = common.DevicePublicKeyBytes(actor.publicKey),
+			signer = serverTestSigner(actor.privateKey)},
 		peer = true)
 	open(&rows, "read a direct message's edits", "NotFound",
 		Change{action = .FetchDirectEdits, actorUserId = id, peerUserId = regular,

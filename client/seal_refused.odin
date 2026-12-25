@@ -17,7 +17,9 @@ import "core:strings"
 //   (State_e2eePeerKeyInfo). A newer bundle under the pinned identity key, or the pinned one:
 //   sealed again. A bundle that fails a check, or none: not tried again, and the message goes
 //   back to where it was typed, with the reason. This account's own ID: the profile's bundle is
-//   published again first.
+//   published again first, and the keys of the account's other devices are fetched. A device that
+//   the server has a key of and this client left out for a reason of its own is named the next
+//   time (State_directRecipients), so a refusal never adds a key.
 // - A refused direct message goes back into its conversation's queue, in front of what was queued
 //   later (State_directFlushQueued sends it), and a refused edit waits here. Both keep their
 //   client message IDs: should the server have stored the refused copy after all, the recipient
@@ -117,13 +119,18 @@ State_directEditsMessageDeleted :: proc(state: ^State, serverID, messageID: int)
 	}
 }
 
-// The server refused an edit for another reason (common.messageRefusal names the message).
+// The server refused an edit for another reason (common.messageRefusal names the message). Its text
+// goes back into the edit bar when the reason passes by itself: the device lists it named.
 State_directEditProtocolError :: proc(state: ^State, serverID: int, message: string) {
 	#reverse for edit, index in state.directEditsSent {
 		if edit.serverID == serverID &&
 		   !edit.waitsForKey &&
 		   messageRefusalNames(message, edit.messageID) {
-			State_directEditRemove(state, index)
+			if messageDeviceListRefused(message) {
+				State_directEditGiveBack(state, index, MESSAGE_DEVICE_LIST_UNKNOWN_TEXT)
+			} else {
+				State_directEditRemove(state, index)
+			}
 		}
 	}
 }
@@ -287,8 +294,8 @@ State_directResealEdits :: proc(state: ^State, serverID: int) {
 			index += 1
 			continue
 		}
-		info := State_e2eePeerKeyInfo(state, serverID, waiting.peerUserID)
-		if !info.canEncrypt && info.blockReason == .Pending {
+		info := State_directKeyInfo(state, serverID, waiting.peerUserID)
+		if !info.canEncrypt && directWaitsForPeer(info) {
 			index += 1
 			continue
 		}

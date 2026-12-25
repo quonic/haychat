@@ -22,8 +22,8 @@ die() {
 	exit 1
 }
 
-# The wrapper's C API (client/vpx SYMBOL_NAMES); deploy/build-windows-video.sh has the same
-# list.
+# The wrapper's C API (client/vpx SYMBOL_NAMES, and two more for its tests);
+# deploy/build-windows-video.sh has the same list.
 VIDEO_EXPORTS=(
 	hcv_abi_version
 	hcv_vpx_version
@@ -32,6 +32,8 @@ VIDEO_EXPORTS=(
 	hcv_encoder_reconfigure
 	hcv_encoder_set_bitrate
 	hcv_encoder_encode
+	hcv_encoder_last_picture
+	hcv_encoder_blocks_changed
 	hcv_encoder_error
 	hcv_encoder_destroy
 	hcv_decoder_create
@@ -84,7 +86,7 @@ mkdir -p "$out_dir"
 	"${cflags[@]}" -o "$out_dir/libhaychat-video.so" "$src" \
 	-Wl,--no-undefined -Wl,-soname,libhaychat-video.so -Wl,--as-needed "${libs[@]}"
 
-# Every export the client calls must be there.
+# Every export in the list must be there.
 nm_tool=nm
 command -v nm >/dev/null 2>&1 || nm_tool=llvm-nm
 exports=$("$nm_tool" -D --defined-only "$out_dir/libhaychat-video.so")

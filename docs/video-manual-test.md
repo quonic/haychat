@@ -349,7 +349,8 @@ resolution timer now (`client/video_pace_windows.odin`).
   thread; its `index` is the spec's INDEX), `None` elsewhere.
 - `videoScreenPortalAvailable()`, `videoScreenX11Available()` and `videoScreenDXGIAvailable()`
   give the reason to show on a greyed **Share screen** button; call them once, not every
-  frame.
+  frame. The first one asks the session bus, up to 10 s for each question when it does not
+  answer, and cannot be cancelled: only `client --screen-check` calls it, never the UI thread.
 - `videoOpenScreenPortal(options, &result)` blocks while the picker is open: run it off the UI
   thread, with `options.cancel` for a Cancel button. On `Opened`, save
   `VideoScreenOpenResult_restoreToken` with `Server_setVideoScreenRestoreToken` (also when
@@ -772,6 +773,50 @@ desktop is 30 frames a second on Linux and one every 500 ms on Windows (`VIDEO_D
   large, and started over: the page stayed at an error of 31 and was encoded three times each second.
 - Tried without another frame that was too large: text, noise and faint noise that stay, with 17 ms
   to 10 s between frames, also changing in between, at 8 to 100 Mbit/s.
+
+### 2026-12-24, a page that stops scrolling (#377)
+
+The same machine and libvpx, on main aa0bafdf with #384, load average 103 to 150 of 48 threads. Each
+time a page stopped, libvpx encoded it from nothing instead of looking where it had moved to: it
+compares a screen with the picture before, but refers to one that is up to four pictures old. The
+wrapper now makes it look (`showStaleBlocks` in `client/vpx/native/haychat_video.c`).
+
+A page that scrolls for 16 pictures and stands still for 16, three or four times, at 15 pictures a
+second (the client's default for screens). The error is how far the decoded brightness is from the
+picture's on average, of 255: the worst one and the mean while the page stood still for the last
+time. The errors, sizes and keyframes do not depend on the machine's load.
+
+| Page | Scrolled by | Target | Worst error: before | Now | Mean: before | Now | Keyframes: before | Now |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Text, 3840x2160 | 60 px a picture | 50 Mbit/s | 26.8 | 7.8 | 23.4 | 6.9 | 4 | 1 |
+| Text, 3840x2160 | 30 px a picture | 50 Mbit/s | 26.8 | 7.5 | 23.4 | 6.6 | 4 | 1 |
+| Text, 3840x2160 | 60 px a picture | 20 Mbit/s | 26.8 | 8.7 | 24.9 | 8.3 | 3 | 1 |
+| Text, half the page scrolls | 60 px a picture | 50 Mbit/s | 15.3 | 8.0 | 11.7 | 6.9 | 2 | 1 |
+| Text, 2560x1440 | 60 px a picture | 8 Mbit/s | 15.0 | 13.1 | 13.3 | 12.0 | 1 | 1 |
+| Text, 1920x1080 | 60 px a picture | 8 Mbit/s | 14.7 | 11.2 | 12.7 | 9.9 | 1 | 1 |
+| Text, 1920x1080 | 60 px a picture | 3 Mbit/s | 15.0 | 14.1 | 13.3 | 13.0 | 1 | 1 |
+| Photo, 3840x2160 | 60 px a picture | 50 Mbit/s | 2.1 | 2.1 | 2.1 | 2.1 | 1 | 1 |
+| Noise, 3840x2160 | 60 px a picture | 50 Mbit/s | 40.2 | 40.2 | 34.9 | 34.8 | 4 | 3 |
+| Text, 3840x2160 | 200 px a picture | 50 Mbit/s | 23.5 | 23.2 | 20.5 | 20.3 | 3 | 3 |
+
+- The last two rows are what it does not solve: noise is too large also when it is found again, and
+  200 pixels are further than libvpx looks.
+- **What else a screen does** is as before. CPU is the encoder's time for a picture, which the load
+  makes uncertain by a few ms:
+
+| Screen | Mean error: before | Now | Mbit/s: before | Now | CPU: before | Now |
+| --- | --- | --- | --- | --- | --- | --- |
+| Stands still, 3840x2160 | 13.44 | 13.44 | 30.6 | 30.6 | 70 ms | 74 ms |
+| Stands still, 1920x1080 | 2.77 | 2.77 | 5.4 | 5.4 | 12 ms | 13 ms |
+| Scrolls without a stop, 3840x2160 | 16.97 | 16.97 | 45.4 | 45.4 | 199 ms | 207 ms |
+| A window moves by 60 px a picture, 3840x2160 | 22.46 | 22.47 | 42.0 | 42.0 | 107 ms | 109 ms |
+| A window moves by 60 px a picture, 1920x1080 | 8.88 | 8.80 | 15.5 | 14.9 | 21 ms | 22 ms |
+| Another page every 22 pictures, 3840x2160 | 22.38 | 18.67 | 29.1 | 21.1 | 97 ms | 80 ms |
+
+- Comparing the blocks takes 1.05 ms for a 3840x2160 picture and 0.24 ms for 1920x1080, and 1.72 and
+  0.35 ms when blocks are changed.
+- A window that jumps by 640 pixels in every picture costs more: 16 % more instructions at
+  3840x2160, 30 % more CPU time. At 120 pixels it is 1 %, and 10 % at 1920x1080.
 
 ### What the numbers say about the defaults
 
