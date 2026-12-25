@@ -1174,7 +1174,9 @@ What the plan left open, or what turned out differently:
 - **When the pictures in view need more than the 64 MB there is**, the ones that do not fit get
   **Show picture** instead of loading for ever. The user decides which one takes the place.
 - **Three crashes (P26)** count per sender and conversation. The user can still ask for more of that
-  sender's pictures, one at a time.
+  sender's pictures, one at a time. A GIF whose decoder crashes after it has played for a minute or
+  longer starts again the first time, and that does not count: most have been seen to their end many
+  times by then, so it need not be the file. A second crash counts, whenever it comes.
 - **The choice for a conversation** is "Always load pictures here" and, once chosen, "Stop loading
   pictures here", in the menu of a picture, of a direct conversation and of a Public room while
   anyone can sign up. It is left out where it would change nothing.

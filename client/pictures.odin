@@ -91,6 +91,7 @@ PictureLoad :: struct {
 	mayFlash:   bool,
 	plays:      bool,
 	player:     ^PicturePlayer,
+	restarted:  bool, // its player crashed after it had played well for long
 	seenSince:  Maybe(time.Tick), // since when at least half of it has been in view
 	top:        f32, // where it was in the window then, in points
 }

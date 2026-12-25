@@ -1273,6 +1273,39 @@ testGIFsWhoseDecoderFails :: proc(t: ^testing.T) {
 		playTestExpectMotion(&test, 1, again ? .Stands : .None)
 	}
 
+	// Not after a long time of playing well: then it starts again, but only once.
+	for second in ([]time.Duration{0, 2 * PICTURE_PLAYED_WELL}) {
+		test: PlayTest
+		PlayTest_init(&test, {1})
+		defer ShowTest_destroy(&test.show)
+		for played, turn in ([]time.Duration{PICTURE_PLAYED_WELL, second}) {
+			playTestView(&test, {1})
+			playTestExpectPlaying(&test, {1})
+			playTestSend(&test, 1, 10)
+			_ = playTestDraw(&test)
+			test.now = time.tick_add(test.now, played)
+			playTestSend(&test, 1, 20)
+			_ = playTestAnswer(&test, {id = playTestLoad(&test, 1).player.id, outcome = .Crashed})
+			testing.expect_value(t, len(test.state.pictures.strikes), turn)
+			playTestExpectMotion(&test, 1, turn == 0 ? .Plays : .None)
+		}
+		playTestView(&test, {1})
+		playTestExpectPlaying(&test, {})
+	}
+	// A moment sooner is too soon, also for one that took long to begin.
+	{
+		test: PlayTest
+		PlayTest_init(&test, {1})
+		defer ShowTest_destroy(&test.show)
+		playTestView(&test, {1})
+		test.now = time.tick_add(test.now, PICTURE_PLAYED_WELL)
+		playTestSend(&test, 1, 10)
+		test.now = time.tick_add(test.now, PICTURE_PLAYED_WELL - 1)
+		_ = playTestAnswer(&test, {id = playTestLoad(&test, 1).player.id, outcome = .Crashed})
+		testing.expect_value(t, len(test.state.pictures.strikes), 1)
+		playTestExpectMotion(&test, 1, .None)
+	}
+
 	// One picture with one thing wrong, which the host should have refused.
 	for wrong in 0 ..< 8 {
 		test: PlayTest

@@ -37,6 +37,9 @@ PICTURE_PLAY_BEAT :: picture.ANIMATION_BEAT_MS * time.Millisecond
 PICTURE_PLAY_GAP :: PICTURE_PLAY_BEAT - 3 * time.Millisecond
 // How long a decoder whose GIF has stopped waits for it to go on.
 PICTURE_PLAY_KEPT :: 10 * time.Second
+// When a decoder crashes that has played for so long, most GIFs have been seen to their end many
+// times. So it need not be the file, and the GIF starts again, once.
+PICTURE_PLAYED_WELL :: time.Minute
 // Of a processor core, for all GIFs together. Their decoders also have a low priority.
 PICTURE_PLAY_PROCESSOR :: 0.5
 
@@ -74,6 +77,7 @@ PicturePlayer :: struct {
 	cost:     time.Duration,
 	counting: time.Duration, // and that its flashes take, a mean too
 	pictures: int, // that have come
+	since:    time.Tick, // when the first one did
 	paused:   bool,
 	pausedAt: time.Tick,
 }
@@ -303,7 +307,7 @@ State_playerAnswered :: proc(
 		result.pixels = nil
 		player.nextTime = time.Duration(result.delayMS) * time.Millisecond
 		if player.pictures == 0 {
-			player.due = now
+			player.since, player.due = now, now
 			player.cost = result.processor
 		} else {
 			player.cost += (result.processor - player.cost) / 4
@@ -317,6 +321,13 @@ State_playerAnswered :: proc(
 	case .Crashed:
 		// Not for .TimedOut: a player goes after everything else, so on a busy computer that is
 		// nobody's fault. One that worked all that time has crashed: the kernel ended it.
+		playedWell :=
+			player.pictures > 0 && time.tick_diff(player.since, now) >= PICTURE_PLAYED_WELL
+		if playedWell && !load.restarted {
+			load.restarted = true
+			picturesEndPlayer(pictures, load)
+			return false
+		}
 		State_pictureStrike(state, load^)
 	}
 	State_pictureCannotPlay(state, load)
