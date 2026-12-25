@@ -6,8 +6,8 @@
 // seen.
 //
 // A flash is a change of the brightness one way and back, by a tenth of the brightest there is or
-// more, where the darker side is not bright itself; or the same to and from a strong red. Two things
-// are counted, and each of them stops a GIF:
+// more, where the darker side is not bright itself; or the same to and from a strong red. Two
+// things are counted, and each of them stops a GIF:
 //
 // - How often each pixel turns from one way to the other (Flashes_add). One that has turned more
 //   than six times in a second flashes too often, whenever the others do it.
@@ -210,9 +210,9 @@ Flashes_cells :: #force_inline proc(
 }
 
 // Follows the next picture of a GIF (width * height, RGBA), drawn as large as this and so far down,
-// in points. recent has a bit for each picture of the last second, this one's the lowest. Afterwards
-// `turns` says where it turned. Returns what has flashed too often by itself, in square points, in
-// the ten degrees of the picture where the most has.
+// in points. recent has a bit for each picture of the last second, this one's the lowest.
+// Afterwards `turns` says where it turned. Returns what has flashed too often by itself, in square
+// points, in the ten degrees of the picture where the most has.
 Flashes_add :: proc(
 	flashes: ^Flashes,
 	pixels: []u8,

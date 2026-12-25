@@ -600,7 +600,6 @@ enlarged, with the name, the size and **Save…** below.
   cannot pass for one. Transparent parts are gray.
 - **GIFs play** while at least half of them is in view and you work in HayChat's window: not in the
   background, and not while a menu or a dialog is open. At most four play at once, the lowest ones.
-  On Windows they do not play yet and show their first picture.
   - **Click a GIF** to stop it, and click again to let it go on. **Pause GIF** and **Play GIF** are
     in its menu too, so the keyboard has them (Shift+F10). A GIF that stands still says **Play GIF**
     in a corner. HayChat keeps your choice until you start it again, or until the GIF has been out
@@ -616,8 +615,8 @@ enlarged, with the name, the size and **Save…** below.
     plays it anyway, flashes and all. Until you start HayChat again, the same GIF does not start by
     itself any more, in no message. Flashes of several GIFs count together. Something large that
     blinks may stop from two flashes a second on. Fast movement with strong edges counts as flashing
-    too: large text that scrolls faster than one can read it, hard shaking, fast sport, or a film
-    with many cuts in a second. So does the rare GIF that is too hard to check.
+    too: text that scrolls, hard shaking, fast sport, or a film with many cuts in a second. So does
+    the rare GIF that is too hard to check.
     This is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
   - GIFs that take much work play slower, so that HayChat and your computer do not. One over 4
     megapixels shows its first picture, and so does every WebP that would move.

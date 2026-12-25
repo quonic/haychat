@@ -2,7 +2,7 @@
 
 > **Status (2026-12-24).** Design for #142. Packages I1 and I2, the decoder on Linux and on
 > Windows, I3, the size in the message, I4, loading, I5, pictures in the chat, and I6, GIFs that
-> play (on Linux), are written; what they changed or decided is worked in below (for I5 and I6 in
+> play, are written; what they changed or decided is worked in below (for I5 and I6 in
 > section 7, under Details for each package).
 > The maintainer's decisions are in section 13. Still open from I1: a run inside Flatpak and on an
 > older kernel (section 14). Package I0, the trial on Windows, is done: the decoder can be locked
@@ -853,11 +853,10 @@ Other cases:
 - **A file that failed** is remembered until the client ends and not tried again by itself. The
   user can ask for it once more. After a second crash or passed deadline it stays a file card. The
   host knows nothing about files, so whoever starts its jobs counts (I5), also the ends of a GIF
-  that plays. If three
-  pictures of **one sender** in one conversation crash or pass the deadline, that sender's pictures
-  there show the button until the client restarts. Everyone else's go on loading. Otherwise one
-  member could turn loading off for the whole room. Pictures that are only slow and never fail are
-  not covered; a processor budget per sender is a follow-up.
+  that plays. If three pictures of **one sender** in one conversation crash or pass the deadline,
+  that sender's pictures there show the button until the client restarts. Everyone else's go on
+  loading. Otherwise one member could turn loading off for the whole room. Pictures that are only
+  slow and never fail are not covered; a processor budget per sender is a follow-up.
 
 ## 5. Automatic loading
 
@@ -1280,7 +1279,9 @@ Four of the last kind at their full speed would take 3.1 cores. So:
 - **Processor:** half a core for all that play. The decoders also run with a lower priority, so
   voice, video and the window go first. And because a decoder in someone's hands would not wait to
   be asked, the client sets each one a limit from outside, renewed with every picture: after 1 to
-  2 s of processor time the kernel ends it. That counts as a crash (P26). A picture that only came
+  2 s of processor time it is ended. On Linux the kernel does that. The limits of a Windows job do
+  not count the time that a program spends in the kernel, so there the client looks every 100 ms, as
+  it does for shared memory (section 3). That counts as a crash (P26). A picture that only came
   late does not, because on a busy computer that is nobody's fault; the GIF then stands still. The
   client may itself have been started with a hard limit (`ulimit -t`, systemd's `LimitCPU`), which
   nobody can raise: the player's is then at most that. A player that cannot be limited is ended, and
@@ -1367,15 +1368,16 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
     flashed bright or dark, not both. How the pixels are shared out among the four flashes is
     checked too.
   - **Two edges** follow, both on the strict side. The four flashes have to be complete within the
-    second, so a quarter of a field may blink exactly three times a second. And where half a field or
-    more blinks, one half can stand for the bright flashes and the other for the dark ones between
-    them: that stops when it blinks more than **twice** a second.
+    second, so a quarter of a field may blink exactly three times a second. And where half a field
+    or more blinks, one half can stand for the bright flashes and the other for the dark ones
+    between them: that stops when it blinks more than **twice** a second.
   - What WCAG leaves out is fine patterns, with squares under a tenth of a degree (3.41 points):
-    noise, and the dots of a GIF with few colours. So what counts is the change of a pixel's **mean**
-    with its neighbours, or its own change when it lies in a square of 4 × 4 points in which every
-    pixel changes the same way. This goes by points as they are drawn, not by the GIF's own pixels:
-    a GIF that is drawn smaller is followed in cells of about a point, and of one with large pixels a
-    square has fewer of them. So a pattern does not become exempt by the size it is drawn in.
+    noise, and the dots of a GIF with few colours. So what counts is the change of a pixel's
+    **mean** with its neighbours, or its own change when it lies in a square of 4 × 4 points in
+    which every pixel changes the same way. This goes by points as they are drawn, not by the GIF's
+    own pixels: a GIF that is drawn smaller is followed in cells of about a point, and of one with
+    large pixels a square has fewer of them. So a pattern does not become exempt by the size it is
+    drawn in.
   - Two simpler counts from before stay beside it, and each stops a GIF: how often **each pixel**
     turns by itself (more than six times in a second), and a moment at which a quarter of a field
     **goes back at once**. They catch some patterns just above three flashes a second, of which four
@@ -1383,20 +1385,21 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
 - **How it is found.** Of each GIF the cells of the last second's pictures are kept, as they are and
   as means. A quick look at counts for tiles of 8 × 8 points asks for less than the rule does, so it
   misses nothing, and is all that most GIFs need. For the others the exact question is asked, for
-  all fields together first and then for halves of them down to one field, moved by 2 points. What an
-  ended GIF showed counts until it is a second old. A shorter form of it, which noted only in which
-  picture a cell had changed and not by how much, stopped 27 % of the clips below, because in a film
-  many small changes add up.
+  all fields together first and then for halves of them down to one field, moved by 2 points. What
+  an ended GIF showed counts until it is a second old. A shorter form of it, which noted only in
+  which picture a cell had changed and not by how much, stopped 27 % of the clips below, because in
+  a film many small changes add up.
 - **A bound on what it may cost, whatever a sender makes.** The exact search is a search, and
   patterns can be built that keep it busy for seconds and fill gigabytes. So for each picture it has
   a fixed amount of work, which is counted and not timed and comes to about 0.15 s, and of memory:
-  64 MB for the search and 64 MB for the counts of the last second (`flash.BOUNDS`). **A GIF for which that is not
-  enough stops**, as if it flashed. That is the strict side: it is never let through and never left
-  running. A test holds patterns against it that were made to be as bad as possible.
+  64 MB for the search and 64 MB for the counts of the last second (`flash.BOUNDS`). **A GIF for
+  which that is not enough stops**, as if it flashed. That is the strict side: it is never let
+  through and never left running. A test holds patterns against it that were made to be as bad as
+  possible.
 - **When it is asked.** On a thread of its own, because a bad picture takes longer than the window
   may wait. No picture is shown before it was counted: when the count is late, the GIF waits. What
-  the count takes is part of the half of a processor core that all GIFs share, so one that is hard to
-  count plays more slowly.
+  the count takes is part of the half of a processor core that all GIFs share, so one that is hard
+  to count plays more slowly.
 - **What it still cannot see.** Two HayChat windows, or HayChat and another program, on one screen:
   each counts its own. And a GIF that the user started from **Play flashing GIF**: that is the
   user's word, and it is not counted any more, nor for the others.
@@ -1408,32 +1411,50 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   dithered colours, cut from the test films of xiph.org, *Sintel*, *Tears of Steel* and *Big Buck
   Bunny*, or made of the 24 Kodak photos:
 
-  @CLIPS@
+  | Clips | Number | Stopped |
+  | --- | --- | --- |
+  | Talking heads | 90 | 0 |
+  | Cartoons with flat colours, screen recordings | 24, 36 | 0, 0 |
+  | Zooms over photos | 72 | 4 (6 %) |
+  | Films | 206 | 13 (6 %) |
+  | Photos in a trembling hand | 72 | 5 (7 %) |
+  | Films with 1, 2 and 3 cuts a second | 36 of each | 6, 7 and 17 (17, 19 and 47 %) |
+  | Pans over photos, by half a picture a second and slower | 144 | 38 (26 %) |
+  | Sport and fast scenes | 117 | 34 (29 %) |
+  | Hand-held | 63 | 21 (33 %) |
+  | **All** | **932** | **145 (15.6 %)** |
 
-  The hard ones are many here on purpose: fast sport, strong shaking and pans by half a picture a
-  second. The kinds that people send most are at 0. The count before this one stopped 11 % of the
-  same clips.
+  The hard ones are many here on purpose: fast sport, strong shaking and fast pans. The kinds that
+  people send most are at 0. The count before this one stopped 11 % of the same clips. 7 of the 145
+  stop only because they reach a bound.
 
-  @TOGETHER@
-
-  @REAL@
+  Of real GIFs with a free licence, 3 of 20 from Wikimedia Commons stop, and 5 of 239 from the
+  Internet Archive (2 %), picked by chance. Several GIFs in view add up: of sets of clips that all
+  play alone, one stops in 2 of 48 pairs, 5 of 34 threes and 7 of 34 fours.
 
   Text that scrolls, 20 pictures a second, 11 to 28 pixels high, in GIFs of 200 × 150 to 460 × 320,
   dark on light and light on dark:
 
-  @TEXTS@
+  | Pixels a picture | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 9 | 11 | 14 |
+  | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+  | Stopped, of 72 | 10 | 26 | 42 | 56 | 60 | 61 | 66 | 68 | 70 | 68 |
 
-  Text is stopped more often than before, on purpose: large text that scrolls by several pixels a
-  picture turns a quarter of a field dark and bright again more than three times a second. At 1 pixel
-  a picture, which is about as fast as one can read, nothing stops.
+  That is 527 of 720, where the count before stopped 303. It is on purpose: a line of text that
+  passes makes a point dark and bright again with each stroke, and a quarter of a field of them more
+  than three times a second is what WCAG means. The ten at 1 pixel a picture fill 460 × 320 with
+  letters of 16 pixels and smaller. In smaller GIFs, or with larger letters, nothing stops at that
+  speed, which is about as fast as one can read.
 
-  @COST@
+  **What the count itself takes**, on the thread of its own, on the busy PC of section 14: 2 to 3 ms
+  for a picture of most clips, 12 to 38 ms on average for the hardest. Of 91 patterns that were made
+  to keep it busy, the worst took 0.15 s for one picture, the bound of the work, and 0.73 s for the
+  pictures of four GIFs together. Whatever reaches a bound stops there. 22 of the 91 play on: they
+  stay within the bounds and do not flash more than three times a second. The memory of the whole
+  program was at most 80 MB higher with one GIF and 200 MB with four. That is the search and the
+  counts up to their bounds, and up to 18 MB for each GIF's pictures of the last second. It is freed
+  a few seconds after the last GIF has ended.
 - **How often a GIF repeats** is not followed: it goes on for as long as it is in view. Most files
   say "for ever", and a click stops one.
-- **On Windows GIFs do not play yet** (`picturehost.PLAYS`), although the decoder can. They show their
-  first picture, as they did before. The lower priority and the limit from outside need their own
-  means there: a priority class, and the job object's processor time, which can be raised for each
-  picture. Both have to be tried on Windows.
 
 ### The larger view (P18)
 
@@ -1597,7 +1618,7 @@ Each package can be reviewed and merged alone.
 | **I3** Size in the message | Protocol (52), migration (30), v3 signatures, sealed keys, vectors, the router's check, tombstones and reports. The header reader comes from I1. | Medium | Low |
 | **I4** Loading | Download into memory, queue, slots, the rules and marks of section 5, settings, forgetting; headless commands and the first half of the live proof. | Medium | Medium: changes the transfer worker |
 | **I5** In the chat | The picture row with its frame, texture cache, states, **Show picture**, a file card after the second crash, docs (D19; which Windows shows no pictures), UI smoke, the second half of the live proof. GIFs show their first picture. After #281. | Large | Medium |
-| **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting, less motion, flashing. Linux only: a player's limits for Windows are missing. | Medium | Low: measured, and much of it existed as a prototype |
+| **I6** GIFs play | The shared beat, the choice of four, the processor budget, focus, the setting, less motion, flashing. | Medium | Low: measured, and much of it existed as a prototype |
 | **I7** Larger view | Section 7. | Small | Low |
 | **I8** Disk cache | Section 6. After #85's cache. | Small | Low |
 | **#287** | Section 8, metadata. Can start now. | Medium | Medium: changes what users send |

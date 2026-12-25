@@ -155,8 +155,8 @@ pictureFlashRun :: proc(data: rawptr) {
 			asked = worker.turn == .Thread
 		}
 		if !asked {
-			// Nothing may play for a long time now, and their pictures are megabytes. The next batch
-			// can be of a frame that began a little earlier than now.
+			// Nothing may play for a long time now, and their pictures are megabytes. The next
+			// batch can be of a frame that began a little earlier than now.
 			old := time.tick_add(time.tick_now(), -flash.TIME)
 			left = flash.Window_forgetOld(&worker.window, old)
 			continue

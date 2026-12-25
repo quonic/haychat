@@ -30,8 +30,8 @@ testLight :: proc(level: u8) -> f64 {
 	return byte <= 0.04045 ? byte / 12.92 : math.pow((byte + 0.055) / 1.055, 2.4)
 }
 
-// 1 when it is that much brighter, -1 when it is darker. A change is a tenth or more, and its darker
-// side is under 0.8. Of a red alone it is 20 of 320, however bright it is.
+// 1 when it is that much brighter, -1 when it is darker. A change is a tenth or more, and its
+// darker side is under 0.8. Of a red alone it is 20 of 320, however bright it is.
 @(private = "file")
 testChange :: proc(from, to: f64, red: bool) -> int {
 	least, darkest := red ? 0.0625 : 0.1, red ? 1.0 : 0.8
@@ -51,8 +51,8 @@ TestFlash :: struct {
 	pairs:      [KINDS][2]int,
 }
 
-// Whether there are four flashes from the picture `oldest` to `last`: one after the other, each on a
-// quarter of the field, and no change in two of them. Every way to choose them is tried.
+// Whether there are four flashes from the picture `oldest` to `last`: one after the other, each on
+// a quarter of the field, and no change in two of them. Every way to choose them is tried.
 @(private = "file")
 testFour :: proc(kinds: []TestKind, red: bool, oldest, last: int) -> bool {
 	flashes := make([dynamic]TestFlash, context.temp_allocator)
@@ -324,8 +324,9 @@ testPlan :: proc() -> (plan: TestPlan) {
 		}
 	}
 
-	// How bright and how dark they are. Some are in between for a picture. And some go only a little
-	// at first, or come back a little soon after, so that they seem to change at other times.
+	// How bright and how dark they are. Some are in between for a picture. And some go only a
+	// little at first, or come back a little soon after, so that they seem to change at other
+	// times.
 	Levels :: [3]u8
 	grays := []Levels {
 		{0, 188, 255},
@@ -1261,9 +1262,9 @@ testChangesAreSharedOut :: proc(t: ^testing.T) {
 				6,
 			},
 			{
-				// The first row blinks all the time. The others are bright together with it, or when
-				// it is dark. So it is in each flash, and has a change of its own for each, because
-				// it has gone back and forth again since.
+				// The first row blinks all the time. The others are bright together with it, or
+				// when it is dark. So it is in each flash, and has a change of its own for each,
+				// because it has gone back and forth again since.
 				"a part that has changed again before the next flash",
 				{95, 95},
 				{"-b-b-b-b-b-b", "-b-----b----", "----b-----b-", "", "", "", "", ""},
@@ -1349,7 +1350,8 @@ testGIFsOutOfStep :: proc(t: ^testing.T) {
 	stopsAt := -1
 	for step in 0 ..< 40 {
 		testFrame(&window, start, step * 40)
-		if testShow(&window, u64(step % 2), u8(step / 2 % 2 * 255), {341, 40}, f32(step % 2 * 100)) {
+		level, top := u8(step / 2 % 2 * 255), f32(step % 2 * 100)
+		if testShow(&window, u64(step % 2), level, {341, 40}, top) {
 			stopsAt = step
 			break
 		}
@@ -1663,9 +1665,10 @@ testFlashesInManyFrames :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(window.parts), 0)
 }
 
-// However a sender makes a GIF, the count has bounds that it does not go beyond, and a GIF for which
-// they are not enough stops. These are in the largest box, change with nearly every picture and come
-// close to four flashes again and again: small squares of which each has a beat of its own.
+// However a sender makes a GIF, the count has bounds that it does not go beyond, and a GIF for
+// which they are not enough stops. These are in the largest box, change with nearly every picture
+// and come close to four flashes again and again: small squares of which each has a beat of its
+// own.
 @(test)
 testCountHasBounds :: proc(t: ^testing.T) {
 	W :: 460
@@ -1738,6 +1741,10 @@ testCountHasBounds :: proc(t: ^testing.T) {
 		testing.expectf(t, stops, "%d: expected it to stop", number)
 		{
 			context.allocator = mem.tracking_allocator(&kept)
+			// A second later nothing is left of it.
+			Window_forgetOld(&window, time.tick_add(start, time.Minute))
+			left := kept.current_memory_allocated
+			testing.expectf(t, left < 4 << 10, "%d: %d bytes are left", number, left)
 			Window_destroy(&window)
 		}
 		// A tenth of that on a PC, with -o:speed.

@@ -13,8 +13,8 @@ package flash
 //
 // Nothing else about the pixels matters, because a sender could use it: which of them become
 // brighter and which darker, when each of them began, whether it changes in steps, or once more
-// beforehand. But no change can be in two flashes, and further changes the same way are one: a pixel
-// that becomes brighter, darker and brighter again has flashed bright or dark, but not both.
+// beforehand. But no change can be in two flashes, and further changes the same way are one: a
+// pixel that becomes brighter, darker and brighter again has flashed bright or dark, but not both.
 //
 // So each GIF keeps the cells of its pictures of the last second (Flashes.pictures), and the
 // question is whether there are three moments that divide the second into four parts, and a moment
@@ -83,7 +83,8 @@ GIF :: struct {
 	ended:   bool,
 	flashes: Flashes,
 	recent:  u32, // Flashes_add's for its newest picture
-	// What went back at once with its picture of a moment: the set and where it was, or nothing (-1).
+	// What went back at once with its picture of a moment: the set and where it was, or nothing
+	// (-1).
 	set:     int,
 	went:    Counted,
 	wentAt:  int,
@@ -98,6 +99,14 @@ Window_destroy :: proc(window: ^Window) {
 		delete(part.sums)
 	}
 	delete(window.parts)
+	delete(window.moments)
+	Window_freeBuffers(window)
+	window^ = {}
+}
+
+// What is kept only to be used again.
+@(private = "file")
+Window_freeBuffers :: proc(window: ^Window) {
 	for sums in window.spare {
 		delete(sums)
 	}
@@ -106,9 +115,8 @@ Window_destroy :: proc(window: ^Window) {
 	for set in window.sets {
 		delete(set)
 	}
-	delete(window.moments)
 	Search_destroy(&window.search)
-	window^ = {}
+	window.spare, window.kinds, window.sets = nil, {}, {}
 }
 
 @(private = "file")
@@ -171,6 +179,11 @@ Window_forgetOld :: proc(window: ^Window, now: time.Tick) -> (left: bool) {
 		kept += 1
 	}
 	resize(&window.gifs, kept)
+	if kept == 0 {
+		// Nothing may play for hours now, and a GIF can have made these large.
+		Window_freeBuffers(window)
+		shrink(&window.parts)
+	}
 	return
 }
 
@@ -328,7 +341,8 @@ Flashes_count :: proc(
 	counted.sums = make([dynamic]u32, Counted_size(counted), allocator)
 	words := flashes.stride / LANES
 	for row in 0 ..< flashes.rows {
-		sums := counted.sums[(tileRow(flashes, top, row) - counted.top + 1) * (counted.columns + 1):]
+		down := tileRow(flashes, top, row) - counted.top + 1
+		sums := counted.sums[down * (counted.columns + 1):]
 		for ones, word in cells[row * words:][:words] {
 			countIn(flashes, sums, word * LANES, ones)
 		}
@@ -485,8 +499,8 @@ Window_kindOf :: proc(window: ^Window, flashes: ^Flashes, away, before: int) -> 
 }
 
 // Notes which cells were away in one of the GIF's pictures and have gone back with its newest one.
-// It is what GIF_away finds, and a little more: a cell's own values are counted wherever all cells of
-// a square have changed within the last second, whichever way and whenever each of them did.
+// It is what GIF_away finds, and a little more: a cell's own values are counted wherever all cells
+// of a square have changed within the last second, whichever way and whenever each of them did.
 @(private = "file")
 Window_addParts :: proc(window: ^Window, gif: ^GIF) {
 	window.search.bounds = window.bounds.? or_else BOUNDS
@@ -1348,8 +1362,8 @@ GIF_shared :: proc(search: ^Search, gif: ^GIF, index: int, one, two: Flash) -> ^
 	search.pairs[pair] = shared
 	shared.cells = make([]u16, size / LANES, context.temp_allocator)
 	top := flashes.pictures[pair.one.at].top
-	// If it has moved, a cell may be in a field in one flash and not in the other. What is not noted
-	// here only makes the answer stricter.
+	// If it has moved, a cell may be in a field in one flash and not in the other. What is not
+	// noted here only makes the answer stricter.
 	left := &search.left
 	clear(left)
 	for &cells, word in shared.cells {
@@ -1415,7 +1429,8 @@ Window_isFour :: proc(window: ^Window, tile: [2]int, four: [FLASHES_MAX + 1]Flas
 	field := FIELD
 	field += FIELD_STEP
 	for down in 0 ..< STEPS {
-		areas: [STEPS + 1][FOURS]f64 // by the step across from which on they are in the field, or less
+		// By the step across from which on they are in the field, or less.
+		areas: [STEPS + 1][FOURS]f64
 		for gif, index in window.gifs {
 			flashes := &gif.flashes
 			aways: [FLASHES_MAX + 1]^Away

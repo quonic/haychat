@@ -266,8 +266,8 @@ echo "==> odin test client/motion"
 HAYCHAT_REQUIRE_HOTKEY_TESTS=${HAYCHAT_REQUIRE_HOTKEY_TESTS:-1} \
 	odin test client/motion "${test_flags[@]}" -vet -strict-style
 
-# The count of flashes (#142) against WCAG's words, read slowly, with random patterns. As fast as the
-# client has it, because the bound on what a picture may cost is a time as well.
+# The count of flashes (#142) against WCAG's words, read slowly, with random patterns. As fast as
+# the client has it, because the bound on what a picture may cost is a time as well.
 echo "==> odin test client/flash"
 HAYCHAT_FLASH_RUNS=${HAYCHAT_FLASH_RUNS:-300} \
 	odin test client/flash "${test_flags[@]}" -o:speed -vet -strict-style

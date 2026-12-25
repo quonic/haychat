@@ -29,9 +29,15 @@ PlayTest :: struct {
 
 // A room with a GIF in each message, all of them shown, not playing, and none in view yet.
 @(private = "file")
-PlayTest_init :: proc(test: ^PlayTest, messageIDs: []int, width: u16 = 460, height: u16 = 320) {
+PlayTest_init :: proc(
+	test: ^PlayTest,
+	messageIDs: []int,
+	width: u16 = 460,
+	height: u16 = 320,
+	scale: f32 = 1,
+) {
 	ShowTest_init(&test.show)
-	test.state.pictures.scale = 1
+	test.state.pictures.scale = scale
 	test.active = true
 	for messageID in messageIDs {
 		showTestMessage(&test.show, messageID, width, height)
@@ -896,6 +902,27 @@ testSmallGIFsFlashInTurn :: proc(t: ^testing.T) {
 	}
 }
 
+// A quarter of a field is 21,824 square points, not pixels: on a display with a scale of 2 a GIF is
+// no larger for whoever looks at it. These two are drawn 460 wide, and 46 and 69 high,
+// of which a field has 341.
+@(test)
+testFlashesAreCountedInPoints :: proc(t: ^testing.T) {
+	for item in ([]struct {
+			height: u16,
+			plays:  bool,
+		}{{200, true}, {300, false}}) {
+		for scale in ([]f32{1, 2}) {
+			test: PlayTest
+			PlayTest_init(&test, {1}, 2000, item.height, scale)
+			defer ShowTest_destroy(&test.show)
+			playTestView(&test, {1})
+			testing.expect_value(t, playTestLoad(&test, 1).surface.width, int(460 * scale))
+			_, plays := playTestFlash(&test, {1}, 50 * time.Millisecond, playTestBlackAndWhite)
+			testing.expectf(t, plays == item.plays, "%v at %v: %v", item, scale, plays)
+		}
+	}
+}
+
 // The worker's thread, as far as the window knows. The test answers for it.
 @(private = "file")
 PlayTestCounter :: struct {
@@ -1081,6 +1108,69 @@ testFlashesAreCountedOnAThread :: proc(t: ^testing.T) {
 		playTestExpectMotion(&test, 1, lets ? .Plays : .Flashes)
 		playTestExpectMotion(&test, 2, .Plays)
 	}
+}
+
+// A second's pictures are megabytes, which nobody needs when nothing plays any more.
+@(test)
+testTheThreadForgetsWhatEnded :: proc(t: ^testing.T) {
+	worker := PictureFlashWorker_create(nil, nil)
+	defer PictureFlashWorker_destroy(worker)
+	wait :: proc(worker: ^PictureFlashWorker, done: proc(worker: ^PictureFlashWorker) -> bool) {
+		began := time.tick_now()
+		for !done(worker) {
+			assert(time.tick_since(began) < time.Minute, "expected the thread to be done")
+			time.sleep(time.Millisecond)
+		}
+	}
+	pixels := make([]u8, 20 * 20 * 4)
+	append(
+		&worker.batch,
+		PictureToCount{id = 1, pixels = pixels, width = 20, height = 20, drawn = {20, 20}},
+	)
+	PictureFlashWorker_ask(worker, time.tick_add(time.tick_now(), -2 * flash.TIME))
+	wait(worker, PictureFlashWorker_counted)
+	testing.expect_value(t, len(worker.window.gifs), 1)
+	PictureFlashWorker_shown(worker, worker.asked)
+	PictureFlashWorker_forget(worker, 1)
+	wait(worker, proc(worker: ^PictureFlashWorker) -> bool {
+		sync.guard(&worker.mutex)
+		return len(worker.ended) == 0
+	})
+	// It ends only after it has done what it was asked for.
+	{
+		sync.guard(&worker.mutex)
+		worker.stopping = true
+		sync.cond_signal(&worker.cond)
+	}
+	thread.join(worker.thread)
+	testing.expect_value(t, len(worker.window.gifs), 0)
+}
+
+// The same where the computer had no thread to give: the next batch finds it ended.
+@(test)
+testWhatEndedIsForgottenWithoutAThread :: proc(t: ^testing.T) {
+	worker := PictureFlashWorker_create(nil, nil, threaded = false)
+	defer PictureFlashWorker_destroy(worker)
+	now := time.tick_now()
+	for id in 1 ..= 2 {
+		append(
+			&worker.batch,
+			PictureToCount {
+				id = picturehost.JobID(id),
+				pixels = make([]u8, 20 * 20 * 4),
+				width = 20,
+				height = 20,
+				drawn = {20, 20},
+			},
+		)
+	}
+	PictureFlashWorker_ask(worker, now)
+	PictureFlashWorker_shown(worker, now)
+	PictureFlashWorker_forget(worker, 1)
+	testing.expect_value(t, len(worker.window.gifs), 2)
+	PictureFlashWorker_ask(worker, time.tick_add(now, 2 * flash.TIME))
+	testing.expect_value(t, len(worker.window.gifs), 1)
+	testing.expect_value(t, worker.window.gifs[0].id, 2)
 }
 
 // One that flashed does not start again by itself: not when it was dropped from memory and is
