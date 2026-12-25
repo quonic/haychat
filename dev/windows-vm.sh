@@ -346,6 +346,12 @@ cmd_create() {
 	[[ -f "$state/tester-password" ]] || new_password "$state/tester-password"
 	rm -f -- "$state/known_hosts"
 
+	# Windows' Setup stops at a computer name of more than 15 characters.
+	local computer_name=${VM:0:15}
+	while [[ "$computer_name" == *- ]]; do
+		computer_name=${computer_name%-}
+	done
+
 	answer_dir=$(mktemp -d -t haychat-vm.XXXXXX)
 	trap clean_up_create EXIT
 	(
@@ -353,7 +359,7 @@ cmd_create() {
 		mkdir "$answer_dir/files"
 		# Filled in by the shell, so the password is in no process's arguments.
 		fill_template "$files_dir/autounattend.xml.in" IMAGE_NAME "$image_name" \
-			COMPUTER_NAME "$VM" ADMIN_PASSWORD "$(<"$state/admin-password")" \
+			COMPUTER_NAME "$computer_name" ADMIN_PASSWORD "$(<"$state/admin-password")" \
 			TESTER_PASSWORD "$(<"$state/tester-password")" \
 			WINDOWS_PARTITION "$windows_partition" >"$answer_dir/files/autounattend.xml"
 		cp "$files_dir/setup.ps1" "$answer_dir/files/haychat-setup.ps1"
