@@ -1448,11 +1448,12 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
   **What the count itself takes**, on the thread of its own, on the busy PC of section 14: 2 to 3 ms
   for a picture of most clips, 12 to 38 ms on average for the hardest. Of 91 patterns that were made
   to keep it busy, the worst took 0.15 s for one picture, the bound of the work, and 0.73 s for the
-  pictures of four GIFs together. Whatever reaches a bound stops there. 22 of the 91 play on: they
-  stay within the bounds and do not flash more than three times a second. The memory of the whole
-  program was at most 80 MB higher with one GIF and 200 MB with four. That is the search and the
-  counts up to their bounds, and up to 18 MB for each GIF's pictures of the last second. It is freed
-  a few seconds after the last GIF has ended.
+  pictures of four GIFs together. The bound of the work is asked for between the steps of the
+  search, so one picture can go over it, by half with four GIFs in view. Whatever reaches a bound
+  stops there. 22 of the 91 play on: they stay within the bounds and do not flash more than three
+  times a second. The memory of the whole program was at most 90 MB higher with one GIF and 200 MB
+  with four. That is the search and the counts up to their bounds, and up to 18 MB for each GIF's
+  pictures of the last second. It is freed a few seconds after the last GIF has ended.
 - **How often a GIF repeats** is not followed: it goes on for as long as it is in view. Most files
   say "for ever", and a click stops one.
 
