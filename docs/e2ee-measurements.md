@@ -748,6 +748,16 @@ What the pins alone add to a sign-in (the row with pins minus the row without):
   that something is sealed to its account, or its conversation is opened. A client that writes to
   every one of its contacts in one run downloads as much as before, only later.
 
+The same at protocol 55 (#86 MD4 with the message sync, 2026-12-24), with bundles of version 3 and
+nothing to sync:
+
+| Contacts | Pins | Received | Sent | What the pins add |
+| --- | --- | --- | --- | --- |
+| 100 | none | 19 566 | 4341 | |
+| 100 | 100 | 25 046 | 4849 | received 5480 (55 per pin), sent 508 |
+| 1000 | none | 161 778 | 4342 | |
+| 1000 | 1000 | 216 707 | 9710 | received 54 929 (55 per pin), sent 5368 |
+
 ## F0 (envelope v3)
 
 Branch `feat/envelope-v3`, protocol 49, migration 27, 2026-12-24 (#85, package F0 of
