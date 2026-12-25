@@ -617,7 +617,8 @@ enlarged, with the name, the size and **Save…** below.
     blinks may stop from two flashes a second on. Fast movement with strong edges counts as flashing
     too: text that scrolls, hard shaking, fast sport, or a film with many cuts in a second. So does
     the rare GIF that is too hard to check.
-    This is no medical guarantee: if flashing can harm you, turn **Play GIFs** off.
+    This is no medical guarantee, and small, weak patterns can be missed, above all on a display
+    with a scale of 200 % or more. If flashing can harm you, turn **Play GIFs** off.
   - GIFs that take much work play slower, so that HayChat and your computer do not. One over 4
     megapixels shows its first picture, and so does every WebP that would move.
 - **When there is no picture.** Its place says why, and **Save…** still works:

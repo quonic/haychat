@@ -650,6 +650,9 @@ attempts above is the same on every one of them. The times are from a busy compu
   Decoders that played or waited, with small and large pictures, then worked for 35 minutes on all
   three. Windows does more such work of its own that nobody writes down, so after a change to the
   lock-down run `HAYCHAT_PICTURE_LONG_MINUTES=35 dev/windows-picture-check.sh` on each of them.
+  A thread that comes **from outside** should still end the decoder: a debugger's, a trace's, or
+  that of security software which starts one in every process. This is reasoned and not tried. A GIF
+  that has played for a minute by then starts again once and stands still after the next time.
 - **SmartScreen** asks before the first start, as for every program that is not signed. Without a
   connection it says that it cannot be reached and offers **Run**.
 - **Smart App Control** (Windows 11 only) is in its evaluation on a fresh installation, and then
@@ -677,8 +680,9 @@ above, except for 12. What the trial left open, and what I2 found or decided:
 - **The handles left from the start (point 4) can all go.** Once the start token is given up, the
   decoder closes every handle whose kind is not in a short list: the two pipes, its own threads,
   and things that only wait, count or report (events, mutants, semaphores, event registrations).
-  Timers, completion ports and the thread pool do no harm either, but Windows would start a
-  thread with them (above, Windows 10 and 11). So the connection to `csrss.exe` goes, and
+  Timers, completion ports and the thread pool do no harm by themselves either, but Windows 11 and
+  Server 2025 start a thread with them after 300 s, and that ends the decoder ("Nothing in the
+  decoder may start a thread", above). So they go too, like the connection to `csrss.exe`,
   folders, files, registry keys, sections, and any kind that nobody has seen yet. Then it looks
   again, and ends itself if something else is left. All four formats still decode, and it ends
   cleanly. It ends itself with `TerminateProcess`, because the usual way lets Windows' libraries
@@ -1182,7 +1186,9 @@ What the plan left open, or what turned out differently:
 - **Three crashes (P26)** count per sender and conversation. The user can still ask for more of that
   sender's pictures, one at a time. A GIF whose decoder crashes after it has played for a minute or
   longer starts again the first time, and that does not count: most have been seen to their end many
-  times by then, so it need not be the file. A second crash counts, whenever it comes.
+  times by then, so it need not be the file. A second crash counts, whenever it comes. The client
+  remembers that only for as long as the file is in memory: a GIF that had to go and is loaded again
+  can crash once more in the same way, after another minute of playing.
 - **The choice for a conversation** is "Always load pictures here" and, once chosen, "Stop loading
   pictures here", in the menu of a picture, of a direct conversation and of a Public room while
   anyone can sign up. It is left out where it would change nothing.
@@ -1387,10 +1393,14 @@ the slow beat below. A 440 Hz tone from the other side of the call had 1 to 3 ga
     because a diamond or a slanted stripe that wide has no larger upright one in it. This goes by
     points as they are drawn, not by the GIF's own pixels: a GIF that is drawn smaller is followed
     in cells of about a point, and of one with large pixels a square has fewer of them.
-  - **What stays open there** is weak and small at once. From a display scale of 2 up, where a cell
-    is the mean of 2 × 2 pixels or more, slanted stripes and diamonds less than 5 points wide that
-    change by a tenth to about a seventh can fill a field without being counted. At a scale of 1,
-    diamonds as small and weak that blink can fill three quarters of one, instead of half.
+  - **What stays open there** are shapes that do not stand upright, such as diamonds, discs and
+    slanted stripes, when they are small and weak at once. On a display with a scale of 2 or more,
+    and that is an ordinary laptop's, a cell is the mean of 2 × 2 pixels or more, and at a slanted
+    edge that changes less than the pixels do. So shapes up to about 7 points wide that change
+    places, and up to about 10 points wide that blink, can cover more of a field than they should
+    before they are stopped, as long as they change by about a fifth or less. The smallest and
+    weakest of them can fill it. At a scale below 2 those that change places are counted as they
+    should be, and those that blink can cover up to three quarters of a field instead of half.
   - Two simpler counts from before stay beside it, and each stops a GIF: how often **each pixel**
     turns by itself (more than six times in a second), and a moment at which a quarter of a field
     **goes back at once**. They catch some patterns just above three flashes a second, of which four
