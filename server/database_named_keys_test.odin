@@ -78,6 +78,11 @@ namedKeysTestStoreChain :: proc(
 	n: int
 	err: common.E2EEError
 	forwarderID := 0
+	storing := forwarder == nil ? sender : forwarder^
+	binding := common.RoomKeyBinding {
+		logHash        = databaseTestRoomLogHash(conn, roomID, epoch),
+		chainDeviceKey = common.DevicePublicKeyBytes(sender.identityPublicKey),
+	}
 	if forwarder == nil {
 		sealTo := make([]common.EnvelopeRecipient, len(recipients), context.temp_allocator)
 		for recipient, index in recipients {
@@ -90,11 +95,12 @@ namedKeysTestStoreChain :: proc(
 				epoch = epoch,
 				senderUserID = sender.userID,
 				chainID = chainID,
+				binding = binding,
 			},
 			3,
 			chainKey,
 			sealTo,
-			sender.identityPrivateKey,
+			serverTestSigningKey(sender.identityPrivateKey),
 			buffer,
 		)
 	} else {
@@ -108,12 +114,12 @@ namedKeysTestStoreChain :: proc(
 				chainID = chainID,
 				forwarderUserID = forwarderID,
 				recipientUserID = recipients[0].userID,
+				binding = binding,
 			},
 			3,
 			chainKey,
-			recipients[0].keys.encryption.publicKey,
-			recipients[0].keys.kemEncapsulation,
-			forwarder.identityPrivateKey,
+			{serverTestRecipient(recipients[0])},
+			serverTestSigningKey(forwarder.identityPrivateKey),
 			buffer,
 		)
 	}
@@ -122,19 +128,18 @@ namedKeysTestStoreChain :: proc(
 	assert(structureErr == .None, fmt.tprintf("expected a valid envelope, got %v", structureErr))
 	envelope := make([]u8, n)
 	copy(envelope, buffer[:n])
-	ids := make([dynamic]int, 0, len(recipients))
-	for index in 0 ..< checked.wrapCount {
-		append(&ids, common.envelopeV3WrapUserID(common.envelopeV3Wrap(checked.wraps, index)))
-	}
 	request := common.DatabaseStoreRoomKeyEnvelopeRequest {
 		senderId         = sender.userID,
 		roomId           = roomID,
 		epoch            = epoch,
 		chainId          = chainID,
 		envelope         = envelope,
-		recipientUserIDs = ids,
 		forwarderId      = forwarderID,
 		coreLength       = len(checked.core),
+		logHash          = binding.logHash,
+		deviceKey        = binding.chainDeviceKey,
+		sessionDeviceKey = common.DevicePublicKeyBytes(storing.identityPublicKey),
+		signer           = serverTestSigner(storing.identityPrivateKey),
 	}
 	defer IPC__database_query_request_deinit(request)
 	response := databaseExecuteRequest(conn, request)
@@ -521,11 +526,19 @@ testRoomKeyEnvelopeOpensForEveryMemberAgainstPostgreSQL :: proc(t: ^testing.T) {
 			epoch                   = 2,
 			senderUserID            = sender.userID,
 			chainID                 = chainID,
+			binding                 = {
+				logHash = databaseTestRoomLogHash(conn, room, 2),
+				chainDeviceKey = common.DevicePublicKeyBytes(sender.identityPublicKey),
+			},
 		}
 		for member, index in members {
 			fetch := databaseExecuteRequest(
 				conn,
-				common.DatabaseFetchRoomKeysRequest{userId = member.userID, roomId = room},
+				common.DatabaseFetchRoomKeysRequest {
+					userId = member.userID,
+					roomId = room,
+					reader = databaseTestReader(conn, member.userID),
+				},
 			)
 			defer IPC__database_query_response_deinit(fetch)
 			page := fetch.result.(common.DatabaseFetchRoomKeysResult)
@@ -543,10 +556,16 @@ testRoomKeyEnvelopeOpensForEveryMemberAgainstPostgreSQL :: proc(t: ^testing.T) {
 				common.SenderKeyDistribution,
 				common.E2EEError,
 			) {
+				signer, signerOK := common.messageSignerKeyOfDevice(
+					envelope.signer,
+					sender.identityPublicKey,
+					envelope.deviceKey,
+				)
+				assert(signerOK, "expected the envelope to come with its signer")
 				return common.openSenderKeyDistribution(
 					envelope.envelope,
 					aadFields,
-					sender.identityPublicKey,
+					signer,
 					member.userID,
 					member.keys.encryption,
 					common.RoomKeyEnvelope_ownWrap(envelope),
@@ -714,7 +733,7 @@ testNamedKeysMigrationKeepsItsShape :: proc(t: ^testing.T) {
 		strings.contains(
 			DATABASE_STORE_ROOM_KEY_ENVELOPE_SQL,
 			fmt.tprintf(
-				"* %d + 1)::int FOR %d",
+				"* %d + 1)::integer FOR %d",
 				common.ENVELOPE_V3_WRAP_SIZE,
 				common.ENVELOPE_V3_WRAP_SIZE,
 			),

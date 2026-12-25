@@ -882,6 +882,7 @@ testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL :: proc(t: ^testing.T) {
 		request.sealed[0] = 2
 		request.epoch = 2
 		request.chainId = common.ChainID(databaseTestClientMessageID())
+		request = databaseTestOnChain(world.conn, request)
 		sent.ref = request.clientMessageId
 		sent.lost = outcomeSQLTestRun(world.conn, request)
 		sent.id = outcomeSQLTestID(world.conn, "SELECT max(id)::text FROM chat_messages")
@@ -926,6 +927,13 @@ testOutcomesKeepTheirChangeNumbersAgainstPostgreSQL :: proc(t: ^testing.T) {
 			request.sealed[0] = 2
 			request.epoch = 2
 			request.chainId = common.ChainID(databaseTestClientMessageID())
+			databaseTestStoreChain(
+				world.conn,
+				world.room,
+				author.userID,
+				request.epoch,
+				request.chainId,
+			)
 		}
 		ref := request.clientMessageId
 		request = serverTestSignedBy(request, author.identityPrivateKey)

@@ -298,6 +298,7 @@ databaseRoomPermissionsTestPost :: proc(
 		request.epoch = epoch
 		request.chainId[0] = 7
 		request.chainIndex = 0
+		request = databaseTestOnChain(conn, request)
 	}
 	defer IPC__database_query_request_deinit(request)
 	response := databaseExecuteRequest(conn, request)

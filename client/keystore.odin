@@ -16,15 +16,15 @@ import "core:strings"
 // atomically (writeFileAtomically). The fingerprint is the server's pinned key's, so a server
 // whose key changed and was trusted again gets a fresh store and its users are pinned again.
 //
-// Format 8, JSON (format 1 is the same without direct_conversations, rooms and room_chains
+// Format 9, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
 // without ML-KEM keys, format 5 without cache_files, format 6 without devices, sign_in_number and
-// signed_in_name, and format 7 without sync and what cache_files says of cursors; an older file
-// loads as is and is written back as format 8, which an older build reads only read-only, so it
-// never drops what it does not know):
+// signed_in_name, format 7 without sync and what cache_files says of cursors, and format 8 without
+// the device_key of room_chains; an older file loads as is and is written back as format 9, which
+// an older build reads only read-only, so it never drops what it does not know):
 //
 //   {
-//     "format": 8,
+//     "format": 9,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
@@ -37,8 +37,8 @@ import "core:strings"
 //                "older_device_lists": "<hex, 16 bytes for each name>",
 //                "awaited_device_lists": [{"name": "<hex 16>", "device_key": "<hex>"}]}],
 //     "rooms": [{"room_id": 5, "log_version": 3, "log_head_hash": "<hex SHA-256>"}],
-//     "room_chains": [{"room_id": 5, "epoch": 3, "sender_user_id": 2, "chain_id": "<hex 16>",
-//                      "start_index": 0, "chain_key": "<hex 32>"}],
+//     "room_chains": [{"room_id": 5, "epoch": 3, "sender_user_id": 2, "device_key": "<hex>",
+//                      "chain_id": "<hex 16>", "start_index": 0, "chain_key": "<hex 32>"}],
 //     "direct_conversations": [{"peer_user_id": 2, "encrypted": true}],
 //     "cache_files": [{"room_id": 5, "file_id": "<hex 16>", "last_sequence": 812,
 //                      "erase_at": 1731600000, "ended_at": 1731600000,
@@ -77,6 +77,8 @@ import "core:strings"
 // (ClientFetchRoomKeys). It is secret like the private keys in config.json; chain keys are
 // wiped from memory when the store is freed. The sending side of a chain is never stored:
 // every run starts new chains (room_chains.odin), so a message index is never used twice.
+// device_key (protocol 55, #86) is the sender's device whose chain it is, the only one whose
+// messages count on it. It is left out when that is the account key.
 //
 // rooms (E4a, design 6.2) holds, per encrypted room, the head of its member log this profile
 // last verified: the newest entry's version and hash. A log that rewrites that entry (a fork)
@@ -116,7 +118,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 8
+KEY_STORE_FORMAT :: 9
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -173,6 +175,7 @@ KeyStoreFileRoomChain :: struct {
 	room_id:        int,
 	epoch:          int,
 	sender_user_id: int,
+	device_key:     string `json:"device_key,omitempty"`, // Format 9
 	chain_id:       string,
 	start_index:    u32,
 	chain_key:      string,
@@ -188,6 +191,8 @@ KeyStoreRoomChain :: struct {
 	roomID:       int,
 	epoch:        int,
 	senderUserID: int,
+	// The sender's device whose chain it is; zeros for the account key (roomChainDevice).
+	deviceKey:    common.DevicePublicKeyBytes,
 	chainID:      common.ChainID,
 	startIndex:   u32,
 	chainKey:     common.ChainKey,
@@ -278,6 +283,7 @@ KeyStoreFile :: struct {
 KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
 	for chain in file.room_chains {
 		delete(chain.chain_id)
+		delete(chain.device_key)
 		wipeString(chain.chain_key)
 		delete(chain.chain_key)
 	}
@@ -703,6 +709,9 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 		}
 		idOK := common.decodeHexIntoBuffer(fileChain.chain_id, chain.chainID[:])
 		keyOK := common.decodeHexIntoBuffer(fileChain.chain_key, chain.chainKey[:])
+		if len(fileChain.device_key) > 0 {
+			idOK &&= common.decodeHexIntoBuffer(fileChain.device_key, chain.deviceKey[:])
+		}
 		added := idOK && keyOK && KeyStore_addRoomChain(&store, chain)
 		crypto.zero_explicit(&chain, size_of(chain))
 		if !added {
@@ -1044,12 +1053,14 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		}
 		chainID := chain.chainID
 		chainKey := chain.chainKey
+		deviceKey := chain.deviceKey
 		append(
 			&file.room_chains,
 			KeyStoreFileRoomChain {
 				room_id = chain.roomID,
 				epoch = chain.epoch,
 				sender_user_id = chain.senderUserID,
+				device_key = deviceKey == {} ? "" : common.encodeBytesToHex(deviceKey[:]),
 				chain_id = common.encodeBytesToHex(chainID[:]),
 				start_index = chain.startIndex,
 				chain_key = common.encodeBytesToHex(chainKey[:]),

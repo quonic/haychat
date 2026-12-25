@@ -750,7 +750,6 @@ RoomMessage :: struct {
 	node:   int,
 	knew:   bool,
 	fields: RoomKeyAADFields,
-	hash:   RoomLogHash,
 	signed: DeviceSignature,
 }
 
@@ -818,7 +817,7 @@ roomEntry :: proc(
 	}
 	if target == .Alice {
 		#partial switch action {
-		case .Add, .AddManager, ROOM_LOG_ACTION_SET_DEVICES:
+		case .Add, .AddManager, RoomLogAction.SetDevices:
 			entry.targetList = world.hashes[list]
 		}
 	}
@@ -915,7 +914,7 @@ roomEntryIsValid :: proc(
 			return false
 		}
 		return signer == .Server ? !targetIsMember : isManager && len(state.managers) > 1
-	case ROOM_LOG_ACTION_SET_DEVICES:
+	case RoomLogAction.SetDevices:
 		// The older list never says anything new.
 		news := knows && roomStolenActive(world, state)
 		return signer == .Server && roomHas(state, target) && news
@@ -971,7 +970,7 @@ roomAppend :: proc(
 // With knows the list that removes D2, else the one before it, which a server can only repeat.
 @(private = "file")
 roomAppendSetDevices :: proc(model: ^RoomModel, after: int, knows := true, kept := true) -> int {
-	return roomAppend(model, after, ROOM_LOG_ACTION_SET_DEVICES, .Alice, .Server, knows, kept)
+	return roomAppend(model, after, RoomLogAction.SetDevices, .Alice, .Server, knows, kept)
 }
 
 // The entries after a node, oldest first. False if node is on another branch.
@@ -1207,8 +1206,9 @@ roomSeal :: proc(
 			roomID = DEVICE_TEST_ROOM_ID,
 			epoch = client.state.version,
 			senderUserID = int(roomAccount(client.who)),
+			logHash = client.state.headHash,
+			chainDeviceKey = world.keys[client.who].device,
 		},
-		hash = client.state.headHash,
 	}
 	message.fields.chainID[0] = u8(len(wire))
 	message.fields.chainID[1] = u8(client.who)
@@ -1217,7 +1217,7 @@ roomSeal :: proc(
 	if client.who not_in ALICES_DEVICES {
 		names = {}
 	}
-	aad := makeRoomKeyV2AAD(message.fields, message.hash)
+	aad := makeRoomKeyV2AAD(message.fields)
 	message.signed, ok = signWithDevice(
 		world.keys[client.who].private,
 		world.keys[roomAccount(client.who)].public,
@@ -1258,7 +1258,7 @@ roomReceive :: proc(model: ^RoomModel, client: ^RoomClient, message: ^RoomMessag
 	}
 	// First the signature, with the hash that was sent.
 	world, signed := model.world, &message.signed
-	aad := makeRoomKeyV2AAD(message.fields, message.hash)
+	aad := makeRoomKeyV2AAD(message.fields)
 	names := signed.lists.names[:signed.lists.count]
 	if message.sender in ALICES_DEVICES {
 		result, _ := verifyDeviceSignature(
@@ -1289,7 +1289,7 @@ roomReceive :: proc(model: ^RoomModel, client: ^RoomClient, message: ^RoomMessag
 	for model.nodes[own].state.version > version {
 		own = model.nodes[own].parent
 	}
-	sameLog := model.nodes[own].state.headHash == message.hash
+	sameLog := model.nodes[own].state.headHash == message.fields.logHash
 	assert(sameLog == (own == message.node), "expected one hash per log")
 	if !model.rules.noLogHash && !sameLog {
 		client.failed = true // this room stops here

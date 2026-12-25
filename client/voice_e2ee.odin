@@ -16,30 +16,37 @@ import "core:time"
 //
 // - Speaking: a key is 32 random bytes per voice session (a random voiceSessionID per join)
 //   and generation (one more on every rotation), sealed as one VoiceKey envelope with a wrap
-//   for every member of the current epoch in the verified log whose pin matches the identity
-//   the log names, this account excluded, and sent as ClientVoiceKey. The engine gets the key
-//   only after the envelope went out, and frames wait until then. A new generation is made when
-//   the join is acknowledged, whenever an engine is (re)opened (a device change), when the
-//   verified log reaches a new epoch (the old key is cleared from the engine at once), every
-//   VOICE_KEY_ROTATE_SECONDS, and on a member's ServerVoiceKeyRequest (at most once every
-//   VOICE_KEY_REQUEST_INTERVAL_SECONDS). A member whose key is still being fetched holds the
-//   rotation back until it arrives; one without a usable key gets no wrap and asks later. When
-//   the encryption key of another participant gets a new name during the call (protocol 49), this
-//   one's voice key was sealed to a key that is no longer in use: a new generation goes out, at
-//   most once every VOICE_KEY_REQUEST_INTERVAL_SECONDS. The same key signed again does nothing.
+//   for every device of every other member that counts in the verified log's current epoch
+//   (protocol 55, room_devices.odin), also of those who are not in the call, and sent as
+//   ClientVoiceKey. A large one is sealed on a thread (key_sealing.odin) and goes up in parts,
+//   the wraps for those in the call first (envelope_upload.odin). The engine gets the key only
+//   after the envelope was handed to the network, and frames wait until then. A new generation is
+//   made when the join is acknowledged, whenever an engine is (re)opened (a device change), when
+//   the verified log reaches a new epoch, when a member's device was removed (D34; in both cases
+//   the old key is cleared from the engine at once), every VOICE_KEY_ROTATE_SECONDS, and on a
+//   member's ServerVoiceKeyRequest (at most once every VOICE_KEY_REQUEST_INTERVAL_SECONDS; one
+//   that comes earlier waits). None is made while the log goes on without a removal that this
+//   profile knows of. Keys that are still being fetched hold the rotation back; a device without
+//   a usable key gets no wrap. When a device of another participant gets a new encryption key
+//   during the call (protocol 49), or its first usable one (protocol 55: after a removal every
+//   other device of the account has to sign its key again), a new generation goes out, at most
+//   once every VOICE_KEY_REQUEST_INTERVAL_SECONDS. The same key signed again does nothing.
 // - Listening: a ServerVoiceKey is accepted only when the sender was a member of its epoch in
 //   the verified log and is pinned with the identity the log names; the epoch is the verified
 //   one (a later one waits for the log, an earlier one is refused unless the log moved on less
 //   than VOICE_EPOCH_GRACE_SECONDS ago); its creation time is within VOICE_KEY_MAX_AGE_SECONDS
 //   before and VOICE_KEY_MAX_FUTURE_SECONDS after this clock; it is newer than the last key
 //   accepted from that sender (a higher generation of the same session, or a session made no
-//   earlier); and the envelope opens with the sender's pin and this profile's key. Every
-//   failure to open is final for that envelope. One of them (protocol 49), a wrap for a key of
-//   this account that this profile does not have, lets it ask that participant once more, whose
-//   next key may be sealed to the right one: the server cannot refuse it. A listener keeps two
-//   keys per speaker (current and previous); old-epoch keys go VOICE_EPOCH_GRACE_SECONDS after
-//   the epoch moved on. A participant without a usable key for VOICE_KEY_MISSING_REQUEST_MS is
-//   asked once (ClientRequestVoiceKey) and shown as "Waiting for <name>'s voice key".
+//   earlier); a device of the sender signed it that the log had at that epoch and that is not
+//   removed (one that is not known yet waits for the account's lists); it names the log entry
+//   that this client has (D35; another one by a device in good standing fails the room); and it
+//   opens with this profile's key. Every failure to open is final for that envelope. A key
+//   without a wrap for this device's key may come again with one while the speaker still uploads
+//   it; otherwise that participant is asked once more, because their next key may have it. A
+//   listener keeps two keys per speaker (current and previous); old-epoch keys go
+//   VOICE_EPOCH_GRACE_SECONDS after the epoch moved on, those of a removed device as soon as the
+//   removal is known. A participant without a usable key for VOICE_KEY_MISSING_REQUEST_MS is asked
+//   once (ClientRequestVoiceKey) and shown as "Waiting for <name>'s voice key".
 // - Voice keys live only in memory, here and in the engine: never in the key store or
 //   config.json. They are wiped when replaced, when voice ends, and when the engine stops.
 // - The room's encryption decides, never the server: an engine started for an encrypted room
@@ -64,12 +71,14 @@ VoiceKeyRefusal :: enum u8 {
 	TooOld, // made more than VOICE_KEY_MAX_AGE_SECONDS ago by this clock
 	TooNew, // made more than VOICE_KEY_MAX_FUTURE_SECONDS ahead of this clock
 	NotNewer, // not newer than the last key accepted from the sender
-	NoWrap, // no wrap for this account (sealed before its key was known)
+	// No wrap for this account (sealed before its key was known), or not yet: the same key may come
+	// again with one while the speaker is still uploading it.
+	NoWrap,
 	Failed, // the envelope did not open (error says why); final
 	Duplicate, // the key already accepted
-	// Protocol 49: sealed to a key of this account that this profile does not have. The only
-	// failure to open after which the participant is asked once more.
+	// Protocol 49: sealed to other keys of this account than this device's.
 	UnknownKey,
+	RemovedDevice, // signed by a device that its account removed
 }
 
 VOICE_KEY_REFUSAL_NAMES := [VoiceKeyRefusal]string {
@@ -85,6 +94,7 @@ VOICE_KEY_REFUSAL_NAMES := [VoiceKeyRefusal]string {
 	.Failed    = "failed",
 	.Duplicate = "duplicate",
 	.UnknownKey = "unknown_key",
+	.RemovedDevice = "removed_device",
 }
 
 // Why this participant made a new key.
@@ -96,6 +106,7 @@ VoiceKeyRotation :: enum u8 {
 	Request, // a member asked
 	Keys, // a member's key arrived that the rotation waited for
 	ParticipantKey, // another participant's encryption key was replaced (protocol 49)
+	Removal, // a member removed a device (protocol 55)
 }
 
 VOICE_KEY_ROTATION_NAMES := [VoiceKeyRotation]string {
@@ -106,6 +117,7 @@ VOICE_KEY_ROTATION_NAMES := [VoiceKeyRotation]string {
 	.Request = "request",
 	.Keys    = "keys",
 	.ParticipantKey = "participant_key",
+	.Removal = "removal",
 }
 
 // What the headless harness prints as voice_key events (recordNotes).
@@ -137,10 +149,11 @@ VoiceE2EEKeyStats :: struct {
 	requestsReceived: u64,
 }
 
-// A member the current send key was sealed to, and the name of their encryption key.
+// A device the current send key was sealed to, and the name of its encryption key.
 VoiceE2EERecipient :: struct {
-	userID: int,
-	keyID:  common.EncryptionKeyID,
+	userID:    int,
+	deviceKey: common.DevicePublicKeyBytes,
+	keyID:     common.EncryptionKeyID,
 }
 
 // One accepted key of a speaker, in memory only.
@@ -150,6 +163,7 @@ VoiceE2EESpeakerKey :: struct {
 	voiceSessionID: common.VoiceSessionID,
 	generation:     u32,
 	createdAt:      i64,
+	deviceKey:      common.DevicePublicKeyBytes, // Who signed it
 	key:            common.VoiceKey,
 }
 
@@ -166,8 +180,8 @@ VoiceE2EESpeaker :: struct {
 	// Since when no usable key (0: one is held), and whether it was asked for since.
 	missingSinceMS:   i64,
 	requested:        bool,
-	// Protocol 49: the last key was sealed to a key this profile does not have. askAgain until
-	// the speaker was asked for another, once (askedAgain) until a key of theirs opens.
+	// The last key has no wrap that this device can open. askAgain until the speaker was asked for
+	// another, once (askedAgain) until a key of theirs opens.
 	askAgain:         bool,
 	askedAgain:       bool,
 	// The last refusal, for the participant's note ("Clock out of sync").
@@ -188,13 +202,20 @@ VoiceE2EEState :: struct {
 	sendEpoch:           int,
 	sendGeneration:      u32,
 	sendCreatedAtMS:     i64,
+	// How many removed devices of members were known when it was made (State_roomLogKnownRemovals).
+	// One more, and somebody has the key who should not.
+	sendRemovals:        int,
+	// The newest generation is being sealed (key_sealing.odin).
+	sealing:             bool,
 	// A rotation waits for the verified log or for members' keys.
 	rotatePending:       bool,
 	pendingRotation:     VoiceKeyRotation,
-	// When this participant last rotated because a member asked (0: never).
+	// When this participant last rotated because a member asked (0: never), and whether somebody
+	// asked since, too early for another one. Any newer generation answers them.
 	lastRequestRotateMS: i64,
-	// Protocol 49: the names of the keys the current generation was sealed to, whether a
-	// participant's changed since, and when this participant last rotated for that (0: never).
+	requestWaits:        bool,
+	// The keys that the current generation was sealed to, whether a participant's device has
+	// another one since or its first, and when this participant last rotated for that (0: never).
 	sealedTo:            [dynamic]VoiceE2EERecipient,
 	participantKeyNew:   bool,
 	lastKeyRotateMS:     i64,
@@ -253,8 +274,11 @@ VoiceE2EEState_reset :: proc(e2ee: ^VoiceE2EEState) {
 	e2ee.sendEpoch = 0
 	e2ee.sendGeneration = 0
 	e2ee.sendCreatedAtMS = 0
+	e2ee.sendRemovals = 0
+	e2ee.sealing = false
 	e2ee.rotatePending = false
 	e2ee.lastRequestRotateMS = 0
+	e2ee.requestWaits = false
 	clear(&e2ee.sealedTo)
 	e2ee.participantKeyNew = false
 	e2ee.lastKeyRotateMS = 0
@@ -306,9 +330,9 @@ State_voiceE2EEIsActiveIn :: proc(state: ^State, serverID, roomID: int) -> bool 
 
 // ── Joining ──────────────────────────────────────────────────────
 
-// Why this profile cannot join roomID's encrypted voice now, or "" when it can (design 7.2):
-// the verified log must be loaded and name this account a member, and the profile must have a
-// valid encryption key. Static strings.
+// Why this profile cannot join roomID's encrypted voice now, or "" when it can (design 7.2): the
+// verified log must be loaded and have this account as a member and this device, and the profile
+// must have a valid encryption key. Static strings.
 State_voiceE2EEJoinBlocker :: proc(state: ^State, serverID, roomID: int) -> string {
 	if _, _, keyOK := Config_encryptionKey(state.config); !keyOK {
 		return ROOM_NO_ENCRYPTION_KEY_NOTE
@@ -324,7 +348,7 @@ State_voiceE2EEJoinBlocker :: proc(state: ^State, serverID, roomID: int) -> stri
 	if !common.RoomLogState_isMember(verified^, State_selfUserID(state, serverID)) {
 		return ROOM_NOT_A_LOG_MEMBER_NOTE
 	}
-	return ""
+	return State_roomLogOwnDeviceNote(state, serverID, roomID)
 }
 
 // What an encrypted room's engine is created with: the server's pinned key, the room and this
@@ -389,110 +413,147 @@ State_voiceE2EEEnd :: proc(state: ^State) {
 
 // ── Speaking ─────────────────────────────────────────────────────
 
-// Makes, seals, sends and installs a new generation. Waits (rotatePending) for the verified
-// log or for members' keys being fetched; a member that is not in the verified log any more,
-// or a log that failed, stops this participant's frames.
+// Makes a new generation and has it sealed; State_voiceE2EEKeySealed sends it and gives it to the
+// engine. Waits (rotatePending) for the verified log, for the removal of a device to be in it, or
+// for keys being fetched. Somebody who may not write in the room any more, or whose log failed,
+// sends no more frames.
 State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 	e2ee := &state.voice.e2ee
 	engine := state.voice.engine
 	if !e2ee.active || engine == nil {
 		return
 	}
+	// What is being sealed now is not the newest generation any more.
+	e2ee.sealing = false
 	serverID := e2ee.serverID
 	roomID := e2ee.roomID
 	log := State_findRoomLog(state, serverID, roomID)
 	if log != nil && log.status == .Failed {
-		VoiceEngine_clearSendKey(engine)
-		State_videoKeysClearSend(state)
-		e2ee.hasSendKey = false
+		State_voiceE2EEDropSendKey(state)
 		e2ee.rotatePending = false
 		return
 	}
 	verified := State_roomLogVerified(state, serverID, roomID)
 	if verified == nil {
-		e2ee.rotatePending = true
-		e2ee.pendingRotation = rotation
+		State_voiceE2EEWait(state, rotation)
 		State_requestRoomLog(state, serverID, roomID)
 		return
 	}
 	selfUserID := e2ee.selfUserID
-	if verified.version == 0 || !common.RoomLogState_isMember(verified^, selfUserID) {
-		// Not a member of the epoch: nobody may get a key from this account.
-		VoiceEngine_clearSendKey(engine)
-		State_videoKeysClearSend(state)
-		e2ee.hasSendKey = false
+	if verified.version == 0 ||
+	   !common.RoomLogState_isMember(verified^, selfUserID) ||
+	   len(State_roomLogOwnDeviceNote(state, serverID, roomID)) > 0 {
+		// Not in the log at this epoch: nobody would take a key from this device.
+		State_voiceE2EEDropSendKey(state)
 		e2ee.rotatePending = false
 		return
 	}
-	members := make([dynamic]int, 0, len(verified.members), context.temp_allocator)
-	for userID in verified.members {
-		if userID != selfUserID {
-			append(&members, userID)
-		}
+	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+		// The server let the log go on without the removal of a device that this profile knows of:
+		// no key until it is in the log (D34).
+		State_voiceE2EEDropSendKey(state)
+		State_voiceE2EEWait(state, rotation)
+		return
 	}
-	slice.sort(members[:])
-	recipients := make([dynamic]common.EnvelopeRecipient, 0, len(members))
-	defer delete(recipients)
-	fetch := make([dynamic]int, 0, 4, context.temp_allocator)
-	for userID in members {
-		info := State_e2eePeerKeyInfo(state, serverID, userID)
-		kemKey := State_e2eePeerKEMKeyLoaded(state, serverID, userID)
-		if info.canEncrypt && kemKey != nil &&
-		   info.identityPublicKey == verified.members[userID] {
-			append(
-				&recipients,
-				common.EnvelopeRecipient{userID, info.encryptionPublicKey, kemKey},
-			)
-		} else if info.blockReason == .Pending {
-			append(&fetch, userID)
-		}
-		// Members without a usable ML-KEM key get no wrap (protocol 40, PQ1) and ask for the
-		// key once they have one (ClientRequestVoiceKey).
+	epoch := verified.version
+	removals := State_roomLogKnownRemovals(state, serverID, roomID)
+	if e2ee.sendEpoch != epoch || e2ee.sendRemovals != removals {
+		// Somebody who has the key is out: it is not used while the next one is made.
+		State_voiceE2EEDropSendKey(state)
 	}
-	if len(fetch) > 0 {
-		State_e2eeRequestUserKeys(state, serverID, fetch[:])
-		e2ee.rotatePending = true
-		e2ee.pendingRotation = rotation
+	recipients, waits, ok := State_roomKeyRecipients(state, serverID, roomID, false)
+	if waits {
+		State_voiceE2EEWait(state, rotation)
+		return
+	}
+	logHash, hasHash := State_roomLogHashAt(state, serverID, roomID, epoch)
+	signingKey, signingError := State_messageSigningKey(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
+	voiceKey, keyOK := common.generateVoiceKey()
+	defer common.VoiceKey_wipe(&voiceKey)
+	if !ok || !hasHash || len(signingError) > 0 || !keyOK {
 		return
 	}
 	e2ee.rotatePending = false
-	epoch := verified.version
 	if len(recipients) == 0 {
 		// Nobody else can hear this room: no key to send.
-		VoiceEngine_clearSendKey(engine)
-		State_videoKeysClearSend(state)
-		e2ee.hasSendKey = false
+		State_voiceE2EEDropSendKey(state)
 		e2ee.sendEpoch = epoch
-		return
-	}
-	identityPrivateKey, privateOK := common.identityPrivateKeyFromHex(state.config.private_key)
-	defer crypto.zero_explicit(&identityPrivateKey, size_of(identityPrivateKey))
-	encryption := engine.config.encryption
-	if !privateOK {
-		return
-	}
-	voiceKey, keyOK := common.generateVoiceKey()
-	defer common.VoiceKey_wipe(&voiceKey)
-	if !keyOK {
+		e2ee.sendRemovals = removals
 		return
 	}
 	nowMS := State_voiceE2EENowMS(state)
-	generation := e2ee.nextGeneration
-	e2ee.nextGeneration += 1
-	fields := common.VoiceKeyAADFields {
-		serverIdentityPublicKey = encryption.serverIdentityPublicKey,
-		roomID                  = roomID,
-		epoch                   = epoch,
-		senderUserID            = selfUserID,
-		voiceSessionID          = e2ee.voiceSessionID,
-		generation              = generation,
-		createdAtUnix           = nowMS / 1000,
+	task := KeySealVoice {
+		fields = {
+			serverIdentityPublicKey = engine.config.encryption.serverIdentityPublicKey,
+			roomID                  = roomID,
+			epoch                   = epoch,
+			senderUserID            = selfUserID,
+			voiceSessionID          = e2ee.voiceSessionID,
+			generation              = e2ee.nextGeneration,
+			createdAtUnix           = nowMS / 1000,
+			logHash                 = logHash,
+		},
+		voiceKey = voiceKey,
+		rotation = rotation,
+		createdAtMS = nowMS,
+		removals = removals,
 	}
-	buffer := e2eeEnvelopeBufferMake(len(recipients), common.VOICE_KEY_PLAINTEXT_SIZE)
-	defer e2eeEnvelopeBufferFree(buffer)
-	n, err := common.sealVoiceKey(fields, voiceKey, recipients[:], identityPrivateKey, buffer[:])
-	if err != .None {
+	defer crypto.zero_explicit(&task, size_of(task))
+	e2ee.nextGeneration += 1
+	e2ee.sealing = true
+	e2ee.requestWaits = false
+	State_sealKey(state, serverID, roomID, task, recipients[:], signingKey)
+}
+
+// A rotation has to wait for the log or for keys, and is tried again when they changed.
+@(private = "file")
+State_voiceE2EEWait :: proc(state: ^State, rotation: VoiceKeyRotation) {
+	state.voice.e2ee.rotatePending = true
+	state.voice.e2ee.pendingRotation = rotation
+}
+
+// This participant sends no frames until it has another key.
+@(private = "file")
+State_voiceE2EEDropSendKey :: proc(state: ^State) {
+	if engine := state.voice.engine; engine != nil {
+		VoiceEngine_clearSendKey(engine)
+		State_videoKeysClearSend(state)
+	}
+	state.voice.e2ee.hasSendKey = false
+}
+
+// A generation is sealed: it goes out and into the engine. Only the newest one counts, and only
+// when the room is still as it was when it was made (sealing may have taken a while).
+State_voiceE2EEKeySealed :: proc(state: ^State, job: ^KeySealJob) {
+	e2ee := &state.voice.e2ee
+	engine := state.voice.engine
+	serverID, roomID := job.serverID, job.roomID
+	task := &job.task.(KeySealVoice)
+	fields := task.fields
+	if !e2ee.sealing ||
+	   engine == nil ||
+	   !State_voiceE2EEIsActiveIn(state, serverID, roomID) ||
+	   e2ee.voiceSessionID != fields.voiceSessionID ||
+	   e2ee.nextGeneration != fields.generation + 1 {
 		return
+	}
+	e2ee.sealing = false
+	verified := State_roomLogVerified(state, serverID, roomID)
+	if verified == nil ||
+	   verified.version != fields.epoch ||
+	   State_roomLogKnownRemovals(state, serverID, roomID) != task.removals ||
+	   State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+		State_voiceE2EERotate(state, task.rotation)
+		return
+	}
+	if job.err != .None {
+		return
+	}
+	participants := State_voiceRoomParticipants(state, serverID, roomID)
+	inCall := make([]int, len(participants), context.temp_allocator)
+	for participant, index in participants {
+		inCall[index] = participant.userId
 	}
 	sent, _ := State_voiceSendControl(
 		state,
@@ -500,46 +561,46 @@ State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 		VoiceControlRequest {
 			kind = .Key,
 			roomID = roomID,
-			epoch = epoch,
-			voiceSessionID = e2ee.voiceSessionID,
-			generation = generation,
+			epoch = fields.epoch,
+			voiceSessionID = fields.voiceSessionID,
+			generation = fields.generation,
 			createdAt = fields.createdAtUnix,
-			envelope = buffer[:n],
+			logHash = fields.logHash,
+			signer = common.MessageSigningKey_signer(job.signingKey),
+			envelope = job.envelope[:job.length],
+			inCall = inCall,
 		},
 	)
 	if !sent {
 		// Not connected: the engine stops with the session, and the next one starts over.
-		VoiceEngine_clearSendKey(engine)
-		State_videoKeysClearSend(state)
-		e2ee.hasSendKey = false
+		State_voiceE2EEDropSendKey(state)
 		return
 	}
 	sendKey := VoiceEngineKey {
 		set            = true,
-		epoch          = epoch,
-		voiceSessionID = e2ee.voiceSessionID,
-		generation     = generation,
-		key            = voiceKey,
+		epoch          = fields.epoch,
+		voiceSessionID = fields.voiceSessionID,
+		generation     = fields.generation,
+		key            = task.voiceKey,
 	}
 	defer crypto.zero_explicit(&sendKey, size_of(sendKey))
 	VoiceEngine_setSendKey(engine, sendKey)
 	// The video streams (#207) derive their keys from this one, from their next frame.
 	State_videoKeysSetSend(state, sendKey)
 	e2ee.hasSendKey = true
-	e2ee.sendEpoch = epoch
-	e2ee.sendGeneration = generation
-	e2ee.sendCreatedAtMS = nowMS
-	e2ee.participantKeyNew = false
+	e2ee.sendEpoch = fields.epoch
+	e2ee.sendRemovals = task.removals
+	e2ee.sendGeneration = fields.generation
+	e2ee.sendCreatedAtMS = task.createdAtMS
 	clear(&e2ee.sealedTo)
-	for recipient in recipients {
+	for recipient in job.recipients {
 		append(
 			&e2ee.sealedTo,
-			VoiceE2EERecipient {
-				recipient.userID,
-				State_e2eePeerKeyID(state, serverID, recipient.userID),
-			},
+			VoiceE2EERecipient{recipient.userID, recipient.deviceKey, recipient.keyID},
 		)
 	}
+	// A key may have changed while it was sealed.
+	e2ee.participantKeyNew = State_voiceE2EEParticipantKeyIsNew(state)
 	e2ee.stats.sent += 1
 	State_voiceE2EENote(
 		state,
@@ -547,24 +608,35 @@ State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 			kind = .Sent,
 			serverID = serverID,
 			roomID = roomID,
-			userID = selfUserID,
-			epoch = epoch,
-			generation = generation,
-			rotation = rotation,
+			userID = fields.senderUserID,
+			epoch = fields.epoch,
+			generation = fields.generation,
+			rotation = task.rotation,
 		},
 	)
 }
 
-// Whether the encryption key of another participant has another name than the one the current
-// generation was sealed to. A participant without a wrap asks for the key by itself.
+// Whether a device of another participant could have a wrap that the current generation lacks: it
+// has another encryption key by now, or the first one that may be used.
 @(private = "file")
 State_voiceE2EEParticipantKeyIsNew :: proc(state: ^State) -> bool {
 	e2ee := &state.voice.e2ee
+	verified := State_roomLogVerified(state, e2ee.serverID, e2ee.roomID)
+	if verified == nil {
+		return false
+	}
 	for participant in State_voiceRoomParticipants(state, e2ee.serverID, e2ee.roomID) {
-		for recipient in e2ee.sealedTo {
-			if recipient.userID == participant.userId &&
-			   State_e2eePeerKeyInfo(state, e2ee.serverID, recipient.userID).canEncrypt &&
-			   State_e2eePeerKeyID(state, e2ee.serverID, recipient.userID) != recipient.keyID {
+		userID := participant.userId
+		info := State_e2eePeerKeyInfo(state, e2ee.serverID, userID)
+		if userID == e2ee.selfUserID ||
+		   !info.canEncrypt ||
+		   info.identityPublicKey != verified.members[userID] {
+			continue
+		}
+		recipients := State_roomKeyRecipientsFor(state, e2ee.serverID, e2ee.roomID, userID, {})
+		for recipient in recipients {
+			sealed := VoiceE2EERecipient{recipient.userID, recipient.deviceKey, recipient.keyID}
+			if !slice.contains(e2ee.sealedTo[:], sealed) {
 				return true
 			}
 		}
@@ -572,24 +644,33 @@ State_voiceE2EEParticipantKeyIsNew :: proc(state: ^State) -> bool {
 	return false
 }
 
-// Rotates for a participant's new key once the interval since the last such rotation has passed.
+// Rotates for a participant's new key, or for a request that waits, once the interval since the
+// last such rotation has passed.
 @(private = "file")
 State_voiceE2EERotateForParticipant :: proc(state: ^State) {
 	e2ee := &state.voice.e2ee
 	nowMS := State_voiceE2EENowMS(state)
-	interval := i64(common.VOICE_KEY_REQUEST_INTERVAL_SECONDS) * 1000
-	if !e2ee.participantKeyNew ||
-	   (e2ee.lastKeyRotateMS != 0 && nowMS - e2ee.lastKeyRotateMS < interval) {
-		return
+	isDue :: proc(nowMS, lastMS: i64) -> bool {
+		INTERVAL_MS :: i64(common.VOICE_KEY_REQUEST_INTERVAL_SECONDS) * 1000
+		return lastMS == 0 || nowMS - lastMS >= INTERVAL_MS
 	}
-	e2ee.participantKeyNew = false
-	e2ee.lastKeyRotateMS = nowMS
-	State_voiceE2EERotate(state, .ParticipantKey)
+	if e2ee.participantKeyNew && isDue(nowMS, e2ee.lastKeyRotateMS) {
+		e2ee.participantKeyNew = false
+		e2ee.lastKeyRotateMS = nowMS
+		State_voiceE2EERotate(state, .ParticipantKey)
+	}
+	if e2ee.requestWaits && isDue(nowMS, e2ee.lastRequestRotateMS) {
+		e2ee.requestWaits = false
+		e2ee.lastRequestRotateMS = nowMS
+		State_voiceE2EERotate(state, .Request)
+	}
 }
 
 // ServerVoiceKeyRequest: requesterUserID, a member of the current epoch, holds no usable key
 // of this participant's. Rotating instead of re-sealing keeps one path and also reaches
-// members whose keys arrived since; at most once every VOICE_KEY_REQUEST_INTERVAL_SECONDS.
+// members whose keys arrived since; at most once every VOICE_KEY_REQUEST_INTERVAL_SECONDS. A
+// request before that waits, because the member asks only once: another device that takes the call
+// over, or that signed its key again after a removal, has often been preceded by one.
 State_voiceE2EEReceiveRequest :: proc(state: ^State, serverID, roomID, requesterUserID: int) {
 	if !State_voiceE2EEIsActiveIn(state, serverID, roomID) {
 		return
@@ -604,13 +685,8 @@ State_voiceE2EEReceiveRequest :: proc(state: ^State, serverID, roomID, requester
 	if verified == nil || !common.RoomLogState_isMember(verified^, requesterUserID) {
 		return
 	}
-	nowMS := State_voiceE2EENowMS(state)
-	interval := i64(common.VOICE_KEY_REQUEST_INTERVAL_SECONDS) * 1000
-	if e2ee.lastRequestRotateMS != 0 && nowMS - e2ee.lastRequestRotateMS < interval {
-		return
-	}
-	e2ee.lastRequestRotateMS = nowMS
-	State_voiceE2EERotate(state, .Request)
+	e2ee.requestWaits = true
+	State_voiceE2EERotateForParticipant(state)
 }
 
 // ── Listening ────────────────────────────────────────────────────
@@ -787,6 +863,34 @@ State_voiceE2EEReceiveKey :: proc(
 		State_voiceE2EERefuse(state, payload, .Failed, .NoWrapForRecipient)
 		return
 	}
+	sender, senderOK := State_senderDevices(state, serverID, roomID, senderID).?
+	if !senderOK {
+		State_voiceE2EERefuse(state, payload, .NoPin)
+		return
+	}
+	signedBy := messageSignedBy(sender, payload.signer)
+	switch signedBy.verdict {
+	case .Refused:
+		State_voiceE2EEFail(state, payload, .BadSignature)
+		return
+	case .Unknown:
+		if State_messageSignerWaits(state, serverID, senderID, payload.signer) {
+			State_voiceE2EEHold(state, payload)
+		} else {
+			State_voiceE2EEFail(state, payload, .BadSignature)
+		}
+		return
+	case .Check:
+	}
+	if !common.RoomLogDeviceState_mayWriteAt(
+		verified,
+		senderID,
+		signedBy.deviceKey,
+		payload.epoch,
+	) {
+		State_voiceE2EERefuse(state, payload, .NotMember)
+		return
+	}
 	voiceKey, err := common.openVoiceKey(
 		payload.envelope,
 		common.VoiceKeyAADFields {
@@ -797,22 +901,30 @@ State_voiceE2EEReceiveKey :: proc(
 			voiceSessionID = payload.voiceSessionId,
 			generation = payload.generation,
 			createdAtUnix = payload.createdAt,
+			logHash = payload.logHash,
 		},
-		info.identityPublicKey,
+		signedBy.key,
 		keys.ownUserID,
 		keys.ownKeyPair,
 		common.ServerVoiceKeyPayload_ownWrap(payload^),
 		keys.ownKEMKey,
 	)
 	defer common.VoiceKey_wipe(&voiceKey)
-	if err == .NoWrapForRecipient {
-		State_voiceE2EERefuse(state, payload, .NoWrap)
-		return
+	#partial switch err {
+	case .None, .NoWrapForRecipient, .UnknownWrapKey:
+		// The signature was good, whether there is a wrap or not.
+		if !State_voiceE2EEIsFromThisLog(state, serverID, payload, signedBy.device.state) {
+			return
+		}
 	}
-	if err == .UnknownWrapKey {
-		// The speaker sealed to a key of this account that this profile does not have. Their
-		// next key may be for the right one, so they are asked once more (State_voiceE2EETick).
-		State_voiceE2EERefuse(state, payload, .UnknownKey, err)
+	if err == .NoWrapForRecipient || err == .UnknownWrapKey {
+		// The same key may come again with the wrap, and the speaker's next one may be for this
+		// device's key. When neither comes they are asked once more (State_voiceE2EETick).
+		if err == .UnknownWrapKey {
+			State_voiceE2EERefuse(state, payload, .UnknownKey, err)
+		} else {
+			State_voiceE2EERefuse(state, payload, .NoWrap)
+		}
 		speaker = State_voiceE2EESpeaker(state, senderID)
 		if !speaker.askedAgain {
 			speaker.askedAgain = true
@@ -823,10 +935,7 @@ State_voiceE2EEReceiveKey :: proc(
 		return
 	}
 	if err != .None {
-		// Final: never retried, and the failure itself never makes a request.
-		State_voiceE2EERefuse(state, payload, .Failed, err)
-		speaker = State_voiceE2EESpeaker(state, senderID)
-		speaker.requested = true
+		State_voiceE2EEFail(state, payload, err)
 		return
 	}
 	speaker = State_voiceE2EESpeaker(state, senderID)
@@ -838,6 +947,7 @@ State_voiceE2EEReceiveKey :: proc(
 		voiceSessionID = payload.voiceSessionId,
 		generation     = payload.generation,
 		createdAt      = payload.createdAt,
+		deviceKey      = signedBy.deviceKey,
 		key            = voiceKey,
 	}
 	speaker.hasAccepted = true
@@ -862,6 +972,70 @@ State_voiceE2EEReceiveKey :: proc(
 			generation = payload.generation,
 		},
 	)
+}
+
+// The key does not open. Final: never retried, and the failure itself never makes a request.
+@(private = "file")
+State_voiceE2EEFail :: proc(
+	state: ^State,
+	payload: ^common.ServerVoiceKeyPayload,
+	err: common.E2EEError,
+) {
+	State_voiceE2EERefuse(state, payload, .Failed, err)
+	State_voiceE2EESpeaker(state, payload.senderId).requested = true
+}
+
+// Whether a key under a good signature is by a device in good standing that has the same member log
+// as this client (D35). A removed device is not heard: it has no business in a call, and a voice
+// has no row to put a warning on. False: the key is dealt with.
+@(private = "file")
+State_voiceE2EEIsFromThisLog :: proc(
+	state: ^State,
+	serverID: int,
+	payload: ^common.ServerVoiceKeyPayload,
+	device: MessageDeviceState,
+) -> bool {
+	logHash, ok := State_roomLogHashAt(state, serverID, payload.roomId, payload.epoch)
+	isSame := ok && logHash == payload.logHash
+	switch device {
+	case .Removed, .AccountKeyRemoved:
+		State_voiceE2EERefuse(state, payload, .RemovedDevice)
+		return false
+	case .Waiting:
+		// A list that the signer names is missing. Nothing is sealed to the account until it is
+		// here.
+		_ = State_messageSignerWaits(state, serverID, payload.senderId, payload.signer)
+		if !isSame {
+			State_voiceE2EEHold(state, payload)
+		}
+		return isSame
+	case .Current:
+	}
+	if !isSame {
+		State_voiceE2EERefuse(state, payload, .LogFailed)
+		State_roomLogDiffers(state, serverID, payload.roomId, payload.epoch)
+	}
+	return isSame
+}
+
+// Forgets the keys of speakers whose device was removed since they were taken.
+@(private = "file")
+State_voiceE2EEDropRemovedSpeakers :: proc(state: ^State) {
+	e2ee := &state.voice.e2ee
+	for &speaker in e2ee.speakers {
+		changed := false
+		for key in ([2]^VoiceE2EESpeakerKey{&speaker.current, &speaker.previous}) {
+			if key.set &&
+			   State_deviceIsRemoved(state, e2ee.serverID, speaker.userID, key.deviceKey) {
+				VoiceE2EESpeakerKey_wipe(key)
+				changed = true
+			}
+		}
+		if changed {
+			speaker.lastRefusal = .RemovedDevice
+			State_voiceE2EEPushSpeaker(state, &speaker)
+		}
+	}
 }
 
 // Looks at the held keys again (the log or pins moved).
@@ -891,16 +1065,14 @@ State_voiceE2EELogChanged :: proc(state: ^State, serverID, roomID: int) {
 	log := State_findRoomLog(state, serverID, roomID)
 	if log != nil && log.status == .Failed {
 		// Nothing of this room can be trusted any more: no key is used either way.
+		State_voiceE2EEDropSendKey(state)
 		if engine != nil {
-			VoiceEngine_clearSendKey(engine)
-			State_videoKeysClearSend(state)
 			VoiceEngine_clearSpeakerKeys(engine)
 			State_videoKeysClearSpeakers(state)
 		}
 		for &speaker in e2ee.speakers {
 			VoiceE2EESpeaker_wipe(&speaker)
 		}
-		e2ee.hasSendKey = false
 		VoiceE2EEState_clearPending(e2ee)
 		return
 	}
@@ -917,13 +1089,14 @@ State_voiceE2EELogChanged :: proc(state: ^State, serverID, roomID: int) {
 		e2ee.epoch = verified.version
 	}
 	State_voiceE2EERetryPending(state)
-	if verified.version != e2ee.sendEpoch || !e2ee.hasSendKey || e2ee.rotatePending {
-		if engine != nil && e2ee.hasSendKey && verified.version != e2ee.sendEpoch {
-			// Frames of the new epoch wait for its key; the old one is never used again.
-			VoiceEngine_clearSendKey(engine)
-			State_videoKeysClearSend(state)
-			e2ee.hasSendKey = false
-		}
+	if verified.version != e2ee.sendEpoch {
+		// Frames of the new epoch wait for its key; the old one is never used again.
+		State_voiceE2EEDropSendKey(state)
+	}
+	if e2ee.sealing {
+		return // State_voiceE2EEKeySealed looks at the log
+	}
+	if !e2ee.hasSendKey || e2ee.rotatePending {
 		rotation := e2ee.rotatePending ? e2ee.pendingRotation : VoiceKeyRotation.Epoch
 		if verified.version != e2ee.sendEpoch {
 			rotation = .Epoch
@@ -932,16 +1105,24 @@ State_voiceE2EELogChanged :: proc(state: ^State, serverID, roomID: int) {
 	}
 }
 
-// Pins changed (fetched, pushed, trusted): a rotation that waited for members' keys goes on,
-// held keys are looked at again, and a participant's new encryption key gets a new voice key.
+// Pins changed (fetched, pushed, trusted): a rotation that waited for members' keys goes on, held
+// keys are looked at again, a removed device loses this participant's voice key (D34) and is not
+// heard any more, and a participant's new encryption key gets a new voice key.
 State_voiceE2EEKeysChanged :: proc(state: ^State, serverID: int) {
 	e2ee := &state.voice.e2ee
 	if !e2ee.active || e2ee.serverID != serverID {
 		return
 	}
+	State_voiceE2EEDropRemovedSpeakers(state)
 	State_voiceE2EERetryPending(state)
-	if e2ee.rotatePending {
-		State_voiceE2EERotate(state, .Keys)
+	isRemoval :=
+		e2ee.hasSendKey &&
+		State_roomLogEpoch(state, serverID, e2ee.roomID) == e2ee.sendEpoch &&
+		State_roomLogKnownRemovals(state, serverID, e2ee.roomID) != e2ee.sendRemovals
+	if isRemoval || e2ee.rotatePending {
+		// A removal often waits for the account's new keys, and stays the reason.
+		isRemoval ||= e2ee.pendingRotation == .Removal
+		State_voiceE2EERotate(state, isRemoval ? .Removal : .Keys)
 		return
 	}
 	if e2ee.hasSendKey && State_voiceE2EEParticipantKeyIsNew(state) {
@@ -958,13 +1139,8 @@ State_voiceE2EEProtocolError :: proc(state: ^State, serverID: int, message: stri
 		return
 	}
 	if message == common.VOICE_KEY_OUT_OF_DATE_MESSAGE {
-		if engine := state.voice.engine; engine != nil {
-			VoiceEngine_clearSendKey(engine)
-			State_videoKeysClearSend(state)
-		}
-		e2ee.hasSendKey = false
-		e2ee.rotatePending = true
-		e2ee.pendingRotation = .Epoch
+		State_voiceE2EEDropSendKey(state)
+		State_voiceE2EEWait(state, .Epoch)
 		State_requestRoomLog(state, serverID, e2ee.roomID)
 	}
 }
@@ -977,7 +1153,9 @@ State_voiceE2EETick :: proc(state: ^State) {
 		return
 	}
 	nowMS := State_voiceE2EENowMS(state)
-	if e2ee.hasSendKey && nowMS - e2ee.sendCreatedAtMS >= State_voiceE2EERotateMS(state) {
+	if e2ee.hasSendKey &&
+	   !e2ee.sealing &&
+	   nowMS - e2ee.sendCreatedAtMS >= State_voiceE2EERotateMS(state) {
 		State_voiceE2EERotate(state, .Timer)
 	}
 	State_voiceE2EERotateForParticipant(state)

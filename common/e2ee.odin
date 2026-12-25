@@ -98,7 +98,7 @@ import "core:unicode/utf8"
 //
 // SealedEnvelope, version 2 (protocol 40, docs/plan/2026-12-04-post-quantum.md 2, 5.1): a
 // signed core and one hybrid ML-KEM-768 + X25519 wrap per recipient after it. The whole
-// envelope is core || wraps (at most SEALED_ENVELOPE_MAX_BYTES, 128 KiB); the core alone is at
+// envelope is core || wraps (at most SEALED_ENVELOPE_MAX_BYTES, 640 KiB); the core alone is at
 // most SEALED_ENVELOPE_CORE_MAX_BYTES (12 KiB). The server stores and relays a room key or
 // voice key envelope split (PQ2): each recipient gets the core and its own wrap. Direct
 // messages (at most SEALED_DIRECT_MESSAGE_ENVELOPE_MAX_BYTES, 20 KiB) go up whole, and since
@@ -370,13 +370,13 @@ import "core:unicode/utf8"
 // The AAD builders below have fixed layouts; see each one.
 
 // Limits (design 3.2, 4.5, 6.1, 6.3; post-quantum design 5.1).
-// A whole envelope of any version: a version 2 or 3 envelope with SEALED_ENVELOPE_MAX_WRAPS wraps
-// is about 124 KB. Never a stack buffer: size one with sealedEnvelopeV3Size.
-SEALED_ENVELOPE_MAX_BYTES :: 128 * 1024
+// A whole envelope of any version: SEALED_ENVELOPE_MAX_WRAPS version 3 wraps and the largest core
+// are 584,145 bytes. Never a stack buffer: size one with sealedEnvelopeV3Size.
+SEALED_ENVELOPE_MAX_BYTES :: 640 * 1024
 // A version 1 envelope (protocol 17..39), which stored history still holds.
 SEALED_ENVELOPE_V1_MAX_BYTES :: 8192
 // A version 2 or 3 envelope's core (its signed part, without the wraps): room for the largest
-// ciphertext and, in version 2, SEALED_ENVELOPE_MAX_WRAPS directory entries.
+// ciphertext and, in version 2, the 100 directory entries it had at most.
 SEALED_ENVELOPE_CORE_MAX_BYTES :: 12 * 1024
 // A version 2 or 3 DirectMessage envelope, core and wraps: the largest core and a wrap for each of
 // five devices on both sides are 19,665 bytes (protocol 54; two wraps and 16 KiB before).
@@ -390,8 +390,9 @@ USER_KEYS_FETCH_MAX :: 64
 SENDER_CHAIN_MAX_MESSAGES :: 1000
 SENDER_CHAIN_MAX_AGE_SECONDS :: 7 * 24 * 60 * 60
 SENDER_CHAIN_MAX_AGE :: SENDER_CHAIN_MAX_AGE_SECONDS * time.Second
-// One wrap per member, the sender included; managers who are not members get no wraps.
-SEALED_ENVELOPE_MAX_WRAPS :: ENCRYPTED_ROOM_MEMBERS_MAX
+// One wrap for each device of each member, the sender's included (protocol 55; one per member
+// before); managers who are not members get no wraps.
+SEALED_ENVELOPE_MAX_WRAPS :: ENCRYPTED_ROOM_MEMBERS_MAX * DEVICES_ACTIVE_MAX
 // Managers a member log may name at once (Create plus AddManager).
 ROOM_LOG_MANAGERS_MAX :: 100
 
@@ -403,6 +404,7 @@ E2EE_TAG_SIZE :: chacha20poly1305.TAG_SIZE
 E2EE_PADDING_BLOCK :: 256
 // Longest AAD an envelope may be sealed with. Every AAD builder below is shorter.
 E2EE_AAD_MAX_BYTES :: 256
+E2EEAADBuffer :: [E2EE_AAD_MAX_BYTES]u8
 CLIENT_MESSAGE_ID_SIZE :: 16
 CHAIN_ID_SIZE :: 16
 ROOM_LOG_HASH_SIZE :: 32
@@ -598,7 +600,7 @@ SEALED_ENVELOPE_V3_HEADER_SIZE :: SEALED_ENVELOPE_V2_HEADER_SIZE + ENVELOPE_TREE
 SEALED_ENVELOPE_V3_CORE_OVERHEAD :: SEALED_ENVELOPE_V3_HEADER_SIZE + E2EE_NONCE_SIZE + 4 +
 	E2EE_TAG_SIZE + AUTH_SIGNATURE_SIZE
 // The longest path: one hash per level of the tree over SEALED_ENVELOPE_MAX_WRAPS wraps.
-ENVELOPE_V3_PATH_MAX_HASHES :: 7
+ENVELOPE_V3_PATH_MAX_HASHES :: 9
 ENVELOPE_V3_PATH_MAX_BYTES :: ENVELOPE_V3_PATH_MAX_HASHES * ENVELOPE_TREE_HASH_SIZE
 #assert(SEALED_ENVELOPE_MAX_WRAPS <= 1 << ENVELOPE_V3_PATH_MAX_HASHES)
 
@@ -1076,6 +1078,19 @@ RoomKeyAADFields :: struct {
 	epoch:                   int,
 	senderUserID:            int, // the chain's owner, who seals the distribution
 	chainID:                 ChainID,
+	using binding:           RoomKeyBinding,
+}
+
+// What the envelope of a chain names since protocol 55 (#86, section 18.2 of the multi-device
+// design), for both kinds of them. All zeros: an older envelope, under the first labels, which
+// only an account key signed.
+RoomKeyBinding :: struct {
+	// The hash of the member log's entry at the epoch. Whoever has another one there, under a valid
+	// signature, was shown another log (D35).
+	logHash:        RoomLogHash,
+	// Whose chain it is among the devices of senderUserID. Only messages that this device signed
+	// belong on it (D42).
+	chainDeviceKey: DevicePublicKeyBytes,
 }
 
 // "haychat-room-key-v1" || serverIdentityPublicKey (32) || roomId (i64) || epoch (i64)
@@ -1106,7 +1121,8 @@ RoomKeyForwardAADFields :: struct {
 	senderUserID:            int, // the chain's original sender, who signs its messages
 	chainID:                 ChainID,
 	forwarderUserID:         int, // the member who seals and signs the forward
-	recipientUserID:         int, // the newcomer, the envelope's only wrap
+	recipientUserID:         int, // the newcomer: every wrap is for one of its devices
+	using binding:           RoomKeyBinding,
 }
 
 // "haychat-room-key-forward-v1" || serverIdentityPublicKey (32) || roomId (i64) || epoch (i64)
@@ -1183,6 +1199,9 @@ VoiceKeyAADFields :: struct {
 	voiceSessionID:          VoiceSessionID,
 	generation:              u32,
 	createdAtUnix:           i64,
+	// As in RoomKeyBinding. The device that speaks signs its keys itself, and nobody passes them
+	// on, so they name no other one.
+	logHash:                 RoomLogHash,
 }
 
 // "haychat-voice-key-v1" || serverIdentityPublicKey (32) || roomId (i64) || epoch (i64)
@@ -4416,7 +4435,7 @@ sealSenderKeyDistribution :: proc(
 	startIndex: u32,
 	chainKey: ChainKey,
 	recipients: []EnvelopeRecipient,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	dst: []u8,
 ) -> (
 	n: int,
@@ -4437,26 +4456,27 @@ sealSenderKeyDistribution :: proc(
 		},
 		plaintext[:],
 	) or_return
-	aad := makeRoomKeyAAD(aadFields)
+	aad: E2EEAADBuffer
 	return sealEnvelopeV3(
 		.SenderKey,
-		aad[:],
+		writeRoomKeyAAD(aadFields, &aad),
 		plaintext[:],
 		recipients,
-		senderIdentityPrivateKey,
+		signingKey,
 		dst,
 	)
 }
 
-// Opens a SenderKey envelope sealed by aadFields.senderUserID, whose pinned identity key is
-// senderIdentityPublicKey, and checks that the distribution names the AAD's room, epoch and
-// chain. The caller also checks that the sender is a member of that epoch in its verified log.
+// Opens a SenderKey envelope sealed by aadFields.senderUserID, whose signature signer is (the
+// account's pinned identity key, or one of its devices, findMessageSigner), and checks that the
+// distribution names the AAD's room, epoch and chain. The caller also checks that the sender is a
+// member of that epoch in its verified log.
 // data and own are what openEnvelope takes: a version 1 envelope, a version 2 or 3 core and this
 // account's wrap (RoomKeyEnvelope_ownWrap), or a whole version 2 or 3 envelope.
 openSenderKeyDistribution :: proc(
 	data: []u8,
 	aadFields: RoomKeyAADFields,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	ownUserID: int,
 	ownKeyPair: EncryptionKeyPair,
 	own: EnvelopeRecipientWrap = {},
@@ -4465,14 +4485,14 @@ openSenderKeyDistribution :: proc(
 	distribution: SenderKeyDistribution,
 	err: E2EEError,
 ) {
-	aad := makeRoomKeyAAD(aadFields)
+	aad: E2EEAADBuffer
 	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
 	defer crypto.zero_explicit(&buffer, size_of(buffer))
 	opened := openEnvelope(
 		data,
 		.SenderKey,
-		aad[:],
-		senderIdentityPublicKey,
+		writeRoomKeyAAD(aadFields, &aad),
+		signer,
 		ownUserID,
 		ownKeyPair,
 		buffer[:],
@@ -4496,23 +4516,27 @@ openSenderKeyDistribution :: proc(
 // Forwarded chains (design 6.6, Full history rooms).
 
 // Seals a chain the forwarder holds (startIndex and the chain key there, as the forwarder
-// received it) to one recipient as a RoomKeyForward envelope, signed by the forwarder. The
-// plaintext is the SenderKeyDistribution layout and names the AAD's room, epoch and chain.
-// The forwarder is never the chain's sender: a sender re-seals its own chain as SenderKey.
-// Version 3 since protocol 49: the recipient's ML-KEM-768 key is needed.
+// received it) to the devices of one recipient (recipients, all of aadFields.recipientUserID, each
+// with its ML-KEM-768 key) as a RoomKeyForward envelope, signed by the forwarder. The plaintext is
+// the SenderKeyDistribution layout and names the AAD's room, epoch and chain. The forwarder is
+// never the chain's sender: a sender's devices re-seal its chains as SenderKey.
 sealRoomKeyForward :: proc(
 	aadFields: RoomKeyForwardAADFields,
 	startIndex: u32,
 	chainKey: ChainKey,
-	recipientEncryptionPublicKey: EncryptionPublicKeyBytes,
-	recipientKEMPublicKey: ^mlkem.Encapsulation_Key,
-	forwarderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	recipients: []EnvelopeRecipient,
+	signingKey: SigningKey,
 	dst: []u8,
 ) -> (
 	n: int,
 	err: E2EEError,
 ) {
 	checkRoomKeyForwardFields(aadFields) or_return
+	for recipient in recipients {
+		if recipient.userID != aadFields.recipientUserID {
+			return 0, .WrongRecipients
+		}
+	}
 	plaintext: [SENDER_KEY_DISTRIBUTION_SIZE]u8
 	defer crypto.zero_explicit(&plaintext, size_of(plaintext))
 	encodeSenderKeyDistribution(
@@ -4525,32 +4549,33 @@ sealRoomKeyForward :: proc(
 		},
 		plaintext[:],
 	) or_return
-	aad := makeRoomKeyForwardAAD(aadFields)
-	recipients := [1]EnvelopeRecipient {
-		{aadFields.recipientUserID, recipientEncryptionPublicKey, recipientKEMPublicKey},
-	}
+	aad: E2EEAADBuffer
 	return sealEnvelopeV3(
 		.RoomKeyForward,
-		aad[:],
+		writeRoomKeyForwardAAD(aadFields, &aad),
 		plaintext[:],
-		recipients[:],
-		forwarderIdentityPrivateKey,
+		recipients,
+		signingKey,
 		dst,
 	)
 }
 
 // Checks a decoded RoomKeyForward envelope without opening it, as the server does: the kind,
 // that every wrap names aadFields.recipientUserID (one wrap before version 3), the fields, and
-// the signature against the forwarder's identity key over the forward AAD. A version 3 core does
+// the signature against the forwarder's key over the forward AAD. A version 3 core does
 // not name its recipients: the recipient checks its own wrap when it opens the envelope.
 verifyRoomKeyForwardEnvelope :: proc(
 	envelope: SealedEnvelope,
 	aadFields: RoomKeyForwardAADFields,
-	forwarderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 ) -> E2EEError {
 	checkRoomKeyForwardFields(aadFields) or_return
-	aad := makeRoomKeyForwardAAD(aadFields)
-	verifySealedEnvelopeSignature(envelope, aad[:], forwarderIdentityPublicKey) or_return
+	aad: E2EEAADBuffer
+	verifySealedEnvelopeSignature(
+		envelope,
+		writeRoomKeyForwardAAD(aadFields, &aad),
+		signer,
+	) or_return
 	if envelope.kind != .RoomKeyForward {
 		return .WrongKind
 	}
@@ -4569,14 +4594,14 @@ verifyRoomKeyForwardEnvelope :: proc(
 
 // Opens a RoomKeyForward envelope for aadFields.recipientUserID (this profile) with its key
 // pair (and, since version 2, its wrap and ML-KEM key as openEnvelope takes them). Order:
-// structure, the signature against the forwarder's pinned identity key, the kind, this profile's
+// structure, the signature by the forwarder (signer), the kind, this profile's
 // wrap, the body, and that the plaintext names the AAD's room, epoch and chain. The
 // caller also checks, in its verified log, that the room has Full history, that the original
 // sender was a member of the epoch, and that the forwarder may forward to it.
 openRoomKeyForward :: proc(
 	data: []u8,
 	aadFields: RoomKeyForwardAADFields,
-	forwarderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	ownKeyPair: EncryptionKeyPair,
 	own: EnvelopeRecipientWrap = {},
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
@@ -4585,13 +4610,13 @@ openRoomKeyForward :: proc(
 	err: E2EEError,
 ) {
 	envelope, ownWrap := decodeEnvelopeForRecipient(data, own, aadFields.recipientUserID) or_return
-	verifyRoomKeyForwardEnvelope(envelope, aadFields, forwarderIdentityPublicKey) or_return
-	aad := makeRoomKeyForwardAAD(aadFields)
+	verifyRoomKeyForwardEnvelope(envelope, aadFields, signer) or_return
+	aad: E2EEAADBuffer
 	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
 	defer crypto.zero_explicit(&buffer, size_of(buffer))
 	opened := openVerifiedEnvelope(
 		envelope,
-		aad[:],
+		writeRoomKeyForwardAAD(aadFields, &aad),
 		aadFields.recipientUserID,
 		ownKeyPair,
 		ownWrap,
@@ -4651,16 +4676,15 @@ checkVoiceKeyFields :: proc(fields: VoiceKeyAADFields) -> E2EEError {
 	return .None
 }
 
-// Seals voiceKey for every recipient (the members of aadFields.epoch in the sender's verified
-// log, each with the encryption key pinned for them, the sender excluded) as one VoiceKey
-// envelope signed by the sender (version 3 since protocol 49: every recipient with its
-// ML-KEM-768 key). A recipient that is the sender is refused (WrongRecipients): a speaker never
-// needs its own key back.
+// Seals voiceKey for every recipient (the devices of the members of aadFields.epoch in the sender's
+// verified log, the sender's account excluded) as one VoiceKey envelope signed by the device that
+// speaks. A recipient of the sender's account is refused (WrongRecipients): it has one voice
+// session, so none of its devices needs the key.
 sealVoiceKey :: proc(
 	aadFields: VoiceKeyAADFields,
 	voiceKey: VoiceKey,
 	recipients: []EnvelopeRecipient,
-	senderIdentityPrivateKey: IdentityPrivateKeyBytes,
+	signingKey: SigningKey,
 	dst: []u8,
 ) -> (
 	n: int,
@@ -4674,29 +4698,28 @@ sealVoiceKey :: proc(
 	}
 	plaintext := encodeVoiceKeyPlaintext(aadFields, voiceKey)
 	defer crypto.zero_explicit(&plaintext, size_of(plaintext))
-	aad := makeVoiceKeyAAD(aadFields)
+	aad: E2EEAADBuffer
 	return sealEnvelopeV3(
 		.VoiceKey,
-		aad[:],
+		writeVoiceKeyAAD(aadFields, &aad),
 		plaintext[:],
 		recipients,
-		senderIdentityPrivateKey,
+		signingKey,
 		dst,
 	)
 }
 
 // Checks a decoded VoiceKey envelope without opening it, as the server does: the fields, the
-// signature against the sender's identity key over the voice key AAD, the kind, and that no
-// wrap names the sender. The wrap count is already bounded by the decoder
-// (SEALED_ENVELOPE_MAX_WRAPS, which is ENCRYPTED_ROOM_MEMBERS_MAX).
+// signature by the sender over the voice key AAD, the kind, and that no wrap names the sender. The
+// wrap count is already bounded by the decoder (SEALED_ENVELOPE_MAX_WRAPS).
 verifyVoiceKeyEnvelope :: proc(
 	envelope: SealedEnvelope,
 	aadFields: VoiceKeyAADFields,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 ) -> E2EEError {
 	checkVoiceKeyFields(aadFields) or_return
-	aad := makeVoiceKeyAAD(aadFields)
-	verifySealedEnvelopeSignature(envelope, aad[:], senderIdentityPublicKey) or_return
+	aad: E2EEAADBuffer
+	verifySealedEnvelopeSignature(envelope, writeVoiceKeyAAD(aadFields, &aad), signer) or_return
 	if envelope.kind != .VoiceKey {
 		return .WrongKind
 	}
@@ -4709,15 +4732,15 @@ verifyVoiceKeyEnvelope :: proc(
 // Opens a VoiceKey envelope for ownUserID (this profile) with its key pair, the core with its wrap
 // from ServerVoiceKey and its ML-KEM key, as openEnvelope takes them. Only version 3: nobody
 // stores a voice key, so an older one that arrives was made now, and without a commitment its
-// key could be another one for each listener. Order: structure and version, the signature
-// against the sender's PINNED identity key, the kind and the
-// wraps, this recipient's wrap, the body, and that the plaintext repeats every AAD field. The
-// caller also checks, in its verified log, that the sender is a member of the epoch, and the
-// key's freshness (e2ee-voice-design.md 4.2, 4.3). Every failure is final for the envelope.
+// key could be another one for each listener. Order: structure and version, the signature (signer
+// is the speaking device's, from the sender's pin), the kind and the wraps, this recipient's wrap,
+// the body, and that the plaintext repeats every AAD field. The caller also checks, in its verified
+// log, that the sender is a member of the epoch, and the key's freshness (e2ee-voice-design.md
+// 4.2, 4.3). Every failure is final for the envelope.
 openVoiceKey :: proc(
 	data: []u8,
 	aadFields: VoiceKeyAADFields,
-	senderIdentityPublicKey: IdentityPublicKeyBytes,
+	signer: VerifyingKey,
 	ownUserID: int,
 	ownKeyPair: EncryptionKeyPair,
 	own: EnvelopeRecipientWrap = {},
@@ -4730,13 +4753,13 @@ openVoiceKey :: proc(
 	if envelope.version != SEALED_ENVELOPE_V3_VERSION {
 		return {}, .UnsupportedVersion
 	}
-	verifyVoiceKeyEnvelope(envelope, aadFields, senderIdentityPublicKey) or_return
-	aad := makeVoiceKeyAAD(aadFields)
+	verifyVoiceKeyEnvelope(envelope, aadFields, signer) or_return
+	aad: E2EEAADBuffer
 	buffer: [SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES]u8
 	defer crypto.zero_explicit(&buffer, size_of(buffer))
 	opened := openVerifiedEnvelope(
 		envelope,
-		aad[:],
+		writeVoiceKeyAAD(aadFields, &aad),
 		ownUserID,
 		ownKeyPair,
 		ownWrap,
@@ -5108,6 +5131,8 @@ RoomLogAction :: enum u8 {
 	RemoveManager = 5,
 	Leave         = 6,
 	SetAccess     = 7,
+	// Format 2 only (common/room_log_devices.odin), written by the server.
+	SetDevices    = 8,
 }
 
 // The log's own wire values. They follow the schema numbers of design 9.2 (1 Public, 2 Member
@@ -5205,8 +5230,7 @@ RoomLogError :: enum u8 {
 	// Protocol 33 (#195): a server RemoveManager whose target is still a member (the server
 	// removes the member first).
 	ManagerStillMember,
-	// Format 2, several devices per account (common/room_log_devices.odin, #86). No client or
-	// server produces these yet.
+	// Format 2, several devices per account (common/room_log_devices.odin, #86, protocol 55).
 	FormatNotAllowed, // a format 1 entry after the first one of format 2
 	BadListNames, // more than DEVICE_LISTS_NAMED_MAX names, or not in ascending order
 	BadTargetList, // a list where none belongs, none where one must be, or two for the creator
@@ -5495,6 +5519,8 @@ RoomLogState_commit :: proc(state: ^RoomLogState, entry: RoomLogEntry, hash: Roo
 		delete_key(&state.managers, entry.targetUserID)
 	case .SetAccess:
 		state.access = entry.settings.access
+	case .SetDevices:
+		// It changes only what RoomLogDeviceState adds.
 	}
 	if entry.targetUserID != 0 {
 		state.identities[entry.targetUserID] = entry.targetIdentityKey
@@ -5660,7 +5686,7 @@ checkRoomLogEntryNames :: proc(
 	return .None
 }
 
-// Who may do what, for the seven actions of RoomLogAction.
+// Who may do what.
 @(private)
 checkRoomLogEntryRules :: proc(state: ^RoomLogState, entry: RoomLogEntry) -> RoomLogError {
 	signed := entry.actorUserID != 0
@@ -5739,6 +5765,13 @@ checkRoomLogEntryRules :: proc(state: ^RoomLogState, entry: RoomLogEntry) -> Roo
 		if entry.settings.historyVisibility != state.historyVisibility {
 			return .HistoryVisibilityChanged
 		}
+	case .SetDevices:
+		if signed {
+			return .SignedSetDevices
+		}
+		if entry.targetUserID not_in state.members && entry.targetUserID not_in state.managers {
+			return .NotMember
+		}
 	}
 	return .None
 }
@@ -5746,7 +5779,7 @@ checkRoomLogEntryRules :: proc(state: ^RoomLogState, entry: RoomLogEntry) -> Roo
 // The structural rules shared by the encoder and the decoder.
 @(private)
 checkRoomLogEntryShape :: proc(entry: RoomLogEntry) -> RoomLogError {
-	if entry.action < .Create || entry.action > .SetAccess {
+	if entry.action < .Create || entry.action > .SetDevices {
 		return .UnknownAction
 	}
 	if entry.roomID <= 0 {
@@ -5915,7 +5948,8 @@ checkRoomKeyForwardFields :: proc(fields: RoomKeyForwardAADFields) -> E2EEError 
 	if fields.recipientUserID <= 0 {
 		return .BadRecipientUserID
 	}
-	if fields.recipientUserID == fields.forwarderUserID {
+	// To another device of the forwarder's own account since protocol 55, whose envelopes name one.
+	if fields.recipientUserID == fields.forwarderUserID && fields.binding == {} {
 		return .DuplicateRecipient
 	}
 	return .None

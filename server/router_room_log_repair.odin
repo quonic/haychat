@@ -220,7 +220,8 @@ MainRouterState_roomLogTruncated :: proc(
 	// and a new join reads the log version again. The version goes back, which
 	// MainRouterState_voiceLogAdvanced never does.
 	MainRouterState_voiceDisableRoom(pm, state, roomID, VOICE_LEFT_ROOM_LOG_REPAIRED)
-	state.roomLogVersions[roomID] = toVersion
+	// Without the hash, as the entry is not at hand: a join check reads it.
+	state.roomLogHeads[roomID] = {version = toVersion}
 
 	// The router never frees the temporary allocator, so the empty page is on the heap.
 	entries := make([dynamic][]u8, 0, 1)
@@ -271,4 +272,7 @@ MainRouterState_roomLogTruncated :: proc(
 	if len(result.removedUserIDs) == 0 && len(result.addedUserIDs) == 0 {
 		MainRouterState_sendAdminRoomChanged(pm, state, roomID, .Members)
 	}
+	// Protocol 55 (#86): the devices that the shorter log lacked, after everybody has heard that
+	// the log went back.
+	MainRouterState_sendRoomLogUpdate(pm, state, result.update, 0, membershipRequester)
 }

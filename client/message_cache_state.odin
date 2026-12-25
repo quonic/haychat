@@ -880,7 +880,7 @@ State_messageCacheRemoveUnloaded :: proc(
 	signedBy: MessageSignedBy
 	if known, ok := State_senderDevices(state, event.serverID, roomID, event.senderID).?; ok {
 		signedBy = messageSignedBy(known, deletion.signer)
-		messageDeviceSettle(&signedBy.device, deletion.deletedAt, isLive = true, isKept = true)
+		messageDeviceSettle(&signedBy.device, deletion.deletedAt, isLive = true)
 	}
 	remove := MessageCacheRemove {
 		senderUserID = event.senderID,

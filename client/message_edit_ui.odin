@@ -267,6 +267,8 @@ messageEditFailureText :: proc(failure: MessageEditFailure) -> string {
 		return "It repeats an earlier edit"
 	case .NotMember:
 		return "The author was not a member then"
+	case .NotInLog:
+		return "It is by a device that was not in the room's member list then"
 	case .BadIndex:
 		return "Its key position is invalid"
 	case .LogFailed:

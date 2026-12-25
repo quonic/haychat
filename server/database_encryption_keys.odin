@@ -428,9 +428,9 @@ databasePublishBundle :: proc(
 		published.refusal = .OtherDevice
 	} else if databaseGetBool(result, 0, 1) {
 		published.refusal = .Older
-	} else if databaseGetBool(result, 0, 2) {
-		published.stored = true
-		published.replaced = databaseGetBool(result, 0, 3)
+	} else {
+		published.stored = databaseGetBool(result, 0, 2)
+		published.replaced = published.stored && databaseGetBool(result, 0, 3)
 		published.bundle = bundle
 	}
 	return published, true

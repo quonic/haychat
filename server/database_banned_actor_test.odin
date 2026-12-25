@@ -186,8 +186,12 @@ bannedActorTestEnvelope :: proc(
 ) -> common.DatabaseStoreRoomKeyEnvelopeRequest {
 	CORE :: 40
 	account := w.actors[recipient]
-	recipients := make([dynamic]int, 0, 1, context.temp_allocator)
-	append(&recipients, account.userID)
+	storing := w.actors[sender]
+	for actor in w.actors {
+		if actor.userID == forwarderID {
+			storing = actor
+		}
+	}
 	envelope := make([]u8, CORE + common.ENVELOPE_V3_WRAP_SIZE, context.temp_allocator)
 	serverTestWrapV3(envelope[CORE:], account.userID, account.keyID, 0)
 	return {
@@ -197,8 +201,11 @@ bannedActorTestEnvelope :: proc(
 		chainId = chainID,
 		envelope = envelope,
 		coreLength = CORE,
-		recipientUserIDs = recipients,
 		forwarderId = forwarderID,
+		logHash = w.vaultHash,
+		deviceKey = common.DevicePublicKeyBytes(w.actors[sender].publicKey),
+		sessionDeviceKey = common.DevicePublicKeyBytes(storing.publicKey),
+		signer = serverTestSigner(storing.privateKey),
 	}
 }
 
@@ -239,17 +246,21 @@ bannedActorTestLogEntry :: proc(
 	action: common.RoomLogAction,
 	actor, target: BannedActorTestAccount,
 ) -> []u8 {
-	entry := common.RoomLogEntry {
-		roomID            = w.vault,
-		version           = w.vaultVersion + 1,
-		prevHash          = w.vaultHash,
-		action            = action,
-		actorUserID       = actor.userID,
-		targetUserID      = target.userID,
-		targetIdentityKey = target.publicKey,
-		createdAt         = 1_731_600_000,
+	entry := common.RoomLogDeviceEntry {
+		base = {
+			roomID            = w.vault,
+			version           = w.vaultVersion + 1,
+			prevHash          = w.vaultHash,
+			action            = action,
+			actorUserID       = actor.userID,
+			actorIdentityKey  = actor.publicKey,
+			targetUserID      = target.userID,
+			targetIdentityKey = target.publicKey,
+			createdAt         = 1_731_600_000,
+		},
 	}
 	managers: [len(BannedActorTestKind)]common.RoomLogManager
+	managerLists: [len(BannedActorTestKind)]common.DeviceListHash
 	if action == .Create {
 		for account, kind in w.actors {
 			managers[int(kind)] = {account.userID, account.publicKey}
@@ -260,13 +271,14 @@ bannedActorTestLogEntry :: proc(
 			creatorJoins      = true,
 			managers          = managers[:],
 		}
+		entry.managerLists = managerLists[:]
 	}
 	assert(
-		common.signRoomLogEntry(&entry, w.serverKey, actor.privateKey) == .None,
+		common.signRoomLogDeviceEntry(&entry, w.serverKey, actor.privateKey) == .None,
 		"expected the test entry to sign",
 	)
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-	n, err := common.encodeRoomLogEntry(entry, buffer[:])
+	buffer: [common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES]u8
+	n, err := common.encodeRoomLogDeviceEntry(entry, buffer[:])
 	assert(err == .None, fmt.tprintf("expected the test entry to encode, got %v", err))
 	data := make([]u8, n, context.temp_allocator)
 	copy(data, buffer[:n])
@@ -315,6 +327,7 @@ bannedActorTestAppend :: proc(
 			actorUserId = w.actors[.Admin].userID,
 			roomId = w.vault,
 			entry = entry,
+			deviceKey = common.DevicePublicKeyBytes(w.actors[.Admin].publicKey),
 			serverIdentityPublicKey = w.serverKey,
 		},
 	)
@@ -625,6 +638,7 @@ bannedActorTestRows :: proc(
 	add(&rows, "add to the log", EVERYONE,
 		common.DatabaseAppendRoomLogRequest{actorUserId = id, roomId = w.vault,
 			entry = bannedActorTestLogEntry(w, .Add, actor, w.regular),
+			deviceKey = common.DevicePublicKeyBytes(actor.publicKey),
 			serverIdentityPublicKey = w.serverKey})
 	add(&rows, "remove from the log as the server", ROLES,
 		Member{action = .Remove, actorUserId = id, roomId = w.vault,
@@ -726,7 +740,8 @@ bannedActorTestRows :: proc(
 		bannedActorTestEnvelope(w, next, bannedActorTestNext(next), bannedActorTestChain(kind),
 			forwarderID = id))
 	open(&rows, "reject a room key", "rejected = false",
-		common.DatabaseRejectRoomKeyEnvelopeRequest{userId = id, envelopeId = w.envelopes[kind]})
+		common.DatabaseRejectRoomKeyEnvelopeRequest{userId = id, envelopeId = w.envelopes[kind],
+			reader = {deviceKey = common.DevicePublicKeyBytes(actor.publicKey)}})
 	return rows[:]
 }
 

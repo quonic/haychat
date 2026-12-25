@@ -365,7 +365,8 @@ DatabaseSignInDevice :: struct {
 // An account's devices after a list was stored: all of them, and the newest lists. The router ends
 // the sessions of those that are no longer active, and tells everybody who can see the account.
 // Nothing is set unless stored. devices and lists are owned. droppedBundles says that a bundle went
-// with it, so its device has to publish a new one.
+// with it, so its device has to publish a new one. Protocol 55: roomUpdates (owned) is what was
+// written to the member logs of the account's encrypted rooms.
 DatabaseDevicesChange :: struct {
 	stored:         bool,
 	userId:         int,
@@ -373,6 +374,7 @@ DatabaseDevicesChange :: struct {
 	devices:        [dynamic]DeviceEntry,
 	lists:          [dynamic][]u8,
 	droppedBundles: bool,
+	roomUpdates:    [dynamic]RoomLogUpdate,
 }
 
 DatabaseDevicesAction :: enum u8 {
@@ -395,6 +397,7 @@ DatabaseDevicesRequest :: struct {
 	userId:          int,
 	names:           [dynamic]DeviceListName,
 	number:          u64,
+	serverIdentityPublicKey: IdentityPublicKeyBytes, // Protocol 55, for Store
 }
 
 // userId, result and lists (owned) are ServerDeviceLists' fields. published is what became of the
@@ -408,6 +411,33 @@ DatabaseDevicesResult :: struct {
 	published: DatabasePublishEncryptionKeyResult,
 }
 
+// What a start of the server does, and a new database connection after one was lost (protocol 55,
+// docs/plan/2026-12-24-multi-device.md 8.1): writes what the member logs of the encrypted rooms
+// lack about devices. changedWithinSeconds (0 at a start, when there are no sessions) asks for the
+// devices of every account whose list was stored in that time as well, because the answer to the
+// request that stored it may be lost.
+DatabaseRepairDevicesRequest :: struct {
+	changedWithinSeconds:    int,
+	serverIdentityPublicKey: IdentityPublicKeyBytes,
+}
+
+// Everything is owned. incomplete: the database failed on the way, and the request has to be made
+// again; what is here was done.
+DatabaseRepairDevicesResult :: struct {
+	changes:     [dynamic]DatabaseDevicesChange,
+	roomUpdates: [dynamic]RoomLogUpdate,
+	incomplete:  bool,
+}
+
+DatabaseRepairDevicesResult_deinit :: proc(result: ^DatabaseRepairDevicesResult) {
+	for &change in result.changes {
+		DatabaseDevicesChange_deinit(&change)
+	}
+	delete(result.changes)
+	roomLogUpdatesDelete(&result.roomUpdates)
+	result^ = {}
+}
+
 DatabaseSignInDevice_deinit :: proc(device: ^DatabaseSignInDevice) {
 	delete(device.signIn.listNames)
 	deviceListsDelete(&device.lists)
@@ -418,6 +448,7 @@ DatabaseSignInDevice_deinit :: proc(device: ^DatabaseSignInDevice) {
 DatabaseDevicesChange_deinit :: proc(change: ^DatabaseDevicesChange) {
 	delete(change.devices)
 	deviceListsDelete(&change.lists)
+	roomLogUpdatesDelete(&change.roomUpdates)
 	change^ = {}
 }
 

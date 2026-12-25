@@ -151,7 +151,7 @@ videoRouterTestAnswer :: proc(
 				roomType = .ChatAndVoice,
 				permissions = permissions,
 				encrypted = encrypted,
-				logVersion = 1 if encrypted else 0,
+				logHead = encrypted ? serverTestLogHead(1) : {},
 			},
 		},
 	)

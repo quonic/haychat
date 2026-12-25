@@ -231,6 +231,7 @@ version below therefore needs clients and servers rebuilt together.
 | 52 | The size of a picture in the message (#142, [below](#a-pictures-size-protocol-52)): `AttachmentRef` gains `width` and `height`, signed under the labels `"haychat-room-plain-v3"` and `"haychat-dm-plain-v3"` when a file has a size, and the entries of the sealed `"attachments"` array the optional keys `"width"` and `"height"`. No new message types. Schema migration 30. Stored messages keep their v1 and v2 signatures |
 | 53 | [Message sync](#message-sync-protocol-53) (#85): `ClientSyncMessages`, `ServerSyncedMessages`, `ClientFetchChangedDirects`, `ServerChangedDirects` and `ClientSyncMarks` (269 to 273); `change` on live messages, edits and deletes, `RoomSummary.lastChangeId`, `ServerAuthSuccess.historyId`, `ServerRoomKeys.upTo`, `omitSealed` on the history requests and `sealedOmitted` on their rows (schema migration 31) |
 | 54 | [Messages from several devices](#messages-from-several-devices-protocol-54) (#86): `signer` (`MessageSigner`: the signing device's tag and the device lists it knew) beside every signature of a message, an edit, an author's delete and a report, which are now made by the device; `leftOutKeys` on `ClientSealedDirectMessage` and `ClientEditDirectMessage`; `ownWrap` wherever an encrypted direct message or its edit goes to a client, which gets the core and its own wrap; `ClientHeldKeys` (274). `ServerSealRefused` also comes when a device has no wrap (schema migration 34) |
+| 55 | [Rooms and voice with several devices](#rooms-and-voice-with-several-devices-protocol-55) (#86): member log entries of format 2, which a device signs, and the server's `SetDevices`; `lists` in `ServerRoomLog`; `logHash`, `deviceKey`, `signer` and `leafHashes` in `ClientRoomKeyEnvelope`, `logHash`, `signer` and `leafHashes` in `ClientVoiceKey`, the first three or two of them in what the server passes on; `ServerRoomKeyRequest.deviceKey`; `ClientEnvelopeWraps` (275) for large key envelopes; up to 500 wraps (schema migration 35). Stored entries and envelopes stay as they are |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -1513,9 +1514,10 @@ computer is a **device** with an Ed25519 key of its own, and lists that the acco
 which devices an account has. The first device's key is the account key itself, so an account that
 has never had another device looks as it always did.
 
-**The gate.** Room keys, voice and the member log do not know devices yet, so a second device would
-miss them. Messages do since [protocol 54](#messages-from-several-devices-protocol-54). Until all of
-them do, the server refuses every device list ("This server does not support more than one device
+**The gate.** Messages know devices since [protocol 54](#messages-from-several-devices-protocol-54),
+rooms and voice since [protocol 55](#rooms-and-voice-with-several-devices-protocol-55). What is
+missing is everything with which a user adds and removes one. Until then the server refuses every
+device list ("This server does not support more than one device
 yet") and every device key that is not the account key (`ServerDeviceRefused` NotSupported). One
 constant decides it (`DEVICE_LISTS_ENABLED` in `server/database_devices.odin`). Everything below
 that needs a list works only in a server built with `-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which
@@ -1739,11 +1741,12 @@ wrap names the key it was made for, and the server refuses an outdated name.
 - **Split delivery.** Room keys and voice keys still go out as the core and the recipient's own
   wrap, now with `wrapPosition` (an unsigned integer from 0) and `wrapPath` (one byte string: the
   32-byte hashes from the wrap's leaf to the root, the leaf's neighbour first, at most 224 bytes
-  for 100 wraps). The recipient checks the signature, the kind, the path and then the commitment.
-  A path of any other length than the position and `wrapCount` ask for is refused. The server
-  stores the leaf hashes (`room_key_envelopes.wrap_hashes`) and each wrap's `position` and
-  `key_id` (`room_key_envelope_wraps`), so a rejected wrap can be deleted and the other paths stay
-  right. Direct messages travel whole, and the recipient computes the root; since
+  for 100 wraps, 288 for the 500 that protocol 55 allows). The recipient checks the signature, the
+  kind, the path and then the commitment. A path of any other length than the position and
+  `wrapCount` ask for is refused. The server stores the leaf hashes
+  (`room_key_envelopes.wrap_hashes`) and each wrap's `position` and `key_id`
+  (`room_key_envelope_wraps`), so a rejected wrap can be deleted and the other paths stay right.
+  Direct messages travel whole, and the recipient computes the root; since
   [protocol 54](#messages-from-several-devices-protocol-54) they are split in the same way.
 - **Server checks.** The router checks the structure and the root without any key
   (`checkEnvelopeV3Structure`) and refuses versions 1 and 2. The statement that stores a direct
@@ -1782,7 +1785,8 @@ wrap names the key it was made for, and the server refuses an outdated name.
   key.
 - **Voice keys** stay in router memory, and the router does not know the accounts' keys, so an
   outdated wrap is not refused there. Instead, every participant makes a new voice key when the
-  encryption key (its ID) of another participant changes, at most once every 10 seconds. A voice
+  encryption key (its ID) of another participant changes, at most once every 10 seconds; since
+  protocol 55 that is the key of any of their devices, a first usable one included. A voice
   key is never stored, so a listener refuses one in an older envelope (`openVoiceKey`).
 - **Publishing.** An account (since protocol 50 each of its devices) may change its encryption key
   10 times, and gets one change back per minute (`ENCRYPTION_KEY_CHANGES_MAX`, in memory). The
@@ -1813,8 +1817,8 @@ Package MD3 of #86 ([plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-devi
 5.4, 5.5, 7.2 and 18.4). Every device of an account writes, edits and deletes, and every device of
 both sides reads direct messages. No user can add a device yet
 ([the gate](#several-devices-per-account-protocol-50)); for an account with one device only the
-signatures and the size of a download change. Room keys, voice keys and the member log still belong
-to the account.
+signatures and the size of a download change. Room keys, voice keys and the member log followed with
+[protocol 55](#rooms-and-voice-with-several-devices-protocol-55).
 
 **The device signs.** What the account key signed until now (a message, encrypted or not, an edit,
 an author's delete), the device signs, in the wrapper for everything a device signs
@@ -1850,9 +1854,8 @@ the sender says which key a tag names, never the server:
 | --- | --- |
 | by a device of the account, and every named list is known | Shows it, as before |
 | by a device it does not know, or names a list it does not have | Holds it back ("Checking who sent this message…"), asks for the lists, and looks again when they are here. If it knows the device, it also seals nothing to the account until then |
-| by a device that a known list removes, in an encrypted room or a direct conversation that was ever encrypted (then also a message or edit that is not) | Shows it with a mark on the row: "⚠ From a device that Alice removed on 2026-03-03. It arrived afterwards." Only the server says when it was written, so its date counts for nothing. What this computer had shown before it heard of the removal stays unmarked, also in its message cache |
-| by such a device, in an unencrypted room or in a direct conversation that this profile has never known encrypted | The cache keeps nothing of these. The message is marked only when it arrives live or when the server itself dates it after the removal. Otherwise a quiet line in its menu says "Signed by a device that Alice removed on 2026-03-03." |
-| by the account key, which a known list removes (the account is locked, a later package) | Older messages are shown without a mark, and a quiet line in the message's menu says so. One that arrives live, or that the server itself dates after the removal, is marked |
+| by a device that a known list removes | Shows it with a mark on the row: "⚠ From a device that Alice removed on 2026-03-03.", in every kind of conversation. "It arrived afterwards." follows when it arrives live or the server itself dates it after the removal, else "This computer cannot tell whether Alice wrote it.": only the server says when it was written. What this computer had shown before it heard of the removal stays unmarked: in encrypted conversations its message cache remembers that, in others only its memory until it is closed |
+| by the account key, which a known list removes (the account is locked, a later package) | Older messages are shown without a mark, and a quiet line in the message's menu says so. One that arrives live, or that the server itself does not date before the removal, is marked |
 | anything else | Not shown (#82) |
 
 **One wrap for each device.** A direct message is sealed for every active device of the contact and
@@ -1886,7 +1889,8 @@ before protocol 54: those stay in one piece, and `envelope` has all of it.
 
 **Older keys.** With `ClientHeldKeys{keyIds}` (274, at most 16, no answer, until the session ends) a
 device names older encryption keys of its account that it still has, for instance from a key backup.
-For a message without a wrap for the device itself the server then hands it the one for such a key.
+For a message without a wrap for the device itself the server then hands it the one for such a key,
+and since protocol 55 for a room key and a voice key too.
 It is of no use without the key, so claiming one gains nothing. No client sends it yet.
 
 **Reports.** A [report](#message-reports-protocol-48) carries the `signer` too, and the handler's
@@ -2014,7 +2018,8 @@ readable in one. Voice in one is end-to-end encrypted since protocol 21
   identity keys, and the actor's Ed25519 signature over the server's identity key and the entry.
   Adds need a manager (or, in a Member invite room, a member); manager changes and access
   switches need a manager; a Leave is signed by whoever leaves; a Remove is signed by a manager
-  or written unsigned by the server (it can always take readers away, never add one). Since
+  or written unsigned by the server (it can always take readers away, never add one). New entries
+  have [format 2](#rooms-and-voice-with-several-devices-protocol-55) since protocol 55. Since
   protocol 33 a RemoveManager may also be written unsigned by the server, for an account that is
   no longer a member ([below](#bans-and-log-managers-protocol-33)). The last manager cannot be
   removed while the room has members, except by the server's RemoveManager; an encrypted room
@@ -2156,7 +2161,8 @@ from a client (#196; the maintainer chose truncation over deleting the room):
   replays; delete the room instead": only the creator's client could set it up again).
   Otherwise it deletes the entries after `toVersion` and everything that belongs to the later
   epochs, whose numbers the next entries will use again for other members: their room key
-  envelopes (so no chain of those epochs can be requested or forwarded again), their sealed
+  envelopes (so no chain of those epochs can be requested or forwarded again), the device lists
+  that only those entries named (protocol 55), their sealed
   messages, tombstones included (with their edits; their files lose their message and the
   sweeper deletes them within the hour), and sealed edits of older messages made on a later
   chain (the message's edit count and time follow). It makes `room_members` the members of the
@@ -2191,7 +2197,9 @@ from a client (#196; the maintainer chose truncation over deleting the room):
 
 The third part of end-to-end encryption, second half ([plan/e2ee-design.md](plan/e2ee-design.md),
 sections 6.3 to 6.6): the messages of encrypted rooms. Full history for new members came with
-protocol 20 ([below](#full-history-in-encrypted-rooms-protocol-20)).
+protocol 20 ([below](#full-history-in-encrypted-rooms-protocol-20)). Since protocol 55 a chain
+belongs to a device, and its key goes to every device of every member
+([below](#rooms-and-voice-with-several-devices-protocol-55)).
 
 - **Chains.** Each member that sends in an epoch (the member log's version) has a sender chain:
   a random 32-byte chain key and a 16-byte chain ID. Message `i` is sealed with the key derived
@@ -2243,7 +2251,9 @@ protocol 20 ([below](#full-history-in-encrypted-rooms-protocol-20)).
 The fourth part of end-to-end encryption ([plan/e2ee-design.md](plan/e2ee-design.md), section
 6.6). In an encrypted room created with **Full history**, a new member reads the messages from
 before they joined; members' clients hand them the older chains. A From join encrypted room
-never does any of this.
+never does any of this. Since [protocol 55](#rooms-and-voice-with-several-devices-protocol-55) a
+forward names the device whose chain it is and has a wrap for each device of the new member, and
+the server keeps the first copy for each of them. What follows is protocol 20.
 
 - **Who decides.** Every client decides from the history setting its *verified* member log
   names (the `Create` entry fixes it), never from the server's room list. The server enforces
@@ -2346,7 +2356,8 @@ rooms keep their voice exactly as before.
 - **Rotation.** A participant makes a new generation when its join is acknowledged, whenever
   its voice engine is reopened (a device change), when its verified log reaches a new epoch (a
   member added or removed: frames wait for the new key, and the old one is never used again),
-  every 30 minutes, and when a member asks (at most once every 10 seconds).
+  every 30 minutes, and when a member asks (at most once every 10 seconds; one that asks earlier
+  is answered then).
 - **Freshness.** A listener accepts a key only from a member of its epoch in the verified log,
   checked against the sender's pin; for the epoch it has verified (a later one waits for the
   log, an earlier one is accepted only within 10 seconds of the log moving on); made no more
@@ -2368,6 +2379,119 @@ rooms keep their voice exactly as before.
   another member's key (there are no per-frame signatures), and the server can replay a
   recording less than an hour old to a listener that has not seen a newer key from that
   speaker. See section 1 of the design note.
+
+## Rooms and voice with several devices (protocol 55)
+
+Package MD4 of #86 ([plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-device.md), sections
+7.1, 8 and 18.2). In an encrypted room every device of every member reads and writes, and an account
+can take a call over from one device to another. No user can add a device yet
+([the gate](#several-devices-per-account-protocol-50)). For accounts with one device, what changes
+is that the server can no longer show two members different logs without anybody noticing. What the
+sections above say about a member's key holds for each of the member's devices.
+
+**The member log, format 2** (`common/room_log_devices.odin`). A new entry names the actor's device
+and the newest device lists that it knew, and the device signs it (domain `"haychat-room-log-v2"`,
+at most 7,537 bytes). `Create`, `Add` and `AddManager` name the target's device list by its full
+hash. Entries of format 1 stay valid up to the first one of format 2, and count as signed by the
+account key.
+
+- **`SetDevices`** (action 8) names an account and one of its lists. Only the server writes it, and
+  without a signature: the account key signed the list. It is valid only if the list has a device or
+  a removal that the log lacks for that account, so the server cannot start new epochs with it at
+  will.
+- **When the server writes one:** when it stores a list, in every encrypted room where the account
+  is a member or manager; before and after every other entry; after a log was truncated; at every
+  start; and after a lost database connection. `room_log_lists` remembers which lists a log has been
+  compared with, and keeps a copy of those that it names.
+- **`ServerRoomLog.lists`** has the lists that the entries of the page name. A page ends with the
+  entry that brings it over 128 KB. A client that lacks one of them cannot check the entry, and
+  fetches the log again after a pause. That is the only failure that is not final.
+- **Who may write:** a device that the log has as active at that version. This holds for entries,
+  messages, edits and room keys, at the server (`room_log_devices`) and for every reader. The server
+  answers "This device is not in the room's member list" otherwise, and the client reads the log and
+  tries again as long as it has grown. For a voice key only the listeners check it. The server
+  compares the session's device, the epoch and `logHash` (below). A log keeps at most 64 devices of
+  an account.
+- An entry that names a list which the server does not have is refused with "The member list entry
+  names an unknown device list". The client uploads the list and sends the change once more.
+
+**A message by a device outside the log is not shown.** The reader looks at the epoch of the message
+or edit. If the device was in the log then and has been removed since, the message has the
+[mark](#messages-from-several-devices-protocol-54) of a removed device.
+
+**Every key envelope names the log.** `logHash` is the SHA-256 of the log's entry at the envelope's
+epoch, and the signature covers it (labels `"haychat-room-key-v2"`, `"haychat-room-key-forward-v2"`
+and `"haychat-voice-key-v2"`). A reader whose log has another entry there, under a valid signature
+by a device in good standing, knows that the server has shown them different logs. The room fails
+for that client, as after a rewritten log. The server compares it too and refuses another hash with
+"Room key is out of date" or "Voice key is out of date". Otherwise one dishonest member could make
+the room fail for everybody else.
+
+**A chain belongs to one device.** `deviceKey` names it, also when somebody else signs the envelope,
+and the signature covers it.
+
+- The server stores a new chain only from its own device, and a known one only under the same name.
+  It takes a message or edit only on a chain that it has, and only from that chain's device
+  ("Invalid encrypted room message").
+- The reader compares the two as well. While no message of the chain has opened, an envelope that
+  names another device is rejected and asked for again, like a wrong key
+  ([protocol 34](#rejecting-a-key-envelope-protocol-34)), and the message waits for its key. After
+  that, nobody else can write on the chain.
+
+**One wrap for each device.** A chain or voice key is sealed for every device that is active in the
+log at the epoch, that the sender does not know as removed, and whose key may be used.
+
+- `ClientFetchRoomKeys` returns what is there for the session's device: one row for each envelope,
+  with the wrap for its current key or for one that it named in `ClientHeldKeys`. Wraps from before
+  protocol 49, which name no key, go to every device of the account.
+- `ClientRequestRoomKey` goes to the chain's device, or if that is not signed in, to the author's
+  other devices. In a Full history room it goes to every member's sessions. The requester's own
+  account is asked too, so `senderId` may be the requester. `ServerRoomKeyRequest.deviceKey` says
+  whom the answer is for. It is given to a device that the log had at the chain's epoch, to the
+  user's own devices, and in a Full history room to any device that is active now; never to one
+  that is known to be removed.
+- A forward in a Full history room goes to all devices of one account in one envelope. The server
+  stores only the wraps for keys that do not have the chain yet, so the first copy wins for each
+  key. **It may also go to another device of the forwarder's own account:** a user's new computer
+  gets other people's older keys from the user's other one.
+- `ClientRejectRoomKeyEnvelope` takes away the wraps of the session's device only, and not for a
+  chain of its own. Wraps without a key's name are taken away only by the account key's device.
+
+**Large envelopes go up in parts** (`common/envelope_parts.odin`). An envelope can have 500 wraps,
+576 KB. With more than 28 the first packet has only the core in `envelope`, and in `leafHashes` the
+hash of every wrap. The wraps follow in `ClientEnvelopeWraps{position, wraps}`, at most 28 in each,
+in any order and with other packets in between. The server checks the signature and the root with
+the first packet and each wrap when it comes. A session has one upload at a time: a new first packet
+ends the one before it. One that stands still for 30 seconds is dropped, and so are wraps without an
+upload, without an answer. A room key is stored and passed on when all of it is there. A forward
+never comes in parts.
+
+**Voice.** An account is in a call with one device, and a voice key still has a wrap for every
+device of every *other* member, so that another one can listen as soon as it takes the call over.
+
+- The router passes on the wraps of a large key as they come; the client sends those for the
+  accounts in the call first. It keeps at most 64 MB of wraps for all rooms together. Above that it
+  drops the wraps of devices that are not signed in, and then those of devices that are not in the
+  call. A listener without a wrap asks for a new key.
+- A participant makes a new key at once when it hears that a member removed a device, also at the
+  same version of the log (`removal`), and does not hear the removed one any more. It also makes one
+  when a device of another participant gets a new key or its first usable one, at most every 10
+  seconds. That is the usual case after a removal, because the account's other devices then have to
+  sign their keys again. A question that comes less than 10 seconds after the last answered one is
+  answered when they are over.
+- The automatic re-join after a lost connection (`rejoin`) replaces a session of the same device
+  key and the same `deviceId`.
+
+**When a removal is not in the log.** Whoever has heard that a member removed a device, before the
+log shows it, starts new keys at once at the same version. If the log then goes on without showing
+it, this client writes nothing and gives out no key in the room. After 30 seconds the room says
+"This server has not recorded that Alice removed a device. Your messages wait until it does." An
+honest server writes the `SetDevices` as soon as it has the list, which the client uploads.
+
+**After a lost database connection** the answer to a request that stored a list may be lost. So the
+server reads the lists again, writes what the logs lack, ends the sessions of removed devices and
+sends `ServerUserDevicesChanged` for every account with a list from the time of the outage or the
+hour before.
 
 ## Video (protocol 36)
 

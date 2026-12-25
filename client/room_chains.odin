@@ -20,9 +20,24 @@ import "core:time/datetime"
 // Rules:
 //
 // - Only the verified member log (room_log.odin) decides who gets keys: a distribution is
-//   sealed to every member of the current epoch as State_roomLogVerified shows them, each to
-//   the encryption key the client pinned (E1, State_e2eePeerKeyInfo), the sender included. A
-//   member whose key cannot be used gets no wrap and can ask for the chain later.
+//   sealed to every device of every member that counts in the log at the current epoch and that
+//   this profile does not know as removed (protocol 55, room_devices.odin), each to the
+//   encryption key the client pinned (E1), the sender's own included. A device whose key cannot
+//   be used gets no wrap and can ask for the chain later.
+// - A chain belongs to one device (protocol 55, D42): every envelope of it names that device under
+//   the signature of whoever sealed it, and the reader compares it with the device that signed the
+//   message. Before a message has opened, a difference only drops the envelope (as a wrong key
+//   does, below); afterwards nobody else can write on the chain. A device writes only in epochs in
+//   which the log had it: a message from any other is not shown (NotInLog).
+// - Every envelope names the hash of the log entry of its epoch (D35). Another one than this
+//   client was shown, by a device in good standing, fails the room; by a removed device it only
+//   costs that envelope.
+// - A removed device that this profile hears of (D34) has the chain, so the next message starts a
+//   new one at once, without a wrap for it, in the same epoch. When the log goes on without
+//   recording the removal, nothing is sent and no key given out until it does
+//   (State_roomLogWaitsForRemoval).
+// - A large distribution is sealed on a thread (key_sealing.odin) and goes up in parts
+//   (envelope_upload.odin). Its result is used only when the room is still as it was.
 // - Sending: a chain is started lazily per room and epoch on the first send, distributed, and
 //   used only once the server stored the distribution (its ServerRoomKeyEnvelope echo); until
 //   then the message waits in RoomChainRoom.queued ("Setting up encryption…", design 7.2). A
@@ -47,23 +62,26 @@ import "core:time/datetime"
 //   an outdated key and names the accounts (State_roomChainsSealRefused). Their bundles are
 //   fetched and the same chain is sealed again: no message was sent on it yet. An account named
 //   SEAL_TRIES_MAX times gets no wrap in the next one and asks for the chain later, so one
-//   member cannot stop a room. This account itself always gets one: the queue waits for its own
-//   copy to come back. While the server still refuses its key (another profile of the account
-//   keeps publishing another key), the chain waits until this profile's bundle may go out
-//   again, at most ROOM_OWN_KEY_WAITS_MAX times, and then the queue goes back to the draft. An
-//   answer to a key request or a forward is tried SEAL_TRIES_MAX times, then dropped: its
-//   requester asks again.
+//   member cannot stop a room. Of this account only the other devices are left out that way. This
+//   one always gets a wrap: the queue waits for its own copy to come back. While the server still
+//   refuses its key (a copy of the profile keeps publishing another key), the chain waits until
+//   this profile's bundle may go out again, at most ROOM_OWN_KEY_WAITS_MAX times, and then the
+//   queue goes back to the draft. An answer to a key request or a forward is tried SEAL_TRIES_MAX
+//   times, then dropped: its requester asks again.
+// - A refused device (ROOM_DEVICE_UNKNOWN_MESSAGE): the server's log does not have this device at
+//   its head. The log is fetched, and the message goes out once more when it has grown.
 // - Receiving: a distribution is opened only when the verified log shows its sender as a member
-//   of its epoch, with the sender's pinned identity key (this profile's own for itself, else the
-//   pin, else the identity the verified log names) and this profile's encryption key; its chain
-//   key goes into the key store (a cache, format 4). A failure is dropped and never retried.
+//   and the chain's device as one of theirs at its epoch, when a device of that account signed it
+//   (State_senderDevices; one that is not known yet waits for the account's lists), and with this
+//   profile's encryption key; its chain key goes into the key store (a cache, format 4). A failure
+//   is dropped and never retried.
 // - Checking a key (protocol 34, #78, design 6.6): a chain someone else sent is kept unchecked
 //   (KeyStoreRoomChain.unchecked, in memory only, never written to the file) until a message
 //   of the chain opens with it, after its signature verified against the sender's pin as
 //   always; then it is kept like any other. A key whose message fails the AEAD, or whose start
 //   is past the message's index, is dropped and its envelope rejected
-//   (ClientRejectRoomKeyEnvelope: the server takes this account off its wraps, so the next copy
-//   is stored), and so is an envelope addressed to this account that does not open or that it
+//   (ClientRejectRoomKeyEnvelope: the server takes this device's key off its wraps, so the next
+//   copy is stored), and so is an envelope addressed to this device that does not open or that it
 //   may not take. (Not one whose wrap names a key of this account that this profile does not
 //   have, protocol 49: another device may have that key. The chain is only asked for.) The
 //   message waits for another copy: after ROOM_CHAIN_RETRY_DELAYS_MS the
@@ -78,22 +96,24 @@ import "core:time/datetime"
 //   then asks the sender (ClientRequestRoomKey). Every other failure is final, shown ("This
 //   message could not be decrypted"), and never retried with other keys. A later message with
 //   the same sender and client message ID, or the same chain index, is a replay.
-// - From join rooms: a key request is answered only by the chain's sender, only for its own
-//   chain, and only when the requester was a member of that epoch in the verified log, so
-//   nobody gets a chain from before they joined. Forwards are never sent, and never accepted.
+// - A key request comes from one device and is answered for that device alone, never for one that
+//   this profile knows as removed (State_roomChainsMayAnswer).
+// - From join rooms: a key request is answered only by the chain's sender, on any of its devices,
+//   and only when the log had the requesting device as a member's at that epoch, so nobody gets a
+//   chain from before they joined. The account's own other devices get every chain as soon as they
+//   count. Forwards are never sent, and never accepted.
 // - Full history rooms (the VERIFIED log's historyVisibility decides, never the server's
 //   flag): the member who signs an Add forwards every chain it holds from before the addition
 //   to the newcomer right after the Add verifies (State_roomChainsForwardHistory), one
 //   envelope per chain; and any member answers a key request (the server relays it to every
 //   member) for any chain it holds, when the requester is a current member of its verified log.
-//   Its own chain goes as a SenderKey re-seal, anyone else's as a RoomKeyForward (one wrap, the
-//   requester's pinned key, which must be the identity the log names). The server keeps the
-//   first copy per chain and recipient. A forward is accepted only in a Full history room,
-//   from a forwarder who was a member at the same time as this account, for a chain whose
-//   sender was a member of its epoch, signed by the forwarder (its pin, else the log's
-//   identity). Messages still verify against their real senders, so a forwarder can give
-//   access but never forge. A chain no online member holds keeps waiting; the requests go out
-//   again when a member of the room comes online.
+//   An own chain goes as a SenderKey re-seal, anyone else's as a RoomKeyForward (one member's
+//   devices, whose account key must be the identity the log names). The server keeps the first
+//   copy per chain and device. A forward is accepted only in a Full history room, from a forwarder
+//   who was a member at the same time as this account, for a chain whose sender was a member of
+//   its epoch, signed by a device of the forwarder. Messages still verify against their real
+//   senders, so a forwarder can give access but never forge. A chain no online member holds keeps
+//   waiting; the requests go out again when a member of the room comes online.
 // - Plaintext is never logged, and wiped from memory when it is freed.
 
 ROOM_WAITING_FOR_KEY_FORMAT :: "Waiting for this message's key from %s"
@@ -152,6 +172,8 @@ RoomMessageFailure :: enum u8 {
 	NoKey,
 	// Protocol 54: by a device that is not one of the sender's, as far as anybody can tell.
 	Device,
+	// Protocol 55: by a device that the member log did not have as active at the message's epoch.
+	NotInLog,
 }
 
 RoomMessageSecurity :: struct {
@@ -193,6 +215,7 @@ RoomMessageEntry_deinit :: proc(entry: ^RoomMessageEntry) {
 
 RoomChainDistribution :: enum u8 {
 	None, // Not sent for the current chain
+	Sealing, // Being sealed on a thread (key_sealing.odin)
 	Sent, // Sent; the server's echo has not arrived
 	Stored, // The server stored it: messages may use the chain
 }
@@ -260,19 +283,22 @@ RoomChainRef :: struct {
 }
 
 // A chain to seal to one requester: an answer to a key request, or (Full history) one chain
-// the inviter forwards to a newcomer. senderUserID is the chain's sender.
+// the inviter forwards to a newcomer. senderUserID is the chain's sender. requesterDevice is the
+// one that asked (protocol 55); zeros are all devices of a newcomer.
 RoomChainAnswer :: struct {
 	epoch:           int,
 	senderUserID:    int,
 	chainID:         common.ChainID,
 	requesterUserID: int,
+	requesterDevice: common.DevicePublicKeyBytes,
 }
 
 // #78: an answer sent this session and when. The same answer goes again only after
 // ROOM_CHAIN_REANSWER_MS, so a requester that rejected a bad copy can get a good one.
 //
 // Protocol 49: sent while the server may still refuse it (it acknowledges none), refused while it
-// waits to be sealed again, and seals counts how often it was sealed for one request.
+// waits to be sealed again, and seals counts how often it was sealed for one request. answer always
+// names one device, also when an envelope was for several.
 RoomChainAnswered :: struct {
 	answer:  RoomChainAnswer,
 	atMS:    i64,
@@ -313,11 +339,14 @@ RoomChainRoom :: struct {
 	sending:          common.SenderChain,
 	hasSending:       bool,
 	sendingEpoch:     int,
+	// Protocol 55: State_roomLogKnownRemovals when it was made. A removed device has the chain.
+	sendingRemovals:  int,
 	distribution:     RoomChainDistribution,
 	// Protocol 49, all about the current chain's distribution: how often it was sealed and to
 	// whom the last time, and the accounts whose keys the server refused.
 	distributionSeals: int,
 	sealedTo:         [dynamic]int,
+	sealedToOwnOthers: bool, // Protocol 55: to other devices of this account too
 	refusals:         [dynamic]RoomChainKeyRefusal,
 	// This account's own key is still refused: when the chain is sealed again (0 when it does
 	// not wait for that), and how often it waited.
@@ -332,11 +361,15 @@ RoomChainRoom :: struct {
 	// How often the queue was given back (State_roomChainsRefuseQueue), so a send can tell
 	// that it happened to its own message.
 	givenBack:        int,
+	// Protocol 55: the version of the member log at which the server last said that this device is
+	// not in it (State_roomChainsDeviceRefused); 0: it did not.
+	deviceRefusedAt:  int,
 	// This session's fetch of the room's envelopes, and the chains it asked senders for.
 	keysFetching:     bool,
 	keysFetched:      bool,
 	requested:        [dynamic]RoomChainRef,
-	// Envelopes that arrived before the verified log reached their epoch (owned).
+	// Envelopes that arrived before the verified log reached their epoch, or before the device that
+	// signed them was known (owned).
 	pendingEnvelopes: [dynamic]common.RoomKeyEnvelope,
 	// Key requests waiting for the requester's key or the verified log, and the ones answered this
 	// session.
@@ -354,23 +387,16 @@ RoomChainRoom_dropSending :: proc(room: ^RoomChainRoom) {
 	common.SenderChain_wipe(&room.sending)
 	room.hasSending = false
 	room.sendingEpoch = 0
+	room.sendingRemovals = 0
 	room.distribution = .None
 	room.distributionSeals = 0
 	clear(&room.sealedTo)
+	room.sealedToOwnOthers = false
 	clear(&room.refusals)
 	room.ownKeyDueMS = 0
 	room.ownKeyWaits = 0
 	delete(room.leftOutNote)
 	room.leftOutNote = ""
-}
-
-RoomChainRoom_leavesOut :: proc(room: RoomChainRoom, userID: int) -> bool {
-	for refusal in room.refusals {
-		if refusal.userID == userID {
-			return refusal.leftOut
-		}
-	}
-	return false
 }
 
 // userID's key was refused once more. The result is valid until the next one is added.
@@ -505,8 +531,8 @@ RoomChainKeyOutcome :: enum u8 {
 	Stored,
 	Duplicate,
 	NotForMe, // No wrap for this account
-	Pending, // Waiting for the verified log to reach its epoch
-	NotMember, // The sender was not a member of the epoch
+	Pending, // Waiting for the verified log to reach its epoch, or for the device that signed it
+	NotMember, // The sender was not a member of the epoch, or the chain's device not in the log
 	Failed, // Did not open (error)
 	Refused, // A key request that is not answered
 	// Protocol 20.
@@ -562,10 +588,13 @@ RoomChainRequest :: struct {
 	afterID:         int, // FetchKeys
 	clientMessageID: common.ClientMessageID, // SealedMessage
 	chainID:         common.ChainID, // KeyEnvelope, RequestKey
+	// KeyEnvelope (protocol 55): the log's entry at epoch, and the chain's device.
+	logHash:         common.RoomLogHash,
+	deviceKey:       common.DevicePublicKeyBytes,
 	bytes:           []u8, // SealedMessage, KeyEnvelope; borrowed for the call
 	// SealedMessage (protocol 27): the outer list, blob IDs and stored sizes; borrowed.
 	attachments:     []common.AttachmentRef,
-	// SealedMessage, SealedEdit (protocol 54): the device whose signature is in bytes.
+	// SealedMessage, SealedEdit, KeyEnvelope: the device whose signature is in bytes.
 	signer:          common.MessageSigner,
 	// SealedEdit (#76 M2): the edited message and its client message ID; clientMessageID is
 	// the edit's own.
@@ -613,15 +642,17 @@ ClientServerTransport_sendRoomChainRequest :: proc(
 			},
 		)
 	case .KeyEnvelope:
-		return ClientServerTransport_sendEncryptedRuntimeMessage(
+		return ClientServerTransport_sendKeyEnvelope(
 			transport,
-			.ClientRoomKeyEnvelope,
 			common.ClientRoomKeyEnvelopePayload {
 				roomId = request.roomID,
 				epoch = request.epoch,
 				chainId = request.chainID,
 				envelope = request.bytes,
 				senderId = request.senderUserID,
+				logHash = request.logHash,
+				deviceKey = request.deviceKey,
+				signer = request.signer,
 			},
 		)
 	case .FetchKeys:
@@ -717,36 +748,14 @@ State_roomChainKeys :: proc(state: ^State, serverID: int) -> (keys: RoomChainKey
 	return
 }
 
-// The identity key a room member's messages and distributions are checked against: this
-// profile's own for itself, else the pin, else the key the verified log names for the user
-// (an account that never published a bundle is held by the log's consistency, room_log.odin).
+// A device as KeyStoreRoomChain.deviceKey has it: zeros for the account key itself, which every
+// chain from before protocol 55 belongs to.
 @(private = "file")
-State_roomChainIdentityFor :: proc(
-	state: ^State,
-	serverID, roomID: int,
-	keys: RoomChainKeys,
-	userID: int,
-) -> (
-	common.IdentityPublicKeyBytes,
-	bool,
-) {
-	if userID == keys.ownUserID {
-		return keys.ownIdentityPublicKey, true
-	}
-	if identity, ok := State_directIdentityFor(
-		state,
-		serverID,
-		DirectOpenKeys{ownUserID = keys.ownUserID},
-		userID,
-	).?; ok {
-		return identity, true
-	}
-	if verified := State_roomLogVerified(state, serverID, roomID); verified != nil {
-		if identity, ok := verified.identities[userID]; ok {
-			return identity, true
-		}
-	}
-	return {}, false
+roomChainDevice :: proc(
+	deviceKey: common.DevicePublicKeyBytes,
+	accountKey: common.IdentityPublicKeyBytes,
+) -> common.DevicePublicKeyBytes {
+	return common.IdentityPublicKeyBytes(deviceKey) == accountKey ? {} : deviceKey
 }
 
 @(private = "file")
@@ -849,6 +858,29 @@ State_roomChainsCompareWithCache :: proc(state: ^State, serverID, roomID: int, i
 	}
 }
 
+// What a sealed message or edit is whose device, or a device list that it names, is not known here
+// (protocol 55): whether to wait for that. The verified log, which has reached its epoch, is the
+// better witness. A device that it did not have then never counts, whatever lists still come. One
+// that it had is one of the sender's, so it is waited for even if the server says nothing of it:
+// the message sync must not count it as finished (message_sync.odin).
+@(private = "file")
+State_roomLogSignerMayArrive :: proc(
+	state: ^State,
+	serverID: int,
+	log: ^RoomLogRoom,
+	senderUserID: int,
+	signer: common.MessageSigner,
+	epoch: int,
+) -> bool {
+	tag, _, isDevice, _ := common.MessageSigner_read(signer)
+	if !isDevice ||
+	   !common.RoomLogDeviceState_tagMayWriteAt(&log.state, senderUserID, tag, epoch) {
+		return false
+	}
+	_ = State_messageSignerWaits(state, serverID, senderUserID, signer)
+	return true
+}
+
 @(private = "file")
 State_roomOpenEntryContent :: proc(
 	state: ^State,
@@ -926,12 +958,8 @@ State_roomOpenEntryContent :: proc(
 		return
 	}
 	signedBy := messageSignedBy(account, entry.signer)
-	if signedBy.verdict != .Check {
-		entry.security = State_roomSignerSecurity(state, serverID, entry^, signedBy)
-		entry.security.header = header
-		if entry.security.protection == .Hidden {
-			roomEntryHide(entry, entry.security)
-		}
+	if signedBy.verdict == .Refused {
+		roomEntryHide(entry, {protection = .Hidden, failure = .Device, header = header})
 		return
 	}
 	// The signature needs no chain key: a message its sender did not sign is not shown, and
@@ -942,23 +970,54 @@ State_roomOpenEntryContent :: proc(
 		senderUserID            = entry.senderId,
 		clientMessageID         = entry.clientMessageId,
 	}
-	if verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key);
-	   verifyErr != .None {
-		roomEntryHide(
-			entry,
-			{protection = .Hidden, failure = .Sealed, sealedError = verifyErr, header = header},
-		)
-		return
+	if signedBy.verdict == .Check {
+		verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key)
+		if verifyErr != .None {
+			roomEntryHide(
+				entry,
+				{
+					protection = .Hidden,
+					failure = .Sealed,
+					sealedError = verifyErr,
+					header = header,
+				},
+			)
+			return
+		}
 	}
 	if signedBy.device.state == .Waiting {
-		entry.security = State_roomSignerSecurity(state, serverID, entry^, signedBy)
-		entry.security.header = header
-		if entry.security.protection == .Hidden {
-			roomEntryHide(entry, entry.security)
+		if State_roomLogSignerMayArrive(
+			state,
+			serverID,
+			log,
+			entry.senderId,
+			entry.signer,
+			header.epoch,
+		) {
+			entry.security = {
+				protection = .Pending,
+				wait       = .Device,
+				header     = header,
+				device     = signedBy.device,
+			}
+		} else {
+			roomEntryHide(
+				entry,
+				{protection = .Hidden, failure = .NotInLog, header = header},
+			)
 		}
 		return
 	}
-	messageDeviceSettle(&signedBy.device, entry.timestamp, entry.isLive, isKept = true)
+	if !common.RoomLogDeviceState_mayWriteAt(
+		&log.state,
+		entry.senderId,
+		signedBy.deviceKey,
+		header.epoch,
+	) {
+		roomEntryHide(entry, {protection = .Hidden, failure = .NotInLog, header = header})
+		return
+	}
+	messageDeviceSettle(&signedBy.device, entry.timestamp, entry.isLive)
 	if !chainOK {
 		entry.security = {protection = .Pending, wait = .Key, header = header}
 		return
@@ -970,6 +1029,31 @@ State_roomOpenEntryContent :: proc(
 		unchecked   = chain.unchecked,
 		envelopeID  = chain.envelopeID,
 		forwarderID = chain.forwarderID,
+	}
+	// Protocol 55 (D42): the same goes for a key that names another device than the message's. Once
+	// a message has settled whose chain it is, nobody else can write on it.
+	if chain.deviceKey != roomChainDevice(signedBy.deviceKey, account.accountKey) {
+		if unchecked.unchecked {
+			State_roomChainsDropUnchecked(
+				state,
+				serverID,
+				roomID,
+				unchecked,
+				"it names another device than a message",
+			)
+			entry.security = {protection = .Pending, wait = .Key, header = header}
+			return
+		}
+		roomEntryHide(
+			entry,
+			{
+				protection = .Hidden,
+				failure = .Sealed,
+				sealedError = .BadSignature,
+				header = header,
+			},
+		)
+		return
 	}
 	messageKey, indexOK := common.deriveSenderChainMessageKey(
 		chain.chainKey,
@@ -1113,10 +1197,8 @@ State_roomSealedEditOpen :: proc(
 		return {status = .Failed, failure = .NoKey, header = header}
 	}
 	signedBy := messageSignedBy(account, edit.signer)
-	if signedBy.verdict != .Check {
-		verdict := messageEditSignerVerdict(signedBy)
-		verdict.header = header
-		return verdict
+	if signedBy.verdict == .Refused {
+		return {status = .Failed, failure = .Device, header = header}
 	}
 	roomContext := common.RoomMessageContext {
 		serverIdentityPublicKey = keys.serverIdentityPublicKey,
@@ -1124,14 +1206,37 @@ State_roomSealedEditOpen :: proc(
 		senderUserID            = check.senderUserID,
 		clientMessageID         = edit.clientMessageId,
 	}
-	if verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key);
-	   verifyErr != .None {
-		return {status = .Failed, failure = .Signature, sealedError = verifyErr, header = header}
+	if signedBy.verdict == .Check {
+		verifyErr := common.verifyRoomMessageSignature(decoded, roomContext, signedBy.key)
+		if verifyErr != .None {
+			return {
+				status = .Failed,
+				failure = .Signature,
+				sealedError = verifyErr,
+				header = header,
+			}
+		}
 	}
 	if signedBy.device.state == .Waiting {
-		verdict := messageEditSignerVerdict(signedBy)
-		verdict.header = header
-		return verdict
+		if State_roomLogSignerMayArrive(
+			state,
+			serverID,
+			log,
+			check.senderUserID,
+			edit.signer,
+			header.epoch,
+		) {
+			return {status = .Pending, device = signedBy.device, header = header}
+		}
+		return {status = .Failed, failure = .NotInLog, header = header}
+	}
+	if !common.RoomLogDeviceState_mayWriteAt(
+		&log.state,
+		check.senderUserID,
+		signedBy.deviceKey,
+		header.epoch,
+	) {
+		return {status = .Failed, failure = .NotInLog, header = header}
 	}
 	store := State_roomChainStore(state, serverID)
 	if store == nil {
@@ -1147,12 +1252,30 @@ State_roomSealedEditOpen :: proc(
 	if !chainOK {
 		return {status = .Pending, header = header}
 	}
-	// #78: an edit checks an unchecked key like a message does.
+	// #78: an edit checks an unchecked key like a message does, and whose chain it is.
 	unchecked := RoomChainUncheckedKey {
 		ref         = {header.epoch, check.senderUserID, header.chainID},
 		unchecked   = chain.unchecked,
 		envelopeID  = chain.envelopeID,
 		forwarderID = chain.forwarderID,
+	}
+	if chain.deviceKey != roomChainDevice(signedBy.deviceKey, account.accountKey) {
+		if unchecked.unchecked {
+			State_roomChainsDropUnchecked(
+				state,
+				serverID,
+				roomID,
+				unchecked,
+				"it names another device than an edit",
+			)
+			return {status = .Pending, header = header}
+		}
+		return {
+			status = .Failed,
+			failure = .Signature,
+			sealedError = .BadSignature,
+			header = header,
+		}
 	}
 	messageKey, indexOK := common.deriveSenderChainMessageKey(
 		chain.chainKey,
@@ -1537,10 +1660,12 @@ State_roomChainsFetchKeys :: proc(state: ^State, serverID, roomID, afterID: int)
 	room.keysFetching = len(errorMessage) == 0
 }
 
-// Asks ref's sender to re-seal its chain, once per session.
+// Asks ref's sender to re-seal its chain, once per session. This account's own only when it has
+// another device that may have it.
 @(private = "file")
 State_roomChainsRequestKey :: proc(state: ^State, serverID, roomID: int, ref: RoomChainRef) {
-	if ref.senderUserID == State_selfUserID(state, serverID) {
+	if ref.senderUserID == State_selfUserID(state, serverID) &&
+	   !State_ownHasOtherDevices(state, serverID) {
 		return
 	}
 	room := State_roomChainRoom(state, serverID, roomID)
@@ -1823,6 +1948,9 @@ State_roomKeyRetryText :: proc(state: ^State, serverID, roomID: int) -> string {
 	if room == nil || len(room.queued) == 0 {
 		return ""
 	}
+	if note := State_roomLogRemovalNote(state, serverID, roomID); len(note) > 0 {
+		return note
+	}
 	failures := room.setupRetry.failures
 	if log := State_findRoomLog(state, serverID, roomID); log != nil {
 		failures = max(failures, log.fetchRetry.failures)
@@ -1840,10 +1968,10 @@ State_roomKeyRetryText :: proc(state: ^State, serverID, roomID: int) -> string {
 // ── Receiving distributions ──────────────────────────────────────
 
 // Handles one envelope: opens and keeps its chain, or says why not. Takes ownership of
-// envelope when it waits for the log (Pending). Protocol 34 (#78): a chain someone else sent
-// is kept unchecked until a message of it opens (Unchecked); an envelope for this account
-// that does not open, or that it may not take, is rejected; a rejected one is never opened
-// again.
+// envelope when it waits for the log or for the device that signed it (Pending). Protocol 34 (#78):
+// a chain someone else sent is kept unchecked until a message of it opens (Unchecked); an envelope
+// for this account that does not open, or that it may not take, is rejected; a rejected one is
+// never opened again.
 @(private = "file")
 State_roomChainsTakeEnvelope :: proc(
 	state: ^State,
@@ -1863,9 +1991,7 @@ State_roomChainsTakeEnvelope :: proc(
 	   log == nil ||
 	   log.status != .Verified ||
 	   envelope.epoch > log.state.version {
-		room := State_roomChainRoom(state, serverID, roomID)
-		append(&room.pendingEnvelopes, envelope^)
-		envelope^ = {}
+		State_roomChainsHoldEnvelope(state, serverID, envelope)
 		State_requestRoomLog(state, serverID, roomID)
 		return .Pending, .None
 	}
@@ -1887,6 +2013,22 @@ State_roomChainsTakeEnvelope :: proc(
 	   room != nil && envelope.id > 0 && slice.contains(room.rejectedEnvelopes[:], envelope.id) {
 		return .Duplicate, .None
 	}
+	reject :: proc(
+		state: ^State,
+		serverID: int,
+		envelope: ^common.RoomKeyEnvelope,
+		why: string,
+	) {
+		State_roomChainsReject(
+			state,
+			serverID,
+			envelope.roomId,
+			{envelope.epoch, envelope.senderId, envelope.chainId},
+			envelope.id,
+			envelope.forwarderId,
+			why,
+		)
+	}
 	forward := envelope.forwarderId != 0
 	if forward &&
 	   (log.state.historyVisibility != .Full ||
@@ -1899,35 +2041,52 @@ State_roomChainsTakeEnvelope :: proc(
 			   )) {
 		// From join rooms never take forwards; in Full history rooms only from someone who was
 		// a member while this account was. Its copy would block one this account may take.
-		State_roomChainsReject(
-			state,
-			serverID,
-			roomID,
-			ref,
-			envelope.id,
-			envelope.forwarderId,
-			"a forward this account may not take",
-		)
+		reject(state, serverID, envelope, "a forward this account may not take")
 		return .NotAllowed, .None
 	}
 	if !roomLogMembershipsInclude(log.memberships[:], envelope.senderId, envelope.epoch) {
 		return .NotMember, .None
 	}
-	// Signed by the chain's sender, or (a forward) by the forwarder.
+	// Protocol 55: whose chain it is. An envelope from before names nothing and belongs to the
+	// account key, and there is none for an epoch whose log knows devices.
+	isUnnamed := envelope.logHash == {}
+	if isUnnamed && log.deviceVersion != 0 && envelope.epoch >= log.deviceVersion {
+		reject(state, serverID, envelope, "it does not name the member list's entry")
+		return .Failed, .None
+	}
+	// Signed by a device of the chain's sender, or (a forward) of the forwarder.
 	signerID := forward ? envelope.forwarderId : envelope.senderId
-	signerIdentity, identityOK := State_roomChainIdentityFor(
-		state,
-		serverID,
-		roomID,
-		keys,
-		signerID,
-	)
-	if !identityOK {
+	sender, senderOK := State_senderDevices(state, serverID, roomID, envelope.senderId).?
+	signer, signerOK := State_senderDevices(state, serverID, roomID, signerID).?
+	if !senderOK || !signerOK {
 		return .NotMember, .None
+	}
+	chainDevice := isUnnamed ? common.DevicePublicKeyBytes(sender.accountKey) : envelope.deviceKey
+	if !common.RoomLogDeviceState_mayWriteAt(
+		&log.state,
+		envelope.senderId,
+		chainDevice,
+		envelope.epoch,
+	) {
+		return .NotMember, .None
+	}
+	signedBy := messageSignedBy(signer, envelope.signer)
+	switch signedBy.verdict {
+	case .Refused:
+		reject(state, serverID, envelope, "its signer may not sign")
+		return .Failed, .BadSignature
+	case .Unknown:
+		if State_messageSignerWaits(state, serverID, signerID, envelope.signer) {
+			State_roomChainsHoldEnvelope(state, serverID, envelope)
+			return .Pending, .None
+		}
+		return .Failed, .BadSignature
+	case .Check:
 	}
 	if !keys.hasOwnKeyPair {
 		return .Failed, .NoWrapForRecipient
 	}
+	binding := common.RoomKeyBinding{envelope.logHash, chainDevice}
 	distribution: common.SenderKeyDistribution
 	err: common.E2EEError
 	if forward {
@@ -1941,8 +2100,9 @@ State_roomChainsTakeEnvelope :: proc(
 				chainID = envelope.chainId,
 				forwarderUserID = envelope.forwarderId,
 				recipientUserID = keys.ownUserID,
+				binding = binding,
 			},
-			signerIdentity,
+			signedBy.key,
 			keys.ownKeyPair,
 			common.RoomKeyEnvelope_ownWrap(envelope^),
 			keys.ownKEMKey,
@@ -1956,8 +2116,9 @@ State_roomChainsTakeEnvelope :: proc(
 				epoch = envelope.epoch,
 				senderUserID = envelope.senderId,
 				chainID = envelope.chainId,
+				binding = binding,
 			},
-			signerIdentity,
+			signedBy.key,
 			keys.ownUserID,
 			keys.ownKeyPair,
 			common.RoomKeyEnvelope_ownWrap(envelope^),
@@ -1965,6 +2126,21 @@ State_roomChainsTakeEnvelope :: proc(
 		)
 	}
 	defer crypto.zero_explicit(&distribution, size_of(distribution))
+	#partial switch err {
+	case .None, .NoWrapForRecipient, .UnknownWrapKey:
+		// The signature was good, whether there is a wrap or not.
+		isSettled := false
+		outcome, isSettled = State_roomChainsCheckLogHash(
+			state,
+			serverID,
+			envelope,
+			signerID,
+			signedBy.device.state,
+		)
+		if isSettled {
+			return outcome, .None
+		}
+	}
 	if err == .NoWrapForRecipient {
 		return .NotForMe, .None
 	}
@@ -1974,25 +2150,23 @@ State_roomChainsTakeEnvelope :: proc(
 	if err != .None {
 		// Addressed to this account and it does not open (a wrap for an older encryption key,
 		// a bad seal): its copy would block a good one.
-		State_roomChainsReject(
-			state,
-			serverID,
-			roomID,
-			ref,
-			envelope.id,
-			envelope.forwarderId,
-			"it does not open",
-		)
+		reject(state, serverID, envelope, "it does not open")
 		return .Failed, err
 	}
-	// This account's own chain needs no check (it signed the envelope); anyone else's, and a
+	// This device's own chain needs no check when it signed the envelope itself; any other, and a
 	// forward of any, waits for a message (#78).
-	unchecked := forward || envelope.senderId != keys.ownUserID
+	ownDevice, _ := Config_deviceKey(state.config)
+	unchecked :=
+		forward ||
+		envelope.senderId != keys.ownUserID ||
+		chainDevice != ownDevice ||
+		signedBy.deviceKey != ownDevice
 	chain := KeyStoreRoomChain {
 		roomID       = roomID,
 		epoch        = envelope.epoch,
 		senderUserID = envelope.senderId,
 		chainID      = envelope.chainId,
+		deviceKey    = roomChainDevice(chainDevice, sender.accountKey),
 		startIndex   = distribution.startIndex,
 		chainKey     = distribution.chainKey,
 		unchecked    = unchecked,
@@ -2008,6 +2182,65 @@ State_roomChainsTakeEnvelope :: proc(
 		return .Unchecked, .None
 	}
 	return .Stored, .None
+}
+
+// Keeps envelope (cleared) until the log or the devices of accounts have moved on.
+@(private = "file")
+State_roomChainsHoldEnvelope :: proc(
+	state: ^State,
+	serverID: int,
+	envelope: ^common.RoomKeyEnvelope,
+) {
+	room := State_roomChainRoom(state, serverID, envelope.roomId)
+	append(&room.pendingEnvelopes, envelope^)
+	envelope^ = {}
+}
+
+// Compares the entry of the member log that envelope names, under a good signature by a device of
+// signerID, with the one that this client was shown (D35). isSettled: there is nothing to take, and
+// outcome says why.
+//
+// Another one by a device that counts means different logs, and the room fails. A removed device
+// can sign what it likes, so its envelope is only refused. Which of the two it is may not be known
+// yet.
+@(private = "file")
+State_roomChainsCheckLogHash :: proc(
+	state: ^State,
+	serverID: int,
+	envelope: ^common.RoomKeyEnvelope,
+	signerID: int,
+	device: MessageDeviceState,
+) -> (
+	outcome: RoomChainKeyOutcome,
+	isSettled: bool,
+) {
+	if device == .Waiting {
+		// A list that the signer names is missing: nothing is sealed to the account until it is
+		// here.
+		_ = State_messageSignerWaits(state, serverID, signerID, envelope.signer)
+	}
+	logHash, ok := State_roomLogHashAt(state, serverID, envelope.roomId, envelope.epoch)
+	if envelope.logHash == {} || (ok && logHash == envelope.logHash) {
+		return .Stored, false
+	}
+	switch device {
+	case .Waiting:
+		State_roomChainsHoldEnvelope(state, serverID, envelope)
+		return .Pending, true
+	case .Removed, .AccountKeyRemoved:
+		State_roomChainsReject(
+			state,
+			serverID,
+			envelope.roomId,
+			{envelope.epoch, envelope.senderId, envelope.chainId},
+			envelope.id,
+			envelope.forwarderId,
+			"a removed device names another member list",
+		)
+	case .Current:
+		State_roomLogDiffers(state, serverID, envelope.roomId, envelope.epoch)
+	}
+	return .Failed, true
 }
 
 // ServerRoomKeyEnvelope (live) or one page of ServerRoomKeys: takes the envelopes and clears
@@ -2075,6 +2308,7 @@ State_roomChainsTakeEnvelopes :: proc(
 			   room.sendingEpoch == envelope.epoch &&
 			   room.sending.chainID == envelope.chainId {
 				room.distribution = .Stored
+				room.deviceRefusedAt = 0
 			}
 		}
 		outcome, openErr := State_roomChainsTakeEnvelope(state, serverID, keys, &envelope)
@@ -2109,33 +2343,42 @@ State_roomChainsTakeEnvelopes :: proc(
 State_roomChainsLogChanged :: proc(state: ^State, serverID, roomID: int) {
 	// Encrypted voice (protocol 21) follows the same verified log.
 	defer State_voiceE2EELogChanged(state, serverID, roomID)
-	room := State_findRoomChains(state, serverID, roomID)
-	if room != nil && len(room.pendingEnvelopes) > 0 {
-		waiting := room.pendingEnvelopes
-		room.pendingEnvelopes = nil
-		State_roomChainsTakeEnvelopes(state, serverID, waiting[:])
-		for &envelope in waiting {
-			common.RoomKeyEnvelope_deinit(&envelope)
-		}
-		delete(waiting)
-	}
+	State_roomChainsRetryEnvelopes(state, serverID, roomID)
 	State_roomChainsReopenPending(state, serverID, roomID)
 	State_roomChainsAnswerPending(state, serverID, roomID)
 	State_roomChainsPump(state, serverID, roomID)
 }
 
+// Looks at the envelopes again that waited for the log or for the device that signed them.
+@(private = "file")
+State_roomChainsRetryEnvelopes :: proc(state: ^State, serverID, roomID: int) {
+	room := State_findRoomChains(state, serverID, roomID)
+	if room == nil || len(room.pendingEnvelopes) == 0 {
+		return
+	}
+	waiting := room.pendingEnvelopes
+	room.pendingEnvelopes = nil
+	State_roomChainsTakeEnvelopes(state, serverID, waiting[:])
+	for &envelope in waiting {
+		common.RoomKeyEnvelope_deinit(&envelope)
+	}
+	delete(waiting)
+}
+
 // ── Answering key requests ───────────────────────────────────────
 
 // ServerRoomKeyRequest: requesterUserID met a message of senderUserID's chain chainID in epoch
-// without its key. From join rooms: re-sealed (to the requester only) when that chain is this
-// account's and the verified log shows the requester as a member of that epoch. Full history
-// rooms (protocol 20): any chain this profile holds, to a current member (State_roomChainsAnswer).
+// without its key, on the device requesterDevice. It is sealed for that device alone. From join
+// rooms: when that chain is this account's and the verified log shows the requester as a member of
+// that epoch. Full history rooms (protocol 20): any chain this profile holds, to a current member
+// (State_roomChainsAnswer).
 State_receiveRoomKeyRequest :: proc(
 	state: ^State,
 	serverID, roomID, epoch, senderUserID, requesterUserID: int,
+	requesterDevice: common.DevicePublicKeyBytes,
 	chainID: common.ChainID,
 ) {
-	if State_selectedTransportIndexForServerID(state^, serverID) < 0 {
+	if State_selectedTransportIndexForServerID(state^, serverID) < 0 || requesterDevice == {} {
 		return
 	}
 	State_roomChainsAnswer(
@@ -2147,6 +2390,7 @@ State_receiveRoomKeyRequest :: proc(
 			senderUserID = senderUserID,
 			chainID = chainID,
 			requesterUserID = requesterUserID,
+			requesterDevice = requesterDevice,
 		},
 	)
 }
@@ -2241,6 +2485,89 @@ State_roomChainsPeerOnline :: proc(state: ^State, serverID, userID: int) {
 	}
 }
 
+@(private = "file")
+RoomChainMayHave :: enum u8 {
+	No,
+	Yes,
+	// Not as far as this client has the log, which is not as far as the server has it.
+	LogBehind,
+}
+
+// Whether the requester may have answer's chain, by the verified log and what this profile knows of
+// devices. See the top of this file.
+@(private = "file")
+State_roomChainsMayAnswer :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	answer: RoomChainAnswer,
+) -> RoomChainMayHave {
+	log := State_findRoomLog(state, serverID, roomID)
+	selfUserID := State_selfUserID(state, serverID)
+	userID, deviceKey := answer.requesterUserID, answer.requesterDevice
+	ownDevice, hasDevice := Config_deviceKey(state.config)
+	if !hasDevice ||
+	   answer.senderUserID <= 0 ||
+	   (userID == selfUserID && (deviceKey == {} || deviceKey == ownDevice)) {
+		return .No
+	}
+	if log == nil || log.status == .Unknown || log.status == .Loading {
+		return .LogBehind
+	}
+	if log.status != .Verified {
+		return .No
+	}
+	otherwise := RoomChainMayHave.No
+	if log.state.version < log.serverHead {
+		otherwise = .LogBehind
+	}
+	countsNow :=
+		deviceKey == {} || State_roomDeviceCounts(state, serverID, roomID, userID, deviceKey)
+	switch {
+	case log.state.historyVisibility == .Full:
+		// Any chain whose sender was a member of its epoch, to any current member.
+		if countsNow &&
+		   common.RoomLogState_isMember(log.state, userID) &&
+		   roomLogMembershipsInclude(log.memberships[:], answer.senderUserID, answer.epoch) {
+			return .Yes
+		}
+		return otherwise
+	case answer.senderUserID != selfUserID:
+		// From join: only this account's own chains,
+		return .No
+	case userID == selfUserID:
+		// to its other devices,
+		return countsNow ? .Yes : otherwise
+	case State_deviceIsRemoved(state, serverID, userID, deviceKey):
+		return .No
+	case answer.epoch > log.state.version:
+		return otherwise
+	}
+	// and to a member of that epoch, on a device that the log had then.
+	if roomLogMembershipsInclude(log.memberships[:], userID, answer.epoch) &&
+	   common.RoomLogDeviceState_mayWriteAt(&log.state, userID, deviceKey, answer.epoch) {
+		return .Yes
+	}
+	return .No
+}
+
+// Whether something can be sealed for userID, another member or this account's other devices, or
+// has to wait for their keys.
+@(private = "file")
+State_roomRequesterKeys :: proc(
+	state: ^State,
+	serverID, userID: int,
+) -> (
+	canSeal: bool,
+	waits: bool,
+) {
+	if userID == State_selfUserID(state, serverID) {
+		ready := State_ownDevicesReady(state, serverID)
+		return ready, !ready
+	}
+	info := State_e2eePeerKeyInfo(state, serverID, userID)
+	return info.canEncrypt, info.blockReason == .Pending
+}
+
 // Seals answer's chain to its requester, or records why not. See the top of this file for
 // who may get what.
 @(private = "file")
@@ -2266,38 +2593,23 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 		}
 	}
 	store := State_roomChainStore(state, serverID)
-	log := State_findRoomLog(state, serverID, roomID)
-	if store == nil || answer.requesterUserID == selfUserID || answer.senderUserID <= 0 {
-		State_roomChainNote(state, note)
-		return
+	mayHave := RoomChainMayHave.No
+	if store != nil {
+		mayHave = State_roomChainsMayAnswer(state, serverID, roomID, answer)
 	}
-	if log == nil || log.status == .Unknown || log.status == .Loading {
-		// A member that waits for a key asks as soon as this account comes online, and nobody asks
-		// a second time: this session may not have the log yet (State_roomChainsLogChanged).
+	switch mayHave {
+	case .Yes:
+	case .LogBehind:
+		// A member that waits for a key asks as soon as this account comes online, and a new device
+		// as soon as the log has it, and nobody asks a second time. This session may not have the
+		// log yet, or not that entry (State_roomChainsLogChanged).
 		RoomChainRoom_addPendingAnswer(room, answer)
 		return
-	}
-	if log.status != .Verified {
+	case .No:
 		State_roomChainNote(state, note)
 		return
 	}
 	own := answer.senderUserID == selfUserID
-	allowed := false
-	if log.state.historyVisibility == .Full {
-		// Any chain whose sender was a member of its epoch, to any current member.
-		allowed =
-			common.RoomLogState_isMember(log.state, answer.requesterUserID) &&
-			roomLogMembershipsInclude(log.memberships[:], answer.senderUserID, answer.epoch)
-	} else {
-		// From join: only this account's own chain, to a member of that epoch.
-		allowed =
-			own &&
-			roomLogMembershipsInclude(log.memberships[:], answer.requesterUserID, answer.epoch)
-	}
-	if !allowed {
-		State_roomChainNote(state, note)
-		return
-	}
 	held, found := KeyStore_roomChain(
 		store,
 		roomID,
@@ -2310,6 +2622,7 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 		State_roomChainNote(state, note)
 		return
 	}
+	chainDevice := held.deviceKey
 	startIndex := held.startIndex
 	chainKey := held.chainKey
 	defer crypto.zero_explicit(&chainKey, size_of(chainKey))
@@ -2318,46 +2631,56 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 		// validly signed envelope, for the live proof's forged forward (#78).
 		crypto.rand_bytes(chainKey[:])
 	}
-	info := State_e2eePeerKeyInfo(state, serverID, answer.requesterUserID)
-	if !info.canEncrypt {
-		if info.blockReason == .Pending {
-			ids := [1]int{answer.requesterUserID}
-			State_e2eeRequestUserKeys(state, serverID, ids[:])
-			room = State_roomChainRoom(state, serverID, roomID)
-			RoomChainRoom_addPendingAnswer(room, answer)
-			return
-		}
-		State_roomChainNote(state, note)
+	// Nothing is given out while a removed device could still sign something in the room (D34).
+	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+		RoomChainRoom_addPendingAnswer(State_roomChainRoom(state, serverID, roomID), answer)
+		return
+	}
+	canSeal, waits := State_roomRequesterKeys(state, serverID, answer.requesterUserID)
+	if waits {
+		ids := [1]int{answer.requesterUserID}
+		State_e2eeRequestUserKeys(state, serverID, ids[:])
+		RoomChainRoom_addPendingAnswer(State_roomChainRoom(state, serverID, roomID), answer)
 		return
 	}
 	// The pin must be the identity the verified log names for the requester.
-	log = State_findRoomLog(state, serverID, roomID)
-	if logIdentity, named := log.state.identities[answer.requesterUserID];
-	   !named || logIdentity != info.identityPublicKey {
+	verified := State_roomLogVerified(state, serverID, roomID)
+	logHash, hasHash := State_roomLogHashAt(state, serverID, roomID, answer.epoch)
+	requester, hasRequester := State_accountDevices(state, serverID, answer.requesterUserID).?
+	if !canSeal ||
+	   !hasHash ||
+	   !hasRequester ||
+	   verified.identities[answer.requesterUserID] != requester.accountKey {
 		State_roomChainNote(state, note)
 		return
 	}
-	identityPrivateKey, privateOK := common.identityPrivateKeyFromHex(state.config.private_key)
-	defer crypto.zero_explicit(&identityPrivateKey, size_of(identityPrivateKey))
+	if chainDevice == {} {
+		chainDevice = common.DevicePublicKeyBytes(verified.identities[answer.senderUserID])
+	}
+	recipients := State_roomKeyRecipientsFor(
+		state,
+		serverID,
+		roomID,
+		answer.requesterUserID,
+		answer.requesterDevice,
+	)
+	signingKey, signingError := State_messageSigningKey(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
 	e2ee, storeOK := State_e2eeEnsureStore(state, serverID)
-	if !privateOK || !storeOK {
+	if len(recipients) == 0 || len(signingError) > 0 || !storeOK {
 		State_roomChainNote(state, note)
 		return
 	}
-	// canEncrypt says the requester's ML-KEM key is in memory (protocol 40).
-	requesterKEMKey := State_e2eePeerKEMKeyLoaded(state, serverID, answer.requesterUserID)
-	if requesterKEMKey == nil {
-		State_roomChainNote(state, note)
-		return
+	wrapFor := make([]common.EnvelopeRecipient, len(recipients), context.temp_allocator)
+	for recipient, index in recipients {
+		wrapFor[index] = recipient.wrapFor
 	}
-	buffer := e2eeEnvelopeBufferMake(1, common.SENDER_KEY_DISTRIBUTION_SIZE)
+	binding := common.RoomKeyBinding{logHash, chainDevice}
+	buffer := e2eeEnvelopeBufferMake(len(recipients), common.SENDER_KEY_DISTRIBUTION_SIZE)
 	defer e2eeEnvelopeBufferFree(buffer)
 	n: int
 	err: common.E2EEError
 	if own {
-		recipients := [1]common.EnvelopeRecipient {
-			{answer.requesterUserID, info.encryptionPublicKey, requesterKEMKey},
-		}
 		n, err = common.sealSenderKeyDistribution(
 			common.RoomKeyAADFields {
 				serverIdentityPublicKey = e2ee.store.serverPublicKey,
@@ -2365,11 +2688,12 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 				epoch = answer.epoch,
 				senderUserID = selfUserID,
 				chainID = answer.chainID,
+				binding = binding,
 			},
 			startIndex,
 			chainKey,
-			recipients[:],
-			identityPrivateKey,
+			wrapFor,
+			signingKey,
 			buffer[:],
 		)
 	} else {
@@ -2382,12 +2706,12 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 				chainID = answer.chainID,
 				forwarderUserID = selfUserID,
 				recipientUserID = answer.requesterUserID,
+				binding = binding,
 			},
 			startIndex,
 			chainKey,
-			info.encryptionPublicKey,
-			requesterKEMKey,
-			identityPrivateKey,
+			wrapFor,
+			signingKey,
 			buffer[:],
 		)
 		note.forwarderID = selfUserID
@@ -2406,6 +2730,9 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 			epoch = answer.epoch,
 			senderUserID = own ? 0 : answer.senderUserID,
 			chainID = answer.chainID,
+			logHash = logHash,
+			deviceKey = chainDevice,
+			signer = common.MessageSigningKey_signer(signingKey),
 			bytes = buffer[:n],
 		},
 	)
@@ -2414,24 +2741,31 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 		return
 	}
 	room = State_roomChainRoom(state, serverID, roomID)
-	answeredAgain := false
+	for recipient in recipients {
+		// Each device by itself, because each asks by itself.
+		done := answer
+		done.requesterDevice = recipient.deviceKey
+		RoomChainRoom_noteAnswered(room, done, nowMS)
+	}
+	note.outcome = .Stored
+	State_roomChainNote(state, note)
+}
+
+@(private = "file")
+RoomChainRoom_noteAnswered :: proc(room: ^RoomChainRoom, answer: RoomChainAnswer, nowMS: i64) {
 	for &done in room.answered {
 		if done.answer == answer {
 			done.atMS = nowMS
 			done.seals = done.refused ? done.seals + 1 : 1
 			done.refused = false
 			done.sent = true
-			answeredAgain = true
+			return
 		}
 	}
-	if !answeredAgain {
-		append(
-			&room.answered,
-			RoomChainAnswered{answer = answer, atMS = nowMS, sent = true, seals = 1},
-		)
-	}
-	note.outcome = .Stored
-	State_roomChainNote(state, note)
+	append(
+		&room.answered,
+		RoomChainAnswered{answer = answer, atMS = nowMS, sent = true, seals = 1},
+	)
 }
 
 // Requests that waited for a requester's key or the log (after keys arrived, the log changed, or a
@@ -2440,7 +2774,9 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 @(private = "file")
 State_roomChainsAnswerPending :: proc(state: ^State, serverID, roomID: int) {
 	room := State_findRoomChains(state, serverID, roomID)
-	if room == nil || len(room.pendingAnswers) == 0 {
+	if room == nil ||
+	   len(room.pendingAnswers) == 0 ||
+	   State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
 		return
 	}
 	waiting := room.pendingAnswers
@@ -2448,8 +2784,7 @@ State_roomChainsAnswerPending :: proc(state: ^State, serverID, roomID: int) {
 	defer delete(waiting)
 	fetch := make([dynamic]int, 0, 4, context.temp_allocator)
 	for answer in waiting {
-		if State_e2eePeerKeyInfo(state, serverID, answer.requesterUserID).blockReason ==
-		   .Pending {
+		if _, waits := State_roomRequesterKeys(state, serverID, answer.requesterUserID); waits {
 			room = State_roomChainRoom(state, serverID, roomID)
 			RoomChainRoom_addPendingAnswer(room, answer)
 			append(&fetch, answer.requesterUserID)
@@ -2483,7 +2818,7 @@ State_roomChainsComposerNote :: proc(state: ^State, serverID, roomID: int) -> st
 	if !common.RoomLogState_isMember(log.state, State_selfUserID(state, serverID)) {
 		return ROOM_NOT_A_LOG_MEMBER_NOTE
 	}
-	return ""
+	return State_roomLogOwnDeviceNote(state, serverID, roomID)
 }
 
 // What State_roomChainsSend did with a message.
@@ -2584,7 +2919,8 @@ State_roomChainsRetrySooner :: proc(state: ^State, serverID: int, room: ^RoomCha
 
 // Moves what is queued for roomID along: starts and distributes a chain when needed, sends the
 // queue once the distribution is stored, and gives the queue back to the draft when sending is
-// not possible at all. Nothing is asked for during the pause after a refusal (#285).
+// not possible at all. Nothing is asked for during the pause after a refusal (#285), and nothing
+// goes out while a removed device could still sign something in the room (D34).
 State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 	room := State_findRoomChains(state, serverID, roomID)
 	if room == nil || len(room.queued) == 0 || !State_isServerConnected(state, serverID) {
@@ -2602,11 +2938,17 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 		State_roomChainsRefuseQueue(state, serverID, roomID, note)
 		return
 	}
+	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+		return
+	}
 	epoch := log.state.version
 	now := time.time_to_unix(time.now())
+	removals := State_roomLogKnownRemovals(state, serverID, roomID)
 	room = State_findRoomChains(state, serverID, roomID)
 	if room.hasSending &&
-	   (room.sendingEpoch != epoch || common.SenderChain_needsReplacement(room.sending, now)) {
+	   (room.sendingEpoch != epoch ||
+			   room.sendingRemovals != removals ||
+			   common.SenderChain_needsReplacement(room.sending, now)) {
 		RoomChainRoom_dropSending(room)
 	}
 	if !room.hasSending {
@@ -2616,6 +2958,7 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 			return
 		}
 		room = State_findRoomChains(state, serverID, roomID)
+		room.sendingRemovals = removals
 	}
 	switch room.distribution {
 	case .None:
@@ -2623,7 +2966,7 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 			State_roomChainsDistribute(state, serverID, roomID)
 		}
 		return
-	case .Sent:
+	case .Sealing, .Sent:
 		return
 	case .Stored:
 	}
@@ -2644,11 +2987,14 @@ State_roomChainsStartChain :: proc(state: ^State, serverID, roomID, epoch: int, 
 	if store == nil || selfUserID <= 0 {
 		return NOT_CONNECTED_MESSAGE
 	}
+	deviceKey, _ := Config_deviceKey(state.config)
+	ownKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
 	kept := KeyStoreRoomChain {
 		roomID       = roomID,
 		epoch        = epoch,
 		senderUserID = selfUserID,
 		chainID      = chain.chainID,
+		deviceKey    = roomChainDevice(deviceKey, ownKey),
 		chainKey     = chain.startKey,
 	}
 	defer crypto.zero_explicit(&kept, size_of(kept))
@@ -2663,79 +3009,79 @@ State_roomChainsStartChain :: proc(state: ^State, serverID, roomID, epoch: int, 
 	return ""
 }
 
-// Seals the current chain to every member of its epoch the verified log shows, each to the
-// pinned encryption key, and sends it. Members whose key is still being fetched hold it back.
+// Seals the current chain for every device in the room (State_roomKeyRecipients) and sends it.
+// Members whose keys are still being fetched hold it back.
 @(private = "file")
 State_roomChainsDistribute :: proc(state: ^State, serverID, roomID: int) {
-	verified := State_roomLogVerified(state, serverID, roomID)
 	room := State_findRoomChains(state, serverID, roomID)
-	if verified == nil || room == nil || !room.hasSending {
+	if room == nil || !room.hasSending {
 		return
 	}
-	selfUserID := State_selfUserID(state, serverID)
-	keyPair, _, keyOK := Config_encryptionKey(state.config)
-	defer common.EncryptionKeyPair_wipe(&keyPair)
-	ownKEMKey, ownKEMOK := Config_kemEncapsulationKey(state.config)
-	identityPrivateKey, privateOK := common.identityPrivateKeyFromHex(state.config.private_key)
-	defer crypto.zero_explicit(&identityPrivateKey, size_of(identityPrivateKey))
+	leftOut := make([dynamic]int, 0, len(room.refusals), context.temp_allocator)
+	for refusal in room.refusals {
+		if refusal.leftOut {
+			append(&leftOut, refusal.userID)
+		}
+	}
+	recipients, waits, ok := State_roomKeyRecipients(state, serverID, roomID, true, leftOut[:])
+	logHash, hasHash := State_roomLogHashAt(state, serverID, roomID, room.sendingEpoch)
 	e2ee, storeOK := State_e2eeEnsureStore(state, serverID)
-	if !keyOK || !ownKEMOK || !privateOK || !storeOK {
+	signingKey, signingError := State_messageSigningKey(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
+	if !ok || !hasHash || !storeOK {
 		State_roomChainsRefuseQueue(state, serverID, roomID, ROOM_NO_ENCRYPTION_KEY_NOTE)
 		return
 	}
-	members := make([dynamic]int, 0, len(verified.members), context.temp_allocator)
-	for userID in verified.members {
-		append(&members, userID)
+	if len(signingError) > 0 {
+		State_roomChainsRefuseQueue(state, serverID, roomID, signingError)
+		return
 	}
-	slice.sort(members[:])
-	recipients := make([dynamic]common.EnvelopeRecipient, 0, len(members))
-	defer delete(recipients)
-	fetch := make([dynamic]int, 0, 4, context.temp_allocator)
-	for userID in members {
-		if userID == selfUserID {
-			// Always: the queue goes out when this session's own copy comes back.
-			append(&recipients, common.EnvelopeRecipient{userID, keyPair.publicKey, ownKEMKey})
-			continue
-		}
-		if RoomChainRoom_leavesOut(room^, userID) {
-			continue
-		}
-		info := State_e2eePeerKeyInfo(state, serverID, userID)
-		kemKey := State_e2eePeerKEMKeyLoaded(state, serverID, userID)
-		if info.canEncrypt && kemKey != nil &&
-		   info.identityPublicKey == verified.members[userID] {
-			append(
-				&recipients,
-				common.EnvelopeRecipient{userID, info.encryptionPublicKey, kemKey},
-			)
-		} else if info.blockReason == .Pending {
-			append(&fetch, userID)
-		}
-		// Anyone else (no key, no ML-KEM key (PQ1), a changed key) gets no wrap and can ask
-		// for the chain later.
-	}
-	if len(fetch) > 0 {
-		State_e2eeRequestUserKeys(state, serverID, fetch[:])
+	if waits {
 		return
 	}
 	room = State_findRoomChains(state, serverID, roomID)
-	buffer := e2eeEnvelopeBufferMake(len(recipients), common.SENDER_KEY_DISTRIBUTION_SIZE)
-	defer e2eeEnvelopeBufferFree(buffer)
-	n, err := common.sealSenderKeyDistribution(
-		common.RoomKeyAADFields {
+	ownDevice, _ := Config_deviceKey(state.config)
+	task := KeySealChain {
+		fields = {
 			serverIdentityPublicKey = e2ee.store.serverPublicKey,
 			roomID = roomID,
 			epoch = room.sendingEpoch,
-			senderUserID = selfUserID,
+			senderUserID = State_selfUserID(state, serverID),
 			chainID = room.sending.chainID,
+			binding = {logHash, ownDevice},
 		},
-		0,
-		room.sending.startKey,
-		recipients[:],
-		identityPrivateKey,
-		buffer[:],
-	)
-	if err != .None {
+		chainKey = room.sending.startKey,
+	}
+	defer crypto.zero_explicit(&task, size_of(task))
+	room.distribution = .Sealing
+	State_sealKey(state, serverID, roomID, task, recipients[:], signingKey)
+}
+
+// The current chain's envelope is sealed. Nothing of it is used when the room has moved on to
+// another chain meanwhile, or the pump has to look at it again. That can only be when a thread
+// sealed it: otherwise it is the pump that is asking, and calling it again would never end.
+State_roomChainsDistributionSealed :: proc(state: ^State, job: ^KeySealJob) {
+	serverID, roomID := job.serverID, job.roomID
+	fields := job.task.(KeySealChain).fields
+	room := State_findRoomChains(state, serverID, roomID)
+	if room == nil ||
+	   !room.hasSending ||
+	   room.distribution != .Sealing ||
+	   room.sending.chainID != fields.chainID {
+		return
+	}
+	room.distribution = .None
+	verified := State_roomLogVerified(state, serverID, roomID)
+	if verified == nil ||
+	   verified.version != room.sendingEpoch ||
+	   State_roomLogKnownRemovals(state, serverID, roomID) != room.sendingRemovals ||
+	   State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+		if job.isDone {
+			State_roomChainsPump(state, serverID, roomID)
+		}
+		return
+	}
+	if job.err != .None {
 		State_roomChainsRefuseQueue(state, serverID, roomID, "Could not encrypt the room key")
 		return
 	}
@@ -2745,24 +3091,32 @@ State_roomChainsDistribute :: proc(state: ^State, serverID, roomID: int) {
 		{
 			kind = .KeyEnvelope,
 			roomID = roomID,
-			epoch = room.sendingEpoch,
-			chainID = room.sending.chainID,
-			bytes = buffer[:n],
+			epoch = fields.epoch,
+			chainID = fields.chainID,
+			logHash = fields.logHash,
+			deviceKey = fields.chainDeviceKey,
+			signer = common.MessageSigningKey_signer(job.signingKey),
+			bytes = job.envelope[:job.length],
 		},
 	)
+	room = State_findRoomChains(state, serverID, roomID)
 	if len(sendError) > 0 {
 		// The chain stays, and goes out after a pause or in the next session (a chain whose
 		// distribution was never acknowledged is dropped with its session).
-		room = State_findRoomChains(state, serverID, roomID)
 		E2EERetry_failed(&room.setupRetry, State_e2eeNowMS(state), rand.float64())
 		return
 	}
-	room = State_findRoomChains(state, serverID, roomID)
 	room.distribution = .Sent
 	room.distributionSeals += 1
 	clear(&room.sealedTo)
-	for recipient in recipients {
-		append(&room.sealedTo, recipient.userID)
+	room.sealedToOwnOthers = false
+	for recipient in job.recipients {
+		if !slice.contains(room.sealedTo[:], recipient.userID) {
+			append(&room.sealedTo, recipient.userID)
+		}
+		if recipient.userID == fields.senderUserID && recipient.deviceKey != fields.chainDeviceKey {
+			room.sealedToOwnOthers = true
+		}
 	}
 	State_roomChainsNoteLeftOut(state, serverID, room)
 }
@@ -2830,15 +3184,16 @@ State_roomChainsDistributionRefused :: proc(
 			continue
 		}
 		refusal := RoomChainRoom_countRefusal(room, userID)
-		if userID == selfUserID && refusal.count >= common.SEAL_TRIES_MAX {
+		isLast :=
+			refusal.count >= common.SEAL_TRIES_MAX ||
+			(userID != selfUserID && room.distributionSeals >= ROOM_CHAIN_DISTRIBUTION_SEALS_MAX)
+		if userID == selfUserID && isLast && !room.sealedToOwnOthers {
 			// Sent again now, the bundle would be refused like before.
 			ownKeyWaits = true
 			continue
 		}
-		refusal.leftOut =
-			userID != selfUserID &&
-			(refusal.count >= common.SEAL_TRIES_MAX ||
-					room.distributionSeals >= ROOM_CHAIN_DISTRIBUTION_SEALS_MAX)
+		// This account itself: without its other devices, which may be the ones that are refused.
+		refusal.leftOut ||= isLast
 		append(&outdated, userID)
 	}
 	if ownKeyWaits {
@@ -3159,10 +3514,18 @@ State_roomChainsMessageRefused :: proc(
 	if room == nil {
 		return false
 	}
+	reason := reason
 	if reason == common.ROOM_KEY_OUT_OF_DATE_MESSAGE {
 		State_setChatStatus(state, reason)
 		State_roomChainsResendFrom(state, serverID, room, index)
 		return true
+	}
+	if reason == common.ROOM_DEVICE_UNKNOWN_MESSAGE {
+		if RoomChainRoom_deviceRefused(room, room.inFlight[index].epoch) {
+			State_roomChainsResendFrom(state, serverID, room, index)
+			return true
+		}
+		reason = State_roomChainsDeviceText(state, serverID, room.roomID)
 	}
 	entry := room.inFlight[index]
 	ordered_remove(&room.inFlight, index)
@@ -3173,6 +3536,25 @@ State_roomChainsMessageRefused :: proc(
 		State_roomChainsDistrustChain(state, serverID, roomID, entry.chainID)
 	}
 	return true
+}
+
+// The server said of something sealed at epoch that this device is not in the member list
+// (ROOM_DEVICE_UNKNOWN_MESSAGE). It is worth another try once the log has been fetched, but only as
+// long as the log has grown since the last time: nobody but the server can add the device.
+@(private = "file")
+RoomChainRoom_deviceRefused :: proc(room: ^RoomChainRoom, epoch: int) -> (tryAgain: bool) {
+	if epoch <= room.deviceRefusedAt {
+		return false
+	}
+	room.deviceRefusedAt = epoch
+	return true
+}
+
+// What the user reads after the last try (static).
+@(private = "file")
+State_roomChainsDeviceText :: proc(state: ^State, serverID, roomID: int) -> string {
+	note := State_roomLogOwnDeviceNote(state, serverID, roomID)
+	return len(note) > 0 ? note : ROOM_LOG_DEVICE_NOT_LISTED_TEXT
 }
 
 // Message index in flight was sealed with a room key the server no longer takes. It and the
@@ -3244,6 +3626,7 @@ State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: str
 		return
 	}
 	staleKey := message == common.ROOM_KEY_OUT_OF_DATE_MESSAGE
+	unknownDevice := message == common.ROOM_DEVICE_UNKNOWN_MESSAGE
 	refused :=
 		message == common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE ||
 		message == common.ROOM_LOG_NOT_ENCRYPTED_MESSAGE
@@ -3259,7 +3642,11 @@ State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: str
 			room.keysFetching = false
 			// #285: they are sent again after a pause. One refusal more during the pause is
 			// about the same try, and the two sentences handled below are answers.
-			if waited && !staleKey && !refused && !E2EERetry_paused(room.setupRetry, nowMS) {
+			if waited &&
+			   !staleKey &&
+			   !unknownDevice &&
+			   !refused &&
+			   !E2EERetry_paused(room.setupRetry, nowMS) {
 				E2EERetry_failed(&room.setupRetry, nowMS, rand.float64())
 			}
 			if room.distribution == .Sent {
@@ -3274,6 +3661,14 @@ State_roomChainsProtocolError :: proc(state: ^State, serverID: int, message: str
 			// The epoch moved on: the queue goes on a new chain once the log says so.
 			RoomChainRoom_dropSending(room)
 			State_requestRoomLog(state, serverID, roomID)
+		case unknownDevice:
+			if RoomChainRoom_deviceRefused(room, room.sendingEpoch) {
+				RoomChainRoom_dropSending(room)
+				State_requestRoomLog(state, serverID, roomID)
+			} else {
+				why := State_roomChainsDeviceText(state, serverID, roomID)
+				State_roomChainsRefuseQueue(state, serverID, roomID, why)
+			}
 		case refused:
 			State_roomChainsRefuseQueue(state, serverID, roomID, message)
 		}
@@ -3314,7 +3709,9 @@ State_roomChainsEditRefused :: proc(state: ^State, serverID, messageID: int, bas
 					index += 1
 					continue
 				}
-				if base == common.ROOM_KEY_OUT_OF_DATE_MESSAGE {
+				if base == common.ROOM_KEY_OUT_OF_DATE_MESSAGE ||
+				   (base == common.ROOM_DEVICE_UNKNOWN_MESSAGE &&
+						   RoomChainRoom_deviceRefused(&room, entry.epoch)) {
 					stale := entry.epoch
 					inject_at(&room.queued, 0, entry.item)
 					ordered_remove(&room.inFlight, index)
@@ -3350,6 +3747,7 @@ State_roomChainsConnectionReset :: proc(state: ^State, serverID: int) {
 			room.keysFetching = false
 			room.keysFetched = false
 			room.setupRetry = {}
+			room.deviceRefusedAt = 0
 			// The next session starts with this profile's bundle.
 			room.ownKeyDueMS = 0
 			clear(&room.requested)
@@ -3400,6 +3798,7 @@ State_roomChainsKeysChanged :: proc(state: ^State, serverID: int) {
 		}
 	}
 	for roomID in rooms {
+		State_roomChainsRetryEnvelopes(state, serverID, roomID)
 		State_roomChainsAnswerPending(state, serverID, roomID)
 		State_roomChainsPump(state, serverID, roomID)
 	}

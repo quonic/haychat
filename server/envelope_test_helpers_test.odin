@@ -269,3 +269,97 @@ serverTestWrapIsOf :: proc(
 		(keyID == {} || string(own.wrap[8:][:len(name)]) == string(name[:])) \
 	)
 }
+
+// The hash of a room's member log entry at epoch, which an envelope names (protocol 55). A room
+// that a test inserted without a log gets made-up entries up to its version. An epoch without an
+// entry has a made-up hash.
+databaseTestRoomLogHash :: proc(conn: pg.Conn, roomID, epoch: int) -> (hash: common.RoomLogHash) {
+	databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"WITH made AS (INSERT INTO room_log_entries (room_id, version, entry) " +
+			"SELECT r.id, v, ('entry ' || r.id || ' ' || v)::bytea FROM rooms r, " +
+			"generate_series(1, r.log_version) v WHERE r.id = %d ON CONFLICT DO NOTHING " +
+			"RETURNING 1) SELECT count(*)::text FROM made",
+			roomID,
+		),
+	)
+	value := databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"SELECT encode(COALESCE((SELECT sha256(entry) FROM room_log_entries " +
+			"WHERE room_id = %d AND version = %d), sha256('no entry')), 'hex')",
+			roomID,
+			epoch,
+		),
+	)
+	assert(common.decodeHexIntoBuffer(value, hash[:]), fmt.tprintf("expected a hash: %q", value))
+	return
+}
+
+// The device that reads for an account whose only device is its account key.
+databaseTestReader :: proc(conn: pg.Conn, userID: int) -> common.MessageReaderDevice {
+	return {deviceKey = common.DevicePublicKeyBytes(databaseTestAccountKey(conn, userID))}
+}
+
+// The signer of an account's messages whose only device is its account key.
+databaseTestAccountSigner :: proc(conn: pg.Conn, userID: int) -> common.MessageSigner {
+	return common.MessageSigningKey_signer({accountKey = databaseTestAccountKey(conn, userID)})
+}
+
+// request, a sealed room message or edit by an account whose only device is its account key, as the
+// statements take it: with its signer, and on a chain that the server has. A request that already
+// names its device keeps it.
+databaseTestOnChain :: proc(conn: pg.Conn, request: $T) -> T {
+	request := request
+	when T == common.DatabasePostRoomChatMessageRequest {
+		userID := request.senderId
+	} else {
+		userID := request.actorUserId
+	}
+	databaseTestStoreChain(conn, request.roomId, userID, request.epoch, request.chainId)
+	if request.deviceKey == {} {
+		request.deviceKey = common.DevicePublicKeyBytes(databaseTestAccountKey(conn, userID))
+		request.signer = databaseTestAccountSigner(conn, userID)
+	}
+	return request
+}
+
+// Stores an envelope of a chain of senderID's account key, unless there is one, as before protocol
+// 55: the server takes a sealed message only on a chain that it has. A fetch leaves it out, because
+// it is a core without wraps.
+databaseTestStoreChain :: proc(
+	conn: pg.Conn,
+	roomID, senderID, epoch: int,
+	chainID: common.ChainID,
+) {
+	databaseTestAccountKey(conn, senderID)
+	chain := chainID
+	chainHex := common.encodeBytesToHex(chain[:])
+	defer delete(chainHex)
+	databaseAdminTestValue(
+		conn,
+		fmt.tprintf(
+			"WITH made AS (INSERT INTO room_key_envelopes (room_id, epoch, sender_user_id, " +
+			"chain_id, recipient_user_ids, envelope) SELECT %d, %d, %d, decode('%s', 'hex'), " +
+			"ARRAY[%[2]d]::bigint[], '\\x03' WHERE NOT EXISTS (SELECT 1 " +
+			"FROM room_key_envelopes WHERE room_id = %[0]d AND epoch = %[1]d " +
+			"AND sender_user_id = %[2]d AND chain_id = decode('%[3]s', 'hex')) RETURNING 1) " +
+			"SELECT count(*)::text FROM made",
+			roomID,
+			epoch,
+			senderID,
+			chainHex,
+		),
+	)
+}
+
+// The hash that the tests' member logs have at version, where no database is there to have one.
+serverTestLogHash :: proc(version: int) -> (hash: common.RoomLogHash) {
+	hash[0], hash[31] = u8(version), 0x10
+	return
+}
+
+serverTestLogHead :: proc(version: int) -> common.RoomLogHead {
+	return {version = version, hash = serverTestLogHash(version)}
+}

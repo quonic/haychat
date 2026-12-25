@@ -79,16 +79,20 @@ roomLogTestSign :: proc(
 	head: RoomLogTestHead,
 	spec: RoomLogTestEntry,
 ) -> []u8 {
-	entry := common.RoomLogEntry {
-		roomID      = head.roomID,
-		version     = spec.version > 0 ? spec.version : head.version + 1,
-		prevHash    = head.hash,
-		action      = spec.action,
-		actorUserID = spec.actor.userID,
-		createdAt   = 1_731_600_000,
+	entry := common.RoomLogDeviceEntry {
+		base = {
+			roomID           = head.roomID,
+			version          = spec.version > 0 ? spec.version : head.version + 1,
+			prevHash         = head.hash,
+			action           = spec.action,
+			actorUserID      = spec.actor.userID,
+			actorIdentityKey = spec.actor.publicKey,
+			createdAt        = 1_731_600_000,
+		},
 	}
 	managers: [8]common.RoomLogManager
-	switch spec.action {
+	managerLists: [8]common.DeviceListHash
+	#partial switch spec.action {
 	case .Create:
 		entry.targetUserID = spec.actor.userID
 		entry.targetIdentityKey = spec.actor.publicKey
@@ -101,6 +105,7 @@ roomLogTestSign :: proc(
 			creatorJoins      = spec.joins,
 			managers          = managers[:len(spec.managers)],
 		}
+		entry.managerLists = managerLists[:len(spec.managers)]
 	case .SetAccess:
 		entry.settings = {
 			access            = spec.access,
@@ -114,15 +119,32 @@ roomLogTestSign :: proc(
 		}
 	}
 	assert(
-		common.signRoomLogEntry(&entry, serverKey, spec.actor.privateKey) == .None,
+		common.signRoomLogDeviceEntry(&entry, serverKey, spec.actor.privateKey) == .None,
 		"expected the test entry to sign",
 	)
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-	n, err := common.encodeRoomLogEntry(entry, buffer[:])
+	return roomLogTestEncode(entry)
+}
+
+@(private = "file")
+roomLogTestEncode :: proc(entry: common.RoomLogDeviceEntry) -> []u8 {
+	buffer: [common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES]u8
+	n, err := common.encodeRoomLogDeviceEntry(entry, buffer[:])
 	assert(err == .None, fmt.tprintf("expected the test entry to encode, got %v", err))
 	data := make([]u8, n, context.temp_allocator)
 	copy(data, buffer[:n])
 	return data
+}
+
+// The entry without its managers.
+@(private = "file")
+roomLogTestDecode :: proc(data: []u8) -> common.RoomLogDeviceEntry {
+	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
+	lists: [common.ROOM_LOG_MANAGERS_MAX]common.DeviceListHash
+	entry, err := common.decodeRoomLogDeviceEntry(data, managers[:], lists[:])
+	assert(err == .None, fmt.tprintf("expected the entry to decode, got %v", err))
+	entry.settings.managers = nil
+	entry.managerLists = nil
+	return entry
 }
 
 @(private = "file")
@@ -131,7 +153,8 @@ roomLogTestAdvance :: proc(head: ^RoomLogTestHead, data: []u8) {
 	head.hash = common.hashRoomLogEntry(data)
 }
 
-// Appends data as actorID; the result's arrays are copied to the temp allocator.
+// Appends data as actorID with its only device; the result's arrays are copied to the temp
+// allocator.
 @(private = "file")
 roomLogTestAppend :: proc(
 	conn: pg.Conn,
@@ -147,6 +170,9 @@ roomLogTestAppend :: proc(
 		actorUserId             = actorID,
 		roomId                  = roomID,
 		entry                   = entry,
+		deviceKey               = common.DevicePublicKeyBytes(
+			databaseTestAccountKey(conn, actorID),
+		),
 		serverIdentityPublicKey = serverKey,
 	}
 	defer IPC__database_query_request_deinit(request)
@@ -155,12 +181,33 @@ roomLogTestAppend :: proc(
 	got, ok := response.result.(common.DatabaseAppendRoomLogResult)
 	assert(response.success && ok, fmt.tprintf("expected the append to run: %s", response.message))
 	result = got
-	result.entry = nil
-	result.memberUserIDs = make([dynamic]int, context.temp_allocator)
-	append(&result.memberUserIDs, ..got.memberUserIDs[:])
-	result.managerUserIDs = make([dynamic]int, context.temp_allocator)
-	append(&result.managerUserIDs, ..got.managerUserIDs[:])
+	result.update = roomLogTestUpdate(got.update)
+	if got.outcome == .Applied {
+		assert(
+			len(result.update.entries) == 1 && string(result.update.entries[0]) == string(data),
+			"expected the entry alone in the update",
+		)
+	}
 	return
+}
+
+// A copy in the temp allocator.
+@(private = "file")
+roomLogTestUpdate :: proc(update: common.RoomLogUpdate) -> common.RoomLogUpdate {
+	context.allocator = context.temp_allocator
+	copied := common.RoomLogUpdate {
+		roomId         = update.roomId,
+		afterVersion   = update.afterVersion,
+		memberUserIDs  = slice.clone_to_dynamic(update.memberUserIDs[:]),
+		managerUserIDs = slice.clone_to_dynamic(update.managerUserIDs[:]),
+	}
+	for entry in update.entries {
+		append(&copied.entries, slice.clone(entry))
+	}
+	for list in update.lists {
+		append(&copied.lists, slice.clone(list))
+	}
+	return copied
 }
 
 // Appends and checks the outcome; an Applied entry advances head.
@@ -301,9 +348,13 @@ roomLogTestMemberAction :: proc(
 	defer IPC__database_query_response_deinit(response)
 	got, ok := response.result.(common.DatabaseRoomMemberActionResult)
 	assert(response.success && ok, fmt.tprintf("expected the %v statement to run", action))
-	logEntry = make([]u8, len(got.logEntry), context.temp_allocator)
-	copy(logEntry, got.logEntry)
-	return got.outcome, got.changed, got.logVersion, logEntry
+	update := roomLogTestUpdate(got.update)
+	if len(update.entries) > 0 {
+		assert(len(update.entries) == 1, "expected one entry of the server's")
+		logEntry = update.entries[0]
+		logVersion = update.afterVersion + 1
+	}
+	return got.outcome, got.changed, logVersion, logEntry
 }
 
 @(test)
@@ -379,8 +430,8 @@ testRoomLogAppendRulesAgainstPostgreSQL :: proc(t: ^testing.T) {
 		createResult.action == .Create &&
 		createResult.targetUserId == alice.userID &&
 		createResult.membershipChanged &&
-		roomLogTestIDs(createResult.memberUserIDs[:]) == roomLogTestIDs({alice.userID}) &&
-		roomLogTestIDs(createResult.managerUserIDs[:]) == roomLogTestIDs({alice.userID}),
+		roomLogTestIDs(createResult.update.memberUserIDs[:]) == roomLogTestIDs({alice.userID}) &&
+		roomLogTestIDs(createResult.update.managerUserIDs[:]) == roomLogTestIDs({alice.userID}),
 		fmt.tprintf("expected alice the first member and manager, got %v", createResult),
 	)
 	assert(
@@ -419,22 +470,8 @@ testRoomLogAppendRulesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	roomLogTestExpect(conn, serverKey, &head, alice.userID,
 		roomLogTestSign(serverKey, head, {action = .Add, actor = alice, target = keyless}),
 		.Invalid, "an add of an account without a key")
-	{
-		entry := common.RoomLogEntry {
-			roomID            = roomID,
-			version           = head.version + 1,
-			prevHash          = head.hash,
-			action            = .Add,
-			targetUserID      = carol.userID,
-			targetIdentityKey = carol.publicKey,
-			createdAt         = 1,
-		}
-		buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-		n, err := common.encodeRoomLogEntry(entry, buffer[:])
-		assert(err == .None, "expected the unsigned add to encode")
-		roomLogTestExpect(conn, serverKey, &head, alice.userID, buffer[:n], .NotAuthorized,
-			"an unsigned add")
-	}
+	roomLogTestExpect(conn, serverKey, &head, alice.userID,
+		roomLogTestUnsigned(head, .Add, carol), .NotAuthorized, "an unsigned add")
 	// An entry that skips a version.
 	skipped := RoomLogTestEntry {
 		action  = .Add,
@@ -514,17 +551,14 @@ testRoomLogAppendRulesAgainstPostgreSQL :: proc(t: ^testing.T) {
 			memberChanged, logVersion),
 	)
 	{
-		decodeManagers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
-		removal, err := common.decodeRoomLogEntry(logEntry, decodeManagers[:])
+		removal := roomLogTestDecode(logEntry)
 		assert(
-			err == .None &&
 			removal.action == .Remove &&
 			removal.actorUserID == 0 &&
 			removal.targetUserID == bob.userID &&
 			removal.targetIdentityKey == bob.publicKey &&
 			removal.prevHash == head.hash,
-			fmt.tprintf("expected an unsigned Remove of bob after the head, got %v %v", err,
-				removal),
+			fmt.tprintf("expected an unsigned Remove of bob after the head, got %v", removal),
 		)
 		roomLogTestAdvance(&head, logEntry)
 	}
@@ -630,37 +664,7 @@ testRoomLogAppendRulesAgainstPostgreSQL :: proc(t: ^testing.T) {
 
 	// A row written behind the server's back (an unsigned Add of bob) damages the log: every
 	// append is refused, and clients see it when they fetch.
-	{
-		entry := common.RoomLogEntry {
-			roomID            = roomID,
-			version           = head.version + 1,
-			prevHash          = head.hash,
-			action            = .Add,
-			targetUserID      = bob.userID,
-			targetIdentityKey = bob.publicKey,
-			createdAt         = 1,
-		}
-		buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-		n, err := common.encodeRoomLogEntry(entry, buffer[:])
-		assert(err == .None, "expected the forged add to encode")
-		entryHex := common.encodeBytesToHex(buffer[:n])
-		defer delete(entryHex)
-		databaseAdminTestValue(
-			conn,
-			fmt.tprintf(
-				"WITH i AS (INSERT INTO room_log_entries (room_id, version, entry) " +
-				"VALUES (%d, %d, decode('%s', 'hex')) RETURNING version), " +
-				"u AS (UPDATE rooms SET log_version = %d WHERE id = %d) " +
-				"SELECT version::text FROM i",
-				roomID,
-				head.version + 1,
-				entryHex,
-				head.version + 1,
-				roomID,
-			),
-		)
-		roomLogTestAdvance(&head, buffer[:n])
-	}
+	roomLogTestDamage(conn, &head, bob)
 	roomLogTestExpect(conn, serverKey, &head, alice.userID,
 		roomLogTestSign(serverKey, head, {action = .Add, actor = alice, target = carol}),
 		.Damaged, "an add after a forged entry")
@@ -1132,25 +1136,35 @@ roomLogTestBan :: proc(
 	removed := strings.builder_make(context.temp_allocator)
 	demoted := strings.builder_make(context.temp_allocator)
 	for removal, index in got.banRemovals {
-		if removal.logEntry != nil {
-			if strings.builder_len(removed) > 0 {
-				strings.write_byte(&removed, ',')
+		update := roomLogTestUpdate(removal.update)
+		wasMember, wasManager := false, false
+		for entry, at in update.entries {
+			decoded := roomLogTestDecode(entry)
+			list := decoded.action == .Remove ? &removed : &demoted
+			if strings.builder_len(list^) > 0 {
+				strings.write_byte(list, ',')
 			}
-			fmt.sbprintf(&removed, "%d@%d", removal.roomId, removal.logVersion)
-		}
-		if removal.managerLogEntry != nil {
-			if strings.builder_len(demoted) > 0 {
-				strings.write_byte(&demoted, ',')
+			fmt.sbprintf(list, "%d@%d", update.roomId, update.afterVersion + at + 1)
+			#partial switch decoded.action {
+			case .Remove:
+				wasMember = true
+				if index == 0 {
+					ban.entry = entry
+				}
+			case .RemoveManager:
+				wasManager = true
+				if index == 0 {
+					ban.managerEntry = entry
+				}
 			}
-			fmt.sbprintf(&demoted, "%d@%d", removal.roomId, removal.managerLogVersion)
 		}
+		assert(
+			removal.wasMember == wasMember && removal.wasManager == wasManager,
+			"expected the removal to say what its entries do",
+		)
 		if index == 0 {
-			ban.members = roomLogTestIDs(removal.memberUserIDs[:])
-			ban.managers = roomLogTestIDs(removal.managerUserIDs[:])
-			ban.entry = make([]u8, len(removal.logEntry), context.temp_allocator)
-			copy(ban.entry, removal.logEntry)
-			ban.managerEntry = make([]u8, len(removal.managerLogEntry), context.temp_allocator)
-			copy(ban.managerEntry, removal.managerLogEntry)
+			ban.members = roomLogTestIDs(update.memberUserIDs[:])
+			ban.managers = roomLogTestIDs(update.managerUserIDs[:])
 		}
 	}
 	ban.removed = strings.to_string(removed)
@@ -1197,19 +1211,8 @@ roomLogTestBanRoom :: proc(
 // Stores an unsigned Add of target behind the server's back, so the log no longer replays.
 @(private = "file")
 roomLogTestDamage :: proc(conn: pg.Conn, head: ^RoomLogTestHead, target: RoomLogTestAccount) {
-	entry := common.RoomLogEntry {
-		roomID            = head.roomID,
-		version           = head.version + 1,
-		prevHash          = head.hash,
-		action            = .Add,
-		targetUserID      = target.userID,
-		targetIdentityKey = target.publicKey,
-		createdAt         = 1,
-	}
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-	n, err := common.encodeRoomLogEntry(entry, buffer[:])
-	assert(err == .None, "expected the forged add to encode")
-	entryHex := common.encodeBytesToHex(buffer[:n])
+	data := roomLogTestUnsigned(head^, .Add, target)
+	entryHex := common.encodeBytesToHex(data)
 	defer delete(entryHex)
 	databaseAdminTestValue(
 		conn,
@@ -1225,7 +1228,7 @@ roomLogTestDamage :: proc(conn: pg.Conn, head: ^RoomLogTestHead, target: RoomLog
 			head.roomID,
 		),
 	)
-	roomLogTestAdvance(head, buffer[:n])
+	roomLogTestAdvance(head, data)
 }
 
 @(private = "file")
@@ -1292,16 +1295,13 @@ testBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		ban.failed == roomLogTestIDs({damaged.roomID}),
 		fmt.tprintf("expected the damaged room %d reported, got %q", damaged.roomID, ban.failed),
 	)
-	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
-	removal, decodeErr := common.decodeRoomLogEntry(ban.entry, managers[:])
+	removal := roomLogTestDecode(ban.entry)
 	assert(
-		decodeErr == .None &&
 		removal.action == .Remove &&
 		removal.actorUserID == 0 &&
 		removal.targetUserID == bob.userID &&
 		removal.version == 4,
-		fmt.tprintf("expected the server's unsigned Remove of bob, got %v (%v)", removal,
-			decodeErr),
+		fmt.tprintf("expected the server's unsigned Remove of bob, got %v", removal),
 	)
 	assert(
 		databaseAdminTestValue(
@@ -1401,14 +1401,12 @@ testModeratorBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T
 		roomLogTestLogged(conn) == "5:modban-damaged",
 		fmt.tprintf("expected the ban's entry to name the room, got %s", roomLogTestLogged(conn)),
 	)
-	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
-	removal, decodeErr := common.decodeRoomLogEntry(ban.entry, managers[:])
+	removal := roomLogTestDecode(ban.entry)
 	assert(
-		decodeErr == .None &&
 		removal.action == .Remove &&
 		removal.actorUserID == 0 &&
 		removal.targetUserID == bob.userID,
-		fmt.tprintf("expected the server's unsigned Remove, got %v (%v)", removal, decodeErr),
+		fmt.tprintf("expected the server's unsigned Remove, got %v", removal),
 	)
 	assert(
 		roomLogTestMembers(conn, member.roomID) == roomLogTestIDs({alice.userID, carol.userID}) &&
@@ -1508,9 +1506,9 @@ testDatabaseBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T)
 	)
 	assert(
 		len(change.account.banRemovals) == 1 &&
-		change.account.banRemovals[0].roomId == member.roomID &&
-		change.account.banRemovals[0].logVersion == 5 &&
-		change.account.banRemovals[0].managerLogVersion == 6,
+		change.account.banRemovals[0].update.roomId == member.roomID &&
+		change.account.banRemovals[0].update.afterVersion == 4 &&
+		len(change.account.banRemovals[0].update.entries) == 2,
 		fmt.tprintf("expected bob's Remove and RemoveManager, got %v", change.account.banRemovals),
 	)
 	assert(
@@ -1524,8 +1522,9 @@ testDatabaseBanRemovesFromEncryptedRoomsAgainstPostgreSQL :: proc(t: ^testing.T)
 		"expected bob out of the room and its managers at version 6",
 	)
 	// The log still replays for the members.
-	roomLogTestAdvance(&member, change.account.banRemovals[0].logEntry)
-	roomLogTestAdvance(&member, change.account.banRemovals[0].managerLogEntry)
+	for entry in change.account.banRemovals[0].update.entries {
+		roomLogTestAdvance(&member, entry)
+	}
 	roomLogTestExpect(conn, serverKey, &member, alice.userID,
 		roomLogTestSign(serverKey, member, {action = .Remove, actor = alice, target = carol}),
 		.Applied, "alice's removal after the ban's")
@@ -1616,6 +1615,10 @@ roomLogTestSealedPost :: proc(
 	request.sealed[0] = 1
 	request.epoch = epoch
 	request.chainId[0] = chain
+	request.signature = {}
+	databaseTestStoreChain(conn, roomID, senderID, epoch, request.chainId)
+	request.deviceKey = common.DevicePublicKeyBytes(databaseTestAccountKey(conn, senderID))
+	request.signer = databaseTestAccountSigner(conn, senderID)
 	defer IPC__database_query_request_deinit(request)
 	response := databaseExecuteRequest(conn, request)
 	defer IPC__database_query_response_deinit(response)
@@ -1661,21 +1664,18 @@ roomLogTestUnsigned :: proc(
 	action: common.RoomLogAction,
 	target: RoomLogTestAccount,
 ) -> []u8 {
-	entry := common.RoomLogEntry {
-		roomID            = head.roomID,
-		version           = head.version + 1,
-		prevHash          = head.hash,
-		action            = action,
-		targetUserID      = target.userID,
-		targetIdentityKey = target.publicKey,
-		createdAt         = 1,
+	entry := common.RoomLogDeviceEntry {
+		base = {
+			roomID            = head.roomID,
+			version           = head.version + 1,
+			prevHash          = head.hash,
+			action            = action,
+			targetUserID      = target.userID,
+			targetIdentityKey = target.publicKey,
+			createdAt         = 1,
+		},
 	}
-	buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
-	n, err := common.encodeRoomLogEntry(entry, buffer[:])
-	assert(err == .None, "expected the unsigned entry to encode")
-	data := make([]u8, n, context.temp_allocator)
-	copy(data, buffer[:n])
-	return data
+	return roomLogTestEncode(entry)
 }
 
 // Protocol 33 (#195): a ban also removes the account from every encrypted room's log manager
@@ -1735,17 +1735,14 @@ testBanRemovesLogManagersAgainstPostgreSQL :: proc(t: ^testing.T) {
 		ban.managers == roomLogTestIDs({alice.userID}),
 		fmt.tprintf("expected alice and carol left with alice managing, got %v", ban),
 	)
-	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
-	demotion, decodeErr := common.decodeRoomLogEntry(ban.managerEntry, managers[:])
+	demotion := roomLogTestDecode(ban.managerEntry)
 	assert(
-		decodeErr == .None &&
 		demotion.action == .RemoveManager &&
 		demotion.actorUserID == 0 &&
 		demotion.targetUserID == bob.userID &&
 		demotion.targetIdentityKey == bob.publicKey &&
 		demotion.version == 5,
-		fmt.tprintf("expected the server's unsigned RemoveManager of bob, got %v (%v)",
-			demotion, decodeErr),
+		fmt.tprintf("expected the server's unsigned RemoveManager of bob, got %v", demotion),
 	)
 	assert(
 		roomLogTestMembers(conn, member.roomID) == roomLogTestIDs({alice.userID, carol.userID}) &&
@@ -1785,15 +1782,15 @@ testBanRemovesLogManagersAgainstPostgreSQL :: proc(t: ^testing.T) {
 		common.DatabaseFetchRoomLogRequest{actorUserId = carol.userID, roomId = last.roomID},
 	)
 	entries := entriesResponse.result.(common.DatabaseFetchRoomLogResult).entries
-	state, replayErr, _ := common.replayRoomLog(
+	state, replayErr, _ := common.replayRoomLogDevices(
 		last.roomID,
 		entries[:],
-		common.RoomLogContext{serverIdentityPublicKey = serverKey},
+		{base = {serverIdentityPublicKey = serverKey}},
 	)
 	assert(replayErr == .None, fmt.tprintf("expected the last room to replay, got %v", replayErr))
 	assert(len(state.managers) == 0 && len(state.members) == 2, "expected no manager, 2 members")
 	last.hash = state.headHash
-	common.RoomLogState_deinit(&state)
+	common.RoomLogDeviceState_deinit(&state)
 	IPC__database_query_response_deinit(entriesResponse)
 
 	// With no manager the members still post at the new epoch, and the old one is refused.

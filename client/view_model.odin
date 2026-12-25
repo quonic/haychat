@@ -32,8 +32,8 @@ TranscriptLine :: struct {
 	marker:       string,
 	markerFailed: bool,
 	tombstone:    bool,
-	// Protocol 54 (#86): the line under a message that a removed device signed and that arrived
-	// afterwards (messageDeviceNote). Empty for every other.
+	// Protocol 54 (#86): the line under a message that a removed device signed (messageDeviceNote).
+	// Empty for every other, and for one that this computer had verified before the removal.
 	deviceNote:   string,
 }
 
@@ -110,20 +110,30 @@ buildRoomView :: proc(state: ^State, allocator := context.temp_allocator) -> (vi
 			view.status = text
 		}
 		if log != nil {
-			logLines = make([]TranscriptLine, len(log.events), allocator)
-			logTimes = make([]i64, len(log.events), allocator)
-			for line, index in log.events {
-				logLines[index] = TranscriptLine {
-					messageID   = -line.version,
-					senderLabel = "Member list",
-					content     = strings.clone(
-						State_roomLogEventText(state, serverID, line),
-						allocator,
-					),
-					placeholder = true,
+			lines := make([dynamic]TranscriptLine, 0, len(log.events), allocator)
+			times := make([dynamic]i64, 0, len(log.events), allocator)
+			for line in log.events {
+				text := State_roomLogEventText(state, serverID, line)
+				if len(text) == 0 {
+					continue
 				}
-				logTimes[index] = i64(line.createdAt)
+				// Protocol 55: a removed device let this person in.
+				note := State_roomLogRemovedDeviceText(state, serverID, line)
+				if len(note) > 0 {
+					text = fmt.tprintf("%s\n%s", text, note)
+				}
+				append(
+					&lines,
+					TranscriptLine {
+						messageID = -line.version,
+						senderLabel = "Member list",
+						content = strings.clone(text, allocator),
+						placeholder = true,
+					},
+				)
+				append(&times, i64(line.createdAt))
 			}
+			logLines, logTimes = lines[:], times[:]
 		}
 	}
 	view.lines = logLines

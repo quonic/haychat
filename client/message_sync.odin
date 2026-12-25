@@ -68,7 +68,8 @@ MessageSyncVerdict :: struct {
 //
 // A device that is not known here (protocol 54) is waited for until the server has answered: when
 // that explains nothing, the message is by nobody of the pinned account, like one whose signature
-// does not fit.
+// does not fit. In an encrypted room the verified member log decides that instead (protocol 55,
+// State_roomLogSignerMayArrive), so a device that the log had is waited for in any case.
 messageSyncJudge :: proc(finding: MessageSyncFinding, pinConfirmed: bool) -> MessageSyncVerdict {
 	switch finding {
 	case .Opened, .NeverOpens:
@@ -138,7 +139,9 @@ messageSyncFindingOfRoom :: proc(security: RoomMessageSecurity) -> MessageSyncFi
 			return .SignatureFails
 		case .NoKey:
 			return .SenderMissing
-		case .None, .NotSealed, .NotMember, .Replayed, .Unsigned:
+		case .None, .NotSealed, .NotMember, .NotInLog, .Replayed, .Unsigned:
+			// The member log is settled up to the epochs it was verified for, with the devices of
+			// each: who was not in it then never was, whatever keys and lists still come.
 		}
 	}
 	return .NeverOpens
@@ -194,7 +197,9 @@ messageSyncFindingOfEdit :: proc(
 			return .KeyMissing
 		case .LogFailed:
 			return .LogFailed
-		case .None, .Kind, .NotEdit, .Moved, .Attachments, .Empty, .Replayed, .NotMember:
+		case .None, .Kind, .NotEdit, .Moved, .Attachments, .Empty, .Replayed:
+		case .NotMember, .NotInLog:
+			// As for messages (messageSyncFindingOfRoom).
 		}
 	}
 	return .NeverOpens

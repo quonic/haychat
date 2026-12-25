@@ -325,6 +325,23 @@ State_e2eeReceiveDeviceLists :: proc(
 	State_e2eeKeysAnswered(state, e2ee)
 }
 
+// Whether the server has the lists that this profile knows of an account: it answered with all of
+// the account's keys, and what that showed to be missing has been uploaded.
+State_e2eeListsUploaded :: proc(state: ^State, serverID, userID: int) -> bool {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return false
+	}
+	e2ee := &state.e2ee[index]
+	user := ServerE2EEState_user(e2ee, userID)
+	return(
+		!user.wanted &&
+		!user.fetching &&
+		len(user.serverLacks) == 0 &&
+		e2ee.listUploadUserID != userID \
+	)
+}
+
 // Asks for the awaited lists of one account, and gives the server lists that it lacks, one request
 // of each kind at a time. ok is false when the transport did not take one.
 State_e2eeSendDeviceLists :: proc(

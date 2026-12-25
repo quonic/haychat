@@ -748,6 +748,16 @@ What the pins alone add to a sign-in (the row with pins minus the row without):
   that something is sealed to its account, or its conversation is opened. A client that writes to
   every one of its contacts in one run downloads as much as before, only later.
 
+The same at protocol 55 (#86 MD4 with the message sync, 2026-12-24), with bundles of version 3 and
+nothing to sync:
+
+| Contacts | Pins | Received | Sent | What the pins add |
+| --- | --- | --- | --- | --- |
+| 100 | none | 19 566 | 4341 | |
+| 100 | 100 | 25 046 | 4849 | received 5480 (55 per pin), sent 508 |
+| 1000 | none | 161 778 | 4342 | |
+| 1000 | 1000 | 216 707 | 9710 | received 54 929 (55 per pin), sent 5368 |
+
 ## F0 (envelope v3)
 
 Branch `feat/envelope-v3`, protocol 49, migration 27, 2026-12-24 (#85, package F0 of
@@ -1003,3 +1013,63 @@ each. The times are medians of 21 runs, measured three times.
 - The page costs the same: fetching a wrap for each message takes about what the shorter envelope
   saves.
 - A message takes 7 % more on the disk, and each further device about 1.4 KB.
+
+## Rooms and voice from several devices (#86, MD4, protocol 55)
+
+Branch `feat/device-rooms`, 2026-12-24.
+
+### Sizes (protocol 55)
+
+`common.testCryptoSizes` pins the first three. They are sealed packets on the control channel.
+
+| What | Bytes |
+| --- | --- |
+| A chain for 100 wraps in one piece, as it went up before | 116,025 |
+| The first packet of the same in parts: the core and the hashes of all wraps | 4,019 |
+| A packet with 28 wraps, the largest there is | 32,434 |
+| All of it for 100 wraps, 4 packets with wraps | about 119,900 |
+| The same for 300 wraps (100 members with 3 devices each, computed) | about 358,000 |
+
+A room key or voice key is 133 bytes larger than before when it goes up (the log's hash, the
+chain's device and the signer), whoever sends it.
+
+### One device per account
+
+`./dev.sh live --e2ee-measure`, `-o:speed`, once, while other builds used the machine (load average
+about 50 on 48 threads), so the times are upper limits. Nothing here depends on how many devices
+there could be.
+
+| What | Protocol 40 | Protocol 55 |
+| --- | --- | --- |
+| 30-member room, message to read (p50) | 12.9 to 21.1 ms | 26.0 ms |
+| The same room: Add to every member reading the message | 24.2 to 36.2 ms | 41.8 ms |
+| Each of the 28 other members, received | 5985 B | 5456 B |
+| The newcomer, received | 65,517 B | 71,739 B |
+| The adding client, sent | 50,671 B | 52,366 B |
+| Encrypted voice, join to the first decoded frame (p50) | 88.5 to 92.9 ms | 94.0 ms |
+| A voice key's rotation, 5 participants: sent / received by each | 5382 / 1967 B | 5390 / 2028 B |
+
+The room's chains have 30 wraps, so they went up in parts.
+
+### Storing a device list (protocol 55)
+
+The server writes a new list into the member log of every encrypted room of the account, in the
+transaction that stores it. Until that is done its one database connection does nothing else.
+`server.testRoomDevicesBenchAgainstPostgreSQL`, `-o:speed`, on the busy machine of above and a
+throwaway PostgreSQL 18 without `fsync`, four lists each:
+
+| An account in 50 encrypted rooms of | One list | For each room |
+| --- | --- | --- |
+| 3 members | 131 to 151 ms | 2.8 ms |
+| 30 members | 234 to 283 ms | 5.0 ms |
+
+- **The design wanted less than 100 ms (section 15.1). That holds for about 20 such rooms.** Two
+  things take the time: about 2.6 ms for each room's statements, and about 0.08 ms for every entry
+  that the log already has, because the server checks the whole log with all its signatures before
+  it writes to it, as it does for every change since protocol 18.
+- It happens when somebody adds or removes a computer, at most 128 times for an account. Chat waits
+  that long; voice and video do not go through the database.
+- What would help if it ever matters: remember in memory up to which hash a log has been checked.
+  The entries name each other's hashes, so the older signatures need no second check.
+- A start, and the first moment after a lost connection, costs 1.4 ms if no list is missing in 50
+  rooms, because the logs are not read then.

@@ -178,6 +178,9 @@ State :: struct {
 	roomLogs:                       [dynamic]ServerRoomLogs,
 	roomLogPendingCreates:          [dynamic]RoomLogPendingCreate,
 	roomLogPendingActions:          [dynamic]RoomLogPendingAction,
+	roomLogSentChange:              RoomLogSentChange,
+	// Protocol 55: chains and voice keys that are being sealed on threads (key_sealing.odin).
+	keySeals:                       [dynamic]^KeySealJob,
 	recordRoomLogNotes:             bool,
 	roomLogNotes:                   [dynamic]RoomLogNote,
 	roomLogChanged:                 RoomLogChangedProc,
@@ -400,6 +403,7 @@ State_deinit :: proc(state: ^State) {
 	State_e2eeDeinit(state)
 	State_roomLogDeinit(state)
 	State_roomChainsDeinit(state)
+	State_keySealsDeinit(state)
 	State_sentMessagesDeinit(state)
 	State_directEditsDeinit(state)
 	delete(state.directNotes)

@@ -480,16 +480,13 @@ testMessageSyncRoomMarksWhatComesAfterTheLock :: proc(t: ^testing.T) {
 		return change
 	}
 	last = live(&test, "live", last)
-	alice.config.device = {true, phone.privateKey, phone.key}
-	syncTestTellDevices(
-		alice,
-		alice,
-		ROOM_CHAIN_TEST_SERVER,
-		ROOM_CHAIN_TEST_ALICE,
-		test.pair.serverKey,
-		list,
-	)
+	entry := syncTestRoomPhone(&test, account, phone, list)
+	roomChainTestAppend(entry, list, bob)
 	last = live(&test, "on the phone", last)
+	// Its key comes later than the message.
+	syncTestExpectStored(t, bob, last - 1, last - 1, key = SYNC_TEST_ROOM)
+	roomChainTestDeliverEnvelope(bob, test.distribution, 2)
+	syncTestRun(bob, test.server)
 	syncTestExpectStored(t, bob, last, last, key = SYNC_TEST_ROOM)
 	testing.expect_value(t, syncTestRoomCounts(bob).messages, 3)
 	cached := State_messageCacheConversation(

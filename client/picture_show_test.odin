@@ -1084,6 +1084,7 @@ testKeysReachAMessagesFiles :: proc(t: ^testing.T) {
 // them, whichever way the other came.
 @(test)
 testAPickAndAnEditHistoryEndEachOther :: proc(t: ^testing.T) {
+	testHoldLock(t, &messageChangeSendBridgeTestMutex)
 	test: ShowTest
 	ShowTest_init(&test)
 	defer ShowTest_destroy(&test)

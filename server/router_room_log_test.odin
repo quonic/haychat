@@ -41,6 +41,23 @@ routerRoomLogTestIDs :: proc(ids: []int) -> [dynamic]int {
 	return list
 }
 
+// What the database wrote to a room's log, with its members and managers after it. It takes
+// entries.
+routerRoomLogTestUpdate :: proc(
+	roomID, afterVersion: int,
+	members, managers: []int,
+	entries: ..[]u8,
+) -> common.RoomLogUpdate {
+	update := common.RoomLogUpdate {
+		roomId         = roomID,
+		afterVersion   = afterVersion,
+		memberUserIDs  = routerRoomLogTestIDs(members),
+		managerUserIDs = routerRoomLogTestIDs(managers),
+	}
+	append(&update.entries, ..entries)
+	return update
+}
+
 @(private = "file")
 routerRoomLogTestEntry :: proc(fill: u8) -> []u8 {
 	entry := make([]u8, 210)
@@ -81,13 +98,11 @@ testRoomLogRouterAppendFansOutToMembersManagersAndTarget :: proc(t: ^testing.T) 
 			success = true,
 			result = common.DatabaseAppendRoomLogResult {
 				outcome = .Applied,
-				entry = stored,
+				update = routerRoomLogTestUpdate(9, 3, {43, 44}, {42}, stored),
 				version = 4,
 				action = .Add,
 				targetUserId = 44,
 				membershipChanged = true,
-				memberUserIDs = routerRoomLogTestIDs({43, 44}),
-				managerUserIDs = routerRoomLogTestIDs({42}),
 				access = .MemberInvite,
 			},
 		},
@@ -272,9 +287,7 @@ testRoomLogRouterServerRemovalSendsTheEntry :: proc(t: ^testing.T) {
 				changed = true,
 				access = .AdminInvite,
 				memberUserIDs = routerRoomLogTestIDs({44}),
-				logEntry = entry,
-				logVersion = 6,
-				managerUserIDs = routerRoomLogTestIDs({44}),
+				update = routerRoomLogTestUpdate(9, 5, {44}, {44}, entry),
 			},
 		},
 	)
@@ -408,11 +421,8 @@ testRoomLogRouterBanSendsRemovalsAndFailedRooms :: proc(t: ^testing.T) {
 	append(
 		&removals,
 		common.DatabaseBanRoomRemoval {
-			roomId = 9,
-			logEntry = routerRoomLogTestEntry(7),
-			logVersion = 6,
-			memberUserIDs = routerRoomLogTestIDs({44}),
-			managerUserIDs = routerRoomLogTestIDs({44}),
+			wasMember = true,
+			update = routerRoomLogTestUpdate(9, 5, {44}, {44}, routerRoomLogTestEntry(7)),
 		},
 	)
 	result := common.DatabaseAdminUserResult {
@@ -512,20 +522,20 @@ testRoomLogRouterBanSendsManagerRemovals :: proc(t: ^testing.T) {
 	append(
 		&removals,
 		common.DatabaseBanRoomRemoval {
-			roomId = 9,
-			logEntry = routerRoomLogTestEntry(7),
-			logVersion = 6,
-			managerLogEntry = routerRoomLogTestEntry(8),
-			managerLogVersion = 7,
-			memberUserIDs = routerRoomLogTestIDs({44}),
-			managerUserIDs = routerRoomLogTestIDs({}),
+			wasMember = true,
+			wasManager = true,
+			update = routerRoomLogTestUpdate(
+				9,
+				5,
+				{44},
+				{},
+				routerRoomLogTestEntry(7),
+				routerRoomLogTestEntry(8),
+			),
 		},
 		common.DatabaseBanRoomRemoval {
-			roomId = 10,
-			managerLogEntry = routerRoomLogTestEntry(9),
-			managerLogVersion = 3,
-			memberUserIDs = routerRoomLogTestIDs({44}),
-			managerUserIDs = routerRoomLogTestIDs({42}),
+			wasManager = true,
+			update = routerRoomLogTestUpdate(10, 2, {44}, {42}, routerRoomLogTestEntry(9)),
 		},
 	)
 	result := common.DatabaseAdminUserResult {

@@ -757,6 +757,10 @@ State_transportProtocolError :: proc(
 	   State_e2eePublishAsNewer(state, serverID) {
 		return
 	}
+	if message == common.ROOM_LOG_LIST_UNKNOWN_MESSAGE &&
+	   State_roomLogListRefused(state, serverID) {
+		return // Only a change of a member list is refused with it
+	}
 	if message == common.SYNC_REQUEST_INVALID_MESSAGE {
 		State_messageSyncRequestRefused(state, serverID)
 		return
@@ -828,6 +832,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 			event.roomKeyEpoch,
 			event.senderID,
 			event.peerUserID,
+			event.roomKeyDevice,
 			event.roomKeyChainID,
 		)
 	case .RoomListReceived:

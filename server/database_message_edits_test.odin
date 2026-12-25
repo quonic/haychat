@@ -831,7 +831,7 @@ testRemovedEditsStayReservedAgainstPostgreSQL :: proc(t: ^testing.T) {
 			chainId         = chain,
 			chainIndex      = chainIndex,
 		}
-		response := databaseExecuteRequest(conn, request)
+		response := databaseExecuteRequest(conn, databaseTestOnChain(conn, request))
 		defer IPC__database_query_response_deinit(response)
 		posted, ok := response.result.(common.DatabasePostRoomChatMessageResult)
 		assert(response.success && ok, fmt.tprintf("expected the post to run: %s", response.message))
@@ -844,21 +844,19 @@ testRemovedEditsStayReservedAgainstPostgreSQL :: proc(t: ^testing.T) {
 		chain: common.ChainID,
 		editID: common.ClientMessageID,
 	) -> common.MessageChangeOutcome {
-		return messageEditSQLTestRun(
-				conn,
-				common.DatabaseMessageChangeRequest {
-					action = .EditRoom,
-					actorUserId = actor,
-					roomId = roomID,
-					messageId = messageID,
-					originalClientMessageId = original,
-					clientMessageId = editID,
-					sealed = []u8{4, 5, 6},
-					epoch = 1,
-					chainId = chain,
-					chainIndex = chainIndex,
-				},
-			).outcome
+		request := common.DatabaseMessageChangeRequest {
+			action                  = .EditRoom,
+			actorUserId             = actor,
+			roomId                  = roomID,
+			messageId               = messageID,
+			originalClientMessageId = original,
+			clientMessageId         = editID,
+			sealed                  = []u8{4, 5, 6},
+			epoch                   = 1,
+			chainId                 = chain,
+			chainIndex              = chainIndex,
+		}
+		return messageEditSQLTestRun(conn, databaseTestOnChain(conn, request)).outcome
 	}
 	sealedID := databaseTestClientMessageID()
 	sealedKeptID := databaseTestClientMessageID()

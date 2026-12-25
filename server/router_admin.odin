@@ -407,12 +407,12 @@ MainRouterState_adminSuccessMessage :: proc(
 		// Protocol 33 (#195): the manager sets too, and how many rooms have no manager left.
 		removed, demoted, unmanaged := 0, 0, 0
 		for removal in result.banRemovals {
-			if removal.logEntry != nil {
+			if removal.wasMember {
 				removed += 1
 			}
-			if removal.managerLogEntry != nil {
+			if removal.wasManager {
 				demoted += 1
-				if len(removal.managerUserIDs) == 0 {
+				if len(removal.update.managerUserIDs) == 0 {
 					unmanaged += 1
 				}
 			}
@@ -714,45 +714,24 @@ MainRouterState_sendBanRemovals :: proc(
 	requesterPeerID: u32,
 ) {
 	for removal in removals {
-		// Both entries in one ServerRoomLog, the Remove first, so clients move to the last
-		// epoch at once.
-		entries: [2][]u8
-		count := 0
-		firstVersion := removal.logEntry != nil ? removal.logVersion : removal.managerLogVersion
-		if removal.logEntry != nil {
-			entries[count] = removal.logEntry
-			count += 1
+		if removal.wasMember {
 			MainRouterState_voiceEvictUser(
 				pm,
 				state,
-				removal.roomId,
+				removal.update.roomId,
 				userID,
 				VOICE_LEFT_REMOVED_FROM_ROOM,
 			)
 		}
-		if removal.managerLogEntry != nil {
-			entries[count] = removal.managerLogEntry
-			count += 1
-		}
-		MainRouterState_sendRoomLogEntries(
-			pm,
-			state,
-			removal.roomId,
-			firstVersion,
-			entries[:count],
-			removal.memberUserIDs[:],
-			removal.managerUserIDs[:],
-			userID,
-			requesterPeerID,
-		)
-		if removal.logEntry != nil {
+		MainRouterState_sendRoomLogUpdate(pm, state, removal.update, userID, requesterPeerID)
+		if removal.wasMember {
 			MainRouterState_sendRoomMembershipChange(
 				pm,
 				state,
-				removal.roomId,
+				removal.update.roomId,
 				userID,
 				false,
-				removal.memberUserIDs[:],
+				removal.update.memberUserIDs[:],
 				requesterPeerID,
 			)
 		}

@@ -142,6 +142,18 @@ KAT_TREE_ROOT_3 :: "ea7bbc81578ffbb877c147004eec86d7d298f8b77ebe5de4c1c3e4c3d53f
 @(private = "file")
 KAT_TREE_ROOT_100 :: "bbd30f82ff75830bd20b20bfc00da534af1443f418be456c4f9ea430cf199025"
 @(private = "file")
+KAT_TREE_ROOT_500 :: "cd0c1c2ae48e78e70ecd867ab78575a1bc789cfbf8363efa0f3c274818087177"
+@(private = "file")
+KAT_TREE_PATH_500_257 ::
+	"d9ee06674489ba5cad6bbb3869ba3fb96b8846450fd368b3714c94c645cb5e806cb8726f5a607a5a" +
+	"d38e80a48c13e1cc4ab7d63fcc263f9cdb08abf9d8f121fb36e85df562f14ca563fae20c98d84316" +
+	"82591f4d21740ac3daaceb53682edacdf10baeb3070754354bbd29737c1e2fc0b9e4d42f591a7300" +
+	"52e9dc3cbc9557ccfc259eb3448317e4cbdc4cee952acd086c5fe76c9fa26bcfa151d4a7afeaf8ce" +
+	"90a5445a15f09905408a835996509b2ed4b6d737ab6c85dc2071fe27964fc4519c8823a905127898" +
+	"dad6a0eb6a783ffdbcf9e8c312d9aecaecc1f9d3101e1c4f2edb83b35cf1e206d76b75de4c760fea" +
+	"cbeac89e4cd3929a5e9cc75bc014e0f9d93bb5f39f3ebc5975402e795270a7ce3ff8b3ce42b40a65" +
+	"1a4be80454e01d7d"
+@(private = "file")
 KAT_TREE_PATH_100_68 ::
 	"fee33360fbbb7be8551289edbe7520cb9f237838041135152060fd126c691f93420825e7db67ad41" +
 	"004525522637148f034114f9e3f902cc88537784b439caa5bb38e607ded4a2dde58243a7bc451f59" +
@@ -480,7 +492,7 @@ testE2EEConstants :: proc(t: ^testing.T) {
 	assert(VOICE_KEY_AAD_SIZE == 104, fmt.tprintf("voice key AAD: %d", VOICE_KEY_AAD_SIZE))
 	assert(VOICE_KEY_PLAINTEXT_SIZE == 77, "expected a 77-byte voice key plaintext")
 	assert(
-		sealedEnvelopeSize(SEALED_ENVELOPE_MAX_WRAPS, VOICE_KEY_PLAINTEXT_SIZE) <=
+		sealedEnvelopeSize(ENCRYPTED_ROOM_MEMBERS_MAX, VOICE_KEY_PLAINTEXT_SIZE) <=
 		SEALED_ENVELOPE_V1_MAX_BYTES,
 		"expected a voice key to 100 members to fit",
 	)
@@ -503,7 +515,7 @@ testE2EEConstants :: proc(t: ^testing.T) {
 	assert(ROOM_LOG_ENTRY_MIN_BYTES == 203, "expected 203-byte minimal log entries")
 	assert(ROOM_LOG_ENTRY_MAX_BYTES == 4208, "expected 4208-byte maximal log entries")
 	assert(
-		sealedEnvelopeSize(SEALED_ENVELOPE_MAX_WRAPS, 68) <= SEALED_ENVELOPE_V1_MAX_BYTES,
+		sealedEnvelopeSize(ENCRYPTED_ROOM_MEMBERS_MAX, 68) <= SEALED_ENVELOPE_V1_MAX_BYTES,
 		"expected a key distribution to 100 members to fit",
 	)
 	assert(
@@ -979,8 +991,8 @@ testEnvelopeRoundTripOneAndManyRecipients :: proc(t: ^testing.T) {
 	assert(openErr == .None && string(result) == plaintext, "expected the sender's wrap to open")
 
 	// ENCRYPTED_ROOM_MEMBERS_MAX recipients, each opening its own wrap.
-	recipients: [SEALED_ENVELOPE_MAX_WRAPS + 1]EnvelopeRecipient
-	keyPairs: [SEALED_ENVELOPE_MAX_WRAPS + 1]EncryptionKeyPair
+	recipients: [ENCRYPTED_ROOM_MEMBERS_MAX + 1]EnvelopeRecipient
+	keyPairs: [ENCRYPTED_ROOM_MEMBERS_MAX + 1]EncryptionKeyPair
 	for index in 0 ..< len(recipients) {
 		keyPairs[index] = testEncryptionKeyPair(fmt.tprintf("member-%d", index))
 		recipients[index] = {100 + index, keyPairs[index].publicKey, nil}
@@ -989,12 +1001,12 @@ testEnvelopeRoundTripOneAndManyRecipients :: proc(t: ^testing.T) {
 		.SenderKey,
 		aad[:],
 		transmute([]u8)plaintext,
-		recipients[:SEALED_ENVELOPE_MAX_WRAPS],
+		recipients[:ENCRYPTED_ROOM_MEMBERS_MAX],
 		alice.privateKey,
 		buffer[:],
 	)
 	assert(err == .None, fmt.tprintf("expected 100 recipients to seal, got %v", err))
-	for index in 0 ..< SEALED_ENVELOPE_MAX_WRAPS {
+	for index in 0 ..< ENCRYPTED_ROOM_MEMBERS_MAX {
 		result, openErr = openEnvelope(
 			buffer[:n],
 			.SenderKey,
@@ -1012,8 +1024,8 @@ testEnvelopeRoundTripOneAndManyRecipients :: proc(t: ^testing.T) {
 		.SenderKey,
 		aad[:],
 		alice.publicKey,
-		recipients[SEALED_ENVELOPE_MAX_WRAPS].userID,
-		keyPairs[SEALED_ENVELOPE_MAX_WRAPS],
+		recipients[ENCRYPTED_ROOM_MEMBERS_MAX].userID,
+		keyPairs[ENCRYPTED_ROOM_MEMBERS_MAX],
 		opened[:],
 	)
 	assert(openErr == .NoWrapForRecipient, fmt.tprintf("non-recipient: %v", openErr))
@@ -1051,7 +1063,8 @@ testEnvelopeRoundTripOneAndManyRecipients :: proc(t: ^testing.T) {
 		return err
 	}
 	text := transmute([]u8)plaintext
-	assert(sealCase(recipients[:], text, aad[:], buffer[:]) == .BadWrapCount, "101 recipients")
+	tooMany := make([]EnvelopeRecipient, SEALED_ENVELOPE_MAX_WRAPS + 1, context.temp_allocator)
+	assert(sealCase(tooMany, text, aad[:], buffer[:]) == .BadWrapCount, "501 recipients")
 	assert(sealCase(nil, text, aad[:], buffer[:]) == .NoRecipients, "no recipients")
 	duplicate := [2]EnvelopeRecipient{recipients[0], recipients[0]}
 	assert(
@@ -1291,7 +1304,7 @@ testEnvelopeTruncationAndStructure :: proc(t: ^testing.T) {
 	assert(structureCase(vector, 1, 5) == .UnknownKind, "kind 5")
 	assert(structureCase(vector, 34, 0) == .BadWrapCount, "zero wraps")
 	assert(structureCase(vector, 34, 3) == .Truncated, "three wraps claimed")
-	assert(structureCase(vector, 35, 1) == .BadWrapCount, "257 wraps")
+	assert(structureCase(vector, 35, 2) == .BadWrapCount, "513 wraps")
 	assert(structureCase(vector, 36, 0) == .BadRecipientUserID, "user ID 0")
 	assert(structureCase(vector, 43, 0x80) == .BadRecipientUserID, "negative user ID")
 	assert(structureCase(vector, 36 + 56, TEST_ALICE_ID) == .DuplicateRecipient, "duplicate")
@@ -2360,12 +2373,12 @@ testRoomKeyForwardVectorAndRoundTrip :: proc(t: ^testing.T) {
 	// A fresh forward from a later start, through the public sealing procedure.
 	chainKey := advanceSenderChainKey(testChainKey0())
 	carolKEM := testKEMKey("carol")
+	toCarol := [1]EnvelopeRecipient{{TEST_CAROL_ID, carolKeys.publicKey, &carolKEM.encapsulation}}
 	n, sealErr := sealRoomKeyForward(
 		fields,
 		1,
 		chainKey,
-		carolKeys.publicKey,
-		&carolKEM.encapsulation,
+		toCarol[:],
 		bob.privateKey,
 		buffer[:],
 	)
@@ -2395,34 +2408,78 @@ testRoomKeyForwardVectorAndRoundTrip :: proc(t: ^testing.T) {
 	)
 
 	// The field rules: a forwarder is never the sender, nor the recipient.
-	carolPublic := carolKeys.publicKey
-	carolEK := &carolKEM.encapsulation
 	bad := fields
 	bad.forwarderUserID = TEST_ALICE_ID
-	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, carolPublic, carolEK, bob.privateKey, buffer[:])
+	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, toCarol[:], bob.privateKey, buffer[:])
 	assert(sealErr == .BadForwarderUserID, fmt.tprintf("sender as forwarder: %v", sealErr))
 	bad = fields
 	bad.forwarderUserID = 0
-	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, carolPublic, carolEK, bob.privateKey, buffer[:])
+	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, toCarol[:], bob.privateKey, buffer[:])
 	assert(sealErr == .BadForwarderUserID, fmt.tprintf("no forwarder: %v", sealErr))
 	bad = fields
+	bad.recipientUserID = TEST_DAVE_ID
+	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, toCarol[:], bob.privateKey, buffer[:])
+	assert(sealErr == .WrongRecipients, fmt.tprintf("a wrap for somebody else: %v", sealErr))
 	bad.recipientUserID = TEST_BOB_ID
-	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, carolPublic, carolEK, bob.privateKey, buffer[:])
+	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, toCarol[:], bob.privateKey, buffer[:])
 	assert(sealErr == .DuplicateRecipient, fmt.tprintf("forward to self: %v", sealErr))
+	// Unless it names a device (protocol 55): then it is for another one of the same account.
+	bad.binding = {
+		logHash = {0 = 1},
+		chainDeviceKey = {0 = 2},
+	}
+	bobKeys := testEncryptionKeyPair("bob")
+	bobKEM := testKEMKey("bob")
+	toBob := [1]EnvelopeRecipient{{TEST_BOB_ID, bobKeys.publicKey, &bobKEM.encapsulation}}
+	size: int
+	size, sealErr = sealRoomKeyForward(bad, 0, chainKey, toBob[:], bob.privateKey, buffer[:])
+	assert(sealErr == .None, fmt.tprintf("forward to another own device: %v", sealErr))
+	distribution, err = openRoomKeyForward(
+		buffer[:size],
+		bad,
+		bob.publicKey,
+		bobKeys,
+		ownKEMKey = &bobKEM.decapsulation,
+	)
+	assert(err == .None && distribution.chainKey == chainKey, "expected it to open there")
 	bad = fields
 	bad.epoch = 0
-	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, carolPublic, carolEK, bob.privateKey, buffer[:])
+	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, toCarol[:], bob.privateKey, buffer[:])
 	assert(sealErr == .BadEpoch, fmt.tprintf("epoch 0: %v", sealErr))
 	_, sealErr = sealRoomKeyForward(
 		fields,
 		0,
 		chainKey,
-		carolKeys.publicKey,
-		carolEK,
+		toCarol[:],
 		testUser("dave", TEST_DAVE_ID).privateKey,
 		buffer[:],
 	)
 	assert(sealErr == .None, "a forward signed by anyone seals; the opener's pin decides")
+
+	// For two of carol's devices, each of which opens it with its own key.
+	phoneKeys, phoneKEM := testEncryptionKeyPair("carol-phone"), testKEMKey("carol-phone")
+	both := [2]EnvelopeRecipient {
+		toCarol[0],
+		{TEST_CAROL_ID, phoneKeys.publicKey, &phoneKEM.encapsulation},
+	}
+	n, sealErr = sealRoomKeyForward(fields, 1, chainKey, both[:], bob.privateKey, buffer[:])
+	assert(sealErr == .None, fmt.tprintf("expected two wraps, got %v", sealErr))
+	for device in 0 ..< 2 {
+		keys, kem := carolKeys, carolKEM
+		if device == 1 {
+			keys, kem = phoneKeys, phoneKEM
+		}
+		distribution, err = openRoomKeyForward(
+			buffer[:n],
+			fields,
+			bob.publicKey,
+			keys,
+			{},
+			&kem.decapsulation,
+		)
+		assert(err == .None, "expected every device to open it")
+		assert(distribution.chainKey == chainKey, "expected the chain's key")
+	}
 }
 
 @(test)
@@ -4921,12 +4978,12 @@ testEnvelopeV2RoundTripAndSplit :: proc(t: ^testing.T) {
 	assert(SEALED_ENVELOPE_V2_HEADER_SIZE == 37, "expected a 37-byte v2 header")
 	assert(SEALED_ENVELOPE_V2_CORE_OVERHEAD == 145, "expected 145 bytes of v2 core overhead")
 	assert(
-		sealedEnvelopeV2CoreSize(SEALED_ENVELOPE_MAX_WRAPS, VOICE_KEY_PLAINTEXT_SIZE) <=
+		sealedEnvelopeV2CoreSize(ENCRYPTED_ROOM_MEMBERS_MAX, VOICE_KEY_PLAINTEXT_SIZE) <=
 		SEALED_ENVELOPE_CORE_MAX_BYTES,
 		"expected a 100-member core to fit",
 	)
 	assert(
-		sealedEnvelopeV2Size(SEALED_ENVELOPE_MAX_WRAPS, VOICE_KEY_PLAINTEXT_SIZE) <=
+		sealedEnvelopeV2Size(ENCRYPTED_ROOM_MEMBERS_MAX, VOICE_KEY_PLAINTEXT_SIZE) <=
 		SEALED_ENVELOPE_MAX_BYTES,
 		"expected a 100-member envelope to fit",
 	)
@@ -5013,7 +5070,7 @@ testEnvelopeV2RoundTripAndSplit :: proc(t: ^testing.T) {
 	core, wrap := testV2Split(buffer[:n], TEST_BOB_ID)
 	assert(testOpenV2As(core, wrap, "bob", TEST_BOB_ID) == .None, "expected one wrap to open")
 
-	many := make([]EnvelopeRecipient, SEALED_ENVELOPE_MAX_WRAPS, context.temp_allocator)
+	many := make([]EnvelopeRecipient, ENCRYPTED_ROOM_MEMBERS_MAX, context.temp_allocator)
 	for &recipient, index in many {
 		recipient = testRecipient(fmt.tprintf("member-%d", index), 100 + index)
 	}
@@ -5026,7 +5083,7 @@ testEnvelopeV2RoundTripAndSplit :: proc(t: ^testing.T) {
 		buffer,
 	)
 	assert(err == .None, fmt.tprintf("expected a 100-wrap envelope, got %v", err))
-	for index in ([2]int{0, SEALED_ENVELOPE_MAX_WRAPS - 1}) {
+	for index in ([2]int{0, ENCRYPTED_ROOM_MEMBERS_MAX - 1}) {
 		name := fmt.tprintf("member-%d", index)
 		core, wrap = testV2Split(buffer[:n], 100 + index)
 		assert(testOpenV2As(core, wrap, name, 100 + index) == .None, "expected member to open")
@@ -5143,8 +5200,8 @@ testEnvelopeV2StructureCheck :: proc(t: ^testing.T) {
 		"expected an unknown kind refused")
 	assert(check(copied, data, proc(data: []u8) {data[35] = 0}) == .BadWrapCount,
 		"expected zero wraps refused")
-	assert(check(copied, data, proc(data: []u8) {data[35] = 101}) == .BadWrapCount,
-		"expected 101 wraps refused")
+	assert(check(copied, data, proc(data: []u8) {data[36] = 2}) == .BadWrapCount,
+		"expected 514 wraps refused")
 	assert(check(copied, data, proc(data: []u8) {data[0] = 4}) == .UnsupportedVersion,
 		"expected version 4 refused")
 
@@ -5717,7 +5774,13 @@ testEnvelopeTreeVectors :: proc(t: ^testing.T) {
 	roots := [?]struct {
 		count: int,
 		hex:   string,
-	}{{1, KAT_TREE_ROOT_1}, {2, KAT_TREE_ROOT_2}, {3, KAT_TREE_ROOT_3}, {100, KAT_TREE_ROOT_100}}
+	} {
+		{1, KAT_TREE_ROOT_1},
+		{2, KAT_TREE_ROOT_2},
+		{3, KAT_TREE_ROOT_3},
+		{500, KAT_TREE_ROOT_500},
+		{100, KAT_TREE_ROOT_100},
+	}
 	for expected in roots {
 		assert(
 			EnvelopeTree_build(tree, leaves[:expected.count * ENVELOPE_TREE_HASH_SIZE]),
@@ -5732,11 +5795,14 @@ testEnvelopeTreeVectors :: proc(t: ^testing.T) {
 	buffer: [ENVELOPE_V3_PATH_MAX_BYTES]u8
 	path := EnvelopeTree_path(tree, 68, &buffer)
 	assert(testHexEqual(path, KAT_TREE_PATH_100_68), "expected the path of leaf 68 of 100")
+	assert(EnvelopeTree_build(tree, leaves), "expected a tree over 500")
+	path = EnvelopeTree_path(tree, 257, &buffer)
+	assert(testHexEqual(path, KAT_TREE_PATH_500_257), "expected the path of leaf 257 of 500")
 
 	// Every root and path of 1 to 100 leaves, as the RFC's recursive definition gives them.
 	hash: sha2.Context_256
 	sha2.init_256(&hash)
-	for count in 1 ..= SEALED_ENVELOPE_MAX_WRAPS {
+	for count in 1 ..= 100 {
 		built := EnvelopeTree_build(tree, leaves[:count * ENVELOPE_TREE_HASH_SIZE])
 		assert(built, "expected a tree")
 		root := EnvelopeTree_root(tree)
@@ -5766,11 +5832,14 @@ testEnvelopeTreePaths :: proc(t: ^testing.T) {
 		reached, ok := envelopeTreePathRoot(leaf, position, count, path)
 		return ok && reached == root
 	}
-	for count in 1 ..= SEALED_ENVELOPE_MAX_WRAPS {
+	// Every tree up to a full room with one device each, and some of the larger ones.
+	larger := [?]int{127, 128, 129, 256, 257, SEALED_ENVELOPE_MAX_WRAPS}
+	for tree_ in 1 ..= 100 + len(larger) {
+		count := tree_ <= 100 ? tree_ : larger[tree_ - 101]
 		built := EnvelopeTree_build(tree, leaves[:count * ENVELOPE_TREE_HASH_SIZE])
 		assert(built, "expected a tree")
 		root := EnvelopeTree_root(tree)
-		for position in 0 ..< count {
+		for position := 0; position < count; position += count <= 100 ? 1 : 61 {
 			leaf := testTreeLeaf(leaves, position)
 			path := EnvelopeTree_path(tree, position, &buffer)
 			name := fmt.tprintf("leaf %d of %d", position, count)
@@ -5819,9 +5888,9 @@ testEnvelopeTreePaths :: proc(t: ^testing.T) {
 	assert(!EnvelopeTree_build(tree, nil), "expected no tree over nothing")
 	assert(!EnvelopeTree_build(tree, leaves[:33]), "expected no tree over a part of a hash")
 	tooMany := make([]u8, len(leaves) + ENVELOPE_TREE_HASH_SIZE, context.temp_allocator)
-	assert(!EnvelopeTree_build(tree, tooMany), "expected no tree over 101 leaves")
+	assert(!EnvelopeTree_build(tree, tooMany), "expected no tree over 501 leaves")
 	_, ok := envelopeTreePathRoot({}, 0, SEALED_ENVELOPE_MAX_WRAPS + 1, nil)
-	assert(!ok, "expected no path among 101 leaves")
+	assert(!ok, "expected no path among 501 leaves")
 	// A node never reads as a leaf: the hashes are in different domains.
 	pair: [2 * ENVELOPE_TREE_HASH_SIZE]u8
 	left, right := testTreeLeaf(leaves, 0), testTreeLeaf(leaves, 1)
@@ -5932,9 +6001,16 @@ testEnvelopeV3RoundTripAndSplit :: proc(t: ^testing.T) {
 	assert(
 		sealedEnvelopeV3Size(SEALED_ENVELOPE_MAX_WRAPS, VOICE_KEY_PLAINTEXT_SIZE) <=
 		SEALED_ENVELOPE_MAX_BYTES,
-		"expected a 100-member envelope to fit",
+		"expected a full room with five devices each to fit",
 	)
-	assert(ENVELOPE_V3_PATH_MAX_BYTES == 224, "expected 224 bytes of path at most")
+	assert(SEALED_ENVELOPE_MAX_WRAPS == 500, "expected at most 500 wraps")
+	assert(
+		sealedEnvelopeV3CoreSize(DIRECT_MESSAGE_PLAINTEXT_MAX_SIZE) +
+		SEALED_ENVELOPE_MAX_WRAPS * ENVELOPE_V3_WRAP_SIZE <=
+		SEALED_ENVELOPE_MAX_BYTES,
+		"expected the largest core to fit with them",
+	)
+	assert(ENVELOPE_V3_PATH_MAX_BYTES == 288, "expected 288 bytes of path at most")
 
 	buffer := make([]u8, SEALED_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	data := testSealV3Three(buffer)
@@ -5991,7 +6067,7 @@ testEnvelopeV3RoundTripAndSplit :: proc(t: ^testing.T) {
 		)
 	}
 
-	// One recipient: no path. 100: the first, a middle and the last open.
+	// One recipient: no path. 500: the first, a middle and the last open.
 	data = testSealV3({testRecipient("bob", TEST_BOB_ID)}, buffer)
 	core, own := testV3Split(data, 0)
 	assert(len(own.path) == 0, "expected an empty path for the only wrap")
@@ -6002,7 +6078,7 @@ testEnvelopeV3RoundTripAndSplit :: proc(t: ^testing.T) {
 		recipient = testRecipient(fmt.tprintf("member-%d", index), 100 + index)
 	}
 	data = testSealV3(many[:SEALED_ENVELOPE_MAX_WRAPS], buffer)
-	for index in ([3]int{0, 57, SEALED_ENVELOPE_MAX_WRAPS - 1}) {
+	for index in ([3]int{0, 257, SEALED_ENVELOPE_MAX_WRAPS - 1}) {
 		core, own = testV3Split(data, index)
 		assert(
 			testOpenV3As(core, own, fmt.tprintf("member-%d", index), 100 + index) == .None,
@@ -6219,8 +6295,8 @@ testEnvelopeV3StructureCheck :: proc(t: ^testing.T) {
 		"expected an unknown kind refused")
 	assert(check(copied, data, proc(data: []u8) {data[35] = 0}) == .BadWrapCount,
 		"expected zero wraps refused")
-	assert(check(copied, data, proc(data: []u8) {data[35] = 101}) == .BadWrapCount,
-		"expected 101 wraps refused")
+	assert(check(copied, data, proc(data: []u8) {data[36] = 2}) == .BadWrapCount,
+		"expected 514 wraps refused")
 	assert(check(copied, data, proc(data: []u8) {data[35] = 2}) == .TrailingBytes,
 		"expected a wrap more than the core counts refused")
 

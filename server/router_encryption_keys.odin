@@ -311,7 +311,30 @@ MainRouterState_handlePublishEncryptionKeyResult :: proc(
 		return
 	}
 	MainRouterState_sendBundleRefusal(pm, state, request.peerID, published.refusal)
+	MainRouterState_noteEncryptionKey(state, published)
 	MainRouterState_sendKeyChanged(pm, state, published)
+}
+
+// Remembers the key of a bundle that is stored now for the sessions of its device: which of an
+// account's wraps the router hands them (voice.odin).
+MainRouterState_noteEncryptionKey :: proc(
+	state: ^MainRouterState,
+	published: common.DatabasePublishEncryptionKeyResult,
+) {
+	if published.refusal != .None || published.bundle.userId == 0 {
+		return
+	}
+	keyID := common.encryptionKeyID(
+		published.bundle.encryptionPublicKey,
+		common.kemPublicKeyDigest(published.bundle.kemPublicKey),
+	)
+	for _, &session in state.peerSessions {
+		if session.isAuthenticated &&
+		   session.authenticatedUserID == published.bundle.userId &&
+		   common.deviceTag(session.clientDeviceKey) == published.bundle.deviceTag {
+			session.encryptionKeyID = keyID
+		}
+	}
 }
 
 // Tells the session that its bundle was refused, and why. A device that was removed a moment ago

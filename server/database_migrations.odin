@@ -2413,6 +2413,93 @@ DATABASE_MESSAGE_DEVICES_CHECKS ::
 	"to_regclass('direct_message_edit_wraps')) AND (contype IN ('p', 'c') " +
 	"OR (contype = 'f' AND confdeltype = 'c'))))"
 
+// Migration 35, rooms by device (#86 package MD4, protocol 55,
+// docs/plan/2026-12-24-multi-device.md, sections 8.1, 8.2 and 18.2):
+//
+// - room_log_entries: an entry of format 2 has up to 7537 bytes
+//   (common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES).
+// - room_log_lists: the device lists that a room's member log names. A log can be read only with
+//   them, so every room keeps its own copies: user_device_lists loses an account's when its key is
+//   changed in SQL. version is that of the entry that first named the list. A row without a list
+//   says that the server has compared the list with the log as it was at that version, and that it
+//   said nothing new. Then it says nothing new to a longer log either, and nobody has to look
+//   again until the log is truncated below that version.
+// - room_log_devices: which device may write in a room, and from when until when
+//   (common.RoomLogDeviceSpan), so that the statements that store a message or a key can ask. An
+//   account without a row has its account key as its only device. Derived data, like
+//   room_log_managers: the log is the source.
+// - room_key_envelopes.log_hash (the log's entry at that epoch), device_key (whose chain it is) and
+//   signer (who signed it, common.MessageSigner): all three NULL for an envelope from before, which
+//   the account key signed for a chain of its own.
+// - room_key_envelope_wraps: an account can have several wraps, one for each key, so the key's name
+//   is part of the primary key. It is empty instead of NULL for a wrap from before protocol 49.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_35_ROOM_DEVICES_SQL ::
+	"ALTER TABLE room_log_entries DROP CONSTRAINT room_log_entries_entry_size, " +
+	"ADD CONSTRAINT room_log_entries_entry_size " +
+	"CHECK (octet_length(entry) BETWEEN 1 AND 7537); " +
+	"CREATE TABLE room_log_lists (" +
+	"room_id BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, " +
+	"list_hash BYTEA NOT NULL, " +
+	"list BYTEA NULL, " +
+	"version BIGINT NOT NULL, " +
+	"PRIMARY KEY (room_id, list_hash), " +
+	"CONSTRAINT room_log_lists_hash_size CHECK (octet_length(list_hash) = 32), " +
+	"CONSTRAINT room_log_lists_size CHECK (octet_length(list) BETWEEN 155 AND 3179), " +
+	"CONSTRAINT room_log_lists_version CHECK (version >= 1)); " +
+	"CREATE TABLE room_log_devices (" +
+	"room_id BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, " +
+	"user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE, " +
+	"device_key BYTEA NOT NULL, " +
+	"from_version BIGINT NOT NULL, " +
+	"until_version BIGINT NULL, " +
+	"PRIMARY KEY (room_id, user_id, device_key, from_version), " +
+	"CONSTRAINT room_log_devices_key_size CHECK (octet_length(device_key) = 32), " +
+	"CONSTRAINT room_log_devices_versions " +
+	"CHECK (from_version >= 0 AND until_version > from_version)); " +
+	"ALTER TABLE room_key_envelopes ADD COLUMN log_hash BYTEA NULL, " +
+	"ADD COLUMN device_key BYTEA NULL, ADD COLUMN signer BYTEA NULL, " +
+	"ADD CONSTRAINT room_key_envelopes_device CHECK (" +
+	"(log_hash IS NULL AND device_key IS NULL AND signer IS NULL) OR " +
+	"(log_hash IS NOT NULL AND octet_length(log_hash) = 32 " +
+	"AND device_key IS NOT NULL AND octet_length(device_key) = 32 " +
+	"AND signer IS NOT NULL AND octet_length(signer) BETWEEN 8 AND 72 " +
+	"AND octet_length(signer) % 16 = 8)); " +
+	"ALTER TABLE room_key_envelope_wraps ALTER COLUMN key_id SET EXPRESSION AS " +
+	"(CASE WHEN octet_length(wrap) = 1152 THEN substring(wrap FROM 9 FOR 8) ELSE ''::bytea END); " +
+	"ALTER TABLE room_key_envelope_wraps ALTER COLUMN key_id SET NOT NULL, " +
+	"DROP CONSTRAINT room_key_envelope_wraps_pkey, " +
+	"ADD PRIMARY KEY (envelope_id, user_id, key_id);"
+
+// What migration 35 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_ROOM_DEVICES_CHECKS ::
+	"('room log entry size', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('room_log_entries') " +
+	"AND conname = 'room_log_entries_entry_size' " +
+	"AND pg_get_constraintdef(oid) LIKE '%7537%')), " +
+	"('room_log_lists columns', (SELECT count(*) = 4 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'room_log_lists' " +
+	"AND ((is_nullable = 'NO' AND column_name IN ('room_id', 'list_hash', 'version')) " +
+	"OR (is_nullable = 'YES' AND column_name = 'list')))), " +
+	"('room_log_devices columns', (SELECT count(*) = 5 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'room_log_devices' " +
+	"AND ((is_nullable = 'NO' AND column_name IN ('room_id', 'user_id', 'device_key', " +
+	"'from_version')) OR (is_nullable = 'YES' AND column_name = 'until_version')))), " +
+	"('room log device constraints', (SELECT count(*) = 10 FROM pg_constraint " +
+	"WHERE conrelid IN (to_regclass('room_log_lists'), to_regclass('room_log_devices')) " +
+	"AND (contype IN ('p', 'c') OR (contype = 'f' AND confdeltype = 'c')))), " +
+	"('room key envelope device columns', (SELECT count(*) = 3 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'room_key_envelopes' " +
+	"AND data_type = 'bytea' AND is_nullable = 'YES' " +
+	"AND column_name IN ('log_hash', 'device_key', 'signer'))), " +
+	"('room key envelope device check', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('room_key_envelopes') " +
+	"AND conname = 'room_key_envelopes_device')), " +
+	"('room key envelope wraps by key', (SELECT count(*) = 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('room_key_envelope_wraps') AND contype = 'p' " +
+	"AND cardinality(conkey) = 3))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2614,6 +2701,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_34_MESSAGE_DEVICES_SQL,
 		checks = DATABASE_MESSAGE_DEVICES_CHECKS,
 	},
+	{
+		version = 35,
+		name = "rooms by device",
+		sql = DATABASE_MIGRATION_35_ROOM_DEVICES_SQL,
+		checks = DATABASE_ROOM_DEVICES_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -2780,6 +2873,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_HELD_FILES_CHECKS +
 	", " +
 	DATABASE_MESSAGE_DEVICES_CHECKS +
+	", " +
+	DATABASE_ROOM_DEVICES_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

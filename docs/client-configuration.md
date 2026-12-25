@@ -422,7 +422,7 @@ headless harness (`--config-dir`), never by tests.
 
 ```json
 {
-  "format": 8,
+  "format": 9,
   "server_public_key": "<the server's identity key, hex>",
   "sign_in_number": 12,
   "signed_in_name": "alice",
@@ -480,7 +480,7 @@ headless harness (`--config-dir`), never by tests.
 
 | Key | Purpose |
 | --- | --- |
-| `format` | The file format, 8 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`; an older file loads as is and is written back as 8). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
+| `format` | The file format, 9 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`, protocol 55 the `device_key` of `room_chains`; an older file loads as is and is written back as 9). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
 | `server_public_key` | The server the file belongs to; a file for another key is not used for writing |
 | `sign_in_number` | The number of this profile's last sign-in on the server (protocol 50), 0 before the first one. The client confirms it to the server once it is written here. If the server has seen a later one, a copy of this profile has signed in since, and the client writes a warning to its log ([protocol.md](protocol.md#several-devices-per-account-protocol-50)) |
 | `signed_in_name` | The display name this profile last signed in with (protocol 50). The client asks the server to rename the account only when your name here is another one ([Display Names](rooms-and-accounts.md#display-names)) |
@@ -489,7 +489,7 @@ headless harness (`--config-dir`), never by tests.
 | `users[].devices`, `device_lists`, `older_device_lists`, `awaited_device_lists` | What is known of the account's device lists (protocol 50, [plan](plan/2026-12-24-multi-device.md)), left out for an account without any, which is every account until servers take lists. `devices` are the devices of all lists together, with when each was added and removed; a removal is final and is never forgotten. `device_lists` are the newest lists, and those that an entry of `bundles` names, as they were signed, `older_device_lists` the names of the others, and `awaited_device_lists` those that a device (`device_key`) has named and that no server has sent yet: nothing is encrypted to the account until they are here |
 | `direct_conversations[]` | The accounts (`peer_user_id`) with whom an encrypted direct message was sent or opened on this server (`encrypted` true). Such a conversation is never treated as an ordinary unencrypted one again (no silent downgrade); entries are only ever added |
 | `rooms[]` | One entry per encrypted room whose member log this profile verified: the newest verified entry's version (`log_version`) and SHA-256 (`log_head_hash`). A log the server later serves without that exact entry (a fork) or ending before it (a rollback) is refused with "This room's member list was changed on the server". Heads only move forward and are never removed, even when the room is deleted |
-| `room_chains[]` | The sender chains of encrypted rooms this profile holds (protocol 19): for a room, an epoch (member log version), a sender and a chain ID, the chain key at `start_index`, from which every later message key of that chain is derived. They come from verified key distributions (this profile's own chains included) and are secret like the private keys in `config.json`. This section is a cache: the server keeps every distribution sealed to its recipients, so a lost file is rebuilt by fetching them again, and old room messages open again. The sending side of a chain is never stored: every run of the client starts new chains, so a message index is never used twice |
+| `room_chains[]` | The sender chains of encrypted rooms this profile holds (protocol 19): for a room, an epoch (member log version), a sender and a chain ID, the chain key at `start_index` and the sender's device whose chain it is (`device_key`, protocol 55, left out when that is the account's identity key), from which every later message key of that chain is derived. They come from verified key distributions (this profile's own chains included) and are secret like the private keys in `config.json`. This section is a cache: the server keeps every distribution sealed to its recipients, so a lost file is rebuilt by fetching them again, and old room messages open again. The sending side of a chain is never stored: every run of the client starts new chains, so a message index is never used twice |
 | `cache_files[]` | What this profile last knew of each conversation's [message cache](#message-cache) file, for a room (`room_id`) or a direct conversation (`peer_user_id`): which file it is (`file_id`) and how far it was on the disk (`last_sequence`, the number of its last record). A file that ends earlier, or is another one, is noticed that way. It is brought up to date at most every 10 seconds, after the file itself, so the file may be ahead of it. `erase_at` is when the first message that only the server says is gone is due to be erased, `ended_at` when the profile learned that the account is no longer in the room; both in Unix seconds, and left out when there is nothing. `cursor` is the number of the server's change up to which the file is complete, and `mark` what of that the server may be told ([protocol.md](protocol.md#message-sync-protocol-53)); both are copies of what the file itself says last, belong to `sync.history_id`, and are left out when they are 0. `sync_again` (true) says that the server's numbers began again and the conversation is being read from the beginning. A key backup has this list only together with the messages and without the last three, and a restore makes it true of the files that are there |
 | `sync` | How far the client has fetched the server's encrypted messages. `history_id` is the server's name for the history that the numbers belong to: with another one everything is fetched once more. `direct_cursor` is the number up to which every direct conversation is complete, and `signed_in_seconds` how long this profile was connected while it could write its files. `seen` notes that everything in a conversation up to `change_id` had arrived when that was `seconds`, while something in it waits for its key: after 24 hours of it the client gives up. A key backup has nothing of this, and a restore over the same account leaves this computer's own |
 
@@ -504,10 +504,10 @@ marked again as their messages open, and encrypted rooms' member logs are verifi
 the start and their chains fetched again; it does not lose messages, because they are sealed to
 the encryption key in `config.json`.
 
-**Going back to a client from before protocol 50** is not safe with a file of format 7 or newer. Such a client
-does not write the file, but it also finds no pins in it, since the keys of an account are in
-`bundles` now, where it does not look. So while it runs it takes every account's identity key as if
-for the first time: it shows nobody as verified, and does not notice when the server gives it
+**Going back to a client from before protocol 50** is not safe with a file of format 7 or newer.
+Such a client does not write the file, but it also finds no pins in it, since the keys of an account
+are in `bundles` now, where it does not look. So while it runs it takes every account's identity key
+as if for the first time: it shows nobody as verified, and does not notice when the server gives it
 another key for somebody you know. A server with protocol 50 or newer refuses such a client, but
 one that means harm would not. Back in the newer client everything is as it was, because the file
 was left alone.

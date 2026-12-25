@@ -599,12 +599,13 @@ testMessagesByEveryKindOfComputer :: proc(t: ^testing.T) {
 	removal := TestDeviceAccount_list(net.account, 1_700_000_000)
 	testApplyDeviceLists(bob, SERVER, ALICE, removal)
 	expectOpened("read before the removal", bob, before)
-	removed := MessageDeviceView{.Removed, 1_700_000_000}
+	removed := MessageDeviceView{.Removed, .Afterwards, 1_700_000_000}
 	late := netWrite(&net.laptop, 401, "after the removal")
 	netDeliver(bob, late)
 	expectOpened("a removed device, live", bob, late, removed)
 	old := netWrite(&net.laptop, 402, "from long ago")
 	netDeliver(bob, old, history = true, timestamp = "2020-01-01 00:00:00+00")
+	removed.timing = .Before
 	expectOpened("a removed device, in the history", bob, old, removed)
 	netDeliver(bob, before, history = true)
 	expectOpened("the same message again", bob, before)
@@ -654,8 +655,9 @@ testMessagesByARemovedAccountKey :: proc(t: ^testing.T) {
 	locked := TestDeviceAccount_list(net.account, REMOVED_AT)
 	testApplyDeviceLists(bob, SERVER, ALICE, locked)
 
-	quiet := MessageDeviceView{.AccountKeyRemoved, REMOVED_AT}
-	marked := MessageDeviceView{.Removed, REMOVED_AT}
+	quiet := MessageDeviceView{.AccountKeyRemoved, .Unknown, REMOVED_AT}
+	marked := MessageDeviceView{.Removed, .Afterwards, REMOVED_AT}
+	undated := MessageDeviceView{.Removed, .Unknown, REMOVED_AT}
 	cases := [?]struct {
 		what:      string,
 		history:   bool,
@@ -664,7 +666,7 @@ testMessagesByARemovedAccountKey :: proc(t: ^testing.T) {
 	} {
 		{"in the history, from before", true, "2023-11-13 00:00:00+00", quiet},
 		{"in the history, from afterwards", true, "2023-11-15 00:00:00+00", marked},
-		{"in the history, without a time", true, "t", marked},
+		{"in the history, without a time", true, "t", undated},
 		{"live, from before as the server says", false, "2023-11-13 00:00:00+00", marked},
 	}
 	for test, index in cases {
@@ -706,6 +708,93 @@ testMessagesByARemovedAccountKey :: proc(t: ^testing.T) {
 		text == "⚠ From a device that you removed on 2023-11-14. It arrived afterwards.",
 		fmt.tprintf("expected the warning, got %q", text),
 	)
+}
+
+// A page that has old plaintext by a removed computer around the first encrypted message of the
+// conversation: which of them is opened first makes no difference.
+@(test)
+testAPageWithTheFirstEncryptedMessage :: proc(t: ^testing.T) {
+	net: Net
+	netBegin(t, &net)
+	defer netEnd(&net)
+	REMOVED_AT :: 1_700_000_000 // 2023-11-14
+	BEFORE :: "2023-11-13 00:00:00+00"
+	bob := &net.bob
+	TestDeviceAccount_remove(&net.account, net.laptopDevice, REMOVED_AT)
+	removal := TestDeviceAccount_list(net.account, REMOVED_AT)
+	testApplyDeviceLists(bob, SERVER, ALICE, removal)
+	key, failure := State_messageSigningKey(&net.laptop, SERVER)
+	defer MessageSigningKey_wipe(&key)
+	assert(failure == "", failure)
+	sent := netWrite(&net.desktop, 602, "the first encrypted one")
+	assert(!State_directConversationEncrypted(bob, SERVER, ALICE), "expected a plain conversation")
+
+	event := ClientTransportRuntimeEvent {
+		kind       = .DirectHistoryReceived,
+		serverID   = SERVER,
+		peerUserID = ALICE,
+	}
+	for id in 600 ..= 604 {
+		message := common.StoredDirectMessage {
+			id                = id,
+			senderId          = ALICE,
+			senderNickname    = strings.clone("alice"),
+			recipientId       = BOB,
+			recipientNickname = strings.clone("bob"),
+			timestamp         = strings.clone(BEFORE),
+			clientMessageId   = testMessageClientID(id, 1),
+		}
+		ok := true
+		switch id {
+		case 602:
+			message.clientMessageId = sent.clientMessageID
+			message.envelope = make([]u8, len(sent.envelope))
+			copy(message.envelope, sent.envelope)
+		case 600, 603:
+			message.content = strings.clone("the laptop's")
+			message.signature, ok = common.signPlaintextDirectMessage(
+				{net.serverKey, ALICE, BOB, message.clientMessageId},
+				message.content,
+				key,
+			)
+			message.signer = common.MessageSigningKey_signer(key)
+		case:
+			fields := common.MessageChangeFields {
+				serverIdentityPublicKey = net.serverKey,
+				conversationID          = BOB,
+				senderUserID            = ALICE,
+				original                = message.clientMessageId,
+			}
+			message.deleted = true
+			message.deletion = {
+				deletedAt = strings.clone(BEFORE),
+				signer    = common.MessageSigningKey_signer(key),
+			}
+			message.deletion.signature, ok = common.signDirectMessageDelete(fields, key)
+		}
+		assert(ok, "expected it signed")
+		append(&event.directMessages, message)
+	}
+	testServerHandsOut(bob, &event)
+	State_applyRuntimeEvent(bob, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	expectOpened("the encrypted one", bob, sent)
+	for id in 600 ..= 604 {
+		entry := netEntry(bob, id)
+		switch id {
+		case 600, 603:
+			assert(
+				entry.content == "the laptop's" &&
+				entry.security.device == MessageDeviceView{.Removed, .Before, REMOVED_AT},
+				fmt.tprintf("expected message %d marked, got %v", id, entry.security),
+			)
+		case 601, 604:
+			assert(
+				entry.edit.deleteStatus == .Server,
+				fmt.tprintf("expected delete %d to be the server's word, got %v", id, entry.edit),
+			)
+		}
+	}
 }
 
 // Any computer of the author edits and deletes the author's messages. What a removed one says of
@@ -759,7 +848,7 @@ testAnotherComputerEditsAndDeletes :: proc(t: ^testing.T) {
 	assert(
 		view.status == .Verified &&
 		view.shownContent == lateEdit.text &&
-		messageRowDevice({}, view) == MessageDeviceView{.Removed, 1_700_000_000},
+		messageRowDevice({}, view) == MessageDeviceView{.Removed, .Afterwards, 1_700_000_000},
 		fmt.tprintf("expected the removed laptop's edit marked, got %v", view),
 	)
 	netDeliverDelete(bob, third, lateDelete)

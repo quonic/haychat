@@ -67,6 +67,13 @@ MessageSyncPhase :: enum u8 {
 	Stopped,
 }
 
+// envelopeID is that of a copy that no message has checked yet (KeyStoreRoomChain.unchecked), or 0.
+// One that turned out wrong (#78, D42) is replaced by another, of the same position.
+MessageSyncTriedChain :: struct {
+	startIndex: u32,
+	envelopeID: int,
+}
+
 MessageSyncConversation :: struct {
 	using key:      MessageSyncKey,
 	using progress: MessageSyncProgress,
@@ -93,7 +100,7 @@ MessageSyncConversation :: struct {
 	toldMark:       int,
 	toldMS:         i64,
 	// Which chains what is left behind was tried with, and from which position on.
-	triedChains:    map[RoomChainRef]u32,
+	triedChains:    map[RoomChainRef]MessageSyncTriedChain,
 	triedCount:     int,
 	// The same for who may sign, by sender (State_messageSyncSignersKnown).
 	triedSigners:   map[int]u64,
@@ -1006,6 +1013,30 @@ State_messageSyncLeftBehind :: proc(
 	return false
 }
 
+// Whether the sync cannot go on in the room without a member log that is verified as far as the
+// server has it: something is new there, or an item is by a later epoch. After a device list was
+// missing, the log is fetched again only if somebody waits for it (State_roomLogsTick), and nobody
+// may have opened this room.
+State_messageSyncWaitsForLog :: proc(state: ^State, serverID, roomID: int) -> bool {
+	serverSync := State_messageSync(state, serverID)
+	if serverSync == nil || !serverSync.isOn {
+		return false
+	}
+	conversation := serverSync.byKey[{.Room, roomID}]
+	if conversation == nil || conversation.phase == .Stopped {
+		return false
+	}
+	if State_roomLogVerified(state, serverID, roomID) == nil {
+		return conversation.latest > conversation.flushed || conversation.mustLoad
+	}
+	for open in conversation.open {
+		if open.wait == .Log && !open.leftBehind {
+			return true
+		}
+	}
+	return false
+}
+
 // Hands the cursor to the worker, behind everything that was put into the cache so far.
 @(private = "file")
 State_messageSyncFlush :: proc(
@@ -1273,8 +1304,9 @@ State_messageSyncCheckLeftBehind :: proc(
 			)
 			if found {
 				tried, wasTried := conversation.triedChains[ref]
-				if !wasTried || chain.startIndex < tried {
-					conversation.triedChains[ref] = chain.startIndex
+				isAnother := chain.unchecked && chain.envelopeID != tried.envelopeID
+				if !wasTried || isAnother || chain.startIndex < tried.startIndex {
+					conversation.triedChains[ref] = {chain.startIndex, chain.envelopeID}
 					isDue = true
 				}
 			}
