@@ -687,6 +687,20 @@ Stored :: struct {
 	recipients: []common.EnvelopeRecipientDevice,
 }
 
+// How many rows a table has. What the server refuses must not be in it.
+countRows :: proc(world: World, table: string) -> int {
+	query := fmt.tprintf("SELECT count(*)::text FROM %s", table)
+	return testInt(databaseAdminTestValue(world.conn, query))
+}
+
+expectRows :: proc(world: World, table: string, before: int, isStored: bool) {
+	added := countRows(world, table) - before
+	assert(
+		added == int(isStored),
+		fmt.tprintf("%s: stored %v, and there are %d more rows", table, isStored, added),
+	)
+}
+
 storeKeys :: proc(world: World, envelope: Envelope) -> (stored: Stored) {
 	core := [4]u8{3, 8, 7, 6}
 	sealed := make([]u8, len(core) + len(envelope.recipients) * common.ENVELOPE_V3_WRAP_SIZE)
@@ -701,6 +715,7 @@ storeKeys :: proc(world: World, envelope: Envelope) -> (stored: Stored) {
 		forwarder = 0
 	}
 	signer := deviceTestSigningKey(envelope.sender.account, envelope.sender.device)
+	before := countRows(world, "room_key_envelopes")
 	response := databaseExecuteRequest(
 		world.conn,
 		common.DatabaseStoreRoomKeyEnvelopeRequest {
@@ -720,6 +735,7 @@ storeKeys :: proc(world: World, envelope: Envelope) -> (stored: Stored) {
 	defer IPC__database_query_response_deinit(response)
 	result, ok := response.result.(common.DatabaseStoreRoomKeyEnvelopeResult)
 	assert(response.success && ok, response.message)
+	expectRows(world, "room_key_envelopes", before, result.outcome == .Stored)
 	return {
 		result.outcome,
 		result.stored.id,
@@ -1016,11 +1032,14 @@ testSealedMessagesOnDeviceChainsAgainstPostgreSQL :: proc(t: ^testing.T) {
 		request.signer = common.MessageSigningKey_signer(
 			deviceTestSigningKey(who.account, who.device),
 		)
+		before := countRows(w, "chat_messages")
 		response := databaseExecuteRequest(w.conn, request)
 		defer IPC__database_query_response_deinit(response)
 		result, ok := response.result.(common.DatabasePostRoomChatMessageResult)
 		assert(response.success && ok, response.message)
+		expectRows(w, "chat_messages", before, result.storedMessage.id > 0)
 		verdict := common.DatabasePostRoomChatMessageResult {
+			isMember   = result.isMember,
 			staleEpoch = result.staleEpoch,
 			signer     = result.signer,
 			chain      = result.chain,
@@ -1038,6 +1057,14 @@ testSealedMessagesOnDeviceChainsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(
 		message == 0 && result.staleEpoch,
 		fmt.tprintf("expected a chain nobody has refused, got %v", result.chain),
+	)
+	// Whoever is not in the room hears that, and not what is wrong with the chain.
+	outsider: At
+	outsider.account, outsider.device = deviceTestAccount(w, "chains-outsider")
+	result, message, _ = post(w, outsider, phones, 1)
+	assert(
+		message == 0 && !result.isMember && !result.staleEpoch && result.chain == .Ok,
+		fmt.tprintf("expected an outsider refused as no member, got %v", result),
 	)
 	// The same index on two chains is two messages.
 	_, message, _ = post(w, desk, desks)
@@ -1087,10 +1114,12 @@ testSealedMessagesOnDeviceChainsAgainstPostgreSQL :: proc(t: ^testing.T) {
 				deviceTestSigningKey(who.account, who.device),
 			),
 		}
+		before := countRows(w, "chat_message_edits")
 		response := databaseExecuteRequest(w.conn, request)
 		defer IPC__database_query_response_deinit(response)
 		result, ok := response.result.(common.DatabaseMessageChangeResult)
 		assert(response.success && ok, response.message)
+		expectRows(w, "chat_message_edits", before, result.outcome == .Applied)
 		return result.outcome
 	}
 	edits := []struct {

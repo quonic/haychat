@@ -191,7 +191,9 @@ MainRouterState_handleAppendRoomLogResult :: proc(
 		state,
 		result.update,
 		result.targetUserId,
-		requesterPeerID,
+		// Refused, it may ask about a room that it has nothing to do with, and what the server
+		// wrote there names members and their devices. A member or manager gets it all the same.
+		result.outcome == .Applied ? requesterPeerID : ROUTER_NO_PEER_ID,
 	)
 	if result.outcome != .Applied && !live {
 		return

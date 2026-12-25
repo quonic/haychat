@@ -461,7 +461,9 @@ RoomLogWork_addDevices :: proc(work: ^RoomLogWork) -> bool {
 		list, err := common.verifyDeviceList(data, accountKey, buffer[:])
 		if err != .None {
 			// Of another key than the log names: the account's key was changed in the database, and
-			// the room knows the old one until somebody removes and adds the account again.
+			// the room knows the old one until somebody removes and adds the account again. The
+			// same list is valid then, so it is not recorded as compared, although every start
+			// looks at the room again.
 			continue
 		}
 		hash := common.hashDeviceList(data)
@@ -480,6 +482,8 @@ RoomLogWork_addDevices :: proc(work: ^RoomLogWork) -> bool {
 			hash,
 		) or_return
 		if refused != .None {
+			// No rule refuses a list that was checked and has news for a member. It is not recorded
+			// either: the log lacks what it says, and the line below comes again at every start.
 			fmt.eprintfln(
 				"[RoomLog] Room %d's member log refuses the devices of user %d: %v",
 				work.roomID,

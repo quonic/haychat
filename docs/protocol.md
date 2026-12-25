@@ -2407,10 +2407,11 @@ account key.
   entry that brings it over 128 KB. A client that lacks one of them cannot check the entry, and
   fetches the log again after a pause. That is the only failure that is not final.
 - **Who may write:** a device that the log has as active at that version. This holds for entries,
-  messages, edits, room keys and voice keys, at the server (`room_log_devices`) and for every
-  reader. The server answers "This device is not in the room's member list" otherwise, and the
-  client reads the log and tries again as long as it has grown. A log keeps at most 64 devices of an
-  account.
+  messages, edits and room keys, at the server (`room_log_devices`) and for every reader. The server
+  answers "This device is not in the room's member list" otherwise, and the client reads the log and
+  tries again as long as it has grown. For a voice key only the listeners check it. The server
+  compares the session's device, the epoch and `logHash` (below). A log keeps at most 64 devices of
+  an account.
 - An entry that names a list which the server does not have is refused with "The member list entry
   names an unknown device list". The client uploads the list and sends the change once more.
 

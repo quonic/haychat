@@ -478,6 +478,76 @@ testRoomKeysComeInParts :: proc(t: ^testing.T) {
 	routerTestExpectNoDatabaseQuery(&test.h, "expected nothing stored of any of these")
 }
 
+// A stored envelope goes to the devices that the database names, each with the wrap for its own
+// key. Another device of the same account gets that device's wrap neither instead nor as well.
+@(test)
+testRoomKeyGoesToEachDeviceWithItsOwnWrap :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	test: RoomDevicesTest
+	roomDevicesTestInit(&test)
+	defer roomDevicesTestDeinit(&test)
+	recipients := roomDevicesTestRecipients(0, ..test.devices[:4])
+	payload := roomDevicesTestChain(&test, 1, 1, recipients)
+	roomDevicesTestSend(&test, 1, .ClientRoomKeyEnvelope, payload)
+	query := routerPollDatabaseQuery(&test.h)
+	defer IPC__database_query_request_deinit(query.request)
+	core, _, wraps := roomDevicesTestSplit(payload.envelope)
+	// All of alice's and bob's devices but bob's desk, which has the chain already.
+	stored := common.DatabaseStoreRoomKeyEnvelopeResult {
+		outcome = .Stored,
+		stored = {
+			id = 5,
+			roomId = payload.roomId,
+			epoch = payload.epoch,
+			senderId = 42,
+			chainId = payload.chainId,
+			envelope = slice.clone(core),
+		},
+		wraps = slice.clone(wraps),
+	}
+	positions: [3]int
+	for position in 0 ..< 4 {
+		keyID := common.envelopeV3WrapKeyID(common.envelopeV3Wrap(wraps, position))
+		for device, index in test.devices[:3] {
+			if device.keys.keyID == keyID {
+				positions[index] = position
+				append(
+					&stored.recipients,
+					common.EnvelopeRecipientDevice{device.userID, device.device, position},
+				)
+			}
+		}
+	}
+	assert(len(stored.recipients) == 3, "expected a wrap for each of the devices")
+	MainRouterState_handleDatabaseResult(
+		&test.h.pm,
+		&test.h.state,
+		query.request_id,
+		common.DatabaseQueryResponse{success = true, result = stored},
+	)
+	drain := routerVoiceTestDrain(&test.h, test.clients[:])
+	defer RouterVoiceTestDrain_deinit(&drain)
+	peers := roomDevicesTestPeers(drain, .ServerRoomKeyEnvelope)
+	assert(
+		slice.equal(peers, []u32{1, 2, 3}) && len(drain.packets) == 3,
+		fmt.tprintf("expected one envelope for each of three devices, got them for %v", peers),
+	)
+	for position, index in positions {
+		got := routerAdminTestDecode(
+			&drain,
+			u32(index + 1),
+			.ServerRoomKeyEnvelope,
+			common.ServerRoomKeyEnvelopePayload,
+		)
+		defer common.ServerRoomKeyEnvelopePayload_deinit(&got)
+		assert(
+			int(got.envelope.wrapPosition) == position &&
+			string(got.envelope.wrap) == string(common.envelopeV3Wrap(wraps, position)),
+			fmt.tprintf("expected peer %d to get the wrap for its own key", index + 1),
+		)
+	}
+}
+
 roomDevicesTestJoin :: proc(test: ^RoomDevicesTest, peerID: u32) {
 	routerVoiceTestSendJoin(&test.h, &test.clients[peerID - 1], ROOM_DEVICES_TEST_ROOM)
 	query := routerPollDatabaseQuery(&test.h)
@@ -810,7 +880,8 @@ roomDevicesTestAppend :: proc(test: ^RoomDevicesTest, peerID: u32) -> u64 {
 }
 
 // What the server wrote while it answered an append reaches the members also when the append is
-// refused or whoever asked is gone: they may be waiting for it.
+// refused or whoever asked is gone: they may be waiting for it. Whoever is refused gets it only as
+// a member or manager: it names a member and their devices.
 @(test)
 testMemberLogUpdatesReachTheMembersWithoutTheRequester :: proc(t: ^testing.T) {
 	routerTestLock(t)
@@ -849,7 +920,7 @@ testMemberLogUpdatesReachTheMembersWithoutTheRequester :: proc(t: ^testing.T) {
 			drain := routerVoiceTestDrain(&test.h, test.clients[:])
 			defer RouterVoiceTestDrain_deinit(&drain)
 			peers := roomDevicesTestPeers(drain, .ServerRoomLog)
-			expected := gone ? []u32{1, 2, 3, 4} : []u32{1, 2, 3, 4, 5}
+			expected := refused || gone ? []u32{1, 2, 3, 4} : []u32{1, 2, 3, 4, 5}
 			assert(
 				slice.equal(peers, expected),
 				fmt.tprintf("%s: expected the log for %v, got %v", what, expected, peers),

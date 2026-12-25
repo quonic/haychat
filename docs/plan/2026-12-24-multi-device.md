@@ -1388,9 +1388,12 @@ Points that the sections above leave open or that turned out differently. The wi
   router does not know the hash of the newest log entry either, and passes voice keys on without
   comparing it. The reader still does.
 - **An append is finished without its sender.** If the client that sent an entry has gone when the
-  database answers, everybody else hears of the entry all the same.
+  database answers, everybody else hears of the entry all the same. A sender whose entry is refused
+  hears of what the server wrote before it only as a member or manager.
 - **Which lists a log has been compared with is remembered** (`room_log_lists`), also when a list
-  said nothing new. A copy of the list is kept only if the log names it.
+  said nothing new. A copy of the list is kept only if the log names it. A list of another account
+  key than the log names is not remembered, because it is valid once the account is removed and added
+  again. The server looks at such a room again at every start.
 - **Log pages can end early.** An entry can bring a list of 3 KB, so a page ends with the entry that
   takes it over 128 KB. This also holds for what is sent to everybody after an append. The client
   fetches the rest.
