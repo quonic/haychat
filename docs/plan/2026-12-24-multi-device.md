@@ -1445,7 +1445,7 @@ come could open it.
   missing; an envelope without a wrap for this computer, or with a wrong key or device. After 24
   hours of being signed in the client leaves such a message behind. It then no longer holds up the
   others, but the server is not told that it is done with, and it is read again when the list or
-  the key comes.
+  the key comes. What that means for F5 is in section 13.3, points 20 and 21.
 - **A key store from before MD4 (format 8) keeps its cursors.** Until then only the account key
   wrote in encrypted rooms, so nothing that was judged before would be judged differently now.
 
@@ -2056,7 +2056,7 @@ Building MD3 added four (its document is in the repository by now, and MD3 did n
     *device* is unknown. That wait ends with the server's answer: if nothing there explains the
     device, the message counts as finished and is not shown (section 5.5 here).
 
-Building MD4 added four, all for F5:
+Building MD4 added five, all for F5:
 
 17. **Sections 8.1 and 8.3, "`recipient_device_ids` from MD4 on":** MD4 did not add this column.
     `room_key_envelopes.recipient_user_ids` still names accounts, and each wrap names the *key* it
@@ -2074,6 +2074,15 @@ Building MD4 added four, all for F5:
     what others wrote before the log had it. Its sync leaves those messages behind, so its mark
     stays before them, and the server would keep everything after them until the hold time. Before
     F5 deletes anything it has to be settled where the mark of a new computer begins (section 19.2).
+21. **Sections 6.3 and 8.1, an item that is never finished:** a message or an edit by a device that
+    the verified log had at its epoch waits until that device is known here, whatever the server
+    answers (section 8.4). After 24 hours of being signed in the cursor passes it, but the mark
+    stays before it for good. Only a dishonest server can make one, for a device of the log that
+    this computer does not know. It needs no key for that, because the signature of an unknown
+    device cannot be checked. The hold time still ends every single message after it, but as long as
+    the mark stands there, the room keeps everything for 30 days instead of 7. F5 must not let one
+    such item hold up a room's deletions for ever: the item has to go at the hold time too, and the
+    mark of a device has to get past an item that is gone.
 
 ## 14. Before or after MLS (#268)? (D30)
 

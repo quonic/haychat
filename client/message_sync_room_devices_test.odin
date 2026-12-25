@@ -311,6 +311,77 @@ testMessageSyncRoomWaitsForADeviceOfItsLog :: proc(t: ^testing.T) {
 	expectCounts(t, &test, 1, 1)
 }
 
+// Alice's tablet, which is new. The log's last entry adds it and names a device list that bob does
+// not have, and the tablet wrote a message and an edit of it (the changes first and last) after it.
+@(private = "file")
+Tablet :: struct {
+	device:      TestDevice,
+	list:        []u8,
+	signs:       common.MessageSigningKey,
+	chain:       RoomNetChain, // Kept with the desktop's, since the tablet has no client here
+	first, last: int,
+}
+
+@(private = "file")
+TABLET_EPOCH :: ROOM_NET_EPOCH + 1
+
+@(private = "file")
+addTablet :: proc(test: ^Test) -> (tablet: Tablet) {
+	account := test.alice
+	tablet.device = TestDeviceAccount_add(&account, 1_700)
+	tablet.list = TestDeviceAccount_list(account, 1_700)
+	desktop := &test.computers[.Desktop]
+	entry := roomChainTestServerEntry(desktop, .SetDevices, account, tablet.list)
+	append(&test.log, entry)
+	roomChainTestAppend(entry, tablet.list, desktop)
+	tablet.signs = signingKey(test, tablet.device, tablet.list)
+	tablet.chain = roomNetChain(.Desktop, TABLET_EPOCH)
+	sent := roomNetSeal(&test.net, tablet.chain, 0, "from the tablet", signedAs = tablet.signs)
+	tablet.first = add(test, sent)
+	tablet.last = addEdit(test, tablet.first, tablet.chain, 1, tablet.signs)
+	return tablet
+}
+
+// The tower gets the envelope of the tablet's chain.
+@(private = "file")
+postTabletChain :: proc(test: ^Test, tablet: Tablet) {
+	envelope := roomNetEnvelope(
+		&test.net,
+		tablet.chain,
+		{.Tower},
+		{signedAs = tablet.signs, chainDevice = tablet.device.key},
+	)
+	roomNetPost(&test.net, envelope, .Tower)
+}
+
+// Nobody opened the room, and none of its envelopes, messages or answers waits for the log.
+@(private = "file")
+expectOnlyTheSyncWaits :: proc(t: ^testing.T, test: ^Test, loc := #caller_location) {
+	testing.expect_value(t, test.tower.selected_channel_id, 0, loc = loc)
+	if chains := State_findRoomChains(test.tower, SERVER, ROOM); chains != nil {
+		waiting := len(chains.queued) + len(chains.pendingEnvelopes) + len(chains.pendingAnswers)
+		testing.expect_value(t, waiting, 0, loc = loc)
+	}
+	testing.expect_value(t, len(test.tower.roomLogPendingActions), 0, loc = loc)
+}
+
+// The log was asked for in vain, for want of a list. After the pause it is asked for again if
+// somebody waits for it.
+@(private = "file")
+expectLogAskedForAgain :: proc(t: ^testing.T, test: ^Test, loc := #caller_location) {
+	testing.expect(
+		t,
+		State_findRoomLog(test.tower, SERVER, ROOM).fetchRetry.dueMS > 0,
+		"expected a pause before the log is asked for",
+		loc = loc,
+	)
+	fetches := roomChainTestLogFetches
+	test.nowMS += 10 * 60 * 1000
+	test.tower.e2eeNowOverrideMS = test.nowMS
+	State_roomLogsTick(test.tower)
+	testing.expect_value(t, roomChainTestLogFetches, fetches + 1, loc = loc)
+}
+
 // A log entry came without the device list that it names: the log stands still before it, and so
 // does the sync, although the chain's envelope is here: a device sealed it that is not known yet.
 // The log is asked for again without anybody opening the room, and with the list everything opens.
@@ -319,30 +390,11 @@ testMessageSyncRoomWaitsForALogWithoutItsList :: proc(t: ^testing.T) {
 	test: Test
 	begin(t, &test, "hc85_sync_room_log_list")
 	defer end(&test)
-	// Alice's tablet is new, and bob has not heard of it.
-	account := test.alice
-	tablet := TestDeviceAccount_add(&account, 1_700)
-	newer := TestDeviceAccount_list(account, 1_700)
-	desktop := &test.computers[.Desktop]
-	entry := roomChainTestServerEntry(desktop, .SetDevices, account, newer)
-	append(&test.log, entry)
-	roomChainTestAppend(entry, newer, desktop)
-	EPOCH :: ROOM_NET_EPOCH + 1
-	chain := roomNetChain(.Desktop, EPOCH) // The tablet's, which has no client here.
-	byTablet := signingKey(&test, tablet, newer)
-	first := add(&test, roomNetSeal(&test.net, chain, 0, "from the tablet", signedAs = byTablet))
-	last := addEdit(&test, first, chain, 1, byTablet)
-
-	envelope := roomNetEnvelope(
-		&test.net,
-		chain,
-		{.Tower},
-		{signedAs = byTablet, chainDevice = tablet.key},
-	)
+	tablet := addTablet(&test)
 
 	signIn(&test)
-	roomNetPost(&test.net, envelope, .Tower)
-	hearLog(&test, EPOCH)
+	postTabletChain(&test, tablet)
+	hearLog(&test, TABLET_EPOCH)
 	log := State_findRoomLog(test.tower, SERVER, ROOM)
 	testing.expect_value(t, log.status, RoomLogStatus.Verified)
 	testing.expect_value(t, log.state.version, ROOM_NET_EPOCH)
@@ -350,20 +402,66 @@ testMessageSyncRoomWaitsForALogWithoutItsList :: proc(t: ^testing.T) {
 	expectWaits(t, &test, .Log, 2)
 	syncTestExpectStored(t, test.tower, 0, 0, key = KEY)
 
-	testing.expect(
-		t,
-		State_findRoomLog(test.tower, SERVER, ROOM).fetchRetry.dueMS > 0,
-		"expected a pause before the log is asked for",
-	)
-	fetches := roomChainTestLogFetches
-	test.nowMS += 10 * 60 * 1000
-	test.tower.e2eeNowOverrideMS = test.nowMS
-	State_roomLogsTick(test.tower)
-	testing.expect_value(t, roomChainTestLogFetches, fetches + 1)
-	hearLog(&test, EPOCH, newer)
+	expectLogAskedForAgain(t, &test)
+	hearLog(&test, TABLET_EPOCH, tablet.list)
 	syncTestRun(test.tower, test.server)
-	syncTestExpectStored(t, test.tower, last, last, key = KEY)
+	syncTestExpectStored(t, test.tower, tablet.last, tablet.last, key = KEY)
 	expectCounts(t, &test, 1, 1)
+}
+
+// Why the sync needs the log of a room that nobody opened (State_messageSyncWaitsForLog).
+@(private = "file")
+LogNeed :: enum {
+	News, // No verified log, and something is new in the room
+	LostFile, // No verified log, and the room's file in the cache has to be read again
+	LaterEntry, // The verified log stands still before the entry that the items wait for
+}
+
+// The log is asked for again when nobody but the sync needs it, and with the list the room syncs.
+@(private = "file")
+expectSyncAsksForLog :: proc(t: ^testing.T, name: string, need: LogNeed) {
+	test: Test
+	begin(t, &test, name)
+	defer end(&test)
+	tablet := addTablet(&test)
+
+	hasLog := need == .LaterEntry
+	signIn(&test, hasLog ? ROOM_NET_EPOCH : TABLET_EPOCH)
+	conversation := syncTestConversation(test.tower, KEY)
+	if hasLog {
+		hearLog(&test, TABLET_EPOCH)
+	} else if need == .LostFile {
+		conversation.flushed = conversation.latest
+		conversation.mustLoad = true
+	}
+	syncTestRun(test.tower, test.server)
+	testing.expect_value(t, State_roomLogVerified(test.tower, SERVER, ROOM) != nil, hasLog)
+	expectWaits(t, &test, .Log, hasLog ? 2 : 0)
+	syncTestExpectStored(t, test.tower, 0, 0, key = KEY)
+	expectOnlyTheSyncWaits(t, &test)
+
+	expectLogAskedForAgain(t, &test)
+	hearLog(&test, TABLET_EPOCH, tablet.list)
+	postTabletChain(&test, tablet)
+	syncTestRun(test.tower, test.server)
+	testing.expect(t, !conversation.mustLoad, "expected the room's file read")
+	syncTestExpectStored(t, test.tower, tablet.last, tablet.last, key = KEY)
+	expectCounts(t, &test, 1, 1)
+}
+
+@(test)
+testMessageSyncAsksForTheLogOfNews :: proc(t: ^testing.T) {
+	expectSyncAsksForLog(t, "hc85_sync_room_log_news", .News)
+}
+
+@(test)
+testMessageSyncAsksForTheLogOfALostFile :: proc(t: ^testing.T) {
+	expectSyncAsksForLog(t, "hc85_sync_room_log_file", .LostFile)
+}
+
+@(test)
+testMessageSyncAsksForTheLogOfALaterEntry :: proc(t: ^testing.T) {
+	expectSyncAsksForLog(t, "hc85_sync_room_log_later", .LaterEntry)
 }
 
 // The chain's envelope has a wrap for bob's phone only, as one from before the log had the tower:
