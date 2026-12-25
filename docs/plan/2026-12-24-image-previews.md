@@ -1517,9 +1517,9 @@ one. Zooming and dragging are a follow-up.
   does not hold here. The count follows a GIF in cells that are chosen for its size, so for another
   size, and for another player, it begins anew. A flash that had begun before would be missed then.
   So the GIF **stands still first, until what it showed is a second old**, and nothing is left that
-  could count together. That is so when the view opens, when it closes, and when the window changes
-  its size. The alternative, going on with the cells of before at another size, would need the
-  second's pictures twice.
+  could count together. That is so when the view opens, when it closes, when the window changes its
+  size, and also in the chat when a GIF starts again after its decoder crashed. The alternative,
+  going on with the cells of before at another size, would need the second's pictures twice.
 - **What the count takes at that size.** Of the real GIFs of Details for package I6, 164 are larger
   than the chat shows them. In a window of 1920 × 1080, 13 of these stop, and 18 of all 259 (8 in
   the chat); some of the 10 more because they reach a bound. A picture took up to 40 ms on average

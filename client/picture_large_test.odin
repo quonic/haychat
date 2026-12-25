@@ -507,7 +507,7 @@ testAGIFThatFlashesInTheLargerView :: proc(t: ^testing.T) {
 // The flashes are counted from the beginning at another size on screen, and for another player. So
 // the GIF stands still first, until what it showed before is a second old.
 @(test)
-testAGIFRestsWhenItsSizeChanges :: proc(t: ^testing.T) {
+testAGIFRestsWhenItIsCountedAnew :: proc(t: ^testing.T) {
 	test: PlayTest
 	PlayTest_init(&test, {1}, 640, 480)
 	defer ShowTest_destroy(&test.show)
@@ -555,6 +555,14 @@ testAGIFRestsWhenItsSizeChanges :: proc(t: ^testing.T) {
 	next(t, &test)
 
 	State_closeLargePicture(state)
+	playTestView(&test, {1})
+	next(t, &test, rests = true)
+	next(t, &test)
+
+	// The same size, but another player: the last one crashed after it had played well for long.
+	test.now = time.tick_add(test.now, PICTURE_PLAYED_WELL)
+	next(t, &test)
+	_ = playTestAnswer(&test, {id = playTestLoad(&test, 1).player.id, outcome = .Crashed})
 	playTestView(&test, {1})
 	next(t, &test, rests = true)
 	next(t, &test)
