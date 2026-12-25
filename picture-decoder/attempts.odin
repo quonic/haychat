@@ -57,6 +57,9 @@ Attempt :: enum u8 {
 	// then at once its picture.
 	ReserveSharedMemoryFirst,
 	WorksWithoutBeingAsked, // never answers either
+	// Windows, to Mode.Play, or to Mode.Show with one more byte: raises its priority class and then
+	// sends its picture, which in Mode.Show is Windows' error, or 0.
+	RaisePriority,
 }
 // dev/harness-smoke.sh asks for it by its number.
 #assert(int(Attempt.EndlessLoop) == 16)

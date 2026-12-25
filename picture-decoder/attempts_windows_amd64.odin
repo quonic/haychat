@@ -17,6 +17,7 @@ foreign import kernel32 "system:Kernel32.lib"
 @(default_calling_convention = "system")
 foreign kernel32 {
 	CreateJobObjectW :: proc(attributes: rawptr, name: windows.wstring) -> windows.HANDLE ---
+	SetPriorityClass :: proc(process: windows.HANDLE, class: u32) -> windows.BOOL ---
 }
 
 StandIn :: enum u8 {
@@ -89,6 +90,15 @@ attemptOnThisSystem :: proc(what: Attempt, rest: []u8) -> u32 {
 		reserveSharedMemory()
 		if len(rest) > 0 {
 			return 0 // to Mode.Show
+		}
+		answerAnimation()
+		writeFirstPicture()
+		loopForEver()
+	case .RaisePriority:
+		itself, class := windows.GetCurrentProcess(), u32(windows.ABOVE_NORMAL_PRIORITY_CLASS)
+		error := SetPriorityClass(itself, class) ? 0 : windows.GetLastError()
+		if len(rest) > 0 {
+			return error // to Mode.Show
 		}
 		answerAnimation()
 		writeFirstPicture()

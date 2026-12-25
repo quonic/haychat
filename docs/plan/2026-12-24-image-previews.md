@@ -1277,11 +1277,12 @@ Four of the last kind at their full speed would take 3.1 cores. So:
 - **Shortest time of a picture:** 33 ms. The decoder counts less than 20 ms as 100, joins shorter
   ones, and the client refuses anything under 33.
 - **Processor:** half a core for all that play. The decoders also run with a lower priority, so
-  voice, video and the window go first. And because a decoder in someone's hands would not wait to
-  be asked, the client sets each one a limit from outside, renewed with every picture: after 1 to
-  2 s of processor time it is ended. On Linux the kernel does that. The limits of a Windows job do
-  not count the time that a program spends in the kernel, so there the client looks every 100 ms, as
-  it does for shared memory (section 3). That counts as a crash (P26). A picture that only came
+  voice, video and the window go first. On Windows the job holds a player to that priority class,
+  which it could otherwise raise again. And because a decoder in someone's hands would not wait to
+  be asked, the client sets each one a limit from outside, renewed with every picture: it is ended
+  after 1 to 2 s of processor time. On Linux the kernel does that. The limits of a Windows job do
+  not count the time that a program spends in the kernel, so there the client looks every 100 ms,
+  as it does for shared memory (section 3). That counts as a crash (P26). A picture that only came
   late does not, because on a busy computer that is nobody's fault; the GIF then stands still. The
   client may itself have been started with a hard limit (`ulimit -t`, systemd's `LimitCPU`), which
   nobody can raise: the player's is then at most that. A player that cannot be limited is ended, and

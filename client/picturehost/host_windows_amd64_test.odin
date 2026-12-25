@@ -571,6 +571,44 @@ testPlayersGoOnBehindOthers :: proc(t: ^testing.T) {
 	}
 }
 
+// Not even one that was taken over. A decoder that shows a picture has no such limit, so there the
+// same attempt works.
+@(test)
+testPlayersCannotRaiseTheirPriority :: proc(t: ^testing.T) {
+	path, ok := decoderFor(t, ATTEMPTS)
+	if !ok {
+		return
+	}
+	for expected in ([?]struct {
+			mode:   picture.Mode,
+			length: int,
+			event:  Event,
+			class:  u32,
+		} {
+			{.Show, decoder.ATTEMPT_BYTES + 1, .Ended, windows.ABOVE_NORMAL_PRIORITY_CLASS},
+			{.Play, decoder.ATTEMPT_BYTES, .Picture, windows.BELOW_NORMAL_PRIORITY_CLASS},
+		}) {
+		file := attemptFile(.RaisePriority, expected.length)
+		process := startWith(t, path, ALL_RULES, file, expected.mode)
+		defer {
+			delete(process.pixels)
+			Process_end(&process, false)
+		}
+		// It sends its picture after the attempt.
+		event, outcome := waitForEvent(&process)
+		testing.expectf(
+			t,
+			event == expected.event && outcome == .Shown,
+			"%v: %v, %v",
+			expected.mode,
+			event,
+			outcome,
+		)
+		class := GetPriorityClass(process.process)
+		testing.expectf(t, class == expected.class, "%v has %x", expected.mode, class)
+	}
+}
+
 // The job's last handle goes with the client, however that one ends.
 @(test)
 testDecoderEndsWithTheJob :: proc(t: ^testing.T) {
