@@ -761,6 +761,9 @@ ViewTest :: struct {
 	ctx:        ui.Context,
 	dialog:     bool, // something else is drawn over it
 	dialogKeys: int, // that it got
+	// What the chat below got.
+	chatKeys:    int,
+	chatPresses: int,
 }
 
 @(private = "file")
@@ -799,13 +802,20 @@ viewTestAnswer :: proc(
 	picturesTestPoll(&test.state)
 }
 
-// One frame, over a chat of one colour. What the user did is gone after it.
+// One frame, over a chat of one colour. What the user did is gone after it. The view covers the
+// chat in every frame until it is closed.
 @(private = "file")
-viewTestFrame :: proc(test: ^ViewTest) {
+viewTestFrame :: proc(test: ^ViewTest, loc := #caller_location) {
 	ctx := &test.ctx
 	ui.beginFrame(ctx)
 	ui.fillRect(ctx, ctx.windowRect, CHAT)
+	test.chatKeys += len(ctx.input.events)
+	test.chatPresses += int(ui.interact(ctx, ui.idOf("test-chat"), ctx.windowRect).pressed)
 	viewLargePicture(&test.state, ctx)
+	if test.state.pictures.large.open {
+		onTop := ui.overlayIsOnTop(ctx, ui.idOf("picture-large-view"))
+		assert(onTop, "expected the view drawn in every frame while it is open", loc)
+	}
 	if test.dialog {
 		id := ui.idOf("test-dialog")
 		test.dialogKeys += len(ui.overlayEvents(ctx, id))
@@ -814,6 +824,11 @@ viewTestFrame :: proc(test: ^ViewTest) {
 	}
 	ui.endFrame(ctx)
 	assert(SDL.FlushRenderer(test.renderer), "expected the frame drawn")
+	if test.state.pictures.large.open {
+		beside := viewTestPixel(test, 3, WINDOW_H - 3)
+		dark := max(beside.r, beside.g, beside.b) < 40
+		assert(dark, fmt.tprintf("expected the cover, got %v", beside), loc)
+	}
 	ui.Input_reset(&ctx.input)
 }
 
@@ -842,20 +857,25 @@ viewTestClick :: proc(test: ^ViewTest, at: ui.Vec2) {
 viewTestClickNow :: proc(test: ^ViewTest, at: ui.Vec2, clicks: u8 = 1) {
 	input := &test.ctx.input
 	input.mouseInWindow = true
-	for down in ([]bool{true, false}) {
-		event: SDL.Event
-		event.button = SDL.MouseButtonEvent {
-			type   = down ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP,
-			button = SDL.BUTTON_LEFT,
-			down   = down,
-			clicks = clicks,
-			x      = at.x,
-			y      = at.y,
-		}
-		_ = ui.handleEvent(&test.ctx, &event)
-		viewTestFrame(test)
-	}
+	viewTestButton(test, at, true, clicks)
+	viewTestButton(test, at, false, clicks)
 	input.mouseInWindow = false
+	viewTestFrame(test)
+}
+
+// The left button goes down or up, and a frame.
+@(private = "file")
+viewTestButton :: proc(test: ^ViewTest, at: ui.Vec2, down: bool, clicks: u8 = 1) {
+	event: SDL.Event
+	event.button = SDL.MouseButtonEvent {
+		type   = down ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP,
+		button = SDL.BUTTON_LEFT,
+		down   = down,
+		clicks = clicks,
+		x      = at.x,
+		y      = at.y,
+	}
+	_ = ui.handleEvent(&test.ctx, &event)
 	viewTestFrame(test)
 }
 
@@ -1125,6 +1145,122 @@ testTheLargerViewIsUsed :: proc(t: ^testing.T) {
 	expect(t, &test, 0)
 	viewTestFrame(&test)
 	testing.expect(t, !viewPicturesAreCovered(state, &test.ctx))
+}
+
+// Whatever changes it, no frame shows the chat or a place without a picture, and the next key and
+// click do not go to the chat.
+@(test)
+testTheLargerViewStaysWhileItChanges :: proc(t: ^testing.T) {
+	@(static, rodata)
+	COLORS := [4][4]u8{{}, {200, 0, 0, 255}, {0, 200, 0, 255}, {0, 0, 200, 255}} // by message
+	test: ViewTest
+	ViewTest_init(&test)
+	defer ViewTest_destroy(&test)
+	state := &test.state
+	for messageID in 1 ..= 3 {
+		showTestMessage(&test.show, messageID)
+		showTestLoad(&test.show, {messageID})
+		picturesTestPoll(state)
+		viewTestAnswer(&test, COLORS[messageID], animated = messageID == 3)
+	}
+	// Opens it with a surface of its own, which goes with the picture.
+	open :: proc(test: ^ViewTest, messageID: int) {
+		State_closeLargePicture(&test.state)
+		assert(State_openLargePicture(&test.state, picturesTestRef(messageID)), "expected it open")
+		viewTestFrame(test)
+		picturesTestPoll(&test.state)
+		viewTestAnswer(test, COLORS[messageID], animated = messageID == 3)
+		assert(test.state.pictures.large.surface.handle != nil, "expected its own surface")
+		viewTestFrame(test)
+		test.chatKeys, test.chatPresses = 0, 0
+	}
+	// What is in the middle of the last frame.
+	shown :: proc(test: ^ViewTest) -> int {
+		pixel := viewTestPixel(test, WINDOW_W / 2, WINDOW_H / 2)
+		for color, messageID in COLORS {
+			if messageID > 0 && pixel == color.rgb {
+				return messageID
+			}
+		}
+		return 0
+	}
+	EMPTY_IN_BAR :: ui.Vec2{WINDOW_W / 2, 6}
+
+	for item in ([]struct {
+			key:        SDL.Keycode,
+			from, goes: int,
+		}{{SDL.K_LEFT, 2, 1}, {SDL.K_RIGHT, 2, 3}, {SDL.K_SPACE, 3, 3}}) {
+		for click in ([]bool{false, true}) {
+			open(&test, item.from)
+			append(&test.ctx.input.events, ui.KeyPress{key = item.key})
+			viewTestFrame(&test)
+			testing.expect_value(t, largeTestShown(state), item.goes * 10)
+			testing.expect_value(t, shown(&test), item.goes)
+			testing.expect(t, !viewPicturesAreCovered(state, &test.ctx))
+			if click {
+				viewTestClickNow(&test, EMPTY_IN_BAR)
+			} else {
+				append(&test.ctx.input.events, ui.KeyPress{key = SDL.K_A})
+				append(&test.ctx.input.events, "a")
+				viewTestFrame(&test)
+			}
+			testing.expect_value(t, test.chatKeys, 0)
+			testing.expect_value(t, test.chatPresses, 0)
+			testing.expect_value(t, shown(&test), item.goes)
+		}
+	}
+
+	// Several keys in one frame: each counts, and Esc is the last.
+	open(&test, 1)
+	for key in ([]SDL.Keycode{SDL.K_RIGHT, SDL.K_RIGHT, SDL.K_SPACE}) {
+		append(&test.ctx.input.events, ui.KeyPress{key = key})
+	}
+	playing := State_pictureMotion(state, State_picture(state, picturesTestRef(3))^)
+	viewTestFrame(&test)
+	testing.expect_value(t, largeTestShown(state), 30)
+	now := State_pictureMotion(state, State_picture(state, picturesTestRef(3))^)
+	testing.expect(t, now != playing, "expected Space to be for the GIF")
+	open(&test, 1)
+	for key in ([]SDL.Keycode{SDL.K_RIGHT, SDL.K_ESCAPE, SDL.K_LEFT}) {
+		append(&test.ctx.input.events, ui.KeyPress{key = key})
+	}
+	viewTestFrame(&test)
+	testing.expect_value(t, largeTestShown(state), 0)
+	testing.expect(t, viewTestPixel(&test, 3, WINDOW_H - 3) == CHAT.rgb, "expected the chat")
+	testing.expect_value(t, test.chatKeys, 0)
+
+	// The buttons, and a click on the GIF. Close too shows the picture until it is gone.
+	for item in ([]struct {
+			name:       string,
+			from, goes: int,
+		} {
+			{"picture-large-older", 2, 1},
+			{"picture-large-newer", 2, 3},
+			{"picture-large-play", 3, 3},
+			{"picture-large", 3, 3},
+			{"picture-large-close", 2, 0},
+		}) {
+		open(&test, item.from)
+		rect, found := viewTestWidget(&test, item.name)
+		testing.expectf(t, found, "expected %s", item.name)
+		test.ctx.input.mouseInWindow = true
+		for down in ([]bool{true, false}) {
+			viewTestButton(&test, viewTestMiddle(rect), down)
+			testing.expectf(t, shown(&test) == item.from, "%s: %d", item.name, shown(&test))
+		}
+		testing.expect_value(t, largeTestShown(state), item.goes * 10)
+		viewTestFrame(&test)
+		testing.expectf(t, shown(&test) == item.goes, "%s: then %d", item.name, shown(&test))
+		testing.expect_value(t, test.chatPresses, 0)
+	}
+
+	// A dialog over it that opens and closes.
+	open(&test, 2)
+	for dialog in ([]bool{true, true, false, false}) {
+		test.dialog = dialog
+		viewTestFrame(&test)
+		testing.expect_value(t, shown(&test), 2)
+	}
 }
 
 // A click opens a still picture and stops a GIF. With the keyboard Enter opens both, and is the

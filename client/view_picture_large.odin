@@ -48,12 +48,15 @@ viewLargePicture :: proc(state: ^State, ctx: ^ui.Context) {
 	overlayID := largePictureOverlayID()
 	for event in ui.overlayEvents(ctx, overlayID) {
 		key, isKey := event.(ui.KeyPress)
-		if !isKey {
+		if !isKey || !viewLargePictureKey(state, key, view) {
 			continue
 		}
-		if viewLargePictureKey(state, key, view) {
-			ui.requestFrame(ctx)
-			return
+		ui.requestFrame(ctx)
+		// What it changed is drawn in this frame. One without the cover would show the chat for a
+		// moment, and the next key or click would go there.
+		view, ok = buildLargePictureView(state)
+		if !ok {
+			return // Esc has closed it
 		}
 	}
 
@@ -65,7 +68,9 @@ viewLargePicture :: proc(state: ^State, ctx: ^ui.Context) {
 	bar := ui.cutTop(&area, ui.dp(ctx, HEADER_HEIGHT))
 	ui.fillRect(ctx, bar, ctx.theme.surface)
 	ui.divider(ctx, ui.cutTop(&area, max(1, ui.dp(ctx, 1))))
-	viewLargePictureBar(state, ctx, ui.shrinkXY(bar, ui.dp(ctx, 16), 0), view)
+	// After the picture: its buttons can close the view or go on, and the picture's surface goes
+	// with that.
+	defer viewLargePictureBar(state, ctx, ui.shrinkXY(bar, ui.dp(ctx, 16), 0), view)
 
 	ui.pushClip(ctx, area)
 	defer ui.popClip(ctx)
