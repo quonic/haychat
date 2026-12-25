@@ -494,6 +494,7 @@ MainRouterState_handleDevicesResult :: proc(
 		return
 	}
 	MainRouterState_devicesChanged(pm, state, result.changed)
+	MainRouterState_noteEncryptionKey(state, result.published)
 	MainRouterState_sendKeyChanged(pm, state, result.published)
 }
 

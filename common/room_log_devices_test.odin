@@ -1058,6 +1058,49 @@ testRoomLogDevicesSizes :: proc(t: ^testing.T) {
 	assert(len(log.state.managers) == 100, "expected every manager")
 }
 
+// A page of the log has the lists that its entries need, each once, and ends with the entry that
+// makes it too large. The names of the actor's lists bring none: the log does not need them.
+@(test)
+testRoomLogDevicesPage :: proc(t: ^testing.T) {
+	_ = t
+	log := testLogMake()
+	defer RoomLogDeviceState_deinit(&log.state)
+	// What is in a list makes no difference here.
+	small := make([]u8, 1000, context.temp_allocator)
+	middle := make([]u8, 60_000, context.temp_allocator)
+	large := make([]u8, 80_000, context.temp_allocator)
+	unnamed := []u8{1}
+	alice := personWith(&log, "alice", 7, "phone", small)
+	bob := personWith(&log, "bob", 8, "bob's phone", small)
+	carol := personWith(&log, "carol", 9, "carol's phone", middle)
+	dave := personWith(&log, "dave", 10, "dave's phone", large)
+	entries := [][]u8 {
+		signedBy(nextEntry(&log, .Add, bob, alice), alice),
+		signedBy(nextEntry(&log, .Add, carol, alice), alice),
+		signedBy(nextEntry(&log, .Add, dave, alice), alice),
+		signedBy(nextEntry(&log, .Add, bob, dave), dave),
+	}
+	check :: proc(what: string, entries, lists: [][]u8, expectedCount: int, sizes: ..int) {
+		count, named := roomLogPage(entries, lists)
+		defer delete(named)
+		same := count == expectedCount && len(named) == len(sizes)
+		for size, index in sizes {
+			same = same && len(named[index]) == size
+		}
+		assert(same, fmt.tprintf("%s: got %d entries and %d lists", what, count, len(named)))
+	}
+	lists := [][]u8{large, unnamed, middle, small}
+	check("up to the one that is too large", entries, lists, 3, 1000, 60_000, 80_000)
+	check("the rest", entries[3:], lists, 1, 1000)
+	check("a list that the server does not have", entries[:2], {small}, 2, 1000)
+	check("no entries", nil, lists, 0)
+	// One entry goes out whatever its lists weigh, so that a reader gets on.
+	huge := make([]u8, ROOM_LOG_PAGE_BYTES + 1, context.temp_allocator)
+	erin := personWith(&log, "erin", 11, "erin's phone", huge)
+	first := signedBy(nextEntry(&log, .Add, erin, alice), alice)
+	check("more than a page at once", {first, entries[0]}, {small, huge}, 1, len(huge))
+}
+
 @(test)
 testRoomLogDevicesRandomMutations :: proc(t: ^testing.T) {
 	_ = t

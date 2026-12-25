@@ -751,10 +751,10 @@ RoomLogRemoval_deinit :: proc(removal: ^RoomLogRemoval) {
 	removal^ = {}
 }
 
-// The removal inside the caller's transaction, which is over after a database error (not ok). Before
-// it the log gets the devices that it lacks (protocol 55). locked (only with noWait) means another
-// connection holds the room: nothing changed, and the transaction is aborted until the caller
-// rolls back to a savepoint.
+// The removal inside the caller's transaction, which is over after a database error (not ok).
+// Before it the log gets the devices that it lacks (protocol 55). locked (only with noWait) means
+// another connection holds the room: nothing changed, and the transaction is aborted until the
+// caller rolls back to a savepoint.
 //
 // With asManager (a ban, protocol 33, #195), a target the verified log names as a manager
 // is then removed as one too: the server's unsigned RemoveManager, after the Remove when it is

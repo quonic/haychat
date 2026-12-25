@@ -70,7 +70,13 @@ MainRouterState_handleClientRoomKeyEnvelope :: proc(
 	if len(req.leafHashes) > 0 {
 		valid = MainRouterState_beginRoomKeyUpload(state, peerID, &req)
 	} else {
-		valid = MainRouterState_storeRoomKeyEnvelope(pm, state, peerID, &req)
+		valid = MainRouterState_storeRoomKeyEnvelope(
+			pm,
+			state,
+			peerID,
+			&req,
+			common.ENVELOPE_PART_WRAPS_MAX,
+		)
 	}
 	if !valid {
 		MainRouterState_sendProtocolError(
@@ -82,19 +88,20 @@ MainRouterState_handleClientRoomKeyEnvelope :: proc(
 	}
 }
 
-// Checks a whole envelope and hands it to the database, which takes req.envelope. False when it is
-// refused.
+// Checks a whole envelope of at most wrapsMax wraps and hands it to the database, which takes
+// req.envelope. False when it is refused.
 MainRouterState_storeRoomKeyEnvelope :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
 	peerID: u32,
 	req: ^common.ClientRoomKeyEnvelopePayload,
+	wrapsMax: int,
 ) -> bool {
 	session, ok := MainRouterState_getPeerSession(state, peerID)
 	if !ok {
 		return false
 	}
-	coreLength := MainRouterState_checkRoomKeyEnvelope(state, req^, session) or_return
+	coreLength := MainRouterState_checkRoomKeyEnvelope(state, req^, session, wrapsMax) or_return
 	forward := req.senderId != 0 && req.senderId != session.authenticatedUserID
 	request := common.DatabaseStoreRoomKeyEnvelopeRequest {
 		senderId         = forward ? req.senderId : session.authenticatedUserID,
@@ -168,13 +175,14 @@ MainRouterState_beginRoomKeyUpload :: proc(
 
 // The router's check of a whole key envelope (pure but for the server key): a positive room and
 // epoch, a valid version 3 envelope (its wraps in order and under the root) of not more wraps than
-// one packet may have unless it came in parts, and the signature. A forward (protocol 20: senderId
-// names another account) has wraps for one account only. Returns the core's length when it is
-// valid.
+// one packet may have (wrapsMax) unless it came in parts, and the signature. A forward (protocol
+// 20: senderId names another account) has wraps for one account only. Returns the core's length
+// when it is valid.
 MainRouterState_checkRoomKeyEnvelope :: proc(
 	state: ^MainRouterState,
 	req: common.ClientRoomKeyEnvelopePayload,
 	session: RouterPeerSession,
+	wrapsMax: int,
 ) -> (
 	coreLength: int,
 	valid: bool,
@@ -184,6 +192,7 @@ MainRouterState_checkRoomKeyEnvelope :: proc(
 	}
 	envelope, structureErr := common.checkEnvelopeV3Structure(req.envelope)
 	if structureErr != .None ||
+	   envelope.wrapCount > wrapsMax ||
 	   !MainRouterState_checkRoomKeySignature(state, req, envelope, session) {
 		return 0, false
 	}
@@ -317,7 +326,8 @@ MainRouterState_handleClientRequestRoomKey :: proc(
 }
 
 // Protocol 34 (#78): the session rejects its copy of one envelope. Only wraps for the session's own
-// device are ever taken off, so the limit is per session and only keeps a client from looping: past ROOM_KEY_REJECTS_PER_MINUTE in a minute it is refused.
+// device are ever taken off, so the limit is per session and only keeps a client from looping: past
+// ROOM_KEY_REJECTS_PER_MINUTE in a minute it is refused.
 MainRouterState_handleClientRejectRoomKeyEnvelope :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

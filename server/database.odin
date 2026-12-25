@@ -729,7 +729,8 @@ databaseExecuteListRoomsForUser :: proc(
 DATABASE_LIST_ROOM_MEMBERS_SQL ::
 	"SELECT r.room_type::text, rm.user_id::text, r.encrypted::text, r.log_version::text, " +
 	DATABASE_ROOM_PERMISSIONS_OPEN_SQL + "$2" + DATABASE_ROOM_PERMISSIONS_ROOM_SQL + "r.id" +
-	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + "::text, COALESCE((SELECT encode(sha256(e.entry), 'hex') " +
+	DATABASE_ROOM_PERMISSIONS_CLOSE_SQL + "::text, " +
+	"COALESCE((SELECT encode(sha256(e.entry), 'hex') " +
 	"FROM room_log_entries e WHERE e.room_id = r.id AND e.version = r.log_version), '') " +
 	"FROM rooms r LEFT JOIN room_members rm ON rm.room_id = r.id WHERE r.id = $1"
 

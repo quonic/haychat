@@ -96,7 +96,8 @@ routerRoomKeysTestMessage :: proc(
 	return sealed
 }
 
-// What an envelope of a chain names: the log's entry at the epoch, and the device whose chain it is.
+// What an envelope of a chain names: the log's entry at the epoch, and the device whose chain it
+// is.
 @(private = "file")
 routerRoomKeysTestBinding :: proc(
 	epoch: int,

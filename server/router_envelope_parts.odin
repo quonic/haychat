@@ -74,7 +74,8 @@ MainRouterState_handleClientEnvelopeWraps :: proc(
 	switch session.upload.kind {
 	case .None:
 	case .RoomKey:
-		taken = taken && common.EnvelopeParts_add(&session.upload.parts, int(req.position), req.wraps)
+		parts := &session.upload.parts
+		taken = taken && common.EnvelopeParts_add(parts, int(req.position), req.wraps)
 		complete = taken && common.EnvelopeParts_isComplete(session.upload.parts)
 		if complete {
 			// The whole envelope goes on; the upload keeps nothing of it.
@@ -84,7 +85,13 @@ MainRouterState_handleClientEnvelopeWraps :: proc(
 			header.envelope = upload.parts.envelope
 			upload.parts.envelope = nil
 			EnvelopeUpload_deinit(&upload)
-			taken = MainRouterState_storeRoomKeyEnvelope(pm, state, peerID, &header)
+			taken = MainRouterState_storeRoomKeyEnvelope(
+				pm,
+				state,
+				peerID,
+				&header,
+				common.SEALED_ENVELOPE_MAX_WRAPS,
+			)
 			common.ClientRoomKeyEnvelopePayload_deinit(&header)
 		}
 	case .VoiceKey:

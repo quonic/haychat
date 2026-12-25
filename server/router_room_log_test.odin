@@ -41,7 +41,8 @@ routerRoomLogTestIDs :: proc(ids: []int) -> [dynamic]int {
 	return list
 }
 
-// What the database wrote to a room's log, with its members and managers after it. It takes entries.
+// What the database wrote to a room's log, with its members and managers after it. It takes
+// entries.
 routerRoomLogTestUpdate :: proc(
 	roomID, afterVersion: int,
 	members, managers: []int,

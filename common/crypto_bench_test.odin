@@ -1640,23 +1640,39 @@ testCryptoSizes :: proc(t: ^testing.T) {
 
 	// The largest key upload on the control channel: a 100-wrap SenderKey envelope in
 	// ClientRoomKeyEnvelope, as the sealed packet ENet carries (v1, v2, v3).
+	// Protocol 55: every one names the log's entry, the chain's device and the signer's lists, and
+	// none of these goes up in one packet any more.
 	n := cryptoBenchSenderKeySealOnce(fixture, 100, 1)
 	upload := ClientRoomKeyEnvelopePayload {
 		roomId   = 7,
 		epoch    = 3,
 		chainId  = cryptoBenchRoomKeyFields(fixture).chainID,
 		envelope = fixture.envelope[:n],
+		signer   = makeMessageSigner({}, {count = 1}),
 	}
 	append(&checks, cryptoSizeSealed("ClientRoomKeyEnvelope, 100 wraps", .ClientRoomKeyEnvelope,
-		upload, 6219))
+		upload, 6352))
 	n = cryptoBenchSenderKeySealOnce(fixture, 100, 2)
 	upload.envelope = fixture.envelope[:n]
 	append(&checks, cryptoSizeSealed("ClientRoomKeyEnvelope v2, 100 wraps",
-		.ClientRoomKeyEnvelope, upload, 119028))
+		.ClientRoomKeyEnvelope, upload, 119161))
 	n = cryptoBenchSenderKeySealOnce(fixture, 100, 3)
 	upload.envelope = fixture.envelope[:n]
 	append(&checks, cryptoSizeSealed("ClientRoomKeyEnvelope v3, 100 wraps",
-		.ClientRoomKeyEnvelope, upload, 115892))
+		.ClientRoomKeyEnvelope, upload, 116025))
+	// What goes up instead: the core with the hashes of its wraps, and the largest part.
+	core := fixture.envelope[:n - 100 * ENVELOPE_V3_WRAP_SIZE]
+	leafHashes: [100 * ENVELOPE_TREE_HASH_SIZE]u8
+	envelopeV3LeafHashes(fixture.envelope[len(core):n], leafHashes[:])
+	upload.envelope, upload.leafHashes = core, leafHashes[:]
+	append(&checks, cryptoSizeSealed("ClientRoomKeyEnvelope in parts, 100 wraps",
+		.ClientRoomKeyEnvelope, upload, 4019))
+	part := ClientEnvelopeWrapsPayload {
+		position = 28,
+		wraps    = fixture.envelope[len(core):][:ENVELOPE_PART_WRAPS_MAX * ENVELOPE_V3_WRAP_SIZE],
+	}
+	append(&checks, cryptoSizeSealed("ClientEnvelopeWraps, 28 wraps", .ClientEnvelopeWraps, part,
+		32434))
 
 	mismatches := 0
 	for check in checks {

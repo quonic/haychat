@@ -78,7 +78,8 @@ DATABASE_WRAPPED_CLOSE_SQL ::
 DATABASE_DEVICE_WRAPS_OPEN_SQL :: DATABASE_WRAPPED_OPEN_SQL
 DATABASE_DEVICE_WRAPS_KEYS_SQL :: DATABASE_WRAPPED_KEYS_SQL
 DATABASE_DEVICE_WRAPS_LEFT_OUT_SQL ::
-	DATABASE_WRAPPED_CLOSE_SQL + ", outdated AS (SELECT dk_w.user_id FROM wrapped dk_w WHERE dk_w.device_id IS NULL " +
+	DATABASE_WRAPPED_CLOSE_SQL + ", outdated AS (" +
+	"SELECT dk_w.user_id FROM wrapped dk_w WHERE dk_w.device_id IS NULL " +
 	"UNION SELECT dk_k.user_id FROM user_encryption_keys dk_k " +
 	"JOIN user_devices dk_d ON dk_d.id = dk_k.device_id AND dk_d.removed_at = 0 " +
 	"WHERE EXISTS (SELECT 1 FROM wrapped) AND dk_k.key_id IS NOT NULL " +

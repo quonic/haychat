@@ -270,9 +270,9 @@ serverTestWrapIsOf :: proc(
 	)
 }
 
-// The hash of a room's member log entry at epoch, which an envelope names (protocol 55). A room that
-// a test inserted without a log gets made-up entries up to its version. An epoch without an entry
-// has a made-up hash.
+// The hash of a room's member log entry at epoch, which an envelope names (protocol 55). A room
+// that a test inserted without a log gets made-up entries up to its version. An epoch without an
+// entry has a made-up hash.
 databaseTestRoomLogHash :: proc(conn: pg.Conn, roomID, epoch: int) -> (hash: common.RoomLogHash) {
 	databaseAdminTestValue(
 		conn,

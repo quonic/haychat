@@ -92,8 +92,8 @@ DATABASE_MESSAGE_READABLE_CLOSE_SQL :: ", '-infinity'::timestamptz)"
 // Edit of room message $3 in room $2 by $1: $4 the original's client message ID (hex), $5 the
 // edit's, $6 the content, $7 a plaintext edit's signature (hex, '' when sealed), $8 a sealed
 // edit's bytes (hex, '' when plaintext), $9 its epoch, $10 its chain ID (hex), $11 its index,
-// $12 the session's device key and $13 the signer it named (DATABASE_SIGNER_*). A sealed edit has to
-// be on a chain of that device (DATABASE_CHAIN_VERDICT_*).
+// $12 the session's device key and $13 the signer it named (DATABASE_SIGNER_*). A sealed edit has
+// to be on a chain of that device (DATABASE_CHAIN_VERDICT_*).
 // Columns: outcome, sender, edit count after, edit id, edit created_at, readers, and the change
 // number with the one before it for each reader (0 for a plaintext edit).
 DATABASE_EDIT_ROOM_MESSAGE_SQL ::

@@ -18,8 +18,8 @@ import "pg"
 
 // The device whose chain an envelope or a message is on, as a bytea expression, NULL while no
 // envelope of the chain is stored: OPEN + the room + SENDER + the account + EPOCH + the epoch +
-// CHAIN + the chain ID (bytea) + CLOSE. An envelope from before protocol 55 names no device, because
-// it is of the account key's.
+// CHAIN + the chain ID (bytea) + CLOSE. An envelope from before protocol 55 names no device,
+// because it is of the account key's.
 DATABASE_CHAIN_DEVICE_OPEN_SQL ::
 	"(SELECT COALESCE(cd_e.device_key, cd_u.public_key) FROM room_key_envelopes cd_e " +
 	"JOIN users cd_u ON cd_u.id = cd_e.sender_user_id WHERE cd_e.room_id = "
@@ -173,10 +173,10 @@ DATABASE_ROOM_KEY_OWN_SQL ::
 	"JOIN users u ON u.id = d.user_id AND u.public_key = d.device_key WHERE d.id = r.device_id) " +
 	"AS first FROM reader r)"
 
-// $1 the requester, $2 the room, $3 sinceEpoch, $4 afterId, $5 the page size plus one, $6 and $7 the
-// requester's device and the older keys it holds (DATABASE_READER_*). Members only; only envelopes
-// with a wrap for the device, forwards (protocol 20) included with their forwarder (0 for a
-// SenderKey envelope), and (protocol 40) the device's own wrap of a version 2 or 3 envelope, NULL
+// $1 the requester, $2 the room, $3 sinceEpoch, $4 afterId, $5 the page size plus one, $6 and $7
+// the requester's device and the older keys it holds (DATABASE_READER_*). Members only; only
+// envelopes with a wrap for the device, forwards (protocol 20) included with their forwarder (0 for
+// a SenderKey envelope), and (protocol 40) the device's own wrap of a version 2 or 3 envelope, NULL
 // for a version 1 row; for version 3 also the wrap's position and the row's leaf hashes. A device
 // gets the wrap for its current key, or else one for a key it holds; wraps from before protocol 49
 // name no key, and every device of the account gets them. One row per envelope, and one with NULL
@@ -235,8 +235,8 @@ DATABASE_ROOM_KEY_REQUEST_CHECK_SQL ::
 // Protocol 34 (#78): $1 the requester, $2 the envelope's ID, $3 and $4 the requester's device and
 // the older keys it holds (DATABASE_READER_*). Takes the device's wraps off that envelope when it
 // has any and the envelope is of another device's chain. Protocol 55: the wraps of the account's
-// other devices stay, and with the last one the account leaves recipient_user_ids; the row goes when
-// it was the only recipient (every forward, and a re-seal answering its request). The other
+// other devices stay, and with the last one the account leaves recipient_user_ids; the row goes
+// when it was the only recipient (every forward, and a re-seal answering its request). The other
 // recipients keep the envelope, and the device no longer fetches it or counts as holding the chain.
 // A wrap from before protocol 49 names no key and is the account key's device's to reject, and so
 // is a version 1 envelope, which has no wraps rows. Nothing is taken off for a requester who was

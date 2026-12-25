@@ -124,7 +124,8 @@ MainRouterState_roomLogRefusalMessage :: proc(outcome: common.RoomLogAppendOutco
 
 // Sends what was written to a room's member log as one ServerRoomLog, so that clients move to the
 // last epoch at once, to every session of the room's members and managers after it, of alsoUserID,
-// and to requesterPeerID. If it does not fit into a page (ROOM_LOG_PAGE_BYTES), they fetch the rest.
+// and to requesterPeerID. If it does not fit into a page (ROOM_LOG_PAGE_BYTES), they fetch the
+// rest.
 MainRouterState_sendRoomLogUpdate :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,

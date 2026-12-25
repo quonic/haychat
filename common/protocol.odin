@@ -3381,8 +3381,8 @@ DatabaseRoomMemberListResult :: struct {
 // #329: notStored answers a DatabaseUnknownOutcomeRequest, whose storedMessage is as the message is
 // now: it may have been edited or deleted since.
 //
-// Protocol 55 (#86): chain says whether a sealed message is on a chain of the device that signed it;
-// anything but Ok stored nothing, and Unknown sets staleEpoch too.
+// Protocol 55 (#86): chain says whether a sealed message is on a chain of the device that signed
+// it; anything but Ok stored nothing, and Unknown sets staleEpoch too.
 DatabasePostRoomChatMessageResult :: struct {
 	isMember:         bool,
 	notStored:        bool,
@@ -3761,8 +3761,8 @@ DatabaseRoomPermissionsResult :: struct {
 }
 
 // stored is true when the row changed (a first publish or a replacement) and false when the
-// stored bundle was already identical; replaced says it was a replacement. bundle is the stored
-// bundle with the account's identity key, set when stored is true.
+// stored bundle was already identical; replaced says it was a replacement. bundle is the bundle
+// that is stored now, with the account's identity key, set unless it was refused.
 DatabasePublishEncryptionKeyResult :: struct {
 	refusal:  EncryptionKeyRefusal,
 	stored:   bool,

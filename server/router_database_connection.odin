@@ -26,7 +26,8 @@ import "core:time"
 //   member log entry of an encrypted room (clients fetch the log once a room's version in the list
 //   is above theirs). A client that signed in just before the outage got no
 //   lists at all. The room list also corrects voice (MainRouterState_voiceFollowRoomList).
-// - Which devices accounts have (#86): a device list may have been stored while its answer was lost.
+// - Which devices accounts have (#86): a device list may have been stored while its answer was
+// lost.
 //   Every account with a list from that time is announced as if it had just come: the sessions of
 //   the devices it removed end, and whoever may see the account hears ServerUserDevicesChanged. The
 //   encrypted rooms whose member log lacks a device get it (MainRouterState_repairDevices).

@@ -14,13 +14,13 @@ import "pg"
 // RoomLogWork_write applies one entry to the state and to the tables, and RoomLogWork_takeUpdate
 // hands everything that was written to the router, which sends it out in one message.
 //
-// RoomLogWork_addDevices is how the server tells a room about devices: for every list that it has of
-// a member or manager, and that the log has not been compared with, it writes an unsigned SetDevices
-// if the list says something new, and in any case remembers that it looked (room_log_lists). It
-// runs when a list is stored (databaseRoomLogDevicesChanged), before and after every other entry,
-// after a truncation, at every start and after a lost database connection
-// (databaseExecuteRepairDevices). So a list that one of them missed, because another connection held
-// the room, comes in with the next.
+// RoomLogWork_addDevices is how the server tells a room about devices: for every list that it has
+// of a member or manager, and that the log has not been compared with, it writes an unsigned
+// SetDevices if the list says something new, and in any case remembers that it looked
+// (room_log_lists). It runs when a list is stored (databaseRoomLogDevicesChanged), before and after
+// every other entry, after a truncation, at every start and after a lost database connection
+// (databaseExecuteRepairDevices). So a list that one of them missed, because another connection
+// held the room, comes in with the next.
 //
 // A room keeps its own copy of every list that its log names: without it the log could not be
 // replayed any more once the account's key is changed in the database, which deletes its lists.
@@ -74,9 +74,9 @@ DATABASE_DEVICE_LISTS_SINCE_SQL ::
 	"JOIN users u ON u.id = l.user_id AND u.public_key IS NOT NULL " +
 	"WHERE l.stored_at >= now() - make_interval(secs => $1::bigint)"
 
-// Whether a device may sign for an account in a room now, as the member log says it: OPEN + the room
-// + ROOM + the account + ACCOUNT + the device key + CLOSE. The log names no device of an account
-// without a row in room_log_devices, which then has its account key only.
+// Whether a device may sign for an account in a room now, as the member log says it: OPEN + the
+// room + ROOM + the account + ACCOUNT + the device key + CLOSE. The log names no device of an
+// account without a row in room_log_devices, which then has its account key only.
 DATABASE_ROOM_DEVICE_WRITES_OPEN_SQL ::
 	"(SELECT COALESCE((SELECT bool_or(d.device_key = w.device_key AND d.until_version IS NULL) " +
 	"FROM room_log_devices d WHERE d.room_id = w.room_id AND d.user_id = w.user_id), " +
@@ -184,8 +184,8 @@ RoomLogWork_init :: proc(
 	}
 }
 
-// Replays the stored log of a room whose row the caller has locked and read. damaged is true when it
-// does not replay or its head is not the room's log_version. Nothing to free unless ok and not
+// Replays the stored log of a room whose row the caller has locked and read. damaged is true when
+// it does not replay or its head is not the room's log_version. Nothing to free unless ok and not
 // damaged.
 RoomLogWork_load :: proc(
 	conn: pg.Conn,
@@ -316,8 +316,8 @@ RoomLogWork_context :: proc(
 	return ctx
 }
 
-// Notes that the log at its version has been compared with a list. list is nil unless an entry names
-// it.
+// Notes that the log at its version has been compared with a list. list is nil unless an entry
+// names it.
 @(private = "file")
 RoomLogWork_recordList :: proc(
 	work: ^RoomLogWork,
@@ -491,9 +491,9 @@ RoomLogWork_addDevices :: proc(work: ^RoomLogWork) -> bool {
 	return true
 }
 
-// Tells the logs of roomIDs about devices, each room in a savepoint of the caller's transaction or in
-// a transaction of its own. A room that another connection holds, or whose log is damaged, is left
-// as it is. What was written is appended to updates.
+// Tells the logs of roomIDs about devices, each room in a savepoint of the caller's transaction or
+// in a transaction of its own. A room that another connection holds, or whose log is damaged, is
+// left as it is. What was written is appended to updates.
 @(private = "file")
 databaseRoomLogAddDevices :: proc(
 	conn: pg.Conn,

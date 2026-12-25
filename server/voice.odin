@@ -35,10 +35,10 @@ import "core:time"
 //
 // Protocol 55 (#86, docs/plan/2026-12-24-multi-device.md, 7.1 and 8.3): a key has a wrap for each
 // device of every other member, also of those who are not in the call, so that they can listen as
-// soon as they join. That can be 576 KB for one speaker. So a large one comes in parts, each session
-// gets its wrap when it comes, and the router keeps at most VOICE_KEY_WRAPS_MAX_BYTES of wraps for
-// all rooms together. The wraps of devices that are not signed in go first. Whoever finds none asks
-// the speaker for a new key.
+// soon as they join. That can be 576 KB for one speaker. So a large one comes in parts, each
+// session gets its wrap when it comes, and the router keeps at most VOICE_KEY_WRAPS_MAX_BYTES of
+// wraps for all rooms together. The wraps of devices that are not signed in go first. Whoever finds
+// none asks the speaker for a new key.
 
 // Reasons sent to people in ServerVoiceJoinRejected and ServerVoiceLeft.
 VOICE_REJECT_NOT_AUTHENTICATED :: "not authenticated"
@@ -600,8 +600,15 @@ MainRouterState_handleJoinVoiceMemberCheckResult :: proc(
 			continue
 		}
 		// An automatic re-join never takes voice from another device; it replaces only a
-		// session of its own device that the server has not seen go yet.
-		if request.voiceRejoin && participant.deviceID != request.voiceDeviceID {
+		// session of its own device that the server has not seen go yet. Its device is the key it
+		// signed in with (protocol 55), and the one that its profile is told apart by: two copies
+		// of a profile share the key.
+		other, otherOK := MainRouterState_getPeerSession(state, otherPeerID)
+		sameDevice :=
+			otherOK &&
+			other.clientDeviceKey == session.clientDeviceKey &&
+			participant.deviceID == request.voiceDeviceID
+		if request.voiceRejoin && !sameDevice {
 			MainRouterState_sendVoiceJoinRejected(
 				pm,
 				state,
@@ -1005,8 +1012,9 @@ MainRouterState_voiceSendStoredKeys :: proc(
 }
 
 // Sends the core and the session's own wrap: the one for the encryption key that its device
-// published, or once there is nothing more to wait for one that it says it holds, or else any of its
-// account, or none. The client opens what it cannot use as UnknownWrapKey or NoWrapForRecipient.
+// published, or once there is nothing more to wait for one that it says it holds, or else any of
+// its account, or none. The client opens what it cannot use as UnknownWrapKey or
+// NoWrapForRecipient.
 @(private = "file")
 MainRouterState_voiceSendKey :: proc(
 	pm: ^ProcessManager,
@@ -1075,9 +1083,9 @@ VoiceStoredKey_wrapFor :: proc(
 }
 
 // Takes wraps of the key that peerID is uploading in roomID, starting at position in the envelope,
-// and passes them on to the devices in the call. False when they are not the envelope's, or name the
-// speaker's own account; complete once nothing more is to come: every wrap is there, or the key is
-// gone because the speaker left the call or the member log grew.
+// and passes them on to the devices in the call. False when they are not the envelope's, or name
+// the speaker's own account; complete once nothing more is to come: every wrap is there, or the key
+// is gone because the speaker left the call or the member log grew.
 MainRouterState_voiceTakeWraps :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1247,13 +1255,13 @@ MainRouterState_voiceLogAdvanced :: proc(
 }
 
 // The router's check of a voice key (pure but for the server key): a positive room, epoch and
-// sender, a valid version 3 VoiceKey envelope signed by the session's device over every field of the
-// voice key AAD, the hash of the log's entry among them. A whole one has at most
+// sender, a valid version 3 VoiceKey envelope signed by the session's device over every field of
+// the voice key AAD, the hash of the log's entry among them. A whole one has at most
 // ENVELOPE_PART_WRAPS_MAX wraps, in order and under the signed root (checkEnvelopeV3Structure); of
 // one with leaf hashes only the root is checked here, and each wrap when it comes. Whether the
-// wraps name current keys is not checked: the router does not know them, and a listener that
-// cannot open its wrap asks again. parts (owned) has the core, and wraps borrows those of a whole
-// one from req.
+// wraps name current keys is not checked: the router does not know them, and a listener that cannot
+// open its wrap asks again. parts (owned) has the core, and wraps borrows those of a whole one from
+// req.
 MainRouterState_checkVoiceKey :: proc(
 	state: ^MainRouterState,
 	req: common.ClientVoiceKeyPayload,

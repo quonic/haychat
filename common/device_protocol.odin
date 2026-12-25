@@ -412,8 +412,8 @@ DatabaseDevicesResult :: struct {
 }
 
 // What a start of the server does, and a new database connection after one was lost (protocol 55,
-// docs/plan/2026-12-24-multi-device.md 8.1): writes what the member logs of the encrypted rooms lack
-// about devices. changedWithinSeconds (0 at a start, when there are no sessions) asks for the
+// docs/plan/2026-12-24-multi-device.md 8.1): writes what the member logs of the encrypted rooms
+// lack about devices. changedWithinSeconds (0 at a start, when there are no sessions) asks for the
 // devices of every account whose list was stored in that time as well, because the answer to the
 // request that stored it may be lost.
 DatabaseRepairDevicesRequest :: struct {
