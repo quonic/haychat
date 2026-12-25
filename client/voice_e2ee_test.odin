@@ -360,6 +360,7 @@ voiceKeyTestDeliver :: proc(state: ^State, sent: VoiceKeyTestSent) {
 	envelope, wrap, wrapPosition, wrapPath := testEnvelopeSplitFor(
 		sent.request.envelope,
 		State_selfUserID(state, VOICE_KEY_TEST_SERVER),
+		Config_encryptionKeyID(state.config),
 	)
 	event := ClientTransportRuntimeEvent {
 		kind = .VoiceKeyReceived,

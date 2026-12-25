@@ -54,13 +54,40 @@ roomChainTestBridge :: proc(transport: ^ClientServerTransport, request: RoomChai
 	return true
 }
 
+// The entries that were sent to the server's member log, oldest first (owned), and how often the log
+// was fetched. Guarded by roomLogSendBridgeTestMutex.
+roomChainTestAppended: [dynamic][]u8
+roomChainTestLogFetches: int
+
 @(private = "file")
 roomChainTestLogBridge :: proc(transport: ^ClientServerTransport, request: RoomLogRequest) -> bool {
-	return transport.serverID == ROOM_CHAIN_TEST_SERVER
+	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
+		return false
+	}
+	switch request.kind {
+	case .Append:
+		append(&roomChainTestAppended, slice.clone(request.entry))
+	case .Fetch:
+		roomChainTestLogFetches += 1
+	}
+	return true
+}
+
+// The device lists that were uploaded, oldest first. Guarded by e2eeSendBridgeTestMutex.
+roomChainTestUploads: [dynamic]common.DeviceListName
+
+@(private = "file")
+roomChainTestUploadBridge :: proc(transport: ^ClientServerTransport, lists: [][]u8) -> bool {
+	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
+		return false
+	}
+	for list in lists {
+		append(&roomChainTestUploads, testListName(list))
+	}
+	return true
 }
 
 // The accounts whose bundles were fetched, in order. Guarded by e2eeSendBridgeTestMutex.
-@(private = "file")
 roomChainTestFetched: [dynamic]int
 
 @(private = "file")
@@ -98,21 +125,31 @@ roomChainTestBegin :: proc(t: ^testing.T) {
 	e2eeFetchBridge = roomChainTestFetchBridge
 	e2eeFetchDigestsBridge = testDigestsBridgeTakesAll
 	e2eeFetchListsBridge = testListsBridgeTakesAll
+	e2eeStoreListsBridge = roomChainTestUploadBridge
 	e2eePublishBridge = roomChainTestPublishBridge
 }
 
-@(private = "file")
 roomChainTestClear :: proc() {
 	for sent in roomChainTestSent {
 		delete(sent.request.bytes)
 	}
 	clear(&roomChainTestSent)
+	for entry in roomChainTestAppended {
+		delete(entry)
+	}
+	clear(&roomChainTestAppended)
+	roomChainTestLogFetches = 0
+	clear(&roomChainTestUploads)
 }
 
 roomChainTestEnd :: proc() {
 	roomChainTestClear()
 	delete(roomChainTestSent)
 	roomChainTestSent = nil
+	delete(roomChainTestAppended)
+	roomChainTestAppended = nil
+	delete(roomChainTestUploads)
+	roomChainTestUploads = nil
 	delete(roomChainTestFetched)
 	roomChainTestFetched = nil
 	roomChainSendBridge = ClientServerTransport_sendRoomChainRequest
@@ -120,6 +157,7 @@ roomChainTestEnd :: proc() {
 	e2eeFetchBridge = ClientServerTransport_fetchUserKeys
 	e2eeFetchDigestsBridge = ClientServerTransport_fetchUserKeyDigests
 	e2eeFetchListsBridge = ClientServerTransport_fetchDeviceLists
+	e2eeStoreListsBridge = ClientServerTransport_storeDeviceLists
 	e2eePublishBridge = ClientServerTransport_publishEncryptionKey
 }
 
@@ -283,7 +321,7 @@ roomChainTestServerEntry :: proc(
 	state: ^State,
 	action: common.RoomLogAction,
 	account: TestDeviceAccount,
-	list: []u8,
+	list: []u8 = nil,
 ) -> []u8 {
 	verified := State_roomLogVerified(state, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
 	entry: common.RoomLogDeviceEntry
@@ -442,6 +480,7 @@ roomChainTestDeliverEnvelope :: proc(state: ^State, sent: RoomChainTestSent, id:
 	envelope, wrap, wrapPosition, wrapPath := testEnvelopeSplitFor(
 		sent.request.bytes,
 		State_selfUserID(state, ROOM_CHAIN_TEST_SERVER),
+		Config_encryptionKeyID(state.config),
 	)
 	append(
 		&event.roomKeyEnvelopes,

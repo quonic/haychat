@@ -5948,7 +5948,8 @@ checkRoomKeyForwardFields :: proc(fields: RoomKeyForwardAADFields) -> E2EEError 
 	if fields.recipientUserID <= 0 {
 		return .BadRecipientUserID
 	}
-	if fields.recipientUserID == fields.forwarderUserID {
+	// To another device of the forwarder's own account since protocol 55, whose envelopes name one.
+	if fields.recipientUserID == fields.forwarderUserID && fields.binding == {} {
 		return .DuplicateRecipient
 	}
 	return .None

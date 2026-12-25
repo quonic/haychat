@@ -2423,6 +2423,25 @@ testRoomKeyForwardVectorAndRoundTrip :: proc(t: ^testing.T) {
 	bad.recipientUserID = TEST_BOB_ID
 	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, toCarol[:], bob.privateKey, buffer[:])
 	assert(sealErr == .DuplicateRecipient, fmt.tprintf("forward to self: %v", sealErr))
+	// Unless it names a device (protocol 55): then it is for another one of the same account.
+	bad.binding = {
+		logHash = {0 = 1},
+		chainDeviceKey = {0 = 2},
+	}
+	bobKeys := testEncryptionKeyPair("bob")
+	bobKEM := testKEMKey("bob")
+	toBob := [1]EnvelopeRecipient{{TEST_BOB_ID, bobKeys.publicKey, &bobKEM.encapsulation}}
+	size: int
+	size, sealErr = sealRoomKeyForward(bad, 0, chainKey, toBob[:], bob.privateKey, buffer[:])
+	assert(sealErr == .None, fmt.tprintf("forward to another own device: %v", sealErr))
+	distribution, err = openRoomKeyForward(
+		buffer[:size],
+		bad,
+		bob.publicKey,
+		bobKeys,
+		ownKEMKey = &bobKEM.decapsulation,
+	)
+	assert(err == .None && distribution.chainKey == chainKey, "expected it to open there")
 	bad = fields
 	bad.epoch = 0
 	_, sealErr = sealRoomKeyForward(bad, 0, chainKey, toCarol[:], bob.privateKey, buffer[:])
