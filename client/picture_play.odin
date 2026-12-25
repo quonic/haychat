@@ -25,6 +25,7 @@ package client
 //   picture_play_animations, and without it the desktop's own (client/motion).
 
 import "../common"
+import "core:fmt"
 import "core:slice"
 import "core:time"
 import "picture"
@@ -300,7 +301,7 @@ State_playerAnswered :: proc(
 		   len(result.pixels) != result.width * result.height * 4 ||
 		   result.delayMS < picture.ANIMATION_BEAT_MS ||
 		   player.next != nil {
-			State_pictureCannotPlay(state, load)
+			State_pictureCannotPlay(state, load, "its decoder sent something else", now)
 			return true
 		}
 		player.next = result.pixels
@@ -325,17 +326,37 @@ State_playerAnswered :: proc(
 			player.pictures > 0 && time.tick_diff(player.since, now) >= PICTURE_PLAYED_WELL
 		if playedWell && !load.restarted {
 			load.restarted = true
+			logPlayerEnd(player^, "Crashed", now, "starts again, once")
 			picturesEndPlayer(pictures, load)
 			return false
 		}
 		State_pictureStrike(state, load^)
 	}
-	State_pictureCannotPlay(state, load)
+	State_pictureCannotPlay(state, load, fmt.tprint(result.outcome), now)
 	return true
 }
 
+// Nothing on screen says why a GIF stands still. The log never says whose or which one it was.
 @(private = "file")
-State_pictureCannotPlay :: proc(state: ^State, load: ^PictureLoad) {
+logPlayerEnd :: proc(player: PicturePlayer, why: string, now: time.Tick, then: string) {
+	played := player.pictures > 0 ? time.tick_diff(player.since, now) : 0
+	fmt.eprintfln(
+		"[Warning] A GIF stopped after %.0f s and %d pictures (%s) and %s",
+		time.duration_seconds(played),
+		player.pictures,
+		why,
+		then,
+	)
+}
+
+@(private = "file")
+State_pictureCannotPlay :: proc(
+	state: ^State,
+	load: ^PictureLoad,
+	why: string,
+	now: time.Tick,
+) {
+	logPlayerEnd(load.player^, why, now, "stays still")
 	load.still = .Broken
 	load.plays = false
 	picturesEndPlayer(&state.pictures, load)
@@ -458,7 +479,7 @@ State_showCountedPictures :: proc(state: ^State, now: time.Tick) -> (changed: bo
 			surface.width,
 			surface.height,
 		) {
-			State_pictureCannotPlay(state, load)
+			State_pictureCannotPlay(state, load, "the window did not take its picture", now)
 			continue
 		}
 		player.counting += (one.took - player.counting) / 4

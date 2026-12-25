@@ -10,6 +10,10 @@ shopt -s inherit_errexit
 # Usage: dev/windows-picture-check.sh [FILE...]
 #   FILE   a picture to show with `client --picture-check` as well
 #
+# HAYCHAT_PICTURE_LONG_MINUTES=N also lets decoders play GIFs, and wait with one, for N minutes:
+# Windows does work of its own in every process after a while. After a change to the lock-down use
+# 35, on every Windows there is.
+#
 # The virtual machine must be running (dev/windows-vm.sh start) and keeps running. Needs odin with
 # its Windows files on PATH, lld-link, LLVM's tools and clang-cl, and Microsoft's libraries as
 # ./build.sh windows does (deploy/windows-sdk-root.sh).
@@ -28,6 +32,9 @@ die() {
 for file in "$@"; do
 	[[ -f "$file" ]] || die "no such file: $file"
 done
+long_minutes=${HAYCHAT_PICTURE_LONG_MINUTES:-0}
+[[ "$long_minutes" =~ ^(0|[1-9][0-9]*)$ ]] \
+	|| die "HAYCHAT_PICTURE_LONG_MINUTES is not a whole number: $long_minutes"
 sysroot=$("$repo_dir/deploy/windows-sdk-root.sh" --no-download) \
 	|| die "no Windows libraries: run ./build.sh windows once, or set HAYCHAT_WINDOWS_SDK_ROOT"
 # Never an older program than the source.
@@ -73,6 +80,10 @@ if [[ $# -gt 0 ]]; then
 	jobs+=($!)
 fi
 wait_for_builds
+if ((long_minutes > 0)); then
+	odin build "$repo_dir/client/picturehost" "${test_flags[@]}" -out:"$out_dir/long-test.exe" \
+		-define:ODIN_TEST_NAMES=picturehost.testPlayersLiveLong
+fi
 if grep -q HAYCHAT_TEST_ "$out_dir/haychat-picture-decoder.exe" \
 	|| ! grep -q HAYCHAT_TEST_ "$out_dir/test-no-lockdown.exe"; then
 	die "the normal picture decoder has a HAYCHAT_TEST_ hook, or the test build has none"
@@ -97,12 +108,18 @@ echo "==> Copying them into the VM"
 run() {
 	echo "==> $1"
 	"$vm" desktop --cwd "$vm_dir" --env "HAYCHAT_PICTURE_TEST_DECODERS=$vm_dir" \
-		--env HAYCHAT_REQUIRE_PICTURE_TESTS=1 --timeout 300 -- "$vm_dir\\$1" "${@:2}"
+		--env HAYCHAT_REQUIRE_PICTURE_TESTS=1 "${run_options[@]}" -- "$vm_dir\\$1" "${@:2}"
 }
+run_options=(--timeout 300)
 status=0
 run decoder-tests.exe || status=1
 run host-tests.exe || status=1
 if [[ ${#checked[@]} -gt 0 ]]; then
 	run haychat-client.exe --picture-check "${checked[@]}" || status=1
+fi
+if ((long_minutes > 0)); then
+	run_options=(--env "HAYCHAT_PICTURE_LONG_MINUTES=$long_minutes"
+		--timeout $((long_minutes * 60 + 120)))
+	run long-test.exe || status=1
 fi
 exit "$status"

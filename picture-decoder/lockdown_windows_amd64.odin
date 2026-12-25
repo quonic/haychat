@@ -12,7 +12,8 @@ package picture_decoder
 // at which it could not have started.
 //
 // No thread may start after that. Windows' libraries then use a handle that is closed here, and
-// Windows ends the process for it (C0000008).
+// Windows ends the process for it (C0000008). Every process has a thread pool in which Windows does
+// work of its own, so that goes too (KINDS_THAT_MAY_STAY).
 
 import "core:sys/windows"
 
@@ -103,16 +104,16 @@ ThreadInformation :: struct {
 // and the two pipes may stay too. What is not named here is closed, so that a kind which only
 // another Windows leaves from the start does not stay unseen. The trial (dev/tools/
 // picture-lockdown-trial) shows which kinds a computer has.
+//
+// Not the kinds of the thread pool, though nothing could be reached with them: Timer, IRTimer,
+// IoCompletion, TpWorkerFactory and WaitCompletionPacket. While they are open, Windows 11 and
+// Server 2025 start a thread in the pool 300 s after the process, and it does not survive that.
+// Without them Windows starts none.
 @(rodata)
 KINDS_THAT_MAY_STAY := [?]string {
 	"Event",
 	"Mutant",
 	"Semaphore",
-	"Timer",
-	"IRTimer",
-	"IoCompletion",
-	"TpWorkerFactory",
-	"WaitCompletionPacket",
 	"EtwRegistration",
 }
 @(private = "file")

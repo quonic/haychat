@@ -642,9 +642,14 @@ attempts above is the same on every one of them. The times are from a busy compu
   of Windows. After the lock-down no library can be loaded.
 - **Nothing in the decoder may start a thread after the lock-down.** Windows' libraries then use a
   handle that the lock-down has closed, and Windows ends the process for it (`C0000008`; seen with
-  a build that did so on purpose). HayChat's decoder has one thread, and Windows' libraries start
-  none by themselves: decoders that played or waited for five minutes went on working (Server
-  2025). Package I6 must keep to this.
+  a build that did so on purpose). HayChat's decoder has one thread, but **Windows starts one by
+  itself**: 300 s after the start of a process it uses the thread pool that every process has. This
+  was thought not to happen, after decoders that had played or waited for five minutes, which was
+  a little too short. With I6 every GIF ended there on Windows 11 and Server 2025 (build 26100;
+  not on Windows 10). So the lock-down closes the thread pool's handles too, and no thread starts.
+  Decoders that played or waited, with small and large pictures, then worked for 35 minutes on all
+  three. Windows does more such work of its own that nobody writes down, so after a change to the
+  lock-down run `HAYCHAT_PICTURE_LONG_MINUTES=35 dev/windows-picture-check.sh` on each of them.
 - **SmartScreen** asks before the first start, as for every program that is not signed. Without a
   connection it says that it cannot be reached and offers **Run**.
 - **Smart App Control** (Windows 11 only) is in its evaluation on a fresh installation, and then
@@ -671,8 +676,9 @@ above, except for 12. What the trial left open, and what I2 found or decided:
 
 - **The handles left from the start (point 4) can all go.** Once the start token is given up, the
   decoder closes every handle whose kind is not in a short list: the two pipes, its own threads,
-  and things that only wait, count or report (events, mutants, semaphores, timers, completion
-  ports, the threads' own pool, event registrations). So the connection to `csrss.exe` goes, and
+  and things that only wait, count or report (events, mutants, semaphores, event registrations).
+  Timers, completion ports and the thread pool do no harm either, but Windows would start a
+  thread with them (above, Windows 10 and 11). So the connection to `csrss.exe` goes, and
   folders, files, registry keys, sections, and any kind that nobody has seen yet. Then it looks
   again, and ends itself if something else is left. All four formats still decode, and it ends
   cleanly. It ends itself with `TerminateProcess`, because the usual way lets Windows' libraries
