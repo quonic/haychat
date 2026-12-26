@@ -785,7 +785,14 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 	assert(entry != nil && len(entry.files) == 2, "expected the message with its two files")
 
 	ref := AttachmentFileRef{UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, 0, 0}
-	cards := buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	cards := buildFileCardViews(
+		&state,
+		UI_TEST_SERVER,
+		.Room,
+		common.GENERAL_ROOM_ID,
+		40,
+		entry.files[:],
+	)
 	assert(
 		len(cards) == 2 &&
 		cards[0].state == .Idle &&
@@ -813,7 +820,14 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 	assert(beginError == "" && name == "a.txt", fmt.tprintf("expected a.txt, got %q %q", name, beginError))
 	_, again := State_beginAttachmentSave(&state, ref)
 	assert(again != "", "expected a second Save… refused while the dialog is open")
-	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	cards = buildFileCardViews(
+		&state,
+		UI_TEST_SERVER,
+		.Room,
+		common.GENERAL_ROOM_ID,
+		40,
+		entry.files[:],
+	)
 	assert(
 		cards[0].state == .Choosing && !cards[0].canSave && cards[1].state == .Idle,
 		fmt.tprintf("expected only the first card choosing, got %v", cards),
@@ -825,7 +839,14 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 	// Chosen, but no transfer worker in a test: the card shows why.
 	_, _ = State_beginAttachmentSave(&state, ref)
 	State_attachmentSaveChosen(&state, ref, "/tmp/haychat-test-a.txt")
-	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	cards = buildFileCardViews(
+		&state,
+		UI_TEST_SERVER,
+		.Room,
+		common.GENERAL_ROOM_ID,
+		40,
+		entry.files[:],
+	)
 	assert(
 		cards[0].state == .Failed && cards[0].status == NOT_CONNECTED_MESSAGE && cards[0].canSave,
 		fmt.tprintf("expected the save to fail without a worker, got %v", cards[0]),
@@ -844,7 +865,14 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 		total     = 1000,
 	}
 	State_attachmentUITransferEvent(&state, &progress)
-	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	cards = buildFileCardViews(
+		&state,
+		UI_TEST_SERVER,
+		.Room,
+		common.GENERAL_ROOM_ID,
+		40,
+		entry.files[:],
+	)
 	assert(
 		cards[0].state == .Saving &&
 		cards[0].status == "Saving… 25%" &&
@@ -861,7 +889,14 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 		message   = common.ATTACHMENT_CHANGED_MESSAGE,
 	}
 	State_attachmentUITransferEvent(&state, &changed)
-	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	cards = buildFileCardViews(
+		&state,
+		UI_TEST_SERVER,
+		.Room,
+		common.GENERAL_ROOM_ID,
+		40,
+		entry.files[:],
+	)
 	assert(
 		cards[0].state == .Failed && cards[0].status == common.ATTACHMENT_CHANGED_MESSAGE,
 		fmt.tprintf("expected the D19 sentence, got %v", cards[0]),
@@ -877,7 +912,14 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 		message   = common.ATTACHMENT_NOT_FOUND_MESSAGE,
 	}
 	State_attachmentUITransferEvent(&state, &notFound)
-	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	cards = buildFileCardViews(
+		&state,
+		UI_TEST_SERVER,
+		.Room,
+		common.GENERAL_ROOM_ID,
+		40,
+		entry.files[:],
+	)
 	assert(
 		cards[0].state == .Failed && cards[0].status == ATTACHMENT_UNAVAILABLE_TEXT,
 		fmt.tprintf("expected \"Attachment unavailable\", got %v", cards[0]),
@@ -895,14 +937,28 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 		total     = 1000,
 	}
 	State_attachmentUITransferEvent(&state, &finished)
-	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	cards = buildFileCardViews(
+		&state,
+		UI_TEST_SERVER,
+		.Room,
+		common.GENERAL_ROOM_ID,
+		40,
+		entry.files[:],
+	)
 	assert(
 		cards[0].state == .Saved && cards[0].status == "Saved as a.txt" && cards[0].canSave,
 		fmt.tprintf("expected the card saved, got %v", cards[0]),
 	)
 	delete(save.path)
 	save.path = strings.clone("/home/me/Downloads/\u05d0.txt")
-	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	cards = buildFileCardViews(
+		&state,
+		UI_TEST_SERVER,
+		.Room,
+		common.GENERAL_ROOM_ID,
+		40,
+		entry.files[:],
+	)
 	assert(cards[0].status == "Saved as \u2068\u05d0.txt\u2069", "expected the name kept apart")
 	// Cancel ends the save without a failure.
 	save = State_attachmentSave(&state, ref)
@@ -937,7 +993,14 @@ testFileCardsShowTheirSaves :: proc(t: ^testing.T) {
 	}
 	State_applyRuntimeEvent(&state, &removed)
 	ClientTransportRuntimeEvent_deinit(&removed)
-	cards = buildFileCardViews(&state, UI_TEST_SERVER, .Room, common.GENERAL_ROOM_ID, 40, entry.files[:])
+	cards = buildFileCardViews(
+		&state,
+		UI_TEST_SERVER,
+		.Room,
+		common.GENERAL_ROOM_ID,
+		40,
+		entry.files[:],
+	)
 	assert(
 		cards[1].state == .Removed &&
 		cards[1].status == common.ATTACHMENT_REMOVED_MESSAGE &&

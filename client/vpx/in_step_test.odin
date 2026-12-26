@@ -1,8 +1,8 @@
 package vpx
 
 // The encoder and the decoders must stay in step (#384): what the encoder predicts later frames
-// from has to be what the decoders show, pixel for pixel. When it is not, every later frame corrects
-// a picture that no viewer has, and nothing notices until the next keyframe.
+// from has to be what the decoders show, pixel for pixel. When it is not, every later frame
+// corrects a picture that no viewer has, and nothing notices until the next keyframe.
 
 import "core:dynlib"
 import "core:fmt"

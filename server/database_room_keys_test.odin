@@ -1157,7 +1157,8 @@ testRoomKeyEnvelopeWrapsAgainstPostgreSQL :: proc(t: ^testing.T) {
 	assert(users == expectedUsers, fmt.tprintf("expected %q's wraps left, got %q", expectedUsers,
 		users))
 
-	// A forward to dave (the room's history is Full) and its reject: the row and its wrap go together.
+	// A forward to dave (the room's history is Full) and its reject: the row and its wrap go
+	// together.
 	databaseAdminTestValue(
 		conn,
 		fmt.tprintf(

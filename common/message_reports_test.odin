@@ -405,12 +405,15 @@ testReportedDirectKeyOpensOnlyItsMessage :: proc(t: ^testing.T) {
 			envelope, err := decodeSealedEnvelope(envelopes[0])
 			assert(err == .None, "expected the v1 envelope to decode")
 			for index in 0 ..< envelope.wrapCount {
-				append(&wrapped, envelope.wraps[index * KEY_WRAP_SIZE + 8:][:KEY_WRAP_WRAPPED_KEY_SIZE])
+				wrappedKey := envelope.wraps[index * KEY_WRAP_SIZE + 8:]
+				append(&wrapped, wrappedKey[:KEY_WRAP_WRAPPED_KEY_SIZE])
 			}
 		} else {
 			evidence, _ := directMessageEvidence(envelopes[0])
 			wrapSize :=
-				version == SEALED_ENVELOPE_V2_VERSION ? ENVELOPE_V2_WRAP_SIZE : ENVELOPE_V3_WRAP_SIZE
+				version == SEALED_ENVELOPE_V2_VERSION \
+				? ENVELOPE_V2_WRAP_SIZE \
+				: ENVELOPE_V3_WRAP_SIZE
 			wraps := envelopes[0][len(evidence):]
 			assert(
 				len(wraps) == 2 * wrapSize,
@@ -863,7 +866,12 @@ testMessageReportsRoundTrip :: proc(t: ^testing.T) {
 		entry.sealed[len(entry.sealed) - 1] = u8(index)
 		append(
 			&entry.attachments,
-			AttachmentRef{blobId = {0 = 1}, size = 9, removed = true, removalKind = .MessageDeleted},
+			AttachmentRef {
+				blobId = {0 = 1},
+				size = 9,
+				removed = true,
+				removalKind = .MessageDeleted,
+			},
 		)
 		append(&payload.entries, entry)
 	}

@@ -161,7 +161,8 @@ orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
 	// The sweep's answer arrives before the scan's: its rows are gone, then its files.
 	swept := make([dynamic]common.DatabaseAttachmentBlob, 0, c.swept)
 	for index in c.files - c.swept ..< c.files {
-		append(&swept, common.DatabaseAttachmentBlob{blobId = orphanTestBlob(index), state = .Bound})
+		blobID := orphanTestBlob(index)
+		append(&swept, common.DatabaseAttachmentBlob{blobId = blobID, state = .Bound})
 	}
 	MainRouterState_handleDatabaseResult(
 		&h.pm,

@@ -320,7 +320,15 @@ viewMessageReports :: proc(
 		// Close report… may open its form below the window's edge.
 		if row.closing && page.scrollTo {
 			form := &state.serverSettings
-			adminScrollIntoView(ctx, form.contentH, scrollID, area, rowTop, column.y, &page.scrollTo)
+			adminScrollIntoView(
+				ctx,
+				form.contentH,
+				scrollID,
+				area,
+				rowTop,
+				column.y,
+				&page.scrollTo,
+			)
 		}
 	}
 	if view.hasMore {

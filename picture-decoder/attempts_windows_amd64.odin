@@ -53,8 +53,8 @@ isStandIn :: proc(which: StandIn) -> bool {
 
 prepareAttempts :: proc() {
 	attempts.loadWindowSystemCalls()
-	// As if this Windows left handles of kinds from the start that it does not leave: a job, and the
-	// process itself. The attempt KeepHandle looks for them.
+	// As if this Windows left handles of kinds from the start that it does not leave: a job, and
+	// the process itself. The attempt KeepHandle looks for them.
 	_ = makeJob()
 	itself: windows.HANDLE
 	windows.DuplicateHandle(

@@ -382,8 +382,8 @@ testNameMarksAndForms :: proc(t: ^testing.T) {
 }
 
 // A display name has two characters or more, counted as PostgreSQL's char_length counts them: an
-// accent of its own, a form selector and a skin color each count, and one that is out of place makes
-// the name no name.
+// accent of its own, a form selector and a skin color each count, and one that is out of place
+// makes the name no name.
 @(test)
 testNicknameIsValid :: proc(t: ^testing.T) {
 	valid := []string {

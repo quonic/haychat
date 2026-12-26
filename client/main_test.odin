@@ -2047,7 +2047,9 @@ testClientServerTransportCanExchangeLiveDirectMessagesBetweenTwoClients :: proc(
 		)
 		testing.expectf(
 			t,
-			openedA != nil && openedA.security.protection == .Encrypted && openedA.content == content,
+			openedA != nil &&
+			openedA.security.protection == .Encrypted &&
+			openedA.content == content,
 			"expected A to open its own message, got %v",
 			openedA,
 		)

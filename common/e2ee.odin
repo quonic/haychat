@@ -1278,9 +1278,10 @@ sealedEnvelopeSize :: proc(wrapCount: int, plaintextLength: int) -> int {
 
 // Seals plaintext as a version 1 envelope (design 4.1) for every recipient and signs it with
 // the sender's identity key, writing it into dst. No client seals version 1 since protocol 40
-// (sealEnvelopeV2); tests and benchmarks keep it, and openEnvelope opens it forever. The sender reads its own envelopes later only if it is one of the
-// recipients. aad must be the builder's output for this conversation. dst must not overlap
-// plaintext or aad. On failure dst holds no partial envelope.
+// (sealEnvelopeV2); tests and benchmarks keep it, and openEnvelope opens it forever. The sender
+// reads its own envelopes later only if it is one of the recipients. aad must be the builder's
+// output for this conversation. dst must not overlap plaintext or aad. On failure dst holds no
+// partial envelope.
 sealEnvelope :: proc(
 	kind: EnvelopeKind,
 	aad: []u8,
@@ -1641,7 +1642,8 @@ checkEnvelopeV2Structure :: proc(
 	}
 	for index in 0 ..< envelope.wrapCount {
 		wrap := envelopeV2Wrap(wraps, index)
-		entry := envelope.directory[index * ENVELOPE_V2_DIRECTORY_ENTRY_SIZE:][:ENVELOPE_V2_DIRECTORY_ENTRY_SIZE]
+		offset := index * ENVELOPE_V2_DIRECTORY_ENTRY_SIZE
+		entry := envelope.directory[offset:][:ENVELOPE_V2_DIRECTORY_ENTRY_SIZE]
 		if envelopeV2WrapUserID(wrap) != SealedEnvelope_recipientUserID(envelope, index) {
 			return {}, nil, .WrongWrapRecipient
 		}
@@ -1727,7 +1729,12 @@ envelopeWrapKeyV2 :: proc(
 	kemCiphertext := sealed[:KEM_CIPHERTEXT_SIZE]
 	kemSecret: [KEM_SHARED_SECRET_SIZE]u8
 	defer crypto.zero_explicit(&kemSecret, size_of(kemSecret))
-	_mlkem.kem_encaps_internal(kemSecret[:], kemCiphertext, recipient.kemPublicKey, kemRandomness[:])
+	_mlkem.kem_encaps_internal(
+		kemSecret[:],
+		kemCiphertext,
+		recipient.kemPublicKey,
+		kemRandomness[:],
+	)
 	wrapKey := deriveEnvelopeWrapKeyV2(
 		kemSecret,
 		x25519Secret,
@@ -2352,7 +2359,13 @@ decodeSealedEnvelope :: proc(data: []u8) -> (envelope: SealedEnvelope, err: E2EE
 // Decodes a version 1 envelope (all of data) or the version 2 or 3 core data starts with, and
 // returns the core's length; bytes after such a core are left to the caller.
 @(private = "file")
-decodeEnvelopePrefix :: proc(data: []u8) -> (envelope: SealedEnvelope, length: int, err: E2EEError) {
+decodeEnvelopePrefix :: proc(
+	data: []u8,
+) -> (
+	envelope: SealedEnvelope,
+	length: int,
+	err: E2EEError,
+) {
 	if len(data) == 0 {
 		return {}, 0, .Truncated
 	}
@@ -2763,7 +2776,8 @@ openVerifiedEnvelope :: proc(
 		if len(ownWrap.wrap) != ENVELOPE_V2_WRAP_SIZE {
 			return nil, .BadWrapSize
 		}
-		entry := envelope.directory[index * ENVELOPE_V2_DIRECTORY_ENTRY_SIZE:][:ENVELOPE_V2_DIRECTORY_ENTRY_SIZE]
+		offset := index * ENVELOPE_V2_DIRECTORY_ENTRY_SIZE
+		entry := envelope.directory[offset:][:ENVELOPE_V2_DIRECTORY_ENTRY_SIZE]
 		digest := envelopeV2WrapDigest(ownWrap.wrap)
 		if crypto.compare_constant_time(digest[:], entry[8:]) != 1 {
 			return nil, .BadWrapDigest
