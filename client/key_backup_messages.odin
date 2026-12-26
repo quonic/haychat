@@ -612,7 +612,7 @@ keyBackupStageMessages :: proc(
 		}
 		delete(staging.servers)
 	}
-	keyBackupStagingError(os.make_directory(directory, os.perm(0o700))) or_return
+	keyBackupStagingError(makeNewDirectory(directory)) or_return
 	summary = keyBackupReadMessages(messages, progress, &staging, keyBackupStagePiece) or_return
 	keyBackupStagingError(keyBackupStagingClose(&staging)) or_return
 	for path in staging.servers {

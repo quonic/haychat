@@ -581,7 +581,7 @@ keyBackupStageStores :: proc(
 	defer delete(staging)
 	cache := committedStagingPath(profileDir, config, .MessageCache)
 	defer delete(cache)
-	if err := os.make_directory(staging, os.perm(0o700)); err != nil {
+	if err := makeNewDirectory(staging); err != nil {
 		fmt.println("[Error] Failed to create the restored key stores' directory:", err)
 		if cacheChange == .Staged {
 			os.remove_all(cache)
@@ -589,7 +589,7 @@ keyBackupStageStores :: proc(
 		return .ProfileWriteFailed
 	}
 	replaces := cacheChange == .Empty && profileHasMessageCache(profileDir)
-	if (replaces && os.make_directory(cache, os.perm(0o700)) != nil) ||
+	if (replaces && makeNewDirectory(cache) != nil) ||
 	   !stageStoresInto(contents, staging) ||
 	   syncDirectory(profileDir) != nil {
 		fmt.println("[Error] Failed to write the restored key stores")

@@ -278,18 +278,32 @@ tag = release["tag_name"]
 ref = get(api + "/git/ref/tags/" + tag)["object"]
 if ref["type"] == "tag":
     ref = get(ref["url"])["object"]
-digests = {asset["name"]: (asset.get("digest") or "") for asset in release["assets"]}
 
-def digest(name):
-    value = digests.get(name, "")
-    if not value.startswith("sha256:"):
+# The name and sha256 of the release's one archive for a platform. The name is matched by its
+# words, not built from the tag: dev-2026-12a's archives end in -christmas.
+def archive(system, extension):
+    found = [
+        asset for asset in release["assets"]
+        if asset["name"].endswith(extension)
+        and {"odin", system, "amd64"} <= set(asset["name"][:-len(extension)].split("-"))
+    ]
+    if len(found) != 1:
+        names = ", ".join(asset["name"] for asset in found) or "none"
+        raise SystemExit(f"{tag}: expected one {system} amd64 {extension} archive, found {names}")
+    name, digest = found[0]["name"], found[0].get("digest") or ""
+    if not digest.startswith("sha256:"):
         raise SystemExit(f"{name}: no sha256 digest in the release; download it and hash it")
-    return value[len("sha256:"):]
+    return name, digest[len("sha256:"):]
+
+linux_name, linux_sha = archive("linux", ".tar.gz")
+windows_name, windows_sha = archive("windows", ".zip")
 
 print(f"ODIN_RELEASE={tag}")
 print(f"ODIN_COMMIT={ref['sha']}")
-print(f"ODIN_LINUX_AMD64_SHA256={digest(f'odin-linux-amd64-{tag}.tar.gz')}")
-print(f"ODIN_WINDOWS_AMD64_SHA256={digest(f'odin-windows-amd64-{tag}.zip')}")
+print(f"ODIN_LINUX_AMD64_ASSET={linux_name}")
+print(f"ODIN_LINUX_AMD64_SHA256={linux_sha}")
+print(f"ODIN_WINDOWS_AMD64_ASSET={windows_name}")
+print(f"ODIN_WINDOWS_AMD64_SHA256={windows_sha}")
 EOF
 }
 

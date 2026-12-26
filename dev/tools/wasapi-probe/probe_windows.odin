@@ -353,7 +353,7 @@ DeviceEvents :: struct {
 }
 
 deviceEventsVTable := wasapi.IMMNotificationClient_VTable {
-	QueryInterface = proc "system" (
+	QueryInterface = proc "com" (
 		This: ^win.IUnknown,
 		riid: win.REFIID,
 		ppvObject: ^rawptr,
@@ -365,9 +365,9 @@ deviceEventsVTable := wasapi.IMMNotificationClient_VTable {
 		ppvObject^ = nil
 		return E_NOINTERFACE
 	},
-	AddRef = proc "system" (This: ^win.IUnknown) -> win.ULONG {return 1},
-	Release = proc "system" (This: ^win.IUnknown) -> win.ULONG {return 1},
-	OnDeviceStateChanged = proc "system" (
+	AddRef = proc "com" (This: ^win.IUnknown) -> win.ULONG {return 1},
+	Release = proc "com" (This: ^win.IUnknown) -> win.ULONG {return 1},
+	OnDeviceStateChanged = proc "com" (
 		This: ^wasapi.IMMNotificationClient,
 		pwstrDeviceId: win.LPCWSTR,
 		dwNewState: win.DWORD,
@@ -375,21 +375,21 @@ deviceEventsVTable := wasapi.IMMNotificationClient_VTable {
 		sync.atomic_add(&(cast(^DeviceEvents)This).stateChanged, 1)
 		return win.S_OK
 	},
-	OnDeviceAdded = proc "system" (
+	OnDeviceAdded = proc "com" (
 		This: ^wasapi.IMMNotificationClient,
 		pwstrDeviceId: win.LPCWSTR,
 	) -> win.HRESULT {
 		sync.atomic_add(&(cast(^DeviceEvents)This).added, 1)
 		return win.S_OK
 	},
-	OnDeviceRemoved = proc "system" (
+	OnDeviceRemoved = proc "com" (
 		This: ^wasapi.IMMNotificationClient,
 		pwstrDeviceId: win.LPCWSTR,
 	) -> win.HRESULT {
 		sync.atomic_add(&(cast(^DeviceEvents)This).removed, 1)
 		return win.S_OK
 	},
-	OnDefaultDeviceChanged = proc "system" (
+	OnDefaultDeviceChanged = proc "com" (
 		This: ^wasapi.IMMNotificationClient,
 		flow: wasapi.EDataFlow,
 		role: wasapi.ERole,
@@ -402,7 +402,7 @@ deviceEventsVTable := wasapi.IMMNotificationClient_VTable {
 		}
 		return win.S_OK
 	},
-	OnPropertyValueChanged = proc "system" (
+	OnPropertyValueChanged = proc "com" (
 		This: ^wasapi.IMMNotificationClient,
 		pwstrDeviceId: win.LPCWSTR,
 		key: win.PROPERTYKEY,
@@ -881,7 +881,7 @@ osBuild :: proc() -> (major, minor, build: u32) {
 }
 
 PROBE_SETUPS := [?]StreamSetup {
-	{label = "Other (what SDL 3.4.20 sets today)", category = .Other},
+	{label = "Other (what SDL 3.4.22 sets today)", category = .Other},
 	{label = "Other + RAW (SDL_HINT_AUDIO_DEVICE_RAW_STREAM)", category = .Other, raw = true},
 	{label = "Communications", category = .Communications},
 	{label = "Communications + RAW", category = .Communications, raw = true},
