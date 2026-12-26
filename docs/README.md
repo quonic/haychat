@@ -26,8 +26,7 @@
 | [development.md](development.md) | The podman dev environment (`./dev.sh`), checks, the dev pod, client dependencies, and CI |
 | [windows-vm.md](windows-vm.md) | Windows Server 2025, Windows 10 and Windows 11 VMs for trying the Windows client by hand from a Linux host (`dev/windows-vm.sh`): making it, running programs on its desktop, its sound that never reaches the host, and what it cannot show |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | How to contribute: branches, code style, pull requests |
-| [AGENTS.md](../AGENTS.md) | What a coding agent reads first: the commands and where the rest is |
-| [internals/](internals/README.md) | How each part works and why, one file for each topic |
+| [AGENTS.md](../AGENTS.md) | What a coding agent is told before it starts |
 | [agent-text.md](agent-text.md) | Which text for coding agents earned its place, measured, and how to measure again |
 | [protocol.md](protocol.md) | Transport encryption, what each protocol version added, attachments (transfers, files on messages, the encrypted file format, moderation, lifecycle), and the end-to-end encryption primitives in `common/e2ee.odin` |
 | [server-networking.md](server-networking.md) | The server's threads, IPC queues, and network loop |

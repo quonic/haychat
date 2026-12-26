@@ -1,8 +1,8 @@
 # Transport and Protocol Versions
 
 How a HayChat client and server talk to each other, and what changed in each protocol version.
-For the wire rules that code must follow (packet ownership, enum numbering, voice framing), see
-[internals/protocol-and-ownership.md](internals/protocol-and-ownership.md).
+The wire rules that code must follow are in the comments of `common/protocol.odin` and
+`common/voice_wire.odin`, and `dev/lint.sh` holds the numbering and the version.
 
 ## Transport Encryption
 

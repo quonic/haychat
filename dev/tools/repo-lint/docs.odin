@@ -6,8 +6,6 @@ import "core:strings"
 import "core:unicode"
 
 DOCS_INDEX_PATH :: "docs/README.md"
-INTERNALS_DIRECTORY :: "docs/internals/"
-INTERNALS_INDEX_PATH :: "docs/internals/README.md"
 CLIENT_CONFIG_DOCS_PATH :: "docs/client-configuration.md"
 CLIENT_CONFIG_PATH :: "client/config.odin"
 CLIENT_CONFIG_TYPES := [?]string{"Config", "Server", "ServerUserVoice"}
@@ -36,8 +34,7 @@ lintDocs :: proc(lint: ^Lint, files: []SourceFile) {
 		}
 		if strings.has_prefix(file.path, "docs/") &&
 		   strings.has_suffix(file.path, ".md") &&
-		   (strings.has_prefix(file.path, INTERNALS_DIRECTORY) ||
-				   strings.count(file.path[len("docs/"):], "/") <= 1) {
+		   strings.count(file.path[len("docs/"):], "/") <= 1 {
 			lintIndexed(lint, texts, file.path)
 		}
 	}
@@ -48,16 +45,12 @@ lintDocs :: proc(lint: ^Lint, files: []SourceFile) {
 }
 
 lintIndexed :: proc(lint: ^Lint, texts: map[string]string, path: string) {
-	indexPath, base := DOCS_INDEX_PATH, "docs/"
-	if strings.has_prefix(path, INTERNALS_DIRECTORY) && path != INTERNALS_INDEX_PATH {
-		indexPath, base = INTERNALS_INDEX_PATH, INTERNALS_DIRECTORY
-	}
-	index, hasIndex := texts[indexPath]
-	if !hasIndex || path == indexPath {
+	index, hasIndex := texts[DOCS_INDEX_PATH]
+	if !hasIndex || path == DOCS_INDEX_PATH {
 		return
 	}
-	if !strings.contains(index, fmt.tprintf("](%s)", path[len(base):])) {
-		report(lint, path, 1, "docs-index", "add this document to %s", indexPath)
+	if !strings.contains(index, fmt.tprintf("](%s)", path[len("docs/"):])) {
+		report(lint, path, 1, "docs-index", "add this document to %s", DOCS_INDEX_PATH)
 	}
 }
 

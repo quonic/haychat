@@ -930,7 +930,7 @@ and 50,000 edits.
 | Storing a message in a room of 50 members, before and after | 1.5 to 1.7 ms and 2.1 to 2.3 ms |
 | `ServerListRooms`, before and after | 40.8 ms and 41.9 ms |
 
-**What the lock costs** (change numbers become visible in their order, `docs/internals/server/`). One
+**What the lock costs** (change numbers become visible in their order). One
 connection, which is what the server has: 2.13 ms per message with it and 2.00 ms without it, within
 the scatter. Four connections that post to one room at once, which the server never does: 1587
 messages a second with it and 1901 without it. The lock call alone takes 0.13 µs.

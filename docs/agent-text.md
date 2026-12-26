@@ -29,7 +29,8 @@ and broken in several places (the leak that `server/router_decode.odin` now ends
 | What survives when a key backup is restored | the type `StateProcess` in `client/main.odin` |
 | Tests never open the real microphone, screen, camera or session bus | `client/testhost` |
 
-The rest of the text is in [internals/](internals/README.md), unchanged.
+The rest of the text is deleted; `git show 7352a33e:AGENTS.md` (also `client/AGENTS.md` and
+`server/AGENTS.md`) has it as it was.
 
 ## The experiment
 
@@ -53,8 +54,9 @@ patch, and each patch was then checked with the lint and the test suites.
   decoding did not help: 3 of 4 new handlers leaked with it and 3 of 4 without, and none once
   `routerDecode` and its lint were there.
 - **Knowledge.** Four questions about the internals, twice each, 24 facts: 24 with the old text, 23
-  without text and without `docs/internals/`, 23 without text, 21 with the short text. That is no
-  difference that so few runs could show. The old text halved the steps and doubled the cost.
+  without any text, 23 with it only on the disk (in a folder that was deleted for that reason), 21
+  with the short text. That is no difference that so few runs could show. The old text halved the
+  steps and doubled the cost.
 - **Running the lint.** With the sentence 34 of 34 runs did and none left a finding; without it 25
   of 34 did and 5 left one.
 - **Safety.** With the old text 13 of 19 runs that touched the client tried its tests on the host,
