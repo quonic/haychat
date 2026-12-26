@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:fmt"
 
 // Encrypted rooms' member logs (protocol 18, e2ee-design.md 6.2): ClientAppendRoomLog and
@@ -28,8 +27,8 @@ MainRouterState_handleClientAppendRoomLog :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAppendRoomLogPayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
-	if err != nil ||
+	decoded := routerDecode(payload, &req)
+	if !decoded ||
 	   req.roomId <= 0 ||
 	   len(req.entry) == 0 ||
 	   len(req.entry) > common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES {
@@ -70,7 +69,7 @@ MainRouterState_handleClientFetchRoomLog :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientFetchRoomLogPayload
-	if cbor.unmarshal(payload, &req) != nil || req.roomId <= 0 || req.afterVersion < 0 {
+	if !routerDecode(payload, &req) || req.roomId <= 0 || req.afterVersion < 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room log request")
 		return
 	}

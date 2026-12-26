@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:time"
 
 // Uploads of large key envelopes in parts (#86 package MD4, protocol 55,
@@ -67,9 +66,9 @@ MainRouterState_handleClientEnvelopeWraps :: proc(
 		? common.ROOM_KEY_ENVELOPE_INVALID_MESSAGE \
 		: common.VOICE_KEY_INVALID_MESSAGE
 	req: common.ClientEnvelopeWrapsPayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientEnvelopeWrapsPayload_deinit(&req)
-	taken := err == nil
+	taken := decoded
 	complete := false
 	switch session.upload.kind {
 	case .None:

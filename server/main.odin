@@ -1269,7 +1269,7 @@ MainRouterState_handleClientHello :: proc(
 	}
 
 	req: common.ClientHello
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid ClientHello payload")
 		return
 	}
@@ -1409,7 +1409,7 @@ MainRouterState_handleClientAuthRequest :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAuthRequestPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid ClientAuthRequest payload")
 		return
 	}
@@ -1527,9 +1527,9 @@ MainRouterState_handleClientChatMessage :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientChatMessagePayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientChatMessagePayload_deinit(&req)
-	if err != nil {
+	if !decoded {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientChatMessage payload")
 		return
 	}
@@ -1713,7 +1713,7 @@ MainRouterState_handleClientListRooms :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientListRoomsPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientListRooms payload")
 		return
 	}
@@ -1738,7 +1738,7 @@ MainRouterState_handleClientFetchRoomHistory :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientFetchRoomHistoryPayload
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.roomId <= 0 ||
 	   req.beforeMessageID < 0 ||
 	   req.limit < 1 ||
@@ -1806,7 +1806,7 @@ MainRouterState_handleClientCreateRoom :: proc(
 ) {
 	req: common.ClientCreateRoomPayload
 	defer common.ClientCreateRoomPayload_deinit(&req)
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   !MainRouterState_hasValidRoomMetadata(req.name, req.description) ||
 	   !common.roomTypeIsSupported(req.roomType) ||
 	   !common.roomAccessIsSupported(req.access) ||
@@ -1863,7 +1863,7 @@ MainRouterState_handleClientEditRoom :: proc(
 ) {
 	req: common.ClientEditRoomPayload
 	defer common.ClientEditRoomPayload_deinit(&req)
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.roomId <= 0 ||
 	   !MainRouterState_hasValidRoomMetadata(req.name, req.description) ||
 	   !common.roomTypeIsSupported(req.roomType) ||
@@ -1906,7 +1906,7 @@ MainRouterState_handleClientDeleteRoom :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientDeleteRoomPayload
-	if cbor.unmarshal(payload, &req) != nil || req.roomId <= 0 {
+	if !routerDecode(payload, &req) || req.roomId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid room delete")
 		return
 	}
@@ -2249,8 +2249,8 @@ MainRouterState_handleNetworkDataReceived :: proc(
 	}
 
 	packet: common.Packet
-	packetErr := cbor.unmarshal(msg.data, &packet)
-	if packetErr != nil {
+	decoded := routerDecode(msg.data, &packet)
+	if !decoded {
 		MainRouterState_protocolViolation(pm, state, msg.peerId, "Invalid CBOR packet")
 		return
 	}

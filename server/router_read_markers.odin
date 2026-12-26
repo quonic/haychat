@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 
 // Read markers (protocol 11). A client marks a room or a direct conversation read up to a
 // message ID; the database moves the marker forward in one statement (database_read_markers.odin)
@@ -17,7 +16,7 @@ MainRouterState_handleClientMarkRead :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientMarkReadPayload
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   (req.kind != .Room && req.kind != .Direct) ||
 	   req.conversationId <= 0 ||
 	   req.messageId <= 0 {

@@ -2,7 +2,6 @@ package server
 
 import "../common"
 import "core:crypto"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:time"
 
@@ -542,12 +541,6 @@ attachmentPersistProgress :: proc(
 	)
 }
 
-attachmentDecode :: proc(payload: []u8, value: ^$T) -> bool {
-	// Fixed-size byte fields decode through the temporary allocator, which the router never
-	// frees, so they decode through the heap instead (server/AGENTS.md).
-	return cbor.unmarshal(payload, value, temp_allocator = context.allocator) == nil
-}
-
 @(private = "file")
 attachmentAuthenticated :: proc(
 	state: ^MainRouterState,
@@ -575,7 +568,7 @@ MainRouterState_handleClientAttachmentUploadBegin :: proc(
 	}
 	sessionID := session.transport.sessionID
 	req: common.ClientAttachmentUploadBeginPayload
-	if !attachmentDecode(payload, &req) {
+	if !routerDecode(payload, &req) {
 		attachmentRefuse(
 			pm,
 			state,
@@ -651,7 +644,7 @@ MainRouterState_handleClientAttachmentUploadResume :: proc(
 	}
 	sessionID := session.transport.sessionID
 	req: common.ClientAttachmentUploadResumePayload
-	if !attachmentDecode(payload, &req) || !common.attachmentBlobIDIsSet(req.blobId) {
+	if !routerDecode(payload, &req) || !common.attachmentBlobIDIsSet(req.blobId) {
 		attachmentRefuse(
 			pm,
 			state,
@@ -705,7 +698,7 @@ MainRouterState_handleClientAttachmentUploadFinish :: proc(
 	}
 	sessionID := session.transport.sessionID
 	req: common.ClientAttachmentUploadFinishPayload
-	if !attachmentDecode(payload, &req) {
+	if !routerDecode(payload, &req) {
 		attachmentRefuse(
 			pm,
 			state,
@@ -775,7 +768,7 @@ MainRouterState_handleClientAttachmentDownload :: proc(
 	}
 	sessionID := session.transport.sessionID
 	req: common.ClientAttachmentDownloadPayload
-	if !attachmentDecode(payload, &req) || !common.attachmentBlobIDIsSet(req.blobId) {
+	if !routerDecode(payload, &req) || !common.attachmentBlobIDIsSet(req.blobId) {
 		attachmentRefuse(
 			pm,
 			state,
@@ -838,7 +831,7 @@ MainRouterState_handleClientAttachmentCancel :: proc(
 		return
 	}
 	req: common.ClientAttachmentCancelPayload
-	if !attachmentDecode(payload, &req) {
+	if !routerDecode(payload, &req) {
 		return
 	}
 	key := AttachmentDownloadKey{peerID, req.blobId}

@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
 import "core:time"
@@ -204,10 +203,10 @@ MainRouterState_handleSignInDeviceLists :: proc(
 		return
 	}
 	req: common.ClientStoreDeviceListsPayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientStoreDeviceListsPayload_deinit(&req)
 	accountKey, valid := common.deviceListsAccount(req.lists[:])
-	if err != nil ||
+	if !decoded ||
 	   req.hasBundle ||
 	   !valid ||
 	   accountKey != session.clientIdentityPublicKey {
@@ -295,7 +294,7 @@ MainRouterState_handleClientStoreDeviceLists :: proc(
 	} else if !MainRouterState_takeDeviceListPacket(session, time.tick_now()) {
 		refusal = common.DEVICE_LISTS_RATE_MESSAGE
 	} else {
-		valid := cbor.unmarshal(payload, &req, temp_allocator = context.allocator) == nil
+		valid := routerDecode(payload, &req)
 		if valid {
 			accountKey, valid = common.deviceListsAccount(req.lists[:])
 		}
@@ -376,8 +375,8 @@ MainRouterState_handleClientFetchDeviceLists :: proc(
 		return
 	}
 	req: common.ClientFetchDeviceListsPayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
-	if err != nil ||
+	decoded := routerDecode(payload, &req)
+	if !decoded ||
 	   req.userId <= 0 ||
 	   len(req.names) == 0 ||
 	   len(req.names) > common.DEVICE_LISTS_SERVED_MAX {
@@ -412,7 +411,7 @@ MainRouterState_handleClientConfirmSignIn :: proc(
 	}
 	req: common.ClientConfirmSignInPayload
 	if session.signInConfirmed ||
-	   cbor.unmarshal(payload, &req) != nil ||
+	   !routerDecode(payload, &req) ||
 	   req.number == 0 ||
 	   req.number > common.SIGN_IN_NUMBER_MAX {
 		MainRouterState_sendProtocolError(

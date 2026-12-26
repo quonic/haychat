@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 
 // The moderation log and the bans (protocol 47, #113; common/moderation.odin). Both are reads
 // whose right is checked in the statement (database_moderation.odin):
@@ -57,7 +56,7 @@ MainRouterState_handleClientAdminListModerationLog :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminListModerationLogPayload
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.beforeId < 0 ||
 	   !common.moderationLogFilterIsValid(req.filter) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
@@ -81,7 +80,7 @@ MainRouterState_handleClientAdminListBans :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminListBansPayload
-	if cbor.unmarshal(payload, &req) != nil || req.beforeId < 0 {
+	if !routerDecode(payload, &req) || req.beforeId < 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}

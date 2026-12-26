@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:time"
 
@@ -50,9 +49,9 @@ MainRouterState_handleClientRoomKeyEnvelope :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientRoomKeyEnvelopePayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientRoomKeyEnvelopePayload_deinit(&req)
-	if err != nil {
+	if !decoded {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -258,7 +257,7 @@ MainRouterState_handleClientFetchRoomKeys :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientFetchRoomKeysPayload
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.roomId <= 0 ||
 	   req.sinceEpoch < 0 ||
 	   req.afterId < 0 {
@@ -292,13 +291,13 @@ MainRouterState_handleClientRequestRoomKey :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientRequestRoomKeyPayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	session, ok := MainRouterState_getPeerSession(state, peerID)
 	if !ok || !session.isAuthenticated {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated room request")
 		return
 	}
-	if err != nil ||
+	if !decoded ||
 	   req.roomId <= 0 ||
 	   req.epoch <= 0 ||
 	   req.senderId <= 0 {
@@ -335,13 +334,13 @@ MainRouterState_handleClientRejectRoomKeyEnvelope :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientRejectRoomKeyEnvelopePayload
-	err := cbor.unmarshal(payload, &req)
+	decoded := routerDecode(payload, &req)
 	session, ok := &state.peerSessions[peerID]
 	if !ok || !session.isAuthenticated {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated room request")
 		return
 	}
-	if err != nil || req.envelopeId <= 0 {
+	if !decoded || req.envelopeId <= 0 {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,

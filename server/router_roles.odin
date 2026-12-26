@@ -2,7 +2,6 @@ package server
 
 import "../common"
 import "base:runtime"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
 
@@ -98,7 +97,7 @@ MainRouterState_handleClientAdminListRoles :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminListRolesPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ROLE_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -123,7 +122,7 @@ MainRouterState_handleClientAdminSaveRole :: proc(
 ) {
 	req: common.ClientAdminSaveRolePayload
 	defer common.ClientAdminSaveRolePayload_deinit(&req)
-	decoded := cbor.unmarshal(payload, &req) == nil
+	decoded := routerDecode(payload, &req)
 	if !decoded || !roleSaveRequestIsValid(req) {
 		problem := decoded ? common.nameProblem(req.name) : ""
 		MainRouterState_sendProtocolError(
@@ -161,7 +160,7 @@ MainRouterState_handleClientAdminMoveRole :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminMoveRolePayload
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.roleId <= 0 ||
 	   req.belowRoleId <= 0 ||
 	   req.roleId == req.belowRoleId {
@@ -193,7 +192,7 @@ MainRouterState_handleClientAdminDeleteRole :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminDeleteRolePayload
-	if cbor.unmarshal(payload, &req) != nil || req.roleId <= 0 {
+	if !routerDecode(payload, &req) || req.roleId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ROLE_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -222,7 +221,7 @@ MainRouterState_handleClientAdminSetUserRoles :: proc(
 ) {
 	req: common.ClientAdminSetUserRolesPayload
 	defer common.ClientAdminSetUserRolesPayload_deinit(&req)
-	if cbor.unmarshal(payload, &req) != nil || !roleSetUserRolesRequestIsValid(req) {
+	if !routerDecode(payload, &req) || !roleSetUserRolesRequestIsValid(req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ROLE_INVALID_REQUEST_MESSAGE)
 		return
 	}

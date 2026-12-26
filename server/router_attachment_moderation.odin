@@ -46,7 +46,7 @@ MainRouterState_handleClientAdminRemoveAttachment :: proc(
 	session, _ := MainRouterState_getPeerSession(state, peerID)
 	req: common.ClientAdminRemoveAttachmentPayload
 	defer common.ClientAdminRemoveAttachmentPayload_deinit(&req)
-	if !attachmentDecode(payload, &req) || !common.attachmentBlobIDIsSet(req.blobId) {
+	if !routerDecode(payload, &req) || !common.attachmentBlobIDIsSet(req.blobId) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -93,7 +93,7 @@ MainRouterState_handleClientAdminListAttachmentRemovals :: proc(
 	}
 	session, _ := MainRouterState_getPeerSession(state, peerID)
 	req: common.ClientAdminListAttachmentRemovalsPayload
-	if !attachmentDecode(payload, &req) || req.beforeId < 0 {
+	if !routerDecode(payload, &req) || req.beforeId < 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}

@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:fmt"
 
 // Repairing a damaged member log (protocol 35, #196; database_room_log_repair.odin decides):
@@ -40,7 +39,7 @@ MainRouterState_handleClientAdminRoomLogStatus :: proc(
 	}
 	session, _ := MainRouterState_getPeerSession(state, peerID)
 	req: common.ClientAdminRoomLogStatusPayload
-	if cbor.unmarshal(payload, &req) != nil || req.roomId < 0 {
+	if !routerDecode(payload, &req) || req.roomId < 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -75,7 +74,7 @@ MainRouterState_handleClientAdminTruncateRoomLog :: proc(
 	}
 	session, _ := MainRouterState_getPeerSession(state, peerID)
 	req: common.ClientAdminTruncateRoomLogPayload
-	if cbor.unmarshal(payload, &req) != nil || req.roomId <= 0 || req.toVersion < 0 {
+	if !routerDecode(payload, &req) || req.roomId <= 0 || req.toVersion < 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -101,7 +100,9 @@ MainRouterState_handleClientAdminTruncateRoomLog :: proc(
 }
 
 // The sentence for a refused status or truncation.
-MainRouterState_roomLogRepairRefusal :: proc(outcome: common.DatabaseRoomLogRepairOutcome) -> string {
+MainRouterState_roomLogRepairRefusal :: proc(
+	outcome: common.DatabaseRoomLogRepairOutcome,
+) -> string {
 	switch outcome {
 	case .NotAdmin:
 		return "Admin permission required"

@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:slice"
 import "core:time"
@@ -20,7 +19,7 @@ MainRouterState_handleClientSyncMessages :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientSyncMessagesPayload
-	if cbor.unmarshal(payload, &req) != nil || !common.syncMessagesRequestIsValid(req) {
+	if !routerDecode(payload, &req) || !common.syncMessagesRequestIsValid(req) {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -123,7 +122,7 @@ MainRouterState_handleClientFetchChangedDirects :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientFetchChangedDirectsPayload
-	if cbor.unmarshal(payload, &req) != nil || req.afterChangeId < 0 {
+	if !routerDecode(payload, &req) || req.afterChangeId < 0 {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -207,7 +206,7 @@ MainRouterState_handleClientSyncMarks :: proc(
 		return
 	}
 	req: common.ClientSyncMarksPayload
-	decoded := cbor.unmarshal(payload, &req) == nil
+	decoded := routerDecode(payload, &req)
 	defer common.ClientSyncMarksPayload_deinit(&req)
 	if !decoded || !common.syncMarksAreValid(req.marks[:]) {
 		MainRouterState_sendProtocolError(

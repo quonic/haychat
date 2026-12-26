@@ -2,7 +2,6 @@ package server
 
 import "../common"
 import "core:crypto/hash"
-import "core:encoding/cbor"
 import "core:time"
 
 // Account encryption keys (protocol 16, e2ee-design.md 3.1-3.2):
@@ -168,7 +167,7 @@ MainRouterState_handleClientPublishEncryptionKey :: proc(
 		return
 	}
 	req: common.ClientPublishEncryptionKeyPayload
-	if cbor.unmarshal(payload, &req, temp_allocator = context.allocator) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.createdAt > u64(max(i64)) {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.ENCRYPTION_KEY_INVALID_MESSAGE)
 		return
@@ -237,8 +236,8 @@ MainRouterState_handleClientFetchUserKeys :: proc(
 		return
 	}
 	req: common.ClientFetchUserKeysPayload
-	decodeErr := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
-	if decodeErr != nil || !common.userKeysFetchIsValid(req.userIds[:]) {
+	decoded := routerDecode(payload, &req)
+	if !decoded || !common.userKeysFetchIsValid(req.userIds[:]) {
 		common.ClientFetchUserKeysPayload_deinit(&req)
 		MainRouterState_sendProtocolError(
 			pm,
@@ -274,8 +273,8 @@ MainRouterState_handleClientFetchUserKeyDigests :: proc(
 		return
 	}
 	req: common.ClientFetchUserKeyDigestsPayload
-	decodeErr := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
-	if decodeErr != nil || !common.userKeysFetchIsValid(req.userIds[:]) {
+	decoded := routerDecode(payload, &req)
+	if !decoded || !common.userKeysFetchIsValid(req.userIds[:]) {
 		common.ClientFetchUserKeyDigestsPayload_deinit(&req)
 		MainRouterState_sendProtocolError(
 			pm,

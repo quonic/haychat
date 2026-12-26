@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 
 // Room permissions and role rooms (protocol 24, #96). ClientAdminFetchRoomPermissions and
 // ClientAdminSetRoomPermissions are checked for shape here and become one
@@ -30,7 +29,7 @@ MainRouterState_handleClientAdminSetRoomPermissions :: proc(
 ) {
 	req: common.ClientAdminSetRoomPermissionsPayload
 	defer common.ClientAdminSetRoomPermissionsPayload_deinit(&req)
-	if cbor.unmarshal(payload, &req) != nil || !common.roomPermissionsRequestIsValid(req) {
+	if !routerDecode(payload, &req) || !common.roomPermissionsRequestIsValid(req) {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -71,7 +70,7 @@ MainRouterState_handleClientAdminFetchRoomPermissions :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminFetchRoomPermissionsPayload
-	if cbor.unmarshal(payload, &req) != nil || req.roomId <= 0 {
+	if !routerDecode(payload, &req) || req.roomId <= 0 {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,

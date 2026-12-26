@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
 import "core:time"
@@ -167,7 +166,15 @@ MainRouterState_handleClientReportMessage :: proc(
 	req.reason = ""
 	req.content = ""
 	req.sealed = nil
-	MainRouterState_enqueueMessageReport(pm, state, peerID, session, request, pending, req.messageId)
+	MainRouterState_enqueueMessageReport(
+		pm,
+		state,
+		peerID,
+		session,
+		request,
+		pending,
+		req.messageId,
+	)
 }
 
 MainRouterState_handleClientListMessageReports :: proc(
@@ -181,7 +188,7 @@ MainRouterState_handleClientListMessageReports :: proc(
 		return
 	}
 	req: common.ClientListMessageReportsPayload
-	if cbor.unmarshal(payload, &req, temp_allocator = context.allocator) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.beforeId < 0 {
 		MainRouterState_sendProtocolError(
 			pm,
@@ -223,7 +230,7 @@ MainRouterState_handleClientCloseMessageReport :: proc(
 	}
 	req: common.ClientCloseMessageReportPayload
 	defer common.ClientCloseMessageReportPayload_deinit(&req)
-	if cbor.unmarshal(payload, &req, temp_allocator = context.allocator) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.reportId <= 0 {
 		MainRouterState_sendProtocolError(
 			pm,
