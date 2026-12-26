@@ -462,10 +462,10 @@ databaseGetSyncedItem :: proc(
 				SEALED_FIRST + DATABASE_DIRECT_SEALED_COLUMN_COUNT,
 			)
 		}
-		return item,
-			databaseGetHexBytes(result, row, 11, item.edit.clientMessageId[:]) &&
-			item.edit.id > 0 &&
-			len(item.edit.sealed) > 0
+		// Not in the return itself: item is copied there before the call fills it (Odin
+		// dev-2026-12a).
+		idOK := databaseGetHexBytes(result, row, 11, item.edit.clientMessageId[:])
+		return item, idOK && item.edit.id > 0 && len(item.edit.sealed) > 0
 	case int(common.SyncedItemKind.Tombstone):
 		item.kind = .Tombstone
 		item.deletion.deletedAt = databaseGetText(result, row, 8)

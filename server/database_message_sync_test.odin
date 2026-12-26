@@ -230,6 +230,7 @@ syncTestPage :: proc(
 		assert(
 			(len(item.sealed) > 0) == (item.kind == .Message) &&
 			(len(item.edit.sealed) > 0) == (item.kind == .Edit) &&
+			(item.edit.clientMessageId != {}) == (item.kind == .Edit) &&
 			(len(item.deletion.deletedAt) > 0) == (item.kind == .Tombstone) &&
 			len(item.timestamp) > 0 &&
 			item.senderId > 0 &&
