@@ -6,6 +6,7 @@ package dbusload
 // client/hotkey and client/screencast on private dbus-daemons. Without libdbus-1 the tests are
 // skipped with a warning, unless HAYCHAT_REQUIRE_HOTKEY_TESTS=1 (check.sh sets it).
 
+import _ "../testhost"
 import "core:fmt"
 import "core:log"
 import "core:mem"

@@ -8,6 +8,7 @@ package screencast
 // Without dbus-daemon or libdbus-1 the tests skip with a warning, unless
 // HAYCHAT_REQUIRE_SCREENCAST_TESTS=1 (check.sh sets it) makes that a failure.
 
+import _ "../testhost"
 import "base:runtime"
 import "core:fmt"
 import "core:log"

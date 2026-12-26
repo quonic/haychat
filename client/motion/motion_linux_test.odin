@@ -2,6 +2,7 @@
 #+private
 package motion
 
+import _ "../testhost"
 import "../dbusload"
 import "base:runtime"
 import "core:fmt"
