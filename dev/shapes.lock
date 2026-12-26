@@ -1,0 +1,1473 @@
+# Written by ./dev/lint.sh --update; see dev/tools/repo-lint/shapes.odin. Never by hand.
+[wire] protocolVersion 55
+AdminAction.Ban = 3
+AdminAction.DecideRegistration = 9
+AdminAction.DeleteRole = 5
+AdminAction.Kick = 2
+AdminAction.MoveRole = 14
+AdminAction.RemoveAttachment = 11
+AdminAction.Rename = 1
+AdminAction.RevokeInvite = 7
+AdminAction.SaveRole = 4
+AdminAction.SetRegistrationMode = 8
+AdminAction.SetRestricted = 10
+AdminAction.SetRole = 0
+AdminAction.SetUserRoles = 6
+AdminAction.SetVideoSettings = 13
+AdminAction.TruncateRoomLog = 12
+AdminBan.bannedAt: string
+AdminBan.bannedByName: string
+AdminBan.bannedByUserId: int
+AdminBan.reason: string
+AdminBan.userId: int
+AdminRoomChange.Created = 0
+AdminRoomChange.Deleted = 2
+AdminRoomChange.Edited = 1
+AdminRoomChange.Members = 3
+AdminRoomChange.Permissions = 4
+AdminRoomSummary.isMember: bool
+AdminRoomSummary.memberCount: int
+AdminRoomSummary.room: RoomSummary
+AttachmentAccountUsage.bytes: u64
+AttachmentAccountUsage.count: int
+AttachmentAccountUsage.userId: int
+AttachmentLimits.enabled: bool
+AttachmentLimits.maxBytes: u64
+AttachmentLimits.quotaBytes: u64
+AttachmentLimits.usedBytes: u64
+AttachmentRef.blobId: AttachmentBlobID
+AttachmentRef.height: u16
+AttachmentRef.mediaType: string
+AttachmentRef.name: string
+AttachmentRef.removalKind: AttachmentRemovalKind
+AttachmentRef.removed: bool
+AttachmentRef.sha256: AttachmentSHA256
+AttachmentRef.size: u64
+AttachmentRef.width: u16
+AttachmentRemovalEntry.blobId: AttachmentBlobID
+AttachmentRemovalEntry.chatMessageId: int
+AttachmentRemovalEntry.direct: bool
+AttachmentRemovalEntry.directMessageId: int
+AttachmentRemovalEntry.encrypted: bool
+AttachmentRemovalEntry.id: int
+AttachmentRemovalEntry.name: string
+AttachmentRemovalEntry.ownerUserId: int
+AttachmentRemovalEntry.reason: string
+AttachmentRemovalEntry.removedAt: string
+AttachmentRemovalEntry.removedByUserId: int
+AttachmentRemovalEntry.roomId: int
+AttachmentRemovalKind.Admin = 1
+AttachmentRemovalKind.MessageDeleted = 4
+AttachmentRemovalKind.Missing = 3
+AttachmentRemovalKind.Operator = 2
+AttachmentRemovalKind.Unknown = 0
+ChangedDirect.lastChangeId: int
+ChangedDirect.peerUserId: int
+ClientAdminBanUserPayload.banned: bool
+ClientAdminBanUserPayload.reason: string
+ClientAdminBanUserPayload.userId: int
+ClientAdminDeleteRolePayload.roleId: int
+ClientAdminFetchRoomPermissionsPayload.roomId: int
+ClientAdminKickUserPayload.reason: string
+ClientAdminKickUserPayload.userId: int
+ClientAdminListAttachmentRemovalsPayload.beforeId: int
+ClientAdminListBansPayload.beforeId: int
+ClientAdminListModerationLogPayload.beforeId: int
+ClientAdminListModerationLogPayload.filter: ModerationLogFilter
+ClientAdminMoveRolePayload.belowRoleId: int
+ClientAdminMoveRolePayload.roleId: int
+ClientAdminRemoveAttachmentPayload.blobId: AttachmentBlobID
+ClientAdminRemoveAttachmentPayload.reason: string
+ClientAdminRenameUserPayload.locked: bool
+ClientAdminRenameUserPayload.nickname: string
+ClientAdminRenameUserPayload.userId: int
+ClientAdminRoomLogStatusPayload.roomId: int
+ClientAdminSaveRolePayload.name: string
+ClientAdminSaveRolePayload.permissions: ServerPermissions
+ClientAdminSaveRolePayload.roleId: int
+ClientAdminSetRegistrationModePayload.mode: RegistrationMode
+ClientAdminSetRestrictedPayload.restricted: bool
+ClientAdminSetRestrictedPayload.userId: int
+ClientAdminSetRolePayload.isAdmin: bool
+ClientAdminSetRolePayload.userId: int
+ClientAdminSetRoomPermissionsPayload.everyone: RoomPermissions
+ClientAdminSetRoomPermissionsPayload.roles: [dynamic]RoomRoleGrant
+ClientAdminSetRoomPermissionsPayload.roomId: int
+ClientAdminSetUserRolesPayload.roleIds: [dynamic]int
+ClientAdminSetUserRolesPayload.userId: int
+ClientAdminSetVideoSettingsPayload.settings: VideoSettings
+ClientAdminTruncateRoomLogPayload.roomId: int
+ClientAdminTruncateRoomLogPayload.toVersion: int
+ClientAppendRoomLogPayload.entry: []u8
+ClientAppendRoomLogPayload.roomId: int
+ClientAttachmentCancelPayload.blobId: AttachmentBlobID
+ClientAttachmentDownloadPayload.blobId: AttachmentBlobID
+ClientAttachmentDownloadPayload.offset: u64
+ClientAttachmentUploadBeginPayload.encrypted: bool
+ClientAttachmentUploadBeginPayload.recipientUserId: int
+ClientAttachmentUploadBeginPayload.requestId: u32
+ClientAttachmentUploadBeginPayload.roomId: int
+ClientAttachmentUploadBeginPayload.size: u64
+ClientAttachmentUploadFinishPayload.blobId: AttachmentBlobID
+ClientAttachmentUploadFinishPayload.sha256: AttachmentSHA256
+ClientAttachmentUploadResumePayload.blobId: AttachmentBlobID
+ClientAuthRequestPayload.claims: ClientSignInClaims
+ClientAuthRequestPayload.sessionID: SessionID
+ClientAuthRequestPayload.signature: SignatureBytes
+ClientChatMessagePayload.attachments: [dynamic]AttachmentRef
+ClientChatMessagePayload.clientMessageId: ClientMessageID
+ClientChatMessagePayload.content: string
+ClientChatMessagePayload.roomId: int
+ClientChatMessagePayload.sealed: []u8
+ClientChatMessagePayload.signature: SignatureBytes
+ClientChatMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientCloseMessageReportPayload.note: string
+ClientCloseMessageReportPayload.reportId: int
+ClientConfirmSignInPayload.number: u64
+ClientCreateInvitePayload.expiresInSeconds: int
+ClientCreateInvitePayload.maxUses: int
+ClientCreateInvitePayload.note: string
+ClientCreateInvitePayload.roleIds: [dynamic]int
+ClientCreateInvitePayload.roomId: int
+ClientCreateInvitePayload.skipApproval: bool
+ClientCreateRoomPayload.access: RoomAccess
+ClientCreateRoomPayload.accessRoleIds: [dynamic]int
+ClientCreateRoomPayload.creatorJoins: bool
+ClientCreateRoomPayload.description: string
+ClientCreateRoomPayload.encrypted: bool
+ClientCreateRoomPayload.historyVisibility: RoomHistoryVisibility
+ClientCreateRoomPayload.name: string
+ClientCreateRoomPayload.roomType: RoomType
+ClientDecideRegistrationPayload.approve: bool
+ClientDecideRegistrationPayload.id: int
+ClientDecideRegistrationPayload.reason: string
+ClientDeleteDirectMessagePayload.messageId: int
+ClientDeleteDirectMessagePayload.originalClientMessageId: ClientMessageID
+ClientDeleteDirectMessagePayload.peerUserId: int
+ClientDeleteDirectMessagePayload.signature: SignatureBytes
+ClientDeleteDirectMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientDeleteRoomMessagePayload.messageId: int
+ClientDeleteRoomMessagePayload.originalClientMessageId: ClientMessageID
+ClientDeleteRoomMessagePayload.roomId: int
+ClientDeleteRoomMessagePayload.signature: SignatureBytes
+ClientDeleteRoomMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientDeleteRoomPayload.roomId: int
+ClientDirectMessagePayload.attachments: [dynamic]AttachmentRef
+ClientDirectMessagePayload.clientMessageId: ClientMessageID
+ClientDirectMessagePayload.content: string
+ClientDirectMessagePayload.recipientUserId: int
+ClientDirectMessagePayload.signature: SignatureBytes
+ClientDirectMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientEditDirectMessagePayload.clientMessageId: ClientMessageID
+ClientEditDirectMessagePayload.content: string
+ClientEditDirectMessagePayload.envelope: []u8
+ClientEditDirectMessagePayload.leftOutKeys: [dynamic]EncryptionKeyID
+ClientEditDirectMessagePayload.messageId: int
+ClientEditDirectMessagePayload.originalClientMessageId: ClientMessageID
+ClientEditDirectMessagePayload.peerUserId: int
+ClientEditDirectMessagePayload.signature: SignatureBytes
+ClientEditDirectMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientEditRoomMessagePayload.clientMessageId: ClientMessageID
+ClientEditRoomMessagePayload.content: string
+ClientEditRoomMessagePayload.messageId: int
+ClientEditRoomMessagePayload.originalClientMessageId: ClientMessageID
+ClientEditRoomMessagePayload.roomId: int
+ClientEditRoomMessagePayload.sealed: []u8
+ClientEditRoomMessagePayload.signature: SignatureBytes
+ClientEditRoomMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientEditRoomPayload.access: RoomAccess
+ClientEditRoomPayload.accessRoleIds: [dynamic]int
+ClientEditRoomPayload.description: string
+ClientEditRoomPayload.encrypted: bool
+ClientEditRoomPayload.name: string
+ClientEditRoomPayload.roomId: int
+ClientEditRoomPayload.roomType: RoomType
+ClientEnvelopeWrapsPayload.position: u16
+ClientEnvelopeWrapsPayload.wraps: []u8
+ClientFetchChangedDirectsPayload.afterChangeId: int
+ClientFetchDeviceListsPayload.names: [dynamic]DeviceListName
+ClientFetchDeviceListsPayload.userId: int
+ClientFetchDirectHistoryPayload.beforeMessageID: int
+ClientFetchDirectHistoryPayload.limit: int
+ClientFetchDirectHistoryPayload.omitSealed: bool
+ClientFetchDirectHistoryPayload.peerUserId: int
+ClientFetchMessageEditsPayload.conversationId: int
+ClientFetchMessageEditsPayload.kind: MessageEditsKind
+ClientFetchMessageEditsPayload.messageId: int
+ClientFetchRoomHistoryPayload.beforeMessageID: int
+ClientFetchRoomHistoryPayload.limit: int
+ClientFetchRoomHistoryPayload.omitSealed: bool
+ClientFetchRoomHistoryPayload.roomId: int
+ClientFetchRoomKeysPayload.afterId: int
+ClientFetchRoomKeysPayload.roomId: int
+ClientFetchRoomKeysPayload.sinceEpoch: int
+ClientFetchRoomLogPayload.afterVersion: int
+ClientFetchRoomLogPayload.roomId: int
+ClientFetchRoomMembersPayload.roomId: int
+ClientFetchUserKeyDigestsPayload.userIds: [dynamic]int
+ClientFetchUserKeysPayload.userIds: [dynamic]int
+ClientHeldKeysPayload.keyIds: [dynamic]EncryptionKeyID
+ClientHello.clientDeviceKey: DevicePublicKeyBytes
+ClientHello.clientEphemeralPublicKey: KeyExchangePublicKeyBytes
+ClientHello.clientKemPublicKey: TransportKemPublicKeyBytes
+ClientHello.nickname: string
+ClientHello.version: ProtocolVersion
+ClientJoinVoicePayload.deafened: bool
+ClientJoinVoicePayload.deviceId: string
+ClientJoinVoicePayload.muted: bool
+ClientJoinVoicePayload.rejoin: bool
+ClientJoinVoicePayload.roomId: int
+ClientLeaveRoomPayload.roomId: int
+ClientListMessageReportsPayload.beforeId: int
+ClientListMessageReportsPayload.closed: bool
+ClientListMessageReportsPayload.countOnly: bool
+ClientListRegistrationRequestsPayload.includeDecided: bool
+ClientMarkReadPayload.conversationId: int
+ClientMarkReadPayload.kind: ReadMarkerKind
+ClientMarkReadPayload.messageId: int
+ClientPublishEncryptionKeyPayload.createdAt: u64
+ClientPublishEncryptionKeyPayload.deviceLists: DeviceListNames
+ClientPublishEncryptionKeyPayload.encryptionPublicKey: EncryptionPublicKeyBytes
+ClientPublishEncryptionKeyPayload.kemAlgorithm: KEMAlgorithm
+ClientPublishEncryptionKeyPayload.kemPublicKey: KEMPublicKeyBytes
+ClientPublishEncryptionKeyPayload.signature: SignatureBytes
+ClientRejectRoomKeyEnvelopePayload.envelopeId: int
+ClientReportMessagePayload.clientMessageId: ClientMessageID
+ClientReportMessagePayload.content: string
+ClientReportMessagePayload.conversationId: int
+ClientReportMessagePayload.kind: MessageEditsKind
+ClientReportMessagePayload.messageId: int
+ClientReportMessagePayload.messageKey: MessageKey
+ClientReportMessagePayload.originalClientMessageId: ClientMessageID
+ClientReportMessagePayload.reason: string
+ClientReportMessagePayload.sealed: []u8
+ClientReportMessagePayload.signature: SignatureBytes
+ClientReportMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientRequestRoomKeyPayload.chainId: ChainID
+ClientRequestRoomKeyPayload.epoch: int
+ClientRequestRoomKeyPayload.roomId: int
+ClientRequestRoomKeyPayload.senderId: int
+ClientRequestVoiceKeyPayload.roomId: int
+ClientRequestVoiceKeyPayload.senderId: int
+ClientRevokeInvitePayload.inviteId: int
+ClientRoomKeyEnvelopePayload.chainId: ChainID
+ClientRoomKeyEnvelopePayload.deviceKey: DevicePublicKeyBytes
+ClientRoomKeyEnvelopePayload.envelope: []u8
+ClientRoomKeyEnvelopePayload.epoch: int
+ClientRoomKeyEnvelopePayload.leafHashes: []u8
+ClientRoomKeyEnvelopePayload.logHash: RoomLogHash
+ClientRoomKeyEnvelopePayload.roomId: int
+ClientRoomKeyEnvelopePayload.senderId: int
+ClientRoomKeyEnvelopePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientRoomMembershipPayload.roomId: int
+ClientRoomMembershipPayload.userId: int
+ClientSealedDirectMessagePayload.attachments: [dynamic]AttachmentRef
+ClientSealedDirectMessagePayload.clientMessageId: ClientMessageID
+ClientSealedDirectMessagePayload.envelope: []u8
+ClientSealedDirectMessagePayload.leftOutKeys: [dynamic]EncryptionKeyID
+ClientSealedDirectMessagePayload.recipientUserId: int
+ClientSealedDirectMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientSignInClaims.accountKey: IdentityPublicKeyBytes
+ClientSignInClaims.registering: bool
+ClientSignInClaims.renameAccount: bool
+ClientStoreDeviceListsPayload.bundle: UserKeyBundle
+ClientStoreDeviceListsPayload.hasBundle: bool
+ClientStoreDeviceListsPayload.lists: [dynamic][]u8
+ClientSyncMarksPayload.historyId: HistoryID
+ClientSyncMarksPayload.marks: [dynamic]SyncMark
+ClientSyncMessagesPayload.afterChangeId: int
+ClientSyncMessagesPayload.limit: int
+ClientSyncMessagesPayload.peerUserId: int
+ClientSyncMessagesPayload.roomId: int
+ClientVideoKeyframeRequestPayload.kind: VideoStreamKind
+ClientVideoKeyframeRequestPayload.roomId: int
+ClientVideoKeyframeRequestPayload.userId: int
+ClientVideoReceiverReportPayload.entries: [dynamic]VideoReceiverReportEntry
+ClientVideoReceiverReportPayload.roomId: int
+ClientVideoStartPayload.codec: VideoCodec
+ClientVideoStartPayload.fps: int
+ClientVideoStartPayload.height: int
+ClientVideoStartPayload.kind: VideoStreamKind
+ClientVideoStartPayload.roomId: int
+ClientVideoStartPayload.streamSessionId: VideoStreamSessionID
+ClientVideoStartPayload.temporalLayers: int
+ClientVideoStartPayload.width: int
+ClientVideoStopPayload.kind: VideoStreamKind
+ClientVideoStopPayload.roomId: int
+ClientVideoSubscribePayload.kind: VideoStreamKind
+ClientVideoSubscribePayload.quality: VideoQuality
+ClientVideoSubscribePayload.roomId: int
+ClientVideoSubscribePayload.userId: int
+ClientVoiceKeyPayload.createdAt: i64
+ClientVoiceKeyPayload.envelope: []u8
+ClientVoiceKeyPayload.epoch: int
+ClientVoiceKeyPayload.generation: u32
+ClientVoiceKeyPayload.leafHashes: []u8
+ClientVoiceKeyPayload.logHash: RoomLogHash
+ClientVoiceKeyPayload.roomId: int
+ClientVoiceKeyPayload.signer: MessageSigner `cbor_tag:"signer"`
+ClientVoiceKeyPayload.voiceSessionId: VoiceSessionID
+ClientVoiceStatePayload.deafened: bool
+ClientVoiceStatePayload.muted: bool
+DeviceListNames.count: int
+DeviceListNames.names: [DEVICE_LISTS_NAMED_MAX]DeviceListName
+DeviceListsResult.Fetched = 0
+DeviceListsResult.Full = 3
+DeviceListsResult.NothingNew = 2
+DeviceListsResult.Stored = 1
+DeviceListsResult.Unknown = 4
+DeviceRefusal.NotListed = 0
+DeviceRefusal.NotSupported = 3
+DeviceRefusal.Removed = 1
+DeviceRefusal.TooManyDevices = 2
+DirectConversationSummary.lastAttachments: [dynamic]AttachmentRef
+DirectConversationSummary.lastClientMessageId: ClientMessageID
+DirectConversationSummary.lastContent: string
+DirectConversationSummary.lastDeleted: bool
+DirectConversationSummary.lastDeletion: MessageDeletion
+DirectConversationSummary.lastEdit: MessageEdit
+DirectConversationSummary.lastEditCount: int
+DirectConversationSummary.lastEnvelope: []u8
+DirectConversationSummary.lastMessageID: int
+DirectConversationSummary.lastOwnWrap: []u8
+DirectConversationSummary.lastReadMessageId: int
+DirectConversationSummary.lastSenderId: int
+DirectConversationSummary.lastSignature: SignatureBytes
+DirectConversationSummary.lastSigner: MessageSigner `cbor_tag:"signer"`
+DirectConversationSummary.lastTimestamp: string
+DirectConversationSummary.peerNickname: string
+DirectConversationSummary.peerUserId: int
+DirectConversationSummary.unreadCount: int
+EncryptedPacket.ciphertext: []u8
+EncryptedPacket.nonce: TransportNonce
+EncryptedPacket.sequence: u64
+EncryptedPacket.sessionID: SessionID
+EncryptedPacket.tag: TransportTag
+EncryptionKeyStatus.Current = 2
+EncryptionKeyStatus.None = 0
+EncryptionKeyStatus.Outdated = 1
+InviteSummary.createdAt: string
+InviteSummary.createdBy: int
+InviteSummary.createdByNickname: string
+InviteSummary.expiresAt: string
+InviteSummary.id: int
+InviteSummary.maxUses: int
+InviteSummary.note: string
+InviteSummary.restricted: bool
+InviteSummary.revoked: bool
+InviteSummary.roleIds: [dynamic]int
+InviteSummary.roomId: int
+InviteSummary.skipApproval: bool
+InviteSummary.uses: int
+KEMAlgorithm.MLKEM768 = 1
+KEMAlgorithm.None = 0
+MessageChange.id: int
+MessageChange.previousId: int
+MessageDeletion.deletedAt: string
+MessageDeletion.signature: SignatureBytes
+MessageDeletion.signer: MessageSigner `cbor_tag:"signer"`
+MessageEdit.clientMessageId: ClientMessageID
+MessageEdit.content: string
+MessageEdit.id: int
+MessageEdit.ownWrap: []u8
+MessageEdit.sealed: []u8
+MessageEdit.signature: SignatureBytes
+MessageEdit.signer: MessageSigner `cbor_tag:"signer"`
+MessageEdit.timestamp: string
+MessageEditsKind.Direct = 2
+MessageEditsKind.None = 0
+MessageEditsKind.Room = 1
+MessageReportEntry.attachments: [dynamic]AttachmentRef
+MessageReportEntry.clientMessageId: ClientMessageID
+MessageReportEntry.closedAt: string
+MessageReportEntry.closedById: int
+MessageReportEntry.content: string
+MessageReportEntry.id: int
+MessageReportEntry.kind: MessageEditsKind
+MessageReportEntry.messageDeleted: bool
+MessageReportEntry.messageId: int
+MessageReportEntry.messageKey: MessageKey
+MessageReportEntry.note: string
+MessageReportEntry.originalClientMessageId: ClientMessageID
+MessageReportEntry.reason: string
+MessageReportEntry.recipientId: int
+MessageReportEntry.recipientIdentityPublicKey: IdentityPublicKeyBytes
+MessageReportEntry.reportedAt: string
+MessageReportEntry.reporterId: int
+MessageReportEntry.roomId: int
+MessageReportEntry.roomName: string
+MessageReportEntry.sealed: []u8
+MessageReportEntry.senderId: int
+MessageReportEntry.signature: SignatureBytes
+MessageReportEntry.signer: MessageSigner `cbor_tag:"signer"`
+MessageReportEntry.versionAt: string
+MessageReportStatus.AlreadyReported = 5
+MessageReportStatus.Filed = 1
+MessageReportStatus.Invalid = 2
+MessageReportStatus.NoEvidence = 8
+MessageReportStatus.NotFound = 3
+MessageReportStatus.OwnMessage = 4
+MessageReportStatus.TooMany = 6
+MessageReportStatus.TooManyOpen = 7
+MessageReportStatus.Unknown = 0
+MessageSigner.bytes: [MESSAGE_SIGNER_MAX_BYTES]u8 `cbor:"-"`
+MessageSigner.length: u8 `cbor:"-"`
+MessageType.ClientAddRole = 28
+MessageType.ClientAddRoomMember = 57
+MessageType.ClientAdminAttachmentUsage = 212
+MessageType.ClientAdminBanUser = 152
+MessageType.ClientAdminDeleteRole = 183
+MessageType.ClientAdminFetchRoomPermissions = 188
+MessageType.ClientAdminKickUser = 151
+MessageType.ClientAdminListAttachmentRemovals = 216
+MessageType.ClientAdminListBans = 253
+MessageType.ClientAdminListModerationLog = 251
+MessageType.ClientAdminListRoles = 180
+MessageType.ClientAdminListRooms = 159
+MessageType.ClientAdminMoveRole = 250
+MessageType.ClientAdminRemoveAttachment = 214
+MessageType.ClientAdminRenameUser = 150
+MessageType.ClientAdminRoomLogStatus = 230
+MessageType.ClientAdminSaveRole = 182
+MessageType.ClientAdminSetRegistrationMode = 191
+MessageType.ClientAdminSetRestricted = 202
+MessageType.ClientAdminSetRole = 149
+MessageType.ClientAdminSetRoomPermissions = 187
+MessageType.ClientAdminSetUserRoles = 184
+MessageType.ClientAdminSetVideoSettings = 243
+MessageType.ClientAdminTruncateRoomLog = 232
+MessageType.ClientAdminVideoLoad = 245
+MessageType.ClientAppendRoomLog = 167
+MessageType.ClientAttachmentCancel = 210
+MessageType.ClientAttachmentDownload = 208
+MessageType.ClientAttachmentUploadBegin = 203
+MessageType.ClientAttachmentUploadFinish = 206
+MessageType.ClientAttachmentUploadResume = 205
+MessageType.ClientAuthRequest = 17
+MessageType.ClientBanUser = 112
+MessageType.ClientChangeForumCommentPermissions = 97
+MessageType.ClientChangeForumPostPermissions = 95
+MessageType.ClientChangeNickname = 21
+MessageType.ClientChangeRoomPermissions = 48
+MessageType.ClientChatMessage = 62
+MessageType.ClientCloseMessageReport = 259
+MessageType.ClientConfirmSignIn = 262
+MessageType.ClientCreateForumComment = 73
+MessageType.ClientCreateForumPost = 71
+MessageType.ClientCreateInvite = 193
+MessageType.ClientCreateRoom = 51
+MessageType.ClientDecideRegistration = 200
+MessageType.ClientDeleteDirectMessage = 224
+MessageType.ClientDeleteFile = 127
+MessageType.ClientDeleteForumComment = 81
+MessageType.ClientDeleteForumPost = 79
+MessageType.ClientDeleteRoom = 53
+MessageType.ClientDeleteRoomMessage = 220
+MessageType.ClientDirectMessage = 68
+MessageType.ClientDownloadFile = 125
+MessageType.ClientDownvoteForumComment = 93
+MessageType.ClientDownvoteForumPost = 89
+MessageType.ClientEditDirectMessage = 222
+MessageType.ClientEditForumComment = 85
+MessageType.ClientEditForumPost = 83
+MessageType.ClientEditRoom = 55
+MessageType.ClientEditRoomMessage = 218
+MessageType.ClientEnvelopeWraps = 275
+MessageType.ClientEvents = 108
+MessageType.ClientFetchChangedDirects = 271
+MessageType.ClientFetchDeviceLists = 266
+MessageType.ClientFetchDirectHistory = 136
+MessageType.ClientFetchMessageEdits = 226
+MessageType.ClientFetchRoomHistory = 46
+MessageType.ClientFetchRoomKeys = 172
+MessageType.ClientFetchRoomLog = 168
+MessageType.ClientFetchRoomMembers = 157
+MessageType.ClientFetchUserKeyDigests = 247
+MessageType.ClientFetchUserKeys = 162
+MessageType.ClientGetNickname = 23
+MessageType.ClientGetPermissions = 26
+MessageType.ClientGetRoles = 24
+MessageType.ClientGetRoomDetails = 42
+MessageType.ClientHeldKeys = 274
+MessageType.ClientHello = 12
+MessageType.ClientJoinVoice = 141
+MessageType.ClientKickUser = 110
+MessageType.ClientLeaveRoom = 36
+MessageType.ClientLeaveVoice = 142
+MessageType.ClientListDirectConversations = 138
+MessageType.ClientListForumCommentPermissions = 100
+MessageType.ClientListForumComments = 77
+MessageType.ClientListForumPostPermissions = 99
+MessageType.ClientListForumPosts = 75
+MessageType.ClientListInvites = 195
+MessageType.ClientListMessageReports = 257
+MessageType.ClientListRegistrationRequests = 198
+MessageType.ClientListRooms = 44
+MessageType.ClientListUserPermissions = 101
+MessageType.ClientMarkRead = 147
+MessageType.ClientModerateForumComment = 103
+MessageType.ClientModerateForumPost = 102
+MessageType.ClientPublishEncryptionKey = 161
+MessageType.ClientRegister = 14
+MessageType.ClientRejectRoomKeyEnvelope = 229
+MessageType.ClientRemoveRole = 30
+MessageType.ClientRemoveRoomMember = 58
+MessageType.ClientReportMessage = 255
+MessageType.ClientRequestCreateRoom = 38
+MessageType.ClientRequestDeleteRoom = 40
+MessageType.ClientRequestJoinRoom = 34
+MessageType.ClientRequestRoomKey = 174
+MessageType.ClientRequestVoiceKey = 178
+MessageType.ClientRestartServer = 116
+MessageType.ClientRevokeInvite = 197
+MessageType.ClientRoomKeyEnvelope = 170
+MessageType.ClientSealedDirectMessage = 165
+MessageType.ClientServerStatus = 104
+MessageType.ClientSetPermissions = 32
+MessageType.ClientShutdownServer = 118
+MessageType.ClientStoreDeviceLists = 265
+MessageType.ClientStoreFile = 120
+MessageType.ClientSyncMarks = 273
+MessageType.ClientSyncMessages = 269
+MessageType.ClientUnbanUser = 114
+MessageType.ClientUploadFile = 123
+MessageType.ClientUpvoteForumComment = 91
+MessageType.ClientUpvoteForumPost = 87
+MessageType.ClientUserList = 106
+MessageType.ClientVideoData = 66
+MessageType.ClientVideoKeyframeRequest = 239
+MessageType.ClientVideoReceiverReport = 242
+MessageType.ClientVideoStart = 233
+MessageType.ClientVideoStop = 234
+MessageType.ClientVideoSubscribe = 238
+MessageType.ClientVoiceData = 64
+MessageType.ClientVoiceKey = 176
+MessageType.ClientVoiceState = 143
+MessageType.EncryptedPacket = 20
+MessageType.None = 0
+MessageType.Ping = 10
+MessageType.Pong = 11
+MessageType.ServerAccountUpdated = 155
+MessageType.ServerAddedRole = 29
+MessageType.ServerAdminActionResult = 153
+MessageType.ServerAdminAttachmentRemovals = 217
+MessageType.ServerAdminAttachmentUsage = 213
+MessageType.ServerAdminBans = 254
+MessageType.ServerAdminModerationLog = 252
+MessageType.ServerAdminRoomChanged = 228
+MessageType.ServerAdminRoomLogStatus = 231
+MessageType.ServerAdminRoomPermissions = 189
+MessageType.ServerAdminRooms = 160
+MessageType.ServerAdminVideoLoad = 246
+MessageType.ServerAttachmentDownloadBegin = 209
+MessageType.ServerAttachmentRefused = 211
+MessageType.ServerAttachmentRemoved = 215
+MessageType.ServerAttachmentUploadDone = 207
+MessageType.ServerAttachmentUploadReady = 204
+MessageType.ServerAuthChallenge = 16
+MessageType.ServerAuthFailure = 19
+MessageType.ServerAuthSuccess = 18
+MessageType.ServerAuthenticationError = 135
+MessageType.ServerBanUser = 113
+MessageType.ServerChangedDirects = 272
+MessageType.ServerChatMessage = 63
+MessageType.ServerCreateRoom = 52
+MessageType.ServerDeleteFileResponse = 128
+MessageType.ServerDeleteRoom = 54
+MessageType.ServerDenied = 132
+MessageType.ServerDeviceListRequired = 263
+MessageType.ServerDeviceLists = 267
+MessageType.ServerDeviceRefused = 264
+MessageType.ServerDirectConversations = 139
+MessageType.ServerDirectHistory = 137
+MessageType.ServerDirectMessage = 69
+MessageType.ServerDirectMessageDeleted = 225
+MessageType.ServerDirectMessageEdited = 223
+MessageType.ServerDownloadFileResponse = 126
+MessageType.ServerEditRoom = 56
+MessageType.ServerError = 131
+MessageType.ServerEvents = 109
+MessageType.ServerForumCommentCreated = 74
+MessageType.ServerForumCommentDeleted = 82
+MessageType.ServerForumCommentDownvoted = 94
+MessageType.ServerForumCommentEdited = 86
+MessageType.ServerForumCommentPermissionsChange = 98
+MessageType.ServerForumCommentUpvoted = 92
+MessageType.ServerForumCommentsList = 78
+MessageType.ServerForumPostCreated = 72
+MessageType.ServerForumPostDeleted = 80
+MessageType.ServerForumPostDownvoted = 90
+MessageType.ServerForumPostEdited = 84
+MessageType.ServerForumPostPermissionsChange = 96
+MessageType.ServerForumPostUpvoted = 88
+MessageType.ServerForumPostsList = 76
+MessageType.ServerHello = 13
+MessageType.ServerInternalError = 133
+MessageType.ServerInviteCreated = 194
+MessageType.ServerInviteList = 196
+MessageType.ServerKickUser = 111
+MessageType.ServerListRooms = 45
+MessageType.ServerMessageEdits = 227
+MessageType.ServerMessageReportChanged = 260
+MessageType.ServerMessageReportResult = 256
+MessageType.ServerMessageReports = 258
+MessageType.ServerNicknameChange = 22
+MessageType.ServerNotification = 70
+MessageType.ServerProtocolError = 122
+MessageType.ServerReadMarker = 148
+MessageType.ServerRegisterResponse = 15
+MessageType.ServerRegistrationMode = 192
+MessageType.ServerRegistrationRequestUpdated = 201
+MessageType.ServerRegistrationRequests = 199
+MessageType.ServerRegistrationRequired = 190
+MessageType.ServerRemovedRole = 31
+MessageType.ServerRestart = 129
+MessageType.ServerRestartServer = 117
+MessageType.ServerRoleDeleted = 186
+MessageType.ServerRoleList = 181
+MessageType.ServerRoleUpdated = 185
+MessageType.ServerRoomCreate = 39
+MessageType.ServerRoomDelete = 41
+MessageType.ServerRoomDetails = 43
+MessageType.ServerRoomHistory = 47
+MessageType.ServerRoomJoin = 35
+MessageType.ServerRoomKeyEnvelope = 171
+MessageType.ServerRoomKeyRequest = 175
+MessageType.ServerRoomKeys = 173
+MessageType.ServerRoomLeave = 37
+MessageType.ServerRoomLog = 169
+MessageType.ServerRoomMemberAdded = 59
+MessageType.ServerRoomMemberRemoved = 60
+MessageType.ServerRoomMembers = 158
+MessageType.ServerRoomMembershipChanged = 61
+MessageType.ServerRoomMessageDeleted = 221
+MessageType.ServerRoomMessageEdited = 219
+MessageType.ServerRoomPermissions = 49
+MessageType.ServerRoomPermissionsChange = 50
+MessageType.ServerSealRefused = 261
+MessageType.ServerSealedDirectMessage = 166
+MessageType.ServerServerStatus = 105
+MessageType.ServerSessionEnded = 156
+MessageType.ServerSetPermissions = 33
+MessageType.ServerShutdown = 130
+MessageType.ServerShutdownServer = 119
+MessageType.ServerStoreFileResponse = 121
+MessageType.ServerSyncedMessages = 270
+MessageType.ServerUnbanUser = 115
+MessageType.ServerUploadFileResponse = 124
+MessageType.ServerUserDevicesChanged = 268
+MessageType.ServerUserKeyChanged = 164
+MessageType.ServerUserKeyDigests = 248
+MessageType.ServerUserKeys = 163
+MessageType.ServerUserList = 107
+MessageType.ServerUserPermissions = 27
+MessageType.ServerUserPresence = 140
+MessageType.ServerUserRoles = 25
+MessageType.ServerUserUpdated = 154
+MessageType.ServerValidationError = 134
+MessageType.ServerVideoBitrate = 241
+MessageType.ServerVideoData = 67
+MessageType.ServerVideoDrops = 249
+MessageType.ServerVideoKeyframeRequest = 240
+MessageType.ServerVideoSettings = 244
+MessageType.ServerVideoStartRejected = 235
+MessageType.ServerVideoStreamEnded = 237
+MessageType.ServerVideoStreams = 236
+MessageType.ServerVoiceData = 65
+MessageType.ServerVoiceJoinRejected = 145
+MessageType.ServerVoiceKey = 177
+MessageType.ServerVoiceKeyRequest = 179
+MessageType.ServerVoiceLeft = 146
+MessageType.ServerVoiceParticipants = 144
+ModerationAction.Ban = 5
+ModerationAction.CreateRole = 9
+ModerationAction.DeleteRole = 11
+ModerationAction.EditRole = 10
+ModerationAction.GrantAdmin = 1
+ModerationAction.InviteRoles = 14
+ModerationAction.Kick = 4
+ModerationAction.MoveRole = 12
+ModerationAction.Rename = 3
+ModerationAction.Restrict = 7
+ModerationAction.RevokeAdmin = 2
+ModerationAction.SetRoles = 13
+ModerationAction.Unban = 6
+ModerationAction.Unknown = 0
+ModerationAction.Unrestrict = 8
+ModerationLogEntry.action: ModerationAction
+ModerationLogEntry.actorName: string
+ModerationLogEntry.actorUserId: int
+ModerationLogEntry.createdAt: string
+ModerationLogEntry.id: int
+ModerationLogEntry.nameLocked: bool
+ModerationLogEntry.newName: string
+ModerationLogEntry.permissionsAfter: ServerPermissions
+ModerationLogEntry.permissionsBefore: ServerPermissions
+ModerationLogEntry.placeAfter: int
+ModerationLogEntry.placeBefore: int
+ModerationLogEntry.reason: string
+ModerationLogEntry.roleId: int
+ModerationLogEntry.roleName: string
+ModerationLogEntry.rolesAdded: string
+ModerationLogEntry.rolesRemoved: string
+ModerationLogEntry.roomsFailed: string
+ModerationLogEntry.targetName: string
+ModerationLogEntry.targetUserId: int
+ModerationLogFilter.actorUserId: int
+ModerationLogFilter.targetUserId: int
+Packet.messageType: MessageType
+Packet.payload: []u8
+ReadMarkerKind.Direct = 1
+ReadMarkerKind.Room = 0
+RegisterStatus.Created = 0
+RegisterStatus.Declined = 3
+RegisterStatus.Pending = 1
+RegisterStatus.Refused = 2
+RegistrationMode.InviteApproval = 3
+RegistrationMode.InviteOnly = 2
+RegistrationMode.Open = 1
+RegistrationRequestStatus.Approved = 2
+RegistrationRequestStatus.Declined = 3
+RegistrationRequestStatus.None = 0
+RegistrationRequestStatus.Pending = 1
+RegistrationRequestSummary.createdAt: string
+RegistrationRequestSummary.decidedAt: string
+RegistrationRequestSummary.decidedBy: int
+RegistrationRequestSummary.decisionReason: string
+RegistrationRequestSummary.id: int
+RegistrationRequestSummary.identityPublicKey: IdentityPublicKeyBytes
+RegistrationRequestSummary.inviteCreatedBy: int
+RegistrationRequestSummary.inviteId: int
+RegistrationRequestSummary.inviteNote: string
+RegistrationRequestSummary.nickname: string
+RegistrationRequestSummary.reason: string
+RegistrationRequestSummary.status: RegistrationRequestStatus
+RoleSummary.builtin: bool
+RoleSummary.id: int
+RoleSummary.name: string
+RoleSummary.permissions: ServerPermissions
+RoleSummary.position: int
+RoomAccess.AdminInvite = 3
+RoomAccess.MemberInvite = 2
+RoomAccess.Public = 1
+RoomAccess.Role = 4
+RoomHistoryVisibility.FromJoin = 1
+RoomHistoryVisibility.Full = 2
+RoomKeyEnvelope.chainId: ChainID
+RoomKeyEnvelope.deviceKey: DevicePublicKeyBytes
+RoomKeyEnvelope.envelope: []u8
+RoomKeyEnvelope.epoch: int
+RoomKeyEnvelope.forwarderId: int
+RoomKeyEnvelope.id: int
+RoomKeyEnvelope.logHash: RoomLogHash
+RoomKeyEnvelope.roomId: int
+RoomKeyEnvelope.senderId: int
+RoomKeyEnvelope.signer: MessageSigner `cbor_tag:"signer"`
+RoomKeyEnvelope.wrap: []u8
+RoomKeyEnvelope.wrapPath: []u8
+RoomKeyEnvelope.wrapPosition: u16
+RoomLogError.AlreadyManager = 33
+RoomLogError.AlreadyMember = 31
+RoomLogError.BadAccess = 12
+RoomLogError.BadActorKey = 24
+RoomLogError.BadHistoryVisibility = 13
+RoomLogError.BadList = 51
+RoomLogError.BadListNames = 44
+RoomLogError.BadPrevHash = 19
+RoomLogError.BadRoomID = 7
+RoomLogError.BadSettings = 11
+RoomLogError.BadSignature = 25
+RoomLogError.BadSigningKey = 16
+RoomLogError.BadTarget = 10
+RoomLogError.BadTargetList = 45
+RoomLogError.BadUserID = 9
+RoomLogError.BadVersion = 8
+RoomLogError.BufferTooSmall = 1
+RoomLogError.CreatorNotManager = 29
+RoomLogError.CreatorNotTarget = 28
+RoomLogError.DuplicateManager = 15
+RoomLogError.EmptyLog = 39
+RoomLogError.FirstEntryNotCreate = 20
+RoomLogError.Fork = 40
+RoomLogError.FormatNotAllowed = 43
+RoomLogError.HistoryVisibilityChanged = 38
+RoomLogError.IdentityKeyMismatch = 27
+RoomLogError.LastManager = 35
+RoomLogError.LeaveNotSelf = 37
+RoomLogError.MalformedUnsigned = 23
+RoomLogError.ManagerStillMember = 42
+RoomLogError.NoDeviceChange = 52
+RoomLogError.NoListAllowed = 47
+RoomLogError.None = 0
+RoomLogError.NotAuthorized = 30
+RoomLogError.NotManager = 34
+RoomLogError.NotMember = 32
+RoomLogError.PinMismatch = 26
+RoomLogError.RemovedDevice = 49
+RoomLogError.Rollback = 41
+RoomLogError.RoomFull = 36
+RoomLogError.SignedSetDevices = 46
+RoomLogError.TooLarge = 2
+RoomLogError.TooManyManagers = 14
+RoomLogError.TrailingBytes = 4
+RoomLogError.Truncated = 3
+RoomLogError.UnexpectedCreate = 21
+RoomLogError.UnknownAction = 6
+RoomLogError.UnknownDevice = 48
+RoomLogError.UnknownList = 50
+RoomLogError.Unsigned = 22
+RoomLogError.UnsupportedFormat = 5
+RoomLogError.VersionNotNext = 18
+RoomLogError.WrongRoom = 17
+RoomLogStatus.entryCount: int
+RoomLogStatus.error: RoomLogError
+RoomLogStatus.failingVersion: int
+RoomLogStatus.goodVersion: int
+RoomLogStatus.roomId: int
+RoomLogStatus.storedVersion: int
+RoomPermission.AttachFiles = 4
+RoomPermission.EditRoom = 3
+RoomPermission.ManageMembers = 2
+RoomPermission.ManageMessages = 7
+RoomPermission.SendMessages = 0
+RoomPermission.ShareCamera = 5
+RoomPermission.ShareScreen = 6
+RoomPermission.SpeakInVoice = 1
+RoomRoleGrant.permissions: RoomPermissions
+RoomRoleGrant.roleId: int
+RoomSummary.access: RoomAccess
+RoomSummary.description: string
+RoomSummary.encrypted: bool
+RoomSummary.historyVisibility: RoomHistoryVisibility
+RoomSummary.id: int
+RoomSummary.lastChangeId: int
+RoomSummary.lastReadMessageId: int
+RoomSummary.logVersion: int
+RoomSummary.myPermissions: RoomPermissions
+RoomSummary.name: string
+RoomSummary.roomType: RoomType
+RoomSummary.unreadCount: int
+RoomType.Chat = 1
+RoomType.ChatAndVoice = 3
+RoomType.Container = 0
+RoomType.Forum = 4
+RoomType.Voice = 2
+ServerAccountUpdatedPayload.isAdmin: bool
+ServerAccountUpdatedPayload.isRestricted: bool
+ServerAccountUpdatedPayload.nickname: string
+ServerAccountUpdatedPayload.nicknameLocked: bool
+ServerAccountUpdatedPayload.permissions: ServerPermissions
+ServerAdminActionResultPayload.action: AdminAction
+ServerAdminActionResultPayload.blobId: AttachmentBlobID
+ServerAdminActionResultPayload.failedRoomIds: [dynamic]int
+ServerAdminActionResultPayload.inviteId: int
+ServerAdminActionResultPayload.message: string
+ServerAdminActionResultPayload.requestId: int
+ServerAdminActionResultPayload.roleId: int
+ServerAdminActionResultPayload.roomId: int
+ServerAdminActionResultPayload.userId: int
+ServerAdminAttachmentRemovalsPayload.beforeId: int
+ServerAdminAttachmentRemovalsPayload.entries: [dynamic]AttachmentRemovalEntry
+ServerAdminAttachmentRemovalsPayload.hasMore: bool
+ServerAdminAttachmentUsagePayload.accounts: [dynamic]AttachmentAccountUsage
+ServerAdminAttachmentUsagePayload.capacityBytes: u64
+ServerAdminAttachmentUsagePayload.freeBytes: u64
+ServerAdminAttachmentUsagePayload.freeBytesKnown: bool
+ServerAdminAttachmentUsagePayload.usedBytes: u64
+ServerAdminBansPayload.bans: [dynamic]AdminBan
+ServerAdminBansPayload.beforeId: int
+ServerAdminBansPayload.hasMore: bool
+ServerAdminModerationLogPayload.beforeId: int
+ServerAdminModerationLogPayload.entries: [dynamic]ModerationLogEntry
+ServerAdminModerationLogPayload.filter: ModerationLogFilter
+ServerAdminModerationLogPayload.hasMore: bool
+ServerAdminRoomChangedPayload.change: AdminRoomChange
+ServerAdminRoomChangedPayload.roomId: int
+ServerAdminRoomLogStatusPayload.checkedRooms: int
+ServerAdminRoomLogStatusPayload.damagedRooms: int
+ServerAdminRoomLogStatusPayload.roomId: int
+ServerAdminRoomLogStatusPayload.rooms: [dynamic]RoomLogStatus
+ServerAdminRoomPermissionsPayload.accessRoleIds: [dynamic]int
+ServerAdminRoomPermissionsPayload.everyone: RoomPermissions
+ServerAdminRoomPermissionsPayload.myPermissions: RoomPermissions
+ServerAdminRoomPermissionsPayload.roles: [dynamic]RoomRoleGrant
+ServerAdminRoomPermissionsPayload.roomId: int
+ServerAdminRoomsPayload.rooms: [dynamic]AdminRoomSummary
+ServerAdminVideoLoadPayload.load: VideoLoad
+ServerAttachmentDownloadBeginPayload.blobId: AttachmentBlobID
+ServerAttachmentDownloadBeginPayload.offset: u64
+ServerAttachmentDownloadBeginPayload.size: u64
+ServerAttachmentRefusedPayload.blobId: AttachmentBlobID
+ServerAttachmentRefusedPayload.message: string
+ServerAttachmentRefusedPayload.removalKind: AttachmentRemovalKind
+ServerAttachmentRefusedPayload.removed: bool
+ServerAttachmentRefusedPayload.requestId: u32
+ServerAttachmentRemovedPayload.blobId: AttachmentBlobID
+ServerAttachmentRemovedPayload.chatMessageId: int
+ServerAttachmentRemovedPayload.directMessageId: int
+ServerAttachmentRemovedPayload.kind: AttachmentRemovalKind
+ServerAttachmentRemovedPayload.recipientId: int
+ServerAttachmentRemovedPayload.roomId: int
+ServerAttachmentRemovedPayload.senderId: int
+ServerAttachmentUploadDonePayload.blobId: AttachmentBlobID
+ServerAttachmentUploadDonePayload.sha256: AttachmentSHA256
+ServerAttachmentUploadDonePayload.size: u64
+ServerAttachmentUploadReadyPayload.blobId: AttachmentBlobID
+ServerAttachmentUploadReadyPayload.chunkBytes: int
+ServerAttachmentUploadReadyPayload.received: u64
+ServerAttachmentUploadReadyPayload.requestId: u32
+ServerAttachmentUploadReadyPayload.windowChunks: int
+ServerAuthChallengePayload.challenge: AuthChallengeBytes
+ServerAuthChallengePayload.sessionID: SessionID
+ServerAuthFailurePayload.message: string
+ServerAuthSuccessPayload.attachments: AttachmentLimits
+ServerAuthSuccessPayload.device: SignInDevice
+ServerAuthSuccessPayload.historyId: HistoryID
+ServerAuthSuccessPayload.isAdmin: bool
+ServerAuthSuccessPayload.isRestricted: bool
+ServerAuthSuccessPayload.message: string
+ServerAuthSuccessPayload.nickname: string
+ServerAuthSuccessPayload.nicknameLocked: bool
+ServerAuthSuccessPayload.permissions: ServerPermissions
+ServerAuthSuccessPayload.registrationMode: RegistrationMode
+ServerAuthSuccessPayload.userId: int
+ServerAuthSuccessPayload.video: VideoSettings
+ServerAuthSuccessPayload.videoSession: VideoSessionLimits
+ServerChangedDirectsPayload.afterChangeId: int
+ServerChangedDirectsPayload.entries: [dynamic]ChangedDirect
+ServerChangedDirectsPayload.failed: bool
+ServerChangedDirectsPayload.hasMore: bool
+ServerChangedDirectsPayload.historyId: HistoryID
+ServerChangedDirectsPayload.upTo: int
+ServerChatMessagePayload.attachments: [dynamic]AttachmentRef
+ServerChatMessagePayload.change: MessageChange
+ServerChatMessagePayload.clientMessageId: ClientMessageID
+ServerChatMessagePayload.content: string
+ServerChatMessagePayload.id: int
+ServerChatMessagePayload.roomId: int
+ServerChatMessagePayload.sealed: []u8
+ServerChatMessagePayload.senderId: int
+ServerChatMessagePayload.senderNickname: string
+ServerChatMessagePayload.signature: SignatureBytes
+ServerChatMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ServerChatMessagePayload.timestamp: string
+ServerDeviceListsPayload.lists: [dynamic][]u8
+ServerDeviceListsPayload.result: DeviceListsResult
+ServerDeviceListsPayload.userId: int
+ServerDeviceRefusedPayload.lists: [dynamic][]u8
+ServerDeviceRefusedPayload.refusal: DeviceRefusal
+ServerDirectConversationsPayload.conversations: [dynamic]DirectConversationSummary
+ServerDirectHistoryPayload.hasOlder: bool
+ServerDirectHistoryPayload.messages: [dynamic]StoredDirectMessage
+ServerDirectHistoryPayload.peerUserId: int
+ServerDirectMessageDeletedPayload.change: MessageChange
+ServerDirectMessageDeletedPayload.deletion: MessageDeletion
+ServerDirectMessageDeletedPayload.messageId: int
+ServerDirectMessageDeletedPayload.recipientId: int
+ServerDirectMessageDeletedPayload.senderId: int
+ServerDirectMessageEditedPayload.change: MessageChange
+ServerDirectMessageEditedPayload.edit: MessageEdit
+ServerDirectMessageEditedPayload.editCount: int
+ServerDirectMessageEditedPayload.messageId: int
+ServerDirectMessageEditedPayload.recipientId: int
+ServerDirectMessageEditedPayload.senderId: int
+ServerDirectMessagePayload.attachments: [dynamic]AttachmentRef
+ServerDirectMessagePayload.clientMessageId: ClientMessageID
+ServerDirectMessagePayload.content: string
+ServerDirectMessagePayload.id: int
+ServerDirectMessagePayload.recipientId: int
+ServerDirectMessagePayload.recipientNickname: string
+ServerDirectMessagePayload.senderId: int
+ServerDirectMessagePayload.senderNickname: string
+ServerDirectMessagePayload.signature: SignatureBytes
+ServerDirectMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ServerDirectMessagePayload.timestamp: string
+ServerHello.serverEphemeralPublicKey: KeyExchangePublicKeyBytes
+ServerHello.serverIdentityPublicKey: IdentityPublicKeyBytes
+ServerHello.serverKemCiphertext: TransportKemCiphertextBytes
+ServerHello.sessionID: SessionID
+ServerHello.signature: SignatureBytes
+ServerHello.version: ProtocolVersion
+ServerInviteCreatedPayload.code: string
+ServerInviteCreatedPayload.invite: InviteSummary
+ServerInviteListPayload.invites: [dynamic]InviteSummary
+ServerListRoomsPayload.rooms: [dynamic]RoomSummary
+ServerMessageEditsPayload.conversationId: int
+ServerMessageEditsPayload.edits: [dynamic]MessageEdit
+ServerMessageEditsPayload.kind: MessageEditsKind
+ServerMessageEditsPayload.messageId: int
+ServerMessageReportChangedPayload.closed: bool
+ServerMessageReportChangedPayload.closedAt: string
+ServerMessageReportChangedPayload.closedById: int
+ServerMessageReportChangedPayload.note: string
+ServerMessageReportChangedPayload.reportId: int
+ServerMessageReportResultPayload.clientMessageId: ClientMessageID
+ServerMessageReportResultPayload.conversationId: int
+ServerMessageReportResultPayload.kind: MessageEditsKind
+ServerMessageReportResultPayload.messageId: int
+ServerMessageReportResultPayload.noHandler: bool
+ServerMessageReportResultPayload.status: MessageReportStatus
+ServerMessageReportsPayload.beforeId: int
+ServerMessageReportsPayload.closed: bool
+ServerMessageReportsPayload.countOnly: bool
+ServerMessageReportsPayload.entries: [dynamic]MessageReportEntry
+ServerMessageReportsPayload.hasMore: bool
+ServerMessageReportsPayload.openCount: int
+ServerPermission.ApproveRegistrations = 3
+ServerPermission.BanMembers = 7
+ServerPermission.CreateInvites = 2
+ServerPermission.KickMembers = 6
+ServerPermission.ManageMessages = 9
+ServerPermission.ManageRegistration = 5
+ServerPermission.ManageRoles = 4
+ServerPermission.ManageRoomMembers = 1
+ServerPermission.ManageRooms = 0
+ServerPermission.RenameMembers = 8
+ServerReadMarkerPayload.conversationId: int
+ServerReadMarkerPayload.kind: ReadMarkerKind
+ServerReadMarkerPayload.lastReadMessageId: int
+ServerReadMarkerPayload.unreadCount: int
+ServerRegisterResponsePayload.auth: ServerAuthSuccessPayload
+ServerRegisterResponsePayload.message: string
+ServerRegisterResponsePayload.status: RegisterStatus
+ServerRegistrationModePayload.mode: RegistrationMode
+ServerRegistrationRequestUpdatedPayload.pendingCount: int
+ServerRegistrationRequestUpdatedPayload.request: RegistrationRequestSummary
+ServerRegistrationRequestsPayload.pendingCount: int
+ServerRegistrationRequestsPayload.requests: [dynamic]RegistrationRequestSummary
+ServerRegistrationRequiredPayload.message: string
+ServerRegistrationRequiredPayload.mode: RegistrationMode
+ServerRegistrationRequiredPayload.status: RegistrationRequestStatus
+ServerRoleDeletedPayload.roleId: int
+ServerRoleListPayload.roles: [dynamic]RoleSummary
+ServerRoleUpdatedPayload.role: RoleSummary
+ServerRoomHistoryPayload.hasOlder: bool
+ServerRoomHistoryPayload.messages: [dynamic]StoredChatMessage
+ServerRoomHistoryPayload.roomId: int
+ServerRoomKeyEnvelopePayload.envelope: RoomKeyEnvelope
+ServerRoomKeyRequestPayload.chainId: ChainID
+ServerRoomKeyRequestPayload.deviceKey: DevicePublicKeyBytes
+ServerRoomKeyRequestPayload.epoch: int
+ServerRoomKeyRequestPayload.requesterId: int
+ServerRoomKeyRequestPayload.roomId: int
+ServerRoomKeyRequestPayload.senderId: int
+ServerRoomKeysPayload.afterId: int
+ServerRoomKeysPayload.envelopes: [dynamic]RoomKeyEnvelope
+ServerRoomKeysPayload.hasMore: bool
+ServerRoomKeysPayload.roomId: int
+ServerRoomKeysPayload.sinceEpoch: int
+ServerRoomKeysPayload.upTo: int
+ServerRoomLogPayload.afterVersion: int
+ServerRoomLogPayload.entries: [dynamic][]u8
+ServerRoomLogPayload.hasMore: bool
+ServerRoomLogPayload.headVersion: int
+ServerRoomLogPayload.lists: [dynamic][]u8
+ServerRoomLogPayload.roomId: int
+ServerRoomMembersPayload.roomId: int
+ServerRoomMembersPayload.userIds: [dynamic]int
+ServerRoomMembershipChangedPayload.joined: bool
+ServerRoomMembershipChangedPayload.roomId: int
+ServerRoomMembershipChangedPayload.userId: int
+ServerRoomMessageDeletedPayload.change: MessageChange
+ServerRoomMessageDeletedPayload.deletion: MessageDeletion
+ServerRoomMessageDeletedPayload.messageId: int
+ServerRoomMessageDeletedPayload.roomId: int
+ServerRoomMessageDeletedPayload.senderId: int
+ServerRoomMessageEditedPayload.change: MessageChange
+ServerRoomMessageEditedPayload.edit: MessageEdit
+ServerRoomMessageEditedPayload.editCount: int
+ServerRoomMessageEditedPayload.messageId: int
+ServerRoomMessageEditedPayload.roomId: int
+ServerRoomMessageEditedPayload.senderId: int
+ServerRoomMutationPayload.changed: bool
+ServerRoomMutationPayload.isMember: bool
+ServerRoomMutationPayload.room: RoomSummary
+ServerRoomMutationPayload.roomId: int
+ServerRoomMutationPayload.userId: int
+ServerSealRefusedPayload.chainId: ChainID
+ServerSealRefusedPayload.clientMessageId: ClientMessageID
+ServerSealRefusedPayload.epoch: int
+ServerSealRefusedPayload.roomId: int
+ServerSealRefusedPayload.userIds: [dynamic]int
+ServerSealedDirectMessagePayload.attachments: [dynamic]AttachmentRef
+ServerSealedDirectMessagePayload.change: MessageChange
+ServerSealedDirectMessagePayload.clientMessageId: ClientMessageID
+ServerSealedDirectMessagePayload.envelope: []u8
+ServerSealedDirectMessagePayload.id: int
+ServerSealedDirectMessagePayload.ownWrap: []u8
+ServerSealedDirectMessagePayload.recipientId: int
+ServerSealedDirectMessagePayload.recipientNickname: string
+ServerSealedDirectMessagePayload.senderId: int
+ServerSealedDirectMessagePayload.senderNickname: string
+ServerSealedDirectMessagePayload.signer: MessageSigner `cbor_tag:"signer"`
+ServerSealedDirectMessagePayload.timestamp: string
+ServerSessionEndedPayload.kind: SessionEndedKind
+ServerSessionEndedPayload.reason: string
+ServerSyncedMessagesPayload.afterChangeId: int
+ServerSyncedMessagesPayload.failed: bool
+ServerSyncedMessagesPayload.hasMore: bool
+ServerSyncedMessagesPayload.historyId: HistoryID
+ServerSyncedMessagesPayload.items: [dynamic]SyncedItem
+ServerSyncedMessagesPayload.peerUserId: int
+ServerSyncedMessagesPayload.refused: bool
+ServerSyncedMessagesPayload.roomId: int
+ServerSyncedMessagesPayload.upTo: int
+ServerUserDevicesChangedPayload.userId: int
+ServerUserKeyChangedPayload.bundle: UserKeyBundle
+ServerUserKeyDigestsPayload.digests: [dynamic]UserKeyDigest
+ServerUserKeyDigestsPayload.missingUserIds: [dynamic]int
+ServerUserKeyDigestsPayload.outdatedUserIds: [dynamic]int
+ServerUserKeysPayload.deviceLists: [dynamic]UserDeviceList
+ServerUserKeysPayload.keys: [dynamic]UserKeyBundle
+ServerUserKeysPayload.missingUserIds: [dynamic]int
+ServerUserKeysPayload.outdatedUserIds: [dynamic]int
+ServerUserListPayload.users: [dynamic]UserSummary
+ServerUserPresencePayload.isOnline: bool
+ServerUserPresencePayload.nickname: string
+ServerUserPresencePayload.userId: int
+ServerUserUpdatedPayload.user: UserSummary
+ServerVideoBitratePayload.kind: VideoStreamKind
+ServerVideoBitratePayload.maxFps: int
+ServerVideoBitratePayload.maxHeight: int
+ServerVideoBitratePayload.maxWidth: int
+ServerVideoBitratePayload.paused: bool
+ServerVideoBitratePayload.roomId: int
+ServerVideoBitratePayload.targetKbps: int
+ServerVideoDropsPayload.kind: VideoStreamKind
+ServerVideoDropsPayload.roomId: int
+ServerVideoDropsPayload.sessionDrops: [dynamic]VideoDropCount
+ServerVideoDropsPayload.streamDrops: [dynamic]VideoDropCount
+ServerVideoDropsPayload.streamSessionId: VideoStreamSessionID
+ServerVideoKeyframeRequestPayload.kind: VideoStreamKind
+ServerVideoKeyframeRequestPayload.roomId: int
+ServerVideoSettingsPayload.settings: VideoSettings
+ServerVideoStartRejectedPayload.kind: VideoStreamKind
+ServerVideoStartRejectedPayload.reason: string
+ServerVideoStartRejectedPayload.roomId: int
+ServerVideoStreamEndedPayload.kind: VideoStreamKind
+ServerVideoStreamEndedPayload.reason: string
+ServerVideoStreamEndedPayload.roomId: int
+ServerVideoStreamsPayload.roomId: int
+ServerVideoStreamsPayload.streams: [dynamic]VideoStreamInfo
+ServerVoiceJoinRejectedPayload.reason: string
+ServerVoiceJoinRejectedPayload.roomId: int
+ServerVoiceKeyPayload.createdAt: i64
+ServerVoiceKeyPayload.envelope: []u8
+ServerVoiceKeyPayload.epoch: int
+ServerVoiceKeyPayload.generation: u32
+ServerVoiceKeyPayload.logHash: RoomLogHash
+ServerVoiceKeyPayload.roomId: int
+ServerVoiceKeyPayload.senderId: int
+ServerVoiceKeyPayload.signer: MessageSigner `cbor_tag:"signer"`
+ServerVoiceKeyPayload.voiceSessionId: VoiceSessionID
+ServerVoiceKeyPayload.wrap: []u8
+ServerVoiceKeyPayload.wrapPath: []u8
+ServerVoiceKeyPayload.wrapPosition: u16
+ServerVoiceKeyRequestPayload.requesterId: int
+ServerVoiceKeyRequestPayload.roomId: int
+ServerVoiceLeftPayload.reason: string
+ServerVoiceLeftPayload.roomId: int
+ServerVoiceParticipantsPayload.participants: [dynamic]VoiceParticipant
+ServerVoiceParticipantsPayload.recipientJoined: bool
+ServerVoiceParticipantsPayload.roomId: int
+SessionEndedKind.Banned = 1
+SessionEndedKind.Kicked = 0
+SignInDevice.confirmed: u64
+SignInDevice.listNames: [dynamic]DeviceListName
+SignInDevice.number: u64
+StoredChatMessage.attachments: [dynamic]AttachmentRef
+StoredChatMessage.clientMessageId: ClientMessageID
+StoredChatMessage.content: string
+StoredChatMessage.deleted: bool
+StoredChatMessage.deletion: MessageDeletion
+StoredChatMessage.editCount: int
+StoredChatMessage.id: int
+StoredChatMessage.lastEdit: MessageEdit
+StoredChatMessage.roomId: int
+StoredChatMessage.sealed: []u8
+StoredChatMessage.sealedOmitted: bool
+StoredChatMessage.senderId: int
+StoredChatMessage.senderNickname: string
+StoredChatMessage.signature: SignatureBytes
+StoredChatMessage.signer: MessageSigner `cbor_tag:"signer"`
+StoredChatMessage.timestamp: string
+StoredDirectMessage.attachments: [dynamic]AttachmentRef
+StoredDirectMessage.clientMessageId: ClientMessageID
+StoredDirectMessage.content: string
+StoredDirectMessage.deleted: bool
+StoredDirectMessage.deletion: MessageDeletion
+StoredDirectMessage.editCount: int
+StoredDirectMessage.envelope: []u8
+StoredDirectMessage.id: int
+StoredDirectMessage.lastEdit: MessageEdit
+StoredDirectMessage.ownWrap: []u8
+StoredDirectMessage.recipientId: int
+StoredDirectMessage.recipientNickname: string
+StoredDirectMessage.sealedOmitted: bool
+StoredDirectMessage.senderId: int
+StoredDirectMessage.senderNickname: string
+StoredDirectMessage.signature: SignatureBytes
+StoredDirectMessage.signer: MessageSigner `cbor_tag:"signer"`
+StoredDirectMessage.timestamp: string
+SyncMark.changeId: int
+SyncMark.envelopeId: int
+SyncMark.peerUserId: int
+SyncMark.roomId: int
+SyncedItem.changeId: int
+SyncedItem.clientMessageId: ClientMessageID
+SyncedItem.deletion: MessageDeletion
+SyncedItem.edit: MessageEdit
+SyncedItem.kind: SyncedItemKind
+SyncedItem.messageId: int
+SyncedItem.ownWrap: []u8
+SyncedItem.sealed: []u8
+SyncedItem.senderId: int
+SyncedItem.signer: MessageSigner `cbor_tag:"signer"`
+SyncedItem.timestamp: string
+SyncedItemKind.Edit = 2
+SyncedItemKind.Message = 1
+SyncedItemKind.None = 0
+SyncedItemKind.Tombstone = 3
+UserDeviceList.list: []u8
+UserDeviceList.userId: int
+UserKeyBundle.bundleVersion: u8
+UserKeyBundle.createdAt: u64
+UserKeyBundle.deviceLists: DeviceListNames
+UserKeyBundle.deviceTag: DeviceTag
+UserKeyBundle.encryptionPublicKey: EncryptionPublicKeyBytes
+UserKeyBundle.identityPublicKey: IdentityPublicKeyBytes
+UserKeyBundle.kemAlgorithm: KEMAlgorithm
+UserKeyBundle.kemPublicKey: KEMPublicKeyBytes
+UserKeyBundle.signature: SignatureBytes
+UserKeyBundle.userId: int
+UserKeyDigest.digest: EncryptionKeyBundleDigest
+UserKeyDigest.userId: int
+UserSummary.encryptionKey: EncryptionKeyStatus
+UserSummary.id: int
+UserSummary.identityPublicKey: IdentityPublicKeyBytes
+UserSummary.isAdmin: bool
+UserSummary.isBanned: bool
+UserSummary.isOnline: bool
+UserSummary.isRestricted: bool
+UserSummary.nickname: string
+UserSummary.roleIds: [dynamic]int
+VideoCodec.VP9 = 1
+VideoDropCount.count: int
+VideoDropCount.reason: VideoDropReason
+VideoDropReason.BadTag = 7
+VideoDropReason.ByteLimited = 3
+VideoDropReason.Inactive = 8
+VideoDropReason.Malformed = 4
+VideoDropReason.MalformedFragment = 9
+VideoDropReason.NoStream = 13
+VideoDropReason.NotInRoom = 1
+VideoDropReason.NotSealed = 15
+VideoDropReason.RateLimited = 2
+VideoDropReason.Replayed = 5
+VideoDropReason.StreamRateLimited = 17
+VideoDropReason.TooOld = 6
+VideoDropReason.UnexpectedSeal = 16
+VideoDropReason.UnknownCodec = 11
+VideoDropReason.UnknownKind = 10
+VideoDropReason.UnknownPeer = 0
+VideoDropReason.WrongCodec = 14
+VideoDropReason.WrongRoom = 12
+VideoKindLimits.maxFps: int
+VideoKindLimits.maxHeight: int
+VideoKindLimits.maxKbps: int
+VideoKindLimits.maxWidth: int
+VideoLoad.allocatedKbps: int
+VideoLoad.cameraStreams: int
+VideoLoad.demandKbps: int
+VideoLoad.floorStreams: int
+VideoLoad.maxTotalKbps: int
+VideoLoad.measuredKbps: int
+VideoLoad.pausedStreams: int
+VideoLoad.rooms: int
+VideoLoad.scaledStreams: int
+VideoLoad.screenStreams: int
+VideoLoad.viewers: int
+VideoQuality.Full = 3
+VideoQuality.Low = 2
+VideoQuality.Off = 0
+VideoQuality.Paused = 1
+VideoReceiverReportEntry.bytes: u64
+VideoReceiverReportEntry.fragmentsLost: int
+VideoReceiverReportEntry.fragmentsReceived: int
+VideoReceiverReportEntry.framesComplete: int
+VideoReceiverReportEntry.framesLost: int
+VideoReceiverReportEntry.intervalMs: int
+VideoReceiverReportEntry.kind: VideoStreamKind
+VideoReceiverReportEntry.userId: int
+VideoSessionLimits.maxKbps: int
+VideoSessionLimits.maxPacketsPerSecond: int
+VideoSettings.camera: VideoKindLimits
+VideoSettings.cameraEnabled: bool
+VideoSettings.maxStreamsPerRoom: int
+VideoSettings.maxStreamsPerServer: int
+VideoSettings.maxTotalKbps: int
+VideoSettings.screen: VideoKindLimits
+VideoSettings.screenEnabled: bool
+VideoStreamInfo.codec: VideoCodec
+VideoStreamInfo.fps: int
+VideoStreamInfo.height: int
+VideoStreamInfo.kind: VideoStreamKind
+VideoStreamInfo.startedAt: i64
+VideoStreamInfo.streamSessionId: VideoStreamSessionID
+VideoStreamInfo.temporalLayers: int
+VideoStreamInfo.userId: int
+VideoStreamInfo.width: int
+VideoStreamKind.Camera = 0
+VideoStreamKind.Screen = 1
+VoiceParticipant.deafened: bool
+VoiceParticipant.muted: bool
+VoiceParticipant.nickname: string
+VoiceParticipant.userId: int
+const ATTACHMENT_BLOB_ID_SIZE = 16
+const ATTACHMENT_SHA256_SIZE = 32
+const AUTH_CHALLENGE_SIZE = 32
+const AUTH_IDENTITY_PUBLIC_KEY_SIZE = ed25519.PUBLIC_KEY_SIZE
+const AUTH_SIGNATURE_SIZE = ed25519.SIGNATURE_SIZE
+const AttachmentBlobID = [ATTACHMENT_BLOB_ID_SIZE]u8
+const AttachmentSHA256 = [ATTACHMENT_SHA256_SIZE]u8
+const AuthChallengeBytes = [AUTH_CHALLENGE_SIZE]u8
+const CHAIN_ID_SIZE = 16
+const CLIENT_MESSAGE_ID_SIZE = 16
+const ChainID = [CHAIN_ID_SIZE]u8
+const ClientMessageID = [CLIENT_MESSAGE_ID_SIZE]u8
+const DEVICE_LISTS_NAMED_MAX = 4
+const DEVICE_LIST_NAME_SIZE = 16
+const DEVICE_TAG_SIZE = 8
+const DeviceListName = distinct [DEVICE_LIST_NAME_SIZE]u8
+const DevicePublicKeyBytes = distinct [AUTH_IDENTITY_PUBLIC_KEY_SIZE]u8
+const DeviceTag = distinct [DEVICE_TAG_SIZE]u8
+const E2EE_KEY_SIZE = chacha20poly1305.KEY_SIZE
+const ENCRYPTION_KEY_ID_SIZE = 8
+const ENCRYPTION_PUBLIC_KEY_SIZE = x25519.POINT_SIZE
+const EncryptionKeyBundleDigest = distinct [32]u8
+const EncryptionKeyID = distinct [ENCRYPTION_KEY_ID_SIZE]u8
+const EncryptionPublicKeyBytes = distinct [ENCRYPTION_PUBLIC_KEY_SIZE]u8
+const HistoryID = distinct [16]u8
+const IdentityPublicKeyBytes = [AUTH_IDENTITY_PUBLIC_KEY_SIZE]u8
+const KEMPublicKeyBytes = distinct [KEM_PUBLIC_KEY_SIZE]u8
+const KEM_PUBLIC_KEY_SIZE = 1184
+const KEY_EXCHANGE_PUBLIC_KEY_SIZE = x25519.POINT_SIZE
+const KeyExchangePublicKeyBytes = [KEY_EXCHANGE_PUBLIC_KEY_SIZE]u8
+const MESSAGE_SIGNER_MAX_BYTES = DEVICE_TAG_SIZE + DEVICE_LISTS_NAMED_MAX * DEVICE_LIST_NAME_SIZE
+const MessageKey = distinct [E2EE_KEY_SIZE]u8
+const ProtocolVersion = u32
+const ROOM_LOG_HASH_SIZE = 32
+const RoomLogHash = [ROOM_LOG_HASH_SIZE]u8
+const RoomPermissions = bit_set[RoomPermission;u64]
+const SESSION_ID_SIZE = 16
+const ServerPermissions = bit_set[ServerPermission;u64]
+const SessionID = [SESSION_ID_SIZE]u8
+const SignatureBytes = [AUTH_SIGNATURE_SIZE]u8
+const TRANSPORT_KEM_CIPHERTEXT_SIZE = 1088
+const TRANSPORT_KEM_PUBLIC_KEY_SIZE = 1184
+const TRANSPORT_NONCE_SIZE = chacha20poly1305.XIV_SIZE
+const TRANSPORT_TAG_SIZE = chacha20poly1305.TAG_SIZE
+const TransportKemCiphertextBytes = [TRANSPORT_KEM_CIPHERTEXT_SIZE]u8
+const TransportKemPublicKeyBytes = [TRANSPORT_KEM_PUBLIC_KEY_SIZE]u8
+const TransportNonce = [TRANSPORT_NONCE_SIZE]u8
+const TransportTag = [TRANSPORT_TAG_SIZE]u8
+const VIDEO_STREAM_SESSION_ID_SIZE = 16
+const VOICE_SESSION_ID_SIZE = 16
+const VideoStreamSessionID = [VIDEO_STREAM_SESSION_ID_SIZE]u8
+const VoiceSessionID = [VOICE_SESSION_ID_SIZE]u8
+[key-store] KEY_STORE_FORMAT 9
+KeyStoreFile.cache_files: [dynamic]KeyStoreFileCacheFile
+KeyStoreFile.direct_conversations: [dynamic]KeyStoreFileDirectConversation
+KeyStoreFile.format: int
+KeyStoreFile.room_chains: [dynamic]KeyStoreFileRoomChain
+KeyStoreFile.rooms: [dynamic]KeyStoreFileRoom
+KeyStoreFile.server_public_key: string
+KeyStoreFile.sign_in_number: u64
+KeyStoreFile.signed_in_name: string
+KeyStoreFile.sync: KeyStoreFileSync
+KeyStoreFile.users: [dynamic]KeyStoreFileUser
+KeyStoreFileAwaited.device_key: string
+KeyStoreFileAwaited.name: string
+KeyStoreFileBundle.created_at: u64
+KeyStoreFileBundle.device_key: string `json:"device_key,omitempty"`
+KeyStoreFileBundle.device_lists: string `json:"device_lists,omitempty"`
+KeyStoreFileBundle.encryption_public_key: string
+KeyStoreFileBundle.kem_algorithm: Maybe(int) `json:"kem_algorithm,omitempty"`
+KeyStoreFileBundle.kem_public_key_sha256: string `json:"kem_public_key_sha256,omitempty"`
+KeyStoreFileCacheFile.cursor: Maybe(int) `json:"cursor,omitempty"`
+KeyStoreFileCacheFile.ended_at: Maybe(i64) `json:"ended_at,omitempty"`
+KeyStoreFileCacheFile.erase_at: Maybe(i64) `json:"erase_at,omitempty"`
+KeyStoreFileCacheFile.file_id: string
+KeyStoreFileCacheFile.last_sequence: u64
+KeyStoreFileCacheFile.mark: Maybe(int) `json:"mark,omitempty"`
+KeyStoreFileCacheFile.peer_user_id: Maybe(int) `json:"peer_user_id,omitempty"`
+KeyStoreFileCacheFile.room_id: Maybe(int) `json:"room_id,omitempty"`
+KeyStoreFileCacheFile.sync_again: Maybe(bool) `json:"sync_again,omitempty"`
+KeyStoreFileDirectConversation.encrypted: bool
+KeyStoreFileDirectConversation.peer_user_id: int
+KeyStoreFileRoom.log_head_hash: string
+KeyStoreFileRoom.log_version: int
+KeyStoreFileRoom.room_id: int
+KeyStoreFileRoomChain.chain_id: string
+KeyStoreFileRoomChain.chain_key: string
+KeyStoreFileRoomChain.device_key: string `json:"device_key,omitempty"`
+KeyStoreFileRoomChain.epoch: int
+KeyStoreFileRoomChain.room_id: int
+KeyStoreFileRoomChain.sender_user_id: int
+KeyStoreFileRoomChain.start_index: u32
+KeyStoreFileSeen.change_id: int
+KeyStoreFileSeen.peer_user_id: Maybe(int) `json:"peer_user_id,omitempty"`
+KeyStoreFileSeen.room_id: Maybe(int) `json:"room_id,omitempty"`
+KeyStoreFileSeen.seconds: i64
+KeyStoreFileSync.direct_cursor: int
+KeyStoreFileSync.history_id: string
+KeyStoreFileSync.seen: [dynamic]KeyStoreFileSeen
+KeyStoreFileSync.signed_in_seconds: i64
+KeyStoreFileUser.awaited_device_lists: [dynamic]KeyStoreFileAwaited `json:"awaited_device_lists,omitempty"`
+KeyStoreFileUser.bundles: [dynamic]KeyStoreFileBundle `json:"bundles,omitempty"`
+KeyStoreFileUser.device_lists: [dynamic]string `json:"device_lists,omitempty"`
+KeyStoreFileUser.devices: string `json:"devices,omitempty"`
+KeyStoreFileUser.encryption_key_created_at: Maybe(u64) `json:"encryption_key_created_at,omitempty"`
+KeyStoreFileUser.encryption_public_key: string `json:"encryption_public_key,omitempty"`
+KeyStoreFileUser.first_seen: i64
+KeyStoreFileUser.identity_public_key: string
+KeyStoreFileUser.kem_algorithm: Maybe(int) `json:"kem_algorithm,omitempty"`
+KeyStoreFileUser.kem_public_key_sha256: string `json:"kem_public_key_sha256,omitempty"`
+KeyStoreFileUser.older_device_lists: string `json:"older_device_lists,omitempty"`
+KeyStoreFileUser.user_id: int
+KeyStoreFileUser.verified: bool
+[picture-decoder] PROTOCOL_VERSION 2
+Answer.animated: u8
+Answer.format: u8
+Answer.height: u16le
+Answer.magic: u32le
+Answer.realHeight: u16le
+Answer.realWidth: u16le
+Answer.result: u8
+Answer.width: u16le
+CheckAnswer.decoded: Formats
+CheckAnswer.escapes: Escapes
+CheckAnswer.magic: u32le
+CheckAnswer.webpVersion: u32le
+Escape.AnonymousToken = 4
+Escape.ExecutableMemory = 3
+Escape.HandleLeft = 6
+Escape.MissingRule = 5
+Escape.OpenFile = 0
+Escape.OpenSocket = 1
+Escape.WriteToError = 2
+Format.GIF = 3
+Format.JPEG = 2
+Format.None = 0
+Format.PNG = 1
+Format.WebP = 4
+Frame.delayMS: u16le
+Mode.Check = 2
+Mode.Play = 1
+Mode.Show = 0
+Request.boxHeight: u16le
+Request.boxWidth: u16le
+Request.fileLength: u32le
+Request.magic: u32le
+const Escapes = distinct bit_set[Escape;u8]
+const Formats = distinct bit_set[Format;u8]

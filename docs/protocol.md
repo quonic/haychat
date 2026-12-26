@@ -2,7 +2,7 @@
 
 How a HayChat client and server talk to each other, and what changed in each protocol version.
 For the wire rules that code must follow (packet ownership, enum numbering, voice framing), see
-"Chat Protocol And Ownership" in [AGENTS.md](../AGENTS.md).
+[internals/protocol-and-ownership.md](internals/protocol-and-ownership.md).
 
 ## Transport Encryption
 

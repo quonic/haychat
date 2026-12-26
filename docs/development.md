@@ -3,7 +3,7 @@
 Development runs in [podman](https://podman.io/) containers, so the host needs only podman
 (`sudo dnf install podman` on Fedora, `sudo apt install podman` on Debian/Ubuntu). `./dev.sh` is
 the single entry point; `./dev.sh help` lists every command. Code style, testing conventions and
-the protocol rules are in [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md).
+the protocol rules are what `dev/lint.sh`, the tests and [CONTRIBUTING.md](../CONTRIBUTING.md) say.
 
 ## Quick Start
 
@@ -35,9 +35,17 @@ read-write repository mount) run without SELinux confinement. All of them are ro
 
 ## Checks
 
+`dev/lint.sh` holds the project's rules that neither the compiler nor a test sees, on the host in
+about a second. It names the file, the rule and what to do instead; the rules are tables in
+`dev/tools/repo-lint/rules.odin`. After a protocol, key store or decoder version was raised,
+`dev/lint.sh --update` writes `dev/shapes.lock` again.
+
+`odin test client` may run on a Linux host: `client/testhost` takes the user's display, session
+bus, sound, camera and configuration out of the tests' reach.
+
 | Command | What it runs |
 | --- | --- |
-| `./dev.sh check` | `./check.sh`: `odin check` for the server and for the client on Linux and Windows, the licence check, then every test suite with leak detection (a test fails on any leak or bad free) |
+| `./dev.sh check` | `./check.sh`: `dev/lint.sh`, `odin check` for the server and for the client on Linux and Windows, the licence check, then every test suite with leak detection (a test fails on any leak or bad free) |
 | `./dev.sh live` | `dev/live-proof.sh`: builds and starts the server against a throwaway PostgreSQL, checks that it created `#general`, loads the `server/sql/auth_bootstrap.sql` fixture, and runs the live startup auth proof |
 | `./dev.sh live --all` | Also the two-client room chat, direct message and voice proofs, and every proof below |
 | `./dev.sh live --harness` | `dev/harness-smoke.sh`: headless clients connect, list rooms, chat, exchange a direct message, rename, manage rooms as an admin, and check read state |

@@ -26,7 +26,9 @@
 | [development.md](development.md) | The podman dev environment (`./dev.sh`), checks, the dev pod, client dependencies, and CI |
 | [windows-vm.md](windows-vm.md) | Windows Server 2025, Windows 10 and Windows 11 VMs for trying the Windows client by hand from a Linux host (`dev/windows-vm.sh`): making it, running programs on its desktop, its sound that never reaches the host, and what it cannot show |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | How to contribute: branches, code style, pull requests |
-| [AGENTS.md](../AGENTS.md), [client/AGENTS.md](../client/AGENTS.md), [server/AGENTS.md](../server/AGENTS.md) | Project conventions and component internals, written for coding agents and useful to anyone changing the code |
+| [AGENTS.md](../AGENTS.md) | What a coding agent reads first: the commands and where the rest is |
+| [internals/](internals/README.md) | How each part works and why, one file for each topic |
+| [agent-text.md](agent-text.md) | Which text for coding agents earned its place, measured, and how to measure again |
 | [protocol.md](protocol.md) | Transport encryption, what each protocol version added, attachments (transfers, files on messages, the encrypted file format, moderation, lifecycle), and the end-to-end encryption primitives in `common/e2ee.odin` |
 | [server-networking.md](server-networking.md) | The server's threads, IPC queues, and network loop |
 | [testing-harness.md](testing-harness.md) | The headless client (`client --headless`), voice, video, attachment and picture test commands, GUI automation (`client --ui-script`), the picture and video source checks (`client --picture-check`, `--screen-check`), and the live proofs (`./dev.sh live --admin`, `--registration`, `--attachments`, …) |
@@ -50,6 +52,7 @@ describe the current state.
 | [plan/2026-11-14-admin-settings-menus.md](plan/2026-11-14-admin-settings-menus.md) | Admin interface, per-server settings, and context menus |
 | [plan/e2ee-design.md](plan/e2ee-design.md) | End-to-end encryption design (direct messages, room access modes, encrypted rooms, voice) |
 | [plan/e2ee-voice-design.md](plan/e2ee-voice-design.md) | End-to-end encrypted voice in encrypted rooms (E6, protocol 21) |
+| [plan/2026-11-14-e2ee-implementation.md](plan/2026-11-14-e2ee-implementation.md) | The packages that built end-to-end encryption, their order and numbering (E0-E6) |
 | [plan/2026-11-18-roles-and-registration.md](plan/2026-11-18-roles-and-registration.md) | Roles and permissions, room permissions, and registration with invite codes (#43, protocols 23-25) |
 | [plan/2026-11-19-file-attachments.md](plan/2026-11-19-file-attachments.md) | File attachments design: storage, transfer, access checks, client-side encryption, moderation (#118; F1-F5, protocols 26-28), with the round's status and follow-ups |
 | [plan/2026-11-19-message-edit-delete.md](plan/2026-11-19-message-edit-delete.md) | Editing and deleting messages: signed edits and deletes, tombstones, edit history, admin moderation (#76; M1-M3) |

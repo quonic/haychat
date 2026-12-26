@@ -4,7 +4,7 @@ package picturehost
 //
 // A process that ended keeps its ID until this file collects it, so the ID cannot belong to
 // another program and ending it cannot hit a stranger. That relies on nobody else collecting it:
-// nothing in the client may wait for "any child" or ignore SIGCHLD (client/AGENTS.md), and
+// nothing in the client may wait for "any child" (dev/lint.sh looks for it) or ignore SIGCHLD, and
 // keepEndedChildren sees to it that the client was not started that way. (A file descriptor for the
 // process would do without the rule, but posix_spawn gives one only since glibc 2.39, and opening
 // one afterwards comes too late when the ID is free already.)
@@ -66,9 +66,9 @@ ProcessHandles :: struct {
 	input, output: linux.Fd, // our ends
 }
 
-// When SIGCHLD is ignored, the kernel collects children the moment they end. A program inherits that
-// from the one that started it, so the client may have it without having asked. The other programs
-// the client starts need the usual setting too: nobody could learn how they ended.
+// When SIGCHLD is ignored, the kernel collects children the moment they end. A program inherits
+// that from the one that started it, so the client may have it without having asked. The other
+// programs the client starts need the usual setting too: nobody could learn how they ended.
 @(private = "file")
 keepEndedChildren :: proc() -> posix.Errno {
 	action: posix.sigaction_t

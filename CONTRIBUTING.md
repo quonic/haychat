@@ -24,14 +24,15 @@ needs the steps, the HayChat version, the system and the client's log; never att
 ## Code Style
 
 - Use meaningful variable and function names in camelCase. Types should be in PascalCase.
-- Use tabs for indentation, with a standard indentation level of 4 spaces.
+- Use tabs for indentation, four columns wide.
 - Follow One True Brace Style for braces.
 - Write concise comments explaining complex logic.
 - Keep code well-organized and modular.
 - Maintain performance, especially in critical sections.
 - Write comprehensive tests covering typical use cases and edge cases.
 - Avoid unnecessary dependencies and bloat.
-- Keep lines under 100 characters or a reasonable length.
+- Keep lines within 100 characters. `dev/lint.sh` checks this and the other rules a program can
+  check, in about a second.
 
 ## Pull Requests
 

@@ -15,7 +15,8 @@ import "pg"
 // or removed, because databases in the field already recorded it; change the schema by
 // appending the next version. Every migration runs inside the startup transaction, so a
 // statement that cannot run in a transaction block (CREATE INDEX CONCURRENTLY, VACUUM, CREATE
-// DATABASE, ...) is not supported. server/AGENTS.md describes how to add one.
+// DATABASE, ...) is not supported. docs/internals/server/schema-migrations.md
+// describes how to add one.
 //
 // A migration may take as long as it needs (#327): the log says when each begins and ends, main
 // says every now and then that one is still running, and a server that is stopped or killed

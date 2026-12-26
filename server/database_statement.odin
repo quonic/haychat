@@ -25,7 +25,8 @@ import "pg"
 //   to hang up. So would PQfinish with unsent data, which is why connections are nonblocking; on
 //   one that was shut down it only closes. The next session ends the abandoned one instead.
 // - Abandoned is not undone: PostgreSQL may read the statement when it thaws and carry it out. What
-//   keeps that from surprising anyone is the server lock; see "Database Connection" in AGENTS.md.
+//   keeps that from surprising anyone is the server lock; see
+//   docs/internals/server/database-connection.md.
 
 // A request may take this many times HAYCHAT_DATABASE_STATEMENT_SECONDS in all, however many
 // statements it is made of, and one of databaseRequestIsLong may spend all of it on one statement.
