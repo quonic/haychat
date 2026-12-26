@@ -1065,3 +1065,61 @@ testVoiceKeysForAnUnknownKeyAreAskedForOnceMore :: proc(t: ^testing.T) {
 	keys, _ = voiceKeyTestEngineKeys(bob, A)
 	assert(keys.current.generation == 4, "expected the refused key not used")
 }
+
+// "Voice key is out of date" does not say which key it refuses. The refusal of a key from before a
+// new epoch comes after the key of that epoch went out, when the log has nothing new any more: the
+// participant gets another key all the same and is not silent for the rest of the call. A server
+// that goes on refusing is not sent one key after the other.
+@(test)
+testVoiceKeysGoOnAfterALateRefusal :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	voiceKeyTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := voiceKeyTestTrio()
+	defer voiceKeyTestTrioDeinit(&trio)
+	alice := &trio.alice
+	alice.e2eeNowOverrideMS = 1_000_000
+	refuse :: proc(state: ^State) {
+		event := ClientTransportRuntimeEvent {
+			kind     = .ProtocolError,
+			serverID = VOICE_KEY_TEST_SERVER,
+			message  = strings.clone(common.VOICE_KEY_OUT_OF_DATE_MESSAGE),
+		}
+		voiceKeyTestApply(state, &event)
+	}
+	keys :: proc() -> int {
+		return len(voiceKeyTestKeysFrom(VOICE_KEY_TEST_ALICE))
+	}
+
+	// The key of epoch 2 is on its way when carol is added; then its refusal arrives.
+	voiceKeyTestJoin(alice, VOICE_KEY_TEST_ALICE, VOICE_KEY_TEST_BOB)
+	voiceKeyTestDeliverLog(alice, 2, 3, trio.log[2])
+	assert(keys() == 2 && voiceKeyTestSendKey(alice).epoch == 3, "expected a key at epoch 3")
+	refuse(alice)
+	assert(!voiceKeyTestSendKey(alice).set, "expected the key gone: it may be the refused one")
+
+	// The answer to the fetch that the refusal started: nothing after version 3.
+	voiceKeyTestDeliverLog(alice, 3, 3)
+	sendKey := voiceKeyTestSendKey(alice)
+	assert(
+		keys() == 3 && sendKey.set && sendKey.epoch == 3 && sendKey.generation == 2,
+		fmt.tprintf("expected another key at epoch 3, got %d keys, %v", keys(), sendKey.epoch),
+	)
+	assert(!alice.voice.e2ee.rotatePending, "expected nothing left to wait for")
+
+	// Refused at the same epoch again: the next key waits for a pause, not for an event.
+	refuse(alice)
+	voiceKeyTestDeliverLog(alice, 3, 3)
+	State_voiceE2EETick(alice)
+	assert(
+		keys() == 3 && !voiceKeyTestSendKey(alice).set,
+		fmt.tprintf("expected a pause after the second refusal, got %d keys", keys()),
+	)
+	alice.e2eeNowOverrideMS += 10 * 60 * 1000
+	State_voiceE2EETick(alice)
+	assert(keys() == 4 && voiceKeyTestSendKey(alice).set, "expected a key after the pause")
+	State_voiceE2EETick(alice)
+	assert(keys() == 4, "expected one key for each pause")
+}

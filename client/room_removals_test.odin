@@ -658,6 +658,184 @@ testRoomLogChangesByALaptop :: proc(t: ^testing.T) {
 	)
 }
 
+// A change that waits until the server has the device lists it names is still sent when something
+// else happens meanwhile: another change of the user's, and entries of the same room.
+@(test)
+testRoomLogRefusedChangeOutlivesOtherEntries :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	laptop := &net.computers[.Laptop]
+	roomNetAppend(&net, .Remove, net.bob)
+	roomNetForget(&net)
+	errorMessage, queued := State_roomLogAppend(laptop, SERVER, ROOM, .Add, BOB)
+	assert(
+		errorMessage == "" && !queued && len(roomChainTestAppended) == 1,
+		fmt.tprintf("expected bob added, got %q", errorMessage),
+	)
+	refused := ClientTransportRuntimeEvent {
+		kind     = .ProtocolError,
+		serverID = SERVER,
+		message  = strings.clone(common.ROOM_LOG_LIST_UNKNOWN_MESSAGE),
+	}
+	roomChainTestApply(laptop, &refused)
+
+	// While it waits, the user removes carol, and that entry arrives.
+	errorMessage, _ = State_roomLogAppend(laptop, SERVER, ROOM, .Remove, CAROL)
+	assert(
+		errorMessage == "" && len(roomChainTestAppended) == 2,
+		fmt.tprintf("expected carol's removal sent, got %q", errorMessage),
+	)
+	roomChainTestAppend(roomChainTestAppended[1], nil, laptop)
+	State_roomLogsTick(laptop)
+	assert(len(roomChainTestAppended) == 2, "expected bob's addition to wait for the upload")
+
+	// The server gets what it lacked.
+	tower := roomChainTestDeviceBundle(&net.computers[.Tower], net.serverKey, BOB)
+	roomChainTestAnswer(laptop, ALICE, roomNetBundles(&net, ALICE), net.aliceList)
+	roomChainTestAnswer(laptop, BOB, {tower})
+	stored := ClientTransportRuntimeEvent {
+		kind              = .DeviceListsReceived,
+		serverID          = SERVER,
+		peerUserID        = BOB,
+		deviceListsResult = .Stored,
+	}
+	roomChainTestApply(laptop, &stored)
+	roomChainTestAnswer(laptop, ALICE, roomNetBundles(&net, ALICE), net.aliceList)
+	roomChainTestAnswer(laptop, BOB, roomNetBundles(&net, BOB), net.bobList)
+	State_roomLogsTick(laptop)
+	assert(
+		len(roomChainTestAppended) == 3,
+		fmt.tprintf("expected bob's addition again, got %d", len(roomChainTestAppended)),
+	)
+	managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
+	lists: [common.ROOM_LOG_MANAGERS_MAX]common.DeviceListHash
+	entry, err := common.decodeRoomLogDeviceEntry(roomChainTestAppended[2], managers[:], lists[:])
+	assert(
+		err == .None &&
+		entry.action == .Add &&
+		entry.targetUserID == BOB &&
+		entry.version == State_roomLogEpoch(laptop, SERVER, ROOM) + 1,
+		fmt.tprintf("expected bob added after carol's removal, got %v", entry.base),
+	)
+	State_roomLogsTick(laptop)
+	assert(len(roomChainTestAppended) == 3, "expected it sent once")
+}
+
+RoomLogTwoChanges :: enum {
+	FirstLacksAList, // The second is stored
+	BothLackAList,
+	FirstConflicts, // The second lacks a list
+	FirstMeetsADatabaseError, // Likewise, and that sentence is not only about changes
+}
+
+// Two changes are on their way when the server refuses one. It does not say which, but it answers
+// them in their order: the one it refused goes out again, not the one that was sent last.
+roomLogTestTwoChanges :: proc(t: ^testing.T, testCase: RoomLogTwoChanges) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	laptop := &net.computers[.Laptop]
+	roomNetAppend(&net, .Remove, net.bob)
+	roomNetForget(&net)
+	_, _ = State_roomLogAppend(laptop, SERVER, ROOM, .Add, BOB)
+	_, _ = State_roomLogAppend(laptop, SERVER, ROOM, .Remove, CAROL)
+	assert(len(roomChainTestAppended) == 2, "expected both changes sent")
+	refuse :: proc(state: ^State, message: string) {
+		event := ClientTransportRuntimeEvent {
+			kind     = .ProtocolError,
+			serverID = SERVER,
+			message  = strings.clone(message),
+		}
+		roomChainTestApply(state, &event)
+	}
+	LIST :: common.ROOM_LOG_LIST_UNKNOWN_MESSAGE
+	again: []int // Whose changes go out again
+	switch testCase {
+	case .FirstLacksAList:
+		refuse(laptop, LIST)
+		roomChainTestAppend(roomChainTestAppended[1], nil, laptop)
+		again = {BOB}
+	case .BothLackAList:
+		refuse(laptop, LIST)
+		refuse(laptop, LIST)
+		again = {BOB, CAROL}
+	case .FirstConflicts:
+		refuse(laptop, common.ROOM_LOG_CONFLICT_MESSAGE)
+		refuse(laptop, LIST)
+		again = {CAROL}
+	case .FirstMeetsADatabaseError:
+		refuse(laptop, "Database error")
+		refuse(laptop, LIST)
+		again = {CAROL}
+	}
+
+	// The server gets what it lacked.
+	tower := roomChainTestDeviceBundle(&net.computers[.Tower], net.serverKey, BOB)
+	roomChainTestAnswer(laptop, ALICE, roomNetBundles(&net, ALICE), net.aliceList)
+	roomChainTestAnswer(laptop, BOB, {tower})
+	stored := ClientTransportRuntimeEvent {
+		kind              = .DeviceListsReceived,
+		serverID          = SERVER,
+		peerUserID        = BOB,
+		deviceListsResult = .Stored,
+	}
+	roomChainTestApply(laptop, &stored)
+	roomNetKeys(&net, laptop)
+	for userID, index in again {
+		// One at a time: both would name the same version of the log.
+		State_roomLogsTick(laptop)
+		State_roomLogsTick(laptop)
+		assert(
+			len(roomChainTestAppended) == 3 + index,
+			fmt.tprintf(
+				"%v: expected %d changes sent, got %d",
+				testCase,
+				3 + index,
+				len(roomChainTestAppended),
+			),
+		)
+		managers: [common.ROOM_LOG_MANAGERS_MAX]common.RoomLogManager
+		lists: [common.ROOM_LOG_MANAGERS_MAX]common.DeviceListHash
+		sent := roomChainTestAppended[2 + index]
+		entry, err := common.decodeRoomLogDeviceEntry(sent, managers[:], lists[:])
+		assert(
+			err == .None &&
+			entry.targetUserID == userID &&
+			entry.version == State_roomLogEpoch(laptop, SERVER, ROOM) + 1,
+			fmt.tprintf("%v: expected user %d's, got %v", testCase, userID, entry.base),
+		)
+		roomChainTestAppend(sent, userID == BOB ? net.bobList : nil, laptop)
+	}
+	State_roomLogsTick(laptop)
+	assert(
+		len(roomChainTestAppended) == 2 + len(again) &&
+		len(laptop.roomLogSentChanges) == 0 &&
+		len(laptop.roomLogRefusedChanges) == 0,
+		fmt.tprintf("%v: expected nothing left to send or wait for", testCase),
+	)
+}
+
+@(test)
+testRoomLogFirstOfTwoChangesLacksAList :: proc(t: ^testing.T) {
+	roomLogTestTwoChanges(t, .FirstLacksAList)
+}
+
+@(test)
+testRoomLogBothOfTwoChangesLackAList :: proc(t: ^testing.T) {
+	roomLogTestTwoChanges(t, .BothLackAList)
+}
+
+@(test)
+testRoomLogFirstOfTwoChangesConflicts :: proc(t: ^testing.T) {
+	roomLogTestTwoChanges(t, .FirstConflicts)
+}
+
+@(test)
+testRoomLogFirstOfTwoChangesMeetsADatabaseError :: proc(t: ^testing.T) {
+	roomLogTestTwoChanges(t, .FirstMeetsADatabaseError)
+}
+
 // An entry names a list that did not come with it and that nobody here knows: the log is asked for
 // again, and nothing is said against the server.
 @(test)

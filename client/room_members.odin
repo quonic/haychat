@@ -193,7 +193,9 @@ State_receiveAdminRooms :: proc(
 	rooms^ = nil
 	cache.adminRoomsLoaded = true
 	cache.adminRoomsLoading = false
+	cache.adminRoomsCurrent = true
 	State_roomEditorPermissionsLost(state, serverID)
+	State_roomEditorRoomsListed(state, serverID)
 	if cache.adminRoomsStale {
 		cache.adminRoomsStale = false
 		State_requestAdminRooms(state, serverID)

@@ -207,11 +207,14 @@ RoomLogPendingAction :: struct {
 	checkRights:  bool,
 }
 
-// Protocol 55: the last change that was sent, until an entry of its room arrives. The server
+// Protocol 55: a change that was sent and has no answer yet (State.roomLogSentChanges). The server
+// answers changes in the order in which they were sent, each with its own entry in a ServerRoomLog
+// or with a refusal, which does not say what it refuses: it is about the oldest one. The server
 // refuses one that names a device list it does not have (ROOM_LOG_LIST_UNKNOWN_MESSAGE): it lost
-// the list, or this profile has it from another server. Then the accounts that the change names are
-// asked for again, which uploads what the server lacks, and the change is signed and sent once
-// more.
+// the list, or this profile has it from another server. Then the change moves to
+// State.roomLogRefusedChanges, the accounts that it names are asked for again, which uploads what
+// the server lacks, and the change is signed and sent once more. While it waits there, neither
+// another entry of its room nor another change of the user's ends it.
 RoomLogSentChange :: struct {
 	serverID:      int,
 	roomID:        int, // 0: there is none
@@ -220,8 +223,11 @@ RoomLogSentChange :: struct {
 	access:        common.RoomLogAccess,
 	checkRights:   bool,
 	create:        RoomLogPendingCreate, // Owned; only of a Create
-	waitsForLists: bool,
+	entryHash:     common.RoomLogHash, // Of the entry that was sent
 	isSecondTry:   bool,
+	// The server refused something with a sentence that other requests get too, which may have
+	// been this change. The next refusal of a change is rather about a later one.
+	maybeAnswered: bool,
 }
 
 RoomLogSentChange_deinit :: proc(change: ^RoomLogSentChange) {
@@ -912,6 +918,7 @@ State_receiveRoomLog :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	// when it is lower than before (#196: an admin truncated a damaged log).
 	room.serverHead = event.logHeadVersion
 	State_roomLogNote(state, serverID, roomID)
+	State_roomLogChangesStored(state, serverID, event.logEntries[:])
 	switch room.status {
 	case .Failed:
 		return
@@ -963,6 +970,7 @@ State_receiveRoomLog :: proc(state: ^State, event: ^ClientTransportRuntimeEvent)
 	if room != nil && room.status == .Verified && room.state.version < room.serverHead {
 		State_requestRoomLog(state, serverID, roomID)
 	}
+	State_voiceE2EELogAnswered(state, serverID, roomID)
 	State_roomChainsPump(state, serverID, roomID)
 }
 
@@ -1269,9 +1277,6 @@ State_roomLogVerifiedChanged :: proc(state: ^State, serverID, roomID: int) {
 		return
 	}
 	State_roomLogSettleRemovals(state, serverID, room, true)
-	if sent := &state.roomLogSentChange; sent.serverID == serverID && sent.roomID == roomID {
-		RoomLogSentChange_deinit(sent)
-	}
 	if e2ee, ok := State_e2eeEnsureStore(state, serverID); ok && e2ee != nil {
 		if KeyStore_setRoomHead(&e2ee.store, roomID, common.RoomLogState_head(room.state)) {
 			State_e2eeSaveStore(state, e2ee)
@@ -1376,13 +1381,15 @@ State_roomLogNote :: proc(state: ^State, serverID, roomID: int) {
 
 // Builds, checks, signs and sends one entry on roomID's verified head (Create: on an empty
 // log). checkRights false skips the local check of the log's rules, so the server's refusal
-// shows (the harness). Returns "" when it went out, else why not.
+// shows (the harness). Returns "" when it went out, else why not. sent describes the change and
+// waits for the answer from then on (State.roomLogSentChanges, which takes over sent.create).
 @(private = "file")
 State_roomLogSignAndSend :: proc(
 	state: ^State,
 	serverID, roomID: int,
 	entry: ^common.RoomLogDeviceEntry,
 	checkRights: bool,
+	sent: RoomLogSentChange,
 ) -> string {
 	buffer: [common.ROOM_LOG_DEVICE_ENTRY_MAX_BYTES]u8
 	n, errorMessage := State_roomLogBuildEntry(
@@ -1397,11 +1404,17 @@ State_roomLogSignAndSend :: proc(
 	if len(errorMessage) > 0 {
 		return errorMessage
 	}
-	return State_sendRoomLogRequest(
+	errorMessage = State_sendRoomLogRequest(
 		state,
 		serverID,
 		{kind = .Append, roomID = roomID, entry = buffer[:n]},
 	)
+	if len(errorMessage) == 0 {
+		sent := sent
+		sent.entryHash = common.hashRoomLogEntry(buffer[:n])
+		append(&state.roomLogSentChanges, sent)
+	}
+	return errorMessage
 }
 
 // Fills entry's head fields and device lists, signs it with this device's key (or, unsigned, leaves
@@ -1738,28 +1751,51 @@ State_roomLogAppend :: proc(
 		entry.targetUserID = targetUserID
 		entry.targetIdentityKey = key
 	}
-	errorMessage = State_roomLogSignAndSend(state, serverID, roomID, &entry, checkRights)
-	if len(errorMessage) == 0 {
-		State_roomLogNoteSent(
-			state,
-			RoomLogSentChange {
-				serverID = serverID,
-				roomID = roomID,
-				action = action,
-				targetUserID = targetUserID,
-				access = access,
-				checkRights = checkRights,
-			},
-		)
-	}
+	errorMessage = State_roomLogSignAndSend(
+		state,
+		serverID,
+		roomID,
+		&entry,
+		checkRights,
+		RoomLogSentChange {
+			serverID = serverID,
+			roomID = roomID,
+			action = action,
+			targetUserID = targetUserID,
+			access = access,
+			checkRights = checkRights,
+		},
+	)
 	return errorMessage, false
 }
 
-// Takes over change.create.
 @(private = "file")
-State_roomLogNoteSent :: proc(state: ^State, change: RoomLogSentChange) {
-	RoomLogSentChange_deinit(&state.roomLogSentChange)
-	state.roomLogSentChange = change
+State_roomLogForgetSent :: proc(state: ^State, index: int) {
+	RoomLogSentChange_deinit(&state.roomLogSentChanges[index])
+	ordered_remove(&state.roomLogSentChanges, index)
+}
+
+// The server sent entries of a member log: a change of this client's among them was stored. Those
+// sent before it have their answers too, whatever became of them.
+@(private = "file")
+State_roomLogChangesStored :: proc(state: ^State, serverID: int, entries: [][]u8) {
+	for entry in entries {
+		if len(state.roomLogSentChanges) == 0 {
+			return
+		}
+		hash := common.hashRoomLogEntry(entry)
+		stored := -1
+		for change, index in state.roomLogSentChanges {
+			if change.serverID == serverID && change.entryHash == hash {
+				stored = index
+			}
+		}
+		for index := stored; index >= 0; index -= 1 {
+			if state.roomLogSentChanges[index].serverID == serverID {
+				State_roomLogForgetSent(state, index)
+			}
+		}
+	}
 }
 
 // The accounts whose device lists a change names, this one first. Temporary.
@@ -1774,43 +1810,97 @@ RoomLogSentChange_accounts :: proc(change: RoomLogSentChange, selfUserID: int) -
 	return userIDs
 }
 
-// ROOM_LOG_LIST_UNKNOWN_MESSAGE: the server lacks a list that the last change names. Whether the
-// change goes out again by itself once it has been uploaded; otherwise the user gets the text.
-State_roomLogListRefused :: proc(state: ^State, serverID: int) -> bool {
-	change := &state.roomLogSentChange
-	if change.roomID == 0 || change.serverID != serverID {
+// A ServerProtocolError that names no message, and what it says of the changes that were sent. True
+// for ROOM_LOG_LIST_UNKNOWN_MESSAGE when the change goes out again by itself, once the server has
+// the lists that it names; otherwise the user gets the text.
+State_roomLogChangeRefused :: proc(state: ^State, serverID: int, message: string) -> bool {
+	listUnknown := message == common.ROOM_LOG_LIST_UNKNOWN_MESSAGE
+	// Nothing but a change is refused with these.
+	isChange :=
+		listUnknown ||
+		message == common.ROOM_LOG_CONFLICT_MESSAGE ||
+		message == common.ROOM_LOG_NOT_AUTHORIZED_MESSAGE ||
+		message == common.ENCRYPTED_ROOM_FULL_MESSAGE ||
+		strings.has_prefix(message, common.ROOM_LOG_INVALID_MESSAGE)
+	oldest, oldestMaybe := -1, -1
+	#reverse for change, index in state.roomLogSentChanges {
+		if change.serverID != serverID {
+			continue
+		}
+		if change.maybeAnswered {
+			oldestMaybe = index
+		} else {
+			oldest = index
+		}
+	}
+	if !isChange {
+		if oldest >= 0 {
+			state.roomLogSentChanges[oldest].maybeAnswered = true
+		}
 		return false
 	}
-	if change.isSecondTry {
-		RoomLogSentChange_deinit(change)
+	if oldest < 0 {
+		oldest = oldestMaybe
+	}
+	if oldest < 0 {
 		return false
 	}
-	change.waitsForLists = true
-	for userID in RoomLogSentChange_accounts(change^, State_selfUserID(state, serverID)) {
+	if !listUnknown || state.roomLogSentChanges[oldest].isSecondTry {
+		State_roomLogForgetSent(state, oldest)
+		return false
+	}
+	refused := state.roomLogSentChanges[oldest]
+	ordered_remove(&state.roomLogSentChanges, oldest)
+	append(&state.roomLogRefusedChanges, refused)
+	for userID in RoomLogSentChange_accounts(refused, State_selfUserID(state, serverID)) {
 		State_e2eeAskAgain(state, serverID, userID)
 	}
 	return true
 }
 
-// Sends the change that waits for lists again, once the server has been given what it lacked.
+// Sends the changes that wait for lists again, each once the server has been given what it lacked
+// and no other change of its room is on its way: both would name the same version of the log, and
+// the server would refuse the second.
 @(private = "file")
 State_roomLogSendAgain :: proc(state: ^State) {
-	if !state.roomLogSentChange.waitsForLists {
-		return
+	for index := 0; index < len(state.roomLogRefusedChanges); {
+		change := state.roomLogRefusedChanges[index]
+		isUploaded := true
+		for userID in RoomLogSentChange_accounts(
+			change,
+			State_selfUserID(state, change.serverID),
+		) {
+			isUploaded &&= State_e2eeListsUploaded(state, change.serverID, userID)
+		}
+		if !isUploaded || State_roomLogChangeOnItsWay(state, change.serverID, change.roomID) {
+			index += 1
+			continue
+		}
+		ordered_remove(&state.roomLogRefusedChanges, index)
+		State_roomLogSendChangeAgain(state, change)
 	}
-	change := state.roomLogSentChange
-	serverID := change.serverID
-	for userID in RoomLogSentChange_accounts(change, State_selfUserID(state, serverID)) {
-		if !State_e2eeListsUploaded(state, serverID, userID) {
-			return
+}
+
+@(private = "file")
+State_roomLogChangeOnItsWay :: proc(state: ^State, serverID, roomID: int) -> bool {
+	for change in state.roomLogSentChanges {
+		if change.serverID == serverID && change.roomID == roomID && !change.maybeAnswered {
+			return true
 		}
 	}
-	state.roomLogSentChange = {}
+	return false
+}
+
+// Takes over change.create.
+@(private = "file")
+State_roomLogSendChangeAgain :: proc(state: ^State, change: RoomLogSentChange) {
+	serverID := change.serverID
 	errorMessage := ""
+	queued := false
 	if change.action == .Create {
 		errorMessage = State_roomLogSendCreate(state, change.roomID, change.create)
 	} else {
-		errorMessage, _ = State_roomLogAppend(
+		errorMessage, queued = State_roomLogAppend(
 			state,
 			serverID,
 			change.roomID,
@@ -1820,7 +1910,9 @@ State_roomLogSendAgain :: proc(state: ^State) {
 			change.checkRights,
 		)
 	}
-	state.roomLogSentChange.isSecondTry = true
+	if len(errorMessage) == 0 && !queued {
+		state.roomLogSentChanges[len(state.roomLogSentChanges) - 1].isSecondTry = true
+	}
 	State_roomLogActionAnswered(state, serverID, change.roomID, errorMessage)
 }
 
@@ -2100,13 +2192,14 @@ State_roomLogSendCreate :: proc(
 		},
 	}
 	entry.targetIdentityKey, _ = State_roomLogIdentityFor(state, serverID, selfUserID)
-	errorMessage = State_roomLogSignAndSend(state, serverID, roomID, &entry, true)
-	if len(errorMessage) == 0 {
-		State_roomLogNoteSent(
-			state,
-			{serverID = serverID, roomID = roomID, action = .Create, create = create},
-		)
-	}
+	errorMessage = State_roomLogSignAndSend(
+		state,
+		serverID,
+		roomID,
+		&entry,
+		true,
+		{serverID = serverID, roomID = roomID, action = .Create, create = create},
+	)
 	return errorMessage
 }
 
@@ -2154,8 +2247,16 @@ State_roomLogPendingConnectionReset :: proc(state: ^State, serverID: int) {
 			ordered_remove(&state.roomLogPendingActions, index)
 		}
 	}
-	if state.roomLogSentChange.serverID == serverID {
-		RoomLogSentChange_deinit(&state.roomLogSentChange)
+	for index := len(state.roomLogSentChanges) - 1; index >= 0; index -= 1 {
+		if state.roomLogSentChanges[index].serverID == serverID {
+			State_roomLogForgetSent(state, index)
+		}
+	}
+	for index := len(state.roomLogRefusedChanges) - 1; index >= 0; index -= 1 {
+		if state.roomLogRefusedChanges[index].serverID == serverID {
+			RoomLogSentChange_deinit(&state.roomLogRefusedChanges[index])
+			ordered_remove(&state.roomLogRefusedChanges, index)
+		}
 	}
 }
 
@@ -2169,7 +2270,14 @@ State_roomLogDeinit :: proc(state: ^State) {
 	}
 	delete(state.roomLogPendingCreates)
 	delete(state.roomLogPendingActions)
-	RoomLogSentChange_deinit(&state.roomLogSentChange)
+	for &change in state.roomLogSentChanges {
+		RoomLogSentChange_deinit(&change)
+	}
+	delete(state.roomLogSentChanges)
+	for &change in state.roomLogRefusedChanges {
+		RoomLogSentChange_deinit(&change)
+	}
+	delete(state.roomLogRefusedChanges)
 	delete(state.roomLogNotes)
 }
 

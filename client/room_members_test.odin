@@ -473,6 +473,30 @@ testRoomEditorCreatesWithAccessHistoryAndJoining :: proc(t: ^testing.T) {
 
 	// Edit: the access selector offers every mode and warns what a switch to Public does.
 	State_openRoomEditor(&state, 7)
+	State_submitRoomEditor(&state)
+	testing.expect(
+		t,
+		roomAdminSendBridgeTestKind != .Edit && state.roomEditor.pending == .None,
+		"expected the form to wait for the admin list, which has the room as it is now",
+	)
+	listed := ClientTransportRuntimeEvent {
+		kind     = .AdminRoomsReceived,
+		serverID = 957,
+	}
+	append(
+		&listed.adminRooms,
+		common.AdminRoomSummary {
+			room = {
+				id = 7,
+				name = strings.clone("secret"),
+				roomType = .ChatAndVoice,
+				access = .AdminInvite,
+				historyVisibility = .Full,
+			},
+		},
+	)
+	State_applyRuntimeEvent(&state, &listed)
+	ClientTransportRuntimeEvent_deinit(&listed)
 	State_setRoomEditorAccess(&state, .Public)
 	view = buildRoomEditorView(&state)
 	testing.expect(
@@ -829,5 +853,138 @@ testAdminSectionNamesTheRoomsABanCouldNotChange :: proc(t: ^testing.T) {
 		t,
 		view.statusTone == .Success && view.status == "Unbanned bob",
 		fmt.tprintf("expected the next answer to replace the warning, got %q", view.status),
+	)
+}
+
+// A save of the Edit form sends every field of the room. After a reconnect it waits for the room as
+// it is now, so it does not undo what another manager changed while this client was away.
+@(test)
+testRoomEditorSavesNoOutdatedSettings :: proc(t: ^testing.T) {
+	SERVER, JOINED, OTHER :: ROOM_MEMBERS_TEST_SERVER, 2, 7
+	defer free_all(context.temp_allocator)
+	// In the order of testRoomEditorCreatesWithAccessHistoryAndJoining, or both wait for ever.
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
+	testRoomAdminUseStub()
+	testHoldLock(t, &roomMemberSendBridgeTestMutex, testRoomMembersRestore)
+	testRoomMembersUseStub()
+	state := testRoomMembersState(true)
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+	reconnect :: proc(state: ^State) {
+		lost := ClientTransportRuntimeEvent {
+			kind     = .Disconnected,
+			serverID = SERVER,
+			message  = strings.clone("connection lost"),
+		}
+		State_applyRuntimeEvent(state, &lost)
+		ClientTransportRuntimeEvent_deinit(&lost)
+		testApplyConnectedAs(state, SERVER, 3, true)
+	}
+	listed :: proc(state: ^State, team: common.RoomSummary) {
+		testApplyNamedRooms(state, SERVER, {id = 1, name = "general"}, team)
+	}
+	// Whether Save sent something.
+	saves :: proc(state: ^State) -> bool {
+		before := roomAdminSendBridgeTestCount
+		State_submitRoomEditor(state)
+		return roomAdminSendBridgeTestCount > before
+	}
+	TEAM :: common.RoomSummary {
+		id          = JOINED,
+		name        = "team",
+		description = "Ours",
+		access      = .MemberInvite,
+	}
+	listed(&state, TEAM)
+
+	// The user changes the name; meanwhile another manager changes everything else.
+	State_openRoomEditor(&state, JOINED)
+	testSetDraft(&editor.name, "crew")
+	reconnect(&state)
+	assert(editor.mode == .Edit && !saves(&state), "expected the save to wait for the room")
+	changed := TEAM
+	changed.description = "Theirs"
+	changed.access = .AdminInvite
+	changed.roomType = .Chat
+	listed(&state, changed)
+	assert(editor.error != ROOM_EDITOR_CHANGED_NOTE, "expected no note: nothing was lost")
+	assert(
+		saves(&state) &&
+		roomAdminSendBridgeTestName == "crew" &&
+		roomAdminSendBridgeTestDescription == "Theirs" &&
+		roomAdminSendBridgeTestRoomType == .Chat &&
+		roomAdminSendBridgeTestAccess == .AdminInvite,
+		fmt.tprintf(
+			"expected both managers' changes, got %q %q %v %v",
+			roomAdminSendBridgeTestName,
+			roomAdminSendBridgeTestDescription,
+			roomAdminSendBridgeTestRoomType,
+			roomAdminSendBridgeTestAccess,
+		),
+	)
+
+	// Both changed the same field: the form shows the other manager's and says so.
+	reconnect(&state)
+	State_setRoomEditorAccess(&state, .Public)
+	changed.access = .MemberInvite
+	listed(&state, changed)
+	assert(
+		editor.access == .MemberInvite &&
+		string(editor.name[:]) == "crew" &&
+		editor.error == ROOM_EDITOR_CHANGED_NOTE,
+		fmt.tprintf("expected the room's access, a note; got %v %q", editor.access, editor.error),
+	)
+
+	// The form is opened before the new session's list is there.
+	State_closeRoomEditor(&state)
+	reconnect(&state)
+	State_openRoomEditor(&state, JOINED)
+	assert(!saves(&state), "expected a form from an old list to wait")
+	changed.name = "band"
+	listed(&state, changed)
+	assert(saves(&state) && roomAdminSendBridgeTestName == "band", "expected the new name saved")
+
+	// The room is gone.
+	reconnect(&state)
+	testApplyNamedRooms(&state, SERVER, {id = 1, name = "general"})
+	everyRoom :: proc(state: ^State, rooms: ..common.RoomSummary) {
+		event := ClientTransportRuntimeEvent {
+			kind     = .AdminRoomsReceived,
+			serverID = SERVER,
+		}
+		for room in rooms {
+			room := room
+			room.name = strings.clone(room.name)
+			room.description = strings.clone(room.description)
+			append(&event.adminRooms, common.AdminRoomSummary{room = room})
+		}
+		State_applyRuntimeEvent(state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	assert(testRoomMembersLastRequest().kind == .AdminList, "expected every room asked for")
+	assert(editor.mode == .Edit, "expected the form to wait for that list")
+	everyRoom(&state)
+	assert(editor.mode == .Closed, "expected the form of a deleted room to close")
+
+	// A room that this account is not in.
+	outside := common.RoomSummary {
+		id       = OTHER,
+		name     = "secret",
+		roomType = .Chat,
+		access   = .AdminInvite,
+	}
+	everyRoom(&state, outside)
+	State_openRoomEditor(&state, OTHER)
+	reconnect(&state)
+	testApplyNamedRooms(&state, SERVER, {id = 1, name = "general"})
+	assert(
+		testRoomMembersLastRequest().kind == .AdminList && !saves(&state),
+		"expected the save to wait for the list of every room",
+	)
+	outside.access = .MemberInvite
+	everyRoom(&state, outside)
+	assert(
+		saves(&state) && roomAdminSendBridgeTestAccess == .MemberInvite,
+		fmt.tprintf("expected the room's new access, got %v", roomAdminSendBridgeTestAccess),
 	)
 }

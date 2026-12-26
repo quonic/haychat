@@ -560,8 +560,10 @@ State_receiveRoomList :: proc(state: ^State, serverID: int, rooms: ^[dynamic]com
 	rooms^ = nil
 	cache.roomsLoaded = true
 	cache.roomsLoading = false
+	cache.roomsCurrent = true
 	// Protocol 24: the list carries this account's room permissions.
 	State_roomEditorPermissionsLost(state, serverID)
+	State_roomEditorRoomsListed(state, serverID)
 	State_composerRoomsChanged(state, serverID)
 	for index := len(cache.roomCaches) - 1; index >= 0; index -= 1 {
 		if !ServerRoomCache_roomIsJoined(cache, cache.roomCaches[index].roomID) {
@@ -757,13 +759,12 @@ State_transportProtocolError :: proc(
 	   State_e2eePublishAsNewer(state, serverID) {
 		return
 	}
-	if message == common.ROOM_LOG_LIST_UNKNOWN_MESSAGE &&
-	   State_roomLogListRefused(state, serverID) {
-		return // Only a change of a member list is refused with it
-	}
 	if message == common.SYNC_REQUEST_INVALID_MESSAGE {
 		State_messageSyncRequestRefused(state, serverID)
 		return
+	}
+	if State_roomLogChangeRefused(state, serverID, message) {
+		return // Only a change of a member list is refused with it, and it goes out again
 	}
 	cache := State_serverRoomCache(state, serverID)
 	if state.selected_channel_id != 0 {

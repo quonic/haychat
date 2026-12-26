@@ -282,6 +282,8 @@ State_resetPendingRequests :: proc(state: ^State, serverID: int, reloadHistory: 
 	}
 	cache := &state.server_room_caches[cacheIndex]
 	cache.roomsLoading = false
+	cache.roomsCurrent = false
+	cache.adminRoomsCurrent = false
 	for index in 0 ..< len(cache.roomCaches) {
 		roomCache := &cache.roomCaches[index]
 		roomCache.isLoadingHistory = false
@@ -330,6 +332,9 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	State_resetPendingRequests(state, event.serverID, true)
 	State_requestRoomList(state, event.serverID)
 	State_refreshRoomEditorGrants(state, event.serverID)
+	if state.roomEditor.serverID == event.serverID {
+		State_roomEditorRequestRoles(state)
+	}
 	State_requestDirectStateAfterConnect(state, event.serverID)
 	State_e2eeConnected(state, event.serverID, event.signInDevice, event.signedInName)
 	// After the key store is loaded: messages queued for a key fetch again (protocol 17).

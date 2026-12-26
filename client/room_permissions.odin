@@ -44,6 +44,9 @@ VOICE_SPEAK_NOT_PERMITTED_NOTE :: "You cannot speak in this room"
 ROOM_PERMISSIONS_SAVED_NOTE :: "Saved the room's permissions."
 // The Permissions page had unsaved changes when someone else changed the room's grants.
 ROOM_PERMISSIONS_RELOADED_NOTE :: "Changed by another manager. Reloaded."
+// An Edit form had unsaved changes to what somebody else changed while this client was away.
+ROOM_EDITOR_CHANGED_NOTE ::
+	"Another manager changed this room while you were away. Check it and save again."
 // Someone else's save reached the server while this one was on its way. The server replaces
 // the whole set, so theirs is gone, and only this note says so.
 ROOM_PERMISSIONS_SAVED_OVER_NOTE ::
@@ -628,21 +631,59 @@ State_voiceApplySpeakPermission :: proc(state: ^State) {
 
 // ── Room editor ───────────────────────────────────────────────────
 
-// Fills the open editor from the room's cached grants and asks for fresh ones. An edit of a
-// Role room needs its access roles before it can be saved.
+// Asks for the grants of the open editor's room. The Permissions page shows the cached ones until
+// they arrive. An Edit form does not: a cached copy may be from before this session, and a save
+// would put its access roles back.
 State_roomEditorLoadGrants :: proc(state: ^State) {
 	editor := &state.roomEditor
 	if editor.roomID <= 0 {
 		return
 	}
+	if editor.mode != .Permissions {
+		State_roomEditorRequestRoles(state)
+		return
+	}
 	if grants := State_findRoomGrants(state, editor.serverID, editor.roomID); grants != nil {
 		State_roomEditorGrantsReceived(state, editor.serverID, grants^, {})
 	}
-	if editor.mode == .Permissions {
-		State_refreshRoomEditorGrants(state, editor.serverID)
-	} else {
-		State_requestRoomPermissions(state, editor.serverID, editor.roomID)
+	State_refreshRoomEditorGrants(state, editor.serverID)
+}
+
+// Asks for the access roles an open Edit form lacks, unless an answer is on its way.
+State_roomEditorRequestRoles :: proc(state: ^State) {
+	editor := &state.roomEditor
+	if editor.mode != .Edit ||
+	   editor.accessRoles == .Current ||
+	   State_roomGrantsUnanswered(state, editor.serverID, editor.roomID) > 0 {
+		return
 	}
+	State_requestRoomPermissions(state, editor.serverID, editor.roomID)
+}
+
+// An Edit form takes the room's access roles from the server's answer, once in each session (an
+// edit by somebody else closes the form). When the form was open while the connection was away, the
+// user's unsaved choice stays if the room's roles are still what it was made from.
+@(private = "file")
+State_roomEditorTakeRoles :: proc(editor: ^RoomEditor, grants: RoomGrants) {
+	if editor.accessRoles == .Current {
+		return
+	}
+	served := slice.clone(grants.accessRoleIDs[:], context.temp_allocator)
+	slice.sort(served)
+	edited :=
+		editor.accessRoles == .Outdated &&
+		!slice.equal(editor.accessRoleIDs[:], editor.accessRolesServer[:])
+	changed := !slice.equal(served, editor.accessRolesServer[:])
+	if !edited || changed {
+		if edited && !slice.equal(served, editor.accessRoleIDs[:]) {
+			RoomEditor_setError(editor, ROOM_EDITOR_CHANGED_NOTE)
+		}
+		clear(&editor.accessRoleIDs)
+		append(&editor.accessRoleIDs, ..served)
+	}
+	clear(&editor.accessRolesServer)
+	append(&editor.accessRolesServer, ..served)
+	editor.accessRoles = .Current
 }
 
 // How an answer relates to the grants an open Permissions page was filled from.
@@ -651,9 +692,9 @@ RoomGrantsUpdate :: struct {
 	edited:  bool, // The page does: it has unsaved changes
 }
 
-// The room's grants arrived (grants is borrowed). An Edit form takes its access roles once. On
-// the Permissions page they answer its save, or a fetch, whose grants the page takes unless they
-// are the ones it already had.
+// The room's grants arrived (grants is borrowed). An Edit form takes its access roles
+// (State_roomEditorTakeRoles). On the Permissions page they answer its save, or a fetch, whose
+// grants the page takes unless they are the ones it already had.
 //
 // A save goes out only when nothing else is unanswered, so the next answer is its own, unless a
 // protocol error before it was about something else and an earlier fetch is still to be answered.
@@ -671,11 +712,7 @@ State_roomEditorGrantsReceived :: proc(
 	}
 	#partial switch editor.mode {
 	case .Edit:
-		if !editor.accessRolesLoaded {
-			clear(&editor.accessRoleIDs)
-			append(&editor.accessRoleIDs, ..grants.accessRoleIDs[:])
-			editor.accessRolesLoaded = true
-		}
+		State_roomEditorTakeRoles(editor, grants)
 	case .Permissions:
 		editor.grantsRetried = false
 		saving := editor.pending == .Permissions
@@ -839,8 +876,10 @@ State_toggleRoomEditorAccessRole :: proc(state: ^State, roleID: int) {
 	   roleID <= 0 {
 		return
 	}
-	if editor.mode == .Edit && !State_hasPermission(state, editor.serverID, .ManageRooms) {
-		return
+	if editor.mode == .Edit &&
+	   (editor.accessRoles != .Current ||
+			   !State_hasPermission(state, editor.serverID, .ManageRooms)) {
+		return // Without the room's roles a click would change a list the user has not seen
 	}
 	for existing, index in editor.accessRoleIDs {
 		if existing == roleID {

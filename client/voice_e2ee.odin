@@ -3,6 +3,7 @@ package client
 import "../common"
 import "core:crypto"
 import "core:fmt"
+import "core:math/rand"
 import "core:slice"
 import "core:time"
 
@@ -210,6 +211,9 @@ VoiceE2EEState :: struct {
 	// A rotation waits for the verified log or for members' keys.
 	rotatePending:       bool,
 	pendingRotation:     VoiceKeyRotation,
+	// The server refused a key as out of date. The first refusal since the log moved on is answered
+	// as soon as the log is known to be the newest; each one after it waits for a pause.
+	refusedRetry:        E2EERetry,
 	// When this participant last rotated because a member asked (0: never), and whether somebody
 	// asked since, too early for another one. Any newer generation answers them.
 	lastRequestRotateMS: i64,
@@ -277,6 +281,7 @@ VoiceE2EEState_reset :: proc(e2ee: ^VoiceE2EEState) {
 	e2ee.sendRemovals = 0
 	e2ee.sealing = false
 	e2ee.rotatePending = false
+	e2ee.refusedRetry = {}
 	e2ee.lastRequestRotateMS = 0
 	e2ee.requestWaits = false
 	clear(&e2ee.sealedTo)
@@ -1087,6 +1092,7 @@ State_voiceE2EELogChanged :: proc(state: ^State, serverID, roomID: int) {
 				State_voiceE2EENowMS(state) + i64(common.VOICE_EPOCH_GRACE_SECONDS) * 1000
 		}
 		e2ee.epoch = verified.version
+		e2ee.refusedRetry = {}
 	}
 	State_voiceE2EERetryPending(state)
 	if verified.version != e2ee.sendEpoch {
@@ -1131,8 +1137,29 @@ State_voiceE2EEKeysChanged :: proc(state: ^State, serverID: int) {
 	}
 }
 
+// The server sent something of roomID's member log, and what it brought has been applied. A
+// rotation that waits for the log goes on, also when there was nothing new in it: after a refused
+// key that is the only sign that this side has the newest log (State_voiceE2EEProtocolError).
+State_voiceE2EELogAnswered :: proc(state: ^State, serverID, roomID: int) {
+	e2ee := &state.voice.e2ee
+	if !State_voiceE2EEIsActiveIn(state, serverID, roomID) ||
+	   !e2ee.rotatePending ||
+	   e2ee.sealing ||
+	   E2EERetry_paused(e2ee.refusedRetry, State_e2eeNowMS(state)) {
+		return
+	}
+	log := State_findRoomLog(state, serverID, roomID)
+	if log == nil || log.status != .Verified || log.state.version < log.serverHead {
+		return // The rest is on its way
+	}
+	State_voiceE2EERotate(state, e2ee.pendingRotation)
+}
+
 // A ServerProtocolError on serverID: "Voice key is out of date" means the log moved on at the
-// server, so it is fetched and the next log change rotates.
+// server. The refusal does not say which key it is about. It may be one from before this side heard
+// of the new epoch, whose successor went out already, so the log may have nothing new when it is
+// fetched: its answer makes the next key (State_voiceE2EELogAnswered), not its change. A server
+// that goes on refusing gets a key after each pause (State_voiceE2EETick).
 State_voiceE2EEProtocolError :: proc(state: ^State, serverID: int, message: string) {
 	e2ee := &state.voice.e2ee
 	if !e2ee.active || e2ee.serverID != serverID {
@@ -1140,7 +1167,14 @@ State_voiceE2EEProtocolError :: proc(state: ^State, serverID: int, message: stri
 	}
 	if message == common.VOICE_KEY_OUT_OF_DATE_MESSAGE {
 		State_voiceE2EEDropSendKey(state)
-		State_voiceE2EEWait(state, .Epoch)
+		if !e2ee.sealing {
+			// What is being sealed now has not been refused.
+			State_voiceE2EEWait(state, .Epoch)
+		}
+		E2EERetry_failed(&e2ee.refusedRetry, State_e2eeNowMS(state), rand.float64())
+		if e2ee.refusedRetry.failures == 1 {
+			e2ee.refusedRetry.dueMS = 0
+		}
 		State_requestRoomLog(state, serverID, e2ee.roomID)
 	}
 }
@@ -1157,6 +1191,13 @@ State_voiceE2EETick :: proc(state: ^State) {
 	   !e2ee.sealing &&
 	   nowMS - e2ee.sendCreatedAtMS >= State_voiceE2EERotateMS(state) {
 		State_voiceE2EERotate(state, .Timer)
+	}
+	if e2ee.rotatePending &&
+	   !e2ee.sealing &&
+	   e2ee.refusedRetry.dueMS != 0 &&
+	   !E2EERetry_paused(e2ee.refusedRetry, State_e2eeNowMS(state)) {
+		e2ee.refusedRetry.dueMS = 0
+		State_voiceE2EERotate(state, e2ee.pendingRotation)
 	}
 	State_voiceE2EERotateForParticipant(state)
 	if e2ee.graceUntilMS != 0 && nowMS >= e2ee.graceUntilMS {

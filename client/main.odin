@@ -40,11 +40,14 @@ ServerRoomCache :: struct {
 	roomCaches:        [dynamic]RoomCache,
 	roomsLoaded:       bool,
 	roomsLoading:      bool,
+	// This session's list arrived, so the rooms are not from before the connection dropped.
+	roomsCurrent:      bool,
 	// Every room on the server, joined or not, for an admin (ServerAdminRooms, protocol 15;
 	// room_members.odin). Only the Admin section and room management read it.
 	adminRooms:        [dynamic]common.AdminRoomSummary,
 	adminRoomsLoaded:  bool,
 	adminRoomsLoading: bool,
+	adminRoomsCurrent: bool, // As roomsCurrent
 	// A room changed while the list was loading (protocol 31): the answer may predate the
 	// change, so the list is fetched once more when it arrives.
 	adminRoomsStale:   bool,
@@ -178,7 +181,8 @@ State :: struct {
 	roomLogs:                       [dynamic]ServerRoomLogs,
 	roomLogPendingCreates:          [dynamic]RoomLogPendingCreate,
 	roomLogPendingActions:          [dynamic]RoomLogPendingAction,
-	roomLogSentChange:              RoomLogSentChange,
+	roomLogSentChanges:             [dynamic]RoomLogSentChange,
+	roomLogRefusedChanges:          [dynamic]RoomLogSentChange,
 	// Protocol 55: chains and voice keys that are being sealed on threads (key_sealing.odin).
 	keySeals:                       [dynamic]^KeySealJob,
 	recordRoomLogNotes:             bool,

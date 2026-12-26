@@ -42,6 +42,22 @@ RoomEditorPending :: enum u8 {
 	Permissions,
 }
 
+// What an Edit form knows of its room's access roles. Saving sends the form's whole list, which
+// replaces the room's, so it needs an answer of this session: while this client was away nobody
+// told it about a change, and its cached grants may be from before one.
+RoomEditorRoles :: enum u8 {
+	Unknown, // Nothing arrived yet
+	Outdated, // From before the connection dropped; asked for again
+	Current,
+}
+
+RoomEditorServed :: struct {
+	name:        [dynamic]u8,
+	description: [dynamic]u8,
+	roomType:    common.RoomType,
+	access:      common.RoomAccess,
+}
+
 RoomEditor :: struct {
 	mode:          RoomEditorMode,
 	serverID:      int,
@@ -60,10 +76,17 @@ RoomEditor :: struct {
 	// is a manager unless unchecked, Q10; the creator always is).
 	encrypted:     bool,
 	uncheckedManagers: [dynamic]int,
+	// Edit: the room as the server last said, which the fields above started from, and whether that
+	// was in this session. A save sends every field, so one from before the connection dropped
+	// would undo what somebody else changed meanwhile (State_roomEditorRoomsListed).
+	served:        RoomEditorServed,
+	roomCurrent:   bool,
 	// Protocol 24 (Create, Edit): a Role room's access roles, ascending. An edit of a Role room
-	// waits for the room's grants (accessRolesLoaded) before it can be saved.
+	// waits for the room's grants (accessRoles is Current) before it can be saved.
+	// accessRolesServer is what the server last said, for telling the user's changes from others'.
 	accessRoleIDs: [dynamic]int,
-	accessRolesLoaded: bool,
+	accessRolesServer: [dynamic]int,
+	accessRoles:   RoomEditorRoles,
 	// Permissions: the grants being edited, from the room's last ServerAdminRoomPermissions
 	// (grantsLoaded), one entry per role with a grant.
 	grantsEveryone: common.RoomPermissions,
@@ -99,7 +122,10 @@ RoomEditor_deinit :: proc(editor: ^RoomEditor) {
 	delete(editor.members)
 	delete(editor.notice)
 	delete(editor.uncheckedManagers)
+	delete(editor.served.name)
+	delete(editor.served.description)
 	delete(editor.accessRoleIDs)
+	delete(editor.accessRolesServer)
 	delete(editor.grantsRoles)
 	editor^ = {}
 }
@@ -514,8 +540,14 @@ State_resetRoomEditor :: proc(state: ^State, mode: RoomEditorMode, serverID, roo
 	editor.creatorJoins = true
 	editor.encrypted = false
 	clear(&editor.uncheckedManagers)
+	clear(&editor.served.name)
+	clear(&editor.served.description)
+	editor.served.roomType = editor.roomType
+	editor.served.access = editor.access
+	editor.roomCurrent = false
 	clear(&editor.accessRoleIDs)
-	editor.accessRolesLoaded = false
+	clear(&editor.accessRolesServer)
+	editor.accessRoles = .Unknown
 	editor.grantsEveryone = {}
 	clear(&editor.grantsRoles)
 	editor.grantsLoaded = false
@@ -563,14 +595,76 @@ State_openRoomEditor :: proc(state: ^State, roomID: int) {
 	State_closeDirectConversation(state)
 	State_closeServerSettings(state)
 	State_resetRoomEditor(state, .Edit, serverID, roomID)
-	// A name from before the rule (#304) must not stand in the way of another change.
-	append(&state.roomEditor.name, common.nameCleaned(room.name))
-	append(&state.roomEditor.description, room.description)
-	state.roomEditor.roomType = room.roomType
-	state.roomEditor.access = roomAccessShown(room.access)
+	RoomEditor_takeRoom(&state.roomEditor, room^)
 	state.roomEditor.history = room.historyVisibility
+	// The list that the room is from may be older than this session.
+	State_roomEditorRoomsListed(state, serverID)
 	// Protocol 24: a Role room's access roles come with its grants.
 	State_roomEditorLoadGrants(state)
+}
+
+// Brings an Edit form to room: fields that the room has as before keep what the user made of them,
+// the others take the room's. Whether that cost an unsaved change.
+@(private = "file")
+RoomEditor_takeRoom :: proc(editor: ^RoomEditor, room: common.RoomSummary) -> (lost: bool) {
+	takeText :: proc(field, served: ^[dynamic]u8, now: string) -> (lost: bool) {
+		if string(served[:]) == now {
+			return false
+		}
+		lost = string(field[:]) != string(served[:]) && string(field[:]) != now
+		clear(field)
+		append(field, now)
+		clear(served)
+		append(served, now)
+		return
+	}
+	takeValue :: proc(field, served: ^$T, now: T) -> (lost: bool) {
+		if served^ == now {
+			return false
+		}
+		lost = field^ != served^ && field^ != now
+		field^ = now
+		served^ = now
+		return
+	}
+	served := &editor.served
+	// A name from before the rule (#304) must not stand in the way of another change.
+	lost |= takeText(&editor.name, &served.name, common.nameCleaned(room.name))
+	lost |= takeText(&editor.description, &served.description, room.description)
+	lost |= takeValue(&editor.roomType, &served.roomType, room.roomType)
+	lost |= takeValue(&editor.access, &served.access, roomAccessShown(room.access))
+	return
+}
+
+// A list of rooms arrived: an Edit form that is still from before this session takes the room from
+// it, or closes when the room or the right to edit it is gone. A room that this account is not in
+// is only in the list of every room, which is asked for.
+State_roomEditorRoomsListed :: proc(state: ^State, serverID: int) {
+	editor := &state.roomEditor
+	if editor.mode != .Edit || editor.serverID != serverID || editor.roomCurrent {
+		return
+	}
+	cache := State_serverRoomCache(state, serverID)
+	if !cache.roomsCurrent {
+		return // Asked for by every new session
+	}
+	if !State_canEditRoom(state, serverID, editor.roomID) {
+		State_closeRoomEditor(state)
+		return
+	}
+	if !ServerRoomCache_roomIsJoined(cache, editor.roomID) && !cache.adminRoomsCurrent {
+		State_requestAdminRooms(state, serverID)
+		return
+	}
+	room := State_knownRoom(state, serverID, editor.roomID)
+	if room == nil {
+		State_closeRoomEditor(state)
+		return
+	}
+	if RoomEditor_takeRoom(editor, room^) {
+		RoomEditor_setError(editor, ROOM_EDITOR_CHANGED_NOTE)
+	}
+	editor.roomCurrent = true
 }
 
 // Opens the edit form with its delete armed: the next click on "Confirm delete" sends. The
@@ -755,7 +849,24 @@ State_submitRoomEditor :: proc(state: ^State) {
 		)
 		pending = .Create
 	} else {
-		if editor.access == .Role && !editor.accessRolesLoaded {
+		if !editor.roomCurrent {
+			if !State_isServerConnected(state, editor.serverID) {
+				RoomEditor_setError(editor, NOT_CONNECTED_MESSAGE)
+				return
+			}
+			cache := State_serverRoomCache(state, editor.serverID)
+			if !cache.roomsCurrent {
+				// The answer may never come (a refusal does not say what it refused).
+				cache.roomsLoading = false
+				State_requestRoomList(state, editor.serverID)
+			}
+			State_roomEditorRoomsListed(state, editor.serverID)
+			RoomEditor_setError(editor, "The room's settings have not arrived yet. Try again.")
+			return
+		}
+		if editor.access == .Role && editor.accessRoles != .Current {
+			// The answer may never come (a refusal does not say what it refused), so ask again.
+			State_roomEditorRequestRoles(state)
 			RoomEditor_setError(editor, "The room's roles have not arrived yet. Try again.")
 			return
 		}
@@ -856,6 +967,10 @@ State_roomEditorConnectionReset :: proc(state: ^State, serverID: int) {
 	}
 	waiting := editor.pending != .None || editor.grantsSaveQueued
 	editor.pending = .None
+	editor.roomCurrent = false
+	if editor.accessRoles == .Current {
+		editor.accessRoles = .Outdated
+	}
 	// The next session asks for the grants again (State_connectionEstablished).
 	editor.grantsStale = false
 	editor.grantsRetried = false

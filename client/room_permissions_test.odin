@@ -3,6 +3,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -1321,4 +1322,121 @@ testRoomPermissionsPageClosesWithTheRoomLists :: proc(t: ^testing.T) {
 	testing.expect_value(t, manager.roomEditor.mode, RoomEditorMode.Permissions)
 	adminRooms(&manager, {.SendMessages})
 	testing.expect_value(t, manager.roomEditor.mode, RoomEditorMode.Closed)
+}
+
+// The access roles that an Edit form saves are the room's, never those of a copy from before this
+// session: the server replaces the whole list, which would undo another manager's change and take
+// its members out.
+@(test)
+testRoomEditorSavesNoOutdatedAccessRoles :: proc(t: ^testing.T) {
+	SERVER, ROOM :: 2409, 4
+	OTHER_ROLE, THIRD_ROLE :: ROOM_PERMISSIONS_TEST_ROLE + 1, ROOM_PERMISSIONS_TEST_ROLE + 2
+	defer free_all(context.temp_allocator)
+	testHoldLock(t, &roomAdminSendBridgeTestMutex, testRoomAdminRestore)
+	testRoomAdminUseStub()
+	roomPermissionsTestUseBridge(t)
+	roomAdminSendBridge = roomPermissionsTestCaptureAdminRequest
+	state := roomPermissionsTestState(SERVER, {.ManageRooms})
+	defer State_deinit(&state)
+	editor := &state.roomEditor
+	answer :: proc(state: ^State, roles: ..int) {
+		roomPermissionsTestGrants(
+			state,
+			SERVER,
+			ROOM,
+			common.ROOM_PERMISSIONS_DEFAULT,
+			nil,
+			roles,
+			{.EditRoom},
+		)
+	}
+	rooms :: proc(state: ^State) {
+		testApplyNamedRooms(
+			state,
+			SERVER,
+			{id = 1, name = "general"},
+			{id = ROOM, name = "crew", access = .Role},
+		)
+	}
+	reconnect :: proc(state: ^State) {
+		lost := ClientTransportRuntimeEvent {
+			kind     = .Disconnected,
+			serverID = SERVER,
+			message  = strings.clone("connection lost"),
+		}
+		State_applyRuntimeEvent(state, &lost)
+		ClientTransportRuntimeEvent_deinit(&lost)
+		connected := ClientTransportRuntimeEvent {
+			kind        = .Connected,
+			serverID    = SERVER,
+			userID      = ROOM_PERMISSIONS_TEST_SELF,
+			nickname    = strings.clone(state.config.display_name),
+			permissions = {.ManageRooms},
+		}
+		State_applyRuntimeEvent(state, &connected)
+		ClientTransportRuntimeEvent_deinit(&connected)
+		rooms(state)
+	}
+	saved :: proc(state: ^State) -> []int {
+		roomPermissionsTestLastAdminRequest = {}
+		State_submitRoomEditor(state)
+		request := &roomPermissionsTestLastAdminRequest
+		return request.kind == .Edit ? request.accessRoleIDs[:request.accessRoleCount] : nil
+	}
+	rooms(&state)
+
+	// The form was open once, so the room's grants are kept; then the other manager changes them.
+	State_openRoomEditor(&state, ROOM)
+	answer(&state, ROOM_PERMISSIONS_TEST_ROLE)
+	State_closeRoomEditor(&state)
+	reconnect(&state)
+	State_openRoomEditor(&state, ROOM)
+	assert(
+		len(saved(&state)) == 0 && editor.pending == .None,
+		"expected no save before the room's roles arrived in this session",
+	)
+	State_toggleRoomEditorAccessRole(&state, THIRD_ROLE)
+	assert(len(editor.accessRoleIDs) == 0, "expected no choice before the roles are shown")
+	answer(&state, OTHER_ROLE)
+	assert(
+		slice.equal(saved(&state), []int{OTHER_ROLE}),
+		fmt.tprintf("expected the other manager's role saved, got %v", editor.accessRoleIDs),
+	)
+
+	// The same while the form is open. Its save died with the session.
+	reconnect(&state)
+	assert(editor.mode == .Edit && editor.pending == .None, "expected the form to stay")
+	assert(len(saved(&state)) == 0, "expected the open form to wait for the roles as well")
+	answer(&state, ROOM_PERMISSIONS_TEST_ROLE)
+	assert(
+		slice.equal(saved(&state), []int{ROOM_PERMISSIONS_TEST_ROLE}),
+		fmt.tprintf("expected the room's role, got %v", editor.accessRoleIDs),
+	)
+
+	// An unsaved choice stays when the room is as it was, and goes with a note when it is not.
+	editor.pending = .None
+	State_toggleRoomEditorAccessRole(&state, THIRD_ROLE)
+	reconnect(&state)
+	answer(&state, ROOM_PERMISSIONS_TEST_ROLE)
+	assert(
+		slice.equal(editor.accessRoleIDs[:], []int{ROOM_PERMISSIONS_TEST_ROLE, THIRD_ROLE}),
+		fmt.tprintf("expected the choice kept, got %v", editor.accessRoleIDs),
+	)
+	reconnect(&state)
+	answer(&state, OTHER_ROLE)
+	assert(
+		slice.equal(editor.accessRoleIDs[:], []int{OTHER_ROLE}) &&
+		editor.error == ROOM_EDITOR_CHANGED_NOTE,
+		fmt.tprintf("expected the room's roles and a note, got %v", editor.accessRoleIDs),
+	)
+
+	// The answer never comes, because something was refused: Save asks for it again.
+	reconnect(&state)
+	roomPermissionsTestError(&state, SERVER, "Database error")
+	before, _ := roomPermissionsTestSent()
+	assert(len(saved(&state)) == 0, "expected no save without the roles")
+	after, _ := roomPermissionsTestSent()
+	assert(after == before + 1, "expected the roles asked for again")
+	answer(&state, OTHER_ROLE)
+	assert(slice.equal(saved(&state), []int{OTHER_ROLE}), "expected the save to work again")
 }

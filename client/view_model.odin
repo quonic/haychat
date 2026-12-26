@@ -730,7 +730,7 @@ buildRoomEditorView :: proc(
 		view.showAccessRoles = true
 		view.accessRoles = buildRoomEditorRoleRows(state, allocator)
 		switch {
-		case editor.mode == .Edit && !editor.accessRolesLoaded:
+		case editor.mode == .Edit && editor.accessRoles != .Current:
 			view.accessRolesNote = "Loading the room's roles…"
 		case len(view.accessRoles) == 0:
 			view.accessRolesNote = "Create a role in Server settings → Admin → Roles first."

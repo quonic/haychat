@@ -505,6 +505,90 @@ testVoiceIsUnavailableWhenTheEngineCannotStart :: proc(t: ^testing.T) {
 	)
 }
 
+// Voice that ends because the engine cannot start ends the camera and screen too: a share from
+// before the connection dropped never starts by itself on a later join, and a restart that fails
+// leaves no video session behind.
+@(test)
+testVoiceEngineFailureForgetsTheShares :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	SERVER :: 926
+	Case :: enum {
+		Rejoin,
+		Restart,
+	}
+	working := VoiceEngineConfig {
+		source = {kind = .Silence},
+		sink   = {kind = .Null},
+	}
+	broken := VoiceEngineConfig {
+		source = {kind = .File, path = "/nonexistent/haychat-voice.f32"},
+		sink   = {kind = .Null},
+	}
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
+	testVoiceControlUseStub()
+	for failure in Case {
+		state := testVoiceState(SERVER)
+		defer State_deinit(&state)
+		// Never a real camera or screen, whatever this test finds.
+		for kind in common.VideoStreamKind {
+			specSet := State_videoSetSourceSpec(&state, kind, "pattern:320x180@10")
+			assert(specSet, "expected the spec")
+		}
+		_ = State_joinVoice(&state, SERVER, 2)
+		testApplyVoiceParticipants(&state, SERVER, 2, TEST_VOICE_SELF_USER_ID)
+		assert(
+			state.voice.status == .Joined && state.video.session != nil,
+			"expected a joined session with video",
+		)
+		// What State_videoStart leaves behind, without a stream that needs the video library.
+		for &local in state.video.local {
+			local.wanted = true
+		}
+		switch failure {
+		case .Rejoin:
+			testApplyDisconnected(&state, SERVER)
+			assert(
+				state.video.local[.Camera].wanted && state.video.local[.Screen].wanted,
+				"expected a lost connection to keep the shares for the re-join",
+			)
+			State_setVoiceEngineTemplate(&state, broken)
+			testApplyConnected(&state, SERVER, TEST_VOICE_SELF_USER_ID)
+			testApplyVoiceParticipants(&state, SERVER, 2, TEST_VOICE_SELF_USER_ID)
+		case .Restart:
+			State_setVoiceEngineTemplate(&state, broken)
+			State_voiceRestartEngine(&state)
+		}
+		assert(
+			state.voice.status == .Unavailable && testVoiceLastRequest().kind == .Leave,
+			fmt.tprintf("%v: expected Unavailable, got %v", failure, state.voice.status),
+		)
+		assert(
+			state.video.session == nil,
+			fmt.tprintf("%v: expected the video session gone", failure),
+		)
+		for local, kind in state.video.local {
+			assert(
+				!local.wanted && local.status == .Off,
+				fmt.tprintf("%v: expected no %v wanted, got %v", failure, kind, local.status),
+			)
+		}
+
+		// The user joins again, without Dismiss.
+		State_setVoiceEngineTemplate(&state, working)
+		assert(State_joinVoice(&state, SERVER, 5), "expected a join from Unavailable")
+		testApplyVoiceParticipants(&state, SERVER, 5, TEST_VOICE_SELF_USER_ID)
+		assert(state.voice.status == .Joined, "expected the join to work")
+		for local, kind in state.video.local {
+			assert(
+				local.status == .Off && local.sender == nil,
+				fmt.tprintf("%v: expected no %v started, got %v", failure, kind, local.status),
+			)
+		}
+	}
+}
+
 // Joins need a connected server and a real room, and a join the transport refuses stays Idle
 // with the transport's reason.
 @(test)

@@ -368,13 +368,10 @@ State_joinVoice :: proc(state: ^State, serverID, roomID: int) -> bool {
 	return true
 }
 
-// Leaves voice: tells the server when the session is in voice, stops the engine, and forgets
-// the re-join. Also clears an Unavailable error.
-State_leaveVoice :: proc(state: ^State) {
-	if State_voiceIsActive(state) {
-		// A failed leave needs no retry: the server drops voice with the session anyway.
-		_, _ = State_voiceSendControl(state, state.voice.serverID, {kind = .Leave})
-	}
+// Voice ended for good, by the user or the server: the engine and the video session stop, and
+// nothing is left that a later session or join would bring back. The caller says why (lastError).
+@(private = "file")
+State_voiceEnd :: proc(state: ^State) {
 	State_voiceStopEngine(state)
 	State_videoForgetWants(state)
 	state.voice.status = .Idle
@@ -382,6 +379,32 @@ State_leaveVoice :: proc(state: ^State) {
 	state.voice.roomID = 0
 	state.voice.wantVoiceRoomID = 0
 	state.voice.encrypted = false
+}
+
+// The engine of the joined room could not start, on a join, a re-join or a restart: voice becomes
+// Unavailable with reason (copied), and the server is told to drop the session from voice. It ended
+// for good here too, so the video session goes and no camera or screen comes back on a later join.
+// serverID and roomID stay for the voice bar.
+@(private = "file")
+State_voiceEngineFailed :: proc(state: ^State, reason: string) {
+	ClientVoiceState_setError(&state.voice, reason)
+	State_videoVoiceStopped(state)
+	State_videoForgetWants(state)
+	State_voiceE2EEEnd(state)
+	// A failed leave needs no retry: the server drops voice with the session anyway.
+	_, _ = State_voiceSendControl(state, state.voice.serverID, {kind = .Leave})
+	state.voice.status = .Unavailable
+	state.voice.wantVoiceRoomID = 0
+}
+
+// Leaves voice: tells the server when the session is in voice, stops the engine, and forgets
+// the re-join. Also clears an Unavailable error.
+State_leaveVoice :: proc(state: ^State) {
+	if State_voiceIsActive(state) {
+		// A failed leave needs no retry: the server drops voice with the session anyway.
+		_, _ = State_voiceSendControl(state, state.voice.serverID, {kind = .Leave})
+	}
+	State_voiceEnd(state)
 	ClientVoiceState_setError(&state.voice, "")
 }
 
@@ -482,9 +505,7 @@ State_voiceStartEngine :: proc(
 	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
 	connectionIndex := State_serverConnectionIndex(state^, serverID)
 	if transportIndex < 0 || connectionIndex < 0 {
-		state.voice.status = .Unavailable
-		state.voice.wantVoiceRoomID = 0
-		ClientVoiceState_setError(&state.voice, "No server transport for voice")
+		State_voiceEngineFailed(state, "No server transport for voice")
 		return
 	}
 	transport := &state.serverTransports[transportIndex]
@@ -512,10 +533,7 @@ State_voiceStartEngine :: proc(
 		)
 		if !encryptionOK {
 			free(link)
-			ClientVoiceState_setError(&state.voice, reason)
-			_, _ = State_voiceSendControl(state, serverID, {kind = .Leave})
-			state.voice.status = .Unavailable
-			state.voice.wantVoiceRoomID = 0
+			State_voiceEngineFailed(state, reason)
 			return
 		}
 		config.encryption = encryption
@@ -542,13 +560,9 @@ State_voiceStartEngine :: proc(
 	// frame plays.
 	State_voiceApplyUserVoice(state, engine, serverID)
 	if !opened || !VoiceEngine_start(engine) {
-		ClientVoiceState_setError(&state.voice, VoiceEngine_lastError(engine))
+		State_voiceEngineFailed(state, VoiceEngine_lastError(engine))
 		VoiceEngine_destroy(engine)
 		free(link)
-		State_voiceE2EEEnd(state)
-		_, _ = State_voiceSendControl(state, serverID, {kind = .Leave})
-		state.voice.status = .Unavailable
-		state.voice.wantVoiceRoomID = 0
 		return
 	}
 
@@ -725,13 +739,7 @@ State_voiceJoinRejected :: proc(state: ^State, serverID, roomID: int, reason: ^s
 	   state.voice.roomID != roomID {
 		return
 	}
-	State_voiceStopEngine(state)
-	State_videoForgetWants(state)
-	state.voice.status = .Idle
-	state.voice.serverID = 0
-	state.voice.roomID = 0
-	state.voice.wantVoiceRoomID = 0
-	state.voice.encrypted = false
+	State_voiceEnd(state)
 	ClientVoiceState_takeError(&state.voice, reason)
 }
 
@@ -745,13 +753,7 @@ State_voiceLeft :: proc(state: ^State, serverID, roomID: int, reason: ^string) {
 	   state.voice.roomID != roomID {
 		return
 	}
-	State_voiceStopEngine(state)
-	State_videoForgetWants(state)
-	state.voice.status = .Idle
-	state.voice.serverID = 0
-	state.voice.roomID = 0
-	state.voice.wantVoiceRoomID = 0
-	state.voice.encrypted = false
+	State_voiceEnd(state)
 	ClientVoiceState_takeError(&state.voice, reason)
 }
 
@@ -785,13 +787,7 @@ State_voiceEndedByAdmin :: proc(state: ^State, serverID: int) {
 	if state.voice.serverID != serverID {
 		return
 	}
-	State_voiceStopEngine(state)
-	State_videoForgetWants(state)
-	state.voice.status = .Idle
-	state.voice.serverID = 0
-	state.voice.roomID = 0
-	state.voice.wantVoiceRoomID = 0
-	state.voice.encrypted = false
+	State_voiceEnd(state)
 }
 
 // A session on serverID was established: re-join the wanted room. The join is marked as
