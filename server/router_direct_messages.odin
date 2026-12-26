@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:strings"
 
 // Direct messages, the user directory, and presence.
@@ -138,9 +137,9 @@ MainRouterState_handleClientDirectMessage :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientDirectMessagePayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientDirectMessagePayload_deinit(&req)
-	if err != nil {
+	if !decoded {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientDirectMessage payload")
 		return
 	}
@@ -252,9 +251,9 @@ MainRouterState_handleClientSealedDirectMessage :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientSealedDirectMessagePayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientSealedDirectMessagePayload_deinit(&req)
-	if err != nil {
+	if !decoded {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -360,7 +359,7 @@ MainRouterState_handleClientFetchDirectHistory :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientFetchDirectHistoryPayload
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.peerUserId <= 0 ||
 	   req.beforeMessageID < 0 ||
 	   req.limit < 1 ||
@@ -410,7 +409,7 @@ MainRouterState_handleClientListDirectConversations :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientListDirectConversationsPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -447,7 +446,7 @@ MainRouterState_handleClientListUsers :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientListUsersPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientUserList payload")
 		return
 	}

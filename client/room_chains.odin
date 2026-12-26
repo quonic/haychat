@@ -1642,7 +1642,11 @@ State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 State_roomChainsFetchKeysNow :: proc(state: ^State, serverID, roomID: int) -> string {
 	room := State_roomChainRoom(state, serverID, roomID)
 	room.keysFetched = false
-	errorMessage := State_sendRoomChainRequest(state, serverID, {kind = .FetchKeys, roomID = roomID})
+	request := RoomChainRequest {
+		kind   = .FetchKeys,
+		roomID = roomID,
+	}
+	errorMessage := State_sendRoomChainRequest(state, serverID, request)
 	room = State_roomChainRoom(state, serverID, roomID)
 	room.keysFetching = len(errorMessage) == 0
 	return errorMessage
@@ -2976,7 +2980,11 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 // A new chain for this session in epoch; its start key is kept like a received chain so this
 // profile reads its own messages later.
 @(private = "file")
-State_roomChainsStartChain :: proc(state: ^State, serverID, roomID, epoch: int, now: i64) -> string {
+State_roomChainsStartChain :: proc(
+	state: ^State,
+	serverID, roomID, epoch: int,
+	now: i64,
+) -> string {
 	chain, ok := common.SenderChain_create(now)
 	if !ok {
 		return "Could not prepare encryption"

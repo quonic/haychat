@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
 
@@ -36,9 +35,9 @@ MainRouterState_handleClientEditRoomMessage :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientEditRoomMessagePayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientEditRoomMessagePayload_deinit(&req)
-	if err != nil {
+	if !decoded {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.MESSAGE_EDIT_INVALID_MESSAGE)
 		return
 	}
@@ -136,7 +135,7 @@ MainRouterState_handleClientDeleteRoomMessage :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientDeleteRoomMessagePayload
-	if cbor.unmarshal(payload, &req, temp_allocator = context.allocator) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.MESSAGE_DELETE_INVALID_MESSAGE)
 		return
 	}
@@ -205,9 +204,9 @@ MainRouterState_handleClientEditDirectMessage :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientEditDirectMessagePayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientEditDirectMessagePayload_deinit(&req)
-	if err != nil {
+	if !decoded {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.MESSAGE_EDIT_INVALID_MESSAGE)
 		return
 	}
@@ -303,7 +302,7 @@ MainRouterState_handleClientDeleteDirectMessage :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientDeleteDirectMessagePayload
-	if cbor.unmarshal(payload, &req, temp_allocator = context.allocator) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.MESSAGE_DELETE_INVALID_MESSAGE)
 		return
 	}
@@ -368,7 +367,7 @@ MainRouterState_handleClientFetchMessageEdits :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientFetchMessageEditsPayload
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   (req.kind != .Room && req.kind != .Direct) ||
 	   req.conversationId <= 0 ||
 	   req.messageId <= 0 {

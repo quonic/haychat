@@ -1783,7 +1783,11 @@ openPacketForSession :: proc(state: ^TransportState, outerPacket: Packet) -> (Pa
 	}
 
 	envelope: EncryptedPacket
-	envelopeErr := cbor.unmarshal(outerPacket.payload, &envelope)
+	envelopeErr := cbor.unmarshal(
+		outerPacket.payload,
+		&envelope,
+		temp_allocator = context.allocator,
+	)
 	defer delete(envelope.ciphertext)
 	if envelopeErr != nil {
 		return {}, false

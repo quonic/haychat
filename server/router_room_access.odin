@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 
 // Room access modes (protocol 15): ClientAddRoomMember, ClientRemoveRoomMember,
 // ClientLeaveRoom, ClientFetchRoomMembers and ClientAdminListRooms. Each request is checked for
@@ -77,7 +76,7 @@ MainRouterState_handleClientRoomMembershipMutation :: proc(
 	action: common.RoomMemberAction,
 ) {
 	req: common.ClientRoomMembershipPayload
-	if cbor.unmarshal(payload, &req) != nil || req.roomId <= 0 || req.userId <= 0 {
+	if !routerDecode(payload, &req) || req.roomId <= 0 || req.userId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ROOM_MEMBERSHIP_INVALID_MESSAGE)
 		return
 	}
@@ -91,7 +90,7 @@ MainRouterState_handleClientLeaveRoom :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientLeaveRoomPayload
-	if cbor.unmarshal(payload, &req) != nil || req.roomId <= 0 {
+	if !routerDecode(payload, &req) || req.roomId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ROOM_MEMBERSHIP_INVALID_MESSAGE)
 		return
 	}
@@ -105,7 +104,7 @@ MainRouterState_handleClientFetchRoomMembers :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientFetchRoomMembersPayload
-	if cbor.unmarshal(payload, &req) != nil || req.roomId <= 0 {
+	if !routerDecode(payload, &req) || req.roomId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ROOM_MEMBERSHIP_INVALID_MESSAGE)
 		return
 	}
@@ -119,7 +118,7 @@ MainRouterState_handleClientAdminListRooms :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminListRoomsPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid admin room list request")
 		return
 	}

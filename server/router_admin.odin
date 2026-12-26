@@ -2,7 +2,6 @@ package server
 
 import "../common"
 import "base:runtime"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
 import "core:time"
@@ -119,7 +118,7 @@ MainRouterState_handleClientAdminSetRole :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientAdminSetRolePayload
-	if cbor.unmarshal(payload, &req) != nil || req.userId <= 0 {
+	if !routerDecode(payload, &req) || req.userId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -134,7 +133,7 @@ MainRouterState_handleClientAdminRenameUser :: proc(
 ) {
 	req: common.ClientAdminRenameUserPayload
 	defer common.ClientAdminRenameUserPayload_deinit(&req)
-	if cbor.unmarshal(payload, &req) != nil || req.userId <= 0 {
+	if !routerDecode(payload, &req) || req.userId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -168,7 +167,7 @@ MainRouterState_handleClientAdminKickUser :: proc(
 ) {
 	req: common.ClientAdminKickUserPayload
 	defer common.ClientAdminKickUserPayload_deinit(&req)
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.userId <= 0 ||
 	   !common.adminReasonIsValid(req.reason) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)
@@ -197,7 +196,7 @@ MainRouterState_handleClientAdminBanUser :: proc(
 ) {
 	req: common.ClientAdminBanUserPayload
 	defer common.ClientAdminBanUserPayload_deinit(&req)
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   req.userId <= 0 ||
 	   !common.adminReasonIsValid(req.reason) {
 		MainRouterState_sendProtocolError(pm, state, peerID, ADMIN_INVALID_REQUEST_MESSAGE)

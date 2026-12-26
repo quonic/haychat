@@ -610,7 +610,13 @@ State_composerReturnFiles :: proc(
 // Whether the draft's files keep Send disabled, and the sentence that says why (temp or
 // static). encryptNow is whether the conversation's messages are sealed now: a file uploaded
 // the other way cannot go with them.
-composerSendGate :: proc(files: []^ComposerFile, encryptNow: bool) -> (blocked: bool, reason: string) {
+composerSendGate :: proc(
+	files: []^ComposerFile,
+	encryptNow: bool,
+) -> (
+	blocked: bool,
+	reason: string,
+) {
 	uploading, failed, photos, mismatched := 0, 0, 0, 0
 	retry := false
 	for file in files {

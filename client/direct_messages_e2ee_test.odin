@@ -2373,9 +2373,9 @@ testPictureMarksEndWithTheKey :: proc(t: ^testing.T) {
 	testing.expect_value(t, dmTestPictureMark(&alice, server^), false)
 }
 
-// #142 with #85: the message cache opens an old message of hers with the keys kept in its record, so
-// it reads as before after Bob's key changed. It was written to the key Bob had then, and must not
-// say yes to the pictures of whoever has the new one.
+// #142 with #85: the message cache opens an old message of hers with the keys kept in its record,
+// so it reads as before after Bob's key changed. It was written to the key Bob had then, and must
+// not say yes to the pictures of whoever has the new one.
 @(test)
 testCachedMessagesDoNotMarkTheirPerson :: proc(t: ^testing.T) {
 	dmTestBegin(t)

@@ -1953,7 +1953,11 @@ viewRoomLogRepair :: proc(
 }
 
 // Runs what Member logs asked for. Returns why it could not, or "".
-runRoomLogRepairAction :: proc(state: ^State, serverID: int, action: RoomLogRepairAction) -> string {
+runRoomLogRepairAction :: proc(
+	state: ^State,
+	serverID: int,
+	action: RoomLogRepairAction,
+) -> string {
 	form := &state.serverSettings
 	switch action.kind {
 	case .None:

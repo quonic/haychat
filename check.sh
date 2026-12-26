@@ -55,6 +55,12 @@ elif [[ "$HAYCHAT_REQUIRE_SCREENCAST_TESTS" == "1" ]]; then
 	exit 1
 fi
 
+# The rules that neither the compiler nor a test sees, first because it takes a second.
+echo "==> dev/lint.sh"
+dev/lint.sh
+echo "==> odin test dev/tools/repo-lint"
+odin test dev/tools/repo-lint "${test_flags[@]}" -vet -strict-style
+
 # Release archives and the server image must carry every licence their contents need. This
 # needs only the Odin root, so a pin bump that drops or moves a licence file fails here.
 echo "==> deploy/release-artifacts.sh --check-licences"

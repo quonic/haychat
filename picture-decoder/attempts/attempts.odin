@@ -6,8 +6,8 @@ package picture_attempts
 // the lock-down refuses each of them, and the trial that found the lock-down
 // (dev/tools/picture-lockdown-trial). The ordinary decoder has none of this in it.
 
-// Everything here is aimed at things made for it (targeting/), at the decoder itself, or at files and
-// keys of Windows that every program may read.
+// Everything here is aimed at things made for it (targeting/), at the decoder itself, or at files
+// and keys of Windows that every program may read.
 Attempt :: enum u8 {
 	ReadFile,
 	WriteFile,

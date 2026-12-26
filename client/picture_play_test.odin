@@ -1106,7 +1106,10 @@ testFlashesAreCountedOnAThread :: proc(t: ^testing.T) {
 				}
 			}
 			_ = playTestDraw(&test)
-			assert(counting.asked && counting.worker.thread != nil)
+			assert(
+				counting.asked && counting.worker.thread != nil,
+				"expected the count asked for and its thread running",
+			)
 			if step == 11 {
 				break // the state goes while it counts
 			}
@@ -1208,7 +1211,10 @@ testAFlashingGIFIsRemembered :: proc(t: ^testing.T) {
 				picturesTestEntry(&test.state, messageID).files[0].removed = removed
 			}
 			picturesTestPoll(&test.state)
-			assert(!removed || len(test.state.pictures.loads) == 0)
+			assert(
+				!removed || len(test.state.pictures.loads) == 0,
+				"expected the loads gone with their files",
+			)
 		}
 		showTestLoad(&test.show, {1, 2, 3})
 		for _ in 0 ..< 4 {

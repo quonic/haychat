@@ -1,6 +1,9 @@
 package server
 
 import "../common"
+import "core:crypto/hash"
+import "core:crypto/sha2"
+import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -113,6 +116,80 @@ testDatabaseBaselineMigrationIsTheRC1Schema :: proc(t: ^testing.T) {
 			"ALTER TABLE rooms ALTER COLUMN created_by_user_id DROP NOT NULL",
 		),
 		"expected the baseline to keep the protocol 7 rooms upgrade",
+	)
+}
+
+// The SHA-256 of each migration's SQL. Databases in the field have run it, so it stays what it was
+// when it merged: also when it is made of a constant that the server's own statements use and that
+// changes for them.
+DATABASE_MIGRATION_SQL_SHA256 := [?]string {
+	"504c97b5a23cee47c8d5b8b83855a10cc5671d71b99337267c970d3ef98c3ef1",
+	"f1fb49b7bc67e81d5c22b3296e93df4fbc06579c024fa514b475ec89db0c9839",
+	"28e8a4aaec60166470e8554abc95239f38197d42266fabe8ee8b3bf117eafb96",
+	"c63e86a49c16031f81235e72ea7fdbdf9a8ba0f7524a08e3525b8a2692686578",
+	"9fea655e1d8a84b020febb1aeb325ecbdfee60b4a15b3e5754d70865908187f8",
+	"f05b22ce6b357be2831d2f703ead0e7e3284ae9e6ed2fb3b29a1113d110d1b04",
+	"a9cd1c25563e775dee42ac65e5610e861fe9067e16d503f1b8e2cb22e2922d1f",
+	"926747ad21630ee3fe277750628e352b1ac3d4c9fc9119ee5c7d2f5ec06a0436",
+	"27cad24af86d76f081a88fa543164729d063c5156a1b96a627839306417505c9",
+	"6969490362640420e38f75f3df8b627178860390157a5bc703718fe76fdfc6ee",
+	"151e03d32be1d17b65a9fbe9e129a826c8a07935bed987ba431977434aab38d8",
+	"05d875ec8ec01fa839e1f9e7a019535a69fdc5a8fc354cee75c81290af72f1db",
+	"20764a362396f932bca81b8b96dce30e8ae15a02e70b6b76bb3bf7e1c19208b4",
+	"a48e8c94da91e12575baf1239cc961dcb8646f06f49d6f8390c8ec39e6ede5b9",
+	"de43509b2132c0e68062ca0785580ab58404bc470a177842e8c27276970244f2",
+	"331b77addcb15ad2f9732f5dcad96a128db8879d0391fc3a75056d29b3d49c55",
+	"2c2c02616177dbd006be52a94ee10f87da2ed23505b9704a9c925e48eacc2b09",
+	"89ec3a12b126c06b3eaa442668c19ea67901c160b5c725bbee736f5f9848d14d",
+	"952e13092d096f42842d7cd3531a2e19a3626c92ad506911c70439d55fb56c76",
+	"6788f119c5945df6532db65ded8a919d3be1e161f08a88c9fd01a1c08f1a4921",
+	"f6acc28edba968a9d5f376e0ea61638c42a850cffe3d7f5f17401b45a2b3fc3d",
+	"9f211ff7e8c28c385dde9098bbe2bf256f03b8e4b1defc1be9a86d6c1e918294",
+	"5782be2b24269d0ed5df7c3897394214da6cd43e8d6a3002ce2da38d88f9b5f7",
+	"9ab46eeab0685318045056959d02e0f023030eb9206f51ef292ca67ef770ba0a",
+	"89cae65af8e296daec85418ee9cc9a43faef9e54e1b9c0fd6d032b0f07d80fd2",
+	"91b9b00e4022ebf2b5466fa2a6ea75fee4ada8ff90e5db5d1ee11bd6f5b9bd8f",
+	"0c9f96c8ae698fb9c6972925413296c8b421a2477156b559a4c9d4a7d2ad46a2",
+	"d2bceb3d84f8dd69fc8bbb6e9f2be4f319697ad8b9d6442086312b9a25861c2e",
+	"48486e871dbfbef0f530817ead7684fa3b9a78600044616e11e45555cac9a752",
+	"5df98fc0a346bb2ed9bf05a4e10083c104cd07ded576aca2f51d457a50581430",
+	"8207973579a632341156abe2fe86c4ac8fe7796479f56f75505f1eca7dab5788",
+	"48dc6323c456506c9bbb708192a2f6c09751036799fe1dc2114d6f7ac34a4b68",
+	"260216264baa69224071154d3596405e4c8b2610cdae5469d3ebd9f1ae20cf43",
+	"2269352364a15cff28244cce7538832a5fbbf8aa3bf4ef259584b736aacaec95",
+	"5ea77a1d077651213cab413753dacffd0132c0af65cd0810419f13b02444ce6f",
+}
+
+@(test)
+testMergedMigrationsAreNeverEdited :: proc(t: ^testing.T) {
+	for migration, index in DATABASE_MIGRATIONS {
+		digest: [sha2.DIGEST_SIZE_256]u8
+		hash.hash_string_to_buffer(.SHA256, migration.sql, digest[:])
+		now := string(hex.encode(digest[:], context.temp_allocator))
+		if index >= len(DATABASE_MIGRATION_SQL_SHA256) {
+			testing.expectf(
+				t,
+				false,
+				"migration %d is new: put %q at the end of DATABASE_MIGRATION_SQL_SHA256",
+				migration.version,
+				now,
+			)
+			continue
+		}
+		testing.expectf(
+			t,
+			DATABASE_MIGRATION_SQL_SHA256[index] == now,
+			"migration %d (%s) changed. Databases have run it already: give it its old SQL back " +
+			"and append a new migration. Only one that is on no main branch yet takes %q",
+			migration.version,
+			migration.name,
+			now,
+		)
+	}
+	testing.expect(
+		t,
+		len(DATABASE_MIGRATION_SQL_SHA256) <= len(DATABASE_MIGRATIONS),
+		"a migration that merged is gone",
 	)
 }
 

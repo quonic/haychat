@@ -58,14 +58,51 @@ ServerRoomCache :: struct {
 	roomGrantsWaits:   [dynamic]RoomGrantsWait,
 }
 
+// What belongs to this process and not to the account. Restoring a key backup over the profile
+// makes State anew and keeps this part whole (State_replaceProfile), so a thread, a resource of
+// the window or a switch of the harness goes here, and everything of the account into State.
+StateProcess :: struct {
+	// Wakes the UI loop when the worker queues events; kept so the worker can be restarted
+	// after a settings change.
+	networkWake:            NetworkWorkerEventQueuedProc,
+	networkWakeData:        rawptr,
+	// Only the real app writes config.json; states built by tests never touch the disk.
+	persistConfig:          bool,
+	// Whether the window has input focus. Only the GUI sets it; a conversation counts as
+	// viewed (marked read, no new badge) only while it is set (read_state.odin).
+	windowFocused:          bool,
+	// The native file dialogs (file_dialog.odin; made on first use).
+	fileDialogs:            ^FileDialogQueue,
+	// Whether this process watches the hand-off file for links other processes pass on (the GUI
+	// only).
+	linkHandoffWatch:       bool,
+	linkHandoffPolledAt:    time.Tick,
+	// Whether State.directNotes, messageEditNotes, roomLogNotes and roomChainNotes are kept for
+	// the headless harness.
+	recordDirectNotes:      bool,
+	recordMessageEditNotes: bool,
+	recordRoomLogNotes:     bool,
+	roomLogChanged:         RoomLogChangedProc,
+	recordRoomChainNotes:   bool,
+	// #285: the clock key requests pause by (e2ee_retry.odin); tests set it, 0 is the real one.
+	e2eeNowOverrideMS:      i64,
+	// #78: the clock key checks back off by (tests set it; 0 is the wall clock), and the
+	// harness's test-only `room-keys ROOM_ID forge-forwards on` (forwards and answers then seal
+	// a random chain key, so the live proof has a forged forward to reject).
+	roomChainNowOverrideMS: i64,
+	roomChainForgeForwards: bool,
+}
+
 State :: struct {
+	using process:                  StateProcess,
 	config:                         Config,
 	serverTransports:               [dynamic]ClientServerTransport,
 	// The server whose channels, conversations, and members the sidebar shows.
 	selected_server_id:             int,
 	selected_transport_index:       int,
 	chat_status_message:            string,
-	selected_channel_id:            int, // ID of the currently selected channel within the selected server, used for determining which channel's messages to display in the UI
+	// The room of the selected server whose messages are shown.
+	selected_channel_id:            int,
 	// The peer of the open direct conversation on the selected server, or 0 while a room is
 	// shown. Kept apart from selected_channel_id so closing the conversation restores the room.
 	selected_dm_peer_id:            int,
@@ -88,7 +125,6 @@ State :: struct {
 	composerFiles:                  [dynamic]ComposerFile,
 	attachmentSaves:                [dynamic]AttachmentSave,
 	attachmentRemoveDialog:         AttachmentRemoveDialog,
-	fileDialogs:                    ^FileDialogQueue,
 	// #76 M3 (message_edit_ui.odin): the inline edit of one message, the Delete message…
 	// confirmation and the edit history popover.
 	messageEditComposer:            MessageEditComposer,
@@ -100,15 +136,9 @@ State :: struct {
 	editHistorySerial:              int,
 	// Esc closed the history and may still be held: its repeats must not reach the inline edit.
 	editHistoryEscHeld:             bool,
-	// Wakes the UI loop when the worker queues events; kept so the worker can be restarted
-	// after a settings change.
-	networkWake:                    NetworkWorkerEventQueuedProc,
-	networkWakeData:                rawptr,
 	// The UI thread's view of each server's connection, updated from runtime events, so the
 	// view never reads transport fields the worker writes.
 	serverConnections:              [dynamic]ServerConnection,
-	// Only the real app writes config.json; states built by tests never touch the disk.
-	persistConfig:                  bool,
 	// The settings screen replaces the chat view while open. It opens by itself on first run.
 	settingsOpen:                   bool,
 	settings:                       SettingsForm,
@@ -120,9 +150,6 @@ State :: struct {
 	// One server's settings screen (server_settings.odin); shown in the main pane while open
 	// on the selected server.
 	serverSettings:                 ServerSettingsForm,
-	// Whether the window has input focus. Only the GUI sets it; a conversation counts as
-	// viewed (marked read, no new badge) only while it is set (read_state.odin).
-	windowFocused:                  bool,
 	// Voice rooms (voice_state.odin): the session status, the participant lists, and the
 	// running engine.
 	voice:                          ClientVoiceState,
@@ -140,8 +167,6 @@ State :: struct {
 	// Account encryption keys per server (e2ee_state.odin): the key store and what this
 	// session learned about each peer's key.
 	e2ee:                           [dynamic]ServerE2EEState,
-	// #285: the clock key requests pause by (e2ee_retry.odin); tests set it, 0 is the real one.
-	e2eeNowOverrideMS:              i64,
 	// Where key stores are written (keystore.odin); empty keeps them in memory, which is what
 	// states built by tests do. init and the headless harness set it.
 	keyStoreDir:                    string,
@@ -156,8 +181,7 @@ State :: struct {
 	verifyDialog:                   VerifyDialogState,
 	// Settings → Keys (#84, key_backup_state.odin): the export and import forms, their
 	// passphrases, the running key derivation and an opened backup that waits for its
-	// confirmation. An import builds State again: a new field that belongs to the process
-	// rather than to the account is carried over in State_replaceProfile.
+	// confirmation. An import builds State again, except StateProcess.
 	keyBackup:                      KeyBackupForm,
 	// Settings → Storage (view_storage.odin).
 	storage:                        StorageForm,
@@ -166,10 +190,8 @@ State :: struct {
 	settingsFile:                   SettingsFileForm,
 	// Encrypted direct messages (direct_messages_e2ee.odin): changes the headless harness
 	// prints after the event that caused them, recorded only while recordDirectNotes is set.
-	recordDirectNotes:              bool,
 	directNotes:                    [dynamic]DirectNote,
 	// Edits that waited and settled (message_edits.odin), for the harness as well.
-	recordMessageEditNotes:         bool,
 	messageEditNotes:               [dynamic]MessageEditNote,
 	// GUI automation only (hold-keys, ui_script.odin): while holdUserKeys is set the server's
 	// answers to key fetches wait here, in order, so a script can see what waits for a key.
@@ -185,20 +207,12 @@ State :: struct {
 	roomLogRefusedChanges:          [dynamic]RoomLogSentChange,
 	// Protocol 55: chains and voice keys that are being sealed on threads (key_sealing.odin).
 	keySeals:                       [dynamic]^KeySealJob,
-	recordRoomLogNotes:             bool,
 	roomLogNotes:                   [dynamic]RoomLogNote,
-	roomLogChanged:                 RoomLogChangedProc,
 	// Sender chains in encrypted rooms per server (room_chains.odin): the chain this session
 	// sends with, queued messages, key fetches and requests; and what the harness prints after
 	// the event that caused it (recordRoomChainNotes).
 	roomChains:                     [dynamic]ServerRoomChains,
-	recordRoomChainNotes:           bool,
 	roomChainNotes:                 [dynamic]RoomChainNote,
-	// #78: the clock key checks back off by (tests set it; 0 is the wall clock), and the
-	// harness's test-only `room-keys ROOM_ID forge-forwards on` (forwards and answers then seal
-	// a random chain key, so the live proof has a forged forward to reject).
-	roomChainNowOverrideMS:         i64,
-	roomChainForgeForwards:         bool,
 	// Signed room messages and direct messages in flight (sent_messages.odin, protocol 42):
 	// what a refusal gives back to the draft.
 	sentMessages:                   [dynamic]SentMessage,
@@ -214,13 +228,10 @@ State :: struct {
 	signUpForm:                     SignUpForm,
 	inviteForm:                     InviteForm,
 	decisionForm:                   DecisionForm,
-	// A haychat:// link waiting for the user's answer (invite_link.odin), and whether this
-	// process watches the hand-off file for links other processes pass on (the GUI only).
+	// A haychat:// link waiting for the user's answer (invite_link.odin).
 	pendingLink:                    PendingLink,
 	// How many links were opened. A link that replaces another is another question (ui/guard.odin).
 	linksOpened:                    int,
-	linkHandoffWatch:               bool,
-	linkHandoffPolledAt:            time.Tick,
 	// The file the keyboard is on (view_pictures.odin).
 	filePick: FilePick,
 	// Pictures in memory (pictures.odin, #142): what is in view, downloads and bytes.

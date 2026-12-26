@@ -159,7 +159,10 @@ transcriptUnits :: proc(
 			append(
 				&units,
 				ui.TranscriptUnit {
-					key = transcriptUnitKey(line.messageID, TRANSCRIPT_SLOT_FIRST_CARD + card.index),
+					key = transcriptUnitKey(
+						line.messageID,
+						TRANSCRIPT_SLOT_FIRST_CARD + card.index,
+					),
 					gapBefore = MESSAGE_LINE_GAP * 2,
 					card = drawn,
 				},

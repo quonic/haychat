@@ -1,6 +1,7 @@
 #+build linux
 package systemfont
 
+import _ "../testhost"
 import "core:fmt"
 import "core:os"
 import "core:strings"

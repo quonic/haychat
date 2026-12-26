@@ -1,5 +1,6 @@
 package ui
 
+import _ "../testhost"
 import "core:fmt"
 import "core:strings"
 import "core:testing"

@@ -994,7 +994,10 @@ testFilePickSteps :: proc(t: ^testing.T) {
 		hasFrom, older: bool,
 	) -> [2]int {
 		next, found := filePickStep(lines, from, hasFrom, older)
-		assert(next.serverID == SERVER_ID && next.conversationID == ROOM)
+		assert(
+			next.serverID == SERVER_ID && next.conversationID == ROOM,
+			"expected the step to stay in its conversation",
+		)
 		return found ? {next.messageID, next.index} : {-1, -1}
 	}
 	at :: proc(none: AttachmentFileRef, messageID, index: int) -> AttachmentFileRef {

@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:slice"
 import "core:time"
 
@@ -491,7 +490,7 @@ MainRouterState_handleClientJoinVoice :: proc(
 ) {
 	req: common.ClientJoinVoicePayload
 	defer common.ClientJoinVoicePayload_deinit(&req)
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientJoinVoice payload")
 		return
 	}
@@ -727,7 +726,7 @@ MainRouterState_handleClientLeaveVoice :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientLeaveVoicePayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientLeaveVoice payload")
 		return
 	}
@@ -742,7 +741,7 @@ MainRouterState_handleClientVoiceState :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientVoiceStatePayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientVoiceState payload")
 		return
 	}
@@ -1321,9 +1320,9 @@ MainRouterState_handleClientVoiceKey :: proc(
 ) {
 	req: common.ClientVoiceKeyPayload
 	// Fixed-size byte fields decode through CBOR's temporary allocator, so it is the heap here.
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientVoiceKeyPayload_deinit(&req)
-	if err != nil {
+	if !decoded {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.VOICE_KEY_INVALID_MESSAGE)
 		return
 	}
@@ -1404,7 +1403,7 @@ MainRouterState_handleClientRequestVoiceKey :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientRequestVoiceKeyPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid voice key request")
 		return
 	}

@@ -1044,23 +1044,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	State_voiceShutdown(state)
 	State_videoPreviewStop(state)
 
-	kept := State {
-		networkWake            = state.networkWake,
-		networkWakeData        = state.networkWakeData,
-		persistConfig          = state.persistConfig,
-		windowFocused          = state.windowFocused,
-		fileDialogs            = state.fileDialogs,
-		linkHandoffWatch       = state.linkHandoffWatch,
-		linkHandoffPolledAt    = state.linkHandoffPolledAt,
-		recordDirectNotes      = state.recordDirectNotes,
-		recordMessageEditNotes = state.recordMessageEditNotes,
-		recordRoomLogNotes     = state.recordRoomLogNotes,
-		roomLogChanged         = state.roomLogChanged,
-		recordRoomChainNotes   = state.recordRoomChainNotes,
-		e2eeNowOverrideMS      = state.e2eeNowOverrideMS,
-		roomChainNowOverrideMS = state.roomChainNowOverrideMS,
-		roomChainForgeForwards = state.roomChainForgeForwards,
-	}
+	process := state.process
 	muted, deafened := state.voice.muted, state.voice.deafened
 	microphone := state.voice.microphone
 	globalPushToTalk := state.voice.globalPushToTalk
@@ -1084,21 +1068,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	State_deinit(state)
 	state^ = State_initFromConfig(config)
 
-	state.networkWake = kept.networkWake
-	state.networkWakeData = kept.networkWakeData
-	state.persistConfig = kept.persistConfig
-	state.windowFocused = kept.windowFocused
-	state.fileDialogs = kept.fileDialogs
-	state.linkHandoffWatch = kept.linkHandoffWatch
-	state.linkHandoffPolledAt = kept.linkHandoffPolledAt
-	state.recordDirectNotes = kept.recordDirectNotes
-	state.recordMessageEditNotes = kept.recordMessageEditNotes
-	state.recordRoomLogNotes = kept.recordRoomLogNotes
-	state.roomLogChanged = kept.roomLogChanged
-	state.recordRoomChainNotes = kept.recordRoomChainNotes
-	state.e2eeNowOverrideMS = kept.e2eeNowOverrideMS
-	state.roomChainNowOverrideMS = kept.roomChainNowOverrideMS
-	state.roomChainForgeForwards = kept.roomChainForgeForwards
+	state.process = process
 	state.voice.muted, state.voice.deafened = muted, deafened
 	state.voice.microphone = microphone
 	state.voice.globalPushToTalk = globalPushToTalk

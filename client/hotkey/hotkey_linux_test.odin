@@ -7,6 +7,7 @@ package hotkey
 // (client/dbusload/silentbus). Without Xvfb, libXtst or dbus-daemon the tests are skipped with a
 // warning, unless HAYCHAT_REQUIRE_HOTKEY_TESTS=1 (check.sh sets it) makes that a failure.
 
+import _ "../testhost"
 import "core:c"
 import "core:dynlib"
 import "core:fmt"

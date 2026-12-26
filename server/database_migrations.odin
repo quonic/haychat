@@ -15,7 +15,18 @@ import "pg"
 // or removed, because databases in the field already recorded it; change the schema by
 // appending the next version. Every migration runs inside the startup transaction, so a
 // statement that cannot run in a transaction block (CREATE INDEX CONCURRENTLY, VACUUM, CREATE
-// DATABASE, ...) is not supported. server/AGENTS.md describes how to add one.
+// DATABASE, ...) is not supported.
+//
+// To add one:
+// 1. Append {version, name, sql, checks} to the list. It runs once per database, so it need not be
+//    idempotent, but it keeps existing rows: columns get defaults, and nothing is dropped that a
+//    client can still read. testMergedMigrationsAreNeverEdited wants its hash.
+// 2. Put what it adds into its checks, and append those to DATABASE_SCHEMA_VALIDATION_SQL too. When
+//    it changes an object of the baseline, replace DATABASE_BASELINE_SCHEMA_CHECKS in both with an
+//    edited copy; the constant itself stays for adopting a database from rc1.
+// 3. Add an SQL test in database_migrations_test.odin that migrates a schema with rows from the
+//    version before, and name it in SQL_TESTS in dev/live-proof.sh.
+// 4. Say in the release notes that the schema changed.
 //
 // A migration may take as long as it needs (#327): the log says when each begins and ends, main
 // says every now and then that one is still running, and a server that is stopped or killed

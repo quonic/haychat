@@ -18,7 +18,8 @@ Layer :: enum u8 {
 	// A token with no privileges, no groups, and the one restricting SID nothing is granted to,
 	// at low integrity.
 	RestrictedToken,
-	// One process, a memory limit, no windows, clipboard or desktop of others, ends with its handle.
+	// One process, a memory limit, no windows, clipboard or desktop of others, ends with its
+	// handle.
 	Job,
 	// The kernel's window system refuses every call.
 	NoWindowSystem,

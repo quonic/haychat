@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:time"
 
@@ -345,7 +344,7 @@ MainRouterState_handleClientAdminVideoLoad :: proc(
 		return
 	}
 	req: common.ClientAdminVideoLoadPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, VIDEO_LOAD_INVALID_MESSAGE)
 		return
 	}
@@ -1238,7 +1237,7 @@ MainRouterState_handleClientVideoStart :: proc(
 ) {
 	req: common.ClientVideoStartPayload
 	// Fixed-size byte fields decode through CBOR's temporary allocator, so it is the heap here.
-	if cbor.unmarshal(payload, &req, temp_allocator = context.allocator) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientVideoStart payload")
 		return
 	}
@@ -1398,7 +1397,7 @@ MainRouterState_handleClientVideoStop :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientVideoStopPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientVideoStop payload")
 		return
 	}
@@ -1426,7 +1425,7 @@ MainRouterState_handleClientVideoSubscribe :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientVideoSubscribePayload
-	if cbor.unmarshal(payload, &req) != nil ||
+	if !routerDecode(payload, &req) ||
 	   !common.videoStreamKindIsKnown(req.kind) ||
 	   !common.videoQualityIsKnown(req.quality) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientVideoSubscribe payload")
@@ -1481,7 +1480,7 @@ MainRouterState_handleClientVideoKeyframeRequest :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientVideoKeyframeRequestPayload
-	if cbor.unmarshal(payload, &req) != nil || !common.videoStreamKindIsKnown(req.kind) {
+	if !routerDecode(payload, &req) || !common.videoStreamKindIsKnown(req.kind) {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -1533,7 +1532,7 @@ MainRouterState_handleClientVideoReceiverReport :: proc(
 ) {
 	req: common.ClientVideoReceiverReportPayload
 	defer common.ClientVideoReceiverReportPayload_deinit(&req)
-	valid := cbor.unmarshal(payload, &req) == nil
+	valid := routerDecode(payload, &req)
 	valid = valid && len(req.entries) <= common.VIDEO_RECEIVER_REPORT_ENTRIES_MAX
 	for entry in req.entries {
 		counts := [?]int {
@@ -1686,7 +1685,7 @@ MainRouterState_handleClientAdminSetVideoSettings :: proc(
 		return
 	}
 	req: common.ClientAdminSetVideoSettingsPayload
-	if cbor.unmarshal(payload, &req) != nil || !common.videoSettingsAreValid(req.settings) {
+	if !routerDecode(payload, &req) || !common.videoSettingsAreValid(req.settings) {
 		MainRouterState_sendProtocolError(pm, state, peerID, VIDEO_SETTINGS_INVALID_MESSAGE)
 		return
 	}

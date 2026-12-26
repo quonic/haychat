@@ -1,7 +1,6 @@
 package server
 
 import "../common"
-import "core:encoding/cbor"
 
 // Messages and devices in the router (#86 package MD3, protocol 54,
 // docs/plan/2026-12-24-multi-device.md, sections 5.4 and 7.2): with which key a session's messages
@@ -62,9 +61,9 @@ MainRouterState_handleClientHeldKeys :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientHeldKeysPayload
-	err := cbor.unmarshal(payload, &req, temp_allocator = context.allocator)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientHeldKeysPayload_deinit(&req)
-	if err != nil || len(req.keyIds) > common.HELD_KEYS_MAX {
+	if !decoded || len(req.keyIds) > common.HELD_KEYS_MAX {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.HELD_KEYS_INVALID_MESSAGE)
 		return
 	}

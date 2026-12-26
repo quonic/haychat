@@ -193,7 +193,12 @@ roomChainTestState :: proc(serverKey: common.IdentityPublicKeyBytes, selfUserID:
 	state.config.public_key = ""
 	ensureIdentityKeys(&state.config)
 	ensureEncryptionKey(&state.config)
-	testApplyConnectedAs(&state, ROOM_CHAIN_TEST_SERVER, selfUserID, selfUserID == ROOM_CHAIN_TEST_ALICE)
+	testApplyConnectedAs(
+		&state,
+		ROOM_CHAIN_TEST_SERVER,
+		selfUserID,
+		selfUserID == ROOM_CHAIN_TEST_ALICE,
+	)
 	// The worker's transport carries the account too, for the bridge.
 	state.serverTransports[0].authenticatedUserID = selfUserID
 	state.recordRoomChainNotes = true
@@ -1553,7 +1558,12 @@ testRoomChainsLeaveOutMembersWithoutAnMLKEMKeyUntilTheyPublish :: proc(t: ^testi
 
 	// bob's request finds no key to seal to: no answer.
 	envelopesBefore := len(roomChainTestOfKind(.KeyEnvelope))
-	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, distribution.request.chainID)
+	roomChainTestAsk(
+		alice,
+		ROOM_CHAIN_TEST_ALICE,
+		ROOM_CHAIN_TEST_BOB,
+		distribution.request.chainID,
+	)
 	assert(
 		len(roomChainTestOfKind(.KeyEnvelope)) == envelopesBefore,
 		"expected no envelope for a member without an ML-KEM key",
@@ -1567,7 +1577,12 @@ testRoomChainsLeaveOutMembersWithoutAnMLKEMKeyUntilTheyPublish :: proc(t: ^testi
 		info.canEncrypt && info.kemAlgorithm == .MLKEM768,
 		fmt.tprintf("expected bob's pin upgraded quietly, got %v", info),
 	)
-	roomChainTestAsk(alice, ROOM_CHAIN_TEST_ALICE, ROOM_CHAIN_TEST_BOB, distribution.request.chainID)
+	roomChainTestAsk(
+		alice,
+		ROOM_CHAIN_TEST_ALICE,
+		ROOM_CHAIN_TEST_BOB,
+		distribution.request.chainID,
+	)
 	answer := roomChainTestLast(.KeyEnvelope)
 	answered, _ := common.checkEnvelopeV3Structure(answer.request.bytes)
 	assert(

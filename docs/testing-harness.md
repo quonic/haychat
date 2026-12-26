@@ -1519,8 +1519,7 @@ failure.
 Protocol 30 (#76): authors edit and delete their own room and direct messages, and admins and
 (protocol 45, #154) holders of `manage-messages` delete other people's room messages. What goes
 out is signed by this profile; what arrives is shown only once the client checked it against the
-author's pinned key (see "Message Edits" in `client/AGENTS.md`). Room and direct message events
-(`room_chat`, `room_history`,
+author's pinned key. Room and direct message events (`room_chat`, `room_history`,
 `direct_message`, `direct_history`) carry, after `timestamp`, `editCount` (the server's count),
 `edited`, `editStatus` (`none`, `verified`, `pending` while the author's key, or for a sealed
 edit its chain key or the room's log, is on its way, `failed` for an edit that did not verify:
@@ -1570,7 +1569,7 @@ room it is not in.
 Protocol 48 (#267): a reader reports one version of a message; admins, and holders of
 `manage-messages` for the rooms they moderate and the people they outrank, read the reports and
 check them. What an event prints is what this client found out itself: `content` and `files` stay
-empty until the report's `check` is `verified` (see "Message Reports" in `client/AGENTS.md`).
+empty until the report's `check` is `verified`.
 
 ### Commands
 
@@ -1987,7 +1986,7 @@ connection holds the migration lock, and the run must exit non-zero, report `1 t
 with that test's name, and pass every other SQL test, each of which takes the same lock. Before
 #80 such a failure left the connection open (a failed assertion skips the test's `defer`s), so
 the next test waited for the lock forever; SQL tests now close their connections with
-`testing.cleanup` (see `server/AGENTS.md`).
+`testing.cleanup` (`routerTestLock`).
 
 ## GUI Automation
 

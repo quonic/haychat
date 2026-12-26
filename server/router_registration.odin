@@ -3,7 +3,6 @@ package server
 import "../common"
 import "base:runtime"
 import "core:crypto"
-import "core:encoding/cbor"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
@@ -1163,7 +1162,7 @@ MainRouterState_handleClientAdminSetRegistrationMode :: proc(
 		return
 	}
 	req: common.ClientAdminSetRegistrationModePayload
-	if cbor.unmarshal(payload, &req) != nil || !common.registrationModeIsSupported(req.mode) {
+	if !routerDecode(payload, &req) || !common.registrationModeIsSupported(req.mode) {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -1266,9 +1265,9 @@ MainRouterState_handleClientCreateInvite :: proc(
 		return
 	}
 	req: common.ClientCreateInvitePayload
-	decodeErr := cbor.unmarshal(payload, &req)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientCreateInvitePayload_deinit(&req)
-	if decodeErr != nil || !common.inviteCreateRequestIsValid(req) {
+	if !decoded || !common.inviteCreateRequestIsValid(req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.INVITE_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -1327,7 +1326,7 @@ MainRouterState_handleClientListInvites :: proc(
 		return
 	}
 	req: common.ClientListInvitesPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.INVITE_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -1351,7 +1350,7 @@ MainRouterState_handleClientRevokeInvite :: proc(
 		return
 	}
 	req: common.ClientRevokeInvitePayload
-	if cbor.unmarshal(payload, &req) != nil || req.inviteId <= 0 {
+	if !routerDecode(payload, &req) || req.inviteId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.INVITE_INVALID_REQUEST_MESSAGE)
 		return
 	}
@@ -1510,7 +1509,7 @@ MainRouterState_handleClientListRegistrationRequests :: proc(
 		return
 	}
 	req: common.ClientListRegistrationRequestsPayload
-	if cbor.unmarshal(payload, &req) != nil {
+	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(
 			pm,
 			state,
@@ -1543,9 +1542,9 @@ MainRouterState_handleClientDecideRegistration :: proc(
 		return
 	}
 	req: common.ClientDecideRegistrationPayload
-	decodeErr := cbor.unmarshal(payload, &req)
+	decoded := routerDecode(payload, &req)
 	defer common.ClientDecideRegistrationPayload_deinit(&req)
-	if decodeErr != nil ||
+	if !decoded ||
 	   req.id <= 0 ||
 	   !common.registrationTextIsValid(req.reason, 0, common.REGISTRATION_REASON_MAX_CHARS) {
 		MainRouterState_sendProtocolError(
@@ -1702,7 +1701,7 @@ MainRouterState_handleClientAdminSetRestricted :: proc(
 		return
 	}
 	req: common.ClientAdminSetRestrictedPayload
-	if cbor.unmarshal(payload, &req) != nil || req.userId <= 0 {
+	if !routerDecode(payload, &req) || req.userId <= 0 {
 		MainRouterState_sendProtocolError(pm, state, peerID, common.RESTRICTED_INVALID_MESSAGE)
 		return
 	}

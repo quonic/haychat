@@ -408,11 +408,20 @@ testMessageCacheFileReplay :: proc(t: ^testing.T) {
 	size := len(messageCacheTestRead(&test))
 	replay := messageCacheTestMessage(&test, 1)
 	replay.messageID = 1050
-	assert(MessageCacheConversation_put(&test.conversation, replay, test.storageKey) == nil)
+	assert(
+		MessageCacheConversation_put(&test.conversation, replay, test.storageKey) == nil,
+		"expected the record written",
+	)
 	samePlace := messageCacheTestMessage(&test, 2)
 	samePlace.clientMessageID = messageCacheTestID(77)
-	assert(MessageCacheConversation_put(&test.conversation, samePlace, test.storageKey) == nil)
-	assert(MessageCacheConversation_flush(&test.conversation) == nil)
+	assert(
+		MessageCacheConversation_put(&test.conversation, samePlace, test.storageKey) == nil,
+		"expected the record written",
+	)
+	assert(
+		MessageCacheConversation_flush(&test.conversation) == nil,
+		"expected the records on the disk",
+	)
 	testing.expect_value(t, len(messageCacheTestRead(&test)), size)
 }
 
@@ -545,7 +554,10 @@ testMessageCacheFileDamage :: proc(t: ^testing.T) {
 	for damage, number in cases {
 		messageCacheTestClose(&test)
 		for name in messageCacheTestNames(&test) {
-			assert(os.remove(keyBackupTestJoin(test.root, "cache", "server", name)) == nil)
+			assert(
+				os.remove(keyBackupTestJoin(test.root, "cache", "server", name)) == nil,
+				"expected the cache file removed",
+			)
 		}
 		data := slice.clone(whole, context.temp_allocator)
 		for &value in data[offsets[3] + damage.offset:][:damage.length] {
@@ -984,7 +996,10 @@ testMessageCacheFileFailedWrites :: proc(t: ^testing.T) {
 	fileWriteTestHook = failFlushAt
 	failingFlushes, failingFlushAt = 0, 1
 	message := messageCacheTestMessage(&test, 6)
-	assert(MessageCacheConversation_put(conversation, message, test.storageKey) == nil)
+	assert(
+		MessageCacheConversation_put(conversation, message, test.storageKey) == nil,
+		"expected the record written",
+	)
 	testing.expect(t, MessageCacheConversation_flush(conversation) != nil, "expected an error")
 	testing.expect(t, slice.equal(messageCacheTestRead(&test), before), "expected it unchanged")
 	messageCacheTestExpect(t, &test, 6, 6, .Missing)
@@ -1113,7 +1128,10 @@ testMessageCacheFileCursor :: proc(t: ^testing.T) {
 	fileWriteTestHook = failFlushAt
 	failingFlushes, failingFlushAt = 0, 1
 	message := messageCacheTestMessage(&test, 4)
-	assert(MessageCacheConversation_put(conversation, message, test.storageKey) == nil)
+	assert(
+		MessageCacheConversation_put(conversation, message, test.storageKey) == nil,
+		"expected the record written",
+	)
 	losses := conversation.losses
 	testing.expect(t, move(&test, 40, losses))
 	testing.expect(t, MessageCacheConversation_flush(conversation) != nil, "expected an error")
