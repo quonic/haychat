@@ -76,7 +76,8 @@ function Read-Pins {
 		}
 		$pins[$Matches[1]] = $Matches[2]
 	}
-	foreach ($key in 'ODIN_RELEASE', 'ODIN_COMMIT', 'ODIN_WINDOWS_AMD64_SHA256',
+	foreach ($key in 'ODIN_RELEASE', 'ODIN_COMMIT', 'ODIN_WINDOWS_AMD64_ASSET',
+		'ODIN_WINDOWS_AMD64_SHA256',
 		'HAYCHAT_DLL_RELEASE', 'HAYCHAT_DLL_ZIP_SHA256', 'HAYCHAT_DLL_BASE_URL') {
 		if (-not $pins.ContainsKey($key)) {
 			Stop-Build "$file has no $key"
@@ -153,7 +154,7 @@ function Install-Odin($Pins) {
 	}
 
 	if ($platforms -notcontains 'windows') {
-		$asset = "odin-windows-amd64-$release.zip"
+		$asset = $Pins['ODIN_WINDOWS_AMD64_ASSET']
 		$url = "https://github.com/odin-lang/Odin/releases/download/$release/$asset"
 		# On the repository's volume, so the folders move into odin\ without copying.
 		$work = Join-Path $RepoDir ('.cache\odin-download-' + [Guid]::NewGuid())

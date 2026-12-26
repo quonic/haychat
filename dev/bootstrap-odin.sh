@@ -59,6 +59,8 @@ odin_root=${odin_root:-$script_dir/../odin}
 read_pins "$script_dir/toolchain.env"
 release=${pin_ODIN_RELEASE:?toolchain.env has no ODIN_RELEASE}
 commit=${pin_ODIN_COMMIT:?toolchain.env has no ODIN_COMMIT}
+linux_asset=${pin_ODIN_LINUX_AMD64_ASSET:?toolchain.env has no ODIN_LINUX_AMD64_ASSET}
+windows_asset=${pin_ODIN_WINDOWS_AMD64_ASSET:?toolchain.env has no ODIN_WINDOWS_AMD64_ASSET}
 base_url="https://github.com/odin-lang/Odin/releases/download/$release"
 
 for tool in curl tar sha256sum; do
@@ -140,11 +142,10 @@ install_platform() {
 }
 
 if [[ "$installed_platforms" != *" linux "* ]]; then
-	install_platform linux "odin-linux-amd64-$release.tar.gz" "${pin_ODIN_LINUX_AMD64_SHA256:-}"
+	install_platform linux "$linux_asset" "${pin_ODIN_LINUX_AMD64_SHA256:-}"
 fi
 if $want_windows && [[ "$installed_platforms" != *" windows "* ]]; then
-	install_platform windows "odin-windows-amd64-$release.zip" \
-		"${pin_ODIN_WINDOWS_AMD64_SHA256:-}"
+	install_platform windows "$windows_asset" "${pin_ODIN_WINDOWS_AMD64_SHA256:-}"
 fi
 
 [[ -x "$odin_root/odin" ]] || die "$odin_root/odin is missing or not executable"

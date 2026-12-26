@@ -96,7 +96,7 @@ notices are kept for all of them.
 | `runtime.fixuint`, `runtime.fixint`          | LLVM compiler-rt                                  | Apache-2.0 WITH LLVM-exception | nothing (LLVM exception); text in `licenses/compiler-rt-LICENSE.txt` |
 | `core:math` rounding                         | Go (`src/math/floor.go`)                          | BSD-3-Clause                   | the notice ([Go](#go-bsd-3-clause))                                  |
 | `core:math` elementary functions             | fdlibm (Sun Microsystems), via FreeBSD msun       | fdlibm notice                  | the notice ([fdlibm](#fdlibm))                                       |
-| `core:math` gamma, sine and cosine           | Cephes Math Library (Stephen L. Moshier)          | Cephes terms                   | none stated ([Cephes](#cephes))                                      |
+| `core:math` gamma                            | Cephes Math Library (Stephen L. Moshier)          | Cephes terms                   | none stated ([Cephes](#cephes))                                      |
 | `core:unicode` tables                        | Unicode Character Database                        | Unicode License V3             | the notice ([Unicode](#unicode-license-v3))                          |
 | `core:crypto` field arithmetic               | fiat-crypto                                       | BSD-1-Clause                   | nothing (source only) ([fiat-crypto](#fiat-crypto-bsd-1-clause))     |
 | `core:crypto` constant-time helpers          | BearSSL (Thomas Pornin)                           | BSD-style, source clause only  | nothing (source only) ([BearSSL](#bearssl))                          |
@@ -142,8 +142,8 @@ clients) hold data from the Unicode Character Database.
 
 ### Third-Party Code in SDL3 (Windows client, inside `SDL3.dll`)
 
-`SDL3.dll` is SDL 3.4.20, the version in the pinned Odin `vendor/sdl3`. SDL compiles these
-parts of other projects into it (read from SDL 3.4.20's source and `VisualC/SDL/SDL.vcxproj`,
+`SDL3.dll` is SDL 3.4.22, the version in the pinned Odin `vendor/sdl3`. SDL compiles these
+parts of other projects into it (read from SDL 3.4.22's source and `VisualC/SDL/SDL.vcxproj`,
 the project SDL builds its Windows release with). The licence texts SDL keeps beside them are
 copied unchanged into this repository's `deploy/licenses/`.
 
