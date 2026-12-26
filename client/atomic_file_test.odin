@@ -83,6 +83,26 @@ testAtomicFilePlantedLinks :: proc(t: ^testing.T) {
 	}
 }
 
+// A directory that is there already is never taken for one that was made.
+@(test)
+testMakeNewDirectory :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc_new_directory")
+	defer configTestRemovePathIfExists(root)
+	path := keyBackupTestJoin(root, "new")
+	testing.expect_value(t, makeNewDirectory(path), nil)
+	testing.expect(t, os.is_dir(path), "expected a directory")
+	when ODIN_OS == .Linux {
+		info, _ := os.stat(path, context.temp_allocator)
+		testing.expect_value(t, info.mode, os.perm(0o700))
+		link := keyBackupTestJoin(root, "link")
+		assert(os.symlink(path, link) == nil, "expected a link")
+		testing.expect_value(t, makeNewDirectory(link), os.Error(os.General_Error.Exist))
+	}
+	testing.expect_value(t, makeNewDirectory(path), os.Error(os.General_Error.Exist))
+	missing := keyBackupTestJoin(root, "missing", "new")
+	testing.expect_value(t, makeNewDirectory(missing), os.Error(os.General_Error.Not_Exist))
+}
+
 // What a crash left does not keep the profile from being saved, and is gone after the next
 // start that has the profile to itself. Nobody else's files are.
 @(test)
