@@ -428,6 +428,139 @@ testNothingIsPublishedBeforeTheConfigIsSaved :: proc(t: ^testing.T) {
 	)
 }
 
+@(private = "file")
+Change :: enum {
+	LearnsRemoval, // Another computer removed the laptop
+	RemovesLaptop,
+	BecomesDevice,
+}
+
+// The client as it starts again from what is on the disk.
+@(private = "file")
+startedAgain :: proc(path: string) -> State {
+	saved, found, err := readConfigFile(path)
+	assert(found && err.kind == .None, fmt.tprintf("expected the config, got %v", err))
+	defer Config_deinit(&saved)
+	state := State_initFromConfig(saved)
+	delete(state.keyStoreDir)
+	state.keyStoreDir = ""
+	state.selected_server_id = SERVER_A
+	state.e2eeNowOverrideMS = 1_000_000
+	return state
+}
+
+// The client ends at every step of the write that a change makes, and right after it, before
+// anything went to a server. The profile then is the old one or the new one, never something in
+// between, it still has the key that others sealed for, and its next sign-in tells the server all
+// that the server does not know (sections 10.3 and 10.5).
+@(test)
+testAClientThatEndsInAChangeGoesOn :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		_ = t
+		return
+	}
+	bridgesBegin(t)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	dir := configTestCreateTempDir("haychat_device_crash")
+	defer configTestRemovePathIfExists(dir)
+	XDG_CONFIG_HOME = dir
+	path := fmt.tprintf("%s/haychat/config.json", dir)
+
+	@(thread_local)
+	endsAt: Maybe(FileWriteStep)
+	defer fileWriteTestHook = nil
+	steps := []Maybe(FileWriteStep){.Create, .Mode, .Write, .Flush, .Rename, nil}
+	for change in Change {
+		for step in steps {
+			what := fmt.tprintf("%v, %v", change, step)
+			state := listedState()
+			state.persistConfig = true
+			account := accountOf(&state)
+			laptop := TestDeviceAccount_add(&account, 2_000)
+			both := TestDeviceAccount_list(account, 2_000)
+			learn(&state, both)
+			assert(saveConfig(state.config), "expected the profile on the disk")
+			before := keyBackupTestReadFile(path)
+			connectKnown(&state, SERVER_A)
+			first := Config_encryptionKeyID(state.config)
+			serverHas := namesOf(&state)
+			server, _ := State_serverConfig(&state, SERVER_A)
+			serverKey, _ := common.identityPublicKeyFromHex(server.pinned_server_public_key)
+			bundle, _ := Config_deviceKeyBundle(state.config, serverKey, testListNames(both))
+			TestDeviceAccount_remove(&account, laptop, 3_000)
+			removal := TestDeviceAccount_list(account, 3_000)
+
+			endsAt = step
+			fileWriteTestHook = proc(step: FileWriteStep, _: string) -> bool {
+				return step == endsAt
+			}
+			switch change {
+			case .LearnsRemoval:
+				receiveLists(&state, SERVER_A, .Fetched, removal)
+			case .RemovesLaptop:
+				State_removeDevice(&state, laptop.key)
+			case .BecomesDevice:
+				State_becomeDevice(&state)
+			}
+			fileWriteTestHook = nil
+			state.persistConfig = false
+			State_deinit(&state)
+
+			isOld := slice.equal(keyBackupTestReadFile(path), before)
+			testing.expectf(t, isOld == (step != nil), "%s: expected one or the other", what)
+			next := startedAgain(path)
+			defer State_deinit(&next)
+			clear(&sends)
+			connect(&next, SERVER_A, {serverHas, 1, 0})
+			held := Config_heldKeys(next.config)
+			append(&held, Config_encryptionKeyID(next.config))
+			testing.expectf(t, slice.contains(held[:], first), "%s: expected the key kept", what)
+			if isOld {
+				expectSent(what, SERVER_A, .Confirm, .Publish)
+				continue
+			}
+			// The server named a list that the profile has not kept, so it is asked what it has.
+			next.e2eeNowOverrideMS += E2EE_KEY_ANSWER_TIMEOUT_MS
+			State_e2eeTick(&next)
+			sent := expectSent(what, SERVER_A, .HeldKeys, .Confirm, .Fetch)
+			testing.expectf(t, sent[0].count == 1, "%s: expected the older key named", what)
+			answer := ClientTransportRuntimeEvent {
+				kind     = .UserKeysReceived,
+				serverID = SERVER_A,
+			}
+			append(&answer.userDeviceLists, common.UserDeviceList{SELF, slice.clone(both)})
+			accountKey := TestDeviceAccount_key(account)
+			append(
+				&answer.userKeys,
+				common.UserKeyBundle_fromDeviceKeyBundle(bundle, accountKey, SELF),
+			)
+			State_applyRuntimeEvent(&next, &answer)
+			ClientTransportRuntimeEvent_deinit(&answer)
+			sent = expectSent(what, SERVER_A, .HeldKeys, .Confirm, .Fetch, .StoreLists)
+			names := namesOf(&next)
+			testing.expectf(t, sent[3].names[0] == names[0], "%s: expected the new list", what)
+			receiveLists(&next, SERVER_A, .Stored)
+			sent = expectSent(what, SERVER_A, .HeldKeys, .Confirm, .Fetch, .StoreLists, .Publish)
+			testing.expectf(
+				t,
+				isNamed(sent[4], names[:]) &&
+				keyOf(sent[4]) == currentKey(&next) &&
+				Config_encryptionKeyID(next.config) != first,
+				"%s: expected the new key published with them",
+				what,
+			)
+			testing.expectf(
+				t,
+				State_ownDeviceStanding(&next) == .Active,
+				"%s: expected this device on the list",
+				what,
+			)
+		}
+	}
+}
+
 // The first time a copy is found it becomes a device by itself: every session starts again with
 // the new key, which can open what the old one could, and what was queued stays.
 @(test)
