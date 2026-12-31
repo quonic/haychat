@@ -114,3 +114,36 @@ State_rememberName :: proc(
 		e2ee.saveDue = true
 	}
 }
+
+// The same for one that the server knows now, by the name that it gives them.
+State_rememberServerName :: proc(
+	state: ^State,
+	serverID: int,
+	kind: MessageCacheConversationKind,
+	id: int,
+) {
+	switch kind {
+	case .Room:
+		if room := State_knownRoom(state, serverID, id); room != nil {
+			State_rememberName(state, serverID, kind, id, room.name)
+		}
+	case .Direct:
+		if index := State_serverDirectCacheIndex(state^, serverID); index >= 0 {
+			cache := &state.serverDirectCaches[index]
+			name := ServerDirectCache_peerNickname(cache, id)
+			State_rememberName(state, serverID, kind, id, name)
+		}
+	}
+}
+
+// The server's list of rooms or of conversations came. Whoever never opens a conversation again
+// has its messages all the same, and some are older than the names here (format 14).
+State_rememberKeptNames :: proc(state: ^State, serverID: int) {
+	e2ee, ok := State_e2eeEnsureStore(state, serverID, quiet = true)
+	if !ok {
+		return
+	}
+	for file in e2ee.store.cacheFiles {
+		State_rememberServerName(state, serverID, file.kind, file.id)
+	}
+}

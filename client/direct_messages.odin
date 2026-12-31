@@ -842,6 +842,7 @@ State_receiveDirectConversations :: proc(
 	if settle {
 		State_directReopenPending(state, serverID)
 	}
+	State_rememberKeptNames(state, serverID)
 	State_sentMessagesFindOut(state, serverID, direct = true)
 }
 

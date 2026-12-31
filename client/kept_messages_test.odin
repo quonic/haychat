@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -229,4 +230,52 @@ testKeyStoreKeepsNamesWithTheMessages :: proc(t: ^testing.T) {
 
 	State_messageCacheDeleteServer(bob, bob.config.servers[0].pinned_server_fingerprint)
 	testing.expect_value(t, len(store.names), 0)
+}
+
+// Whoever never opens a conversation again has the names from the server's lists: its file may be
+// older than the names in the key store, and people and rooms get other names.
+@(test)
+testTheServersListsNameKeptRooms :: proc(t: ^testing.T) {
+	test: CacheTestRoom
+	cacheTestRoomInit(t, &test, "hc86_kept_listed")
+	defer cacheTestRoomDeinit(&test)
+	bob := &test.pair.bob
+	store := &bob.e2ee[0].store
+	KeyStore_dropNames(store)
+	State_e2eeSaveStore(bob, &bob.e2ee[0])
+	roomChainTestListRoom(bob, 2)
+	State_waitForKeyStores(bob)
+	parsed := keyStoreParse(keyBackupTestReadFile(store.path), store.serverPublicKey)
+	defer KeyStore_deinit(&parsed)
+	testing.expect_value(t, len(parsed.names), 1)
+	testing.expect_value(t, KeyStore_name(parsed, .Room, ROOM_CHAIN_TEST_ROOM), "secret")
+}
+
+@(test)
+testTheServersListsNameKeptConversations :: proc(t: ^testing.T) {
+	test: CacheTestDirect
+	cacheTestDirectInit(t, &test, "hc86_kept_listed_direct")
+	defer cacheTestDirectDeinit(&test)
+	cacheTestDirectSend(&test, "one")
+	cacheTestDirectPage(&test, test.rows[:])
+	cacheTestPump(&test.bob)
+	store := &test.bob.e2ee[0].store
+	testing.expect_value(t, KeyStore_name(store^, .Direct, DM_E2EE_TEST_ALICE), "alice")
+	event := ClientTransportRuntimeEvent {
+		kind     = .DirectConversationsReceived,
+		serverID = DM_E2EE_TEST_SERVER,
+	}
+	// Of carol there is nothing here to name.
+	append(
+		&event.conversations,
+		common.DirectConversationSummary {
+			peerUserId = DM_E2EE_TEST_ALICE,
+			peerNickname = strings.clone("alison"),
+		},
+		common.DirectConversationSummary{peerUserId = 77, peerNickname = strings.clone("carol")},
+	)
+	State_applyRuntimeEvent(&test.bob, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	testing.expect_value(t, KeyStore_name(store^, .Direct, DM_E2EE_TEST_ALICE), "alison")
+	testing.expect_value(t, KeyStore_name(store^, .Direct, 77), "")
 }

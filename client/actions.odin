@@ -572,6 +572,7 @@ State_receiveRoomList :: proc(state: ^State, serverID: int, rooms: ^[dynamic]com
 		}
 	}
 	State_messageCacheRoomsListed(state, serverID)
+	State_rememberKeptNames(state, serverID)
 	State_messageSyncRoomsListed(state, serverID)
 	State_sentMessagesFindOut(state, serverID, direct = false)
 	if serverID != state.selected_server_id {
