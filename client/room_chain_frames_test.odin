@@ -96,7 +96,9 @@ expectOpened :: proc(t: ^testing.T, state: ^State, count: int, loc := #caller_lo
 // How many chains of the room the file on the disk has.
 @(private = "file")
 chainsOnDisk :: proc(state: ^State) -> int {
-	MessageCacheWorker_pump(state.messageCache.worker, true)
+	if state.messageCache.worker != nil {
+		MessageCacheWorker_pump(state.messageCache.worker, true)
+	}
 	store := keyStoreLoad(state.e2ee[0].store.path, state.e2ee[0].store.serverPublicKey)
 	defer KeyStore_deinit(&store)
 	return KeyStore_roomChainCount(store, ROOM)
@@ -169,29 +171,36 @@ testRoomChainsAreSavedOnceAFrame :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests)
 }
 
-// A client that ends in the ordinary way writes what is due.
+// A client that ends in the ordinary way writes what is due, with and without a message cache, whose
+// thread writes the key stores otherwise.
 @(test)
 testRoomChainsAreSavedAtTheEnd :: proc(t: ^testing.T) {
 	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
-	root := configTestCreateTempDir("hc79_save_end")
-	defer configTestRemovePathIfExists(root)
-	pair := roomChainTestPair()
-	defer roomChainTestPairDeinit(&pair)
-	alice, bob := &pair.alice, &pair.bob
-	cacheTestStart(bob, root)
-	roomChainTestListRoom(bob, 2)
-	roomChainTestDeliverLog(bob, 0, 2, ..pair.log)
-	roomChainTestPin(bob, roomChainTestBundle(alice, ROOM_CHAIN_TEST_ALICE))
-	roomChainTestSend(alice, "hello")
-	roomChainTestSameFrame = true
-	distribution := roomChainTestLast(.KeyEnvelope)
-	roomChainTestDeliverEnvelope(alice, distribution, 1)
-	roomChainTestDeliverEnvelope(bob, distribution, 1)
-	roomChainTestDeliverMessage(bob, roomChainTestLast(.SealedMessage), 500)
-	testing.expect_value(t, chainsOnDisk(bob), 0)
-	cacheTestStart(bob, root)
-	testing.expect_value(t, len(bob.e2ee[0].store.roomChains), 1)
+	for hasCache in ([]bool{true, false}) {
+		root := configTestCreateTempDir(hasCache ? "hc79_save_end" : "hc79_save_end_plain")
+		defer configTestRemovePathIfExists(root)
+		pair := roomChainTestPair()
+		defer roomChainTestPairDeinit(&pair)
+		alice, bob := &pair.alice, &pair.bob
+		cacheTestStart(bob, root)
+		if !hasCache {
+			State_messageCacheDeinit(bob)
+		}
+		roomChainTestSameFrame = false
+		roomChainTestListRoom(bob, 2)
+		roomChainTestDeliverLog(bob, 0, 2, ..pair.log)
+		roomChainTestPin(bob, roomChainTestBundle(alice, ROOM_CHAIN_TEST_ALICE))
+		roomChainTestSend(alice, "hello")
+		roomChainTestSameFrame = true
+		distribution := roomChainTestLast(.KeyEnvelope)
+		roomChainTestDeliverEnvelope(alice, distribution, 1)
+		roomChainTestDeliverEnvelope(bob, distribution, 1)
+		roomChainTestDeliverMessage(bob, roomChainTestLast(.SealedMessage), 500)
+		testing.expect_value(t, chainsOnDisk(bob), 0)
+		cacheTestStart(bob, root)
+		testing.expect_value(t, len(bob.e2ee[0].store.roomChains), 1)
+	}
 }
 
 // A chain of this client's own is on the disk as soon as its envelope is out, not at the end of the
