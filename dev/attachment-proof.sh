@@ -75,7 +75,8 @@ set -euo pipefail
 #                 do, for A alone, the file of a message A reported and B then deleted, and one
 #                 that B, made an admin for that, removed from a reported message, until their 30
 #                 days are made to be over: then the next pass deletes them, while the reports
-#                 are open. The other server binary, built without the define, has no
+#                 are open. (#134) Each pass records which removed files are gone, and none that is
+#                 held. The other server binary, built without the define, has no
 #                 trigger in it.
 #  11. limits:    (F5) the second server allows 2 MiB per file and 3 MiB per account at a pace of
 #                 512 KiB/s. C's client refuses a file one byte over the size and, after C
@@ -102,7 +103,9 @@ set -euo pipefail
 #                 the server again: the startup sweep deletes exactly those four rows and their
 #                 files, the startup scan the orphan, and the controls (a bound file of a live
 #                 #general message, and an unbound upload within the pending window) stay and
-#                 the first still downloads.
+#                 the first still downloads. (#148) That server keeps the removal log for 30 days:
+#                 of two entries put in it with psql, the one 31 days old goes at that start, and
+#                 D's attach-removals lists the one of 29 days alone.
 #  16. guards:    (#131) the startup scan's guards against a wrong restore order. With every
 #                 file made two hours old, 12 planted files without a row (over the floor of
 #                 10 and over 10% of the files) are kept with a warning; after the rows are
@@ -827,6 +830,22 @@ if [[ -n "$attachment_dir" && -n "$main_server_pid" ]]; then
 		[[ -f "$path" ]] || fail "expected $path still there before the passes"
 	done
 	rows_before=$(proof_psql -tA -c "SELECT count(*) FROM attachments")
+	# wait_files_recorded: until the pass has recorded that the file of every removed attachment
+	# on a message is gone, except those that are held (#134).
+	wait_files_recorded() {
+		local deadline=$((SECONDS + command_timeout_secs)) left
+		while true; do
+			left=$(proof_psql -tA -c "SELECT count(*) FROM attachments WHERE state = 3 AND \
+				file_deleted_at IS NULL AND NOT COALESCE(held_until > now(), false) AND \
+				(chat_message_id IS NOT NULL OR direct_message_id IS NOT NULL)")
+			[[ "$left" != 0 ]] || return 0
+			((SECONDS < deadline)) || fail "$left removed files were never recorded as gone"
+			sleep 0.1
+		done
+	}
+	recorded=$(proof_psql -tA -c "SELECT count(*) FROM attachments \
+		WHERE blob_id = decode('$small_blob', 'hex') AND file_deleted_at IS NULL")
+	[[ "$recorded" == 1 ]] || fail "expected the helper's file not recorded as gone yet"
 
 	kill -USR1 "$main_server_pid"
 	deadline=$((SECONDS + command_timeout_secs))
@@ -844,6 +863,11 @@ if [[ -n "$attachment_dir" && -n "$main_server_pid" ]]; then
 	rows_after=$(proof_psql -tA -c "SELECT count(*) FROM attachments")
 	((rows_before - rows_after == 2)) ||
 		fail "expected only those two rows swept, $rows_before -> $rows_after"
+	wait_files_recorded
+	held=$(proof_psql -tA -c "SELECT count(*) FROM attachments WHERE held_until > now() AND \
+		file_deleted_at IS NULL AND blob_id IN (decode('${kept_blobs[0]}', 'hex'), \
+		decode('${kept_blobs[1]}', 'hex'))")
+	[[ "$held" == 2 ]] || fail "expected the two held files not recorded as gone, found $held"
 	state=$(proof_psql -tA -c "SELECT state FROM attachments \
 		WHERE blob_id = decode('$small_blob', 'hex')")
 	[[ "$state" == 3 ]] || fail "expected the removed file's row kept as Removed, state $state"
@@ -877,6 +901,7 @@ if [[ -n "$attachment_dir" && -n "$main_server_pid" ]]; then
 			sleep 0.1
 		done
 	done
+	wait_files_recorded
 	for index in 0 1; do
 		reported_file "$index" true
 		expect_ok a "report-close ${kept_reports[index]}"
@@ -926,6 +951,7 @@ start_limits_server() {
 		HAYCHAT_ATTACHMENT_ACCOUNT_QUOTA_BYTES=$LIMIT_QUOTA_BYTES \
 		HAYCHAT_ATTACHMENT_SESSION_BYTES_PER_SECOND=$((512 * 1024)) \
 		HAYCHAT_ATTACHMENT_MIN_FREE_BYTES=$((64 * MIB)) \
+		HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS=30 \
 		"$server_bin" >"$limits_log" 2>&1 &
 	limits_pid=$!
 	wait_limits_ready
@@ -1146,6 +1172,10 @@ limits_sql "UPDATE attachments SET created_at = now() - interval '2 hours', \
 limits_sql "UPDATE attachments SET created_at = now() - interval '25 hours', \
 	last_chunk_at = now() - interval '25 hours' WHERE blob_id = decode('$held_blob', 'hex')" \
 	>/dev/null
+# Two entries of the removal log, on either side of the 30 days this server keeps them (#148).
+limits_sql "INSERT INTO attachment_removals (blob_id, owner_user_id, removed_at, reason, direct, \
+	encrypted) SELECT decode(repeat('ee', 16), 'hex'), min(id), now() - make_interval(days => n), \
+	n || ' days old', false, false FROM users, unnest(ARRAY[29, 31]) n GROUP BY n" >/dev/null
 orphan=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 orphan_path=$(blob_path "$orphan")
 mkdir -p "$(dirname "$orphan_path")"
@@ -1154,8 +1184,9 @@ touch -d '2 hours ago' "$orphan_path"
 start_limits_server
 deadline=$((SECONDS + command_timeout_secs))
 until grep -Fq "[Attachments] Swept 4 attachment rows" "$limits_log" &&
-	grep -Fq "[Attachments] Deleted 1 orphan attachment files" "$limits_log"; do
-	((SECONDS < deadline)) || fail "the startup sweep and scan did not run as expected"
+	grep -Fq "[Attachments] Deleted 1 orphan attachment files" "$limits_log" &&
+	grep -Fq "[Attachments] Deleted 1 removal log entries older than 30 days" "$limits_log"; do
+	((SECONDS < deadline)) || fail "the startup sweep, scan and log pass did not run as expected"
 	sleep 0.1
 done
 for blob in "$old_blob" "$new_blob" "$held_blob" "$orphan"; do
@@ -1184,6 +1215,10 @@ start_client_at d "$nick_d" "$limits_address"
 expect_connected d
 download d "$control_blob" "$work_dir/d-control.txt" >/dev/null
 same_bytes "$control_file" "$work_dir/d-control.txt" || fail "the kept file no longer downloads"
+page=$(removals_page d)
+[[ "$page" == *'"reason":"29 days old"'* && "$page" != *'"reason":"31 days old"'* ]] ||
+	fail "expected only the entry of 29 days in the removal log: $page"
+echo "[attachments] the removal log lost the entry past its 30 days and kept the other"
 stop_client d
 stop_limits_server
 

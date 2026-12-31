@@ -78,7 +78,7 @@ AttachmentPendingStorageKind :: enum u8 {
 	Scan,
 	DeleteOrphans,
 	// Protocol 28: the free space for an admin's ServerAdminAttachmentUsage, and the hourly
-	// pass's deletion of bound tombstones' files (logged when it found any).
+	// pass's deletion of bound tombstones' files (logged when it found any, and recorded, #134).
 	FreeSpace,
 	DeleteTombstones,
 }
@@ -148,17 +148,32 @@ RouterAttachmentState :: struct {
 	plaintext:     []u8,
 	nextSweep:     time.Tick,
 	sweepInFlight: bool,
-	// Protocol 28: the hourly pass that deletes bound tombstones' files again (a removal made
-	// in SQL cannot reach the storage worker).
-	nextTombstonePass: time.Tick,
+	// Protocol 28: the hourly pass that deletes the files of bound tombstones (a removal made
+	// in SQL cannot reach the storage worker), and the row ID its next page goes on below (#134; 0
+	// for the newest).
+	nextTombstonePass:   time.Tick,
+	tombstonePassBefore: int,
+	// #148: the hourly pass that deletes what is past its days in the removal log.
+	nextRemovalPrune: time.Tick,
 	// #276: a cleanup step failed, perhaps after the database did its half. The passes and the
 	// scan run again once a lost database connection is back
 	// (MainRouterState_attachmentsDatabaseBack).
 	cleanupFailed: bool,
 	scanStarted:   bool,
-	// The startup scan's files while the database says which have rows. Owned.
+	// The files of the startup scan's current step (#134), and how many of them the database has
+	// been asked about: ATTACHMENT_KNOWN_BATCH at a time. Owned.
 	scanFiles:     [dynamic]StorageFile,
-	// From the scan's start until its Known answer: the blobs whose files the sweeper and the
+	scanLookedUp:  int,
+	// The step after this one, if scanMore.
+	scanAfter:     [2]u8,
+	scanMore:      bool,
+	// What the scan found so far, for the guards at its end: the files counted, those without a
+	// row that needs them, and apart from both those whose row is Removed. Owned.
+	scanCounted:   int,
+	scanOrphans:   [dynamic]StorageFile,
+	scanRemoved:   [dynamic]StorageFile,
+	scanTableEmpty: bool,
+	// From the scan's start until its last Known answer: the blobs whose files the sweeper and the
 	// tombstone pass delete meanwhile (attachmentScanLeaveOut). Those go with StorageDeleteBlobs,
 	// so the scan's guards count them neither as files nor as orphans (a startup sweep, or files
 	// an operator removed in SQL, would otherwise look like a bad restore).
@@ -182,6 +197,8 @@ RouterAttachmentState_init :: proc() -> RouterAttachmentState {
 		pace = make(map[u32]AttachmentPace),
 		plaintext = make([]u8, common.ATTACHMENT_PACKET_MAX_SIZE),
 		scanFiles = make([dynamic]StorageFile),
+		scanOrphans = make([dynamic]StorageFile),
+		scanRemoved = make([dynamic]StorageFile),
 		scanSwept = make(map[common.AttachmentBlobID]bool),
 		missing = AttachmentMissingGuard{marking = make(map[common.AttachmentBlobID]bool)},
 	}
@@ -232,6 +249,8 @@ RouterAttachmentState_deinit :: proc(attachments: ^RouterAttachmentState) {
 	delete(attachments.pace)
 	delete(attachments.plaintext)
 	delete(attachments.scanFiles)
+	delete(attachments.scanOrphans)
+	delete(attachments.scanRemoved)
 	delete(attachments.scanSwept)
 	delete(attachments.missing.marking)
 	attachments^ = {}
@@ -1235,7 +1254,11 @@ MainRouterState_handleAttachmentResult :: proc(
 			attachments.nextSweep = time.tick_add(time.tick_now(), ATTACHMENT_SWEEP_FOLLOW_UP)
 		}
 	case .Known:
-		attachmentDeleteOrphans(pm, state, result.blobs[:], result.tableEmpty)
+		attachmentScanAnswered(attachments, result.blobs[:], result.tableEmpty)
+		attachmentScanContinue(pm, state)
+	case .FilesDeleted:
+	case .PruneRemovals:
+		MainRouterState_attachmentPruneRemovalsResult(pm, state, result)
 	case .Remove:
 		MainRouterState_attachmentRemoveResult(pm, state, request, result)
 	case .Usage:
@@ -1335,26 +1358,72 @@ attachmentOrphanGuardWarning :: proc(
 	return ""
 }
 
-// The scan is over (answered, or its lookup failed): forget its files and swept blobs.
+// The scan is over (answered, or a lookup failed): forget its files and swept blobs.
 @(private = "file")
 attachmentEndScan :: proc(attachments: ^RouterAttachmentState) {
 	clear(&attachments.scanFiles)
+	clear(&attachments.scanOrphans)
+	clear(&attachments.scanRemoved)
 	clear(&attachments.scanSwept)
+	attachments.scanLookedUp = 0
+	attachments.scanAfter = {}
+	attachments.scanMore = false
+	attachments.scanCounted = 0
+	attachments.scanTableEmpty = false
 	attachments.scanPending = false
 }
 
-// Every scanned file whose blob has no row, or a row in a state with no such file, is an orphan. A
-// Removed row has a file only while it is held for a report (#316).
-// The guards (attachmentOrphanGuard) may keep them all.
+// The files of the scan's step that the database is asked about next, or was asked about.
 @(private = "file")
-attachmentDeleteOrphans :: proc(
-	pm: ^ProcessManager,
-	state: ^MainRouterState,
+attachmentScanBatch :: proc(attachments: ^RouterAttachmentState) -> []StorageFile {
+	files := attachments.scanFiles[attachments.scanLookedUp:]
+	return files[:min(len(files), ATTACHMENT_KNOWN_BATCH)]
+}
+
+// The scan goes on (#134): with the next files of the step, with the next step, or to its end.
+@(private = "file")
+attachmentScanContinue :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
+	attachments := &state.attachments
+	if batch := attachmentScanBatch(attachments); len(batch) > 0 {
+		known := make([dynamic]common.AttachmentBlobID, 0, len(batch))
+		for file in batch {
+			append(&known, file.blobId)
+		}
+		attachmentDatabaseSend(
+			pm,
+			state,
+			0,
+			common.DatabaseAttachmentRequest{action = .Known, blobIds = known},
+			{},
+		)
+		return
+	}
+	if attachments.scanMore {
+		attachmentStorageSend(
+			pm,
+			state,
+			StorageScan{after = attachments.scanAfter},
+			AttachmentPendingStorage{kind = .Scan},
+		)
+		return
+	}
+	attachmentDeleteOrphans(pm, state)
+}
+
+// Sorts the files the database was asked about. One whose blob has no row, or a row in a state
+// with no such file, is an orphan. A Removed row has a file only while it is held for a report
+// (#316); without a hold its file goes whatever the guards say, because the row itself says that
+// somebody removed it. It can be there although file_deleted_at says it went, after a restore of
+// the blob directory.
+@(private = "file")
+attachmentScanAnswered :: proc(
+	attachments: ^RouterAttachmentState,
 	known: []common.DatabaseAttachmentBlob,
 	tableEmpty: bool,
 ) {
-	attachments := &state.attachments
-	defer attachmentEndScan(attachments)
+	// Once is enough: files beside an empty table are a restore's, also when somebody has begun an
+	// upload since.
+	attachments.scanTableEmpty |= tableEmpty
 	states := make(map[common.AttachmentBlobID]common.AttachmentState, len(known))
 	defer delete(states)
 	held := make(map[common.AttachmentBlobID]bool)
@@ -1365,50 +1434,67 @@ attachmentDeleteOrphans :: proc(
 			held[blob.blobId] = true
 		}
 	}
-	scanned := 0
-	orphans := make([dynamic]StorageFile)
-	for file in attachments.scanFiles {
+	batch := attachmentScanBatch(attachments)
+	attachments.scanLookedUp += len(batch)
+	for file in batch {
 		if attachments.scanSwept[file.blobId] {
 			continue
 		}
-		scanned += 1
 		rowState, hasRow := states[file.blobId]
+		if hasRow && rowState == .Removed && !held[file.blobId] {
+			append(&attachments.scanRemoved, file)
+			continue
+		}
+		attachments.scanCounted += 1
 		keep :=
 			hasRow &&
 			(file.isPart ? rowState == .Uploading : rowState == .Ready || rowState == .Bound ||
 				held[file.blobId])
 		if !keep {
-			append(&orphans, file)
+			append(&attachments.scanOrphans, file)
 		}
 	}
+}
+
+// The scan has seen every file: deletes the removed ones and the orphans, which the guards
+// (attachmentOrphanGuard) may keep.
+@(private = "file")
+attachmentDeleteOrphans :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
+	attachments := &state.attachments
+	defer attachmentEndScan(attachments)
+	scanned := attachments.scanCounted
+	orphans := len(attachments.scanOrphans)
+	tableEmpty := attachments.scanTableEmpty
 	allowPurge := pm.config.attachmentAllowOrphanPurge
-	guard := attachmentOrphanGuard(scanned, len(orphans), tableEmpty, allowPurge)
+	files := make([dynamic]StorageFile, 0, len(attachments.scanRemoved) + orphans)
+	append(&files, ..attachments.scanRemoved[:])
+	guard := attachmentOrphanGuard(scanned, orphans, tableEmpty, allowPurge)
 	if guard != .Delete {
-		attachments.stats.orphansKept += u64(len(orphans))
-		warning := attachmentOrphanGuardWarning(guard, scanned, len(orphans))
+		attachments.stats.orphansKept += u64(orphans)
+		warning := attachmentOrphanGuardWarning(guard, scanned, orphans)
 		fmt.eprintln(warning)
 		delete(warning)
-		delete(orphans)
+	} else {
+		append(&files, ..attachments.scanOrphans[:])
+		if attachmentOrphanGuard(scanned, orphans, tableEmpty, false) != .Delete {
+			fmt.printfln(
+				"[Attachments] %s is set: deleting %d orphan files of %d past the guards; " +
+				"remove it before the next start",
+				ATTACHMENT_ALLOW_ORPHAN_PURGE_KEY,
+				orphans,
+				scanned,
+			)
+		}
+	}
+	if len(files) == 0 {
+		delete(files)
 		return
 	}
-	if len(orphans) == 0 {
-		delete(orphans)
-		return
-	}
-	if attachmentOrphanGuard(scanned, len(orphans), tableEmpty, false) != .Delete {
-		fmt.printfln(
-			"[Attachments] %s is set: deleting %d orphan files of %d past the guards; " +
-			"remove it before the next start",
-			ATTACHMENT_ALLOW_ORPHAN_PURGE_KEY,
-			len(orphans),
-			scanned,
-		)
-	}
-	attachments.stats.orphansFound += u64(len(orphans))
+	attachments.stats.orphansFound += u64(len(files))
 	attachmentStorageSend(
 		pm,
 		state,
-		StorageDeleteOrphans{files = orphans},
+		StorageDeleteOrphans{files = files},
 		AttachmentPendingStorage{kind = .DeleteOrphans},
 	)
 }
@@ -1500,6 +1586,8 @@ MainRouterState_attachmentDatabaseFailed :: proc(
 		attachmentEndScan(attachments)
 		attachments.cleanupFailed = true
 	case .TombstoneFiles:
+		// The whole pass again, from the newest.
+		attachments.tombstonePassBefore = 0
 		attachments.cleanupFailed = true
 	case .Remove, .Usage, .Removals:
 		if _, live := attachmentSession(state, request.peerID, request.sessionID); live {
@@ -1508,6 +1596,8 @@ MainRouterState_attachmentDatabaseFailed :: proc(
 	case .MarkMissing:
 		// Not marked: the row stays as #132 left it, and the next missing read tries again.
 		delete_key(&attachments.missing.marking, request.blobID)
+	case .FilesDeleted, .PruneRemovals:
+		// The next hourly pass finds the same rows again.
 	case .Progress, .Abandon, .DeleteNew:
 	}
 }
@@ -1525,6 +1615,7 @@ MainRouterState_attachmentsDatabaseBack :: proc(state: ^MainRouterState, now: ti
 	attachments.cleanupFailed = false
 	attachments.nextSweep = now
 	attachments.nextTombstonePass = now
+	attachments.tombstonePassBefore = 0
 	if !attachments.scanPending {
 		attachments.scanStarted = false
 	}
@@ -1797,24 +1888,26 @@ MainRouterState_handleStorageResponse :: proc(
 		if pending.kind == .DeleteTombstones && r.deleted > 0 {
 			fmt.printfln("[Attachments] Deleted %d files of removed attachments", r.deleted)
 		}
-	case StorageScanResult:
-		if len(r.files) == 0 {
-			attachmentEndScan(attachments)
-			return
+		// Only this pass records what is gone (#134): the files of a removal the router heard of
+		// are deleted at once, and pass here once more within the hour.
+		if pending.kind == .DeleteTombstones && len(r.gone) > 0 {
+			gone := make([dynamic]common.AttachmentBlobID, 0, len(r.gone))
+			append(&gone, ..r.gone[:])
+			attachmentDatabaseSend(
+				pm,
+				state,
+				0,
+				common.DatabaseAttachmentRequest{action = .FilesDeleted, blobIds = gone},
+				{},
+			)
 		}
+	case StorageScanResult:
 		clear(&attachments.scanFiles)
 		append(&attachments.scanFiles, ..r.files[:])
-		known := make([dynamic]common.AttachmentBlobID, 0, len(r.files))
-		for file in r.files {
-			append(&known, file.blobId)
-		}
-		attachmentDatabaseSend(
-			pm,
-			state,
-			0,
-			common.DatabaseAttachmentRequest{action = .Known, blobIds = known},
-			{},
-		)
+		attachments.scanLookedUp = 0
+		attachments.scanAfter = r.after
+		attachments.scanMore = r.more
+		attachmentScanContinue(pm, state)
 	case StorageOrphansDeleted:
 		if r.deleted > 0 {
 			fmt.printfln("[Attachments] Deleted %d orphan attachment files", r.deleted)
@@ -1980,7 +2073,9 @@ MainRouterState_attachmentsTick :: proc(
 		if attachmentSweepTriggerTake() {
 			attachments.nextSweep = now
 			attachments.nextTombstonePass = now
-			// The third hourly pass (router_message_reports.odin).
+			attachments.tombstonePassBefore = 0
+			attachments.nextRemovalPrune = now
+			// The hourly pass of the reports (router_message_reports.odin).
 			state.nextMessageReportSweep = now
 		}
 	}
@@ -1991,6 +2086,11 @@ MainRouterState_attachmentsTick :: proc(
 	if time.tick_diff(attachments.nextTombstonePass, now) >= 0 {
 		MainRouterState_attachmentsTombstonePass(pm, state)
 		attachments.nextTombstonePass = time.tick_add(now, ATTACHMENT_SWEEP_INTERVAL)
+	}
+	if pm.config.attachmentRemovalLogDays > 0 &&
+	   time.tick_diff(attachments.nextRemovalPrune, now) >= 0 {
+		MainRouterState_attachmentsPruneRemovals(pm, state)
+		attachments.nextRemovalPrune = time.tick_add(now, ATTACHMENT_SWEEP_INTERVAL)
 	}
 }
 

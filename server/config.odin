@@ -86,6 +86,8 @@ ServerConfig :: struct {
 	attachmentCapacityBytes:         i64, // stored on the server
 	attachmentMinFreeBytes:          i64, // free-disk reserve on the blob directory's volume
 	attachmentPendingHours:          int, // unbound uploads are swept after this
+	// The removal log's entries are deleted after this many days (#148); 0 keeps them for ever.
+	attachmentRemovalLogDays:        int,
 	attachmentSessionBytesPerSecond: i64, // per-session pace, both directions together
 	// One start's leave to delete orphans past the startup scan's guards (#131).
 	attachmentAllowOrphanPurge:      bool,
@@ -168,6 +170,9 @@ ATTACHMENT_MIN_FREE_BYTES_MAX :: ATTACHMENT_TIB
 DEFAULT_ATTACHMENT_PENDING_HOURS :: 24
 ATTACHMENT_PENDING_HOURS_MIN :: 1
 ATTACHMENT_PENDING_HOURS_MAX :: 30 * 24
+ATTACHMENT_REMOVAL_LOG_DAYS_KEY :: "HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS"
+DEFAULT_ATTACHMENT_REMOVAL_LOG_DAYS :: 0
+ATTACHMENT_REMOVAL_LOG_DAYS_MAX :: 100 * 365
 DEFAULT_ATTACHMENT_SESSION_BYTES_PER_SECOND :: 4 * ATTACHMENT_MIB
 ATTACHMENT_SESSION_BYTES_PER_SECOND_MIN :: 64 * ATTACHMENT_KIB
 ATTACHMENT_SESSION_BYTES_PER_SECOND_MAX :: ATTACHMENT_GIB
@@ -382,6 +387,10 @@ loadAttachmentConfig :: proc(config: ^ServerConfig) {
 		"HAYCHAT_ATTACHMENT_PENDING_HOURS",
 		int(DEFAULT_ATTACHMENT_PENDING_HOURS),
 	)
+	config.attachmentRemovalLogDays = parseOr(
+		ATTACHMENT_REMOVAL_LOG_DAYS_KEY,
+		int(DEFAULT_ATTACHMENT_REMOVAL_LOG_DAYS),
+	)
 	config.attachmentSessionBytesPerSecond = parseOr(
 		"HAYCHAT_ATTACHMENT_SESSION_BYTES_PER_SECOND",
 		DEFAULT_ATTACHMENT_SESSION_BYTES_PER_SECOND,
@@ -425,6 +434,11 @@ validateAttachmentConfig :: proc(config: ^ServerConfig) {
 		config.attachmentPendingHours,
 		ATTACHMENT_PENDING_HOURS_MIN,
 		ATTACHMENT_PENDING_HOURS_MAX,
+	)
+	config.attachmentRemovalLogDays = clamp(
+		config.attachmentRemovalLogDays,
+		0,
+		ATTACHMENT_REMOVAL_LOG_DAYS_MAX,
 	)
 	config.attachmentSessionBytesPerSecond = clamp(
 		config.attachmentSessionBytesPerSecond,

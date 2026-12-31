@@ -269,6 +269,7 @@ the range; a value that does not parse uses the default. Byte values are plain n
 | `HAYCHAT_ATTACHMENT_CAPACITY_BYTES` | `0` (none; at most 1 PiB) | Bytes the server stores for every account together; beyond it "Server storage is full". Files kept for a message report after the sender deleted the message or removed them (at most 30 days, [Reported Messages](rooms-and-accounts.md#reported-messages)) count here, but not toward that account's quota. Admins see it in Server settings → Storage |
 | `HAYCHAT_ATTACHMENT_MIN_FREE_BYTES` | `1073741824` (1 GiB; 0 to 1 TiB) | Free space the blob directory's volume must keep after an upload; an upload that would go below it is refused with "Server storage is full" |
 | `HAYCHAT_ATTACHMENT_PENDING_HOURS` | `24` (1 to 720) | An upload that was never sent with a message is deleted this many hours after it began |
+| `HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS` | `0` (keep for ever; at most 36500) | An entry of the removal log (Server settings → Removed files) is deleted this many days after the removal. Only its age ends an entry (below) |
 | `HAYCHAT_ATTACHMENT_SESSION_BYTES_PER_SECOND` | `4194304` (4 MiB/s; 64 KiB/s to 1 GiB/s) | Each connection's transfer pace, uploads and downloads together, so file chunks never crowd out chat |
 | `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE` | `false` | One start's leave for the startup scan to delete files without a row past its guards (below). It is read only at startup, so set it for the one start that should delete them and remove it again; left set, it disables the guards on every later start |
 
@@ -293,18 +294,27 @@ the override:
   always deleted, so a stray file in a small directory still goes.
 
 The scan counts only files older than an hour, and neither the files of rows the startup sweep
-deletes meanwhile nor those of the newest 1000 removed attachments, which the server deletes by
-their rows at startup and hourly. `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE=1` lifts both guards
-for that start, logging `[Attachments] HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE is set: deleting N
+deletes meanwhile nor those whose row says the file was removed: these go whatever the guards
+say. `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE=1` lifts both guards for that start, logging `[Attachments] HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE is set: deleting N
 orphan files of M past the guards` when a guard would have kept them. The `[Status]` line
 counts kept orphans as `attachment_orphans_kept`.
 
-Hourly and at startup the server also deletes the files of the newest 1000 removed files that
-are still on a message again, which is how a removal made with
-`deploy/sql/remove-attachment.sql` leaves the disk. An upload whose client process ended is
+Hourly and at startup the server also goes through the removed files that are still on a message,
+deletes each from the disk and notes in its row that it is gone (`attachments.file_deleted_at`,
+migration 36), so that no later pass looks at it again. This is how a removal made with
+`deploy/sql/remove-attachment.sql` leaves the disk. The first passes after the upgrade to
+migration 36 look at every earlier removal once, 1000 at a time. An upload whose client process ended is
 never resumed (the client uploads the file again as a new blob), so its part file goes with the
 stalled uploads. The sweeper and this pass delete only by rows, so the guards do not apply to
 them.
+
+The removal log keeps who removed which file, when and why. With
+`HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS` the server deletes the older entries hourly and at startup,
+1000 at a time, and logs `[Attachments] Deleted N removal log entries older than D days`. Deleting
+a room or a conversation does not delete its entries, because who removed a file is asked after
+the room is gone too: they lose the room and the message, and go when they are that old. The entry
+is not the only place with the name of a file that was not encrypted: it stays with the message
+the file was on, until that message goes.
 
 A download that finds a file missing from the blob directory marks its row removed, with the
 reason "File missing from storage" in the removal log (#132; the server is not a backup of its

@@ -1416,7 +1416,8 @@ stores.
   was, who removed it ("an operator" when it was removed with SQL on the server), the room or
   "Direct message", and the reason when one was given. **Load more** shows older removals and
   **Refresh** asks again; the list is asked for each time Server settings opens and after you
-  remove a file. The server keeps these entries indefinitely.
+  remove a file. The server keeps these entries for ever, unless its operator lets them go after a
+  number of days.
 - Operators without a client can do the same with SQL; see
   [deploy/README.md](../deploy/README.md#attachment-storage-and-removing-files).
 

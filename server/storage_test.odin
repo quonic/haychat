@@ -494,10 +494,135 @@ testStorageWorkerScanFindsOldFilesAndDeletesOrphans :: proc(t: ^testing.T) {
 	}
 	swept, _ := StorageWorker_handle(&worker, sweep)
 	StorageRequest_deinit(sweep)
-	assert(swept.(StorageBlobsDeleted).deleted == 1, "expected the swept blob's file deleted")
+	defer StorageResult_deinit(swept)
+	sweptResult := swept.(StorageBlobsDeleted)
+	assert(
+		sweptResult.deleted == 1 && len(sweptResult.gone) == 1 && sweptResult.gone[0] == stored,
+		fmt.tprintf("expected the swept blob's file deleted, got %v", sweptResult),
+	)
 	storedPath := storageBlobPath(&worker, stored)
 	defer delete(storedPath)
 	assert(!os.exists(storedPath), "expected the swept blob gone")
+}
+
+// #134: the scan comes in steps that end with a shard directory, and all of them together list
+// every file once.
+@(test)
+testStorageWorkerScansInSteps :: proc(t: ^testing.T) {
+	_ = t
+	dir := storageTestDir("haychat_storage_scan_steps")
+	defer os.remove_all(dir)
+	worker := StorageWorker_init(dir)
+	defer StorageWorker_deinit(&worker)
+	worker.freeBytes = storageTestPlenty
+	put :: proc(worker: ^StorageWorker, shard: u8, count: int) {
+		for index in 0 ..< count {
+			blobId := common.AttachmentBlobID {
+				0 = shard,
+				1 = u8(index >> 8),
+				2 = u8(index),
+			}
+			path := storageBlobPath(worker, blobId)
+			defer delete(path)
+			if index == 0 {
+				parent := path[:len(path) - 2 * common.ATTACHMENT_BLOB_ID_SIZE - 1]
+				assert(os.make_directory(parent) == nil, "expected a shard directory")
+			}
+			assert(os.write_entire_file(path, "x") == nil, "expected a blob file")
+		}
+	}
+	// The first step passes its limit in the second directory, and the next one ends with it.
+	put(&worker, 0x01, STORAGE_SCAN_STEP_FILES - 1)
+	put(&worker, 0x0a, 2)
+	put(&worker, 0xa0, STORAGE_SCAN_STEP_FILES)
+	put(&worker, 0xff, 1)
+	part := storagePartPath(&worker, storageTestBlob(0x20))
+	defer delete(part)
+	assert(os.write_entire_file(part, "x") == nil, "expected a part file")
+
+	worker.now = storageTestLater
+	seen := make(map[StorageFile]bool)
+	defer delete(seen)
+	after: [2]u8
+	counts := [3]int{STORAGE_SCAN_STEP_FILES, STORAGE_SCAN_STEP_FILES + 2, 1}
+	ends := [3]string{"01", "a0", "ff"}
+	for count, step in counts {
+		result, _ := StorageWorker_handle(&worker, StorageScan{after = after})
+		defer StorageResult_deinit(result)
+		scan := result.(StorageScanResult)
+		assert(
+			len(scan.files) == count &&
+			string(scan.after[:]) == ends[step] &&
+			scan.more == (step < len(counts) - 1),
+			fmt.tprintf(
+				"expected step %d to list %d files to %s, got %d to %s, more %v",
+				step,
+				count,
+				ends[step],
+				len(scan.files),
+				string(scan.after[:]),
+				scan.more,
+			),
+		)
+		for file in scan.files {
+			assert(!seen[file], fmt.tprintf("expected %v listed once", file))
+			seen[file] = true
+		}
+		after = scan.after
+	}
+}
+
+// #134: a blob is gone when it has no file and the blob directory looks intact. One whose file
+// cannot be deleted is not, nor one whose file may only be on a volume that is not mounted.
+@(test)
+testStorageWorkerSaysWhichFilesAreGone :: proc(t: ^testing.T) {
+	_ = t
+	dir := storageTestDir("haychat_storage_gone")
+	defer os.remove_all(dir)
+	worker := StorageWorker_init(dir)
+	defer StorageWorker_deinit(&worker)
+
+	there, missing, stuck, elsewhere :=
+		storageTestBlob(0x10), storageTestBlob(0x10), storageTestBlob(0x30), storageTestBlob(0x40)
+	missing[15] = 0
+	paths: [3]string
+	defer for path in paths {
+		delete(path)
+	}
+	for blobId, index in ([3]common.AttachmentBlobID{there, stuck, elsewhere}) {
+		paths[index] = storageBlobPath(&worker, blobId)
+		parent := paths[index][:len(paths[index]) - 2 * common.ATTACHMENT_BLOB_ID_SIZE - 1]
+		if blobId != elsewhere {
+			assert(os.make_directory(parent) == nil, "expected a shard directory")
+		}
+	}
+	assert(os.write_entire_file(paths[0], "x") == nil, "expected a blob file")
+	// A directory with something in it stands for a file that cannot be deleted.
+	assert(
+		os.make_directory(paths[1]) == nil &&
+		os.write_entire_file(fmt.tprintf("%s/x", paths[1]), "x") == nil,
+		"expected what cannot be deleted",
+	)
+
+	request := StorageDeleteBlobs {
+		blobs = make([dynamic]common.DatabaseAttachmentBlob),
+	}
+	defer StorageRequest_deinit(request)
+	for blobId in ([]common.AttachmentBlobID{there, missing, stuck, elsewhere}) {
+		append(&request.blobs, common.DatabaseAttachmentBlob{blobId = blobId, state = .Removed})
+	}
+	for deleted in ([]int{1, 0}) {
+		result, _ := StorageWorker_handle(&worker, request)
+		defer StorageResult_deinit(result)
+		done := result.(StorageBlobsDeleted)
+		assert(
+			done.deleted == deleted &&
+			len(done.gone) == 2 &&
+			done.gone[0] == there &&
+			done.gone[1] == missing,
+			fmt.tprintf("expected %d deleted, and the first two gone, got %v", deleted, done),
+		)
+	}
 }
 
 // Protocol 28: the free space an admin's ServerAdminAttachmentUsage reports comes from the

@@ -2511,6 +2511,43 @@ DATABASE_ROOM_DEVICES_CHECKS ::
 	"WHERE conrelid = to_regclass('room_key_envelope_wraps') AND contype = 'p' " +
 	"AND cardinality(conkey) = 3))"
 
+// Migration 36, attachment storage at scale (#134, #148):
+//
+// - attachments.file_deleted_at: when the hourly pass knew that a Removed blob's file is gone
+//   (DATABASE_ATTACHMENT_FILES_DELETED_SQL). NULL for every other row, and for a tombstone the
+//   pass still has to visit, which it finds through attachments_files_to_delete. Tombstones from
+//   before stay NULL: nobody recorded that their files went, so the first passes visit each once
+//   more. A file held for a report is there, so it has no such time.
+// - attachments_live_by_owner has the sizes of all that is not Removed, so that the capacity check
+//   and an admin's storage use add them up from the index alone.
+// - attachment_removals_by_removed_at finds the removal log rows that are past their days.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_36_ATTACHMENT_SCALE_SQL ::
+	"ALTER TABLE attachments ADD COLUMN file_deleted_at TIMESTAMPTZ NULL, " +
+	"ADD CONSTRAINT attachments_file_deleted CHECK (file_deleted_at IS NULL OR " +
+	"(state = 3 AND held_until IS NULL)); " +
+	"CREATE INDEX attachments_files_to_delete ON attachments (id) " +
+	"WHERE state = 3 AND file_deleted_at IS NULL; " +
+	"CREATE INDEX attachments_live_by_owner ON attachments (owner_user_id) INCLUDE (size) " +
+	"WHERE state <> 3; " +
+	"CREATE INDEX attachment_removals_by_removed_at ON attachment_removals (removed_at);"
+
+// What migration 36 adds, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_ATTACHMENT_SCALE_CHECKS ::
+	"('attachments file_deleted_at', EXISTS (SELECT 1 FROM information_schema.columns " +
+	"WHERE table_schema = current_schema() AND table_name = 'attachments' " +
+	"AND column_name = 'file_deleted_at' AND data_type = 'timestamp with time zone' " +
+	"AND is_nullable = 'YES')), " +
+	"('attachments file deleted check', EXISTS (SELECT 1 FROM pg_constraint " +
+	"WHERE conrelid = to_regclass('attachments') AND contype = 'c' " +
+	"AND conname = 'attachments_file_deleted')), " +
+	"('attachments files to delete index', " +
+	"to_regclass('attachments_files_to_delete') IS NOT NULL), " +
+	"('attachments live index', to_regclass('attachments_live_by_owner') IS NOT NULL), " +
+	"('attachment_removals time index', " +
+	"to_regclass('attachment_removals_by_removed_at') IS NOT NULL)"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2718,6 +2755,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_35_ROOM_DEVICES_SQL,
 		checks = DATABASE_ROOM_DEVICES_CHECKS,
 	},
+	{
+		version = 36,
+		name = "attachment storage at scale",
+		sql = DATABASE_MIGRATION_36_ATTACHMENT_SCALE_SQL,
+		checks = DATABASE_ATTACHMENT_SCALE_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -2886,6 +2929,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_MESSAGE_DEVICES_CHECKS +
 	", " +
 	DATABASE_ROOM_DEVICES_CHECKS +
+	", " +
+	DATABASE_ATTACHMENT_SCALE_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's

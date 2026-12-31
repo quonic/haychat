@@ -955,6 +955,171 @@ testRouterAttachmentTombstonePassAndRemovedDownloads :: proc(t: ^testing.T) {
 	}
 }
 
+// Answers the router's next database request, which must be action, and returns it for its numbers.
+@(private = "file")
+modTestAnswerPass :: proc(
+	h: ^RouterTestHarness,
+	result: common.DatabaseAttachmentResult,
+	loc := #caller_location,
+) -> common.DatabaseAttachmentRequest {
+	query := routerPollDatabaseQuery(h)
+	defer IPC__database_query_request_deinit(query.request)
+	request, ok := query.request.(common.DatabaseAttachmentRequest)
+	assert(
+		ok && request.action == result.action,
+		fmt.tprintf("expected %v, got %v", result.action, query.request),
+		loc,
+	)
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		query.request_id,
+		common.DatabaseQueryResponse{success = true, result = result},
+	)
+	return request
+}
+
+// Answers the storage command that deletes blobId's file: it is gone, or could not be deleted.
+@(private = "file")
+modTestAnswerDelete :: proc(h: ^RouterTestHarness, blobId: common.AttachmentBlobID, gone: bool) {
+	command := modTestPollStorage(h)
+	defer StorageRequest_deinit(command.request)
+	request, ok := command.request.(StorageDeleteBlobs)
+	assert(
+		ok && len(request.blobs) == 1 && request.blobs[0].blobId == blobId,
+		fmt.tprintf("expected the blob's file deleted, got %v", command.request),
+	)
+	result: StorageBlobsDeleted
+	if gone {
+		append(&result.gone, blobId)
+	}
+	MainRouterState_handleStorageResponse(
+		&h.pm,
+		&h.state,
+		StorageResponse{requestId = command.requestId, result = result},
+	)
+}
+
+@(private = "file")
+modTestTombstonePage :: proc(
+	action: common.DatabaseAttachmentAction,
+	blobId: common.AttachmentBlobID,
+	nextBeforeId := 0,
+) -> common.DatabaseAttachmentResult {
+	result := common.DatabaseAttachmentResult {
+		action       = action,
+		outcome      = .Applied,
+		nextBeforeId = nextBeforeId,
+	}
+	append(&result.blobs, common.DatabaseAttachmentBlob{blobId = blobId, state = .Removed})
+	return result
+}
+
+// #134: the pass records what the storage worker found gone, and only that. A full page is followed
+// by the next one within seconds, the last page by the first one an hour later, and a failure by
+// the first one again.
+@(test)
+testRouterTombstonePassPagesAndRecords :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := modTestHarness()
+	defer routerTestHarness_deinit(&h)
+	attachments := &h.state.attachments
+	attachments.scanStarted = true
+	start := time.tick_now()
+	attachments.nextSweep = time.tick_add(start, 24 * time.Hour)
+	tick :: proc(h: ^RouterTestHarness, now: time.Tick) {
+		MainRouterState_attachmentsTick(&h.pm, &h.state, now)
+	}
+	soon :: ATTACHMENT_SWEEP_FOLLOW_UP + time.Second
+	first, second := modTestBlob(0x10), modTestBlob(0x20)
+
+	tick(&h, start)
+	request := modTestAnswerPass(&h, modTestTombstonePage(.TombstoneFiles, first, 50))
+	assert(request.beforeId == 0, "expected the pass to begin with the newest")
+	modTestAnswerDelete(&h, first, gone = true)
+	recorded := routerPollDatabaseQuery(&h)
+	files := recorded.request.(common.DatabaseAttachmentRequest)
+	assert(
+		files.action == .FilesDeleted && len(files.blobIds) == 1 && files.blobIds[0] == first,
+		fmt.tprintf("expected the file recorded as gone, got %v", files),
+	)
+	IPC__database_query_request_deinit(recorded.request)
+
+	// The next page. Its file stays, so nothing is recorded.
+	tick(&h, time.tick_add(time.tick_now(), soon))
+	request = modTestAnswerPass(&h, modTestTombstonePage(.TombstoneFiles, second))
+	assert(request.beforeId == 50, fmt.tprintf("expected the next page, got %v", request))
+	modTestAnswerDelete(&h, second, gone = false)
+	routerTestExpectNoDatabaseQuery(&h, "expected nothing recorded")
+	tick(&h, time.tick_add(time.tick_now(), soon))
+	routerTestExpectNoDatabaseQuery(&h, "expected the pass over")
+
+	// An hour later from the newest again; this time its second page fails.
+	hour := time.tick_add(time.tick_now(), ATTACHMENT_SWEEP_INTERVAL + soon)
+	tick(&h, hour)
+	request = modTestAnswerPass(&h, modTestTombstonePage(.TombstoneFiles, second, 40))
+	assert(request.beforeId == 0, "expected the next pass to begin with the newest")
+	modTestAnswerDelete(&h, second, gone = false)
+	tick(&h, time.tick_add(time.tick_now(), soon))
+	page := routerPollDatabaseQuery(&h)
+	IPC__database_query_request_deinit(page.request)
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		page.request_id,
+		databaseErrorResponse(strings.clone(DATABASE_UNAVAILABLE_MESSAGE)),
+	)
+	assert(
+		attachments.tombstonePassBefore == 0 && attachments.cleanupFailed,
+		"expected the whole pass to run again",
+	)
+
+	// Files that go for another reason are not the pass's to record.
+	attachments.nextSweep = start
+	tick(&h, start)
+	modTestAnswerPass(&h, modTestTombstonePage(.Sweep, first))
+	modTestAnswerDelete(&h, first, gone = true)
+	routerTestExpectNoDatabaseQuery(&h, "expected no record of a swept file")
+}
+
+// #148: the removal log is only touched when the operator says how long its entries are kept, then
+// hourly, and soon again after a full pass.
+@(test)
+testRouterPrunesTheRemovalLog :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := modTestHarness()
+	defer routerTestHarness_deinit(&h)
+	attachments := &h.state.attachments
+	attachments.scanStarted = true
+	start := time.tick_now()
+	attachments.nextSweep = time.tick_add(start, 24 * time.Hour)
+	attachments.nextTombstonePass = attachments.nextSweep
+	tick :: proc(h: ^RouterTestHarness, now: time.Tick) {
+		MainRouterState_attachmentsTick(&h.pm, &h.state, now)
+	}
+	pruned :: proc(count: int) -> common.DatabaseAttachmentResult {
+		return {action = .PruneRemovals, outcome = .Applied, deleted = count}
+	}
+	soon :: ATTACHMENT_SWEEP_FOLLOW_UP + time.Second
+
+	tick(&h, start)
+	routerTestExpectNoDatabaseQuery(&h, "expected every entry kept without the setting")
+	h.pm.config.attachmentRemovalLogDays = 90
+	tick(&h, start)
+	request := modTestAnswerPass(&h, pruned(ATTACHMENT_REMOVALS_PRUNE_BATCH))
+	assert(
+		request.keepDays == 90 && request.limit == ATTACHMENT_REMOVALS_PRUNE_BATCH,
+		fmt.tprintf("expected the setting's days and a limit, got %v", request),
+	)
+	tick(&h, time.tick_add(time.tick_now(), soon))
+	modTestAnswerPass(&h, pruned(ATTACHMENT_REMOVALS_PRUNE_BATCH - 1))
+	last := time.tick_now()
+	tick(&h, time.tick_add(last, 2 * soon))
+	routerTestExpectNoDatabaseQuery(&h, "expected the pass over")
+	tick(&h, time.tick_add(last, ATTACHMENT_SWEEP_INTERVAL + 2 * soon))
+	modTestAnswerPass(&h, pruned(0))
+}
+
 // ── Files missing from storage (#132 follow-up, router_attachment_missing.odin) ───────────
 
 // Answers one chunk read of blobId as a file the storage worker did not find.
