@@ -9,6 +9,7 @@ import "../common"
 import "core:fmt"
 import "core:strconv"
 import "core:strings"
+import SDL "vendor:sdl3"
 
 // The settings preview and the call area redraw at most this often (one frame per display
 // refresh at 60 Hz) and never faster than the fastest stream on screen (design 9.3).
@@ -91,9 +92,13 @@ VideoUIState :: struct {
 	// Redraw pacing (app.odin): a frame store wake is waiting for its redraw.
 	framePending:        bool,
 	lastVideoFrameMS:    u64,
-	// What the latest frame drew (VideoTextureCache_visible of every cache).
+	// What the latest frame drew (VideoTextureCache_visible of every cache); nothing while unseen.
 	drawnVisible:        bool,
 	drawnMaxFps:         int,
+	// #413: since when nobody sees the window (the UI's clock), nil while somebody does, and
+	// whether that is long enough to pause the video.
+	unseenSinceMS:       Maybe(u64),
+	unseen:              bool,
 }
 
 State_videoUIDeinit :: proc(state: ^State) {
@@ -269,6 +274,48 @@ State_videoTrack :: proc(state: ^State, key: VideoStreamKey, nowMS: u64) -> ^Vid
 	return &state.videoUI.tracks[len(state.videoUI.tracks) - 1]
 }
 
+// How long nobody has to see the window before its video pauses: whoever switches windows back and
+// forth does not make the senders begin anew each time.
+VIDEO_UNSEEN_PAUSE_MS :: 2000
+
+// Whether anybody can see a window with these flags. Of the drivers of SDL 3.4, X11 says covered
+// only of a minimized window, Wayland only of one that the desktop says is suspended, and Windows
+// never: a window that is seen is not called covered, but a covered one may go unnoticed.
+windowIsSeen :: proc(flags: SDL.WindowFlags) -> bool {
+	return flags & {.HIDDEN, .MINIMIZED, .OCCLUDED} == {}
+}
+
+// viewApp calls it at the start of every frame: tells the video state what the main pane shows, so
+// that video pauses while the user looks away (V11) or nobody sees the window (#413), and which
+// stream the picture-in-picture shows meanwhile (#225). dueMS says when to draw again, 0 for not
+// until something changes.
+State_videoUpdateViewing :: proc(state: ^State, windowSeen: bool, nowMS: u64) -> (dueMS: u64) {
+	ui := &state.videoUI
+	since := ui.unseenSinceMS.? or_else nowMS
+	ui.unseenSinceMS = nil
+	unseen := false
+	if !windowSeen {
+		ui.unseenSinceMS = since
+		unseen = nowMS >= since + VIDEO_UNSEEN_PAUSE_MS
+		dueMS = unseen ? 0 : since + VIDEO_UNSEEN_PAUSE_MS
+	}
+	if unseen != ui.unseen {
+		// The delay was for this already, and the return has none.
+		for &sub in state.video.subscriptions {
+			sub.immediate = true
+		}
+	}
+	ui.unseen = unseen
+	pip := State_videoPipUpdate(state, nowMS)
+	if unseen {
+		State_videoSetViewing(state, -1, 0)
+		return
+	}
+	serverID, roomID := State_videoShownRoom(state)
+	State_videoSetViewing(state, serverID, roomID, pip)
+	return
+}
+
 // Turns what every surface drew into each subscription's wanted quality (design 9.2):
 // State_videoSetWanted for each change (it debounces). Call it after every frame and loop pass;
 // returns how long until a stream that left the screen pauses (ms), or -1.
@@ -278,7 +325,7 @@ State_videoUpdateWanted :: proc(state: ^State, nowMS: u64) -> i64 {
 	ui.drawnMaxFps = 0
 	for cache in ui.caches {
 		visible, fps := VideoTextureCache_visible(cache)
-		ui.drawnVisible ||= visible
+		ui.drawnVisible ||= visible && !ui.unseen
 		ui.drawnMaxFps = max(ui.drawnMaxFps, fps)
 	}
 	// Forget the tracks of streams that left.

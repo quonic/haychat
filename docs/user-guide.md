@@ -904,6 +904,10 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   - **×** hides it until you have been back in the call's room or join a call again. **Settings →
     Video → Show a small picture of the call** turns it off for good; then all video pauses while
     you look away.
+- **Minimized window:** after two seconds in which nobody can see the window, all video pauses,
+  also in the call's room, and it is back when the window is. Voice, your camera and your screen go
+  on. A window that is only covered by others counts where the desktop says so, as some do on
+  Wayland; on X11 and Windows it does not.
 - **Less for small pictures:** a small tile is sent fewer frames than a large one.
 - **What the server sees:** who shares, when, the size and frame rate of each stream and the
   size of every frame, also in encrypted rooms; not the pictures there.
