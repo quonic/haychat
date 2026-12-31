@@ -290,6 +290,13 @@ ClientRemoveAddedByLostPayload :: struct {
 	lost:   []u8,
 }
 
+// How many ClientRemoveAddedByLost one session may send at once, and how many of those come back
+// per second (one in two seconds). Each has the server go through a whole log while nobody else can
+// change it. What is above that is Failed: the client asks again later, and it asks about one
+// person at a time in each room.
+LOST_DEVICE_HELP_REQUESTS_BURST :: 20
+LOST_DEVICE_HELP_REQUESTS_PER_SECOND :: 0.5
+
 // Numbers on the wire: a new one goes to the end.
 AddedByLostResult :: enum u8 {
 	Removed,
@@ -310,7 +317,7 @@ AddedByLostResult :: enum u8 {
 	DeviceNotRemoved,
 	// Not the account's word.
 	Invalid,
-	// The log is damaged, or the database did not take it.
+	// The log is damaged, the database did not take it, or the session asks too often.
 	Failed,
 }
 

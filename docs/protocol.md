@@ -2137,7 +2137,10 @@ this is so:
 | 8 AddedTooLongAgo | More than 90 days before the removal |
 | 9 DeviceNotRemoved | The server has no list yet that removes the computer. The client asks again later |
 | 10 Invalid | The account did not sign that word |
-| 11 Failed | The log is damaged, or the database did not take the entry. The client asks again later |
+| 11 Failed | The log is damaged, the database did not take the entry, or the session asks too often: at most 20 at once, and one more every two seconds. The client asks again later |
+
+The entry itself does not say who asked for it. The server writes that into its own log, a line that
+begins with `[RoomLog]`.
 
 Nobody can check the day that the user names. Without the last rule a member could call an old
 computer of theirs stolen, and throw out everybody whom they ever invited. People whom such a person

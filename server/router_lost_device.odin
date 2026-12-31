@@ -1,6 +1,8 @@
 package server
 
 import "../common"
+import "core:fmt"
+import "core:time"
 
 // A member asks the server to take somebody out of an encrypted room whom the member's own lost
 // computer let in (#86 package MD6, protocol 60). The rules and the reason for them are in
@@ -9,6 +11,8 @@ import "../common"
 //
 // What the server writes goes out like an admin's removal (router_room_access.odin), before the
 // answer to the member, who then finds the entry in the log. A refusal reaches only the member.
+//
+// The entry does not say who asked for it. So the server's own log does, for whoever runs it.
 
 MainRouterState_handleClientRemoveAddedByLost :: proc(
 	pm: ^ProcessManager,
@@ -19,7 +23,7 @@ MainRouterState_handleClientRemoveAddedByLost :: proc(
 	req: common.ClientRemoveAddedByLostPayload
 	decoded := routerDecode(payload, &req)
 	defer delete(req.lost)
-	session, ok := MainRouterState_getPeerSession(state, peerID)
+	session, ok := &state.peerSessions[peerID]
 	if !ok || !session.isAuthenticated {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Unauthenticated room request")
 		return
@@ -33,6 +37,12 @@ MainRouterState_handleClientRemoveAddedByLost :: proc(
 		sessionID    = session.sessionID,
 		roomID       = req.roomId,
 		targetUserID = req.userId,
+		requesterUserID = session.authenticatedUserID,
+	}
+	if !MainRouterState_takeLostDeviceHelp(session, time.tick_now()) {
+		pending.peerID = peerID
+		MainRouterState_sendAddedByLostResult(pm, state, pending, .Failed)
+		return
 	}
 	lost, lostOK := common.decodeLostDevice(req.lost)
 	if !lostOK || !common.verifyLostDevice(lost, session.clientIdentityPublicKey) {
@@ -52,6 +62,17 @@ MainRouterState_handleClientRemoveAddedByLost :: proc(
 			serverIdentityPublicKey = state.serverIdentityPublicKey,
 		},
 		pending,
+	)
+}
+
+// Takes one of the session's LOST_DEVICE_HELP_REQUESTS_BURST.
+@(private = "file")
+MainRouterState_takeLostDeviceHelp :: proc(session: ^RouterPeerSession, now: time.Tick) -> bool {
+	return RequestBucket_take(
+		&session.lostDeviceHelpRequests,
+		common.LOST_DEVICE_HELP_REQUESTS_BURST,
+		common.LOST_DEVICE_HELP_REQUESTS_PER_SECOND,
+		now,
 	)
 }
 
@@ -100,6 +121,13 @@ MainRouterState_handleRemoveAddedByLostResult :: proc(
 		return
 	}
 	if result.result == .Removed {
+		fmt.printfln(
+			"[RoomLog] User %d had user %d taken out of room %d, whom a lost computer of theirs " +
+			"had let in",
+			request.requesterUserID,
+			request.targetUserID,
+			request.roomID,
+		)
 		MainRouterState_voiceEvictUser(
 			pm,
 			state,
