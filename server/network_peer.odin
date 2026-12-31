@@ -30,7 +30,6 @@ NetworkPeerSession :: struct {
 	serverEphemeralPrivateKey: ecdh.Private_Key,
 	serverEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
 	sessionID:                 common.SessionID,
-	authChallenge:             common.AuthChallengeBytes,
 	allowRegistration:         bool,
 	isAuthenticated:           bool,
 }

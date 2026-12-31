@@ -149,7 +149,7 @@ testDevicePayloadsRoundTrip :: proc(t: ^testing.T) {
 }
 
 // A client from before protocol 50 still hears that it speaks another version: its hello decodes,
-// although it names the key differently.
+// although it also says who it is.
 @(test)
 testOldClientHelloStillDecodes :: proc(t: ^testing.T) {
 	_ = t
@@ -170,7 +170,6 @@ testOldClientHelloStillDecodes :: proc(t: ^testing.T) {
 	defer delete(encoded)
 	decoded: ClientHello
 	decodeErr := cbor.unmarshal(encoded, &decoded)
-	defer delete(decoded.nickname)
 	assert(
 		decodeErr == nil && decoded.version == 46,
 		fmt.tprintf("expected version 46 to be read, got %v and %v", decoded.version, decodeErr),

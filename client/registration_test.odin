@@ -147,49 +147,18 @@ testRegistrationRequiredActivatesTheTransportAndSendsRegistering :: proc(t: ^tes
 
 	serverPrivateKey, serverPublicKey, identityOK := common.generateIdentityKeyPair()
 	assert(identityOK, "expected a server identity key")
-	helloBytes, helloOK := ClientServerTransport_beginHandshake(&transport)
-	delete(helloBytes)
-	assert(helloOK, "expected ClientHello to encode")
-	_, serverEphemeralPublicKey, _ := common.generateKeyExchangeKeyPair()
-	sessionID, _ := common.generateSessionID()
-	serverHelloBytes, _ := buildServerHelloPacketBytes(
+	claims: common.ClientSignInClaims
+	serverTransport, handshakeOK := testHandshakeUntilAuthRequest(
 		&transport,
 		serverPrivateKey,
 		serverPublicKey,
-		serverEphemeralPublicKey,
-		sessionID,
+		&claims,
 	)
-	defer delete(serverHelloBytes)
-	_, helloHandled := ClientServerTransport_handleIncomingPacket(&transport, serverHelloBytes)
-	assert(helloHandled, "expected ServerHello to be accepted")
-	challenge, _ := common.generateAuthChallenge()
-	challengeBytes, _ := common.buildPacketBytes(
-		.ServerAuthChallenge,
-		common.ServerAuthChallengePayload{sessionID = transport.sessionID, challenge = challenge},
-	)
-	defer delete(challengeBytes)
-	challengeResult, challengeOK := ClientServerTransport_handleIncomingPacket(
-		&transport,
-		challengeBytes,
-	)
-	assert(challengeOK && challengeResult.hasResponse, "expected a ClientAuthRequest")
-	defer delete(challengeResult.responsePacketBytes)
-	outer: common.Packet
-	assert(cbor.unmarshal(challengeResult.responsePacketBytes, &outer) == nil, "expected a packet")
-	defer delete(outer.payload)
-	authRequest: common.ClientAuthRequestPayload
-	assert(cbor.unmarshal(outer.payload, &authRequest) == nil, "expected an auth request")
-	testing.expect(t, authRequest.claims.registering, "expected the claim registering set")
+	assert(handshakeOK, "expected the handshake to reach ClientAuthRequest")
+	defer common.TransportState_deinit(&serverTransport)
+	testing.expect(t, claims.registering, "expected the claim registering set")
 
 	// The sealed notice activates the transport exactly as ServerAuthSuccess would.
-	keys := common.DirectionalTransportKeys {
-		sendKey    = transport.pendingKeys.receiveKey,
-		receiveKey = transport.pendingKeys.sendKey,
-	}
-	serverTransport := common.TransportState_init(.Server)
-	defer common.TransportState_deinit(&serverTransport)
-	common.TransportState_activate(&serverTransport, transport.sessionID, keys, .Trusted)
-	common.DirectionalTransportKeys_wipe(&keys)
 	requiredBytes := testSealedServerPacket(
 		&serverTransport,
 		.ServerRegistrationRequired,

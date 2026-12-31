@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 55
+protocolVersion: ProtocolVersion = 56
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -25,7 +25,7 @@ ROOM_DESCRIPTION_MAX_BYTES :: 256
 UNREAD_COUNT_CAP :: 100
 // The largest packet the server reads from a peer that has not authenticated yet (no session
 // keys: ClientHello and ClientAuthRequest), in bytes as ENet delivers it. The router drops the
-// peer for anything larger before decoding it. Protocol 38's ClientHello is about 1.4 KB.
+// peer for anything larger before decoding it. A ClientHello is about 1.3 KB.
 PRE_AUTH_PACKET_MAX_BYTES :: 4096
 // ServerAuthFailure's sentence for a ClientHello past its network address's handshake limit
 // (#258, server/router_registration_limits.odin), followed by a disconnect. Clients treat it
@@ -36,8 +36,9 @@ HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try a
 ACCOUNT_CHECK_FAILED_MESSAGE ::
 	"The server could not check your account because of an error in its database; " +
 	"its operator has to look into it"
-// Display names (ClientHello.nickname, ClientAdminRenameUser.nickname) have at least 2 characters,
-// as many Chinese, Japanese and Korean names do, which the database checks, and at most 32 bytes;
+// Display names (ClientIdentityPayload.nickname, ClientAdminRenameUser.nickname) have at least 2
+// characters, as many Chinese, Japanese and Korean names do, which the database checks, and at most
+// 32 bytes;
 // nicknameIsValid is the whole rule. No character is shorter than a byte.
 NICKNAME_MIN_CHARACTERS :: 2
 NICKNAME_MIN_BYTES :: NICKNAME_MIN_CHARACTERS
@@ -48,9 +49,10 @@ ADMIN_REASON_MAX_BYTES :: 256
 
 // Packet is the logical application packet format.
 // Packets of the handshake are encoded directly as Packet values: ClientHello, ServerHello,
-// ServerAuthChallenge, ClientAuthRequest and a refusal before the session has keys.
+// ClientAuthRequest and a refusal before the session has keys.
 // From the answer to ClientAuthRequest on (protocol 46, #290), packets are encoded as Packet
-// values, encrypted, and carried inside EncryptedPacket.
+// values, encrypted, and carried inside EncryptedPacket. Zeros may follow such a Packet before it
+// is encrypted (protocol 56, sealPacketForSession); anything else there is refused.
 Packet :: struct {
 	messageType: MessageType,
 	payload:     []u8,
@@ -64,32 +66,16 @@ EncryptedPacket :: struct {
 	ciphertext: []u8,
 }
 
-// Protocol 38 (#245, transport v5): clientKemPublicKey is a fresh ML-KEM-768 encapsulation key
-// per connection, made with the ephemeral X25519 key; the server encapsulates to it and sends
-// serverKemCiphertext in ServerHello. Both proofs carry both, so the server's signature, the
-// client's signature and the transcript hash cover them. A hello is at most
-// PRE_AUTH_PACKET_MAX_BYTES as a packet.
-//
-// Protocol 50 (#86): clientDeviceKey is the key of the device that signs in, which also signs
-// ClientAuthRequest. The account is named there (ClientSignInClaims, device_protocol.odin).
+// The handshake (handshake.odin has what is signed and how the keys are made). ClientHello says
+// nothing about who connects: both keys are new for every attempt, clientKemPublicKey an ML-KEM-768
+// encapsulation key (protocol 38, #245) to which the server encapsulates serverKemCiphertext.
+// Everything that names or describes the person is in ClientIdentityPayload, sealed, since
+// protocol 56 (#290). A hello is at most PRE_AUTH_PACKET_MAX_BYTES as a packet, and version keeps
+// its name and type for ever: a server of any version reads it before the rest.
 ClientHello :: struct {
 	version:                  ProtocolVersion,
-	nickname:                 string,
-	clientDeviceKey:          DevicePublicKeyBytes,
 	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
 	clientKemPublicKey:       TransportKemPublicKeyBytes,
-}
-
-ServerHelloProof :: struct {
-	version:                  ProtocolVersion,
-	sessionID:                SessionID,
-	nickname:                 string,
-	clientDeviceKey:          DevicePublicKeyBytes,
-	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
-	clientKemPublicKey:       TransportKemPublicKeyBytes,
-	serverIdentityPublicKey:  IdentityPublicKeyBytes,
-	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
-	serverKemCiphertext:      TransportKemCiphertextBytes,
 }
 
 ServerHello :: struct {
@@ -101,13 +87,22 @@ ServerHello :: struct {
 	signature:                SignatureBytes,
 }
 
+// Who signs in, inside ClientAuthRequest: signed by the device and sealed, never sent as it is.
+// clientDeviceKey (protocol 50, #86) is the key of the device, which signs; the account is in
+// claims (device_protocol.odin). nickname is owned once decoded.
+ClientIdentityPayload :: struct {
+	nickname:        string,
+	clientDeviceKey: DevicePublicKeyBytes,
+	claims:          ClientSignInClaims,
+}
+
 // ClientRegister (wire value 14; protocol 25, #43 G1, plan D12-D14) is encrypted: a session
 // may send it only after ServerRegistrationRequired activated the transport. inviteCode is the
 // code as the user typed it (at most INVITE_CODE_TEXT_MAX_BYTES; spaces and dashes are
 // ignored, see parseInviteCode; empty only on an Open server, which then creates a plain
 // account), and reason the applicant's 0..REGISTRATION_REASON_MAX_CHARS characters, required
-// (1..) when the code needs approval. The account's name is the session's ClientHello
-// nickname. Both strings are owned once decoded (ClientRegisterRequest_deinit).
+// (1..) when the code needs approval. The account's name is the one the session signed in with
+// (ClientIdentityPayload). Both strings are owned once decoded (ClientRegisterRequest_deinit).
 ClientRegisterRequest :: struct {
 	inviteCode: string,
 	reason:     string,
@@ -138,32 +133,10 @@ ServerRegisterResponsePayload_deinit :: proc(payload: ^ServerRegisterResponsePay
 	ServerAuthSuccessPayload_deinit(&payload.auth)
 }
 
-ClientAuthProof :: struct {
-	sessionID:                SessionID,
-	challenge:                AuthChallengeBytes,
-	nickname:                 string,
-	clientDeviceKey:          DevicePublicKeyBytes,
-	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
-	clientKemPublicKey:       TransportKemPublicKeyBytes,
-	serverIdentityPublicKey:  IdentityPublicKeyBytes,
-	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
-	serverKemCiphertext:      TransportKemCiphertextBytes,
-	claims:                   ClientSignInClaims,
-}
-
-ServerAuthChallengePayload :: struct {
-	sessionID: SessionID,
-	challenge: AuthChallengeBytes,
-}
-
-// The packet is readable on the network, claims with it: the server derives its keys only after
-// checking the signature in here, so it could not open a sealed one (step 2 of #290). Since
-// protocol 50 (#86) the signature is the device's (ClientHello.clientDeviceKey) and covers
-// claims, so nobody on the way can change them.
+// The client's ClientIdentityPayload with its signature, sealed for this server and this hello
+// (answerServerHello), always the same size.
 ClientAuthRequestPayload :: struct {
-	sessionID: SessionID,
-	signature: SignatureBytes,
-	claims:    ClientSignInClaims,
+	sealedIdentity: SealedClientIdentityBytes,
 }
 
 // isAdmin (protocol 8) tells the client whether the account holds the server's admin role at
@@ -173,7 +146,7 @@ ClientAuthRequestPayload :: struct {
 // ServerAccountUpdated.
 //
 // nickname and nicknameLocked (protocol 14): the account's name on this server, and whether an
-// admin set it. While it is locked, a sign-in keeps the account's name whatever ClientHello
+// admin set it. While it is locked, a sign-in keeps the account's name whatever the client
 // asked for, so nickname can differ from the one the client sent. message and nickname are
 // owned once decoded.
 //
@@ -233,12 +206,12 @@ MessageType :: enum {
 	Pong,
 
 	// Authentication & Session Management
-	ClientHello, // Starts the transport handshake with identity and ephemeral keys
+	ClientHello, // Starts the transport handshake: the version and ephemeral keys, no identity
 	ServerHello, // Returns the server identity, ephemeral key, session ID, and proof
 	ClientRegister, // ClientRegisterRequest: sign up, sealed (protocol 25)
 	ServerRegisterResponse, // ServerRegisterResponsePayload: the answer to a ClientRegister
-	ServerAuthChallenge, // Signed challenge that the client must answer to authenticate
-	ClientAuthRequest, // Challenge response signed by the client's long-lived identity key
+	ServerAuthChallenge, // Retired in protocol 56: ServerHello's own values are the challenge
+	ClientAuthRequest, // Who signs in, signed by the device and sealed (protocol 56)
 	ServerAuthSuccess, // Authentication succeeded; sealed, the session's first (protocol 46)
 	ServerAuthFailure, // Authentication failed; sealed once the session has keys (protocol 46)
 	EncryptedPacket, // Outer envelope of every packet once the session has keys
@@ -595,6 +568,7 @@ MessageType :: enum {
 messageTypeIsRetired :: proc(messageType: MessageType) -> bool {
 	#partial switch messageType {
 	case .Pong,
+	     .ServerAuthChallenge,
 	     .ClientChangeNickname,
 	     .ServerNicknameChange,
 	     .ClientGetNickname,

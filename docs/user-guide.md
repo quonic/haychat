@@ -175,6 +175,14 @@ What does not work yet:
   which the server logs only at the debug level. A ban or a name in use is always reported
   encrypted, with its own text.
 
+- **What others on the network see.** That you connect to this server, when, and how much you send;
+  not your name, not your key and not what the server answers. The first time you connect to a
+  server the client does not know its key yet, so it tells whoever answers who you are. Someone who
+  controls the network at that moment can pose as the server and learn your name and your public
+  key. An [invite link](#invite-links) carries the server's key and rules that out. Once the
+  server has answered, also when it refused you, the client keeps its key and says who you are only
+  to a server with that key.
+
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:
 
@@ -182,7 +190,8 @@ what to do:
   choose another name in Settings, or one for that server only in its Server settings (**Open
   settings** in the banner goes to the one the server uses).
 - The server's identity key does not match the pinned one (expected after a server reset or
-  reinstall): **Trust the new key** replaces the pin, saves the config, and reconnects.
+  reinstall): **Trust the new key** replaces the pin, saves the config, and reconnects. Until you
+  press it, the client has not told that server who you are.
 - The display name is too short or too long, or the identity key in the config is corrupt.
 - The account was kicked or banned: the banner says **Kicked** or **Banned** with the reason,
   and **Retry now** connects again (after a kick, or once the ban is lifted).
@@ -904,6 +913,10 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   - **×** hides it until you have been back in the call's room or join a call again. **Settings →
     Video → Show a small picture of the call** turns it off for good; then all video pauses while
     you look away.
+- **Minimized window:** after two seconds in which nobody can see the window, all video pauses,
+  also in the call's room, and it is back when the window is. Voice, your camera and your screen go
+  on. A window that is only covered by others counts where the desktop says so, as some do on
+  Wayland; on X11 and Windows it does not.
 - **Less for small pictures:** a small tile is sent fewer frames than a large one.
 - **What the server sees:** who shares, when, the size and frame rate of each stream and the
   size of every frame, also in encrypted rooms; not the pictures there.

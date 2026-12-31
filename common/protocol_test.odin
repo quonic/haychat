@@ -782,10 +782,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// message_signer.odin and direct_message_wraps.odin: signer and ownWrap, leftOutKeys,
 	// ClientHeldKeys); 55 put devices into the member log and the room and voice keys (#86, MD4,
 	// room_log_devices.odin and envelope_parts.odin: ServerRoomLog.lists, logHash, deviceKey and
-	// signer of the key envelopes, ServerRoomKeyRequest.deviceKey, ClientEnvelopeWraps).
+	// signer of the key envelopes, ServerRoomKeyRequest.deviceKey, ClientEnvelopeWraps); 56 sealed
+	// who signs in (#290, handshake.odin: ClientIdentityPayload in ClientAuthRequest in place of
+	// ClientHello's name and device key and the claims, no ServerAuthChallenge, padded answers).
 	assert(
-		protocolVersion == 55,
-		fmt.tprintf("expected protocol version 55 for devices in rooms, got %d", protocolVersion),
+		protocolVersion == 56,
+		fmt.tprintf("expected protocol version 56 for private sign-ins, got %d", protocolVersion),
 	)
 }
 

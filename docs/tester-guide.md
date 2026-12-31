@@ -292,6 +292,9 @@ try and what to tell us.
   Coming back (also by a click on the picture) brings them back within a second or two. Tell us
   when it shows somebody else than you expect, or covers what you need; it can be dragged to
   another corner, and **×** hides it.
+- **Minimizing:** during a call with video, minimize the window or change to another workspace for
+  ten seconds and come back: the pictures go on within a second. Tell us if they stay frozen, or
+  freeze while you can see the window, and which desktop you use.
 - **Encrypted rooms (🔒):** the same in an encrypted room, and when someone is removed from it
   while video runs.
 - **A long call:** keep a camera and a screen share running for 20 minutes or more, on a laptop

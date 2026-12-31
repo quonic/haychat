@@ -100,8 +100,8 @@ MainRouterState_handleDeviceNotAccepted :: proc(
 		MainRouterState_refuseDevice(pm, state, peerID, .TooManyDevices, device.lists)
 	case .NotListed:
 		if !DEVICE_LISTS_ENABLED {
-			// Not reached while the gate is closed: ClientHello's device has to be the account key,
-			// and without a list that is always a device of the account.
+			// Not reached while the gate is closed: the device that signs in has to be the account
+			// key, and without a list that is always a device of the account.
 			MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
 			return
 		}

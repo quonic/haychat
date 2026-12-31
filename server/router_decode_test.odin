@@ -18,7 +18,7 @@ when ODIN_TEST {
 // for good. A ClientHello comes before anybody has signed in.
 @(test)
 testRouterDecodeLeavesNothingBehind :: proc(t: ^testing.T) {
-	hello, helloErr := cbor.marshal(common.ClientHello{nickname = "alice"})
+	hello, helloErr := cbor.marshal(common.ClientHello{version = 1})
 	defer delete(hello)
 	history, historyErr := cbor.marshal(common.ClientFetchRoomHistoryPayload{roomId = 1})
 	defer delete(history)
@@ -31,12 +31,10 @@ testRouterDecodeLeavesNothingBehind :: proc(t: ^testing.T) {
 
 	decodedHello: common.ClientHello
 	testing.expect(t, routerDecode(hello, &decodedHello), "expected the ClientHello read")
-	delete(decodedHello.nickname)
 	decodedHistory: common.ClientFetchRoomHistoryPayload
 	testing.expect(t, routerDecode(history, &decodedHistory), "expected the request read")
 	// A packet that ends in the middle.
 	broken: common.ClientHello
 	testing.expect(t, !routerDecode(hello[:len(hello) / 2], &broken), "expected it refused")
-	delete(broken.nickname)
 	testing.expect_value(t, temporary.total_memory_allocated, 0)
 }

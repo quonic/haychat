@@ -122,9 +122,8 @@ State_videoShowsCall :: proc(state: ^State) -> bool {
 	return voice.status == .Joined && voice.serverID == serverID && voice.roomID == roomID
 }
 
-// viewApp calls it at the start of every frame: decides what the picture-in-picture shows, and
-// returns that stream, or {}. windowSeen is false while the window is minimized or covered.
-State_videoPipUpdate :: proc(state: ^State, windowSeen: bool, nowMS: u64) -> VideoStreamKey {
+// Decides what the picture-in-picture shows in this frame, and returns that stream, or {}.
+State_videoPipUpdate :: proc(state: ^State, nowMS: u64) -> VideoStreamKey {
 	pip := &state.videoUI.pip
 	pip.shown = false
 	pip.dueMS = 0
@@ -132,7 +131,7 @@ State_videoPipUpdate :: proc(state: ^State, windowSeen: bool, nowMS: u64) -> Vid
 		pip.closed = false
 		return {}
 	}
-	if state.voice.status != .Joined || pip.closed || !windowSeen {
+	if state.voice.status != .Joined || pip.closed {
 		return {}
 	}
 	if !Config_videoPip(state.config) {

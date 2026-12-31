@@ -522,7 +522,7 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		readMarkerWait = State_updateReadMarkers(&state, time.tick_now())
 		picturesWait = State_updatePicturesInView(
 			&state,
-			SDL.GetWindowFlags(window) & {.HIDDEN, .MINIMIZED, .OCCLUDED} == {},
+			windowIsSeen(SDL.GetWindowFlags(window)),
 			state.windowFocused && !viewPicturesAreCovered(&state, &ctx),
 			time.tick_now(),
 		)
