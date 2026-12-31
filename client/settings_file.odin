@@ -277,8 +277,12 @@ settingsFileExport :: proc(config: Config, profileDir, path: string) -> (problem
 	if err != nil || len(data) > SETTINGS_FILE_MAX_BYTES {
 		return "These settings are too large for a settings file."
 	}
-	if os.is_directory(path) || writeFileAtomically(path, data, {.Flush}) != nil {
+	if os.is_directory(path) {
 		return keyBackupErrorText(.WriteFailed)
+	}
+	if writeErr := writeFileAtomically(path, data, {.Flush}); writeErr != nil {
+		blocked := fileErrorIsBlocked(writeErr)
+		return keyBackupErrorText(.FileBlocked if blocked else .WriteFailed)
 	}
 	return ""
 }

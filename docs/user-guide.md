@@ -561,7 +561,9 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   the file but could not read it from its disk. "This message's
   attachments were changed on the server" replaces all of a message's cards when the server's
   list of an encrypted message's files is not the one inside it. Other failures (a lost
-  connection, a folder you cannot write to) are shown on the card; click **Save…** again.
+  connection, a folder you cannot write to) are shown on the card; click **Save…** again. On
+  Windows "another program may have the file open, or you may not change it" means that the file you
+  are saving over could not be replaced: close it there, or save under another name.
 - **Removed files.** A file that was removed from the server keeps its card, which says why in
   place of **Save…**: "Attachment removed by an admin", "This file is no longer on the server"
   (the server lost it), "The message with this file was deleted", or only "Attachment removed"

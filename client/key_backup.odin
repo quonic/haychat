@@ -155,6 +155,7 @@ KeyBackupError :: enum u8 {
 	RefusedPath,
 	WriteFailed,
 	DiskFull, // Also when putting one into a profile
+	FileBlocked, // An older file there is open, or may not be replaced
 	// Putting one into a profile
 	ProfileWriteFailed,
 	StorageKeyUnusable,
@@ -219,6 +220,11 @@ keyBackupErrorText :: proc(err: KeyBackupError) -> string {
 		return "The file could not be written."
 	case .DiskFull:
 		return "The disk is full."
+	case .FileBlocked:
+		return(
+			"The file could not be replaced. Another program may have it open, or you may not " +
+			"change it. Close it there, or choose another name." \
+		)
 	case .ProfileWriteFailed:
 		return "The restored keys could not be saved. This profile was not changed."
 	case .StorageKeyUnusable:

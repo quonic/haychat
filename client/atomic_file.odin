@@ -56,6 +56,9 @@ FileWriteOption :: enum {
 	// leaves a new name with old or no contents. The rename itself is on the disk only after
 	// syncDirectory.
 	Flush,
+	// Wait longer for somebody who has the old file open (replace_file.odin): never on the
+	// window's thread.
+	Patient,
 }
 FileWriteOptions :: bit_set[FileWriteOption]
 
@@ -145,7 +148,8 @@ AtomicFile_commit :: proc(target: ^AtomicFile, options := FileWriteOptions{}) ->
 		err = fileWriteStep(.Rename, target.path)
 	}
 	if err == nil {
-		err = os.rename(target.tempPath, target.path)
+		patience := ReplaceFilePatience.Long if .Patient in options else .Short
+		err = replaceFile(target.tempPath, target.path, patience)
 	}
 	if err != nil {
 		os.remove(target.tempPath)

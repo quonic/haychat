@@ -52,6 +52,7 @@ windowsShareName :: proc(path: string) -> string {
 
 	long := strings.builder_make(context.temp_allocator)
 	strings.write_string(&long, `\\?\UNC`)
+	parts := 0
 	for len(rest) > 0 {
 		end := 0
 		for end < len(rest) && !windowsIsSeparator(rest[end]) {
@@ -59,12 +60,27 @@ windowsShareName :: proc(path: string) -> string {
 		}
 		part := rest[:end]
 		rest = rest[min(end + 1, len(rest)):]
-		if part == "" || part == "." {
+		if part == "" {
 			continue
 		}
-		if last := part[len(part) - 1]; last == '.' || last == ' ' {
-			return short
+		if part == "." {
+			// Before the share Windows takes it for the share's name, and finds none.
+			if parts < 2 {
+				return short
+			}
+			continue
 		}
+		// A stream's name comes after a colon, and Windows drops them before it too.
+		file := part
+		if colon := strings.index_byte(part, ':'); colon >= 0 {
+			file = part[:colon]
+		}
+		for name in ([]string{part, file}) {
+			if strings.has_suffix(name, ".") || strings.has_suffix(name, " ") {
+				return short
+			}
+		}
+		parts += 1
 		strings.write_byte(&long, '\\')
 		strings.write_string(&long, part)
 	}

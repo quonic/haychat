@@ -1859,7 +1859,7 @@ MessageCacheConversation_rewrite :: proc(
 		sync.guard(&conversation.mutex)
 		os.close(conversation.handle)
 		conversation.handle = nil
-		renameErr := os.rename(tempPath, conversation.path)
+		renameErr := replaceFile(tempPath, conversation.path)
 		handle, openErr := os.open(conversation.path, {.Read, .Write})
 		if openErr != nil {
 			// The file is there, the old one or the new one, and the next start reads it.

@@ -1212,11 +1212,16 @@ clientTransferDownloadDone :: proc(worker: ^ClientTransferWorker, transfer: ^Cli
 			}
 		}
 	} else {
-		syncOK := os.sync(transfer.file) == nil
+		err := os.sync(transfer.file)
 		clientTransferClose(transfer)
 		from, to := transferFileName(transfer.partPath), transferFileName(transfer.path)
-		if !syncOK || os.rename(from, to) != nil {
-			clientTransferFail(worker, transfer, "cannot save the file")
+		if err == nil {
+			err = replaceFile(from, to, .Long)
+		}
+		if err != nil {
+			fmt.eprintln("[Warning] A download could not be saved:", err)
+			reason := replaceFileErrorText(to, err)
+			clientTransferFail(worker, transfer, fmt.tprintf("cannot save the file: %s", reason))
 			return
 		}
 		transfer.ownsPart = false
