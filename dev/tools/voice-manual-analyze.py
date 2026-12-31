@@ -182,6 +182,18 @@ def cmdSpeech(args):
     clippedStarts = sum(1 for c in startClips if c > args.clip_ms)
     clippedEnds = sum(1 for c in endClips if c > args.clip_ms)
 
+    # What processing did to the level of each sentence (runs merged across gaps under a second),
+    # and of its first half second: B against A's mic, over the speech frames that were heard. The
+    # first sentence shows a noise suppressor that has not learned the background yet (#180).
+    heard = speech & passed
+    changes = []
+    for start, end in runs(merged(speech, 100)):
+        whole = np.arange(start, end)[heard[start:end]]
+        first = whole[whole < start + 50]
+        changes.append([
+            10 * np.log10(np.mean(10 ** (playedDB[idx] / 10)) / np.mean(10 ** (sourceDB[idx] / 10)))
+            if len(idx) else float("nan") for idx in (whole, first)])
+
     # Non-speech that passed: frames away from any speech by more than the hangover plus
     # one codec frame, which a well-behaved gate never sends.
     nearSpeech = np.zeros(count, dtype=bool)
@@ -204,6 +216,8 @@ def cmdSpeech(args):
           f"(mean {np.mean(startClips) if startClips else 0:.0f} ms, max "
           f"{max(startClips) if startClips else 0} ms); end clipped >{args.clip_ms} ms: "
           f"{clippedEnds} (max {max(endClips) if endClips else 0} ms)")
+    print("    level change per sentence, whole / first 0.5 s (dB): "
+          + "  ".join(f"{whole:+.1f}/{first:+.1f}" for whole, first in changes))
     print(f"    non-speech sent beyond the hangover: {noisePassed * 10} ms of "
           f"{int(np.sum(farSilence)) * 10} ms")
     print(f"RESULT level={activeDB:.1f} noise={noiseDB:.1f} "
