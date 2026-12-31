@@ -572,6 +572,29 @@ testMessageSyncRoomIsDoneWithWhatIsBeforeThisDevice :: proc(t: ^testing.T) {
 	testing.expect_value(t, before.text, ROOM_BEFORE_DEVICE_TEXT)
 	testing.expect_value(t, before.inHarness, "before_device")
 
+	// The tower was off then. When it comes it is asked again, once.
+	phoneKey, _ := Config_deviceKey(test.tower.config)
+	towerKey, _ := Config_deviceKey(test.computers[.Tower].config)
+	serverSays :: proc(state: ^State, devices: ..common.AccountDevice) -> (requests: int) {
+		event := ClientTransportRuntimeEvent {
+			kind           = .AccountDevicesReceived,
+			serverID       = SERVER,
+			accountDevices = slice.clone_to_dynamic(devices),
+		}
+		roomChainTestApply(state, &event)
+		return len(roomChainTestOfKind(.RequestKey))
+	}
+	phone := common.AccountDevice{phoneKey, 20_000, true}
+	tower := common.AccountDevice{towerKey, 19_000, false}
+	testing.expect_value(t, serverSays(test.tower, phone, tower), 1)
+	testing.expect_value(t, State_deviceSeen(test.tower, towerKey), tower)
+	tower.isOnline = true
+	testing.expect_value(t, serverSays(test.tower, phone, tower), 2)
+	testing.expect_value(t, serverSays(test.tower, phone, tower), 2)
+	testing.expect(t, State_deviceSeen(test.tower, towerKey).isOnline, "expected it online")
+	State_forgetOnlineDevices(test.tower, SERVER)
+	testing.expect(t, !State_deviceSeen(test.tower, towerKey).isOnline, "expected it forgotten")
+
 	// As long as the log does not have this device at all, nothing is said for good: the server
 	// may not have written it there yet.
 	neverComes :: proc(state: ^State) -> bool {

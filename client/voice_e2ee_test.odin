@@ -45,7 +45,6 @@ voiceKeyTestBridge :: proc(
 		return false
 	}
 	copied := request
-	copied.deviceID = ""
 	if len(request.envelope) > 0 {
 		copied.envelope = make([]u8, len(request.envelope))
 		copy(copied.envelope, request.envelope)

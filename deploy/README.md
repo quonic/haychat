@@ -918,7 +918,7 @@ Release assets:
 
 **Licences.** [THIRD_PARTY_NOTICES.md](https://git.spyingwind.com/quonic/haychat/src/branch/main/THIRD_PARTY_NOTICES.md)
 says what each artifact contains and what each licence requires; the Windows `README.txt`
-carries the FreeType credit, and both client READMEs the Twemoji attribution. The per-artifact
+carries the FreeType credit, and both client READMEs those of Twemoji and the word list. The per-artifact
 file lists are the `*_LICENCES` tables in `deploy/release-artifacts.sh`; the image build
 stages the server list with `deploy/release-artifacts.sh --stage-licences server`. Every
 build first runs `--check-licences`, which `./check.sh` also runs: it fails when a licence

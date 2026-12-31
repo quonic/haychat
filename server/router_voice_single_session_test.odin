@@ -185,58 +185,37 @@ testVoiceRouterManualJoinFromAnotherDeviceTakesVoiceOver :: proc(t: ^testing.T) 
 testVoiceRouterAutomaticRejoinNeverTakesVoiceFromAnotherDevice :: proc(t: ^testing.T) {
 	routerTestLock(t)
 	// A laptop (peer 1) is in voice; the phone the user switched from comes back (peer 2) and
-	// re-joins on its own. The two are told apart by the key that each signed in with, and copies
-	// of one profile, which share it, by their device IDs.
-	device := routerVoiceTestDeviceID(1)
-	cases := [?]struct {
-		what:     string,
-		sameKey:  bool,
-		deviceID: string,
-	} {
-		{"another key and another ID", false, ""},
-		{"another key with the same ID", false, device},
-		{"a copy of the profile", true, ""},
-	}
-	for other in cases {
-		h := routerTestHarness_init()
-		defer routerTestHarness_deinit(&h)
-		clients := [?]RouterVoiceTestClient {
-			{peerID = 1, userID = 42},
-			{peerID = 2, userID = 42},
-		}
-		routerVoiceTestConnect(&h, clients[:])
-		defer routerVoiceTestDisconnectAll(clients[:])
-		if other.sameKey {
-			(&h.state.peerSessions[2]).clientDeviceKey = h.state.peerSessions[1].clientDeviceKey
-		}
-		routerVoiceTestJoin(&h, &clients[0], 7, {42})
-		drain := routerVoiceTestDrain(&h, clients[:])
-		RouterVoiceTestDrain_deinit(&drain)
+	// re-joins on its own. The two are told apart by the key that each signed in with.
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := [?]RouterVoiceTestClient{{peerID = 1, userID = 42}, {peerID = 2, userID = 42}}
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+	routerVoiceTestJoin(&h, &clients[0], 7, {42})
+	drain := routerVoiceTestDrain(&h, clients[:])
+	RouterVoiceTestDrain_deinit(&drain)
 
-		routerVoiceTestJoin(&h, &clients[1], 7, {42}, rejoin = true, deviceID = other.deviceID)
-		drain = routerVoiceTestDrain(&h, clients[:])
-		defer RouterVoiceTestDrain_deinit(&drain)
-		roomID, reason, rejected := routerVoiceTestReason(&drain, 2, .ServerVoiceJoinRejected)
-		testing.expectf(
-			t,
-			rejected && roomID == 7 && reason == VOICE_REJECT_ACTIVE_ON_OTHER_DEVICE,
-			"%s: expected the re-join refused, got %v %d %q",
-			other.what,
-			rejected,
-			roomID,
-			reason,
-		)
-		testing.expectf(
-			t,
-			len(drain.packets) == 1 && len(drain.routes) == 0,
-			"%s: expected only the refusal and no route change, got %d packets and %d routes",
-			other.what,
-			len(drain.packets),
-			len(drain.routes),
-		)
-		testing.expect(t, h.state.peerVoiceRoom[1] == 7, "expected peer 1 still in room 7")
-		testing.expect(t, 2 not_in h.state.peerVoiceRoom, "expected peer 2 not in voice")
-	}
+	routerVoiceTestJoin(&h, &clients[1], 7, {42}, rejoin = true)
+	drain = routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&drain)
+	roomID, reason, rejected := routerVoiceTestReason(&drain, 2, .ServerVoiceJoinRejected)
+	testing.expectf(
+		t,
+		rejected && roomID == 7 && reason == VOICE_REJECT_ACTIVE_ON_OTHER_DEVICE,
+		"expected the re-join refused, got %v %d %q",
+		rejected,
+		roomID,
+		reason,
+	)
+	testing.expectf(
+		t,
+		len(drain.packets) == 1 && len(drain.routes) == 0,
+		"expected only the refusal and no route change, got %d packets and %d routes",
+		len(drain.packets),
+		len(drain.routes),
+	)
+	testing.expect(t, h.state.peerVoiceRoom[1] == 7, "expected peer 1 still in room 7")
+	testing.expect(t, 2 not_in h.state.peerVoiceRoom, "expected peer 2 not in voice")
 }
 
 @(test)
@@ -255,14 +234,13 @@ testVoiceRouterAutomaticRejoinReplacesTheSameDevicesStaleSession :: proc(t: ^tes
 	routerVoiceTestConnect(&h, clients[:])
 	defer routerVoiceTestDisconnectAll(clients[:])
 	(&h.state.peerSessions[2]).clientDeviceKey = h.state.peerSessions[1].clientDeviceKey
-	device := "c0ffee00c0ffee00c0ffee00c0ffee00"
 	members := []int{42, 43}
-	routerVoiceTestJoin(&h, &clients[0], 7, members, deviceID = device)
+	routerVoiceTestJoin(&h, &clients[0], 7, members)
 	routerVoiceTestJoin(&h, &clients[2], 7, members)
 	drain := routerVoiceTestDrain(&h, clients[:])
 	RouterVoiceTestDrain_deinit(&drain)
 
-	routerVoiceTestJoin(&h, &clients[1], 7, members, rejoin = true, deviceID = device)
+	routerVoiceTestJoin(&h, &clients[1], 7, members, rejoin = true)
 	drain = routerVoiceTestDrain(&h, clients[:])
 	defer RouterVoiceTestDrain_deinit(&drain)
 	_, _, rejected := routerVoiceTestReason(&drain, 2, .ServerVoiceJoinRejected)
@@ -336,74 +314,4 @@ testVoiceRouterAutomaticRejoinWithoutAnotherSessionJoins :: proc(t: ^testing.T) 
 		"expected the re-join acknowledged with both users, got %v",
 		list,
 	)
-}
-
-@(test)
-testVoiceRouterRejectsAMalformedDeviceIDWithoutEndingTheSession :: proc(t: ^testing.T) {
-	routerTestLock(t)
-	h := routerTestHarness_init()
-	defer routerTestHarness_deinit(&h)
-
-	clients := [?]RouterVoiceTestClient{{peerID = 1, userID = 42}}
-	routerVoiceTestConnect(&h, clients[:])
-	defer routerVoiceTestDisconnectAll(clients[:])
-
-	malformed := [?]string {
-		"short",
-		"00112233445566778899AABBCCDDEEFF",
-		"00112233445566778899aabbccddeefz",
-		"00000000000000000000000000000000",
-		"00112233445566778899aabbccddeeff00",
-	}
-	for deviceID in malformed {
-		routerVoiceTestSendJoin(&h, &clients[0], 7, deviceID = deviceID)
-		routerTestExpectNoDatabaseQuery(&h, "expected no member check for a malformed device ID")
-		drain := routerVoiceTestDrain(&h, clients[:])
-		roomID, reason, rejected := routerVoiceTestReason(&drain, 1, .ServerVoiceJoinRejected)
-		testing.expectf(
-			t,
-			rejected && roomID == 7 && reason == VOICE_REJECT_INVALID_DEVICE,
-			"expected %q refused as an invalid device ID, got %v %q",
-			deviceID,
-			rejected,
-			reason,
-		)
-		testing.expectf(
-			t,
-			len(drain.disconnects) == 0 && len(drain.packets) == 1,
-			"expected only the refusal for %q and no disconnect",
-			deviceID,
-		)
-		RouterVoiceTestDrain_deinit(&drain)
-	}
-
-	// A join without any device ID, as a protocol 12 client would send it, is refused the same.
-	routerTestSendSealed(
-		&h,
-		&clients[0].transport,
-		1,
-		.ClientJoinVoice,
-		common.ClientJoinVoicePayload{roomId = 7},
-	)
-	routerTestExpectNoDatabaseQuery(&h, "expected no member check without a device ID")
-	drain := routerVoiceTestDrain(&h, clients[:])
-	_, reason, rejected := routerVoiceTestReason(&drain, 1, .ServerVoiceJoinRejected)
-	testing.expectf(
-		t,
-		rejected && reason == VOICE_REJECT_INVALID_DEVICE,
-		"expected a join without a device ID refused, got %v %q",
-		rejected,
-		reason,
-	)
-	RouterVoiceTestDrain_deinit(&drain)
-
-	// The session is intact: a valid join goes through.
-	session, sessionOK := MainRouterState_getPeerSession(&h.state, 1)
-	testing.expect(t, sessionOK && session.isAuthenticated, "expected the session to stay")
-	routerVoiceTestJoin(&h, &clients[0], 7, {42})
-	drain = routerVoiceTestDrain(&h, clients[:])
-	defer RouterVoiceTestDrain_deinit(&drain)
-	list, found := routerVoiceTestParticipants(&drain, 1, 7)
-	defer common.ServerVoiceParticipantsPayload_deinit(&list)
-	testing.expect(t, found && list.recipientJoined, fmt.tprintf("expected the join, got %v", list))
 }

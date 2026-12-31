@@ -92,12 +92,11 @@ set -euo pipefail
 #                   verified, also after it was deleted, with its file until then; a direct
 #                   message before and after an edit, a moderator's part of the reports, and
 #                   forged reports that read "not verified"
-#   --devices       only the device proof (dev/device-proof.sh, protocol 54, #86): accounts with
-#                   several devices, on a client and a server built with
-#                   -define:HAYCHAT_TEST_DEVICE_LISTS=true: direct and #general messages, edits and
-#                   deletes from any device to all of them, a device added later, one whose key
-#                   the sender does not know, one that was removed, and a database restored from
-#                   before the removal; the normal server refuses a second device
+#   --devices       only the device proof (dev/device-proof.sh, #86): accounts with several devices,
+#                   on a server of its own: direct and #general messages, edits and deletes from
+#                   any device to all of them, a device added later, one whose key the sender does
+#                   not know, one that was removed, a database restored from before the removal,
+#                   and new devices that come from a copied profile or a key backup
 #   --database      only the database connection proof (dev/database-proof.sh, #74, #276, #291),
 #                   with servers and a second PostgreSQL cluster of its own: a second server on the
 #                   same database is refused, or waits for one that stops; the server's sessions
@@ -604,9 +603,6 @@ echo "==> [live] building server"
 server_build_flags=()
 # The measurements time the relay as released.
 [[ "$run_measure" == true || "$run_e2ee_measure" == true ]] && server_build_flags=(-o:speed)
-# The measurement of key forwards adds a second device (#79), which a normal server refuses.
-[[ "$run_e2ee_measure" == true && "${HAYCHAT_E2EE_MEASURE_ONLY:-}" == key-forwards ]] &&
-	server_build_flags+=(-define:HAYCHAT_TEST_DEVICE_LISTS=true)
 if [[ "$run_attachments" == true ]]; then
 	# The attachment proof runs the hourly passes in the running server (#144), which only a
 	# build with this define can do; it checks that the plain one cannot.
@@ -760,11 +756,11 @@ if [[ "$run_reports" == true ]]; then
 		dev/message-report-proof.sh 127.0.0.1:12345
 fi
 
-# Only an account that is refused a second device is on the running server. Everything else happens
-# on a server and a fresh database of its own (UDP port 12354).
+# On a server and a fresh database of its own (UDP port 12354).
 if [[ "$run_devices" == true ]]; then
 	echo "==> [live] running dev/device-proof.sh"
-	run_step 600 "dev/device-proof.sh" dev/device-proof.sh 127.0.0.1:12345
+	run_step 600 "dev/device-proof.sh" env HAYCHAT_SERVER_BIN="$plain_server_bin" \
+		dev/device-proof.sh
 fi
 
 # It leaves the running server and its database alone: its own servers (UDP ports 12348 to 12353)

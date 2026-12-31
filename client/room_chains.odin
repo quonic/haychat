@@ -139,8 +139,8 @@ ROOM_KEY_LEFT_OUT_FORMAT ::
 	"%s cannot read new messages in this room yet. Their encryption key could not be used."
 ROOM_KEY_LEFT_OUT_NAMES_MAX :: 3
 ROOM_OWN_KEY_REFUSED_TEXT ::
-	"Not sent: the server keeps refusing your encryption key. This happens when your account is " +
-	"also open somewhere else with a key of its own. Try again in a minute."
+	"Not sent: the server keeps refusing your encryption keys. This can happen while one of your " +
+	"computers gets new ones. Try again in a minute."
 // How often one chain waits for this account's own key (State_e2eePublishLater).
 ROOM_OWN_KEY_WAITS_MAX :: 2
 // After this many envelopes for one chain an account is left out the first time it is named, so
@@ -358,7 +358,7 @@ ROOM_CHAIN_HISTORY_WAIT_MAX_MS :: 30_000
 // The chains that this account still has to forward to somebody it added (#79), the next one last.
 // They stay when the connection is lost and go on with the next one. When the client ends they are
 // gone: the newcomer asks the members for every chain that a message needs and that did not come,
-// and asks again whenever a member comes online (State_roomChainsPeerOnline).
+// and asks again whenever a member comes online (State_roomChainsMemberOnline).
 RoomChainForwards :: struct {
 	newcomerUserID: int,
 	sinceMS:        i64,
@@ -2864,8 +2864,9 @@ State_roomChainsAnsweredSince :: proc(
 // A member of serverID's encrypted rooms came online (presence): the chains this session still
 // waits for are asked for again, since that member may hold them: in a Full history room any chain,
 // in others their own.
-State_roomChainsPeerOnline :: proc(state: ^State, serverID, userID: int) {
-	if userID <= 0 || userID == State_selfUserID(state, serverID) {
+// Another device of this account is such a member too (State_receiveAccountDevices).
+State_roomChainsMemberOnline :: proc(state: ^State, serverID, userID: int) {
+	if userID <= 0 {
 		return
 	}
 	rooms := make([dynamic]int, 0, 4)

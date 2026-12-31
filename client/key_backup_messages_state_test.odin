@@ -115,7 +115,6 @@ messagesStateTestFresh :: proc(dir: string) -> State {
 		{Server{id = DM_E2EE_TEST_SERVER - 1, name = "New", host = "chat.example.org", port = 1}},
 	)
 	defer Config_deinit(&config)
-	ensureDeviceID(&config)
 	assert(writeConfigFile(keyBackupTestJoin(dir, "config.json"), config), "expected a config")
 	state := State_initFromConfig(config)
 	state.keyStoreDir = keyStoreDirForProfile(dir, config)
@@ -297,7 +296,6 @@ testKeyBackupOverTheSameAccount :: proc(t: ^testing.T) {
 		cacheTestPump(bob)
 		configPath := keyBackupTestJoin(test.root, "config.json")
 		config := keyBackupTestReadFile(configPath)
-		deviceID := strings.clone(bob.config.device_id, context.temp_allocator)
 
 		if whole {
 			keyBackupTestRemoved(bob)
@@ -310,7 +308,6 @@ testKeyBackupOverTheSameAccount :: proc(t: ^testing.T) {
 			testing.expect(t, bob.keyBackup.restored, "expected the restore done")
 			// This computer's file, not the one in the backup, which had the same name.
 			testing.expect_value(t, messagesStateTestCacheFile(t, bob).fileID, known.fileID)
-			testing.expect(t, bob.config.device_id != deviceID, "expected a new device ID")
 			// The sessions ended, and the job waits for the next one.
 			serverID := bob.config.servers[0].id
 			testing.expect_value(t, State_selfUserID(bob, serverID), 0)
@@ -329,8 +326,7 @@ testKeyBackupOverTheSameAccount :: proc(t: ^testing.T) {
 		if !whole {
 			testing.expect(
 				t,
-				slice.equal(keyBackupTestReadFile(configPath), config) &&
-				bob.config.device_id == deviceID,
+				slice.equal(keyBackupTestReadFile(configPath), config),
 				"expected the profile's config unchanged",
 			)
 		}

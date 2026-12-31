@@ -12,10 +12,12 @@ import "core:strings"
 // so that a proof has several computers without waiting for each to notice that it is a copy.
 
 HeadlessDeviceJSON :: struct {
-	key:       string,
-	addedAt:   u64,
-	removedAt: u64, // 0 while active
-	self:      bool, // This computer
+	key:         string,
+	addedAt:     u64,
+	removedAt:   u64, // 0 while active
+	self:        bool, // This computer
+	online:      bool, // By what the servers say, like lastSeenDay (State_deviceSeen)
+	lastSeenDay: int,
 }
 
 HeadlessDevicesJSON :: struct {
@@ -51,18 +53,6 @@ HEADLESS_DEVICE_STANDING_NAMES := [OwnDeviceStanding]string {
 	.NoRoom  = "no_room",
 }
 
-// False, with an answer to the command, in a build in which an account has one device.
-@(private = "file")
-headlessDevicesAreOn :: proc(
-	harness: ^HeadlessHarness,
-	command: ^HeadlessParsedCommand,
-) -> bool {
-	when !common.DEVICE_LISTS_ENABLED {
-		headlessWriteError(harness, command.name, "an account has one device in this build")
-	}
-	return common.DEVICE_LISTS_ENABLED
-}
-
 @(private = "file")
 headlessDeviceHex :: proc(key: common.DevicePublicKeyBytes) -> string {
 	builder := strings.builder_make(context.temp_allocator)
@@ -74,14 +64,18 @@ headlessDeviceHex :: proc(key: common.DevicePublicKeyBytes) -> string {
 
 @(private = "file")
 headlessDeviceEntry :: proc(
+	state: ^State,
 	device: common.DeviceEntry,
 	ownKey: common.DevicePublicKeyBytes,
 ) -> HeadlessDeviceJSON {
+	seen := State_deviceSeen(state, device.deviceKey)
 	return {
 		headlessDeviceHex(device.deviceKey),
 		device.addedAt,
 		device.removedAt,
 		device.deviceKey == ownKey,
+		seen.isOnline,
+		seen.lastSeenDay,
 	}
 }
 
@@ -104,10 +98,11 @@ headlessCommandDeviceList :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 	ownKey, _ := Config_deviceKey(state.config)
 	devices := make([dynamic]HeadlessDeviceJSON, context.temp_allocator)
 	if len(known.devices) == 0 {
-		append(&devices, headlessDeviceEntry(common.accountKeyDevice(known.accountKey), ownKey))
+		account := common.accountKeyDevice(known.accountKey)
+		append(&devices, headlessDeviceEntry(state, account, ownKey))
 	}
 	for device in known.devices {
-		append(&devices, headlessDeviceEntry(device, ownKey))
+		append(&devices, headlessDeviceEntry(state, device, ownKey))
 	}
 	headlessWriteJSON(
 		harness,
@@ -135,9 +130,6 @@ headlessCommandDeviceStatus :: proc(harness: ^HeadlessHarness, command: ^Headles
 }
 
 headlessCommandDeviceAdd :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
-	if !headlessDevicesAreOn(harness, command) {
-		return
-	}
 	key, errorText := State_writeCopyAsDevice(&harness.state, command.args[0])
 	if len(errorText) > 0 {
 		headlessWriteError(harness, command.name, errorText)
@@ -170,8 +162,6 @@ State_writeCopyAsDevice :: proc(
 	}
 	deviceKey, _ = Config_deviceKey(copied)
 	Config_knowDevice(&copied, deviceKey)
-	delete(copied.device_id)
-	copied.device_id = ""
 	if os.make_directory_all(dir) != nil ||
 	   !writeConfigFile(fmt.tprintf("%s/config.json", dir), copied, {.Flush}) {
 		return {}, "the profile cannot be written"
@@ -208,9 +198,6 @@ headlessFindDevice :: proc(
 }
 
 headlessCommandDeviceRemove :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
-	if !headlessDevicesAreOn(harness, command) {
-		return
-	}
 	state := &harness.state
 	key, errorText := headlessFindDevice(state, command.args[0])
 	if len(errorText) == 0 {
@@ -227,9 +214,6 @@ headlessCommandDeviceRemove :: proc(harness: ^HeadlessHarness, command: ^Headles
 }
 
 headlessCommandDeviceBecome :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
-	if !headlessDevicesAreOn(harness, command) {
-		return
-	}
 	state := &harness.state
 	removed: [dynamic; 1]common.DevicePublicKeyBytes
 	if command.argCount > 0 {
@@ -247,9 +231,6 @@ headlessCommandDeviceCopy :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 	isCopied := command.args[0] == "yes"
 	if !isCopied && command.args[0] != "no" {
 		headlessWriteError(harness, command.name, "usage: device-copy yes|no")
-		return
-	}
-	if !headlessDevicesAreOn(harness, command) {
 		return
 	}
 	state := &harness.state

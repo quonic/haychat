@@ -1,5 +1,8 @@
 # Written by ./dev/lint.sh --update; see dev/tools/repo-lint/shapes.odin. Never by hand.
-[wire] protocolVersion 56
+[wire] protocolVersion 57
+AccountDevice.deviceKey: DevicePublicKeyBytes
+AccountDevice.isOnline: bool
+AccountDevice.lastSeenDay: int
 AdminAction.Ban = 3
 AdminAction.DecideRegistration = 9
 AdminAction.DeleteRole = 5
@@ -212,7 +215,6 @@ ClientIdentityPayload.claims: ClientSignInClaims
 ClientIdentityPayload.clientDeviceKey: DevicePublicKeyBytes
 ClientIdentityPayload.nickname: string
 ClientJoinVoicePayload.deafened: bool
-ClientJoinVoicePayload.deviceId: string
 ClientJoinVoicePayload.muted: bool
 ClientJoinVoicePayload.rejoin: bool
 ClientJoinVoicePayload.roomId: int
@@ -316,7 +318,6 @@ DeviceListsResult.NothingNew = 2
 DeviceListsResult.Stored = 1
 DeviceListsResult.Unknown = 4
 DeviceRefusal.NotListed = 0
-DeviceRefusal.NotSupported = 3
 DeviceRefusal.Removed = 1
 DeviceRefusal.TooManyDevices = 2
 DirectConversationSummary.lastAttachments: [dynamic]AttachmentRef
@@ -546,6 +547,7 @@ MessageType.EncryptedPacket = 20
 MessageType.None = 0
 MessageType.Ping = 10
 MessageType.Pong = 11
+MessageType.ServerAccountDevices = 276
 MessageType.ServerAccountUpdated = 155
 MessageType.ServerAddedRole = 29
 MessageType.ServerAdminActionResult = 153
@@ -851,6 +853,7 @@ RoomType.ChatAndVoice = 3
 RoomType.Container = 0
 RoomType.Forum = 4
 RoomType.Voice = 2
+ServerAccountDevicesPayload.devices: [dynamic]AccountDevice
 ServerAccountUpdatedPayload.isAdmin: bool
 ServerAccountUpdatedPayload.isRestricted: bool
 ServerAccountUpdatedPayload.nickname: string

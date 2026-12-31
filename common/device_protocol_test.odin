@@ -13,9 +13,8 @@ testDeviceEnumWireValuesArePinned :: proc(t: ^testing.T) {
 		int(DeviceRefusal.NotListed) == 0 &&
 		int(DeviceRefusal.Removed) == 1 &&
 		int(DeviceRefusal.TooManyDevices) == 2 &&
-		int(DeviceRefusal.NotSupported) == 3 &&
-		len(DeviceRefusal) == 4,
-		"expected NotListed 0, Removed 1, TooManyDevices 2 and NotSupported 3",
+		len(DeviceRefusal) == 3,
+		"expected NotListed 0, Removed 1 and TooManyDevices 2",
 	)
 	assert(
 		int(DeviceListsResult.Fetched) == 0 &&

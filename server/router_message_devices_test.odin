@@ -10,8 +10,8 @@ import "core:testing"
 // key a session's messages have to be signed with, and which wrap each session gets. What the
 // database decides is in database_message_devices_test.odin.
 
-// A session that signed in with a key of its own, which only a server that takes device lists
-// lets in (DEVICE_LISTS_ENABLED), so the test puts the key into the session.
+// A session that signed in with a key of its own. How that comes about is in
+// router_devices_test.odin, so the test puts the key into the session.
 @(private = "file")
 RouterTestDevice :: struct {
 	peerID:    u32,

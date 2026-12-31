@@ -1112,8 +1112,7 @@ are upper limits. `dev/key-forwards-measure.sh`; every chain has one message.
 **What is real:** every chain was started, sealed, stored and used by a client the normal way. The
 writers only dropped the chain before each message instead of starting the program anew, and four
 members wrote all of them. The first 200 of the 1000 chains are of one epoch and the other 800 of a
-later one, because everybody added between the sizes raises it; the 5000 are of one. The second device
-needs `HAYCHAT_TEST_DEVICE_LISTS`.
+later one, because everybody added between the sizes raises it; the 5000 are of one.
 
 ### Before the change
 

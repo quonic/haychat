@@ -65,9 +65,8 @@ set -euo pipefail
 #                   by what a busy machine skipped (playoutSkippedMS, J's captureDropped), and
 #                   must not end below what the jitter buffer needs (depth). voice-check must find
 #                   every burst whole (--bursts) and the noise between them as before.
-#   4. one session per user (protocol 13): G and H share one identity key (H's profile is a
-#                   copy of G's) but have different device IDs (the copy's `device_id` is
-#                   changed in its config.json). G joins room 1, then H joins room 1: G must get
+#   4. one session per user (protocol 13): G and H are one account (H's profile is a copy of
+#                   G's, and a device of its own once it has signed in). G joins room 1, then H joins room 1: G must get
 #                   voice_left "joined voice on another device" and go idle without a re-join,
 #                   and both must see a participant list that names the user exactly once,
 #                   joined only on H.
@@ -738,23 +737,12 @@ if [[ "$run_faults" == 1 ]]; then
 	echo "==> [voice] delay given back passed"
 fi
 
-echo "==> [voice] one session per user: G and H, one identity, two device IDs"
+echo "==> [voice] one session per user: G and H, one account"
 start_client g "voice-g-$run_tag"
 expect_connected g
 user_g=$(connected_user_id g)
-# loadConfig saved G's profile, device ID included, before G connected. H gets a copy of it:
-# the same identity key and, until it is changed here, the same device ID.
+# loadConfig saved G's profile before G connected. H gets a copy of it.
 copy_profile g h
-h_config="$work_dir/profile-h/haychat/config.json"
-g_device=$(grep -oE '"device_id":"[0-9a-f]{32}"' "$work_dir/profile-g/haychat/config.json") ||
-	fail "[session] G's config.json has no device_id"
-h_device_id=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
-[[ "$h_device_id" =~ ^[0-9a-f]{32}$ ]] || fail "[session] could not make a device ID"
-[[ "$g_device" != "\"device_id\":\"$h_device_id\"" ]] || fail "[session] the IDs collided"
-sed -i -E "s/\"device_id\":\"[0-9a-f]{32}\"/\"device_id\":\"$h_device_id\"/" "$h_config"
-grep -qF "\"device_id\":\"$h_device_id\"" "$h_config" ||
-	fail "[session] could not change the copy's device_id"
-echo "    copied G's profile for H and gave the copy its own device_id"
 start_client h "voice-g-$run_tag" h
 expect_connected h
 user_h=$(connected_user_id h)

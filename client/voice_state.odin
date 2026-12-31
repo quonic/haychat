@@ -310,7 +310,6 @@ State_voiceSendJoin :: proc(
 			muted = state.voice.mutedTold,
 			deafened = state.voice.deafened,
 			rejoin = rejoin,
-			deviceID = state.config.device_id,
 		},
 	)
 }

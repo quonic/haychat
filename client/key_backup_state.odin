@@ -5,6 +5,7 @@ import "base:runtime"
 import "core:crypto"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -115,6 +116,8 @@ KeyBackupConfirmation :: struct {
 	isFull:          bool,
 	removed:         Maybe(common.DevicePublicKeyBytes),
 	known:           common.KnownDeviceLists,
+	// How long ago the backup was made, in seconds, when a restore depends on that.
+	age:             i64,
 	// Servers with saved contacts that are no longer in the list, so there is no name to show.
 	unlistedServers: int,
 	// Messages of the account that goes are kept on this device (#85), and go with it.
@@ -130,6 +133,14 @@ KeyBackupAdded :: struct {
 	isSeen: bool, // It was in view, and is dropped with the rest of the section
 	err:    KeyBackupError,
 	result: MessageCacheImportResult,
+}
+
+// What the page after a restore says of the backup.
+KeyBackupRestored :: struct {
+	madeAt:       i64, // Unix seconds
+	hasMessages:  bool,
+	// The computer that wrote it is not used any more, and is going to be removed.
+	writerIsGone: bool,
 }
 
 KeyBackupConfirmation_deinit :: proc(confirmation: ^KeyBackupConfirmation) {
@@ -163,6 +174,8 @@ KeyBackupForm :: struct {
 	confirmation:     KeyBackupConfirmation, // Confirming
 	// How many confirmations there were: each is a question of its own (viewKeyBackupConfirmation).
 	asked:            int,
+	// exportPassphrase has words that HayChat suggested, and they are on screen.
+	suggested:        bool,
 	// Without the messages of this device: the box was unticked.
 	leaveOutMessages: bool,
 	exportedPath:     string, // owned: where the last export went
@@ -175,6 +188,7 @@ KeyBackupForm :: struct {
 	// The keys of this account were just restored: Settings → Keys says so, with the warning
 	// about the old installation (decision 3).
 	restored:         bool,
+	restoredFrom:     KeyBackupRestored,
 	added:            KeyBackupAdded,
 	// The user scrolled away from the line that says how far adding is, or never saw it.
 	addingOutOfView:  bool,
@@ -411,9 +425,18 @@ State_keyBackupPercent :: proc(state: ^State) -> int {
 // ── Settings → Keys ──────────────────────────────────────────────
 
 // Whether the section is on screen: Settings' Keys tab, or the first run's restore, which is
-// the same tab without the others.
+// the same tab without the others. Add a computer… (Settings → Devices) is its export with other
+// words around it.
 State_keyBackupShown :: proc(state: ^State) -> bool {
-	return state.settingsOpen && state.settings.tab == .Keys
+	return state.settingsOpen && (state.settings.tab == .Keys || State_addingComputer(state))
+}
+
+State_addingComputer :: proc(state: ^State) -> bool {
+	return(
+		state.settingsOpen &&
+		state.settings.tab == .Devices &&
+		state.devices.page == .Add \
+	)
 }
 
 // Shows the section from the first-run screen, which has no tabs, and the way back.
@@ -454,6 +477,7 @@ keyBackupFormHolds :: proc(form: KeyBackupForm) -> bool {
 		cap(form.exportPassphrase) > 0 ||
 		cap(form.exportRepeat) > 0 ||
 		cap(form.importPassphrase) > 0 ||
+		form.suggested ||
 		len(form.importPath) > 0 ||
 		form.phase == .Confirming ||
 		len(form.exportedPath) > 0 ||
@@ -509,6 +533,9 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 		State_storageFilesChanged(state)
 		return true
 	}
+	if job.kind == .Export && job.err == .None {
+		State_noteKeyBackup(state, job.path)
+	}
 	if !shown {
 		return true
 	}
@@ -527,6 +554,7 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 		form.exportedSkipped = job.export.skipped
 		ui.wipePassword(&form.exportPassphrase)
 		ui.wipePassword(&form.exportRepeat)
+		form.suggested = false
 	case .Open:
 		if job.err != .None {
 			setResult(form, &form.importError, keyBackupErrorText(job.err))
@@ -622,6 +650,30 @@ State_collectKeyBackup :: proc(
 	return err, keyBackupErrorText(err)
 }
 
+// Other words: a passphrase that HayChat suggests, for the user to write down and type once.
+State_keyBackupSuggest :: proc(state: ^State) {
+	form := &state.keyBackup
+	if form.phase != .Idle {
+		return
+	}
+	suggestPassphrase(&form.exportPassphrase)
+	ui.wipePassword(&form.exportRepeat)
+	form.suggested = true
+	setResult(form, &form.exportError, "")
+}
+
+// Choose my own: the user types both.
+State_keyBackupOwnPassphrase :: proc(state: ^State) {
+	form := &state.keyBackup
+	if form.phase != .Idle {
+		return
+	}
+	ui.wipePassword(&form.exportPassphrase)
+	ui.wipePassword(&form.exportRepeat)
+	form.suggested = false
+	setResult(form, &form.exportError, "")
+}
+
 // Why the export form is not ready to ask for a file (static), or "".
 State_keyBackupExportProblem :: proc(state: ^State) -> string {
 	form := &state.keyBackup
@@ -629,7 +681,11 @@ State_keyBackupExportProblem :: proc(state: ^State) -> string {
 		return keyBackupErrorText(err)
 	}
 	if string(form.exportPassphrase[:]) != string(form.exportRepeat[:]) {
-		return KEY_BACKUP_PASSPHRASES_DIFFER_MESSAGE
+		return(
+			form.suggested \
+			? "These are not the five words above, with one space between them." \
+			: KEY_BACKUP_PASSPHRASES_DIFFER_MESSAGE \
+		)
 	}
 	return ""
 }
@@ -660,6 +716,12 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 		.SaveKeyBackup,
 	)
 	setResult(form, &form.exportError, reason)
+}
+
+// The profile remembers the file (Config.key_backups).
+State_noteKeyBackup :: proc(state: ^State, path: string) {
+	Config_noteKeyBackup(&state.config, path, deviceNow())
+	State_saveConfig(state)
 }
 
 // "haychat-keys-2026-12-24.hckeys", temp-allocated.
@@ -840,9 +902,6 @@ State_keyBackupConfirmation :: proc(
 // What the restore asks about the account's computers.
 @(private = "file")
 State_keyBackupConfirmDevices :: proc(state: ^State, confirmation: ^KeyBackupConfirmation) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	contents := &confirmation.contents
 	confirmation.isActive =
 		confirmation.sameAccount && State_ownDeviceStanding(state) == .Active
@@ -866,6 +925,65 @@ State_keyBackupConfirmDevices :: proc(state: ^State, confirmation: ^KeyBackupCon
 		confirmation.asksWriter ||= device.deviceKey == contents.device
 	}
 	confirmation.asksWriter &&= !confirmation.isActive
+	if !confirmation.isActive {
+		confirmation.age = max(0, time.time_to_unix(time.now()) - contents.createdAt)
+	}
+}
+
+// The computers that this one can take the place of, oldest first. The one that wrote the backup is
+// not among them, since the user just said that it is in use. In the front of buffer.
+KeyBackupConfirmation_replaceable :: proc(
+	confirmation: ^KeyBackupConfirmation,
+	buffer: ^[common.DEVICES_ACTIVE_MAX]common.DeviceEntry,
+) -> []common.DeviceEntry {
+	known := &confirmation.known
+	devices := common.activeDevices(known.accountKey, known.devices[:], buffer)
+	count := 0
+	for device in devices {
+		if !confirmation.asksWriter || device.deviceKey != confirmation.contents.device {
+			devices[count] = device
+			count += 1
+		}
+	}
+	slice.sort_by(devices[:count], proc(a, b: common.DeviceEntry) -> bool {
+		return a.addedAt < b.addedAt
+	})
+	return devices[:count]
+}
+
+// What the user calls a computer of the backup's account, there or here. Temporary or static.
+State_keyBackupDeviceTitle :: proc(
+	state: ^State,
+	contents: ^KeyBackupContents,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> string {
+	if title := State_deviceTitle(state, deviceKey); title != DEVICE_WITHOUT_NAME {
+		return title
+	}
+	for device in contents.devices {
+		if device.deviceKey == deviceKey && len(device.name) > 0 {
+			return common.nameInText(device.name)
+		}
+	}
+	return DEVICE_WITHOUT_NAME
+}
+
+// "5 weeks", for a file that is older than a day; "" for one that is not. Temporary or static.
+keyBackupAgeText :: proc(age: i64) -> string {
+	days := age / DEVICE_DAY_SECONDS
+	switch {
+	case days < 1:
+		return ""
+	case days == 1:
+		return "1 day"
+	case days < 14:
+		return fmt.tprintf("%d days", days)
+	case days < 9 * 7:
+		return fmt.tprintf("%d weeks", days / 7)
+	case days < 2 * 365:
+		return fmt.tprintf("%d months", days / 30)
+	}
+	return fmt.tprintf("%d years", days / 365)
 }
 
 // Whether the user has to say which computer this one takes the place of.
@@ -887,6 +1005,7 @@ keyBackupIsAnswered :: proc(confirmation: KeyBackupConfirmation) -> bool {
 State_keyBackupAnswerWriter :: proc(state: ^State, answer: KeyBackupWriterAnswer) {
 	if form := &state.keyBackup; form.phase == .Confirming && form.confirmation.asksWriter {
 		form.confirmation.writer = answer
+		form.confirmation.removed = nil
 	}
 }
 
@@ -1023,6 +1142,11 @@ State_keyBackupRestore :: proc(
 	devices: KeyBackupDevices,
 	importID := "",
 ) {
+	restoredFrom := KeyBackupRestored {
+		madeAt       = contents.createdAt,
+		hasMessages  = contents.messages.present,
+		writerIsGone = devices.writerIsGone,
+	}
 	err := State_applyKeyBackup(state, contents, importID, devices)
 	if err != .None {
 		State_keyBackupConfirmedFailed(state, err)
@@ -1032,6 +1156,7 @@ State_keyBackupRestore :: proc(
 	// the first run then goes on after the note.
 	State_openSettings(state, .Keys)
 	state.keyBackup.restored = true
+	state.keyBackup.restoredFrom = restoredFrom
 	state.keyBackup.scrollToTop = true
 }
 
@@ -1084,8 +1209,7 @@ State_applyKeyBackup :: proc(
 	importID := "",
 	devices := KeyBackupDevices{},
 ) -> KeyBackupError {
-	if common.DEVICE_LISTS_ENABLED &&
-	   keyBackupIsSameAccount(contents, state.config) &&
+	if keyBackupIsSameAccount(contents, state.config) &&
 	   State_ownDeviceStanding(state) == .Active {
 		return .AlreadyActive
 	}

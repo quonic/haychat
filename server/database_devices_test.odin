@@ -9,8 +9,7 @@ import "core:testing"
 import "pg"
 
 // Runs the device statements (#86, protocol 50, migration 28) against a real PostgreSQL when
-// HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql). The statements do not know the
-// gate (DEVICE_LISTS_ENABLED is the router's), so these run in a normal build.
+// HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql).
 
 DEVICES_TEST_CREATED :: u64(1_700_000_000)
 
@@ -107,6 +106,7 @@ devicesTestSignIn :: proc(
 		identity.device.changed.devices[:],
 		context.temp_allocator,
 	)
+	identity.device.seen = slice.clone_to_dynamic(identity.device.seen[:], context.temp_allocator)
 	return identity
 }
 
@@ -492,6 +492,40 @@ testDeviceSignInAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	again := devicesTestSignIn(conn, alice, phone, second)
 	assert(!again.device.changed.stored, "expected the same list to change nothing")
+
+	// When each device was here last: at its last sign-in, or when it left.
+	seenDay :: proc(seen: [dynamic]common.AccountDevice, device: DevicesTestKey) -> int {
+		assert(len(seen) == 2, fmt.tprintf("expected both devices, got %v", seen))
+		for entry in seen {
+			if entry.deviceKey == device.device {
+				return entry.lastSeenDay
+			}
+		}
+		return -1
+	}
+	assert(len(first.device.seen) == 0, "expected nothing to tell an account with one device")
+	devicesTestExec(conn, "UPDATE user_devices SET last_seen_on = last_seen_on - 40")
+	seen := devicesTestSignIn(conn, alice, phone).device.seen
+	today := seenDay(seen, phone)
+	assert(
+		today > 20_000 && seenDay(seen, alice) == today - 40,
+		fmt.tprintf("expected the phone seen today and the other one before, got %v", seen),
+	)
+	left := databaseExecuteRequest(
+		conn,
+		common.DatabaseDevicesRequest {
+			action = .Left,
+			requesterUserId = userID,
+			deviceKey = alice.device,
+		},
+	)
+	defer IPC__database_query_response_deinit(left)
+	leftResult, leftOK := left.result.(common.DatabaseDevicesResult)
+	assert(
+		left.success && leftOK && leftResult.userId == userID &&
+		seenDay(leftResult.seen, alice) == today,
+		"expected the day on which the first device left",
+	)
 	assert(
 		devicesTestSignIn(conn, alice, laptop, second).device.status == .NotListed,
 		"expected a device that the list does not have to be asked again",

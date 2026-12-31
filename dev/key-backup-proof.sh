@@ -13,28 +13,30 @@ set -euo pipefail
 #                knows is older than the server's, and it has no pin for carol. Then alice's client
 #                quits for good, and carol's for now.
 #   4. import:   a new, empty profile (--offline) refuses the backup with a wrong passphrase and
-#                stays as it was, then takes it. It signs in as the same account, with a device
-#                ID of its own and the server's key pinned before the first connection.
+#                stays as it was, then takes it. It signs in as the same account, as a device of its
+#                own (#86): with new keys, the file's encryption key only for opening, and the
+#                server's key pinned before the first connection.
 #   5. first:    (protocol 43, #259) a backup has only the digest of bob's ML-KEM key. It matches
 #                at sign-in and bob's bundle is not fetched, until the first thing the restored
 #                client seals, a room message, which bob opens.
 #   6. trust:    bob is still verified, the room's log verifies at the newer version, and the old
 #                direct messages and room messages open.
 #   7. contact:  bob's client, which ran the whole time, saw no key change: alice is still
-#                verified with the same key, and messages open both ways. Carol was away: the
-#                digest covers when alice's bundle was signed, so the restore costs carol one
-#                fetch, which brings the pinned keys, and carol opens the room message. At carol's
-#                next sign-in the digest matches, and carol's first direct message reaches alice.
+#                verified, with one device more, and messages open both ways. Carol was away: the
+#                digest covers alice's devices, so the restore costs carol one fetch, and carol
+#                opens the room message. At carol's next sign-in the digest matches, and carol's
+#                first direct message reaches alice.
 #   8. restart:  the restored profile starts again, every digest matches, and its first direct
 #                message goes out.
-#   9. old:      the account makes a new encryption key after the backup, which bob takes without
-#                a word: alice stays verified (protocol 50, #86), because "verified" belongs to the
-#                account's key, and only that signs encryption keys. Then the old backup is
-#                restored over it. The old key is signed again, so bob takes it like any newer one,
-#                not as a refused key, and first messages open both ways. The backup has no pin for
-#                carol, but the profile it is restored over keeps its own, verified since (#367).
-#                Carol, who pinned the new key and was away for the restore, fetches the old one at
-#                sign-in because its digest differs, and carol's message opens too.
+#   9. old:      the restored profile loses its encryption key and makes a new one, which bob takes
+#                without a word (protocol 50): "verified" belongs to the account's key. The backup is
+#                refused there, since the computer is one of the account's, and its messages are all
+#                there already. A third profile takes the same old file and is one device more: the
+#                file knows nothing of the second, and removes nothing. Then it removes the second.
+#                That one takes the old file too and is back, as a new device: the file does not undo
+#                the removal, and what the profile learned since the backup stays, carol whom it
+#                verified (#367) and its messages (#85). Bob and carol have alice verified and with
+#                the same three devices in the end, and everybody reads everybody.
 #  10. secrets:  no client printed or logged a passphrase or a private key, and no plaintext is
 #                left next to the profiles.
 #
@@ -139,17 +141,18 @@ keys_heard() {
 		grep -E "^\\{\"event\":\"user_keys\",.*\"userID\":$2," || true
 }
 
-# key_loaded_since CLIENT USER_ID START: that account's bundle was fetched once after START, and
-# its ML-KEM key is in memory now.
+# key_loaded_since CLIENT USER_ID START [DEVICES]: the bundles of that account's devices (default 1)
+# were fetched once after START, with a line for each, and their ML-KEM keys are in memory now.
 key_loaded_since() {
 	local heard
 	heard=$(keys_heard "$1" "$2" "$3")
-	[[ $(grep -c . <<<"$heard") == 1 && $(field "$heard" kemKeyLoaded) == true ]] ||
+	[[ $(grep -c . <<<"$heard") == "${4:-1}" &&
+		$(field "$(tail -n 1 <<<"$heard")" kemKeyLoaded) == true ]] ||
 		fail "client $1 did not load user $2's ML-KEM key once: ${heard:-no user_keys}"
 }
 
-# first_direct FROM TO TO_USER_ID TEXT SINCE: the first message FROM seals to that account since
-# its line SINCE (a start, or a restore). The key store holds only the digest of the account's
+# first_direct FROM TO TO_USER_ID TEXT SINCE [DEVICES]: the first message FROM seals to that account
+# and its devices since its line SINCE (a start, or a restore). The key store holds only the digest of the account's
 # ML-KEM key, so the message is queued, the bundle is fetched, and TO opens the message.
 first_direct() {
 	local from=$1 to=$2 peerID=$3 text=$4 since=$5 heard start
@@ -159,7 +162,7 @@ first_direct() {
 	send_direct "$from" "$to" "$peerID" "$text"
 	[[ "$last_result" == *'"queued":true'* ]] ||
 		fail "$from had user $peerID's ML-KEM key in memory: $last_result"
-	key_loaded_since "$from" "$peerID" "$start"
+	key_loaded_since "$from" "$peerID" "$start" "${6:-1}"
 }
 
 # room_message CLIENT TEXT START: waits for an opened message of the encrypted room.
@@ -190,6 +193,50 @@ opened_history() {
 		expect_event "$client" "$pattern" "$start" "$client's $command does not open $text" \
 			>/dev/null
 	done
+}
+
+# is_device CLIENT STANDING IS_ACCOUNT_KEY OLDER_KEYS: what its device-status says.
+is_device() {
+	expect_ok "$1" device-status
+	[[ $(field "$last_result" standing) == "$2" && $(field "$last_result" isAccountKey) == "$3" &&
+		$(field "$last_result" olderKeys) == "$4" && $(field "$last_result" copyQuestion) == false ]] ||
+		fail "client $1 is not such a device ($2, account key $3, $4 older keys): $last_result"
+}
+
+device_key() {
+	expect_ok "$1" device-status >&2
+	field "$last_result" key
+}
+
+# devices_of CLIENT USER_ID ACTIVE REMOVED: waits until CLIENT knows that many devices of an account.
+devices_of() {
+	local active removed
+	for _ in $(seq 1 50); do
+		expect_ok "$1" device-list "$2" >/dev/null
+		removed=$({ grep -oE '"removedAt":[1-9]' <<<"$last_result" || true; } | wc -l)
+		active=$({ grep -oE '"removedAt":0' <<<"$last_result" || true; } | wc -l)
+		[[ $active -ne $3 || $removed -ne $4 ]] || return 0
+		sleep 0.2
+	done
+	fail "client $1 knows $active active and $removed removed devices of $2, not $3 and $4: $last_result"
+}
+
+# only_verified CLIENT START: nothing it heard of alice's keys after START was anything but verified.
+only_verified() {
+	if tail -n "+$(($2 + 1))" "$work_dir/$1.out" | grep -F '{"event":"user_keys",' |
+		grep -F "\"userID\":$alice_id," | grep -vF '"keyState":"verified",'; then
+		fail "client $1 reported a key change of alice's"
+	fi
+}
+
+# nothing_new CLIENT START: the backup's messages were compared with the profile's, which has them.
+nothing_new() {
+	local added
+	added=$(expect_event "$1" '^\{"event":"key_messages",' "$2" \
+		"nothing was said about the backup's messages")
+	[[ $(field "$added" error) == "" && $(field "$added" messages) == 0 &&
+		$(field "$added" present) -gt 0 && $(field "$added" refused) == 0 ]] ||
+		fail "the backup's messages were not compared with the profile's: $added"
 }
 
 cd "$repo_dir"
@@ -288,7 +335,6 @@ for _ in $(seq 1 100); do
 	sleep 0.1
 done
 new_identity=$(config_value new public_key)
-new_device=$(config_value new device_id)
 before=$(sha256sum <"$work_dir/profile-new/haychat/config.json")
 key_command n key-import "$backup" "not the passphrase"
 expect_key_error "a wrong passphrase opened the backup" "wrong"
@@ -298,10 +344,15 @@ key_command n key-import "$backup" "$passphrase"
 [[ "$last_result" == '{"ok":true,'* ]] || fail "the import failed"
 expect_ok n wait connected 10000
 expect_ok n wait room_list 5000
-for key in private_key public_key encryption_public_key encryption_kem_seed display_name; do
+for key in private_key public_key display_name; do
 	[[ $(config_value new "$key") == "$(config_value a "$key")" ]] ||
 		fail "the restored profile has another $key"
 done
+for key in encryption_public_key encryption_kem_seed; do
+	[[ $(config_value new "$key") != "$(config_value a "$key")" ]] ||
+		fail "the restored profile shares its $key with the one that wrote the backup"
+done
+is_device n active false 1
 [[ $(config_value new public_key) != "$new_identity" ]] || fail "the profile kept its own key"
 # The harness keeps a pin in memory only, so alice's is known from her key store's file name. An
 # import writes it: the server is known before the first connection.
@@ -310,9 +361,6 @@ fingerprint=$(config_value new pinned_server_fingerprint)
 [[ -n "$fingerprint" && "${stores[0]##*/}" == "$fingerprint.json" &&
 	$(config_value new pinned_server_public_key) =~ ^[0-9a-f]{64}$ ]] ||
 	fail "the restored profile does not pin the server ('$fingerprint')"
-device=$(config_value new device_id)
-[[ "$device" =~ ^[0-9a-f]{32}$ && "$device" != "$(config_value a device_id)" &&
-	"$device" != "$new_device" ]] || fail "the restored profile has no device ID of its own"
 expect_ok b users
 accounts=$(grep -oE "\{\"id\":[0-9]+,\"nickname\":\"$alice\"," <<<"$last_result")
 [[ "$accounts" == "{\"id\":$alice_id,\"nickname\":\"$alice\"," ]] ||
@@ -329,7 +377,8 @@ digest_has "$digests" matched "$bob_id" || fail "bob's digest does not match the
 if digest_has "$digests" matched "$carol_id"; then
 	fail "the backup has a pin for carol, whom alice met after it: $digests"
 fi
-room_log n 3 0 >/dev/null
+# The server wrote the new computer into the log.
+room_log n 4 0 >/dev/null
 heard=$(keys_heard n "$bob_id" 0)
 [[ -z "$heard" ]] || fail "the restored client fetched bob's bundle before it had to: $heard"
 bstart=$(lines b)
@@ -348,7 +397,7 @@ n_sees_b=$(fetch_keys n "$bob_id")
 	fail "bob's safety number changed: $n_sees_b"
 start=$(lines n)
 expect_ok n room-log "$room_id"
-log=$(room_log n 3 "$start")
+log=$(room_log n 4 "$start")
 # The log lists members by ID, and the three signed up in any order.
 members=$(printf '%s\n' "$alice_id" "$bob_id" "$carol_id" | sort -n | paste -sd,)
 [[ "$log" == *"\"members\":[$members],"* ]] ||
@@ -359,35 +408,25 @@ opened_history n history "$room_id" room "backup-room-one-$run_tag" \
 
 echo "==> [key-backup] contact: bob saw nothing change, and messages open both ways"
 b_sees_a=$(fetch_keys b "$alice_id")
-alice_encryption_key=$(config_value a encryption_public_key)
-[[ $(field "$b_sees_a" keyState) == verified &&
-	$(field "$b_sees_a" encryptionPublicKey) == "$alice_encryption_key" ]] ||
+[[ $(field "$b_sees_a" keyState) == verified ]] ||
 	fail "alice is not verified for bob after the restore: $b_sees_a"
-# Every user_keys line about alice since bob verified her: the import published a bundle signed
-# anew, which his client was told about at once.
-b_heard=$(tail -n "+$((verified_at + 1))" "$work_dir/b.out" |
-	grep -F '{"event":"user_keys",' | grep -F "\"userID\":$alice_id,")
-if grep -vE "\"keyState\":\"verified\",.*\"encryptionPublicKey\":\"$alice_encryption_key\"," \
-	<<<"$b_heard"; then
-	fail "bob's client reported a key change of alice's"
-fi
+only_verified b "$verified_at"
+devices_of b "$alice_id" 2 0
 send_direct n b "$bob_id" "backup-dm-three-$run_tag"
 send_direct b n "$alice_id" "backup-dm-four-$run_tag"
 start=$(lines n)
 expect_ok b send "$room_id" "backup-room-five-$run_tag"
 room_message n "backup-room-five-$run_tag" "$start"
-# Carol's pin is of the bundle alice's old computer signed; the digest is of the new one, which has
-# the same keys and a newer time.
+# Carol's pin has one device of alice's, and the digest is of two.
 start_client c2 "$carol" c
 expect_connected c2
 digests=$(expect_event c2 '^\{"event":"user_key_digests",' 0 "carol's client asked for no digests")
 digest_has "$digests" fetching "$alice_id" ||
-	fail "carol's client did not fetch alice's bundle, signed again: $digests"
-room_log c2 3 0 >/dev/null
+	fail "carol's client did not fetch alice's new device: $digests"
+room_log c2 4 0 >/dev/null
 opened_history c2 history "$room_id" room "backup-room-four-$run_tag"
-key_loaded_since c2 "$alice_id" 0
-[[ $(field "$(keys_heard c2 "$alice_id" 0)" encryptionPublicKey) == "$alice_encryption_key" ]] ||
-	fail "carol's client reported a key change of alice's"
+key_loaded_since c2 "$alice_id" 0 2
+devices_of c2 "$alice_id" 2 0
 stop_client c2
 # That was all it cost: the next digest is the pinned one.
 start_client c2again "$carol" c
@@ -396,7 +435,7 @@ digests=$(expect_event c2again '^\{"event":"user_key_digests",' 0 \
 	"carol's client asked for no digests")
 digest_has "$digests" matched "$alice_id" ||
 	fail "alice's bundle does not match carol's pin after one fetch: $digests"
-first_direct c2again n "$alice_id" "backup-dm-carol-$run_tag" 0
+first_direct c2again n "$alice_id" "backup-dm-carol-$run_tag" 0 2
 stop_client c2again
 stop_client n
 
@@ -409,85 +448,99 @@ digest_has "$digests" matched "$bob_id" "$carol_id" ||
 first_direct r b "$bob_id" "backup-dm-restart-$run_tag" 0
 stop_client r
 
-# alice_renewed CLIENT KEY FROM: waits until CLIENT's pin of alice holds the encryption key KEY.
-# Its line is printed.
-alice_renewed() {
-	local client=$1 key=$2 from=$3 pattern
-	pattern="^\\{\"event\":\"user_keys\",.*\"userID\":$alice_id,.*\"encryptionPublicKey\":\"$key\""
-	expect_event "$client" "$pattern" "$from" "client $client never took alice's other key"
-}
-
-echo "==> [key-backup] old: a backup older than the account's encryption key"
+echo "==> [key-backup] old: a file from before the account's other computers"
 # createdAt counts in seconds, and only a newer bundle replaces a pin.
 sleep 1.1
 old_encryption_key=$(config_value new encryption_public_key)
 sed -i -E 's/"(encryption_[a-z_]+)":( ?)"[^"]*"/"\1":\2""/g' \
 	"$work_dir/profile-new/haychat/config.json"
-bstart=$(lines b)
 start_client m "$alice" new
 expect_connected m
 expect_ok m wait room_list 5000
 moved_encryption_key=$(config_value new encryption_public_key)
 [[ ${#moved_encryption_key} -eq 64 && "$moved_encryption_key" != "$old_encryption_key" ]] ||
 	fail "the profile did not make a new encryption key"
-renewed=$(alice_renewed b "$moved_encryption_key" "$bstart")
-[[ $(field "$renewed" keyState) == verified && $(field "$renewed" canEncrypt) == true ]] ||
-	fail "alice is not verified for bob with the new encryption key: $renewed"
 send_direct m b "$bob_id" "backup-dm-moved-$run_tag"
+send_direct b m "$alice_id" "backup-dm-moved-back-$run_tag"
 # The profile learns something of its own: carol, whom the backup does not know, is verified.
 m_sees_c=$(fetch_keys m "$carol_id")
 [[ $(field "$m_sees_c" keyState) == unverified ]] ||
 	fail "carol is not pinned and unverified before the restore: $m_sees_c"
 expect_ok m verify "$carol_id"
-# Carol pins the new key and is away again while the backup is restored.
-start_client c3 "$carol" c
-expect_connected c3
-alice_renewed c3 "$moved_encryption_key" 0 >/dev/null
-stop_client c3
-sleep 1.1
-bstart=$(lines b)
-start=$(lines m)
+second_key=$(device_key m)
+before=$(sha256sum <"$work_dir/profile-new/haychat/config.json")
 key_command m key-import "$backup" "$passphrase"
-[[ "$last_result" == '{"ok":true,'* ]] || fail "the import over a used profile failed"
-expect_ok m wait connected 10000
-expect_ok m wait room_list 5000
-[[ $(config_value new encryption_public_key) == "$old_encryption_key" ]] ||
-	fail "the old backup's encryption key was not restored"
-digests=$(expect_event m '^\{"event":"user_key_digests",' "$start" \
+expect_key_error "a computer of the account took the backup" "uses this account already"
+[[ $(sha256sum <"$work_dir/profile-new/haychat/config.json") == "$before" ]] ||
+	fail "a refused import changed config.json"
+start=$(lines m)
+key_command m key-add-messages "$backup" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "the backup's messages were refused"
+nothing_new m "$start"
+
+start_offline_client t third
+key_command t key-import "$backup" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "the import into the third profile failed"
+expect_ok t wait connected 10000
+expect_ok t wait room_list 5000
+is_device t active false 1
+devices_of b "$alice_id" 3 0
+devices_of t "$alice_id" 3 0
+start=$(lines m)
+send_direct b t "$alice_id" "backup-dm-five-$run_tag"
+expect_event m "$(encrypted_pattern "backup-dm-five-$run_tag")" "$start" \
+	"the second computer did not open bob's message" >/dev/null
+
+expect_ok t device-remove "$second_key"
+expect_event m '^\{"event":"session_ended",.*removed from the account' "$start" \
+	"the removed computer's session goes on" >/dev/null
+stop_client m
+devices_of b "$alice_id" 2 1
+start_offline_client r2 new
+is_device r2 removed false 1
+start=$(lines r2)
+key_command r2 key-import "$backup" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "the import over a removed computer's profile failed"
+expect_ok r2 wait connected 10000
+expect_ok r2 wait room_list 5000
+is_device r2 active false 2
+[[ $(device_key r2) != "$second_key" ]] || fail "the removed computer has its old key again"
+digests=$(expect_event r2 '^\{"event":"user_key_digests",' "$start" \
 	"the restored client did not ask for its pins' digests")
 digest_has "$digests" matched "$bob_id" "$carol_id" ||
 	fail "the restore over the same account forgot a contact: $digests"
-m_sees_c=$(fetch_keys m "$carol_id")
-[[ $(field "$m_sees_c" keyState) == verified ]] ||
-	fail "carol, verified since the backup, is not verified after the restore: $m_sees_c"
+r_sees_c=$(fetch_keys r2 "$carol_id")
+[[ $(field "$r_sees_c" keyState) == verified ]] ||
+	fail "carol, verified since the backup, is not verified after the restore: $r_sees_c"
 # Over the same account the profile keeps its messages, and takes only what it lacks of the
 # backup's (#85): nothing, here.
-added=$(expect_event m '^\{"event":"key_messages",' "$start" \
-	"nothing was said about the backup's messages")
-[[ $(field "$added" error) == "" && $(field "$added" messages) == 0 &&
-	$(field "$added" present) -gt 0 && $(field "$added" refused) == 0 ]] ||
-	fail "the backup's messages were not compared with the profile's: $added"
-restored=$(alice_renewed b "$old_encryption_key" "$bstart")
-[[ $(field "$restored" keyState) == verified && $(field "$restored" canEncrypt) == true ]] ||
-	fail "bob does not encrypt to alice's restored key, or lost the mark: $restored"
-send_direct b m "$alice_id" "backup-dm-five-$run_tag"
-first_direct m b "$bob_id" "backup-dm-six-$run_tag" "$start"
-# The backup knows an older sign-in number than the server confirmed to this profile since (#86).
-if grep -qF -- "A copy of this profile" "$work_dir/m.out" "$work_dir/m.err"; then
-	fail "the profile takes itself for a copy after a restore over the same account"
-fi
+nothing_new r2 "$start"
+only_verified b "$verified_at"
+for client in b t r2; do
+	devices_of "$client" "$alice_id" 3 1
+done
+start=$(lines t)
+send_direct b r2 "$alice_id" "backup-dm-six-$run_tag"
+expect_event t "$(encrypted_pattern "backup-dm-six-$run_tag")" "$start" \
+	"the third computer did not open bob's message" >/dev/null
+send_direct r2 b "$bob_id" "backup-dm-seven-$run_tag"
+# The backup knows an older sign-in number than the server confirmed since (#86).
+for client in r2 t; do
+	if grep -qF -- "A copy of this profile" "$work_dir/$client.out" "$work_dir/$client.err"; then
+		fail "profile $client takes itself for a copy after a restore"
+	fi
+done
 start_client c4 "$carol" c
 expect_connected c4
-digests=$(expect_event c4 '^\{"event":"user_key_digests",' 0 "carol's client asked for no digests")
-digest_has "$digests" fetching "$alice_id" ||
-	fail "carol's client did not fetch alice's other key at sign-in: $digests"
-alice_renewed c4 "$old_encryption_key" 0 >/dev/null
-send_direct c4 m "$alice_id" "backup-dm-seven-$run_tag"
+send_direct c4 r2 "$alice_id" "backup-dm-eight-$run_tag"
+devices_of c4 "$alice_id" 3 1
 
 echo "==> [key-backup] secrets: no passphrase or private key was printed or left behind"
 secrets=("$passphrase" "only eleven" "not the passphrase")
-for profile in a b c new; do
-	for key in private_key encryption_private_key encryption_kem_seed; do
+for profile in a b c new third; do
+	keys=(private_key encryption_private_key encryption_kem_seed)
+	[[ $profile != new && $profile != third ]] || keys+=(device_private_key)
+	for key in "${keys[@]}"; do
 		value=$(config_value "$profile" "$key")
 		[[ ${#value} -ge 64 ]] || fail "profile $profile has no $key"
 		secrets+=("$value")
@@ -501,11 +554,12 @@ done
 if grep -rqF -- "$passphrase" "$work_dir"/profile-*; then
 	fail "a profile holds the passphrase"
 fi
-extra=$(find "$work_dir"/profile-new/haychat \( -name '*.tmp*' -o -name 'keys.*' \
+extra=$(find "$work_dir"/profile-{new,third}/haychat \( -name '*.tmp*' -o -name 'keys.*' \
 	-o -name '*.import-*' -o -name 'cache.*' \) | head -n 3)
 [[ -z "$extra" ]] || fail "an import left files behind: $extra"
 
-stop_client m
+stop_client r2
+stop_client t
 stop_client b
 stop_client c4
 echo "==> [key-backup] PASS"

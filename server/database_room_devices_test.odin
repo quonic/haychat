@@ -13,8 +13,7 @@ import "core:time"
 import "pg"
 
 // Encrypted rooms of accounts with several devices (#86 package MD4, protocol 55, migration 35)
-// against a real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1. As in
-// database_message_devices_test.odin the statements do not know the gate, which is the router's.
+// against a real PostgreSQL when HAYCHAT_DATABASE_SQL_TEST=1.
 
 World :: DeviceTestWorld
 Account :: DeviceTestAccount

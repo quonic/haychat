@@ -83,8 +83,9 @@ transcriptUnits :: proc(
 ) -> []ui.TranscriptUnit {
 	units := make([dynamic]ui.TranscriptUnit, 0, len(lines) * 2, context.temp_allocator)
 	for line, index in lines {
-		sameSender := index > 0 && lines[index - 1].senderLabel == line.senderLabel
-		if !sameSender {
+		previous := index > 0 ? lines[index - 1] : TranscriptLine{}
+		sameSender := index > 0 && previous.senderLabel == line.senderLabel
+		if !sameSender && !line.isEvent {
 			append(
 				&units,
 				ui.TranscriptUnit {
@@ -99,6 +100,8 @@ transcriptUnits :: proc(
 				},
 			)
 		}
+		// An event has no header, which has the gap for every other line.
+		opensGroup := line.isEvent && index > 0 && !previous.isEvent
 		hasFiles := len(line.cards) > 0 || line.filesChanged
 		// A message with only files has no text line (D15), but the badge and the edit
 		// marker need one.
@@ -111,7 +114,7 @@ transcriptUnits :: proc(
 					// A tombstone (#76) is one muted italic line.
 					font = line.tombstone ? .Italic : .Regular,
 					color = line.placeholder ? ctx.theme.fgMuted : ctx.theme.fg,
-					gapBefore = MESSAGE_LINE_GAP,
+					gapBefore = opensGroup ? MESSAGE_GROUP_GAP : MESSAGE_LINE_GAP,
 					copySep = "\n",
 					isOurs = line.placeholder,
 					badge = line.badge,

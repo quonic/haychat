@@ -86,6 +86,7 @@ SDL3_TTF_DLL_SHA256=95a20af07f194f057b6e778bee0ce608d3c90c3dbd64a4b5120dc4879f43
 SDL3_DLL_SHA256=6cffcf8abea2d0368ac7685e1e9bdf02a4f8d02bc33f623801f5898de70c9aa1
 FREETYPE_CREDIT="Portions of this software are copyright © 2023 The FreeType Project"
 TWEMOJI_CREDIT="Twemoji by Twitter, Inc. and contributors"
+WORDS_CREDIT="Word list by the Electronic Frontier Foundation"
 
 # Licence files per artifact, as SOURCE:DEST. SOURCE is repo:PATH (in this repository) or
 # odin:PATH (in the pinned Odin root); DEST is relative to the artifact's top folder.
@@ -102,6 +103,7 @@ LINUX_CLIENT_LICENCES=(
 	repo:THIRD_PARTY_NOTICES.md:THIRD_PARTY_NOTICES.txt
 	repo:client/assets/fonts/InterVariable-OFL.txt:licenses/InterVariable-OFL.txt
 	repo:client/assets/fonts/Twemoji-Mozilla-CCBY.txt:licenses/Twemoji-Mozilla-CCBY.txt
+	repo:client/assets/words/eff-long-wordlist-CCBY.txt:licenses/eff-long-wordlist-CCBY.txt
 	odin:LICENSE:licenses/Odin-LICENSE.txt
 	odin:base/runtime/LICENSE-compiler-rt.txt:licenses/compiler-rt-LICENSE.txt
 	odin:vendor/ENet/LICENSE:licenses/ENet-LICENSE.txt
@@ -291,6 +293,8 @@ check_licences() {
 		deploy/client-README-linux.txt; do
 		grep -qF "$TWEMOJI_CREDIT" "$repo_dir/$file" \
 			|| problems+=("$file lacks the Twemoji attribution: $TWEMOJI_CREDIT")
+		grep -qF "$WORDS_CREDIT" "$repo_dir/$file" \
+			|| problems+=("$file lacks the word list's attribution: $WORDS_CREDIT")
 		grep -qF "THIRD_PARTY_NOTICES" "$repo_dir/$file" \
 			|| [[ "$file" == THIRD_PARTY_NOTICES.md ]] \
 			|| problems+=("$file does not point to THIRD_PARTY_NOTICES.txt")

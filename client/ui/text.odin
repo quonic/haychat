@@ -2,6 +2,7 @@ package ui
 
 import "core:c"
 import "core:math"
+import "core:mem"
 import "core:strings"
 import "core:unicode/utf8"
 import "../../common"
@@ -23,6 +24,7 @@ TextEntry :: struct {
 	fillsWidth:      bool, // Its paragraphs from right to left end at wrapW
 	bothWays:        bool, // It has letters from right to left (bidi.hasRightToLeft)
 	mayHaveEmoji:    bool,
+	isSecret:        bool, // TextKind.Secret
 	layout:          TextLayout,
 	lastUsedFrame:   u64,
 	lastDrawnFrame:  u64, // Or clicked at
@@ -63,6 +65,9 @@ TextKind :: enum u8 {
 	Lines,
 	// What somebody wrote in a message, in a place of its own: exactly that.
 	Message,
+	// A passphrase that has to be read, exactly as it is. The first frame that does not draw it
+	// wipes it from the caches (evictTextCaches).
+	Secret,
 }
 
 // The string as SDL3_ttf takes it. To SDL3_ttf a length of 0 means null-terminated, so an
@@ -98,7 +103,7 @@ textGet :: proc(
 	wrap := wrapW > 0 ? i32(wrapW) : 0
 	key, str := key, str
 	if key == 0 {
-		if kind != .Message {
+		if kind == .Sentence || kind == .Lines {
 			str = common.textCleaned(str, kind == .Lines)
 		}
 		key = hashString(hashInt(u64(font) + 1, int(wrap)), str)
@@ -110,6 +115,7 @@ textGet :: proc(
 		ctx.texts[key] = entry
 	}
 	entry.lastUsedFrame = ctx.frame
+	entry.isSecret = kind == .Secret
 	widthChanged := entry.wrapW != wrap || entry.fillsWidth != fillsWidth
 	entry.wrapW = wrap
 	entry.fillsWidth = fillsWidth
@@ -152,14 +158,33 @@ textSetLaidOut :: proc(ctx: ^Context, entry: ^TextEntry) {
 	}
 }
 
+// A text may be a message or a passphrase, so nothing of it stays in the freed memory.
 @(private = "file")
 textFree :: proc(entry: ^TextEntry) {
 	if raw_data(entry.laidOut) != raw_data(entry.str) {
+		mem.zero_explicit(raw_data(entry.laidOut), len(entry.laidOut))
 		delete(entry.laidOut)
 	}
+	mem.zero_explicit(raw_data(entry.str), len(entry.str))
 	delete(entry.str)
 	entry.str = ""
 	entry.laidOut = ""
+}
+
+// SDL3_ttf keeps the last strings that it laid out with a font, eight in 3.2, and has no call that
+// drops them. So others take their places: as long as the secret, and two more than there are
+// places, so that they also take the memory that it had.
+@(private = "file")
+fontForget :: proc(font: ^ttf.Font, length: int) {
+	if length == 0 {
+		return
+	}
+	str := make([]u8, length, context.temp_allocator)
+	for digit in u8('0') ..= u8('9') {
+		mem.set(raw_data(str), digit, length)
+		width, height: i32
+		_ = ttf.GetStringSize(font, raw_data(str), uint(length), &width, &height)
+	}
 }
 
 // Whether the emoji font has any character of str. It may still be the text font's to draw: "©".
@@ -379,12 +404,15 @@ evictTextCaches :: proc(ctx: ^Context) {
 	// Keys are collected first because deleting while iterating a map is not safe.
 	staleTexts := make([dynamic]u64, context.temp_allocator)
 	for key, entry in ctx.texts {
-		if ctx.frame - entry.lastUsedFrame > maxIdle {
+		if ctx.frame - entry.lastUsedFrame > (entry.isSecret ? 0 : maxIdle) {
 			append(&staleTexts, key)
 		}
 	}
 	for key in staleTexts {
 		_, entry := delete_key(&ctx.texts, key)
+		if entry.isSecret {
+			fontForget(ctx.fonts[entry.font], len(entry.str))
+		}
 		textDestroy(ctx, entry)
 	}
 	evictLineTexts(ctx, TEXT_CACHE_MAX_IDLE_FRAMES)

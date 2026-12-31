@@ -27,10 +27,10 @@ import "core:time"
 //
 // keyBackupFinishInstall does step 3, now and at every start (loadConfig). Only
 // restored_key_stores decides what is finished: nothing but step 2 writes it, so nothing the
-// user may do to the rest of config.json, like resetting device_id, turns a committed import
-// into an abandoned one. When the renames fail (a virus scanner holds a file open), the client
-// uses the staging directory as its key store directory until a later start succeeds
-// (keyStoreDirForProfile), so a restored account never runs with the old stores.
+// user may do to the rest of config.json turns a committed import into an abandoned one. When the
+// renames fail (a virus scanner holds a file open), the client uses the staging directory as its
+// key store directory until a later start succeeds (keyStoreDirForProfile), so a restored account
+// never runs with the old stores.
 //
 // Apart from an import that fails and takes back what it staged, only keyBackupDropLeftovers
 // deletes key stores, and only with the profile lock held: a staging directory config.json does
@@ -467,16 +467,9 @@ keyBackupReadFile :: proc(
 // So it stays, on the same terms, only when contents is of the account the profile has already. One
 // account's keys never end up next to another's.
 //
-// The profile gets a new device_id: two running installs of one account are two devices
-// (decision 3).
-//
-// With the gate open it also becomes a device of its own (keyBackupMakeDevice). Until then the
-// encryption key bundle is signed again with a createdAt of now. The server and the contacts refuse
-// keys that are older than the ones they have (design 3.4, no rollback). A backup made before the
-// account changed its encryption key would therefore end as a dead account: nobody could write to
-// it. A new signature makes it an ordinary change: contacts with the same key
-// pinned notice nothing (the keys are equal), and those who pinned a newer one take it as the
-// account's next key. The caller frees next with Config_deinit.
+// It also becomes a device of its own (keyBackupMakeDevice), whose encryption key is newer than all
+// that the backup and the profile know: the server and the contacts refuse older ones (design 3.4,
+// no rollback). The caller frees next with Config_deinit.
 //
 // importID is the random part of the import's directories, "" for a new one. devices is what the
 // user said about the account's computers.
@@ -495,10 +488,9 @@ keyBackupMakeConfig :: proc(
 	if !publicOK {
 		return {}, .BadContents
 	}
-	deviceID, deviceOK := common.generateVoiceDeviceID()
 	random, randomOK := newRandomName()
 	defer delete(random)
-	if !deviceOK || !randomOK {
+	if !randomOK {
 		return {}, .NoRandomness
 	}
 
@@ -519,8 +511,7 @@ keyBackupMakeConfig :: proc(
 	next.encryption_public_key = common.encodeBytesToHex(encryptionKeys.publicKey[:])
 	next.encryption_kem_seed = common.encodeBytesToHex(contents.kemSeed[:])
 	// Without a signature ensureEncryptionKey keeps both keys and signs a bundle newer than
-	// encryption_key_created_at. Over the same account's profile that is the newer of the two:
-	// contacts may have pinned the key this restore takes back.
+	// encryption_key_created_at: over the same account's profile, newer than both of them.
 	next.encryption_key_signature = ""
 	next.encryption_key_created_at = contents.encryptionKeyCreatedAt
 	currentKey, currentOK := common.identityPublicKeyFromHex(current.public_key)
@@ -544,8 +535,6 @@ keyBackupMakeConfig :: proc(
 		return {}, deviceErr
 	}
 
-	delete(next.device_id)
-	next.device_id = common.voiceDeviceIDToHex(deviceID)
 	if len(contents.displayName) > 0 {
 		delete(next.display_name)
 		next.display_name = strings.clone(contents.displayName)
@@ -643,9 +632,6 @@ keyBackupMakeDevice :: proc(
 		if !Config_keepOlderKey(next, older) {
 			return .BadContents
 		}
-	}
-	if !common.DEVICE_LISTS_ENABLED {
-		return .None
 	}
 	now := deviceNow()
 	if _, ok := Config_learnDeviceLists(next, contents.deviceLists[:], now, replacesKey = true);
@@ -753,9 +739,7 @@ keyBackupSettleCacheFiles :: proc(
 	defer delete(keys)
 	accountKey, _ := common.identityPublicKeyFromHex(next.public_key)
 	for &store in contents.stores {
-		if common.DEVICE_LISTS_ENABLED {
-			keyBackupDatePins(&store, accountKey, contents.createdAt)
-		}
+		keyBackupDatePins(&store, accountKey, contents.createdAt)
 		fingerprint := common.fingerprintToHex(
 			common.fingerprintIdentityPublicKey(store.serverPublicKey),
 		)

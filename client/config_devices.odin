@@ -17,7 +17,7 @@ import "core:unicode/utf8"
 // none of it. No procedure here writes anything. The caller works on a clone, saves that, and only
 // then uses it (State_changeDevices). After an error the clone may have changed.
 //
-// - Every account has a list from its first start with MD5 on (Config_ensureDeviceList).
+// - Every account has a list from its first start with protocol 57 on (Config_ensureDeviceList).
 // - The encryption key in use was made after every removal that device_lists has (section 10.5).
 //   Whatever takes in a list with a new removal replaces the key in the same step
 //   (Config_learnDeviceLists). So no bundle that names a removal can have a key from before it.
@@ -41,6 +41,16 @@ ConfigOwnDevice :: struct {
 	// was sent to it (State_ownDevicesTick).
 	gone:       bool,
 }
+
+// A key backup that this computer wrote. Whoever has the file and its passphrase has the account,
+// so the user has to be told of them once the account gets another passphrase (#86 MD6).
+ConfigKeyBackup :: struct {
+	path:    string,
+	made_at: u64, // Unix seconds
+}
+
+// Only the newest are kept.
+KEY_BACKUPS_NOTED_MAX :: 50
 
 ConfigOlderKey_deinit :: proc(key: ^ConfigOlderKey) {
 	common.wipeAndDeleteString(&key.private_key)
@@ -88,6 +98,10 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 			},
 		)
 	}
+	clone.key_backups = make([dynamic]ConfigKeyBackup, 0, len(config.key_backups))
+	for backup in config.key_backups {
+		append(&clone.key_backups, ConfigKeyBackup{strings.clone(backup.path), backup.made_at})
+	}
 	clone.older_encryption_keys = make(
 		[dynamic]ConfigOlderKey,
 		0,
@@ -127,6 +141,11 @@ Config_deinitDevices :: proc(config: ^Config) {
 	}
 	delete(config.own_devices)
 	config.own_devices = nil
+	for backup in config.key_backups {
+		delete(backup.path)
+	}
+	delete(config.key_backups)
+	config.key_backups = nil
 	for &key in config.older_encryption_keys {
 		ConfigOlderKey_deinit(&key)
 	}
@@ -397,16 +416,12 @@ Config_signDeviceList :: proc(
 }
 
 // Gives an account without a device list its first one (section 5.4), and puts this device on the
-// lists if they do not have it. Returns whether the config changed and should be saved. While the
-// gate is closed there are no lists.
+// lists if they do not have it. Returns whether the config changed and should be saved.
 //
-// This is the date from which an account without a list is one that has not been used since MD5.
-// Nothing asks for a list yet: the first protocol version that is released at least 90 days after
-// MD5 may (D31).
+// An account without a list has not been used since protocol 57. Nothing asks for one yet: the
+// first protocol version that is released at least 90 days after the first release with 57 may
+// (D31).
 Config_ensureDeviceList :: proc(config: ^Config, now: u64) -> bool {
-	if !common.DEVICE_LISTS_ENABLED {
-		return false
-	}
 	deviceKey, keyOK := Config_deviceKey(config^)
 	known, _ := Config_deviceLists(config^)
 	defer common.KnownDeviceLists_deinit(&known)
@@ -579,6 +594,22 @@ Config_knowDevice :: proc(config: ^Config, deviceKey: common.DevicePublicKeyByte
 	key := deviceKey
 	append(&config.own_devices, ConfigOwnDevice{device_key = common.encodeBytesToHex(key[:])})
 	return true
+}
+
+// Notes a key backup that was written to path. One that it replaced there is gone.
+Config_noteKeyBackup :: proc(config: ^Config, path: string, now: u64) {
+	backups := &config.key_backups
+	oldest := len(backups) >= KEY_BACKUPS_NOTED_MAX ? 0 : -1
+	for backup, index in backups {
+		if backup.path == path {
+			oldest = index
+		}
+	}
+	if oldest >= 0 {
+		delete(backups[oldest].path)
+		ordered_remove(backups, oldest)
+	}
+	append(backups, ConfigKeyBackup{strings.clone(path), now})
 }
 
 DEVICE_NAME_MAX_BYTES :: 64

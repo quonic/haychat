@@ -1210,8 +1210,8 @@ testOlderKeysAreSignedAgain :: proc(t: ^testing.T) {
 	_, bundle, bundleOK := Config_encryptionKey(state.config)
 	assert(bundleOK && bundle.createdAt == again.number, "expected the config's own signature")
 	assert(
-		state.chat_status_message == ENCRYPTION_KEY_OTHER_COPY_TEXT,
-		fmt.tprintf("expected the user told of the other copy, got %q", state.chat_status_message),
+		state.chat_status_message == ENCRYPTION_KEY_AGAIN_TEXT,
+		fmt.tprintf("expected the user told that it goes on, got %q", state.chat_status_message),
 	)
 
 	refuse(&state)

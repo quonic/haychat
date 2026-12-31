@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -13,6 +14,10 @@ import "vendor:sdl3/ttf"
 // Settings → Keys as it is drawn and clicked (view_key_backup.odin), on SDL's software renderer:
 // no window and no video driver. The clock is the test's: it stands still but where a test, or a
 // click that waits for a button to be ready, moves it on.
+
+@(private = "file")
+KEYS_RESTORED ::
+	"This computer is now a device of your account."
 
 // The section's place in a 1280x600 window, and the pointer in it.
 @(private = "file")
@@ -60,6 +65,8 @@ KeysViewTest_frame :: proc(test: ^KeysViewTest) {
 	ui.beginFrame(&test.ctx)
 	if test.wholeWindow {
 		viewApp(test.state, &test.ctx)
+	} else if test.state.settings.tab == .Devices {
+		viewDevices(test.state, &test.ctx, test.area)
 	} else {
 		viewKeyBackup(test.state, &test.ctx, test.area)
 	}
@@ -124,6 +131,24 @@ KeysViewTest_find :: proc(test: ^KeysViewTest, id: string) -> (rect: ui.Rect, ok
 KeysViewTest_shows :: proc(test: ^KeysViewTest, text: string) -> bool {
 	for drawn in test.ctx.automation.texts {
 		if strings.contains(ui.Automation_text(test.ctx.automation, drawn), text) {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether what the UI keeps for the next frames has words in it, or some of them as a line: whole
+// ones, since the last line of a file's path may be a letter or two.
+@(private = "file")
+KeysViewTest_keeps :: proc(test: ^KeysViewTest, words: string) -> bool {
+	for _, entry in test.ctx.texts {
+		if strings.contains(entry.str, words) {
+			return true
+		}
+	}
+	spaced := fmt.tprintf(" %s ", words)
+	for key in test.ctx.lineTexts {
+		if strings.contains(spaced, fmt.tprintf(" %s ", strings.trim_space(key.str))) {
 			return true
 		}
 	}
@@ -336,7 +361,7 @@ testKeyBackupConfirmationIsRead :: proc(t: ^testing.T) {
 	KeysViewTest_click(&test, ui.rectCentre(confirm))
 	testing.expect(t, form.restored, "expected the backup restored")
 	testing.expect(t, state.config.public_key != identity, "expected Alice")
-	testing.expect(t, KeysViewTest_shows(&test, "Your keys are restored."), "expected it said")
+	testing.expect(t, KeysViewTest_shows(&test, KEYS_RESTORED), "expected it said")
 }
 
 // Enter held down in the passphrase box, from before the backup opened until long after.
@@ -398,6 +423,7 @@ testKeyBackupConfirmationShowsAddresses :: proc(t: ^testing.T) {
 	}
 	_, exportShown := KeysViewTest_find(&test, "keys-confirm-export")
 	testing.expect(t, !exportShown, "expected nothing worth a backup")
+	KeysViewTest_scroll(&test, -100)
 	confirm, confirmShown := KeysViewTest_find(&test, "keys-confirm")
 	assert(confirmShown, "expected the button in view")
 	KeysViewTest_click(&test, ui.rectCentre(confirm))
@@ -438,11 +464,11 @@ testKeyBackupWithoutMessagesOnThePage :: proc(t: ^testing.T) {
 			"This profile's storage.key cannot be used",
 			"Once it can, start HayChat again",
 			"It holds the messages of 1 encrypted conversation",
-			"I made this backup myself",
 		}) {
 		testing.expectf(t, KeysViewTest_shows(&test, text), "expected %q", text)
 	}
 	KeysViewTest_scroll(&test, -100)
+	testing.expect(t, KeysViewTest_shows(&test, "I made this backup myself"), "expected the box")
 	confirm, confirmShown := KeysViewTest_find(&test, "keys-confirm")
 	assert(confirmShown, "expected the button in view")
 	labelled := false
@@ -549,7 +575,16 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	KeysViewTest_opened(t, &test)
 	held := "It holds the messages of 1 encrypted conversation ("
 	testing.expect(t, KeysViewTest_shows(&test, held), "expected what the backup holds")
+	// This computer has the account already, so there is nothing else to do with the backup.
+	testing.expect(t, KeysViewTest_shows(&test, KEY_BACKUP_ACTIVE_NOTE), "expected it said")
+	_, acceptShown := KeysViewTest_find(&test, "keys-accept")
+	testing.expect(t, !acceptShown, "expected no restore")
 	// The other button goes back to the backup, but not with what is known of others (#367).
+	keyBackupTestRemoved(state)
+	State_keyBackupCancel(state)
+	KeysViewTest_frame(&test)
+	KeysViewTest_click(&test, KeysViewTest_ready(&test, path))
+	KeysViewTest_opened(t, &test)
 	for text in ([]string {
 			"servers you added since then are forgotten.",
 			"What this computer knows of your contacts and encrypted rooms stays.",
@@ -577,7 +612,6 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	testing.expect(t, !state.keyBackup.restored, "expected nothing else restored")
 
 	// A restore that fails after the confirmation says so in view, too.
-	keyBackupTestRemoved(state)
 	KeysViewTest_click(&test, KeysViewTest_ready(&test, path))
 	KeysViewTest_opened(t, &test)
 	KeysViewTest_scroll(&test, -100)
@@ -791,7 +825,7 @@ testKeyBackupAddedIsInView :: proc(t: ^testing.T) {
 	testApplyConnectedAs(state, state.config.servers[0].id, DM_E2EE_TEST_BOB, false)
 	KeysViewTest_wait(&test)
 	testing.expect(t, form.restored && form.added.isDone, "expected both done")
-	for text in ([]string{"Your keys are restored.", present}) {
+	for text in ([]string{KEYS_RESTORED, present}) {
 		testing.expectf(t, KeysViewTest_showsWhole(&test, text), "expected %q in view", text)
 	}
 	testing.expect(t, !KeysViewTest_shows(&test, beginning), "expected nothing below the warning")
@@ -1033,4 +1067,270 @@ testKeyBackupHoldsOnlyAddBack :: proc(t: ^testing.T) {
 	test.jobHeld = false
 	KeysViewTest_wait(&test)
 	testing.expect(t, form.added.isDone, "expected it said what was done")
+}
+
+// Settings → Devices → Add a computer…: a file with a passphrase that HayChat suggests and the user
+// types once. Without the messages it says what will be missing, and leaving forgets the words.
+@(test)
+testAddAComputer :: proc(t: ^testing.T) {
+	direct: CacheTestDirect
+	cacheTestDirectInit(t, &direct, "hc86_view_add")
+	defer cacheTestDirectDeinit(&direct)
+	outside := configTestCreateTempDir("hc86_view_add_outside")
+	defer configTestRemovePathIfExists(outside)
+	state := &direct.bob
+	state.keyBackup.parameters = KEY_BACKUP_TEST_PARAMETERS
+	cacheTestDirectSend(&direct, "one")
+	cacheTestDirectPage(&direct, direct.rows[:])
+	cacheTestPump(state)
+	test: KeysViewTest
+	KeysViewTest_init(&test, state)
+	defer KeysViewTest_destroy(&test)
+	test.area = {432, 20, 480, 1200}
+	form := &state.keyBackup
+
+	State_openDevices(state)
+	KeysViewTest_settle(&test)
+	KeysViewTest_clickID(t, &test, "devices-add")
+	cacheTestPump(state)
+	KeysViewTest_settle(&test)
+	words := strings.clone(string(form.exportPassphrase[:]), context.temp_allocator)
+	testing.expect_value(t, strings.count(words, " "), PASSPHRASE_WORDS - 1)
+	testing.expect(t, KeysViewTest_shows(&test, words), "expected the words on screen")
+	testing.expect(t, KeysViewTest_keeps(&test, words), "expected them kept while they are")
+	_, typesFirst := KeysViewTest_find(&test, "keys-export-passphrase")
+	testing.expect(t, !typesFirst, "expected them typed once")
+	size := attachmentSizeText(u64(State_keyBackupMessageBytes(state)))
+	step := fmt.tprintf("your contacts and your messages (%s)", size)
+	testing.expectf(t, KeysViewTest_shows(&test, step), "expected %q", step)
+
+	KeysViewTest_clickID(t, &test, "keys-other-words")
+	testing.expect(t, string(form.exportPassphrase[:]) != words, "expected other words")
+	KeysViewTest_frame(&test)
+	testing.expect(t, !KeysViewTest_keeps(&test, words), "expected nothing of the first ones")
+	append(&form.exportRepeat, words)
+	KeysViewTest_clickID(t, &test, "keys-export")
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, "These are not the five words above"),
+		"expected the other words asked for",
+	)
+
+	KeysViewTest_clickID(t, &test, "keys-export-messages")
+	KeysViewTest_frame(&test)
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, KEY_BACKUP_WITHOUT_OWN_MESSAGES_NOTE),
+		"expected what is missing then",
+	)
+	KeysViewTest_clickID(t, &test, "keys-export-messages")
+
+	file := keyBackupTestJoin(outside, "bob.hckeys")
+	ui.wipePassword(&form.exportRepeat)
+	append(&form.exportRepeat, ..form.exportPassphrase[:])
+	passphrase := strings.clone(string(form.exportPassphrase[:]), context.temp_allocator)
+	FileDialogQueue_setNextSavePath(State_fileDialogs(state), file)
+	KeysViewTest_clickID(t, &test, "keys-export")
+	KeysViewTest_wait(&test)
+	testing.expect_value(t, form.exportError, "")
+	testing.expect_value(t, form.exportedPath, file)
+	testing.expect(t, KeysViewTest_shows(&test, ADD_COMPUTER_SAVED_NOTE), "expected what comes next")
+	testing.expect(t, !form.suggested && len(form.exportPassphrase) == 0, "expected the words gone")
+	testing.expect(t, !KeysViewTest_keeps(&test, passphrase), "expected nothing of them kept")
+	testing.expect_value(t, len(state.config.key_backups), 1)
+	testing.expect_value(t, state.config.key_backups[0].path, file)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	testing.expect_value(t, keyBackupReadFile(file, passphrase, &contents), KeyBackupError.None)
+	testing.expect(t, contents.messages.present, "expected the messages in the file")
+	KeysViewTest_clickID(t, &test, "keys-add-computer-done")
+	testing.expect_value(t, state.devices.page, DevicesPage.List)
+
+	// The user's own passphrase is typed twice, and leaving the page wipes what is on it.
+	KeysViewTest_clickID(t, &test, "devices-add")
+	KeysViewTest_clickID(t, &test, "keys-own-passphrase")
+	testing.expect(t, !form.suggested && len(form.exportPassphrase) == 0, "expected an empty field")
+	KeysViewTest_frame(&test)
+	_, typesFirst = KeysViewTest_find(&test, "keys-export-passphrase")
+	testing.expect(t, typesFirst, "expected both fields")
+	State_keyBackupSuggest(state)
+	KeysViewTest_frame(&test)
+	KeysViewTest_clickID(t, &test, "keys-done")
+	KeysViewTest_frame(&test)
+	testing.expect(t, !form.suggested && form.exportPassphrase == nil, "expected the words gone")
+
+	// The Keys tab has the same form, and gets nothing of what was on this page.
+	for ownPassphrase in ([?]bool{false, true}) {
+		State_openDevices(state)
+		KeysViewTest_settle(&test)
+		KeysViewTest_clickID(t, &test, "devices-add")
+		KeysViewTest_settle(&test)
+		words = strings.clone(string(form.exportPassphrase[:]), context.temp_allocator)
+		if ownPassphrase {
+			KeysViewTest_clickID(t, &test, "keys-own-passphrase")
+			words = "typed on the other page"
+			append(&form.exportPassphrase, words)
+		}
+		State_selectSettingsTab(state, .Keys)
+		testing.expect(t, !form.suggested && form.exportPassphrase == nil, "expected it forgotten")
+		KeysViewTest_frame(&test)
+		_, typesFirst = KeysViewTest_find(&test, "keys-export-passphrase")
+		testing.expect(t, typesFirst, "expected the tab's own two fields")
+		testing.expect(t, !KeysViewTest_keeps(&test, words), "expected nothing of it kept")
+	}
+	State_selectSettingsTab(state, .Devices)
+	testing.expect_value(t, state.devices.page, DevicesPage.List)
+}
+
+// A restore asks on the page what became of the computer that wrote the file, and which one goes
+// when there are five. Nothing is preselected, and it goes on only with an answer to each. Then it
+// says what this computer has now.
+@(test)
+testARestoreAsksOnThePage :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_view_restore")
+	defer configTestRemovePathIfExists(root)
+	aliceDir := keyBackupTestJoin(root, "alice")
+	alice := keyBackupTestProfile(aliceDir, "Alice", "home server")
+	defer Config_deinit(&alice)
+	known, _ := Config_deviceLists(alice, context.temp_allocator)
+	account := TestDeviceAccount {
+		devices = known.devices,
+	}
+	account.first.privateKey, _ = common.identityPrivateKeyFromHex(alice.private_key)
+	account.first.key, _ = Config_deviceKey(alice)
+	now := u64(time.time_to_unix(time.now()))
+	last: TestDevice
+	for index in 1 ..< common.DEVICES_ACTIVE_MAX {
+		last = TestDeviceAccount_add(&account, u64(index * DEVICE_DAY_SECONDS))
+	}
+	lists := [1][]u8{TestDeviceAccount_list(account, now)}
+	_, learnt := Config_learnDeviceLists(&alice, lists[:], now)
+	assert(learnt && Config_isFull(alice), "expected five computers")
+	Config_nameDevice(&alice, last.key, "Kitchen")
+	file := keyBackupTestJoin(root, "alice.hckeys")
+	keyBackupTestExport(alice, aliceDir, file)
+
+	bobDir := keyBackupTestJoin(root, "bob")
+	bob := keyBackupTestProfile(bobDir, "Bob", "work server")
+	defer Config_deinit(&bob)
+	state := State_initFromConfig(bob)
+	defer State_deinit(&state)
+	delete(state.keyStoreDir)
+	state.keyStoreDir = keyStoreDirForProfile(bobDir, bob)
+	state.keyBackup.parameters = KEY_BACKUP_TEST_PARAMETERS
+	State_openSettings(&state, .Keys)
+	form := &state.keyBackup
+	test: KeysViewTest
+	KeysViewTest_init(&test, &state, {1280, 1600})
+	defer KeysViewTest_destroy(&test)
+	test.area = {432, 20, 480, 1500}
+	KeysViewTest_frame(&test)
+	KeysViewTest_click(&test, KeysViewTest_ready(&test, file))
+	KeysViewTest_wait(&test)
+	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	testing.expect(t, KeysViewTest_shows(&test, KEY_BACKUP_WRITER_QUESTION), "expected it asked")
+	testing.expect(t, !KeysViewTest_shows(&test, "This file is"), "expected a new file")
+	testing.expect_value(t, form.confirmation.writer, KeyBackupWriterAnswer.None)
+	replaceShown := KeysViewTest_shows(&test, KEY_BACKUP_REPLACE_QUESTION)
+	testing.expect(t, !replaceShown, "expected one question after the other")
+	form.confirmation.age = 5 * 7 * DEVICE_DAY_SECONDS
+	KeysViewTest_frame(&test)
+	KeysViewTest_clickID(t, &test, "keys-accept")
+	testing.expect(t, form.confirmation.accepted, "expected the box ticked")
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, "This file is 5 weeks old. Messages from these 5 weeks can"),
+		"expected how old it is",
+	)
+
+	KeysViewTest_clickID(t, &test, "keys-writer-in-use")
+	testing.expect(t, KeysViewTest_shows(&test, KEY_BACKUP_REPLACE_QUESTION), "expected five of them")
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	offered := KeyBackupConfirmation_replaceable(&form.confirmation, &buffer)
+	testing.expect_value(t, len(offered), common.DEVICES_ACTIVE_MAX - 1)
+	place := -1
+	for device, index in offered {
+		testing.expect(t, device.deviceKey != account.first.key, "expected the one in use kept")
+		if device.deviceKey == last.key {
+			place = index
+		}
+	}
+	testing.expect(t, KeysViewTest_shows(&test, "Kitchen, added on 1970-01-05"), "expected its name")
+	rect, found := ui.Automation_findWidget(test.ctx.automation, ui.idOf("keys-replace", place))
+	assert(found, "expected the computer in view")
+	KeysViewTest_click(&test, ui.rectCentre(rect))
+	testing.expect(t, KeysViewTest_shows(&test, DEVICE_REMOVAL_WARNING), "expected the warning")
+	// The other answer makes room by itself.
+	KeysViewTest_clickID(t, &test, "keys-writer-gone")
+	testing.expect(t, form.confirmation.removed == nil, "expected nothing else removed")
+	replaceShown = KeysViewTest_shows(&test, KEY_BACKUP_REPLACE_QUESTION)
+	testing.expect(t, !replaceShown, "expected no other question")
+	testing.expect(t, keyBackupIsAnswered(form.confirmation), "expected it to go on now")
+	KeysViewTest_clickID(t, &test, "keys-writer-in-use")
+	KeysViewTest_click(&test, ui.rectCentre(rect))
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	KeysViewTest_wait(&test)
+	testing.expect(t, form.restored, form.importError)
+	for text in ([]string {
+			"This computer is now a device of your account. You are Alice here, on 2 servers.",
+			"The file had no encrypted messages in it",
+			KEY_BACKUP_DONE_WITH_FILE_NOTE,
+		}) {
+		testing.expectf(t, KeysViewTest_shows(&test, text), "expected %q", text)
+	}
+	testing.expect(
+		t,
+		!KeysViewTest_shows(&test, KEY_BACKUP_WRITER_GOES_NOTE),
+		"expected both computers to stay",
+	)
+	for device in State_ownDeviceLists(&state).devices {
+		testing.expect_value(t, device.removedAt != 0, device.deviceKey == last.key)
+	}
+
+	// Now it is one of the account's computers, so the file has nothing for it.
+	State_closeSettings(&state)
+	KeysViewTest_frame(&test)
+	State_openSettings(&state, .Keys)
+	KeysViewTest_frame(&test)
+	KeysViewTest_click(&test, KeysViewTest_ready(&test, file))
+	KeysViewTest_wait(&test)
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, KEY_BACKUP_ACTIVE_NOTE) &&
+		KeysViewTest_shows(&test, KEY_BACKUP_ACTIVE_WITHOUT_MESSAGES_NOTE),
+		"expected nothing to restore",
+	)
+	for id in ([]string{"keys-accept", "keys-confirm", "keys-add-messages", "keys-writer-gone"}) {
+		_, shown := KeysViewTest_find(&test, id)
+		testing.expectf(t, !shown, "expected no %s", id)
+	}
+	KeysViewTest_clickID(t, &test, "keys-confirm-cancel")
+	testing.expect_value(t, form.phase, KeyBackupPhase.Idle)
+}
+
+// How old a file is, in words.
+@(test)
+testKeyBackupAgeText :: proc(t: ^testing.T) {
+	Case :: struct {
+		days: i64,
+		text: string,
+	}
+	for test in ([]Case {
+			{0, ""},
+			{1, "1 day"},
+			{2, "2 days"},
+			{13, "13 days"},
+			{14, "2 weeks"},
+			{62, "8 weeks"},
+			{63, "2 months"},
+			{729, "24 months"},
+			{730, "2 years"},
+		}) {
+		testing.expect_value(t, keyBackupAgeText(test.days * DEVICE_DAY_SECONDS), test.text)
+	}
+	testing.expect_value(t, keyBackupAgeText(DEVICE_DAY_SECONDS - 1), "")
 }

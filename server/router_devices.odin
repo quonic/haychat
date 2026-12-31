@@ -20,7 +20,8 @@ import "core:time"
 // When a list was stored, whoever stored it: the sessions of the account's devices that no longer
 // count end at once, and everybody who may see the account hears ServerUserDevicesChanged.
 //
-// Until DEVICE_LISTS_ENABLED every device key has to be the account key, and no list is taken.
+// When a device of an account with several signs in or leaves, the account's sessions hear which
+// of them are online and when each was here last (MainRouterState_tellAccountDevices).
 
 // Asks the database for the account and the device of the session at peerID. The answer is
 // ResolveUserIdentity's.
@@ -99,12 +100,6 @@ MainRouterState_handleDeviceNotAccepted :: proc(
 	case .TooMany:
 		MainRouterState_refuseDevice(pm, state, peerID, .TooManyDevices, device.lists)
 	case .NotListed:
-		if !common.DEVICE_LISTS_ENABLED {
-			// Not reached while the gate is closed: the device that signs in has to be the account
-			// key, and without a list that is always a device of the account.
-			MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
-			return
-		}
 		// A registering session's device was accepted before, so nothing it could bring helps.
 		if session.isRegistering ||
 		   (session.isBringingLists &&
@@ -289,9 +284,7 @@ MainRouterState_handleClientStoreDeviceLists :: proc(
 	defer common.ClientStoreDeviceListsPayload_deinit(&req)
 	accountKey: common.IdentityPublicKeyBytes
 	deviceKey: common.DevicePublicKeyBytes
-	if !common.DEVICE_LISTS_ENABLED {
-		refusal = common.DEVICE_LISTS_NOT_SUPPORTED_MESSAGE
-	} else if !MainRouterState_takeDeviceListPacket(session, time.tick_now()) {
+	if !MainRouterState_takeDeviceListPacket(session, time.tick_now()) {
 		refusal = common.DEVICE_LISTS_RATE_MESSAGE
 	} else {
 		valid := routerDecode(payload, &req)
@@ -468,6 +461,12 @@ MainRouterState_handleDevicesResult :: proc(
 ) {
 	result, resultOK := response.result.(common.DatabaseDevicesResult)
 	failed := !response.success || !resultOK
+	if request.devicesAction == .Left {
+		if !failed {
+			MainRouterState_tellAccountDevices(pm, state, result.userId, result.seen)
+		}
+		return
+	}
 	MainRouterState_settleEncryptionKeyChange(state, request.keyChange, result.published.stored)
 	session, asking := MainRouterState_askingSession(state, request.peerID, request.sessionID)
 	// A confirmation has no answer, not even that it failed: the next sign-in's follows.
@@ -495,6 +494,70 @@ MainRouterState_handleDevicesResult :: proc(
 	MainRouterState_devicesChanged(pm, state, result.changed)
 	MainRouterState_noteEncryptionKey(state, result.published)
 	MainRouterState_sendKeyChanged(pm, state, result.published)
+}
+
+// Protocol 57: tells every session of the account which of its devices are online and when each was
+// here last. seen (borrowed) is what the database says of them.
+MainRouterState_tellAccountDevices :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	userID: int,
+	seen: [dynamic]common.AccountDevice,
+) {
+	if len(seen) < 2 {
+		return
+	}
+	peerIDs := make([dynamic]u32)
+	defer delete(peerIDs)
+	for peerID, &session in state.peerSessions {
+		if !session.isAuthenticated || session.authenticatedUserID != userID {
+			continue
+		}
+		session.sharesAccount = true
+		append(&peerIDs, peerID)
+		for &device in seen {
+			device.isOnline ||= device.deviceKey == session.clientDeviceKey
+		}
+	}
+	for peerID in peerIDs {
+		MainRouterState_sendPeerMessage(
+			pm,
+			state,
+			peerID,
+			.ServerAccountDevices,
+			common.ServerAccountDevicesPayload{devices = seen},
+		)
+	}
+}
+
+// ended (borrowed) was signed in and is no longer: the account's other devices are told when that
+// device was here last. An account with one device costs nothing.
+MainRouterState_noteDeviceLeft :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	ended: RouterPeerSession,
+) {
+	if !ended.sharesAccount {
+		return
+	}
+	for _, session in state.peerSessions {
+		if session.isAuthenticated &&
+		   session.authenticatedUserID == ended.authenticatedUserID &&
+		   session.clientDeviceKey == ended.clientDeviceKey {
+			return
+		}
+	}
+	MainRouterState_enqueueChannelDatabaseRequest(
+		pm,
+		state,
+		0,
+		common.DatabaseDevicesRequest {
+			action = .Left,
+			requesterUserId = ended.authenticatedUserID,
+			deviceKey = ended.clientDeviceKey,
+		},
+		PendingDBRequest{requestType = .Devices, devicesAction = .Left},
+	)
 }
 
 // A list was stored: ends the sessions of the account's devices that no longer count, and tells

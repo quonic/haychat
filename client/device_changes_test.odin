@@ -229,6 +229,28 @@ currentKey :: proc(state: ^State) -> common.EncryptionPublicKeyBytes {
 	return keyPair.publicKey
 }
 
+// As if this device had made its encryption key then.
+@(private = "file")
+setKeyMadeAt :: proc(state: ^State, madeAt: u64) {
+	config := &state.config
+	keyPair, _, keyOK := Config_encryptionKey(config^)
+	defer common.EncryptionKeyPair_wipe(&keyPair)
+	privateKey, privateOK := common.identityPrivateKeyFromHex(config.private_key)
+	seed: common.KEMSeedBytes
+	seedOK := common.decodeHexIntoBuffer(config.encryption_kem_seed, seed[:])
+	assert(keyOK && privateOK && seedOK, "expected the profile's keys")
+	bundle, err := common.signEncryptionKeyBundleFromSeed(
+		privateKey,
+		keyPair.publicKey,
+		seed,
+		madeAt,
+	)
+	assert(err == .None, "expected the key signed")
+	delete(config.encryption_key_signature)
+	config.encryption_key_signature = common.encodeBytesToHex(bundle.signature[:])
+	config.encryption_key_created_at = madeAt
+}
+
 @(private = "file")
 keyOf :: proc(send: Send) -> common.EncryptionPublicKeyBytes {
 	bundle, _ := send.bundle.?
@@ -554,7 +576,14 @@ testRemovingADeviceReachesEveryServer :: proc(t: ^testing.T) {
 		keyOf(sent[1]) == currentKey(&state),
 		"expected the new key with it",
 	)
-	testing.expect_value(t, State_removeDevice(&state, laptop.key), DeviceChange.NotPossible)
+
+	// Once more, it is removed already: nothing changes and nothing goes out.
+	second := currentKey(&state)
+	clear(&sends)
+	testing.expect_value(t, State_removeDevice(&state, laptop.key), DeviceChange.Done)
+	testing.expect(t, currentKey(&state) == second, "expected no other key")
+	testing.expect(t, slice.equal(namesOf(&state)[:], names[:]), "expected no other list")
+	testing.expect_value(t, len(sends), 0)
 
 	connect(&state, SERVER_B, {known, 1, 0})
 	sent = expectSent("the other server", SERVER_B, .HeldKeys, .Confirm, .StoreLists)
@@ -564,10 +593,14 @@ testRemovingADeviceReachesEveryServer :: proc(t: ^testing.T) {
 	testing.expect(
 		t,
 		State_ownDeviceStanding(&state) == .Active &&
-		State_becomeDevice(&state, {account.first.key}) == .Done &&
-		State_removeDevice(&state, account.first.key) == .NotPossible,
-		"expected this computer to be the only one",
+		State_becomeDevice(&state, {account.first.key}) == .Done,
+		"expected another device in the place of the first",
 	)
+	own, _ := Config_deviceKey(state.config)
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	testing.expect_value(t, len(State_activeDevices(&state, &buffer)), 1)
+	testing.expect_value(t, State_removeDevice(&state, own), DeviceChange.NotPossible)
+	testing.expect_value(t, State_ownDeviceStanding(&state), OwnDeviceStanding.Active)
 }
 
 // Without the config on the disk nothing that names a removal is published, and the client tries
@@ -866,9 +899,6 @@ testAClientThatEndsBetweenPinAndProfile :: proc(t: ^testing.T) {
 // the new key, which can open what the old one could, and what was queued stays.
 @(test)
 testACopyBecomesADeviceByItself :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)
@@ -917,9 +947,6 @@ testACopyBecomesADeviceByItself :: proc(t: ^testing.T) {
 // The other sign of a copy: the original changed its keys, and the server refuses this one's.
 @(test)
 testACopyWithOlderKeysBecomesADevice :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)
@@ -932,12 +959,70 @@ testACopyWithOlderKeysBecomesADevice :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.ownDevices.copyServerID, 0)
 }
 
+// Another device of the account has this one's encryption key: it makes a new one, tells every
+// server and goes on opening with the old one. A server that says so of every key gets one a day at
+// most, over sessions and starts of the client, and the user reads the rest.
+@(test)
+testAKeyThatAnotherDeviceHasIsReplaced :: proc(t: ^testing.T) {
+	bridgesBegin(t)
+	state := listedState()
+	defer State_deinit(&state)
+	setKeyMadeAt(&state, deviceNow() - SHARED_KEY_PAUSE_SECONDS)
+	connectKnown(&state, SERVER_A)
+	connectKnown(&state, SERVER_B)
+	first, firstID := currentKey(&state), Config_encryptionKeyID(state.config)
+	server := TestServer {
+		serverID = SERVER_B,
+		lists    = make([dynamic][]u8, context.temp_allocator),
+	}
+	append(&server.lists, ..Config_deviceListBytes(state.config)[:])
+	TestServer_answer(&server, &state, accountOf(&state), nil, {})
+	TestServer_sendKeys(server, &state, accountOf(&state))
+	clear(&sends)
+	State_setChatStatus(&state, "")
+	refusal :: common.ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE
+	State_transportProtocolError(&state, SERVER_B, refusal)
+	second := currentKey(&state)
+	testing.expect(t, second != first, "expected a new key")
+	testing.expect(t, Config_heldKeys(state.config)[0] == firstID, "expected the old one kept")
+	sent := expectSent("the refusal", SERVER_B, .HeldKeys, .Publish)
+	testing.expect(t, keyOf(sent[1]) == second, "expected the new one published")
+	testing.expect_value(t, state.chat_status_message, "")
+	testing.expect(t, sentTo(SERVER_A)[0].kind == .HeldKeys, "expected the other server told")
+
+	clear(&sends)
+	State_transportProtocolError(&state, SERVER_B, refusal)
+	testing.expect(t, currentKey(&state) == second, "expected no other key")
+	testing.expect_value(t, state.chat_status_message, refusal)
+
+	isRefused :: proc(state: ^State) -> bool {
+		before := currentKey(state)
+		State_setChatStatus(state, "")
+		connectKnown(state, SERVER_B)
+		State_transportProtocolError(state, SERVER_B, refusal)
+		return currentKey(state) == before && state.chat_status_message == refusal
+	}
+	for _ in 0 ..< 3 {
+		testing.expect(t, isRefused(&state), "expected no other key in the next session")
+	}
+	next := State_initFromConfig(state.config)
+	defer State_deinit(&next)
+	delete(next.keyStoreDir)
+	next.keyStoreDir = ""
+	next.selected_server_id = SERVER_A
+	next.e2eeNowOverrideMS = 1_000_000
+	testing.expect(t, isRefused(&next), "expected no other key after a start")
+	testing.expect_value(t, len(next.config.older_encryption_keys), 1)
+	setKeyMadeAt(&next, deviceNow() + SHARED_KEY_PAUSE_SECONDS)
+	testing.expect(t, isRefused(&next), "expected none while the key is from the future")
+	setKeyMadeAt(&next, deviceNow() - SHARED_KEY_PAUSE_SECONDS)
+	testing.expect(t, !isRefused(&next), "expected another one a day later")
+	testing.expect_value(t, len(next.config.older_encryption_keys), 2)
+}
+
 // The two answers to the question about a copy.
 @(test)
 testTheUserSaysWhatACopyIs :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)
@@ -969,6 +1054,28 @@ testTheUserSaysWhatACopyIs :: proc(t: ^testing.T) {
 	testing.expect_value(t, State_answerCopyQuestion(&state, false), DeviceChange.Done)
 	expectSent("the only one", SERVER_A, .Publish)
 	testing.expect(t, !State_ownKeyOutdated(&state, SERVER_A), "expected messages to go on")
+
+	// The server says it again. For a day the answer holds, and the keys are signed as of now.
+	signedAt := state.config.encryption_key_created_at
+	connectKnown(&state, SERVER_A, 22, 21)
+	clear(&sends)
+	State_transportProtocolError(&state, SERVER_A, common.ENCRYPTION_KEY_OLDER_MESSAGE)
+	testing.expect_value(t, state.ownDevices.copyServerID, 0)
+	testing.expect(t, !State_ownKeyOutdated(&state, SERVER_A), "expected no message to wait")
+	expectSent("the answer still holds", SERVER_A, .Publish)
+	testing.expect(t, state.config.encryption_key_created_at > signedAt, "expected a newer time")
+	// After it, or with an answer from the future, the user is asked again.
+	answered := server.copy_question_after
+	for after in ([?]i64{answered - COPY_QUESTION_KEY_PAUSE_SECONDS, answered + 1_000}) {
+		server.copy_question_after = after
+		connectKnown(&state, SERVER_A, 23, 22)
+		testing.expect_value(t, state.ownDevices.copyServerID, 0)
+		clear(&sends)
+		State_transportProtocolError(&state, SERVER_A, common.ENCRYPTION_KEY_OLDER_MESSAGE)
+		testing.expect_value(t, state.ownDevices.copyServerID, SERVER_A)
+		testing.expect(t, State_ownKeyOutdated(&state, SERVER_A), "expected messages to wait")
+		testing.expect_value(t, State_answerCopyQuestion(&state, false), DeviceChange.Done)
+	}
 
 	// Yes, there is another one.
 	server.copy_question_after = 0

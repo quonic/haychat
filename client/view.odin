@@ -83,6 +83,7 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 		viewSettings(state, ctx, root)
 		return
 	}
+	viewOwnDeviceNotice(state, ctx, &root)
 
 	sidebar := ui.cutLeft(&root, ui.dp(ctx, SIDEBAR_WIDTH))
 	ui.fillRect(ctx, sidebar, ctx.theme.surface)

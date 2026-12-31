@@ -35,6 +35,8 @@ TranscriptLine :: struct {
 	// Protocol 54 (#86): the line under a message that a removed device signed (messageDeviceNote).
 	// Empty for every other, and for one that this computer had verified before the removal.
 	deviceNote:   string,
+	// Something that nobody wrote (transcriptEventLine): grey, and without a name above it.
+	isEvent:      bool,
 }
 
 RoomView :: struct {
@@ -557,11 +559,24 @@ buildDirectConversationView :: proc(
 	view.isLoadingHistory = conversation.isLoadingHistory
 
 	selfUserID := State_selfUserID(state, serverID)
+	// The peer's devices come and go between the messages (#86). What was before the first message
+	// here is not said.
+	changes := contactDeviceLines(state, serverID, peerUserID, view.peerLabel, allocator)
+	nextChange := 0
 	// Messages that are not shown (#82) leave no line at all.
 	lines := make([dynamic]TranscriptLine, 0, len(conversation.messages), allocator)
 	for message in conversation.messages {
 		if !directMessageShown(message.security) {
 			continue
+		}
+		if seconds, ok := parseServerTimestampUnix(message.timestamp); ok {
+			for nextChange < len(changes) && changes[nextChange].at <= seconds {
+				if len(lines) > 0 {
+					change := changes[nextChange]
+					append(&lines, transcriptEventLine(change.lineID, change.text))
+				}
+				nextChange += 1
+			}
 		}
 		isSelf := selfUserID != 0 && message.senderId == selfUserID
 		senderLabel := "You"
@@ -612,6 +627,15 @@ buildDirectConversationView :: proc(
 			)
 		}
 		append(&lines, line)
+	}
+	if len(lines) > 0 {
+		for change in changes[nextChange:] {
+			append(&lines, transcriptEventLine(change.lineID, change.text))
+		}
+	}
+	note := contactRestoredNote(state, serverID, peerUserID, view.peerLabel, allocator)
+	if len(note) > 0 {
+		append(&lines, transcriptEventLine(CONTACT_RESTORED_LINE_ID, note))
 	}
 	view.lines = lines[:]
 	return

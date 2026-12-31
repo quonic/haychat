@@ -451,7 +451,7 @@ testRoomChainsNewcomerAsksForTheRest :: proc(t: ^testing.T) {
 	roomChainTestDeliverEnvelope(bob, roomChainTestLast(.KeyEnvelope), 400)
 	roomChainTestDeliverMessage(carol, kept(roomChainTestLast(.SealedMessage)), 600)
 	requests = len(roomChainTestOfKind(.RequestKey))
-	State_roomChainsPeerOnline(carol, SERVER, ROOM_CHAIN_TEST_ALICE)
+	State_roomChainsMemberOnline(carol, SERVER, ROOM_CHAIN_TEST_ALICE)
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests + 1)
 }
 

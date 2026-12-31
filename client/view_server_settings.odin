@@ -1250,7 +1250,6 @@ ADMIN_ROOMS_MANAGE_REASON :: "Needs a role that manages rooms."
 ADMIN_ROOMS_MEMBERS_REASON :: "Needs a role that manages room members."
 
 // How far in a checkbox row's label starts: the padding, the box and the gap after it.
-@(private = "file")
 adminCheckboxLabelInset :: proc(ctx: ^ui.Context) -> f32 {
 	return ui.dp(ctx, ctx.theme.padding) + ui.dp(ctx, 16) + ui.dp(ctx, 8)
 }
