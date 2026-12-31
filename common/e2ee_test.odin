@@ -497,6 +497,7 @@ testE2EEConstants :: proc(t: ^testing.T) {
 		"expected a voice key to 100 members to fit",
 	)
 	assert(int(EnvelopeKind.VoiceKey) == 4, "expected the VoiceKey envelope kind to stay 4")
+	assert(int(EnvelopeKind.OwnDevice) == 5, "expected the OwnDevice envelope kind to stay 5")
 	assert(
 		ENCRYPTION_KEY_BUNDLE_SIGNED_SIZE == 102,
 		fmt.tprintf("bundle: %d", ENCRYPTION_KEY_BUNDLE_SIGNED_SIZE),
@@ -1301,7 +1302,7 @@ testEnvelopeTruncationAndStructure :: proc(t: ^testing.T) {
 	assert(structureCase(vector, 0, 2) != .None, "a version 1 body read as version 2")
 	assert(structureCase(vector, 0, 3) != .None, "a version 1 body read as version 3")
 	assert(structureCase(vector, 1, 0) == .UnknownKind, "kind 0")
-	assert(structureCase(vector, 1, 5) == .UnknownKind, "kind 5")
+	assert(structureCase(vector, 1, 6) == .UnknownKind, "kind 6")
 	assert(structureCase(vector, 34, 0) == .BadWrapCount, "zero wraps")
 	assert(structureCase(vector, 34, 3) == .Truncated, "three wraps claimed")
 	assert(structureCase(vector, 35, 2) == .BadWrapCount, "513 wraps")

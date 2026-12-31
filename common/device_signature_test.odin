@@ -741,6 +741,7 @@ testDeviceLabels :: proc(t: ^testing.T) {
 		ROOM_KEY_FORWARD_V2_AAD_DOMAIN,
 		VOICE_KEY_V2_AAD_DOMAIN,
 		ROOM_LOG_DEVICE_SIGNATURE_DOMAIN,
+		OWN_DEVICE_AAD_DOMAIN,
 		// Those that are private to e2ee.odin or message_edits.odin, or older.
 		"haychat-e2ee-encryption-key-v1",
 		"haychat-e2ee-encryption-key-v2",
