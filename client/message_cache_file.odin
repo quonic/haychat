@@ -1231,7 +1231,6 @@ MessageCacheConversation_mark :: proc(
 	if conversation.state != .Ready || conversation.readOnly {
 		return nil
 	}
-	hidden := make([dynamic]MessageCacheRemoval, context.temp_allocator)
 	for ref in refs {
 		entry := MessageCacheIndex_find(&conversation.index, ref)
 		if entry == nil || entry.serial == 0 || !entry.hasRecord || !entry.readable {
@@ -1245,6 +1244,9 @@ MessageCacheConversation_mark :: proc(
 			continue
 		}
 		found.message.isMarked = true
+		position := messageCachePositionOf(found.message)
+		MessageCacheConversation_queueMessage(conversation, found.message, position) or_return
+		// Right behind it, or the new record would show the message again.
 		if entry.status == .Hidden {
 			removal := MessageCacheRemoval {
 				messageID       = entry.messageID,
@@ -1253,14 +1255,8 @@ MessageCacheConversation_mark :: proc(
 				who             = entry.removedBy,
 				learnedAtUS     = entry.learnedAtUS,
 			}
-			append(&hidden, removal)
+			MessageCacheConversation_queueRemoval(conversation, removal) or_return
 		}
-		position := messageCachePositionOf(found.message)
-		MessageCacheConversation_queueMessage(conversation, found.message, position) or_return
-	}
-	MessageCacheConversation_flush(conversation) or_return
-	for removal in hidden {
-		MessageCacheConversation_queueRemoval(conversation, removal) or_return
 	}
 	return MessageCacheConversation_flush(conversation)
 }

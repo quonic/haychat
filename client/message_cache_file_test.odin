@@ -1716,8 +1716,12 @@ testMessageCacheFileMark :: proc(t: ^testing.T) {
 		messageCacheTestRef(5),
 		messageCacheTestRef(9), // Not there
 	}
+	// In one write, also the hidden one: a crash cannot leave it shown. The second time there is
+	// nothing to do.
+	serial := conversation.serial
 	for _ in 0 ..< 2 {
 		testing.expect_value(t, MessageCacheConversation_mark(conversation, refs[:]), nil)
+		testing.expect_value(t, conversation.serial, serial + 1)
 	}
 	remove := messageCacheTestRemove(&test, 5, true)
 	testing.expect_value(t, MessageCacheConversation_remove(conversation, remove, now), nil)
