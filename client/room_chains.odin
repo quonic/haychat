@@ -2761,6 +2761,8 @@ RoomChainRoom_dropForwards :: proc(room: ^RoomChainRoom) {
 
 // Whether roomID's forwards can go on now. Nothing is sealed while the connection is lost, the log
 // is not as far as the server's, or a removed device could still sign something in the room (D34).
+// Nor while the log does not have this device: the server takes no envelope from it, and what it
+// refused would be gone from the list.
 @(private = "file")
 State_roomChainsMayForward :: proc(state: ^State, serverID: int, room: ^RoomChainRoom) -> bool {
 	if len(room.forwards) == 0 || !State_isServerConnected(state, serverID) {
@@ -2771,7 +2773,8 @@ State_roomChainsMayForward :: proc(state: ^State, serverID: int, room: ^RoomChai
 		log != nil &&
 		log.status == .Verified &&
 		log.state.version >= log.serverHead &&
-		State_roomLogWaitsForRemoval(state, serverID, room.roomID) == 0 \
+		State_roomLogWaitsForRemoval(state, serverID, room.roomID) == 0 &&
+		len(State_roomLogOwnDeviceNote(state, serverID, room.roomID)) == 0 \
 	)
 }
 

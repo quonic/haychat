@@ -739,7 +739,7 @@ testRoomChainsNobodyHoldsBackAChain :: proc(t: ^testing.T) {
 	}
 }
 
-// A pause gives no time back, and neither does a new entry of the log. Being added again does.
+// A pause gives no time back. Being added again does.
 @(test)
 testRoomChainsHistoryWaitStartsOnce :: proc(t: ^testing.T) {
 	COUNT :: 6

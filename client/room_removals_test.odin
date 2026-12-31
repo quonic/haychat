@@ -293,6 +293,63 @@ testRoomHistoryWaitsForARemoval :: proc(t: ^testing.T) {
 	assert(sent == COUNT, fmt.tprintf("expected %d chains, got %d", COUNT, sent))
 }
 
+// The same on a computer that the log does not have yet, as when a copy of a profile has just
+// become a device of its own: the server would take nothing from it.
+@(test)
+testRoomHistoryWaitsForTheOwnDevice :: proc(t: ^testing.T) {
+	COUNT :: ROOM_CHAIN_FORWARDS_PER_FRAME + 1
+	net: RoomNet
+	roomNetBegin(t, &net, .Full)
+	defer roomNetEnd(&net)
+	listed := net.aliceList
+	tablet := TestDeviceAccount_add(&net.alice, 1_600)
+	net.aliceList = TestDeviceAccount_list(net.alice, 1_600)
+	tablets := roomNetComputer(&net, .Desktop, tablet)
+	defer State_deinit(&tablets)
+	bundles := make([dynamic]common.UserKeyBundle, context.temp_allocator)
+	append(&bundles, ..roomNetBundles(&net, ALICE))
+	append(&bundles, roomChainTestDeviceBundle(&tablets, net.serverKey, ALICE, net.aliceList))
+	roomChainTestAnswer(&tablets, ALICE, bundles[:], listed, net.aliceList)
+	roomChainTestAnswer(&tablets, BOB, roomNetBundles(&net, BOB), net.bobList)
+	roomChainTestPin(&tablets, roomChainTestBundle(&net.computers[.Carol], CAROL))
+	base := len(net.log) - 2
+	roomChainTestListRoom(&tablets, base, .Full)
+	roomChainTestDeliverLog(&tablets, 0, base, ..net.log[:base])
+	roomChainTestAppend(net.log[base], listed, &tablets)
+	roomChainTestAppend(net.log[base + 1], net.bobList, &tablets)
+	for _ in 0 ..< COUNT {
+		chain := roomNetChain(.Tower, ROOM_NET_LAPTOP_EPOCH)
+		KeyStore_addRoomChain(
+			&tablets.e2ee[0].store,
+			{
+				roomID = ROOM,
+				epoch = chain.epoch,
+				senderUserID = BOB,
+				chainID = chain.id,
+				chainKey = chain.key,
+			},
+		)
+	}
+	roomNetForget(&net)
+	State_roomChainsForwardHistory(&tablets, SERVER, ROOM, CAROL, ROOM_NET_EPOCH)
+	for _ in 0 ..< COUNT {
+		roomChainTestEndFrame(&tablets)
+	}
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == 0 &&
+		State_roomChainsNextWaitMS(&tablets) == -1,
+		"expected everything to stay where it is",
+	)
+
+	entry := roomChainTestServerEntry(&tablets, .SetDevices, net.alice, net.aliceList)
+	roomChainTestAppend(entry, net.aliceList, &tablets)
+	for _ in 0 ..< COUNT {
+		roomChainTestEndFrame(&tablets)
+	}
+	sent := len(roomChainTestOfKind(.KeyEnvelope))
+	assert(sent == COUNT, fmt.tprintf("expected %d chains, got %d", COUNT, sent))
+}
+
 // Whoever hears that a member removed a device starts a new chain with the next message, without a
 // wrap for it, at the same version of the log. Everybody else goes on as before.
 @(test)
