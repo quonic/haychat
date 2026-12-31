@@ -201,7 +201,7 @@ profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
 			if profileFileKind(name) == kind {
 				path := joinPath(profileDir, name)
 				defer delete(path)
-				ProfileDeletion_tree(&deletion, &directory, name, path, kind, 0)
+				_ = ProfileDeletion_tree(&deletion, &directory, name, path, kind, 0)
 			}
 		}
 		// So that a power cut does not bring the keys back while the rest goes.
@@ -223,7 +223,7 @@ profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
 		if slice.contains(names[:], name) {
 			path := joinPath(profileDir, name)
 			defer delete(path)
-			ProfileDeletion_tree(&deletion, &directory, name, path, .Last, 0)
+			_ = ProfileDeletion_tree(&deletion, &directory, name, path, .Last, 0)
 			if deletion.failed {
 				return
 			}
@@ -269,7 +269,8 @@ ProfileDeletion_add :: proc(
 }
 
 // Deletes name in parent, and if it is a directory what HayChat has in it. path is for what is said
-// about it, and kind and depth say where it is (profileInsideIsOurs).
+// about it, and kind and depth say where it is (profileInsideIsOurs). Returns whether it is gone. If
+// not, that was named.
 @(private = "file")
 ProfileDeletion_tree :: proc(
 	deletion: ^ProfileDeletion,
@@ -277,47 +278,66 @@ ProfileDeletion_tree :: proc(
 	name, path: string,
 	kind: ProfileFileKind,
 	depth: int,
+) -> (
+	isGone: bool,
 ) {
 	directory, isDirectory, openErr := deleteDirectoryInside(parent, name)
 	if openErr != nil {
-		if openErr != .Not_Exist {
-			ProfileDeletion_add(deletion, .NotDeleted, path, cause = openErr)
+		if openErr == .Not_Exist {
+			return true
 		}
-		return
+		ProfileDeletion_add(deletion, .NotDeleted, path, cause = openErr)
+		return false
 	}
 	if !isDirectory {
 		target, _ := os.read_link(path, context.allocator)
 		defer delete(target)
 		if err := ProfileDeletion_entry(deletion, parent, name, path, false); err != nil {
 			ProfileDeletion_add(deletion, .NotDeleted, path, cause = err)
-		} else if len(target) > 0 {
+			return false
+		}
+		if len(target) > 0 {
 			ProfileDeletion_add(deletion, .Linked, path, target)
 		}
-		return
+		return true
 	}
 	defer deleteDirectoryClose(&directory)
 	names, readErr := deleteDirectoryNames(&directory)
 	defer profileDeleteNames(&names)
 	if readErr != nil {
 		ProfileDeletion_add(deletion, .NotDeleted, path, cause = readErr)
-		return
+		return false
 	}
-	before := len(deletion.rest) + deletion.more
+	isEmpty := true
 	for inside in names {
 		insidePath := joinPath(path, inside)
 		defer delete(insidePath)
 		if profileInsideIsOurs(kind, inside, depth + 1) {
-			ProfileDeletion_tree(deletion, &directory, inside, insidePath, kind, depth + 1)
+			isInsideGone := ProfileDeletion_tree(
+				deletion,
+				&directory,
+				inside,
+				insidePath,
+				kind,
+				depth + 1,
+			)
+			isEmpty &&= isInsideGone
 		} else {
 			ProfileDeletion_add(deletion, .NotOurs, insidePath)
+			isEmpty = false
 		}
 	}
 	deleteDirectoryClose(&directory)
-	err := ProfileDeletion_entry(deletion, parent, name, path, true)
-	// Otherwise what is in it was named.
-	if err != nil && len(deletion.rest) + deletion.more == before {
-		ProfileDeletion_add(deletion, .EmptyDirectory, path, cause = err)
+	if !isEmpty {
+		// It cannot go. On Windows a try would wait for that, and take the time from a file that
+		// somebody has open for a moment.
+		return false
 	}
+	if err := ProfileDeletion_entry(deletion, parent, name, path, true); err != nil {
+		ProfileDeletion_add(deletion, .EmptyDirectory, path, cause = err)
+		return false
+	}
+	return true
 }
 
 // Deletes one entry, and on Windows waits for whoever has it open.

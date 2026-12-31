@@ -264,6 +264,38 @@ testDeletingAProfileFollowsNoLink :: proc(t: ^testing.T) {
 }
 
 @(private = "file", thread_local)
+foldersTried: int
+
+// A folder with a file of somebody else's in it stays. HayChat does not try it: on Windows it would
+// wait until the folder is empty, and a file that a virus scanner has open for a moment later on
+// would get no wait any more.
+@(test)
+testAFolderThatStaysIsNotTried :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_stays")
+	defer configTestRemovePathIfExists(root)
+	defer fileWriteTestHook = nil
+	dir := makeProfile(root)
+	write(dir, "keys", "mine.hckeys")
+	write(dir, "cache", SERVER, "mine.txt")
+	begin(t, dir)
+	foldersTried = 0
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		name := path[strings.last_index_any(path, "/\\") + 1:]
+		foldersTried += int(step == .Delete && (name == "keys" || name == "cache" || name == SERVER))
+		return false
+	}
+	deletion := profileDelete(dir)
+	defer ProfileDeletion_deinit(&deletion)
+	// The two of cache.import- and cache.old-, which are empty by then.
+	testing.expect_value(t, foldersTried, 2)
+	testing.expect_value(t, deletion.waited, 0)
+	left := profileFiles(dir)
+	expected := []string{"cache/" + SERVER + "/mine.txt", "keys/mine.hckeys"}
+	testing.expectf(t, slice.equal(left, expected), "got %v", left)
+	testing.expect_value(t, len(deletion.rest), 2)
+}
+
+@(private = "file", thread_local)
 stepsLeft: int
 
 // Every step from the one that stepsLeft names on fails, as when the client is not there any more.
