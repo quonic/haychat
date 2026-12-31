@@ -178,7 +178,8 @@ Automation_findText :: proc(automation: ^Automation, text: string) -> (Rect, boo
 }
 
 // The scroll area that a turn of the wheel at p moves. An overlay keeps the wheel from what is
-// under it, and of areas within each other the outer one, drawn first, takes it.
+// under it, and of areas within each other the outer one, drawn first, takes it. A panel does so
+// too, which this does not know: a script's scroll-until has to point beside it.
 Automation_scrollAreaAt :: proc(
 	automation: ^Automation,
 	p: Vec2,

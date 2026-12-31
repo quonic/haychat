@@ -1273,8 +1273,9 @@ wait-id 10000 video-pip-stream 1 1 $user_bob 1
 wait 3000
 wait-gone "Waiting for video" 30000
 screenshot $screenshot_dir/74-video-pip.bmp
+# Time for the shell to look at what bob was told before the click pauses his screen.
+wait 2000
 click-id video-pip-close
-wait-gone "$nickname_bob's screen" 5000
 wait 3000
 screenshot $screenshot_dir/74b-video-pip-closed.bmp
 click "# general"

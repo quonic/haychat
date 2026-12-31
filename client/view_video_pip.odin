@@ -20,7 +20,9 @@ viewVideoPip :: proc(state: ^State, ctx: ^ui.Context) {
 	tile, shown := State_videoPipTile(state)
 	barH := ui.dp(ctx, VIDEO_PIP_BAR_HEIGHT)
 	size, fits := videoPipSize(pip.area, ctx.scale, barH)
-	// A picture's larger view covers the window, so nobody sees it there.
+	// A picture's larger view covers the window, so nobody sees it there. A stream that is chosen
+	// but not drawn, then or where it does not fit, still comes until State_videoUpdateWanted
+	// pauses it like every stream that left the screen, after VIDEO_UNDRAWN_PAUSE_MS.
 	if !shown || !fits || state.pictures.large.open {
 		pip.dragging = false
 		return
@@ -49,9 +51,8 @@ viewVideoPip :: proc(state: ^State, ctx: ^ui.Context) {
 		ui.idOf("video-pip-stream", key.serverID, key.roomID, key.userID, int(key.kind)),
 		rect,
 	)
-	line := max(1, ui.dp(ctx, 1))
-	ui.fillRect(ctx, rect, tile.speaking ? ctx.theme.success : ctx.theme.border)
-	picture := ui.shrink(rect, tile.speaking ? max(1, ui.dp(ctx, VIDEO_SPEAKING_RING)) : line)
+	ui.fillRect(ctx, rect, ctx.theme.border)
+	picture := ui.shrink(rect, max(1, ui.dp(ctx, 1)))
 	bar := ui.cutTop(&picture, barH)
 	fit := key.kind == .Screen ? VideoSurfaceFit.Fit : .Fill
 	cache := State_videoMainCache(state)
@@ -72,7 +73,8 @@ viewVideoPip :: proc(state: ^State, ctx: ^ui.Context) {
 	}
 	dropped := pip.dragging && (!it.held || ctx.input.mouseReleased[.Left])
 
-	text := tile.label
+	textRect := ui.shrinkXY(bar, ui.dp(ctx, 6), 0)
+	text := videoPipLabel(ctx, tile, textRect.w)
 	switch {
 	case pip.dragging:
 		ctx.wantCursor = .MOVE
@@ -82,7 +84,13 @@ viewVideoPip :: proc(state: ^State, ctx: ^ui.Context) {
 		ctx.wantCursor = .POINTER
 		text = fmt.tprintf("Go to %s", voiceRoomPlaceText(state, key.serverID, key.roomID))
 	}
-	ui.label(ctx, ui.shrinkXY(bar, ui.dp(ctx, 6), 0), text, ctx.theme.fg)
+	ui.label(ctx, textRect, text, ctx.theme.fg)
+	// Over the picture, as in the call area, which keeps its size when somebody speaks.
+	if tile.speaking {
+		for step in 0 ..< int(max(1, ui.dp(ctx, VIDEO_SPEAKING_RING))) {
+			ui.strokeRect(ctx, ui.shrink(rect, f32(step)), ctx.theme.success)
+		}
+	}
 
 	switch {
 	case dropped:
@@ -96,4 +104,15 @@ viewVideoPip :: proc(state: ^State, ctx: ^ui.Context) {
 		State_videoPipOpenCall(state)
 		ui.requestFrame(ctx)
 	}
+}
+
+// The tile's caption in width pixels. A long name is shortened, not what says that it is a screen.
+@(private = "file")
+videoPipLabel :: proc(ctx: ^ui.Context, tile: VideoTile, width: f32) -> string {
+	if ui.textSize(ui.textGet(ctx, 0, .Regular, tile.label)).x <= width {
+		return tile.label
+	}
+	kind := tile.key.kind
+	ending := ui.textSize(ui.textGet(ctx, 0, .Regular, videoTileLabel("", kind, false))).x
+	return videoTileLabel(ui.textFitted(ctx, .Regular, tile.name, width - ending), kind, false)
 }

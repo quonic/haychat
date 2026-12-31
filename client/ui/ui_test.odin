@@ -555,8 +555,11 @@ testPanelLiesBetweenTheScreenAndTheOverlays :: proc(t: ^testing.T) {
 	testing.expect(t, !contextMenuRequested(&ctx, idOf("row"), window), "expected no menu there")
 	testing.expect(t, len(ctx.input.events) == 1, "expected the keyboard left alone")
 	testing.expect(t, !ctx.pressConsumed, "expected the press left to the panel")
+	testing.expect_value(t, layerDrawn(&ctx), 0)
 	ctx.panel.drawing = true
+	ctx.panel.nextID = idOf("panel")
 	testing.expect(t, mouseOver(&ctx, window), "expected its own widgets to have the pointer")
+	testing.expect_value(t, layerDrawn(&ctx), idOf("panel"))
 	ctx.panel.drawing = false
 	ctx.input.mousePos = Vec2{50, 150}
 	testing.expect(t, mouseOver(&ctx, window), "expected what is beside it free")
@@ -573,11 +576,31 @@ testPanelLiesBetweenTheScreenAndTheOverlays :: proc(t: ^testing.T) {
 	ctx.overlay.drawing = true
 	ctx.overlay.nextID = idOf("menu")
 	testing.expect(t, mouseOver(&ctx, window), "expected the menu's items free")
+	testing.expect_value(t, layerDrawn(&ctx), idOf("menu"))
 
 	// Not drawn any more: nothing is blocked from the next frame on.
 	ctx.panel.nextID, ctx.overlay.nextID = 0, 0
 	overlayBeginFrame(&ctx)
 	testing.expect(t, mouseOver(&ctx, window), "expected nothing blocked once it is gone")
+}
+
+// Whether anybody sees the window decides what a frame asks for, so each change of it needs one.
+@(test)
+testWindowSeenOrNotAsksForAFrame :: proc(t: ^testing.T) {
+	ctx: Context
+	kinds := [?]SDL.EventType {
+		.WINDOW_MINIMIZED,
+		.WINDOW_RESTORED,
+		.WINDOW_OCCLUDED,
+		.WINDOW_EXPOSED,
+		.WINDOW_HIDDEN,
+		.WINDOW_SHOWN,
+	}
+	for kind in kinds {
+		event: SDL.Event
+		event.type = kind
+		testing.expectf(t, handleEvent(&ctx, &event), "expected a frame after %v", kind)
+	}
 }
 
 @(test)

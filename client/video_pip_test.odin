@@ -7,6 +7,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 import "ui"
 import SDL "vendor:sdl3"
@@ -166,6 +167,10 @@ testPipPass :: proc(
 // and the others pause (V11). It follows the choice, and pauses too when nothing shows it.
 @(test)
 testVideoPipKeepsOneStreamSubscribed :: proc(t: ^testing.T) {
+	testHoldLock(t, &voiceControlSendBridgeTestMutex, testPipVoiceRestore)
+	voiceControlTestCount = 0
+	voiceControlTestReturnValue = true
+	voiceControlSendBridge = voiceControlSendBridgeTestStub
 	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoUIRestore)
 	testVideoUIUseStub()
 	state := testVideoUIState(450, 2)
@@ -252,14 +257,37 @@ testVideoPipKeepsOneStreamSubscribed :: proc(t: ^testing.T) {
 
 	// A re-join after a lost connection is the same call: closed stays closed.
 	State_videoPipClose(&state)
-	state.voice.status = .Joining
+	state.voice.wantVoiceRoomID = 2
+	state.voice.status = .Idle
+	State_voiceConnected(&state, 450)
+	testing.expect_value(t, state.voice.status, VoiceSessionStatus.Joining)
 	testing.expect_value(t, testPipPass(&state, &cache, 27_000), VideoStreamKey{})
 	state.voice.status = .Joined
 	testing.expect_value(t, testPipPass(&state, &cache, 28_000), VideoStreamKey{})
 	state.videoUI.pip.closed = false
+	testing.expect_value(t, testPipPass(&state, &cache, 28_500), cameraKey)
+	// Chosen for this frame, in which a click then shows the call's room: not drawn there.
+	_, drawn := State_videoPipTile(&state)
+	testing.expect(t, drawn, "expected it drawn in the other room")
+	state.selected_channel_id = 2
+	_, drawn = State_videoPipTile(&state)
+	testing.expect(t, !drawn, "expected none over the call's room in the same frame")
+	state.selected_channel_id = 10
 	// The last stream ends.
 	testVideoUIStreams(&state, 450, 2)
 	testing.expect_value(t, testPipPass(&state, &cache, 29_000), VideoStreamKey{})
+
+	// Joining a call is another call: what was closed was the picture of the one before.
+	if voiceTestOpusAvailable(t) {
+		State_videoPipClose(&state)
+		testing.expect(t, State_joinVoice(&state, 450, 3), "expected the join to go out")
+		testing.expect(t, !state.videoUI.pip.closed, "expected a new call to show it again")
+	}
+}
+
+@(private = "file")
+testPipVoiceRestore :: proc() {
+	voiceControlSendBridge = ClientServerTransport_sendVoiceControl
 }
 
 @(private = "file")
@@ -448,6 +476,110 @@ testVideoPipInTheWindow :: proc(t: ^testing.T) {
 		testing.expectf(t, !shown, "%s: expected it gone there", what)
 		free_all(context.temp_allocator)
 	}
+}
+
+// Who speaks, and what else is on screen: another speaker's camera comes when it is due, with no
+// event that would bring a frame. The ring leaves the picture its size, a long name leaves what
+// says that it is a screen, and a picture's larger view hides it.
+@(test)
+testVideoPipDrawsWhoSpeaks :: proc(t: ^testing.T) {
+	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoUIRestore)
+	testVideoUIUseStub()
+	state := testVideoUIState(452, 2)
+	defer testVideoUIStateEnd(&state)
+	engine := new(VoiceEngine)
+	defer free(engine)
+	state.voice.engine = engine
+	defer state.voice.engine = nil
+	room := VoiceRoomParticipants {
+		serverID = 452,
+		roomID   = 2,
+	}
+	for userID in 7 ..= 8 {
+		name := strings.clone(fmt.tprintf("somebody-with-a-very-long-name-%d", userID))
+		append(&room.participants, common.VoiceParticipant{userId = userID, nickname = name})
+	}
+	append(&state.voice.roomParticipants, room)
+	speaks :: proc(engine: ^VoiceEngine, userID: u32) {
+		engine.published.speakerCount = 1
+		engine.published.speakers[0] = {
+			userID   = userID,
+			speaking = true,
+		}
+	}
+	test: PipViewTest
+	PipViewTest_init(&test, &state, {1280, 800}, 1)
+	defer PipViewTest_destroy(&test)
+	pip := &state.videoUI.pip
+	streams := [3]common.VideoStreamInfo {
+		{userId = 7, kind = .Camera, codec = .VP9, fps = 15},
+		{userId = 8, kind = .Camera, codec = .VP9, fps = 15},
+		{userId = 8, kind = .Screen, codec = .VP9, fps = 15},
+	}
+	testVideoUIStreams(&state, 452, 2, ..streams[:2])
+	state.selected_server_id = 452
+	state.selected_channel_id = 9
+
+	PipViewTest_frame(&test)
+	testing.expect_value(t, pip.key.userID, 7)
+	quiet, _, _ := VideoTextureCache_drawn(State_videoMainCache(&state), pip.key)
+	speaks(engine, 7)
+	PipViewTest_frame(&test)
+	tile, _ := State_videoPipTile(&state)
+	testing.expect(t, tile.speaking, "expected the shown one to speak")
+	speaking, _, _ := VideoTextureCache_drawn(State_videoMainCache(&state), pip.key)
+	testing.expect(t, quiet > 0, "expected a picture drawn")
+	testing.expect_value(t, speaking, quiet)
+
+	// Once the guard, which asks for a frame as well, has let it go.
+	PipViewTest_ready(&test)
+	speaks(engine, 8)
+	PipViewTest_frame(&test)
+	testing.expect_value(t, pip.key.userID, 7)
+	testing.expect_value(t, pip.dueMS, pip.sinceMS + VIDEO_PIP_HOLD_MS)
+	testing.expect_value(t, test.ctx.nextDeadlineMS, pip.dueMS)
+	_ = ui.Automation_advanceClock(test.ctx.automation, VIDEO_PIP_HOLD_MS)
+	PipViewTest_frame(&test)
+	testing.expect_value(t, pip.key.userID, 8)
+
+	// Both of user 8, at the same width: only the screen says so.
+	bar :: proc(test: ^PipViewTest) -> string {
+		picture, close, _ := PipViewTest_find(test)
+		area := ui.Rect{picture.x, close.y, picture.w - close.w, close.h}
+		automation := test.ctx.automation
+		for drawn in automation.texts {
+			if ui.contains(area, ui.rectCentre(drawn.rect)) {
+				return ui.Automation_text(automation, drawn)
+			}
+		}
+		return ""
+	}
+	text := bar(&test)
+	testing.expectf(
+		t,
+		strings.has_prefix(text, "somebody") && strings.has_suffix(text, "…"),
+		"expected the camera's name shortened, got %q",
+		text,
+	)
+	testVideoUIStreams(&state, 452, 2, ..streams[:])
+	_ = State_videoWatch(&state, {452, 2, 8, .Screen})
+	PipViewTest_frame(&test)
+	text = bar(&test)
+	testing.expectf(
+		t,
+		strings.has_prefix(text, "somebody") && strings.has_suffix(text, "…'s screen"),
+		"expected the screen named as one, got %q",
+		text,
+	)
+
+	// The larger view of a picture covers the window.
+	_, _, shown := PipViewTest_find(&test)
+	testing.expect(t, shown, "expected the picture before")
+	state.pictures.large.open = true
+	PipViewTest_frame(&test)
+	_, _, shown = PipViewTest_find(&test)
+	testing.expect(t, !shown, "expected none under a picture's larger view")
+	state.pictures.large.open = false
 }
 
 // video_picture_in_picture: on when unset, only off is stored, and a clone keeps it.

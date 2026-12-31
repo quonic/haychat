@@ -76,6 +76,8 @@ VideoTile :: struct {
 	key:          VideoStreamKey,
 	// Allocated with the view allocator, or borrowed from State.
 	label:        string,
+	// Whose it is, as label has it; empty for one's own.
+	name:         string,
 	isSelf:       bool,
 	// A screen nobody watched yet (V5), or a camera with video_receive_cameras off: a button
 	// instead of the picture.
@@ -170,6 +172,7 @@ buildVideoTiles :: proc(
 		if len(name) == 0 {
 			name = videoUserName(state, serverID, stream.userId, allocator)
 		}
+		tile.name = name
 		tile.label = videoTileLabel(name, stream.kind, false, allocator)
 		if sub := State_videoSubscription(state, key); sub != nil {
 			tile.watched = sub.watched
