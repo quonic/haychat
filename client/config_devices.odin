@@ -51,8 +51,11 @@ ConfigOwnDevice :: struct {
 // A key backup that this computer wrote. Whoever has the file and its passphrase has the account,
 // so the user has to be told of them once the account gets another passphrase (#86 MD6).
 ConfigKeyBackup :: struct {
-	path:    string,
-	made_at: u64, // Unix seconds
+	path:      string,
+	made_at:   u64, // Unix seconds
+	// The time in the locked key that the file has. 0: it has the account key behind a passphrase
+	// that was given only to the file (versions 1 to 3).
+	locked_at: u64 `json:"locked_at,omitempty"`,
 }
 
 // Only the newest are kept.
@@ -113,7 +116,9 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 	}
 	clone.key_backups = make([dynamic]ConfigKeyBackup, 0, len(config.key_backups))
 	for backup in config.key_backups {
-		append(&clone.key_backups, ConfigKeyBackup{strings.clone(backup.path), backup.made_at})
+		copied := backup
+		copied.path = strings.clone(backup.path)
+		append(&clone.key_backups, copied)
 	}
 	clone.account_key_locked = config.account_key_locked
 	clone.lockedKey = config.lockedKey
@@ -699,8 +704,9 @@ Config_knowDevice :: proc(config: ^Config, deviceKey: common.DevicePublicKeyByte
 	return true
 }
 
-// Notes a key backup that was written to path. One that it replaced there is gone.
-Config_noteKeyBackup :: proc(config: ^Config, path: string, now: u64) {
+// Notes a key backup that was written to path with a locked key from lockedAt. One that it replaced
+// there is gone.
+Config_noteKeyBackup :: proc(config: ^Config, path: string, now, lockedAt: u64) {
 	backups := &config.key_backups
 	oldest := len(backups) >= KEY_BACKUPS_NOTED_MAX ? 0 : -1
 	for backup, index in backups {
@@ -712,7 +718,7 @@ Config_noteKeyBackup :: proc(config: ^Config, path: string, now: u64) {
 		delete(backups[oldest].path)
 		ordered_remove(backups, oldest)
 	}
-	append(backups, ConfigKeyBackup{strings.clone(path), now})
+	append(backups, ConfigKeyBackup{strings.clone(path), now, lockedAt})
 }
 
 DEVICE_NAME_MAX_BYTES :: 64

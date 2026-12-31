@@ -2316,9 +2316,11 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 - **"One more passphrase"** is asked for when the key in the file is locked with another one than the
   file. HayChat writes no such file, because it takes one passphrase for both. The format allows it,
   and a file of a later version might have it (`testABackupWithTwoPassphrases`).
-- **Files with an older passphrase** are the ones in `key_backups[]` from before the locked key of now.
-  The list knows only what this computer wrote, and the page says so. **They are deleted** makes
-  HayChat forget them; it deletes no file.
+- **Files with an older passphrase** are the ones in `key_backups[]` whose locked key is older than
+  the one of now (`locked_at`). When the file was written does not say it: the passphrase can have
+  been set on another computer before that, or in the same second. The list knows only what this
+  computer wrote, and the page says so. **They are deleted** makes HayChat forget them; it deletes no
+  file.
 
 **When the user is asked**
 

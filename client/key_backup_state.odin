@@ -554,7 +554,7 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 		return true
 	}
 	if job.kind == .Export && job.err == .None {
-		State_noteKeyBackup(state, job.path)
+		State_noteKeyBackup(state, job.path, job.contents.lockedKey)
 	}
 	if !shown {
 		return true
@@ -784,9 +784,9 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 
 // The profile remembers the file (Config.key_backups), and that its passphrase, the account's, was
 // known.
-State_noteKeyBackup :: proc(state: ^State, path: string) {
+State_noteKeyBackup :: proc(state: ^State, path: string, locked: LockedAccountKey) {
 	state.config.passphrase_try_after = e2eeNowUnix() + ACCOUNT_PASSPHRASE_TRY_SECONDS
-	Config_noteKeyBackup(&state.config, path, deviceNow())
+	Config_noteKeyBackup(&state.config, path, deviceNow(), LockedAccountKey_lockedAt(locked))
 	State_saveConfig(state)
 }
 

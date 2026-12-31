@@ -378,7 +378,7 @@ testAnotherPassphrase :: proc(t: ^testing.T) {
 	testing.expect(t, Config_isLocked(state.config), "expected the account locked")
 	first := state.config.lockedKey
 	keyBackupTestExport(state.config, test.dir, backup, words)
-	State_noteKeyBackup(state, backup)
+	State_noteKeyBackup(state, backup, first)
 	testing.expect_value(t, len(State_olderKeyBackups(state)), 0)
 
 	// Another one of the user's own.
@@ -910,6 +910,10 @@ testAPassphraseFromElsewhereIsSaid :: proc(t: ^testing.T) {
 	}
 	taken = State_takeLockedKey(state, here)
 	testing.expect_value(t, taken, LockedKeyTaken.Taken)
+	State_noteKeyBackup(state, "/backups/here.hckeys", here)
+	testing.expect_value(t, len(State_olderKeyBackups(state)), 0)
 	assert(receive(state, desktop, there), "expected it taken")
 	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.Changed)
+	// A file with the one that lost opens with a passphrase that does not count any more.
+	testing.expect_value(t, len(State_olderKeyBackups(state)), 1)
 }

@@ -450,8 +450,10 @@ State_passphraseNotice :: proc(state: ^State, devices: []common.DeviceEntry) -> 
 	return {}
 }
 
-// The key backups that this computer wrote before the account had the passphrase of now, oldest
-// first: each still opens the account with the one that it was given. Borrowed.
+// The key backups that this computer wrote with an older passphrase than the one of now, oldest
+// first: each still opens the account with that one. The key in the file says it, and not when it
+// was written: the passphrase of now can have been set on another computer while this one still had
+// the old one. Borrowed.
 State_olderKeyBackups :: proc(state: ^State) -> []ConfigKeyBackup {
 	if state.config.lockedKey == {} {
 		return nil
@@ -459,7 +461,7 @@ State_olderKeyBackups :: proc(state: ^State) -> []ConfigKeyBackup {
 	lockedAt := LockedAccountKey_lockedAt(state.config.lockedKey)
 	count := 0
 	for backup in state.config.key_backups {
-		if backup.made_at >= lockedAt {
+		if backup.locked_at >= lockedAt {
 			break
 		}
 		count += 1

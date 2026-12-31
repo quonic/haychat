@@ -295,14 +295,14 @@ testOlderKeyBackupsAreNamed :: proc(t: ^testing.T) {
 	defer DevicesViewTest_destroy(&test)
 	state := &test.state
 	now := u64(e2eeNowUnix())
-	for backup in ([]ConfigKeyBackup{{"/backups/first.hckeys", now - 1000}, {"/new.hckeys", now}}) {
-		append(
-			&state.config.key_backups,
-			ConfigKeyBackup{strings.clone(backup.path), backup.made_at},
-		)
-	}
+	// The second was written here before this computer had heard of the passphrase of now, which
+	// was set on another one before that.
+	Config_noteKeyBackup(&state.config, "/backups/open.hckeys", now - 1000, 0)
+	Config_noteKeyBackup(&state.config, "/backups/first.hckeys", now - 50, now - 900)
 	expectNotice(t, &test, .None)
 	lock(&test, 100)
+	lockedAt := LockedAccountKey_lockedAt(state.config.lockedKey)
+	Config_noteKeyBackup(&state.config, "/new.hckeys", now, lockedAt)
 	expectNotice(t, &test, .OldFiles)
 	DevicesViewTest_click(t, &test, button(.NotNow))
 	expectNotice(t, &test, .None)
@@ -310,10 +310,12 @@ testOlderKeyBackupsAreNamed :: proc(t: ^testing.T) {
 	DevicesViewTest_click(t, &test, button(.ShowFiles))
 	testing.expect_value(t, state.devices.page, DevicesPage.OldFiles)
 	DevicesViewTest_settle(&test)
-	testing.expect(t, DevicesViewTest_shows(&test, "/backups/first.hckeys"), "expected the old one")
+	for path in ([]string{"/backups/open.hckeys", "/backups/first.hckeys"}) {
+		testing.expectf(t, DevicesViewTest_shows(&test, path), "expected %s", path)
+	}
 	testing.expect(t, !DevicesViewTest_shows(&test, "/new.hckeys"), "expected not the new one")
 	DevicesViewTest_click(t, &test, ui.idOf("passphrase-files-back"))
-	testing.expect_value(t, len(state.config.key_backups), 2)
+	testing.expect_value(t, len(state.config.key_backups), 3)
 	DevicesViewTest_click(t, &test, ui.idOf("passphrase-files"))
 	DevicesViewTest_click(t, &test, ui.idOf("passphrase-files-deleted"))
 	testing.expect_value(t, len(state.config.key_backups), 1)

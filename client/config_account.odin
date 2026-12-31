@@ -97,14 +97,17 @@ lockedKeyCountsMore :: proc(locked, other: LockedAccountKey) -> bool {
 }
 
 // locked takes the place of the copy that the profile has (Config_isNewLockedKey). Of two from the
-// same second the other computers may have the one that lost, and the marks go by the time: this
-// one goes to all of them again.
+// same second the other computers and the key backups may have the one that lost, and the marks go
+// by the time: this one goes to all of them again, and the files are older ones.
 Config_setLockedKey :: proc(config: ^Config, locked: LockedAccountKey) {
 	lockedAt := LockedAccountKey_lockedAt(locked)
 	if lockedAt == LockedAccountKey_lockedAt(config.lockedKey) {
 		for &device in config.locked_key_devices {
 			device.sent_at = min(device.sent_at, lockedAt - 1)
 			device.confirmed_at = min(device.confirmed_at, lockedAt - 1)
+		}
+		for &backup in config.key_backups {
+			backup.locked_at = min(backup.locked_at, lockedAt - 1)
 		}
 	}
 	config.lockedKey = locked
