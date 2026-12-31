@@ -195,8 +195,12 @@ start_database() {
 	local pod=$1 container=$2 volume=$3
 	# shellcheck disable=SC2054  # the commas belong to the --tmpfs option value
 	local storage_args=(--tmpfs /var/lib/postgresql/data:rw,size=512m)
+	# PostgreSQL lets its log grow to 1 GB between two checkpoints, more than the tmpfs holds: a
+	# long run then ends in "could not write to file pg_wal/...: No space left on device".
+	local server_args=(-c max_wal_size=128MB)
 	if [[ -n "$volume" ]]; then
 		storage_args=(-v "$volume:/var/lib/postgresql/data")
+		server_args=()
 	fi
 
 	podman run -d --pod "$pod" --name "$container" \
@@ -204,7 +208,7 @@ start_database() {
 		-e POSTGRES_PASSWORD="$DB_PASS" \
 		-e POSTGRES_DB="$DB_NAME" \
 		"${storage_args[@]}" \
-		"$POSTGRES_IMAGE" >/dev/null
+		"$POSTGRES_IMAGE" "${server_args[@]}" >/dev/null
 }
 
 wait_for_database() {
