@@ -987,7 +987,9 @@ people you mean.
   encryption…**. The dialog shows a safety number of 60 digits. Compare it with the number the
   other person sees for you, in person or over a call you trust: it is the same on both sides,
   and on every server where you both have an account. If it matches, click **Mark as verified**.
-  If it does not, do not mark it: someone in between is showing you a different key.
+  If it does not, do not mark it: someone in between is showing you a different key. If you have
+  [several computers](#your-computers), the mark appears on the others too, and the dialog there
+  says on which one you compared the numbers.
 - **"<name>'s key changed".** Accounts never change keys, so a different key means the server
   (or whoever controls it) may be trying to read your messages, or its database was replaced.
   The conversation shows a warning with **Verify** and **Trust the new key**, and encrypted
@@ -1004,7 +1006,7 @@ people you mean.
   their account's key signs the list. If you want to be sure, ask them whether it was them.
 - **"This computer was set up from a backup of …"** in a conversation: a computer that starts from a
   [key backup](#backing-up-your-keys) knows your contacts' computers as of the day of the file. The
-  line goes with the next message from that person.
+  line goes with the next message from that person, or when one of your other computers knows more.
 - **"Waiting for <name>'s device list. Your messages wait until it is here."** Everybody's account
   has a list of its computers, which the account's key signs. If a server mentions a newer list but
   has not sent it, the client does not encrypt to that person until it has the list, because it
@@ -1069,7 +1071,8 @@ such a file you also [add another computer](#your-computers).
   If the servers and the account are yours, tick **I made this backup myself** and click **Restore
   the backup**. This computer becomes a [device of your account](#your-computers) with keys of its
   own. You are signed in to the same servers, the people you verified are still verified, and your
-  contacts see a grey line. The backup's messages are there too. Pictures in direct
+  contacts see a grey line. If you have other computers, this one first asks them for news of your
+  contacts, and your encrypted messages go out within a minute. The backup's messages are there too. Pictures in direct
   messages wait for a click until you have written to that person from this computer. While HayChat
   writes the messages, stay on the page: the account changes only when they are written. If you
   leave the page or close Settings before, nothing is restored and nothing has changed.
@@ -1257,9 +1260,9 @@ everything, which can take a while in the background.
 
 You can use your account on up to five computers at the same time. Each one has keys of its own.
 **Settings → Devices** lists them, says when each one was added and which one is online, and lets
-you give them names. The names are only for you: no server and none of your contacts gets them. A
-key backup takes them along, so a computer that you restore from it knows them too. A name that you
-give later stays on the computer where you gave it.
+you give them names. The names are only for you: they appear on all of your computers, and no server
+and none of your contacts can read them. If you name the same computer differently on two of them,
+each one shows its own name.
 
 - **Adding one.** On a computer that has your account: Settings → Devices → **Add a computer…**.
   HayChat writes a file. Take it to the new computer, start HayChat there, choose **Restore from a
@@ -1305,10 +1308,21 @@ give later stays on the computer where you gave it.
   together with a dishonest server, and HayChat cannot tell the two apart. Computers that had
   already shown an encrypted message leave it as it was, until you use **Delete messages from this
   device…** there.
-- **Not everything goes to the other computers.** A contact that you verify on one is not verified
-  on the others, and settings stay where they are
+- **Your computers tell each other what they know.** A contact that you verify on one is verified on
+  the others too, and so are the names of your computers and your contacts' newest device lists.
+  These messages are encrypted, and your servers only store them until your other computers have
+  fetched them, for up to 30 days. A computer that was off for longer asks the others for everything
+  again. In **Verify encryption…** the others say where it comes from: "You compared the numbers on
+  Work laptop, which told this computer on 2026-12-31." You can still compare them there yourself.
+- **What does not go to the other computers.** If you accept a contact's *changed* key on one, each of
+  the others asks you as well. Settings stay where they are
   ([settings file](#exporting-and-importing-settings)). What you have read is the same everywhere,
   because the server keeps it.
+- **"Set up from a backup: asking your other computers for news. Your messages go out within a
+  minute."** A computer that you just restored knows your contacts as of the day of the file. Before it
+  encrypts anything, it waits up to a minute for your other computers, in case somebody has removed a
+  computer since. If none of them is on, it goes on without them. With only one computer you never
+  see this.
 - **Do you use HayChat on several computers already,** with a copy of its folder or with a restored
   backup? Start it once on each of them after the update. The copies notice each other and get keys
   of their own: "This computer is now a device of its own." From then on you see them all under
