@@ -1,22 +1,21 @@
 package server
 
-import "core:sys/linux"
 import "core:testing"
 import "vendor:ENet"
 
 // Takes routerTestLock, which also takes the IPC state down again at the end of the test.
-networkTestInitNetworkIPC :: proc(t: ^testing.T, socketName: string) -> (linux.Fd, linux.Fd) {
+networkTestInitNetworkIPC :: proc(t: ^testing.T) -> (IPC_Endpoint, IPC_Endpoint) {
 	routerTestLock(t)
 
-	mainFd := IPC_Main_init()
+	mainEndpoint := IPC_Main_init()
 	ctx := IPC_Server_Context{}
-	serverErr := IPC_Server_init(&ctx, socketName)
+	serverErr := IPC_Server_init(&ctx, .Network)
 	assert(serverErr == nil, "expected IPC server init to succeed")
 
-	networkFd, clientErr := IPC_Client_init(&ctx)
+	networkEndpoint, clientErr := IPC_Client_init(&ctx)
 	assert(clientErr == nil, "expected IPC client init to succeed")
 
-	return mainFd, networkFd
+	return mainEndpoint, networkEndpoint
 }
 
 networkTestCreatePacket :: proc(data: []u8) -> ^ENet.Packet {
@@ -32,7 +31,7 @@ networkTestCreatePacket :: proc(data: []u8) -> ^ENet.Packet {
 
 @(test)
 testHandlePeerDataForwardsControlPacketsToTheRouter :: proc(t: ^testing.T) {
-	mainFd, networkFd := networkTestInitNetworkIPC(t, "network_event_handler_test_network")
+	mainEndpoint, networkEndpoint := networkTestInitNetworkIPC(t)
 
 	peerManager := PeerManager_init()
 	defer PeerManager_deinit(&peerManager)
@@ -43,9 +42,9 @@ testHandlePeerDataForwardsControlPacketsToTheRouter :: proc(t: ^testing.T) {
 	enetPeer := ENet.Peer{}
 	enetPeer.data = rawptr(uintptr(42))
 
-	handlePeerData(&peerManager, &enetPeer, packet, u8(NetworkChannel.Chat), int(networkFd), nil)
+	handlePeerData(&peerManager, &enetPeer, packet, u8(NetworkChannel.Chat), networkEndpoint, nil)
 
-	msg, err := IPC_Client_poll(mainFd)
+	msg, err := IPC_Client_poll(mainEndpoint)
 	assert(err == nil, "expected main IPC queue to receive a network data message")
 
 	#partial switch m in msg {
@@ -57,7 +56,7 @@ testHandlePeerDataForwardsControlPacketsToTheRouter :: proc(t: ^testing.T) {
 	case:
 		assert(false, "expected NetworkDataReceived IPC message")
 	}
-	_ = networkFd
+	_ = networkEndpoint
 }
 
 // Test PeerManager_setChannelState

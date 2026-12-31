@@ -1,6 +1,5 @@
 package server
 
-import "core:sys/linux"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -45,7 +44,7 @@ networkDrainTestHandlers :: proc(sink: ^NetworkDrainTestSink) -> NetworkIPCHandl
 
 // networkDrainTestQueueSends queues count sends from the main endpoint to the network
 // endpoint, exactly as MainRouterState_sendPeerPacket does. Peer IDs start at firstPeerID.
-networkDrainTestQueueSends :: proc(networkFd: linux.Fd, firstPeerID: u32, count: int) {
+networkDrainTestQueueSends :: proc(networkEndpoint: IPC_Endpoint, firstPeerID: u32, count: int) {
 	mainContext := IPC_Server_Context{}
 	for i in 0 ..< count {
 		peerID := firstPeerID + u32(i)
@@ -53,14 +52,14 @@ networkDrainTestQueueSends :: proc(networkFd: linux.Fd, firstPeerID: u32, count:
 		data[0] = u8(peerID)
 		IPC_Server_send(
 			&mainContext,
-			networkFd,
+			networkEndpoint,
 			NetworkSendData{peerId = peerID, channel = .Chat, data = data},
 		)
 	}
 }
 
-networkDrainTestQueueIsEmpty :: proc(networkFd: linux.Fd) -> bool {
-	msg, err := IPC_Client_poll(networkFd)
+networkDrainTestQueueIsEmpty :: proc(networkEndpoint: IPC_Endpoint) -> bool {
+	msg, err := IPC_Client_poll(networkEndpoint)
 	if err == nil {
 		IPC__message_deinit(&msg)
 		return false
@@ -70,15 +69,15 @@ networkDrainTestQueueIsEmpty :: proc(networkFd: linux.Fd) -> bool {
 
 @(test)
 testNetworkDrainEmptiesThousandSendsInOnePass :: proc(t: ^testing.T) {
-	_, networkFd := networkTestInitNetworkIPC(t, "network_throughput_test_network")
+	_, networkEndpoint := networkTestInitNetworkIPC(t)
 
 	MESSAGE_COUNT :: 1000
-	networkDrainTestQueueSends(networkFd, 1, MESSAGE_COUNT)
+	networkDrainTestQueueSends(networkEndpoint, 1, MESSAGE_COUNT)
 
 	sink := NetworkDrainTestSink {
 		nextPeerID = 1,
 	}
-	result := networkDrainIPC(networkFd, networkDrainTestHandlers(&sink))
+	result := networkDrainIPC(networkEndpoint, networkDrainTestHandlers(&sink))
 
 	assert(
 		result.processed == MESSAGE_COUNT,
@@ -90,67 +89,67 @@ testNetworkDrainEmptiesThousandSendsInOnePass :: proc(t: ^testing.T) {
 	assert(!sink.unreliableSeen, "expected sends to be reliable unless they ask otherwise")
 	assert(!result.hitLimit, "expected 1000 messages to fit under the per-pass limit")
 	assert(!result.stop, "expected no stop signal from plain sends")
-	assert(networkDrainTestQueueIsEmpty(networkFd), "expected the network queue to be empty")
+	assert(networkDrainTestQueueIsEmpty(networkEndpoint), "expected the network queue to be empty")
 }
 
 @(test)
 testNetworkDrainStopsAtPassLimit :: proc(t: ^testing.T) {
-	_, networkFd := networkTestInitNetworkIPC(t, "network_throughput_test_network")
+	_, networkEndpoint := networkTestInitNetworkIPC(t)
 
 	EXTRA :: 476
-	networkDrainTestQueueSends(networkFd, 1, NETWORK_IPC_DRAIN_LIMIT + EXTRA)
+	networkDrainTestQueueSends(networkEndpoint, 1, NETWORK_IPC_DRAIN_LIMIT + EXTRA)
 
 	sink := NetworkDrainTestSink {
 		nextPeerID = 1,
 	}
 	handlers := networkDrainTestHandlers(&sink)
 
-	first := networkDrainIPC(networkFd, handlers)
+	first := networkDrainIPC(networkEndpoint, handlers)
 	assert(
 		first.processed == NETWORK_IPC_DRAIN_LIMIT,
 		"expected the first pass to stop at NETWORK_IPC_DRAIN_LIMIT messages",
 	)
 	assert(first.hitLimit, "expected the first pass to report that it hit the limit")
 
-	second := networkDrainIPC(networkFd, handlers)
+	second := networkDrainIPC(networkEndpoint, handlers)
 	assert(second.processed == EXTRA, "expected the second pass to pop the remaining 476")
 	assert(!second.hitLimit, "expected the second pass to empty the queue")
 	assert(!sink.outOfOrder, "expected order to hold across passes")
-	assert(networkDrainTestQueueIsEmpty(networkFd), "expected the network queue to be empty")
+	assert(networkDrainTestQueueIsEmpty(networkEndpoint), "expected the network queue to be empty")
 }
 
 @(test)
 testNetworkDrainStopsAtShutdownAndKeepsLaterMessages :: proc(t: ^testing.T) {
-	_, networkFd := networkTestInitNetworkIPC(t, "network_throughput_test_network")
+	_, networkEndpoint := networkTestInitNetworkIPC(t)
 
 	mainContext := IPC_Server_Context{}
-	networkDrainTestQueueSends(networkFd, 1, 3)
+	networkDrainTestQueueSends(networkEndpoint, 1, 3)
 	broadcast := NetworkBroadcast {
 		channel = .Chat,
 		data    = make([]u8, 2),
 	}
-	IPC_Server_send(&mainContext, networkFd, broadcast)
-	IPC_Server_send(&mainContext, networkFd, NetworkDisconnectPeer{peerId = 9})
+	IPC_Server_send(&mainContext, networkEndpoint, broadcast)
+	IPC_Server_send(&mainContext, networkEndpoint, NetworkDisconnectPeer{peerId = 9})
 	// A message the network thread never expects must still have its data freed.
 	IPC_Server_send(
 		&mainContext,
-		networkFd,
+		networkEndpoint,
 		NetworkDataReceived{peerId = 5, channel = .Chat, data = make([]u8, 4)},
 	)
-	IPC_Server_send(&mainContext, networkFd, ProcessShutdown{})
-	networkDrainTestQueueSends(networkFd, 4, 2)
+	IPC_Server_send(&mainContext, networkEndpoint, ProcessShutdown{})
+	networkDrainTestQueueSends(networkEndpoint, 4, 2)
 
 	sink := NetworkDrainTestSink {
 		nextPeerID = 1,
 	}
-	result := networkDrainIPC(networkFd, networkDrainTestHandlers(&sink))
+	result := networkDrainIPC(networkEndpoint, networkDrainTestHandlers(&sink))
 
 	assert(result.stop, "expected the drain to report the shutdown signal")
 	assert(result.processed == 7, "expected the drain to stop right after the shutdown signal")
 	assert(result.transmitted == 5, "expected 3 sends, 1 broadcast, and 1 disconnect")
 	assert(sink.sends == 3 && sink.broadcasts == 1, "expected sends before shutdown to be handled")
 	assert(sink.disconnects == 1, "expected the disconnect before shutdown to be handled")
-	assert(!networkDrainTestQueueIsEmpty(networkFd), "expected sends after shutdown to stay queued")
+	assert(!networkDrainTestQueueIsEmpty(networkEndpoint), "expected sends after shutdown to stay queued")
 }
 
 @(test)
@@ -210,33 +209,33 @@ testIPCRingWrapsAroundAndGrowsWhenFull :: proc(t: ^testing.T) {
 
 @(test)
 testIPCClientWaitWakesOnPush :: proc(t: ^testing.T) {
-	_, networkFd := networkTestInitNetworkIPC(t, "network_throughput_test_network")
+	_, networkEndpoint := networkTestInitNetworkIPC(t)
 
 	assert(
-		!IPC_Client_wait(networkFd, 1 * time.Millisecond),
+		!IPC_Client_wait(networkEndpoint, 1 * time.Millisecond),
 		"expected a wait on an empty queue to time out",
 	)
 
 	WakeSender :: struct {
-		networkFd: linux.Fd,
+		networkEndpoint: IPC_Endpoint,
 	}
 	sender := WakeSender {
-		networkFd = networkFd,
+		networkEndpoint = networkEndpoint,
 	}
 	worker := thread.create_and_start_with_poly_data(&sender, proc(sender: ^WakeSender) {
 		time.sleep(20 * time.Millisecond)
 		mainContext := IPC_Server_Context{}
-		IPC_Server_send(&mainContext, sender.networkFd, Wake{})
+		IPC_Server_send(&mainContext, sender.networkEndpoint, Wake{})
 	})
 
 	start := time.now()
-	woke := IPC_Client_wait(networkFd, 5 * time.Second)
+	woke := IPC_Client_wait(networkEndpoint, 5 * time.Second)
 	elapsed := time.since(start)
 	thread.join(worker)
 	thread.destroy(worker)
 
 	assert(woke, "expected a push from another thread to wake the waiting consumer")
 	assert(elapsed < 2 * time.Second, "expected the wait to end on the push, not the timeout")
-	assert(IPC_Client_wait(networkFd, 0), "expected a queued message to report ready at once")
-	assert(!networkDrainTestQueueIsEmpty(networkFd), "expected the Wake message to be queued")
+	assert(IPC_Client_wait(networkEndpoint, 0), "expected a queued message to report ready at once")
+	assert(!networkDrainTestQueueIsEmpty(networkEndpoint), "expected the Wake message to be queued")
 }

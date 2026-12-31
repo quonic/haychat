@@ -314,7 +314,7 @@ testBanInTheDatabaseEndsSessions :: proc(t: ^testing.T) {
 
 	ended, bobsLog, bobsMembership, bobsUser, adminsLog := 0, 0, 0, 0, 0
 	for {
-		msg, err := IPC_Client_poll(h.networkFd)
+		msg, err := IPC_Client_poll(h.networkEndpoint)
 		if err != nil {
 			break
 		}

@@ -381,7 +381,7 @@ MainRouterState_sendVideoSessionOpen :: proc(
 	}
 	common.ChannelSendState_wipe(send)
 	common.VideoReceiveState_wipe(receive)
-	IPC_Server_send(&pm.config.networkSocket, pm.config.networkFd, msg)
+	IPC_Server_send(&pm.config.networkContext, pm.config.networkEndpoint, msg)
 	common.ChannelSendState_wipe(&msg.send)
 	common.VideoReceiveState_wipe(&msg.receive)
 }
@@ -652,7 +652,7 @@ MainRouterState_videoSendRoute :: proc(pm: ^ProcessManager, state: ^MainRouterSt
 		room.routeDirty = false
 	}
 	state.video.stats.routesSent += 1
-	IPC_Server_send(&pm.config.networkSocket, pm.config.networkFd, route)
+	IPC_Server_send(&pm.config.networkContext, pm.config.networkEndpoint, route)
 }
 
 // Sends the sender of stream a ServerVideoKeyframeRequest now, or marks one pending when the

@@ -10,18 +10,17 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
-import "core:sys/linux"
 import "core:testing"
 import "core:thread"
 import "core:time"
 import "pg"
 
 RouterTestHarness :: struct {
-	config:     ^ServerConfig,
-	pm:         ProcessManager,
-	state:      MainRouterState,
-	networkFd:  linux.Fd,
-	databaseFd: linux.Fd,
+	config:           ^ServerConfig,
+	pm:               ProcessManager,
+	state:            MainRouterState,
+	networkEndpoint:  IPC_Endpoint,
+	databaseEndpoint: IPC_Endpoint,
 }
 
 routerTestMutex: sync.Mutex
@@ -97,7 +96,6 @@ routerResetIPCState :: proc() {
 	defer sync.mutex_unlock(&ipcState.state_mutex)
 
 	IPC__state_deinit()
-	ipcState.next_fd = linux.Fd(10)
 }
 
 routerTestHarness_init :: proc() -> RouterTestHarness {
@@ -106,8 +104,6 @@ routerTestHarness_init :: proc() -> RouterTestHarness {
 	assert(identityOK, "expected server identity key generation to succeed")
 
 	config := new(ServerConfig)
-	config.networkSocketName = "router_test_network"
-	config.databaseSocketName = "router_test_database"
 	config.serverPrivateKey = common.identityPrivateKeyToHex(serverPrivateKey)
 	config.serverPublicKey = common.identityPublicKeyToHex(serverPublicKey)
 	// The defaults loadVoiceConfig would give, so voice tests start from production behaviour.
@@ -121,9 +117,9 @@ routerTestHarness_init :: proc() -> RouterTestHarness {
 	config.videoMaxKbpsPerSession = DEFAULT_VIDEO_MAX_KBPS_PER_SESSION
 
 	pm := initProcessManager(config)
-	pm.config.networkFd, _ = IPC_Client_init(&pm.config.networkSocket)
-	pm.config.databaseFd, _ = IPC_Client_init(&pm.config.databaseSocket)
-	pm.config.storageFd, _ = IPC_Client_init(&pm.config.storageSocket)
+	pm.config.networkEndpoint, _ = IPC_Client_init(&pm.config.networkContext)
+	pm.config.databaseEndpoint, _ = IPC_Client_init(&pm.config.databaseContext)
+	pm.config.storageEndpoint, _ = IPC_Client_init(&pm.config.storageContext)
 
 	state := MainRouterState_init(&pm)
 
@@ -135,8 +131,8 @@ routerTestHarness_init :: proc() -> RouterTestHarness {
 		config = config,
 		pm = pm,
 		state = state,
-		networkFd = pm.config.networkFd,
-		databaseFd = pm.config.databaseFd,
+		networkEndpoint = pm.config.networkEndpoint,
+		databaseEndpoint = pm.config.databaseEndpoint,
 	}
 }
 
@@ -149,12 +145,11 @@ routerTestHarness_deinit :: proc(h: ^RouterTestHarness) {
 
 	sync.mutex_lock(&ipcState.state_mutex)
 	IPC__state_deinit()
-	ipcState.next_fd = linux.Fd(10)
 	sync.mutex_unlock(&ipcState.state_mutex)
 }
 
 routerPollNetworkSend :: proc(h: ^RouterTestHarness) -> NetworkSendData {
-	msg, err := IPC_Client_poll(h.networkFd)
+	msg, err := IPC_Client_poll(h.networkEndpoint)
 	assert(err == nil, "expected queued network IPC message")
 
 	#partial switch m in msg {
@@ -168,7 +163,7 @@ routerPollNetworkSend :: proc(h: ^RouterTestHarness) -> NetworkSendData {
 
 // Pops the NetworkVoiceSessionOpen that follows ServerAuthSuccess. The caller wipes its keys.
 routerPollVoiceSessionOpen :: proc(h: ^RouterTestHarness) -> NetworkVoiceSessionOpen {
-	msg, err := IPC_Client_poll(h.networkFd)
+	msg, err := IPC_Client_poll(h.networkEndpoint)
 	assert(err == nil, "expected queued NetworkVoiceSessionOpen after auth success")
 	defer IPC__message_deinit(&msg)
 
@@ -184,7 +179,7 @@ routerPollVoiceSessionOpen :: proc(h: ^RouterTestHarness) -> NetworkVoiceSession
 // Pops the NetworkVideoSessionOpen that follows NetworkVoiceSessionOpen (protocol 36). The
 // caller wipes its keys.
 routerPollVideoSessionOpen :: proc(h: ^RouterTestHarness) -> NetworkVideoSessionOpen {
-	msg, err := IPC_Client_poll(h.networkFd)
+	msg, err := IPC_Client_poll(h.networkEndpoint)
 	assert(err == nil, "expected queued NetworkVideoSessionOpen after the voice session open")
 	defer IPC__message_deinit(&msg)
 
@@ -208,7 +203,7 @@ routerPollSessionOpens :: proc(h: ^RouterTestHarness) {
 }
 
 routerPollDatabaseQuery :: proc(h: ^RouterTestHarness) -> DatabaseQuery {
-	msg, err := IPC_Client_poll(h.databaseFd)
+	msg, err := IPC_Client_poll(h.databaseEndpoint)
 	assert(err == nil, "expected queued database IPC message")
 
 	#partial switch m in msg {
@@ -221,7 +216,7 @@ routerPollDatabaseQuery :: proc(h: ^RouterTestHarness) -> DatabaseQuery {
 }
 
 routerPollDisconnect :: proc(h: ^RouterTestHarness) -> NetworkDisconnectPeer {
-	msg, err := IPC_Client_poll(h.networkFd)
+	msg, err := IPC_Client_poll(h.networkEndpoint)
 	assert(err == nil, "expected queued disconnect IPC message")
 
 	#partial switch m in msg {
@@ -234,7 +229,7 @@ routerPollDisconnect :: proc(h: ^RouterTestHarness) -> NetworkDisconnectPeer {
 }
 
 routerPollDatabaseResponseMessage :: proc(h: ^RouterTestHarness) -> NetworkSendData {
-	msg, err := IPC_Client_poll(h.networkFd)
+	msg, err := IPC_Client_poll(h.networkEndpoint)
 	assert(err == nil, "expected queued database response message")
 
 	#partial switch m in msg {
@@ -761,7 +756,7 @@ testMainRouterRejectsUnsupportedApplicationMessage :: proc(t: ^testing.T) {
 		"expected unsupported application message to produce ServerProtocolError",
 	)
 
-	_, databaseErr := IPC_Client_poll(h.databaseFd)
+	_, databaseErr := IPC_Client_poll(h.databaseEndpoint)
 	assert(databaseErr != nil, "expected unsupported application message to reach no database")
 }
 
@@ -928,7 +923,7 @@ testMainRouterBroadcastsChatToAuthenticatedPeers :: proc(t: ^testing.T) {
 		},
 	)
 
-	_, extraQueryErr := IPC_Client_poll(h.databaseFd)
+	_, extraQueryErr := IPC_Client_poll(h.databaseEndpoint)
 	assert(extraQueryErr != nil, "expected chat send to need no further database round trips")
 
 	seenSender := false
@@ -989,7 +984,7 @@ testMainRouterBroadcastsChatToAuthenticatedPeers :: proc(t: ^testing.T) {
 
 	assert(seenSender, "expected sender to receive broadcasted chat message")
 	assert(seenRecipient, "expected other authenticated peer to receive broadcasted chat message")
-	_, networkErr := IPC_Client_poll(h.networkFd)
+	_, networkErr := IPC_Client_poll(h.networkEndpoint)
 	assert(networkErr != nil, "expected only two chat broadcast messages to be queued")
 }
 
@@ -1123,7 +1118,7 @@ testMainRouterRejectsChatFromNonMember :: proc(t: ^testing.T) {
 		"expected non-member error message to match membership contract",
 	)
 
-	_, networkErr := IPC_Client_poll(h.networkFd)
+	_, networkErr := IPC_Client_poll(h.networkEndpoint)
 	assert(networkErr != nil, "expected non-member chat to avoid extra network messages")
 
 	session, ok := MainRouterState_getPeerSession(&h.state, peerID)
@@ -1237,7 +1232,7 @@ testMainRouterIgnoresNonChatChannelPackets :: proc(t: ^testing.T) {
 		NetworkDataReceived{peerId = peerID, channel = .Voice, data = packetBytes},
 	)
 
-	_, networkErr := IPC_Client_poll(h.networkFd)
+	_, networkErr := IPC_Client_poll(h.networkEndpoint)
 	assert(networkErr != nil, "expected non-chat channel packet to be ignored")
 	assert(
 		h.state.unexpectedVoiceDatagrams == 1,
@@ -1261,7 +1256,7 @@ testMainRouterIgnoresEmptyPacketData :: proc(t: ^testing.T) {
 		NetworkDataReceived{peerId = 1, channel = .Chat, data = nil},
 	)
 
-	_, networkErr := IPC_Client_poll(h.networkFd)
+	_, networkErr := IPC_Client_poll(h.networkEndpoint)
 	assert(networkErr != nil, "expected empty packet data to be ignored")
 }
 
@@ -1288,7 +1283,7 @@ testMainRouterRejectsPlaintextAfterAuthentication :: proc(t: ^testing.T) {
 		NetworkDataReceived{peerId = peerID, channel = .Chat, data = plaintextPacketBytes},
 	)
 
-	firstNetworkMsg, firstNetworkErr := IPC_Client_poll(h.networkFd)
+	firstNetworkMsg, firstNetworkErr := IPC_Client_poll(h.networkEndpoint)
 	assert(
 		firstNetworkErr == nil,
 		"expected post-auth plaintext violation to notify network process",
@@ -1846,14 +1841,12 @@ testWaitForDatabaseStartupAckReturnsFailureMessage :: proc(t: ^testing.T) {
 
 	routerResetIPCState()
 	config := new(ServerConfig)
-	config.networkSocketName = "startup_ack_network"
-	config.databaseSocketName = "startup_ack_database"
 	pm := initProcessManager(config)
 	defer free(config)
 
 	IPC_Server_send(
-		&config.databaseSocket,
-		config.mainFd,
+		&config.databaseContext,
+		config.mainEndpoint,
 		DatabaseStartupFailed{error = strings.clone("database unavailable")},
 	)
 
@@ -1871,8 +1864,6 @@ testWaitForDatabaseStartupAckTimesOutWhenWorkerNeverResponds :: proc(t: ^testing
 
 	routerResetIPCState()
 	config := new(ServerConfig)
-	config.networkSocketName = "startup_ack_timeout_network"
-	config.databaseSocketName = "startup_ack_timeout_database"
 	config.databaseURL = "127.0.0.1"
 	config.databasePort = 5432
 	config.databaseUser = "haychat"
@@ -1900,8 +1891,6 @@ testWaitForDatabaseStartupAckReturnsActionableExitFailure :: proc(t: ^testing.T)
 
 	routerResetIPCState()
 	config := new(ServerConfig)
-	config.networkSocketName = "startup_ack_exit_network"
-	config.databaseSocketName = "startup_ack_exit_database"
 	config.databaseURL = "127.0.0.1"
 	config.databasePort = 5432
 	config.databaseUser = "haychat"
@@ -1940,20 +1929,23 @@ testWaitForDatabaseStartupAckDoesNotLimitMigrations :: proc(t: ^testing.T) {
 		version = 2,
 		name    = "slow",
 	}
-	IPC_Client_send(h.databaseFd, migration)
-	worker := thread.create_and_start_with_poly_data(h.databaseFd, proc(databaseFd: linux.Fd) {
+	IPC_Client_send(h.databaseEndpoint, migration)
+	worker := thread.create_and_start_with_poly_data(
+		h.databaseEndpoint,
+		proc(endpoint: IPC_Endpoint) {
 			time.sleep(2 * LIMIT)
-			IPC_Client_send(databaseFd, DatabaseMigrationsCommitted{})
-			IPC_Client_send(databaseFd, DatabaseStartupReady{})
-		})
+			IPC_Client_send(endpoint, DatabaseMigrationsCommitted{})
+			IPC_Client_send(endpoint, DatabaseStartupReady{})
+		},
+	)
 	startupErr := waitForDatabaseStartupAckWithTimeout(&h.pm, LIMIT)
 	thread.join(worker)
 	thread.destroy(worker)
 	assert(len(startupErr) == 0, fmt.tprintf("expected the server to start, got %q", startupErr))
 
 	// What follows the migrations has a limit again, and one of its own.
-	IPC_Client_send(h.databaseFd, migration)
-	IPC_Client_send(h.databaseFd, DatabaseMigrationsCommitted{})
+	IPC_Client_send(h.databaseEndpoint, migration)
+	IPC_Client_send(h.databaseEndpoint, DatabaseMigrationsCommitted{})
 	start := time.tick_now()
 	startupErr = waitForDatabaseStartupAckWithTimeout(&h.pm, LIMIT)
 	defer delete(startupErr)
@@ -1977,7 +1969,7 @@ testWaitForDatabaseStartupAckIsInterruptedDuringAMigration :: proc(t: ^testing.T
 	testing.cleanup(t, proc(_: rawptr) {mainInterruptRequested = false}, nil)
 
 	IPC_Client_send(
-		h.databaseFd,
+		h.databaseEndpoint,
 		DatabaseMigrationStarted{version = 26, name = "message reports"},
 	)
 	interrupter := thread.create_and_start(proc() {
@@ -2302,7 +2294,7 @@ testMainRouterCreateRoomNotifiesEveryAuthenticatedSession :: proc(t: ^testing.T)
 	assert(adminSawCreate, "expected the creator to get the room creation result")
 	assert(adminSawMembership, "expected the creator to be told to refresh its room list")
 	assert(otherSawMembership, "expected every other session to refresh its room list")
-	_, networkErr := IPC_Client_poll(h.networkFd)
+	_, networkErr := IPC_Client_poll(h.networkEndpoint)
 	assert(networkErr != nil, "expected exactly one notice per authenticated session")
 }
 

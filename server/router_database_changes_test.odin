@@ -33,7 +33,7 @@ routerChangeTestCollect :: proc(
 ) -> [dynamic]RouterChangeTestMessage {
 	messages := make([dynamic]RouterChangeTestMessage)
 	for {
-		msg, err := IPC_Client_poll(h.networkFd)
+		msg, err := IPC_Client_poll(h.networkEndpoint)
 		if err != nil {
 			return messages
 		}
@@ -85,7 +85,7 @@ RouterChangeTestQueries :: struct {
 routerChangeTestDropQueries :: proc(h: ^RouterTestHarness) -> RouterChangeTestQueries {
 	counts: RouterChangeTestQueries
 	for {
-		msg, err := IPC_Client_poll(h.databaseFd)
+		msg, err := IPC_Client_poll(h.databaseEndpoint)
 		if err != nil {
 			return counts
 		}

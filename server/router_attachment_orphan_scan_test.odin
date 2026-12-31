@@ -36,7 +36,7 @@ orphanTestBlob :: proc(index: int) -> common.AttachmentBlobID {
 
 @(private = "file")
 orphanTestPollStorage :: proc(h: ^RouterTestHarness) -> (StorageCommand, bool) {
-	msg, err := IPC_Client_poll(h.pm.config.storageFd)
+	msg, err := IPC_Client_poll(h.pm.config.storageEndpoint)
 	if err != nil {
 		return {}, false
 	}

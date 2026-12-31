@@ -1288,8 +1288,8 @@ MainRouterState_handleClientCreateInvite :: proc(
 		requestType = .InviteAction,
 	}
 	IPC_Server_send(
-		&pm.config.databaseSocket,
-		pm.config.databaseFd,
+		&pm.config.databaseContext,
+		pm.config.databaseEndpoint,
 		DatabaseQuery {
 			request_id = requestID,
 			request = common.DatabaseInviteRequest {

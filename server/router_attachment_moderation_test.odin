@@ -23,7 +23,7 @@ ModTestMessage :: struct {
 modTestDrain :: proc(h: ^RouterTestHarness, peers: []RouterTestPeer) -> [dynamic]ModTestMessage {
 	messages := make([dynamic]ModTestMessage)
 	for {
-		msg, err := IPC_Client_poll(h.networkFd)
+		msg, err := IPC_Client_poll(h.networkEndpoint)
 		if err != nil {
 			break
 		}
@@ -102,7 +102,7 @@ modTestHarness :: proc() -> RouterTestHarness {
 }
 
 modTestPollStorage :: proc(h: ^RouterTestHarness) -> StorageCommand {
-	msg, err := IPC_Client_poll(h.pm.config.storageFd)
+	msg, err := IPC_Client_poll(h.pm.config.storageEndpoint)
 	assert(err == nil, "expected a queued storage command")
 	command, ok := msg.(StorageCommand)
 	assert(ok, fmt.tprintf("expected a StorageCommand, got %v", msg))
@@ -110,7 +110,7 @@ modTestPollStorage :: proc(h: ^RouterTestHarness) -> StorageCommand {
 }
 
 modTestExpectNoStorage :: proc(h: ^RouterTestHarness, why: string) {
-	_, err := IPC_Client_poll(h.pm.config.storageFd)
+	_, err := IPC_Client_poll(h.pm.config.storageEndpoint)
 	assert(err != nil, why)
 }
 
