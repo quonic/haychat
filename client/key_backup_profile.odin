@@ -560,6 +560,7 @@ keyBackupMakeConfig :: proc(
 			host         = strings.clone(entry.host),
 			port         = entry.port,
 			display_name = strings.clone(entry.displayName),
+			own_devices_awaited = true,
 		}
 		if entry.pinned {
 			keyHex := common.identityPublicKeyToHex(entry.pinnedKey)
@@ -640,6 +641,7 @@ keyBackupMakeDevice :: proc(
 	}
 	for device in contents.devices {
 		index := Config_ownDeviceIndex(next^, device.deviceKey)
+		// The file does not say when it was named.
 		if index < 0 || len(next.own_devices[index].name) == 0 {
 			Config_nameDevice(next, device.deviceKey, device.name)
 		}
@@ -850,8 +852,9 @@ keyBackupKeepPins :: proc(restored, own: ^KeyStore, madeAt: i64) {
 		pin := KeyPin_clone(pin)
 		if other := KeyStore_pinOfAccount(restored, pin.known.accountKey); other != nil {
 			KeyPin_catchUp(&pin, other^)
-			if other.verified && other.userID == pin.userID && pin.firstSeen < madeAt {
-				pin.verified = true
+			if other.userID == pin.userID && pin.firstSeen < madeAt {
+				pin.verified ||= other.verified
+				KeyPin_takeSources(&pin, other^)
 			}
 		}
 		append(&kept, pin)
@@ -864,6 +867,7 @@ keyBackupKeepPins :: proc(restored, own: ^KeyStore, madeAt: i64) {
 		// The same account under another ID: the server's database was made anew in between.
 		if other := KeyStore_pinOfAccount(own, pin.known.accountKey); other != nil {
 			KeyPin_catchUp(&pin, other^)
+			KeyPin_takeSources(&pin, other^)
 		}
 		append(&kept, pin)
 	}

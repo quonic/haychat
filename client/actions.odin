@@ -1145,6 +1145,10 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_directKeysChanged(state, event.serverID)
 	case .AccountDevicesReceived:
 		State_receiveAccountDevices(state, event.serverID, event.accountDevices[:])
+	case .OwnMessagesReceived:
+		State_receiveOwnMessages(state, event.serverID, event.ownMessages)
+	case .OwnMessageAnswered:
+		State_ownMessageAnswered(state, event.serverID, event.ownMessageAnswer)
 	case .None:
 	}
 }

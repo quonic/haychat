@@ -94,6 +94,7 @@ State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
 		return false
 	}
 	Config_swapDevices(&state.config, next)
+	State_ownFactsChanged(state)
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
 	for &transport in state.serverTransports {
@@ -378,7 +379,8 @@ State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
 	return State_changeDevices(state, &next)
 }
 
-// The user knows of the device, or calls it name from now on. Nothing leaves this computer.
+// The user knows of the device, or calls it name from now on. The account's other computers are
+// told the name (own_messages.odin).
 State_nameDevice :: proc(
 	state: ^State,
 	deviceKey: common.DevicePublicKeyBytes,
@@ -387,7 +389,7 @@ State_nameDevice :: proc(
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
 	return(
-		!Config_nameDevice(&next, deviceKey, name) ||
+		!Config_nameDevice(&next, deviceKey, name, ownNowMS()) ||
 		State_changeDevices(state, &next) \
 	)
 }

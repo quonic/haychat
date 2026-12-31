@@ -2979,6 +2979,9 @@ State_roomRequesterKeys :: proc(
 	canSeal: bool,
 	waits: bool,
 ) {
+	if State_ownDevicesAwaited(state, serverID) {
+		return false, true
+	}
 	if userID == State_selfUserID(state, serverID) {
 		ready := State_ownDevicesReady(state, serverID)
 		return ready, !ready

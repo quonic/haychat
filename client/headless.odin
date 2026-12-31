@@ -1442,6 +1442,8 @@ headlessRenderRuntimeEvent :: proc(
 		return "", {}, false
 	case .AccountDevicesReceived:
 		return "", {}, false // device-list has it
+	case .OwnMessagesReceived, .OwnMessageAnswered:
+		return "", {}, false // own-messages says what came of them
 	case .UserKeyDigestsReceived:
 		// Printed as user_key_digests after State compared them with the pins.
 		return "", {}, false

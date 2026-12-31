@@ -111,6 +111,8 @@ Config :: struct {
 	device_private_key:        string `json:"device_private_key,omitempty"`,
 	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
 	own_devices:               [dynamic]ConfigOwnDevice `json:"own_devices,omitempty"`,
+	// What the user calls the devices on the account's other computers (own_messages_receive.odin).
+	told_device_names:         [dynamic]ConfigToldName `json:"told_device_names,omitempty"`,
 	older_encryption_keys:     [dynamic]ConfigOlderKey `json:"older_encryption_keys,omitempty"`,
 	// The key backups that this computer wrote, oldest first: files that bring back the account.
 	key_backups:               [dynamic]ConfigKeyBackup `json:"key_backups,omitempty"`,
@@ -169,6 +171,10 @@ Server :: struct {
 	// asks about a copy again, whatever this server's sign-in numbers say (#86,
 	// State_answerCopyQuestion).
 	copy_question_after:       i64 `json:"copy_question_after,omitempty"`,
+	// This profile was restored from a key backup and has not heard on this server yet what the
+	// account's other computers know: until then, or for a minute, nothing is encrypted here
+	// (#86, State_ownDevicesAwaited).
+	own_devices_awaited:       bool `json:"own_devices_awaited,omitempty"`,
 	// The entries of this server's block that this version does not know, like Config.unknown.
 	unknown:                   string `json:"-"`,
 }
@@ -805,6 +811,7 @@ Server_clone :: proc(server: Server) -> Server {
 		display_name = strings.clone(server.display_name),
 		use_invite_code = server.use_invite_code,
 		copy_question_after = server.copy_question_after,
+		own_devices_awaited = server.own_devices_awaited,
 		video_screen_restore_token = strings.clone(server.video_screen_restore_token),
 		unknown = strings.clone(server.unknown),
 	}

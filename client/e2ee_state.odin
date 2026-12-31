@@ -213,6 +213,9 @@ ServerE2EEState :: struct {
 	readOnlyShown:      bool,
 	// The store has something new that can wait for the end of the frame (State_e2eeSaveLater).
 	saveDue:            bool,
+	// It has something from another computer of the account, whose message is confirmed once it is
+	// written (own_messages_receive.odin).
+	toldChanged:        bool,
 }
 
 ServerE2EEState_deinit :: proc(server: ^ServerE2EEState) {
@@ -262,6 +265,7 @@ State_e2eeServer :: proc(state: ^State, serverID: int) -> ^ServerE2EEState {
 
 State_removeServerE2EE :: proc(state: ^State, serverID: int) {
 	State_e2eeSaveDueStores(state)
+	State_ownMessagesReset(state, serverID)
 	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
 		ServerE2EEState_deinit(&state.e2ee[index])
 		ordered_remove(&state.e2ee, index)
@@ -338,6 +342,7 @@ State_e2eeEnsureStore :: proc(
 // that is confirmed once it is there (State_e2eeSignInStored).
 State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 	e2ee.saveDue = false
+	State_ownFactsChanged(state)
 	store := &e2ee.store
 	signInNumber := State_e2eeSignInToConfirm(state^, store.serverPublicKey)
 	if worker := State_messageCacheWorker(state);
@@ -451,6 +456,7 @@ State_e2eeRequestKeyDigests :: proc(state: ^State, serverID: int) {
 
 // Requests in flight died with the session; the next one publishes again.
 State_e2eeConnectionReset :: proc(state: ^State, serverID: int) {
+	State_ownMessagesReset(state, serverID)
 	index := State_e2eeServerIndex(state^, serverID)
 	if index < 0 {
 		return
@@ -1007,7 +1013,7 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 		if pin, hasPin := KeyStore_pin(&e2ee.store, userID); hasPin {
 			info.hasPin = true
 			info.identityPublicKey = pin.known.accountKey
-			info.verified = pin.verified
+			info.verified = KeyPin_isVerified(pin^)
 			pinHasKEM = KeyPin_hasKEM(pin^)
 			awaitsLists = len(pin.awaited) > 0
 			awaitsNewKey = KeyPin_awaitsNewKey(pin)
@@ -1133,6 +1139,7 @@ State_e2eeTrustNewKey :: proc(state: ^State, serverID, userID: int, verified := 
 	accountKey := user.offered.known.accountKey
 	user.offered.verified = verified
 	user.offered.firstSeen = e2eeNowUnix()
+	user.offered.keyChanged = true
 	KeyStore_setPin(&e2ee.store, user.offered)
 	user.offered = {}
 	// #285: with a question about the account still open, the offered bundle may be one from
@@ -1234,6 +1241,7 @@ State_e2eeDeinit :: proc(state: ^State) {
 	}
 	delete(state.e2ee)
 	state.e2ee = nil
+	State_ownMessagesClose(state)
 	delete(state.keyStoreDir)
 	state.keyStoreDir = ""
 }

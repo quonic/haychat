@@ -35,11 +35,23 @@ ConfigOlderKey :: struct {
 // was added by somebody else, and the user is told.
 ConfigOwnDevice :: struct {
 	device_key: string, // hex
-	// What the user calls it, on this computer only. "" without a name.
+	// What the user calls it, given on this computer, and when that was: Unix milliseconds, 0 if it
+	// is not known. "" without a name.
 	name:       string `json:"name,omitempty"`,
+	named_at:   u64 `json:"named_at,omitempty"`,
 	// The user does not use it any more. It is removed from the account once this computer has what
 	// was sent to it (State_ownDevicesTick).
 	gone:       bool,
+}
+
+// A name that was given to a device on another computer of the account, told_by. A name that was
+// given here goes before all of these: a stolen computer must not be able to call itself by another
+// one's name when the user is about to remove it.
+ConfigToldName :: struct {
+	device_key: string, // hex
+	told_by:    string, // hex
+	name:       string,
+	named_at:   u64 `json:"named_at,omitempty"`,
 }
 
 // A key backup that this computer wrote. Whoever has the file and its passphrase has the account,
@@ -69,6 +81,7 @@ Config_swapDevices :: proc(config, next: ^Config) {
 	swap(&config.device, &next.device)
 	swap(&config.device_lists, &next.device_lists)
 	swap(&config.own_devices, &next.own_devices)
+	swap(&config.told_device_names, &next.told_device_names)
 	swap(&config.older_encryption_keys, &next.older_encryption_keys)
 	swap(&config.openingKeys, &next.openingKeys)
 	swap(&config.encryption_private_key, &next.encryption_private_key)
@@ -92,9 +105,22 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 		append(
 			&clone.own_devices,
 			ConfigOwnDevice {
-				strings.clone(device.device_key),
-				strings.clone(device.name),
-				device.gone,
+				device_key = strings.clone(device.device_key),
+				name = strings.clone(device.name),
+				named_at = device.named_at,
+				gone = device.gone,
+			},
+		)
+	}
+	clone.told_device_names = make([dynamic]ConfigToldName, 0, len(config.told_device_names))
+	for told in config.told_device_names {
+		append(
+			&clone.told_device_names,
+			ConfigToldName {
+				device_key = strings.clone(told.device_key),
+				told_by = strings.clone(told.told_by),
+				name = strings.clone(told.name),
+				named_at = told.named_at,
 			},
 		)
 	}
@@ -141,6 +167,13 @@ Config_deinitDevices :: proc(config: ^Config) {
 	}
 	delete(config.own_devices)
 	config.own_devices = nil
+	for told in config.told_device_names {
+		delete(told.device_key)
+		delete(told.told_by)
+		delete(told.name)
+	}
+	delete(config.told_device_names)
+	config.told_device_names = nil
 	for backup in config.key_backups {
 		delete(backup.path)
 	}
@@ -627,11 +660,13 @@ deviceNameProblem :: proc(text: string) -> string {
 	return ""
 }
 
-// Gives the device a name on this computer, or none. Returns whether anything changed.
+// Gives the device a name on this computer, or none, at now (Unix milliseconds, 0 if it is not
+// known). Returns whether anything changed.
 Config_nameDevice :: proc(
 	config: ^Config,
 	deviceKey: common.DevicePublicKeyBytes,
 	name: string,
+	now := u64(0),
 ) -> bool {
 	isNew := Config_knowDevice(config, deviceKey)
 	device := &config.own_devices[Config_ownDeviceIndex(config^, deviceKey)]
@@ -640,5 +675,65 @@ Config_nameDevice :: proc(
 	}
 	delete(device.name)
 	device.name = strings.clone(name)
+	device.named_at = now
 	return true
+}
+
+// Takes a name that the device from gave to deviceKey, if it is newer than the last one from there.
+// deviceKey is on the account's list. Returns whether anything changed.
+Config_learnDeviceName :: proc(
+	config: ^Config,
+	deviceKey, from: common.DevicePublicKeyBytes,
+	name: string,
+	namedAt: u64,
+) -> bool {
+	if len(name) == 0 || len(deviceNameProblem(name)) > 0 {
+		return false
+	}
+	for &told in config.told_device_names {
+		if configIsDevice(told.device_key, deviceKey) && configIsDevice(told.told_by, from) {
+			if namedAt <= told.named_at {
+				return false
+			}
+			delete(told.name)
+			told.name = strings.clone(name)
+			told.named_at = namedAt
+			return true
+		}
+	}
+	deviceKey, from := deviceKey, from
+	append(
+		&config.told_device_names,
+		ConfigToldName {
+			device_key = common.encodeBytesToHex(deviceKey[:]),
+			told_by = common.encodeBytesToHex(from[:]),
+			name = strings.clone(name),
+			named_at = namedAt,
+		},
+	)
+	return true
+}
+
+@(private = "file")
+configIsDevice :: proc(text: string, deviceKey: common.DevicePublicKeyBytes) -> bool {
+	known: common.DevicePublicKeyBytes
+	return common.decodeHexIntoBuffer(text, known[:]) && known == deviceKey
+}
+
+// What the user calls the device: the name that was given here, else the newest one from another
+// computer, else "". Borrowed.
+Config_deviceName :: proc(config: Config, deviceKey: common.DevicePublicKeyBytes) -> string {
+	if index := Config_ownDeviceIndex(config, deviceKey); index >= 0 {
+		if name := config.own_devices[index].name; len(name) > 0 {
+			return name
+		}
+	}
+	newest: ConfigToldName
+	for told in config.told_device_names {
+		if configIsDevice(told.device_key, deviceKey) &&
+		   (len(newest.name) == 0 || told.named_at > newest.named_at) {
+			newest = told
+		}
+	}
+	return newest.name
 }

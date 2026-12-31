@@ -1,0 +1,338 @@
+package client
+
+import "../common"
+import "core:crypto"
+import "core:fmt"
+import "core:slice"
+
+// Sends the account's other computers what they do not have yet (own_messages.odin), one message at
+// a time on each server. The cursors move when the server says that it has stored the message. So a
+// message that is lost on the way, or whose answer is, goes out again.
+
+OwnMessageSendBridge :: proc(
+	transport: ^ClientServerTransport,
+	payload: common.ClientOwnDeviceMessagePayload,
+) -> bool
+OwnMessagesFetchBridge :: proc(transport: ^ClientServerTransport, afterID: int) -> bool
+OwnMessagesConfirmBridge :: proc(
+	transport: ^ClientServerTransport,
+	ids: []int,
+	missed: bool,
+) -> bool
+
+// Sends go through these; tests swap them under e2eeSendBridgeTestMutex.
+ownMessageSendBridge: OwnMessageSendBridge = ClientServerTransport_sendOwnDeviceMessage
+ownMessagesFetchBridge: OwnMessagesFetchBridge = ClientServerTransport_fetchOwnDeviceMessages
+ownMessagesConfirmBridge: OwnMessagesConfirmBridge =
+	ClientServerTransport_confirmOwnDeviceMessages
+
+OWN_MESSAGES_TICK_MS :: 100
+// Without an answer after this a message counts as lost.
+OWN_MESSAGE_ANSWER_TIMEOUT_MS :: 30_000
+// The next try after a refusal that the account's keys or lists were the reason for, after one for
+// the rate or the database, and for a device whose mailbox is full.
+OWN_MESSAGE_KEYS_PAUSE_MS :: 5_000
+OWN_MESSAGE_FAILED_PAUSE_MS :: 60_000
+OWN_MESSAGE_FULL_PAUSE_MS :: 10 * 60_000
+
+// One message on its way.
+OwnMessageSending :: struct {
+	number:  u64, // 0: none
+	sentMS:  i64,
+	lane:    OwnMessageLane,
+	upTo:    u64,
+	set:     u64, // the route's set that it is a part of, or 0
+	isLast:  bool,
+	devices: [dynamic; common.OWN_DEVICE_RECIPIENTS_MAX]common.DevicePublicKeyBytes,
+}
+
+// The part of own messages that is about one server's session.
+OwnMessageSession :: struct {
+	serverID:    int,
+	number:      u64, // the last message's
+	sending:     OwnMessageSending,
+	pausedUntil: i64,
+	using read:  OwnMessageReading,
+}
+
+OwnMessageSession_deinit :: proc(session: ^OwnMessageSession) {
+	OwnMessageReading_deinit(&session.read)
+	session^ = {}
+}
+
+// The server's session, made when missing. Valid until the next one is made.
+State_ownMessageSession :: proc(state: ^State, serverID: int) -> ^OwnMessageSession {
+	sessions := &state.ownMessages.sessions
+	for &session in sessions {
+		if session.serverID == serverID {
+			return &session
+		}
+	}
+	append(sessions, OwnMessageSession{serverID = serverID})
+	return &sessions[len(sessions) - 1]
+}
+
+// The profile is closed.
+State_ownMessagesClose :: proc(state: ^State) {
+	if state.ownMessages.isLoaded && state.ownMessages.isChanged {
+		State_ownMessagesSave(state)
+	}
+	OwnMessages_deinit(&state.ownMessages)
+}
+
+// The connection began or ended: nothing is on its way.
+State_ownMessagesReset :: proc(state: ^State, serverID: int) {
+	for &session in state.ownMessages.sessions {
+		if session.serverID == serverID {
+			restoredSince := session.restoredSinceMS
+			OwnMessageSession_deinit(&session)
+			session.serverID = serverID
+			session.restoredSinceMS = restoredSince
+		}
+	}
+}
+
+// Periodic work (State_e2eeTick). Nothing is done for an account with one computer. Returns whether
+// the window may have to show something else now.
+State_ownMessagesTick :: proc(state: ^State) -> (changed: bool) {
+	nowMS := State_e2eeNowMS(state)
+	if nowMS < state.ownMessages.nextMS {
+		return false
+	}
+	state.ownMessages.nextMS = nowMS + OWN_MESSAGES_TICK_MS
+	hasOthers := false
+	for server in state.config.servers {
+		if State_isServerConnected(state, server.id) {
+			changed |= State_ownDevicesAwaitedTick(state, server.id)
+			hasOthers ||= State_ownHasOtherDevices(state, server.id)
+		}
+	}
+	if !hasOthers {
+		return changed
+	}
+	own, ok := State_ownMessages(state)
+	if !ok {
+		return changed
+	}
+	State_ownFactsTick(state)
+	State_ownMessagesTidy(state)
+	for server in state.config.servers {
+		if State_isServerConnected(state, server.id) &&
+		   State_ownHasOtherDevices(state, server.id) {
+			State_ownMessagesRead(state, server.id)
+			State_ownMessagesSend(state, server.id)
+		}
+	}
+	if own.isChanged && nowMS - own.savedMS >= OWN_MESSAGES_SAVE_INTERVAL_MS {
+		State_ownMessagesSave(state)
+	}
+	return changed
+}
+
+@(private = "file")
+State_ownMessagesSend :: proc(state: ^State, serverID: int) {
+	own := &state.ownMessages
+	session := State_ownMessageSession(state, serverID)
+	nowMS := State_e2eeNowMS(state)
+	if session.sending.number != 0 {
+		if nowMS - session.sending.sentMS < OWN_MESSAGE_ANSWER_TIMEOUT_MS {
+			return
+		}
+		session.sending = {}
+	}
+	pin := State_ownPin(state, serverID)
+	if nowMS < session.pausedUntil || pin == nil {
+		return
+	}
+	serverKey := State_e2eeServer(state, serverID).store.serverPublicKey
+	buffer: [common.DEVICES_ACTIVE_MAX]^KeyPinBundle
+	bundles := KeyPin_sealingBundles(pin, &buffer)
+	first: OwnRoute
+	lane: OwnMessageLane
+	found := false
+	search: for wanted in ([?]OwnMessageLane{.Urgent, .News}) {
+		for bundle in bundles {
+			if bundle.deviceKey == own.deviceKey {
+				continue
+			}
+			route := OwnMessages_route(own, serverKey, bundle.deviceKey)
+			if route.fullUntil <= nowMS && OwnMessages_lacks(own, route^, wanted) {
+				first, lane, found = route^, wanted, true
+				break search
+			}
+		}
+	}
+	if !found || !State_ownDevicesReady(state, serverID) {
+		// The keys of the account's own devices are fetched like a contact's, once something is to
+		// be sealed to them.
+		if found && !State_ownDevicesAwaited(state, serverID) {
+			State_e2eeRequestUserKeys(state, serverID, {pin.userID})
+		}
+		return
+	}
+
+	plaintext: [common.OWN_DEVICE_PLAINTEXT_MAX_BYTES]u8
+	defer crypto.zero_explicit(&plaintext, size_of(plaintext))
+	items := common.ownItemsWriter(plaintext[:], ownNowMS())
+	sending := OwnMessageSending {
+		number = session.number + 1,
+		sentMS = nowMS,
+		lane   = lane,
+		set    = lane == .News ? first.set : 0,
+	}
+	sending.upTo, sending.isLast = OwnMessages_fill(own, first, lane, &items)
+	recipients: [dynamic; common.OWN_DEVICE_RECIPIENTS_MAX]common.EnvelopeRecipient
+	for bundle in bundles {
+		if bundle.deviceKey == own.deviceKey || bundle.kemKey == nil {
+			continue
+		}
+		route := OwnMessages_route(own, serverKey, bundle.deviceKey)
+		isFirst := bundle.deviceKey == first.deviceKey
+		if isFirst ||
+		   (route.fullUntil <= nowMS &&
+				   OwnMessages_lackTheSame(own, first, route^, lane, sending.upTo)) {
+			append(&sending.devices, bundle.deviceKey)
+			append(
+				&recipients,
+				common.EnvelopeRecipient {
+					pin.userID,
+					bundle.encryptionPublicKey,
+					bundle.kemKey,
+				},
+			)
+		}
+	}
+	if !slice.contains(sending.devices[:], first.deviceKey) ||
+	   !State_sendOwnMessage(
+			   state,
+			   serverID,
+			   sending.number,
+			   lane == .Urgent,
+			   common.OwnItemsWriter_plaintext(items),
+			   recipients[:],
+		   ) {
+		session.pausedUntil = nowMS + OWN_MESSAGE_KEYS_PAUSE_MS
+		return
+	}
+	session.number = sending.number
+	session.sending = sending
+}
+
+@(private = "file")
+State_sendOwnMessage :: proc(
+	state: ^State,
+	serverID: int,
+	number: u64,
+	isUrgent: bool,
+	plaintext: []u8,
+	recipients: []common.EnvelopeRecipient,
+) -> bool {
+	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
+	accountKey := common.identityPublicKeyFromHex(state.config.public_key) or_return
+	signingKey, problem := State_messageSigningKey(state, serverID)
+	defer MessageSigningKey_wipe(&signingKey)
+	if transportIndex < 0 || len(problem) > 0 {
+		return false
+	}
+	envelope := make([]u8, common.sealedEnvelopeV3Size(len(plaintext), len(recipients)))
+	defer delete(envelope)
+	n, err := common.sealOwnDeviceMessage(
+		{
+			serverIdentityPublicKey = State_e2eeServer(state, serverID).store.serverPublicKey,
+			accountKey = accountKey,
+			deviceKey = state.ownMessages.deviceKey,
+		},
+		plaintext,
+		recipients,
+		signingKey,
+		envelope,
+	)
+	if err != .None {
+		fmt.println("[Warning] Could not encrypt a message for the other computers:", err)
+		return false
+	}
+	return ownMessageSendBridge(
+		&state.serverTransports[transportIndex],
+		{
+			number = number,
+			urgent = isUrgent,
+			envelope = envelope[:n],
+			signer = common.MessageSigningKey_signer(signingKey),
+		},
+	)
+}
+
+// ServerOwnDeviceMessageResult.
+State_ownMessageAnswered :: proc(
+	state: ^State,
+	serverID: int,
+	answer: common.ServerOwnDeviceMessageResultPayload,
+) {
+	own := &state.ownMessages
+	session := State_ownMessageSession(state, serverID)
+	sending := session.sending
+	if answer.number == 0 || answer.number != sending.number {
+		return
+	}
+	session.sending = {}
+	own.nextMS = 0
+	nowMS := State_e2eeNowMS(state)
+	serverKey := State_e2eeServer(state, serverID).store.serverPublicKey
+	switch answer.result {
+	case .Stored:
+		for deviceKey in sending.devices {
+			route := OwnMessages_route(own, serverKey, deviceKey)
+			if sending.lane == .News && route.set != sending.set {
+				continue // it began to get everything meanwhile
+			}
+			route.told[sending.lane] = max(route.told[sending.lane], sending.upTo)
+			if sending.set != 0 {
+				route.nextPart += 1
+				route.set = sending.isLast ? 0 : route.set
+			}
+		}
+		own.isChanged = true
+	case .MailboxFull:
+		// The others get it without them. If the server names none, everybody waits.
+		for deviceKey in sending.devices {
+			if len(answer.full) == 0 || slice.contains(answer.full[:], deviceKey) {
+				route := OwnMessages_route(own, serverKey, deviceKey)
+				route.fullUntil = nowMS + OWN_MESSAGE_FULL_PAUSE_MS
+			}
+		}
+	case .OutdatedKeys:
+		State_e2eeAskAgain(state, serverID, State_selfUserID(state, serverID))
+		session.pausedUntil = nowMS + OWN_MESSAGE_KEYS_PAUSE_MS
+	case .UnknownDeviceList:
+		State_ownListsRefused(state, serverID)
+		session.pausedUntil = nowMS + OWN_MESSAGE_KEYS_PAUSE_MS
+	case .TooFast, .Failed, .Invalid:
+		fmt.printfln(
+			"[Warning] Server %d did not take a message for the account's other computers: %v",
+			serverID,
+			answer.result,
+		)
+		session.pausedUntil = nowMS + OWN_MESSAGE_FAILED_PAUSE_MS
+	}
+}
+
+// Devices that came online have room for more soon: they read what is there.
+State_ownDevicesCame :: proc(state: ^State, serverID: int, devices: []common.AccountDevice) {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return
+	}
+	for &route in state.ownMessages.routes {
+		for device in devices {
+			if device.isOnline &&
+			   device.deviceKey == route.deviceKey &&
+			   route.serverKey == state.e2ee[index].store.serverPublicKey {
+				route.fullUntil = min(
+					route.fullUntil,
+					State_e2eeNowMS(state) + OWN_MESSAGE_KEYS_PAUSE_MS,
+				)
+			}
+		}
+	}
+	state.ownMessages.nextMS = 0
+}

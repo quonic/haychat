@@ -1,0 +1,209 @@
+package client
+
+import "../common"
+import "core:slice"
+
+// What the account's other devices said of a contact (#86 package MD6,
+// docs/plan/2026-12-24-multi-device.md, sections 11.4 and 12.2).
+//
+// - Only the account key counts. A pin with another one is never replaced and learns nothing.
+// - A device can give this one a pin that it does not have, say that a pin from a key backup is
+//   still so, and pass on that the user compared the numbers. Which device said it, whose word it
+//   had itself, and when it arrived stay with the pin. So it can all be taken back once one of
+//   these devices turns out to have been stolen (part 6C).
+// - What was compared on this computer is KeyPin.verified and no other device's to take.
+// - Nothing that is said later takes anything back. So it does no harm when the server hands
+//   messages out twice, late, or in another order.
+
+// One device's word. Nothing else about the pin came from it.
+KeyPinSource :: struct {
+	deviceKey:  common.DevicePublicKeyBytes,
+	// Unix seconds, when it arrived. vouchedAt: that this is the contact's account key. It is 0 if
+	// this computer knew that without another one. verifiedAt: that the user compared the numbers.
+	vouchedAt:  i64,
+	verifiedAt: i64,
+	// The devices that deviceKey had it from: via[:viaCount]. None if it was there first-hand.
+	via:        [common.OWN_CONTACT_VIA_MAX]common.DevicePublicKeyBytes,
+	viaCount:   int,
+}
+
+// Whether the user compared the numbers of the pinned account key, here or on another computer.
+KeyPin_isVerified :: proc(pin: KeyPin) -> bool {
+	return pin.verified || KeyPin_verifiedBy(pin) != nil
+}
+
+// The device whose word it is that the user compared the numbers, or nil: also when they were
+// compared here. Of several the one that had it from the fewest others. Points into the pin.
+KeyPin_verifiedBy :: proc(pin: KeyPin) -> ^KeyPinSource {
+	return pin.verified ? nil : keyPinBestSource(pin.sources[:], ofMark = true)
+}
+
+@(private = "file")
+keyPinBestSource :: proc(sources: []KeyPinSource, ofMark: bool) -> (best: ^KeyPinSource) {
+	for &source in sources {
+		if (ofMark ? source.verifiedAt : source.vouchedAt) != 0 &&
+		   (best == nil || source.viaCount < best.viaCount) {
+			best = &source
+		}
+	}
+	return best
+}
+
+// Whether the pin is here on the word of another device, and of no other sign.
+KeyPin_isVouched :: proc(pin: KeyPin) -> bool {
+	return keyPinBestSource(pin.sources[:], ofMark = false) != nil
+}
+
+// What this computer tells the others of the pin, without its lists. False when it had it from
+// more devices than can be named.
+KeyPin_ownContact :: proc(
+	pin: KeyPin,
+	serverKey: common.IdentityPublicKeyBytes,
+) -> (
+	contact: common.OwnContact,
+	ok: bool,
+) {
+	contact = {
+		serverIdentityPublicKey = serverKey,
+		userID                  = pin.userID,
+		accountKey              = pin.known.accountKey,
+	}
+	if pin.restoredFrom != 0 {
+		contact.flags += {.NotConfirmed}
+	}
+	if pin.keyChanged {
+		contact.flags += {.KeyChanged}
+	}
+	if KeyPin_isVerified(pin) {
+		contact.flags += {.Verified}
+	}
+	if pin.verified {
+		return contact, true // whoever compared the numbers knows the key too
+	}
+	source := keyPinBestSource(pin.sources[:], ofMark = .Verified in contact.flags)
+	if source == nil {
+		return contact, true
+	}
+	if source.viaCount >= common.OWN_CONTACT_VIA_MAX {
+		return {}, false
+	}
+	contact.via[0] = source.deviceKey
+	copy(contact.via[1:], source.via[:source.viaCount])
+	contact.viaCount = 1 + source.viaCount
+	return contact, true
+}
+
+// Takes in what the device from, not this one (ownDevice), said at saidAt (Unix milliseconds) of
+// the pin's account key. isNew: the pin was made for it. Whether the pin has to be saved.
+KeyPin_hear :: proc(
+	pin: ^KeyPin,
+	contact: common.OwnContact,
+	from, ownDevice: common.DevicePublicKeyBytes,
+	saidAt: u64,
+	now: i64,
+	isNew := false,
+) -> (
+	changed: bool,
+) {
+	contact := contact
+	via := contact.via[:contact.viaCount]
+	if contact.accountKey != pin.known.accountKey ||
+	   from == ownDevice ||
+	   slice.contains(via, ownDevice) {
+		return false // or it is this computer's own word that comes back
+	}
+	vouches := isNew || (.NotConfirmed not_in contact.flags && KeyPin_isVouched(pin^))
+	if pin.restoredFrom != 0 &&
+	   !isNew &&
+	   .NotConfirmed not_in contact.flags &&
+	   saidAt / 1_000 > u64(max(pin.restoredFrom, 0)) {
+		pin.restoredFrom = 0
+		vouches, changed = true, true
+	}
+	marks := .Verified in contact.flags && !pin.verified
+	if !vouches && !marks {
+		return changed
+	}
+	source := KeyPin_source(pin, from)
+	if source == nil {
+		append(&pin.sources, KeyPinSource{deviceKey = from, viaCount = max(int)})
+		source = &pin.sources[len(pin.sources) - 1]
+	}
+	// The word that says more, and of two that say the same the one from fewer devices.
+	hadMark := source.verifiedAt != 0
+	if (marks && !hadMark) || (marks == hadMark && contact.viaCount < source.viaCount) {
+		source.via = contact.via
+		source.viaCount = contact.viaCount
+		changed = true
+	}
+	if vouches && source.vouchedAt == 0 {
+		source.vouchedAt = now
+		changed = true
+	}
+	if marks && !hadMark {
+		source.verifiedAt = now
+		changed = true
+	}
+	return changed
+}
+
+@(private = "file")
+KeyPin_source :: proc(pin: ^KeyPin, deviceKey: common.DevicePublicKeyBytes) -> ^KeyPinSource {
+	for &source in pin.sources {
+		if source.deviceKey == deviceKey {
+			return &source
+		}
+	}
+	return nil
+}
+
+// What the devices said that another pin of the same account key has and this one lacks.
+KeyPin_takeSources :: proc(pin: ^KeyPin, other: KeyPin) {
+	for source in other.sources {
+		if KeyPin_source(pin, source.deviceKey) == nil {
+			append(&pin.sources, source)
+		}
+	}
+}
+
+// ── In the key store ─────────────────────────────────────────────
+
+// Format 11, hex. The times are Unix seconds, left out when they are 0.
+KeyStoreFileSource :: struct {
+	device_key:  string,
+	vouched_at:  Maybe(i64) `json:"vouched_at,omitempty"`,
+	verified_at: Maybe(i64) `json:"verified_at,omitempty"`,
+	via:         string `json:"via,omitempty"`, // 32 bytes for each device
+}
+
+keyPinSourceFromFile :: proc(file: KeyStoreFileSource) -> (source: KeyPinSource, ok: bool) {
+	common.decodeHexIntoBuffer(file.device_key, source.deviceKey[:]) or_return
+	source.vouchedAt = file.vouched_at.? or_else 0
+	source.verifiedAt = file.verified_at.? or_else 0
+	source.viaCount = len(file.via) / (2 * size_of(common.DevicePublicKeyBytes))
+	if source.viaCount > common.OWN_CONTACT_VIA_MAX ||
+	   source.vouchedAt < 0 ||
+	   source.verifiedAt < 0 ||
+	   (source.vouchedAt == 0 && source.verifiedAt == 0) {
+		return {}, false
+	}
+	via := slice.reinterpret([]u8, source.via[:source.viaCount])
+	common.decodeHexIntoBuffer(file.via, via) or_return
+	return source, true
+}
+
+keyPinSourceToFile :: proc(source: KeyPinSource) -> (file: KeyStoreFileSource) {
+	source := source
+	file.device_key = common.encodeBytesToHex(source.deviceKey[:])
+	if source.vouchedAt != 0 {
+		file.vouched_at = source.vouchedAt
+	}
+	if source.verifiedAt != 0 {
+		file.verified_at = source.verifiedAt
+	}
+	if source.viaCount > 0 {
+		via := slice.reinterpret([]u8, source.via[:source.viaCount])
+		file.via = common.encodeBytesToHex(via)
+	}
+	return
+}

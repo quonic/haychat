@@ -135,14 +135,19 @@ users.first_seen
 users.identity_public_key
 users.kem_algorithm
 users.kem_public_key_sha256
+users.key_changed
 users.older_device_lists
 users.restored_from
+users.told_by.device_key
+users.told_by.verified_at
+users.told_by.via
+users.told_by.vouched_at
 users.user_id
 users.verified`
 	keys := make([dynamic]string, 0, 64, context.temp_allocator)
 	collectKeys(KeyStoreFile, "", &keys)
 	slice.sort(keys[:])
-	testing.expect_value(t, KEY_STORE_FORMAT, 10)
+	testing.expect_value(t, KEY_STORE_FORMAT, 11)
 	testing.expect_value(t, strings.join(keys[:], "\n", context.temp_allocator), KEYS)
 }
 
@@ -180,7 +185,7 @@ testKeyStoreFormat6FileKeepsItsCacheFiles :: proc(t: ^testing.T) {
 	data, encoded := keyStoreEncode(store)
 	testing.expect(t, encoded, "expected the store to encode")
 	defer delete(data)
-	testing.expect(t, strings.contains(string(data), `"format": 10`), "expected format 10 written")
+	testing.expect(t, strings.contains(string(data), `"format": 11`), "expected format 11 written")
 	again := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&again)
 	testing.expectf(t, again.writable, "expected a writable store, got %q", again.loadError)
@@ -355,7 +360,7 @@ testKeyStoreFormat8HasTheSync :: proc(t: ^testing.T) {
 	wasThere: bool
 	older, wasThere = strings.replace(
 		older,
-		`"format": 10`,
+		`"format": 11`,
 		`"format": 7`,
 		1,
 		context.temp_allocator,
@@ -434,7 +439,7 @@ testKeyStoreFormat8FileKeepsItsSync :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(string(data), "device_key"), "expected nothing of format 9")
 	text, wasThere := strings.replace(
 		string(data),
-		`"format": 10`,
+		`"format": 11`,
 		`"format": 8`,
 		1,
 		context.temp_allocator,
@@ -467,7 +472,7 @@ testKeyStoreFormat8FileKeepsItsSync :: proc(t: ^testing.T) {
 	)
 	again, againEncoded := keyStoreEncode(parsed)
 	defer delete(again)
-	testing.expect(t, againEncoded && string(again) == string(data), "expected format 10 written")
+	testing.expect(t, againEncoded && string(again) == string(data), "expected format 11 written")
 }
 
 // A pin that came with a key backup says when that was made, until the contact was heard from. A
@@ -492,4 +497,81 @@ testKeyStoreKeepsTheBackupDate :: proc(t: ^testing.T) {
 	again := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&again)
 	testing.expect_value(t, again.pins[0].restoredFrom, 1_766_534_400)
+}
+
+// What the account's other devices said of a contact, and a pin that has nothing else yet. A file
+// of format 10 has neither and is written back as format 11.
+@(test)
+testKeyStoreKeepsWhatOtherDevicesSaid :: proc(t: ^testing.T) {
+	serverKey := common.IdentityPublicKeyBytes{0 = 0x11}
+	store := KeyStore {
+		loaded          = true,
+		writable        = true,
+		serverPublicKey = serverKey,
+	}
+	defer KeyStore_deinit(&store)
+	pin := KeyPin_init(7, common.IdentityPublicKeyBytes{0 = 0x22}, 1_731_600_000)
+	pin.keyChanged = true
+	direct := KeyPinSource {
+		deviceKey = {0 = 0x33},
+		vouchedAt = 1_731_600_001,
+	}
+	passedOn := KeyPinSource {
+		deviceKey  = {0 = 0x44},
+		verifiedAt = 1_731_600_002,
+		viaCount   = 2,
+	}
+	passedOn.via[0], passedOn.via[1] = {0 = 0x33}, {0 = 0x55}
+	append(&pin.sources, direct, passedOn)
+	KeyStore_setPin(&store, pin)
+
+	data, encoded := keyStoreEncode(store)
+	testing.expect(t, encoded, "expected the store to encode")
+	defer delete(data)
+	parsed := keyStoreParse(data, serverKey)
+	defer KeyStore_deinit(&parsed)
+	testing.expectf(t, parsed.writable, "expected a writable store, got %q", parsed.loadError)
+	if testing.expect_value(t, len(parsed.pins), 1) {
+		again := parsed.pins[0]
+		testing.expect(t, again.keyChanged && !again.verified, "expected the key as changed")
+		testing.expectf(
+			t,
+			len(again.sources) == 2 && again.sources[0] == direct && again.sources[1] == passedOn,
+			"expected both devices, got %v",
+			again.sources,
+		)
+	}
+
+	// None of these can come from this build.
+	for change in ([][2]string {
+		{`"verified_at": 1731600002`, `"verified_at": -1`},
+		{`"vouched_at": 1731600001`, `"vouched_at": 0`},
+		{`"via": "33`, `"via": "zz`},
+		{`"via": "33`, `"via": "3`},
+	}) {
+		text, wasThere := strings.replace(
+			string(data),
+			change[0],
+			change[1],
+			1,
+			context.temp_allocator,
+		)
+		testing.expectf(t, wasThere, "expected %s in the file", change[0])
+		damaged := keyStoreParse(transmute([]u8)text, serverKey)
+		testing.expectf(t, !damaged.writable, "expected %s to be refused", change[1])
+		KeyStore_deinit(&damaged)
+	}
+
+	older := FORMAT_6_FILE
+	olderKey, _ := keyStoreFileServerKey(transmute([]u8)older)
+	without := keyStoreParse(transmute([]u8)older, olderKey)
+	defer KeyStore_deinit(&without)
+	written, _ := keyStoreEncode(without)
+	defer delete(written)
+	testing.expect(
+		t,
+		!strings.contains(string(written), "told_by") &&
+		!strings.contains(string(written), "key_changed"),
+		"expected nothing of format 11 for a pin that has none of it",
+	)
 }

@@ -175,6 +175,7 @@ State_e2eeOwnListsChanged :: proc(state: ^State, serverID: int) {
 		return
 	}
 	State_keepPinnedOwnLists(state, serverID)
+	State_ownMessagesListsChanged(state, serverID)
 	e2ee := &state.e2ee[index]
 	names, ok := State_ownListNames(state, serverID)
 	if ok && names != e2ee.publishedLists {
@@ -219,8 +220,21 @@ State_ownListsRefused :: proc(state: ^State, serverID: int) {
 // something about them is asked for: a list, their keys, or whether those are still theirs. What
 // the server cannot or does not want to say does not hold anything up: a device without a key that
 // was checked gets no wrap. False as well while the user is asked about a copy of this profile
-// whose keys are newer.
+// whose keys are newer, and while a restored computer waits for the others.
 State_ownDevicesReady :: proc(state: ^State, serverID: int) -> bool {
+	return !State_ownDevicesAwaited(state, serverID) &&
+		State_ownDevicesKnown(state, serverID) &&
+		State_ownDevicesLoaded(state, serverID)
+}
+
+// The part of State_ownDevicesReady that asking for this account's keys can change.
+@(private = "file")
+State_ownKeysReady :: proc(state: ^State, serverID: int) -> bool {
+	return State_ownDevicesKnown(state, serverID) && State_ownDevicesLoaded(state, serverID)
+}
+
+// Whether this device knows which others the account has.
+State_ownDevicesKnown :: proc(state: ^State, serverID: int) -> bool {
 	index := State_e2eeServerIndex(state^, serverID)
 	selfUserID := State_selfUserID(state, serverID)
 	if index < 0 || selfUserID <= 0 {
@@ -241,17 +255,20 @@ State_ownDevicesReady :: proc(state: ^State, serverID: int) -> bool {
 	   e2ee.listUploadUserID == selfUserID {
 		return false
 	}
-	#partial switch user.status {
-	case .Unknown:
-		return false
-	case .Matches:
-		return State_ownDevicesLoaded(state, pin)
-	}
-	return true
+	return user.status != .Unknown
 }
 
+// Whether their keys are in memory. When the server does not have them all, they need not be.
 @(private = "file")
-State_ownDevicesLoaded :: proc(state: ^State, pin: ^KeyPin) -> bool {
+State_ownDevicesLoaded :: proc(state: ^State, serverID: int) -> bool {
+	pin := State_ownPin(state, serverID)
+	if pin == nil {
+		return true
+	}
+	e2ee := State_e2eeServer(state, serverID)
+	if ServerE2EEState_user(e2ee, pin.userID).status != .Matches {
+		return true
+	}
 	deviceKey, _ := Config_deviceKey(state.config)
 	buffer: [common.DEVICES_ACTIVE_MAX]^KeyPinBundle
 	for bundle in KeyPin_sealingBundles(pin, &buffer) {
@@ -279,7 +296,7 @@ State_directRequestKeys :: proc(state: ^State, serverID, userID: int) {
 	if !State_e2eePeerKeyInfo(state, serverID, userID).canEncrypt {
 		append(&ids, userID)
 	}
-	if !State_ownDevicesReady(state, serverID) {
+	if !State_ownKeysReady(state, serverID) {
 		append(&ids, State_selfUserID(state, serverID))
 	}
 	State_e2eeRequestUserKeys(state, serverID, ids[:])

@@ -785,6 +785,25 @@ State_roomLogsRoomsListed :: proc(state: ^State, serverID: int) {
 	}
 }
 
+// Another device of this account has checked roomID's log up to version (#86,
+// own_messages_receive.odin). If the server has said nothing of that here, it is asked.
+State_roomLogHeardOf :: proc(state: ^State, serverID, roomID, version: int) {
+	index := State_serverRoomCacheIndex(state^, serverID)
+	if index < 0 || !State_isServerConnected(state, serverID) {
+		return // the next sign-in brings the room list
+	}
+	for room in state.server_room_caches[index].rooms {
+		if room.id == roomID && room.encrypted {
+			log := State_roomLogRoom(state, serverID, roomID)
+			if log.status == .Unknown ||
+			   (log.status == .Verified && log.state.version < version) {
+				State_requestRoomLog(state, serverID, roomID)
+			}
+			return
+		}
+	}
+}
+
 // A new server pin (Trust the new key) starts every log of that server over.
 @(private = "file")
 State_roomLogsCheckServerKey :: proc(state: ^State, serverID: int) {

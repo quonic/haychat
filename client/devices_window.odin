@@ -10,8 +10,8 @@ import "core:strings"
 // notice above the panes. Drawn by view_devices.odin; what the answers do is in
 // device_changes.odin. Nothing here is asked of a user with one computer.
 //
-// A device has no name of its own yet: what the user calls it stays on this computer, and the
-// others are told apart by their dates.
+// A device has no name of its own. What the user calls it is told to the account's other computers
+// (own_messages.odin) and to nobody else. Those without a name are told apart by their dates.
 
 DevicesPage :: enum u8 {
 	List,
@@ -54,10 +54,8 @@ when ODIN_OS == .Windows {
 
 // What the user calls a device, for a line or a sentence. Temporary or static.
 State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
-	if index := Config_ownDeviceIndex(state.config, deviceKey); index >= 0 {
-		if name := state.config.own_devices[index].name; len(name) > 0 {
-			return common.nameInText(name)
-		}
+	if name := Config_deviceName(state.config, deviceKey); len(name) > 0 {
+		return common.nameInText(name)
 	}
 	if own, ok := Config_deviceKey(state.config); ok && own == deviceKey {
 		return THIS_DEVICE_NAME
@@ -355,9 +353,7 @@ State_devicesAskName :: proc(state: ^State, deviceKey: common.DevicePublicKeyByt
 	form := &state.devices
 	form.device = deviceKey
 	clear(&form.name)
-	if index := Config_ownDeviceIndex(state.config, deviceKey); index >= 0 {
-		append(&form.name, state.config.own_devices[index].name)
-	}
+	append(&form.name, Config_deviceName(state.config, deviceKey))
 }
 
 State_devicesSaveName :: proc(state: ^State) {
