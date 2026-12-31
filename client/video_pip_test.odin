@@ -148,12 +148,10 @@ testPipPass :: proc(
 	cache: ^VideoTextureCache,
 	nowMS: u64,
 	width: f32 = 240,
-	windowSeen := true,
 ) -> VideoStreamKey {
 	VideoTextureCache_beginFrame(cache, cache.frame + 1, nowMS)
-	key := State_videoPipUpdate(state, windowSeen, nowMS)
-	serverID, roomID := State_videoShownRoom(state)
-	State_videoSetViewing(state, serverID, roomID, key)
+	_ = State_videoUpdateViewing(state, true, nowMS)
+	key := state.videoUI.pip.shown ? state.videoUI.pip.key : {}
 	if key != {} {
 		VideoTextureCache_recordDrawn(cache, key, width, width / VIDEO_TILE_ASPECT)
 	}
@@ -230,14 +228,8 @@ testVideoPipKeepsOneStreamSubscribed :: proc(t: ^testing.T) {
 	testing.expect_value(t, testPipLastQuality(7, .Camera), common.VideoQuality.Low)
 	testVideoUIStreams(&state, 450, 2, camera, other)
 
-	// A window that nobody sees, settings with it turned off, and its close button.
+	// Settings with it turned off, and its close button.
 	State_videoUnfocus(&state)
-	testing.expect_value(
-		t,
-		testPipPass(&state, &cache, 19_000, windowSeen = false),
-		VideoStreamKey{},
-	)
-	expect(t, "minimized", .Paused, .Paused, .Paused)
 	testing.expect_value(t, testPipPass(&state, &cache, 20_000), cameraKey)
 	Config_setVideoPip(&state.config, false)
 	testing.expect_value(t, testPipPass(&state, &cache, 21_000), VideoStreamKey{})

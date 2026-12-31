@@ -62,8 +62,11 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	viewPicturesBeginFrame(state, ctx)
 	State_settleAttachmentSaves(state, ctx.nowMS)
 	// V11: video pauses while the main pane shows anything but the voice room, except for what the
-	// picture-in-picture shows (#225).
-	viewSetVideoViewing(state, ctx)
+	// picture-in-picture shows (#225), and while nobody sees the window (#413).
+	windowSeen := ctx.window == nil || windowIsSeen(SDL.GetWindowFlags(ctx.window))
+	if dueMS := State_videoUpdateViewing(state, windowSeen, ctx.nowMS); dueMS != 0 {
+		ui.requestFrameAt(ctx, dueMS)
+	}
 	// Meters and speaking indicators change without any event. The frame loop polls them
 	// (app.odin) and redraws only when they would look different from this frame.
 	state.voice.drawnVisual = State_voiceVisualKey(state)
@@ -104,17 +107,6 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	} else {
 		viewRoomChat(state, ctx, root, &banner)
 	}
-}
-
-// Tells the video state what the main pane shows (V11), so video pauses while the user looks away,
-// and which stream the picture-in-picture shows meanwhile (#225). None in a window nobody sees.
-@(private = "file")
-viewSetVideoViewing :: proc(state: ^State, ctx: ^ui.Context) {
-	hidden := SDL.WindowFlags{.HIDDEN, .MINIMIZED, .OCCLUDED}
-	seen := ctx.window == nil || SDL.GetWindowFlags(ctx.window) & hidden == {}
-	pip := State_videoPipUpdate(state, seen, ctx.nowMS)
-	serverID, roomID := State_videoShownRoom(state)
-	State_videoSetViewing(state, serverID, roomID, pip)
 }
 
 @(private = "file")
