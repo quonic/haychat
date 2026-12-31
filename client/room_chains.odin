@@ -2492,6 +2492,12 @@ State_receiveRoomKeys :: proc(state: ^State, event: ^ClientTransportRuntimeEvent
 	room := State_roomChainRoom(state, serverID, roomID)
 	room.keysFetching = false
 	if event.hasOlder && lastID > 0 {
+		if RoomChainRoom_historyComes(room, State_roomChainsNowMS(state)) {
+			// The fetch began before the first of them was here, and the other pages would bring
+			// what comes anyway (#79). If a message still waits after that, it starts over.
+			room.historyFollowUp = true
+			return
+		}
 		State_roomChainsFetchKeys(state, serverID, roomID, lastID)
 		return
 	}

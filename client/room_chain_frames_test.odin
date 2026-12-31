@@ -527,6 +527,73 @@ testRoomChainsNewcomerWaitsForWhatComes :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
 }
 
+// The fetch began before the first live envelope: it stops at the page that is on its way, and
+// starts over when they end and a message still waits.
+@(test)
+testRoomChainsFetchStopsForWhatComes :: proc(t: ^testing.T) {
+	COUNT :: 4
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	carol := &trio.carol
+	carol.roomChainNowOverrideMS = 1_000_000
+	written := writeMany(&trio, COUNT)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	forwards := sentSince(before)
+	roomChainTestCarolJoins(&trio)
+	fetches := len(roomChainTestOfKind(.FetchKeys))
+	for one, index in written {
+		roomChainTestDeliverMessage(carol, one.message, 500 + index)
+	}
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
+
+	deliver :: proc(state: ^State, sent: RoomChainTestSent, id: int, page: bool) {
+		envelope, wrap, wrapPosition, wrapPath := testEnvelopeSplitFor(
+			sent.request.bytes,
+			State_selfUserID(state, SERVER),
+			Config_encryptionKeyID(state.config),
+		)
+		event := ClientTransportRuntimeEvent {
+			kind     = page ? .RoomKeysReceived : .RoomKeyEnvelopeReceived,
+			serverID = SERVER,
+			roomID   = ROOM,
+			hasOlder = page,
+		}
+		append(
+			&event.roomKeyEnvelopes,
+			common.RoomKeyEnvelope {
+				id = id,
+				roomId = ROOM,
+				epoch = sent.request.epoch,
+				senderId = sent.request.senderUserID,
+				chainId = sent.request.chainID,
+				logHash = sent.request.logHash,
+				deviceKey = sent.request.deviceKey,
+				signer = sent.request.signer,
+				envelope = envelope,
+				wrap = wrap,
+				wrapPosition = wrapPosition,
+				wrapPath = wrapPath,
+				forwarderId = sent.userID,
+			},
+		)
+		roomChainTestApply(state, &event)
+	}
+	deliver(carol, forwards[0], 200, false)
+	deliver(carol, forwards[0], 200, true)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
+	State_roomChainsTick(carol)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 2)
+	testing.expect_value(t, roomChainTestLast(.FetchKeys).request.afterID, 0)
+	// Nothing comes any more, so this time the pages go on.
+	deliver(carol, forwards[1], 201, true)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 3)
+	testing.expect_value(t, roomChainTestLast(.FetchKeys).request.afterID, 201)
+}
+
 // Within one epoch the messages in memory say which chain is newer, not the order in which this
 // client got the chains: whoever was forwarded them got the newest first.
 @(test)
