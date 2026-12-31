@@ -5,12 +5,12 @@ import "core:crypto/chacha20poly1305"
 import "core:crypto/ecdh"
 import "core:crypto/ed25519"
 import crypto_hash "core:crypto/hash"
-import "core:crypto/hkdf"
 import "core:crypto/mlkem"
 import "core:crypto/x25519"
 import "core:encoding/cbor"
 import "core:encoding/endian"
 import encoding_hex "core:encoding/hex"
+import "core:strings"
 
 AUTH_IDENTITY_PRIVATE_KEY_SIZE :: ed25519.PRIVATE_KEY_SIZE
 AUTH_IDENTITY_PUBLIC_KEY_SIZE :: ed25519.PUBLIC_KEY_SIZE
@@ -19,7 +19,6 @@ KEY_EXCHANGE_PRIVATE_KEY_SIZE :: x25519.SCALAR_SIZE
 KEY_EXCHANGE_PUBLIC_KEY_SIZE :: x25519.POINT_SIZE
 SHARED_SECRET_SIZE :: x25519.POINT_SIZE
 SESSION_ID_SIZE :: 16
-AUTH_CHALLENGE_SIZE :: 32
 TRANSPORT_KEY_SIZE :: chacha20poly1305.KEY_SIZE
 TRANSPORT_NONCE_SIZE :: chacha20poly1305.XIV_SIZE
 TRANSPORT_TAG_SIZE :: chacha20poly1305.TAG_SIZE
@@ -30,19 +29,16 @@ FINGERPRINT_SIZE :: 32
 // Protocol 38 (#245, docs/plan/2026-12-04-post-quantum.md 3): the handshake's ML-KEM-768
 // (FIPS 203) half. The client sends a fresh encapsulation key in ClientHello, the server
 // encapsulates to it and sends the ciphertext in ServerHello, and both secrets go into the key
-// schedule (deriveTransportKeySet), so a session stays secret while either X25519 or ML-KEM-768
-// holds.
+// schedule (deriveHandshakeSecret, handshake.odin), so a session stays secret while either X25519
+// or ML-KEM-768 holds.
 TRANSPORT_KEM_PARAMETERS :: mlkem.Parameters.ML_KEM_768
 TRANSPORT_KEM_PUBLIC_KEY_SIZE :: 1184
 TRANSPORT_KEM_CIPHERTEXT_SIZE :: 1088
 TRANSPORT_KEM_SHARED_SECRET_SIZE :: mlkem.SHARED_SECRET_SIZE
 
-// HKDF info for the transport key schedule. Protocol 9 changed the key schedule from two keys
-// (no info) to four, protocol 26 to six (the file channel's pair), protocol 36 to eight (the
-// video channel's pair) and protocol 38 to the hybrid IKM (ML-KEM-768 and X25519), so the label
-// names the version; a peer on an older schedule derives different keys and cannot open
-// anything.
-TRANSPORT_HKDF_INFO :: "haychat transport v5"
+// The keys of a session: control, voice, file and video, one for each direction. Their number and
+// how they are made has changed with protocols 9, 26, 36, 38 and 56; the labels in handshake.odin
+// name the version, so a peer on another schedule derives other keys and cannot open anything.
 TRANSPORT_KEY_COUNT :: 8
 
 // How far behind the highest accepted voice sequence a datagram may arrive. 64 frames are
@@ -90,7 +86,6 @@ KeyExchangePrivateKeyBytes :: [KEY_EXCHANGE_PRIVATE_KEY_SIZE]u8
 KeyExchangePublicKeyBytes :: [KEY_EXCHANGE_PUBLIC_KEY_SIZE]u8
 SharedSecretBytes :: [SHARED_SECRET_SIZE]u8
 SessionID :: [SESSION_ID_SIZE]u8
-AuthChallengeBytes :: [AUTH_CHALLENGE_SIZE]u8
 TransportKey :: [TRANSPORT_KEY_SIZE]u8
 TransportNonce :: [TRANSPORT_NONCE_SIZE]u8
 TransportTag :: [TRANSPORT_TAG_SIZE]u8
@@ -109,10 +104,9 @@ SessionRole :: enum u8 {
 
 HandshakePhase :: enum u8 {
 	Disconnected,
-	ClientHelloSent,
-	ServerHelloSent,
-	AwaitingChallengeResponse,
-	AwaitingAuthResult,
+	ClientHelloSent, // the client's
+	AwaitingClientIdentity, // the server's: ServerHello is out
+	AwaitingAuthResult, // the client's: it said who it is
 	Established,
 	Failed,
 }
@@ -247,11 +241,6 @@ TransportState :: struct {
 	videoReceive:   VideoReceiveState,
 }
 
-HandshakeTranscript :: struct {
-	serverHelloProof: ServerHelloProof,
-	clientAuthProof:  ClientAuthProof,
-}
-
 generateRandomBytes :: proc(dst: []u8) -> bool {
 	if !crypto.HAS_RAND_BYTES {
 		return false
@@ -267,14 +256,6 @@ generateSessionID :: proc() -> (SessionID, bool) {
 		return {}, false
 	}
 	return sessionID, true
-}
-
-generateAuthChallenge :: proc() -> (AuthChallengeBytes, bool) {
-	challenge: AuthChallengeBytes
-	if !generateRandomBytes(challenge[:]) {
-		return {}, false
-	}
-	return challenge, true
 }
 
 generateTransportNonce :: proc() -> (TransportNonce, bool) {
@@ -406,6 +387,10 @@ deriveSharedSecret :: proc(
 	SharedSecretBytes,
 	bool,
 ) {
+	// ecdh.ecdh ends the process for a private key that was cleared.
+	if ecdh.curve(privateKey) != .X25519 {
+		return {}, false
+	}
 	peerPublicKey, ok := keyExchangePublicKeyFromBytes(peerPublicKeyBytes)
 	if !ok {
 		return {}, false
@@ -486,180 +471,6 @@ hashBytes :: proc(data: []u8) -> FingerprintBytes {
 	return digest
 }
 
-hashCborValue :: proc(value: any) -> (FingerprintBytes, bool) {
-	encoded, err := cbor.marshal(value)
-	if err != nil {
-		return {}, false
-	}
-	defer delete(encoded)
-
-	return hashBytes(encoded), true
-}
-
-buildServerHelloProof :: proc(
-	sessionID: SessionID,
-	nickname: string,
-	clientDeviceKey: DevicePublicKeyBytes,
-	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
-	clientKemPublicKey: TransportKemPublicKeyBytes,
-	serverIdentityPublicKey: IdentityPublicKeyBytes,
-	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
-	serverKemCiphertext: TransportKemCiphertextBytes,
-) -> ServerHelloProof {
-	return ServerHelloProof {
-		version = protocolVersion,
-		sessionID = sessionID,
-		nickname = nickname,
-		clientDeviceKey = clientDeviceKey,
-		clientEphemeralPublicKey = clientEphemeralPublicKey,
-		clientKemPublicKey = clientKemPublicKey,
-		serverIdentityPublicKey = serverIdentityPublicKey,
-		serverEphemeralPublicKey = serverEphemeralPublicKey,
-		serverKemCiphertext = serverKemCiphertext,
-	}
-}
-
-signServerHello :: proc(
-	privateKeyBytes: IdentityPrivateKeyBytes,
-	proof: ServerHelloProof,
-) -> (
-	ServerHello,
-	bool,
-) {
-	proofHash, hashOK := hashCborValue(proof)
-	if !hashOK {
-		return {}, false
-	}
-
-	signature, signOK := signBytes(privateKeyBytes, proofHash[:])
-	if !signOK {
-		return {}, false
-	}
-
-	return ServerHello {
-			version = proof.version,
-			sessionID = proof.sessionID,
-			serverIdentityPublicKey = proof.serverIdentityPublicKey,
-			serverEphemeralPublicKey = proof.serverEphemeralPublicKey,
-			serverKemCiphertext = proof.serverKemCiphertext,
-			signature = signature,
-		},
-		true
-}
-
-verifyServerHello :: proc(serverHello: ServerHello, clientHello: ClientHello) -> bool {
-	proof := buildServerHelloProof(
-		serverHello.sessionID,
-		clientHello.nickname,
-		clientHello.clientDeviceKey,
-		clientHello.clientEphemeralPublicKey,
-		clientHello.clientKemPublicKey,
-		serverHello.serverIdentityPublicKey,
-		serverHello.serverEphemeralPublicKey,
-		serverHello.serverKemCiphertext,
-	)
-	proof.version = serverHello.version
-
-	proofHash, hashOK := hashCborValue(proof)
-	if !hashOK {
-		return false
-	}
-
-	return verifySignature(
-		serverHello.serverIdentityPublicKey,
-		proofHash[:],
-		serverHello.signature,
-	)
-}
-
-buildClientAuthProof :: proc(
-	sessionID: SessionID,
-	challenge: AuthChallengeBytes,
-	nickname: string,
-	clientDeviceKey: DevicePublicKeyBytes,
-	clientEphemeralPublicKey: KeyExchangePublicKeyBytes,
-	clientKemPublicKey: TransportKemPublicKeyBytes,
-	serverIdentityPublicKey: IdentityPublicKeyBytes,
-	serverEphemeralPublicKey: KeyExchangePublicKeyBytes,
-	serverKemCiphertext: TransportKemCiphertextBytes,
-	claims: ClientSignInClaims,
-) -> ClientAuthProof {
-	return ClientAuthProof {
-		sessionID = sessionID,
-		challenge = challenge,
-		nickname = nickname,
-		clientDeviceKey = clientDeviceKey,
-		clientEphemeralPublicKey = clientEphemeralPublicKey,
-		clientKemPublicKey = clientKemPublicKey,
-		serverIdentityPublicKey = serverIdentityPublicKey,
-		serverEphemeralPublicKey = serverEphemeralPublicKey,
-		serverKemCiphertext = serverKemCiphertext,
-		claims = claims,
-	}
-}
-
-deriveHandshakeTranscriptHash :: proc(
-	serverHelloProof: ServerHelloProof,
-	clientAuthProof: ClientAuthProof,
-) -> (
-	FingerprintBytes,
-	bool,
-) {
-	return hashCborValue(
-		HandshakeTranscript {
-			serverHelloProof = serverHelloProof,
-			clientAuthProof = clientAuthProof,
-		},
-	)
-}
-
-// The device that signs in signs, not the account key.
-signClientAuthRequest :: proc(
-	privateKeyBytes: IdentityPrivateKeyBytes,
-	proof: ClientAuthProof,
-) -> (
-	ClientAuthRequestPayload,
-	bool,
-) {
-	proofHash, hashOK := hashCborValue(proof)
-	if !hashOK {
-		return {}, false
-	}
-
-	signature, signOK := signBytes(privateKeyBytes, proofHash[:])
-	if !signOK {
-		return {}, false
-	}
-
-	return ClientAuthRequestPayload {
-			sessionID = proof.sessionID,
-			signature = signature,
-			claims = proof.claims,
-		},
-		true
-}
-
-// proof has to be built with the request's own claims.
-verifyClientAuthRequestSignature :: proc(
-	deviceKey: DevicePublicKeyBytes,
-	proof: ClientAuthProof,
-	request: ClientAuthRequestPayload,
-) -> bool {
-	requestSessionID := request.sessionID
-	proofSessionID := proof.sessionID
-	if !constantTimeEqual(requestSessionID[:], proofSessionID[:]) ||
-	   request.claims != proof.claims {
-		return false
-	}
-
-	proofHash, hashOK := hashCborValue(proof)
-	if !hashOK {
-		return false
-	}
-
-	return verifySignature(IdentityPublicKeyBytes(deviceKey), proofHash[:], request.signature)
-}
-
 marshalCborValue :: proc(value: any) -> ([]u8, bool) {
 	encoded, err := cbor.marshal(value)
 	if err != nil {
@@ -738,83 +549,6 @@ identityPublicKeyFromHex :: proc(hexValue: string) -> (IdentityPublicKeyBytes, b
 		return {}, false
 	}
 	return publicKeyBytes, true
-}
-
-// Expands the handshake secrets into eight keys, in this fixed order: control client→server,
-// control server→client, voice client→server, voice server→client, file client→server, file
-// server→client, video client→server, video server→client. Client and server must agree on the
-// order byte for byte; testTransportKeyDerivationVector pins it.
-//
-// Protocol 38 (transport v5): the IKM is the ML-KEM-768 secret followed by the X25519 secret
-// (64 bytes, design 2), and the salt binds both through the transcript hash, which covers the
-// X25519 keys, the ML-KEM key and its ciphertext.
-deriveTransportKeySet :: proc(
-	sessionID: SessionID,
-	kemSharedSecret: TransportKemSharedSecretBytes,
-	sharedSecret: SharedSecretBytes,
-	transcriptHash: FingerprintBytes,
-) -> TransportKeySet {
-	sessionIDCopy := sessionID
-	transcriptHashCopy := transcriptHash
-	ikm: [TRANSPORT_KEM_SHARED_SECRET_SIZE + SHARED_SECRET_SIZE]u8
-	defer crypto.zero_explicit(&ikm, size_of(ikm))
-	kemSharedSecretCopy := kemSharedSecret
-	sharedSecretCopy := sharedSecret
-	copy(ikm[:TRANSPORT_KEM_SHARED_SECRET_SIZE], kemSharedSecretCopy[:])
-	copy(ikm[TRANSPORT_KEM_SHARED_SECRET_SIZE:], sharedSecretCopy[:])
-	crypto.zero_explicit(&kemSharedSecretCopy, size_of(kemSharedSecretCopy))
-	crypto.zero_explicit(&sharedSecretCopy, size_of(sharedSecretCopy))
-
-	salt: [SESSION_ID_SIZE + FINGERPRINT_SIZE]u8
-	copy(salt[:SESSION_ID_SIZE], sessionIDCopy[:])
-	copy(salt[SESSION_ID_SIZE:], transcriptHashCopy[:])
-
-	okm: [TRANSPORT_KEY_SIZE * TRANSPORT_KEY_COUNT]u8
-	defer crypto.zero_explicit(&okm, size_of(okm))
-
-	info := TRANSPORT_HKDF_INFO
-	hkdf.extract_and_expand(
-		.SHA256,
-		salt[:],
-		ikm[:],
-		transmute([]u8)info,
-		okm[:],
-	)
-
-	keySet: TransportKeySet
-	copy(keySet.clientToServer[.Control][:], okm[0 * TRANSPORT_KEY_SIZE:1 * TRANSPORT_KEY_SIZE])
-	copy(keySet.serverToClient[.Control][:], okm[1 * TRANSPORT_KEY_SIZE:2 * TRANSPORT_KEY_SIZE])
-	copy(keySet.clientToServer[.Voice][:], okm[2 * TRANSPORT_KEY_SIZE:3 * TRANSPORT_KEY_SIZE])
-	copy(keySet.serverToClient[.Voice][:], okm[3 * TRANSPORT_KEY_SIZE:4 * TRANSPORT_KEY_SIZE])
-	copy(keySet.clientToServer[.File][:], okm[4 * TRANSPORT_KEY_SIZE:5 * TRANSPORT_KEY_SIZE])
-	copy(keySet.serverToClient[.File][:], okm[5 * TRANSPORT_KEY_SIZE:6 * TRANSPORT_KEY_SIZE])
-	copy(keySet.clientToServer[.Video][:], okm[6 * TRANSPORT_KEY_SIZE:7 * TRANSPORT_KEY_SIZE])
-	copy(keySet.serverToClient[.Video][:], okm[7 * TRANSPORT_KEY_SIZE:8 * TRANSPORT_KEY_SIZE])
-	return keySet
-}
-
-deriveDirectionalTransportKeys :: proc(
-	role: SessionRole,
-	sessionID: SessionID,
-	kemSharedSecret: TransportKemSharedSecretBytes,
-	sharedSecret: SharedSecretBytes,
-	transcriptHash: FingerprintBytes,
-) -> DirectionalTransportKeys {
-	keySet := deriveTransportKeySet(sessionID, kemSharedSecret, sharedSecret, transcriptHash)
-	defer crypto.zero_explicit(&keySet, size_of(keySet))
-	keys: DirectionalTransportKeys
-
-	switch role {
-	case .Client:
-		keys.sendKey = keySet.clientToServer
-		keys.receiveKey = keySet.serverToClient
-	case .Server:
-		keys.sendKey = keySet.serverToClient
-		keys.receiveKey = keySet.clientToServer
-	case:
-	}
-
-	return keys
 }
 
 // Wipes keys that were derived but not (or no longer) needed, such as the client's pending
@@ -1700,10 +1434,13 @@ buildPacketBytes :: proc(messageType: MessageType, payload: any) -> ([]u8, bool)
 	return marshalPacket(packet)
 }
 
+// padded (protocol 56, #290) fills the plaintext with zeros to signInAnswerPaddedSize, so that the
+// packet's size does not say what is in it: for what the server says before a session is signed in.
 sealPacketForSession :: proc(
 	state: ^TransportState,
 	messageType: MessageType,
 	payload: any,
+	padded := false,
 ) -> (
 	Packet,
 	bool,
@@ -1731,6 +1468,14 @@ sealPacketForSession :: proc(
 		return {}, false
 	}
 	defer delete(innerPacketBytes, wipingAllocator)
+	plaintext := innerPacketBytes
+	paddedBytes: []u8
+	defer delete(paddedBytes, wipingAllocator)
+	if padded {
+		paddedBytes = make([]u8, signInAnswerPaddedSize(len(innerPacketBytes)), wipingAllocator)
+		copy(paddedBytes, innerPacketBytes)
+		plaintext = paddedBytes
+	}
 
 	sequence, sequenceOK := TransportState_nextSendSequence(state)
 	if !sequenceOK {
@@ -1742,7 +1487,7 @@ sealPacketForSession :: proc(
 		state.sessionID,
 		.Control,
 		sequence,
-		innerPacketBytes,
+		plaintext,
 	)
 	if !sealOK {
 		return {}, false
@@ -1766,7 +1511,8 @@ sealPacketForSession :: proc(
 	return Packet{messageType = .EncryptedPacket, payload = envelopeBytes}, true
 }
 
-// Opens a control-channel packet. The strict counter accepts only the next sequence.
+// Opens a control-channel packet. The strict counter accepts only the next sequence. Zeros after
+// the inner packet are padding (sealPacketForSession); anything else there refuses the packet.
 //
 // The decrypted CBOR is wiped before it is freed, and the inner packet is decoded with a
 // WipingAllocator, so the copies cbor.unmarshal outgrows while it reads a payload of more than
@@ -1826,13 +1572,15 @@ openPacketForSession :: proc(state: ^TransportState, outerPacket: Packet) -> (Pa
 	}
 	wipingAllocator := WipingAllocator_allocator(&wiping)
 	innerPacket: Packet
-	decodeErr := cbor.unmarshal_from_bytes(
-		innerPacketBytes,
+	// It reads one value and no further, so what comes after begins at reader.i.
+	reader: strings.Reader
+	decodeErr := cbor.unmarshal_from_reader(
+		strings.to_reader(&reader, string(innerPacketBytes)),
 		&innerPacket,
 		allocator = wipingAllocator,
 		temp_allocator = wipingAllocator,
 	)
-	if decodeErr != nil {
+	if decodeErr != nil || !isZeroPadding(innerPacketBytes[reader.i:]) {
 		wipeAndDeleteBytes(&innerPacket.payload)
 		return {}, false
 	}

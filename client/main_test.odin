@@ -38,44 +38,32 @@ roomChatSendBridgeTestRestore :: proc() {
 	roomChatSendBridgeTestContent = ""
 }
 
+// A server's answer to the hello that transport sends, as a packet, and what the server keeps to
+// open the ClientAuthRequest. The caller frees the packet and wipes the handshake.
 buildServerHelloPacketBytes :: proc(
 	transport: ^ClientServerTransport,
 	serverIdentityPrivateKey: common.IdentityPrivateKeyBytes,
 	serverIdentityPublicKey: common.IdentityPublicKeyBytes,
-	serverEphemeralPublicKey: common.KeyExchangePublicKeyBytes,
-	sessionID: common.SessionID,
 ) -> (
-	[]u8,
-	bool,
+	packetBytes: []u8,
+	handshake: common.ServerHandshake,
 ) {
-	clientHello := common.ClientHello {
-		version                  = common.protocolVersion,
-		nickname                 = transport.nickname,
-		clientDeviceKey          = transport.clientDeviceKey,
-		clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
-		clientKemPublicKey       = transport.clientKemPublicKey,
-	}
-	// Protocol 38: the server encapsulates to the client's ML-KEM key; these tests do not
-	// compare the server's keys, so its secret is dropped.
-	kemCiphertext, _, kemOK := common.transportKemEncapsulate(clientHello.clientKemPublicKey)
-	if !kemOK {
-		return nil, false
-	}
-	serverHelloProof := common.buildServerHelloProof(
-		sessionID,
-		clientHello.nickname,
-		clientHello.clientDeviceKey,
-		clientHello.clientEphemeralPublicKey,
-		clientHello.clientKemPublicKey,
+	serverHello: common.ServerHello
+	helloError: common.ClientHelloError
+	serverHello, handshake, helloError = common.answerClientHello(
+		common.ClientHello {
+			version = common.protocolVersion,
+			clientEphemeralPublicKey = transport.clientEphemeralPublicKey,
+			clientKemPublicKey = transport.clientKemPublicKey,
+		},
+		serverIdentityPrivateKey,
 		serverIdentityPublicKey,
-		serverEphemeralPublicKey,
-		kemCiphertext,
 	)
-	serverHello, signOK := common.signServerHello(serverIdentityPrivateKey, serverHelloProof)
-	if !signOK {
-		return nil, false
-	}
-	return common.buildPacketBytes(.ServerHello, serverHello)
+	assert(helloError == .None, "expected the server to answer the hello")
+	ok: bool
+	packetBytes, ok = common.buildPacketBytes(.ServerHello, serverHello)
+	assert(ok, "expected ServerHello packet encoding to succeed")
+	return packetBytes, handshake
 }
 
 // Returns a fully owned config (free it with Config_deinit). The servers array is consumed;
@@ -119,44 +107,14 @@ buildEstablishedTransportPair :: proc(
 	transport, message, ok := ClientServerTransport_init(server, config)
 	assert(ok, message)
 
-	serverEphemeralPrivateKey, serverEphemeralPublicKey, serverEphemeralOK :=
-		common.generateKeyExchangeKeyPair()
-	assert(serverEphemeralOK, "expected server ephemeral key generation to succeed")
-
-	clientSharedSecret, clientSharedSecretOK := common.deriveSharedSecret(
-		&transport.clientEphemeralPrivateKey,
-		serverEphemeralPublicKey,
-	)
-	assert(clientSharedSecretOK, "expected client shared secret derivation to succeed")
-
-	serverSharedSecret, serverSharedSecretOK := common.deriveSharedSecret(
-		&serverEphemeralPrivateKey,
-		transport.clientEphemeralPublicKey,
-	)
-	assert(serverSharedSecretOK, "expected server shared secret derivation to succeed")
-
 	sessionID, sessionIDOK := common.generateSessionID()
 	assert(sessionIDOK, "expected session ID generation to succeed")
-
-	transcriptText := "client-runtime-transport"
-	transcriptHash := common.hashBytes(transmute([]u8)(transcriptText))
-	clientKeys := common.deriveDirectionalTransportKeys(
-		.Client,
-		sessionID,
-		{},
-		clientSharedSecret,
-		transcriptHash,
-	)
-	serverKeys := common.deriveDirectionalTransportKeys(
-		.Server,
-		sessionID,
-		{},
-		serverSharedSecret,
-		transcriptHash,
-	)
+	secret: common.HandshakeSecretBytes
+	assert(common.generateRandomBytes(secret[:]), "expected a secret")
+	clientKeys := common.deriveDirectionalTransportKeys(.Client, &secret, {})
+	serverKeys := common.deriveDirectionalTransportKeys(.Server, &secret, {})
 
 	transport.sessionID = sessionID
-	transport.serverEphemeralPublicKey = serverEphemeralPublicKey
 	common.TransportState_activate(&transport.transport, sessionID, clientKeys, .Trusted)
 	transport.authenticatedUserID = 77
 
@@ -1336,10 +1294,11 @@ testStateInitFromConfigQueuesEveryServerToConnect :: proc(t: ^testing.T) {
 	}
 }
 
-// Feeds ServerHello and ServerAuthChallenge through the transport the way the worker does, up to
-// the client's ClientAuthRequest (whose claims go to claims), and returns the server's end of the
-// session: active with the same keys, nothing sealed or opened yet, as the real server's is when it
-// answers the sign-in (protocol 46, #290). The caller frees it with TransportState_deinit.
+// Feeds ServerHello through the transport the way the worker does, up to the client's
+// ClientAuthRequest, which the server's half opens (its claims go to claims), and returns the
+// server's end of the session: active with the keys that the server derived itself, nothing sealed
+// or opened yet, as the real server's is when it answers the sign-in (protocol 46, #290). The
+// caller frees it with TransportState_deinit.
 testHandshakeUntilAuthRequest :: proc(
 	transport: ^ClientServerTransport,
 	serverIdentityPrivateKey: common.IdentityPrivateKeyBytes,
@@ -1354,66 +1313,41 @@ testHandshakeUntilAuthRequest :: proc(
 	if !helloOK {
 		return {}, false
 	}
-	_, serverEphemeralPublicKey, ephemeralOK := common.generateKeyExchangeKeyPair()
-	assert(ephemeralOK, "expected server ephemeral key generation to succeed")
-	sessionID, sessionIDOK := common.generateSessionID()
-	assert(sessionIDOK, "expected session ID generation to succeed")
-
-	serverHelloBytes, serverHelloOK := buildServerHelloPacketBytes(
+	serverHelloBytes, handshake := buildServerHelloPacketBytes(
 		transport,
 		serverIdentityPrivateKey,
 		serverIdentityPublicKey,
-		serverEphemeralPublicKey,
-		sessionID,
 	)
-	assert(serverHelloOK, "expected ServerHello packet encoding to succeed")
+	defer common.ServerHandshake_wipe(&handshake)
 	defer delete(serverHelloBytes)
-	if _, handled := ClientServerTransport_handleIncomingPacket(transport, serverHelloBytes);
-	   !handled {
+	result, handled := ClientServerTransport_handleIncomingPacket(transport, serverHelloBytes)
+	defer delete(result.responsePacketBytes)
+	if !handled || !result.hasResponse {
+		assert(!result.hasResponse, "expected no answer to a hello that was refused")
 		return {}, false
 	}
-
-	authChallenge, authChallengeOK := common.generateAuthChallenge()
-	assert(authChallengeOK, "expected auth challenge generation to succeed")
-	challengeBytes, challengeBytesOK := common.buildPacketBytes(
-		.ServerAuthChallenge,
-		common.ServerAuthChallengePayload {
-			sessionID = transport.sessionID,
-			challenge = authChallenge,
-		},
+	outer: common.Packet
+	assert(cbor.unmarshal(result.responsePacketBytes, &outer) == nil, "expected a packet")
+	defer delete(outer.payload)
+	request: common.ClientAuthRequestPayload
+	assert(
+		outer.messageType == .ClientAuthRequest && cbor.unmarshal(outer.payload, &request) == nil,
+		"expected a ClientAuthRequest",
 	)
-	assert(challengeBytesOK, "expected auth challenge packet encoding to succeed")
-	defer delete(challengeBytes)
-	challengeResult, challengeOK := ClientServerTransport_handleIncomingPacket(
-		transport,
-		challengeBytes,
+	identity, keys, openError := common.openClientAuthRequest(&handshake, request)
+	defer delete(identity.nickname)
+	defer common.DirectionalTransportKeys_wipe(&keys)
+	assert(openError == .None, fmt.tprintf("expected the server to open it, got %v", openError))
+	assert(
+		identity.nickname == transport.nickname &&
+		identity.clientDeviceKey == transport.clientDeviceKey,
+		"expected the name and the device of this client",
 	)
-	if challengeResult.hasResponse {
-		if claims != nil {
-			outer: common.Packet
-			request: common.ClientAuthRequestPayload
-			assert(
-				cbor.unmarshal(challengeResult.responsePacketBytes, &outer) == nil &&
-				cbor.unmarshal(outer.payload, &request) == nil,
-				"expected a ClientAuthRequest",
-			)
-			delete(outer.payload)
-			claims^ = request.claims
-		}
-		delete(challengeResult.responsePacketBytes)
-	}
-	if !challengeOK || !challengeResult.hasResponse {
-		return {}, false
-	}
-
-	// What the client sends with, the server receives with, and the other way round.
-	keys := common.DirectionalTransportKeys {
-		sendKey    = transport.pendingKeys.receiveKey,
-		receiveKey = transport.pendingKeys.sendKey,
+	if claims != nil {
+		claims^ = identity.claims
 	}
 	server = common.TransportState_init(.Server)
 	common.TransportState_activate(&server, transport.sessionID, keys, .Trusted)
-	common.DirectionalTransportKeys_wipe(&keys)
 	return server, true
 }
 
@@ -1486,7 +1420,7 @@ testHandshakePacketsEstablishTransportAndPinServerKeyOnFirstUse :: proc(t: ^test
 		"expected the handshake to establish the transport",
 	)
 	testing.expect(t, transport.authenticatedUserID == 77, "expected the server's user ID")
-	// Protocol 38: both ephemeral private keys are cleared once the challenge derived the keys.
+	// Protocol 38: both ephemeral private keys are cleared once ServerHello is answered.
 	zeroKem: mlkem.Decapsulation_Key
 	zeroEphemeral: ecdh.Private_Key
 	testing.expect(
@@ -1523,23 +1457,18 @@ testAuthFailureThenDisconnectClearsPendingAuthState :: proc(t: ^testing.T) {
 	delete(helloBytes)
 	serverPrivateKey, serverPublicKey, identityOK := common.generateIdentityKeyPair()
 	assert(identityOK, "expected server identity key generation to succeed")
-	_, serverEphemeralPublicKey, ephemeralOK := common.generateKeyExchangeKeyPair()
-	assert(ephemeralOK, "expected server ephemeral key generation to succeed")
-	sessionID, sessionIDOK := common.generateSessionID()
-	assert(sessionIDOK, "expected session ID generation to succeed")
-	serverHelloBytes, serverHelloOK := buildServerHelloPacketBytes(
+	serverHelloBytes, handshake := buildServerHelloPacketBytes(
 		&transport,
 		serverPrivateKey,
 		serverPublicKey,
-		serverEphemeralPublicKey,
-		sessionID,
 	)
-	assert(serverHelloOK, "expected ServerHello packet encoding to succeed")
+	defer common.ServerHandshake_wipe(&handshake)
 	defer delete(serverHelloBytes)
-	_, serverHelloHandled := ClientServerTransport_handleIncomingPacket(
+	helloResult, serverHelloHandled := ClientServerTransport_handleIncomingPacket(
 		&transport,
 		serverHelloBytes,
 	)
+	defer delete(helloResult.responsePacketBytes)
 	assert(serverHelloHandled, "expected the transport to accept ServerHello")
 
 	authFailureBytes, authFailureBytesOK := common.buildPacketBytes(

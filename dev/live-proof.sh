@@ -62,10 +62,10 @@ set -euo pipefail
 #                   Invite + approval (approved live and declined), a room code that makes a
 #                   restricted account and is revoked with its room, the admin key on a fresh
 #                   database, and a client the handshake limit refused getting in by itself
-#   --sign-in       only the sign-in proof (dev/sign-in-proof.sh, protocol 46): headless clients
-#                   sign in through dev/tools/udp-tap, which records every datagram, and neither
-#                   the answer to a sign-in, nor a ban and its reason, nor "you need a code" is
-#                   readable in the recording
+#   --sign-in       only the sign-in proof (dev/sign-in-proof.sh, protocols 46 and 56): headless
+#                   clients sign in through dev/tools/udp-tap, which records every datagram, and
+#                   neither the name nor a key of who signs in, nor the answer, nor a ban and its
+#                   reason, nor "you need a code" is readable in the recording
 #   --attachments   only the attachment proof (dev/attachment-proof.sh): a 25 MiB upload and
 #                   download between client processes while both measure their chat echo
 #                   latency against a baseline, a resume after a reconnect, a cancel, files on

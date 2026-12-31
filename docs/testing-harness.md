@@ -24,7 +24,7 @@ odin build client -out:haychat-client
 | `--server HOST:PORT` | The profile's only server. Saved to the profile. Required for a new profile: there is no built-in default server. |
 | `--config-dir DIR` | Config root for this profile, like `XDG_CONFIG_HOME` (`APPDATA` on Windows): the profile is `DIR/haychat/config.json`. Without it the harness uses your real client config. |
 | `--connect-timeout MS` | How long startup waits for the first connection, 1 to 600000 ms (default 15000). |
-| `--register` | Protocol 25: connect with `ClientAuthRequestPayload.registering` set (Server settings → **Use an invite code**), for this run only. A key that already has an account signs in as usual. See [Registration](#registration). |
+| `--register` | Protocol 25: connect with `ClientSignInClaims.registering` set (Server settings → **Use an invite code**), for this run only. A key that already has an account signs in as usual. See [Registration](#registration). |
 | `--invite-code CODE` | Sends `CODE` (`-` for none, which only an Open server accepts) as soon as `registration_required` arrives. Implies `--register`. |
 | `--reason TEXT` | The reason that goes with `--invite-code` (Invite + approval mode). |
 | `--offline` | Starts without connecting (#84): commands are read at once, and a profile without a name or a server is accepted. For a new profile that `key-import` is about to fill, which then connects. See [Key Backups](#key-backups). |
@@ -1869,23 +1869,32 @@ create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev
 passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 
 `./dev.sh live --sign-in` runs `dev/sign-in-proof.sh` (also part of `--all`, after the
-registration proof): what somebody on the network can read of a sign-in (protocol 46, #290).
+registration proof): what somebody on the network can read of a sign-in (protocols 46 and 56, #290).
 Headless clients connect through `dev/tools/udp-tap SERVER_IP:PORT CAPTURE`, a UDP forwarder on
 a free port of 127.0.0.1 that writes every datagram to `CAPTURE.to-server` and
 `CAPTURE.to-client`, and the proof searches those files:
 
-1. bob signs in. His name and the field names of `ClientHello`, `ClientAuthRequest` (with its
-   claims, protocol 50) and `ServerHello` are readable; none of the field names of
-   `ServerAuthSuccess` is, those of its device part included.
-2. A ban with a reason, made in SQL, ends his session and refuses his `reconnect`. The harness
+1. bob signs in for the first time, to a server that his client has never seen. The field names of
+   `ClientHello`, `ServerHello` and `ClientAuthRequest` and the server's key are readable. In neither
+   direction is his name, his account's key or his device's, nor a field name of
+   `ClientIdentityPayload`, nor to him one of `ServerAuthSuccess`.
+2. bob signs in again (`reconnect`), now with the server's key pinned: the same.
+3. A second device of dana's account, whose key is not the account's, signs in: neither key is in
+   the recording. The client is a `HAYCHAT_TEST_DEVICE_LISTS` build ([Devices](#devices)); the
+   server is not, and refuses the device by name, which shows that it has read who it is.
+4. A ban with a reason, made in SQL, ends bob's session and refuses his `reconnect`. The harness
    prints the reason (`session_ended`, `connect_failed` `Banned`); the recording has neither it
    nor the sentence.
-3. The server is Invite only and carol gets `registration_required`: neither the text nor the
-   mode is in the recording. She registers with a code from `create-invite.sql`, which is not in
-   it either.
+5. The server is Invite only and carol gets `registration_required`: neither the text nor the
+   mode is in the recording, nor who she is. She registers with a code from `create-invite.sql`,
+   which is not in it either.
 
-Every search first has to find something that is readable, so an empty recording fails. The proof
-restores the server's registration mode.
+A name or a key is searched as its bytes, in hex, and in base64 in both alphabets as it comes out at
+each of the three places in a group; of a key each half is searched too, because ENet may split a
+packet in the middle of one. The search first has to find a random key in every one of these forms in
+a file made for it, and the server's key in the recording. Every other search too first has to find
+something that is readable, so an empty recording fails. The proof restores the server's registration
+mode.
 
 `./dev.sh live --all` runs the harness smoke test (`dev/harness-smoke.sh`, above) after the live
 client tests. Its step 2 relies on Public rooms: a new account joins every Public room, and the

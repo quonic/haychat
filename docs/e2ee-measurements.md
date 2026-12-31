@@ -1073,3 +1073,30 @@ throwaway PostgreSQL 18 without `fsync`, four lists each:
   The entries name each other's hashes, so the older signatures need no second check.
 - A start, and the first moment after a lost connection, costs 1.4 ms if no list is missing in 50
   rooms, because the logs are not read then.
+
+## A sign-in that names nobody (#290, protocol 56)
+
+Transport v6 against v5, 2026-12-30, on the same machine as the baseline with Odin dev-2026-12a, both
+built with `-o:speed`. The two builds ran in turn, eight times each, 2000 handshakes for each half
+and run (`common.testCryptoBench`). The computer was busy with other work (load average about 150),
+so the times are higher than in the tables above and vary by a quarter: only the two columns can be
+compared with each other.
+
+| What | v5: median (lowest to highest) | v6: median (lowest to highest) |
+| --- | --- | --- |
+| Client half | 403 µs (316 to 444) | 390 µs (340 to 440) |
+| Server half | 334 µs (288 to 418) | 333 µs (285 to 426) |
+| Refusing a junk `ClientAuthRequest`, server, 5000 for each run | 75 µs (57 to 82) | 62 µs (56 to 77) |
+
+No difference is larger than the noise: the same operations run, and one of them, the server's X25519
+step, now also runs for a junk request, in place of an Ed25519 check. What a connection costs the
+server in memory before it says who it is went down, because the hello's keys are kept as one hash:
+`RouterPeerSession` is 1832 bytes, and was 4104 and a name.
+
+| What | v5 | v6 |
+| --- | --- | --- |
+| ClientHello packet | 1372 | 1302 |
+| ServerHello packet | 1368 | 1368 |
+| ServerAuthChallenge packet | 96 | gone |
+| ClientAuthRequest packet | 209 | 572 |
+| Client sends, both packets | 1581 | 1874 |

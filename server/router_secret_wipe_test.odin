@@ -86,25 +86,12 @@ routerSecretWipeTestSession :: proc(
 ) -> common.TransportState {
 	sessionID: common.SessionID
 	sessionID[0] = u8(peerID)
-	sharedSecret: common.SharedSecretBytes
-	for i in 0 ..< len(sharedSecret) {
-		sharedSecret[i] = u8(0x40 + i)
+	secret: common.HandshakeSecretBytes
+	for i in 0 ..< len(secret) {
+		secret[i] = u8(0x40 + i)
 	}
-	transcriptHash: common.FingerprintBytes
-	clientKeys := common.deriveDirectionalTransportKeys(
-		.Client,
-		sessionID,
-		{},
-		sharedSecret,
-		transcriptHash,
-	)
-	serverKeys := common.deriveDirectionalTransportKeys(
-		.Server,
-		sessionID,
-		{},
-		sharedSecret,
-		transcriptHash,
-	)
+	clientKeys := common.deriveDirectionalTransportKeys(.Client, &secret, {})
+	serverKeys := common.deriveDirectionalTransportKeys(.Server, &secret, {})
 	defer common.DirectionalTransportKeys_wipe(&clientKeys)
 	defer common.DirectionalTransportKeys_wipe(&serverKeys)
 	client := common.TransportState_init(.Client)

@@ -51,7 +51,7 @@ and server operators should do, and it credits you if you want.
 | Encrypted rooms (🔒): messages, files, voice and video | The room's members. Not the server or its operator |
 | Encrypted direct messages (🔒) and their files | The two people. Not the server or its operator |
 | All other rooms, and direct messages marked **Unencrypted** | Whoever the server lets read them, and the server's operator |
-| What a client and the server send each other after sign-in | Nobody on the network in between |
+| Who signs in, and what a client and the server send each other from then on | Nobody on the network in between |
 
 Every text message, every edit and every delete by its author is signed with the sender's key,
 also where it is not encrypted. So the server cannot write or change a message as another
@@ -82,15 +82,18 @@ described here is one.
 - **First contact with a person.** The first time a client sees someone's key it trusts the
   server's word. Comparing the safety number (**Verify encryption…**) rules out a swapped key; a
   key that changes later is shown as a warning.
-- **First connection to a server.** The client trusts the key the server shows the first time.
-  Someone on the network at that moment can pose as the server; an invite link carries the key
-  and rules this out. If the key changes later, the client refuses to connect.
-- **Part of the sign-in is visible on the network.** The first packets of a connection are not
-  encrypted yet. They show the display name, the public key (the same on every server) and
-  whether the client asks to sign up. The server's answer is encrypted, so nobody in between can
-  read the account's details or the text of a refusal. The sizes of the packets and what follows
-  them still tell how the sign-in ended. Someone who can change packets can also flip the request
-  to sign up ([#290](https://git.spyingwind.com/quonic/haychat/issues/290)).
+- **First connection to a server.** The client trusts the key the server shows the first time, and
+  tells whoever answers who it is. Someone on the network at that moment can pose as the server and
+  so learns the display name and the public key, which is the same on every server. An invite link
+  carries the server's key and rules this out. The client keeps the key with the server's first
+  answer to a sign-in, also when that is a refusal. If the key changes later, the client refuses to
+  connect and says nothing about itself.
+- **That somebody signs in is visible on the network.** Someone in between sees a client connect to
+  this server, from which address and when, the server's public key and the protocol version, and
+  from the packets that follow whether it got in. They do not see who it is, what the server answers
+  or why it refuses. After the sign-in, the sizes and times of the packets can show when somebody
+  writes, sends a file or speaks. Versions before protocol 56 also show the display name and the
+  public key of whoever signs in.
 - **Removal reaches each client separately.** A removed member can still read what someone's
   client sends before that client has heard of the removal, and the server can delay that.
 - **Files carry what is stored in them.** The client removes the location and camera details
