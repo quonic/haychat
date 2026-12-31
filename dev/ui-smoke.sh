@@ -2111,7 +2111,14 @@ expect_ok bob rooms
 echo "==> [ui] alice verified bob in the Verify encryption… dialog"
 key_stores=("$work_dir"/profile-alice/haychat/keys/*.json)
 [[ -f "${key_stores[0]}" ]] || fail "[e2ee] alice has no key store file"
-tr -d ' \n' <"${key_stores[0]}" | grep -Eq "\"user_id\":$user_bob,[^}]*\"verified\":true" ||
+# Her window became a device of its own after that (81-devices-copied). So the mark is the word of
+# the computer that has the key which was hers until then, and that is her account key.
+alice_key=$(profile_key alice)
+bobs_pin=$(tr -d ' \t\n' <"${key_stores[0]}" | sed 's/{"user_id":/\n&/g' |
+	grep "^{\"user_id\":$user_bob,") || fail "[e2ee] alice's key store does not hold bob"
+verified_pattern="\"verified\":false,.*\"told_by\":\\[\{\"device_key\":\"${alice_key:14:64}\","
+verified_pattern+="\"verified_at\":[1-9]"
+[[ "$bobs_pin" =~ $verified_pattern ]] ||
 	fail "[e2ee] alice's key store does not hold bob verified"
 
 echo "==> [ui] alice sent dave an unencrypted, signed message through the fallback switch"
