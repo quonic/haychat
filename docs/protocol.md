@@ -1599,7 +1599,8 @@ has never had another device looks as it always did.
 
 **An account with a passphrase** (#86) has the account key on none of its computers in the clear, only
 locked (`account.dat`, [client-configuration.md](client-configuration.md#accountdat)). No packet and
-no column says so. The computer that used the account key as its own signs a list with a new key added
+no column says so. The computers give each other the locked key in
+[messages of their own](#messages-between-an-accounts-own-computers-protocol-59). The computer that used the account key as its own signs a list with a new key added
 and the account key removed, both with the same second, and signs in with the new key. That second is
 how others tell it from a removal: when exactly one device was added in the second in which the
 account key was removed, it is the same computer (`common.deviceAfterAccountKey`), and contacts see
@@ -2006,8 +2007,8 @@ keeps its signatures and wraps; nothing is signed or sealed again.
 The first part of package MD6 of #86
 ([plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-device.md), sections 11.4 and 12.2). The
 computers of one account tell each other what they know about contacts, about the member logs of
-encrypted rooms, and what the user calls each computer. The server stores these messages and cannot
-read them. An account with one computer never sends or gets any.
+encrypted rooms, and what the user calls each computer. They also give each other the account key
+that is locked with the user's passphrase. The server stores these messages and cannot read them. An account with one computer never sends or gets any.
 
 **The message** (`common/own_device_messages.odin`) is a version 3 envelope of the kind `OwnDevice`
 (5). It has one wrap for each computer it is for, at most four, all for the account's own user ID,
@@ -2023,7 +2024,8 @@ no other server can hand it on and nobody can put another sender on it. The plai
 | 3 `Contact` | A contact on one server: account key, newest device lists, whether it is verified, whether its key replaced another one, whether the sender is still waiting for a sign of life after a restore, and the devices whose word that is |
 | 4 `RoomHead` | How far the sender has checked a room's member log: version and hash |
 | 5 `DeviceName` | What the user calls one of the account's computers, and since when. The time only puts the names from one sender in order. The receiver takes no name for newer than the moment it came, and a name that a computer gives itself goes before what others call it |
-| 6, 7 | Reserved for the locked account key and the answers about a removed computer |
+| 6 `LockedAccountKey` | The account key locked with the passphrase, 176 bytes as in [`account.dat`](client-configuration.md#accountdat). The sender has it in no other form any more. The receiver takes it if the account key has signed it and it is newer than its own, and opens it only when the user has typed the passphrase |
+| 7 | Reserved for the answers about a removed computer |
 
 Every item stands for itself. A reader may get the items in any order and more than once, and skips
 a kind that it does not know, so a new kind needs no new protocol version. A plaintext that is cut
@@ -2065,7 +2067,7 @@ once more from the beginning: what is still there was not confirmed, and is conf
   others for everything (`SendEverything`).
 - **4 MB for each device,** a quarter of it for each of the up to four senders, so no computer can use
   up the room of another. The last 256 KB of each quarter take only messages with `urgent`: a request
-  for everything, and later the locked account key and the answers about a removed computer. So a flood
+  for everything, the locked account key, and later the answers about a removed computer. So a flood
   of news about contacts never keeps those out. The server cannot check the mark and need not: a
   device can only misuse its own quarter with it.
 - **With the account, a list or a computer.** Deleting the account deletes them. The transaction that

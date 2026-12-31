@@ -116,7 +116,7 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `display_name` | The nickname sent to every server that has no `servers[].display_name` of its own. A server's account belongs to the identity key: a new key gets an account under this name, and a new name renames that key's account. A server takes characters that do not show out of it (see [Display names](rooms-and-accounts.md#display-names)) |
 | `private_key`, `public_key` | The client's Ed25519 identity in hex (64 characters each), generated on first start. A new one is made only when both are missing; one that is not valid is [an error](#a-config-that-cannot-be-read). In an account with a passphrase `private_key` is not there: see `account_key_locked` |
 | `account_key_locked` | `true`: the account has a [passphrase](user-guide.md#the-accounts-passphrase) (#86). `private_key` is not in this file any more but, locked with the passphrase, in [`account.dat`](#accountdat), and this computer signs in with `device_private_key`. Written by HayChat; do not add, change or delete it by hand |
-| `locked_key_devices[]` | What the account's other computers have of the locked key: `device_key`, `sent_at` (which copy this computer sent it last) and `confirmed_at` (which copy came from it). A copy goes by the time in it, in Unix seconds. HayChat says from this which computers have no passphrase yet |
+| `locked_key_devices[]` | What the account's other computers have of the locked key: `device_key` and `confirmed_at`, the last copy that came from it, by the time in it (Unix seconds). A computer sends its copy only once it has the key in no other form, so HayChat says from this which computers have no passphrase yet |
 | `passphrase_changed_at` | The time in the locked key that came from another of the account's computers and took the place of another one here, while the user has not said **OK** to "Your account has a new passphrase." It counts only as long as that copy is the one in `account.dat`. Default 0 |
 | `passphrase_ask_after`, `passphrase_files_after`, `passphrase_try_after` | Until these times (Unix seconds) HayChat does not say again that the account or one of its computers has no passphrase, that there are key backups with an older one, and does not ask whether you still know yours. **Not now** and **Later** set them 30 days ahead; the question comes a year after the passphrase was last typed. Default 0 |
 | `servers[]` | Configured servers: `id`, `name`, `short_name` (rail label), `host`, `port` |
@@ -343,7 +343,9 @@ Without the passphrase nobody can use it, HayChat included.
   Until a server was there, the account's key therefore stays in `config.json`, and Settings →
   Devices says so.
 - **When it is gone or damaged,** HayChat works as before but can neither add nor remove a computer
-  here. Settings → Devices says so, and takes the key from a key backup. When HayChat has to write a
+  here. It asks the account's other computers for it at every start, and has it back as soon as one
+  of them answers. Settings → Devices says that it is missing, and takes the key from a key backup
+  too. When HayChat has to write a
   new one, and the one that is there is of another account or cannot be read, that one is kept: it
   becomes `account.dat.kept-` and 32 characters.
 - **A restored key backup replaces it.** The new one is `account.import-<random>` until `config.json`
@@ -579,10 +581,12 @@ one that means harm would not. Back in the newer client everything is as it was,
 was left alone.
 
 **What was told to the account's other computers** is in `own-messages.dat` in the same directory:
-hashes of what there is to say of the key stores and names, requests that are not sent yet, and how
-far each other computer has been told on each server. It is not there with only one computer. Deleting it, or
-damage to it, does no harm: the client tells the others everything once more. It belongs to this
-computer's own key, so a copied or restored profile starts a new one.
+hashes of what there is to say of the key stores, the names and the locked key in
+[`account.dat`](#accountdat), requests that are not sent yet, and how far each other computer has
+been told on each server. It is not there with only one computer. Deleting it, or damage to it, does
+no harm: the client tells the others everything once more. It belongs to this computer's own key, so
+a copied or restored profile starts a new one. The computer that gets a key of its own with the
+account's passphrase goes on with it.
 
 ## Message Cache
 

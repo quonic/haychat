@@ -1377,8 +1377,11 @@ connected since you set the passphrase.
 - **You do not have to have one.** HayChat reminds you once a month as soon as your account is on two
   computers. **Not now** ends that for a month.
 - **Your other computers.** They get the locked key by themselves the next time they are started, and
-  delete the other one. Until then a computer in the list says "Still holds this account's key
-  without a passphrase. Start HayChat there once." If you do not use one any more, remove it.
+  delete the other one. It comes from this computer or another one of yours, encrypted, through a
+  server that both are on. Until then a computer in the list says "Still holds this account's key
+  without a passphrase. Start HayChat there once." If it has been off for more than a month, start
+  HayChat here as well. If you do not use one any more, remove it. A computer that is on none of this
+  one's servers cannot say whether it has the passphrase, and the list says that too.
 - **Changing it.** Settings → Devices → **Change it…** asks for the one you have, and then for the new
   one. Your other computers get that too. What was made before stays as it was: a computer that was
   stolen before, and older key backups, still open with the old one. Settings → Devices →
@@ -1402,8 +1405,9 @@ connected since you set the passphrase.
   computers before those had heard of each other. HayChat brings that together with the passphrase.
   Until you have typed it, this computer receives messages but cannot send any.
 - **"Your account's key is missing on this computer."** The file `account.dat` in HayChat's folder is
-  gone or damaged. Everything works without it, but this computer can add and remove no others. You
-  can take the key from a key backup: Settings → Devices → **Choose a key backup…**.
+  gone or damaged. Everything works without it, but this computer can add and remove no others. If
+  you have another computer, start HayChat there: this one gets the key back from it. You can also
+  take it from a key backup: Settings → Devices → **Choose a key backup…**.
 - **What a thief finds** on a computer of an account with a passphrase: your messages, and keys that
   read what is sent to this computer until you remove it. Not the account's key, but its locked form,
   so that they can try passphrases. If the computer had HayChat before you set the passphrase, old

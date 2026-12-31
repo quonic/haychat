@@ -393,8 +393,9 @@ Use HayChat as you would use any chat app, and keep an eye on these:
 - **Your account's passphrase:** set one in Settings → **Devices** → **Protect this account…**, and tell
   us whether you understood what it is for and what happens when it is lost. Start HayChat on your
   other computers and check that each of them asks for it when you add or remove a computer, and that
-  the list there no longer says that one "still holds this account's key without a passphrase". Then
-  change it, and do the same again.
+  the list no longer says that one "still holds this account's key without a passphrase". Then
+  change it on another computer than before, and do the same again. The others should say that your
+  account has a new passphrase.
 - **Messages kept on this computer:** restart HayChat and check that encrypted conversations show
   what they did before. If you like to try more, make a key backup first, because some messages may
   not come back: then Settings → **Storage** → **Delete messages from this device…**, and tell us

@@ -1201,6 +1201,15 @@ proof builds one. alice gets three devices, bob two and later a third:
    removes the second computer: not without the passphrase, not with a wrong one. An old copy of the
    first, from before the passphrase, becomes a device by itself. All of it holds after a restart and
    with another passphrase.
+18. kate has three computers, and the third is off while she sets a passphrase on the first and changes
+   it on the second. Each of the two gets the other one's locked key by itself, and the first says
+   that there is a new passphrase. The third has the clear key on its disk until it is started. Then
+   it has the last locked key and nothing else, says nothing of a change that it did not see, and
+   removes the second computer with the last passphrase and not with the first. The removed one does
+   not get a passphrase that is set after that, and nothing waits for it on the server. At the end no
+   profile has the clear key, and only the removed one an older locked key. What the first computer
+   had compared and named is its word on the others by the key that it has since. The server has no
+   locked key that it could read.
 
 No client may print a passphrase or a private key.
 
@@ -2732,8 +2741,8 @@ device." in their conversation and bob's computers in the dialog that compares k
 restored one with her passphrase. SQL must find that one and the account's own key removed and two
 left, and its window must say at its next start that it was removed. (The other one of the two is the
 copy of her profile that the read marker needed.) A last window starts on a copy from before the
-passphrase: it must say that it is a device of its own now. Alice's account key may be in neither of
-the two profiles that have it locked.
+passphrase: it must say that it is a device of its own now, and get the locked key from her other
+computers. Then none of her four profiles may have the account key without the passphrase.
 The windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
 with some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads their names from the `screenshot` lines of the GUI scripts
