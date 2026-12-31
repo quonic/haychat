@@ -316,12 +316,12 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			"copy of another one."
 		return
 	}
-	if Config_listsNeedJoining(state.config) && !Config_canSignLists(state.config) {
+	if Config_listsWaitForPassphrase(state.config) {
 		notice.kind = .Join
 		notice.title = "Your account needs its passphrase once."
 		notice.text =
 			"Its computers were changed in several places at the same time. Until you type the " +
-			"passphrase, encrypted messages wait on this computer."
+			"passphrase, this computer cannot send any message."
 		return
 	}
 	if gone, found := State_goneDevice(state, needsPassphrase = true); found {

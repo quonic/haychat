@@ -2238,8 +2238,9 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   messages, the member log, the encryption key's bundle.
 - **Joining lists needs the user now.** When computers change the account in several places at the
   same time there can be more than the four newest lists that a signature can name (5.4). Until now
-  the client joined them by itself. In a locked account it asks once, and encrypted messages wait on
-  this computer until then.
+  the client joined them by itself. In a locked account it asks once. Until then this computer can
+  send nothing, a message without encryption neither, because every signature names the lists. The
+  notice and the composer say so (`testNothingIsSentUntilTheListsAreJoined`).
 - **"No, it is gone" is signed at the restore.** The old computer is removed only when this one has
   its messages (12.1), and by then the key is locked again. So the list that removes it is signed
   while the passphrase is there, kept in `own_devices[].removal`, and used later. Lists join, so it

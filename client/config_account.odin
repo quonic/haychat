@@ -275,11 +275,15 @@ Config_takeRemoval :: proc(config: ^Config, removal: string, now: u64) -> common
 	return .None
 }
 
-// Whether the account has more newest lists than a signature can name, and the account key is not
-// here to join them. Until the user gives the passphrase this computer signs nothing that names
-// lists, so it neither writes nor publishes (plan 5.4).
+// Whether the account has more newest lists than a signature can name. Until they are joined this
+// computer signs nothing that names lists, so it neither writes nor publishes (plan 5.4).
 Config_listsNeedJoining :: proc(config: Config) -> bool {
 	return len(config.device_lists) > common.DEVICE_LISTS_NAMED_MAX
+}
+
+// The same, and the account key that joins them is not here: the user has to give the passphrase.
+Config_listsWaitForPassphrase :: proc(config: Config) -> bool {
+	return Config_listsNeedJoining(config) && !Config_canSignLists(config)
 }
 
 // ── What the other computers have ────────────────────────────────

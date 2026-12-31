@@ -662,3 +662,65 @@ testAnAccountKeyJobWipes :: proc(t: ^testing.T) {
 	testing.expect(t, recorder.frees > 4, "expected the recorder to see the frees")
 	testing.expect_value(t, len(recorder.leaked), 0)
 }
+
+// More lists than a signature can name, in a locked account: nothing can be sent, a message without
+// encryption neither, and the reason that is shown is the true one. After the passphrase it works,
+// and the old lists from a server do not bring it back. A computer that is off the list hears that.
+@(test)
+testNothingIsSentUntilTheListsAreJoined :: proc(t: ^testing.T) {
+	test: PassphraseTest
+	PassphraseTest_init(t, &test, "hc86_lock_join")
+	defer PassphraseTest_deinit(&test)
+	state := &test.state
+	key := accountTestKey(state.config)
+	PassphraseTest_lock(&test)
+	own, _ := Config_deviceKey(state.config)
+	base := State_ownDeviceLists(state).devices[:]
+	lists: [common.DEVICE_LISTS_NAMED_MAX + 1][]u8
+	for &list, index in lists {
+		entries := make([dynamic]common.DeviceEntry, context.temp_allocator)
+		append(&entries, ..base)
+		other := testDevice()
+		at := deviceNow() + u64(index) * 10
+		assert(common.addDevice(&entries, other.key, at) == .None, "expected room")
+		assert(common.removeDevice(&entries, other.key, at + 1) == .None, "expected it removed")
+		list = make([]u8, common.DEVICE_LIST_MAX_BYTES, context.temp_allocator)
+		size, err := common.signDeviceList(key, at + 2, entries[:], list)
+		assert(err == .None, "expected a signed list")
+		list = list[:size]
+	}
+	State_keepOwnLists(state, lists[:])
+	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.Join)
+	said := State_ownDeviceNotice(state).text
+	testing.expect(t, strings.contains(said, "cannot send any message"), said)
+	_, failure := State_signRoomChat(state, test.serverID, 1, "without encryption")
+	testing.expect_value(t, failure, MESSAGE_LISTS_LOCKED_TEXT)
+	_, failure = State_messageSigningKey(state, test.serverID)
+	testing.expect_value(t, failure, MESSAGE_LISTS_LOCKED_TEXT)
+
+	State_askPassphrase(state, .Join)
+	append(&state.passphrase.current, KEY_BACKUP_TEST_PASSPHRASE)
+	PassphraseTest_confirm(t, state)
+	State_keepOwnLists(state, lists[:])
+	testing.expect_value(t, len(state.config.device_lists), 1)
+	_, failure = State_signRoomChat(state, test.serverID, 1, "without encryption")
+	testing.expect_value(t, failure, "")
+
+	// Five lists again, and one of them without this computer.
+	for &list, index in lists {
+		entries := make([dynamic]common.DeviceEntry, context.temp_allocator)
+		append(&entries, ..State_ownDeviceLists(state).devices[:])
+		at := deviceNow() + 100 + u64(index) * 10
+		assert(common.addDevice(&entries, testDevice().key, at) == .None, "expected room")
+		if index == 0 {
+			assert(common.removeDevice(&entries, own, at) == .None, "expected it removed")
+		}
+		list = make([]u8, common.DEVICE_LIST_MAX_BYTES, context.temp_allocator)
+		size, err := common.signDeviceList(key, at + 2, entries[:], list)
+		assert(err == .None, "expected a signed list")
+		list = list[:size]
+	}
+	State_keepOwnLists(state, lists[:])
+	_, failure = State_messageSigningKey(state, test.serverID)
+	testing.expect_value(t, failure, MESSAGE_NO_DEVICE_LIST_TEXT)
+}
