@@ -220,8 +220,8 @@ Check on each, with the desktop's portal backend installed (`xdg-desktop-portal-
    screen capture library is missing; the client still starts.
 
 Note which compositors hand out DMA-BUF only: HayChat offers shared memory only (no DMA-BUF
-modifiers), and such a stream fails with a negotiation error. GNOME, KDE and
-xdg-desktop-portal-wlr all fall back to shared memory today.
+modifiers), and such a stream fails with a negotiation error (#234). GNOME, KDE, COSMIC, gamescope
+and the wlroots and Hyprland portals all offer shared memory too; niri does since 26.12.
 
 ### X11 (any desktop, or Xorg with a window manager)
 

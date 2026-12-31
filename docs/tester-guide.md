@@ -326,6 +326,7 @@ Known limits of this test build:
 - On **Windows**, screen sharing was tried only in a virtual machine with one display (Windows
   Server 2025), where it works, and no real camera was tried at all. Windows testers: tell us how
   both work for you, above all with several monitors, HDR or a full-screen game.
+- On the Wayland compositor **niri**, sharing a screen needs niri 26.12 or newer.
 - No sound from a shared screen or app; videos you share play only on your computer.
 - Single windows can be shared only through the Wayland portal; on Windows and X11 you share a
   whole monitor.
