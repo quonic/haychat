@@ -810,6 +810,39 @@ State_sendDirectMessageTo :: proc(
 	return false
 }
 
+// Sends text that is not the conversation's draft, encrypted or not at all. True when it went out
+// or waits for the person's key.
+State_sendDirectText :: proc(
+	state: ^State,
+	serverID, peerUserID: int,
+	text: string,
+) -> (
+	isSent: bool,
+) {
+	content := strings.trim_space(text)
+	if len(content) == 0 ||
+	   len(content) > common.CHAT_MESSAGE_MAX_BYTES ||
+	   peerUserID <= 0 ||
+	   peerUserID == State_selfUserID(state, serverID) ||
+	   State_selectedTransportIndexForServerID(state^, serverID) < 0 {
+		return false
+	}
+	info := State_directKeyInfo(state, serverID, peerUserID)
+	switch directSendMode(info, false) {
+	case .Queue:
+		cache := State_serverDirectCache(state, serverID)
+		conversation := ServerDirectCache_conversationCache(cache, peerUserID)
+		append(&conversation.queued, DirectQueuedMessage{content = strings.clone(content)})
+		State_directRequestKeys(state, serverID, peerUserID)
+		State_directNote(state, .Queued, serverID, peerUserID, 0, 0)
+		return true
+	case .Encrypt:
+		isSent, _ = State_directSend(state, serverID, peerUserID, content, info)
+	case .Plaintext, .Blocked:
+	}
+	return isSent
+}
+
 // Seals (canEncrypt) or signs content and sends it. sendError (temp) says why it failed.
 // attachments (protocol 27) go inside the seal, or are signed with the fallback. A message the
 // server refused before for an outdated key (seal_refused.odin) keeps its clientMessageID, and

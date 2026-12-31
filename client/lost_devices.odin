@@ -294,16 +294,15 @@ State_lostDevicesChanged :: proc(state: ^State) {
 // Takes back in one key store what the lost computers said. Returns whether it has to be saved. For
 // a store that this build only reads it is done in memory.
 State_takeBackLost :: proc(state: ^State, e2ee: ^ServerE2EEState) -> (changed: bool) {
-	if !e2ee.store.loaded {
+	if !e2ee.store.loaded ||
+	   !KeyStore_takeBack(
+			   &e2ee.store,
+			   State_ownDeviceLists(state),
+			   State_lostDevices(state),
+			   e2eeNowUnix(),
+		   ) {
 		return false
 	}
-	return(
-		KeyStore_takeBack(
-			&e2ee.store,
-			State_ownDeviceLists(state),
-			State_lostDevices(state),
-			e2eeNowUnix(),
-		) &&
-		e2ee.store.writable \
-	)
+	State_roomLostChanged(state)
+	return e2ee.store.writable
 }

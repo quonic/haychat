@@ -1150,6 +1150,13 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .OwnMessageAnswered:
 		State_ownMessageAnswered(state, event.serverID, event.ownMessageAnswer)
 	case .AddedByLostAnswered:
+		State_receiveAddedByLost(
+			state,
+			event.serverID,
+			event.roomID,
+			event.peerUserID,
+			event.addedByLostResult,
+		)
 	case .None:
 	}
 }

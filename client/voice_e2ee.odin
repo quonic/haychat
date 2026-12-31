@@ -453,9 +453,9 @@ State_voiceE2EERotate :: proc(state: ^State, rotation: VoiceKeyRotation) {
 		e2ee.rotatePending = false
 		return
 	}
-	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+	if State_roomWaits(state, serverID, roomID) {
 		// The server let the log go on without the removal of a device that this profile knows of:
-		// no key until it is in the log (D34).
+		// no key until it is in the log (D34). Or a lost computer let somebody in (D33).
 		State_voiceE2EEDropSendKey(state)
 		State_voiceE2EEWait(state, rotation)
 		return
@@ -548,7 +548,7 @@ State_voiceE2EEKeySealed :: proc(state: ^State, job: ^KeySealJob) {
 	if verified == nil ||
 	   verified.version != fields.epoch ||
 	   State_roomLogKnownRemovals(state, serverID, roomID) != task.removals ||
-	   State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+	   State_roomWaits(state, serverID, roomID) {
 		State_voiceE2EERotate(state, task.rotation)
 		return
 	}
@@ -1109,6 +1109,14 @@ State_voiceE2EELogChanged :: proc(state: ^State, serverID, roomID: int) {
 			rotation = .Epoch
 		}
 		State_voiceE2EERotate(state, rotation)
+	}
+}
+
+// Nobody in roomID gets anything from this client for now (State_roomWaits): its key is not used
+// any more, and the next one waits.
+State_voiceE2EEHeld :: proc(state: ^State, serverID, roomID: int) {
+	if State_voiceE2EEIsActiveIn(state, serverID, roomID) {
+		State_voiceE2EERotate(state, .Removal)
 	}
 }
 

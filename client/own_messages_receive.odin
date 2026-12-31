@@ -472,6 +472,7 @@ State_receiveOwnLost :: proc(
 		if KeyStore_hearLostAnswer(&e2ee.store, told) {
 			e2ee.toldChanged = true
 			state.ownMessages.knowsLost = false
+			State_roomLostChanged(state)
 		}
 	}
 	return true

@@ -107,6 +107,7 @@ State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
 		}
 	}
 	State_ownFactsChanged(state)
+	State_roomLostChanged(state)
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
 	for &transport in state.serverTransports {
@@ -829,6 +830,8 @@ OwnDevices :: struct {
 	// The same for those that were lost (State_lostDevices).
 	lost:         [dynamic]common.LostDevice,
 	lostSource:   [dynamic]string,
+	// Goes up with every change of them, of the lists and of the answers (State_roomLost).
+	lostRevision: int,
 	// Is HayChat also running on another computer with a copy of this profile? About a sign-in to
 	// this server, 0 without a question; and the number that No confirms, if that is why.
 	copyServerID: int,

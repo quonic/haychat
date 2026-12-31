@@ -145,6 +145,9 @@ RoomLogRoom :: struct {
 	removals:        [dynamic]RoomLogAwaitedRemoval,
 	waitsSinceMS:    i64,
 	waitNoteIsDue:   bool, // For ROOM_LOG_REMOVAL_NOTE_MS now
+	// The managers that the first entry names, which its line in events does not have.
+	founders:        [dynamic]int,
+	lost:            RoomLost, // room_lost.odin
 }
 
 RoomLogRoom_deinit :: proc(room: ^RoomLogRoom) {
@@ -154,6 +157,8 @@ RoomLogRoom_deinit :: proc(room: ^RoomLogRoom) {
 	delete(room.memberships)
 	RoomLogRoom_clearCollecting(room)
 	delete(room.removals)
+	delete(room.founders)
+	RoomLost_deinit(&room.lost)
 	room^ = {}
 }
 
@@ -228,6 +233,8 @@ RoomLogSentChange :: struct {
 	// The server refused something with a sentence that other requests get too, which may have
 	// been this change. The next refusal of a change is rather about a later one.
 	maybeAnswered: bool,
+	// Of room_undo.odin: the user is not told of a refusal, and it is tried again.
+	isUndo:        bool,
 }
 
 RoomLogSentChange_deinit :: proc(change: ^RoomLogSentChange) {
@@ -404,6 +411,15 @@ roomLogMembershipsOverlap :: proc(memberships: []RoomLogMembership, a, b: int) -
 		}
 	}
 	return false
+}
+
+// After the first entry was applied to state: whom it names as managers.
+@(private = "file")
+roomLogNoteFounders :: proc(room: ^RoomLogRoom, state: common.RoomLogDeviceState) {
+	clear(&room.founders)
+	for userID in state.managers {
+		append(&room.founders, userID)
+	}
 }
 
 // After an entry was applied to state: opens or closes the stretches of the users it named.
@@ -895,6 +911,7 @@ State_roomLogsTick :: proc(state: ^State) -> (changed: bool) {
 	for item in due {
 		State_requestRoomLog(state, item[0], item[1])
 	}
+	changed |= State_roomLostTick(state)
 	return changed
 }
 
@@ -1094,6 +1111,9 @@ State_roomLogReplayCollected :: proc(state: ^State, serverID: int, room: ^RoomLo
 			deviceVersion = replayed.version
 		}
 		append(&events, line)
+		if line.action == .Create {
+			roomLogNoteFounders(room, replayed)
+		}
 		roomLogNoteMemberships(&memberships, &replayed, line)
 		if known.version > 0 &&
 		   replayed.version == known.version &&
@@ -1269,6 +1289,9 @@ State_roomLogApplyEntries :: proc(
 			room.deviceVersion = room.state.version
 		}
 		append(&room.events, line)
+		if line.action == .Create {
+			roomLogNoteFounders(room, room.state)
+		}
 		roomLogNoteMemberships(&room.memberships, &room.state, line)
 		changed = true
 		if line.action == .Add && line.actorUserID == selfUserID && selfUserID > 0 {
@@ -1658,6 +1681,20 @@ State_roomLogAskManagersText :: proc(state: ^State, serverID, roomID: int) -> st
 	)
 }
 
+// The room's verified members, ascending. Temporary.
+State_roomLogMemberIDs :: proc(state: ^State, serverID, roomID: int) -> []int {
+	verified := State_roomLogVerified(state, serverID, roomID)
+	if verified == nil {
+		return nil
+	}
+	ids := make([dynamic]int, 0, len(verified.members), context.temp_allocator)
+	for userID in verified.members {
+		append(&ids, userID)
+	}
+	slice.sort(ids[:])
+	return ids[:]
+}
+
 // "alice, bob" for the room's verified managers, for a sentence (temp).
 State_roomLogManagerNames :: proc(state: ^State, serverID, roomID: int) -> string {
 	verified := State_roomLogVerified(state, serverID, roomID)
@@ -1699,6 +1736,7 @@ State_roomLogAppend :: proc(
 	targetUserID := 0,
 	access := common.RoomLogAccess.MemberInvite,
 	checkRights := true,
+	isUndo := false,
 ) -> (
 	errorMessage: string,
 	queued: bool,
@@ -1783,6 +1821,7 @@ State_roomLogAppend :: proc(
 			targetUserID = targetUserID,
 			access = access,
 			checkRights = checkRights,
+			isUndo = isUndo,
 		},
 	)
 	return errorMessage, false
@@ -1830,8 +1869,9 @@ RoomLogSentChange_accounts :: proc(change: RoomLogSentChange, selfUserID: int) -
 }
 
 // A ServerProtocolError that names no message, and what it says of the changes that were sent. True
-// for ROOM_LOG_LIST_UNKNOWN_MESSAGE when the change goes out again by itself, once the server has
-// the lists that it names; otherwise the user gets the text.
+// when the change goes out again by itself: for ROOM_LOG_LIST_UNKNOWN_MESSAGE once the server has
+// the lists that it names, and for whatever reason if it is one of room_undo.odin. Otherwise the
+// user gets the text.
 State_roomLogChangeRefused :: proc(state: ^State, serverID: int, message: string) -> bool {
 	listUnknown := message == common.ROOM_LOG_LIST_UNKNOWN_MESSAGE
 	// Nothing but a change is refused with these.
@@ -1865,8 +1905,9 @@ State_roomLogChangeRefused :: proc(state: ^State, serverID: int, message: string
 		return false
 	}
 	if !listUnknown || state.roomLogSentChanges[oldest].isSecondTry {
+		isUndo := state.roomLogSentChanges[oldest].isUndo
 		State_roomLogForgetSent(state, oldest)
-		return false
+		return isUndo
 	}
 	refused := state.roomLogSentChanges[oldest]
 	ordered_remove(&state.roomLogSentChanges, oldest)
@@ -1900,7 +1941,6 @@ State_roomLogSendAgain :: proc(state: ^State) {
 	}
 }
 
-@(private = "file")
 State_roomLogChangeOnItsWay :: proc(state: ^State, serverID, roomID: int) -> bool {
 	for change in state.roomLogSentChanges {
 		if change.serverID == serverID && change.roomID == roomID && !change.maybeAnswered {
@@ -1927,12 +1967,15 @@ State_roomLogSendChangeAgain :: proc(state: ^State, change: RoomLogSentChange) {
 			change.targetUserID,
 			change.access,
 			change.checkRights,
+			change.isUndo,
 		)
 	}
 	if len(errorMessage) == 0 && !queued {
 		state.roomLogSentChanges[len(state.roomLogSentChanges) - 1].isSecondTry = true
 	}
-	State_roomLogActionAnswered(state, serverID, change.roomID, errorMessage)
+	if !change.isUndo {
+		State_roomLogActionAnswered(state, serverID, change.roomID, errorMessage)
+	}
 }
 
 @(private = "file")

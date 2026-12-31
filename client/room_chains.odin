@@ -2199,6 +2199,9 @@ State_roomChainsRetrySetup :: proc(state: ^State) {
 // What a room's composer says while messages wait for encryption and a few tries failed (#285),
 // or "".
 State_roomKeyRetryText :: proc(state: ^State, serverID, roomID: int) -> string {
+	if note := State_roomLostNote(state, serverID, roomID); len(note) > 0 {
+		return note // before the user writes something that waits
+	}
 	room := State_findRoomChains(state, serverID, roomID)
 	if room == nil || len(room.queued) == 0 {
 		return ""
@@ -2773,7 +2776,7 @@ State_roomChainsMayForward :: proc(state: ^State, serverID: int, room: ^RoomChai
 		log != nil &&
 		log.status == .Verified &&
 		log.state.version >= log.serverHead &&
-		State_roomLogWaitsForRemoval(state, serverID, room.roomID) == 0 &&
+		!State_roomWaits(state, serverID, room.roomID) &&
 		len(State_roomLogOwnDeviceNote(state, serverID, room.roomID)) == 0 \
 	)
 }
@@ -3053,8 +3056,9 @@ State_roomChainsAnswer :: proc(state: ^State, serverID, roomID: int, answer: Roo
 		// validly signed envelope, for the live proof's forged forward (#78).
 		crypto.rand_bytes(chainKey[:])
 	}
-	// Nothing is given out while a removed device could still sign something in the room (D34).
-	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+	// Nothing is given out while a removed device could still sign something in the room (D34), or
+	// somebody may read there whom a lost one let in (D33).
+	if State_roomWaits(state, serverID, roomID) {
 		RoomChainRoom_addPendingAnswer(State_roomChainRoom(state, serverID, roomID), answer)
 		return
 	}
@@ -3198,7 +3202,7 @@ State_roomChainsAnswerPending :: proc(state: ^State, serverID, roomID: int) {
 	room := State_findRoomChains(state, serverID, roomID)
 	if room == nil ||
 	   len(room.pendingAnswers) == 0 ||
-	   State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+	   State_roomWaits(state, serverID, roomID) {
 		return
 	}
 	waiting := room.pendingAnswers
@@ -3360,7 +3364,7 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 		State_roomChainsRefuseQueue(state, serverID, roomID, note)
 		return
 	}
-	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 ||
+	if State_roomWaits(state, serverID, roomID) ||
 	   State_ownKeyOutdated(state, serverID) {
 		return
 	}
@@ -3502,7 +3506,7 @@ State_roomChainsDistributionSealed :: proc(state: ^State, job: ^KeySealJob) {
 	if verified == nil ||
 	   verified.version != room.sendingEpoch ||
 	   State_roomLogKnownRemovals(state, serverID, roomID) != room.sendingRemovals ||
-	   State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+	   State_roomWaits(state, serverID, roomID) {
 		if job.isDone {
 			State_roomChainsPump(state, serverID, roomID)
 		}
