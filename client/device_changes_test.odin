@@ -286,6 +286,38 @@ testTheFirstListGoesOutWithTheBundle :: proc(t: ^testing.T) {
 	expectSent("later", SERVER_A, .StoreLists, .Fetch)
 }
 
+// The server has a list that is new here, and no key of the account: the one computer that had one
+// was removed, as after a restore. This one's key goes there then, and nothing is waited for.
+@(test)
+testAServerWithoutAnyKeyOfTheAccountGetsThisOne :: proc(t: ^testing.T) {
+	bridgesBegin(t)
+	state := listedState()
+	defer State_deinit(&state)
+	account := accountOf(&state)
+	TestDeviceAccount_add(&account, 2_000)
+	list := TestDeviceAccount_list(account, 2_000)
+	names := make([dynamic]common.DeviceListName, context.temp_allocator)
+	append(&names, testListName(list))
+	connect(&state, SERVER_A, {names, 1, 0})
+	state.e2eeNowOverrideMS += E2EE_KEY_ANSWER_TIMEOUT_MS
+	State_e2eeTick(&state)
+	expectSent("a list that is new here", SERVER_A, .Confirm, .Fetch)
+	testing.expect(t, !State_serverHasOwnLists(&state, SERVER_A), "expected the answer awaited")
+
+	clear(&sends)
+	event := ClientTransportRuntimeEvent {
+		kind     = .UserKeysReceived,
+		serverID = SERVER_A,
+	}
+	append(&event.missingUserIDs, SELF)
+	append(&event.userDeviceLists, common.UserDeviceList{SELF, slice.clone(list)})
+	State_applyRuntimeEvent(&state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	sent := expectSent("no key", SERVER_A, .Publish)
+	testing.expect(t, isNamed(sent[0], names[:]), "expected the list in the bundle")
+	testing.expect(t, State_serverHasOwnLists(&state, SERVER_A), "expected nothing waited for")
+}
+
 // A server as far as this account's lists and this device's bundle go. It answers in the order of
 // the requests.
 @(private = "file")

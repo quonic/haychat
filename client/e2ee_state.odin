@@ -724,6 +724,14 @@ State_e2eeReceiveUserKeys :: proc(
 		}
 	}
 	State_e2eeMarkWithoutBundle(state, serverID, e2ee, missingUserIDs, outdatedUserIDs)
+	// This account's lists were taken in above, while it was not known here that the server has no
+	// key with them: the one computer that had one was removed. This one's may go there now.
+	selfUserID := State_selfUserID(state, serverID)
+	if slice.contains(userIDs[:], selfUserID) &&
+	   (slice.contains(missingUserIDs, selfUserID) ||
+			   slice.contains(outdatedUserIDs, selfUserID)) {
+		State_e2eeOwnListsChanged(state, serverID)
+	}
 	State_e2eeKeysAnswered(state, e2ee)
 }
 
