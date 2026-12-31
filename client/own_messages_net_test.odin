@@ -16,7 +16,8 @@ import "core:testing"
 OWN_TEST_ALICE :: 7
 OWN_TEST_BOB :: 9
 OWN_TEST_START_MS :: 1_000_000
-// How far the clock moves in one step of OwnTestNet_run.
+// How far the clock moves in one step of OwnTestNet_run: the time that a message and its answer
+// take.
 @(private = "file")
 STEP_MS :: 250
 
@@ -39,8 +40,27 @@ OwnTestComputer :: struct {
 	// Applied after the tick that they are the answer to.
 	events:   [dynamic]ClientTransportRuntimeEvent,
 	fetches:  [dynamic]int, // of whose keys
+	// What its sessions have sent lately, as the servers count it.
+	messages: [OwnTestServerID]OwnTestBucket,
 	// The key store of a computer with files.
 	dir:      string,
+}
+
+OwnTestBucket :: struct {
+	spent: f64,
+	atMS:  i64,
+}
+
+// RequestBucket_take of the server.
+@(private = "file")
+OwnTestBucket_take :: proc(bucket: ^OwnTestBucket, burst, perSecond: f64, nowMS: i64) -> bool {
+	bucket.spent = max(bucket.spent - f64(nowMS - bucket.atMS) / 1_000 * perSecond, 0)
+	bucket.atMS = nowMS
+	if bucket.spent + 1 > burst {
+		return false
+	}
+	bucket.spent += 1
+	return true
 }
 
 // A message in a server's mailbox for one device.
@@ -55,6 +75,7 @@ OwnTestMail :: struct {
 
 OwnTestNet :: struct {
 	nowMS:      i64,
+	stepMS:     i64,
 	serverKeys: [OwnTestServerID]common.IdentityPublicKeyBytes,
 	account:    TestDeviceAccount,
 	privateKey: string,
@@ -68,9 +89,13 @@ OwnTestNet :: struct {
 	sent:       int,
 	sentBy:     map[string]int,
 	confirmed:  int,
+	// Messages that came too fast.
+	tooFast:    int,
 	// What a server answers instead of Stored, and for whom it says that there is no room.
 	refusal:    common.OwnDeviceMessageResult,
 	full:       [dynamic]common.DevicePublicKeyBytes,
+	// There is room for urgent messages all the same.
+	fullOfNews: bool,
 	// It takes messages and says nothing.
 	isSilent:   bool,
 	// It does not answer who asks for the account's keys.
@@ -99,7 +124,7 @@ OwnTestNet_begin :: proc(t: ^testing.T, net: ^OwnTestNet) {
 	ownMessagesFetchBridge = bridgeFetch
 	ownMessagesConfirmBridge = bridgeConfirm
 	e2eeFetchBridge = bridgeFetchKeys
-	net.nowMS = OWN_TEST_START_MS
+	net.nowMS, net.stepMS = OWN_TEST_START_MS, STEP_MS
 	for server in OwnTestServerID {
 		_, net.serverKeys[server], _ = common.generateIdentityKeyPair()
 	}
@@ -215,6 +240,7 @@ OwnTestComputer_connect :: proc(
 	server: OwnTestServerID,
 ) {
 	testApplyConnectedAs(&computer.state, ownTestServerIDs[server], OWN_TEST_ALICE, false)
+	computer.messages[server] = {}
 	computer.online += {server}
 	OwnTestNet_tellKeys(net, server)
 	OwnTestNet_tellOnline(net, server)
@@ -315,7 +341,7 @@ OwnTestNet_tellOnline :: proc(net: ^OwnTestNet, server: OwnTestServerID) {
 // Lets ms pass on every computer, with everything that they send meanwhile.
 OwnTestNet_run :: proc(net: ^OwnTestNet, ms: i64) {
 	for until := net.nowMS + ms; net.nowMS < until; {
-		net.nowMS += STEP_MS
+		net.nowMS += net.stepMS
 		for computer in net.computers {
 			computer.state.e2eeNowOverrideMS = net.nowMS
 			State_e2eeTick(&computer.state)
@@ -389,6 +415,15 @@ bridgeSend :: proc(
 		number = payload.number,
 		result = net.refusal,
 	}
+	if !OwnTestBucket_take(
+		&sender.messages[server],
+		common.OWN_DEVICE_MESSAGES_BURST,
+		common.OWN_DEVICE_MESSAGES_PER_SECOND,
+		net.nowMS,
+	) {
+		net.tooFast += 1
+		answer.result = .TooFast
+	}
 	recipients := make([dynamic]^OwnTestComputer, 0, 4, context.temp_allocator)
 	for index in 0 ..< envelope.wrapCount {
 		keyID := common.envelopeV3WrapKeyID(common.envelopeV3Wrap(envelope.wraps, index))
@@ -400,7 +435,9 @@ bridgeSend :: proc(
 			   OwnTestNet_isActive(net, computer.device.key) {
 				append(&recipients, computer)
 				found = true
-				if slice.contains(net.full[:], computer.device.key) {
+				if slice.contains(net.full[:], computer.device.key) &&
+				   !(net.fullOfNews && payload.urgent) &&
+				   answer.result != .TooFast {
 					append(&answer.full, computer.device.key)
 					answer.result = .MailboxFull
 				}

@@ -2134,7 +2134,10 @@ passphrase (6B), and removing a lost computer (6C). This section grows with each
   known is skipped and the message confirmed. A client that learns new kinds with an update asks the
   others for everything once (`SendEverything`), because it may have skipped some.
 - **Urgent items have messages and cursors of their own:** the request for everything, and later the
-  locked key and the answers. They go first.
+  locked key and the answers. They go first. The client counts its messages as the server does and
+  waits by itself: a new computer's set for a thousand contacts is about 37 messages, and the server
+  takes 32 at once and then 4 a second. News always leave room for four urgent ones, and a refusal of
+  news for lack of room, or because the server could not store them, does not stop those.
 
 **When there is no room (4 MB)**
 

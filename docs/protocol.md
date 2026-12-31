@@ -2027,7 +2027,7 @@ off or has something left over says nothing at all.
 | MailboxFull | No room for the devices in `full`. Nothing was stored | Goes on with the others, tries these again later |
 | OutdatedKeys | A wrap is not for the current key of another active device of the account | Fetches the account's keys and seals again |
 | UnknownDeviceList | The signature names a list that the server does not have, or none although it has some | Exchanges the account's lists first |
-| TooFast | More than 4 a second after the first 32 | Waits |
+| TooFast | More than 4 a second after the first 32 | Counts along and so does not get this. If it does, it waits for a second, and twice as long each further time |
 | Invalid | Not a message that this device may send: too long, another kind, a wrap for another account or for itself, a bad signature | Does not send it again as it is |
 | Failed | The database did not take it | Tries again later |
 

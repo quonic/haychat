@@ -29,11 +29,15 @@ ownMessagesConfirmBridge: OwnMessagesConfirmBridge =
 OWN_MESSAGES_TICK_MS :: 100
 // Without an answer after this a message counts as lost.
 OWN_MESSAGE_ANSWER_TIMEOUT_MS :: 30_000
-// The next try after a refusal that the account's keys or lists were the reason for, after one for
-// the rate or the database, and for a device whose mailbox is full.
+// How many of the messages that the server takes at once news leave for urgent ones.
+OWN_MESSAGES_KEPT_FOR_URGENT :: 4
+// The next try after a refusal that the account's keys or lists were the reason for, after one that
+// was not for the rate, and for a device whose mailbox is full.
 OWN_MESSAGE_KEYS_PAUSE_MS :: 5_000
 OWN_MESSAGE_FAILED_PAUSE_MS :: 60_000
 OWN_MESSAGE_FULL_PAUSE_MS :: 10 * 60_000
+// After the first refusal for the rate. Each further one doubles it, up to the pause above.
+OWN_MESSAGE_RATE_PAUSE_MS :: 1_000
 
 // One message on its way.
 OwnMessageSending :: struct {
@@ -46,13 +50,63 @@ OwnMessageSending :: struct {
 	devices: [dynamic; common.OWN_DEVICE_RECIPIENTS_MAX]common.DevicePublicKeyBytes,
 }
 
+// What this client has sent in one session, counted as the server does it (RequestBucket_take). So
+// it waits by itself instead of being refused.
+OwnMessagePace :: struct {
+	spent: f64,
+	atMS:  i64,
+}
+
+// Whether the server takes one more now, and left others after it.
+OwnMessagePace_has :: proc(
+	pace: ^OwnMessagePace,
+	burst, perSecond: int,
+	nowMS: i64,
+	left := 0,
+) -> bool {
+	pace.spent = max(pace.spent - f64(nowMS - pace.atMS) / 1_000 * f64(perSecond), 0)
+	pace.atMS = nowMS
+	return pace.spent + f64(1 + left) <= f64(burst)
+}
+
 // The part of own messages that is about one server's session.
 OwnMessageSession :: struct {
 	serverID:    int,
 	number:      u64, // the last message's
 	sending:     OwnMessageSending,
-	pausedUntil: i64,
+	pace:        OwnMessagePace,
+	pausedUntil: [OwnMessageLane]i64,
+	// Refusals for the rate since the last message that was stored.
+	tooFast:     uint,
 	using read:  OwnMessageReading,
+}
+
+// Whether a message of the lane may go out now. News go at the server's rate and never wait for a
+// refusal, or a full set for a new computer would hold up what is urgent as well.
+@(private = "file")
+OwnMessageSession_maySend :: proc(
+	session: ^OwnMessageSession,
+	lane: OwnMessageLane,
+	nowMS: i64,
+) -> bool {
+	return(
+		nowMS >= session.pausedUntil[lane] &&
+		OwnMessagePace_has(
+			&session.pace,
+			common.OWN_DEVICE_MESSAGES_BURST,
+			common.OWN_DEVICE_MESSAGES_PER_SECOND,
+			nowMS,
+			left = lane == .News ? OWN_MESSAGES_KEPT_FOR_URGENT : 0,
+		) \
+	)
+}
+
+// Nothing goes out before untilMS.
+@(private = "file")
+OwnMessageSession_pause :: proc(session: ^OwnMessageSession, untilMS: i64) {
+	for &until in session.pausedUntil {
+		until = untilMS
+	}
 }
 
 OwnMessageSession_deinit :: proc(session: ^OwnMessageSession) {
@@ -141,7 +195,7 @@ State_ownMessagesSend :: proc(state: ^State, serverID: int) {
 		session.sending = {}
 	}
 	pin := State_ownPin(state, serverID)
-	if nowMS < session.pausedUntil || pin == nil {
+	if pin == nil {
 		return
 	}
 	serverKey := State_e2eeServer(state, serverID).store.serverPublicKey
@@ -151,12 +205,15 @@ State_ownMessagesSend :: proc(state: ^State, serverID: int) {
 	lane: OwnMessageLane
 	found := false
 	search: for wanted in ([?]OwnMessageLane{.Urgent, .News}) {
+		if !OwnMessageSession_maySend(session, wanted, nowMS) {
+			continue
+		}
 		for bundle in bundles {
 			if bundle.deviceKey == own.deviceKey {
 				continue
 			}
 			route := OwnMessages_route(own, serverKey, bundle.deviceKey)
-			if route.fullUntil <= nowMS && OwnMessages_lacks(own, route^, wanted) {
+			if route.fullUntil[wanted] <= nowMS && OwnMessages_lacks(own, route^, wanted) {
 				first, lane, found = route^, wanted, true
 				break search
 			}
@@ -189,7 +246,7 @@ State_ownMessagesSend :: proc(state: ^State, serverID: int) {
 		route := OwnMessages_route(own, serverKey, bundle.deviceKey)
 		isFirst := bundle.deviceKey == first.deviceKey
 		if isFirst ||
-		   (route.fullUntil <= nowMS &&
+		   (route.fullUntil[lane] <= nowMS &&
 				   OwnMessages_lackTheSame(own, first, route^, lane, sending.upTo)) {
 			append(&sending.devices, bundle.deviceKey)
 			append(
@@ -211,9 +268,10 @@ State_ownMessagesSend :: proc(state: ^State, serverID: int) {
 			   common.OwnItemsWriter_plaintext(items),
 			   recipients[:],
 		   ) {
-		session.pausedUntil = nowMS + OWN_MESSAGE_KEYS_PAUSE_MS
+		OwnMessageSession_pause(session, nowMS + OWN_MESSAGE_KEYS_PAUSE_MS)
 		return
 	}
+	session.pace.spent += 1
 	session.number = sending.number
 	session.sending = sending
 }
@@ -275,6 +333,7 @@ State_ownMessageAnswered :: proc(
 		return
 	}
 	session.sending = {}
+	session.tooFast = answer.result == .TooFast ? session.tooFast + 1 : 0
 	own.nextMS = 0
 	nowMS := State_e2eeNowMS(state)
 	serverKey := State_e2eeServer(state, serverID).store.serverPublicKey
@@ -293,26 +352,38 @@ State_ownMessageAnswered :: proc(
 		}
 		own.isChanged = true
 	case .MailboxFull:
-		// The others get it without them. If the server names none, everybody waits.
+		// The others get it without them. If the server names none, everybody waits. Where there is
+		// no room for news there still is some for what is urgent.
 		for deviceKey in sending.devices {
 			if len(answer.full) == 0 || slice.contains(answer.full[:], deviceKey) {
 				route := OwnMessages_route(own, serverKey, deviceKey)
-				route.fullUntil = nowMS + OWN_MESSAGE_FULL_PAUSE_MS
+				route.fullUntil[.News] = nowMS + OWN_MESSAGE_FULL_PAUSE_MS
+				if sending.lane == .Urgent {
+					route.fullUntil[.Urgent] = nowMS + OWN_MESSAGE_FULL_PAUSE_MS
+				}
 			}
 		}
 	case .OutdatedKeys:
 		State_e2eeAskAgain(state, serverID, State_selfUserID(state, serverID))
-		session.pausedUntil = nowMS + OWN_MESSAGE_KEYS_PAUSE_MS
+		OwnMessageSession_pause(session, nowMS + OWN_MESSAGE_KEYS_PAUSE_MS)
 	case .UnknownDeviceList:
 		State_ownListsRefused(state, serverID)
-		session.pausedUntil = nowMS + OWN_MESSAGE_KEYS_PAUSE_MS
+		OwnMessageSession_pause(session, nowMS + OWN_MESSAGE_KEYS_PAUSE_MS)
+	case .TooFast:
+		// It counts otherwise than this client, or a message was long on its way.
+		session.pace.spent = common.OWN_DEVICE_MESSAGES_BURST
+		doubled := i64(OWN_MESSAGE_RATE_PAUSE_MS) << min(session.tooFast - 1, 6)
+		OwnMessageSession_pause(session, nowMS + min(doubled, OWN_MESSAGE_FAILED_PAUSE_MS))
+	case .Failed, .Invalid:
+		session.pausedUntil[sending.lane] = nowMS + OWN_MESSAGE_FAILED_PAUSE_MS
+	}
+	#partial switch answer.result {
 	case .TooFast, .Failed, .Invalid:
 		fmt.printfln(
 			"[Warning] Server %d did not take a message for the account's other computers: %v",
 			serverID,
 			answer.result,
 		)
-		session.pausedUntil = nowMS + OWN_MESSAGE_FAILED_PAUSE_MS
 	}
 }
 
@@ -327,10 +398,10 @@ State_ownDevicesCame :: proc(state: ^State, serverID: int, devices: []common.Acc
 			if device.isOnline &&
 			   device.deviceKey == route.deviceKey &&
 			   route.serverKey == state.e2ee[index].store.serverPublicKey {
-				route.fullUntil = min(
-					route.fullUntil,
-					State_e2eeNowMS(state) + OWN_MESSAGE_KEYS_PAUSE_MS,
-				)
+				soon := State_e2eeNowMS(state) + OWN_MESSAGE_KEYS_PAUSE_MS
+				for &until in route.fullUntil {
+					until = min(until, soon)
+				}
 			}
 		}
 	}

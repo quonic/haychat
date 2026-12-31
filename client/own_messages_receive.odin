@@ -361,8 +361,8 @@ OwnMessages_readPart :: proc(
 }
 
 // Whether an unchanged client can have said it. What it has from others it has from devices of this
-// account, each one named once and never itself, and it had their list when it signed the message. So
-// the list is here too.
+// account, each one named once and never itself, and it had their list when it signed the message.
+// So the list is here too.
 @(private = "file")
 State_ownContactIsPossible :: proc(
 	state: ^State,
@@ -400,7 +400,7 @@ State_receiveOwnContact :: proc(
 		return
 	}
 	if !State_ownContactIsPossible(state, from, contact) {
-		fmt.println("[Warning] What another computer of this account said of a contact cannot be so")
+		fmt.println("[Warning] Another computer of this account named sources that cannot be so")
 		return
 	}
 	lists := make([dynamic][]u8, 0, contact.listCount, context.temp_allocator)

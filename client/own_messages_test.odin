@@ -290,7 +290,7 @@ testRefusedOwnMessagesGoOutAgain :: proc(t: ^testing.T) {
 	} {
 		{.OutdatedKeys, true, OWN_MESSAGE_KEYS_PAUSE_MS},
 		{.UnknownDeviceList, true, OWN_MESSAGE_KEYS_PAUSE_MS},
-		{.TooFast, false, OWN_MESSAGE_FAILED_PAUSE_MS},
+		{.TooFast, false, OWN_MESSAGE_RATE_PAUSE_MS},
 		{.Failed, false, OWN_MESSAGE_FAILED_PAUSE_MS},
 	}
 	for test, index in cases {

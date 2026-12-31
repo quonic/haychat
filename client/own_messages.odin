@@ -89,7 +89,7 @@ OwnRoute :: struct {
 	set:       u64,
 	nextPart:  int,
 	// In memory only: the server has no room for it until then (State_e2eeNowMS).
-	fullUntil: i64,
+	fullUntil: [OwnMessageLane]i64,
 }
 
 // What is remembered of a device whichever server it is on.

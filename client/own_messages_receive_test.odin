@@ -366,8 +366,8 @@ testAPinRemembersWhoseWordItIs :: proc(t: ^testing.T) {
 }
 
 // A stolen laptop says that bob is verified and that it has this from eight others. Computers that
-// the account never had are not believed. With eight that it had once, the mark is taken and goes no
-// further, and the others still hear what matters more: the device that bob removed.
+// the account never had are not believed. With eight that it had once, the mark is taken and goes
+// no further, and the others still hear what matters more: the device that bob removed.
 @(test)
 testNamesOfEightDoNotSilenceAContact :: proc(t: ^testing.T) {
 	net: OwnTestNet
