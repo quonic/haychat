@@ -730,12 +730,13 @@ runs, and a computer that the contact replaces honestly a month later would put 
 of it. A message that came live keeps that: the warning is the same as if the removal had been
 known, "It arrived afterwards."
 
-Three things are not covered. A client that is closed between a message and the answer remembers
-the message without a warning. So does one whose other server is not connected yet. And a server
-that answers after more than 60 seconds, because it is slow or because it wants to, has its answer
-count only for what was read in the last 60: the messages before that stay without a warning, as
-with a removal that was made later. A hostile server gains nothing by it, since it can keep the
-removal back altogether.
+Four things are not covered. A client that is closed between a message and the answer remembers
+the message without a warning. So does one whose other server is not connected yet. A server that
+answers after more than 60 seconds, because it is slow or because it wants to, has its answer count
+only for what was read in the last 60: the messages before that stay without a warning, as with a
+removal that was made later. A hostile server gains nothing by it, since it can keep the removal
+back altogether. And on Linux that clock stands still while the computer sleeps, so the 60 seconds
+go on when it wakes up.
 
 A **delete** waits in the same way and for as long. What a removed device deleted is the server's
 word, which hides a message and erases nothing. While the answer is due, a delete by another device
