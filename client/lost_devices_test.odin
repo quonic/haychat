@@ -433,6 +433,51 @@ testTheLaterAnswerCounts :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// The phone's clock is two minutes ahead. The user says "Take out" there and then "May stay" on the
+// tablet, and this computer hears both when it starts, in one millisecond. The later one counts, in
+// whatever order they come. A date that no clock can have wins nothing by that.
+@(test)
+testOfTwoAnswersHeardAtOnceTheLaterCounts :: proc(t: ^testing.T) {
+	laptop := common.DevicePublicKeyBytes{0 = 7}
+	phone, tablet := common.DevicePublicKeyBytes{0 = 8}, common.DevicePublicKeyBytes{0 = 9}
+	NOW :: 1_000_000_000
+	MINUTE :: 60 * 1_000
+	DAY :: 24 * 60 * MINUTE
+	Case :: struct {
+		what:        string,
+		phoneAt:     u64,
+		phoneStays:  bool,
+		tabletAt:    u64,
+		tabletStays: bool,
+		expected:    common.DevicePublicKeyBytes,
+	}
+	for entry in ([]Case {
+			{"both ahead", NOW + 2 * MINUTE, false, NOW + 2 * MINUTE + 1, true, tablet},
+			{"the other way round", NOW + 2 * MINUTE, true, NOW + 2 * MINUTE + 1, false, tablet},
+			{"at once: the safe one", NOW + MINUTE, false, NOW + MINUTE, true, phone},
+			{"a year ahead", NOW + 365 * DAY, true, NOW + MINUTE, false, tablet},
+			{"as far as there are dates", common.LOST_ANSWER_AT_MAX, true, NOW, false, tablet},
+			{"just too far", NOW + DAY + 1, true, NOW + 1, false, tablet},
+			{"just not", NOW + DAY, true, NOW + 1, false, phone},
+			{"both a year ahead", NOW + 366 * DAY, true, NOW + 365 * DAY, false, tablet},
+		}) {
+		for isTurned in ([2]bool{false, true}) {
+			store: KeyStore
+			defer KeyStore_deinit(&store)
+			answers := [2]KeyStoreLostAnswer {
+				{laptop, {5, 9, {.LetIn}, entry.phoneStays, entry.phoneAt}, phone, NOW},
+				{laptop, {5, 9, {.LetIn}, entry.tabletStays, entry.tabletAt}, tablet, NOW},
+			}
+			for index in 0 ..< len(answers) {
+				KeyStore_hearLostAnswer(&store, answers[isTurned ? 1 - index : index])
+			}
+			answer, _ := KeyStore_lostAnswer(store, laptop, 5, 9)
+			testing.expect(t, answer.toldBy == entry.expected, entry.what)
+		}
+	}
+	free_all(context.temp_allocator)
+}
+
 // The tablet is stolen too, and has filled the list with answers. What the user says here goes in
 // all the same, and nothing of another computer's.
 @(test)

@@ -302,6 +302,35 @@ lostAnswerTime :: proc(answer: KeyStoreLostAnswer) -> u64 {
 	return min(answer.answeredAt, answer.heardAt)
 }
 
+// How far ahead another computer's clock may be for an answer to be counted on from there.
+@(private = "file")
+LOST_ANSWER_AHEAD_MS :: 24 * 60 * 60 * 1_000
+
+// The date that answer has itself, of those that were heard in the same millisecond. One from a
+// clock that is a little ahead says which of them the user gave last. One that no clock can have
+// says nothing: it is from when it was heard.
+@(private = "file")
+lostAnswerDate :: proc(answer: KeyStoreLostAnswer) -> u64 {
+	ahead := answer.answeredAt - lostAnswerTime(answer)
+	return ahead <= LOST_ANSWER_AHEAD_MS ? answer.answeredAt : answer.heardAt
+}
+
+// Whether answer counts and not other, of two to one question: the later one does. The clocks of
+// two computers can both be ahead of this one's, and it hears of both at once when it starts. Then
+// their own dates decide. The order is the same whichever is heard first.
+@(private = "file")
+lostAnswerCountsMore :: proc(answer, other: KeyStoreLostAnswer) -> bool {
+	at, otherAt := lostAnswerTime(answer), lostAnswerTime(other)
+	if at != otherAt {
+		return at > otherAt
+	}
+	date, otherDate := lostAnswerDate(answer), lostAnswerDate(other)
+	if date != otherDate {
+		return date > otherDate
+	}
+	return lostAnswerIsSafer(answer, other)
+}
+
 // Of two from the same millisecond the one counts that takes somebody out: the other one can still
 // be given.
 @(private = "file")
@@ -321,16 +350,12 @@ lostAnswerIsTo :: proc(answer, other: KeyStoreLostAnswer) -> bool {
 	)
 }
 
-// Notes answer under key if it counts more than the one there: the later one does.
+// Notes answer under key if it counts more than the one there.
 @(private = "file")
 lostAnswerNote :: proc(answers: ^map[$K]KeyStoreLostAnswer, key: K, answer: KeyStoreLostAnswer) {
-	if other, isAnswered := answers[key]; isAnswered {
-		at, otherAt := lostAnswerTime(answer), lostAnswerTime(other)
-		if at < otherAt || (at == otherAt && !lostAnswerIsSafer(answer, other)) {
-			return
-		}
+	if other, isAnswered := answers[key]; !isAnswered || lostAnswerCountsMore(answer, other) {
+		answers[key] = answer
 	}
-	answers[key] = answer
 }
 
 // The answers that count in a room, about what the lost computer did to each account there: the
@@ -417,10 +442,6 @@ KeyStore_hearLostAnswer :: proc(store: ^KeyStore, answer: KeyStoreLostAnswer) ->
 	append(&store.lostAnswers, answer)
 	return true
 }
-
-// How far ahead another computer's clock may be for an answer to be counted on from there.
-@(private = "file")
-LOST_ANSWER_AHEAD_MS :: 24 * 60 * 60 * 1_000
 
 // The user answers here, at now (Unix milliseconds). That counts, whatever was heard before.
 //
