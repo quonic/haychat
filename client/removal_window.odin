@@ -79,9 +79,9 @@ DEVICE_REMOVAL_WARNING ::
 	"is in somebody else's hands, this account is no longer safe: make a new one, and ask an admin " +
 	"to ban this one."
 // The account has a passphrase, and nobody said here that the computer has the key only locked, nor
-// is it known that it was removed before there was one (Config_removedBeforePassphrase). The first
-// key backup of an account cannot say it either: it is written with the passphrase that it sets,
-// just before the open key goes from there (State_accountLockTick).
+// is it sure that it has the open one (Config_removedWithOpenKey). The first key backup of an
+// account cannot say it either: it is written with the passphrase that it sets, just before the
+// open key goes from there (State_accountLockTick).
 DEVICE_REMOVAL_UNSURE_WARNING ::
 	"This computer does not know whether your account's key is locked there. It is if HayChat was " +
 	"signed in there after you set your passphrase. If not, whoever has it can add it again, and " +
@@ -124,7 +124,8 @@ State_deviceRemovalWarning :: proc(
 		return DEVICE_REMOVAL_OLDER_WARNING
 	case .Unprotected:
 	}
-	if Config_removedBeforePassphrase(state.config, State_ownDeviceLists(state), deviceKey) {
+	known, hearsAll := State_ownDeviceLists(state), State_hasHeardOfDevices(state)
+	if Config_removedWithOpenKey(state.config, known, deviceKey, hearsAll) {
 		return DEVICE_REMOVAL_WARNING
 	}
 	return DEVICE_REMOVAL_UNSURE_WARNING

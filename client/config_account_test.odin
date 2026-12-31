@@ -261,10 +261,10 @@ testWhichLockedKeyIsNew :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(config.locked_key_devices), 1)
 }
 
-// What the lists say about a computer that was removed: whether that was before the account had a
-// passphrase. Where they do not say it, nobody claims it.
+// What the lists say about a computer that was removed: whether it surely has the open key. Where
+// they do not say it, nobody claims it.
 @(test)
-testTheListsTellARemovalBeforeThePassphrase :: proc(t: ^testing.T) {
+testTheListsTellWhoHasTheOpenKey :: proc(t: ^testing.T) {
 	PASSPHRASE :: LOCKED_AT
 	DAY :: 24 * 60 * 60
 	Case :: struct {
@@ -272,7 +272,7 @@ testTheListsTellARemovalBeforeThePassphrase :: proc(t: ^testing.T) {
 		removedAt: u64, // of the lost computer, 0 while it is not removed
 		leftAt:    u64, // when another one got a key in the account key's place, 0 for never
 		lockedAt:  u64, // in the locked key that is here
-		isBefore:  bool,
+		isOpen:    bool,
 	}
 	cases := []Case {
 		{"before", PASSPHRASE - DAY, PASSPHRASE + 2, PASSPHRASE, true},
@@ -313,22 +313,26 @@ testTheListsTellARemovalBeforeThePassphrase :: proc(t: ^testing.T) {
 			entries = entries[:2]
 		}
 		known := knownOf(account, entries, test.leftAt == 0 ? {} : successor)
-		isBefore := Config_removedBeforePassphrase(config, &known, lost)
-		testing.expectf(t, isBefore == test.isBefore, "%s: got %v", test.title, isBefore)
+		isOpen := Config_removedWithOpenKey(config, &known, lost, true)
+		testing.expectf(t, isOpen == test.isOpen, "%s: got %v", test.title, isOpen)
 		// The account key's place was taken: that is the same computer, and it was not removed.
-		isBefore = Config_removedBeforePassphrase(config, &known, accountDevice)
-		testing.expectf(t, !isBefore, "%s: expected nothing said of the first one", test.title)
+		isOpen = Config_removedWithOpenKey(config, &known, accountDevice, true)
+		testing.expectf(t, !isOpen, "%s: expected nothing said of the first one", test.title)
 	}
 
-	// The first computer itself was removed, while it went by the account key.
+	// The first computer itself was removed, while it went by the account key. After the passphrase
+	// a server may know that it has got another key since.
 	endian.unchecked_put_u64le(config.lockedKey[16:], PASSPHRASE)
 	for removedAt in ([]u64{PASSPHRASE - DAY, PASSPHRASE + DAY}) {
-		entries := []common.DeviceEntry {
-			{deviceKey = accountDevice, addedAt = 1_000, removedAt = removedAt},
-			{deviceKey = lost, addedAt = 2_000},
+		for hearsAll in ([]bool{false, true}) {
+			entries := []common.DeviceEntry {
+				{deviceKey = accountDevice, addedAt = 1_000, removedAt = removedAt},
+				{deviceKey = lost, addedAt = 2_000},
+			}
+			known := knownOf(account, entries, {})
+			isOpen := Config_removedWithOpenKey(config, &known, accountDevice, hearsAll)
+			expected := hearsAll || removedAt < PASSPHRASE
+			testing.expectf(t, isOpen == expected, "%v, %v: got %v", removedAt, hearsAll, isOpen)
 		}
-		known := knownOf(account, entries, {})
-		isBefore := Config_removedBeforePassphrase(config, &known, accountDevice)
-		testing.expect_value(t, isBefore, removedAt < PASSPHRASE)
 	}
 }

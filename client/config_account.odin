@@ -369,18 +369,24 @@ Config_deviceKeyProtection :: proc(
 @(private = "file")
 ACCOUNT_KEY_LEFT_WITHIN_SECONDS :: 2 * 60
 
-// Whether a computer was surely removed before the account had a passphrase. It has the account key
-// in the clear then, whatever happens to the passphrase later. known has the account's lists.
+// Whether a computer that was removed surely has the account key in the clear, whatever happens to
+// the passphrase later. known has the account's lists, and hearsAll says whether every server has
+// told its own: a restored key backup can be older than some of them.
 //
-// The locked key alone does not say it: its time is that of the last change, and with the first
-// passphrase the computer may have got the key only locked. But a computer that goes by the account
-// key gets one of its own as soon as it hears of a passphrase, and the lists say when. So a locked
-// key from just before then is the account's first one. When that computer was away, or the
-// passphrase was changed since, nobody can tell, and this is false.
-Config_removedBeforePassphrase :: proc(
+// The first computer has it for as long as it goes by the account key: before the clear key goes
+// from there, a server has another key of that computer on its list (State_accountLockTick).
+//
+// Any other one has it when it was removed before the account had a passphrase. The locked key
+// alone does not say that: its time is that of the last change, and with the first passphrase the
+// computer may have got the key only locked. But the first computer gets a key of its own as soon
+// as it hears of a passphrase, and the lists say when. So a locked key from just before then is the
+// account's first one. When the first computer was not running then or is gone, or the passphrase
+// was changed since, nobody can tell, and this is false.
+Config_removedWithOpenKey :: proc(
 	config: Config,
 	known: ^common.KnownDeviceLists,
 	deviceKey: common.DevicePublicKeyBytes,
+	hearsAll: bool,
 ) -> bool {
 	lockedAt := LockedAccountKey_lockedAt(config.lockedKey)
 	removedAt: u64
@@ -389,16 +395,20 @@ Config_removedBeforePassphrase :: proc(
 			removedAt = device.removedAt
 		}
 	}
-	// In the same second it cannot have heard of the passphrase either.
-	if removedAt == 0 || removedAt > lockedAt {
+	if removedAt == 0 {
 		return false
 	}
+	// In the same second it cannot have heard of the passphrase either.
+	isBefore := removedAt <= lockedAt
 	if deviceKey == common.DevicePublicKeyBytes(known.accountKey) {
-		// It went by the account key itself until it was removed.
-		return !common.accountKeyWasReplaced(known.accountKey, known.devices[:])
+		return(
+			(isBefore || hearsAll) &&
+			!common.accountKeyWasReplaced(known.accountKey, known.devices[:]) \
+		)
 	}
 	_, account, isReplaced := common.KnownDeviceLists_deviceAfterAccountKey(known)
 	return(
+		isBefore &&
 		isReplaced &&
 		account.removedAt >= lockedAt &&
 		account.removedAt - lockedAt <= ACCOUNT_KEY_LEFT_WITHIN_SECONDS \
