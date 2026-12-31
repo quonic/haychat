@@ -108,7 +108,7 @@ testACopyLeavesTheAccountKey :: proc(t: ^testing.T) {
 testTheAccountKeyIsDropped :: proc(t: ^testing.T) {
 	config, phone := accountWithPhone()
 	defer Config_deinit(&config)
-	Config_setDeviceGone(&config, phone.key, true)
+	Config_setDeviceGone(&config, phone.key)
 	testing.expect(t, !Config_dropAccountKey(&config, LOCKED_AT), "expected no computer without a key")
 	config.lockedKey = accountTestLock(config, LOCKED_AT)
 	testing.expect(t, !Config_dropAccountKey(&config, LOCKED_AT), "expected no computer without a key")

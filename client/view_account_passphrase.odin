@@ -218,7 +218,7 @@ passphrasePageText :: proc(state: ^State) -> (title, about: string) {
 	form := &state.passphrase
 	other := State_deviceTitle(state, form.device)
 	if other == DEVICE_WITHOUT_NAME {
-		other = "this device"
+		other = form.use == .RemoveGone ? "the computer that you do not use any more" : "this device"
 	}
 	switch form.use {
 	case .None:
@@ -233,7 +233,7 @@ passphrasePageText :: proc(state: ^State) -> (title, about: string) {
 	case .Try:
 		return "Do you still know your account's passphrase?",
 			"Type it here. Nothing happens but that HayChat says whether it is the right one."
-	case .Remove:
+	case .Remove, .RemoveGone:
 		return fmt.tprintf("Remove %s?", other), "This needs your account's passphrase."
 	case .Replace:
 		return "Use this computer in the place of the other one?",
@@ -256,7 +256,7 @@ passphraseButtonText :: proc(state: ^State) -> string {
 		return Config_hasPassphrase(state.config) ? "Set the new one" : "Protect this account"
 	case .Try:
 		return "Try it"
-	case .Remove:
+	case .Remove, .RemoveGone:
 		return "Remove"
 	case .Replace:
 		return "Remove it and use this computer"

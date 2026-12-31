@@ -43,6 +43,9 @@ DevicesForm_deinit :: proc(form: ^DevicesForm) {
 }
 
 DEVICES_REMOVED_TEXT :: "It is removed. Your contacts hear of it from the server."
+DEVICES_GONE_TEXT ::
+	"The computer that you do not use any more is removed as soon as everything that was sent to " +
+	"it is here."
 DEVICES_RETURNED_TEXT :: "This computer is a device of your account."
 DEVICES_REPLACED_TEXT :: "This computer has its place now, and the other one is removed."
 DEVICE_WITHOUT_NAME :: "A device without a name"
@@ -222,6 +225,7 @@ OwnDeviceNoticeKind :: enum u8 {
 	NewKey, // Another one got a key of its own in the place of the account's (MD6)
 	PlaceFree, // This copy waited for one of the five places, and there is one now
 	Join, // Nothing can be signed before the account key joins the lists
+	Gone, // A computer that the user said is gone cannot be removed without the passphrase
 	Protect, // There are two computers and no passphrase
 	Elsewhere, // Another computer does not have the passphrase
 	OldFiles, // Key backups still open the account with an older one
@@ -231,7 +235,7 @@ OwnDeviceNoticeKind :: enum u8 {
 // What the user has to know of or answer, one at a time and the most urgent first.
 OwnDeviceNotice :: struct {
 	kind:   OwnDeviceNoticeKind,
-	device: common.DevicePublicKeyBytes, // Added
+	device: common.DevicePublicKeyBytes, // Gone, Added and NewKey
 	title:  string,
 	text:   string,
 }
@@ -319,6 +323,19 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 			"passphrase, encrypted messages wait on this computer."
 		return
 	}
+	if gone, found := State_goneDevice(state, needsPassphrase = true); found {
+		notice.kind = .Gone
+		notice.device = gone
+		title := State_deviceTitle(state, gone)
+		notice.title = fmt.tprintf(
+			"%s is still on your account.",
+			title == DEVICE_WITHOUT_NAME ? "A computer that you do not use any more" : title,
+		)
+		notice.text =
+			"When you restored the key backup, you said that it is gone. It can only be removed " +
+			"with your account's passphrase. Until then it can read what is written to you."
+		return
+	}
 	own, _ := Config_deviceKey(state.config)
 	known := State_ownDeviceLists(state)
 	if len(known.devices) == 0 {
@@ -334,7 +351,8 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 	}
 	for device in devices {
 		if device.deviceKey == own ||
-		   Config_ownDeviceIndex(state.config, device.deviceKey) >= 0 {
+		   Config_ownDeviceIndex(state.config, device.deviceKey) >= 0 ||
+		   State_deviceIsGone(state, device.deviceKey) {
 			continue
 		}
 		if after, _, found := common.KnownDeviceLists_deviceAfterAccountKey(known);
@@ -415,7 +433,14 @@ State_answerDeviceNotice :: proc(
 			state.devices.done = DEVICES_RETURNED_TEXT
 		}
 	case .EnterPassphrase:
-		State_askPassphrase(state, notice.kind == .Join ? .Join : .AddAgain)
+		#partial switch notice.kind {
+		case .Join:
+			State_askPassphrase(state, .Join)
+		case .Gone:
+			State_askPassphrase(state, .RemoveGone, notice.device)
+		case:
+			State_askPassphrase(state, .AddAgain)
+		}
 	case .Protect:
 		State_askNewPassphrase(state)
 	case .NotNow:

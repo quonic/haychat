@@ -697,10 +697,11 @@ keyBackupMakeDevice :: proc(
 	}
 	// The computer that wrote the backup goes at once if there is no room without that.
 	removed: [dynamic; 2]common.DevicePublicKeyBytes
+	writer := Config_currentDevice(next^, contents.device)
 	if deviceKey, ok := devices.removed.?; ok {
 		append(&removed, deviceKey)
 	} else if devices.writerIsGone && Config_isFull(next^) {
-		append(&removed, contents.device)
+		append(&removed, writer)
 	}
 	#partial switch Config_becomeDevice(next, now, removed[:]) {
 	case .None:
@@ -712,8 +713,8 @@ keyBackupMakeDevice :: proc(
 		return .BadContents
 	}
 	Config_knowDevice(next, next.device.publicKey)
-	if devices.writerIsGone && !slice.contains(removed[:], contents.device) {
-		Config_setDeviceGone(next, contents.device)
+	if devices.writerIsGone && !slice.contains(removed[:], writer) {
+		Config_setDeviceGone(next, writer)
 	}
 	return .None
 }

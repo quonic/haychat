@@ -1063,7 +1063,9 @@ such a file you also [add another computer](#your-computers).
   how old the file is when that is more than a day, because messages from the days since can be
   missing. Then it asks **Is the computer this backup came from still in use?**
   - **Yes, keep both:** you have one computer more.
-  - **No, it is gone:** the old one is removed from your account.
+  - **No, it is gone:** the old one is removed from your account, as soon as everything that was
+    sent to it is here. If that needs [your account's passphrase](#the-accounts-passphrase) by then,
+    HayChat says that the old computer is still on your account, until you have typed it.
 
   If the servers and the account are yours, tick **I made this backup myself** and click **Restore
   the backup**. This computer becomes a [device of your account](#your-computers) with keys of its

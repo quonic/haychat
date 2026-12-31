@@ -394,7 +394,7 @@ deviceNoticeButtons :: proc(
 	case .Added, .NewKey:
 		append(&buttons, DeviceNoticeButton{.ItWasMe, "It was me"})
 		append(&buttons, DeviceNoticeButton{.RemoveIt, "Remove it…"})
-	case .PlaceFree, .Join:
+	case .PlaceFree, .Join, .Gone:
 		append(&buttons, DeviceNoticeButton{.EnterPassphrase, "Enter the passphrase…"})
 	case .Protect:
 		append(&buttons, DeviceNoticeButton{.Protect, "Set a passphrase…"})

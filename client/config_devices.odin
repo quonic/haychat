@@ -40,10 +40,11 @@ ConfigOwnDevice :: struct {
 	// What the user calls it, on this computer only. "" without a name.
 	name:       string `json:"name,omitempty"`,
 	// The user does not use it any more. It is removed from the account once this computer has what
-	// was sent to it (State_ownDevicesTick).
+	// was sent to it (State_removeGoneTick), and only then this is false again.
 	gone:       bool,
 	// Then the signed list that removes it, in hex, when the account key is locked: it was signed
-	// while the passphrase was there (Config_signRemovals). "" when it can be signed at that time.
+	// while the account key was there (Config_signRemovals). "" when it can be signed at that time,
+	// or when the user has to give the passphrase for it.
 	removal:    string `json:"removal,omitempty"`,
 }
 
@@ -352,6 +353,16 @@ Config_deviceLists :: proc(
 	return known, ok
 }
 
+// The key that a computer has now which had deviceKey once (common.KnownDeviceLists_currentDevice).
+Config_currentDevice :: proc(
+	config: Config,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> common.DevicePublicKeyBytes {
+	known, _ := Config_deviceLists(config)
+	defer common.KnownDeviceLists_deinit(&known)
+	return common.KnownDeviceLists_currentDevice(&known, deviceKey)
+}
+
 // The lists as they travel, in the temporary allocator.
 Config_deviceListBytes :: proc(config: Config) -> [dynamic][]u8 {
 	lists := make([dynamic][]u8, 0, len(config.device_lists), context.temp_allocator)
@@ -652,17 +663,30 @@ Config_ownDeviceIndex :: proc(config: Config, deviceKey: common.DevicePublicKeyB
 	return -1
 }
 
-// The user does not use the device any more: it is to be removed, or has been.
-Config_setDeviceGone :: proc(
-	config: ^Config,
-	deviceKey: common.DevicePublicKeyBytes,
-	isGone := true,
-) {
+// The user does not use the device any more: it is to be removed.
+Config_setDeviceGone :: proc(config: ^Config, deviceKey: common.DevicePublicKeyBytes) {
 	Config_knowDevice(config, deviceKey)
 	device := &config.own_devices[Config_ownDeviceIndex(config^, deviceKey)]
-	device.gone = isGone
+	device.gone = true
 	delete(device.removal)
 	device.removal = ""
+}
+
+// The computer that goes by deviceKey now is off the account's list, or was never on it: nothing is
+// left to do for a mark that means it.
+Config_goneIsDone :: proc(config: ^Config, deviceKey: common.DevicePublicKeyBytes) {
+	known, _ := Config_deviceLists(config^)
+	defer common.KnownDeviceLists_deinit(&known)
+	for &device in config.own_devices {
+		marked: common.DevicePublicKeyBytes
+		if device.gone &&
+		   common.decodeHexIntoBuffer(device.device_key, marked[:]) &&
+		   common.KnownDeviceLists_currentDevice(&known, marked) == deviceKey {
+			device.gone = false
+			delete(device.removal)
+			device.removal = ""
+		}
+	}
 }
 
 // Notes that the user knows of the device. Returns whether that is new.

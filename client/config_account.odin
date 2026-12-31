@@ -207,7 +207,8 @@ Config_dropAccountKey :: proc(config: ^Config, now: u64) -> bool {
 
 // Signs the lists that remove the computers that are gone (ConfigOwnDevice.gone), each to be used
 // once this computer has what was sent to it. Lists join, so whatever happens to the account's list
-// until then, they still say what they say.
+// until then, they still say what they say. A computer that this one hears of later, because it has
+// another key than the one that is marked, needs the passphrase (OwnDeviceNoticeKind.Gone).
 Config_signRemovals :: proc(config: ^Config, now: u64) -> bool {
 	for &device in config.own_devices {
 		deviceKey: common.DevicePublicKeyBytes
@@ -217,8 +218,9 @@ Config_signRemovals :: proc(config: ^Config, now: u64) -> bool {
 		known, _ := Config_deviceLists(config^)
 		defer common.KnownDeviceLists_deinit(&known)
 		buffer: [common.DEVICE_LIST_MAX_BYTES]u8
-		at := common.deviceRemovalTime(known.accountKey, known.devices[:], deviceKey, now)
-		if common.removeDevice(&known.devices, deviceKey, at) != .None {
+		current := common.KnownDeviceLists_currentDevice(&known, deviceKey)
+		at := common.deviceRemovalTime(known.accountKey, known.devices[:], current, now)
+		if common.removeDevice(&known.devices, current, at) != .None {
 			continue // Removed already, or it cannot be
 		}
 		accountKey, ok := Config_accountPrivateKey(config^)
@@ -234,6 +236,27 @@ Config_signRemovals :: proc(config: ^Config, now: u64) -> bool {
 		device.removal = common.encodeBytesToHex(buffer[:size])
 	}
 	return true
+}
+
+// The list of Config_signRemovals that removes deviceKey, or "". Borrowed.
+Config_signedRemoval :: proc(config: Config, deviceKey: common.DevicePublicKeyBytes) -> string {
+	buffer: [common.DEVICE_LIST_MAX_BYTES]u8
+	entries: [common.DEVICES_EVER_MAX]common.DeviceEntry
+	for device in config.own_devices {
+		size := len(device.removal) / 2
+		if size == 0 ||
+		   size > len(buffer) ||
+		   !common.decodeHexIntoBuffer(device.removal, buffer[:size]) {
+			continue
+		}
+		list, _ := common.decodeDeviceList(buffer[:size], entries[:])
+		for entry in list.entries {
+			if entry.deviceKey == deviceKey && entry.removedAt != 0 {
+				return device.removal
+			}
+		}
+	}
+	return ""
 }
 
 // Takes in a list of Config_signRemovals, with the new encryption key that a removal brings.

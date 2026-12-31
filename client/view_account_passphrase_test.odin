@@ -458,3 +458,32 @@ testListsAreJoinedWithThePassphrase :: proc(t: ^testing.T) {
 	State_closeSettings(state)
 	expectNotice(t, &test, .None)
 }
+
+// A computer that is gone, whose removal could not be signed while the account key was here: the
+// notice says so, and its button leads to the passphrase.
+@(test)
+testAComputerThatIsGoneAsksForThePassphrase :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	laptop: TestDevice
+	initTest(&test, &laptop)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	form := &state.passphrase
+	lock(&test)
+	Config_setDeviceGone(&state.config, laptop.key)
+	expectNotice(t, &test, .Gone)
+	DevicesViewTest_settle(&test)
+	title := "A computer that you do not use any more is still on your account."
+	testing.expect(t, DevicesViewTest_shows(&test, title), "expected it said")
+	DevicesViewTest_click(t, &test, button(.EnterPassphrase))
+	testing.expect_value(t, state.devices.page, DevicesPage.Passphrase)
+	title = "Remove the computer that you do not use any more?"
+	testing.expect(t, DevicesViewTest_shows(&test, title), "expected what it is for")
+	append(&form.current, KEY_BACKUP_TEST_PASSPHRASE)
+	DevicesViewTest_click(t, &test, ui.idOf("passphrase-confirm"))
+	finish(t, &test)
+	testing.expect(t, DevicesViewTest_shows(&test, DEVICES_GONE_TEXT), "expected it said")
+	State_ownDevicesTick(state)
+	testing.expect_value(t, len(buildDeviceRows(state)), 1)
+	expectNotice(t, &test, .None)
+}

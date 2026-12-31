@@ -376,6 +376,8 @@ State_useAccountKey :: proc(
 		return State_becomeDevice(state)
 	case .Join:
 		return State_joinDeviceLists(state)
+	case .RemoveGone:
+		return State_signGoneRemovals(state)
 	}
 	return .Done
 }

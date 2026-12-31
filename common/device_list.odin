@@ -765,6 +765,20 @@ KnownDeviceLists_deviceAfterAccountKey :: proc(
 	return known.devices[index], KnownDeviceLists_accountDevice(known), true
 }
 
+// The key that a computer has now which had deviceKey once. A note or a key backup from before the
+// account had its passphrase names the account key for a computer that has another one since.
+KnownDeviceLists_currentDevice :: proc(
+	known: ^KnownDeviceLists,
+	deviceKey: DevicePublicKeyBytes,
+) -> DevicePublicKeyBytes {
+	if deviceKey == DevicePublicKeyBytes(known.accountKey) {
+		if device, _, found := KnownDeviceLists_deviceAfterAccountKey(known); found {
+			return device.deviceKey
+		}
+	}
+	return deviceKey
+}
+
 // Since when the account has the computer that goes by deviceKey now: a computer that got a new key
 // in the account key's place has been there for longer than its key. 0 for one that is not listed.
 KnownDeviceLists_deviceKnownSince :: proc(

@@ -1028,8 +1028,9 @@ State_keyBackupConfirmDevices :: proc(state: ^State, confirmation: ^KeyBackupCon
 	confirmation.isFull = len(active) >= common.DEVICES_ACTIVE_MAX
 	// An account without a list is on the computer whose key is the account key.
 	confirmation.asksWriter = len(known.devices) == 0
+	writer := common.KnownDeviceLists_currentDevice(known, contents.device)
 	for device in active {
-		confirmation.asksWriter ||= device.deviceKey == contents.device
+		confirmation.asksWriter ||= device.deviceKey == writer
 	}
 	confirmation.asksWriter &&= !confirmation.isActive
 	if !confirmation.isActive {
@@ -1045,9 +1046,10 @@ KeyBackupConfirmation_replaceable :: proc(
 ) -> []common.DeviceEntry {
 	known := &confirmation.known
 	devices := common.activeDevices(known.accountKey, known.devices[:], buffer)
+	writer := common.KnownDeviceLists_currentDevice(known, confirmation.contents.device)
 	count := 0
 	for device in devices {
-		if !confirmation.asksWriter || device.deviceKey != confirmation.contents.device {
+		if !confirmation.asksWriter || device.deviceKey != writer {
 			devices[count] = device
 			count += 1
 		}

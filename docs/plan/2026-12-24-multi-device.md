@@ -2242,6 +2242,21 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   its messages (12.1), and by then the key is locked again. So the list that removes it is signed
   while the passphrase is there, kept in `own_devices[].removal`, and used later. Lists join, so it
   still fits whatever was changed meanwhile.
+- **"No, it is gone" stays until the computer is off the list.** The key can be locked between the
+  restore and the removal, by this computer's own page or by a locked key that arrives, and then
+  there may be no list that was signed for it. The mark in `own_devices[].gone` is kept and the
+  notice "Desktop is still on your account" asks for the passphrase. It is dropped only when the
+  lists show the computer as removed. While a server has not answered whether it took the newest
+  list, this waits, for as long as the messages may take (`client/gone_device_test.odin`).
+- **The computer that is gone can have another key by now.** A version 1 to 3 file of the first
+  computer names the account key as its device, and after the passphrase was set that computer has
+  a key of its own. The removal is signed for the device that is in its place now
+  (`KnownDeviceLists_currentDevice`), and the question whether the computer is still in use is asked
+  for it too. When the file's lists and the servers' lists do not say which device that is, nothing
+  is removed by a guess: the user hears of the device as an added one.
+- **Every other answer `Locked`** was gone through. Removing, choosing which of five goes, "Yes,
+  there is a copy" and "Add this computer again" ask for the passphrase and do nothing before it. A
+  copy that becomes a device by itself still has the clear key, so it cannot get this answer.
 - **A key is made from the passphrase on a thread of its own,** one at a time. The thread has copies
   of what it needs and writes nothing. The interface's thread writes the files. The harness does it
   on its only thread.
@@ -2273,8 +2288,9 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 **When the user is asked**
 
 - **The order of the notices goes on after the ones of 12.1:** a place is free for this copy, lists
-  have to be joined, another computer has a new key, then the reminder to set a passphrase, computers
-  without it, old key backups, and the yearly question. One is shown at a time.
+  have to be joined, a computer that is gone is still on the account, another computer has a new key,
+  then the reminder to set a passphrase, computers without it, old key backups, and the yearly
+  question. One is shown at a time.
 - **The reminder** comes from the second computer on. **Not now** ends it for 30 days. It never stops
   anything else (`testAPassphraseIsAskedForButNeverForced`).
 - **Computers without the passphrase** are in the list at once and in a notice after a day. Most get

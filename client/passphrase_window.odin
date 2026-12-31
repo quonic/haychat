@@ -23,6 +23,7 @@ AccountKeyUse :: enum u8 {
 	BecomeDevice, // Yes, there is a copy of this profile
 	AddAgain, // This computer was removed, or there is a place for it now
 	Join, // The account has more lists than a signature can name
+	RemoveGone, // A computer that the user said is gone is still on the list
 }
 
 AccountPassphrase :: struct {
@@ -315,6 +316,8 @@ accountKeyDoneText :: proc(use: AccountKeyUse) -> string {
 		return ACCOUNT_PASSPHRASE_RIGHT_TEXT
 	case .Remove:
 		return DEVICES_REMOVED_TEXT
+	case .RemoveGone:
+		return DEVICES_GONE_TEXT
 	case .Replace:
 		return DEVICES_REPLACED_TEXT
 	case .BecomeDevice, .AddAgain:
