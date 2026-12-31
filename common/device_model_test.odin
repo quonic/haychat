@@ -705,6 +705,7 @@ RoomRules :: struct {
 	noChainOfAdds:   bool, // Alice is not asked about people let in by those whom D2 let in
 	askOnlyNew:      bool, // nor about those that the asking device had seen already
 	rolesNotAsked:   bool, // nor about the role that somebody gave to whom D2 had let in
+	guestsMayLeave:  bool, // nor when that one had left, or D2 or the server had taken them out
 	askAsMembers:    bool, // nor about what those whom D2 made managers did as such
 	inForGood:       bool, // the last entry about somebody does not decide, but any by D2
 	noLogHash:       bool, // the reader does not compare the log's hash
@@ -1030,7 +1031,7 @@ roomAppend :: proc(
 		dated    = i64(createdAt),
 	}
 	if !isThiefs {
-		RoomLegit_apply(&node.legit, &model.nodes[after].state, action, target, signer)
+		RoomLegit_apply(&node.legit, model, after, action, target, signer)
 	}
 	append(&model.nodes, node)
 	if kept {
@@ -1039,16 +1040,41 @@ roomAppend :: proc(
 	return index
 }
 
-// The entry in a log that has none of the thief's: what its signer could not do there has no
-// effect. before is the real log's state. Nobody makes somebody a manager in good faith who is only
-// in the room because of the thief.
+// Whether target went out of the room at node or before it, and was in it only because of the
+// thief, and nobody honest took them out: they left, or D2 or the server did it, or somebody who is
+// a manager only because of the thief.
+@(private = "file")
+roomLeftAsGuest :: proc(model: ^RoomModel, node: int, target: Who) -> bool {
+	for at := node; at > 0; at = model.nodes[at].parent {
+		entry := &model.nodes[at]
+		if entry.target != target {
+			continue
+		}
+		#partial switch entry.action {
+		case .Add:
+			return false
+		case .Remove, .Leave:
+			legit := model.nodes[entry.parent].legit
+			by := roomAccount(entry.signer)
+			isHonest := entry.signer not_in (People{.D2, .Server}) && by in legit.managers
+			return target not_in legit.members && (entry.action == .Leave || !isHonest)
+		}
+	}
+	return false
+}
+
+// The entry after the node after, in a log that has none of the thief's: what its signer could not
+// do there has no effect. Nobody makes somebody a manager in good faith who is only in the room
+// because of the thief, or was, until they left.
 @(private = "file")
 RoomLegit_apply :: proc(
 	legit: ^RoomLegit,
-	before: ^RoomLogDeviceState,
+	model: ^RoomModel,
+	after: int,
 	action: RoomLogAction,
 	target, signer: Who,
 ) {
+	before := &model.nodes[after].state
 	by := roomAccount(signer)
 	isManager := signer == .Server || by in legit.managers
 	#partial switch action {
@@ -1061,7 +1087,8 @@ RoomLegit_apply :: proc(
 	case .Remove:
 		legit.members -= isManager ? {target} : {}
 	case .AddManager:
-		isGuest := int(target) in before.members && target not_in legit.members
+		isGuest := roomLeftAsGuest(model, after, target)
+		isGuest ||= int(target) in before.members && target not_in legit.members
 		legit.managers += isManager && !isGuest ? {target} : {}
 	case .RemoveManager:
 		legit.managers -= isManager ? {target} : {}
@@ -1157,6 +1184,7 @@ roomDoubts :: proc(model: ^RoomModel, client: ^RoomClient) -> (doubt: RoomDoubt)
 	if !ok {
 		entries, _ = roomSince(model, client.node, 0)
 	}
+	guests: People
 	for index in entries {
 		node := &model.nodes[index]
 		isDoubtful := node.signer == .D2
@@ -1170,10 +1198,14 @@ roomDoubts :: proc(model: ^RoomModel, client: ^RoomClient) -> (doubt: RoomDoubt)
 		case .Add:
 			doubt.letIn -= rules.inForGood ? {} : target
 			doubt.letIn += isDoubtful ? target : {}
+			guests -= target
+			guests += isDoubtful ? target : {}
 		case .Remove, .Leave:
 			doubt.letIn -= rules.inForGood ? {} : target
+			isHonest := node.action == .Remove && !isDoubtful && node.signer != .Server
+			guests -= isHonest || rules.guestsMayLeave ? target : {}
 		case .AddManager:
-			isGuest := doubt.letIn & target != {} && !rules.rolesNotAsked
+			isGuest := guests & target != {} && !rules.rolesNotAsked
 			doubt.madeManager -= target
 			doubt.madeManager += isDoubtful || isGuest ? target : {}
 		case .RemoveManager:
@@ -1398,6 +1430,8 @@ roomGoodFaith :: proc(model: ^RoomModel, client: ^RoomClient, readers: int, gues
 	isManager := client.who == .Bob
 	what := deviceTestFraction(random)
 	switch {
+	case what < 0.08 && isManager && away != {}:
+		roomAppend(model, client.node, .AddManager, roomPick(random, away), client.who)
 	case what < 0.35 && isManager && there != {}:
 		who := roomPick(random, there)
 		if roomAppend(model, client.node, .AddManager, who, client.who) >= 0 {
@@ -1686,8 +1720,16 @@ roomModelRun :: proc(
 			} else if what < 0.70 && thieves != {.D2} {
 				manager := roomPick(random, thieves - {.D2})
 				roomAppend(model, anyNode, .AddManager, manager, thief)
-			} else if what < 0.80 {
+			} else if what < 0.76 {
 				roomAppend(model, anyNode, .RemoveManager, .Alice, thief)
+			} else if what < 0.80 && thieves != {.D2} {
+				// By themselves, or by D2: who left is not taken out.
+				reader := roomPick(random, thieves - {.D2})
+				if thief == .D2 {
+					roomAppend(model, anyNode, .Remove, reader, .D2)
+				} else {
+					roomAppend(model, anyNode, .Leave, reader, reader)
+				}
 			} else if what < 0.90 {
 				roomAppend(model, anyNode, .Leave, .Alice, .D2)
 			} else if thief != .D2 {
@@ -1991,11 +2033,19 @@ testDeviceModelRoomsNeedTheRolesOfGuests :: proc(t: ^testing.T) {
 	roomModelCheck("rooms: a guest's role is not asked about", rules, .NotAsked)
 }
 
+// Mallory leaves by herself, and Bob gives her a role after that.
+@(test)
+testDeviceModelRoomsNeedTheRolesOfThoseWhoLeft :: proc(t: ^testing.T) {
+	_ = t
+	rules := RoomRules{guestsMayLeave = true}
+	roomModelCheck("rooms: whom D2 let in and who left is no guest", rules, .NotAsked, 197)
+}
+
 @(test)
 testDeviceModelRoomsNeedTheRightThatWasUsed :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{askAsMembers = true}
-	roomModelCheck("rooms: a manager by D2 counts only as a member", rules, .NotAsked, 28)
+	roomModelCheck("rooms: a manager by D2 counts only as a member", rules, .NotAsked, 47)
 }
 
 // Bob lets Mallory in again who was taken out, and Alice's devices would never let that be.
@@ -2010,7 +2060,7 @@ testDeviceModelRoomsNeedTheLastEntry :: proc(t: ^testing.T) {
 testDeviceModelRoomsNeedTheNewestAdd :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{helpAnyAdd = true}
-	roomModelCheck("rooms: help against any Add by D2", rules, .TookOutHonest, 131)
+	roomModelCheck("rooms: help against any Add by D2", rules, .TookOutHonest, 539)
 }
 
 @(test)

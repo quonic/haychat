@@ -155,6 +155,114 @@ testWhatIsLeftOfALostComputersDoings :: proc(t: ^testing.T) {
 			{{MALLORY, {.LetIn, .MadeManager}, .Open, MALLORY}},
 		},
 		{
+			"left, a manager by bob, and in again by themselves",
+			{
+				create,
+				mallory,
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+				{.Add, MALLORY, X, MALLORY, true, {}},
+				eveByManager,
+			},
+			{},
+			{
+				{MALLORY, {.LetIn, .MadeManager}, .Open, MALLORY},
+				{EVE, {.LetIn}, .Open, MALLORY},
+			},
+		},
+		{
+			"left, and a manager by bob",
+			{
+				create,
+				mallory,
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{{ROOM, MALLORY, {.LetIn}, false, 5}},
+			{{MALLORY, {.MadeManager}, .Open, ALICE}},
+		},
+		{
+			"left, and a manager by bob, but the user had said that this one may stay",
+			{
+				create,
+				mallory,
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{{ROOM, MALLORY, {.LetIn}, true, 5}},
+			{},
+		},
+		{
+			"taken out by the server, and a manager by bob",
+			{
+				create,
+				mallory,
+				{.Remove, 0, {}, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{},
+			{{MALLORY, {.MadeManager}, .Open, ALICE}},
+		},
+		{
+			// Undone, it must not let them in again.
+			"taken out by the laptop itself, and a manager by bob",
+			{
+				create,
+				mallory,
+				{.Remove, ALICE, L, MALLORY, true, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{},
+			{{MALLORY, {.MadeManager}, .Open, ALICE}},
+		},
+		{
+			"let in by the desktop, out by the laptop, and a manager by it",
+			{
+				create,
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.Remove, ALICE, L, MALLORY, true, {}},
+				promoted,
+			},
+			{},
+			{{MALLORY, {.TookOut, .MadeManager}, .Open, ALICE}},
+		},
+		{
+			// Bob knows whom he took out.
+			"taken out by bob, and a manager by him",
+			{
+				create,
+				mallory,
+				{.Remove, BOB, X, MALLORY, true, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+				{.Add, MALLORY, X, MALLORY, true, {}},
+			},
+			{},
+			{},
+		},
+		{
+			"left, in again by the desktop, and a manager by bob",
+			{
+				create,
+				mallory,
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{},
+			{},
+		},
+		{
+			"let in by the desktop, left, and a manager by bob",
+			{
+				create,
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.Leave, MALLORY, X, MALLORY, false, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+			},
+			{},
+			{},
+		},
+		{
 			"a manager by bob, but the user had said that this one may stay",
 			{create, mallory, {.AddManager, BOB, X, MALLORY, true, {}}, eveByManager},
 			{{ROOM, MALLORY, {.LetIn}, true, 5}},

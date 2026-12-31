@@ -218,32 +218,34 @@ section 8.1.
 | Left out | Encrypted for the stolen laptop by somebody who knew | Encrypted for its reader by somebody who knew, while the laptop could still sign | Encrypted for its reader after Alice wrote in the room | After the server became honest |
 | --- | --- | --- | --- | --- |
 | Nothing | 0 | 0 | 0 | 0 |
-| New chains at once | 29,831 | 0 | 0 | 0 |
-| Waiting for the log | 0 | 30,980 | 0 | 0 |
-| Waiting also after entries by the laptop itself | 0 | 9,015 | 0 | 0 |
-| The wait also ends when Alice is out of the room | 0 | 0 | 0 | **17,736 members wait for ever** |
-| Alice's devices write only after the undo | 0 | 0 | 7,636 | 0 |
-| Alice is asked about *everybody* the laptop let in | 0 | 0 | 418 | 0 |
-| ... and about those whom these people let in | 0 | 0 | 18 | in 6,215 runs a reader stays |
-| ... and about a role that one of them got in good faith | 0 | 0 | 0 | in 236 runs a reader stays |
-| ... and about what a manager by the laptop's word did, whoever let them in | 0 | 0 | 0 | in 35 runs a reader stays |
-| Signatures name the log's hash | 0 | 0 | 219 | 0 |
+| New chains at once | 29,436 | 0 | 0 | 0 |
+| Waiting for the log | 0 | 30,053 | 0 | 0 |
+| Waiting also after entries by the laptop itself | 0 | 8,641 | 0 | 0 |
+| The wait also ends when Alice is out of the room | 0 | 0 | 0 | **18,338 members wait for ever** |
+| Alice's devices write only after the undo | 0 | 0 | 7,156 | 0 |
+| Alice is asked about *everybody* the laptop let in | 0 | 0 | 366 | 0 |
+| ... and about those whom these people let in | 0 | 0 | 25 | in 5,831 runs a reader stays |
+| ... and about a role that one of them got in good faith | 0 | 0 | 1 | in 210 runs a reader stays |
+| ... also when that one had left before, or the laptop or the server had taken them out | 0 | 0 | 1 | in 16 runs a reader stays |
+| ... and about what a manager by the laptop's word did, whoever let them in | 0 | 0 | 0 | in 67 runs a reader stays |
+| Signatures name the log's hash | 0 | 0 | 217 | 0 |
 
 The fifth row is a mistake of the previous version of this plan, which the second review found. The
-ninth is one of the first version of the code, which its review found. With all rules nobody was
+ninth is one of the first version of the code, which its review found, and the tenth one of the
+second version, which the next review found. With all rules nobody was
 left waiting once the server had become honest, no reader was left, and all members with the same
 log encrypted for the same devices, the late readers included. At every version of every branch
 Alice was asked about everybody who was there, or a manager, only because of the thief.
 
 *Not taking out the wrong people* needs rules, too. Without "the last entry about somebody decides"
-Alice's devices took out 614 people whom Bob or Carol had let in again. The server's help for
-somebody who is no manager goes by the newest `Add` (else 641 such people were taken out), never
-against a manager (935), by the server's own clock and not by the date in the entry (else it refused
-6,691 times what it should have done), from the day that Alice names (1,823) and at most 90 days
-before the removal (801).
+Alice's devices took out 598 people whom Bob or Carol had let in again. The server's help for
+somebody who is no manager goes by the newest `Add` (else 550 such people were taken out), never
+against a manager (744), by the server's own clock and not by the date in the entry (else it refused
+6,048 times what it should have done), from the day that Alice names (1,751) and at most 90 days
+before the removal (798).
 
-**What no rule prevented:** members encrypted for the laptop's reader 37,698 times before they had
-heard of the removal, 29,378 times after it but before Alice's undo had reached them, and 9,070
+**What no rule prevented:** members encrypted for the laptop's reader 36,876 times before they had
+heard of the removal, 28,213 times after it but before Alice's undo had reached them, and 8,454
 times while Alice herself was out of the room.
 
 **Finding copies of a profile** by sign-in numbers (section 10.1), 20,000 runs each: a single
@@ -2774,7 +2776,12 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - **Also asked about is the manager's role of somebody whom it had let in, whoever gave it.** Bob makes
   Mallory a manager in good faith, and Mallory lets Eve in as one. Without this rule nobody would ask
   about Eve. The role also outlives being taken out: a manager lets themselves in again, so it goes
-  first when Mallory is taken out.
+  first when Mallory is taken out. And it can come after Mallory has left. So she stays the lost
+  computer's guest until somebody honest takes her out or lets her in: her own leaving, an entry of
+  the server's and one of the lost computer's do not end that.
+- **One way back raises no question:** somebody who has the manager's role from an honest member, and
+  whom the lost computer had only let in again. Once taken out they let themselves in by that role.
+  That is the honest member's doing, and the log looks as if the lost computer had never been there.
 - **The last entry about somebody decides,** also when the lost computer has only put back what it had
   changed. The user may have thrown Mallory out on the laptop, and the thief lets them in again there:
   the log shows the same computer both times. So the user is asked about everybody whose last entry is
@@ -2784,7 +2791,7 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - **They are about all of it, whatever day the user named.** The dates in the log are the lost
   computer's own word.
 - **Entries that the server wrote** only ever take something away, so they answer a question and never
-  raise one. Whoever left by themselves is not asked about.
+  raise one. Whoever left by themselves is not asked about, unless they are given a role after that.
 - **Taking somebody out does not stop the room.** Only what lets people read holds the messages back:
   let in, made a manager, let every member invite. The user is asked about people who were taken out,
   and about a rule that the lost computer made tighter, too, and can write meanwhile.

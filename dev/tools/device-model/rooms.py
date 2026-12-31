@@ -31,6 +31,7 @@ The rules, each of which one of the controls takes away:
              shows it and Alice has answered for the people d2 let in: they may stay, or out again
   chain      she is also asked about the people whom those people let in
   roles      and about the role that somebody gave, in good faith, to a person let in that way
+  left       also when that person had left before, or d2 or the server had taken them out
   right      what somebody did counts by the right they used: as a manager by d2 it is doubtful, also
              if they are a member by Bob's word
   last       only the last entry about somebody decides. Whom Bob let in again is no longer d2's guest
@@ -52,7 +53,7 @@ import random
 import sys
 
 RULES = {"new chain": True, "wait": "always", "out": True, "own first": True, "chain": True,
-         "ask all": True, "log hash": True, "roles": True, "right": True, "last": True,
+         "ask all": True, "log hash": True, "roles": True, "left": True, "right": True, "last": True,
          "newest": True, "members": True, "clock": True, "day": True, "90 days": True}
 CONTROLS = [
     ("the design", {}),
@@ -64,6 +65,7 @@ CONTROLS = [
     ("Alice is not asked about people let in by those d2 let in", {"chain": False}),
     ("Alice is asked only about what the asking device had not seen", {"ask all": False}),
     ("Alice is not asked about a role that her guest got in good faith", {"roles": False}),
+    ("whom d2 let in and who left is no guest any more", {"left": False}),
     ("a manager by d2 counts only as a member", {"right": False}),
     ("whom d2 let in once stays its guest", {"last": False}),
     ("the server helps against any Add by d2", {"newest": False}),
@@ -121,7 +123,7 @@ class Log:
     def without_the_thief(self):
         """Who would be in the room, and a manager: what the signer could not do in a log without the
         thief's entries has no effect. Nobody makes somebody a manager in good faith who is in the
-        room only because of the thief."""
+        room only because of the thief, or was, until they left."""
         members, managers = self.before.legit
         by, target = account(self.signer), self.target
         manager = by == "server" or by in managers
@@ -130,11 +132,25 @@ class Log:
         elif self.kind == "Leave" or self.kind == "Remove" and manager:
             members -= {target}
         elif self.kind == "AddManager" and manager:
-            if target in members or target not in self.before.members:
+            if target in members or (target not in self.before.members
+                                     and not self.before.left_as_guest(target)):
                 managers |= {target}
         elif self.kind == "RemoveManager" and manager:
             managers -= {target}
         return members, managers
+
+    def left_as_guest(self, name):
+        """Whether `name` is out of the room, was in it only because of the thief, and nobody honest
+        took them out: they left, or d2 or the server did it, or a manager by the thief."""
+        log = self
+        while log.before:
+            if log.target == name and log.kind in ("Add", "Remove", "Leave"):
+                members, managers = log.before.legit
+                honest = log.signer not in (STOLEN, "server") and account(log.signer) in managers
+                return (log.kind != "Add" and name not in members
+                        and (log.kind == "Leave" or not honest))
+            log = log.before
+        return False
 
     def readers(self, names):
         """Those of names who read here only because of the thief."""
@@ -214,7 +230,7 @@ class Client:
     def doubts(self):
         """Whom Alice wants out, and whose role she wants away, as client/room_lost.odin asks for
         them. She answers truthfully: d2 added Friend while she still had it."""
-        let_in, made = set(), set()
+        let_in, made, guests = set(), set(), set()
         if not self.knows:
             return let_in, made
         rules = self.rules
@@ -231,11 +247,18 @@ class Client:
                 continue
             if entry.kind in ("Add", "Remove", "Leave") and rules["last"]:
                 let_in.discard(target)
-            if entry.kind == "Add" and doubtful:
-                let_in.add(target)
+            if entry.kind == "Add":
+                guests.discard(target)
+                if doubtful:
+                    let_in.add(target)
+                    guests.add(target)
+            if entry.kind in ("Remove", "Leave"):
+                honest = entry.kind == "Remove" and not doubtful and entry.signer != "server"
+                if honest or not rules["left"]:
+                    guests.discard(target)
             if entry.kind in ("AddManager", "RemoveManager"):
                 made.discard(target)
-            if entry.kind == "AddManager" and (doubtful or target in let_in and rules["roles"]):
+            if entry.kind == "AddManager" and (doubtful or target in guests and rules["roles"]):
                 made.add(target)
         return let_in & self.log.members, made
 
@@ -338,6 +361,8 @@ def good_faith(rnd, client, readers):
     names = [f"Mallory{number + 1}" for number in range(readers)]
     there = [name for name in names if name in log.members]
     away = [name for name in names if name not in log.members]
+    if away and client.name == "Bob" and what < 0.08:
+        return "AddManager", rnd.choice(away)
     if there and client.name == "Bob" and what < 0.35:
         return "AddManager", rnd.choice(there)
     if there and client.name == "Bob" and what < 0.60:
@@ -410,8 +435,15 @@ def run(job):
                 keep(append(log, "Add", rnd.choice(away), thief, dated))  # also herself
             elif what < 0.70 and len(thieves) > 1:
                 keep(append(log, "AddManager", rnd.choice(thieves[1:]), thief, dated))
-            elif what < 0.80:
+            elif what < 0.76:
                 keep(append(log, "RemoveManager", "Alice", thief))
+            elif what < 0.80 and len(thieves) > 1:
+                # By themselves, or by d2: who left is not taken out.
+                reader = rnd.choice(thieves[1:])
+                if thief == STOLEN:
+                    keep(append(log, "Remove", reader, STOLEN))
+                else:
+                    keep(append(log, "Leave", reader, reader))
             elif what < 0.90:
                 keep(append(log, "Leave", "Alice", STOLEN))
             elif thief != STOLEN:

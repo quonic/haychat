@@ -17,7 +17,9 @@ import "core:slice"
 // - The same for what was done by somebody whom it had let in, or made a manager, unless the user
 //   has said that this one may stay. And so on for those.
 // - The manager's role of somebody whom it had let in, whoever gave it. That was in good faith, but
-//   it outlives being taken out of the room, and a manager lets themselves in again.
+//   it outlives being taken out of the room, and a manager lets themselves in again. So it is asked
+//   about too when that one had left, or the server or the lost computer had taken them out, before
+//   they got the role. Only somebody else who takes them out or lets them in ends it.
 // - Whoever was taken out and let in again since by somebody else, or by another computer of the
 //   account, is that one's doing. An entry of the server only ever takes something away.
 //
@@ -87,6 +89,8 @@ RoomLostAnswers :: map[int]KeyStoreLostAnswer
 @(private = "file")
 RoomLostPerson :: struct {
 	deeds:           common.LostDeeds,
+	// The lost computer, or somebody by it, let them in last, and nobody else has taken them out.
+	isGuest:         bool,
 	member, manager: RoomLostEntry,
 }
 
@@ -140,7 +144,8 @@ roomLostWalk :: proc(
 		case .Add:
 			person.deeds -= {.LetIn, .TookOut}
 			// The user's own account needs no question.
-			if isDoubtful && line.targetUserID != selfUserID {
+			person.isGuest = isDoubtful && line.targetUserID != selfUserID
+			if person.isGuest {
 				person.deeds += {.LetIn}
 				person.member = entry
 			}
@@ -151,10 +156,12 @@ roomLostWalk :: proc(
 				person.deeds += {.TookOut}
 				person.member = entry
 			}
+			if line.action == .Remove && !isDoubtful && line.actorUserID != 0 {
+				person.isGuest = false
+			}
 		case .AddManager:
 			person.deeds -= {.MadeManager, .TookManager}
-			isGuest :=
-				.LetIn in person.deeds && !roomLostStays(answers, line.targetUserID, {.LetIn})
+			isGuest := person.isGuest && !roomLostStays(answers, line.targetUserID, {.LetIn})
 			if (isDoubtful || isGuest) && line.targetUserID != selfUserID {
 				person.deeds += {.MadeManager}
 				person.manager = entry
@@ -190,9 +197,16 @@ roomLostWalk :: proc(
 		people[line.targetUserID] = person
 	}
 	first := len(questions)
-	for userID, person in people {
+	for userID, &person in people {
 		if person.deeds == {} {
 			continue
+		}
+		// A guest of the lost computer's whom it took out itself, with a role: to undo both would
+		// let them in again.
+		if person.isGuest &&
+		   person.deeds == {.TookOut, .MadeManager} &&
+		   !roomLostStays(answers, userID, {.LetIn}) {
+			person.deeds = {.MadeManager}
 		}
 		question := RoomLostQuestion {
 			deviceKey = lostKey,
