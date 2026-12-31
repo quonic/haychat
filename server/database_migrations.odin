@@ -2547,6 +2547,45 @@ DATABASE_ATTACHMENT_SCALE_CHECKS ::
 	"('attachment_removals time index', " +
 	"to_regclass('attachment_removals_by_removed_at') IS NOT NULL)"
 
+// Migration 37, where a new member's changes begin (#420). haychat_member_joined of migration 31
+// took the smallest number of the messages after joined_at. An edit's number is larger than its
+// message's until the message gets a new one for another edit that it lost: then the edits it still
+// has lie below, and a member who was written after that never heard of them. The function now
+// looks at the edits of those messages too, one look into chat_message_edits_by_message_id each.
+//
+// Rows from before are put right, only downwards: a number that is too low costs reading, one that
+// is too high hides something. An edit is only missing in one if its message's number is larger
+// today, since messages never get a smaller one, so nothing else is read for the members. Migration
+// 31 itself filled its rows correctly: no message had been given a second number yet.
+//
+// Never edit it; append a migration instead.
+DATABASE_MIGRATION_37_JOINED_CHANGE_SQL ::
+	"CREATE OR REPLACE FUNCTION haychat_member_joined() RETURNS trigger LANGUAGE plpgsql " +
+	"SET plan_cache_mode = force_custom_plan AS $$ BEGIN " +
+	"IF EXISTS (SELECT 1 FROM rooms WHERE id = NEW.room_id AND encrypted " +
+	"AND history_visibility = 1) THEN " +
+	"NEW.joined_change_id := haychat_newest_message_change(); " +
+	"NEW.joined_change_id := LEAST(NEW.joined_change_id, (SELECT min(LEAST(m.change_id, " +
+	"(SELECT min(e.change_id) FROM chat_message_edits e WHERE e.message_id = m.id))) - 1 " +
+	"FROM chat_messages m WHERE m.room_id = NEW.room_id AND m.created_at > NEW.joined_at)); " +
+	"END IF; RETURN NEW; END $$; " +
+	"WITH edits AS MATERIALIZED (SELECT m.room_id, m.created_at AS at, e.change_id " +
+	"FROM chat_message_edits e JOIN chat_messages m ON m.id = e.message_id " +
+	"WHERE e.change_id < m.change_id) " +
+	"UPDATE room_members rm SET joined_change_id = f.first - 1 FROM (" +
+	"SELECT room_id, user_id, min(change_id) OVER (PARTITION BY room_id " +
+	"ORDER BY at DESC, user_id NULLS LAST ROWS UNBOUNDED PRECEDING) AS first " +
+	"FROM (SELECT room_id, user_id, joined_at AS at, NULL::bigint AS change_id " +
+	"FROM room_members WHERE joined_change_id > 0 AND room_id IN (SELECT room_id FROM edits) " +
+	"UNION ALL SELECT room_id, NULL, at, change_id FROM edits) i) f " +
+	"WHERE f.room_id = rm.room_id AND f.user_id = rm.user_id AND f.first <= rm.joined_change_id;"
+
+// What migration 37 changes, for DATABASE_SCHEMA_VALIDATION_SQL.
+DATABASE_JOINED_CHANGE_CHECKS ::
+	"('room members joined change with edits', EXISTS (SELECT 1 FROM pg_proc " +
+	"WHERE oid = to_regprocedure('haychat_member_joined()') " +
+	"AND prosrc LIKE '%chat_message_edits%'))"
+
 // The ordered, append-only migration list. Versions start at 1 and increase by one.
 DATABASE_MIGRATIONS := [?]DatabaseMigration {
 	{version = 1, name = "baseline", sql = DATABASE_MIGRATION_1_BASELINE_SQL},
@@ -2760,6 +2799,12 @@ DATABASE_MIGRATIONS := [?]DatabaseMigration {
 		sql = DATABASE_MIGRATION_36_ATTACHMENT_SCALE_SQL,
 		checks = DATABASE_ATTACHMENT_SCALE_CHECKS,
 	},
+	{
+		version = 37,
+		name = "where a member's changes begin",
+		sql = DATABASE_MIGRATION_37_JOINED_CHANGE_SQL,
+		checks = DATABASE_JOINED_CHANGE_CHECKS,
+	},
 }
 
 DATABASE_SCHEMA_VALIDATION_PREFIX :: "WITH checks(name, valid) AS (VALUES "
@@ -2930,6 +2975,8 @@ DATABASE_SCHEMA_VALIDATION_SQL ::
 	DATABASE_ROOM_DEVICES_CHECKS +
 	", " +
 	DATABASE_ATTACHMENT_SCALE_CHECKS +
+	", " +
+	DATABASE_JOINED_CHANGE_CHECKS +
 	DATABASE_SCHEMA_VALIDATION_SUFFIX
 
 // The validation query for the schema migrations builds: the baseline, the runner's
