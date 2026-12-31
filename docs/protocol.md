@@ -1564,8 +1564,9 @@ seal something to its account.
   fetch the bundle. Without that rule "no bundle", followed by the expected digest, would have
   cleared the warning. Only a bundle that verifies against the pin, or the user trusting the new
   key, does. When the user list says it for a pinned account, the client asks for the bundle, and
-  calls the key missing only after that answer or the one to its digest request (#445): the answer
-  also has the device lists that say why there is no key. **A lying server** can answer with the
+  calls the key missing only after that answer or the one to its digest request (#445). The answer
+  with the bundle also has the device lists that say why there is no key, and a digest answer never
+  calls the bundle of an account with lists missing. **A lying server** can answer with the
   digest the client expects and so hide that an account's key changed, or name a different one and
   cause a needless download. The hidden change shows as soon as the bundle is next fetched: before
   anything is sealed to the account, unless the client still has the pinned key in memory from
