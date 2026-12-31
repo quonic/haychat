@@ -64,16 +64,6 @@ State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes)
 	if name := Config_deviceName(state.config, deviceKey); len(name) > 0 {
 		return common.nameInText(name)
 	}
-	// A computer that got another key with the passphrase is still the same one.
-	known := State_ownDeviceLists(state)
-	if device, account, found := common.KnownDeviceLists_deviceAfterAccountKey(known);
-	   found && device.deviceKey == deviceKey {
-		if index := Config_ownDeviceIndex(state.config, account.deviceKey); index >= 0 {
-			if name := state.config.own_devices[index].name; len(name) > 0 {
-				return common.nameInText(name)
-			}
-		}
-	}
 	if own, ok := Config_deviceKey(state.config); ok && own == deviceKey {
 		return THIS_DEVICE_NAME
 	}
@@ -497,12 +487,7 @@ State_answerDeviceNotice :: proc(
 			State_devicesAskRemove(state, devices[1].deviceKey)
 		}
 	case .ItWasMe:
-		name := ""
-		if title := State_deviceTitle(state, notice.device);
-		   notice.kind == .NewKey && title != DEVICE_WITHOUT_NAME {
-			name = title
-		}
-		if !State_nameDevice(state, notice.device, name) {
+		if !State_knowDevice(state, notice.device) {
 			change = .NotSaved
 		}
 	case .RemoveIt:

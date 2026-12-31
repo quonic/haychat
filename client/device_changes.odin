@@ -98,6 +98,14 @@ State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
 	}
 	Config_swapDevices(&state.config, next)
 	State_followAccountFile(state)
+	if state.config.account_key_successor != next.account_key_successor {
+		// If the client ends before that is written, it is done again when the stores are read.
+		for &e2ee in state.e2ee {
+			e2ee.saveDue ||=
+				KeyStore_sourcesFollow(&e2ee.store, State_ownDeviceLists(state)) &&
+				e2ee.store.writable
+		}
+	}
 	State_ownFactsChanged(state)
 	ClientNetworkWorker_lock(state.networkWorker)
 	defer ClientNetworkWorker_unlock(state.networkWorker)
@@ -322,6 +330,8 @@ State_becomeDevice :: proc(
 	}
 	before, hadKey := Config_deviceKey(state.config)
 	if hadKey {
+		// The first computer may have another key by now than the one that this copy has of it.
+		before = Config_currentDevice(state.config, before)
 		Config_namesCameFrom(&next, before, ownNowMS())
 	}
 	if !byItself {
@@ -532,8 +542,15 @@ State_accountKeyWasLeft :: proc(state: ^State) -> bool {
 	return common.accountKeyWasReplaced(known.accountKey, known.devices[:])
 }
 
-// The user knows of the device, or calls it name from now on. The account's other computers are
-// told the name (own_messages.odin).
+// The user knows of the device.
+State_knowDevice :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> bool {
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	return !Config_knowDevice(&next, deviceKey) || State_changeDevices(state, &next)
+}
+
+// The user calls the device name from now on. The account's other computers are told the name
+// (own_messages.odin).
 State_nameDevice :: proc(
 	state: ^State,
 	deviceKey: common.DevicePublicKeyBytes,

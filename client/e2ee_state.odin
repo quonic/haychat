@@ -324,7 +324,9 @@ State_e2eeEnsureStore :: proc(
 		e2ee.store = keyStoreLoad(keyStorePath(state.keyStoreDir, fingerprint), serverKey)
 		e2ee.readOnlyShown = false
 		deviceKey, hasKey := Config_deviceKey(state.config)
-		if hasKey && KeyStore_marksAreOwn(&e2ee.store, deviceKey) && e2ee.store.writable {
+		changed := KeyStore_sourcesFollow(&e2ee.store, State_ownDeviceLists(state))
+		changed |= hasKey && KeyStore_marksAreOwn(&e2ee.store, deviceKey)
+		if changed && e2ee.store.writable {
 			e2ee.saveDue = true
 		}
 	}

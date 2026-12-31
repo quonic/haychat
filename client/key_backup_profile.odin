@@ -728,7 +728,7 @@ keyBackupMakeDevice :: proc(
 
 // Whether the user knows the device that goes on in the account key's place by the backup's lists.
 // The computer that wrote it noted one that it had heard of in time as the user's own
-// (Config_followAccountKey), or the user said that it is theirs.
+// (Config_leaveAccountKey), or the user said that it is theirs.
 @(private = "file")
 keyBackupKnowsSuccessor :: proc(contents: ^KeyBackupContents, config: Config) -> bool {
 	known, _ := Config_deviceLists(config)

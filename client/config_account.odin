@@ -154,7 +154,7 @@ Config_leaveAccountKey :: proc(config: ^Config, now: u64) -> common.DeviceListEr
 	known.successor = deviceKey
 	Config_listDevice(config, &known, deviceKey, {accountDevice}, at, at) or_return
 	Config_setDeviceKey(config, privateKey, deviceKey)
-	Config_followAccountKey(config, accountDevice, deviceKey)
+	Config_knowDevice(config, deviceKey)
 	return .None
 }
 
@@ -205,22 +205,6 @@ Config_forgetAccountKeySuccessor :: proc(config: ^Config) {
 		delete(config.account_key_successor)
 		config.account_key_successor = strings.clone(ACCOUNT_KEY_SUCCESSOR_NONE)
 	}
-}
-
-// The user knows deviceKey, which goes on in the account key's place, by the same name.
-Config_followAccountKey :: proc(
-	config: ^Config,
-	accountDevice, deviceKey: common.DevicePublicKeyBytes,
-) {
-	name := ""
-	if index := Config_ownDeviceIndex(config^, accountDevice); index >= 0 {
-		name = config.own_devices[index].name
-	}
-	if index := Config_ownDeviceIndex(config^, deviceKey);
-	   index >= 0 && len(config.own_devices[index].name) > 0 {
-		return
-	}
-	Config_nameDevice(config, deviceKey, strings.clone(name, context.temp_allocator))
 }
 
 // Takes the account key out of config.json. What is going to be signed without the user, the

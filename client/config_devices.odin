@@ -484,10 +484,14 @@ Config_setDeviceLists :: proc(
 	delete(config.device_lists)
 	config.device_lists = lists
 	successor := accountKeySuccessorText(known)
-	changed ||= successor != config.account_key_successor
+	if successor == config.account_key_successor {
+		delete(successor)
+		return changed, .None
+	}
 	delete(config.account_key_successor)
 	config.account_key_successor = successor
-	return changed, .None
+	Config_toldNamesFollow(config)
+	return true, .None
 }
 
 // Signs known's devices as the account's next list and takes it in. It says all that the others
@@ -728,14 +732,50 @@ Config_goneIsDone :: proc(config: ^Config, deviceKey: common.DevicePublicKeyByte
 	}
 }
 
-// Notes that the user knows of the device. Returns whether that is new.
+// Notes that the user knows of the device. Returns whether that is new. One that goes on in the
+// account key's place keeps the name that the user gave it here before.
 Config_knowDevice :: proc(config: ^Config, deviceKey: common.DevicePublicKeyBytes) -> bool {
 	if Config_ownDeviceIndex(config^, deviceKey) >= 0 {
 		return false
 	}
 	key := deviceKey
-	append(&config.own_devices, ConfigOwnDevice{device_key = common.encodeBytesToHex(key[:])})
+	device := ConfigOwnDevice {
+		device_key = common.encodeBytesToHex(key[:]),
+	}
+	if index := Config_deviceNamedIndex(config^, deviceKey); index >= 0 {
+		device.name = strings.clone(config.own_devices[index].name)
+		device.named_at = config.own_devices[index].named_at
+	}
+	append(&config.own_devices, device)
 	return true
+}
+
+// The key that the computer has now which had deviceKey once, by account_key_successor: a computer
+// that went by the account key has another one since the account got its passphrase.
+@(private = "file")
+configDeviceNow :: proc(
+	config: Config,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> common.DevicePublicKeyBytes {
+	successor: common.DevicePublicKeyBytes
+	if configIsDevice(config.public_key, deviceKey) &&
+	   common.decodeHexIntoBuffer(config.account_key_successor, successor[:]) {
+		return successor
+	}
+	return deviceKey
+}
+
+// Where the name is in own_devices that was given here to the device, or -1. One that has the
+// account key's place still goes by the name of that, until the user knows of the new key.
+Config_deviceNamedIndex :: proc(config: Config, deviceKey: common.DevicePublicKeyBytes) -> int {
+	index := Config_ownDeviceIndex(config, deviceKey)
+	if index < 0 && configIsDevice(config.account_key_successor, deviceKey) {
+		accountKey: common.DevicePublicKeyBytes
+		if common.decodeHexIntoBuffer(config.public_key, accountKey[:]) {
+			index = Config_ownDeviceIndex(config, accountKey)
+		}
+	}
+	return index
 }
 
 // Notes a key backup that was written to path with a locked key from lockedAt. One that it replaced
@@ -791,7 +831,8 @@ Config_nameDevice :: proc(
 
 // Takes a name that the device from gave to deviceKey, if it is newer than the last one from there:
 // a server can hand an old message out again. deviceKey is on the account's list, now is in Unix
-// milliseconds. Returns whether anything changed.
+// milliseconds. Returns whether anything changed. Both devices are noted by the keys that they have
+// now.
 Config_learnDeviceName :: proc(
 	config: ^Config,
 	deviceKey, from: common.DevicePublicKeyBytes,
@@ -801,6 +842,7 @@ Config_learnDeviceName :: proc(
 	if len(name) == 0 || len(deviceNameProblem(name)) > 0 {
 		return false
 	}
+	deviceKey, from := configDeviceNow(config^, deviceKey), configDeviceNow(config^, from)
 	for &told in config.told_device_names {
 		if configIsDevice(told.device_key, deviceKey) && configIsDevice(told.told_by, from) {
 			if namedAt <= told.named_at {
@@ -812,7 +854,6 @@ Config_learnDeviceName :: proc(
 			return true
 		}
 	}
-	deviceKey, from := deviceKey, from
 	append(
 		&config.told_device_names,
 		ConfigToldName {
@@ -826,10 +867,38 @@ Config_learnDeviceName :: proc(
 	return true
 }
 
+// account_key_successor is new: what others call that computer, and what it calls them, goes by its
+// new key from now on.
+@(private = "file")
+Config_toldNamesFollow :: proc(config: ^Config) {
+	previous := config.told_device_names
+	config.told_device_names = make([dynamic]ConfigToldName, 0, len(previous))
+	for told in previous {
+		deviceKey, from: common.DevicePublicKeyBytes
+		if common.decodeHexIntoBuffer(told.device_key, deviceKey[:]) &&
+		   common.decodeHexIntoBuffer(told.told_by, from[:]) {
+			// Of two for one computer the newer one stays.
+			Config_learnDeviceName(
+				config,
+				deviceKey,
+				from,
+				told.name,
+				told.named_at,
+				told.told_at,
+			)
+		}
+		delete(told.device_key)
+		delete(told.told_by)
+		delete(told.name)
+	}
+	delete(previous)
+}
+
 // This profile was a copy of from's, whose names came with it. While that computer is on the list
 // they are its word: it may change them, and tells the others itself. Once it is gone they count as
 // given here. now is in Unix milliseconds.
 Config_namesCameFrom :: proc(config: ^Config, from: common.DevicePublicKeyBytes, now: u64) {
+	from := configDeviceNow(config^, from)
 	known, _ := Config_deviceLists(config^)
 	defer common.KnownDeviceLists_deinit(&known)
 	isActive := false
@@ -869,7 +938,7 @@ Config_deviceNameFrom :: proc(
 	name: string,
 	from: Maybe(common.DevicePublicKeyBytes),
 ) {
-	if index := Config_ownDeviceIndex(config, deviceKey); index >= 0 {
+	if index := Config_deviceNamedIndex(config, deviceKey); index >= 0 {
 		if given := config.own_devices[index].name; len(given) > 0 {
 			return given, nil
 		}
