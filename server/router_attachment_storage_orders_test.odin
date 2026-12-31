@@ -43,7 +43,7 @@ ordersTestInit :: proc(t: ^testing.T) -> ^OrdersTest {
 	config.attachmentPendingHours = DEFAULT_ATTACHMENT_PENDING_HOURS
 	config.attachmentDir = test.dir
 	// As in a server that just started: the storage thread has not registered its endpoint.
-	config.storageFd = 0
+	config.storageEndpoint = .Unknown
 	// Not a defer in the test: one that fails must not leave its storage thread behind, which
 	// would take the next test's messages.
 	testing.cleanup(t, proc(test: rawptr) {
@@ -73,7 +73,7 @@ ordersTestStartStorage :: proc(test: ^OrdersTest) {
 @(private = "file")
 ordersTestStopStorage :: proc(test: ^OrdersTest) {
 	start := time.tick_now()
-	for sync.atomic_load(&test.h.pm.config.storageFd) == 0 {
+	for sync.atomic_load(&test.h.pm.config.storageEndpoint) == .Unknown {
 		assert(time.tick_since(start) < ORDERS_TEST_TIMEOUT, "expected the thread to register")
 		time.sleep(time.Millisecond)
 	}
@@ -144,16 +144,16 @@ ordersTestAnswer :: proc(
 @(private = "file")
 ordersTestSettle :: proc(test: ^OrdersTest, loc := #caller_location) {
 	start := time.tick_now()
-	mainFd := test.h.pm.config.mainFd
+	mainEndpoint := test.h.pm.config.mainEndpoint
 	for len(test.h.state.attachments.pending) > 0 {
 		assert(
 			time.tick_since(start) < ORDERS_TEST_TIMEOUT,
 			fmt.tprintf("expected an answer to %v", test.h.state.attachments.pending),
 			loc,
 		)
-		message, err := IPC_Client_poll(mainFd)
+		message, err := IPC_Client_poll(mainEndpoint)
 		if err != nil {
-			IPC_Client_wait(mainFd, 10 * time.Millisecond)
+			IPC_Client_wait(mainEndpoint, 10 * time.Millisecond)
 			continue
 		}
 		response, ok := message.(StorageResponse)

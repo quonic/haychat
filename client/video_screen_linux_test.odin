@@ -21,6 +21,7 @@ import "core:thread"
 import "core:time"
 import "dbusload/silentbus"
 import "screencast"
+import "screencast/monitormock"
 import "screencast/portalmock"
 import "vpx"
 
@@ -306,6 +307,107 @@ testVideoScreenX11SourceRefusesAMonitorOffTheScreen :: proc(t: ^testing.T) {
 		strings.contains(VideoScreenOpenResult_error(&result), "outside"),
 		fmt.tprintf("want the reason, got %q", VideoScreenOpenResult_error(&result)),
 	)
+}
+
+// A mode change during a share: the encoder and the viewer go on at the monitor's new size. A
+// monitor that is off for a moment does not end the share; one that stays off does.
+@(test)
+testVideoScreenX11SourceFollowsTheMonitor :: proc(t: ^testing.T) {
+	test: ScreenTestDisplay
+	if !screenTestStartXvfb(t, &test) {
+		return
+	}
+	defer screenTestStopXvfb(&test)
+	monitor: monitormock.Monitor
+	if !screenTestPrerequisite(t, monitormock.start(&monitor, test.name), "libXrandr") {
+		return
+	}
+	defer monitormock.stop(&monitor)
+	result: VideoScreenOpenResult
+	source, ok := videoOpenScreenX11(
+		{displayName = test.name, rect = {0, 0, 640, 480}, fps = 30},
+		&result,
+	)
+	assert(ok, fmt.tprintf("the X11 source: %s", VideoScreenOpenResult_error(&result)))
+	defer VideoSource_close(&source)
+	frame: VideoSourceFrame
+	assert(VideoSource_nextFrame(&source, &frame, 100) == .Frame, "the first mode")
+	monitormock.turnOff(&monitor)
+	assert(VideoSource_nextFrame(&source, &frame, 10) == .NoFrame, "off for a moment")
+	monitormock.setMode(&monitor, 480, 320, {0, 0, 480, 320})
+	assert(
+		VideoSource_nextFrame(&source, &frame, 100) == .Frame &&
+		frame.width == 480 &&
+		frame.height == 320,
+		fmt.tprintf("want 480x320, got %dx%d", frame.width, frame.height),
+	)
+
+	if vpx.load() {
+		screenTestLoopbackThroughAModeChange(&test, &monitor)
+	} else if os.get_env("HAYCHAT_REQUIRE_VIDEO_TESTS", context.temp_allocator) == "1" {
+		testing.fail_now(t, fmt.tprintf("the video codec is required: %s", vpx.loadError()))
+	}
+
+	monitormock.turnOff(&monitor)
+	started := time.tick_now()
+	ended := VideoSourceResult.NoFrame
+	for ended == .NoFrame && time.tick_since(started) < 10 * time.Second {
+		ended = VideoSource_nextFrame(&source, &frame, 100)
+	}
+	gone := time.duration_milliseconds(time.tick_since(started))
+	assert(ended == .EndOfStream, fmt.tprintf("want the end, got %v", ended))
+	assert(gone >= VIDEO_X11_MONITOR_GONE_MS, fmt.tprintf("ended after %.0f ms", gone))
+	assert(
+		strings.contains(VideoSource_lastError(&source), "turned off or disconnected"),
+		fmt.tprintf("want the reason, got %q", VideoSource_lastError(&source)),
+	)
+}
+
+@(private = "file")
+screenTestLoopbackThroughAModeChange :: proc(
+	test: ^ScreenTestDisplay,
+	monitor: ^monitormock.Monitor,
+) {
+	result: VideoScreenOpenResult
+	source, ok := videoOpenScreenX11(
+		{displayName = test.name, rect = {0, 0, 480, 320}, fps = 30},
+		&result,
+	)
+	assert(ok, fmt.tprintf("the X11 source: %s", VideoScreenOpenResult_error(&result)))
+	store: VideoFrameStore
+	VideoFrameStore_init(&store)
+	defer VideoFrameStore_destroy(&store)
+	key := VideoStreamKey{roomID = 1, userID = 1, kind = .Screen}
+	loopback: VideoLoopback
+	assert(
+		VideoLoopback_open(
+			&loopback,
+			{kind = .Screen, targetKbps = 800, threads = 1},
+			source,
+			&store,
+			key,
+		),
+		"expected the loopback",
+	)
+	defer VideoLoopback_close(&loopback)
+	// Smaller and then larger than the size the encoder opened with.
+	for size in ([?][2]int{{480, 320}, {320, 240}, {640, 480}}) {
+		monitormock.setMode(monitor, size.x, size.y, {0, 0, size.x, size.y})
+		encoded := 0
+		for _ in 0 ..< 6 {
+			if VideoLoopback_step(&loopback) == .Encoded {
+				encoded += 1
+			}
+		}
+		reader := VideoFrameStore_acquire(&store, key)
+		assert(encoded > 0 && reader != nil, fmt.tprintf("%v: nothing encoded", size))
+		defer VideoFrameSlot_release(reader)
+		decoded, _ := VideoFrameSlot_latest(reader)
+		assert(
+			decoded != nil && decoded.width == size.x && decoded.height == size.y,
+			fmt.tprintf("%v: the viewer has another size", size),
+		)
+	}
 }
 
 @(private = "file")

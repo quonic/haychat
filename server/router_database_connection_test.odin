@@ -95,7 +95,7 @@ testRouterReadsEverythingAgainOnceTheDatabaseIsBack :: proc(t: ^testing.T) {
 	video, restricted, accounts, rooms, conversations, users, reportCounts, reportSweeps: int
 	devices: int
 	for {
-		msg, err := IPC_Client_poll(h.databaseFd)
+		msg, err := IPC_Client_poll(h.databaseEndpoint)
 		if err != nil {
 			break
 		}

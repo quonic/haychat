@@ -210,6 +210,7 @@ IMPORT_RULES := [?]ImportRule {
 		{
 			"client/dbusload",
 			"client/dbusload/silentbus",
+			"client/screencast/monitormock",
 			"client/screencast/portalmock",
 			"client/testhost",
 		},

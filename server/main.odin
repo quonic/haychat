@@ -333,7 +333,7 @@ queueMainInterruptShutdown :: proc(pm: ^ProcessManager) {
 	fmt.println("[Main] Received SIGINT (Ctrl+C), starting graceful shutdown")
 
 	mainContext := IPC_Server_Context{}
-	IPC_Server_send(&mainContext, pm.config.mainFd, ProcessShutdown{})
+	IPC_Server_send(&mainContext, pm.config.mainEndpoint, ProcessShutdown{})
 }
 
 // What the database worker's start may take without its migrations, which have no limit (#327):
@@ -676,8 +676,8 @@ MainRouterState_isHandshakeMessage :: proc(messageType: common.MessageType) -> b
 
 MainRouterState_sendPeerPacket :: proc(pm: ^ProcessManager, peerID: u32, packetBytes: []u8) {
 	IPC_Server_send(
-		&pm.config.networkSocket,
-		pm.config.networkFd,
+		&pm.config.networkContext,
+		pm.config.networkEndpoint,
 		NetworkSendData{peerId = peerID, channel = .Chat, data = packetBytes},
 	)
 }
@@ -794,8 +794,8 @@ MainRouterState_logUnsealedRefusal :: proc(state: ^MainRouterState, peerID: u32,
 
 MainRouterState_disconnectPeer :: proc(pm: ^ProcessManager, peerID: u32) {
 	IPC_Server_send(
-		&pm.config.networkSocket,
-		pm.config.networkFd,
+		&pm.config.networkContext,
+		pm.config.networkEndpoint,
 		NetworkDisconnectPeer{peerId = peerID},
 	)
 }
@@ -1057,8 +1057,8 @@ MainRouterState_enqueueChannelDatabaseRequest :: proc(
 	pendingRequest.peerID = peerID
 	state.pendingDatabaseRequests[pendingRequest.requestID] = pendingRequest
 	IPC_Server_send(
-		&pm.config.databaseSocket,
-		pm.config.databaseFd,
+		&pm.config.databaseContext,
+		pm.config.databaseEndpoint,
 		DatabaseQuery{request_id = pendingRequest.requestID, request = request},
 	)
 }
@@ -2995,10 +2995,6 @@ main :: proc() {
 	}
 	delete(retiredVariables)
 
-	config.networkSocketName = fmt.aprintf("%s_network", SERVER_SOCKET)
-	config.databaseSocketName = fmt.aprintf("%s_database", SERVER_SOCKET)
-	config.storageSocketName = fmt.aprintf("%s_storage", SERVER_SOCKET)
-
 	pm := initProcessManager(&config)
 
 	mainInterruptRequested = false
@@ -3082,7 +3078,7 @@ waitForDatabaseStartupAckWithTimeout :: proc(
 			migrationReport = databaseMigrationNextReport(migrationReport)
 		}
 
-		msg, err := IPC_Client_poll(pm.config.mainFd)
+		msg, err := IPC_Client_poll(pm.config.mainEndpoint)
 		if err != nil {
 			sync.mutex_lock(&pm.processMutex)
 			databaseRunning := pm.databaseProcess.isRunning
@@ -3097,7 +3093,7 @@ waitForDatabaseStartupAckWithTimeout :: proc(
 				)
 			}
 
-			IPC_Client_wait(pm.config.mainFd, MAIN_IDLE_WAIT)
+			IPC_Client_wait(pm.config.mainEndpoint, MAIN_IDLE_WAIT)
 			continue
 		}
 
@@ -3161,7 +3157,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 		// results back up behind the supervisor checks and the yield.
 		processed := 0
 		for running && processed < MAIN_IPC_DRAIN_LIMIT {
-			msg, err := IPC_Client_poll(pm.config.mainFd)
+			msg, err := IPC_Client_poll(pm.config.mainEndpoint)
 			if err != nil {
 				break
 			}
@@ -3229,7 +3225,7 @@ mainLoop :: proc(pm: ^ProcessManager) {
 
 		// Sleep on the queue instead of spinning; a push wakes the wait at once.
 		if running && processed == 0 {
-			IPC_Client_wait(pm.config.mainFd, MAIN_IDLE_WAIT)
+			IPC_Client_wait(pm.config.mainEndpoint, MAIN_IDLE_WAIT)
 		}
 	}
 
@@ -3268,7 +3264,7 @@ mainLoopHandleMessage :: proc(
 		MainRouterState_handleNetworkDataReceived(pm, routerState, m)
 		delete(m.data)
 	case DatabaseQuery:
-		IPC_Server_send(&pm.config.databaseSocket, pm.config.databaseFd, m)
+		IPC_Server_send(&pm.config.databaseContext, pm.config.databaseEndpoint, m)
 	case DatabaseQueryResult:
 		MainRouterState_handleDatabaseResult(pm, routerState, m.request_id, m.response)
 	case DatabaseError:
