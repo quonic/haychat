@@ -1664,6 +1664,51 @@ testJoinedNumberLiesBelowWhatAMemberSeesAgainstPostgreSQL :: proc(t: ^testing.T)
 	expect(conn, "an unencrypted room", open, bob, 0)
 }
 
+// #420: a message that lost an edit has a number above those of the edits it still has. Somebody
+// whose joined_at lies before it, but who is only written now, may read them all the same.
+@(test)
+testJoinedNumberLiesBelowTheEditsOfAMessageAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, _ := syncTestOpen(t, "sync_joined_edits")
+	alice := databaseAdminTestUser(conn, "joined-alice")
+	bob := databaseAdminTestUser(conn, "joined-bob")
+	room := syncTestRoom(conn, "joined-room", true, SYNC_TEST_FROM_JOIN)
+	syncTestJoin(conn, room, alice, "4 hours")
+	old := syncTestPost(conn, room, alice)
+	syncTestExec(
+		conn,
+		"UPDATE chat_messages SET created_at = now() - interval '3 hours' WHERE id = %d",
+		old.messageID,
+	)
+	message := syncTestPost(conn, room, alice)
+	// An edit of a message from before bob joined is no reason to begin lower.
+	_ = syncTestEdit(conn, room, alice, old)
+	first := syncTestEdit(conn, room, alice, message)
+	second := syncTestEdit(conn, room, alice, message)
+	syncTestExec(
+		conn,
+		"DELETE FROM chat_message_edits WHERE change_id = %d; " +
+		"UPDATE chat_messages SET edit_count = 1 WHERE id = %d",
+		second.changeID,
+		message.messageID,
+	)
+	syncTestJoin(conn, room, bob, "1 hour")
+	joined := syncTestInt(
+		conn,
+		"SELECT joined_change_id::text FROM room_members WHERE room_id = %d AND user_id = %d",
+		room,
+		bob,
+	)
+	assert(
+		joined == first.changeID - 1,
+		fmt.tprintf("expected bob to begin at %d, got %d", first.changeID - 1, joined),
+	)
+	page := syncTestPage(conn, bob, room, 0, 0)
+	assert(len(page.items) == 2, fmt.tprintf("expected the edit and its message, got %v", page))
+}
+
 // A message gets a new number when it is deleted or loses edits (deploy/sql/truncate-room-log.sql
 // and delete-v1-history.sql take some away), whoever writes the statement, and never for anything
 // else: a new edit has a number of its own.

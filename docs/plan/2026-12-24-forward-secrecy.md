@@ -819,8 +819,9 @@ PostgreSQL end a transaction that stalls (`idle_in_transaction_session_timeout`)
 before they joined has changed. `lastChangeId`, the number before, and the pages are computed for
 each recipient from what they may read. For them an edit or a delete of an older message does not
 exist. `room_members.joined_change_id` is a number below everything a From join member may see, so
-that finding out that there is nothing does not read the whole room. The rule itself stays
-`joined_at`. The one number that is the same for everybody is `upTo`: it counts all messages of the
+that finding out that there is nothing does not read the whole room. It counts the edits of the
+messages after `joined_at` too: a message that lost an edit has a number above those of the edits it
+still has (#420, migration 37). The rule itself stays `joined_at`. The one number that is the same for everybody is `upTo`: it counts all messages of the
 server. That tells an account how much is written on the whole server, which message IDs have
 always told it.
 
