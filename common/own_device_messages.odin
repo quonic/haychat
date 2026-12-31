@@ -56,6 +56,9 @@ import "core:unicode/utf8"
 //   DeviceName       0  32  the device
 //                    32 8   when it was named, Unix milliseconds (0: not known)
 //                    40 -   the name, UTF-8
+//   LockedAccountKey       the 176 bytes of client/account_lock.odin
+//   RemovedDeviceAnswers   the user's word that a device was lost, and the answers about it
+//                          (common/lost_device.odin)
 
 OWN_DEVICE_AAD_DOMAIN :: "haychat-own-device-v1"
 OWN_DEVICE_AAD_SIZE :: len(OWN_DEVICE_AAD_DOMAIN) + 3 * AUTH_IDENTITY_PUBLIC_KEY_SIZE
@@ -106,7 +109,8 @@ OwnItemKind :: enum u8 {
 	// The account key locked with the passphrase (section 4.2), by a device that has it in no other
 	// form.
 	LockedAccountKey     = 6,
-	// Reserved for MD6, part 6C: the user's answers about a removed device (section 8.1).
+	// The user's word that a removed device was lost or stolen, and since when, with the answers
+	// about what it did in the encrypted rooms of one server (section 8.1). Protocol 60.
 	RemovedDeviceAnswers = 7,
 }
 

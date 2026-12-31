@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 59
+protocolVersion: ProtocolVersion = 60
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -574,6 +574,9 @@ MessageType :: enum {
 	ClientFetchOwnDeviceMessages, // ClientFetchOwnDeviceMessagesPayload: what waits for me
 	ServerOwnDeviceMessages, // ServerOwnDeviceMessagesPayload: a page of them, or a new one
 	ClientConfirmOwnDeviceMessages, // ClientConfirmOwnDeviceMessagesPayload: I have these
+	// Protocol 60 (#86, lost_device.odin): whom a lost device let into an encrypted room.
+	ClientRemoveAddedByLost, // ClientRemoveAddedByLostPayload: take this person out
+	ServerRemoveAddedByLostResult, // ServerRemoveAddedByLostResultPayload: what came of it
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -2852,6 +2855,8 @@ DatabaseQueryRequest :: union {
 	DatabaseRepairDevicesRequest,
 	// Messages between an account's devices (protocol 59, common/own_device_protocol.odin).
 	DatabaseOwnDevicesRequest,
+	// The server's help against somebody whom a lost device let in (protocol 60, lost_device.odin).
+	DatabaseRemoveAddedByLostRequest,
 	// Message sync (protocol 53, common/message_sync.odin).
 	DatabaseSyncMessagesRequest,
 	DatabaseChangedDirectsRequest,
@@ -3296,6 +3301,7 @@ DatabaseQueryResult :: union {
 	DatabaseDevicesResult,
 	DatabaseRepairDevicesResult, // Protocol 55
 	DatabaseOwnDevicesResult, // Protocol 59
+	DatabaseRemoveAddedByLostResult, // Protocol 60
 	DatabaseSyncMessagesResult,
 	DatabaseChangedDirectsResult,
 	DatabaseSyncMarksResult,

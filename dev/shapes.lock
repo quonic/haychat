@@ -1,8 +1,20 @@
 # Written by ./dev/lint.sh --update; see dev/tools/repo-lint/shapes.odin. Never by hand.
-[wire] protocolVersion 59
+[wire] protocolVersion 60
 AccountDevice.deviceKey: DevicePublicKeyBytes
 AccountDevice.isOnline: bool
 AccountDevice.lastSeenDay: int
+AddedByLostResult.AddedBefore = 7
+AddedByLostResult.AddedTooLongAgo = 8
+AddedByLostResult.DayUnknown = 6
+AddedByLostResult.DeviceNotRemoved = 9
+AddedByLostResult.Failed = 11
+AddedByLostResult.Invalid = 10
+AddedByLostResult.NotAllowed = 2
+AddedByLostResult.NotMember = 1
+AddedByLostResult.OtherAdded = 5
+AddedByLostResult.Removed = 0
+AddedByLostResult.RequesterManages = 3
+AddedByLostResult.TargetManages = 4
 AdminAction.Ban = 3
 AdminAction.DecideRegistration = 9
 AdminAction.DeleteRole = 5
@@ -243,6 +255,9 @@ ClientPublishEncryptionKeyPayload.kemAlgorithm: KEMAlgorithm
 ClientPublishEncryptionKeyPayload.kemPublicKey: KEMPublicKeyBytes
 ClientPublishEncryptionKeyPayload.signature: SignatureBytes
 ClientRejectRoomKeyEnvelopePayload.envelopeId: int
+ClientRemoveAddedByLostPayload.lost: []u8
+ClientRemoveAddedByLostPayload.roomId: int
+ClientRemoveAddedByLostPayload.userId: int
 ClientReportMessagePayload.clientMessageId: ClientMessageID
 ClientReportMessagePayload.content: string
 ClientReportMessagePayload.conversationId: int
@@ -524,6 +539,7 @@ MessageType.ClientOwnDeviceMessage = 278
 MessageType.ClientPublishEncryptionKey = 161
 MessageType.ClientRegister = 14
 MessageType.ClientRejectRoomKeyEnvelope = 229
+MessageType.ClientRemoveAddedByLost = 283
 MessageType.ClientRemoveRole = 30
 MessageType.ClientRemoveRoomMember = 58
 MessageType.ClientReportMessage = 255
@@ -637,6 +653,7 @@ MessageType.ServerRegistrationMode = 192
 MessageType.ServerRegistrationRequestUpdated = 201
 MessageType.ServerRegistrationRequests = 199
 MessageType.ServerRegistrationRequired = 190
+MessageType.ServerRemoveAddedByLostResult = 284
 MessageType.ServerRemovedRole = 31
 MessageType.ServerRestart = 129
 MessageType.ServerRestartServer = 117
@@ -1073,6 +1090,9 @@ ServerRegistrationRequestsPayload.requests: [dynamic]RegistrationRequestSummary
 ServerRegistrationRequiredPayload.message: string
 ServerRegistrationRequiredPayload.mode: RegistrationMode
 ServerRegistrationRequiredPayload.status: RegistrationRequestStatus
+ServerRemoveAddedByLostResultPayload.result: AddedByLostResult
+ServerRemoveAddedByLostResultPayload.roomId: int
+ServerRemoveAddedByLostResultPayload.userId: int
 ServerRoleDeletedPayload.roleId: int
 ServerRoleListPayload.roles: [dynamic]RoleSummary
 ServerRoleUpdatedPayload.role: RoleSummary
