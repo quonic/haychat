@@ -1176,8 +1176,8 @@ chains, online, two runs. Opening the envelopes is the small part.
 
 ### With the changes in the client
 
-`main` at d11e0801 (protocol 56, migration 37) and the same with the change, 2026-12-30, both builds at
-the same time on the same machine (load average 28 to 97), 10 members, `dev/key-forwards-measure.sh`.
+`main` at d11e0801 (protocol 56, migration 37) and the same with the change, 2026-12-30, on the same
+machine with other work on it (load average 28 to 97), 10 members, `dev/key-forwards-measure.sh`.
 The change has no part in the protocol or in the files:
 
 - The key store is saved, and waiting messages are looked at, once per frame.
