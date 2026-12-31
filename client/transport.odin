@@ -33,6 +33,8 @@ ClientTransportResult :: struct {
 	// ended in the registering state.
 	registration:        common.ServerRegistrationRequiredPayload,
 	hasRegistration:     bool,
+	// The server asked for the account's device lists, and the response has them (#86).
+	bringsLists:         bool,
 }
 
 ClientTransportRuntimeEventKind :: enum {
@@ -277,6 +279,9 @@ ClientTransportRuntimeEvent :: struct {
 	// signed in with (owned), are set on Connected.
 	userDeviceLists:   [dynamic]common.UserDeviceList,
 	deviceLists:       [dynamic][]u8,
+	// Why the server does not let this device in (ConnectFailed and SessionEnded with
+	// DeviceRefused, #86). deviceLists has the lists that it gave as the reason, not checked yet.
+	deviceRefusal:     common.DeviceRefusal,
 	deviceListsResult: common.DeviceListsResult,
 	signInDevice:      common.SignInDevice,
 	signedInName:      string,
@@ -409,6 +414,13 @@ ClientServerTransport :: struct {
 	authenticatedIsRestricted: bool,
 	// Protocol 50: what the server said of this device; owned until the Connected event takes it.
 	authenticatedDevice:       common.SignInDevice,
+	// #86: the account's newest device lists (ClientServerTransport_setDeviceLists), for a server
+	// that does not know this device; owned. bringsLists: they are on their way in this attempt,
+	// and the next sealed packet is the answer to the sign-in. The refusal of the last attempt or
+	// session, until its event takes it.
+	deviceLists:               [dynamic][]u8,
+	bringsLists:               bool,
+	refusal:                   common.ServerDeviceRefusedPayload,
 	// Protocol 53: the history the server's change numbers belong to.
 	authenticatedHistoryID:    common.HistoryID,
 	// Protocol 27 (D18): the server's attachment limits and this account's stored bytes, from
@@ -537,6 +549,7 @@ ClientServerTransport_clearSessionRuntimeState :: proc(transport: ^ClientServerT
 	transport.registrationPending = false
 	delete(transport.registrationRefusal)
 	transport.registrationRefusal = ""
+	transport.bringsLists = false
 }
 
 // Releases the ENet session and every string the transport owns.
@@ -548,6 +561,8 @@ ClientServerTransport_deinit :: proc(transport: ^ClientServerTransport) {
 	delete(transport.keyStoreDir)
 	delete(transport.authenticatedNickname)
 	delete(transport.authenticatedDevice.listNames)
+	common.deviceListsDelete(&transport.deviceLists)
+	common.ServerDeviceRefusedPayload_deinit(&transport.refusal)
 	delete(transport.registrationRefusal)
 	delete(transport.lastError)
 	delete(transport.pinnedServerPublicKey)
@@ -835,7 +850,25 @@ ClientServerTransport_init :: proc(
 		ClientServerTransport_deinit(&transport)
 		return {}, "failed to generate client ephemeral key pair", false
 	}
+	ClientServerTransport_setDeviceLists(&transport, config)
 	return transport, "", true
+}
+
+// Takes the account's newest device lists from the config, at most as many as go into one packet
+// (a config never has more, Config_setDeviceLists). Under the worker lock once the network runs.
+ClientServerTransport_setDeviceLists :: proc(transport: ^ClientServerTransport, config: Config) {
+	common.deviceListsDelete(&transport.deviceLists)
+	for text in config.device_lists {
+		if len(transport.deviceLists) == common.DEVICE_LISTS_PER_PACKET_MAX {
+			break
+		}
+		list := make([]u8, len(text) / 2)
+		if !common.decodeHexIntoBuffer(text, list) {
+			delete(list)
+			continue
+		}
+		append(&transport.deviceLists, list)
+	}
 }
 
 // Builds the transport for one server; a config that cannot work yields a failed transport
@@ -892,6 +925,7 @@ ClientServerTransport_sendENetPacket :: proc(
 
 ClientServerTransport_beginHandshake :: proc(transport: ^ClientServerTransport) -> ([]u8, bool) {
 	transport.pendingKeysReady = false
+	transport.bringsLists = false
 	transport.transport.phase = .ClientHelloSent
 
 	clientHello := common.ClientHello {
@@ -1073,12 +1107,17 @@ ClientServerTransport_handleIncomingPacket :: proc(
 	case .EncryptedPacket:
 		// The server's first sealed packet, sequence 0, answers the sign-in. The keys the
 		// challenge derived become active for it, exactly once: activating them again would
-		// start both counters over.
-		if transport.transport.phase != .AwaitingAuthResult || !transport.pendingKeysReady {
-			ClientServerTransport_fail(transport, "encrypted packet received before the keys exist")
-			return result, false
+		// start both counters over. After a question for the device lists the second one answers.
+		if !transport.bringsLists {
+			if transport.transport.phase != .AwaitingAuthResult || !transport.pendingKeysReady {
+				ClientServerTransport_fail(
+					transport,
+					"encrypted packet received before the keys exist",
+				)
+				return result, false
+			}
+			ClientServerTransport_activatePendingKeys(transport)
 		}
-		ClientServerTransport_activatePendingKeys(transport)
 		innerPacket, openOK := common.openPacketForSession(&transport.transport, outerPacket)
 		if !openOK {
 			ClientServerTransport_fail(transport, "failed to open the server's sign-in answer")
@@ -1129,6 +1168,8 @@ ClientServerTransport_handleSignInAnswer :: proc(
 	result: ClientTransportResult,
 	ok: bool,
 ) {
+	broughtLists := transport.bringsLists
+	transport.bringsLists = false
 	#partial switch innerPacket.messageType {
 	case .ServerAuthSuccess:
 		authSuccess: common.ServerAuthSuccessPayload
@@ -1171,22 +1212,38 @@ ClientServerTransport_handleSignInAnswer :: proc(
 		return result, false
 
 	case .ServerDeviceRefused:
-		// Protocol 50 (#86). What the lists say is for the client that signs in as another device
-		// than the first (MD5).
+		// Protocol 50 (#86).
 		refused: common.ServerDeviceRefusedPayload
-		decodeErr := cbor.unmarshal(innerPacket.payload, &refused)
-		defer common.ServerDeviceRefusedPayload_deinit(&refused)
-		if decodeErr != nil {
+		if cbor.unmarshal(innerPacket.payload, &refused) != nil {
+			common.ServerDeviceRefusedPayload_deinit(&refused)
 			ClientServerTransport_fail(transport, "invalid device refusal payload")
 			return result, false
 		}
 		ClientServerTransport_fail(transport, common.deviceRefusalMessage(refused.refusal))
+		ClientServerTransport_keepRefusal(transport, refused)
 		return result, false
 
 	case .ServerDeviceListRequired:
-		// Protocol 50 (#86). A client that signs in with the account key has no list to send.
-		ClientServerTransport_fail(transport, common.deviceRefusalMessage(.NotListed))
-		return result, false
+		// Protocol 50 (#86): the server does not know this device. The account's lists do, and the
+		// server then answers the sign-in again. It gets them once: they are all the newest ones.
+		if broughtLists || len(transport.deviceLists) == 0 {
+			ClientServerTransport_fail(transport, common.deviceRefusalMessage(.NotListed))
+			return result, false
+		}
+		packetBytes, packetOK := ClientServerTransport_buildEncryptedPacketBytes(
+			transport,
+			.ClientStoreDeviceLists,
+			common.ClientStoreDeviceListsPayload{lists = transport.deviceLists},
+		)
+		if !packetOK {
+			ClientServerTransport_fail(transport, "failed to encode the device lists")
+			return result, false
+		}
+		transport.bringsLists = true
+		result.responsePacketBytes = packetBytes
+		result.hasResponse = true
+		result.bringsLists = true
+		return result, true
 
 	case .ServerProtocolError:
 		protocolError: common.ProtocolErrorResponse
@@ -1207,6 +1264,15 @@ ClientServerTransport_handleSignInAnswer :: proc(
 		fmt.tprintf("unexpected answer to the sign-in: %v", innerPacket.messageType),
 	)
 	return result, false
+}
+
+// Keeps a refusal for the event that reports it. refused is owned.
+ClientServerTransport_keepRefusal :: proc(
+	transport: ^ClientServerTransport,
+	refused: common.ServerDeviceRefusedPayload,
+) {
+	common.ServerDeviceRefusedPayload_deinit(&transport.refusal)
+	transport.refusal = refused
 }
 
 // Ends the attempt on an unencrypted ServerAuthFailure or ServerProtocolError (protocol 46,
@@ -3007,13 +3073,11 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 	case .ServerDeviceRefused:
 		// This device was just removed from the account, and the server is about to disconnect.
 		payload: common.ServerDeviceRefusedPayload
-		decodeOK := cbor.unmarshal(innerPacket.payload, &payload) == nil
-		defer common.ServerDeviceRefusedPayload_deinit(&payload)
-		return ClientServerTransport_deviceRefused(
-			transport,
-			time.tick_now(),
-			decodeOK ? payload.refusal : .Removed,
-		)
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil {
+			common.ServerDeviceRefusedPayload_deinit(&payload)
+			payload.refusal = .Removed
+		}
+		return ClientServerTransport_deviceRefused(transport, time.tick_now(), payload)
 
 	case .ServerSessionEnded:
 		payload: common.ServerSessionEndedPayload

@@ -4,6 +4,7 @@ package client
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -337,6 +338,12 @@ testSealedDeviceRefusalWaitsForTheUser :: proc(t: ^testing.T) {
 			event.message,
 			event.failureKind,
 		)
+		// Why, and the lists that show it, go to whoever checks them.
+		if refused, isRefusal := payload.(common.ServerDeviceRefusedPayload); isRefusal {
+			testing.expect_value(t, event.deviceRefusal, refused.refusal)
+			testing.expect_value(t, len(event.deviceLists), len(refused.lists))
+			testing.expect_value(t, session.transport.refusal.lists == nil, true)
+		}
 	}
 	list := [1]u8{1}
 	for refusal in common.DeviceRefusal {
@@ -356,6 +363,75 @@ testSealedDeviceRefusalWaitsForTheUser :: proc(t: ^testing.T) {
 		common.ServerDeviceListRequiredPayload{},
 		common.deviceRefusalMessage(.NotListed),
 	)
+}
+
+// #86: a device that the server does not know gives it the account's lists, once, and then gets
+// another answer to the same sign-in.
+@(test)
+testSignInBringsTheDeviceLists :: proc(t: ^testing.T) {
+	Answer :: enum {
+		AuthSuccess,
+		AskedAgain,
+		Refused,
+	}
+	for answer in Answer {
+		session: SignInTestSession
+		signInTestSession_init(&session)
+		defer signInTestSession_deinit(&session)
+		transport := &session.transport
+		append(&session.config.device_lists, strings.clone("0102"), strings.clone("03"))
+		ClientServerTransport_setDeviceLists(transport, session.config)
+
+		question := common.ServerDeviceListRequiredPayload{}
+		result, ok := signInTestDeliver(&session, .ServerDeviceListRequired, question)
+		defer delete(result.responsePacketBytes)
+		testing.expect(t, ok && result.bringsLists && result.hasResponse, "expected the lists")
+		outer: common.Packet
+		assert(cbor.unmarshal(result.responsePacketBytes, &outer) == nil, "expected a packet")
+		defer delete(outer.payload)
+		inner, openOK := common.openPacketForSession(&session.server, outer)
+		defer delete(inner.payload)
+		testing.expect(t, openOK && inner.messageType == .ClientStoreDeviceLists, "sealed lists")
+		brought: common.ClientStoreDeviceListsPayload
+		defer common.ClientStoreDeviceListsPayload_deinit(&brought)
+		testing.expect(
+			t,
+			cbor.unmarshal(inner.payload, &brought) == nil &&
+			len(brought.lists) == 2 &&
+			slice.equal(brought.lists[0], []u8{1, 2}) &&
+			slice.equal(brought.lists[1], []u8{3}) &&
+			!brought.hasBundle,
+			"expected both lists and no bundle",
+		)
+
+		switch answer {
+		case .AuthSuccess:
+			success := common.ServerAuthSuccessPayload{userId = 12, nickname = "alice"}
+			_, ok = signInTestDeliver(&session, .ServerAuthSuccess, success)
+			testing.expect(
+				t,
+				ok && !transport.bringsLists && transport.authenticatedUserID == 12,
+				"expected the device signed in",
+			)
+		case .AskedAgain:
+			_, ok = signInTestDeliver(&session, .ServerDeviceListRequired, question)
+			testing.expect(t, !ok, "expected no second try")
+			testing.expect_value(
+				t,
+				transport.lastError,
+				common.deviceRefusalMessage(.NotListed),
+			)
+		case .Refused:
+			refused := common.ServerDeviceRefusedPayload{refusal = .TooManyDevices}
+			_, ok = signInTestDeliver(&session, .ServerDeviceRefused, refused)
+			testing.expect(t, !ok, "expected the refusal")
+			testing.expect_value(
+				t,
+				transport.refusal.refusal,
+				common.DeviceRefusal.TooManyDevices,
+			)
+		}
+	}
 }
 
 // Protocol 50 (#86): the device signs whether the account should get the display name that it signs
