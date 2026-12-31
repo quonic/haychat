@@ -502,6 +502,68 @@ testARemovalMakesTheOthersTellEverything :: proc(t: ^testing.T) {
 	testing.expect_value(t, net.sentBy["desktop"], sent)
 }
 
+// Two computers each added a fifth one at the same time, and of the six the last does not count. It
+// is on the list and was not removed. The server hands out what it asked while it counted again and
+// again: nobody tells everything for that. Once it is removed, they do.
+@(test)
+testAComputerThatDoesNotCountMakesNobodyTellEverything :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	laptop := OwnTestNet_add(&net, "laptop")
+	OwnTestNet_add(&net, "phone")
+	OwnTestNet_add(&net, "tablet")
+	net.listed += 1
+	other := common.DeviceEntry {
+		deviceKey = testDevice().key,
+		addedAt   = net.listed,
+	}
+	fifth := OwnTestNet_add(&net, "fifth")
+	OwnTestComputer_meet(&net, desktop, .A, ownTestContact(OWN_TEST_BOB))
+	OwnTestNet_run(&net, 60_000)
+	content: [common.OWN_SEND_EVERYTHING_SIZE]u8
+	ASKED_AT :: 1_900_000_000_000
+	asked := common.OwnItem{.SendEverything, common.encodeOwnSendEverything(ASKED_AT, content[:])}
+	question := OwnTestNet_say(&net, fifth, .A, {asked})
+	defer delete(question.envelope)
+	question.envelope = slice.clone(question.envelope)
+
+	tellList :: proc(net: ^OwnTestNet) {
+		net.listed += 1
+		net.list = TestDeviceAccount_list(net.account, net.listed)
+		OwnTestNet_tellKeys(net, .A)
+		OwnTestNet_run(net, 60_000)
+	}
+	expectListed :: proc(computer, fifth: ^OwnTestComputer, isListed: bool) {
+		counts, listed := false, false
+		buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+		for device in State_activeDevices(&computer.state, &buffer) {
+			counts ||= device.deviceKey == fifth.device.key
+		}
+		for device in State_ownDeviceLists(&computer.state).devices {
+			listed ||= device.deviceKey == fifth.device.key && device.removedAt == 0
+		}
+		assert(!counts && listed == isListed, "expected the fifth not to count")
+	}
+	sent := net.sentBy["laptop"]
+	common.mergeDeviceEntries(&net.account.devices, {other})
+	tellList(&net)
+	expectListed(laptop, fifth, true)
+	for _ in 0 ..< 3 {
+		OwnTestNet_handOut(&net, laptop, .A, {question})
+		OwnTestNet_run(&net, 60_000)
+	}
+	testing.expect_value(t, net.sentBy["laptop"], sent)
+	known := OwnMessages_device(&laptop.state.ownMessages, fifth.device.key)
+	testing.expect(t, known.askedAt != ASKED_AT, "expected its question not noted")
+
+	TestDeviceAccount_remove(&net.account, fifth.device, 5_000)
+	tellList(&net)
+	expectListed(laptop, fifth, false)
+	testing.expect(t, net.sentBy["laptop"] > sent, "expected everything told after the removal")
+}
+
 // A computer that lacks something asks for everything. It gets it at most once an hour, however
 // often it asks.
 @(test)
