@@ -1078,3 +1078,24 @@ testSealedEditPlaintextChecks :: proc(t: ^testing.T) {
 		"expected a sealed edit of a plaintext message to fail",
 	)
 }
+
+// A row that shows no edit has no ID of one, and its device says nothing about an edit that comes
+// without an ID.
+@(test)
+testOnlyAnEditThatIsShownIsTakenAsChecked :: proc(t: ^testing.T) {
+	removed := MessageDeviceView {
+		state = .Removed,
+	}
+	for editID in ([?]int{0, -1, 7}) {
+		row := MessageEditView {
+			shownEditID = editID,
+			shownDevice = removed,
+		}
+		verdict := MessageEditVerdict {
+			status = .Verified,
+		}
+		isShown := messageEditTakeShown(&row, {id = editID}, &verdict)
+		testing.expect_value(t, isShown, editID > 0)
+		testing.expect_value(t, verdict.device, editID > 0 ? removed : {})
+	}
+}

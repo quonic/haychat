@@ -467,13 +467,13 @@ State_messageEditVerdict :: proc(
 
 // An edit that shown (nil for none) already shows was checked when it came, and what is said of its
 // device was settled then. The server may give another text the same IDs: that is another edit.
-@(private = "file")
 messageEditTakeShown :: proc(
 	shown: ^MessageEditView,
 	edit: common.MessageEdit,
 	verdict: ^MessageEditVerdict,
 ) -> bool {
 	if shown == nil ||
+	   shown.shownEditID <= 0 || // It shows none
 	   verdict.status != .Verified ||
 	   shown.shownEditID != edit.id ||
 	   shown.shownEditClientID != edit.clientMessageId ||
