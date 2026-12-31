@@ -348,7 +348,7 @@ ROOM_CHAIN_FORWARDS_WAIT_MS :: 5
 // ROOM_CHAIN_HISTORY_WAIT_MAX_MS even if they still come: whoever sends them may not have the one
 // that a message needs.
 ROOM_CHAIN_HISTORY_QUIET_MS :: 500
-ROOM_CHAIN_HISTORY_WAIT_MAX_MS :: 10_000
+ROOM_CHAIN_HISTORY_WAIT_MAX_MS :: 30_000
 
 // The chains that this account still has to forward to somebody it added (#79), the next one last.
 // They stay when the connection is lost and go on with the next one. When the client ends they are
