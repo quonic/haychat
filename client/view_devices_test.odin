@@ -17,7 +17,6 @@ SERVER :: 1201
 @(private = "file")
 SELF :: 1
 
-@(private = "file")
 DevicesViewTest :: struct {
 	surface:  ^SDL.Surface,
 	renderer: ^SDL.Renderer,
@@ -27,7 +26,6 @@ DevicesViewTest :: struct {
 }
 
 // An account with one computer and its first list.
-@(private = "file")
 DevicesViewTest_init :: proc(test: ^DevicesViewTest) {
 	servers := make([dynamic]Server, 0, 1, context.temp_allocator)
 	append(&servers, testDirectServer(SERVER))
@@ -52,7 +50,6 @@ DevicesViewTest_init :: proc(test: ^DevicesViewTest) {
 }
 
 // The account's devices as they are in test.account now, from another computer.
-@(private = "file")
 DevicesViewTest_learn :: proc(test: ^DevicesViewTest, now: u64) {
 	lists := [1][]u8{TestDeviceAccount_list(test.account, now)}
 	learned, ok := Config_learnDeviceLists(&test.state.config, lists[:], now)
@@ -60,13 +57,11 @@ DevicesViewTest_learn :: proc(test: ^DevicesViewTest, now: u64) {
 }
 
 // The devices of this profile, to go on from.
-@(private = "file")
 DevicesViewTest_follow :: proc(test: ^DevicesViewTest) {
 	clear(&test.account.devices)
 	append(&test.account.devices, ..State_ownDeviceLists(&test.state).devices[:])
 }
 
-@(private = "file")
 DevicesViewTest_destroy :: proc(test: ^DevicesViewTest) {
 	State_deinit(&test.state)
 	ui.destroy(&test.ctx)
@@ -76,7 +71,6 @@ DevicesViewTest_destroy :: proc(test: ^DevicesViewTest) {
 	free_all(context.temp_allocator)
 }
 
-@(private = "file")
 DevicesViewTest_frame :: proc(test: ^DevicesViewTest) {
 	ui.beginFrame(&test.ctx)
 	if test.state.settingsOpen {
@@ -90,14 +84,12 @@ DevicesViewTest_frame :: proc(test: ^DevicesViewTest) {
 }
 
 // Draws until what is held back takes a click (ui/guard.odin).
-@(private = "file")
 DevicesViewTest_settle :: proc(test: ^DevicesViewTest) {
 	DevicesViewTest_frame(test)
 	ui.Automation_advanceClock(test.ctx.automation, ui.GUARD_MS)
 	DevicesViewTest_frame(test)
 }
 
-@(private = "file")
 DevicesViewTest_click :: proc(
 	t: ^testing.T,
 	test: ^DevicesViewTest,
@@ -131,7 +123,6 @@ noticeButton :: proc(answer: OwnDeviceAnswer) -> ui.ID {
 	return ui.idOf("device-notice", int(answer))
 }
 
-@(private = "file")
 DevicesViewTest_shows :: proc(test: ^DevicesViewTest, text: string) -> bool {
 	for drawn in test.ctx.automation.texts {
 		if strings.contains(ui.Automation_text(test.ctx.automation, drawn), text) {

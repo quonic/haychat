@@ -100,6 +100,36 @@ testContactsSeeDevicesComeAndGo :: proc(t: ^testing.T) {
 	testing.expect_value(t, transcriptText(&state), "")
 }
 
+// Bob's account got a passphrase: his first computer has a key of its own since, and it is still
+// the same computer. No line says otherwise, and the dialog that compares keys counts and dates it
+// as before. Two that came in that second are no such thing: one of them is somebody's new
+// computer.
+@(test)
+testContactsAreNotToldOfAPassphrase :: proc(t: ^testing.T) {
+	DAY :: u64(24 * 60 * 60)
+	account := testDeviceAccount(BOB)
+	state := conversationState(account, 1_000)
+	defer State_deinit(&state)
+	TestDeviceAccount_add(&account, 5 * DAY)
+	TestDeviceAccount_remove(&account, account.first, 5 * DAY)
+	learn(&state, account, 5 * DAY)
+	testing.expect_value(t, transcriptText(&state), "message 11\nmessage 12\n")
+	assert(State_openVerifyDialog(&state, SERVER, BOB), "expected the dialog")
+	testing.expect_value(
+		t,
+		buildVerifyDialogView(&state).devicesText,
+		"1 device: since 1970-01-01",
+	)
+
+	TestDeviceAccount_add(&account, 5 * DAY)
+	learn(&state, account, 6 * DAY)
+	testing.expect_value(
+		t,
+		transcriptText(&state),
+		"message 11\nmessage 12\n* Bob added a device.\n* Bob added a device.\n",
+	)
+}
+
 @(private = "file")
 clearMessages :: proc(state: ^State) {
 	cache := testDirectCache(state, SERVER, BOB)
