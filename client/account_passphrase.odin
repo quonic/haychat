@@ -154,9 +154,8 @@ State_takeLockedKey :: proc(
 	defer Config_deinit(&next)
 	lockedAt := LockedAccountKey_lockedAt(locked)
 	isAnother := isFromElsewhere && state.config.lockedKey != {}
-	if isAnother {
-		next.passphrase_changed_at = lockedAt
-	}
+	// One that was set here is no news, also when another computer's of the same second came first.
+	next.passphrase_changed_at = isAnother ? lockedAt : 0
 	marksChange := lockedAt == LockedAccountKey_lockedAt(state.config.lockedKey)
 	Config_setLockedKey(&next, locked)
 	if State_keepsProfile(state) {
@@ -177,6 +176,7 @@ State_takeLockedKey :: proc(
 	// What was put off was about another passphrase, and whoever set this one knows it.
 	state.config.passphrase_ask_after = 0
 	state.config.passphrase_files_after = 0
+	state.config.passphrase_seek_after = 0
 	state.config.passphrase_try_after = e2eeNowUnix() + ACCOUNT_PASSPHRASE_TRY_SECONDS
 	state.passphrase.retryMS = 0
 	if !isFromElsewhere {

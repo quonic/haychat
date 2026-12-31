@@ -133,6 +133,9 @@ Config :: struct {
 	// still knows it.
 	passphrase_ask_after:      i64 `json:"passphrase_ask_after,omitempty"`,
 	passphrase_files_after:    i64 `json:"passphrase_files_after,omitempty"`,
+	// Nor does it ask the account's other computers before then whether they have a locked key,
+	// when it has none and the lists look as if there was one (State_lacksLockedKey).
+	passphrase_seek_after:     i64 `json:"passphrase_seek_after,omitempty"`,
 	passphrase_try_after:      i64 `json:"passphrase_try_after,omitempty"`,
 	// What account.dat has, in memory only; all zero without one.
 	lockedKey:                 LockedAccountKey `json:"-"`,
@@ -1062,6 +1065,7 @@ Config_clone :: proc(config: Config) -> Config {
 		unknown = strings.clone(config.unknown),
 		passphrase_changed_at = config.passphrase_changed_at,
 		passphrase_ask_after = config.passphrase_ask_after,
+		passphrase_seek_after = config.passphrase_seek_after,
 		passphrase_try_after = config.passphrase_try_after,
 		passphrase_files_after = config.passphrase_files_after,
 	}

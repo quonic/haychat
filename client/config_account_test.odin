@@ -241,6 +241,12 @@ testWhichLockedKeyIsNew :: proc(t: ^testing.T) {
 	// A clock that is behind does not keep the user from another passphrase.
 	testing.expect_value(t, Config_nextLockedAt(config, LOCKED_AT + 50), LOCKED_AT + 50)
 	testing.expect_value(t, Config_nextLockedAt(config, 1_000), LOCKED_AT + 1)
+	// After the last second there is none: another one has that date too, and its bytes decide.
+	config.lockedKey = accountTestLock(config, max(u64) - 2)
+	testing.expect_value(t, Config_nextLockedAt(config, 1_000), max(u64) - 1)
+	config.lockedKey = accountTestLock(config, max(u64) - 1)
+	testing.expect_value(t, Config_nextLockedAt(config, 1_000), max(u64) - 1)
+	config.lockedKey = first
 
 	// What another computer has of it.
 	protection := Config_deviceKeyProtection(config, phone.key)

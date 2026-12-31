@@ -460,7 +460,8 @@ Locked account key, 176 bytes
   1    1   kdf = 1 (argon2id, version 0x13)
   2    2   zero
   4    12  memory in KiB (65536), passes (3), parallelism (1), 4 bytes each, as in PR #278's header
-  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces
+  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces, or the same at
+           the last date; never 0 and never the greatest number (12.2, "The last date")
   24   16  salt
   40   24  nonce
   64   48  XChaCha20-Poly1305(argon2id(passphrase, salt), nonce, account key seed (32),
@@ -1115,7 +1116,8 @@ signature per wrap:** it would need more bytes and one signature per device.
   list back at its sign-in, and from then on the honest server hands out no key from before the
   removal (section 10.5). So the message is not sent to anybody until a device of the contact has
   signed in with a new key. Until MD5 it goes back to the draft with "The server is not providing
-  Bob's key"; MD5 has the better text of section 10.5, and lets it wait.
+  Bob's key"; MD5 has the better text of section 10.5, and lets it wait. It waits from the sign-in
+  on, before the server has answered about Bob (#445).
 - **A device without a usable key bundle** gets no wrap. It shows the row with "This message was
   written before this device could receive it".
 - **Messages from before MD3** stay in one piece, with their two wraps. They open with the key that
@@ -2430,8 +2432,12 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   have told that computer everything, as far as they know. If it was the first computer's, it is a
   copy that becomes a device (10.3) and is told everything. If not, the account's lists say that the
   account key was replaced. A computer that knows that and still has no locked key after a minute asks
-  the others for everything, once each time it is started (`testAnOldFolderIsLockedAgain`). Until then
-  the others take it for a protected one.
+  the others for everything (`testAnOldFolderIsLockedAgain`), and again after 30 days if nobody had
+  one (`passphrase_seek_after`). That is how long the servers keep the question for a computer that
+  is off, so asking earlier would add nothing. Until the answer the others take it for a protected
+  one. One rare folder waits longer: one that is put back from the 30 days after a question that
+  nobody could answer, and from before the passphrase. It keeps the clear key until they are over,
+  or until the passphrase is changed.
 
 **What a thief finds**
 
@@ -2472,9 +2478,16 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   key stays where it was and Settings → Devices says so. It can keep the locked key from another
   computer, which is then named as one without the passphrase, or keep back that computer's answer,
   with the same result. It can say that it took the list and
-  forget it: every sign-in gives it again. It cannot make HayChat take an older locked key or one of
-  another account (`testALockedKeyFromAnotherComputer`), and it cannot make it ask for the
-  passphrase, except by the question about copies (10.2), which the user has to answer first.
+  forget it: every sign-in gives it again. It cannot make HayChat replace a copy by an older one, or
+  take one of another account (`testALockedKeyFromAnotherComputer`), and it cannot make it ask for
+  the passphrase, except by the question about copies (10.2), which the user has to answer first.
+- **A computer without a copy takes the first one that comes,** because it has nothing to compare it
+  with. When the passphrase was set and then changed while that computer was off or new, the server can
+  give it the first message and keep back the second for as long as it likes. The computer then opens
+  its key with the passphrase of before the change, and its user hears nothing of the new one. The
+  other computers do not count it as one with the new passphrase. The server cannot make up such a
+  copy or take one from elsewhere: it has to be in a message that a computer of the account wrote for
+  this one. The newer copy takes its place as soon as it comes, on any server that both are on.
 
 **Which computer is which**
 
@@ -2499,9 +2512,20 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   earlier one. The user's other computers still say that the user's own computer was added. A key
   backup whose lists name a device that the user does not know restores without an answer
   (`none`), so nothing is taken for the user's computer that is not.
-- **A list from before this rule,** where a copy took the account key's place with the wish of the
-  user, can look the same. Then the line "added a device" is missing at the contacts, and nothing
-  else follows from it.
+- **A list from before this rule** can look the same: rc8 and `main` before this part removed the one
+  and added the other in one second when a copy or a restored computer took the first computer's place
+  among five. Three things follow from that.
+  - The line "added a device" is missing at the contacts.
+  - The removed first computer, started with this version, takes itself for a copy from before a
+    passphrase, as in the next but one point. While five computers are active it asks which of them
+    goes. When a place has become free it gets a key of its own and is active again **without a
+    question**. It says "This computer is now a device of its own.", and the others say "A device was
+    added to your account" with **Remove it…**. It has the clear key, so no list could keep it out
+    in any case. The tester guide says it.
+  - The account's other computers look for a locked key that nobody has. Each of them asks the others
+    for everything a minute after its start, and then not again for 30 days
+    (`testAnAccountWithoutAPassphraseIsNotAskedForItAgain`). Once the account has a passphrase that
+    ends.
 - **The user's own computers are told all the same.** "Desktop got a key of its own, because your
   account has a passphrase now", with **It was me** and **Remove it…**. A thief who has the clear key
   can write the same into a list, so no computer takes a new key as known by itself.
@@ -2655,9 +2679,17 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 | "I have the passphrase", though a clear key is on it | Only that: the notice about it goes away. A thief who can say it has the clear key, and then the account is lost anyway (the table above). |
 
 With the clear key from before the passphrase a thief can sign a copy of their own, with a passphrase
-that the user does not know and any date, also the last one that there is, after which no other
-passphrase can be set. The user hears "Your account has a new passphrase". They could do as much
-harm with a list, so this changes nothing: whoever has had the clear key has the account for good.
+that the user does not know and any date. The user hears "Your account has a new passphrase". They
+could do as much harm with a list, so this changes nothing: whoever has had the clear key has the
+account for good.
+
+**The last date.** The greatest number is refused as a date, so one more than a date never starts at
+zero again. That alone would only move the end: a copy could be dated one second earlier, and the next
+one would need the date that is refused. So the next one gets the same date then, and its bytes decide,
+as for two that are set in one second. The user can go on changing the passphrase, though it may take
+more than one try, unless the thief has made the copy with bytes that no other can exceed
+(`testACopyOfTheLastSecondDoesNotEndTheChanges`). No rule could prevent that without comparing the date
+with the computer's clock, and then a wrong clock would keep a user from their own passphrase.
 
 #### Removing a lost or stolen computer (6C)
 

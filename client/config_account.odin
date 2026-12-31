@@ -112,9 +112,11 @@ Config_setLockedKey :: proc(config: ^Config, locked: LockedAccountKey) {
 }
 
 // When the next copy says that it was made: now, or with a clock that is behind one second after
-// the copy that it replaces.
+// the copy that it replaces. Only somebody with the account key can date a copy at the last second.
+// The next one has the same then, and the bytes decide between the two.
 Config_nextLockedAt :: proc(config: Config, now: u64) -> u64 {
-	return max(now, LockedAccountKey_lockedAt(config.lockedKey) + 1)
+	lockedAt := LockedAccountKey_lockedAt(config.lockedKey)
+	return min(max(now, lockedAt + 1), LOCKED_ACCOUNT_KEY_LAST_AT)
 }
 
 // ── Locking ──────────────────────────────────────────────────────

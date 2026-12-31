@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:bytes"
+import "core:encoding/endian"
 import "core:fmt"
 import "core:math/rand"
 import "core:os"
@@ -921,4 +922,79 @@ testAPassphraseFromElsewhereIsSaid :: proc(t: ^testing.T) {
 	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.Changed)
 	// A file with the one that lost opens with a passphrase that does not count any more.
 	testing.expect_value(t, len(State_olderKeyBackups(state)), 1)
+
+	// And the other way round: the desktop's arrives while the key is being made here, and the one
+	// from here counts.
+	here, there = accountTestLock(state.config, at + 1), accountTestLock(state.config, at + 1)
+	if lockedKeyCountsMore(there, here) {
+		here, there = there, here
+	}
+	assert(receive(state, desktop, there), "expected it taken")
+	testing.expect(t, State_passphraseWasChanged(state), "expected it said")
+	taken = State_takeLockedKey(state, here)
+	testing.expect_value(t, taken, LockedKeyTaken.Taken)
+	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the user's own")
+	restart(&test)
+	testing.expect(t, state.config.lockedKey == here, "expected the user's own")
+	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the user's own")
+}
+
+// Somebody with the account key dates a copy as late as it goes. The very last second is refused.
+// Another passphrase that is set after a copy from the second before that has the same date, and
+// counts if its bytes do.
+@(test)
+testACopyOfTheLastSecondDoesNotEndTheChanges :: proc(t: ^testing.T) {
+	test: PassphraseTest
+	PassphraseTest_init(t, &test, "hc86_last_second")
+	defer PassphraseTest_deinit(&test)
+	state := &test.state
+	desktop := testDevice()
+	accountTestAddDevice(&state.config, desktop.key, 1_750_000_000)
+	PassphraseTest_lock(&test)
+	before := state.config.lockedKey
+	privateKey := accountTestKey(state.config)
+	lockWith :: proc(privateKey: ^common.IdentityPrivateKeyBytes, salt: u8) -> LockedAccountKey {
+		random: AccountLockRandom
+		for &part in random.salt {
+			part = salt
+		}
+		locked, err := lockAccountKeyWith(
+			privateKey,
+			KEY_BACKUP_TEST_PASSPHRASE,
+			max(u64) - 1,
+			KEY_BACKUP_TEST_PARAMETERS,
+			random,
+		)
+		assert(err == .None, fmt.tprintf("expected the account key locked, got %v", err))
+		return locked
+	}
+	setAnother :: proc(t: ^testing.T, state: ^State) {
+		form := &state.passphrase
+		State_askNewPassphrase(state)
+		State_passphraseOwn(state)
+		append(&form.current, KEY_BACKUP_TEST_PASSPHRASE)
+		append(&form.fresh, "another long passphrase")
+		append(&form.repeat, "another long passphrase")
+		PassphraseTest_confirm(t, state)
+	}
+
+	last := lockWith(&privateKey, 0)
+	tooLate := last
+	endian.unchecked_put_u64le(tooLate[16:], max(u64))
+	accountTestSignLock(privateKey, &tooLate)
+	State_receivedLockedKey(state, desktop.key, tooLate)
+	testing.expect(t, state.config.lockedKey == before, "expected the last second refused")
+
+	assert(State_receivedLockedKey(state, desktop.key, last), "expected the one before it taken")
+	setAnother(t, state)
+	testing.expect(t, state.config.lockedKey != last, "expected another passphrase")
+	testing.expect_value(t, state.devices.done, ACCOUNT_PASSPHRASE_SET_TEXT)
+	testing.expect(t, !State_passphraseWasChanged(state), "expected nothing said of the user's own")
+
+	// Whoever made the copy can see to it that none has greater bytes. The user is told.
+	greatest := lockWith(&privateKey, max(u8))
+	assert(State_receivedLockedKey(state, desktop.key, greatest), "expected it taken")
+	setAnother(t, state)
+	testing.expect(t, state.config.lockedKey == greatest, "expected none to count more")
+	testing.expect_value(t, state.devices.problem, ACCOUNT_PASSPHRASE_OTHER_TEXT)
 }

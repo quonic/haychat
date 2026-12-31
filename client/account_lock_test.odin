@@ -141,14 +141,7 @@ lockedWithCost :: proc(cost: KeyBackupParameters) -> LockedAccountKey {
 	endian.unchecked_put_u32le(locked[4:], cost.memoryKiB)
 	endian.unchecked_put_u32le(locked[8:], cost.passes)
 	endian.unchecked_put_u32le(locked[12:], cost.parallelism)
-	signed := make([dynamic]u8, context.temp_allocator)
-	append(&signed, "haychat-account-lock-sig-v1")
-	publicKey := katPublicKey()
-	append(&signed, ..publicKey[:])
-	append(&signed, ..locked[:112])
-	signature, ok := common.signBytes(katKey(), signed[:])
-	assert(ok, "expected a signature")
-	copy(locked[112:], signature[:])
+	accountTestSignLock(katKey(), &locked)
 	return locked
 }
 
@@ -181,5 +174,32 @@ testALockedAccountKeyOfTooHighCostIsNotOpened :: proc(t: ^testing.T) {
 		err = openLockedAccountKey(locked, publicKey, KAT_LOCK_PASSPHRASE, &opened)
 		testing.expect_value(t, err, KeyBackupError.BadContents)
 		testing.expect_value(t, State_takeLockedKey(&state, locked), LockedKeyTaken.Refused)
+	}
+}
+
+// No copy can be dated after the last second that there is, and the next one is the one after. So
+// a copy with either end of the numbers as its date is none, also when the account key signed it.
+@(test)
+testALockedAccountKeyHasADateThatCanBeCounted :: proc(t: ^testing.T) {
+	privateKey := katKey()
+	publicKey := katPublicKey()
+	state := State {
+		config = {public_key = KAT_LOCKED_ACCOUNT_PUBLIC},
+	}
+	Case :: struct {
+		lockedAt: u64,
+		isValid:  bool,
+	}
+	for test in ([]Case{{0, false}, {1, true}, {max(u64) - 1, true}, {max(u64), false}}) {
+		_, err := lockAccountKey(&privateKey, KAT_LOCK_PASSPHRASE, test.lockedAt, SMALL)
+		testing.expect_value(t, err, test.isValid ? KeyBackupError.None : .BadContents)
+		locked := decodeLocked(KAT_LOCKED_ACCOUNT_KEY_SMALL)
+		endian.unchecked_put_u64le(locked[16:], test.lockedAt)
+		accountTestSignLock(privateKey, &locked)
+		isValid := lockedAccountKeyIsValid(locked, publicKey)
+		testing.expectf(t, isValid == test.isValid, "%d: valid is %v", test.lockedAt, isValid)
+		if !test.isValid {
+			testing.expect_value(t, State_takeLockedKey(&state, locked), LockedKeyTaken.Refused)
+		}
 	}
 }

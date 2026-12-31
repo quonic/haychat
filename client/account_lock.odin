@@ -18,7 +18,7 @@ import "core:encoding/endian"
 //     4   4  argon2id memory in KiB
 //     8   4  argon2id passes
 //    12   4  argon2id parallelism
-//    16   8  lockedAt, Unix seconds
+//    16   8  lockedAt, Unix seconds, neither zero nor the greatest number
 //    24  16  argon2id salt, random
 //    40  24  XChaCha20-Poly1305 nonce, random
 //    64  48  the account key's 32-byte seed, sealed, with the 16-byte tag
@@ -37,6 +37,10 @@ import "core:encoding/endian"
 // own computers for years. It goes nowhere but to the account's own computers and into its backups.
 
 LOCKED_ACCOUNT_KEY_SIZE :: 176
+
+// The last date that a copy can have. One more is no date, so that adding one never starts at
+// zero again.
+LOCKED_ACCOUNT_KEY_LAST_AT :: max(u64) - 1
 
 @(private = "file")
 LOCKED_ACCOUNT_KEY_VERSION :: 1
@@ -130,7 +134,7 @@ lockAccountKeyWith :: proc(
 ) {
 	random := random
 	accountKey, keyOK := common.identityPublicKeyFromPrivateKey(privateKey^)
-	if !keyOK || lockedAt == 0 {
+	if !keyOK || !lockedAtIsValid(lockedAt) {
 		return {}, .BadContents
 	}
 	locked[0] = LOCKED_ACCOUNT_KEY_VERSION
@@ -168,8 +172,13 @@ lockAccountKeyWith :: proc(
 	return locked, .None
 }
 
-// Whether locked is a locked key of this account that this version can open: the layout, the cost
-// of the passphrase, and the account key's signature. Says nothing about the passphrase.
+@(private = "file")
+lockedAtIsValid :: proc(lockedAt: u64) -> bool {
+	return lockedAt > 0 && lockedAt <= LOCKED_ACCOUNT_KEY_LAST_AT
+}
+
+// Whether locked is a locked key of this account that this version can open: the layout, the date,
+// the cost of the passphrase, and the account key's signature. Says nothing about the passphrase.
 lockedAccountKeyIsValid :: proc(
 	locked: LockedAccountKey,
 	accountKey: common.IdentityPublicKeyBytes,
@@ -179,7 +188,7 @@ lockedAccountKeyIsValid :: proc(
 	   locked[1] != LOCKED_ACCOUNT_KEY_ARGON2ID ||
 	   locked[2] != 0 ||
 	   locked[3] != 0 ||
-	   LockedAccountKey_lockedAt(locked) == 0 ||
+	   !lockedAtIsValid(LockedAccountKey_lockedAt(locked)) ||
 	   !keyBackupParametersAreValid(LockedAccountKey_parameters(locked)) {
 		return false
 	}

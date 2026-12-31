@@ -1564,12 +1564,15 @@ seal something to its account.
   invalid key either, and a digest answer that says it for such an account makes the client
   fetch the bundle. Without that rule "no bundle", followed by the expected digest, would have
   cleared the warning. Only a bundle that verifies against the pin, or the user trusting the new
-  key, does. **A lying server** can answer with the digest the client expects and so hide that
-  an account's key changed, or name a different one and cause a needless download. The hidden
-  change shows as soon as the bundle is next fetched: before anything is sealed to the account,
-  unless the client still has the pinned key in memory from before a reconnect. Whatever is
-  sealed meanwhile goes to the pinned keys and nobody else, and the server could always hold
-  back a new bundle by sending the old one.
+  key, does. When the user list says it for a pinned account, the client asks for the bundle, and
+  calls the key missing only after that answer or the one to its digest request (#445). The answer
+  with the bundle also has the device lists that say why there is no key, and a digest answer never
+  calls the bundle of an account with lists missing. **A lying server** can answer with the
+  digest the client expects and so hide that an account's key changed, or name a different one and
+  cause a needless download. The hidden change shows as soon as the bundle is next fetched: before
+  anything is sealed to the account, unless the client still has the pinned key in memory from
+  before a reconnect. Whatever is sealed meanwhile goes to the pinned keys and nobody else, and the
+  server could always hold back a new bundle by sending the old one.
 - **Outdated accounts (#260).** An account whose client has not signed in since protocol 39 has
   only a version 1 bundle. `ServerUserKeys` and `ServerUserKeyDigests` list it in
   `outdatedUserIds`, and `UserSummary.encryptionKey` is `Outdated`. The client says "<name>

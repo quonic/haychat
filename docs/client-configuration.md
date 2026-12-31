@@ -119,6 +119,7 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `locked_key_devices[]` | What the account's other computers have of the locked key: `device_key` and `confirmed_at`, the last copy that came from it, by the time in it (Unix seconds). A computer sends its copy only once it has the key in no other form, so HayChat says from this which computers have no passphrase yet |
 | `passphrase_changed_at` | The time in the locked key that came from another of the account's computers and took the place of another one here, while the user has not said **OK** to "Your account has a new passphrase." It counts only as long as that copy is the one in `account.dat`. Default 0 |
 | `passphrase_ask_after`, `passphrase_files_after`, `passphrase_try_after` | Until these times (Unix seconds) HayChat does not say again that the account or one of its computers has no passphrase, that there are key backups with an older one, and does not ask whether you still know yours. **Not now** and **Later** set them 30 days ahead; the question comes a year after the passphrase was last typed. Default 0 |
+| `passphrase_seek_after` | Until this time (Unix seconds) this computer does not ask the account's other computers again whether they have the locked key. It asks when the account's lists look as if there was a passphrase and it has none, and then waits 30 days. A computer that has lost its `account.dat` does not wait: it asks after every start. Default 0; back to 0 as soon as it has one |
 | `servers[]` | Configured servers: `id`, `name`, `short_name` (rail label), `host`, `port` |
 | `servers[].pinned_server_public_key`, `servers[].pinned_server_fingerprint` | The server identity pinned on first connect. Cleared when the server's address changes or by **Forget key** in Server settings; replaced by **Trust the new key** |
 | `servers[].display_name` | The display name used on this server only, set in Server settings. Default unset: the global `display_name`. Surrounding spaces are dropped when the config is read; a name of the wrong length is refused by the client like a bad global name ("Choose another name") |
@@ -290,8 +291,8 @@ table above under the same names, and has nothing that is not a preference:
   the account's computers (`device_lists[]`, `own_devices[]`, `told_device_names[]`,
   `key_backups[]`) and its passphrase (`account_key_locked`, `locked_key_devices[]`,
   `passphrase_changed_at`, `passphrase_ask_after`, `passphrase_files_after`,
-  `passphrase_try_after`), `restored_key_stores`, `servers[].use_invite_code`,
-  `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
+  `passphrase_seek_after`, `passphrase_try_after`), `restored_key_stores`,
+  `servers[].use_invite_code`, `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
   one computer: `voice_input_device`, `voice_listen_only`, `voice_output_device`,
   `video_camera_device` and `register_url_handler`; and what protects you, so that no file can weaken
   it: `remove_photo_details`, `picture_auto_load`, `picture_play_animations` (someone may need GIFs
