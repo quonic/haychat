@@ -26,7 +26,8 @@ video_dir=$(mktemp -d -t haychat-video.XXXXXX)
 screencast_dir=$(mktemp -d -t haychat-screencast.XXXXXX)
 server_dir=$(mktemp -d -t haychat-server.XXXXXX)
 picture_dir=$(mktemp -d -t haychat-picture.XXXXXX)
-trap 'rm -rf "$apm_dir" "$video_dir" "$screencast_dir" "$server_dir" "$picture_dir"' EXIT
+image_tree=$(mktemp -d -t haychat-image-tree.XXXXXX)
+trap 'rm -rf "$apm_dir" "$video_dir" "$screencast_dir" "$server_dir" "$picture_dir" "$image_tree"' EXIT
 echo "==> deploy/build-linux-webrtc-apm.sh"
 if deploy/build-linux-webrtc-apm.sh "$apm_dir"; then
 	export HAYCHAT_WEBRTC_APM_LIBRARY="$apm_dir/libhaychat-webrtc-apm.so"
@@ -68,6 +69,20 @@ deploy/release-artifacts.sh --check-licences
 
 echo "==> odin check server"
 odin check server
+
+# The server image is built from a part of the tree, and `odin build` reads the test files too. A
+# file that one of them loads and deploy/Containerfile does not copy fails only the next release.
+echo "==> odin check server, with only what deploy/Containerfile copies"
+while read -r -a paths; do
+	target=$image_tree/${paths[-1]}
+	mkdir -p "$target"
+	for path in "${paths[@]:0:${#paths[@]}-1}"; do
+		# As COPY does: a file into the directory, of a directory what is in it.
+		if [[ -d "$path" ]]; then cp -r "$path/." "$target/"; else cp "$path" "$target/"; fi
+	done
+done < <(sed -n '/^WORKDIR \/src$/,/^RUN /{ /^#/d; :join; /\\$/{ N; s/\\\n//; b join }; s/^COPY //p }' \
+	deploy/Containerfile)
+odin check "$image_tree/server"
 
 # A test that needs PostgreSQL passes without it, so one that is missing from the list in
 # dev/live-proof.sh runs nowhere and nobody notices.
