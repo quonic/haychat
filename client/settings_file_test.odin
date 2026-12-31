@@ -66,6 +66,7 @@ testFullConfig :: proc() -> (config: Config) {
 	config.video_receive_cameras = false
 	config.restored_key_stores = strings.clone("keys-restored-0123456789")
 	assert(ensureDeviceID(&config) && ensureEncryptionKey(&config), "expected the profile's keys")
+	assert(Config_becomeDevice(&config, 1_800_000_000) == .None, "expected a device of its own")
 	home := &config.servers[0]
 	testPin(home, "home key")
 	home.display_name = strings.clone("Alice at home")

@@ -10,7 +10,7 @@ import "core:encoding/endian"
 // Ed25519 key of its own (the first device's is the account key itself), and the account key
 // signs lists of them. There is no version number: a reader merges every valid list it has seen,
 // and a removal in any of them is final. The server takes no list before MD5
-// (DEVICE_LISTS_ENABLED, server/database_devices.odin).
+// (DEVICE_LISTS_ENABLED, device_protocol.odin).
 //
 // Conventions are those of common/e2ee.odin: little-endian integers, fixed fields, no trailing
 // bytes, so that every list has exactly one encoding.

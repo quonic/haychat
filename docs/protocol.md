@@ -1519,7 +1519,7 @@ rooms and voice since [protocol 55](#rooms-and-voice-with-several-devices-protoc
 missing is everything with which a user adds and removes one. Until then the server refuses every
 device list ("This server does not support more than one device
 yet") and every device key that is not the account key (`ServerDeviceRefused` NotSupported). One
-constant decides it (`DEVICE_LISTS_ENABLED` in `server/database_devices.odin`). Everything below
+constant decides it (`DEVICE_LISTS_ENABLED` in `common/device_protocol.odin`). Everything below
 that needs a list works only in a server built with `-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which
 is for tests.
 

@@ -158,6 +158,11 @@ ConfigError_advice :: proc(err: ConfigError) -> string {
 				"\"encryption_key_signature\" and start HayChat again: it then signs the keys " +
 				"that are there. If not, put a copy of the file back."
 		}
+		if err.name == "device_lists" {
+			return "If you put another account's key into the file yourself, delete the entries " +
+				"\"device_lists\", \"own_devices\" and \"device_private_key\" as well. If not, " +
+				"put a copy of the file back."
+		}
 	}
 	return "It holds your account's keys, so HayChat does not make a new one in its place. " +
 		"Correct the file or put a copy of it back. If you have a key backup, you can move the " +
@@ -234,6 +239,9 @@ readConfigFile :: proc(path: string) -> (config: Config, found: bool, err: Confi
 			err.kind, err.name = .Value, "config_version"
 		case:
 			err.kind, err.name, err.other = configCheckKeys(config)
+			if err.kind == .None {
+				err.kind, err.name, err.other = configCheckDevices(&config)
+			}
 		}
 		if len(err.name) > 0 {
 			err.place = configNamePlace(data, err.name)
@@ -395,6 +403,22 @@ configCheckKeys :: proc(config: Config) -> (kind: ConfigErrorKind, name, other: 
 		if !signed {
 			return .KeyMismatch, "encryption_key_signature", ""
 		}
+	}
+	return .None, "", ""
+}
+
+// The same for the account's devices (config_devices.odin), whose keys are expanded here. A
+// computer that started without its own key would be another device, and without a list it would
+// forget which ones were removed.
+@(private = "file")
+configCheckDevices :: proc(config: ^Config) -> (kind: ConfigErrorKind, name, other: string) {
+	if name = Config_loadDeviceKeys(config); len(name) > 0 {
+		return .KeyInvalid, name, ""
+	}
+	known, ok := Config_deviceLists(config^)
+	common.KnownDeviceLists_deinit(&known)
+	if !ok && len(config.device_lists) > 0 {
+		return .KeyMismatch, "device_lists", "private_key"
 	}
 	return .None, "", ""
 }

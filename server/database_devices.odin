@@ -22,12 +22,6 @@ import "pg"
 // messages to a banned account are still encrypted, its contacts must hear of a removed device.
 // Everything else that a banned account asks for here changes nothing (DATABASE_ACTOR_ACCOUNT_SQL).
 
-// The gate. An account cannot have a second device before every part of HayChat knows devices
-// (MD5), or that device would miss messages. Until then the router refuses every list and every
-// device key that is not the account key. check.sh fails if a normal build takes them, and the
-// tests of what comes after the gate run in a build with it open.
-DEVICE_LISTS_ENABLED :: #config(HAYCHAT_TEST_DEVICE_LISTS, false)
-
 DATABASE_FIND_ACCOUNT_SQL ::
 	"SELECT id::text FROM users WHERE public_key = decode($1::text, 'hex')"
 

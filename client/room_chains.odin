@@ -725,6 +725,7 @@ RoomChainKeys :: struct {
 	hasOwnKeyPair:           bool,
 	// Protocol 40: opens version 2 envelopes (DirectOpenKeys.ownKEMKey).
 	ownKEMKey:               ^mlkem.Decapsulation_Key,
+	olderKeys:               []common.OpeningKey, // DirectOpenKeys.olderKeys
 }
 
 RoomChainKeys_wipe :: proc(keys: ^RoomChainKeys) {
@@ -742,6 +743,7 @@ State_roomChainKeys :: proc(state: ^State, serverID: int) -> (keys: RoomChainKey
 		ownKeyPair              = direct.ownKeyPair,
 		hasOwnKeyPair           = direct.hasOwnKeyPair,
 		ownKEMKey               = direct.ownKEMKey,
+		olderKeys               = direct.olderKeys,
 	}
 	direct.ownKeyPair = {}
 	DirectOpenKeys_wipe(&direct)
@@ -2110,6 +2112,7 @@ State_roomChainsTakeEnvelope :: proc(
 			keys.ownKeyPair,
 			common.RoomKeyEnvelope_ownWrap(envelope^),
 			keys.ownKEMKey,
+			keys.olderKeys,
 		)
 	} else {
 		distribution, err = common.openSenderKeyDistribution(
@@ -2127,6 +2130,7 @@ State_roomChainsTakeEnvelope :: proc(
 			keys.ownKeyPair,
 			common.RoomKeyEnvelope_ownWrap(envelope^),
 			keys.ownKEMKey,
+			keys.olderKeys,
 		)
 	}
 	defer crypto.zero_explicit(&distribution, size_of(distribution))

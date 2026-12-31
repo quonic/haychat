@@ -371,7 +371,7 @@ odin check dev/tools/picture-lockdown-trial/decoder -target:windows_amd64 -vet -
 echo "==> odin test server"
 odin test server "${test_flags[@]}" -define:ODIN_TEST_THREADS=1
 
-# Device lists (#86, DEVICE_LISTS_ENABLED in server/database_devices.odin) are refused by a normal
+# Device lists (#86, DEVICE_LISTS_ENABLED in common/device_protocol.odin) are refused by a normal
 # build until an account can have a second device: testDeviceGateIsClosed fails in the run above if
 # they are not. The router's tests of them do something only in this build, so the suite runs again.
 echo "==> odin test server (HAYCHAT_TEST_DEVICE_LISTS)"

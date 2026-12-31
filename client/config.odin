@@ -107,8 +107,18 @@ Config :: struct {
 	// owned by this config: Config_clone copies it, Config_deinit wipes and frees it. Never
 	// written to config.json.
 	kem:                       ^ConfigKEMKey `json:"-"`,
-	// The key this computer signs with, when that is not private_key (device_key.odin).
+	// What this profile has of the account's devices (#86, config_devices.odin). The key that this
+	// computer signs with, in hex, when that is not private_key: a secret like it. The account's
+	// newest device lists in hex, and the devices on them that the user knows of. The encryption
+	// keys that this computer had before, oldest first, for opening only: secrets too.
+	device_private_key:        string `json:"device_private_key,omitempty"`,
+	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
+	own_devices:               [dynamic]ConfigOwnDevice `json:"own_devices,omitempty"`,
+	older_encryption_keys:     [dynamic]ConfigOlderKey `json:"older_encryption_keys,omitempty"`,
+	// device_private_key and older_encryption_keys, expanded once (Config_loadDeviceKeys). In
+	// memory only and owned like kem.
 	device:                    ConfigDevice `json:"-"`,
+	openingKeys:               [dynamic]common.OpeningKey `json:"-"`,
 	// The entries of the file that this version does not know, as text, and possibly secret
 	// (config_unknown.odin).
 	unknown:                   string `json:"-"`,
@@ -248,6 +258,9 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 		newKeys = true
 	}
 	if ensureDeviceID(&config) || newKeys {
+		shouldPersist = true
+	}
+	if Config_ensureDeviceList(&config, u64(max(time.time_to_unix(time.now()), 1))) {
 		shouldPersist = true
 	}
 	// From here on this client goes by what its version says, so an older one must not start on
@@ -727,10 +740,10 @@ ensureEncryptionKey :: proc(config: ^Config) -> bool {
 		}
 		seed = generated
 	}
-	// A kept key's new bundle must be newer than the one peers pinned, even with a clock that
-	// went back.
+	// A new bundle must be newer than the one that peers pinned, even with a clock that went back:
+	// of a kept key, and of one that takes its place (Config_replaceEncryptionKey).
 	createdAt := u64(max(time.time_to_unix(time.now()), 1))
-	if keptKey && config.encryption_key_created_at >= createdAt {
+	if config.encryption_key_created_at >= createdAt {
 		createdAt = config.encryption_key_created_at + 1
 	}
 	bundle, signErr := common.signEncryptionKeyBundleFromSeed(
@@ -998,7 +1011,6 @@ Config_clone :: proc(config: Config) -> Config {
 		video_camera_fps = config.video_camera_fps,
 		video_receive_cameras = config.video_receive_cameras,
 		device_id = strings.clone(config.device_id),
-		device = config.device,
 		restored_key_stores = strings.clone(config.restored_key_stores),
 		encryption_private_key = strings.clone(config.encryption_private_key),
 		encryption_public_key = strings.clone(config.encryption_public_key),
@@ -1011,6 +1023,7 @@ Config_clone :: proc(config: Config) -> Config {
 		clone.kem = new(ConfigKEMKey)
 		clone.kem^ = config.kem^
 	}
+	Config_cloneDevices(&clone, config)
 	for server in config.servers {
 		append(&clone.servers, Server_clone(server))
 	}
@@ -1053,7 +1066,7 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.video_camera_device)
 	delete(config.video_camera_resolution)
 	delete(config.device_id)
-	ConfigDevice_wipe(&config.device)
+	Config_deinitDevices(config)
 	delete(config.restored_key_stores)
 	common.wipeAndDeleteString(&config.encryption_private_key)
 	delete(config.encryption_public_key)

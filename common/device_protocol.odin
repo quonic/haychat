@@ -15,7 +15,14 @@ import "core:slice"
 //   ServerDeviceRefused       the device cannot sign in, and why; the session ends
 //
 // Until the package that lets an account have a second device (MD5), a server refuses every list
-// and every device key that is not the account key (DEVICE_LISTS_ENABLED in the server).
+// and every device key that is not the account key (DEVICE_LISTS_ENABLED).
+
+// The gate, for the server and the client. An account cannot have a second device before every
+// part of HayChat knows devices (MD5), or that device would miss messages. Until then the client
+// makes no list, and the router refuses every list and every device key that is not the account
+// key. check.sh fails if a normal build takes them, and the tests of what comes after the gate run
+// in a build with it open.
+DEVICE_LISTS_ENABLED :: #config(HAYCHAT_TEST_DEVICE_LISTS, false)
 
 // What a signature in ClientAuthRequest covers besides the handshake's own values. accountKey is
 // the account the device signs in to. registering (protocol 25, D12): the client asks to sign up

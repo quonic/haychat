@@ -2068,7 +2068,7 @@ testConfigOfANewerVersionIsRefused :: proc(t: ^testing.T) {
 			{"one far ahead", configTestWithValue(good, "config_version", "1e30")},
 			{"a number as text",
 				configTestWithValue(good, "config_version", fmt.tprintf("\"%s\"", newer))},
-			{"a number in hex", configTestWithValue(good, "config_version", "0x2")},
+			{"a number in hex", configTestWithValue(good, "config_version", fmt.tprintf("0x%x", CONFIG_VERSION + 1))},
 			{"with an entry of another type", keyless},
 			{"with half of a key pair", configTestWithValue(text, "public_key", "")},
 			{"with an entry twice", fmt.tprintf("%s, \"device_id\": \"\"}",

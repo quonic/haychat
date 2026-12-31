@@ -59,6 +59,8 @@ DirectOpenKeys :: struct {
 	// Protocol 40: this profile's ML-KEM-768 decapsulation key (config.kem, never copied),
 	// which opens version 2 envelopes; nil without one (version 1 envelopes still open).
 	ownKEMKey:               ^mlkem.Decapsulation_Key,
+	// The keys this device had before, for opening only (#86). They stay the config's.
+	olderKeys:               []common.OpeningKey,
 }
 
 DirectOpenKeys_wipe :: proc(keys: ^DirectOpenKeys) {
@@ -91,6 +93,7 @@ State_directOpenKeys :: proc(state: ^State, serverID: int) -> (keys: DirectOpenK
 	keys.ownKeyPair = keyPair
 	keys.hasOwnKeyPair = keyOK
 	keys.ownKEMKey, _ = Config_kemDecapsulationKey(state.config)
+	keys.olderKeys = state.config.openingKeys[:]
 	return
 }
 
@@ -199,6 +202,7 @@ openDirectMessageContent :: proc(
 			&messageKey,
 			common.directMessageOwnWrap(message.ownWrap),
 			signedBy.key,
+			keys.olderKeys,
 		)
 		if err == .None && plaintext.hasReplaces {
 			// #76 M2: an edit's envelope presented as a new message is not a message.

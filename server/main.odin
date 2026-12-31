@@ -1492,7 +1492,7 @@ MainRouterState_handleClientAuthRequest :: proc(
 	// Stored before anything can be sent: from here on every answer is sealed (protocol 46),
 	// the first of them with sequence 0.
 	MainRouterState_setPeerSession(state, peerID, session)
-	if !DEVICE_LISTS_ENABLED &&
+	if !common.DEVICE_LISTS_ENABLED &&
 	   session.clientDeviceKey != common.DevicePublicKeyBytes(session.clientIdentityPublicKey) {
 		MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
 		return
