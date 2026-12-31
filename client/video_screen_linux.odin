@@ -13,16 +13,18 @@ package client
 //   size and the sender reconfigures. The source ends (EndOfStream, lastError saying why)
 //   when the user stops sharing from the desktop (the portal's Closed signal), the stream
 //   ends or the portal's connection closes; a PipeWire failure is Error.
-// - screen:x11: XShm of one monitor's rectangle of the root window, the monitor's bounds
-//   taken from SDL's displays when the source opens (on the main thread: SDL's display calls
-//   belong there); BGRx at the requested rate, the cursor drawn in through XFixes. With RandR
-//   it follows the monitor through mode changes and moves (each frame carries its size), and
-//   ends when the monitor has been off the screen VIDEO_X11_MONITOR_GONE_MS. Without RandR it
-//   ends when the monitor no longer fits the screen: share it again.
+// - screen:x11: XShm of one monitor's rectangle of the root window, the monitor found by its
+//   RandR output when the source opens (without RandR 1.3 by the bounds that SDL knows; on the
+//   main thread: SDL's display calls belong there); BGRx at the requested rate, the cursor drawn
+//   in through XFixes. With RandR it follows the monitor through mode changes and moves (each
+//   frame carries its size), and ends when the monitor has been off the screen
+//   VIDEO_X11_MONITOR_GONE_MS. Without RandR it ends when the monitor no longer fits the screen:
+//   share it again.
 //
 // Opening the portal blocks while the desktop's picker is open: call videoOpenScreenPortal off
 // the UI thread (VideoScreenPortalOptions.cancel gives up from another one).
 
+import "core:c"
 import "core:mem"
 import "core:os"
 import "core:sync"
@@ -452,8 +454,43 @@ VideoScreenX11Source :: struct {
 	allocator:   mem.Allocator,
 }
 
-// videoOpenScreenX11 opens X11 capture of a monitor: options.rect, or the bounds of SDL
-// display options.display (call it on the main thread then: it asks SDL).
+// The monitors of the X display displayName (empty: $DISPLAY) as RandR knows them now. known is
+// false without RandR 1.3, and ok is false when they could not be read.
+videoScreenX11Monitors :: proc(
+	displayName: string,
+	allocator := context.allocator,
+) -> (
+	monitors: [dynamic]VideoScreenMonitor,
+	known: bool,
+	ok: bool,
+) {
+	buffer: [64]screencast.X11ListedMonitor
+	count, result := screencast.x11ListMonitors(displayName, buffer[:])
+	if result != .Listed {
+		return nil, result != .NoRandR, false
+	}
+	monitors = make([dynamic]VideoScreenMonitor, 0, count, allocator)
+	for &listed, index in buffer[:count] {
+		monitor := VideoScreenMonitor {
+			index   = index,
+			x       = listed.rect.x,
+			y       = listed.rect.y,
+			width   = listed.rect.width,
+			height  = listed.rect.height,
+			primary = index == 0,
+			output  = uint(listed.output),
+		}
+		monitor.nameLength = copy(
+			monitor.nameBuffer[:],
+			screencast.X11ListedMonitor_name(&listed),
+		)
+		append(&monitors, monitor)
+	}
+	return monitors, true, true
+}
+
+// videoOpenScreenX11 opens X11 capture of a monitor: options.output, options.rect, or monitor
+// options.display of videoScreenMonitors (call it on the main thread then: it asks SDL).
 videoOpenScreenX11 :: proc(
 	options: VideoScreenX11Options,
 	result: ^VideoScreenOpenResult,
@@ -471,11 +508,11 @@ videoOpenScreenX11 :: proc(
 		width  = options.rect.width,
 		height = options.rect.height,
 	}
-	fromMonitor := rect.width <= 0 || rect.height <= 0
-	if fromMonitor {
+	output := options.output
+	if output == 0 && (rect.width <= 0 || rect.height <= 0) {
 		monitors, driver, listed := videoScreenMonitors(context.temp_allocator)
 		if !listed {
-			VideoScreenOpenResult_fail(result, .Unavailable, "SDL lists no displays")
+			VideoScreenOpenResult_fail(result, .Unavailable, "the monitors could not be listed")
 			return {}, false
 		}
 		if driver != "x11" {
@@ -492,6 +529,7 @@ videoOpenScreenX11 :: proc(
 			return {}, false
 		}
 		rect = {monitor.x, monitor.y, monitor.width, monitor.height}
+		output = monitor.output
 	}
 	state := new(VideoScreenX11Source, allocator)
 	state.allocator = allocator
@@ -503,7 +541,7 @@ videoOpenScreenX11 :: proc(
 		rect,
 		options.drawCursor,
 		message[:],
-		fromMonitor = fromMonitor,
+		c.ulong(output),
 	)
 	if !opened {
 		VideoScreenOpenResult_fail(result, .Failed, string(message[:length]))

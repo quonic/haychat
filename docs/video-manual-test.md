@@ -142,14 +142,14 @@ in `docs/testing-harness.md`):
   counters (`dxgi` in the summary).
 
 Both take `--bmp PATH` (the last frame) and `--list`: the backends and whether each can work
-here, with the reason when not, and SDL's displays with the `index` that `screen:x11:INDEX`
+here, with the reason when not, and the monitors with the `index` that `screen:x11:INDEX`
 and `screen:dxgi:INDEX` take (on Windows also its monitors and DXGI outputs). Without an
 index both screen specs share the primary display.
 
 ```sh
 odin build client -out:haychat-client
 deploy/build-linux-screencast.sh .        # libhaychat-screencast.so next to the client
-./haychat-client --screen-check --list    # the backends, their availability, SDL's displays
+./haychat-client --screen-check --list    # the backends, their availability, the monitors
 ./haychat-client --screen-check screen:portal --frames 60 --persist --bmp /tmp/share.bmp
 ./haychat-client --screen-check screen:x11:0@30 --frames 90 --bmp /tmp/monitor.bmp
 ```
@@ -225,7 +225,10 @@ xdg-desktop-portal-wlr all fall back to shared memory today.
 
 ### X11 (any desktop, or Xorg with a window manager)
 
-1. `--list` names `x11` as SDL's video driver and lists the monitors with their bounds.
+1. `--list` names `x11` as SDL's video driver and lists the monitors with their bounds of now,
+   from RandR: SDL keeps the old bounds of a monitor that was only moved, or only got another mode.
+   Do the same with the client's window open: move a monitor with `xrandr` while the **Share
+   screen** picker shows, and the list follows within a second.
 2. `screen:x11:N` for each monitor: the BMP shows that monitor only, at its size;
    `usesShm` is `true` on a local display (false over SSH forwarding, which is slower).
 3. The cursor is drawn in (XFixes); `--no-cursor` leaves it out.
@@ -234,16 +237,18 @@ xdg-desktop-portal-wlr all fall back to shared memory today.
    the run goes on with that monitor's picture. Changes of another monitor change nothing but
    the place. Turn the monitor off (`xrandr --output NAME --off`): after 3 s the run ends with
    "the shared monitor was turned off or disconnected, or kept changing; share it again" (exit 3).
-   A share that starts while the monitors are being rearranged can fail with "the monitors
-   changed; share it again" instead of showing another monitor.
+   A share opens the monitor that was picked, wherever it is by then. Only when that monitor is off
+   by then, or the monitors keep changing at that moment, does it fail, with "the monitors changed;
+   share it again".
 5. With two monitors, which CI has not (Xvfb has one): rearrange them, swap them and turn the
    other one off; the run goes on with the monitor that was chosen and never shows the other one.
-   Share one of two that mirror each other (`xrandr --output A --same-as B`): a mode change of both
+   Share one of two that mirror each other (`xrandr --output A --same-as B`; the list has both): a
+   mode change of both
    goes on, and when they are separated or one is turned off, the run ends with "the mirrored
-   monitors no longer show the same; share it again" (exit 3), because which of them was chosen is
-   not known.
+   monitors no longer show the same; share it again" (exit 3), because nobody can tell from the
+   same picture which of them was chosen.
 6. Without `libXrandr.so.2` the run ends with "the monitor's size changed; share it again"
-   (exit 3) when the monitor no longer fits the root window.
+   (exit 3) when the monitor no longer fits the root window, and the list is SDL's.
 
 ## Screen sharing on Windows (#211)
 

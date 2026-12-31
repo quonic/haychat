@@ -164,6 +164,7 @@ ClientVideoState :: struct {
 	// The monitor the next screen share captures (the UI's picker, #208), else the primary.
 	screenDisplaySet: bool,
 	screenDisplay:    int,
+	screenOutput:     uint,
 }
 
 VideoRoomStreams_deinit :: proc(entry: ^VideoRoomStreams) {
@@ -338,7 +339,8 @@ State_videoDefaultScreenSpec :: proc(state: ^State) -> (spec: VideoSourceSpec, o
 	case .Portal:
 		return {kind = .ScreenPortal, fps = settings.fps, display = -1}, true
 	case .X11:
-		return {kind = .ScreenX11, fps = settings.fps, display = display}, true
+		output := state.video.screenDisplaySet ? state.video.screenOutput : 0
+		return {kind = .ScreenX11, fps = settings.fps, display = display, output = output}, true
 	case .DXGI:
 		return {kind = .ScreenDXGI, fps = settings.fps, display = display}, true
 	case .None:
@@ -346,16 +348,19 @@ State_videoDefaultScreenSpec :: proc(state: ^State) -> (spec: VideoSourceSpec, o
 	return {}, false
 }
 
-// The monitor (an index into videoScreenMonitors) the next screen share captures.
-State_videoSetScreenDisplay :: proc(state: ^State, display: int) {
+// The monitor the next screen share captures: an index into videoScreenMonitors, and its output
+// there, which goes first (0 for none).
+State_videoSetScreenDisplay :: proc(state: ^State, display: int, output: uint) {
 	state.video.screenDisplaySet = display >= 0
 	state.video.screenDisplay = display
+	state.video.screenOutput = output
 }
 
 // The next screen share captures the primary monitor (or the portal's choice).
 State_videoClearScreenDisplay :: proc(state: ^State) {
 	state.video.screenDisplaySet = false
 	state.video.screenDisplay = 0
+	state.video.screenOutput = 0
 }
 
 // The source the next start of kind opens (the harness's and the UI script's video-source);

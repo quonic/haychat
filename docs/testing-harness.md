@@ -2834,7 +2834,7 @@ on real desktops are in `docs/video-manual-test.md`; the camera has its own prob
 | --- | --- |
 | backends | `backend` (`Portal`, `X11`, `DXGI` or `None`: what sharing uses by default), `portal`, `x11`, `dxgi` (whether each can work here) and `portalReason`, `x11Reason`, `dxgiReason` |
 | `sdlVideoDriver` | SDL's video driver (`wayland`, `x11`, `windows`, …) |
-| displays | `index`, `name`, `x`, `y`, `width`, `height`, `primary`: SDL's displays in SDL's order. `index` is the INDEX of `screen:x11:INDEX` and `screen:dxgi:INDEX`, and what the monitor picker shows |
+| displays | `index`, `name`, `x`, `y`, `width`, `height`, `primary`, `output`: SDL's displays in SDL's order; on X11 with RandR 1.3 its outputs as they are now, in the same order, `output` being RandR's number (else 0). `index` is the INDEX of `screen:x11:INDEX` and `screen:dxgi:INDEX`, and what the monitor picker shows |
 | `windowsMonitor` (Windows) | Windows' monitors in SDL's order (primary first), with their GDI `device` and HMONITOR `handle` |
 | `dxgiAdapter`, `dxgiOutput` (Windows) | Every DXGI output attached to the desktop, with its `device` and `handle` |
 

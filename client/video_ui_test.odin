@@ -523,6 +523,37 @@ testVoiceBarVideoButtonStates :: proc(t: ^testing.T) {
 	state.voice.status = .Joined
 }
 
+// The open picker follows the monitors, and a click right after a change is not taken for the
+// monitor that came under the pointer.
+@(test)
+testVideoMonitorPickerFollowsTheMonitors :: proc(t: ^testing.T) {
+	_ = t
+	state: State
+	defer delete(state.videoUI.monitors)
+	list :: proc(xs: ..int) -> (monitors: [dynamic]VideoScreenMonitor) {
+		for x, index in xs {
+			append(&monitors, VideoScreenMonitor{index = index, x = x, output = uint(x + 1)})
+		}
+		return
+	}
+	state.videoUI.monitors = list(0, 640)
+	assert(State_videoPickerSettled(&state, 1), "a list that never changed")
+	State_videoSetPickerMonitors(&state, list(0, 640), 1000)
+	assert(State_videoPickerSettled(&state, 1000), "the same list again")
+	State_videoSetPickerMonitors(&state, list(640, 0), 2000)
+	assert(state.videoUI.monitors[0].output == 641, "the new list is shown")
+	assert(!State_videoPickerSettled(&state, 2000 + VIDEO_PICKER_SETTLE_MS - 1), "too soon")
+	assert(State_videoPickerSettled(&state, 2000 + VIDEO_PICKER_SETTLE_MS), "settled")
+	assert(State_videoRefreshMonitorPicker(&state, 5000) == 0, "closed: never")
+	state.videoUI.pickerOpen = true
+	state.videoUI.monitorsDriver = "windows"
+	assert(State_videoRefreshMonitorPicker(&state, 5000) == 0, "SDL's list is right there")
+	state.videoUI.monitorsDriver = "x11"
+	assert(State_videoRefreshMonitorPicker(&state, 5000) == 5000 + VIDEO_PICKER_REFRESH_MS, "next")
+	State_videoSetScreenDisplay(&state, 1, state.videoUI.monitors[1].output)
+	assert(state.video.screenOutput == 1, "the output is what the share opens")
+}
+
 // The picker lists monitors only where the client names them (X11, DXGI), not on the portal.
 @(test)
 testVideoScreenBackendListsMonitors :: proc(t: ^testing.T) {

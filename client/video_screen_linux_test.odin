@@ -363,6 +363,45 @@ testVideoScreenX11SourceFollowsTheMonitor :: proc(t: ^testing.T) {
 	)
 }
 
+// A share of the monitor picker: the monitor moved after the list was made, and the share is of
+// that monitor, not of what is at its old place.
+@(test)
+testVideoScreenX11SourceOpensTheListedMonitor :: proc(t: ^testing.T) {
+	test: ScreenTestDisplay
+	if !screenTestStartXvfb(t, &test) {
+		return
+	}
+	defer screenTestStopXvfb(&test)
+	monitor: monitormock.Monitor
+	if !screenTestPrerequisite(t, monitormock.start(&monitor, test.name), "libXrandr") {
+		return
+	}
+	defer monitormock.stop(&monitor)
+	monitormock.setMode(&monitor, 640, 480, {320, 0, 320, 240})
+	monitors, known, listed := videoScreenX11Monitors(test.name, context.temp_allocator)
+	assert(known && listed && len(monitors) == 1, fmt.tprintf("got %v", monitors))
+	chosen := monitors[0]
+	assert(chosen.x == 320 && chosen.width == 320 && chosen.primary && chosen.output != 0, "it")
+
+	monitormock.setMode(&monitor, 640, 480, {0, 0, 400, 300})
+	screenTestFill(&test, 0xff0000, 0, 0, 640, 480)
+	screenTestFill(&test, 0x0000ff, 0, 0, 400, 300)
+	result: VideoScreenOpenResult
+	source, ok := videoOpenScreenX11(
+		{displayName = test.name, output = chosen.output, fps = 30},
+		&result,
+	)
+	assert(ok, fmt.tprintf("the X11 source: %s", VideoScreenOpenResult_error(&result)))
+	defer VideoSource_close(&source)
+	frame: VideoSourceFrame
+	assert(VideoSource_nextFrame(&source, &frame, 100) == .Frame, "a picture")
+	last := frame.planes[0][299 * frame.strides[0] + 399 * 4:][:4]
+	assert(
+		frame.width == 400 && frame.height == 300 && last[0] == 0xff && last[2] == 0,
+		fmt.tprintf("want the blue 400x300, got %dx%d %v", frame.width, frame.height, last),
+	)
+}
+
 @(private = "file")
 screenTestLoopbackThroughAModeChange :: proc(
 	test: ^ScreenTestDisplay,
