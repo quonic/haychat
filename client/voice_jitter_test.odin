@@ -873,6 +873,101 @@ testJitterBufferAdaptsDepthBetweenSpurts :: proc(t: ^testing.T) {
 	assert(jitterDepthForJitter(1000) == JITTER_MAX_DEPTH, "expected the depth to be capped")
 }
 
+// A talk spurt from voice activity: the gate held its first frame back until the second one opened
+// it (#35), so both come at once. The spurt must not play later for it than the same spurt
+// without that frame, and the jitter estimate must not take the gate for a slow path.
+@(test)
+testJitterBufferPlaysASpurtWithLookBackAsEarly :: proc(t: ^testing.T) {
+	SPURT :: 8
+	PAUSE :: 12
+	// How many calls after the opening frame came it plays, and the depth in the end. secondLateMS
+	// is how much later than the first of the two the opening frame came, played how many calls
+	// happened between them (a device takes two frames of pre-roll at once).
+	run :: proc(
+		lookBack: bool,
+		spurts: int,
+		secondLateMS := 0.0,
+		played := 0,
+	) -> (
+		calls, depth: int,
+	) {
+		jb: JitterBuffer
+		JitterBuffer_init(&jb)
+		sequence := u32(1000)
+		for spurt in 0 ..< spurts {
+			opening := sequence
+			openedMS := f64(opening) * VOICE_FRAME_MS
+			if lookBack {
+				_ = jitterPush(&jb, opening - 1, 0, openedMS)
+				for _ in 0 ..< played {
+					_ = JitterBuffer_next(&jb)
+				}
+			}
+			_ = jitterPush(&jb, opening, 0, openedMS + secondLateMS)
+			calls = lookBack ? played : 0
+			for frame in u32(1) ..< SPURT {
+				flags := frame == SPURT - 1 ? u8(common.VOICE_FRAME_FLAG_END_OF_SPURT) : 0
+				_ = jitterPush(&jb, opening + frame, flags)
+			}
+			for {
+				output := JitterBuffer_next(&jb)
+				assert(output.action == .Silence || output.action == .Decode, "expected no loss")
+				if output.action == .Decode && output.sequence == opening {
+					break
+				}
+				calls += 1
+			}
+			for jb.inSpurt {
+				assert(JitterBuffer_next(&jb).action == .Decode, "expected every frame to play")
+			}
+			assert(
+				jb.stats.played == u64(spurt + 1) * (lookBack ? SPURT + 1 : SPURT),
+				fmt.tprintf("expected every frame to play, got %v", jb.stats),
+			)
+			sequence += SPURT + PAUSE
+		}
+		depth = jitterDepthForJitter(jb.jitterMS)
+		return
+	}
+	for spurts in ([]int{1, 2, 20}) {
+		calls, depth := run(false, spurts)
+		withCalls, withDepth := run(true, spurts)
+		assert(
+			withCalls == calls && withDepth == depth,
+			fmt.tprintf(
+				"%d spurts: expected the opening frame after %d calls and depth %d, got %d and %d",
+				spurts,
+				calls,
+				depth,
+				withCalls,
+				withDepth,
+			),
+		)
+	}
+	// The second one came with the voice thread's next pass, after the device took two frames.
+	calls, _ := run(false, 1)
+	withCalls, _ := run(true, 1, 5, 2)
+	assert(withCalls == calls, fmt.tprintf("expected %d calls, got %d", calls, withCalls))
+}
+
+// The same without a look-back: a first frame that was a little late, or whose follower came first,
+// keeps the whole pre-roll.
+@(test)
+testJitterBufferKeepsThePrerollWithoutLookBack :: proc(t: ^testing.T) {
+	jb: JitterBuffer
+	JitterBuffer_init(&jb)
+	_ = jitterPush(&jb, 100, 0, 100 * VOICE_FRAME_MS + 8)
+	_ = jitterPush(&jb, 101)
+	jitterExpectPreroll(&jb, 100)
+	jitterExpect(&jb, .Decode, 100)
+
+	JitterBuffer_init(&jb)
+	_ = jitterPush(&jb, 101, 0, 2020)
+	_ = jitterPush(&jb, 100, 0, 2020)
+	_ = jitterPush(&jb, 102, 0, 2020)
+	assert(jb.playoutSeq == 101 - JITTER_DEFAULT_DEPTH, "expected the pre-roll as it was")
+}
+
 @(test)
 testJitterBufferRejectsInvalidPayloads :: proc(t: ^testing.T) {
 	jb: JitterBuffer

@@ -42,6 +42,12 @@ VOICE_FRAME_MS :: 20.0
 // sequence started over. Counting it would hold the depth at the maximum for many spurts.
 JITTER_CLOCK_STEP_MS :: f64(JITTER_SLOT_COUNT) * VOICE_FRAME_MS
 
+// The first frame of a talk spurt from voice activity comes together with the second one, because
+// the sender's gate holds it back until the second one opens it (VoiceGateResult.lookBack), so it
+// comes one frame late. A second frame that is early by more than this, by the first one's arrival,
+// shows that.
+JITTER_LOOK_BACK_MIN_MS :: VOICE_FRAME_MS / 2
+
 // Wrapping difference a − b, so sequence 0 comes after 0xFFFF_FFFF.
 voiceSequenceDiff :: proc(a, b: u32) -> i32 {
 	return i32(a - b)
@@ -99,6 +105,14 @@ JitterOutput :: struct {
 	arrivalMS: f64,
 }
 
+// RFC 3550-style interarrival jitter, in milliseconds.
+JitterArrivals :: struct {
+	hasTransit:    bool,
+	lastTransitMS: f64,
+	jitterMS:      f64,
+	jitterSamples: int,
+}
+
 JitterBuffer :: struct {
 	slots:         [JITTER_SLOT_COUNT]JitterSlot,
 	inSpurt:       bool,
@@ -123,12 +137,13 @@ JitterBuffer :: struct {
 	// whether a whole period went by without one, so that a frame can be given back.
 	delayNeeded:   bool,
 	delaySpare:    bool,
-	// RFC 3550-style interarrival jitter, in milliseconds.
-	hasTransit:    bool,
-	lastTransitMS: f64,
-	jitterMS:      f64,
-	jitterSamples: int,
-	stats:         JitterStats,
+	using arrivals: JitterArrivals,
+	// Whether only the first frame of the spurt has come so far, when it came, and what was
+	// measured before it (JitterBuffer_noteSecondFrame).
+	firstAlone:     bool,
+	firstArrivalMS: f64,
+	beforeFirst:    JitterArrivals,
+	stats:          JitterStats,
 }
 
 JitterBuffer_init :: proc(jb: ^JitterBuffer) {
@@ -160,7 +175,7 @@ JitterBuffer_startPeriod :: proc(jb: ^JitterBuffer) {
 }
 
 @(private = "file")
-JitterBuffer_startSpurt :: proc(jb: ^JitterBuffer, sequence: u32) {
+JitterBuffer_startSpurt :: proc(jb: ^JitterBuffer, sequence: u32, arrivalMS: f64) {
 	JitterBuffer_clearSlots(jb)
 	// The depth only changes here, between spurts, so a running spurt never jumps.
 	if jb.jitterSamples >= JITTER_MIN_SAMPLES_TO_ADAPT {
@@ -174,8 +189,32 @@ JitterBuffer_startSpurt :: proc(jb: ^JitterBuffer, sequence: u32) {
 	jb.gapRun = 0
 	jb.held = 0
 	jb.heldRun = 0
+	jb.firstAlone = true
+	jb.firstArrivalMS = arrivalMS
+	jb.beforeFirst = jb.arrivals
 	JitterBuffer_startPeriod(jb)
 	jb.stats.spurts += 1
+}
+
+// Finds out from the frame that came after a spurt's first one whether that one was held back by
+// the sender's gate (JITTER_LOOK_BACK_MIN_MS). Then it is no measure of the path: the pre-roll
+// counts from the second frame, so the spurt plays no later than without the first one, and the
+// jitter estimate leaves its arrival out. Otherwise every spurt would play 20 ms later, and short
+// ones would raise the depth.
+@(private = "file")
+JitterBuffer_noteSecondFrame :: proc(jb: ^JitterBuffer, sequence: u32, arrivalMS: f64) {
+	if !jb.firstAlone {
+		return
+	}
+	jb.firstAlone = false
+	early := jb.firstArrivalMS + VOICE_FRAME_MS - arrivalMS
+	if sequence != jb.spurtStartSeq + 1 || early <= JITTER_LOOK_BACK_MIN_MS {
+		return
+	}
+	jb.arrivals = jb.beforeFirst
+	if voiceSequenceDiff(jb.playoutSeq, jb.spurtStartSeq) < 0 {
+		jb.playoutSeq += 1
+	}
 }
 
 // Ends the spurt whose last frame (END_OF_SPURT, or the last before a timeout) was the one
@@ -256,7 +295,7 @@ JitterBuffer_push :: proc(
 			jb.stats.late += 1
 			return false
 		}
-		JitterBuffer_startSpurt(jb, sequence)
+		JitterBuffer_startSpurt(jb, sequence, arrivalMS)
 	} else {
 		ahead := voiceSequenceDiff(sequence, jb.playoutSeq)
 		if ahead < 0 {
@@ -270,13 +309,16 @@ JitterBuffer_push :: proc(
 			// from this frame rather than play a stale window.
 			jb.stats.resets += 1
 			jb.hasTransit = false
-			JitterBuffer_startSpurt(jb, sequence)
+			JitterBuffer_startSpurt(jb, sequence, arrivalMS)
 		}
 	}
 	slot := &jb.slots[sequence % JITTER_SLOT_COUNT]
 	if slot.used && slot.sequence == sequence {
 		jb.stats.duplicates += 1
 		return false
+	}
+	if sequence != jb.spurtStartSeq {
+		JitterBuffer_noteSecondFrame(jb, sequence, arrivalMS)
 	}
 	slot.used = true
 	slot.sequence = sequence

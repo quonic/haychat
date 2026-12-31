@@ -150,7 +150,7 @@ its analysis. A summary at the end has one line per phase:
 | `tone` | 440 Hz at amplitude 0.5 for 6 s | voice-check on B's output: frequency, level, SNR. Also *dropouts*: runs of digital silence of 1 ms or more inside the tone, meaning B's playout queue ran dry |
 | `speech` | Six espeak-ng sentences, 1.5 s apart, at each peak level, over a pink noise floor, with A on voice activity | Speech level at A's microphone; share of speech frames that reached B; words whose start or end was clipped by more than 20 ms; background noise sent more than a hangover after any speech |
 | `taps` | 5 ms clicks 1.007 s apart (so they fall at every position within a 20 ms frame), as many as `HAYCHAT_VOICE_MANUAL_CLICKS`, on voice activity | How many taps opened the gate (B's talk spurts). An open gate sends at least one hangover of background |
-| `bursts` | Ten 300 ms 1 kHz bursts, 1.507 s apart (every frame position again), on voice activity | Delay from a burst's start at A to its start at B. This is the delay of a talk spurt's first syllable: the gate's attack plus the jitter buffer's pre-roll |
+| `bursts` | Ten 300 ms 1 kHz bursts, 1.507 s apart (every frame position again), on voice activity | Delay from a burst's start at A to its start at B. This is the delay of a talk spurt's first syllable: the gate waits for a second loud frame, and the jitter buffer adds its pre-roll |
 | `clicks` | The click train, with A's gate held open | Steady-state mouth-to-ear delay per click, p50 and p95 |
 
 Counters: `A sent` and `gated` are frames A encoded and frames the gate held back (20 ms each).
@@ -180,7 +180,7 @@ On a loopback server (the dev pod on the same machine):
 | Speech at −47 dBFS (below the default threshold) | Partly heard; the user has to raise gain or lower the threshold | — |
 | Background sent beyond the hangover | 0 ms at a −60 dBFS floor | Anything: the gate lets silence through |
 | Click delay (`clicks`) | p50 under 150 ms, p95 within 10 ms of p50 | p50 over 150 ms (design 6.4's loopback target), or a wide p95: jitter |
-| Spurt start (`bursts`) | Within about 40 ms of the click delay | More: the attack or the pre-roll is too long |
+| Spurt start (`bursts`) | Within about 25 ms of the click delay | More: the attack or the pre-roll is too long |
 
 Over a LAN, add the network's round trip to the delays; the design's target is under 200 ms.
 
@@ -268,11 +268,43 @@ Decisions. No default changed, so `client/config.odin` and `config_test.odin` st
   apply to a speaker's first 16 frames before the buffer adapts.
 - **Playout queue stays at 2 frames** (`VOICE_PLAYBACK_TARGET_FRAMES`): see above.
 
-What the numbers leave open: a word's first 20 ms is lost when the gate opens (the attack
-frame is dropped, not delayed). A one-frame look-back, sending the frame before the one that
-opened the gate, would recover it without the attack-1 problems. That is an engine change for
-later. The spurt-start delay sits at the design's 150 ms loopback target, and the steady state
+In these runs a word's first 20 ms was lost when the gate opened, because the first frame of the
+attack was dropped. Since #35 it is sent (next section). The spurt-start delay sits at the design's 150 ms loopback target, and the steady state
 is under it.
+
+## The First Frame of a Talk Spurt (#35)
+
+The gate still needs two loud frames in a row to open. The first of them is now kept, as it comes
+out of echo cancellation and noise suppression, and sent just before the second one. It is never a
+frame from before a mute ended or before the push-to-talk key went down, because those start the
+attack over.
+
+Measured on 2026-12-30 on the same host (PipeWire 1.6.12, quantum 2048, min-quantum 1024), a
+private server on loopback, the defaults of the kit, both clients of the same build, runs of both
+builds in turn:
+
+| Measure | Before (4 runs) | Now (3 runs) |
+| --- | --- | --- |
+| Speech −24 dBFS heard, mean clip of word starts | 99.6–99.7 %, 3–4 ms | 100 %, 0 ms |
+| Speech −36 dBFS heard, mean clip of word starts | 97.8–98.4 %, 18–26 ms | 98.7–99.1 %, 11–16 ms |
+| Speech −47 dBFS heard | 72.1–82.5 % | 75.5–77.5 % |
+| Background sent beyond the hangover | 0 ms | 0 ms |
+| Taps that opened the gate, of 20 | 4–5 | 5 |
+| Spurt start p50 / p95 (`bursts`) | 148.2–150.5 / 158.2–162.5 ms | 137.8–143.1 / 147.2–153.5 ms |
+| Clicks p50 | 130.4–141.1 ms | 130.4–145.1 ms |
+| B's depth, late, FEC, PLC | 3, 0, 0, 0 | 3, 0, 0, 0 (one PLC in one run) |
+
+- **The first word:** at a normal level (−24 dBFS) nothing is missing any more. A quiet voice
+  (−36 dBFS) still loses what is under the threshold before the first loud frame.
+- **Taps** open the gate as often as before, and a tap that does sends one frame more.
+- **A spurt's start** is heard about 10 ms sooner, because the sound begins somewhere in the frame
+  that was dropped. The clicks, in the middle of a spurt, take as long as before.
+
+The two frames leave together, so the first one comes 20 ms later than its place in the stream. The
+listener's jitter buffer sees that by the second one's arrival. It counts its pre-roll from that one
+and leaves the first one out of its jitter estimate. Without that, two more runs had the spurts
+start at 159.8 / 167.2 ms, 20 ms later. A listener with an older client hears it like that; nothing
+else changes for them.
 
 ## Late Frames
 

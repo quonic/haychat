@@ -340,7 +340,7 @@ VoiceEngineStats :: struct {
 	// (VoiceEngine_setSpeakerControl), or discarded from a speaker's buffer when it was muted.
 	inboundLocallyMuted: u64,
 	framesSent:      u64, // encoded and handed to the outbound seam
-	framesGated:     u64, // captured while the gate was closed
+	framesGated:     u64, // captured while the gate was closed, and not sent later either
 	captureDropped:  u64, // dropped from a backed-up capture stream
 	encodeErrors:    u64,
 	inboundAccepted: u64,
@@ -512,6 +512,10 @@ VoiceEngine :: struct {
 	echoPathCaptured:    i64,
 	frameSequence:       u32,
 	captureFrame:        [common.VOICE_FRAME_SAMPLES]f32,
+	// The last captured frame, processed, while it may be the first of an attack
+	// (VoiceGateResult.lookBack). Kept as samples, so that the encoder and the send key take it
+	// in its order.
+	lookBackFrame:       [common.VOICE_FRAME_SAMPLES]f32,
 	decodeFrame:         [common.VOICE_FRAME_SAMPLES]f32,
 	// The frame after the one in decodeFrame, when that is left out (VoiceEngine_giveBack).
 	nextFrame:           [common.VOICE_FRAME_SAMPLES]f32,
@@ -1869,8 +1873,27 @@ VoiceEngine_processCapturedFrame :: proc(engine: ^VoiceEngine, delayHintMS := 0)
 	sync.atomic_store(&engine.transmitting, result.transmit)
 	if !result.transmit {
 		engine.stats.framesGated += 1
+		if engine.gate.aboveCount > 0 {
+			copy(engine.lookBackFrame[:], frame)
+		}
 		return
 	}
+	if result.lookBack {
+		engine.stats.framesGated -= 1
+		VoiceEngine_sendFrame(engine, engine.lookBackFrame[:], sequence - 1, false)
+	}
+	VoiceEngine_sendFrame(engine, frame, sequence, result.endOfSpurt)
+}
+
+// Encodes one frame, seals it in an encrypted room, and hands it to the outbound seam. Frames come
+// in the order of their sequence, which both the encoder's state and the send key need.
+@(private = "file")
+VoiceEngine_sendFrame :: proc(
+	engine: ^VoiceEngine,
+	frame: []f32,
+	sequence: u32,
+	endOfSpurt: bool,
+) {
 	// An encrypted room's packets are capped at its padded size (which leaves room for the
 	// sealed payload's overhead) and then padded to exactly that size.
 	maxBytes := common.VOICE_OPUS_MAX_BYTES
@@ -1890,7 +1913,7 @@ VoiceEngine_processCapturedFrame :: proc(engine: ^VoiceEngine, delayHintMS := 0)
 		length = i32(maxBytes)
 	}
 	flags: u8
-	if result.endOfSpurt {
+	if endOfSpurt {
 		flags |= common.VOICE_FRAME_FLAG_END_OF_SPURT
 	}
 	if engine.encoderSettings.inbandFEC {
