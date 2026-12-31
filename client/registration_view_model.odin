@@ -20,7 +20,7 @@ SignUpView :: struct {
 	// What the server said (or what this phase means), and the name the account will get.
 	text:           string,
 	nameNote:       string,
-	// Required, Submitting and Refused: the code field, and the reason in approval mode.
+	// Required, Submitting, Refused and Ended: the code field, and the reason in approval mode.
 	showForm:       bool,
 	showReason:     bool,
 	codeOptional:   bool,
@@ -28,7 +28,7 @@ SignUpView :: struct {
 	submitEnabled:  bool,
 	// A refusal (the server's) or a local check; drawn in the danger colour.
 	error:          string,
-	// Pending: Check again. Declined and Ended: Start again.
+	// Pending: Check again. Declined: Start again.
 	showCheckAgain: bool,
 	showStartAgain: bool,
 	// Check again or Start again is connecting.
@@ -40,6 +40,7 @@ SIGN_UP_PENDING_TEXT ::
 	"server has to accept it; you can close HayChat meanwhile. Check again connects and asks " +
 	"the server, without sending your code again."
 SIGN_UP_ENDED_TEXT :: "The sign-up ended before your account was made"
+SIGN_UP_FORM_KEPT_TEXT :: "What you typed is still here: Sign up connects again and sends it"
 
 registrationModeText :: proc(mode: common.RegistrationMode) -> string {
 	switch mode {
@@ -90,7 +91,7 @@ buildSignUpView :: proc(state: ^State, allocator := context.temp_allocator) -> (
 	switch connection.signUp {
 	case .None:
 		view.visible = false
-	case .Required, .Submitting, .Refused:
+	case .Required, .Submitting, .Refused, .Ended:
 		view.title = fmt.aprintf(
 			"Sign up on %s",
 			common.nameInText(server.name),
@@ -100,11 +101,29 @@ buildSignUpView :: proc(state: ^State, allocator := context.temp_allocator) -> (
 		if len(view.text) == 0 || connection.signUp == .Refused {
 			view.text = registrationModeText(connection.registrationMode)
 		}
-		view.showForm = connection.status == .Registering
+		// Without a session, but the form is not lost with it (#419).
+		detached := connection.signUp == .Ended || connection.signUpWaits
+		if detached {
+			reason := strings.trim_prefix(
+				connection.signUpMessage,
+				CLIENT_REGISTRATION_ENDED_MESSAGE,
+			)
+			reason = strings.trim_prefix(reason, ": ")
+			view.text = fmt.aprintf(
+				"%s: %s. %s.",
+				SIGN_UP_ENDED_TEXT,
+				len(reason) > 0 ? reason : CLIENT_REGISTRATION_CLOSED_REASON,
+				SIGN_UP_FORM_KEPT_TEXT,
+				allocator = allocator,
+			)
+		}
+		view.showForm = connection.status == .Registering || detached
 		view.showReason = connection.registrationMode == .InviteApproval
 		view.codeOptional = connection.registrationMode == .Open
 		view.submitLabel = connection.signUp == .Submitting ? "Signing up…" : "Sign up"
-		view.submitEnabled = connection.signUp != .Submitting && connection.status == .Registering
+		view.submitEnabled =
+			connection.signUp != .Submitting &&
+			(connection.status == .Registering || connection.signUp == .Ended)
 		view.error = formError
 		if connection.signUp == .Refused {
 			view.error = connection.signUpMessage
@@ -115,7 +134,17 @@ buildSignUpView :: proc(state: ^State, allocator := context.temp_allocator) -> (
 			common.nameInText(Server_displayName(server^, state.config)),
 			allocator = allocator,
 		)
-		if connection.status != .Registering {
+		if detached {
+			if connection.lastAttemptFailed && connection.failureKind != .RegistrationRequired {
+				view.error = describeConnectFailure(
+					connection.failureKind,
+					connection.detail,
+					Server_displayName(server^, state.config),
+					"",
+					allocator,
+				)
+			}
+		} else if connection.status != .Registering {
 			// The session went away under the form (the connection dropped).
 			view.showStartAgain = true
 			view.error = connection.detail
@@ -131,25 +160,10 @@ buildSignUpView :: proc(state: ^State, allocator := context.temp_allocator) -> (
 			view.text = common.REGISTRATION_DECLINED_MESSAGE
 		}
 		view.showStartAgain = true
-	case .Ended:
-		view.title = fmt.aprintf(
-			"Sign up on %s",
-			common.nameInText(server.name),
-			allocator = allocator,
-		)
-		reason := strings.trim_prefix(connection.signUpMessage, CLIENT_REGISTRATION_ENDED_MESSAGE)
-		reason = strings.trim_prefix(reason, ": ")
-		view.text = fmt.aprintf(
-			"%s: %s. Start again to enter a code once more.",
-			SIGN_UP_ENDED_TEXT,
-			len(reason) > 0 ? reason : CLIENT_REGISTRATION_CLOSED_REASON,
-			allocator = allocator,
-		)
-		view.showStartAgain = true
 	}
 	// Check again or Start again could not reach the server: say why under the buttons.
 	#partial switch connection.signUp {
-	case .Pending, .Declined, .Ended:
+	case .Pending, .Declined:
 		#partial switch connection.failureKind {
 		case .RegistrationPending, .RegistrationDeclined, .RegistrationRequired, .None:
 		case:

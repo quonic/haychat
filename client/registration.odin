@@ -34,7 +34,9 @@ SignUpPhase :: enum u8 {
 	Pending, // The request waits for an approver
 	Refused, // The last ClientRegister was refused; signUpMessage says why
 	Declined, // An approver declined the request (D16: like a ban)
-	Ended, // The server ended the sign-up session; Start again reconnects
+	// The sign-up session ended. The form stays as it is, and Sign up connects again and sends it
+	// (#419).
+	Ended,
 }
 
 // The sign-up screen's fields. One for the whole State: only the selected server's screen is
@@ -262,14 +264,19 @@ validateSignUp :: proc(mode: common.RegistrationMode, code, reason: string) -> s
 	return ""
 }
 
-// Sign up: sends the form's code and reason as one sealed ClientRegister. Returns "" when it
-// went out; otherwise the reason, which the form also shows.
+// Sign up: sends the form's code and reason as one sealed ClientRegister, after a new connection if
+// the session ended under the form (Ended). Returns "" when it went out or waits for that
+// connection; otherwise the reason, which the form also shows.
 State_submitSignUp :: proc(state: ^State, serverID: int) -> string {
 	connectionIndex := State_serverConnectionIndex(state^, serverID)
-	if connectionIndex < 0 || state.serverConnections[connectionIndex].status != .Registering {
+	if connectionIndex < 0 {
 		return NOT_CONNECTED_MESSAGE
 	}
 	connection := &state.serverConnections[connectionIndex]
+	ended := connection.signUp == .Ended && connection.status == .Failed
+	if connection.status != .Registering && !ended {
+		return NOT_CONNECTED_MESSAGE
+	}
 	if connection.signUp == .Submitting {
 		return "Waiting for the server's answer."
 	}
@@ -287,6 +294,14 @@ State_submitSignUp :: proc(state: ^State, serverID: int) -> string {
 		SignUpForm_setError(form, errorMessage)
 		return errorMessage
 	}
+	if ended {
+		// It goes out when the server asks for it again (State_registrationRequired).
+		SignUpForm_setError(form, "")
+		connection.signUp = .Submitting
+		connection.signUpWaits = true
+		State_signUpReconnect(state, serverID)
+		return ""
+	}
 	errorMessage := State_sendRegistrationRequest(
 		state,
 		serverID,
@@ -302,7 +317,7 @@ State_submitSignUp :: proc(state: ^State, serverID: int) -> string {
 	return ""
 }
 
-// Check again (pending) and Start again (ended): a new connection, which asks the server for
+// Check again (pending) and Start again (declined): a new connection, which asks the server for
 // the request's state. The code is not sent again; a still-pending request comes back as
 // ServerRegistrationRequired{Pending}, an approved one signs in.
 State_signUpReconnect :: proc(state: ^State, serverID: int) {
@@ -340,6 +355,8 @@ State_registrationRequired :: proc(state: ^State, event: ^ClientTransportRuntime
 		phase = .Pending
 	}
 	ServerConnection_setSignUp(connection, phase, event.message)
+	sendsForm := connection.signUpWaits
+	connection.signUpWaits = false
 	if phase == .Pending {
 		// The code went out with an earlier session; it is not needed again.
 		State_wipeSignUpFormFor(state, event.serverID)
@@ -349,6 +366,11 @@ State_registrationRequired :: proc(state: ^State, event: ^ClientTransportRuntime
 		State_refillLinkInvite(state, event.serverID)
 	}
 	State_keepNewPin(state, event)
+	// #419: the person pressed Sign up already. Not when another server's screen took the form
+	// meanwhile: what they typed is gone then, and an Open server would take an empty one.
+	if sendsForm && phase == .Required && state.signUpForm.serverID == event.serverID {
+		State_submitSignUp(state, event.serverID)
+	}
 }
 
 // ServerRegisterResponse other than Created. Takes the event's message for a failure.
@@ -393,6 +415,7 @@ State_registrationConnectionChanged :: proc(state: ^State, event: ^ClientTranspo
 		connection.videoSettings = event.videoSettings
 		connection.videoSessionLimits = event.videoSessionLimits
 		connection.signUpRequestStatus = .None
+		connection.signUpWaits = false
 		ServerConnection_setSignUp(connection, .None, "")
 		State_wipeSignUpFormFor(state, event.serverID)
 		// Signed in (Created, or an account that already existed): a link's invite is done.
@@ -405,18 +428,25 @@ State_registrationConnectionChanged :: proc(state: ^State, event: ^ClientTranspo
 		case .RegistrationPending:
 			ServerConnection_setSignUp(connection, .Pending, common.REGISTRATION_PENDING_MESSAGE)
 		case .RegistrationRequired:
+			// #419: somebody may still be typing. A form that was on its way is kept too: whether
+			// it arrived, the next connection says.
 			ServerConnection_setSignUp(connection, .Ended, connection.detail)
-			State_wipeSignUpFormFor(state, event.serverID)
 		case .RegistrationDeclined:
 			ServerConnection_setSignUp(connection, .Declined, connection.detail)
 			State_wipeSignUpFormFor(state, event.serverID)
 			State_clearLinkInvite(state, event.serverID)
 		case:
-		// Check again or Start again could not reach the server: the screen stays, with
-		// the reason (buildSignUpView), and the banner's retry still runs.
+			// Check again or Start again could not reach the server: the screen stays, with
+			// the reason (buildSignUpView), and the banner's retry still runs. A form that waits
+			// for the connection does so for as long as the client tries.
+			if connection.signUpWaits && !connection.retryable {
+				connection.signUpWaits = false
+				connection.signUp = .Ended
+			}
 		}
 	case .Disconnected:
 		if connection.signUp != .None {
+			connection.signUpWaits = false
 			ServerConnection_setSignUp(connection, .None, "")
 			State_wipeSignUpFormFor(state, event.serverID)
 		}
