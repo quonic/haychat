@@ -85,10 +85,10 @@ CryptoBenchKEMKey :: struct {
 }
 
 CRYPTO_BENCH_ROWS := [?]CryptoBenchRow {
-	// Transport v5 (protocol 38, #245). The v4 rows are gone with v4's code; the baseline's
+	// Transport v6 (protocol 56, #290). The v4 and v5 rows are gone with their code; their
 	// numbers are in docs/e2ee-measurements.md.
-	{"handshake", "client half", "v5", 0, 2000, cryptoBenchHandshakeClient, 0, 0},
-	{"handshake", "server half", "v5", 0, 2000, cryptoBenchHandshakeServer, 0, 0},
+	{"handshake", "client half", "v6", 0, 2000, cryptoBenchHandshakeClient, 0, 0},
+	{"handshake", "server half", "v6", 0, 2000, cryptoBenchHandshakeServer, 0, 0},
 	{"bundle", "sign", "v1", 0, 2000, cryptoBenchBundleSignV1, 0, 0},
 	{"bundle", "verify", "v1", 0, 2000, cryptoBenchBundleVerifyV1, 0, 0},
 	// Protocol 39 (#246): the bundle with an ML-KEM-768 key. "ML-KEM key from seed" is what a
@@ -357,7 +357,7 @@ CryptoBenchHandshake :: struct {
 	client:      time.Duration,
 	server:      time.Duration,
 	clientBytes: int, // ClientHello and ClientAuthRequest packets
-	serverBytes: int, // ServerHello and ServerAuthChallenge packets
+	serverBytes: int, // the ServerHello packet
 }
 
 // One complete handshake, as client/transport.odin and server/main.odin run it, minus ENet:
@@ -379,8 +379,6 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 	assert(clientKemOK, "expected a client ML-KEM key")
 	clientHello := ClientHello {
 		version                  = protocolVersion,
-		nickname                 = CRYPTO_BENCH_NICKNAME,
-		clientDeviceKey          = DevicePublicKeyBytes(clientIdentityPublic),
 		clientEphemeralPublicKey = clientEphemeralPublic,
 		clientKemPublicKey       = clientKemPublic,
 	}
@@ -390,108 +388,46 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 	result.client += time.tick_since(started)
 	result.clientBytes += len(helloBytes)
 
-	// Server: decode the hello, make the session and its ephemeral key, encapsulate to the
-	// client's ML-KEM key, sign ServerHello.
+	// Server: decode the hello and answer it.
 	started = time.tick_now()
 	helloPacket: Packet
 	assert(cbor.unmarshal(helloBytes, &helloPacket) == nil, "expected the hello packet to decode")
 	received: ClientHello
 	assert(cbor.unmarshal(helloPacket.payload, &received) == nil, "expected ClientHello to decode")
 	delete(helloPacket.payload)
-	defer delete(received.nickname)
-	sessionID, sessionOK := generateSessionID()
-	challenge, challengeOK := generateAuthChallenge()
-	serverEphemeral, serverEphemeralPublic, serverEphemeralOK := generateKeyExchangeKeyPair()
-	assert(sessionOK && challengeOK && serverEphemeralOK, "expected the server's session values")
-	defer ecdh.private_key_clear(&serverEphemeral)
-	serverKemCiphertext, serverKemSecret, encapsulateOK := transportKemEncapsulate(
-		received.clientKemPublicKey,
-	)
-	assert(encapsulateOK, "expected the server to encapsulate")
-	serverProof := buildServerHelloProof(
-		sessionID,
-		received.nickname,
-		received.clientDeviceKey,
-		received.clientEphemeralPublicKey,
-		received.clientKemPublicKey,
+	serverHello, handshake, helloError := answerClientHello(
+		received,
+		fixture.serverPrivate,
 		fixture.serverPublic,
-		serverEphemeralPublic,
-		serverKemCiphertext,
 	)
-	serverHello, signOK := signServerHello(fixture.serverPrivate, serverProof)
-	assert(signOK, "expected a signed ServerHello")
+	assert(helloError == .None, "expected a signed ServerHello")
 	serverHelloBytes, serverHelloOK := buildPacketBytes(.ServerHello, serverHello)
-	challengeBytes, challengeBytesOK := buildPacketBytes(
-		.ServerAuthChallenge,
-		ServerAuthChallengePayload{sessionID = sessionID, challenge = challenge},
-	)
-	assert(serverHelloOK && challengeBytesOK, "expected the server's packets")
+	assert(serverHelloOK, "expected the ServerHello packet")
 	defer delete(serverHelloBytes)
-	defer delete(challengeBytes)
 	result.server += time.tick_since(started)
-	result.serverBytes += len(serverHelloBytes) + len(challengeBytes)
+	result.serverBytes += len(serverHelloBytes)
 
-	// Client: verify ServerHello, answer the challenge, derive the keys.
+	// Client: verify ServerHello, derive the keys, seal who signs in.
 	started = time.tick_now()
 	serverPacket: Packet
 	assert(cbor.unmarshal(serverHelloBytes, &serverPacket) == nil, "expected ServerHello's packet")
 	clientSeen: ServerHello
 	assert(cbor.unmarshal(serverPacket.payload, &clientSeen) == nil, "expected ServerHello")
 	delete(serverPacket.payload)
-	assert(verifyServerHello(clientSeen, clientHello), "expected ServerHello to verify")
-	challengePacket: Packet
-	assert(cbor.unmarshal(challengeBytes, &challengePacket) == nil, "expected the challenge packet")
-	challengeSeen: ServerAuthChallengePayload
-	assert(
-		cbor.unmarshal(challengePacket.payload, &challengeSeen) == nil,
-		"expected the challenge to decode",
-	)
-	delete(challengePacket.payload)
-	clientProof := buildClientAuthProof(
-		challengeSeen.sessionID,
-		challengeSeen.challenge,
-		clientHello.nickname,
-		clientHello.clientDeviceKey,
-		clientEphemeralPublic,
-		clientKemPublic,
-		clientSeen.serverIdentityPublicKey,
-		clientSeen.serverEphemeralPublicKey,
-		clientSeen.serverKemCiphertext,
-		ClientSignInClaims{accountKey = clientIdentityPublic},
-	)
-	authRequest, authOK := signClientAuthRequest(clientIdentityPrivate, clientProof)
-	assert(authOK, "expected a signed auth request")
-	clientSecret, clientSecretOK := deriveSharedSecret(
+	verified, verifyOK := verifyServerHello(clientHello, clientSeen)
+	assert(verifyOK, "expected ServerHello to verify")
+	authRequest, clientKeys, authOK := answerServerHello(
+		verified,
 		&clientEphemeral,
-		clientSeen.serverEphemeralPublicKey,
-	)
-	assert(clientSecretOK, "expected the client's shared secret")
-	clientKemSecret, clientKemSecretOK := transportKemDecapsulate(
 		&clientKem,
-		clientSeen.serverKemCiphertext,
+		clientIdentityPrivate,
+		ClientIdentityPayload {
+			nickname = CRYPTO_BENCH_NICKNAME,
+			clientDeviceKey = DevicePublicKeyBytes(clientIdentityPublic),
+			claims = {accountKey = clientIdentityPublic},
+		},
 	)
-	assert(clientKemSecretOK, "expected the client to decapsulate")
-	clientTranscript, clientTranscriptOK := deriveHandshakeTranscriptHash(
-		buildServerHelloProof(
-			challengeSeen.sessionID,
-			clientHello.nickname,
-			clientHello.clientDeviceKey,
-			clientEphemeralPublic,
-			clientKemPublic,
-			clientSeen.serverIdentityPublicKey,
-			clientSeen.serverEphemeralPublicKey,
-			clientSeen.serverKemCiphertext,
-		),
-		clientProof,
-	)
-	assert(clientTranscriptOK, "expected the client's transcript hash")
-	clientKeys := deriveDirectionalTransportKeys(
-		.Client,
-		challengeSeen.sessionID,
-		clientKemSecret,
-		clientSecret,
-		clientTranscript,
-	)
+	assert(authOK, "expected a sealed auth request")
 	defer DirectionalTransportKeys_wipe(&clientKeys)
 	authBytes, authBytesOK := buildPacketBytes(.ClientAuthRequest, authRequest)
 	assert(authBytesOK, "expected the auth request packet")
@@ -499,52 +435,18 @@ cryptoBenchHandshake :: proc(fixture: ^CryptoBenchFixture) -> (result: CryptoBen
 	result.client += time.tick_since(started)
 	result.clientBytes += len(authBytes)
 
-	// Server: verify the auth request, derive the keys, activate the transport.
+	// Server: open and verify the auth request, derive the keys, activate the transport.
 	started = time.tick_now()
 	authPacket: Packet
 	assert(cbor.unmarshal(authBytes, &authPacket) == nil, "expected the auth request packet")
 	authSeen: ClientAuthRequestPayload
 	assert(cbor.unmarshal(authPacket.payload, &authSeen) == nil, "expected the auth request")
 	delete(authPacket.payload)
-	serverClientProof := buildClientAuthProof(
-		sessionID,
-		challenge,
-		received.nickname,
-		received.clientDeviceKey,
-		received.clientEphemeralPublicKey,
-		received.clientKemPublicKey,
-		fixture.serverPublic,
-		serverEphemeralPublic,
-		serverKemCiphertext,
-		authSeen.claims,
-	)
-	assert(
-		verifyClientAuthRequestSignature(
-			received.clientDeviceKey,
-			serverClientProof,
-			authSeen,
-		),
-		"expected the auth request to verify",
-	)
-	serverSecret, serverSecretOK := deriveSharedSecret(
-		&serverEphemeral,
-		received.clientEphemeralPublicKey,
-	)
-	assert(serverSecretOK, "expected the server's shared secret")
-	serverTranscript, serverTranscriptOK := deriveHandshakeTranscriptHash(
-		serverProof,
-		serverClientProof,
-	)
-	assert(serverTranscriptOK, "expected the server's transcript hash")
-	serverKeys := deriveDirectionalTransportKeys(
-		.Server,
-		sessionID,
-		serverKemSecret,
-		serverSecret,
-		serverTranscript,
-	)
+	identity, serverKeys, openError := openClientAuthRequest(&handshake, authSeen)
+	assert(openError == .None, "expected the auth request to open")
+	delete(identity.nickname)
 	transport := TransportState_init(.Server)
-	TransportState_activate(&transport, sessionID, serverKeys, .Trusted)
+	TransportState_activate(&transport, serverHello.sessionID, serverKeys, .Trusted)
 	TransportState_deinit(&transport)
 	result.server += time.tick_since(started)
 
@@ -1388,9 +1290,8 @@ testCryptoSizes :: proc(t: ^testing.T) {
 	defer cryptoBenchFixtureDestroy(fixture)
 	checks := make([dynamic]CryptoSizeCheck, context.temp_allocator)
 
-	// Handshake (transport v5, protocol 38). v4's ClientHello was 173 bytes and its ServerHello
-	// 256: v5 adds the ML-KEM-768 key (1184 bytes) and ciphertext (1088 bytes), each with its
-	// CBOR field name and byte string header, and one byte of the outer packet's length.
+	// Handshake (transport v6, protocol 56): the ML-KEM-768 key is 1184 bytes of the hello, the
+	// ciphertext 1088 of its answer. Who signs in is in the auth request, sealed at a fixed size.
 	_, ephemeralPublic, ok := generateKeyExchangeKeyPair()
 	assert(ok, "expected an ephemeral key")
 	kemKey: mlkem.Decapsulation_Key
@@ -1401,8 +1302,6 @@ testCryptoSizes :: proc(t: ^testing.T) {
 	assert(encapsulateOK, "expected an ML-KEM ciphertext")
 	hello := ClientHello {
 		version                  = protocolVersion,
-		nickname                 = CRYPTO_BENCH_NICKNAME,
-		clientDeviceKey          = DevicePublicKeyBytes(fixture.identityPublic[0]),
 		clientEphemeralPublicKey = ephemeralPublic,
 		clientKemPublicKey       = kemPublic,
 	}
@@ -1412,24 +1311,15 @@ testCryptoSizes :: proc(t: ^testing.T) {
 		serverEphemeralPublicKey = ephemeralPublic,
 		serverKemCiphertext      = kemCiphertext,
 	}
-	append(&checks, cryptoSizePacket("ClientHello packet", .ClientHello, hello, 1372))
+	append(&checks, cryptoSizePacket("ClientHello packet", .ClientHello, hello, 1302))
 	append(&checks, cryptoSizePacket("ServerHello packet", .ServerHello, serverHello, 1368))
-	append(
-		&checks,
-		cryptoSizePacket(
-			"ServerAuthChallenge packet",
-			.ServerAuthChallenge,
-			ServerAuthChallengePayload{},
-			96,
-		),
-	)
 	append(
 		&checks,
 		cryptoSizePacket(
 			"ClientAuthRequest packet",
 			.ClientAuthRequest,
 			ClientAuthRequestPayload{},
-			209,
+			572,
 		),
 	)
 

@@ -4,7 +4,6 @@ import "../common"
 import "base:runtime"
 import "core:c/libc"
 import "core:crypto"
-import "core:crypto/ecdh"
 import "core:encoding/cbor"
 import "core:fmt"
 import "core:os"
@@ -227,23 +226,13 @@ PendingDBRequest_deinit :: proc(request: PendingDBRequest) {
 RouterPeerSession :: struct {
 	transport:                 common.TransportState,
 	clientNickname:            string,
-	// Protocol 50 (#86): the device that signs in, from ClientHello, and the account it names in
-	// ClientAuthRequest (zero until then).
+	// Protocol 50 (#86): the device that signs in and the account it names. Like the name they come
+	// with ClientAuthRequest: until then the session is nobody's (protocol 56, #290).
 	clientDeviceKey:           common.DevicePublicKeyBytes,
 	clientIdentityPublicKey:   common.IdentityPublicKeyBytes,
-	clientEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
-	serverIdentityPublicKey:   common.IdentityPublicKeyBytes,
-	serverEphemeralPrivateKey: ecdh.Private_Key,
-	serverEphemeralPublicKey:  common.KeyExchangePublicKeyBytes,
-	// Protocol 38 (transport v5): the client's ML-KEM-768 key and the ciphertext the hello
-	// encapsulated to it, which both proofs name, and the ML-KEM secret, kept with the X25519
-	// key until ClientAuthRequest derives the transport keys
-	// (RouterPeerSession_wipeHandshakeSecrets).
-	clientKemPublicKey:        common.TransportKemPublicKeyBytes,
-	serverKemCiphertext:       common.TransportKemCiphertextBytes,
-	kemSharedSecret:           common.TransportKemSharedSecretBytes,
+	// What opens the ClientAuthRequest, wiped by it (common/handshake.odin).
+	handshake:                 common.ServerHandshake,
 	sessionID:                 common.SessionID,
-	authChallenge:             common.AuthChallengeBytes,
 	isAuthenticated:           bool,
 	authenticatedUserID:       int,
 	// The account's effective server permissions (protocol 25 reads ApproveRegistrations for
@@ -363,15 +352,8 @@ RouterPeerSession_deinit :: proc(session: ^RouterPeerSession) {
 	delete(session.clientNickname)
 	common.deviceListsDelete(&session.deviceLists)
 	common.TransportState_deinit(&session.transport)
-	RouterPeerSession_wipeHandshakeSecrets(session)
+	common.ServerHandshake_wipe(&session.handshake)
 	session^ = {}
-}
-
-// Clears the handshake's ephemeral X25519 private key and ML-KEM secret, once the transport
-// keys are derived or the session ends.
-RouterPeerSession_wipeHandshakeSecrets :: proc(session: ^RouterPeerSession) {
-	ecdh.private_key_clear(&session.serverEphemeralPrivateKey)
-	crypto.zero_explicit(&session.kemSharedSecret, size_of(session.kemSharedSecret))
 }
 
 MainRouterState :: struct {
@@ -662,13 +644,13 @@ RouterPeerSession_packetForm :: proc(session: ^RouterPeerSession) -> RouterPacke
 	return .Plaintext
 }
 
-// What a peer without keys may be told: the handshake's own two messages and a refusal, none of
+// What a peer without keys may be told: the handshake's own message and a refusal, neither of
 // which says anything about an account (the database is asked only once the keys exist). This
 // list can only refuse. It never makes a message readable, so a type missing from it is not
 // sent, and one that carries account data cannot go out readable by a mistake elsewhere.
 MainRouterState_isHandshakeMessage :: proc(messageType: common.MessageType) -> bool {
 	#partial switch messageType {
-	case .ServerHello, .ServerAuthChallenge, .ServerAuthFailure, .ServerProtocolError:
+	case .ServerHello, .ServerAuthFailure, .ServerProtocolError:
 		return true
 	}
 	return false
@@ -696,10 +678,14 @@ MainRouterState_sendPeerMessage :: proc(
 	case .Unsendable:
 		return false
 	case .Sealed:
+		// Whatever answers a sign-in is padded (protocol 56, #290), so that its size does not say
+		// that it is a ban, or how long the reason is. A session is marked signed in after its
+		// ServerAuthSuccess went out (MainRouterState_completeAuthentication).
 		sealedPacket, sealOK := common.sealPacketForSession(
 			&session.transport,
 			messageType,
 			payload,
+			padded = !session.isAuthenticated,
 		)
 		if !sealOK {
 			fmt.printfln("[Main] Failed to seal packet for peer %d\n", peerID)
@@ -1268,19 +1254,22 @@ MainRouterState_handleClientHello :: proc(
 		return
 	}
 
-	req: common.ClientHello
-	if !routerDecode(payload, &req) {
+	// The version alone first: what else a hello of another version has, and in which form, is not
+	// for this server to know, and its client has to hear that it is the version.
+	hello: struct {
+		version: common.ProtocolVersion,
+	}
+	if !routerDecode(payload, &hello) {
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid ClientHello payload")
 		return
 	}
-	defer delete(req.nickname)
-	if req.version != common.protocolVersion {
+	if hello.version != common.protocolVersion {
 		MainRouterState_protocolViolation(pm, state, peerID, "Unsupported protocol version")
 		return
 	}
-	if len(req.nickname) < common.NICKNAME_MIN_BYTES ||
-	   len(req.nickname) > common.NICKNAME_MAX_BYTES {
-		MainRouterState_protocolViolation(pm, state, peerID, "Invalid nickname length")
+	req: common.ClientHello
+	if !routerDecode(payload, &req) {
+		MainRouterState_protocolViolation(pm, state, peerID, "Invalid ClientHello payload")
 		return
 	}
 
@@ -1306,74 +1295,26 @@ MainRouterState_handleClientHello :: proc(
 	session.peerAddress = peerAddress
 	session.unsealedRefusalLogged = unsealedRefusalLogged
 	// The map keeps its own copy (MainRouterState_setPeerSession); this one is wiped on return.
-	defer RouterPeerSession_wipeHandshakeSecrets(&session)
+	defer common.ServerHandshake_wipe(&session.handshake)
 
-	// Protocol 38 (transport v5): encapsulate to the client's ML-KEM-768 key. A key that fails
-	// its modulus check ends the session here, before the server makes anything else for it.
-	kemCiphertext, kemSharedSecret, kemOK := common.transportKemEncapsulate(
-		req.clientKemPublicKey,
+	serverHello, handshake, helloError := common.answerClientHello(
+		req,
+		state.serverIdentityPrivateKey,
+		state.serverIdentityPublicKey,
 	)
-	defer crypto.zero_explicit(&kemSharedSecret, size_of(kemSharedSecret))
-	if !kemOK {
+	defer common.ServerHandshake_wipe(&handshake)
+	switch helloError {
+	case .None:
+	case .BadKeyExchangeKey:
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid key exchange key")
 		return
-	}
-
-	session.clientNickname = strings.clone(req.nickname)
-	session.clientDeviceKey = req.clientDeviceKey
-	session.clientEphemeralPublicKey = req.clientEphemeralPublicKey
-	session.clientKemPublicKey = req.clientKemPublicKey
-	session.serverKemCiphertext = kemCiphertext
-	session.kemSharedSecret = kemSharedSecret
-	session.serverIdentityPublicKey = state.serverIdentityPublicKey
-
-	sessionID, sessionIDOK := common.generateSessionID()
-	if !sessionIDOK {
-		MainRouterState_protocolViolation(pm, state, peerID, "Failed to generate session ID")
+	case .Failed:
+		MainRouterState_protocolViolation(pm, state, peerID, "Failed to answer ClientHello")
 		return
 	}
-	session.sessionID = sessionID
-
-	challenge, challengeOK := common.generateAuthChallenge()
-	if !challengeOK {
-		MainRouterState_protocolViolation(pm, state, peerID, "Failed to generate auth challenge")
-		return
-	}
-	session.authChallenge = challenge
-
-	serverEphemeralPrivateKey, serverEphemeralPublicKey, ephemeralOK :=
-		common.generateKeyExchangeKeyPair()
-	if !ephemeralOK {
-		MainRouterState_protocolViolation(
-			pm,
-			state,
-			peerID,
-			"Failed to generate server key exchange",
-		)
-		return
-	}
-	session.serverEphemeralPrivateKey = serverEphemeralPrivateKey
-	session.serverEphemeralPublicKey = serverEphemeralPublicKey
-	session.transport.phase = .AwaitingChallengeResponse
-
-	serverHelloProof := common.buildServerHelloProof(
-		session.sessionID,
-		session.clientNickname,
-		session.clientDeviceKey,
-		session.clientEphemeralPublicKey,
-		session.clientKemPublicKey,
-		session.serverIdentityPublicKey,
-		session.serverEphemeralPublicKey,
-		session.serverKemCiphertext,
-	)
-	serverHello, serverHelloOK := common.signServerHello(
-		state.serverIdentityPrivateKey,
-		serverHelloProof,
-	)
-	if !serverHelloOK {
-		MainRouterState_protocolViolation(pm, state, peerID, "Failed to sign ServerHello")
-		return
-	}
+	session.handshake = handshake
+	session.sessionID = serverHello.sessionID
+	session.transport.phase = .AwaitingClientIdentity
 
 	MainRouterState_setPeerSession(state, peerID, session)
 	if !MainRouterState_sendPeerMessage(
@@ -1386,22 +1327,11 @@ MainRouterState_handleClientHello :: proc(
 		MainRouterState_protocolViolation(pm, state, peerID, "Failed to send ServerHello")
 		return
 	}
-
-	if !MainRouterState_sendPeerMessage(
-		pm,
-		state,
-		peerID,
-		common.MessageType.ServerAuthChallenge,
-		common.ServerAuthChallengePayload {
-			sessionID = session.sessionID,
-			challenge = session.authChallenge,
-		},
-	) {
-		MainRouterState_protocolViolation(pm, state, peerID, "Failed to send auth challenge")
-		return
-	}
 }
 
+// Who signs in (protocol 56, #290): the first thing the server learns about a peer. It is opened,
+// its signature checked and the session's keys derived in one step (openClientAuthRequest), which
+// allows one try per hello.
 MainRouterState_handleClientAuthRequest :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -1415,89 +1345,64 @@ MainRouterState_handleClientAuthRequest :: proc(
 	}
 
 	session, ok := MainRouterState_getPeerSession(state, peerID)
-	if !ok || session.transport.phase != .AwaitingChallengeResponse || session.isAuthenticated {
+	if !ok || session.transport.phase != .AwaitingClientIdentity || session.isAuthenticated {
 		MainRouterState_protocolViolation(pm, state, peerID, "Unexpected ClientAuthRequest")
 		return
 	}
 
-	clientAuthProof := common.buildClientAuthProof(
-		session.sessionID,
-		session.authChallenge,
-		session.clientNickname,
-		session.clientDeviceKey,
-		session.clientEphemeralPublicKey,
-		session.clientKemPublicKey,
-		session.serverIdentityPublicKey,
-		session.serverEphemeralPublicKey,
-		session.serverKemCiphertext,
-		req.claims,
-	)
-	if !common.verifyClientAuthRequestSignature(
-		session.clientDeviceKey,
-		clientAuthProof,
-		req,
-	) {
-		// Still readable: the server has no keys before this check. It names nobody, and a
-		// client shows its own sentence for it (#290, MainRouterState_logUnsealedRefusal).
-		MainRouterState_sendAuthFailure(pm, state, peerID, "invalid client auth signature")
+	identity, keys, openError := common.openClientAuthRequest(&session.handshake, req)
+	defer common.DirectionalTransportKeys_wipe(&keys)
+	if openError != .None {
+		// Readable, since the session has no keys. It names nobody, and a client shows its own
+		// sentence for it (MainRouterState_logUnsealedRefusal).
+		session.transport.phase = .Failed
+		MainRouterState_setPeerSession(state, peerID, session)
+		MainRouterState_sendAuthFailure(
+			pm,
+			state,
+			peerID,
+			MainRouterState_authRequestRefusal(openError),
+		)
 		MainRouterState_disconnectPeer(pm, peerID)
 		return
 	}
 
-	sharedSecret, sharedSecretOK := common.deriveSharedSecret(
-		&session.serverEphemeralPrivateKey,
-		session.clientEphemeralPublicKey,
-	)
-	defer crypto.zero_explicit(&sharedSecret, size_of(sharedSecret))
-	if !sharedSecretOK {
-		MainRouterState_sendAuthFailure(pm, state, peerID, "failed to derive transport keys")
-		MainRouterState_disconnectPeer(pm, peerID)
-		return
-	}
-
-	serverHelloProof := common.buildServerHelloProof(
-		session.sessionID,
-		session.clientNickname,
-		session.clientDeviceKey,
-		session.clientEphemeralPublicKey,
-		session.clientKemPublicKey,
-		session.serverIdentityPublicKey,
-		session.serverEphemeralPublicKey,
-		session.serverKemCiphertext,
-	)
-	transcriptHash, transcriptHashOK := common.deriveHandshakeTranscriptHash(
-		serverHelloProof,
-		clientAuthProof,
-	)
-	if !transcriptHashOK {
-		MainRouterState_sendAuthFailure(pm, state, peerID, "failed to derive transcript hash")
-		MainRouterState_disconnectPeer(pm, peerID)
-		return
-	}
-
-	keys := common.deriveDirectionalTransportKeys(
-		.Server,
-		session.sessionID,
-		session.kemSharedSecret,
-		sharedSecret,
-		transcriptHash,
-	)
 	common.TransportState_activate(&session.transport, session.sessionID, keys, .Trusted)
-	common.DirectionalTransportKeys_wipe(&keys)
-	RouterPeerSession_wipeHandshakeSecrets(&session)
 	// The device signed them (protocol 50).
-	session.clientIdentityPublicKey = req.claims.accountKey
-	session.registering = req.claims.registering
-	session.renameAccount = req.claims.renameAccount
+	session.clientNickname = identity.nickname
+	session.clientDeviceKey = identity.clientDeviceKey
+	session.clientIdentityPublicKey = identity.claims.accountKey
+	session.registering = identity.claims.registering
+	session.renameAccount = identity.claims.renameAccount
 	// Stored before anything can be sent: from here on every answer is sealed (protocol 46),
 	// the first of them with sequence 0.
 	MainRouterState_setPeerSession(state, peerID, session)
+	if len(identity.nickname) < common.NICKNAME_MIN_BYTES ||
+	   len(identity.nickname) > common.NICKNAME_MAX_BYTES {
+		MainRouterState_protocolViolation(pm, state, peerID, "Invalid nickname length")
+		return
+	}
 	if !DEVICE_LISTS_ENABLED &&
 	   session.clientDeviceKey != common.DevicePublicKeyBytes(session.clientIdentityPublicKey) {
 		MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
 		return
 	}
 	MainRouterState_askForAccount(pm, state, peerID, session.registering)
+}
+
+MainRouterState_authRequestRefusal :: proc(error: common.ClientAuthRequestError) -> string {
+	switch error {
+	case .None:
+	case .BadKeyExchangeKey:
+		return "failed to derive transport keys"
+	case .NotOpened:
+		return "the client's identity does not open"
+	case .Malformed:
+		return "invalid client identity"
+	case .BadSignature:
+		return "invalid client auth signature"
+	}
+	return ""
 }
 
 // The refusal for a chat message to a voice-only room (protocol 14). The post statement checks

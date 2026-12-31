@@ -988,7 +988,7 @@ ClientServerTransport_sendRegister :: proc(
 	return true
 }
 
-// Sets ClientAuthRequestPayload.registering for the next attempts. Under the worker lock.
+// Sets ClientSignInClaims.registering for the next attempts. Under the worker lock.
 ClientServerTransport_setRegistering :: proc(transport: ^ClientServerTransport, registering: bool) {
 	transport.registering = registering
 }

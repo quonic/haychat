@@ -1,5 +1,5 @@
 # Written by ./dev/lint.sh --update; see dev/tools/repo-lint/shapes.odin. Never by hand.
-[wire] protocolVersion 55
+[wire] protocolVersion 56
 AdminAction.Ban = 3
 AdminAction.DecideRegistration = 9
 AdminAction.DeleteRole = 5
@@ -111,9 +111,7 @@ ClientAttachmentUploadBeginPayload.size: u64
 ClientAttachmentUploadFinishPayload.blobId: AttachmentBlobID
 ClientAttachmentUploadFinishPayload.sha256: AttachmentSHA256
 ClientAttachmentUploadResumePayload.blobId: AttachmentBlobID
-ClientAuthRequestPayload.claims: ClientSignInClaims
-ClientAuthRequestPayload.sessionID: SessionID
-ClientAuthRequestPayload.signature: SignatureBytes
+ClientAuthRequestPayload.sealedIdentity: SealedClientIdentityBytes
 ClientChatMessagePayload.attachments: [dynamic]AttachmentRef
 ClientChatMessagePayload.clientMessageId: ClientMessageID
 ClientChatMessagePayload.content: string
@@ -207,11 +205,12 @@ ClientFetchRoomMembersPayload.roomId: int
 ClientFetchUserKeyDigestsPayload.userIds: [dynamic]int
 ClientFetchUserKeysPayload.userIds: [dynamic]int
 ClientHeldKeysPayload.keyIds: [dynamic]EncryptionKeyID
-ClientHello.clientDeviceKey: DevicePublicKeyBytes
 ClientHello.clientEphemeralPublicKey: KeyExchangePublicKeyBytes
 ClientHello.clientKemPublicKey: TransportKemPublicKeyBytes
-ClientHello.nickname: string
 ClientHello.version: ProtocolVersion
+ClientIdentityPayload.claims: ClientSignInClaims
+ClientIdentityPayload.clientDeviceKey: DevicePublicKeyBytes
+ClientIdentityPayload.nickname: string
 ClientJoinVoicePayload.deafened: bool
 ClientJoinVoicePayload.deviceId: string
 ClientJoinVoicePayload.muted: bool
@@ -917,8 +916,6 @@ ServerAttachmentUploadReadyPayload.chunkBytes: int
 ServerAttachmentUploadReadyPayload.received: u64
 ServerAttachmentUploadReadyPayload.requestId: u32
 ServerAttachmentUploadReadyPayload.windowChunks: int
-ServerAuthChallengePayload.challenge: AuthChallengeBytes
-ServerAuthChallengePayload.sessionID: SessionID
 ServerAuthFailurePayload.message: string
 ServerAuthSuccessPayload.attachments: AttachmentLimits
 ServerAuthSuccessPayload.device: SignInDevice
@@ -1325,13 +1322,13 @@ VoiceParticipant.nickname: string
 VoiceParticipant.userId: int
 const ATTACHMENT_BLOB_ID_SIZE = 16
 const ATTACHMENT_SHA256_SIZE = 32
-const AUTH_CHALLENGE_SIZE = 32
 const AUTH_IDENTITY_PUBLIC_KEY_SIZE = ed25519.PUBLIC_KEY_SIZE
 const AUTH_SIGNATURE_SIZE = ed25519.SIGNATURE_SIZE
 const AttachmentBlobID = [ATTACHMENT_BLOB_ID_SIZE]u8
 const AttachmentSHA256 = [ATTACHMENT_SHA256_SIZE]u8
-const AuthChallengeBytes = [AUTH_CHALLENGE_SIZE]u8
 const CHAIN_ID_SIZE = 16
+const CLIENT_IDENTITY_PLAINTEXT_SIZE = 512
+const CLIENT_IDENTITY_SEALED_SIZE = CLIENT_IDENTITY_PLAINTEXT_SIZE + TRANSPORT_TAG_SIZE
 const CLIENT_MESSAGE_ID_SIZE = 16
 const ChainID = [CHAIN_ID_SIZE]u8
 const ClientMessageID = [CLIENT_MESSAGE_ID_SIZE]u8
@@ -1360,6 +1357,7 @@ const ROOM_LOG_HASH_SIZE = 32
 const RoomLogHash = [ROOM_LOG_HASH_SIZE]u8
 const RoomPermissions = bit_set[RoomPermission;u64]
 const SESSION_ID_SIZE = 16
+const SealedClientIdentityBytes = [CLIENT_IDENTITY_SEALED_SIZE]u8
 const ServerPermissions = bit_set[ServerPermission;u64]
 const SessionID = [SESSION_ID_SIZE]u8
 const SignatureBytes = [AUTH_SIGNATURE_SIZE]u8

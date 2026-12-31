@@ -404,15 +404,11 @@ testRegistrationAddressRequestTokenReturnsOnDatabaseFailure :: proc(t: ^testing.
 // the modulus check. The caller frees it.
 @(private = "file")
 routerLimitsTestHelloBytes :: proc(kemKeyIsValid := true) -> []u8 {
-	_, identityPublic, identityOK := common.generateIdentityKeyPair()
-	assert(identityOK, "expected a client identity key")
 	ephemeralPrivate, ephemeralPublic, ephemeralOK := common.generateKeyExchangeKeyPair()
 	assert(ephemeralOK, "expected a client ephemeral key")
 	defer ecdh.private_key_clear(&ephemeralPrivate)
 	hello := common.ClientHello {
 		version                  = common.protocolVersion,
-		nickname                 = "limits-tester",
-		clientDeviceKey          = common.DevicePublicKeyBytes(identityPublic),
 		clientEphemeralPublicKey = ephemeralPublic,
 	}
 	if kemKeyIsValid {
@@ -448,24 +444,21 @@ routerLimitsTestSendHandshake :: proc(
 	)
 }
 
-// Connects peerID from octets, sends a good ClientHello and expects ServerHello and the
-// challenge.
+// Connects peerID from octets, sends a good ClientHello and expects ServerHello.
 @(private = "file")
 routerLimitsTestExpectHandshake :: proc(h: ^RouterTestHarness, peerID: u32, octets: [4]u8) {
 	helloBytes := routerLimitsTestHelloBytes()
 	defer delete(helloBytes)
 	routerLimitsTestSendHandshake(h, peerID, octets, helloBytes)
-	for expected in ([]common.MessageType{.ServerHello, .ServerAuthChallenge}) {
-		send := routerPollNetworkSend(h)
-		defer delete(send.data)
-		packet := routerDecodePacketBytes(send.data)
-		defer delete(packet.payload)
-		assert(
-			send.peerId == peerID && packet.messageType == expected,
-			fmt.tprintf("expected %v for peer %d, got %v for %d", expected, peerID,
-				packet.messageType, send.peerId),
-		)
-	}
+	send := routerPollNetworkSend(h)
+	defer delete(send.data)
+	packet := routerDecodePacketBytes(send.data)
+	defer delete(packet.payload)
+	assert(
+		send.peerId == peerID && packet.messageType == .ServerHello,
+		fmt.tprintf("expected ServerHello for peer %d, got %v for %d", peerID,
+			packet.messageType, send.peerId),
+	)
 }
 
 // Moves address's last refill into the past, as if time had gone by since.

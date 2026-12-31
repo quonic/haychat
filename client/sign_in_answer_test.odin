@@ -37,7 +37,7 @@ SignInTestSession :: struct {
 	server:    common.TransportState,
 }
 
-// A client that has reached phase: ClientHelloSent, ServerHelloSent or AwaitingAuthResult.
+// A client that has reached phase: ClientHelloSent or AwaitingAuthResult.
 @(private = "file")
 signInTestSession_init :: proc(
 	session: ^SignInTestSession,
@@ -56,25 +56,10 @@ signInTestSession_init :: proc(
 	serverPrivateKey, serverPublicKey, identityOK := common.generateIdentityKeyPair()
 	assert(identityOK, "expected a server identity key")
 	#partial switch phase {
-	case .ClientHelloSent, .ServerHelloSent:
+	case .ClientHelloSent:
 		helloBytes, helloOK := ClientServerTransport_beginHandshake(&session.transport)
 		delete(helloBytes)
 		assert(helloOK, "expected a ClientHello")
-		if phase == .ServerHelloSent {
-			_, ephemeral, _ := common.generateKeyExchangeKeyPair()
-			sessionID, _ := common.generateSessionID()
-			bytes, bytesOK := buildServerHelloPacketBytes(
-				&session.transport,
-				serverPrivateKey,
-				serverPublicKey,
-				ephemeral,
-				sessionID,
-			)
-			assert(bytesOK, "expected a ServerHello")
-			defer delete(bytes)
-			_, handled := ClientServerTransport_handleIncomingPacket(&session.transport, bytes)
-			assert(handled, "expected ServerHello accepted")
-		}
 	case .AwaitingAuthResult:
 		session.server, ok = testHandshakeUntilAuthRequest(
 			&session.transport,
@@ -516,7 +501,6 @@ testUnsealedSignInAnswerIsRefused :: proc(t: ^testing.T) {
 	for answer in answers {
 		for phase in ([]common.HandshakePhase{
 			.ClientHelloSent,
-			.ServerHelloSent,
 			.AwaitingAuthResult,
 		}) {
 			session: SignInTestSession
@@ -556,7 +540,7 @@ testUnsealedSignInAnswerIsRefused :: proc(t: ^testing.T) {
 // after a dropped connection.
 @(test)
 testUnsealedRefusalIsNeverFinal :: proc(t: ^testing.T) {
-	phases := []common.HandshakePhase{.ClientHelloSent, .ServerHelloSent, .AwaitingAuthResult}
+	phases := []common.HandshakePhase{.ClientHelloSent, .AwaitingAuthResult}
 	for phase in phases {
 		messages := make([dynamic]string, context.temp_allocator)
 		append(&messages, ..SIGN_IN_TEST_FINAL_MESSAGES)
@@ -772,7 +756,7 @@ testSealedAnswerThatDoesNotOpenIsRetried :: proc(t: ^testing.T) {
 	}
 	// Nothing sealed can arrive before the client has keys.
 	session: SignInTestSession
-	signInTestSession_init(&session, .ServerHelloSent)
+	signInTestSession_init(&session, .ClientHelloSent)
 	defer signInTestSession_deinit(&session)
 	packetBytes, encodeOK := common.buildPacketBytes(.EncryptedPacket, common.EncryptedPacket{})
 	assert(encodeOK, "expected the packet to encode")
