@@ -2800,6 +2800,12 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
   in the room. They come by two ways: the list goes to the server, which hands it on, and the word goes
   from computer to computer in the urgent lane. By the list alone nobody knows why the computer was
   removed, and a server can hold the word back.
+- **Whom others let in because the lost computer had opened the room is not asked about.** The laptop
+  lets every member invite people, an old member in good faith (or an accomplice) adds Eve, and then the
+  rule is closed again. The log shows only that Eve was added by somebody who may do so. While the room
+  is open the user is asked about the rule, so it takes somebody in the room who acts in that time.
+- **A message that is deleted is deleted in a room that waits, too.** That says nothing to anybody who
+  should not read, so nothing holds it back. A change of a message waits like a new one.
 
 ## 13. How this fits forward secrecy (#85, PR #279)
 
