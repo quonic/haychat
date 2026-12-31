@@ -409,12 +409,20 @@ the [sign-up limits](#sign-up-limits), and an address is one as there.
 
 A connection past a share is left unanswered, as on a full server: an answer would need a place.
 The client asks again within the same attempt, so when 64 members behind one address come back
-after a restart, half of them connect at once and the others as those sign in, a few seconds later
-and without a failed attempt. The server logs one line a minute for each share, at every level, with
-how many it left out before it:
-`[Network] Left a connection from ADDRESS unanswered: too many connections from this address are not
-signed in`, or `too many connections in all`. A connection that ran out of time has the line
-`Refused a sign-in on peer N before it had keys: Sign-in took too long`.
+after a restart, half of them connect at once and the others as those sign in, a few seconds later.
+While a sign-in takes less than about half a second that needs no second attempt. With a slower
+database a few clients need one, which they make by themselves: of the 64, 2 at 0.8 seconds for each
+sign-in, with all of them in after 7 seconds, and 8 at 2 seconds, with all in after 12.
+
+The server logs one line a minute for each share, at every level, with how many it left out before
+it: `[Network] Left a connection from ADDRESS unanswered: too many connections from this address are
+not signed in`, or `too many connections in all`. A connection that ran out of time has one of these
+lines, also at every level:
+
+- `[Main] Refused a sign-in on peer N before it had keys: Sign-in took too long`: it said nothing, or
+  stopped halfway.
+- `[Main] Refused a sign-in on peer N that still waited for the database: Sign-in took too long`: the
+  client did its part. Look at the database.
 
 What a peer does with its place makes no difference: a sign-up form, a connection that is still
 being made and one that was told to leave count too. The last two lose their place after 5 seconds,
@@ -422,9 +430,18 @@ however slow they claim to be.
 
 With a UDP proxy in front everybody has the proxy's address. Once somebody signed in the proxy's
 address has `HAYCHAT_SIGN_IN_PERCENT`, so members and strangers share it: limit connections at the
-proxy too. The shares do not help against somebody who sends from many addresses, or who has or can
-make accounts: they keep strangers from filling a server, not members. On a server where anybody may
-sign up (Open), somebody can make accounts and take places as a member.
+proxy too.
+
+The shares keep one computer without an account from filling a server. They do not do more:
+
+- **Two addresses are enough to fill the strangers' share** of an empty server: 32 places from one
+  and 16 from the other are the 75 percent. While they hold it, only addresses that somebody signed
+  in from get in. After a restart there are none yet, so nobody gets in until places of the share
+  come free.
+- **An address stays a member's until the server restarts.** One account that signed in from four
+  addresses can hold all 64 places with connections that say nothing.
+- **Somebody with accounts can take places as a member.** On a server where anybody may sign up
+  (Open) that is anybody.
 
 ### Retired Variables
 

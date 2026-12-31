@@ -303,12 +303,30 @@ testAFullServerBehindOneAddressComesBackAtOnce :: proc(t: ^testing.T) {
 	)
 }
 
-// 0 and 100 turn a share off.
+// 100 turns a share off.
 @(test)
 testSharesCanBeTurnedOff :: proc(t: ^testing.T) {
+	placesTestExpectNoLimit(t, 100, 100, isMember = false)
+}
+
+// The share of all together is also that of an address that somebody signed in from.
+@(test)
+testAShareTurnedOffIsOffForMembers :: proc(t: ^testing.T) {
+	placesTestExpectNoLimit(t, DEFAULT_SIGN_IN_IP_PERCENT, 100, isMember = true)
+}
+
+@(private = "file")
+placesTestExpectNoLimit :: proc(
+	t: ^testing.T,
+	addressPercent, totalPercent: int,
+	isMember: bool,
+) {
 	h: PlacesTest
-	placesTestInit(t, &h, 0, 100)
+	placesTestInit(t, &h, addressPercent, totalPercent)
 	defer placesTestDeinit(&h)
+	if isMember {
+		h.places.memberAddresses[registrationAddressFromIPv4({127, 0, 0, 2})] = time.tick_now()
+	}
 	flood := placesTestConnect(&h, 2, PLACES)
 	defer ENet.host_destroy(flood.host)
 	placesTestRun(
@@ -403,7 +421,6 @@ testNetworkShareIsTaken :: proc(t: ^testing.T) {
 		{48, 16, 75, true},
 		{0, 1, 50, false}, // the last place is not kept from somebody who has none
 		{1, 1, 50, true},
-		{63, 1, 0, false},
 		{63, 1, 100, false},
 	}
 	for c in cases {

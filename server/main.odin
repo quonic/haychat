@@ -1354,10 +1354,18 @@ MainRouterState_expireSignIns :: proc(
 		}
 	}
 	for peerID in expired {
-		MainRouterState_sendAuthFailure(pm, state, peerID, common.SIGN_IN_TIMED_OUT_MESSAGE)
-		if session, ok := &state.peerSessions[peerID]; ok {
-			session.transport.phase = .Failed
+		session := &state.peerSessions[peerID]
+		if RouterPeerSession_packetForm(session) == .Sealed {
+			// The client said who it is, so only the account is missing. Its refusal is not one of
+			// those that MainRouterState_logUnsealedRefusal logs.
+			fmt.printfln(
+				"[Main] Refused a sign-in on peer %d that still waited for the database: %s",
+				peerID,
+				common.SIGN_IN_TIMED_OUT_MESSAGE,
+			)
 		}
+		MainRouterState_sendAuthFailure(pm, state, peerID, common.SIGN_IN_TIMED_OUT_MESSAGE)
+		session.transport.phase = .Failed
 		MainRouterState_disconnectPeer(pm, peerID)
 	}
 }

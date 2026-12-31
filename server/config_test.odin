@@ -629,7 +629,8 @@ testConfigSignInLimitKeysDefaultParseAndClamp :: proc(t: ^testing.T) {
 	} {
 		{{"", "", "", ""}, {15, 600, 50, 75}},
 		{{"30", "1200", "25", "90"}, {30, 1200, 25, 90}},
-		{{"0", "0", "0", "0"}, {SIGN_IN_SECONDS_MIN, SIGN_UP_SECONDS_MIN, 0, 0}},
+		{{"0", "0", "0", "0"}, {SIGN_IN_SECONDS_MIN, SIGN_UP_SECONDS_MIN, 100, 100}},
+		{{"-1", "-1", "-1", "1"}, {SIGN_IN_SECONDS_MIN, SIGN_UP_SECONDS_MIN, 100, 1}},
 		{{"9999", "9999", "101", "900"}, {SIGN_IN_SECONDS_MAX, SIGN_UP_SECONDS_MAX, 100, 100}},
 		{{"soon", "later", "half", "most"}, {15, 600, 50, 75}},
 	}

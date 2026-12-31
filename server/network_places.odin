@@ -17,7 +17,8 @@ import "vendor:ENet"
 //   made, one that says nothing, a sign-up form, and a peer that was told to leave and is not gone.
 // - Past a limit the peer's CONNECT is left unanswered, as ENet does when no place is free. To say
 //   why would take a place. ENet's client asks again after 0.5, 1.5 and 3.5 s, so when a whole
-//   server comes back at once, those who are too many wait in line and need no new attempt.
+//   server comes back at once, those who are too many wait in line. While a sign-in takes less than
+//   about half a second none of them needs a new attempt.
 // - A peer that does not finish connecting, or was told to leave before it signed in, loses its
 //   place after NETWORK_PLACE_GRACE. ENet waits for the peer in both cases, and how long is for the
 //   peer to say: it can claim a round trip of half a minute.
@@ -45,7 +46,7 @@ NetworkPlace :: struct {
 NetworkPlaces :: struct {
 	host:            ^ENet.Host,
 	places:          []NetworkPlace, // one for each of host.peers
-	// Shares in percent; 0 or 100 turns one off (loadSignInLimitConfig).
+	// Shares in percent; 100 turns one off (loadSignInLimitConfig).
 	addressPercent:  int,
 	totalPercent:    int,
 	// The addresses that somebody signed in from, and when last.
@@ -149,7 +150,7 @@ NetworkPlaces_isStranger :: proc(places: ^NetworkPlaces, index: int) -> bool {
 
 // Whether percent of the places that no member has is taken: held of them, with free ones left.
 networkShareIsTaken :: proc(held, free, percent: int) -> bool {
-	return percent > 0 && percent < 100 && held * (100 - percent) >= free * percent
+	return percent < 100 && held * (100 - percent) >= free * percent
 }
 
 // Whether a new connection from address may take a place. It looks at every place once, as ENet

@@ -101,7 +101,7 @@ ServerConfig :: struct {
 	handshakeIPPerMinute:            int, // handshake bucket refill
 
 	// Connections that are not signed in (#419, network_places.odin and
-	// MainRouterState_expireSignIns; loadSignInLimitConfig). 0 or 100 turns a share off.
+	// MainRouterState_expireSignIns; loadSignInLimitConfig). 100 is a share that is turned off.
 	signInLimit:                     time.Duration, // from the connection to the sign-in
 	signUpLimit:                     time.Duration, // from the sign-up form to the account
 	signInIPPercent:                 int, // one address, of the places without a member
@@ -547,7 +547,8 @@ validateHandshakeLimitConfig :: proc(config: ^ServerConfig) {
 
 // Reads the HAYCHAT_SIGN_IN_* keys and HAYCHAT_SIGN_UP_SECONDS and clamps them to their ranges. A
 // value that does not parse falls back to the default. 0 seconds does not turn a time off: without
-// one a peer that says nothing keeps its place for good.
+// one a peer that says nothing keeps its place for good. 0 percent does turn a share off, and is
+// kept as 100: the larger of two shares is then the one that is off.
 loadSignInLimitConfig :: proc(config: ^ServerConfig) {
 	signIn := parseOr(SIGN_IN_SECONDS_KEY, int(DEFAULT_SIGN_IN_SECONDS))
 	signUp := parseOr(SIGN_UP_SECONDS_KEY, int(DEFAULT_SIGN_UP_SECONDS))
@@ -555,16 +556,15 @@ loadSignInLimitConfig :: proc(config: ^ServerConfig) {
 		time.Duration(clamp(signIn, SIGN_IN_SECONDS_MIN, SIGN_IN_SECONDS_MAX)) * time.Second
 	config.signUpLimit =
 		time.Duration(clamp(signUp, SIGN_UP_SECONDS_MIN, SIGN_UP_SECONDS_MAX)) * time.Second
-	config.signInIPPercent = clamp(
+	config.signInIPPercent = signInShare(
 		parseOr(SIGN_IN_IP_PERCENT_KEY, int(DEFAULT_SIGN_IN_IP_PERCENT)),
-		0,
-		100,
 	)
-	config.signInPercent = clamp(
-		parseOr(SIGN_IN_PERCENT_KEY, int(DEFAULT_SIGN_IN_PERCENT)),
-		0,
-		100,
-	)
+	config.signInPercent = signInShare(parseOr(SIGN_IN_PERCENT_KEY, int(DEFAULT_SIGN_IN_PERCENT)))
+}
+
+@(private = "file")
+signInShare :: proc(percent: int) -> int {
+	return percent <= 0 ? 100 : min(percent, 100)
 }
 
 // serverLogLevelIsDebug reports whether HAYCHAT_LOG_LEVEL asks for per-packet debug lines.
