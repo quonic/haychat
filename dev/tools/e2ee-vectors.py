@@ -1261,7 +1261,8 @@ def key_backup_devices():
 def key_backup_file(label, plaintext, memory_kib, passes, lanes, version=1, pieces=None):
     """Version 1 is the header and one sealed block. Version 2 also says how long the block is,
     and has the messages' pieces behind it, in sealed chunks of 64 KiB. Version 3 has the account's
-    computers in the block (key_backup_devices)."""
+    computers in the block (key_backup_devices). Version 4 has the account key only locked, with
+    the same passphrase, in the place of its seed."""
     salt = label_bytes(label + "-salt", 16)
     nonce = label_bytes(label + "-nonce", 24)
     header = b"HCKEYBAK" + u32(version) + u32(memory_kib) + u32(passes) + u32(lanes) + salt + nonce
@@ -1269,6 +1270,13 @@ def key_backup_file(label, plaintext, memory_kib, passes, lanes, version=1, piec
     key = argon2id(KEY_BACKUP_PASSPHRASE, salt, memory_kib, passes, lanes)
     if version == 1:
         return header + xchacha_seal(key, nonce, plaintext, header)
+    if version >= 4:
+        seed = plaintext[:32]
+        _, public = ed25519_key(seed)
+        locked = locked_account_key(
+            "haychat-key-backup-test-lock", seed, KEY_BACKUP_PASSPHRASE, memory_kib, passes, lanes
+        )
+        plaintext = public + locked + plaintext[32:]
     if version >= 3:
         plaintext += key_backup_devices()
     plaintext += b"\x00" if pieces is None else b"\x01"
@@ -1352,19 +1360,23 @@ def key_backup_vectors():
     sealed = key_backup_file("haychat-key-backup-test-4", nothing, 32, 1, 1, version=2, pieces=small)
     show("KAT_KEY_BACKUP_2_MESSAGES", sealed)
 
-    # Version 3, the one that HayChat writes, has the account's computers. Of the ones with messages
-    # only the digest is kept. The last has a conversation over several chunks.
+    # Version 3 has the account's computers.
     sealed = key_backup_file("haychat-key-backup-test-6", nothing, 32, 1, 1, version=3)
     show("KAT_KEY_BACKUP_3", sealed)
-    sealed = key_backup_file("haychat-key-backup-test-7", nothing, 32, 1, 1, version=3, pieces=small)
-    show("KAT_KEY_BACKUP_3_MESSAGES_SHA256", hashlib.sha256(sealed).digest())
+
+    # Version 4, the one that HayChat writes, has the account key locked. Of the ones with messages
+    # only the digest is kept. The last has a conversation over several chunks.
+    sealed = key_backup_file("haychat-key-backup-test-9", nothing, 32, 1, 1, version=4)
+    show("KAT_KEY_BACKUP_4", sealed)
+    sealed = key_backup_file("haychat-key-backup-test-10", nothing, 32, 1, 1, version=4, pieces=small)
+    show("KAT_KEY_BACKUP_4_MESSAGES_SHA256", hashlib.sha256(sealed).digest())
     data = b"".join(label_bytes(f"haychat-key-backup-test-data-{i}") for i in range(4688))[:150000]
     # The first conversation leaves no room for another piece in the first chunk.
     pieces = [(direct, direct_key, 176, data[: 65536 - 200]), (room, room_key, 176, data)]
     sealed = key_backup_file(
-        "haychat-key-backup-test-8", nothing, 32, 1, 1, version=3, pieces=pieces
+        "haychat-key-backup-test-11", nothing, 32, 1, 1, version=4, pieces=pieces
     )
-    show("KAT_KEY_BACKUP_3_LARGE_SHA256", hashlib.sha256(sealed).digest())
+    show("KAT_KEY_BACKUP_4_LARGE_SHA256", hashlib.sha256(sealed).digest())
 
 
 # Several devices per account (#86, docs/plan/2026-12-24-multi-device.md, sections 5 and 18) ------
@@ -1690,26 +1702,29 @@ def handshake_vectors():
     show("KAT_HANDSHAKE_SESSION_KEYS", keys)
 
 
-def account_lock_vectors():
+def locked_account_key(label, seed, passphrase, memory_kib, passes, lanes):
     """client/account_lock.odin: the account key locked with a passphrase, 176 bytes."""
-    seed = label_bytes("haychat-account-lock-test-identity")
     private, public = ed25519_key(seed)
-    salt = label_bytes("haychat-account-lock-test-salt", 16)
-    nonce = label_bytes("haychat-account-lock-test-nonce", 24)
+    salt = label_bytes(label + "-salt", 16)
+    nonce = label_bytes(label + "-nonce", 24)
+    data = bytes([1, 1, 0, 0]) + u32(memory_kib) + u32(passes) + u32(lanes)
+    data += u64(CREATED_AT) + salt + nonce
+    assert len(data) == 64
+    key = argon2id(passphrase, salt, memory_kib, passes, lanes)
+    data += xchacha_seal(key, nonce, seed, b"haychat-account-lock-v1" + public + data)
+    data += private.sign(b"haychat-account-lock-sig-v1" + public + data)
+    assert len(data) == 176
+    return data
+
+
+def account_lock_vectors():
+    seed = label_bytes("haychat-account-lock-test-identity")
+    label = "haychat-account-lock-test"
     passphrase = "copper lantern orbit velvet mang\u00f6".encode()
-    for name, memory_kib, passes, lanes in (
-        ("KAT_LOCKED_ACCOUNT_KEY", 64 * 1024, 3, 1),
-        ("KAT_LOCKED_ACCOUNT_KEY_SMALL", 64, 2, 2),
-    ):
-        data = bytes([1, 1, 0, 0]) + u32(memory_kib) + u32(passes) + u32(lanes)
-        data += u64(CREATED_AT) + salt + nonce
-        assert len(data) == 64
-        key = argon2id(passphrase, salt, memory_kib, passes, lanes)
-        data += xchacha_seal(key, nonce, seed, b"haychat-account-lock-v1" + public + data)
-        data += private.sign(b"haychat-account-lock-sig-v1" + public + data)
-        assert len(data) == 176
-        show(name, data)
-    show("KAT_LOCKED_ACCOUNT_PUBLIC", public)
+    normal = locked_account_key(label, seed, passphrase, 64 * 1024, 3, 1)
+    show("KAT_LOCKED_ACCOUNT_KEY", normal)
+    show("KAT_LOCKED_ACCOUNT_KEY_SMALL", locked_account_key(label, seed, passphrase, 64, 2, 2))
+    show("KAT_LOCKED_ACCOUNT_PUBLIC", ed25519_key(seed)[1])
 
 
 def main():

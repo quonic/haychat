@@ -437,6 +437,71 @@ removeDevice :: proc(
 	return .None
 }
 
+// The device that took the account key's place when the account got its passphrase (#86 MD6): the
+// computer that used the account key as its own goes on with a new one, and nothing else changes.
+// One list adds the new device and removes the account key, both at the same second, and that is
+// how it is told from a removal by the user. found is false for an account without such a list.
+deviceAfterAccountKey :: proc(
+	accountKey: IdentityPublicKeyBytes,
+	devices: []DeviceEntry,
+) -> (
+	device: DeviceEntry,
+	account: DeviceEntry,
+	found: bool,
+) {
+	position, isListed := deviceEntryIndex(devices, DevicePublicKeyBytes(accountKey))
+	if !isListed || devices[position].removedAt == 0 {
+		return {}, {}, false
+	}
+	account = devices[position]
+	for entry, index in devices {
+		if index != position && entry.addedAt == account.removedAt {
+			return entry, account, true
+		}
+	}
+	return {}, {}, false
+}
+
+// Since when the account has the computer that goes by deviceKey now: a computer that got a new key
+// in the account key's place has been there for longer than its key. 0 for one that is not listed.
+deviceKnownSince :: proc(
+	accountKey: IdentityPublicKeyBytes,
+	devices: []DeviceEntry,
+	deviceKey: DevicePublicKeyBytes,
+) -> u64 {
+	if device, account, found := deviceAfterAccountKey(accountKey, devices);
+	   found && device.deviceKey == deviceKey {
+		return account.addedAt
+	}
+	index, isListed := deviceEntryIndex(devices, deviceKey)
+	return isListed ? devices[index].addedAt : 0
+}
+
+// When a removal of deviceKey by the user is dated: now, but never in the second in which another
+// device was added when it is the account key, or that one would look like its new key
+// (deviceAfterAccountKey).
+deviceRemovalTime :: proc(
+	accountKey: IdentityPublicKeyBytes,
+	devices: []DeviceEntry,
+	deviceKey: DevicePublicKeyBytes,
+	now: u64,
+) -> u64 {
+	at := now
+	if deviceKey != DevicePublicKeyBytes(accountKey) {
+		return at
+	}
+	for again := true; again; {
+		again = false
+		for device in devices {
+			if device.addedAt == at && device.deviceKey != deviceKey {
+				at += 1
+				again = true
+			}
+		}
+	}
+	return at
+}
+
 // Whether a says everything b says: every device of b, added no later, and where b has a removal,
 // removed no later.
 deviceEntriesContain :: proc(a, b: []DeviceEntry) -> bool {
