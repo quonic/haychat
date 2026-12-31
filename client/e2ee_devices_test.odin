@@ -98,7 +98,11 @@ bridgesBegin :: proc(t: ^testing.T) {
 		copy(send.names[:], names)
 		return record(transport, send)
 	}
-	e2eeStoreListsBridge = proc(transport: ^ClientServerTransport, lists: [][]u8) -> bool {
+	e2eeStoreListsBridge = proc(
+		transport: ^ClientServerTransport,
+		lists: [][]u8,
+		bundle: Maybe(common.DeviceKeyBundle),
+	) -> bool {
 		send := Send {
 			kind  = .StoreLists,
 			count = len(lists),
@@ -201,6 +205,15 @@ connect :: proc(
 	}
 	State_applyRuntimeEvent(state, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// What a server that has this profile's device lists says at a sign-in.
+@(private = "file")
+signedInBefore :: proc(state: ^State) -> (device: common.SignInDevice) {
+	for list in Config_deviceListBytes(state.config) {
+		append(&device.listNames, testListName(list))
+	}
+	return device
 }
 
 // ServerUserKeys about one account.
@@ -818,6 +831,8 @@ testSignInNumbersWaitForTheCacheWorker :: proc(t: ^testing.T) {
 	defer State_deinit(&state)
 	state.messageCacheDir = strings.clone(configTestJoinPath({tempDir, "cache"}))
 	state.messageCache.unthreaded = true
+	// A copy with a key of its own is asked about, and nothing else happens.
+	assert(State_becomeDevice(&state) == .Done, "expected a device")
 	work :: proc(state: ^State) {
 		MessageCacheWorker_pump(state.messageCache.worker, true)
 	}
@@ -1110,14 +1125,20 @@ testOlderKeysAreSignedAgain :: proc(t: ^testing.T) {
 	keys, _, keysOK := Config_encryptionKey(state.config)
 	common.EncryptionKeyPair_wipe(&keys)
 	assert(keysOK, "expected an encryption key")
-	State_transportProtocolError(&state, SERVER_A, common.ENCRYPTION_KEY_OLDER_MESSAGE)
+	assert(State_becomeDevice(&state) == .Done, "expected a device")
+	// This is the only one.
+	refuse :: proc(state: ^State) {
+		State_transportProtocolError(state, SERVER_A, common.ENCRYPTION_KEY_OLDER_MESSAGE)
+		State_answerCopyQuestion(state, false)
+	}
+	refuse(&state)
 	assert(len(sends) == 0, "expected nothing sent before a sign-in")
 
-	connect(&state, SERVER_A)
+	connect(&state, SERVER_A, signedInBefore(&state))
 	first := expectSends("the sign-in", SERVER_A, .Publish, 1)[0]
 	assert(first.number == state.config.encryption_key_created_at, "expected the config's time")
 	State_setChatStatus(&state, "")
-	State_transportProtocolError(&state, SERVER_A, common.ENCRYPTION_KEY_OLDER_MESSAGE)
+	refuse(&state)
 	again := expectSends("a refusal", SERVER_A, .Publish, 2)[1]
 	assert(
 		again.number > first.number &&
@@ -1132,15 +1153,15 @@ testOlderKeysAreSignedAgain :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the user told of the other copy, got %q", state.chat_status_message),
 	)
 
-	State_transportProtocolError(&state, SERVER_A, common.ENCRYPTION_KEY_OLDER_MESSAGE)
+	refuse(&state)
 	expectSends("a second refusal", SERVER_A, .Publish, 2)
 	assert(
 		state.chat_status_message == ENCRYPTION_KEY_CLOCK_TEXT,
 		"expected the user told what to do after a second refusal",
 	)
 	clear(&sends)
-	connect(&state, SERVER_A)
-	State_transportProtocolError(&state, SERVER_A, common.ENCRYPTION_KEY_OLDER_MESSAGE)
+	connect(&state, SERVER_A, signedInBefore(&state))
+	refuse(&state)
 	expectSends("the next session", SERVER_A, .Publish, 2)
 
 	// The largest time has no later one.

@@ -756,7 +756,7 @@ State_transportProtocolError :: proc(
 		return
 	}
 	if message == common.ENCRYPTION_KEY_OLDER_MESSAGE &&
-	   State_e2eePublishAsNewer(state, serverID) {
+	   (State_ownKeyIsOlder(state, serverID) || State_e2eePublishAsNewer(state, serverID)) {
 		return
 	}
 	if message == common.SYNC_REQUEST_INVALID_MESSAGE {

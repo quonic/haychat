@@ -180,9 +180,15 @@ ServerE2EEState :: struct {
 	// This account's newest device lists are not the ones that the server has, as far as is known:
 	// nothing is published until they are.
 	ownListsDiffer:     bool,
-	// Protocol 49: when the bundle goes out again after ENCRYPTION_KEY_RATE_MESSAGE
-	// (State_e2eeNowMS); 0 while nothing waits.
+	// Protocol 49: when the bundle goes out again after ENCRYPTION_KEY_RATE_MESSAGE, or after the
+	// config with a new key could not be saved (State_e2eeNowMS); 0 while nothing waits.
 	publishRetryMS:     i64,
+	// The server has not heard yet which older encryption keys this device has
+	// (State_sendHeldKeys).
+	heldKeysDue:        bool,
+	// A copy of this profile gave the server a newer key of this device. Nothing is published or
+	// sealed here until the user has said what it is (State_answerCopyQuestion).
+	ownKeyOutdated:     bool,
 	// #285 (e2ee_retry.odin): the pause after failed key requests, and since when the ones on
 	// their way have had no answer (0: none is on its way).
 	keyRetry:           E2EERetry,
@@ -448,7 +454,13 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	if e2ee.published {
 		return true
 	}
-	if !e2ee.store.loaded || e2ee.ownListsDiffer {
+	if !e2ee.store.loaded || !State_keepPinnedOwnLists(state, serverID) {
+		return false
+	}
+	if e2ee.published {
+		return true // with the new key that a list brought
+	}
+	if e2ee.ownListsDiffer || e2ee.ownKeyOutdated {
 		return false
 	}
 	lists, listsOK := State_ownListNames(state, serverID)

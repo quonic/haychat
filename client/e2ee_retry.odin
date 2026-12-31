@@ -125,14 +125,24 @@ State_e2eePublishLater :: proc(state: ^State, serverID: int) -> i64 {
 // Protocol errors do not say which request failed, so the key requests in flight count as failed
 // and are sent again after a pause. The publish is not repeated: a refused bundle ("Invalid
 // encryption key") would be refused again, but for one that is older than the server's
-// (State_e2eePublishAsNewer). Nor is an upload of device lists: the next answer that lacks one of
-// them starts another.
+// (State_e2eePublishAsNewer). Nor is an upload of a contact's device lists: the next answer that
+// lacks one of them starts another. After one of this account's own, whose bundle went along
+// (State_storeOwnLists), the server is asked what it has.
 State_e2eeProtocolError :: proc(state: ^State, serverID: int) {
 	index := State_e2eeServerIndex(state^, serverID)
 	if index < 0 {
 		return
 	}
+	selfUserID := State_selfUserID(state, serverID)
+	uploadedOwn := selfUserID > 0 && state.e2ee[index].listUploadUserID == selfUserID
 	state.e2ee[index].listUploadUserID = 0
+	if uploadedOwn {
+		state.e2ee[index].published = false
+		state.e2ee[index].ownListsDiffer = true
+		user := ServerE2EEState_user(&state.e2ee[index], selfUserID)
+		user.wanted = true
+		user.fetching = true // it counts as failed with the others, so there is a pause first
+	}
 	for user in state.e2ee[index].users {
 		if user.fetching || user.digestFetching || user.listsFetching {
 			State_e2eeKeyRequestsFailed(state, &state.e2ee[index])
@@ -303,6 +313,9 @@ State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 			e2ee.publishRetryMS = 0
 			e2ee.published = false
 			State_e2eePublish(state, e2ee.serverID)
+		}
+		if e2ee.heldKeysDue {
+			State_sendHeldKeys(state, e2ee.serverID)
 		}
 		waiting := false
 		for user in e2ee.users {

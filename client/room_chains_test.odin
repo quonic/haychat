@@ -77,7 +77,11 @@ roomChainTestLogBridge :: proc(transport: ^ClientServerTransport, request: RoomL
 roomChainTestUploads: [dynamic]common.DeviceListName
 
 @(private = "file")
-roomChainTestUploadBridge :: proc(transport: ^ClientServerTransport, lists: [][]u8) -> bool {
+roomChainTestUploadBridge :: proc(
+	transport: ^ClientServerTransport,
+	lists: [][]u8,
+	bundle: Maybe(common.DeviceKeyBundle),
+) -> bool {
 	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
 		return false
 	}

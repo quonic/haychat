@@ -102,7 +102,7 @@ testARemovalBringsANewEncryptionKey :: proc(t: ^testing.T) {
 	testing.expect(t, second != first && second != {}, "expected a new encryption key")
 	testing.expect(t, config.encryption_key_created_at > createdAt, "expected a newer one")
 	testing.expect(t, hasKey(config, first), "expected the first key kept for opening")
-	testing.expect(t, Config_hasRemovals(config, account.devices[:]), "expected the removal")
+	testing.expect(t, Config_hasDeviceLists(config, {removed}), "expected the list with it")
 
 	// The same removal again, in the same list, in an older one, and in one of another computer.
 	for &device in account.devices {
@@ -165,7 +165,7 @@ testAProfileBecomesADevice :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(config.device_lists), 1)
 	testing.expect(t, Config_encryptionKeyID(config) != first, "expected a new encryption key")
 	testing.expect(t, hasKey(config, first), "expected the shared key kept")
-	testing.expect(t, Config_ownDeviceIndex(config, deviceKey) >= 0, "expected it known")
+	testing.expect(t, Config_ownDeviceIndex(config, deviceKey) < 0, "expected the caller to say it")
 	known, _ := Config_deviceLists(config, context.temp_allocator)
 	names, _ := common.KnownDeviceLists_names(&known)
 	bundle, ok := Config_deviceKeyBundle(config, {}, names)

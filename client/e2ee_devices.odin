@@ -21,7 +21,12 @@ import "core:strings"
 //   (ClientFetchDeviceLists) until it is here or the device is known to be removed. Nothing is
 //   sealed to the account meanwhile (E2EEKeyState.AwaitingLists), also after a restart.
 
-E2EEStoreListsBridge :: proc(transport: ^ClientServerTransport, lists: [][]u8) -> bool
+// bundle is this device's, which names the lists, or nil.
+E2EEStoreListsBridge :: proc(
+	transport: ^ClientServerTransport,
+	lists: [][]u8,
+	bundle: Maybe(common.DeviceKeyBundle),
+) -> bool
 E2EEFetchListsBridge :: proc(
 	transport: ^ClientServerTransport,
 	userID: int,
@@ -388,7 +393,7 @@ State_e2eeSendDeviceLists :: proc(
 				}
 			}
 			if len(lists) > 0 {
-				if !e2eeStoreListsBridge(transport, lists[:]) {
+				if !e2eeStoreListsBridge(transport, lists[:], nil) {
 					return false
 				}
 				e2ee.listUploadUserID = user.userID
@@ -402,8 +407,8 @@ State_e2eeSendDeviceLists :: proc(
 
 // After a sign-in: stores its number and the display name that it went out with, and then confirms
 // the number (common.SignInDevice). If the server says that a later number was confirmed than the
-// one stored here, a copy of this profile has signed in since. Until the package that makes a copy
-// a device of its own (MD5), that is only a line in the log.
+// one stored here, a copy of this profile has signed in since, and the user is asked
+// (State_copySignedIn). One without a key of its own does not get here (State_copyConnected).
 State_e2eeSignedIn :: proc(
 	state: ^State,
 	serverID: int,
@@ -423,45 +428,61 @@ State_e2eeSignedIn :: proc(
 		// Nothing can be kept, so nothing is confirmed either.
 		return
 	}
-	// The same server can be in the list twice, under two addresses: then both entries are this one
-	// device, and use one file. Whichever of them writes it next must not put an older number back,
-	// so every store of this server gets the number and the name.
 	changed := false
-	stored := u64(0)
 	for &other in state.e2ee {
-		if !other.store.loaded || other.store.serverPublicKey != store.serverPublicKey {
-			continue
-		}
-		stored = max(stored, other.store.signInNumber)
-		if len(signedInName) > 0 && signedInName != other.store.signedInName {
+		if other.store.loaded &&
+		   other.store.serverPublicKey == store.serverPublicKey &&
+		   len(signedInName) > 0 &&
+		   signedInName != other.store.signedInName {
 			delete(other.store.signedInName)
 			other.store.signedInName = strings.clone(signedInName)
 			changed = true
 		}
 	}
 	if device.number > 0 {
+		stored := State_storedSignInNumber(state, store.serverPublicKey)
 		number, isCopy := common.signInNumberToConfirm(device, stored)
-		if isCopy {
-			fmt.printfln(
-				"[Warning] A copy of this profile has signed in to server %d since: the server " +
-				"has seen sign-in %d, and the last one here was %d",
-				serverID,
-				device.confirmed,
-				stored,
-			)
-		} else {
-			for &other in state.e2ee {
-				if other.store.loaded && other.store.serverPublicKey == store.serverPublicKey {
-					other.store.signInNumber = number
-				}
-			}
-			e2ee.signInToConfirm = number
+		if isCopy && !State_copySignedIn(state, serverID, device, stored) {
+			// The user said that there is no other one.
+			number, isCopy = max(device.number, device.confirmed), false
+		}
+		if !isCopy {
+			State_e2eeKeepSignInNumber(state, e2ee, number)
 			changed = true
 		}
 	}
 	if changed {
 		State_e2eeSaveStore(state, e2ee)
 	}
+}
+
+// The last sign-in number that this profile stored for the server. The same server can be in the
+// list twice, under two addresses: then both entries are this one device, and use one file.
+// Whichever of them writes it next must not put an older number back, so every store of this
+// server gets the number and the name.
+State_storedSignInNumber :: proc(
+	state: ^State,
+	serverKey: common.IdentityPublicKeyBytes,
+) -> (
+	stored: u64,
+) {
+	for e2ee in state.e2ee {
+		if e2ee.store.loaded && e2ee.store.serverPublicKey == serverKey {
+			stored = max(stored, e2ee.store.signInNumber)
+		}
+	}
+	return
+}
+
+// Puts number into the stores of e2ee's server. It is confirmed once one of them is on the disk;
+// the caller saves e2ee's.
+State_e2eeKeepSignInNumber :: proc(state: ^State, e2ee: ^ServerE2EEState, number: u64) {
+	for &other in state.e2ee {
+		if other.store.loaded && other.store.serverPublicKey == e2ee.store.serverPublicKey {
+			other.store.signInNumber = number
+		}
+	}
+	e2ee.signInToConfirm = number
 }
 
 // The newest sign-in number that waits for this server's key store to be on the disk, 0 for none.

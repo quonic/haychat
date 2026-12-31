@@ -1,0 +1,557 @@
+package client
+
+import "../common"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+
+// Changes of this account's devices in the running client (#86 MD5,
+// docs/plan/2026-12-24-multi-device.md, sections 5.4, 10 and 12). What they do to the profile is in
+// config_devices.odin, what the user is asked and told in own_device_notice.odin.
+//
+// - config.json comes first. Every change is made on a copy of the config, which is saved and only
+//   then used (State_changeDevices). A client that ends anywhere in between starts again either
+//   without the change, and makes it again, or with all of it.
+// - Then the servers get it: the new list and this device's new bundle in one packet
+//   (State_storeOwnLists). A server that is not connected, or that did not take it, gets it with
+//   the next session, where this profile's lists are compared with the server's
+//   (State_e2eeOwnConnected).
+// - A list from anywhere goes into the config before anything is signed with it
+//   (State_keepOwnLists). If it removes a device, the config gets a new encryption key in the same
+//   write, so no bundle names a removal and has a key from before it. While the config cannot be
+//   saved nothing is published.
+// - A new device key is another device for the servers: every session ends and signs in again
+//   (State_becomeDevice). What is typed or queued stays.
+
+E2EEHeldKeysBridge :: proc(
+	transport: ^ClientServerTransport,
+	names: []common.EncryptionKeyID,
+) -> bool
+
+// Sends go through it; tests swap it under e2eeSendBridgeTestMutex.
+e2eeHeldKeysBridge: E2EEHeldKeysBridge = ClientServerTransport_sendHeldKeys
+
+DEVICE_CHANGE_NOT_SAVED_TEXT ::
+	"HayChat could not save its config file, so nothing was changed. Check that the disk is not " +
+	"full, and try again."
+
+// How long after a failed write the config is tried again (State_e2eeTick).
+DEVICE_CHANGE_RETRY_MS :: 60_000
+
+// How a change of the devices went.
+DeviceChange :: enum u8 {
+	Done,
+	NotSaved, // config.json could not be written: nothing changed
+	TooManyActive, // There are five, and the user has to say which one is not used any more
+	TooManyEver, // The account has had 64
+	LastDevice,
+	NotPossible, // Not a device of the account, or no key could be made
+}
+
+deviceChangeOf :: proc(err: common.DeviceListError) -> DeviceChange {
+	#partial switch err {
+	case .None:
+		return .Done
+	case .TooManyActive:
+		return .TooManyActive
+	case .TooManyDevices:
+		return .TooManyEver
+	case .LastDevice, .NoActiveDevice:
+		return .LastDevice
+	}
+	return .NotPossible
+}
+
+// For the user (static); "" when it worked.
+deviceChangeText :: proc(change: DeviceChange) -> string {
+	switch change {
+	case .Done:
+	case .NotSaved:
+		return DEVICE_CHANGE_NOT_SAVED_TEXT
+	case .TooManyActive:
+		return "Your account is already on five computers. Remove one that you do not use any more."
+	case .TooManyEver:
+		return(
+			"Your account has been on 64 computers, which is as many as it can have. " +
+			"This computer cannot be added." \
+		)
+	case .LastDevice:
+		return "This is the only computer of your account, so it cannot be removed."
+	case .NotPossible:
+		return "That did not work. Start HayChat again and try once more."
+	}
+	return ""
+}
+
+deviceNow :: proc() -> u64 {
+	return u64(max(e2eeNowUnix(), 1))
+}
+
+// Saves next, a changed copy of the config, and then uses its devices and keys. next then has the
+// old ones, for Config_deinit. False, and nothing has changed, when it cannot be saved.
+State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
+	if state.persistConfig && !saveConfig(next^) {
+		return false
+	}
+	Config_swapDevices(&state.config, next)
+	ClientNetworkWorker_lock(state.networkWorker)
+	defer ClientNetworkWorker_unlock(state.networkWorker)
+	for &transport in state.serverTransports {
+		ClientServerTransport_setDeviceLists(&transport, state.config)
+	}
+	return true
+}
+
+// ── The lists ────────────────────────────────────────────────────
+
+// Takes lists of this account into the profile, wherever they came from. False when they could not
+// be kept: then nothing may be signed that names them.
+State_keepOwnLists :: proc(state: ^State, lists: [][]u8) -> bool {
+	if Config_hasDeviceLists(state.config, lists) {
+		return true
+	}
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	learned, ok := Config_learnDeviceLists(&next, lists, deviceNow())
+	if !ok || !learned.changed {
+		return ok
+	}
+	if !State_changeDevices(state, &next) {
+		State_setChatStatus(state, DEVICE_CHANGE_NOT_SAVED_TEXT)
+		return false
+	}
+	if learned.newKey {
+		fmt.println("[Info] A device was removed from the account: this one has a new key")
+		State_ownKeyReplaced(state)
+	}
+	// More lists than a signature can name became one, which the pins have to know as well.
+	own := Config_deviceListBytes(state.config)
+	for &e2ee in state.e2ee {
+		if State_ownPin(state, e2ee.serverID) != nil &&
+		   State_ownListsLearn(state, e2ee.serverID, own[:]) {
+			State_e2eeSaveStore(state, &e2ee)
+		}
+	}
+	return true
+}
+
+// State_keepOwnLists for what this account's pin on serverID knows. When the config cannot be
+// saved it is tried again after a while (State_e2eeTick).
+State_keepPinnedOwnLists :: proc(state: ^State, serverID: int) -> bool {
+	pin := State_ownPin(state, serverID)
+	if pin == nil {
+		return true
+	}
+	lists := make([dynamic][]u8, 0, len(pin.known.lists), context.temp_allocator)
+	for list in pin.known.lists {
+		if list.isNewest {
+			append(&lists, list.data)
+		}
+	}
+	if !State_keepOwnLists(state, lists[:]) {
+		State_e2eeServer(state, serverID).publishRetryMS =
+			State_e2eeNowMS(state) + DEVICE_CHANGE_RETRY_MS
+		return false
+	}
+	return true
+}
+
+// The config has another encryption key than before: the servers hear which older ones this device
+// still has, and get its new bundle.
+@(private = "file")
+State_ownKeyReplaced :: proc(state: ^State) {
+	for &e2ee in state.e2ee {
+		e2ee.published = false
+		e2ee.heldKeysDue = true
+		State_sendHeldKeys(state, e2ee.serverID)
+	}
+	for index in 0 ..< len(state.e2ee) {
+		State_e2eePublish(state, state.e2ee[index].serverID)
+	}
+}
+
+// Tells the server which older encryption keys this device has, so that it hands out what was
+// sealed for those (common/direct_message_wraps.odin). In a session it comes before every request
+// for messages. State_e2eeTick tries again.
+State_sendHeldKeys :: proc(state: ^State, serverID: int) {
+	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
+	if transportIndex < 0 || !State_isServerConnected(state, serverID) {
+		return
+	}
+	e2ee := State_e2eeServer(state, serverID)
+	if !e2ee.heldKeysDue {
+		return
+	}
+	names := Config_heldKeys(state.config)
+	if len(names) == 0 {
+		e2ee.heldKeysDue = false
+		return
+	}
+	ClientNetworkWorker_lock(state.networkWorker)
+	defer ClientNetworkWorker_unlock(state.networkWorker)
+	e2ee.heldKeysDue = !e2eeHeldKeysBridge(&state.serverTransports[transportIndex], names[:])
+}
+
+// Gives a connected server the account's newest lists and, in the same packet, this device's
+// bundle, which names them. False when that cannot be done now: they then go the longer way, after
+// the server was asked what it has.
+State_storeOwnLists :: proc(state: ^State, serverID: int) -> bool {
+	transportIndex := State_selectedTransportIndexForServerID(state^, serverID)
+	if transportIndex < 0 || !State_isServerConnected(state, serverID) {
+		return false
+	}
+	e2ee := State_e2eeServer(state, serverID)
+	nowMS := State_e2eeNowMS(state)
+	if !e2ee.store.loaded ||
+	   e2ee.ownKeyOutdated ||
+	   e2ee.listUploadUserID != 0 ||
+	   nowMS < e2ee.listUploadDueMS ||
+	   !State_keepPinnedOwnLists(state, serverID) {
+		return false
+	}
+	pin := State_ownPin(state, serverID)
+	names, namesOK := State_ownListNames(state, serverID)
+	if pin == nil || !namesOK {
+		return false
+	}
+	bundle, bundleOK := Config_deviceKeyBundle(state.config, e2ee.store.serverPublicKey, names)
+	if !bundleOK {
+		return false
+	}
+	lists: [dynamic; common.DEVICE_LISTS_PER_PACKET_MAX][]u8
+	for list in pin.known.lists {
+		if list.isNewest && len(lists) < cap(lists) {
+			append(&lists, list.data)
+		}
+	}
+	ClientNetworkWorker_lock(state.networkWorker)
+	defer ClientNetworkWorker_unlock(state.networkWorker)
+	if !e2eeStoreListsBridge(&state.serverTransports[transportIndex], lists[:], bundle) {
+		return false
+	}
+	user := ServerE2EEState_user(e2ee, pin.userID)
+	clear(&user.serverLacks)
+	e2ee.published = true
+	e2ee.publishedLists = names
+	e2ee.ownListsDiffer = false
+	e2ee.listUploadUserID = pin.userID
+	e2ee.listUploadDueMS = nowMS + E2EE_LIST_UPLOAD_INTERVAL_MS
+	return true
+}
+
+// After this computer changed the account's list: every pin learns it, and every server that is
+// connected gets it.
+@(private = "file")
+State_shareOwnChange :: proc(state: ^State) {
+	lists := Config_deviceListBytes(state.config)
+	for &e2ee in state.e2ee {
+		e2ee.published = false
+		e2ee.heldKeysDue = true
+		State_sendHeldKeys(state, e2ee.serverID)
+		if State_ownListsLearn(state, e2ee.serverID, lists[:]) {
+			State_e2eeSaveStore(state, &e2ee)
+		}
+		selfUserID := State_selfUserID(state, e2ee.serverID)
+		if selfUserID > 0 && !State_storeOwnLists(state, e2ee.serverID) {
+			State_e2eeAskAgain(state, e2ee.serverID, selfUserID)
+			State_e2eeOwnListsChanged(state, e2ee.serverID)
+		}
+	}
+}
+
+// ── Adding and removing ──────────────────────────────────────────
+
+// Makes this computer a device of its own (sections 10.2 and 10.4). removed are devices that the
+// user does not use any more; they make room for it. byItself: the user did not ask for it, and is
+// told (OwnDeviceNotice.BecameDevice).
+State_becomeDevice :: proc(
+	state: ^State,
+	removed: []common.DevicePublicKeyBytes = nil,
+	byItself := false,
+) -> DeviceChange {
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	if err := Config_becomeDevice(&next, deviceNow(), removed); err != .None {
+		fmt.println("[Warning] This computer cannot become a device of its own:", err)
+		return deviceChangeOf(err)
+	}
+	if !byItself {
+		Config_knowDevice(&next, next.device.publicKey)
+	}
+	if !State_changeDevices(state, &next) {
+		return .NotSaved
+	}
+	fmt.println("[Info] This computer is a device of its own now")
+	for &e2ee in state.e2ee {
+		e2ee.ownKeyOutdated = false
+	}
+	state.ownDevices.copyServerID = 0
+	State_roomChainsDeviceChanged(state)
+	State_reconfigureNetwork(state)
+	return .Done
+}
+
+// Takes one of the account's other devices off its list (section 12). This one gets a new
+// encryption key, as every device that is left does (section 10.5).
+State_removeDevice :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> DeviceChange {
+	if own, ok := Config_deviceKey(state.config); !ok || own == deviceKey {
+		return .NotPossible
+	}
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	if err := Config_removeDevice(&next, deviceKey, deviceNow()); err != .None {
+		return deviceChangeOf(err)
+	}
+	if !State_changeDevices(state, &next) {
+		return .NotSaved
+	}
+	State_shareOwnChange(state)
+	return .Done
+}
+
+// The user knows of the device, or calls it name from now on. Nothing leaves this computer.
+State_nameDevice :: proc(
+	state: ^State,
+	deviceKey: common.DevicePublicKeyBytes,
+	name: string,
+) -> bool {
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	return(
+		!Config_nameDevice(&next, deviceKey, name) ||
+		State_changeDevices(state, &next) \
+	)
+}
+
+// ── Copies of this profile (section 10.2) ────────────────────────
+
+// Whether a session of serverID is this device's. It is not while events of the last sessions are
+// still taken in after this computer got a new key.
+@(private = "file")
+State_sessionIsThisDevice :: proc(state: ^State, serverID: int) -> bool {
+	index := State_selectedTransportIndexForServerID(state^, serverID)
+	deviceKey, ok := Config_deviceKey(state.config)
+	return ok && index >= 0 && state.serverTransports[index].clientDeviceKey == deviceKey
+}
+
+@(private = "file")
+State_deviceIsAccountKey :: proc(state: ^State) -> bool {
+	return !state.config.device.isSet
+}
+
+// Called on Connected before anything else is done with the session. If the server's sign-in
+// numbers say that a copy of this profile has signed in since, and this one has no key of its own
+// yet, it gets one now, without a question. That can only happen once to a profile, whatever
+// servers claim. Returns true then: the session is over, and the next one is on its way.
+State_copyConnected :: proc(
+	state: ^State,
+	serverID: int,
+	device: common.SignInDevice,
+) -> (
+	becameDevice: bool,
+) {
+	if !common.DEVICE_LISTS_ENABLED ||
+	   !State_deviceIsAccountKey(state) ||
+	   !State_sessionIsThisDevice(state, serverID) {
+		return false
+	}
+	e2ee, ok := State_e2eeEnsureStore(state, serverID)
+	if !ok || !e2ee.store.writable {
+		return false
+	}
+	stored := State_storedSignInNumber(state, e2ee.store.serverPublicKey)
+	if _, isCopy := common.signInNumberToConfirm(device, stored); !isCopy {
+		return false
+	}
+	return State_copyBecomesDevice(state)
+}
+
+@(private = "file")
+State_copyBecomesDevice :: proc(state: ^State) -> bool {
+	change := State_becomeDevice(state, byItself = true)
+	#partial switch change {
+	case .Done:
+		return true
+	case .TooManyActive:
+		// The user says which one goes, and this one then takes its place.
+		state.ownDevices.choosing = true
+	case:
+		State_setChatStatus(state, deviceChangeText(change))
+	}
+	return false
+}
+
+// How long No, this is the only one ends the question for a server.
+COPY_QUESTION_PAUSE_SECONDS :: 30 * 24 * 60 * 60
+
+// The server's sign-in numbers say that a copy of this profile, which has a key of its own, has
+// signed in to serverID since. Asks the user what it is, unless they answered lately. Returns
+// whether the sign-in counts as a copy's: its number is then neither stored nor confirmed.
+State_copySignedIn :: proc(
+	state: ^State,
+	serverID: int,
+	device: common.SignInDevice,
+	stored: u64,
+) -> bool {
+	fmt.printfln(
+		"[Warning] A copy of this profile has signed in to server %d since: the server has seen " +
+		"sign-in %d, and the last one here was %d",
+		serverID,
+		device.confirmed,
+		stored,
+	)
+	if !common.DEVICE_LISTS_ENABLED || !State_sessionIsThisDevice(state, serverID) {
+		return true
+	}
+	if server, ok := State_serverConfig(state, serverID);
+	   ok && server.copy_question_after > e2eeNowUnix() {
+		return false
+	}
+	state.ownDevices.copyServerID = serverID
+	state.ownDevices.copyNumber = max(device.number, device.confirmed)
+	return true
+}
+
+// ENCRYPTION_KEY_OLDER_MESSAGE: the server has a newer encryption key of this very device, which
+// this profile did not make. So there is another copy of it, and this one's keys are out of date.
+// It becomes a device of its own, or asks and sends nothing encrypted until there is an answer.
+// False when nothing of that can be done and the caller goes on as before MD5.
+State_ownKeyIsOlder :: proc(state: ^State, serverID: int) -> bool {
+	if !common.DEVICE_LISTS_ENABLED || !State_sessionIsThisDevice(state, serverID) {
+		return false
+	}
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 || state.e2ee[index].publishedAgain {
+		return false
+	}
+	if State_deviceIsAccountKey(state) && State_copyBecomesDevice(state) {
+		return true
+	}
+	state.e2ee[index].ownKeyOutdated = true
+	state.ownDevices.copyServerID = serverID
+	return true
+}
+
+// Whether what this device seals for others on serverID has to wait for the user's answer.
+State_ownKeyOutdated :: proc(state: ^State, serverID: int) -> bool {
+	index := State_e2eeServerIndex(state^, serverID)
+	return index >= 0 && state.e2ee[index].ownKeyOutdated
+}
+
+// Is HayChat also running on another computer with a copy of this profile? isCopied: Yes, make this
+// one a device of its own. Else: No, this is the only one.
+State_answerCopyQuestion :: proc(state: ^State, isCopied: bool) -> DeviceChange {
+	serverID := state.ownDevices.copyServerID
+	if serverID == 0 {
+		return .Done
+	}
+	if isCopied {
+		change := State_becomeDevice(state)
+		if change == .TooManyActive {
+			state.ownDevices.choosing = true
+			state.ownDevices.copyServerID = 0
+		}
+		return change
+	}
+	state.ownDevices.copyServerID = 0
+	if server, ok := State_serverConfig(state, serverID); ok {
+		server.copy_question_after = e2eeNowUnix() + COPY_QUESTION_PAUSE_SECONDS
+		State_saveConfig(state)
+	}
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return .Done
+	}
+	e2ee := &state.e2ee[index]
+	if number := state.ownDevices.copyNumber; number > 0 {
+		State_e2eeKeepSignInNumber(state, e2ee, number)
+		State_e2eeSaveStore(state, e2ee)
+		state.ownDevices.copyNumber = 0
+	}
+	if e2ee.ownKeyOutdated {
+		e2ee.ownKeyOutdated = false
+		State_e2eePublishAsNewer(state, serverID)
+	}
+	return .Done
+}
+
+// ── Refused by a server ──────────────────────────────────────────
+
+// Where this computer stands among the account's devices, by the account's own signed lists.
+OwnDeviceStanding :: enum u8 {
+	Active, // Also for an account without a list
+	Removed,
+	NoRoom, // Five others were there first
+}
+
+State_ownDeviceStanding :: proc(state: ^State) -> OwnDeviceStanding {
+	deviceKey, ok := Config_deviceKey(state.config)
+	known := State_ownDeviceLists(state)
+	if !ok || len(known.devices) == 0 {
+		return .Active
+	}
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	for device in common.activeDevices(known.accountKey, known.devices[:], &buffer) {
+		if device.deviceKey == deviceKey {
+			return .Active
+		}
+	}
+	for device in known.devices {
+		if device.deviceKey == deviceKey {
+			return device.removedAt != 0 ? .Removed : .NoRoom
+		}
+	}
+	return .Active
+}
+
+// What a server that refuses this device gave as the reason goes into the profile. The user is
+// told what the lists show and not what the server says (State_ownDeviceStanding).
+State_deviceRefused :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) {
+	if len(event.deviceLists) > 0 && State_sessionIsThisDevice(state, event.serverID) {
+		State_keepOwnLists(state, event.deviceLists[:])
+	}
+}
+
+// The account's lists in this profile, checked. Borrowed, until the config's lists change.
+State_ownDeviceLists :: proc(state: ^State) -> ^common.KnownDeviceLists {
+	own := &state.ownDevices
+	if own.isLoaded && slice.equal(own.source[:], state.config.device_lists[:]) {
+		return &own.known
+	}
+	OwnDevices_forgetLists(own)
+	for list in state.config.device_lists {
+		append(&own.source, strings.clone(list))
+	}
+	own.known, _ = Config_deviceLists(state.config)
+	own.isLoaded = true
+	return &own.known
+}
+
+// This account's devices as the running client sees them, and what the user is asked about them.
+OwnDevices :: struct {
+	// The config's lists, checked, and the texts they were made from (State_ownDeviceLists).
+	known:        common.KnownDeviceLists,
+	source:       [dynamic]string,
+	isLoaded:     bool,
+	// Is HayChat also running on another computer with a copy of this profile? About a sign-in to
+	// this server, 0 without a question; and the number that No confirms, if that is why.
+	copyServerID: int,
+	copyNumber:   u64,
+	// The account is on five computers, and this one is to take the place of one of them.
+	choosing:     bool,
+}
+
+OwnDevices_forgetLists :: proc(own: ^OwnDevices) {
+	common.KnownDeviceLists_deinit(&own.known)
+	for text in own.source {
+		delete(text)
+	}
+	delete(own.source)
+	own.source = nil
+	own.isLoaded = false
+}
+
+OwnDevices_deinit :: proc(own: ^OwnDevices) {
+	OwnDevices_forgetLists(own)
+	own^ = {}
+}

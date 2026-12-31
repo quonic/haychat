@@ -434,7 +434,8 @@ testVoiceWaitsForTheLogToShowARemoval :: proc(t: ^testing.T) {
 	defer roomNetEnd(&net)
 	join(&net, .Desktop, .Tower)
 	roomNetRemoveLaptop(&net)
-	roomNetLearn(&net, .Tower)
+	// Alice's desktop too: whoever signs for a removal has made new keys.
+	roomNetLearn(&net, .Desktop, .Tower)
 	tower := &net.computers[.Tower]
 	roomNetKeys(&net, tower)
 	assert(spoken(&net, .Tower).set, "expected a key at the same version")

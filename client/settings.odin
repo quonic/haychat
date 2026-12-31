@@ -440,26 +440,33 @@ State_removeServerRoomCache :: proc(state: ^State, serverID: int) {
 // A live transport can be kept across a settings change only if nothing it connects with
 // changed: the address, the name it signs in with on this server (its own display name or the
 // global one), and the pinned key ("Forget key" clears the pin, which reconnects only that
-// server). Called only while the network worker is stopped, so the transport's fields are
-// stable and every Connected event that pinned a key has already reached the config.
+// server). isDevice is false when only the key of this computer changed: it signs in again, for the
+// same account on the same server. Called only while the network worker is stopped, so the
+// transport's fields are stable and every Connected event that pinned a key has already reached the
+// config.
 ClientServerTransport_matchesConfig :: proc(
 	transport: ^ClientServerTransport,
 	server: Server,
 	config: Config,
-) -> bool {
-	return(
+) -> (
+	isAccount, isDevice: bool,
+) {
+	deviceKey, keyOK := Config_deviceKey(config)
+	isDevice = keyOK && transport.clientDeviceKey == deviceKey
+	isAccount =
 		!transport.configInvalid &&
 		transport.serverID == server.id &&
 		transport.serverHost == server.host &&
 		transport.serverPort == server.port &&
 		transport.nickname == Server_displayName(server, config) &&
-		transport.pinnedServerPublicKey == server.pinned_server_public_key \
-	)
+		transport.pinnedServerPublicKey == server.pinned_server_public_key
+	return
 }
 
 // Rebuilds the transport list from the config. Servers whose address and nickname did not
 // change keep their sessions; the others reconnect from scratch and lose their room caches,
-// since a different address or name is a different account. renameServerID (0 for none) does too,
+// since a different address or name is a different account. After a change of this computer's own
+// key they only sign in again, and keep what is queued. renameServerID (0 for none) does too,
 // although nothing changed, and is asked for the display name that is set here. The worker is
 // stopped while the array changes, because it holds a slice of it.
 State_reconfigureNetwork :: proc(state: ^State, renameServerID := 0) {
@@ -471,16 +478,24 @@ State_reconfigureNetwork :: proc(state: ^State, renameServerID := 0) {
 	previous := state.serverTransports
 	rebuilt := make([dynamic]ClientServerTransport, 0, len(state.config.servers))
 	for server in state.config.servers {
-		reused := false
+		reused, signsInAgain := false, false
 		for index in 0 ..< len(previous) {
 			transport := &previous[index]
-			if server.id != renameServerID &&
-			   ClientServerTransport_matchesConfig(transport, server, state.config) {
+			isAccount, isDevice := ClientServerTransport_matchesConfig(
+				transport,
+				server,
+				state.config,
+			)
+			if !isAccount || server.id == renameServerID {
+				continue
+			}
+			if isDevice {
 				append(&rebuilt, transport^)
 				transport^ = {}
 				reused = true
-				break
 			}
+			signsInAgain = !isDevice
+			break
 		}
 		if reused {
 			continue
@@ -490,7 +505,15 @@ State_reconfigureNetwork :: proc(state: ^State, renameServerID := 0) {
 		// The new transport starts from use_invite_code; a link's invite keeps it on (#108).
 		transport.registering = State_serverRegistering(state, server)
 		ClientServerTransport_requestConnect(transport, {})
-		State_removeServerRoomCache(state, server.id)
+		if signsInAgain {
+			lost := ClientTransportRuntimeEvent {
+				kind     = .Disconnected,
+				serverID = server.id,
+			}
+			State_connectionLost(state, &lost)
+		} else {
+			State_removeServerRoomCache(state, server.id)
+		}
 		State_resetServerConnection(state, transport)
 		if server.id == renameServerID {
 			State_e2eeServer(state, server.id).renameAsked = true

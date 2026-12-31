@@ -1626,6 +1626,7 @@ ClientServerTransport_fetchUserKeyDigests :: proc(
 ClientServerTransport_storeDeviceLists :: proc(
 	transport: ^ClientServerTransport,
 	lists: [][]u8,
+	bundle: Maybe(common.DeviceKeyBundle),
 ) -> bool {
 	if len(lists) == 0 || len(lists) > common.DEVICE_LISTS_PER_PACKET_MAX {
 		return false
@@ -1634,9 +1635,35 @@ ClientServerTransport_storeDeviceLists :: proc(
 		lists = make([dynamic][]u8, 0, len(lists), context.temp_allocator),
 	}
 	append(&payload.lists, ..lists)
+	if own, ok := bundle.?; ok {
+		// Of the account that is signed in; the server knows its ID.
+		payload.hasBundle = true
+		payload.bundle = common.UserKeyBundle_fromDeviceKeyBundle(
+			own,
+			transport.clientIdentityPublicKey,
+			0,
+		)
+	}
 	return ClientServerTransport_sendEncryptedRuntimeMessage(
 		transport,
 		.ClientStoreDeviceLists,
+		payload,
+	)
+}
+
+// Tells the server the names of the older encryption keys that this device still has, at most
+// HELD_KEYS_MAX (common/direct_message_wraps.odin). It answers nothing.
+ClientServerTransport_sendHeldKeys :: proc(
+	transport: ^ClientServerTransport,
+	names: []common.EncryptionKeyID,
+) -> bool {
+	payload := common.ClientHeldKeysPayload {
+		keyIds = make([dynamic]common.EncryptionKeyID, 0, len(names), context.temp_allocator),
+	}
+	append(&payload.keyIds, ..names)
+	return ClientServerTransport_sendEncryptedRuntimeMessage(
+		transport,
+		.ClientHeldKeys,
 		payload,
 	)
 }

@@ -58,6 +58,7 @@ keyBackupTestProfile :: proc(dir, name, serverKeySeed: string) -> (config: Confi
 	config.servers[0].display_name = strings.clone(fmt.tprintf("%s at home", name))
 	ensureDeviceID(&config)
 	ensureEncryptionKey(&config)
+	Config_ensureDeviceList(&config, 1_000)
 	path := keyBackupTestJoin(dir, "config.json")
 	assert(writeConfigFile(path, config), "expected the config saved")
 

@@ -2946,7 +2946,8 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 		State_roomChainsRefuseQueue(state, serverID, roomID, note)
 		return
 	}
-	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 ||
+	   State_ownKeyOutdated(state, serverID) {
 		return
 	}
 	epoch := log.state.version
@@ -3742,6 +3743,16 @@ State_roomChainsEditRefused :: proc(state: ^State, serverID, messageID: int, bas
 					State_roomChainsDistrustChain(state, serverID, room.roomID, chainID)
 				}
 			}
+		}
+	}
+}
+
+// This computer has another device key now (State_becomeDevice). Readers take a chain only from the
+// device that signed its envelope, so every room starts a new one.
+State_roomChainsDeviceChanged :: proc(state: ^State) {
+	for &chains in state.roomChains {
+		for &room in chains.rooms {
+			RoomChainRoom_dropSending(&room)
 		}
 	}
 }

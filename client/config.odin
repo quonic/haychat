@@ -166,6 +166,10 @@ Server :: struct {
 	picture_rooms:             [dynamic]int `json:"picture_rooms,omitempty"`,
 	picture_people:            [dynamic]ServerPicturePerson `json:"picture_people,omitempty"`,
 	picture_server_key:        string `json:"picture_server_key,omitempty"`,
+	// The user said that this profile is on one computer only: until then (Unix seconds) nothing
+	// asks about a copy again, whatever this server's sign-in numbers say (#86,
+	// State_answerCopyQuestion).
+	copy_question_after:       i64 `json:"copy_question_after,omitempty"`,
 	// The entries of this server's block that this version does not know, like Config.unknown.
 	unknown:                   string `json:"-"`,
 }
@@ -823,6 +827,7 @@ Server_clone :: proc(server: Server) -> Server {
 		pinned_server_fingerprint = strings.clone(server.pinned_server_fingerprint),
 		display_name = strings.clone(server.display_name),
 		use_invite_code = server.use_invite_code,
+		copy_question_after = server.copy_question_after,
 		video_screen_restore_token = strings.clone(server.video_screen_restore_token),
 		unknown = strings.clone(server.unknown),
 	}

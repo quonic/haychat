@@ -284,11 +284,27 @@ Config_deviceLists :: proc(
 	return known, ok
 }
 
-// Whether the profile has this list, or lists that say all that it says.
-Config_hasRemovals :: proc(config: Config, devices: []common.DeviceEntry) -> bool {
-	known, _ := Config_deviceLists(config, context.temp_allocator)
-	for device in devices {
-		if device.removedAt != 0 && !devicesHaveRemoval(known.devices[:], device.deviceKey) {
+// The lists as they travel, in the temporary allocator.
+Config_deviceListBytes :: proc(config: Config) -> [dynamic][]u8 {
+	lists := make([dynamic][]u8, 0, len(config.device_lists), context.temp_allocator)
+	for text in config.device_lists {
+		list := make([]u8, len(text) / 2, context.temp_allocator)
+		if common.decodeHexIntoBuffer(text, list) {
+			append(&lists, list)
+		}
+	}
+	return lists
+}
+
+// Whether each of lists is just one that the profile has.
+Config_hasDeviceLists :: proc(config: Config, lists: [][]u8) -> bool {
+	own := Config_deviceListBytes(config)
+	for list in lists {
+		found := false
+		for other in own {
+			found ||= slice.equal(list, other)
+		}
+		if !found {
 			return false
 		}
 	}
@@ -387,11 +403,12 @@ Config_ensureDeviceList :: proc(config: ^Config, now: u64) -> bool {
 		fmt.println("[Error] The account's device list cannot be signed:", err)
 		return false
 	}
+	Config_knowDevice(config, deviceKey)
 	return true
 }
 
-// Signs a list that has deviceKey, and has removed as removed, and notes that the user knows of
-// it. An account's first list has the account key too.
+// Signs a list that has deviceKey, and has removed as removed. An account's first list has the
+// account key too, which the user knows of.
 @(private = "file")
 Config_listDevice :: proc(
 	config: ^Config,
@@ -423,7 +440,6 @@ Config_listDevice :: proc(
 	}
 	Config_signDeviceList(config^, known, now) or_return
 	Config_setDeviceLists(config, known, now) or_return
-	Config_knowDevice(config, deviceKey)
 	return .None
 }
 
@@ -469,7 +485,7 @@ Config_learnDeviceLists :: proc(
 // Makes this computer a device of its own: a new key to sign with, a new encryption key, and a
 // list with it. What it had before stays for opening. removed are devices that the user said are
 // no longer in use; they make room. The servers still know the old key, so the caller connects
-// again.
+// again. Whether the user knows of it is the caller's to say (Config_knowDevice).
 Config_becomeDevice :: proc(
 	config: ^Config,
 	now: u64,
