@@ -1362,8 +1362,9 @@ others. A name that you give on this computer stays as it is here.
 1. **Lock it out.** On another computer of yours: Settings → Devices → **Remove…** beside the one that
    is gone → **Yes, or I do not know it** → your account's passphrase, if it has one → **Remove it**.
    Leave **I do not know** for the day: you can name one later.
-   - It can then no longer sign in or read new messages, and your other computers and your contacts'
-     get new keys. That cannot be undone, but if you find the computer again, you add it like a new one.
+   - It can then no longer sign in or read new messages. Your other computers get new keys, and your
+     contacts' computers encrypt only for those from then on. That cannot be undone, and that it was lost
+     cannot be taken back. But if you find the computer again, you add it like a new one.
    - *Which one is it?* The dates say when each one was added and last seen. Do not go by the names
      alone: whoever has one of your computers can give the others names, and the grey line then says
      "named on …" with that computer.
@@ -1397,10 +1398,10 @@ others. A name that you give on this computer stays as it is here.
    it, a dishonest server could keep from them that the computer was removed. You can do it later too, or
    again when HayChat was not signed in: Settings → Devices → **Removed computers…** → **Tell your
    contacts…**.
-5. **Set a passphrase** if your account has none. HayChat asks for it now, and there is no **Not now**: the
-   next computer that you lose shall not be worth as much.
-6. **Say what may stay.** If the computer changed something in encrypted rooms, HayChat shows it to you.
-   The next part explains it.
+5. **Say what may stay.** If the computer changed something in encrypted rooms, or said something about
+   your contacts, HayChat shows it to you next. The next part explains it.
+6. **Set a passphrase** if your account has none, so that the next computer that you lose is not worth as
+   much. HayChat asks for it. You can cancel that, but a notice stays until your account has one.
 
 You took a computer off your account earlier and find out only now that it was stolen? Settings →
 Devices → **Removed computers…** → **It was lost or stolen…**. Everything from step 3 on is then the

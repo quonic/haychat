@@ -443,8 +443,8 @@ State_devicesAfterLost :: proc(state: ^State) {
 	}
 }
 
-// Whether the account needs a passphrase that cannot be put off (section 4.2): one of its computers
-// was lost, and the next one shall not be worth as much.
+// Whether the notice about a passphrase stays until there is one (section 4.2): a computer of the
+// account was lost, and the next one shall not be worth as much.
 State_passphraseIsDue :: proc(state: ^State) -> bool {
 	return(
 		len(state.config.lost_devices) > 0 &&

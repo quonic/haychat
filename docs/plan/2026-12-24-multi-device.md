@@ -411,7 +411,8 @@ added. HayChat asks for a passphrase from MD6 on
 - when the user writes a key backup, which needs a passphrase anyway. There is only one from then
   on, not two. The suggestion of five words comes with MD5 already, because until MD6 the file has
   the account key in the clear inside;
-- when the user removes a device as lost or stolen: this one cannot be put off;
+- when the user removes a device as lost or stolen. The page can be cancelled, and then the account has
+  none. But the notice about it stays until there is one, without **Not now**;
 - in Settings → Devices, **Protect this account…**, at any time.
 
 **Choosing it.** A thief can guess for years on their own computers, and the account key can never
@@ -2740,8 +2741,10 @@ wrong one. So every page says before the click what happens at once and what can
   button does nothing before the question is answered.
 - **An account without a passphrase sets one after the removal,** not before it as 4.2 has it. Whoever
   stands before this page has no time to think of a passphrase, and the clear key on the lost computer
-  is there already. The page says that it can come back in with it. The page for the passphrase then
-  follows by itself, and its notice has no "Not now" any more.
+  is there already. The page says that it can come back in with it. The page for the passphrase follows
+  by itself when the computer did nothing that the user is asked about. Otherwise that page comes first,
+  because somebody may be reading along. **Cancel** leaves the account without a passphrase, and a notice
+  without "Not now" stays until there is one.
 - **"I do not know" since when is preselected** (12), and says what follows: HayChat asks about
   everything. A day can be named later, on a page of its own behind **Removed computers…**, and changes
   neither what was answered nor what was taken back.
@@ -3528,7 +3531,7 @@ last package of this plan.
 | Messages between the user's own computers | "Verified" with the computer it was made on, pins, contacts' newest lists, heads of room logs and names on every computer; everything once for a new one; the wait after a restore; who said what, for 6C. The server keeps the messages for 30 days and 4 MB at most, and cannot read them. | 11.4, 12.2 |
 | The passphrase | The account key locked in `account.dat` on every computer; the locked key and every change of the passphrase reach the others by themselves; everything that signs a list asks for it; setting, changing and trying it, and the way back from another computer or a key backup; the notices about it; key backups that hold only the locked key | 4.2, 4.4, 10.4, 12.2 |
 | A lost computer | The user's signed word that one was lost; what it had said is taken back on every computer; the questions about whom it let into encrypted rooms, the answers on every computer, the undo and the server's help; the page, the notice and the strip above a room that waits | 8.1, 11.4, 12.2 |
-| Removing a computer | "Was it lost or stolen?", with the day, also for a computer that was removed long ago and when a key backup is restored; the message to the contacts; the passphrase that cannot be put off after a loss | 12, 12.2 |
+| Removing a computer | "Was it lost or stolen?", with the day, also for a computer that was removed long ago and when a key backup is restored; the message to the contacts; the passphrase, whose notice stays after a loss | 12, 12.2 |
 | A computer that was removed | Reads its messages without a server, with the names of rooms and people; deletes everything that HayChat has there, also after a crash in the middle, and names what stays | 12, 12.2 |
 | Tests | `./dev.sh live --devices` for the protocol and for what the computers tell each other, `--key-backup` for restored computers, `--message-sync` for copies, `--sign-in` for a removed one, `--ui` for the dialogs | 15.1 |
 
