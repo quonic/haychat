@@ -1568,7 +1568,7 @@ testE2EEMissingBundlesAndDirectoryKeyChanges :: proc(t: ^testing.T) {
 	)
 
 	// A directory that names another identity key for bob is a key change, and asks for the
-	// bundle; one without a bundle for a pinned user is "not provided".
+	// bundle.
 	mallory := e2eeTestPeer(E2EE_TEST_BOB)
 	e2eeTestFetchesClear()
 	testApplyUserList(
@@ -1902,9 +1902,14 @@ testUserListFetchesTheBundleOfAContactWhoUpdated :: proc(t: ^testing.T) {
 	list(&state, bob, carol, .None)
 	assert(
 		e2eeTestInfo(&state, E2EE_TEST_BOB).state == .Outdated &&
-		e2eeTestInfo(&state, E2EE_TEST_CAROL).state == .NotProvided &&
-		len(e2eeTestFetches) == 0,
-		"expected bob outdated and carol's key not provided, and nothing to fetch",
+		e2eeTestInfo(&state, E2EE_TEST_CAROL).blockReason == .Pending &&
+		e2eeTestFetchedOnly(E2EE_TEST_CAROL),
+		"expected bob outdated, and the server asked about carol (#445)",
+	)
+	e2eeTestReceive(&state, nil, {E2EE_TEST_CAROL})
+	assert(
+		e2eeTestInfo(&state, E2EE_TEST_CAROL).state == .NotProvided,
+		"expected carol's key not provided",
 	)
 	list(&state, bob, carol, .Current)
 	assert(

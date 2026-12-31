@@ -469,7 +469,9 @@ Encryption to a peer is not possible when:
   changed");
 - the client has a pin for the peer but the server now says it has no bundle. Bundles are never
   deleted, so this is the server misbehaving; the client says "The server is not providing
-  <name>'s key".
+  <name>'s key". It says so once the server has answered about the peer in this session (#445). The
+  user list comes first after a sign-in and is no such answer. Until then a message waits, as it
+  does for a key that is still being fetched.
 
 In each case the composer is disabled by default and a banner above it says why. The banner has a
 **Send without encryption** switch, off by default, so the user can still reach the peer, for
