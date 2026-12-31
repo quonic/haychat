@@ -58,6 +58,10 @@ ProfileRestKind :: enum u8 {
 	EmptyDirectory, // Somebody has it open, say
 }
 
+// The cause for a file that came into a folder after its files were deleted.
+@(private = "file")
+PROFILE_DELETE_CAME_LATE :: os.General_Error.Exist
+
 // Something that a deletion left behind.
 ProfileRest :: struct {
 	kind:   ProfileRestKind,
@@ -397,10 +401,53 @@ ProfileDeletion_tree :: proc(
 		return false
 	}
 	if err := ProfileDeletion_entry(deletion, parent, name, path, true); err != nil {
-		ProfileDeletion_add(deletion, .EmptyDirectory, path, cause = err)
-		return false
+		return ProfileDeletion_folderLeft(deletion, parent, name, path, kind, depth, err)
 	}
 	return true
+}
+
+// The folder name was emptied and is there all the same. Somebody has it open, or something came
+// into it meanwhile, from a client on a file system without locks, say: then it is not done.
+// Returns whether it is gone.
+@(private = "file")
+ProfileDeletion_folderLeft :: proc(
+	deletion: ^ProfileDeletion,
+	parent: ^DeleteDirectory,
+	name, path: string,
+	kind: ProfileFileKind,
+	depth: int,
+	err: os.Error,
+) -> (
+	isGone: bool,
+) {
+	directory, isDirectory, openErr := deleteDirectoryInside(parent, name)
+	if openErr == .Not_Exist {
+		return true
+	}
+	if openErr != nil || !isDirectory {
+		ProfileDeletion_add(deletion, .NotDeleted, path, cause = openErr != nil ? openErr : err)
+		return false
+	}
+	defer deleteDirectoryClose(&directory)
+	names, readErr := deleteDirectoryNames(&directory)
+	defer profileDeleteNames(&names)
+	if readErr != nil {
+		ProfileDeletion_add(deletion, .NotDeleted, path, cause = readErr)
+		return false
+	}
+	for inside in names {
+		insidePath := joinPath(path, inside)
+		defer delete(insidePath)
+		if profileInsideIsOurs(kind, inside, depth + 1, deletion.ignoresCase) {
+			ProfileDeletion_add(deletion, .NotDeleted, insidePath, cause = PROFILE_DELETE_CAME_LATE)
+		} else {
+			ProfileDeletion_add(deletion, .NotOurs, insidePath)
+		}
+	}
+	if len(names) == 0 {
+		ProfileDeletion_add(deletion, .EmptyDirectory, path, cause = err)
+	}
+	return false
 }
 
 // Deletes one entry, and on Windows waits for whoever has it open.
@@ -504,6 +551,10 @@ profileDeleteErrorText :: proc(cause: os.Error) -> string {
 	#partial switch code in cause {
 	case nil:
 		return "nothing says any more that it is to be deleted"
+	case os.General_Error:
+		if code == PROFILE_DELETE_CAME_LATE {
+			return "it came while HayChat was deleting the others"
+		}
 	case os.Platform_Error:
 		when ODIN_OS == .Windows {
 			if fileErrorIsBlocked(cause) {

@@ -520,6 +520,53 @@ testManyOtherFilesDoNotHideOneThatIsLeft :: proc(t: ^testing.T) {
 	testing.expect_value(t, all.moreOthers, OTHERS)
 }
 
+@(private = "file", thread_local)
+lateFile: string
+
+// What comes into a folder after its files are gone, from a client on a file system without locks,
+// say. A key store is HayChat's, so the deletion is not done, and goes on at the next start. A file
+// of somebody else's is named as such, and nobody is told of an empty folder.
+@(test)
+testAFileThatComesLateIsNotCalledAnEmptyFolder :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_late")
+	defer configTestRemovePathIfExists(root)
+	defer fileWriteTestHook = nil
+	dir := makeProfile(root)
+	for name in ([]string{OTHER_RANDOM + OTHER_RANDOM + ".json", "letter.txt", ""}) {
+		begin(t, dir)
+		lateFile = len(name) > 0 ? keyBackupTestJoin(dir, "keys", name) : ""
+		fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+			if step != .Delete || !strings.has_suffix(path, "keys") {
+				return false
+			}
+			if len(lateFile) > 0 {
+				write(lateFile)
+			}
+			return len(lateFile) == 0 // The folder is empty, and cannot be deleted.
+		}
+		deletion := profileDelete(dir)
+		defer ProfileDeletion_deinit(&deletion)
+		fileWriteTestHook = nil
+		isOurs := strings.has_suffix(name, ".json")
+		testing.expect_value(t, deletion.failed, isOurs)
+		testing.expect_value(t, profileDeleteIsBegun(dir), isOurs)
+		testing.expect_value(t, len(deletion.rest), 1)
+		if len(deletion.rest) == 1 {
+			rest := deletion.rest[0]
+			kind: ProfileRestKind = .EmptyDirectory if len(name) == 0 else .NotOurs
+			testing.expect_value(t, rest.kind, isOurs ? .NotDeleted : kind)
+			path := len(name) > 0 ? lateFile : keyBackupTestJoin(dir, "keys")
+			testing.expect_value(t, rest.path, path)
+			text := ProfileRest_text(rest)
+			testing.expect_value(t, strings.contains(text, "empty folder"), len(name) == 0)
+			testing.expect_value(t, strings.contains(text, "came while HayChat"), isOurs)
+		}
+		if len(name) > 0 {
+			os.remove(lateFile)
+		}
+	}
+}
+
 // The message box at the next start names what is left like the window does: first what could not
 // be deleted, and of many only some.
 @(test)
