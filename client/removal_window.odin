@@ -42,12 +42,15 @@ DEVICE_REMOVAL_SELL_TEXT ::
 	"It keeps what it already has. Before you sell it or give it away, start HayChat on it once " +
 	"more: it then offers to delete everything."
 DEVICE_REMOVAL_LOST_TEXT ::
-	"At once it can no longer sign in or read new messages. That cannot be undone: if you find it " +
-	"again, you add it like a new one."
+	"At once it can no longer sign in or read new messages. That cannot be undone, and that it was " +
+	"lost cannot be taken back. If you find it again, you add it like a new one."
+// HayChat asks about what it did in rooms with a day as without one.
 DEVICE_LOST_DAY_NOTE ::
-	"What was done on it before that day stays as it is. You can change the day later."
+	"What it said about your contacts before that day stays. The server can then also help to take " +
+	"out people whom it let into rooms since that day. You can change the day later."
 DEVICE_LOST_NO_DAY_NOTE ::
-	"HayChat then asks you about everything that was done on it. You can name a day later."
+	"All that it said about your contacts is then taken back, and the server cannot help with " +
+	"people whom it let into rooms. You can name a day later."
 DEVICE_LOST_LATER_TEXT ::
 	"It is off your account already. At once HayChat takes back what was said on it about your " +
 	"contacts, and asks you what it changed in encrypted rooms. That it was lost cannot be taken " +
