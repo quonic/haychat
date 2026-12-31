@@ -333,7 +333,7 @@ State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 		}
 		State_e2eeSendWantedKeys(state, e2ee.serverID)
 	}
-	return
+	return State_ownDevicesTick(state) || changed
 }
 
 // What the composer of the direct conversation with a Pending peer says once the key took a few

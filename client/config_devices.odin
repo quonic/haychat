@@ -6,6 +6,7 @@ import "core:crypto/mlkem"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import "core:unicode/utf8"
 
 // What config.json has of the account's devices (#86, docs/plan/2026-12-24-multi-device.md,
 // sections 5.4 and 10): this computer's own key, the account's newest device lists, and the
@@ -36,6 +37,9 @@ ConfigOwnDevice :: struct {
 	device_key: string, // hex
 	// What the user calls it, on this computer only. "" without a name.
 	name:       string `json:"name,omitempty"`,
+	// The user does not use it any more. It is removed from the account once this computer has what
+	// was sent to it (State_ownDevicesTick).
+	gone:       bool,
 }
 
 ConfigOlderKey_deinit :: proc(key: ^ConfigOlderKey) {
@@ -77,7 +81,11 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 	for device in config.own_devices {
 		append(
 			&clone.own_devices,
-			ConfigOwnDevice{strings.clone(device.device_key), strings.clone(device.name)},
+			ConfigOwnDevice {
+				strings.clone(device.device_key),
+				strings.clone(device.name),
+				device.gone,
+			},
 		)
 	}
 	clone.older_encryption_keys = make(
@@ -104,7 +112,7 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 	}
 }
 
-// Wipes and frees them. For Config_deinit.
+// Wipes and frees them. For Config_deinit, and for a config that gets another account.
 Config_deinitDevices :: proc(config: ^Config) {
 	common.wipeAndDeleteString(&config.device_private_key)
 	ConfigDevice_wipe(&config.device)
@@ -112,15 +120,18 @@ Config_deinitDevices :: proc(config: ^Config) {
 		delete(list)
 	}
 	delete(config.device_lists)
+	config.device_lists = nil
 	for device in config.own_devices {
 		delete(device.device_key)
 		delete(device.name)
 	}
 	delete(config.own_devices)
+	config.own_devices = nil
 	for &key in config.older_encryption_keys {
 		ConfigOlderKey_deinit(&key)
 	}
 	delete(config.older_encryption_keys)
+	config.older_encryption_keys = nil
 	configOpeningKeysFree(&config.openingKeys)
 }
 
@@ -311,6 +322,16 @@ Config_hasDeviceLists :: proc(config: Config, lists: [][]u8) -> bool {
 	return true
 }
 
+// Whether the account is on as many computers as it can be, so that one has to go before another
+// can be added.
+Config_isFull :: proc(config: Config) -> bool {
+	known, _ := Config_deviceLists(config)
+	defer common.KnownDeviceLists_deinit(&known)
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	active := common.activeDevices(known.accountKey, known.devices[:], &buffer)
+	return len(active) >= common.DEVICES_ACTIVE_MAX
+}
+
 @(private = "file")
 devicesHaveRemoval :: proc(
 	devices: []common.DeviceEntry,
@@ -450,12 +471,14 @@ DeviceListsLearned :: struct {
 }
 
 // Takes in lists of this account. After a removal that the profile did not know, of any device but
-// the account key's own, this device gets a new encryption key in the same step. Lists that the
-// account key did not sign are left out. ok is false when the key or a list cannot be made.
+// the account key's own, this device gets a new encryption key in the same step, unless the caller
+// replaces it anyway (replacesKey). Lists that the account key did not sign are left out. ok is
+// false when the key or a list cannot be made.
 Config_learnDeviceLists :: proc(
 	config: ^Config,
 	lists: [][]u8,
 	now: u64,
+	replacesKey := false,
 ) -> (
 	learned: DeviceListsLearned,
 	ok: bool,
@@ -469,6 +492,7 @@ Config_learnDeviceLists :: proc(
 	ownDevice, _ := Config_deviceKey(config^)
 	for device in known.devices {
 		learned.newKey ||=
+			!replacesKey &&
 			device.removedAt != 0 &&
 			device.deviceKey != ownDevice &&
 			device.deviceKey != common.DevicePublicKeyBytes(known.accountKey) &&
@@ -537,6 +561,16 @@ Config_ownDeviceIndex :: proc(config: Config, deviceKey: common.DevicePublicKeyB
 	return -1
 }
 
+// The user does not use the device any more: it is to be removed, or has been.
+Config_setDeviceGone :: proc(
+	config: ^Config,
+	deviceKey: common.DevicePublicKeyBytes,
+	isGone := true,
+) {
+	Config_knowDevice(config, deviceKey)
+	config.own_devices[Config_ownDeviceIndex(config^, deviceKey)].gone = isGone
+}
+
 // Notes that the user knows of the device. Returns whether that is new.
 Config_knowDevice :: proc(config: ^Config, deviceKey: common.DevicePublicKeyBytes) -> bool {
 	if Config_ownDeviceIndex(config^, deviceKey) >= 0 {
@@ -545,6 +579,21 @@ Config_knowDevice :: proc(config: ^Config, deviceKey: common.DevicePublicKeyByte
 	key := deviceKey
 	append(&config.own_devices, ConfigOwnDevice{device_key = common.encodeBytesToHex(key[:])})
 	return true
+}
+
+DEVICE_NAME_MAX_BYTES :: 64
+
+// Why text cannot be the name of a computer, for the user (static), or "".
+deviceNameProblem :: proc(text: string) -> string {
+	if len(text) > DEVICE_NAME_MAX_BYTES {
+		return "This name is too long."
+	}
+	for character in text {
+		if character < 0x20 || character == 0x7f || character == utf8.RUNE_ERROR {
+			return "This name has characters that a name cannot have."
+		}
+	}
+	return ""
 }
 
 // Gives the device a name on this computer, or none. Returns whether anything changed.

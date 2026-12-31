@@ -1044,6 +1044,9 @@ testDirectMessagesWaitForADeviceList :: proc(t: ^testing.T) {
 // restored a backup as well.
 @(test)
 testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
+	if common.DEVICE_LISTS_ENABLED {
+		return // a restored profile is another device, with a bundle of its own
+	}
 	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	dir := configTestCreateTempDir("hc84_direct")
@@ -1134,6 +1137,9 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 // the restored client has.
 @(test)
 testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
+	if common.DEVICE_LISTS_ENABLED {
+		return // nobody writes to a restored profile's older key any more
+	}
 	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	dir := configTestCreateTempDir("hc84_direct_older")

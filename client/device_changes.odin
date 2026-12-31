@@ -302,11 +302,66 @@ State_removeDevice :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes
 	if err := Config_removeDevice(&next, deviceKey, deviceNow()); err != .None {
 		return deviceChangeOf(err)
 	}
+	Config_setDeviceGone(&next, deviceKey, false)
 	if !State_changeDevices(state, &next) {
 		return .NotSaved
 	}
 	State_shareOwnChange(state)
 	return .Done
+}
+
+// How long a computer that is not used any more stays on the list while something that this one is
+// signed in for has not come yet. The servers hand it out after the removal too.
+OWN_DEVICE_GONE_PATIENCE_MS :: 10 * 60 * 1000
+
+// Removes the computers that the user said are gone when they restored a backup (section 10.4),
+// once this one has what was sent to them. So their own messages are here, without a mark, before
+// anybody calls them a removed computer's.
+State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
+	gone: Maybe(common.DevicePublicKeyBytes)
+	for device in state.config.own_devices {
+		deviceKey: common.DevicePublicKeyBytes
+		if device.gone && common.decodeHexIntoBuffer(device.device_key, deviceKey[:]) {
+			gone = deviceKey
+			break
+		}
+	}
+	nowMS := State_e2eeNowMS(state)
+	deviceKey, isGone := gone.?
+	if !isGone || nowMS < state.ownDevices.goneDueMS {
+		return false
+	}
+	isSignedIn, isComplete := false, true
+	for server in state.config.servers {
+		if !State_isServerConnected(state, server.id) {
+			continue
+		}
+		isSignedIn = true
+		serverSync := State_messageSync(state, server.id)
+		isComplete &&=
+			serverSync == nil || !serverSync.isOn || ServerMessageSync_isComplete(serverSync)
+	}
+	own := &state.ownDevices
+	if !isSignedIn {
+		own.goneSinceMS = 0
+		return false
+	}
+	if own.goneSinceMS == 0 {
+		own.goneSinceMS = nowMS
+	}
+	if !isComplete && nowMS - own.goneSinceMS < OWN_DEVICE_GONE_PATIENCE_MS {
+		return false
+	}
+	own.goneDueMS = nowMS + DEVICE_CHANGE_RETRY_MS
+	#partial switch State_removeDevice(state, deviceKey) {
+	case .NotSaved, .Done:
+		return true
+	}
+	// Somebody removed it before, or it cannot be removed: it stays as it is.
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	Config_setDeviceGone(&next, deviceKey, false)
+	return State_changeDevices(state, &next)
 }
 
 // The user knows of the device, or calls it name from now on. Nothing leaves this computer.
@@ -539,6 +594,9 @@ OwnDevices :: struct {
 	copyNumber:   u64,
 	// The account is on five computers, and this one is to take the place of one of them.
 	choosing:     bool,
+	// State_ownDevicesTick: since when there is a session, and when to look again.
+	goneSinceMS:  i64,
+	goneDueMS:    i64,
 }
 
 OwnDevices_forgetLists :: proc(own: ^OwnDevices) {

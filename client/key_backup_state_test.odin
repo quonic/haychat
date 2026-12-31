@@ -66,6 +66,7 @@ testOpenIn :: proc(t: ^testing.T, state: ^State, path: string) {
 // Ticks the box and goes on.
 @(private = "file")
 testConfirm :: proc(state: ^State) {
+	keyBackupTestAnswer(state)
 	State_keyBackupToggleAccepted(state)
 	State_keyBackupConfirm(state)
 }

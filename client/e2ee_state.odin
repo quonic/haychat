@@ -1122,6 +1122,28 @@ State_e2eeMarkVerified :: proc(state: ^State, serverID, userID: int) -> bool {
 	return false
 }
 
+// userID signed a message that the server dates timestamp, with a device that this profile knows
+// as active. If the pin came with a key backup and the message is from after it was made, this
+// computer now knows as much of the account's devices as one that was on the whole time: the
+// signature names the account's newest lists. (A message says nothing of its own time that its
+// sender signed. A server that lies about it hides the same removal from everybody.)
+State_contactHeard :: proc(state: ^State, serverID, userID: int, timestamp: string) {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return
+	}
+	e2ee := &state.e2ee[index]
+	pin, pinned := KeyStore_pin(&e2ee.store, userID)
+	if !pinned || pin.restoredFrom == 0 {
+		return
+	}
+	if sentUS, ok := parseServerTimestampUS(timestamp);
+	   ok && sentUS / 1_000_000 > pin.restoredFrom {
+		pin.restoredFrom = 0
+		State_e2eeSaveStore(state, e2ee)
+	}
+}
+
 // The safety number between this profile and userID (design 3.5), as "12345 67890 ...", for
 // the pinned identity key, or in KeyChanged for the key the server now offers (what Mark as
 // verified would trust). ok is false without a key to compare.

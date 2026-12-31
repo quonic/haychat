@@ -806,6 +806,12 @@ State_roomOpenEntry :: proc(
 		entry.signedWith = opened.identityKey
 		State_messageCacheRoomOpened(state, serverID, roomID, entry, opened)
 	}
+	#partial switch entry.security.protection {
+	case .Plain, .Encrypted:
+		if entry.security.device.state == .Current {
+			State_contactHeard(state, serverID, entry.senderId, entry.timestamp)
+		}
+	}
 	entry.earlierIdentity = State_messageSentEarlierIdentity(
 		state,
 		serverID,

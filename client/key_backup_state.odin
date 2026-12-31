@@ -59,6 +59,7 @@ KeyBackupJob :: struct {
 	parameters: KeyBackupParameters, // Export
 	// owned: what Export writes, what Open read and Stage goes on with; Add needs its messages
 	contents:   KeyBackupContents,
+	devices:    KeyBackupDevices, // Stage
 	err:        KeyBackupError,
 	progress:   KeyBackupProgress,
 	// Export with messages, Stage and Add: whose files they read or write.
@@ -82,6 +83,13 @@ KeyBackupLoss :: struct {
 	address: string, // owned: host, and port unless it is the default
 }
 
+// Is the computer this backup came from still in use? Neither answer is preselected.
+KeyBackupWriterAnswer :: enum u8 {
+	None,
+	Gone, // No, it is gone
+	InUse, // Yes, keep both
+}
+
 // What the confirmation shows, and the opened backup it is about.
 KeyBackupConfirmation :: struct {
 	contents:        KeyBackupContents, // owned
@@ -95,6 +103,18 @@ KeyBackupConfirmation :: struct {
 	// go back to what they were when the backup was made.
 	sameAccount:     bool,
 	losses:          [dynamic]KeyBackupLoss,
+	// This computer is one of the account's already. A restore would only make another one of it,
+	// so there is only "Only add the messages this computer lacks" (#86).
+	isActive:        bool,
+	// The computer that wrote the backup is on the account's list, so the user says whether it is
+	// still in use.
+	asksWriter:      bool,
+	writer:          KeyBackupWriterAnswer,
+	// The account is on five computers, as far as the backup and this profile know, and the user
+	// says which one this one takes the place of. known has the computers.
+	isFull:          bool,
+	removed:         Maybe(common.DevicePublicKeyBytes),
+	known:           common.KnownDeviceLists,
 	// Servers with saved contacts that are no longer in the list, so there is no name to show.
 	unlistedServers: int,
 	// Messages of the account that goes are kept on this device (#85), and go with it.
@@ -120,6 +140,7 @@ KeyBackupConfirmation_deinit :: proc(confirmation: ^KeyBackupConfirmation) {
 		delete(loss.address)
 	}
 	delete(confirmation.losses)
+	common.KnownDeviceLists_deinit(&confirmation.known)
 	confirmation^ = {}
 }
 
@@ -516,6 +537,7 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 			// The profile refuses the backup's messages, not its keys: whoever has only this
 			// backup needs a way to the account.
 			State_keyBackupAsk(state, &job.contents, withoutMessages = true)
+			State_keyBackupAnswerAgain(state, job.devices)
 		case:
 			State_keyBackupConfirmedFailed(state, job.err)
 		}
@@ -548,7 +570,7 @@ State_keyBackupAsk :: proc(
 State_keyBackupFinishStage :: proc(state: ^State, job: ^KeyBackupJob) {
 	delete(job.directory)
 	job.directory = ""
-	State_keyBackupRestore(state, &job.contents, job.importID)
+	State_keyBackupRestore(state, &job.contents, job.devices, job.importID)
 }
 
 // What the last Add job did, for the user (temp-allocated).
@@ -773,9 +795,11 @@ State_keyBackupConfirmation :: proc(
 	hasMessages := profileHasMessageCache(State_profileDir(state))
 	if !hasMessages && !keyBackupProfileIsUsed(state.config, state.keyStoreDir) {
 		confirmation.fresh = true
+		State_keyBackupConfirmDevices(state, &confirmation)
 		return
 	}
 	confirmation.sameAccount = keyBackupIsSameAccount(&confirmation.contents, state.config)
+	State_keyBackupConfirmDevices(state, &confirmation)
 	listed := make([dynamic]string, 0, len(state.config.servers), context.temp_allocator)
 	for server in state.config.servers {
 		if len(server.pinned_server_public_key) == 0 {
@@ -808,6 +832,75 @@ State_keyBackupConfirmation :: proc(
 	return
 }
 
+// What the restore asks about the account's computers.
+@(private = "file")
+State_keyBackupConfirmDevices :: proc(state: ^State, confirmation: ^KeyBackupConfirmation) {
+	if !common.DEVICE_LISTS_ENABLED {
+		return
+	}
+	contents := &confirmation.contents
+	confirmation.isActive =
+		confirmation.sameAccount && State_ownDeviceStanding(state) == .Active
+	accountKey, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	confirmation.known = common.KnownDeviceLists_init(accountKey)
+	known := &confirmation.known
+	for list in contents.deviceLists {
+		common.KnownDeviceLists_learn(known, list)
+	}
+	if confirmation.sameAccount {
+		for list in Config_deviceListBytes(state.config) {
+			common.KnownDeviceLists_learn(known, list)
+		}
+	}
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	active := common.activeDevices(known.accountKey, known.devices[:], &buffer)
+	confirmation.isFull = len(active) >= common.DEVICES_ACTIVE_MAX
+	// An account without a list is on the computer whose key is the account key.
+	confirmation.asksWriter = len(known.devices) == 0
+	for device in active {
+		confirmation.asksWriter ||= device.deviceKey == contents.device
+	}
+	confirmation.asksWriter &&= !confirmation.isActive
+}
+
+// Whether the user has to say which computer this one takes the place of.
+keyBackupNeedsRoom :: proc(confirmation: KeyBackupConfirmation) -> bool {
+	return confirmation.isFull && confirmation.writer != .Gone && !confirmation.isActive
+}
+
+// Whether the restore can go on: the box is ticked, and there is an answer to every question.
+keyBackupIsAnswered :: proc(confirmation: KeyBackupConfirmation) -> bool {
+	return(
+		confirmation.accepted &&
+		!confirmation.isActive &&
+		(!confirmation.asksWriter || confirmation.writer != .None) &&
+		(!keyBackupNeedsRoom(confirmation) || confirmation.removed != nil) \
+	)
+}
+
+// Is the computer this backup came from still in use?
+State_keyBackupAnswerWriter :: proc(state: ^State, answer: KeyBackupWriterAnswer) {
+	if form := &state.keyBackup; form.phase == .Confirming && form.confirmation.asksWriter {
+		form.confirmation.writer = answer
+	}
+}
+
+// What was said about the computers before stays said when the rest is asked again.
+@(private = "file")
+State_keyBackupAnswerAgain :: proc(state: ^State, devices: KeyBackupDevices) {
+	State_keyBackupAnswerWriter(state, devices.writerIsGone ? .Gone : .InUse)
+	if deviceKey, isRemoved := devices.removed.?; isRemoved {
+		State_keyBackupChooseRemoved(state, deviceKey)
+	}
+}
+
+// Which one do you not use any more?
+State_keyBackupChooseRemoved :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) {
+	if form := &state.keyBackup; form.phase == .Confirming {
+		form.confirmation.removed = deviceKey
+	}
+}
+
 // Cancel, and Export the current keys first: the opened backup goes, the chosen file stays.
 State_keyBackupCancel :: proc(state: ^State) {
 	form := &state.keyBackup
@@ -826,11 +919,17 @@ State_keyBackupToggleAccepted :: proc(state: ^State) {
 	}
 }
 
-// Goes on with the restore, once the box is ticked.
+// Goes on with the restore, once the box is ticked and the questions have answers.
 State_keyBackupConfirm :: proc(state: ^State) {
 	form := &state.keyBackup
-	if form.phase != .Confirming || !form.confirmation.accepted {
+	if form.phase != .Confirming || !keyBackupIsAnswered(form.confirmation) {
 		return
+	}
+	devices := KeyBackupDevices {
+		writerIsGone = form.confirmation.writer == .Gone,
+	}
+	if keyBackupNeedsRoom(form.confirmation) {
+		devices.removed = form.confirmation.removed
 	}
 	contents := form.confirmation.contents
 	form.confirmation.contents = {}
@@ -841,7 +940,7 @@ State_keyBackupConfirm :: proc(state: ^State) {
 	State_keyBackupCancel(state)
 	form.scrollToTop = true // another page: what comes of it is said where that begins
 	if !State_keyBackupStages(state, &contents) {
-		State_keyBackupRestore(state, &contents)
+		State_keyBackupRestore(state, &contents, devices)
 		return
 	}
 	job, err := State_keyBackupNewStagingJob(state, .Stage, &contents)
@@ -849,6 +948,7 @@ State_keyBackupConfirm :: proc(state: ^State) {
 		State_keyBackupConfirmedFailed(state, err)
 		return
 	}
+	job.devices = devices
 	State_keyBackupStart(state, job, .Staging)
 }
 
@@ -915,9 +1015,10 @@ State_keyBackupStartAdd :: proc(state: ^State, contents: ^KeyBackupContents) -> 
 State_keyBackupRestore :: proc(
 	state: ^State,
 	contents: ^KeyBackupContents,
+	devices: KeyBackupDevices,
 	importID := "",
 ) {
-	err := State_applyKeyBackup(state, contents, importID)
+	err := State_applyKeyBackup(state, contents, importID, devices)
 	if err != .None {
 		State_keyBackupConfirmedFailed(state, err)
 		return
@@ -931,12 +1032,16 @@ State_keyBackupRestore :: proc(
 
 // The same without a window (headless_key_backup.odin): stages the messages on this thread.
 // contents keeps everything but its messages.
-State_importKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> KeyBackupError {
+State_importKeyBackup :: proc(
+	state: ^State,
+	contents: ^KeyBackupContents,
+	devices := KeyBackupDevices{},
+) -> KeyBackupError {
 	if state.keyBackup.job != nil {
 		return .Busy
 	}
 	if !State_keyBackupStages(state, contents) {
-		return State_applyKeyBackup(state, contents)
+		return State_applyKeyBackup(state, contents, "", devices)
 	}
 	job := State_keyBackupNewStagingJob(state, .Stage, contents) or_return
 	defer {
@@ -947,7 +1052,7 @@ State_importKeyBackup :: proc(state: ^State, contents: ^KeyBackupContents) -> Ke
 	keyBackupJobStage(job) or_return
 	delete(job.directory)
 	job.directory = ""
-	return State_applyKeyBackup(state, &job.contents, job.importID)
+	return State_applyKeyBackup(state, &job.contents, job.importID, devices)
 }
 
 // The directory config.json is in, borrowed from state.keyStoreDir; "" for a state that keeps
@@ -965,11 +1070,20 @@ State_profileDir :: proc(state: ^State) -> string {
 // importID names the backup's messages when they are staged (keyBackupInstall). Otherwise the
 // messages of a backup of this very account are added to the ones here by a job that starts now,
 // checked one by one like all others: the profile's own stay whatever the backup says.
+//
+// devices is what the user said about the account's computers. A computer that is one of them
+// already is left as it is (AlreadyActive).
 State_applyKeyBackup :: proc(
 	state: ^State,
 	contents: ^KeyBackupContents,
 	importID := "",
+	devices := KeyBackupDevices{},
 ) -> KeyBackupError {
+	if common.DEVICE_LISTS_ENABLED &&
+	   keyBackupIsSameAccount(contents, state.config) &&
+	   State_ownDeviceStanding(state) == .Active {
+		return .AlreadyActive
+	}
 	// Its own copy: State_replaceProfile frees the string it is borrowed from.
 	profileDir := strings.clone(State_profileDir(state))
 	defer delete(profileDir)
@@ -986,7 +1100,7 @@ State_applyKeyBackup :: proc(
 		contents.messages.present &&
 		len(state.messageCacheDir) > 0 &&
 		!State_keyBackupStages(state, contents)
-	next, err := keyBackupInstall(contents, state.config, profileDir, locked, importID)
+	next, err := keyBackupInstall(contents, state.config, profileDir, locked, importID, devices)
 	if err == .None {
 		defer Config_deinit(&next)
 		// Usually the same directory again (keyStoreDirForProfile).

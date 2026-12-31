@@ -385,10 +385,15 @@ State_directOpenContent :: proc(
 		entry.isLive,
 		&entry.security,
 	)
-	if entry.security.protection == .Hidden {
+	#partial switch entry.security.protection {
+	case .Hidden:
 		wipeString(content)
 		delete(content)
 		content = ""
+	case .Signed, .Encrypted:
+		if entry.security.device.state == .Current {
+			State_contactHeard(state, serverID, message.senderId, message.timestamp)
+		}
 	}
 	wipeString(entry.content)
 	delete(entry.content)

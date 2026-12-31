@@ -615,3 +615,64 @@ testARefusalIsCheckedByItsLists :: proc(t: ^testing.T) {
 	testing.expect_value(t, State_ownDeviceStanding(&state), OwnDeviceStanding.Active)
 	testing.expect_value(t, len(state.config.older_encryption_keys), 2)
 }
+
+// A computer that is gone, as the user said when they restored a backup, is removed once this one
+// has what was sent to them, or after the patience when a server keeps it waiting.
+@(test)
+testAComputerThatIsGoneIsRemovedAfterTheSync :: proc(t: ^testing.T) {
+	bridgesBegin(t)
+	state := listedState()
+	defer State_deinit(&state)
+	account := accountOf(&state)
+	laptop := TestDeviceAccount_add(&account, 2_000)
+	tablet := TestDeviceAccount_add(&account, 2_001)
+	learn(&state, TestDeviceAccount_list(account, 2_001))
+	for device in ([2]TestDevice{laptop, tablet}) {
+		assert(Config_nameDevice(&state.config, device.key, "Gone"), "expected it named")
+		Config_setDeviceGone(&state.config, device.key)
+	}
+	isActive :: proc(state: ^State, device: TestDevice) -> bool {
+		buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+		known := State_ownDeviceLists(state)
+		for entry in common.activeDevices(known.accountKey, known.devices[:], &buffer) {
+			if entry.deviceKey == device.key {
+				return true
+			}
+		}
+		return false
+	}
+	testing.expect(t, !State_ownDevicesTick(&state), "expected nothing without a session")
+	connectKnown(&state, SERVER_A)
+	serverSync := new(ServerMessageSync)
+	serverSync.serverID = SERVER_A
+	serverSync.isOn = true
+	append(&state.messageSyncs, serverSync)
+	clear(&sends)
+	testing.expect(t, !State_ownDevicesTick(&state), "expected it to wait for the sync")
+	testing.expect(t, isActive(&state, laptop) && len(sends) == 0, "expected nothing removed")
+
+	serverSync.roomsListed = true
+	testing.expect(t, State_ownDevicesTick(&state), "expected the removal")
+	testing.expect(t, !isActive(&state, laptop) && isActive(&state, tablet), "expected the first")
+	expectSent("the removal", SERVER_A, .HeldKeys, .StoreLists)
+	index := Config_ownDeviceIndex(state.config, laptop.key)
+	testing.expect(t, !state.config.own_devices[index].gone, "expected nothing left to do for it")
+
+	// The next one waits for its turn, and then until the patience is over.
+	serverSync.roomsListed = false
+	state.e2eeNowOverrideMS += DEVICE_CHANGE_RETRY_MS
+	testing.expect(t, !State_ownDevicesTick(&state), "expected it to wait")
+	state.e2eeNowOverrideMS += OWN_DEVICE_GONE_PATIENCE_MS
+	testing.expect(t, State_ownDevicesTick(&state), "expected the removal")
+	testing.expect(t, !isActive(&state, tablet), "expected the second gone too")
+
+	// One that somebody else removed is only forgotten.
+	Config_setDeviceGone(&state.config, tablet.key)
+	clear(&sends)
+	state.e2eeNowOverrideMS += DEVICE_CHANGE_RETRY_MS
+	testing.expect(t, State_ownDevicesTick(&state), "expected the mark gone")
+	index = Config_ownDeviceIndex(state.config, tablet.key)
+	testing.expect(t, !state.config.own_devices[index].gone, "expected nothing left to do")
+	testing.expect_value(t, len(sends), 0)
+	testing.expect(t, !State_ownDevicesTick(&state), "expected nothing more")
+}

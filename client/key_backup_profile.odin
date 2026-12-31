@@ -195,6 +195,9 @@ keyBackupCollectInto :: proc(
 	contents.encryptionPrivateKey = keyPair.privateKey
 	contents.encryptionKeyCreatedAt = config.encryption_key_created_at
 	contents.createdAt = time.time_to_unix(time.now())
+	if !keyBackupCollectDevices(contents, config) {
+		return .NoIdentity, ""
+	}
 	contents.displayName = strings.clone(strings.trim_space(config.display_name))
 	for server in config.servers {
 		entry := KeyBackupServer {
@@ -254,6 +257,34 @@ keyBackupCollectInto :: proc(
 		append(&contents.stores, store)
 	}
 	return .None, ""
+}
+
+@(private = "file")
+keyBackupCollectDevices :: proc(contents: ^KeyBackupContents, config: Config) -> bool {
+	contents.device = Config_deviceKey(config) or_return
+	contents.olderKeys = make([dynamic]KeyBackupOlderKey, 0, len(config.older_encryption_keys))
+	for key in config.older_encryption_keys {
+		append(&contents.olderKeys, KeyBackupOlderKey{createdAt = key.created_at})
+		older := &contents.olderKeys[len(contents.olderKeys) - 1]
+		if !common.decodeHexIntoBuffer(key.private_key, older.privateKey[:]) ||
+		   !common.decodeHexIntoBuffer(key.kem_seed, older.kemSeed[:]) {
+			return false
+		}
+	}
+	for list in Config_deviceListBytes(config) {
+		append(&contents.deviceLists, slice.clone(list))
+	}
+	for device in config.own_devices {
+		known := KeyBackupDevice {
+			name = strings.clone(device.name),
+		}
+		append(&contents.devices, known)
+		deviceKey := &contents.devices[len(contents.devices) - 1].deviceKey
+		if !common.decodeHexIntoBuffer(device.device_key, deviceKey[:]) {
+			return false
+		}
+	}
+	return true
 }
 
 // Whether another loaded store has the same server key, because the list has the same server
@@ -439,18 +470,21 @@ keyBackupReadFile :: proc(
 // The profile gets a new device_id: two running installs of one account are two devices
 // (decision 3).
 //
-// The encryption key bundle is signed again with a createdAt of now. The server and the contacts
-// refuse keys that are older than the ones they have (design 3.4, no rollback). A backup made
-// before the account changed its encryption key would therefore end as a dead account: nobody
-// could write to it. A new signature makes it an ordinary change: contacts with the same key
+// With the gate open it also becomes a device of its own (keyBackupMakeDevice). Until then the
+// encryption key bundle is signed again with a createdAt of now. The server and the contacts refuse
+// keys that are older than the ones they have (design 3.4, no rollback). A backup made before the
+// account changed its encryption key would therefore end as a dead account: nobody could write to
+// it. A new signature makes it an ordinary change: contacts with the same key
 // pinned notice nothing (the keys are equal), and those who pinned a newer one take it as the
 // account's next key. The caller frees next with Config_deinit.
 //
-// importID is the random part of the import's directories, "" for a new one.
+// importID is the random part of the import's directories, "" for a new one. devices is what the
+// user said about the account's computers.
 keyBackupMakeConfig :: proc(
 	contents: ^KeyBackupContents,
 	current: Config,
 	importID := "",
+	devices := KeyBackupDevices{},
 ) -> (
 	next: Config,
 	err: KeyBackupError,
@@ -498,10 +532,16 @@ keyBackupMakeConfig :: proc(
 		)
 	} else {
 		common.wipeAndDeleteString(&next.unknown)
+		Config_deinitDevices(&next)
 	}
 	if next.encryption_key_created_at == max(u64) || !ensureEncryptionKey(&next) {
 		Config_deinit(&next)
 		return {}, .BadContents
+	}
+	if deviceErr := keyBackupMakeDevice(contents, current, &next, sameAccount, devices);
+	   deviceErr != .None {
+		Config_deinit(&next)
+		return {}, deviceErr
 	}
 
 	delete(next.device_id)
@@ -559,6 +599,86 @@ keyBackupMakeConfig :: proc(
 	}
 	Config_validateServers(&next)
 	return next, .None
+}
+
+// What the user said about the account's computers when they confirmed a restore.
+KeyBackupDevices :: struct {
+	// The computer that wrote the backup is not used any more. It is removed from the account once
+	// what was sent to it is here (State_ownDevicesTick).
+	writerIsGone: bool,
+	// The account is on five computers, and this one takes the place of this one.
+	removed:      Maybe(common.DevicePublicKeyBytes),
+}
+
+// The part of keyBackupMakeConfig that is about the account's computers (#86, docs/plan/
+// 2026-12-24-multi-device.md 10.4). A restored profile is a new one: it gets a key of its own to
+// sign with and a new encryption key, both of which no file has, and signs the account's list with
+// itself on it. The encryption keys in the backup stay for opening what was sealed to the computer
+// that wrote it, and those that this profile had stay when it is the same account.
+@(private = "file")
+keyBackupMakeDevice :: proc(
+	contents: ^KeyBackupContents,
+	current: Config,
+	next: ^Config,
+	sameAccount: bool,
+	devices: KeyBackupDevices,
+) -> KeyBackupError {
+	for &key in contents.olderKeys {
+		older := ConfigOlderKey {
+			private_key = common.encodeBytesToHex(key.privateKey[:]),
+			kem_seed    = common.encodeBytesToHex(key.kemSeed[:]),
+			created_at  = key.createdAt,
+		}
+		defer ConfigOlderKey_deinit(&older)
+		if !Config_keepOlderKey(next, older) {
+			return .BadContents
+		}
+	}
+	if sameAccount && len(current.encryption_private_key) > 0 {
+		older := ConfigOlderKey {
+			private_key = current.encryption_private_key,
+			kem_seed    = current.encryption_kem_seed,
+			created_at  = current.encryption_key_created_at,
+		}
+		if !Config_keepOlderKey(next, older) {
+			return .BadContents
+		}
+	}
+	if !common.DEVICE_LISTS_ENABLED {
+		return .None
+	}
+	now := deviceNow()
+	if _, ok := Config_learnDeviceLists(next, contents.deviceLists[:], now, replacesKey = true);
+	   !ok {
+		return .BadContents
+	}
+	for device in contents.devices {
+		index := Config_ownDeviceIndex(next^, device.deviceKey)
+		if index < 0 || len(next.own_devices[index].name) == 0 {
+			Config_nameDevice(next, device.deviceKey, device.name)
+		}
+	}
+	// The computer that wrote the backup goes at once if there is no room without that.
+	removed: [dynamic; 2]common.DevicePublicKeyBytes
+	if deviceKey, ok := devices.removed.?; ok {
+		append(&removed, deviceKey)
+	} else if devices.writerIsGone && Config_isFull(next^) {
+		append(&removed, contents.device)
+	}
+	#partial switch Config_becomeDevice(next, now, removed[:]) {
+	case .None:
+	case .TooManyActive:
+		return .TooManyActive
+	case .TooManyDevices:
+		return .TooManyEver
+	case:
+		return .BadContents
+	}
+	Config_knowDevice(next, next.device.publicKey)
+	if devices.writerIsGone && !slice.contains(removed[:], contents.device) {
+		Config_setDeviceGone(next, contents.device)
+	}
+	return .None
 }
 
 // What an import does with the profile's message cache.
@@ -631,7 +751,11 @@ keyBackupSettleCacheFiles :: proc(
 	defer delete(staged)
 	keys := keyStoreDirForProfile(profileDir, current)
 	defer delete(keys)
+	accountKey, _ := common.identityPublicKeyFromHex(next.public_key)
 	for &store in contents.stores {
+		if common.DEVICE_LISTS_ENABLED {
+			keyBackupDatePins(&store, accountKey, contents.createdAt)
+		}
 		fingerprint := common.fingerprintToHex(
 			common.fingerprintIdentityPublicKey(store.serverPublicKey),
 		)
@@ -666,6 +790,23 @@ keyBackupSettleCacheFiles :: proc(
 			defer KeyStore_deinit(&old)
 			append(&store.cacheFiles, ..old.cacheFiles[:])
 			keyBackupKeepLearned(&store, &old, contents.createdAt)
+		}
+	}
+}
+
+// A contact may have removed a device since the backup was made, at madeAt, and a dishonest server
+// can hide that from this computer. So the pins say how old they are, until something that the
+// contact signed later comes (State_contactHeard). A pin that was as old when the backup was made
+// stays that old. This account's own pin says nothing: its lists go to the servers from here.
+@(private = "file")
+keyBackupDatePins :: proc(
+	store: ^KeyStore,
+	accountKey: common.IdentityPublicKeyBytes,
+	madeAt: i64,
+) {
+	for &pin in store.pins {
+		if pin.known.accountKey != accountKey && pin.restoredFrom == 0 {
+			pin.restoredFrom = madeAt
 		}
 	}
 }
@@ -785,7 +926,8 @@ stageStoresInto :: proc(contents: ^KeyBackupContents, staging: string) -> bool {
 // Puts contents into the profile in profileDir, whose config is current (steps 1 to 3 above).
 // locked is whether this process holds the profile's lock; without it the old key stores are
 // moved away but not deleted. importID, unless it is "", names a message cache that is staged
-// already (keyBackupStagedCachePath), which takes the place of the profile's. On success next is
+// already (keyBackupStagedCachePath), which takes the place of the profile's. devices is what the
+// user said about the account's computers. On success next is
 // the profile's new config, which the caller frees; on an error the profile on disk is the old
 // one, next is empty, and a staged cache is gone.
 keyBackupInstall :: proc(
@@ -794,6 +936,7 @@ keyBackupInstall :: proc(
 	profileDir: string,
 	locked: bool,
 	importID := "",
+	devices := KeyBackupDevices{},
 ) -> (
 	next: Config,
 	err: KeyBackupError,
@@ -811,7 +954,7 @@ keyBackupInstall :: proc(
 	if !keyBackupFinishPart(profileDir, current, .MessageCache) {
 		return {}, .ProfileWriteFailed
 	}
-	made = keyBackupMakeConfig(contents, current, importID) or_return
+	made = keyBackupMakeConfig(contents, current, importID, devices) or_return
 	cacheChange := KeyBackupCacheChange.Empty
 	if len(importID) > 0 {
 		cacheChange = .Staged
