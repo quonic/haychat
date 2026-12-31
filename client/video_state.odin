@@ -20,7 +20,8 @@ package client
 //   server's default; with video_receive_cameras off this client asks for Off), screens at Off
 //   until State_videoWatch. State_videoSetWanted (the placement layer, V-E) is debounced
 //   VIDEO_WANTED_DEBOUNCE_MS before it reaches the server; while State_videoSetViewing names
-//   another room than the voice room, every Low or Full subscription is sent as Paused (V11).
+//   another room than the voice room, every Low or Full subscription is sent as Paused (V11),
+//   but the one that the picture-in-picture shows there (#225, video_pip.odin).
 
 import "../common"
 import "core:fmt"
@@ -149,6 +150,8 @@ ClientVideoState :: struct {
 	viewingSet:    bool,
 	viewingServer: int,
 	viewingRoom:   int,
+	// #225: the one stream that is watched there all the same, or none ({}).
+	viewingPip:    VideoStreamKey,
 	// Owned. Why the last stream failed or ended, for the UI; empty after a start.
 	lastError:     string,
 	// Sinks by sender and kind, given to every video session's receiver.
@@ -903,12 +906,14 @@ State_videoFindSubscription :: proc(
 	return nil
 }
 
-// The quality a subscription is sent as: Paused while the main pane shows another room (V11).
+// The quality a subscription is sent as: Paused while the main pane shows another room (V11) and
+// the picture-in-picture does not show the stream (#225).
 State_videoEffectiveQuality :: proc(state: ^State, sub: ^VideoSubscription) -> common.VideoQuality {
 	quality := sub.wanted
 	if common.videoQualityForwards(quality) &&
 	   state.video.viewingSet &&
-	   (state.video.viewingServer != sub.serverID || state.video.viewingRoom != sub.roomID) {
+	   (state.video.viewingServer != sub.serverID || state.video.viewingRoom != sub.roomID) &&
+	   state.video.viewingPip != VideoSubscription_key(sub) {
 		return .Paused
 	}
 	return quality
@@ -967,6 +972,10 @@ State_videoTellReceiver :: proc(session: ^VideoSession, sub: ^VideoSubscription)
 	VideoReceiver_setForwarded(&session.receiver, sub.userID, sub.kind, sub.forwardedSinceMS)
 }
 
+VideoSubscription_key :: proc(sub: ^VideoSubscription) -> VideoStreamKey {
+	return {sub.serverID, sub.roomID, sub.userID, sub.kind}
+}
+
 // The key's subscription, or nil when the server lists no such stream in the voice room.
 State_videoSubscription :: proc(state: ^State, key: VideoStreamKey) -> ^VideoSubscription {
 	return State_videoFindSubscription(state, key.serverID, key.roomID, key.userID, key.kind)
@@ -1015,19 +1024,27 @@ State_videoStopWatching :: proc(state: ^State, key: VideoStreamKey) -> bool {
 	return true
 }
 
-// V11: the room the main pane shows (roomID 0: none, such as a DM). While it is not the voice
-// room, subscriptions go out as Paused; voice keeps playing.
-State_videoSetViewing :: proc(state: ^State, serverID, roomID: int) {
+// V11: the room the main pane shows (roomID 0: none, such as a DM, or a window nobody sees). While
+// it is not the voice room, subscriptions go out as Paused; voice keeps playing. pip is the stream
+// of the voice room that is shown all the same (#225), or {}. What changes for a stream waits for
+// the debounce.
+State_videoSetViewing :: proc(state: ^State, serverID, roomID: int, pip := VideoStreamKey{}) {
 	video := &state.video
-	if video.viewingSet && video.viewingServer == serverID && video.viewingRoom == roomID {
+	sameRoom := video.viewingSet && video.viewingServer == serverID && video.viewingRoom == roomID
+	before := video.viewingPip
+	if sameRoom && before == pip {
 		return
 	}
 	video.viewingSet = true
 	video.viewingServer = serverID
 	video.viewingRoom = roomID
+	video.viewingPip = pip
 	nowMS := State_videoNowMS(state)
 	for &sub in video.subscriptions {
-		sub.wantedAtMS = nowMS
+		key := VideoSubscription_key(&sub)
+		if !sameRoom || key == before || key == pip {
+			sub.wantedAtMS = nowMS
+		}
 	}
 	State_videoFlushSubscriptions(state)
 }

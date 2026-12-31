@@ -11,12 +11,12 @@ import "core:fmt"
 import "core:sync"
 import "core:testing"
 import "ui"
+import SDL "vendor:sdl3"
 
 TEST_VIDEO_UI_SELF_USER_ID :: 3
 
 // A state signed in on serverID with a video session bound (no threads) to roomID, joined to
 // its voice. testVideoUIStateEnd resets voice before State_deinit.
-@(private = "file")
 testVideoUIState :: proc(serverID, roomID: int) -> State {
 	server := Server {
 		id   = serverID,
@@ -45,7 +45,6 @@ testVideoUIState :: proc(serverID, roomID: int) -> State {
 	return state
 }
 
-@(private = "file")
 testVideoUIStateEnd :: proc(state: ^State) {
 	state.voice.status = .Idle
 	state.voice.serverID = 0
@@ -53,7 +52,6 @@ testVideoUIStateEnd :: proc(state: ^State) {
 	State_deinit(state)
 }
 
-@(private = "file")
 testVideoUIStreams :: proc(
 	state: ^State,
 	serverID, roomID: int,
@@ -71,7 +69,6 @@ testVideoUIStreams :: proc(
 	ClientTransportRuntimeEvent_deinit(&event)
 }
 
-@(private = "file")
 testVideoUIUseStub :: proc() {
 	sync.mutex_lock(&videoControlTestLock)
 	videoControlTestCount = 0
@@ -79,13 +76,11 @@ testVideoUIUseStub :: proc() {
 	videoControlSendBridge = videoControlSendBridgeTestStub
 }
 
-@(private = "file")
 testVideoUIRestore :: proc() {
 	videoControlSendBridge = ClientServerTransport_sendVideoControl
 }
 
 // The Subscribe requests sent so far, as qualities in order.
-@(private = "file")
 testVideoUISubscribes :: proc(
 	userID: int,
 	kind: common.VideoStreamKind,
@@ -688,4 +683,103 @@ testVideoCaptionAreaFollowsTheDrawnPicture :: proc(t: ^testing.T) {
 	// Nothing left: the tile.
 	area = videoCaptionArea(tile, ui.Rect{2000, 0, 10, 10}, 0)
 	assert(area == tile, fmt.tprintf("expected the tile for a picture outside it, got %v", area))
+}
+
+// #413: a window nobody sees pauses every stream, in the call's room and in the picture-in-picture,
+// after VIDEO_UNSEEN_PAUSE_MS and not sooner, and nothing is drawn for a picture then. Whoever
+// comes back has them again at once.
+@(test)
+testVideoPausesInAWindowNobodySees :: proc(t: ^testing.T) {
+	testHoldLock(t, &videoControlSendBridgeTestMutex, testVideoUIRestore)
+	testVideoUIUseStub()
+	for flag in ([?]SDL.WindowFlag{.HIDDEN, .MINIMIZED, .OCCLUDED}) {
+		testing.expectf(t, !windowIsSeen({.RESIZABLE, flag}), "expected %v not seen", flag)
+	}
+	testing.expect(t, windowIsSeen({.RESIZABLE, .INPUT_FOCUS}), "expected it seen")
+	testing.expect(t, windowIsSeen({.RESIZABLE}), "expected it seen without the focus")
+
+	state := testVideoUIState(453, 2)
+	defer testVideoUIStateEnd(&state)
+	state.video.nowOverrideMS = 1000
+	cache: VideoTextureCache
+	defer VideoTextureCache_destroy(&cache)
+	State_videoAddCache(&state, &cache)
+	key := VideoStreamKey{453, 2, 7, .Camera}
+	// One pass of the loop, with a frame that shows the stream, and what was asked for by its end:
+	// no debounce passes here.
+	pass :: proc(
+		state: ^State,
+		cache: ^VideoTextureCache,
+		key: VideoStreamKey,
+		seen: bool,
+		nowMS: u64,
+	) -> (
+		quality: common.VideoQuality,
+		dueMS: u64,
+	) {
+		VideoTextureCache_beginFrame(cache, cache.frame + 1, nowMS)
+		dueMS = State_videoUpdateViewing(state, seen, nowMS)
+		VideoTextureCache_recordDrawn(cache, key, 240, 135)
+		_ = State_videoUpdateWanted(state, nowMS)
+		State_videoTick(state)
+		sent := testVideoUISubscribes(key.userID, key.kind)
+		return len(sent) > 0 ? sent[len(sent) - 1] : State_videoServerDefault(key.kind), dueMS
+	}
+	camera := common.VideoStreamInfo {
+		userId = 7,
+		kind   = .Camera,
+		codec  = .VP9,
+		fps    = 15,
+	}
+	testVideoUIStreams(&state, 453, 2, camera)
+	state.selected_server_id = 453
+	// The call's room, then another one, where the picture-in-picture shows it.
+	for roomID, round in ([2]int{2, 9}) {
+		state.selected_channel_id = roomID
+		start := u64(10_000 * (round + 1))
+		expect :: proc(
+			t: ^testing.T,
+			roomID: int,
+			what: string,
+			got, want: common.VideoQuality,
+			gotDue, wantDue: u64,
+			loc := #caller_location,
+		) {
+			testing.expectf(
+				t,
+				got == want && gotDue == wantDue,
+				"room %d, %s: expected %v and a frame at %d, got %v and %d",
+				roomID,
+				what,
+				want,
+				wantDue,
+				got,
+				gotDue,
+				loc = loc,
+			)
+		}
+		_, _ = pass(&state, &cache, key, true, start)
+		state.video.nowOverrideMS += VIDEO_WANTED_DEBOUNCE_MS
+		got, due := pass(&state, &cache, key, true, start + 100)
+		expect(t, roomID, "seen", got, .Low, due, 0)
+		pauseAt := start + 200 + VIDEO_UNSEEN_PAUSE_MS
+		got, due = pass(&state, &cache, key, false, start + 200)
+		expect(t, roomID, "just gone", got, .Low, due, pauseAt)
+		got, due = pass(&state, &cache, key, false, pauseAt - 1)
+		expect(t, roomID, "almost", got, .Low, due, pauseAt)
+		testing.expect(t, state.videoUI.drawnVisible, "expected pictures drawn until then")
+		// Back in time: the next absence counts from its own beginning.
+		_, _ = pass(&state, &cache, key, true, pauseAt)
+		got, due = pass(&state, &cache, key, false, pauseAt + 1)
+		expect(t, roomID, "gone again", got, .Low, due, pauseAt + 1 + VIDEO_UNSEEN_PAUSE_MS)
+		got, due = pass(&state, &cache, key, false, pauseAt + 1 + VIDEO_UNSEEN_PAUSE_MS)
+		expect(t, roomID, "gone for long", got, .Paused, due, 0)
+		testing.expect(t, !state.videoUI.drawnVisible, "expected no frame for a picture")
+		// Passes of the loop without a frame: the stream is still wanted, for the return.
+		_ = State_videoUpdateWanted(&state, start + 8900)
+		State_videoTick(&state)
+		got, due = pass(&state, &cache, key, true, start + 9000)
+		expect(t, roomID, "back", got, .Low, due, 0)
+		testing.expect(t, state.videoUI.drawnVisible, "expected pictures drawn again")
+	}
 }

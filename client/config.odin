@@ -76,6 +76,9 @@ Config :: struct {
 	// Whether cameras in the joined voice room play at once (#207, V5; on when unset). Off
 	// subscribes to no camera until the user asks for one (Config_videoReceiveCameras).
 	video_receive_cameras:   Maybe(bool) `json:"video_receive_cameras,omitempty"`,
+	// Whether a small picture of the call shows over the other rooms and screens (#225,
+	// video_pip.odin); on by default.
+	video_picture_in_picture: Maybe(bool) `json:"video_picture_in_picture,omitempty"`,
 	// This profile's voice device ID (protocol 13, common/voice_device.odin): 32 lowercase hex
 	// characters, random, generated on first use and sent with every voice join so the server
 	// can tell this device's stale voice session from another device's. loadConfig replaces a
@@ -1009,6 +1012,7 @@ Config_clone :: proc(config: Config) -> Config {
 		video_camera_resolution = strings.clone(config.video_camera_resolution),
 		video_camera_fps = config.video_camera_fps,
 		video_receive_cameras = config.video_receive_cameras,
+		video_picture_in_picture = config.video_picture_in_picture,
 		device_id = strings.clone(config.device_id),
 		restored_key_stores = strings.clone(config.restored_key_stores),
 		encryption_private_key = strings.clone(config.encryption_private_key),
@@ -1100,6 +1104,19 @@ Config_fillLocalDefaults :: proc(config: ^Config) {
 				port = common.DEFAULT_SERVER_PORT,
 			},
 		)
+	}
+}
+
+// Whether the call's picture-in-picture may show (video_picture_in_picture, #225).
+Config_videoPip :: proc(config: Config) -> bool {
+	return config.video_picture_in_picture.? or_else true
+}
+
+// Only off is stored, so config.json says nothing about a default.
+Config_setVideoPip :: proc(config: ^Config, on: bool) {
+	config.video_picture_in_picture = nil
+	if !on {
+		config.video_picture_in_picture = false
 	}
 }
 

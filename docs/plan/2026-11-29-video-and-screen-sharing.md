@@ -90,7 +90,7 @@ as decisions so the packages can be briefed; the maintainer may change any of th
 | V8  | **Whole monitors everywhere, single windows where the Wayland portal offers them.** Window capture on Windows (Windows Graphics Capture) and X11 is a follow-up. |
 | V9  | **Only voice participants watch.** You must be in a room's voice to receive its video (you may join muted). Video reuses the voice route, its access check, one voice session per account, and in encrypted rooms the E6 voice keys. |
 | V10 | **Both new room bits are in the default everyone set**, and migration 19 adds them to every existing room's `everyone_permissions`, as migration 15 did for AttachFiles. |
-| V11 | **Video pauses when you look away.** While you are in a call but the main pane shows another room or a DM, your client pauses its subscriptions; voice keeps playing. PiP (follow-up) will keep one stream visible instead. |
+| V11 | **Video pauses when you look away.** While you are in a call but the main pane shows another room or a DM, your client pauses its subscriptions; voice keeps playing. Since #225 a picture-in-picture keeps one stream visible instead (section 13). Since #413 all of it pauses 2 s after nobody can see the window. |
 | V12 | **Default limits:** camera 1280×720, 30 fps, 1500 kbps; screen 1920×1080, 30 fps, 3000 kbps; 10 streams per room; 32 per server; 100 Mbps total video egress; camera and screen sharing enabled. |
 | V13 | **ENet channel 3 carries all video**, camera and screen alike; the stream kind is in each fragment. Channel 4 (`Screenshare`) stays reserved and unused. The key schedule becomes `"haychat transport v4"` with eight keys (video client to server and server to client added last). |
 | V14 | **Frames travel as fragments the server forwards without reassembling.** Each encoded frame (sealed end to end first in encrypted rooms) is cut into fragments of at most `VIDEO_FRAGMENT_PAYLOAD_MAX` (1200) bytes. Each fragment is its own unsequenced datagram sealed with the video transport key. The receiver reassembles. |
@@ -464,7 +464,7 @@ server's caps always win.
   **Share screen** opens a small picker listing the monitors (from SDL's displays); on Wayland it
   goes straight to the portal's picker.
 - **Tile context menu:** Focus, Stop watching (screens), the existing per-user volume and mute,
-  and (later) Pop out and Picture-in-picture.
+  and (later) Pop out.
 - **Settings → Video:** camera device with a live preview, resolution and frame rate for camera
   and screen, and receive cameras automatically.
 - **Admin:** Server settings → Admin → **Video**: the two switches and every limit of 4.1, saved
@@ -484,8 +484,8 @@ The video UI is three layers with narrow interfaces:
    for a keyframe or key) and records that the stream was drawn at that size this frame. Nothing in
    it assumes the main window.
 3. **Layout:** `VideoLayoutState{mode: Grid or Focus, focused: VideoStreamKey, placements}`, where
-   each placement says where a stream is shown: `Grid`, `Stage`, `Strip`, and later `PopOut
-   (window slot)` and `PiP`. `viewCallArea` reads the layout and calls `viewVideoSurface` for each
+   each placement says where a stream is shown: `Grid`, `Stage`, `Strip`, `PiP`, and later `PopOut
+   (window slot)`. `viewCallArea` reads the layout and calls `viewVideoSurface` for each
    placement it owns.
 
 Each frame, the drawn sizes decide what the client asks the server for. The largest size any
@@ -599,8 +599,12 @@ numbers move.
 ## 13. Follow-ups (filed after the round)
 
 - **Pop-out window** (9.2's prerequisites: per-window UI context and event routing).
-- **Picture-in-picture** while browsing other rooms (an overlay surface; replaces V11's pause for
-  the PiP stream).
+- **Picture-in-picture** while browsing other rooms. Done in #225 (`client/video_pip.odin`): the
+  focused stream, else the newest screen, else the camera of whoever speaks, changing at most every
+  4 s; never one's own. V5 holds there too: only a screen that was clicked **Watch** on, and with
+  `video_receive_cameras` off only such a camera. `State_videoSetViewing` takes that one stream as
+  the exception to V11's pause; the wire and the server did not change. The close button hides it
+  until the call's room was shown or a call joined, `video_picture_in_picture` for good.
 - **Screen share audio** (PipeWire application or monitor capture, WASAPI loopback, kept out of the
   echo canceller's capture path).
 - **Window capture on Windows and X11** (Windows Graphics Capture, XComposite).

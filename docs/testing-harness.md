@@ -1384,7 +1384,7 @@ and what must be left of them (`NAME.clean.EXT`).
 | `attach-usage` | Protocol 28, admins: asks for the server's storage use: `{"ok":true,"cmd":"attach-usage","id":0,"serverID":1,…}`, answered by `attachment_usage` (or a `protocol_error` `Admin permission required`). |
 | `attach-remove BLOB [REASON...]` | Protocol 28, admins: removes the file (Ready or bound to a message). The reason (optional, the rest of the line, at most 500 bytes) goes to the server's log and (protocol 29) its removal log, which `attach-removals` lists. Answered by `admin_result` with `"action":"attachment-remove"`, the owner in `userID` and the blob in `blobID` (a field only this action has), or a `protocol_error` (`Admin permission required`, `Attachment not found` for an unknown, uploading or already removed file). Every reader of the message hears `attachment_removed`, and a download of the file in progress ends in `attachment_error` `Attachment removed by an admin`. |
 | `attach-removals [BEFORE_ID]` | Protocol 29, admins: asks for a page of the removal log, newest first: `{"ok":true,"cmd":"attach-removals","id":0,"serverID":1,…}`, answered by `attachment_removals` (or a `protocol_error` `Admin permission required`; `Invalid admin request` for a negative cursor). Without BEFORE_ID it asks for the newest page; with the `id` of the oldest entry held, the page before it (BEFORE_ID must be 0 or more). |
-| `chat-latency ROOM_ID\|@USER_ID COUNT [INTERVAL_MS]` | Sends COUNT signed messages (`latency-probe NONCE N`) to the room, or as direct messages to USER_ID (`@USER_ID`, #244; encrypted whenever the conversation is, `roomID` 0 and `peerUserID` set), INTERVAL_MS apart (default 50), waits up to 10 s for the last ones, and reports how long each took to come back as this client's own `room_chat` or `direct_message` (an encrypted one once it opened): `{"ok":true,"cmd":"chat-latency","roomID":1,"count":40,"received":40,"p50MS":10.7,"p95MS":10.9,"maxMS":11.0,"meanMS":9.0}`. Events keep printing while it runs, so it can measure a transfer the same process runs. |
+| `chat-latency ROOM_ID\|@USER_ID COUNT [INTERVAL_MS]` | Sends COUNT signed messages (`latency-probe NONCE N`) to the room, or as direct messages to USER_ID (`@USER_ID`, #244; encrypted whenever the conversation is, `roomID` 0 and `peerUserID` set), INTERVAL_MS apart (default 50), waits up to 10 s for the last ones, and reports how long each took to come back as this client's own `room_chat` or `direct_message` (an encrypted one once it opened): `{"ok":true,"cmd":"chat-latency","roomID":1,"count":40,"received":40,"p50MS":10.7,"p95MS":10.9,"maxMS":11.0,"meanMS":9.0}`. Events keep printing while it runs, so it can measure a transfer the same process runs. The harness looks for events every 5 ms, which is part of each time. |
 
 ### Events
 
@@ -1955,7 +1955,10 @@ whose answer was lost (#329), with servers and headless clients of its own.
    draft does not have its text; each one that was not is back in eve's draft, and fay never hears
    of it. The same is then checked, in freezes of their own, for an encrypted direct message, for a
    message to an encrypted room whose sender runs `reconnect` before the answer comes (eve's client
-   finds the answer in the history), and for an edit.
+   finds the answer in the history), and for an edit. The server gives up the request it is at when
+   PostgreSQL freezes, which may be another one from just before (a client's `ClientSyncMarks`). The
+   proof reads in the log which one it was. When it was another, eve's must be refused as never
+   sent, and the proof thaws PostgreSQL and tries again with another text, three times at most.
 6. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
    exits with status 1. This runs beside the other steps, so the proof takes about a minute and a
@@ -2396,6 +2399,12 @@ and `admin-video-revert`; "Saved." follows the server's answer. **Current load**
 on scaling), asked for when Server settings opens and every 2 s while it stays open. Give the window
 `SDL_CAMERA_DRIVER=dummy` so Settings → Video lists no real camera.
 
+While the window shows something else than the call's room, `video-pip` is the picture-in-picture
+(#225, `client/view_video_pip.odin`), `video-pip-close` its button, and `video-pip-stream SERVER
+ROOM USER KIND` is drawn with it and says which stream it shows. It appears by itself, so `click-id`
+waits half a second for it as for every such button. Settings → Video's switch is
+`video-pip-switch`.
+
 ```text
 video-source camera pattern:640x360@15
 click-id room-voice 1 1
@@ -2593,9 +2602,11 @@ voice bar (her self view joins the grid), focuses bob's tile and goes back with 
 shares a 1280x720 pattern screen, whose tile offers Watch, which she clicks (the screen is
 focused and drawn); Settings → Video shows her camera's self view; in Server settings → Admin →
 Video she saves a streams-per-room limit one lower (bob must print `video_settings` with it) and
-then the server's own again (bob prints it too); last she looks at her other room for three
-seconds and comes back, and bob's newest camera `video_bitrate` must say `"paused":true` and
-then `"paused":false` (V11).
+then the server's own again (bob prints it too); last she looks at her other room and comes back,
+and bob's newest camera `video_bitrate` must say `"paused":true` and then `"paused":false` (V11).
+The screen she watches is in the picture-in-picture meanwhile (#225): it must not pause before she
+closes that, and must then. In Settings the picture is back, and a click on it goes to the call.
+After her window has closed, one of 800x480 shows bob's camera over their direct conversation.
 Step 17 starts with a settings file (#68,
 [Settings Files in the Window](#settings-files-in-the-window)): alice exports hers, which must hold
 no key, and imports another through its confirmation. The change must be in her `config.json` and

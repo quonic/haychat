@@ -245,6 +245,10 @@ moment after it was written, and the client tries again (`client/replace_file.od
 `client.testReplaceFileThatIsOpen` holds the file open itself, on the disk and on that share. Run
 it after a change to `replace_file.odin`.
 
+The tests of how the network worker waits (`client/network_wait_test.odin`, #135) need only the two
+SDL libraries: name all of that file in `-define:ODIN_TEST_NAMES=`, each as `client.NAME`, separated
+by commas.
+
 The fonts for other scripts (`testWindowsFonts` looks in the VM's own fonts for a character of each
 script, and fails naming the ones without) need only the two SDL libraries of the Odin release:
 

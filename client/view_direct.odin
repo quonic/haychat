@@ -125,6 +125,7 @@ viewDirectChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Con
 		}
 	}
 
+	State_videoPipSetArea(state, area)
 	emptyText := fmt.tprintf(
 		"No messages with %s yet. Say hi!",
 		common.nameInText(view.peerLabel),

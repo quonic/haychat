@@ -4,6 +4,7 @@ import "../common"
 import "core:fmt"
 import "core:time"
 import "ui"
+import SDL "vendor:sdl3"
 
 // Screens are drawn immediately each frame from State. Widgets report clicks and edits through
 // their return values, and the view answers by calling State actions directly.
@@ -38,6 +39,8 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	defer viewLinkConfirm(state, ctx)
 	// #142: the larger view of a picture, under every dialog.
 	defer viewLargePicture(state, ctx)
+	// #225: the call's picture-in-picture, over the screen and under everything above.
+	defer viewVideoPip(state, ctx)
 	// The Voice settings section holds the device lists and the microphone test only while
 	// it is on screen.
 	voicePanelVisible :=
@@ -58,8 +61,12 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	VideoTextureCache_beginFrame(State_videoMainCache(state), ctx.frame, ctx.nowMS)
 	viewPicturesBeginFrame(state, ctx)
 	State_settleAttachmentSaves(state, ctx.nowMS)
-	// V11: video pauses while the main pane shows anything but the voice room.
-	viewSetVideoViewing(state)
+	// V11: video pauses while the main pane shows anything but the voice room, except for what the
+	// picture-in-picture shows (#225), and while nobody sees the window (#413).
+	windowSeen := ctx.window == nil || windowIsSeen(SDL.GetWindowFlags(ctx.window))
+	if dueMS := State_videoUpdateViewing(state, windowSeen, ctx.nowMS); dueMS != 0 {
+		ui.requestFrameAt(ctx, dueMS)
+	}
 	// Meters and speaking indicators change without any event. The frame loop polls them
 	// (app.odin) and redraws only when they would look different from this frame.
 	state.voice.drawnVisual = State_voiceVisualKey(state)
@@ -84,6 +91,10 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	// first, so a click there shows its room or conversation in the same frame.
 	banner := buildConnectionBanner(state, time.tick_now())
 	viewSidebar(state, ctx, sidebar, &banner)
+	// Until the pane says what is left of it under its header and banner, or its transcript.
+	pipArea := root
+	_ = ui.cutTop(&pipArea, ui.dp(ctx, HEADER_HEIGHT))
+	State_videoPipSetArea(state, pipArea)
 	if State_serverSettingsVisible(state) {
 		viewServerSettings(state, ctx, root, &banner)
 	} else if State_roomEditorVisible(state) {
@@ -95,24 +106,6 @@ viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 		viewDirectChat(state, ctx, root, &banner)
 	} else {
 		viewRoomChat(state, ctx, root, &banner)
-	}
-}
-
-// Tells the video state what the main pane shows (V11): the selected room, or nothing (a
-// direct conversation, a settings screen, a form), so video pauses while the user looks away.
-@(private = "file")
-viewSetVideoViewing :: proc(state: ^State) {
-	serverID := state.selected_server_id
-	switch {
-	case state.settingsOpen,
-	     State_serverSettingsVisible(state),
-	     State_roomEditorVisible(state),
-	     State_signUpVisible(state):
-		State_videoSetViewing(state, -1, 0)
-	case state.selected_dm_peer_id != 0:
-		State_videoSetViewing(state, serverID, 0)
-	case:
-		State_videoSetViewing(state, serverID, state.selected_channel_id)
 	}
 }
 
@@ -323,6 +316,8 @@ viewConnectionBanner :: proc(
 	area: ^ui.Rect,
 	banner: ^ConnectionBanner,
 ) {
+	// The picture-in-picture (#225) leaves the banner and its buttons free.
+	defer State_videoPipSetArea(state, area^)
 	if len(banner.text) == 0 {
 		return
 	}
@@ -858,6 +853,7 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 		}
 	}
 
+	State_videoPipSetArea(state, area)
 	emptyText := "No messages yet"
 	if !view.hasSelectedRoom {
 		emptyText = "No joined channels"

@@ -894,9 +894,21 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   choose **Back to grid** to return.
 - **Tile menu** (right-click): **Focus** or **Back to grid**, **Watch** or **Stop watching** for a
   screen, and for others **Mute for me** and their volume, as on their voice row.
-- **Looking away pauses video.** While the window shows another room, a direct conversation or
-  a settings screen, your client asks the server to stop sending you video; voice keeps playing,
-  and the pictures come back when you return. A small tile is sent fewer frames than a large one.
+- **Looking away:** while the window shows another room, a direct conversation or a settings
+  screen, one stream of the call goes on in a small picture over it, and your client asks the
+  server to stop sending you the others. They come back when you return; voice keeps playing.
+  - It shows the stream you had focused; without one, the newest screen you watch; without one, the
+    camera of whoever speaks, which changes at most every four seconds. It never shows your own
+    camera or screen, or a screen you did not click **Watch** on.
+  - Click it to go back to the call. Drag it to another corner if it covers something.
+  - **×** hides it until you have been back in the call's room or join a call again. **Settings →
+    Video → Show a small picture of the call** turns it off for good; then all video pauses while
+    you look away.
+- **Minimized window:** after two seconds in which nobody can see the window, all video pauses,
+  also in the call's room, and it is back when the window is. Voice, your camera and your screen go
+  on. A window that is only covered by others counts where the desktop says so, as some do on
+  Wayland; on X11 and Windows it does not.
+- **Less for small pictures:** a small tile is sent fewer frames than a large one.
 - **What the server sees:** who shares, when, the size and frame rate of each stream and the
   size of every frame, also in encrypted rooms; not the pictures there.
 
@@ -908,6 +920,7 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   rate** (15 or 30 fps).
 - **Screen sharing resolution** (720p, 1080p or Native) and **frame rate** (5, 15 or 30 fps).
 - **Show cameras automatically** (on by default).
+- **Show a small picture of the call** while you look at something else (on by default).
 - Changes apply the next time you turn your camera on or share your screen. The server's limits
   always win.
 

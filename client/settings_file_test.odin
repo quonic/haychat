@@ -64,6 +64,7 @@ testFullConfig :: proc() -> (config: Config) {
 	config.video_camera_resolution = strings.clone("360p")
 	config.video_camera_fps = 15
 	config.video_receive_cameras = false
+	config.video_picture_in_picture = false
 	config.restored_key_stores = strings.clone("keys-restored-0123456789")
 	assert(ensureDeviceID(&config) && ensureEncryptionKey(&config), "expected the profile's keys")
 	assert(Config_becomeDevice(&config, 1_800_000_000) == .None, "expected a device of its own")
@@ -244,7 +245,7 @@ testSettingsFileRoundTrip :: proc(t: ^testing.T) {
 
 	// Without the boxes: no server, no name.
 	summary := testApply(&bob, text)
-	testing.expect_value(t, len(summary[.Changes]), 14)
+	testing.expect_value(t, len(summary[.Changes]), 15)
 	testing.expect_value(t, len(summary[.Names]), 2)
 	testing.expect_value(t, len(summary[.NewServers]), 2)
 	testing.expect_value(t, len(summary[.Skipped]), 0)
