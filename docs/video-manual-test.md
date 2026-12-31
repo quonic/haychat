@@ -142,14 +142,14 @@ in `docs/testing-harness.md`):
   counters (`dxgi` in the summary).
 
 Both take `--bmp PATH` (the last frame) and `--list`: the backends and whether each can work
-here, with the reason when not, and SDL's displays with the `index` that `screen:x11:INDEX`
+here, with the reason when not, and the monitors with the `index` that `screen:x11:INDEX`
 and `screen:dxgi:INDEX` take (on Windows also its monitors and DXGI outputs). Without an
 index both screen specs share the primary display.
 
 ```sh
 odin build client -out:haychat-client
 deploy/build-linux-screencast.sh .        # libhaychat-screencast.so next to the client
-./haychat-client --screen-check --list    # the backends, their availability, SDL's displays
+./haychat-client --screen-check --list    # the backends, their availability, the monitors
 ./haychat-client --screen-check screen:portal --frames 60 --persist --bmp /tmp/share.bmp
 ./haychat-client --screen-check screen:x11:0@30 --frames 90 --bmp /tmp/monitor.bmp
 ```
@@ -225,7 +225,10 @@ xdg-desktop-portal-wlr all fall back to shared memory today.
 
 ### X11 (any desktop, or Xorg with a window manager)
 
-1. `--list` names `x11` as SDL's video driver and lists the monitors with their bounds.
+1. `--list` names `x11` as SDL's video driver and lists the monitors with their bounds of now,
+   from RandR: SDL keeps the old bounds of a monitor that was only moved, or only got another mode.
+   Do the same with the client's window open: move a monitor with `xrandr` while the **Share
+   screen** picker shows, and the list follows within a second.
 2. `screen:x11:N` for each monitor: the BMP shows that monitor only, at its size;
    `usesShm` is `true` on a local display (false over SSH forwarding, which is slower).
 3. The cursor is drawn in (XFixes); `--no-cursor` leaves it out.
@@ -233,15 +236,19 @@ xdg-desktop-portal-wlr all fall back to shared memory today.
    (`--frames 100000 --seconds 600`): stderr prints a line per new size, `sizes` lists them, and
    the run goes on with that monitor's picture. Changes of another monitor change nothing but
    the place. Turn the monitor off (`xrandr --output NAME --off`): after 3 s the run ends with
-   "the shared monitor was turned off or disconnected" (exit 3).
+   "the shared monitor was turned off or disconnected, or kept changing; share it again" (exit 3).
+   A share opens the monitor that was picked, wherever it is by then. Only when that monitor is off
+   by then, or the monitors keep changing at that moment, does it fail, with "the monitors changed;
+   share it again".
 5. With two monitors, which CI has not (Xvfb has one): rearrange them, swap them and turn the
    other one off; the run goes on with the monitor that was chosen and never shows the other one.
-   Share one of two that mirror each other (`xrandr --output A --same-as B`): a mode change of both
+   Share one of two that mirror each other (`xrandr --output A --same-as B`; the list has both): a
+   mode change of both
    goes on, and when they are separated or one is turned off, the run ends with "the mirrored
-   monitors no longer show the same; share it again" (exit 3), because which of them was chosen is
-   not known.
+   monitors no longer show the same; share it again" (exit 3), because nobody can tell from the
+   same picture which of them was chosen.
 6. Without `libXrandr.so.2` the run ends with "the monitor's size changed; share it again"
-   (exit 3) when the monitor no longer fits the root window.
+   (exit 3) when the monitor no longer fits the root window, and the list is SDL's.
 
 ## Screen sharing on Windows (#211)
 
@@ -405,7 +412,11 @@ How to read the numbers:
 - **Latency** runs from the moment the source drew the picture to the moment the viewer's
   decoder put it out: p50 / p95 / max over the window. It leaves out a real camera's exposure
   and transfer, the GUI's redraw (up to one frame at the stream's rate) and the display.
-- **Encode** is the wall-clock time of one encode call, libvpx's threads working inside it.
+- **Encode** is the encoder's own wall-clock time per frame, libvpx's threads working inside it.
+  **Pacing** is how long the encode thread then waited per frame while it spread the frame's
+  fragments over half the frame interval. Sealing and sending the fragments and waiting for the
+  network worker's lock, on the same thread, are in neither. Runs before #236 have no pacing
+  column, and their encode times are of the whole encode call, with all of this in it.
 
 ### 2026-11-30, `video-measure` branch (main 7fa6c1a plus #212)
 
@@ -426,10 +437,10 @@ the host's loopback in one podman pod. Server settings were the V12 defaults.
 - A 720p camera costs its sender about a fifth of a core to encode. Each viewer needs about 7 %
   to receive and decode it at Full, and three viewers cost the sender nothing more. The
   network workers stay under 0.2 % at both ends.
-- The encode call's wall-clock time, not the encoder's CPU, sets the latency. In a tight loop
-  a 720p frame takes 2 ms (the sweep below); in a call it takes 15.6 ms at 30 fps and 23.5 ms
-  for a 1080p screen at 15 fps. Between frames, libvpx's four threads sleep and wake on
-  down-clocked cores. The busier 30 fps screen has 8.1 ms calls and the lowest latency.
+- The encode column, not the encoder's CPU, sets the latency. In a tight loop a 720p frame takes
+  2 ms (the sweep below); here it takes 15.6 ms at 30 fps and 23.5 ms for a 1080p screen at
+  15 fps. Most of that is pacing, which this column still included, and not libvpx's threads
+  (#236, "encoder threads" below). The busier 30 fps screen has 8.1 ms and the lowest latency.
   Capture to decoded picture is about 20 ms for the camera and 40 ms for a 15 fps screen.
 - A screen at 15 fps leaves part of its 3000 kbps unused on this content (2651 kbps).
 
@@ -909,6 +920,63 @@ At 1280x720 and 150 kbit/s sigma 6 looks fine, and sigma 9 can be used but is bl
 640x360 is clearly better there. From 500 kbit/s on 1280x720 is better without noise. The client does
 not change the size by itself: who has a dark room and a slow line can choose 360p in Settings.
 
+### 2026-12-30, encoder threads (#236)
+
+Are libvpx's four threads the reason that an encode call takes 15 to 24 ms in a call and 2 ms in a
+loop? No: the sender's callback runs inside the encode call and spreads the frame's fragments over
+half the frame interval there, and the old encode column included that. `encodeTotalUS` no longer
+does, and the report has a pacing column. `./dev.sh live --measure`, stages 1 and 2, the same
+machine as above, two runs with 20 s windows:
+
+| Stream | Encode: run 1, run 2 | Pacing: run 1, run 2 |
+| --- | --- | --- |
+| Camera 1280x720@30, 1 viewer | 8.2, 8.5 ms | 13.3, 13.4 ms |
+| Camera 1280x720@30, 3 viewers | 9.0, 7.4 ms | 13.2, 13.2 ms |
+| Screen 1920x1080@15, 1 viewer | 11.0, 4.2 ms | 21.2, 21.8 ms |
+| Screen 1920x1080@30, 1 viewer | 9.9, 9.5 ms | 5.9, 6.1 ms |
+
+The machine was busy with other work (load average 13 to 84 in the first run, 33 to 72 in the
+second). That is why most of these encode times are 2 to 4 times those of the sweep below, which ran
+in quiet moments; only the screen at 15 fps in the second run is the same as there. The pacing does
+not depend on the load.
+
+The encoder's own time by thread count (`testVideoSweepThreads` in `client/video_sweep_test.odin`,
+run as the cpu-used sweep above): four seconds of each synthetic source at its own rate, the encode
+thread asleep between frames as in a call. Four runs of each setting in a changing order, kept only
+when the rest of the machine used less than 12 of its 48 CPUs; the median of the runs. CPU is the
+process's, without drawing the source.
+
+| Content, target | 1 thread: p50 / p95, CPU | 2 threads | **4 threads** |
+| --- | --- | --- | --- |
+| Camera 360p30, 500 kbps | 1.7 / 2.8 ms, 2.0 ms | 1.1 / 2.0 ms, 2.2 ms | 1.0 / 1.7 ms, 2.7 ms |
+| Camera 720p30, 1500 kbps | 5.2 / 9.0 ms, 6.1 ms | 3.4 / 5.7 ms, 6.9 ms | 2.3 / 3.9 ms, 7.6 ms |
+| Camera 1080p30, 3000 kbps | 11.7 / 20.3 ms, 13.7 ms | 6.7 / 10.6 ms, 13.7 ms | 4.5 / 7.2 ms, 15.4 ms |
+| Screen 360p15, 800 kbps | 1.6 / 2.3 ms, 1.8 ms | 1.1 / 1.5 ms, 2.1 ms | 1.0 / 1.5 ms, 2.6 ms |
+| Screen 720p15, 1500 kbps | 4.9 / 7.8 ms, 5.7 ms | 3.2 / 7.0 ms, 6.2 ms | 2.1 / 3.6 ms, 7.2 ms |
+| Screen 1080p15, 3000 kbps | 9.5 / 16.4 ms, 11.5 ms | 5.9 / 9.7 ms, 11.7 ms | 4.2 / 6.5 ms, 13.1 ms |
+
+The same on a slow machine's terms: the process held to two cores (four hardware threads), with an
+endless loop on each of the four. Two runs of each setting, the others below 16 CPUs:
+
+| Content | 1 thread: p50 / p95 | 2 threads | **4 threads** |
+| --- | --- | --- | --- |
+| Camera 360p30 | 3.5 / 7.7 ms | 5.1 / 11.1 ms | 5.4 / 11.3 ms |
+| Camera 720p30 | 16.4 / 27.2 ms | 15.2 / 28.9 ms | 12.5 / 21.5 ms |
+| Camera 1080p30 | 31.7 / 50.9 ms | 25.2 / 42.9 ms | 19.6 / 31.2 ms |
+| Screen 360p15 | 2.4 / 5.3 ms | 4.4 / 9.2 ms | 4.9 / 8.9 ms |
+| Screen 720p15 | 12.7 / 22.3 ms | 12.6 / 27.8 ms | 12.4 / 21.2 ms |
+| Screen 1080p15 | 23.6 / 40.7 ms | 22.5 / 40.6 ms | 19.8 / 32.3 ms |
+
+- **The thread count stays min(cores, 4) at every size.** Fewer threads make the calls longer, not
+  shorter, from 720p on. Pacing takes half the frame interval, so the encoder has the other half:
+  16.7 ms at 30 fps. One thread is past that at 1080p30 in the slowest frames even on this fast
+  machine, and on the slow machine's terms its p95 is past the whole interval.
+- One thread costs 11 to 30 % less CPU per frame. At 360p that is 0.7 ms a frame, 2 % of a core at
+  30 fps, and there it is also quicker when the cores are busy. That is too little for a rule of
+  its own.
+- Not measured: a real laptop, a slower clock (the loops take time and cache from the encoder, but
+  the cores stay fast), and Windows.
+
 ### What the numbers say about the defaults
 
 No default changes; the measurements support all of them.
@@ -931,6 +999,5 @@ No default changes; the measurements support all of them.
 
 What the numbers leave open (follow-ups listed in #212's pull request):
 
-- the encode call's wall-clock time on lightly loaded cores (fewer encoder threads);
 - the budget's 10 % slack (fixed by #238);
 - the same runs on a laptop and on a physical Windows machine.

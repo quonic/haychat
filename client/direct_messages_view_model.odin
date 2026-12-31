@@ -204,9 +204,16 @@ buildDirectComposerView :: proc(
 	case .Queue:
 		view.mode = .SettingUp
 		view.note = DIRECT_SETTING_UP_TEXT
-		if info.state == .AwaitingLists {
+		#partial switch info.state {
+		case .AwaitingLists:
 			view.note = fmt.aprintf(
 				"%s. Your messages wait until it is here.",
+				e2eeKeyStateText(info, peerLabel, allocator),
+				allocator = allocator,
+			)
+		case .AwaitingNewKey:
+			view.note = fmt.aprintf(
+				"%s. Your messages wait.",
 				e2eeKeyStateText(info, peerLabel, allocator),
 				allocator = allocator,
 			)

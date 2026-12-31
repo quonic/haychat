@@ -73,6 +73,9 @@ E2EEKeyState :: enum u8 {
 	// Protocol 50 (#86): pinned, and one of the account's devices named a device list that nobody
 	// has sent yet. It may say that a device was removed, so nothing is sealed until it is here.
 	AwaitingLists,
+	// Pinned, and the account removed a device, but none of the others has made a new key since:
+	// they are switched off. What the server says it has does not matter then.
+	AwaitingNewKey,
 }
 
 // Why encryption to a peer is not possible now (design 4.6, plus Pending and InvalidKey).
@@ -87,6 +90,7 @@ E2EEBlockReason :: enum u8 {
 	InvalidKey,
 	Outdated,
 	AwaitingLists, // Asked for as long as something waits for it (State_e2eeSendDeviceLists)
+	AwaitingNewKey, // The server tells everybody of the new key when it comes
 }
 
 // The server's side of a peer's key, from this session's answers.
@@ -180,9 +184,15 @@ ServerE2EEState :: struct {
 	// This account's newest device lists are not the ones that the server has, as far as is known:
 	// nothing is published until they are.
 	ownListsDiffer:     bool,
-	// Protocol 49: when the bundle goes out again after ENCRYPTION_KEY_RATE_MESSAGE
-	// (State_e2eeNowMS); 0 while nothing waits.
+	// Protocol 49: when the bundle goes out again after ENCRYPTION_KEY_RATE_MESSAGE, or after the
+	// config with a new key could not be saved (State_e2eeNowMS); 0 while nothing waits.
 	publishRetryMS:     i64,
+	// The server has not heard yet which older encryption keys this device has
+	// (State_sendHeldKeys).
+	heldKeysDue:        bool,
+	// A copy of this profile gave the server a newer key of this device. Nothing is published or
+	// sealed here until the user has said what it is (State_answerCopyQuestion).
+	ownKeyOutdated:     bool,
 	// #285 (e2ee_retry.odin): the pause after failed key requests, and since when the ones on
 	// their way have had no answer (0: none is on its way).
 	keyRetry:           E2EERetry,
@@ -472,7 +482,13 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	if e2ee.published {
 		return true
 	}
-	if !e2ee.store.loaded || e2ee.ownListsDiffer {
+	if !e2ee.store.loaded || !State_keepPinnedOwnLists(state, serverID) {
+		return false
+	}
+	if e2ee.published {
+		return true // with the new key that a list brought
+	}
+	if e2ee.ownListsDiffer || e2ee.ownKeyOutdated {
 		return false
 	}
 	lists, listsOK := State_ownListNames(state, serverID)
@@ -913,13 +929,22 @@ State_e2eeDirectoryReceived :: proc(state: ^State, serverID: int) {
 
 // pinHasKEM: the pin was made from a version 2 bundle. The account's client published one then,
 // and the server never goes back to version 1, so an answer that says otherwise is a withheld
-// key and keeps its warning (#260). awaitsLists: KeyPin.awaited is not empty.
+// key and keeps its warning (#260). awaitsLists: KeyPin.awaited is not empty. awaitsNewKey:
+// KeyPin_awaitsNewKey.
 e2eeKeyStateFor :: proc(
 	hasPin, pinHasKEM, verified: bool,
 	status: E2EEServerKeyStatus,
 	awaitsLists := false,
+	awaitsNewKey := false,
 ) -> E2EEKeyState {
 	if hasPin {
+		if awaitsNewKey && !awaitsLists {
+			// Also after an invalid key: only one that verifies ends the wait.
+			#partial switch status {
+			case .Matches, .NoBundle, .Outdated, .Invalid:
+				return .AwaitingNewKey
+			}
+		}
 		switch status {
 		case .Unknown, .Matches:
 			if awaitsLists {
@@ -965,6 +990,8 @@ e2eeBlockReasonFor :: proc(keyState: E2EEKeyState) -> E2EEBlockReason {
 		return .Outdated
 	case .AwaitingLists:
 		return .AwaitingLists
+	case .AwaitingNewKey:
+		return .AwaitingNewKey
 	}
 	return .Pending
 }
@@ -973,7 +1000,7 @@ e2eeBlockReasonFor :: proc(keyState: E2EEKeyState) -> E2EEBlockReason {
 // entry point). Pure: never fetches; a Pending peer needs State_e2eeRequestUserKeys.
 State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2EEPeerKeyInfo) {
 	status := E2EEServerKeyStatus.Unknown
-	pinHasKEM, awaitsLists := false, false
+	pinHasKEM, awaitsLists, awaitsNewKey := false, false, false
 	index := State_e2eeServerIndex(state^, serverID)
 	if index >= 0 {
 		e2ee := &state.e2ee[index]
@@ -983,6 +1010,7 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 			info.verified = pin.verified
 			pinHasKEM = KeyPin_hasKEM(pin^)
 			awaitsLists = len(pin.awaited) > 0
+			awaitsNewKey = KeyPin_awaitsNewKey(pin)
 			if sealing := KeyPin_sealingBundle(pin); sealing != nil {
 				info.encryptionPublicKey = sealing.encryptionPublicKey
 				info.createdAt = sealing.createdAt
@@ -998,7 +1026,14 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 			}
 		}
 	}
-	info.state = e2eeKeyStateFor(info.hasPin, pinHasKEM, info.verified, status, awaitsLists)
+	info.state = e2eeKeyStateFor(
+		info.hasPin,
+		pinHasKEM,
+		info.verified,
+		status,
+		awaitsLists,
+		awaitsNewKey,
+	)
 	info.blockReason = e2eeBlockReasonFor(info.state)
 	// Protocol 40 (#247, PQ1): envelopes wrap to the pin's ML-KEM key, so a pin without one, or
 	// whose key is not in memory yet, cannot be encrypted to: a fetch loads or adds it (Pending).
@@ -1044,6 +1079,8 @@ e2eeKeyStateText :: proc(
 		)
 	case .AwaitingLists:
 		return fmt.aprintf("Waiting for %s's device list", name, allocator = allocator)
+	case .AwaitingNewKey:
+		return fmt.aprintf("%s has to start HayChat once", name, allocator = allocator)
 	case .Unverified, .Verified:
 	}
 	return ""
@@ -1070,6 +1107,8 @@ e2eeKeyStateName :: proc(keyState: E2EEKeyState) -> string {
 		return "outdated"
 	case .AwaitingLists:
 		return "awaiting_device_list"
+	case .AwaitingNewKey:
+		return "awaiting_new_key"
 	}
 	return "unknown"
 }
@@ -1129,9 +1168,32 @@ State_e2eeMarkVerified :: proc(state: ^State, serverID, userID: int) -> bool {
 			State_e2eeSaveStore(state, e2ee)
 		}
 		return true
-	case .Unknown, .NotSetUp, .NotProvided, .InvalidKey, .Outdated, .AwaitingLists:
+	case .Unknown, .NotSetUp, .NotProvided, .InvalidKey, .Outdated, .AwaitingLists,
+	     .AwaitingNewKey:
 	}
 	return false
+}
+
+// userID signed a message that the server dates timestamp, with a device that this profile knows
+// as active. If the pin came with a key backup and the message is from after it was made, this
+// computer now knows as much of the account's devices as one that was on the whole time: the
+// signature names the account's newest lists. (A message says nothing of its own time that its
+// sender signed. A server that lies about it hides the same removal from everybody.)
+State_contactHeard :: proc(state: ^State, serverID, userID: int, timestamp: string) {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return
+	}
+	e2ee := &state.e2ee[index]
+	pin, pinned := KeyStore_pin(&e2ee.store, userID)
+	if !pinned || pin.restoredFrom == 0 {
+		return
+	}
+	if sentUS, ok := parseServerTimestampUS(timestamp);
+	   ok && sentUS / 1_000_000 > pin.restoredFrom {
+		pin.restoredFrom = 0
+		State_e2eeSaveStore(state, e2ee)
+	}
 }
 
 // The safety number between this profile and userID (design 3.5), as "12345 67890 ...", for

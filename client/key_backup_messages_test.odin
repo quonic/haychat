@@ -35,8 +35,11 @@ KAT_KEY_BACKUP_2_MESSAGES ::
 	"ad13c8bce51c4b294d0fa7202ff8694547b8997eb0dbec8d35bd93cda2d821bd8dd30626a88dd52d" +
 	"deafd7dc2189898f15a08e70199831c2ffdae9"
 @(private = "file")
-KAT_KEY_BACKUP_2_LARGE_SHA256 ::
-	"5e8c945ef9dc7ca370df45c366d808d4fbf47dc1d04a3c2e3651d8bd432bb083"
+KAT_KEY_BACKUP_3_MESSAGES_SHA256 ::
+	"ab1fd44c34a03ce569c74035eef8c730ba973fbcb24cdc87bb47cd6363a5962d"
+@(private = "file")
+KAT_KEY_BACKUP_3_LARGE_SHA256 ::
+	"613cf4575463d62e9cf86d3227a498130da9db8ac588a471e0e4db73149bf4c7"
 @(private = "file")
 KAT_PASSPHRASE :: "correct horse bättery staple"
 
@@ -187,16 +190,36 @@ testKeyBackupMessagesVector :: proc(t: ^testing.T) {
 	testing.expect_value(t, direct.file.conversationID, 7)
 	testing.expect_value(t, string(direct.data), "direct")
 
+	// Written again they are in a file of the newest version, with the account's computers.
+	newest: KeyBackupContents
+	defer KeyBackupContents_deinit(&newest)
+	testKeyBackupOpenNewestVector(&newest)
 	header, _ := keyBackupReadHeader(file)
-	again := keyBackupTestJoin(root, "again.hckeys")
-	testWritePieces(again, &contents, KAT_PASSPHRASE, header, pieces[:])
-	testing.expect(t, slice.equal(keyBackupTestReadFile(again), file), "the vector's bytes")
+	written := keyBackupTestJoin(root, "written.hckeys")
+	expectDigest :: proc(
+		t: ^testing.T,
+		path: string,
+		contents: ^KeyBackupContents,
+		header: KeyBackupHeader,
+		label: string,
+		pieces: []KeyBackupPiece,
+		expected: string,
+	) {
+		header := header
+		salt := testLabelBytes(fmt.tprintf("%s-salt", label))
+		nonce := testLabelBytes(fmt.tprintf("%s-nonce", label))
+		copy(header.salt[:], salt[:])
+		copy(header.nonce[:], nonce[:])
+		testWritePieces(path, contents, KAT_PASSPHRASE, header, pieces)
+		digest := common.hashBytes(keyBackupTestReadFile(path))
+		digestHex := common.encodeBytesToHex(digest[:])
+		defer delete(digestHex)
+		testing.expect_value(t, digestHex, expected)
+	}
+	expectDigest(t, written, &newest, header, "haychat-key-backup-test-7", pieces[:],
+		KAT_KEY_BACKUP_3_MESSAGES_SHA256)
 
 	// Several chunks, the first of which has no room for another piece.
-	salt := testLabelBytes("haychat-key-backup-test-5-salt")
-	nonce := testLabelBytes("haychat-key-backup-test-5-nonce")
-	copy(header.salt[:], salt[:])
-	copy(header.nonce[:], nonce[:])
 	data := make([dynamic]u8, context.temp_allocator)
 	for index in 0 ..< 4688 {
 		label := testLabelBytes(fmt.tprintf("haychat-key-backup-test-data-%d", index))
@@ -205,15 +228,8 @@ testKeyBackupMessagesVector :: proc(t: ^testing.T) {
 	resize(&data, 150000)
 	room.data = data[:]
 	direct.data = data[:KEY_BACKUP_CHUNK_SIZE - 200]
-	testWritePieces(again, &contents, KAT_PASSPHRASE, header, {direct, room})
-	ctx: sha2.Context_256
-	sha2.init_256(&ctx)
-	sha2.update(&ctx, keyBackupTestReadFile(again))
-	digest: [32]u8
-	sha2.final(&ctx, digest[:])
-	digestHex := common.encodeBytesToHex(digest[:])
-	defer delete(digestHex)
-	testing.expect_value(t, digestHex, KAT_KEY_BACKUP_2_LARGE_SHA256)
+	expectDigest(t, written, &newest, header, "haychat-key-backup-test-8", {direct, room},
+		KAT_KEY_BACKUP_3_LARGE_SHA256)
 }
 
 // Every size around a chunk's end comes back as it went in, also none at all.

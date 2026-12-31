@@ -55,12 +55,16 @@ KeyPinAwaitedList :: struct {
 
 // known, bundles and awaited are owned (KeyPin_deinit). known.accountKey is the pinned account key.
 KeyPin :: struct {
-	userID:    int,
-	verified:  bool,
-	firstSeen: i64, // Unix seconds
-	known:     common.KnownDeviceLists,
-	bundles:   [dynamic]KeyPinBundle, // one per device at most
-	awaited:   [dynamic]KeyPinAwaitedList,
+	userID:       int,
+	verified:     bool,
+	firstSeen:    i64, // Unix seconds
+	// When the key backup was made that this pin came with, 0 without one or once something that
+	// the account signed later has come. Until then the user is told that this computer may not
+	// know of a device that was removed since (State_contactHeard).
+	restoredFrom: i64,
+	known:        common.KnownDeviceLists,
+	bundles:      [dynamic]KeyPinBundle, // one per device at most
+	awaited:      [dynamic]KeyPinAwaitedList,
 }
 
 KeyPin_init :: proc(
@@ -162,6 +166,19 @@ KeyPin_usableBundle :: proc(
 		return nil
 	}
 	return bundle
+}
+
+// Whether the account removed a device and none of the others has published a key since (#86,
+// section 10.5): whoever removed it did not write with this account's keys, or the server hides
+// them. The account key's own entry does not count, as in KeyPin_covers.
+KeyPin_awaitsNewKey :: proc(pin: ^KeyPin) -> bool {
+	removed := false
+	for device in pin.known.devices {
+		removed ||=
+			device.removedAt != 0 &&
+			device.deviceKey != common.DevicePublicKeyBytes(pin.known.accountKey)
+	}
+	return removed && KeyPin_sealingBundle(pin) == nil
 }
 
 // The bundle that stands for the account where one is enough, or nil if there is none that may be
@@ -370,7 +387,7 @@ KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
 // - Of each device the keys that were signed later. Of two with the same time this pin's stay.
 // - The lists that the keys name, in full, and the wait for those that either one lacks.
 //
-// The user ID, the mark "verified" and the time stay this pin's.
+// The user ID, the mark "verified" and the times stay this pin's.
 KeyPin_catchUp :: proc(pin: ^KeyPin, other: KeyPin) {
 	// Everything before the lists: which of them stay in full depends on the devices that count and
 	// on their keys (KeyPin_holdLists).

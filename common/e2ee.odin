@@ -2659,7 +2659,8 @@ decodeEnvelopeForRecipient :: proc(
 // envelope, or a version 2 or 3 core with the recipient's own wrap in own (post-quantum design
 // 5.3, forward secrecy design 7.1); ownKEMKey, the caller's ML-KEM-768 decapsulation key, is
 // needed from version 2 on (MissingKEMKey without it). A version 3 wrap names the key it was
-// made for: UnknownWrapKey when that is not the caller's. The plaintext is written into dst
+// made for: UnknownWrapKey when the caller holds no such key. olderKeys are the keys that this
+// device had before and keeps for opening only (OpeningKey). The plaintext is written into dst
 // (which needs len(ciphertext) - 16 bytes; SEALED_ENVELOPE_CIPHERTEXT_MAX_BYTES always suffices)
 // and returned as a slice of it. On failure dst holds no plaintext.
 openEnvelope :: proc(
@@ -2672,6 +2673,7 @@ openEnvelope :: proc(
 	dst: []u8,
 	own: EnvelopeRecipientWrap = {},
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
+	olderKeys: []OpeningKey = nil,
 ) -> (
 	plaintext: []u8,
 	err: E2EEError,
@@ -2692,20 +2694,52 @@ openEnvelope :: proc(
 		ownWrap,
 		ownKEMKey,
 		dst,
+		olderKeys = olderKeys,
 	)
+}
+
+// A key that this device had before its current one and keeps for reading what was sealed to it
+// (#86, docs/plan/2026-12-24-multi-device.md, section 10.5): nothing is sealed to it, and nobody
+// is told of it. keyPair and kemKey are secret.
+OpeningKey :: struct {
+	id:        EncryptionKeyID,
+	kemDigest: KEMPublicKeyDigest,
+	keyPair:   EncryptionKeyPair,
+	kemKey:    ^mlkem.Decapsulation_Key,
+}
+
+makeOpeningKey :: proc(
+	keyPair: EncryptionKeyPair,
+	kemKey: ^mlkem.Decapsulation_Key,
+) -> OpeningKey {
+	digest := ownKEMPublicKeyDigest(kemKey)
+	return OpeningKey {
+		id = encryptionKeyID(keyPair.publicKey, digest),
+		kemDigest = digest,
+		keyPair = keyPair,
+		kemKey = kemKey,
+	}
+}
+
+OpeningKey_wipe :: proc(key: ^OpeningKey) {
+	EncryptionKeyPair_wipe(&key.keyPair)
+	key^ = {}
 }
 
 // The caller's version 3 wrap, checked against the root the signature covers: found among the
 // wraps of a whole envelope, or handed over with its position and path. The key ID in it must be
-// ownKeyID: another one names a key the caller does not hold, and no key is tried on it.
+// ownKeyID or that of one of olderKeys, which key then says (-1 for the current one): another one
+// names a key the caller does not hold, and no key is tried on it.
 @(private = "file")
 envelopeV3OwnWrap :: proc(
 	envelope: SealedEnvelope,
 	own: EnvelopeRecipientWrap,
 	recipientUserID: int,
 	ownKeyID: EncryptionKeyID,
+	olderKeys: []OpeningKey,
 ) -> (
 	wrap: []u8,
+	key: int,
 	err: E2EEError,
 ) {
 	if len(envelope.wraps) > 0 {
@@ -2716,18 +2750,20 @@ envelopeV3OwnWrap :: proc(
 			if envelopeV3WrapUserID(candidate) != recipientUserID {
 				continue
 			}
-			if envelopeV3WrapKeyID(candidate) == ownKeyID {
-				return candidate, .None
+			held: bool
+			if key, held = heldKeyIndex(envelopeV3WrapKeyID(candidate), ownKeyID, olderKeys);
+			   held {
+				return candidate, key, .None
 			}
 			err = .UnknownWrapKey
 		}
-		return nil, err
+		return nil, 0, err
 	}
 	if len(own.wrap) == 0 {
-		return nil, .NoWrapForRecipient
+		return nil, 0, .NoWrapForRecipient
 	}
 	if len(own.wrap) != ENVELOPE_V3_WRAP_SIZE {
-		return nil, .BadWrapSize
+		return nil, 0, .BadWrapSize
 	}
 	root, rootOK := envelopeTreePathRoot(
 		envelopeTreeLeafHash(own.wrap),
@@ -2736,15 +2772,37 @@ envelopeV3OwnWrap :: proc(
 		own.path,
 	)
 	if !rootOK || root != envelope.wrapRoot {
-		return nil, .BadWrapRoot
+		return nil, 0, .BadWrapRoot
 	}
 	if envelopeV3WrapUserID(own.wrap) != recipientUserID {
-		return nil, .WrongWrapRecipient
+		return nil, 0, .WrongWrapRecipient
 	}
-	if envelopeV3WrapKeyID(own.wrap) != ownKeyID {
-		return nil, .UnknownWrapKey
+	held: bool
+	if key, held = heldKeyIndex(envelopeV3WrapKeyID(own.wrap), ownKeyID, olderKeys); !held {
+		return nil, 0, .UnknownWrapKey
 	}
-	return own.wrap, .None
+	return own.wrap, key, .None
+}
+
+// Which of the caller's keys id names: -1 for the current one, else its place in olderKeys.
+@(private = "file")
+heldKeyIndex :: proc(
+	id: EncryptionKeyID,
+	ownKeyID: EncryptionKeyID,
+	olderKeys: []OpeningKey,
+) -> (
+	index: int,
+	held: bool,
+) {
+	if id == ownKeyID {
+		return -1, true
+	}
+	for &older, position in olderKeys {
+		if older.id == id {
+			return position, true
+		}
+	}
+	return 0, false
 }
 
 // The second half of openEnvelope, for an envelope whose signature and kind were checked.
@@ -2761,6 +2819,7 @@ openVerifiedEnvelope :: proc(
 	ownKEMKey: ^mlkem.Decapsulation_Key,
 	dst: []u8,
 	disclosedKey: ^MessageKey = nil,
+	olderKeys: []OpeningKey = nil,
 ) -> (
 	plaintext: []u8,
 	err: E2EEError,
@@ -2788,33 +2847,53 @@ openVerifiedEnvelope :: proc(
 		if !decapsulationKeyIsUsable(ownKEMKey) {
 			return nil, .MissingKEMKey
 		}
-		unwrapEnvelopeKeyV2(
+		// The wrap does not say which key it is for.
+		sealed := ownWrap.wrap[8:]
+		err = unwrapEnvelopeKeyV2(
 			envelope,
-			ownWrap.wrap[8:],
+			sealed,
 			aad,
 			recipientKeyPair,
 			ownKEMKey,
 			ownKEMPublicKeyDigest(ownKEMKey),
 			&messageKey,
-		) or_return
+		)
+		for &older in olderKeys {
+			if err != .BadWrap {
+				break
+			}
+			err = unwrapEnvelopeKeyV2(
+				envelope,
+				sealed,
+				aad,
+				older.keyPair,
+				older.kemKey,
+				older.kemDigest,
+				&messageKey,
+			)
+		}
+		if err != .None {
+			return nil, err
+		}
 	case SEALED_ENVELOPE_V3_VERSION:
 		if !decapsulationKeyIsUsable(ownKEMKey) {
 			return nil, .MissingKEMKey
 		}
 		ownKEMDigest := ownKEMPublicKeyDigest(ownKEMKey)
-		wrap := envelopeV3OwnWrap(
+		wrap, older := envelopeV3OwnWrap(
 			envelope,
 			ownWrap,
 			recipientUserID,
 			encryptionKeyID(recipientKeyPair.publicKey, ownKEMDigest),
+			olderKeys,
 		) or_return
 		unwrapEnvelopeKeyV2(
 			envelope,
 			wrap[ENVELOPE_V3_WRAP_HEADER_SIZE:],
 			aad,
-			recipientKeyPair,
-			ownKEMKey,
-			ownKEMDigest,
+			older < 0 ? recipientKeyPair : olderKeys[older].keyPair,
+			older < 0 ? ownKEMKey : olderKeys[older].kemKey,
+			older < 0 ? ownKEMDigest : olderKeys[older].kemDigest,
 			&messageKey,
 		) or_return
 	case:
@@ -2822,7 +2901,16 @@ openVerifiedEnvelope :: proc(
 		if !found {
 			return nil, .NoWrapForRecipient
 		}
-		unwrapEnvelopeKey(envelope, wrap, aad, recipientKeyPair, &messageKey) or_return
+		err = unwrapEnvelopeKey(envelope, wrap, aad, recipientKeyPair, &messageKey)
+		for &older in olderKeys {
+			if err != .BadWrap {
+				break
+			}
+			err = unwrapEnvelopeKey(envelope, wrap, aad, older.keyPair, &messageKey)
+		}
+		if err != .None {
+			return nil, err
+		}
 	}
 	plaintext = openEnvelopeBody(envelope, aad, &messageKey, dst) or_return
 	if disclosedKey != nil {
@@ -3587,7 +3675,8 @@ verifyDirectMessageEnvelope :: proc(
 // client's pin for the sender: the signature is checked against it. ownKEMKey, this profile's
 // ML-KEM-768 decapsulation key, opens versions 2 and 3. disclosedKey, when set, receives the
 // message key of an envelope that opened, for a message report (protocol 48); the caller wipes
-// it. Free the result with SealedDirectMessagePlaintext_deinit.
+// it. olderKeys are as openEnvelope takes them. Free the result with
+// SealedDirectMessagePlaintext_deinit.
 openDirectMessage :: proc(
 	data: []u8,
 	aadFields: DirectMessageAADFields,
@@ -3598,6 +3687,7 @@ openDirectMessage :: proc(
 	disclosedKey: ^MessageKey = nil,
 	own: EnvelopeRecipientWrap = {},
 	signer: Maybe(VerifyingKey) = nil,
+	olderKeys: []OpeningKey = nil,
 ) -> (
 	plaintext: SealedDirectMessagePlaintext,
 	err: E2EEError,
@@ -3628,6 +3718,7 @@ openDirectMessage :: proc(
 		ownKEMKey,
 		buffer[:],
 		disclosedKey,
+		olderKeys,
 	) or_return
 	return decodeSealedDirectMessagePlaintext(opened, allocator)
 }
@@ -4495,6 +4586,7 @@ openSenderKeyDistribution :: proc(
 	ownKeyPair: EncryptionKeyPair,
 	own: EnvelopeRecipientWrap = {},
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
+	olderKeys: []OpeningKey = nil,
 ) -> (
 	distribution: SenderKeyDistribution,
 	err: E2EEError,
@@ -4512,6 +4604,7 @@ openSenderKeyDistribution :: proc(
 		buffer[:],
 		own,
 		ownKEMKey,
+		olderKeys,
 	) or_return
 	distribution, err = decodeSenderKeyDistribution(opened)
 	if err != .None {
@@ -4619,6 +4712,7 @@ openRoomKeyForward :: proc(
 	ownKeyPair: EncryptionKeyPair,
 	own: EnvelopeRecipientWrap = {},
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
+	olderKeys: []OpeningKey = nil,
 ) -> (
 	distribution: SenderKeyDistribution,
 	err: E2EEError,
@@ -4636,6 +4730,7 @@ openRoomKeyForward :: proc(
 		ownWrap,
 		ownKEMKey,
 		buffer[:],
+		olderKeys = olderKeys,
 	) or_return
 	distribution, err = decodeSenderKeyDistribution(opened)
 	if err != .None {
@@ -4759,6 +4854,7 @@ openVoiceKey :: proc(
 	ownKeyPair: EncryptionKeyPair,
 	own: EnvelopeRecipientWrap = {},
 	ownKEMKey: ^mlkem.Decapsulation_Key = nil,
+	olderKeys: []OpeningKey = nil,
 ) -> (
 	voiceKey: VoiceKey,
 	err: E2EEError,
@@ -4779,6 +4875,7 @@ openVoiceKey :: proc(
 		ownWrap,
 		ownKEMKey,
 		buffer[:],
+		olderKeys = olderKeys,
 	) or_return
 	if len(opened) != VOICE_KEY_PLAINTEXT_SIZE {
 		return {}, .BadPlaintext

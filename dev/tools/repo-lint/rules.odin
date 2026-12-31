@@ -158,7 +158,7 @@ CHOKEPOINTS := [?]Chokepoint {
 	},
 	{
 		name = "json.unmarshal",
-		only = {"client/config_error.odin", "client/test_device.odin", "client/keystore.odin"},
+		only = {"client/config_error.odin", "client/keystore.odin"},
 		below = {"client"},
 		use = "it takes null, quoted numbers and unknown keys without a word; a file from somebody " +
 		"else is read by hand like client/settings_file.odin",
@@ -254,7 +254,7 @@ VENDOR_RULES := [?]struct {
 } {
 	{
 		"vendor:ENet",
-		{"client", "common/enetdatagram", "server"},
+		{"client", "common/enetdatagram", "dev/tools/many-peers", "server"},
 		"nothing else links ENet; common is also in programs without a network",
 	},
 }

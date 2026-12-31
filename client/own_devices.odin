@@ -7,16 +7,14 @@ import "core:slice"
 // This account's own devices (#86, docs/plan/2026-12-24-multi-device.md, sections 5.4 and 7.2):
 // its device lists, its other devices' keys, and whom a direct message is sealed for.
 //
-// - As soon as the account has a device list, it has a pin in the key store like any contact
+// - config.json has the account's lists (config_devices.odin), and device_changes.odin has what
+//   changes them. On every server the account also has a pin in the key store like any contact
 //   (State_ownPin): the same merged lists, the same rules for bundles, the same digest at sign-in.
 //   Its account key is this profile's own and never the server's word.
 // - This device's own keys are always config.json's, whatever the server has for it.
 // - What this device publishes and signs names the newest of these lists, so they have to be on
 //   the server: a list that it lacks is uploaded (State_e2eeSendDeviceLists).
 // - An account without a list has one device, the account key, and nothing here applies to it.
-//
-// Making lists (the first one, adding and removing a computer) and a new encryption key after a
-// removal come with MD5. A build for tests has commands for the first part (test_device.odin).
 
 // This account's own pin on serverID, or nil while no device list of the account is known. Valid
 // until the store's pins change.
@@ -71,10 +69,11 @@ State_ownListsLearn :: proc(state: ^State, serverID: int, lists: [][]u8) -> (lea
 	return true
 }
 
-// Called on Connected, with what the server says of this device: takes over the lists that this
-// profile knows from its other servers, and asks for the account's keys when the server knows
-// other lists than this profile does. The answer brings what is missing here, and says which ones
-// the server lacks.
+// Called on Connected, with what the server says of this device: the pin takes over the lists that
+// this profile has, and those that it knows from its other servers. A server that only lacks some
+// gets them at once, with this device's bundle: that is how the first list gets everywhere. If it
+// has one that is not known here, the account's keys are asked for. The answer brings what is
+// missing here, and says which ones the server lacks.
 State_e2eeOwnConnected :: proc(state: ^State, serverID: int, device: common.SignInDevice) {
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
 	selfUserID := State_selfUserID(state, serverID)
@@ -82,7 +81,8 @@ State_e2eeOwnConnected :: proc(state: ^State, serverID: int, device: common.Sign
 	if !ok || !keyOK || selfUserID <= 0 {
 		return
 	}
-	learned := State_testDeviceListsLearn(state, serverID)
+	own := Config_deviceListBytes(state.config)
+	learned := State_ownListsLearn(state, serverID, own[:])
 	for &from in state.e2ee {
 		if from.serverID == serverID {
 			continue
@@ -103,7 +103,15 @@ State_e2eeOwnConnected :: proc(state: ^State, serverID: int, device: common.Sign
 		State_e2eeSaveStore(state, e2ee)
 	}
 	names, _ := State_ownListNames(state, serverID)
-	if !slice.equal(names.names[:names.count], device.listNames[:]) {
+	if slice.equal(names.names[:names.count], device.listNames[:]) {
+		return
+	}
+	pin := State_ownPin(state, serverID)
+	knowsAll := pin != nil
+	for name in device.listNames {
+		knowsAll &&= common.KnownDeviceLists_has(&pin.known, name)
+	}
+	if !knowsAll || !State_storeOwnLists(state, serverID) {
 		e2ee.ownListsDiffer = true
 		ServerE2EEState_user(e2ee, selfUserID).wanted = true
 	}
@@ -155,8 +163,9 @@ State_e2eeOwnKeyChanged :: proc(state: ^State, serverID: int, bundle: common.Use
 	}
 }
 
-// After this account's lists may have changed: this device signs its bundle again when the one it
-// published names others. After a removal its old signature counts for nothing (design 10.5). The
+// After this account's lists may have changed: they go into the profile, which gets a new
+// encryption key with a removal, and this device signs its bundle again when the one it published
+// names other lists. After a removal its old signature counts for nothing (design 10.5). The
 // server refuses a bundle that names a list it does not have, so this waits until it has them all:
 // its answer had them, or it answered to the upload of those that it lacked.
 State_e2eeOwnListsChanged :: proc(state: ^State, serverID: int) {
@@ -165,6 +174,7 @@ State_e2eeOwnListsChanged :: proc(state: ^State, serverID: int) {
 	if index < 0 || selfUserID <= 0 {
 		return
 	}
+	State_keepPinnedOwnLists(state, serverID)
 	e2ee := &state.e2ee[index]
 	names, ok := State_ownListNames(state, serverID)
 	if ok && names != e2ee.publishedLists {
@@ -208,12 +218,16 @@ State_ownListsRefused :: proc(state: ^State, serverID: int) {
 // Whether what this device writes can be sealed for the account's other devices now. False while
 // something about them is asked for: a list, their keys, or whether those are still theirs. What
 // the server cannot or does not want to say does not hold anything up: a device without a key that
-// was checked gets no wrap.
+// was checked gets no wrap. False as well while the user is asked about a copy of this profile
+// whose keys are newer.
 State_ownDevicesReady :: proc(state: ^State, serverID: int) -> bool {
 	index := State_e2eeServerIndex(state^, serverID)
 	selfUserID := State_selfUserID(state, serverID)
 	if index < 0 || selfUserID <= 0 {
 		return true
+	}
+	if state.e2ee[index].ownKeyOutdated {
+		return false
 	}
 	e2ee := &state.e2ee[index]
 	user := ServerE2EEState_user(e2ee, selfUserID)

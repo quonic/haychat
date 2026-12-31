@@ -393,6 +393,7 @@ messageEditOpenDirect :: proc(
 		disclosedKey = &messageKey,
 		own = common.directMessageOwnWrap(edit.ownWrap),
 		signer = signedBy.key,
+		olderKeys = keys.olderKeys,
 	)
 	defer {
 		wipeString(opened.content)

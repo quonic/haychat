@@ -1243,9 +1243,25 @@ def key_backup_plaintext(stores):
     return plaintext
 
 
+def key_backup_devices():
+    """The phone wrote the file. It had one older key, and the user has named the first computer."""
+    private, public = ed25519_key(label_bytes("haychat-key-backup-test-identity"))
+    _, phone = ed25519_key(label_bytes("haychat-key-backup-test-phone"))
+    entries = [(public, CREATED_AT, 0), (phone, CREATED_AT + DAY, 0)]
+    account_list = device_list(private, public, CREATED_AT + DAY, entries)
+    data = phone
+    data += u32(1) + label_bytes("haychat-key-backup-test-older-encryption")
+    data += label_bytes("haychat-key-backup-test-older-kem-d")
+    data += label_bytes("haychat-key-backup-test-older-kem-z") + u64(CREATED_AT - DAY)
+    data += b"\x01" + u16(len(account_list)) + account_list
+    data += u16(2) + public + string16("Desktop \u00c5") + phone + string16("")
+    return data
+
+
 def key_backup_file(label, plaintext, memory_kib, passes, lanes, version=1, pieces=None):
     """Version 1 is the header and one sealed block. Version 2 also says how long the block is,
-    and has the messages' pieces behind it, in sealed chunks of 64 KiB."""
+    and has the messages' pieces behind it, in sealed chunks of 64 KiB. Version 3 has the account's
+    computers in the block (key_backup_devices)."""
     salt = label_bytes(label + "-salt", 16)
     nonce = label_bytes(label + "-nonce", 24)
     header = b"HCKEYBAK" + u32(version) + u32(memory_kib) + u32(passes) + u32(lanes) + salt + nonce
@@ -1253,6 +1269,8 @@ def key_backup_file(label, plaintext, memory_kib, passes, lanes, version=1, piec
     key = argon2id(KEY_BACKUP_PASSPHRASE, salt, memory_kib, passes, lanes)
     if version == 1:
         return header + xchacha_seal(key, nonce, plaintext, header)
+    if version >= 3:
+        plaintext += key_backup_devices()
     plaintext += b"\x00" if pieces is None else b"\x01"
     header += u32(len(plaintext) + 16)
     file = header + xchacha_seal(key, nonce, plaintext, header)
@@ -1322,8 +1340,7 @@ def key_backup_vectors():
     sealed = key_backup_file("haychat-key-backup-test-2", with_store, 32, 1, 1)
     show("KAT_KEY_BACKUP_WITH_STORE", sealed)
 
-    # Version 2: without messages, with two conversations in one chunk, and with a conversation
-    # over several chunks, of which only the digest is kept.
+    # Version 2: without messages, and with two conversations in one chunk.
     nothing = key_backup_plaintext([])
     sealed = key_backup_file("haychat-key-backup-test-3", nothing, 32, 1, 1, version=2)
     show("KAT_KEY_BACKUP_2", sealed)
@@ -1331,18 +1348,23 @@ def key_backup_vectors():
     direct = cache_header_fields(2, ALICE_ID, "haychat-key-backup-test-direct")
     room_key = label_bytes("haychat-key-backup-test-room-key")
     direct_key = label_bytes("haychat-key-backup-test-direct-key")
-    pieces = [(room, room_key, 176, b"the room's records"), (direct, direct_key, 176, b"direct")]
-    sealed = key_backup_file(
-        "haychat-key-backup-test-4", nothing, 32, 1, 1, version=2, pieces=pieces
-    )
+    small = [(room, room_key, 176, b"the room's records"), (direct, direct_key, 176, b"direct")]
+    sealed = key_backup_file("haychat-key-backup-test-4", nothing, 32, 1, 1, version=2, pieces=small)
     show("KAT_KEY_BACKUP_2_MESSAGES", sealed)
+
+    # Version 3, the one that HayChat writes, has the account's computers. Of the ones with messages
+    # only the digest is kept. The last has a conversation over several chunks.
+    sealed = key_backup_file("haychat-key-backup-test-6", nothing, 32, 1, 1, version=3)
+    show("KAT_KEY_BACKUP_3", sealed)
+    sealed = key_backup_file("haychat-key-backup-test-7", nothing, 32, 1, 1, version=3, pieces=small)
+    show("KAT_KEY_BACKUP_3_MESSAGES_SHA256", hashlib.sha256(sealed).digest())
     data = b"".join(label_bytes(f"haychat-key-backup-test-data-{i}") for i in range(4688))[:150000]
     # The first conversation leaves no room for another piece in the first chunk.
     pieces = [(direct, direct_key, 176, data[: 65536 - 200]), (room, room_key, 176, data)]
     sealed = key_backup_file(
-        "haychat-key-backup-test-5", nothing, 32, 1, 1, version=2, pieces=pieces
+        "haychat-key-backup-test-8", nothing, 32, 1, 1, version=3, pieces=pieces
     )
-    show("KAT_KEY_BACKUP_2_LARGE_SHA256", hashlib.sha256(sealed).digest())
+    show("KAT_KEY_BACKUP_3_LARGE_SHA256", hashlib.sha256(sealed).digest())
 
 
 # Several devices per account (#86, docs/plan/2026-12-24-multi-device.md, sections 5 and 18) ------

@@ -12,7 +12,7 @@ package client
 //                           it back from a decoded picture); default 1280x720@30
 //   file:WxH[@FPS]:PATH     raw I420 frames of that size, looped
 //   screen:portal[@FPS]     Linux: the Wayland screen sharing portal (video_screen_linux.odin)
-//   screen:x11[:INDEX][@FPS]  Linux: XShm of SDL display INDEX (default the primary one)
+//   screen:x11[:INDEX][@FPS]  Linux: XShm of monitor INDEX (default the primary one)
 //   screen:dxgi[:INDEX][@FPS] Windows: DXGI Desktop Duplication of SDL display INDEX (default
 //                           the primary one; video_screen_dxgi.odin)
 //   camera[:NAME]           an SDL camera by name, the default one without (video_camera.odin);
@@ -54,8 +54,10 @@ VideoSourceSpec :: struct {
 	fps:     int,
 	// File sources: borrowed from the spec text.
 	path:    string,
-	// Screen sources: the index in videoScreenMonitors, SDL's order (-1: the primary display).
+	// Screen sources: the index in videoScreenMonitors (-1: the primary display).
 	display: int,
+	// screen:x11 from the monitor picker: VideoScreenMonitor.output, instead of the index.
+	output:  uint,
 	// Camera sources: the device name, empty for the default; borrowed from the spec text.
 	device:  string,
 }

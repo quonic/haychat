@@ -7,6 +7,7 @@ import "core:crypto/chacha20poly1305"
 import "core:encoding/endian"
 import "core:fmt"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -16,10 +17,10 @@ import "core:unicode/utf8"
 // the messages', key_backup_profile.odin takes a backup from a profile and puts one into a
 // profile, key_backup_state.odin runs both for the window and the harness.
 //
-// File, version 2. Integers are little-endian, offsets in bytes:
+// File, version 3. Integers are little-endian, offsets in bytes:
 //
 //    0   8  magic "HCKEYBAK"
-//    8   4  version (2)
+//    8   4  version (3)
 //   12   4  argon2id memory in KiB
 //   16   4  argon2id passes
 //   20   4  argon2id parallelism
@@ -40,10 +41,11 @@ import "core:unicode/utf8"
 // it. So keyBackupReadHeader refuses parameters outside KEY_BACKUP_*_MAX before anything is
 // allocated or hashed, and a block longer than KEY_BACKUP_BLOCK_MAX_BYTES is not even read.
 //
-// Version 1, which was made before messages were kept, is still read: its header ends at 64,
-// its block at the end of the file, and its plaintext has no last byte.
+// Older versions are still read. Version 2 has no computers. Version 1, which was made before
+// messages were kept, has none either: its header ends at 64, its block at the end of the file,
+// and its plaintext has no last byte.
 //
-// Plaintext, version 2. string16 is a u16 length and that many bytes of UTF-8:
+// Plaintext, version 3. string16 is a u16 length and that many bytes of UTF-8:
 //
 //   32  identity private key (Ed25519 seed)
 //   32  encryption private key (X25519)
@@ -57,7 +59,19 @@ import "core:unicode/utf8"
 //         1 whether the server key is pinned (0 or 1), 32 the pinned key when it is
 //    4  number of key stores (u32), then for each:
 //         32 the server's identity key, 4 length (u32), that many bytes of a key store file
+//   32  the device key (Ed25519 public) of the computer that wrote the file
+//    4  number of its older encryption keys (u32), then for each, oldest first:
+//         32 X25519 private key, 64 ML-KEM-768 seed, 8 createdAt (u64)
+//    1  number of the account's newest device lists (u8), then for each:
+//         2 length (u16), that many bytes of a list (common/device_list.odin)
+//    2  number of computers the user knows of (u16), then for each:
+//         32 device key, string16 what the user calls it
 //    1  whether the messages follow the block (0 or 1)
+//
+// The file never has the key that a computer signs with (#86, docs/plan/2026-12-24-multi-device.md
+// section 10.4). Whoever restores it gets a new one and a new encryption key, and the encryption
+// keys in the file only open what was sealed for the computer that wrote it. In files from before
+// version 3 that computer is the account's first one, whose device key is the account key.
 //
 // A key store travels as its own file format (keystore.odin, KEY_STORE_FORMAT), written by
 // keyStoreEncode and read by keyStoreParse, so a new key store format needs no new backup
@@ -78,7 +92,7 @@ import "core:unicode/utf8"
 KEY_BACKUP_MAGIC :: "HCKEYBAK"
 // A new secret in config.json that makes the account raises this and CONFIG_VERSION
 // (config_unknown.odin): a backup does not carry entries its client does not know.
-KEY_BACKUP_VERSION :: 2
+KEY_BACKUP_VERSION :: 3
 KEY_BACKUP_SALT_SIZE :: 16
 KEY_BACKUP_NONCE_SIZE :: chacha20poly1305.XIV_SIZE
 KEY_BACKUP_TAG_SIZE :: chacha20poly1305.TAG_SIZE
@@ -92,6 +106,9 @@ KEY_BACKUP_BLOCK_MAX_BYTES :: 32 * 1024 * 1024
 KEY_BACKUP_SERVERS_MAX :: 4096
 KEY_BACKUP_STORES_MAX :: 4096
 KEY_BACKUP_STRING_MAX_BYTES :: 4096
+// A computer has one from every removal of another one, and there are at most DEVICES_EVER_MAX.
+// With the weekly key change (#85 F4) this is enough for 78 years.
+KEY_BACKUP_OLDER_KEYS_MAX :: 4096
 
 // The passphrase rule: at least this many characters, nothing else. The upper bound only keeps
 // a pasted document out of the hash.
@@ -147,6 +164,9 @@ KeyBackupError :: enum u8 {
 	NoRandomness,
 	NoThread,
 	Busy,
+	AlreadyActive, // This computer is one of the account's
+	TooManyActive, // Computers of the account
+	TooManyEver,
 	// "Only add" (message_cache_import.odin)
 	OtherAccount,
 	NoMessages,
@@ -225,6 +245,12 @@ keyBackupErrorText :: proc(err: KeyBackupError) -> string {
 		return "The system started no thread for it. Try again."
 	case .Busy:
 		return "HayChat is still busy with another backup."
+	case .AlreadyActive:
+		return "This computer uses this account already, so there is nothing to restore."
+	case .TooManyActive:
+		return deviceChangeText(.TooManyActive)
+	case .TooManyEver:
+		return deviceChangeText(.TooManyEver)
 	case .OtherAccount:
 		return "This backup is of another account."
 	case .NoMessages:
@@ -266,6 +292,19 @@ KeyBackupServer :: struct {
 	pinnedKey:   common.IdentityPublicKeyBytes,
 }
 
+// An encryption key that the computer had before, for opening only.
+KeyBackupOlderKey :: struct {
+	privateKey: common.EncryptionPrivateKeyBytes,
+	kemSeed:    common.KEMSeedBytes,
+	createdAt:  u64,
+}
+
+// A computer of the account that the user knows of.
+KeyBackupDevice :: struct {
+	deviceKey: common.DevicePublicKeyBytes,
+	name:      string,
+}
+
 // An opened backup, or one about to be sealed. It owns everything; KeyBackupContents_deinit
 // wipes the keys.
 KeyBackupContents :: struct {
@@ -278,6 +317,11 @@ KeyBackupContents :: struct {
 	servers:                [dynamic]KeyBackupServer,
 	// Without room chains, and without cacheFiles when there are no messages.
 	stores:                 [dynamic]KeyStore,
+	// The computer that wrote the file, and what it knew of the account's computers.
+	device:                 common.DevicePublicKeyBytes,
+	olderKeys:              [dynamic]KeyBackupOlderKey,
+	deviceLists:            [dynamic][]u8,
+	devices:                [dynamic]KeyBackupDevice,
 	// Of an opened backup (key_backup_messages.odin).
 	messages:               KeyBackupMessages,
 }
@@ -295,6 +339,18 @@ KeyBackupContents_deinit :: proc(contents: ^KeyBackupContents) {
 		KeyStore_deinit(&store)
 	}
 	delete(contents.stores)
+	for &key in contents.olderKeys {
+		crypto.zero_explicit(&key, size_of(key))
+	}
+	delete(contents.olderKeys)
+	for list in contents.deviceLists {
+		delete(list)
+	}
+	delete(contents.deviceLists)
+	for device in contents.devices {
+		delete(device.name)
+	}
+	delete(contents.devices)
 	delete(contents.messages.path)
 	crypto.zero_explicit(contents, size_of(KeyBackupContents))
 }
@@ -324,7 +380,7 @@ keyBackupParametersAreValid :: proc(parameters: KeyBackupParameters) -> bool {
 	return parameters.memoryKiB * parameters.passes <= KEY_BACKUP_MEMORY_PASSES_MAX_KIB
 }
 
-// A version 2 header; the length of the block is header's.
+// A header of KEY_BACKUP_VERSION; the length of the block is header's.
 keyBackupWriteHeader :: proc(header: KeyBackupHeader) -> (data: KeyBackupHeaderBytes) {
 	header := header
 	copy(data[:8], KEY_BACKUP_MAGIC)
@@ -365,7 +421,7 @@ keyBackupReadHeader :: proc(
 	switch header.version {
 	case 1:
 		header.blockOffset = KEY_BACKUP_HEADER_SIZE_V1
-	case 2:
+	case 2, 3:
 		header.blockOffset = KEY_BACKUP_HEADER_SIZE
 	case:
 		return {}, .NotABackup
@@ -547,6 +603,13 @@ keyBackupOpen :: proc(
 // ── Plaintext ────────────────────────────────────────────────────
 
 @(private = "file")
+putU16 :: proc(data: ^[dynamic]u8, value: u16) {
+	bytes: [2]u8
+	endian.unchecked_put_u16le(bytes[:], value)
+	append(data, ..bytes[:])
+}
+
+@(private = "file")
 putU32 :: proc(data: ^[dynamic]u8, value: u32) {
 	bytes: [4]u8
 	endian.unchecked_put_u32le(bytes[:], value)
@@ -565,9 +628,7 @@ putString16 :: proc(data: ^[dynamic]u8, value: string) -> KeyBackupError {
 	if len(value) > KEY_BACKUP_STRING_MAX_BYTES || !utf8.valid_string(value) {
 		return .BadContents
 	}
-	bytes: [2]u8
-	endian.unchecked_put_u16le(bytes[:], u16(len(value)))
-	append(data, ..bytes[:])
+	putU16(data, u16(len(value)))
 	append(data, value)
 	return .None
 }
@@ -604,6 +665,11 @@ keyBackupCheckNames :: proc(contents: ^KeyBackupContents) -> (problem: string, o
 		}
 		if server.port < 1 || server.port > 65535 {
 			return fmt.tprintf("the port %d of %s", server.port, called), false
+		}
+	}
+	for device in contents.devices {
+		if len(deviceNameProblem(device.name)) > 0 {
+			return fmt.tprintf("the name %s of a computer", common.quoteName(device.name)), false
 		}
 	}
 	return "", true
@@ -644,7 +710,10 @@ keyBackupEncodeContents :: proc(
 	hasMessages := false,
 ) -> KeyBackupError {
 	if len(contents.servers) > KEY_BACKUP_SERVERS_MAX ||
-	   len(contents.stores) > KEY_BACKUP_STORES_MAX {
+	   len(contents.stores) > KEY_BACKUP_STORES_MAX ||
+	   len(contents.olderKeys) > KEY_BACKUP_OLDER_KEYS_MAX ||
+	   len(contents.deviceLists) > common.DEVICE_LISTS_NAMED_MAX ||
+	   len(contents.devices) > common.DEVICES_EVER_MAX {
 		return .TooLarge
 	}
 	if _, namesOK := keyBackupCheckNames(contents); !namesOK {
@@ -684,6 +753,23 @@ keyBackupEncodeContents :: proc(
 		putU32(data, u32(len(storeBytes)))
 		append(data, ..storeBytes)
 	}
+	append(data, ..contents.device[:])
+	putU32(data, u32(len(contents.olderKeys)))
+	for &key in contents.olderKeys {
+		append(data, ..key.privateKey[:])
+		append(data, ..key.kemSeed[:])
+		putU64(data, key.createdAt)
+	}
+	append(data, u8(len(contents.deviceLists)))
+	for list in contents.deviceLists {
+		putU16(data, u16(len(list)))
+		append(data, ..list)
+	}
+	putU16(data, u16(len(contents.devices)))
+	for &device in contents.devices {
+		append(data, ..device.deviceKey[:])
+		putString16(data, device.name) or_return
+	}
 	append(data, 1 if hasMessages else 0)
 	return .None
 }
@@ -708,6 +794,12 @@ readBytes :: proc(reader: ^KeyBackupReader, count: int) -> []u8 {
 }
 
 @(private = "file")
+readU16 :: proc(reader: ^KeyBackupReader) -> u16 {
+	bytes := readBytes(reader, 2)
+	return endian.unchecked_get_u16le(bytes) if reader.ok else 0
+}
+
+@(private = "file")
 readU32 :: proc(reader: ^KeyBackupReader) -> u32 {
 	bytes := readBytes(reader, 4)
 	return endian.unchecked_get_u32le(bytes) if reader.ok else 0
@@ -722,11 +814,7 @@ readU64 :: proc(reader: ^KeyBackupReader) -> u64 {
 // An owned copy, "" when it does not fit, is too long, or is not UTF-8.
 @(private = "file")
 readString16 :: proc(reader: ^KeyBackupReader) -> string {
-	lengthBytes := readBytes(reader, 2)
-	if !reader.ok {
-		return ""
-	}
-	length := int(endian.unchecked_get_u16le(lengthBytes))
+	length := int(readU16(reader))
 	if length > KEY_BACKUP_STRING_MAX_BYTES {
 		reader.ok = false
 		return ""
@@ -823,6 +911,9 @@ keyBackupReadContents :: proc(
 			return .NewerKeyStore if store.newerFormat else .BadContents
 		}
 	}
+	if version >= 3 {
+		keyBackupReadDevices(&reader, contents) or_return
+	}
 	if version >= 2 {
 		messages := readBytes(&reader, 1)
 		if !reader.ok || messages[0] > 1 {
@@ -843,7 +934,62 @@ keyBackupReadContents :: proc(
 	if !namesOK || !keyBackupKeysAreValid(contents) {
 		return .BadContents
 	}
+	accountKey, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	if version < 3 {
+		contents.device = common.DevicePublicKeyBytes(accountKey)
+	}
+	entries: [common.DEVICES_EVER_MAX]common.DeviceEntry
+	for list in contents.deviceLists {
+		if _, err := common.verifyDeviceList(list, accountKey, entries[:]); err != .None {
+			return .BadContents
+		}
+	}
 	return .None
+}
+
+@(private = "file")
+keyBackupReadDevices :: proc(
+	reader: ^KeyBackupReader,
+	contents: ^KeyBackupContents,
+) -> KeyBackupError {
+	copy(contents.device[:], readBytes(reader, size_of(contents.device)))
+	keyCount := readU32(reader)
+	if !reader.ok || keyCount > KEY_BACKUP_OLDER_KEYS_MAX || contents.device == {} {
+		return .BadContents
+	}
+	// It never grows, so no copy of a key is left behind.
+	contents.olderKeys = make([dynamic]KeyBackupOlderKey, 0, keyCount)
+	for _ in 0 ..< keyCount {
+		append(&contents.olderKeys, KeyBackupOlderKey{})
+		key := &contents.olderKeys[len(contents.olderKeys) - 1]
+		copy(key.privateKey[:], readBytes(reader, size_of(key.privateKey)))
+		copy(key.kemSeed[:], readBytes(reader, size_of(key.kemSeed)))
+		key.createdAt = readU64(reader)
+		if !reader.ok ||
+		   mem.check_zero(key.privateKey[:]) ||
+		   mem.check_zero(key.kemSeed[:]) {
+			return .BadContents
+		}
+	}
+	listCount := readBytes(reader, 1)
+	if !reader.ok || int(listCount[0]) > common.DEVICE_LISTS_NAMED_MAX {
+		return .BadContents
+	}
+	for _ in 0 ..< listCount[0] {
+		length := int(readU16(reader))
+		append(&contents.deviceLists, slice.clone(readBytes(reader, length)))
+	}
+	deviceCount := readU16(reader)
+	if !reader.ok || deviceCount > common.DEVICES_EVER_MAX {
+		return .BadContents
+	}
+	for _ in 0 ..< deviceCount {
+		append(&contents.devices, KeyBackupDevice{})
+		device := &contents.devices[len(contents.devices) - 1]
+		copy(device.deviceKey[:], readBytes(reader, size_of(device.deviceKey)))
+		device.name = readString16(reader)
+	}
+	return reader.ok ? .None : .BadContents
 }
 
 // Whether the keys can be used: a public key derives from each. All-zero keys are what an

@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -93,7 +94,11 @@ netBegin :: proc(t: ^testing.T, net: ^Net, known := true) {
 		}
 		return transport.serverID == SERVER
 	}
-	e2eeStoreListsBridge = proc(transport: ^ClientServerTransport, lists: [][]u8) -> bool {
+	e2eeStoreListsBridge = proc(
+		transport: ^ClientServerTransport,
+		lists: [][]u8,
+		bundle: Maybe(common.DeviceKeyBundle),
+	) -> bool {
 		if transport.serverID != SERVER {
 			return false
 		}
@@ -394,8 +399,11 @@ testRemovedComputersAreNamedAsLeftOut :: proc(t: ^testing.T) {
 
 	sent := netWrite(desktop, 200, "not for the laptop")
 	expectWraps(sent.text, sent, ALICE, BOB)
+	// And the desktop's own from before the removal, which the server had in its last answer.
 	assert(
-		len(sent.leftOut) == 1 && sent.leftOut[0] == testOwnEncryptionKeyID(&net.laptop),
+		len(sent.leftOut) == 2 &&
+		slice.contains(sent.leftOut[:], testOwnEncryptionKeyID(&net.laptop)) &&
+		slice.contains(sent.leftOut[:], Config_heldKeys(desktop.config)[0]),
 		fmt.tprintf("expected the laptop's key named as left out, got %v", sent.leftOut),
 	)
 	// Bob has not heard of the removal: he waits for the list that the desktop names.

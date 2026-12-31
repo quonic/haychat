@@ -56,7 +56,8 @@ KAT_KEY_BACKUP_WITH_STORE ::
 	"7f8f7a5d422c0660eb8de0c63b9629ba735c402f21d8c35985f77611f40981e2e8a6ce9925b0f081" +
 	"8c8b52ba1147a9950933322ec3af5b5375ca751d0db8cea5f3e057726bf4f862c0968698d79f8318"
 
-// Version 2, without messages. The two above are version 1, which HayChat still opens.
+// Version 2, without messages, and version 3, which has the account's computers. The two above are
+// version 1. HayChat opens them all, and writes version 3.
 @(private = "file")
 KAT_KEY_BACKUP_2 ::
 	"48434b455942414b02000000200000000100000001000000c900e9a2de942a2dac86c18d351bc074" +
@@ -69,6 +70,29 @@ KAT_KEY_BACKUP_2 ::
 	"ab996c496a0627b0eb720af2b61c2e4c580f7f9d6203d2c55a3d16eb0b11c00921915e96781c5b2d" +
 	"b335aeddb38c989a46eb95193582742b195b5f287746a2de13c1fd8afeb02e541eb1f34ffd64857c" +
 	"883267"
+
+@(private = "file")
+KAT_KEY_BACKUP_3 ::
+	"48434b455942414b03000000200000000100000001000000a61008cd2c17636c0e3f1a4d6d3132ff" +
+	"14f1a200828033eb75bc30fb58308334261118dcc568b633d10200000d71fff3a515818a6e3abc38" +
+	"07a311243a3f8a84d92f31fb20cbbb8fae1a690d5b422287d189fcdf9a0f02505a2f5d4d0ecc9d2f" +
+	"83bff0846f67474cf3f7b75106f560bfe58a46663a9bc078011ab1d31ab5b4b0b9c2fdbd50666191" +
+	"0156e59a37988d729cd5e344fc37ff15d6fb803f951dfac973a498c1d6be10f2ba2cb82f79ea3d18" +
+	"78b49ab5d260d4502794aa1502f7e0a9c4ad194cb04896db6da0400a645a47033aeb20bf32b559d7" +
+	"855b5e28e45019c3938aaf5006a9e1fa62b853ea1129b4fd076416fbf5058695e0002885eee010f1" +
+	"1544f757f183f8dc2f732e3d82e611b48fbe1cd701dc89b3ea772cbe1e854fb2faac494522d16a3b" +
+	"4fc1f15e48f3b8f8c119ebc867d6486c8530f1f713721b866bd16f221a71667a54ac5dff6888e918" +
+	"3c0b8cfa0ec383aab904017183be9c81b760c3e028b667f46af7c16b24a079639b0042a1863e4b69" +
+	"e9a062a043fde8067497d3833ccf3fbc626f4d4083c563b905eb1eebc5fcd325da9176318f287554" +
+	"84d72535239975607bca05191e16e4a4b06c20ba70c9e76e05a077d185d55b1a47088f064746767b" +
+	"f2673c38be937ce05112c36f5b153a72e734d7e83a2e299ab1b93bcaadced5dd7ebd29dafe562318" +
+	"b293f526a45658e36b29ee300406f31837aa12f4bc5857be84e2ebc00e3d547c70daef5806368d44" +
+	"6ec714bfa595fdba9b38da02293e04705620f2655767d0bd17b499d85bf3d9e71e0e7267ba872415" +
+	"ce6f972556d4416f994fc26ba4eb3872df5d9ade902ae4810ebf1fe1d367a78454672e01888d0ce0" +
+	"86a03542f90dbaba9a9013eda14f10e73ae988a10190695f2288e7aa345ef54b4d8da3918367153f" +
+	"074327148673ccde3d32d336468fa812ee9f918ea086b52c501b937af37cef73b7c999bd7bf355fd" +
+	"9af5fd2b6d8141be38cf7492aa2706e48f29f0b3906ba12f87408a7feb9bddfcf56ef85cc2a5c9a2" +
+	"360cf018b42cac5ce273e84841e7370460bf4b1e2f025ba9d89e07aa39"
 
 // Cheap parameters, so that a test may seal and open many files.
 @(private = "file")
@@ -157,6 +181,36 @@ testKeyBackupContents :: proc() -> (contents: KeyBackupContents) {
 		},
 	)
 	append(&contents.stores, store)
+
+	// A second computer of the account wrote it, and had another encryption key before.
+	accountKey, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	contents.device = cast(common.DevicePublicKeyBytes)testLabelBytes("laptop")
+	append(
+		&contents.olderKeys,
+		KeyBackupOlderKey {
+			privateKey = cast(common.EncryptionPrivateKeyBytes)testLabelBytes("older x25519"),
+			kemSeed = contents.kemSeed,
+			createdAt = 1_763_000_000,
+		},
+	)
+	entries: [dynamic]common.DeviceEntry
+	defer delete(entries)
+	common.addDevice(&entries, common.DevicePublicKeyBytes(accountKey), 1_763_000_000)
+	common.addDevice(&entries, contents.device, 1_763_078_400)
+	list: [common.DEVICE_LIST_MAX_BYTES]u8
+	size, err := common.signDeviceList(
+		contents.identityPrivateKey,
+		1_763_078_400,
+		entries[:],
+		list[:],
+	)
+	assert(err == .None, fmt.tprintf("expected a device list, got %v", err))
+	append(&contents.deviceLists, slice.clone(list[:size]))
+	append(
+		&contents.devices,
+		KeyBackupDevice{common.DevicePublicKeyBytes(accountKey), strings.clone("Desktop")},
+		KeyBackupDevice{contents.device, strings.clone("")},
+	)
 	return
 }
 
@@ -223,11 +277,12 @@ testKeyBackupKeyVector :: proc(t: ^testing.T) {
 	testing.expect(t, slice.equal(key[:], expected), "expected the vector's key")
 }
 
-// The independent implementation's files open, and sealing the same contents with a version 2
+// The independent implementation's files open, and sealing the same contents with a version 3
 // file's header gives the same bytes.
 @(test)
 testKeyBackupFileVector :: proc(t: ^testing.T) {
-	for vector, index in ([]string{KAT_KEY_BACKUP_NO_STORES, KAT_KEY_BACKUP_2}) {
+	vectors := []string{KAT_KEY_BACKUP_NO_STORES, KAT_KEY_BACKUP_2, KAT_KEY_BACKUP_3}
+	for vector, index in vectors {
 		file := decodeKAT(vector)
 		defer delete(file)
 		contents: KeyBackupContents
@@ -250,6 +305,61 @@ testKeyBackupFileVector :: proc(t: ^testing.T) {
 			testing.expect(t, slice.equal(sealed, file), "expected the vector's bytes")
 		}
 	}
+}
+
+// The version 3 vector's contents. The caller frees them.
+testKeyBackupOpenNewestVector :: proc(contents: ^KeyBackupContents) {
+	file := decodeKAT(KAT_KEY_BACKUP_3)
+	defer delete(file)
+	err := keyBackupOpen(file, KAT_PASSPHRASE, contents)
+	assert(err == .None, fmt.tprintf("expected the vector to open, got %v", err))
+}
+
+// The phone wrote the version 3 vector: a key of its own from before, the account's list, and a
+// name for the other computer. An older file was written by the account's only one.
+@(test)
+testKeyBackupDevicesVector :: proc(t: ^testing.T) {
+	DAY :: 86_400
+	CREATED_AT :: 1_763_078_400
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	testKeyBackupOpenNewestVector(&contents)
+	accountKey, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	phoneSeed := testLabelBytes("haychat-key-backup-test-phone")
+	phone, _ := common.identityPublicKeyFromPrivateKey(common.IdentityPrivateKeyBytes(phoneSeed))
+	testing.expect_value(t, contents.device, common.DevicePublicKeyBytes(phone))
+	if testing.expect_value(t, len(contents.olderKeys), 1) {
+		older := contents.olderKeys[0]
+		privateKey := testLabelBytes("haychat-key-backup-test-older-encryption")
+		kemD := testLabelBytes("haychat-key-backup-test-older-kem-d")
+		kemZ := testLabelBytes("haychat-key-backup-test-older-kem-z")
+		testing.expect(t, slice.equal(older.privateKey[:], privateKey[:]))
+		testing.expect(t, slice.equal(older.kemSeed[:32], kemD[:]))
+		testing.expect(t, slice.equal(older.kemSeed[32:], kemZ[:]))
+		testing.expect_value(t, older.createdAt, CREATED_AT - DAY)
+	}
+	if testing.expect_value(t, len(contents.deviceLists), 1) {
+		entries: [common.DEVICES_EVER_MAX]common.DeviceEntry
+		list, err := common.verifyDeviceList(contents.deviceLists[0], accountKey, entries[:])
+		testing.expect_value(t, err, common.DeviceListError.None)
+		testing.expect_value(t, list.createdAt, CREATED_AT + DAY)
+		testing.expect_value(t, len(list.entries), 2)
+	}
+	if testing.expect_value(t, len(contents.devices), 2) {
+		first, second := contents.devices[0], contents.devices[1]
+		testing.expect_value(t, first.deviceKey, common.DevicePublicKeyBytes(accountKey))
+		testing.expect_value(t, first.name, "Desktop Å")
+		testing.expect_value(t, second.deviceKey, contents.device)
+		testing.expect_value(t, second.name, "")
+	}
+
+	file := decodeKAT(KAT_KEY_BACKUP_2)
+	defer delete(file)
+	older: KeyBackupContents
+	defer KeyBackupContents_deinit(&older)
+	testing.expect_value(t, keyBackupOpen(file, KAT_PASSPHRASE, &older), KeyBackupError.None)
+	testing.expect_value(t, older.device, common.DevicePublicKeyBytes(accountKey))
+	testing.expect_value(t, len(older.deviceLists) + len(older.olderKeys) + len(older.devices), 0)
 }
 
 // The contents of the vectors without a key store.
@@ -327,6 +437,12 @@ testKeyBackupRoundTrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, testKeyPinText(&after.pins[0]), testKeyPinText(&before.pins[0]))
 	testing.expect_value(t, KeyStore_roomHead(after^, 5), KeyStore_roomHead(before^, 5))
 	testing.expect(t, KeyStore_conversationEncrypted(after^, 2), "expected the no-downgrade flag")
+
+	testing.expect_value(t, opened.device, made.device)
+	testing.expect(t, slice.equal(opened.olderKeys[:], made.olderKeys[:]), "older keys")
+	testing.expect(t, slice.equal(opened.devices[:], made.devices[:]), "computers")
+	testing.expect_value(t, len(opened.deviceLists), 1)
+	testing.expect(t, slice.equal(opened.deviceLists[0], made.deviceLists[0]), "device list")
 }
 
 // The received-chain cache never enters a backup, in the plaintext or after an import.
@@ -361,12 +477,25 @@ testKeyBackupLeavesOutRoomChains :: proc(t: ^testing.T) {
 	endian.unchecked_put_u32le(length[:], u32(len(storeBytes)))
 	append(&withChains, ..length[:])
 	append(&withChains, ..storeBytes)
-	append(&withChains, 0) // No messages
+	append(&withChains, ..plaintext[len(plaintext) - 1 - testDevicesLength(made):])
 	opened: KeyBackupContents
 	defer KeyBackupContents_deinit(&opened)
 	testing.expect_value(t, keyBackupDecodeContents(withChains[:], &opened), KeyBackupError.None)
 	testing.expect_value(t, len(opened.stores), 1)
 	testing.expect_value(t, len(opened.stores[0].roomChains), 0)
+}
+
+// The bytes of contents' computers in the plaintext.
+@(private = "file")
+testDevicesLength :: proc(contents: KeyBackupContents) -> int {
+	length := 32 + 4 + (32 + 64 + 8) * len(contents.olderKeys) + 1 + 2
+	for list in contents.deviceLists {
+		length += 2 + len(list)
+	}
+	for device in contents.devices {
+		length += 32 + 2 + len(device.name)
+	}
+	return length
 }
 
 // The bytes from the last key store to the end of plaintext, whose last byte says whether there are
@@ -418,6 +547,8 @@ testKeyBackupTampered :: proc(t: ^testing.T) {
 		switch {
 		case index < 8:
 			testing.expectf(t, err == .NotABackup, "byte %d: %v", index, err)
+		case index == 8: // It says version 2 now.
+			testing.expectf(t, err == .WrongPassphrase, "byte %d: %v", index, err)
 		case index < 12:
 			testing.expectf(t, err == .NewerVersion, "byte %d: %v", index, err)
 		case index < 24:
@@ -831,7 +962,9 @@ testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
 	append(&plaintext, 0)
 	expectBad(t, plaintext[:])
 	pop(&plaintext)
-	// The last byte: no messages, messages, nonsense. Version 1 has none.
+	devicesAt := len(plaintext) - 1 - testDevicesLength(made)
+	// The last byte: no messages, messages, nonsense. Version 1 has none, and only version 3 has
+	// the computers in front of it.
 	for flag in 0 ..= 2 {
 		plaintext[len(plaintext) - 1] = u8(flag)
 		if flag == 2 {
@@ -851,9 +984,15 @@ testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
 	{
 		contents: KeyBackupContents
 		defer KeyBackupContents_deinit(&contents)
-		first := plaintext[:len(plaintext) - 1]
+		first := plaintext[:devicesAt]
 		testing.expect_value(t, keyBackupDecodeContents(first, &contents, 1), KeyBackupError.None)
 		KeyBackupContents_deinit(&contents)
+		first = plaintext[:devicesAt + 1]
+		flag := first[devicesAt]
+		first[devicesAt] = 0
+		testing.expect_value(t, keyBackupDecodeContents(first, &contents, 2), KeyBackupError.None)
+		KeyBackupContents_deinit(&contents)
+		first[devicesAt] = flag
 		testing.expect_value(
 			t,
 			keyBackupDecodeContents(plaintext[:], &contents, 1),
@@ -882,13 +1021,15 @@ testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
 	expectBad(t, plaintext[:])
 	plaintext[storeLengthAt - 32] ~= 1
 	endian.unchecked_put_u32le(plaintext[storeLengthAt - 36:], 2)
-	entry := slice.clone(plaintext[storeLengthAt - 32:])
-	defer delete(entry)
-	pop(&plaintext)
-	append(&plaintext, ..entry)
-	expectBad(t, plaintext[:])
-	resize(&plaintext, len(plaintext) - len(entry))
-	append(&plaintext, 0)
+	twice := slice.concatenate(
+		[][]u8 {
+			plaintext[:devicesAt],
+			plaintext[storeLengthAt - 32:devicesAt],
+			plaintext[devicesAt:],
+		},
+	)
+	defer delete(twice)
+	expectBad(t, twice)
 	endian.unchecked_put_u32le(plaintext[storeLengthAt - 36:], 1)
 
 	// No keys, and a name that is not UTF-8.
@@ -899,6 +1040,37 @@ testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
 	plaintext[serverCountAt - 1] = 0xff
 	expectBad(t, plaintext[:])
 	plaintext[serverCountAt - 1] = 'e'
+
+	// The computers: too many of each, no key, a list with a changed byte, and a name with a
+	// control character.
+	keyCountAt := devicesAt + 32
+	listCountAt := keyCountAt + 4 + 104
+	deviceCountAt := listCountAt + 1 + 2 + len(made.deviceLists[0])
+	Changed :: struct {
+		at:    int,
+		bytes: []u8,
+	}
+	noKey: [32]u8
+	for changed in ([]Changed {
+			{devicesAt, noKey[:]},
+			{keyCountAt, {2}},
+			{keyCountAt, {1, 0x10}}, // KEY_BACKUP_OLDER_KEYS_MAX + 1
+			{keyCountAt, {0xff, 0xff, 0xff, 0xff}},
+			{keyCountAt + 4, noKey[:]},
+			{listCountAt, {common.DEVICE_LISTS_NAMED_MAX + 1}},
+			{listCountAt, {0xff}},
+			{listCountAt + 1, {0, 0}},
+			{listCountAt + 1, {0xff, 0xff}},
+			{listCountAt + 3 + 40, {0x77}},
+			{deviceCountAt, {common.DEVICES_EVER_MAX + 1}},
+			{deviceCountAt + 2 + 32 + 2, {'\n'}},
+		}) {
+		before := slice.clone(plaintext[changed.at:][:len(changed.bytes)])
+		defer delete(before)
+		copy(plaintext[changed.at:], changed.bytes)
+		expectBad(t, plaintext[:])
+		copy(plaintext[changed.at:], before)
+	}
 
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)

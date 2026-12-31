@@ -175,6 +175,15 @@ answer was outside the counters and packet 0 was the first packet after it.
 `ServerRegistrationRequired` is a protocol error, and so is a sealed answer that does not open;
 both end the attempt, which is then retried.
 
+**Time.** From the connection on a peer has `HAYCHAT_SIGN_IN_SECONDS` (15) to sign in (#419). After
+that the server refuses it with `ServerAuthFailure` "Sign-in took too long", sealed if the session
+has keys, and disconnects. Another `ClientHello` does not start the time again. HayChat's client
+waits 10 seconds for the answer to its hello, so it has given up by then. A session that signs up has
+its [own time](#registration-protocol-25), and so has one that brings its device lists. A peer past
+the server's [limits for connections that are not signed
+in](server-configuration.md#connections-that-are-not-signed-in) gets no answer to its connection
+request at all.
+
 **Unencrypted refusals.** A `ServerAuthFailure` or `ServerProtocolError` can still arrive
 unencrypted, because a server without keys has no other way to refuse. Nothing vouches for such a
 packet: anybody who can send datagrams to the client under the server's address can make one. The
@@ -1331,8 +1340,8 @@ D7-D19). The rules in user terms are in
   second handshake), `Pending` 1 (a request
   waits; the session stays registering and gets `Created` or `Declined` when an approver
   decides), `Refused` 2 (`message` says why; the session stays registering), `Declined` 3 (an
-  approver declined; the session is disconnected). A session gets 5 answers and 10 minutes
-  before it is ended with `Refused` ("Too many sign-up attempts" or "Sign-up took too long");
+  approver declined; the session is disconnected). A session gets 5 answers and a time (10
+  minutes unless the operator says otherwise, `HAYCHAT_SIGN_UP_SECONDS`) before it is ended with `Refused` ("Too many sign-up attempts" or "Sign-up took too long");
   at most 64 sessions register at once, more get `ServerAuthFailure` "Too many sign-ups are in
   progress; try again later". Per-address limits (#105, no protocol change) answer in the same
   shapes: past an address's share of those sessions or its attempts, the session gets
@@ -1586,7 +1595,7 @@ rooms and voice since [protocol 55](#rooms-and-voice-with-several-devices-protoc
 missing is everything with which a user adds and removes one. Until then the server refuses every
 device list ("This server does not support more than one device
 yet") and every device key that is not the account key (`ServerDeviceRefused` NotSupported). One
-constant decides it (`DEVICE_LISTS_ENABLED` in `server/database_devices.odin`). Everything below
+constant decides it (`DEVICE_LISTS_ENABLED` in `common/device_protocol.odin`). Everything below
 that needs a list works only in a server built with `-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which
 is for tests.
 
@@ -1954,11 +1963,11 @@ history pages, in the conversation list, in edit histories and in
 signed. An empty `ownWrap` means that there is none for this device, or that the message is from
 before protocol 54: those stay in one piece, and `envelope` has all of it.
 
-**Older keys.** With `ClientHeldKeys{keyIds}` (274, at most 16, no answer, until the session ends) a
-device names older encryption keys of its account that it still has, for instance from a key backup.
-For a message without a wrap for the device itself the server then hands it the one for such a key,
-and since protocol 55 for a room key and a voice key too.
-It is of no use without the key, so claiming one gains nothing. No client sends it yet.
+**Older keys.** With `ClientHeldKeys{keyIds}` (274, at most 128, no answer, until the session ends)
+a device names older encryption keys of its account that it still has, for instance from a key
+backup. A client sends it before it asks for messages. For a message without a wrap for the device
+itself the server then hands it the one for such a key, and since protocol 55 for a room key and a
+voice key too. It is of no use without the key, so claiming one gains nothing.
 
 **Reports.** A [report](#message-reports-protocol-48) carries the `signer` too, and the handler's
 client checks with its own pin which device signed. A device that has been removed by now is named

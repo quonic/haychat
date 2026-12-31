@@ -168,6 +168,7 @@ KeysViewTest_wait :: proc(test: ^KeysViewTest) {
 KeysViewTest_opened :: proc(t: ^testing.T, test: ^KeysViewTest) {
 	KeysViewTest_wait(test)
 	testing.expect_value(t, test.state.keyBackup.importError, "")
+	keyBackupTestAnswer(test.state)
 }
 
 // Clicks the middle of a widget that is in view.
@@ -576,6 +577,7 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	testing.expect(t, !state.keyBackup.restored, "expected nothing else restored")
 
 	// A restore that fails after the confirmation says so in view, too.
+	keyBackupTestRemoved(state)
 	KeysViewTest_click(&test, KeysViewTest_ready(&test, path))
 	KeysViewTest_opened(t, &test)
 	KeysViewTest_scroll(&test, -100)
@@ -780,6 +782,7 @@ testKeyBackupAddedIsInView :: proc(t: ^testing.T) {
 
 	// After a restore: together with the note that says so, and before the warning, whose page
 	// the messages do not scroll.
+	keyBackupTestRemoved(state)
 	KeysViewTest_open(t, &test, path)
 	State_keyBackupToggleAccepted(state)
 	KeysViewTest_scroll(&test, -100)

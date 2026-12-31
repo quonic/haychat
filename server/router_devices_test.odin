@@ -244,7 +244,7 @@ routerDevicesTestNewMinute :: proc(h: ^RouterTestHarness, peerID: u32) {
 // A normal build takes no second device and no list, whatever is signed.
 @(test)
 testDeviceGateIsClosed :: proc(t: ^testing.T) {
-	if DEVICE_LISTS_ENABLED {
+	if common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)
@@ -440,7 +440,7 @@ testConfirmSignIn :: proc(t: ^testing.T) {
 // A device that the server does not know may bring the lists, three times, and only that.
 @(test)
 testSignInBringsDeviceLists :: proc(t: ^testing.T) {
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)
@@ -637,7 +637,7 @@ testSignInBringsDeviceLists :: proc(t: ^testing.T) {
 // largest lists, and no other session's before it has signed in.
 @(test)
 testDeviceListPacketSizes :: proc(t: ^testing.T) {
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)
@@ -690,7 +690,7 @@ testDeviceListPacketSizes :: proc(t: ^testing.T) {
 // Sessions that bring lists count like registering ones, and have a minute.
 @(test)
 testBringingDeviceListsIsLimited :: proc(t: ^testing.T) {
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)
@@ -736,7 +736,7 @@ testBringingDeviceListsIsLimited :: proc(t: ^testing.T) {
 // A removed or a sixth device hears so, with the lists that say it.
 @(test)
 testSignInRefusesDevicesThatDoNotCount :: proc(t: ^testing.T) {
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)
@@ -767,7 +767,7 @@ testSignInRefusesDevicesThatDoNotCount :: proc(t: ^testing.T) {
 // The lists that a session brought go into the account that it registers.
 @(test)
 testRegistrationKeepsTheDeviceLists :: proc(t: ^testing.T) {
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)
@@ -893,7 +893,7 @@ testRegistrationKeepsTheDeviceLists :: proc(t: ^testing.T) {
 // ClientStoreDeviceLists and ClientFetchDeviceLists of a signed-in session.
 @(test)
 testStoreAndFetchDeviceLists :: proc(t: ^testing.T) {
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)
@@ -1064,7 +1064,7 @@ testStoreAndFetchDeviceLists :: proc(t: ^testing.T) {
 // the database's to say (databasePublishBundle).
 @(test)
 testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)
@@ -1221,7 +1221,7 @@ testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
 // the server asked for or did not store costs nothing.
 @(test)
 testKeyChangesAreCountedPerDevice :: proc(t: ^testing.T) {
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)
@@ -1422,7 +1422,7 @@ testKeyChangesAreCountedPerDevice :: proc(t: ^testing.T) {
 // the account, and does both when the session that brought it is gone.
 @(test)
 testStoredDeviceListEndsSessions :: proc(t: ^testing.T) {
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		return
 	}
 	routerTestLock(t)

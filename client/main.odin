@@ -68,6 +68,9 @@ StateProcess :: struct {
 	networkWakeData:        rawptr,
 	// Only the real app writes config.json; states built by tests never touch the disk.
 	persistConfig:          bool,
+	// The harness: it writes config.json for a change of the account's devices and their keys,
+	// without which a profile that starts again is another computer, and for nothing else.
+	persistDevices:         bool,
 	// Whether the window has input focus. Only the GUI sets it; a conversation counts as
 	// viewed (marked read, no new badge) only while it is set (read_state.odin).
 	windowFocused:          bool,
@@ -167,6 +170,8 @@ State :: struct {
 	// Account encryption keys per server (e2ee_state.odin): the key store and what this
 	// session learned about each peer's key.
 	e2ee:                           [dynamic]ServerE2EEState,
+	// This account's devices, and what the user is asked about them (device_changes.odin).
+	ownDevices:                     OwnDevices,
 	// Where key stores are written (keystore.odin); empty keeps them in memory, which is what
 	// states built by tests do. init and the headless harness set it.
 	keyStoreDir:                    string,
@@ -382,6 +387,7 @@ State_deinit :: proc(state: ^State) {
 	// While the key stores it reports to are still there.
 	State_messageCacheDeinit(state)
 	KeyBackupForm_deinit(&state.keyBackup)
+	OwnDevices_deinit(&state.ownDevices)
 	StorageForm_deinit(&state.storage)
 	SettingsFileForm_deinit(&state.settingsFile)
 	State_attachmentUIDeinit(state)

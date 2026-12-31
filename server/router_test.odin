@@ -115,6 +115,9 @@ routerTestHarness_init :: proc() -> RouterTestHarness {
 	config.videoEnabled = DEFAULT_VIDEO_ENABLED
 	config.videoMaxPacketsPerSecond = DEFAULT_VIDEO_MAX_PACKETS_PER_SECOND
 	config.videoMaxKbpsPerSession = DEFAULT_VIDEO_MAX_KBPS_PER_SESSION
+	// The defaults loadSignInLimitConfig would give that the router reads.
+	config.signInLimit = DEFAULT_SIGN_IN_SECONDS * time.Second
+	config.signUpLimit = DEFAULT_SIGN_UP_SECONDS * time.Second
 
 	pm := initProcessManager(config)
 	pm.config.networkEndpoint, _ = IPC_Client_init(&pm.config.networkContext)

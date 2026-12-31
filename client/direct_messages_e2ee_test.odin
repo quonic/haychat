@@ -953,6 +953,136 @@ dmTestExpectOpens :: proc(
 	)
 }
 
+// #86, section 10.5: bob removed his laptop on another computer, and his only computer left has not
+// been started since. Whatever the server still has of it, its key is one that the laptop may have.
+// Messages to him wait, and nothing offers to send them without encryption, until it has a new one.
+@(test)
+testDirectMessagesWaitForANewKey :: proc(t: ^testing.T) {
+	dmTestBegin(t)
+	defer free_all(context.temp_allocator)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	keys := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	dmTestApplyBundle(&alice, keys)
+	account := testDeviceAccountOf(&bob, DM_E2EE_TEST_BOB)
+	laptop := TestDeviceAccount_add(&account, 2_000)
+	both := TestDeviceAccount_list(account, 2_000)
+	old := testBundleOfKeys(account, account.first, serverKey, keys, keys.createdAt + 1, both)
+	testApplyDeviceLists(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, both)
+	dmTestApplyBundle(&alice, old)
+	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(info.canEncrypt, fmt.tprintf("expected bob's key usable, got %v", info))
+
+	TestDeviceAccount_remove(&account, laptop, 3_000)
+	removal := TestDeviceAccount_list(account, 3_000)
+	testApplyDeviceLists(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, removal)
+	_, _, _ = dmTestSend(&alice, DM_E2EE_TEST_BOB, "are you there")
+	// An honest server has no key of his any more, and another one shows the old one.
+	missing := [1]int{DM_E2EE_TEST_BOB}
+	for isHonest in ([]bool{false, true}) {
+		if isHonest {
+			dmTestApplyKeys(&alice, nil, missing[:])
+		} else {
+			dmTestApplyBundle(&alice, old)
+		}
+		info = State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+		assert(
+			info.state == .AwaitingNewKey &&
+			!info.canEncrypt &&
+			!directFallbackAvailable(info) &&
+			directSendMode(info, true) == .Queue,
+			fmt.tprintf("expected the wait for a new key, got %v", info),
+		)
+		view := buildDirectComposerView(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, "bob")
+		assert(
+			view.mode == .SettingUp &&
+			!view.showSwitch &&
+			len(view.queued) == 1 &&
+			view.note == "bob has to start HayChat once. Your messages wait.",
+			fmt.tprintf("expected the composer to say so, got %v", view),
+		)
+		assert(directMessageSendBridgeTestCount == 0, "expected nothing sent")
+	}
+
+	testMoveEncryptionKey(&bob)
+	moved := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	moved.createdAt = keys.createdAt + 2
+	dmTestApplyBundle(
+		&alice,
+		testBundleOfKeys(account, account.first, serverKey, moved, moved.createdAt, removal),
+	)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		directMessageSendBridgeTestCount == 1 &&
+		len(conversation.queued) == 0 &&
+		testEnvelopeKeyIDFor(dmTestLastEnvelope(), DM_E2EE_TEST_BOB) ==
+			testOwnEncryptionKeyID(&bob),
+		"expected the message sent, sealed to the new key",
+	)
+}
+
+// The same with a server whose database was restored from before the removal (dev/device-proof.sh):
+// it shows an older key than the pinned one, then none, and then a new one, of the device that
+// signed in first. The message waits through all of that, also for the answer after it, which says
+// what bob's other devices have.
+@(test)
+testDirectMessagesWaitAfterADatabaseRestore :: proc(t: ^testing.T) {
+	dmTestBegin(t)
+	defer free_all(context.temp_allocator)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	keys := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	dmTestApplyBundle(&alice, keys)
+	account := testDeviceAccountOf(&bob, DM_E2EE_TEST_BOB)
+	laptop := TestDeviceAccount_add(&account, 2_000)
+	both := TestDeviceAccount_list(account, 2_000)
+	old := testBundleOfKeys(account, account.first, serverKey, keys, keys.createdAt + 1, both)
+	TestDeviceAccount_remove(&account, laptop, 3_000)
+	removal := TestDeviceAccount_list(account, 3_000)
+	testApplyDeviceLists(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, both)
+	testApplyDeviceLists(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, removal)
+	testMoveEncryptionKey(&bob)
+	moved := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	createdAt := keys.createdAt + 2
+	moved = testBundleOfKeys(account, account.first, serverKey, moved, createdAt, removal)
+	dmTestApplyBundle(&alice, moved)
+	keyState :: proc(alice: ^State) -> E2EEKeyState {
+		return State_e2eePeerKeyInfo(alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB).state
+	}
+	testing.expect_value(t, keyState(&alice), E2EEKeyState.Unverified)
+
+	dmTestApplyBundle(&alice, old)
+	testing.expect_value(t, keyState(&alice), E2EEKeyState.InvalidKey)
+	State_e2eeReceiveUserKeys(
+		&alice,
+		DM_E2EE_TEST_SERVER,
+		nil,
+		{DM_E2EE_TEST_BOB},
+		deviceLists = {{DM_E2EE_TEST_BOB, removal}},
+	)
+	testing.expect_value(t, keyState(&alice), E2EEKeyState.AwaitingNewKey)
+	_, _, _ = dmTestSend(&alice, DM_E2EE_TEST_BOB, "are you there")
+	changed := ClientTransportRuntimeEvent {
+		kind     = .UserKeyChanged,
+		serverID = DM_E2EE_TEST_SERVER,
+		userKey  = moved,
+	}
+	State_applyRuntimeEvent(&alice, &changed)
+	ClientTransportRuntimeEvent_deinit(&changed)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		len(conversation.queued) == 1 && directMessageSendBridgeTestCount == 0,
+		"expected the message to wait for what bob's other devices have",
+	)
+	dmTestApplyBundle(&alice, moved)
+	assert(
+		len(conversation.queued) == 0 && directMessageSendBridgeTestCount == 1,
+		"expected the message sent",
+	)
+}
+
 // Protocol 50 (#86): bob's bundle names a device list that alice does not have. It may say that a
 // device was removed, so her messages wait in the queue until the list is here, and nothing offers
 // to send them without encryption. With the list and his keys they go out sealed to the same key.
@@ -1044,6 +1174,9 @@ testDirectMessagesWaitForADeviceList :: proc(t: ^testing.T) {
 // restored a backup as well.
 @(test)
 testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
+	if common.DEVICE_LISTS_ENABLED {
+		return // a restored profile is another device, with a bundle of its own
+	}
 	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	dir := configTestCreateTempDir("hc84_direct")
@@ -1134,6 +1267,9 @@ testDirectFirstMessagesAfterAKeyRestore :: proc(t: ^testing.T) {
 // the restored client has.
 @(test)
 testDirectFirstMessageToARestoredOlderKey :: proc(t: ^testing.T) {
+	if common.DEVICE_LISTS_ENABLED {
+		return // nobody writes to a restored profile's older key any more
+	}
 	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	dir := configTestCreateTempDir("hc84_direct_older")

@@ -130,6 +130,8 @@ import "core:time/datetime"
 
 ROOM_WAITING_FOR_KEY_FORMAT :: "Waiting for this message's key from %s"
 // The client gave up on its chain (message_sync.odin). A key that comes late still opens it.
+// Protocol 55: State_roomKeyNeverComes.
+ROOM_BEFORE_DEVICE_TEXT :: "This message is from before this computer was on this account."
 ROOM_KEY_NEVER_CAME_TEXT :: "You can't read this message. Its key never reached this device."
 ROOM_NOT_A_LOG_MEMBER_NOTE :: "You are not a member of this room's member list"
 ROOM_NO_ENCRYPTION_KEY_NOTE :: "This profile has no valid encryption key"
@@ -773,6 +775,7 @@ RoomChainKeys :: struct {
 	hasOwnKeyPair:           bool,
 	// Protocol 40: opens version 2 envelopes (DirectOpenKeys.ownKEMKey).
 	ownKEMKey:               ^mlkem.Decapsulation_Key,
+	olderKeys:               []common.OpeningKey, // DirectOpenKeys.olderKeys
 }
 
 RoomChainKeys_wipe :: proc(keys: ^RoomChainKeys) {
@@ -790,6 +793,7 @@ State_roomChainKeys :: proc(state: ^State, serverID: int) -> (keys: RoomChainKey
 		ownKeyPair              = direct.ownKeyPair,
 		hasOwnKeyPair           = direct.hasOwnKeyPair,
 		ownKEMKey               = direct.ownKEMKey,
+		olderKeys               = direct.olderKeys,
 	}
 	direct.ownKeyPair = {}
 	DirectOpenKeys_wipe(&direct)
@@ -851,6 +855,12 @@ State_roomOpenEntry :: proc(
 		State_roomOpenEntryContent(state, serverID, roomID, keys, entry, &opened)
 		entry.signedWith = opened.identityKey
 		State_messageCacheRoomOpened(state, serverID, roomID, entry, opened)
+	}
+	#partial switch entry.security.protection {
+	case .Plain, .Encrypted:
+		if entry.security.device.state == .Current {
+			State_contactHeard(state, serverID, entry.senderId, entry.timestamp)
+		}
 	}
 	entry.earlierIdentity = State_messageSentEarlierIdentity(
 		state,
@@ -1808,6 +1818,9 @@ State_roomChainsRequestKey :: proc(state: ^State, serverID, roomID: int, ref: Ro
 	   !State_ownHasOtherDevices(state, serverID) {
 		return
 	}
+	if State_roomKeyNeverComes(state, serverID, roomID, ref.senderUserID, ref.epoch) {
+		return
+	}
 	room := State_roomChainRoom(state, serverID, roomID)
 	for requested in room.requested {
 		if requested == ref {
@@ -2326,6 +2339,7 @@ State_roomChainsTakeEnvelope :: proc(
 			keys.ownKeyPair,
 			common.RoomKeyEnvelope_ownWrap(envelope^),
 			keys.ownKEMKey,
+			keys.olderKeys,
 		)
 	} else {
 		distribution, err = common.openSenderKeyDistribution(
@@ -2343,6 +2357,7 @@ State_roomChainsTakeEnvelope :: proc(
 			keys.ownKeyPair,
 			common.RoomKeyEnvelope_ownWrap(envelope^),
 			keys.ownKEMKey,
+			keys.olderKeys,
 		)
 	}
 	defer crypto.zero_explicit(&distribution, size_of(distribution))
@@ -2510,6 +2525,8 @@ State_receiveRoomKeys :: proc(state: ^State, event: ^ClientTransportRuntimeEvent
 	} else {
 		E2EERetry_sooner(&room.setupRetry, State_e2eeNowMS(state), rand.float64())
 	}
+	// Some of what waits is settled by that: no key was there for it (State_roomKeyNeverComes).
+	State_messageSyncRecheck(state, serverID, .Room, roomID)
 	State_roomChainsFollowUp(state, serverID, roomID)
 }
 
@@ -3312,7 +3329,8 @@ State_roomChainsPump :: proc(state: ^State, serverID, roomID: int) {
 		State_roomChainsRefuseQueue(state, serverID, roomID, note)
 		return
 	}
-	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 {
+	if State_roomLogWaitsForRemoval(state, serverID, roomID) != 0 ||
+	   State_ownKeyOutdated(state, serverID) {
 		return
 	}
 	epoch := log.state.version
@@ -4112,6 +4130,16 @@ State_roomChainsEditRefused :: proc(state: ^State, serverID, messageID: int, bas
 	}
 }
 
+// This computer has another device key now (State_becomeDevice). Readers take a chain only from the
+// device that signed its envelope, so every room starts a new one.
+State_roomChainsDeviceChanged :: proc(state: ^State) {
+	for &chains in state.roomChains {
+		for &room in chains.rooms {
+			RoomChainRoom_dropSending(&room)
+		}
+	}
+}
+
 // Requests in flight died with the session: fetches and requests start over, a distribution
 // that was never acknowledged takes its chain with it. Messages in flight may have been stored:
 // they join the ones the history is searched for (sent_outcomes.odin), and an edit is dropped,
@@ -4227,6 +4255,15 @@ roomMessageDisplay :: proc(
 		if entry.security.wait == .Key {
 			header := entry.security.header
 			chain := RoomChainRef{header.epoch, entry.senderId, header.chainID}
+			if State_roomKeyNeverComes(
+				state,
+				serverID,
+				entry.roomId,
+				entry.senderId,
+				header.epoch,
+			) {
+				return ROOM_BEFORE_DEVICE_TEXT, true, ""
+			}
 			if State_messageSyncLeftBehind(state, serverID, entry.roomId, chain) {
 				return ROOM_KEY_NEVER_CAME_TEXT, true, ""
 			}

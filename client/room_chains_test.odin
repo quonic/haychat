@@ -77,7 +77,11 @@ roomChainTestLogBridge :: proc(transport: ^ClientServerTransport, request: RoomL
 roomChainTestUploads: [dynamic]common.DeviceListName
 
 @(private = "file")
-roomChainTestUploadBridge :: proc(transport: ^ClientServerTransport, lists: [][]u8) -> bool {
+roomChainTestUploadBridge :: proc(
+	transport: ^ClientServerTransport,
+	lists: [][]u8,
+	bundle: Maybe(common.DeviceKeyBundle),
+) -> bool {
 	if transport.serverID != ROOM_CHAIN_TEST_SERVER {
 		return false
 	}
@@ -1762,6 +1766,9 @@ testRoomChainsLoadEveryMembersKeyBeforeSealing :: proc(t: ^testing.T) {
 // who pinned the bundle the restore signed again, open it.
 @(test)
 testRoomChainsFirstMessageAfterAKeyRestore :: proc(t: ^testing.T) {
+	if common.DEVICE_LISTS_ENABLED {
+		return // a restored profile is another device, with a bundle of its own
+	}
 	roomChainTestBegin(t)
 	defer free_all(context.temp_allocator)
 	dir := configTestCreateTempDir("hc84_room")
@@ -2441,7 +2448,7 @@ testKeyStoreKeepsRoomChains :: proc(t: ^testing.T) {
 	data, ok := keyStoreEncode(store)
 	assert(ok, "expected the store to encode")
 	defer delete(data)
-	assert(strings.contains(string(data), `"format": 9`), "expected format 9")
+	assert(strings.contains(string(data), `"format": 10`), "expected format 10")
 	parsed := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&parsed)
 	got, found := KeyStore_roomChain(&parsed, 5, 3, 2, chain.chainID)
