@@ -188,6 +188,8 @@ State :: struct {
 	// passphrases, the running key derivation and an opened backup that waits for its
 	// confirmation. An import builds State again, except StateProcess.
 	keyBackup:                      KeyBackupForm,
+	// Settings → Devices (devices_window.odin).
+	devices:                        DevicesForm,
 	// Settings → Storage (view_storage.odin).
 	storage:                        StorageForm,
 	// Settings → General's settings file (#68, settings_file_state.odin): an import that waits
@@ -385,6 +387,7 @@ State_deinit :: proc(state: ^State) {
 	State_messageCacheDeinit(state)
 	KeyBackupForm_deinit(&state.keyBackup)
 	OwnDevices_deinit(&state.ownDevices)
+	DevicesForm_deinit(&state.devices)
 	StorageForm_deinit(&state.storage)
 	SettingsFileForm_deinit(&state.settingsFile)
 	State_attachmentUIDeinit(state)

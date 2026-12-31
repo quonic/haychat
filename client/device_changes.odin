@@ -314,10 +314,17 @@ State_removeDevice :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes
 // signed in for has not come yet. The servers hand it out after the removal too.
 OWN_DEVICE_GONE_PATIENCE_MS :: 10 * 60 * 1000
 
-// Removes the computers that the user said are gone when they restored a backup (section 10.4),
-// once this one has what was sent to them. So their own messages are here, without a mark, before
-// anybody calls them a removed computer's.
+// Makes a copy that waited for a place a device of its own once there is one. Removes the
+// computers that the user said are gone when they restored a backup (section 10.4), once this one
+// has what was sent to them. So their own messages are here, without a mark, before anybody calls
+// them a removed computer's.
 State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
+	if state.ownDevices.choosing && !Config_isFull(state.config) {
+		// Somebody made room for this copy on another computer.
+		state.ownDevices.choosing = false
+		State_copyBecomesDevice(state)
+		changed = true
+	}
 	gone: Maybe(common.DevicePublicKeyBytes)
 	for device in state.config.own_devices {
 		deviceKey: common.DevicePublicKeyBytes
@@ -329,7 +336,7 @@ State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
 	nowMS := State_e2eeNowMS(state)
 	deviceKey, isGone := gone.?
 	if !isGone || nowMS < state.ownDevices.goneDueMS {
-		return false
+		return
 	}
 	isSignedIn, isComplete := false, true
 	for server in state.config.servers {
