@@ -3,6 +3,7 @@ package client
 import "../common"
 import "core:fmt"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 
 // What the client does once per frame for the chains of a room, however many come in it (#79): a
@@ -99,7 +100,9 @@ chainsOnDisk :: proc(state: ^State) -> int {
 	if state.messageCache.worker != nil {
 		MessageCacheWorker_pump(state.messageCache.worker, true)
 	}
-	store := keyStoreLoad(state.e2ee[0].store.path, state.e2ee[0].store.serverPublicKey)
+	// The loaded store owns its path.
+	path := strings.clone(state.e2ee[0].store.path)
+	store := keyStoreLoad(path, state.e2ee[0].store.serverPublicKey)
 	defer KeyStore_deinit(&store)
 	return KeyStore_roomChainCount(store, ROOM)
 }
