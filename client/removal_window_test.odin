@@ -402,6 +402,7 @@ testARemovedComputerIsCalledLostLater :: proc(t: ^testing.T) {
 
 	DevicesViewTest_click(t, &test, ui.idOf("devices-past"))
 	expectShown(t, &test, "Laptop")
+	testing.expect(t, !hasWidget(&test, "removed-tell"), "expected no word for contacts of it")
 	DevicesViewTest_click(t, &test, ui.idOf("removed-lost", 0))
 	expectShown(t, &test, "Was Laptop lost or stolen?")
 	expectShown(t, &test, DEVICE_LOST_LATER_TEXT)
@@ -433,6 +434,39 @@ testARemovedComputerIsCalledLostLater :: proc(t: ^testing.T) {
 	State_devicesAskRemove(state, laptop.key, .Lost)
 	testing.expect(t, state.devices.removal.isDay, "expected the day of before")
 	testing.expect_value(t, string(state.devices.removal.day[:]), "2026-12-24")
+}
+
+// No server was connected when the computer was removed, as after a restore, or HayChat was closed
+// on that page. The contacts can still be told: the page comes back from the list.
+@(test)
+testTheContactsCanBeToldLater :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	laptop := initTest(&test, false)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	connection := State_serverConnectionIndex(state^, SERVER)
+	state.serverConnections[connection].status = .Failed
+	State_devicesAskRemove(state, laptop.key, .Lost)
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
+	testing.expect_value(t, state.devices.page, DevicesPage.LockedOut)
+	testing.expect(t, !hasWidget(&test, "contacts-send"), "expected nobody to write to")
+	expectShown(t, &test, DEVICE_LOST_TELL_LATER_TEXT)
+	State_devicesShowPage(state, .List)
+
+	testApplyConnectedAs(state, SERVER, SELF, false)
+	testApplyUserList(state, SERVER, {id = SELF, nickname = "alice"}, {id = 2, nickname = "bob"})
+	testApplyConversations(state, SERVER, {id = 2, nickname = "bob"})
+	conversation := &State_serverDirectCache(state, SERVER).conversations[0]
+	delete(conversation.lastTimestamp)
+	conversation.lastTimestamp = formatServerTimestampUS(e2eeNowUnix() * 1_000_000)
+	DevicesViewTest_click(t, &test, ui.idOf("devices-past"))
+	DevicesViewTest_click(t, &test, ui.idOf("removed-tell", 0))
+	testing.expect_value(t, state.devices.page, DevicesPage.LockedOut)
+	testing.expect_value(t, state.devices.device, laptop.key)
+	expectShown(t, &test, "Tell your contacts now?")
+	expectShown(t, &test, "Send it")
+	testing.expect(t, !DevicesViewTest_shows(&test, DEVICE_LOST_TELL_LATER_TEXT))
+	testing.expect_value(t, string(state.devices.message[:]), DEVICES_CONTACTS_MESSAGE)
 }
 
 // The first word is from a computer whose clock is ahead, as Windows beside Linux on one computer

@@ -86,6 +86,10 @@ DEVICE_REMOVAL_OLDER_WARNING ::
 	"Your account's key is on it too, locked with the passphrase that you had before. Whoever has " +
 	"the computer and knows or finds that one can add it again."
 
+// On the page about a lost computer while there is nobody to write to, and why that may be.
+DEVICE_LOST_TELL_LATER_TEXT ::
+	"Once HayChat is signed in, you can send your contacts a message from this page. Later you find " +
+	"it under Removed computers…, with Tell your contacts…."
 DEVICES_CONTACTS_MESSAGE ::
 	"One of my computers was lost, and I have removed it from my account. If a message from me " +
 	"looks odd to you, ask me another way."
@@ -249,7 +253,9 @@ State_removalEnded :: proc(
 	}
 }
 
-// The page about a computer that was lost and is off the account.
+// The page about a computer that was lost and is off the account. It comes after the removal, and
+// again from the list of those that were removed: at first there was perhaps no server to tell
+// anybody through.
 State_showLockedOut :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) {
 	State_devicesShowPage(state, .LockedOut)
 	form := &state.devices

@@ -2575,8 +2575,8 @@ account with a passphrase the page also has `passphrase-current`. After a lost c
 about it, with `contacts-text`, `contacts-send` and `contacts-later`. Its heading is "… is removed from
 your account." until every server has said that it knows, and then "… is locked out." if the account has
 a passphrase.
-`devices-past` (**Removed computers…**) opens the list of those, with `removed-lost N` and
-`removed-back`.
+`devices-past` (**Removed computers…**) opens the list of those, with `removed-lost N`, `removed-back`,
+and beside a lost one `removed-tell N`, which opens the page about it again.
 
 **Add a computer…** has the widgets of the backup (`keys-export-messages`, `keys-export`), and
 `keys-other-words`, `keys-own-passphrase` (then `keys-export-passphrase` and `keys-export-repeat`) and

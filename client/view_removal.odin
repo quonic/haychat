@@ -9,7 +9,7 @@ import "ui"
 // Widget IDs, for the UI script: remove-lost, remove-unused, remove-no-day, remove-day,
 // remove-day-text, devices-remove-confirm and devices-remove-cancel, with the ones of the
 // passphrase (view_account_passphrase.odin); contacts-text, contacts-send and contacts-later;
-// removed-lost with the number of the row, and removed-back.
+// removed-lost and removed-tell with the number of the row, and removed-back.
 
 // The page that asks. Returns whether it is done with.
 viewDevicesRemoval :: proc(
@@ -250,6 +250,10 @@ viewLockedOut :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 
 	contacts := State_contactsToTell(state)
 	if len(contacts) == 0 {
+		if len(State_serversNotToldText(state)) > 0 {
+			serverSettingsWrapped(ctx, column, DEVICE_LOST_TELL_LATER_TEXT, theme.fg)
+			_ = ui.cutTop(column, sectionGap)
+		}
 		row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 		if serverSettingsButton(ctx, &row, ui.idOf("contacts-later"), "Go on", .Primary) {
 			State_devicesAfterLost(state)
@@ -318,6 +322,12 @@ viewRemovedDevices :: proc(
 		label := row.isLost ? "Another day…" : "It was lost or stolen…"
 		if serverSettingsButton(ctx, &buttons, ui.idOf("removed-lost", index), label, .Plain) {
 			State_devicesAskRemove(state, row.deviceKey, .Lost)
+			ui.requestFrame(ctx)
+		}
+		tellID := ui.idOf("removed-tell", index)
+		if row.isLost &&
+		   serverSettingsButton(ctx, &buttons, tellID, "Tell your contacts…", .Plain) {
+			State_showLockedOut(state, row.deviceKey)
 			ui.requestFrame(ctx)
 		}
 		_ = ui.cutTop(column, sectionGap)
