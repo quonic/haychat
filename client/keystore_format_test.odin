@@ -102,9 +102,9 @@ format
 lost_answers.answered_at
 lost_answers.device_key
 lost_answers.did
+lost_answers.heard_at
 lost_answers.room_id
 lost_answers.stays
-lost_answers.told_at
 lost_answers.told_by
 lost_answers.user_id
 lost_devices

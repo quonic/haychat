@@ -467,7 +467,7 @@ State_receiveOwnLost :: proc(
 			deviceKey = lostKey,
 			answer    = answer,
 			toldBy    = from.deviceKey,
-			toldAt    = e2eeNowUnix(),
+			heardAt   = ownNowMS(),
 		}
 		if KeyStore_hearLostAnswer(&e2ee.store, told) {
 			e2ee.toldChanged = true

@@ -746,7 +746,7 @@ testTheOthersLeaveItToTheOneThatWasAsked :: proc(t: ^testing.T) {
 		deviceKey = net.laptop.key,
 		answer    = {ROOM, CAROL, {.LetIn}, false, 5},
 		toldBy    = {0 = 77},
-		toldAt    = e2eeNowUnix(),
+		heardAt   = ownNowMS(),
 	}
 	KeyStore_hearLostAnswer(store, told)
 	State_roomLostChanged(desktop)
@@ -755,7 +755,7 @@ testTheOthersLeaveItToTheOneThatWasAsked :: proc(t: ^testing.T) {
 		len(roomChainTestAppended) == 0 && writes(&net, .Desktop, "waits") == {},
 		"expected it left to the other one",
 	)
-	store.lostAnswers[0].toldAt -= ROOM_UNDO_OTHERS_SECONDS
+	store.lostAnswers[0].heardAt -= ROOM_UNDO_OTHERS_SECONDS * 1_000
 	State_roomLostChanged(desktop)
 	State_roomLogsTick(desktop)
 	action, target := lastChange()

@@ -338,59 +338,152 @@ testWhatWasTakenBackIsSettled :: proc(t: ^testing.T) {
 	)
 }
 
-// An answer counts by when it was given, whoever tells it and in whatever order.
+// An answer counts by when it was given, whoever tells it and in whatever order. What the user says
+// here counts whatever there was before.
 @(test)
 testTheLaterAnswerCounts :: proc(t: ^testing.T) {
 	account := testDeviceAccount(OWN_TEST_ALICE)
 	laptop, phone := TestDeviceAccount_add(&account, 2_000), TestDeviceAccount_add(&account, 2_001)
-	answer :: proc(
-		stays: bool,
-		at: u64,
-		toldBy := common.DevicePublicKeyBytes{},
-	) -> KeyStoreLostAnswer {
-		return {answer = {5, 9, {.LetIn}, stays, at}, toldBy = toldBy, toldAt = 400}
-	}
+	NOW :: 1_000_000
+	HOUR :: 60 * 60 * 1_000
 	store: KeyStore
 	defer KeyStore_deinit(&store)
-	hear :: proc(store: ^KeyStore, lost: TestDevice, answer: KeyStoreLostAnswer) -> bool {
-		answer := answer
-		answer.deviceKey = lost.key
-		return KeyStore_hearLostAnswer(store, answer)
+	hear :: proc(
+		store: ^KeyStore,
+		lost: TestDevice,
+		stays: bool,
+		at: u64,
+		toldBy: common.DevicePublicKeyBytes,
+		heardAt: u64,
+	) -> bool {
+		answer := common.LostAnswer{5, 9, {.LetIn}, stays, at}
+		return KeyStore_hearLostAnswer(store, {lost.key, answer, toldBy, heardAt})
 	}
-	testing.expect(t, hear(&store, laptop, answer(true, 100)), "expected the answer")
-	testing.expect(t, !hear(&store, laptop, answer(false, 99, phone.key)), "expected it too old")
-	testing.expect(t, hear(&store, laptop, answer(false, 100, phone.key)), "expected the safe one")
-	testing.expect(t, !hear(&store, laptop, answer(true, 100)), "expected it to stay")
-	testing.expect(t, hear(&store, laptop, answer(true, 101)), "expected the later one")
-	testing.expect(t, hear(&store, phone, answer(false, 1)), "expected another computer's apart")
-	testing.expect_value(t, len(store.lostAnswers), 2)
-	bad := answer(true, 200)
-	bad.deeds = {}
-	testing.expect(t, !hear(&store, laptop, bad), "expected no answer to nothing")
+	give :: proc(store: ^KeyStore, lost: TestDevice, stays: bool, now: u64) -> u64 {
+		KeyStore_giveLostAnswer(store, lost.key, {5, 9, {.LetIn}, stays, 0}, now)
+		answer, found := KeyStore_lostAnswer(store^, lost.key, 5, 9)
+		assert(
+			found && answer.toldBy == {} && answer.stays == stays && answer.heardAt == now,
+			"expected what the user just said to count",
+		)
+		return answer.answeredAt
+	}
+	expect :: proc(
+		t: ^testing.T,
+		store: KeyStore,
+		lost: TestDevice,
+		stays: bool,
+		toldBy: common.DevicePublicKeyBytes,
+		loc := #caller_location,
+	) {
+		answer, found := KeyStore_lostAnswer(store, lost.key, 5, 9)
+		testing.expect(t, found && answer.stays == stays && answer.toldBy == toldBy, loc = loc)
+	}
+	desktop := common.DevicePublicKeyBytes{} // this one
+	tablet := common.DevicePublicKeyBytes{0 = 7}
 
-	// The phone is lost in its turn: what it answered is no answer.
-	hear(&store, laptop, answer(false, 500, phone.key))
+	testing.expect_value(t, give(&store, laptop, true, NOW), u64(NOW))
+	hear(&store, laptop, false, NOW - 1, phone.key, NOW + 10)
+	expect(t, store, laptop, true, desktop)
+	hear(&store, laptop, false, NOW, phone.key, NOW + 10)
+	expect(t, store, laptop, false, phone.key) // the safe one of two
+	hear(&store, laptop, true, NOW + 5, tablet, NOW + 10)
+	expect(t, store, laptop, true, tablet)
+	testing.expect(
+		t,
+		!hear(&store, laptop, false, NOW - 1, phone.key, NOW + 20),
+		"expected an old message of the phone's to change nothing",
+	)
+	testing.expect(t, hear(&store, phone, false, 1, tablet, NOW), "expected that one apart")
+	testing.expect_value(t, len(store.lostAnswers), 4)
+	bad := KeyStoreLostAnswer{laptop.key, {5, 9, {}, true, NOW + 30}, tablet, NOW + 30}
+	testing.expect(t, !KeyStore_hearLostAnswer(&store, bad), "expected no answer to nothing")
+
+	// The phone's clock is an hour ahead. What the user changes here is later for the phone too,
+	// and an old message of it that the server hands out again is not.
+	hear(&store, laptop, false, NOW + HOUR, phone.key, NOW + 40)
+	expect(t, store, laptop, false, phone.key)
+	testing.expect_value(t, give(&store, laptop, true, NOW + 50), u64(NOW + HOUR + 1))
+	hear(&store, laptop, false, NOW + HOUR, phone.key, NOW + 2 * HOUR)
+	expect(t, store, laptop, true, desktop)
+
+	// The phone is in a thief's hands, and nobody has missed it. It says something that is to
+	// outrank everything. It is no later than when it came, and what the user says next counts
+	// here and on the others, also when this computer's clock was put back.
+	THEN :: NOW + 3 * HOUR
+	hear(&store, laptop, false, common.LOST_ANSWER_AT_MAX, phone.key, THEN)
+	expect(t, store, laptop, false, phone.key)
+	hear(&store, laptop, true, THEN + 1, tablet, THEN + 2)
+	expect(t, store, laptop, true, tablet)
+	testing.expect_value(t, give(&store, laptop, true, THEN - 5), u64(THEN + 2))
+	testing.expect_value(t, give(&store, laptop, false, THEN + 5), u64(THEN + 5))
+
+	// The phone is lost in its turn. Its answers are none, and what it had outranked counts again.
+	hear(&store, laptop, true, common.LOST_ANSWER_AT_MAX, tablet, THEN + 6)
+	hear(&store, phone, true, 2, tablet, NOW)
+	hear(&store, laptop, true, THEN + 20, phone.key, THEN + 20)
+	KeyStore_giveLostAnswer(&store, phone.key, {5, 9, {.LetIn}, true, 0}, NOW)
 	known := common.KnownDeviceLists_init(TestDeviceAccount_key(account))
 	defer common.KnownDeviceLists_deinit(&known)
 	common.KnownDeviceLists_learn(&known, TestDeviceAccount_list(account, 2_001))
 	KeyStore_takeBack(&store, &known, {lostWord(account, phone.key, 0, 600_000)}, 601)
-	_, found := KeyStore_lostAnswer(store, laptop.key, 5, 9)
-	testing.expect(t, !found, "expected the lost phone's answer gone")
-	_, found = KeyStore_lostAnswer(store, phone.key, 5, 9)
-	testing.expect(t, found, "expected the user's own answer about the phone")
+	expect(t, store, laptop, true, tablet)
+	expect(t, store, phone, true, desktop)
+	free_all(context.temp_allocator)
+}
 
-	// The tablet is stolen too, and has filled the list with answers. What the user says here goes
-	// in all the same, and nothing of another computer's.
+// The tablet is stolen too, and has filled the list with answers. What the user says here goes in
+// all the same, and nothing of another computer's.
+@(test)
+testAnswersOfTheUsersOwnHaveRoom :: proc(t: ^testing.T) {
+	tablet, laptop := common.DevicePublicKeyBytes{0 = 7}, common.DevicePublicKeyBytes{0 = 8}
+	store: KeyStore
+	defer KeyStore_deinit(&store)
+	KeyStore_giveLostAnswer(&store, laptop, {4, 9, {.LetIn}, true, 0}, 100)
 	for len(store.lostAnswers) < LOST_ANSWERS_MAX {
-		told := answer(true, 1, laptop.key)
-		told.roomID, told.deviceKey = 100 + len(store.lostAnswers), phone.key
-		append(&store.lostAnswers, told)
+		answer := common.LostAnswer{100 + len(store.lostAnswers), 9, {.LetIn}, true, 1}
+		append(&store.lostAnswers, KeyStoreLostAnswer{laptop, answer, tablet, 400})
 	}
-	testing.expect(t, !hear(&store, laptop, answer(true, 900, phone.key)), "expected no room")
-	testing.expect(t, hear(&store, laptop, answer(false, 900)), "expected the user's own answer")
+	more := KeyStoreLostAnswer{laptop, {5, 9, {.LetIn}, true, 900}, tablet, 900}
+	testing.expect(t, !KeyStore_hearLostAnswer(&store, more), "expected no room")
+	KeyStore_giveLostAnswer(&store, laptop, {5, 9, {.LetIn}, false, 0}, 900)
 	testing.expect_value(t, len(store.lostAnswers), LOST_ANSWERS_MAX)
-	_, found = KeyStore_lostAnswer(store, phone.key, 5, 9)
-	testing.expect(t, found, "expected the user's other answer still there")
+	for roomID in 4 ..= 5 {
+		answer, found := KeyStore_lostAnswer(store, laptop, roomID, 9)
+		testing.expect(t, found && answer.toldBy == {}, "expected the user's own answers there")
+	}
+	free_all(context.temp_allocator)
+}
+
+// What was changed on another computer since is told by that one, and a store that came with a file
+// has the answers as the word of whoever wrote it, never from later than now.
+@(test)
+testWhoseAnswersTheyAre :: proc(t: ^testing.T) {
+	tablet, laptop := common.DevicePublicKeyBytes{0 = 7}, common.DevicePublicKeyBytes{0 = 8}
+	store: KeyStore
+	defer KeyStore_deinit(&store)
+	for userID in 1 ..= 3 {
+		KeyStore_giveLostAnswer(&store, laptop, {5, userID, {.LetIn}, true, 0}, 1_000)
+	}
+	changed := KeyStoreLostAnswer{laptop, {5, 2, {.LetIn}, false, 1_500}, tablet, 9_000}
+	KeyStore_hearLostAnswer(&store, changed)
+	told := KeyStore_lostAnswersToTell(store, laptop)
+	testing.expect(
+		t,
+		len(told) == 2 && told[0].userID == 1 && told[1].userID == 3,
+		"expected those told that were given here and count",
+	)
+
+	testing.expect(t, KeyStore_answersCameFrom(&store, tablet, 2, 5_000), "expected them moved")
+	testing.expect_value(t, len(store.lostAnswers), 3)
+	for answer in store.lostAnswers {
+		testing.expect_value(t, answer.toldBy, tablet)
+		testing.expect_value(t, answer.heardAt, answer.userID == 2 ? 5_000 : 2_999)
+		testing.expect_value(t, answer.stays, answer.userID != 2)
+	}
+	testing.expect(t, !KeyStore_answersCameFrom(&store, tablet, 2, 5_000), "expected no more")
+	testing.expect(t, KeyStore_answersAreOwn(&store, tablet), "expected them this one's own")
+	testing.expect_value(t, len(KeyStore_lostAnswersToTell(store, laptop)), 3)
 	free_all(context.temp_allocator)
 }
 
@@ -411,8 +504,8 @@ testKeyStoreFormat13HasLostComputers :: proc(t: ^testing.T) {
 	append(&store.takenBack, KeyStoreTakenBack{10, laptop.key, 12, false, true})
 	append(
 		&store.lostAnswers,
-		KeyStoreLostAnswer{laptop.key, {5, 9, {.LetIn, .MadeManager}, false, 77}, {}, 0},
-		KeyStoreLostAnswer{laptop.key, {5, 0, {.SetAccess}, true, 78}, phone.key, 13},
+		KeyStoreLostAnswer{laptop.key, {5, 9, {.LetIn, .MadeManager}, false, 77}, {}, 78},
+		KeyStoreLostAnswer{laptop.key, {5, 0, {.SetAccess}, true, 78}, phone.key, 1_300},
 	)
 	data, encoded := keyStoreEncode(store)
 	defer delete(data)
@@ -619,7 +712,7 @@ testAnswersReachTheOthers :: proc(t: ^testing.T) {
 	for answer in heard {
 		assert(
 			answer.toldBy == desktop.device.key &&
-			answer.toldAt > 0 &&
+			answer.heardAt > 0 &&
 			answer.deviceKey == laptop.device.key &&
 			answer.stays == (answer.userID % 2 == 0),
 			"expected the answer as it was given",

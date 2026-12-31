@@ -2719,8 +2719,13 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - They are items of kind 7 in the urgent lane, as 6A had reserved it: the word, and the answers about
   one server's rooms. **A computer tells only the answers that were given on itself.** So an answer is
   always the word of whoever sent it, and is gone if that computer turns out to be lost too.
-- Of two answers the later one counts. If the clock of one computer is ahead, an answer that is changed
-  on another one gets a time just after it.
+- Of two answers the later one counts. **None is later than when it arrived here,** as for names, so
+  nobody can date one that outranks all others for good. What the user says here counts whatever came
+  before. If the clock of one computer is up to a day ahead, an answer that is changed on another one
+  gets a time just after it, so that the first one takes it for later, too.
+- **Every computer keeps the last answer of each of the others,** and asks which one counts when it
+  needs it. So an old message that the server hands out again changes nothing, and what a stolen
+  computer answered takes no honest answer with it when it goes.
 - **The computer that was answered on undoes it, and the others only after 30 seconds,** in case that
   one was switched off. Otherwise all of them would sign the same entry at once, and all but one would
   be refused.
@@ -2747,7 +2752,7 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 | They try to | What comes of it |
 | --- | --- |
 | stay in rooms through somebody they let in | The person is asked about on every computer of the account, and so is everybody whom that person let in. Until the answer none of the user's computers writes there. The other members write on, and see the grey line: for them nothing is wrong until a manager acts, the server helps, or the user tells them. |
-| answer for the user | The lost computer's answers are not taken in. On another computer that is in their hands and not yet reported they can answer. The answers go when that one is called lost too, and the question is back. |
+| answer for the user | The lost computer's answers are not taken in. On another computer that is in their hands and not yet reported they can answer. None of them outranks what the user says after it. They go when that one is called lost too, and what the user had said elsewhere counts again, or the question is back. |
 | throw others out with the server's help | Only people whom this account's removed computer let in itself, within the 90 days. That needs the account key's signature, which a thief does not have if there was a passphrase. |
 | use the word when they get hold of it | It names one computer that is off the list for good. Whoever sends it to the server has to be signed in as the account. Another stolen computer could do that, and could take out those whom the first one had let in. |
 | hide what they did by dating it years back | The questions do not go by dates, and the server goes by its own clock |

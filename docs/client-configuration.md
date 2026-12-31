@@ -544,7 +544,7 @@ headless harness (`--config-dir`), never by tests.
   "taken_back": [{"user_id": 4, "device_key": "<hex>", "at": 1735600000, "mark": true, "key": false}],
   "lost_answers": [
     {"device_key": "<hex>", "room_id": 5, "user_id": 9, "did": 1, "stays": false,
-     "answered_at": 1735600000000}
+     "answered_at": 1735600000000, "heard_at": 1735600000000}
   ]
 }
 ```
@@ -569,7 +569,7 @@ headless harness (`--config-dir`), never by tests.
 | `sync` | How far the client has fetched the server's encrypted messages. `history_id` is the server's name for the history that the numbers belong to: with another one everything is fetched once more. `direct_cursor` is the number up to which every direct conversation is complete, and `signed_in_seconds` how long this profile was connected while it could write its files. `seen` notes that everything in a conversation up to `change_id` had arrived when that was `seconds`, while something in it waits for its key: after 24 hours of it the client gives up. A key backup has nothing of this, and a restore over the same account leaves this computer's own |
 | `lost_devices[]` | The entries of `lost_devices` in `config.json` that were already used on this file: what those computers had said was taken out of `told_by`. A file that was not at hand when you removed a computer gets its turn when it is read |
 | `taken_back[]` | The contacts of whom a lost computer (`device_key`) had said something that nobody else says: that you compared the numbers (`mark`), or that this is their identity key at all (`key`). `at` is when it was taken back, in Unix seconds. An entry is gone once the numbers are compared again |
-| `lost_answers[]` | What you answered about the people whom a lost computer (`device_key`) had let into an encrypted room: `did` is the sum of 1 (it let them in), 2 (made them a manager), 4 (took them out), 8 (took the manager role from them) and 16 (changed who may invite people, without a `user_id`), `stays` whether that stays so, and `answered_at` when you said it, in Unix milliseconds. An answer from another computer has that one in `told_by` and when it arrived in `told_at` |
+| `lost_answers[]` | What you answered about the people whom a lost computer (`device_key`) had let into an encrypted room: `did` is the sum of 1 (it let them in), 2 (made them a manager), 4 (took them out), 8 (took the manager role from them) and 16 (changed who may invite people, without a `user_id`), `stays` whether that stays so, `answered_at` when you said it by the clock of the computer you said it on, and `heard_at` when this one took it in, both in Unix milliseconds. An answer from another computer has that one in `told_by`, and each computer has one answer to a question here. The newest counts, by the earlier one of the two times |
 
 A client keeps the key store in memory and saves it whole, so only one client may run on a
 profile directory at a time; the [profile lock](#one-client-per-profile) makes sure of it.

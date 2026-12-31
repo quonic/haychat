@@ -56,7 +56,7 @@ import "core:strings"
 //                     "mark": true, "key": false}],
 //     "lost_answers": [{"device_key": "<hex>", "room_id": 5, "user_id": 2, "did": 1,
 //                       "stays": false, "answered_at": 1731600000000,
-//                       "told_by": "<hex>", "told_at": 1731600000}]
+//                       "told_by": "<hex>", "heard_at": 1731600000000}]
 //   }
 //
 // cache_files (#85, docs/plan/2026-12-24-forward-secrecy.md 4.4) says of each conversation's

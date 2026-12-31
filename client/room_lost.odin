@@ -208,7 +208,7 @@ roomLostWalk :: proc(
 			} else if !answer.stays && answer.deeds & person.deeds != {} {
 				question.status = .Undo
 			}
-			question.toldAt = answer.toldBy == {} ? 0 : answer.toldAt
+			question.toldAt = answer.toldBy == {} ? 0 : i64(answer.heardAt / 1_000)
 		}
 		append(questions, question)
 	}
@@ -271,19 +271,13 @@ State_roomLost :: proc(state: ^State, serverID, roomID: int) -> ^RoomLost {
 	known := State_ownDeviceLists(state)
 	for word in State_lostDevices(state) {
 		lostKey := common.KnownDeviceLists_currentDevice(known, word.deviceKey)
-		answers := make(map[int]KeyStoreLostAnswer, context.temp_allocator)
-		for answer in state.e2ee[index].store.lostAnswers {
-			if answer.deviceKey == lostKey && answer.roomID == roomID {
-				answers[answer.userID] = answer
-			}
-		}
 		roomLostWalk(
 			room.events[:],
 			room.founders[:],
 			State_selfUserID(state, serverID),
 			lostKey,
 			lostDeviceKeys(known, lostKey),
-			answers,
+			KeyStore_lostAnswersIn(state.e2ee[index].store, lostKey, roomID),
 			&lost.questions,
 		)
 	}
@@ -416,28 +410,11 @@ State_giveLostAnswer :: proc(
 	question: RoomLostQuestion,
 	stays: bool,
 ) {
-	at := u64(ownNowMS())
-	if earlier, found := KeyStore_lostAnswer(
-		e2ee.store,
-		question.deviceKey,
-		roomID,
-		question.userID,
-	); found {
-		// Also after an answer from a computer whose clock is ahead.
-		at = max(at, earlier.answeredAt + 1)
-	}
-	KeyStore_hearLostAnswer(
+	KeyStore_giveLostAnswer(
 		&e2ee.store,
-		{
-			deviceKey = question.deviceKey,
-			answer = {
-				roomID = roomID,
-				userID = question.userID,
-				deeds = question.deeds,
-				stays = stays,
-				answeredAt = min(at, common.LOST_ANSWER_AT_MAX),
-			},
-		},
+		question.deviceKey,
+		{roomID = roomID, userID = question.userID, deeds = question.deeds, stays = stays},
+		ownNowMS(),
 	)
 	if room := State_findRoomLog(state, e2ee.serverID, roomID); room != nil {
 		// What the user has just said is tried at once, whatever the last answer led to.

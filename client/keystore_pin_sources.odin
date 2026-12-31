@@ -199,7 +199,7 @@ KeyStore_marksCameFrom :: proc(
 		pin.verified = false
 		changed = true
 	}
-	return KeyStore_answersCameFrom(store, from, at) || changed
+	return KeyStore_answersCameFrom(store, from, at, ownNowMS()) || changed
 }
 
 // What the device ownDevice itself is said to have compared was compared here. That is left when
