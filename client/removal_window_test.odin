@@ -166,6 +166,37 @@ testAStolenComputerIsLockedOutInThreeClicks :: proc(t: ^testing.T) {
 	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.None)
 }
 
+// Somebody with many contacts on one server also tells those on the other one.
+@(test)
+testTheContactsOfEachServerAreTold :: proc(t: ^testing.T) {
+	servers := make([dynamic]Server, 0, 2, context.temp_allocator)
+	append(&servers, testDirectServer(SERVER), testDirectServer(SERVER + 1))
+	state := testStateWithServers(servers)
+	defer free_all(context.temp_allocator)
+	defer State_deinit(&state)
+	now := formatServerTimestampUS(e2eeNowUnix() * 1_000_000)
+	defer delete(now)
+	for count, index in ([?]int{CONTACTS_TOLD_MAX + 2, 1}) {
+		serverID := SERVER + index
+		testApplyConnectedAs(&state, serverID, SELF, false)
+		users := make([]common.UserSummary, count, context.temp_allocator)
+		for &user, number in users {
+			user = {id = SELF + 1 + number, nickname = fmt.tprintf("user %d", number)}
+		}
+		testApplyUserList(&state, serverID, ..users)
+		testApplyConversations(&state, serverID, ..users)
+		for &conversation in State_serverDirectCache(&state, serverID).conversations {
+			delete(conversation.lastTimestamp)
+			conversation.lastTimestamp = strings.clone(now)
+		}
+	}
+	told: [2]int
+	for contact in State_contactsToTell(&state) {
+		told[contact.serverID - SERVER] += 1
+	}
+	testing.expect_value(t, told, [2]int{CONTACTS_TOLD_MAX, 1})
+}
+
 // Whoever is in a hurry reads before the click what it does at once, and what can still be changed.
 // The last computer that is left is told so, unless there is a key backup.
 @(test)

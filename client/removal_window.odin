@@ -295,7 +295,7 @@ State_isOnlyOneAfterwards :: proc(state: ^State) -> bool {
 
 // Contacts that the user has written with lately: who else would believe the lost computer.
 CONTACTS_TOLD_DAYS :: 90
-CONTACTS_TOLD_MAX :: 50
+CONTACTS_TOLD_MAX :: 50 // On each server
 
 ContactToTell :: struct {
 	serverID, userID: int,
@@ -309,9 +309,10 @@ State_contactsToTell :: proc(state: ^State) -> [dynamic]ContactToTell {
 		if !State_isServerConnected(state, cache.serverID) {
 			continue
 		}
+		earlier := len(contacts)
 		for conversation in cache.conversations {
 			at, ok := parseServerTimestampUnix(conversation.lastTimestamp)
-			if len(contacts) == CONTACTS_TOLD_MAX || (ok && at < oldest) {
+			if len(contacts) - earlier == CONTACTS_TOLD_MAX || (ok && at < oldest) {
 				break
 			}
 			userID := conversation.peerUserId
