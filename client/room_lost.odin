@@ -334,18 +334,26 @@ RoomLostPlace :: struct {
 	using question:   RoomLostQuestion,
 }
 
-// All that there is to ask or to tell about lost computers, room after room. Temporary.
+// All that there is to ask or to tell about lost computers, room after room. The logs come in any
+// order, so this has one of its own: nothing changes places under the pointer. Temporary.
 State_lostPlaces :: proc(state: ^State) -> [dynamic]RoomLostPlace {
 	places := make([dynamic]RoomLostPlace, context.temp_allocator)
 	if len(state.config.lost_devices) == 0 {
 		return places
 	}
+	rooms := make([dynamic][2]int, context.temp_allocator)
 	for logs in state.roomLogs {
 		for room in logs.rooms {
-			if lost := State_roomLost(state, logs.serverID, room.roomID); lost != nil {
-				for question in lost.questions {
-					append(&places, RoomLostPlace{logs.serverID, room.roomID, question})
-				}
+			append(&rooms, [2]int{logs.serverID, room.roomID})
+		}
+	}
+	slice.sort_by(rooms[:], proc(first, second: [2]int) -> bool {
+		return first[0] < second[0] || (first[0] == second[0] && first[1] < second[1])
+	})
+	for room in rooms {
+		if lost := State_roomLost(state, room[0], room[1]); lost != nil {
+			for question in lost.questions {
+				append(&places, RoomLostPlace{room[0], room[1], question})
 			}
 		}
 	}

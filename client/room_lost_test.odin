@@ -643,3 +643,31 @@ testTheOthersLeaveItToTheOneThatWasAsked :: proc(t: ^testing.T) {
 	action, target := lastChange()
 	assert(action == .Remove && target == CAROL, "expected it done here after a while")
 }
+
+// The logs come in any order. The rows of the page do not: they would change places under the
+// pointer.
+@(test)
+testQuestionsAreInTheOrderOfTheRooms :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	desktop := &net.computers[.Desktop]
+	roomNetChange(&net, .Desktop, .Remove, CAROL)
+	roomNetChange(&net, .Laptop, .Add, CAROL)
+	roomNetLose(&net, .Desktop, net.laptop)
+	assert(len(State_lostPlaces(desktop)) == 1, "expected one question")
+	logs := State_roomLogs(desktop, SERVER)
+	earlier := RoomLogRoom {
+		roomID = ROOM - 1,
+		status = .Verified,
+	}
+	earlier.state.version = 3
+	earlier.lost.version, earlier.lost.revision = 3, desktop.ownDevices.lostRevision
+	append(&earlier.lost.questions, State_lostPlaces(desktop)[0].question)
+	append(&logs.rooms, earlier)
+	places := State_lostPlaces(desktop)
+	assert(
+		len(places) == 2 && places[0].roomID == ROOM - 1 && places[1].roomID == ROOM,
+		"expected the rooms in their order",
+	)
+}

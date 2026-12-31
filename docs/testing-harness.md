@@ -2575,7 +2575,14 @@ The notice above the panes, and the same one in the tab, has `device-notice N`, 
 a copy is in use; 2 no; 3 add this computer again; 4 choose which one goes; 5 see your devices; 6 the
 other one no longer exists; 7 it was me; 8 remove it; 9 enter the passphrase; 10 protect this account,
 or choose a key backup when the account's key is missing; 11 not now, or OK when another computer has
-set another passphrase; 12 show the files; 13 try the passphrase.
+set another passphrase; 12 show the files; 13 try the passphrase; 14 show what a lost computer did.
+
+That page (`client/view_lost.odin`), also behind `devices-lost`, has `lost-stay N`, `lost-undo N` and
+`lost-tell N` for the question, counted from 0: first those without an answer, each by server and room.
+`lost-all` is **All of these may stay**, `lost-compare N` and `lost-read N` are for the contacts to
+compare again, `lost-read-all` for all of them, and `lost-back`. The message to a room's members has
+`tell-text`, `tell-send` and `tell-cancel`. The strip above a room that waits has `room-lost N`: 1 may
+stay, 2 undo, 3 show the page, 4 write to the members.
 
 ### Output and Exit Codes
 
@@ -2761,6 +2768,13 @@ left, and its window must say at its next start that it was removed. (The other 
 copy of her profile that the read marker needed.) A last window starts on a copy from before the
 passphrase: it must say that it is a device of its own now, and get the locked key from her other
 computers. Then none of her four profiles may have the account key without the passphrase.
+Last, hana's laptop is stolen. It lets gail into two encrypted rooms, makes her a manager of one, and
+says that her numbers were compared. A headless session of hana's calls it lost (`device-lost`), and
+her window says that it changed who can read two rooms. On the page behind the notice she has gail
+taken out of the room where she is a manager, in the strip above the other one she says the same,
+and because she cannot do it there she writes to alice, who can. She opens the dialog that compares
+gail's numbers again. SQL must find gail gone from the first room and still in the second, and alice
+must have hana's message, encrypted.
 The windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
 with some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads their names from the `screenshot` lines of the GUI scripts
