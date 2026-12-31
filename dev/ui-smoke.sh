@@ -1379,6 +1379,8 @@ screenshot $screenshot_dir/80f-devices-protect-own.bmp
 click-id passphrase-confirm
 wait-text "Your account has its passphrase now." 30000
 wait-text "A device was added to your account." 20000
+# That one is online on this server, so the two can hear of each other.
+wait-gone "It is on none of this computer's servers." 10000
 screenshot $screenshot_dir/80g-devices-protected.bmp
 wait 700
 click-id device-notice 7
@@ -2156,8 +2158,8 @@ computer_window removed "$removed_script" restored
 echo "==> [ui] a copy of alice's profile from before her passphrase becomes a device (#86)"
 computer_window late "$late_script" alicelate
 [[ $(alice_devices "removed_at = 0") == 3 ]] || fail "[devices] the old copy is no device"
-# The passphrase was set in alice's window. The others got the locked key from there: her other
-# session, which is the account's first computer and has a key of its own since, and this copy.
+# The passphrase was set in alice's window, which is the account's first computer. The others got the
+# locked key from there: her other session, which became a device by itself then, and this copy.
 for name in alice restored alicewatch alicelate; do
 	if grep -rqiF -- "$alice_account_key" "$work_dir/profile-$name"; then
 		fail "[devices] alice's account key is in the profile $name, which has it locked"
@@ -2184,17 +2186,13 @@ expect_ok bob rooms
 echo "==> [ui] alice verified bob in the Verify encryption… dialog"
 key_stores=("$work_dir"/profile-alice/haychat/keys/*.json)
 [[ -f "${key_stores[0]}" ]] || fail "[e2ee] alice has no key store file"
-# Her window became a device of its own after that, because her other session signed in with the same
-# key. So the mark is that one's word, by the key that it has since the account has a passphrase.
-first_key=$(tr -d ' \n' <"$work_dir/profile-alice/haychat/config.json" |
-	grep -oE '"account_key_successor":"[0-9a-f]{64}"') ||
-	fail "[devices] alice's window does not know the first computer's new key"
+# With the passphrase her window got a key of its own in the place of the account's. The mark is still
+# one that was made there: with "told_by" it would be another computer's word.
 bobs_pin=$(tr -d ' \t\n' <"${key_stores[0]}" | sed 's/{"user_id":/\n&/g' |
 	grep "^{\"user_id\":$user_bob,") || fail "[e2ee] alice's key store does not hold bob"
-verified_pattern="\"verified\":false,.*\"told_by\":\\[\{\"device_key\":\"${first_key:25:64}\","
-verified_pattern+="(\"vouched_at\":[0-9]+,)?\"verified_at\":[1-9]"
-[[ "$bobs_pin" =~ $verified_pattern ]] ||
-	fail "[e2ee] alice's key store does not hold bob verified"
+verified_pattern="^\{\"user_id\":$user_bob,\"identity_public_key\":\"[0-9a-f]{64}\",\"verified\":true,"
+[[ "$bobs_pin" =~ $verified_pattern && "$bobs_pin" != *'"told_by"'* ]] ||
+	fail "[e2ee] alice's key store does not hold bob verified by her window: $bobs_pin"
 
 echo "==> [ui] alice sent dave an unencrypted, signed message through the fallback switch"
 plain_pattern="^\\{\"event\":\"direct_message\",.*\"encrypted\":false,\"signed\":true,"
