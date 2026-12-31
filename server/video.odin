@@ -3,6 +3,7 @@ package server
 import "../common"
 import "base:runtime"
 import "core:fmt"
+import "core:strings"
 import "core:time"
 
 // The video control plane (protocol 36, docs/plan/2026-11-29-video-and-screen-sharing.md 1, 3,
@@ -30,7 +31,7 @@ import "core:time"
 //
 // Who may kick an account may stop its video (protocol 58, #230, router_admin.odin): both kinds
 // end and the account may start none for VIDEO_STOP_BLOCK_MINUTES. That is kept here by account
-// (VideoRouterState.blockedUntil), so leaving voice, a reconnect, a kick or another device does not
+// (VideoRouterState.stops), so leaving voice, a reconnect, a kick or another device does not
 // get around it. Only a restart of the server forgets it.
 
 // Reasons sent in ServerVideoStartRejected and ServerVideoStreamEnded.
@@ -195,9 +196,9 @@ VideoRouterState :: struct {
 	// The startup load (V20): asked once, and again by the tick until one answer arrives.
 	settingsLoaded: bool,
 	loadPending:    bool,
-	// Until when an account whose video was stopped may start none (#230). Entries that are over go
-	// at the next stop, so it holds only the accounts stopped within VIDEO_STOP_BLOCK.
-	blockedUntil:   map[int]time.Tick,
+	// The accounts whose video was stopped (#230). Entries that are over go at the next stop, so it
+	// holds only those stopped in the VIDEO_STOP_BLOCK before the latest one.
+	stops:          map[int]VideoStop,
 	// Tests set a fixed clock; zero means time.tick_now().
 	clockOverride:  time.Tick,
 	stats:          VideoRouterStats,
@@ -207,6 +208,13 @@ VideoRouterState :: struct {
 	egressAt:       time.Tick,
 	egressMeasured: bool,
 	measuredKbps:   int,
+}
+
+// A moderator's stop of one account's video: until when it may start none, and the reason ("" for
+// none), which it reads again with every refusal. reason is owned.
+VideoStop :: struct {
+	until:  time.Tick,
+	reason: string,
 }
 
 VideoRouterState_init :: proc() -> VideoRouterState {
@@ -232,8 +240,11 @@ VideoRouterState_deinit :: proc(video: ^VideoRouterState) {
 	}
 	delete(video.rooms)
 	video.rooms = nil
-	delete(video.blockedUntil)
-	video.blockedUntil = nil
+	for _, stop in video.stops {
+		delete(stop.reason)
+	}
+	delete(video.stops)
+	video.stops = nil
 }
 
 // Forgets every stream without telling anyone, when the network service stops: every peer goes
@@ -241,10 +252,10 @@ VideoRouterState_deinit :: proc(video: ^VideoRouterState) {
 MainRouterState_videoReset :: proc(state: ^MainRouterState) {
 	previous := state.video
 	// Not a stream: whose video was stopped stays so.
-	state.video.blockedUntil = nil
+	state.video.stops = nil
 	VideoRouterState_deinit(&state.video)
 	state.video = VideoRouterState_init()
-	state.video.blockedUntil = previous.blockedUntil
+	state.video.stops = previous.stops
 	state.video.settings = previous.settings
 	state.video.settingsLoaded = previous.settingsLoaded
 	state.video.loadPending = previous.loadPending
@@ -1112,18 +1123,23 @@ MainRouterState_videoStopUser :: proc(
 	reason: string,
 ) {
 	now := MainRouterState_videoNow(state)
-	// Collected first: the map cannot lose entries while it is read.
+	// Collected first: the map cannot lose entries while it is read. This stop replaces an earlier
+	// one of the same account, reason and all.
 	over := make([dynamic]int, 0, 4)
 	defer delete(over)
-	for blockedID, until in state.video.blockedUntil {
-		if time.tick_diff(now, until) <= 0 {
-			append(&over, blockedID)
+	for stoppedID, stop in state.video.stops {
+		if stoppedID == userID || time.tick_diff(now, stop.until) <= 0 {
+			append(&over, stoppedID)
 		}
 	}
-	for blockedID in over {
-		delete_key(&state.video.blockedUntil, blockedID)
+	for stoppedID in over {
+		_, stop := delete_key(&state.video.stops, stoppedID)
+		delete(stop.reason)
 	}
-	state.video.blockedUntil[userID] = time.tick_add(now, VIDEO_STOP_BLOCK)
+	state.video.stops[userID] = VideoStop {
+		until  = time.tick_add(now, VIDEO_STOP_BLOCK),
+		reason = strings.clone(reason),
+	}
 	text := videoStopText(common.VIDEO_STOP_BLOCK_MINUTES, reason)
 	defer delete(text)
 	// An account is in one room's voice, but nothing here depends on that.
@@ -1133,15 +1149,25 @@ MainRouterState_videoStopUser :: proc(
 	MainRouterState_videoAllocate(pm, state, now)
 }
 
-// The minutes until userID may share again after a moderator's stop, rounded up; 0 when it may.
+// The minutes until userID may share again after a moderator's stop, rounded up, and the stop's
+// reason (borrowed); 0 when it may.
 @(private = "file")
-MainRouterState_videoBlockedMinutes :: proc(state: ^MainRouterState, userID: int) -> int {
-	until, blocked := state.video.blockedUntil[userID]
-	if !blocked {
-		return 0
+MainRouterState_videoBlockedMinutes :: proc(
+	state: ^MainRouterState,
+	userID: int,
+) -> (
+	minutes: int,
+	reason: string,
+) {
+	stop, stopped := state.video.stops[userID]
+	if !stopped {
+		return 0, ""
 	}
-	left := time.tick_diff(MainRouterState_videoNow(state), until)
-	return left <= 0 ? 0 : int((left + time.Minute - 1) / time.Minute)
+	left := time.tick_diff(MainRouterState_videoNow(state), stop.until)
+	if left <= 0 {
+		return 0, ""
+	}
+	return int((left + time.Minute - 1) / time.Minute), stop.reason
 }
 
 // What a stopped sender reads. The reason comes last, so that however long it is, and whatever it
@@ -1373,8 +1399,8 @@ MainRouterState_handleClientVideoStart :: proc(
 		return
 	}
 	userID := session.authenticatedUserID
-	if minutes := MainRouterState_videoBlockedMinutes(state, userID); minutes > 0 {
-		text := videoStopText(minutes, "")
+	if minutes, why := MainRouterState_videoBlockedMinutes(state, userID); minutes > 0 {
+		text := videoStopText(minutes, why)
 		defer delete(text)
 		reject(pm, state, peerID, req, text)
 		return

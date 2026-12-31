@@ -82,7 +82,8 @@ videoStopTestAnswer :: proc(drain: VideoRouterTestDrain) -> string {
 	return fmt.tprintf("%s", result.message)
 }
 
-// A start by client is refused with the minutes left, 0 for one that is accepted.
+// A start by client is refused with the minutes left and the stop's reason, 0 minutes for one that
+// is accepted.
 @(private = "file")
 videoStopTestExpectStart :: proc(
 	h: ^RouterTestHarness,
@@ -91,6 +92,7 @@ videoStopTestExpectStart :: proc(
 	minutes: int,
 	what: string,
 	kind: common.VideoStreamKind = .Camera,
+	reason := "",
 ) {
 	videoRouterTestStart(h, client, kind)
 	drain := videoRouterTestDrain(h, clients)
@@ -98,9 +100,11 @@ videoStopTestExpectStart :: proc(
 	expected := ""
 	if minutes > 0 {
 		expected = fmt.tprintf(
-			"A moderator stopped your video. You can share again in %d %s.",
+			"A moderator stopped your video. You can share again in %d %s.%s%s",
 			minutes,
 			minutes == 1 ? "minute" : "minutes",
+			len(reason) > 0 ? " Reason: " : "",
+			reason,
 		)
 	}
 	got := videoRouterTestRejection(drain, client.peerID)
@@ -158,20 +162,22 @@ testVideoStopEndsBothKindsAndBlocksForTenMinutes :: proc(t: ^testing.T) {
 		"expected voice and the session to go on",
 	)
 
-	videoStopTestExpectStart(&h, clients[:], target, 10, "at once")
-	videoStopTestExpectStart(&h, clients[:], target, 10, "the other kind", .Screen)
+	REASON :: "not here"
+	videoStopTestExpectStart(&h, clients[:], target, 10, "at once", reason = REASON)
+	videoStopTestExpectStart(&h, clients[:], target, 10, "the other kind", .Screen, REASON)
 	videoStopTestExpectStart(&h, clients[:], other, 0, "somebody else")
 	videoRouterTestAdvance(&h, 8 * time.Minute)
-	videoStopTestExpectStart(&h, clients[:], target, 2, "after eight minutes")
+	videoStopTestExpectStart(&h, clients[:], target, 2, "after eight minutes", reason = REASON)
 	videoRouterTestAdvance(&h, 2 * time.Minute - time.Second)
-	videoStopTestExpectStart(&h, clients[:], target, 1, "a second before the end")
+	videoStopTestExpectStart(&h, clients[:], target, 1, "a second before", reason = REASON)
 	videoRouterTestAdvance(&h, time.Second)
 	videoStopTestExpectStart(&h, clients[:], target, 0, "after ten minutes")
 	videoStopTestExpectStart(&h, clients[:], target, 0, "and the other kind", .Screen)
 }
 
-// Somebody who shares nothing at that moment is stopped all the same, and whoever asked cannot
-// tell the difference. A second stop starts the ten minutes again.
+// Somebody who shares nothing at that moment is stopped all the same, and whoever asked cannot tell
+// the difference; the reason comes with the first refusal. A second stop starts the ten minutes
+// again, and its reason, or that it has none, replaces the first one's.
 @(test)
 testVideoStopWithoutAStreamIsTheSame :: proc(t: ^testing.T) {
 	routerTestLock(t)
@@ -188,7 +194,14 @@ testVideoStopWithoutAStreamIsTheSame :: proc(t: ^testing.T) {
 		len(idle.packets) == 1 && len(idle.videoRoutes) == 0,
 		fmt.tprintf("expected only the answer, got %v", idle.packets),
 	)
-	videoStopTestExpectStart(&h, clients[:], target, 10, "after a stop without a stream")
+	videoStopTestExpectStart(
+		&h,
+		clients[:],
+		target,
+		10,
+		"after a stop without a stream",
+		reason = "not here",
+	)
 
 	videoRouterTestAdvance(&h, 6 * time.Minute)
 	again := videoStopTestStop(&h, clients[:])
@@ -209,7 +222,7 @@ testVideoStopWithoutAStreamIsTheSame :: proc(t: ^testing.T) {
 }
 
 // The block is the account's: leaving voice, another room, another device, a new connection, a
-// kick and a restart of the network service do not get around it.
+// kick and a restart of the network service do not get around it, nor lose its reason.
 @(test)
 testVideoStopCannotBeWalkedAround :: proc(t: ^testing.T) {
 	routerTestLock(t)
@@ -222,13 +235,14 @@ testVideoStopCannotBeWalkedAround :: proc(t: ^testing.T) {
 	OTHER_ROOM :: VIDEO_ROUTER_TEST_ROOM + 1
 
 	videoRouterTestStartOK(&h, clients[:], target)
-	drain := videoStopTestStop(&h, clients[:])
+	REASON :: "not here"
+	drain := videoStopTestStop(&h, clients[:], REASON)
 	VideoRouterTestDrain_deinit(&drain)
 
 	videoRouterTestSend(&h, target, .ClientLeaveVoice, common.ClientLeaveVoicePayload{})
 	videoRouterTestJoin(&h, clients[:], target)
 	videoRouterTestDiscard(&h, clients[:])
-	videoStopTestExpectStart(&h, clients[:], target, 10, "after a new join")
+	videoStopTestExpectStart(&h, clients[:], target, 10, "after a new join", reason = REASON)
 
 	videoRouterTestJoin(&h, clients[:], target, roomID = OTHER_ROOM)
 	videoRouterTestDiscard(&h, clients[:])
@@ -243,16 +257,18 @@ testVideoStopCannotBeWalkedAround :: proc(t: ^testing.T) {
 	// The second device takes voice over.
 	videoRouterTestJoin(&h, clients[:], second)
 	videoRouterTestDiscard(&h, clients[:])
-	videoStopTestExpectStart(&h, clients[:], second, 10, "on another device")
+	videoStopTestExpectStart(&h, clients[:], second, 10, "on another device", reason = REASON)
 
 	// The first one is gone, and the second is kicked: nothing of the account is left here.
 	MainRouterState_handlePeerDisconnected(&h.pm, &h.state, 2)
 	_ = MainRouterState_endUserSessions(&h.pm, &h.state, VIDEO_STOP_TEST_TARGET, .Kicked, "")
 	MainRouterState_videoReset(&h.state)
 	assert(!MainRouterState_isUserOnline(&h.state, VIDEO_STOP_TEST_TARGET), "expected bob gone")
-	until, blocked := h.state.video.blockedUntil[VIDEO_STOP_TEST_TARGET]
+	stop, stopped := h.state.video.stops[VIDEO_STOP_TEST_TARGET]
 	assert(
-		blocked && time.tick_diff(MainRouterState_videoNow(&h.state), until) == VIDEO_STOP_BLOCK,
+		stopped &&
+		stop.reason == REASON &&
+		time.tick_diff(MainRouterState_videoNow(&h.state), stop.until) == VIDEO_STOP_BLOCK,
 		"expected the block to outlive the sessions",
 	)
 }
@@ -280,6 +296,7 @@ testVideoStopTextSurvivesItsReason :: proc(t: ^testing.T) {
 		ended := videoRouterTestEnded(drain, 2)
 		expected := fmt.tprintf("%s Reason: %s", SENTENCES, reason[1])
 		assert(ended == expected, fmt.tprintf("expected %q, got %q", expected, ended))
+		videoStopTestExpectStart(&h, clients[:], &clients[1], 10, "refused", reason = reason[1])
 		videoRouterTestAdvance(&h, VIDEO_STOP_BLOCK)
 	}
 }
@@ -292,15 +309,15 @@ testVideoStopKeepsOnlyRunningBlocks :: proc(t: ^testing.T) {
 	defer routerTestHarness_deinit(&h)
 	h.state.video.clockOverride = time.tick_now()
 	for userID in 1 ..= 1000 {
-		MainRouterState_videoStopUser(&h.pm, &h.state, userID, "")
+		MainRouterState_videoStopUser(&h.pm, &h.state, userID, "a reason to free")
 		assert(
-			len(h.state.video.blockedUntil) <= common.VIDEO_STOP_BLOCK_MINUTES,
-			fmt.tprintf("expected 10 blocks at most, got %d", len(h.state.video.blockedUntil)),
+			len(h.state.video.stops) <= common.VIDEO_STOP_BLOCK_MINUTES,
+			fmt.tprintf("expected 10 blocks at most, got %d", len(h.state.video.stops)),
 		)
 		videoRouterTestAdvance(&h, time.Minute)
 	}
 	assert(
-		len(h.state.video.blockedUntil) == common.VIDEO_STOP_BLOCK_MINUTES,
+		len(h.state.video.stops) == common.VIDEO_STOP_BLOCK_MINUTES,
 		"expected those of the last ten minutes",
 	)
 }

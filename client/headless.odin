@@ -2240,8 +2240,8 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"admin-kick", 1, 0, .Optional, "admin-kick USER_ID [REASON...]",
 		"kick-members: ends every session of an account", headlessCommandAdminKick},
 	{"admin-stop-video", 1, 0, .Optional, "admin-stop-video USER_ID [REASON...]",
-		"kick-members: ends an account's camera and screen share, and keeps it from sharing for " +
-		"10 minutes", headlessCommandAdminStopVideo},
+		"kick-members: ends an account's camera and screen share, and keeps it from sharing for a " +
+		"while", headlessCommandAdminStopVideo},
 	{"admin-ban", 1, 0, .Optional, "admin-ban USER_ID [REASON...]",
 		"ban-members: bans an account and ends its sessions (REASON is required for everyone " +
 		"but admins)", headlessCommandAdminBan},

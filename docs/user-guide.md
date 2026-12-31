@@ -939,8 +939,8 @@ not rank below you.
   and from any of their computers. They stay in voice and can write. You cannot take this back early;
   stopping them again starts the 10 minutes again.
 - Under their voice buttons the person reads "A moderator stopped your video. You can share again in
-  10 minutes." with your reason, not who it was. When they try earlier, it says how many minutes are
-  left.
+  10 minutes." with your reason, not who it was. When they try earlier, they read it again, with the
+  minutes that are left.
 - Admins find it in the [Moderation Log](#moderation-log).
 - A restart of the server ends the 10 minutes.
 

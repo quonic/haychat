@@ -499,7 +499,7 @@ testStoppedVideoSaysWhy :: proc(t: ^testing.T) {
 			},
 			{
 				.VideoStartRejected,
-				"A moderator stopped your video. You can share again in 9 minutes.",
+				"A moderator stopped your video. You can share again in 9 minutes. Reason: no",
 			},
 		}) {
 		// Both kinds, wanted: running, or on their way back after a re-join.

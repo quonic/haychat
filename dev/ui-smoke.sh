@@ -1713,9 +1713,9 @@ wait-text "$stopped_text 10 minutes. Reason: $long_stop_reason" 60000
 wait 300
 screenshot $screenshot_dir/97f-video-stopped.bmp
 click-id voice-camera
-wait-gone "$long_stop_reason" 5000
-wait-text "$stopped_text 10 minutes." 5000
+wait 500
 wait-gone "Camera on" 5000
+wait-text "$stopped_text 10 minutes. Reason: $long_stop_reason" 5000
 screenshot $screenshot_dir/97g-video-refused.bmp
 quit
 EOF

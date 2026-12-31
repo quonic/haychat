@@ -794,7 +794,7 @@ done
 # b_is_refused WHEN: B's next start is refused, and once only.
 b_is_refused() {
 	local bstart refusals rejected
-	rejected="\"kind\":\"screen\",.*$stopped (10|9|8) minutes\\.\""
+	rejected="\"kind\":\"screen\",.*$stopped (10|9|8) minutes\\. Reason: $stop_reason\""
 	bstart=$(lines b)
 	expect_ok b video-start screen
 	expect_event b "^\\{\"event\":\"video_rejected\",.*$rejected" "$bstart" \

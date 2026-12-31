@@ -284,7 +284,7 @@ serverPermissionLabel :: proc(permission: common.ServerPermission) -> (label, no
 		return "Manage sign-up", "Admins only."
 	case .KickMembers:
 		return "Kick people",
-			"End the sessions of people who rank below them, or stop their video for 10 minutes."
+			"End the sessions of people who rank below them, or stop their video for a while."
 	case .BanMembers:
 		return "Ban people",
 			"Ban, with a reason, and unban people who rank below them. A ban also takes them out " +

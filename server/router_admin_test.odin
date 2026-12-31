@@ -630,7 +630,7 @@ testMainRouterAdminRefusalsKeepTheSession :: proc(t: ^testing.T) {
 		session, _ := MainRouterState_getPeerSession(&h.state, client.peerID)
 		assert(session.isAuthenticated, "expected every session to stay signed in")
 	}
-	assert(len(h.state.video.blockedUntil) == 0, "expected no refused stop to block anybody")
+	assert(len(h.state.video.stops) == 0, "expected no refused stop to block anybody")
 
 	// Malformed requests never reach the database.
 	longReason := strings.repeat("r", common.ADMIN_REASON_MAX_BYTES + 1, context.temp_allocator)

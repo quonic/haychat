@@ -2861,9 +2861,9 @@ from every device. Voice and chat go on.
   then too. Every stop is in the moderation log (StopVideo 15).
 - **The account's session** that was sharing gets `ServerVideoStreamEnded` for each stream: "A
   moderator stopped your video. You can share again in 10 minutes. Reason: …", without the last
-  sentence when no reason was given. A start meanwhile is refused with `ServerVideoStartRejected`: "A
-  moderator stopped your video. You can share again in 4 minutes.", rounded up. Neither says who it
-  was. An account that shared nothing learns of the stop only from such a refusal.
+  sentence when no reason was given. A start meanwhile is refused with `ServerVideoStartRejected` and
+  the same text, with the minutes that are left, rounded up. Neither says who it was. An account that
+  shared nothing learns of the stop only from such a refusal.
 - **The ten minutes** belong to the account: a voice re-join, another room or device, a new
   connection and a kick do not end them. Another stop starts them again; there is no way to end them
   early. They are kept in the server's memory only, so a restart of the server forgets them.
