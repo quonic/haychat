@@ -388,8 +388,9 @@ Use HayChat as you would use any chat app, and keep an eye on these:
 - **Key backup:** make one in Settings → **Keys**, try a wrong passphrase, and look whether you
   would find the file and the passphrase again in a month.
 - **Messages kept on this computer:** restart HayChat and check that encrypted conversations show
-  what they did before. Then Settings → **Storage** → **Delete messages from this device…**, and
-  tell us what came back and what did not.
+  what they did before. If you like to try more, make a key backup first, because some messages may
+  not come back: then Settings → **Storage** → **Delete messages from this device…**, and tell us
+  what came back and what did not.
 - **Encryption:** compare the numbers in **Verify encryption…** with another tester, in person or in
   a call.
 - **Settings files:** export your settings in Settings → **General**, and import them on another
