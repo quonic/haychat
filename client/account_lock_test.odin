@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:encoding/endian"
 import "core:encoding/hex"
 import "core:testing"
 
@@ -133,11 +134,36 @@ testAChangedLockedAccountKeyIsRefused :: proc(t: ^testing.T) {
 	}
 }
 
+// A locked key with another cost, signed by hand with the account key.
+@(private = "file")
+lockedWithCost :: proc(cost: KeyBackupParameters) -> LockedAccountKey {
+	locked := decodeLocked(KAT_LOCKED_ACCOUNT_KEY_SMALL)
+	endian.unchecked_put_u32le(locked[4:], cost.memoryKiB)
+	endian.unchecked_put_u32le(locked[8:], cost.passes)
+	endian.unchecked_put_u32le(locked[12:], cost.parallelism)
+	signed := make([dynamic]u8, context.temp_allocator)
+	append(&signed, "haychat-account-lock-sig-v1")
+	publicKey := katPublicKey()
+	append(&signed, ..publicKey[:])
+	append(&signed, ..locked[:112])
+	signature, ok := common.signBytes(katKey(), signed[:])
+	assert(ok, "expected a signature")
+	copy(locked[112:], signature[:])
+	return locked
+}
+
 // The cost comes from the file or from another computer: nothing above the key backup's limits is
 // spent, also when the account key has signed it.
 @(test)
 testALockedAccountKeyOfTooHighCostIsNotOpened :: proc(t: ^testing.T) {
 	privateKey := katKey()
+	publicKey := katPublicKey()
+	small := lockedWithCost(SMALL)
+	testing.expect(t, small == decodeLocked(KAT_LOCKED_ACCOUNT_KEY_SMALL), "expected the vector")
+	testing.expect(t, lockedAccountKeyIsValid(lockedWithCost({64, 1, 4}), publicKey))
+	state := State {
+		config = {public_key = KAT_LOCKED_ACCOUNT_PUBLIC},
+	}
 	for parameters in ([]KeyBackupParameters {
 			{memoryKiB = 0, passes = 1, parallelism = 1},
 			{memoryKiB = 64, passes = 0, parallelism = 1},
@@ -149,5 +175,11 @@ testALockedAccountKeyOfTooHighCostIsNotOpened :: proc(t: ^testing.T) {
 		}) {
 		_, err := lockAccountKey(&privateKey, KAT_LOCK_PASSPHRASE, KAT_LOCKED_AT, parameters)
 		testing.expect_value(t, err, KeyBackupError.BadParameters)
+		// Refused by the numbers, before a key is made from the passphrase.
+		locked := lockedWithCost(parameters)
+		opened: common.IdentityPrivateKeyBytes
+		err = openLockedAccountKey(locked, publicKey, KAT_LOCK_PASSPHRASE, &opened)
+		testing.expect_value(t, err, KeyBackupError.BadContents)
+		testing.expect_value(t, State_takeLockedKey(&state, locked), LockedKeyTaken.Refused)
 	}
 }
