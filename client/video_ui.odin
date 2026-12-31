@@ -66,6 +66,7 @@ VideoAdminForm_deinit :: proc(form: ^VideoAdminForm) {
 
 VideoUIState :: struct {
 	layout:              VideoLayoutState,
+	pip:                 VideoPipState, // #225, video_pip.odin
 	// The surfaces of the open windows (the main window's, from runApp; borrowed).
 	caches:              [dynamic]^VideoTextureCache,
 	// Drawn with when no window registered one (no renderer: placeholders only).
@@ -290,7 +291,7 @@ State_videoUpdateWanted :: proc(state: ^State, nowMS: u64) -> i64 {
 	deadline := i64(-1)
 	for index in 0 ..< len(state.video.subscriptions) {
 		sub := state.video.subscriptions[index]
-		key := VideoStreamKey{sub.serverID, sub.roomID, sub.userID, sub.kind}
+		key := VideoSubscription_key(&sub)
 		track := State_videoTrack(state, key, nowMS)
 		width := f32(0)
 		lastDrawnMS := u64(0)
@@ -483,6 +484,11 @@ State_videoScreenSettingsChanged :: proc(state: ^State, settings: VideoScreenSet
 
 State_videoSetReceiveCameras :: proc(state: ^State, on: bool) {
 	Config_setVideoReceiveCameras(&state.config, on)
+	State_saveConfig(state)
+}
+
+State_videoSetPip :: proc(state: ^State, on: bool) {
+	Config_setVideoPip(&state.config, on)
 	State_saveConfig(state)
 }
 

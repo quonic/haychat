@@ -58,6 +58,7 @@ SettingsFile :: struct {
 	video_camera_resolution: string `json:"video_camera_resolution,omitempty"`,
 	video_camera_fps:        Maybe(int) `json:"video_camera_fps,omitempty"`,
 	video_receive_cameras:   Maybe(bool) `json:"video_receive_cameras,omitempty"`,
+	video_picture_in_picture: Maybe(bool) `json:"video_picture_in_picture,omitempty"`,
 	servers:                 []SettingsFileServer,
 }
 
@@ -214,6 +215,7 @@ settingsFileFromConfig :: proc(config: Config) -> (file: SettingsFile) {
 		video_camera_resolution = VIDEO_CAMERA_RESOLUTION_VALUES[camera.resolution],
 		video_camera_fps        = camera.fps,
 		video_receive_cameras   = Config_videoReceiveCameras(config),
+		video_picture_in_picture = Config_videoPip(config),
 	}
 	file.servers = make([]SettingsFileServer, len(config.servers), context.temp_allocator)
 	for server, index in config.servers {
@@ -493,6 +495,7 @@ settingsFileParse :: proc(
 	file.video_camera_resolution = takeText(&reader, &root, "video_camera_resolution")
 	file.video_camera_fps = takeWhole(&reader, &root, "video_camera_fps")
 	file.video_receive_cameras = takeSwitch(&reader, &root, "video_receive_cameras")
+	file.video_picture_in_picture = takeSwitch(&reader, &root, "video_picture_in_picture")
 
 	servers := takeList(&reader, &root, "servers", SETTINGS_FILE_SERVERS_MAX)
 	noteIgnored(&reader, root)
@@ -852,6 +855,11 @@ settingsFileApplyPreferences :: proc(
 	receive := file.video_receive_cameras.? or_else receiveNow
 	noteSwitch(summary, "Show cameras automatically", receive, receiveNow)
 	Config_setVideoReceiveCameras(config, receive)
+
+	pipNow := Config_videoPip(config^)
+	pip := file.video_picture_in_picture.? or_else pipNow
+	noteSwitch(summary, "Small picture of the call", pip, pipNow)
+	Config_setVideoPip(config, pip)
 }
 
 // Which server of the profile an entry of the file is about: an index into config.servers, else

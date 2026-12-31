@@ -77,6 +77,7 @@ Context :: struct {
 	needsFrame:        bool, // Draw another frame immediately
 	automation:        ^Automation, // Scripted-driver records; nil unless enableAutomation ran
 	overlay:           OverlayState, // The modal layer drawn on top (overlay.odin)
+	panel:             PanelState, // The layer between the screen and the overlays (overlay.odin)
 	menu:              MenuState, // The open popup menu's highlight (menu.odin)
 	guards:            map[ID]Guard, // What appeared by itself and is on screen (guard.odin)
 	guardScope:        GuardScope,
@@ -402,13 +403,16 @@ getClipboardText :: proc() -> string {
 }
 
 // Returns true when the mouse is over r, inside the current clip rect, and not over an overlay
-// that r is not part of (overlay.odin).
+// or panel that r is not part of (overlay.odin).
 mouseOver :: proc(ctx: ^Context, r: Rect) -> bool {
 	if !ctx.input.mouseInWindow {
 		return false
 	}
 	p := ctx.input.mousePos
 	if overlayBlocks(ctx.overlay.block, ctx.overlay.blocking, overlayOnTop(ctx), p) {
+		return false
+	}
+	if panelBlocks(ctx, p) {
 		return false
 	}
 	if len(ctx.clipStack) > 0 && !contains(ctx.clipStack[len(ctx.clipStack) - 1], p) {

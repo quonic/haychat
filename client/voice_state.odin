@@ -364,6 +364,8 @@ State_joinVoice :: proc(state: ^State, serverID, roomID: int) -> bool {
 	state.voice.roomID = roomID
 	state.voice.wantVoiceRoomID = roomID
 	state.voice.encrypted = encrypted
+	// A picture-in-picture that was closed (#225) was that of the call before.
+	state.videoUI.pip.closed = false
 	ClientVoiceState_setError(&state.voice, "")
 	return true
 }
