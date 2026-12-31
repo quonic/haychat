@@ -54,7 +54,10 @@ VOICE_VAD_SPEECH_PROBABILITY :: f32(0.5)
 // behind AEC3 it keeps a double-talk tone that RNNoise there would remove
 // (voice_capture_test.odin, voice_echo_test.odin). Its noise estimator starts on whatever the
 // first frames hold: a tone from the very first frame (after a join, or echo cancellation
-// coming back on, which resets it) loses about 9 dB for its first 1.5 s.
+// coming back on, which resets it) loses about 9 dB for its first 1.5 s. Speech is not harmed when
+// half a second of background came before it (#180). Quiet noise run through it after each reset
+// would help speech in the very first frames too, but it leaves more of an echo that is there from
+// the start (docs/voice-manual-test.md, "The First Words After Joining").
 VOICE_WEBRTC_NOISE_LEVEL :: webrtcapm.NoiseLevel.High
 
 // How often (in 20 ms frames) the stage reads AEC3's statistics: once a second.

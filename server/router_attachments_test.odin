@@ -59,7 +59,7 @@ attachTestRefusal :: proc(
 
 @(private = "file")
 attachTestPollStorage :: proc(h: ^RouterTestHarness) -> StorageCommand {
-	msg, err := IPC_Client_poll(h.pm.config.storageFd)
+	msg, err := IPC_Client_poll(h.pm.config.storageEndpoint)
 	assert(err == nil, "expected a queued storage command")
 	command, ok := msg.(StorageCommand)
 	assert(ok, fmt.tprintf("expected a StorageCommand, got %v", msg))
@@ -68,7 +68,7 @@ attachTestPollStorage :: proc(h: ^RouterTestHarness) -> StorageCommand {
 
 @(private = "file")
 attachTestExpectNoStorage :: proc(h: ^RouterTestHarness, why: string) {
-	_, err := IPC_Client_poll(h.pm.config.storageFd)
+	_, err := IPC_Client_poll(h.pm.config.storageEndpoint)
 	assert(err != nil, why)
 }
 

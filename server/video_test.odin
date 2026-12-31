@@ -149,21 +149,21 @@ testIPCMessageDeinitWipesVideoSessionKeys :: proc(t: ^testing.T) {
 // The drain hands a video session open to its handler and wipes the queued copy afterwards.
 @(test)
 testNetworkDrainHandsVideoSessionsToTheRelay :: proc(t: ^testing.T) {
-	mainFd, networkFd := networkTestInitNetworkIPC(t, "video_relay_drain_test_network")
-	_ = mainFd
+	mainEndpoint, networkEndpoint := networkTestInitNetworkIPC(t)
+	_ = mainEndpoint
 
 	relay: VideoRelay
 	VideoRelay_init(&relay)
 	defer VideoRelay_deinit(&relay)
 	mainCtx := IPC_Server_Context{}
-	IPC_Server_send(&mainCtx, networkFd, videoTestSessionOpen(5))
+	IPC_Server_send(&mainCtx, networkEndpoint, videoTestSessionOpen(5))
 	handlers := NetworkIPCHandlers {
 		userData = &relay,
 		videoSessionOpen = proc(userData: rawptr, msg: ^NetworkVideoSessionOpen) {
 			VideoRelay_openSession(cast(^VideoRelay)userData, msg)
 		},
 	}
-	result := networkDrainIPC(networkFd, handlers)
+	result := networkDrainIPC(networkEndpoint, handlers)
 	assert(result.processed == 1, fmt.tprintf("expected one command, got %v", result))
 	peer, ok := relay.peers[5]
 	assert(ok && peer.send.key[0] == 0xAB, "expected the relay to hold the video send key")
@@ -176,8 +176,8 @@ testNetworkDrainHandsVideoSessionsToTheRelay :: proc(t: ^testing.T) {
 	}
 
 	// Without a handler the keys are wiped all the same.
-	IPC_Server_send(&mainCtx, networkFd, videoTestSessionOpen(6))
-	result = networkDrainIPC(networkFd, NetworkIPCHandlers{})
+	IPC_Server_send(&mainCtx, networkEndpoint, videoTestSessionOpen(6))
+	result = networkDrainIPC(networkEndpoint, NetworkIPCHandlers{})
 	assert(result.processed == 1, "expected the second command popped")
 	for &item in networkQueue.items {
 		bytes := ([^]u8)(rawptr(&item))[:size_of(item)]

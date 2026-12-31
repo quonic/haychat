@@ -2,7 +2,6 @@ package server
 
 import "core:fmt"
 import "core:strings"
-import "core:sys/linux"
 import "core:time"
 import "pg"
 
@@ -3096,11 +3095,11 @@ databaseMigrationReadState :: proc(conn: pg.Conn) -> (DatabaseMigrationState, st
 // Brings the schema to the newest migration in migrations, inside the caller's transaction.
 // The caller rolls back on an error, which describes what failed and how to recover, and which
 // the caller frees. Production passes DATABASE_MIGRATIONS[:]; tests pass lists of their own.
-// With mainFd, each migration is logged and reported to main; without, nobody hears of them.
+// With ipcEndpoint, each migration is logged and reported to main; without, nobody hears of them.
 databaseApplyMigrations :: proc(
 	conn: pg.Conn,
 	migrations: []DatabaseMigration,
-	mainFd: Maybe(linux.Fd) = nil,
+	ipcEndpoint: Maybe(IPC_Endpoint) = nil,
 ) -> (
 	DatabaseMigrationOutcome,
 	string,
@@ -3167,7 +3166,7 @@ databaseApplyMigrations :: proc(
 	// result must then be exactly the version 1 schema before the runner vouches for it.
 	if version == 0 && state.baselineTables > 0 {
 		baseline := migrations[0]
-		started := databaseMigrationStarted(baseline, mainFd)
+		started := databaseMigrationStarted(baseline, ipcEndpoint)
 		if execErr := databaseMigrationExec(
 			conn,
 			fmt.tprintf(
@@ -3195,13 +3194,13 @@ databaseApplyMigrations :: proc(
 		if recordErr := databaseMigrationRecord(conn, baseline); len(recordErr) > 0 {
 			return {}, databaseMigrationRefusal(recordErr)
 		}
-		databaseMigrationApplied(baseline, started, mainFd)
+		databaseMigrationApplied(baseline, started, ipcEndpoint)
 		outcome.adopted = true
 		version = 1
 	}
 
 	for migration in migrations[version:] {
-		started := databaseMigrationStarted(migration, mainFd)
+		started := databaseMigrationStarted(migration, ipcEndpoint)
 		if execErr := databaseMigrationExec(
 			conn,
 			fmt.tprintf("database migration %d (%s) failed", migration.version, migration.name),
@@ -3212,7 +3211,7 @@ databaseApplyMigrations :: proc(
 		if recordErr := databaseMigrationRecord(conn, migration); len(recordErr) > 0 {
 			return {}, databaseMigrationRefusal(recordErr)
 		}
-		databaseMigrationApplied(migration, started, mainFd)
+		databaseMigrationApplied(migration, started, ipcEndpoint)
 	}
 
 	validationQuery := databaseSchemaValidationQuery(migrations)
@@ -3257,11 +3256,11 @@ databaseServerRefusal :: proc(version: i32, encoding: string) -> string {
 
 // Startup: runs databaseApplyMigrations in a transaction of its own and commits only when the
 // whole schema is ready, so a refused or failed start leaves the database as it found it.
-// The caller frees a non-empty error. mainFd is databaseApplyMigrations'.
+// The caller frees a non-empty error. ipcEndpoint is databaseApplyMigrations'.
 databaseMigrateSchema :: proc(
 	conn: pg.Conn,
 	migrations: []DatabaseMigration,
-	mainFd: Maybe(linux.Fd) = nil,
+	ipcEndpoint: Maybe(IPC_Endpoint) = nil,
 ) -> (
 	DatabaseMigrationOutcome,
 	string,
@@ -3284,7 +3283,7 @@ databaseMigrateSchema :: proc(
 		DATABASE_MIGRATION_SESSION_SQL,
 	)
 	if len(err) == 0 {
-		outcome, err = databaseApplyMigrations(conn, migrations, mainFd)
+		outcome, err = databaseApplyMigrations(conn, migrations, ipcEndpoint)
 	}
 	if len(err) > 0 {
 		rollbackErr := databaseMigrationExec(conn, "rollback", "ROLLBACK")
@@ -3298,8 +3297,8 @@ databaseMigrateSchema :: proc(
 	); len(commitErr) > 0 {
 		return {}, databaseMigrationRefusal(commitErr)
 	}
-	if fd, reported := mainFd.?; reported && outcome.previousVersion < outcome.version {
-		IPC_Client_send(fd, DatabaseMigrationsCommitted{})
+	if endpoint, reported := ipcEndpoint.?; reported && outcome.previousVersion < outcome.version {
+		IPC_Client_send(endpoint, DatabaseMigrationsCommitted{})
 		databaseLogMigrationOutcome(outcome, migrations)
 	}
 	return outcome, ""
@@ -3309,11 +3308,11 @@ databaseMigrateSchema :: proc(
 @(private = "file")
 databaseMigrationStarted :: proc(
 	migration: DatabaseMigration,
-	mainFd: Maybe(linux.Fd),
+	ipcEndpoint: Maybe(IPC_Endpoint),
 ) -> time.Tick {
-	if fd, reported := mainFd.?; reported {
+	if endpoint, reported := ipcEndpoint.?; reported {
 		IPC_Client_send(
-			fd,
+			endpoint,
 			DatabaseMigrationStarted{version = migration.version, name = migration.name},
 		)
 		fmt.printfln(
@@ -3329,9 +3328,9 @@ databaseMigrationStarted :: proc(
 databaseMigrationApplied :: proc(
 	migration: DatabaseMigration,
 	started: time.Tick,
-	mainFd: Maybe(linux.Fd),
+	ipcEndpoint: Maybe(IPC_Endpoint),
 ) {
-	if _, reported := mainFd.?; reported {
+	if _, reported := ipcEndpoint.?; reported {
 		fmt.printfln(
 			"[Database] Applied database migration %d (%s) in %v",
 			migration.version,

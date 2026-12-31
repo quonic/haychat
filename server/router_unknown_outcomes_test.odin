@@ -201,7 +201,7 @@ outcomeTestLookups :: proc(test: ^OutcomeTest) -> []OutcomeTestLookup {
 	lookups := make([dynamic]OutcomeTestLookup, context.temp_allocator)
 	listed := false
 	for {
-		msg, err := IPC_Client_poll(test.h.databaseFd)
+		msg, err := IPC_Client_poll(test.h.databaseEndpoint)
 		if err != nil {
 			return lookups[:]
 		}

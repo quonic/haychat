@@ -14,7 +14,7 @@ import "core:testing"
 routerTestExpectRoomListResends :: proc(h: ^RouterTestHarness, userID: int, peerIDs: []u32) {
 	got := make([dynamic]u32, context.temp_allocator)
 	for {
-		msg, err := IPC_Client_poll(h.databaseFd)
+		msg, err := IPC_Client_poll(h.databaseEndpoint)
 		if err != nil {
 			break
 		}

@@ -697,22 +697,22 @@ databaseReopenerStop :: proc(reopener: ^DatabaseReopener) {
 
 // The database worker thread's state.
 DatabaseWorker :: struct {
-	config:     ^ServerConfig,
-	ipcFd:      linux.Fd,
-	lockKey:    i64,
-	lockWait:   time.Duration, // how long a reopened connection waits for the server lock
-	migrations: []DatabaseMigration,
-	conn:       pg.Conn, // nil while there is none
-	session:    DatabaseSession, // conn's
-	lostAt:     time.Tick,
-	reopener:   ^DatabaseReopener, // while conn is nil, unless failed
-	failed:     bool, // the server must stop; refuse everything until it does
+	config:      ^ServerConfig,
+	ipcEndpoint: IPC_Endpoint,
+	lockKey:     i64,
+	lockWait:    time.Duration, // how long a reopened connection waits for the server lock
+	migrations:  []DatabaseMigration,
+	conn:        pg.Conn, // nil while there is none
+	session:     DatabaseSession, // conn's
+	lostAt:      time.Tick,
+	reopener:    ^DatabaseReopener, // while conn is nil, unless failed
+	failed:      bool, // the server must stop; refuse everything until it does
 }
 
-DatabaseWorker_init :: proc(config: ^ServerConfig, ipcFd: linux.Fd) -> DatabaseWorker {
+DatabaseWorker_init :: proc(config: ^ServerConfig, ipcEndpoint: IPC_Endpoint) -> DatabaseWorker {
 	return DatabaseWorker {
 		config = config,
-		ipcFd = ipcFd,
+		ipcEndpoint = ipcEndpoint,
 		lockKey = DATABASE_SERVER_LOCK_KEY,
 		lockWait = DATABASE_SERVER_LOCK_REOPEN_WAIT,
 		migrations = DATABASE_MIGRATIONS[:],
@@ -771,7 +771,7 @@ databaseWorkerStart :: proc(worker: ^DatabaseWorker, stop: ^bool) -> string {
 
 	// Migrations run before anything else reads the schema. A refusal leaves the database as it
 	// was.
-	_, schemaErr := databaseMigrateSchema(conn, worker.migrations, worker.ipcFd)
+	_, schemaErr := databaseMigrateSchema(conn, worker.migrations, worker.ipcEndpoint)
 	if len(schemaErr) > 0 {
 		return schemaErr
 	}
@@ -808,7 +808,7 @@ databaseWorkerConnectionLost :: proc(worker: ^DatabaseWorker, abandoned := "") {
 	pg.finish(worker.conn)
 	worker.conn = nil
 	worker.lostAt = time.tick_now()
-	IPC_Client_send(worker.ipcFd, DatabaseConnectionChanged{connected = false})
+	IPC_Client_send(worker.ipcEndpoint, DatabaseConnectionChanged{connected = false})
 	worker.reopener = databaseReopenerStart(worker)
 	if worker.reopener == nil {
 		databaseWorkerFail(
@@ -825,7 +825,7 @@ databaseWorkerFail :: proc(worker: ^DatabaseWorker, error: string) {
 	message: Message = DatabaseConnectionFailed {
 		error = error,
 	}
-	if IPC_Client_send(worker.ipcFd, message) != nil {
+	if IPC_Client_send(worker.ipcEndpoint, message) != nil {
 		fmt.eprintfln("[Database] %s", error)
 		IPC__message_deinit(&message)
 	}
@@ -860,7 +860,7 @@ databaseWorkerTick :: proc(worker: ^DatabaseWorker) {
 		"[Database] Connected to the database again after %v",
 		time.duration_round(time.tick_since(worker.lostAt), time.Millisecond),
 	)
-	IPC_Client_send(worker.ipcFd, DatabaseConnectionChanged{connected = true})
+	IPC_Client_send(worker.ipcEndpoint, DatabaseConnectionChanged{connected = true})
 }
 
 // Runs one request, once and within its limits, or refuses it.

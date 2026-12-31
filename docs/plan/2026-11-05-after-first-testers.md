@@ -199,7 +199,7 @@ Found while building and reviewing this phase; none blocks a release candidate.
 - **Voice gate look-back.** The gate drops the frame that opens it, so each talk spurt loses
   about 20 ms of its first word (H8b measured it). Sending the frame before the opening one, a
   one-frame look-back in the engine, would recover it without the false openings of a
-  one-frame attack.
+  one-frame attack. (Done in #35, [measured](../voice-manual-test.md#the-first-frame-of-a-talk-spurt-35).)
 - **Headless client and SIGTERM.** With SDL audio open, the headless client turns SIGTERM into
   an SDL quit event that its loop never reads, so it keeps running; scripts close its stdin
   instead. It should exit on SIGTERM.
