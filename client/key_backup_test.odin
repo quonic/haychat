@@ -56,8 +56,9 @@ KAT_KEY_BACKUP_WITH_STORE ::
 	"7f8f7a5d422c0660eb8de0c63b9629ba735c402f21d8c35985f77611f40981e2e8a6ce9925b0f081" +
 	"8c8b52ba1147a9950933322ec3af5b5375ca751d0db8cea5f3e057726bf4f862c0968698d79f8318"
 
-// Version 2, without messages, and version 3, which has the account's computers. The two above are
-// version 1. HayChat opens them all, and writes version 3.
+// Version 2, without messages, version 3, which has the account's computers, and version 4, which
+// has the account key only locked. The two above are version 1. HayChat opens them all, and writes
+// version 4.
 @(private = "file")
 KAT_KEY_BACKUP_2 ::
 	"48434b455942414b02000000200000000100000001000000c900e9a2de942a2dac86c18d351bc074" +
@@ -94,6 +95,34 @@ KAT_KEY_BACKUP_3 ::
 	"9af5fd2b6d8141be38cf7492aa2706e48f29f0b3906ba12f87408a7feb9bddfcf56ef85cc2a5c9a2" +
 	"360cf018b42cac5ce273e84841e7370460bf4b1e2f025ba9d89e07aa39"
 
+@(private = "file")
+KAT_KEY_BACKUP_4 ::
+	"48434b455942414b040000002000000001000000010000004e203cacf0712e1ab6730e3070d4060a" +
+	"2fcab09c0c8786e9d4c2cf7fc16e1ebe7ed708b5241f282c91030000bb92f583c922a748aecce542" +
+	"fb3cabb20ae565954c3aba7974059c8a6345558d80aba2404e8b818d1ec9ebb7ee481569a0262ed3" +
+	"fca950dc9d2f6617494c8aa792864989599052c480fd2212963702194fdd786041844f8c744a20d4" +
+	"d0c29f90875710f4c0ea5203ea139f24a5cbedbd6864bad64cd6be49adfd61af28587acf16e2768c" +
+	"702fb24e09e62b7fdf4e216a954644799eb882704e067b227240efc57037fdc9d078d0c31002a298" +
+	"a7841d526baed73af7d6b0756280516bb144ae246da8305bbb327d5c2f8d585445f61b85767347a6" +
+	"8e11be04e1cc210e61e6f9ac261c1397528384f6b07d9c46080d77f1fb2a095824c7e1efd2b699d4" +
+	"cb07b5c61ebf0adda413e9d31e900fcfd3392c1c8290c6361577fb57a88dbe3cf2adfd009ddf990a" +
+	"759af5372567671543fadb07a4895d54c75471c8203f446bf80fb7e50c35183df53b4ca0f0d3d391" +
+	"c56f6de70d91941d3b40b003b91cbfe63582cc163a967f1cb538a1bb7e220db8cec1dd177290368a" +
+	"c76b6d023f4dd8d2c63a600fc0a603b589a910f9343deb3915d70b7fe2b2b277d4d7fb991091a070" +
+	"6d6408e1023afced22fae3baedaccfc112fe611a4d3b36107ab778e6c273b34dd13188892af91a21" +
+	"5967af3e6006ba04442b738a48cb9f77d2b23ecb4456c701954b5e3f1655d084dd037393600e9489" +
+	"74bbce12ffe31b258ce01860a3c54e3ec13d19b0071b710034ebccc4d2b6fe217b46e86c48573ef2" +
+	"4f6a49ab46512b6f1838737a87b33b245f8ec626d22a5742f5a872c34f293aee220477bcca8f9c0c" +
+	"5265b7e0208784a3630bd72aea905aff9e9ae46d582e89d3b5b7af0d26f3dc4f9c04e0093e8b01c5" +
+	"ffce9db7d1377dc6824a4f20d1bbeae880a881438a3e74e060e5e1ca15d3449687e4620006d06bc4" +
+	"63020b8b0885a6ce7226e3d323a9497ef23eea88e36f376a353b8e12b975943f01db8596a7684789" +
+	"1b2f29917fd79044acf34a7519d602894729e67be0bbb4f4c34ae81f2b0df7607e5e925b080c0167" +
+	"3259ae471e75afa370c1afd5e47c66441a19003b97a071153b8f7d3dcc5ee317f0a48c4b6e0939a9" +
+	"6b83dfb5b05985ed736ad1c732d2b51cfb03f38a2ec8437eab3653191b6103013f934a09a2e92118" +
+	"a7f7e38f8fa5b2eedb51abc57e3f09731d67445e75ea9d50254165be548046840a7af2d7f10fed46" +
+	"f7867763fbc34376444587fde7aa6baef67b3977771c1c8234566e47bd2fae6148db1d2fffa5a294" +
+	"205e4e2fa2b82affef823a04cc328c00db849ef006"
+
 // Cheap parameters, so that a test may seal and open many files.
 @(private = "file")
 TEST_PARAMETERS :: KeyBackupParameters {
@@ -118,10 +147,24 @@ testLabelBytes :: proc(label: string) -> [32]u8 {
 	return cast([32]u8)common.hashBytes(transmute([]u8)label)
 }
 
+// Locks contents' account key, with which a backup of the newest version is written.
+keyBackupTestLock :: proc(contents: ^KeyBackupContents, passphrase: string) {
+	err: KeyBackupError
+	contents.lockedKey, err = lockAccountKey(
+		&contents.identityPrivateKey,
+		passphrase,
+		1_763_078_400,
+		TEST_PARAMETERS,
+	)
+	assert(err == .None, fmt.tprintf("expected the account key locked, got %v", err))
+}
+
 // A filled backup: two servers, one pinned, and the pinned one's key store with a verified pin,
 // a room head, an encrypted conversation and one room chain. Free with KeyBackupContents_deinit.
 testKeyBackupContents :: proc() -> (contents: KeyBackupContents) {
 	contents.identityPrivateKey = cast(common.IdentityPrivateKeyBytes)testLabelBytes("identity")
+	contents.accountKey, _ = common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	keyBackupTestLock(&contents, TEST_PASSPHRASE)
 	contents.encryptionPrivateKey = cast(common.EncryptionPrivateKeyBytes)testLabelBytes("x25519")
 	seedD := testLabelBytes("seed d")
 	seedZ := testLabelBytes("seed z")
@@ -183,7 +226,7 @@ testKeyBackupContents :: proc() -> (contents: KeyBackupContents) {
 	append(&contents.stores, store)
 
 	// A second computer of the account wrote it, and had another encryption key before.
-	accountKey, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	accountKey := contents.accountKey
 	contents.device = cast(common.DevicePublicKeyBytes)testLabelBytes("laptop")
 	append(
 		&contents.olderKeys,
@@ -208,8 +251,8 @@ testKeyBackupContents :: proc() -> (contents: KeyBackupContents) {
 	append(&contents.deviceLists, slice.clone(list[:size]))
 	append(
 		&contents.devices,
-		KeyBackupDevice{common.DevicePublicKeyBytes(accountKey), strings.clone("Desktop")},
-		KeyBackupDevice{contents.device, strings.clone("")},
+		KeyBackupDevice{common.DevicePublicKeyBytes(accountKey), strings.clone("Desktop"), 0},
+		KeyBackupDevice{contents.device, strings.clone(""), 1_763_078_500},
 	)
 	return
 }
@@ -271,17 +314,24 @@ testKeyBackupKeyVector :: proc(t: ^testing.T) {
 	salt := testLabelBytes("haychat-key-backup-test-1-salt")
 	copy(header.salt[:], salt[:])
 	key: [KEY_BACKUP_KEY_SIZE]u8
-	testing.expect_value(t, keyBackupDeriveKey(KAT_PASSPHRASE, header, &key), KeyBackupError.None)
+	err := passphraseDeriveKey(KAT_PASSPHRASE, header.parameters, header.salt, &key)
+	testing.expect_value(t, err, KeyBackupError.None)
 	expected := decodeKAT(KAT_KEY_BACKUP_KEY)
 	defer delete(expected)
 	testing.expect(t, slice.equal(key[:], expected), "expected the vector's key")
 }
 
-// The independent implementation's files open, and sealing the same contents with a version 3
-// file's header gives the same bytes.
+// The independent implementation's files open, and sealing the same contents with a version 4
+// file's header gives the same bytes. What a version before that had can only be sealed again once
+// its account key is locked.
 @(test)
 testKeyBackupFileVector :: proc(t: ^testing.T) {
-	vectors := []string{KAT_KEY_BACKUP_NO_STORES, KAT_KEY_BACKUP_2, KAT_KEY_BACKUP_3}
+	vectors := []string {
+		KAT_KEY_BACKUP_NO_STORES,
+		KAT_KEY_BACKUP_2,
+		KAT_KEY_BACKUP_3,
+		KAT_KEY_BACKUP_4,
+	}
 	for vector, index in vectors {
 		file := decodeKAT(vector)
 		defer delete(file)
@@ -298,24 +348,26 @@ testKeyBackupFileVector :: proc(t: ^testing.T) {
 		header, headerErr := keyBackupReadHeader(file)
 		testing.expect_value(t, headerErr, KeyBackupError.None)
 		testing.expect_value(t, header.version, u32(index + 1))
+		isNewest := header.version == KEY_BACKUP_VERSION
+		testing.expect_value(t, contents.lockedKey != {}, isNewest)
 		sealed, sealErr := keyBackupSeal(&contents, KAT_PASSPHRASE, header)
 		defer delete(sealed)
-		testing.expect_value(t, sealErr, KeyBackupError.None)
-		if header.version == KEY_BACKUP_VERSION {
+		testing.expect_value(t, sealErr, isNewest ? KeyBackupError.None : .NoIdentity)
+		if isNewest {
 			testing.expect(t, slice.equal(sealed, file), "expected the vector's bytes")
 		}
 	}
 }
 
-// The version 3 vector's contents. The caller frees them.
+// The newest vector's contents. The caller frees them.
 testKeyBackupOpenNewestVector :: proc(contents: ^KeyBackupContents) {
-	file := decodeKAT(KAT_KEY_BACKUP_3)
+	file := decodeKAT(KAT_KEY_BACKUP_4)
 	defer delete(file)
 	err := keyBackupOpen(file, KAT_PASSPHRASE, contents)
 	assert(err == .None, fmt.tprintf("expected the vector to open, got %v", err))
 }
 
-// The phone wrote the version 3 vector: a key of its own from before, the account's list, and a
+// The phone wrote the newest vector: a key of its own from before, the account's list, and a
 // name for the other computer. An older file was written by the account's only one.
 @(test)
 testKeyBackupDevicesVector :: proc(t: ^testing.T) {
@@ -351,6 +403,8 @@ testKeyBackupDevicesVector :: proc(t: ^testing.T) {
 		testing.expect_value(t, first.name, "Desktop Å")
 		testing.expect_value(t, second.deviceKey, contents.device)
 		testing.expect_value(t, second.name, "")
+		testing.expect_value(t, first.lockedAt, 0)
+		testing.expect_value(t, second.lockedAt, CREATED_AT + DAY + 1)
 	}
 
 	file := decodeKAT(KAT_KEY_BACKUP_2)
@@ -493,7 +547,7 @@ testDevicesLength :: proc(contents: KeyBackupContents) -> int {
 		length += 2 + len(list)
 	}
 	for device in contents.devices {
-		length += 32 + 2 + len(device.name)
+		length += 32 + 2 + len(device.name) + 8
 	}
 	return length
 }
@@ -547,9 +601,7 @@ testKeyBackupTampered :: proc(t: ^testing.T) {
 		switch {
 		case index < 8:
 			testing.expectf(t, err == .NotABackup, "byte %d: %v", index, err)
-		case index == 8: // It says version 2 now.
-			testing.expectf(t, err == .WrongPassphrase, "byte %d: %v", index, err)
-		case index < 12:
+		case index < 12: // At the first it says version 5.
 			testing.expectf(t, err == .NewerVersion, "byte %d: %v", index, err)
 		case index < 24:
 			testing.expectf(
@@ -694,7 +746,7 @@ testKeyBackupParameterBounds :: proc(t: ^testing.T) {
 		key: [KEY_BACKUP_KEY_SIZE]u8
 		testing.expect_value(
 			t,
-			keyBackupDeriveKey(TEST_PASSPHRASE, {parameters = entry.parameters}, &key),
+			passphraseDeriveKey(TEST_PASSPHRASE, entry.parameters, {}, &key),
 			KeyBackupError.BadParameters,
 		)
 	}
@@ -963,8 +1015,9 @@ testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
 	expectBad(t, plaintext[:])
 	pop(&plaintext)
 	devicesAt := len(plaintext) - 1 - testDevicesLength(made)
-	// The last byte: no messages, messages, nonsense. Version 1 has none, and only version 3 has
-	// the computers in front of it.
+	accountLength := size_of(made.accountKey) + size_of(made.lockedKey)
+	// The last byte: no messages, messages, nonsense. Version 1 has none, and version 2 not the
+	// computers in front of it. Both have the account key itself where version 4 has it locked.
 	for flag in 0 ..= 2 {
 		plaintext[len(plaintext) - 1] = u8(flag)
 		if flag == 2 {
@@ -984,23 +1037,26 @@ testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
 	{
 		contents: KeyBackupContents
 		defer KeyBackupContents_deinit(&contents)
-		first := plaintext[:devicesAt]
+		older := slice.concatenate(
+			[][]u8{made.identityPrivateKey[:], plaintext[accountLength:devicesAt], {0}},
+		)
+		defer delete(older)
+		first := older[:len(older) - 1]
 		testing.expect_value(t, keyBackupDecodeContents(first, &contents, 1), KeyBackupError.None)
 		KeyBackupContents_deinit(&contents)
-		first = plaintext[:devicesAt + 1]
-		flag := first[devicesAt]
-		first[devicesAt] = 0
-		testing.expect_value(t, keyBackupDecodeContents(first, &contents, 2), KeyBackupError.None)
+		testing.expect_value(t, keyBackupDecodeContents(older, &contents, 2), KeyBackupError.None)
+		testing.expect_value(t, contents.accountKey, made.accountKey)
 		KeyBackupContents_deinit(&contents)
-		first[devicesAt] = flag
-		testing.expect_value(
-			t,
-			keyBackupDecodeContents(plaintext[:], &contents, 1),
-			KeyBackupError.BadContents,
-		)
+		for version in ([]u32{1, 3}) {
+			testing.expect_value(
+				t,
+				keyBackupDecodeContents(plaintext[:], &contents, version),
+				KeyBackupError.BadContents,
+			)
+		}
 	}
 
-	serverCountAt := 32 + 32 + 64 + 8 + 8 + 2 + len("Alice")
+	serverCountAt := accountLength + 32 + 64 + 8 + 8 + 2 + len("Alice")
 	testing.expect_value(t, endian.unchecked_get_u32le(plaintext[serverCountAt:]), 2)
 	for count in ([]u32{3, KEY_BACKUP_SERVERS_MAX, KEY_BACKUP_SERVERS_MAX + 1, max(u32)}) {
 		endian.unchecked_put_u32le(plaintext[serverCountAt:], count)
@@ -1032,11 +1088,20 @@ testKeyBackupDecodeBounds :: proc(t: ^testing.T) {
 	expectBad(t, twice)
 	endian.unchecked_put_u32le(plaintext[storeLengthAt - 36:], 1)
 
-	// No keys, and a name that is not UTF-8.
-	identity := made.identityPrivateKey
-	slice.zero(plaintext[:32])
-	expectBad(t, plaintext[:])
-	copy(plaintext[:], identity[:])
+	// No keys, a locked key of another account or with a changed byte, and a name that is not
+	// UTF-8.
+	first := slice.clone(plaintext[:accountLength + 32])
+	defer delete(first)
+	for part in ([][2]int{{0, 32}, {32, accountLength}, {accountLength, accountLength + 32}}) {
+		slice.zero(plaintext[part[0]:part[1]])
+		expectBad(t, plaintext[:])
+		copy(plaintext[:], first)
+	}
+	for at in ([]int{0, 32 + 5, accountLength - 1}) {
+		plaintext[at] ~= 1
+		expectBad(t, plaintext[:])
+		plaintext[at] ~= 1
+	}
 	plaintext[serverCountAt - 1] = 0xff
 	expectBad(t, plaintext[:])
 	plaintext[serverCountAt - 1] = 'e'

@@ -139,10 +139,11 @@ set -euo pipefail
 #      (`save-path` answers the dialog), and opens it again (`attach-file`): "Only add the
 #      messages this computer lacks" (#85) finds nothing lacking. There is nothing to restore,
 #      since the computer is one of the account's.
-#      Several computers (#86): in Settings → Devices alice names her computer and writes the file
-#      of Add a computer…, after a look at the suggested words, under a passphrase of her own. Her
-#      profile was copied for step 20's other session, so at its next start, in the smallest window
-#      of step 16, it says that it is a device of its own now.
+#      Several computers (#86): in Settings → Devices alice names her computer, looks at the words
+#      that HayChat suggests, and gives her account a passphrase of her own. Her profile was copied
+#      for step 20's other session, which becomes a device by itself then, and the window says that
+#      one was added. A wrong passphrase is refused, the page for whoever forgot it is shown, and
+#      the file of Add a computer… and the key backup are written with the right one.
 #      After her window has closed, a second one with an empty profile restores that file from its
 #      first-run screen: it asks whether the old computer is still in use, its button is dead until
 #      that is answered and the box is ticked, and it signs in as alice and opens bob's old
@@ -150,7 +151,10 @@ set -euo pipefail
 #      window keeps of the server (#85), and deletes it, and "Only add…" brings it back from the
 #      backup, and Settings → Devices lists both computers. bob adds a device too. Then alice's
 #      first computer says that one was added, shows bob's in their conversation and in the dialog
-#      that compares keys, and removes the restored one, which says so at its next start.
+#      that compares keys, and removes the restored one with her passphrase. That one says so at its
+#      next start. Another copy of alice's profile, from before the passphrase, is started last and
+#      says that it is a device of its own. It gets the locked key from her other computers, and no
+#      profile of hers has the account's key without the passphrase then.
 #  18. a second start on a profile (#168): a plain window (no script) runs on a fresh profile;
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
@@ -1338,10 +1342,77 @@ type "too short"
 click-id keys-export
 wait-text "The passphrase needs at least 12 characters." 5000
 screenshot $screenshot_dir/76-keys-short.bmp
-click-id keys-export-passphrase
+# Settings → Devices (#86): a name for this computer, and the words that HayChat suggests for the
+# file of another one. They are on the screenshot only.
+click-id settings-tab 6
+wait-text "Your computers" 5000
+click-id devices-rename 0
+wait-text "What do you call this computer?" 5000
+click-id devices-name
 key Ctrl+A
+type "Desktop"
+screenshot $screenshot_dir/80-devices-name.bmp
+click-id devices-name-save
+wait-text "Desktop" 5000
+screenshot $screenshot_dir/80b-devices.bmp
+click-id devices-add
+wait-text "Use your account on another computer" 5000
+wait-id 5000 keys-other-words
+click-id keys-other-words
+wait 200
+screenshot $screenshot_dir/80c-devices-add.bmp
+click-id keys-done
+# The account's passphrase: alice takes one of her own. Then this computer has a key of its own and
+# signs in again, and the account's key is there only behind the passphrase. Her other session, on a
+# copy of the profile from before, becomes a device by itself, which the notice says here.
+wait-id 5000 passphrase-protect
+click-id passphrase-protect
+wait-text "Your passphrase. Write it down." 5000
+screenshot $screenshot_dir/80e-devices-protect.bmp
+click-id passphrase-own
+wait-id 5000 passphrase-new
+click-id passphrase-new
 type "$key_passphrase"
-click-id keys-export-repeat
+click-id passphrase-repeat
+type "$key_passphrase"
+screenshot $screenshot_dir/80f-devices-protect-own.bmp
+click-id passphrase-confirm
+wait-text "Your account has its passphrase now." 30000
+wait-text "A device was added to your account." 20000
+# That one is online on this server, so the two can hear of each other.
+wait-gone "It is on none of this computer's servers." 10000
+screenshot $screenshot_dir/80g-devices-protected.bmp
+wait 700
+click-id device-notice 7
+wait-gone "A device was added to your account." 5000
+click-id passphrase-try
+wait-text "Do you still know your account's passphrase?" 5000
+click-id passphrase-current
+type "not her passphrase"
+click-id passphrase-confirm
+wait-text "This is not your account's passphrase." 30000
+screenshot $screenshot_dir/80h-devices-try.bmp
+click-id passphrase-forgotten
+wait-id 5000 passphrase-choose
+screenshot $screenshot_dir/80i-devices-forgotten.bmp
+click-id passphrase-cancel
+wait-text "Your computers" 5000
+# Files are written with that passphrase, typed once.
+click-id devices-add
+wait-id 5000 keys-export-passphrase
+click-id keys-export-passphrase
+type "$key_passphrase"
+save-path $added_backup
+click-id keys-export
+wait-text "Saved to $added_backup" 30000
+wait 700
+screenshot $screenshot_dir/80d-devices-saved.bmp
+click-id keys-add-computer-done
+wait-text "Your computers" 5000
+click-id settings-tab 3
+wait-text "Back up your keys" 5000
+wait-id 20000 keys-export-messages
+click-id keys-export-passphrase
 type "$key_passphrase"
 save-path $key_backup
 click-id keys-export
@@ -1368,38 +1439,6 @@ wait-text "Use this backup?" 30000
 assert-text "This computer is already a device of this account, so there is nothing to restore."
 screenshot $screenshot_dir/79-keys-active.bmp
 click-id keys-confirm-cancel
-# Settings → Devices (#86): a name for this computer, and the file for another one. The words that
-# HayChat suggests are on the screenshot only: alice takes a passphrase of her own.
-click-id settings-tab 6
-wait-text "Your computers" 5000
-click-id devices-rename 0
-wait-text "What do you call this computer?" 5000
-click-id devices-name
-key Ctrl+A
-type "Desktop"
-screenshot $screenshot_dir/80-devices-name.bmp
-click-id devices-name-save
-wait-text "Desktop" 5000
-screenshot $screenshot_dir/80b-devices.bmp
-click-id devices-add
-wait-text "Use your account on another computer" 5000
-wait-id 5000 keys-other-words
-click-id keys-other-words
-wait 200
-screenshot $screenshot_dir/80c-devices-add.bmp
-click-id keys-own-passphrase
-wait-id 5000 keys-export-passphrase
-click-id keys-export-passphrase
-type "$key_passphrase"
-click-id keys-export-repeat
-type "$key_passphrase"
-save-path $added_backup
-click-id keys-export
-wait-text "Saved to $added_backup" 30000
-wait 700
-screenshot $screenshot_dir/80d-devices-saved.bmp
-click-id keys-add-computer-done
-wait-text "Your computers" 5000
 quit
 EOF
 
@@ -1537,7 +1576,12 @@ wait-text "It can then no longer sign in or read new messages. It keeps what it 
 screenshot $screenshot_dir/85d-devices-remove.bmp
 wait 700
 click-id devices-remove-confirm
-wait-text "It is removed. Your contacts hear of it from the server." 10000
+wait-text "This needs your account's passphrase." 5000
+click-id passphrase-current
+type "$key_passphrase"
+screenshot $screenshot_dir/85h-devices-remove-passphrase.bmp
+click-id passphrase-confirm
+wait-text "It is removed. Your contacts hear of it from the server." 30000
 screenshot $screenshot_dir/85e-devices-removed.bmp
 wait 1000
 quit
@@ -1555,20 +1599,34 @@ screenshot $screenshot_dir/85g-devices-this-removed-tab.bmp
 quit
 EOF
 
+# A copy of alice's profile from before her account had a passphrase, which was away since.
+late_script="$work_dir/late.uis"
+cat >"$late_script" <<EOF
+wait-text "This computer is now a device of its own." 20000
+screenshot $screenshot_dir/81-devices-copied.bmp
+wait 700
+click-id device-notice 5
+wait-text "Your computers" 5000
+screenshot $screenshot_dir/81b-devices-copied-list.bmp
+click-id rail-settings
+wait-gone "This computer is now a device of its own." 5000
+wait-text "# general" 15000
+wait 1000
+screenshot $screenshot_dir/81c-devices-copied-next.bmp
+# Her other computers give it the locked key, and then it deletes the one that it came with.
+click-id rail-settings
+click-id settings-tab 6
+wait-text "Change it…" 15000
+wait-gone "The key that is still on this computer without one" 15000
+screenshot $screenshot_dir/81e-devices-copied-locked.bmp
+quit
+EOF
+
 # The smallest window (step 16): bob's camera over his conversation with alice.
 small_script="$work_dir/small.uis"
 cat >"$small_script" <<EOF
 # Generated by dev/ui-smoke.sh for run $run_tag.
 wait-text "# general" 15000
-# Another computer signed in with a copy of this profile (alice-watch), so this one has new keys.
-wait-text "This computer is now a device of its own." 15000
-screenshot $screenshot_dir/81-devices-copied.bmp
-wait 700
-click-id device-notice 5
-wait-text "Your computers" 5000
-screenshot $screenshot_dir/81-devices-copied-list.bmp
-click-id rail-settings
-wait-gone "This computer is now a device of its own." 5000
 click "# general"
 # The button waits for the connection.
 wait-id 20000 room-voice 1 1
@@ -1728,7 +1786,7 @@ while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
 done < <(cat -- "$script" "$small_script" "$restore_script" "$devices_script" "$removed_script" \
-	"$carol_script" "$rename_script")
+	"$late_script" "$carol_script" "$rename_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 rm -f -- "${expected_shots[@]}"
 
@@ -1821,6 +1879,10 @@ echo "==> [ui] bob posts in alice's new room, alice marks it read from the chann
 # overwrite each other's pins (an encrypted room's head, alice's verification of bob).
 cp -r -- "$work_dir/profile-alice" "$work_dir/profile-alicewatch"
 rm -rf -- "$work_dir/profile-alicewatch/haychat/keys"
+cp -r -- "$work_dir/profile-alicewatch" "$work_dir/profile-alicelate"
+alice_account_key=$(tr -d ' \n' <"$work_dir/profile-alicelate/haychat/config.json" |
+	grep -oE '"private_key":"[0-9a-f]{64}"' | head -n1 | grep -oE '[0-9a-f]{64}')
+[[ ${#alice_account_key} -eq 64 ]] || fail "[devices] no account key in the copy of alice's profile"
 start_client alice-watch "$nickname_alice" alicewatch
 expect_connected alice-watch
 expect_ok bob send "$admin_room_id" "$unread_message"
@@ -2089,9 +2151,22 @@ compgen -G "$work_dir/profile-alice/haychat/cache/*/*.hcmsgs" >/dev/null ||
 echo "==> [ui] alice's computer hears of the restored one and of bob's, and removes that (#86)"
 expect_ok bob device-add "$work_dir/profile-bob-laptop/haychat"
 computer_window devices "$devices_script" alice
-[[ $(alice_devices "removed_at > 0") == 1 && $(alice_devices "removed_at = 0") == 2 ]] ||
+[[ $(alice_devices "removed_at > 0") == 2 && $(alice_devices "removed_at = 0") == 2 ]] ||
 	fail "[devices] the restored computer is not removed"
 computer_window removed "$removed_script" restored
+
+echo "==> [ui] a copy of alice's profile from before her passphrase becomes a device (#86)"
+computer_window late "$late_script" alicelate
+[[ $(alice_devices "removed_at = 0") == 3 ]] || fail "[devices] the old copy is no device"
+# The passphrase was set in alice's window, which is the account's first computer. The others got the
+# locked key from there: her other session, which became a device by itself then, and this copy.
+for name in alice restored alicewatch alicelate; do
+	if grep -rqiF -- "$alice_account_key" "$work_dir/profile-$name"; then
+		fail "[devices] alice's account key is in the profile $name, which has it locked"
+	fi
+	[[ -s "$work_dir/profile-$name/haychat/account.dat" ]] ||
+		fail "[devices] the profile $name of alice's has no locked account key"
+done
 
 echo "==> [ui] alice made her room text-only in the room form, bob lists it as text-only"
 expect_ok bob rooms
@@ -2111,15 +2186,13 @@ expect_ok bob rooms
 echo "==> [ui] alice verified bob in the Verify encryption… dialog"
 key_stores=("$work_dir"/profile-alice/haychat/keys/*.json)
 [[ -f "${key_stores[0]}" ]] || fail "[e2ee] alice has no key store file"
-# Her window became a device of its own after that (81-devices-copied). So the mark is the word of
-# the computer that has the key which was hers until then, and that is her account key.
-alice_key=$(profile_key alice)
+# With the passphrase her window got a key of its own in the place of the account's. The mark is still
+# one that was made there: with "told_by" it would be another computer's word.
 bobs_pin=$(tr -d ' \t\n' <"${key_stores[0]}" | sed 's/{"user_id":/\n&/g' |
 	grep "^{\"user_id\":$user_bob,") || fail "[e2ee] alice's key store does not hold bob"
-verified_pattern="\"verified\":false,.*\"told_by\":\\[\{\"device_key\":\"${alice_key:14:64}\","
-verified_pattern+="\"verified_at\":[1-9]"
-[[ "$bobs_pin" =~ $verified_pattern ]] ||
-	fail "[e2ee] alice's key store does not hold bob verified"
+verified_pattern="^\{\"user_id\":$user_bob,\"identity_public_key\":\"[0-9a-f]{64}\",\"verified\":true,"
+[[ "$bobs_pin" =~ $verified_pattern && "$bobs_pin" != *'"told_by"'* ]] ||
+	fail "[e2ee] alice's key store does not hold bob verified by her window: $bobs_pin"
 
 echo "==> [ui] alice sent dave an unencrypted, signed message through the fallback switch"
 plain_pattern="^\\{\"event\":\"direct_message\",.*\"encrypted\":false,\"signed\":true,"
@@ -2135,9 +2208,10 @@ encrypted_row=$(run_sql "SELECT r.encrypted || ':' || r.log_version || ':' ||
 		AND g.user_id = $user_alice)
 	FROM rooms r WHERE r.name = '$encrypted_room'")
 # Under --all earlier proofs leave other admins, whom the form names as managers too.
-# Since then the server wrote in the log that two computers of hers came and one went (#86).
-[[ "$encrypted_row" == "true:4:1:1" ]] ||
-	fail "[e2ee] the encrypted room is not encrypted at version 4 with alice: $encrypted_row"
+# Since then the server wrote five entries about her computers in the log (#86): the first got a key
+# of its own with the passphrase, two copies and the restored one came, and that one went.
+[[ "$encrypted_row" == "true:6:1:1" ]] ||
+	fail "[e2ee] the encrypted room is not encrypted at version 6 with alice: $encrypted_row"
 sealed_rows=$(run_sql "SELECT count(*) || ':' ||
 	count(*) FILTER (WHERE c.sealed IS NOT NULL AND c.content = '') || ':' ||
 	count(*) FILTER (WHERE position(convert_to('ui smoke sealed', 'UTF8') in c.sealed) > 0)

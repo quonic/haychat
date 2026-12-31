@@ -5,10 +5,11 @@
 > server and the sign-in (sections 5.3, 5.5, 5.6, 6 and 10.1, protocol 50), MD3 the messages
 > (sections 5.4, 5.5, 7.2 and 18.4, protocol 54), MD4 rooms and voice (sections 7.1, 8 and 18.2,
 > protocol 55), and MD5 copies, backups, the removal of unused computers and everything the user
-> sees of it (sections 5.6, 10, 11 and 12.1, protocol 57). **Of MD6 the first of three parts is
-> built:** messages between the user's own computers (sections 11.4 and 12.2, protocol 59). The
-> account key has no passphrase yet, so a stolen computer cannot be locked out. **Section 19 says
-> what is there and what is missing.**
+> sees of it (sections 5.6, 10, 11 and 12.1, protocol 57). **Of MD6 two of three parts are built**
+> (section 12.2): messages between the user's own computers (section 11.4, protocol 59), and the
+> passphrase for the account key on every one of them (section 4.2). So a stolen computer can be
+> locked out. The dialog for removing one, and taking back what it said, are missing. **Section 19
+> says what is there and what is missing.**
 >
 > **No question is open:** the maintainer has answered the last seven, and section 15.3 records the
 > answers. Two things were decided earlier: several devices come before the weekly key change
@@ -410,7 +411,8 @@ is signed with the account key, which is open at that moment. A device that rece
 signature, replaces its old copy at once and deletes that. So a stolen device cannot hand out a copy
 of its own. It also cannot bring back an older one, because only a copy with a later time is taken.
 
-**Locking** does this, in an order in which a crash loses nothing:
+**Locking** does this, in an order in which a crash loses nothing (section 12.2 has the order that was
+built, with step 2 first, and why):
 
 1. Make a new device key for this computer, if it still uses the account key as its own, and write
    it to disk. Its *encryption* key stays. A copy of the profile that has not been started yet can
@@ -430,7 +432,8 @@ of its own. It also cannot bring back an older one, because only a copy with a l
 After step 3 the account key is no longer *a device*. It cannot sign in or write any more. It only
 signs lists, and is in memory only while it does. Contacts are not told about this change of the
 entry: for them nothing has happened. Settings → Devices shows which devices have not yet confirmed
-step 5 ("Laptop still holds this account's key without a passphrase. Start HayChat there once.").
+step 5 ("As far as this computer knows, your account's key is there without a passphrase. Start HayChat
+there once.").
 
 The locked copy and the signed lists are in a file of their own next to `config.json`,
 `account.dat`, for the reason PR #279 gives for `storage.key`: an older build would drop unknown
@@ -442,7 +445,8 @@ Locked account key, 176 bytes
   1    1   kdf = 1 (argon2id, version 0x13)
   2    2   zero
   4    12  memory in KiB (65536), passes (3), parallelism (1), 4 bytes each, as in PR #278's header
-  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces
+  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces, or the same at
+           the last date; never 0 and never the greatest number (12.2, "The last date")
   24   16  salt
   40   24  nonce
   64   48  XChaCha20-Poly1305(argon2id(passphrase, salt), nonce, account key seed (32),
@@ -2098,9 +2102,11 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
 
 ### 12.2 What building MD6 settled
 
-MD6 comes in three parts: messages between the account's own computers (6A, protocol 59), the
-passphrase (6B), and removing a lost computer (6C). This section grows with each. What is here now is
-6A.
+MD6 is built in three parts: messages between the user's own computers (6A, section 11.4, protocol
+59), the passphrase (6B, section 4.2), and removing a lost or stolen computer (6C, sections 8.1 and
+12). 6A and 6B are here.
+
+#### Messages between the user's own computers (6A)
 
 **The rule everything else follows from**
 
@@ -2129,13 +2135,14 @@ passphrase (6B), and removing a lost computer (6C). This section grows with each
   copied or restored profile starts a new one. Without it everything is told again.
 - **Everything goes through every server that both computers are on,** since one of them may hold it
   back. That costs a few kilobytes and saves the question of which server to trust.
-- **`State_queueOwnItem` takes what cannot be made again from the key stores.** It is on the disk,
-  flushed, before it is sent. 6B's locked key and 6C's answers go in there, and
-  `State_receiveOwnItem` is the one place that looks at the kind of what arrives. A kind that is not
-  known is skipped and the message confirmed. A client that learns new kinds with an update asks the
-  others for everything once (`SendEverything`), because it may have skipped some.
-- **Urgent items have messages and cursors of their own:** the request for everything, and later the
-  locked key and the answers. They go first. The client counts its messages as the server does and
+- **`State_queueOwnItem` takes what cannot be made again from the profile.** It is on the disk,
+  flushed, before it is sent. 6C's answers go in there. The locked key does not: it is made again
+  from `account.dat`, as a contact is from a key store. `State_receiveOwnItem` is the one place that
+  looks at the kind of what arrives. A kind that is not known is skipped and the message confirmed. A
+  client that learns new kinds with an update asks the others for everything once (`SendEverything`),
+  because it may have skipped some.
+- **Urgent items have messages and cursors of their own:** the request for everything, the locked
+  key, and later the answers. They go first. The client counts its messages as the server does and
   waits by itself: a new computer's set for a thousand contacts is about 37 messages, and the server
   takes 32 at once and then 4 a second. News always leave room for four urgent ones, and a refusal of
   news for lack of room, or because the server could not store them, does not stop those.
@@ -2292,11 +2299,9 @@ It is the reason for 6B.
   backup of version 1 or 2, which does not name its computer, and those that this computer had itself
   before it was restored over the same account.
 
-**For 6B and 6C**
+**For 6C**
 
-- 6B: queue the locked key with `subject` nil, so a newer one takes the place of the older one. Whoever
-  receives it checks the account key's signature. Its content will be in `own-messages.dat`, too.
-- 6C, for a computer that was lost on some day: drop its entries in `told_by`, and those whose `via`
+- For a computer that was lost on some day: drop its entries in `told_by`, and those whose `via`
   names it, that arrived from then on. A pin whose last entry with a `vouched_at` goes that way counts
   as "not yet confirmed" from now on. An entry without `vouched_at` says that the pin was here before.
   Drop the names in `told_device_names[]` with that `told_by`. Then see that what the *others* still
@@ -2308,7 +2313,7 @@ It is the reason for 6B.
 - A pin that reached a computer with eight names is passed on without any. The next computer has it from
   that one only, and cannot trace it back to the lost one. The mark is not passed on, so no mark stays
   that 6C should take back. The key and the lists do.
-- 6C and marks that came with a backup or a copy: they are such entries too, with `verified_at` and
+- Marks that came with a backup or a copy: they are such entries too, with `verified_at` and
   without `vouched_at`, so the same rule takes them back. A file that the lost computer wrote before
   that day holds only marks from before it, and they stay. One from a later day loses all of them, the
   good ones too, and the user compares again. The same goes for a copy that became a device after that
@@ -2316,6 +2321,358 @@ It is the reason for 6B.
   confirmed" (`restored_from`) until somebody confirms it, and one from a copied folder is as good as
   the folder was when it was copied. Marks whose computer is not known look as if they were made here,
   so 6C cannot take them back.
+- The first computer has another key since the account got its passphrase. `told_by`, `via` and
+  `told_device_names[]` always name it by the key of now, so there is one key to look for, and it is
+  the one that is removed.
+- What a computer sent under the account key is deleted at the servers when it gets its own key. The
+  dialog of 6C can make the user set the passphrase (4.2), so its answers have to be queued after
+  that, or without `once`.
+
+#### The passphrase (6B)
+
+Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out differently.
+
+**The order of locking is another one than in 4.2**
+
+- **The locked key comes first, then this computer's own key and the list in one write, then the
+  clear key goes.** Section 4.2 has the device key before the locked key. Then a client that ends in
+  between has a device key, and has forgotten that the user gave the account a passphrase. In the
+  order that is built, `account.dat` is the mark: once it is there, the rest follows from the
+  profile alone, without the passphrase, however often the client ends. There is no other flag.
+- **"Once a server has the list" means that this computer is signed in with its own key.** A server
+  lets only a listed device in, so it needs no answer of its own for that.
+- **The locked key is opened twice:** on the worker thread right after it is made, and the file is
+  read back and compared before it takes the old one's place. Before the clear key goes, the file is
+  compared again and its directory flushed (`State_lockedKeyIsSafe`).
+- **Another computer gets the locked key only from one that has no clear key any more.** So a copy
+  that arrives is also the confirmation of 4.2, step 5, and nothing else has to be sent for it.
+- **`testLockingStopsAnywhere`** ends the client before every single write, starts it again, and does
+  the same with a disk that is full from each write on.
+
+| The client ends after | On the disk | The next start |
+| --- | --- | --- |
+| the new `account.dat` was written under a temporary name | The clear key in `config.json`, a locked one in `haychat-….tmp` | Nothing has happened. The temporary file is deleted. |
+| `account.dat` has its name | The clear key and the locked one | This computer gets its own key and signs the list |
+| `config.json` with the own key and the list was written under a temporary name | The same, and the clear key a second time in the temporary file | The same. The temporary file is deleted. |
+| `config.json` has its name | The clear key and the locked one, the own key, the list | Signs in with its own key, gives the server the list |
+| a server has let it in | The same | The clear key goes after the next sign-in |
+| `config.json` without the key has its name | The locked key only | Done |
+
+**Two passphrases at the same time**
+
+- **The later copy counts,** and on every computer the same one. Section 4.2 has only that. With two
+  copies of the same second each computer would keep its own, and the user would have two passphrases
+  for good. So of two from the same second the one with the greater bytes counts
+  (`lockedKeyCountsMore`). It is as good as any other rule: nobody can say which of the two the user
+  meant, and it comes out the same whichever copy a computer had first.
+- **What the others have goes by the time in the copy.** When a copy takes the place of one from the
+  same second, the others count as computers with an older passphrase until they say that they have
+  the one that counts. So does a computer that sends the copy that lost.
+  `testPassphrasesOfTheSameSecondEndAsOne` has four computers and lets the copies arrive in 60 random
+  orders.
+- **The user hears of a passphrase that was set on another computer:** "Your account has a new
+  passphrase. It was set on another of your computers on 2027-01-03. Use that one from now on, also
+  if you have set one here." Otherwise whoever set one here at nearly the same time, or on a computer
+  with a clock that is behind, would type the wrong one for ever.
+- **It is said when a copy from another computer takes the place of one that was here** (kept in
+  `passphrase_changed_at` until **OK**). Not on a computer that gets its first copy: nobody knows a
+  passphrase from there, and the reminder that they had until then is over. Not of a passphrase
+  that was set here, nor of one that a key backup brought, because the user has just typed it. A
+  copy with the same passphrase, made after a key backup brought back a lost `account.dat`, is said
+  as a new one too, because no computer can tell.
+- **It does not name the computer.** A copy also comes from one that only passes it on, and it does
+  not say where it was made. Naming the wrong one would send the user to look in the wrong place.
+- **The mark is written before `account.dat`** and counts only once that has the copy. A client that
+  ends in between gets the copy again (`testAPassphraseFromElsewhereIsSaid`).
+
+**What is in which file**
+
+- **The lists stay in `config.json`,** because they change in one write with this computer's keys
+  (12.1), and that is what counts. `account.dat` has a copy as of its last write. It is read at the
+  start and joined like lists from a server: an old `config.json` that somebody puts back does not
+  bring a removed computer back, and the removal it learns brings a new encryption key
+  (`testALockedProfileStarts`).
+- **`account.dat` is still a file of its own,** although a client from before `config_version` that
+  drops unknown entries is refused by the server anyway. It is the only thing on the computer that can bring
+  the account back, and it does not get lost with a `config.json` that somebody deletes or edits.
+- **`config_version` is 3 for every profile,** with or without a passphrase. v0.1.0-rc8 and every
+  other client that reads the entry says "this profile was used by a newer HayChat", ends, and
+  changes nothing. Without that, rc8 would call a missing `private_key` a damaged profile, which is
+  safe too but says the wrong thing. No client makes a new account from such a file.
+- **`account_key_locked` says that the key is missing on purpose.** Without it a `config.json` without
+  `private_key` is the error that it always was (`testALockedProfileThatIsNotWhole`).
+- **A file in the way is never overwritten.** An `account.dat` of another account, or one that does
+  not read, is renamed to `account.dat.kept-<random>`. One beside a missing `config.json` stays: a
+  new account starts, and the first locking renames the old file.
+- **When `account.dat` is lost,** everything goes on but the account key. The other computers have it
+  as well: this one asks them for everything, once each time it is started, and has it back as soon
+  as one of them answers, which each does at most once an hour (`testALostLockedKeyComesFromTheOthers`).
+  A notice says so too, with the way to a key backup (`testALostLockedKeyComesBackFromABackup`).
+  **Not now** puts the notice off for 30 days, and Settings → Devices goes on saying it. Whatever asks
+  for the passphrase leads to the same page then, because there is nothing that the passphrase could
+  open (`testAMissingKeyCanBePutOff`).
+- **A folder that was put back from before the passphrase** has the clear key again, and the others
+  have told that computer everything, as far as they know. If it was the first computer's, it is a
+  copy that becomes a device (10.3) and is told everything. If not, the account's lists say that the
+  account key was replaced. A computer that knows that and still has no locked key after a minute asks
+  the others for everything (`testAnOldFolderIsLockedAgain`), and again after 30 days if nobody had
+  one (`passphrase_seek_after`). That is how long the servers keep the question for a computer that
+  is off, so asking earlier would add nothing. Until the answer the others take it for a protected
+  one. One rare folder waits longer: one that is put back from the 30 days after a question that
+  nobody could answer, and from before the passphrase. It keeps the clear key until they are over,
+  or until the passphrase is changed.
+
+**What a thief finds**
+
+| Where | What is in it after the locking |
+| --- | --- |
+| `config.json` | This computer's own key and its encryption keys, the older ones too. With them the thief is this computer until it is removed. Not the account key. The paths of the key backups. |
+| `account.dat` | The locked account key, so the thief can try passphrases. The account's lists, which are no secret. |
+| `storage.key` and `cache/` | The messages of this computer: the first opens the second. No key of the account. |
+| `keys/` | Contacts' keys and room keys, as before |
+| `keys/…/own-messages.dat` | What this computer has told the others, as hashes, and for a moment what is queued. Of the locked key 16 bytes of a hash, so there is no old copy to delete after a change. |
+| `haychat-….tmp` | Only after a crash: the bytes that were being written, so perhaps the clear key. Deleted at the next start. |
+| `account.import-…`, `account.dat.kept-…` | A locked key, never a clear one |
+| **Places that the file system has not used again** | **The old `config.json` with the clear key, if there was one on this disk** |
+| **Copies that something else made:** snapshots, backups of the disk, the folder that very old Linux clients used | **The same.** HayChat knows only the last of them and names it under **Old files…** |
+| Key backups on this disk | Version 4: the locked key. Version 1 to 3: the clear key, behind the passphrase that the file was given. |
+| Swap and hibernation files | What was in memory at that moment. The account key is there only while it signs, the passphrase while it is typed and used. |
+
+- **The old bytes of `config.json` are not overwritten.** An SSD, a file system that copies on
+  write and every snapshot put the new bytes somewhere else, so it would be a promise that HayChat
+  cannot keep. The user guide says that they can be there, and that encrypting the disk is what
+  helps. For a computer that had the account before the passphrase, this is the weakest point of the
+  design. A user who has reason to fear that needs a new account.
+
+**What a thief can do, alone and with a dishonest server**
+
+| | Alone | With a dishonest server |
+| --- | --- | --- |
+| No passphrase yet | Has the account for good. Can add computers, and add itself again after every removal. The user sees "A device was added". | The same, and the server can keep that from the user and the contacts |
+| Passphrase, not removed yet | Is this computer: reads and writes. Cannot add or remove a computer. | The same |
+| Removed | Nothing new. Keeps what is on the computer. Cannot sign in, and cannot be added again without the passphrase. | What section 3 says: reads what those write who have not heard of the removal |
+| Knows an old passphrase | Opens the locked key on a computer that was stolen before the change, and every key backup from before it. Nothing takes that back. | The same |
+
+- **What the thief can guess.** Five words are one of 2.8 × 10^19 (64.6 bits). At 100,000 guesses a
+  second, for which about 10,000 processor cores would be needed at 0.1 s each, half of them take
+  four and a half million years.
+- **What the server alone can do.** It never has the locked key in a form that it could guess at:
+  between computers it goes encrypted for their devices. It can refuse the list, and then the clear
+  key stays where it was and Settings → Devices says so. It can keep the locked key from another
+  computer, which is then named as one without the passphrase, or keep back that computer's answer,
+  with the same result. It can say that it took the list and
+  forget it: every sign-in gives it again. It cannot make HayChat replace a copy by an older one, or
+  take one of another account (`testALockedKeyFromAnotherComputer`), and it cannot make it ask for
+  the passphrase, except by the question about copies (10.2), which the user has to answer first.
+- **A computer without a copy takes the first one that comes,** because it has nothing to compare it
+  with. When the passphrase was set and then changed while that computer was off or new, the server can
+  give it the first message and keep back the second for as long as it likes. The computer then opens
+  its key with the passphrase of before the change, and its user hears nothing of the new one. The
+  other computers do not count it as one with the new passphrase. The server cannot make up such a
+  copy or take one from elsewhere: it has to be in a message that a computer of the account wrote for
+  this one. The newer copy takes its place as soon as it comes, on any server that both are on.
+
+**Which computer is which**
+
+- **A list cannot say that one device took the place of another.** It says that the account key was
+  removed and that a new key was added. Section 4.2 wants contacts to see nothing, so both get the
+  same second, and nothing else that HayChat adds may get that second. When exactly one device was added in the
+  second in which the account key was removed, it is the same computer
+  (`common.deviceAfterAccountKey`): contacts get no grey line, and the computer keeps its name and
+  its date. With two it is not clear which one, and both are shown as added.
+- **Which one it is has to be stored.** Lists join, and of two removals the earlier one counts. So
+  somebody who has the clear key from before the passphrase can sign a list that dates the removal
+  back and adds a device in that second, and in the joined lists that device then looks like the
+  user's computer. The rule therefore counts once: the first list that says that the account key was
+  removed decides (`common.KnownDeviceLists.successor`), and a device that was known before is never
+  the answer. A device that comes later in that way is "A device was added to your account", without
+  a name and with its own date, and contacts get the line. The answer is in `config.json` for the
+  own account (`account_key_successor`) and in the pin for a contact (key store format 12; 11 is
+  part 6A's). `none` is an answer too: the user removed the computer with the account key.
+  `testADeviceThatIsDatedBackIsNotTheUsersOwn`, `testContactsSeeADeviceThatIsDatedBack`.
+- **What that cannot help against.** A computer or a contact who hears of the passphrase and of the
+  list that is dated back at the same time, in one joined list, cannot tell them apart and takes the
+  earlier one. The user's other computers still say that the user's own computer was added. A key
+  backup whose lists name a device that the user does not know restores without an answer
+  (`none`), so nothing is taken for the user's computer that is not.
+- **A list from before this rule** can look the same: rc8 and `main` before this part removed the one
+  and added the other in one second when a copy or a restored computer took the first computer's place
+  among five. Three things follow from that.
+  - The line "added a device" is missing at the contacts.
+  - The removed first computer, started with this version, takes itself for a copy from before a
+    passphrase, as in the next but one point. While five computers are active it asks which of them
+    goes. When a place has become free it gets a key of its own and is active again **without a
+    question**. It says "This computer is now a device of its own.", and the others say "A device was
+    added to your account" with **Remove it…**. It has the clear key, so no list could keep it out
+    in any case. The tester guide says it.
+  - The account's other computers look for a locked key that nobody has. Each of them asks the others
+    for everything a minute after its start, and then not again for 30 days
+    (`testAnAccountWithoutAPassphraseIsNotAskedForItAgain`). Once the account has a passphrase that
+    ends.
+- **The user's own computers are told all the same.** "Desktop got a key of its own, because your
+  account has a passphrase now", with **It was me** and **Remove it…**. A thief who has the clear key
+  can write the same into a list, so no computer takes a new key as known by itself.
+- **A copy of the profile from before the passphrase** that is started for the first time finds
+  itself removed from the list, by the account key's entry. It is not told that it was removed but
+  becomes a device, as in 10.2, or asks for one of the five places (`testAnOldCopyComesBack`).
+- **A computer that was removed does not lock itself.** It would sign a list that adds it again
+  (`testAComputerThatWasRemovedDoesNotLock`).
+- **Locking takes one of the 64 places** that an account ever has, on the computer that goes by the
+  account key. When none is left, the key could never go from there. So HayChat refuses with the
+  reason before it takes a passphrase: on the page, for the first key backup, which would set one,
+  and in the harness, and it does not remind the user (`testAFullAccountIsRefusedAPassphrase`). Such
+  an account can add no computer either. A computer of the same account that has a key of its own
+  can still set the passphrase and is protected by it. The first one then keeps the locked key next
+  to the clear one, and Settings → Devices says there that the key stays on it.
+
+**The key and the passphrase in the running client**
+
+- **Everything that signs a list goes through one place.** A change that needs the account key
+  answers `DeviceChange.Locked` when it is not there, and only the window, which knows what the user
+  wanted, asks. These are: adding this computer again, removing another, one of the five that goes,
+  a copy that becomes a device, a free place for a copy that waited, and joining lists
+  (`testEverythingThatSignsAsks`). Everything else is signed by the computer's own key: sign-in,
+  messages, the member log, the encryption key's bundle.
+- **Joining lists needs the user now.** When computers change the account in several places at the
+  same time there can be more than the four newest lists that a signature can name (5.4). Until now
+  the client joined them by itself. In a locked account it asks once. Until then this computer can
+  send nothing, a message without encryption neither, because every signature names the lists. The
+  notice and the composer say so (`testNothingIsSentUntilTheListsAreJoined`).
+- **"No, it is gone" is signed at the restore.** The old computer is removed only when this one has
+  its messages (12.1), and by then the key is locked again. So the list that removes it is signed
+  while the passphrase is there, kept in `own_devices[].removal`, and used later. Lists join, so it
+  still fits whatever was changed meanwhile.
+- **"No, it is gone" stays until the computer is off the list.** The key can be locked between the
+  restore and the removal, by this computer's own page or by a locked key that arrives, and then
+  there may be no list that was signed for it. The mark in `own_devices[].gone` is kept and the
+  notice "Desktop is still on your account" asks for the passphrase. It is dropped only when the
+  lists show the computer as removed. While a server has not answered whether it took the newest
+  list, this waits, for as long as the messages may take (`client/gone_device_test.odin`).
+- **The computer that is gone can have another key by now.** A version 1 to 3 file of the first
+  computer names the account key as its device, and after the passphrase was set that computer has
+  a key of its own. The removal is signed for the device that is in its place now
+  (`KnownDeviceLists_currentDevice`), and the question whether the computer is still in use is asked
+  for it too. When the file's lists and the servers' lists do not say which device that is, nothing
+  is removed by a guess: the user hears of the device as an added one.
+- **Every other answer `Locked`** was gone through. Removing, choosing which of five goes, "Yes,
+  there is a copy" and "Add this computer again" ask for the passphrase and do nothing before it. A
+  copy that becomes a device by itself still has the clear key, so it cannot get this answer.
+- **A key is made from the passphrase on a thread of its own,** one at a time. The thread has copies
+  of what it needs and writes nothing. The interface's thread writes the files. The harness does it
+  on its only thread.
+- **One passphrase opens one action.** It is asked for each time and never kept.
+- **The question which of the five computers goes comes before the passphrase,** so that nobody types
+  it for a page that they leave (`testWhichOneGoesComesBeforeThePassphrase`).
+
+**Key backups (10.4)**
+
+- **File version 4** has the account's public key and the locked key in the place of the open one.
+  For each computer it also says since when that one has the key only locked, or a computer that is
+  set up from the file would call the one that wrote it unprotected
+  (`testARestoreKnowsWhichComputersAreLocked`).
+- **A first backup gives the account its passphrase.** There is no way to write a file with the clear
+  key any more. In an account that has a passphrase the user types that one, once, and it is checked
+  before anything is written.
+- **Restoring a version 4 file** gives a locked profile at once: a key of its own, the locked key
+  written, no clear key at any moment. **A version 1 to 3 file** in a new profile gives an account
+  without a passphrase there, as before. The other computers then send their locked key (4.2, step 5),
+  and the clear one goes. Over a profile of the same account that has a passphrase, the locked key
+  stays, and of two locked keys the later one does (`testWhatARestoreDoesToTheAccountKey`).
+- **"One more passphrase"** is asked for when the key in the file is locked with another one than the
+  file. HayChat writes no such file, because it takes one passphrase for both. The format allows it,
+  and a file of a later version might have it (`testABackupWithTwoPassphrases`).
+- **Files with an older passphrase** are the ones in `key_backups[]` whose locked key is older than
+  the one of now (`locked_at`). When the file was written does not say it: the passphrase can have
+  been set on another computer before that, or in the same second. The list knows only what this
+  computer wrote, and the page says so. **They are deleted** makes HayChat forget them; it deletes no
+  file.
+
+**When the user is asked**
+
+- **"Your account has a new passphrase" comes before everything that asks for it,** also before the
+  question which of five computers goes. Only a computer that was removed does not say it.
+- **The order of the notices goes on after the ones of 12.1:** a place is free for this copy, lists
+  have to be joined, a computer that is gone is still on the account, another computer has a new key,
+  then the reminder to set a passphrase or that the key is missing here, computers without the
+  passphrase, old key backups, and the yearly question. One is shown at a time.
+- **The reminder** comes from the second computer on. **Not now** ends it for 30 days. It never stops
+  anything else (`testAPassphraseIsAskedForButNeverForced`).
+- **Computers without the passphrase** are in the list at once and in a notice after a day. Most get
+  it by themselves before that.
+- **"Do you still know it?"** comes a year after the passphrase was last typed, for whatever reason.
+- **An account with one computer notices nothing** until it writes its first key backup. The two
+  boxes are the same as before, and the passphrase in them is the account's from then on. Later it is
+  asked once a year whether the user knows it.
+- **Removing a computer in an account without a passphrase** still works without one. That a lost or
+  stolen one makes the user set it (4.2) comes with the dialog of 6C, which knows the difference.
+
+**How the passphrase gets to the other computers**
+
+- **The locked key is told like a contact, and not queued.** Section 4.2 has a queue that keeps the
+  copy for each computer. With the cursors of 6A `account.dat` is enough: `own-messages.dat` notes
+  the number and a hash of the copy, and for each other computer up to which number the servers have
+  everything. So there is no second copy of the locked key on the disk that a change would have to
+  delete, a computer that was off gets the last one only from whoever tells it, and a computer that
+  is added later, or whose `own-messages.dat` is lost, gets it without a rule of its own.
+- **A computer tells it only once the clear key has left its `config.json`.** So the copy says two
+  things, and the second is the confirmation of 4.2, step 5: its sender is protected by this copy.
+  Every computer that takes one tells it in its turn. `locked_key_devices[]` has only what came
+  back (`confirmed_at`).
+- **What arrives together is looked at together.** A computer that was off while the passphrase was
+  set and changed finds both copies in its mailbox. It takes the last one, writes that, and never has
+  the other one on the disk or a notice about a change that its user has not seen
+  (`testAPassphraseReachesEveryComputer`, and step 18 of `./dev.sh live --devices`). If the disk is
+  full the message stays on the server and comes again (`testALockedKeyThatIsNotStoredComesAgain`).
+- **The steps begin a moment after a copy was taken,** and not while the messages are read. The first
+  one gives a computer that goes by the account key another key, and that ends its sessions.
+- **Computers that are on no common server** cannot say to each other that they have the passphrase.
+  A third one that both can reach gives them the locked key, but its word that the other one has
+  taken it would be only a word. So the notice leaves such a computer out, and in Settings → Devices
+  its row says: "It is on none of this computer's servers. Look there whether it has the passphrase."
+  A server is common when it has seen the other one, or its keys came from there.
+- **A computer that was added later** has heard nothing from one that was off since, also when that
+  has had the passphrase for long. Its row says what is known, and not more: "As far as this computer
+  knows, your account's key is there without a passphrase. Start HayChat there once."
+- **A removed computer gets nothing:** it is no recipient from the moment on that the sender knows of
+  the removal, and the servers delete what still waits for it
+  (`testARemovedComputerGetsNoLockedKey`).
+
+**What the first computer had said, when it gets another key**
+
+- **It stays the same computer's word.** `told_by`, `via` and `told_device_names[]` name the first
+  computer by the account key until then. When a computer learns which key has taken the account
+  key's place, it changes them to that one, and the name that the user gave goes with it. Otherwise
+  a mark would look as if two computers had said it, and 6C could not find what a stolen first
+  computer said by the key that is removed. What still comes under the old key later is noted under
+  the new one too (`testWhatTheFirstComputerSaidFollowsItsKey`, `testNamesFollowTheFirstComputersKey`).
+- **The first computer tells the others everything once more.** With the account key's entry the
+  servers delete what it had sent and nobody had fetched, and which messages those were it does not
+  know. This happens once to an account: one set for each other computer, which changes nothing
+  there. What it had queued goes on, and the others do not repeat anything to each other, because
+  for them no computer has gone (`testQueuedItemsFollowTheFirstComputersKey`).
+
+**What a stolen computer can send as a locked key**
+
+| It sends | What comes of it |
+| --- | --- |
+| anything that the account key has not signed | It is dropped. One signature is checked for it. |
+| a copy that was changed, for example to a cost that no computer has the memory for | The same: the signature covers the cost. And no copy that arrives is opened, whatever it says: argon2id runs only when the user has typed the passphrase. |
+| an older copy, or the one that everybody has | Nothing. It is told as a computer with an older passphrase, or with the one of now. |
+| many, in one message or in 32 | Of all that arrive together one of each sender is looked at, the one that says it counts most (`testAStolenComputerSendsLockedKeys`). So a message costs at most one more signature than the one that every message costs, and the server takes 4 a second. |
+| "I have the passphrase", though a clear key is on it | Only that: the notice about it goes away. A thief who can say it has the clear key, and then the account is lost anyway (the table above). |
+
+With the clear key from before the passphrase a thief can sign a copy of their own, with a passphrase
+that the user does not know and any date. The user hears "Your account has a new passphrase". They
+could do as much harm with a list, so this changes nothing: whoever has had the clear key has the
+account for good.
+
+**The last date.** The greatest number is refused as a date, so one more than a date never starts at
+zero again. That alone would only move the end: a copy could be dated one second earlier, and the next
+one would need the date that is refused. So the next one gets the same date then, and its bytes decide,
+as for two that are set in one second. The user can go on changing the passphrase, though it may take
+more than one try, unless the thief has made the copy with bytes that no other can exceed
+(`testACopyOfTheLastSecondDoesNotEndTheChanges`). No rule could prevent that without comparing the date
+with the computer's clock, and then a wrong clock would keep a user from their own passphrase.
 
 ## 13. How this fits forward secrecy (#85, PR #279)
 
@@ -2830,7 +3187,7 @@ the step of section 5.4.
 
 ### 18.7 The locked account key
 
-It comes with MD6, not with MD1. The bytes are in section 4.2. Passphrase bytes, argon2id, and the
+It came with MD6 (`client/account_lock.odin`), not with MD1. The bytes are in section 4.2. Passphrase bytes, argon2id, and the
 limits for parameters from a file are those of PR #278 (`keyBackupParametersAreValid`), and the code
 is shared. Parallelism is 4 bytes, as there.
 
@@ -2862,7 +3219,7 @@ all earlier formats. No number is reserved here.
 
 Everything below is in the normal program, for every account. With one computer nothing in the app
 asks about devices; Settings → Devices then shows that one computer. This is the state after MD5 and
-the first part of MD6 (6A).
+the first two parts of MD6 (6A and 6B).
 
 ### 19.1 There
 
@@ -2878,6 +3235,7 @@ the first part of MD6 (6A).
 | Several computers | A first list for every account; copies become devices or ask; a restored backup becomes a device, in the place of the one that wrote it if that is gone; new encryption keys after a removal and older ones kept for opening (`ClientHeldKeys`); no use of a contact's keys from before a removal; where a new computer's sync begins | 10, 12.1 |
 | What the user sees | **Add a computer…** with five suggested words, Settings → Devices with names, dates and the removal of unused devices, the questions about copies and backups, the notices, the contacts' grey lines and the devices in the key dialog, the chapter in the user guide | 5.6, 11, 12, 12.1 |
 | Messages between the user's own computers | "Verified" with the computer it was made on, pins, contacts' newest lists, heads of room logs and names on every computer; everything once for a new one; the wait after a restore; who said what, for 6C. The server keeps the messages for 30 days and 4 MB at most, and cannot read them. | 11.4, 12.2 |
+| The passphrase | The account key locked in `account.dat` on every computer; the locked key and every change of the passphrase reach the others by themselves; everything that signs a list asks for it; setting, changing and trying it, and the way back from another computer or a key backup; the notices about it; key backups that hold only the locked key | 4.2, 4.4, 10.4, 12.2 |
 | Tests | `./dev.sh live --devices` for the protocol and for what the computers tell each other, `--key-backup` for restored computers, `--message-sync` for copies, `--sign-in` for a removed one, `--ui` for the dialogs | 15.1 |
 
 ### 19.2 Not before a date
@@ -2887,20 +3245,17 @@ accounts without a device list (5.4, D31). The days count from the first release
 
 ### 19.3 Missing: MD6, locking and removing
 
-MD5 without MD6 should not be the end: two computers work, but a stolen one cannot be locked out.
-The user guide says so.
+The passphrase of MD6 and the messages between the user's own computers are there (19.1). What is
+left is 6C:
 
-- **The passphrase** for the account key, and `account.dat` (4.2, 4.4). `key_backups[]` in
-  `config.json` already says which files were written with the clear key.
 - **The dialog for removing** a device, with "lost or stolen" and the day, and **Delete everything on
   this computer** (12).
 - **The questions and the undo** for whom a stolen device let into rooms (8.1, D33). Today everybody
   sees the grey line, and a manager can remove the person by hand. The user's own devices do not
   stop writing until that is done, as D33 asks.
 - **The server's help** when the user is no manager (8.1, D40).
-- **What the user's own computers do not tell each other yet** (11.4): the locked key after a change of
-  the passphrase, and the answers about a stolen computer. The two kinds have their numbers, and
-  12.2 says how to add them.
+- **What the user's own computers do not tell each other yet** (11.4): the answers about a stolen
+  computer. The kind has its number, and 12.2 says how to add it.
 - **Taking back what a stolen computer said** (11.4). Where each mark and each pin came from is kept
   since protocol 59.
 

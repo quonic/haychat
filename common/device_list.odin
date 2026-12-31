@@ -437,6 +437,82 @@ removeDevice :: proc(
 	return .None
 }
 
+// The device that took the account key's place when the account got its passphrase (#86 MD6), by
+// these entries alone: the computer that used the account key as its own goes on with a new one,
+// and nothing else changes. One list adds the new device and removes the account key, both at the
+// same second, and that is how it is told from a removal by the user (accountKeyWasReplaced). found
+// is false for an account without such a list, and when there is more than one device of that
+// second.
+//
+// Entries say it only to somebody who hears of the removal for the first time. Whoever has the
+// account key can sign a later list that dates the removal back, to a second in which it adds a
+// device of its own. So a reader keeps what it was told first (KnownDeviceLists.successor), and
+// asks KnownDeviceLists_deviceAfterAccountKey.
+deviceAfterAccountKey :: proc(
+	accountKey: IdentityPublicKeyBytes,
+	devices: []DeviceEntry,
+) -> (
+	device: DeviceEntry,
+	account: DeviceEntry,
+	found: bool,
+) {
+	position, isListed := deviceEntryIndex(devices, DevicePublicKeyBytes(accountKey))
+	if !isListed || devices[position].removedAt == 0 {
+		return {}, {}, false
+	}
+	account = devices[position]
+	for entry, index in devices {
+		if index != position && entry.addedAt == account.removedAt {
+			if found {
+				return {}, {}, false
+			}
+			device, found = entry, true
+		}
+	}
+	return device, found ? account : {}, found
+}
+
+// Whether the account key is no computer's any more because the account has a passphrase, and not
+// because the user removed the computer that used it.
+accountKeyWasReplaced :: proc(accountKey: IdentityPublicKeyBytes, devices: []DeviceEntry) -> bool {
+	position, isListed := deviceEntryIndex(devices, DevicePublicKeyBytes(accountKey))
+	if !isListed || devices[position].removedAt == 0 {
+		return false
+	}
+	for entry, index in devices {
+		if index != position && entry.addedAt == devices[position].removedAt {
+			return true
+		}
+	}
+	return false
+}
+
+
+// When a removal of deviceKey is dated: now, but never in the second in which another device was
+// added when it is the account key, or that one would look like its new key
+// (deviceAfterAccountKey).
+deviceRemovalTime :: proc(
+	accountKey: IdentityPublicKeyBytes,
+	devices: []DeviceEntry,
+	deviceKey: DevicePublicKeyBytes,
+	now: u64,
+) -> u64 {
+	at := now
+	if deviceKey != DevicePublicKeyBytes(accountKey) {
+		return at
+	}
+	for again := true; again; {
+		again = false
+		for device in devices {
+			if device.addedAt == at && device.deviceKey != deviceKey {
+				at += 1
+				again = true
+			}
+		}
+	}
+	return at
+}
+
 // Whether a says everything b says: every device of b, added no later, and where b has a removal,
 // removed no later.
 deviceEntriesContain :: proc(a, b: []DeviceEntry) -> bool {
@@ -504,6 +580,10 @@ KnownDeviceLists :: struct {
 	lists:      [dynamic]KnownDeviceList, // the newest and the held ones
 	older:      [dynamic]DeviceListName, // the last DEVICE_LISTS_KNOWN_MAX others, oldest first
 	held:       [dynamic]DeviceListName, // KnownDeviceLists_hold
+	// The device that goes on in the account key's place, decided by the first list that says that
+	// the account key is removed, and never again (KnownDeviceLists_deviceAfterAccountKey). Zero
+	// while the account key is not removed, and when that list says of no device that it is one.
+	successor:  DevicePublicKeyBytes,
 }
 
 KnownDeviceLists_init :: proc(
@@ -588,6 +668,7 @@ KnownDeviceLists_clone :: proc(
 	allocator := context.allocator,
 ) -> KnownDeviceLists {
 	clone := KnownDeviceLists_init(known.accountKey, allocator)
+	clone.successor = known.successor
 	append(&clone.devices, ..known.devices[:])
 	append(&clone.older, ..known.older[:])
 	append(&clone.held, ..known.held[:])
@@ -622,6 +703,12 @@ KnownDeviceLists_learn :: proc(
 	buffer: [DEVICES_EVER_MAX]DeviceEntry
 	list := verifyDeviceList(data, known.accountKey, buffer[:]) or_return
 	isNew = !KnownDeviceLists_has(known, deviceListName(hash))
+	if !KnownDeviceLists_accountKeyIsRemoved(known) {
+		// A device that was there before is no computer that just got another key.
+		after, _, found := deviceAfterAccountKey(known.accountKey, list.entries)
+		_, wasKnown := deviceEntryIndex(known.devices[:], after.deviceKey)
+		known.successor = found && !wasKnown ? after.deviceKey : {}
+	}
 	mergeDeviceEntries(&known.devices, list.entries)
 
 	isNewest, newestCount := KnownDeviceLists_wouldBeNewest(known, hash, list.entries)
@@ -642,6 +729,68 @@ KnownDeviceLists_learn :: proc(
 	append(&known.lists, added)
 	KnownDeviceLists_prune(known)
 	return isNew, .None
+}
+
+KnownDeviceLists_accountKeyIsRemoved :: proc(known: ^KnownDeviceLists) -> bool {
+	return KnownDeviceLists_accountDevice(known).removedAt != 0
+}
+
+// Takes over from another reader of the same account which device goes on in the account key's
+// place, when known heard of the account key's removal only with what that one knows. knew is
+// whether it had heard of it before (KnownDeviceLists_accountKeyIsRemoved).
+KnownDeviceLists_followSuccessor :: proc(
+	known: ^KnownDeviceLists,
+	knew: bool,
+	other: ^KnownDeviceLists,
+) {
+	if !knew && KnownDeviceLists_accountKeyIsRemoved(other) {
+		known.successor = other.successor
+	}
+}
+
+// The device that goes on in the account key's place, with the account key's own entry: for
+// everybody it is the computer that was there before, with another key. found is false when there
+// is none, or when nobody can tell (deviceAfterAccountKey).
+KnownDeviceLists_deviceAfterAccountKey :: proc(
+	known: ^KnownDeviceLists,
+) -> (
+	device: DeviceEntry,
+	account: DeviceEntry,
+	found: bool,
+) {
+	if known.successor == {} {
+		return {}, {}, false
+	}
+	index := deviceEntryIndex(known.devices[:], known.successor) or_return
+	return known.devices[index], KnownDeviceLists_accountDevice(known), true
+}
+
+// The key that a computer has now which had deviceKey once. A note or a key backup from before the
+// account had its passphrase names the account key for a computer that has another one since.
+KnownDeviceLists_currentDevice :: proc(
+	known: ^KnownDeviceLists,
+	deviceKey: DevicePublicKeyBytes,
+) -> DevicePublicKeyBytes {
+	if deviceKey == DevicePublicKeyBytes(known.accountKey) {
+		if device, _, found := KnownDeviceLists_deviceAfterAccountKey(known); found {
+			return device.deviceKey
+		}
+	}
+	return deviceKey
+}
+
+// Since when the account has the computer that goes by deviceKey now: a computer that got a new key
+// in the account key's place has been there for longer than its key. 0 for one that is not listed.
+KnownDeviceLists_deviceKnownSince :: proc(
+	known: ^KnownDeviceLists,
+	deviceKey: DevicePublicKeyBytes,
+) -> u64 {
+	if device, account, found := KnownDeviceLists_deviceAfterAccountKey(known);
+	   found && device.deviceKey == deviceKey {
+		return account.addedAt
+	}
+	index, isListed := deviceEntryIndex(known.devices[:], deviceKey)
+	return isListed ? known.devices[index].addedAt : 0
 }
 
 // What a server does with a list that somebody brings (section 5.3).

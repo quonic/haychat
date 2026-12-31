@@ -96,8 +96,9 @@ set -euo pipefail
 #                   on a server of its own: direct and #general messages, edits and deletes from
 #                   any device to all of them, a device added later, one whose key the sender does
 #                   not know, one that was removed, a database restored from before the removal,
-#                   new devices that come from a copied profile or a key backup, and what an
-#                   account's devices tell each other
+#                   new devices that come from a copied profile or a key backup, what an account's
+#                   devices tell each other, and the passphrase that locks the account's key on all
+#                   of them
 #   --database      only the database connection proof (dev/database-proof.sh, #74, #276, #291),
 #                   with servers and a second PostgreSQL cluster of its own: a second server on the
 #                   same database is refused, or waits for one that stops; the server's sessions

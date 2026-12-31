@@ -488,10 +488,11 @@ testKeysExportMessages :: proc(t: ^testing.T, state: ^State, path: string) {
 	defer KeyBackupContents_deinit(&contents)
 	_, message := State_collectKeyBackup(state, &contents)
 	testing.expect_value(t, message, "")
+	keyBackupTestOpen(&contents, state.config)
 	export := KeyBackupMessageExport {
 		worker = state.messageCache.worker,
 	}
-	err := keyBackupWriteFile(
+	err := keyBackupTestWriteFile(
 		&contents,
 		KEY_BACKUP_TEST_PASSPHRASE,
 		KEY_BACKUP_TEST_PARAMETERS,
@@ -606,7 +607,8 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	MessageCacheWorker_pump(state.messageCache.worker, false)
 	State_pollMessageCache(state)
 	KeysViewTest_frame(&test)
-	KeysViewTest_frame(&test)
+	KeysViewTest_scroll(&test, 100)
+	KeysViewTest_scroll(&test, -2)
 	_, boxShown = KeysViewTest_find(&test, "keys-export-messages")
 	testing.expect(t, boxShown, "expected the box back with the messages")
 	testing.expect(t, !state.keyBackup.restored, "expected nothing else restored")
@@ -1125,29 +1127,7 @@ testAddAComputer :: proc(t: ^testing.T) {
 	)
 	KeysViewTest_clickID(t, &test, "keys-export-messages")
 
-	file := keyBackupTestJoin(outside, "bob.hckeys")
-	ui.wipePassword(&form.exportRepeat)
-	append(&form.exportRepeat, ..form.exportPassphrase[:])
-	passphrase := strings.clone(string(form.exportPassphrase[:]), context.temp_allocator)
-	FileDialogQueue_setNextSavePath(State_fileDialogs(state), file)
-	KeysViewTest_clickID(t, &test, "keys-export")
-	KeysViewTest_wait(&test)
-	testing.expect_value(t, form.exportError, "")
-	testing.expect_value(t, form.exportedPath, file)
-	testing.expect(t, KeysViewTest_shows(&test, ADD_COMPUTER_SAVED_NOTE), "expected what comes next")
-	testing.expect(t, !form.suggested && len(form.exportPassphrase) == 0, "expected the words gone")
-	testing.expect(t, !KeysViewTest_keeps(&test, passphrase), "expected nothing of them kept")
-	testing.expect_value(t, len(state.config.key_backups), 1)
-	testing.expect_value(t, state.config.key_backups[0].path, file)
-	contents: KeyBackupContents
-	defer KeyBackupContents_deinit(&contents)
-	testing.expect_value(t, keyBackupReadFile(file, passphrase, &contents), KeyBackupError.None)
-	testing.expect(t, contents.messages.present, "expected the messages in the file")
-	KeysViewTest_clickID(t, &test, "keys-add-computer-done")
-	testing.expect_value(t, state.devices.page, DevicesPage.List)
-
 	// The user's own passphrase is typed twice, and leaving the page wipes what is on it.
-	KeysViewTest_clickID(t, &test, "devices-add")
 	KeysViewTest_clickID(t, &test, "keys-own-passphrase")
 	testing.expect(t, !form.suggested && len(form.exportPassphrase) == 0, "expected an empty field")
 	KeysViewTest_frame(&test)
@@ -1180,6 +1160,53 @@ testAddAComputer :: proc(t: ^testing.T) {
 	}
 	State_selectSettingsTab(state, .Devices)
 	testing.expect_value(t, state.devices.page, DevicesPage.List)
+
+	// The file, and with it the account's passphrase.
+	KeysViewTest_settle(&test)
+	KeysViewTest_clickID(t, &test, "devices-add")
+	KeysViewTest_settle(&test)
+	file := keyBackupTestJoin(outside, "bob.hckeys")
+	ui.wipePassword(&form.exportRepeat)
+	append(&form.exportRepeat, ..form.exportPassphrase[:])
+	passphrase := strings.clone(string(form.exportPassphrase[:]), context.temp_allocator)
+	FileDialogQueue_setNextSavePath(State_fileDialogs(state), file)
+	KeysViewTest_clickID(t, &test, "keys-export")
+	KeysViewTest_wait(&test)
+	testing.expect_value(t, form.exportError, "")
+	testing.expect_value(t, form.exportedPath, file)
+	testing.expect(t, KeysViewTest_shows(&test, ADD_COMPUTER_SAVED_NOTE), "expected what comes next")
+	testing.expect(t, !form.suggested && len(form.exportPassphrase) == 0, "expected the words gone")
+	testing.expect(t, !KeysViewTest_keeps(&test, passphrase), "expected nothing of them kept")
+	testing.expect_value(t, len(state.config.key_backups), 1)
+	testing.expect_value(t, state.config.key_backups[0].path, file)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	testing.expect_value(t, keyBackupReadFile(file, passphrase, &contents), KeyBackupError.None)
+	testing.expect(t, contents.messages.present, "expected the messages in the file")
+	KeysViewTest_clickID(t, &test, "keys-add-computer-done")
+	testing.expect_value(t, state.devices.page, DevicesPage.List)
+	testing.expect(t, Config_hasPassphrase(state.config), "expected the account's passphrase")
+
+	// From now on it is that one, typed once.
+	KeysViewTest_clickID(t, &test, "devices-add")
+	KeysViewTest_settle(&test)
+	testing.expect(t, !form.suggested && len(form.exportPassphrase) == 0, "expected no words")
+	_, ownShown := KeysViewTest_find(&test, "keys-own-passphrase")
+	_, repeatShown := KeysViewTest_find(&test, "keys-export-repeat")
+	testing.expect(t, !ownShown && !repeatShown, "expected one field")
+	append(&form.exportPassphrase, "not the account's")
+	FileDialogQueue_setNextSavePath(State_fileDialogs(state), file)
+	KeysViewTest_clickID(t, &test, "keys-export")
+	KeysViewTest_wait(&test)
+	testing.expect_value(t, form.exportError, ACCOUNT_PASSPHRASE_WRONG_TEXT)
+	testing.expect_value(t, len(state.config.key_backups), 1)
+	ui.wipePassword(&form.exportPassphrase)
+	append(&form.exportPassphrase, passphrase)
+	FileDialogQueue_setNextSavePath(State_fileDialogs(state), file)
+	KeysViewTest_clickID(t, &test, "keys-export")
+	KeysViewTest_wait(&test)
+	testing.expect_value(t, form.exportError, "")
+	testing.expect_value(t, form.exportedPath, file)
 }
 
 // A restore asks on the page what became of the computer that wrote the file, and which one goes

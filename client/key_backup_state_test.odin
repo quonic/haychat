@@ -150,7 +150,13 @@ testKeyBackupRestoreOnFirstRun :: proc(t: ^testing.T) {
 	testing.expect_value(t, fresh.keyBackup.phase, KeyBackupPhase.Idle)
 	testing.expect(t, fresh.keyBackup.restored, "expected the note about the restored keys")
 	testing.expect(t, State_keyBackupShown(&fresh), "expected Settings to stay on Keys")
-	testing.expect_value(t, fresh.config.private_key, alice.config.private_key)
+	testing.expect_value(t, fresh.config.public_key, alice.config.public_key)
+	testing.expect(
+		t,
+		Config_isLocked(fresh.config) &&
+		accountTestKey(fresh.config) == accountTestKey(alice.config),
+		"expected the account key locked with the file's passphrase",
+	)
 	testing.expect_value(t, fresh.config.display_name, "Alice")
 	testing.expect_value(t, len(fresh.serverTransports), 2)
 	testing.expect_value(t, len(fresh.serverConnections), 2)
@@ -235,7 +241,7 @@ testKeyBackupSecondConfirmation :: proc(t: ^testing.T) {
 	testConfirm(&bob)
 	testing.expect_value(t, bob.keyBackup.importError, "")
 	testing.expect(t, bob.keyBackup.restored, "expected the restore done")
-	testing.expect_value(t, bob.config.private_key, aliceConfig.private_key)
+	testing.expect_value(t, bob.config.public_key, aliceConfig.public_key)
 	testing.expect_value(t, bob.messageCacheDir, keyBackupTestJoin(bobDir, "cache"))
 	testing.expect_value(t, len(keyBackupTestNames(bob.messageCacheDir)), 0)
 	testing.expect(
@@ -398,7 +404,7 @@ testKeyBackupApplyFailure :: proc(t: ^testing.T) {
 	// The way out of a problem is the same button again.
 	testOpenIn(t, &bob, file)
 	testConfirm(&bob)
-	testing.expect_value(t, bob.config.private_key, aliceConfig.private_key)
+	testing.expect_value(t, bob.config.public_key, aliceConfig.public_key)
 }
 
 // After an import nothing of the old account is left: not in a block given back to the heap,
@@ -492,7 +498,7 @@ testKeyBackupApplyForgetsOldAccount :: proc(t: ^testing.T) {
 		t,
 		slice.equal(
 			keyBackupTestNames(bobDir),
-			[]string{"config.json", KEY_STORE_DIR_NAME},
+			[]string{ACCOUNT_FILE_NAME, "config.json", KEY_STORE_DIR_NAME},
 		),
 		"expected no old key stores left on disk",
 	)
@@ -549,6 +555,7 @@ testKeyBackupFileDialogs :: proc(t: ^testing.T) {
 // The harness's commands: what they answer, and that the passphrase is in none of it.
 @(test)
 testHeadlessKeyBackup :: proc(t: ^testing.T) {
+	testHoldLock(t, &configTestMutex, keyBackupTestForgetProfile)
 	root := configTestCreateTempDir("hc84_headless")
 	defer configTestRemovePathIfExists(root)
 	aliceDir, freshDir := keyBackupTestJoin(root, "alice"), keyBackupTestJoin(root, "fresh")
@@ -581,9 +588,13 @@ testHeadlessKeyBackup :: proc(t: ^testing.T) {
 	exportLine := fmt.tprintf("key-export %s %s", file, KEY_BACKUP_TEST_PASSPHRASE)
 	importLine := fmt.tprintf("key-import %s %s", file, KEY_BACKUP_TEST_PASSPHRASE)
 
+	// The account's first backup gives it its passphrase, and that changes the profile.
+	profile := keyBackupTestEnterProfile(aliceDir)
+	defer keyBackupTestLeaveProfile(aliceDir, profile)
 	alice := start(&builder, aliceConfig, aliceDir)
 	defer HeadlessHarness_deinit(&alice)
 	out := run(&alice, &builder, exportLine)
+	testing.expect(t, alice.state.config.lockedKey != {}, "expected the account's passphrase")
 	testing.expectf(
 		t,
 		strings.contains(out, `"ok":true`) &&

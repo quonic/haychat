@@ -1373,8 +1373,7 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 		strings.write_byte(&wide, 0)
 	}
 	utf16 := strings.to_string(wide)
-	// What is in own_devices has names of its own, which are not named to the user.
-	lastName := len(config.own_devices) > 0 ? "" : "encryption_kem_seed"
+	lastName := "passphrase_try_after"
 	badHex := quoted(strings.concatenate({"zz", config.private_key[2:]}, context.temp_allocator))
 	otherSeed := quoted(strings.repeat("ab", common.KEM_SEED_SIZE, context.temp_allocator))
 

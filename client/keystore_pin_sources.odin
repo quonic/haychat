@@ -221,6 +221,81 @@ KeyStore_marksAreOwn :: proc(
 	return changed
 }
 
+// A computer that went by the account key has another key since the account got its passphrase
+// (common.KnownDeviceLists_currentDevice), and what it had said stays its word: the key store names
+// it by the new key from then on. So a mark does not look as if it came from two computers, and
+// what a stolen one said can be found by the key that is removed. Done whenever a store is read or
+// the successor becomes known; the second time changes nothing.
+KeyStore_sourcesFollow :: proc(
+	store: ^KeyStore,
+	known: ^common.KnownDeviceLists,
+) -> (
+	changed: bool,
+) {
+	account := common.DevicePublicKeyBytes(known.accountKey)
+	current := common.KnownDeviceLists_currentDevice(known, account)
+	if current == account {
+		return false
+	}
+	for &pin in store.pins {
+		#reverse for &source, index in pin.sources {
+			if slice.contains(source.via[:source.viaCount], account) {
+				source.viaCount = keyPinFollowVia(known, &source.via, source.viaCount)
+				changed = true
+			}
+			if source.deviceKey != account {
+				continue
+			}
+			changed = true
+			other := KeyPin_source(&pin, current)
+			if other == nil {
+				source.deviceKey = current
+				continue
+			}
+			// What the computer said first is what counts: it was so since then.
+			keyPinSourceJoin(other, source)
+			ordered_remove(&pin.sources, index)
+		}
+	}
+	return changed
+}
+
+// Two words of one computer about the same pin.
+@(private = "file")
+keyPinSourceJoin :: proc(source: ^KeyPinSource, other: KeyPinSource) {
+	earlier :: proc(a, b: i64) -> i64 {
+		return a == 0 || (b != 0 && b < a) ? b : a
+	}
+	// The word that says more, and of two that say the same the one from fewer devices.
+	hasMark, otherHas := source.verifiedAt != 0, other.verifiedAt != 0
+	if (otherHas && !hasMark) || (otherHas == hasMark && other.viaCount < source.viaCount) {
+		source.via, source.viaCount = other.via, other.viaCount
+	}
+	source.vouchedAt = earlier(source.vouchedAt, other.vouchedAt)
+	source.verifiedAt = earlier(source.verifiedAt, other.verifiedAt)
+}
+
+// The devices in via by the keys that they have now, each one once. How many they are.
+keyPinFollowVia :: proc(
+	known: ^common.KnownDeviceLists,
+	via: ^[common.OWN_CONTACT_VIA_MAX]common.DevicePublicKeyBytes,
+	viaCount: int,
+) -> (
+	count: int,
+) {
+	for index in 0 ..< viaCount {
+		deviceKey := common.KnownDeviceLists_currentDevice(known, via[index])
+		if !slice.contains(via[:count], deviceKey) {
+			via[count] = deviceKey
+			count += 1
+		}
+	}
+	for &rest in via[count:viaCount] {
+		rest = {}
+	}
+	return count
+}
+
 // ── In the key store ─────────────────────────────────────────────
 
 // Format 11, hex. The times are Unix seconds, left out when they are 0.

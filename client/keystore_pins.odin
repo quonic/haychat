@@ -372,6 +372,8 @@ KeyPin_takeKeys :: proc(
 // Takes in the lists of another pin of the same account, made on another server: they are signed by
 // the account key, which is the same everywhere. Whether that said anything new.
 KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
+	other := other
+	knew := common.KnownDeviceLists_accountKeyIsRemoved(&pin.known)
 	for list in other.known.lists {
 		if !list.isNewest ||
 		   common.KnownDeviceLists_has(&pin.known, common.deviceListName(list.hash)) {
@@ -381,6 +383,7 @@ KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
 		learned ||= isNew && err == .None
 	}
 	if learned {
+		common.KnownDeviceLists_followSuccessor(&pin.known, knew, &other.known)
 		KeyPin_settle(pin)
 	}
 	return learned
@@ -397,9 +400,12 @@ KeyPin_learnFrom :: proc(pin: ^KeyPin, other: KeyPin) -> (learned: bool) {
 //
 // The user ID, the mark "verified", what other devices said, and the times stay this pin's.
 KeyPin_catchUp :: proc(pin: ^KeyPin, other: KeyPin) {
+	other := other
+	knew := common.KnownDeviceLists_accountKeyIsRemoved(&pin.known)
 	// Everything before the lists: which of them stay in full depends on the devices that count and
 	// on their keys (KeyPin_holdLists).
 	common.mergeDeviceEntries(&pin.known.devices, other.known.devices[:])
+	common.KnownDeviceLists_followSuccessor(&pin.known, knew, &other.known)
 	for bundle in other.bundles {
 		pinned := KeyPin_bundle(pin, bundle.deviceKey)
 		if pinned == nil {
