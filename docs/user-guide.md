@@ -1380,10 +1380,11 @@ connected since you set the passphrase.
   computers. **Not now** ends that for a month.
 - **Your other computers.** They get the locked key by themselves the next time they are started, and
   delete the other one. It comes from this computer or another one of yours, encrypted, through a
-  server that both are on. Until then a computer in the list says "Still holds this account's key
-  without a passphrase. Start HayChat there once." If it has been off for more than a month, start
-  HayChat here as well. If you do not use one any more, remove it. A computer that is on none of this
-  one's servers cannot say whether it has the passphrase, and the list says that too.
+  server that both are on. Until this one hears of it, the list says: "As far as this computer knows,
+  your account's key is there without a passphrase. Start HayChat there once." If it has been off for
+  more than a month, start HayChat here as well. If you do not use one any more, remove it. A computer
+  that is on none of this one's servers cannot say whether it has the passphrase, and the list says
+  that too.
 - **Changing it.** Settings → Devices → **Change it…** asks for the one you have, and then for the new
   one. Your other computers get that too. What was made before stays as it was: a computer that was
   stolen before, and older key backups, still open with the old one. Settings → Devices →

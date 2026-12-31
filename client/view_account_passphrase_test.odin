@@ -173,6 +173,19 @@ testComputersWithoutThePassphraseAreNamed :: proc(t: ^testing.T) {
 		isUnknown := strings.contains(row.hint, "on none of this computer's servers")
 		testing.expect_value(t, isUnknown, !row.isThis)
 	}
+	// A server that has seen it is one that both are on, also before its keys are here.
+	State_receiveAccountDevices(
+		state,
+		SERVER,
+		{{deviceKey = laptop.key, isOnline = true}, {deviceKey = phone.key}},
+	)
+	for row in buildDeviceRows(state) {
+		isUnknown := strings.contains(row.hint, "on none of this computer's servers")
+		testing.expect_value(t, isUnknown, row.deviceKey == phone.key)
+	}
+	expectNotice(t, &test, .Elsewhere)
+	State_receiveAccountDevices(state, SERVER, {})
+	expectNotice(t, &test, .None)
 	accountKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
 	pin := KeyPin_init(SELF, accountKey, 1)
 	append(&pin.bundles, KeyPinBundle{deviceKey = laptop.key}, KeyPinBundle{deviceKey = phone.key})

@@ -432,7 +432,8 @@ built, with step 2 first, and why):
 After step 3 the account key is no longer *a device*. It cannot sign in or write any more. It only
 signs lists, and is in memory only while it does. Contacts are not told about this change of the
 entry: for them nothing has happened. Settings → Devices shows which devices have not yet confirmed
-step 5 ("Laptop still holds this account's key without a passphrase. Start HayChat there once.").
+step 5 ("As far as this computer knows, your account's key is there without a passphrase. Start HayChat
+there once.").
 
 The locked copy and the signed lists are in a file of their own next to `config.json`,
 `account.dat`, for the reason PR #279 gives for `storage.key`: an older build would drop unknown
@@ -2605,6 +2606,10 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   A third one that both can reach gives them the locked key, but its word that the other one has
   taken it would be only a word. So the notice leaves such a computer out, and in Settings → Devices
   its row says: "It is on none of this computer's servers. Look there whether it has the passphrase."
+  A server is common when it has seen the other one, or its keys came from there.
+- **A computer that was added later** has heard nothing from one that was off since, also when that
+  has had the passphrase for long. Its row says what is known, and not more: "As far as this computer
+  knows, your account's key is there without a passphrase. Start HayChat there once."
 - **A removed computer gets nothing:** it is no recipient from the moment on that the sender knows of
   the removal, and the servers delete what still waits for it
   (`testARemovedComputerGetsNoLockedKey`).
