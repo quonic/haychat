@@ -22,7 +22,7 @@ WidgetRect :: struct {
 	id:      ID,
 	rect:    Rect,
 	held:    bool, // Held back: it appeared by itself a moment ago (guard.odin)
-	overlay: ID, // The overlay it was drawn in, 0 for none
+	overlay: ID, // The overlay or panel it was drawn in, 0 for none
 }
 
 // A scroll area drawn in the last frame: its visible part, how far it is scrolled and how far it
@@ -31,7 +31,7 @@ ScrollArea :: struct {
 	rect:      Rect,
 	offset:    f32,
 	maxOffset: f32,
-	overlay:   ID, // The overlay it was drawn in, 0 for none
+	overlay:   ID, // The overlay or panel it was drawn in, 0 for none
 }
 
 CaptureStatus :: enum u8 {
@@ -346,7 +346,7 @@ automationText :: #force_inline proc(ctx: ^Context, r: Rect, str: string) {
 @(private)
 automationScrollArea :: #force_inline proc(ctx: ^Context, r: Rect, offset, maxOffset: f32) {
 	if ctx.automation != nil {
-		overlay := ctx.overlay.drawing ? ctx.overlay.nextID : 0
+		overlay := layerDrawn(ctx)
 		clip := currentClip(ctx)
 		Automation_recordScrollArea(ctx.automation, r, clip, offset, maxOffset, overlay)
 	}
@@ -354,7 +354,7 @@ automationScrollArea :: #force_inline proc(ctx: ^Context, r: Rect, offset, maxOf
 
 automationWidget :: #force_inline proc(ctx: ^Context, id: ID, r: Rect) {
 	if ctx.automation != nil {
-		overlay := ctx.overlay.drawing ? ctx.overlay.nextID : 0
+		overlay := layerDrawn(ctx)
 		held := guardHolds(ctx)
 		Automation_recordWidget(ctx.automation, id, r, currentClip(ctx), held, overlay)
 	}
