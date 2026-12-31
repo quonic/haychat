@@ -347,6 +347,10 @@ odin check dev/tools/key-seed
 echo "==> odin check dev/tools/udp-tap"
 odin check dev/tools/udp-tap -vet -strict-style
 
+# The crowd of dev/registration-proof.sh (#419).
+echo "==> odin check dev/tools/many-peers"
+odin check dev/tools/many-peers
+
 # What Windows starts for a haychat:// link (#311): its main is Windows only.
 echo "==> odin check link-opener (windows_amd64)"
 odin check link-opener -target:windows_amd64 -vet -strict-style

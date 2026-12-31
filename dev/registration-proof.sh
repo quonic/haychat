@@ -47,9 +47,19 @@ set -euo pipefail
 #   9. handshakes: the second server again, letting one address start one handshake and then six
 #                 a minute (#258): boss connects, his reconnect is refused ("Too many connections
 #                 from your network"), and he connects again by himself.
+#   10. silent peers: dev/tools/many-peers asks for all 64 places from one address and says
+#                 nothing (#419): it holds 32, zed connects from another address, and the silent
+#                 ones are told to leave after HAYCHAT_SIGN_IN_SECONDS.
+#   11. a flood:  three more addresses join in (silent, a hello and nothing more, connections never
+#                 finished): together they are held to their share, and zed, who signed in before,
+#                 gets back in at once.
+#   12. restart:  64 members behind one address, a full server with the default limits, are all back
+#                 by themselves after the server restarts.
+#   13. slow form: amy types until her sign-up session is over (HAYCHAT_SIGN_UP_SECONDS). What she
+#                 typed stays, and `register form` connects again and signs her up.
 #
 # The proof restores the running server's registration mode when it ends, so the proofs after
-# it (under --all) find the server as it was. Steps 8 and 9 need a database role that may create
+# it (under --all) find the server as it was. Steps 8 to 13 need a database role that may create
 # databases (the throwaway PostgreSQL's superuser in ./dev.sh and CI) and a free UDP port
 # (HAYCHAT_REGISTRATION_PROOF_PORT, default 12346); it drops its database again.
 #
@@ -77,12 +87,15 @@ original_mode=""
 
 declare -A client_pid=()
 declare -A client_fd=()
+declare -A peers_pid=()
 
 INVALID_CODE="This invite code is not valid"
 RESTRICTED_DM="You no longer share a room with this person"
 ROOM_UNAVAILABLE="The room this invite was for is no longer available"
 ROOM_GONE_REASON="$ROOM_UNAVAILABLE; ask for a new invite"
 HANDSHAKE_REFUSED="Too many connections from your network; try again later"
+SIGN_IN_TOO_LONG="Sign-in took too long"
+SIGN_UP_TOO_LONG="Sign-up took too long"
 
 # proof_psql DATABASE ARGS...: psql against the HAYCHAT_DATABASE_* server, on DATABASE.
 proof_psql() {
@@ -115,11 +128,40 @@ stop_fresh_server() {
 	fresh_pid=""
 }
 
+# start_peers NAME MODE SOURCE_IP COUNT: many connections from one address to the second server
+# (dev/tools/many-peers); what they report goes to peers-NAME.out.
+start_peers() {
+	"$peers_bin" "$2" "$3" "$4" "$fresh_address" >>"$work_dir/peers-$1.out" 2>&1 &
+	peers_pid[$1]=$!
+}
+
+stop_all_peers() {
+	local name
+	for name in "${!peers_pid[@]}"; do
+		kill "${peers_pid[$name]}" 2>/dev/null || true
+		wait "${peers_pid[$name]}" 2>/dev/null || true
+	done
+	peers_pid=()
+}
+
+# wait_in_file FILE TEXT SECONDS WHY: waits until FILE of the work directory has TEXT.
+wait_in_file() {
+	local file=$1 text=$2 deadline=$((SECONDS + $3)) why=$4
+	until grep -Fq -- "$text" "$work_dir/$file"; do
+		if ((SECONDS >= deadline)); then
+			tail -n 5 "$work_dir/$file" >&2
+			fail "$why"
+		fi
+		sleep 0.05
+	done
+}
+
 on_exit() {
 	local status=$? client
 	for client in "${!client_pid[@]}"; do
 		kill "${client_pid[$client]}" 2>/dev/null || true
 	done
+	stop_all_peers
 	stop_fresh_server
 	if [[ "$fresh_db_created" == true ]]; then
 		proof_psql "$main_db" -c "DROP DATABASE IF EXISTS $fresh_db WITH (FORCE)" >/dev/null ||
@@ -267,6 +309,8 @@ fi
 
 echo "==> [registration] building the client"
 odin build client -out:"$client_bin"
+peers_bin="$work_dir/many-peers"
+odin build dev/tools/many-peers -out:"$peers_bin"
 server_bin=${HAYCHAT_SERVER_BIN:-}
 if [[ -z "$server_bin" ]]; then
 	echo "==> [registration] building the server (HAYCHAT_SERVER_BIN is not set)"
@@ -731,6 +775,80 @@ expect_event boss-again \
 command_timeout_secs=40 expect_event boss-again '^\{"event":"connected",' "$start_b" \
 	"boss did not connect again by himself once his address had a token back"
 stop_client boss-again
+stop_fresh_server
+
+# #419. A server with the default capacity has 64 places. Each group of peers is one computer: an
+# address of its own on the loopback, where zed's is 127.0.0.1. Without the limits the first group
+# takes every place, and nobody else gets in for as long as it stays.
+echo "==> [registration] 10. one computer that says nothing leaves room for others"
+start_fresh_server HAYCHAT_SIGN_IN_SECONDS=5
+start_peers silent silent 127.0.0.2 64
+wait_in_file peers-silent.out "holding 32" 10 "the silent peers did not get their share"
+server_address=$fresh_address start_client zed-again "reg-zed-$run_tag" zed
+expect_connected zed-again
+wait_in_file fresh-server.log \
+	"Left a connection from 127.0.0.2 unanswered: too many connections from this address" 5 \
+	"the server did not say that it left connections unanswered"
+wait_in_file fresh-server.log "before it had keys: $SIGN_IN_TOO_LONG" 15 \
+	"the server did not end the silent connections"
+most=$(sed -n 's/^holding //p' "$work_dir/peers-silent.out" | sort -n | tail -n 1)
+[[ "$most" == 32 ]] || fail "one address held $most of 64 places, expected 32"
+echo "    127.0.0.2 held $most of 64 places at most, and was told: $SIGN_IN_TOO_LONG"
+
+echo "==> [registration] 11. a flood from several computers leaves room for who signed in before"
+start_peers hello hello 127.0.0.3 64
+start_peers half-open half-open 127.0.0.4 64
+start_peers silent-too silent 127.0.0.5 64
+wait_in_file fresh-server.log "unanswered: too many connections in all are not signed in" 10 \
+	"the flood was not held to its share"
+start_z=$(lines zed-again)
+expect_ok zed-again reconnect
+command_timeout_secs=5 expect_event zed-again '^\{"event":"connected",' "$start_z" \
+	"zed did not get back in at once during the flood"
+if tail -n "+$((start_z + 1))" "$work_dir/zed-again.out" | grep -q '"event":"connect_failed"'; then
+	fail "zed needed more than one attempt during the flood"
+fi
+stop_all_peers
+stop_client zed-again
+stop_fresh_server
+
+echo "==> [registration] 12. a whole server behind one address comes back after a restart"
+start_fresh_server
+proof_psql "$fresh_db" -v mode=open -f deploy/sql/set-registration-mode.sql >/dev/null ||
+	fail "set-registration-mode.sql failed on the fresh database"
+start_peers members member 127.0.0.6 64
+wait_in_file peers-members.out "holding 64" 30 "64 members did not sign in"
+stop_fresh_server
+wait_in_file peers-members.out "holding 0" 30 "the members did not notice that the server went"
+: >"$work_dir/peers-members.out"
+start_fresh_server
+restarted=$SECONDS
+wait_in_file peers-members.out "holding 64" 60 "not all members came back by themselves"
+echo "    64 of 64 members are back $((SECONDS - restarted)) s after the server"
+stop_all_peers
+stop_fresh_server
+
+echo "==> [registration] 13. a sign-up form outlives its session"
+start_fresh_server HAYCHAT_SIGN_UP_SECONDS=10
+proof_psql "$fresh_db" -v mode=invite -f deploy/sql/set-registration-mode.sql >/dev/null ||
+	fail "set-registration-mode.sql failed on the fresh database"
+start_client_at amy "reg-amy-$run_tag" "$fresh_address"
+expect_required amy invite 0
+# The code that zed used up: refused, and kept in the form.
+start_y=$(lines amy)
+expect_ok amy register "$operator_code"
+expect_result amy refused "$start_y"
+expect_event amy "^\\{\"event\":\"connect_failed\",.*$SIGN_UP_TOO_LONG" "$start_y" \
+	"amy's sign-up session did not end"
+expect_ok amy status
+[[ "$last_result" == *'"signUp":"ended"'* ]] || fail "amy's sign-up is not ended: $last_result"
+proof_psql "$fresh_db" -c "UPDATE invites SET max_uses = 2 WHERE note = 'registration proof'" ||
+	fail "could not give the code another use"
+start_y=$(lines amy)
+expect_ok amy register form
+expect_required amy invite "$start_y"
+expect_registered amy "$start_y"
+stop_client amy
 stop_fresh_server
 
 echo "==> [registration] passed"
