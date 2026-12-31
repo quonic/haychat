@@ -56,8 +56,13 @@ KEY_BACKUP_ACTIVE_WITHOUT_MESSAGES_NOTE :: "The backup has no messages in it."
 KEY_BACKUP_WRITER_QUESTION :: "Is the computer this backup came from still in use?"
 KEY_BACKUP_REPLACE_QUESTION ::
 	"Your account is already on five computers. Which one do you not use any more?"
+// Whoever lost another computer must not call this one lost: that cannot be taken back.
+KEY_BACKUP_WRITER_ONLY_NOTE ::
+	"This is about that computer only. If you lost another one, answer for this one what is true, " +
+	"and remove the other one after the restore, under Settings → Devices."
 KEY_BACKUP_WRITER_GOES_NOTE ::
-	"The computer it came from is removed from your account once its messages are here."
+	"The computer it came from is removed from your account once its messages are here. If another " +
+	"one is gone too, remove it under Settings → Devices."
 KEY_BACKUP_DONE_WITH_FILE_NOTE ::
 	"The file has done its work. Keep it as your backup, or delete it."
 KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
@@ -179,6 +184,7 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		} else if lost, isLost := state.keyBackup.restoredFrom.lost.?; isLost {
 			State_openDevices(state)
 			State_showLockedOut(state, lost)
+			state.devices.asksOthers = true
 		} else {
 			State_closeSettings(state)
 		}
@@ -916,6 +922,8 @@ viewKeyBackupQuestions :: proc(
 	if confirmation.asksWriter {
 		serverSettingsWrapped(ctx, column, KEY_BACKUP_WRITER_QUESTION, theme.fg)
 		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, State_keyBackupWriterText(state, confirmation), theme.fg)
+		_ = ui.cutTop(column, labelGap)
 		isGone, isInUse := confirmation.writer == .Gone, confirmation.writer == .InUse
 		goneID, inUseID := ui.idOf("keys-writer-gone"), ui.idOf("keys-writer-in-use")
 		gone :: "No, it is gone"
@@ -967,6 +975,8 @@ viewKeyBackupWriterGone :: proc(
 ) {
 	removal := &confirmation.removal
 	viewRemovalWhy(ctx, column, removal, "Yes")
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	serverSettingsWrapped(ctx, column, KEY_BACKUP_WRITER_ONLY_NOTE, ctx.theme.warning)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 	switch removal.why {
 	case .Unanswered:

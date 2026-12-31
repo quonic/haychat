@@ -9,7 +9,8 @@ import "ui"
 // Widget IDs, for the UI script: remove-lost, remove-unused, remove-no-day, remove-day,
 // remove-day-text, devices-remove-confirm and devices-remove-cancel, with the ones of the
 // passphrase (view_account_passphrase.odin); contacts-text, contacts-send and contacts-later;
-// removed-lost and removed-tell with the number of the row, and removed-back.
+// others-remove with the number of the row, after a restore; removed-lost and removed-tell with the
+// number of the row, and removed-back.
 
 // The page that asks. Returns whether it is done with.
 viewDevicesRemoval :: proc(
@@ -248,6 +249,13 @@ viewLockedOut :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 		_ = ui.cutTop(column, sectionGap)
 	}
 
+	if form.asksOthers {
+		viewOthersGone(state, ctx, column)
+		if form.page != .LockedOut {
+			return
+		}
+	}
+
 	contacts := State_contactsToTell(state)
 	if len(contacts) == 0 {
 		if len(State_serversNotToldText(state)) > 0 {
@@ -256,6 +264,7 @@ viewLockedOut :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 		}
 		row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 		if serverSettingsButton(ctx, &row, ui.idOf("contacts-later"), "Go on", .Primary) {
+			form.asksOthers = false
 			State_devicesAfterLost(state)
 			ui.requestFrame(ctx)
 		}
@@ -296,7 +305,48 @@ viewLockedOut :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 	case:
 		return
 	}
+	form.asksOthers &&= form.page == .LockedOut
 	ui.requestFrame(ctx)
+}
+
+// After a restore: which other computers the account has. The file knows only those from before it
+// was made, and the others come with the first sign-in, while the page is open.
+@(private = "file")
+viewOthersGone :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
+	theme := ctx.theme
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
+	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
+	serverSettingsLabel(ctx, column, "Is another computer gone too?")
+	rows := buildDeviceRows(state)
+	hasOthers := false
+	for row in rows {
+		hasOthers ||= !row.isThis
+	}
+	if hasOthers {
+		serverSettingsWrapped(ctx, column, DEVICES_OTHERS_TEXT, theme.fg)
+		_ = ui.cutTop(column, labelGap)
+	}
+	for row, index in rows {
+		if row.isThis {
+			continue
+		}
+		ui.labelFitted(ctx, ui.cutTop(column, ui.lineHeight(ctx)), row.title, theme.fg, .Bold)
+		serverSettingsWrapped(ctx, column, row.about, theme.fgMuted)
+		_ = ui.cutTop(column, labelGap)
+		buttons := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+		if serverSettingsButton(ctx, &buttons, ui.idOf("others-remove", index), "Remove…", .Plain) {
+			State_devicesAskRemove(state, row.deviceKey)
+			ui.requestFrame(ctx)
+			return
+		}
+		_ = ui.cutTop(column, labelGap)
+	}
+	if !State_hasHeardOfDevices(state) {
+		serverSettingsWrapped(ctx, column, DEVICES_OTHERS_AWAITED_TEXT, theme.warning)
+	} else if !hasOthers {
+		serverSettingsWrapped(ctx, column, DEVICES_OTHERS_NONE_TEXT, theme.fgMuted)
+	}
+	_ = ui.cutTop(column, sectionGap)
 }
 
 // The computers that are off the account. Returns whether the page is done with.

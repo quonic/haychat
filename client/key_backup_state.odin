@@ -1084,6 +1084,27 @@ State_keyBackupDeviceTitle :: proc(
 	return DEVICE_WITHOUT_NAME
 }
 
+// Which computer the file came from, as well as that can be told: the user may have had several
+// since, and it is not always the last one. Temporary.
+State_keyBackupWriterText :: proc(
+	state: ^State,
+	confirmation: ^KeyBackupConfirmation,
+) -> string {
+	contents, known := &confirmation.contents, &confirmation.known
+	writer := common.KnownDeviceLists_currentDevice(known, contents.device)
+	name := State_keyBackupDeviceTitle(state, contents, contents.device)
+	if name == DEVICE_WITHOUT_NAME {
+		name = State_keyBackupDeviceTitle(state, contents, writer)
+	}
+	made := localDayText(contents.createdAt)
+	is := name == DEVICE_WITHOUT_NAME ? "It has no name" : fmt.tprintf("It is %s", name)
+	added := messageDeviceDate(common.KnownDeviceLists_deviceKnownSince(known, writer))
+	if len(added) == 0 {
+		return fmt.tprintf("%s. The file was made on %s.", is, made)
+	}
+	return fmt.tprintf("%s, added on %s. The file was made on %s.", is, added, made)
+}
+
 // "5 weeks", for a file that is older than a day; "" for one that is not. Temporary or static.
 keyBackupAgeText :: proc(age: i64) -> string {
 	days := age / DEVICE_DAY_SECONDS

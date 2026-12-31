@@ -1063,7 +1063,8 @@ such a file you also [add another computer](#your-computers).
   choose the file, type its passphrase and click **Restore…**. HayChat shows whose account the
   backup holds and the address of every server it will connect to; nothing has changed yet. It says
   how old the file is when that is more than a day, because messages from the days since can be
-  missing. Then it asks **Is the computer this backup came from still in use?**
+  missing. Then it names the computer that the file was made on, and asks **Is the computer this backup
+  came from still in use?**
   - **Yes, keep both:** you have one computer more.
   - **No, it is gone:** the old one is removed from your account, as soon as everything that was
     sent to it is here. If that needs [your account's passphrase](#the-accounts-passphrase) by then,
@@ -1372,9 +1373,18 @@ others. A name that you give on this computer stays as it is here.
    - *You do not know the passphrase any more?* **I do not know it any more** on the same page says what
      is left to do. Without the passphrase nobody can remove a computer.
 2. **You have no other computer?** Restore your last [key backup](#backing-up-your-keys) on any
-   computer: **No, it is gone**, and then **Yes** to "Was it lost or stolen?". The lost one is off your
-   account at once. Without a backup nobody can lock it out for you. Ask an admin to ban your account,
-   make a new one, and tell your contacts another way.
+   computer. HayChat names the computer that the file was made on, and asks about that one only. It is not
+   always the one that you lost.
+   - *It is the lost one?* **No, it is gone**, and then **Yes** to "Was it lost or stolen?". It is off your
+     account at once.
+   - *It is an earlier one?* Answer for that one what is true. **Yes** to "Was it lost or stolen?" would
+     lock out the wrong computer, and cannot be taken back. After the restore, sign in and take the lost
+     one off as in step 1.
+   - *Two went at once?* The page after the restore lists the computers that are still on your account, with
+     **Remove…** beside each. The file may not know all of them. The others come when HayChat has signed in,
+     so wait for that.
+   - Without a backup nobody can lock it out for you. Ask an admin to ban your account, make a new one, and
+     tell your contacts another way.
 3. **Read the orange text on the next page.** It says how your account's key was kept on that computer.
    - *Without a passphrase:* whoever has the computer has your account, and can add the computer again.
      If it is in somebody else's hands, make a new account, ask an admin to ban the old one, and tell

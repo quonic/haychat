@@ -356,7 +356,13 @@ testAfterALossThePassphraseIsNotPutOff :: proc(t: ^testing.T) {
 	testing.expect(t, !DevicesViewTest_shows(&test, "waiting for an answer"), "expected it said")
 	expectShown(t, &test, "this account is no longer safe")
 	testing.expect(t, !hasWidget(&test, "contacts-send"), "expected nobody to write to")
+	// After a restore it would ask for others. The server has named all that there are.
+	testing.expect(t, !DevicesViewTest_shows(&test, "Is another computer gone too?"))
+	state.devices.asksOthers = true
+	expectShown(t, &test, DEVICES_OTHERS_NONE_TEXT)
+	testing.expect(t, !DevicesViewTest_shows(&test, DEVICES_OTHERS_AWAITED_TEXT))
 	DevicesViewTest_click(t, &test, ui.idOf("contacts-later"))
+	testing.expect(t, !state.devices.asksOthers, "expected it asked once")
 	testing.expect_value(t, state.devices.page, DevicesPage.Protect)
 	expectShown(t, &test, "Type the five words")
 

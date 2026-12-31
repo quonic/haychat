@@ -2574,7 +2574,7 @@ before one of them is clicked. After `remove-lost` come `remove-no-day`, `remove
 account with a passphrase the page also has `passphrase-current`. After a lost computer comes the page
 about it, with `contacts-text`, `contacts-send` and `contacts-later`. Its heading is "… is removed from
 your account." until every server has said that it knows, and then "… is locked out." if the account has
-a passphrase.
+a passphrase. After a restore it also lists the account's other computers, with `others-remove N`.
 `devices-past` (**Removed computers…**) opens the list of those, with `removed-lost N`, `removed-back`,
 and beside a lost one `removed-tell N`, which opens the page about it again.
 

@@ -33,6 +33,8 @@ DevicesForm :: struct {
 	page:        DevicesPage,
 	// Rename, Remove and LockedOut: which one.
 	device:      common.DevicePublicKeyBytes,
+	// LockedOut, after a restore: the page asks whether others are gone too.
+	asksOthers:  bool,
 	removal:     DeviceRemoval,
 	name:        [dynamic]u8,
 	// Which one do you not use any more? (State_devicesAsksWhich)
@@ -532,6 +534,7 @@ State_openDevices :: proc(state: ^State) {
 State_devicesShown :: proc(state: ^State) {
 	State_devicesShowPage(state, .List)
 	state.devices.chosen = nil
+	state.devices.asksOthers = false
 }
 
 State_devicesShowPage :: proc(state: ^State, page: DevicesPage) {

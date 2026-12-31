@@ -86,6 +86,13 @@ DEVICE_REMOVAL_OLDER_WARNING ::
 	"Your account's key is on it too, locked with the passphrase that you had before. Whoever has " +
 	"the computer and knows or finds that one can add it again."
 
+// After a restore. The file can be from an earlier computer than the one that was lost.
+DEVICES_OTHERS_TEXT ::
+	"These are still on your account. If one of them is gone too, remove it now."
+DEVICES_OTHERS_AWAITED_TEXT ::
+	"HayChat hears of your other computers when it has signed in to your servers. Then they come " +
+	"here."
+DEVICES_OTHERS_NONE_TEXT :: "HayChat knows of no other one."
 // On the page about a lost computer while there is nobody to write to, and why that may be.
 DEVICE_LOST_TELL_LATER_TEXT ::
 	"Once HayChat is signed in, you can send your contacts a message from this page. Later you find " +
@@ -317,6 +324,17 @@ State_deviceIsLockedOut :: proc(state: ^State, deviceKey: common.DevicePublicKey
 		}
 	}
 	return State_deviceRemovalWarning(state, deviceKey) != DEVICE_REMOVAL_WARNING
+}
+
+// Whether every server has said which computers the account has. A restored backup may be older
+// than some of them.
+State_hasHeardOfDevices :: proc(state: ^State) -> bool {
+	for server in state.config.servers {
+		if !State_isServerConnected(state, server.id) || !State_ownDevicesKnown(state, server.id) {
+			return false
+		}
+	}
+	return true
 }
 
 // Whether this computer is the last one with the account once the page's one is off it, and HayChat

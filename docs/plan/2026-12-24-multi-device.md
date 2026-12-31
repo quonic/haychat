@@ -2755,10 +2755,17 @@ wrong one. So every page says before the click what happens at once and what can
   **Removed computers…** for one that was lost. It shows whole names, because no page asks again.
 - **A restore asks as well** (10.4). If the computer that wrote the file is gone and was lost, it is
   removed at once and not first asked for what it still has. "I do not know" then counts from when the
-  file was made: what is in it was good, because the user made it.
+  file was made: what is in it was good, because the user made it. The file can be from an earlier
+  computer than the one that was lost, so the question names the computer, with its days. The file may
+  not know the lost one at all: the page after the restore lists the account's other computers, with
+  **Remove…**, and more come with the first sign-in.
+- **The page after it says "locked out" only when that is so:** every server has answered that it has the
+  new list, and the account key on the computer is behind a passphrase. Otherwise the computer "is
+  removed from your account", with the servers that have not answered. The page changes by itself.
 - **"Tell your contacts now?"** says whom it goes to: everybody with whom there was a direct message
   in the last 90 days, at most 50 on each server. The text can be changed, because any
-  message makes a contact's computer hear of the removal.
+  message makes a contact's computer hear of the removal. The page opens again from **Removed
+  computers…**, since at the removal there was perhaps no server to send it through.
 
 **The computer that was removed**
 
