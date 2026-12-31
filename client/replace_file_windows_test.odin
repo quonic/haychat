@@ -23,6 +23,8 @@ testReplaceFileThatIsOpen :: proc(t: ^testing.T) {
 
 @(private = "file")
 testReplaceOpenFile :: proc(t: ^testing.T, folder: string) {
+	replaceFileForgetWait()
+	defer replaceFileForgetWait()
 	from := strings.concatenate({folder, `\replace-from`}, context.temp_allocator)
 	to := strings.concatenate({folder, `\replace-to`}, context.temp_allocator)
 	defer os.remove(from)
@@ -90,5 +92,4 @@ testReplaceOpenFile :: proc(t: ^testing.T, folder: string) {
 		)
 	}
 	testing.expect_value(t, string(keyBackupTestReadFile(to)), "new")
-	replaceFileForgetWait()
 }

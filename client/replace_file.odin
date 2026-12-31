@@ -9,14 +9,15 @@ package client
 // outside, so how long it tries depends on who waits.
 
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:time"
 import win "core:sys/windows"
 
 ReplaceFilePatience :: enum {
 	// For the window's thread: under a tenth of a second, plus what Windows' timer adds. After it
-	// was in vain this thread does not wait again for REPLACE_FILE_PAUSE, so that a file which can
-	// never be replaced does not stop the window at every save.
+	// was in vain this thread does not wait for the same file again for REPLACE_FILE_PAUSE, so that
+	// one which can never be replaced does not stop the window at every save.
 	Short,
 	// About half a second, for a thread that nobody waits for.
 	Long,
@@ -40,13 +41,48 @@ REPLACE_FILE_PAUSE :: time.Minute
 // One try. again says that another one may go better. The seam that tests replace.
 ReplaceFileProc :: #type proc(from, to: string) -> (err: os.Error, again: bool)
 
-// When a short wait was last in vain on this thread.
+// A file for which a short wait was in vain, and when.
+@(private = "file")
+BlockedFile :: struct {
+	path: u64, // fnv64a
+	at:   time.Tick, // zero: none
+}
+
+// This thread's last ones. Several, because what blocks one file of a profile may block them all.
 @(private = "file", thread_local)
-shortWaitFailedAt: time.Tick
+blockedFiles: [4]BlockedFile
 
 // For tests: lets this thread wait again at once.
 replaceFileForgetWait :: proc() {
-	shortWaitFailedAt = {}
+	blockedFiles = {}
+}
+
+@(private = "file")
+blockedFileFind :: proc(path: u64) -> ^BlockedFile {
+	for &file in blockedFiles {
+		if file.at != {} && file.path == path {
+			return &file
+		}
+	}
+	return nil
+}
+
+// Takes the place of the oldest one, or of none.
+@(private = "file")
+blockedFileAdd :: proc(path: u64) {
+	place := blockedFileFind(path)
+	if place == nil {
+		place = &blockedFiles[0]
+		for &file in blockedFiles[1:] {
+			if file.at._nsec < place.at._nsec {
+				place = &file
+			}
+		}
+	}
+	place^ = {
+		path = path,
+		at   = time.tick_now(),
+	}
 }
 
 // Renames from to to, replacing a file there. An error leaves both as they were, and is Windows'
@@ -57,9 +93,11 @@ replaceFile :: proc(
 	try: ReplaceFileProc = replaceFileOnce,
 ) -> os.Error {
 	waits := REPLACE_FILE_WAITS[:]
+	path := hash.fnv64a(transmute([]u8)to)
+	blocked := blockedFileFind(path)
 	if patience == .Short {
 		waits = waits[:REPLACE_FILE_SHORT_WAITS]
-		if shortWaitFailedAt != {} && time.tick_since(shortWaitFailedAt) < REPLACE_FILE_PAUSE {
+		if blocked != nil && time.tick_since(blocked.at) < REPLACE_FILE_PAUSE {
 			waits = nil
 		}
 	}
@@ -75,13 +113,16 @@ replaceFile :: proc(
 	}
 	waited := time.duration_milliseconds(time.tick_since(start))
 	if err == nil {
+		if blocked != nil {
+			blocked^ = {}
+		}
 		if first != nil {
 			fmt.printfln("[Info] A file was replaced after %.0f ms: %v", waited, first)
 		}
 		return nil
 	}
 	if again && patience == .Short && len(waits) > 0 {
-		shortWaitFailedAt = time.tick_now()
+		blockedFileAdd(path)
 	}
 	fmt.eprintfln("[Warning] A file could not be replaced in %.0f ms: %v", waited, err)
 	return err
@@ -93,9 +134,11 @@ replaceFileOnce :: proc(from, to: string) -> (err: os.Error, again: bool) {
 		// core:os has one error for both codes.
 		if err == .Permission_Denied {
 			code := win.GetLastError()
-			if code == win.ERROR_ACCESS_DENIED || code == win.ERROR_SHARING_VIOLATION {
-				err = os.Platform_Error(code)
+			if code != win.ERROR_SHARING_VIOLATION {
+				// Also when os.rename's own cleaning up left another one.
+				code = win.ERROR_ACCESS_DENIED
 			}
+			err = os.Platform_Error(code)
 			// A folder in the file's place stays.
 			again = !os.is_dir(to)
 		}

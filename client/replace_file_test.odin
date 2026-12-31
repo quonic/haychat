@@ -35,13 +35,17 @@ testReplaceFileTriesAgain :: proc(t: ^testing.T) {
 		saved: bool,
 		tries: int,
 		try: ReplaceFileProc = blockedTry,
+		to := "to",
 		loc := #caller_location,
 	) {
 		triesMade, triesToFail = 0, failures
-		err := replaceFile("from", "to", patience, try)
+		err := replaceFile("from", to, patience, try)
 		testing.expect_value(t, err == nil, saved, loc)
 		testing.expect_value(t, triesMade, tries, loc)
 	}
+	// The next test on this thread must be able to wait.
+	replaceFileForgetWait()
+	defer replaceFileForgetWait()
 	// An error that stays so is not waited for, and does not use up the short wait.
 	expectTries(t, .Long, 1, false, 1, finalTry)
 	expectTries(t, .Short, 1, false, 1, finalTry)
@@ -49,10 +53,22 @@ testReplaceFileTriesAgain :: proc(t: ^testing.T) {
 	expectTries(t, .Short, 4, true, 5)
 	expectTries(t, .Long, 7, true, 8)
 	expectTries(t, .Long, 100, false, 8)
-	// In vain once: this thread's short waits pause, and the long ones do not.
+	// In vain once: the short waits for this file pause, not the long ones nor those for others.
 	expectTries(t, .Short, 100, false, 5)
 	expectTries(t, .Short, 1, false, 1)
-	expectTries(t, .Long, 1, true, 2)
+	for other in ([]string{"key store", "storage key", "conversation"}) {
+		expectTries(t, .Short, 4, true, 5, to = other)
+		expectTries(t, .Short, 100, false, 5, to = other)
+	}
+	for blocked in ([]string{"to", "key store", "storage key", "conversation"}) {
+		expectTries(t, .Short, 1, false, 1, to = blocked)
+	}
+	// Once it was replaced, by either wait, the pause is over.
+	expectTries(t, .Short, 0, true, 1)
+	expectTries(t, .Short, 4, true, 5)
+	expectTries(t, .Short, 1, false, 1, to = "key store")
+	expectTries(t, .Long, 1, true, 2, to = "key store")
+	expectTries(t, .Short, 4, true, 5, to = "key store")
 
 	short, long: time.Duration
 	for wait, index in REPLACE_FILE_WAITS {

@@ -60,8 +60,11 @@ windowsShareName :: proc(path: string) -> string {
 		}
 		part := rest[:end]
 		rest = rest[min(end + 1, len(rest)):]
-		if part == "" || part == "." {
-			// Host and share are not Windows' to resolve: it takes these for the share's name.
+		if part == "" {
+			continue
+		}
+		if part == "." {
+			// Before the share Windows takes it for the share's name, and finds none.
 			if parts < 2 {
 				return short
 			}

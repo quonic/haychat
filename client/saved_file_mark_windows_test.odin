@@ -54,7 +54,9 @@ testSavedFileKeepsItsMark :: proc(t: ^testing.T) {
 	deepFolder := strings.concatenate({plain, deep}, context.temp_allocator)
 	assert(os.make_directory(deepFolder) == nil, "expected a folder on the share")
 	defer os.remove(deepFolder)
+	doubled, _ := strings.replace_all(host, `\`, `\\`, context.temp_allocator)
 	for given in ([]string {
+			strings.concatenate({`\\`, doubled, `\`, deep, `\`}, context.temp_allocator),
 			strings.concatenate({deepFolder, `\`}, context.temp_allocator),
 			strings.concatenate({plain, `.\\`, deep, `\/.\`}, context.temp_allocator),
 		}) {
