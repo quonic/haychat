@@ -450,6 +450,8 @@ KeyStore_dropRoomChains :: proc(store: ^KeyStore) {
 // goes with it: a profile restored from the backup is a copy if the first one has signed in since.
 // Over the same account's profile the higher number counts (keyBackupKeepLearned). The sync's part
 // stays here, so a restored profile asks which direct conversations changed from the beginning.
+// What is known of lost computers goes with it (keystore_lost.odin): without that nobody would ask
+// about the people whom a thief let into the rooms.
 KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	clone := KeyStore {
 		loaded          = true,
@@ -465,6 +467,9 @@ KeyStore_cloneForBackup :: proc(store: KeyStore) -> KeyStore {
 	append(&clone.rooms, ..store.rooms[:])
 	append(&clone.directConversations, ..store.directConversations[:])
 	append(&clone.cacheFiles, ..store.cacheFiles[:])
+	append(&clone.lostDevices, ..store.lostDevices[:])
+	append(&clone.takenBack, ..store.takenBack[:])
+	append(&clone.lostAnswers, ..store.lostAnswers[:])
 	// The cache file that goes with it says how far it is complete, and this may be ahead of it.
 	KeyStore_forgetSync(&clone)
 	return clone
