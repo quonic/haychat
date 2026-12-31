@@ -207,8 +207,8 @@ profileDeleteBegin :: proc(profileDir, publicKey: string) -> os.Error {
 	path := joinPath(profileDir, PROFILE_DELETE_MARK_NAME)
 	defer delete(path)
 	text := PROFILE_DELETE_MARK_TEXT
-	if account := profileDeleteAccount(publicKey); len(account) > 0 {
-		text = fmt.tprintf("%s%s%s\n", text, PROFILE_DELETE_MARK_ACCOUNT, account)
+	if fingerprint := profileDeleteAccount(publicKey); len(fingerprint) > 0 {
+		text = fmt.tprintf("%s%s%s\n", text, PROFILE_DELETE_MARK_ACCOUNT, fingerprint)
 	}
 	writeFileAtomically(path, transmute([]u8)text, {.Flush}) or_return
 	if err := syncDirectory(profileDir); err != nil {

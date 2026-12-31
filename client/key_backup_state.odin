@@ -1092,17 +1092,19 @@ State_keyBackupWriterText :: proc(
 ) -> string {
 	contents, known := &confirmation.contents, &confirmation.known
 	writer := common.KnownDeviceLists_currentDevice(known, contents.device)
-	name := State_keyBackupDeviceTitle(state, contents, contents.device)
-	if name == DEVICE_WITHOUT_NAME {
-		name = State_keyBackupDeviceTitle(state, contents, writer)
+	title := State_keyBackupDeviceTitle(state, contents, contents.device)
+	if title == DEVICE_WITHOUT_NAME {
+		title = State_keyBackupDeviceTitle(state, contents, writer)
 	}
 	made := localDayText(contents.createdAt)
-	is := name == DEVICE_WITHOUT_NAME ? "It has no name" : fmt.tprintf("It is %s", name)
+	isNamed := title != DEVICE_WITHOUT_NAME
+	is := isNamed ? fmt.tprintf("It is %s", title) : "It has no name"
 	added := messageDeviceDate(common.KnownDeviceLists_deviceKnownSince(known, writer))
 	if len(added) == 0 {
 		return fmt.tprintf("%s. The file was made on %s.", is, made)
 	}
-	return fmt.tprintf("%s, added on %s. The file was made on %s.", is, added, made)
+	joined := isNamed ? ", added" : " and was added"
+	return fmt.tprintf("%s%s on %s. The file was made on %s.", is, joined, added, made)
 }
 
 // "5 weeks", for a file that is older than a day; "" for one that is not. Temporary or static.
