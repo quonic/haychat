@@ -373,7 +373,7 @@ keyBackupWriteFile :: proc(
 		AtomicFile_abort(&target)
 		return err
 	}
-	keyBackupWriteError(AtomicFile_commit(&target, {.Flush})) or_return
+	keyBackupWriteError(AtomicFile_commit(&target, {.Flush, .Patient})) or_return
 	// So that a USB stick pulled right after "Saved" has the file. It is written either way.
 	separator := strings.last_index_any(path, "/\\" when ODIN_OS == .Windows else "/")
 	directory := "." if separator < 0 else path[:separator + 1]
