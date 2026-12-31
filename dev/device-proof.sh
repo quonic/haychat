@@ -1213,7 +1213,18 @@ start_offline_client g4 g4
 key_command g4 key-import "$work_dir/gina.hckeys" "$passphrase"
 [[ "$last_result" == '{"ok":true,'* ]] || fail "the import of g1's backup failed"
 expect_connected g4
-expect_ok g4 dm "$hugo_id" "after the restore $run_tag"
+# g2c has told the server of the removal, so that has no key of hugo's any more. Until it has answered
+# g4's question about him, g4 knows only that, refuses to write, and the user would try again.
+deadline=$((SECONDS + command_timeout_secs))
+while :; do
+	result=$(client_command g4 dm "$hugo_id" "after the restore $run_tag") ||
+		fail "client g4: no answer"
+	echo "    g4< $result"
+	[[ "$result" == '{"ok":true,'* ]] && break
+	[[ "$result" == *'"error":"The server is not providing '* ]] && ((SECONDS < deadline)) ||
+		fail "g4 cannot write to hugo after the restore: $result"
+	sleep 0.1
+done
 knows g4 "$hugo_id" 1 1
 wait_awaited() {
 	local result="" deadline=$((SECONDS + command_timeout_secs))
