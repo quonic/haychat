@@ -13,7 +13,8 @@ import "ui"
 // Widget IDs, for the UI script: keys-export-passphrase, keys-export-repeat, keys-export,
 // keys-export-messages (its box), keys-choose, keys-import-passphrase, keys-restore, keys-stop,
 // keys-done; keys-add-messages, keys-confirm-export, keys-accept (the box), keys-confirm,
-// keys-confirm-cancel; settings-restore-keys (first run). Add a computer… has the export's, and
+// keys-confirm-cancel, keys-writer-gone, keys-writer-in-use, keys-replace with a number;
+// settings-restore-keys (first run). Add a computer… has the export's, and
 // keys-other-words, keys-own-passphrase, keys-add-computer-done.
 
 KEY_BACKUP_EXPORT_INTRO ::
@@ -33,7 +34,8 @@ KEY_BACKUP_EXPORTED_NOTE ::
 	"Keep a copy away from this computer. Whoever has the file and its passphrase has your " +
 	"account."
 KEY_BACKUP_IMPORT_INTRO ::
-	"Puts the account of a backup into this copy of HayChat, in place of the one it has now."
+	"Puts the account of a backup into this copy of HayChat, in place of the one it has now. A " +
+	"backup of the account that is here can add the messages this computer lacks."
 KEY_BACKUP_FIRST_RUN_INTRO ::
 	"Puts the account of a backup into this copy of HayChat: its keys, its servers and the " +
 	"contacts you verified."
@@ -43,9 +45,19 @@ KEY_BACKUP_ADD_NOTE ::
 	"not met yet are looked up on the server. What was deleted here stays deleted."
 // What a restore over the same account does (keyBackupKeepLearned).
 KEY_BACKUP_SAME_ACCOUNT_NOTE ::
-	"This is the account this profile already has, so no account is lost. Your keys, names and " +
-	"servers are the backup's again: servers you added since then are forgotten. What this " +
-	"computer knows of your contacts and encrypted rooms stays."
+	"This is the account this profile already has, so no account is lost. Names and servers are " +
+	"the backup's again: servers you added since then are forgotten. What this computer knows of " +
+	"your contacts and encrypted rooms stays."
+KEY_BACKUP_ACTIVE_NOTE ::
+	"This computer is already a device of this account, so there is nothing to restore."
+KEY_BACKUP_ACTIVE_WITHOUT_MESSAGES_NOTE :: "The backup has no messages in it."
+KEY_BACKUP_WRITER_QUESTION :: "Is the computer this backup came from still in use?"
+KEY_BACKUP_REPLACE_QUESTION ::
+	"Your account is already on five computers. Which one do you not use any more?"
+KEY_BACKUP_WRITER_GOES_NOTE ::
+	"The computer it came from is removed from your account once its messages are here."
+KEY_BACKUP_DONE_WITH_FILE_NOTE ::
+	"The file has done its work. Keep it as your backup, or delete it."
 KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
 	"You can restore the rest of the backup. HayChat then keeps no encrypted messages here until " +
 	"storage.key can be used again. Once it can, start HayChat again, open this backup once more " +
@@ -120,6 +132,9 @@ KeysAction :: enum u8 {
 	Cancel,
 	OtherWords,
 	OwnPassphrase,
+	WriterGone,
+	WriterInUse,
+	Replace, // with a computer
 }
 
 viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
@@ -137,8 +152,9 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 
 	action := KeysAction.None
+	replaced: common.DevicePublicKeyBytes
 	if form.phase == .Confirming {
-		action = viewKeyBackupConfirmation(ctx, &column, &form.confirmation, form.asked)
+		action, replaced = viewKeyBackupConfirmation(state, ctx, &column)
 	} else {
 		action = viewKeyBackupForms(state, ctx, &column, scrollID, area)
 	}
@@ -176,6 +192,12 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		form.scrollToTop = true // the export is the first thing in the section
 	case .Cancel:
 		State_keyBackupCancel(state)
+	case .WriterGone:
+		State_keyBackupAnswerWriter(state, .Gone)
+	case .WriterInUse:
+		State_keyBackupAnswerWriter(state, .InUse)
+	case .Replace:
+		State_keyBackupChooseRemoved(state, replaced)
 	}
 	ui.requestFrame(ctx)
 }
@@ -471,17 +493,30 @@ viewKeyBackupForms :: proc(
 
 	if form.restored {
 		note := fmt.tprintf(
-			"Your keys are restored. You are %s again, on %s.",
+			common.DEVICE_LISTS_ENABLED \
+			? "This computer is now a device of your account. You are %s here, on %s." \
+			: "Your keys are restored. You are %s again, on %s.",
 			common.nameInText(state.config.display_name),
 			keyBackupServerCount(len(state.config.servers)),
 		)
 		serverSettingsWrapped(ctx, column, note, theme.success)
 		_ = ui.cutTop(column, labelGap)
-		// Above the warning, which fills a small window alone and is not to be scrolled away.
+		// Above the rest, which fills a small window alone and is not to be scrolled away.
 		action = viewKeyBackupConfirmed(state, ctx, column, scrollID, area)
-		serverSettingsWrapped(ctx, column, KEY_BACKUP_OLD_INSTALL_WARNING, theme.warning)
+		if common.DEVICE_LISTS_ENABLED {
+			has := keyBackupRestoredText(form.restoredFrom)
+			serverSettingsWrapped(ctx, column, has, theme.fg)
+			_ = ui.cutTop(column, labelGap)
+			if form.restoredFrom.writerIsGone {
+				serverSettingsWrapped(ctx, column, KEY_BACKUP_WRITER_GOES_NOTE, theme.fg)
+				_ = ui.cutTop(column, labelGap)
+			}
+			serverSettingsWrapped(ctx, column, KEY_BACKUP_DONE_WITH_FILE_NOTE, theme.fg)
+		} else {
+			serverSettingsWrapped(ctx, column, KEY_BACKUP_OLD_INSTALL_WARNING, theme.warning)
+		}
 		_ = ui.cutTop(column, sectionGap)
-		// Alone, so the warning is read: the forms are back the next time. It comes by itself,
+		// Alone, so it is read: the forms are back the next time. It comes by itself,
 		// and a click that was meant for the page before must not close it.
 		row := ui.cutTop(column, buttonH)
 		ui.beginGuard(ctx, ui.idOf("keys-done-guard", 1))
@@ -575,6 +610,21 @@ keyBackupServerCount :: proc(count: int) -> string {
 	return fmt.tprintf("%d %s", count, count == 1 ? "server" : "servers")
 }
 
+// What a restored computer has, temp-allocated or static.
+@(private = "file")
+keyBackupRestoredText :: proc(from: KeyBackupRestored) -> string {
+	if !from.hasMessages {
+		return(
+			"It has everything from now on. The file had no encrypted messages in it: the ones " +
+			"from before are here only if your servers still have them." \
+		)
+	}
+	return fmt.tprintf(
+		"It has your messages up to %s, and everything from now on.",
+		formatUnixTimeUTC(from.madeAt),
+	)
+}
+
 // A backup's server as HayChat will connect to it, temp-allocated. The host is what the backup
 // says, and may be made to look like another one: anything but plain ASCII is spelled out.
 keyBackupServerAddress :: proc(server: KeyBackupServer) -> string {
@@ -595,15 +645,21 @@ keyBackupServerAddress :: proc(server: KeyBackupServer) -> string {
 //
 // It opens by itself, when a job is done. Everything on it but Cancel is held back for a moment
 // (ui/guard.odin), and again when it asks something else: asked is another number then.
+//
+// Whoever restores says what became of the computer that wrote the backup, and which one goes when
+// there are five (#86); replaced is the one that was just picked. On a computer of the backup's own
+// account there is nothing to restore: the page only adds the messages.
 @(private = "file")
 viewKeyBackupConfirmation :: proc(
+	state: ^State,
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
-	confirmation: ^KeyBackupConfirmation,
-	asked: int,
 ) -> (
 	action: KeysAction,
+	replaced: common.DevicePublicKeyBytes,
 ) {
+	confirmation := &state.keyBackup.confirmation
+	asked := state.keyBackup.asked
 	theme := ctx.theme
 	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
 	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
@@ -662,14 +718,29 @@ viewKeyBackupConfirmation :: proc(
 	_ = ui.cutTop(column, sectionGap)
 
 	ui.beginGuard(ctx, ui.idOf("keys-confirm-guard", asked))
-	if canAdd {
+	if confirmation.isActive {
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_ACTIVE_NOTE, theme.fg)
+		_ = ui.cutTop(column, labelGap)
+		if canAdd {
+			if viewKeyBackupAddOnly(ctx, column) {
+				action = .AddOnly
+			}
+		} else {
+			note :: KEY_BACKUP_ACTIVE_WITHOUT_MESSAGES_NOTE
+			serverSettingsWrapped(ctx, column, note, theme.fg)
+		}
+		_ = ui.cutTop(column, sectionGap)
+		ui.endGuard(ctx)
 		row := ui.cutTop(column, buttonH)
-		label :: "Only add the messages this computer lacks"
-		if serverSettingsButton(ctx, &row, ui.idOf("keys-add-messages"), label, .Primary) {
+		if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm-cancel"), "Cancel", .Plain) {
+			action = .Cancel
+		}
+		return
+	}
+	if canAdd {
+		if viewKeyBackupAddOnly(ctx, column) {
 			action = .AddOnly
 		}
-		_ = ui.cutTop(column, labelGap)
-		serverSettingsWrapped(ctx, column, KEY_BACKUP_ADD_NOTE, theme.fgMuted)
 		_ = ui.cutTop(column, sectionGap)
 		ui.divider(ctx, ui.cutTop(column, ui.dp(ctx, 4)))
 		_ = ui.cutTop(column, sectionGap)
@@ -734,6 +805,9 @@ viewKeyBackupConfirmation :: proc(
 	_ = ui.cutTop(column, labelGap)
 	serverSettingsWrapped(ctx, column, KEY_BACKUP_OWN_ONLY_WARNING, theme.warning)
 	_ = ui.cutTop(column, sectionGap)
+	if answer, device := viewKeyBackupQuestions(state, ctx, column); answer != .None {
+		action, replaced = answer, device
+	}
 
 	if !confirmation.fresh {
 		row := ui.cutTop(column, buttonH)
@@ -751,15 +825,93 @@ viewKeyBackupConfirmation :: proc(
 	_ = ui.cutTop(column, ui.dp(ctx, PANEL_PADDING))
 	row := ui.cutTop(column, buttonH)
 	style := ServerSettingsButtonStyle.Inactive
-	if accepted {
+	isReady := keyBackupIsAnswered(confirmation^)
+	if isReady {
 		style = confirmation.fresh ? .Primary : .DangerArmed
 	}
-	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm"), confirmText, style) && accepted {
+	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm"), confirmText, style) && isReady {
 		action = .ConfirmRestore
 	}
 	ui.endGuard(ctx)
 	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm-cancel"), "Cancel", .Plain) {
 		action = .Cancel
+	}
+	return
+}
+
+// Only add the messages this computer lacks, and what that does. Returns whether it was clicked.
+@(private = "file")
+viewKeyBackupAddOnly :: proc(ctx: ^ui.Context, column: ^ui.Rect) -> (clicked: bool) {
+	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+	label :: "Only add the messages this computer lacks"
+	clicked = serverSettingsButton(ctx, &row, ui.idOf("keys-add-messages"), label, .Primary)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	serverSettingsWrapped(ctx, column, KEY_BACKUP_ADD_NOTE, ctx.theme.fgMuted)
+	return
+}
+
+// What the restore asks about the account's computers, with nothing preselected, and how old the
+// file is. A click changes only what is below it.
+@(private = "file")
+viewKeyBackupQuestions :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+) -> (
+	action: KeysAction,
+	replaced: common.DevicePublicKeyBytes,
+) {
+	confirmation := &state.keyBackup.confirmation
+	theme := ctx.theme
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
+	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
+	if age := keyBackupAgeText(confirmation.age); len(age) > 0 {
+		text := fmt.tprintf(
+			"This file is %s old. Messages from %s can be missing here. If your other computer " +
+			"still works, make a new file there first.",
+			age,
+			age == "1 day" ? "that day" : fmt.tprintf("these %s", age),
+		)
+		serverSettingsWrapped(ctx, column, text, theme.warning)
+		_ = ui.cutTop(column, sectionGap)
+	}
+	if confirmation.asksWriter {
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_WRITER_QUESTION, theme.fg)
+		_ = ui.cutTop(column, labelGap)
+		isGone, isInUse := confirmation.writer == .Gone, confirmation.writer == .InUse
+		goneID, inUseID := ui.idOf("keys-writer-gone"), ui.idOf("keys-writer-in-use")
+		gone :: "No, it is gone. It is removed from your account."
+		if adminCheckbox(ctx, column, goneID, gone, isGone, true) {
+			action = .WriterGone
+		}
+		if adminCheckbox(ctx, column, inUseID, "Yes, keep both", isInUse, true) {
+			action = .WriterInUse
+		}
+		_ = ui.cutTop(column, sectionGap)
+	}
+	if keyBackupNeedsRoom(confirmation^) &&
+	   (!confirmation.asksWriter || confirmation.writer != .None) {
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_REPLACE_QUESTION, theme.fg)
+		_ = ui.cutTop(column, labelGap)
+		chosen, hasChosen := confirmation.removed.?
+		buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+		for device, index in KeyBackupConfirmation_replaceable(confirmation, &buffer) {
+			title := fmt.tprintf(
+				"%s, added on %s",
+				State_keyBackupDeviceTitle(state, &confirmation.contents, device.deviceKey),
+				messageDeviceDate(device.addedAt),
+			)
+			id := ui.idOf("keys-replace", index)
+			isChosen := hasChosen && chosen == device.deviceKey
+			if adminCheckbox(ctx, column, id, title, isChosen, true) {
+				action, replaced = .Replace, device.deviceKey
+			}
+		}
+		_ = ui.cutTop(column, sectionGap)
+	}
+	if confirmation.writer == .Gone || confirmation.removed != nil {
+		serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_WARNING, theme.warning)
+		_ = ui.cutTop(column, sectionGap)
 	}
 	return
 }
