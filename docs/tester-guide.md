@@ -20,7 +20,7 @@ What works today:
 | Room history                         | Works. Messages are stored on the server; **Load older messages** at the top of a room fetches earlier ones, also after a restart                                                                         |
 | Direct messages                      | Works. Below the rooms, the sidebar lists **Direct Messages** (recent conversations) and **Members** (everyone on the server, online first, with a green dot when online). Click a person to message them |
 | Several servers                      | Works. The client can connect to more than one server at once                                                                                                                                             |
-| Several computers                    | Works, and is new. Your account can be on up to five computers, see [Your computers](user-guide.md#your-computers). A lost or stolen one **cannot be locked out yet** |
+| Several computers                    | Works, and is new. Your account can be on up to five computers, see [Your computers](user-guide.md#your-computers). A lost or stolen one can be locked out, see [My computer was lost or stolen](user-guide.md#my-computer-was-lost-or-stolen) |
 | Voice rooms                          | Works. Rooms have voice unless an admin made them text-only: **Join voice** in the room's header. See [Voice](#voice) |
 | Video                                | Works. Camera and screen sharing for whoever is in a room's voice. See [Video and Screen Sharing](#video-and-screen-sharing) |
 | Server settings                      | Works. The gear in a server's sidebar header: a display name for that server only, its label, and a volume slider and **Mute for me** for each person                                                     |
@@ -388,6 +388,14 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   contact on one computer and give your computers names: both should appear on the other one, also if
   it was off meanwhile. Tell us about every message that one computer shows and another does not, and
   about every question whose answer was not clear to you.
+- **A lost computer:** play that one of your computers was stolen, best with a test account. Make a key
+  backup first. On the "stolen" one, add somebody to an encrypted room and verify a contact. Then follow
+  [My computer was lost or stolen](user-guide.md#my-computer-was-lost-or-stolen) on another one, with a
+  watch: how long did it take until the computer was out, and was there a page on which you did not know
+  what to click? Look at the "stolen" one after that: it should offer to read the messages that are on
+  it, and to delete everything. Tell us if a name or a message is missing there. If you try to delete, do
+  it on a computer whose HayChat you can spare, and look whether anything of yours is gone that is not
+  HayChat's.
 - **Key backup:** make one in Settings → **Keys**, try a wrong passphrase, and look whether you
   would find the file and the passphrase again in a month.
 - **Your account's passphrase:** set one in Settings → **Devices** → **Protect this account…**, and tell

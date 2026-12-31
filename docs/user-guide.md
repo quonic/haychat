@@ -1067,7 +1067,9 @@ such a file you also [add another computer](#your-computers).
   - **Yes, keep both:** you have one computer more.
   - **No, it is gone:** the old one is removed from your account, as soon as everything that was
     sent to it is here. If that needs [your account's passphrase](#the-accounts-passphrase) by then,
-    HayChat says that the old computer is still on your account, until you have typed it.
+    HayChat says that the old computer is still on your account, until you have typed it. The page
+    asks whether it was [lost or stolen](#my-computer-was-lost-or-stolen). If it was, it is removed at
+    once, without waiting for what was sent to it.
 
   If the servers and the account are yours, tick **I made this backup myself** and click **Restore
   the backup**. This computer becomes a [device of your account](#your-computers) with keys of its
@@ -1297,25 +1299,19 @@ others. A name that you give on this computer stays as it is here.
 - **Your other computers tell you** when one is added: "A device was added to your account." Click
   **It was me**. If it was not you, somebody has your account's key. Click **Remove it…**, and ask an
   admin for help, because they can add their computer again.
-- **Removing one that you do not use any more.** Settings → Devices → **Remove…**. It can then no
-  longer sign in or read new messages. It keeps what it already has. If you have no other computer,
-  restore your last backup on a new one and answer **No, it is gone**. Your contacts' computers hear
-  of the removal from the server. A dishonest server could keep it from them until your next message
-  to them.
-- **A lost or stolen computer.** Remove it on one of the others at once. It can then no longer sign
-  in or read new messages, and your other computers and your contacts' get new keys. What was on it
-  stays readable for whoever has it: your messages, and what is sent until you remove it.
-  - If your account had its [passphrase](#the-accounts-passphrase) before the computer was gone, that
-    is enough. The account's key on it is locked, and nobody can add it again who does not know or
-    guess the passphrase.
-  - If not, it has your account's key. Removing it stops it only until somebody uses that key to add
-    it again, and your other computers then tell you. This account is no longer safe: make a new
-    one, ask an admin to ban the old one, and tell your contacts.
-
-  Encrypting the disk (LUKS, BitLocker) is what protects your messages from somebody who takes a
-  computer.
+- **Removing one that you do not use any more.** Settings → Devices → **Remove…** → **No, I do not
+  use it any more**, with your account's passphrase if it has one. It can then no longer sign in or
+  read new messages. That cannot be undone: to use it again, you add it like a new one. It keeps what
+  it already has. Before you sell it or give it away, start HayChat on it once more: it then offers to
+  [delete everything](#on-the-computer-that-was-removed). If you have no other computer, restore your
+  last backup on a new one and answer **No, it is gone**. Your contacts' computers hear of the removal
+  from the server. A dishonest server could keep it from them until your next message to them.
+- **A computer was lost or stolen?** Read [the next chapter](#my-computer-was-lost-or-stolen) now.
+  Encrypting the disk (LUKS, BitLocker) before that happens is what protects your messages from
+  somebody who takes a computer.
 - **More than five.** The sixth computer cannot sign in. HayChat asks which one you do not use any
-  more, and this one takes its place.
+  more, and this one takes its place. If that one was lost or stolen, say so afterwards under **Removed
+  computers…**.
 - **What others see.** Your contacts see a small grey line when you add or remove a computer. In the
   dialog **Verify encryption…** they can see how many computers you use and since when, but not what
   they are called. The server sees which of your computers is online.
@@ -1352,17 +1348,138 @@ others. A name that you give on this computer stays as it is here.
   in with the keys of this computer, and it was not this one. If you copied the folder to another
   computer, click **Yes, make this one a device of its own**. If you only put an older copy of
   `config.json` back on this computer, click **No, this is the only one**. If neither is so, somebody
-  has a copy of your HayChat folder: answer **Yes**, and read "A lost or stolen computer" above.
-- **"This computer was removed from your account."** It cannot sign in any more, and the messages
-  that are on it stay there. To use it again, make a file with **Add a computer…** on one of the
-  others and restore it here. When nobody else is left on the account's list, HayChat offers **Add
-  this computer again**.
+  has a copy of your HayChat folder: answer **Yes**, and read
+  [My computer was lost or stolen](#my-computer-was-lost-or-stolen).
+- **"This computer was removed from your account."** See
+  [On the computer that was removed](#on-the-computer-that-was-removed). When nobody else is left on
+  the account's list, HayChat also offers **Add this computer again**.
+
+### My Computer Was Lost or Stolen
+
+**Do this now, in this order.** The first step takes a minute, and nothing is more urgent.
+
+1. **Lock it out.** On another computer of yours: Settings → Devices → **Remove…** beside the one that
+   is gone → **Yes, or I do not know it** → your account's passphrase, if it has one → **Remove it**.
+   Leave **I do not know** for the day: you can name one later.
+   - It can then no longer sign in or read new messages, and your other computers and your contacts'
+     get new keys. That cannot be undone, but if you find the computer again, you add it like a new one.
+   - *Which one is it?* The dates say when each one was added and last seen. Do not go by the names
+     alone: whoever has one of your computers can give the others names, and the grey line then says
+     "named on …" with that computer.
+   - *The page names a server that HayChat is not signed in to?* The lost computer can still sign in
+     there until this one has done so. So connect to that server.
+   - *You do not know the passphrase any more?* **I do not know it any more** on the same page says what
+     is left to do. Without the passphrase nobody can remove a computer.
+2. **You have no other computer?** Restore your last [key backup](#backing-up-your-keys) on any
+   computer: **No, it is gone**, and then **Yes** to "Was it lost or stolen?". The lost one is off your
+   account at once. Without a backup nobody can lock it out for you. Ask an admin to ban your account,
+   make a new one, and tell your contacts another way.
+3. **Read the orange text on the next page.** It says how your account's key was kept on that computer.
+   - *Without a passphrase:* whoever has the computer has your account, and can add the computer again.
+     If it is in somebody else's hands, make a new account, ask an admin to ban the old one, and tell
+     your contacts. The same goes for a passphrase that was short or that you use elsewhere.
+   - *Locked with your passphrase:* whoever has it can try passphrases for as long as they like. Five
+     random words hold. Another passphrase now does not help, because the key on that computer still
+     opens with the old one.
+4. **Tell your contacts.** The same page has a message for the people whom you have written with in the
+   last 90 days, up to 50 on each server. Change it as you like and click **Send it…**. Until they have
+   it, a dishonest server could keep from them that the computer was removed.
+5. **Set a passphrase** if your account has none. HayChat asks for it now, and there is no **Not now**: the
+   next computer that you lose shall not be worth as much.
+6. **Say what may stay.** If the computer changed something in encrypted rooms, HayChat shows it to you.
+   The next part explains it.
+
+You took a computer off your account earlier and find out only now that it was stolen? Settings →
+Devices → **Removed computers…** → **It was lost or stolen…**. Everything from step 3 on is then the
+same.
+
+#### What the lost computer did
+
+Whoever had the computer could do in your name what you can do. Some of it HayChat takes back by
+itself, and the rest it asks you about under Settings → Devices → **What a lost computer did…**. A notice
+leads there. Your other computers hear what you answered, and do not ask again.
+
+- **People whom it let into encrypted rooms.** For each one the page says who it is, in which room and
+  when. **May stay** if that was you. **Take out** if not. While a question is open, this computer writes
+  nothing in that room and gives nobody a key: somebody else might read along.
+  - You can change **May stay** later. **Take out** happens at once in a room where you may do that, and
+    if you change your mind, somebody has to add the person again. So look at the name before you
+    click: it may be a friend whom you added yourself on that computer.
+  - If you may not remove people there, a manager or an admin has to. HayChat offers to write to the
+    other members. It also asks the server to help, as soon as you have named a day since when
+    somebody else might have had the computer. The server only helps with people whom the lost computer
+    itself added on that day or later, and at most 90 days before you removed it.
+  - The page also asks about managers whom it made, about people whom it took out, and about a room that
+    it opened so that every member can invite.
+  - The days are what the lost computer wrote down, so they can be wrong.
+- **Contacts to compare again.** What that computer said about your contacts does not count any more: a
+  mark **verified**, a name of a computer, a new key. Somebody could have marked a false key, to make you
+  trust it. Click **Compare…** and compare the numbers in person or over a call that you trust. **OK** only
+  puts the line away.
+- **Since when?** If you name a day, what the computer said about your contacts before that day stays.
+  You can name one later, or another one: Settings → Devices → **Removed computers…** → **Another
+  day…**. What was taken back until then stays taken back.
+
+#### What this does not protect
+
+- **What is on the computer.** Your messages, the files that you saved and everything that was sent to
+  you until you removed it. HayChat keeps the messages encrypted, but their key is on the same disk.
+  Nobody can delete anything on it from here. Only an encrypted disk protects from that.
+- **A short passphrase,** or one that you use elsewhere. Nothing slows down whoever tries them.
+- **The key from before the passphrase.** If the computer had HayChat before you set the passphrase, old
+  bytes of the key can still be on the disk, and also in a backup of the disk or a snapshot. The
+  same goes for a computer on which HayChat was not started since. The list said so: "As far as this
+  computer knows, your account's key is there without a passphrase."
+- **Rooms that are not encrypted.** HayChat cannot tell there who was let in by which computer. Look at
+  the **Members** page of rooms that matter to you.
+- **What others wrote before they heard of it.** A contact who is offline still encrypts for the lost
+  computer until their HayChat has connected again. A dishonest server can delay that. That is what
+  the message to your contacts is for.
+- **People who read along until they are taken out.** Whoever was let into a room could read there from
+  then on.
+
+#### If you find it again, or removed the wrong one
+
+Nobody can take a removal back, and that a computer was lost cannot be taken back either. But nothing on
+the computer is gone. Make a file with **Add a computer…** on one of your others, and restore it on the
+one that was removed: it gets new keys and is an ordinary computer of yours again, with the messages that
+it had. If you called it lost, compare the numbers with the contacts that HayChat names. If somebody else
+had the computer in their hands, install it anew before you add it.
+
+#### On the computer that was removed
+
+HayChat says there **"This computer was removed from your account."** It cannot sign in any more. Nothing on
+it was deleted: a server says that the computer was removed, and no server shall be able to delete
+your messages.
+
+- **Keep my messages and read them…** shows the encrypted rooms and direct messages that are on this
+  computer, without a server. Messages of rooms that are not encrypted, and files that were sent to you,
+  were only on the server. If a name was never heard there since the last update, the list has a number
+  in its place.
+- **Delete everything on this computer…** deletes what HayChat has there: your messages, the keys and the
+  settings. That cannot be undone. **If you did not remove this computer yourself, delete nothing:** then
+  somebody else has your account's key, and what is on it may be all that you have left.
+  - Files that you saved from messages stay, and so do key backups, and files in HayChat's folder that
+    HayChat did not make. It names those that it knows of. A key backup still opens your account, so
+    delete it yourself if the computer goes to somebody else.
+  - If a file cannot be deleted, HayChat says which one and why, and **Try again** goes on. It also goes on
+    by itself at the next start.
+  - The disk can still have parts of what was deleted. Before the computer goes to somebody else, erase
+    the whole disk.
+- To use it again, make a file with **Add a computer…** on one of the others and restore it here.
+
+#### When a contact lost a computer
+
+You see a grey line that they removed a device, and perhaps a message from them. If they ask you to take
+somebody out of an encrypted room where you are a manager, look below the line about the addition: "Carol
+was added by a device that Alice has removed since." If it is not there, ask Alice first, for example
+with a call. Somebody who still has the computer could write such a message as well.
 
 ### The Account's Passphrase
 
 Your account is a key that is on each of your computers. Without a passphrase, whoever steals one of
 them has your account for good. With one, that key is only there locked, and a stolen computer that
-you [remove](#your-computers) stays out. That holds for a computer on which HayChat was started and
+you [remove](#my-computer-was-lost-or-stolen) stays out. That holds for a computer on which HayChat was started and
 connected since you set the passphrase.
 
 - **Setting it.** Settings → Devices → **Protect this account…**. HayChat suggests five random
