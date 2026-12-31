@@ -78,6 +78,8 @@ OwnMessageSession :: struct {
 	pausedUntil: [OwnMessageLane]i64,
 	// Refusals for the rate since the last message that was stored.
 	tooFast:     uint,
+	// When the account's keys may be asked for again.
+	keysNextMS:  i64,
 	using read:  OwnMessageReading,
 }
 
@@ -205,7 +207,7 @@ State_ownMessagesSend :: proc(state: ^State, serverID: int) {
 	bundles := KeyPin_sealingBundles(pin, &buffer)
 	first: OwnRoute
 	lane: OwnMessageLane
-	found := false
+	found, lacksKey := false, false
 	search: for wanted in ([?]OwnMessageLane{.Urgent, .News}) {
 		if !OwnMessageSession_maySend(session, wanted, nowMS) {
 			continue
@@ -215,18 +217,30 @@ State_ownMessagesSend :: proc(state: ^State, serverID: int) {
 				continue
 			}
 			route := OwnMessages_route(own, serverKey, bundle.deviceKey)
-			if route.fullUntil[wanted] <= nowMS && OwnMessages_lacks(own, route^, wanted) {
-				first, lane, found = route^, wanted, true
-				break search
+			if route.fullUntil[wanted] > nowMS || !OwnMessages_lacks(own, route^, wanted) {
+				continue
 			}
+			if bundle.kemKey == nil {
+				lacksKey = true
+				continue
+			}
+			first, lane, found = route^, wanted, true
+			break search
 		}
 	}
-	if !found || !State_ownDevicesReady(state, serverID) {
-		// The keys of the account's own devices are fetched like a contact's, once something is to
-		// be sealed to them.
-		if found && !State_ownDevicesAwaited(state, serverID) {
-			State_e2eeRequestUserKeys(state, serverID, {pin.userID})
-		}
+	if (!found && !lacksKey) || State_ownDevicesAwaited(state, serverID) {
+		return
+	}
+	// The keys of the account's own devices are fetched like a contact's, once something is to be
+	// sealed to them. While it is not certain which devices there are, nothing goes out. A device
+	// whose key does not come, or fails its check, does not hold up the others.
+	isKnown := State_ownDevicesKnown(state, serverID)
+	if (lacksKey || !isKnown) && nowMS >= session.keysNextMS {
+		pause := isKnown ? OWN_MESSAGE_FAILED_PAUSE_MS : OWN_MESSAGE_KEYS_PAUSE_MS
+		session.keysNextMS = nowMS + i64(pause)
+		State_e2eeRequestUserKeys(state, serverID, {pin.userID})
+	}
+	if !found || !isKnown {
 		return
 	}
 

@@ -357,6 +357,37 @@ testOwnMessagesFollowTheKeys :: proc(t: ^testing.T) {
 	expectPinned("with the new keys", &net, laptop, .A, bob)
 }
 
+// The server has a key for one computer that fails its check, or a stolen one published it. The
+// other one hears what there is all the same, and this one once its key is good.
+@(test)
+testAComputerWithoutAKeyHoldsNobodyUp :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop", withFiles = true)
+	others := [2]^OwnTestComputer{OwnTestNet_add(&net, "laptop"), OwnTestNet_add(&net, "phone")}
+	OwnTestNet_run(&net, 60_000)
+	// Each of them in turn: one of the two comes first when the desktop looks for whom it can tell.
+	for bad, index in others {
+		good := others[1 - index]
+		contact := ownTestContact(300 + index)
+		// After a start the keys are not in memory.
+		net.spoiled = bad.device.key
+		OwnTestComputer_restart(&net, desktop)
+		OwnTestComputer_meet(&net, desktop, .A, contact)
+		clear(&desktop.fetches)
+		OwnTestNet_run(&net, 10_000)
+		expectPinned("with a good key", &net, good, .A, contact)
+		OwnTestNet_run(&net, 5 * 60_000)
+		assert(OwnTestComputer_pin(&net, bad, .A, contact.userID) == nil, "expected no key")
+		asked := len(desktop.fetches)
+		testing.expectf(t, asked <= 7, "expected few questions, got %d", asked)
+		net.spoiled = {}
+		OwnTestNet_run(&net, 70_000)
+		expectPinned("once its key is good", &net, bad, .A, contact)
+	}
+}
+
 // A removed computer gets nothing more, and what is said to one that was added after it is not
 // what the removed one had.
 @(test)

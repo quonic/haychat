@@ -106,6 +106,8 @@ OwnTestNet :: struct {
 	isSilent:   bool,
 	// It does not answer who asks for the account's keys.
 	hidesKeys:  bool,
+	// The key bundle that it has for this one has a wrong signature.
+	spoiled:    common.DevicePublicKeyBytes,
 	// It stores messages, and hands none out.
 	holdsBack:  bool,
 	missed:     bool,
@@ -299,6 +301,9 @@ OwnTestNet_keys :: proc(
 			testListNames(net.list),
 		)
 		assert(ok, "expected the computer's bundle")
+		if computer.device.key == net.spoiled {
+			bundle.createdAt += 1
+		}
 		append(
 			&event.userKeys,
 			common.UserKeyBundle_fromDeviceKeyBundle(bundle, accountKey, OWN_TEST_ALICE),
