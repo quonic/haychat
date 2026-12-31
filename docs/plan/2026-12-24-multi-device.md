@@ -2275,7 +2275,10 @@ It is the reason for 6B.
   what the dialog says ("on 2026-12-31 or earlier"). Marks that already had another computer's name
   keep it. The key stores are written before the config with the new key. If that fails the copy does
   not become a device yet, and says so. If the client ends in between, the marks go back to being its
-  own, because it still has the first computer's key. **Two kinds stay as they are:** marks from a
+  own, because it still has the first computer's key. Which of two copies is the first one nobody can
+  tell: the one that gets a new key is taken for the copy, even if the numbers were compared on it.
+  Its own marks then name the other one, and 6C may take back more than it had to. **Two kinds stay as
+  they are:** marks from a
   backup of version 1 or 2, which does not name its computer, and those that this computer had itself
   before it was restored over the same account.
 

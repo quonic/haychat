@@ -1061,7 +1061,10 @@ waiting="SELECT count(DISTINCT w.device_id) FROM own_device_message_wraps w
 	JOIN user_devices d ON d.id = w.device_id WHERE d.user_id = $gina_id"
 expect_ok g1 verify "$hugo_id"
 hugo_key=$(field "$last_result" identityPublicKey)
-[[ $(run_sql "SELECT count(*) FROM own_device_messages") == 0 ]] ||
+# The accounts above have several, and theirs may still wait for a computer that is off.
+[[ $(run_sql "SELECT count(*) FROM own_device_messages m
+	JOIN user_devices d ON d.id = m.sender_device_id
+	WHERE (SELECT count(*) FROM user_devices o WHERE o.user_id = d.user_id) = 1") == 0 ]] ||
 	fail "accounts with one computer sent messages to themselves"
 device_key[g1]=$(status_field g1 key)
 add_device g1 g2
