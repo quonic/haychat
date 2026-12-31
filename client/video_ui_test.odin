@@ -12,6 +12,7 @@ import "core:sync"
 import "core:testing"
 import "ui"
 import SDL "vendor:sdl3"
+import ttf "vendor:sdl3/ttf"
 
 TEST_VIDEO_UI_SELF_USER_ID :: 3
 
@@ -530,28 +531,116 @@ testVideoMonitorPickerFollowsTheMonitors :: proc(t: ^testing.T) {
 	_ = t
 	state: State
 	defer delete(state.videoUI.monitors)
-	list :: proc(xs: ..int) -> (monitors: [dynamic]VideoScreenMonitor) {
-		for x, index in xs {
-			append(&monitors, VideoScreenMonitor{index = index, x = x, output = uint(x + 1)})
-		}
-		return
-	}
-	state.videoUI.monitors = list(0, 640)
+	state.videoUI.monitors = testPickerMonitors(0, 640)
 	assert(State_videoPickerSettled(&state, 1), "a list that never changed")
-	State_videoSetPickerMonitors(&state, list(0, 640), 1000)
+	State_videoSetPickerMonitors(&state, testPickerMonitors(0, 640), 1000)
 	assert(State_videoPickerSettled(&state, 1000), "the same list again")
-	State_videoSetPickerMonitors(&state, list(640, 0), 2000)
+	State_videoSetPickerMonitors(&state, testPickerMonitors(640, 0), 2000)
 	assert(state.videoUI.monitors[0].output == 641, "the new list is shown")
 	assert(!State_videoPickerSettled(&state, 2000 + VIDEO_PICKER_SETTLE_MS - 1), "too soon")
 	assert(State_videoPickerSettled(&state, 2000 + VIDEO_PICKER_SETTLE_MS), "settled")
-	assert(State_videoRefreshMonitorPicker(&state, 5000) == 0, "closed: never")
+	read :: proc(
+		allocator := context.allocator,
+	) -> (
+		monitors: [dynamic]VideoScreenMonitor,
+		driver: string,
+		ok: bool,
+	) {
+		return testPickerMonitors(0), "x11", true
+	}
+	assert(State_videoRefreshMonitorPicker(&state, 5000, read) == 0, "closed: never")
 	state.videoUI.pickerOpen = true
 	state.videoUI.monitorsDriver = "windows"
-	assert(State_videoRefreshMonitorPicker(&state, 5000) == 0, "SDL's list is right there")
+	assert(State_videoRefreshMonitorPicker(&state, 5000, read) == 0, "SDL's list is right there")
 	state.videoUI.monitorsDriver = "x11"
-	assert(State_videoRefreshMonitorPicker(&state, 5000) == 5000 + VIDEO_PICKER_REFRESH_MS, "next")
-	State_videoSetScreenDisplay(&state, 1, state.videoUI.monitors[1].output)
-	assert(state.video.screenOutput == 1, "the output is what the share opens")
+	NEXT :: 5000 + VIDEO_PICKER_REFRESH_MS
+	assert(State_videoRefreshMonitorPicker(&state, 5000, read) == NEXT, "just listed")
+	assert(State_videoRefreshMonitorPicker(&state, NEXT - 1, read) == NEXT, "not yet")
+	assert(len(state.videoUI.monitors) == 2, "the list of the start")
+	assert(
+		State_videoRefreshMonitorPicker(&state, NEXT, read) == NEXT + VIDEO_PICKER_REFRESH_MS,
+		"and again",
+	)
+	assert(len(state.videoUI.monitors) == 1, "read again after a second")
+	assert(!State_videoPickerSettled(&state, NEXT), "that was a change")
+}
+
+// Monitors at these places, each with its place + 1 as its output.
+@(private = "file")
+testPickerMonitors :: proc(xs: ..int) -> (monitors: [dynamic]VideoScreenMonitor) {
+	for x, index in xs {
+		append(&monitors, VideoScreenMonitor{index = index, x = x, output = uint(x + 1)})
+	}
+	return
+}
+
+// From the click on a row to what the share opens: that row's output, not its number. Nobody is in
+// a call here, so no share starts.
+@(test)
+testVideoMonitorPickerSharesTheRowsOutput :: proc(t: ^testing.T) {
+	_ = t
+	defer free_all(context.temp_allocator)
+	assert(ttf.Init(), "expected SDL_ttf")
+	defer ttf.Quit()
+	surface := SDL.CreateSurface(800, 600, .RGBA32)
+	defer SDL.DestroySurface(surface)
+	renderer := SDL.CreateSoftwareRenderer(surface)
+	assert(renderer != nil, "expected a software renderer")
+	defer SDL.DestroyRenderer(renderer)
+	ctx: ui.Context
+	fonts := ui.FontData{FONT_REGULAR, FONT_BOLD, FONT_ITALIC, FONT_EMOJI}
+	assert(ui.init(&ctx, nil, renderer, fonts), "expected the UI context")
+	defer ui.destroy(&ctx)
+	ui.enableAutomation(&ctx)
+	ui.Automation_holdClock(ctx.automation)
+	ui.Automation_advanceClock(ctx.automation, 10)
+	state: State
+	defer State_deinit(&state)
+	state.videoUI.monitors = testPickerMonitors(0, 640)
+	state.videoUI.pickerOpen = true
+	state.videoUI.monitorsDriver = "x11"
+
+	frame :: proc(state: ^State, ctx: ^ui.Context) {
+		ui.beginFrame(ctx)
+		viewMonitorPicker(state, ctx)
+		ui.endFrame(ctx)
+		ui.Input_reset(&ctx.input)
+	}
+	click :: proc(state: ^State, ctx: ^ui.Context) {
+		row, found := ui.Automation_findWidget(ctx.automation, ui.idOf("video-monitor", 1))
+		assert(found, "the second monitor's row")
+		ctx.input.mouseInWindow = true
+		ctx.input.mousePos = {row.x + row.w / 2, row.y + row.h / 2}
+		frame(state, ctx)
+		ctx.input.mouseDown[.Left], ctx.input.mousePressed[.Left] = true, true
+		frame(state, ctx)
+		ctx.input.mouseDown[.Left], ctx.input.mouseReleased[.Left] = false, true
+		frame(state, ctx)
+	}
+	frame(&state, &ctx)
+	frame(&state, &ctx)
+	assert(state.videoUI.monitorsReadMS == ctx.nowMS, "the open picker keeps its list new")
+	assert(ctx.nextDeadlineMS == ctx.nowMS + VIDEO_PICKER_REFRESH_MS, "and wakes for it")
+
+	State_videoSetPickerMonitors(&state, testPickerMonitors(640, 1280), ctx.nowMS)
+	click(&state, &ctx)
+	assert(state.videoUI.pickerOpen && !state.video.screenDisplaySet, "too soon for this row")
+	ui.Automation_advanceClock(ctx.automation, VIDEO_PICKER_SETTLE_MS)
+	click(&state, &ctx)
+	assert(!state.videoUI.pickerOpen, "the click counts now")
+	assert(state.video.screenOutput == 1281, "the row's output")
+	spec, ok := State_videoScreenSpec(&state, .X11)
+	assert(ok && spec.kind == .ScreenX11 && spec.output == 1281, fmt.tprintf("got %v", spec))
+
+	// The next share without the picker is of the primary monitor again.
+	State_videoClearScreenDisplay(&state)
+	spec, ok = State_videoScreenSpec(&state, .X11)
+	assert(ok && spec.output == 0 && spec.display == -1, fmt.tprintf("got %v", spec))
+
+	// The choice itself, without the view.
+	state.videoUI.monitors = testPickerMonitors(0, 640)
+	assert(!State_videoShareMonitor(&state, 1), "not in a call: no share")
+	assert(state.video.screenOutput == 641, "the row's output")
 }
 
 // The picker lists monitors only where the client names them (X11, DXGI), not on the portal.

@@ -328,14 +328,24 @@ State_videoCanStart :: proc(
 	return true, ""
 }
 
-// The screen spec the settings ask for, from the desktop's backend: the portal on Wayland, the
-// monitor the picker chose (State_videoSetScreenDisplay; else the primary) through X11 or
-// (Windows) DXGI.
+// The screen spec the settings ask for, from the desktop's backend.
 @(private = "file")
 State_videoDefaultScreenSpec :: proc(state: ^State) -> (spec: VideoSourceSpec, ok: bool) {
+	return State_videoScreenSpec(state, videoScreenDefaultBackend())
+}
+
+// The screen spec the settings ask for with backend: the portal on Wayland, the monitor the picker
+// chose (State_videoSetScreenDisplay; else the primary) through X11 or (Windows) DXGI.
+State_videoScreenSpec :: proc(
+	state: ^State,
+	backend: VideoScreenBackend,
+) -> (
+	spec: VideoSourceSpec,
+	ok: bool,
+) {
 	settings := Config_videoScreenSettings(state.config)
 	display := state.video.screenDisplaySet ? state.video.screenDisplay : -1
-	switch videoScreenDefaultBackend() {
+	switch backend {
 	case .Portal:
 		return {kind = .ScreenPortal, fps = settings.fps, display = -1}, true
 	case .X11:

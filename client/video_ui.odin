@@ -241,8 +241,14 @@ VIDEO_PICKER_REFRESH_MS :: 1000
 VIDEO_PICKER_SETTLE_MS :: 500
 
 // Reads the monitors again while the picker is open on X11; returns when to do it next, 0 for
-// never. One read takes about a millisecond on a local display.
-State_videoRefreshMonitorPicker :: proc(state: ^State, nowMS: u64) -> (dueMS: u64) {
+// never. One read takes about a millisecond on a local display. read is another one in tests.
+State_videoRefreshMonitorPicker :: proc(
+	state: ^State,
+	nowMS: u64,
+	read := videoScreenMonitors,
+) -> (
+	dueMS: u64,
+) {
 	ui := &state.videoUI
 	if !ui.pickerOpen || ui.monitorsDriver != "x11" {
 		return 0
@@ -252,7 +258,7 @@ State_videoRefreshMonitorPicker :: proc(state: ^State, nowMS: u64) -> (dueMS: u6
 		ui.monitorsReadMS = nowMS
 	} else if nowMS >= ui.monitorsReadMS + VIDEO_PICKER_REFRESH_MS {
 		ui.monitorsReadMS = nowMS
-		if monitors, _, ok := videoScreenMonitors(); ok && len(monitors) > 0 {
+		if monitors, _, ok := read(context.allocator); ok && len(monitors) > 0 {
 			State_videoSetPickerMonitors(state, monitors, nowMS)
 		} else {
 			delete(monitors)

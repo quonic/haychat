@@ -84,6 +84,8 @@ x11ListMonitors :: proc(
 		}
 	}
 	if count == 0 && len(monitors) > 0 {
+		// It has no output, so a share opens it by its place in the list: when a monitor comes on
+		// between the list and the click, that monitor is shared instead.
 		width, height, ok := x11RootSize(&capture)
 		if !ok {
 			return 0, .Failed
