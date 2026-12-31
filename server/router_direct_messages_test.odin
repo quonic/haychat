@@ -53,12 +53,12 @@ routerTestReceive :: proc(h: ^RouterTestHarness, peers: []RouterTestPeer) -> (u3
 }
 
 routerTestExpectNoNetworkMessage :: proc(h: ^RouterTestHarness, why: string) {
-	_, err := IPC_Client_poll(h.networkFd)
+	_, err := IPC_Client_poll(h.networkEndpoint)
 	assert(err != nil, why)
 }
 
 routerTestExpectNoDatabaseQuery :: proc(h: ^RouterTestHarness, why: string) {
-	_, err := IPC_Client_poll(h.databaseFd)
+	_, err := IPC_Client_poll(h.databaseEndpoint)
 	assert(err != nil, why)
 }
 

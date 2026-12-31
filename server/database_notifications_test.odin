@@ -85,7 +85,7 @@ databaseNotifyTestPump :: proc(
 	assert(time.tick_diff(time.tick_now(), deadline) > 0, why)
 	progressed := false
 	for {
-		msg, err := IPC_Client_poll(h.pm.config.mainFd)
+		msg, err := IPC_Client_poll(h.pm.config.mainEndpoint)
 		if err != nil {
 			break
 		}
@@ -93,7 +93,7 @@ databaseNotifyTestPump :: proc(
 		mainLoopHandleMessage(&h.pm, &h.state, msg)
 	}
 	for {
-		msg, err := IPC_Client_poll(h.databaseFd)
+		msg, err := IPC_Client_poll(h.databaseEndpoint)
 		if err != nil {
 			break
 		}
@@ -112,7 +112,7 @@ databaseNotifyTestPump :: proc(
 	append(messages, ..collected[:])
 	delete(collected)
 	if !progressed {
-		IPC_Client_wait(h.pm.config.mainFd, 20 * time.Millisecond)
+		IPC_Client_wait(h.pm.config.mainEndpoint, 20 * time.Millisecond)
 	}
 }
 
@@ -209,7 +209,7 @@ testRestrictedChangeInTheDatabaseReachesSessionsAgainstPostgreSQL :: proc(t: ^te
 	testing.cleanup(t, databaseNotifyTestCleanup, holder)
 	holder.listener = databaseChangeListenerStart(
 		databaseListenerConninfo(databaseSQLTestConfig()),
-		h.databaseFd,
+		h.databaseEndpoint,
 	)
 	assert(holder.listener != nil, "expected the listener thread to start")
 	// Before the harness's IPC state goes: the thread sends through it.

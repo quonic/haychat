@@ -169,10 +169,13 @@ to check that the desktop does not ask again. The client itself keeps the token 
   file descriptor, a cancelled picker (by the user, and from HayChat while the picker is
   open), a refused Start or remote, the session closed from the desktop, and a missing
   portal or bus. XShm capture of a monitor's rectangle and the whole root of an Xvfb display,
-  pixel by pixel, with the cursor drawn in through XFixes.
+  pixel by pixel, with the cursor drawn in through XFixes, and the monitor followed through mode
+  changes, a move, and off and on again (`client/screencast/monitormock` changes Xvfb's one
+  monitor with RandR), also while a capture never stops grabbing.
 - `odin test client` (`video_screen_test.odin`, `video_screen_linux_test.odin`): the
   `screen:*` specs, the config keys and the per-server restore token, `screen:x11` as a paced
-  source through conversion and the VP9 loopback, and `screen:portal`'s open path (token,
+  source through conversion and the VP9 loopback, through mode changes too, and
+  `screen:portal`'s open path (token,
   source type, a stream without pictures, cancel).
 - `dev/screencast-pipewire-check.sh` (manual, not in CI: it installs PipeWire in a dev
   container): a private PipeWire and WirePlumber, a stand-in screen cast node
@@ -226,9 +229,19 @@ xdg-desktop-portal-wlr all fall back to shared memory today.
 2. `screen:x11:N` for each monitor: the BMP shows that monitor only, at its size;
    `usesShm` is `true` on a local display (false over SSH forwarding, which is slower).
 3. The cursor is drawn in (XFixes); `--no-cursor` leaves it out.
-4. Change a monitor's resolution with `xrandr` during a long run: when the monitor no longer
-   fits where it was, the run ends with "the monitor's size changed; share it again" (exit 3).
-   The client does not follow X11 mode changes by itself this round.
+4. Change the monitor's resolution, rotation and place with `xrandr` during a long run
+   (`--frames 100000 --seconds 600`): stderr prints a line per new size, `sizes` lists them, and
+   the run goes on with that monitor's picture. Changes of another monitor change nothing but
+   the place. Turn the monitor off (`xrandr --output NAME --off`): after 3 s the run ends with
+   "the shared monitor was turned off or disconnected" (exit 3).
+5. With two monitors, which CI has not (Xvfb has one): rearrange them, swap them and turn the
+   other one off; the run goes on with the monitor that was chosen and never shows the other one.
+   Share one of two that mirror each other (`xrandr --output A --same-as B`): a mode change of both
+   goes on, and when they are separated or one is turned off, the run ends with "the mirrored
+   monitors no longer show the same; share it again" (exit 3), because which of them was chosen is
+   not known.
+6. Without `libXrandr.so.2` the run ends with "the monitor's size changed; share it again"
+   (exit 3) when the monitor no longer fits the root window.
 
 ## Screen sharing on Windows (#211)
 

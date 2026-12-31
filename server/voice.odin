@@ -224,7 +224,7 @@ MainRouterState_voiceReset :: proc(pm: ^ProcessManager, state: ^MainRouterState)
 	MainRouterState_voiceFreeState(state)
 	state.voiceRooms = make(map[int]VoiceRoomState)
 	state.peerVoiceRoom = make(map[u32]int)
-	IPC_Server_send(&pm.config.networkSocket, pm.config.networkFd, NetworkVoiceReset{})
+	IPC_Server_send(&pm.config.networkContext, pm.config.networkEndpoint, NetworkVoiceReset{})
 }
 
 MainRouterState_voiceCounts :: proc(state: ^MainRouterState) -> (rooms: int, participants: int) {
@@ -254,7 +254,7 @@ MainRouterState_sendVoiceSessionOpen :: proc(
 	}
 	common.ChannelSendState_wipe(send)
 	common.VoiceReceiveState_wipe(receive)
-	IPC_Server_send(&pm.config.networkSocket, pm.config.networkFd, msg)
+	IPC_Server_send(&pm.config.networkContext, pm.config.networkEndpoint, msg)
 	common.ChannelSendState_wipe(&msg.send)
 	common.VoiceReceiveState_wipe(&msg.receive)
 }
@@ -278,8 +278,8 @@ MainRouterState_voiceSendRoute :: proc(pm: ^ProcessManager, state: ^MainRouterSt
 		encrypted = room.encrypted
 	}
 	IPC_Server_send(
-		&pm.config.networkSocket,
-		pm.config.networkFd,
+		&pm.config.networkContext,
+		pm.config.networkEndpoint,
 		NetworkVoiceRoute{roomId = roomID, members = members, encrypted = encrypted},
 	)
 }

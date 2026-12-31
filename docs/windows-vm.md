@@ -230,7 +230,19 @@ working directory. Do not set `SDL_AUDIO_DRIVER` for them, it wins over the driv
 
 `-define:ODIN_TEST_NAMES=client.testSavedFileKeepsItsMark` builds one test alone: that a saved file
 keeps its mark as one from the internet. `desktop --env 'HAYCHAT_TEST_SHARE=\\localhost\NAME'` has
-it also save to a share of the VM's own that `tester` may write to.
+it also save to a share of the VM's own, under names around and above Windows' limit of 260
+characters. Run it after a change to `client/share_name.odin` or the Odin pin. The share is one
+that `tester` may write to:
+
+```sh
+dev/windows-vm.sh ssh 'New-Item -ItemType Directory C:\haychat-share | Out-Null
+	icacls C:\haychat-share /grant "tester:(OI)(CI)F"
+	New-SmbShare -Name haychat -Path C:\haychat-share -FullAccess tester,Administrator'
+```
+
+In about one run of 25 a single save on the share fails with "cannot save the file", at names of any
+length and also with the client from before `share_name.odin`. The reason is not known. Run it
+again: a failure that comes back at the same name is another one.
 
 The tests of how the network worker waits (`client/network_wait_test.odin`, #135) need only the two
 SDL libraries: name the seven in `-define:ODIN_TEST_NAMES=`, each as `client.NAME`, separated by

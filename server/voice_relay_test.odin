@@ -639,7 +639,7 @@ testVoiceRelayPublishesStatsOnlyWhenTheyChange :: proc(t: ^testing.T) {
 // Channel 2 never reaches the router: handlePeerData hands it to the relay and queues nothing.
 @(test)
 testHandlePeerDataGivesVoiceDatagramsToTheRelayNotTheRouter :: proc(t: ^testing.T) {
-	mainFd, networkFd := networkTestInitNetworkIPC(t, "voice_relay_test_network")
+	mainEndpoint, networkEndpoint := networkTestInitNetworkIPC(t)
 	peerManager := PeerManager_init()
 	defer PeerManager_deinit(&peerManager)
 
@@ -656,11 +656,11 @@ testHandlePeerDataGivesVoiceDatagramsToTheRelayNotTheRouter :: proc(t: ^testing.
 		&enetPeer,
 		packet,
 		u8(NetworkChannel.Voice),
-		int(networkFd),
+		networkEndpoint,
 		&relay,
 	)
 
-	_, err := IPC_Client_poll(mainFd)
+	_, err := IPC_Client_poll(mainEndpoint)
 	assert(err != nil, "expected no IPC message for a voice datagram")
 	assert(
 		relay.stats.datagramsIn == 1 && relay.stats.drops[.UnknownPeer] == 1,
@@ -672,7 +672,7 @@ testHandlePeerDataGivesVoiceDatagramsToTheRelayNotTheRouter :: proc(t: ^testing.
 // whether or not a handler took them, so none linger in the queue or the popped message.
 @(test)
 testNetworkDrainHandsVoiceCommandsToTheRelay :: proc(t: ^testing.T) {
-	mainFd, networkFd := networkTestInitNetworkIPC(t, "voice_relay_drain_test_network")
+	mainEndpoint, networkEndpoint := networkTestInitNetworkIPC(t)
 
 	sink: VoiceRelayTestSink
 	relay: VoiceRelay
@@ -694,9 +694,9 @@ testNetworkDrainHandsVoiceCommandsToTheRelay :: proc(t: ^testing.T) {
 	members := make([]NetworkVoiceRouteMember, 1)
 	members[0] = {peerId = 5, muted = true}
 	mainCtx := IPC_Server_Context{}
-	IPC_Server_send(&mainCtx, networkFd, session)
-	IPC_Server_send(&mainCtx, networkFd, NetworkVoiceRoute{roomId = 7, members = members})
-	_ = mainFd
+	IPC_Server_send(&mainCtx, networkEndpoint, session)
+	IPC_Server_send(&mainCtx, networkEndpoint, NetworkVoiceRoute{roomId = 7, members = members})
+	_ = mainEndpoint
 
 	handlers := NetworkIPCHandlers {
 		userData = &relay,
@@ -710,7 +710,7 @@ testNetworkDrainHandsVoiceCommandsToTheRelay :: proc(t: ^testing.T) {
 			VoiceRelay_reset(cast(^VoiceRelay)userData)
 		},
 	}
-	result := networkDrainIPC(networkFd, handlers)
+	result := networkDrainIPC(networkEndpoint, handlers)
 	assert(result.processed == 2, fmt.tprintf("expected two commands, got %v", result))
 	peer, ok := relay.peers[5]
 	assert(ok && peer.roomId == 7 && peer.muted, "expected the session open and routed, muted")
@@ -725,8 +725,8 @@ testNetworkDrainHandsVoiceCommandsToTheRelay :: proc(t: ^testing.T) {
 		}
 	}
 
-	IPC_Server_send(&mainCtx, networkFd, NetworkVoiceReset{})
-	networkDrainIPC(networkFd, handlers)
+	IPC_Server_send(&mainCtx, networkEndpoint, NetworkVoiceReset{})
+	networkDrainIPC(networkEndpoint, handlers)
 	assert(len(relay.peers) == 0, "expected the reset to forget the session")
 }
 

@@ -9,7 +9,8 @@ package screencast
 // - pipewire_linux.odin: that PipeWire stream, through HayChat's C wrapper
 //   libhaychat-screencast.so (native/), loaded at runtime.
 // - x11_linux.odin: X11 capture of one monitor's rectangle of the root window with XShm
-//   (libX11 and libXext loaded at runtime), the cursor drawn in through XFixes when present.
+//   (libX11 and libXext loaded at runtime), the cursor drawn in through XFixes and the monitor
+//   followed through mode changes with RandR when they are present.
 //
 // client/video_screen_linux.odin turns them into video sources (VideoSource).
 

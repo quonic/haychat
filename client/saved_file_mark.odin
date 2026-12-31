@@ -37,22 +37,7 @@ savedFileMark :: proc(path: string) -> os.Error {
 // Writes the mark's stream, which on any other system would be a file with that name. It fails
 // where the file system has no streams (FAT, some network drives).
 savedFileMarkWrite :: proc(path: string) -> os.Error {
-	return os.write_entire_file_from_string(savedFileMarkStream(path), SAVED_FILE_MARK)
-}
-
-// The name of the mark's stream (temp). It is longer than the file's own, and Windows opens names
-// of 260 characters and more only in the form \\?\, which core:os gives them, but not to those on a
-// share: there the file was saved and its mark was not.
-savedFileMarkStream :: proc(path: string) -> string {
-	SHARE :: `\\`
+	// Longer than the file's own name, so it can need the long form when that does not.
 	stream := strings.concatenate({path, SAVED_FILE_MARK_STREAM}, context.temp_allocator)
-	if len(stream) < 260 ||
-	   !strings.has_prefix(stream, SHARE) ||
-	   strings.has_prefix(stream, `\\?\`) ||
-	   strings.has_prefix(stream, `\\.\`) {
-		return stream
-	}
-	// In that form Windows takes a name as it is, so only with its own separators.
-	share, _ := strings.replace_all(stream[len(SHARE):], "/", `\`, context.temp_allocator)
-	return strings.concatenate({`\\?\UNC\`, share}, context.temp_allocator)
+	return os.write_entire_file_from_string(transferFileName(stream), SAVED_FILE_MARK)
 }
