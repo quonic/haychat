@@ -689,8 +689,9 @@ all too large), and:
   encoder's `width`, `height`, `encoderKbps` (the target it uses), `framesCaptured`,
   `framesEncoded`, `keyframes`, `encodeErrors`, `encodesRepeated` (encodes on top of one for
   each frame, because a frame was too large to send, #351), `convertTotalUS` (the capture
-  thread's conversions to I420), `encodeTotalUS` and `encodeMaxUS` (wall-clock time of the encode
-  calls, libvpx's own threads working inside them), `framesReplaced` (captured pictures a
+  thread's conversions to I420), `encodeTotalUS` and `encodeMaxUS` (wall-clock time of the encoder,
+  libvpx's own threads working inside it, without the sending and its pacing, which run on the same
+  thread: `paceWaitTotalMS`), `framesReplaced` (captured pictures a
   newer one replaced before the encoder took them); the network half's `framesSent`,
   `keyframesSent`, `fragmentsSent`, `bytesSent`, `sentKbps` (payload over the last second),
   `framesNoKey` (an encrypted room without a send key), `framesTooLarge` (larger than a frame
@@ -2853,7 +2854,7 @@ on real desktops are in `docs/video-manual-test.md`; the camera has its own prob
 | --- | --- |
 | backends | `backend` (`Portal`, `X11`, `DXGI` or `None`: what sharing uses by default), `portal`, `x11`, `dxgi` (whether each can work here) and `portalReason`, `x11Reason`, `dxgiReason` |
 | `sdlVideoDriver` | SDL's video driver (`wayland`, `x11`, `windows`, …) |
-| displays | `index`, `name`, `x`, `y`, `width`, `height`, `primary`: SDL's displays in SDL's order. `index` is the INDEX of `screen:x11:INDEX` and `screen:dxgi:INDEX`, and what the monitor picker shows |
+| displays | `index`, `name`, `x`, `y`, `width`, `height`, `primary`, `output`: SDL's displays in SDL's order; on X11 with RandR 1.3 its outputs as they are now, in the same order, `output` being RandR's number (else 0). `index` is the INDEX of `screen:x11:INDEX` and `screen:dxgi:INDEX`, and what the monitor picker shows |
 | `windowsMonitor` (Windows) | Windows' monitors in SDL's order (primary first), with their GDI `device` and HMONITOR `handle` |
 | `dxgiAdapter`, `dxgiOutput` (Windows) | Every DXGI output attached to the desktop, with its `device` and `handle` |
 

@@ -7,6 +7,7 @@ package screencast
 // display. Without Xvfb the tests skip, unless
 // HAYCHAT_REQUIRE_SCREENCAST_TESTS=1 makes that a failure.
 
+import "base:runtime"
 import "core:c"
 import "core:dynlib"
 import "core:fmt"
@@ -439,6 +440,190 @@ testX11WithoutAFollowedMonitorReportsTheMove :: proc(t: ^testing.T) {
 	assert(part.x11.Pending(part.display) == 0, "no events for a capture that follows nothing")
 }
 
+// The list for the monitor picker is the one of now after every kind of change, and the share is of
+// the output that was listed, wherever it is by then.
+@(test)
+testX11ListsTheMonitorsAsTheyAreNow :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {640, 0, 320, 240}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	first: [4]X11ListedMonitor
+	count, result := x11ListMonitors(test.name, first[:])
+	assert(result == .Listed && count == 1, fmt.tprintf("want one, got %d, %v", count, result))
+	output := first[0].output
+	assert(output != 0 && first[0].rect == {640, 0, 320, 240}, fmt.tprint(first[0].rect))
+	name := X11ListedMonitor_name(&first[0])
+	assert(strings.has_prefix(name, "screen"), fmt.tprintf("Xvfb's output, got %q", name))
+	// Moved only, another mode only, both.
+	for rect in ([?]X11Rect{{0, 0, 320, 240}, {0, 0, 640, 480}, {320, 40, 800, 400}}) {
+		monitormock.setMode(&monitor, 1280, 480, {rect.x, rect.y, rect.width, rect.height})
+		listed: [4]X11ListedMonitor
+		count, result = x11ListMonitors(test.name, listed[:])
+		assert(
+			result == .Listed &&
+			count == 1 &&
+			listed[0].output == output &&
+			listed[0].rect == rect,
+			fmt.tprintf("want %v, got %v", rect, listed[0].rect),
+		)
+		fill(&test, RED, 0, 0, 1280, 480)
+		fill(&test, BLUE, rect.x, rect.y, rect.width, rect.height)
+		// By the output of the first list, which has another rectangle by now.
+		message: [256]u8
+		chosen: X11Capture
+		length, ok := x11Open(&chosen, test.name, first[0].rect, false, message[:], output)
+		assert(ok, string(message[:length]))
+		frame: X11Frame
+		assert(x11Grab(&chosen, &frame) == .Frame && x11FollowsMonitor(&chosen), "a picture")
+		assert(
+			x11Rect(&chosen) == rect &&
+			pixelAt(frame, 0, 0) == BLUE &&
+			pixelAt(frame, rect.width - 1, rect.height - 1) == BLUE,
+			fmt.tprintf("%v: got %v", rect, x11Rect(&chosen)),
+		)
+		x11Close(&chosen)
+	}
+
+	monitormock.turnOff(&monitor)
+	off: [4]X11ListedMonitor
+	count, result = x11ListMonitors(test.name, off[:])
+	assert(
+		result == .Listed && count == 1 && off[0].output == 0 && off[0].rect == {0, 0, 1280, 480},
+		fmt.tprintf("no monitor is on: the whole root window, got %v", off[0].rect),
+	)
+	message: [256]u8
+	chosen: X11Capture
+	length, ok := x11Open(&chosen, test.name, first[0].rect, false, message[:], output)
+	x11Close(&chosen)
+	text := string(message[:length])
+	assert(!ok && strings.contains(text, "the monitors changed"), fmt.tprintf("got %q", text))
+}
+
+@(test)
+testX11ReadsTheProductNameOfAnEDID :: proc(t: ^testing.T) {
+	_ = t
+	edid: [X11_EDID_SIZE]u8
+	assert(x11EDIDName(edid[:]) == "", "no name in it")
+	// The serial number's descriptor before the name's, and a pixel clock that looks like a tag.
+	edid[54], edid[57] = 1, 0xfc
+	copy(edid[72:], "\x00\x00\x00\xff\x00SERIAL\n")
+	copy(edid[90:], "\x00\x00\x00\xfc\x00DELL U2720Q\n ")
+	assert(x11EDIDName(edid[:]) == "DELL U2720Q", fmt.tprintf("got %q", x11EDIDName(edid[:])))
+	copy(edid[95:], "THIRTEEN CHAR")
+	assert(x11EDIDName(edid[:]) == "THIRTEEN CHAR", "a name without a line's end")
+	assert(x11EDIDName(edid[:100]) == "", "cut off")
+
+	// What a broken or hostile device can send.
+	buffer: [X11_MONITOR_NAME_MAX]u8
+	copy(edid[95:], "A\x00B\x1b\xc3\r\x7f\xffC\n   ")
+	cleaned := x11CleanName(buffer[:], x11EDIDName(edid[:]))
+	assert(cleaned == "A?B?????C", fmt.tprintf("got %q", cleaned))
+	long := strings.repeat("é", 40, context.temp_allocator)
+	cleaned = x11CleanName(buffer[:], long)
+	assert(cleaned == strings.repeat("?", len(buffer), context.temp_allocator), "cut, still text")
+}
+
+// A rectangle outside the root window, as between a new root size and the CRTC's change: no
+// picture from there, and the next grab has the monitor's place.
+@(test)
+testX11FindsAMonitorAgainThatWasOutsideTheRoot :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {0, 0, 640, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	fill(&test, BLUE, 0, 0, 640, 480)
+	capture.rect = {1280, 0, 640, 480}
+	frame: X11Frame
+	assert(x11Grab(&capture, &frame) == .MonitorGone, "nothing is read from outside")
+	assert(x11Grab(&capture, &frame) == .Frame, "a picture after the next look")
+	assert(
+		x11Rect(&capture) == {0, 0, 640, 480} && pixelAt(frame, 639, 479) == BLUE,
+		"the monitor's own place",
+	)
+	// While RandR goes on saying so, every grab looks again and none has a picture: the share
+	// ends after VIDEO_X11_MONITOR_GONE_MS, as for a monitor that is off.
+	tornOutside = capture.xrandr.RRGetCrtcInfo
+	defer tornOutside = nil
+	capture.xrandr.RRGetCrtcInfo =
+	proc "c" (display: rawptr, resources: ^XRRScreenResources, crtc: c.ulong) -> ^XRRCrtcInfo {
+		info := tornOutside(display, resources, crtc)
+		if info != nil {
+			info.x = 1280
+		}
+		return info
+	}
+	capture.rectStale = true
+	for _ in 0 ..< 3 {
+		assert(x11Grab(&capture, &frame) == .MonitorGone, "still outside")
+	}
+	capture.xrandr.RRGetCrtcInfo = tornOutside
+	assert(x11Grab(&capture, &frame) == .Frame, "a picture when it is back")
+}
+
+// The real RRGetCrtcInfo while testX11FindsAMonitorAgainThatWasOutsideTheRoot changes its answers.
+@(private = "file")
+tornOutside: type_of(XRandRSymbols{}.RRGetCrtcInfo)
+
+// What the X server's answers are changed by, in the middle of reading them.
+@(private = "file")
+TornRead :: struct {
+	getCrtcInfo: type_of(XRandRSymbols{}.RRGetCrtcInfo),
+	monitor:     ^monitormock.Monitor,
+	changes:     int,
+	context_:    runtime.Context,
+}
+
+@(private = "file")
+tornRead: TornRead
+
+// Monitors that change between two requests of one read: it is read again, so mirrors that
+// changed together never look separated. Only one test may use tornRead.
+@(test)
+testX11ReadsTheMonitorsAgainWhenTheyChangeMeanwhile :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {0, 0, 1280, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	tornRead = {
+		getCrtcInfo = capture.xrandr.RRGetCrtcInfo,
+		monitor     = &monitor,
+		context_    = context,
+	}
+	defer tornRead = {}
+	capture.xrandr.RRGetCrtcInfo =
+	proc "c" (display: rawptr, resources: ^XRRScreenResources, crtc: c.ulong) -> ^XRRCrtcInfo {
+		context = tornRead.context_
+		info := tornRead.getCrtcInfo(display, resources, crtc)
+		if tornRead.changes > 0 {
+			tornRead.changes -= 1
+			width := 640 + 8 * tornRead.changes
+			monitormock.setMode(tornRead.monitor, width, 400, {0, 0, width, 400})
+		}
+		return info
+	}
+	buffer: [X11_MONITORS_MAX]X11Monitor
+	tornRead.changes = 2
+	monitors, ok := x11ReadMonitors(&capture, buffer[:])
+	assert(ok && len(monitors) == 1, "the third read is one of a moment")
+	assert(
+		monitors[0].rect == X11Rect{0, 0, 640, 400},
+		fmt.tprintf("want the last mode, got %v", monitors[0].rect),
+	)
+	tornRead.changes = X11_MONITORS_ATTEMPTS
+	_, ok = x11ReadMonitors(&capture, buffer[:])
+	assert(!ok && capture.rectStale, "monitors that keep changing are not known")
+}
+
 // Which outputs are followed, and what a change makes of them. Xvfb has one monitor, so the
 // choice between several is tested here.
 @(test)
@@ -646,8 +831,8 @@ testX11CapturesOpenAndCloseOnSeveralThreads :: proc(t: ^testing.T) {
 	run := OpenAndCloseRun {
 		displayName = test.name,
 	}
-	// Three, because x11ErrorState has room for 16 captures in the whole process, and the tests
-	// beside this one have up to 13 open.
+	// Three, because x11ErrorState has room for 32 captures in the whole process, and the tests
+	// beside this one have up to 16 open.
 	workers: [3]^thread.Thread
 	started := 0
 	for &worker in workers {

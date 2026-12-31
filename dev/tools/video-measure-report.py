@@ -154,6 +154,7 @@ def command_window(directory, before, after, label, sender, kind, sender_id, vie
             "sentKbps": 8 * delta(sender_after, sender_before, "bytesSent") / seconds / 1000,
             "encodeMs": delta(sender_after, sender_before, "encodeTotalUS") / max(encoded, 1) / 1000,
             "encodeMaxMs": sender_after.get("encodeMaxUS", 0) / 1000,
+            "paceMs": delta(sender_after, sender_before, "paceWaitTotalMS") / max(encoded, 1),
             "convertMs": delta(sender_after, sender_before, "convertTotalUS")
             / max(delta(sender_after, sender_before, "framesCaptured"), 1)
             / 1000,
@@ -206,7 +207,7 @@ def command_window(directory, before, after, label, sender, kind, sender_id, vie
     print(
         f"    {label}: {s['width']}x{s['height']} {s['fps']:.1f} fps, sent {s['sentKbps']:.0f} kbps"
         f" (target {s['targetKbps']}), encode {s['encodeMs']:.2f} ms/frame (max"
-        f" {s['encodeMaxMs']:.1f}), convert {s['convertMs']:.2f} ms/frame, CPU capture"
+        f" {s['encodeMaxMs']:.1f}), pacing {s['paceMs']:.2f} ms/frame, convert {s['convertMs']:.2f} ms/frame, CPU capture"
         f" {s['cpuCapture']:.1f} % encode {s['cpuEncode']:.1f} % network +{s['cpuNetwork']:.1f} %"
         f" process +{s['cpuTotal']:.1f} %"
     )
@@ -448,9 +449,9 @@ def command_summary(directory):
     results = load_results(directory)
     windows = [r for r in results if r["type"] == "window"]
     if windows:
-        print("| Stream | Sent | Encode | Convert | Sender CPU (capture / encode / network) |"
+        print("| Stream | Sent | Encode | Pacing | Convert | Sender CPU (capture / encode / network) |"
               " Decode | Receiver CPU (receive / network) | Latency p50 / p95 / max | Server network |")
-        print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        print("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for w in windows:
             s = w["sender"]
             decode = " · ".join(f"{v['decodeMs']:.2f} ms" for v in w["viewers"])
@@ -463,7 +464,7 @@ def command_summary(directory):
             )
             print(
                 f"| {w['label']} | {s['fps']:.1f} fps, {s['sentKbps']:.0f} kbps (target"
-                f" {s['targetKbps']}) | {s['encodeMs']:.2f} ms | {s['convertMs']:.2f} ms |"
+                f" {s['targetKbps']}) | {s['encodeMs']:.2f} ms | {s['paceMs']:.2f} ms | {s['convertMs']:.2f} ms |"
                 f" {s['cpuCapture']:.1f} / {s['cpuEncode']:.1f} / +{s['cpuNetwork']:.1f} % |"
                 f" {decode} | {receive} | {latency} | +{w['server']['cpuNetwork']:.1f} % |"
             )

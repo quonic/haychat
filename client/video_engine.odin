@@ -194,6 +194,8 @@ VideoSenderStats :: struct {
 	encodesRepeated: u64,
 	convertErrors:   u64,
 	convertTotalUS:  u64,
+	// The encoder's own time (wall clock). onEncoded runs inside the encode call and waits for the
+	// pacer there, most of a call's time (#236); its time is not in these.
 	encodeTotalUS:   u64,
 	encodeMaxUS:     u64,
 	width:           int,
@@ -249,6 +251,8 @@ VideoSender :: struct {
 	pendingTimestamp: i64,
 	pendingWidth:     int,
 	pendingHeight:    int,
+	// How long onEncoded took for the picture that is being encoded.
+	deliveryTime:     time.Duration,
 	errorMutex:       sync.Mutex,
 	errorBuffer:      [VIDEO_ERROR_TEXT_SIZE]u8,
 	errorLength:      int,
@@ -540,7 +544,9 @@ videoSenderEncodedCallback :: proc "c" (userdata: rawptr, frame: ^vpx.EncodedFra
 	}
 	sender.nextFrameNumber += 1
 	if sender.config.onEncoded != nil {
+		started := time.tick_now()
 		sender.config.onEncoded(sender.config.onEncodedUserdata, &encoded)
+		sender.deliveryTime += time.tick_since(started)
 	}
 }
 
@@ -604,6 +610,7 @@ VideoSender_encodePicture :: proc(sender: ^VideoSender) -> VideoStepResult {
 	sender.pendingWidth = picture.width
 	sender.pendingHeight = picture.height
 	sender.callbackContext = context
+	sender.deliveryTime = 0
 	started := time.tick_now()
 	result := vpx.encoderEncode(
 		sender.encoder,
@@ -613,7 +620,8 @@ VideoSender_encodePicture :: proc(sender: ^VideoSender) -> VideoStepResult {
 		videoSenderEncodedCallback,
 		sender,
 	)
-	elapsedUS := u64(time.duration_microseconds(time.tick_since(started)))
+	encodeTime := time.tick_since(started) - sender.deliveryTime
+	elapsedUS := u64(time.duration_microseconds(encodeTime))
 	videoAddRelaxed(&sender.stats.encodeTotalUS, elapsedUS)
 	videoMaxRelaxed(&sender.stats.encodeMaxUS, elapsedUS)
 	if result < 0 {

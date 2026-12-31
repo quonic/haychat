@@ -5,15 +5,20 @@ package client
 // HAYCHAT_VIDEO_SWEEP=1, each synthetic source is encoded at each cpu-used from 5 to 9 at its
 // kind's default bitrate, and the test logs the encoder's CPU time per frame (the process's,
 // less what the source costs on its own), the bitrate it reached, the keyframe's size and the
-// decoded pictures' luma PSNR against the source (the marks' rows left out). It skips without
-// the variable, so CI never runs it.
+// decoded pictures' luma PSNR against the source (the marks' rows left out).
+// testVideoSweepThreads (#236) encodes at the source's rate, as in a call, with 1, 2 and 4
+// encoder threads. Both skip without the variable, so CI never runs them.
 
 import "core:fmt"
 import "core:log"
 import "core:math"
 import "core:os"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 import "../common"
 import "vpx"
 
@@ -201,6 +206,129 @@ testVideoSweepCpuUsed :: proc(t: ^testing.T) {
 			}
 			delete(encoded.frames)
 			delete(compare.luma)
+		}
+	}
+}
+
+VIDEO_SWEEP_THREADS_SECONDS :: 4
+
+// The machine's CPU time that was not idle, in seconds over all CPUs (/proc/stat counts in
+// hundredths), to see what else ran during a measurement.
+@(private = "file")
+videoSweepMachineBusySeconds :: proc() -> f64 {
+	data, err := os.read_entire_file("/proc/stat", context.temp_allocator)
+	if err != nil {
+		return 0
+	}
+	line, _, _ := strings.partition(string(data), "\n")
+	busy := 0
+	for field, index in strings.fields(line, context.temp_allocator) {
+		// cpu user nice system idle iowait irq softirq steal; guest time is in user already.
+		if index >= 1 && index <= 8 && index != 4 && index != 5 {
+			value, _ := strconv.parse_int(field, 10)
+			busy += value
+		}
+	}
+	return f64(busy) / 100
+}
+
+// Steps through frames at the source's rate, sleeping in between, as the capture thread does.
+@(private = "file")
+videoSweepWaitForFrame :: proc(started: time.Tick, index, fps: int) {
+	due := time.Duration(index) * time.Second / time.Duration(fps)
+	if wait := due - time.tick_since(started); wait > 0 {
+		time.sleep(wait)
+	}
+}
+
+// The encode call's wall-clock time without what the sender does with the frame, and the CPU time
+// per frame, at the source's rate. Nothing else may be running: "others" is the CPU time of the
+// rest of the machine during the run, in percent of one core.
+@(test)
+testVideoSweepThreads :: proc(t: ^testing.T) {
+	if os.get_env(VIDEO_SWEEP_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	if !vpx.load() {
+		testing.fail_now(t, fmt.tprintf("the sweep needs the video library: %s", vpx.loadError()))
+	}
+	Case :: struct {
+		spec: string,
+		kind: common.VideoStreamKind,
+		kbps: int,
+	}
+	cases := []Case {
+		{"synthetic:camera:640x360@30", .Camera, 500},
+		{"synthetic:camera:1280x720@30", .Camera, 1500},
+		{"synthetic:camera:1920x1080@30", .Camera, 3000},
+		{"synthetic:screen:640x360@15", .Screen, 800},
+		{"synthetic:screen:1280x720@15", .Screen, 1500},
+		{"synthetic:screen:1920x1080@15", .Screen, 3000},
+	}
+	for testCase in cases {
+		spec, _ := videoParseSourceSpec(testCase.spec)
+		frames := VIDEO_SWEEP_THREADS_SECONDS * spec.fps
+		source, _, _ := videoOpenSource(spec, false)
+		cpu := videoSweepCPUSeconds()
+		frame: VideoSourceFrame
+		started := time.tick_now()
+		for index in 0 ..< frames / 2 {
+			videoSweepWaitForFrame(started, index, spec.fps)
+			_ = VideoSource_nextFrame(&source, &frame, 0)
+		}
+		sourceCPU := (videoSweepCPUSeconds() - cpu) / f64(frames / 2)
+		VideoSource_close(&source)
+		for threads in ([?]int{1, 2, 4}) {
+			encoded: VideoSweepEncoded
+			sender: VideoSender
+			source, _, _ = videoOpenSource(spec, false)
+			config := VideoSenderConfig {
+				kind              = testCase.kind,
+				targetKbps        = testCase.kbps,
+				threads           = threads,
+				onEncoded         = videoSweepRecord,
+				onEncodedUserdata = &encoded,
+			}
+			assert(VideoSender_open(&sender, config, source), "expected the sender to open")
+			walls := make([dynamic]f64, context.temp_allocator)
+			first := 0.0
+			before: u64
+			machine := videoSweepMachineBusySeconds()
+			cpu = videoSweepCPUSeconds()
+			started = time.tick_now()
+			for index in 0 ..< frames {
+				videoSweepWaitForFrame(started, index, spec.fps)
+				_ = VideoSender_step(&sender)
+				total := VideoSender_stats(&sender).encodeTotalUS
+				if index == 0 {
+					first = f64(total) / 1000
+				} else {
+					append(&walls, f64(total - before) / 1000)
+				}
+				before = total
+			}
+			elapsed := time.duration_seconds(time.tick_since(started))
+			used := videoSweepCPUSeconds() - cpu
+			others := videoSweepMachineBusySeconds() - machine - used
+			VideoSender_close(&sender)
+			slice.sort(walls[:])
+			log.infof(
+				"threads %s %d: wall p50 %.2f p95 %.2f max %.2f ms, first frame %.2f ms, " +
+				"CPU %.2f ms/frame, %.0f kbps, others %.0f %%",
+				testCase.spec,
+				threads,
+				walls[len(walls) / 2],
+				walls[len(walls) * 95 / 100],
+				walls[len(walls) - 1],
+				first,
+				1000 * (used / f64(frames) - sourceCPU),
+				8 * f64(encoded.bytes) / f64(VIDEO_SWEEP_THREADS_SECONDS) / 1000,
+				100 * others / elapsed,
+			)
+			for data in encoded.frames {
+				delete(data)
+			}
+			delete(encoded.frames)
 		}
 	}
 }
