@@ -436,7 +436,8 @@ admins change (from the client, or `deploy/sql/set-registration-mode.sql`):
 
 - **Signing up** happens inside the encrypted session: a key without an account is told to
   sign up instead of being signed in, and only then sends its code, so neither the server's
-  answer nor the code can be read on the network. A session gets 5 attempts and 10 minutes.
+  answer nor the code can be read on the network. A session gets 5 attempts and 10 minutes
+  (`HAYCHAT_SIGN_UP_SECONDS`); the client keeps the form when the time is over.
   Every invalid code (unknown, revoked, expired or used up) gets the same "This invite code is
   not valid". The account takes the name the client signs in with; a name already in use is
   refused as at sign-in.

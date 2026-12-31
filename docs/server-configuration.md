@@ -328,15 +328,16 @@ directory is missing, and at most 10 files an hour; each case logs an `[Attachme
 
 ### Sign-up Limits
 
-Sign-ups (protocol 25) are limited per session (5 attempts and 10 minutes) and to 64 sessions
-signing up at once. These variables (#105) add limits per network address, so one host cannot
+Sign-ups (protocol 25) are limited per session (5 attempts, and a time:
+[`HAYCHAT_SIGN_UP_SECONDS`](#connections-that-are-not-signed-in)) and to 64 sessions signing up at
+once. These variables (#105) add limits per network address, so one host cannot
 hold every one of those 64 places or flood approvers with requests. They live in the server's
 memory only and start over when it restarts. `0` turns a limit off; out-of-range values are
 clamped to the range, and a value that does not parse uses the default.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `HAYCHAT_REGISTRATION_IP_SESSIONS` | `8` (0 to 64) | Sessions from one address that may be signing up at once. One more is refused with "Too many sign-ups from your network; try again later" and disconnected; clients try again later. A session waiting for approval keeps its place for up to its 10 minutes |
+| `HAYCHAT_REGISTRATION_IP_SESSIONS` | `8` (0 to 64) | Sessions from one address that may be signing up at once. One more is refused with "Too many sign-ups from your network; try again later" and disconnected; clients try again later. A session waiting for approval keeps its place until its time is over |
 | `HAYCHAT_REGISTRATION_IP_ATTEMPTS_BURST` | `30` (0 to 10000) | Size of each address's attempt bucket. Starting to sign up and every invite code sent take one token; with none left, a new session is refused (as above) and a code is answered "Too many sign-up attempts from your network; try again later". A refusal takes no token |
 | `HAYCHAT_REGISTRATION_IP_ATTEMPTS_PER_MINUTE` | `10` (1 to 10000) | Tokens the attempt bucket gets back per minute, up to its size |
 | `HAYCHAT_REGISTRATION_IP_REQUESTS_PER_HOUR` | `10` (0 to 10000) | Sign-up requests (Invite + approval mode) one address may make in an hour, as a bucket of that size refilled at that rate. Past it a code is answered "Too many sign-up requests from your network; try again later" before the server reads it, so a code with **Skip approval** is refused too until a token comes back. Only requests this server process made count, not those from before a restart |
@@ -390,6 +391,40 @@ Every other refusal from before a connection is encrypted is logged at every lev
 connection: `[Main] Refused a sign-in on peer N before it had keys: REASON`, for example
 `Unsupported protocol version` for a client that has to be updated. Clients cannot show most of
 these reasons ([protocol.md](protocol.md#what-a-sign-in-shows-protocol-56)).
+
+### Connections That Are Not Signed In
+
+A server takes 16 connections per unit of `HAYCHAT_MAX_NETWORK_THREADS`, 64 by default. A
+connection has one of these places from its first datagram on, before the server knows who it is.
+These variables (#419) keep connections that do not sign in from taking the places that members
+need, whether they say nothing, stop halfway, or never finish connecting. The clamping is that of
+the [sign-up limits](#sign-up-limits), and an address is one as there.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HAYCHAT_SIGN_IN_SECONDS` | `15` (5 to 600) | How long a connection may take to sign in. After that it is told "Sign-in took too long" and disconnected. HayChat's client gives up a sign-in after 10 seconds itself and tries again. `0` does not turn it off, it is raised to 5 |
+| `HAYCHAT_SIGN_UP_SECONDS` | `600` (10 to 3600) | How long a sign-up may take, from the form to the account, and so how long one that waits for approval stays connected. After that it gets "Sign-up took too long". The form stays filled in, and **Sign up** connects again by itself; a request that waits is kept too, and **Check again** asks for it |
+| `HAYCHAT_SIGN_IN_IP_PERCENT` | `50` (0 to 100) | The share of the places without a member that one address may hold with connections that are not signed in: 32 of 64 on an empty server. `0` or `100` turns it off |
+| `HAYCHAT_SIGN_IN_PERCENT` | `75` (0 to 100) | The share that all such connections may hold together, 48 of 64. The rest is for the addresses that somebody signed in from since the service started, so members get back in during a flood. Such an address may have this share for itself. `0` or `100` turns it off |
+
+A connection past a share is left unanswered, as on a full server: an answer would need a place.
+The client asks again within the same attempt, so when 64 members behind one address come back
+after a restart, half of them connect at once and the others as those sign in, a few seconds later
+and without a failed attempt. The server logs one line a minute for each share, at every level, with
+how many it left out before it:
+`[Network] Left a connection from ADDRESS unanswered: too many connections from this address are not
+signed in`, or `too many connections in all`. A connection that ran out of time has the line
+`Refused a sign-in on peer N before it had keys: Sign-in took too long`.
+
+What a peer does with its place makes no difference: a sign-up form, a connection that is still
+being made and one that was told to leave count too. The last two lose their place after 5 seconds,
+however slow they claim to be.
+
+With a UDP proxy in front everybody has the proxy's address. Once somebody signed in the proxy's
+address has `HAYCHAT_SIGN_IN_PERCENT`, so members and strangers share it: limit connections at the
+proxy too. The shares do not help against somebody who sends from many addresses, or who has or can
+make accounts: they keep strangers from filling a server, not members. On a server where anybody may
+sign up (Open), somebody can make accounts and take places as a member.
 
 ### Retired Variables
 

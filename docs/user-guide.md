@@ -214,8 +214,11 @@ the room, instead of signing you in. The rules behind it are in
 - **Sign up** sends it. The screen says the name your account will get; change it in Server
   settings first if you want another. A code that is not valid ("This invite code is not valid",
   also for an expired, revoked or used-up one) stays in the field so you can fix it.
-- **Waiting for approval:** the request waits until someone approves it. Keep the client open
-  and you are signed in as soon as it is approved; otherwise **Check again** later.
+- **Take your time.** The server stops waiting for the form after a while (10 minutes on most
+  servers) or a few codes that were not valid. The screen says so, what you typed stays, and **Sign
+  up** connects again and sends it.
+- **Waiting for approval:** the request waits until someone approves it. If that is within those 10
+  minutes and the client is open, you are signed in at once; otherwise **Check again** later.
 - **Sign-up declined:** shown with the reason, if one was given, like a ban: the client does not
   try again until you press **Start again**.
 - An account made with a room code is **restricted** to that room: you see only the people you
