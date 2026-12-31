@@ -486,7 +486,6 @@ configTestLoadFrom :: proc(configHome: string) -> Config {
 }
 
 // The same for a profile that may be refused. The caller frees both.
-@(private = "file")
 configTestTryLoadFrom :: proc(configHome: string) -> (config: Config, err: ConfigError) {
 	configTestSetEnv("XDG_CONFIG_HOME", configHome)
 	XDG_CONFIG_HOME = ""

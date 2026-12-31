@@ -294,3 +294,90 @@ testDamagedDeviceEntriesAreRefused :: proc(t: ^testing.T) {
 		)
 	}
 }
+
+// A profile as v0.1.0-rc7 wrote it, which is the oldest one that testers have.
+@(private = "file")
+rc7Config :: proc(config: Config) -> string {
+	return fmt.tprintf(
+		`{{"private_key":"%s","public_key":"%s","display_name":"Alice","servers":[{{"id":1,` +
+		`"name":"home","short_name":"H","host":"127.0.0.1","port":12345,` +
+		`"pinned_server_public_key":"%s","pinned_server_fingerprint":"%s","user_voice":[],` +
+		`"use_invite_code":false}}],"device_id":"00112233445566778899aabbccddeeff",` +
+		`"encryption_private_key":"%s","encryption_public_key":"%s",` +
+		`"encryption_key_signature":"%s","encryption_key_created_at":%d,` +
+		`"encryption_kem_seed":"%s"}}`,
+		config.private_key,
+		config.public_key,
+		strings.repeat("5e", 32, context.temp_allocator),
+		strings.repeat("c7", 32, context.temp_allocator),
+		config.encryption_private_key,
+		config.encryption_public_key,
+		config.encryption_key_signature,
+		config.encryption_key_created_at,
+		config.encryption_kem_seed,
+	)
+}
+
+// The first start with an old profile, which fails to save at every step in turn, and the start
+// after that. The account keeps its keys, the only computer stays the one whose key is the account
+// key, and what the first start may have told the servers fits what the second one says.
+@(test)
+testTheFirstStartOfAnOlderProfile :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		_ = t
+		return
+	}
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	dir := configTestCreateTempDir("haychat_first_start")
+	defer configTestRemovePathIfExists(dir)
+	os.make_directory(fmt.tprintf("%s/haychat", dir))
+	path := fmt.tprintf("%s/haychat/config.json", dir)
+	made := testConfigWithServers({})
+	defer Config_deinit(&made)
+	assert(ensureEncryptionKey(&made), "expected an encryption key")
+	text := rc7Config(made)
+
+	@(thread_local)
+	failsAt: Maybe(FileWriteStep)
+	defer fileWriteTestHook = nil
+	for step in ([]Maybe(FileWriteStep){.Create, .Mode, .Write, .Flush, .Rename, nil}) {
+		assert(os.write_entire_file(path, text) == nil, "expected the old profile")
+		failsAt = step
+		fileWriteTestHook = proc(step: FileWriteStep, _: string) -> bool {
+			return step == failsAt
+		}
+		first, err := configTestTryLoadFrom(dir)
+		defer Config_deinit(&first)
+		fileWriteTestHook = nil
+		assert(err.kind == .None, fmt.tprintf("%v: expected it to start, got %v", step, err))
+		saved := string(keyBackupTestReadFile(path))
+		testing.expectf(t, (saved == text) == (step != nil), "%v: got %s", step, saved)
+
+		second, secondErr := configTestTryLoadFrom(dir)
+		defer Config_deinit(&second)
+		assert(secondErr.kind == .None, fmt.tprintf("%v: expected it again, got %v", step, err))
+		for config in ([]Config{first, second}) {
+			testing.expect_value(t, config.private_key, made.private_key)
+			testing.expect_value(t, config.encryption_kem_seed, made.encryption_kem_seed)
+			testing.expect_value(t, config.encryption_private_key, made.encryption_private_key)
+			testing.expect_value(t, config.display_name, "Alice")
+			testing.expect_value(t, len(config.servers), 1)
+			testing.expect_value(t, len(config.older_encryption_keys), 0)
+			testing.expect(t, !config.device.isSet, "expected the account key to go on signing")
+			testing.expect_value(t, len(config.device_lists), common.DEVICE_LISTS_ENABLED ? 1 : 0)
+		}
+		if !common.DEVICE_LISTS_ENABLED {
+			continue
+		}
+		// The server has the list of the first start.
+		learned := learnt(&second, ..Config_deviceListBytes(first)[:])
+		testing.expectf(t, !learned.newKey, "%v: expected no new key", step)
+		devices := devicesOf(second)
+		testing.expect_value(t, len(devices), 1)
+		key, _ := Config_deviceKey(second)
+		testing.expect(t, devices[0].deviceKey == key, "expected this computer")
+		testing.expect_value(t, len(second.own_devices), 1)
+	}
+}
