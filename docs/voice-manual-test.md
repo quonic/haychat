@@ -465,6 +465,59 @@ back, and no different after it. The cause of that was not looked for.
 `testJitterBufferGivesDelayBackInALongTalk` and `client/voice_give_back_test.odin` keep these
 properties, and `dev/voice-proof.sh` (delay given back) shows them between two clients.
 
+## Opus DTX (#88)
+
+DTX lets the encoder stop during silence: one or two bytes per frame that need not be sent, and a
+real packet every 400 ms. It stays off. The voice activity gate already sends nothing in silence, so
+DTX could only help while the gate is held open: push-to-talk held without speaking, or noise above
+the threshold.
+
+Measured on 2026-12-30 on the same host (PipeWire 1.6.12, quantum 2048), a private server on
+loopback, `main` against a build with `dtx = true` that does not send packets of two bytes or less.
+The gate was held open for 12 s per row. The numbers are all UDP datagrams of both directions with
+their IP headers, with whatever else the two clients send, from the server's network counters:
+
+| Microphone | Runs each | DTX off | DTX on |
+| --- | --- | --- | --- |
+| Silence (dither at −96 dBFS) | 3 | 63 kbit/s | 61–62 kbit/s |
+| Steady pink noise, −51 dBFS | 3 | 92–93 kbit/s | 90–92 kbit/s |
+| The same noise after one loud sound of 0.1 s | 3 | 91–93 kbit/s | 10 kbit/s |
+| Steady noise, RNNoise on | 1 | 58 kbit/s | 9 kbit/s |
+| Steady noise, encrypted room | 1 | 145 kbit/s | 140 kbit/s |
+| Noise after a loud sound, encrypted room | 1 | 141 kbit/s | 14 kbit/s |
+
+The client's engine alone, 30 s of input per row, one direction, counted as Opus plus 78 bytes per
+datagram (voice header and tag 38, ENet 12, IP and UDP 28):
+
+| Input, gate held open | DTX off | Every packet sent | Small packets not sent |
+| --- | --- | --- | --- |
+| Pink noise at −60, −50, −40 or −30 dBFS, or a hum | 50–52 kbit/s | the same | the same |
+| Speech with pauses of 2.2 s over noise at −50 dBFS | 53 kbit/s | 44 kbit/s | 30 kbit/s |
+| The same, encrypted room | 77 kbit/s | 77 kbit/s | 42 kbit/s |
+| Speech with pauses over noise at −40 dBFS | 52 kbit/s | the same | the same |
+
+- **An open gate over steady noise:** DTX saves nothing by itself. libopus took noise for silence only
+  when it was far below something louder that came before, as at −50 dBFS after speech with peaks at
+  −12 dBFS. At −40 dBFS, loud enough to hold the gate open, it did not.
+- **Push-to-talk held in silence:** it can save about 85 to 90 %, some 40 kbit/s for the speaker and
+  for each listener, after speech or with noise suppression on. That lasts only as long as somebody
+  holds the key and says nothing.
+- **What the listener's jitter buffer does:** it cannot tell a pause from loss. Each one is
+  concealed for five frames and then silent, and every packet in between starts a new talk spurt:
+  29 to 31 spurts and 150 to 160 concealed frames in 12 s without one lost frame. In the engine
+  alone, with 5 % of the frames lost in 30 s of speech with pauses, it concealed 177 frames instead
+  of 3, so the counters no longer show the loss. The noise is chopped: two thirds of the time
+  silent, on and off 2.4 times a second. With RNNoise on there is nothing to chop.
+- **Speech after a pause** is whole (its first 60 ms within 0.5 dB), but its delay moves. In the
+  engine alone it is 66 ms in every sentence without DTX and 46 to 166 ms with it. Clicks every
+  second had a p95 of 158 and 173 ms against 141 and 142 ms (2 runs each).
+- **Encrypted rooms:** every packet is padded to one size. Sent, the small packets save nothing. Not
+  sent, they show anybody on the path when the speaker pauses while holding the key.
+
+To turn it on, listeners would first need to be told of a pause and fill it with noise of their own,
+which older clients do not. That is a lot for a key held in silence. Sending the small packets as
+they are avoids all of it, but saves only the Opus bytes: 17 % in the row above.
+
 ## Noise Suppression (RNNoise, #170)
 
 Measured on 2026-11-25 on the same host (PipeWire 1.6.11, quantum 2048), `main` with #170, the
