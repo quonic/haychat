@@ -22,7 +22,7 @@ PANEL_PADDING :: 8
 viewApp :: proc(state: ^State, ctx: ^ui.Context) {
 	// Last, on top of whichever screen is drawn, after it recorded its right-clicks.
 	defer viewContextMenu(state, ctx)
-	// Share screen's monitor picker (#208), under the context menu.
+	// The Screen button's monitor picker (#208), under the context menu.
 	defer viewMonitorPicker(state, ctx)
 	// Under the context menu: the Remove attachment confirmation (F4).
 	defer viewAttachmentRemoveDialog(state, ctx)

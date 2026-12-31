@@ -1,7 +1,7 @@
 package client
 
 // Screen sources (#89 design 8.2, #210, #211): what the platform can share and the monitors
-// SDL knows, for the voice bar's Share screen button and its monitor picker (V-E), and the
+// SDL knows, for the voice bar's Screen button and its monitor picker (V-E), and the
 // screen:* specs of video_source.odin. The Linux backends are in video_screen_linux.odin
 // (screen:portal through the Wayland portal and PipeWire, screen:x11 through XShm), the
 // Windows one in video_screen_dxgi.odin (screen:dxgi through DXGI Desktop Duplication, with

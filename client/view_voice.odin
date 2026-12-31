@@ -124,7 +124,7 @@ voiceBarHeight :: proc(ctx: ^ui.Context, view: ^VoiceBarView, width: f32) -> f32
 		height += ui.wrappedTextHeight(ctx, view.note, width) + padding
 	}
 	if view.showVideo {
-		// #208: Camera and Share screen under Mute, Deafen and Leave, and the last video error.
+		// #208: Camera and Screen under Mute, Deafen and Leave, and the last video error.
 		height += ui.dp(ctx, ROW_HEIGHT) + ui.dp(ctx, 4)
 		if len(view.videoError) > 0 {
 			height += ui.wrappedTextHeight(ctx, view.videoError, width) + padding

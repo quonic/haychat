@@ -291,7 +291,7 @@ try and what to tell us.
   Deafen and Leave). Both of you should see it in the call area at the top of the room within a
   second or two, and "You" for your own. Try **Settings → Video** first: pick your camera,
   **Show preview**, and try 360p, 480p and 720p at 15 and 30 fps.
-- **Screen:** press **Share screen**. On Wayland your desktop asks what to share (a monitor or
+- **Screen:** press **Screen**. On Wayland your desktop asks what to share (a monitor or
   a window); on X11 and Windows HayChat lists your monitors. The others see a **Watch** button
   and nothing is sent to them until they press it. Try a window with small text (a code editor,
   a document) and scroll it, then a video playing.
