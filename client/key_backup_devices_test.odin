@@ -401,3 +401,35 @@ testKeyBackupDatesThePins :: proc(t: ^testing.T) {
 	)
 	testing.expect(t, !isKept, "expected the date gone from the file too")
 }
+
+// While an account has one device, a restore over the same account takes the backup's encryption
+// key into use. The one that it replaces still opens what was sealed to it, also after the same
+// backup was restored twice.
+@(test)
+testARestoreOverTheSameAccountKeepsTheReplacedKey :: proc(t: ^testing.T) {
+	if common.DEVICE_LISTS_ENABLED {
+		return // testARestoreOnARemovedComputer
+	}
+	root := configTestCreateTempDir("hc86_same_account_key")
+	defer configTestRemovePathIfExists(root)
+	desktop := newComputer(root, "desktop", "Alice")
+	defer Config_deinit(&desktop.config)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	backUp(desktop, &contents)
+	early := Config_encryptionKeyID(desktop.config)
+	common.wipeAndDeleteString(&desktop.config.encryption_private_key)
+	common.wipeAndDeleteString(&desktop.config.encryption_public_key)
+	common.wipeAndDeleteString(&desktop.config.encryption_kem_seed)
+	assert(ensureEncryptionKey(&desktop.config), "expected another encryption key")
+	late := Config_encryptionKeyID(desktop.config)
+	for _ in 0 ..< 2 {
+		restore(t, &desktop, &contents)
+		held := Config_heldKeys(desktop.config)
+		used := Config_encryptionKeyID(desktop.config)
+		testing.expect(t, used == early, "expected the backup's key in use")
+		testing.expect(t, slice.contains(held[:], late), "expected the replaced key kept")
+		testing.expect_value(t, len(desktop.config.older_encryption_keys), 1)
+		testing.expect(t, !desktop.config.device.isSet, "expected no device key")
+	}
+}

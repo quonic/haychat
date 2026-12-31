@@ -1956,9 +1956,16 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
   current encryption key and the older ones that only open, the account's newest lists, and
   `own_devices`. So a change of keys and lists is one write. The new file is flushed first and only
   then used, in this order: copy, change, write, take over, tell the servers which older keys there
-  are, publish the list and the bundle together. A client that ends anywhere in between starts
-  either without the change or with all of it (`testAClientThatEndsInAChangeGoesOn` stops it after
-  every step of the write).
+  are, publish the list, and the bundle with it or as soon as the server has the list. A client that
+  ends anywhere in between starts either without the change or with all of it
+  (`testAClientThatEndsInAChangeGoesOn` stops it after every step of the write).
+- **A list that a server sends is in the key store first,** with the account's own pin, and then in
+  `config.json`. A client that ends between the two finds it in the pin at its next sign-in and takes
+  it into the profile, with a new key after a removal, before it publishes anything
+  (`testAClientThatEndsBetweenPinAndProfile`).
+- **A server gets the new bundle once it has every list that the bundle names.** With several
+  servers, the ones that did not tell of the change are asked what they have, get what they lack, and
+  then the bundle. One that refuses the bundle for its lists is asked again after a pause.
 - **The current encryption key is always newer than every removal in the profile's lists.** A list
   with a removal and the new key are in one write, wherever the list came from. If the profile
   cannot be written, nothing is published until it can, because a bundle that names the removal and

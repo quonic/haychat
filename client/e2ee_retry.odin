@@ -110,6 +110,22 @@ State_e2eePublishRefusedForNow :: proc(state: ^State, serverID: int) {
 	}
 }
 
+// ENCRYPTION_KEY_LISTS_MESSAGE (protocol 50, #86): this device's bundle names a list that the
+// server does not have, or lacks a removal that it has. The server is asked for the account's keys
+// after the first pause, so that one that goes on refusing is not asked without end. Its answer
+// brings what is missing here, what it lacks goes to it, and then the bundle goes out again
+// (State_e2eeOwnListsChanged).
+State_e2eePublishRefusedForLists :: proc(state: ^State, serverID: int) {
+	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
+		e2ee := &state.e2ee[index]
+		e2ee.published = false
+		if !E2EERetry_paused(e2ee.keyRetry, State_e2eeNowMS(state)) {
+			E2EERetry_failed(&e2ee.keyRetry, State_e2eeNowMS(state), rand.float64())
+		}
+		State_ownListsRefused(state, serverID)
+	}
+}
+
 // The server goes on refusing what is sealed to this profile's own key (room_chains.odin): the
 // bundle goes out again (State_e2eeTick) once the server gives back a change, or after as long
 // when it did not say that the changes are used up. Returns when that is.

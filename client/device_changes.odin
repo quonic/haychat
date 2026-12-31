@@ -124,13 +124,19 @@ State_keepOwnLists :: proc(state: ^State, lists: [][]u8) -> bool {
 		fmt.println("[Info] A device was removed from the account: this one has a new key")
 		State_ownKeyReplaced(state)
 	}
-	// More lists than a signature can name became one, which the pins have to know as well.
+	// Every pin learns them, also the one list that more than a signature can name became. Its
+	// server may lack them and is asked. Only then does a server get a bundle: one that names a
+	// list which the server does not have is refused.
 	own := Config_deviceListBytes(state.config)
 	for &e2ee in state.e2ee {
-		if State_ownPin(state, e2ee.serverID) != nil &&
-		   State_ownListsLearn(state, e2ee.serverID, own[:]) {
+		if pin := State_ownPin(state, e2ee.serverID);
+		   pin != nil && State_ownListsLearn(state, e2ee.serverID, own[:]) {
 			State_e2eeSaveStore(state, &e2ee)
+			State_e2eeAskAgain(state, e2ee.serverID, pin.userID)
 		}
+	}
+	for index in 0 ..< len(state.e2ee) {
+		State_e2eeOwnListsChanged(state, state.e2ee[index].serverID)
 	}
 	return true
 }
@@ -157,16 +163,13 @@ State_keepPinnedOwnLists :: proc(state: ^State, serverID: int) -> bool {
 }
 
 // The config has another encryption key than before: the servers hear which older ones this device
-// still has, and get its new bundle.
+// still has, and get its new bundle after that (State_e2eeOwnListsChanged).
 @(private = "file")
 State_ownKeyReplaced :: proc(state: ^State) {
 	for &e2ee in state.e2ee {
 		e2ee.published = false
 		e2ee.heldKeysDue = true
 		State_sendHeldKeys(state, e2ee.serverID)
-	}
-	for index in 0 ..< len(state.e2ee) {
-		State_e2eePublish(state, state.e2ee[index].serverID)
 	}
 }
 
