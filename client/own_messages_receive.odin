@@ -453,11 +453,16 @@ State_receiveOwnLost :: proc(
 		fmt.println("[Warning] A computer was called lost, but not by this account")
 		return true
 	}
+	// This one is in the user's hands. If it were not, it would be off the list and not hear this.
+	known := State_ownDeviceLists(state)
+	lostKey := common.KnownDeviceLists_currentDevice(known, answers.lost.deviceKey)
+	if ownKey, hasKey := Config_deviceKey(state.config); hasKey && lostKey == ownKey {
+		fmt.println("[Warning] Another computer of this account calls this one lost. It is not")
+		return true
+	}
 	if !State_learnLostDevice(state, answers.lost) {
 		return false
 	}
-	known := State_ownDeviceLists(state)
-	lostKey := common.KnownDeviceLists_currentDevice(known, answers.lost.deviceKey)
 	e2ee := State_e2eeOfServerKey(state, answers.serverIdentityPublicKey)
 	if e2ee == nil || State_anyIsLost(state, {from.deviceKey}) {
 		return true
@@ -467,7 +472,7 @@ State_receiveOwnLost :: proc(
 			deviceKey = lostKey,
 			answer    = answer,
 			toldBy    = from.deviceKey,
-			toldAt    = e2eeNowUnix(),
+			heardAt   = ownNowMS(),
 		}
 		if KeyStore_hearLostAnswer(&e2ee.store, told) {
 			e2ee.toldChanged = true

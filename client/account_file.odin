@@ -183,6 +183,7 @@ accountFileLoad :: proc(
 			defer Config_deinit(&next)
 			if learned, ok := Config_learnDeviceLists(&next, file.lists[:], now);
 			   ok && learned.changed {
+				Config_takeBackAllNames(&next)
 				Config_swapDevices(config, &next)
 				changed = true
 			}

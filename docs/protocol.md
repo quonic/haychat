@@ -1564,12 +1564,15 @@ seal something to its account.
   invalid key either, and a digest answer that says it for such an account makes the client
   fetch the bundle. Without that rule "no bundle", followed by the expected digest, would have
   cleared the warning. Only a bundle that verifies against the pin, or the user trusting the new
-  key, does. **A lying server** can answer with the digest the client expects and so hide that
-  an account's key changed, or name a different one and cause a needless download. The hidden
-  change shows as soon as the bundle is next fetched: before anything is sealed to the account,
-  unless the client still has the pinned key in memory from before a reconnect. Whatever is
-  sealed meanwhile goes to the pinned keys and nobody else, and the server could always hold
-  back a new bundle by sending the old one.
+  key, does. When the user list says it for a pinned account, the client asks for the bundle, and
+  calls the key missing only after that answer or the one to its digest request (#445). The answer
+  with the bundle also has the device lists that say why there is no key, and a digest answer never
+  calls the bundle of an account with lists missing. **A lying server** can answer with the
+  digest the client expects and so hide that an account's key changed, or name a different one and
+  cause a needless download. The hidden change shows as soon as the bundle is next fetched: before
+  anything is sealed to the account, unless the client still has the pinned key in memory from
+  before a reconnect. Whatever is sealed meanwhile goes to the pinned keys and nobody else, and the
+  server could always hold back a new bundle by sending the old one.
 - **Outdated accounts (#260).** An account whose client has not signed in since protocol 39 has
   only a version 1 bundle. `ServerUserKeys` and `ServerUserKeyDigests` list it in
   `outdatedUserIds`, and `UserSummary.encryptionKey` is `Outdated`. The client says "<name>
@@ -2097,15 +2100,18 @@ key, which is open for the removal anyway. So a thief cannot say it of another c
 48  64  Ed25519(account key, "haychat-lost-device-v1" ‖ account key ‖ bytes 0 to 48)
 ```
 
-Of two about one computer the later one counts. It is never taken back.
+Of two about one computer the later one counts. It is never taken back. **It has no effect as long as
+the account's merged lists do not have the computer as removed:** a server can hand out the word and
+keep the list back. A client drops one that names itself.
 
 **Between the account's computers** it goes as an item of kind 7, in the lane for urgent messages:
 the word, a server's identity key, and answers of 26 bytes each about that server's rooms: room,
 account (0: the room's rule about who may invite), what the lost computer did to that account (let
 in 1, made a manager 2, took out 4, took the manager role 8, changed the rule 16), whether it stays
 so, and when the user said it. Without answers the server's key is zeros. A computer passes on the
-word, and only those answers that were given on itself. The word counts whoever sent it. The answers
-count as the word of the computer that sent them. If that one is lost too, they are gone.
+word, and only those answers that were given on itself and that the user has not changed on another
+one since. The word counts whoever sent it. The answers count as the word of the computer that sent
+them, and none is later than when it arrived. If that one is lost too, they are gone.
 
 **The server's help.** Only a manager can sign somebody out of an encrypted room. A member who is
 none sends `ClientRemoveAddedByLost{roomId, userId, lost}`, and the server writes its own unsigned
@@ -2134,7 +2140,10 @@ this is so:
 | 8 AddedTooLongAgo | More than 90 days before the removal |
 | 9 DeviceNotRemoved | The server has no list yet that removes the computer. The client asks again later |
 | 10 Invalid | The account did not sign that word |
-| 11 Failed | The log is damaged, or the database did not take the entry. The client asks again later |
+| 11 Failed | The log is damaged, the database did not take the entry, or the session asks too often: at most 20 at once, and one more every two seconds. The client asks again later |
+
+The entry itself does not say who asked for it. The server writes that into its own log, a line that
+begins with `[RoomLog]`.
 
 Nobody can check the day that the user names. Without the last rule a member could call an old
 computer of theirs stolen, and throw out everybody whom they ever invited. People whom such a person

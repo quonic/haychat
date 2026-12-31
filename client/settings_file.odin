@@ -110,6 +110,7 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"passphrase_changed_at",
 	"passphrase_ask_after",
 	"passphrase_files_after",
+	"passphrase_seek_after",
 	"passphrase_try_after",
 	// What the user said of copies of this very profile.
 	"servers.copy_question_after",

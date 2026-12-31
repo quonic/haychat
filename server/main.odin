@@ -303,6 +303,8 @@ RouterPeerSession :: struct {
 	// session may still send, and its questions and confirmations about those for itself.
 	ownDeviceMessages:         RequestBucket,
 	ownDeviceRequests:         RequestBucket,
+	// Protocol 60 (router_lost_device.odin): the ClientRemoveAddedByLost that it may still send.
+	lostDeviceHelpRequests:    RequestBucket,
 	// Protocol 54: the older encryption keys that the device says it still has (ClientHeldKeys).
 	heldKeys:                  [common.HELD_KEYS_MAX]common.EncryptionKeyID,
 	heldKeyCount:              int,

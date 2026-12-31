@@ -10,9 +10,10 @@ import "core:strings"
 // Drawn by view_lost.odin; what the answers do is in room_lost.odin and room_undo.odin.
 
 DEVICES_LOST_ROOMS_TEXT ::
-	"Until everybody you take out is gone, this computer writes nothing in that room. You can " +
-	"change your answer later. The days are what the computers wrote down that did it, so a day " +
-	"can be wrong."
+	"You can change \"May stay\" later. \"Take out\" happens at once in a room where you may do that: " +
+	"if you change your mind, somebody has to add the person again. Until everybody you take out " +
+	"is gone, this computer writes nothing in that room. The days are what the computers wrote " +
+	"down that did it, so a day can be wrong."
 DEVICES_LOST_MARKS_TEXT ::
 	"Somebody else may have marked them, to make you trust a false key. Compare the numbers in " +
 	"person or over a call that you trust."

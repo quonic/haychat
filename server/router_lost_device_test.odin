@@ -4,6 +4,7 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
@@ -78,6 +79,25 @@ removedResult :: proc() -> common.DatabaseRemoveAddedByLostResult {
 	return result
 }
 
+// What the server writes to its log when the database answers. Temporary.
+answerAndReadLog :: proc(
+	h: ^RouterTestHarness,
+	query: DatabaseQuery,
+	result: common.DatabaseRemoveAddedByLostResult,
+) -> string {
+	read, write, pipeErr := os.pipe()
+	assert(pipeErr == nil, fmt.tprintf("expected a pipe: %v", pipeErr))
+	stdout := os.stdout
+	os.stdout = write
+	routerDevicesTestAnswer(h, query, result)
+	os.stdout = stdout
+	os.close(write)
+	log, readErr := os.read_entire_file(read, context.temp_allocator)
+	os.close(read)
+	assert(readErr == nil, fmt.tprintf("expected the log: %v", readErr))
+	return string(log)
+}
+
 @(test)
 testRemovalOfWhomALostComputerLetIn :: proc(t: ^testing.T) {
 	routerTestLock(t)
@@ -106,7 +126,11 @@ testRemovalOfWhomALostComputerLetIn :: proc(t: ^testing.T) {
 		request.serverIdentityPublicKey == h.state.serverIdentityPublicKey,
 		"expected the request with the session's own account",
 	)
-	routerDevicesTestAnswer(&h, query, removedResult())
+	log := answerAndReadLog(&h, query, removedResult())
+	assert(
+		strings.contains(log, "[RoomLog] User 42 had user 9 taken out of room"),
+		fmt.tprintf("expected who asked in the server's log, got %q", log),
+	)
 	drain := routerVoiceTestDrain(&h, clients[:])
 	defer RouterVoiceTestDrain_deinit(&drain)
 	// The one who asked finds the entry in the log before the answer; who is gone hears it too.
@@ -181,17 +205,54 @@ testRequestsAboutALostComputerAreChecked :: proc(t: ^testing.T) {
 			MainRouterState_failPendingDatabaseRequests(&h.pm, &h.state, "gone")
 			IPC__database_query_request_deinit(query.request)
 		} else {
-			routerDevicesTestAnswer(
-				&h,
-				query,
-				common.DatabaseRemoveAddedByLostResult{result = .OtherAdded},
-			)
+			log := answerAndReadLog(&h, query, {result = .OtherAdded})
+			assert(!strings.contains(log, "[RoomLog]"), log)
 		}
 		drain := routerVoiceTestDrain(&h, clients[:])
 		defer RouterVoiceTestDrain_deinit(&drain)
 		assert(len(drain.packets) == 1, "expected one answer")
 		expectAnswer(&drain, 1, failed ? .Failed : .OtherAdded)
 	}
+}
+
+// Each request has the database go through a whole log under the room's lock. Past its limit a
+// session hears that it did not work, and the database hears nothing. The limit is the session's
+// own, and comes back with time.
+@(test)
+testRequestsAboutALostComputerAreLimited :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := [?]RouterVoiceTestClient{{peerID = 1, userID = 42}, {peerID = 2, userID = 43}}
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+	words: [2][common.LOST_DEVICE_SIZE]u8
+	for client, index in clients {
+		words[index] = common.encodeLostDevice(lostWord(client))
+	}
+	asks :: proc(h: ^RouterTestHarness, client: ^RouterVoiceTestClient, word: []u8) {
+		ask(h, client, word)
+		IPC__database_query_request_deinit(routerPollDatabaseQuery(h).request)
+	}
+	for _ in 0 ..< common.LOST_DEVICE_HELP_REQUESTS_BURST {
+		asks(&h, &clients[0], words[0][:])
+	}
+	ask(&h, &clients[0], words[0][:])
+	routerTestExpectNoDatabaseQuery(&h, "expected nothing asked past the limit")
+	drain := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&drain)
+	assert(len(drain.packets) == 1, "expected one answer")
+	expectAnswer(&drain, 1, .Failed)
+
+	asks(&h, &clients[1], words[1][:])
+	bucket := &(&h.state.peerSessions[1]).lostDeviceHelpRequests
+	bucket.at = time.tick_add(bucket.at, -5 * time.Second)
+	for _ in 0 ..< 2 {
+		asks(&h, &clients[0], words[0][:])
+	}
+	MainRouterState_failPendingDatabaseRequests(&h.pm, &h.state, "gone")
+	rest := routerVoiceTestDrain(&h, clients[:])
+	RouterVoiceTestDrain_deinit(&rest)
 }
 
 @(test)

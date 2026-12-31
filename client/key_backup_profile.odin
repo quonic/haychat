@@ -182,6 +182,16 @@ keyBackupCollect :: proc(
 	err, failed = keyBackupCollectInto(contents, config, loaded, keyStoreDir)
 	if err != .None {
 		KeyBackupContents_deinit(contents)
+		return
+	}
+	// Every store in the file has the words about lost computers, also one that they were not used
+	// on yet, of a server that is no longer in the list. The file has them nowhere else.
+	known, _ := Config_deviceLists(config)
+	defer common.KnownDeviceLists_deinit(&known)
+	lostDevices := Config_lostDevices(config)
+	defer delete(lostDevices)
+	for &store in contents.stores {
+		KeyStore_takeBack(&store, &known, lostDevices[:], contents.createdAt)
 	}
 	return
 }
@@ -549,6 +559,7 @@ keyBackupMakeConfig :: proc(
 		next.passphrase_changed_at = 0
 		next.passphrase_ask_after = 0
 		next.passphrase_files_after = 0
+		next.passphrase_seek_after = 0
 		next.passphrase_try_after = 0
 	}
 	if Config_isNewLockedKey(next, contents.lockedKey) {

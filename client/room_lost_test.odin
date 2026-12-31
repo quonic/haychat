@@ -66,6 +66,7 @@ testWhatIsLeftOfALostComputersDoings :: proc(t: ^testing.T) {
 	mallory := Line{.Add, ALICE, L, MALLORY, true, {}}
 	promoted := Line{.AddManager, ALICE, L, MALLORY, true, {}}
 	eve := Line{.Add, MALLORY, X, EVE, false, {}}
+	eveByManager := Line{.Add, MALLORY, X, EVE, true, {}}
 	letIn := Expected{MALLORY, {.LetIn}, .Open, ALICE}
 	cases := [?]Case {
 		{"nothing by the laptop", {create, {.Add, ALICE, D, MALLORY, true, {}}, eve}, {}, {}},
@@ -131,6 +132,45 @@ testWhatIsLeftOfALostComputersDoings :: proc(t: ^testing.T) {
 			{create, mallory, promoted, {.Remove, ALICE, D, MALLORY, true, {}}},
 			{},
 			{{MALLORY, {.MadeManager}, .Open, ALICE}},
+		},
+		{
+			"a manager by somebody who knew nothing, and whom that one let in",
+			{create, mallory, {.AddManager, BOB, X, MALLORY, true, {}}, eveByManager},
+			{},
+			{
+				{MALLORY, {.LetIn, .MadeManager}, .Open, ALICE},
+				{EVE, {.LetIn}, .Open, MALLORY},
+			},
+		},
+		{
+			"such a one taken out, and in again by themselves",
+			{
+				create,
+				mallory,
+				{.AddManager, BOB, X, MALLORY, true, {}},
+				{.Remove, BOB, X, MALLORY, true, {}},
+				{.Add, MALLORY, X, MALLORY, true, {}},
+			},
+			{},
+			{{MALLORY, {.LetIn, .MadeManager}, .Open, MALLORY}},
+		},
+		{
+			"a manager by bob, but the user had said that this one may stay",
+			{create, mallory, {.AddManager, BOB, X, MALLORY, true, {}}, eveByManager},
+			{{ROOM, MALLORY, {.LetIn}, true, 5}},
+			{{MALLORY, {.LetIn}, .Stays, ALICE}},
+		},
+		{
+			"a manager by bob, let in by the desktop",
+			{
+				create,
+				mallory,
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.AddManager, BOB, X, MALLORY, true, {}},
+				eveByManager,
+			},
+			{},
+			{},
 		},
 		{
 			"what a manager by the laptop did",
@@ -562,6 +602,41 @@ testAnAnswerCanBeChanged :: proc(t: ^testing.T) {
 	assert(len(roomChainTestOfKind(.SealedMessage)) == 1, "expected the desktop to write again")
 }
 
+// The stolen laptop only made the rule tighter: nobody reads who did not before. The user is asked
+// whether it stays so, and writes meanwhile. "Leave it so" and "Change it back" are both there.
+@(test)
+testATighterRuleHoldsNothing :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	desktop := &net.computers[.Desktop]
+	roomNetChange(&net, .Desktop, .SetAccess, access = .MemberInvite)
+	roomNetChange(&net, .Laptop, .SetAccess, access = .AdminInvite)
+	roomNetLose(&net, .Desktop, net.laptop)
+	State_roomLogsTick(desktop)
+	places := State_lostPlaces(desktop)
+	assert(
+		len(places) == 1 && places[0].deeds == {.SetAccess} && places[0].status == .Open,
+		fmt.tprintf("expected one question, got %v", places),
+	)
+	note := State_roomLostNote(desktop, SERVER, ROOM)
+	assert(note == "", note)
+	assert(writes(&net, .Desktop, "goes on") != {}, "expected the desktop to write")
+
+	roomNetAnswer(desktop, net.laptop, 0, false)
+	assert(!State_roomWaits(desktop, SERVER, ROOM), "expected it to write until it is undone")
+	roomNetForget(&net)
+	State_roomLogsTick(desktop)
+	action, _ := lastChange()
+	assert(action == .SetAccess, fmt.tprintf("expected the rule changed back, got %v", action))
+	roomNetChanged(&net)
+	assert(
+		State_roomLogVerified(desktop, SERVER, ROOM).access == .MemberInvite &&
+		len(State_lostPlaces(desktop)) == 0,
+		"expected the rule as it was",
+	)
+}
+
 // Guarded by roomLogSendBridgeTestMutex.
 @(private = "file")
 asked: [dynamic; 8]struct {
@@ -637,13 +712,26 @@ testAMemberAsksTheServer :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the reason, got %q", text),
 	)
 
+	// The 90 days are not from today: they end when the computer was removed.
+	assert(
+		State_removeLostDevice(tower, net.phone.key, 1_650_000_000) == .Done,
+		"expected another day taken",
+	)
+	State_roomLogsTick(tower)
+	says(tower, .AddedTooLongAgo)
+	text = State_lostAnswerText(tower, State_lostPlaces(tower)[0])
+	assert(
+		len(asked) == 3 && strings.contains(text, "90 days before the computer was removed"),
+		fmt.tprintf("expected the reason, got %q", text),
+	)
+
 	// An earlier day, and the server does it.
 	assert(
 		State_removeLostDevice(tower, net.phone.key, 1_600_000_000) == .Done,
 		"expected another day taken",
 	)
 	State_roomLogsTick(tower)
-	assert(len(asked) == 3 && asked[2].since == 1_600_000_000, "expected the server asked again")
+	assert(len(asked) == 4 && asked[3].since == 1_600_000_000, "expected the server asked again")
 	says(tower, .Removed)
 	assert(writes(&net, .Tower, "not yet") == {}, "expected the log to count, not the answer")
 	roomNetAppend(&net, .Remove, net.carol)
@@ -671,7 +759,7 @@ testTheOthersLeaveItToTheOneThatWasAsked :: proc(t: ^testing.T) {
 		deviceKey = net.laptop.key,
 		answer    = {ROOM, CAROL, {.LetIn}, false, 5},
 		toldBy    = {0 = 77},
-		toldAt    = e2eeNowUnix(),
+		heardAt   = ownNowMS(),
 	}
 	KeyStore_hearLostAnswer(store, told)
 	State_roomLostChanged(desktop)
@@ -680,7 +768,7 @@ testTheOthersLeaveItToTheOneThatWasAsked :: proc(t: ^testing.T) {
 		len(roomChainTestAppended) == 0 && writes(&net, .Desktop, "waits") == {},
 		"expected it left to the other one",
 	)
-	store.lostAnswers[0].toldAt -= ROOM_UNDO_OTHERS_SECONDS
+	store.lostAnswers[0].heardAt -= ROOM_UNDO_OTHERS_SECONDS * 1_000
 	State_roomLostChanged(desktop)
 	State_roomLogsTick(desktop)
 	action, target := lastChange()

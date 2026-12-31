@@ -210,26 +210,40 @@ it.
 signs with it: Mallory in, Mallory as a manager, Alice's role away, Alice's own `Leave`. Mallory
 lets in others and removes Alice. The server takes part and also shows members different branches of
 the log. Bob, Carol, Alice's third device and two people who read the whole log later hear of the
-removal at different times or never. 60,000 runs of 120 steps; the rules are those of section 8.1.
+removal at different times or never. Bob and Carol also act in good faith: they take out somebody
+whom the laptop let in, let them in again, or make them a manager. So "its reader" is somebody who
+would not be there without the thief's entries. 60,000 runs of 120 steps; the rules are those of
+section 8.1.
 
 | Left out | Encrypted for the stolen laptop by somebody who knew | Encrypted for its reader by somebody who knew, while the laptop could still sign | Encrypted for its reader after Alice wrote in the room | After the server became honest |
 | --- | --- | --- | --- | --- |
 | Nothing | 0 | 0 | 0 | 0 |
-| New chains at once | 32,949 | 0 | 0 | 0 |
-| Waiting for the log | 0 | 38,565 | 0 | 0 |
-| Waiting also after entries by the laptop itself | 0 | 13,808 | 0 | 0 |
-| The wait also ends when Alice is out of the room | 0 | 0 | 0 | **22,746 members wait for ever** |
-| Alice's devices write only after the undo | 0 | 0 | 5,584 | 0 |
-| Alice is asked about *everybody* the laptop let in | 0 | 0 | 637 | 0 |
-| ... and about those whom these people let in | 0 | 0 | 30 | in 2,857 runs a reader stays |
-| Signatures name the log's hash | 0 | 0 | 593 | 0 |
+| New chains at once | 29,831 | 0 | 0 | 0 |
+| Waiting for the log | 0 | 30,980 | 0 | 0 |
+| Waiting also after entries by the laptop itself | 0 | 9,015 | 0 | 0 |
+| The wait also ends when Alice is out of the room | 0 | 0 | 0 | **17,736 members wait for ever** |
+| Alice's devices write only after the undo | 0 | 0 | 7,636 | 0 |
+| Alice is asked about *everybody* the laptop let in | 0 | 0 | 418 | 0 |
+| ... and about those whom these people let in | 0 | 0 | 18 | in 6,215 runs a reader stays |
+| ... and about a role that one of them got in good faith | 0 | 0 | 0 | in 236 runs a reader stays |
+| ... and about what a manager by the laptop's word did, whoever let them in | 0 | 0 | 0 | in 35 runs a reader stays |
+| Signatures name the log's hash | 0 | 0 | 219 | 0 |
 
-The fifth row is a mistake of the previous version of this plan, which the second review found. With
-all rules nobody was left waiting once the server had become honest, no reader was left, and all
-members with the same log encrypted for the same devices, the late readers included.
+The fifth row is a mistake of the previous version of this plan, which the second review found. The
+ninth is one of the first version of the code, which its review found. With all rules nobody was
+left waiting once the server had become honest, no reader was left, and all members with the same
+log encrypted for the same devices, the late readers included. At every version of every branch
+Alice was asked about everybody who was there, or a manager, only because of the thief.
 
-**What no rule prevented:** members encrypted for the laptop's reader 29,424 times before they had
-heard of the removal, 31,266 times after it but before Alice's undo had reached them, and 6,568
+*Not taking out the wrong people* needs rules, too. Without "the last entry about somebody decides"
+Alice's devices took out 614 people whom Bob or Carol had let in again. The server's help for
+somebody who is no manager goes by the newest `Add` (else 641 such people were taken out), never
+against a manager (935), by the server's own clock and not by the date in the entry (else it refused
+6,691 times what it should have done), from the day that Alice names (1,823) and at most 90 days
+before the removal (801).
+
+**What no rule prevented:** members encrypted for the laptop's reader 37,698 times before they had
+heard of the removal, 29,378 times after it but before Alice's undo had reached them, and 9,070
 times while Alice herself was out of the room.
 
 **Finding copies of a profile** by sign-in numbers (section 10.1), 20,000 runs each: a single
@@ -446,7 +460,8 @@ Locked account key, 176 bytes
   1    1   kdf = 1 (argon2id, version 0x13)
   2    2   zero
   4    12  memory in KiB (65536), passes (3), parallelism (1), 4 bytes each, as in PR #278's header
-  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces
+  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces, or the same at
+           the last date; never 0 and never the greatest number (12.2, "The last date")
   24   16  salt
   40   24  nonce
   64   48  XChaCha20-Poly1305(argon2id(passphrase, salt), nonce, account key seed (32),
@@ -1101,7 +1116,8 @@ signature per wrap:** it would need more bytes and one signature per device.
   list back at its sign-in, and from then on the honest server hands out no key from before the
   removal (section 10.5). So the message is not sent to anybody until a device of the contact has
   signed in with a new key. Until MD5 it goes back to the draft with "The server is not providing
-  Bob's key"; MD5 has the better text of section 10.5, and lets it wait.
+  Bob's key"; MD5 has the better text of section 10.5, and lets it wait. It waits from the sign-in
+  on, before the server has answered about Bob (#445).
 - **A device without a usable key bundle** gets no wrap. It shows the row with "This message was
   written before this device could receive it".
 - **Messages from before MD3** stay in one piece, with their two wraps. They open with the key that
@@ -1213,7 +1229,8 @@ members would have ended up with different rooms.)
    out" may wait for a manager who does not exist. So both messages in item 4 have the button "**Let
    Mallory stay**", and so has the grey line below on her own computers. With it she can write there
    again. The dialog says it above the answers: "Until everybody you take out is gone, this computer
-   writes nothing in that room. You can change your answer later."
+   writes nothing in that room. You can change your answer later." (As built it says that "May
+   stay" can be changed later, and that "Take out" happens at once where she may do it.)
 
 | The laptop signed | Undo |
 | --- | --- |
@@ -1279,7 +1296,7 @@ devices into the log:** members would then disagree on whom a message is for. **
 by a device that is removed later:** the thief's and Alice's own entries look the same, and a member
 who was added years ago would fall out of the room. **Going on after entries by the removed device
 and waiting only after others,** as the review suggested: in the model members who knew then
-encrypted 13,808 times for the thief's reader while the laptop could still sign. Waiting for both
+encrypted 9,015 times for the thief's reader while the laptop could still sign. Waiting for both
 costs an honest server one round trip. **Waiting until the log shows the removal, whatever else
 happens,** as this plan had it before: a thief alone could then stop a room for good on an honest
 server, by signing Alice's `Leave` before she removes the laptop.
@@ -2415,8 +2432,12 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   have told that computer everything, as far as they know. If it was the first computer's, it is a
   copy that becomes a device (10.3) and is told everything. If not, the account's lists say that the
   account key was replaced. A computer that knows that and still has no locked key after a minute asks
-  the others for everything, once each time it is started (`testAnOldFolderIsLockedAgain`). Until then
-  the others take it for a protected one.
+  the others for everything (`testAnOldFolderIsLockedAgain`), and again after 30 days if nobody had
+  one (`passphrase_seek_after`). That is how long the servers keep the question for a computer that
+  is off, so asking earlier would add nothing. Until the answer the others take it for a protected
+  one. One rare folder waits longer: one that is put back from the 30 days after a question that
+  nobody could answer, and from before the passphrase. It keeps the clear key until they are over,
+  or until the passphrase is changed.
 
 **What a thief finds**
 
@@ -2457,9 +2478,16 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   key stays where it was and Settings → Devices says so. It can keep the locked key from another
   computer, which is then named as one without the passphrase, or keep back that computer's answer,
   with the same result. It can say that it took the list and
-  forget it: every sign-in gives it again. It cannot make HayChat take an older locked key or one of
-  another account (`testALockedKeyFromAnotherComputer`), and it cannot make it ask for the
-  passphrase, except by the question about copies (10.2), which the user has to answer first.
+  forget it: every sign-in gives it again. It cannot make HayChat replace a copy by an older one, or
+  take one of another account (`testALockedKeyFromAnotherComputer`), and it cannot make it ask for
+  the passphrase, except by the question about copies (10.2), which the user has to answer first.
+- **A computer without a copy takes the first one that comes,** because it has nothing to compare it
+  with. When the passphrase was set and then changed while that computer was off or new, the server can
+  give it the first message and keep back the second for as long as it likes. The computer then opens
+  its key with the passphrase of before the change, and its user hears nothing of the new one. The
+  other computers do not count it as one with the new passphrase. The server cannot make up such a
+  copy or take one from elsewhere: it has to be in a message that a computer of the account wrote for
+  this one. The newer copy takes its place as soon as it comes, on any server that both are on.
 
 **Which computer is which**
 
@@ -2484,9 +2512,20 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   earlier one. The user's other computers still say that the user's own computer was added. A key
   backup whose lists name a device that the user does not know restores without an answer
   (`none`), so nothing is taken for the user's computer that is not.
-- **A list from before this rule,** where a copy took the account key's place with the wish of the
-  user, can look the same. Then the line "added a device" is missing at the contacts, and nothing
-  else follows from it.
+- **A list from before this rule** can look the same: rc8 and `main` before this part removed the one
+  and added the other in one second when a copy or a restored computer took the first computer's place
+  among five. Three things follow from that.
+  - The line "added a device" is missing at the contacts.
+  - The removed first computer, started with this version, takes itself for a copy from before a
+    passphrase, as in the next but one point. While five computers are active it asks which of them
+    goes. When a place has become free it gets a key of its own and is active again **without a
+    question**. It says "This computer is now a device of its own.", and the others say "A device was
+    added to your account" with **Remove it…**. It has the clear key, so no list could keep it out
+    in any case. The tester guide says it.
+  - The account's other computers look for a locked key that nobody has. Each of them asks the others
+    for everything a minute after its start, and then not again for 30 days
+    (`testAnAccountWithoutAPassphraseIsNotAskedForItAgain`). Once the account has a passphrase that
+    ends.
 - **The user's own computers are told all the same.** "Desktop got a key of its own, because your
   account has a passphrase now", with **It was me** and **Remove it…**. A thief who has the clear key
   can write the same into a list, so no computer takes a new key as known by itself.
@@ -2640,9 +2679,17 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 | "I have the passphrase", though a clear key is on it | Only that: the notice about it goes away. A thief who can say it has the clear key, and then the account is lost anyway (the table above). |
 
 With the clear key from before the passphrase a thief can sign a copy of their own, with a passphrase
-that the user does not know and any date, also the last one that there is, after which no other
-passphrase can be set. The user hears "Your account has a new passphrase". They could do as much
-harm with a list, so this changes nothing: whoever has had the clear key has the account for good.
+that the user does not know and any date. The user hears "Your account has a new passphrase". They
+could do as much harm with a list, so this changes nothing: whoever has had the clear key has the
+account for good.
+
+**The last date.** The greatest number is refused as a date, so one more than a date never starts at
+zero again. That alone would only move the end: a copy could be dated one second earlier, and the next
+one would need the date that is refused. So the next one gets the same date then, and its bytes decide,
+as for two that are set in one second. The user can go on changing the passphrase, though it may take
+more than one try, unless the thief has made the copy with bytes that no other can exceed
+(`testACopyOfTheLastSecondDoesNotEndTheChanges`). No rule could prevent that without comparing the date
+with the computer's clock, and then a wrong clock would keep a user from their own passphrase.
 
 #### Removing a lost or stolen computer (6C)
 
@@ -2662,6 +2709,10 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - **It is in `config.json` in the same write as the list that removes the computer,** so neither is
   there without the other. It is never taken back. A later one can name another day, which does not
   bring back what is gone.
+- **On another computer it has no effect until that one has the removal in its lists,** too. A server
+  can hand out the word and keep the list back, and the word alone would take back what a computer in
+  use had said. It is kept, and counts with the list. A word about the computer that hears it is
+  dropped.
 - A computer that was removed as "not used any more" can be called lost afterwards. Then everything
   below begins.
 
@@ -2691,6 +2742,10 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
   for what was done by somebody it had let in or made a manager, until the user says that this one may
   stay. The walk needs nothing from the time before, so a computer that was off, one that was restored
   and one that was added later ask the same.
+- **Also asked about is the manager's role of somebody whom it had let in, whoever gave it.** Bob makes
+  Mallory a manager in good faith, and Mallory lets Eve in as one. Without this rule nobody would ask
+  about Eve. The role also outlives being taken out: a manager lets themselves in again, so it goes
+  first when Mallory is taken out.
 - **The last entry about somebody decides,** also when the lost computer has only put back what it had
   changed. The user may have thrown Mallory out on the laptop, and the thief lets them in again there:
   the log shows the same computer both times. So the user is asked about everybody whose last entry is
@@ -2702,8 +2757,8 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - **Entries that the server wrote** only ever take something away, so they answer a question and never
   raise one. Whoever left by themselves is not asked about.
 - **Taking somebody out does not stop the room.** Only what lets people read holds the messages back:
-  let in, made a manager, changed who may invite. The user is asked about people who were taken out,
-  too, and can write meanwhile.
+  let in, made a manager, let every member invite. The user is asked about people who were taken out,
+  and about a rule that the lost computer made tighter, too, and can write meanwhile.
 - "May stay" is about what was asked. If the lost computer is found to have done something else to the
   same person, that is a new question. "Take out" also holds for what is found later.
 - **Rooms without encryption are not asked about.** They have no signed list of members, so nobody can
@@ -2715,8 +2770,13 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - They are items of kind 7 in the urgent lane, as 6A had reserved it: the word, and the answers about
   one server's rooms. **A computer tells only the answers that were given on itself.** So an answer is
   always the word of whoever sent it, and is gone if that computer turns out to be lost too.
-- Of two answers the later one counts. If the clock of one computer is ahead, an answer that is changed
-  on another one gets a time just after it.
+- Of two answers the later one counts. **None is later than when it arrived here,** as for names, so
+  nobody can date one that outranks all others for good. What the user says here counts whatever came
+  before. If the clock of one computer is up to a day ahead, an answer that is changed on another one
+  gets a time just after it, so that the first one takes it for later, too.
+- **Every computer keeps the last answer of each of the others,** and asks which one counts when it
+  needs it. So an old message that the server hands out again changes nothing, and what a stolen
+  computer answered takes no honest answer with it when it goes.
 - **The computer that was answered on undoes it, and the others only after 30 seconds,** in case that
   one was switched off. Otherwise all of them would sign the same entry at once, and all but one would
   be refused.
@@ -2743,7 +2803,7 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 | They try to | What comes of it |
 | --- | --- |
 | stay in rooms through somebody they let in | The person is asked about on every computer of the account, and so is everybody whom that person let in. Until the answer none of the user's computers writes there. The other members write on, and see the grey line: for them nothing is wrong until a manager acts, the server helps, or the user tells them. |
-| answer for the user | The lost computer's answers are not taken in. On another computer that is in their hands and not yet reported they can answer. The answers go when that one is called lost too, and the question is back. |
+| answer for the user | The lost computer's answers are not taken in. On another computer that is in their hands and not yet reported they can answer. None of them outranks what the user says after it. They go when that one is called lost too, and what the user had said elsewhere counts again, or the question is back. |
 | throw others out with the server's help | Only people whom this account's removed computer let in itself, within the 90 days. That needs the account key's signature, which a thief does not have if there was a passphrase. |
 | use the word when they get hold of it | It names one computer that is off the list for good. Whoever sends it to the server has to be signed in as the account. Another stolen computer could do that, and could take out those whom the first one had let in. |
 | hide what they did by dating it years back | The questions do not go by dates, and the server goes by its own clock |
@@ -2783,8 +2843,15 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - The server cannot tell which computer signed with the account key before the first one got a key of
   its own (4.2). For whom that one let in before, a manager has to act.
 - Between hearing that a computer was removed and hearing that it was lost, another computer can write
-  in the room. Both go out together in the urgent lane, but by the list alone nobody knows why it was
-  removed.
+  in the room. They come by two ways: the list goes to the server, which hands it on, and the word goes
+  from computer to computer in the urgent lane. By the list alone nobody knows why the computer was
+  removed, and a server can hold the word back.
+- **Whom others let in because the lost computer had opened the room is not asked about.** The laptop
+  lets every member invite people, an old member in good faith (or an accomplice) adds Eve, and then the
+  rule is closed again. The log shows only that Eve was added by somebody who may do so. While the room
+  is open the user is asked about the rule, so it takes somebody in the room who acts in that time.
+- **A message that is deleted is deleted in a room that waits, too.** That says nothing to anybody who
+  should not read, so nothing holds it back. A change of a message waits like a new one.
 
 ## 13. How this fits forward secrecy (#85, PR #279)
 

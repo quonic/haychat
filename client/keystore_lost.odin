@@ -32,13 +32,13 @@ KeyStoreTakenBack :: struct {
 KeyStoreLostAnswer :: struct {
 	deviceKey:    common.DevicePublicKeyBytes, // the lost computer
 	using answer: common.LostAnswer,
-	// The computer that the user said it on and when it arrived (Unix seconds); zeros for here.
-	toldBy:       common.DevicePublicKeyBytes,
-	toldAt:       i64,
+	toldBy:       common.DevicePublicKeyBytes, // where the user said it, zeros for here
+	// By this computer's clock (Unix milliseconds): when the user said it here, or when it arrived.
+	heardAt:      u64,
 }
 
-// Format 13, hex. told_by and told_at are left out for an answer that was given here, and user_id
-// for one about who may invite people.
+// Format 13, hex. told_by is left out for an answer that was given here, and user_id for one about
+// who may invite people.
 KeyStoreFileTakenBack :: struct {
 	user_id:    int,
 	device_key: string,
@@ -55,7 +55,7 @@ KeyStoreFileLostAnswer :: struct {
 	stays:       bool,
 	answered_at: u64, // Unix milliseconds
 	told_by:     string `json:"told_by,omitempty"`,
-	told_at:     Maybe(i64) `json:"told_at,omitempty"`,
+	heard_at:    u64,
 }
 
 keyStoreTakenBackFromFile :: proc(
@@ -100,7 +100,7 @@ keyStoreLostAnswerFromFile :: proc(
 		stays      = file.stays,
 		answeredAt = file.answered_at,
 	}
-	entry.toldAt = file.told_at.? or_else 0
+	entry.heardAt = file.heard_at
 	return entry, common.LostAnswer_isValid(entry.answer)
 }
 
@@ -112,13 +112,13 @@ keyStoreLostAnswerToFile :: proc(entry: KeyStoreLostAnswer) -> (file: KeyStoreFi
 		did         = int(transmute(u8)entry.deeds),
 		stays       = entry.stays,
 		answered_at = entry.answeredAt,
+		heard_at    = entry.heardAt,
 	}
 	if entry.userID != 0 {
 		file.user_id = entry.userID
 	}
 	if entry.toldBy != {} {
 		file.told_by = common.encodeBytesToHex(entry.toldBy[:])
-		file.told_at = entry.toldAt
 	}
 	return
 }
@@ -190,7 +190,8 @@ KeyStore_takeBackOne :: proc(
 		}
 	}
 	#reverse for answer, index in store.lostAnswers {
-		if answer.toldBy == lostKey && lostDeviceCanHaveSaid(lost, answer.toldAt) {
+		if answer.toldBy == lostKey &&
+		   lostDeviceCanHaveSaid(lost, i64(answer.heardAt / 1_000)) {
 			ordered_remove(&store.lostAnswers, index)
 		}
 	}
@@ -289,6 +290,87 @@ KeyStore_putAwayTakenBack :: proc(store: ^KeyStore, userID := 0) -> (changed: bo
 
 // ── The answers about rooms ──────────────────────────────────────
 
+// Of each computer there is one answer to a question, the last that it gave. Which of them counts
+// is asked when it is needed. So the answers of a computer that is called lost later take nothing
+// with them that the user has said on another one.
+
+// When an answer was given, as far as this computer can tell: never later than it was heard here.
+// Otherwise a stolen computer that nobody has missed yet could date one so far ahead that nothing
+// outranks it any more.
+@(private = "file")
+lostAnswerTime :: proc(answer: KeyStoreLostAnswer) -> u64 {
+	return min(answer.answeredAt, answer.heardAt)
+}
+
+// Of two from the same millisecond the one counts that takes somebody out: the other one can still
+// be given.
+@(private = "file")
+lostAnswerIsSafer :: proc(answer, other: common.LostAnswer) -> bool {
+	if answer.stays != other.stays {
+		return other.stays
+	}
+	return transmute(u8)answer.deeds > transmute(u8)other.deeds
+}
+
+@(private = "file")
+lostAnswerIsTo :: proc(answer, other: KeyStoreLostAnswer) -> bool {
+	return(
+		answer.deviceKey == other.deviceKey &&
+		answer.roomID == other.roomID &&
+		answer.userID == other.userID \
+	)
+}
+
+// Notes answer under key if it counts more than the one there: the later one does.
+@(private = "file")
+lostAnswerNote :: proc(answers: ^map[$K]KeyStoreLostAnswer, key: K, answer: KeyStoreLostAnswer) {
+	if other, isAnswered := answers[key]; isAnswered {
+		at, otherAt := lostAnswerTime(answer), lostAnswerTime(other)
+		if at < otherAt || (at == otherAt && !lostAnswerIsSafer(answer, other)) {
+			return
+		}
+	}
+	answers[key] = answer
+}
+
+// The answers that count in a room, about what the lost computer did to each account there: the
+// last one that the user gave, on whichever computer. Temporary.
+KeyStore_lostAnswersIn :: proc(
+	store: KeyStore,
+	deviceKey: common.DevicePublicKeyBytes,
+	roomID: int,
+) -> map[int]KeyStoreLostAnswer {
+	answers := make(map[int]KeyStoreLostAnswer, context.temp_allocator)
+	for answer in store.lostAnswers {
+		if answer.deviceKey == deviceKey && answer.roomID == roomID {
+			lostAnswerNote(&answers, answer.userID, answer)
+		}
+	}
+	return answers
+}
+
+// What this computer tells the others: the answers that were given here and count. Of one that the
+// user has changed on another computer since, that one is told by the other. Temporary.
+KeyStore_lostAnswersToTell :: proc(
+	store: KeyStore,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> [dynamic]common.LostAnswer {
+	answers := make(map[[2]int]KeyStoreLostAnswer, context.temp_allocator)
+	for answer in store.lostAnswers {
+		if answer.deviceKey == deviceKey {
+			lostAnswerNote(&answers, [2]int{answer.roomID, answer.userID}, answer)
+		}
+	}
+	told := make([dynamic]common.LostAnswer, 0, len(answers), context.temp_allocator)
+	for _, answer in answers {
+		if answer.toldBy == {} {
+			append(&told, answer.answer)
+		}
+	}
+	slice.sort_by(told[:], common.lostAnswerIsBefore)
+	return told
+}
+
 KeyStore_lostAnswer :: proc(
 	store: KeyStore,
 	deviceKey: common.DevicePublicKeyBytes,
@@ -297,42 +379,25 @@ KeyStore_lostAnswer :: proc(
 	answer: KeyStoreLostAnswer,
 	found: bool,
 ) {
-	for known in store.lostAnswers {
-		if known.deviceKey == deviceKey && known.roomID == roomID && known.userID == userID {
-			return known, true
-		}
-	}
-	return {}, false
+	return KeyStore_lostAnswersIn(store, deviceKey, roomID)[userID]
 }
 
-// Which of two answers to one question counts: the later one. Of two from the same millisecond it
-// is the one that takes somebody out: the other one can still be given.
-@(private = "file")
-lostAnswerCountsMore :: proc(answer, other: common.LostAnswer) -> bool {
-	if answer.answeredAt != other.answeredAt {
-		return answer.answeredAt > other.answeredAt
-	}
-	if answer.stays != other.stays {
-		return other.stays
-	}
-	return transmute(u8)answer.deeds > transmute(u8)other.deeds
-}
-
-// Takes in an answer, wherever it was given. Returns whether it counts and is new.
+// Takes in an answer from another computer or another store. Returns whether it is new. Two by one
+// computer go by what that one says: a server can hand an old message out again.
 KeyStore_hearLostAnswer :: proc(store: ^KeyStore, answer: KeyStoreLostAnswer) -> bool {
 	if !common.LostAnswer_isValid(answer.answer) {
 		return false
 	}
 	for &known in store.lostAnswers {
-		if known.deviceKey == answer.deviceKey &&
-		   known.roomID == answer.roomID &&
-		   known.userID == answer.userID {
-			if !lostAnswerCountsMore(answer.answer, known.answer) {
-				return false
-			}
-			known = answer
-			return true
+		if known.toldBy != answer.toldBy || !lostAnswerIsTo(known, answer) {
+			continue
 		}
+		if answer.answeredAt < known.answeredAt ||
+		   (answer.answeredAt == known.answeredAt && !lostAnswerIsSafer(answer, known)) {
+			return false
+		}
+		known = answer
+		return true
 	}
 	if len(store.lostAnswers) >= LOST_ANSWERS_MAX {
 		// What the user says here has room before what another computer says, which can be a
@@ -353,18 +418,73 @@ KeyStore_hearLostAnswer :: proc(store: ^KeyStore, answer: KeyStoreLostAnswer) ->
 	return true
 }
 
+// How far ahead another computer's clock may be for an answer to be counted on from there.
+@(private = "file")
+LOST_ANSWER_AHEAD_MS :: 24 * 60 * 60 * 1_000
+
+// The user answers here, at now (Unix milliseconds). That counts, whatever was heard before.
+//
+// The others compare it with what they have. An earlier answer may be from a computer whose clock
+// is ahead, and that one would not take this one for later. So it is dated just after the earlier
+// one, but not to a day that no clock can be at.
+KeyStore_giveLostAnswer :: proc(
+	store: ^KeyStore,
+	deviceKey: common.DevicePublicKeyBytes,
+	answer: common.LostAnswer,
+	now: u64,
+) {
+	given := KeyStoreLostAnswer {
+		deviceKey = deviceKey,
+		answer    = answer,
+		heardAt   = now,
+	}
+	given.answeredAt = now
+	#reverse for &known, index in store.lostAnswers {
+		if !lostAnswerIsTo(known, given) {
+			continue
+		}
+		if known.answeredAt < now + LOST_ANSWER_AHEAD_MS {
+			given.answeredAt = max(given.answeredAt, known.answeredAt + 1)
+		}
+		if known.toldBy == {} {
+			ordered_remove(&store.lostAnswers, index)
+		} else {
+			// Also when this computer's clock was put back since.
+			known.heardAt = min(known.heardAt, max(now, 1) - 1)
+		}
+	}
+	KeyStore_hearLostAnswer(store, given)
+}
+
+// Gives answers another author or another lost computer. Two that are the same then become one.
+@(private = "file")
+KeyStore_moveLostAnswer :: proc(store: ^KeyStore, index: int, moved: KeyStoreLostAnswer) {
+	ordered_remove(&store.lostAnswers, index)
+	KeyStore_hearLostAnswer(store, moved)
+}
+
 // The store came with a copy of a profile, or a backup, from another computer: what was answered on
-// that one is its word (KeyStore_marksCameFrom).
+// that one is its word (KeyStore_marksCameFrom). None of it was heard later than now, whatever that
+// one's clock said (at is in Unix seconds, now in milliseconds).
 KeyStore_answersCameFrom :: proc(
 	store: ^KeyStore,
 	from: common.DevicePublicKeyBytes,
 	at: i64,
+	now: u64,
 ) -> (
 	changed: bool,
 ) {
 	for &answer in store.lostAnswers {
+		if answer.heardAt > now {
+			answer.heardAt = now
+			changed = true
+		}
+	}
+	#reverse for answer, index in store.lostAnswers {
 		if answer.toldBy == {} {
-			answer.toldBy, answer.toldAt = from, max(at, 1)
+			moved := answer
+			moved.toldBy, moved.heardAt = from, min(u64(max(at, 1)) * 1_000 + 999, now)
+			KeyStore_moveLostAnswer(store, index, moved)
 			changed = true
 		}
 	}
@@ -377,9 +497,11 @@ KeyStore_answersAreOwn :: proc(
 ) -> (
 	changed: bool,
 ) {
-	for &answer in store.lostAnswers {
+	#reverse for answer, index in store.lostAnswers {
 		if answer.toldBy == ownDevice {
-			answer.toldBy, answer.toldAt = {}, 0
+			moved := answer
+			moved.toldBy = {}
+			KeyStore_moveLostAnswer(store, index, moved)
 			changed = true
 		}
 	}
@@ -393,18 +515,19 @@ KeyStore_answersFollow :: proc(
 ) -> (
 	changed: bool,
 ) {
-	#reverse for &answer, index in store.lostAnswers {
-		if answer.toldBy == account {
-			answer.toldBy = current
-			changed = true
+	#reverse for answer, index in store.lostAnswers {
+		if answer.toldBy != account && answer.deviceKey != account {
+			continue
 		}
-		if answer.deviceKey == account {
-			moved := answer
+		moved := answer
+		if moved.toldBy == account {
+			moved.toldBy = current
+		}
+		if moved.deviceKey == account {
 			moved.deviceKey = current
-			ordered_remove(&store.lostAnswers, index)
-			KeyStore_hearLostAnswer(store, moved)
-			changed = true
 		}
+		KeyStore_moveLostAnswer(store, index, moved)
+		changed = true
 	}
 	return changed
 }

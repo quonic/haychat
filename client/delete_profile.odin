@@ -137,8 +137,9 @@ profileDeleteIsBegun :: proc(profileDir: string) -> bool {
 }
 
 // Deletes what HayChat has in profileDir, as far as it can, and says what is left. Nothing in it
-// may be open. When everything is gone the mark, the lock and the directory go too, and this process's
-// lock on the profile is released: HayChat can then be started here like for the first time.
+// may be open. When everything is gone the mark, the lock and the directory go too, and this
+// process's lock on the profile is released: HayChat can then be started here like for the first
+// time.
 //
 // May take seconds, so it is not for the window's thread. It can be called again.
 profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {

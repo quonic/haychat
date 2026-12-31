@@ -77,13 +77,7 @@ State_retellLost :: proc(state: ^State, heardFrom: Maybe(common.DevicePublicKeyB
 		OwnMessages_tell(own, &retelling, .RemovedDeviceAnswers, subject, word)
 		current := common.KnownDeviceLists_currentDevice(known, lost.deviceKey)
 		for &e2ee in state.e2ee {
-			answers := make([dynamic]common.LostAnswer, 0, 8, context.temp_allocator)
-			for answer in e2ee.store.lostAnswers {
-				if answer.deviceKey == current && answer.toldBy == {} {
-					append(&answers, answer.answer)
-				}
-			}
-			slice.sort_by(answers[:], common.lostAnswerIsBefore)
+			answers := KeyStore_lostAnswersToTell(e2ee.store, current)
 			serverKey, rest := e2ee.store.serverPublicKey, answers[:]
 			for part := 0; len(rest) > 0; part += 1 {
 				content, count := common.encodeLostAnswers(lost, serverKey, rest, buffer[:])

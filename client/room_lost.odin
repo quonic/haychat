@@ -16,6 +16,8 @@ import "core:slice"
 //   thief let them in again there. The log cannot tell the two apart.
 // - The same for what was done by somebody whom it had let in, or made a manager, unless the user
 //   has said that this one may stay. And so on for those.
+// - The manager's role of somebody whom it had let in, whoever gave it. That was in good faith, but
+//   it outlives being taken out of the room, and a manager lets themselves in again.
 // - Whoever was taken out and let in again since by somebody else, or by another computer of the
 //   account, is that one's doing. An entry of the server only ever takes something away.
 //
@@ -27,8 +29,9 @@ import "core:slice"
 // Without a word that a computer was lost there is nothing of this.
 
 // What keeps this computer from writing: somebody reads, or can let others read, whom the lost
-// computer let in. Whom it took out reads less than before. The user is asked about that too, but
-// can write meanwhile.
+// computer let in. Whom it took out reads less than before, and so does a room that it closed to
+// invitations by members. The user is asked about that too, but can write meanwhile
+// (RoomLostQuestion_holds).
 ROOM_LOST_HOLDS :: common.LostDeeds{.LetIn, .MadeManager, .SetAccess}
 
 RoomLostStatus :: enum u8 {
@@ -39,9 +42,10 @@ RoomLostStatus :: enum u8 {
 
 // One entry of the log: who signed it, and when by that one's word.
 RoomLostEntry :: struct {
-	byUserID:  int, // this account for the lost computer
-	version:   int,
-	createdAt: u64, // Unix seconds
+	byUserID:     int, // this account for the lost computer
+	byLostDevice: bool,
+	version:      int,
+	createdAt:    u64, // Unix seconds
 }
 
 RoomLostQuestion :: struct {
@@ -53,7 +57,8 @@ RoomLostQuestion :: struct {
 	// manager or not, or that changed who may invite. Version 0 without one.
 	member:    RoomLostEntry,
 	manager:   RoomLostEntry,
-	// Who could invite people before, for SetAccess.
+	// Who could invite people before, for SetAccess. With MemberInvite the lost computer closed the
+	// room, and otherwise it opened it.
 	access:    common.RoomLogAccess,
 	// Of the answer: when it came from another computer (Unix seconds), 0 when it was given here.
 	toldAt:    i64,
@@ -118,7 +123,7 @@ roomLostWalk :: proc(
 			mayStay := roomLostStays(answers, line.actorUserID, {by})
 			isDoubtful = by in people[line.actorUserID].deeds && !mayStay
 		}
-		entry := RoomLostEntry{line.actorUserID, line.version, line.createdAt}
+		entry := RoomLostEntry{line.actorUserID, isLostOnes, line.version, line.createdAt}
 		person := people[line.targetUserID]
 		switch line.action {
 		case .Create:
@@ -148,7 +153,9 @@ roomLostWalk :: proc(
 			}
 		case .AddManager:
 			person.deeds -= {.MadeManager, .TookManager}
-			if isDoubtful && line.targetUserID != selfUserID {
+			isGuest :=
+				.LetIn in person.deeds && !roomLostStays(answers, line.targetUserID, {.LetIn})
+			if (isDoubtful || isGuest) && line.targetUserID != selfUserID {
 				person.deeds += {.MadeManager}
 				person.manager = entry
 			}
@@ -201,7 +208,7 @@ roomLostWalk :: proc(
 			} else if !answer.stays && answer.deeds & person.deeds != {} {
 				question.status = .Undo
 			}
-			question.toldAt = answer.toldBy == {} ? 0 : answer.toldAt
+			question.toldAt = answer.toldBy == {} ? 0 : i64(answer.heardAt / 1_000)
 		}
 		append(questions, question)
 	}
@@ -264,19 +271,13 @@ State_roomLost :: proc(state: ^State, serverID, roomID: int) -> ^RoomLost {
 	known := State_ownDeviceLists(state)
 	for word in State_lostDevices(state) {
 		lostKey := common.KnownDeviceLists_currentDevice(known, word.deviceKey)
-		answers := make(map[int]KeyStoreLostAnswer, context.temp_allocator)
-		for answer in state.e2ee[index].store.lostAnswers {
-			if answer.deviceKey == lostKey && answer.roomID == roomID {
-				answers[answer.userID] = answer
-			}
-		}
 		roomLostWalk(
 			room.events[:],
 			room.founders[:],
 			State_selfUserID(state, serverID),
 			lostKey,
 			lostDeviceKeys(known, lostKey),
-			answers,
+			KeyStore_lostAnswersIn(state.e2ee[index].store, lostKey, roomID),
 			&lost.questions,
 		)
 	}
@@ -314,7 +315,11 @@ State_roomLostEntryStays :: proc(state: ^State, serverID, roomID, version: int) 
 }
 
 RoomLostQuestion_holds :: proc(question: RoomLostQuestion) -> bool {
-	return question.status != .Stays && question.deeds & ROOM_LOST_HOLDS != {}
+	held := question.deeds & ROOM_LOST_HOLDS
+	if question.access == .MemberInvite {
+		held -= {.SetAccess} // only admins could invite people since, and not before
+	}
+	return question.status != .Stays && held != {}
 }
 
 // Whether this client writes nothing in the room and gives out no keys there: a removed device
@@ -405,28 +410,11 @@ State_giveLostAnswer :: proc(
 	question: RoomLostQuestion,
 	stays: bool,
 ) {
-	at := u64(ownNowMS())
-	if earlier, found := KeyStore_lostAnswer(
-		e2ee.store,
-		question.deviceKey,
-		roomID,
-		question.userID,
-	); found {
-		// Also after an answer from a computer whose clock is ahead.
-		at = max(at, earlier.answeredAt + 1)
-	}
-	KeyStore_hearLostAnswer(
+	KeyStore_giveLostAnswer(
 		&e2ee.store,
-		{
-			deviceKey = question.deviceKey,
-			answer = {
-				roomID = roomID,
-				userID = question.userID,
-				deeds = question.deeds,
-				stays = stays,
-				answeredAt = min(at, common.LOST_ANSWER_AT_MAX),
-			},
-		},
+		question.deviceKey,
+		{roomID = roomID, userID = question.userID, deeds = question.deeds, stays = stays},
+		ownNowMS(),
 	)
 	if room := State_findRoomLog(state, e2ee.serverID, roomID); room != nil {
 		// What the user has just said is tried at once, whatever the last answer led to.

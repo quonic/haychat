@@ -1467,9 +1467,9 @@ KeyStoreFileDirectConversation.peer_user_id: int
 KeyStoreFileLostAnswer.answered_at: u64
 KeyStoreFileLostAnswer.device_key: string
 KeyStoreFileLostAnswer.did: int
+KeyStoreFileLostAnswer.heard_at: u64
 KeyStoreFileLostAnswer.room_id: int
 KeyStoreFileLostAnswer.stays: bool
-KeyStoreFileLostAnswer.told_at: Maybe(i64) `json:"told_at,omitempty"`
 KeyStoreFileLostAnswer.told_by: string `json:"told_by,omitempty"`
 KeyStoreFileLostAnswer.user_id: Maybe(int) `json:"user_id,omitempty"`
 KeyStoreFileRoom.log_head_hash: string
