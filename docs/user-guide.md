@@ -179,8 +179,9 @@ What does not work yet:
   not your name, not your key and not what the server answers. The first time you connect to a
   server the client does not know its key yet, so it tells whoever answers who you are. Someone who
   controls the network at that moment can pose as the server and learn your name and your public
-  key. An [invite link](#invite-links) carries the server's key and rules that out. From then on
-  the client says who you are only to a server with the key it knows.
+  key. An [invite link](#invite-links) carries the server's key and rules that out. Once the
+  server has answered, also when it refused you, the client keeps its key and says who you are only
+  to a server with that key.
 
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:

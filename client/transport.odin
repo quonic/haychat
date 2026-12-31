@@ -33,6 +33,8 @@ ClientTransportResult :: struct {
 	// ended in the registering state.
 	registration:        common.ServerRegistrationRequiredPayload,
 	hasRegistration:     bool,
+	// The packet opened with the session's keys, so the server that signed ServerHello made it.
+	opened:              bool,
 }
 
 ClientTransportRuntimeEventKind :: enum {
@@ -231,8 +233,9 @@ ClientTransportRuntimeEvent :: struct {
 	failureKind:       ClientConnectFailureKind,
 	retryable:         bool,
 	retryAt:           time.Tick,
-	// Hex server identity key and fingerprint: on Connected, a key pinned on first use that
-	// the config should store; on a ServerKeyChanged failure, the key the server offered.
+	// Hex server identity key and fingerprint: on a ServerKeyChanged failure, the key the server
+	// offered; on Connected, RegistrationRequired and any other failure, a key pinned on first use
+	// that the config should store.
 	serverPublicKey:   string,
 	serverFingerprint: string,
 	// Direct message fields. directMessage is set on DirectMessageReceived; peerUserID,
@@ -1009,7 +1012,9 @@ ClientServerTransport_handleIncomingPacket :: proc(
 		}
 		// The decrypted payload is wiped once it is handled (#189).
 		defer common.wipeAndDeleteBytes(&innerPacket.payload)
-		return ClientServerTransport_handleSignInAnswer(transport, innerPacket)
+		answer, signedIn := ClientServerTransport_handleSignInAnswer(transport, innerPacket)
+		answer.opened = true
+		return answer, signedIn
 
 	case .ServerAuthFailure:
 		authFailure: common.ServerAuthFailurePayload

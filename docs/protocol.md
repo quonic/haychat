@@ -223,7 +223,10 @@ other refusal.
 **At the first contact** a client has no pin yet and says who it is to whoever answers. Somebody who
 is on the path at that moment and answers in the server's place learns the name and the key, as they
 could learn everything else in that session. An [invite link](user-guide.md#invite-links) carries the
-server's key, so a client that starts with one is not open to this.
+server's key, so a client that starts with one is not open to this. The client keeps the key that
+`ServerHello` was signed with once it opens the server's sealed answer, whether that is the account,
+the sign-up notice or a refusal. A refusal in the clear, or no answer at all, leaves no key behind:
+after a restart the next contact is a first one again.
 
 Somebody who can change packets, not only read them, can still stop a client until the user acts:
 with a `ServerHello` signed by another key, which the client reports as a changed server key. It

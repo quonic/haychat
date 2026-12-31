@@ -536,11 +536,11 @@ testConnectAttemptTimesOutAndSchedulesARetry :: proc(t: ^testing.T) {
 	testing.expect(t, !early, "expected no new attempt before the retry time")
 }
 
-// #276: a server without its database proves its key and then refuses the sign-in for now. The
-// key it pinned on first use still waits to be reported when the next attempt gets in: without
-// it State has no key store for the server, and could neither verify nor sign a message.
+// #276: an attempt that ends after ServerHello, without a sealed answer, reports no key. The one
+// it pinned on first use still waits to be reported when the next attempt gets in: without it State
+// has no key store for the server, and could neither verify nor sign a message.
 @(test)
-testKeyPinnedByARefusedSignInIsReportedByTheNext :: proc(t: ^testing.T) {
+testKeyPinnedByAnUnansweredSignInIsReportedByTheNext :: proc(t: ^testing.T) {
 	state := testStateWithServers({Server{id = 853, name = "Outage", host = "127.0.0.1", port = 1}})
 	defer State_deinit(&state)
 	transport := &state.serverTransports[0]
@@ -548,15 +548,19 @@ testKeyPinnedByARefusedSignInIsReportedByTheNext :: proc(t: ^testing.T) {
 	assert(keyOK, "expected a server identity key")
 	now := time.tick_now()
 	assert(ClientServerTransport_pinServerIdentity(transport, serverKey), "expected the key pinned")
-	refused, _ := ClientServerTransport_connectFailed(
+	unanswered, _ := ClientServerTransport_connectFailed(
 		transport,
 		now,
-		"The server cannot reach its database right now; try again in a moment",
+		"timed out waiting for the server to sign in",
 	)
-	defer ClientTransportRuntimeEvent_deinit(&refused)
-	testing.expect(t, refused.retryable, "expected the sign-in tried again without the user")
+	defer ClientTransportRuntimeEvent_deinit(&unanswered)
+	testing.expect(
+		t,
+		unanswered.retryable && len(unanswered.serverPublicKey) == 0,
+		"expected the sign-in tried again without the user, and no key reported",
+	)
 
-	next, hasNext := ClientServerTransport_serviceConnection(transport, refused.retryAt)
+	next, hasNext := ClientServerTransport_serviceConnection(transport, unanswered.retryAt)
 	defer ClientTransportRuntimeEvent_deinit(&next)
 	testing.expect(
 		t,
@@ -567,6 +571,195 @@ testKeyPinnedByARefusedSignInIsReportedByTheNext :: proc(t: ^testing.T) {
 	defer delete(keyHex)
 	ClientServerTransport_setPins(transport, keyHex, "")
 	testing.expect(t, !transport.connection.newlyPinned, "expected a pin from State not reported")
+}
+
+// The first contact with server 861 of state: it proves serverKey's key, learns who signs in and
+// answers with this packet. Applies what comes of it, as the worker and the frame loop do.
+@(private = "file")
+connectionTestFirstContact :: proc(
+	state: ^State,
+	privateKey: common.IdentityPrivateKeyBytes,
+	publicKey: common.IdentityPublicKeyBytes,
+	messageType: common.MessageType,
+	payload: any,
+	sealed := true,
+) {
+	transport := &state.serverTransports[0]
+	server, reached := testHandshakeUntilAuthRequest(transport, privateKey, publicKey)
+	defer common.TransportState_deinit(&server)
+	assert(reached, "expected the client to say who it is at the first contact")
+	transport.connection.status = .Handshaking
+	packetBytes: []u8
+	if sealed {
+		packetBytes = testSealedServerPacket(&server, messageType, payload)
+	} else {
+		built: bool
+		packetBytes, built = common.buildPacketBytes(messageType, payload)
+		assert(built, "expected the packet to encode")
+	}
+	defer delete(packetBytes)
+	result, answered := ClientServerTransport_handleIncomingPacket(transport, packetBytes)
+	assert(!answered, "expected the sign-in refused")
+	event := ClientServerTransport_handshakeFailed(transport, time.tick_now(), result.opened)
+	State_applyRuntimeEvent(state, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// #290: a refusal does not make the next contact a first one again. The user takes another name,
+// the transport is rebuilt, and whoever answers now with another key does not learn who signs in.
+@(test)
+testRefusedFirstContactKeepsTheServersKey :: proc(t: ^testing.T) {
+	serverPrivate, serverPublic, serverOK := common.generateIdentityKeyPair()
+	otherPrivate, otherPublic, otherOK := common.generateIdentityKeyPair()
+	assert(serverOK && otherOK, "expected two server keys")
+	serverHex := common.identityPublicKeyToHex(serverPublic)
+	defer delete(serverHex)
+	refusals := []struct {
+		messageType: common.MessageType,
+		payload:     any,
+		kind:        ClientConnectFailureKind,
+	} {
+		{
+			.ServerAuthFailure,
+			common.ServerAuthFailurePayload{message = SERVER_IDENTITY_UNAVAILABLE_MESSAGE},
+			.NameUnavailable,
+		},
+		{
+			.ServerAuthFailure,
+			common.ServerAuthFailurePayload{message = SERVER_BANNED_MESSAGE},
+			.Banned,
+		},
+		{
+			.ServerDeviceRefused,
+			common.ServerDeviceRefusedPayload{refusal = .Removed},
+			.DeviceRefused,
+		},
+	}
+	for refusal in refusals {
+		state := testStateWithServers(
+			{Server{id = 861, name = "Refusing", host = "localhost", port = 1}},
+		)
+		defer State_deinit(&state)
+		connectionTestFirstContact(
+			&state,
+			serverPrivate,
+			serverPublic,
+			refusal.messageType,
+			refusal.payload,
+		)
+		testing.expectf(
+			t,
+			State_serverConnection(&state, 861).failureKind == refusal.kind &&
+			state.config.servers[0].pinned_server_public_key == serverHex &&
+			!state.serverTransports[0].connection.newlyPinned,
+			"expected the key of the server kept after %v",
+			refusal.kind,
+		)
+
+		delete(state.config.display_name)
+		state.config.display_name = strings.clone("Another Name")
+		State_reconfigureNetwork(&state)
+		transport := &state.serverTransports[0]
+		testing.expect(
+			t,
+			transport.nickname == "Another Name" && transport.pinnedServerPublicKey == serverHex,
+			"expected a rebuilt transport that knows the key",
+		)
+		impostor, reached := testHandshakeUntilAuthRequest(transport, otherPrivate, otherPublic)
+		defer common.TransportState_deinit(&impostor)
+		testing.expectf(
+			t,
+			!reached && transport.lastError == SERVER_KEY_CHANGED_MESSAGE,
+			"expected another key to learn nothing after %v, got %q",
+			refusal.kind,
+			transport.lastError,
+		)
+	}
+}
+
+// Anybody can send an unencrypted refusal, so it leaves no key behind.
+@(test)
+testUnsealedRefusalKeepsNoKey :: proc(t: ^testing.T) {
+	serverPrivate, serverPublic, serverOK := common.generateIdentityKeyPair()
+	assert(serverOK, "expected a server key")
+	state := testStateWithServers(
+		{Server{id = 861, name = "Refusing", host = "localhost", port = 1}},
+	)
+	defer State_deinit(&state)
+	connectionTestFirstContact(
+		&state,
+		serverPrivate,
+		serverPublic,
+		.ServerAuthFailure,
+		common.ServerAuthFailurePayload{message = SERVER_BANNED_MESSAGE},
+		sealed = false,
+	)
+	testing.expect(
+		t,
+		len(state.config.servers[0].pinned_server_public_key) == 0 &&
+		state.serverTransports[0].connection.newlyPinned,
+		"expected the key to wait for an answer that the server sealed",
+	)
+}
+
+// The event may have waited while the user changed the entry: State_reconfigureNetwork applies the
+// last ones after the config changed.
+@(test)
+testNewKeyIsKeptOnlyForTheEntryItIsFrom :: proc(t: ^testing.T) {
+	Change :: enum {
+		None,
+		Pinned,
+		OtherHost,
+		OtherPort,
+		Removed,
+	}
+	for change in Change {
+		state := testStateWithServers(
+			{
+				Server{id = 861, name = "Changed", host = "chat.example", port = 4000},
+				Server{id = 862, name = "Neighbour", host = "other.example", port = 4000},
+			},
+		)
+		defer State_deinit(&state)
+		expected := ""
+		switch change {
+		case .None:
+			expected = "aabb"
+		case .Pinned:
+			// From an invite link.
+			Server_setPins(&state.config.servers[0], "1122", "3344")
+			expected = "1122"
+		case .OtherHost:
+			Server_setAddress(&state.config.servers[0], "new.example", 4000)
+		case .OtherPort:
+			Server_setAddress(&state.config.servers[0], "chat.example", 4001)
+		case .Removed:
+			Server_deinit(&state.config.servers[0])
+			ordered_remove(&state.config.servers, 0)
+		}
+		event := ClientTransportRuntimeEvent {
+			kind              = .ConnectFailed,
+			serverID          = 861,
+			message           = strings.clone(SERVER_IDENTITY_UNAVAILABLE_MESSAGE),
+			failureKind       = .NameUnavailable,
+			serverPublicKey   = strings.clone("aabb"),
+			serverFingerprint = strings.clone("ccdd"),
+		}
+		State_applyRuntimeEvent(&state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+		for server in state.config.servers {
+			key := server.id == 861 ? expected : ""
+			testing.expectf(
+				t,
+				server.pinned_server_public_key == key,
+				"%v: expected server %d with the key %q, got %q",
+				change,
+				server.id,
+				key,
+				server.pinned_server_public_key,
+			)
+		}
+	}
 }
 
 // #258: a server that refuses the hello for its network address (too many handshakes from one

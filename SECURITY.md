@@ -85,7 +85,8 @@ described here is one.
 - **First connection to a server.** The client trusts the key the server shows the first time, and
   tells whoever answers who it is. Someone on the network at that moment can pose as the server and
   so learns the display name and the public key, which is the same on every server. An invite link
-  carries the server's key and rules this out. If the key changes later, the client refuses to
+  carries the server's key and rules this out. The client keeps the key with the server's first
+  answer to a sign-in, also when that is a refusal. If the key changes later, the client refuses to
   connect and says nothing about itself.
 - **That somebody signs in is visible on the network.** Someone in between sees a client connect to
   this server, from which address and when, the server's public key and the protocol version, and
