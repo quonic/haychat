@@ -176,7 +176,31 @@ Config_removeLostDevice :: proc(
 	return err
 }
 
-// The user's word about a computer that is off the list, signed with the open account key.
+// The newest word in config about the computer that goes by deviceKey now, also if it has no effect
+// yet.
+Config_lostWord :: proc(
+	config: Config,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> (
+	lost: common.LostDevice,
+	found: bool,
+) {
+	accountKey, _ := common.identityPublicKeyFromHex(config.public_key)
+	current := Config_currentDevice(config, deviceKey)
+	for text in config.lost_devices {
+		word, ok := lostDeviceFromHex(text, accountKey)
+		if ok &&
+		   Config_currentDevice(config, word.deviceKey) == current &&
+		   (!found || common.LostDevice_countsMore(word, lost)) {
+			lost, found = word, true
+		}
+	}
+	return
+}
+
+// The user's word about a computer that is off the list, signed with the open account key. Later
+// than the one that is there, as it is the user's newest: that one can be from a computer whose
+// clock is ahead, and would count until the clock here has caught up.
 //
 // The user has just picked the computer by the name that was shown, so it keeps that name, also if
 // it had only given it to itself, unless another one that is left has the same.
@@ -190,7 +214,11 @@ Config_callDeviceLost :: proc(
 	if !ok {
 		return .BadSigningKey
 	}
-	lost, signed := common.signLostDevice(accountKey, deviceKey, since, nowMS)
+	saidAt := nowMS
+	if known, isKnown := Config_lostWord(config^, deviceKey); isKnown {
+		saidAt = max(saidAt, min(known.saidAt, max(u64) - 1) + 1)
+	}
+	lost, signed := common.signLostDevice(accountKey, deviceKey, since, saidAt)
 	if !signed {
 		return .BadSigningKey
 	}
@@ -259,11 +287,12 @@ State_lostDevice :: proc(
 	known := State_ownDeviceLists(state)
 	current := common.KnownDeviceLists_currentDevice(known, deviceKey)
 	for word in State_lostDevices(state) {
-		if common.KnownDeviceLists_currentDevice(known, word.deviceKey) == current {
-			return word, true
+		if common.KnownDeviceLists_currentDevice(known, word.deviceKey) == current &&
+		   (!found || common.LostDevice_countsMore(word, lost)) {
+			lost, found = word, true
 		}
 	}
-	return {}, false
+	return
 }
 
 // Whether one of deviceKeys was lost, so that what they passed on does not count.
@@ -303,6 +332,9 @@ State_removeLostDevice :: proc(
 	err := Config_removeLostDevice(&next, deviceKey, since, ownNowMS())
 	if err != .None && err != .AlreadyRemoved {
 		return deviceChangeOf(err)
+	}
+	if word, _ := Config_lostWord(next, deviceKey); err != .None && word.since != since {
+		return .NotPossible // The word was all that there was to do, and it does not count.
 	}
 	Config_goneIsDone(&next, deviceKey)
 	if !State_changeDevices(state, &next) {

@@ -370,7 +370,6 @@ testARemovedComputerIsCalledLostLater :: proc(t: ^testing.T) {
 	DevicesViewTest_click(t, &test, ui.idOf("remove-day"))
 	setDay(state, "2026-12-24")
 	append(&state.passphrase.current, KEY_BACKUP_TEST_PASSPHRASE)
-	time.sleep(2 * time.Millisecond) // The later word counts.
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	finish(t, &test)
 	// It is locked out since long: nothing new to tell anybody.
@@ -381,6 +380,52 @@ testARemovedComputerIsCalledLostLater :: proc(t: ^testing.T) {
 	State_devicesAskRemove(state, laptop.key, .Lost)
 	testing.expect(t, state.devices.removal.isDay, "expected the day of before")
 	testing.expect_value(t, string(state.devices.removal.day[:]), "2026-12-24")
+}
+
+// The first word is from a computer whose clock is ahead, as Windows beside Linux on one computer
+// often has it. What the user says now counts all the same.
+@(test)
+testAnotherDayCountsAfterAWordFromAClockThatIsAhead :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	laptop := initTest(&test, false)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	next := Config_clone(state.config)
+	ahead := ownNowMS() + 2 * 60 * 60 * 1_000
+	err := Config_removeLostDevice(&next, laptop.key, 0, ahead)
+	assert(err == .None && State_changeDevices(state, &next), "expected it called lost")
+	Config_deinit(&next)
+	for day in ([?]string{"2026-12-24", "2026-12-20"}) {
+		State_devicesAskRemove(state, laptop.key, .Lost)
+		state.devices.removal.isDay = true
+		setDay(state, day)
+		DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
+		testing.expect_value(t, state.devices.done, DEVICE_LOST_AGAIN_DONE_TEXT)
+		lost, _ := State_lostDevice(state, laptop.key)
+		start, _ := localDayStart(day)
+		testing.expect_value(t, i64(lost.since), start)
+		testing.expect_value(t, len(state.config.lost_devices), 1)
+	}
+
+	// Somebody who had the account key dated a word at the end of all time. Nothing is later, and
+	// the page does not say that it is done.
+	accountKey, _ := Config_accountPrivateKey(state.config)
+	last, _ := common.signLostDevice(accountKey, laptop.key, 5, max(u64))
+	assert(State_learnLostDevice(state, last), "expected the word taken")
+	isGreater := 0
+	for day in ([?]string{"2026-12-24", "2026-12-20", "2026-12-16", "2026-12-12"}) {
+		State_devicesAskRemove(state, laptop.key, .Lost)
+		state.devices.removal.isDay = true
+		setDay(state, day)
+		State_devicesRemove(state)
+		lost, _ := State_lostDevice(state, laptop.key)
+		start, _ := localDayStart(day)
+		isTaken := i64(lost.since) == start
+		isGreater += int(isTaken)
+		testing.expect_value(t, len(state.devices.done) > 0, isTaken)
+		testing.expect_value(t, len(state.passphrase.problem) > 0, !isTaken)
+	}
+	testing.expect(t, isGreater < 4, "expected one that does not count")
 }
 
 // The user has closed the settings while the passphrase was tried. A wrong one is no small matter
