@@ -344,17 +344,20 @@ TELL_TEXT_MAX_BYTES :: common.CHAT_MESSAGE_MAX_BYTES
 
 // "alice, bob and carol", or how many there are when that would be a list to scroll. Temporary.
 State_membersInText :: proc(state: ^State, serverID: int, members: []int) -> string {
-	NAMED_MAX :: 12
-	names := make([dynamic]string, 0, NAMED_MAX, context.temp_allocator)
-	for userID in members[:min(len(members), NAMED_MAX)] {
+	names := make([dynamic]string, 0, len(members), context.temp_allocator)
+	for userID in members {
 		append(&names, State_roomLogUserName(state, serverID, userID))
 	}
-	if len(members) == 0 {
-		return "There is nobody left to write to."
+	return len(names) == 0 ? "There is nobody left to write to." : namesInShortText(names[:])
+}
+
+// common.namesInText, but of a long list only the first ones and how many more there are.
+// Temporary.
+namesInShortText :: proc(names: []string) -> string {
+	NAMED_MAX :: 12
+	if len(names) <= NAMED_MAX {
+		return common.namesInText(names)
 	}
-	if len(members) > NAMED_MAX {
-		more := len(members) - NAMED_MAX
-		return fmt.tprintf("%s, and %d more", common.namesInText(names[:]), more)
-	}
-	return common.namesInText(names[:])
+	shown := common.namesInText(names[:NAMED_MAX])
+	return fmt.tprintf("%s, and %d more", shown, len(names) - NAMED_MAX)
 }

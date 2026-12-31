@@ -33,6 +33,10 @@ ACCOUNT_KEY_MISSING_NOTE ::
 ACCOUNT_PASSPHRASE_WITHOUT_BACKUP_NOTE ::
 	"Without such a file you can go on using your account on the computers that it is on. It can " +
 	"no longer add or remove any."
+ACCOUNT_REMOVAL_WITHOUT_BACKUP_NOTE ::
+	"A key backup that you made with another passphrase still opens your account with that one. " +
+	"Without such a file nobody can remove a computer. If it was stolen, make a new account, and " +
+	"ask an admin to ban this one."
 ACCOUNT_PASSPHRASE_PENDING_NOTE ::
 	"Your account has a passphrase. The key that is still on this computer without one is deleted " +
 	"as soon as HayChat has signed in to a server."
@@ -43,7 +47,6 @@ ACCOUNT_PASSPHRASE_STUCK_NOTE ::
 	"have. If you can do without this computer, remove it on another one and delete HayChat's " +
 	"folder here."
 
-@(private = "file")
 PassphraseAction :: enum u8 {
 	None,
 	Confirm,
@@ -142,25 +145,19 @@ viewAccountPassphrase :: proc(
 	serverSettingsWrapped(ctx, column, about, theme.fgMuted)
 	_ = ui.cutTop(column, sectionGap)
 
-	action := PassphraseAction.None
-	if isNew && form.fromBackup {
-		action = viewPassphraseBackup(state, ctx, column)
+	if len(state.devices.problem) > 0 {
+		// Of what the user did before HayChat came to this page by itself.
+		serverSettingsWrapped(ctx, column, state.devices.problem, theme.danger)
+		_ = ui.cutTop(column, sectionGap)
+	} else if len(state.devices.done) > 0 {
+		serverSettingsWrapped(ctx, column, state.devices.done, theme.success)
+		_ = ui.cutTop(column, sectionGap)
 	}
+	action := PassphraseAction.None
 	entered := false
 	if Config_hasPassphrase(state.config) {
-		label := form.fromBackup ? "The passphrase of that file" : "Your passphrase"
-		if isNew && !form.fromBackup {
-			label = "Your passphrase now"
-		}
-		id := ui.idOf("passphrase-current")
-		entered = keysPassphrase(ctx, column, id, label, &form.current)
-		if !State_accountKeyIsMissing(state) {
-			if forgotten := viewPassphraseForgotten(ctx, column, form.fromBackup);
-			   forgotten != .None {
-				action = forgotten
-			}
-		}
-		_ = ui.cutTop(column, sectionGap)
+		label := isNew ? "Your passphrase now" : "Your passphrase"
+		action, entered = viewPassphraseOfNow(state, ctx, column, label)
 	}
 	if isNew {
 		choice, repeated := viewNewPassphrase(
@@ -203,11 +200,51 @@ viewAccountPassphrase :: proc(
 		serverSettingsWrapped(ctx, column, form.problem, theme.danger)
 	}
 
+	if action == .Confirm {
+		State_passphraseConfirm(state)
+	}
+	runPassphraseAction(state, ctx, action)
+	return action == .Back
+}
+
+// The passphrase of now under label, or a key backup and the passphrase that this one opens with.
+// entered is Enter in the field. The caller does what action says once the page is drawn.
+viewPassphraseOfNow :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	label: string,
+) -> (
+	action: PassphraseAction,
+	entered: bool,
+) {
+	form := &state.passphrase
+	if form.fromBackup {
+		action = viewPassphraseBackup(state, ctx, column)
+	}
+	entered = keysPassphrase(
+		ctx,
+		column,
+		ui.idOf("passphrase-current"),
+		form.fromBackup ? "The passphrase of that file" : label,
+		&form.current,
+	)
+	if !State_accountKeyIsMissing(state) {
+		if forgotten := viewPassphraseForgotten(ctx, column, form.fromBackup);
+		   forgotten != .None {
+			action = forgotten
+		}
+	}
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	return
+}
+
+// What a click on a page with a passphrase does, except for its button and the way back.
+runPassphraseAction :: proc(state: ^State, ctx: ^ui.Context, action: PassphraseAction) {
 	switch action {
 	case .None:
 		return
-	case .Confirm:
-		State_passphraseConfirm(state)
+	case .Confirm, .Back:
 	case .OtherWords:
 		State_passphraseSuggest(state)
 	case .Own:
@@ -218,11 +255,8 @@ viewAccountPassphrase :: proc(
 		State_passphraseForgotten(state, false)
 	case .Choose:
 		State_requestPassphraseBackup(state, ctx.window)
-	case .Back:
-		back = true
 	}
 	ui.requestFrame(ctx)
-	return
 }
 
 // Temporary or static.
@@ -249,7 +283,8 @@ passphrasePageText :: proc(state: ^State) -> (title, about: string) {
 	case .Try:
 		return "Do you still know your account's passphrase?",
 			"Type it here. Nothing happens but that HayChat says whether it is the right one."
-	case .Remove, .RemoveLost, .RemoveGone:
+	case .Remove, .RemoveLost: // view_removal.odin
+	case .RemoveGone:
 		return fmt.tprintf("Remove %s?", other), "This needs your account's passphrase."
 	case .Replace:
 		return "Use this computer in the place of the other one?",
@@ -267,12 +302,12 @@ passphrasePageText :: proc(state: ^State) -> (title, about: string) {
 @(private = "file")
 passphraseButtonText :: proc(state: ^State) -> string {
 	switch state.passphrase.use {
-	case .None, .Join:
+	case .None, .Join, .Remove, .RemoveLost:
 	case .Protect:
 		return Config_hasPassphrase(state.config) ? "Set the new one" : "Protect this account"
 	case .Try:
 		return "Try it"
-	case .Remove, .RemoveLost, .RemoveGone:
+	case .RemoveGone:
 		return "Remove"
 	case .Replace:
 		return "Remove it and use this computer"
@@ -307,7 +342,11 @@ viewPassphraseBackup :: proc(
 	action: PassphraseAction,
 ) {
 	theme := ctx.theme
-	serverSettingsWrapped(ctx, column, ACCOUNT_PASSPHRASE_WITHOUT_BACKUP_NOTE, theme.fgMuted)
+	note := ACCOUNT_PASSPHRASE_WITHOUT_BACKUP_NOTE
+	if state.devices.page == .Remove {
+		note = ACCOUNT_REMOVAL_WITHOUT_BACKUP_NOTE
+	}
+	serverSettingsWrapped(ctx, column, note, theme.fgMuted)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 	keysLabel(ctx, column, "Backup file")
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))

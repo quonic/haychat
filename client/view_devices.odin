@@ -8,13 +8,18 @@ import "ui"
 // they say and do is in devices_window.odin.
 //
 // Widget IDs, for the UI script: devices-add, devices-rename and devices-remove with the row's
-// number, devices-name, devices-name-save, devices-name-cancel, devices-remove-confirm,
-// devices-remove-cancel, devices-choose with the row's number, devices-choose-confirm,
-// devices-lost; the notice's buttons are device-notice with a number (OwnDeviceAnswer).
+// number, devices-name, devices-name-save, devices-name-cancel, devices-choose with the row's
+// number, devices-choose-confirm, devices-lost, devices-past; the notice's buttons are
+// device-notice with a number (OwnDeviceAnswer). Those of the pages about a removal are in
+// view_removal.odin.
 
 DEVICES_INTRO ::
 	"You can use your account on up to five computers. Each one has keys of its own. The names are " +
 	"only for you: no server and none of your contacts gets them."
+
+DEVICES_CHOICE_TEXT ::
+	"The one that goes can then no longer sign in or read new messages. If it was lost or stolen, " +
+	"say so afterwards under Removed computers…"
 
 @(private = "file")
 DevicesAction :: enum u8 {
@@ -25,11 +30,11 @@ DevicesAction :: enum u8 {
 	Pick,
 	Replace,
 	SaveName,
-	Remove,
 	Back,
 	Notice,
 	Passphrase, // PassphraseListAction
 	Lost,
+	Removed,
 }
 
 @(private = "file")
@@ -59,7 +64,15 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	case .Rename:
 		click.action = viewDevicesName(state, ctx, &column)
 	case .Remove:
-		click.action = viewDevicesRemoval(state, ctx, &column)
+		if viewDevicesRemoval(state, ctx, &column) {
+			click.action = .Back
+		}
+	case .LockedOut:
+		viewLockedOut(state, ctx, &column)
+	case .Removed:
+		if viewRemovedDevices(state, ctx, &column) {
+			click.action = .Back
+		}
 	case .Add:
 		if viewAddComputer(state, ctx, &column, scrollID, area) {
 			click.action = .Back
@@ -101,14 +114,14 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		State_devicesReplaceChosen(state)
 	case .SaveName:
 		State_devicesSaveName(state)
-	case .Remove:
-		State_devicesRemove(state)
 	case .Add:
 		State_devicesAdd(state)
 	case .Back:
 		State_devicesShowPage(state, .List)
 	case .Lost:
 		State_devicesShowPage(state, .Lost)
+	case .Removed:
+		State_devicesShowPage(state, .Removed)
 	case .Notice:
 		State_answerDeviceNotice(state, notice, click.answer)
 	case .Passphrase:
@@ -195,6 +208,14 @@ viewDevicesList :: proc(
 		   .Plain,
 	   ) {
 		click.action = .Lost
+	}
+	if len(buildRemovedDeviceRows(state)) > 0 {
+		_ = ui.cutTop(column, labelGap)
+		row = ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+		label :: "Removed computers…"
+		if serverSettingsButton(ctx, &row, ui.idOf("devices-past"), label, .Plain) {
+			click.action = .Removed
+		}
 	}
 	_ = ui.cutTop(column, sectionGap)
 	if about := viewPassphraseSection(state, ctx, column); about != .None {
@@ -291,11 +312,7 @@ viewDevicesChoice :: proc(
 		}
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
-	warning := DEVICE_REMOVAL_WARNING
-	if hasChosen {
-		warning = State_deviceRemovalWarning(state, chosen)
-	}
-	serverSettingsWrapped(ctx, column, warning, ctx.theme.warning)
+	serverSettingsWrapped(ctx, column, DEVICES_CHOICE_TEXT, ctx.theme.fgMuted)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 	style := hasChosen ? ServerSettingsButtonStyle.DangerArmed : .Inactive
@@ -342,45 +359,6 @@ viewDevicesName :: proc(
 	return
 }
 
-@(private = "file")
-viewDevicesRemoval :: proc(
-	state: ^State,
-	ctx: ^ui.Context,
-	column: ^ui.Rect,
-) -> (
-	action: DevicesAction,
-) {
-	theme := ctx.theme
-	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
-	title := State_deviceTitle(state, state.devices.device)
-	heading := fmt.tprintf("Remove %s?", title == DEVICE_WITHOUT_NAME ? "this device" : title)
-	ui.labelFitted(ctx, ui.cutTop(column, ui.lineHeight(ctx, .Bold)), heading, theme.fg, .Bold)
-	_ = ui.cutTop(column, sectionGap)
-	for row in buildDeviceRows(state) {
-		if row.deviceKey == state.devices.device {
-			about := fmt.tprintf("%s: %s", row.title, row.about)
-			serverSettingsWrapped(ctx, column, about, theme.fgMuted)
-			_ = ui.cutTop(column, sectionGap)
-		}
-	}
-	serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_TEXT, theme.fg)
-	_ = ui.cutTop(column, sectionGap)
-	warning := State_deviceRemovalWarning(state, state.devices.device)
-	serverSettingsWrapped(ctx, column, warning, theme.warning)
-	_ = ui.cutTop(column, sectionGap)
-	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
-	// Not with the second half of the click that opened it.
-	ui.beginGuard(ctx, ui.idOf("devices-remove-guard", int(state.devices.device[0])))
-	if serverSettingsButton(ctx, &row, ui.idOf("devices-remove-confirm"), "Remove", .DangerArmed) {
-		action = .Remove
-	}
-	ui.endGuard(ctx)
-	if serverSettingsButton(ctx, &row, ui.idOf("devices-remove-cancel"), "Cancel", .Plain) {
-		action = .Back
-	}
-	return
-}
-
 // ── The notice ───────────────────────────────────────────────────
 
 @(private = "file")
@@ -392,12 +370,12 @@ DeviceNoticeButton :: struct {
 // On the page itself the way there has no button.
 @(private = "file")
 deviceNoticeButtons :: proc(
-	kind: OwnDeviceNoticeKind,
+	notice: OwnDeviceNotice,
 	inSettings: bool,
 ) -> (
 	buttons: [dynamic; 2]DeviceNoticeButton,
 ) {
-	switch kind {
+	switch notice.kind {
 	case .None:
 	case .Removed:
 	case .Returnable:
@@ -419,7 +397,9 @@ deviceNoticeButtons :: proc(
 		append(&buttons, DeviceNoticeButton{.EnterPassphrase, "Enter the passphrase…"})
 	case .Protect:
 		append(&buttons, DeviceNoticeButton{.Protect, "Set a passphrase…"})
-		append(&buttons, DeviceNoticeButton{.NotNow, "Not now"})
+		if !notice.stays {
+			append(&buttons, DeviceNoticeButton{.NotNow, "Not now"})
+		}
 	case .Changed:
 		append(&buttons, DeviceNoticeButton{.NotNow, "OK"})
 	case .KeyMissing:
@@ -462,7 +442,7 @@ viewDeviceNotice :: proc(
 	accentW := ui.dp(ctx, 3)
 	inset := inSettings ? 0 : padding
 	textW := area.w - inset * 2 - padding * 2 - accentW
-	buttons := deviceNoticeButtons(notice.kind, inSettings)
+	buttons := deviceNoticeButtons(notice, inSettings)
 	widths: [2]f32
 	rows, x: f32 = 0, 0
 	for button, index in buttons {

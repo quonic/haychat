@@ -116,6 +116,7 @@ KeyBackupConfirmation :: struct {
 	// still in use.
 	asksWriter:      bool,
 	writer:          KeyBackupWriterAnswer,
+	removal:         DeviceRemoval, // Gone: what became of it
 	// The account is on five computers, as far as the backup and this profile know, and the user
 	// says which one this one takes the place of. known has the computers.
 	isFull:          bool,
@@ -146,6 +147,8 @@ KeyBackupRestored :: struct {
 	hasMessages:  bool,
 	// The computer that wrote it is not used any more, and is going to be removed.
 	writerIsGone: bool,
+	// Or it was lost and is locked out by now. The page about that comes next.
+	lost:         Maybe(common.DevicePublicKeyBytes),
 }
 
 KeyBackupConfirmation_deinit :: proc(confirmation: ^KeyBackupConfirmation) {
@@ -156,6 +159,7 @@ KeyBackupConfirmation_deinit :: proc(confirmation: ^KeyBackupConfirmation) {
 		delete(loss.address)
 	}
 	delete(confirmation.losses)
+	delete(confirmation.removal.day)
 	common.KnownDeviceLists_deinit(&confirmation.known)
 	confirmation^ = {}
 }
@@ -1109,22 +1113,49 @@ keyBackupIsAnswered :: proc(confirmation: KeyBackupConfirmation) -> bool {
 		confirmation.accepted &&
 		!confirmation.isActive &&
 		(!confirmation.asksWriter || confirmation.writer != .None) &&
+		(confirmation.writer != .Gone || keyBackupWriterIsExplained(confirmation)) &&
 		(!keyBackupNeedsRoom(confirmation) || confirmation.removed != nil) \
 	)
 }
 
+// Whether the user has said what became of the computer that is gone, and since when.
+@(private = "file")
+keyBackupWriterIsExplained :: proc(confirmation: KeyBackupConfirmation) -> bool {
+	_, problem := DeviceRemoval_since(confirmation.removal)
+	return confirmation.removal.why != .Unanswered && len(problem) == 0
+}
+
+// From when on somebody else may have had the computer that wrote the backup, if the user does not
+// know: right after they wrote this file on it. What is in the file counts then, like everything
+// else that is restored from it.
+keyBackupLostSince :: proc(contents: KeyBackupContents) -> u64 {
+	madeAt := contents.createdAt
+	return madeAt > 0 && madeAt <= e2eeNowUnix() ? u64(madeAt) + 1 : 0
+}
+
 // Is the computer this backup came from still in use?
 State_keyBackupAnswerWriter :: proc(state: ^State, answer: KeyBackupWriterAnswer) {
-	if form := &state.keyBackup; form.phase == .Confirming && form.confirmation.asksWriter {
-		form.confirmation.writer = answer
-		form.confirmation.removed = nil
+	form := &state.keyBackup
+	if form.phase != .Confirming || !form.confirmation.asksWriter {
+		return
 	}
+	form.confirmation.writer = answer
+	form.confirmation.removed = nil
+	DeviceRemoval_begin(&form.confirmation.removal, .Unanswered)
 }
 
 // What was said about the computers before stays said when the rest is asked again.
 @(private = "file")
 State_keyBackupAnswerAgain :: proc(state: ^State, devices: KeyBackupDevices) {
-	State_keyBackupAnswerWriter(state, devices.writerIsGone ? .Gone : .InUse)
+	isGone := devices.writerIsGone || devices.writerIsLost
+	State_keyBackupAnswerWriter(state, isGone ? .Gone : .InUse)
+	confirmation := &state.keyBackup.confirmation
+	if isGone {
+		DeviceRemoval_begin(&confirmation.removal, devices.writerIsLost ? .Lost : .Unused)
+		if devices.since != keyBackupLostSince(confirmation.contents) {
+			DeviceRemoval_setDay(&confirmation.removal, devices.since)
+		}
+	}
 	if deviceKey, isRemoved := devices.removed.?; isRemoved {
 		State_keyBackupChooseRemoved(state, deviceKey)
 	}
@@ -1165,8 +1196,15 @@ State_keyBackupConfirm :: proc(state: ^State) {
 	if form.phase != .Confirming || !keyBackupIsAnswered(form.confirmation) {
 		return
 	}
-	devices := KeyBackupDevices {
-		writerIsGone = form.confirmation.writer == .Gone,
+	devices: KeyBackupDevices
+	if form.confirmation.writer == .Gone {
+		removal := form.confirmation.removal
+		devices.writerIsLost = removal.why == .Lost
+		devices.writerIsGone = !devices.writerIsLost
+		devices.since, _ = DeviceRemoval_since(removal)
+		if devices.writerIsLost && !removal.isDay {
+			devices.since = keyBackupLostSince(form.confirmation.contents)
+		}
 	}
 	if keyBackupNeedsRoom(form.confirmation) {
 		devices.removed = form.confirmation.removed
@@ -1263,6 +1301,7 @@ State_keyBackupRestore :: proc(
 		hasMessages  = contents.messages.present,
 		writerIsGone = devices.writerIsGone,
 	}
+	writer := contents.device
 	err := State_applyKeyBackup(state, contents, importID, devices)
 	if err != .None {
 		State_keyBackupConfirmedFailed(state, err)
@@ -1271,6 +1310,9 @@ State_keyBackupRestore :: proc(
 	// Not State_selectSettingsTab, which a backup without a server would leave on General:
 	// the first run then goes on after the note.
 	State_openSettings(state, .Keys)
+	if devices.writerIsLost {
+		restoredFrom.lost = Config_currentDevice(state.config, writer)
+	}
 	state.keyBackup.restored = true
 	state.keyBackup.restoredFrom = restoredFrom
 	state.keyBackup.scrollToTop = true

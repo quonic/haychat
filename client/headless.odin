@@ -2341,6 +2341,9 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"key-import-gone", 1, 0, .Required, "key-import-gone PATH PASSPHRASE",
 		"key-import, and the computer that wrote the backup is removed from the account once this " +
 		"one has what was sent to it", headlessCommandKeyImportGone},
+	{"key-import-lost", 1, 0, .Required, "key-import-lost PATH PASSPHRASE",
+		"key-import, and the computer that wrote the backup was lost or stolen after that: it is " +
+		"removed at once", headlessCommandKeyImportLost},
 	{"key-add-messages", 1, 0, .Required, "key-add-messages PATH PASSPHRASE",
 		"adds the messages of this account's key backup that this profile lacks, and changes " +
 		"nothing else; a key_messages event says when it is done", headlessCommandKeyAddMessages},

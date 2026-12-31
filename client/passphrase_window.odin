@@ -11,7 +11,8 @@ import SDL "vendor:sdl3"
 // What the window says and asks about the account's passphrase (#86 MD6, docs/plan/
 // 2026-12-24-multi-device.md 4.2 and 4.4): three pages of Settings → Devices, and what the notices
 // about it depend on (State_ownDeviceNotice). Drawn by view_account_passphrase.odin; what a
-// passphrase does is in account_passphrase.odin.
+// passphrase does is in account_passphrase.odin. The page that removes a computer asks for it as
+// well (removal_window.odin).
 
 // What the account key is needed for.
 AccountKeyUse :: enum u8 {
@@ -134,12 +135,19 @@ State_newPassphraseRefusal :: proc(state: ^State) -> string {
 // ── The pages ────────────────────────────────────────────────────
 
 State_passphraseShown :: proc(state: ^State) -> bool {
-	page := state.devices.page
-	return(
-		state.settingsOpen &&
-		state.settings.tab == .Devices &&
-		(page == .Protect || page == .Passphrase) \
-	)
+	#partial switch state.devices.page {
+	case .Protect, .Passphrase, .Remove:
+		return State_devicesTabShown(state)
+	}
+	return false
+}
+
+// Nothing is left of what was typed before. A key backup is asked for at once when there is nothing
+// here that the passphrase could open.
+State_passphraseBegin :: proc(state: ^State, use: AccountKeyUse) {
+	AccountPassphrase_forget(&state.passphrase)
+	state.passphrase.use = use
+	state.passphrase.fromBackup = State_accountKeyIsMissing(state)
 }
 
 @(private = "file")
@@ -148,8 +156,7 @@ State_passphraseShowPage :: proc(state: ^State, page: DevicesPage, use: AccountK
 		State_openDevices(state)
 	}
 	State_devicesShowPage(state, page)
-	AccountPassphrase_forget(&state.passphrase)
-	state.passphrase.use = use
+	State_passphraseBegin(state, use)
 }
 
 // Protect this account…, or another passphrase.
@@ -161,7 +168,6 @@ State_askNewPassphrase :: proc(state: ^State) {
 		return
 	}
 	State_passphraseShowPage(state, .Protect, .Protect)
-	state.passphrase.fromBackup = State_accountKeyIsMissing(state)
 	State_passphraseSuggest(state)
 }
 
@@ -210,6 +216,8 @@ State_passphraseForgotten :: proc(state: ^State, isForgotten: bool) {
 	if form.job != nil {
 		return
 	}
+	// Setting a new one, unless there is a computer to remove: that is more urgent, and the key
+	// backup is enough for it.
 	if state.devices.page == .Passphrase {
 		State_askNewPassphrase(state)
 	}
@@ -239,11 +247,7 @@ State_passphraseChooseBackup :: proc(state: ^State, path: string) {
 }
 
 State_passphraseChoosesBackup :: proc(state: ^State) -> bool {
-	return(
-		State_passphraseShown(state) &&
-		state.devices.page == .Protect &&
-		state.passphrase.fromBackup \
-	)
+	return State_passphraseShown(state) && state.passphrase.fromBackup
 }
 
 // Why two passphrases cannot be a new one (static), or "".
@@ -269,9 +273,11 @@ State_passphraseProblem :: proc(state: ^State) -> string {
 		if refusal := State_newPassphraseRefusal(state); len(refusal) > 0 {
 			return refusal
 		}
-		if form.fromBackup && len(form.backupPath) == 0 {
-			return "Choose the backup file first."
-		}
+	}
+	if form.fromBackup && len(form.backupPath) == 0 {
+		return "Choose the backup file first."
+	}
+	if state.devices.page == .Protect {
 		if problem := newPassphraseProblem(form.fresh[:], form.repeat[:], form.suggested);
 		   len(problem) > 0 {
 			return problem
@@ -319,6 +325,14 @@ State_pollAccountPassphrase :: proc(state: ^State) -> bool {
 	form.job = nil
 	defer accountKeyJobFree(job)
 	change, problem := State_finishAccountKeyJob(state, job)
+	if job.use == .Remove || job.use == .RemoveLost {
+		ui.wipePassword(&form.current) // Asked again after a wrong one
+		if change == .Done {
+			AccountPassphrase_forget(form)
+		}
+		State_removalEnded(state, job.device, job.use == .RemoveLost, change, problem)
+		return true
+	}
 	if !shown {
 		return true
 	}
@@ -348,8 +362,7 @@ accountKeyDoneText :: proc(use: AccountKeyUse) -> string {
 		return ACCOUNT_PASSPHRASE_SET_TEXT
 	case .Try:
 		return ACCOUNT_PASSPHRASE_RIGHT_TEXT
-	case .Remove, .RemoveLost:
-		return DEVICES_REMOVED_TEXT
+	case .Remove, .RemoveLost: // State_removalEnded says it
 	case .RemoveGone:
 		return DEVICES_GONE_TEXT
 	case .Replace:
@@ -394,6 +407,15 @@ State_passphraseNotice :: proc(state: ^State, devices: []common.DeviceEntry) -> 
 	now := e2eeNowUnix()
 	config := &state.config
 	if !Config_hasPassphrase(config^) {
+		if State_passphraseIsDue(state) {
+			return {
+				kind = .Protect,
+				stays = true,
+				title = "Protect your account with a passphrase.",
+				text = "You have lost a computer, and your account's key was on it. With a " +
+				"passphrase the key is of no use to whoever gets the next one.",
+			}
+		}
 		if len(devices) < 2 ||
 		   now < config.passphrase_ask_after ||
 		   len(State_newPassphraseRefusal(state)) > 0 {

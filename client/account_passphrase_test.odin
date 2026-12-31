@@ -95,7 +95,11 @@ PassphraseTest_lock :: proc(test: ^PassphraseTest, passphrase := KEY_BACKUP_TEST
 
 // The page's button, until its job is done.
 PassphraseTest_confirm :: proc(t: ^testing.T, state: ^State, loc := #caller_location) {
-	State_passphraseConfirm(state)
+	if state.devices.page == .Remove {
+		State_devicesRemove(state)
+	} else {
+		State_passphraseConfirm(state)
+	}
 	start := time.tick_now()
 	for state.passphrase.job != nil {
 		State_pollAccountPassphrase(state)
@@ -306,16 +310,17 @@ testEverythingThatSignsAsks :: proc(t: ^testing.T) {
 	state.ownDevices.copyServerID = 0
 
 	// From the page that asks.
-	State_askPassphrase(state, .Remove, phone.key)
+	State_openDevices(state)
+	State_devicesAskRemove(state, phone.key, .Unused)
 	testing.expect(t, State_passphraseShown(state), "expected the page")
-	State_passphraseConfirm(state)
+	State_devicesRemove(state)
 	testing.expect(t, form.job == nil && len(form.problem) > 0, "expected nothing done with none")
 	for _ in 0 ..< 3 {
 		append(&form.current, "not the passphrase")
 		PassphraseTest_confirm(t, state)
 		testing.expect_value(t, form.problem, ACCOUNT_PASSPHRASE_WRONG_TEXT)
 		testing.expect_value(t, len(form.current), 0)
-		testing.expect_value(t, state.devices.page, DevicesPage.Passphrase)
+		testing.expect_value(t, state.devices.page, DevicesPage.Remove)
 		testing.expect(t, !isRemoved(state, phone.key), "expected nothing done")
 	}
 	append(&form.current, KEY_BACKUP_TEST_PASSPHRASE)
@@ -329,14 +334,15 @@ testEverythingThatSignsAsks :: proc(t: ^testing.T) {
 	testing.expect(t, State_removeDevice(state, tablet.key) == .Locked, "expected it asked again")
 
 	// Leaving the page wipes what was typed. A job that runs goes on, because it was asked for.
-	State_askPassphrase(state, .Remove, tablet.key)
+	State_devicesAskRemove(state, tablet.key, .Unused)
 	append(&form.current, KEY_BACKUP_TEST_PASSPHRASE)
 	State_closeSettings(state)
 	State_pollAccountPassphrase(state)
 	testing.expect(t, cap(form.current) == 0, "expected it wiped")
-	State_askPassphrase(state, .Remove, tablet.key)
+	State_openDevices(state)
+	State_devicesAskRemove(state, tablet.key, .Unused)
 	append(&form.current, KEY_BACKUP_TEST_PASSPHRASE)
-	State_passphraseConfirm(state)
+	State_devicesRemove(state)
 	State_closeSettings(state)
 	start := time.tick_now()
 	for form.job != nil {

@@ -1290,10 +1290,27 @@ testARestoreAsksOnThePage :: proc(t: ^testing.T) {
 	rect, found := ui.Automation_findWidget(test.ctx.automation, ui.idOf("keys-replace", place))
 	assert(found, "expected the computer in view")
 	KeysViewTest_click(&test, ui.rectCentre(rect))
-	testing.expect(t, KeysViewTest_shows(&test, DEVICE_REMOVAL_WARNING), "expected the warning")
-	// The other answer makes room by itself.
+	testing.expect(t, KeysViewTest_shows(&test, DEVICES_CHOICE_TEXT), "expected what comes of it")
+	// The other answer makes room by itself. It leads to another question.
 	KeysViewTest_clickID(t, &test, "keys-writer-gone")
 	testing.expect(t, form.confirmation.removed == nil, "expected nothing else removed")
+	testing.expect(t, !keyBackupIsAnswered(form.confirmation), "expected it asked what became of it")
+	testing.expect(t, KeysViewTest_shows(&test, "Was it lost or stolen?"), "expected the question")
+	KeysViewTest_clickID(t, &test, "remove-lost")
+	madeOn := localDayText(form.confirmation.contents.createdAt)
+	testing.expect(t, KeysViewTest_shows(&test, madeOn), "expected the day of the file")
+	KeysViewTest_clickID(t, &test, "remove-day")
+	clear(&form.confirmation.removal.day)
+	KeysViewTest_frame(&test)
+	testing.expect(t, KeysViewTest_shows(&test, DEVICE_DAY_BAD_TEXT), "expected the day asked for")
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
+	KeysViewTest_clickID(t, &test, "remove-unused")
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, KEY_BACKUP_WRITER_UNUSED_NOTE),
+		"expected what comes of it",
+	)
 	replaceShown = KeysViewTest_shows(&test, KEY_BACKUP_REPLACE_QUESTION)
 	testing.expect(t, !replaceShown, "expected no other question")
 	testing.expect(t, keyBackupIsAnswered(form.confirmation), "expected it to go on now")
@@ -1337,6 +1354,50 @@ testARestoreAsksOnThePage :: proc(t: ^testing.T) {
 	}
 	KeysViewTest_clickID(t, &test, "keys-confirm-cancel")
 	testing.expect_value(t, form.phase, KeyBackupPhase.Idle)
+}
+
+// Somebody whose only computer was stolen has a key backup left. The restore locks the computer
+// out, and then says the same and asks for the same as after a removal in Settings → Devices.
+@(test)
+testARestoreAfterTheComputerWasStolen :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_view_stolen")
+	defer configTestRemovePathIfExists(root)
+	state, file := testKeysState(root, 1)
+	defer State_deinit(&state)
+	state.passphrase.parameters = KEY_BACKUP_TEST_PARAMETERS
+	form := &state.keyBackup
+	test: KeysViewTest
+	KeysViewTest_init(&test, &state, {1280, 1600})
+	defer KeysViewTest_destroy(&test)
+	test.area = {432, 20, 480, 1500}
+	KeysViewTest_frame(&test)
+	KeysViewTest_click(&test, KeysViewTest_ready(&test, file))
+	KeysViewTest_wait(&test)
+	writer := form.confirmation.contents.device
+	KeysViewTest_clickID(t, &test, "keys-writer-gone")
+	KeysViewTest_clickID(t, &test, "remove-lost")
+	KeysViewTest_clickID(t, &test, "keys-accept")
+	KeysViewTest_clickID(t, &test, "keys-confirm")
+	KeysViewTest_wait(&test)
+	testing.expect(t, form.restored, form.importError)
+	testing.expect(
+		t,
+		!KeysViewTest_shows(&test, KEY_BACKUP_WRITER_GOES_NOTE),
+		"expected the computer to be gone already",
+	)
+	testing.expect(t, State_ownDeviceIsRemoved(&state, writer), "expected it off the account")
+	lost, isLost := State_lostDevice(&state, writer)
+	testing.expect(t, isLost && lost.since > 0, "expected it called lost, since the file was made")
+
+	KeysViewTest_clickID(t, &test, "keys-done")
+	testing.expect_value(t, state.settings.tab, SettingsTab.Devices)
+	testing.expect_value(t, state.devices.page, DevicesPage.LockedOut)
+	KeysViewTest_frame(&test)
+	testing.expect(t, KeysViewTest_shows(&test, "is locked out."), "expected it said")
+	testing.expect(t, KeysViewTest_shows(&test, DEVICE_REMOVAL_WARNING), "expected the warning")
+	// The account has the passphrase of the file since.
+	KeysViewTest_clickID(t, &test, "contacts-later")
+	testing.expect_value(t, state.devices.page, DevicesPage.List)
 }
 
 // How old a file is, in words.

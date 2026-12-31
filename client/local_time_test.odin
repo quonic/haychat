@@ -95,3 +95,46 @@ testLocalTimeTextKeepsWhatItCannotRead :: proc(t: ^testing.T) {
 		assert(got == text, fmt.tprintf("expected %q as it came, got %q", text, got))
 	}
 }
+
+// A day that the user types is one here: it begins at this place's midnight, also on the days when
+// the clock changes, and reads as the same day again.
+@(test)
+testADayBeginsHere :: proc(t: ^testing.T) {
+	if zone, _ := os.lookup_env("TZ", context.temp_allocator); zone == LOCAL_TIME_TEST_ZONE {
+		cases := [?]struct {
+			day, begins: string,
+		} {
+			{"2026-01-15", "2026-01-14 23:00:00+00"},
+			{"2026-07-15", "2026-07-14 22:00:00+00"},
+			{"2026-03-29", "2026-03-28 23:00:00+00"},
+			{"2026-03-30", "2026-03-29 22:00:00+00"},
+			{"2026-10-25", "2026-10-24 22:00:00+00"},
+			{"2026-10-26", "2026-10-25 23:00:00+00"},
+		}
+		for entry in cases {
+			expected, _ := parseServerTimestampUnix(entry.begins)
+			start, ok := localDayStart(entry.day)
+			testing.expectf(t, ok && start == expected, "%s: got %d", entry.day, start)
+		}
+	}
+	for day in ([?]string{"2026-01-15", "2026-03-29", "2026-10-25", "2028-02-29", "1970-01-02"}) {
+		start, ok := localDayStart(day)
+		testing.expectf(t, ok, "expected %s understood", day)
+		testing.expect_value(t, localDayText(start), day)
+		testing.expect(t, localDayText(start - 1) != day, "expected the day before")
+	}
+	for text in ([?]string {
+			"",
+			"2027-1-3",
+			"03.01.2027",
+			"2027-02-30",
+			"2027-01-03 12:00",
+			"2027-01-0x",
+			"1969-12-31",
+			"9999-12-31",
+		}) {
+		_, ok := localDayStart(text)
+		testing.expectf(t, !ok, "expected %q not to be a day", text)
+	}
+	testing.expect_value(t, localDayText(max(i64)), "")
+}

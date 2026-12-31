@@ -128,9 +128,25 @@ Config_takeBackNames :: proc(config: ^Config, lost: common.LostDevice) {
 // off it already. since: from when on somebody else may have had it (Unix seconds), 0 if the user
 // does not know. The account key has to be open. nowMS is in Unix milliseconds.
 //
+// The caller works on a clone, and drops it after an error.
+Config_removeLostDevice :: proc(
+	config: ^Config,
+	deviceKey: common.DevicePublicKeyBytes,
+	since, nowMS: u64,
+) -> common.DeviceListError {
+	err := Config_removeDevice(config, deviceKey, nowMS / 1_000)
+	if err != .None && err != .AlreadyRemoved {
+		return err
+	}
+	Config_callDeviceLost(config, deviceKey, since, nowMS) or_return
+	return err
+}
+
+// The user's word about a computer that is off the list, signed with the open account key.
+//
 // The user has just picked the computer by the name that was shown, so it keeps that name, also if
 // it had only given it to itself, unless another one that is left has the same.
-Config_removeLostDevice :: proc(
+Config_callDeviceLost :: proc(
 	config: ^Config,
 	deviceKey: common.DevicePublicKeyBytes,
 	since, nowMS: u64,
@@ -145,17 +161,13 @@ Config_removeLostDevice :: proc(
 		return .BadSigningKey
 	}
 	name := strings.clone(Config_deviceName(config^, deviceKey), context.temp_allocator)
-	err := Config_removeDevice(config, deviceKey, nowMS / 1_000)
-	if err != .None && err != .AlreadyRemoved {
-		return err
-	}
 	Config_learnLostDevice(config, lost)
 	if len(name) > 0 &&
 	   len(Config_deviceName(config^, deviceKey)) == 0 &&
 	   !Config_otherIsNamed(config^, deviceKey, name) {
 		Config_nameDevice(config, deviceKey, name, nowMS)
 	}
-	return err
+	return .None
 }
 
 @(private = "file")

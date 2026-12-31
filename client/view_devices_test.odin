@@ -209,15 +209,20 @@ testDevicesListNamesAndRemoves :: proc(t: ^testing.T) {
 
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove", 2))
 	DevicesViewTest_settle(&test)
+	testing.expect(t, DevicesViewTest_shows(&test, "Remove Desk?"), "expected the page")
+	DevicesViewTest_click(t, &test, ui.idOf("remove-unused"))
 	testing.expect(
 		t,
-		DevicesViewTest_shows(&test, "Remove Desk?") &&
-		DevicesViewTest_shows(&test, "can add it again"),
+		DevicesViewTest_shows(&test, "It keeps what it already has"),
 		"expected the page to say what a removal does not do",
 	)
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-cancel"))
 	testing.expect(t, !isRemoved(state, desk.key), "expected nothing removed")
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove", 2))
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
+	testing.expect(t, !isRemoved(state, desk.key), "expected nothing before the answer")
+	testing.expect_value(t, state.devices.problem, DEVICE_REMOVAL_UNANSWERED_TEXT)
+	DevicesViewTest_click(t, &test, ui.idOf("remove-unused"))
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	testing.expect(t, isRemoved(state, desk.key), "expected the computer removed")
 	testing.expect_value(t, state.devices.done, DEVICES_REMOVED_TEXT)
@@ -228,6 +233,7 @@ testDevicesListNamesAndRemoves :: proc(t: ^testing.T) {
 	// Another computer removes it while the page is open: that is what the user wanted.
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove", 1))
 	testing.expect(t, state.devices.device == old.key, "expected the page of the old one")
+	DevicesViewTest_click(t, &test, ui.idOf("remove-unused"))
 	DevicesViewTest_follow(&test)
 	TestDeviceAccount_remove(&test.account, old, deviceNow())
 	DevicesViewTest_learn(&test, deviceNow())
@@ -262,7 +268,12 @@ testAnAddedDeviceIsAskedAbout :: proc(t: ^testing.T) {
 	testing.expect(t, state.settingsOpen, "expected the page that asks")
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	testing.expect(t, isRemoved(state, stranger.key), "expected it removed")
-	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.None)
+	// It was somebody else's, so that is what the page took it for.
+	_, isLost := State_lostDevice(state, stranger.key)
+	testing.expect(t, isLost, "expected it called lost")
+	notice = State_ownDeviceNotice(state)
+	testing.expect_value(t, notice.kind, OwnDeviceNoticeKind.Protect)
+	testing.expect(t, notice.stays, "expected a passphrase that cannot be put off")
 }
 
 // A copy that became a device by itself says so once. The other one goes when nobody has it.

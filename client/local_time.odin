@@ -32,3 +32,39 @@ localTimeText :: proc(text: string, allocator := context.temp_allocator) -> stri
 		allocator = allocator,
 	)
 }
+
+// The day at seconds (Unix) here, "YYYY-MM-DD", or "" for one that SDL cannot count.
+localDayText :: proc(seconds: i64, allocator := context.temp_allocator) -> string {
+	local: SDL.DateTime
+	if seconds < -LOCAL_TIME_MAX_SECONDS ||
+	   seconds > LOCAL_TIME_MAX_SECONDS ||
+	   !SDL.TimeToDateTime(SDL.Time(seconds * SDL.NS_PER_SECOND), &local, true) {
+		return ""
+	}
+	return fmt.aprintf(
+		"%04d-%02d-%02d",
+		local.year,
+		local.month,
+		local.day,
+		allocator = allocator,
+	)
+}
+
+// When the day "YYYY-MM-DD" begins here, in Unix seconds. Days from 1970 on.
+localDayStart :: proc(text: string) -> (seconds: i64, ok: bool) {
+	midnight := parseServerTimestampUnix(fmt.tprintf("%s 00:00:00+00", text)) or_return
+	if len(text) != len("2027-01-03") || midnight < 0 || midnight > LOCAL_TIME_MAX_SECONDS {
+		return 0, false
+	}
+	// How far this place is from UTC depends on the moment. The second look is for a day that
+	// begins on the other side of a change of the clock than midnight in UTC.
+	seconds = midnight
+	for _ in 0 ..< 2 {
+		local: SDL.DateTime
+		if !SDL.TimeToDateTime(SDL.Time(seconds * SDL.NS_PER_SECOND), &local, true) {
+			return 0, false
+		}
+		seconds = midnight - i64(local.utc_offset)
+	}
+	return max(seconds, 0), true
+}

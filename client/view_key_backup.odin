@@ -58,6 +58,9 @@ KEY_BACKUP_REPLACE_QUESTION ::
 	"Your account is already on five computers. Which one do you not use any more?"
 KEY_BACKUP_WRITER_GOES_NOTE ::
 	"The computer it came from is removed from your account once its messages are here."
+KEY_BACKUP_WRITER_UNUSED_NOTE ::
+	"It is removed from your account. It keeps what it already has. Before you sell it or give it " +
+	"away, start HayChat on it once more: it then offers to delete everything."
 KEY_BACKUP_DONE_WITH_FILE_NOTE ::
 	"The file has done its work. Keep it as your backup, or delete it."
 KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
@@ -176,6 +179,9 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	case .Done:
 		if State_needsFirstRunSetup(state.config) {
 			State_closeKeyRestore(state)
+		} else if lost, isLost := state.keyBackup.restoredFrom.lost.?; isLost {
+			State_openDevices(state)
+			State_showLockedOut(state, lost)
 		} else {
 			State_closeSettings(state)
 		}
@@ -515,7 +521,8 @@ viewKeyBackupForms :: proc(
 		// and a click that was meant for the page before must not close it.
 		row := ui.cutTop(column, buttonH)
 		ui.beginGuard(ctx, ui.idOf("keys-done-guard", 1))
-		if serverSettingsButton(ctx, &row, ui.idOf("keys-done"), "Done", .Primary) {
+		done := form.restoredFrom.lost == nil ? "Done" : "Go on"
+		if serverSettingsButton(ctx, &row, ui.idOf("keys-done"), done, .Primary) {
 			action = .Done
 		}
 		ui.endGuard(ctx)
@@ -914,7 +921,7 @@ viewKeyBackupQuestions :: proc(
 		_ = ui.cutTop(column, labelGap)
 		isGone, isInUse := confirmation.writer == .Gone, confirmation.writer == .InUse
 		goneID, inUseID := ui.idOf("keys-writer-gone"), ui.idOf("keys-writer-in-use")
-		gone :: "No, it is gone. It is removed from your account."
+		gone :: "No, it is gone"
 		if adminCheckbox(ctx, column, goneID, gone, isGone, true) {
 			action = .WriterGone
 		}
@@ -922,6 +929,9 @@ viewKeyBackupQuestions :: proc(
 			action = .WriterInUse
 		}
 		_ = ui.cutTop(column, sectionGap)
+		if isGone {
+			viewKeyBackupWriterGone(ctx, column, confirmation)
+		}
 	}
 	if keyBackupNeedsRoom(confirmation^) &&
 	   (!confirmation.asksWriter || confirmation.writer != .None) {
@@ -943,9 +953,43 @@ viewKeyBackupQuestions :: proc(
 		}
 		_ = ui.cutTop(column, sectionGap)
 	}
-	if confirmation.writer == .Gone || confirmation.removed != nil {
-		serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_WARNING, theme.warning)
+	if confirmation.removed != nil {
+		serverSettingsWrapped(ctx, column, DEVICES_CHOICE_TEXT, theme.fgMuted)
 		_ = ui.cutTop(column, sectionGap)
 	}
 	return
+}
+
+// The computer that wrote the backup is gone, and was perhaps stolen: then the restore locks it
+// out.
+@(private = "file")
+viewKeyBackupWriterGone :: proc(
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	confirmation: ^KeyBackupConfirmation,
+) {
+	removal := &confirmation.removal
+	viewRemovalWhy(ctx, column, removal, "Yes")
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	switch removal.why {
+	case .Unanswered:
+		return
+	case .Unused:
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_WRITER_UNUSED_NOTE, ctx.theme.fg)
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+		return
+	case .Lost:
+	}
+	note := ""
+	if since := keyBackupLostSince(confirmation.contents); since != 0 {
+		note = fmt.tprintf(
+			"HayChat then goes by the day on which you made this file there: %s.",
+			localDayText(confirmation.contents.createdAt),
+		)
+	}
+	viewRemovalDay(ctx, column, removal, note)
+	if _, problem := DeviceRemoval_since(removal^); len(problem) > 0 {
+		serverSettingsWrapped(ctx, column, problem, ctx.theme.danger)
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	}
 }

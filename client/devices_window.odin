@@ -16,7 +16,9 @@ import "core:strings"
 DevicesPage :: enum u8 {
 	List,
 	Rename,
-	Remove, // The confirmation
+	Remove, // What is asked before that (removal_window.odin)
+	LockedOut, // What there is to know and to do after one was lost
+	Removed, // Those that are off the account
 	Add, // A key backup for another computer (view_key_backup.odin)
 	Protect, // The account's passphrase, the first one or another (passphrase_window.odin)
 	Passphrase, // It is needed for something
@@ -27,8 +29,9 @@ DevicesPage :: enum u8 {
 
 DevicesForm :: struct {
 	page:        DevicesPage,
-	// Rename and Remove: which one.
+	// Rename, Remove and LockedOut: which one.
 	device:      common.DevicePublicKeyBytes,
+	removal:     DeviceRemoval,
 	name:        [dynamic]u8,
 	// Which one do you not use any more? (State_devicesAsksWhich)
 	chosen:      Maybe(common.DevicePublicKeyBytes),
@@ -37,7 +40,7 @@ DevicesForm :: struct {
 	done:        string,
 	contentH:    f32,
 	scrollToTop: bool, // It shows something else now
-	// Tell: the room, and what its members are to read.
+	// Tell: the room. What its members are to read, or with LockedOut the user's contacts.
 	tellServerID, tellRoomID: int,
 	message:     [dynamic]u8,
 }
@@ -45,6 +48,7 @@ DevicesForm :: struct {
 DevicesForm_deinit :: proc(form: ^DevicesForm) {
 	delete(form.name)
 	delete(form.message)
+	delete(form.removal.day)
 	form^ = {}
 }
 
@@ -133,6 +137,7 @@ DeviceRowView :: struct {
 	about:     string,
 	hint:      string,
 	isThis:    bool,
+	isLost:    bool, // Of a removed one: the user said so
 }
 
 // Settings → Devices, one row for each computer. Texts are temporary.
@@ -185,38 +190,6 @@ buildDeviceRows :: proc(state: ^State) -> [dynamic]DeviceRowView {
 
 DEVICE_DAY_SECONDS :: 24 * 60 * 60
 
-DEVICE_REMOVAL_TEXT ::
-	"It can then no longer sign in or read new messages. It keeps what it already has."
-// A device that has the account key without a passphrase can always come back.
-DEVICE_REMOVAL_WARNING ::
-	"Remove only a computer that nobody uses any more. It has your account's key, so whoever has " +
-	"it can add it again. If it is in somebody else's hands, this account is no longer safe: make " +
-	"a new one, and ask an admin to ban this one."
-DEVICE_REMOVAL_LOCKED_WARNING ::
-	"Your account's key is on it too, locked with your passphrase. Whoever has the computer can " +
-	"try passphrases for as long as they like. If yours is short or used elsewhere, your account " +
-	"is only safe until they find it."
-DEVICE_REMOVAL_OLDER_WARNING ::
-	"Your account's key is on it too, locked with the passphrase that you had before. Whoever has " +
-	"the computer and knows or finds that one can add it again."
-
-// What a computer that is removed can still do with the account key that it has (static).
-State_deviceRemovalWarning :: proc(
-	state: ^State,
-	deviceKey: common.DevicePublicKeyBytes,
-) -> string {
-	if state.config.lockedKey != {} {
-		switch Config_deviceKeyProtection(state.config, deviceKey) {
-		case .Protected:
-			return DEVICE_REMOVAL_LOCKED_WARNING
-		case .OlderPassphrase:
-			return DEVICE_REMOVAL_OLDER_WARNING
-		case .Unprotected:
-		}
-	}
-	return DEVICE_REMOVAL_WARNING
-}
-
 // What another computer does not have yet of the account's passphrase, or "" (static).
 @(private = "file")
 State_deviceKeyHint :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
@@ -266,6 +239,7 @@ OwnDeviceNoticeKind :: enum u8 {
 OwnDeviceNotice :: struct {
 	kind:   OwnDeviceNoticeKind,
 	device: common.DevicePublicKeyBytes, // Gone, Added and NewKey
+	stays:  bool, // Protect: it cannot be put off
 	title:  string,
 	text:   string,
 }
@@ -515,15 +489,16 @@ State_answerDeviceNotice :: proc(
 		// This one is the first. With more than one other the user picks it in the list.
 		if devices := State_activeDevices(state, &buffer);
 		   answer == .OtherIsGone && len(devices) == 2 {
-			State_devicesAskRemove(state, devices[1].deviceKey)
+			State_devicesAskRemove(state, devices[1].deviceKey, .Unused)
 		}
 	case .ItWasMe:
 		if !State_knowDevice(state, notice.device) {
 			change = .NotSaved
 		}
 	case .RemoveIt:
+		// It is on the account, and it was not the user.
 		State_openDevices(state)
-		State_devicesAskRemove(state, notice.device)
+		State_devicesAskRemove(state, notice.device, .Lost)
 	}
 	if text := deviceChangeText(change); len(text) > 0 {
 		if !state.settingsOpen {
@@ -551,28 +526,6 @@ State_devicesShowPage :: proc(state: ^State, page: DevicesPage) {
 	form.problem = ""
 	form.done = ""
 	form.scrollToTop = true
-}
-
-State_devicesAskRemove :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) {
-	State_devicesShowPage(state, .Remove)
-	state.devices.device = deviceKey
-}
-
-State_devicesRemove :: proc(state: ^State) {
-	form := &state.devices
-	if form.page != .Remove {
-		return
-	}
-	change := State_removeDevice(state, form.device)
-	if change == .Locked {
-		State_askPassphrase(state, .Remove, form.device)
-		return
-	}
-	State_devicesShowPage(state, .List)
-	form.problem = deviceChangeText(change)
-	if change == .Done {
-		form.done = DEVICES_REMOVED_TEXT
-	}
 }
 
 State_devicesAskName :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) {

@@ -221,7 +221,7 @@ headlessPollKeyBackup :: proc(harness: ^HeadlessHarness) {
 // end without a disconnected event, and the restored one's servers connect as at the start.
 //
 // The computer that wrote the backup stays a device of the account, or is removed with
-// key-import-gone, as the user would say in the window (#86).
+// key-import-gone and key-import-lost, as the user would say in the window (#86).
 headlessCommandKeyImport :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
 	headlessKeyImport(harness, command, {})
 }
@@ -231,6 +231,13 @@ headlessCommandKeyImportGone :: proc(
 	command: ^HeadlessParsedCommand,
 ) {
 	headlessKeyImport(harness, command, {writerIsGone = true})
+}
+
+headlessCommandKeyImportLost :: proc(
+	harness: ^HeadlessHarness,
+	command: ^HeadlessParsedCommand,
+) {
+	headlessKeyImport(harness, command, {writerIsLost = true})
 }
 
 @(private = "file")
@@ -243,6 +250,10 @@ headlessKeyImport :: proc(
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	messages, err := headlessReadKeyBackup(harness, command, &contents)
+	devices := devices
+	if devices.writerIsLost {
+		devices.since = keyBackupLostSince(contents)
+	}
 	if err == .None {
 		err = State_importKeyBackup(state, &contents, devices)
 	}

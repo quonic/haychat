@@ -231,8 +231,7 @@ testComputersWithoutThePassphraseAreNamed :: proc(t: ^testing.T) {
 	expectNotice(t, &test, .None)
 }
 
-// Removing one asks for the passphrase after the page that says what a removal does, and goes on
-// where it was.
+// Removing one asks for the passphrase on the page that asks what became of the computer.
 @(test)
 testARemovalAsksForThePassphrase :: proc(t: ^testing.T) {
 	test: DevicesViewTest
@@ -245,16 +244,21 @@ testARemovalAsksForThePassphrase :: proc(t: ^testing.T) {
 	lock(&test)
 	State_openDevices(state)
 	State_devicesAskRemove(state, laptop.key)
-	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
-	testing.expect_value(t, state.devices.page, DevicesPage.Passphrase)
 	DevicesViewTest_settle(&test)
 	testing.expect(t, DevicesViewTest_shows(&test, "Remove Old laptop?"), "expected what it is for")
+	currentID := ui.idOf("passphrase-current")
+	_, asks := ui.Automation_findWidget(test.ctx.automation, currentID)
+	testing.expect(t, !asks, "expected one question at a time")
+	DevicesViewTest_click(t, &test, ui.idOf("remove-unused"))
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
+	testing.expect_value(t, form.problem, "Type the passphrase first.")
 	append(&form.current, "not my passphrase")
-	DevicesViewTest_click(t, &test, ui.idOf("passphrase-confirm"))
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	finish(t, &test)
 	testing.expect(t, DevicesViewTest_shows(&test, ACCOUNT_PASSPHRASE_WRONG_TEXT), "expected it said")
+	testing.expect_value(t, state.devices.page, DevicesPage.Remove)
 	append(&form.current, KEY_BACKUP_TEST_PASSPHRASE)
-	DevicesViewTest_click(t, &test, ui.idOf("passphrase-confirm"))
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	finish(t, &test)
 	testing.expect(t, DevicesViewTest_shows(&test, DEVICES_REMOVED_TEXT), "expected it said")
 	testing.expect_value(t, len(buildDeviceRows(state)), 1)
@@ -545,10 +549,12 @@ testAMissingKeyCanBePutOff :: proc(t: ^testing.T) {
 	state.config.passphrase_ask_after = e2eeNowUnix() - 1
 	expectNotice(t, &test, .KeyMissing)
 
-	State_devicesAskRemove(state, laptop.key)
+	State_openDevices(state)
+	State_devicesAskRemove(state, laptop.key, .Lost)
 	State_devicesRemove(state)
-	testing.expect_value(t, state.devices.page, DevicesPage.Protect)
+	testing.expect_value(t, state.devices.page, DevicesPage.Remove)
 	testing.expect(t, form.fromBackup, "expected a key backup asked for before a removal")
+	testing.expect_value(t, form.problem, "Choose the backup file first.")
 }
 
 // An account that has had all the devices it can have, on the computer that goes by the account

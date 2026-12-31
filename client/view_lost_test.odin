@@ -74,7 +74,8 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	DevicesViewTest_click(t, &test, ui.idOf("lost-undo", 0))
 	testing.expect_value(t, len(roomChainTestAppended), 1)
 	expectShown(t, &test, "HayChat is undoing this.")
-	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.None)
+	// Nothing is asked about the rooms any more, only for a passphrase: a computer was lost.
+	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.Protect)
 	// The same answer again is none.
 	before := desktop.ownDevices.lostRevision
 	DevicesViewTest_click(t, &test, ui.idOf("lost-undo", 0))
@@ -117,7 +118,7 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	DevicesViewTest_click(t, &test, stay)
 	testing.expect(t, !State_roomLostHolds(desktop, SERVER, ROOM), "expected the room to go on")
 	testing.expect(t, !hasWidget(&test, stay), "expected the strip gone")
-	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.None)
+	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.Protect)
 }
 
 // Several questions have one button for all of them, and a button in the room that leads to them.
@@ -192,7 +193,7 @@ testContactsToCompareAgain :: proc(t: ^testing.T) {
 	testing.expectf(t, len(marks) == 1 && marks[0].userID == CAROL, "expected carol, got %v", marks)
 	DevicesViewTest_click(t, &test, ui.idOf("lost-read", 0))
 	expectShown(t, &test, DEVICES_LOST_NOTHING_TEXT)
-	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.None)
+	testing.expect_value(t, State_ownDeviceNotice(desktop).kind, OwnDeviceNoticeKind.Protect)
 	// The conversation goes on saying where the key came from.
 	note := contactRestoredNote(desktop, SERVER, CAROL, "Carol")
 	testing.expect(t, strings.contains(note, "only from a computer without a name, which was lost."), note)

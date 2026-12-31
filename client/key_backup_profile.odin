@@ -637,6 +637,10 @@ KeyBackupDevices :: struct {
 	// The computer that wrote the backup is not used any more. It is removed from the account once
 	// what was sent to it is here (State_ownDevicesTick).
 	writerIsGone: bool,
+	// It was lost or stolen, so it is removed at once, in the list that adds this computer. since:
+	// from when on somebody else may have had it (Unix seconds), 0 if nobody knows.
+	writerIsLost: bool,
+	since:        u64,
 	// The account is on five computers, and this one takes the place of this one.
 	removed:      Maybe(common.DevicePublicKeyBytes),
 }
@@ -693,7 +697,7 @@ keyBackupMakeDevice :: proc(
 			continue
 		}
 		Config_knowDevice(next, device.deviceKey)
-		if devices.writerIsGone {
+		if devices.writerIsGone || devices.writerIsLost {
 			Config_nameDevice(next, device.deviceKey, device.name)
 		} else {
 			Config_learnDeviceName(next, device.deviceKey, contents.device, device.name, 0, 0)
@@ -710,12 +714,13 @@ keyBackupMakeDevice :: proc(
 		}
 	}
 	Config_takeBackAllNames(next)
-	// The computer that wrote the backup goes at once if there is no room without that.
+	// The computer that wrote the backup goes at once if it was lost, or if there is no room
+	// without that. A server hands out what was sent to it after the removal as well.
 	removed: [dynamic; 2]common.DevicePublicKeyBytes
 	writer := Config_currentDevice(next^, contents.device)
 	if deviceKey, ok := devices.removed.?; ok {
 		append(&removed, deviceKey)
-	} else if devices.writerIsGone && Config_isFull(next^) {
+	} else if devices.writerIsLost || (devices.writerIsGone && Config_isFull(next^)) {
 		append(&removed, writer)
 	}
 	#partial switch Config_becomeDevice(next, now, removed[:]) {
@@ -728,6 +733,10 @@ keyBackupMakeDevice :: proc(
 		return .BadContents
 	}
 	Config_knowDevice(next, next.device.publicKey)
+	if devices.writerIsLost &&
+	   Config_callDeviceLost(next, writer, devices.since, ownNowMS()) != .None {
+		return .BadContents
+	}
 	if devices.writerIsGone && !slice.contains(removed[:], writer) {
 		Config_setDeviceGone(next, writer)
 	}
