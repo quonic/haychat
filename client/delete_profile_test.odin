@@ -68,10 +68,17 @@ FOREIGN := [?]string {
 @(private = "file")
 write :: proc(parts: ..string) {
 	path := keyBackupTestJoin(..parts)
-	slash := strings.last_index_byte(path, '/')
+	slash := strings.last_index_any(path, "/\\") // Windows joins with the other one
 	err := os.make_directory_all(path[:slash])
 	assert(err == nil || err == .Exist, "expected the directory made")
 	assert(os.write_entire_file(path, "secret") == nil, "expected the file written")
+}
+
+// path in one form on every system. Temporary.
+@(private = "file")
+withSlashes :: proc(path: string) -> string {
+	replaced, _ := strings.replace_all(path, "\\", "/", context.temp_allocator)
+	return replaced
 }
 
 @(private = "file")
@@ -130,10 +137,10 @@ testDeletingAProfileKeepsWhatIsNotHayChats :: proc(t: ^testing.T) {
 	for rest in deletion.rest {
 		testing.expect_value(t, rest.kind, ProfileRestKind.NotOurs)
 		// The file, or the directory that it is in.
-		path, _ := strings.replace_all(rest.path, "\\", "/", context.temp_allocator)
+		path := withSlashes(rest.path)
 		isNamed := false
 		for name in FOREIGN {
-			isNamed ||= strings.has_prefix(keyBackupTestJoin(dir, name), path)
+			isNamed ||= strings.has_prefix(withSlashes(keyBackupTestJoin(dir, name)), path)
 		}
 		testing.expectf(t, isNamed && len(path) > len(dir), "got %s", path)
 	}
