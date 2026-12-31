@@ -27,6 +27,7 @@ DevicesViewTest :: struct {
 	// computer instead of the notice.
 	other:       ^State,
 	stripRoomID: int,
+	stripW:      f32, // how wide that is, 0 for the whole window
 }
 
 // An account with one computer and its first list.
@@ -85,6 +86,7 @@ DevicesViewTest_frame :: proc(test: ^DevicesViewTest) {
 		viewDevices(state, &test.ctx, {432, 100, 480, 700})
 	} else if test.stripRoomID != 0 {
 		serverID := state.selected_server_id
+		area.w = test.stripW > 0 ? test.stripW : area.w
 		viewRoomLostStrip(state, &test.ctx, &area, serverID, test.stripRoomID)
 	} else {
 		viewOwnDeviceNotice(state, &test.ctx, &area)

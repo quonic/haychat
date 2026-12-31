@@ -442,6 +442,20 @@ deviceNoticeButtons :: proc(
 	return
 }
 
+// How many rows the buttons take: one that does not fit beside the others begins the next.
+buttonRows :: proc(widths: []f32, width, gap: f32) -> (rows: f32) {
+	x: f32 = 0
+	for buttonW in widths {
+		if rows == 0 || x + gap + buttonW > width {
+			rows += 1
+			x = buttonW
+		} else {
+			x += gap + buttonW
+		}
+	}
+	return
+}
+
 // The notice in a box along the top of area, and its answers. It comes by itself, so its buttons
 // wait a moment (ui/guard.odin). Returns what was clicked.
 @(private = "file")
@@ -461,17 +475,11 @@ viewDeviceNotice :: proc(
 	textW := area.w - inset * 2 - padding * 2 - accentW
 	buttons := deviceNoticeButtons(notice, inSettings)
 	widths: [2]f32
-	rows, x: f32 = 0, 0
 	for button, index in buttons {
 		size := ui.textSize(ui.textGet(ctx, 0, .Bold, button.text)).x
 		widths[index] = min(size + ui.dp(ctx, theme.padding * 4), textW)
-		if rows == 0 || x + gap + widths[index] > textW {
-			rows += 1
-			x = widths[index]
-		} else {
-			x += gap + widths[index]
-		}
 	}
+	rows := buttonRows(widths[:len(buttons)], textW, gap)
 	rowH := ui.dp(ctx, ROW_HEIGHT)
 	titleH := ui.wrappedTextHeight(ctx, notice.title, textW, .Bold)
 	textH := ui.wrappedTextHeight(ctx, notice.text, textW)

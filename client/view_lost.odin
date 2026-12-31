@@ -239,7 +239,13 @@ viewRoomLostStrip :: proc(
 	textW := area.w - padding * 4 - accentW
 	textH := ui.wrappedTextHeight(ctx, strip.text, textW)
 	rowH := ui.dp(ctx, ROW_HEIGHT)
-	outer := ui.cutTop(area, textH + rowH + gap + padding * 3)
+	widths: [ROOM_LOST_BUTTONS_MAX]f32
+	for button, index in strip.buttons {
+		size := ui.textSize(ui.textGet(ctx, 0, .Bold, button.text)).x
+		widths[index] = min(size + padding * 2, textW)
+	}
+	rows := buttonRows(widths[:len(strip.buttons)], textW, gap)
+	outer := ui.cutTop(area, textH + rows * (rowH + gap) + padding * 3)
 	box := ui.shrinkXY(outer, padding, 0)
 	box.y += padding
 	box.h -= padding
@@ -248,17 +254,19 @@ viewRoomLostStrip :: proc(
 	content := ui.shrinkXY(box, padding, padding / 2)
 	_ = ui.cutLeft(&content, accentW)
 	ui.wrappedLabel(ctx, ui.cutTop(&content, textH), strip.text, theme.fg)
-	_ = ui.cutTop(&content, gap)
-	row := ui.cutTop(&content, rowH)
 	question := strip.place.question
 	ui.beginGuard(
 		ctx,
 		ui.idOf("room-lost-guard", serverID, roomID, question.userID, int(question.status)),
 	)
 	action: RoomLostAction
-	for button in strip.buttons {
-		width := ui.textSize(ui.textGet(ctx, 0, .Bold, button.text)).x + padding * 2
-		rect := ui.cutLeft(&row, min(width, row.w))
+	row: ui.Rect
+	for button, index in strip.buttons {
+		if index == 0 || row.w < widths[index] {
+			_ = ui.cutTop(&content, gap)
+			row = ui.cutTop(&content, rowH)
+		}
+		rect := ui.cutLeft(&row, widths[index])
 		_ = ui.cutLeft(&row, gap)
 		options := ui.ButtonOptions {
 			align      = .Center,

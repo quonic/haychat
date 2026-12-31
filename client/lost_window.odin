@@ -182,7 +182,7 @@ State_tellMembersConfirm :: proc(state: ^State) {
 	}
 }
 
-DEVICES_TOLD_ALL_TEXT :: "It is on its way to all of them."
+DEVICES_TOLD_ALL_TEXT :: "Your message is on its way."
 
 // ── The notice ───────────────────────────────────────────────────
 
@@ -253,11 +253,13 @@ RoomLostAction :: enum u8 {
 	Tell, // Write to the members…
 }
 
+ROOM_LOST_BUTTONS_MAX :: 3
+
 RoomLostStrip :: struct {
 	text:    string, // "" without one
 	// The question that Stay and Undo are about.
 	place:   RoomLostPlace,
-	buttons: [dynamic; 3]RoomLostButton,
+	buttons: [dynamic; ROOM_LOST_BUTTONS_MAX]RoomLostButton,
 }
 
 RoomLostButton :: struct {

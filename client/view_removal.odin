@@ -253,7 +253,7 @@ viewLockedOut :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 	}
 	serverSettingsLabel(ctx, column, "Tell your contacts now?")
 	who := fmt.tprintf(
-		"At once it goes to %s, as a direct message from you. Until they have one, a dishonest " +
+		"When you send it, this goes to %s as a direct message from you. Until then, a dishonest " +
 		"server could keep from them that the computer was removed.",
 		State_contactsInText(state, contacts[:]),
 	)

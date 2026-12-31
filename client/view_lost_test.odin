@@ -98,6 +98,19 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	expectShown(t, &test, "Let User 53 stay")
 	expectShown(t, &test, "Write to the other member…")
 
+	// In a small window the second button goes below the first, and none is cut off.
+	wide: [2]ui.Rect
+	wide[0], _ = ui.Automation_findWidget(test.ctx.automation, stay)
+	wide[1], _ = ui.Automation_findWidget(test.ctx.automation, tell)
+	testing.expect(t, wide[0].y == wide[1].y, "expected both in one row")
+	test.stripW = 360
+	expectShown(t, &test, "Write to the other member…")
+	first, _ := ui.Automation_findWidget(test.ctx.automation, stay)
+	second, _ := ui.Automation_findWidget(test.ctx.automation, tell)
+	testing.expect(t, first.w == wide[0].w && second.w == wide[1].w, "expected both whole")
+	testing.expect(t, second.y >= first.y + first.h, "expected the second below the first")
+	test.stripW = 0
+
 	// What the members get can be changed, and Enter alone does not send it.
 	DevicesViewTest_click(t, &test, tell)
 	testing.expect_value(t, desktop.devices.page, DevicesPage.Tell)

@@ -338,7 +338,7 @@ ServerDirectCache_isBanned :: proc(cache: ServerDirectCache, userID: int) -> boo
 	return false
 }
 
-// "alice, bob and carol", or how many there are when that would be a list to scroll. Temporary.
+// "alice, bob, carol", or how many there are when that would be a list to scroll. Temporary.
 State_contactsInText :: proc(state: ^State, contacts: []ContactToTell) -> string {
 	names := make([dynamic]string, 0, len(contacts), context.temp_allocator)
 	for contact in contacts {
