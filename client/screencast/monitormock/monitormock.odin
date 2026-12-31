@@ -31,6 +31,8 @@ XSymbols :: struct {
 	DefaultScreen: proc "c" (display: rawptr) -> c.int,
 	RootWindow:    proc "c" (display: rawptr, screen: c.int) -> c.ulong,
 	Sync:          proc "c" (display: rawptr, discard: b32) -> c.int,
+	GrabServer:    proc "c" (display: rawptr) -> c.int,
+	UngrabServer:  proc "c" (display: rawptr) -> c.int,
 	__handle:      dynlib.Library,
 }
 
@@ -99,6 +101,7 @@ XRandRSymbols :: struct {
 Monitor :: struct {
 	x11:     XSymbols,
 	xrandr:  XRandRSymbols,
+	// The connection that hold gives the server to, for drawing meanwhile.
 	display: rawptr,
 	root:    c.ulong,
 }
@@ -140,14 +143,24 @@ stop :: proc(monitor: ^Monitor) {
 	monitor^ = {}
 }
 
+// hold stops every other client until release, as xrandr does for a whole change.
+hold :: proc(monitor: ^Monitor) {
+	_ = monitor.x11.GrabServer(monitor.display)
+}
+
+release :: proc(monitor: ^Monitor) {
+	_ = monitor.x11.UngrabServer(monitor.display)
+	_ = monitor.x11.Sync(monitor.display, false)
+}
+
 // turnOff takes the monitor off the screen; the root window keeps its size.
 turnOff :: proc(monitor: ^Monitor) {
 	configure(monitor, {}, 0)
 }
 
 // setMode makes the root window rootWidth × rootHeight (at most Xvfb's -screen size) and shows
-// rect of it on the monitor. In the steps of xrandr, but without its server grab: the monitor
-// is off while the root window's size changes, and other clients can see that.
+// rect of it on the monitor. In the steps of xrandr, but without its server grab (hold): the
+// monitor is off while the root window's size changes, and other clients can see that.
 setMode :: proc(monitor: ^Monitor, rootWidth, rootHeight: int, rect: Rect) {
 	mode := findMode(monitor, rect.width, rect.height)
 	turnOff(monitor)

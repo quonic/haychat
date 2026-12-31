@@ -421,7 +421,7 @@ testX11WithoutAFollowedMonitorReportsTheMove :: proc(t: ^testing.T) {
 		return
 	}
 	defer stopFollowed(&test, &monitor, &capture)
-	capture.output = 0
+	capture.followedCount = 0
 	assert(!x11FollowsMonitor(&capture), "as when libXrandr is missing")
 	frame: X11Frame
 	monitormock.setMode(&monitor, 640, 480, {0, 0, 640, 480})
@@ -433,6 +433,75 @@ testX11WithoutAFollowedMonitorReportsTheMove :: proc(t: ^testing.T) {
 	_, ok := x11Open(&part, test.name, {10, 10, 100, 100}, false, message[:])
 	defer x11Close(&part)
 	assert(ok && !x11FollowsMonitor(&part), "a part of a monitor")
+	// It asks for no events either: nobody would take them from the queue.
+	monitormock.setMode(&monitor, 640, 400, {0, 0, 640, 400})
+	_ = part.x11.Sync(part.display, false)
+	assert(part.x11.Pending(part.display) == 0, "no events for a capture that follows nothing")
+}
+
+// Which outputs are followed, and what a change makes of them. Xvfb has one monitor, so the
+// choice between several is tested here.
+@(test)
+testX11ChoosesTheMonitorsToFollow :: proc(t: ^testing.T) {
+	_ = t
+	LEFT :: X11Rect{0, 0, 640, 480}
+	RIGHT :: X11Rect{640, 0, 640, 480}
+	SMALL :: X11Rect{0, 0, 320, 240}
+	buffer: [2]c.ulong
+	desk := []X11Monitor{{11, LEFT}, {12, RIGHT}}
+	assert(x11MonitorsShowing(desk, RIGHT, buffer[:]) == 1 && buffer[0] == 12, "the right one")
+	assert(x11MonitorsShowing(desk, SMALL, buffer[:]) == 0, "nobody's rectangle")
+	mirrors := []X11Monitor{{11, RIGHT}, {12, LEFT}, {13, LEFT}}
+	assert(
+		x11MonitorsShowing(mirrors, LEFT, buffer[:]) == 2 && buffer == {12, 13},
+		fmt.tprintf("both mirrors, got %v", buffer),
+	)
+	assert(x11MonitorsShowing(mirrors, LEFT, buffer[:1]) == 0, "no room for every mirror")
+
+	Case :: struct {
+		what:     string,
+		monitors: []X11Monitor,
+		followed: []c.ulong,
+		rect:     X11Rect,
+		state:    X11FollowedState,
+	}
+	cases := []Case {
+		{"it stays", desk, {12}, RIGHT, .Shown},
+		{"they change places", {{11, RIGHT}, {12, LEFT}}, {12}, LEFT, .Shown},
+		{"it is off, another is where it was", {{11, RIGHT}}, {12}, {}, .Gone},
+		{"nothing is on", {}, {12}, {}, .Gone},
+		{"mirrors that change together", {{12, SMALL}, {13, SMALL}}, {12, 13}, SMALL, .Shown},
+		{"mirrors side by side", {{12, LEFT}, {13, RIGHT}}, {12, 13}, {}, .Split},
+		{"one mirror is off", {{13, LEFT}}, {12, 13}, {}, .Split},
+		{"both mirrors are off", {{11, LEFT}}, {12, 13}, {}, .Gone},
+	}
+	for test in cases {
+		rect, state := x11FollowedRect(test.monitors, test.followed)
+		assert(
+			rect == test.rect && state == test.state,
+			fmt.tprintf("%s: got %v, %v", test.what, state, rect),
+		)
+	}
+}
+
+// Shared memory that could not be had for one size is tried again for the next.
+@(test)
+testX11TriesSharedMemoryAgainAtTheNextSize :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {0, 0, 640, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	// As x11ReadMonitorAgain leaves it when x11CreateShmImage fails.
+	x11DestroyShmImage(&capture)
+	capture.usesShm = false
+	frame: X11Frame
+	assert(x11Grab(&capture, &frame) == .Frame && !x11UsesShm(&capture), "XGetImage goes on")
+	monitormock.setMode(&monitor, 1280, 480, {0, 0, 800, 480})
+	assert(x11Grab(&capture, &frame) == .Frame && frame.width == 800, "the next size")
+	assert(x11UsesShm(&capture), "in shared memory again")
 }
 
 @(private = "file")
@@ -487,6 +556,66 @@ testX11GrabsWhileTheModeChanges :: proc(t: ^testing.T) {
 	assert(pixelAt(frame, 399, 479) == GREEN, "the monitor's last place")
 }
 
+@(private = "file")
+MonitorMovesRun :: struct {
+	// Draws on the monitor mock's connection, which has the server while it is held.
+	painter: TestDisplay,
+	monitor: ^monitormock.Monitor,
+	done:    bool,
+}
+
+// Moves the monitor between the two halves of the root window. Whenever another client can look,
+// the monitor's half is blue and the other one, where another monitor could be, green.
+@(private = "file")
+moveMonitor :: proc(data: rawptr) {
+	run := (^MonitorMovesRun)(data)
+	for index in 0 ..< 200 {
+		x := 640 if index % 2 == 0 else 0
+		monitormock.hold(run.monitor)
+		monitormock.setMode(run.monitor, 1280, 480, {x, 0, 640, 480})
+		fill(&run.painter, BLUE, x, 0, 640, 480)
+		fill(&run.painter, GREEN, 640 - x, 0, 640, 480)
+		monitormock.release(run.monitor)
+		time.sleep(time.Duration(200 + (index * 37) % 400) * time.Microsecond)
+	}
+	sync.atomic_store(&run.done, true)
+}
+
+// A move between the look at the monitors and the grab: a picture of what is now beside the
+// monitor is never handed out.
+@(test)
+testX11NeverShowsWhatIsBesideTheMonitor :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {0, 0, 640, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	fill(&test, BLUE, 0, 0, 640, 480)
+	fill(&test, GREEN, 640, 0, 640, 480)
+	run := MonitorMovesRun {
+		painter = test,
+		monitor = &monitor,
+	}
+	run.painter.display = monitor.display
+	worker := thread.create_and_start_with_data(&run, moveMonitor, context)
+	frame: X11Frame
+	frames, wrong := 0, 0
+	for !sync.atomic_load(&run.done) {
+		if x11Grab(&capture, &frame) != .Frame {
+			continue
+		}
+		frames += 1
+		if pixelAt(frame, 0, 0) != BLUE || pixelAt(frame, 639, 479) != BLUE {
+			wrong += 1
+		}
+	}
+	thread.join(worker)
+	thread.destroy(worker)
+	assert(frames > 0 && wrong == 0, fmt.tprintf("%d of %d frames are wrong", wrong, frames))
+}
+
 // Captures that open while others close, each on a thread of its own (x11ExtensionLock).
 @(private = "file")
 OpenAndCloseRun :: struct {
@@ -518,7 +647,7 @@ testX11CapturesOpenAndCloseOnSeveralThreads :: proc(t: ^testing.T) {
 		displayName = test.name,
 	}
 	// Three, because x11ErrorState has room for 16 captures in the whole process, and the tests
-	// beside this one have up to eleven open.
+	// beside this one have up to 13 open.
 	workers: [3]^thread.Thread
 	started := 0
 	for &worker in workers {

@@ -234,7 +234,13 @@ xdg-desktop-portal-wlr all fall back to shared memory today.
    the run goes on with that monitor's picture. Changes of another monitor change nothing but
    the place. Turn the monitor off (`xrandr --output NAME --off`): after 3 s the run ends with
    "the shared monitor was turned off or disconnected" (exit 3).
-5. Without `libXrandr.so.2` the run ends with "the monitor's size changed; share it again"
+5. With two monitors, which CI has not (Xvfb has one): rearrange them, swap them and turn the
+   other one off; the run goes on with the monitor that was chosen and never shows the other one.
+   Share one of two that mirror each other (`xrandr --output A --same-as B`): a mode change of both
+   goes on, and when they are separated or one is turned off, the run ends with "the mirrored
+   monitors no longer show the same; share it again" (exit 3), because which of them was chosen is
+   not known.
+6. Without `libXrandr.so.2` the run ends with "the monitor's size changed; share it again"
    (exit 3) when the monitor no longer fits the root window.
 
 ## Screen sharing on Windows (#211)

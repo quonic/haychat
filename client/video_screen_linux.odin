@@ -584,11 +584,11 @@ videoScreenX11NextFrame :: proc(
 	switch screencast.x11Grab(&state.capture, &grabbed) {
 	case .Frame:
 	case .Moved:
-		return VideoScreenX11Source_end(
-			state,
-			.EndOfStream,
-			"the monitor's size changed; share it again",
-		)
+		text := "the monitor's size changed; share it again"
+		if screencast.x11FollowsMonitor(&state.capture) {
+			text = "the mirrored monitors no longer show the same; share it again"
+		}
+		return VideoScreenX11Source_end(state, .EndOfStream, text)
 	case .MonitorGone:
 		return VideoScreenX11Source_wait(
 			state,

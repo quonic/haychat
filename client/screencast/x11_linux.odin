@@ -31,6 +31,14 @@ XRANDR_LIBRARY :: "libXrandr.so.2"
 X11_RR_SCREEN_CHANGE_NOTIFY :: 0
 @(private)
 X11_RR_SCREEN_CHANGE_NOTIFY_MASK :: 1 << 0
+// The most outputs that are read, and the most that may mirror each other and be followed.
+@(private)
+X11_MONITORS_MAX :: 64
+@(private)
+X11_FOLLOWED_MAX :: 16
+// How often the monitors are read again when they change while they are read.
+@(private)
+X11_MONITORS_ATTEMPTS :: 4
 @(private)
 X11_ZPIXMAP :: 2
 @(private)
@@ -224,11 +232,15 @@ X11Capture :: struct {
 	depth:          c.int,
 	rect:           X11Rect,
 	format:         PixelFormat,
+	// The server has MIT-SHM; usesShm: the picture's image is in shared memory now.
+	hasShm:         bool,
 	usesShm:        bool,
 	hasCursor:      bool,
 	drawCursor:     bool,
-	// The RandR output (the monitor) that is followed; 0 when none is.
-	output:         c.ulong,
+	// The RandR outputs that showed the rectangle at the start: the monitor that is followed, or
+	// several that mirror each other. None when nothing is followed.
+	followed:       [X11_FOLLOWED_MAX]c.ulong,
+	followedCount:  int,
 	randrEvents:    c.int,
 	// The monitor's rectangle may be another one now: read it before the next grab.
 	rectStale:      bool,
@@ -447,9 +459,9 @@ x11Open :: proc(
 	}
 	if capture.xshm.__handle != nil {
 		sync.mutex_lock(&x11ExtensionLock)
-		hasShm := capture.xshm.ShmQueryExtension(capture.display)
+		capture.hasShm = bool(capture.xshm.ShmQueryExtension(capture.display))
 		sync.mutex_unlock(&x11ExtensionLock)
-		capture.usesShm = bool(hasShm) && x11CreateShmImage(capture)
+		capture.usesShm = capture.hasShm && x11CreateShmImage(capture)
 	}
 	capture.drawCursor = drawCursor
 	if drawCursor {
@@ -470,7 +482,7 @@ x11Open :: proc(
 	return 0, true
 }
 
-// Finds the RandR output that shows the capture's rectangle and asks for its changes. Without
+// Finds the RandR outputs that show the capture's rectangle and asks for their changes. Without
 // libXrandr or RandR 1.3, or for a rectangle that is no monitor's, nothing is followed.
 @(private)
 x11FollowMonitor :: proc(capture: ^X11Capture) {
@@ -497,49 +509,133 @@ x11FollowMonitor :: proc(capture: ^X11Capture) {
 	}
 	// Asked for before the look, so that no change falls between the two.
 	capture.xrandr.RRSelectInput(capture.display, capture.root, X11_RR_SCREEN_CHANGE_NOTIFY_MASK)
-	output, _, found := x11FindMonitor(capture, 0, capture.rect)
-	if found {
-		capture.output = output
+	buffer: [X11_MONITORS_MAX]X11Monitor
+	if monitors, ok := x11ReadMonitors(capture, buffer[:]); ok {
+		capture.followedCount = x11MonitorsShowing(monitors, capture.rect, capture.followed[:])
+	}
+	if capture.followedCount == 0 {
+		// Nobody would take the events from Xlib's queue.
+		capture.xrandr.RRSelectInput(capture.display, capture.root, 0)
+		_ = capture.x11.Sync(capture.display, true)
 	}
 }
 
-// The monitor that is output, or for output 0 the first one with exactly this rectangle
-// (monitors that mirror each other have the same). found is false when no CRTC shows it: it is
-// off or unplugged, or another client is in the middle of a change.
+// An output that is on, and what it shows of the root window.
 @(private)
-x11FindMonitor :: proc(
-	capture: ^X11Capture,
-	wanted: c.ulong,
-	wantedRect: X11Rect,
-) -> (
+X11Monitor :: struct {
 	output: c.ulong,
+	rect:   X11Rect,
+}
+
+// The outputs that show exactly rect, into followed; how many. More than one when monitors mirror
+// each other: which of them the person chose is not known. 0 too when they do not fit.
+@(private)
+x11MonitorsShowing :: proc(
+	monitors: []X11Monitor,
 	rect: X11Rect,
-	found: bool,
+	followed: []c.ulong,
+) -> (
+	count: int,
 ) {
+	for monitor in monitors {
+		if monitor.rect != rect {
+			continue
+		}
+		if count == len(followed) {
+			return 0
+		}
+		followed[count] = monitor.output
+		count += 1
+	}
+	return count
+}
+
+@(private)
+X11FollowedState :: enum {
+	Shown,
+	// None of them is on.
+	Gone,
+	// Monitors that mirrored each other no longer show the same: going on with one of them could
+	// show a monitor that the person did not choose.
+	Split,
+}
+
+// Where the followed outputs are now.
+@(private)
+x11FollowedRect :: proc(
+	monitors: []X11Monitor,
+	followed: []c.ulong,
+) -> (
+	rect: X11Rect,
+	state: X11FollowedState,
+) {
+	shown := 0
+	for output in followed {
+		for monitor in monitors {
+			if monitor.output != output {
+				continue
+			}
+			if shown > 0 && monitor.rect != rect {
+				return {}, .Split
+			}
+			rect = monitor.rect
+			shown += 1
+			break
+		}
+	}
+	switch shown {
+	case 0:
+		return {}, .Gone
+	case len(followed):
+		return rect, .Shown
+	}
+	return {}, .Split
+}
+
+// Reads the outputs that are on, all of one moment: it reads them again when a change came
+// meanwhile. False (and the rectangle stays stale) when they kept changing or are too many.
+@(private)
+x11ReadMonitors :: proc(capture: ^X11Capture, buffer: []X11Monitor) -> ([]X11Monitor, bool) {
+	for _ in 0 ..< X11_MONITORS_ATTEMPTS {
+		capture.rectStale = false
+		count, ok := x11ReadMonitorsOnce(capture, buffer)
+		x11TakeEvents(capture)
+		if ok && !capture.rectStale {
+			return buffer[:count], true
+		}
+	}
+	capture.rectStale = true
+	return nil, false
+}
+
+@(private)
+x11ReadMonitorsOnce :: proc(capture: ^X11Capture, buffer: []X11Monitor) -> (count: int, ok: bool) {
 	// A CRTC that goes away between the two requests is an X error, not a reason to end.
 	defer _ = x11TakeErrors(capture)
 	resources := capture.xrandr.RRGetScreenResourcesCurrent(capture.display, capture.root)
 	if resources == nil {
-		return 0, {}, false
+		return 0, false
 	}
 	defer capture.xrandr.RRFreeScreenResources(resources)
 	for crtc in resources.crtcs[:resources.ncrtc] {
 		info := capture.xrandr.RRGetCrtcInfo(capture.display, resources, crtc)
 		if info == nil {
-			continue
+			return 0, false
 		}
 		defer capture.xrandr.RRFreeCrtcInfo(info)
 		if info.mode == 0 {
 			continue
 		}
-		shown := X11Rect{int(info.x), int(info.y), int(info.width), int(info.height)}
-		for candidate in info.outputs[:info.noutput] {
-			if candidate == wanted || (wanted == 0 && shown == wantedRect) {
-				return candidate, shown, true
+		rect := X11Rect{int(info.x), int(info.y), int(info.width), int(info.height)}
+		for output in info.outputs[:info.noutput] {
+			if count == len(buffer) {
+				return 0, false
 			}
+			buffer[count] = {output, rect}
+			count += 1
 		}
 	}
-	return 0, {}, false
+	return count, true
 }
 
 // Takes the events that came for the capture's display; a change of a monitor marks the
@@ -556,22 +652,27 @@ x11TakeEvents :: proc(capture: ^X11Capture) {
 }
 
 // Reads the followed monitor's rectangle again, and makes the shared memory image again when
-// the size is another one. False while the monitor is not on the screen.
+// the size is another one.
 @(private)
-x11ReadMonitorAgain :: proc(capture: ^X11Capture) -> bool {
-	_, rect, found := x11FindMonitor(capture, capture.output, {})
-	if !found {
-		return false
+x11ReadMonitorAgain :: proc(capture: ^X11Capture) -> X11FollowedState {
+	buffer: [X11_MONITORS_MAX]X11Monitor
+	monitors, ok := x11ReadMonitors(capture, buffer[:])
+	if !ok {
+		return .Gone
 	}
-	capture.rectStale = false
+	rect, state := x11FollowedRect(monitors, capture.followed[:capture.followedCount])
+	if state != .Shown {
+		capture.rectStale = true
+		return state
+	}
 	resized := rect.width != capture.rect.width || rect.height != capture.rect.height
 	capture.rect = rect
-	if resized && capture.shmImage != nil {
+	if resized && capture.hasShm {
 		x11DestroyShmImage(capture)
-		// Without shared memory of the new size the slower XGetImage goes on.
+		// Without shared memory of this size the slower XGetImage goes on until the next one.
 		capture.usesShm = x11CreateShmImage(capture)
 	}
-	return true
+	return .Shown
 }
 
 @(private)
@@ -691,14 +792,15 @@ x11DestroyShmImage :: proc(capture: ^X11Capture) {
 
 X11GrabResult :: enum {
 	Frame,
-	// The rectangle no longer fits the X screen (a mode change) and no monitor is followed:
-	// reopen with new bounds.
+	// The rectangle no longer fits the X screen (a mode change) and no monitor is followed, or
+	// followed monitors that mirrored each other no longer do: reopen with new bounds.
 	Moved,
 	// The followed monitor is not on the screen now. It may be back at a later grab: programs
 	// that set modes turn a monitor off first.
 	MonitorGone,
 	// While a monitor is followed (x11FollowsMonitor) this can be a mode change that came
-	// between the look at the rectangle and the grab; the next grab reads the rectangle again.
+	// between the look at the rectangle and the grab, as MonitorGone can; the next grab reads the
+	// rectangle again.
 	Error,
 }
 
@@ -709,12 +811,17 @@ x11Grab :: proc(capture: ^X11Capture, frame: ^X11Frame) -> X11GrabResult {
 	if !geometryOK {
 		return .Error
 	}
-	if capture.output != 0 {
+	follows := x11FollowsMonitor(capture)
+	if follows {
 		// After the root's size: a change before that answer has its event in the queue now.
 		x11TakeEvents(capture)
 		if capture.rectStale {
-			if !x11ReadMonitorAgain(capture) {
+			switch x11ReadMonitorAgain(capture) {
+			case .Shown:
+			case .Gone:
 				return .MonitorGone
+			case .Split:
+				return .Moved
 			}
 			rootWidth, rootHeight, geometryOK = x11RootSize(capture)
 			if !geometryOK {
@@ -723,7 +830,7 @@ x11Grab :: proc(capture: ^X11Capture, frame: ^X11Frame) -> X11GrabResult {
 		}
 	}
 	if !x11RectInside(capture.rect, rootWidth, rootHeight) {
-		if capture.output == 0 {
+		if !follows {
 			return .Moved
 		}
 		capture.rectStale = true
@@ -732,6 +839,15 @@ x11Grab :: proc(capture: ^X11Capture, frame: ^X11Frame) -> X11GrabResult {
 	result := x11GrabRect(capture, frame)
 	if result == .Error {
 		capture.rectStale = true
+	} else if follows {
+		// The server may have changed the monitors after the look above and before it read the
+		// picture or the pointer. The rectangle can then be another monitor's part of the root, and
+		// that picture is never handed out. Such a change has its event in the queue before the
+		// answers.
+		x11TakeEvents(capture)
+		if capture.rectStale {
+			return .MonitorGone
+		}
 	}
 	return result
 }
@@ -859,7 +975,7 @@ x11DrawsCursor :: proc(capture: ^X11Capture) -> bool {
 
 // Whether the capture follows its monitor through mode changes and moves.
 x11FollowsMonitor :: proc(capture: ^X11Capture) -> bool {
-	return capture.output != 0
+	return capture.followedCount > 0
 }
 
 // The rectangle being captured.
