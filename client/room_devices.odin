@@ -162,6 +162,36 @@ State_deviceIsRemoved :: proc(
 	return false
 }
 
+// Whether the key of another member's chain can never come to this device (#86, section 13.3): in a
+// From join room its sender alone gives it out, and only to devices that the member log had at the
+// chain's epoch (State_roomChainsMayAnswer). This device came later, and the server had no wrap of
+// the chain for any of its keys. The account's own chains may still come from its other devices.
+State_roomKeyNeverComes :: proc(
+	state: ^State,
+	serverID, roomID, senderUserID, epoch: int,
+) -> bool {
+	log := State_findRoomLog(state, serverID, roomID)
+	chains := State_findRoomChains(state, serverID, roomID)
+	selfUserID := State_selfUserID(state, serverID)
+	if log == nil ||
+	   log.status != .Verified ||
+	   log.state.historyVisibility == .Full ||
+	   epoch > log.state.version ||
+	   chains == nil ||
+	   !chains.keysFetched ||
+	   selfUserID <= 0 ||
+	   senderUserID == selfUserID {
+		return false
+	}
+	for pending in chains.pendingEnvelopes {
+		if pending.senderId == senderUserID && pending.epoch == epoch {
+			return false // It is here, and waits for a device list
+		}
+	}
+	ownDevice := Config_deviceKey(state.config) or_return
+	return !common.RoomLogDeviceState_mayWriteAt(&log.state, selfUserID, ownDevice, epoch)
+}
+
 // This device, with config.json's keys whatever the server has for it.
 @(private = "file")
 State_ownRoomKeyRecipient :: proc(

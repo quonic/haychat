@@ -506,3 +506,84 @@ testMessageSyncRoomComesBackForItsOwnWrap :: proc(t: ^testing.T) {
 	syncTestExpectStored(t, test.tower, last, last, key = KEY)
 	expectCounts(t, &test, 2, 0)
 }
+
+// Bob's phone came at epoch 5, and the room has messages from before it, whose keys it lacks:
+// alice's with an edit and, last of all, one by bob's tower. The server has no envelopes for the
+// phone. Returns the chains that the phone asks for then, alice's message on its screen, and the
+// last change that the phone can be done with.
+@(private = "file")
+Before :: struct {
+	byTower: RoomNetChain,
+	asked:   []RoomChainTestSent,
+	text:    string,
+	last:    int,
+}
+
+@(private = "file")
+syncBeforeThisDevice :: proc(t: ^testing.T, test: ^Test) -> Before {
+	test.tower = &test.computers[.Phone]
+	before := roomNetChain(.Desktop, ROOM_NET_EPOCH - 1)
+	after := roomNetChain(.Desktop)
+	byTower := roomNetChain(.Tower, ROOM_NET_EPOCH - 1)
+	old := roomNetSeal(&test.net, before, 0, "before the phone")
+	addEdit(test, add(test, old), before, 1)
+	last := add(test, roomNetSeal(&test.net, after, 0, "with the phone"))
+	add(test, roomNetSeal(&test.net, byTower, 0, "bob himself"))
+
+	signIn(test)
+	roomNetHold(&test.net, .Phone, after)
+	syncTestRun(test.tower, test.server)
+	expectWaits(t, test, .Key, 3)
+	syncTestExpectStored(t, test.tower, 0, 0, key = KEY)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), 1)
+	answer := ClientTransportRuntimeEvent {
+		kind     = .RoomKeysReceived,
+		serverID = SERVER,
+		roomID   = ROOM,
+	}
+	roomChainTestApply(test.tower, &answer)
+	syncTestRun(test.tower, test.server)
+	asked := roomChainTestOfKind(.RequestKey)
+	messageID := roomNetDeliver(&test.net, old, .Phone)
+	entry := roomNetEntry(&test.net, .Phone, messageID)^
+	text, isPlaceholder, _ := roomMessageDisplay(test.tower, SERVER, entry)
+	testing.expect(t, isPlaceholder, "expected no text of the message")
+	return {byTower, asked, text, last}
+}
+
+// In a From join room nobody gives the phone the keys of what others wrote before it came. The
+// sync is done with that and asks nobody, instead of holding everything after it back. What bob's
+// tower wrote can still come from there.
+@(test)
+testMessageSyncRoomIsDoneWithWhatIsBeforeThisDevice :: proc(t: ^testing.T) {
+	test: Test
+	begin(t, &test, "hc86_sync_room_before")
+	defer end(&test)
+	before := syncBeforeThisDevice(t, &test)
+	expectWaits(t, &test, .Key, 1)
+	syncTestExpectStored(t, test.tower, before.last, before.last, key = KEY)
+	testing.expect(
+		t,
+		len(before.asked) == 1 && before.asked[0].request.chainID == before.byTower.id,
+		"expected only the tower's chain asked for",
+	)
+	testing.expect_value(t, before.text, ROOM_BEFORE_DEVICE_TEXT)
+
+	roomNetHold(&test.net, .Phone, before.byTower)
+	State_messageSyncRecheck(test.tower, SERVER, .Room, ROOM)
+	syncTestRun(test.tower, test.server)
+	syncTestExpectStored(t, test.tower, before.last + 1, before.last + 1, key = KEY)
+}
+
+// In a Full history room any member may give the phone every key.
+@(test)
+testMessageSyncFullHistoryRoomWaitsForKeysFromBefore :: proc(t: ^testing.T) {
+	test: Test
+	begin(t, &test, "hc86_sync_room_before_full", .Full)
+	defer end(&test)
+	before := syncBeforeThisDevice(t, &test)
+	expectWaits(t, &test, .Key, 3)
+	syncTestExpectStored(t, test.tower, 0, 0, key = KEY)
+	testing.expect_value(t, len(before.asked), 2)
+	testing.expect(t, before.text != ROOM_BEFORE_DEVICE_TEXT, "expected it to wait")
+}

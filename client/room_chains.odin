@@ -118,6 +118,8 @@ import "core:time/datetime"
 
 ROOM_WAITING_FOR_KEY_FORMAT :: "Waiting for this message's key from %s"
 // The client gave up on its chain (message_sync.odin). A key that comes late still opens it.
+// Protocol 55: State_roomKeyNeverComes.
+ROOM_BEFORE_DEVICE_TEXT :: "This message is from before this computer was on this account."
 ROOM_KEY_NEVER_CAME_TEXT :: "You can't read this message. Its key never reached this device."
 ROOM_NOT_A_LOG_MEMBER_NOTE :: "You are not a member of this room's member list"
 ROOM_NO_ENCRYPTION_KEY_NOTE :: "This profile has no valid encryption key"
@@ -1680,6 +1682,9 @@ State_roomChainsRequestKey :: proc(state: ^State, serverID, roomID: int, ref: Ro
 	   !State_ownHasOtherDevices(state, serverID) {
 		return
 	}
+	if State_roomKeyNeverComes(state, serverID, roomID, ref.senderUserID, ref.epoch) {
+		return
+	}
 	room := State_roomChainRoom(state, serverID, roomID)
 	for requested in room.requested {
 		if requested == ref {
@@ -2293,6 +2298,8 @@ State_receiveRoomKeys :: proc(state: ^State, event: ^ClientTransportRuntimeEvent
 	} else {
 		E2EERetry_sooner(&room.setupRetry, State_e2eeNowMS(state), rand.float64())
 	}
+	// Some of what waits is settled by that: no key was there for it (State_roomKeyNeverComes).
+	State_messageSyncRecheck(state, serverID, .Room, roomID)
 	State_roomChainsFollowUp(state, serverID, roomID)
 }
 
@@ -3874,6 +3881,15 @@ roomMessageDisplay :: proc(
 		if entry.security.wait == .Key {
 			header := entry.security.header
 			chain := RoomChainRef{header.epoch, entry.senderId, header.chainID}
+			if State_roomKeyNeverComes(
+				state,
+				serverID,
+				entry.roomId,
+				entry.senderId,
+				header.epoch,
+			) {
+				return ROOM_BEFORE_DEVICE_TEXT, true, ""
+			}
 			if State_messageSyncLeftBehind(state, serverID, entry.roomId, chain) {
 				return ROOM_KEY_NEVER_CAME_TEXT, true, ""
 			}
