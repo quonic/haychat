@@ -5,6 +5,7 @@ import "core:crypto/mlkem"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // One account with several computers and up to two servers between them, for the tests of what the
@@ -45,6 +46,8 @@ OwnTestComputer :: struct {
 	requests: [OwnTestServerID]OwnTestBucket,
 	// The key store of a computer with files.
 	dir:      string,
+	// Has no thread. It is here for its lock, which every send has to hold.
+	worker:   ClientNetworkWorker,
 }
 
 OwnTestBucket :: struct {
@@ -355,7 +358,9 @@ OwnTestNet_run :: proc(net: ^OwnTestNet, ms: i64) {
 		net.nowMS += net.stepMS
 		for computer in net.computers {
 			computer.state.e2eeNowOverrideMS = net.nowMS
+			computer.state.networkWorker = &computer.worker
 			State_e2eeTick(&computer.state)
+			computer.state.networkWorker = nil
 		}
 		for computer in net.computers {
 			events := computer.events
@@ -376,6 +381,12 @@ senderOf :: proc(transport: ^ClientServerTransport) -> (^OwnTestComputer, OwnTes
 	for computer in theNet.computers {
 		for &other in computer.state.serverTransports {
 			if &other == transport {
+				// The network's thread seals and sends on the same connection.
+				assert(
+					computer.state.networkWorker == nil ||
+					!sync.mutex_try_lock(&computer.worker.mutex),
+					"expected the send to hold the network worker's lock",
+				)
 				for id, server in ownTestServerIDs {
 					if id == transport.serverID {
 						return computer, server, server in computer.online

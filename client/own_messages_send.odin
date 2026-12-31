@@ -20,7 +20,8 @@ OwnMessagesConfirmBridge :: proc(
 	missed: bool,
 ) -> bool
 
-// Sends go through these; tests swap them under e2eeSendBridgeTestMutex.
+// Sends go through these, with the network worker's lock; tests swap them under
+// e2eeSendBridgeTestMutex.
 ownMessageSendBridge: OwnMessageSendBridge = ClientServerTransport_sendOwnDeviceMessage
 ownMessagesFetchBridge: OwnMessagesFetchBridge = ClientServerTransport_fetchOwnDeviceMessages
 ownMessagesConfirmBridge: OwnMessagesConfirmBridge =
@@ -325,6 +326,8 @@ State_sendOwnMessage :: proc(
 		fmt.println("[Warning] Could not encrypt a message for the other computers:", err)
 		return false
 	}
+	ClientNetworkWorker_lock(state.networkWorker)
+	defer ClientNetworkWorker_unlock(state.networkWorker)
 	return ownMessageSendBridge(
 		&state.serverTransports[transportIndex],
 		{

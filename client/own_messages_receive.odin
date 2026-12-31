@@ -108,14 +108,19 @@ State_ownMessagesRead :: proc(state: ^State, serverID: int) {
 	   OwnMessageSession_mayAsk(session, nowMS) {
 		session.fetchedMS = nowMS
 		session.requests.spent += 1
+		ClientNetworkWorker_lock(state.networkWorker)
 		ownMessagesFetchBridge(transport, session.readUpTo)
+		ClientNetworkWorker_unlock(state.networkWorker)
 	}
 	if (len(session.done) > 0 || session.missedNoted) &&
 	   nowMS - session.confirmedMS >= OWN_MESSAGES_CONFIRM_INTERVAL_MS &&
 	   State_ownReceivedIsStored(state) &&
 	   OwnMessageSession_mayAsk(session, nowMS) {
 		count := min(len(session.done), common.OWN_DEVICE_CONFIRMED_MAX)
-		if ownMessagesConfirmBridge(transport, session.done[:count], session.missedNoted) {
+		ClientNetworkWorker_lock(state.networkWorker)
+		sent := ownMessagesConfirmBridge(transport, session.done[:count], session.missedNoted)
+		ClientNetworkWorker_unlock(state.networkWorker)
+		if sent {
 			remove_range(&session.done, 0, count)
 			session.missedNoted = false
 			session.requests.spent += 1
