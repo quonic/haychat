@@ -902,6 +902,8 @@ roomMemberKeyStateLabel :: proc(keyState: E2EEKeyState) -> string {
 		return "Needs to update"
 	case .AwaitingLists:
 		return "Waiting for their device list"
+	case .AwaitingNewKey:
+		return "Has to start HayChat once"
 	case .Unknown:
 		return "Key not fetched"
 	}

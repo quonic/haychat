@@ -250,6 +250,9 @@ RouterPeerSession :: struct {
 	// session was told when it started signing up.
 	peerAddress:               RegistrationAddress,
 	registrationMode:          common.RegistrationMode,
+	// #419: when ENet reported the connection, which is what a sign-in's time runs from
+	// (MainRouterState_expireSignIns). Like peerAddress it outlives a new ClientHello.
+	connectedAt:               time.Tick,
 	// The reason of an unencrypted refusal was logged for this connection already
 	// (MainRouterState_logUnsealedRefusal). Like peerAddress it outlives a new ClientHello.
 	unsealedRefusalLogged:     bool,
@@ -1281,19 +1284,18 @@ MainRouterState_handleClientHello :: proc(
 	}
 
 	// Reset the stored entry in place, so its keys are wiped and it never keeps a pointer to
-	// the nickname freed here if the handshake stops below. The peer address (#105) and whether
-	// a refusal was logged belong to the connection, not the handshake, and stay.
-	peerAddress := session.peerAddress
-	unsealedRefusalLogged := session.unsealedRefusalLogged
+	// the nickname freed here if the handshake stops below. The peer address (#105), when it
+	// connected (#419) and whether a refusal was logged belong to the connection, not the
+	// handshake, and stay.
+	fresh := RouterPeerSession_init()
+	fresh.peerAddress = session.peerAddress
+	fresh.connectedAt = session.connectedAt
+	fresh.unsealedRefusalLogged = session.unsealedRefusalLogged
 	if stored, storedOK := &state.peerSessions[peerID]; storedOK {
 		RouterPeerSession_deinit(stored)
-		stored^ = RouterPeerSession_init()
-		stored.peerAddress = peerAddress
-		stored.unsealedRefusalLogged = unsealedRefusalLogged
+		stored^ = fresh
 	}
-	session = RouterPeerSession_init()
-	session.peerAddress = peerAddress
-	session.unsealedRefusalLogged = unsealedRefusalLogged
+	session = fresh
 	// The map keeps its own copy (MainRouterState_setPeerSession); this one is wiped on return.
 	defer common.ServerHandshake_wipe(&session.handshake)
 
@@ -1326,6 +1328,45 @@ MainRouterState_handleClientHello :: proc(
 	) {
 		MainRouterState_protocolViolation(pm, state, peerID, "Failed to send ServerHello")
 		return
+	}
+}
+
+// #419: ends the connections that have not signed in after HAYCHAT_SIGN_IN_SECONDS, whether they
+// sent nothing, stopped after their hello, or still wait for the database. A session that is
+// signing up or bringing its device lists waits for a person or for a list, and has a time of its
+// own (MainRouterState_expireRegisteringSessions, MainRouterState_expireBringingLists). One that
+// failed was told to leave already. now is a parameter so tests need no clock.
+MainRouterState_expireSignIns :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	now: time.Tick,
+) {
+	expired := make([dynamic]u32)
+	defer delete(expired)
+	for peerID, session in state.peerSessions {
+		if !session.isAuthenticated &&
+		   !session.isRegistering &&
+		   !session.isBringingLists &&
+		   session.transport.phase != .Failed &&
+		   session.connectedAt != {} &&
+		   time.tick_diff(session.connectedAt, now) >= pm.config.signInLimit {
+			append(&expired, peerID)
+		}
+	}
+	for peerID in expired {
+		session := &state.peerSessions[peerID]
+		if RouterPeerSession_packetForm(session) == .Sealed {
+			// The client said who it is, so only the account is missing. Its refusal is not one of
+			// those that MainRouterState_logUnsealedRefusal logs.
+			fmt.printfln(
+				"[Main] Refused a sign-in on peer %d that still waited for the database: %s",
+				peerID,
+				common.SIGN_IN_TIMED_OUT_MESSAGE,
+			)
+		}
+		MainRouterState_sendAuthFailure(pm, state, peerID, common.SIGN_IN_TIMED_OUT_MESSAGE)
+		session.transport.phase = .Failed
+		MainRouterState_disconnectPeer(pm, peerID)
 	}
 }
 
@@ -1382,7 +1423,7 @@ MainRouterState_handleClientAuthRequest :: proc(
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid nickname length")
 		return
 	}
-	if !DEVICE_LISTS_ENABLED &&
+	if !common.DEVICE_LISTS_ENABLED &&
 	   session.clientDeviceKey != common.DevicePublicKeyBytes(session.clientIdentityPublicKey) {
 		MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
 		return
@@ -3101,9 +3142,10 @@ mainLoop :: proc(pm: ^ProcessManager) {
 			ProcessManager_pumpRestarts(pm)
 		}
 
-		// D13: registering sessions have REGISTER_SESSION_SECONDS; checked once a second.
+		// D13, #419: how long a session may take to sign up or in; checked once a second.
 		if time.tick_since(lastRegistrationSweep) >= time.Second {
 			lastRegistrationSweep = time.tick_now()
+			MainRouterState_expireSignIns(pm, &routerState, lastRegistrationSweep)
 			MainRouterState_expireRegisteringSessions(pm, &routerState, lastRegistrationSweep)
 			MainRouterState_expireBringingLists(pm, &routerState, lastRegistrationSweep)
 			MainRouterState_expireEnvelopeUploads(&routerState, lastRegistrationSweep)
@@ -3162,6 +3204,7 @@ mainLoopHandleMessage :: proc(
 		routerState.connectedPeers[m.peerId] = true
 		session := RouterPeerSession_init()
 		session.peerAddress = registrationAddressFromENet(m.address)
+		session.connectedAt = time.tick_now()
 		MainRouterState_setPeerSession(routerState, m.peerId, session)
 	case NetworkPeerDisconnected:
 		MainRouterState_handlePeerDisconnected(pm, routerState, m.peerId)

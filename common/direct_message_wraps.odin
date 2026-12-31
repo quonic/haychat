@@ -96,7 +96,10 @@ ClientHeldKeysPayload_deinit :: proc(payload: ^ClientHeldKeysPayload) {
 	payload.keyIds = nil
 }
 
-HELD_KEYS_MAX :: 16
+// A device keeps every older key. It gets a new one when another device of the account is removed
+// or when it becomes a device itself, so an account can have no more of them than this. A client
+// that has more, from two profiles that became one, names the newest.
+HELD_KEYS_MAX :: 2 * DEVICES_EVER_MAX
 
 HELD_KEYS_INVALID_MESSAGE :: "Invalid list of older encryption keys"
 

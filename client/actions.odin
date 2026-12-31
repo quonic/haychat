@@ -730,7 +730,8 @@ State_roomDeleted :: proc(state: ^State, serverID, roomID: int) {
 // a message (protocol 42), which names it: that one goes back to its draft and nothing else
 // changes (sent_messages.odin); the one of a key published too often (protocol 49), which only that
 // waits for; and the one of keys that are older than the server's (protocol 50), which are sent
-// again. A refusal for the device lists a message names (protocol 54) also asks for this account's.
+// again. A refusal for the device lists a message names (protocol 54) also asks for this account's,
+// and one of this device's bundle for the lists it names (protocol 50) only does that.
 State_transportProtocolError :: proc(
 	state: ^State,
 	serverID: int,
@@ -756,7 +757,11 @@ State_transportProtocolError :: proc(
 		return
 	}
 	if message == common.ENCRYPTION_KEY_OLDER_MESSAGE &&
-	   State_e2eePublishAsNewer(state, serverID) {
+	   (State_ownKeyIsOlder(state, serverID) || State_e2eePublishAsNewer(state, serverID)) {
+		return
+	}
+	if message == common.ENCRYPTION_KEY_LISTS_MESSAGE {
+		State_e2eePublishRefusedForLists(state, serverID)
 		return
 	}
 	if message == common.SYNC_REQUEST_INVALID_MESSAGE {

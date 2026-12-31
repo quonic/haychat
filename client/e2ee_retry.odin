@@ -110,6 +110,22 @@ State_e2eePublishRefusedForNow :: proc(state: ^State, serverID: int) {
 	}
 }
 
+// ENCRYPTION_KEY_LISTS_MESSAGE (protocol 50, #86): this device's bundle names a list that the
+// server does not have, or lacks a removal that it has. The server is asked for the account's keys
+// after the first pause, so that one that goes on refusing is not asked without end. Its answer
+// brings what is missing here, what it lacks goes to it, and then the bundle goes out again
+// (State_e2eeOwnListsChanged).
+State_e2eePublishRefusedForLists :: proc(state: ^State, serverID: int) {
+	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
+		e2ee := &state.e2ee[index]
+		e2ee.published = false
+		if !E2EERetry_paused(e2ee.keyRetry, State_e2eeNowMS(state)) {
+			E2EERetry_failed(&e2ee.keyRetry, State_e2eeNowMS(state), rand.float64())
+		}
+		State_ownListsRefused(state, serverID)
+	}
+}
+
 // The server goes on refusing what is sealed to this profile's own key (room_chains.odin): the
 // bundle goes out again (State_e2eeTick) once the server gives back a change, or after as long
 // when it did not say that the changes are used up. Returns when that is.
@@ -125,14 +141,24 @@ State_e2eePublishLater :: proc(state: ^State, serverID: int) -> i64 {
 // Protocol errors do not say which request failed, so the key requests in flight count as failed
 // and are sent again after a pause. The publish is not repeated: a refused bundle ("Invalid
 // encryption key") would be refused again, but for one that is older than the server's
-// (State_e2eePublishAsNewer). Nor is an upload of device lists: the next answer that lacks one of
-// them starts another.
+// (State_e2eePublishAsNewer). Nor is an upload of a contact's device lists: the next answer that
+// lacks one of them starts another. After one of this account's own, whose bundle went along
+// (State_storeOwnLists), the server is asked what it has.
 State_e2eeProtocolError :: proc(state: ^State, serverID: int) {
 	index := State_e2eeServerIndex(state^, serverID)
 	if index < 0 {
 		return
 	}
+	selfUserID := State_selfUserID(state, serverID)
+	uploadedOwn := selfUserID > 0 && state.e2ee[index].listUploadUserID == selfUserID
 	state.e2ee[index].listUploadUserID = 0
+	if uploadedOwn {
+		state.e2ee[index].published = false
+		state.e2ee[index].ownListsDiffer = true
+		user := ServerE2EEState_user(&state.e2ee[index], selfUserID)
+		user.wanted = true
+		user.fetching = true // it counts as failed with the others, so there is a pause first
+	}
 	for user in state.e2ee[index].users {
 		if user.fetching || user.digestFetching || user.listsFetching {
 			State_e2eeKeyRequestsFailed(state, &state.e2ee[index])
@@ -304,6 +330,9 @@ State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 			e2ee.published = false
 			State_e2eePublish(state, e2ee.serverID)
 		}
+		if e2ee.heldKeysDue {
+			State_sendHeldKeys(state, e2ee.serverID)
+		}
 		waiting := false
 		for user in e2ee.users {
 			waiting ||= user.wanted || user.digestWanted || user.listsWanted
@@ -320,7 +349,7 @@ State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 		}
 		State_e2eeSendWantedKeys(state, e2ee.serverID)
 	}
-	return
+	return State_ownDevicesTick(state) || changed
 }
 
 // What the composer of the direct conversation with a Pending peer says once the key took a few

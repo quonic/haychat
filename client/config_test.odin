@@ -486,7 +486,6 @@ configTestLoadFrom :: proc(configHome: string) -> Config {
 }
 
 // The same for a profile that may be refused. The caller frees both.
-@(private = "file")
 configTestTryLoadFrom :: proc(configHome: string) -> (config: Config, err: ConfigError) {
 	configTestSetEnv("XDG_CONFIG_HOME", configHome)
 	XDG_CONFIG_HOME = ""
@@ -1281,6 +1280,10 @@ testEncryptionKeyIsGeneratedOnceAndCompleted :: proc(t: ^testing.T) {
 				config.private_key = common.identityPrivateKeyToHex(privateKey)
 				config.public_key = common.identityPublicKeyToHex(publicKey)
 				common.wipeAndDeleteString(&config.encryption_key_signature)
+				for list in config.device_lists {
+					delete(list)
+				}
+				clear(&config.device_lists)
 			}, true, true},
 		// A profile from before protocol 39: a version 1 bundle and no seed.
 		{"a version 1 profile", proc(config: ^Config) {
@@ -1478,6 +1481,8 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 		strings.write_byte(&wide, 0)
 	}
 	utf16 := strings.to_string(wide)
+	// What is in own_devices has names of its own, which are not named to the user.
+	lastName := len(config.own_devices) > 0 ? "" : "encryption_kem_seed"
 	badHex := quoted(strings.concatenate({"zz", config.private_key[2:]}, context.temp_allocator))
 	otherSeed := quoted(strings.repeat("ab", common.KEM_SEED_SIZE, context.temp_allocator))
 
@@ -1505,7 +1510,7 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 		{"a file cut off in a key", good[:strings.index(good, config.public_key) + 20], .Syntax,
 			configTestLineOf(good, "public_key"), "public_key"},
 		{"a file without its last brace", strings.trim_right(good, "}\n"), .Syntax,
-			lastLine - 1, "encryption_kem_seed"},
+			lastLine - 1, lastName},
 		{"a missing comma",
 			replaced(good, `"Alice",`, `"Alice"`), .Syntax,
 			configTestLineOf(good, "display_name") + 1, "display_name"},
@@ -1520,8 +1525,7 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 		{"a key as a name, and later a mistake",
 			replaced(good, `"display_name":`, fmt.tprintf(`"%s": 1 1,`, config.private_key)),
 			.Syntax, configTestLineOf(good, "display_name"), ""},
-		{"something after the end", fmt.tprintf("%s\nx", good), .Syntax, lastLine + 1,
-			"encryption_kem_seed"},
+		{"something after the end", fmt.tprintf("%s\nx", good), .Syntax, lastLine + 1, lastName},
 		{"text that is no JSON at all", config.private_key, .Syntax, 1, ""},
 
 		// It is JSON, but not a config.
@@ -2068,7 +2072,7 @@ testConfigOfANewerVersionIsRefused :: proc(t: ^testing.T) {
 			{"one far ahead", configTestWithValue(good, "config_version", "1e30")},
 			{"a number as text",
 				configTestWithValue(good, "config_version", fmt.tprintf("\"%s\"", newer))},
-			{"a number in hex", configTestWithValue(good, "config_version", "0x2")},
+			{"a number in hex", configTestWithValue(good, "config_version", fmt.tprintf("0x%x", CONFIG_VERSION + 1))},
 			{"with an entry of another type", keyless},
 			{"with half of a key pair", configTestWithValue(text, "public_key", "")},
 			{"with an entry twice", fmt.tprintf("%s, \"device_id\": \"\"}",

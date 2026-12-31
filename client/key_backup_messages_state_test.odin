@@ -102,6 +102,7 @@ messagesStateTestOpen :: proc(t: ^testing.T, state: ^State, path: string) {
 
 @(private = "file")
 messagesStateTestAccept :: proc(state: ^State) {
+	keyBackupTestAnswer(state)
 	State_keyBackupToggleAccepted(state)
 	State_keyBackupConfirm(state)
 }
@@ -259,6 +260,7 @@ testKeyBackupWithoutMessages :: proc(t: ^testing.T) {
 	defer messagesStateTestDeinit(&test)
 	test.bob.keyBackup.leaveOutMessages = true
 	messagesStateTestExport(t, &test)
+	keyBackupTestRemoved(&test.bob)
 	messagesStateTestOpen(t, &test.bob, test.path)
 	confirmation := &test.bob.keyBackup.confirmation
 	testing.expect(t, confirmation.sameAccount, "expected bob's own backup")
@@ -297,6 +299,9 @@ testKeyBackupOverTheSameAccount :: proc(t: ^testing.T) {
 		config := keyBackupTestReadFile(configPath)
 		deviceID := strings.clone(bob.config.device_id, context.temp_allocator)
 
+		if whole {
+			keyBackupTestRemoved(bob)
+		}
 		messagesStateTestOpen(t, bob, test.path)
 		testing.expect(t, keyBackupCanAdd(bob.keyBackup.confirmation), "expected the choice")
 		known := messagesStateTestCacheFile(t, bob)

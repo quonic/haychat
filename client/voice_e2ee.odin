@@ -913,6 +913,7 @@ State_voiceE2EEReceiveKey :: proc(
 		keys.ownKeyPair,
 		common.ServerVoiceKeyPayload_ownWrap(payload^),
 		keys.ownKEMKey,
+		keys.olderKeys,
 	)
 	defer common.VoiceKey_wipe(&voiceKey)
 	#partial switch err {

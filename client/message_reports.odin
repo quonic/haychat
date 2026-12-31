@@ -396,6 +396,7 @@ State_messageReportDisclose :: proc(
 		disclosedKey = &version.messageKey,
 		own = common.directMessageOwnWrap(version.ownWrap),
 		signer = signedBy.key,
+		olderKeys = open.olderKeys,
 	)
 	common.SealedDirectMessagePlaintext_deinit(&opened)
 	if err != .None {

@@ -23,6 +23,18 @@ HeadlessMeasureProbe :: struct {
 	historyOpened:     int,
 	historyHasOlder:   bool,
 	historyOldestID:   int,
+	uiWork:            HeadlessUIWork,
+}
+
+// What headlessDrainEvents did since the last `ui-work reset`: one step is what the window does in
+// one frame besides drawing, so a long step is a window that stands still. The lines that the
+// harness prints count too.
+HeadlessUIWork :: struct {
+	steps:     int,
+	totalMS:   f64,
+	maxMS:     f64,
+	over16MS:  int,
+	over100MS: int,
 }
 
 HeadlessNetChannelJSON :: struct {
@@ -388,4 +400,189 @@ headlessLatencyTarget :: proc(value: string) -> (roomID: int, peerUserID: int, o
 	}
 	roomID, ok = headlessParseNumber(value)
 	return roomID, 0, ok && roomID > 0
+}
+
+// ── Joining a room with many chains (#79) ────────────────────────
+
+headlessMeasureUIWork :: proc(harness: ^HeadlessHarness, duration: time.Duration) {
+	work := &harness.measure.uiWork
+	ms := time.duration_milliseconds(duration)
+	work.steps += 1
+	work.totalMS += ms
+	work.maxMS = max(work.maxMS, ms)
+	work.over16MS += ms > 16 ? 1 : 0
+	work.over100MS += ms > 100 ? 1 : 0
+}
+
+HeadlessUIWorkJSON :: struct {
+	ok:         bool,
+	cmd:        string,
+	using work: HeadlessUIWork,
+}
+
+headlessCommandUIWork :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	reset := command.argCount > 0 && len(command.args[0]) > 0
+	if reset && command.args[0] != "reset" {
+		headlessWriteError(harness, command.name, "usage: ui-work [reset]")
+		return
+	}
+	work := harness.measure.uiWork
+	if reset {
+		harness.measure.uiWork = {}
+	}
+	headlessWriteJSON(harness, HeadlessUIWorkJSON{ok = true, cmd = command.name, work = work})
+}
+
+HeadlessRoomChainsSeedJSON :: struct {
+	ok:       bool,
+	cmd:      string,
+	serverID: int,
+	roomID:   int,
+	sent:     int,
+}
+
+// Every message goes the normal way, on a new chain: the one before is dropped, as the end of the
+// program drops it. Each waits until the server has stored the last.
+headlessCommandRoomChainsSeed :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	roomID, roomOK := headlessParseNumber(command.args[0])
+	count, countOK := headlessParseNumber(command.args[1], 100_000)
+	if !roomOK || roomID == 0 || !countOK || count == 0 {
+		headlessWriteError(harness, command.name, "usage: room-chains-seed ROOM_ID COUNT")
+		return
+	}
+	state := &harness.state
+	serverID := state.selected_server_id
+	for number in 0 ..< count {
+		RoomChainRoom_dropSending(State_roomChainRoom(state, serverID, roomID))
+		text := fmt.tprintf("seed %d", number)
+		outcome, reason := State_roomChainsSend(state, serverID, roomID, text)
+		if outcome == .Refused || outcome == .GivenBack {
+			headlessWriteError(harness, command.name, len(reason) > 0 ? reason : "refused")
+			return
+		}
+		started := time.tick_now()
+		for {
+			room := State_roomChainRoom(state, serverID, roomID)
+			if len(room.queued) == 0 && len(room.inFlight) == 0 {
+				break
+			}
+			if time.tick_since(started) >= HEADLESS_MEASURE_TIMEOUT ||
+			   headlessHarnessStopSignal(harness) != 0 {
+				headlessWriteError(harness, command.name, "a message was not stored")
+				return
+			}
+			headlessDrainEvents(harness)
+			time.sleep(time.Millisecond)
+		}
+		free_all(context.temp_allocator)
+	}
+	headlessWriteJSON(
+		harness,
+		HeadlessRoomChainsSeedJSON {
+			ok = true,
+			cmd = "room-chains-seed",
+			serverID = serverID,
+			roomID = roomID,
+			sent = count,
+		},
+	)
+}
+
+HeadlessRoomJoinTimeJSON :: struct {
+	ok:         bool,
+	cmd:        string,
+	serverID:   int,
+	roomID:     int,
+	// Unix times in ms: the member log verified, the newest page came (not yet readable), all of
+	// it was readable, and every message was opened.
+	joinedAtMS: f64,
+	pageAtMS:   f64,
+	newestAtMS: f64,
+	allAtMS:    f64,
+	page:       int, // Messages on the newest page
+	items:      int, // What the message sync fetched
+	chains:     int, // The room's chains this profile holds
+	requested:  int, // Chains it asked the members for in this session
+}
+
+// The time runs from outside: a script compares the Unix times with the one of the Add or of the
+// sign-in.
+headlessCommandRoomJoinTime :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	roomID, roomOK := headlessParseNumber(command.args[0])
+	messages, messagesOK := headlessParseNumber(command.args[1])
+	timeoutMS, timeoutOK := 60_000, true
+	if command.argCount > 2 {
+		timeoutMS, timeoutOK = headlessParseNumber(command.args[2], 600_000)
+	}
+	if !roomOK || roomID == 0 || !messagesOK || messages == 0 || !timeoutOK {
+		headlessWriteError(
+			harness,
+			command.name,
+			"usage: room-join-time ROOM_ID MESSAGES [TIMEOUT_MS]",
+		)
+		return
+	}
+	nowMS :: proc() -> f64 {
+		return f64(time.time_to_unix_nano(time.now())) / 1e6
+	}
+	state := &harness.state
+	serverID := state.selected_server_id
+	result := HeadlessRoomJoinTimeJSON {
+		cmd      = "room-join-time",
+		serverID = serverID,
+		roomID   = roomID,
+	}
+	started := time.tick_now()
+	for !result.ok {
+		if time.tick_since(started) >= time.Duration(timeoutMS) * time.Millisecond ||
+		   headlessHarnessStopSignal(harness) != 0 {
+			break
+		}
+		headlessDrainEvents(harness)
+		log := State_findRoomLog(state, serverID, roomID)
+		if log == nil || log.status != .Verified {
+			time.sleep(HEADLESS_POLL_INTERVAL)
+			free_all(context.temp_allocator)
+			continue
+		}
+		if result.joinedAtMS == 0 {
+			result.joinedAtMS = nowMS()
+			State_requestRoomHistory(state, serverID, roomID, 0)
+		}
+		cache := ServerRoomCache_roomCache(State_serverRoomCache(state, serverID), roomID)
+		if result.newestAtMS == 0 && len(cache.messages) > 0 {
+			result.pageAtMS = result.pageAtMS == 0 ? nowMS() : result.pageAtMS
+			result.page = len(cache.messages)
+			readable := 0
+			for entry in cache.messages {
+				readable += entry.security.protection == .Encrypted ? 1 : 0
+			}
+			if readable == len(cache.messages) {
+				result.newestAtMS = nowMS()
+			}
+		}
+		serverSync := State_messageSync(state, serverID)
+		if serverSync != nil {
+			result.items = serverSync.stats.items
+			if conversation, ok := serverSync.byKey[{.Room, roomID}];
+			   ok && result.newestAtMS != 0 && result.items >= messages {
+				result.ok =
+					conversation.readTo >= conversation.latest &&
+					len(conversation.open) == 0 &&
+					len(conversation.leftBehind) == 0
+			}
+		}
+		if result.ok {
+			result.allAtMS = nowMS()
+		}
+		time.sleep(HEADLESS_POLL_INTERVAL)
+		free_all(context.temp_allocator)
+	}
+	result.requested = len(State_roomChainRoom(state, serverID, roomID).requested)
+	if e2ee, storeOK := State_e2eeEnsureStore(state, serverID); storeOK && e2ee != nil {
+		for chain in e2ee.store.roomChains {
+			result.chains += chain.roomID == roomID ? 1 : 0
+		}
+	}
+	headlessWriteJSON(harness, result)
 }

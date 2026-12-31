@@ -325,12 +325,13 @@ videoScreenPrintList :: proc() {
 	)
 	monitors, driver, listed := videoScreenMonitors(context.temp_allocator)
 	if !listed {
-		fmt.eprintln("screen-check: SDL lists no displays")
+		fmt.eprintln("screen-check: no displays could be listed")
 	} else {
 		fmt.printfln(`{{"sdlVideoDriver":%q}}`, driver)
 		for &monitor in monitors {
 			fmt.printfln(
-				`{{"index":%d,"name":%q,"x":%d,"y":%d,"width":%d,"height":%d,"primary":%v}}`,
+				`{{"index":%d,"name":%q,"x":%d,"y":%d,"width":%d,"height":%d,"primary":%v,` +
+				`"output":%d}}`,
 				monitor.index,
 				VideoScreenMonitor_name(&monitor),
 				monitor.x,
@@ -338,6 +339,7 @@ videoScreenPrintList :: proc() {
 				monitor.width,
 				monitor.height,
 				monitor.primary,
+				monitor.output,
 			)
 		}
 	}

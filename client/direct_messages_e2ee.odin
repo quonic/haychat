@@ -59,6 +59,8 @@ DirectOpenKeys :: struct {
 	// Protocol 40: this profile's ML-KEM-768 decapsulation key (config.kem, never copied),
 	// which opens version 2 envelopes; nil without one (version 1 envelopes still open).
 	ownKEMKey:               ^mlkem.Decapsulation_Key,
+	// The keys this device had before, for opening only (#86). They stay the config's.
+	olderKeys:               []common.OpeningKey,
 }
 
 DirectOpenKeys_wipe :: proc(keys: ^DirectOpenKeys) {
@@ -91,6 +93,7 @@ State_directOpenKeys :: proc(state: ^State, serverID: int) -> (keys: DirectOpenK
 	keys.ownKeyPair = keyPair
 	keys.hasOwnKeyPair = keyOK
 	keys.ownKEMKey, _ = Config_kemDecapsulationKey(state.config)
+	keys.olderKeys = state.config.openingKeys[:]
 	return
 }
 
@@ -199,6 +202,7 @@ openDirectMessageContent :: proc(
 			&messageKey,
 			common.directMessageOwnWrap(message.ownWrap),
 			signedBy.key,
+			keys.olderKeys,
 		)
 		if err == .None && plaintext.hasReplaces {
 			// #76 M2: an edit's envelope presented as a new message is not a message.
@@ -381,10 +385,15 @@ State_directOpenContent :: proc(
 		entry.isLive,
 		&entry.security,
 	)
-	if entry.security.protection == .Hidden {
+	#partial switch entry.security.protection {
+	case .Hidden:
 		wipeString(content)
 		delete(content)
 		content = ""
+	case .Signed, .Encrypted:
+		if entry.security.device.state == .Current {
+			State_contactHeard(state, serverID, message.senderId, message.timestamp)
+		}
 	}
 	wipeString(entry.content)
 	delete(entry.content)
@@ -665,9 +674,13 @@ DirectSendMode :: enum u8 {
 }
 
 // Whether a message waits in the queue: for the peer's key, or (protocol 50, #86) for a device list
-// that says whether one of the peer's devices was removed.
+// that says whether one of the peer's devices was removed, or after a removal for a new key.
 directWaitsForPeer :: proc(info: E2EEPeerKeyInfo) -> bool {
-	return info.blockReason == .Pending || info.blockReason == .AwaitingLists
+	#partial switch info.blockReason {
+	case .Pending, .AwaitingLists, .AwaitingNewKey:
+		return true
+	}
+	return false
 }
 
 directSendMode :: proc(info: E2EEPeerKeyInfo, fallbackOn: bool) -> DirectSendMode {

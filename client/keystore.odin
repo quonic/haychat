@@ -19,16 +19,17 @@ import "core:strings"
 // Format 9, JSON (format 1 is the same without direct_conversations, rooms and room_chains
 // entries, format 2 without rooms and room_chains, format 3 without room_chains, format 4
 // without ML-KEM keys, format 5 without cache_files, format 6 without devices, sign_in_number and
-// signed_in_name, format 7 without sync and what cache_files says of cursors, and format 8 without
-// the device_key of room_chains; an older file loads as is and is written back as format 9, which
-// an older build reads only read-only, so it never drops what it does not know):
+// signed_in_name, format 7 without sync and what cache_files says of cursors, format 8 without the
+// device_key of room_chains, and format 9 without restored_from; an older file loads as is and is
+// written back as format 10, which an older build reads only read-only, so it never drops what it
+// does not know):
 //
 //   {
-//     "format": 9,
+//     "format": 10,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
-//                "first_seen": 1731600000,
+//                "first_seen": 1731600000, "restored_from": 1731600000,
 //                "bundles": [{"device_key": "<hex>", "encryption_public_key": "<hex>",
 //                             "created_at": 1731600000, "kem_algorithm": 1,
 //                             "kem_public_key_sha256": "<hex SHA-256 of the ML-KEM key>",
@@ -94,6 +95,9 @@ import "core:strings"
 // a save of 1000 pins with full keys at 38 ms, over the 20 ms budget). The keys live in memory
 // only. Without the two fields it is from before protocol 39.
 //
+// restored_from (#86, docs/plan/2026-12-24-multi-device.md 10.4) is there while the pin is only as
+// new as the key backup it came from: when that was made (KeyPin.restoredFrom).
+//
 // The other fields of a user are there once the account has a device list (protocol 50, #86,
 // docs/plan/2026-12-24-multi-device.md 5.6). devices are the merged devices as they are, which are
 // never made again from the lists: that could lose a removal. device_lists are the lists kept in
@@ -118,7 +122,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 9
+KEY_STORE_FORMAT :: 10
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -127,6 +131,7 @@ KeyStoreFileUser :: struct {
 	identity_public_key:       string,
 	verified:                  bool,
 	first_seen:                i64,
+	restored_from:             Maybe(i64) `json:"restored_from,omitempty"`, // Format 10
 	// Format 7.
 	bundles:                   [dynamic]KeyStoreFileBundle `json:"bundles,omitempty"`,
 	devices:                   string `json:"devices,omitempty"`,
@@ -814,6 +819,7 @@ keyPinFromFile :: proc(user: KeyStoreFileUser) -> (pin: KeyPin, ok: bool) {
 	pin.userID = user.user_id
 	pin.verified = user.verified
 	pin.firstSeen = user.first_seen
+	pin.restoredFrom = user.restored_from.? or_else 0
 	pin.known = keyPinListsFromFile(user, accountKey) or_return
 	if createdAt, isOlderFormat := user.encryption_key_created_at.?; isOlderFormat {
 		append(
@@ -1114,6 +1120,9 @@ keyPinToFile :: proc(pin: KeyPin) -> KeyStoreFileUser {
 		first_seen          = pin.firstSeen,
 		bundles             = make([dynamic]KeyStoreFileBundle, 0, len(pin.bundles)),
 		older_device_lists  = deviceListNamesToHex(pin.known.older[:]),
+	}
+	if pin.restoredFrom != 0 {
+		user.restored_from = pin.restoredFrom
 	}
 	for pinned in pin.bundles {
 		bundle := pinned

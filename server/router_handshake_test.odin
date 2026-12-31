@@ -6,6 +6,7 @@ import "core:encoding/cbor"
 import "core:fmt"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // The handshake (protocol 56, #290): what the router refuses before a session has keys, and what it
 // makes of the identity that it opens.
@@ -497,4 +498,157 @@ testMainRouterKnowsNobodyBeforeTheIdentity :: proc(t: ^testing.T) {
 		after.clientIdentityPublicKey == public,
 		"expected the identity in the session and nothing of the handshake",
 	)
+}
+
+// #419: a connection has HAYCHAT_SIGN_IN_SECONDS to sign in, whatever it does with them. A new
+// ClientHello does not start them again.
+@(test)
+testMainRouterEndsConnectionsThatDoNotSignIn :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	limit := h.pm.config.signInLimit
+
+	// 1 says nothing, 2 stops after its second hello.
+	connected: [2]time.Tick
+	for index in 0 ..< len(connected) {
+		peerID := u32(index + 1)
+		assert(
+			mainLoopHandleMessage(&h.pm, &h.state, NetworkPeerConnected{peerId = peerID}),
+			"expected the loop to go on",
+		)
+		session, _ := MainRouterState_getPeerSession(&h.state, peerID)
+		connected[index] = session.connectedAt
+		assert(connected[index] != {}, "expected the connection's time to run")
+	}
+	for _ in 0 ..< 2 {
+		if session, ok := &h.state.peerSessions[2]; ok {
+			session.transport.phase = .Failed // the router takes another hello after a failure only
+		}
+		hello := routerTestHello(&h, 2)
+		RouterTestHello_delete(hello)
+	}
+	session, _ := MainRouterState_getPeerSession(&h.state, 2)
+	assert(session.connectedAt == connected[1], "expected a hello not to restart the time")
+
+	MainRouterState_expireSignIns(&h.pm, &h.state, time.tick_add(connected[0], limit - 1))
+	routerTestExpectNoNetworkMessage(&h, "a connection that still has time")
+	MainRouterState_expireSignIns(&h.pm, &h.state, time.tick_add(connected[0], limit))
+	routerHandshakeExpectTimedOut(&h, 1)
+	MainRouterState_expireSignIns(&h.pm, &h.state, time.tick_add(connected[1], limit))
+	routerHandshakeExpectTimedOut(&h, 2)
+	MainRouterState_expireSignIns(&h.pm, &h.state, time.tick_add(connected[1], 2 * limit))
+	routerTestExpectNoNetworkMessage(&h, "connections that were told already")
+}
+
+// Reads the refusal of a session that has no keys: a plaintext ServerAuthFailure, then the
+// disconnect.
+@(private = "file")
+routerHandshakeExpectTimedOut :: proc(h: ^RouterTestHarness, peerID: u32) {
+	send := routerPollNetworkSend(h)
+	defer delete(send.data)
+	packet := routerDecodePacketBytes(send.data)
+	defer delete(packet.payload)
+	failure: common.ServerAuthFailurePayload
+	assert(
+		send.peerId == peerID &&
+		packet.messageType == .ServerAuthFailure &&
+		cbor.unmarshal(packet.payload, &failure) == nil,
+		fmt.tprintf("expected peer %d refused, got %v to %d", peerID, packet, send.peerId),
+	)
+	defer delete(failure.message)
+	assert(
+		failure.message == common.SIGN_IN_TIMED_OUT_MESSAGE,
+		fmt.tprintf("expected the time named, got %q", failure.message),
+	)
+	assert(routerPollDisconnect(h).peerId == peerID, "expected the peer disconnected")
+}
+
+// #419: the time ends for a sign-in that waits for the database too. An answer that comes later
+// signs nobody in, and an account that it created is announced all the same (#166).
+@(test)
+testMainRouterEndsSignInsThatWaitForTheDatabase :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+
+	bob := routerCompleteHandshake(&h, 1, userID = 2, nickname = "bob")
+	defer common.TransportState_deinit(&bob)
+	routerRegistrationTestDrainNetwork(&h, []RouterTestPeer{{peerID = 1, transport = &bob}})
+
+	mainLoopHandleMessage(&h.pm, &h.state, NetworkPeerConnected{peerId = 2})
+	signIn := routerTestSignIn(&h, 2, "frank")
+	defer common.TransportState_deinit(&signIn.transport)
+	query := routerPollDatabaseQuery(&h)
+	defer IPC__database_query_request_deinit(query.request)
+	session, _ := MainRouterState_getPeerSession(&h.state, 2)
+	MainRouterState_expireSignIns(
+		&h.pm,
+		&h.state,
+		time.tick_add(session.connectedAt, h.pm.config.signInLimit),
+	)
+	refusal := routerTestOpenInnerPacket(&h, &signIn.transport)
+	defer delete(refusal.payload)
+	assert(refusal.messageType == .ServerAuthFailure, "expected a sealed refusal")
+	assert(routerPollDisconnect(&h).peerId == 2, "expected the peer disconnected")
+
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		query.request_id,
+		common.DatabaseQueryResponse {
+			success = true,
+			result = common.DatabaseUserIdentityResult {
+				userId = 6,
+				nickname = strings.clone("frank"),
+				created = true,
+				device = {historyId = routerTestHistoryID()},
+			},
+		},
+	)
+	late, _ := MainRouterState_getPeerSession(&h.state, 2)
+	assert(
+		!late.isAuthenticated && late.transport.phase == .Failed,
+		"expected the late answer to sign nobody in",
+	)
+	news := routerTestOpenInnerPacket(&h, &bob)
+	defer delete(news.payload)
+	assert(
+		news.messageType == .ServerUserUpdated,
+		fmt.tprintf("expected bob to hear of the new account, got %v", news.messageType),
+	)
+	routerTestExpectNoNetworkMessage(&h, "anything to the session that is over")
+}
+
+// #419: a sign-up form and device lists have a time of their own, and a member needs none.
+@(test)
+testMainRouterSignInTimeLeavesOthersAlone :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	h.pm.config.signUpLimit = 30 * time.Second
+	now := time.tick_now()
+
+	member, registering, bringing :=
+		RouterPeerSession_init(), RouterPeerSession_init(), RouterPeerSession_init()
+	member.isAuthenticated = true
+	registering.isRegistering, registering.registeringSince = true, now
+	bringing.isBringingLists, bringing.bringingListsSince = true, now
+	for session, index in ([]RouterPeerSession{member, registering, bringing}) {
+		stored := session
+		stored.connectedAt = now
+		MainRouterState_setPeerSession(&h.state, u32(index + 1), stored)
+	}
+	MainRouterState_expireSignIns(&h.pm, &h.state, time.tick_add(now, time.Hour))
+	routerTestExpectNoNetworkMessage(&h, "sessions that the time is not for")
+
+	// HAYCHAT_SIGN_UP_SECONDS is the form's.
+	MainRouterState_expireRegisteringSessions(
+		&h.pm,
+		&h.state,
+		time.tick_add(now, 30 * time.Second - 1),
+	)
+	assert(MainRouterState_registeringSessionCount(&h.state) == 2, "expected the form to have time")
+	MainRouterState_expireRegisteringSessions(&h.pm, &h.state, time.tick_add(now, 30 * time.Second))
+	assert(MainRouterState_registeringSessionCount(&h.state) == 1, "expected the form's time over")
 }

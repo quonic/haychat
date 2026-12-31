@@ -9,7 +9,7 @@ DOCS_INDEX_PATH :: "docs/README.md"
 CLIENT_CONFIG_DOCS_PATH :: "docs/client-configuration.md"
 CLIENT_CONFIG_PATH :: "client/config.odin"
 CLIENT_CONFIG_TYPES := [?]string{"Config", "Server", "ServerUserVoice"}
-CLIENT_CONFIG_NOT_KEYS := [?]string{"kem", "device", "unknown"}
+CLIENT_CONFIG_NOT_KEYS := [?]string{"kem", "device", "openingKeys", "unknown"}
 CHECK_PATH :: "check.sh"
 LIVE_PROOF_PATH :: "dev/live-proof.sh"
 

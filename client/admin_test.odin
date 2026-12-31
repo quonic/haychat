@@ -264,6 +264,8 @@ testDeviceRefusedInASessionStopsTheConnection :: proc(t: ^testing.T) {
 			event.kind == .SessionEnded &&
 			event.failureKind == .DeviceRefused &&
 			!event.retryable &&
+			event.deviceRefusal == refusal &&
+			len(event.deviceLists) == 1 &&
 			event.message == common.deviceRefusalMessage(refusal) &&
 			transport.connection.status == .Failed &&
 			transport.transport.phase == .Failed,

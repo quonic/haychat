@@ -99,7 +99,7 @@ MainRouterState_handleDeviceNotAccepted :: proc(
 	case .TooMany:
 		MainRouterState_refuseDevice(pm, state, peerID, .TooManyDevices, device.lists)
 	case .NotListed:
-		if !DEVICE_LISTS_ENABLED {
+		if !common.DEVICE_LISTS_ENABLED {
 			// Not reached while the gate is closed: the device that signs in has to be the account
 			// key, and without a list that is always a device of the account.
 			MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
@@ -289,7 +289,7 @@ MainRouterState_handleClientStoreDeviceLists :: proc(
 	defer common.ClientStoreDeviceListsPayload_deinit(&req)
 	accountKey: common.IdentityPublicKeyBytes
 	deviceKey: common.DevicePublicKeyBytes
-	if !DEVICE_LISTS_ENABLED {
+	if !common.DEVICE_LISTS_ENABLED {
 		refusal = common.DEVICE_LISTS_NOT_SUPPORTED_MESSAGE
 	} else if !MainRouterState_takeDeviceListPacket(session, time.tick_now()) {
 		refusal = common.DEVICE_LISTS_RATE_MESSAGE

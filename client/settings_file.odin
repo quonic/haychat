@@ -96,6 +96,13 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"encryption_key_signature",
 	"encryption_key_created_at",
 	"encryption_kem_seed",
+	// The account's computers, and what only this one has.
+	"device_private_key",
+	"device_lists",
+	"own_devices",
+	"older_encryption_keys",
+	// What the user said of copies of this very profile.
+	"servers.copy_question_after",
 	// Of config.json's format; this file has a version of its own.
 	"config_version",
 	// This installation: its voice device, and a key restore that is not finished.

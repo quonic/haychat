@@ -388,7 +388,7 @@ grep -Fq "later_key, servers[0].later_server_key" "$work_dir/newer.err" ||
 if grep -Fq "${later_key:0:8}" "$work_dir/newer.out" "$work_dir/newer.err"; then
 	fail "[config] the value of an entry the client does not know was printed"
 fi
-sed -i 's/"config_version":1,/"config_version":1000,/' "$newer_config"
+sed -i 's/"config_version":[0-9]*,/"config_version":1000,/' "$newer_config"
 newer_sum=$(sha256sum <"$newer_config")
 newer_status=0
 "$client_bin" --headless --server "$server_address" --config-dir "$work_dir/profile-newer" \

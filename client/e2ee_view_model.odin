@@ -125,10 +125,10 @@ buildVerifyDialogView :: proc(
 				allocator = allocator,
 			)
 		}
-	case .Outdated, .AwaitingLists:
+	case .Outdated, .AwaitingLists, .AwaitingNewKey:
 		// #260: "needs to update" is the server's word, so a pinned contact's own key state stays
 		// next to it (and the safety number above): the pin has not changed, and what was
-		// compared still holds. So it does while a device list is missing.
+		// compared still holds. So it does while a device list or a new key is missing.
 		view.stateText = fmt.aprintf(
 			"%s%s.",
 			info.verified ? "Verified: the pinned key is the one you compared. " :
@@ -201,7 +201,7 @@ buildE2EEKeyBanner :: proc(
 		view.tone = .Warning
 		view.text = e2eeKeyStateText(info, name, allocator)
 	case .Unverified, .Verified:
-	case .Unknown, .NotSetUp, .Outdated, .AwaitingLists:
+	case .Unknown, .NotSetUp, .Outdated, .AwaitingLists, .AwaitingNewKey:
 		// The composer says what is missing (directBlockedText).
 	}
 	return
@@ -218,7 +218,7 @@ e2eeKeyIndicator :: proc(keyState: E2EEKeyState) -> (text: string, tone: E2EEInd
 		return "key changed", .Danger
 	case .NotProvided, .InvalidKey:
 		return "key problem", .Warning
-	case .Unknown, .NotSetUp, .Outdated, .AwaitingLists:
+	case .Unknown, .NotSetUp, .Outdated, .AwaitingLists, .AwaitingNewKey:
 	}
 	return "", .Muted
 }
@@ -243,7 +243,7 @@ e2eeKeyIndicatorTooltip :: proc(keyState: E2EEKeyState) -> string {
 		return "The server is not providing this account's encryption key"
 	case .InvalidKey:
 		return "The server sent an invalid encryption key"
-	case .Unknown, .NotSetUp, .Outdated, .AwaitingLists:
+	case .Unknown, .NotSetUp, .Outdated, .AwaitingLists, .AwaitingNewKey:
 	}
 	return ""
 }
