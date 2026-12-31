@@ -265,13 +265,21 @@ State_ownMessages :: proc(state: ^State) -> (own: ^OwnMessages, ok: bool) {
 	return own, true
 }
 
-// Writes the file. In memory only it needs none. After a failure the periodic work leaves the disk
+// Writes the file. In memory only it needs none. Nobody can make a queued item again, so with one
+// in it every write is flushed: the file that takes the place of the flushed one could be lost too.
+// After a failure the periodic work leaves the disk
 // alone for a while, longer each time.
-State_ownMessagesSave :: proc(state: ^State, options := FileWriteOptions{}) -> bool {
+State_ownMessagesSave :: proc(state: ^State) -> bool {
 	own := &state.ownMessages
 	own.savedMS = State_e2eeNowMS(state)
 	own.isChanged = true
 	if len(own.path) > 0 {
+		options: FileWriteOptions
+		for told in own.told {
+			if told.isQueued {
+				options = {.Flush}
+			}
+		}
 		data := OwnMessages_encode(own)
 		defer delete(data)
 		if ok, reason := keyStoreWriteFile(own.path, data, options); !ok {

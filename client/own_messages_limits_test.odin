@@ -141,23 +141,54 @@ testRefusedNewsDoNotHoldUpUrgentItems :: proc(t: ^testing.T) {
 	testing.expect(t, urgentTakesMS(&net, desktop) <= 1_000, "expected room for what is urgent")
 }
 
-// Writing own-messages.dat fails while fails is set. tries counts how often it was begun.
+// Writing own-messages.dat fails while fails is set. tries counts how often it was begun, renamed
+// and flushed how often it was replaced and how often with a flush before.
 @(private = "file", thread_local)
 disk: struct {
-	fails: bool,
-	tries: int,
+	fails:            bool,
+	tries:            int,
+	renamed, flushed: int,
 }
 
 @(private = "file")
 useDisk :: proc() {
 	disk = {}
 	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
-		if step != .Create || !strings.has_suffix(path, OWN_MESSAGES_FILE_NAME) {
+		if !strings.has_suffix(path, OWN_MESSAGES_FILE_NAME) {
 			return false
 		}
-		disk.tries += 1
-		return disk.fails
+		disk.tries += int(step == .Create)
+		disk.renamed += int(step == .Rename)
+		disk.flushed += int(step == .Flush)
+		return step == .Create && disk.fails
 	}
+}
+
+// Nobody can make a queued item again. While one is in the file no write of it goes without a
+// flush, also the periodic ones that come after the one that stored it.
+@(test)
+testAFileWithAQueuedItemIsFlushed :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop", withFiles = true)
+	OwnTestNet_add(&net, "laptop", online = false)
+	OwnTestNet_tellKeys(&net, .A)
+	OwnTestNet_run(&net, 60_000)
+	useDisk()
+	defer fileWriteTestHook = nil
+	OwnTestComputer_meet(&net, desktop, .A, ownTestContact(300))
+	OwnTestNet_run(&net, 10_000)
+	assert(disk.renamed > 0 && disk.flushed == 0, "expected no flush for what can be made again")
+
+	disk.renamed = 0
+	item := common.OwnItem{.RemovedDeviceAnswers, {1}}
+	assert(State_queueOwnItem(&desktop.state, item, nil), "expected it queued")
+	assert(disk.renamed == 1 && disk.flushed == 1, "expected it on the disk at once")
+	OwnTestComputer_meet(&net, desktop, .A, ownTestContact(301))
+	OwnTestNet_run(&net, 10_000)
+	testing.expect(t, disk.renamed > 1, "expected the file written again")
+	testing.expect_value(t, disk.flushed, disk.renamed)
 }
 
 // What could not be written is not sent, and does not take the place of what was. The caller may

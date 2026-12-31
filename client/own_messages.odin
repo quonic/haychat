@@ -25,8 +25,8 @@ import "core:time"
 // The file, own-messages.dat among the key stores, has the numbers, the cursors and what was
 // queued. What was made from the key stores is in there as a hash only. Without the file, or with
 // one that does not read, everything is told again. That does no harm, and so the file is written
-// after what it speaks of and only what was queued is flushed. It belongs to one device key: a
-// profile that was copied or restored starts a new one.
+// after what it speaks of, and flushed only while something that was queued is in it. It belongs to
+// one device key: a profile that was copied or restored starts a new one.
 
 OWN_MESSAGES_FILE_NAME :: "own-messages.dat"
 OWN_MESSAGES_SAVE_INTERVAL_MS :: 1_000
@@ -212,7 +212,7 @@ State_queueOwnItem :: proc(
 	told.number = own.number
 	append(&own.told, told)
 	wasChanged := own.isChanged
-	if !State_ownMessagesSave(state, {.Flush}) {
+	if !State_ownMessagesSave(state) {
 		// What is not on the disk is not sent. What it was to replace is there, and still counts.
 		OwnTold_deinit(&told)
 		pop(&own.told)
