@@ -113,7 +113,12 @@ described here is one.
   it, such as a backup of the disk. With the key, as without a passphrase, the account is theirs for
   good.
 - **Members can let others in.** The people who may add members to an encrypted room can add
-  whomever they like. Every addition shows in the room.
+  whomever they like. Every addition shows in the room. If they remove one of their own computers and
+  say that it was lost, they can have the server take out whom that computer had let in within 90 days
+  before. Nobody can check whether it was lost.
+- **A stolen computer can have let somebody in.** Until its owner removes it, it can do in a room what
+  its owner can. After that a grey line below the addition says so to every member, but the person
+  reads along until somebody takes them out.
 - **Reporting a message hands it over.** When a reader reports an encrypted message, the server
   and the people who handle reports can read that message and its files from then on. No other
   message is opened by it, and the client says so first.
