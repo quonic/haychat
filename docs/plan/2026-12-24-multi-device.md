@@ -713,6 +713,17 @@ sentences follows, the same in every kind of conversation:
 keeps what was shown before, over a restart too. Of other conversations nothing is kept, so there it
 lasts until the client is closed.
 
+*"Before it heard of the removal"* does not mean the moments after a sign-in in which the answer is
+still on its way. The pages of messages, the server's answers about the accounts and this account's
+mailbox come in any order, and the order decides nothing (#444): what is read while an answer about
+its sender is due, and is not in the message cache from an earlier run, gets the warning when that
+answer names the removal, on the screen and in the cache. An answer is due from every connected
+server that knows the account, and from the mailbox as long as this account has other devices. Once
+everything has been answered without a removal, what was read counts as verified before one that is
+heard of later. There is no clock in this. Two things are not covered: a client that is closed
+between a message and the answer remembers the message without a warning, and so does one whose
+other server is not connected yet.
+
 *What this costs:* people replace computers all the time, and after that the old messages have the
 warning, although nothing is wrong with them:
 

@@ -399,6 +399,24 @@ State_directOpenContent :: proc(
 			State_contactHeard(state, serverID, message.senderId, message.timestamp)
 		}
 	}
+	#partial switch entry.security.protection {
+	case .Signed, .Encrypted, .Failed:
+		if !message.deleted {
+			State_messageWasChecked(
+				state,
+				serverID,
+				message.senderId,
+				{
+					kind = .Direct,
+					conversationID = directMessagePeerUserID(message, keys.ownUserID),
+					clientMessageID = message.clientMessageId,
+				},
+				message.signer,
+				message.timestamp,
+				entry.security.device,
+			)
+		}
+	}
 	wipeString(entry.content)
 	delete(entry.content)
 	entry.content = content
@@ -617,6 +635,7 @@ State_directKeyMayArrive :: proc(state: ^State, serverID, userID: int) -> bool {
 // a new session): opens what waited for a key, sends or gives back queued messages, and turns
 // the plaintext switch off wherever encryption works again.
 State_directKeysChanged :: proc(state: ^State, serverID: int) {
+	State_earlyMessagesSettle(state)
 	State_directReopenPending(state, serverID)
 	State_messageSyncKeysChanged(state, serverID)
 	State_directClearQueueStatus(state, serverID)

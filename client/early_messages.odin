@@ -1,0 +1,274 @@
+package client
+
+import "../common"
+
+// Messages that are read before it is known whether the device that signed them was removed (#444).
+//
+// After a sign-in the pages of messages, the server's answers about the accounts and this account's
+// mailbox come in any order. A message by a device that was removed long ago may be read first, and
+// would stay without its mark (message_devices.odin). What was verified before this computer heard
+// of a removal has none for good (docs/plan/2026-12-24-multi-device.md, 5.5), but that means what
+// it had verified with the server's answer at hand, and not in the moment in which that is due.
+//
+// - A message, or an edit, whose device is fine as far as is known, is early while an answer about
+//   its sender is due (State_accountAnswerIsDue). One that the message cache remembers from an
+//   earlier run is not.
+// - A list that comes meanwhile and says that its device was removed marks it, on the screen and in
+//   the message cache, as if the list had come first (State_earlyMessagesHearLists).
+// - Once nothing is due any more, it counts as verified before any removal that is heard of later
+//   (State_earlyMessagesSettle). No clock has a part in it.
+
+EarlyMessageRef :: struct {
+	kind:            MessageCacheConversationKind,
+	conversationID:  int, // The room, or the other account
+	clientMessageID: common.ClientMessageID, // The edit's own
+	isEdit:          bool,
+}
+
+EarlyMessage :: struct {
+	signer: common.MessageSigner,
+	sentUS: i64, // By the server, Unix µs; negative when it is not known
+}
+
+// Whether an answer is on its way, or will be asked for, that may name a removal of one of the
+// devices of userID: from a server that knows the account, or from this account's mailbox.
+@(private = "file")
+State_accountAnswerIsDue :: proc(state: ^State, e2ee: ^ServerE2EEState, userID: int) -> bool {
+	isDue :: proc(e2ee: ^ServerE2EEState, userID: int) -> bool {
+		user, found := ServerE2EEState_findUser(e2ee, userID)
+		return found && (user.wanted || user.digestWanted || user.listsWanted)
+	}
+	if isDue(e2ee, userID) {
+		return true
+	}
+	pin, hasPin := KeyStore_pin(&e2ee.store, userID)
+	for &other in state.e2ee {
+		if !State_isServerConnected(state, other.serverID) {
+			continue
+		}
+		if State_ownMailboxIsUnread(state, other.serverID) {
+			return true
+		}
+		if hasPin && other.serverID != e2ee.serverID {
+			theirs := KeyStore_pinOfAccount(&other.store, pin.known.accountKey)
+			if theirs != nil && isDue(&other, theirs.userID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Whether other computers of this account may have left something in the mailbox that was not read
+// in this session.
+@(private = "file")
+State_ownMailboxIsUnread :: proc(state: ^State, serverID: int) -> bool {
+	if !State_ownHasOtherDevices(state, serverID) {
+		return false
+	}
+	for session in state.ownMessages.sessions {
+		if session.serverID == serverID {
+			return !session.isRead
+		}
+	}
+	return true
+}
+
+// A message or an edit by userID was checked against what is known now, and is shown. timestamp is
+// the server's.
+State_messageWasChecked :: proc(
+	state: ^State,
+	serverID, userID: int,
+	ref: EarlyMessageRef,
+	signer: common.MessageSigner,
+	timestamp: string,
+	device: MessageDeviceView,
+) {
+	index := State_e2eeServerIndex(state^, serverID)
+	if device.state != .Current ||
+	   index < 0 ||
+	   !State_accountAnswerIsDue(state, &state.e2ee[index], userID) {
+		return
+	}
+	sentUS, ok := parseServerTimestampUS(timestamp)
+	user := ServerE2EEState_user(&state.e2ee[index], userID)
+	user.early[ref] = {signer, ok ? sentUS : -1}
+}
+
+// The message cache has the message or the edit. One that it remembers from an earlier run was
+// verified then. One of this run is marked if it was early, also when the file does not say so yet.
+State_earlyMessageFound :: proc(
+	state: ^State,
+	serverID, userID: int,
+	ref: EarlyMessageRef,
+	found: ^MessageCacheFound,
+) {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return
+	}
+	user, hasUser := ServerE2EEState_findUser(&state.e2ee[index], userID)
+	if !hasUser {
+		return
+	}
+	if !found.isOfThisRun {
+		delete_key(&user.early, ref)
+		delete_key(&user.marked, ref)
+	} else if ref in user.marked {
+		found.message.isMarked = true
+	}
+}
+
+// The conversations of serverID with early messages (temporary). Their cache files stay open: the
+// mark goes only to what this run put there, which a file that is read again does not say.
+State_earlyConversations :: proc(
+	state: ^State,
+	serverID: int,
+) -> (
+	conversations: map[MessageSyncKey]struct{},
+) {
+	conversations = make(map[MessageSyncKey]struct{}, context.temp_allocator)
+	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
+		for user in state.e2ee[index].users {
+			for ref in user.early {
+				conversations[{ref.kind, ref.conversationID}] = {}
+			}
+		}
+	}
+	return
+}
+
+// Drops the early messages of accounts about which nothing is due any more.
+State_earlyMessagesSettle :: proc(state: ^State) {
+	for &e2ee in state.e2ee {
+		// Without a connection nothing was answered: the next session asks again.
+		if !State_isServerConnected(state, e2ee.serverID) {
+			continue
+		}
+		for &user in e2ee.users {
+			if len(user.early) > 0 && !State_accountAnswerIsDue(state, &e2ee, user.userID) {
+				delete(user.early)
+				user.early = nil
+			}
+		}
+	}
+}
+
+// The pins of accountKey, on any server, learned lists (State_e2eeShareLists): marks the early
+// messages whose device is removed by now.
+State_earlyMessagesHearLists :: proc(state: ^State, accountKey: common.IdentityPublicKeyBytes) {
+	for &e2ee in state.e2ee {
+		pin := KeyStore_pinOfAccount(&e2ee.store, accountKey)
+		if pin == nil {
+			continue
+		}
+		user, found := ServerE2EEState_findUser(&e2ee, pin.userID)
+		if !found || len(user.early) == 0 {
+			continue
+		}
+		removed := make(map[EarlyMessageRef]MessageDeviceView, context.temp_allocator)
+		signers := make(map[common.MessageSigner]MessageDeviceView, context.temp_allocator)
+		for ref, message in user.early {
+			device, isKnown := signers[message.signer]
+			if !isKnown {
+				device = messageSignedBy(pin.known, message.signer).device
+				signers[message.signer] = device
+			}
+			#partial switch device.state {
+			case .Removed, .AccountKeyRemoved:
+				messageDeviceSettleAt(&device, message.sentUS, isLive = false)
+				removed[ref] = device
+			}
+		}
+		if len(removed) == 0 {
+			continue
+		}
+		for ref, device in removed {
+			delete_key(&user.early, ref)
+			if device.state == .Removed {
+				user.marked[ref] = {}
+			}
+		}
+		State_earlyMessagesMarkRows(state, e2ee.serverID, pin.userID, removed)
+		State_earlyMessagesMarkCached(state, &e2ee, pin.userID, removed)
+	}
+}
+
+@(private = "file")
+State_earlyMessagesMarkRows :: proc(
+	state: ^State,
+	serverID, userID: int,
+	removed: map[EarlyMessageRef]MessageDeviceView,
+) {
+	mark :: proc(
+		removed: map[EarlyMessageRef]MessageDeviceView,
+		kind: MessageCacheConversationKind,
+		conversationID: int,
+		clientMessageID: common.ClientMessageID,
+		device: ^MessageDeviceView,
+		edit: ^MessageEditView,
+	) {
+		if view, ok := removed[{kind, conversationID, clientMessageID, false}]; ok {
+			device^ = view
+		}
+		if edit.shownEditID > 0 {
+			if view, ok := removed[{kind, conversationID, edit.shownEditClientID, true}]; ok {
+				edit.shownDevice = view
+			}
+		}
+		for listed, index in edit.edits {
+			view, ok := removed[{kind, conversationID, listed.clientMessageId, true}]
+			if ok && edit.editStatuses[index] == .Verified {
+				edit.editDevices[index] = view
+			}
+		}
+	}
+	if index := State_serverRoomCacheIndex(state^, serverID); index >= 0 {
+		for &room in state.server_room_caches[index].roomCaches {
+			for &entry in room.messages {
+				if entry.senderId == userID {
+					id, device := entry.clientMessageId, &entry.security.device
+					mark(removed, .Room, room.roomID, id, device, &entry.edit)
+				}
+			}
+		}
+	}
+	if index := State_serverDirectCacheIndex(state^, serverID); index >= 0 {
+		for &conversation in state.serverDirectCaches[index].caches {
+			for &entry in conversation.messages {
+				if entry.senderId == userID {
+					id, device := entry.clientMessageId, &entry.security.device
+					mark(removed, .Direct, conversation.peerUserID, id, device, &entry.edit)
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
+State_earlyMessagesMarkCached :: proc(
+	state: ^State,
+	e2ee: ^ServerE2EEState,
+	userID: int,
+	removed: map[EarlyMessageRef]MessageDeviceView,
+) {
+	refs := make(
+		map[^MessageCacheConversation][dynamic]MessageCacheMessageRef,
+		context.temp_allocator,
+	)
+	for ref, device in removed {
+		// Also without a connection, unlike State_messageCacheConversation.
+		key := MessageCacheKey{e2ee.store.serverPublicKey, ref.kind, ref.conversationID}
+		conversation := state.messageCache.conversations[key]
+		if conversation == nil || device.state != .Removed {
+			continue
+		}
+		if conversation not_in refs {
+			refs[conversation] = make([dynamic]MessageCacheMessageRef, context.temp_allocator)
+		}
+		append(&refs[conversation], MessageCacheMessageRef{userID, ref.clientMessageID})
+	}
+	for conversation, marked in refs {
+		MessageCacheWorker_mark(state.messageCache.worker, conversation, marked[:])
+	}
+}

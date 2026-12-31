@@ -2137,11 +2137,13 @@ State_messageSyncCloseFiles :: proc(state: ^State, serverSync: ^ServerMessageSyn
 	if open <= MESSAGE_SYNC_FILES_KEPT || state.keyBackup.job != nil {
 		return
 	}
+	early := State_earlyConversations(state, serverSync.serverID)
 	for conversation in serverSync.conversations {
 		if open <= MESSAGE_SYNC_FILES_KEPT {
 			return
 		}
 		if conversation.phase != .Ready ||
+		   conversation.key in early ||
 		   conversation.isDirty ||
 		   conversation.isQueued ||
 		   len(conversation.open) > 0 ||

@@ -990,6 +990,8 @@ testMessageCacheImportMarksRemovedDevices :: proc(t: ^testing.T) {
 	importTestExport(bob, path)
 
 	importTestForget(bob, test.root)
+	// The server has answered about alice, and nothing was removed yet.
+	dmTestApplyKeys(bob, nil, {DM_E2EE_TEST_ALICE})
 	cacheTestDirectPage(&test, test.rows[1:2])
 	cacheTestPump(bob)
 	REMOVED_AT :: 1_700_000_000

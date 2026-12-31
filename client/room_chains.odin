@@ -853,6 +853,7 @@ State_roomOpenEntry :: proc(
 		return
 	}
 	// An encrypted room's message this profile has seen before (#85), whatever the page says.
+	isCached := false
 	if !State_roomIsEncrypted(state, serverID, roomID) {
 		State_roomOpenEntryContent(state, serverID, roomID, keys, entry)
 	} else if !State_messageCacheRoomEntry(state, serverID, roomID, entry) {
@@ -861,11 +862,27 @@ State_roomOpenEntry :: proc(
 		State_roomOpenEntryContent(state, serverID, roomID, keys, entry, &opened)
 		entry.signedWith = opened.identityKey
 		State_messageCacheRoomOpened(state, serverID, roomID, entry, opened)
+	} else {
+		isCached = true
 	}
 	#partial switch entry.security.protection {
 	case .Plain, .Encrypted:
 		if entry.security.device.state == .Current {
 			State_contactHeard(state, serverID, entry.senderId, entry.timestamp)
+		}
+	}
+	#partial switch entry.security.protection {
+	case .Plain, .Encrypted, .Failed:
+		if !isCached {
+			State_messageWasChecked(
+				state,
+				serverID,
+				entry.senderId,
+				{kind = .Room, conversationID = roomID, clientMessageID = entry.clientMessageId},
+				entry.signer,
+				entry.timestamp,
+				entry.security.device,
+			)
 		}
 	}
 	entry.earlierIdentity = State_messageSentEarlierIdentity(
@@ -900,6 +917,9 @@ State_roomChainsCompareWithCache :: proc(state: ^State, serverID, roomID: int, i
 			continue
 		}
 		isFound := State_messageCacheRoomEntry(state, serverID, roomID, &entry)
+		if isFound && !entry.deleted && !isNew {
+			State_roomEntryEditsRemembered(state, serverID, roomID, &entry)
+		}
 		if isFound && !entry.deleted && !wasEncrypted {
 			entry.earlierIdentity = State_messageSentEarlierIdentity(
 				state,

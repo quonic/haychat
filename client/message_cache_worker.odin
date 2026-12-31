@@ -39,6 +39,7 @@ MESSAGE_CACHE_BUSY_INTERVAL :: 20 * time.Millisecond
 MessageCacheCommandKind :: enum u8 {
 	Load,
 	Put,
+	Mark,
 	Remove,
 	Page,
 	Relist,
@@ -59,6 +60,7 @@ MessageCacheCommand :: struct {
 	forget:       Maybe(u64),
 	remove:       MessageCacheRemove,
 	page:         MessageCachePage, // rows is owned
+	marked:       []MessageCacheMessageRef, // Mark: owned
 	ref:          MessageCacheMessageRef, // Relist
 	cursor:       MessageCacheCursorChange, // Its list is owned
 	fingerprint:  string, // DeleteServer: owned
@@ -260,6 +262,7 @@ MessageCacheCommand_deinit :: proc(command: ^MessageCacheCommand) {
 		free(command.message)
 	}
 	delete(command.page.rows)
+	delete(command.marked)
 	delete(command.cursor.cursor.leftBehind)
 	delete(command.fingerprint)
 	command^ = {}
@@ -310,6 +313,19 @@ MessageCacheWorker_put :: proc(
 	MessageCacheWorker_queue(
 		worker,
 		{kind = .Put, conversation = conversation, message = owned, forget = forget},
+	)
+}
+
+// Marks messages and edits that were put there in this run (MessageCacheConversation_mark). refs is
+// copied.
+MessageCacheWorker_mark :: proc(
+	worker: ^MessageCacheWorker,
+	conversation: ^MessageCacheConversation,
+	refs: []MessageCacheMessageRef,
+) {
+	MessageCacheWorker_queue(
+		worker,
+		{kind = .Mark, conversation = conversation, marked = slice.clone(refs)},
 	)
 }
 
@@ -712,6 +728,8 @@ messageCacheHandle :: proc(worker: ^MessageCacheWorker, command: ^MessageCacheCo
 			MessageCacheConversation_noteLoss(conversation)
 		}
 		messageCacheCollect(worker, conversation)
+	case .Mark:
+		err = MessageCacheConversation_mark(conversation, command.marked)
 	case .Remove:
 		if conversation.handle == nil && command.remove.signature != {} {
 			// It may have to be noted, in a new file.

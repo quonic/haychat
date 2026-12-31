@@ -1,0 +1,389 @@
+package client
+
+import "../common"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+
+// Messages that are read while the server has not answered yet whether their device was removed
+// (early_messages.odin, #444). alice writes on her phone, which she removes; bob starts his client
+// and hears of the messages and of the removal in different orders. Unencrypted rooms are in
+// message_devices_room_test.odin, two servers in e2ee_devices_test.odin.
+
+@(private = "file")
+SERVER :: DM_E2EE_TEST_SERVER
+@(private = "file")
+ALICE :: DM_E2EE_TEST_ALICE
+@(private = "file")
+REMOVED_AT :: 1_700_000_000 // 2023-11-14
+@(private = "file")
+BEFORE_REMOVAL :: "2023-11-13 00:00:00+00"
+@(private = "file")
+MARKED :: MessageDeviceView{.Removed, .Before, REMOVED_AT}
+
+@(private = "file")
+Test :: struct {
+	using direct: CacheTestDirect,
+	account:      TestDeviceAccount,
+	phone:        TestDevice,
+	removal:      []u8, // The list without the phone; nobody has heard of it yet
+}
+
+// alice's phone wrote a message and edited it, and wrote another one.
+@(private = "file")
+begin :: proc(t: ^testing.T, test: ^Test, name: string) {
+	cacheTestDirectInit(t, &test.direct, name)
+	test.account, test.phone = cacheTestDirectPhone(&test.direct)
+	write(test)
+}
+
+@(private = "file")
+write :: proc(test: ^Test) {
+	for text in ([]string{"edited", "as it was"}) {
+		cacheTestDirectSend(&test.direct, text).timestamp = BEFORE_REMOVAL
+	}
+	test.rows[0].edit = cacheTestDirectEdit(&test.direct, test.rows[0], 1, "the edit")
+	test.rows[0].edit.timestamp = BEFORE_REMOVAL
+}
+
+@(private = "file")
+remove :: proc(test: ^Test) {
+	TestDeviceAccount_remove(&test.account, test.phone, REMOVED_AT)
+	test.removal = TestDeviceAccount_list(test.account, REMOVED_AT)
+}
+
+// bob reads the page and the list of edits.
+@(private = "file")
+read :: proc(test: ^Test, stripped := false) {
+	cacheTestDirectPage(&test.direct, test.rows[:], stripped)
+	if stripped {
+		cacheTestPump(&test.bob) // Nobody opens the list of a message that is not shown
+	}
+	event := ClientTransportRuntimeEvent {
+		kind       = .MessageEditsReceived,
+		serverID   = SERVER,
+		editKind   = .Direct,
+		senderID   = ALICE,
+		peerUserID = ALICE,
+		messageID  = test.rows[0].id,
+	}
+	edit := test.rows[0].edit
+	edit.timestamp = strings.clone(edit.timestamp)
+	edit.content = strings.clone("")
+	edit.sealed = stripped ? nil : slice.clone(edit.sealed)
+	append(&event.messageEdits, edit)
+	testServerHandsOut(&test.bob, &event)
+	State_applyRuntimeEvent(&test.bob, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+// Only the fetched lists, or the answer about alice's keys, which has them too.
+@(private = "file")
+hearRemoval :: proc(test: ^Test, inKeys := false) {
+	if !inKeys {
+		testApplyDeviceLists(&test.bob, SERVER, ALICE, test.removal)
+		return
+	}
+	first := test.account.first
+	event := ClientTransportRuntimeEvent {
+		kind     = .UserKeysReceived,
+		serverID = SERVER,
+	}
+	append(
+		&event.userKeys,
+		testBundleOf(test.account, first, test.serverKey, REMOVED_AT, test.removal),
+	)
+	append(&event.userDeviceLists, common.UserDeviceList{ALICE, slice.clone(test.removal)})
+	State_applyRuntimeEvent(&test.bob, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+@(private = "file")
+expectRows :: proc(
+	t: ^testing.T,
+	test: ^Test,
+	device: MessageDeviceView,
+	loc := #caller_location,
+) {
+	cacheTestExpectText(t, &test.bob, 100, "edited", loc)
+	cacheTestExpectText(t, &test.bob, 101, "as it was", loc)
+	for id in 100 ..= 101 {
+		entry := dmTestEntry(&test.bob, ALICE, id)
+		testing.expect_value(t, entry.security.device, device, loc = loc)
+	}
+	edit := dmTestEntry(&test.bob, ALICE, 100).edit
+	testing.expect_value(t, edit.shownContent, "the edit", loc = loc)
+	testing.expect_value(t, edit.shownDevice, device, loc = loc)
+	if testing.expect_value(t, len(edit.edits), 1, loc = loc) {
+		testing.expect_value(t, edit.editStatuses[0], MessageEditStatus.Verified, loc = loc)
+		testing.expect_value(t, edit.editDevices[0], device, loc = loc)
+	}
+}
+
+// The rows now, and after a restart, from the file alone.
+@(private = "file")
+expect :: proc(
+	t: ^testing.T,
+	test: ^Test,
+	device: MessageDeviceView,
+	loc := #caller_location,
+) {
+	cacheTestPump(&test.bob)
+	expectRows(t, test, device, loc)
+	cacheTestStart(&test.bob, test.root)
+	read(test, stripped = true)
+	cacheTestPump(&test.bob)
+	expectRows(t, test, device, loc)
+}
+
+@(private = "file")
+Order :: enum u8 {
+	RemovalFirst,
+	MessagesFirst,
+	MessagesFirstUncached, // And the removal before the worker wrote anything
+	MessagesBeforeTheKeys,
+}
+
+@(private = "file")
+expectMarkedInOrder :: proc(t: ^testing.T, name: string, order: Order) {
+	test: Test
+	begin(t, &test, name)
+	defer cacheTestDirectDeinit(&test.direct)
+	remove(&test)
+	cacheTestStart(&test.bob, test.root)
+	if order == .RemovalFirst {
+		hearRemoval(&test)
+	}
+	read(&test)
+	if order != .MessagesFirstUncached {
+		cacheTestPump(&test.bob)
+	}
+	if order != .RemovalFirst {
+		expectRows(t, &test, {})
+		hearRemoval(&test, inKeys = order == .MessagesBeforeTheKeys)
+		expectRows(t, &test, MARKED)
+	}
+	expect(t, &test, MARKED)
+}
+
+@(test)
+testMessagesAfterARemovalAreMarked :: proc(t: ^testing.T) {
+	expectMarkedInOrder(t, "hc444_removal_first", .RemovalFirst)
+}
+
+@(test)
+testMessagesBeforeTheAnswerAreMarked :: proc(t: ^testing.T) {
+	expectMarkedInOrder(t, "hc444_messages_first", .MessagesFirst)
+}
+
+@(test)
+testMessagesNotYetInTheFileAreMarked :: proc(t: ^testing.T) {
+	expectMarkedInOrder(t, "hc444_uncached", .MessagesFirstUncached)
+}
+
+@(test)
+testMessagesBeforeTheKeysAreMarked :: proc(t: ^testing.T) {
+	expectMarkedInOrder(t, "hc444_keys", .MessagesBeforeTheKeys)
+}
+
+// The server has answered, without a removal: what was read until then was verified before one that
+// comes later (D41), and stays so.
+@(test)
+testMessagesBeforeALaterRemovalStayUnmarked :: proc(t: ^testing.T) {
+	test: Test
+	begin(t, &test, "hc444_answered")
+	defer cacheTestDirectDeinit(&test.direct)
+	cacheTestStart(&test.bob, test.root)
+	read(&test)
+	cacheTestPump(&test.bob)
+	dmTestApplyKeys(&test.bob, nil, {ALICE})
+	remove(&test)
+	hearRemoval(&test)
+	expect(t, &test, {})
+}
+
+// What this computer remembers from an earlier run has no mark for good (D41): also when the page
+// is read before the file, which is when nobody knows yet that it is remembered, and whether the
+// removal comes before the file or after it.
+@(private = "file")
+expectRemembered :: proc(t: ^testing.T, name: string, fileFirst: bool) {
+	test: Test
+	begin(t, &test, name)
+	defer cacheTestDirectDeinit(&test.direct)
+	read(&test)
+	cacheTestPump(&test.bob)
+	remove(&test)
+	cacheTestStart(&test.bob, test.root)
+	read(&test)
+	expectRows(t, &test, {})
+	if fileFirst {
+		cacheTestPump(&test.bob)
+	}
+	hearRemoval(&test)
+	expect(t, &test, {})
+}
+
+@(test)
+testRememberedMessagesStayUnmarked :: proc(t: ^testing.T) {
+	expectRemembered(t, "hc444_file_first", true)
+}
+
+@(test)
+testRememberedMessagesStayUnmarkedBeforeTheFile :: proc(t: ^testing.T) {
+	expectRemembered(t, "hc444_removal_before_file", false)
+}
+
+@(private = "file")
+addComputerOfBob :: proc(bob: ^State) {
+	account := testDeviceAccountOf(bob, DM_E2EE_TEST_BOB)
+	TestDeviceAccount_add(&account, 1_500)
+	State_ownListsLearn(bob, SERVER, {TestDeviceAccount_list(account, 1_500)})
+	assert(State_ownHasOtherDevices(bob, SERVER), "expected another computer of bob's")
+	State_e2eeSaveStore(bob, &bob.e2ee[0])
+	State_waitForKeyStores(bob)
+}
+
+// Messages that only the background sync has read have no row. The mark is in the file. It is
+// bob's mailbox that was not read yet: the sync itself waits for the answer about alice's keys.
+@(test)
+testSyncedMessagesBeforeTheAnswerAreMarked :: proc(t: ^testing.T) {
+	sync: SyncTest
+	syncTestInit(t, &sync, "hc444_sync")
+	defer syncTestDeinit(&sync)
+	test: Test
+	test.direct = sync.cache
+	test.account, test.phone = cacheTestDirectPhone(&test.direct)
+	write(&test)
+	sync.cache = test.direct
+	defer sync.cache = test.direct // Whoever moved them last owns them
+	for row in test.rows {
+		syncTestAddRow(&sync, row)
+	}
+	syncTestAdd(
+		sync.server,
+		{.Direct, ALICE},
+		{
+			kind = .Edit,
+			messageId = test.rows[0].id,
+			senderId = ALICE,
+			clientMessageId = test.rows[0].clientMessageID,
+			edit = test.rows[0].edit,
+		},
+	)
+	remove(&test)
+	addComputerOfBob(&sync.bob)
+	syncTestSignIn(&sync)
+	syncTestRun(&sync.bob, sync.server)
+	testing.expect(t, dmTestEntry(&sync.bob, ALICE, 100) == nil, "expected no row")
+	counts := cacheTestStats(&sync.bob, ALICE)
+	testing.expect_value(t, counts.messages, 2)
+	testing.expect_value(t, counts.edits, 1)
+	test.direct = sync.cache
+	hearRemoval(&test)
+	cacheTestPump(&test.bob)
+	cacheTestStart(&test.bob, test.root)
+	read(&test, stripped = true)
+	cacheTestPump(&test.bob)
+	expectRows(t, &test, MARKED)
+}
+
+// Another computer of bob's may have left the removal in his mailbox, so the messages stay early
+// until that was read.
+@(private = "file")
+expectMailbox :: proc(t: ^testing.T, name: string, isRead: bool) {
+	test: Test
+	begin(t, &test, name)
+	defer cacheTestDirectDeinit(&test.direct)
+	bob := &test.bob
+	addComputerOfBob(bob)
+	cacheTestStart(bob, test.root)
+	read(&test)
+	cacheTestPump(bob)
+	dmTestApplyKeys(bob, nil, {ALICE})
+	if isRead {
+		event := ClientTransportRuntimeEvent {
+			kind = .OwnMessagesReceived,
+			serverID = SERVER,
+			ownMessages = {isPage = true},
+		}
+		State_applyRuntimeEvent(bob, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+		State_e2eeTick(bob)
+	}
+	remove(&test)
+	hearRemoval(&test)
+	expect(t, &test, isRead ? {} : MARKED)
+}
+
+@(test)
+testMessagesBeforeTheMailboxAreMarked :: proc(t: ^testing.T) {
+	expectMailbox(t, "hc444_mailbox", false)
+}
+
+@(test)
+testMessagesAfterTheMailboxStayUnmarked :: proc(t: ^testing.T) {
+	expectMailbox(t, "hc444_mailbox_read", true)
+}
+
+// An encrypted room, which carol reads: a message by alice's laptop, and its edit.
+@(private = "file")
+expectRoom :: proc(t: ^testing.T, name: string, removalFirst: bool) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	root := configTestCreateTempDir(name)
+	defer configTestRemovePathIfExists(root)
+	carol := &net.computers[.Carol]
+	chain := roomNetChain(.Laptop)
+	message := roomNetSeal(&net, chain, 0, "by the laptop")
+	id := message.request.clientMessageID
+	edit := roomNetSeal(&net, chain, 1, "edited there", replaces = id)
+	envelope := roomNetEnvelope(&net, chain, {.Carol})
+	start :: proc(net: ^RoomNet, root: string) {
+		carol := &net.computers[.Carol]
+		cacheTestStart(carol, root)
+		roomChainTestListRoom(carol, len(net.log))
+		roomChainTestDeliverLog(carol, 0, len(net.log), ..net.log[:])
+	}
+	expectDevice :: proc(t: ^testing.T, carol: ^State, device: MessageDeviceView) {
+		entry := roomChainTestEntry(carol, 500)
+		testing.expect_value(t, entry.content, "by the laptop")
+		testing.expect_value(t, entry.security.device, device)
+		testing.expect_value(t, entry.edit.shownContent, "edited there")
+		testing.expect_value(t, entry.edit.shownDevice, device)
+	}
+	hear :: proc(carol: ^State, message, edit: RoomChainTestSent) {
+		roomChainTestDeliverMessage(carol, message, 500)
+		roomChainTestDeliverEdit(carol, edit, 1, messageID = 500)
+		cacheTestPump(carol)
+	}
+
+	start(&net, root)
+	start(&net, root) // Now her profile has the pins, whose keys are asked for at a sign-in
+	roomNetRemoveLaptop(&net)
+	if removalFirst {
+		roomNetLearn(&net, .Carol)
+	}
+	roomNetPost(&net, envelope, .Carol)
+	hear(carol, message, edit)
+	if !removalFirst {
+		expectDevice(t, carol, {})
+		roomNetLearn(&net, .Carol)
+	}
+	marked := MessageDeviceView{.Removed, .Afterwards, ROOM_NET_REMOVED_AT}
+	expectDevice(t, carol, marked)
+	cacheTestPump(carol)
+	start(&net, root)
+	hear(carol, message, edit)
+	expectDevice(t, carol, marked)
+}
+
+@(test)
+testRoomMessagesAfterARemovalAreMarked :: proc(t: ^testing.T) {
+	expectRoom(t, "hc444_room_removal_first", true)
+}
+
+@(test)
+testRoomMessagesBeforeTheAnswerAreMarked :: proc(t: ^testing.T) {
+	expectRoom(t, "hc444_room", false)
+}

@@ -431,6 +431,7 @@ State_messageEditVerdict :: proc(
 	if !check.sealed {
 		verdict = messageEditCheckPlain(check, edit)
 		State_messageEditSignerSettle(state, serverID, check, edit, &verdict)
+		State_messageEditWasChecked(state, serverID, check, edit, verdict)
 		return
 	}
 	if cached, ok := State_messageCacheEdit(state, serverID, check, edit); ok {
@@ -449,7 +450,44 @@ State_messageEditVerdict :: proc(
 	}
 	State_messageEditSignerSettle(state, serverID, check, edit, &verdict)
 	State_messageCacheEditOpened(state, serverID, check, edit, opened, &verdict)
+	State_messageEditWasChecked(state, serverID, check, edit, verdict)
 	return
+}
+
+// The other account of a direct message, whose sender and recipient check has.
+messageChangePeerUserID :: proc(state: ^State, serverID: int, check: MessageChangeCheck) -> int {
+	isOwn := check.senderUserID == State_selfUserID(state, serverID)
+	return isOwn ? check.conversationID : check.senderUserID
+}
+
+@(private = "file")
+State_messageEditWasChecked :: proc(
+	state: ^State,
+	serverID: int,
+	check: MessageChangeCheck,
+	edit: common.MessageEdit,
+	verdict: MessageEditVerdict,
+) {
+	if verdict.status != .Verified {
+		return
+	}
+	isRoom := check.kind == .Room
+	State_messageWasChecked(
+		state,
+		serverID,
+		check.senderUserID,
+		{
+			kind = isRoom ? .Room : .Direct,
+			conversationID = isRoom \
+			? check.conversationID \
+			: messageChangePeerUserID(state, serverID, check),
+			clientMessageID = edit.clientMessageId,
+			isEdit = true,
+		},
+		edit.signer,
+		edit.timestamp,
+		verdict.device,
+	)
 }
 
 // Asks the server for what a Pending edit by a device or with a list that is not known here waits
@@ -945,6 +983,66 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 		}
 	}
 	State_messageEditListCheck(state, serverID, &entry.edit, check)
+}
+
+// The message cache's file was read after the entry's edits were checked: what is said of their
+// devices is what the file remembers, if it has them from an earlier run.
+State_roomEntryEditsRemembered :: proc(
+	state: ^State,
+	serverID, roomID: int,
+	entry: ^RoomMessageEntry,
+) {
+	if messageEditViewHasDevices(entry.edit) {
+		check := State_roomMessageCheck(state, serverID, roomID, entry^)
+		State_messageEditsRemembered(state, serverID, check, &entry.edit)
+	}
+}
+
+State_directEntryEditsRemembered :: proc(
+	state: ^State,
+	serverID: int,
+	entry: ^DirectMessageEntry,
+) {
+	if messageEditViewHasDevices(entry.edit) {
+		check := State_directMessageCheck(state, serverID, entry^)
+		State_messageEditsRemembered(state, serverID, check, &entry.edit)
+	}
+}
+
+@(private = "file")
+messageEditViewHasDevices :: proc(view: MessageEditView) -> bool {
+	return view.shownEditID > 0 || len(view.edits) > 0
+}
+
+@(private = "file")
+State_messageEditsRemembered :: proc(
+	state: ^State,
+	serverID: int,
+	check: MessageChangeCheck,
+	view: ^MessageEditView,
+) {
+	if view.shownEditID > 0 {
+		State_messageCacheEditDevice(
+			state,
+			serverID,
+			check,
+			view.shownEditID,
+			view.shownEditClientID,
+			&view.shownDevice,
+		)
+	}
+	for edit, index in view.edits {
+		if view.editStatuses[index] == .Verified {
+			State_messageCacheEditDevice(
+				state,
+				serverID,
+				check,
+				edit.id,
+				edit.clientMessageId,
+				&view.editDevices[index],
+			)
+		}
+	}
 }
 
 // Whether an entry's verdicts may change when keys arrive: an edit waiting for the author's

@@ -517,6 +517,79 @@ testChangedDevicesAskForTheKeysAgain :: proc(t: ^testing.T) {
 	expectState("a change after a warning", &state, SERVER_A, BOB_ON_A, .InvalidKey, false)
 }
 
+// A message is early as long as any connected server has not answered about its sender: the removal
+// may be known to that one only (#444).
+@(test)
+testMessagesWaitForTheAnswerOfEveryServer :: proc(t: ^testing.T) {
+	bridgesBegin(t)
+	state := twoServers()
+	defer State_deinit(&state)
+	keyA, keyB := serverKeyOf(&state, SERVER_A), serverKeyOf(&state, SERVER_B)
+	bob := testDeviceAccount(BOB_ON_A)
+	phone := TestDeviceAccount_add(&bob, 1_500)
+	both := TestDeviceAccount_list(bob, 1_500)
+	onA := testBundleOf(bob, bob.first, keyA, 1_600, both)
+	onB := testBundleOf(bob, bob.first, keyB, 1_600, both)
+	connect(&state, SERVER_A)
+	connect(&state, SERVER_B)
+	receiveKeys(&state, SERVER_A, BOB_ON_A, {onA}, both)
+	receiveKeys(&state, SERVER_B, BOB_ON_B, {onB}, both)
+	hear :: proc(
+		state: ^State,
+		key: common.IdentityPublicKeyBytes,
+		signingKey: common.MessageSigningKey,
+		id: int,
+	) {
+		clientMessageID := testMessageClientID(id, 2)
+		signature, ok := common.signPlaintextRoomMessage(
+			{key, common.GENERAL_ROOM_ID, BOB_ON_A, clientMessageID},
+			"by the phone",
+			signingKey,
+		)
+		assert(ok, "expected the message signed")
+		event := ClientTransportRuntimeEvent {
+			kind            = .RoomChatReceived,
+			serverID        = SERVER_A,
+			roomID          = common.GENERAL_ROOM_ID,
+			senderID        = BOB_ON_A,
+			senderNickname  = strings.clone("bob"),
+			messageID       = id,
+			timestamp       = strings.clone("2023-11-13 00:00:00+00"),
+			message         = strings.clone("by the phone"),
+			clientMessageID = clientMessageID,
+			signature       = signature,
+			signer          = common.MessageSigningKey_signer(signingKey),
+		}
+		State_applyRuntimeEvent(state, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	signingKey := common.MessageSigningKey {
+		privateKey = phone.privateKey,
+		accountKey = TestDeviceAccount_key(bob),
+		lists      = testListNames(both),
+	}
+
+	// Both have answered.
+	hear(&state, keyA, signingKey, 10)
+	State_e2eeTick(&state)
+	// Server B has a new session, and knows more by now.
+	connect(&state, SERVER_B)
+	hear(&state, keyA, signingKey, 11)
+	State_e2eeTick(&state)
+	TestDeviceAccount_remove(&bob, phone, 1_700_000_000)
+	removal := TestDeviceAccount_list(bob, 1_700_000_000)
+	renewed := testBundleOfKeys(bob, bob.first, keyB, onB, 1_700_000_100, removal)
+	receiveKeys(&state, SERVER_B, BOB_ON_B, {renewed}, removal)
+	for id in 10 ..= 11 {
+		entry := State_roomMessageEntry(&state, SERVER_A, common.GENERAL_ROOM_ID, id)
+		expected := MessageDeviceView{}
+		if id == 11 {
+			expected = {.Removed, .Before, 1_700_000_000}
+		}
+		testing.expect_value(t, entry.security.device, expected)
+	}
+}
+
 // A removal learned on one server counts on the others, and a server that does not have it gets it.
 @(test)
 testDeviceListsReachEveryServer :: proc(t: ^testing.T) {

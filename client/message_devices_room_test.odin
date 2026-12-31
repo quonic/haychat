@@ -344,6 +344,32 @@ testRoomMessagesByRemovedDevices :: proc(t: ^testing.T) {
 	assert(fields.device == "", "expected nothing about the unmarked one")
 }
 
+// Read before the server answered after a sign-in: the removal that it knew of marks the rows as if
+// it had been heard of first (early_messages.odin).
+@(test)
+testRoomMessagesReadBeforeTheAnswer :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	laptopKey := signingKey(&net, net.laptop, testListNames(net.both))
+	desktopKey := signingKey(&net, net.account.first, testListNames(net.both))
+	testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+	early := said(&net, 35, "read too early", laptopKey)
+	hear(&net, early, BEFORE_REMOVAL)
+	edited := said(&net, 36, "by the desktop", desktopKey)
+	hear(&net, edited, BEFORE_REMOVAL)
+	hearEdit(&net, 36, 1, "edited on the laptop", laptopKey)
+	expectShown("before the answer", &net, early)
+	TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
+	testApplyDeviceLists(&net.bob, SERVER, ALICE, TestDeviceAccount_list(net.account, REMOVED_AT))
+	expectShown("with the answer", &net, early, {.Removed, .Before, REMOVED_AT})
+	expectShown("another device's", &net, edited)
+	assert(
+		rowOf(&net, 35).deviceNote != "" && rowOf(&net, 36).deviceNote != "",
+		"expected the warning under the message and under the edit",
+	)
+}
+
 // A locked account: what the account key signed is from before, said in the message's menu and
 // nowhere else, unless the server's own date says otherwise.
 @(test)
@@ -450,7 +476,9 @@ testRoomEditsAndDeletesByDevices :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the edit refused, got %v", view),
 	)
 
-	// The laptop is removed. Its edit is shown with the warning, its delete is the server's word.
+	// The server answers, and then the laptop is removed. Its edit is shown with the warning, its
+	// delete is the server's word.
+	dmTestApplyKeys(&net.bob, nil, {ALICE})
 	TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
 	testApplyDeviceLists(&net.bob, SERVER, ALICE, TestDeviceAccount_list(net.account, REMOVED_AT))
 	assert(rowOf(&net, 50).deviceNote == "", "expected the edit read before it unmarked")

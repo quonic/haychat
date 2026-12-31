@@ -147,6 +147,10 @@ E2EEUser :: struct {
 	// Who signed messages of this account that nobody here knows: asked about, and still unknown
 	// after the server's answer (State_messageSignerWaits). In this session. Owned.
 	askedSigners, unknownSigners: [dynamic]common.DeviceTag,
+	// Messages and edits of this account that were checked while an answer about it was due, and
+	// those that were marked afterwards (early_messages.odin). Owned.
+	early:      map[EarlyMessageRef]EarlyMessage,
+	marked:     map[EarlyMessageRef]struct{},
 }
 
 E2EEUser_deinit :: proc(user: ^E2EEUser) {
@@ -155,6 +159,8 @@ E2EEUser_deinit :: proc(user: ^E2EEUser) {
 	delete(user.servedKeys)
 	delete(user.askedSigners)
 	delete(user.unknownSigners)
+	delete(user.early)
+	delete(user.marked)
 	user^ = {}
 }
 

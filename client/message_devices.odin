@@ -19,7 +19,8 @@ import "core:slice"
 //   here. The first is over once the server has answered.
 // - A message by a removed device is shown and its row is marked, in every kind of conversation:
 //   only the server's word says that it is from before the removal. What this profile had verified
-//   before it heard of the removal stays unmarked, in memory and in the message cache. The cache
+//   before it heard of the removal stays unmarked, in memory and in the message cache. What it
+//   reads while the server's answer is still due is not that yet (early_messages.odin). The cache
 //   keeps nothing of unencrypted rooms and of direct conversations that were never encrypted, so
 //   there the same message is marked after a restart.
 // - Sealed direct messages go to every device of both accounts whose keys may be used, this

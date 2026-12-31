@@ -1189,6 +1189,15 @@ MessageCacheConversation_put :: proc(
 		return nil
 	}
 	MessageCacheConversation_ensureFile(conversation, storageKey) or_return
+	return MessageCacheConversation_queueMessage(conversation, message, position)
+}
+
+@(private = "file")
+MessageCacheConversation_queueMessage :: proc(
+	conversation: ^MessageCacheConversation,
+	message: MessageCacheMessage,
+	position: Maybe(common.RoomMessageHeader),
+) -> os.Error {
 	body: [dynamic]u8
 	defer {
 		crypto.zero_explicit(raw_data(body), len(body))
@@ -1210,6 +1219,50 @@ MessageCacheConversation_put :: proc(
 		conversation.pendingPlaces[{message.senderUserID, header}] = true
 	}
 	return nil
+}
+
+// Marks messages and edits that this run put into the file: a removal of the device that signed
+// them was heard of right after that (early_messages.odin). Each gets a second record, which counts
+// instead of its first one (MessageCacheOlderRecord). What was in the file before stays as it is.
+MessageCacheConversation_mark :: proc(
+	conversation: ^MessageCacheConversation,
+	refs: []MessageCacheMessageRef,
+) -> os.Error {
+	if conversation.state != .Ready || conversation.readOnly {
+		return nil
+	}
+	hidden := make([dynamic]MessageCacheRemoval, context.temp_allocator)
+	for ref in refs {
+		entry := MessageCacheIndex_find(&conversation.index, ref)
+		if entry == nil || entry.serial == 0 || !entry.hasRecord || !entry.readable {
+			continue
+		}
+		found: MessageCacheFound
+		defer MessageCacheFound_deinit(&found)
+		if !messageCacheReadRecord(conversation, entry^, &found) ||
+		   found.message.isMarked ||
+		   !messageCacheEvidenceIsByDevice(found.message.evidenceKind) {
+			continue
+		}
+		found.message.isMarked = true
+		if entry.status == .Hidden {
+			removal := MessageCacheRemoval {
+				messageID       = entry.messageID,
+				senderUserID    = ref.senderUserID,
+				clientMessageID = ref.clientMessageID,
+				who             = entry.removedBy,
+				learnedAtUS     = entry.learnedAtUS,
+			}
+			append(&hidden, removal)
+		}
+		position := messageCachePositionOf(found.message)
+		MessageCacheConversation_queueMessage(conversation, found.message, position) or_return
+	}
+	MessageCacheConversation_flush(conversation) or_return
+	for removal in hidden {
+		MessageCacheConversation_queueRemoval(conversation, removal) or_return
+	}
+	return MessageCacheConversation_flush(conversation)
 }
 
 // Queues a Removed record. The lists of removal are copied.
@@ -2156,11 +2209,12 @@ MessageCacheLookup :: enum u8 {
 
 // What a lookup found. The caller frees it with MessageCacheFound_deinit.
 MessageCacheFound :: struct {
-	message:  MessageCacheMessage, // evidence points into data
-	hidden:   bool, // The server had stopped listing it
-	data:     []u8,
+	message:     MessageCacheMessage, // evidence points into data
+	hidden:      bool, // The server had stopped listing it
+	isOfThisRun: bool, // It was not in the file when that was read
+	data:        []u8,
 	// Missing, but the file has a record that could not be read: put it there again.
-	sequence: Maybe(u64),
+	sequence:    Maybe(u64),
 }
 
 MessageCacheFound_deinit :: proc(found: ^MessageCacheFound) {
@@ -2218,6 +2272,7 @@ MessageCacheConversation_lookup :: proc(
 		return .Missing, {}
 	}
 	found.hidden = entry.status == .Hidden
+	found.isOfThisRun = entry.serial > 0
 	if !messageCacheReadRecord(conversation, entry^, &found) {
 		MessageCacheFound_deinit(&found)
 		return .Missing, {sequence = entry.sequence}
