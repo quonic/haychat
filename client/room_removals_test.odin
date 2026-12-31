@@ -254,6 +254,45 @@ testRoomHistoryForANewcomersDevices :: proc(t: ^testing.T) {
 	}
 }
 
+// The same while the room waits for the log to show a removal (D34): nothing goes out, and nothing
+// is lost, however many chains there are (#79).
+@(test)
+testRoomHistoryWaitsForARemoval :: proc(t: ^testing.T) {
+	COUNT :: ROOM_CHAIN_PENDING_ANSWERS_MAX + 2 * ROOM_CHAIN_FORWARDS_PER_FRAME
+	net: RoomNet
+	roomNetBegin(t, &net, .Full)
+	defer roomNetEnd(&net)
+	tower := &net.computers[.Tower]
+	for _ in 0 ..< COUNT {
+		roomNetHold(&net, .Tower, roomNetChain(.Tower, ROOM_NET_LAPTOP_EPOCH))
+	}
+	roomNetRemoveLaptop(&net)
+	roomNetLearn(&net, .Tower)
+	roomNetKeys(&net, tower)
+	list := net.aliceList
+	// An entry about something else.
+	roomNetAppend(&net, .Remove, net.carol)
+	assert(State_roomLogWaitsForRemoval(tower, SERVER, ROOM) == ALICE, "expected a wait")
+	roomNetForget(&net)
+	State_roomChainsForwardHistory(tower, SERVER, ROOM, ALICE, ROOM_NET_EPOCH)
+	for _ in 0 ..< COUNT {
+		roomChainTestEndFrame(tower)
+	}
+	room := roomOf(&net, .Tower)
+	assert(
+		len(roomChainTestOfKind(.KeyEnvelope)) == 0 &&
+		len(room.pendingAnswers) == 0 &&
+		State_roomChainsNextWaitMS(tower) == -1,
+		"expected everything to stay where it is",
+	)
+	roomNetAppend(&net, .SetDevices, net.alice, list)
+	for _ in 0 ..< COUNT {
+		roomChainTestEndFrame(tower)
+	}
+	sent := len(roomChainTestOfKind(.KeyEnvelope))
+	assert(sent == COUNT, fmt.tprintf("expected %d chains, got %d", COUNT, sent))
+}
+
 // Whoever hears that a member removed a device starts a new chain with the next message, without a
 // wrap for it, at the same version of the log. Everybody else goes on as before.
 @(test)

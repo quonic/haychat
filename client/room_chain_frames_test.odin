@@ -489,23 +489,14 @@ testRoomChainsNewcomerWaitsForWhatComes :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches)
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests)
 
-	// One that never comes, while others keep coming.
 	RoomChainRoom_dropSending(State_roomChainRoom(&trio.bob, SERVER, ROOM))
 	roomChainTestSend(&trio.bob, "missing")
 	roomChainTestDeliverEnvelope(&trio.bob, roomChainTestLast(.KeyEnvelope), 300)
 	missing := kept(roomChainTestLast(.SealedMessage))
 	roomChainTestSend(&trio.bob, "missing too")
 	missingToo := kept(roomChainTestLast(.SealedMessage))
-	roomChainTestDeliverEnvelope(carol, forwards[0], 301)
 	roomChainTestDeliverMessage(carol, missing, 600)
-	steps := 0
-	for len(roomChainTestOfKind(.FetchKeys)) == fetches && steps < 100 {
-		steps += 1
-		roomChainTestDeliverEnvelope(carol, forwards[0], 301 + steps)
-		carol.roomChainNowOverrideMS += STEP_MS
-		State_roomChainsTick(carol)
-	}
-	testing.expect_value(t, steps, ROOM_CHAIN_HISTORY_WAIT_MAX_MS / STEP_MS + 1)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
 
 	// The connection ends while the client waits.
 	reconnect :: proc(trio: ^RoomChainTestTrio) {
@@ -520,7 +511,10 @@ testRoomChainsNewcomerWaitsForWhatComes :: proc(t: ^testing.T) {
 	}
 	reconnect(&trio)
 	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
+	State_roomChainsTick(carol)
+	clear(&carol.e2ee[0].store.roomChains)
 	roomChainTestDeliverEnvelope(carol, forwards[0], 500)
+	testing.expect(t, State_roomChainRoom(carol, SERVER, ROOM).historyLiveMS > 0)
 	fetches = len(roomChainTestOfKind(.FetchKeys))
 	reconnect(&trio)
 	roomChainTestDeliverMessage(carol, missingToo, 601)
@@ -528,7 +522,7 @@ testRoomChainsNewcomerWaitsForWhatComes :: proc(t: ^testing.T) {
 }
 
 // The fetch began before the first live envelope: it stops at the page that is on its way, and
-// starts over when they end and a message still waits.
+// goes on from there when they end and a message still waits.
 @(test)
 testRoomChainsFetchStopsForWhatComes :: proc(t: ^testing.T) {
 	COUNT :: 4
@@ -549,45 +543,13 @@ testRoomChainsFetchStopsForWhatComes :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
 
-	deliver :: proc(state: ^State, sent: RoomChainTestSent, id: int, page: bool) {
-		envelope, wrap, wrapPosition, wrapPath := testEnvelopeSplitFor(
-			sent.request.bytes,
-			State_selfUserID(state, SERVER),
-			Config_encryptionKeyID(state.config),
-		)
-		event := ClientTransportRuntimeEvent {
-			kind     = page ? .RoomKeysReceived : .RoomKeyEnvelopeReceived,
-			serverID = SERVER,
-			roomID   = ROOM,
-			hasOlder = page,
-		}
-		append(
-			&event.roomKeyEnvelopes,
-			common.RoomKeyEnvelope {
-				id = id,
-				roomId = ROOM,
-				epoch = sent.request.epoch,
-				senderId = sent.request.senderUserID,
-				chainId = sent.request.chainID,
-				logHash = sent.request.logHash,
-				deviceKey = sent.request.deviceKey,
-				signer = sent.request.signer,
-				envelope = envelope,
-				wrap = wrap,
-				wrapPosition = wrapPosition,
-				wrapPath = wrapPath,
-				forwarderId = sent.userID,
-			},
-		)
-		roomChainTestApply(state, &event)
-	}
 	deliver(carol, forwards[0], 200, false)
 	deliver(carol, forwards[0], 200, true)
 	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
 	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
 	State_roomChainsTick(carol)
 	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 2)
-	testing.expect_value(t, roomChainTestLast(.FetchKeys).request.afterID, 0)
+	testing.expect_value(t, roomChainTestLast(.FetchKeys).request.afterID, 200)
 	// Nothing comes any more, so this time the pages go on.
 	deliver(carol, forwards[1], 201, true)
 	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 3)
@@ -615,4 +577,225 @@ testRoomChainsForwardsFollowTheMessages :: proc(t: ^testing.T) {
 		wanted := written[COUNT - 1 - index].key.request.chainID
 		testing.expectf(t, forward.request.chainID == wanted, "expected the newest first: %d", index)
 	}
+}
+
+// A live envelope, or one page of a fetch.
+@(private = "file")
+deliver :: proc(state: ^State, sent: RoomChainTestSent, id: int, page: bool, hasOlder := true) {
+	envelope, wrap, wrapPosition, wrapPath := testEnvelopeSplitFor(
+		sent.request.bytes,
+		State_selfUserID(state, SERVER),
+		Config_encryptionKeyID(state.config),
+	)
+	isForward := sent.request.senderUserID != 0
+	event := ClientTransportRuntimeEvent {
+		kind     = page ? .RoomKeysReceived : .RoomKeyEnvelopeReceived,
+		serverID = SERVER,
+		roomID   = ROOM,
+		hasOlder = page && hasOlder,
+	}
+	append(
+		&event.roomKeyEnvelopes,
+		common.RoomKeyEnvelope {
+			id = id,
+			roomId = ROOM,
+			epoch = sent.request.epoch,
+			senderId = isForward ? sent.request.senderUserID : sent.userID,
+			chainId = sent.request.chainID,
+			logHash = sent.request.logHash,
+			deviceKey = sent.request.deviceKey,
+			signer = sent.request.signer,
+			envelope = envelope,
+			wrap = wrap,
+			wrapPosition = wrapPosition,
+			wrapPath = wrapPath,
+			forwarderId = isForward ? sent.userID : 0,
+		},
+	)
+	roomChainTestApply(state, &event)
+}
+
+// No other member can keep a chain from loading for longer than the bound at
+// ROOM_CHAIN_HISTORY_WAIT_MAX_MS, whatever they send and how fast. carol's message waits for a
+// chain on the last page of the room's envelopes, or for one that the server does not have.
+@(test)
+testRoomChainsNobodyHoldsBackAChain :: proc(t: ^testing.T) {
+	COUNT :: 90
+	STEP_MS, ANSWER_MS :: 10, 30
+	Case :: struct {
+		what:       string,
+		periodMS:   i64, // Between alice's envelopes; 0 for none
+		isNew:      bool, // Each brings a chain, or all the one that carol has
+		pages:      int,
+		notStored:  bool,
+		withinMS:   i64,
+	}
+	MAX :: ROOM_CHAIN_HISTORY_WAIT_MAX_MS
+	PAGES :: 157 // 5000 envelopes
+	paging: i64 = PAGES * (ANSWER_MS + STEP_MS)
+	cases := []Case {
+		{"nothing sent", 0, false, 2, false, 1000},
+		{"one chain again, fast", 400, false, 2, false, 1000},
+		{"one chain again, slowly", 520, false, 2, false, 1000},
+		{"one chain again, many pages", 1000, false, PAGES, false, paging + 1000},
+		{"new chains, fast", 400, true, 2, false, MAX + 1000},
+		{"new chains, slowly", 520, true, PAGES, false, MAX + paging + 1000},
+		{"a new chain a second", 1000, true, PAGES, false, MAX + paging + 1000},
+		{"a chain that only a member has", 520, true, PAGES, true, MAX + paging + 1000},
+	}
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	carol := &trio.carol
+	carol.roomChainNowOverrideMS = 1_000_000
+	writeMany(&trio, COUNT)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	for State_roomChainsNextWaitMS(&trio.alice) >= 0 {
+		roomChainTestEndFrame(&trio.alice)
+	}
+	news := make([dynamic]RoomChainTestSent, context.temp_allocator)
+	alpha, beta: RoomChainTestSent
+	for forward in sentSince(before) {
+		switch forward.request.chainID {
+		case trio.alpha.request.chainID:
+			alpha = forward
+		case trio.beta.request.chainID:
+			beta = forward
+		case:
+			append(&news, forward)
+		}
+	}
+	for one in cases {
+		disconnect(carol)
+		clear(&carol.e2ee[0].store.roomChains)
+		if roomChainTestEntry(carol, 800) != nil {
+			cache := ServerRoomCache_roomCache(State_serverRoomCache(carol, SERVER), ROOM)
+			for &entry in cache.messages {
+				RoomMessageEntry_deinit(&entry)
+			}
+			clear(&cache.messages)
+		}
+		testApplyConnectedAs(carol, SERVER, ROOM_CHAIN_TEST_CAROL, false)
+		roomChainTestPin(
+			carol,
+			roomChainTestBundle(&trio.alice, ROOM_CHAIN_TEST_ALICE),
+			roomChainTestBundle(&trio.bob, ROOM_CHAIN_TEST_BOB),
+		)
+		roomChainTestCarolJoins(&trio)
+		deliver(carol, alpha, 1, false)
+		carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
+		State_roomChainsTick(carol)
+		asked := len(roomChainTestOfKind(.FetchKeys))
+		requests := len(roomChainTestOfKind(.RequestKey))
+		sent := 0
+		send :: proc(
+			carol: ^State,
+			one: Case,
+			alpha: RoomChainTestSent,
+			news: []RoomChainTestSent,
+			sent: ^int,
+		) {
+			envelope := alpha
+			if one.isNew {
+				assert(sent^ < len(news), "expected more chains than the case takes")
+				envelope = news[sent^]
+			}
+			sent^ += 1
+			deliver(carol, envelope, 1000 + sent^, false)
+		}
+		if one.periodMS > 0 {
+			send(carol, one, alpha, news[:], &sent)
+		}
+		roomChainTestDeliverMessage(carol, trio.fromBob, 800)
+		startMS := carol.roomChainNowOverrideMS
+		nextMS, answerMS := startMS + one.periodMS, i64(0)
+		isDone := false
+		for !isDone && carol.roomChainNowOverrideMS - startMS < one.withinMS {
+			carol.roomChainNowOverrideMS += STEP_MS
+			now := carol.roomChainNowOverrideMS
+			if one.periodMS > 0 && now >= nextMS {
+				nextMS += one.periodMS
+				send(carol, one, alpha, news[:], &sent)
+			}
+			fetches := roomChainTestOfKind(.FetchKeys)
+			if answerMS > 0 && now >= answerMS {
+				answerMS = 0
+				page := fetches[asked].request.afterID + 1
+				asked += 1
+				isLast := page >= one.pages
+				deliver(carol, isLast && !one.notStored ? beta : alpha, page, true, !isLast)
+			}
+			State_roomChainsTick(carol)
+			if answerMS == 0 && len(roomChainTestOfKind(.FetchKeys)) > asked {
+				answerMS = now + ANSWER_MS
+			}
+			isDone = one.notStored \
+				? len(roomChainTestOfKind(.RequestKey)) > requests \
+				: roomChainTestEntry(carol, 800).security.protection == .Encrypted
+		}
+		testing.expectf(t, isDone, "%s: expected it within %d ms", one.what, one.withinMS)
+	}
+}
+
+// A pause gives no time back, and neither does a new entry of the log. Being added again does.
+@(test)
+testRoomChainsHistoryWaitStartsOnce :: proc(t: ^testing.T) {
+	COUNT :: 6
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	carol := &trio.carol
+	carol.roomChainNowOverrideMS = 1_000_000
+	written := writeMany(&trio, COUNT)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	forwards := sentSince(before)
+	roomChainTestCarolJoins(&trio)
+	fetches := len(roomChainTestOfKind(.FetchKeys))
+	deliver(carol, forwards[0], 200, false)
+	roomChainTestDeliverMessage(carol, written[0].message, 500)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches)
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_WAIT_MAX_MS
+	State_roomChainsTick(carol)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
+	// After the bound the fetch goes on although chains still come.
+	deliver(carol, forwards[1], 201, false)
+	deliver(carol, forwards[0], 200, true)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 2)
+
+	log := State_findRoomLog(carol, SERVER, ROOM)
+	for &membership in log.memberships {
+		if membership.userID == ROOM_CHAIN_TEST_CAROL {
+			membership.fromEpoch += 2
+		}
+	}
+	deliver(carol, forwards[2], 202, false)
+	deliver(carol, forwards[1], 201, true)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 2)
+}
+
+// This client's own chain that its store has lost and the server still has is taken without a
+// message, and saved with the frame.
+@(test)
+testRoomChainsOwnChainFromTheServerIsSaved :: proc(t: ^testing.T) {
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	root := configTestCreateTempDir("hc79_save_own_back")
+	defer configTestRemovePathIfExists(root)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	bob := &pair.bob
+	cacheTestStart(bob, root)
+	roomChainTestListRoom(bob, 2)
+	roomChainTestDeliverLog(bob, 0, 2, ..pair.log)
+	roomChainTestPin(bob, roomChainTestBundle(&pair.alice, ROOM_CHAIN_TEST_ALICE))
+	roomChainTestSend(bob, "hello")
+	clear(&bob.e2ee[0].store.roomChains)
+	State_e2eeSaveStore(bob, &bob.e2ee[0])
+	testing.expect_value(t, chainsOnDisk(bob), 0)
+	roomChainTestDeliverEnvelope(bob, roomChainTestLast(.KeyEnvelope), 1)
+	testing.expect_value(t, chainsOnDisk(bob), 1)
 }
