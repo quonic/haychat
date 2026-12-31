@@ -116,14 +116,16 @@ import "core:time/datetime"
 //   online member holds keeps waiting; the requests go out again when a member of the room comes
 //   online.
 // - Once per frame (#79, State_roomChainsReopenDue and State_roomChainsFinishFrame): a newcomer
-// gets thousands of chains one by one, so
-//   what each of them would repeat is only noted when it comes: looking at the waiting messages
-//   again, which checks a signature for each, and writing the key store, which holds every chain.
-//   A crash before the write loses chains whose keys came from the server, and nothing else: what
-//   they opened is in the message cache, and for the next message without a key the client fetches
-//   the room's envelopes, which the server still has, and checks them anew. The write was never
-//   finished before the message showed: another thread does it. A chain of this client's own is
-//   written at once, before anything goes out with it (State_roomChainsStartChain).
+//   gets thousands of chains one by one, so what each of them would repeat is only noted when it
+//   comes: looking at the waiting messages again, which checks a signature for each, and writing
+//   the key store, which holds every chain. A crash before the write loses chains whose keys came
+//   from the server, and nothing else: what they opened is in the message cache, and for the next
+//   message without a key the client fetches the room's envelopes, which the server still has, and
+//   checks them anew. The write was never finished before the message showed: another thread does
+//   it. A chain of this client's own is written at once, before anything goes out with it
+//   (State_roomChainsStartChain). While the older chains still come live, a newcomer neither
+//   fetches the room's envelopes nor asks the members (ROOM_CHAIN_HISTORY_QUIET_MS), which would
+//   bring them twice.
 // - Plaintext is never logged, and wiped from memory when it is freed.
 
 ROOM_WAITING_FOR_KEY_FORMAT :: "Waiting for this message's key from %s"
@@ -1673,7 +1675,7 @@ State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 		return
 	}
 	if !waitsOnScreen && State_roomChainsHoldsAll(state, serverID, roomID, editChains[:]) {
-		// They are here, and the message sync has not looked at its items again yet: it does so
+		// They are here (#79), and the message sync has not looked at its items again yet: it does so
 		// a few at a time.
 		return
 	}
@@ -1765,7 +1767,10 @@ State_roomChainsNoteHistory :: proc(
 		return
 	}
 	room := State_roomChainRoom(state, serverID, envelope.roomId)
-	room.historyLiveMS = State_roomChainsNowMS(state)
+	nowMS := State_roomChainsNowMS(state)
+	// The first after a pause starts a new wait.
+	RoomChainRoom_historyComes(room, nowMS)
+	room.historyLiveMS = nowMS
 }
 
 // Fetches roomID's envelopes again from the start (the harness's `room-keys ROOM_ID fetch`).
