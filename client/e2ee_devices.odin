@@ -213,9 +213,10 @@ State_e2eeAskAgain :: proc(state: ^State, serverID, userID: int) {
 	State_e2eeSendWantedKeys(state, serverID, forceBundle = true)
 }
 
-// Tells every pin of accountKey, on all servers, what the others know of its lists. The pins that
-// learned something are saved, and their servers are asked for the keys again: the answers say
-// which of the lists they lack.
+// A pin of accountKey learned lists: tells every other one, on all servers, what it does not know.
+// The pins that learned something are saved, and their servers are asked for the keys again: the
+// answers say which of the lists they lack. Messages that were read before are marked if one of the
+// lists says that their device was removed (early_messages.odin).
 State_e2eeShareLists :: proc(state: ^State, accountKey: common.IdentityPublicKeyBytes) {
 	for &to in state.e2ee {
 		pin := KeyStore_pinOfAccount(&to.store, accountKey)
@@ -239,6 +240,7 @@ State_e2eeShareLists :: proc(state: ^State, accountKey: common.IdentityPublicKey
 			}
 		}
 	}
+	State_earlyMessagesHearLists(state, accountKey)
 }
 
 KeyStore_pinOfAccount :: proc(

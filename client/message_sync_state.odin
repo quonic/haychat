@@ -755,7 +755,7 @@ State_messageSyncDelete :: proc(
 	isLive: bool,
 ) -> MessageSyncFinding {
 	check := State_messageSyncChangeCheck(state, serverID, conversation, keys, item)
-	_, signedBy, waits := State_messageDeleteVerdict(
+	_, signedBy, waits, _ := State_messageDeleteVerdict(
 		state,
 		serverID,
 		check,
@@ -878,8 +878,11 @@ State_messageSyncReadiness :: proc(
 		}
 	case .Sender, .Device:
 		userID := key.kind == .Direct ? key.id : open.senderUserID
-		// What the server said of them in this session, and of whom it could say nothing.
-		said := [2]u8{u8(State_e2eeServerKeyStatus(state, serverID, userID)), 0}
+		// What the server said of them in this session, of whom it could say nothing, and whether a
+		// delete waits for it.
+		said := [3]u8{u8(State_e2eeServerKeyStatus(state, serverID, userID)), 0, 0}
+		early := EarlyDeleteRef{key.kind, key.id, open.messageID}
+		said[2] = u8(State_deleteWaits(state, serverID, open.senderUserID, early))
 		if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
 			user, found := ServerE2EEState_findUser(&state.e2ee[index], open.senderUserID)
 			said[1] = found ? u8(len(user.unknownSigners)) : 0
@@ -2137,11 +2140,13 @@ State_messageSyncCloseFiles :: proc(state: ^State, serverSync: ^ServerMessageSyn
 	if open <= MESSAGE_SYNC_FILES_KEPT || state.keyBackup.job != nil {
 		return
 	}
+	early := State_earlyConversations(state, serverSync.serverID)
 	for conversation in serverSync.conversations {
 		if open <= MESSAGE_SYNC_FILES_KEPT {
 			return
 		}
 		if conversation.phase != .Ready ||
+		   conversation.key in early ||
 		   conversation.isDirty ||
 		   conversation.isQueued ||
 		   len(conversation.open) > 0 ||

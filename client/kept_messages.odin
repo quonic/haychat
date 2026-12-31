@@ -288,14 +288,23 @@ State_openKeptMessage :: proc(
 	message: KeptMessage,
 ) {
 	message.place = place
-	answer := messageCacheAsk(cached, place.ref, place.messageID, false, nil)
+	serverID := conversation.serverID
+	answer := State_messageCacheAsk(
+		state,
+		serverID,
+		cached,
+		place.ref,
+		place.messageID,
+		false,
+		nil,
+	)
 	defer messageCachePlaintextFree(&answer.content)
 	message.timeUS = answer.found.message.timeUS
 	if answer.result != .Found {
 		message.isBroken = true
 		return
 	}
-	devices := State_accountDevices(state, conversation.serverID, place.ref.senderUserID)
+	devices := State_accountDevices(state, serverID, place.ref.senderUserID)
 	message.device = messageDeviceCached(devices, answer.found.message)
 	text := strings.builder_make()
 	defer {
@@ -304,7 +313,15 @@ State_openKeptMessage :: proc(
 	}
 	edit, isEdited := state.kept.edits[place.ref]
 	if isEdited {
-		newer := messageCacheAsk(cached, edit.ref, edit.messageID, true, nil)
+		newer := State_messageCacheAsk(
+			state,
+			serverID,
+			cached,
+			edit.ref,
+			edit.messageID,
+			true,
+			nil,
+		)
 		defer messageCachePlaintextFree(&newer.content)
 		isEdited = newer.result == .Found
 		if isEdited {

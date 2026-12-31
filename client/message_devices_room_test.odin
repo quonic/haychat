@@ -344,6 +344,179 @@ testRoomMessagesByRemovedDevices :: proc(t: ^testing.T) {
 	assert(fields.device == "", "expected nothing about the unmarked one")
 }
 
+// Read before the server answered after a sign-in: the removal that it knew of marks the rows as if
+// it had been heard of first (early_messages.odin).
+@(test)
+testRoomMessagesReadBeforeTheAnswer :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	laptopKey := signingKey(&net, net.laptop, testListNames(net.both))
+	desktopKey := signingKey(&net, net.account.first, testListNames(net.both))
+	testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+	early := said(&net, 35, "read too early", laptopKey)
+	// Her pin is from a key backup, and is not confirmed by a device that was removed.
+	pin, _ := KeyStore_pin(&net.bob.e2ee[0].store, ALICE)
+	pin.restoredFrom = 1
+	hear(&net, early, BEFORE_REMOVAL)
+	testing.expect_value(t, pin.restoredFrom, 1)
+	edited := said(&net, 36, "by the desktop", desktopKey)
+	hear(&net, edited, BEFORE_REMOVAL)
+	hearEdit(&net, 36, 1, "edited on the laptop", laptopKey)
+	expectShown("before the answer", &net, early)
+	TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
+	testApplyDeviceLists(&net.bob, SERVER, ALICE, TestDeviceAccount_list(net.account, REMOVED_AT))
+	expectShown("with the answer", &net, early, {.Removed, .Before, REMOVED_AT})
+	expectShown("another device's", &net, edited)
+	assert(
+		rowOf(&net, 35).deviceNote != "" && rowOf(&net, 36).deviceNote != "",
+		"expected the warning under the message and under the edit",
+	)
+	// The desktop's message was early too, and confirms it now.
+	dmTestApplyKeys(&net.bob, nil, {ALICE})
+	pin, _ = KeyStore_pin(&net.bob.e2ee[0].store, ALICE)
+	testing.expect_value(t, pin.restoredFrom, 0)
+}
+
+// An edit that is shown and settled stays so when the list of edits brings it again while another
+// answer is due: only what is new in the list is early. The same IDs with another text are new.
+@(test)
+testRoomEditsStaySettledInTheList :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	both := testListNames(net.both)
+	laptopKey := signingKey(&net, net.laptop, both)
+	EDITED :: "edited on the laptop"
+	hearList :: proc(net: ^RoomNet, edits: ..common.MessageEdit) {
+		event := ClientTransportRuntimeEvent {
+			kind      = .MessageEditsReceived,
+			serverID  = SERVER,
+			editKind  = .Room,
+			roomID    = ROOM,
+			messageID = 34,
+		}
+		append(&event.messageEdits, ..edits)
+		State_applyRuntimeEvent(&net.bob, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+	desktopKey := signingKey(&net, net.account.first, both)
+	hear(&net, said(&net, 34, "by the desktop", desktopKey), BEFORE_REMOVAL)
+	hearEdit(&net, 34, 2, EDITED, laptopKey)
+	dmTestApplyKeys(&net.bob, nil, {ALICE})
+
+	testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+	first := signedEdit(&net, 34, 1, "the first edit", laptopKey)
+	hearList(&net, first, signedEdit(&net, 34, 2, EDITED, laptopKey))
+	TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
+	testApplyDeviceLists(&net.bob, SERVER, ALICE, TestDeviceAccount_list(net.account, REMOVED_AT))
+	view := heard(&net, 34).edit
+	testing.expect_value(t, view.shownDevice, MessageDeviceView{})
+	testing.expect_value(t, view.editDevices[0].state, MessageDeviceState.Removed)
+	testing.expect_value(t, view.editDevices[1], MessageDeviceView{})
+	testing.expect_value(t, rowOf(&net, 34).deviceNote, "")
+
+	hearList(&net, signedEdit(&net, 34, 2, "another text", laptopKey))
+	view = heard(&net, 34).edit
+	testing.expect_value(t, view.editStatuses[0], MessageEditStatus.Verified)
+	testing.expect_value(t, view.editDevices[0].state, MessageDeviceState.Removed)
+	testing.expect_value(t, view.shownContent, EDITED)
+}
+
+// A delete before the answer reads as the author's, and as the server's word once the answer names
+// the removal. The harness says the same.
+@(test)
+testRoomDeletesBeforeTheAnswer :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	both := testListNames(net.both)
+	expectText :: proc(t: ^testing.T, net: ^RoomNet, id: int, expected: string) {
+		text, _, _ := roomMessageDisplay(&net.bob, SERVER, heard(net, id)^)
+		testing.expect_value(t, text, expected)
+		fields := headlessRoomMessageFields(&net.bob, SERVER, heard(net, id).message)
+		testing.expect_value(
+			t,
+			fields.removedByServer,
+			expected == MESSAGE_REMOVED_BY_SERVER_TEXT,
+		)
+	}
+	for isRemoved, index in ([]bool{false, true}) {
+		id := 40 + index
+		testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+		desktopKey := signingKey(&net, net.account.first, both)
+		hear(&net, said(&net, id, "by the desktop", desktopKey))
+		hearDelete(&net, id, signingKey(&net, net.laptop, both))
+		expectText(t, &net, id, MESSAGE_DELETED_TEXT)
+		testing.expect_value(t, heard(&net, id).edit.deleteStatus, MessageDeleteStatus.Server)
+		if isRemoved {
+			TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
+			removal := TestDeviceAccount_list(net.account, REMOVED_AT)
+			testApplyDeviceLists(&net.bob, SERVER, ALICE, removal)
+		}
+		dmTestApplyKeys(&net.bob, nil, {ALICE})
+		expectText(
+			t,
+			&net,
+			id,
+			isRemoved ? MESSAGE_REMOVED_BY_SERVER_TEXT : MESSAGE_DELETED_TEXT,
+		)
+	}
+}
+
+// A live message arrived afterwards in both orders, whatever date the server gives it. So did one
+// by the account key of an account that is locked by now: in a page that one would have no mark.
+@(private = "file")
+expectLiveInEitherOrder :: proc(t: ^testing.T, isLocked: bool) {
+	hearLive :: proc(net: ^RoomNet, message: Said) {
+		event := ClientTransportRuntimeEvent {
+			kind            = .RoomChatReceived,
+			serverID        = SERVER,
+			roomID          = ROOM,
+			senderID        = ALICE,
+			senderNickname  = strings.clone("alice"),
+			messageID       = message.id,
+			timestamp       = strings.clone(BEFORE_REMOVAL),
+			message         = strings.clone(message.text),
+			clientMessageID = message.message,
+			signature       = message.signature,
+			signer          = message.signer,
+		}
+		State_applyRuntimeEvent(&net.bob, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+	device := isLocked ? net.account.first : net.laptop
+	key := signingKey(&net, device, testListNames(net.both))
+	early := said(&net, 37, "before the answer", key)
+	hearLive(&net, early)
+	hear(&net, said(&net, 38, "by the desktop", net.account.first.privateKey), BEFORE_REMOVAL)
+	hearEdit(&net, 38, 1, "edited before the answer", key)
+	TestDeviceAccount_remove(&net.account, device, REMOVED_AT)
+	testApplyDeviceLists(&net.bob, SERVER, ALICE, TestDeviceAccount_list(net.account, REMOVED_AT))
+	late := said(&net, 39, "after the answer", key)
+	hearLive(&net, late)
+	marked := MessageDeviceView{.Removed, .Afterwards, REMOVED_AT}
+	expectShown("the answer first", &net, late, marked)
+	expectShown("the message first", &net, early, marked)
+	testing.expect_value(t, heard(&net, 38).edit.shownDevice, marked)
+	testing.expect_value(t, rowOf(&net, 37).deviceNote, rowOf(&net, 39).deviceNote)
+}
+
+@(test)
+testRoomLiveMessagesInEitherOrder :: proc(t: ^testing.T) {
+	expectLiveInEitherOrder(t, false)
+}
+
+@(test)
+testRoomLiveMessagesByALockedAccountKeyInEitherOrder :: proc(t: ^testing.T) {
+	expectLiveInEitherOrder(t, true)
+}
+
 // A locked account: what the account key signed is from before, said in the message's menu and
 // nowhere else, unless the server's own date says otherwise.
 @(test)
@@ -432,6 +605,7 @@ testRoomEditsAndDeletesByDevices :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the edit to wait and the message gone, got %v, %q", view, text),
 	)
 	testApplyDeviceLists(&net.bob, SERVER, ALICE, three)
+	dmTestApplyKeys(&net.bob, nil, {ALICE})
 	text, _, _ = roomMessageDisplay(&net.bob, SERVER, heard(&net, 52)^)
 	assert(
 		heard(&net, 50).edit.shownContent == "with the new list" && text == MESSAGE_DELETED_TEXT,

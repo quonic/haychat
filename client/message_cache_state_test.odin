@@ -683,6 +683,7 @@ testMessageCacheFollowsDeletes :: proc(t: ^testing.T) {
 	testing.expect_value(t, counts.erased, 1)
 
 	cacheTestStart(bob, test.root)
+	dmTestApplyKeys(bob, nil, {DM_E2EE_TEST_ALICE})
 	cacheTestDirectDelete(&test, test.rows[1], cacheTestDirectDeleteSignature(&test, test.rows[1]))
 	cacheTestDirectDelete(&test, test.rows[2], {})
 	counts = cacheTestStats(bob, DM_E2EE_TEST_ALICE)
@@ -1043,6 +1044,7 @@ testMessageCacheKeepsEdits :: proc(t: ^testing.T) {
 	}
 
 	// Its author's delete takes both.
+	dmTestApplyKeys(bob, nil, {DM_E2EE_TEST_ALICE})
 	signature := cacheTestDirectDeleteSignature(&test, test.rows[0])
 	cacheTestDirectDelete(&test, test.rows[0], signature)
 	counts = cacheTestStats(bob, DM_E2EE_TEST_ALICE)

@@ -232,7 +232,7 @@ headlessWriteMessageEditEvent :: proc(
 				senderID = event.senderID,
 				found = found,
 				deleted = found && deleted,
-				removedByServer = found && deleted && view.deleteStatus != .Author,
+				removedByServer = found && deleted && messageDeletedByServer(view^),
 			},
 		)
 		headlessRecordEvent(harness, .MessageDeleted)
