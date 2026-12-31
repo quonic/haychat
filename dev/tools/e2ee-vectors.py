@@ -42,6 +42,10 @@ common/message_signer_test.odin the direct message for several devices.
 For the client's message cache (#85) it makes a storage.key file and a cache file with a message,
 its edit, a direct message and a removal, and the bodies of two records that a device signed.
 client/message_cache_format_test.odin compares them.
+
+For the transport handshake of protocol 56 (#290) it makes one whole sign-in: the hash over both
+hellos, both signatures, the sealed identity and the eight session keys.
+common/handshake_test.odin compares both halves with them.
 """
 
 import hashlib
@@ -1628,6 +1632,64 @@ def message_cache_vectors(room_message):
     show("KAT_MESSAGE_CACHE_CURSOR", cache_record(file_key, file_id, 4, 4, cursor))
 
 
+# Protocol 56 (#290, docs/protocol.md "The Handshake"): one sign-in, with every fresh value of both
+# sides from a label. bob's device signs in for alice's account, so no key stands for another.
+def handshake_vectors():
+    version = 56
+    device_private, device_public = BOB_PRIVATE, BOB_PUBLIC
+    server_private, server_public = ed25519_key(SERVER_SEED)
+    client_x25519 = label_bytes("haychat-handshake-test-client-x25519")
+    server_x25519 = label_bytes("haychat-handshake-test-server-x25519")
+    kem_public, kem_private = mlkem_keygen(
+        label_bytes("haychat-handshake-test-client-kem-d"),
+        label_bytes("haychat-handshake-test-client-kem-z"),
+    )
+    kem_secret, kem_ciphertext = mlkem_encaps(
+        kem_public, label_bytes("haychat-handshake-test-kem-m")
+    )
+    assert mlkem_decaps(kem_private, kem_ciphertext) == kem_secret
+    session_id = label_bytes("haychat-handshake-test-session-id", 16)
+    hello_hash = hashlib.sha256(
+        b"haychat transport v6 hello"
+        + u32(version)
+        + session_id
+        + x25519_public(client_x25519)
+        + kem_public
+        + server_public
+        + x25519_public(server_x25519)
+        + kem_ciphertext
+    ).digest()
+    show("KAT_HANDSHAKE_HELLO_HASH", hello_hash)
+    server_signature = server_private.sign(b"haychat transport v6 server signature" + hello_hash)
+    show("KAT_HANDSHAKE_SERVER_SIGNATURE", server_signature)
+
+    identity = b"\xa3" + cbor_text("nickname") + cbor_text("hayseed")
+    identity += cbor_text("clientDeviceKey") + cbor_bytes(device_public)
+    identity += cbor_text("claims") + b"\xa3" + cbor_text("accountKey") + cbor_bytes(ALICE_PUBLIC)
+    identity += cbor_text("registering") + b"\xf4" + cbor_text("renameAccount") + b"\xf5"
+    show("KAT_HANDSHAKE_IDENTITY", identity)
+    identity_hash = hashlib.sha256(
+        b"haychat transport v6 client identity" + hello_hash + server_signature + identity
+    ).digest()
+    client_signature = device_private.sign(
+        b"haychat transport v6 client signature" + identity_hash
+    )
+    show("KAT_HANDSHAKE_CLIENT_SIGNATURE", client_signature)
+
+    shared = x25519(client_x25519, x25519_public(server_x25519))
+    assert shared == x25519(server_x25519, x25519_public(client_x25519))
+    ikm = kem_secret + shared
+    identity_key = hkdf_sha256(ikm, hello_hash, b"haychat transport v6 identity key")
+    show("KAT_HANDSHAKE_IDENTITY_KEY", identity_key)
+    plaintext = client_signature + u16(len(identity)) + identity
+    plaintext += b"\0" * (512 - len(plaintext))
+    show("KAT_HANDSHAKE_SEALED_IDENTITY", xchacha_seal(identity_key, b"\0" * 24, plaintext, b""))
+    keys = hkdf_sha256(
+        ikm, hello_hash, b"haychat transport v6 session keys" + identity_hash, length=256
+    )
+    show("KAT_HANDSHAKE_SESSION_KEYS", keys)
+
+
 def main():
     check_hchacha20()
     check_argon2id()
@@ -1669,6 +1731,7 @@ def main():
     message_cache_vectors(room_message)
     direct_message_devices_vector()
     message_cache_device_vectors()
+    handshake_vectors()
 
 
 if __name__ == "__main__":

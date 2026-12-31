@@ -278,23 +278,22 @@ testWipingAllocatorIsTransparentToTheContextAllocator :: proc(t: ^testing.T) {
 	delete(grown[:])
 
 	sessionID: SessionID
-	sharedSecret: SharedSecretBytes
-	for i in 0 ..< len(sharedSecret) {
-		sharedSecret[i] = u8(0x20 + i)
+	secret: HandshakeSecretBytes
+	for i in 0 ..< len(secret) {
+		secret[i] = u8(0x20 + i)
 	}
-	transcriptHash: FingerprintBytes
 	client := TransportState_init(.Client)
 	server := TransportState_init(.Server)
 	TransportState_activate(
 		&client,
 		sessionID,
-		deriveDirectionalTransportKeys(.Client, sessionID, {}, sharedSecret, transcriptHash),
+		deriveDirectionalTransportKeys(.Client, &secret, {}),
 		.Trusted,
 	)
 	TransportState_activate(
 		&server,
 		sessionID,
-		deriveDirectionalTransportKeys(.Server, sessionID, {}, sharedSecret, transcriptHash),
+		deriveDirectionalTransportKeys(.Server, &secret, {}),
 		.Trusted,
 	)
 	defer TransportState_deinit(&client)
@@ -429,11 +428,11 @@ testOpenPacketForSessionWipesAnUndecodableInnerPacket :: proc(t: ^testing.T) {
 	defer TransportState_deinit(&receiver)
 	sessionID: SessionID
 	sessionID[0] = 7
-	sharedSecret := SharedSecretBytes {
+	secret := HandshakeSecretBytes {
 		0 = 9,
 	}
-	clientKeys := deriveDirectionalTransportKeys(.Client, sessionID, {}, sharedSecret, {})
-	serverKeys := deriveDirectionalTransportKeys(.Server, sessionID, {}, sharedSecret, {})
+	clientKeys := deriveDirectionalTransportKeys(.Client, &secret, {})
+	serverKeys := deriveDirectionalTransportKeys(.Server, &secret, {})
 	TransportState_activate(&sender, sessionID, clientKeys, .Trusted)
 	TransportState_activate(&receiver, sessionID, serverKeys, .Trusted)
 

@@ -2302,12 +2302,19 @@ testSignInSavesOnlyANewPin :: proc(t: ^testing.T) {
 		State_applyRuntimeEvent(state, &event)
 		ClientTransportRuntimeEvent_deinit(&event)
 	}
-	for kind in ([]ClientTransportRuntimeEventKind{.RegistrationRequired, .Connected}) {
+	kinds := []ClientTransportRuntimeEventKind{.RegistrationRequired, .Connected, .ConnectFailed}
+	for kind in kinds {
+		Server_setPins(&state.config.servers[0], "", "")
 		before := saves
-		signIn(&state, kind, kind == .Connected ? "aabb" : "0011")
+		signIn(&state, kind, "aabb")
 		assert(saves == before + 1, fmt.tprintf("%v: expected a new pin saved once", kind))
-		signIn(&state, kind, kind == .Connected ? "aabb" : "0011")
+		signIn(&state, kind, "aabb")
 		assert(saves == before + 1, fmt.tprintf("%v: expected no save for the same pin", kind))
+		signIn(&state, kind, "0011")
+		assert(
+			saves == before + 1 && state.config.servers[0].pinned_server_public_key == "aabb",
+			fmt.tprintf("%v: expected a pin not replaced", kind),
+		)
 	}
 }
 

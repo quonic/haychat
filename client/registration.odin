@@ -348,14 +348,7 @@ State_registrationRequired :: proc(state: ^State, event: ^ClientTransportRuntime
 		// A link's invite fills the form again after a rebuilt transport or an ended session.
 		State_refillLinkInvite(state, event.serverID)
 	}
-	// The worker pinned the server's key on first use; remember it, as Connected does.
-	if len(event.serverPublicKey) > 0 {
-		if server, ok := State_serverConfig(state, event.serverID); ok {
-			if Server_setPins(server, event.serverPublicKey, event.serverFingerprint) {
-				State_saveConfig(state)
-			}
-		}
-	}
+	State_keepNewPin(state, event)
 }
 
 // ServerRegisterResponse other than Created. Takes the event's message for a failure.

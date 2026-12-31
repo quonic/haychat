@@ -320,14 +320,7 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	connection.detail = ""
 	ServerConnection_clearOfferedKey(connection)
 
-	// The worker pinned the server's key on first use; remember it for the next start.
-	if len(event.serverPublicKey) > 0 {
-		if server, ok := State_serverConfig(state, event.serverID); ok {
-			if Server_setPins(server, event.serverPublicKey, event.serverFingerprint) {
-				State_saveConfig(state)
-			}
-		}
-	}
+	State_keepNewPin(state, event)
 
 	if State_copyConnected(state, event.serverID, event.signInDevice) {
 		return
@@ -354,6 +347,27 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 	// Rights that went while it was away take what they showed with them, and the bans are asked
 	// for from the first page: some were made meanwhile, or the lost connection cut the pages.
 	State_moderationAccountUpdated(state, event.serverID, false)
+}
+
+// Keeps the key that the worker pinned on first use (ClientServerTransport_reportNewPin) for the
+// next start. The event may have waited while the user changed the server's entry
+// (State_reconfigureNetwork): one that is gone, has another address or got a key meanwhile, from an
+// invite link for instance, stays as it is.
+State_keepNewPin :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) {
+	server, ok := State_serverConfig(state, event.serverID)
+	if !ok || len(event.serverPublicKey) == 0 || len(server.pinned_server_public_key) > 0 {
+		return
+	}
+	// The transport that the event comes from: a new one starts only after the last event.
+	index := State_selectedTransportIndexForServerID(state^, event.serverID)
+	if index < 0 ||
+	   state.serverTransports[index].serverHost != server.host ||
+	   state.serverTransports[index].serverPort != server.port {
+		return
+	}
+	if Server_setPins(server, event.serverPublicKey, event.serverFingerprint) {
+		State_saveConfig(state)
+	}
 }
 
 // Takes ownership of the event's message and offered key.
@@ -383,6 +397,8 @@ State_connectionFailed :: proc(state: ^State, event: ^ClientTransportRuntimeEven
 		connection.offeredServerFingerprint = event.serverFingerprint
 		event.serverPublicKey = ""
 		event.serverFingerprint = ""
+	} else {
+		State_keepNewPin(state, event)
 	}
 	State_resetPendingRequests(state, event.serverID, false)
 	State_messageCacheSessionEnded(state, event.serverID)

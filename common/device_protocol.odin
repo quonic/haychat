@@ -5,11 +5,11 @@ import "core:slice"
 // Several devices per account on the wire (#86, protocol 50,
 // docs/plan/2026-12-24-multi-device.md, section 6).
 //
-// ClientHello carries the device's key and ClientAuthRequest names the account
-// (ClientSignInClaims). On an account with one device that has never been locked, the two are the
-// same key. The server looks up the account by the account key and then the device. Everything it
-// says about devices is sealed, and it says the same about an account that does not exist as about
-// a device that is not on the list:
+// ClientAuthRequest carries the device's key and names the account (ClientIdentityPayload,
+// ClientSignInClaims), sealed since protocol 56. On an account with one device that has never been
+// locked, the two are the same key. The server looks up the account by the account key and then the
+// device. Everything it says about devices is sealed, and it says the same about an account that
+// does not exist as about a device that is not on the list:
 //
 //   ServerDeviceListRequired  the device is not known for this account key: send its lists
 //   ServerDeviceRefused       the device cannot sign in, and why; the session ends
@@ -28,8 +28,8 @@ DEVICE_LISTS_ENABLED :: #config(HAYCHAT_TEST_DEVICE_LISTS, false)
 // the account the device signs in to. registering (protocol 25, D12): the client asks to sign up
 // with an invite code even when the server is Open; a key that already owns an account signs in as
 // usual. renameAccount: the user changed the display name on this device since its last sign-in
-// here, so the account takes ClientHello's name. Without it an account keeps the name it has, and
-// two devices with different display names no longer rename it back and forth.
+// here, so the account takes the nickname beside the claims. Without it an account keeps the name
+// it has, and two devices with different display names no longer rename it back and forth.
 ClientSignInClaims :: struct {
 	accountKey:    IdentityPublicKeyBytes,
 	registering:   bool,

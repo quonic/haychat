@@ -10,7 +10,7 @@ import "core:strings"
 // reconnects whatever changed.
 
 // The server refuses a sign-in under a name of another length (server/main.odin
-// handleClientHello). validateDisplayName is the whole rule.
+// handleClientAuthRequest). validateDisplayName is the whole rule.
 DISPLAY_NAME_MIN_BYTES :: common.NICKNAME_MIN_BYTES
 DISPLAY_NAME_MAX_BYTES :: common.NICKNAME_MAX_BYTES
 SERVER_HOST_MAX_BYTES :: 253

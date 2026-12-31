@@ -102,8 +102,8 @@ ClientConnection :: struct {
 	nextAttemptAt:  time.Tick,
 	// When the current Connecting or Handshaking step times out.
 	deadline:       time.Tick,
-	// The server key was pinned on first use and State does not have it yet; the next Connected
-	// or RegistrationRequired reports it, also when this attempt's sign-in is refused.
+	// The server key was pinned on first use and State does not have it yet; the first answer to a
+	// sign-in that the server sealed reports it (ClientServerTransport_reportNewPin).
 	newlyPinned:    bool,
 	// The server address for the next attempt, resolved by the network worker before it takes
 	// its mutex (see ClientNetworkWorker_resolveDueAddresses). startConnect consumes it.
@@ -538,7 +538,7 @@ ClientServerTransport_serviceHandshake :: proc(
 		}
 		if transport.transport.phase == .Failed {
 			common.ServerRegistrationRequiredPayload_deinit(&result.registration)
-			return ClientServerTransport_connectFailed(transport, now, transport.lastError)
+			return ClientServerTransport_handshakeFailed(transport, now, result.opened), true
 		}
 		if result.hasRegistration {
 			// Protocol 25 (D12): registering from here on. There is no handshake deadline any
@@ -551,13 +551,8 @@ ClientServerTransport_serviceHandshake :: proc(
 				registrationRequestStatus = result.registration.status,
 				message                   = result.registration.message,
 			}
-			// A key pinned on first use is kept now, as on Connected: the server proved it
-			// in ServerHello, and an invite link for this address must find the pin.
-			if transport.connection.newlyPinned {
-				event.serverPublicKey = strings.clone(transport.pinnedServerPublicKey)
-				event.serverFingerprint = strings.clone(transport.pinnedServerFingerprint)
-				transport.connection.newlyPinned = false
-			}
+			// As on Connected: an invite link for this address must find the pin.
+			ClientServerTransport_reportNewPin(transport, &event)
 			return event, true
 		}
 		if result.bringsLists {
@@ -622,12 +617,40 @@ ClientServerTransport_connected :: proc(
 	// one does not ask again.
 	transport.authenticatedDevice = {}
 	transport.renameAccount = false
-	if transport.connection.newlyPinned {
-		event.serverPublicKey = strings.clone(transport.pinnedServerPublicKey)
-		event.serverFingerprint = strings.clone(transport.pinnedServerFingerprint)
-		transport.connection.newlyPinned = false
+	ClientServerTransport_reportNewPin(transport, &event)
+	return event
+}
+
+// Ends the attempt that a packet of the server failed. sealed says that the session's keys opened
+// that packet: it refused the sign-in, but it is the server. What follows may be a new transport
+// (another name) or a new start, which must not take any other key for the first one.
+ClientServerTransport_handshakeFailed :: proc(
+	transport: ^ClientServerTransport,
+	now: time.Tick,
+	sealed: bool,
+) -> ClientTransportRuntimeEvent {
+	event, _ := ClientServerTransport_connectFailed(transport, now, transport.lastError)
+	// The event of a changed key has the key that was offered.
+	if sealed && event.failureKind != .ServerKeyChanged {
+		ClientServerTransport_reportNewPin(transport, &event)
 	}
 	return event
+}
+
+// Puts a key that was pinned on first use into event, once, for State to keep
+// (State_keepNewPin). Only for events that come from a packet the server sealed: it proved its key
+// with it.
+@(private = "file")
+ClientServerTransport_reportNewPin :: proc(
+	transport: ^ClientServerTransport,
+	event: ^ClientTransportRuntimeEvent,
+) {
+	if !transport.connection.newlyPinned {
+		return
+	}
+	event.serverPublicKey = strings.clone(transport.pinnedServerPublicKey)
+	event.serverFingerprint = strings.clone(transport.pinnedServerFingerprint)
+	transport.connection.newlyPinned = false
 }
 
 // Ends a connect attempt. message is borrowed (it may be transport.lastError itself).
@@ -1000,7 +1023,7 @@ ClientServerTransport_sendRegister :: proc(
 	return true
 }
 
-// Sets ClientAuthRequestPayload.registering for the next attempts. Under the worker lock.
+// Sets ClientSignInClaims.registering for the next attempts. Under the worker lock.
 ClientServerTransport_setRegistering :: proc(transport: ^ClientServerTransport, registering: bool) {
 	transport.registering = registering
 }

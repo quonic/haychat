@@ -22,6 +22,8 @@ SignInWire :: struct {
 	transport:  common.TransportState,
 	fromServer: u64,
 	fromClient: u64,
+	// The size of the last packet from the server, as it went out.
+	lastSize:   int,
 }
 
 @(private = "file")
@@ -67,6 +69,7 @@ signInWireExpect :: proc(
 	send := routerPollNetworkSend(wire.h)
 	defer delete(send.data)
 	assert(send.peerId == wire.peerID, "expected the packet for this peer")
+	wire.lastSize = len(send.data)
 	// The field names a readable payload would show, and what this one carries. (Not "message":
 	// the envelope around a sealed packet has a "messageType".)
 	names := []string{"userId", "isAdmin", "nickname", "registrationMode", "status"}
@@ -312,11 +315,15 @@ testRefusedSignInsAreSealedAndThenSilent :: proc(t: ^testing.T) {
 		reason:   string,
 		expected: string,
 	}
+	longest := strings.repeat("r", common.ADMIN_REASON_MAX_BYTES, context.temp_allocator)
 	refusals := []Refusal {
 		{false, "", "user identity is unavailable"},
 		{true, "", SERVER_BANNED_MESSAGE},
 		{true, "sold-the-llama", "This account is banned from this server: sold-the-llama"},
+		{true, longest, fmt.tprintf("This account is banned from this server: %s", longest)},
 	}
+	// Protocol 56 (#290): neither a ban nor the length of its reason shows in the packet's size.
+	refusedSize := 0
 	for refusal in refusals {
 		h := routerTestHarness_init()
 		defer routerTestHarness_deinit(&h)
@@ -336,6 +343,18 @@ testRefusedSignInsAreSealedAndThenSilent :: proc(t: ^testing.T) {
 			{"banned", "sold-the-llama", "unavailable"},
 		)
 		defer delete(packet.payload)
+		if refusedSize == 0 {
+			refusedSize = wire.lastSize
+		}
+		assert(
+			wire.lastSize == refusedSize,
+			fmt.tprintf(
+				"expected every refusal in %d bytes, got %d for %q",
+				refusedSize,
+				wire.lastSize,
+				refusal.expected,
+			),
+		)
 		failure: common.ServerAuthFailurePayload
 		assert(cbor.unmarshal(packet.payload, &failure) == nil, "expected the failure payload")
 		defer delete(failure.message)
@@ -383,7 +402,7 @@ testPacketFormFollowsTheSession :: proc(t: ^testing.T) {
 		delete(sealed.payload)
 
 		#partial switch messageType {
-		case .ServerHello, .ServerAuthChallenge, .ServerAuthFailure, .ServerProtocolError:
+		case .ServerHello, .ServerAuthFailure, .ServerProtocolError:
 			assert(
 				MainRouterState_sendPeerMessage(&h.pm, &h.state, withoutKeys, messageType, payload),
 				fmt.tprintf("expected %v sent during the handshake", messageType),
@@ -409,7 +428,7 @@ testPacketFormFollowsTheSession :: proc(t: ^testing.T) {
 		)
 	}
 	routerTestExpectNoNetworkMessage(&h, "expected nothing sent without keys")
-	assert(readable == 4, "expected exactly the handshake's four messages readable")
+	assert(readable == 3, "expected exactly the handshake's three messages readable")
 	signInWireExpectCounters(&wire)
 
 	// Ended: the keys are still there, and nothing goes out in either form.
