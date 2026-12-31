@@ -491,6 +491,8 @@ testRoomChainsNewcomerWaitsForWhatComes :: proc(t: ^testing.T) {
 	roomChainTestSend(&trio.bob, "missing")
 	roomChainTestDeliverEnvelope(&trio.bob, roomChainTestLast(.KeyEnvelope), 300)
 	missing := kept(roomChainTestLast(.SealedMessage))
+	roomChainTestSend(&trio.bob, "missing too")
+	missingToo := kept(roomChainTestLast(.SealedMessage))
 	roomChainTestDeliverEnvelope(carol, forwards[0], 301)
 	roomChainTestDeliverMessage(carol, missing, 600)
 	steps := 0
@@ -518,6 +520,7 @@ testRoomChainsNewcomerWaitsForWhatComes :: proc(t: ^testing.T) {
 	roomChainTestDeliverEnvelope(carol, forwards[0], 500)
 	fetches = len(roomChainTestOfKind(.FetchKeys))
 	reconnect(&trio)
+	roomChainTestDeliverMessage(carol, missingToo, 601)
 	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
 }
 
