@@ -479,15 +479,17 @@ their IP headers, with whatever else the two clients send, from the server's net
 
 | Microphone | Runs each | DTX off | DTX on |
 | --- | --- | --- | --- |
-| Silence (dither at −96 dBFS) | 3 | 63 kbit/s | 61–62 kbit/s |
-| Steady pink noise, −51 dBFS | 3 | 92–93 kbit/s | 90–92 kbit/s |
-| The same noise after one loud sound of 0.1 s | 3 | 91–93 kbit/s | 10 kbit/s |
-| Steady noise, RNNoise on | 1 | 58 kbit/s | 9 kbit/s |
-| Steady noise, encrypted room | 1 | 145 kbit/s | 140 kbit/s |
-| Noise after a loud sound, encrypted room | 1 | 141 kbit/s | 14 kbit/s |
+| Silence (dither at −96 dBFS) | 3 | 76 kbit/s | 74–75 kbit/s |
+| Steady pink noise, −51 dBFS | 3 | 105–106 kbit/s | 103–105 kbit/s |
+| The same noise after one loud sound of 0.1 s | 3 | 104–106 kbit/s | 13 kbit/s |
+| Steady noise, RNNoise on | 1 | 71 kbit/s | 12 kbit/s |
+| Steady noise, encrypted room | 1 | 158 kbit/s | 153 kbit/s |
+| Noise after a loud sound, encrypted room | 1 | 154 kbit/s | 16 kbit/s |
 
 The client's engine alone, 30 s of input per row, one direction, counted as Opus plus 78 bytes per
-datagram (voice header and tag 38, ENet 12, IP and UDP 28):
+datagram (voice header and tag 38, ENet 12, IP and UDP 28). That is the listener's direction; the
+speaker's header is 4 bytes shorter. An encrypted room has 18 bytes more for the sealed payload,
+which are in its row:
 
 | Input, gate held open | DTX off | Every packet sent | Small packets not sent |
 | --- | --- | --- | --- |
@@ -499,24 +501,34 @@ datagram (voice header and tag 38, ENet 12, IP and UDP 28):
 - **An open gate over steady noise:** DTX saves nothing by itself. libopus took noise for silence only
   when it was far below something louder that came before, as at −50 dBFS after speech with peaks at
   −12 dBFS. At −40 dBFS, loud enough to hold the gate open, it did not.
-- **Push-to-talk held in silence:** it can save about 85 to 90 %, some 40 kbit/s for the speaker and
-  for each listener, after speech or with noise suppression on. That lasts only as long as somebody
-  holds the key and says nothing.
+- **Push-to-talk held in silence:** DTX saves 84 to 89 % after a loud sound such as speech, or with
+  noise suppression on. For the speaker and for each listener that is about 46 kbit/s, 30 kbit/s with
+  RNNoise and 69 kbit/s in an encrypted room (the last two from one run each). It lasts only as long
+  as somebody holds the key and says nothing. A microphone that was silent from the start saved
+  next to nothing (first row): its dither is steady noise too, with nothing louder before it. Only
+  samples of exactly zero counted as silence at once (engine alone, 34 to 2 kbit/s).
 - **What the listener's jitter buffer does:** it cannot tell a pause from loss. Each one is
   concealed for five frames and then silent, and every packet in between starts a new talk spurt:
   29 to 31 spurts and 150 to 160 concealed frames in 12 s without one lost frame. In the engine
   alone, with 5 % of the frames lost in 30 s of speech with pauses, it concealed 177 frames instead
   of 3, so the counters no longer show the loss. The noise is chopped: two thirds of the time
   silent, on and off 2.4 times a second. With RNNoise on there is nothing to chop.
+- **In-band FEC** ran a few times although nothing was lost: 0 to 2 times per row in the table of the
+  two clients, 6 times in the 30 s of speech with pauses, and never without DTX. A frame that is not
+  sent still counts in the sequence. When the packet right after it is already there at its turn,
+  the jitter buffer rebuilds it from that packet as if it were lost. What it played there was not
+  looked for.
 - **Speech after a pause** is whole (its first 60 ms within 0.5 dB), but its delay moves. In the
-  engine alone it is 66 ms in every sentence without DTX and 46 to 166 ms with it. Clicks every
-  second had a p95 of 158 and 173 ms against 141 and 142 ms (2 runs each).
+  engine alone it is 66 ms in every sentence without DTX and 46 to 166 ms with it. Clicks once a
+  second reached the listener with a p95 delay of 158 and 173 ms with DTX, against 141 and 142 ms
+  without (2 runs each).
 - **Encrypted rooms:** every packet is padded to one size. Sent, the small packets save nothing. Not
   sent, they show anybody on the path when the speaker pauses while holding the key.
 
 To turn it on, listeners would first need to be told of a pause and fill it with noise of their own,
 which older clients do not. That is a lot for a key held in silence. Sending the small packets as
-they are avoids all of it, but saves only the Opus bytes: 17 % in the row above.
+they are avoids all of it, but saves only the Opus bytes: 17 % for speech with pauses over noise
+at −50 dBFS (53 to 44 kbit/s), and nothing in an encrypted room.
 
 ## Noise Suppression (RNNoise, #170)
 
