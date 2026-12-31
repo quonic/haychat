@@ -1130,7 +1130,7 @@ keyBackupWriterIsExplained :: proc(confirmation: KeyBackupConfirmation) -> bool 
 // else that is restored from it.
 keyBackupLostSince :: proc(contents: KeyBackupContents) -> u64 {
 	madeAt := contents.createdAt
-	return madeAt > 0 && madeAt <= e2eeNowUnix() ? u64(madeAt) + 1 : 0
+	return madeAt > 0 && madeAt < e2eeNowUnix() ? u64(madeAt) + 1 : 0
 }
 
 // Is the computer this backup came from still in use?

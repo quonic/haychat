@@ -1374,6 +1374,7 @@ testARestoreAfterTheComputerWasStolen :: proc(t: ^testing.T) {
 	KeysViewTest_click(&test, KeysViewTest_ready(&test, file))
 	KeysViewTest_wait(&test)
 	writer := form.confirmation.contents.device
+	form.confirmation.contents.createdAt -= 60 // It was made a while ago.
 	KeysViewTest_clickID(t, &test, "keys-writer-gone")
 	KeysViewTest_clickID(t, &test, "remove-lost")
 	KeysViewTest_clickID(t, &test, "keys-accept")
