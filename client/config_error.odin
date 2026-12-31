@@ -37,6 +37,8 @@ ConfigErrorKind :: enum u8 {
 	KeyMismatch, // name does not belong to other, or, when that is "", to the file's other keys
 	Deleted, // the user had everything deleted here, and it is done now (delete_profile.odin)
 	NotDeleted, // the same, but path cannot be deleted (cause)
+	// The same, but the config at path is another account's, or cannot be read.
+	NotTheDeleted,
 }
 
 // The section of docs/client-configuration.md about these errors.
@@ -98,10 +100,17 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 			profileDeleteErrorText(err.cause),
 			allocator = allocator,
 		)
+	case .NotTheDeleted:
+		return fmt.aprintf(
+			"HayChat did not start: it was deleting everything of one account here, but the " +
+			"settings file %s is not known to be that account's. Nothing more was deleted",
+			err.path,
+			allocator = allocator,
+		)
 	}
 	what: string
 	switch err.kind {
-	case .None, .NoDirectory, .NotSaved, .Newer, .Deleted, .NotDeleted:
+	case .None, .NoDirectory, .NotSaved, .Newer, .Deleted, .NotDeleted, .NotTheDeleted:
 	case .ReadFailed:
 		what = os.error_string(err.cause)
 	case .Empty:
@@ -173,6 +182,11 @@ ConfigError_advice :: proc(err: ConfigError) -> string {
 	case .NotDeleted:
 		return "Close every other program that may have it open, or delete it yourself. Then " +
 			"start HayChat again."
+	case .NotTheDeleted:
+		return "To keep the account in the settings file, delete the file \"" +
+			PROFILE_DELETE_MARK_NAME +
+			"\" beside it. To delete everything, delete the settings file, which has that " +
+			"account's key. Then start HayChat again."
 	case .ReadFailed:
 		return "Check that the disk is there and that you may read the file, then start again."
 	case .UTF16:
@@ -238,7 +252,7 @@ writeDialogLines :: proc(builder: ^strings.Builder, paragraph: string, column :=
 
 // Whether the profile is being deleted and there is nothing wrong with the file.
 ConfigError_isDeletion :: proc(err: ConfigError) -> bool {
-	return err.kind == .Deleted || err.kind == .NotDeleted
+	return err.kind == .Deleted || err.kind == .NotDeleted || err.kind == .NotTheDeleted
 }
 
 // The harness's startup_failed failure.
@@ -250,7 +264,7 @@ ConfigError_failure :: proc(err: ConfigError) -> string {
 		return "ConfigNewer"
 	case .Deleted:
 		return "ProfileDeleted"
-	case .NotDeleted:
+	case .NotDeleted, .NotTheDeleted:
 		return "ProfileNotDeleted"
 	}
 	return "ConfigUnreadable"

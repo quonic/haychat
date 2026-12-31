@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -74,6 +75,33 @@ write :: proc(parts: ..string) {
 	assert(os.write_entire_file(path, "secret") == nil, "expected the file written")
 }
 
+// The config.json of an account that name stands for, and its public key. Temporary.
+@(private = "file")
+configOf :: proc(name: string) -> (text, publicKey: string) {
+	context.allocator = context.temp_allocator
+	privateKey := cast(common.IdentityPrivateKeyBytes)common.hashBytes(transmute([]u8)name)
+	key, ok := common.identityPublicKeyFromPrivateKey(privateKey)
+	assert(ok, "expected a key")
+	publicKey = common.identityPublicKeyToHex(key)
+	text = fmt.tprintf(
+		`{{"private_key":%q,"public_key":%q}}`,
+		common.identityPrivateKeyToHex(privateKey),
+		publicKey,
+	)
+	return
+}
+
+// Puts name's config.json into dir.
+@(private = "file")
+writeConfig :: proc(dir, name: string) {
+	text, _ := configOf(name)
+	path := keyBackupTestJoin(dir, "config.json")
+	assert(os.write_entire_file(path, text) == nil, "expected the config written")
+}
+
+@(private = "file")
+OWNER :: "alice"
+
 // path in one form on every system. Temporary.
 @(private = "file")
 withSlashes :: proc(path: string) -> string {
@@ -87,6 +115,7 @@ makeProfile :: proc(root: string, others := false) -> (dir: string) {
 	for name in OURS {
 		write(dir, name)
 	}
+	writeConfig(dir, OWNER)
 	if others {
 		for name in FOREIGN {
 			write(dir, name)
@@ -97,7 +126,8 @@ makeProfile :: proc(root: string, others := false) -> (dir: string) {
 
 @(private = "file")
 begin :: proc(t: ^testing.T, dir: string, loc := #caller_location) {
-	testing.expect_value(t, profileDeleteBegin(dir), nil, loc)
+	_, publicKey := configOf(OWNER)
+	testing.expect_value(t, profileDeleteBegin(dir, publicKey), nil, loc)
 	testing.expect(t, profileDeleteIsBegun(dir), "expected the mark", loc = loc)
 }
 
@@ -314,7 +344,7 @@ testTheCaseOfNamesCountsAsTheSystemHasIt :: proc(t: ^testing.T) {
 isIgnoredByDefault :: proc(root: string) -> bool {
 	dir := keyBackupTestJoin(root, "default")
 	write(dir, "CONFIG.JSON")
-	assert(profileDeleteBegin(dir) == nil, "expected the mark")
+	assert(profileDeleteBegin(dir, "") == nil, "expected the mark")
 	deletion := profileDelete(dir)
 	defer ProfileDeletion_deinit(&deletion)
 	return !os.exists(dir)
@@ -369,6 +399,7 @@ testACutOffDeletionGoesOnAtTheNextStart :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc86_delete_crash")
 	defer configTestRemovePathIfExists(root)
 	defer fileWriteTestHook = nil
+	_, publicKey := configOf(OWNER)
 	ended := false
 	for steps := 0; !ended; steps += 1 {
 		assert(steps < 200, "expected an end")
@@ -377,7 +408,7 @@ testACutOffDeletionGoesOnAtTheNextStart :: proc(t: ^testing.T) {
 		stepsLeft = steps
 		fileWriteTestHook = dies
 		deletion: ProfileDeletion
-		isBegun := profileDeleteBegin(dir) == nil
+		isBegun := profileDeleteBegin(dir, publicKey) == nil
 		if isBegun {
 			deletion = profileDelete(dir)
 		}
@@ -435,6 +466,56 @@ profileFiles :: proc(dir: string) -> []string {
 	collect(&files, dir, "")
 	slice.sort(files[:])
 	return files[:]
+}
+
+// A deletion could not finish, and a HayChat from before the mark made a new account in the folder.
+// The next start does not delete that one, nor what cannot be read, and says what to do. A mark
+// that names no account deletes no config at all. Once the config is gone the deletion goes on.
+@(test)
+testAnOldMarkDeletesNoOtherAccount :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_old_mark")
+	defer configTestRemovePathIfExists(root)
+	dir := makeProfile(root)
+	markPath := keyBackupTestJoin(dir, PROFILE_DELETE_MARK_NAME)
+	configPath := keyBackupTestJoin(dir, "config.json")
+	for unnamed in ([]string{"", "Account: \n", "Account: 0123\n", "Account", "\x00\xff"}) {
+		text := strings.concatenate({PROFILE_DELETE_MARK_TEXT, unnamed}, context.temp_allocator)
+		assert(os.write_entire_file(markPath, text) == nil, "expected the mark written")
+		testing.expect(t, profileDeleteIsBegun(dir), "expected a mark")
+		expectRefused(t, dir)
+	}
+	begin(t, dir)
+	mark, _ := os.read_entire_file(markPath, context.temp_allocator)
+	_, publicKey := configOf(OWNER)
+	testing.expect(t, !strings.contains(string(mark), publicKey), "expected the fingerprint only")
+	writeConfig(dir, "bob")
+	expectRefused(t, dir)
+	for text in ([]string{"", "{", "secret", `{"public_key":"01"}`}) {
+		assert(os.write_entire_file(configPath, text) == nil, "expected the config written")
+		expectRefused(t, dir)
+	}
+
+	os.remove(configPath)
+	err := profileDeleteFinish(dir)
+	defer ConfigError_deinit(&err)
+	testing.expect_value(t, err.kind, ConfigErrorKind.Deleted)
+	testing.expect(t, !os.exists(dir), "expected the rest gone")
+}
+
+@(private = "file")
+expectRefused :: proc(t: ^testing.T, dir: string, loc := #caller_location) {
+	before := len(profileFiles(dir))
+	err := profileDeleteFinish(dir)
+	defer ConfigError_deinit(&err)
+	testing.expect_value(t, err.kind, ConfigErrorKind.NotTheDeleted, loc)
+	testing.expect_value(t, ConfigError_failure(err), "ProfileNotDeleted", loc)
+	testing.expect_value(t, len(profileFiles(dir)), before, loc)
+	testing.expect(t, profileDeleteIsBegun(dir), "expected the mark left", loc = loc)
+	shown := ConfigError_dialogText(err)
+	for part in ([]string{err.path, PROFILE_DELETE_MARK_NAME, "Then start HayChat again."}) {
+		one, _ := strings.replace_all(shown, "\n", " ", context.temp_allocator)
+		testing.expectf(t, strings.contains(one, part), "expected %q in %s", part, shown, loc = loc)
+	}
 }
 
 // One file that cannot be deleted is named, and the rest goes all the same. The mark stays until it
@@ -617,7 +698,7 @@ testAStartFinishesADeletionAndLoadsNothing :: proc(t: ^testing.T) {
 	defer Config_deinit(&alice)
 	keyBackupTestAddCache(dir, alice, "mark")
 	// As after a crash that left the messages: a profile without a config.
-	begin(t, dir)
+	testing.expect_value(t, profileDeleteBegin(dir, alice.public_key), nil)
 	configTestRemovePathIfExists(keyBackupTestJoin(dir, "config.json"))
 
 	config, err := keyBackupTestTryLoadConfig(t, dir)

@@ -445,8 +445,13 @@ directory and has a name that HayChat gives.
 
 - **`delete-everything`** is the mark that this is going on. It is written to the disk before anything
   is deleted, and is the last file to go. After a crash or a power cut the next start finds it, goes on
-  with the deletion and loads nothing. Only a file with HayChat's own text in it counts, so another
-  file with this name deletes nothing.
+  with the deletion and loads nothing. A message box then says what is left and why. Only a file with
+  HayChat's own text in it counts, so another file with this name deletes nothing.
+- **The mark names the account** (`Account:` and the fingerprint of its public key). A HayChat from
+  before this mark does not know it: started in the folder, it makes a new account beside what is left.
+  So a start deletes nothing while there is a `config.json` that is another account's or cannot be
+  read, or when the mark names no account. HayChat does not start then, and says what to do: delete
+  `delete-everything` to keep the account in `config.json`, or `config.json` to have everything deleted.
 - **The order.** First `storage.key`, `config.json` and `account.dat` with their older copies, then
   files that a crash left, `keys`, `cache`, `haychat.lock` and the mark. So from the first moment on
   nobody can read the messages that are still there.

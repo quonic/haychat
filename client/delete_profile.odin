@@ -14,7 +14,9 @@ import "core:time"
 // A deletion that is cut off, by a crash or a power cut, must not leave a profile that a later
 // start takes for a new one, with a new account beside the old messages. So first of all a mark is
 // written to the disk (PROFILE_DELETE_MARK_NAME), and it goes last. loadConfig, which every start
-// goes through, finishes what a mark says and loads nothing.
+// goes through, finishes what a mark says and loads nothing. The mark names the account. A HayChat
+// from before the mark takes what is left for no profile and makes a new account there, and that
+// one is not deleted (profileDeleteFinish).
 //
 // Nothing outside the profile is ever touched, and nothing in a directory without the mark. Each
 // step goes from a directory that is open to a name in it (delete_files_linux.odin,
@@ -34,10 +36,16 @@ import "core:time"
 NAMES_IGNORE_CASE :: ODIN_OS == .Windows
 
 PROFILE_DELETE_MARK_NAME :: "delete-everything"
-// What is in it, so that no other file with this name has a profile deleted.
+// What it begins with, so that no other file with this name has a profile deleted.
 PROFILE_DELETE_MARK_TEXT ::
 	"HayChat was asked to delete everything that it has in this folder. It goes on with that " +
 	"when it is started.\n"
+// Then comes the account that is deleted: this, the fingerprint of its key in hex, a line break.
+@(private = "file")
+PROFILE_DELETE_MARK_ACCOUNT :: "Account: "
+// Nothing that HayChat wrote is longer.
+@(private = "file")
+PROFILE_DELETE_MARK_SIZE_MAX :: 1024
 
 // The order in which they go.
 @(private = "file")
@@ -180,12 +188,27 @@ profileInsideIsOurs :: proc(
 	return false
 }
 
-// Writes the mark. Only when it is on the disk may anything be deleted: after an error nothing is,
-// and the profile is as it was.
-profileDeleteBegin :: proc(profileDir: string) -> os.Error {
+// The fingerprint of an account's key in hex, as the mark has it; "" when publicKey is none.
+// Temporary.
+@(private = "file")
+profileDeleteAccount :: proc(publicKey: string) -> string {
+	key, ok := common.identityPublicKeyFromHex(publicKey)
+	if !ok {
+		return ""
+	}
+	context.allocator = context.temp_allocator
+	return common.fingerprintToHex(common.fingerprintIdentityPublicKey(key))
+}
+
+// Writes the mark, for the account with publicKey (config.public_key). Only when it is on the disk
+// may anything be deleted: after an error nothing is, and the profile is as it was.
+profileDeleteBegin :: proc(profileDir, publicKey: string) -> os.Error {
 	path := joinPath(profileDir, PROFILE_DELETE_MARK_NAME)
 	defer delete(path)
 	text := PROFILE_DELETE_MARK_TEXT
+	if account := profileDeleteAccount(publicKey); len(account) > 0 {
+		text = fmt.tprintf("%s%s%s\n", text, PROFILE_DELETE_MARK_ACCOUNT, account)
+	}
 	writeFileAtomically(path, transmute([]u8)text, {.Flush}) or_return
 	if err := syncDirectory(profileDir); err != nil {
 		os.remove(path)
@@ -196,14 +219,29 @@ profileDeleteBegin :: proc(profileDir: string) -> os.Error {
 
 // Whether a deletion of this profile was begun and has not come to its end.
 profileDeleteIsBegun :: proc(profileDir: string) -> bool {
+	_, isBegun := profileDeleteMark(profileDir)
+	return isBegun
+}
+
+// The same, with the account that the mark names as profileDeleteAccount gives it. "" when it names
+// none that can be read. Temporary.
+@(private = "file")
+profileDeleteMark :: proc(profileDir: string) -> (account: string, isBegun: bool) {
 	path := joinPath(profileDir, PROFILE_DELETE_MARK_NAME)
 	defer delete(path)
 	info, err := os.lstat(path, context.temp_allocator)
-	if err != nil || info.type != .Regular || info.size != len(PROFILE_DELETE_MARK_TEXT) {
-		return false
+	if err != nil || info.type != .Regular || info.size > PROFILE_DELETE_MARK_SIZE_MAX {
+		return "", false
 	}
 	text, readErr := os.read_entire_file(path, context.temp_allocator)
-	return readErr == nil && string(text) == PROFILE_DELETE_MARK_TEXT
+	if readErr != nil || !strings.has_prefix(string(text), PROFILE_DELETE_MARK_TEXT) {
+		return "", false
+	}
+	line := string(text)[len(PROFILE_DELETE_MARK_TEXT):]
+	if strings.has_prefix(line, PROFILE_DELETE_MARK_ACCOUNT) {
+		account = strings.trim_suffix(line[len(PROFILE_DELETE_MARK_ACCOUNT):], "\n")
+	}
+	return account, true
 }
 
 // Deletes what HayChat has in profileDir, as far as it can, and says what is left. Nothing in it
@@ -475,10 +513,21 @@ ProfileDeletion_entry :: proc(
 // ── At a start ───────────────────────────────────────────────────
 
 // Goes on with a deletion that did not come to its end. kind is .None when there is none, and
-// otherwise the client must not start on what is left of the profile.
+// otherwise the client must not start on what is left of the profile. Nothing is deleted when there
+// is a config.json that is not known to be the marked account's: it can have the only copy of
+// another one's key.
 profileDeleteFinish :: proc(profileDir: string) -> (err: ConfigError) {
-	if !profileDeleteIsBegun(profileDir) {
+	account, isBegun := profileDeleteMark(profileDir)
+	if !isBegun {
 		return
+	}
+	configPath := joinPath(profileDir, "config.json")
+	defer delete(configPath)
+	config, found, configErr := readConfigFile(configPath)
+	defer Config_deinit(&config)
+	defer ConfigError_deinit(&configErr)
+	if found && (len(account) == 0 || profileDeleteAccount(config.public_key) != account) {
+		return {kind = .NotTheDeleted, path = strings.clone(configPath)}
 	}
 	fmt.println("[Info] Going on with deleting everything in", profileDir)
 	deletion := profileDelete(profileDir)

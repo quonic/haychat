@@ -133,7 +133,7 @@ State_deleteEverything :: proc(state: ^State) -> (problem: string) {
 	}
 	profileDir := strings.clone(State_profileDir(state))
 	State_findFilesWithKey(state)
-	if err := profileDeleteBegin(profileDir); err != nil {
+	if err := profileDeleteBegin(profileDir, state.config.public_key); err != nil {
 		fmt.println("[Error] The deletion could not be begun in", profileDir, err)
 		delete(profileDir)
 		return "HayChat cannot write to its folder, so nothing was deleted."
