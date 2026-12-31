@@ -93,6 +93,8 @@ deviceNow :: proc() -> u64 {
 // Saves next, a changed copy of the config, and then uses its devices and keys. next then has the
 // old ones, for Config_deinit. False, and nothing has changed, when it cannot be saved.
 State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
+	Config_takeBackAllNames(next)
+	lostBefore := slice.clone(State_lostDevices(state), context.temp_allocator)
 	if State_keepsProfile(state) && !saveConfig(next^) {
 		return false
 	}
@@ -108,10 +110,15 @@ State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
 	}
 	State_ownFactsChanged(state)
 	State_roomLostChanged(state)
-	ClientNetworkWorker_lock(state.networkWorker)
-	defer ClientNetworkWorker_unlock(state.networkWorker)
-	for &transport in state.serverTransports {
-		ClientServerTransport_setDeviceLists(&transport, state.config)
+	{
+		ClientNetworkWorker_lock(state.networkWorker)
+		defer ClientNetworkWorker_unlock(state.networkWorker)
+		for &transport in state.serverTransports {
+			ClientServerTransport_setDeviceLists(&transport, state.config)
+		}
+	}
+	if !slice.equal(State_lostDevices(state), lostBefore) {
+		State_lostDevicesChanged(state)
 	}
 	return true
 }
@@ -844,6 +851,7 @@ OwnDevices :: struct {
 }
 
 OwnDevices_forgetLists :: proc(own: ^OwnDevices) {
+	OwnDevices_forgetLost(own) // which of them count goes by the lists
 	common.KnownDeviceLists_deinit(&own.known)
 	for text in own.source {
 		delete(text)
@@ -857,6 +865,5 @@ OwnDevices_forgetLists :: proc(own: ^OwnDevices) {
 
 OwnDevices_deinit :: proc(own: ^OwnDevices) {
 	OwnDevices_forgetLists(own)
-	OwnDevices_forgetLost(own)
 	own^ = {}
 }

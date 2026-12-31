@@ -26,6 +26,10 @@ import "core:strings"
 //
 // A word is never taken back. A later one about the same computer can name another day, and then
 // that counts from there on. It does not bring back what is gone.
+//
+// A word has no effect until the account's lists have its computer as removed (Config_lostDevices).
+// It can come before the list does, or a server can keep that back. Until then the computer is one
+// of the account's like any other, and what it said stands.
 
 // More of them than an account can have had computers are damage.
 LOST_DEVICES_MAX :: common.DEVICES_EVER_MAX
@@ -49,25 +53,51 @@ lostDeviceToHex :: proc(lost: common.LostDevice) -> string {
 	return common.encodeBytesToHex(data[:])
 }
 
-// The lost computers that the config knows of. An entry that this account did not sign is left out.
-// The caller frees them.
-Config_lostDevices :: proc(
+// The lost computers that the config knows of and that are off the account's list. An entry that
+// this account did not sign is left out. known has the account's own devices. The caller frees the
+// result.
+@(private = "file")
+Config_lostDevicesOf :: proc(
 	config: Config,
+	known: ^common.KnownDeviceLists,
 	allocator := context.allocator,
 ) -> [dynamic]common.LostDevice {
 	accountKey, _ := common.identityPublicKeyFromHex(config.public_key)
 	lost := make([dynamic]common.LostDevice, 0, len(config.lost_devices), allocator)
 	for text in config.lost_devices {
-		if word, ok := lostDeviceFromHex(text, accountKey); ok {
+		if word, ok := lostDeviceFromHex(text, accountKey); ok && lostDeviceIsRemoved(known, word) {
 			append(&lost, word)
 		}
 	}
 	return lost
 }
 
+Config_lostDevices :: proc(
+	config: Config,
+	allocator := context.allocator,
+) -> [dynamic]common.LostDevice {
+	known, _ := Config_deviceLists(config)
+	defer common.KnownDeviceLists_deinit(&known)
+	return Config_lostDevicesOf(config, &known, allocator)
+}
+
+// By the key that the computer has now: the account key is off the list too when the account got a
+// passphrase, and its computer goes on.
+@(private = "file")
+lostDeviceIsRemoved :: proc(known: ^common.KnownDeviceLists, lost: common.LostDevice) -> bool {
+	current := common.KnownDeviceLists_currentDevice(known, lost.deviceKey)
+	for device in known.devices {
+		if device.deviceKey == current {
+			return device.removedAt != 0
+		}
+	}
+	return false
+}
+
 // Takes in the user's word about a lost computer, if the account signed it and it counts more than
-// the one that is here, and takes back the names that the computer gave. Returns whether anything
-// changed. As with everything about devices the caller works on a clone (config_devices.odin).
+// the one that is here, and takes back the names that the computer gave, once it is off the list.
+// Returns whether anything changed. As with everything about devices the caller works on a clone
+// (config_devices.odin).
 Config_learnLostDevice :: proc(config: ^Config, lost: common.LostDevice) -> (changed: bool) {
 	accountKey := common.identityPublicKeyFromHex(config.public_key) or_return
 	if !common.verifyLostDevice(lost, accountKey) {
@@ -88,7 +118,7 @@ Config_learnLostDevice :: proc(config: ^Config, lost: common.LostDevice) -> (cha
 		return false
 	}
 	append(&config.lost_devices, lostDeviceToHex(lost))
-	Config_takeBackNames(config, lost)
+	Config_takeBackAllNames(config)
 	return true
 }
 
@@ -98,8 +128,12 @@ lostDeviceCanHaveSaid :: proc(lost: common.LostDevice, at: i64) -> bool {
 	return lost.since == 0 || at <= 0 || u64(at) >= lost.since
 }
 
-// As when the words came, for names that a restored file has brought since.
+// Takes back the names that the lost computers gave. Done again when the lists change, or when a
+// restored file has brought names: the second time changes nothing.
 Config_takeBackAllNames :: proc(config: ^Config) {
+	if len(config.lost_devices) == 0 {
+		return
+	}
 	lostDevices := Config_lostDevices(config^)
 	defer delete(lostDevices)
 	for lost in lostDevices {
@@ -178,15 +212,16 @@ Config_otherIsNamed :: proc(
 
 // ── In the running client ────────────────────────────────────────
 
-// The lost computers of this account, checked. Borrowed, until the config's change.
+// The lost computers of this account, checked. Borrowed, until the config's change or the lists do.
 State_lostDevices :: proc(state: ^State) -> []common.LostDevice {
+	known := State_ownDeviceLists(state) // with other lists it forgets the lost ones as well
 	own := &state.ownDevices
 	if !slice.equal(own.lostSource[:], state.config.lost_devices[:]) {
 		OwnDevices_forgetLost(own)
 		for text in state.config.lost_devices {
 			append(&own.lostSource, strings.clone(text))
 		}
-		own.lost = Config_lostDevices(state.config)
+		own.lost = Config_lostDevicesOf(state.config, known)
 	}
 	return own.lost[:]
 }
@@ -229,19 +264,11 @@ State_anyIsLost :: proc(state: ^State, deviceKeys: []common.DevicePublicKeyBytes
 	return false
 }
 
-// Takes in what the user said on another computer, or what came with a key store. False when it
-// could not be stored.
+// Takes in what the user said on another computer. False when it could not be stored.
 State_learnLostDevice :: proc(state: ^State, lost: common.LostDevice) -> bool {
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
-	if !Config_learnLostDevice(&next, lost) {
-		return true
-	}
-	if !State_changeDevices(state, &next) {
-		return false
-	}
-	State_lostDevicesChanged(state)
-	return true
+	return !Config_learnLostDevice(&next, lost) || State_changeDevices(state, &next)
 }
 
 // Takes a computer that was lost or stolen off the account's list (section 12). since: from when on
@@ -270,14 +297,14 @@ State_removeLostDevice :: proc(
 		return .NotSaved
 	}
 	fmt.println("[Info] A computer of the account was removed because it was lost")
-	State_lostDevicesChanged(state)
 	if err == .None {
 		State_shareOwnChange(state)
 	}
 	return .Done
 }
 
-// The config knows of another lost computer: what that one said is taken back from every key store.
+// The config knows of another lost computer, or one that it knew of is off the list now
+// (State_changeDevices): what that one said is taken back from every key store.
 // A store that is not there yet has its turn when it is read (State_e2eeEnsureStore), and one that
 // cannot be written, or that the client did not get to, at the next start.
 State_lostDevicesChanged :: proc(state: ^State) {

@@ -47,7 +47,8 @@ testOnlyTheAccountCallsAComputerLost :: proc(t: ^testing.T) {
 	state, account := firstComputer()
 	defer State_deinit(&state)
 	laptop := TestDeviceAccount_add(&account, 2_000)
-	learn(&state, TestDeviceAccount_list(account, 2_000))
+	TestDeviceAccount_remove(&account, laptop, 2_500)
+	learn(&state, TestDeviceAccount_list(account, 2_500))
 
 	forged, _ := common.signLostDevice(laptop.privateKey, account.first.key, 0, 9_000_000)
 	changed := lostWord(account, laptop.key, 5_000, 9_000_000)
@@ -647,6 +648,66 @@ testAStolenComputersMarksAreGoneEverywhere :: proc(t: ^testing.T) {
 			fmt.tprintf("expected the desktop's mark on the %s", computer.name),
 		)
 	}
+}
+
+// The server hands the phone the word that the laptop was lost and keeps back the list that removes
+// it. The laptop is still a computer of the account then, and what it said stands, also over a
+// restart. With the list the word counts. A word about the phone itself is none at all.
+@(test)
+testAWordCountsOnceItsComputerIsOffTheList :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop", withFiles = true)
+	laptop := OwnTestNet_add(&net, "laptop")
+	phone := OwnTestNet_add(&net, "phone", withFiles = true)
+	OwnTestNet_run(&net, 60_000)
+	bob := ownTestContact(OWN_TEST_BOB)
+	for computer in ([?]^OwnTestComputer{desktop, laptop, phone}) {
+		OwnTestComputer_meet(&net, computer, .A, bob)
+	}
+	State_e2eeMarkVerified(&laptop.state, ownTestServerIDs[.A], OWN_TEST_BOB)
+	State_nameDevice(&laptop.state, desktop.device.key, "Tower")
+	OwnTestNet_run(&net, 60_000)
+	stands :: proc(net: ^OwnTestNet, phone, desktop, laptop: ^OwnTestComputer, stands: bool) {
+		verified, takenBack := bobOn(net, phone)
+		_, isLost := State_lostDevice(&phone.state, laptop.device.key)
+		name := Config_deviceName(phone.state.config, desktop.device.key)
+		assert(
+			verified == stands && takenBack == !stands && isLost == !stands,
+			fmt.tprintf("expected %v, got %v %v %v", stands, verified, takenBack, isLost),
+		)
+		assert((name == "Tower") == stands, name)
+	}
+	stands(&net, phone, desktop, laptop, true)
+
+	hear :: proc(net: ^OwnTestNet, from, to: ^OwnTestComputer, lost: ^OwnTestComputer) {
+		buffer: [OWN_TOLD_MAX_BYTES]u8
+		word := lostWord(net.account, lost.device.key, 0, 1_000)
+		content, _ := common.encodeLostAnswers(word, {}, nil, buffer[:])
+		letter := OwnTestNet_say(net, from, .A, {{.RemovedDeviceAnswers, content}})
+		letter.to, letter.envelope = to.device.key, slice.clone(letter.envelope)
+		append(&net.mail, letter)
+		OwnTestNet_handOut(net, to, .A, {letter})
+		OwnTestNet_run(net, 60_000)
+		assert(OwnTestNet_waiting(net, to) == 0, "expected the message confirmed")
+	}
+	hear(&net, desktop, phone, phone)
+	assert(len(phone.state.config.lost_devices) == 0, "expected nothing about the phone itself")
+	hear(&net, desktop, phone, laptop)
+	stands(&net, phone, desktop, laptop, true)
+	assert(len(desktop.state.config.lost_devices) == 0, "expected the word not passed on")
+	OwnTestComputer_restart(&net, phone)
+	stands(&net, phone, desktop, laptop, true)
+
+	lists := slice.clone(phone.state.config.device_lists[:], context.temp_allocator)
+	account := net.account
+	account.devices = slice.clone_to_dynamic(net.account.devices[:], context.temp_allocator)
+	TestDeviceAccount_remove(&account, laptop.device, deviceNow())
+	list := TestDeviceAccount_list(account, deviceNow())
+	assert(State_keepOwnLists(&phone.state, {list}), "expected the list kept")
+	assert(!slice.equal(phone.state.config.device_lists[:], lists), "expected another list")
+	stands(&net, phone, desktop, laptop, false)
 }
 
 // The answers about rooms reach the others, whatever the lost computer says about itself. Those of

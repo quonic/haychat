@@ -2662,6 +2662,10 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - **It is in `config.json` in the same write as the list that removes the computer,** so neither is
   there without the other. It is never taken back. A later one can name another day, which does not
   bring back what is gone.
+- **On another computer it has no effect until that one has the removal in its lists,** too. A server
+  can hand out the word and keep the list back, and the word alone would take back what a computer in
+  use had said. It is kept, and counts with the list. A word about the computer that hears it is
+  dropped.
 - A computer that was removed as "not used any more" can be called lost afterwards. Then everything
   below begins.
 

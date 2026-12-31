@@ -2097,15 +2097,18 @@ key, which is open for the removal anyway. So a thief cannot say it of another c
 48  64  Ed25519(account key, "haychat-lost-device-v1" ‖ account key ‖ bytes 0 to 48)
 ```
 
-Of two about one computer the later one counts. It is never taken back.
+Of two about one computer the later one counts. It is never taken back. **It has no effect as long as
+the account's merged lists do not have the computer as removed:** a server can hand out the word and
+keep the list back. A client drops one that names itself.
 
 **Between the account's computers** it goes as an item of kind 7, in the lane for urgent messages:
 the word, a server's identity key, and answers of 26 bytes each about that server's rooms: room,
 account (0: the room's rule about who may invite), what the lost computer did to that account (let
 in 1, made a manager 2, took out 4, took the manager role 8, changed the rule 16), whether it stays
 so, and when the user said it. Without answers the server's key is zeros. A computer passes on the
-word, and only those answers that were given on itself. The word counts whoever sent it. The answers
-count as the word of the computer that sent them. If that one is lost too, they are gone.
+word, and only those answers that were given on itself and that the user has not changed on another
+one since. The word counts whoever sent it. The answers count as the word of the computer that sent
+them, and none is later than when it arrived. If that one is lost too, they are gone.
 
 **The server's help.** Only a manager can sign somebody out of an encrypted room. A member who is
 none sends `ClientRemoveAddedByLost{roomId, userId, lost}`, and the server writes its own unsigned
