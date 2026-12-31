@@ -361,3 +361,35 @@ testALostConfirmationIsSentAgain :: proc(t: ^testing.T) {
 		net.fetched - fetched,
 	)
 }
+
+// Messages that this computer cannot open, for instance after its keys changed: it asks the others
+// for everything once, however many there are.
+@(test)
+testMessagesThatDoNotOpenAskOnce :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	laptop := OwnTestNet_add(&net, "laptop", withFiles = true)
+	OwnTestNet_run(&net, 60_000)
+	fillMailbox(&net, desktop, laptop, 20)
+	testMoveEncryptionKey(&laptop.state)
+	asked := OwnMessages_device(&desktop.state.ownMessages, laptop.device.key).askedAt
+	useDisk()
+	defer fileWriteTestHook = nil
+	disk.fails = true
+	OwnTestComputer_disconnect(&net, laptop, .A)
+	number := laptop.state.ownMessages.number
+	OwnTestComputer_connect(&net, laptop, .A)
+	OwnTestNet_run(&net, 5_000)
+	testing.expect_value(t, OwnTestNet_waiting(&net, laptop), 20)
+	disk.fails = false
+	OwnTestNet_run(&net, 2 * OWN_MESSAGES_WAIT_MIN_MS)
+	testing.expect_value(t, OwnTestNet_waiting(&net, laptop), 0)
+	testing.expect_value(t, laptop.state.ownMessages.number - number, 1)
+	testing.expect(
+		t,
+		OwnMessages_device(&desktop.state.ownMessages, laptop.device.key).askedAt > asked,
+		"expected the desktop asked",
+	)
+}

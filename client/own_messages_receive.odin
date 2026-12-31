@@ -58,6 +58,8 @@ OwnMessageReading :: struct {
 	checkWaitMS:     i64,
 	isCheck:         bool,
 	missedNoted:     bool,
+	// When this session made this computer ask the others for everything; 0: not at all.
+	askedMS:         i64,
 	// The server has said in this session which devices are online.
 	knowsDevices:    bool,
 	// The first moment of this run in which a restored computer was signed in here.
@@ -153,6 +155,9 @@ State_ownReceivedNotStored :: proc(state: ^State) {
 
 @(private = "file")
 OwnMessageSession_readAgain :: proc(session: ^OwnMessageSession, nowMS: i64) {
+	if session.againMS != 0 {
+		return // for another message
+	}
 	session.waitMS = clamp(2 * session.waitMS, OWN_MESSAGES_WAIT_MIN_MS, OWN_MESSAGES_WAIT_MAX_MS)
 	session.againMS = nowMS + session.waitMS
 }
@@ -166,6 +171,22 @@ State_ownMessagesListsChanged :: proc(state: ^State, serverID: int) {
 			state.ownMessages.nextMS = 0
 		}
 	}
+}
+
+// The others answer no more often than once an hour, and with all that they know by then. Whether
+// the question is on the disk.
+@(private = "file")
+OwnMessageSession_askForEverything :: proc(session: ^OwnMessageSession, state: ^State) -> bool {
+	nowMS := State_e2eeNowMS(state)
+	if session.askedMS != 0 &&
+	   nowMS - session.askedMS < OWN_EVERYTHING_INTERVAL_SECONDS * 1_000 {
+		return true
+	}
+	if !State_askForEverything(state) {
+		return false
+	}
+	session.askedMS = nowMS
+	return true
 }
 
 // ── A message ────────────────────────────────────────────────────
@@ -238,7 +259,7 @@ State_receiveOwnMessages :: proc(
 	}
 	if payload.missed {
 		// Said again until it is confirmed, which it is once the question is on the disk.
-		session.missedNoted = State_askForEverything(state)
+		session.missedNoted = OwnMessageSession_askForEverything(session, state)
 		if !session.missedNoted {
 			OwnMessageSession_readAgain(session, State_e2eeNowMS(state))
 		}
@@ -300,8 +321,13 @@ State_receiveOwnMessage :: proc(
 	)
 	if err != .None {
 		fmt.println("[Warning] A message from another computer of this account does not open:", err)
-		// The device that sent it counts it as told.
-		return State_askForEverything(state) ? .Done : .NotStored
+		// The device that sent it counts it as told. Once in a session is enough: whoever sends one
+		// that does not open can send more of them.
+		session := State_ownMessageSession(state, serverID)
+		if session.askedMS != 0 || OwnMessageSession_askForEverything(session, state) {
+			return .Done
+		}
+		return .NotStored
 	}
 	items, _ := common.readOwnItems(plaintext)
 	from := OwnItemFrom{serverID, device.deviceKey, items.saidAt}
