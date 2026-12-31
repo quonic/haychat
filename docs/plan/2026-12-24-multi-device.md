@@ -2168,7 +2168,7 @@ the authenticated data. What is left:
 | hold them back, or say that it stored one and throw it away | The other computers know what they would know without MD6: contacts are not verified there, and a removal that the server hides stays hidden until the contact writes. If both computers are on another server too, the message comes through that one. Nobody notices the difference, so nothing in the app promises that everything arrived. |
 | say that no other computer is online, or hold back, after a restore | The restored computer goes on, at once or after a minute, and its contacts stay "not yet confirmed", as before MD6 (10.4) |
 | send one twice, late, or in another order | Nothing changes. A restored pin counts as confirmed only by a message that was written after the backup, so an old one cannot do that. |
-| give one to another device | A device that it was not sealed for cannot open it. The one that it was sealed for can, also after its removal: what was on its way then concerns contacts and names that it could learn before. |
+| give one to another device | A device that it was not sealed for cannot open it, unless it was restored or copied from the one that it was sealed for: such a device keeps the older keys of that one, to read old messages with. It is a computer of the same account and would be told the same. The one that it was sealed for can open it also after its removal: what was on its way then concerns contacts and names that it could learn before. |
 | say "you missed something" again and again | The computers tell each other everything, once an hour at most |
 | hide a new computer of the account from the others | They do not tell it anything. As soon as the list reaches them another way they do. |
 | see who tells whom, when and how much | Yes. A full set after a computer was added shows roughly how many contacts and rooms the account knows, on all servers together. The sizes are padded to 256 bytes. |
@@ -2188,6 +2188,11 @@ stand at the same version, this computer cannot tell which one is right, and say
   11.4 warns of, and until 6C nothing takes it back. The dialog **Verify encryption…** therefore names
   the computer that a mark comes from and the day it came, and offers to compare here too.
 - It cannot replace a pin, take a mark away, close a room, or make a device list up.
+- It can cause a false question about a changed key. If it gives a pin with another account key than the
+  server has for somebody whom the other computer has not met, that one asks the user whether to accept
+  the "changed" key. The question stays, because the client cannot tell the two cases apart: it is the
+  right one when the server is the dishonest side. Nothing is sent to that contact until the user has
+  answered, and comparing the numbers settles it.
 - **It can call itself anything, and give names to computers that have none of their own.** A thief who
   could swap the names of two computers would make the user remove the wrong one. So a name given here
   goes first, then the one that a computer gave itself, and a stolen laptop cannot rename a desktop that
