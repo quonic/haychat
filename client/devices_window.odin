@@ -39,7 +39,7 @@ DevicesForm_deinit :: proc(form: ^DevicesForm) {
 	form^ = {}
 }
 
-DEVICES_REMOVED_TEXT :: "It is removed. Your contacts learn of it with your next message to them."
+DEVICES_REMOVED_TEXT :: "It is removed. Your contacts hear of it from the server."
 DEVICES_RETURNED_TEXT :: "This computer is a device of your account again."
 DEVICE_WITHOUT_NAME :: "A device without a name"
 THIS_DEVICE_NAME :: "This computer"

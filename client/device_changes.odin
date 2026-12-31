@@ -295,21 +295,25 @@ State_becomeDevice :: proc(
 }
 
 // Takes one of the account's other devices off its list (section 12). This one gets a new
-// encryption key, as every device that is left does (section 10.5).
+// encryption key, as every device that is left does (section 10.5). It is done as well when another
+// device has removed it meanwhile: this one got its new key when it learned of that.
 State_removeDevice :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> DeviceChange {
 	if own, ok := Config_deviceKey(state.config); !ok || own == deviceKey {
 		return .NotPossible
 	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
-	if err := Config_removeDevice(&next, deviceKey, deviceNow()); err != .None {
+	err := Config_removeDevice(&next, deviceKey, deviceNow())
+	if err != .None && err != .AlreadyRemoved {
 		return deviceChangeOf(err)
 	}
 	Config_setDeviceGone(&next, deviceKey, false)
 	if !State_changeDevices(state, &next) {
 		return .NotSaved
 	}
-	State_shareOwnChange(state)
+	if err == .None {
+		State_shareOwnChange(state)
+	}
 	return .Done
 }
 
@@ -367,7 +371,7 @@ State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
 	case .NotSaved, .Done:
 		return true
 	}
-	// Somebody removed it before, or it cannot be removed: it stays as it is.
+	// It cannot be removed: it stays as it is.
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
 	Config_setDeviceGone(&next, deviceKey, false)
@@ -446,6 +450,11 @@ State_copyBecomesDevice :: proc(state: ^State) -> bool {
 
 // How long No, this is the only one ends the question for a server.
 COPY_QUESTION_PAUSE_SECONDS :: 30 * 24 * 60 * 60
+// And how long when the server says that it has a newer key of this device (State_ownKeyIsOlder).
+COPY_QUESTION_KEY_PAUSE_SECONDS :: 24 * 60 * 60
+// A new encryption key because another device has this one's: not if this one is newer than that
+// (State_ownKeyIsShared).
+SHARED_KEY_PAUSE_SECONDS :: 24 * 60 * 60
 
 // The server's sign-in numbers say that a copy of this profile, which has a key of its own, has
 // signed in to serverID since. Asks the user what it is, unless they answered lately. Returns
@@ -479,6 +488,12 @@ State_copySignedIn :: proc(
 // this profile did not make. So there is another copy of it, and this one's keys are out of date.
 // It becomes a device of its own, or asks and sends nothing encrypted until there is an answer.
 // False when neither can be done, and the caller goes on (State_e2eePublishAsNewer).
+//
+// No, this is the only one holds for a day here, not for the 30 of State_copySignedIn: the caller
+// then signs the keys as of now without a question, so a server that repeats the message holds up
+// messages once a day at most. Longer would not be safe. If the answer was wrong, the other copy
+// does the same, and each time one of the two cannot open what is sealed for the other's key. That
+// must not go on for a month without a word.
 State_ownKeyIsOlder :: proc(state: ^State, serverID: int) -> bool {
 	if !State_sessionIsThisDevice(state, serverID) {
 		return false
@@ -490,6 +505,13 @@ State_ownKeyIsOlder :: proc(state: ^State, serverID: int) -> bool {
 	if State_deviceIsAccountKey(state) && State_copyBecomesDevice(state) {
 		return true
 	}
+	if server, ok := State_serverConfig(state, serverID); ok && server.copy_question_after > 0 {
+		answeredAt := server.copy_question_after - COPY_QUESTION_PAUSE_SECONDS
+		now := e2eeNowUnix()
+		if answeredAt <= now && now - answeredAt < COPY_QUESTION_KEY_PAUSE_SECONDS {
+			return false
+		}
+	}
 	state.e2ee[index].ownKeyOutdated = true
 	state.ownDevices.copyServerID = serverID
 	return true
@@ -497,11 +519,21 @@ State_ownKeyIsOlder :: proc(state: ^State, serverID: int) -> bool {
 
 // ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE: another active device of the account has this one's
 // encryption key, as after a file of the profile was put back by hand. Each needs its own, so this
-// one makes a new one and keeps the old for opening. Once per session. False when that cannot be
-// done, and the user reads the refusal.
+// one makes a new one and keeps the old for opening. False when that cannot be done, and the user
+// reads the refusal.
+//
+// Only the server says so, and it can say it again of every new key. Each one stays in the config
+// for good, and a key backup holds KEY_BACKUP_OLDER_KEYS_MAX of them. So there is no new key while
+// this one is less than a day old, or is from the future because the clock was wrong. That is the
+// only place where a server's word alone makes one: a list with a removal is signed by the account
+// and names one of its 64 devices, and a profile gets a key of its own by itself only once.
 State_ownKeyIsShared :: proc(state: ^State, serverID: int) -> bool {
 	index := State_e2eeServerIndex(state^, serverID)
 	if index < 0 || state.e2ee[index].publishedAgain {
+		return false
+	}
+	now, madeAt := deviceNow(), state.config.encryption_key_created_at
+	if madeAt > now || now - madeAt < SHARED_KEY_PAUSE_SECONDS {
 		return false
 	}
 	state.e2ee[index].publishedAgain = true

@@ -1239,7 +1239,9 @@ everything, which can take a while in the background.
 
 You can use your account on up to five computers at the same time. Each one has keys of its own.
 **Settings → Devices** lists them, says when each one was added and which one is online, and lets
-you give them names. The names are only for you, and only on this computer.
+you give them names. The names are only for you: no server and none of your contacts gets them. A
+key backup takes them along, so a computer that you restore from it knows them too. A name that you
+give later stays on the computer where you gave it.
 
 - **Adding one.** On a computer that has your account: Settings → Devices → **Add a computer…**.
   HayChat writes a file. Take it to the new computer, start HayChat there, choose **Restore from a

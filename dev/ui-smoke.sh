@@ -1527,7 +1527,7 @@ wait-text "It can then no longer sign in or read new messages. It keeps what it 
 screenshot $screenshot_dir/85d-devices-remove.bmp
 wait 700
 click-id devices-remove-confirm
-wait-text "It is removed. Your contacts learn of it with your next message to them." 10000
+wait-text "It is removed. Your contacts hear of it from the server." 10000
 screenshot $screenshot_dir/85e-devices-removed.bmp
 wait 1000
 quit

@@ -14,7 +14,7 @@ import "ui"
 
 DEVICES_INTRO ::
 	"You can use your account on up to five computers. Each one has keys of its own. The names are " +
-	"only for you, and only on this computer."
+	"only for you: no server and none of your contacts gets them."
 
 @(private = "file")
 DevicesAction :: enum u8 {
@@ -273,7 +273,7 @@ viewDevicesName :: proc(
 		action = .SaveName
 	}
 	_ = ui.cutTop(column, labelGap)
-	note := "Only you see this name, and only on this computer."
+	note := "Only you see this name. It goes along in a key backup, and nowhere else."
 	serverSettingsWrapped(ctx, column, note, ctx.theme.fgMuted)
 	if len(form.problem) > 0 {
 		_ = ui.cutTop(column, labelGap)

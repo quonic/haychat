@@ -1676,10 +1676,10 @@ says which device it is.
   ("This encryption key belongs to another device").
 - It also refuses other keys than the device has if their `createdAt` is not later ("This device has
   a newer encryption key on this server"). Contacts refuse them as well, so nobody could write to
-  the device any more. Signed again as of now the keys are fine. A client does that by itself with
-  its own keys after this refusal, once a session, so of two copies of a profile with different
-  encryption keys the one that signed in last is written to. A stored bundle without an ML-KEM key (from before protocol
-  39) never stands in the way, because nobody gets it. The *same* keys with an earlier `createdAt`
+  the device any more. Signed again as of now the keys are fine. A client does that, once a session,
+  only after the user said that there is no other copy of the profile. Otherwise it becomes a device
+  of its own. A stored bundle without an ML-KEM key (from before protocol 39) never stands in the
+  way, because nobody gets it. The *same* keys with an earlier `createdAt`
   change nothing, and nobody hears of them: that is a second copy of a profile, and what the
   contacts have is right for both.
 - A device may change its bundle 10 times at once and then once a minute
