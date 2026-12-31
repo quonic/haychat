@@ -2520,6 +2520,18 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"loads a direct conversation page by page to its start and reports each page's time " +
 		"from request to opened (pages, messages, opened, totalMS, firstPageMS, p50MS...)",
 		headlessCommandDirectHistoryTime},
+	{"room-chains-seed", 2, 0, .None, "room-chains-seed ROOM_ID COUNT",
+		"test only: sends COUNT messages to an encrypted room, each on a sender chain of its own, " +
+		"as COUNT runs of the client would",
+		headlessCommandRoomChainsSeed},
+	{"room-join-time", 2, 1, .None, "room-join-time ROOM_ID MESSAGES [TIMEOUT_MS]",
+		"opens an encrypted room as soon as this account is in it and reports when its newest " +
+		"page and when all of its MESSAGES messages were readable (newestAtMS, allAtMS)",
+		headlessCommandRoomJoinTime},
+	{"ui-work", 0, 1, .None, "ui-work [reset]",
+		"how long this client's UI thread was busy without a pause (steps, totalMS, maxMS, " +
+		"over16MS, over100MS) since the start or the last reset",
+		headlessCommandUIWork},
 	{"net-stats", 0, 0, .None, "net-stats",
 		"bytes and packets sent and received per ENet channel since this connection, and " +
 		"ENet's own totals (wire)", headlessCommandNetStats},
@@ -3137,6 +3149,8 @@ headlessKeyAction :: proc(
 }
 
 headlessDrainEvents :: proc(harness: ^HeadlessHarness) {
+	started := time.tick_now()
+	defer headlessMeasureUIWork(harness, time.tick_since(started))
 	for _ in 0 ..< CHAT_RUNTIME_MAX_EVENTS_PER_FRAME {
 		event, hasEvent := ClientNetworkWorker_popEvent(harness.state.networkWorker)
 		if !hasEvent {
