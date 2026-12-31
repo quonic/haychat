@@ -341,11 +341,13 @@ Without the passphrase nobody can use it, HayChat included.
   Until a server was there, the account's key therefore stays in `config.json`, and Settings →
   Devices says so.
 - **When it is gone or damaged,** HayChat works as before but can neither add nor remove a computer
-  here. Settings → Devices says so, and takes the key from a key backup. One that is of another
-  account, or that HayChat cannot read, is never overwritten: it becomes `account.dat.kept-` and 32
-  characters when a new one has to be written.
-- A restored key backup brings its own: it is `account.import-<random>` until `config.json` names
-  it, like the [key stores](#key-backups).
+  here. Settings → Devices says so, and takes the key from a key backup. When HayChat has to write a
+  new one, and the one that is there is of another account or cannot be read, that one is kept: it
+  becomes `account.dat.kept-` and 32 characters.
+- **A restored key backup replaces it.** The new one is `account.import-<random>` until `config.json`
+  names it, like the [key stores](#key-backups), and then takes the place of `account.dat`, whatever
+  account that was of. A backup of version 1 to 3 has none, so over another account `account.dat` is
+  only deleted. The page asks before it that you accept that the old account is lost.
 
 ## Key Backups
 

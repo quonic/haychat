@@ -108,7 +108,10 @@ described here is one.
   ([#85](https://git.spyingwind.com/quonic/haychat/issues/85)). In an account with a
   passphrase, removing that computer on another one ends the signing in and the new messages, and
   whoever has the file cannot add a computer of their own. They can try passphrases on the
-  `account.dat` beside it. Without a passphrase the account is theirs for good.
+  `account.dat` beside it. That holds only when HayChat has signed in on that computer since the
+  passphrase was set: until then the file still has the account's key, and so have older copies of
+  it, such as a backup of the disk. With the key, as without a passphrase, the account is theirs for
+  good.
 - **Members can let others in.** The people who may add members to an encrypted room can add
   whomever they like. Every addition shows in the room.
 - **Reporting a message hands it over.** When a reader reports an encrypted message, the server

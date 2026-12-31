@@ -1341,7 +1341,8 @@ give later stays on the computer where you gave it.
 
 Your account is a key that is on each of your computers. Without a passphrase, whoever steals one of
 them has your account for good. With one, that key is only there locked, and a stolen computer that
-you [remove](#your-computers) stays out.
+you [remove](#your-computers) stays out. That holds for a computer on which HayChat was started and
+connected since you set the passphrase.
 
 - **Setting it.** Settings → Devices → **Protect this account…**. HayChat suggests five random
   words: write them down, and type them once. **Other words** suggests five others. **Choose my own**
