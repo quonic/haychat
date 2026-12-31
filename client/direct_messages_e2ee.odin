@@ -394,15 +394,11 @@ State_directOpenContent :: proc(
 		wipeString(content)
 		delete(content)
 		content = ""
-	case .Signed, .Encrypted:
-		if entry.security.device.state == .Current {
-			State_contactHeard(state, serverID, message.senderId, message.timestamp)
-		}
-	}
-	#partial switch entry.security.protection {
 	case .Signed, .Encrypted, .Failed:
+		isHeard := entry.security.protection != .Failed
+		isEarly := false
 		if !message.deleted {
-			State_messageWasChecked(
+			isEarly = State_messageWasChecked(
 				state,
 				serverID,
 				message.senderId,
@@ -415,7 +411,11 @@ State_directOpenContent :: proc(
 				message.timestamp,
 				entry.isLive,
 				entry.security.device,
+				isHeard,
 			)
+		}
+		if isHeard && !isEarly && entry.security.device.state == .Current {
+			State_contactHeard(state, serverID, message.senderId, message.timestamp)
 		}
 	}
 	wipeString(entry.content)

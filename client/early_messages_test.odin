@@ -580,6 +580,60 @@ testOwnDeletesDoNotWait :: proc(t: ^testing.T) {
 	expectKept(t, &test.bob, hidden = 0, erased = 1)
 }
 
+// alice's pin is from a key backup. What her phone signed after that was made says that this
+// computer knows as much of her devices as any, but not before it is known that the phone was not
+// removed.
+@(private = "file")
+expectConfirmed :: proc(t: ^testing.T, name: string, outcome: Outcome) {
+	test: Test
+	begin(t, &test, name)
+	defer cacheTestDirectDeinit(&test.direct)
+	bob := &test.bob
+	cacheTestStart(bob, test.root)
+	bob.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	pin, _ := KeyStore_pin(&bob.e2ee[0].store, ALICE)
+	BACKUP_MADE_AT :: REMOVED_AT - 30 * 24 * 60 * 60
+	pin.restoredFrom = BACKUP_MADE_AT
+	read(&test)
+	cacheTestPump(bob)
+	testing.expect_value(t, pin.restoredFrom, BACKUP_MADE_AT)
+	switch outcome {
+	case .Answered:
+		dmTestApplyKeys(bob, nil, {ALICE})
+	case .Removed:
+		remove(&test)
+		hearRemoval(&test)
+		dmTestApplyKeys(bob, nil, {ALICE})
+	case .Silence:
+		bob.e2eeNowOverrideMS += EARLY_MESSAGE_MAX_MS
+		State_e2eeTick(bob)
+	}
+	pin, _ = KeyStore_pin(&bob.e2ee[0].store, ALICE)
+	testing.expect_value(t, pin.restoredFrom, outcome == .Removed ? BACKUP_MADE_AT : 0)
+	// Without anything due a message says it at once.
+	if outcome == .Answered {
+		pin.restoredFrom = BACKUP_MADE_AT
+		cacheTestDirectSend(&test.direct, "one more").timestamp = BEFORE_REMOVAL
+		cacheTestDirectPage(&test.direct, test.rows[:])
+		testing.expect_value(t, pin.restoredFrom, 0)
+	}
+}
+
+@(test)
+testEarlyMessagesConfirmAContactWithTheAnswer :: proc(t: ^testing.T) {
+	expectConfirmed(t, "hc444_confirm_answered", .Answered)
+}
+
+@(test)
+testEarlyMessagesByARemovedDeviceConfirmNobody :: proc(t: ^testing.T) {
+	expectConfirmed(t, "hc444_confirm_removed", .Removed)
+}
+
+@(test)
+testEarlyMessagesConfirmAContactAfterAWhile :: proc(t: ^testing.T) {
+	expectConfirmed(t, "hc444_confirm_silence", .Silence)
+}
+
 // An encrypted room, which carol reads: a message by alice's laptop, and its edit.
 @(private = "file")
 expectRoom :: proc(t: ^testing.T, name: string, removalFirst: bool) {

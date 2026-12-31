@@ -23,6 +23,9 @@ import "../common"
 // A delete waits in the same way, and as long: what a device deleted that was removed is the
 // server's word, and must not erase anything from the message cache. Until the answer is here it
 // counts as that, and then it is looked at again (State_deleteIsEarly).
+//
+// Nor does an early message say that a contact from a key backup is confirmed (State_contactHeard).
+// It does when it is not early any more, unless it was marked.
 
 // How long a message can be early.
 EARLY_MESSAGE_MAX_MS :: 60_000
@@ -38,6 +41,7 @@ EarlyMessage :: struct {
 	signer:    common.MessageSigner,
 	sentUS:    i64, // By the server, Unix µs; negative when it is not known
 	isLive:    bool, // It came as it was sent, and not with a page (messageDeviceSettle)
+	isHeard:   bool, // It is a message that opened, which State_contactHeard takes
 	checkedMS: i64, // State_e2eeNowMS
 }
 
@@ -102,7 +106,8 @@ State_ownMailboxIsUnread :: proc(state: ^State, serverID: int) -> bool {
 }
 
 // A message or an edit by userID was checked against what is known now, and is shown. timestamp is
-// the server's. Checked again it stays early for no longer.
+// the server's. isHeard: State_contactHeard is told of it when it is not early any more. Checked
+// again it stays early for no longer.
 State_messageWasChecked :: proc(
 	state: ^State,
 	serverID, userID: int,
@@ -111,26 +116,42 @@ State_messageWasChecked :: proc(
 	timestamp: string,
 	isLive: bool,
 	device: MessageDeviceView,
+	isHeard := false,
+) -> (
+	isEarly: bool,
 ) {
 	index := State_e2eeServerIndex(state^, serverID)
 	if device.state != .Current ||
 	   index < 0 ||
 	   !State_accountAnswerIsDue(state, &state.e2ee[index], userID) {
-		return
+		return false
 	}
 	user := ServerE2EEState_user(&state.e2ee[index], userID)
-	if ref in user.early {
-		return
+	if known, found := &user.early[ref]; found {
+		known.isHeard ||= isHeard
+		return true
 	}
 	sentUS, ok := parseServerTimestampUS(timestamp)
 	message := EarlyMessage {
 		signer    = signer,
 		sentUS    = ok ? sentUS : -1,
 		isLive    = isLive,
+		isHeard   = isHeard,
 		checkedMS = State_e2eeNowMS(state),
 	}
 	E2EEUser_earlyBegins(user, message.checkedMS)
 	user.early[ref] = message
+	return true
+}
+
+// Whether a message that comes from the message cache is one that this run put there, and is early.
+State_messageIsEarly :: proc(state: ^State, serverID, userID: int, ref: EarlyMessageRef) -> bool {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return false
+	}
+	user, found := ServerE2EEState_findUser(&state.e2ee[index], userID)
+	return found && ref in user.early
 }
 
 @(private = "file")
@@ -239,7 +260,11 @@ State_earlyMessagesSettle :: proc(state: ^State) {
 			if len(user.early) == 0 && len(user.earlyDeletes) == 0 {
 				continue
 			}
+			heardUS := i64(-1) // The newest
 			if isConnected && !State_accountAnswerIsDue(state, &e2ee, user.userID) {
+				for _, message in user.early {
+					heardUS = message.isHeard ? max(heardUS, message.sentUS) : heardUS
+				}
 				for _, early in user.earlyDeletes {
 					e2ee.deletesDue ||= !early.isOver
 				}
@@ -247,19 +272,34 @@ State_earlyMessagesSettle :: proc(state: ^State) {
 				delete(user.earlyDeletes)
 				user.early, user.earlyDeletes = nil, nil
 			} else if nowMS >= user.earlyUntilMS {
-				e2ee.deletesDue |= E2EEUser_dropEarlyOver(&user, nowMS)
+				hasDeletes: bool
+				heardUS, hasDeletes = E2EEUser_dropEarlyOver(&user, nowMS)
+				e2ee.deletesDue ||= hasDeletes
+			}
+			if heardUS >= 0 {
+				timestamp := formatServerTimestampUS(heardUS)
+				defer delete(timestamp)
+				State_contactHeard(state, e2ee.serverID, user.userID, timestamp)
 			}
 		}
 	}
 }
 
 @(private = "file")
-E2EEUser_dropEarlyOver :: proc(user: ^E2EEUser, nowMS: i64) -> (hasDeletes: bool) {
+E2EEUser_dropEarlyOver :: proc(
+	user: ^E2EEUser,
+	nowMS: i64,
+) -> (
+	heardUS: i64,
+	hasDeletes: bool,
+) {
+	heardUS = -1
 	over := make([dynamic]EarlyMessageRef, context.temp_allocator)
 	user.earlyUntilMS = max(i64)
 	for ref, message in user.early {
 		if EarlyMessage_isOver(message, nowMS) {
 			append(&over, ref)
+			heardUS = message.isHeard ? max(heardUS, message.sentUS) : heardUS
 		} else {
 			user.earlyUntilMS = min(user.earlyUntilMS, message.checkedMS + EARLY_MESSAGE_MAX_MS)
 		}

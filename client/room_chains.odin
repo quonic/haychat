@@ -866,24 +866,31 @@ State_roomOpenEntry :: proc(
 		isCached = true
 	}
 	#partial switch entry.security.protection {
-	case .Plain, .Encrypted:
-		if entry.security.device.state == .Current {
-			State_contactHeard(state, serverID, entry.senderId, entry.timestamp)
-		}
-	}
-	#partial switch entry.security.protection {
 	case .Plain, .Encrypted, .Failed:
-		if !isCached {
-			State_messageWasChecked(
+		isHeard := entry.security.protection != .Failed
+		ref := EarlyMessageRef {
+			kind            = .Room,
+			conversationID  = roomID,
+			clientMessageID = entry.clientMessageId,
+		}
+		isEarly: bool
+		if isCached {
+			isEarly = State_messageIsEarly(state, serverID, entry.senderId, ref)
+		} else {
+			isEarly = State_messageWasChecked(
 				state,
 				serverID,
 				entry.senderId,
-				{kind = .Room, conversationID = roomID, clientMessageID = entry.clientMessageId},
+				ref,
 				entry.signer,
 				entry.timestamp,
 				entry.isLive,
 				entry.security.device,
+				isHeard,
 			)
+		}
+		if isHeard && !isEarly && entry.security.device.state == .Current {
+			State_contactHeard(state, serverID, entry.senderId, entry.timestamp)
 		}
 	}
 	entry.earlierIdentity = State_messageSentEarlierIdentity(

@@ -355,7 +355,11 @@ testRoomMessagesReadBeforeTheAnswer :: proc(t: ^testing.T) {
 	desktopKey := signingKey(&net, net.account.first, testListNames(net.both))
 	testApplyConnectedAs(&net.bob, SERVER, BOB, false)
 	early := said(&net, 35, "read too early", laptopKey)
+	// Her pin is from a key backup, and is not confirmed by a device that was removed.
+	pin, _ := KeyStore_pin(&net.bob.e2ee[0].store, ALICE)
+	pin.restoredFrom = 1
 	hear(&net, early, BEFORE_REMOVAL)
+	testing.expect_value(t, pin.restoredFrom, 1)
 	edited := said(&net, 36, "by the desktop", desktopKey)
 	hear(&net, edited, BEFORE_REMOVAL)
 	hearEdit(&net, 36, 1, "edited on the laptop", laptopKey)
@@ -368,6 +372,10 @@ testRoomMessagesReadBeforeTheAnswer :: proc(t: ^testing.T) {
 		rowOf(&net, 35).deviceNote != "" && rowOf(&net, 36).deviceNote != "",
 		"expected the warning under the message and under the edit",
 	)
+	// The desktop's message was early too, and confirms it now.
+	dmTestApplyKeys(&net.bob, nil, {ALICE})
+	pin, _ = KeyStore_pin(&net.bob.e2ee[0].store, ALICE)
+	testing.expect_value(t, pin.restoredFrom, 0)
 }
 
 // A delete before the answer is the server's word until then, and afterwards the author's unless
