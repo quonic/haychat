@@ -485,6 +485,7 @@ State_receiveOwnDeviceName :: proc(
 			from.deviceKey,
 			named.name,
 			named.namedAt,
+			ownNowMS(),
 		) ||
 		State_changeDevices(state, &next) \
 	)

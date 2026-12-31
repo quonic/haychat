@@ -279,7 +279,7 @@ State_becomeDevice :: proc(
 		return deviceChangeOf(err)
 	}
 	if before, ok := Config_deviceKey(state.config); ok {
-		Config_namesCameFrom(&next, before)
+		Config_namesCameFrom(&next, before, ownNowMS())
 	}
 	if !byItself {
 		Config_knowDevice(&next, next.device.publicKey)

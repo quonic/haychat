@@ -649,7 +649,7 @@ keyBackupMakeDevice :: proc(
 		if devices.writerIsGone {
 			Config_nameDevice(next, device.deviceKey, device.name)
 		} else {
-			Config_learnDeviceName(next, device.deviceKey, contents.device, device.name, 0)
+			Config_learnDeviceName(next, device.deviceKey, contents.device, device.name, 0, 0)
 		}
 	}
 	// The computer that wrote the backup goes at once if there is no room without that.

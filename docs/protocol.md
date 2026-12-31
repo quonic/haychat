@@ -2011,7 +2011,7 @@ no other server can hand it on and nobody can put another sender on it. The plai
 | 2 `SendEverything` | The sender missed something. Tell it everything again |
 | 3 `Contact` | A contact on one server: account key, newest device lists, whether it is verified, whether its key replaced another one, whether the sender is still waiting for a sign of life after a restore, and the devices whose word that is |
 | 4 `RoomHead` | How far the sender has checked a room's member log: version and hash |
-| 5 `DeviceName` | What the user calls one of the account's computers, and since when |
+| 5 `DeviceName` | What the user calls one of the account's computers, and since when. The time only puts the names from one sender in order. The receiver takes no name for newer than the moment it came, and a name that a computer gives itself goes before what others call it |
 | 6, 7 | Reserved for the locked account key and the answers about a removed computer |
 
 Every item stands for itself. A reader may get the items in any order and more than once, and skips

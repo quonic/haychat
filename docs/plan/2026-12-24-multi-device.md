@@ -2183,9 +2183,14 @@ stand at the same version, this computer cannot tell which one is right, and say
   with a dishonest server this puts a false key in a contact's place, marked as verified. This is what
   11.4 warns of, and until 6C nothing takes it back. The dialog **Verify encryption…** therefore names
   the computer that a mark comes from and the day it came, and offers to compare here too.
-- It cannot replace a pin, take a mark away, give a name to a computer that has one here, close a room,
-  or make a device list up. A name given here goes first for this reason: a thief who could swap the
-  names of two computers would make the user remove the wrong one.
+- It cannot replace a pin, take a mark away, close a room, or make a device list up.
+- **It can call itself anything, and give names to computers that have none of their own.** A thief who
+  could swap the names of two computers would make the user remove the wrong one. So a name given here
+  goes first, then the one that a computer gave itself, and a stolen laptop cannot rename a desktop that
+  has named itself. What stays possible: it calls itself "Desktop" on every computer where the user has
+  not named it, and it names a computer that has not named itself, until the user does so again anywhere
+  else. The page says for each name on which computer it was given, and since when each computer is on
+  the list. The second one is signed with the account's key.
 - It can fill its own quarter of a mailbox, and add contacts until the other computer has 4,096 on that
   server.
 - It hears what the others say, like every computer of the account. That includes contacts on servers
@@ -2231,8 +2236,13 @@ It is the reason for 6B.
 
 **Names**
 
-- A name that was given on a computer goes first there. Of the names that others gave, the newest
-  counts. Each computer tells the names that were given on itself and not those it heard.
+- A name that was given on a computer goes first there, then the name that the named computer gave
+  itself, then the newest that others gave. The price: a computer that has named itself keeps that name
+  on the others, even if the user renames it later on a third one. It is changed there or on itself.
+- **No name is newer than the moment when it was heard.** A computer can say any time, and one from the
+  year 3000 would beat every later rename. The said time only puts one computer's names in order, since
+  a server can hand out an old message again.
+- Each computer tells the names that were given on itself and not those it heard.
 - **Names that came with a copy or a backup** count as said by the computer they came from, as long as
   that one is on the list, and as given here once it is not. Otherwise a computer that is renamed on
   the first one would keep its old name on all that were made from it.

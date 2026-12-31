@@ -63,6 +63,22 @@ State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes)
 	return DEVICE_WITHOUT_NAME
 }
 
+// The computer on which the device got the name that is shown, if that is not this one, else "":
+// another computer can be a stolen one. Temporary or static.
+@(private = "file")
+State_deviceNamedOn :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
+	_, from := Config_deviceNameFrom(state.config, deviceKey)
+	teller, isTold := from.?
+	if !isTold {
+		return ""
+	}
+	if teller == deviceKey {
+		return "that computer itself"
+	}
+	title := State_deviceTitle(state, teller)
+	return title == DEVICE_WITHOUT_NAME ? "another computer" : title
+}
+
 // The account's computers in the order they are listed: this one, then by when they were added. In
 // the front of buffer.
 State_activeDevices :: proc(
@@ -106,7 +122,7 @@ buildDeviceRows :: proc(state: ^State) -> [dynamic]DeviceRowView {
 			title     = State_deviceTitle(state, device.deviceKey),
 			isThis    = device.deviceKey == own,
 		}
-		parts: [dynamic; 4]string
+		parts: [dynamic; 5]string
 		if row.isThis {
 			if row.title != THIS_DEVICE_NAME {
 				append(&parts, "this computer")
@@ -115,6 +131,9 @@ buildDeviceRows :: proc(state: ^State) -> [dynamic]DeviceRowView {
 		}
 		if day := messageDeviceDate(device.addedAt); len(day) > 0 {
 			append(&parts, fmt.tprintf("added on %s", day))
+		}
+		if namedOn := State_deviceNamedOn(state, device.deviceKey); len(namedOn) > 0 {
+			append(&parts, fmt.tprintf("named on %s", namedOn))
 		}
 		if seen := State_deviceSeen(state, device.deviceKey); !row.isThis {
 			// A server can say any day.

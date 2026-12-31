@@ -44,14 +44,14 @@ ConfigOwnDevice :: struct {
 	gone:       bool,
 }
 
-// A name that was given to a device on another computer of the account, told_by. A name that was
-// given here goes before all of these: a stolen computer must not be able to call itself by another
-// one's name when the user is about to remove it.
+// A name that was given to a device on another computer of the account, told_by, and when this one
+// heard it. Which one is shown: Config_deviceNameFrom.
 ConfigToldName :: struct {
 	device_key: string, // hex
 	told_by:    string, // hex
 	name:       string,
 	named_at:   u64 `json:"named_at,omitempty"`,
+	told_at:    u64 `json:"told_at,omitempty"`, // Unix milliseconds, by this computer's clock
 }
 
 // A key backup that this computer wrote. Whoever has the file and its passphrase has the account,
@@ -121,6 +121,7 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 				told_by = strings.clone(told.told_by),
 				name = strings.clone(told.name),
 				named_at = told.named_at,
+				told_at = told.told_at,
 			},
 		)
 	}
@@ -679,13 +680,14 @@ Config_nameDevice :: proc(
 	return true
 }
 
-// Takes a name that the device from gave to deviceKey, if it is newer than the last one from there.
-// deviceKey is on the account's list. Returns whether anything changed.
+// Takes a name that the device from gave to deviceKey, if it is newer than the last one from there:
+// a server can hand an old message out again. deviceKey is on the account's list, now is in Unix
+// milliseconds. Returns whether anything changed.
 Config_learnDeviceName :: proc(
 	config: ^Config,
 	deviceKey, from: common.DevicePublicKeyBytes,
 	name: string,
-	namedAt: u64,
+	namedAt, now: u64,
 ) -> bool {
 	if len(name) == 0 || len(deviceNameProblem(name)) > 0 {
 		return false
@@ -697,7 +699,7 @@ Config_learnDeviceName :: proc(
 			}
 			delete(told.name)
 			told.name = strings.clone(name)
-			told.named_at = namedAt
+			told.named_at, told.told_at = namedAt, now
 			return true
 		}
 	}
@@ -709,6 +711,7 @@ Config_learnDeviceName :: proc(
 			told_by = common.encodeBytesToHex(from[:]),
 			name = strings.clone(name),
 			named_at = namedAt,
+			told_at = now,
 		},
 	)
 	return true
@@ -716,8 +719,8 @@ Config_learnDeviceName :: proc(
 
 // This profile was a copy of from's, whose names came with it. While that computer is on the list
 // they are its word: it may change them, and tells the others itself. Once it is gone they count as
-// given here.
-Config_namesCameFrom :: proc(config: ^Config, from: common.DevicePublicKeyBytes) {
+// given here. now is in Unix milliseconds.
+Config_namesCameFrom :: proc(config: ^Config, from: common.DevicePublicKeyBytes, now: u64) {
 	known, _ := Config_deviceLists(config^)
 	defer common.KnownDeviceLists_deinit(&known)
 	isActive := false
@@ -730,7 +733,7 @@ Config_namesCameFrom :: proc(config: ^Config, from: common.DevicePublicKeyBytes)
 	for &device in config.own_devices {
 		deviceKey: common.DevicePublicKeyBytes
 		if len(device.name) > 0 && common.decodeHexIntoBuffer(device.device_key, deviceKey[:]) {
-			Config_learnDeviceName(config, deviceKey, from, device.name, device.named_at)
+			Config_learnDeviceName(config, deviceKey, from, device.name, device.named_at, now)
 			delete(device.name)
 			device.name, device.named_at = "", 0
 		}
@@ -743,20 +746,43 @@ configIsDevice :: proc(text: string, deviceKey: common.DevicePublicKeyBytes) -> 
 	return common.decodeHexIntoBuffer(text, known[:]) && known == deviceKey
 }
 
-// What the user calls the device: the name that was given here, else the newest one from another
-// computer, else "". Borrowed.
-Config_deviceName :: proc(config: Config, deviceKey: common.DevicePublicKeyBytes) -> string {
+// What the user calls the device, or "", and the computer that said so if the name was not given
+// here. Borrowed.
+//
+// A stolen computer must not make the user remove the wrong one. So a name that was given here goes
+// first, and then the one that the device gave itself: nobody else can take that away from it. Of
+// the others the newest counts, and none is newer than the moment when it was heard: a computer
+// can say any time.
+Config_deviceNameFrom :: proc(
+	config: Config,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> (
+	name: string,
+	from: Maybe(common.DevicePublicKeyBytes),
+) {
 	if index := Config_ownDeviceIndex(config, deviceKey); index >= 0 {
-		if name := config.own_devices[index].name; len(name) > 0 {
-			return name
+		if given := config.own_devices[index].name; len(given) > 0 {
+			return given, nil
 		}
 	}
-	newest: ConfigToldName
+	newest: u64
 	for told in config.told_device_names {
-		if configIsDevice(told.device_key, deviceKey) &&
-		   (len(newest.name) == 0 || told.named_at > newest.named_at) {
-			newest = told
+		teller: common.DevicePublicKeyBytes
+		if !configIsDevice(told.device_key, deviceKey) ||
+		   !common.decodeHexIntoBuffer(told.told_by, teller[:]) {
+			continue
+		}
+		if teller == deviceKey {
+			return told.name, teller
+		}
+		if at := min(told.named_at, told.told_at); from == nil || at > newest {
+			name, from, newest = told.name, teller, at
 		}
 	}
-	return newest.name
+	return
+}
+
+Config_deviceName :: proc(config: Config, deviceKey: common.DevicePublicKeyBytes) -> string {
+	name, _ := Config_deviceNameFrom(config, deviceKey)
+	return name
 }

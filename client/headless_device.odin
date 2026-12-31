@@ -192,7 +192,7 @@ State_writeCopyAsDevice :: proc(
 		return {}, fmt.tprintf("the device cannot be added: %v", err)
 	}
 	if own, ok := Config_deviceKey(state.config); ok {
-		Config_namesCameFrom(&copied, own)
+		Config_namesCameFrom(&copied, own, ownNowMS())
 	}
 	deviceKey, _ = Config_deviceKey(copied)
 	Config_knowDevice(&copied, deviceKey)

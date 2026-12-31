@@ -250,40 +250,70 @@ testManyListsAreJoined :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(config.older_encryption_keys), 1)
 }
 
-// Names of the account's computers: the one that was given here goes first, else the newest that
-// another computer gave. A copy of a profile takes them along as the word of the first computer, as
-// long as that one is in use.
+// Names of the account's computers: the one that was given here goes first, then the one that the
+// computer gave itself, else the newest that another one gave. A copy of a profile takes them along
+// as the word of the first computer, as long as that one is in use.
 @(test)
 testWhoNamedTheComputers :: proc(t: ^testing.T) {
 	config := listedConfig()
 	defer Config_deinit(&config)
 	first, _ := Config_deviceKey(config)
 	phone, tablet := testDevice().key, testDevice().key
+	learn :: proc(
+		config: ^Config,
+		of, from: common.DevicePublicKeyBytes,
+		name: string,
+		at: u64,
+	) -> bool {
+		return Config_learnDeviceName(config, of, from, name, at, at)
+	}
 	testing.expect_value(t, Config_deviceName(config, phone), "")
-	testing.expect(t, Config_learnDeviceName(&config, phone, tablet, "Old", 5), "a first name")
-	testing.expect(t, !Config_learnDeviceName(&config, phone, tablet, "Older", 5), "no newer one")
-	testing.expect(t, Config_learnDeviceName(&config, phone, first, "New", 9), "by another one")
+	testing.expect(t, learn(&config, phone, tablet, "Old", 5), "a first name")
+	testing.expect(t, !learn(&config, phone, tablet, "Older", 5), "no newer one")
+	testing.expect(t, learn(&config, phone, first, "New", 9), "by another one")
 	testing.expect_value(t, Config_deviceName(config, phone), "New")
-	testing.expect(t, Config_learnDeviceName(&config, phone, tablet, "Newest", 10), "a later one")
+	testing.expect(t, learn(&config, phone, tablet, "Newest", 10), "a later one")
 	testing.expect_value(t, Config_deviceName(config, phone), "Newest")
-	testing.expect(t, !Config_learnDeviceName(&config, phone, tablet, "", 11), "no empty name")
-	testing.expect(t, !Config_learnDeviceName(&config, phone, tablet, "a\nb", 11), "no line break")
+	testing.expect(t, !learn(&config, phone, tablet, "", 11), "no empty name")
+	testing.expect(t, !learn(&config, phone, tablet, "a\nb", 11), "no line break")
+
+	// No time is later than the moment it was heard, and the order of one computer's names stays.
+	testing.expect(
+		t,
+		Config_learnDeviceName(&config, phone, tablet, "For ever", max(u64), 12),
+		"expected any time taken",
+	)
+	testing.expect_value(t, Config_deviceName(config, phone), "For ever")
+	testing.expect(t, learn(&config, phone, first, "After it", 13), "expected a later name")
+	testing.expect_value(t, Config_deviceName(config, phone), "After it")
+	testing.expect(t, !learn(&config, phone, tablet, "Again", 14), "expected one that is older there")
+
+	testing.expect(t, learn(&config, phone, phone, "Itself", 1), "its own name for itself")
+	testing.expect(t, learn(&config, phone, first, "The other", 20), "a later one by another")
+	name, from := Config_deviceNameFrom(config, phone)
+	testing.expect_value(t, name, "Itself")
+	testing.expect_value(t, from, phone)
 	testing.expect(t, Config_nameDevice(&config, phone, "Mine", 3), "a name given here")
-	testing.expect_value(t, Config_deviceName(config, phone), "Mine")
+	name, from = Config_deviceNameFrom(config, phone)
+	testing.expect_value(t, name, "Mine")
+	testing.expect_value(t, from, nil)
 
 	assert(Config_becomeDevice(&config, NOW) == .None, "expected a device")
 	copied := Config_clone(config)
 	defer Config_deinit(&copied)
-	Config_namesCameFrom(&copied, first)
+	testing.expect_value(t, copied.told_device_names[0].told_at, 12)
+	Config_namesCameFrom(&copied, first, 21)
 	testing.expect_value(t, len(copied.own_devices[0].name), 0)
-	testing.expect(t, Config_learnDeviceName(&copied, phone, first, "Renamed", 11), "renamed there")
-	testing.expect_value(t, Config_deviceName(copied, phone), "Renamed")
+	testing.expect_value(t, Config_deviceName(copied, phone), "Itself")
+	testing.expect(t, learn(&copied, tablet, first, "Tablet", 22), "a name from there")
+	testing.expect(t, learn(&copied, tablet, first, "Renamed", 23), "renamed there")
+	testing.expect_value(t, Config_deviceName(copied, tablet), "Renamed")
 
 	// The first computer is gone: whoever has its names tells them on.
 	account := accountOf(config)
 	TestDeviceAccount_remove(&account, account.first, NOW + 5)
 	learnt(&config, TestDeviceAccount_list(account, NOW + 5))
-	Config_namesCameFrom(&config, first)
+	Config_namesCameFrom(&config, first, 24)
 	testing.expect_value(t, config.own_devices[0].name, "Mine")
 }
 
