@@ -275,6 +275,10 @@ profileDeleteMark :: proc(
 				}
 			}
 		}
+		// What core:os says on Windows of a file whose attributes may not be read either.
+		if err == nil && info.type == .Undetermined {
+			err = .Permission_Denied
+		}
 		if err == nil {
 			if info.type != .Regular || info.size > PROFILE_DELETE_MARK_SIZE_MAX {
 				return

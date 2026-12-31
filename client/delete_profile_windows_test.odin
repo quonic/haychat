@@ -53,11 +53,9 @@ testAStartRefusesAMarkThatMayNotBeRead :: proc(t: ^testing.T) {
 			os.remove(config)
 		}
 		changeRights(mark, "/deny", "*S-1-1-0:(R)")
-		_, lookErr := os.lstat(mark, context.temp_allocator)
 		err := profileDeleteFinish(dir)
 		defer ConfigError_deinit(&err)
 		changeRights(mark, "/remove:d", "*S-1-1-0")
-		testing.expect_value(t, lookErr, os.Error(.Permission_Denied))
 		testing.expect_value(t, err.kind, ConfigErrorKind.DeletionUnread)
 		testing.expect(t, strings.has_suffix(err.path, PROFILE_DELETE_MARK_NAME), err.path)
 		testing.expect_value(t, os.exists(config), hasConfig)
