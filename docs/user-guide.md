@@ -1245,8 +1245,9 @@ you give them names. The names are only for you, and only on this computer.
   HayChat writes a file. Take it to the new computer, start HayChat there, choose **Restore from a
   key backup…** and type the passphrase. When it asks whether the old computer is still in use,
   answer **Yes, keep both**. The passphrase is five random words that HayChat suggests: write them
-  down. **Other words** suggests five others, and **Choose my own** takes one that you make up. The
-  file is an ordinary [key backup](#backing-up-your-keys), so an older one works too.
+  down, and type them once. **Other words** suggests five others, and **Choose my own** takes one
+  that you make up. The file is an ordinary [key backup](#backing-up-your-keys), so an older one
+  works too.
 - **What the new computer shows.** Everything in unencrypted rooms, everything in encrypted rooms
   with full history, and everything from now on. Other encrypted messages from before are there
   because the file contains them, so leave **Include my messages** ticked, and use the file soon:

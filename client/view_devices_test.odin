@@ -191,6 +191,15 @@ testDevicesListNamesAndRemoves :: proc(t: ^testing.T) {
 	testing.expect_value(t, rows[2].about, "added on 1970-01-03 · online now")
 	testing.expect_value(t, rows[2].hint, "")
 
+	// A server can say any day.
+	for day in ([?]int{min(int), max(int)}) {
+		State_receiveAccountDevices(state, SERVER, {{deviceKey = old.key, lastSeenDay = day}})
+		lastDay = messageDeviceDate(u64(today) * DEVICE_DAY_SECONDS)
+		seen := day > 0 ? fmt.tprintf(" · last seen on %s", lastDay) : ""
+		rows = buildDeviceRows(state)
+		testing.expect_value(t, rows[1].about, fmt.tprintf("added on 1970-01-02%s", seen))
+	}
+
 	DevicesViewTest_click(t, &test, ui.idOf("devices-rename", 2))
 	append(&state.devices.name, "Desk\n")
 	DevicesViewTest_click(t, &test, ui.idOf("devices-name-save"))

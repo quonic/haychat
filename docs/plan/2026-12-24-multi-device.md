@@ -2047,7 +2047,7 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
 **Add a computer (11.1)**
 
 - **The five words are from the EFF's long list** (7,776 words, so 64 bits, CC BY 4.0). The user sees
-  them and does not type them again. **Other words** makes five new ones, and **Choose my own** goes
+  them and types them once, so that they were read. **Other words** makes five new ones, and **Choose my own** goes
   to the two boxes of the ordinary backup. Settings → Keys suggests none until MD6 makes it one
   passphrase for the account.
 - **The files that a computer writes are remembered** in `config.json` (`key_backups[]`, path and
@@ -2681,8 +2681,8 @@ The user guide says so.
 - After a change to a rule for lists or the log, run `common/device_model_test.odin` with
   `HAYCHAT_DEVICE_MODEL_RUNS=4000`, and `./dev.sh live --devices`.
 - MD4 had about 13,500 added lines with its tests and documents, instead of the 7,000 to 8,000 of
-  section 15. Half of them are tests. MD5 had about 18,000 in its two parts, instead of 3,000 to 4,000. MD6 may well need
-  more than its estimate, too.
+  section 15, and MD5 about 10,000 (without its list of words) instead of 3,000 to 4,000. Half of
+  them are tests. MD6 may well need more than its estimate, too.
 - What F2 (sync) and F4 (weekly keys) expect of devices is in 13.2.
 
 ## Sources

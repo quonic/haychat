@@ -119,12 +119,14 @@ buildDeviceRows :: proc(state: ^State) -> [dynamic]DeviceRowView {
 			append(&parts, fmt.tprintf("added on %s", day))
 		}
 		if seen := State_deviceSeen(state, device.deviceKey); !row.isThis {
+			// A server can say any day.
+			seenDay := clamp(seen.lastSeenDay, 0, today)
 			if seen.isOnline {
 				append(&parts, "online now")
-			} else if seen.lastSeenDay > 0 {
-				day := messageDeviceDate(u64(seen.lastSeenDay) * DEVICE_DAY_SECONDS)
+			} else if seenDay > 0 {
+				day := messageDeviceDate(u64(seenDay) * DEVICE_DAY_SECONDS)
 				append(&parts, fmt.tprintf("last seen on %s", day))
-				if today - seen.lastSeenDay >= DEVICE_UNUSED_DAYS {
+				if today - seenDay >= DEVICE_UNUSED_DAYS {
 					row.hint =
 						"Not seen for more than six months. If nobody uses it any more, remove it."
 				}
