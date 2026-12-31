@@ -58,7 +58,6 @@ import "picture"
 PHOTO_DETAILS_UNREADABLE_MESSAGE :: "the photo's details could not be removed"
 PHOTO_CHANGED_MESSAGE :: "the photo changed during the upload"
 
-CLIENT_TRANSFER_IDLE_WAIT :: 20 * time.Millisecond
 // At most one attachment_progress event per transfer this often (plus one at Ready).
 CLIENT_TRANSFER_PROGRESS_INTERVAL :: 500 * time.Millisecond
 
@@ -296,6 +295,8 @@ ClientTransferWorker :: struct {
 	saves:         [dynamic]ClientTransferSave,
 	thread:        ^thread.Thread,
 	stopping:      bool,
+	// A server's session ended or began since the thread last looked.
+	sessionChange: bool,
 	nextID:        int,
 	// Borrowed: the network worker and its transports (fixed while both workers run).
 	network:       ^ClientNetworkWorker,
@@ -644,6 +645,15 @@ ClientTransferWorker_deliver :: proc(
 	sync.mutex_unlock(&worker.mutex)
 }
 
+// Called with the network worker's lock held when a session ended or began: the thread then looks
+// at its transfers' sessions.
+ClientTransferWorker_sessionChanged :: proc(worker: ^ClientTransferWorker) {
+	sync.mutex_lock(&worker.mutex)
+	worker.sessionChange = true
+	sync.cond_broadcast(&worker.cond)
+	sync.mutex_unlock(&worker.mutex)
+}
+
 // ── Network worker side (worker lock held) ───────────────────────
 
 @(private = "file")
@@ -780,9 +790,13 @@ clientTransferRun :: proc(data: rawptr) {
 	defer delete(inbound)
 	for {
 		sync.mutex_lock(&worker.mutex)
-		if len(worker.commands) == 0 && len(worker.inbound) == 0 && !worker.stopping {
-			sync.cond_wait_with_timeout(&worker.cond, &worker.mutex, CLIENT_TRANSFER_IDLE_WAIT)
+		for len(worker.commands) == 0 &&
+		    len(worker.inbound) == 0 &&
+		    !worker.sessionChange &&
+		    !worker.stopping {
+			sync.cond_wait(&worker.cond, &worker.mutex)
 		}
+		worker.sessionChange = false
 		stopping := worker.stopping
 		common.appendWiping(&commands, ..worker.commands[:])
 		clientTransferCommandsClear(&worker.commands)

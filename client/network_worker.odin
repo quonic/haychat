@@ -6,17 +6,18 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
+import "vendor:ENet"
 
 // Number of ENet events drained per server per worker pass, so one busy server cannot starve
 // the others.
 NETWORK_WORKER_MAX_EVENTS_PER_SERVER :: 16
-NETWORK_WORKER_IDLE_SLEEP :: 5 * time.Millisecond
 
 // ClientNetworkWorker services every server session on a background thread: it runs each
 // transport's connect state machine (connection.odin), so connecting, signing in, and
 // reconnecting never block the UI, and it keeps established sessions serviced, since ENet needs
 // regular servicing to send acknowledgements and keepalives. Decoded runtime events are queued
-// for the UI thread, which drains them each frame without doing any network I/O itself.
+// for the UI thread, which drains them each frame without doing any network I/O itself. Between two
+// passes it waits for a packet or for work (network_wait.odin).
 //
 // mutex guards the ENet hosts, the transport crypto state, and the event queue. Any code on
 // the UI thread that sends through a transport must hold it (see ClientNetworkWorker_lock).
@@ -26,6 +27,12 @@ ClientNetworkWorker :: struct {
 	events:            [dynamic]ClientTransportRuntimeEvent,
 	thread:            ^thread.Thread,
 	stopping:          bool,
+	// The wait between two passes. sleeping and sleepsUntil need the mutex; longestWait and wakeUp
+	// are fixed while the worker runs.
+	sleeping:          bool,
+	sleepsUntil:       time.Tick,
+	longestWait:       time.Duration,
+	wakeUp:            Maybe(ENet.Socket),
 	// Called on the worker thread, without the mutex held, after a pass queued new events.
 	onEventQueued:     NetworkWorkerEventQueuedProc,
 	onEventQueuedData: rawptr,
@@ -45,6 +52,8 @@ ClientNetworkWorker_start :: proc(
 	worker.onEventQueued = onEventQueued
 	worker.onEventQueuedData = onEventQueuedData
 	worker.events = make([dynamic]ClientTransportRuntimeEvent)
+	worker.longestWait = NETWORK_WORKER_MAX_WAIT
+	worker.wakeUp = networkWakeUpOpen()
 	// The worker allocates the events and transport strings that the UI thread later frees,
 	// so it must use the same allocator. The thread package gives it its own temp allocator.
 	worker.thread = thread.create_and_start_with_data(worker, ClientNetworkWorker_run, context)
@@ -58,6 +67,7 @@ ClientNetworkWorker_stopThread :: proc(worker: ^ClientNetworkWorker) {
 		return
 	}
 	sync.atomic_store(&worker.stopping, true)
+	ClientNetworkWorker_wake(worker)
 	if worker.thread != nil {
 		thread.join(worker.thread)
 		thread.destroy(worker.thread)
@@ -71,6 +81,9 @@ ClientNetworkWorker_stop :: proc(worker: ^ClientNetworkWorker) {
 		return
 	}
 	ClientNetworkWorker_stopThread(worker)
+	if wakeUp, ok := worker.wakeUp.?; ok {
+		ENet.socket_destroy(wakeUp)
+	}
 	for index in 0 ..< len(worker.events) {
 		ClientTransportRuntimeEvent_deinit(&worker.events[index])
 	}
@@ -84,8 +97,10 @@ ClientNetworkWorker_lock :: proc(worker: ^ClientNetworkWorker) {
 	}
 }
 
+// Also wakes the worker when the caller left it something to do.
 ClientNetworkWorker_unlock :: proc(worker: ^ClientNetworkWorker) {
 	if worker != nil {
+		ClientNetworkWorker_noteChanges(worker)
 		sync.mutex_unlock(&worker.mutex)
 	}
 }
@@ -108,7 +123,7 @@ ClientNetworkWorker_servicePass :: proc(worker: ^ClientNetworkWorker) {
 			queued = true
 		}
 	}
-	sync.mutex_unlock(&worker.mutex)
+	ClientNetworkWorker_unlock(worker)
 
 	if queued && worker.onEventQueued != nil {
 		worker.onEventQueued(worker.onEventQueuedData)
@@ -178,7 +193,7 @@ ClientNetworkWorker_popEvent :: proc(
 	return event, true
 }
 
-@(private = "file")
+@(private)
 ClientNetworkWorker_run :: proc(data: rawptr) {
 	worker := cast(^ClientNetworkWorker)data
 	common.setThreadName("hc-network")
@@ -192,7 +207,7 @@ ClientNetworkWorker_run :: proc(data: rawptr) {
 	}
 	for !sync.atomic_load(&worker.stopping) {
 		ClientNetworkWorker_servicePass(worker)
+		_ = ClientNetworkWorker_wait(worker)
 		free_all(context.temp_allocator)
-		time.sleep(NETWORK_WORKER_IDLE_SLEEP)
 	}
 }
