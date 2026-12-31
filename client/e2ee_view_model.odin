@@ -101,10 +101,16 @@ buildVerifyDialogView :: proc(
 
 	view.devicesText = contactDevicesText(state, dialog.serverID, dialog.userID, allocator)
 	view.markLabel = "Mark as verified"
+	elsewhere := contactVerifiedElsewhere(state, dialog.serverID, dialog.userID)
 	switch info.state {
 	case .Verified:
 		view.stateText = "Verified. The keys match what you compared."
 		view.markLabel = "Verified"
+		if len(elsewhere) > 0 {
+			view.stateText = fmt.aprintf("%s.", elsewhere, allocator = allocator)
+			view.markLabel = "Mark as verified here too"
+			view.markEnabled = true
+		}
 	case .Unverified:
 		view.stateText = "Not verified yet."
 		view.markEnabled = true
@@ -133,6 +139,7 @@ buildVerifyDialogView :: proc(
 		// compared still holds. So it does while a device list or a new key is missing.
 		view.stateText = fmt.aprintf(
 			"%s%s.",
+			len(elsewhere) > 0 ? fmt.tprintf("%s. ", elsewhere) :
 			info.verified ? "Verified: the pinned key is the one you compared. " :
 			info.hasPin ? "Not verified yet: the pinned key is unchanged. " : "",
 			e2eeKeyStateText(info, name, allocator),

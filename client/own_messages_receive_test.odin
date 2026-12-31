@@ -341,6 +341,61 @@ testAPinRemembersWhoseWordItIs :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// The dialog that compares keys says which computer compared them and when this one heard of it,
+// and the user can still do it here.
+@(test)
+testTheDialogNamesTheComputerThatCompared :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	laptop := OwnTestNet_add(&net, "laptop")
+	phone := OwnTestNet_add(&net, "phone")
+	OwnTestNet_run(&net, 60_000)
+	bob := ownTestContact(OWN_TEST_BOB)
+	OwnTestComputer_meet(&net, laptop, .A, bob)
+	state := &laptop.state
+	assert(State_openVerifyDialog(state, ids[.A], OWN_TEST_BOB), "expected the dialog")
+	view := buildVerifyDialogView(state)
+	assert(
+		view.stateText == "Not verified yet." && view.markEnabled,
+		fmt.tprintf("expected nothing compared yet, got %q", view.stateText),
+	)
+	marked := contactOf(&net, bob, {.Verified})
+	via := contactOf(&net, bob, {.Verified}, phone.device.key)
+	hand(&net, laptop, OwnTestNet_say(&net, desktop, .A, {ownTestContactItem(via)}))
+	day := messageDeviceDate(u64(e2eeNowUnix()))
+	view = buildVerifyDialogView(state)
+	assert(
+		view.stateText ==
+			fmt.tprintf(
+				"You compared the numbers on a computer without a name, as a computer without a " +
+				"name told this computer on %s.",
+				day,
+			) &&
+		view.markEnabled &&
+		view.markLabel == "Mark as verified here too",
+		fmt.tprintf("expected both named, got %q", view.stateText),
+	)
+	State_nameDevice(state, phone.device.key, "Phone")
+	hand(&net, laptop, OwnTestNet_say(&net, phone, .A, {ownTestContactItem(marked)}))
+	view = buildVerifyDialogView(state)
+	assert(
+		view.stateText ==
+		fmt.tprintf("You compared the numbers on Phone, which told this computer on %s.", day),
+		fmt.tprintf("expected the phone named, got %q", view.stateText),
+	)
+	assert(State_verifyDialogMarkVerified(state), "expected it marked here too")
+	view = buildVerifyDialogView(state)
+	assert(
+		view.stateText == "Verified. The keys match what you compared." &&
+		!view.markEnabled &&
+		view.markLabel == "Verified" &&
+		pinBob(&net, laptop).verified,
+		fmt.tprintf("expected this computer's own mark, got %q", view.stateText),
+	)
+}
+
 // Messages by a device that is not known, that is on no list, or that was removed.
 @(test)
 testWhoseMessagesCount :: proc(t: ^testing.T) {
@@ -693,6 +748,11 @@ testARestoredComputerWaitsForTheOthers :: proc(t: ^testing.T) {
 		State_ownDevicesAwaited(&restored.state, ids[.A]) && !canWrite(restored),
 		"expected the restored computer to wait for the laptop",
 	)
+	composer := buildDirectComposerView(&restored.state, ids[.A], OWN_TEST_BOB, "bob")
+	assert(
+		composer.mode == .SettingUp && composer.note == DIRECT_ASKING_OWN_TEXT,
+		fmt.tprintf("expected the user told what it waits for, got %v", composer),
+	)
 	parts := make([dynamic]OwnTestMail, 0, 8, context.temp_allocator)
 	for mail in net.mail {
 		if mail.to == restored.device.key {
@@ -721,6 +781,8 @@ testARestoredComputerWaitsForTheOthers :: proc(t: ^testing.T) {
 	)
 	OwnTestComputer_meet(&net, restored, .A, bob, without)
 	assert(canWrite(restored), "expected bob's other computer sealed for")
+	composer = buildDirectComposerView(&restored.state, ids[.A], OWN_TEST_BOB, "bob")
+	assert(composer.mode == .Encrypted, "expected the note gone")
 	removed := false
 	for device in pinBob(&net, restored).known.devices {
 		removed ||= device.deviceKey == bobsLaptop.key && device.removedAt != 0

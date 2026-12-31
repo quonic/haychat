@@ -109,6 +109,44 @@ contactRestoredNote :: proc(
 	)
 }
 
+// "You compared the numbers on Work laptop, which told this computer on 2026-12-31", or "" when they
+// were compared here, or not at all. The computer is named that compared them, and if this one has
+// it from a third, that one too: it may be the third's word alone.
+contactVerifiedElsewhere :: proc(
+	state: ^State,
+	serverID, userID: int,
+	allocator := context.temp_allocator,
+) -> string {
+	pin := State_contactPin(state, serverID, userID)
+	source := pin != nil ? KeyPin_verifiedBy(pin^) : nil
+	if source == nil {
+		return ""
+	}
+	teller := State_deviceTitle(state, source.deviceKey)
+	day := messageDeviceDate(u64(source.verifiedAt))
+	if source.viaCount == 0 {
+		return fmt.aprintf(
+			"You compared the numbers on %s, which told this computer on %s",
+			deviceTitleInText(teller),
+			day,
+			allocator = allocator,
+		)
+	}
+	return fmt.aprintf(
+		"You compared the numbers on %s, as %s told this computer on %s",
+		deviceTitleInText(State_deviceTitle(state, source.via[source.viaCount - 1])),
+		deviceTitleInText(teller),
+		day,
+		allocator = allocator,
+	)
+}
+
+// A device's title within a sentence.
+@(private = "file")
+deviceTitleInText :: proc(title: string) -> string {
+	return title == DEVICE_WITHOUT_NAME ? "a computer without a name" : title
+}
+
 // "3 devices: since 2026-05-12, since 2026-11-30, since 2027-01-03", for the dialog that compares
 // keys, or "" for an account that has never said which it has.
 contactDevicesText :: proc(

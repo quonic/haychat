@@ -3284,7 +3284,7 @@ State_roomChainsSend :: proc(
 	case room.givenBack != givenBack:
 		return .GivenBack, ""
 	case len(room.queued) > 0:
-		State_setChatStatus(state, DIRECT_SETTING_UP_TEXT)
+		State_setChatStatus(state, State_settingUpText(state, serverID))
 		return .Queued, ""
 	}
 	return .Sent, ""
@@ -3323,7 +3323,7 @@ State_roomChainsSendEdit :: proc(
 		return strings.clone(state.chat_status_message, context.temp_allocator)
 	}
 	if len(room.queued) > 0 {
-		State_setChatStatus(state, DIRECT_SETTING_UP_TEXT)
+		State_setChatStatus(state, State_settingUpText(state, serverID))
 	}
 	return ""
 }

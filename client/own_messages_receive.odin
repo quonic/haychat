@@ -500,6 +500,14 @@ State_ownDevicesAwaited :: proc(state: ^State, serverID: int) -> bool {
 	return ok && server.own_devices_awaited
 }
 
+// What is said under a message that waits for keys, or for this account's other computers. Static.
+State_settingUpText :: proc(state: ^State, serverID: int) -> string {
+	return(
+		State_ownDevicesAwaited(state, serverID) ? DIRECT_ASKING_OWN_TEXT :
+		DIRECT_SETTING_UP_TEXT \
+	)
+}
+
 // Ends the wait: at once when no other computer of the account is there that could say anything,
 // when those that are online have said everything, or after a minute. Those that are offline are
 // not waited for. What they know comes when they do.
