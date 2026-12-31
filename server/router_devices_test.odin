@@ -44,7 +44,7 @@ routerDevicesTestBegin :: proc(
 	return {peerID = peerID, transport = signIn.transport, query = routerPollDatabaseQuery(h)}
 }
 
-@(private = "file")
+// Hands result to the router as the database's answer to query, and takes both.
 routerDevicesTestAnswer :: proc(
 	h: ^RouterTestHarness,
 	query: DatabaseQuery,

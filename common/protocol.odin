@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 58
+protocolVersion: ProtocolVersion = 59
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -568,6 +568,12 @@ MessageType :: enum {
 	ServerAccountDevices, // ServerAccountDevicesPayload: to the account's own devices
 	// Protocol 58 (#230): who may kick an account may also stop its video.
 	ClientAdminStopVideo, // ClientAdminStopVideoPayload: KickMembers, ends an account's streams
+	// Protocol 59 (#86, own_device_protocol.odin): messages between an account's own devices.
+	ClientOwnDeviceMessage, // ClientOwnDeviceMessagePayload: one for some of the other devices
+	ServerOwnDeviceMessageResult, // ServerOwnDeviceMessageResultPayload: what became of it
+	ClientFetchOwnDeviceMessages, // ClientFetchOwnDeviceMessagesPayload: what waits for me
+	ServerOwnDeviceMessages, // ServerOwnDeviceMessagesPayload: a page of them, or a new one
+	ClientConfirmOwnDeviceMessages, // ClientConfirmOwnDeviceMessagesPayload: I have these
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -2844,6 +2850,8 @@ DatabaseQueryRequest :: union {
 	DatabaseDevicesRequest,
 	// Devices in the member logs, at a start and after a lost connection (protocol 55).
 	DatabaseRepairDevicesRequest,
+	// Messages between an account's devices (protocol 59, common/own_device_protocol.odin).
+	DatabaseOwnDevicesRequest,
 	// Message sync (protocol 53, common/message_sync.odin).
 	DatabaseSyncMessagesRequest,
 	DatabaseChangedDirectsRequest,
@@ -3287,6 +3295,7 @@ DatabaseQueryResult :: union {
 	DatabaseVideoSettingsResult,
 	DatabaseDevicesResult,
 	DatabaseRepairDevicesResult, // Protocol 55
+	DatabaseOwnDevicesResult, // Protocol 59
 	DatabaseSyncMessagesResult,
 	DatabaseChangedDirectsResult,
 	DatabaseSyncMarksResult,

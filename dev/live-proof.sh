@@ -365,6 +365,11 @@ SQL_TESTS+=,server.testMemberLogPagesAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomKeysPerDeviceAgainstPostgreSQL
 SQL_TESTS+=,server.testSealedMessagesOnDeviceChainsAgainstPostgreSQL
 SQL_TESTS+=,server.testRoomDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL
+SQL_TESTS+=,server.testOwnDeviceMessagesWaitForEveryDeviceAgainstPostgreSQL
+SQL_TESTS+=,server.testOwnDeviceMessagesAreRefusedAgainstPostgreSQL
+SQL_TESTS+=,server.testOwnDeviceMailboxHasRoomForEveryoneAgainstPostgreSQL
+SQL_TESTS+=,server.testOwnDeviceMessagesGoWithAgeAndDevicesAgainstPostgreSQL
+SQL_TESTS+=,server.testOwnDeviceMessagesMigrationAgainstPostgreSQL
 # Skipped here: it only measures, with HAYCHAT_CRYPTO_BENCH=1.
 SQL_TESTS+=,server.testRoomDevicesBenchAgainstPostgreSQL
 

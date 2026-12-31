@@ -2093,6 +2093,8 @@ MainRouterState_attachmentsTick :: proc(
 			attachments.nextRemovalPrune = now
 			// The hourly pass of the reports (router_message_reports.odin).
 			state.nextMessageReportSweep = now
+			// That of the messages between an account's computers (router_own_devices.odin).
+			state.nextOwnDevicesExpiry = now
 		}
 	}
 	if !attachments.sweepInFlight && time.tick_diff(attachments.nextSweep, now) >= 0 {
