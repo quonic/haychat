@@ -1944,7 +1944,10 @@ whose answer was lost (#329), with servers and headless clients of its own.
    draft does not have its text; each one that was not is back in eve's draft, and fay never hears
    of it. The same is then checked, in freezes of their own, for an encrypted direct message, for a
    message to an encrypted room whose sender runs `reconnect` before the answer comes (eve's client
-   finds the answer in the history), and for an edit.
+   finds the answer in the history), and for an edit. The server gives up the request it is at when
+   PostgreSQL freezes, which may be another one from just before (a client's `ClientSyncMarks`). The
+   proof reads in the log which one it was. When it was another, eve's must be refused as never
+   sent, and the proof thaws PostgreSQL and tries again with another text, three times at most.
 6. On a database of its own, a `psql` session waits for the lock when the server's sessions are
    ended, and gets it, as a second server would. The server gives up after 60 seconds, says why and
    exits with status 1. This runs beside the other steps, so the proof takes about a minute and a
