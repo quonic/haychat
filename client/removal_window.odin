@@ -124,7 +124,9 @@ State_deviceRemovalWarning :: proc(
 		return DEVICE_REMOVAL_OLDER_WARNING
 	case .Unprotected:
 	}
-	known, hearsAll := State_ownDeviceLists(state), State_hasHeardOfDevices(state)
+	known := State_ownDeviceLists(state)
+	// Without a server nobody has told anything.
+	hearsAll := len(state.config.servers) > 0 && State_hasHeardOfDevices(state)
 	if Config_removedWithOpenKey(state.config, known, deviceKey, hearsAll) {
 		return DEVICE_REMOVAL_WARNING
 	}

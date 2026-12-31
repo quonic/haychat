@@ -1453,6 +1453,14 @@ testARestoreAfterTheComputerWasStolen :: proc(t: ^testing.T) {
 	// The account has the passphrase of the file since.
 	KeysViewTest_clickID(t, &test, "contacts-later")
 	testing.expect_value(t, state.devices.page, DevicesPage.List)
+
+	// The user takes the server out. Then nobody has told any list, and the page still cannot know.
+	for &server in state.config.servers {
+		Server_deinit(&server)
+	}
+	clear(&state.config.servers)
+	warning := State_deviceRemovalWarning(&state, writer)
+	testing.expect_value(t, warning, DEVICE_REMOVAL_UNSURE_WARNING)
 }
 
 // How old a file is, in words.

@@ -2774,7 +2774,8 @@ wrong one. So every page says before the click what happens at once and what can
   own as soon as there is a passphrase, so a locked key from just before then is the account's first one.
   After a change of the passphrase, or when the first computer was not running then, or is gone, nobody
   can tell, and the page says that it does not know. The first computer itself has the open key as long
-  as no server knows another key of it, also when it was removed after the passphrase was set.
+  as no server of this profile knows another key of it, also when it was removed after the passphrase was
+  set. Without a server the page does not know, and a server that is not in this profile may know better.
 - **"Tell your contacts now?"** says whom it goes to: everybody with whom there was a direct message
   in the last 90 days, at most 50 on each server. The text can be changed, because any
   message makes a contact's computer hear of the removal. The page opens again from **Removed
