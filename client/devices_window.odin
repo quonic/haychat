@@ -64,7 +64,8 @@ State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes)
 }
 
 // The computer on which the device got the name that is shown, if that is not this one, else "":
-// another computer can be a stolen one. Temporary or static.
+// another computer can be a stolen one, and call itself like any other. So this says the name that
+// the user gave it here, and without one the day on which it was added. Temporary or static.
 @(private = "file")
 State_deviceNamedOn :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
 	_, from := Config_deviceNameFrom(state.config, deviceKey)
@@ -75,8 +76,17 @@ State_deviceNamedOn :: proc(state: ^State, deviceKey: common.DevicePublicKeyByte
 	if teller == deviceKey {
 		return "that computer itself"
 	}
-	title := State_deviceTitle(state, teller)
-	return title == DEVICE_WITHOUT_NAME ? "another computer" : title
+	if index := Config_ownDeviceIndex(state.config, teller); index >= 0 {
+		if given := state.config.own_devices[index].name; len(given) > 0 {
+			return common.nameInText(given)
+		}
+	}
+	for device in State_ownDeviceLists(state).devices {
+		if day := messageDeviceDate(device.addedAt); device.deviceKey == teller && len(day) > 0 {
+			return fmt.tprintf("the computer added on %s", day)
+		}
+	}
+	return "another computer"
 }
 
 // The account's computers in the order they are listed: this one, then by when they were added. In

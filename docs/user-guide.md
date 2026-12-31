@@ -1263,8 +1263,10 @@ You can use your account on up to five computers at the same time. Each one has 
 you give them names. The names are only for you: they appear on all of your computers, and no server
 and none of your contacts can read them. If you name the same computer differently on two of them,
 each one shows its own name. A name that came from another computer has its origin in the grey line
-below it: "named on Work laptop". Before you remove a computer, look at that line and at the day it was
-added: somebody who has one of your computers can call that one what they like.
+below it: "named on Work laptop", if you gave that one its name here, or "named on the computer added on
+2026-01-03". Before you remove a computer, look at that line and at the days when it was added and last
+seen: somebody who has one of your computers can call that one what they like, and also give names to
+others. A name that you give on this computer stays as it is here.
 
 - **Adding one.** On a computer that has your account: Settings → Devices → **Add a computer…**.
   HayChat writes a file. Take it to the new computer, start HayChat there, choose **Restore from a

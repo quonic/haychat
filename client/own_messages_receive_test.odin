@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // What a computer makes of what the account's other ones say (own_messages_receive.odin,
 // keystore_pin_sources.odin), whatever a server does with the messages.
@@ -703,23 +704,31 @@ testDeviceNamesReachTheOthers :: proc(t: ^testing.T) {
 
 // A stolen laptop that is still on the list says that the desktop is the laptop and the other way
 // round, as of a time that nothing can be newer than. The desktop has named itself, so that name
-// stays, and what the laptop says of others lasts until the user names them again.
+// stays. What the laptop says of others lasts until the user names them again, and it can say it
+// once more. Only a name that was given on the phone lasts there. The page says who gave a name,
+// and does not call that one what it calls itself.
 @(test)
 testAStolenComputerCannotSwapNames :: proc(t: ^testing.T) {
 	net: OwnTestNet
 	OwnTestNet_begin(t, &net)
 	defer OwnTestNet_end(&net)
 	desktop := OwnTestNet_add(&net, "desktop", withFiles = true)
+	net.listed += DEVICE_DAY_SECONDS
 	laptop := OwnTestNet_add(&net, "laptop")
+	net.listed += DEVICE_DAY_SECONDS
 	phone := OwnTestNet_add(&net, "phone", withFiles = true)
 	tablet := OwnTestNet_add(&net, "tablet")
+	// Of two names the newer one counts, by the computer's clock, so they must not be from the same
+	// millisecond.
 	name :: proc(computer, of: ^OwnTestComputer, name: string) {
+		time.sleep(2 * time.Millisecond)
 		named := State_nameDevice(&computer.state, of.device.key, name)
 		assert(named, "expected the computer named")
 	}
-	say :: proc(net: ^OwnTestNet, from, to, of: ^OwnTestComputer, name: string) {
+	say :: proc(net: ^OwnTestNet, from, to, of: ^OwnTestComputer, name: string, at: u64) {
+		time.sleep(2 * time.Millisecond)
 		buffer: [256]u8
-		content := common.encodeOwnDeviceName({of.device.key, max(u64), name}, buffer[:])
+		content := common.encodeOwnDeviceName({of.device.key, at, name}, buffer[:])
 		letter := OwnTestNet_say(net, from, .A, {{.DeviceName, content}})
 		hand(net, to, letter)
 	}
@@ -733,8 +742,9 @@ testAStolenComputerCannotSwapNames :: proc(t: ^testing.T) {
 	testing.expect_value(t, title(phone, desktop), "Desktop")
 	testing.expect_value(t, title(phone, laptop), "Laptop")
 
-	say(&net, laptop, phone, desktop, "Laptop")
-	say(&net, laptop, phone, tablet, "Laptop")
+	LAST :: max(u64)
+	say(&net, laptop, phone, desktop, "Laptop", LAST)
+	say(&net, laptop, phone, tablet, "Laptop", LAST - 2)
 	testing.expect_value(t, title(phone, desktop), "Desktop")
 	// The tablet has not said what it is called.
 	testing.expect_value(t, title(phone, tablet), "Laptop")
@@ -744,26 +754,39 @@ testAStolenComputerCannotSwapNames :: proc(t: ^testing.T) {
 	testing.expect_value(t, title(phone, tablet), "Our tablet")
 
 	// It can call itself anything, and the page says that it did so itself.
-	say(&net, laptop, phone, laptop, "Desktop")
+	say(&net, laptop, phone, laptop, "Desktop", LAST)
 	testing.expect_value(t, title(phone, laptop), "Desktop")
 	OwnTestComputer_restart(&net, phone)
-	rows := buildDeviceRows(&phone.state)
-	expectAbout :: proc(t: ^testing.T, rows: []DeviceRowView, of: ^OwnTestComputer, text: string) {
-		for row in rows {
-			if row.deviceKey == of.device.key {
-				testing.expectf(t, strings.contains(row.about, text), "%s: %s", row.title, row.about)
-				return
+	// Without namedOn the row must not say that the name comes from anywhere else.
+	expectRow :: proc(
+		t: ^testing.T,
+		phone, of: ^OwnTestComputer,
+		title, namedOn: string,
+		loc := #caller_location,
+	) {
+		for row in buildDeviceRows(&phone.state) {
+			if row.deviceKey != of.device.key {
+				continue
 			}
+			testing.expect_value(t, row.title, title, loc)
+			_, _, said := strings.partition(row.about, " · named on ")
+			said, _, _ = strings.partition(said, " · ")
+			testing.expect_value(t, said, namedOn, loc)
+			return
 		}
-		testing.fail_now(t, "expected a row for the computer")
+		testing.fail_now(t, "expected a row for the computer", loc)
 	}
-	expectAbout(t, rows[:], laptop, " · named on that computer itself")
-	expectAbout(t, rows[:], tablet, " · named on Desktop")
+	expectRow(t, phone, laptop, "Desktop", "that computer itself")
+	expectRow(t, phone, tablet, "Our tablet", "the computer added on 1970-01-01")
+	say(&net, laptop, phone, tablet, "Laptop", LAST - 1)
+	expectRow(t, phone, tablet, "Laptop", "the computer added on 1970-01-02")
+
 	name(phone, laptop, "The stolen one")
-	for row in buildDeviceRows(&phone.state) {
-		named := strings.contains(row.about, "named on")
-		testing.expect_value(t, named, row.deviceKey != laptop.device.key && !row.isThis)
-	}
+	expectRow(t, phone, laptop, "The stolen one", "")
+	expectRow(t, phone, tablet, "Laptop", "The stolen one")
+	name(phone, tablet, "Tablet")
+	say(&net, laptop, phone, tablet, "Laptop too", LAST)
+	expectRow(t, phone, tablet, "Tablet", "")
 }
 
 // Another computer has checked a room's member log further than this one: this one asks the server
