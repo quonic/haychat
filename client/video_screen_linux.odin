@@ -471,7 +471,8 @@ videoOpenScreenX11 :: proc(
 		width  = options.rect.width,
 		height = options.rect.height,
 	}
-	if rect.width <= 0 || rect.height <= 0 {
+	fromMonitor := rect.width <= 0 || rect.height <= 0
+	if fromMonitor {
 		monitors, driver, listed := videoScreenMonitors(context.temp_allocator)
 		if !listed {
 			VideoScreenOpenResult_fail(result, .Unavailable, "SDL lists no displays")
@@ -502,6 +503,7 @@ videoOpenScreenX11 :: proc(
 		rect,
 		options.drawCursor,
 		message[:],
+		fromMonitor = fromMonitor,
 	)
 	if !opened {
 		VideoScreenOpenResult_fail(result, .Failed, string(message[:length]))
@@ -594,7 +596,7 @@ videoScreenX11NextFrame :: proc(
 			state,
 			limit,
 			.EndOfStream,
-			"the shared monitor was turned off or disconnected",
+			"the shared monitor was turned off or disconnected, or kept changing; share it again",
 		)
 	case .Error:
 		if screencast.x11FollowsMonitor(&state.capture) {

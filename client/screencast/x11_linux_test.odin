@@ -7,6 +7,7 @@ package screencast
 // display. Without Xvfb the tests skip, unless
 // HAYCHAT_REQUIRE_SCREENCAST_TESTS=1 makes that a failure.
 
+import "base:runtime"
 import "core:c"
 import "core:dynlib"
 import "core:fmt"
@@ -439,6 +440,89 @@ testX11WithoutAFollowedMonitorReportsTheMove :: proc(t: ^testing.T) {
 	assert(part.x11.Pending(part.display) == 0, "no events for a capture that follows nothing")
 }
 
+// A list of monitors that is older than the last change: the share does not start on a rectangle
+// that nobody follows.
+@(test)
+testX11RefusesAMonitorThatIsNoLongerThere :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {640, 0, 640, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	open :: proc(test: ^TestDisplay, rect: X11Rect) -> (opened, follows: bool, text: string) {
+		message: [256]u8
+		part: X11Capture
+		length: int
+		length, opened = x11Open(&part, test.name, rect, false, message[:], fromMonitor = true)
+		follows = x11FollowsMonitor(&part)
+		x11Close(&part)
+		return opened, follows, fmt.tprint(string(message[:length]))
+	}
+	opened, follows, text := open(&test, {640, 0, 640, 480})
+	assert(opened && follows, fmt.tprintf("the monitor is there: %s", text))
+	monitormock.setMode(&monitor, 1280, 480, {0, 0, 640, 480})
+	opened, _, text = open(&test, {640, 0, 640, 480})
+	assert(!opened && strings.contains(text, "the monitors changed"), fmt.tprintf("got %q", text))
+	// What SDL lists without RandR.
+	opened, follows, text = open(&test, {0, 0, 1280, 480})
+	assert(opened && !follows, fmt.tprintf("the whole root window: %s", text))
+}
+
+// What the X server's answers are changed by, in the middle of reading them.
+@(private = "file")
+TornRead :: struct {
+	getCrtcInfo: type_of(XRandRSymbols{}.RRGetCrtcInfo),
+	monitor:     ^monitormock.Monitor,
+	changes:     int,
+	context_:    runtime.Context,
+}
+
+@(private = "file")
+tornRead: TornRead
+
+// Monitors that change between two requests of one read: it is read again, so mirrors that
+// changed together never look separated. Only one test may use tornRead.
+@(test)
+testX11ReadsTheMonitorsAgainWhenTheyChangeMeanwhile :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {0, 0, 1280, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	tornRead = {
+		getCrtcInfo = capture.xrandr.RRGetCrtcInfo,
+		monitor     = &monitor,
+		context_    = context,
+	}
+	defer tornRead = {}
+	capture.xrandr.RRGetCrtcInfo =
+	proc "c" (display: rawptr, resources: ^XRRScreenResources, crtc: c.ulong) -> ^XRRCrtcInfo {
+		context = tornRead.context_
+		info := tornRead.getCrtcInfo(display, resources, crtc)
+		if tornRead.changes > 0 {
+			tornRead.changes -= 1
+			width := 640 + 8 * tornRead.changes
+			monitormock.setMode(tornRead.monitor, width, 400, {0, 0, width, 400})
+		}
+		return info
+	}
+	buffer: [X11_MONITORS_MAX]X11Monitor
+	tornRead.changes = 2
+	monitors, ok := x11ReadMonitors(&capture, buffer[:])
+	assert(ok && len(monitors) == 1, "the third read is one of a moment")
+	assert(
+		monitors[0].rect == X11Rect{0, 0, 640, 400},
+		fmt.tprintf("want the last mode, got %v", monitors[0].rect),
+	)
+	tornRead.changes = X11_MONITORS_ATTEMPTS
+	_, ok = x11ReadMonitors(&capture, buffer[:])
+	assert(!ok && capture.rectStale, "monitors that keep changing are not known")
+}
+
 // Which outputs are followed, and what a change makes of them. Xvfb has one monitor, so the
 // choice between several is tested here.
 @(test)
@@ -646,8 +730,8 @@ testX11CapturesOpenAndCloseOnSeveralThreads :: proc(t: ^testing.T) {
 	run := OpenAndCloseRun {
 		displayName = test.name,
 	}
-	// Three, because x11ErrorState has room for 16 captures in the whole process, and the tests
-	// beside this one have up to 13 open.
+	// Three, because x11ErrorState has room for 32 captures in the whole process, and the tests
+	// beside this one have up to 16 open.
 	workers: [3]^thread.Thread
 	started := 0
 	for &worker in workers {

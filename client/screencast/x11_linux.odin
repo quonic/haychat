@@ -276,8 +276,8 @@ x11ExtensionLock: sync.Mutex
 @(private)
 x11ErrorState: struct {
 	mutex:    sync.Mutex,
-	displays: [16]rawptr,
-	errors:   [16]int,
+	displays: [32]rawptr,
+	errors:   [32]int,
 	previous: XErrorHandler,
 	users:    int,
 }
@@ -393,13 +393,16 @@ x11Available :: proc() -> bool {
 // x11Open opens displayName (empty: $DISPLAY) and prepares to capture rect of its root window
 // (a zero rect is the whole root, whatever monitors it has). A rect that is a monitor's follows
 // that monitor (x11FollowsMonitor). drawCursor draws the pointer in when XFixes is there.
-// message gets the reason on failure.
+// fromMonitor says that rect was read from a list of monitors: the open then fails when RandR
+// finds no monitor there, because the fixed rectangle could show another one after the next
+// change. message gets the reason on failure.
 x11Open :: proc(
 	capture: ^X11Capture,
 	displayName: string,
 	rect: X11Rect,
 	drawCursor: bool,
 	message: []u8,
+	fromMonitor := false,
 ) -> (
 	length: int,
 	ok: bool,
@@ -477,22 +480,50 @@ x11Open :: proc(
 		}
 	}
 	if rect.width > 0 && rect.height > 0 {
-		x11FollowMonitor(capture)
+		switch x11FollowMonitor(capture) {
+		case .Followed, .NoRandR:
+		case .NoMonitor:
+			// SDL without RandR, or without a monitor, lists the whole root window as one display.
+			wholeRoot := rect == X11Rect{0, 0, rootWidth, rootHeight}
+			if fromMonitor && !wholeRoot {
+				x11Close(capture)
+				return len(dbusload.bprint(message, X11_MONITORS_CHANGED)), false
+			}
+		case .Unreadable:
+			if fromMonitor {
+				x11Close(capture)
+				return len(dbusload.bprint(message, X11_MONITORS_CHANGED)), false
+			}
+		}
 	}
 	return 0, true
 }
 
-// Finds the RandR outputs that show the capture's rectangle and asks for their changes. Without
-// libXrandr or RandR 1.3, or for a rectangle that is no monitor's, nothing is followed.
+@(private = "file")
+X11_MONITORS_CHANGED :: "the monitors changed; share it again"
+
 @(private)
-x11FollowMonitor :: proc(capture: ^X11Capture) {
+X11FollowStart :: enum {
+	Followed,
+	// No libXrandr, or a server without RandR 1.3.
+	NoRandR,
+	// No output shows the rectangle, or more mirror each other there than can be followed.
+	NoMonitor,
+	// The outputs kept changing, or are too many.
+	Unreadable,
+}
+
+// Finds the RandR outputs that show the capture's rectangle and asks for their changes. Nothing
+// is followed unless it returns Followed.
+@(private)
+x11FollowMonitor :: proc(capture: ^X11Capture) -> X11FollowStart {
 	_, loaded := dynlib.initialize_symbols(&capture.xrandr, XRANDR_LIBRARY, "X")
 	if !loaded || !x11SymbolsComplete(&capture.xrandr, size_of(capture.xrandr)) {
 		if capture.xrandr.__handle != nil {
 			_ = dynlib.unload_library(capture.xrandr.__handle)
 		}
 		capture.xrandr = {}
-		return
+		return .NoRandR
 	}
 	// The library stays until x11Close: closing a display that RandR was used on calls into it.
 	defer _ = x11TakeErrors(capture)
@@ -505,19 +536,22 @@ x11FollowMonitor :: proc(capture: ^X11Capture) {
 	   capture.xrandr.RRQueryVersion(capture.display, &major, &minor) == 0 ||
 	   major < 1 ||
 	   (major == 1 && minor < 3) {
-		return
+		return .NoRandR
 	}
 	// Asked for before the look, so that no change falls between the two.
 	capture.xrandr.RRSelectInput(capture.display, capture.root, X11_RR_SCREEN_CHANGE_NOTIFY_MASK)
 	buffer: [X11_MONITORS_MAX]X11Monitor
-	if monitors, ok := x11ReadMonitors(capture, buffer[:]); ok {
+	monitors, readable := x11ReadMonitors(capture, buffer[:])
+	if readable {
 		capture.followedCount = x11MonitorsShowing(monitors, capture.rect, capture.followed[:])
 	}
-	if capture.followedCount == 0 {
-		// Nobody would take the events from Xlib's queue.
-		capture.xrandr.RRSelectInput(capture.display, capture.root, 0)
-		_ = capture.x11.Sync(capture.display, true)
+	if capture.followedCount > 0 {
+		return .Followed
 	}
+	// Nobody would take the events from Xlib's queue.
+	capture.xrandr.RRSelectInput(capture.display, capture.root, 0)
+	_ = capture.x11.Sync(capture.display, true)
+	return .NoMonitor if readable else .Unreadable
 }
 
 // An output that is on, and what it shows of the root window.

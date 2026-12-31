@@ -358,7 +358,7 @@ testVideoScreenX11SourceFollowsTheMonitor :: proc(t: ^testing.T) {
 	assert(ended == .EndOfStream, fmt.tprintf("want the end, got %v", ended))
 	assert(gone >= VIDEO_X11_MONITOR_GONE_MS, fmt.tprintf("ended after %.0f ms", gone))
 	assert(
-		strings.contains(VideoSource_lastError(&source), "turned off or disconnected"),
+		strings.contains(VideoSource_lastError(&source), "turned off or disconnected, or kept changing"),
 		fmt.tprintf("want the reason, got %q", VideoSource_lastError(&source)),
 	)
 }
