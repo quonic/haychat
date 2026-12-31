@@ -15,8 +15,10 @@ package client
 //   ends or the portal's connection closes; a PipeWire failure is Error.
 // - screen:x11: XShm of one monitor's rectangle of the root window, the monitor's bounds
 //   taken from SDL's displays when the source opens (on the main thread: SDL's display calls
-//   belong there); BGRx at the requested rate, the cursor drawn in through XFixes. It ends
-//   when the monitor no longer fits the screen (a mode change): share it again.
+//   belong there); BGRx at the requested rate, the cursor drawn in through XFixes. With RandR
+//   it follows the monitor through mode changes and moves (each frame carries its size), and
+//   ends when the monitor has been off the screen VIDEO_X11_MONITOR_GONE_MS. Without RandR it
+//   ends when the monitor no longer fits the screen: share it again.
 //
 // Opening the portal blocks while the desktop's picker is open: call videoOpenScreenPortal off
 // the UI thread (VideoScreenPortalOptions.cancel gives up from another one).
@@ -30,6 +32,12 @@ import "screencast"
 import "vpx"
 
 VIDEO_SCREEN_FIRST_FRAME_TIMEOUT_MS :: 10_000
+// How long a followed X11 monitor may be off the screen (or the grabs fail) before the share
+// ends: programs that set modes turn a monitor off first, and a monitor takes a moment to come
+// back. As VIDEO_DXGI_DISPLAY_GONE_MS.
+VIDEO_X11_MONITOR_GONE_MS :: 3_000
+// How often such a monitor is looked for.
+VIDEO_X11_RETRY_MS :: 100
 
 // videoScreenDefaultBackend: the portal in a Wayland session, X11 capture in an X11 one.
 videoScreenDefaultBackend :: proc() -> VideoScreenBackend {
@@ -432,6 +440,9 @@ VideoScreenX11Source :: struct {
 	capture:     screencast.X11Capture,
 	pacer:       VideoScreenPacer,
 	index:       u64,
+	// Since when the followed monitor gives no picture.
+	lost:        bool,
+	lostSince:   time.Tick,
 	isEnded:     bool,
 	ended:       VideoSourceResult,
 	stats:       VideoScreenStats,
@@ -529,6 +540,28 @@ VideoScreenX11Source_end :: proc(
 }
 
 @(private = "file")
+X11_CAPTURE_FAILED :: "capturing the X11 screen failed"
+
+// No picture of the followed monitor now: the next call looks again, until the monitor has been
+// gone too long and the source ends with result and text.
+@(private = "file")
+VideoScreenX11Source_wait :: proc(
+	state: ^VideoScreenX11Source,
+	limit: time.Duration,
+	result: VideoSourceResult,
+	text: string,
+) -> VideoSourceResult {
+	if !state.lost {
+		state.lost = true
+		state.lostSince = time.tick_now()
+	} else if time.tick_since(state.lostSince) >= VIDEO_X11_MONITOR_GONE_MS * time.Millisecond {
+		return VideoScreenX11Source_end(state, result, text)
+	}
+	time.sleep(min(limit, VIDEO_X11_RETRY_MS * time.Millisecond))
+	return .NoFrame
+}
+
+@(private = "file")
 videoScreenX11NextFrame :: proc(
 	data: rawptr,
 	frame: ^VideoSourceFrame,
@@ -551,14 +584,25 @@ videoScreenX11NextFrame :: proc(
 	switch screencast.x11Grab(&state.capture, &grabbed) {
 	case .Frame:
 	case .Moved:
-		return VideoScreenX11Source_end(
+		text := "the monitor's size changed; share it again"
+		if screencast.x11FollowsMonitor(&state.capture) {
+			text = "the mirrored monitors no longer show the same; share it again"
+		}
+		return VideoScreenX11Source_end(state, .EndOfStream, text)
+	case .MonitorGone:
+		return VideoScreenX11Source_wait(
 			state,
+			limit,
 			.EndOfStream,
-			"the monitor's size changed; share it again",
+			"the shared monitor was turned off or disconnected",
 		)
 	case .Error:
-		return VideoScreenX11Source_end(state, .Error, "capturing the X11 screen failed")
+		if screencast.x11FollowsMonitor(&state.capture) {
+			return VideoScreenX11Source_wait(state, limit, .Error, X11_CAPTURE_FAILED)
+		}
+		return VideoScreenX11Source_end(state, .Error, X11_CAPTURE_FAILED)
 	}
+	state.lost = false
 	timestamp := VideoScreenPacer_take(&state.pacer)
 	frame^ = {
 		format    = vpx.PixelFormat(grabbed.format),
@@ -576,6 +620,7 @@ videoScreenX11NextFrame :: proc(
 	state.stats.width = frame.width
 	state.stats.height = frame.height
 	state.stats.format = frame.format
+	state.stats.usesShm = screencast.x11UsesShm(&state.capture)
 	sync.mutex_unlock(&state.statsMutex)
 	return .Frame
 }

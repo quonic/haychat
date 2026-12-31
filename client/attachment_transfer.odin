@@ -978,7 +978,7 @@ clientTransferClose :: proc(transfer: ^ClientTransfer, discardPart := false) {
 	}
 	if discardPart && transfer.ownsPart {
 		transfer.ownsPart = false
-		_ = os.remove(transfer.partPath)
+		_ = os.remove(transferFileName(transfer.partPath))
 	}
 }
 
@@ -1171,7 +1171,8 @@ clientTransferOpenPart :: proc(
 	worker: ^ClientTransferWorker,
 	transfer: ^ClientTransfer,
 ) -> string {
-	file, err := os.open(transfer.partPath, {.Write, .Create, .Trunc}, os.perm(0o600))
+	name := transferFileName(transfer.partPath)
+	file, err := os.open(name, {.Write, .Create, .Trunc}, os.perm(0o600))
 	if err != nil {
 		return fmt.tprintf("cannot write %s: %v", transfer.partPath, err)
 	}
@@ -1213,7 +1214,8 @@ clientTransferDownloadDone :: proc(worker: ^ClientTransferWorker, transfer: ^Cli
 	} else {
 		syncOK := os.sync(transfer.file) == nil
 		clientTransferClose(transfer)
-		if !syncOK || os.rename(transfer.partPath, transfer.path) != nil {
+		from, to := transferFileName(transfer.partPath), transferFileName(transfer.path)
+		if !syncOK || os.rename(from, to) != nil {
 			clientTransferFail(worker, transfer, "cannot save the file")
 			return
 		}

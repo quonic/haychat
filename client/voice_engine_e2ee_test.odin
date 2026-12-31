@@ -87,6 +87,84 @@ voiceE2EETestSteps :: proc(engine: ^VoiceEngine, count: int) {
 	}
 }
 
+// Voice activity sends the frame before the opening one too (#35). It is sealed under its own
+// sequence, which is the nonce, so in order and each once.
+@(test)
+testVoiceEngineSealsTheFrameBeforeTheOpeningOne :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	outbound := VoiceE2EETestOutbound {
+		allSealed = true,
+	}
+	defer delete(outbound.lengths)
+	engine := voiceE2EETestEngine(&outbound)
+	defer VoiceEngine_destroy(engine)
+	VoiceEngine_setGateMode(engine, .VoiceActivity)
+	VoiceEngine_setSendKey(engine, voiceE2EETestKey(0, 1))
+	VoiceEngine_setSpeakerKeys(engine, VOICE_LOOPBACK_USER_ID, voiceE2EETestKey(0, 1), {})
+	TALKS :: 3
+	for _ in 0 ..< TALKS {
+		voiceE2EETestSteps(engine, 6)
+		VoiceEngine_setMuted(engine, true)
+		voiceE2EETestSteps(engine, 20)
+		VoiceEngine_setMuted(engine, false)
+	}
+	snapshot := VoiceEngine_snapshot(engine)
+	assert(
+		outbound.count == TALKS * 6 && outbound.allSealed && !outbound.sequenceBack,
+		fmt.tprintf("expected every frame sealed once and in order, got %v", outbound),
+	)
+	stats := snapshot.stats.e2ee
+	assert(
+		stats.framesSealed == TALKS * 6 &&
+		stats.framesOpened == TALKS * 6 &&
+		stats.sequenceRefused == 0,
+		fmt.tprintf("expected every frame sealed and opened, got %v", stats),
+	)
+	for length in outbound.lengths {
+		assert(length == outbound.lengths[0], "expected one size for every frame")
+	}
+}
+
+// The send key changes between the first loud frame and the one that opens the gate (#35): both go
+// out under the new one, and without a key neither does.
+@(test)
+testVoiceEngineSealsTheHeldFrameWithTheKeyOfItsSending :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	for cleared in ([]bool{false, true}) {
+		outbound := VoiceE2EETestOutbound {
+			allSealed = true,
+		}
+		defer delete(outbound.lengths)
+		engine := voiceE2EETestEngine(&outbound)
+		defer VoiceEngine_destroy(engine)
+		VoiceEngine_setGateMode(engine, .VoiceActivity)
+		VoiceEngine_setSendKey(engine, voiceE2EETestKey(0, 1))
+		// The listener has only the new key, so a frame under the old one would not open.
+		VoiceEngine_setSpeakerKeys(engine, VOICE_LOOPBACK_USER_ID, voiceE2EETestKey(1, 2), {})
+		voiceE2EETestSteps(engine, 1)
+		if cleared {
+			VoiceEngine_clearSendKey(engine)
+		} else {
+			VoiceEngine_setSendKey(engine, voiceE2EETestKey(1, 2))
+		}
+		voiceE2EETestSteps(engine, 1)
+		stats := VoiceEngine_snapshot(engine).stats.e2ee
+		sent := cleared ? 0 : 2
+		assert(
+			outbound.count == sent &&
+			outbound.allSealed &&
+			!outbound.sequenceBack &&
+			stats.framesSealed == u64(sent) &&
+			stats.framesOpened == u64(sent),
+			fmt.tprintf("cleared %v: expected %d frames, got %v %v", cleared, sent, outbound, stats),
+		)
+	}
+}
+
 @(test)
 testVoiceEngineSealsAndOpensWithItsKeyTable :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
