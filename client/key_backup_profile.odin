@@ -702,6 +702,14 @@ keyBackupMakeDevice :: proc(
 			Config_lockedKeyDevice(next, device.deviceKey).confirmed_at = device.lockedAt
 		}
 	}
+	// Which computers were lost, as every key store in the file says that has heard of it. Then the
+	// names from the file that such a one had given go too.
+	for store in contents.stores {
+		for lost in store.lostDevices {
+			Config_learnLostDevice(next, lost)
+		}
+	}
+	Config_takeBackAllNames(next)
 	// The computer that wrote the backup goes at once if there is no room without that.
 	removed: [dynamic; 2]common.DevicePublicKeyBytes
 	writer := Config_currentDevice(next^, contents.device)
@@ -816,6 +824,9 @@ keyBackupSettleCacheFiles :: proc(
 	accountKey, _ := common.identityPublicKeyFromHex(next.public_key)
 	for &store in contents.stores {
 		keyBackupDatePins(&store, accountKey, contents.createdAt)
+		// The config has these words by now (keyBackupMakeDevice), and they are used on the store
+		// again when it is read: another file may have brought back what they took away.
+		clear(&store.lostDevices)
 		if contents.namesDevice {
 			KeyStore_marksCameFrom(&store, contents.device, contents.createdAt)
 		}
@@ -886,6 +897,8 @@ keyBackupDatePins :: proc(
 // - The contacts (keyBackupKeepPins).
 // - The heads of the rooms' member logs (keyBackupLaterHead).
 // - The direct conversations that are encrypted: the ones of both.
+// - What a lost computer had said and this one took back, and the answers about what it did in
+//   rooms (KeyStore_takeLost).
 // - How far this computer has fetched its messages, which stay where they are. This is not the
 //   higher of two: the backup's says nothing about the files here (KeyStore_forgetSync).
 //
@@ -909,6 +922,7 @@ keyBackupKeepLearned :: proc(restored, own: ^KeyStore, madeAt: i64) {
 			KeyStore_markConversationEncrypted(restored, conversation.peer_user_id)
 		}
 	}
+	KeyStore_takeLost(restored, own^)
 	restored.sync, own.sync = own.sync, restored.sync
 }
 

@@ -18,6 +18,7 @@ import "core:strings"
 // - The names that the user gave to devices here. Those that other computers told are theirs to
 //   pass on (ConfigToldName).
 // - The account key behind the passphrase, once this computer has it in no other form.
+// - The computers that the user called lost, and what the user answered here about the rooms.
 
 // How long after a change the key stores are looked through. A sign-in and a page of keys change
 // many contacts one after the other. Every computer in a room checks the same new entry, and the
@@ -54,6 +55,53 @@ State_ownFactsTick :: proc(state: ^State) {
 		State_retellHeads(state)
 	}
 	State_retellLockedKey(state)
+	State_retellLost(state)
+}
+
+// The user's word about each lost computer, by itself, and with the answers about the rooms of each
+// server. What was answered on another computer is that one's to pass on. heardFrom as for
+// OwnMessages_retellEnd.
+State_retellLost :: proc(state: ^State, heardFrom: Maybe(common.DevicePublicKeyBytes) = nil) {
+	own := &state.ownMessages
+	if own.knowsLost {
+		return
+	}
+	own.knowsLost = true
+	retelling := OwnMessages_retell(own, {.RemovedDeviceAnswers})
+	buffer: [OWN_TOLD_MAX_BYTES]u8
+	known := State_ownDeviceLists(state)
+	for lost in State_lostDevices(state) {
+		lost := lost
+		word, _ := common.encodeLostAnswers(lost, {}, nil, buffer[:])
+		subject := ownDigest(.RemovedDeviceAnswers, lost.deviceKey[:])
+		OwnMessages_tell(own, &retelling, .RemovedDeviceAnswers, subject, word)
+		current := common.KnownDeviceLists_currentDevice(known, lost.deviceKey)
+		for &e2ee in state.e2ee {
+			answers := make([dynamic]common.LostAnswer, 0, 8, context.temp_allocator)
+			for answer in e2ee.store.lostAnswers {
+				if answer.deviceKey == current && answer.toldBy == {} {
+					append(&answers, answer.answer)
+				}
+			}
+			slice.sort_by(answers[:], common.lostAnswerIsBefore)
+			serverKey, rest := e2ee.store.serverPublicKey, answers[:]
+			for part := 0; len(rest) > 0; part += 1 {
+				content, count := common.encodeLostAnswers(lost, serverKey, rest, buffer[:])
+				if content == nil || count == 0 {
+					break
+				}
+				rest = rest[count:]
+				subject = ownDigest(
+					.RemovedDeviceAnswers,
+					lost.deviceKey[:],
+					serverKey[:],
+					ownNumber(part),
+				)
+				OwnMessages_tell(own, &retelling, .RemovedDeviceAnswers, subject, content)
+			}
+		}
+	}
+	OwnMessages_retellEnd(state, retelling, heardFrom)
 }
 
 // The locked account key (account_passphrase.odin). A computer tells it only once the clear key has

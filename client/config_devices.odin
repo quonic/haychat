@@ -92,6 +92,7 @@ Config_swapDevices :: proc(config, next: ^Config) {
 	swap(&config.own_devices, &next.own_devices)
 	swap(&config.account_key_successor, &next.account_key_successor)
 	swap(&config.told_device_names, &next.told_device_names)
+	swap(&config.lost_devices, &next.lost_devices)
 	swap(&config.older_encryption_keys, &next.older_encryption_keys)
 	swap(&config.openingKeys, &next.openingKeys)
 	swap(&config.encryption_private_key, &next.encryption_private_key)
@@ -140,6 +141,10 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 				told_at = told.told_at,
 			},
 		)
+	}
+	clone.lost_devices = make([dynamic]string, 0, len(config.lost_devices))
+	for lost in config.lost_devices {
+		append(&clone.lost_devices, strings.clone(lost))
 	}
 	clone.key_backups = make([dynamic]ConfigKeyBackup, 0, len(config.key_backups))
 	for backup in config.key_backups {
@@ -217,6 +222,11 @@ Config_deinitDevices :: proc(config: ^Config) {
 	}
 	delete(config.told_device_names)
 	config.told_device_names = nil
+	for lost in config.lost_devices {
+		delete(lost)
+	}
+	delete(config.lost_devices)
+	config.lost_devices = nil
 	for backup in config.key_backups {
 		delete(backup.path)
 	}

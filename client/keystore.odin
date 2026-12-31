@@ -21,12 +21,12 @@ import "core:strings"
 // without ML-KEM keys, format 5 without cache_files, format 6 without devices, sign_in_number and
 // signed_in_name, format 7 without sync and what cache_files says of cursors, format 8 without the
 // device_key of room_chains, format 9 without restored_from, format 10 without key_changed and
-// told_by, and format 11 without account_key_successor; an older file loads as is and is written
-// back as format 12, which an older build reads only read-only, so it never drops what it does not
-// know):
+// told_by, format 11 without account_key_successor, and format 12 without lost_devices, taken_back
+// and lost_answers; an older file loads as is and is written back as format 13, which an older
+// build reads only read-only, so it never drops what it does not know):
 //
 //   {
-//     "format": 12,
+//     "format": 13,
 //     "server_public_key": "<hex identity key of the server>",
 //     "sign_in_number": 12, "signed_in_name": "alice",
 //     "users": [{"user_id": 2, "identity_public_key": "<hex>", "verified": false,
@@ -50,7 +50,13 @@ import "core:strings"
 //                      "erase_at": 1731600000, "ended_at": 1731600000,
 //                      "cursor": 40210, "mark": 40198, "sync_again": true}],
 //     "sync": {"history_id": "<hex 16>", "direct_cursor": 40180, "signed_in_seconds": 90210,
-//              "seen": [{"room_id": 5, "change_id": 40215, "seconds": 86400}]}
+//              "seen": [{"room_id": 5, "change_id": 40215, "seconds": 86400}]},
+//     "lost_devices": ["<hex, 112 bytes>"],
+//     "taken_back": [{"user_id": 2, "device_key": "<hex>", "at": 1731600000,
+//                     "mark": true, "key": false}],
+//     "lost_answers": [{"device_key": "<hex>", "room_id": 5, "user_id": 2, "did": 1,
+//                       "stays": false, "answered_at": 1731600000000,
+//                       "told_by": "<hex>", "told_at": 1731600000}]
 //   }
 //
 // cache_files (#85, docs/plan/2026-12-24-forward-secrecy.md 4.4) says of each conversation's
@@ -128,6 +134,8 @@ import "core:strings"
 // sent or opened on this server. It only ever gains entries: once a conversation is encrypted
 // the client never treats a plaintext message in it as normal (no silent downgrade).
 //
+// The last three are about lost or stolen computers of this account (keystore_lost.odin).
+//
 // Pins are security state and are never overwritten silently: a file that does not parse, has
 // an entry that does not validate, names another server, or has a newer format than this build
 // knows is used read-only (KeyStore.writable false, KeyStore.loadError says why) and never
@@ -136,7 +144,7 @@ import "core:strings"
 //
 // The GUI and the headless harness both write it (State.keyStoreDir); tests keep it in memory.
 
-KEY_STORE_FORMAT :: 12
+KEY_STORE_FORMAT :: 13
 KEY_STORE_DIR_NAME :: "keys"
 
 // The file's shape. Strings are hex; every value is owned while it is decoded.
@@ -301,6 +309,10 @@ KeyStoreFile :: struct {
 	direct_conversations: [dynamic]KeyStoreFileDirectConversation,
 	cache_files:          [dynamic]KeyStoreFileCacheFile,
 	sync:                 KeyStoreFileSync,
+	// Format 13.
+	lost_devices:         [dynamic]string `json:"lost_devices,omitempty"`,
+	taken_back:           [dynamic]KeyStoreFileTakenBack `json:"taken_back,omitempty"`,
+	lost_answers:         [dynamic]KeyStoreFileLostAnswer `json:"lost_answers,omitempty"`,
 }
 
 KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
@@ -328,6 +340,19 @@ KeyStoreFile_deinit :: proc(file: ^KeyStoreFile) {
 	delete(file.cache_files)
 	delete(file.sync.history_id)
 	delete(file.sync.seen)
+	for lost in file.lost_devices {
+		delete(lost)
+	}
+	delete(file.lost_devices)
+	for entry in file.taken_back {
+		delete(entry.device_key)
+	}
+	delete(file.taken_back)
+	for answer in file.lost_answers {
+		delete(answer.device_key)
+		delete(answer.told_by)
+	}
+	delete(file.lost_answers)
 	file^ = {}
 }
 
@@ -383,6 +408,10 @@ KeyStore :: struct {
 	directConversations: [dynamic]KeyStoreFileDirectConversation,
 	cacheFiles:          [dynamic]KeyStoreCacheFile,
 	sync:                KeyStoreSync,
+	// Computers of this account that were lost (keystore_lost.odin).
+	lostDevices:         [dynamic]common.LostDevice,
+	takenBack:           [dynamic]KeyStoreTakenBack,
+	lostAnswers:         [dynamic]KeyStoreLostAnswer,
 }
 
 KeyStore_deinit :: proc(store: ^KeyStore) {
@@ -398,6 +427,9 @@ KeyStore_deinit :: proc(store: ^KeyStore) {
 	delete(store.directConversations)
 	delete(store.cacheFiles)
 	delete(store.sync.seen)
+	delete(store.lostDevices)
+	delete(store.takenBack)
+	delete(store.lostAnswers)
 	store^ = {}
 }
 
@@ -781,6 +813,32 @@ keyStoreParse :: proc(data: []u8, serverPublicKey: common.IdentityPublicKeyBytes
 	if !keyStoreSyncFromFile(file.sync, &store.sync) {
 		KeyStore_refuseWrites(&store, "the key store file has an invalid sync entry")
 	}
+	for text in file.lost_devices {
+		data: [common.LOST_DEVICE_SIZE]u8
+		lost, lostOK := common.LostDevice{}, common.decodeHexIntoBuffer(text, data[:])
+		if lostOK {
+			lost, lostOK = common.decodeLostDevice(data[:])
+		}
+		if !lostOK || len(store.lostDevices) >= LOST_DEVICES_MAX {
+			KeyStore_refuseWrites(&store, "the key store file has an invalid lost device")
+			continue
+		}
+		append(&store.lostDevices, lost)
+	}
+	for fileEntry in file.taken_back {
+		entry, entryOK := keyStoreTakenBackFromFile(fileEntry)
+		if !entryOK || KeyStore_takenBackOf(&store, entry.userID) != nil {
+			KeyStore_refuseWrites(&store, "the key store file has an invalid taken back entry")
+			continue
+		}
+		append(&store.takenBack, entry)
+	}
+	for fileAnswer in file.lost_answers {
+		answer, answerOK := keyStoreLostAnswerFromFile(fileAnswer)
+		if !answerOK || !KeyStore_hearLostAnswer(&store, answer) {
+			KeyStore_refuseWrites(&store, "the key store file has an invalid answer")
+		}
+	}
 	return store
 }
 
@@ -1148,6 +1206,15 @@ keyStoreEncode :: proc(store: KeyStore) -> ([]u8, bool) {
 		append(&file.cache_files, entry)
 	}
 	file.sync = keyStoreSyncToFile(store.sync)
+	for lost in store.lostDevices {
+		append(&file.lost_devices, lostDeviceToHex(lost))
+	}
+	for entry in store.takenBack {
+		append(&file.taken_back, keyStoreTakenBackToFile(entry))
+	}
+	for answer in store.lostAnswers {
+		append(&file.lost_answers, keyStoreLostAnswerToFile(answer))
+	}
 	data, err := marshalSecretJSON(file, {pretty = true})
 	if err != nil {
 		return nil, false

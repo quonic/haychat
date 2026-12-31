@@ -826,6 +826,9 @@ OwnDevices :: struct {
 	source:       [dynamic]string,
 	successor:    string,
 	isLoaded:     bool,
+	// The same for those that were lost (State_lostDevices).
+	lost:         [dynamic]common.LostDevice,
+	lostSource:   [dynamic]string,
 	// Is HayChat also running on another computer with a copy of this profile? About a sign-in to
 	// this server, 0 without a question; and the number that No confirms, if that is why.
 	copyServerID: int,
@@ -851,5 +854,6 @@ OwnDevices_forgetLists :: proc(own: ^OwnDevices) {
 
 OwnDevices_deinit :: proc(own: ^OwnDevices) {
 	OwnDevices_forgetLists(own)
+	OwnDevices_forgetLost(own)
 	own^ = {}
 }

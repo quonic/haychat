@@ -15,7 +15,8 @@ import "core:slice"
 //   with a copy of a profile or a key backup was not compared here: it is the word of the device
 //   that it came from (KeyStore_marksCameFrom).
 // - Nothing that is said later takes anything back. So it does no harm when the server hands
-//   messages out twice, late, or in another order.
+//   messages out twice, late, or in another order. Only the user's word that a computer was lost
+//   does (keystore_lost.odin).
 
 // One device's word. Nothing else about the pin came from it.
 KeyPinSource :: struct {
@@ -198,7 +199,7 @@ KeyStore_marksCameFrom :: proc(
 		pin.verified = false
 		changed = true
 	}
-	return changed
+	return KeyStore_answersCameFrom(store, from, at) || changed
 }
 
 // What the device ownDevice itself is said to have compared was compared here. That is left when
@@ -218,7 +219,7 @@ KeyStore_marksAreOwn :: proc(
 			}
 		}
 	}
-	return changed
+	return KeyStore_answersAreOwn(store, ownDevice) || changed
 }
 
 // A computer that went by the account key has another key since the account got its passphrase
@@ -257,7 +258,7 @@ KeyStore_sourcesFollow :: proc(
 			ordered_remove(&pin.sources, index)
 		}
 	}
-	return changed
+	return KeyStore_answersFollow(store, account, current) || changed
 }
 
 // Two words of one computer about the same pin.

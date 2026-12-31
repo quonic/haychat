@@ -116,6 +116,8 @@ Config :: struct {
 	account_key_successor:     string `json:"account_key_successor,omitempty"`,
 	// What the user calls the devices on the account's other computers (own_messages_receive.odin).
 	told_device_names:         [dynamic]ConfigToldName `json:"told_device_names,omitempty"`,
+	// The user's word about those that were lost or stolen, each in hex (lost_devices.odin).
+	lost_devices:              [dynamic]string `json:"lost_devices,omitempty"`,
 	older_encryption_keys:     [dynamic]ConfigOlderKey `json:"older_encryption_keys,omitempty"`,
 	// The key backups that this computer wrote, oldest first: files that bring back the account.
 	key_backups:               [dynamic]ConfigKeyBackup `json:"key_backups,omitempty"`,

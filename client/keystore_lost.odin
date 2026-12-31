@@ -1,0 +1,412 @@
+package client
+
+import "../common"
+import "core:slice"
+
+// What a key store has about lost computers of the account (#86 package MD6, format 13,
+// docs/plan/2026-12-24-multi-device.md, sections 8.1, 11.4 and 12.2):
+//
+// - lostDevices: the user's word about each that has been used on this store (lost_devices.odin).
+// - takenBack: the contacts of whom a lost computer had said something that nobody else says. The
+//   user reads there whose numbers have to be compared again. An entry stays until they are, or
+//   until the user has put it away.
+// - lostAnswers: what the user said about the people whom a lost computer let into this server's
+//   encrypted rooms, here or on another computer (room_undo.odin).
+
+// The most answers that a store keeps. More than there are people in the rooms of a server whom one
+// computer let in, and another stolen one cannot fill the disk with them.
+LOST_ANSWERS_MAX :: 16_384
+
+KeyStoreTakenBack :: struct {
+	userID:    int,
+	deviceKey: common.DevicePublicKeyBytes, // the lost computer
+	at:        i64, // Unix seconds, when it was taken back
+	// It had said that the user compared the numbers.
+	mark:      bool,
+	// It alone had said that this is the contact's account key. The pin stays, because the server
+	// has given out keys of that account, but it is not confirmed (KeyPin.restoredFrom), and a
+	// message by the contact does not change that: whoever put a false key there can write one.
+	key:       bool,
+}
+
+KeyStoreLostAnswer :: struct {
+	deviceKey:    common.DevicePublicKeyBytes, // the lost computer
+	using answer: common.LostAnswer,
+	// The computer that the user said it on and when it arrived (Unix seconds); zeros for here.
+	toldBy:       common.DevicePublicKeyBytes,
+	toldAt:       i64,
+}
+
+// Format 13, hex. told_by and told_at are left out for an answer that was given here, and user_id
+// for one about who may invite people.
+KeyStoreFileTakenBack :: struct {
+	user_id:    int,
+	device_key: string,
+	at:         i64,
+	mark:       bool,
+	key:        bool,
+}
+
+KeyStoreFileLostAnswer :: struct {
+	device_key:  string,
+	room_id:     int,
+	user_id:     Maybe(int) `json:"user_id,omitempty"`,
+	did:         int, // common.LostDeeds as a number
+	stays:       bool,
+	answered_at: u64, // Unix milliseconds
+	told_by:     string `json:"told_by,omitempty"`,
+	told_at:     Maybe(i64) `json:"told_at,omitempty"`,
+}
+
+keyStoreTakenBackFromFile :: proc(
+	file: KeyStoreFileTakenBack,
+) -> (
+	entry: KeyStoreTakenBack,
+	ok: bool,
+) {
+	common.decodeHexIntoBuffer(file.device_key, entry.deviceKey[:]) or_return
+	entry.userID, entry.at, entry.mark, entry.key = file.user_id, file.at, file.mark, file.key
+	return entry, entry.userID > 0 && (entry.mark || entry.key)
+}
+
+keyStoreTakenBackToFile :: proc(entry: KeyStoreTakenBack) -> KeyStoreFileTakenBack {
+	entry := entry
+	return {
+		user_id = entry.userID,
+		device_key = common.encodeBytesToHex(entry.deviceKey[:]),
+		at = entry.at,
+		mark = entry.mark,
+		key = entry.key,
+	}
+}
+
+keyStoreLostAnswerFromFile :: proc(
+	file: KeyStoreFileLostAnswer,
+) -> (
+	entry: KeyStoreLostAnswer,
+	ok: bool,
+) {
+	common.decodeHexIntoBuffer(file.device_key, entry.deviceKey[:]) or_return
+	if len(file.told_by) > 0 {
+		common.decodeHexIntoBuffer(file.told_by, entry.toldBy[:]) or_return
+	}
+	if file.did <= 0 || file.did > int(max(u8)) {
+		return {}, false
+	}
+	entry.answer = {
+		roomID     = file.room_id,
+		userID     = file.user_id.? or_else 0,
+		deeds      = transmute(common.LostDeeds)u8(file.did),
+		stays      = file.stays,
+		answeredAt = file.answered_at,
+	}
+	entry.toldAt = file.told_at.? or_else 0
+	return entry, common.LostAnswer_isValid(entry.answer)
+}
+
+keyStoreLostAnswerToFile :: proc(entry: KeyStoreLostAnswer) -> (file: KeyStoreFileLostAnswer) {
+	entry := entry
+	file = {
+		device_key  = common.encodeBytesToHex(entry.deviceKey[:]),
+		room_id     = entry.roomID,
+		did         = int(transmute(u8)entry.deeds),
+		stays       = entry.stays,
+		answered_at = entry.answeredAt,
+	}
+	if entry.userID != 0 {
+		file.user_id = entry.userID
+	}
+	if entry.toldBy != {} {
+		file.told_by = common.encodeBytesToHex(entry.toldBy[:])
+		file.told_at = entry.toldAt
+	}
+	return
+}
+
+// ── Taking back ──────────────────────────────────────────────────
+
+// Takes back what the lost computers said, which are named by the keys that they have now. The
+// second time changes nothing. known has the account's own devices, now is in Unix seconds.
+KeyStore_takeBack :: proc(
+	store: ^KeyStore,
+	known: ^common.KnownDeviceLists,
+	lostDevices: []common.LostDevice,
+	now: i64,
+) -> (
+	changed: bool,
+) {
+	for lost in lostDevices {
+		if slice.contains(store.lostDevices[:], lost) {
+			continue
+		}
+		KeyStore_takeBackOne(
+			store,
+			common.KnownDeviceLists_currentDevice(known, lost.deviceKey),
+			lost,
+			now,
+		)
+		#reverse for other, index in store.lostDevices {
+			if other.deviceKey == lost.deviceKey {
+				ordered_remove(&store.lostDevices, index)
+			}
+		}
+		append(&store.lostDevices, lost)
+		changed = true
+	}
+	return changed
+}
+
+@(private = "file")
+KeyStore_takeBackOne :: proc(
+	store: ^KeyStore,
+	lostKey: common.DevicePublicKeyBytes,
+	lost: common.LostDevice,
+	now: i64,
+) {
+	#reverse for &pin, index in store.pins {
+		wasVerified, wasVouched := KeyPin_isVerified(pin), KeyPin_isVouched(pin)
+		if !KeyPin_takeBack(&pin, lostKey, lost) {
+			continue
+		}
+		isVerified := KeyPin_isVerified(pin)
+		entry := KeyStoreTakenBack {
+			userID    = pin.userID,
+			deviceKey = lostKey,
+			at        = now,
+			mark      = wasVerified && !isVerified,
+			key       = wasVouched && !KeyPin_isVouched(pin) && !isVerified,
+		}
+		if entry.key && len(pin.bundles) == 0 {
+			// The server was never seen to have this key, so there is nothing to it but that word.
+			// The account is met anew when it is needed.
+			KeyPin_deinit(&pin)
+			ordered_remove(&store.pins, index)
+			entry.key = false
+		} else if entry.key {
+			pin.restoredFrom = max(pin.restoredFrom, i64(lost.saidAt / 1_000))
+		}
+		if entry.mark || entry.key {
+			KeyStore_noteTakenBack(store, entry)
+		}
+	}
+	#reverse for answer, index in store.lostAnswers {
+		if answer.toldBy == lostKey && lostDeviceCanHaveSaid(lost, answer.toldAt) {
+			ordered_remove(&store.lostAnswers, index)
+		}
+	}
+}
+
+// Drops what lostKey said, and what others had from it. Returns whether there was any.
+@(private = "file")
+KeyPin_takeBack :: proc(
+	pin: ^KeyPin,
+	lostKey: common.DevicePublicKeyBytes,
+	lost: common.LostDevice,
+) -> (
+	changed: bool,
+) {
+	#reverse for &source, index in pin.sources {
+		if source.deviceKey != lostKey &&
+		   !slice.contains(source.via[:source.viaCount], lostKey) {
+			continue
+		}
+		for at in ([?]^i64{&source.vouchedAt, &source.verifiedAt}) {
+			if at^ != 0 && lostDeviceCanHaveSaid(lost, at^) {
+				at^ = 0
+				changed = true
+			}
+		}
+		if source.vouchedAt == 0 && source.verifiedAt == 0 {
+			ordered_remove(&pin.sources, index)
+		}
+	}
+	return changed
+}
+
+// Of what two lost computers said of one contact the last one is named.
+@(private = "file")
+KeyStore_noteTakenBack :: proc(store: ^KeyStore, entry: KeyStoreTakenBack) {
+	entry := entry
+	#reverse for other, index in store.takenBack {
+		if other.userID == entry.userID {
+			entry.mark ||= other.mark
+			entry.key ||= other.key
+			ordered_remove(&store.takenBack, index)
+		}
+	}
+	append(&store.takenBack, entry)
+}
+
+KeyStore_takenBackOf :: proc(store: ^KeyStore, userID: int) -> ^KeyStoreTakenBack {
+	for &entry in store.takenBack {
+		if entry.userID == userID {
+			return &entry
+		}
+	}
+	return nil
+}
+
+// Ends what does not need the user any more: the numbers were compared again, here or on another
+// computer, or another computer knows the key without the lost one. Returns whether anything did.
+KeyStore_settleTakenBack :: proc(store: ^KeyStore) -> (changed: bool) {
+	#reverse for &entry, index in store.takenBack {
+		pinIndex := KeyStore_pinIndex(store^, entry.userID)
+		if pinIndex < 0 {
+			continue
+		}
+		pin := &store.pins[pinIndex]
+		before := entry
+		if KeyPin_isVerified(pin^) {
+			if entry.key {
+				pin.restoredFrom = 0
+			}
+			entry.mark, entry.key = false, false
+		} else if entry.key && pin.restoredFrom == 0 {
+			entry.key = false
+		}
+		changed ||= entry != before
+		if !entry.mark && !entry.key {
+			ordered_remove(&store.takenBack, index)
+		}
+	}
+	return changed
+}
+
+// The user has read that the numbers of this contact have to be compared again, or of everybody
+// with 0. What the dialog that compares them says stays.
+KeyStore_putAwayTakenBack :: proc(store: ^KeyStore, userID := 0) -> (changed: bool) {
+	#reverse for &entry, index in store.takenBack {
+		if (userID == 0 || entry.userID == userID) && entry.mark {
+			entry.mark = false
+			changed = true
+			if !entry.key {
+				ordered_remove(&store.takenBack, index)
+			}
+		}
+	}
+	return changed
+}
+
+// ── The answers about rooms ──────────────────────────────────────
+
+KeyStore_lostAnswer :: proc(
+	store: KeyStore,
+	deviceKey: common.DevicePublicKeyBytes,
+	roomID, userID: int,
+) -> (
+	answer: KeyStoreLostAnswer,
+	found: bool,
+) {
+	for known in store.lostAnswers {
+		if known.deviceKey == deviceKey && known.roomID == roomID && known.userID == userID {
+			return known, true
+		}
+	}
+	return {}, false
+}
+
+// Which of two answers to one question counts: the later one. Of two from the same millisecond it
+// is the one that takes somebody out: the other one can still be given.
+@(private = "file")
+lostAnswerCountsMore :: proc(answer, other: common.LostAnswer) -> bool {
+	if answer.answeredAt != other.answeredAt {
+		return answer.answeredAt > other.answeredAt
+	}
+	if answer.stays != other.stays {
+		return other.stays
+	}
+	return transmute(u8)answer.deeds > transmute(u8)other.deeds
+}
+
+// Takes in an answer, wherever it was given. Returns whether it counts and is new.
+KeyStore_hearLostAnswer :: proc(store: ^KeyStore, answer: KeyStoreLostAnswer) -> bool {
+	if !common.LostAnswer_isValid(answer.answer) {
+		return false
+	}
+	for &known in store.lostAnswers {
+		if known.deviceKey == answer.deviceKey &&
+		   known.roomID == answer.roomID &&
+		   known.userID == answer.userID {
+			if !lostAnswerCountsMore(answer.answer, known.answer) {
+				return false
+			}
+			known = answer
+			return true
+		}
+	}
+	if len(store.lostAnswers) >= LOST_ANSWERS_MAX {
+		return false
+	}
+	append(&store.lostAnswers, answer)
+	return true
+}
+
+// The store came with a copy of a profile, or a backup, from another computer: what was answered on
+// that one is its word (KeyStore_marksCameFrom).
+KeyStore_answersCameFrom :: proc(
+	store: ^KeyStore,
+	from: common.DevicePublicKeyBytes,
+	at: i64,
+) -> (
+	changed: bool,
+) {
+	for &answer in store.lostAnswers {
+		if answer.toldBy == {} {
+			answer.toldBy, answer.toldAt = from, max(at, 1)
+			changed = true
+		}
+	}
+	return changed
+}
+
+KeyStore_answersAreOwn :: proc(
+	store: ^KeyStore,
+	ownDevice: common.DevicePublicKeyBytes,
+) -> (
+	changed: bool,
+) {
+	for &answer in store.lostAnswers {
+		if answer.toldBy == ownDevice {
+			answer.toldBy, answer.toldAt = {}, 0
+			changed = true
+		}
+	}
+	return changed
+}
+
+// As KeyStore_sourcesFollow, for the keys that answers name.
+KeyStore_answersFollow :: proc(
+	store: ^KeyStore,
+	account, current: common.DevicePublicKeyBytes,
+) -> (
+	changed: bool,
+) {
+	#reverse for &answer, index in store.lostAnswers {
+		if answer.toldBy == account {
+			answer.toldBy = current
+			changed = true
+		}
+		if answer.deviceKey == account {
+			moved := answer
+			moved.deviceKey = current
+			ordered_remove(&store.lostAnswers, index)
+			KeyStore_hearLostAnswer(store, moved)
+			changed = true
+		}
+	}
+	return changed
+}
+
+// What another store of this account knows that this one lacks, for a restore. The words about lost
+// computers are used again on what comes out of it, when it is read.
+KeyStore_takeLost :: proc(store: ^KeyStore, other: KeyStore) {
+	clear(&store.lostDevices)
+	for entry in other.takenBack {
+		if KeyStore_takenBackOf(store, entry.userID) == nil {
+			append(&store.takenBack, entry)
+		}
+	}
+	for answer in other.lostAnswers {
+		KeyStore_hearLostAnswer(store, answer)
+	}
+}
