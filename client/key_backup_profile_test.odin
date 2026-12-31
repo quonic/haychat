@@ -22,6 +22,45 @@ KEY_BACKUP_TEST_PARAMETERS :: KeyBackupParameters {
 
 KEY_BACKUP_TEST_PASSPHRASE :: "a test passphrase"
 
+// keyBackupCollect, with the account key open as it is in a file from before version 4, which made
+// a profile with the key in the clear.
+keyBackupTestCollect :: proc(
+	contents: ^KeyBackupContents,
+	config: Config,
+	loaded: []^KeyStore,
+	keyStoreDir: string,
+) -> (
+	err: KeyBackupError,
+	failed: string,
+) {
+	err, failed = keyBackupCollect(contents, config, loaded, keyStoreDir)
+	if err == .None {
+		keyBackupTestOpen(contents, config)
+	}
+	return
+}
+
+keyBackupTestOpen :: proc(contents: ^KeyBackupContents, config: Config) {
+	if len(config.private_key) > 0 {
+		contents.identityPrivateKey, _ = common.identityPrivateKeyFromHex(config.private_key)
+	}
+}
+
+// keyBackupWriteFile for what keyBackupTestCollect gave: the account's passphrase is the file's.
+keyBackupTestWriteFile :: proc(
+	contents: ^KeyBackupContents,
+	passphrase: string,
+	parameters: KeyBackupParameters,
+	path: string,
+	messages: ^KeyBackupMessageExport = nil,
+	progress: ^KeyBackupProgress = nil,
+) -> KeyBackupError {
+	if contents.lockedKey == {} && len(passphrase) >= KEY_BACKUP_PASSPHRASE_MIN_CHARACTERS {
+		keyBackupTestLock(contents, passphrase)
+	}
+	return keyBackupWriteFile(contents, passphrase, parameters, path, messages, progress)
+}
+
 // A profile directory with a saved config: Alice on two servers, one pinned with a key store of
 // one verified contact. The caller frees config.
 keyBackupTestProfile :: proc(dir, name, serverKeySeed: string) -> (config: Config) {
@@ -125,9 +164,10 @@ keyBackupTestReadFile :: proc(path: string) -> []u8 {
 keyBackupTestExport :: proc(config: Config, dir: string, path: string) {
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
-	err, _ := keyBackupCollect(&contents, config, nil, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME))
+	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
+	err, _ := keyBackupTestCollect(&contents, config, nil, keys)
 	assert(err == .None, fmt.tprintf("expected the profile collected, got %v", err))
-	err = keyBackupWriteFile(
+	err = keyBackupTestWriteFile(
 		&contents,
 		KEY_BACKUP_TEST_PASSPHRASE,
 		KEY_BACKUP_TEST_PARAMETERS,
@@ -145,10 +185,10 @@ keyBackupTestRestoreElsewhere :: proc(state: ^State, dir: string) -> (restored: 
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	stores := [1]^KeyStore{&State_e2eeServer(state, serverID).store}
-	err, _ := keyBackupCollect(&contents, state.config, stores[:], "")
+	err, _ := keyBackupTestCollect(&contents, state.config, stores[:], "")
 	assert(err == .None, fmt.tprintf("expected the state collected, got %v", err))
 	path := keyBackupTestJoin(dir, "backup.hckeys")
-	err = keyBackupWriteFile(
+	err = keyBackupTestWriteFile(
 		&contents,
 		KEY_BACKUP_TEST_PASSPHRASE,
 		KEY_BACKUP_TEST_PARAMETERS,
@@ -184,10 +224,19 @@ keyBackupTestAnswer :: proc(state: ^State) {
 
 // Another computer removed this one: only then does a backup of its own account go over it (#86).
 keyBackupTestRemoved :: proc(state: ^State) {
-	account := testDeviceAccountOf(state, 0)
-	now := u64(time.time_to_unix(time.now()))
+	account := testDeviceAccount(0)
+	account.first.privateKey = accountTestKey(state.config)
+	known, _ := Config_deviceLists(state.config)
+	defer common.KnownDeviceLists_deinit(&known)
+	clear(&account.devices)
+	append(&account.devices, ..known.devices[:])
+	own, _ := Config_deviceKey(state.config)
+	if len(account.devices) == 0 {
+		common.addDevice(&account.devices, own, 1_000)
+	}
+	now := u64(time.time_to_unix(time.now())) + 1
 	TestDeviceAccount_add(&account, now)
-	TestDeviceAccount_remove(&account, account.first, now)
+	TestDeviceAccount_remove(&account, TestDevice{key = own}, now)
 	_, ok := Config_learnDeviceLists(
 		&state.config,
 		{TestDeviceAccount_list(account, now)},
@@ -261,12 +310,13 @@ testKeyBackupLeavesCacheFilesOut :: proc(t: ^testing.T) {
 	for stores in ([][]^KeyStore{nil, loaded[:]}) {
 		contents: KeyBackupContents
 		defer KeyBackupContents_deinit(&contents)
-		err, _ := keyBackupCollect(&contents, alice, stores, keys)
+		err, _ := keyBackupTestCollect(&contents, alice, stores, keys)
 		testing.expect_value(t, err, KeyBackupError.None)
 		if testing.expect_value(t, len(contents.stores), 1) {
 			testing.expect_value(t, len(contents.stores[0].cacheFiles), 1)
 			testing.expect_value(t, len(contents.stores[0].pins), 1)
 		}
+		keyBackupTestLock(&contents, KEY_BACKUP_TEST_PASSPHRASE)
 		for hasMessages in ([]bool{false, true}) {
 			plaintext: [dynamic]u8
 			defer delete(plaintext)
@@ -332,8 +382,10 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	defer Config_deinit(&next)
 	testing.expect_value(t, err, KeyBackupError.None)
 
-	testing.expect_value(t, next.private_key, alice.private_key)
+	// The account has the passphrase of the file, and its key is on this computer only locked.
+	testing.expect_value(t, next.private_key, "")
 	testing.expect_value(t, next.public_key, alice.public_key)
+	testing.expect(t, accountTestKey(next) == accountTestKey(alice), "expected the account key")
 	testing.expect(t, next.device.isSet, "expected a device of its own")
 	testing.expect_value(t, next.display_name, "Alice")
 	testing.expect_value(t, next.voice_input_device, "this computer's microphone")
@@ -365,16 +417,14 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 		"expected the contact still verified",
 	)
 	testing.expect_value(t, chains, 0)
-	testing.expect(
-		t,
-		slice.equal(keyBackupTestNames(freshDir), []string{"config.json", KEY_STORE_DIR_NAME}),
-		"expected no staging directory left",
-	)
+	accountTestExpectClean(t, freshDir, next, "a restore")
 
 	// What is on disk is what was returned.
 	loaded := keyBackupTestLoadConfig(t, freshDir)
 	defer Config_deinit(&loaded)
-	testing.expect_value(t, loaded.private_key, alice.private_key)
+	testing.expect_value(t, loaded.private_key, "")
+	testing.expect_value(t, loaded.public_key, alice.public_key)
+	testing.expect(t, loaded.lockedKey == next.lockedKey, "expected the locked key in its file")
 	testing.expect_value(t, len(loaded.servers), 2)
 }
 
@@ -502,7 +552,7 @@ testKeyBackupCollectStores :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(keyBackupTestJoin(keyStoreDir, "notes.txt"), "x")
 
 	contents: KeyBackupContents
-	err, _ := keyBackupCollect(&contents, config, {&inMemory}, keyStoreDir)
+	err, _ := keyBackupTestCollect(&contents, config, {&inMemory}, keyStoreDir)
 	testing.expect_value(t, err, KeyBackupError.None)
 	if testing.expect_value(t, len(contents.stores), 2) {
 		testing.expect_value(t, len(contents.stores[0].pins), 2)
@@ -520,7 +570,7 @@ testKeyBackupCollectStores :: proc(t: ^testing.T) {
 		serverKey,
 	)
 	defer KeyStore_deinit(&twin)
-	err, _ = keyBackupCollect(&contents, config, {&inMemory, &twin}, keyStoreDir)
+	err, _ = keyBackupTestCollect(&contents, config, {&inMemory, &twin}, keyStoreDir)
 	testing.expect_value(t, err, KeyBackupError.None)
 	if testing.expect_value(t, len(contents.stores), 2) {
 		sealed := contents.stores[0].serverPublicKey == serverKey ? 0 : 1
@@ -532,13 +582,13 @@ testKeyBackupCollectStores :: proc(t: ^testing.T) {
 	defer delete(damaged)
 	assert(os.write_entire_file(damaged, "{") == nil, "expected the store damaged")
 	failed: string
-	err, failed = keyBackupCollect(&contents, config, {&inMemory}, keyStoreDir)
+	err, failed = keyBackupTestCollect(&contents, config, {&inMemory}, keyStoreDir)
 	testing.expect_value(t, err, KeyBackupError.StoreUnreadable)
 	testing.expect_value(t, failed, damaged)
 	testing.expect(t, contents.stores == nil && contents.servers == nil, "expected nothing kept")
 
 	noKeys: Config
-	err, _ = keyBackupCollect(&contents, noKeys, nil, "")
+	err, _ = keyBackupTestCollect(&contents, noKeys, nil, "")
 	testing.expect_value(t, err, KeyBackupError.NoIdentity)
 }
 
@@ -558,7 +608,7 @@ testKeyBackupCollectNames :: proc(t: ^testing.T) {
 	state.keyStoreDir = keyStoreDirForProfile(dir, config)
 
 	contents: KeyBackupContents
-	err, problem := keyBackupCollect(&contents, state.config, nil, state.keyStoreDir)
+	err, problem := keyBackupTestCollect(&contents, state.config, nil, state.keyStoreDir)
 	testing.expect_value(t, err, KeyBackupError.BadNames)
 	testing.expect_value(t, problem, `the short name "N\u001bJ" of the server "Never joined"`)
 	testing.expect(t, contents.servers == nil, "expected nothing kept")
@@ -664,17 +714,13 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 				cut,
 			)
 		} else {
-			testing.expectf(t, loaded.private_key == alice.private_key, "%v: expected Alice", cut)
+			testing.expectf(t, loaded.public_key == alice.public_key, "%v: expected Alice", cut)
+			isLocked := len(loaded.private_key) == 0 && loaded.lockedKey == contents.lockedKey
+			testing.expectf(t, isLocked, "%v: expected Alice's locked key", cut)
 			testing.expectf(t, pin == alicePin, "%v: expected Alice's contact", cut)
 		}
 		testing.expect_value(t, loaded.restored_key_stores, "")
-		testing.expectf(
-			t,
-			slice.equal(keyBackupTestNames(dir), []string{"config.json", KEY_STORE_DIR_NAME}),
-			"%v: something is left behind: %v",
-			cut,
-			keyBackupTestNames(dir),
-		)
+		accountTestExpectClean(t, dir, loaded, fmt.tprintf("%v", cut))
 		written := string(keyBackupTestReadFile(keyBackupTestJoin(dir, "config.json")))
 		testing.expectf(t, !strings.contains(written, "keys.import-"), "%v: still named", cut)
 		keyStoreDir := keyStoreDirForProfile(dir, loaded)
@@ -726,13 +772,15 @@ stepTestHook :: proc(step: FileWriteStep, path: string) -> bool {
 	return stepTest.failFrom >= 0 && index >= stepTest.failFrom
 }
 
-// Whose profile dir is after the next start: true for the backup's account with its contact,
-// false for Bob with his. Anything between is a failure.
+// Whose profile dir is after the next start: true for the backup's account with its contact and
+// its locked key, if it has one, false for Bob with his. Anything between is a failure.
 @(private = "file")
 testProfileIsRestored :: proc(
 	t: ^testing.T,
 	dir: string,
-	alice, bob: Config,
+	alice: Config,
+	aliceLocked: LockedAccountKey,
+	bob: Config,
 	alicePin, bobPin: string,
 	what: string,
 	loc := #caller_location,
@@ -740,22 +788,22 @@ testProfileIsRestored :: proc(
 	loaded := keyBackupTestLoadConfig(t, dir)
 	defer Config_deinit(&loaded)
 	pin, _ := keyBackupTestStoredPin(t, dir, loaded.servers[0], loc)
-	restored := loaded.private_key == alice.private_key
+	restored := loaded.public_key == alice.public_key
+	owner, ownerPin, ownerLocked := alice, alicePin, aliceLocked
+	if !restored {
+		owner, ownerPin, ownerLocked = bob, bobPin, bob.lockedKey
+	}
 	testing.expectf(
 		t,
-		restored ? pin == alicePin : loaded.private_key == bob.private_key && pin == bobPin,
+		loaded.public_key == owner.public_key &&
+		pin == ownerPin &&
+		loaded.lockedKey == ownerLocked &&
+		loaded.private_key == (ownerLocked == {} ? owner.private_key : ""),
 		"%s: expected one account's keys and contacts",
 		what,
 		loc = loc,
 	)
-	testing.expectf(
-		t,
-		slice.equal(keyBackupTestNames(dir), []string{"config.json", KEY_STORE_DIR_NAME}),
-		"%s: something is left behind: %v",
-		what,
-		keyBackupTestNames(dir),
-		loc = loc,
-	)
+	accountTestExpectClean(t, dir, loaded, what, loc)
 	return restored
 }
 
@@ -764,17 +812,51 @@ testProfileIsRestored :: proc(
 // system without locks, which must not take the staging directory for an abandoned one.
 @(test)
 testKeyBackupInstallEveryStep :: proc(t: ^testing.T) {
-	root := configTestCreateTempDir("hc84_every_step")
+	keyBackupTestEveryStep(t, {})
+}
+
+// The same with a locked account key in the backup, over an account that has a passphrase too: its
+// locked key stays until the restored account has taken its place.
+@(test)
+testKeyBackupInstallEveryStepLocked :: proc(t: ^testing.T) {
+	keyBackupTestEveryStep(t, {.Backup, .Profile})
+}
+
+@(test)
+testKeyBackupInstallEveryStepIntoLocked :: proc(t: ^testing.T) {
+	keyBackupTestEveryStep(t, {.Profile})
+}
+
+@(private = "file")
+EveryStepLocked :: enum u8 {
+	Backup,
+	Profile,
+}
+
+@(private = "file")
+keyBackupTestEveryStep :: proc(t: ^testing.T, locked: bit_set[EveryStepLocked;u8]) {
+	root := configTestCreateTempDir(fmt.tprintf("hc84_every_step%d", transmute(u8)locked))
 	defer configTestRemovePathIfExists(root)
+	bobProfile :: proc(dir: string, locked: bit_set[EveryStepLocked;u8]) -> Config {
+		bob := keyBackupTestProfile(dir, "Bob", "home server")
+		if .Profile in locked {
+			accountTestLockProfile(&bob, dir, 1_800_000_000)
+		}
+		return bob
+	}
 	aliceDir := keyBackupTestJoin(root, "alice")
 	alice := keyBackupTestProfile(aliceDir, "Alice", "home server")
 	defer Config_deinit(&alice)
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	keys := keyBackupTestJoin(aliceDir, KEY_STORE_DIR_NAME)
-	collectErr, _ := keyBackupCollect(&contents, alice, nil, keys)
+	collectErr, _ := keyBackupTestCollect(&contents, alice, nil, keys)
 	testing.expect_value(t, collectErr, KeyBackupError.None)
+	if .Backup in locked {
+		contents.lockedKey = accountTestLock(alice, 1_800_000_000)
+	}
 	alicePin, _ := keyBackupTestStoredPin(t, aliceDir, alice.servers[0])
+	aliceLocked := contents.lockedKey
 	defer fileWriteTestHook = nil
 
 	import_ :: proc(
@@ -793,7 +875,7 @@ testKeyBackupInstallEveryStep :: proc(t: ^testing.T) {
 	}
 
 	crashDir := keyBackupTestJoin(root, "crash")
-	crashBob := keyBackupTestProfile(crashDir, "Bob", "home server")
+	crashBob := bobProfile(crashDir, locked)
 	defer Config_deinit(&crashBob)
 	crashPin, _ := keyBackupTestStoredPin(t, crashDir, crashBob.servers[0])
 	snapshots := keyBackupTestJoin(root, "snapshots")
@@ -811,7 +893,7 @@ testKeyBackupInstallEveryStep :: proc(t: ^testing.T) {
 	for step in 0 ..< steps {
 		dir := keyBackupTestJoin(snapshots, fmt.tprintf("%d", step))
 		what := fmt.tprintf("crash before step %d", step)
-		if testProfileIsRestored(t, dir, alice, crashBob, alicePin, crashPin, what) {
+		if testProfileIsRestored(t, dir, alice, aliceLocked, crashBob, alicePin, crashPin, what) {
 			committedAt = committedAt < 0 ? step : committedAt
 		} else {
 			testing.expectf(t, committedAt < 0, "%s: went back", what)
@@ -821,12 +903,12 @@ testKeyBackupInstallEveryStep :: proc(t: ^testing.T) {
 
 	for step in 0 ..< steps {
 		dir := keyBackupTestJoin(root, fmt.tprintf("fails%d", step))
-		bob := keyBackupTestProfile(dir, "Bob", "home server")
+		bob := bobProfile(dir, locked)
 		defer Config_deinit(&bob)
 		bobPin, _ := keyBackupTestStoredPin(t, dir, bob.servers[0])
 		err = import_(&contents, bob, dir, {otherClient = -1, failFrom = step})
 		what := fmt.tprintf("failure from step %d", step)
-		restored := testProfileIsRestored(t, dir, alice, bob, alicePin, bobPin, what)
+		restored := testProfileIsRestored(t, dir, alice, aliceLocked, bob, alicePin, bobPin, what)
 		// What the import said is what the next start finds.
 		testing.expectf(t, restored == (err == .None), "%s: %v", what, err)
 		testing.expectf(t, restored == (step >= committedAt), "%s: %v", what, err)
@@ -834,7 +916,7 @@ testKeyBackupInstallEveryStep :: proc(t: ^testing.T) {
 
 	for step in 0 ..< steps {
 		dir := keyBackupTestJoin(root, fmt.tprintf("other%d", step))
-		bob := keyBackupTestProfile(dir, "Bob", "home server")
+		bob := bobProfile(dir, locked)
 		defer Config_deinit(&bob)
 		bobPin, _ := keyBackupTestStoredPin(t, dir, bob.servers[0])
 		err = import_(&contents, bob, dir, {t = t, otherClient = step, failFrom = -1})
@@ -843,13 +925,13 @@ testKeyBackupInstallEveryStep :: proc(t: ^testing.T) {
 		// Right away, not only after the next start.
 		pin, _ := keyBackupTestStoredPin(t, dir, alice.servers[0])
 		testing.expectf(t, pin == alicePin, "%s: expected the restored contact", what)
-		restored := testProfileIsRestored(t, dir, alice, bob, alicePin, bobPin, what)
+		restored := testProfileIsRestored(t, dir, alice, aliceLocked, bob, alicePin, bobPin, what)
 		testing.expectf(t, restored, "%s: expected the import done", what)
 	}
 }
 
 // The old stores are only moved once the new config.json is on the disk, itself and its name,
-// and only deleted once the move is.
+// and only deleted once the move is. The restored account.dat gets its name in between.
 @(test)
 testKeyBackupInstallSyncs :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_syncs")
@@ -888,7 +970,14 @@ testKeyBackupInstallSyncs :: proc(t: ^testing.T) {
 		t,
 		slice.equal(
 			seen[:],
-			[]string{"sync", "flush the config", "commit", "sync", "sync, old stores retired"},
+			[]string {
+				"sync",
+				"flush the config",
+				"commit",
+				"sync",
+				"sync, old stores retired",
+				"sync, old stores retired",
+			},
 		),
 		"got %v",
 		seen,
@@ -919,7 +1008,7 @@ testKeyBackupKeepsNamedStaging :: proc(t: ^testing.T) {
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	keys := keyBackupTestJoin(aliceDir, KEY_STORE_DIR_NAME)
-	collectErr, _ := keyBackupCollect(&contents, alice, nil, keys)
+	collectErr, _ := keyBackupTestCollect(&contents, alice, nil, keys)
 	testing.expect_value(t, collectErr, KeyBackupError.None)
 	dir := keyBackupTestJoin(root, "bob")
 	bob := keyBackupTestProfile(dir, "Bob", "home server")
@@ -967,7 +1056,7 @@ testKeyBackupKeepsNamedStaging :: proc(t: ^testing.T) {
 	fileWriteTestHook = nil
 	testing.expect(
 		t,
-		testProfileIsRestored(t, dir, alice, bob, alicePin, "", "a start without trouble"),
+		testProfileIsRestored(t, dir, alice, {}, bob, alicePin, "", "a start without trouble"),
 		"expected Alice",
 	)
 }
@@ -1057,12 +1146,8 @@ testKeyBackupDropNeedsLock :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(abandoned), "expected the staging directory kept")
 
 	loaded = keyBackupTestLoadConfig(t, dir)
+	accountTestExpectClean(t, dir, loaded, "the next start")
 	Config_deinit(&loaded)
-	testing.expect(
-		t,
-		slice.equal(keyBackupTestNames(dir), []string{"config.json", KEY_STORE_DIR_NAME}),
-		"expected both deleted",
-	)
 }
 
 // Old stores are deleted only when there are others in keys: without any they are all there is.
@@ -1236,7 +1321,7 @@ testKeyBackupInstallAndTheMessageCache :: proc(t: ^testing.T) {
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	keys := keyBackupTestJoin(aliceDir, KEY_STORE_DIR_NAME)
-	collectErr, _ := keyBackupCollect(&contents, alice, nil, keys)
+	collectErr, _ := keyBackupTestCollect(&contents, alice, nil, keys)
 	testing.expect_value(t, collectErr, KeyBackupError.None)
 	defer fileWriteTestHook = nil
 
@@ -1343,7 +1428,7 @@ testKeyBackupInstallSettlesTheCacheFiles :: proc(t: ^testing.T) {
 		contents: KeyBackupContents
 		defer KeyBackupContents_deinit(&contents)
 		aliceKeys := keyBackupTestJoin(aliceDir, KEY_STORE_DIR_NAME)
-		err, _ := keyBackupCollect(&contents, alice, nil, aliceKeys)
+		err, _ := keyBackupTestCollect(&contents, alice, nil, aliceKeys)
 		testing.expect_value(t, err, KeyBackupError.None)
 		clear(&contents.stores[0].cacheFiles)
 		append(&contents.stores[0].cacheFiles, file(2, 20), file(3, 30), file(4, 40))
@@ -1471,7 +1556,7 @@ keyBackupTestRestoreOver :: proc(
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
-	err, _ := keyBackupCollect(&contents, alice, nil, keys)
+	err, _ := keyBackupTestCollect(&contents, alice, nil, keys)
 	assert(err == .None, fmt.tprintf("%s: expected a backup, got %v", what, err))
 	contents.createdAt = KEY_BACKUP_TEST_MADE_AT
 
@@ -2052,7 +2137,7 @@ testKeyBackupBringsNoCursor :: proc(t: ^testing.T) {
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
-	err, _ := keyBackupCollect(&contents, alice, nil, keys)
+	err, _ := keyBackupTestCollect(&contents, alice, nil, keys)
 	testing.expect_value(t, err, KeyBackupError.None)
 	fill(&contents.stores[0], 500, 0x11)
 	bobDir := keyBackupTestJoin(root, "bob")
@@ -2212,7 +2297,7 @@ testKeyBackupExportFailure :: proc(t: ^testing.T) {
 	defer fileWriteTestHook = nil
 	testing.expect_value(
 		t,
-		keyBackupWriteFile(
+		keyBackupTestWriteFile(
 			&contents,
 			KEY_BACKUP_TEST_PASSPHRASE,
 			KEY_BACKUP_TEST_PARAMETERS,
@@ -2223,18 +2308,23 @@ testKeyBackupExportFailure :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(keyBackupTestReadFile(path)), "the old backup")
 	testing.expect_value(
 		t,
-		keyBackupWriteFile(&contents, "too short", KEY_BACKUP_TEST_PARAMETERS, path),
+		keyBackupTestWriteFile(&contents, "too short", KEY_BACKUP_TEST_PARAMETERS, path),
 		KeyBackupError.PassphraseTooShort,
 	)
 	testing.expect_value(
 		t,
-		keyBackupWriteFile(&contents, KEY_BACKUP_TEST_PASSPHRASE, KEY_BACKUP_TEST_PARAMETERS, root),
+		keyBackupTestWriteFile(
+			&contents,
+			KEY_BACKUP_TEST_PASSPHRASE,
+			KEY_BACKUP_TEST_PARAMETERS,
+			root,
+		),
 		KeyBackupError.WriteFailed,
 	)
 	fileWriteTestHook = nil
 	testing.expect_value(
 		t,
-		keyBackupWriteFile(
+		keyBackupTestWriteFile(
 			&contents,
 			KEY_BACKUP_TEST_PASSPHRASE,
 			KEY_BACKUP_TEST_PARAMETERS,
@@ -2278,7 +2368,7 @@ testKeyBackupExportLeftovers :: proc(t: ^testing.T) {
 	write :: proc(contents: ^KeyBackupContents, root: string) -> KeyBackupError {
 		path := keyBackupTestJoin(root, "new.hckeys")
 		parameters := KEY_BACKUP_TEST_PARAMETERS
-		return keyBackupWriteFile(contents, KEY_BACKUP_TEST_PASSPHRASE, parameters, path)
+		return keyBackupTestWriteFile(contents, KEY_BACKUP_TEST_PASSPHRASE, parameters, path)
 	}
 
 	// An export that fails deletes nothing: the leftover may be the only whole backup there is.
@@ -2567,7 +2657,7 @@ testKeyBackupWipes :: proc(t: ^testing.T) {
 	{
 		context.allocator = KeyBackupSecretRecorder_allocator(&recorder)
 		contents: KeyBackupContents
-		collectErr, _ := keyBackupCollect(
+		collectErr, _ := keyBackupTestCollect(
 			&contents,
 			alice,
 			nil,
@@ -2576,7 +2666,7 @@ testKeyBackupWipes :: proc(t: ^testing.T) {
 		testing.expect_value(t, collectErr, KeyBackupError.None)
 		testing.expect_value(
 			t,
-			keyBackupWriteFile(&contents, passphrase, KEY_BACKUP_TEST_PARAMETERS, file),
+			keyBackupTestWriteFile(&contents, passphrase, KEY_BACKUP_TEST_PARAMETERS, file),
 			KeyBackupError.None,
 		)
 		KeyBackupContents_deinit(&contents)

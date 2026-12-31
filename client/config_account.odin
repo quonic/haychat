@@ -1,0 +1,260 @@
+package client
+
+import "../common"
+import "core:crypto"
+import "core:strings"
+
+// The account key in the profile (#86 MD6, docs/plan/2026-12-24-multi-device.md 4.2). Until the
+// account has a passphrase it is in config.json in the clear, on every computer. Afterwards it is
+// on each of them only in its locked form (account_lock.odin), in account.dat (account_file.odin).
+//
+// Locking takes these steps, each written before the next begins, and a client that ends anywhere
+// in between goes on at its next start without the passphrase (State_accountLockTick):
+//
+//   1. account.dat gets the locked key, which was opened once with the passphrase. From here on
+//      the account has its passphrase. The steps below only take what is not needed any more away.
+//   2. Config_leaveAccountKey: a computer that uses the account key as its own gets another one,
+//      and signs a list with that in the account key's place.
+//   3. A server has that list: this computer has signed in with its own key.
+//   4. Config_dropAccountKey: the account key leaves config.json.
+//
+// Nothing here writes anything, as in config_devices.odin: the caller works on a clone.
+
+// What another computer of the account has of the locked account key.
+ConfigLockedKeyDevice :: struct {
+	device_key:   string, // hex
+	// The lockedAt of the copy that was last sent to it, and of the last one that came from it. A
+	// computer sends its copy only once its account key is gone from config.json, so with the
+	// second it is known to have no other. 0 for none.
+	sent_at:      u64 `json:"sent_at,omitempty"`,
+	confirmed_at: u64 `json:"confirmed_at,omitempty"`,
+}
+
+// ── The account key ──────────────────────────────────────────────
+
+// Whether the account key is here only in its locked form, so that the passphrase is needed for
+// everything that is signed with it: the account's device lists.
+Config_isLocked :: proc(config: Config) -> bool {
+	return len(config.private_key) == 0 && len(config.public_key) > 0
+}
+
+// Whether the account has a passphrase. While it is being locked the key is still here too.
+Config_hasPassphrase :: proc(config: Config) -> bool {
+	return config.lockedKey != {} || Config_isLocked(config)
+}
+
+// The account key, from config.json or, in a locked account, the one that the user has just opened.
+// The caller wipes it.
+Config_accountPrivateKey :: proc(
+	config: Config,
+) -> (
+	privateKey: common.IdentityPrivateKeyBytes,
+	ok: bool,
+) {
+	if len(config.private_key) > 0 {
+		return common.identityPrivateKeyFromHex(config.private_key)
+	}
+	return config.openedKey, config.openedKey != {}
+}
+
+Config_canSignLists :: proc(config: Config) -> bool {
+	return len(config.private_key) > 0 || config.openedKey != {}
+}
+
+// Takes the account key that the user has opened, for one action. The caller wipes it with
+// Config_closeAccountKey right after.
+Config_openAccountKey :: proc(config: ^Config, privateKey: ^common.IdentityPrivateKeyBytes) {
+	config.openedKey = privateKey^
+}
+
+Config_closeAccountKey :: proc(config: ^Config) {
+	crypto.zero_explicit(&config.openedKey, size_of(config.openedKey))
+}
+
+// Whether locked can take the place of the copy that the profile has: a valid one of this
+// account, and a later one. Never the other way round, or somebody with an old copy could bring
+// its passphrase back.
+Config_isNewLockedKey :: proc(config: Config, locked: LockedAccountKey) -> bool {
+	accountKey, ok := common.identityPublicKeyFromHex(config.public_key)
+	return(
+		ok &&
+		LockedAccountKey_lockedAt(locked) > LockedAccountKey_lockedAt(config.lockedKey) &&
+		lockedAccountKeyIsValid(locked, accountKey) \
+	)
+}
+
+// When the next copy says that it was made: now, or with a clock that is behind one second after
+// the copy that it replaces.
+Config_nextLockedAt :: proc(config: Config, now: u64) -> u64 {
+	return max(now, LockedAccountKey_lockedAt(config.lockedKey) + 1)
+}
+
+// ── Locking ──────────────────────────────────────────────────────
+
+// This computer uses the account key as its own no longer: it gets another one, and a list with
+// that in the account key's place. Its encryption keys stay: for everybody else it is the same
+// computer. Only when somebody has removed the account key from the lists before, this computer is
+// a copy of the one that goes on with those keys, and becomes a device like any other copy.
+Config_leaveAccountKey :: proc(config: ^Config, now: u64) -> common.DeviceListError {
+	if config.device.isSet {
+		return .None
+	}
+	known, _ := Config_deviceLists(config^)
+	defer common.KnownDeviceLists_deinit(&known)
+	accountDevice := common.DevicePublicKeyBytes(known.accountKey)
+	addedAt := now
+	for device in known.devices {
+		if device.deviceKey == accountDevice {
+			if device.removedAt != 0 {
+				return Config_becomeDevice(config, now)
+			}
+			addedAt = device.addedAt
+		}
+	}
+	privateKey, publicKey, keyOK := common.generateIdentityKeyPair()
+	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	if !keyOK {
+		return .BadSigningKey
+	}
+	deviceKey := common.DevicePublicKeyBytes(publicKey)
+	// Not before the account key was added, or the two dates would differ and the new device would
+	// look like another computer (deviceAfterAccountKey).
+	at := max(now, addedAt)
+	Config_listDevice(config, &known, deviceKey, {accountDevice}, at, at) or_return
+	Config_setDeviceKey(config, privateKey, deviceKey)
+	Config_followAccountKey(config, accountDevice, deviceKey)
+	return .None
+}
+
+// The user knows deviceKey, which goes on in the account key's place, by the same name.
+Config_followAccountKey :: proc(
+	config: ^Config,
+	accountDevice, deviceKey: common.DevicePublicKeyBytes,
+) {
+	name := ""
+	if index := Config_ownDeviceIndex(config^, accountDevice); index >= 0 {
+		name = config.own_devices[index].name
+	}
+	if index := Config_ownDeviceIndex(config^, deviceKey);
+	   index >= 0 && len(config.own_devices[index].name) > 0 {
+		return
+	}
+	Config_nameDevice(config, deviceKey, strings.clone(name, context.temp_allocator))
+}
+
+// Takes the account key out of config.json. What is going to be signed without the user, the
+// removal of a computer that is gone, is signed now. False, and the config may have changed, when
+// that does not work, or when this computer would be left without a key or without the locked copy.
+Config_dropAccountKey :: proc(config: ^Config, now: u64) -> bool {
+	if !config.device.isSet || config.lockedKey == {} || !Config_signRemovals(config, now) {
+		return false
+	}
+	common.wipeAndDeleteString(&config.private_key)
+	config.account_key_locked = true
+	return true
+}
+
+// Signs the lists that remove the computers that are gone (ConfigOwnDevice.gone), each to be used
+// once this computer has what was sent to it. Lists join, so whatever happens to the account's list
+// until then, they still say what they say.
+Config_signRemovals :: proc(config: ^Config, now: u64) -> bool {
+	for &device in config.own_devices {
+		deviceKey: common.DevicePublicKeyBytes
+		if !device.gone || !common.decodeHexIntoBuffer(device.device_key, deviceKey[:]) {
+			continue
+		}
+		known, _ := Config_deviceLists(config^)
+		defer common.KnownDeviceLists_deinit(&known)
+		buffer: [common.DEVICE_LIST_MAX_BYTES]u8
+		at := common.deviceRemovalTime(known.accountKey, known.devices[:], deviceKey, now)
+		if common.removeDevice(&known.devices, deviceKey, at) != .None {
+			continue // Removed already, or it cannot be
+		}
+		accountKey, ok := Config_accountPrivateKey(config^)
+		defer crypto.zero_explicit(&accountKey, size_of(accountKey))
+		if !ok {
+			return false
+		}
+		size, err := common.signDeviceList(accountKey, now, known.devices[:], buffer[:])
+		if err != .None {
+			return false
+		}
+		delete(device.removal)
+		device.removal = common.encodeBytesToHex(buffer[:size])
+	}
+	return true
+}
+
+// Takes in a list of Config_signRemovals, with the new encryption key that a removal brings.
+Config_takeRemoval :: proc(config: ^Config, removal: string, now: u64) -> common.DeviceListError {
+	buffer: [common.DEVICE_LIST_MAX_BYTES]u8
+	size := len(removal) / 2
+	if size > len(buffer) || !common.decodeHexIntoBuffer(removal, buffer[:size]) {
+		return .Truncated
+	}
+	if _, ok := Config_learnDeviceLists(config, {buffer[:size]}, now); !ok {
+		return .BadSigningKey
+	}
+	return .None
+}
+
+// Whether the account has more newest lists than a signature can name, and the account key is not
+// here to join them. Until the user gives the passphrase this computer signs nothing that names
+// lists, so it neither writes nor publishes (plan 5.4).
+Config_listsNeedJoining :: proc(config: Config) -> bool {
+	return len(config.device_lists) > common.DEVICE_LISTS_NAMED_MAX
+}
+
+// ── What the other computers have ────────────────────────────────
+
+Config_lockedKeyDeviceIndex :: proc(
+	config: Config,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> int {
+	for device, index in config.locked_key_devices {
+		known: common.DevicePublicKeyBytes
+		if common.decodeHexIntoBuffer(device.device_key, known[:]) && known == deviceKey {
+			return index
+		}
+	}
+	return -1
+}
+
+// The entry of a device, made if there is none. Valid until the next one is made.
+Config_lockedKeyDevice :: proc(
+	config: ^Config,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> ^ConfigLockedKeyDevice {
+	index := Config_lockedKeyDeviceIndex(config^, deviceKey)
+	if index < 0 {
+		key := deviceKey
+		index = len(config.locked_key_devices)
+		append(
+			&config.locked_key_devices,
+			ConfigLockedKeyDevice{device_key = common.encodeBytesToHex(key[:])},
+		)
+	}
+	return &config.locked_key_devices[index]
+}
+
+// What this computer knows of another one's account key.
+DeviceKeyProtection :: enum u8 {
+	Protected, // It has the copy that this one has, and nothing else
+	OlderPassphrase, // It has only a locked copy, but one from before the passphrase was changed
+	Unprotected, // As far as is known it still has the key in the clear
+}
+
+Config_deviceKeyProtection :: proc(
+	config: Config,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> DeviceKeyProtection {
+	index := Config_lockedKeyDeviceIndex(config, deviceKey)
+	confirmedAt := index < 0 ? 0 : config.locked_key_devices[index].confirmed_at
+	switch {
+	case confirmedAt == 0:
+		return .Unprotected
+	case confirmedAt < LockedAccountKey_lockedAt(config.lockedKey):
+		return .OlderPassphrase
+	}
+	return .Protected
+}

@@ -84,6 +84,9 @@ messagesStateTestExport :: proc(t: ^testing.T, test: ^MessagesStateTest) {
 	testing.expect_value(t, form.exportError, "")
 	testing.expect_value(t, form.exportedPath, test.path)
 	testing.expect_value(t, form.exportedSkipped, 0)
+	// With the file the account got its passphrase, and this computer, which signed in with the
+	// account key, one of its own. So it signs in again.
+	testApplyConnectedAs(&test.bob, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
 }
 
 // Opens the backup in state, up to the confirmation.
@@ -601,6 +604,7 @@ testHeadlessKeyBackupMessages :: proc(t: ^testing.T) {
 	expect(t, run(&harness, &builder, addKeys), `"ok":false`, "There are no messages in")
 	line := fmt.tprintf("key-export %s %s", test.path, KEY_BACKUP_TEST_PASSPHRASE)
 	expect(t, run(&harness, &builder, line), `"ok":true`, `"conversations":1`, `"unreadable":0`)
+	testApplyConnectedAs(state, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, false)
 
 	importTestForget(state, test.root)
 	line = fmt.tprintf("key-add-messages %s %s", test.path, KEY_BACKUP_TEST_PASSPHRASE)

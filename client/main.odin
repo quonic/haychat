@@ -188,6 +188,7 @@ State :: struct {
 	// passphrases, the running key derivation and an opened backup that waits for its
 	// confirmation. An import builds State again, except StateProcess.
 	keyBackup:                      KeyBackupForm,
+	passphrase:                     AccountPassphrase,
 	// Settings → Devices (devices_window.odin).
 	devices:                        DevicesForm,
 	// Settings → Storage (view_storage.odin).
@@ -387,6 +388,7 @@ State_deinit :: proc(state: ^State) {
 	// While the key stores it reports to are still there.
 	State_messageCacheDeinit(state)
 	KeyBackupForm_deinit(&state.keyBackup)
+	AccountPassphrase_deinit(&state.passphrase)
 	OwnDevices_deinit(&state.ownDevices)
 	DevicesForm_deinit(&state.devices)
 	StorageForm_deinit(&state.storage)

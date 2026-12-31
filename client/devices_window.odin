@@ -18,6 +18,9 @@ DevicesPage :: enum u8 {
 	Rename,
 	Remove, // The confirmation
 	Add, // A key backup for another computer (view_key_backup.odin)
+	Protect, // The account's passphrase, the first one or another (passphrase_window.odin)
+	Passphrase, // It is needed for something
+	OldFiles, // Key backups that open with an older one
 }
 
 DevicesForm :: struct {
@@ -40,7 +43,8 @@ DevicesForm_deinit :: proc(form: ^DevicesForm) {
 }
 
 DEVICES_REMOVED_TEXT :: "It is removed. Your contacts hear of it from the server."
-DEVICES_RETURNED_TEXT :: "This computer is a device of your account again."
+DEVICES_RETURNED_TEXT :: "This computer is a device of your account."
+DEVICES_REPLACED_TEXT :: "This computer has its place now, and the other one is removed."
 DEVICE_WITHOUT_NAME :: "A device without a name"
 THIS_DEVICE_NAME :: "This computer"
 // A device that nobody has seen for this long gets a hint: six months.
@@ -59,14 +63,24 @@ State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes)
 			return common.nameInText(name)
 		}
 	}
+	// A computer that got another key with the passphrase is still the same one.
+	known := State_ownDeviceLists(state)
+	if device, account, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:]);
+	   found && device.deviceKey == deviceKey {
+		if index := Config_ownDeviceIndex(state.config, account.deviceKey); index >= 0 {
+			if name := state.config.own_devices[index].name; len(name) > 0 {
+				return common.nameInText(name)
+			}
+		}
+	}
 	if own, ok := Config_deviceKey(state.config); ok && own == deviceKey {
 		return THIS_DEVICE_NAME
 	}
 	return DEVICE_WITHOUT_NAME
 }
 
-// The account's computers in the order they are listed: this one, then by when they were added. In
-// the front of buffer.
+// The account's computers in the order they are listed: this one, then by when they were added,
+// which is what their addedAt says (common.deviceKnownSince). In the front of buffer.
 State_activeDevices :: proc(
 	state: ^State,
 	buffer: ^[common.DEVICES_ACTIVE_MAX]common.DeviceEntry,
@@ -74,6 +88,9 @@ State_activeDevices :: proc(
 	known := State_ownDeviceLists(state)
 	accountKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
 	devices := common.activeDevices(accountKey, known.devices[:], buffer)
+	for &device in devices {
+		device.addedAt = common.deviceKnownSince(accountKey, known.devices[:], device.deviceKey)
+	}
 	slice.sort_by(devices, proc(a, b: common.DeviceEntry) -> bool {
 		return a.addedAt < b.addedAt
 	})
@@ -131,6 +148,9 @@ buildDeviceRows :: proc(state: ^State) -> [dynamic]DeviceRowView {
 						"Not seen for more than six months. If nobody uses it any more, remove it."
 				}
 			}
+			if hint := State_deviceKeyHint(state, device.deviceKey); len(row.hint) == 0 {
+				row.hint = hint
+			}
 		}
 		row.about = strings.join(parts[:], " · ", context.temp_allocator)
 		append(&rows, row)
@@ -142,11 +162,51 @@ DEVICE_DAY_SECONDS :: 24 * 60 * 60
 
 DEVICE_REMOVAL_TEXT ::
 	"It can then no longer sign in or read new messages. It keeps what it already has."
-// A device has the account key without a passphrase until MD6, so it can always come back.
+// A device that has the account key without a passphrase can always come back.
 DEVICE_REMOVAL_WARNING ::
 	"Remove only a computer that nobody uses any more. It has your account's key, so whoever has " +
 	"it can add it again. If it is in somebody else's hands, this account is no longer safe: make " +
 	"a new one, and ask an admin to ban this one."
+DEVICE_REMOVAL_LOCKED_WARNING ::
+	"Your account's key is on it too, locked with your passphrase. Whoever has the computer can " +
+	"try passphrases for as long as they like. If yours is short or used elsewhere, your account " +
+	"is only safe until they find it."
+DEVICE_REMOVAL_OLDER_WARNING ::
+	"Your account's key is on it too, locked with the passphrase that you had before. Whoever has " +
+	"the computer and knows or finds that one can add it again."
+
+// What a computer that is removed can still do with the account key that it has (static).
+State_deviceRemovalWarning :: proc(
+	state: ^State,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> string {
+	if state.config.lockedKey != {} {
+		switch Config_deviceKeyProtection(state.config, deviceKey) {
+		case .Protected:
+			return DEVICE_REMOVAL_LOCKED_WARNING
+		case .OlderPassphrase:
+			return DEVICE_REMOVAL_OLDER_WARNING
+		case .Unprotected:
+		}
+	}
+	return DEVICE_REMOVAL_WARNING
+}
+
+// What another computer does not have yet of the account's passphrase, or "" (static).
+@(private = "file")
+State_deviceKeyHint :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
+	if state.config.lockedKey == {} {
+		return ""
+	}
+	switch Config_deviceKeyProtection(state.config, deviceKey) {
+	case .Protected:
+	case .OlderPassphrase:
+		return "Your passphrase from before still opens this account's key there. Start HayChat there once."
+	case .Unprotected:
+		return "Still holds this account's key without a passphrase. Start HayChat there once."
+	}
+	return ""
+}
 
 // ── The notice ───────────────────────────────────────────────────
 
@@ -158,6 +218,13 @@ OwnDeviceNoticeKind :: enum u8 {
 	Copy, // Is HayChat also running on another computer with a copy of this profile?
 	BecameDevice, // This computer did, by itself
 	Added, // Another one was, and nobody said so here
+	NewKey, // Another one got a key of its own in the place of the account's (MD6)
+	PlaceFree, // This copy waited for one of the five places, and there is one now
+	Join, // Nothing can be signed before the account key joins the lists
+	Protect, // There are two computers and no passphrase
+	Elsewhere, // Another computer does not have the passphrase
+	OldFiles, // Key backups still open the account with an older one
+	Try, // Do you still know it?
 }
 
 // What the user has to know of or answer, one at a time and the most urgent first.
@@ -171,14 +238,32 @@ OwnDeviceNotice :: struct {
 // Which one do you not use any more? This computer needs one of the five places: it is a copy that
 // cannot become a device of its own, or one that was added when there was no place left.
 State_devicesAsksWhich :: proc(state: ^State) -> bool {
-	return state.ownDevices.choosing || State_ownDeviceStanding(state) == .NoRoom
+	return(
+		(state.ownDevices.choosing && !State_placeIsFree(state)) ||
+		State_ownDeviceStanding(state) == .NoRoom \
+	)
+}
+
+// Whether this copy waited for a place, there is one, and only the passphrase is missing.
+@(private = "file")
+State_placeIsFree :: proc(state: ^State) -> bool {
+	if !state.ownDevices.choosing || Config_canSignLists(state.config) {
+		return false
+	}
+	known := State_ownDeviceLists(state)
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	active := common.activeDevices(known.accountKey, known.devices[:], &buffer)
+	return len(active) < common.DEVICES_ACTIVE_MAX
 }
 
 // Texts are temporary or static.
 State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
 	devices := State_activeDevices(state, &buffer)
-	if State_ownDeviceStanding(state) == .Removed {
+	// The account key's own entry is removed when the account gets its passphrase. An old copy that
+	// still goes by it is not a computer that somebody removed.
+	isLeft := state.ownDevices.choosing && State_accountKeyWasLeft(state)
+	if State_ownDeviceStanding(state) == .Removed && !isLeft {
 		notice.title = "This computer was removed from your account."
 		if len(devices) == 0 {
 			notice.kind = .Returnable
@@ -217,8 +302,25 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		}
 		return
 	}
+	if State_placeIsFree(state) {
+		notice.kind = .PlaceFree
+		notice.title = "There is a place for this computer now."
+		notice.text =
+			"With your account's passphrase it becomes a device of its own. Until then it is a " +
+			"copy of another one."
+		return
+	}
+	if Config_listsNeedJoining(state.config) && !Config_canSignLists(state.config) {
+		notice.kind = .Join
+		notice.title = "Your account needs its passphrase once."
+		notice.text =
+			"Its computers were changed in several places at the same time. Until you type the " +
+			"passphrase, encrypted messages wait on this computer."
+		return
+	}
 	own, _ := Config_deviceKey(state.config)
-	if len(State_ownDeviceLists(state).devices) == 0 {
+	known := State_ownDeviceLists(state)
+	if len(known.devices) == 0 {
 		return
 	}
 	if state.config.device.isSet && Config_ownDeviceIndex(state.config, own) < 0 {
@@ -234,6 +336,20 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		   Config_ownDeviceIndex(state.config, device.deviceKey) >= 0 {
 			continue
 		}
+		if after, _, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:]);
+		   found && after.deviceKey == device.deviceKey {
+			notice.kind = .NewKey
+			notice.device = device.deviceKey
+			title := State_deviceTitle(state, device.deviceKey)
+			notice.title = fmt.tprintf(
+				"%s got a key of its own, because your account has a passphrase now.",
+				title == DEVICE_WITHOUT_NAME ? "One of your computers" : title,
+			)
+			notice.text =
+				"Every computer that had only the account's key gets one. If nobody set a " +
+				"passphrase, somebody else has your account's key."
+			return
+		}
 		notice.kind = .Added
 		notice.device = device.deviceKey
 		notice.title = "A device was added to your account."
@@ -244,7 +360,7 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		)
 		return
 	}
-	return
+	return State_passphraseNotice(state, devices)
 }
 
 OwnDeviceAnswer :: enum u8 {
@@ -257,6 +373,11 @@ OwnDeviceAnswer :: enum u8 {
 	OtherIsGone, // The other one no longer exists
 	ItWasMe,
 	RemoveIt,
+	EnterPassphrase,
+	Protect,
+	NotNow,
+	ShowFiles,
+	Try,
 }
 
 // Does what a button of the notice says.
@@ -276,13 +397,33 @@ State_answerDeviceNotice :: proc(
 			State_openDevices(state)
 			return
 		}
+		if change == .Locked {
+			State_askPassphrase(state, .BecomeDevice)
+			return
+		}
 	case .No:
 		change = State_answerCopyQuestion(state, false)
 	case .AddAgain:
 		State_openDevices(state)
-		if change = State_becomeDevice(state); change == .Done {
+		change = State_becomeDevice(state)
+		if change == .Locked {
+			State_askPassphrase(state, .AddAgain)
+			return
+		}
+		if change == .Done {
 			state.devices.done = DEVICES_RETURNED_TEXT
 		}
+	case .EnterPassphrase:
+		State_askPassphrase(state, notice.kind == .Join ? .Join : .AddAgain)
+	case .Protect:
+		State_askNewPassphrase(state)
+	case .NotNow:
+		State_passphrasePutOff(state, notice.kind)
+	case .ShowFiles:
+		State_openDevices(state)
+		State_devicesShowPage(state, .OldFiles)
+	case .Try:
+		State_askPassphrase(state, .Try)
 	case .Choose:
 		State_openDevices(state)
 	case .ShowDevices, .OtherIsGone:
@@ -297,7 +438,12 @@ State_answerDeviceNotice :: proc(
 			State_devicesAskRemove(state, devices[1].deviceKey)
 		}
 	case .ItWasMe:
-		if !State_nameDevice(state, notice.device, "") {
+		name := ""
+		if title := State_deviceTitle(state, notice.device);
+		   notice.kind == .NewKey && title != DEVICE_WITHOUT_NAME {
+			name = title
+		}
+		if !State_nameDevice(state, notice.device, name) {
 			change = .NotSaved
 		}
 	case .RemoveIt:
@@ -343,6 +489,10 @@ State_devicesRemove :: proc(state: ^State) {
 		return
 	}
 	change := State_removeDevice(state, form.device)
+	if change == .Locked {
+		State_askPassphrase(state, .Remove, form.device)
+		return
+	}
 	State_devicesShowPage(state, .List)
 	form.problem = deviceChangeText(change)
 	if change == .Done {
@@ -388,24 +538,33 @@ State_devicesAdd :: proc(state: ^State) {
 // The chosen computer goes, and this one takes its place.
 State_devicesReplaceChosen :: proc(state: ^State) {
 	form := &state.devices
-	chosen, hasChosen := form.chosen.?
-	if !hasChosen || !State_devicesAsksWhich(state) {
+	if form.chosen == nil || !State_devicesAsksWhich(state) {
 		return
 	}
-	change: DeviceChange
-	if State_ownDeviceStanding(state) == .NoRoom {
-		// It is on the list and only waits for a place.
-		if change = State_removeDevice(state, chosen); change == .Done {
-			State_reconnectRefusedDevice(state)
-		}
-	} else {
-		change = State_becomeDevice(state, {chosen})
+	change := State_replaceChosenDevice(state)
+	if change == .Locked {
+		State_askPassphrase(state, .Replace)
+		return
 	}
 	form.problem = deviceChangeText(change)
 	if change == .Done {
 		form.chosen = nil
-		form.done = "This computer has its place now, and the other one is removed."
+		form.done = DEVICES_REPLACED_TEXT
 	}
+}
+
+State_replaceChosenDevice :: proc(state: ^State) -> DeviceChange {
+	chosen, hasChosen := state.devices.chosen.?
+	if !hasChosen {
+		return .NotPossible
+	}
+	if State_ownDeviceStanding(state) != .NoRoom {
+		return State_becomeDevice(state, {chosen})
+	}
+	// It is on the list and only waits for a place.
+	State_removeDevice(state, chosen) or_return
+	State_reconnectRefusedDevice(state)
+	return .Done
 }
 
 // Signs in again on every server that refused this computer.

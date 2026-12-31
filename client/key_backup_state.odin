@@ -40,14 +40,17 @@ KeyBackupPhase :: enum u8 {
 	Idle,
 	Exporting, // a job derives the key and writes the file
 	Opening, // a job reads the file, derives the key and opens it
+	Unlocking, // an opened backup waits for the passphrase of the account key in it
 	Confirming, // an opened backup waits for the confirmation
 	Staging, // the restore is confirmed, and a job writes the backup's messages next to cache
 	Adding, // a job adds the backup's messages to the cache
 }
 
 KeyBackupJobKind :: enum u8 {
+	Lock, // Before the first Export: the account gets the passphrase of the file
 	Export,
 	Open,
+	Unlock, // After Open, when the account key in the file has another passphrase
 	Stage,
 	Add,
 }
@@ -58,6 +61,8 @@ KeyBackupJob :: struct {
 	passphrase: string, // owned, wiped as soon as the job is done with it
 	path:       string, // owned
 	parameters: KeyBackupParameters, // Export
+	account:    ^AccountKeyJob, // Lock, owned
+	noMessages: bool, // Lock: for the Export that follows
 	// owned: what Export writes, what Open read and Stage goes on with; Add needs its messages
 	contents:   KeyBackupContents,
 	devices:    KeyBackupDevices, // Stage
@@ -171,7 +176,7 @@ KeyBackupForm :: struct {
 	exportRepeat:     [dynamic]u8,
 	importPassphrase: [dynamic]u8,
 	importPath:       string, // owned: the chosen file
-	confirmation:     KeyBackupConfirmation, // Confirming
+	confirmation:     KeyBackupConfirmation, // Confirming, and in Unlocking its contents
 	// How many confirmations there were: each is a question of its own (viewKeyBackupConfirmation).
 	asked:            int,
 	// exportPassphrase has words that HayChat suggested, and they are on screen.
@@ -267,6 +272,10 @@ keyBackupJobRun :: proc(data: rawptr) {
 @(private = "file")
 keyBackupJobWork :: proc(job: ^KeyBackupJob) {
 	switch job.kind {
+	case .Lock:
+		accountKeyJobWork(job.account)
+		job.err = job.account.err
+		return // The passphrase is needed once more
 	case .Export:
 		job.export.worker = job.worker
 		job.err = keyBackupWriteFile(
@@ -283,6 +292,8 @@ keyBackupJobWork :: proc(job: ^KeyBackupJob) {
 		if job.err == .None && job.contents.messages.present {
 			job.err = keyBackupCheckMessages(&job.contents.messages, &job.progress)
 		}
+	case .Unlock:
+		job.err = keyBackupOpenAccountKey(&job.contents, job.passphrase)
 	case .Stage:
 		job.err = keyBackupJobStage(job)
 	case .Add:
@@ -368,7 +379,7 @@ keyBackupJobStop :: proc(job: ^KeyBackupJob) {
 @(private = "file")
 keyBackupJobJoin :: proc(job: ^KeyBackupJob) {
 	// An export goes on to its end: whoever asked for a backup and then quits has one.
-	if job.kind != .Export {
+	if job.kind != .Export && job.kind != .Lock {
 		keyBackupJobStop(job)
 	}
 	if job.thread != nil {
@@ -385,6 +396,9 @@ keyBackupJobFree :: proc(job: ^KeyBackupJob) {
 		os.remove_all(job.directory)
 	}
 	common.wipeAndDeleteString(&job.passphrase)
+	if job.account != nil {
+		accountKeyJobFree(job.account)
+	}
 	delete(job.path)
 	delete(job.directory)
 	delete(job.importID)
@@ -480,6 +494,7 @@ keyBackupFormHolds :: proc(form: KeyBackupForm) -> bool {
 		form.suggested ||
 		len(form.importPath) > 0 ||
 		form.phase == .Confirming ||
+		form.phase == .Unlocking ||
 		len(form.exportedPath) > 0 ||
 		len(form.exportError) > 0 ||
 		len(form.importError) > 0 ||
@@ -533,6 +548,11 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 		State_storageFilesChanged(state)
 		return true
 	}
+	if job.kind == .Lock {
+		// Also for whoever has left the page: both are done, or neither.
+		State_keyBackupLocked(state, job)
+		return true
+	}
 	if job.kind == .Export && job.err == .None {
 		State_noteKeyBackup(state, job.path)
 	}
@@ -545,9 +565,11 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 		job.err = .Cancelled
 	}
 	switch job.kind {
+	case .Lock:
 	case .Export:
 		if job.err != .None {
-			setResult(form, &form.exportError, keyBackupErrorText(job.err))
+			// One that does not open the account key is not the account's.
+			setResult(form, &form.exportError, accountKeyErrorText(job.err, false))
 			return true
 		}
 		setResult(form, &form.exportedPath, job.path)
@@ -561,6 +583,18 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 			return true
 		}
 		ui.wipePassword(&form.importPassphrase)
+		if job.contents.identityPrivateKey == {} {
+			State_keyBackupAskAccount(state, &job.contents)
+			return true
+		}
+		State_keyBackupAsk(state, &job.contents)
+	case .Unlock:
+		ui.wipePassword(&form.importPassphrase)
+		if job.err != .None {
+			State_keyBackupAskAccount(state, &job.contents)
+			setResult(form, &form.importError, accountKeyErrorText(job.err, false))
+			return true
+		}
 		State_keyBackupAsk(state, &job.contents)
 	case .Stage:
 		#partial switch job.err {
@@ -577,6 +611,32 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 	case .Add:
 	}
 	return true
+}
+
+// The file is open, but the account key in it has another passphrase. Takes contents.
+@(private = "file")
+State_keyBackupAskAccount :: proc(state: ^State, contents: ^KeyBackupContents) {
+	form := &state.keyBackup
+	KeyBackupConfirmation_deinit(&form.confirmation)
+	form.confirmation.contents = contents^
+	contents^ = {}
+	form.phase = .Unlocking
+	form.scrollToTop = true
+}
+
+// That passphrase was typed.
+State_keyBackupUnlock :: proc(state: ^State) {
+	form := &state.keyBackup
+	if form.phase != .Unlocking {
+		return
+	}
+	setResult(form, &form.importError, "")
+	job := new(KeyBackupJob)
+	job.kind = .Unlock
+	job.passphrase = strings.clone(string(form.importPassphrase[:]))
+	job.contents = form.confirmation.contents
+	form.confirmation.contents = {}
+	State_keyBackupStart(state, job, .Opening)
 }
 
 // Opens the confirmation. Takes contents.
@@ -626,6 +686,9 @@ keyBackupAddedText :: proc(added: KeyBackupAdded) -> string {
 // ── Export ───────────────────────────────────────────────────────
 
 KEY_BACKUP_PASSPHRASES_DIFFER_MESSAGE :: "The two passphrases are not the same."
+ACCOUNT_KEY_MISSING_EXPORT_TEXT ::
+	"The file account.dat in HayChat's folder is missing or damaged, and your account's key was " +
+	"in it. Settings → Devices says what you can do."
 
 // Everything a backup of this profile holds, as it is now. contents must be empty; on an error
 // it is empty again and message (temp-allocated) says why.
@@ -651,9 +714,10 @@ State_collectKeyBackup :: proc(
 }
 
 // Other words: a passphrase that HayChat suggests, for the user to write down and type once.
+// Only for the first one: an account with a passphrase uses that.
 State_keyBackupSuggest :: proc(state: ^State) {
 	form := &state.keyBackup
-	if form.phase != .Idle {
+	if form.phase != .Idle || Config_hasPassphrase(state.config) {
 		return
 	}
 	suggestPassphrase(&form.exportPassphrase)
@@ -677,17 +741,14 @@ State_keyBackupOwnPassphrase :: proc(state: ^State) {
 // Why the export form is not ready to ask for a file (static), or "".
 State_keyBackupExportProblem :: proc(state: ^State) -> string {
 	form := &state.keyBackup
-	if err := keyBackupCheckPassphrase(string(form.exportPassphrase[:])); err != .None {
-		return keyBackupErrorText(err)
+	if !Config_hasPassphrase(state.config) {
+		fresh, repeat := form.exportPassphrase[:], form.exportRepeat[:]
+		return newPassphraseProblem(fresh, repeat, form.suggested)
 	}
-	if string(form.exportPassphrase[:]) != string(form.exportRepeat[:]) {
-		return(
-			form.suggested \
-			? "These are not the five words above, with one space between them." \
-			: KEY_BACKUP_PASSPHRASES_DIFFER_MESSAGE \
-		)
+	if State_accountKeyIsMissing(state) {
+		return ACCOUNT_KEY_MISSING_EXPORT_TEXT
 	}
-	return ""
+	return len(form.exportPassphrase) == 0 ? "Type your account's passphrase first." : ""
 }
 
 // Export…, once the form is ready: shows why it is not, else asks where to save. window is nil
@@ -718,8 +779,10 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 	setResult(form, &form.exportError, reason)
 }
 
-// The profile remembers the file (Config.key_backups).
+// The profile remembers the file (Config.key_backups), and that its passphrase, the account's, was
+// known.
 State_noteKeyBackup :: proc(state: ^State, path: string) {
+	state.config.passphrase_try_after = e2eeNowUnix() + ACCOUNT_PASSPHRASE_TRY_SECONDS
 	Config_noteKeyBackup(&state.config, path, deviceNow())
 	State_saveConfig(state)
 }
@@ -748,19 +811,55 @@ State_keyBackupExportTo :: proc(state: ^State, path: string) {
 		return
 	}
 	job := new(KeyBackupJob)
+	job.passphrase = strings.clone(string(form.exportPassphrase[:]))
+	job.path = strings.clone(path)
+	job.parameters = form.parameters == {} ? KEY_BACKUP_ARGON2ID : form.parameters
+	job.noMessages = form.leaveOutMessages
+	if Config_hasPassphrase(state.config) {
+		State_keyBackupExport(state, job)
+		return
+	}
+	// One passphrase for the account and its files (key_backup.odin).
+	job.kind = .Lock
+	job.account = State_newAccountKeyJob(state, "", job.passphrase)
+	job.account.parameters = job.parameters
+	State_keyBackupStart(state, job, .Exporting)
+}
+
+// Writes the file at job.path, with the account's passphrase. Takes job.
+@(private = "file")
+State_keyBackupExport :: proc(state: ^State, job: ^KeyBackupJob) {
 	job.kind = .Export
 	if _, message := State_collectKeyBackup(state, &job.contents); len(message) > 0 {
-		setResult(form, &form.exportError, message)
+		setResult(&state.keyBackup, &state.keyBackup.exportError, message)
 		keyBackupJobFree(job)
 		return
 	}
-	job.parameters = form.parameters == {} ? KEY_BACKUP_ARGON2ID : form.parameters
-	job.passphrase = strings.clone(string(form.exportPassphrase[:]))
-	job.path = strings.clone(path)
-	if !form.leaveOutMessages {
+	if !job.noMessages {
 		job.worker = State_messageCacheWorker(state)
 	}
 	State_keyBackupStart(state, job, .Exporting)
+}
+
+// The account key is locked: the profile takes that, and then the file is written.
+@(private = "file")
+State_keyBackupLocked :: proc(state: ^State, locked: ^KeyBackupJob) {
+	form := &state.keyBackup
+	if locked.err != .None {
+		setResult(form, &form.exportError, accountKeyErrorText(locked.err, false))
+		return
+	}
+	// If another computer was faster, its passphrase counts, and the export says so.
+	if State_takeLockedKey(state, locked.account.newLocked) == .NotSaved {
+		setResult(form, &form.exportError, DEVICE_CHANGE_NOT_SAVED_TEXT)
+		return
+	}
+	job := new(KeyBackupJob)
+	job.passphrase, locked.passphrase = locked.passphrase, ""
+	job.path, locked.path = locked.path, ""
+	job.parameters = locked.parameters
+	job.noMessages = locked.noMessages
+	State_keyBackupExport(state, job)
 }
 
 // How many bytes of messages an export would take along; 0 without any, or before the sizes are
@@ -797,10 +896,18 @@ State_keyBackupChoose :: proc(state: ^State, path: string) {
 // A key backup dialog closed, or automation picked a file for the section on screen.
 State_keyBackupDialogAnswered :: proc(state: ^State, answer: ^FileDialogAnswer) {
 	form := &state.keyBackup
+	saving := answer.kind == .SaveKeyBackup
+	if !saving && State_passphraseChoosesBackup(state) {
+		if len(answer.error) > 0 {
+			state.passphrase.problem = "The file dialog could not open."
+		} else if len(answer.paths) > 0 {
+			State_passphraseChooseBackup(state, answer.paths[0])
+		}
+		return
+	}
 	if !State_keyBackupShown(state) {
 		return
 	}
-	saving := answer.kind == .SaveKeyBackup
 	if len(answer.error) > 0 {
 		reason := fmt.tprintf("The file dialog could not open: %s", answer.error)
 		setResult(form, saving ? &form.exportError : &form.importError, reason)
@@ -905,8 +1012,7 @@ State_keyBackupConfirmDevices :: proc(state: ^State, confirmation: ^KeyBackupCon
 	contents := &confirmation.contents
 	confirmation.isActive =
 		confirmation.sameAccount && State_ownDeviceStanding(state) == .Active
-	accountKey, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
-	confirmation.known = common.KnownDeviceLists_init(accountKey)
+	confirmation.known = common.KnownDeviceLists_init(contents.accountKey)
 	known := &confirmation.known
 	for list in contents.deviceLists {
 		common.KnownDeviceLists_learn(known, list)
@@ -1028,8 +1134,12 @@ State_keyBackupChooseRemoved :: proc(state: ^State, deviceKey: common.DevicePubl
 // Cancel, and Export the current keys first: the opened backup goes, the chosen file stays.
 State_keyBackupCancel :: proc(state: ^State) {
 	form := &state.keyBackup
-	if form.phase != .Confirming {
+	if form.phase != .Confirming && form.phase != .Unlocking {
 		return
+	}
+	if form.phase == .Unlocking {
+		ui.wipePassword(&form.importPassphrase)
+		setResult(form, &form.importError, "")
 	}
 	KeyBackupConfirmation_deinit(&form.confirmation)
 	form.phase = .Idle
@@ -1297,6 +1407,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	recordVideoNotes, videoNow := state.video.recordNotes, state.video.nowOverrideMS
 	caches := state.videoUI.caches
 	parameters, addPatience := state.keyBackup.parameters, state.keyBackup.addPatience
+	accountParameters := state.passphrase.parameters
 	messageCacheDir, recordCacheNotes := state.messageCacheDir, state.messageCache.recordNotes
 	// What moves over must not be freed.
 	state.fileDialogs = nil
@@ -1322,6 +1433,7 @@ State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string)
 	state.video.recordNotes, state.video.nowOverrideMS = recordVideoNotes, videoNow
 	state.videoUI.caches = caches
 	state.keyBackup.parameters, state.keyBackup.addPatience = parameters, addPatience
+	state.passphrase.parameters = accountParameters
 	state.keyStoreDir = keyStoreDir
 	// State_applyKeyBackup says which directory it is now.
 	state.messageCacheDir = messageCacheDir

@@ -437,6 +437,10 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollKeyBackup(&state) {
 			redraw = true
 		}
+		// The account's passphrase (#86): the same.
+		if State_pollAccountPassphrase(&state) {
+			redraw = true
+		}
 		// A link another process passed on shows its confirmation, in front of the browser it was
 		// opened in. A scripted window stays where it is.
 		if State_pollLinkHandoff(&state) {

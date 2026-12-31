@@ -102,6 +102,11 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"own_devices",
 	"older_encryption_keys",
 	"key_backups",
+	"account_key_locked",
+	"locked_key_devices",
+	"passphrase_ask_after",
+	"passphrase_files_after",
+	"passphrase_try_after",
 	// What the user said of copies of this very profile.
 	"servers.copy_question_after",
 	// Of config.json's format; this file has a version of its own.

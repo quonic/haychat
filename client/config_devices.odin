@@ -23,6 +23,8 @@ import "core:unicode/utf8"
 //   (Config_learnDeviceLists). So no bundle that names a removal can have a key from before it.
 // - An encryption key that was in use once is kept, for opening only (older_encryption_keys).
 //   Nothing deletes one before the weekly key change (#85 F4) can say when it is not needed.
+// - The account key signs the lists and nothing else. In a locked account it is there only while
+//   the user has given the passphrase (config_account.odin); all the rest works without it.
 
 // A key that this computer had before. The seed is as in Config.encryption_kem_seed. Both secret.
 ConfigOlderKey :: struct {
@@ -40,6 +42,9 @@ ConfigOwnDevice :: struct {
 	// The user does not use it any more. It is removed from the account once this computer has what
 	// was sent to it (State_ownDevicesTick).
 	gone:       bool,
+	// Then the signed list that removes it, in hex, when the account key is locked: it was signed
+	// while the passphrase was there (Config_signRemovals). "" when it can be signed at that time.
+	removal:    string `json:"removal,omitempty"`,
 }
 
 // A key backup that this computer wrote. Whoever has the file and its passphrase has the account,
@@ -77,6 +82,10 @@ Config_swapDevices :: proc(config, next: ^Config) {
 	swap(&config.encryption_key_created_at, &next.encryption_key_created_at)
 	swap(&config.encryption_kem_seed, &next.encryption_kem_seed)
 	swap(&config.kem, &next.kem)
+	swap(&config.private_key, &next.private_key)
+	swap(&config.account_key_locked, &next.account_key_locked)
+	swap(&config.lockedKey, &next.lockedKey)
+	swap(&config.locked_key_devices, &next.locked_key_devices)
 }
 
 // Copies them into clone, which has none of them. For Config_clone.
@@ -95,12 +104,26 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 				strings.clone(device.device_key),
 				strings.clone(device.name),
 				device.gone,
+				strings.clone(device.removal),
 			},
 		)
 	}
 	clone.key_backups = make([dynamic]ConfigKeyBackup, 0, len(config.key_backups))
 	for backup in config.key_backups {
 		append(&clone.key_backups, ConfigKeyBackup{strings.clone(backup.path), backup.made_at})
+	}
+	clone.account_key_locked = config.account_key_locked
+	clone.lockedKey = config.lockedKey
+	clone.openedKey = config.openedKey
+	clone.locked_key_devices = make(
+		[dynamic]ConfigLockedKeyDevice,
+		0,
+		len(config.locked_key_devices),
+	)
+	for device in config.locked_key_devices {
+		copied := device
+		copied.device_key = strings.clone(device.device_key)
+		append(&clone.locked_key_devices, copied)
 	}
 	clone.older_encryption_keys = make(
 		[dynamic]ConfigOlderKey,
@@ -138,9 +161,18 @@ Config_deinitDevices :: proc(config: ^Config) {
 	for device in config.own_devices {
 		delete(device.device_key)
 		delete(device.name)
+		delete(device.removal)
 	}
 	delete(config.own_devices)
 	config.own_devices = nil
+	config.account_key_locked = false
+	config.lockedKey = {}
+	crypto.zero_explicit(&config.openedKey, size_of(config.openedKey))
+	for device in config.locked_key_devices {
+		delete(device.device_key)
+	}
+	delete(config.locked_key_devices)
+	config.locked_key_devices = nil
 	for backup in config.key_backups {
 		delete(backup.path)
 	}
@@ -365,7 +397,8 @@ devicesHaveRemoval :: proc(
 }
 
 // Puts the newest of known's lists into the config. If a signature could not name them all, a new
-// list joins them first. changed is false when the config had just these.
+// list joins them first. While the account key is locked that has to wait for the passphrase
+// (Config_listsNeedJoining). changed is false when the config had just these.
 @(private = "file")
 Config_setDeviceLists :: proc(
 	config: ^Config,
@@ -375,7 +408,8 @@ Config_setDeviceLists :: proc(
 	changed: bool,
 	err: common.DeviceListError,
 ) {
-	if _, namesFit := common.KnownDeviceLists_names(known); !namesFit {
+	if _, namesFit := common.KnownDeviceLists_names(known);
+	   !namesFit && Config_canSignLists(config^) {
 		Config_signDeviceList(config^, known, now) or_return
 	}
 	lists := make([dynamic]string, 0, len(config.device_lists))
@@ -404,7 +438,7 @@ Config_signDeviceList :: proc(
 	known: ^common.KnownDeviceLists,
 	now: u64,
 ) -> common.DeviceListError {
-	accountKey, ok := common.identityPrivateKeyFromHex(config.private_key)
+	accountKey, ok := Config_accountPrivateKey(config)
 	defer crypto.zero_explicit(&accountKey, size_of(accountKey))
 	if !ok {
 		return .BadSigningKey
@@ -413,6 +447,15 @@ Config_signDeviceList :: proc(
 	size := common.signDeviceList(accountKey, now, known.devices[:], buffer[:]) or_return
 	_, err := common.KnownDeviceLists_learn(known, buffer[:size])
 	return err
+}
+
+// One list that says what all the newest ones say.
+Config_joinDeviceLists :: proc(config: ^Config, now: u64) -> common.DeviceListError {
+	known, _ := Config_deviceLists(config^)
+	defer common.KnownDeviceLists_deinit(&known)
+	Config_signDeviceList(config^, &known, now) or_return
+	Config_setDeviceLists(config, &known, now) or_return
+	return .None
 }
 
 // Gives an account without a device list its first one (section 5.4), and puts this device on the
@@ -435,7 +478,11 @@ Config_ensureDeviceList :: proc(config: ^Config, now: u64) -> bool {
 	if isListed {
 		return false
 	}
-	if err := Config_listDevice(config, &known, deviceKey, nil, now); err != .None {
+	if !Config_canSignLists(config^) {
+		fmt.println("[Warning] This computer is not on the account's device lists that are here")
+		return false
+	}
+	if err := Config_listDevice(config, &known, deviceKey, nil, now, now); err != .None {
 		fmt.println("[Error] The account's device list cannot be signed:", err)
 		return false
 	}
@@ -443,15 +490,14 @@ Config_ensureDeviceList :: proc(config: ^Config, now: u64) -> bool {
 	return true
 }
 
-// Signs a list that has deviceKey, and has removed as removed. An account's first list has the
-// account key too, which the user knows of.
-@(private = "file")
+// Signs a list that has deviceKey since addedAt, and has removed as removed now. An account's first
+// list has the account key too, which the user knows of.
 Config_listDevice :: proc(
 	config: ^Config,
 	known: ^common.KnownDeviceLists,
 	deviceKey: common.DevicePublicKeyBytes,
 	removed: []common.DevicePublicKeyBytes,
-	now: u64,
+	now, addedAt: u64,
 ) -> common.DeviceListError {
 	accountDevice := common.DevicePublicKeyBytes(known.accountKey)
 	if len(known.devices) == 0 {
@@ -463,7 +509,7 @@ Config_listDevice :: proc(
 	active := common.activeDevices(known.accountKey, known.devices[:], &buffer)
 	addsFirst := len(active) < common.DEVICES_ACTIVE_MAX && deviceKey != accountDevice
 	if addsFirst {
-		common.addDevice(&known.devices, deviceKey, now) or_return
+		common.addDevice(&known.devices, deviceKey, addedAt) or_return
 	}
 	for gone in removed {
 		err := common.removeDevice(&known.devices, gone, now)
@@ -472,7 +518,7 @@ Config_listDevice :: proc(
 		}
 	}
 	if !addsFirst && deviceKey != accountDevice {
-		common.addDevice(&known.devices, deviceKey, now) or_return
+		common.addDevice(&known.devices, deviceKey, addedAt) or_return
 	}
 	Config_signDeviceList(config^, known, now) or_return
 	Config_setDeviceLists(config, known, now) or_return
@@ -534,15 +580,28 @@ Config_becomeDevice :: proc(
 	defer common.KnownDeviceLists_deinit(&known)
 	privateKey, publicKey, keyOK := common.generateIdentityKeyPair()
 	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
-	if !keyOK || !Config_replaceEncryptionKey(config) {
+	if !keyOK {
 		return .BadSigningKey
 	}
 	deviceKey := common.DevicePublicKeyBytes(publicKey)
-	Config_listDevice(config, &known, deviceKey, removed, now) or_return
+	// In the place of the computer with the account key it is another one, and not that one with a
+	// new key (common.deviceAfterAccountKey).
+	accountDevice := common.DevicePublicKeyBytes(known.accountKey)
+	addedAt := slice.contains(removed, accountDevice) ? now + 1 : now
+	Config_listDevice(config, &known, deviceKey, removed, now, addedAt) or_return
+	Config_setDeviceKey(config, privateKey, deviceKey)
+	// Signed with the new key.
+	return Config_replaceEncryptionKey(config) ? .None : .BadSigningKey
+}
+
+Config_setDeviceKey :: proc(
+	config: ^Config,
+	privateKey: common.IdentityPrivateKeyBytes,
+	deviceKey: common.DevicePublicKeyBytes,
+) {
 	common.wipeAndDeleteString(&config.device_private_key)
 	config.device_private_key = common.identityPrivateKeyToHex(privateKey)
 	config.device = {true, privateKey, deviceKey}
-	return .None
 }
 
 // Takes a device off the account's list. This one gets a new encryption key with it, as after
@@ -554,7 +613,8 @@ Config_removeDevice :: proc(
 ) -> common.DeviceListError {
 	known, _ := Config_deviceLists(config^)
 	defer common.KnownDeviceLists_deinit(&known)
-	common.removeDevice(&known.devices, deviceKey, now) or_return
+	at := common.deviceRemovalTime(known.accountKey, known.devices[:], deviceKey, now)
+	common.removeDevice(&known.devices, deviceKey, at) or_return
 	if !Config_replaceEncryptionKey(config) {
 		return .BadSigningKey
 	}
@@ -583,7 +643,10 @@ Config_setDeviceGone :: proc(
 	isGone := true,
 ) {
 	Config_knowDevice(config, deviceKey)
-	config.own_devices[Config_ownDeviceIndex(config^, deviceKey)].gone = isGone
+	device := &config.own_devices[Config_ownDeviceIndex(config^, deviceKey)]
+	device.gone = isGone
+	delete(device.removal)
+	device.removal = ""
 }
 
 // Notes that the user knows of the device. Returns whether that is new.

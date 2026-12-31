@@ -238,7 +238,12 @@ readConfigFile :: proc(path: string) -> (config: Config, found: bool, err: Confi
 		case config.config_version < 0:
 			err.kind, err.name = .Value, "config_version"
 		case:
-			err.kind, err.name, err.other = configCheckKeys(config)
+			// First: which key signed the rest is seen by whether this computer has its own.
+			if name := Config_loadDeviceKeys(&config); len(name) > 0 {
+				err.kind, err.name = .KeyInvalid, name
+			} else {
+				err.kind, err.name, err.other = configCheckKeys(config)
+			}
 			if err.kind == .None {
 				err.kind, err.name, err.other = configCheckDevices(&config)
 			}
@@ -322,7 +327,19 @@ configParse :: proc(data: []u8, config: ^Config) -> ConfigError {
 configCheckKeys :: proc(config: Config) -> (kind: ConfigErrorKind, name, other: string) {
 	identity: common.IdentityPublicKeyBytes
 	hasIdentity := len(config.private_key) > 0
-	if hasIdentity != (len(config.public_key) > 0) {
+	if !hasIdentity && config.account_key_locked {
+		// The account key is in account.dat, and this computer goes by a key of its own.
+		if len(config.public_key) == 0 {
+			return .KeyMissing, "account_key_locked", "public_key"
+		}
+		if !config.device.isSet {
+			return .KeyMissing, "account_key_locked", "device_private_key"
+		}
+		publicOK: bool
+		if identity, publicOK = common.identityPublicKeyFromHex(config.public_key); !publicOK {
+			return .KeyInvalid, "public_key", ""
+		}
+	} else if hasIdentity != (len(config.public_key) > 0) {
 		if hasIdentity {
 			return .KeyMissing, "private_key", "public_key"
 		}
@@ -376,7 +393,8 @@ configCheckKeys :: proc(config: Config) -> (kind: ConfigErrorKind, name, other: 
 	}
 	// The signature covers the identity key, the encryption keys and the time. With a new identity
 	// key it is made again.
-	hasSignature := hasIdentity && len(config.encryption_key_signature) > 0
+	hasSignature :=
+		(hasIdentity || config.account_key_locked) && len(config.encryption_key_signature) > 0
 	if len(config.encryption_kem_seed) == 0 {
 		// Only a version 1 signature goes without a seed. Next to a version 2 one the seed is lost.
 		bundle := common.EncryptionKeyBundle {
@@ -407,18 +425,15 @@ configCheckKeys :: proc(config: Config) -> (kind: ConfigErrorKind, name, other: 
 	return .None, "", ""
 }
 
-// The same for the account's devices (config_devices.odin), whose keys are expanded here. A
-// computer that started without its own key would be another device, and without a list it would
-// forget which ones were removed.
+// The same for the account's devices (config_devices.odin). A computer that started without its own
+// key (Config_loadDeviceKeys) would be another device, and without a list it would forget which
+// ones were removed.
 @(private = "file")
 configCheckDevices :: proc(config: ^Config) -> (kind: ConfigErrorKind, name, other: string) {
-	if name = Config_loadDeviceKeys(config); len(name) > 0 {
-		return .KeyInvalid, name, ""
-	}
 	known, ok := Config_deviceLists(config^)
 	common.KnownDeviceLists_deinit(&known)
 	if !ok && len(config.device_lists) > 0 {
-		return .KeyMismatch, "device_lists", "private_key"
+		return .KeyMismatch, "device_lists", "public_key"
 	}
 	return .None, "", ""
 }

@@ -16,10 +16,10 @@ import "core:unicode/utf8"
 // the messages', key_backup_profile.odin takes a backup from a profile and puts one into a
 // profile, key_backup_state.odin runs both for the window and the harness.
 //
-// File, version 3. Integers are little-endian, offsets in bytes:
+// File, version 4. Integers are little-endian, offsets in bytes:
 //
 //    0   8  magic "HCKEYBAK"
-//    8   4  version (3)
+//    8   4  version (4)
 //   12   4  argon2id memory in KiB
 //   16   4  argon2id passes
 //   20   4  argon2id parallelism
@@ -40,13 +40,15 @@ import "core:unicode/utf8"
 // it. So keyBackupReadHeader refuses parameters outside KEY_BACKUP_*_MAX before anything is
 // allocated or hashed, and a block longer than KEY_BACKUP_BLOCK_MAX_BYTES is not even read.
 //
-// Older versions are still read. Version 2 has no computers. Version 1, which was made before
-// messages were kept, has none either: its header ends at 64, its block at the end of the file,
-// and its plaintext has no last byte.
+// Older versions are still read. Version 3 has the account key itself. Version 2 has no computers.
+// Version 1, which was made before messages were kept, has none either: its header ends at 64, its
+// block at the end of the file, and its plaintext has no last byte.
 //
-// Plaintext, version 3. string16 is a u16 length and that many bytes of UTF-8:
+// Plaintext, version 4. string16 is a u16 length and that many bytes of UTF-8:
 //
-//   32  identity private key (Ed25519 seed)
+//   32  the account's public key (Ed25519)
+//  176  the account key, locked with the account's passphrase (account_lock.odin). In files from
+//       before version 4 these two are the account key's seed, 32 bytes.
 //   32  encryption private key (X25519)
 //   64  ML-KEM-768 seed, d || z
 //    8  the encryption key bundle's createdAt (u64, Unix seconds)
@@ -66,6 +68,13 @@ import "core:unicode/utf8"
 //    2  number of computers the user knows of (u16), then for each:
 //         32 device key, string16 what the user calls it
 //    1  whether the messages follow the block (0 or 1)
+//
+// An account and its files have one passphrase: a file is written with the one that opens the
+// locked key in it (keyBackupWriteFile), and an account without a passphrase gets one with its
+// first file (State_keyBackupExportTo). So whoever opens the file has the account key, as before,
+// but no file made from now on holds it under anything else, also when the file's own key leaks.
+// Reading does not count on that: a locked key that the file's passphrase does not open needs the
+// other one (keyBackupOpenAccountKey).
 //
 // The file never has the key that a computer signs with (#86, docs/plan/2026-12-24-multi-device.md
 // section 10.4). Whoever restores it gets a new one and a new encryption key, and the encryption
@@ -91,7 +100,7 @@ import "core:unicode/utf8"
 KEY_BACKUP_MAGIC :: "HCKEYBAK"
 // A new secret in config.json that makes the account raises this and CONFIG_VERSION
 // (config_unknown.odin): a backup does not carry entries its client does not know.
-KEY_BACKUP_VERSION :: 3
+KEY_BACKUP_VERSION :: 4
 KEY_BACKUP_SALT_SIZE :: PASSPHRASE_SALT_SIZE
 KEY_BACKUP_NONCE_SIZE :: chacha20poly1305.XIV_SIZE
 KEY_BACKUP_TAG_SIZE :: chacha20poly1305.TAG_SIZE
@@ -307,6 +316,10 @@ KeyBackupDevice :: struct {
 // An opened backup, or one about to be sealed. It owns everything; KeyBackupContents_deinit
 // wipes the keys.
 KeyBackupContents :: struct {
+	accountKey:             common.IdentityPublicKeyBytes,
+	// The account key: its locked form, empty in files from before version 4, and the key itself,
+	// empty as long as only another passphrase than the file's opens that.
+	lockedKey:              LockedAccountKey,
 	identityPrivateKey:     common.IdentityPrivateKeyBytes,
 	encryptionPrivateKey:   common.EncryptionPrivateKeyBytes,
 	kemSeed:                common.KEMSeedBytes,
@@ -420,7 +433,7 @@ keyBackupReadHeader :: proc(
 	switch header.version {
 	case 1:
 		header.blockOffset = KEY_BACKUP_HEADER_SIZE_V1
-	case 2, 3:
+	case 2, 3, 4:
 		header.blockOffset = KEY_BACKUP_HEADER_SIZE
 	case:
 		return {}, .NotABackup
@@ -561,6 +574,11 @@ keyBackupOpen :: proc(
 		return .WrongPassphrase
 	}
 	keyBackupDecodeContents(plaintext, contents, header.version) or_return
+	if err := keyBackupOpenAccountKey(contents, passphrase);
+	   err != .None && err != .WrongPassphrase {
+		KeyBackupContents_deinit(contents)
+		return err
+	}
 	end := i64(header.blockOffset + len(block))
 	if !contents.messages.present {
 		if end != fileSize {
@@ -574,6 +592,23 @@ keyBackupOpen :: proc(
 	contents.messages.offset = end
 	contents.messages.end = fileSize
 	return .None
+}
+
+// Opens the account key in contents, if it is not open yet. WrongPassphrase when it is locked with
+// another one. Slow (passphraseDeriveKey).
+keyBackupOpenAccountKey :: proc(
+	contents: ^KeyBackupContents,
+	passphrase: string,
+) -> KeyBackupError {
+	if contents.identityPrivateKey != {} {
+		return .None
+	}
+	return openLockedAccountKey(
+		contents.lockedKey,
+		contents.accountKey,
+		passphrase,
+		&contents.identityPrivateKey,
+	)
 }
 
 // ── Plaintext ────────────────────────────────────────────────────
@@ -695,7 +730,11 @@ keyBackupEncodeContents :: proc(
 	if _, namesOK := keyBackupCheckNames(contents); !namesOK {
 		return .BadNames
 	}
-	append(data, ..contents.identityPrivateKey[:])
+	if !lockedAccountKeyIsValid(contents.lockedKey, contents.accountKey) {
+		return .NoIdentity
+	}
+	append(data, ..contents.accountKey[:])
+	append(data, ..contents.lockedKey[:])
 	append(data, ..contents.encryptionPrivateKey[:])
 	append(data, ..contents.kemSeed[:])
 	putU64(data, contents.encryptionKeyCreatedAt)
@@ -827,7 +866,13 @@ keyBackupReadContents :: proc(
 		data = plaintext,
 		ok   = true,
 	}
-	copy(contents.identityPrivateKey[:], readBytes(&reader, size_of(contents.identityPrivateKey)))
+	if version >= 4 {
+		copy(contents.accountKey[:], readBytes(&reader, size_of(contents.accountKey)))
+		copy(contents.lockedKey[:], readBytes(&reader, size_of(contents.lockedKey)))
+	} else {
+		seed := readBytes(&reader, size_of(contents.identityPrivateKey))
+		copy(contents.identityPrivateKey[:], seed)
+	}
 	copy(
 		contents.encryptionPrivateKey[:],
 		readBytes(&reader, size_of(contents.encryptionPrivateKey)),
@@ -907,16 +952,16 @@ keyBackupReadContents :: proc(
 		return .BadContents
 	}
 	_, namesOK := keyBackupCheckNames(contents)
-	if !namesOK || !keyBackupKeysAreValid(contents) {
+	if !namesOK || !keyBackupKeysAreValid(contents, version) {
 		return .BadContents
 	}
-	accountKey, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
 	if version < 3 {
-		contents.device = common.DevicePublicKeyBytes(accountKey)
+		contents.device = common.DevicePublicKeyBytes(contents.accountKey)
 	}
 	entries: [common.DEVICES_EVER_MAX]common.DeviceEntry
 	for list in contents.deviceLists {
-		if _, err := common.verifyDeviceList(list, accountKey, entries[:]); err != .None {
+		if _, err := common.verifyDeviceList(list, contents.accountKey, entries[:]);
+		   err != .None {
 			return .BadContents
 		}
 	}
@@ -968,15 +1013,23 @@ keyBackupReadDevices :: proc(
 	return reader.ok ? .None : .BadContents
 }
 
-// Whether the keys can be used: a public key derives from each. All-zero keys are what an
-// encoder bug would write, so they are refused too.
+// Whether the keys can be used: a public key derives from each, and the locked account key is one
+// of this account. All-zero keys are what an encoder bug would write, so they are refused too.
+// Fills in the account's public key in a file from before version 4.
 @(private = "file")
-keyBackupKeysAreValid :: proc(contents: ^KeyBackupContents) -> bool {
-	if mem.check_zero(contents.identityPrivateKey[:]) ||
-	   mem.check_zero(contents.encryptionPrivateKey[:]) ||
-	   mem.check_zero(contents.kemSeed[:]) {
+keyBackupKeysAreValid :: proc(contents: ^KeyBackupContents, version: u32) -> bool {
+	if mem.check_zero(contents.encryptionPrivateKey[:]) || mem.check_zero(contents.kemSeed[:]) {
 		return false
 	}
-	_, identityOK := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	if version >= 4 {
+		return lockedAccountKeyIsValid(contents.lockedKey, contents.accountKey)
+	}
+	if mem.check_zero(contents.identityPrivateKey[:]) {
+		return false
+	}
+	identityOK: bool
+	contents.accountKey, identityOK = common.identityPublicKeyFromPrivateKey(
+		contents.identityPrivateKey,
+	)
 	return identityOK
 }

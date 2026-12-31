@@ -497,7 +497,9 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 	lists, listsOK := State_ownListNames(state, serverID)
 	bundle, ok := Config_deviceKeyBundle(state.config, e2ee.store.serverPublicKey, lists)
 	if !ok || !listsOK {
-		State_setChatStatus(state, "This profile has no valid encryption key")
+		if !Config_listsNeedJoining(state.config) {
+			State_setChatStatus(state, "This profile has no valid encryption key")
+		}
 		return false
 	}
 	transport := &state.serverTransports[transportIndex]

@@ -28,8 +28,10 @@ KEY_BACKUP_MESSAGES_NOTE ::
 KEY_BACKUP_WITHOUT_OWN_MESSAGES_NOTE ::
 	"A computer that you set up with this file will not have your encrypted messages."
 KEY_BACKUP_PASSPHRASE_NOTE ::
-	"At least 12 characters; a few unrelated words work well. Nobody can reset it, so keep it " +
-	"somewhere safe."
+	"The one that HayChat asks for when you add or remove a computer. It opens the file, too."
+KEY_BACKUP_FIRST_PASSPHRASE_NOTE ::
+	"From now on this is the one passphrase of your account. It opens this file and every later " +
+	"one, and HayChat asks for it when you add or remove a computer. Nobody can reset it."
 KEY_BACKUP_EXPORTED_NOTE ::
 	"Keep a copy away from this computer. Whoever has the file and its passphrase has your " +
 	"account."
@@ -68,14 +70,12 @@ KEY_BACKUP_OWN_ONLY_WARNING ::
 	"Restore only a backup you made yourself. Whoever made it has the same keys: they can sign " +
 	"in as this account and read what is sent to it."
 
-@(private = "file")
 keysLabel :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string) {
 	ui.label(ctx, ui.cutTop(column, ui.lineHeight(ctx)), text, ctx.theme.fgMuted, .Bold)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 }
 
 // Draws a labelled passphrase input. Returns true when Enter was pressed in it.
-@(private = "file")
 keysPassphrase :: proc(
 	ctx: ^ui.Context,
 	column: ^ui.Rect,
@@ -130,6 +130,7 @@ KeysAction :: enum u8 {
 	WriterGone,
 	WriterInUse,
 	Replace, // with a computer
+	Unlock,
 }
 
 viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
@@ -150,6 +151,8 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	replaced: common.DevicePublicKeyBytes
 	if form.phase == .Confirming {
 		action, replaced = viewKeyBackupConfirmation(state, ctx, &column)
+	} else if form.phase == .Unlocking {
+		action = viewKeyBackupUnlocking(state, ctx, &column)
 	} else {
 		action = viewKeyBackupForms(state, ctx, &column, scrollID, area)
 	}
@@ -193,6 +196,8 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		State_keyBackupAnswerWriter(state, .InUse)
 	case .Replace:
 		State_keyBackupChooseRemoved(state, replaced)
+	case .Unlock:
+		State_keyBackupUnlock(state)
 	}
 	ui.requestFrame(ctx)
 }
@@ -298,39 +303,35 @@ viewKeyBackupExport :: proc(
 	buttonH := ui.dp(ctx, ROW_HEIGHT + 4)
 	busy := form.phase != .Idle
 	entered := false
-	if form.suggested {
-		keysLabel(ctx, column, "Its passphrase. Write it down.")
-		words := string(form.exportPassphrase[:])
-		height := ui.wrappedTextHeight(ctx, words, column.w, .Bold, .Secret)
-		ui.wrappedLabel(ctx, ui.cutTop(column, height), words, theme.fg, .Bold, .Secret)
-		_ = ui.cutTop(column, labelGap * 2)
-		choices := ui.cutTop(column, buttonH)
-		otherID, ownID := ui.idOf("keys-other-words"), ui.idOf("keys-own-passphrase")
-		if serverSettingsButton(ctx, &choices, otherID, "Other words", .Plain) {
-			action = .OtherWords
-		}
-		if serverSettingsButton(ctx, &choices, ownID, "Choose my own", .Plain) {
-			action = .OwnPassphrase
-		}
+	if Config_hasPassphrase(state.config) {
+		id := ui.idOf("keys-export-passphrase")
+		label :: "Your account's passphrase"
+		entered = keysPassphrase(ctx, column, id, label, &form.exportPassphrase)
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_PASSPHRASE_NOTE, theme.fgMuted)
+		_ = ui.cutTop(column, sectionGap)
 	} else {
-		entered = keysPassphrase(
+		choice: NewPassphraseChoice
+		choice, entered = viewNewPassphrase(
 			ctx,
 			column,
-			ui.idOf("keys-export-passphrase"),
-			"Passphrase",
-			&form.exportPassphrase,
+			{
+				fresh = &form.exportPassphrase,
+				repeat = &form.exportRepeat,
+				suggested = form.suggested,
+				heading = "Your account's passphrase",
+				freshID = ui.idOf("keys-export-passphrase"),
+				repeatID = ui.idOf("keys-export-repeat"),
+				otherID = ui.idOf("keys-other-words"),
+				ownID = ui.idOf("keys-own-passphrase"),
+			},
 		)
-		serverSettingsWrapped(ctx, column, KEY_BACKUP_PASSPHRASE_NOTE, theme.fgMuted)
+		if choice != .None {
+			action = choice == .OtherWords ? .OtherWords : .OwnPassphrase
+		}
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_FIRST_PASSPHRASE_NOTE, theme.fgMuted)
+		_ = ui.cutTop(column, sectionGap)
 	}
-	_ = ui.cutTop(column, sectionGap)
-	entered |= keysPassphrase(
-		ctx,
-		column,
-		ui.idOf("keys-export-repeat"),
-		form.suggested ? "Type the five words" : "Passphrase again",
-		&form.exportRepeat,
-	)
-	_ = ui.cutTop(column, labelGap)
 	if bytes := State_keyBackupMessageBytes(state); bytes > 0 {
 		label := fmt.tprintf("Include my messages (%s)", attachmentSizeText(u64(bytes)))
 		boxID := ui.idOf("keys-export-messages")
@@ -589,6 +590,45 @@ viewKeyBackupForms :: proc(
 		serverSettingsWrapped(ctx, column, form.importError, theme.danger)
 	}
 	keysShowResult(ctx, form, .Import, scrollID, area, resultTop, column.y)
+	return
+}
+
+// The file is open, and the account key in it has another passphrase.
+@(private = "file")
+viewKeyBackupUnlocking :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+) -> (
+	action: KeysAction,
+) {
+	form := &state.keyBackup
+	theme := ctx.theme
+	title :: "One more passphrase"
+	ui.label(ctx, ui.cutTop(column, ui.lineHeight(ctx, .Bold)), title, theme.fg, .Bold)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	about ::
+		"The file is open, but the account in it is locked with another passphrase: the one that " +
+		"your account had when the file was made."
+	serverSettingsWrapped(ctx, column, about, theme.fg)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	id := ui.idOf("keys-import-passphrase")
+	label :: "Your account's passphrase"
+	if keysPassphrase(ctx, column, id, label, &form.importPassphrase) {
+		action = .Unlock
+	}
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+	if serverSettingsButton(ctx, &row, ui.idOf("keys-restore"), "Go on", .Primary) {
+		action = .Unlock
+	}
+	if serverSettingsButton(ctx, &row, ui.idOf("keys-confirm-cancel"), "Cancel", .Plain) {
+		action = .Cancel
+	}
+	if len(form.importError) > 0 {
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+		serverSettingsWrapped(ctx, column, form.importError, theme.danger)
+	}
 	return
 }
 

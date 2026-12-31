@@ -38,7 +38,7 @@ import "core:strings"
 // Every save writes the number, and loadConfig saves a file with a lower one, so from the first
 // start on no older client starts on the profile: that is a breaking change. A file without a
 // number is from before there was one.
-CONFIG_VERSION :: 2
+CONFIG_VERSION :: 3
 
 // Entries that earlier versions wrote and no version reads any more. A save leaves them out.
 @(private = "file")

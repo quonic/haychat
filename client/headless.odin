@@ -2358,6 +2358,12 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"device-copy", 1, 0, .None, "device-copy yes|no",
 		"answers whether a copy of this profile is in use on another computer",
 		headlessCommandDeviceCopy},
+	{"device-lock", 0, 0, .Required, "device-lock PASSPHRASE",
+		"protects the account's key with a passphrase, or with another one, which takes " +
+		"device-passphrase first; it is never printed", headlessCommandDeviceLock},
+	{"device-passphrase", 0, 0, .Required, "device-passphrase PASSPHRASE",
+		"the account's passphrase for the next command that needs it; it is never printed",
+		headlessCommandDevicePassphrase},
 	{"settings-export", 1, 0, .None, "settings-export PATH",
 		"writes a settings file: voice, video and server settings, with no key in it",
 		headlessCommandSettingsExport},
@@ -2709,6 +2715,8 @@ HeadlessHarness :: struct {
 	// waiting.
 	autoInviteCode:       string,
 	autoReason:           string,
+	// device-passphrase, for one command. Owned.
+	accountPassphrase:    string,
 	autoRegisterSent:     bool,
 	autoRegisterAnswered: bool,
 	// chat-latency's probe (headless_attachments.odin).
@@ -2720,6 +2728,7 @@ HeadlessHarness :: struct {
 }
 
 HeadlessHarness_deinit :: proc(harness: ^HeadlessHarness) {
+	common.wipeAndDeleteString(&harness.accountPassphrase)
 	HeadlessLatencyProbe_deinit(&harness.latency)
 	HeadlessPictures_deinit(&harness.pictures)
 	State_deinit(&harness.state)
@@ -4625,7 +4634,7 @@ headlessMain :: proc(args: []string) -> int {
 		)
 		return HEADLESS_EXIT_ERROR
 	}
-	if len(config.private_key) == 0 || len(config.public_key) == 0 {
+	if _, hasKeys := Config_deviceKey(config); !hasKeys || len(config.public_key) == 0 {
 		fmt.eprintln("[Error] Could not load or create the client config and identity key")
 		return HEADLESS_EXIT_ERROR
 	}

@@ -37,6 +37,8 @@ DevicesViewTest_init :: proc(test: ^DevicesViewTest) {
 	test.account = testDeviceAccountOf(&test.state, SELF)
 	DevicesViewTest_learn(test, 1_000)
 	Config_knowDevice(&test.state.config, test.account.first.key)
+	// What HayChat says of the passphrase has tests of its own (view_account_passphrase_test.odin).
+	test.state.config.passphrase_ask_after = max(i64)
 
 	assert(ttf.Init(), "expected SDL_ttf")
 	test.surface = SDL.CreateSurface(1280, 900, .RGBA32)

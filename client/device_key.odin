@@ -22,7 +22,8 @@ ConfigDevice_wipe :: proc(device: ^ConfigDevice) {
 }
 
 // This device's key pair and its account's public key. The caller wipes privateKey. False when the
-// profile's identity key is missing or damaged.
+// profile's identity key is missing or damaged. The computers of an account with a passphrase all
+// have a key of their own (config_account.odin).
 Config_deviceKeys :: proc(
 	config: Config,
 ) -> (
@@ -35,7 +36,7 @@ Config_deviceKeys :: proc(
 	if config.device.isSet {
 		return config.device.privateKey, config.device.publicKey, accountKey, true
 	}
-	privateKey = common.identityPrivateKeyFromHex(config.private_key) or_return
+	privateKey = Config_accountPrivateKey(config) or_return
 	return privateKey, common.DevicePublicKeyBytes(accountKey), accountKey, true
 }
 
