@@ -13,7 +13,8 @@ set -euo pipefail
 #   online:   A adds somebody who is signed in, HAYCHAT_FORWARDS_MEASURE_ROUNDS (3) times, while no
 #             other member is
 #   others:   the same once, while the writers are signed in too
-#   offline:  A adds somebody who signs in only when the server has all forwards
+#   offline:  A adds somebody who signs in only when the server has all forwards. The time starts
+#             when they are signed in, here and for the device
 #   device:   A adds a second device to their own account, which signs in while A is there. It
 #             needs a client and a server built with -define:HAYCHAT_TEST_DEVICE_LISTS=true
 #
@@ -268,8 +269,9 @@ online() {
 	stop_client "$name" >/dev/null
 }
 
-# signs_in NAME LABEL PROFILE: somebody whose sign-in starts the time. The commands are there before
-# the client is connected, and it runs them at once.
+# signs_in NAME LABEL PROFILE: somebody who starts the client for this. The commands are there before
+# it is connected, and it runs them as soon as it is signed in: the time starts then, after the
+# sign-in. The CPU time, the UI thread's and the bytes count from the start of the process.
 signs_in() {
 	local name=$1 since result
 	unset "cpu_before[$name]" "control_before[$name]"
