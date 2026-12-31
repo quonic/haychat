@@ -176,8 +176,8 @@ restTexts :: proc(deletion: ProfileDeletion, failed: bool) -> []string {
 			append(&texts, ProfileRest_text(rest))
 		}
 	}
-	if deletion.more > 0 && failed == deletion.failed {
-		append(&texts, fmt.tprintf("and %d more", deletion.more))
+	if more := failed ? deletion.moreFailed : deletion.moreOthers; more > 0 {
+		append(&texts, fmt.tprintf("and %d more", more))
 	}
 	return texts[:]
 }

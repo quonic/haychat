@@ -67,9 +67,11 @@ ProfileRest :: struct {
 }
 
 ProfileDeletion :: struct {
+	// Those that are .NotDeleted come first, and the others make room for them.
 	rest:        [dynamic]ProfileRest,
-	// Those of rest's kinds that it has no room for (PROFILE_REST_MAX).
-	more:        int,
+	// Those that rest has no room for (PROFILE_REST_MAX): .NotDeleted, and of the other kinds.
+	moreFailed:  int,
+	moreOthers:  int,
 	failed:      bool, // Something is .NotDeleted
 	waited:      time.Duration,
 	ignoresCase: bool, // of the names in the profile
@@ -85,11 +87,16 @@ PROFILE_DELETE_WAIT_STEP :: 50 * time.Millisecond
 
 ProfileDeletion_deinit :: proc(deletion: ^ProfileDeletion) {
 	for rest in deletion.rest {
-		delete(rest.path)
-		delete(rest.target)
+		ProfileRest_deinit(rest)
 	}
 	delete(deletion.rest)
 	deletion^ = {}
+}
+
+@(private = "file")
+ProfileRest_deinit :: proc(rest: ProfileRest) {
+	delete(rest.path)
+	delete(rest.target)
 }
 
 // name as it is compared with those that HayChat gives, which are all in small letters. Only their
@@ -297,13 +304,24 @@ ProfileDeletion_add :: proc(
 	target := "",
 	cause: os.Error = nil,
 ) {
-	deletion.failed ||= kind == .NotDeleted
-	if len(deletion.rest) >= PROFILE_REST_MAX {
-		deletion.more += 1
-		return
+	isFailed := kind == .NotDeleted
+	deletion.failed ||= isFailed
+	at := len(deletion.rest)
+	for isFailed && at > 0 && deletion.rest[at - 1].kind != .NotDeleted {
+		at -= 1
 	}
-	append(
+	if len(deletion.rest) >= PROFILE_REST_MAX {
+		if at == len(deletion.rest) {
+			deletion.moreFailed += int(isFailed)
+			deletion.moreOthers += int(!isFailed)
+			return
+		}
+		ProfileRest_deinit(pop(&deletion.rest))
+		deletion.moreOthers += 1
+	}
+	inject_at(
 		&deletion.rest,
+		at,
 		ProfileRest {
 			kind = kind,
 			path = strings.clone(path),
@@ -418,52 +436,48 @@ profileDeleteFinish :: proc(profileDir: string) -> (err: ConfigError) {
 	fmt.println("[Info] Going on with deleting everything in", profileDir)
 	deletion := profileDelete(profileDir)
 	defer ProfileDeletion_deinit(&deletion)
-	named := -1
-	for rest, index in deletion.rest {
+	for rest in deletion.rest {
 		fmt.println("[Warning]", ProfileRest_text(rest))
-		if rest.kind == .NotDeleted && err.kind == .None {
-			named = index
-			err = {
-				kind  = .NotDeleted,
-				path  = strings.clone(rest.path),
-				cause = rest.cause,
-			}
-		}
 	}
-	if err.kind == .None {
+	if more := deletion.moreFailed + deletion.moreOthers; more > 0 {
+		fmt.println("[Warning] and", more, "more")
+	}
+	if deletion.failed {
+		// The first one is one that could not be deleted (ProfileDeletion_add).
+		first := deletion.rest[0]
+		err = {
+			kind  = .NotDeleted,
+			path  = strings.clone(first.path),
+			cause = first.cause,
+		}
+	} else {
 		err = {
 			kind = .Deleted,
 			path = strings.clone(profileDir),
 		}
 	}
-	err.left = ProfileDeletion_leftText(deletion, named)
+	err.left = ProfileDeletion_leftText(deletion, deletion.failed ? 1 : 0)
 	return
 }
 
 // How many of them a message box names.
 PROFILE_LEFT_SHOWN_MAX :: 6
 
-// A line for each of what is left but the one at index named, first those that could not be
-// deleted, and for many of them how many more there are. "" for none. The caller frees it.
+// A line for each of what is left from the one at index first on, and for many of them how many
+// more there are. "" for none. The caller frees it.
 @(private = "file")
-ProfileDeletion_leftText :: proc(deletion: ProfileDeletion, named: int) -> string {
+ProfileDeletion_leftText :: proc(deletion: ProfileDeletion, first: int) -> string {
 	builder := strings.builder_make()
-	count := 0
-	for isFailed in ([2]bool{true, false}) {
-		for rest, index in deletion.rest {
-			if index == named || (rest.kind == .NotDeleted) != isFailed {
-				continue
-			}
-			count += 1
-			if count <= PROFILE_LEFT_SHOWN_MAX {
-				if count > 1 {
-					strings.write_byte(&builder, '\n')
-				}
-				strings.write_string(&builder, ProfileRest_text(rest))
-			}
+	rest := deletion.rest[first:]
+	shown := rest[:min(len(rest), PROFILE_LEFT_SHOWN_MAX)]
+	for one, index in shown {
+		if index > 0 {
+			strings.write_byte(&builder, '\n')
 		}
+		strings.write_string(&builder, ProfileRest_text(one))
 	}
-	if more := count + deletion.more - PROFILE_LEFT_SHOWN_MAX; more > 0 {
+	more := len(rest) - len(shown) + deletion.moreFailed + deletion.moreOthers
+	if more > 0 {
 		fmt.sbprintf(&builder, "\nand %d more", more)
 	}
 	return strings.to_string(builder)

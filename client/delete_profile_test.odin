@@ -470,6 +470,56 @@ testAFileThatCannotBeDeletedIsNamed :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(dir))
 }
 
+// However much is left on purpose, a file that could not be deleted is named before it, and the
+// deletion does not count as done.
+@(test)
+testManyOtherFilesDoNotHideOneThatIsLeft :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_many")
+	defer configTestRemovePathIfExists(root)
+	defer fileWriteTestHook = nil
+	dir := makeProfile(root)
+	OTHERS :: PROFILE_REST_MAX + 5
+	for number in 0 ..< OTHERS {
+		write(dir, "keys", fmt.tprintf("page %02d.txt", number)) // They go before the messages.
+	}
+	begin(t, dir)
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Delete && strings.has_suffix(path, "r1.hcmsgs")
+	}
+	deletion := profileDelete(dir)
+	defer ProfileDeletion_deinit(&deletion)
+	testing.expect(t, deletion.failed)
+	testing.expect_value(t, len(deletion.rest), PROFILE_REST_MAX)
+	testing.expect_value(t, deletion.rest[0].kind, ProfileRestKind.NotDeleted)
+	testing.expect_value(t, deletion.rest[1].kind, ProfileRestKind.NotOurs)
+	testing.expect_value(t, deletion.moreFailed, 0)
+	testing.expect_value(t, deletion.moreOthers, OTHERS + 1 - PROFILE_REST_MAX)
+	err := profileDeleteFinish(dir)
+	defer ConfigError_deinit(&err)
+	testing.expect_value(t, err.kind, ConfigErrorKind.NotDeleted)
+	testing.expectf(t, strings.has_suffix(err.path, "r1.hcmsgs"), "got %s", err.path)
+	shown := ConfigError_dialogText(err)
+	more := fmt.tprintf("\n- and %d more\n\n", OTHERS - PROFILE_LEFT_SHOWN_MAX)
+	testing.expect(t, strings.contains(shown, more), shown)
+	testing.expect(t, profileDeleteIsBegun(dir), "expected the mark")
+	fileWriteTestHook = nil
+
+	// More of them than are named.
+	for number in 0 ..< PROFILE_REST_MAX {
+		write(dir, "cache", SERVER, fmt.tprintf("d%d.hcmsgs", number + 1))
+	}
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Delete && strings.has_suffix(path, ".hcmsgs")
+	}
+	all := profileDelete(dir)
+	defer ProfileDeletion_deinit(&all)
+	for rest in all.rest {
+		testing.expect_value(t, rest.kind, ProfileRestKind.NotDeleted)
+	}
+	testing.expect_value(t, all.moreFailed, 1)
+	testing.expect_value(t, all.moreOthers, OTHERS)
+}
+
 // The message box at the next start names what is left like the window does: first what could not
 // be deleted, and of many only some.
 @(test)
