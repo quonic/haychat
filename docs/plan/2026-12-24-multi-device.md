@@ -1626,6 +1626,10 @@ after a restore:
   Writing is possible. Until then a removal that the server hides stays hidden, as for a contact who
   has not heard of it (section 3).
 
+Built with the first part of MD6 (protocol 59). The wait ends sooner when every other computer that is
+online has said all it knows, and the word of another of the user's computers confirms a contact as
+well (section 12.2).
+
 ### 10.5 The key that all copies share today, and keys after a removal (D37, D39)
 
 Until MD5 every copy of a profile has the same encryption key. The first device goes on using it.
