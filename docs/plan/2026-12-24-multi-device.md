@@ -2139,6 +2139,9 @@ passphrase (6B), and removing a lost computer (6C). This section grows with each
   waits by itself: a new computer's set for a thousand contacts is about 37 messages, and the server
   takes 32 at once and then 4 a second. News always leave room for four urgent ones, and a refusal of
   news for lack of room, or because the server could not store them, does not stop those.
+- **They wait for the keys of the computer they are for.** If the server does not answer the questions
+  for keys, the client asks less and less often, up to a minute and a half apart. The server announces
+  every key that is published, and that ends the wait after three seconds at most.
 
 **When there is no room (4 MB)**
 

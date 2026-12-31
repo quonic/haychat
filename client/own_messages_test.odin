@@ -406,6 +406,38 @@ testAComputerWithoutAKeyHoldsNobodyUp :: proc(t: ^testing.T) {
 	}
 }
 
+// The server did not answer any question for keys for a while, so the next one is most of a minute
+// away. Then the phone publishes its new keys, and the server announces them. What is urgent goes
+// to it now and does not wait for the rest.
+@(test)
+testAnAnnouncedKeyEndsTheLongWait :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	phone := OwnTestNet_add(&net, "phone")
+	OwnTestNet_run(&net, 60_000)
+	net.hidesKeys = true
+	testMoveEncryptionKey(&phone.state)
+	item := common.OwnItem{.RemovedDeviceAnswers, {1}}
+	assert(State_queueOwnItem(&desktop.state, item, nil), "expected it queued")
+	retry := &State_e2eeServer(&desktop.state, ownTestServerIDs[.A]).keyRetry
+	for limit := net.nowMS + 10 * 60_000; retry.dueMS - net.nowMS < 50_000; {
+		OwnTestNet_run(&net, net.stepMS)
+		assert(net.nowMS < limit, "expected the pauses to grow")
+	}
+	route := OwnMessages_route(
+		&desktop.state.ownMessages,
+		net.serverKeys[.A],
+		phone.device.key,
+	)
+	testing.expect_value(t, route.told[.Urgent], 0)
+	net.hidesKeys = false
+	OwnTestNet_publish(&net, .A, phone)
+	OwnTestNet_run(&net, 5_000)
+	testing.expect(t, route.told[.Urgent] != 0, "expected the phone told at once")
+}
+
 // A removed computer gets nothing more, and what is said to one that was added after it is not
 // what the removed one had.
 @(test)

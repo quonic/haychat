@@ -149,7 +149,8 @@ State_e2eeApplyOwnKeys :: proc(
 }
 
 // ServerUserKeyChanged for this account: one of its devices stored a bundle. This one's own comes
-// back too and says nothing new.
+// back too and says nothing new. Another one's shows that the server works, so it is fetched soon,
+// also when earlier questions got no answer: what is urgent for that device waits for its key.
 State_e2eeOwnKeyChanged :: proc(state: ^State, serverID: int, bundle: common.UserKeyBundle) {
 	deviceKey, ok := Config_deviceKey(state.config)
 	if !ok {
@@ -159,6 +160,7 @@ State_e2eeOwnKeyChanged :: proc(state: ^State, serverID: int, bundle: common.Use
 		bundle.bundleVersion != common.KEY_BUNDLE_VERSION_DEVICE ||
 		bundle.deviceTag == common.deviceTag(deviceKey)
 	if !isOwnDevice {
+		State_e2eeRetrySooner(state, serverID)
 		State_e2eeAskAgain(state, serverID, State_selfUserID(state, serverID))
 	}
 }
