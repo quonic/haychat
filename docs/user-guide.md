@@ -876,8 +876,8 @@ or both, and everyone else in that voice sees it. Video needs you to be in the r
 may join muted), and it ends when you leave voice. The server relays video without decoding it;
 in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
 
-- **Voice bar:** **Camera** and **Share screen** under Mute, Deafen and Leave. They read
-  **Camera on** and **Sharing** while your stream runs, and **Camera…** or **Share screen…** while
+- **Voice bar:** **Camera** and **Screen** under Mute, Deafen and Leave. They read
+  **Camera on** and **Sharing** while your stream runs, and **Camera…** or **Screen…** while
   it starts; click again to stop. A greyed button says why when you hover it: you are not in
   voice, the server turned that kind off, the room does not let you share it (the **Share
   camera** and **Share screen** room permissions), or the video library is missing. Why a stream
@@ -890,7 +890,7 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
 - **A blurred start** of a large, detailed screen is normal, also when all of it changes at once:
   it sharpens within a few seconds. A Windows screen on which nothing moves takes longer, about ten
   seconds, because HayChat sends it only twice a second.
-- **Choosing a screen:** on Wayland, **Share screen** opens your desktop's own dialog, where you
+- **Choosing a screen:** on Wayland, **Screen** opens your desktop's own dialog, where you
   pick a monitor or a window; cancelling it shares nothing. On X11 and Windows HayChat lists your
   monitors and shares the one you click. The desktop may remember your choice for the next share on
   this server.

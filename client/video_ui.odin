@@ -74,7 +74,7 @@ VideoUIState :: struct {
 	// Drawn with when no window registered one (no renderer: placeholders only).
 	fallbackCache:       VideoTextureCache,
 	tracks:              [dynamic]VideoStreamTrack,
-	// The monitor picker of Share screen (X11 and Windows).
+	// The monitor picker of the Screen button (X11 and Windows).
 	pickerOpen:          bool,
 	monitors:            [dynamic]VideoScreenMonitor,
 	monitorsDriver:      string, // SDL's static string
@@ -192,7 +192,7 @@ State_videoStopWatchingTile :: proc(state: ^State, key: VideoStreamKey) -> bool 
 
 // ── Voice bar toggles ─────────────────────────────────────────────
 
-// Whether Share screen asks which monitor first: the client captures a monitor it names (X11,
+// Whether the Screen button asks which monitor first: the client captures a monitor it names (X11,
 // and Windows' DXGI, both by SDL's display order). The Wayland portal shows the desktop's own
 // picker instead.
 videoScreenBackendListsMonitors :: proc(backend: VideoScreenBackend) -> bool {
@@ -214,7 +214,7 @@ State_videoToggleCamera :: proc(state: ^State) {
 	_ = State_videoStartCamera(state)
 }
 
-// Share screen: stop when sharing; otherwise the monitor picker where the client lists
+// The Screen button: stop when sharing; otherwise the monitor picker where the client lists
 // monitors, or straight to the source (the portal's picker, or the harness's spec).
 State_videoToggleScreen :: proc(state: ^State) {
 	if state.video.local[.Screen].status != .Off {

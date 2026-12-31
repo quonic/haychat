@@ -1,7 +1,7 @@
 package client
 
 // Video in the window (#89 design 9, #208): the call area above a room's transcript (grid and
-// focused stage), its tiles, the Share screen monitor picker, Settings → Video and Server
+// focused stage), its tiles, the monitor picker of the Screen button, Settings → Video and Server
 // settings → Admin → Video. The view models are video_layout.odin and video_ui.odin; pictures
 // come through viewVideoSurface (video_surface.odin) with the window's texture cache, which
 // every procedure here takes as a parameter (never a global), so another window can draw the
@@ -222,7 +222,7 @@ videoCaptionArea :: proc(picture, drawn: ui.Rect, minWidth: f32) -> ui.Rect {
 	return ui.Rect{left, top, right - left, bottom - top}
 }
 
-// The Share screen monitor picker (X11 and Windows): a dialog listing videoScreenMonitors.
+// The monitor picker of the Screen button (X11 and Windows): a dialog listing videoScreenMonitors.
 // Drawn last, over everything.
 viewMonitorPicker :: proc(state: ^State, ctx: ^ui.Context) {
 	videoUI := &state.videoUI
@@ -707,7 +707,7 @@ runVideoAdminAction :: proc(state: ^State, action: VideoAdminAction) {
 
 // ── Voice bar toggles ─────────────────────────────────────────────
 
-// Draws the Camera and Share screen toggles into row (two halves). Returns which was clicked.
+// Draws the Camera and Screen toggles into row (two halves). Returns which was clicked.
 viewVoiceBarVideoButtons :: proc(
 	state: ^State,
 	ctx: ^ui.Context,

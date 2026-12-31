@@ -459,7 +459,7 @@ videoWantedQuality :: proc(
 
 // ── Voice bar buttons (view model) ────────────────────────────────
 
-// The voice bar's Camera or Share screen toggle.
+// The voice bar's Camera or Screen toggle.
 VoiceBarVideoButton :: struct {
 	label:   string, // Static
 	// The local stream is on (or opening, or starting): the toggle is drawn selected.
@@ -475,9 +475,9 @@ VoiceBarVideoButton :: struct {
 VIDEO_CAMERA_BUTTON_LABEL :: "Camera"
 VIDEO_CAMERA_ON_LABEL :: "Camera on"
 VIDEO_CAMERA_STARTING_LABEL :: "Camera…"
-VIDEO_SCREEN_BUTTON_LABEL :: "Share screen"
+VIDEO_SCREEN_BUTTON_LABEL :: "Screen"
 VIDEO_SCREEN_ON_LABEL :: "Sharing"
-VIDEO_SCREEN_STARTING_LABEL :: "Share screen…"
+VIDEO_SCREEN_STARTING_LABEL :: "Screen…"
 
 // One toggle from the local stream's status and State_videoCanStart's answer.
 voiceBarVideoButton :: proc(
