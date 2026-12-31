@@ -112,6 +112,12 @@ DeleteReadProblem :: enum u8 {
 @(thread_local)
 deleteReadTestHook: proc(path: string) -> (problem: DeleteReadProblem, again: bool)
 
+// In tests: why nobody can see whether the mark is at path, or, when path is the profile, what is
+// in it; nil when the system is to say it. Only Windows hides a single file. Only test builds ask
+// it (profileDeleteMark, profileListsMark).
+@(thread_local)
+deleteLookTestHook: proc(path: string) -> os.Error
+
 ProfileDeletion_deinit :: proc(deletion: ^ProfileDeletion) {
 	for rest in deletion.rest {
 		ProfileRest_deinit(rest)
@@ -232,17 +238,22 @@ profileDeleteBegin :: proc(profileDir, publicKey: string) -> os.Error {
 	return nil
 }
 
-// Whether a deletion of this profile was begun and has not come to its end.
+// Whether a deletion of this profile was begun and has not come to its end. Also true when nobody
+// can tell.
 profileDeleteIsBegun :: proc(profileDir: string) -> bool {
 	waited: time.Duration
 	_, isBegun, refusal := profileDeleteMark(profileDir, &waited)
-	ConfigError_deinit(&refusal)
-	return isBegun
+	defer ConfigError_deinit(&refusal)
+	return isBegun || refusal.kind != .None
 }
 
 // The same, with the account that the mark names as profileDeleteAccount gives it. "" when it names
-// none that can be read. Temporary. With a refusal there is a mark that cannot be read, so nobody
-// knows (profileDeleteReadAgain).
+// none that can be read. Temporary.
+//
+// Only a mark that is not there says that there was no deletion. With a refusal nobody can tell,
+// and the client must not start: there is a mark that cannot be read, or it cannot be seen whether
+// there is one. When config.json cannot be read either, as in a folder that may not be entered, the
+// refusal is the one that every start there comes to, at once.
 @(private = "file")
 profileDeleteMark :: proc(
 	profileDir: string,
@@ -254,18 +265,34 @@ profileDeleteMark :: proc(
 ) {
 	path := joinPath(profileDir, PROFILE_DELETE_MARK_NAME)
 	defer delete(path)
-	info, err := os.lstat(path, context.temp_allocator)
-	if err != nil || info.type != .Regular || info.size > PROFILE_DELETE_MARK_SIZE_MAX {
-		return
-	}
 	text: []u8
 	for again := true; again; {
-		readErr: os.Error
-		text, readErr = os.read_entire_file(path, context.temp_allocator)
-		if readErr == os.General_Error.Not_Exist {
-			return // It has gone meanwhile.
+		info, err := os.lstat(path, context.temp_allocator)
+		when ODIN_TEST {
+			if deleteLookTestHook != nil {
+				if hidden := deleteLookTestHook(path); hidden != nil {
+					err = hidden
+				}
+			}
 		}
-		again, refusal = profileDeleteReadAgain(path, readErr, waited)
+		if err == nil {
+			if info.type != .Regular || info.size > PROFILE_DELETE_MARK_SIZE_MAX {
+				return
+			}
+			text, err = os.read_entire_file(path, context.temp_allocator)
+		} else if err != .Not_Exist {
+			if refusal = profileConfigReadError(profileDir); refusal.kind != .None {
+				return
+			}
+			// Windows says nothing about a file that may not be read, but its folder names it.
+			if isListed, listErr := profileListsMark(profileDir); listErr == nil && !isListed {
+				return
+			}
+		}
+		if err == .Not_Exist {
+			return
+		}
+		again, refusal = profileDeleteReadAgain(path, err, waited)
 	}
 	if refusal.kind != .None || !strings.has_prefix(string(text), PROFILE_DELETE_MARK_TEXT) {
 		return
@@ -275,6 +302,37 @@ profileDeleteMark :: proc(
 		account = strings.trim_suffix(line[len(PROFILE_DELETE_MARK_ACCOUNT):], "\n")
 	}
 	return account, true, {}
+}
+
+// Whether the folder has something with the mark's name in it.
+@(private = "file")
+profileListsMark :: proc(profileDir: string) -> (isListed: bool, err: os.Error) {
+	when ODIN_TEST {
+		if deleteLookTestHook != nil {
+			deleteLookTestHook(profileDir) or_return
+		}
+	}
+	directory := deleteDirectoryOpen(profileDir) or_return
+	defer deleteDirectoryClose(&directory)
+	names, readErr := deleteDirectoryNames(&directory)
+	defer profileDeleteNames(&names)
+	for name in names {
+		isListed ||= profileNameToCompare(name, NAMES_IGNORE_CASE) == PROFILE_DELETE_MARK_NAME
+	}
+	return isListed, isListed ? nil : readErr
+}
+
+// What a start says when it cannot read config.json, or .None when it can, or when there is none.
+@(private = "file")
+profileConfigReadError :: proc(profileDir: string) -> ConfigError {
+	path := joinPath(profileDir, "config.json")
+	defer delete(path)
+	config, _, err := readConfigFile(path)
+	Config_deinit(&config)
+	if err.kind != .ReadFailed {
+		ConfigError_deinit(&err)
+	}
+	return err
 }
 
 // After a read of path that came to err, nil when it went well. A virus scanner often has a file

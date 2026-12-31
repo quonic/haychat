@@ -637,6 +637,94 @@ testAStartDeletesNothingWhenItCannotRead :: proc(t: ^testing.T) {
 	}
 }
 
+// Windows can say nothing at all about a file that may not be read, not even that it is there. Only
+// a mark that is not there says that there was no deletion: otherwise the client would load what is
+// left of the profile, or make a new account beside it.
+@(test)
+testAMarkThatCannotBeSeenIsNotNone :: proc(t: ^testing.T) {
+	@(thread_local)
+	hidesFolder: bool
+	Case :: struct {
+		hasMark, hasConfig, hidesFolder: bool,
+		isRefused:                       bool,
+	}
+	cases := []Case {
+		{true, true, false, true},
+		{true, false, false, true},
+		{true, true, true, true},
+		{true, false, true, true},
+		// The folder does not name it, so there is none.
+		{false, true, false, false},
+		{false, false, false, false},
+		// Nobody can tell.
+		{false, true, true, true},
+	}
+	root := configTestCreateTempDir("hc86_delete_hidden")
+	defer configTestRemovePathIfExists(root)
+	defer deleteLookTestHook, deleteReadTestHook = nil, nil
+	for test in cases {
+		dir := makeProfile(root)
+		if test.hasMark {
+			begin(t, dir)
+		}
+		if !test.hasConfig {
+			os.remove(keyBackupTestJoin(dir, "config.json"))
+		}
+		before := len(profileFiles(dir))
+		hidesFolder = test.hidesFolder
+		deleteLookTestHook = proc(path: string) -> os.Error {
+			isMark := strings.has_suffix(path, PROFILE_DELETE_MARK_NAME)
+			return isMark || hidesFolder ? .Permission_Denied : nil
+		}
+		deleteReadTestHook = proc(path: string) -> (problem: DeleteReadProblem, again: bool) {
+			isMark := strings.has_suffix(path, PROFILE_DELETE_MARK_NAME)
+			return isMark ? .NotAllowed : .None, false
+		}
+		err := profileDeleteFinish(dir)
+		isBegun := profileDeleteIsBegun(dir)
+		deleteLookTestHook, deleteReadTestHook = nil, nil
+		defer ConfigError_deinit(&err)
+		expected := test.isRefused ? ConfigErrorKind.DeletionUnread : .None
+		testing.expectf(t, err.kind == expected, "%v: got %v", test, err)
+		testing.expectf(t, isBegun == test.isRefused, "%v: got %v", test, isBegun)
+		if test.hasMark {
+			says :: "it may have to finish deleting everything"
+			expectGoesOn(t, dir, before, err, PROFILE_DELETE_MARK_NAME, says)
+		}
+		testing.expect_value(t, len(profileFiles(dir)), test.hasMark ? 0 : before)
+		configTestRemovePathIfExists(dir)
+	}
+}
+
+// Something else with the mark's name is no mark, and a start there is one like any other.
+@(test)
+testAStartWithoutAMarkGoesOn :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_no_mark")
+	defer configTestRemovePathIfExists(root)
+	expectNone :: proc(t: ^testing.T, dir, title: string) {
+		err := profileDeleteFinish(dir)
+		defer ConfigError_deinit(&err)
+		testing.expectf(t, err.kind == .None, "%s: got %v", title, err)
+		testing.expectf(t, !profileDeleteIsBegun(dir), "%s: expected no deletion", title)
+	}
+	expectNone(t, keyBackupTestJoin(root, "missing"), "no folder")
+	dir := makeProfile(root)
+	path := keyBackupTestJoin(dir, PROFILE_DELETE_MARK_NAME)
+	expectNone(t, dir, "nothing")
+	assert(os.make_directory(path) == nil, "expected the directory made")
+	expectNone(t, dir, "a folder")
+	os.remove(path)
+	big := make([]u8, 100_000, context.temp_allocator)
+	copy(big, PROFILE_DELETE_MARK_TEXT)
+	assert(os.write_entire_file(path, big) == nil, "expected the file written")
+	expectNone(t, dir, "a big file")
+	os.remove(path)
+	when ODIN_OS != .Windows {
+		assert(os.symlink(keyBackupTestJoin(root, "missing"), path) == nil, "expected the link")
+		expectNone(t, dir, "a link to nothing")
+	}
+}
+
 // After a start that could not read the file `name` in dir and came to err.
 @(private = "file")
 expectGoesOn :: proc(

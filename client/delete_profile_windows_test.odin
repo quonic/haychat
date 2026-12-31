@@ -25,6 +25,50 @@ releaseAfterOneSecond :: proc(handle: rawptr) {
 	win.CloseHandle(win.HANDLE(handle))
 }
 
+// What may be done with path, through Windows' own tool. S-1-1-0 is everybody.
+@(private = "file")
+changeRights :: proc(path: string, change: ..string) {
+	command := make([dynamic]string, context.temp_allocator)
+	windowsPath, _ := strings.replace_all(path, "/", "\\", context.temp_allocator)
+	append(&command, "icacls.exe", windowsPath)
+	append(&command, ..change)
+	state, _, _, err := os.process_exec({command = command[:]}, context.temp_allocator)
+	assert(err == nil && state.exit_code == 0, "expected the rights changed")
+}
+
+// Windows says nothing at all about a mark that nobody may read. With a config.json the client
+// would load what is left of the profile, and without one it would make a new account there.
+@(test)
+testAStartRefusesAMarkThatMayNotBeRead :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_denied")
+	defer configTestRemovePathIfExists(root)
+	dir := keyBackupTestJoin(root, "alice")
+	mark := keyBackupTestJoin(dir, PROFILE_DELETE_MARK_NAME)
+	config := keyBackupTestJoin(dir, "config.json")
+	for hasConfig in ([]bool{true, false}) {
+		alice := accountTestProfile(dir)
+		defer Config_deinit(&alice)
+		testing.expect_value(t, profileDeleteBegin(dir, alice.public_key), nil)
+		if !hasConfig {
+			os.remove(config)
+		}
+		changeRights(mark, "/deny", "*S-1-1-0:(R)")
+		_, lookErr := os.lstat(mark, context.temp_allocator)
+		err := profileDeleteFinish(dir)
+		defer ConfigError_deinit(&err)
+		changeRights(mark, "/remove:d", "*S-1-1-0")
+		testing.expect_value(t, lookErr, os.Error(.Permission_Denied))
+		testing.expect_value(t, err.kind, ConfigErrorKind.DeletionUnread)
+		testing.expect(t, strings.has_suffix(err.path, PROFILE_DELETE_MARK_NAME), err.path)
+		testing.expect_value(t, os.exists(config), hasConfig)
+
+		next := profileDeleteFinish(dir)
+		defer ConfigError_deinit(&next)
+		testing.expect_value(t, next.kind, ConfigErrorKind.Deleted)
+		testing.expect(t, !os.exists(dir), "expected everything gone")
+	}
+}
+
 // The start has to read both files before it deletes anything. It waits for either, and for what it
 // deletes only with what is left of the same time.
 @(test)

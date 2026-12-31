@@ -66,6 +66,13 @@ ConfigError_deinit :: proc(err: ^ConfigError) {
 	err^ = {}
 }
 
+// The mark says that there is a deletion to finish. When it is the file that cannot be read, nobody
+// knows that.
+@(private = "file")
+deletionDuty :: proc(err: ConfigError) -> string {
+	return strings.has_suffix(err.path, PROFILE_DELETE_MARK_NAME) ? "may have to" : "has to"
+}
+
 // One sentence for a person, a log line or a script.
 ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) -> string {
 	if err.kind == .None {
@@ -113,23 +120,26 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 		)
 	case .DeletionInUse:
 		return fmt.aprintf(
-			"HayChat did not start: it has to finish deleting everything that it has on this " +
+			"HayChat did not start: it %s finish deleting everything that it has on this " +
 			"computer, but another program has the file %s open. Nothing more was deleted",
+			deletionDuty(err),
 			pathInOneLine(err.path),
 			allocator = allocator,
 		)
 	case .DeletionUnread:
 		if err.cause == .Permission_Denied {
 			return fmt.aprintf(
-				"HayChat did not start: it has to finish deleting everything that it has on " +
+				"HayChat did not start: it %s finish deleting everything that it has on " +
 				"this computer, but is not allowed to read the file %s. Nothing more was deleted",
+				deletionDuty(err),
 				pathInOneLine(err.path),
 				allocator = allocator,
 			)
 		}
 		return fmt.aprintf(
-			"HayChat did not start: it has to finish deleting everything that it has on this " +
+			"HayChat did not start: it %s finish deleting everything that it has on this " +
 			"computer, but cannot read the file %s (%s). Nothing more was deleted",
+			deletionDuty(err),
 			pathInOneLine(err.path),
 			os.error_string(err.cause),
 			allocator = allocator,

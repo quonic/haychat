@@ -456,7 +456,9 @@ directory and has a name that HayChat gives.
   `config.json` or the mark open for a moment. The start waits for that as it does for a file that it
   cannot delete, 3 seconds in all. If it still cannot read the file then, HayChat deletes nothing and does
   not start. It says that another program has the file open, or that it is not allowed to read it, and the
-  next start goes on.
+  next start goes on. The same when it cannot see whether the mark is there: only a mark that is
+  not there means that there is no deletion. In a folder that may not be entered every start says that
+  `config.json` cannot be read, with a mark or without.
 - **The order.** First `storage.key`, `config.json` and `account.dat` with their older copies, then
   files that a crash left, `keys`, `cache`, `haychat.lock` and the mark. So from the first moment on
   nobody can read the messages that are still there.
