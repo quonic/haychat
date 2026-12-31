@@ -1183,8 +1183,9 @@ The change has no part in the protocol or in the files:
 - The key store is saved, and waiting messages are looked at, once per frame.
 - A seals the newest chains first, at most 16 in a frame.
 - While older chains come live, the newcomer neither fetches the room's envelopes nor asks the members,
-  until none came for half a second or 30 s have passed. Nobody is asked for a chain that is here: the
-  message sync looks at its waiting items a few at a time, and the client asked for the others.
+  until no new one came for half a second, and in one session for 30 s at most. Nobody is asked for a
+  chain that is here: the message sync looks at its waiting items a few at a time, and the client asked
+  for the others.
 
 | 1000 chains | Online before (three runs) | Online after (four runs) | Offline before | Offline after | Device before | Device after |
 | --- | --- | --- | --- | --- | --- | --- |
