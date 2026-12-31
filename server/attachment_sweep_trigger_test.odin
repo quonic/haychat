@@ -29,6 +29,7 @@ sweepTriggerExpect :: proc(
 			fmt.tprintf("expected %v, got %v", action, request.action),
 			loc,
 		)
+		assert(request.beforeId == 0, "expected a pass that begins with the newest", loc)
 		IPC__database_query_request_deinit(query.request)
 		if action == .Sweep {
 			sweepTriggerAnswer(h, query.request_id)
@@ -81,7 +82,7 @@ testAttachmentSweepTriggerIsAbsentFromNormalBuilds :: proc(t: ^testing.T) {
 	)
 }
 
-// check.sh runs this one in a HAYCHAT_TEST_SWEEP build: SIGUSR1 makes the next tick run both
+// check.sh runs this one in a HAYCHAT_TEST_SWEEP build: SIGUSR1 makes the next tick run the
 // passes once, and a sweep that is in flight is waited for.
 @(test)
 testAttachmentSweepTriggerRunsTheHourlyPasses :: proc(t: ^testing.T) {
@@ -120,5 +121,17 @@ testAttachmentSweepTriggerRunsTheHourlyPasses :: proc(t: ^testing.T) {
 		sweepTriggerAnswer(&h, sweep.request_id)
 		sweepTriggerTick(&h, time.tick_add(start, ATTACHMENT_SWEEP_INTERVAL + 4 * time.Second))
 		sweepTriggerExpect(&h, {.Sweep})
+
+		// A tombstone pass between two pages begins again with the newest, and the removal log's
+		// pass runs too.
+		h.pm.config.attachmentRemovalLogDays = 30
+		later := time.tick_add(start, ATTACHMENT_SWEEP_INTERVAL + 5 * time.Second)
+		h.state.attachments.nextRemovalPrune = time.tick_add(later, time.Hour)
+		h.state.attachments.tombstonePassBefore = 50
+		sweepTriggerTick(&h, later)
+		sweepTriggerExpect(&h, nil)
+		assert(posix.raise(.SIGUSR1) == .OK, "expected the signal raised")
+		sweepTriggerTick(&h, time.tick_add(later, time.Second))
+		sweepTriggerExpect(&h, {.Sweep, .TombstoneFiles, .PruneRemovals})
 	}
 }

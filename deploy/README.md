@@ -544,7 +544,8 @@ deletes nothing and logs a warning with the counts:
   `[Attachments] Warning: the attachments table is empty but the blob directory holds N files
   older than an hour; kept them all. ...`.
 - **Too many orphans:** more than 10% of the files the scan found have no row, and more than 10
-  of them (an older dump beside a newer volume). The log says `[Attachments] Warning: N of the M
+  of them (an older dump beside a newer volume). Files whose row says that they were removed do not
+  count, and are deleted in any case. The log says `[Attachments] Warning: N of the M
   files older than an hour in the blob directory have no row (more than 10%); kept them all.
   ...`. Up to 10 orphans are always deleted, so a stray file in a small directory still goes.
 
@@ -656,7 +657,8 @@ deleted messages that a report is open about (below). `remove-attachment.sql`
 makes the file a removed tombstone, as an admin's removal does: its message stays and lists it
 as removed, nobody can download it, and it frees its owner's quota. It refuses an unknown,
 uploading or already removed blob. SQL cannot reach the running server, so the file itself is
-deleted by the server's hourly pass (and at its next start), and connected clients see the
+deleted by the server's hourly pass (and at its next start), which then sets
+`attachments.file_deleted_at`, and connected clients see the
 removal on their next history fetch, as with other changes made in the database. The file's card
 then reads "Attachment removed", without naming an admin. An admin who
 removes a file from the client deletes it at once and tells everyone who may read its message.
@@ -666,9 +668,10 @@ blob, its owner, the admin (empty for `remove-attachment.sql`), the time, the re
 or direct conversation, the message and a plaintext file's name (an encrypted file's name never
 reaches the server). `remove-attachment.sql` takes the reason as `-v reason=...`: optional, at
 most 500 bytes with no control characters. Admins list the log in the client, where a removal
-made in SQL reads "removed by an operator". Rows are kept indefinitely, since removals are rare,
-and are not tied to the `attachments` row, so a row stays after the server deletes a removed
-file's row. An admin's reason also still goes to the server's log
+made in SQL reads "removed by an operator". Rows are kept for ever, or for the days in
+`HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS`. Only their age ends them: they are not tied to the
+`attachments` row, so a row stays after the server deletes a removed file's row, and also after its
+room is deleted. An admin's reason also still goes to the server's log
 (`[Admin] Attachment ... removed by user ...: REASON`).
 
 **Files kept for a report.** When somebody deletes their own message, or an admin removes a file

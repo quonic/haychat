@@ -1433,11 +1433,12 @@ their rows and files, and the file removed with `remove-attachment.sql`, on disk
 deleted while its row stays; a file on a live message and an unsent upload within the pending
 window, backdated too, stay. So do two files of reported messages, one deleted with its message and
 one removed by its sender (#316), until their 30 days are made to be over: the next pass deletes
-them.
+them. After each pass `attachments.file_deleted_at` is set for every removed file on a message
+except the held ones (#134).
 
 Then it starts a second server from a plain build, on a fresh database it creates and drops,
-with its own blob directory, 2 MiB per file, a 3 MiB quota and a 512 KiB/s pace
-(`HAYCHAT_ATTACHMENT_PROOF_PORT`, default 12347), so the first server's limits stay as they
+with its own blob directory, 2 MiB per file, a 3 MiB quota, a 512 KiB/s pace and 30 days of
+removal log (`HAYCHAT_ATTACHMENT_PROOF_PORT`, default 12347), so the first server's limits stay as they
 are and the proof may restart it. There: the client and then (with `--unchecked`) the server
 refuse a file over the size and one over the quota; a non-member is refused an upload to a
 Member invite, From join room and its file; once added, the newcomer is still refused the file
@@ -1448,7 +1449,8 @@ mid-file, and a new process with the same profile cannot resume it but uploads t
 as a new blob; finally the room is deleted, the server stopped, the rows backdated with `psql`
 and a two-hour-old orphan file put in its blob directory, and after the restart the startup sweep
 deletes exactly the deleted room's files, the stalled upload and the room's unsent upload past
-the pending window, the startup scan the orphan, and two controls stay. Last, the startup
+the pending window, the startup scan the orphan, and two controls stay. The removal log loses an
+entry of 31 days and keeps one of 29 (#148). Last, the startup
 scan's guards against a wrong restore order (#131): with every file made two hours old, 12
 planted files without a row are kept with the over-the-share warning, after `DELETE FROM
 attachments` every file is kept with the empty-table warning, and one start with
@@ -1460,10 +1462,11 @@ transfer exceeds `ATTACHMENT_PROOF_P95_LIMIT_MS` (default 250 ms; the measured p
 
 ### Hourly Passes on Request
 
-The server's attachment sweeper, its tombstone file pass and the pass that deletes reports closed
-more than 90 days ago (#267) run at startup and then every hour, which no proof can wait for. A
-server built with `-define:HAYCHAT_TEST_SWEEP=true` (`server/attachment_sweep_trigger.odin`) runs
-all three when it gets SIGUSR1:
+The server's attachment sweeper, its tombstone file pass, the pass that deletes old entries of the
+removal log (#148, only with `HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS`) and the one that deletes reports
+closed more than 90 days ago (#267) run at startup and then every hour, which no proof can wait for.
+A server built with `-define:HAYCHAT_TEST_SWEEP=true` (`server/attachment_sweep_trigger.odin`) runs
+all of them when it gets SIGUSR1:
 
 ```sh
 odin build server -define:HAYCHAT_TEST_SWEEP=true -out:/tmp/haychat-server-sweep

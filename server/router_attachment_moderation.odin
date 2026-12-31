@@ -3,6 +3,7 @@ package server
 import "../common"
 import "core:fmt"
 import "core:strings"
+import "core:time"
 
 // Attachment moderation (protocol 28, attachments plan F3, D22). Admins only, with no
 // assignable permission; the database statement checks the admin role (DATABASE_ACTOR_IS_ADMIN_SQL)
@@ -21,11 +22,14 @@ import "core:strings"
 //   hasMore}, newest first and paged by row ID like history.
 // - ClientAdminAttachmentUsage -> DATABASE_ATTACHMENT_USAGE_SQL -> StorageFreeSpace (statfs on
 //   the blob directory) -> ServerAdminAttachmentUsage.
-// - Hourly (and at startup), DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL lists the newest bound
-//   tombstones and the storage worker deletes their files again: a removal made in SQL
-//   (deploy/sql/remove-attachment.sql) cannot reach the storage worker or the clients, so its
+// - Hourly (and at startup), DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL lists the bound tombstones
+//   whose file is not known to be gone, a page at a time, the storage worker deletes their files,
+//   and DATABASE_ATTACHMENT_FILES_DELETED_SQL records those that are gone (#134): a removal made in
+//   SQL (deploy/sql/remove-attachment.sql) cannot reach the storage worker or the clients, so its
 //   file goes within the hour and clients see it on their next history fetch. The same pass
 //   ends what is held for a report (#316, database_held_files.odin) after its 30 days.
+// - Hourly (and at startup) with HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS,
+//   DATABASE_ATTACHMENT_PRUNE_REMOVALS_SQL deletes the removal log's rows that are older (#148).
 //
 // Both requests are .Attachment database requests, which survive the admin's disconnect: a
 // removal the database applied always deletes its file and tells the readers, and only the
@@ -383,7 +387,7 @@ MainRouterState_attachmentSendUsage :: proc(
 	)
 }
 
-// The hourly tombstone pass: asks for the newest bound tombstones.
+// The hourly tombstone pass: asks for a page of the bound tombstones that may still have a file.
 MainRouterState_attachmentsTombstonePass :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
 	attachmentDatabaseSend(
 		pm,
@@ -392,21 +396,65 @@ MainRouterState_attachmentsTombstonePass :: proc(pm: ^ProcessManager, state: ^Ma
 		common.DatabaseAttachmentRequest {
 			action = .TombstoneFiles,
 			limit = ATTACHMENT_TOMBSTONE_FILES_BATCH,
+			beforeId = state.attachments.tombstonePassBefore,
 		},
 		{},
 	)
 }
 
-// Deletes the tombstones' files again (idempotent), after ending any download of one: a
-// removal made in SQL leaves running downloads the router did not hear about, and so does a hold
-// for a report that ran out (#316).
+// The hourly pass of the removal log (#148).
+MainRouterState_attachmentsPruneRemovals :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
+	attachmentDatabaseSend(
+		pm,
+		state,
+		0,
+		common.DatabaseAttachmentRequest {
+			action = .PruneRemovals,
+			keepDays = pm.config.attachmentRemovalLogDays,
+			limit = ATTACHMENT_REMOVALS_PRUNE_BATCH,
+		},
+		{},
+	)
+}
+
+MainRouterState_attachmentPruneRemovalsResult :: proc(
+	pm: ^ProcessManager,
+	state: ^MainRouterState,
+	result: common.DatabaseAttachmentResult,
+) {
+	if result.deleted == 0 {
+		return
+	}
+	fmt.printfln(
+		"[Attachments] Deleted %d removal log entries older than %d days",
+		result.deleted,
+		pm.config.attachmentRemovalLogDays,
+	)
+	if result.deleted >= ATTACHMENT_REMOVALS_PRUNE_BATCH {
+		state.attachments.nextRemovalPrune = time.tick_add(
+			time.tick_now(),
+			ATTACHMENT_SWEEP_FOLLOW_UP,
+		)
+	}
+}
+
+// Deletes the tombstones' files (idempotent), after ending any download of one: a removal made in
+// SQL leaves running downloads the router did not hear about, and so does a hold for a report that
+// ran out (#316). A full page is followed by the next one soon.
 MainRouterState_attachmentTombstoneFilesResult :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
 	result: common.DatabaseAttachmentResult,
 ) {
+	state.attachments.tombstonePassBefore = result.nextBeforeId
 	if len(result.blobs) == 0 {
 		return
+	}
+	if result.nextBeforeId > 0 {
+		state.attachments.nextTombstonePass = time.tick_add(
+			time.tick_now(),
+			ATTACHMENT_SWEEP_FOLLOW_UP,
+		)
 	}
 	for blob in result.blobs {
 		MainRouterState_attachmentCancelDownloads(pm, state, blob.blobId, blob.removalKind)

@@ -380,6 +380,9 @@ State_deinit :: proc(state: ^State) {
 	State_voiceShutdown(state)
 	State_stopTransfers(state)
 	ClientNetworkWorker_stop(state.networkWorker)
+	// The cache's last reports can still confirm a sign-in, which takes the worker's lock if there
+	// is a worker.
+	state.networkWorker = nil
 	// While the key stores it reports to are still there.
 	State_messageCacheDeinit(state)
 	KeyBackupForm_deinit(&state.keyBackup)

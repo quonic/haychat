@@ -13,7 +13,7 @@ import "../common"
 //
 // - a download through the report (DATABASE_ATTACHMENT_DOWNLOAD_CHECK_SQL) and its listing
 //   (DATABASE_LIST_MESSAGE_REPORTS_SQL), by DATABASE_HANDLES_REPORT_SQL at that moment;
-// - the server's capacity (DATABASE_ATTACHMENT_STORED_SQL) and the total an admin sees of it,
+// - the capacity (DATABASE_ATTACHMENT_STORED_BYTES_SQL) and the total an admin sees of it,
 //   which leaves out what is held of the asking admin's own;
 // - Remove attachment by another admin, deploy/sql/remove-attachment.sql and a file found
 //   missing, which end the hold and tell no reader;
@@ -30,9 +30,10 @@ import "../common"
 // held_until is set once, by the delete or the removal, whichever comes first, and never again: a
 // report filed after the files went holds nothing. The hold ends when the last open report that
 // lists the file is closed (in that statement), at held_until, or with the row, which goes with
-// its room. An ended hold leaves held_until in the past until the hourly pass has deleted the file
-// for a day (DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL): so an answer that was lost, or a change
-// made in SQL, costs an hour and never leaves a file behind.
+// its room. An ended hold leaves held_until in the past, and the hourly pass deletes the file like
+// that of every other tombstone (DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL) until it is known to be
+// gone, which clears held_until: so an answer that was lost, or a change made in SQL, costs an hour
+// and never leaves a file behind.
 
 // How long the files stay at most, from the delete on.
 DATABASE_REPORTED_FILES_KEPT_SQL :: "interval '30 days'"
@@ -40,12 +41,18 @@ DATABASE_REPORTED_FILES_KEPT_SQL :: "interval '30 days'"
 // Whether the row a of attachments is held.
 DATABASE_ATTACHMENT_HELD_SQL :: "COALESCE(a.held_until > now(), false)"
 
-// Whether the row a of attachments counts toward the server's capacity: all that is on the disk or
-// reserved, so also a held file. Its owner's quota is another matter and goes by the state alone,
-// at an upload as in the figure at sign-in and in an admin's list of accounts: whoever deletes a
-// message with a full quota can upload again at once, reported or not. Only a server at its
-// capacity does not get the space back, which says nothing about whose files it keeps.
-DATABASE_ATTACHMENT_STORED_SQL :: "(a.state <> 3 OR " + DATABASE_ATTACHMENT_HELD_SQL + ")"
+// The bytes that count toward the server's capacity: all that is on the disk or reserved, so also
+// the held files. An owner's quota is another matter and goes by the state alone, at an upload as
+// in the figure at sign-in and in an admin's list of accounts: whoever deletes a message with a
+// full quota can upload again at once, reported or not. Only a server at its capacity does not get
+// the space back, which says nothing about whose files it keeps.
+//
+// Two sums, because each has an index (attachments_live_by_owner, which holds the sizes too, and
+// attachments_by_held_until) and one condition for both has none. No row is in both: only a Removed
+// row has held_until (attachments_held_removed).
+DATABASE_ATTACHMENT_STORED_BYTES_SQL ::
+	"((SELECT COALESCE(sum(size), 0) FROM attachments WHERE state <> 3) + " +
+	"(SELECT COALESCE(sum(size), 0) FROM attachments WHERE held_until > now()))"
 
 // Whether a report that lists the row a (of attachments) is open. OPEN + a condition on the
 // reports o that count ("true" for all) + CLOSE. The message has to be there still: a report

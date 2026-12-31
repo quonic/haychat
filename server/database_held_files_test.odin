@@ -282,6 +282,18 @@ heldTestPass :: proc(world: ReportTestWorld) -> string {
 	return heldTestIDs(ids[:])
 }
 
+// Records that every file of the test that the hourly pass may delete is gone.
+@(private = "file")
+heldTestRecordAll :: proc(world: ReportTestWorld) {
+	files := attachmentSQLTestRun(
+		world.conn,
+		common.DatabaseAttachmentRequest{action = .TombstoneFiles, limit = 1000},
+	)
+	for file in files.blobs {
+		attachmentSQLTestFilesDeleted(world.conn, file.blobId)
+	}
+}
+
 @(private = "file")
 heldTestKept :: proc(world: ReportTestWorld, blob: common.AttachmentBlobID) -> bool {
 	ids := make([dynamic]common.AttachmentBlobID, context.temp_allocator)
@@ -621,36 +633,20 @@ testHeldFilesEndAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 	assert(!heldTestKept(world, late), "expected the startup scan to delete the file")
 	heldTestIs(heldTestPass(world), "31", "the pass after 30 days")
-	// Its answer may have been lost: a day long the pass lists it again, then the hold is
-	// forgotten. The limit is for the newest tombstones and never leaves a hold out.
-	heldTestMove(world, late, "-2 hours")
-	heldTestIs(heldTestPass(world), "31", "the next pass")
-	heldTestIs(
-		databaseAdminTestValue(
-			world.conn,
-			"SELECT (now() - max(held_until))::text FROM attachments",
-		),
-		"02:00:00",
-		"since when the hold is over, after the next pass",
-	)
+	// Its answer may have been lost: every pass lists it, until its file is known to be gone. That
+	// ends the hold for good.
 	heldTestMove(world, late, "-2 days")
-	none := attachmentSQLTestRun(
-		world.conn,
-		common.DatabaseAttachmentRequest{action = .TombstoneFiles, limit = 1},
-	)
-	assert(
-		len(none.blobs) == 1 && none.blobs[0].blobId == late,
-		fmt.tprintf("expected the ended hold in every pass, got %v", none.blobs),
-	)
+	heldTestIs(heldTestPass(world), "31", "a pass days later")
+	attachmentSQLTestFilesDeleted(world.conn, late)
+	heldTestIs(heldTestPass(world), "", "the pass after its file went")
 	heldTestIs(
 		databaseAdminTestValue(
 			world.conn,
-			"SELECT count(*)::text FROM attachments WHERE held_until IS NOT NULL",
+			"SELECT count(held_until) || ' ' || count(file_deleted_at) FROM attachments",
 		),
-		"0",
-		"holds left after two days",
+		"0 1",
+		"the hold after its file went",
 	)
-	heldTestIs(heldTestPass(world), "31", "an ordinary tombstone from then on")
 
 	// Closed in SQL, which tells the server nothing. The report of its edit, which stays open, is
 	// no reason to keep the file.
@@ -665,9 +661,11 @@ testHeldFilesEndAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"AlreadyClosed released=",
 		"a close that changes nothing",
 	)
-	// The router would not know that it has a file to delete, so that is left to the pass.
+	// The router would not know that it has a file to delete, so that is left to the pass. Until
+	// then nothing can record that the file is gone.
+	attachmentSQLTestFilesDeleted(world.conn, sql)
 	heldTestIs(heldTestDownload(world, admin.id, sql), "Applied", "before the pass")
-	heldTestIs(heldTestPass(world), "32,31", "a report closed in SQL")
+	heldTestIs(heldTestPass(world), "32", "a report closed in SQL")
 	heldTestIs(heldTestDownload(world, admin.id, sql), GONE, "a report closed in SQL")
 
 	// An admin removes the file: at once, with nobody to tell.
@@ -718,7 +716,7 @@ testHeldFilesEndAgainstPostgreSQL :: proc(t: ^testing.T) {
 		"gone MessageDeleted",
 		"a removed file",
 	)
-	heldTestIs(heldTestPass(world), "32,33,31", "a removed file in the next pass")
+	heldTestIs(heldTestPass(world), "33,32", "a removed file in the next pass")
 	assert(
 		attachmentSQLTestRemove(world.conn, admin.id, removed).outcome == .NotFound,
 		"expected it removed once",
@@ -1216,7 +1214,7 @@ heldTestStory :: proc(t: ^testing.T, reported: bool) -> string {
 	}
 	fmt.sbprintln(&builder, "after the close")
 	heldTestSendersView(&builder, world, room, loud, friend, blobs[:])
-	heldTestPass(world)
+	heldTestRecordAll(world)
 	fmt.sbprintln(&builder, "after the hourly pass")
 	heldTestSendersView(&builder, world, room, loud, friend, blobs[:])
 	// The next story's migrations wait for the lock this transaction holds.

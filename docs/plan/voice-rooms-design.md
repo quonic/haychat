@@ -288,7 +288,7 @@ only around ENet calls.
 | VBR | Constrained VBR (`OPUS_SET_VBR(1)`, `OPUS_SET_VBR_CONSTRAINT(1)`) | Keeps packet sizes steady. Full VBR leaks phoneme information through packet lengths (see Q5). |
 | Complexity | 8 (`OPUS_SET_COMPLEXITY`) | A tiny CPU cost on desktops |
 | In-band FEC | On (`OPUS_SET_INBAND_FEC(1)`) with `OPUS_SET_PACKET_LOSS_PERC(10)` | Each packet carries a low-bitrate copy of the previous one, so a single loss can be recovered |
-| DTX | Off in v1 | Our VAD gate already stops sending during silence (2.3). DTX also sends occasional 1–2 byte frames, which would complicate the speaking indicator. Revisit with Q4. |
+| DTX | Off in v1 | Our VAD gate already stops sending during silence (2.3). DTX also sends occasional 1–2 byte frames, which would complicate the speaking indicator. Measured in #88 and kept off (Q4). |
 | Maximum packet size | Encode buffer 1275 bytes (Opus's maximum for one frame); the relay rejects frames over 512 bytes | 64 kbit/s × 20 ms = 160 bytes, so 512 leaves room and still blocks abuse |
 
 Bandwidth for one stream in one direction, at 24 kbit/s:
@@ -1259,7 +1259,7 @@ channel 3 (it reuses the per-channel transport from H1), and server metrics.
 | Q1 | Which rooms carry voice? The schema has no room type. | **v1: every room can carry voice** (chat-and-voice). No schema change, no admin UI. Add a `voice_enabled` column with package F's admin room management if you want text-only rooms later. |
 | Q2 | One voice session per **user** or per **session** (device)? | Per session, which is simpler. Show a user once in the participant list even if two of their devices are joined, and mark it. **Decided: one session per user** (package V1, protocol 13). A join the user asked for ends the account's other voice session with `ServerVoiceLeft` "joined voice on another device"; the automatic re-join after a reconnect sends `rejoin` and the profile's `device_id`, replaces only a stale session of the same device, and is refused with "voice is active on another device" otherwise. The "×2" marking is gone. |
 | Q3 | Push-to-talk while the window is unfocused? | Not in v1: PTT works while the window has focus; voice activity is the default. Global hotkeys need X11/Wayland-portal/Windows code; schedule them after testers ask. |
-| Q4 | Opus DTX on? | Off in v1; the VAD gate covers silence. Revisit if bandwidth on idle open mics matters. |
+| Q4 | Opus DTX on? | Off in v1; the VAD gate covers silence. **Decided: off** (#88). With the gate held open it saves nothing over steady noise, and listeners take its pauses for loss ([measurements](../voice-manual-test.md#opus-dtx-88)). |
 | Q5 | Constrained VBR or CBR? VBR packet sizes leak some speech content to network observers. | Constrained VBR. CBR costs about 10% more bandwidth; add `voice_cbr` if anyone needs it. |
 | Q6 | Noise suppression and echo cancellation in v1? | No. Recommend headphones and PipeWire `module-echo-cancel`; consider RNNoise (loaded like libopus) after first feedback. |
 | Q7 | End-to-end voice encryption? Today the server can hear everything, just as it can read chat (assessment item 2). | Keep hop-by-hop for v1, consistent with chat. The binary envelope leaves room for an SFrame-style inner layer with per-room keys later. |

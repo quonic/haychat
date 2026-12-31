@@ -3,6 +3,7 @@ package server
 import "../common"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "pg"
@@ -1332,6 +1333,7 @@ testAttachmentRoomDeletionSweepsItsFilesAgainstPostgreSQL :: proc(t: ^testing.T)
 	}
 	deleted, _ := StorageWorker_handle(&worker, deleteRequest)
 	StorageRequest_deinit(deleteRequest)
+	defer StorageResult_deinit(deleted)
 	assert(deleted.(StorageBlobsDeleted).deleted == 1, "expected the file deleted")
 	assert(!os.exists(path), "expected the blob gone from the directory")
 }
@@ -1613,6 +1615,150 @@ testAttachmentRemovalAgainstPostgreSQL :: proc(t: ^testing.T) {
 	)
 }
 
+// #134: the storage worker found the files of blobs gone.
+attachmentSQLTestFilesDeleted :: proc(conn: pg.Conn, blobs: ..common.AttachmentBlobID) {
+	ids := make([dynamic]common.AttachmentBlobID, context.temp_allocator)
+	append(&ids, ..blobs)
+	attachmentSQLTestRun(
+		conn,
+		common.DatabaseAttachmentRequest{action = .FilesDeleted, blobIds = ids},
+	)
+}
+
+// The tombstone pass (#134) goes through every bound tombstone, a page at a time, until the file of
+// each is known to be gone, and then never again.
+@(test)
+testAttachmentTombstoneFilesAreDoneOnceAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "attachment_tombstone_files")
+	alice := databaseAdminTestUser(conn, "tomb-alice")
+	admin := databaseAdminTestUser(conn, "tomb-admin")
+	databaseAdminTestGrant(conn, admin)
+	room := attachmentSQLTestRoom(conn, "tomb-room")
+	attachmentSQLTestJoin(conn, room, alice)
+	blobs: [6]common.AttachmentBlobID
+	for &blob, index in blobs {
+		sha: common.AttachmentSHA256
+		blob, sha = attachmentSQLTestReady(conn, alice, 10, roomID = room)
+		refs := [1]common.AttachmentRef{attachmentSQLTestRef(blob, 10, sha)}
+		_, messageID := attachmentSQLTestPost(conn, room, alice, "a file", refs[:])
+		assert(messageID > 0, "expected the message stored")
+		// The last one stays.
+		assert(
+			index == len(blobs) - 1 ||
+			attachmentSQLTestRemove(conn, admin, blob).outcome == .Applied,
+			"expected the removal",
+		)
+	}
+	bound := blobs[5]
+
+	// One pass of pages of two: its blobs as indexes, a "|" after each page.
+	pass :: proc(conn: pg.Conn, blobs: []common.AttachmentBlobID, record: bool) -> string {
+		builder := strings.builder_make(context.temp_allocator)
+		cursor := 0
+		for _ in 0 ..< 10 {
+			page := attachmentSQLTestRun(
+				conn,
+				common.DatabaseAttachmentRequest {
+					action = .TombstoneFiles,
+					limit = 2,
+					beforeId = cursor,
+				},
+			)
+			for listed in page.blobs {
+				index, found := slice.linear_search(blobs, listed.blobId)
+				assert(found && listed.state == .Removed, "expected a tombstone of the test")
+				fmt.sbprint(&builder, index)
+				if record {
+					attachmentSQLTestFilesDeleted(conn, listed.blobId)
+				}
+			}
+			strings.write_byte(&builder, '|')
+			cursor = page.nextBeforeId
+			if cursor == 0 {
+				break
+			}
+		}
+		return strings.to_string(builder)
+	}
+	expect :: proc(got, expected, what: string, loc := #caller_location) {
+		assert(got == expected, fmt.tprintf("%s: expected %q, got %q", what, expected, got), loc)
+	}
+	// A server that stops between the files and the record repeats them.
+	expect(pass(conn, blobs[:], false), "43|21|0|", "a pass that recorded nothing")
+	expect(pass(conn, blobs[:], false), "43|21|0|", "the same pass again")
+
+	// The newest are done: the next pass begins with what is older.
+	attachmentSQLTestFilesDeleted(conn, blobs[4], blobs[2])
+	expect(pass(conn, blobs[:], false), "31|0|", "after two were recorded")
+	expect(pass(conn, blobs[:], true), "31|0|", "the pass that records the rest")
+	expect(pass(conn, blobs[:], true), "|", "the pass after it")
+	// A removal made since is in the next one, alone.
+	attachmentSQLTestFilesDeleted(conn, bound, attachmentSQLTestBlob())
+	assert(attachmentSQLTestRunHelper(conn, bound, "") == "", "expected the helper to remove it")
+	expect(pass(conn, blobs[:], true), "5|", "after a removal in SQL")
+	recorded := databaseAdminTestValue(
+		conn,
+		"SELECT count(file_deleted_at) || '/' || count(*) FROM attachments",
+	)
+	expect(recorded, "6/6", "the rows with a time")
+}
+
+// The sums of the capacity and of an admin's storage use, and the tombstone pass, can run on their
+// indexes (#134). It shows that the planner can use them, not that it does: the test forbids it the
+// rest, because it would not use them for so few rows. Before a VACUUM it may read a large table
+// whole too.
+@(test)
+testAttachmentSumsUseTheirIndexesAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "attachment_sums")
+	databaseDefaultRoomTestExec(
+		conn,
+		"leave the planner the indexes",
+		"SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off",
+	)
+	LIVE :: "Index Only Scan using attachments_live_by_owner on attachments"
+	HELD :: "using attachments_by_held_until on attachments"
+	cases := []struct {
+		name, query: string,
+		scans:       []string,
+	} {
+		{"the capacity", "SELECT " + DATABASE_ATTACHMENT_STORED_BYTES_SQL, {LIVE, HELD}},
+		{"the storage use", DATABASE_ATTACHMENT_USAGE_SQL, {LIVE, HELD}},
+		{
+			"the tombstone pass",
+			DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL,
+			{"using attachments_files_to_delete on attachments"},
+		},
+	}
+	for c in cases {
+		query := c.query
+		for parameter in ([]string{"$1", "$2"}) {
+			query, _ = strings.replace_all(query, parameter, "'1'", context.temp_allocator)
+		}
+		explain := fmt.ctprintf("EXPLAIN (COSTS OFF, FORMAT TEXT) %s", query)
+		result := databaseExec(conn, explain)
+		defer pg.clear(result)
+		assert(pg.result_status(result) == .Tuples_OK, "expected a plan")
+		plan := strings.builder_make(context.temp_allocator)
+		for row in 0 ..< pg.n_tuples(result) {
+			fmt.sbprintln(&plan, string(cstring(pg.get_value(result, row, 0))))
+		}
+		text := strings.to_string(plan)
+		assert(!strings.contains(text, "Seq Scan on attachments"), text)
+		for scan in c.scans {
+			assert(
+				strings.contains(text, scan),
+				fmt.tprintf("expected %s with %q, got\n%s", c.name, scan, text),
+			)
+		}
+	}
+}
+
 // Usage (D22): admins only; tombstones do not count, uploads in progress do.
 @(test)
 testAttachmentUsageAgainstPostgreSQL :: proc(t: ^testing.T) {
@@ -1777,11 +1923,24 @@ testAttachmentSQLRemovalFileIsDeletedByTheHourlyPassAgainstPostgreSQL :: proc(t:
 		blobs = blobs,
 	}
 	deleted, _ := StorageWorker_handle(&worker, deleteRequest)
+	defer StorageResult_deinit(deleted)
 	assert(deleted.(StorageBlobsDeleted).deleted == 1, "expected the file deleted")
-	// The next pass deletes nothing more: the delete is idempotent.
+	// The server stopped before it recorded that: the next pass deletes nothing more, and learns
+	// again that the file is gone.
 	again, _ := StorageWorker_handle(&worker, deleteRequest)
+	defer StorageResult_deinit(again)
 	StorageRequest_deinit(deleteRequest)
-	assert(again.(StorageBlobsDeleted).deleted == 0, "expected a second pass to delete nothing")
+	gone := again.(StorageBlobsDeleted)
+	assert(
+		gone.deleted == 0 && len(gone.gone) == 1,
+		fmt.tprintf("expected a second pass to delete nothing, got %v", gone),
+	)
+	attachmentSQLTestFilesDeleted(conn, ..gone.gone[:])
+	after := attachmentSQLTestRun(
+		conn,
+		common.DatabaseAttachmentRequest{action = .TombstoneFiles, limit = 10},
+	)
+	assert(len(after.blobs) == 0, "expected the pass done with the operator's removal")
 	assert(!os.exists(path), "expected the blob gone from the directory")
 	assert(attachmentSQLTestState(conn, blob) == "3", "expected the tombstone row kept")
 }
@@ -2135,6 +2294,100 @@ testAttachmentRemovalLogListingAgainstPostgreSQL :: proc(t: ^testing.T) {
 		len(exact.removals) == 3 && !exact.hasMore,
 		fmt.tprintf("expected the last three rows and no more, got %v", exact),
 	)
+}
+
+// #148: the hourly pass deletes the entries that are past their days, the oldest first and up to
+// its limit, and nothing without days. An admin who pages meanwhile gets what is left, and a
+// deleted room's entries go by their age like the others.
+@(test)
+testAttachmentRemovalLogIsPrunedAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn := databaseAdminTestOpen(t, "attachment_removal_prune")
+	alice := databaseAdminTestUser(conn, "prune-alice")
+	admin := databaseAdminTestUser(conn, "prune-admin")
+	databaseAdminTestGrant(conn, admin)
+	rooms := [2]int {
+		attachmentSQLTestRoom(conn, "prune-room"),
+		attachmentSQLTestRoom(conn, "prune-deleted-room"),
+	}
+	// How many days ago each was removed. Row IDs do not follow the ages.
+	ages := [7]int{400, 31, 90, 30, 29, 60, 1}
+	for age, index in ages {
+		room := rooms[index % 2]
+		if index < 2 {
+			attachmentSQLTestJoin(conn, room, alice)
+		}
+		blob, _ := attachmentSQLTestReady(conn, alice, 10, roomID = room)
+		reason := fmt.tprintf("%d", age)
+		assert(attachmentSQLTestRemove(conn, admin, blob, reason).outcome == .Applied, "removed")
+		databaseDefaultRoomTestExec(
+			conn,
+			"age an entry",
+			fmt.tprintf(
+				"UPDATE attachment_removals SET removed_at = now() - interval '%d days' " +
+				"WHERE reason = '%d'",
+				age,
+				age,
+			),
+		)
+	}
+	databaseDefaultRoomTestExec(
+		conn,
+		"delete a room",
+		fmt.tprintf("DELETE FROM rooms WHERE id = %d", rooms[1]),
+	)
+
+	list :: proc(conn: pg.Conn, admin, beforeID, limit: int) -> (reasons: string, last: int) {
+		page := attachmentSQLTestRun(
+			conn,
+			common.DatabaseAttachmentRequest {
+				action = .Removals,
+				userId = admin,
+				beforeId = beforeID,
+				limit = limit,
+			},
+		)
+		builder := strings.builder_make(context.temp_allocator)
+		for entry in page.removals {
+			fmt.sbprintf(&builder, "%s ", entry.reason)
+			last = entry.id
+		}
+		fmt.sbprint(&builder, page.hasMore ? "more" : "end")
+		return strings.to_string(builder), last
+	}
+	prune :: proc(conn: pg.Conn, days, limit: int) -> int {
+		return attachmentSQLTestRun(
+			conn,
+			common.DatabaseAttachmentRequest {
+				action = .PruneRemovals,
+				keepDays = days,
+				limit = limit,
+			},
+		).deleted
+	}
+	expect :: proc(got, expected, what: string, loc := #caller_location) {
+		assert(got == expected, fmt.tprintf("%s: expected %q, got %q", what, expected, got), loc)
+	}
+
+	assert(prune(conn, 0, 100) == 0, "expected no days to keep everything")
+	everything, _ := list(conn, admin, 0, 50)
+	expect(everything, "1 60 29 30 90 31 400 end", "the log without an end")
+	// An admin has a page that ends with an entry (60 days old) that goes next.
+	first, cursor := list(conn, admin, 0, 2)
+	expect(first, "1 60 more", "the first page")
+	assert(prune(conn, 30, 2) == 2, "expected a full pass")
+	oldest, _ := list(conn, admin, 0, 50)
+	expect(oldest, "1 60 29 30 31 end", "after the two oldest")
+	assert(prune(conn, 30, 2) == 2, "expected the rest")
+	assert(prune(conn, 30, 2) == 0, "expected nothing left to delete")
+	second, _ := list(conn, admin, cursor, 2)
+	// Exactly 30 days are not over yet.
+	expect(second, "29 30 end", "the second page")
+	assert(prune(conn, 1, 100) == 2, "expected fewer days to delete more")
+	last, _ := list(conn, admin, cursor, 2)
+	expect(last, "end", "a page of which nothing is left")
 }
 
 // ── Files missing from storage (#132 follow-up) ───────────────────────────────────────────

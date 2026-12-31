@@ -1,10 +1,14 @@
 package client
 
 import "../common"
+import "base:runtime"
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:time"
 
 // What the client makes of other accounts' device lists on one server and on several, and this
 // profile's sign-in numbers and display name (protocol 50, #86, e2ee_devices.odin). The pins alone
@@ -895,6 +899,63 @@ testSignInNumbersWaitForTheCacheWorker :: proc(t: ^testing.T) {
 		confirmed = expectSends("the next save", SERVER_B, .Confirm, 1)
 		assert(confirmed[0].number == 7, "expected the number that waited")
 	}
+}
+
+// Quitting right after a sign-in: the cache's worker reports the stored number when the network
+// worker is freed already. Whoever took that one's lock then could wait for ever.
+@(test)
+testQuittingAfterASignInDoesNotUseTheNetworkWorker :: proc(t: ^testing.T) {
+	testing.set_fail_timeout(t, 30 * time.Second)
+	bridgesBegin(t)
+	tempDir := configTestCreateTempDir("hc_client_quit_after_sign_in")
+	defer configTestRemovePathIfExists(tempDir)
+	state := twoServers(configTestJoinPath({tempDir, "keys"}))
+	state.messageCacheDir = strings.clone(configTestJoinPath({tempDir, "cache"}))
+	state.messageCache.unthreaded = true
+	connect(&state, SERVER_A, {number = 4, confirmed = 3}, "alice")
+	expectSends("before the file is written", SERVER_A, .Confirm, 0)
+
+	// Freeing the worker only closes its lock for good.
+	KeptWorker :: struct {
+		worker:  ^ClientNetworkWorker,
+		backing: runtime.Allocator,
+	}
+	keepWorker :: proc(
+		data: rawptr,
+		mode: mem.Allocator_Mode,
+		size, alignment: int,
+		old: rawptr,
+		oldSize: int,
+		location := #caller_location,
+	) -> (
+		[]byte,
+		mem.Allocator_Error,
+	) {
+		kept := (^KeptWorker)(data)
+		if mode == .Free && old == kept.worker {
+			sync.mutex_lock(&kept.worker.mutex)
+			return nil, nil
+		}
+		backing := kept.backing
+		return backing.procedure(
+			backing.data,
+			mode,
+			size,
+			alignment,
+			old,
+			oldSize,
+			location,
+		)
+	}
+	kept := KeptWorker{new(ClientNetworkWorker), context.allocator}
+	defer free(kept.worker)
+	state.networkWorker = kept.worker
+	{
+		context.allocator = {keepWorker, &kept}
+		State_deinit(&state)
+	}
+	assert(!sync.mutex_try_lock(&kept.worker.mutex), "expected the worker freed")
+	expectSends("while quitting", SERVER_A, .Confirm, 1)
 }
 
 // One server under two addresses is one device to it, and one file here.
