@@ -2760,14 +2760,19 @@ wrong one. So every page says before the click what happens at once and what can
   removed at once and not first asked for what it still has. "I do not know" then counts from when the
   file was made: what is in it was good, because the user made it. The file can be from an earlier
   computer than the one that was lost, so the question names the computer, with its days. The file may
-  not know the lost one at all: the page after the restore lists the account's other computers, with
-  **Remove…**, and more come with the first sign-in.
+  not know the lost one at all. So when its own computer was called lost, the page after the restore
+  lists the account's other computers, with **Remove…**, and more come with the first sign-in. After any
+  other answer that page does not come, and a lost computer is removed under **Devices**.
 - **The page after it says "locked out" only when that is so:** every server has answered that it has the
   new list, and the account key on the computer is behind a passphrase. Otherwise the computer "is
   removed from your account", with the servers that have not answered. The page changes by itself.
 - **It says when it does not know how the key is kept there.** An account's first key backup sets the
   passphrase, and is written before the open key is gone from the computer: that waits for a server. So
   the file cannot say that the key is only locked there, and after a restore the page says when it is.
+  A computer that was removed before the account had a passphrase has the open key for good, and the
+  page goes on saying so. The lists tell that: the computer that goes by the account key gets one of its
+  own as soon as there is a passphrase, so a locked key from just before then is the account's first one.
+  After a change of the passphrase nobody can tell, and the page says that it does not know.
 - **"Tell your contacts now?"** says whom it goes to: everybody with whom there was a direct message
   in the last 90 days, at most 50 on each server. The text can be changed, because any
   message makes a contact's computer hear of the removal. The page opens again from **Removed
