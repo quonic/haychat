@@ -663,8 +663,10 @@ section (see the [user guide](user-guide.md#removing-files-and-storage)).
   messages who deleted its message, or "an operator" for a removal made with SQL), where (the
   room, or a direct message), and the file's name unless it was encrypted (the server never sees
   an encrypted file's name). Admins, and only admins, see it as **Removed files** in Server
-  settings, newest first, with **Load more** for older removals. Entries are kept indefinitely;
-  there are few, and each is small. A removal before protocol 29 is listed without a reason,
+  settings, newest first, with **Load more** for older removals. Entries are kept for ever,
+  also those of a room that was deleted, unless the operator lets them go after a number of days
+  (`HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS`,
+  [server-configuration.md](server-configuration.md#attachments)). A removal before protocol 29 is listed without a reason,
   which was only in the server's log then.
 - **Who is told.** Everyone who may read the message hears of the removal at once: the room's
   members who may read it, or the two sides of a direct conversation, or for a file that was

@@ -65,8 +65,10 @@ testDatabaseRequestLimits :: proc(t: ^testing.T) {
 		{common.DatabaseDeleteRoomRequest{}, 10 * MINUTE},
 		{common.DatabaseRoomLogRepairRequest{action = .Truncate}, 10 * MINUTE},
 		{attachment(.Sweep), 10 * MINUTE},
-		{attachment(.Known), 10 * MINUTE},
-		{attachment(.TombstoneFiles), 10 * MINUTE},
+		{attachment(.Known), MINUTE},
+		{attachment(.TombstoneFiles), MINUTE},
+		{attachment(.FilesDeleted), MINUTE},
+		{attachment(.PruneRemovals), MINUTE},
 		{common.DatabaseReportMessageRequest{}, MINUTE},
 		{common.DatabaseSweepMessageReportsRequest{}, 10 * MINUTE},
 	}

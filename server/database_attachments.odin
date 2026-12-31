@@ -241,8 +241,8 @@ databaseAttachmentHexText :: proc(hex: string) -> (string, bool) {
 // room permissions refuse that owner's room uploads).
 // The quota sums the owner's rows that are not Removed, the rate every row of the owner created
 // in the last hour, the capacity every row that is not Removed or is held for a report (#316,
-// DATABASE_ATTACHMENT_STORED_SQL); the insert reserves the declared size at once, so later begins
-// see it. One row: each check (member, send, chat,
+// DATABASE_ATTACHMENT_STORED_BYTES_SQL); the insert reserves the declared size at once, so later
+// begins see it. One row: each check (member, send, chat,
 // encryption, recipient, visibility, size, quota, rate, capacity; protocol 27 reports Send and
 // AttachFiles apart) and the new row's ID (NULL when nothing was stored).
 DATABASE_ATTACHMENT_BEGIN_SQL ::
@@ -261,8 +261,8 @@ DATABASE_ATTACHMENT_BEGIN_SQL ::
 	"usage AS (SELECT COALESCE(sum(size) FILTER (WHERE state <> 3), 0) AS stored, " +
 	"COALESCE(sum(size) FILTER (WHERE created_at > now() - interval '1 hour'), 0) AS recent " +
 	"FROM attachments WHERE owner_user_id = $1::bigint), " +
-	"total AS (SELECT CASE WHEN $9::bigint > 0 THEN (SELECT COALESCE(sum(a.size), 0) " +
-	"FROM attachments a WHERE " + DATABASE_ATTACHMENT_STORED_SQL + ") ELSE 0 END AS stored), " +
+	"total AS (SELECT CASE WHEN $9::bigint > 0 THEN " + DATABASE_ATTACHMENT_STORED_BYTES_SQL +
+	" ELSE 0 END AS stored), " +
 	"checks AS (SELECT " +
 	"(NOT $2::bigint > 0 OR (EXISTS (SELECT 1 FROM room) AND EXISTS (SELECT 1 FROM member))) " +
 	"AS member_ok, " +
@@ -383,6 +383,9 @@ DATABASE_ATTACHMENT_SWEEP_SQL ::
 	" AND a.blob_id NOT IN (SELECT decode(x, 'hex') FROM " +
 	"unnest(string_to_array($3::text, ',')) x) ORDER BY a.id LIMIT $2::integer) " +
 	"RETURNING encode(blob_id, 'hex'), state::text"
+
+// Most scanned files the startup scan looks up at once (#134).
+ATTACHMENT_KNOWN_BATCH :: 1000
 
 // The rows among the blob IDs $1 (comma-separated hex), with their states and whether their file
 // is held for a report (#316), which the startup scan must keep.
@@ -538,16 +541,18 @@ DATABASE_ATTACHMENT_REMOVAL_ROW_SQL ::
 // those bytes as "userId:bytes:count", comma separated, largest first. An Uploading blob counts
 // with its declared size, which its begin reserved. The first figure is what the capacity counts,
 // so it has the files held for a report (#316), but not the requester's own: an admin must not
-// find out here that a report about them is open. The accounts' figures are their quotas'.
+// find out here that a report about them is open. The accounts' figures are their quotas'. The sums
+// come from the same two indexes as DATABASE_ATTACHMENT_STORED_BYTES_SQL.
 DATABASE_ATTACHMENT_USAGE_SQL ::
 	"WITH actor AS (SELECT " + DATABASE_ACTOR_IS_ADMIN_SQL + " AS ok), " +
-	"live AS (SELECT a.owner_user_id, a.size, a.state FROM attachments a WHERE " +
-	DATABASE_ATTACHMENT_STORED_SQL + " AND NOT (a.state = 3 AND a.owner_user_id = $1::bigint) " +
-	"AND (SELECT ok FROM actor)), " +
-	"accounts AS (SELECT owner_user_id, sum(size) AS bytes, count(*) AS n FROM live " +
-	"WHERE state <> 3 GROUP BY owner_user_id " +
+	"owners AS (SELECT owner_user_id, sum(size) AS bytes, count(*) AS n FROM attachments " +
+	"WHERE state <> 3 AND (SELECT ok FROM actor) GROUP BY owner_user_id), " +
+	"held AS (SELECT sum(size) AS bytes FROM attachments WHERE held_until > now() " +
+	"AND owner_user_id <> $1::bigint AND (SELECT ok FROM actor)), " +
+	"accounts AS (SELECT owner_user_id, bytes, n FROM owners " +
 	"ORDER BY bytes DESC, owner_user_id LIMIT $2::integer) " +
-	"SELECT (SELECT ok FROM actor)::text, (SELECT COALESCE(sum(size), 0) FROM live)::text, " +
+	"SELECT (SELECT ok FROM actor)::text, (COALESCE((SELECT sum(bytes) FROM owners), 0) + " +
+	"COALESCE((SELECT bytes FROM held), 0))::text, " +
 	"COALESCE((SELECT string_agg(owner_user_id::text || ':' || bytes::text || ':' || n::text, " +
 	"',' ORDER BY bytes DESC, owner_user_id) FROM accounts), '')"
 
@@ -571,33 +576,56 @@ DATABASE_ATTACHMENT_REMOVALS_SQL ::
 	"AND NOT (x.held AND x.owner_user_id = $1::bigint) ORDER BY x.id DESC " +
 	"LIMIT $3::integer) r ON true ORDER BY r.id DESC NULLS LAST"
 
-// The newest $1 bound tombstones (state Removed with a message link). The hourly pass hands
-// their blob IDs to the storage worker, whose delete is idempotent, so a removal made in SQL
-// (deploy/sql/remove-attachment.sql, which cannot reach the storage worker) loses its file
-// within the hour. An unbound tombstone's file goes with its row (the sweeper), and the startup
-// scan deletes every file whose row is Removed. The third column (protocol 42) is the removal
-// kind, for the refusal of a download the pass cuts off.
+// A page of the bound tombstones (state Removed with a message link) whose file is not known to be
+// gone (file_deleted_at, #134): at most $1 with a row ID below $2 (0 for the first page), newest
+// first. The hourly pass hands their blob IDs to the storage worker and then records those whose
+// file is gone (DATABASE_ATTACHMENT_FILES_DELETED_SQL). Every removal passes here once, whoever
+// made it and whether its file went already, so one made in SQL (deploy/sql/remove-attachment.sql,
+// which cannot reach the storage worker) loses its file within the hour, and what a crash or a lost
+// answer left undone is repeated. The page goes on by ID and not by what is recorded, so files that
+// cannot be deleted never keep the others waiting. An unbound tombstone's file goes with its row
+// (the sweeper), and the startup scan deletes every file whose row is Removed. Columns: the blob,
+// its state, (protocol 42) the removal kind, for the refusal of a download the pass cuts off, and
+// the row ID.
 //
-// Files held for a report (#316, database_held_files.odin) stay, however new their tombstone is.
-// The pass ends the hold of those that no open report lists any more (a room that was deleted, a
-// report closed in SQL), and lists every hold that ended, also those at their 30 days and also
-// past $1, since a file that was held is not among the newest tombstones. It lists them for a day:
-// the storage worker may not have got this answer.
+// Files held for a report (#316, database_held_files.odin) stay. The pass ends the hold of those
+// that no open report lists any more (a room that was deleted, a report closed in SQL), and lists
+// them at once, on a message or not.
 DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL ::
-	"WITH ended AS (UPDATE attachments a SET held_until = CASE " +
-	"WHEN a.held_until < now() - interval '1 day' THEN NULL " +
-	"ELSE LEAST(a.held_until, now()) END WHERE a.held_until IS NOT NULL " +
-	"AND (a.held_until <= now() OR NOT " + DATABASE_ATTACHMENT_REPORT_OPEN_SQL + "true" +
-	DATABASE_ATTACHMENT_REPORT_CLOSE_SQL + ") RETURNING a.blob_id, a.state, a.removal_kind), " +
-	"newest AS (SELECT blob_id, state, removal_kind FROM attachments " +
-	"WHERE state = 3 AND held_until IS NULL " +
-	"AND (chat_message_id IS NOT NULL OR direct_message_id IS NOT NULL) " +
-	"ORDER BY removed_at DESC NULLS LAST, id DESC LIMIT $1::integer) " +
-	"SELECT encode(blob_id, 'hex'), state::text, removal_kind::text FROM (" +
-	"SELECT * FROM ended UNION ALL SELECT * FROM newest) files"
+	"WITH ended AS (UPDATE attachments a SET held_until = now() WHERE a.held_until > now() " +
+	"AND NOT " + DATABASE_ATTACHMENT_REPORT_OPEN_SQL + "true" +
+	DATABASE_ATTACHMENT_REPORT_CLOSE_SQL + " RETURNING a.id) " +
+	"SELECT encode(a.blob_id, 'hex'), a.state::text, a.removal_kind::text, a.id::text " +
+	"FROM attachments a WHERE a.state = 3 AND a.file_deleted_at IS NULL " +
+	"AND ($2::bigint = 0 OR a.id < $2::bigint) " +
+	"AND (a.chat_message_id IS NOT NULL OR a.direct_message_id IS NOT NULL " +
+	"OR a.held_until IS NOT NULL) " +
+	"AND (NOT " + DATABASE_ATTACHMENT_HELD_SQL + " OR a.id IN (SELECT id FROM ended)) " +
+	"ORDER BY a.id DESC LIMIT $1::integer"
 
-// Most tombstones one hourly pass re-deletes files for.
+// Most tombstones one page of the hourly pass deletes files for; the next page follows soon.
 ATTACHMENT_TOMBSTONE_FILES_BATCH :: 1000
+
+// Records that the files of the tombstones $1 (comma-separated hex) are gone. It comes after the
+// files, so a crash in between only repeats their deletion. A file held for a report is never
+// recorded (attachments_file_deleted refuses it too), and an ended hold is forgotten here.
+DATABASE_ATTACHMENT_FILES_DELETED_SQL ::
+	"UPDATE attachments a SET file_deleted_at = now(), held_until = NULL WHERE a.blob_id IN " +
+	"(SELECT decode(x, 'hex') FROM unnest(string_to_array($1::text, ',')) x) " +
+	"AND a.state = 3 AND a.file_deleted_at IS NULL AND NOT " + DATABASE_ATTACHMENT_HELD_SQL
+
+// Deletes the $2 oldest rows of the removal log that are older than $1 days (#148,
+// HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS), and none for 0 days, which is for ever. Only their age ends
+// them: a room or a conversation that is deleted leaves its rows, because who removed what and why
+// is asked after the room is gone too. The list pages by row ID and does not mind the gap.
+DATABASE_ATTACHMENT_PRUNE_REMOVALS_SQL ::
+	"WITH gone AS (DELETE FROM attachment_removals WHERE id IN (" +
+	"SELECT id FROM attachment_removals WHERE $1::integer > 0 " +
+	"AND removed_at < now() - make_interval(days => $1::integer) " +
+	"ORDER BY removed_at LIMIT $2::integer) RETURNING id) SELECT count(*)::text FROM gone"
+
+// Most rows of the removal log one pass deletes; the router runs another when a pass was full.
+ATTACHMENT_REMOVALS_PRUNE_BATCH :: 1000
 
 // A text parameter (the reason validation refuses NUL, so nothing is cut short).
 @(private = "file")
@@ -806,7 +834,49 @@ databaseExecuteAttachmentRequest :: proc(
 		return databaseExecuteAttachmentUsage(conn, request)
 	case .Removals:
 		return databaseExecuteAttachmentRemovals(conn, request)
+	case .FilesDeleted:
+		result := databaseAttachmentExec(
+			conn,
+			DATABASE_ATTACHMENT_FILES_DELETED_SQL,
+			{databaseAttachmentHexList(request.blobIds[:])},
+		)
+		if result == nil {
+			return databaseConnectionError(conn)
+		}
+		defer pg.clear(result)
+		if pg.result_status(result) != .Command_OK {
+			return databaseResultError(&result)
+		}
+		return databaseSuccess(
+			common.DatabaseAttachmentResult{action = request.action, outcome = .Applied},
+		)
+	case .PruneRemovals:
+		result := databaseAttachmentExec(
+			conn,
+			DATABASE_ATTACHMENT_PRUNE_REMOVALS_SQL,
+			{
+				databaseIntParam(request.keepDays),
+				databaseIntParam(
+					request.limit > 0 ? request.limit : ATTACHMENT_REMOVALS_PRUNE_BATCH,
+				),
+			},
+		)
+		if result == nil {
+			return databaseConnectionError(conn)
+		}
+		defer pg.clear(result)
+		if pg.result_status(result) != .Tuples_OK || pg.n_tuples(result) != 1 {
+			return databaseResultError(&result)
+		}
+		return databaseSuccess(
+			common.DatabaseAttachmentResult {
+				action = request.action,
+				outcome = .Applied,
+				deleted = databaseGetIntOrZero(result, 0, 0),
+			},
+		)
 	case .Sweep, .Known, .TombstoneFiles:
+		limit := request.limit
 		query: cstring = DATABASE_ATTACHMENT_KNOWN_SQL
 		params := make([dynamic]cstring, 0, 3)
 		defer delete(params)
@@ -816,17 +886,13 @@ databaseExecuteAttachmentRequest :: proc(
 			append(
 				&params,
 				databaseIntParam(request.pendingHours),
-				databaseIntParam(request.limit > 0 ? request.limit : ATTACHMENT_SWEEP_BATCH),
+				databaseIntParam(limit > 0 ? limit : ATTACHMENT_SWEEP_BATCH),
 			)
 			append(&params, databaseAttachmentHexList(request.blobIds[:]))
 		case .TombstoneFiles:
 			query = DATABASE_ATTACHMENT_TOMBSTONE_FILES_SQL
-			append(
-				&params,
-				databaseIntParam(
-					request.limit > 0 ? request.limit : ATTACHMENT_TOMBSTONE_FILES_BATCH,
-				),
-			)
+			limit = limit > 0 ? limit : ATTACHMENT_TOMBSTONE_FILES_BATCH
+			append(&params, databaseIntParam(limit), databaseIntParam(max(request.beforeId, 0)))
 		case:
 			append(&params, databaseAttachmentHexList(request.blobIds[:]))
 		}
@@ -860,6 +926,10 @@ databaseExecuteAttachmentRequest :: proc(
 				blob.held = databaseGetBool(result, row, 2)
 			}
 			append(&attachment.blobs, blob)
+		}
+		if rows := pg.n_tuples(result);
+		   request.action == .TombstoneFiles && rows > 0 && int(rows) >= limit {
+			attachment.nextBeforeId = databaseGetIntOrZero(result, rows - 1, 3)
 		}
 		if request.action == .Known && len(attachment.blobs) == 0 {
 			anyRow := databaseAttachmentExec(conn, DATABASE_ATTACHMENT_ANY_ROW_SQL, nil)
