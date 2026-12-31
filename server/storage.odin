@@ -4,6 +4,7 @@ import "../common"
 import "core:crypto/sha2"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:sys/linux"
@@ -63,20 +64,30 @@ StorageRead :: struct {
 	length: int,
 }
 
-// Deletes the files of rows the sweeper deleted (whatever their state, both names).
+// Deletes the files of rows the sweeper deleted or that are Removed (both names).
 StorageDeleteBlobs :: struct {
 	blobs: [dynamic]common.DatabaseAttachmentBlob, // owned
 }
 
-// Lists the files old enough to be orphans; deletes and logs files whose names are not ours.
-StorageScan :: struct {}
-
-StorageFile :: struct {
-	blobId: common.AttachmentBlobID,
-	isPart: bool,
+// Lists the files old enough to be orphans; deletes and logs files whose names are not ours. One
+// step of the startup scan (#134): incoming/ and the first shard directories, or with after, the
+// name of a shard directory, those that follow it. It ends with the directory in which it has
+// STORAGE_SCAN_STEP_FILES files, so other work of this thread waits for one step and not for all.
+StorageScan :: struct {
+	after: [2]u8,
 }
 
-// Deletes and logs these files (orphans: no row, or a row in a state that has no such file).
+STORAGE_SCAN_STEP_FILES :: 1000
+
+StorageFile :: struct {
+	blobId:    common.AttachmentBlobID,
+	isPart:    bool,
+	// Only in StorageDeleteOrphans: its row says that somebody removed it, so it is no orphan.
+	isRemoved: bool,
+}
+
+// Deletes and logs these files: orphans (no row, or a row in a state that has no such file), and
+// removed ones, which are counted apart.
 StorageDeleteOrphans :: struct {
 	files: [dynamic]StorageFile, // owned
 }
@@ -131,15 +142,22 @@ StorageReadData :: struct {
 }
 
 StorageBlobsDeleted :: struct {
-	deleted: int,
+	deleted: int, // files
+	// The blobs that have no file any more, whoever deleted it. One is missing here when its file
+	// could not be deleted, and when the blob directory does not look intact
+	// (StorageReadData.blobDirectoryIntact), because then its file may be on another volume. Owned.
+	gone:    [dynamic]common.AttachmentBlobID,
 }
 
 StorageScanResult :: struct {
 	files: [dynamic]StorageFile, // owned
+	after: [2]u8, // the last shard directory listed
+	more:  bool, // others follow: StorageScan{after} lists them
 }
 
 StorageOrphansDeleted :: struct {
-	deleted: int,
+	deleted: int, // orphans
+	removed: int, // files of removed attachments
 }
 
 StorageFreeSpaceResult :: struct {
@@ -195,10 +213,11 @@ StorageResult_deinit :: proc(result: StorageResult) {
 		delete(r.data)
 	case StorageScanResult:
 		delete(r.files)
+	case StorageBlobsDeleted:
+		delete(r.gone)
 	case StorageUploadOpened,
 	     StorageUploadWritten,
 	     StorageUploadFinished,
-	     StorageBlobsDeleted,
 	     StorageOrphansDeleted,
 	     StorageFreeSpaceResult:
 	case nil:
@@ -327,28 +346,38 @@ StorageWorker_handle :: proc(
 	case StorageRead:
 		return storageRead(worker, r), true
 	case StorageDeleteBlobs:
-		deleted := 0
+		done := StorageBlobsDeleted {
+			gone = make([dynamic]common.AttachmentBlobID, 0, len(r.blobs)),
+		}
 		for blob in r.blobs {
 			storageCloseUpload(worker, blob.blobId)
 			part := storagePartPath(worker, blob.blobId)
+			defer delete(part)
 			stored := storageBlobPath(worker, blob.blobId)
-			if os.remove(part) == nil {
-				deleted += 1
+			defer delete(stored)
+			partErr := os.remove(part)
+			storedErr := os.remove(stored)
+			if partErr == nil {
+				done.deleted += 1
 			}
-			if os.remove(stored) == nil {
-				deleted += 1
+			if storedErr == nil {
+				done.deleted += 1
 			}
-			delete(part)
-			delete(stored)
+			if (partErr == nil || partErr == os.General_Error.Not_Exist) &&
+			   (storedErr == nil ||
+					   (storedErr == os.General_Error.Not_Exist &&
+							   storageBlobDirectoryIntact(worker, blob.blobId))) {
+				append(&done.gone, blob.blobId)
+			}
 		}
-		return StorageBlobsDeleted{deleted = deleted}, true
+		return done, true
 	case StorageScan:
-		return storageScan(worker), true
+		return storageScan(worker, r.after), true
 	case StorageFreeSpace:
 		freeBytes, ok := worker.freeBytes(worker.dir)
 		return StorageFreeSpaceResult{freeBytes = ok ? max(freeBytes, 0) : 0, ok = ok}, true
 	case StorageDeleteOrphans:
-		deleted := 0
+		done: StorageOrphansDeleted
 		for file in r.files {
 			if _, open := worker.uploads[file.blobId]; open && file.isPart {
 				continue
@@ -360,12 +389,17 @@ StorageWorker_handle :: proc(
 				path = storageBlobPath(worker, file.blobId)
 			}
 			if os.remove(path) == nil {
-				deleted += 1
-				fmt.printfln("[Storage] Deleted orphan attachment file %s", path)
+				if file.isRemoved {
+					done.removed += 1
+					fmt.printfln("[Storage] Deleted the file of a removed attachment %s", path)
+				} else {
+					done.deleted += 1
+					fmt.printfln("[Storage] Deleted orphan attachment file %s", path)
+				}
 			}
 			delete(path)
 		}
-		return StorageOrphansDeleted{deleted = deleted}, true
+		return done, true
 	case nil:
 	}
 	return nil, false
@@ -590,13 +624,47 @@ storageOldEnough :: proc(worker: ^StorageWorker, info: os.File_Info) -> bool {
 	return time.diff(info.modification_time, worker.now()) >= STORAGE_ORPHAN_MIN_AGE
 }
 
-// Lists incoming/*.part and blobs/<2 hex>/* files at least STORAGE_ORPHAN_MIN_AGE old. A file
-// in those directories whose name is not one this worker writes is deleted and logged here.
+// One step of the scan: incoming/*.part (in the first) and blobs/<2 hex>/* files at least
+// STORAGE_ORPHAN_MIN_AGE old. A file in those directories whose name is not one this worker writes
+// is deleted and logged here.
 @(private = "file")
-storageScan :: proc(worker: ^StorageWorker) -> StorageResult {
+storageScan :: proc(worker: ^StorageWorker, after: [2]u8) -> StorageResult {
+	after := after
 	result := StorageScanResult {
 		files = make([dynamic]StorageFile),
+		after = after,
 	}
+	if after == {} {
+		storageScanIncoming(worker, &result.files)
+	}
+	blobs := fmt.aprintf("%s/%s", worker.dir, ATTACHMENT_BLOBS_DIR_NAME)
+	defer delete(blobs)
+	infos, err := os.read_all_directory_by_path(blobs, context.allocator)
+	if err != nil {
+		return result
+	}
+	defer os.file_info_slice_delete(infos, context.allocator)
+	shards := make([dynamic]string, 0, len(infos))
+	defer delete(shards)
+	for info in infos {
+		if info.type == .Directory && len(info.name) == 2 && info.name > string(after[:]) {
+			append(&shards, info.name)
+		}
+	}
+	slice.sort(shards[:])
+	for shard, index in shards {
+		storageScanShard(worker, shard, &result.files)
+		copy(result.after[:], shard)
+		if len(result.files) >= STORAGE_SCAN_STEP_FILES {
+			result.more = index < len(shards) - 1
+			break
+		}
+	}
+	return result
+}
+
+@(private = "file")
+storageScanIncoming :: proc(worker: ^StorageWorker, files: ^[dynamic]StorageFile) {
 	incoming := fmt.aprintf("%s/%s", worker.dir, ATTACHMENT_INCOMING_DIR_NAME)
 	defer delete(incoming)
 	if infos, err := os.read_all_directory_by_path(incoming, context.allocator); err == nil {
@@ -609,7 +677,7 @@ storageScan :: proc(worker: ^StorageWorker) -> StorageResult {
 			if strings.has_suffix(name, ".part") {
 				if blobId, ok := storageParseBlobName(name[:len(name) - 5]); ok {
 					if _, open := worker.uploads[blobId]; !open {
-						append(&result.files, StorageFile{blobId = blobId, isPart = true})
+						append(files, StorageFile{blobId = blobId, isPart = true})
 					}
 					continue
 				}
@@ -617,35 +685,28 @@ storageScan :: proc(worker: ^StorageWorker) -> StorageResult {
 			storageRemoveStray(info)
 		}
 	}
-	blobs := fmt.aprintf("%s/%s", worker.dir, ATTACHMENT_BLOBS_DIR_NAME)
-	defer delete(blobs)
-	shards, shardsErr := os.read_all_directory_by_path(blobs, context.allocator)
-	if shardsErr != nil {
-		return result
+}
+
+@(private = "file")
+storageScanShard :: proc(worker: ^StorageWorker, shard: string, files: ^[dynamic]StorageFile) {
+	path := fmt.aprintf("%s/%s/%s", worker.dir, ATTACHMENT_BLOBS_DIR_NAME, shard)
+	defer delete(path)
+	infos, err := os.read_all_directory_by_path(path, context.allocator)
+	if err != nil {
+		return
 	}
-	defer os.file_info_slice_delete(shards, context.allocator)
-	for shard in shards {
-		if shard.type != .Directory || len(shard.name) != 2 {
+	defer os.file_info_slice_delete(infos, context.allocator)
+	for info in infos {
+		if !storageOldEnough(worker, info) {
 			continue
 		}
-		infos, err := os.read_all_directory_by_path(shard.fullpath, context.allocator)
-		if err != nil {
+		if blobId, ok := storageParseBlobName(info.name);
+		   ok && strings.has_prefix(info.name, shard) {
+			append(files, StorageFile{blobId = blobId})
 			continue
 		}
-		for info in infos {
-			if !storageOldEnough(worker, info) {
-				continue
-			}
-			if blobId, ok := storageParseBlobName(info.name);
-			   ok && strings.has_prefix(info.name, shard.name) {
-				append(&result.files, StorageFile{blobId = blobId})
-				continue
-			}
-			storageRemoveStray(info)
-		}
-		os.file_info_slice_delete(infos, context.allocator)
+		storageRemoveStray(info)
 	}
-	return result
 }
 
 @(private = "file")

@@ -41,8 +41,7 @@
 --
 -- Clients see the tombstones on their next history fetch; one that already shows an edit deleted
 -- here keeps showing it until it starts again. The server deletes the files in its hourly pass,
--- which covers the newest 1000 removed files: when more went, restart the server, which deletes
--- them all.
+-- which goes on until it has been through all of them, 1000 at a time.
 
 \set ON_ERROR_STOP on
 

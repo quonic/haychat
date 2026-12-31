@@ -114,6 +114,11 @@ VOICE_ECHO_SIMULATION_MIN_DELAY_MS :: 20
 VOICE_ECHO_SIMULATION_MAX_DELAY_MS :: 400
 VOICE_ECHO_SIMULATION_MAX_GAIN :: f32(2)
 
+// The first loud frame of an attack is normally one frame old when the second one opens the gate,
+// or a few when the device delivers in larger pieces. After a stall of the capture it can be much
+// older, and then it is not the start of what is being said now.
+VOICE_LOOK_BACK_MAX_AGE_MS :: 100.0
+
 // The size every Opus packet of an encrypted room is capped at and padded to, as a multiple of
 // the bitrate's nominal 20 ms frame (bitrate / 400 bytes), in fifths: 8 = 1.6 times. Measured
 // with libopus 1.6 (e2ee-voice-design.md 8): constrained VBR with HayChat's settings never
@@ -340,7 +345,7 @@ VoiceEngineStats :: struct {
 	// (VoiceEngine_setSpeakerControl), or discarded from a speaker's buffer when it was muted.
 	inboundLocallyMuted: u64,
 	framesSent:      u64, // encoded and handed to the outbound seam
-	framesGated:     u64, // captured while the gate was closed
+	framesGated:     u64, // captured while the gate was closed, and not sent later either
 	captureDropped:  u64, // dropped from a backed-up capture stream
 	encodeErrors:    u64,
 	inboundAccepted: u64,
@@ -460,6 +465,9 @@ VoiceEngine :: struct {
 	deafened:            bool,
 	pttHeld:             bool,
 	gateMode:            VoiceGateMode,
+	// Set by a mute and by a change of gateMode, taken by the voice thread with the next frame
+	// (VoiceGate_restartAttack).
+	attackInterrupted:   bool,
 	noiseSuppression:    bool,
 	echoCancellation:    bool,
 	noisePreference:     VoiceNoisePreference,
@@ -512,6 +520,12 @@ VoiceEngine :: struct {
 	echoPathCaptured:    i64,
 	frameSequence:       u32,
 	captureFrame:        [common.VOICE_FRAME_SAMPLES]f32,
+	// The last captured frame, processed, while it may be the first of an attack
+	// (VoiceGateResult.lookBack). Kept as samples, so that the encoder and the send key take it
+	// in its order.
+	lookBackFrame:       [common.VOICE_FRAME_SAMPLES]f32,
+	// When it was kept, on the engine's clock (VOICE_LOOK_BACK_MAX_AGE_MS).
+	lookBackAtMS:        f64,
 	decodeFrame:         [common.VOICE_FRAME_SAMPLES]f32,
 	// The frame after the one in decodeFrame, when that is left out (VoiceEngine_giveBack).
 	nextFrame:           [common.VOICE_FRAME_SAMPLES]f32,
@@ -1158,6 +1172,9 @@ VoiceEngine_deviceDelayMS :: proc(engine: ^VoiceEngine) -> int {
 
 VoiceEngine_setMuted :: proc(engine: ^VoiceEngine, muted: bool) {
 	sync.atomic_store(&engine.muted, muted)
+	if muted {
+		sync.atomic_store(&engine.attackInterrupted, true)
+	}
 }
 
 // VoiceEngine_setDeafened stops playback at once: inbound frames are refused, and the voice
@@ -1175,7 +1192,10 @@ VoiceEngine_setPushToTalk :: proc(engine: ^VoiceEngine, held: bool) {
 }
 
 VoiceEngine_setGateMode :: proc(engine: ^VoiceEngine, mode: VoiceGateMode) {
-	sync.atomic_store(&engine.gateMode, mode)
+	// Applying the settings again sets the same mode, which interrupts nothing.
+	if sync.atomic_exchange(&engine.gateMode, mode) != mode {
+		sync.atomic_store(&engine.attackInterrupted, true)
+	}
 }
 
 VoiceEngine_setVADThreshold :: proc(engine: ^VoiceEngine, thresholdDB: f32) {
@@ -1846,6 +1866,9 @@ VoiceEngine_processCapturedFrame :: proc(engine: ^VoiceEngine, delayHintMS := 0)
 	level := voiceFrameLevelDB(frame)
 	sync.atomic_store(&engine.inputLevelBits, transmute(u32)level)
 
+	if sync.atomic_exchange(&engine.attackInterrupted, false) {
+		VoiceGate_restartAttack(&engine.gate)
+	}
 	result := VoiceGate_update(
 		&engine.gate,
 		{
@@ -1869,8 +1892,29 @@ VoiceEngine_processCapturedFrame :: proc(engine: ^VoiceEngine, delayHintMS := 0)
 	sync.atomic_store(&engine.transmitting, result.transmit)
 	if !result.transmit {
 		engine.stats.framesGated += 1
+		if engine.gate.aboveCount > 0 {
+			copy(engine.lookBackFrame[:], frame)
+			engine.lookBackAtMS = VoiceEngine_clockMS(engine)
+		}
 		return
 	}
+	if result.lookBack &&
+	   VoiceEngine_clockMS(engine) - engine.lookBackAtMS <= VOICE_LOOK_BACK_MAX_AGE_MS {
+		engine.stats.framesGated -= 1
+		VoiceEngine_sendFrame(engine, engine.lookBackFrame[:], sequence - 1, false)
+	}
+	VoiceEngine_sendFrame(engine, frame, sequence, result.endOfSpurt)
+}
+
+// Encodes one frame, seals it in an encrypted room, and hands it to the outbound seam. Frames come
+// in the order of their sequence, which both the encoder's state and the send key need.
+@(private = "file")
+VoiceEngine_sendFrame :: proc(
+	engine: ^VoiceEngine,
+	frame: []f32,
+	sequence: u32,
+	endOfSpurt: bool,
+) {
 	// An encrypted room's packets are capped at its padded size (which leaves room for the
 	// sealed payload's overhead) and then padded to exactly that size.
 	maxBytes := common.VOICE_OPUS_MAX_BYTES
@@ -1890,7 +1934,7 @@ VoiceEngine_processCapturedFrame :: proc(engine: ^VoiceEngine, delayHintMS := 0)
 		length = i32(maxBytes)
 	}
 	flags: u8
-	if result.endOfSpurt {
+	if endOfSpurt {
 		flags |= common.VOICE_FRAME_FLAG_END_OF_SPURT
 	}
 	if engine.encoderSettings.inbandFEC {

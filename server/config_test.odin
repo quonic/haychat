@@ -185,6 +185,7 @@ testConfigAttachmentKeysClamp :: proc(t: ^testing.T) {
 		attachmentCapacityBytes         = -1,
 		attachmentMinFreeBytes          = -1,
 		attachmentPendingHours          = 0,
+		attachmentRemovalLogDays        = -1,
 		attachmentSessionBytesPerSecond = 1,
 	}
 	validateAttachmentConfig(&config)
@@ -199,6 +200,10 @@ testConfigAttachmentKeysClamp :: proc(t: ^testing.T) {
 	assert(
 		config.attachmentPendingHours == ATTACHMENT_PENDING_HOURS_MIN,
 		"expected the pending window to stay at least the sweeper's hour",
+	)
+	assert(
+		config.attachmentRemovalLogDays == 0,
+		"expected a negative number of days to keep the removal log for ever",
 	)
 	assert(
 		config.attachmentSessionBytesPerSecond == ATTACHMENT_SESSION_BYTES_PER_SECOND_MIN,
@@ -277,6 +282,53 @@ testConfigAttachmentAllowOrphanPurgeDefaultParseAndDocs :: proc(t: ^testing.T) {
 			strings.contains(text, ATTACHMENT_ALLOW_ORPHAN_PURGE_KEY),
 			fmt.tprintf("expected document %d to name %s", index, ATTACHMENT_ALLOW_ORPHAN_PURGE_KEY),
 		)
+	}
+}
+
+// #148: the removal log is kept for ever unless the operator names a number of days. What is no
+// such number deletes nothing.
+@(test)
+testConfigAttachmentRemovalLogDays :: proc(t: ^testing.T) {
+	// ServerConfig is process-lifetime and never freed, so config tests run on the temp allocator.
+	context.allocator = context.temp_allocator
+	_ = t
+	KEY :: ATTACHMENT_REMOVAL_LOG_DAYS_KEY
+	saved, wasSet := os.lookup_env(KEY, context.temp_allocator)
+	defer if wasSet {
+		os.set_env(KEY, saved)
+	} else {
+		os.unset_env(KEY)
+	}
+	config: ServerConfig
+	os.unset_env(KEY)
+	loadAttachmentConfig(&config)
+	assert(config.attachmentRemovalLogDays == 0, "expected no end without the variable")
+	cases := []struct {
+		value: string,
+		days:  int,
+	} {
+		{"90", 90},
+		{"1", 1},
+		{"0", 0},
+		{"", 0},
+		{"-5", 0},
+		{"soon", 0},
+		{"99999999", ATTACHMENT_REMOVAL_LOG_DAYS_MAX},
+	}
+	for c in cases {
+		os.set_env(KEY, c.value)
+		loadAttachmentConfig(&config)
+		validateAttachmentConfig(&config)
+		assert(
+			config.attachmentRemovalLogDays == c.days,
+			fmt.tprintf("expected %q to be %d days, got %v", c.value, c.days, config),
+		)
+	}
+	for text in ([]string {
+			#load("../docs/server-configuration.md", string),
+			#load("../.env.example", string),
+		}) {
+		assert(strings.contains(text, KEY), "expected the setting in the operator's documents")
 	}
 }
 

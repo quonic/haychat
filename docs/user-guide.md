@@ -786,9 +786,11 @@ only listens), and only speech that is louder than the threshold opens the micro
 noise that is not speech does not. The level meter and **Test microphone** show the signal
 after noise suppression. RNNoise adds 10 ms of delay and costs about 0.6 % of one CPU core;
 WebRTC's suppressor adds none, and removes less noise than RNNoise (about 18 dB of steady
-noise, against RNNoise's 60 dB or more), which the speech gate makes up for between words. It
-changes nothing in what is sent over the network: it works the same in encrypted and
-unencrypted rooms, and listeners need nothing.
+noise, against RNNoise's 60 dB or more), which the speech gate makes up for between words. Both
+are made for speech: WebRTC's suppressor takes a steady sound such as a held note for noise and
+makes it much quieter, so turn noise suppression off to play music to the others. Noise
+suppression changes nothing in what is sent over the network: it works the same in encrypted
+and unencrypted rooms, and listeners need nothing.
 
 - RNNoise 0.2 removes loud typing less well than older versions did; key clicks can still get
   through.
@@ -1416,7 +1418,8 @@ stores.
   was, who removed it ("an operator" when it was removed with SQL on the server), the room or
   "Direct message", and the reason when one was given. **Load more** shows older removals and
   **Refresh** asks again; the list is asked for each time Server settings opens and after you
-  remove a file. The server keeps these entries indefinitely.
+  remove a file. The server keeps these entries for ever, unless its operator lets them go after a
+  number of days.
 - Operators without a client can do the same with SQL; see
   [deploy/README.md](../deploy/README.md#attachment-storage-and-removing-files).
 

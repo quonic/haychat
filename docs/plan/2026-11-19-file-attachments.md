@@ -381,7 +381,9 @@ The documents in `docs/` describe what was built. These departures changed a dec
 - **A direct message with files is not queued** while the peer's key is fetched (F2, kept in
   F4): it stays in the draft with "Setting up encryption…".
 - **The hourly tombstone pass** (F3) deletes the files of the newest 1000 bound tombstones again,
-  which is how a removal made in SQL (`deploy/sql/remove-attachment.sql`) leaves the disk.
+  which is how a removal made in SQL (`deploy/sql/remove-attachment.sql`) leaves the disk. Since
+  #134 it goes through all of them in pages of 1000 and notes in each row that its file is gone
+  (`file_deleted_at`), so that it looks at a row only once.
 - **Admin → Storage is a subsection** of Server settings after the Admin section (F4), not a page.
 - **D9 in practice** (F5): the server lets the owner resume an Uploading blob from any session,
   but the client keeps transfer state only in memory, so only an upload its own process started
@@ -417,9 +419,12 @@ Collected from the PRs of F1-F5 and filed as #131-#144 (some issues cover severa
    | 10 up | 21.8, 20.8, 23.4, 27.8 | 23.5 | 5.1 to 6.1 % | 6.8 to 8.0 % |
    | 10 down | 21.8, 16.5, 21.5, 21.3 | 20.3 | 4.5 to 5.6 % | 7.0 to 7.8 % |
 2. **Startup orphan scan size** (F1, #134): the scan sends every file older than an hour in one
-   message and one `Known` lookup; batch both for large blob directories.
+   message and one `Known` lookup; batch both for large blob directories. Done 2026-12-30: about
+   1000 files a step.
 3. **Capacity and usage scans** (F1, F3, #134): the capacity check and the usage statement scan
-   every live row; use a running total or an index on `state`.
+   every live row; use a running total or an index on `state`. Done 2026-12-30 with an index that
+   holds the sizes (`attachments_live_by_owner`): at a million files the check went from 156-228 ms
+   to 46-70 ms.
 4. **Client network worker cadence** (F1, #135): its 5 ms sleep sets the chat latency floor (about
    10 ms) and the download cadence; wake it on transfer activity.
    Done 2026-12-30: it waits on the servers' sockets and a wake-up (`client/network_wait.odin`).
@@ -431,7 +436,8 @@ Collected from the PRs of F1-F5 and filed as #131-#144 (some issues cover severa
 7. **Protocol errors name no message** (F2, #137): one refused sealed message sends all of a room's
    in-flight messages back to the draft.
 8. **`file_deleted_at`** (F3, #134): a column (a migration) so the hourly tombstone pass skips files
-   it already deleted, instead of repeating up to 1000 idempotent deletes an hour.
+   it already deleted, instead of repeating up to 1000 idempotent deletes an hour. Done 2026-12-30
+   (migration 36).
 9. **`messageId` in `ServerAttachmentRemoved`** (F3, #138), so a client finds the entry without
    scanning its caches.
 10. **Removal audit trail** (F3, #138): an optional `attachment_removals` table for admins to see

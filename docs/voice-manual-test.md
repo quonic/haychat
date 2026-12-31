@@ -150,7 +150,7 @@ its analysis. A summary at the end has one line per phase:
 | `tone` | 440 Hz at amplitude 0.5 for 6 s | voice-check on B's output: frequency, level, SNR. Also *dropouts*: runs of digital silence of 1 ms or more inside the tone, meaning B's playout queue ran dry |
 | `speech` | Six espeak-ng sentences, 1.5 s apart, at each peak level, over a pink noise floor, with A on voice activity | Speech level at A's microphone; share of speech frames that reached B; words whose start or end was clipped by more than 20 ms; background noise sent more than a hangover after any speech |
 | `taps` | 5 ms clicks 1.007 s apart (so they fall at every position within a 20 ms frame), as many as `HAYCHAT_VOICE_MANUAL_CLICKS`, on voice activity | How many taps opened the gate (B's talk spurts). An open gate sends at least one hangover of background |
-| `bursts` | Ten 300 ms 1 kHz bursts, 1.507 s apart (every frame position again), on voice activity | Delay from a burst's start at A to its start at B. This is the delay of a talk spurt's first syllable: the gate's attack plus the jitter buffer's pre-roll |
+| `bursts` | Ten 300 ms 1 kHz bursts, 1.507 s apart (every frame position again), on voice activity | Delay from a burst's start at A to its start at B. This is the delay of a talk spurt's first syllable: the gate waits for a second loud frame, and the jitter buffer adds its pre-roll |
 | `clicks` | The click train, with A's gate held open | Steady-state mouth-to-ear delay per click, p50 and p95 |
 
 Counters: `A sent` and `gated` are frames A encoded and frames the gate held back (20 ms each).
@@ -180,7 +180,7 @@ On a loopback server (the dev pod on the same machine):
 | Speech at −47 dBFS (below the default threshold) | Partly heard; the user has to raise gain or lower the threshold | — |
 | Background sent beyond the hangover | 0 ms at a −60 dBFS floor | Anything: the gate lets silence through |
 | Click delay (`clicks`) | p50 under 150 ms, p95 within 10 ms of p50 | p50 over 150 ms (design 6.4's loopback target), or a wide p95: jitter |
-| Spurt start (`bursts`) | Within about 40 ms of the click delay | More: the attack or the pre-roll is too long |
+| Spurt start (`bursts`) | Within about 25 ms of the click delay | More: the attack or the pre-roll is too long |
 
 Over a LAN, add the network's round trip to the delays; the design's target is under 200 ms.
 
@@ -268,11 +268,45 @@ Decisions. No default changed, so `client/config.odin` and `config_test.odin` st
   apply to a speaker's first 16 frames before the buffer adapts.
 - **Playout queue stays at 2 frames** (`VOICE_PLAYBACK_TARGET_FRAMES`): see above.
 
-What the numbers leave open: a word's first 20 ms is lost when the gate opens (the attack
-frame is dropped, not delayed). A one-frame look-back, sending the frame before the one that
-opened the gate, would recover it without the attack-1 problems. That is an engine change for
-later. The spurt-start delay sits at the design's 150 ms loopback target, and the steady state
+In these runs a word's first 20 ms was lost when the gate opened, because the first frame of the
+attack was dropped. Since #35 it is sent (next section). The spurt-start delay sits at the design's 150 ms loopback target, and the steady state
 is under it.
+
+## The First Frame of a Talk Spurt (#35)
+
+The gate still needs two loud frames in a row to open. The first of them is now kept, as it comes
+out of echo cancellation and noise suppression, and sent just before the second one. It is never a
+frame from before a mute ended or before the push-to-talk key went down, because those start the
+attack over, also when they come and go between two frames. After a stall of the microphone it is
+left out when it is more than 100 ms old.
+
+Measured on 2026-12-30 on the same host (PipeWire 1.6.12, quantum 2048, min-quantum 1024), a
+private server on loopback, the defaults of the kit, both clients of the same build, runs of both
+builds in turn:
+
+| Measure | Before (4 runs) | Now (3 runs) |
+| --- | --- | --- |
+| Speech −24 dBFS heard, mean clip of word starts | 99.6–99.7 %, 3–4 ms | 100 %, 0 ms |
+| Speech −36 dBFS heard, mean clip of word starts | 97.8–98.4 %, 18–26 ms | 98.7–99.1 %, 11–16 ms |
+| Speech −47 dBFS heard | 72.1–82.5 % | 75.5–77.5 % |
+| Background sent beyond the hangover | 0 ms | 0 ms |
+| Taps that opened the gate, of 20 | 4–5 | 5 |
+| Spurt start p50 / p95 (`bursts`) | 148.2–150.5 / 158.2–162.5 ms | 137.8–143.1 / 147.2–153.5 ms |
+| Clicks p50 | 130.4–141.1 ms | 130.4–145.1 ms |
+| B's depth, late, FEC, PLC | 3, 0, 0, 0 | 3, 0, 0, 0 (one PLC in one run) |
+
+- **The first word:** at a normal level (−24 dBFS) nothing is missing any more. A quiet voice
+  (−36 dBFS) still loses what is under the threshold before the first loud frame.
+- **Taps** open the gate as often as before, and a tap that does sends one frame more.
+- **A spurt's start** is heard about 10 ms sooner, because the sound begins somewhere in the frame
+  that was dropped. The clicks, in the middle of a spurt, take as long as before.
+
+The two frames leave together, so the first one comes 20 ms later than its place in the stream. The
+listener's jitter buffer sees that by the second one's arrival. It counts its pre-roll from that one
+and leaves the first one out of its jitter estimate. Without that, two more runs had the spurts
+start at 159.8 / 167.2 ms, 20 ms later. A listener with an older client hears it like that, and
+their jitter estimate rises by 1.1 to 1.4 ms, which can add a frame of depth on a path that is
+already unsteady.
 
 ## Late Frames
 
@@ -431,6 +465,71 @@ back, and no different after it. The cause of that was not looked for.
 `testJitterBufferGivesDelayBackInALongTalk` and `client/voice_give_back_test.odin` keep these
 properties, and `dev/voice-proof.sh` (delay given back) shows them between two clients.
 
+## Opus DTX (#88)
+
+DTX lets the encoder stop during silence: one or two bytes per frame that need not be sent, and a
+real packet every 400 ms. It stays off. The voice activity gate already sends nothing in silence, so
+DTX could only help while the gate is held open: push-to-talk held without speaking, or noise above
+the threshold.
+
+Measured on 2026-12-30 on the same host (PipeWire 1.6.12, quantum 2048), a private server on
+loopback, `main` against a build with `dtx = true` that does not send packets of two bytes or less.
+The gate was held open for 12 s per row. The numbers are all UDP datagrams of both directions with
+their IP headers, with whatever else the two clients send, from the server's network counters:
+
+| Microphone | Runs each | DTX off | DTX on |
+| --- | --- | --- | --- |
+| Silence (dither at −96 dBFS) | 3 | 76 kbit/s | 74–75 kbit/s |
+| Steady pink noise, −51 dBFS | 3 | 105–106 kbit/s | 103–105 kbit/s |
+| The same noise after one loud sound of 0.1 s | 3 | 104–106 kbit/s | 13 kbit/s |
+| Steady noise, RNNoise on | 1 | 71 kbit/s | 12 kbit/s |
+| Steady noise, encrypted room | 1 | 158 kbit/s | 153 kbit/s |
+| Noise after a loud sound, encrypted room | 1 | 154 kbit/s | 16 kbit/s |
+
+The client's engine alone, 30 s of input per row, one direction, counted as Opus plus 78 bytes per
+datagram (voice header and tag 38, ENet 12, IP and UDP 28). That is the listener's direction; the
+speaker's header is 4 bytes shorter. An encrypted room has 18 bytes more for the sealed payload,
+which are in its row:
+
+| Input, gate held open | DTX off | Every packet sent | Small packets not sent |
+| --- | --- | --- | --- |
+| Pink noise at −60, −50, −40 or −30 dBFS, or a hum | 50–52 kbit/s | the same | the same |
+| Speech with pauses of 2.2 s over noise at −50 dBFS | 53 kbit/s | 44 kbit/s | 30 kbit/s |
+| The same, encrypted room | 77 kbit/s | 77 kbit/s | 42 kbit/s |
+| Speech with pauses over noise at −40 dBFS | 52 kbit/s | the same | the same |
+
+- **An open gate over steady noise:** DTX saves nothing by itself. libopus took noise for silence only
+  when it was far below something louder that came before, as at −50 dBFS after speech with peaks at
+  −12 dBFS. At −40 dBFS, loud enough to hold the gate open, it did not.
+- **Push-to-talk held in silence:** DTX saves 84 to 89 % after a loud sound such as speech, or with
+  noise suppression on. For the speaker and for each listener that is about 46 kbit/s, 30 kbit/s with
+  RNNoise and 69 kbit/s in an encrypted room (the last two from one run each). It lasts only as long
+  as somebody holds the key and says nothing. A microphone that was silent from the start saved
+  next to nothing (first row): its dither is steady noise too, with nothing louder before it. Only
+  samples of exactly zero counted as silence at once (engine alone, 34 to 2 kbit/s).
+- **What the listener's jitter buffer does:** it cannot tell a pause from loss. Each one is
+  concealed for five frames and then silent, and every packet in between starts a new talk spurt:
+  29 to 31 spurts and 150 to 160 concealed frames in 12 s without one lost frame. In the engine
+  alone, with 5 % of the frames lost in 30 s of speech with pauses, it concealed 177 frames instead
+  of 3, so the counters no longer show the loss. The noise is chopped: two thirds of the time
+  silent, on and off 2.4 times a second. With RNNoise on there is nothing to chop.
+- **In-band FEC** ran a few times although nothing was lost: 0 to 2 times per row in the table of the
+  two clients, 6 times in the 30 s of speech with pauses, and never without DTX. A frame that is not
+  sent still counts in the sequence. When the packet right after it is already there at its turn,
+  the jitter buffer rebuilds it from that packet as if it were lost. What it played there was not
+  looked for.
+- **Speech after a pause** is whole (its first 60 ms within 0.5 dB), but its delay moves. In the
+  engine alone it is 66 ms in every sentence without DTX and 46 to 166 ms with it. Clicks once a
+  second reached the listener with a p95 delay of 158 and 173 ms with DTX, against 141 and 142 ms
+  without (2 runs each).
+- **Encrypted rooms:** every packet is padded to one size. Sent, the small packets save nothing. Not
+  sent, they show anybody on the path when the speaker pauses while holding the key.
+
+To turn it on, listeners would first need to be told of a pause and fill it with noise of their own,
+which older clients do not. That is a lot for a key held in silence. Sending the small packets as
+they are avoids all of it, but saves only the Opus bytes: 17 % for speech with pauses over noise
+at −50 dBFS (53 to 44 kbit/s), and nothing in an encrypted room.
+
 ## Noise Suppression (RNNoise, #170)
 
 Measured on 2026-11-25 on the same host (PipeWire 1.6.11, quantum 2048), `main` with #170, the
@@ -478,12 +577,66 @@ clip), background sent beyond the hangover (0 ms in every run).
 - **The tone phase fails with both on, by design of the suppressor:** WebRTC's noise
   suppression treats a steady tone from the first frame as noise and takes 19 dB off it for
   the whole 6 s (the unit and live proofs saw 9 dB for the first 1.5 s). Speech is not steady,
-  so the speech phases pass. Run the tone phase with noise suppression off, or RNNoise. Whether
-  a user's first words after joining are quieter is a follow-up (#180).
+  so the speech phases pass. Run the tone phase with noise suppression off, or RNNoise. A user's
+  first words after joining are below.
 - **AEC3 alone** costs nothing measurable: the gate behaves as without processing (7 of 20 taps,
   as the level gate does), and the delay is the plain client's.
 - `bursts` heard only 2 of 10 with noise suppression on (either backend), as before; it needs
   noise suppression off.
+
+### The First Words After Joining (#180)
+
+WebRTC's suppressor learns the background from the first frames after a join. Measured on 2026-12-30
+on the same host, both on, `HAYCHAT_VOICE_MANUAL_PHASES=speech` and
+`HAYCHAT_VOICE_MANUAL_LEVELS="-6 -6"`, so that speech is the first thing A hears and the same six
+sentences come again when the suppressor knows the background. The speech phase now prints what
+happened to the level of each sentence and of its first half second. Three runs each:
+
+| First half second of the first sentence, B against A's microphone | Right after joining | The same sentence again |
+| --- | --- | --- |
+| 0.5 s of −60 dBFS background before it (the kit's material) | −0.8, −0.5, −0.6 dB | −0.7, −0.6, −0.7 dB |
+| Nothing before it but digital silence (that half second cut off) | −2.2, −2.2, −2.3 dB | −0.8, −0.9, −0.8 dB |
+
+The same sentence through the capture stage alone, right after a reset and after 13 s of background
+and other speech: how much quieter its first half second is, the mean and the worst of 16 (eight
+espeak-ng sentences, eight recorded voices from alsa-utils):
+
+| Background before the first word | Over −60 dBFS noise | Over −40 dBFS noise |
+| --- | --- | --- |
+| None | 5.2, 14.8 dB | 3.1, 6.8 dB |
+| 0.1 s | 1.3, 3.0 dB | 2.3, 5.0 dB |
+| 0.3 s | 0.3, 0.4 dB | 1.7, 2.6 dB |
+| 0.5 s | 0.1, 0.2 dB | 0.8, 1.4 dB |
+| 2 s | 0.0, 0.0 dB | 0.1, 0.3 dB |
+
+"None" is not the second row of the live runs: there the suppressor had heard digital silence since
+the join, here it has heard nothing at all.
+
+So a user who joins and then speaks is not quieter (under 1.5 dB even over −40 dBFS noise). The
+microphone is open from the join on, also while muted or with push-to-talk, so the suppressor knows
+the background long before most first words. Two cases are quieter, for about half a second:
+
+- somebody who is already talking in the first tenths of a second, while voice comes back after a
+  reconnect, on another device, or when echo cancellation is turned on;
+- by 1.4 dB, somebody whose microphone gives digital silence until they speak, such as one with a
+  mute switch of its own.
+
+Tried against that, and left out:
+
+- **The Moderate level** instead of High: 4.3 dB instead of 5.2 with nothing before the first word.
+- **RNNoise for the first second:** part of the loss moves to the words after it, and all of it stays
+  when that second was digital silence. RNNoise behind AEC3 also takes speech away in double talk.
+- **Half a second of −60 dBFS white noise through the suppressor after each reset:** no loss at all
+  (0.0 dB at −60 dBFS), and double talk 1 dB better in its first two seconds. But an echo that is
+  there from the first frame is then no longer learned as background. With speech as the echo and no
+  noise at the microphone, −65 dBFS of it was left in the second second instead of −75, with −60 dBFS
+  of noise −67 instead of −69. In
+  `testVoiceCaptureStageCancelsADelayedEcho`, where the echo is noise, 27 dB of it were removed
+  instead of 45, no more than by AEC3 alone. What is left is hard to hear, but the gain is half a
+  second in a rare case, and the echo must not get worse for that.
+
+Not tried: keeping what the suppressor learned when echo cancellation is turned off and on again.
+It does not run in between, so it would start from the background of before the pause.
 
 ## Listening Yourself
 
