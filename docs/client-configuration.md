@@ -449,9 +449,14 @@ directory and has a name that HayChat gives.
   HayChat's own text in it counts, so another file with this name deletes nothing.
 - **The mark names the account** (`Account:` and the fingerprint of its public key). A HayChat from
   before this mark does not know it: started in the folder, it makes a new account beside what is left.
-  So a start deletes nothing while there is a `config.json` that is another account's or cannot be
-  read, or when the mark names no account. HayChat does not start then, and says what to do: delete
+  So a start deletes nothing while there is a `config.json` that is another account's or damaged, or
+  when the mark names no account. HayChat does not start then, and says what to do: delete
   `delete-everything` to keep the account in `config.json`, or `config.json` to have everything deleted.
+- **A file that cannot be read now** says nothing about whose it is. On Windows a virus scanner often has
+  `config.json` or the mark open for a moment. The start waits for that as it does for a file that it
+  cannot delete, 3 seconds in all. If it still cannot read the file then, HayChat deletes nothing and does
+  not start. It says that another program has the file open, or that it is not allowed to read it, and the
+  next start goes on.
 - **The order.** First `storage.key`, `config.json` and `account.dat` with their older copies, then
   files that a crash left, `keys`, `cache`, `haychat.lock` and the mark. So from the first moment on
   nobody can read the messages that are still there.

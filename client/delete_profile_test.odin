@@ -518,6 +518,152 @@ expectRefused :: proc(t: ^testing.T, dir: string, loc := #caller_location) {
 	}
 }
 
+// What the start is told about the files that it has to read first: name cannot be read for the
+// next `reads` tries. asked counts all tries.
+@(private = "file")
+HeldFile :: struct {
+	name:    string,
+	problem: DeleteReadProblem,
+	again:   bool,
+	reads:   int,
+}
+@(private = "file", thread_local)
+heldFiles: [2]HeldFile
+@(private = "file", thread_local)
+heldAsked: int
+
+@(private = "file")
+readHeldFile :: proc(path: string) -> (problem: DeleteReadProblem, again: bool) {
+	heldAsked += 1
+	for &held in heldFiles {
+		if held.reads > 0 && strings.has_suffix(path, held.name) {
+			held.reads -= 1
+			return held.problem, held.again
+		}
+	}
+	return .None, false
+}
+
+// A virus scanner has a file open for a moment that the start has to read before it deletes
+// anything. That says nothing about whose file it is.
+@(test)
+testAStartWaitsForAFileThatAnotherProgramHas :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_held")
+	defer configTestRemovePathIfExists(root)
+	defer deleteReadTestHook = nil
+	for name in ([]string{"config.json", PROFILE_DELETE_MARK_NAME}) {
+		dir := makeProfile(root)
+		begin(t, dir)
+		heldFiles = {{name, .InUse, true, 3}, {}}
+		deleteReadTestHook = readHeldFile
+		err := profileDeleteFinish(dir)
+		deleteReadTestHook = nil
+		defer ConfigError_deinit(&err)
+		testing.expectf(t, err.kind == .Deleted, "%s: got %v", name, err)
+		testing.expectf(t, heldFiles[0].reads == 0, "%s: expected three more tries", name)
+		testing.expectf(t, !os.exists(dir), "%s: %v", name, profileFiles(dir))
+		configTestRemovePathIfExists(dir)
+	}
+}
+
+// One that stays open, or may not be read: nothing is deleted, the client does not start, and what
+// it says is no reason to delete the mark or the settings. The next start goes on.
+@(test)
+testAStartDeletesNothingWhenItCannotRead :: proc(t: ^testing.T) {
+	FOR_GOOD :: 1000
+	Case :: struct {
+		held:  [2]HeldFile,
+		asked: int, // the tries for both files
+		kind:  ConfigErrorKind,
+		name:  string,
+		says:  string,
+	}
+	// 3 s in all, in steps of 50 ms, however many files it waits for.
+	mark, config := PROFILE_DELETE_MARK_NAME, "config.json"
+	cases := []Case {
+		{
+			{{mark, .InUse, true, 20}, {config, .InUse, true, FOR_GOOD}},
+			62,
+			.DeletionInUse,
+			config,
+			"another program has the file",
+		},
+		{
+			{{mark, .NotAllowed, false, FOR_GOOD}, {}},
+			1,
+			.DeletionUnread,
+			mark,
+			"is not allowed to read the file",
+		},
+		{
+			{{config, .NotAllowed, false, FOR_GOOD}, {}},
+			2,
+			.DeletionUnread,
+			config,
+			"is not allowed to read the file",
+		},
+	}
+	root := configTestCreateTempDir("hc86_delete_unread")
+	defer configTestRemovePathIfExists(root)
+	defer deleteReadTestHook = nil
+	for test in cases {
+		dir := makeProfile(root)
+		begin(t, dir)
+		before := len(profileFiles(dir))
+		heldFiles, heldAsked = test.held, 0
+		deleteReadTestHook = readHeldFile
+		err := profileDeleteFinish(dir)
+		deleteReadTestHook = nil
+		testing.expect_value(t, heldAsked, test.asked)
+		testing.expect_value(t, err.kind, test.kind)
+		expectGoesOn(t, dir, before, err, test.name, test.says)
+		ConfigError_deinit(&err)
+		configTestRemovePathIfExists(dir)
+	}
+
+	when ODIN_OS != .Windows {
+		// Something else than a permission, from the system itself.
+		dir := makeProfile(root)
+		begin(t, dir)
+		path := keyBackupTestJoin(dir, config)
+		os.remove(path)
+		assert(os.make_directory(path) == nil, "expected the directory made")
+		before := len(profileFiles(dir))
+		err := profileDeleteFinish(dir)
+		testing.expect_value(t, err.kind, ConfigErrorKind.DeletionUnread)
+		os.remove(path)
+		expectGoesOn(t, dir, before, err, config, os.error_string(err.cause))
+		ConfigError_deinit(&err)
+	}
+}
+
+// After a start that could not read the file `name` in dir and came to err.
+@(private = "file")
+expectGoesOn :: proc(
+	t: ^testing.T,
+	dir: string,
+	before: int,
+	err: ConfigError,
+	name, says: string,
+	loc := #caller_location,
+) {
+	testing.expect_value(t, len(profileFiles(dir)), before, loc)
+	testing.expect(t, strings.has_suffix(err.path, name), err.path, loc = loc)
+	testing.expect_value(t, ConfigError_failure(err), "ProfileNotDeleted", loc)
+	testing.expect(t, ConfigError_isDeletion(err), "expected no fault of the file", loc = loc)
+	text, advice := ConfigError_text(err), ConfigError_advice(err)
+	for part in ([]string{says, err.path, "Nothing more was deleted"}) {
+		testing.expectf(t, strings.contains(text, part), "expected %q in %s", part, text, loc = loc)
+	}
+	testing.expect(t, strings.contains(advice, "HayChat goes on with it"), advice, loc = loc)
+	testing.expect(t, !strings.contains(advice, "elete"), advice, loc = loc)
+
+	next := profileDeleteFinish(dir)
+	defer ConfigError_deinit(&next)
+	testing.expect_value(t, next.kind, ConfigErrorKind.Deleted, loc)
+	testing.expect(t, !os.exists(dir), "expected everything gone", loc = loc)
+}
+
 // One file that cannot be deleted is named, and the rest goes all the same. The mark stays until it
 // is gone too, so HayChat does not start on it.
 @(test)

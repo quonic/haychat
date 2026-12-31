@@ -92,6 +92,17 @@ deleteEmptyDirectory :: proc(path: string) -> os.Error {
 	return deleteError(linux.rmdir(cPath))
 }
 
+// Why the file at path cannot be read, when core:os said err. again: another try may go better.
+deleteReadProblem :: proc(
+	path: string,
+	err: os.Error,
+) -> (
+	problem: DeleteReadProblem,
+	again: bool,
+) {
+	return .NotAllowed if err == .Permission_Denied else .Other, false
+}
+
 deleteDirectoryClose :: proc(directory: ^DeleteDirectory) {
 	if directory.isOpen {
 		linux.close(directory.handle)

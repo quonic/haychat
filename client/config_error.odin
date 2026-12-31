@@ -37,8 +37,12 @@ ConfigErrorKind :: enum u8 {
 	KeyMismatch, // name does not belong to other, or, when that is "", to the file's other keys
 	Deleted, // the user had everything deleted here, and it is done now (delete_profile.odin)
 	NotDeleted, // the same, but path cannot be deleted (cause)
-	// The same, but the config at path is another account's, or cannot be read.
+	// The same, but the config at path is another account's, or damaged, so that nobody knows.
 	NotTheDeleted,
+	// The same, but the file at path has to be read first and cannot be: another program has it
+	// open (DeletionInUse), or for another reason (cause). The next start goes on.
+	DeletionInUse,
+	DeletionUnread,
 }
 
 // The section of docs/client-configuration.md about these errors.
@@ -107,10 +111,34 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 			err.path,
 			allocator = allocator,
 		)
+	case .DeletionInUse:
+		return fmt.aprintf(
+			"HayChat did not start: it has to finish deleting everything that it has on this " +
+			"computer, but another program has the file %s open. Nothing more was deleted",
+			pathInOneLine(err.path),
+			allocator = allocator,
+		)
+	case .DeletionUnread:
+		if err.cause == .Permission_Denied {
+			return fmt.aprintf(
+				"HayChat did not start: it has to finish deleting everything that it has on " +
+				"this computer, but is not allowed to read the file %s. Nothing more was deleted",
+				pathInOneLine(err.path),
+				allocator = allocator,
+			)
+		}
+		return fmt.aprintf(
+			"HayChat did not start: it has to finish deleting everything that it has on this " +
+			"computer, but cannot read the file %s (%s). Nothing more was deleted",
+			pathInOneLine(err.path),
+			os.error_string(err.cause),
+			allocator = allocator,
+		)
 	}
 	what: string
 	switch err.kind {
-	case .None, .NoDirectory, .NotSaved, .Newer, .Deleted, .NotDeleted, .NotTheDeleted:
+	case .None, .NoDirectory, .NotSaved, .Newer:
+	case .Deleted, .NotDeleted, .NotTheDeleted, .DeletionInUse, .DeletionUnread:
 	case .ReadFailed:
 		what = os.error_string(err.cause)
 	case .Empty:
@@ -187,6 +215,12 @@ ConfigError_advice :: proc(err: ConfigError) -> string {
 			PROFILE_DELETE_MARK_NAME +
 			"\" beside it. To delete everything, delete the settings file, which has that " +
 			"account's key. Then start HayChat again."
+	case .DeletionInUse:
+		return "HayChat goes on with it at the next start. So wait a moment, close the other " +
+			"program if you know which one it is, and start HayChat again."
+	case .DeletionUnread:
+		return "HayChat goes on with it as soon as it can read the file. Check that the disk is " +
+			"there and that you may read the file, then start HayChat again."
 	case .ReadFailed:
 		return "Check that the disk is there and that you may read the file, then start again."
 	case .UTF16:
@@ -252,7 +286,11 @@ writeDialogLines :: proc(builder: ^strings.Builder, paragraph: string, column :=
 
 // Whether the profile is being deleted and there is nothing wrong with the file.
 ConfigError_isDeletion :: proc(err: ConfigError) -> bool {
-	return err.kind == .Deleted || err.kind == .NotDeleted || err.kind == .NotTheDeleted
+	#partial switch err.kind {
+	case .Deleted, .NotDeleted, .NotTheDeleted, .DeletionInUse, .DeletionUnread:
+		return true
+	}
+	return false
 }
 
 // The harness's startup_failed failure.
@@ -264,7 +302,7 @@ ConfigError_failure :: proc(err: ConfigError) -> string {
 		return "ConfigNewer"
 	case .Deleted:
 		return "ProfileDeleted"
-	case .NotDeleted, .NotTheDeleted:
+	case .NotDeleted, .NotTheDeleted, .DeletionInUse, .DeletionUnread:
 		return "ProfileNotDeleted"
 	}
 	return "ConfigUnreadable"

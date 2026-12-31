@@ -98,6 +98,20 @@ PROFILE_DELETE_WAIT_MAX :: 3 * time.Second
 @(private = "file")
 PROFILE_DELETE_WAIT_STEP :: 50 * time.Millisecond
 
+// Why a file cannot be read that says what may be deleted: the mark, or config.json.
+DeleteReadProblem :: enum u8 {
+	None,
+	InUse, // another program has it open
+	NotAllowed, // HayChat may not read it
+	Other,
+}
+
+// In tests: why path cannot be read now, or .None. On Linux no program keeps others from reading a
+// file, and whoever runs the tests may be allowed to read everything. Only test builds ask it
+// (profileDeleteReadAgain).
+@(thread_local)
+deleteReadTestHook: proc(path: string) -> (problem: DeleteReadProblem, again: bool)
+
 ProfileDeletion_deinit :: proc(deletion: ^ProfileDeletion) {
 	for rest in deletion.rest {
 		ProfileRest_deinit(rest)
@@ -220,29 +234,86 @@ profileDeleteBegin :: proc(profileDir, publicKey: string) -> os.Error {
 
 // Whether a deletion of this profile was begun and has not come to its end.
 profileDeleteIsBegun :: proc(profileDir: string) -> bool {
-	_, isBegun := profileDeleteMark(profileDir)
+	waited: time.Duration
+	_, isBegun, refusal := profileDeleteMark(profileDir, &waited)
+	ConfigError_deinit(&refusal)
 	return isBegun
 }
 
 // The same, with the account that the mark names as profileDeleteAccount gives it. "" when it names
-// none that can be read. Temporary.
+// none that can be read. Temporary. With a refusal there is a mark that cannot be read, so nobody
+// knows (profileDeleteReadAgain).
 @(private = "file")
-profileDeleteMark :: proc(profileDir: string) -> (account: string, isBegun: bool) {
+profileDeleteMark :: proc(
+	profileDir: string,
+	waited: ^time.Duration,
+) -> (
+	account: string,
+	isBegun: bool,
+	refusal: ConfigError,
+) {
 	path := joinPath(profileDir, PROFILE_DELETE_MARK_NAME)
 	defer delete(path)
 	info, err := os.lstat(path, context.temp_allocator)
 	if err != nil || info.type != .Regular || info.size > PROFILE_DELETE_MARK_SIZE_MAX {
-		return "", false
+		return
 	}
-	text, readErr := os.read_entire_file(path, context.temp_allocator)
-	if readErr != nil || !strings.has_prefix(string(text), PROFILE_DELETE_MARK_TEXT) {
-		return "", false
+	text: []u8
+	for again := true; again; {
+		readErr: os.Error
+		text, readErr = os.read_entire_file(path, context.temp_allocator)
+		if readErr == os.General_Error.Not_Exist {
+			return // It has gone meanwhile.
+		}
+		again, refusal = profileDeleteReadAgain(path, readErr, waited)
+	}
+	if refusal.kind != .None || !strings.has_prefix(string(text), PROFILE_DELETE_MARK_TEXT) {
+		return
 	}
 	line := string(text)[len(PROFILE_DELETE_MARK_TEXT):]
 	if strings.has_prefix(line, PROFILE_DELETE_MARK_ACCOUNT) {
 		account = strings.trim_suffix(line[len(PROFILE_DELETE_MARK_ACCOUNT):], "\n")
 	}
-	return account, true
+	return account, true, {}
+}
+
+// After a read of path that came to err, nil when it went well. A virus scanner often has a file
+// open for a moment, and Windows then gives it to nobody else: this waits for that and says to try
+// again, as long as a deletion waits in all. A refusal says why the file cannot be read, and that
+// is no reason to take it for something that it is not.
+@(private = "file")
+profileDeleteReadAgain :: proc(
+	path: string,
+	err: os.Error,
+	waited: ^time.Duration,
+) -> (
+	again: bool,
+	refusal: ConfigError,
+) {
+	problem: DeleteReadProblem
+	passes: bool
+	if err != nil {
+		problem, passes = deleteReadProblem(path, err)
+	}
+	when ODIN_TEST {
+		if deleteReadTestHook != nil {
+			problem, passes = deleteReadTestHook(path)
+		}
+	}
+	if problem == .None {
+		return false, {}
+	}
+	if passes && waited^ < PROFILE_DELETE_WAIT_MAX {
+		time.sleep(PROFILE_DELETE_WAIT_STEP)
+		waited^ += PROFILE_DELETE_WAIT_STEP
+		return true, {}
+	}
+	refusal = {
+		kind  = problem == .InUse ? .DeletionInUse : .DeletionUnread,
+		path  = strings.clone(path),
+		cause = problem == .NotAllowed ? .Permission_Denied : err,
+	}
+	return false, refusal
 }
 
 // Deletes what HayChat has in profileDir, as far as it can, and says what is left. Nothing in it
@@ -251,14 +322,16 @@ profileDeleteMark :: proc(profileDir: string) -> (account: string, isBegun: bool
 // time. Without the mark it deletes nothing (profileDeleteBegin).
 //
 // May take seconds, so it is not for the window's thread. It can be called again. ignoresCase is
-// for tests of what Windows does.
+// for tests of what Windows does. waited is what of PROFILE_DELETE_WAIT_MAX is used up already.
 profileDelete :: proc(
 	profileDir: string,
 	ignoresCase := NAMES_IGNORE_CASE,
+	waited: time.Duration = 0,
 ) -> (
 	deletion: ProfileDeletion,
 ) {
 	deletion.ignoresCase = ignoresCase
+	deletion.waited = waited
 	directory, openErr := deleteDirectoryOpen(profileDir)
 	if openErr != nil {
 		if openErr != .Not_Exist {
@@ -516,22 +589,36 @@ ProfileDeletion_entry :: proc(
 // Goes on with a deletion that did not come to its end. kind is .None when there is none, and
 // otherwise the client must not start on what is left of the profile. Nothing is deleted when there
 // is a config.json that is not known to be the marked account's: it can have the only copy of
-// another one's key.
+// another one's key. One that cannot be read now says nothing about that, and the next start goes
+// on.
 profileDeleteFinish :: proc(profileDir: string) -> (err: ConfigError) {
-	account, isBegun := profileDeleteMark(profileDir)
-	if !isBegun {
-		return
+	waited: time.Duration
+	account, isBegun, refusal := profileDeleteMark(profileDir, &waited)
+	if refusal.kind != .None || !isBegun {
+		return refusal
 	}
 	configPath := joinPath(profileDir, "config.json")
 	defer delete(configPath)
-	config, found, configErr := readConfigFile(configPath)
+	config: Config
+	found: bool
+	configErr: ConfigError
 	defer Config_deinit(&config)
 	defer ConfigError_deinit(&configErr)
+	for again := true; again; {
+		Config_deinit(&config)
+		ConfigError_deinit(&configErr)
+		config, found, configErr = readConfigFile(configPath)
+		readErr := configErr.kind == .ReadFailed ? configErr.cause : nil
+		again, refusal = profileDeleteReadAgain(configPath, readErr, &waited)
+	}
+	if refusal.kind != .None {
+		return refusal
+	}
 	if found && (len(account) == 0 || profileDeleteAccount(config.public_key) != account) {
 		return {kind = .NotTheDeleted, path = strings.clone(configPath)}
 	}
 	fmt.println("[Info] Going on with deleting everything in", profileDir)
-	deletion := profileDelete(profileDir)
+	deletion := profileDelete(profileDir, waited = waited)
 	defer ProfileDeletion_deinit(&deletion)
 	for rest in deletion.rest {
 		fmt.println("[Warning]", ProfileRest_text(rest))

@@ -2785,7 +2785,8 @@ wrong one. So every page says before the click what happens at once and what can
   middle could leave a profile that the next start takes for a new one, with a new account beside the
   old messages. With the mark every start goes on with the deletion, and loads nothing. It names the
   account, because a client from before the mark makes a new one in the same folder: a `config.json`
-  that is not known to be the marked account's is never deleted at a start.
+  that is not known to be the marked account's is never deleted at a start. One that cannot be read at
+  the moment, or a mark that cannot, is waited for, and then the next start goes on.
 - **The keys go before the messages,** so nobody can read what a crash left. Nothing is overwritten
   first, because an SSD would not do it, and the page says that the disk may still have parts.
 - **Nothing outside the profile is touched.** Each step goes from an open directory to a name in it and

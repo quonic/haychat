@@ -150,8 +150,68 @@ deleteDirectoryEntry :: proc(
 	}
 	err = deleteLastError()
 	// A directory is not empty as long as somebody has a deleted file in it open.
-	DIR_NOT_EMPTY, DELETE_PENDING :: os.Platform_Error(145), os.Platform_Error(303)
-	return err, fileErrorIsBlocked(err) || err == DIR_NOT_EMPTY || err == DELETE_PENDING
+	DIR_NOT_EMPTY :: os.Platform_Error(145)
+	return err, fileErrorIsBlocked(err) || err == DIR_NOT_EMPTY || deleteErrorIsInUse(err)
+}
+
+// Why the file at path cannot be read, when core:os said err. again: another try may go better.
+deleteReadProblem :: proc(
+	path: string,
+	err: os.Error,
+) -> (
+	problem: DeleteReadProblem,
+	again: bool,
+) {
+	err := err
+	if err == .Permission_Denied {
+		// core:os says this for a file that another program has open and for one that HayChat may
+		// not read. Windows tells them apart.
+		err = deleteReadError(path)
+		if err == nil || err == os.General_Error.Not_Exist {
+			return .InUse, true // It was, until just now.
+		}
+	}
+	// What a deletion waits for too (deleteDirectoryEntry). Some scanners refuse a file for as long
+	// as they read it, which looks like one that HayChat may not read.
+	switch {
+	case deleteErrorIsInUse(err):
+		return .InUse, true
+	case fileErrorIsBlocked(err):
+		return .NotAllowed, true
+	}
+	return .Other, false
+}
+
+// What Windows itself says when the file at path is opened for reading, or nil.
+@(private = "file")
+deleteReadError :: proc(path: string) -> os.Error {
+	absolute := os.get_absolute_path(path, context.allocator) or_return
+	defer delete(absolute)
+	verbatim := windowsVerbatimPath(absolute)
+	defer delete(verbatim)
+	handle := win.CreateFileW(
+		deleteWide(verbatim),
+		win.GENERIC_READ,
+		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
+		nil,
+		win.OPEN_EXISTING,
+		win.FILE_ATTRIBUTE_NORMAL,
+		nil,
+	)
+	if handle == win.INVALID_HANDLE_VALUE {
+		return deleteLastError()
+	}
+	win.CloseHandle(handle)
+	return nil
+}
+
+// Whether err says that somebody has the file open: another one shares it with nobody, has locked a
+// part of it, or has a file open that was deleted.
+@(private = "file")
+deleteErrorIsInUse :: proc(err: os.Error) -> bool {
+	SHARING_VIOLATION, LOCK_VIOLATION :: os.Platform_Error(32), os.Platform_Error(33)
+	DELETE_PENDING :: os.Platform_Error(303)
+	return err == SHARING_VIOLATION || err == LOCK_VIOLATION || err == DELETE_PENDING
 }
 
 // Not through a link: one that is the profile stays, like the directory that it leads to.
