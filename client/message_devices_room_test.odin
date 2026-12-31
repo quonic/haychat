@@ -378,8 +378,8 @@ testRoomMessagesReadBeforeTheAnswer :: proc(t: ^testing.T) {
 	testing.expect_value(t, pin.restoredFrom, 0)
 }
 
-// A delete before the answer is the server's word until then, and afterwards the author's unless
-// the answer names the removal.
+// A delete before the answer reads as the author's, and as the server's word once the answer names
+// the removal. The harness says the same.
 @(test)
 testRoomDeletesBeforeTheAnswer :: proc(t: ^testing.T) {
 	net: RoomNet
@@ -389,6 +389,12 @@ testRoomDeletesBeforeTheAnswer :: proc(t: ^testing.T) {
 	expectText :: proc(t: ^testing.T, net: ^RoomNet, id: int, expected: string) {
 		text, _, _ := roomMessageDisplay(&net.bob, SERVER, heard(net, id)^)
 		testing.expect_value(t, text, expected)
+		fields := headlessRoomMessageFields(&net.bob, SERVER, heard(net, id).message)
+		testing.expect_value(
+			t,
+			fields.removedByServer,
+			expected == MESSAGE_REMOVED_BY_SERVER_TEXT,
+		)
 	}
 	for isRemoved, index in ([]bool{false, true}) {
 		id := 40 + index
@@ -396,7 +402,8 @@ testRoomDeletesBeforeTheAnswer :: proc(t: ^testing.T) {
 		desktopKey := signingKey(&net, net.account.first, both)
 		hear(&net, said(&net, id, "by the desktop", desktopKey))
 		hearDelete(&net, id, signingKey(&net, net.laptop, both))
-		expectText(t, &net, id, MESSAGE_REMOVED_BY_SERVER_TEXT)
+		expectText(t, &net, id, MESSAGE_DELETED_TEXT)
+		testing.expect_value(t, heard(&net, id).edit.deleteStatus, MessageDeleteStatus.Server)
 		if isRemoved {
 			TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
 			removal := TestDeviceAccount_list(net.account, REMOVED_AT)

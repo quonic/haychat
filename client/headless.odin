@@ -1361,7 +1361,7 @@ headlessDirectMessageFields :: proc(
 		edited = entry.editCount > 0,
 		editStatus = HEADLESS_EDIT_STATUS_NAMES[entry.edit.status],
 		deleted = entry.deleted,
-		removedByServer = entry.deleted && entry.edit.deleteStatus != .Author,
+		removedByServer = entry.deleted && messageDeletedByServer(entry.edit),
 		device = headlessMessageDevice(entry.security.device, entry.edit),
 	}
 }

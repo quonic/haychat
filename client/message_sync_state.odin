@@ -755,7 +755,7 @@ State_messageSyncDelete :: proc(
 	isLive: bool,
 ) -> MessageSyncFinding {
 	check := State_messageSyncChangeCheck(state, serverID, conversation, keys, item)
-	_, signedBy, waits := State_messageDeleteVerdict(
+	_, signedBy, waits, _ := State_messageDeleteVerdict(
 		state,
 		serverID,
 		check,

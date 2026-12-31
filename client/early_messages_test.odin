@@ -457,6 +457,42 @@ expectKept :: proc(
 	testing.expect_value(t, counts.erased, erased, loc = loc)
 }
 
+// What the row of message 101 and the harness say.
+@(private = "file")
+expectDeletedText :: proc(
+	t: ^testing.T,
+	bob: ^State,
+	expected: string,
+	loc := #caller_location,
+) {
+	entry := dmTestEntry(bob, ALICE, 101)
+	testing.expect_value(t, messageDeletedText(entry.edit), expected, loc = loc)
+	fields := headlessDirectMessageFields(bob, SERVER, entry.message)
+	isServers := expected == MESSAGE_REMOVED_BY_SERVER_TEXT
+	testing.expect_value(t, fields.removedByServer, isServers, loc = loc)
+}
+
+// The removal is named while bob's mailbox is still unread: the row says so at once, and not when
+// the mailbox was read.
+@(test)
+testDeletesByARemovedDeviceSaySoBeforeTheMailbox :: proc(t: ^testing.T) {
+	test: Test
+	begin(t, &test, "hc444_delete_mailbox")
+	defer cacheTestDirectDeinit(&test.direct)
+	bob := &test.bob
+	addComputerOfBob(bob)
+	cacheTestStart(bob, test.root)
+	read(&test)
+	cacheTestPump(bob)
+	hearDelete(&test, test.rows[1], signDelete(&test.alice, test.serverKey, test.rows[1]))
+	dmTestApplyKeys(bob, nil, {ALICE})
+	expectDeletedText(t, bob, MESSAGE_DELETED_TEXT)
+	remove(&test)
+	hearRemoval(&test)
+	expectDeletedText(t, bob, MESSAGE_REMOVED_BY_SERVER_TEXT)
+	expectKept(t, bob, hidden = 1, erased = 0)
+}
+
 // alice's phone deleted a message that bob's computer has. Until it is known whether the phone was
 // removed, that is the server's word, which erases nothing.
 @(private = "file")
@@ -482,6 +518,7 @@ expectDelete :: proc(t: ^testing.T, name: string, outcome: Outcome, inPage: bool
 	}
 	status := &dmTestEntry(bob, ALICE, 101).edit.deleteStatus
 	testing.expect_value(t, status^, MessageDeleteStatus.Server)
+	expectDeletedText(t, bob, MESSAGE_DELETED_TEXT)
 	expectKept(t, bob, hidden = 1, erased = 0)
 	switch outcome {
 	case .Answered:
@@ -494,11 +531,13 @@ expectDelete :: proc(t: ^testing.T, name: string, outcome: Outcome, inPage: bool
 		bob.e2eeNowOverrideMS += EARLY_MESSAGE_MAX_MS - 1
 		State_e2eeTick(bob)
 		testing.expect_value(t, status^, MessageDeleteStatus.Server)
+		expectDeletedText(t, bob, MESSAGE_DELETED_TEXT)
 		bob.e2eeNowOverrideMS += 1
 		State_e2eeTick(bob)
 	}
 	isAuthors := outcome != .Removed
 	testing.expect_value(t, status^, isAuthors ? MessageDeleteStatus.Author : .Server)
+	expectDeletedText(t, bob, isAuthors ? MESSAGE_DELETED_TEXT : MESSAGE_REMOVED_BY_SERVER_TEXT)
 	expectKept(t, bob, hidden = isAuthors ? 0 : 1, erased = isAuthors ? 1 : 0)
 }
 

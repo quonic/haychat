@@ -119,6 +119,9 @@ MessageEditView :: struct {
 	// It is Author by the server's date alone: a device signed it that was known as removed then
 	// (messageDeleteCheck).
 	deletedByDate:     bool,
+	// It is Server only until it is known whether the device that signed it was removed
+	// (State_deleteIsEarly). Nothing is erased yet, but the server removed nothing either.
+	deleteIsEarly:     bool,
 	// #85: the author's signed delete was checked when the message cache was told of it, and the
 	// server lists the message again.
 	authorDeleteSeen:  bool,
@@ -157,12 +160,14 @@ MessageEditView_deinit :: proc(view: ^MessageEditView) {
 	view^ = {}
 }
 
+// Whether a tombstone is said to be the server's.
+messageDeletedByServer :: proc(view: MessageEditView) -> bool {
+	return view.deleteStatus != .Author && !view.deleteIsEarly
+}
+
 // The tombstone's text (D6).
 messageDeletedText :: proc(view: MessageEditView) -> string {
-	if view.deleteStatus == .Author {
-		return MESSAGE_DELETED_TEXT
-	}
-	return MESSAGE_REMOVED_BY_SERVER_TEXT
+	return messageDeletedByServer(view) ? MESSAGE_REMOVED_BY_SERVER_TEXT : MESSAGE_DELETED_TEXT
 }
 
 // ── Verification (pure) ──────────────────────────────────────────
@@ -724,7 +729,7 @@ messageDeleteKey :: proc(signedBy: MessageSignedBy) -> Maybe(common.VerifyingKey
 
 // messageDeleteCheck, asking the server for the device or the list that is missing here. waits: its
 // answer may still make the delete the author's. While it may also say that the device was removed,
-// the delete is the server's word (early_messages.odin).
+// the delete is the server's word, and isEarly (early_messages.odin).
 State_messageDeleteVerdict :: proc(
 	state: ^State,
 	serverID: int,
@@ -734,7 +739,7 @@ State_messageDeleteVerdict :: proc(
 ) -> (
 	status: MessageDeleteStatus,
 	key: Maybe(common.VerifyingKey),
-	waits: bool,
+	waits, isEarly: bool,
 ) {
 	signedBy: MessageSignedBy
 	status, signedBy = messageDeleteCheck(check, deletion, isLive)
@@ -750,22 +755,29 @@ State_messageDeleteVerdict :: proc(
 		messageID      = check.messageID,
 	}
 	if State_deleteIsEarly(state, serverID, check.senderUserID, ref, signedBy) {
-		return .Server, nil, true
+		return .Server, nil, true, true
 	}
-	return status, messageDeleteKey(signedBy), waits
+	return status, messageDeleteKey(signedBy), waits, false
 }
 
 // Whether a tombstone that read as the server's turns out to be the author's: only then does the
-// message cache hear of it again.
+// message cache hear of it again. Otherwise only what is said of it may be another now.
 @(private = "file")
 State_messageDeleteIsAuthors :: proc(
 	state: ^State,
 	serverID: int,
 	check: MessageChangeCheck,
 	deletion: common.MessageDeletion,
-	view: MessageEditView,
+	view: ^MessageEditView,
 ) -> bool {
-	status, _, _ := State_messageDeleteVerdict(state, serverID, check, deletion, view.deletedLive)
+	status, _, _, isEarly := State_messageDeleteVerdict(
+		state,
+		serverID,
+		check,
+		deletion,
+		view.deletedLive,
+	)
+	view.deleteIsEarly = isEarly
 	return status == .Author
 }
 
@@ -901,6 +913,7 @@ MessageEditView_clearForTombstone :: proc(view: ^MessageEditView) {
 		deletedLive      = view.deletedLive,
 		deleteStatus     = view.deleteStatus,
 		deletedByDate    = view.deletedByDate,
+		deleteIsEarly    = view.deleteIsEarly,
 		authorDeleteSeen = view.authorDeleteSeen,
 	}
 	MessageEditView_deinit(view)
@@ -914,7 +927,7 @@ State_roomEntrySettleEdits :: proc(state: ^State, serverID, roomID: int, entry: 
 		check := State_roomMessageCheck(state, serverID, roomID, entry^)
 		roomEntryTombstone(entry)
 		eraser: Maybe(common.VerifyingKey)
-		entry.edit.deleteStatus, eraser, _ = State_messageDeleteVerdict(
+		entry.edit.deleteStatus, eraser, _, entry.edit.deleteIsEarly = State_messageDeleteVerdict(
 			state,
 			serverID,
 			check,
@@ -924,6 +937,7 @@ State_roomEntrySettleEdits :: proc(state: ^State, serverID, roomID: int, entry: 
 		entry.edit.deletedByDate = entry.edit.deleteStatus == .Author && eraser == nil
 		if entry.edit.authorDeleteSeen {
 			entry.edit.deleteStatus, entry.edit.deletedByDate = .Author, false
+			entry.edit.deleteIsEarly = false
 		}
 		remove := MessageCacheRemove {
 			senderUserID    = entry.senderId,
@@ -956,7 +970,7 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 		check := State_directMessageCheck(state, serverID, entry^)
 		directEntryTombstone(entry)
 		eraser: Maybe(common.VerifyingKey)
-		entry.edit.deleteStatus, eraser, _ = State_messageDeleteVerdict(
+		entry.edit.deleteStatus, eraser, _, entry.edit.deleteIsEarly = State_messageDeleteVerdict(
 			state,
 			serverID,
 			check,
@@ -966,6 +980,7 @@ State_directEntrySettleEdits :: proc(state: ^State, serverID: int, entry: ^Direc
 		entry.edit.deletedByDate = entry.edit.deleteStatus == .Author && eraser == nil
 		if entry.edit.authorDeleteSeen {
 			entry.edit.deleteStatus, entry.edit.deletedByDate = .Author, false
+			entry.edit.deleteIsEarly = false
 		}
 		peerUserID := directMessagePeerUserID(entry.message, State_selfUserID(state, serverID))
 		remove := MessageCacheRemove {
@@ -1085,7 +1100,7 @@ State_messageEditsKeysChanged :: proc(state: ^State, serverID: int) {
 						   serverID,
 						   check,
 						   entry.deletion,
-						   entry.edit,
+						   &entry.edit,
 					   ) {
 					State_roomEntrySettleEdits(state, serverID, roomCache.roomID, &entry)
 				}
@@ -1106,7 +1121,7 @@ State_messageEditsKeysChanged :: proc(state: ^State, serverID: int) {
 						   serverID,
 						   check,
 						   entry.deletion,
-						   entry.edit,
+						   &entry.edit,
 					   ) {
 					State_directEntrySettleEdits(state, serverID, &entry)
 				}
