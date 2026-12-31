@@ -2995,7 +2995,6 @@ main :: proc() {
 	}
 	delete(retiredVariables)
 
-
 	pm := initProcessManager(&config)
 
 	mainInterruptRequested = false

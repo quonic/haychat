@@ -826,7 +826,12 @@ IPC__state_deinit :: proc() {
 	ipcState.initialized = false
 }
 
+// IPC__queue_for is nil for no endpoint, and for every endpoint while there is no state: a message
+// pushed then would be lost with its queue at the next init, although its sender was told it went.
 IPC__queue_for :: proc(endpoint: IPC_Endpoint) -> ^IPC_Message_Queue {
+	if !ipcState.initialized {
+		return nil
+	}
 	switch endpoint {
 	case .Main:
 		return &ipcState.main_queue

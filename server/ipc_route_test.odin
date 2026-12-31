@@ -135,3 +135,20 @@ testIPCUnknownEndpointReachesNobody :: proc(t: ^testing.T) {
 		assert(ipcRouteTestQueueIsEmpty(endpoint), "expected the message on no queue")
 	}
 }
+
+@(test)
+testIPCWithoutStateRefusesMessages :: proc(t: ^testing.T) {
+	routerTestLock(t)
+
+	routerResetIPCState()
+	assert(
+		IPC_Client_send(.Network, NetworkPeerDisconnected{}) != nil,
+		"expected a send without IPC state to be refused",
+	)
+	_, err := IPC_Client_poll(.Main)
+	assert(err != nil, "expected nothing to poll without IPC state")
+	assert(!IPC_Client_wait(.Main, 0), "expected nothing to wait for without IPC state")
+
+	mainEndpoint := IPC_Main_init()
+	assert(ipcRouteTestQueueIsEmpty(mainEndpoint), "expected the refused message on no queue")
+}
