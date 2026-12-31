@@ -28,11 +28,13 @@ ClientNetworkWorker :: struct {
 	thread:            ^thread.Thread,
 	stopping:          bool,
 	// The wait between two passes. sleeping and sleepsUntil need the mutex; longestWait and wakeUp
-	// are fixed while the worker runs.
+	// are fixed while the worker runs; closedBefore, whether the last wait met a closed socket, is
+	// the worker's own.
 	sleeping:          bool,
 	sleepsUntil:       time.Tick,
 	longestWait:       time.Duration,
 	wakeUp:            Maybe(ENet.Socket),
+	closedBefore:      bool,
 	// Called on the worker thread, without the mutex held, after a pass queued new events.
 	onEventQueued:     NetworkWorkerEventQueuedProc,
 	onEventQueuedData: rawptr,

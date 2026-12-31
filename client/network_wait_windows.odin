@@ -4,11 +4,15 @@ import win32 "core:sys/windows"
 import "vendor:ENet"
 
 // Waits until one of sockets has something to read or timeoutMS passed, and sets readable for each
-// that has. False when the wait itself failed.
+// that has.
 @(private)
-networkPollSockets :: proc(sockets: []ENet.Socket, readable: []bool, timeoutMS: i32) -> bool {
+networkPollSockets :: proc(
+	sockets: []ENet.Socket,
+	readable: []bool,
+	timeoutMS: i32,
+) -> NetworkPollResult {
 	if len(sockets) == 0 {
-		return false // WSAPoll refuses an empty list.
+		return .Failed // WSAPoll refuses an empty list.
 	}
 	entries := make([]win32.WSA_POLLFD, len(sockets), context.temp_allocator)
 	for socket, index in sockets {
@@ -19,13 +23,17 @@ networkPollSockets :: proc(sockets: []ENet.Socket, readable: []bool, timeoutMS: 
 	}
 	count := win32.WSAPoll(raw_data(entries), win32.c_ulong(len(entries)), timeoutMS)
 	if count < 0 {
-		return false
+		return .Failed
 	}
-	found := false
+	found, closed: bool
 	for entry, index in entries {
 		readable[index] = entry.revents & win32.POLLRDNORM != 0
 		found ||= readable[index]
+		closed ||= entry.revents & win32.POLLNVAL != 0
+	}
+	if count == 0 || found {
+		return .Waited
 	}
 	// Only an error is reported, which would end every wait at once.
-	return count == 0 || found
+	return closed ? .Closed : .Failed
 }

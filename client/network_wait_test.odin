@@ -68,6 +68,9 @@ networkWaitTestStart :: proc(t: ^testing.T) -> ^NetworkWaitTest {
 		networkWaitTestServe(h)
 		time.sleep(100 * time.Microsecond)
 	}
+	// No pings, whatever holds the test up.
+	ENet.peer_ping_interval(transport.enetPeer, u32(NEVER / time.Millisecond))
+	ENet.peer_ping_interval(h.peer, u32(NEVER / time.Millisecond))
 	networkWaitTestQuiet(h)
 
 	h.worker = new(ClientNetworkWorker)
@@ -95,8 +98,6 @@ networkWaitTestServe :: proc(h: ^NetworkWaitTest) {
 		#partial switch event.type {
 		case .CONNECT:
 			h.peer = event.peer
-			// No pings of its own.
-			ENet.peer_ping_interval(event.peer, u32(NEVER / time.Millisecond))
 		case .RECEIVE:
 			ENet.packet_destroy(event.packet)
 		}
@@ -144,6 +145,7 @@ networkWaitTestReceived :: proc(h: ^NetworkWaitTest) -> u64 {
 NetworkWaitTestThread :: struct {
 	h:      ^NetworkWaitTest,
 	action: proc(h: ^NetworkWaitTest),
+	ended:  bool, // atomic: the wait is over, perhaps before the thread saw it
 }
 
 // Waits on this thread while another one, once the wait began, does action under the worker's lock.
@@ -152,10 +154,13 @@ networkWaitTestDuring :: proc(
 	h: ^NetworkWaitTest,
 	action: proc(h: ^NetworkWaitTest),
 ) -> NetworkWaitResult {
-	other := NetworkWaitTestThread{h, action}
+	other := NetworkWaitTestThread {
+		h      = h,
+		action = action,
+	}
 	started := thread.create_and_start_with_data(&other, proc(data: rawptr) {
 		other := (^NetworkWaitTestThread)(data)
-		for {
+		for !sync.atomic_load(&other.ended) {
 			ClientNetworkWorker_lock(other.h.worker)
 			sleeping := other.h.worker.sleeping
 			if sleeping {
@@ -169,6 +174,7 @@ networkWaitTestDuring :: proc(
 		}
 	}, context)
 	result := ClientNetworkWorker_wait(h.worker)
+	sync.atomic_store(&other.ended, true)
 	thread.join(started)
 	thread.destroy(started)
 	return result
@@ -216,7 +222,13 @@ testNetworkWaitEndsForWhatAnotherThreadLeaves :: proc(t: ^testing.T) {
 	for test in cases {
 		h := networkWaitTestStart(t)
 		result := networkWaitTestDuring(h, test.action)
-		testing.expectf(t, result == .Woken, "%s: expected a wake-up, got %v", test.name, result)
+		testing.expectf(
+			t,
+			result == .Woken,
+			"%s: expected a wake-up, got %v",
+			test.name,
+			result,
+		)
 		networkWaitTestStop(h)
 	}
 }
@@ -240,6 +252,73 @@ testNetworkWaitGoesOnWhenNothingIsDue :: proc(t: ^testing.T) {
 		ENet.host_flush(transport.enetHost)
 	})
 	testing.expect_value(t, result, NetworkWaitResult.TimedOut)
+}
+
+// The same while a packet waits for its acknowledgement, when the wait ends with ENet's timer. That
+// counts in whole milliseconds: compared to the nanosecond, about half of the waits ended early.
+@(test)
+testNetworkWaitGoesOnWhileAPacketIsInFlight :: proc(t: ^testing.T) {
+	h := networkWaitTestStart(t)
+	defer networkWaitTestStop(h)
+	transport := &h.transports[0]
+	byte: [1]u8
+	sent := ClientServerTransport_sendENetPacket(
+		transport.enetHost,
+		transport.enetPeer,
+		STARTUP_AUTH_CHANNEL_CHAT,
+		byte[:],
+	)
+	assert(sent, "expected to send")
+	WAITS :: 40
+	woken := 0
+	for _ in 0 ..< WAITS {
+		transport.enetPeer.nextTimeout = ENet.time_get() + 20
+		result := networkWaitTestDuring(h, proc(h: ^NetworkWaitTest) {
+			// Anywhere in a millisecond.
+			time.sleep(time.Duration(time.tick_now()._nsec % 1000) * time.Microsecond)
+		})
+		woken += result == .Woken ? 1 : 0
+	}
+	// Not none: a thread that is held up between its two clocks sees a difference too.
+	testing.expectf(t, woken <= WAITS / 5, "%d of %d waits ended early", woken, WAITS)
+}
+
+// A wake-up ends one wait. Left in the socket it would end every later one at once.
+@(test)
+testNetworkWaitTakesItsWakeUp :: proc(t: ^testing.T) {
+	h := networkWaitTestStart(t)
+	defer networkWaitTestStop(h)
+	result := networkWaitTestDuring(h, proc(h: ^NetworkWaitTest) {
+		ClientNetworkWorker_wake(h.worker)
+		ClientNetworkWorker_wake(h.worker)
+	})
+	testing.expect_value(t, result, NetworkWaitResult.Woken)
+	h.worker.longestWait = 50 * time.Millisecond
+	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.TimedOut)
+}
+
+// A socket closed during the wait means another look at once, but one that stays closed must not
+// make the worker spin.
+@(test)
+testNetworkWaitEndsForAClosedSocket :: proc(t: ^testing.T) {
+	h := networkWaitTestStart(t)
+	defer networkWaitTestStop(h)
+	transport := &h.transports[0]
+	socket := transport.enetHost.socket
+	defer transport.enetHost.socket = socket
+	// Never opened: the number of a closed one may belong to another test by now.
+	CLOSED :: ENet.Socket(1 << 20)
+
+	transport.enetHost.socket = CLOSED
+	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.Woken)
+	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.Fallback)
+	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.Fallback)
+
+	transport.enetHost.socket = socket
+	h.worker.longestWait = 20 * time.Millisecond
+	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.TimedOut)
+	transport.enetHost.socket = CLOSED
+	testing.expect_value(t, ClientNetworkWorker_wait(h.worker), NetworkWaitResult.Woken)
 }
 
 @(test)
@@ -277,6 +356,14 @@ testNetworkWaitIsAsLongAsNothingIsDue :: proc(t: ^testing.T) {
 		expect(t, h, now, NEVER)
 	}
 	transport.connection.status = .Established
+
+	// Part of an envelope, unless as many as may be are on their way.
+	transport.enetPackets = new(ClientENetPackets)
+	append(&transport.envelopeUploads, EnvelopeUpload{})
+	expect(t, h, now, 0)
+	transport.enetPackets.envelopeParts = ENVELOPE_PARTS_IN_FLIGHT
+	expect(t, h, now, NEVER)
+	ClientServerTransport_clearEnvelopeUploads(transport)
 
 	// Never sooner than NETWORK_WORKER_RESEND_WAIT, even when ENet's timer is in the past.
 	byte: [1]u8

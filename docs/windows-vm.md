@@ -245,8 +245,8 @@ length and also with the client from before `share_name.odin`. The reason is not
 again: a failure that comes back at the same name is another one.
 
 The tests of how the network worker waits (`client/network_wait_test.odin`, #135) need only the two
-SDL libraries: name the seven in `-define:ODIN_TEST_NAMES=`, each as `client.NAME`, separated by
-commas. They have not run on Windows yet.
+SDL libraries: name all of that file in `-define:ODIN_TEST_NAMES=`, each as `client.NAME`, separated
+by commas.
 
 The fonts for other scripts (`testWindowsFonts` looks in the VM's own fonts for a character of each
 script, and fails naming the ones without) need only the two SDL libraries of the Odin release:

@@ -29,9 +29,16 @@ WAKE_UP_CHECK_MS :: 200
 NetworkWaitResult :: enum u8 {
 	Due, // there was work already
 	Packet, // a server's socket has something to read
-	Woken, // another thread woke the worker
+	Woken, // another thread woke the worker, or closed a socket it waited on
 	TimedOut,
 	Fallback, // the wait was not possible: slept instead
+}
+
+@(private)
+NetworkPollResult :: enum u8 {
+	Waited,
+	Closed, // one of the sockets is closed, and none has something to read
+	Failed,
 }
 
 // Makes the wake-up socket and checks that a datagram comes through.
@@ -52,7 +59,7 @@ networkWakeUpOpen :: proc() -> Maybe(ENet.Socket) {
 	   ENet.socket_connect(socket, &address) == 0 &&
 	   ENet.socket_set_option(socket, .NONBLOCK, 1) == 0 &&
 	   networkWakeUpSend(socket) &&
-	   networkPollSockets({socket}, readable[:], WAKE_UP_CHECK_MS) &&
+	   networkPollSockets({socket}, readable[:], WAKE_UP_CHECK_MS) == .Waited &&
 	   readable[0] {
 		networkWakeUpDrain(socket)
 		return socket
@@ -163,7 +170,9 @@ ClientNetworkWorker_noteChanges :: proc(worker: ^ClientNetworkWorker) {
 	}
 	if worker.sleeping {
 		now := time.tick_now()
-		if time.tick_diff(now, worker.sleepsUntil) > ClientNetworkWorker_untilDue(worker, now) {
+		// ENet's timer counts whole milliseconds, so the same moment may look up to one sooner.
+		due := ClientNetworkWorker_untilDue(worker, now) + time.Millisecond
+		if time.tick_diff(now, worker.sleepsUntil) > due {
 			// Once is enough: it looks at everything then.
 			worker.sleeping = false
 			ClientNetworkWorker_wake(worker)
@@ -201,15 +210,22 @@ ClientNetworkWorker_wait :: proc(worker: ^ClientNetworkWorker) -> NetworkWaitRes
 	readable := make([]bool, len(sockets), context.temp_allocator)
 	// Rounded up, or the last part of a millisecond would be a busy loop.
 	timeoutMS := i32((wait + time.Millisecond - 1) / time.Millisecond)
-	waited := networkPollSockets(sockets[:], readable, timeoutMS)
-	if !waited {
+	result := networkPollSockets(sockets[:], readable, timeoutMS)
+	// A socket closed during the wait can end it before the wake-up does. The next pass drops or
+	// replaces it; one that stays would make a busy loop.
+	closedNow := result == .Closed && !worker.closedBefore
+	worker.closedBefore = result == .Closed
+	if result != .Waited && !closedNow {
 		time.sleep(min(wait, NETWORK_WORKER_FALLBACK_WAIT))
 	}
 
 	sync.mutex_lock(&worker.mutex)
 	worker.sleeping = false
 	sync.mutex_unlock(&worker.mutex)
-	if !waited {
+	if closedNow {
+		return .Woken
+	}
+	if result != .Waited {
 		return .Fallback
 	}
 	if hasWakeUp && readable[0] {
