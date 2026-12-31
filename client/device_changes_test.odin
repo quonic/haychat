@@ -16,6 +16,8 @@ SERVER_A :: 1101
 @(private = "file")
 SERVER_B :: 1102
 @(private = "file")
+SERVER_C :: 1103
+@(private = "file")
 SELF :: 1
 
 @(private = "file")
@@ -43,7 +45,7 @@ sends: [dynamic]Send
 
 @(private = "file")
 record :: proc(transport: ^ClientServerTransport, send: Send) -> bool {
-	if transport.serverID != SERVER_A && transport.serverID != SERVER_B {
+	if transport.serverID < SERVER_A || transport.serverID > SERVER_C {
 		return false // another test's
 	}
 	send := send
@@ -124,11 +126,11 @@ expectSent :: proc(what: string, serverID: int, kinds: ..SendKind) -> [dynamic]S
 	return found
 }
 
-// Two servers, not connected yet. The account has its first list.
+// Three servers, not connected yet. The account has its first list.
 @(private = "file")
 listedState :: proc() -> State {
-	servers := make([dynamic]Server, 0, 2, context.temp_allocator)
-	for id in ([2]int{SERVER_A, SERVER_B}) {
+	servers := make([dynamic]Server, 0, 3, context.temp_allocator)
+	for id in ([3]int{SERVER_A, SERVER_B, SERVER_C}) {
 		_, key, _ := common.generateIdentityKeyPair()
 		server := testDirectServer(id)
 		keyHex := common.identityPublicKeyToHex(key)
@@ -262,41 +264,258 @@ testTheFirstListGoesOutWithTheBundle :: proc(t: ^testing.T) {
 	expectSent("later", SERVER_A, .StoreLists, .Fetch)
 }
 
-// A removal that one server tells of brings a new key, and every server gets it: which older keys
-// there are first, so that nothing that is sealed for them is missed.
+// A server as far as this account's lists and this device's bundle go. It answers in the order of
+// the requests.
+@(private = "file")
+TestServer :: struct {
+	serverID: int,
+	lists:    [dynamic][]u8, // temporary, like what is in them
+	bundle:   common.DeviceKeyBundle,
+	removal:  common.DeviceListName, // zero while it does not know of one
+	refused:  int, // bundles
+}
+
+@(private = "file")
+TestServer_has :: proc(server: TestServer, name: common.DeviceListName) -> bool {
+	for list in server.lists {
+		if testListName(list) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Refuses a bundle as databasePublishBundle does: when it names a list that the server does not
+// have, or does not name the removal.
+@(private = "file")
+TestServer_store :: proc(server: ^TestServer, bundle: common.DeviceKeyBundle) -> bool {
+	bundle := bundle
+	names := bundle.signed.lists.names[:bundle.signed.lists.count]
+	accepted := server.removal == {} || slice.contains(names, server.removal)
+	for name in names {
+		accepted &&= TestServer_has(server^, name)
+	}
+	if !accepted {
+		server.refused += 1
+		return false
+	}
+	server.bundle = bundle
+	return true
+}
+
+// The answer to a request for this account's keys.
+@(private = "file")
+TestServer_sendKeys :: proc(server: TestServer, state: ^State, account: TestDeviceAccount) {
+	answer := ClientTransportRuntimeEvent {
+		kind     = .UserKeysReceived,
+		serverID = server.serverID,
+	}
+	for list in server.lists {
+		append(&answer.userDeviceLists, common.UserDeviceList{SELF, slice.clone(list)})
+	}
+	key := TestDeviceAccount_key(account)
+	append(&answer.userKeys, common.UserKeyBundle_fromDeviceKeyBundle(server.bundle, key, SELF))
+	State_applyRuntimeEvent(state, &answer)
+	ClientTransportRuntimeEvent_deinit(&answer)
+}
+
+// Answers everything that went to the server since the last time. all are the lists that there are.
+@(private = "file")
+TestServer_answer :: proc(
+	server: ^TestServer,
+	state: ^State,
+	account: TestDeviceAccount,
+	all: [][]u8,
+	removal: common.DeviceListName,
+) {
+	requests := sentTo(server.serverID)
+	for index := len(sends) - 1; index >= 0; index -= 1 {
+		if sends[index].serverID == server.serverID {
+			ordered_remove(&sends, index)
+		}
+	}
+	for &send in requests {
+		bundle, hasBundle := send.bundle.?
+		switch send.kind {
+		case .Fetch:
+			TestServer_sendKeys(server^, state, account)
+		case .StoreLists:
+			wasNew := false
+			for list in all {
+				name := testListName(list)
+				if slice.contains(send.names[:send.count], name) &&
+				   !TestServer_has(server^, name) {
+					append(&server.lists, list)
+					server.removal = name == removal ? name : server.removal
+					wasNew = true
+				}
+			}
+			accepted := !hasBundle || TestServer_store(server, bundle)
+			receiveLists(state, server.serverID, .Stored)
+			if !accepted {
+				message := common.ENCRYPTION_KEY_LISTS_MESSAGE
+				State_transportProtocolError(state, server.serverID, message)
+			}
+			if wasNew {
+				event := ClientTransportRuntimeEvent {
+					kind       = .UserDevicesChanged,
+					serverID   = server.serverID,
+					peerUserID = SELF,
+				}
+				State_applyRuntimeEvent(state, &event)
+			}
+		case .Publish:
+			if !TestServer_store(server, bundle) {
+				message := common.ENCRYPTION_KEY_LISTS_MESSAGE
+				State_transportProtocolError(state, server.serverID, message)
+			}
+		case .HeldKeys, .Confirm:
+		}
+	}
+}
+
+// A removal that one server tells of brings a new key, and every other server gets it, with the
+// list: which older keys there are first, so that nothing that is sealed for them is missed, then
+// the list, and the bundle only when the server has that. Also when another list went to them just
+// before, so that this one has to wait.
 @(test)
 testARemovalBringsEveryServerANewBundle :: proc(t: ^testing.T) {
+	bridgesBegin(t)
+	for addedBefore in ([2]bool{false, true}) {
+		what := addedBefore ? "after an addition" : "alone"
+		state := listedState()
+		defer State_deinit(&state)
+		account := accountOf(&state)
+		laptop := TestDeviceAccount_add(&account, 2_000)
+		all := make([dynamic][]u8, context.temp_allocator)
+		append(&all, TestDeviceAccount_list(account, 2_000))
+		learn(&state, all[0])
+		others: [2]TestServer
+		for serverID, index in ([3]int{SERVER_B, SERVER_C, SERVER_A}) {
+			connectKnown(&state, serverID)
+			if serverID != SERVER_A {
+				server := &others[index]
+				server.serverID = serverID
+				server.lists = make([dynamic][]u8, context.temp_allocator)
+				append(&server.lists, all[0])
+				TestServer_answer(server, &state, account, all[:], {})
+				TestServer_sendKeys(server^, &state, account)
+			}
+		}
+		first := currentKey(&state)
+		playOthers :: proc(
+			state: ^State,
+			others: []TestServer,
+			account: TestDeviceAccount,
+			all: [][]u8,
+			removal: common.DeviceListName,
+			seconds: int,
+		) {
+			for _ in 0 ..< seconds {
+				for &server in others {
+					TestServer_answer(&server, state, account, all, removal)
+				}
+				state.e2eeNowOverrideMS += 1_000
+				State_e2eeTick(state)
+			}
+		}
+		if addedBefore {
+			TestDeviceAccount_add(&account, 2_500)
+			append(&all, TestDeviceAccount_list(account, 2_500))
+			receiveLists(&state, SERVER_A, .Fetched, all[1])
+			playOthers(&state, others[:], account, all[:], {}, 2)
+			for &server in others {
+				testing.expect(t, TestServer_has(server, testListName(all[1])), "expected the tablet")
+				TestServer_answer(&server, &state, account, all[:], {})
+			}
+		}
+
+		TestDeviceAccount_remove(&account, laptop, 3_000)
+		removal := TestDeviceAccount_list(account, 3_000)
+		append(&all, removal)
+		clear(&sends)
+		receiveLists(&state, SERVER_A, .Fetched, removal)
+		second := currentKey(&state)
+		testing.expectf(t, second != first, "%s: expected a new encryption key", what)
+		testing.expect(t, Config_hasDeviceLists(state.config, {removal}), "expected the list kept")
+		for serverID in ([3]int{SERVER_A, SERVER_B, SERVER_C}) {
+			heard := false
+			for send in sentTo(serverID) {
+				heard ||= send.kind == .HeldKeys && send.count == 1
+				bundle, hasBundle := send.bundle.?
+				testing.expectf(
+					t,
+					!hasBundle || (heard && bundle.encryptionPublicKey == second),
+					"%s: expected no old key for server %d, and the older ones named first",
+					what,
+					serverID,
+				)
+			}
+			testing.expectf(t, heard, "%s: expected server %d to hear of it", what, serverID)
+		}
+		playOthers(&state, others[:], account, all[:], testListName(removal), 10)
+		for server in others {
+			testing.expectf(
+				t,
+				server.removal != {} && server.bundle.encryptionPublicKey == second,
+				"%s: expected the removal and the new key on server %d",
+				what,
+				server.serverID,
+			)
+			testing.expectf(t, server.refused == 0, "%s: got %d refused", what, server.refused)
+		}
+
+		// The next session of either says it before anything else.
+		clear(&sends)
+		connectKnown(&state, SERVER_A, 2, 1)
+		sent := expectSent("the next session", SERVER_A, .HeldKeys, .Confirm, .Publish)
+		testing.expect(t, keyOf(sent[2]) == second, "expected the new key")
+		testing.expect(t, isNamed(sent[2], {testListName(removal)}), "expected the removal named")
+	}
+}
+
+// A server that refuses the bundle for the lists it names, for instance because another computer
+// removed one a moment ago, is asked what it has after a pause, and then gets it. The user reads
+// nothing about it, and what else is on its way goes on.
+@(test)
+testABundleRefusedForItsListsGoesOutAgain :: proc(t: ^testing.T) {
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)
 	account := accountOf(&state)
 	laptop := TestDeviceAccount_add(&account, 2_000)
-	learn(&state, TestDeviceAccount_list(account, 2_000))
-	connectKnown(&state, SERVER_A)
-	connectKnown(&state, SERVER_B)
+	both := TestDeviceAccount_list(account, 2_000)
+	learn(&state, both)
 	first := currentKey(&state)
+	server := TestServer {
+		serverID = SERVER_A,
+		lists    = make([dynamic][]u8, context.temp_allocator),
+	}
+	append(&server.lists, both)
+	connectKnown(&state, SERVER_A)
+	TestServer_answer(&server, &state, account, {both}, {})
+	TestServer_sendKeys(server, &state, account)
 
 	TestDeviceAccount_remove(&account, laptop, 3_000)
 	removal := TestDeviceAccount_list(account, 3_000)
-	clear(&sends)
-	receiveLists(&state, SERVER_A, .Fetched, removal)
-	second := currentKey(&state)
-	testing.expect(t, second != first, "expected a new encryption key")
-	testing.expect(t, Config_hasDeviceLists(state.config, {removal}), "expected the list kept")
-	sent := sentTo(SERVER_A)
-	testing.expect(t, sent[0].kind == .HeldKeys && sent[0].count == 1, "expected the older key said")
-	for send in sent {
-		testing.expect(t, send.kind != .Publish || keyOf(send) == second, "expected the new key")
-	}
-	sent = sentTo(SERVER_B)
-	testing.expect(t, sent[0].kind == .HeldKeys && sent[0].count == 1, "expected the older key said")
-
-	// The next session of either says it before anything else.
-	clear(&sends)
-	connectKnown(&state, SERVER_A, 2, 1)
-	sent = expectSent("the next session", SERVER_A, .HeldKeys, .Confirm, .Publish)
-	testing.expect(t, keyOf(sent[2]) == second, "expected the new key")
-	testing.expect(t, isNamed(sent[2], {testListName(removal)}), "expected it to name the removal")
+	append(&server.lists, removal)
+	server.removal = testListName(removal)
+	State_setChatStatus(&state, "")
+	State_transportProtocolError(&state, SERVER_A, common.ENCRYPTION_KEY_LISTS_MESSAGE)
+	expectSent("refused", SERVER_A)
+	testing.expect(t, !State_ownDevicesReady(&state, SERVER_A), "expected the answer waited for")
+	testing.expect_value(t, state.chat_status_message, "")
+	state.e2eeNowOverrideMS += 5_000
+	State_e2eeTick(&state)
+	expectSent("after the pause", SERVER_A, .Fetch)
+	TestServer_answer(&server, &state, account, {both, removal}, server.removal)
+	sent := expectSent("the answer", SERVER_A, .HeldKeys, .Publish)
+	testing.expect(
+		t,
+		keyOf(sent[1]) == currentKey(&state) && keyOf(sent[1]) != first,
+		"expected the new key",
+	)
+	testing.expect(t, isNamed(sent[1], {server.removal}), "expected the removal named")
 }
 
 // Removing a computer: list and bundle go out in one packet, and a server that was not connected
@@ -559,6 +778,88 @@ testAClientThatEndsInAChangeGoesOn :: proc(t: ^testing.T) {
 			)
 		}
 	}
+}
+
+// The key store hears of a removal before config.json does, and the client ends in between. The
+// next start finds the list there: it is kept, with a new key, before anything is published.
+@(test)
+testAClientThatEndsBetweenPinAndProfile :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux {
+		_ = t
+		return
+	}
+	bridgesBegin(t)
+	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
+	snapshot := configTestCaptureEnv()
+	defer configTestRestoreEnv(snapshot)
+	dir := configTestCreateTempDir("haychat_device_pin_crash")
+	defer configTestRemovePathIfExists(dir)
+	XDG_CONFIG_HOME = dir
+	path := fmt.tprintf("%s/haychat/config.json", dir)
+	keys := fmt.tprintf("%s/haychat/keys", dir)
+	defer fileWriteTestHook = nil
+
+	state := listedState()
+	state.persistConfig = true
+	state.keyStoreDir = strings.clone(keys)
+	account := accountOf(&state)
+	laptop := TestDeviceAccount_add(&account, 2_000)
+	both := TestDeviceAccount_list(account, 2_000)
+	learn(&state, both)
+	assert(saveConfig(state.config), "expected the profile on the disk")
+	before := keyBackupTestReadFile(path)
+	connectKnown(&state, SERVER_A)
+	first := currentKey(&state)
+	firstID := Config_encryptionKeyID(state.config)
+	TestDeviceAccount_remove(&account, laptop, 3_000)
+	removal := TestDeviceAccount_list(account, 3_000)
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return strings.has_suffix(path, "config.json")
+	}
+	clear(&sends)
+	receiveLists(&state, SERVER_A, .Fetched, removal)
+	for send in sentTo(SERVER_A) {
+		_, hasBundle := send.bundle.?
+		testing.expect(t, !hasBundle, "expected nothing published")
+	}
+	fileWriteTestHook = nil
+	state.persistConfig = false
+	State_deinit(&state)
+	testing.expect(t, slice.equal(keyBackupTestReadFile(path), before), "expected the old profile")
+
+	next := startedAgain(path)
+	defer State_deinit(&next)
+	next.keyStoreDir = strings.clone(keys)
+	next.persistConfig = true
+	defer next.persistConfig = false
+	testing.expect(t, currentKey(&next) == first, "expected the old key on the disk")
+	clear(&sends)
+	serverHas := make([dynamic]common.DeviceListName, context.temp_allocator)
+	append(&serverHas, testListName(both))
+	connect(&next, SERVER_A, {serverHas, 1, 0})
+	testing.expect(t, Config_hasDeviceLists(next.config, {removal}), "expected the list kept")
+	testing.expect(t, currentKey(&next) != first, "expected a new key")
+	heard, published := false, false
+	for send in sentTo(SERVER_A) {
+		heard ||= send.kind == .HeldKeys && send.count == 1
+		if _, hasBundle := send.bundle.?; hasBundle {
+			published = true
+			testing.expect(t, heard, "expected the older key named before")
+			testing.expect(t, keyOf(send) == currentKey(&next), "expected only the new key")
+			testing.expect(t, isNamed(send, {testListName(removal)}), "expected the removal named")
+		}
+	}
+	testing.expect(t, published, "expected the new key published")
+	saved, _, err := readConfigFile(path)
+	defer Config_deinit(&saved)
+	held := Config_heldKeys(saved)
+	testing.expect(
+		t,
+		err.kind == .None &&
+		slice.contains(held[:], firstID) &&
+		Config_hasDeviceLists(saved, {removal}),
+		"expected all of it in the profile",
+	)
 }
 
 // The first time a copy is found it becomes a device by itself: every session starts again with
