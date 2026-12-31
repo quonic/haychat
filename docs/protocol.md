@@ -1596,6 +1596,14 @@ computer is a **device** with an Ed25519 key of its own, and lists that the acco
 which devices an account has. The first device's key is the account key itself, so an account that
 has never had another device looks as it always did.
 
+**An account with a passphrase** (#86) has the account key on none of its computers in the clear, only
+locked (`account.dat`, [client-configuration.md](client-configuration.md#accountdat)). No packet and
+no column says so. The computer that used the account key as its own signs a list with a new key added
+and the account key removed, both with the same second, and signs in with the new key. That second is
+how others tell it from a removal: when exactly one device was added in the second in which the
+account key was removed, it is the same computer (`common.deviceAfterAccountKey`), and contacts see
+nothing of it. A client therefore gives no other device that second.
+
 Servers take lists since protocol 57. The versions before it built the parts one by one: messages
 know devices since [protocol 54](#messages-from-several-devices-protocol-54), rooms and voice since
 [protocol 55](#rooms-and-voice-with-several-devices-protocol-55).
@@ -1938,7 +1946,7 @@ the sender says which key a tag names, never the server:
 | by a device of the account, and every named list is known | Shows it, as before |
 | by a device it does not know, or names a list it does not have | Holds it back ("Checking who sent this message…"), asks for the lists, and looks again when they are here. If it knows the device, it also seals nothing to the account until then |
 | by a device that a known list removes | Shows it with a mark on the row: "⚠ From a device that Alice removed on 2026-03-03.", in every kind of conversation. "It arrived afterwards." follows when it arrives live or the server itself dates it after the removal, else "This computer cannot tell whether Alice wrote it.": only the server says when it was written. What this computer had shown before it heard of the removal stays unmarked: in encrypted conversations its message cache remembers that, in others only its memory until it is closed |
-| by the account key, which a known list removes (the account is locked, a later package) | Older messages are shown without a mark, and a quiet line in the message's menu says so. One that arrives live, or that the server itself does not date before the removal, is marked |
+| by the account key, which a known list removes (the account has a passphrase) | Older messages are shown without a mark, and a quiet line in the message's menu says so. One that arrives live, or that the server itself does not date before the removal, is marked |
 | anything else | Not shown (#82) |
 
 **One wrap for each device.** A direct message is sealed for every active device of the contact and

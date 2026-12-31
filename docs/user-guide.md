@@ -1375,7 +1375,8 @@ you [remove](#your-computers) stays out.
 - **What a thief finds** on a computer of an account with a passphrase: your messages, and keys that
   read what is sent to this computer until you remove it. Not the account's key, but its locked form,
   so that they can try passphrases. If the computer had HayChat before you set the passphrase, old
-  bytes of `config.json` with the key can still be on the disk, where special tools find them.
+  bytes of `config.json` with the key can still be on the disk, where special tools find them, and
+  so can a backup of the disk or a snapshot from that time.
   Encrypting the disk protects from all that.
 
 ## Administration

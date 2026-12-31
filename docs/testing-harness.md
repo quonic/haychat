@@ -152,7 +152,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `room-log-truncate ROOM_ID VERSION` | Admins (protocol 35): truncates a damaged member log to VERSION, which must be its `goodVersion`. `ok` (`serverID`, `roomID`, `toVersion`) means it went out; the answer is `admin_result` with `action` `room-log-truncate` and `roomID`, and every member, manager and former member's client gets `room_log` (a client that had verified a later version reports `"status":"failed","logError":"Rollback"`). Refusals: `This room's member list is not damaged`, `The member list can only be truncated to the last version that replays; check it again`, `No version of this room's member list replays; delete the room instead`, and those of `room-log-status`. |
 | `user-keys USER_ID` | Asks the server for the account's encryption key bundle (protocol 16). The result is `serverID`, `userID` and `requested` (false when a fetch for it was already on its way, or waits for the pause after a refused one, #285); the answer, checked and pinned, arrives as a `user_keys` event. Not for yourself. See [Encryption Keys](#encryption-keys). |
 | `verify USER_ID` | Mark as verified, after comparing `safetyNumber` with the other side's: the result has the `user_keys` fields with `keyState` `verified`. In `key_changed` it trusts the key the server now offers and marks it verified, like the GUI dialog. `ok:false` ("refused in key state ...") without a pin, or while the key is missing or invalid. |
-| `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, with the cached messages, sealed with the rest of the line. See [Key Backups](#key-backups). |
+| `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, with the cached messages, sealed with the rest of the line: the account's passphrase, or the first one that the account gets. See [Key Backups](#key-backups). |
 | `key-export-keys PATH PASSPHRASE` | The same without the messages. |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
 | `key-import-gone PATH PASSPHRASE` | The same, and the computer that wrote the backup is not used any more: it is removed from the account once this one has what was sent to it. See [Devices](#devices). |
@@ -933,6 +933,12 @@ do what Settings → Keys does ([user guide](user-guide.md#backing-up-your-keys)
 spaces; the passphrase is the rest of the line, at least 12 characters, and appears in no result,
 event or diagnostic. (A script that logs its commands must leave it out itself.)
 
+It is the account's passphrase (#86). `key-export` gives it to an account that has none, which does
+what `device-lock` does ([Devices](#devices)): this computer gets a key of its own and signs in
+again. In an account that has one, another passphrase is refused ("This is not your account's
+passphrase."). When the account's key in a file is locked with another passphrase than the file,
+`key-import` needs that one from `device-passphrase` before.
+
 ```json
 {"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":{"conversations":2,"bytes":5120,"unreadable":0}}
 {"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":null}
@@ -980,19 +986,21 @@ wait connected 10000
 
 `./dev.sh live --message-cache` proves the messages in a backup (its last steps), and
 `./dev.sh live --key-backup` runs `dev/key-backup-proof.sh` (also part of `--all`). alice (an
-admin) and bob verify each other and exchange encrypted messages, in a conversation and in an
-encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
+admin), whose account gets its passphrase first, and bob verify each other and exchange encrypted
+messages, in a conversation and in an encrypted room; alice exports (a short passphrase, one that is
+not her account's and a path inside the profile are refused), adds
 carol to the room so its log moves on, and quits for good. A new profile refuses the backup
 under a wrong passphrase, unchanged, then restores it: it is the same account with the server's key
 already pinned, and a device of its own with new keys. bob is verified, the room's log verifies at
 the newer version, and the old messages open with the key from the file. bob's client, running all
 the time, reports alice verified, with one device more, and messages open both ways. Then the
 account makes a new encryption key there, which bob's client takes. The same backup is refused on
-that computer and makes a third one out of another profile, which removes the second. The second
+that computer and makes a third one out of another profile, which removes the second, with the
+passphrase and not without. The second
 takes the backup too and is back as a new device: the file does not undo the removal, and what this
 profile learned since stays, such as carol, whom it verified and the backup does not know (#367).
 bob and carol end with the same three devices of alice's. No client may print a passphrase or a
-private key.
+private key, and alice's account key may be in none of her three profiles.
 
 A backup holds only the digests of the contacts' ML-KEM keys, so the proof also follows the key
 digests (protocol 43). After the restore bob's digest matches (`user_key_digests`) and bob's bundle
@@ -1114,11 +1122,13 @@ with the same procedures:
 | Command | Meaning |
 | --- | --- |
 | `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","addedAt":1766534400,"removedAt":0,"self":true,"online":true,"lastSeenDay":20454}]}` (`removedAt` 0 while it is active, `self` this one; `online` and `lastSeenDay`, in days since 1970, are what the servers say, and only of this account's devices when it has several). A contact's come with its keys, so run `user-keys` for it first |
-| `device-status` | This computer: `{"ok":true,"cmd":"device-status","key":"5b37…","isAccountKey":true,"standing":"active","copyQuestion":false,"choosing":false,"olderKeys":0,"encryptionKey":"<hex>"}`. `standing` is `active`, `removed` or `no_room` (five others were there first), by the account's own lists; `copyQuestion` that it asks whether a copy of its profile is in use; `choosing` that it asks which of five computers is not used any more; `olderKeys` counts the encryption keys that only open what was sent to them |
+| `device-status` | This computer: `{"ok":true,"cmd":"device-status","key":"5b37…","isAccountKey":true,"standing":"active","copyQuestion":false,"choosing":false,"olderKeys":0,"encryptionKey":"<hex>","hasPassphrase":false,"isLocked":false,"lockedAt":0,"notice":"None"}`. `standing` is `active`, `removed` or `no_room` (five others were there first), by the account's own lists; `copyQuestion` that it asks whether a copy of its profile is in use; `choosing` that it asks which of five computers is not used any more; `olderKeys` counts the encryption keys that only open what was sent to them; `hasPassphrase` that the account has one, as far as this computer knows, and `lockedAt` since when (Unix seconds); `isLocked` that the account's key is here only behind it; `notice` names what the window would say now (`OwnDeviceNoticeKind`) |
 | `device-add DIRECTORY` | The harness's own: writes the profile that a copy of this one becomes on another computer into a new directory, with keys of its own and this one's for opening, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
 | `device-remove KEY` | Takes a device off the list, by its key or the beginning of it. This one and every other get a new encryption key |
 | `device-become [KEY]` | Makes this computer a device of its own, in the place of the device with that key if there is one. Its sessions end and sign in again |
 | `device-copy yes\|no` | Answers the question whether a copy of this profile is in use on another computer |
+| `device-lock PASSPHRASE` | Gives the account its passphrase, or another one after `device-passphrase` with the one of now. The rest of the line, at least 12 characters. The answer comes when `account.dat` is written. Then this computer gets a key of its own if it has none, and signs in again; the account's key leaves `config.json` after that, when `device-status` has `isLocked` |
+| `device-passphrase PASSPHRASE` | The account's passphrase for the next command, and for no other. `device-add`, `device-remove`, `device-become` and `device-copy yes` need it in an account that has one, and are refused with "This needs your account's passphrase." without it. It is not checked before that command, and always answers `ok` |
 
 A client that is refused as a removed device when it starts ends with exit code 2, as after every
 other failure that is not retried. The device's key, the lists and the older encryption keys are in
@@ -1172,6 +1182,14 @@ proof builds one. alice gets three devices, bob two and later a third:
    first until its key changed, and everything from now on. A copy of that one asks
    (`copyQuestion`), gets a key with `device-copy yes`, and a copy of that one finds five devices and
    takes the place of one (`device-become`).
+15. gina, who has two computers, gives her account a passphrase on the first (`device-lock`). That one
+   gets a key of its own in the place of the account's, which is nowhere in its profile any more.
+   Nobody gets a new encryption key because of it, and hank and she read each other as before. She
+   removes the second computer: not without the passphrase, not with a wrong one. An old copy of the
+   first, from before the passphrase, becomes a device by itself. All of it holds after a restart and
+   with another passphrase.
+
+No client may print a passphrase or a private key.
 
 ## Encrypted Rooms
 
@@ -2473,7 +2491,7 @@ does nothing while there is nothing to import, and `settings-import-cancel`.
 Settings → Files (#287) is `settings-tab 4`; its checkbox is `settings-photo-details`.
 
 Settings → Keys (#84, `client/view_key_backup.odin`) is `settings-tab 3`. Its widgets:
-`keys-export-passphrase`, `keys-export-repeat`, the box `keys-export-messages` (only when messages
+`keys-export-passphrase`, `keys-export-repeat` (only while the account has no passphrase), the box `keys-export-messages` (only when messages
 are kept, and once their size is known), `keys-export` (**Export…**, answered by `save-path`),
 `keys-choose` (**Choose file…**; use `attach-file` instead), `keys-import-passphrase`,
 `keys-restore` (**Restore…**), `keys-stop` (while a job with messages runs), `keys-done`; and in
@@ -2484,7 +2502,9 @@ profile), the box `keys-accept`, `keys-confirm`, which does nothing until the bo
 where `keys-done` is **Back**. For another computer's backup the confirmation asks (#86) whether that
 computer is still in use: `keys-writer-gone` and `keys-writer-in-use`, and with five active devices
 `keys-replace N` for the one that goes. `keys-confirm` does nothing before that is answered either.
-A computer that is one of the account's gets only `keys-add-messages`. The page is longer than an 800 pixel window: `scroll 700 400 40`
+A computer that is one of the account's gets only `keys-add-messages`. A file whose account key has a
+passphrase of its own shows "One more passphrase" before the confirmation, with
+`keys-import-passphrase`, `keys-restore` and `keys-confirm-cancel`. The page is longer than an 800 pixel window: `scroll 700 400 40`
 moves to its end. The confirmation opens at its top and is as long as its list of accounts and
 servers, so scroll before you click the box. Exporting and opening a backup run on their own
 thread, so wait for what follows (the text `Saved to PATH`, the confirmation's title, such as
@@ -2499,11 +2519,22 @@ Settings → Devices (#86, `client/view_devices.odin`) is `settings-tab 6`. Its 
 `devices-remove-confirm` on the one that asks (both with a `-cancel`), and `devices-choose N` with
 `devices-choose-confirm` when one of five has to go. **Add a computer…** has the widgets of the backup (`keys-export-messages`, `keys-export`), and
 `keys-other-words`, `keys-own-passphrase` (then `keys-export-passphrase` and `keys-export-repeat`) and
-`keys-add-computer-done`. The suggested words are drawn as they are, so a screenshot has them.
+`keys-add-computer-done`. In an account with a passphrase there is only `keys-export-passphrase`. The
+suggested words are drawn as they are, so a screenshot has them.
+
+The account's passphrase (`client/view_account_passphrase.odin`) is below the list:
+`passphrase-protect` (**Protect this account…**, **Change it…** or **Choose a key backup…**),
+`passphrase-try` and `passphrase-files` (**Old files…**, with `passphrase-files-deleted` and
+`passphrase-files-back` on its page). The page for a new one has `passphrase-new`, `passphrase-repeat`,
+`passphrase-other-words` and `passphrase-own`, and like the page that asks for the one of now
+`passphrase-current`, `passphrase-forgotten`, `passphrase-confirm` and `passphrase-cancel`. Whoever forgot
+it gets `passphrase-choose` for a key backup; use `attach-file` instead. The key is made on a thread of
+its own, so wait for the text that follows.
 
 The notice above the panes, and the same one in the tab, has `device-notice N`, by its answer: 1 yes,
 a copy is in use; 2 no; 3 add this computer again; 4 choose which one goes; 5 see your devices; 6 the
-other one no longer exists; 7 it was me; 8 remove it.
+other one no longer exists; 7 it was me; 8 remove it; 9 enter the passphrase; 10 protect this account;
+11 not now; 12 show the files; 13 try the passphrase.
 
 ### Output and Exit Codes
 
@@ -2671,9 +2702,10 @@ the file's unknown server must not, since its box stays empty. Then comes the ke
 [Key Backups in the Window](#key-backups-in-the-window)): in
 Settings → Keys alice is refused a short passphrase, exports a backup with her messages, and finds
 with **Only add the messages this computer lacks** that nothing is lacking; there is nothing to
-restore, since her computer is one of the account's. In Settings → Devices (#86,
-[Devices in the Window](#devices-in-the-window)) she names her computer and writes the file of
-**Add a computer…**. Then a second window with an empty profile restores that file from its first-run
+restore, since her computer is one of the account's. Before that, in Settings → Devices (#86,
+[Devices in the Window](#devices-in-the-window)), she names her computer, gives her account a
+passphrase, says that the other session of hers was her, tries a wrong passphrase, looks at the page
+for who has forgotten it, and writes the file of **Add a computer…**. Then a second window with an empty profile restores that file from its first-run
 screen, whose confirmation has a dead button until she has said whether the old computer is still in
 use and ticked the box, signs in as alice and opens bob's old encrypted message. Settings → Storage of that window (#85) then lists the server with the size of
 what was just read; **Delete messages from this device…** is cancelled once and confirmed once, the
@@ -2683,9 +2715,11 @@ Devices there lists her computers. Neither
 window may print the passphrase, and no import may leave a directory behind. Now bob adds a device,
 and a window of alice's first computer says that one was added to her account, shows "bob added a
 device." in their conversation and bob's computers in the dialog that compares keys, and removes the
-restored one. SQL must find that one removed and two left, and its window must say at its next start
-that it was removed. (The other one of the two is the copy of her profile that the read marker
-needed: at the start of the 800x480 window alice's own says that it is a device of its own now.)
+restored one with her passphrase. SQL must find that one and the account's own key removed and two
+left, and its window must say at its next start that it was removed. (The other one of the two is the
+copy of her profile that the read marker needed.) A last window starts on a copy from before the
+passphrase: it must say that it is a device of its own now. Alice's account key may be in neither of
+the two profiles that have it locked.
 The windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
 with some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads their names from the `screenshot` lines of the GUI scripts
