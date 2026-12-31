@@ -570,7 +570,9 @@ you choose, and you open it yourself. The one kind of file it shows is a picture
   the file but could not read it from its disk. "This message's
   attachments were changed on the server" replaces all of a message's cards when the server's
   list of an encrypted message's files is not the one inside it. Other failures (a lost
-  connection, a folder you cannot write to) are shown on the card; click **Save…** again.
+  connection, a folder you cannot write to) are shown on the card; click **Save…** again. On
+  Windows "another program may have the file open, or you may not change it" means that the file you
+  are saving over could not be replaced: close it there, or save under another name.
 - **Removed files.** A file that was removed from the server keeps its card, which says why in
   place of **Save…**: "Attachment removed by an admin", "This file is no longer on the server"
   (the server lost it), "The message with this file was deleted", or only "Attachment removed"
@@ -795,9 +797,11 @@ only listens), and only speech that is louder than the threshold opens the micro
 noise that is not speech does not. The level meter and **Test microphone** show the signal
 after noise suppression. RNNoise adds 10 ms of delay and costs about 0.6 % of one CPU core;
 WebRTC's suppressor adds none, and removes less noise than RNNoise (about 18 dB of steady
-noise, against RNNoise's 60 dB or more), which the speech gate makes up for between words. It
-changes nothing in what is sent over the network: it works the same in encrypted and
-unencrypted rooms, and listeners need nothing.
+noise, against RNNoise's 60 dB or more), which the speech gate makes up for between words. Both
+are made for speech: WebRTC's suppressor takes a steady sound such as a held note for noise and
+makes it much quieter, so turn noise suppression off to play music to the others. Noise
+suppression changes nothing in what is sent over the network: it works the same in encrypted
+and unencrypted rooms, and listeners need nothing.
 
 - RNNoise 0.2 removes loud typing less well than older versions did; key clicks can still get
   through.
@@ -899,9 +903,17 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   choose **Back to grid** to return.
 - **Tile menu** (right-click): **Focus** or **Back to grid**, **Watch** or **Stop watching** for a
   screen, and for others **Mute for me** and their volume, as on their voice row.
-- **Looking away pauses video.** While the window shows another room, a direct conversation or
-  a settings screen, your client asks the server to stop sending you video; voice keeps playing,
-  and the pictures come back when you return. A small tile is sent fewer frames than a large one.
+- **Looking away:** while the window shows another room, a direct conversation or a settings
+  screen, one stream of the call goes on in a small picture over it, and your client asks the
+  server to stop sending you the others. They come back when you return; voice keeps playing.
+  - It shows the stream you had focused; without one, the newest screen you watch; without one, the
+    camera of whoever speaks, which changes at most every four seconds. It never shows your own
+    camera or screen, or a screen you did not click **Watch** on.
+  - Click it to go back to the call. Drag it to another corner if it covers something.
+  - **×** hides it until you have been back in the call's room or join a call again. **Settings →
+    Video → Show a small picture of the call** turns it off for good; then all video pauses while
+    you look away.
+- **Less for small pictures:** a small tile is sent fewer frames than a large one.
 - **What the server sees:** who shares, when, the size and frame rate of each stream and the
   size of every frame, also in encrypted rooms; not the pictures there.
 
@@ -913,6 +925,7 @@ in an encrypted room (🔒) video is end-to-end encrypted like the room's voice.
   rate** (15 or 30 fps).
 - **Screen sharing resolution** (720p, 1080p or Native) and **frame rate** (5, 15 or 30 fps).
 - **Show cameras automatically** (on by default).
+- **Show a small picture of the call** while you look at something else (on by default).
 - Changes apply the next time you turn your camera on or share your screen. The server's limits
   always win.
 
@@ -1425,7 +1438,8 @@ stores.
   was, who removed it ("an operator" when it was removed with SQL on the server), the room or
   "Direct message", and the reason when one was given. **Load more** shows older removals and
   **Refresh** asks again; the list is asked for each time Server settings opens and after you
-  remove a file. The server keeps these entries indefinitely.
+  remove a file. The server keeps these entries for ever, unless its operator lets them go after a
+  number of days.
 - Operators without a client can do the same with SQL; see
   [deploy/README.md](../deploy/README.md#attachment-storage-and-removing-files).
 

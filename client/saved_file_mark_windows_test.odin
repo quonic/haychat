@@ -40,8 +40,9 @@ testSavedFileKeepsItsMark :: proc(t: ^testing.T) {
 	// How long the file's own name is when its whole name has 260 characters.
 	limit := 260 - len(plain)
 	for given in ([]string{plain, slashes}) {
-		// Around the limits of the mark, the part file and the file: 260 is the first refused.
-		for length in ([]int{230, 244, 245, 254, 255, 256, 259, 260, 265}) {
+		// Around the limits of the part file's mark, the part file and the file: the first of each
+		// that is too long has 260.
+		for length in ([]int{230, 238, 239, 244, 245, 254, 255, 256, 259, 260, 265}) {
 			name := testLongName(limit - 260 + length)
 			testExpectSavedWithMark(t, worker, given, long, name)
 		}
@@ -53,7 +54,9 @@ testSavedFileKeepsItsMark :: proc(t: ^testing.T) {
 	deepFolder := strings.concatenate({plain, deep}, context.temp_allocator)
 	assert(os.make_directory(deepFolder) == nil, "expected a folder on the share")
 	defer os.remove(deepFolder)
+	doubled, _ := strings.replace_all(host, `\`, `\\`, context.temp_allocator)
 	for given in ([]string {
+			strings.concatenate({`\\`, doubled, `\`, deep, `\`}, context.temp_allocator),
 			strings.concatenate({deepFolder, `\`}, context.temp_allocator),
 			strings.concatenate({plain, `.\\`, deep, `\/.\`}, context.temp_allocator),
 		}) {
@@ -69,7 +72,7 @@ testSavedFileKeepsItsMark :: proc(t: ^testing.T) {
 	defer os.remove(blocked)
 	path := strings.concatenate({plain, testLongName(limit)}, context.temp_allocator)
 	message := testSave(worker, path, {1, 2, 3})
-	testing.expect_value(t, message, "cannot save the file")
+	testing.expect_value(t, message, "cannot save the file: a folder has this name")
 	part := strings.concatenate({blocked, ".part"}, context.temp_allocator)
 	testing.expect(t, !os.exists(part), "expected no part file left")
 }

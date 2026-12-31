@@ -129,8 +129,9 @@ MainRouterState_attachmentFileMissing :: proc(
 
 // The mark's answer: when applied, every download of the blob ends and each reader the
 // statement named hears ServerAttachmentRemoved, as for an admin's removal. The file is already
-// gone, so no StorageDeleteBlobs follows (should it come back, the hourly tombstone pass and
-// the startup scan delete it). NotFound (an admin removal, a message delete or a sweep came
+// gone, so no StorageDeleteBlobs follows. The next hourly tombstone pass finds that too and records
+// it (#134); should the file come back later, with a restored blob directory, the startup scan
+// deletes it. NotFound (an admin removal, a message delete or a sweep came
 // first) changes nothing.
 MainRouterState_attachmentMarkMissingResult :: proc(
 	pm: ^ProcessManager,

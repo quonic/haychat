@@ -148,8 +148,8 @@ DatabaseAttachmentAction :: enum u8 {
 	// window, unbound tombstones, bound blobs whose message is gone; never a row younger than an
 	// hour) and returns their blob IDs and states, so the storage worker deletes their files.
 	Sweep,
-	// The state of each blob ID in blobIds that has a row (the startup orphan scan), and
-	// whether the table has no row at all (tableEmpty, #131).
+	// The state of each blob ID in blobIds that has a row (one batch of the startup orphan scan),
+	// and whether the table has no row at all (tableEmpty, #131).
 	Known,
 	// Protocol 28 (F3, D22): an admin (userId, checked in the statement) makes a Ready or Bound
 	// blob a Removed tombstone, keeping every signed field and the message link; the result
@@ -159,10 +159,10 @@ DatabaseAttachmentAction :: enum u8 {
 	// top ATTACHMENT_USAGE_ACCOUNTS_MAX accounts by bytes, tombstones excluded, but the files held
 	// for a report (#316) are in the stored bytes.
 	Usage,
-	// Protocol 28: the newest bound tombstones (limit), whose files the hourly pass deletes
-	// again. A removal made in SQL (deploy/sql/remove-attachment.sql) cannot delete the file
-	// itself; the storage worker's delete is idempotent. And every blob whose hold for a report
-	// ended (#316), which it ends for blobs that are past their time.
+	// Protocol 28: a page of the bound tombstones whose file is not known to be gone (limit,
+	// before the row ID beforeId, 0 for the newest), for the hourly pass to delete. A removal made
+	// in SQL (deploy/sql/remove-attachment.sql) cannot delete the file itself. It also ends the
+	// holds for a report (#316) that nothing holds any more.
 	TombstoneFiles,
 	// Protocol 29 (#138): a page of the removal log (attachment_removals; admins only, checked
 	// in the statement), newest first, before the row ID beforeId (0 for the newest), at most
@@ -172,6 +172,11 @@ DatabaseAttachmentAction :: enum u8 {
 	// makes it a Removed tombstone like Remove (no admin: removed_by_user_id NULL, userId 0),
 	// with the reason in the removal log. A blob no longer Ready or Bound is NotFound.
 	MarkMissing,
+	// #134: the storage worker found the files of the tombstones blobIds gone, or deleted them:
+	// the next pass leaves them out.
+	FilesDeleted,
+	// #148: deletes up to limit rows of the removal log that are older than keepDays.
+	PruneRemovals,
 }
 
 DatabaseAttachmentRequest :: struct {
@@ -193,12 +198,16 @@ DatabaseAttachmentRequest :: struct {
 	// Sweep: the pending window, the most rows per pass, and blobs with a live transfer.
 	pendingHours:    int,
 	limit:           int,
-	// Sweep: blobs never to sweep (live transfers). Known: the blobs to look up. Owned.
+	// PruneRemovals: how old a removal log row gets. 0 keeps every row.
+	keepDays:        int,
+	// Sweep: blobs never to sweep (live transfers). Known: the blobs to look up. FilesDeleted:
+	// the blobs whose files are gone. Owned.
 	blobIds:         [dynamic]AttachmentBlobID,
 	// Remove (protocol 29): the admin's reason, stored in the removal log ("" for none).
 	// MarkMissing: the server's reason (ATTACHMENT_MISSING_REMOVAL_REASON). Owned.
 	reason:          string,
 	// Removals (protocol 29): the page's cursor, a removal log row ID (0 for the newest).
+	// TombstoneFiles: the same with an attachments row ID.
 	beforeId:        int,
 }
 
@@ -253,6 +262,10 @@ DatabaseAttachmentResult :: struct {
 	// Removals (protocol 29): the page, newest first, and whether older rows follow (owned).
 	removals: [dynamic]AttachmentRemovalEntry,
 	hasMore:  bool,
+	// TombstoneFiles: beforeId of the next page, 0 after the last one.
+	nextBeforeId: int,
+	// PruneRemovals: the rows deleted.
+	deleted:  int,
 	// DownloadCheck answered Removed (protocol 42): why the blob was removed.
 	removalKind: AttachmentRemovalKind,
 }

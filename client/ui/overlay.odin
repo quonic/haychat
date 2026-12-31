@@ -25,6 +25,12 @@ import SDL "vendor:sdl3"
 //
 // Of several overlays drawn in one frame the last one counts. The others are under it like
 // everything else: a dialog that opens by itself while the user has one open waits below it.
+//
+// A panel (beginPanel) lies between the two: over the screen and under every overlay. It stays
+// open while menus and dialogs come and go, so it is not one of the overlays, of which only the
+// last counts. Its rect of the previous frame keeps the pointer (clicks of every button, hovering
+// and the wheel) from what is under it; the keyboard and presses beside it are not its business.
+// There is one panel at most, drawn after the screen and before the overlays.
 
 OverlayState :: struct {
 	id:           ID, // The overlay drawn last frame, 0 when none
@@ -37,6 +43,13 @@ OverlayState :: struct {
 	drawing:      bool, // Between beginOverlay and endOverlay
 	pressOutside: bool, // A button went down outside block this frame
 	events:       [dynamic]InputEvent, // This frame's keyboard input, taken from the widgets
+}
+
+PanelState :: struct {
+	block:   Rect, // Where the last frame drew the panel, which blocks the pointer this frame
+	nextID:  ID, // The panel drawn this frame, 0 when none
+	next:    Rect,
+	drawing: bool, // Between beginPanel and endPanel
 }
 
 // Whether the overlay drawn last frame, at block, keeps the pointer at p from the widgets
@@ -55,6 +68,11 @@ overlayOnTop :: proc(ctx: ^Context) -> bool {
 // Called by beginFrame once input for the frame is complete.
 @(private)
 overlayBeginFrame :: proc(ctx: ^Context) {
+	panel := &ctx.panel
+	panel.block = panel.nextID != 0 ? panel.next : {}
+	panel.nextID = 0
+	panel.next = {}
+	panel.drawing = false
 	overlay := &ctx.overlay
 	overlay.id = overlay.nextID
 	overlay.block = overlay.next
@@ -100,6 +118,36 @@ beginOverlay :: proc(ctx: ^Context, id: ID, r: Rect, modal := true) {
 endOverlay :: proc(ctx: ^Context) {
 	ctx.overlay.drawing = false
 	popClip(ctx)
+}
+
+// Starts drawing the panel with this rect (see the top of the file). Widgets drawn until endPanel
+// are over the screen, and an overlay still keeps the pointer from them.
+beginPanel :: proc(ctx: ^Context, id: ID, r: Rect) {
+	ctx.panel.drawing = true
+	ctx.panel.nextID = id
+	ctx.panel.next = r
+	append(&ctx.clipStack, ctx.windowRect)
+	_ = SDL.SetRenderClipRect(ctx.renderer, nil)
+}
+
+endPanel :: proc(ctx: ^Context) {
+	ctx.panel.drawing = false
+	popClip(ctx)
+}
+
+// Whether the panel keeps the pointer at p from the widgets drawn now.
+@(private)
+panelBlocks :: proc(ctx: ^Context, p: Vec2) -> bool {
+	return !ctx.panel.drawing && !ctx.overlay.drawing && contains(ctx.panel.block, p)
+}
+
+// The overlay or panel that the widgets drawn now are in, 0 for the screen.
+@(private)
+layerDrawn :: proc(ctx: ^Context) -> ID {
+	if ctx.overlay.drawing {
+		return ctx.overlay.nextID
+	}
+	return ctx.panel.drawing ? ctx.panel.nextID : 0
 }
 
 // Whether an overlay was already drawn this frame. There is only one at a time (the last one

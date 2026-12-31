@@ -501,9 +501,9 @@ role in the statement that reads or changes, so a holder of every other permissi
 - **Removal without a client.** `deploy/sql/remove-attachment.sql` makes the same tombstone
   (with no `removed_by_user_id`, kind Operator, and since protocol 29 a removal log row with no
   admin and an optional `-v reason=...`) but cannot reach the server: the server's hourly pass
-  deletes the files of the newest bound tombstones again (and cuts off a download of one), its
-  startup scan deletes every Removed blob's file, and clients see the file as removed on their
-  next history fetch. `deploy/sql/attachment-usage.sql` shows the usage. See `deploy/README.md`.
+  deletes the file of every bound tombstone whose `file_deleted_at` is empty (and cuts off a
+  download of one) and then sets it, its startup scan deletes every Removed blob's file, and
+  clients see the file as removed on their next history fetch. `deploy/sql/attachment-usage.sql` shows the usage. See `deploy/README.md`.
 
 ### Attachment removal log (protocol 29)
 
@@ -516,9 +516,11 @@ Issue #138. Admins see past removals and their reasons in the client.
   conversation, the message the file was on, and a plaintext file's name. An encrypted file's
   name is inside its message's seal, which the server cannot open, so it has none. The admin
   removal statement writes its row in the same statement as the tombstone, so a removal never
-  happens without its row; a refused removal writes none. Rows are kept indefinitely (removals
-  are rare and a row is small) and are not tied to `attachments`, so a row outlives the sweeper
-  deleting a tombstone's row; its room and message links turn empty when those go. Migration 16
+  happens without its row; a refused removal writes none. Rows are kept until they are
+  `HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS` old, for ever by default, and are not tied to
+  `attachments`, so a row outlives the sweeper deleting a tombstone's row; its room and message
+  links turn empty when those go. A page is found by row ID, so rows that go meanwhile leave no
+  gap that a client could notice. Migration 16
   backfilled a row, without a reason, for every earlier removal (a tombstone that had been Ready
   or Bound), and none for cancelled or mismatched uploads.
 - **Listing.** `ClientAdminListAttachmentRemovals{beforeId}` (admins only, checked in the
@@ -593,10 +595,12 @@ admin", also one the server had lost and one whose message was deleted.
   never swept. At startup the storage worker also lists every file older than an hour, and the
   server deletes those without a row, or whose row is in a state that has no such file (a part
   file of a finished blob, any file of a tombstone that is not kept for a
-  [report](#message-reports-protocol-48)). Two guards against a wrong restore order
+  [report](#message-reports-protocol-48)). It lists and looks up about 1000 files at a time and
+  deletes at the end. Two guards against a wrong restore order
   (#131) keep every such file instead, with a warning: the `attachments` table has no row at
   all, or more than 10% of the listed files and more than 10 of them are orphans (the files that
-  the startup sweep and the tombstone pass delete meanwhile count as neither).
+  the startup sweep deletes meanwhile and those of tombstones count as neither, and a tombstone's
+  go in any case).
   `HAYCHAT_ATTACHMENT_ALLOW_ORPHAN_PURGE` lifts both for one start
   (`docs/server-configuration.md`, Attachments). The sweeper is not guarded: it deletes files
   only with their rows.

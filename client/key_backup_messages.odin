@@ -507,6 +507,9 @@ keyBackupWriteError :: proc(err: os.Error) -> KeyBackupError {
 		return .None
 	}
 	fmt.println("[Error] Failed to write the key backup:", err)
+	if fileErrorIsBlocked(err) {
+		return .FileBlocked
+	}
 	return .DiskFull if fileErrorIsDiskFull(err) else .WriteFailed
 }
 

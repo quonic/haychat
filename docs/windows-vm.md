@@ -240,9 +240,10 @@ dev/windows-vm.sh ssh 'New-Item -ItemType Directory C:\haychat-share | Out-Null
 	New-SmbShare -Name haychat -Path C:\haychat-share -FullAccess tester,Administrator'
 ```
 
-In about one run of 25 a single save on the share fails with "cannot save the file", at names of any
-length and also with the client from before `share_name.odin`. The reason is not known. Run it
-again: a failure that comes back at the same name is another one.
+A line "A file was replaced after N ms" is normal there: Windows refuses to replace a file for a
+moment after it was written, and the client tries again (`client/replace_file.odin`, #407).
+`client.testReplaceFileThatIsOpen` holds the file open itself, on the disk and on that share. Run
+it after a change to `replace_file.odin`.
 
 The fonts for other scripts (`testWindowsFonts` looks in the VM's own fonts for a character of each
 script, and fails naming the ones without) need only the two SDL libraries of the Odin release:

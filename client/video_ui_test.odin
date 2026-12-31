@@ -16,7 +16,6 @@ TEST_VIDEO_UI_SELF_USER_ID :: 3
 
 // A state signed in on serverID with a video session bound (no threads) to roomID, joined to
 // its voice. testVideoUIStateEnd resets voice before State_deinit.
-@(private = "file")
 testVideoUIState :: proc(serverID, roomID: int) -> State {
 	server := Server {
 		id   = serverID,
@@ -45,7 +44,6 @@ testVideoUIState :: proc(serverID, roomID: int) -> State {
 	return state
 }
 
-@(private = "file")
 testVideoUIStateEnd :: proc(state: ^State) {
 	state.voice.status = .Idle
 	state.voice.serverID = 0
@@ -53,7 +51,6 @@ testVideoUIStateEnd :: proc(state: ^State) {
 	State_deinit(state)
 }
 
-@(private = "file")
 testVideoUIStreams :: proc(
 	state: ^State,
 	serverID, roomID: int,
@@ -71,7 +68,6 @@ testVideoUIStreams :: proc(
 	ClientTransportRuntimeEvent_deinit(&event)
 }
 
-@(private = "file")
 testVideoUIUseStub :: proc() {
 	sync.mutex_lock(&videoControlTestLock)
 	videoControlTestCount = 0
@@ -79,13 +75,11 @@ testVideoUIUseStub :: proc() {
 	videoControlSendBridge = videoControlSendBridgeTestStub
 }
 
-@(private = "file")
 testVideoUIRestore :: proc() {
 	videoControlSendBridge = ClientServerTransport_sendVideoControl
 }
 
 // The Subscribe requests sent so far, as qualities in order.
-@(private = "file")
 testVideoUISubscribes :: proc(
 	userID: int,
 	kind: common.VideoStreamKind,

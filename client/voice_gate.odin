@@ -16,7 +16,8 @@ VoiceGateMode :: enum u8 {
 // −50 dBFS noise floor; −50 dBFS would hear more of a −47 dBFS voice but never closed over that
 // floor. An attack of one frame starts spurts 10 ms sooner but opened on 20 of 20 5 ms taps
 // (two frames: 5 of 20) and let a −50 dBFS floor through. A 200 ms hangover clipped no word
-// ends either, but split sentences into more spurts, each losing its attack frame.
+// ends either, but split sentences into more spurts, each losing its attack frame: these numbers
+// are from before the look-back (VoiceGateResult.lookBack, #35).
 VOICE_VAD_DEFAULT_THRESHOLD_DB :: f32(-45)
 // Frames in a row above the threshold before the gate opens (40 ms).
 VOICE_VAD_ATTACK_FRAMES :: 2
@@ -52,6 +53,11 @@ VoiceGateInput :: struct {
 VoiceGateResult :: struct {
 	// Send this frame.
 	transmit:   bool,
+	// Send the frame before this one first: it was the first loud one, held back until the
+	// second one opened the gate (#35). Only voice activity sets it, and the frames of an attack
+	// follow each other unmuted and in that mode, so what was said before a mute ended or before
+	// the push-to-talk key went down never gets out this way (VoiceGate_restartAttack).
+	lookBack:   bool,
 	// This is the last frame of the talk spurt; it carries common.VOICE_FRAME_FLAG_END_OF_SPURT.
 	endOfSpurt: bool,
 }
@@ -92,10 +98,11 @@ VoiceGate_update :: proc(gate: ^VoiceGate, input: VoiceGateInput) -> VoiceGateRe
 		if !gate.open {
 			gate.aboveCount = loud ? gate.aboveCount + 1 : 0
 			if gate.aboveCount >= VOICE_VAD_ATTACK_FRAMES {
+				lookBack := gate.aboveCount > 1
 				gate.open = true
 				gate.aboveCount = 0
 				gate.belowCount = 0
-				return {transmit = true}
+				return {transmit = true, lookBack = lookBack}
 			}
 			return {}
 		}
@@ -112,6 +119,14 @@ VoiceGate_update :: proc(gate: ^VoiceGate, input: VoiceGateInput) -> VoiceGateRe
 		return {transmit = true}
 	}
 	return {}
+}
+
+// VoiceGate_restartAttack makes voice activity count loud frames from the next one on. The engine
+// calls it for a mute or a change of mode that came and went between two frames, which
+// VoiceGate_update never sees. An open gate stays as it is, so a spurt keeps its hangover and its
+// end-of-spurt frame.
+VoiceGate_restartAttack :: proc(gate: ^VoiceGate) {
+	gate.aboveCount = 0
 }
 
 // voiceFrameLevelDB is the frame's RMS level in dBFS, floored at VOICE_LEVEL_FLOOR_DB.

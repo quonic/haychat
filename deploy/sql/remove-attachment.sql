@@ -19,13 +19,13 @@
 --
 -- Since protocol 29 (#138) it also adds a row to the removal log (attachment_removals) in the
 -- same transaction, with no admin: admins see it in Server settings, Removed files, as removed
--- by an operator. reason is optional, at most 500 bytes with no control characters, and is kept
--- in the log indefinitely, as an admin's is.
+-- by an operator. reason is optional, at most 500 bytes with no control characters, and stays in
+-- the log as long as an admin's does (HAYCHAT_ATTACHMENT_REMOVAL_LOG_DAYS).
 --
 -- SQL cannot reach the server's storage worker or its clients, so two things happen later:
 --
 -- - The file in HAYCHAT_ATTACHMENT_DIR is deleted by the server's hourly pass (and at its next
---   start). A download already running is cut off by that pass too.
+--   start), which then sets file_deleted_at. A download already running is cut off by that pass too.
 -- - Connected clients see the file as removed on their next history fetch, as with other
 --   changes made in the database. An admin who removes it from the client tells everyone who
 --   may read the message at once.

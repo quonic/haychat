@@ -529,6 +529,80 @@ testPopoverLeavesTheKeyboardAndOtherPresses :: proc(t: ^testing.T) {
 	assert(ctx.pressConsumed && len(ctx.input.events) == 0, "expected a menu to take both")
 }
 
+// A panel keeps every button and the wheel from what is under it, whatever overlay is open, and
+// leaves the keyboard and presses beside it alone. An overlay over it takes the pointer from it.
+@(test)
+testPanelLiesBetweenTheScreenAndTheOverlays :: proc(t: ^testing.T) {
+	ctx: Context
+	defer delete(ctx.input.events)
+	defer delete(ctx.overlay.events)
+	window := Rect{0, 0, 800, 600}
+	open :: proc(ctx: ^Context, menu: bool) {
+		ctx.panel.nextID = idOf("panel")
+		ctx.panel.next = Rect{100, 100, 200, 150}
+		if menu {
+			ctx.overlay.nextID = idOf("menu")
+			ctx.overlay.next = Rect{250, 200, 200, 200}
+		}
+		overlayBeginFrame(ctx)
+	}
+	ctx.input.mouseInWindow = true
+	ctx.input.mousePos = Vec2{150, 150}
+	ctx.input.mousePressed[.Right] = true
+	append(&ctx.input.events, KeyPress{key = SDL.K_RETURN})
+	open(&ctx, false)
+	testing.expect(t, !mouseOver(&ctx, window), "expected what is under it blocked")
+	testing.expect(t, !contextMenuRequested(&ctx, idOf("row"), window), "expected no menu there")
+	testing.expect(t, len(ctx.input.events) == 1, "expected the keyboard left alone")
+	testing.expect(t, !ctx.pressConsumed, "expected the press left to the panel")
+	testing.expect_value(t, layerDrawn(&ctx), 0)
+	ctx.panel.drawing = true
+	ctx.panel.nextID = idOf("panel")
+	testing.expect(t, mouseOver(&ctx, window), "expected its own widgets to have the pointer")
+	testing.expect_value(t, layerDrawn(&ctx), idOf("panel"))
+	ctx.panel.drawing = false
+	ctx.input.mousePos = Vec2{50, 150}
+	testing.expect(t, mouseOver(&ctx, window), "expected what is beside it free")
+
+	// A menu opened beside the pointer: a right press or the wheel on the panel stays there.
+	ctx.input.mousePos = Vec2{150, 150}
+	open(&ctx, true)
+	testing.expect(t, !mouseOver(&ctx, window), "expected it to block beside an open menu too")
+	// Where the menu lies over the panel, only the menu has the pointer.
+	ctx.input.mousePos = Vec2{270, 220}
+	ctx.panel.drawing = true
+	testing.expect(t, !mouseOver(&ctx, window), "expected the menu to take it from the panel")
+	ctx.panel.drawing = false
+	ctx.overlay.drawing = true
+	ctx.overlay.nextID = idOf("menu")
+	testing.expect(t, mouseOver(&ctx, window), "expected the menu's items free")
+	testing.expect_value(t, layerDrawn(&ctx), idOf("menu"))
+
+	// Not drawn any more: nothing is blocked from the next frame on.
+	ctx.panel.nextID, ctx.overlay.nextID = 0, 0
+	overlayBeginFrame(&ctx)
+	testing.expect(t, mouseOver(&ctx, window), "expected nothing blocked once it is gone")
+}
+
+// Whether anybody sees the window decides what a frame asks for, so each change of it needs one.
+@(test)
+testWindowSeenOrNotAsksForAFrame :: proc(t: ^testing.T) {
+	ctx: Context
+	kinds := [?]SDL.EventType {
+		.WINDOW_MINIMIZED,
+		.WINDOW_RESTORED,
+		.WINDOW_OCCLUDED,
+		.WINDOW_EXPOSED,
+		.WINDOW_HIDDEN,
+		.WINDOW_SHOWN,
+	}
+	for kind in kinds {
+		event: SDL.Event
+		event.type = kind
+		testing.expectf(t, handleEvent(&ctx, &event), "expected a frame after %v", kind)
+	}
+}
+
 @(test)
 testScrollRevealMovesAsLittleAsPossible :: proc(t: ^testing.T) {
 	cases := [?]struct {

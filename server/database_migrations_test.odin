@@ -158,6 +158,7 @@ DATABASE_MIGRATION_SQL_SHA256 := [?]string {
 	"260216264baa69224071154d3596405e4c8b2610cdae5469d3ebd9f1ae20cf43",
 	"2269352364a15cff28244cce7538832a5fbbf8aa3bf4ef259584b736aacaec95",
 	"5ea77a1d077651213cab413753dacffd0132c0af65cd0810419f13b02444ce6f",
+	"c8e787b530ed68884a92678e5c2be20ac195152dac4aca79a365c90230e3393b",
 }
 
 @(test)
@@ -3267,4 +3268,119 @@ testMessageDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL :: proc(t: ^tes
 		"(SELECT count(*) FROM direct_message_edit_wraps)",
 	)
 	assert(left == "0", fmt.tprintf("expected the wraps gone with their messages, got %s", left))
+}
+
+// The attachment storage migration, as above.
+@(private = "file")
+ATTACHMENT_SCALE_VERSION :: 36
+
+// #134, #148: every file and removal stays as it was. No old tombstone counts as done, since nobody
+// recorded that its file went: the first pass visits it once. An old removal log entry goes by its
+// age as soon as the operator says how long entries are kept.
+@(test)
+testAttachmentScaleMigrationUpgradesAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	conn, _ := databaseMigrationTestOpen(t, "attachment_scale_before")
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:ATTACHMENT_SCALE_VERSION - 1])
+	// A bound file, a tombstone, one held for a report, and an entry of the log for each removal.
+	databaseDefaultRoomTestExec(
+		conn,
+		"fill version 35",
+		DATABASE_MIGRATION_TEST_SIGNED_ROWS_SQL +
+		"; INSERT INTO attachments (blob_id, owner_user_id, room_id, encrypted, state, size, " +
+		"received, sha256, chat_message_id, completed_at, bound_at, removed_at, removal_kind, " +
+		"held_until, position, name, media_type) SELECT decode(repeat('a' || n, 16), 'hex'), 1, 1, " +
+		"false, CASE n WHEN 1 THEN 2 ELSE 3 END, 5, 5, decode(repeat('0b', 32), 'hex'), 1, now(), " +
+		"now(), CASE WHEN n > 1 THEN now() - interval '400 days' END, " +
+		"CASE WHEN n > 1 THEN 4 ELSE 0 END, CASE n WHEN 3 THEN now() + interval '1 day' END, " +
+		"n - 1, 'a.txt', 'text/plain' FROM generate_series(1, 3) n; " +
+		"INSERT INTO attachment_removals (blob_id, owner_user_id, removed_at, direct, encrypted) " +
+		"SELECT decode(repeat('a' || n, 16), 'hex'), 1, now() - make_interval(days => 200 * n), " +
+		"false, false FROM generate_series(1, 2) n; " +
+		"INSERT INTO message_reports (room_id, sender_user_id, chat_message_id, " +
+		"original_client_message_id, client_message_id, message_at, version_at, content, " +
+		"signature, reporter_user_id, reason) VALUES (1, 1, 1, decode(repeat('01', 16), 'hex'), " +
+		"decode(repeat('01', 16), 'hex'), now(), now(), 'text', " +
+		"decode(repeat('ab', 64), 'hex'), 2, ''); " +
+		"INSERT INTO message_report_files (report_id, position, blob_id, size, sha256, name, " +
+		"media_type) SELECT id, 0, decode(repeat('a3', 16), 'hex'), 5, " +
+		"decode(repeat('0b', 32), 'hex'), 'a.txt', 'text/plain' FROM message_reports",
+	)
+	FILES_SQL ::
+		"SELECT (SELECT string_agg((to_jsonb(a) - 'file_deleted_at')::text, ',' ORDER BY id) " +
+		"FROM attachments a) || (SELECT string_agg(r::text, ',' ORDER BY id) " +
+		"FROM attachment_removals r)"
+	kept := databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL)
+	files := databaseMigrationTestValue(conn, FILES_SQL)
+
+	outcome := databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:ATTACHMENT_SCALE_VERSION])
+	assert(
+		outcome ==
+		DatabaseMigrationOutcome {
+				previousVersion = ATTACHMENT_SCALE_VERSION - 1,
+				version = ATTACHMENT_SCALE_VERSION,
+			},
+		fmt.tprintf("expected only the attachment storage migration to run, got %v", outcome),
+	)
+	databaseMigrationTestValidationPassesFor(conn, DATABASE_MIGRATIONS[:ATTACHMENT_SCALE_VERSION])
+	assert(
+		databaseMigrationTestValue(conn, DATABASE_MIGRATION_TEST_FINGERPRINT_SQL) == kept &&
+		databaseMigrationTestValue(conn, FILES_SQL) == files,
+		"expected every message, file and removal intact",
+	)
+	done := databaseMigrationTestValue(
+		conn,
+		"SELECT count(file_deleted_at)::text FROM attachments",
+	)
+	assert(done == "0", fmt.tprintf("expected no file known to be gone, got %s", done))
+
+	// Only a tombstone that nothing holds can have lost its file.
+	for expected, index in ([3]string{"false", "true", "false"}) {
+		answer := databaseMigrationTestValue(
+			conn,
+			fmt.tprintf(
+				"SELECT set_config('haychat.probe', 'false', false); " +
+				"DO $$ BEGIN UPDATE attachments SET file_deleted_at = now() WHERE position = %d; " +
+				"PERFORM set_config('haychat.probe', 'true', false); " +
+				"UPDATE attachments SET file_deleted_at = NULL; " +
+				"EXCEPTION WHEN check_violation THEN NULL; END $$; " +
+				"SELECT current_setting('haychat.probe')",
+				index,
+			),
+		)
+		assert(
+			answer == expected,
+			fmt.tprintf("expected %s for file %d, got %s", expected, index, answer),
+		)
+	}
+
+	// Today's statements on the old rows.
+	databaseMigrationTestMigrate(conn, DATABASE_MIGRATIONS[:])
+	tombstone: common.AttachmentBlobID
+	for &value in tombstone {
+		value = 0xa2
+	}
+	for listed in ([]int{1, 0}) {
+		pass := attachmentSQLTestRun(
+			conn,
+			common.DatabaseAttachmentRequest{action = .TombstoneFiles, limit = 10},
+		)
+		assert(
+			len(pass.blobs) == listed && (listed == 0 || pass.blobs[0].blobId == tombstone),
+			fmt.tprintf("expected the old tombstone in one pass, got %v", pass.blobs),
+		)
+		attachmentSQLTestFilesDeleted(conn, tombstone)
+	}
+	for days, index in ([]int{0, 365, 365}) {
+		pruned := attachmentSQLTestRun(
+			conn,
+			common.DatabaseAttachmentRequest{action = .PruneRemovals, keepDays = days},
+		)
+		assert(
+			pruned.deleted == (index == 1 ? 1 : 0),
+			fmt.tprintf("expected the entry of 400 days ago deleted once, got %v", pruned.deleted),
+		)
+	}
 }

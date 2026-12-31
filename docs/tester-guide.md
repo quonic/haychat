@@ -285,9 +285,11 @@ try and what to tell us.
 - **Grid and focus:** click a tile to show it large, click again or press Esc for the grid;
   right-click a tile for its menu. With three or more people sharing, check the grid stays
   readable as people start and stop.
-- **Looking away:** while you are in voice, open another room or a direct message: video
-  pauses for you and voice keeps playing; coming back brings the pictures back within a second
-  or two.
+- **Looking away:** while you are in voice, open another room, a direct message or settings: one
+  stream goes on in a small picture at the top right, the others pause, and voice keeps playing.
+  Coming back (also by a click on the picture) brings them back within a second or two. Tell us
+  when it shows somebody else than you expect, or covers what you need; it can be dragged to
+  another corner, and **×** hides it.
 - **Encrypted rooms (🔒):** the same in an encrypted room, and when someone is removed from it
   while video runs.
 - **A long call:** keep a camera and a screen share running for 20 minutes or more, on a laptop
@@ -326,7 +328,7 @@ Known limits of this test build:
   720p and 30 fps, within the limits the server's admin sets.
 - On a network that loses packets, a picture freezes until the next full picture arrives;
   more on this in [video-manual-test.md](video-manual-test.md#measurements).
-- No pop-out windows or picture-in-picture yet.
+- No pop-out windows yet.
 
 ## What to Test
 

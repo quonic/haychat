@@ -7,6 +7,7 @@ import "core:log"
 import "core:math"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -103,6 +104,32 @@ testVoiceGateOpensAfterAttack :: proc(t: ^testing.T) {
 	result := gateFeed(&gate, -20)
 	assert(result.transmit && !result.endOfSpurt, "expected the second loud frame to open")
 	assert(gate.open, "expected the gate to be open")
+	assert(result.lookBack, "expected the first loud frame to be sent with it")
+	assert(!gateFeed(&gate, -20).lookBack, "expected no look-back while the gate is open")
+}
+
+// The frame before the opening one may only be sent when it belongs to the same attack (#35).
+@(test)
+testVoiceGateLooksBackOnlyWithinAnAttack :: proc(t: ^testing.T) {
+	gate: VoiceGate
+	_ = gateFeed(&gate, -20)
+	_ = VoiceGate_update(&gate, {levelDB = -20, thresholdDB = -45, muted = true})
+	result := gateFeed(&gate, -20)
+	assert(!result.transmit && !result.lookBack, "expected a mute to restart the attack")
+	assert(gateFeed(&gate, -20).lookBack, "expected the first frame after the mute to be sent")
+
+	gate = {}
+	_ = gateFeed(&gate, -20)
+	result = gateFeed(&gate, -20, .PushToTalk, true)
+	assert(
+		result.transmit && !result.lookBack,
+		"expected push-to-talk to send nothing from before the key",
+	)
+	for _ in 0 ..< VOICE_PTT_TAIL_FRAMES {
+		result = gateFeed(&gate, -20, .PushToTalk)
+		assert(!result.lookBack, "expected no look-back in the tail")
+	}
+	assert(!gateFeed(&gate, -20).transmit, "expected voice activity to need a new attack")
 }
 
 @(test)
@@ -420,14 +447,10 @@ testVoiceEngineLoopbackPlaysTheTone :: proc(t: ^testing.T) {
 		fmt.tprintf("expected one mixed frame per step, got %d samples", len(samples)),
 	)
 	stats := snapshot.stats
-	// The VAD attack holds back the first frame; every later frame is sent.
+	// The VAD attack holds the first frame back until the second one, so every frame is sent.
 	assert(
-		stats.framesSent == FRAMES - VOICE_VAD_ATTACK_FRAMES + 1,
-		fmt.tprintf(
-			"expected %d frames sent, got %v",
-			FRAMES - VOICE_VAD_ATTACK_FRAMES + 1,
-			stats,
-		),
+		stats.framesSent == FRAMES && stats.framesGated == 0,
+		fmt.tprintf("expected %d frames sent, got %v", FRAMES, stats),
 	)
 	assert(snapshot.frameSequence == FRAMES, "expected the media clock to count every frame")
 	assert(
@@ -678,7 +701,7 @@ testVoiceEngineFileSourceFeedsTheEncoder :: proc(t: ^testing.T) {
 	snapshot := VoiceEngine_snapshot(engine)
 	VoiceEngine_close(engine)
 	assert(
-		snapshot.stats.framesSent == 50 - VOICE_VAD_ATTACK_FRAMES + 1 + VOICE_VAD_HANGOVER_FRAMES,
+		snapshot.stats.framesSent == 50 + VOICE_VAD_HANGOVER_FRAMES,
 		fmt.tprintf("expected the file plus the hangover to be sent, got %v", snapshot.stats),
 	)
 	assert(
@@ -693,6 +716,253 @@ testVoiceEngineFileSourceFeedsTheEncoder :: proc(t: ^testing.T) {
 		0.4,
 		"file source",
 	)
+}
+
+VOICE_LOOK_BACK_TEST_PACKETS :: 64
+
+@(private = "file")
+VoiceLookBackPackets :: struct {
+	count:     int,
+	sequences: [VOICE_LOOK_BACK_TEST_PACKETS]u32,
+	lengths:   [VOICE_LOOK_BACK_TEST_PACKETS]int,
+	flags:     [VOICE_LOOK_BACK_TEST_PACKETS]u8,
+	data:      [VOICE_LOOK_BACK_TEST_PACKETS][common.VOICE_OPUS_MAX_BYTES]u8,
+}
+
+@(private = "file")
+voiceLookBackOnOutbound :: proc(userdata: rawptr, frame: VoiceOutboundFrame) {
+	packets := (^VoiceLookBackPackets)(userdata)
+	assert(packets.count < VOICE_LOOK_BACK_TEST_PACKETS, "more packets than expected")
+	packets.sequences[packets.count] = frame.frameSequence
+	packets.flags[packets.count] = frame.flags
+	packets.lengths[packets.count] = copy(packets.data[packets.count][:], frame.opus)
+	packets.count += 1
+}
+
+// The first loud frame of each talk spurt is sent before the one that opens the gate, as it left
+// the processing (here the input gain), and through the same encoder in its order: the packets are
+// those of an encoder that got the spurts' frames one after another (#35).
+@(test)
+testVoiceEngineSendsTheFrameBeforeTheOpeningOne :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	FRAMES :: 60
+	GAIN :: f32(0.5)
+	// Two talks, and one loud frame between them that opens nothing.
+	loud :: proc(index: int) -> bool {
+		return (index >= 5 && index < 10) || index == 30 || (index >= 35 && index < 40)
+	}
+	dir := configTestCreateTempDir("haychat_voice_look_back")
+	defer configTestRemovePathIfExists(dir)
+	path := configTestJoinPath({dir, "in.f32"})
+	input := make([]f32, FRAMES * common.VOICE_FRAME_SAMPLES)
+	defer delete(input)
+	for index in 0 ..< FRAMES {
+		if loud(index) {
+			// Every frame another tone, so no packet can pass for another frame's.
+			voiceTestTone(
+				input[index * common.VOICE_FRAME_SAMPLES:][:common.VOICE_FRAME_SAMPLES],
+				300 + 50 * f64(index),
+				0.4,
+			)
+		}
+	}
+	assert(
+		os.write_entire_file(path, mem.slice_to_bytes(input)) == nil,
+		"expected to write input",
+	)
+
+	packets := new(VoiceLookBackPackets)
+	defer free(packets)
+	engine := VoiceEngine_create(
+		{
+			source = {kind = .File, path = path},
+			sink = {kind = .Null},
+			inputGain = GAIN,
+			unpaced = true,
+			onOutbound = voiceLookBackOnOutbound,
+			outboundUserdata = packets,
+		},
+	)
+	defer VoiceEngine_destroy(engine)
+	assert(VoiceEngine_open(engine), VoiceEngine_lastError(engine))
+	for _ in 0 ..< FRAMES {
+		VoiceEngine_step(engine)
+	}
+	stats := VoiceEngine_snapshot(engine).stats
+	assert(
+		stats.framesSent == u64(packets.count) &&
+		stats.framesSent + stats.framesGated == FRAMES,
+		fmt.tprintf("expected every frame counted once, got %v", stats),
+	)
+
+	encoder, code := opus.createVoiceEncoder(common.VOICE_SAMPLE_RATE, opus.VOICE_ENCODER_SETTINGS)
+	assert(encoder != nil, opus.errorString(code))
+	defer opus.destroyEncoder(encoder)
+	SPURT :: 5 + VOICE_VAD_HANGOVER_FRAMES
+	assert(
+		packets.count == 2 * SPURT,
+		fmt.tprintf("expected two spurts of %d frames, got %d", SPURT, packets.count),
+	)
+	for index in 0 ..< packets.count {
+		sequence := index < SPURT ? 5 + index : 35 + index - SPURT
+		assert(
+			packets.sequences[index] == u32(sequence),
+			fmt.tprintf("packet %d: expected %d, got %d", index, sequence, packets.sequences[index]),
+		)
+		pcm: [common.VOICE_FRAME_SAMPLES]f32
+		copy(pcm[:], input[sequence * common.VOICE_FRAME_SAMPLES:])
+		for &sample in pcm {
+			sample *= GAIN
+		}
+		expected: [common.VOICE_OPUS_MAX_BYTES]u8
+		length := opus.encodeFloat(encoder, pcm[:], expected[:])
+		assert(
+			string(packets.data[index][:packets.lengths[index]]) == string(expected[:length]),
+			fmt.tprintf("expected packet %d to be frame %d as captured", index, sequence),
+		)
+	}
+}
+
+// What was said before a mute ended or before the push-to-talk key went down stays here, also when
+// it was loud and the gate opens right after (#35).
+@(test)
+testVoiceEngineNeverLooksBackPastAMuteOrTheKey :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	packets := new(VoiceLookBackPackets)
+	defer free(packets)
+	engine := VoiceEngine_create(
+		{
+			source = {kind = .Tone, toneHz = 440},
+			sink = {kind = .Null},
+			unpaced = true,
+			onOutbound = voiceLookBackOnOutbound,
+			outboundUserdata = packets,
+		},
+	)
+	defer VoiceEngine_destroy(engine)
+	assert(VoiceEngine_open(engine), VoiceEngine_lastError(engine))
+	steps := [?]struct {
+		muted: bool,
+		mode:  VoiceGateMode,
+		key:   bool,
+	} {
+		{mode = .VoiceActivity}, // 0: loud, waits for a second one
+		{mode = .VoiceActivity, muted = true}, // 1
+		{mode = .VoiceActivity}, // 2: the first after the mute
+		{mode = .VoiceActivity}, // 3: opens, 2 goes first
+		{mode = .VoiceActivity, muted = true}, // 4
+		{mode = .VoiceActivity}, // 5: loud, waits
+		{mode = .PushToTalk}, // 6: no key
+		{mode = .PushToTalk, key = true}, // 7: the key
+		{mode = .PushToTalk, key = true, muted = true}, // 8
+		{mode = .VoiceActivity}, // 9: loud, waits
+		{mode = .PushToTalk, key = true}, // 10: the key right after it
+	}
+	for step in steps {
+		VoiceEngine_setMuted(engine, step.muted)
+		VoiceEngine_setGateMode(engine, step.mode)
+		VoiceEngine_setPushToTalk(engine, step.key)
+		VoiceEngine_step(engine)
+	}
+	sent := packets.sequences[:packets.count]
+	assert(
+		slice.equal(sent, []u32{2, 3, 7, 10}),
+		fmt.tprintf("expected only 2, 3, 7 and 10 to be sent, got %v", sent),
+	)
+}
+
+// The same when the mute or the change of mode came and went between two frames, where the gate
+// sees neither, and when the capture stalled between the two loud frames (#35). An open gate goes
+// on: its spurt keeps the hangover and the end-of-spurt frame.
+@(test)
+testVoiceEngineDropsTheHeldFrameOfABrokenAttack :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	Interruption :: enum {
+		None,
+		Mute,
+		Unmute,
+		OtherMode,
+		SameMode,
+		ShortStall,
+		Stall,
+	}
+	interrupt :: proc(engine: ^VoiceEngine, how: Interruption) {
+		switch how {
+		case .None:
+		case .Mute:
+			VoiceEngine_setMuted(engine, true)
+			VoiceEngine_setMuted(engine, false)
+		case .Unmute:
+			VoiceEngine_setMuted(engine, false)
+		case .OtherMode:
+			VoiceEngine_setGateMode(engine, .PushToTalk)
+			VoiceEngine_setGateMode(engine, .VoiceActivity)
+		case .SameMode:
+			VoiceEngine_setGateMode(engine, .VoiceActivity)
+		case .ShortStall:
+			engine.mediaClockMS += VOICE_LOOK_BACK_MAX_AGE_MS - VOICE_FRAME_MS
+		case .Stall:
+			engine.mediaClockMS += VOICE_LOOK_BACK_MAX_AGE_MS
+		}
+	}
+	cases := [Interruption][]u32 {
+		.None       = {0, 1, 2},
+		.Mute       = {1, 2},
+		.Unmute     = {0, 1, 2},
+		.OtherMode  = {1, 2},
+		.SameMode   = {0, 1, 2},
+		.ShortStall = {0, 1, 2},
+		.Stall      = {1, 2},
+	}
+	for expected, how in cases {
+		packets := new(VoiceLookBackPackets)
+		defer free(packets)
+		engine := VoiceEngine_create(
+			{
+				source = {kind = .Tone, toneHz = 440},
+				sink = {kind = .Null},
+				unpaced = true,
+				onOutbound = voiceLookBackOnOutbound,
+				outboundUserdata = packets,
+			},
+		)
+		defer VoiceEngine_destroy(engine)
+		assert(VoiceEngine_open(engine), VoiceEngine_lastError(engine))
+		VoiceEngine_step(engine)
+		interrupt(engine, how)
+		VoiceEngine_step(engine)
+		VoiceEngine_step(engine)
+		sent := packets.sequences[:packets.count]
+		assert(
+			slice.equal(sent, expected),
+			fmt.tprintf("%v: expected %v to be sent, got %v", how, expected, sent),
+		)
+		stats := VoiceEngine_snapshot(engine).stats
+		assert(
+			stats.framesSent + stats.framesGated == 3,
+			fmt.tprintf("%v: expected every frame counted once, got %v", how, stats),
+		)
+
+		// Now the gate is open: the same between two frames of the hangover changes nothing.
+		VoiceEngine_setVADThreshold(engine, 0)
+		for step in 0 ..< VOICE_VAD_HANGOVER_FRAMES + 5 {
+			if step == 3 {
+				interrupt(engine, how)
+			}
+			VoiceEngine_step(engine)
+		}
+		assert(
+			packets.count == len(expected) + VOICE_VAD_HANGOVER_FRAMES &&
+			packets.flags[packets.count - 1] & common.VOICE_FRAME_FLAG_END_OF_SPURT != 0,
+			fmt.tprintf("%v: expected the whole hangover, got %d", how, packets.count),
+		)
+	}
 }
 
 // Everything that adds to a speaker's delay is counted, so dev/voice-proof.sh can account for it

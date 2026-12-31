@@ -221,8 +221,8 @@ ContextMenuAction :: enum u8 {
 	EditMessage,
 	DeleteMessage,
 	AdminDeleteMessage,
-	// Video (#208): a tile's Focus or Back to grid, Watch and Stop watching. (Pop out and
-	// Picture-in-picture come with their follow-ups.)
+	// Video (#208): a tile's Focus or Back to grid, Watch and Stop watching. (Pop out comes with
+	// its follow-up.)
 	VideoFocus,
 	VideoUnfocus,
 	VideoWatch,
