@@ -40,6 +40,19 @@ accountTestLock :: proc(
 	return locked
 }
 
+// Signs a locked key that was changed by hand again, as somebody with the account key can.
+accountTestSignLock :: proc(privateKey: common.IdentityPrivateKeyBytes, locked: ^LockedAccountKey) {
+	publicKey, keyOK := common.identityPublicKeyFromPrivateKey(privateKey)
+	assert(keyOK, "expected an account key")
+	signed := make([dynamic]u8, context.temp_allocator)
+	append(&signed, "haychat-account-lock-sig-v1")
+	append(&signed, ..publicKey[:])
+	append(&signed, ..locked[:112])
+	signature, ok := common.signBytes(privateKey, signed[:])
+	assert(ok, "expected a signature")
+	copy(locked[112:], signature[:])
+}
+
 // Gives the profile in dir a passphrase, with every step done: account.dat, a key of this
 // computer's own, and no account key in config.json.
 accountTestLockProfile :: proc(config: ^Config, dir: string, lockedAt: u64) {

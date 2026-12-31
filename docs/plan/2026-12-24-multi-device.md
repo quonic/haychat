@@ -445,7 +445,8 @@ Locked account key, 176 bytes
   1    1   kdf = 1 (argon2id, version 0x13)
   2    2   zero
   4    12  memory in KiB (65536), passes (3), parallelism (1), 4 bytes each, as in PR #278's header
-  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces
+  16   8   lockedAt, Unix seconds; at least one more than in the copy it replaces, never 0 and
+           never the greatest number, which nothing could come after (12.2)
   24   16  salt
   40   24  nonce
   64   48  XChaCha20-Poly1305(argon2id(passphrase, salt), nonce, account key seed (32),
@@ -2639,9 +2640,17 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 | "I have the passphrase", though a clear key is on it | Only that: the notice about it goes away. A thief who can say it has the clear key, and then the account is lost anyway (the table above). |
 
 With the clear key from before the passphrase a thief can sign a copy of their own, with a passphrase
-that the user does not know and any date, also the last one that there is, after which no other
-passphrase can be set. The user hears "Your account has a new passphrase". They could do as much
-harm with a list, so this changes nothing: whoever has had the clear key has the account for good.
+that the user does not know and any date. The user hears "Your account has a new passphrase". They
+could do as much harm with a list, so this changes nothing: whoever has had the clear key has the
+account for good.
+
+**The last date.** The greatest number is refused as a date, so one more than a date never starts at
+zero again. That alone would only move the end: a copy could be dated one second earlier, and the next
+one would need the date that is refused. So the next one gets the same date then, and its bytes decide,
+as for two that are set in one second. The user can go on changing the passphrase, though it may take
+more than one try, unless the thief has made the copy with bytes that no other can exceed
+(`testACopyOfTheLastSecondDoesNotEndTheChanges`). No rule could prevent that without comparing the date
+with the computer's clock, and then a wrong clock would keep a user from their own passphrase.
 
 ## 13. How this fits forward secrecy (#85, PR #279)
 
