@@ -16,10 +16,11 @@ import "core:time"
 // written to the disk (PROFILE_DELETE_MARK_NAME), and it goes last. loadConfig, which every start
 // goes through, finishes what a mark says and loads nothing.
 //
-// Nothing outside the profile is ever touched. Each step goes from a directory that is open to a
-// name in it (delete_files_linux.odin, delete_files_windows.odin) and follows no link: a link is
-// deleted itself, and what it leads to is left and named. In the profile's own directory only the
-// names that HayChat gives are deleted. A file that somebody else put there is left and named too.
+// Nothing outside the profile is ever touched, and nothing in a directory without the mark. Each
+// step goes from a directory that is open to a name in it (delete_files_linux.odin,
+// delete_files_windows.odin) and follows no link: a link is deleted itself, and what it leads to is
+// left and named. Only the names that HayChat gives are deleted, in keys and cache as well, where a
+// user may have put a key backup. What somebody else made is left and named too.
 //
 // The keys go first. Without storage.key the messages and the key stores that are still there
 // cannot be read by anybody, and without config.json and account.dat nobody has the account's key.
@@ -27,6 +28,10 @@ import "core:time"
 // somewhere else, so that HayChat could not promise what it seems to do.
 
 PROFILE_DELETE_MARK_NAME :: "delete-everything"
+// What is in it, so that no other file with this name has a profile deleted.
+PROFILE_DELETE_MARK_TEXT ::
+	"HayChat was asked to delete everything that it has in this folder. It goes on with that " +
+	"when it is started.\n"
 
 // The order in which they go.
 @(private = "file")
@@ -36,7 +41,7 @@ ProfileFileKind :: enum u8 {
 	Temporary,
 	KeyStores,
 	Messages,
-	Last, // the mark, and then the lock
+	Last, // the lock, and then the mark
 	NotOurs,
 }
 
@@ -64,9 +69,6 @@ ProfileDeletion :: struct {
 }
 
 PROFILE_REST_MAX :: 20
-// How deep directories may be in one another. HayChat's own go down to three.
-@(private = "file")
-PROFILE_DELETE_DEPTH_MAX :: 32
 // Windows does not delete a file that somebody has open, and a virus scanner often has one for a
 // moment. How long one deletion waits for that in all.
 @(private = "file")
@@ -83,6 +85,7 @@ ProfileDeletion_deinit :: proc(deletion: ^ProfileDeletion) {
 	deletion^ = {}
 }
 
+// Of a name in the profile's own directory.
 @(private = "file")
 profileFileKind :: proc(name: string) -> ProfileFileKind {
 	switch name {
@@ -116,12 +119,31 @@ profileFileKind :: proc(name: string) -> ProfileFileKind {
 	return .NotOurs
 }
 
+// Whether HayChat gives this name to something in one of its directories: at depth 1 right in it,
+// and at depth 2 in a directory in that. Nothing goes deeper.
+@(private = "file")
+profileInsideIsOurs :: proc(kind: ProfileFileKind, name: string, depth: int) -> bool {
+	switch {
+	case kind == .KeyStores && depth == 1:
+		fingerprint := strings.trim_suffix(name, ".json")
+		isStore := len(fingerprint) < len(name) && keyStoreFingerprintIsValid(fingerprint)
+		return isStore || name == OWN_MESSAGES_FILE_NAME || leftoverNameIsOurs(name)
+	case kind == .Messages && depth == 1:
+		return keyStoreFingerprintIsValid(name)
+	case kind == .Messages && depth == 2:
+		_, _, _, isCache := messageCacheParseFileName(name)
+		return isCache || leftoverNameIsOurs(name)
+	}
+	return false
+}
+
 // Writes the mark. Only when it is on the disk may anything be deleted: after an error nothing is,
 // and the profile is as it was.
 profileDeleteBegin :: proc(profileDir: string) -> os.Error {
 	path := joinPath(profileDir, PROFILE_DELETE_MARK_NAME)
 	defer delete(path)
-	writeFileAtomically(path, nil, {.Flush}) or_return
+	text := PROFILE_DELETE_MARK_TEXT
+	writeFileAtomically(path, transmute([]u8)text, {.Flush}) or_return
 	if err := syncDirectory(profileDir); err != nil {
 		os.remove(path)
 		return err
@@ -134,13 +156,17 @@ profileDeleteIsBegun :: proc(profileDir: string) -> bool {
 	path := joinPath(profileDir, PROFILE_DELETE_MARK_NAME)
 	defer delete(path)
 	info, err := os.lstat(path, context.temp_allocator)
-	return err == nil && info.type == .Regular
+	if err != nil || info.type != .Regular || info.size != len(PROFILE_DELETE_MARK_TEXT) {
+		return false
+	}
+	text, readErr := os.read_entire_file(path, context.temp_allocator)
+	return readErr == nil && string(text) == PROFILE_DELETE_MARK_TEXT
 }
 
 // Deletes what HayChat has in profileDir, as far as it can, and says what is left. Nothing in it
-// may be open. When everything is gone the mark, the lock and the directory go too, and this
+// may be open. When everything is gone the lock, the mark and the directory go too, and this
 // process's lock on the profile is released: HayChat can then be started here like for the first
-// time.
+// time. Without the mark it deletes nothing (profileDeleteBegin).
 //
 // May take seconds, so it is not for the window's thread. It can be called again.
 profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
@@ -159,12 +185,23 @@ profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
 		return
 	}
 	slice.sort(names[:])
+	// In the directory that is open now, whatever led to it when the mark was written.
+	if !slice.contains(names[:], PROFILE_DELETE_MARK_NAME) {
+		for name in names {
+			if kind := profileFileKind(name); kind != .NotOurs && kind != .Last {
+				path := joinPath(profileDir, name)
+				defer delete(path)
+				ProfileDeletion_add(&deletion, .NotDeleted, path)
+			}
+		}
+		return
+	}
 	for kind in ProfileFileKind.StorageKey ..= ProfileFileKind.Messages {
 		for name in names {
 			if profileFileKind(name) == kind {
 				path := joinPath(profileDir, name)
 				defer delete(path)
-				ProfileDeletion_tree(&deletion, &directory, name, path, 0)
+				ProfileDeletion_tree(&deletion, &directory, name, path, kind, 0)
 			}
 		}
 		// So that a power cut does not bring the keys back while the rest goes.
@@ -182,11 +219,11 @@ profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
 	if deletion.failed {
 		return
 	}
-	for name in ([]string{PROFILE_DELETE_MARK_NAME, PROFILE_LOCK_FILE_NAME}) {
+	for name in ([]string{PROFILE_LOCK_FILE_NAME, PROFILE_DELETE_MARK_NAME}) {
 		if slice.contains(names[:], name) {
 			path := joinPath(profileDir, name)
 			defer delete(path)
-			ProfileDeletion_tree(&deletion, &directory, name, path, 0)
+			ProfileDeletion_tree(&deletion, &directory, name, path, .Last, 0)
 			if deletion.failed {
 				return
 			}
@@ -231,13 +268,14 @@ ProfileDeletion_add :: proc(
 	)
 }
 
-// Deletes name in parent, and if it is a directory everything in it. path is for what is said
-// about it.
+// Deletes name in parent, and if it is a directory what HayChat has in it. path is for what is said
+// about it, and kind and depth say where it is (profileInsideIsOurs).
 @(private = "file")
 ProfileDeletion_tree :: proc(
 	deletion: ^ProfileDeletion,
 	parent: ^DeleteDirectory,
 	name, path: string,
+	kind: ProfileFileKind,
 	depth: int,
 ) {
 	directory, isDirectory, openErr := deleteDirectoryInside(parent, name)
@@ -260,7 +298,7 @@ ProfileDeletion_tree :: proc(
 	defer deleteDirectoryClose(&directory)
 	names, readErr := deleteDirectoryNames(&directory)
 	defer profileDeleteNames(&names)
-	if readErr != nil || depth >= PROFILE_DELETE_DEPTH_MAX {
+	if readErr != nil {
 		ProfileDeletion_add(deletion, .NotDeleted, path, cause = readErr)
 		return
 	}
@@ -268,7 +306,11 @@ ProfileDeletion_tree :: proc(
 	for inside in names {
 		insidePath := joinPath(path, inside)
 		defer delete(insidePath)
-		ProfileDeletion_tree(deletion, &directory, inside, insidePath, depth + 1)
+		if profileInsideIsOurs(kind, inside, depth + 1) {
+			ProfileDeletion_tree(deletion, &directory, inside, insidePath, kind, depth + 1)
+		} else {
+			ProfileDeletion_add(deletion, .NotOurs, insidePath)
+		}
 	}
 	deleteDirectoryClose(&directory)
 	err := ProfileDeletion_entry(deletion, parent, name, path, true)
@@ -339,9 +381,9 @@ ProfileRest_text :: proc(rest: ProfileRest) -> string {
 	case .NotOurs:
 		return fmt.tprintf("%s: HayChat did not make it", path)
 	case .Linked:
-		return fmt.tprintf("%s: %s was only a link to it", target, path)
+		return fmt.tprintf("%s: %s was only a link to it. HayChat's files are in it", target, path)
 	case .EmptyDirectory:
-		return fmt.tprintf("%s: an empty folder that could not be deleted", path)
+		return fmt.tprintf("%s: an empty folder. HayChat could not delete it", path)
 	}
 	return ""
 }
@@ -350,7 +392,7 @@ profileDeleteErrorText :: proc(cause: os.Error) -> string {
 	PERMISSION :: "HayChat may not delete it"
 	#partial switch code in cause {
 	case nil:
-		return "there are too many folders in one another"
+		return "nothing says any more that it is to be deleted"
 	case os.Platform_Error:
 		when ODIN_OS == .Windows {
 			if fileErrorIsBlocked(cause) {

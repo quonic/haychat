@@ -9,6 +9,10 @@ import win "core:sys/windows"
 // as long as it is, its path leads to it and to nothing else. A link or a junction is told by its
 // own attributes (a reparse point), before it is opened and again on what was opened.
 
+// The longest path that Windows has, in UTF-16.
+@(private = "file")
+WINDOWS_PATH_MAX :: 32767
+
 DeleteDirectory :: struct {
 	handle: win.HANDLE,
 	path:   string, // Owned, verbatim (windows_path.odin)
@@ -24,6 +28,22 @@ deleteDirectoryOpen :: proc(path: string) -> (directory: DeleteDirectory, err: o
 		err = deleteLastError()
 		delete(verbatim)
 		return
+	}
+	// Where the links on the way lead now. A network drive may not say it.
+	final := make([]u16, WINDOWS_PATH_MAX)
+	defer delete(final)
+	size := win.GetFinalPathNameByHandleW(
+		handle,
+		cstring16(raw_data(final)),
+		win.DWORD(len(final)),
+		0,
+	)
+	if size > 0 && int(size) < len(final) {
+		if name, nameErr := win.utf16_to_utf8(final[:size], context.allocator);
+		   nameErr == nil && len(name) > 0 {
+			delete(verbatim)
+			verbatim = name
+		}
 	}
 	return {handle, verbatim}, nil
 }
@@ -87,7 +107,8 @@ deleteDirectoryNames :: proc(
 			-1,
 			context.allocator,
 		)
-		if nameErr != nil || name == "." || name == ".." {
+		// An empty one would be the directory itself again.
+		if nameErr != nil || name == "" || name == "." || name == ".." {
 			delete(name)
 		} else {
 			append(&names, name)

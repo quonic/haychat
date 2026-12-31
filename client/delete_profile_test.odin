@@ -11,6 +11,11 @@ import "core:testing"
 
 @(private = "file")
 RANDOM :: "0123456789abcdef0123456789abcdef"
+@(private = "file")
+OTHER_RANDOM :: "fedcba9876543210fedcba9876543210"
+// A server's fingerprint.
+@(private = "file")
+SERVER :: RANDOM + RANDOM
 
 // Every kind of file that HayChat makes in a profile.
 @(private = "file", rodata)
@@ -28,23 +33,33 @@ OURS := [?]string {
 	"raise-0123456789abcdef",
 	"raise-0123456789abcdef.4711",
 	"haychat.lock",
-	"keys/abc.json",
+	"keys/" + SERVER + ".json",
+	"keys/" + SERVER + ".json.tmp",
+	"keys/haychat-" + RANDOM + ".tmp",
 	"keys/own-messages.dat",
-	"keys.import-" + RANDOM + "/abc.json",
-	"keys.old-" + RANDOM + "/abc.json",
-	"cache/server/d2.hcmsgs",
-	"cache/server/deeper/r1.hcmsgs",
-	"cache.import-" + RANDOM + "/server/d2.hcmsgs",
-	"cache.old-" + RANDOM + "/server/d2.hcmsgs",
+	"keys.import-" + RANDOM + "/" + SERVER + ".json",
+	"keys.old-" + RANDOM + "/" + SERVER + ".json",
+	"cache/" + SERVER + "/d2.hcmsgs",
+	"cache/" + SERVER + "/r1.hcmsgs",
+	"cache/" + SERVER + "/r1.hcmsgs.01234567.damaged",
+	"cache/" + SERVER + "/r1.hcmsgs.unreadable-1",
+	"cache/" + SERVER + "/haychat-" + RANDOM + ".tmp",
+	"cache.import-" + RANDOM + "/" + SERVER + "/d2.hcmsgs",
+	"cache.old-" + RANDOM + "/" + SERVER + "/d2.hcmsgs",
 }
 
-// Names that look alike but were given by somebody.
+// Names that look alike but were given by somebody, also in HayChat's own directories.
 @(private = "file", rodata)
 FOREIGN := [?]string {
 	"account.dat.kept-old",
+	"cache.old-" + RANDOM + "/" + SERVER + "/deeper/r1.hcmsgs",
+	"cache/" + SERVER + "/r1.hcmsgs.copy",
+	"cache/letters/d2.hcmsgs",
 	"config.json.bak",
 	"haychat-notes.tmp",
-	"keys.bak/abc.json",
+	"keys.bak/" + SERVER + ".json",
+	"keys/" + SERVER,
+	"keys/haychat-keys-2026-12-24.hckeys",
 	"notes.txt",
 	"raise-me",
 	"storage.key.damaged-",
@@ -109,24 +124,82 @@ testDeletingAProfileKeepsWhatIsNotHayChats :: proc(t: ^testing.T) {
 	deletion := profileDelete(dir)
 	defer ProfileDeletion_deinit(&deletion)
 	testing.expect(t, !deletion.failed)
-	expected := make([dynamic]string, context.temp_allocator)
-	for name in FOREIGN {
-		append(&expected, strings.split(name, "/", context.temp_allocator)[0])
-	}
-	left := keyBackupTestNames(dir)
-	testing.expectf(t, slice.equal(left, expected[:]), "got %v", left)
-	for rest, index in deletion.rest {
+	theirs := FOREIGN
+	left := profileFiles(dir)
+	testing.expectf(t, slice.equal(left, theirs[:]), "got %v", left)
+	for rest in deletion.rest {
 		testing.expect_value(t, rest.kind, ProfileRestKind.NotOurs)
-		testing.expect_value(t, rest.path, joinPathTemp(dir, expected[index]))
+		// The file, or the directory that it is in.
+		path, _ := strings.replace_all(rest.path, "\\", "/", context.temp_allocator)
+		isNamed := false
+		for name in FOREIGN {
+			isNamed ||= strings.has_prefix(keyBackupTestJoin(dir, name), path)
+		}
+		testing.expectf(t, isNamed && len(path) > len(dir), "got %s", path)
 	}
-	testing.expect_value(t, len(deletion.rest), len(expected))
+	testing.expect_value(t, len(deletion.rest), len(FOREIGN))
 }
 
-@(private = "file")
-joinPathTemp :: proc(dir, name: string) -> string {
-	path := joinPath(dir, name)
-	defer delete(path)
-	return strings.clone(path, context.temp_allocator)
+// Without the mark nothing is deleted, and it is not said that everything is gone. A file with the
+// mark's name that HayChat did not write is no mark.
+@(test)
+testNothingIsDeletedThatWasNotBegun :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_unasked")
+	defer configTestRemovePathIfExists(root)
+	dir := makeProfile(root, others = true)
+	before := len(profileFiles(dir))
+	deletion := profileDelete(dir)
+	defer ProfileDeletion_deinit(&deletion)
+	testing.expect(t, deletion.failed)
+	for rest in deletion.rest {
+		testing.expect_value(t, rest.kind, ProfileRestKind.NotDeleted)
+	}
+	write(dir, PROFILE_DELETE_MARK_NAME)
+	testing.expect(t, !profileDeleteIsBegun(dir))
+	err := profileDeleteFinish(dir)
+	testing.expect_value(t, err.kind, ConfigErrorKind.None)
+	testing.expect_value(t, len(profileFiles(dir)), before + 1)
+}
+
+// The profile's path may be a link, as somebody has it who keeps the profile on another disk. What
+// HayChat has there goes. The rest of that directory, the directory and the link stay. A link that
+// leads somewhere else when the deletion goes on has nothing deleted there.
+@(test)
+testDeletingAProfileThatIsALink :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_linked")
+	defer configTestRemovePathIfExists(root)
+	link := keyBackupTestJoin(root, "haychat")
+	place := makeProfile(root)
+	write(place, "holiday.jpg")
+	write(root, "beside.txt")
+	assert(keyBackupTestLinkDirectory(place, link), "expected a link")
+	begin(t, link)
+
+	// The link is changed to another profile.
+	other := keyBackupTestJoin(root, "other")
+	write(other, "config.json")
+	write(other, "keys", "own-messages.dat")
+	os.remove(link)
+	assert(keyBackupTestLinkDirectory(other, link), "expected a link")
+	err := profileDeleteFinish(link)
+	testing.expect_value(t, err.kind, ConfigErrorKind.None)
+	wrong := profileDelete(link)
+	defer ProfileDeletion_deinit(&wrong)
+	testing.expect(t, wrong.failed)
+	testing.expect_value(t, len(profileFiles(other)), 2)
+
+	os.remove(link)
+	assert(keyBackupTestLinkDirectory(place, link), "expected a link")
+	deletion := profileDelete(link)
+	defer ProfileDeletion_deinit(&deletion)
+	testing.expect(t, !deletion.failed)
+	testing.expect_value(t, len(deletion.rest), 1)
+	left := profileFiles(place)
+	testing.expectf(t, slice.equal(left, []string{"holiday.jpg"}), "got %v", left)
+	names := keyBackupTestNames(root)
+	expected := []string{"beside.txt", "haychat", "other", "profile"}
+	testing.expectf(t, slice.equal(names, expected), "got %v", names)
+	testing.expect_value(t, len(profileFiles(other)), 2)
 }
 
 // A link in the profile goes, wherever it is, and what it leads to stays and is named: also when it
@@ -138,13 +211,15 @@ testDeletingAProfileFollowsNoLink :: proc(t: ^testing.T) {
 	defer configTestRemovePathIfExists(root)
 	dir := makeProfile(root)
 	outside := keyBackupTestJoin(root, "outside")
-	write(outside, "cache", "letter.txt")
-	write(outside, "keys", "abc.json")
+	write(outside, "cache", SERVER, "d2.hcmsgs")
+	write(outside, "keys", "own-messages.dat")
 	configTestRemovePathIfExists(keyBackupTestJoin(dir, "cache"))
+	old := keyBackupTestJoin(dir, "cache.old-" + RANDOM)
+	configTestRemovePathIfExists(keyBackupTestJoin(old, SERVER))
 	links := [?][2]string {
 		{keyBackupTestJoin(outside, "cache"), keyBackupTestJoin(dir, "cache")},
-		{keyBackupTestJoin(outside, "keys"), keyBackupTestJoin(dir, "keys", "more")},
-		{keyBackupTestJoin(outside, "keys"), keyBackupTestJoin(dir, "keys.old-" + RANDOM, "x")},
+		{keyBackupTestJoin(outside, "keys"), keyBackupTestJoin(dir, "keys.old-" + OTHER_RANDOM)},
+		{keyBackupTestJoin(outside, "cache", SERVER), keyBackupTestJoin(old, SERVER)},
 	}
 	for link in links {
 		assert(keyBackupTestLinkDirectory(link[0], link[1]), "expected a link")
@@ -152,13 +227,13 @@ testDeletingAProfileFollowsNoLink :: proc(t: ^testing.T) {
 	expected := len(links)
 	when ODIN_OS != .Windows {
 		// Windows lets only administrators make these.
-		letter := keyBackupTestJoin(outside, "cache", "letter.txt")
+		file := keyBackupTestJoin(outside, "keys", "own-messages.dat")
 		configTestRemovePathIfExists(keyBackupTestJoin(dir, "config.json"))
 		more := [?][2]string {
-			{letter, keyBackupTestJoin(dir, "config.json")},
-			{"/nowhere", keyBackupTestJoin(dir, "keys", "nowhere")},
+			{file, keyBackupTestJoin(dir, "config.json")},
+			{"/nowhere", keyBackupTestJoin(dir, "keys", "haychat-" + OTHER_RANDOM + ".tmp")},
 			// A directory that contains itself.
-			{dir, keyBackupTestJoin(dir, "keys", "round")},
+			{dir, keyBackupTestJoin(dir, "cache.import-" + RANDOM, OTHER_RANDOM + RANDOM)},
 		}
 		for link in more {
 			assert(os.symlink(link[0], link[1]) == nil, "expected a link")
@@ -175,7 +250,7 @@ testDeletingAProfileFollowsNoLink :: proc(t: ^testing.T) {
 		testing.expect_value(t, rest.kind, ProfileRestKind.Linked)
 		testing.expectf(t, len(rest.target) > 0, "expected where %s led to", rest.path)
 	}
-	for name in ([]string{"cache/letter.txt", "keys/abc.json"}) {
+	for name in ([]string{"cache/" + SERVER + "/d2.hcmsgs", "keys/own-messages.dat"}) {
 		path := keyBackupTestJoin(outside, name)
 		testing.expect_value(t, string(keyBackupTestReadFile(path)), "secret")
 	}
@@ -231,13 +306,13 @@ testACutOffDeletionGoesOnAtTheNextStart :: proc(t: ^testing.T) {
 		if has(left, "storage.key") || has(left, "config.json") || has(left, "account") {
 			testing.expectf(t, has(left, "keys/") && has(left, "cache/"), "%d: %v", steps, left)
 		}
-		// Only the lock can be left without the mark, and the lock is no profile.
-		isGone := len(left) == 0 || slice.equal(left, []string{"haychat.lock"})
+		// The mark is the last file.
+		isGone := len(left) == 0
 		testing.expectf(t, profileDeleteIsBegun(dir) != isGone, "%d: %v", steps, left)
 		err := profileDeleteFinish(dir)
 		defer ConfigError_deinit(&err)
 		testing.expect_value(t, err.kind, ConfigErrorKind.None if isGone else .Deleted)
-		testing.expectf(t, isGone || !os.exists(dir), "%d: %v", steps, profileFiles(dir))
+		testing.expectf(t, !os.exists(dir), "%d: %v", steps, profileFiles(dir))
 		configTestRemovePathIfExists(dir)
 	}
 }
@@ -284,7 +359,11 @@ testAFileThatCannotBeDeletedIsNamed :: proc(t: ^testing.T) {
 	testing.expect_value(t, err.kind, ConfigErrorKind.NotDeleted)
 	testing.expectf(t, strings.contains(err.path, "cache.old-"), "got %s", err.path)
 	testing.expect(t, strings.contains(ConfigError_text(err), err.path))
-	expected := []string{"cache.old-" + RANDOM + "/server/d2.hcmsgs", "delete-everything", "haychat.lock"}
+	expected := []string {
+		"cache.old-" + RANDOM + "/" + SERVER + "/d2.hcmsgs",
+		"delete-everything",
+		"haychat.lock",
+	}
 	left := profileFiles(dir)
 	testing.expectf(t, slice.equal(left, expected), "got %v", left)
 
