@@ -8,8 +8,7 @@ import "core:testing"
 import "core:time"
 
 // Devices in the router (#86, protocol 50, router_devices.odin), with stubbed database results;
-// the statements run in database_devices_test.odin. What needs DEVICE_LISTS_ENABLED does nothing in
-// a normal build: check.sh runs these tests again in one with the gate open.
+// the statements run in database_devices_test.odin.
 
 ROUTER_DEVICES_TEST_USER :: 61
 
@@ -242,55 +241,6 @@ routerDevicesTestNewMinute :: proc(h: ^RouterTestHarness, peerID: u32) {
 	session.deviceListPackets = 0
 }
 
-// A normal build takes no second device and no list, whatever is signed.
-@(test)
-testDeviceGateIsClosed :: proc(t: ^testing.T) {
-	if common.DEVICE_LISTS_ENABLED {
-		return
-	}
-	routerTestLock(t)
-	h := routerTestHarness_init()
-	defer routerTestHarness_deinit(&h)
-	alice, phone := devicesTestKey(), devicesTestKey()
-	accountPrivate, phonePrivate := alice.private, phone.private
-
-	signIn := routerTestSignIn(
-		&h,
-		1,
-		identityKey = &accountPrivate,
-		deviceKey = &phonePrivate,
-		expectRefused = true,
-	)
-	routerTestExpectNoDatabaseQuery(&h, "another device key in a normal build")
-	session := RouterDevicesTestSession{peerID = 1, transport = signIn.transport}
-	defer common.TransportState_deinit(&session.transport)
-	routerDevicesTestExpectRefusal(&h, "another device key", &session, .NotSupported)
-
-	clients := make([dynamic]RouterVoiceTestClient)
-	defer delete(clients)
-	defer routerVoiceTestDisconnectAll(clients[:])
-	routerDevicesTestConnect(&h, &clients, 2, ROUTER_DEVICES_TEST_USER, alice, alice)
-	created := DEVICES_TEST_CREATED
-	routerDevicesTestSendLists(
-		&h,
-		2,
-		&clients[0].transport,
-		devicesTestList(alice, created, {alice.device, created, 0}, {phone.device, created, 0}),
-	)
-	routerTestExpectNoDatabaseQuery(&h, "a device list in a normal build")
-	answer := routerDevicesTestExpect(
-		&h,
-		"a device list",
-		&clients[0].transport,
-		.ServerProtocolError,
-		common.ProtocolErrorResponse,
-	)
-	defer delete(answer.message)
-	assert(
-		answer.message == common.DEVICE_LISTS_NOT_SUPPORTED_MESSAGE,
-		fmt.tprintf("expected the list to be refused, got %q", answer.message),
-	)
-}
 
 // The claims reach the identity statement, and the device's numbers and names the client.
 @(test)
@@ -441,9 +391,6 @@ testConfirmSignIn :: proc(t: ^testing.T) {
 // A device that the server does not know may bring the lists, three times, and only that.
 @(test)
 testSignInBringsDeviceLists :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -638,9 +585,6 @@ testSignInBringsDeviceLists :: proc(t: ^testing.T) {
 // largest lists, and no other session's before it has signed in.
 @(test)
 testDeviceListPacketSizes :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -691,9 +635,6 @@ testDeviceListPacketSizes :: proc(t: ^testing.T) {
 // Sessions that bring lists count like registering ones, and have a minute.
 @(test)
 testBringingDeviceListsIsLimited :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -737,9 +678,6 @@ testBringingDeviceListsIsLimited :: proc(t: ^testing.T) {
 // A removed or a sixth device hears so, with the lists that say it.
 @(test)
 testSignInRefusesDevicesThatDoNotCount :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -768,9 +706,6 @@ testSignInRefusesDevicesThatDoNotCount :: proc(t: ^testing.T) {
 // The lists that a session brought go into the account that it registers.
 @(test)
 testRegistrationKeepsTheDeviceLists :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -894,9 +829,6 @@ testRegistrationKeepsTheDeviceLists :: proc(t: ^testing.T) {
 // ClientStoreDeviceLists and ClientFetchDeviceLists of a signed-in session.
 @(test)
 testStoreAndFetchDeviceLists :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1065,9 +997,6 @@ testStoreAndFetchDeviceLists :: proc(t: ^testing.T) {
 // the database's to say (databasePublishBundle).
 @(test)
 testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1222,9 +1151,6 @@ testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
 // the server asked for or did not store costs nothing.
 @(test)
 testKeyChangesAreCountedPerDevice :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1527,9 +1453,6 @@ testAccountDevicesHearOfEachOther :: proc(t: ^testing.T) {
 // the account, and does both when the session that brought it is gone.
 @(test)
 testStoredDeviceListEndsSessions :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	alice, bob := devicesTestKey(), devicesTestKey()
 	phone, desk := devicesTestKey(), devicesTestKey()

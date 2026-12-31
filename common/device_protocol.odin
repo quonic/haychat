@@ -13,16 +13,6 @@ import "core:slice"
 //
 //   ServerDeviceListRequired  the device is not known for this account key: send its lists
 //   ServerDeviceRefused       the device cannot sign in, and why; the session ends
-//
-// Until the package that lets an account have a second device (MD5), a server refuses every list
-// and every device key that is not the account key (DEVICE_LISTS_ENABLED).
-
-// The gate, for the server and the client. An account cannot have a second device before every
-// part of HayChat knows devices (MD5), or that device would miss messages. Until then the client
-// makes no list, and the router refuses every list and every device key that is not the account
-// key. check.sh fails if a normal build takes them, and the tests of what comes after the gate run
-// in a build with it open.
-DEVICE_LISTS_ENABLED :: #config(HAYCHAT_TEST_DEVICE_LISTS, false)
 
 // What a signature in ClientAuthRequest covers besides the handshake's own values. accountKey is
 // the account the device signs in to. registering (protocol 25, D12): the client asks to sign up
@@ -96,8 +86,6 @@ DeviceRefusal :: enum u8 {
 	// The account has DEVICES_ACTIVE_MAX active devices that come before this one. lists has the
 	// account's newest lists: only the holder of the account key can get this far.
 	TooManyDevices = 2,
-	// The server does not take lists or other devices yet.
-	NotSupported = 3,
 }
 
 // The sentence for each refusal, so that the server's log and every client say the same.
@@ -109,13 +97,10 @@ deviceRefusalMessage :: proc(refusal: DeviceRefusal) -> string {
 		return "This device was removed from the account"
 	case .TooManyDevices:
 		return "This account already has five devices. Remove one first."
-	case .NotSupported:
-		return DEVICE_LISTS_NOT_SUPPORTED_MESSAGE
 	}
 	return "This device cannot sign in"
 }
 
-DEVICE_LISTS_NOT_SUPPORTED_MESSAGE :: "This server does not support more than one device yet"
 DEVICE_LISTS_INVALID_MESSAGE :: "Invalid device lists"
 DEVICE_LISTS_RATE_MESSAGE :: "Too many device lists. Try again in a minute."
 SIGN_IN_NUMBER_INVALID_MESSAGE :: "Invalid sign-in number"

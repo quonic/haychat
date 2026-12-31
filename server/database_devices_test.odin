@@ -9,8 +9,7 @@ import "core:testing"
 import "pg"
 
 // Runs the device statements (#86, protocol 50, migration 28) against a real PostgreSQL when
-// HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql). The statements do not know the
-// gate (DEVICE_LISTS_ENABLED is the router's), so these run in a normal build.
+// HAYCHAT_DATABASE_SQL_TEST=1 (dev/live-proof.sh --all and --sql).
 
 DEVICES_TEST_CREATED :: u64(1_700_000_000)
 

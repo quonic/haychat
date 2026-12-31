@@ -1591,14 +1591,9 @@ computer is a **device** with an Ed25519 key of its own, and lists that the acco
 which devices an account has. The first device's key is the account key itself, so an account that
 has never had another device looks as it always did.
 
-**The gate.** Messages know devices since [protocol 54](#messages-from-several-devices-protocol-54),
-rooms and voice since [protocol 55](#rooms-and-voice-with-several-devices-protocol-55). What is
-missing is everything with which a user adds and removes one. Until then the server refuses every
-device list ("This server does not support more than one device
-yet") and every device key that is not the account key (`ServerDeviceRefused` NotSupported). One
-constant decides it (`DEVICE_LISTS_ENABLED` in `common/device_protocol.odin`). Everything below
-that needs a list works only in a server built with `-define:HAYCHAT_TEST_DEVICE_LISTS=true`, which
-is for tests.
+Servers take lists since protocol 57. The versions before it built the parts one by one: messages
+know devices since [protocol 54](#messages-from-several-devices-protocol-54), rooms and voice since
+[protocol 55](#rooms-and-voice-with-several-devices-protocol-55).
 
 **Signing in.** `ClientIdentityPayload.clientDeviceKey` (until protocol 55 in `ClientHello`) is the
 device's key. It signs the identity, whose `claims` name the account. `registering` is as before
@@ -1899,9 +1894,8 @@ wrap names the key it was made for, and the server refuses an outdated name.
 
 Package MD3 of #86 ([plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-device.md), sections
 5.4, 5.5, 7.2 and 18.4). Every device of an account writes, edits and deletes, and every device of
-both sides reads direct messages. No user can add a device yet
-([the gate](#several-devices-per-account-protocol-50)); for an account with one device only the
-signatures and the size of a download change. Room keys, voice keys and the member log followed with
+both sides reads direct messages. For an account with one device only the signatures and the size of
+a download change. Room keys, voice keys and the member log followed with
 [protocol 55](#rooms-and-voice-with-several-devices-protocol-55).
 
 **The device signs.** What the account key signed until now (a message, encrypted or not, an edit,
@@ -2468,10 +2462,9 @@ rooms keep their voice exactly as before.
 
 Package MD4 of #86 ([plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-device.md), sections
 7.1, 8 and 18.2). In an encrypted room every device of every member reads and writes, and an account
-can take a call over from one device to another. No user can add a device yet
-([the gate](#several-devices-per-account-protocol-50)). For accounts with one device, what changes
-is that the server can no longer show two members different logs without anybody noticing. What the
-sections above say about a member's key holds for each of the member's devices.
+can take a call over from one device to another. For accounts with one device, what changes is that
+the server can no longer show two members different logs without anybody noticing. What the sections
+above say about a member's key holds for each of the member's devices.
 
 **The member log, format 2** (`common/room_log_devices.odin`). A new entry names the actor's device
 and the newest device lists that it knew, and the device signs it (domain `"haychat-room-log-v2"`,

@@ -65,8 +65,8 @@ set -euo pipefail
 #                   by what a busy machine skipped (playoutSkippedMS, J's captureDropped), and
 #                   must not end below what the jitter buffer needs (depth). voice-check must find
 #                   every burst whole (--bursts) and the noise between them as before.
-#   4. one session per user (protocol 13): G and H share one identity key (H's profile is a
-#                   copy of G's). G joins room 1, then H joins room 1: G must get
+#   4. one session per user (protocol 13): G and H are one account (H's profile is a copy of
+#                   G's, and a device of its own once it has signed in). G joins room 1, then H joins room 1: G must get
 #                   voice_left "joined voice on another device" and go idle without a re-join,
 #                   and both must see a participant list that names the user exactly once,
 #                   joined only on H.
@@ -737,7 +737,7 @@ if [[ "$run_faults" == 1 ]]; then
 	echo "==> [voice] delay given back passed"
 fi
 
-echo "==> [voice] one session per user: G and H, one identity"
+echo "==> [voice] one session per user: G and H, one account"
 start_client g "voice-g-$run_tag"
 expect_connected g
 user_g=$(connected_user_id g)

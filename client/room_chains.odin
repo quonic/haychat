@@ -127,8 +127,8 @@ ROOM_KEY_LEFT_OUT_FORMAT ::
 	"%s cannot read new messages in this room yet. Their encryption key could not be used."
 ROOM_KEY_LEFT_OUT_NAMES_MAX :: 3
 ROOM_OWN_KEY_REFUSED_TEXT ::
-	"Not sent: the server keeps refusing your encryption key. This happens when your account is " +
-	"also open somewhere else with a key of its own. Try again in a minute."
+	"Not sent: the server keeps refusing your encryption keys. This can happen while one of your " +
+	"computers gets new ones. Try again in a minute."
 // How often one chain waits for this account's own key (State_e2eePublishLater).
 ROOM_OWN_KEY_WAITS_MAX :: 2
 // After this many envelopes for one chain an account is left out the first time it is named, so

@@ -1429,11 +1429,6 @@ MainRouterState_handleClientAuthRequest :: proc(
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid nickname length")
 		return
 	}
-	if !common.DEVICE_LISTS_ENABLED &&
-	   session.clientDeviceKey != common.DevicePublicKeyBytes(session.clientIdentityPublicKey) {
-		MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
-		return
-	}
 	MainRouterState_askForAccount(pm, state, peerID, session.registering)
 }
 

@@ -22,8 +22,6 @@ import "core:time"
 //
 // When a device of an account with several signs in or leaves, the account's sessions hear which
 // of them are online and when each was here last (MainRouterState_tellAccountDevices).
-//
-// Until DEVICE_LISTS_ENABLED every device key has to be the account key, and no list is taken.
 
 // Asks the database for the account and the device of the session at peerID. The answer is
 // ResolveUserIdentity's.
@@ -102,12 +100,6 @@ MainRouterState_handleDeviceNotAccepted :: proc(
 	case .TooMany:
 		MainRouterState_refuseDevice(pm, state, peerID, .TooManyDevices, device.lists)
 	case .NotListed:
-		if !common.DEVICE_LISTS_ENABLED {
-			// Not reached while the gate is closed: the device that signs in has to be the account
-			// key, and without a list that is always a device of the account.
-			MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
-			return
-		}
 		// A registering session's device was accepted before, so nothing it could bring helps.
 		if session.isRegistering ||
 		   (session.isBringingLists &&
@@ -292,9 +284,7 @@ MainRouterState_handleClientStoreDeviceLists :: proc(
 	defer common.ClientStoreDeviceListsPayload_deinit(&req)
 	accountKey: common.IdentityPublicKeyBytes
 	deviceKey: common.DevicePublicKeyBytes
-	if !common.DEVICE_LISTS_ENABLED {
-		refusal = common.DEVICE_LISTS_NOT_SUPPORTED_MESSAGE
-	} else if !MainRouterState_takeDeviceListPacket(session, time.tick_now()) {
+	if !MainRouterState_takeDeviceListPacket(session, time.tick_now()) {
 		refusal = common.DEVICE_LISTS_RATE_MESSAGE
 	} else {
 		valid := routerDecode(payload, &req)

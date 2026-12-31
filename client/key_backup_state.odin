@@ -902,9 +902,6 @@ State_keyBackupConfirmation :: proc(
 // What the restore asks about the account's computers.
 @(private = "file")
 State_keyBackupConfirmDevices :: proc(state: ^State, confirmation: ^KeyBackupConfirmation) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	contents := &confirmation.contents
 	confirmation.isActive =
 		confirmation.sameAccount && State_ownDeviceStanding(state) == .Active
@@ -1212,8 +1209,7 @@ State_applyKeyBackup :: proc(
 	importID := "",
 	devices := KeyBackupDevices{},
 ) -> KeyBackupError {
-	if common.DEVICE_LISTS_ENABLED &&
-	   keyBackupIsSameAccount(contents, state.config) &&
+	if keyBackupIsSameAccount(contents, state.config) &&
 	   State_ownDeviceStanding(state) == .Active {
 		return .AlreadyActive
 	}

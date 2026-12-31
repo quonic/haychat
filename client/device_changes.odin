@@ -415,9 +415,7 @@ State_copyConnected :: proc(
 ) -> (
 	becameDevice: bool,
 ) {
-	if !common.DEVICE_LISTS_ENABLED ||
-	   !State_deviceIsAccountKey(state) ||
-	   !State_sessionIsThisDevice(state, serverID) {
+	if !State_deviceIsAccountKey(state) || !State_sessionIsThisDevice(state, serverID) {
 		return false
 	}
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
@@ -465,7 +463,7 @@ State_copySignedIn :: proc(
 		device.confirmed,
 		stored,
 	)
-	if !common.DEVICE_LISTS_ENABLED || !State_sessionIsThisDevice(state, serverID) {
+	if !State_sessionIsThisDevice(state, serverID) {
 		return true
 	}
 	if server, ok := State_serverConfig(state, serverID);
@@ -480,9 +478,9 @@ State_copySignedIn :: proc(
 // ENCRYPTION_KEY_OLDER_MESSAGE: the server has a newer encryption key of this very device, which
 // this profile did not make. So there is another copy of it, and this one's keys are out of date.
 // It becomes a device of its own, or asks and sends nothing encrypted until there is an answer.
-// False when nothing of that can be done and the caller goes on as before MD5.
+// False when neither can be done, and the caller goes on (State_e2eePublishAsNewer).
 State_ownKeyIsOlder :: proc(state: ^State, serverID: int) -> bool {
-	if !common.DEVICE_LISTS_ENABLED || !State_sessionIsThisDevice(state, serverID) {
+	if !State_sessionIsThisDevice(state, serverID) {
 		return false
 	}
 	index := State_e2eeServerIndex(state^, serverID)

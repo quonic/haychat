@@ -17,7 +17,7 @@ import "vendor:sdl3/ttf"
 
 @(private = "file")
 KEYS_RESTORED ::
-	"This computer is now a device of your account." when common.DEVICE_LISTS_ENABLED else "Your keys are restored."
+	"This computer is now a device of your account."
 
 // The section's place in a 1280x600 window, and the pointer in it.
 @(private = "file")
@@ -558,11 +558,9 @@ testKeyBackupMessagesOnThePage :: proc(t: ^testing.T) {
 	held := "It holds the messages of 1 encrypted conversation ("
 	testing.expect(t, KeysViewTest_shows(&test, held), "expected what the backup holds")
 	// This computer has the account already, so there is nothing else to do with the backup.
-	if common.DEVICE_LISTS_ENABLED {
-		testing.expect(t, KeysViewTest_shows(&test, KEY_BACKUP_ACTIVE_NOTE), "expected it said")
-		_, acceptShown := KeysViewTest_find(&test, "keys-accept")
-		testing.expect(t, !acceptShown, "expected no restore")
-	}
+	testing.expect(t, KeysViewTest_shows(&test, KEY_BACKUP_ACTIVE_NOTE), "expected it said")
+	_, acceptShown := KeysViewTest_find(&test, "keys-accept")
+	testing.expect(t, !acceptShown, "expected no restore")
 	// The other button goes back to the backup, but not with what is known of others (#367).
 	keyBackupTestRemoved(state)
 	State_keyBackupCancel(state)
@@ -1145,9 +1143,6 @@ testAddAComputer :: proc(t: ^testing.T) {
 // says what this computer has now.
 @(test)
 testARestoreAsksOnThePage :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	root := configTestCreateTempDir("hc86_view_restore")
 	defer configTestRemovePathIfExists(root)
 	aliceDir := keyBackupTestJoin(root, "alice")

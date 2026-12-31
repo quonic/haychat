@@ -866,9 +866,6 @@ testAClientThatEndsBetweenPinAndProfile :: proc(t: ^testing.T) {
 // the new key, which can open what the old one could, and what was queued stays.
 @(test)
 testACopyBecomesADeviceByItself :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)
@@ -917,9 +914,6 @@ testACopyBecomesADeviceByItself :: proc(t: ^testing.T) {
 // The other sign of a copy: the original changed its keys, and the server refuses this one's.
 @(test)
 testACopyWithOlderKeysBecomesADevice :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)
@@ -970,9 +964,6 @@ testAKeyThatAnotherDeviceHasIsReplaced :: proc(t: ^testing.T) {
 // The two answers to the question about a copy.
 @(test)
 testTheUserSaysWhatACopyIs :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)

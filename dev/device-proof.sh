@@ -3,81 +3,74 @@ set -euo pipefail
 
 # Live proof of messages, encrypted rooms and voice between accounts with several devices (#86,
 # protocols 54 and 55, docs/plan/2026-12-24-multi-device.md) with headless clients
-# (docs/testing-harness.md, "Devices").
-# No user can add a device yet, so the client and the proof's own server are built with
-# -define:HAYCHAT_TEST_DEVICE_LISTS=true: a server that takes device lists, and a client that makes
-# them. A new device is what a copy of another one's profile becomes (device-add), which includes
-# the other one's encryption key for opening what was sent to it.
+# (docs/testing-harness.md, "Devices"). A new device is what a copy of another one's profile becomes
+# (device-add), which includes the other one's encryption key for opening what was sent to it.
 #
-#   1. closed:   the running server, a normal build, refuses a device list by name, stores none,
-#                and does not let the second device in.
-#   2. devices:  on the proof's own server alice gets three devices and bob two. Each signs in as
-#                its account, and everybody knows every device.
-#   3. direct:   direct messages in both directions from devices that are not the account key's:
+#   1. devices:  alice gets three devices and bob two. Each signs in as its account, and everybody
+#                knows every device.
+#   2. direct:   direct messages in both directions from devices that are not the account key's:
 #                all five read each one, the server stores the core once and one wrap per device,
 #                and none of the text.
-#   4. room:     the same in #general, whose messages are signed and not encrypted.
-#   5. changes:  another device of the author edits and deletes, in both places: everyone sees the
+#   3. room:     the same in #general, whose messages are signed and not encrypted.
+#   4. changes:  another device of the author edits and deletes, in both places: everyone sees the
 #                edit verified and the delete as the author's.
-#   6. secret:   an encrypted room that a1 makes and a2 lets bob into. Its member log has every
+#   5. secret:   an encrypted room that a1 makes and a2 lets bob into. Its member log has every
 #                device, everybody reads everybody, and a chain has one wrap per device. Every
 #                device's message sync is done with all of it.
-#   7. call:     a2 and b2 hear each other in that room. alice adds a4 meanwhile: the server writes
+#   6. call:     a2 and b2 hear each other in that room. alice adds a4 meanwhile: the server writes
 #                it into the log, both change their voice keys and go on. a4 has no older
 #                encryption key. It reads alice's messages from before, which her other devices
 #                give it the key for, and bob's only from then on: its sync passes the one that
 #                nobody will ever give it a key for. It takes the call over from a2.
-#   8. stolen:   a4 lets carol in, and carol reads along. alice removes a4: its session and its
+#   7. stolen:   a4 lets carol in, and carol reads along. alice removes a4: its session and its
 #                part of the call end, bob's client makes a new key without it, everybody's log
 #                says that carol was added by a removed device, and alice removes carol. Neither
 #                has a wrap for what comes next, and alice's other devices all have new encryption
 #                keys (design 10.5).
-#   9. later:    bob adds a third device from b1. It reads what was sent to b1 before. The server
+#   8. later:    bob adds a third device from b1. It reads what was sent to b1 before. The server
 #                shows it a member log that differs in one byte from everybody else's: with the
 #                first key that somebody gives out, it says that the list was changed.
-#  10. missing:  that device's key is missing on the server while alice signs in, and comes back
+#   9. missing:  that device's key is missing on the server while alice signs in, and comes back
 #                behind the server's back. Alice's message is refused by name (seal_refused) and
 #                goes out again by itself, for all of them.
-#  11. removed:  bob takes the device off his list. Its session ends and it cannot come back, new
+#  10. removed:  bob takes the device off his list. Its session ends and it cannot come back, new
 #                messages have no wrap for it, and what it sent before is marked for a device of
 #                alice's that first sees it now. In #general the server's date makes that a word in
 #                the message's menu.
-#  12. restored: the server is started again on a database from before the removal, with none of
+#  11. restored: the server is started again on a database from before the removal, with none of
 #                bob's devices there. Alice's client gives it the list with the removal again, and
 #                the removed device still cannot come in. Bob's keys on the server are older than
 #                the removal and count for nothing (design 10.5), so her message waits until a
 #                device of bob's signs in: then it goes out by itself, without the removed one.
 #
-#  13. copied:   erin's profile is copied to another computer, and both are used. The second one to
+#  12. copied:   erin's profile is copied to another computer, and both are used. The second one to
 #                sign in notices it by itself, becomes a device with keys of its own, and reads
 #                what was sent before and after. The first one goes on as it was (design 10.2).
-#  14. carried:  a key backup of the first is restored into a new profile, which is a third device
+#  13. carried:  a key backup of the first is restored into a new profile, which is a third device
 #                then. Another one, of the second, is restored after the second is gone for good:
 #                the new device reads what was sent to the second meanwhile, and only then the
 #                second is removed (10.4), whereupon all others have new encryption keys.
-#  15. late:     a copy of the first from before all that starts only now. It becomes a device too,
+#  14. late:     a copy of the first from before all that starts only now. It becomes a device too,
 #                reads what was sent to the first before its key changed, and what comes from now
 #                on (10.3). A copy of a profile that has a key of its own asks, and goes on as
 #                either (10.2).
 #
-# dev/live-proof.sh --devices (and --all) runs it against its throwaway server, on which only step 1
-# happens. The proof's own server is on a fresh database that it creates and drops: it needs a role
-# that may create databases and a free UDP port (HAYCHAT_DEVICE_PROOF_PORT, default 12354), bash,
-# coreutils and psql (HAYCHAT_DATABASE_* as for the server).
+# dev/live-proof.sh --devices (and --all) runs it. Its server is its own, on a fresh database that
+# it creates and drops: it needs a role that may create databases and a free UDP port
+# (HAYCHAT_DEVICE_PROOF_PORT, default 12354), bash, coreutils and psql (HAYCHAT_DATABASE_* as for
+# the server). HAYCHAT_SERVER_BIN names a server that is built already.
 #
-# Usage: dev/device-proof.sh [HOST:PORT]   (default 127.0.0.1:12345)
+# Usage: dev/device-proof.sh
 
 repo_dir=$(cd -- "$(dirname -- "$0")/.." >/dev/null 2>&1 && pwd)
-normal_address=${1:-127.0.0.1:12345}
 device_port=${HAYCHAT_DEVICE_PROOF_PORT:-12354}
-server_address=$normal_address
+server_address="127.0.0.1:$device_port"
 command_timeout_secs=15
 smoke_label=devices
 ready_timeout_secs=${HAYCHAT_SERVER_READY_TIMEOUT_SECS:-60}
 
 work_dir=$(mktemp -d -t haychat-devices.XXXXXX)
 client_bin="$work_dir/haychat-client"
-server_bin="$work_dir/haychat-server"
 run_tag=$(date +%s%N)
 run_tag=${run_tag: -9}
 main_db=${HAYCHAT_DATABASE_NAME:-haychat}
@@ -472,40 +465,24 @@ ids() {
 }
 
 cd "$repo_dir"
-echo "==> [devices] building the client and a server that takes device lists"
-odin build client -define:HAYCHAT_TEST_DEVICE_LISTS=true -out:"$client_bin"
-odin build server -define:HAYCHAT_TEST_DEVICE_LISTS=true -out:"$server_bin"
+echo "==> [devices] building the client"
+odin build client -out:"$client_bin"
+server_bin=${HAYCHAT_SERVER_BIN:-}
+if [[ -z "$server_bin" ]]; then
+	echo "==> [devices] building the server (HAYCHAT_SERVER_BIN is not set)"
+	server_bin="$work_dir/haychat-server"
+	odin build server -out:"$server_bin"
+fi
 
 alice="dva-$run_tag"
 bob="dvb-$run_tag"
 carol="dvc-$run_tag"
 
-echo "==> [devices] closed: a normal server takes no device list and no second device"
-start_client gate "dvg-$run_tag"
-expect_connected gate
-expect_event gate \
-	'^\{"event":"protocol_error",.*This server does not support more than one device yet' \
-	0 "the server did not refuse the account's first list" >/dev/null
-add_device gate gate2
-start_client gate2 "dvg-$run_tag"
-refused=$(expect_event gate2 '^\{"event":"(connect_failed|session_ended)",' 0 \
-	"the second device was not refused")
-[[ "$refused" == *"This server does not support more than one device yet"* ]] ||
-	fail "the second device was refused with something else: $refused"
-stored=$(proof_psql "$main_db" -c "SELECT count(*) FROM user_device_lists") ||
-	fail "could not count the lists"
-[[ "$stored" == 0 ]] || fail "the server stored $stored device lists"
-kill "${client_pid[gate2]}" 2>/dev/null || true
-wait "${client_pid[gate2]}" 2>/dev/null || true
-unset "client_pid[gate2]"
-stop_client gate
-
-echo "==> [devices] devices: three of alice's and two of bob's on the proof's own server"
+echo "==> [devices] devices: three of alice's and two of bob's"
 proof_psql "$main_db" -c "CREATE DATABASE $device_db" >/dev/null ||
 	fail "could not create the database $device_db (the role needs CREATEDB)"
 device_db_created=true
 start_device_server
-server_address="127.0.0.1:$device_port"
 
 start_device a1 "$alice"
 start_device b1 "$bob"

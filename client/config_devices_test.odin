@@ -65,12 +65,7 @@ hasKey :: proc(config: Config, id: common.EncryptionKeyID) -> bool {
 testAnAccountGetsItsFirstDeviceList :: proc(t: ^testing.T) {
 	config := testConfigWithServers({})
 	defer Config_deinit(&config)
-	// While the gate is closed there are no lists, and a server would refuse one.
-	testing.expect_value(t, Config_ensureDeviceList(&config, NOW), common.DEVICE_LISTS_ENABLED)
-	if !common.DEVICE_LISTS_ENABLED {
-		testing.expect_value(t, len(config.device_lists), 0)
-		return
-	}
+	testing.expect(t, Config_ensureDeviceList(&config, NOW), "expected a list")
 	devices := devicesOf(config)
 	testing.expect_value(t, len(devices), 1)
 	key, _ := Config_deviceKey(config)
@@ -367,10 +362,7 @@ testTheFirstStartOfAnOlderProfile :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(config.servers), 1)
 			testing.expect_value(t, len(config.older_encryption_keys), 0)
 			testing.expect(t, !config.device.isSet, "expected the account key to go on signing")
-			testing.expect_value(t, len(config.device_lists), common.DEVICE_LISTS_ENABLED ? 1 : 0)
-		}
-		if !common.DEVICE_LISTS_ENABLED {
-			continue
+			testing.expect_value(t, len(config.device_lists), 1)
 		}
 		// The server has the list of the first start.
 		learned := learnt(&second, ..Config_deviceListBytes(first)[:])

@@ -64,11 +64,6 @@ KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
 	"and choose \"Only add the messages this computer lacks\"."
 KEY_BACKUP_STAGING_NOTE ::
 	"The account changes when this is done. If you leave this page before, nothing is restored."
-KEY_BACKUP_OLD_INSTALL_WARNING ::
-	"If a copy of HayChat with the same keys is still installed elsewhere, stop using it. Two " +
-	"copies of one account do not know of each other: a contact you verify in one, or whose " +
-	"new key you accept there, stays unknown to the other. And if your encryption key changed " +
-	"after the backup was made, your contacts cannot write to you once the other copy connects."
 KEY_BACKUP_OWN_ONLY_WARNING ::
 	"Restore only a backup you made yourself. Whoever made it has the same keys: they can sign " +
 	"in as this account and read what is sent to it."
@@ -493,9 +488,7 @@ viewKeyBackupForms :: proc(
 
 	if form.restored {
 		note := fmt.tprintf(
-			common.DEVICE_LISTS_ENABLED \
-			? "This computer is now a device of your account. You are %s here, on %s." \
-			: "Your keys are restored. You are %s again, on %s.",
+			"This computer is now a device of your account. You are %s here, on %s.",
 			common.nameInText(state.config.display_name),
 			keyBackupServerCount(len(state.config.servers)),
 		)
@@ -503,18 +496,13 @@ viewKeyBackupForms :: proc(
 		_ = ui.cutTop(column, labelGap)
 		// Above the rest, which fills a small window alone and is not to be scrolled away.
 		action = viewKeyBackupConfirmed(state, ctx, column, scrollID, area)
-		if common.DEVICE_LISTS_ENABLED {
-			has := keyBackupRestoredText(form.restoredFrom)
-			serverSettingsWrapped(ctx, column, has, theme.fg)
+		serverSettingsWrapped(ctx, column, keyBackupRestoredText(form.restoredFrom), theme.fg)
+		_ = ui.cutTop(column, labelGap)
+		if form.restoredFrom.writerIsGone {
+			serverSettingsWrapped(ctx, column, KEY_BACKUP_WRITER_GOES_NOTE, theme.fg)
 			_ = ui.cutTop(column, labelGap)
-			if form.restoredFrom.writerIsGone {
-				serverSettingsWrapped(ctx, column, KEY_BACKUP_WRITER_GOES_NOTE, theme.fg)
-				_ = ui.cutTop(column, labelGap)
-			}
-			serverSettingsWrapped(ctx, column, KEY_BACKUP_DONE_WITH_FILE_NOTE, theme.fg)
-		} else {
-			serverSettingsWrapped(ctx, column, KEY_BACKUP_OLD_INSTALL_WARNING, theme.warning)
 		}
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_DONE_WITH_FILE_NOTE, theme.fg)
 		_ = ui.cutTop(column, sectionGap)
 		// Alone, so it is read: the forms are back the next time. It comes by itself,
 		// and a click that was meant for the page before must not close it.

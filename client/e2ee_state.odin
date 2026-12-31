@@ -485,11 +485,11 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 }
 
 // ENCRYPTION_KEY_OLDER_MESSAGE (protocol 50, #86): for this device the server has other keys, which
-// are at least as new. This profile is then an older copy than the one that published them, and as
-// long as they stay there, what others seal cannot be opened here. So its keys are signed again as
-// of now and sent again, and the user hears that there is another copy. Once per session: with a
-// clock that is behind they are still older. Returns false in that case, and the user is told what
-// to do (ENCRYPTION_KEY_CLOCK_TEXT).
+// are at least as new, and the user said that there is no other copy of the profile
+// (State_answerCopyQuestion). As long as they stay there, what others seal cannot be opened here.
+// So this one's keys are signed again as of now and sent again. Once per session: with a clock that
+// is behind they are still older. Returns false in that case, and the user is told what to do
+// (ENCRYPTION_KEY_CLOCK_TEXT).
 State_e2eePublishAsNewer :: proc(state: ^State, serverID: int) -> bool {
 	index := State_e2eeServerIndex(state^, serverID)
 	if index < 0 || state.e2ee[index].publishedAgain {
@@ -504,17 +504,14 @@ State_e2eePublishAsNewer :: proc(state: ^State, serverID: int) -> bool {
 	if !State_e2eePublish(state, serverID) {
 		return false
 	}
-	State_setChatStatus(state, ENCRYPTION_KEY_OTHER_COPY_TEXT)
+	State_setChatStatus(state, ENCRYPTION_KEY_AGAIN_TEXT)
 	return true
 }
 
-ENCRYPTION_KEY_OTHER_COPY_TEXT ::
-	"Another copy of this account gave this server a newer encryption key. People now encrypt " +
-	"for this copy again, and the other one cannot open what they send. Use only one of the two."
+ENCRYPTION_KEY_AGAIN_TEXT :: "People encrypt for the keys of this computer again."
 ENCRYPTION_KEY_CLOCK_TEXT ::
-	"This server has a newer encryption key of this account, so people cannot send you encrypted " +
-	"messages here. Check this computer's clock, and that no other copy of the account is in " +
-	"use. Then connect again."
+	"This server has a newer encryption key of this computer, so people cannot send it encrypted " +
+	"messages. Check the clock of this computer, then connect again."
 
 // The server refused an envelope because its wraps name keys of userIDs that are not theirs any
 // more (ServerSealRefused): those pins are not sealed to until their bundles arrived again

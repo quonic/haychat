@@ -8,7 +8,6 @@ import "core:testing"
 
 // A restored key backup becomes a device of its own (#86 MD5, docs/plan/2026-12-24-multi-device.md
 // 10.4, keyBackupMakeDevice), and what the user is asked about the account's computers before it.
-// Until the gate opens a restore takes the old keys back into use, and nothing here applies.
 
 @(private = "file")
 NOW :: 1_700_000_000
@@ -71,9 +70,6 @@ activeOf :: proc(config: Config) -> [dynamic]common.DevicePublicKeyBytes {
 // are on the account's list, and the user knows of both.
 @(test)
 testARestoredBackupIsADeviceOfItsOwn :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	root := configTestCreateTempDir("hc86_restore")
 	defer configTestRemovePathIfExists(root)
 	desktop := newComputer(root, "desktop", "Alice")
@@ -131,9 +127,6 @@ testARestoredBackupIsADeviceOfItsOwn :: proc(t: ^testing.T) {
 // device key, and an account without a list gets its first one with both on it.
 @(test)
 testAnOlderBackupBecomesADeviceToo :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	root := configTestCreateTempDir("hc86_restore_older")
 	defer configTestRemovePathIfExists(root)
 	desktop := newComputer(root, "desktop", "Alice")
@@ -179,9 +172,6 @@ testAnOlderBackupBecomesADeviceToo :: proc(t: ^testing.T) {
 // used any more, else the one that the user names, and without either nothing is changed.
 @(test)
 testARestoreWithFiveComputers :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	root := configTestCreateTempDir("hc86_restore_five")
 	defer configTestRemovePathIfExists(root)
 	desktop := newComputer(root, "desktop", "Alice")
@@ -256,9 +246,6 @@ testARestoreWithFiveComputers :: proc(t: ^testing.T) {
 // the keys that it had itself.
 @(test)
 testARestoreOnARemovedComputer :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	root := configTestCreateTempDir("hc86_restore_removed")
 	defer configTestRemovePathIfExists(root)
 	desktop := newComputer(root, "desktop", "Alice")
@@ -298,9 +285,6 @@ testARestoreOnARemovedComputer :: proc(t: ^testing.T) {
 // it was removed, and which of five goes. A computer of the account can only add messages.
 @(test)
 testWhatARestoreAsksAboutTheComputers :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	root := configTestCreateTempDir("hc86_restore_asks")
 	defer configTestRemovePathIfExists(root)
 	desktop := newComputer(root, "desktop", "Alice")
@@ -363,9 +347,6 @@ testWhatARestoreAsksAboutTheComputers :: proc(t: ^testing.T) {
 // A pin from a backup is as old as that until the contact signs something later.
 @(test)
 testKeyBackupDatesThePins :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	root := configTestCreateTempDir("hc86_restore_dates")
 	defer configTestRemovePathIfExists(root)
 	desktop := newComputer(root, "desktop", "Alice")
@@ -402,34 +383,3 @@ testKeyBackupDatesThePins :: proc(t: ^testing.T) {
 	testing.expect(t, !isKept, "expected the date gone from the file too")
 }
 
-// While an account has one device, a restore over the same account takes the backup's encryption
-// key into use. The one that it replaces still opens what was sealed to it, also after the same
-// backup was restored twice.
-@(test)
-testARestoreOverTheSameAccountKeepsTheReplacedKey :: proc(t: ^testing.T) {
-	if common.DEVICE_LISTS_ENABLED {
-		return // testARestoreOnARemovedComputer
-	}
-	root := configTestCreateTempDir("hc86_same_account_key")
-	defer configTestRemovePathIfExists(root)
-	desktop := newComputer(root, "desktop", "Alice")
-	defer Config_deinit(&desktop.config)
-	contents: KeyBackupContents
-	defer KeyBackupContents_deinit(&contents)
-	backUp(desktop, &contents)
-	early := Config_encryptionKeyID(desktop.config)
-	common.wipeAndDeleteString(&desktop.config.encryption_private_key)
-	common.wipeAndDeleteString(&desktop.config.encryption_public_key)
-	common.wipeAndDeleteString(&desktop.config.encryption_kem_seed)
-	assert(ensureEncryptionKey(&desktop.config), "expected another encryption key")
-	late := Config_encryptionKeyID(desktop.config)
-	for _ in 0 ..< 2 {
-		restore(t, &desktop, &contents)
-		held := Config_heldKeys(desktop.config)
-		used := Config_encryptionKeyID(desktop.config)
-		testing.expect(t, used == early, "expected the backup's key in use")
-		testing.expect(t, slice.contains(held[:], late), "expected the replaced key kept")
-		testing.expect_value(t, len(desktop.config.older_encryption_keys), 1)
-		testing.expect(t, !desktop.config.device.isSet, "expected no device key")
-	}
-}

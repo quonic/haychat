@@ -53,18 +53,6 @@ HEADLESS_DEVICE_STANDING_NAMES := [OwnDeviceStanding]string {
 	.NoRoom  = "no_room",
 }
 
-// False, with an answer to the command, in a build in which an account has one device.
-@(private = "file")
-headlessDevicesAreOn :: proc(
-	harness: ^HeadlessHarness,
-	command: ^HeadlessParsedCommand,
-) -> bool {
-	when !common.DEVICE_LISTS_ENABLED {
-		headlessWriteError(harness, command.name, "an account has one device in this build")
-	}
-	return common.DEVICE_LISTS_ENABLED
-}
-
 @(private = "file")
 headlessDeviceHex :: proc(key: common.DevicePublicKeyBytes) -> string {
 	builder := strings.builder_make(context.temp_allocator)
@@ -142,9 +130,6 @@ headlessCommandDeviceStatus :: proc(harness: ^HeadlessHarness, command: ^Headles
 }
 
 headlessCommandDeviceAdd :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
-	if !headlessDevicesAreOn(harness, command) {
-		return
-	}
 	key, errorText := State_writeCopyAsDevice(&harness.state, command.args[0])
 	if len(errorText) > 0 {
 		headlessWriteError(harness, command.name, errorText)
@@ -213,9 +198,6 @@ headlessFindDevice :: proc(
 }
 
 headlessCommandDeviceRemove :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
-	if !headlessDevicesAreOn(harness, command) {
-		return
-	}
 	state := &harness.state
 	key, errorText := headlessFindDevice(state, command.args[0])
 	if len(errorText) == 0 {
@@ -232,9 +214,6 @@ headlessCommandDeviceRemove :: proc(harness: ^HeadlessHarness, command: ^Headles
 }
 
 headlessCommandDeviceBecome :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
-	if !headlessDevicesAreOn(harness, command) {
-		return
-	}
 	state := &harness.state
 	removed: [dynamic; 1]common.DevicePublicKeyBytes
 	if command.argCount > 0 {
@@ -252,9 +231,6 @@ headlessCommandDeviceCopy :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 	isCopied := command.args[0] == "yes"
 	if !isCopied && command.args[0] != "no" {
 		headlessWriteError(harness, command.name, "usage: device-copy yes|no")
-		return
-	}
-	if !headlessDevicesAreOn(harness, command) {
 		return
 	}
 	state := &harness.state

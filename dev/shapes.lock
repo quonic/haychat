@@ -318,7 +318,6 @@ DeviceListsResult.NothingNew = 2
 DeviceListsResult.Stored = 1
 DeviceListsResult.Unknown = 4
 DeviceRefusal.NotListed = 0
-DeviceRefusal.NotSupported = 3
 DeviceRefusal.Removed = 1
 DeviceRefusal.TooManyDevices = 2
 DirectConversationSummary.lastAttachments: [dynamic]AttachmentRef

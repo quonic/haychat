@@ -184,9 +184,6 @@ keyBackupTestAnswer :: proc(state: ^State) {
 
 // Another computer removed this one: only then does a backup of its own account go over it (#86).
 keyBackupTestRemoved :: proc(state: ^State) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	account := testDeviceAccountOf(state, 0)
 	now := u64(time.time_to_unix(time.now()))
 	TestDeviceAccount_add(&account, now)
@@ -337,13 +334,7 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, next.private_key, alice.private_key)
 	testing.expect_value(t, next.public_key, alice.public_key)
-	if common.DEVICE_LISTS_ENABLED {
-		testing.expect(t, next.device.isSet, "expected a device of its own")
-	} else {
-		testing.expect_value(t, next.encryption_private_key, alice.encryption_private_key)
-		testing.expect_value(t, next.encryption_public_key, alice.encryption_public_key)
-		testing.expect_value(t, next.encryption_kem_seed, alice.encryption_kem_seed)
-	}
+	testing.expect(t, next.device.isSet, "expected a device of its own")
 	testing.expect_value(t, next.display_name, "Alice")
 	testing.expect_value(t, next.voice_input_device, "this computer's microphone")
 	if testing.expect_value(t, len(next.servers), 2) {
@@ -1674,7 +1665,7 @@ testKeyBackupKeepsPinnedContacts :: proc(t: ^testing.T) {
 			if isPinned {
 				isFromBackup := overAnother || contact.from == .Backup
 				assert(
-					(pin.restoredFrom != 0) == (common.DEVICE_LISTS_ENABLED && isFromBackup),
+					(pin.restoredFrom != 0) == isFromBackup,
 					fmt.tprintf("%s: got a pin from %d", contact.what, pin.restoredFrom),
 				)
 				pin.restoredFrom = 0
@@ -2374,76 +2365,6 @@ testKeyBackupReadFileBounds :: proc(t: ^testing.T) {
 	os.close(file)
 }
 
-// An old backup's encryption key, signed again on import, is never a rollback to a contact:
-// the same key is the pinned one signed again, and an older one counts as a newer key.
-@(test)
-testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
-	if common.DEVICE_LISTS_ENABLED {
-		return // Every restore gets a new key then (key_backup_devices_test.odin).
-	}
-	made := testConfigWithServers({})
-	defer Config_deinit(&made)
-	ensureEncryptionKey(&made)
-	contents: KeyBackupContents
-	defer KeyBackupContents_deinit(&contents)
-	err, _ := keyBackupCollect(&contents, made, nil, "")
-	testing.expect_value(t, err, KeyBackupError.None)
-	now := u64(time.time_to_unix(time.now()))
-	contents.encryptionKeyCreatedAt = now - 90 * 24 * 3600
-
-	verdict :: proc(contents: ^KeyBackupContents, pinned: KeyPinBundle) -> E2EEBundleVerdict {
-		empty: Config
-		next, err := keyBackupMakeConfig(contents, empty)
-		defer Config_deinit(&next)
-		assert(err == .None, "expected a config")
-		keyPair, signed, ok := Config_encryptionKey(next)
-		defer common.EncryptionKeyPair_wipe(&keyPair)
-		assert(ok, "expected a signed bundle")
-		bundle := common.UserKeyBundle {
-			userId              = 7,
-			identityPublicKey   = signed.identityPublicKey,
-			encryptionPublicKey = signed.encryptionPublicKey,
-			kemAlgorithm        = signed.kemAlgorithm,
-			kemPublicKey        = signed.kemPublicKey,
-			createdAt           = signed.createdAt,
-			signature           = signed.signature,
-			bundleVersion       = common.KEY_BUNDLE_VERSION_ACCOUNT,
-		}
-		pinned := pinned
-		return e2eeEvaluateBundle(&pinned, bundle)
-	}
-	keyPair, bundle, _ := Config_encryptionKey(made)
-	common.EncryptionKeyPair_wipe(&keyPair)
-	pin := KeyPinBundle {
-		encryptionPublicKey = bundle.encryptionPublicKey,
-		createdAt           = contents.encryptionKeyCreatedAt,
-		kemAlgorithm        = .MLKEM768,
-		kemDigest           = common.kemPublicKeyDigest(bundle.kemPublicKey),
-	}
-	testing.expect_value(t, verdict(&contents, pin), E2EEBundleVerdict.Same)
-	// The account made another key a month ago, after the backup, and the contact pinned it.
-	pin.encryptionPublicKey[0] ~= 1
-	pin.createdAt = now - 30 * 24 * 3600
-	testing.expect_value(t, verdict(&contents, pin), E2EEBundleVerdict.Renewed)
-	// A clock that went back still gives a newer bundle than the backup's own.
-	contents.encryptionKeyCreatedAt = now + 1000
-	empty: Config
-	next, nextErr := keyBackupMakeConfig(&contents, empty)
-	defer Config_deinit(&next)
-	testing.expect_value(t, nextErr, KeyBackupError.None)
-	testing.expect_value(t, next.encryption_key_created_at, now + 1001)
-
-	// Over the same account's profile, whose own bundle is newer still, it passes that one.
-	current := testConfigWithServers({})
-	defer Config_deinit(&current)
-	delete(current.public_key)
-	current.public_key = strings.clone(made.public_key)
-	current.encryption_key_created_at = now + 5000
-	over, overErr := keyBackupMakeConfig(&contents, current)
-	defer Config_deinit(&over)
-	testing.expect_value(t, overErr, KeyBackupError.None)
-	testing.expect_value(t, over.encryption_key_created_at, now + 5001)
-}
 
 // An import on top of a used profile keeps what is this computer's on a server both know, and
 // gives every server a new ID.

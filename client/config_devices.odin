@@ -17,7 +17,7 @@ import "core:unicode/utf8"
 // none of it. No procedure here writes anything. The caller works on a clone, saves that, and only
 // then uses it (State_changeDevices). After an error the clone may have changed.
 //
-// - Every account has a list from its first start with MD5 on (Config_ensureDeviceList).
+// - Every account has a list from its first start with protocol 57 on (Config_ensureDeviceList).
 // - The encryption key in use was made after every removal that device_lists has (section 10.5).
 //   Whatever takes in a list with a new removal replaces the key in the same step
 //   (Config_learnDeviceLists). So no bundle that names a removal can have a key from before it.
@@ -416,16 +416,12 @@ Config_signDeviceList :: proc(
 }
 
 // Gives an account without a device list its first one (section 5.4), and puts this device on the
-// lists if they do not have it. Returns whether the config changed and should be saved. While the
-// gate is closed there are no lists.
+// lists if they do not have it. Returns whether the config changed and should be saved.
 //
-// This is the date from which an account without a list is one that has not been used since MD5.
-// Nothing asks for a list yet: the first protocol version that is released at least 90 days after
-// MD5 may (D31).
+// An account without a list has not been used since protocol 57. Nothing asks for one yet: the
+// first protocol version that is released at least 90 days after the first release with 57 may
+// (D31).
 Config_ensureDeviceList :: proc(config: ^Config, now: u64) -> bool {
-	if !common.DEVICE_LISTS_ENABLED {
-		return false
-	}
 	deviceKey, keyOK := Config_deviceKey(config^)
 	known, _ := Config_deviceLists(config^)
 	defer common.KnownDeviceLists_deinit(&known)

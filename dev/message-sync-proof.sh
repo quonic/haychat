@@ -17,8 +17,8 @@ set -euo pipefail
 #   5. damaged:  the end of bob's room file is cut off. His cursor and his mark go back, and what
 #                is missing comes again.
 #   6. second:   another computer of bob's account with nothing but his keys fetches it all too.
-#   7. restored: a key backup from before two messages is restored over bob's profile, which keeps
-#                its messages and its cursors, and into a new profile, which has a hole to fill.
+#   7. restored: a key backup from before two messages. Bob's own profile refuses it, and keeps
+#                its messages and its cursors. A new profile takes it, and has a hole to fill.
 #   8. renamed:  deploy/sql/new-history-id.sql runs while bob is there. He reads everything once
 #                more, and has it all already.
 #
@@ -178,15 +178,18 @@ newest_change() {
 	fi
 }
 
-# mark room|dm: what bob's device has told the server.
+# mark CLIENT room|dm: what that computer of bob's has told the server.
 mark() {
-	local devices="SELECT id FROM user_devices WHERE user_id = $bob_id"
-	if [[ "$1" == room ]]; then
+	local device
+	expect_ok "$1" device-status >/dev/null
+	device="SELECT id FROM user_devices WHERE user_id = $bob_id
+		AND device_key = '\\x$(field "$last_result" key)'"
+	if [[ "$2" == room ]]; then
 		run_sql -c "SELECT change_id FROM room_sync_marks
-			WHERE room_id = $room_id AND device_id IN ($devices)"
+			WHERE room_id = $room_id AND device_id = ($device)"
 	else
 		run_sql -c "SELECT change_id FROM direct_sync_marks
-			WHERE peer_user_id = $alice_id AND device_id IN ($devices)"
+			WHERE peer_user_id = $alice_id AND device_id = ($device)"
 	fi
 }
 
@@ -197,7 +200,7 @@ expect_mark() {
 	while true; do
 		status "$1"
 		expected=$(field "$(conversation "$2")" mark)
-		found=$(mark "$2")
+		found=$(mark "$1" "$2")
 		[[ "$found" == "$expected" ]] && return 0
 		((SECONDS < deadline)) || fail "bob's $2 mark is \"$found\", expected $expected"
 		sleep 0.5
@@ -393,7 +396,7 @@ line=$(conversation room)
 (($(field "$line" cursor) < first_waiting && $(field "$line" mark) < first_waiting)) ||
 	fail "bob's cursor passed messages that he cannot read: $line"
 expect_mark b4 room
-(($(mark room) < first_waiting)) || fail "the server was told of messages that wait: $line"
+(($(mark b4 room) < first_waiting)) || fail "the server was told of messages that wait: $line"
 start_alice a3
 expect_complete b4
 stats b4 room messages=7 edits=2
@@ -443,14 +446,15 @@ stop_client c
 echo "==> [message-sync] restored: a backup from before the last two messages"
 start_offline_client b6 b
 key_command b6 key-import "$work_dir/older.hckeys" "$passphrase"
-[[ "$last_result" == '{"ok":true,'* ]] || fail "bob's own profile did not take the backup"
-expect_ok b6 wait connected 10000
-expect_ok b6 wait room_list 5000
-expect_complete b6
+[[ "$last_result" == *"uses this account already"* ]] ||
+	fail "a computer of the account took the backup: $last_result"
+stop_client b6
+start_bob b6b
+expect_complete b6b
 [[ $(field "$last_status" items) == 0 ]] ||
-	fail "bob's cursors did not survive the restore: $last_status"
-stats b6 room messages=8 edits=2
-stats b6 dm messages=7 edits=2
+	fail "bob's cursors did not survive the refused restore: $last_status"
+stats b6b room messages=8 edits=2
+stats b6b dm messages=7 edits=2
 start_offline_client n new
 key_command n key-import "$work_dir/older.hckeys" "$passphrase"
 [[ "$last_result" == '{"ok":true,'* ]] || fail "the new profile did not take the backup"
@@ -468,7 +472,7 @@ history_id=$(field "$last_status" historyID)
 run_sql -f deploy/sql/new-history-id.sql >/dev/null 2>&1
 write a3 room "room 11 of $run_tag"
 write a3 dm "direct 9 of $run_tag"
-stop_client b6
+stop_client b6b
 start_bob b7
 expect_complete b7
 [[ $(field "$last_status" historyID) != "$history_id" ]] || fail "the history has the old name"

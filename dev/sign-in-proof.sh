@@ -15,8 +15,8 @@ set -euo pipefail
 #                    values are.
 #   2. again:        bob signs in again, to a server that his client knows now: the same.
 #   3. device:       a second device of dana's account signs in, with a key of its own next to the
-#                    account's. Neither is in the recording. (Only a client built for tests has a
-#                    second device, and this server refuses it, after it has read who it is.)
+#                    account's. Then the first one removes it, and its next sign-in is refused.
+#                    Neither key is in the recording, nor why it was refused.
 #   4. banned:       a ban with a reason, made in SQL, ends bob's session, and his next sign-in
 #                    is refused. His client shows the reason; the recording has neither the
 #                    reason nor the sentence.
@@ -42,7 +42,6 @@ smoke_label=sign-in
 
 work_dir=$(mktemp -d -t haychat-sign-in.XXXXXX)
 client_bin="$work_dir/haychat-client"
-device_client_bin="$work_dir/haychat-client-devices"
 tap_bin="$work_dir/udp-tap"
 run_tag=$(date +%s%N)
 run_tag=${run_tag: -9}
@@ -298,11 +297,7 @@ fi
 
 echo "==> [sign-in] building the clients and the tap"
 odin build dev/tools/udp-tap -out:"$tap_bin"
-odin build client -out:"$client_bin" &
-client_build=$!
-odin build client -define:HAYCHAT_TEST_DEVICE_LISTS=true -out:"$device_client_bin" ||
-	fail "the client with a second device does not build"
-wait "$client_build" || fail "the client does not build"
+odin build client -out:"$client_bin"
 
 nickname_bob="sign-bob-$run_tag"
 nickname_carol="sign-carol-$run_tag"
@@ -335,28 +330,37 @@ expect_hidden bob to-client "$start_client" "${SUCCESS_FIELDS[@]}"
 
 echo "==> [sign-in] 3. dana's second device signs in, and neither of its keys is readable"
 start_tap dana
-client_bin=$device_client_bin start_client_at dana "$nickname_dana" "${tap_address[dana]}"
+start_client_at dana "$nickname_dana" "${tap_address[dana]}"
 expect_connected dana
 keys_of dana
-# The list that a client signs at its first start.
-expect_event dana '^\{"event":"protocol_error",' 0 "the server did not refuse the list"
 expect_ok dana device-add "$work_dir/profile-dana2/haychat"
 [[ "$last_result" =~ \"key\":\"([0-9a-f]{64})\" ]] || fail "device-add printed no key"
 account_key[dana2]=${account_key[dana]}
 device_key[dana2]=${BASH_REMATCH[1]}
 [[ "${device_key[dana2]}" != "${account_key[dana2]}" ]] || fail "the second device has no key"
 start_tap dana2
-client_bin=$device_client_bin start_client_at dana2 "$nickname_dana" "${tap_address[dana2]}"
-expect_event dana2 '^\{"event":"(connect_failed|session_ended)",.*more than one device' 0 \
-	"the server did not read who the second device is"
-expect_readable dana2 to-server 0 "${CLIENT_READABLE[@]}"
+start_client_at dana2 "$nickname_dana" "${tap_address[dana2]}"
+expect_connected dana2
+expect_readable dana2 to-server 0 "${CLIENT_READABLE[@]}" ciphertext
 expect_readable dana2 to-client 0 "${SERVER_READABLE[@]}"
 expect_server_key dana2 0
+expect_hidden dana2 to-client 0 "${SUCCESS_FIELDS[@]}"
+start=$(lines dana2)
+expect_ok dana device-remove "${device_key[dana2]}"
+expect_event dana2 '^\{"event":"session_ended",.*removed from the account' "$start" \
+	"the removed device's session did not end"
+start=$(lines dana2)
+start_server=$(captured dana2 to-server)
+start_client=$(captured dana2 to-client)
+expect_ok dana2 reconnect
+expect_event dana2 '^\{"event":"connect_failed",.*removed from the account' "$start" \
+	"the removed device was not refused"
+expect_readable dana2 to-server "$start_server" "${CLIENT_READABLE[@]}"
+expect_readable dana2 to-client "$start_client" "${SERVER_READABLE[@]}"
+expect_hidden dana2 to-client 0 "removed from the account" refusal
 expect_nobody dana 0 dana2 "$nickname_dana"
 expect_nobody dana2 0 dana2 "$nickname_dana"
-kill "${client_pid[dana2]}" 2>/dev/null || true
-wait "${client_pid[dana2]}" 2>/dev/null || true
-unset "client_pid[dana2]"
+stop_client dana2
 stop_client dana
 
 echo "==> [sign-in] 4. bob is banned, and neither the ban nor its reason is readable"

@@ -467,13 +467,9 @@ keyBackupReadFile :: proc(
 // So it stays, on the same terms, only when contents is of the account the profile has already. One
 // account's keys never end up next to another's.
 //
-// With the gate open it also becomes a device of its own (keyBackupMakeDevice). Until then the
-// encryption key bundle is signed again with a createdAt of now. The server and the contacts refuse
-// keys that are older than the ones they have (design 3.4, no rollback). A backup made before the
-// account changed its encryption key would therefore end as a dead account: nobody could write to
-// it. A new signature makes it an ordinary change: contacts with the same key
-// pinned notice nothing (the keys are equal), and those who pinned a newer one take it as the
-// account's next key. The caller frees next with Config_deinit.
+// It also becomes a device of its own (keyBackupMakeDevice), whose encryption key is newer than all
+// that the backup and the profile know: the server and the contacts refuse older ones (design 3.4,
+// no rollback). The caller frees next with Config_deinit.
 //
 // importID is the random part of the import's directories, "" for a new one. devices is what the
 // user said about the account's computers.
@@ -515,8 +511,7 @@ keyBackupMakeConfig :: proc(
 	next.encryption_public_key = common.encodeBytesToHex(encryptionKeys.publicKey[:])
 	next.encryption_kem_seed = common.encodeBytesToHex(contents.kemSeed[:])
 	// Without a signature ensureEncryptionKey keeps both keys and signs a bundle newer than
-	// encryption_key_created_at. Over the same account's profile that is the newer of the two:
-	// contacts may have pinned the key this restore takes back.
+	// encryption_key_created_at: over the same account's profile, newer than both of them.
 	next.encryption_key_signature = ""
 	next.encryption_key_created_at = contents.encryptionKeyCreatedAt
 	currentKey, currentOK := common.identityPublicKeyFromHex(current.public_key)
@@ -638,9 +633,6 @@ keyBackupMakeDevice :: proc(
 			return .BadContents
 		}
 	}
-	if !common.DEVICE_LISTS_ENABLED {
-		return .None
-	}
 	now := deviceNow()
 	if _, ok := Config_learnDeviceLists(next, contents.deviceLists[:], now, replacesKey = true);
 	   !ok {
@@ -747,9 +739,7 @@ keyBackupSettleCacheFiles :: proc(
 	defer delete(keys)
 	accountKey, _ := common.identityPublicKeyFromHex(next.public_key)
 	for &store in contents.stores {
-		if common.DEVICE_LISTS_ENABLED {
-			keyBackupDatePins(&store, accountKey, contents.createdAt)
-		}
+		keyBackupDatePins(&store, accountKey, contents.createdAt)
 		fingerprint := common.fingerprintToHex(
 			common.fingerprintIdentityPublicKey(store.serverPublicKey),
 		)
