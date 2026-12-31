@@ -49,10 +49,14 @@ ConfigError :: struct {
 	name:  string, // static; "" when there is none to name
 	other: string, // static
 	cause: os.Error,
+	// Of a deletion: what else is still there and why, a line for each (ProfileDeletion_leftText).
+	// Owned.
+	left:  string,
 }
 
 ConfigError_deinit :: proc(err: ^ConfigError) {
 	delete(err.path)
+	delete(err.left)
 	err^ = {}
 }
 
@@ -196,35 +200,40 @@ CONFIG_ERROR_DIALOG_COLUMNS :: 80
 // All of the window's message box, with lines of at most CONFIG_ERROR_DIALOG_COLUMNS bytes unless a
 // word (a path) is longer. In the temporary allocator.
 ConfigError_dialogText :: proc(err: ConfigError) -> string {
-	paragraphs := [?]string {
-		fmt.tprintf("%s.", ConfigError_text(err)),
-		ConfigError_advice(err),
-		fmt.tprintf(
-			"More about this is in docs/client-configuration.md, %q.",
-			CONFIG_ERROR_DOCS_SECTION,
-		),
-	}
-	shown := paragraphs[:]
-	if ConfigError_isDeletion(err) {
-		shown = paragraphs[:2]
-	}
 	builder := strings.builder_make(context.temp_allocator)
-	for paragraph, index in shown {
-		if index > 0 {
-			strings.write_string(&builder, "\n\n")
+	writeDialogLines(&builder, fmt.tprintf("%s.", ConfigError_text(err)))
+	if len(err.left) > 0 {
+		strings.write_string(&builder, "\n\n")
+		isDone := err.kind == .Deleted
+		heading := isDone ? "HayChat left these where they are:" : "These are still there too:"
+		strings.write_string(&builder, heading)
+		for line in strings.split_lines(err.left, context.temp_allocator) {
+			strings.write_string(&builder, "\n- ") // as a line may need two
+			writeDialogLines(&builder, line, column = 2)
 		}
-		column := 0
-		for word in strings.split(paragraph, " ", context.temp_allocator) {
-			if column > 0 {
-				wraps := column + 1 + len(word) > CONFIG_ERROR_DIALOG_COLUMNS
-				strings.write_byte(&builder, wraps ? '\n' : ' ')
-				column = wraps ? 0 : column + 1
-			}
-			strings.write_string(&builder, word)
-			column += len(word)
-		}
+	}
+	strings.write_string(&builder, "\n\n")
+	writeDialogLines(&builder, ConfigError_advice(err))
+	if !ConfigError_isDeletion(err) {
+		strings.write_string(&builder, "\n\n")
+		more :: "More about this is in docs/client-configuration.md, %q."
+		writeDialogLines(&builder, fmt.tprintf(more, CONFIG_ERROR_DOCS_SECTION))
 	}
 	return strings.to_string(builder)
+}
+
+@(private = "file")
+writeDialogLines :: proc(builder: ^strings.Builder, paragraph: string, column := 0) {
+	column := column
+	for word, index in strings.split(paragraph, " ", context.temp_allocator) {
+		if index > 0 {
+			wraps := column + 1 + len(word) > CONFIG_ERROR_DIALOG_COLUMNS
+			strings.write_byte(builder, wraps ? '\n' : ' ')
+			column = wraps ? 0 : column + 1
+		}
+		strings.write_string(builder, word)
+		column += len(word)
+	}
 }
 
 // Whether the profile is being deleted and there is nothing wrong with the file.

@@ -470,6 +470,46 @@ testAFileThatCannotBeDeletedIsNamed :: proc(t: ^testing.T) {
 	testing.expect(t, !os.exists(dir))
 }
 
+// The message box at the next start names what is left like the window does: first what could not
+// be deleted, and of many only some.
+@(test)
+testTheNextStartNamesWhatIsLeft :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_left")
+	defer configTestRemovePathIfExists(root)
+	defer fileWriteTestHook = nil
+	dir := makeProfile(root)
+	write(dir, "keys", "mine.hckeys")
+	write(dir, "notes.txt")
+	begin(t, dir)
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		return step == .Delete && strings.has_suffix(path, "d2.hcmsgs")
+	}
+	err := profileDeleteFinish(dir)
+	defer ConfigError_deinit(&err)
+	testing.expect_value(t, err.kind, ConfigErrorKind.NotDeleted)
+	shown := ConfigError_dialogText(err)
+	testing.expect(t, strings.contains(shown, "\n\nThese are still there too:\n- "), shown)
+	testing.expect_value(t, strings.count(shown, err.path), 1)
+	failed := strings.count(shown, "d2.hcmsgs")
+	testing.expect_value(t, failed, 3)
+	firstOfOthers := strings.index(shown, "mine.hckeys")
+	testing.expect(t, firstOfOthers > strings.last_index(shown, "d2.hcmsgs"), shown)
+	testing.expect_value(t, strings.count(shown, "\n- "), 4)
+
+	fileWriteTestHook = nil
+	for number in 0 ..< PROFILE_REST_MAX {
+		write(dir, fmt.tprintf("page %02d.txt", number))
+	}
+	last := profileDeleteFinish(dir)
+	defer ConfigError_deinit(&last)
+	testing.expect_value(t, last.kind, ConfigErrorKind.Deleted)
+	shown = ConfigError_dialogText(last)
+	testing.expect(t, strings.contains(shown, "\n\nHayChat left these where they are:\n- "), shown)
+	testing.expect_value(t, strings.count(shown, "\n- "), PROFILE_LEFT_SHOWN_MAX + 1)
+	more := fmt.tprintf("\n- and %d more\n\n", PROFILE_REST_MAX + 2 - PROFILE_LEFT_SHOWN_MAX)
+	testing.expect(t, strings.contains(shown, more), shown)
+}
+
 // A start on a profile that is being deleted makes no account, and the next one a new one.
 @(test)
 testAStartFinishesADeletionAndLoadsNothing :: proc(t: ^testing.T) {

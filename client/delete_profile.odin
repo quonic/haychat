@@ -418,9 +418,11 @@ profileDeleteFinish :: proc(profileDir: string) -> (err: ConfigError) {
 	fmt.println("[Info] Going on with deleting everything in", profileDir)
 	deletion := profileDelete(profileDir)
 	defer ProfileDeletion_deinit(&deletion)
-	for rest in deletion.rest {
+	named := -1
+	for rest, index in deletion.rest {
 		fmt.println("[Warning]", ProfileRest_text(rest))
 		if rest.kind == .NotDeleted && err.kind == .None {
+			named = index
 			err = {
 				kind  = .NotDeleted,
 				path  = strings.clone(rest.path),
@@ -434,7 +436,37 @@ profileDeleteFinish :: proc(profileDir: string) -> (err: ConfigError) {
 			path = strings.clone(profileDir),
 		}
 	}
+	err.left = ProfileDeletion_leftText(deletion, named)
 	return
+}
+
+// How many of them a message box names.
+PROFILE_LEFT_SHOWN_MAX :: 6
+
+// A line for each of what is left but the one at index named, first those that could not be
+// deleted, and for many of them how many more there are. "" for none. The caller frees it.
+@(private = "file")
+ProfileDeletion_leftText :: proc(deletion: ProfileDeletion, named: int) -> string {
+	builder := strings.builder_make()
+	count := 0
+	for isFailed in ([2]bool{true, false}) {
+		for rest, index in deletion.rest {
+			if index == named || (rest.kind == .NotDeleted) != isFailed {
+				continue
+			}
+			count += 1
+			if count <= PROFILE_LEFT_SHOWN_MAX {
+				if count > 1 {
+					strings.write_byte(&builder, '\n')
+				}
+				strings.write_string(&builder, ProfileRest_text(rest))
+			}
+		}
+	}
+	if more := count + deletion.more - PROFILE_LEFT_SHOWN_MAX; more > 0 {
+		fmt.sbprintf(&builder, "\nand %d more", more)
+	}
+	return strings.to_string(builder)
 }
 
 // What is left and why, for the user: one line without a full stop. In the temporary allocator.
