@@ -69,6 +69,7 @@ roomNetKeys :: proc(net: ^RoomNet, bundles: []common.UserKeyBundle, lists: ..[]u
 	}
 	State_applyRuntimeEvent(&net.bob, &event)
 	ClientTransportRuntimeEvent_deinit(&event)
+	roomChainTestEndFrame(&net.bob)
 }
 
 // What one of Alice's devices signs with, naming lists.
@@ -294,6 +295,7 @@ testRoomMessagesByEveryKindOfDevice :: proc(t: ^testing.T) {
 	assert(rowOf(&net, 21) == nil, "expected no row for it")
 	expectHidden("a list that the server does not send", &net, 20, UNKNOWN_DEVICE)
 	testApplyDeviceLists(&net.bob, SERVER, ALICE, three)
+	roomChainTestEndFrame(&net.bob)
 	expectShown("with the list", &net, waiting)
 
 	// Hidden, its text is gone here. It comes back with the next page.

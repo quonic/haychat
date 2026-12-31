@@ -128,7 +128,7 @@ State_roomMessagesKeysChanged :: proc(state: ^State, serverID: int) {
 		}
 	}
 	for roomID in waiting {
-		State_roomChainsReopenPending(state, serverID, roomID)
+		State_roomChainsReopenLater(state, serverID, roomID)
 	}
 	// Protocol 30: edits and signed tombstones that waited for an author's key.
 	State_messageEditsKeysChanged(state, serverID)

@@ -333,6 +333,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 			if len(state.keySeals) > 0 {
 				waitMS = min(waitMS, KEY_SEAL_POLL_MS)
 			}
+			if chainsWait := State_roomChainsNextWaitMS(&state); chainsWait >= 0 {
+				waitMS = min(waitMS, u64(chainsWait))
+			}
 			if state.linkHandoffWatch || len(raiseWatch.path) > 0 {
 				waitMS = min(waitMS, LINK_HANDOFF_POLL_MS)
 			}
@@ -405,6 +408,11 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollMessageCache(&state) {
 			redraw = true
 		}
+		// Room messages that waited for what just came (#79). Before the sync, which looks at them
+		// too.
+		if State_roomChainsReopenDue(&state) {
+			redraw = true
+		}
 		// What this device missed is fetched into it (message_sync_state.odin).
 		if State_messageSyncTick(&state) {
 			redraw = true
@@ -456,7 +464,8 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		}
 		// Message reports (message_reports.odin): lists that waited for a pause.
 		State_messageReportsTick(&state)
-		// Encrypted rooms (room_chains.odin, #78): chain retries whose back-off passed.
+		// Encrypted rooms (room_chains.odin): chain retries whose back-off passed (#78), the next
+		// forwards, and the key stores that this frame changed (#79).
 		State_roomChainsTick(&state)
 		if State_voiceDevicesTick(&state) {
 			redraw = true
