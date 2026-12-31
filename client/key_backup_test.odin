@@ -98,7 +98,7 @@ KAT_KEY_BACKUP_3 ::
 @(private = "file")
 KAT_KEY_BACKUP_4 ::
 	"48434b455942414b040000002000000001000000010000004e203cacf0712e1ab6730e3070d4060a" +
-	"2fcab09c0c8786e9d4c2cf7fc16e1ebe7ed708b5241f282c81030000bb92f583c922a748aecce542" +
+	"2fcab09c0c8786e9d4c2cf7fc16e1ebe7ed708b5241f282c91030000bb92f583c922a748aecce542" +
 	"fb3cabb20ae565954c3aba7974059c8a6345558d80aba2404e8b818d1ec9ebb7ee481569a0262ed3" +
 	"fca950dc9d2f6617494c8aa792864989599052c480fd2212963702194fdd786041844f8c744a20d4" +
 	"d0c29f90875710f4c0ea5203ea139f24a5cbedbd6864bad64cd6be49adfd61af28587acf16e2768c" +
@@ -119,9 +119,9 @@ KAT_KEY_BACKUP_4 ::
 	"1b2f29917fd79044acf34a7519d602894729e67be0bbb4f4c34ae81f2b0df7607e5e925b080c0167" +
 	"3259ae471e75afa370c1afd5e47c66441a19003b97a071153b8f7d3dcc5ee317f0a48c4b6e0939a9" +
 	"6b83dfb5b05985ed736ad1c732d2b51cfb03f38a2ec8437eab3653191b6103013f934a09a2e92118" +
-	"a7f7e38f8fa5b2eedb51abc57e3f09731d67445e75ea9d50254165be548046840a7a8b49c13fc424" +
-	"faffd209e58d1c21ae8cba5306f66ec797ad10547e6b4369f0cea63e7b779f2e343775c104e1247f" +
-	"e3c34f8ae5"
+	"a7f7e38f8fa5b2eedb51abc57e3f09731d67445e75ea9d50254165be548046840a7af2d7f10fed46" +
+	"f7867763fbc34376444587fde7aa6baef67b3977771c1c8234566e47bd2fae6148db1d2fffa5a294" +
+	"205e4e2fa2b82affef823a04cc328c00db849ef006"
 
 // Cheap parameters, so that a test may seal and open many files.
 @(private = "file")
@@ -251,8 +251,8 @@ testKeyBackupContents :: proc() -> (contents: KeyBackupContents) {
 	append(&contents.deviceLists, slice.clone(list[:size]))
 	append(
 		&contents.devices,
-		KeyBackupDevice{common.DevicePublicKeyBytes(accountKey), strings.clone("Desktop")},
-		KeyBackupDevice{contents.device, strings.clone("")},
+		KeyBackupDevice{common.DevicePublicKeyBytes(accountKey), strings.clone("Desktop"), 0},
+		KeyBackupDevice{contents.device, strings.clone(""), 1_763_078_500},
 	)
 	return
 }
@@ -403,6 +403,8 @@ testKeyBackupDevicesVector :: proc(t: ^testing.T) {
 		testing.expect_value(t, first.name, "Desktop Å")
 		testing.expect_value(t, second.deviceKey, contents.device)
 		testing.expect_value(t, second.name, "")
+		testing.expect_value(t, first.lockedAt, 0)
+		testing.expect_value(t, second.lockedAt, CREATED_AT + DAY + 1)
 	}
 
 	file := decodeKAT(KAT_KEY_BACKUP_2)
@@ -545,7 +547,7 @@ testDevicesLength :: proc(contents: KeyBackupContents) -> int {
 		length += 2 + len(list)
 	}
 	for device in contents.devices {
-		length += 32 + 2 + len(device.name)
+		length += 32 + 2 + len(device.name) + 8
 	}
 	return length
 }

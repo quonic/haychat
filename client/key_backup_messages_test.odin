@@ -36,10 +36,10 @@ KAT_KEY_BACKUP_2_MESSAGES ::
 	"deafd7dc2189898f15a08e70199831c2ffdae9"
 @(private = "file")
 KAT_KEY_BACKUP_4_MESSAGES_SHA256 ::
-	"4d2a8f58abae1ead8fdb5cc39807131d8c0bb45263eef7d2fdfa733fbc8defee"
+	"0611f535b8564e9d34f4c38401847d04e7a3b6b20cdc4dbf4ced4b7a9296b9cd"
 @(private = "file")
 KAT_KEY_BACKUP_4_LARGE_SHA256 ::
-	"90f5365b076d7c1bf355fc1f30fd15ea72632c55f8c775b4c4c963c1db753436"
+	"5ccf5539de444123023ccee422b4ce8944c4c686ee7ab009c119a1266ce5ff86"
 @(private = "file")
 KAT_PASSPHRASE :: "correct horse bättery staple"
 

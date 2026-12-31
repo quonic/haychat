@@ -66,7 +66,9 @@ import "core:unicode/utf8"
 //    1  number of the account's newest device lists (u8), then for each:
 //         2 length (u16), that many bytes of a list (common/device_list.odin)
 //    2  number of computers the user knows of (u16), then for each:
-//         32 device key, string16 what the user calls it
+//         32 device key, string16 what the user calls it, and from version 4 on 8 since when it
+//         has the account key only locked (u64: lockedAt of the newest locked key that it is known
+//         to have, or 0)
 //    1  whether the messages follow the block (0 or 1)
 //
 // An account and its files have one passphrase: a file is written with the one that opens the
@@ -311,6 +313,7 @@ KeyBackupOlderKey :: struct {
 KeyBackupDevice :: struct {
 	deviceKey: common.DevicePublicKeyBytes,
 	name:      string,
+	lockedAt:  u64, // As ConfigLockedKeyDevice.confirmed_at; 0 in files from before version 4
 }
 
 // An opened backup, or one about to be sealed. It owns everything; KeyBackupContents_deinit
@@ -784,6 +787,7 @@ keyBackupEncodeContents :: proc(
 	for &device in contents.devices {
 		append(data, ..device.deviceKey[:])
 		putString16(data, device.name) or_return
+		putU64(data, device.lockedAt)
 	}
 	append(data, 1 if hasMessages else 0)
 	return .None
@@ -933,7 +937,7 @@ keyBackupReadContents :: proc(
 		}
 	}
 	if version >= 3 {
-		keyBackupReadDevices(&reader, contents) or_return
+		keyBackupReadDevices(&reader, contents, version) or_return
 	}
 	if version >= 2 {
 		messages := readBytes(&reader, 1)
@@ -972,6 +976,7 @@ keyBackupReadContents :: proc(
 keyBackupReadDevices :: proc(
 	reader: ^KeyBackupReader,
 	contents: ^KeyBackupContents,
+	version: u32,
 ) -> KeyBackupError {
 	copy(contents.device[:], readBytes(reader, size_of(contents.device)))
 	keyCount := readU32(reader)
@@ -1009,6 +1014,9 @@ keyBackupReadDevices :: proc(
 		device := &contents.devices[len(contents.devices) - 1]
 		copy(device.deviceKey[:], readBytes(reader, size_of(device.deviceKey)))
 		device.name = readString16(reader)
+		if version >= 4 {
+			device.lockedAt = readU64(reader)
+		}
 	}
 	return reader.ok ? .None : .BadContents
 }

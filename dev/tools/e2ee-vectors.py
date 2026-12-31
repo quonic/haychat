@@ -1243,8 +1243,9 @@ def key_backup_plaintext(stores):
     return plaintext
 
 
-def key_backup_devices():
-    """The phone wrote the file. It had one older key, and the user has named the first computer."""
+def key_backup_devices(version):
+    """The phone wrote the file. It had one older key, and the user has named the first computer.
+    From version 4 on the file says which computers have the account key only locked: the phone."""
     private, public = ed25519_key(label_bytes("haychat-key-backup-test-identity"))
     _, phone = ed25519_key(label_bytes("haychat-key-backup-test-phone"))
     entries = [(public, CREATED_AT, 0), (phone, CREATED_AT + DAY, 0)]
@@ -1254,7 +1255,8 @@ def key_backup_devices():
     data += label_bytes("haychat-key-backup-test-older-kem-d")
     data += label_bytes("haychat-key-backup-test-older-kem-z") + u64(CREATED_AT - DAY)
     data += b"\x01" + u16(len(account_list)) + account_list
-    data += u16(2) + public + string16("Desktop \u00c5") + phone + string16("")
+    first, second = (u64(0), u64(CREATED_AT + DAY + 1)) if version >= 4 else (b"", b"")
+    data += u16(2) + public + string16("Desktop \u00c5") + first + phone + string16("") + second
     return data
 
 
@@ -1278,7 +1280,7 @@ def key_backup_file(label, plaintext, memory_kib, passes, lanes, version=1, piec
         )
         plaintext = public + locked + plaintext[32:]
     if version >= 3:
-        plaintext += key_backup_devices()
+        plaintext += key_backup_devices(version)
     plaintext += b"\x00" if pieces is None else b"\x01"
     header += u32(len(plaintext) + 16)
     file = header + xchacha_seal(key, nonce, plaintext, header)

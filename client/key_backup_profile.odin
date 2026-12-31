@@ -299,6 +299,10 @@ keyBackupCollectDevices :: proc(contents: ^KeyBackupContents, config: Config) ->
 		if !common.decodeHexIntoBuffer(device.device_key, deviceKey[:]) {
 			return false
 		}
+		contents.devices[len(contents.devices) - 1].lockedAt = Config_deviceLockedAt(
+			config,
+			deviceKey^,
+		)
 	}
 	return true
 }
@@ -681,6 +685,9 @@ keyBackupMakeDevice :: proc(
 		index := Config_ownDeviceIndex(next^, device.deviceKey)
 		if index < 0 || len(next.own_devices[index].name) == 0 {
 			Config_nameDevice(next, device.deviceKey, device.name)
+		}
+		if device.lockedAt > Config_deviceLockedAt(next^, device.deviceKey) {
+			Config_lockedKeyDevice(next, device.deviceKey).confirmed_at = device.lockedAt
 		}
 	}
 	// The computer that wrote the backup goes at once if there is no room without that.

@@ -241,6 +241,16 @@ Config_lockedKeyDevice :: proc(
 	return &config.locked_key_devices[index]
 }
 
+// Since when a computer of the account has the account key only locked, as far as this one knows:
+// lockedAt of the newest locked key that it has, or 0.
+Config_deviceLockedAt :: proc(config: Config, deviceKey: common.DevicePublicKeyBytes) -> u64 {
+	if own, ok := Config_deviceKey(config); ok && own == deviceKey {
+		return Config_isLocked(config) ? LockedAccountKey_lockedAt(config.lockedKey) : 0
+	}
+	index := Config_lockedKeyDeviceIndex(config, deviceKey)
+	return index < 0 ? 0 : config.locked_key_devices[index].confirmed_at
+}
+
 // What this computer knows of another one's account key.
 DeviceKeyProtection :: enum u8 {
 	Protected, // It has the copy that this one has, and nothing else
@@ -252,8 +262,7 @@ Config_deviceKeyProtection :: proc(
 	config: Config,
 	deviceKey: common.DevicePublicKeyBytes,
 ) -> DeviceKeyProtection {
-	index := Config_lockedKeyDeviceIndex(config, deviceKey)
-	confirmedAt := index < 0 ? 0 : config.locked_key_devices[index].confirmed_at
+	confirmedAt := Config_deviceLockedAt(config, deviceKey)
 	switch {
 	case confirmedAt == 0:
 		return .Unprotected

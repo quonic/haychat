@@ -126,6 +126,70 @@ testWhatARestoreDoesToTheAccountKey :: proc(t: ^testing.T) {
 	}
 }
 
+// The file says which computers have the account key only behind the passphrase. So the one that is
+// set up with it does not tell the user to start HayChat on a computer that is done, nor that a
+// computer to be removed could come back.
+@(test)
+testARestoreKnowsWhichComputersAreLocked :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_restore_knows")
+	defer configTestRemovePathIfExists(root)
+	desktopDir := keyBackupTestJoin(root, "desktop")
+	desktop := keyBackupTestProfile(desktopDir, "Alice", "home server")
+	defer Config_deinit(&desktop)
+	phone, tablet := testDevice(), testDevice()
+	accountTestAddDevice(&desktop, phone.key, 1_750_000_000)
+	accountTestAddDevice(&desktop, tablet.key, 1_750_000_001)
+	file := keyBackupTestJoin(root, "alice.hckeys")
+	expect :: proc(
+		t: ^testing.T,
+		root, file, passphrase, name: string,
+		devices: []common.DevicePublicKeyBytes,
+		protections: []DeviceKeyProtection,
+		loc := #caller_location,
+	) {
+		dir := keyBackupTestJoin(root, name)
+		laptop := keyBackupTestProfile(dir, "Bob", "work server")
+		defer Config_deinit(&laptop)
+		contents: KeyBackupContents
+		defer KeyBackupContents_deinit(&contents)
+		err := keyBackupReadFile(file, passphrase, &contents)
+		assert(err == .None, fmt.tprintf("expected the file opened, got %v", err))
+		next: Config
+		next, err = keyBackupInstall(&contents, laptop, dir, true)
+		defer Config_deinit(&next)
+		testing.expect_value(t, err, KeyBackupError.None, loc)
+		for device, index in devices {
+			protection := Config_deviceKeyProtection(next, device)
+			testing.expectf(
+				t,
+				protection == protections[index],
+				"%s: expected %v for computer %d, got %v",
+				name,
+				protections[index],
+				index,
+				protection,
+				loc = loc,
+			)
+		}
+	}
+
+	// Its first file: the key is still there until a server has let it in with its own.
+	desktop.lockedKey = accountTestLock(desktop, LOCKED_AT)
+	err := Config_leaveAccountKey(&desktop, LOCKED_AT)
+	assert(err == .None, "expected a key of its own")
+	keyBackupTestExport(desktop, desktopDir, file)
+	devices := []common.DevicePublicKeyBytes{keyOf(desktop), phone.key, tablet.key}
+	unprotected := []DeviceKeyProtection{.Unprotected, .Unprotected, .Unprotected}
+	expect(t, root, file, KEY_BACKUP_TEST_PASSPHRASE, "early", devices, unprotected)
+
+	assert(Config_dropAccountKey(&desktop, LOCKED_AT), "expected the account key dropped")
+	Config_lockedKeyDevice(&desktop, phone.key).confirmed_at = LOCKED_AT
+	Config_lockedKeyDevice(&desktop, tablet.key).confirmed_at = LOCKED_AT - 100
+	keyBackupTestExport(desktop, desktopDir, file)
+	known := []DeviceKeyProtection{.Protected, .Protected, .OlderPassphrase}
+	expect(t, root, file, KEY_BACKUP_TEST_PASSPHRASE, "later", devices, known)
+}
+
 @(private = "file")
 keyOf :: proc(config: Config) -> common.DevicePublicKeyBytes {
 	key, ok := Config_deviceKey(config)
