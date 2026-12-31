@@ -648,6 +648,25 @@ testAFileThatComesLateIsNotCalledAnEmptyFolder :: proc(t: ^testing.T) {
 	}
 }
 
+// The name of a file on Linux can have a line break in it. It is listed in one line, so that it
+// does not look like two files.
+@(test)
+testAPathWithALineBreakIsShownInOneLine :: proc(t: ^testing.T) {
+	testing.expect_value(t, pathInOneLine("/home/zoë/李明.txt"), "/home/zoë/李明.txt")
+	testing.expect_value(t, pathInOneLine("a\nb\r\x1bc\u0085\u2028"), "a\ufffdb\ufffd\ufffdc\ufffd\ufffd")
+	when ODIN_OS != .Windows {
+		root := configTestCreateTempDir("hc86_delete_lines")
+		defer configTestRemovePathIfExists(root)
+		dir := makeProfile(root)
+		write(dir, "letter\nconfig.json")
+		begin(t, dir)
+		err := profileDeleteFinish(dir)
+		defer ConfigError_deinit(&err)
+		testing.expectf(t, strings.count(err.left, "\n") == 0, "got %q", err.left)
+		testing.expectf(t, strings.contains(err.left, "letter\ufffdconfig.json"), "got %q", err.left)
+	}
+}
+
 // The message box at the next start names what is left like the window does: first what could not
 // be deleted, and of many only some.
 @(test)

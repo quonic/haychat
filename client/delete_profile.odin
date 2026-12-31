@@ -26,8 +26,9 @@ import "core:time"
 // file whatever the case of the letters in its name, so a CONFIG.JSON is HayChat's config there and
 // goes (NAMES_IGNORE_CASE).
 //
-// The keys go first. Without storage.key the messages and the key stores that are still there
-// cannot be read by anybody, and without config.json and account.dat nobody has the account's key.
+// The keys go first. Without storage.key nobody can read the messages that are still there, and
+// without config.json and account.dat nobody has the account's key. The key stores are not
+// encrypted: until they are gone, whoever has the disk sees in them whom the user knows.
 // Nothing is written over before it is deleted: an SSD, and many file systems, put the new bytes
 // somewhere else, so that HayChat could not promise what it seems to do.
 
@@ -579,9 +580,23 @@ ProfileDeletion_leftText :: proc(deletion: ProfileDeletion, first: int) -> strin
 	return strings.to_string(builder)
 }
 
+// path as it is shown. A name on Linux can have a line break in it, or another character that does
+// something instead of being seen, and would look like two files: there is a mark in its place. In
+// the temporary allocator.
+pathInOneLine :: proc(path: string) -> string {
+	builder := strings.builder_make(0, len(path), context.temp_allocator)
+	for character in path {
+		isShown := character >= ' ' && (character < 0x7f || character > 0x9f)
+		isShown &&= character != 0x2028 && character != 0x2029 // Unicode's own line breaks
+		strings.write_rune(&builder, isShown ? character : '\ufffd')
+	}
+	return strings.to_string(builder)
+}
+
 // What is left and why, for the user: one line without a full stop. In the temporary allocator.
 ProfileRest_text :: proc(rest: ProfileRest) -> string {
-	path, target := common.nameInText(rest.path), common.nameInText(rest.target)
+	path := common.nameInText(pathInOneLine(rest.path))
+	target := common.nameInText(pathInOneLine(rest.target))
 	switch rest.kind {
 	case .NotDeleted:
 		return fmt.tprintf("%s (%s)", path, profileDeleteErrorText(rest.cause))

@@ -96,7 +96,7 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 		return fmt.aprintf(
 			"HayChat did not start: it is deleting everything that it has on this computer, and " +
 			"cannot delete %s (%s)",
-			err.path,
+			pathInOneLine(err.path),
 			profileDeleteErrorText(err.cause),
 			allocator = allocator,
 		)

@@ -25,8 +25,8 @@ DELETE_EVERYTHING_BACKUPS_TEXT ::
 	"account's key in them, so delete them yourself."
 DELETE_EVERYTHING_FILES_TEXT :: "HayChat knows where these are:"
 DELETE_EVERYTHING_OLD_CONFIG_TEXT ::
-	"The settings of a very old HayChat are still there. HayChat would start with them again. " +
-	"Delete them yourself:"
+	"The settings file of a very old HayChat is still there. It has an account's key in it, and " +
+	"HayChat would start with it again. Delete it yourself:"
 DELETE_EVERYTHING_FAILED_TEXT ::
 	"HayChat could not delete these. Close other programs that may have them open, and try again. " +
 	"If you close HayChat, it goes on with this at its next start."
@@ -113,7 +113,7 @@ viewPaths :: proc(ctx: ^ui.Context, column: ^ui.Rect, about: string, paths: []st
 	serverSettingsWrapped(ctx, column, about, ctx.theme.warning)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
 	for path in paths {
-		serverSettingsWrapped(ctx, column, path, ctx.theme.fg)
+		serverSettingsWrapped(ctx, column, pathInOneLine(path), ctx.theme.fg)
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 }
