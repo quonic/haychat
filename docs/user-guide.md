@@ -15,8 +15,9 @@ The window opens at once; connecting happens in the background.
   a server host, and a port (default `12345`; `host:port` in the host field works too).
   **Connect** saves the config and connects. Tick **I have an invite code** when you were given
   a code: the server then shows its sign-up screen even if anyone may sign up there (see
-  [Signing up](#signing-up)). If you already have an account and a backup of its keys, click
-  **Restore from a key backup…** instead (see [Backing up your keys](#backing-up-your-keys)).
+  [Signing up](#signing-up)). If you already have an account, on another computer or in a backup
+  of its keys, click **Restore from a key backup…** instead (see
+  [Your computers](#your-computers)).
 - **Settings.** The gear button at the bottom of the server rail opens the same screen later, to
   change the global display name, add servers (with the same **I have an invite code**
   choice), and open a server's own settings from the server list. Changing the global name
@@ -186,7 +187,8 @@ What does not work yet:
 **Failures that stop retrying.** Some causes cannot fix themselves, so the client stops and says
 what to do:
 
-- The name belongs to another account (another person, or another device's key) on that server:
+- The name belongs to another account on that server (another person, or one of your computers that
+  has an account of its own instead of [yours](#your-computers)):
   choose another name in Settings, or one for that server only in its Server settings (**Open
   settings** in the banner goes to the one the server uses).
 - The server's identity key does not match the pinned one (expected after a server reset or
@@ -973,15 +975,23 @@ people you mean.
   The conversation shows a warning with **Verify** and **Trust the new key**, and encrypted
   messages to that person will be blocked until you choose. Verify first: ask them, and compare
   the new safety number. **Trust the new key** pins it without comparing.
-- **A new encryption key is nothing you have to act on.** It happens when somebody's `config.json`
-  lost the old one, or when they restored a key backup from before their last encryption key. The
-  same identity key signed it, and that is the key whose safety number you compared. So the client
-  takes the new encryption key without a word, and the person stays marked as verified.
-- **"Waiting for <name>'s device list. Your messages wait until it is here."** HayChat is being
-  prepared for accounts with several computers, whose list their owner's key signs. If a server
-  mentions such a list but has not sent it, the client does not encrypt to that person until it has
-  the list, because it could say that a computer was removed. Your messages stay in the conversation
-  and go out by themselves. If the note stays, the server is keeping the list back: ask its admin.
+- **A new encryption key is nothing you have to act on.** Each of somebody's computers has one of
+  its own, and makes a new one when they remove another computer, or when its `config.json` lost it.
+  The account's identity key signs the list of the computers, and that is the key whose safety
+  number you compared. So the client takes the new encryption key without a word, and the person
+  stays marked as verified.
+- **"<name> added a device." and "<name> removed a device."** These grey lines stand in the
+  conversation at the time when it happened. You have nothing to do. The dialog **Verify
+  encryption…** says how many devices the person has and since when. The server cannot make one up:
+  their account's key signs the list. If you want to be sure, ask them whether it was them.
+- **"This computer was set up from a backup of …"** in a conversation: a computer that starts from a
+  [key backup](#backing-up-your-keys) knows your contacts' computers as of the day of the file. The
+  line goes with the next message from that person.
+- **"Waiting for <name>'s device list. Your messages wait until it is here."** Everybody's account
+  has a list of its computers, which the account's key signs. If a server mentions a newer list but
+  has not sent it, the client does not encrypt to that person until it has the list, because it
+  could say that a computer was removed. Your messages stay in the conversation and go out by
+  themselves. If the note stays, the server is keeping the list back: ask its admin.
 - **Losing `config.json`.** Your keys exist only in your `config.json` and in the backups you
   make. Without either you get a new identity, which every server treats as a new account, and
   you will not be able to read your encrypted messages again: not the ones you received, and not
@@ -998,14 +1008,17 @@ people you mean.
 
 ### Backing Up Your Keys
 
-There is no password on your account: it *is* the keys on your computer. If the disk fails and
-you have no backup, nobody can give the account back, not even the server's admins. Settings →
-**Keys** writes them to a file you can keep elsewhere, and puts such a file back.
+There is no password on your account: it *is* the keys on your computers. If the only computer you
+have fails and there is no backup, nobody can give the account back, not even the server's admins.
+Settings → **Keys** writes them to a file you can keep elsewhere, and puts such a file back. With
+such a file you also [add another computer](#your-computers).
 
 - **Make a backup.** Settings → Keys → **Back up your keys**: type a passphrase twice, click
   **Export…** and choose where the file goes (`haychat-keys-DATE.hckeys`). The passphrase needs
   at least 12 characters and has no other rule; a few unrelated words are easy to remember and
-  hard to guess. Nobody can reset it: a backup whose passphrase is lost is useless. Keep the
+  hard to guess. (Settings → Devices → **Add a computer…** writes the same kind of file and
+  suggests five random words, which are harder to guess than words that you pick.) Nobody can reset
+  it: a backup whose passphrase is lost is useless. Keep the
   file away from this computer (a USB stick, another machine), and the passphrase somewhere
   else. Whoever has both has your account. If HayChat or the computer stops in the middle of an
   export, a file called `haychat-….tmp` can stay in that folder. It is an unfinished backup, sealed
@@ -1020,8 +1033,8 @@ you have no backup, nobody can give the account back, not even the server's admi
   [settings file](#exporting-and-importing-settings).
 - **Messages in a backup stay as they were that day.** If somebody deletes a message later, it is
   still in the backup file. Whoever has the file and its passphrase can read it.
-- **When to make a new one.** Your keys do not change, so an old backup still gives you your
-  account and your old messages back. Make a new one after you joined a server or verified
+- **When to make a new one.** Your account's key does not change, so an old backup still gives you
+  your account and your old messages back. Make a new one after you joined a server or verified
   someone, so a restore knows them too, and now and then for the messages.
 - **Restore only a backup you made yourself.** Whoever made the file holds the same keys. If
   someone gives you "their" backup, or one they made for you, they can sign in as that account,
@@ -1029,10 +1042,16 @@ you have no backup, nobody can give the account back, not even the server's admi
   connects to.
 - **Restore on a new computer.** On the first-run screen click **Restore from a key backup…**,
   choose the file, type its passphrase and click **Restore…**. HayChat shows whose account the
-  backup holds and the address of every server it will connect to; nothing has changed yet. If
-  they are yours, tick **I made this backup myself** and click **Restore the backup**. You are
-  signed in to the same servers as the same account, the people you verified are still verified,
-  and your contacts notice nothing. The backup's messages are there too. Pictures in direct
+  backup holds and the address of every server it will connect to; nothing has changed yet. It says
+  how old the file is when that is more than a day, because messages from the days since can be
+  missing. Then it asks **Is the computer this backup came from still in use?**
+  - **Yes, keep both:** you have one computer more.
+  - **No, it is gone:** the old one is removed from your account.
+
+  If the servers and the account are yours, tick **I made this backup myself** and click **Restore
+  the backup**. This computer becomes a [device of your account](#your-computers) with keys of its
+  own. You are signed in to the same servers, the people you verified are still verified, and your
+  contacts see a grey line. The backup's messages are there too. Pictures in direct
   messages wait for a click until you have written to that person from this computer. While HayChat
   writes the messages, stay on the page: the account changes only when they are written. If you
   leave the page or close Settings before, nothing is restored and nothing has changed.
@@ -1040,9 +1059,11 @@ you have no backup, nobody can give the account back, not even the server's admi
   copy of HayChat has now. The same page then first shows which accounts are lost that way, with
   their servers, and offers **Export the current keys first**. **Replace the account** works only
   once you ticked **I accept that these accounts are lost**. If the backup is of the same account,
-  no account is lost. Your keys, your names and your servers are the backup's again, and servers
-  you added since are forgotten (tick **I accept that newer names and servers are forgotten**, then
-  **Restore the backup**). What this computer has learned about other people and about rooms since
+  and this computer is one of the account's, there is nothing to restore, and only the messages can
+  be added. If it was removed from the account, no account is lost, and the page asks about the other
+  computer as above. Your names and your servers are the backup's again, and servers you added since
+  are forgotten (tick **I accept that newer names and servers are forgotten**, then **Restore the
+  backup**). What this computer has learned about other people and about rooms since
   the backup stays, so that no server can use the restore to go back to an earlier state: your
   contacts with the keys they have now, those you verified here as verified, which conversations
   are encrypted, and how far the member list of each encrypted room goes. If you accepted a
@@ -1068,18 +1089,9 @@ you have no backup, nobody can give the account back, not even the server's admi
 - **An old backup is safe to use.** On another computer, or in place of another account, encrypted
   rooms catch up with the server from the point the backup knows, and people you met since are
   pinned on first contact again. Over the same account HayChat goes on from what this computer
-  knows. If your encryption key changed after the backup (it does only when `config.json` lost it),
-  your contacts encrypt to the restored key again without noticing, and messages sealed to the
-  newer key do not open.
-- **Then stop using the old copy.** Do not go on using HayChat on the old computer with the same
-  keys. Both would be you, but they do not know of each other: someone you verify on one, or
-  whose new key you accept there, stays unknown to the other. (A restore gives this copy a device
-  ID of its own, so servers tell the two apart in voice.) It is worse if your encryption key
-  changed after the backup was made: each copy then has a different one, and your contacts encrypt
-  to that of the copy that signed in last. What they send then does not open on the other one.
-  HayChat says so when it notices: "Another copy of this account gave this server a newer
-  encryption key." If it says instead that the server has a newer encryption key and people cannot
-  send you encrypted messages, this computer's clock is probably behind: set it and connect again.
+  knows. The computer always gets new keys of its own; the ones in the file only open what was sent
+  before. If you removed a computer after the file was made, the others got new keys then, and
+  messages from in between do not open with the file.
 - **"The passphrase is wrong, or the backup file is damaged."** The two cannot be told apart.
   Check the keyboard layout and Caps Lock, then try another copy of the file. Nothing changed:
   your current account and settings are as they were.
@@ -1116,10 +1128,10 @@ you have no backup, nobody can give the account back, not even the server's admi
   from the server. Your message goes out by itself.": you need not send it again. The same goes for
   encrypted rooms ("Still waiting for encryption keys from the server…") and for adding someone to
   one. Messages that are still waiting when you close HayChat are not sent.
-- **"Not sent: the server keeps refusing your encryption key."** You see this in an encrypted room
-  when your account is open in two copies of HayChat that have different encryption keys, and both
-  keep handing out their own. HayChat tries for about two minutes, then puts your message back
-  into the input. Close the other copy, wait a minute and send again.
+- **"Not sent: the server keeps refusing your encryption keys."** You see this in an encrypted room
+  when the server does not take what HayChat seals for your own computers, for example while one of
+  them is getting new keys. HayChat tries for about two minutes, then puts your message back into
+  the input. Wait a minute and send again.
 - **When encryption is not possible.** If the other person has not set up encryption yet (they
   have not signed in since their server was updated), their key changed, or the server stops
   providing a key it gave before, the composer is replaced by a banner saying why. Once a
@@ -1165,7 +1177,9 @@ you have no backup, nobody can give the account back, not even the server's admi
   means the client is still fetching the sender's key.
 - **"This message was sealed to a key this device no longer has."** Nothing is wrong with the
   message. It was written for another encryption key of yours, and only that key opens it: an
-  earlier one that `config.json` lost, or a newer one than the one in a backup you restored.
+  earlier one that `config.json` lost, or one of another [computer of yours](#your-computers).
+- **"This message is from before this computer was on this account."** Your other computers can show
+  it, and a file from one of them brings it here ([Your computers](#your-computers)).
 
 ### Messages Kept on This Device
 
@@ -1208,7 +1222,8 @@ everything, which can take a while in the background.
 - **Settings → Storage** shows how much is kept for each server, also for servers no longer in
   your list, with **Delete messages from this device…**. The messages stay on the server, and
   HayChat fetches them again the next time it connects.
-- **To another computer** they go with a [key backup](#backing-up-your-keys).
+- **To another computer** they go with a [key backup](#backing-up-your-keys), also when both are on
+  your account already ([Your computers](#your-computers)).
 - **If a file is damaged,** the messages in the damaged part are fetched from the server again, and
   the others are not touched. HayChat keeps the damaged part beside the file for a week, in case
   somebody can still make sense of it, and then deletes it
@@ -1219,6 +1234,73 @@ everything, which can take a while in the background.
 - **"Messages are not being kept on this device: …"** means the files cannot be written, for
   example because the disk is full. You can go on chatting; what arrives meanwhile is fetched
   again and kept once the files can be written.
+
+## Your Computers
+
+You can use your account on up to five computers at the same time. Each one has keys of its own.
+**Settings → Devices** lists them, says when each one was added and which one is online, and lets
+you give them names. The names are only for you, and only on this computer.
+
+- **Adding one.** On a computer that has your account: Settings → Devices → **Add a computer…**.
+  HayChat writes a file. Take it to the new computer, start HayChat there, choose **Restore from a
+  key backup…** and type the passphrase. When it asks whether the old computer is still in use,
+  answer **Yes, keep both**. The passphrase is five random words that HayChat suggests: write them
+  down. **Other words** suggests five others, and **Choose my own** takes one that you make up. The
+  file is an ordinary [key backup](#backing-up-your-keys), so an older one works too.
+- **What the new computer shows.** Everything in unencrypted rooms, everything in encrypted rooms
+  with full history, and everything from now on. Other encrypted messages from before are there
+  because the file contains them, so leave **Include my messages** ticked, and use the file soon:
+  what is written before you do can be missing there.
+- **A computer lacks messages that another one has?** Make a new file on the other one, and choose
+  Settings → Keys → **Restore a backup** → **Only add the messages this computer lacks** on the one
+  that lacks them. Nothing else changes there.
+- **Keep the file and the passphrase apart.** Whoever has both has your account. With the five
+  words that HayChat suggests, the file may travel any way you like: a USB stick, a network share,
+  cloud storage. With a passphrase that you made up, use a USB stick. The passphrase never goes the
+  same way as the file. Nobody from HayChat will ever ask you for them. And restore only files you
+  made yourself: with somebody else's file you would be using *their* account, and they could read
+  what you write.
+- **Your other computers tell you** when one is added: "A device was added to your account." Click
+  **It was me**. If it was not you, somebody has your account's key. Click **Remove it…**, and ask an
+  admin for help, because they can add their computer again.
+- **Removing one that you do not use any more.** Settings → Devices → **Remove…**. It can then no
+  longer sign in or read new messages. It keeps what it already has. If you have no other computer,
+  restore your last backup on a new one and answer **No, it is gone**. Your contacts' computers hear
+  of the removal from the server. A dishonest server could keep it from them until your next message
+  to them.
+- **A lost or stolen computer cannot be locked out yet.** It has your account's key. Removing it
+  stops it only until somebody uses that key to add it again, and your other computers then tell
+  you. If it is in somebody else's hands, this account is no longer safe: make a new one, ask an
+  admin to ban the old one, and tell your contacts. Encrypting the disk (LUKS, BitLocker) is what
+  protects your keys and your messages from somebody who takes a computer.
+- **More than five.** The sixth computer cannot sign in. HayChat asks which one you do not use any
+  more, and this one takes its place.
+- **What others see.** Your contacts see a small grey line when you add or remove a computer. In the
+  dialog **Verify encryption…** they can see how many computers you use and since when, but not what
+  they are called. The server sees which of your computers is online.
+- **After you remove a computer,** the messages that it wrote have a warning, for you and for
+  others: "⚠ From a device that Alice removed on 2027-03-03. This computer cannot tell whether Alice
+  wrote it." Nothing is wrong with them. Whoever has the removed computer could write such a message
+  together with a dishonest server, and HayChat cannot tell the two apart. Computers that had
+  already shown an encrypted message leave it as it was, until you use **Delete messages from this
+  device…** there.
+- **Not everything goes to the other computers.** A contact that you verify on one is not verified
+  on the others, and settings stay where they are
+  ([settings file](#exporting-and-importing-settings)). What you have read is the same everywhere,
+  because the server keeps it.
+- **Do you use HayChat on several computers already,** with a copy of its folder or with a restored
+  backup? Start it once on each of them after the update. The copies notice each other and get keys
+  of their own: "This computer is now a device of its own." From then on you see them all under
+  Settings → Devices. Until you have started it on a computer, that computer shares its keys with
+  the one it was copied from, and what is written meanwhile can be missing on it.
+- **"Is HayChat also running on another computer with a copy of this profile?"** Somebody has signed
+  in with the keys of this computer, and it was not this one. If you copied the folder to another
+  computer, click **Yes, make this one a device of its own**. If you only put an older copy of
+  `config.json` back on this computer, click **No, this is the only one**. If neither is so, somebody
+  has a copy of your HayChat folder: answer **Yes**, and read "A lost or stolen computer" above.
+- **"This computer was removed from your account."** It cannot sign in any more, and the messages
+  that are on it stay there. To use it again, make a file with **Add a computer…** on one of the
+  others and restore it here.
 
 ## Administration
 
