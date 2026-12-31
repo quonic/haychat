@@ -1444,6 +1444,8 @@ headlessRenderRuntimeEvent :: proc(
 		return "", {}, false // device-list has it
 	case .OwnMessagesReceived, .OwnMessageAnswered:
 		return "", {}, false // own-messages says what came of them
+	case .AddedByLostAnswered:
+		return "", {}, false // device-lost has it
 	case .UserKeyDigestsReceived:
 		// Printed as user_key_digests after State compared them with the pins.
 		return "", {}, false
@@ -2354,6 +2356,18 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 	{"device-remove", 1, 0, .None, "device-remove KEY",
 		"takes a device off the account's list, by its key or the start of it",
 		headlessCommandDeviceRemove},
+	{"device-lost", 1, 1, .None, "device-lost KEY [SINCE]",
+		"says that a device was lost or stolen, since that time (Unix seconds), and takes it off " +
+		"the account's list if it is still there", headlessCommandDeviceLost},
+	{"device-lost-list", 0, 0, .None, "device-lost-list",
+		"what lost devices did in the encrypted rooms of the selected server, the user's answers, " +
+		"and the contacts whose numbers have to be compared again", headlessCommandLostList},
+	{"device-undo", 1, 2, .None, "device-undo ROOM_ID USER_ID stay|undo, or device-undo stay-all",
+		"answers what a lost device did to an account in a room, or to 0 for who may invite; " +
+		"stay-all: everything without an answer may stay", headlessCommandDeviceUndo},
+	{"device-tell", 1, 0, .Optional, "device-tell ROOM_ID [TEXT]",
+		"writes to the members of a room that this computer writes nothing in, because of a lost " +
+		"device", headlessCommandLostTell},
 	{"device-become", 0, 1, .None, "device-become [KEY]",
 		"makes this computer a device of its own, in the place of the one with that key",
 		headlessCommandDeviceBecome},
@@ -4782,7 +4796,8 @@ headlessWriteRoomLogEvent :: proc(harness: ^HeadlessHarness, serverID, roomID: i
 			if text := State_roomLogEventText(state, serverID, line); len(text) > 0 {
 				append(&events, text)
 			}
-			if note := State_roomLogRemovedDeviceText(state, serverID, line); len(note) > 0 {
+			note := State_roomLogRemovedDeviceText(state, serverID, roomID, line)
+			if len(note) > 0 {
 				append(&events, note)
 			}
 		}

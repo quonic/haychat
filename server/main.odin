@@ -109,6 +109,10 @@ PendingDBRequestType :: enum {
 	// Protocol 59 (router_own_devices.odin, #86): messages between an account's computers, stored,
 	// fetched, confirmed or dropped for their age (no peer).
 	OwnDevices,
+	// Protocol 60 (router_lost_device.odin, #86): the server's help against somebody whom a lost
+	// computer let into an encrypted room. It outlives its peer's disconnect like MessageChange,
+	// so the members always get the entry.
+	RemoveAddedByLost,
 	// Protocol 53 (router_message_sync.odin, #85): what changed in one conversation, which direct
 	// conversations changed, and a device's marks, which are never answered.
 	SyncMessages,
@@ -299,6 +303,8 @@ RouterPeerSession :: struct {
 	// session may still send, and its questions and confirmations about those for itself.
 	ownDeviceMessages:         RequestBucket,
 	ownDeviceRequests:         RequestBucket,
+	// Protocol 60 (router_lost_device.odin): the ClientRemoveAddedByLost that it may still send.
+	lostDeviceHelpRequests:    RequestBucket,
 	// Protocol 54: the older encryption keys that the device says it still has (ClientHeldKeys).
 	heldKeys:                  [common.HELD_KEYS_MAX]common.EncryptionKeyID,
 	heldKeyCount:              int,
@@ -599,8 +605,9 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		// that the moderation log lists must also end the account's sessions, (protocol 48, #267)
 		// a message report, whose handlers must hear of it, (protocol 50, #86) a device
 		// list, which must end the sessions of a removed device, (protocol 55) an entry of a
-		// member log, which members may be waiting for, and (protocol 59) a message for the
-		// account's other devices, which must get it. Each carries the
+		// member log, which members may be waiting for, (protocol 59) a message for the account's
+		// other devices, which must get it, and (protocol 60) a removal that the server writes
+		// for a member, which is an entry of a member log too. Each carries the
 		// asking session's ID and answers only it (MainRouterState_askingSession, #188).
 		// The router's own reads (no peer, peerID 0, which ENet also gives a peer) stay too.
 		if request.peerID == peerID &&
@@ -622,6 +629,7 @@ MainRouterState_removePendingRequestsForPeer :: proc(state: ^MainRouterState, pe
 		   request.requestType != .RoomLogRepair &&
 		   request.requestType != .AppendRoomLog &&
 		   request.requestType != .OwnDevices &&
+		   request.requestType != .RemoveAddedByLost &&
 		   request.requestType != .Devices {
 			append(&requestIDs, requestID)
 		}
@@ -1214,6 +1222,8 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 			}
 		case .OwnDevices:
 			MainRouterState_ownDevicesFailed(pm, state, request)
+		case .RemoveAddedByLost:
+			MainRouterState_removeAddedByLostFailed(pm, state, request)
 		case .SyncMessages:
 			MainRouterState_sendSyncMessagesFailed(pm, state, request)
 		case .ChangedDirects:
@@ -1982,6 +1992,8 @@ MainRouterState_dispatchApplicationPacket :: proc(
 		MainRouterState_handleClientSyncMarks(pm, state, peerID, packet.payload)
 	case .ClientOwnDeviceMessage:
 		MainRouterState_handleClientOwnDeviceMessage(pm, state, peerID, packet.payload)
+	case .ClientRemoveAddedByLost:
+		MainRouterState_handleClientRemoveAddedByLost(pm, state, peerID, packet.payload)
 	case .ClientFetchOwnDeviceMessages:
 		MainRouterState_handleClientFetchOwnDeviceMessages(pm, state, peerID, packet.payload)
 	case .ClientConfirmOwnDeviceMessages:
@@ -2453,6 +2465,8 @@ MainRouterState_handleDatabaseResult :: proc(
 		MainRouterState_handleDevicesResult(pm, state, request, response)
 	case .OwnDevices:
 		MainRouterState_handleOwnDevicesResult(pm, state, request, response)
+	case .RemoveAddedByLost:
+		MainRouterState_handleRemoveAddedByLostResult(pm, state, request, response)
 	case .ListRooms:
 		roomList, roomListOK := response.result.(common.DatabaseRoomListResult)
 		if MainRouterState_databaseFailed(pm, state, request.peerID, response, roomListOK) {

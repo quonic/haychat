@@ -1,8 +1,20 @@
 # Written by ./dev/lint.sh --update; see dev/tools/repo-lint/shapes.odin. Never by hand.
-[wire] protocolVersion 59
+[wire] protocolVersion 60
 AccountDevice.deviceKey: DevicePublicKeyBytes
 AccountDevice.isOnline: bool
 AccountDevice.lastSeenDay: int
+AddedByLostResult.AddedBefore = 7
+AddedByLostResult.AddedTooLongAgo = 8
+AddedByLostResult.DayUnknown = 6
+AddedByLostResult.DeviceNotRemoved = 9
+AddedByLostResult.Failed = 11
+AddedByLostResult.Invalid = 10
+AddedByLostResult.NotAllowed = 2
+AddedByLostResult.NotMember = 1
+AddedByLostResult.OtherAdded = 5
+AddedByLostResult.Removed = 0
+AddedByLostResult.RequesterManages = 3
+AddedByLostResult.TargetManages = 4
 AdminAction.Ban = 3
 AdminAction.DecideRegistration = 9
 AdminAction.DeleteRole = 5
@@ -243,6 +255,9 @@ ClientPublishEncryptionKeyPayload.kemAlgorithm: KEMAlgorithm
 ClientPublishEncryptionKeyPayload.kemPublicKey: KEMPublicKeyBytes
 ClientPublishEncryptionKeyPayload.signature: SignatureBytes
 ClientRejectRoomKeyEnvelopePayload.envelopeId: int
+ClientRemoveAddedByLostPayload.lost: []u8
+ClientRemoveAddedByLostPayload.roomId: int
+ClientRemoveAddedByLostPayload.userId: int
 ClientReportMessagePayload.clientMessageId: ClientMessageID
 ClientReportMessagePayload.content: string
 ClientReportMessagePayload.conversationId: int
@@ -524,6 +539,7 @@ MessageType.ClientOwnDeviceMessage = 278
 MessageType.ClientPublishEncryptionKey = 161
 MessageType.ClientRegister = 14
 MessageType.ClientRejectRoomKeyEnvelope = 229
+MessageType.ClientRemoveAddedByLost = 283
 MessageType.ClientRemoveRole = 30
 MessageType.ClientRemoveRoomMember = 58
 MessageType.ClientReportMessage = 255
@@ -637,6 +653,7 @@ MessageType.ServerRegistrationMode = 192
 MessageType.ServerRegistrationRequestUpdated = 201
 MessageType.ServerRegistrationRequests = 199
 MessageType.ServerRegistrationRequired = 190
+MessageType.ServerRemoveAddedByLostResult = 284
 MessageType.ServerRemovedRole = 31
 MessageType.ServerRestart = 129
 MessageType.ServerRestartServer = 117
@@ -1073,6 +1090,9 @@ ServerRegistrationRequestsPayload.requests: [dynamic]RegistrationRequestSummary
 ServerRegistrationRequiredPayload.message: string
 ServerRegistrationRequiredPayload.mode: RegistrationMode
 ServerRegistrationRequiredPayload.status: RegistrationRequestStatus
+ServerRemoveAddedByLostResultPayload.result: AddedByLostResult
+ServerRemoveAddedByLostResultPayload.roomId: int
+ServerRemoveAddedByLostResultPayload.userId: int
 ServerRoleDeletedPayload.roleId: int
 ServerRoleListPayload.roles: [dynamic]RoleSummary
 ServerRoleUpdatedPayload.role: RoleSummary
@@ -1411,16 +1431,19 @@ const VIDEO_STREAM_SESSION_ID_SIZE = 16
 const VOICE_SESSION_ID_SIZE = 16
 const VideoStreamSessionID = [VIDEO_STREAM_SESSION_ID_SIZE]u8
 const VoiceSessionID = [VOICE_SESSION_ID_SIZE]u8
-[key-store] KEY_STORE_FORMAT 12
+[key-store] KEY_STORE_FORMAT 13
 KeyStoreFile.cache_files: [dynamic]KeyStoreFileCacheFile
 KeyStoreFile.direct_conversations: [dynamic]KeyStoreFileDirectConversation
 KeyStoreFile.format: int
+KeyStoreFile.lost_answers: [dynamic]KeyStoreFileLostAnswer `json:"lost_answers,omitempty"`
+KeyStoreFile.lost_devices: [dynamic]string `json:"lost_devices,omitempty"`
 KeyStoreFile.room_chains: [dynamic]KeyStoreFileRoomChain
 KeyStoreFile.rooms: [dynamic]KeyStoreFileRoom
 KeyStoreFile.server_public_key: string
 KeyStoreFile.sign_in_number: u64
 KeyStoreFile.signed_in_name: string
 KeyStoreFile.sync: KeyStoreFileSync
+KeyStoreFile.taken_back: [dynamic]KeyStoreFileTakenBack `json:"taken_back,omitempty"`
 KeyStoreFile.users: [dynamic]KeyStoreFileUser
 KeyStoreFileAwaited.device_key: string
 KeyStoreFileAwaited.name: string
@@ -1441,6 +1464,14 @@ KeyStoreFileCacheFile.room_id: Maybe(int) `json:"room_id,omitempty"`
 KeyStoreFileCacheFile.sync_again: Maybe(bool) `json:"sync_again,omitempty"`
 KeyStoreFileDirectConversation.encrypted: bool
 KeyStoreFileDirectConversation.peer_user_id: int
+KeyStoreFileLostAnswer.answered_at: u64
+KeyStoreFileLostAnswer.device_key: string
+KeyStoreFileLostAnswer.did: int
+KeyStoreFileLostAnswer.heard_at: u64
+KeyStoreFileLostAnswer.room_id: int
+KeyStoreFileLostAnswer.stays: bool
+KeyStoreFileLostAnswer.told_by: string `json:"told_by,omitempty"`
+KeyStoreFileLostAnswer.user_id: Maybe(int) `json:"user_id,omitempty"`
 KeyStoreFileRoom.log_head_hash: string
 KeyStoreFileRoom.log_version: int
 KeyStoreFileRoom.room_id: int
@@ -1463,6 +1494,11 @@ KeyStoreFileSync.direct_cursor: int
 KeyStoreFileSync.history_id: string
 KeyStoreFileSync.seen: [dynamic]KeyStoreFileSeen
 KeyStoreFileSync.signed_in_seconds: i64
+KeyStoreFileTakenBack.at: i64
+KeyStoreFileTakenBack.device_key: string
+KeyStoreFileTakenBack.key: bool
+KeyStoreFileTakenBack.mark: bool
+KeyStoreFileTakenBack.user_id: int
 KeyStoreFileUser.account_key_successor: string `json:"account_key_successor,omitempty"`
 KeyStoreFileUser.awaited_device_lists: [dynamic]KeyStoreFileAwaited `json:"awaited_device_lists,omitempty"`
 KeyStoreFileUser.bundles: [dynamic]KeyStoreFileBundle `json:"bundles,omitempty"`

@@ -464,6 +464,52 @@ testVoiceWaitsForTheLogToShowARemoval :: proc(t: ^testing.T) {
 	)
 }
 
+// While the user has not said whether those may stay whom a lost computer let in, and until they
+// are gone, nobody in the call gets a key (D33).
+@(test)
+testVoiceWaitsForTheWordOnALostComputer :: proc(t: ^testing.T) {
+	if !voiceTestOpusAvailable(t) {
+		return
+	}
+	net: RoomNet
+	begin(t, &net)
+	defer roomNetEnd(&net)
+	desktop := &net.computers[.Desktop]
+	roomNetChange(&net, .Desktop, .Remove, CAROL)
+	roomNetChange(&net, .Laptop, .Add, CAROL)
+	join(&net, .Desktop, .Tower, .Carol)
+	assert(spoken(&net, .Desktop).set, "expected a key while nothing is known")
+	roomNetLose(&net, .Desktop, net.laptop)
+	State_roomLogsTick(desktop)
+	forgetSent()
+	State_voiceE2EEReceiveRequest(desktop, SERVER, ROOM, BOB)
+	desktop.voice.e2ee.nowOverrideMS += 60_000
+	State_voiceE2EETick(desktop)
+	assert(
+		!spoken(&net, .Desktop).set &&
+		len(keysFrom(ALICE)) == 0 &&
+		desktop.voice.e2ee.rotatePending,
+		"expected nothing said while the question is open",
+	)
+	assert(spoken(&net, .Tower).set, "expected bob to go on")
+
+	roomNetAnswer(desktop, net.laptop, CAROL, false)
+	State_roomLogsTick(desktop)
+	assert(!spoken(&net, .Desktop).set, "expected nothing said while carol is there")
+	forgetSent()
+	roomNetChanged(&net)
+	State_roomLogsTick(desktop)
+	sent := keysFrom(ALICE)
+	assert(len(sent) > 0 && spoken(&net, .Desktop).set, "expected a key once she is gone")
+	for envelope in sent {
+		wraps := wrapsOf(&net, envelope)
+		assert(
+			wraps == {.Tower, .Phone},
+			fmt.tprintf("expected none for carol and the laptop, got %v", wraps),
+		)
+	}
+}
+
 // Who may speak: a device that the log has at the key's version, whose maker has the same log.
 @(test)
 testVoiceKeysNameTheirDeviceAndTheLog :: proc(t: ^testing.T) {

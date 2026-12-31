@@ -454,6 +454,7 @@ IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest)
 	     common.DatabaseRoomHistoryRequest,
 	     common.DatabaseDeleteRoomRequest,
 	     common.DatabaseRoomMemberActionRequest,
+	     common.DatabaseRemoveAddedByLostRequest,
 	     common.DatabaseAdminRoomListRequest,
 	     common.DatabaseUserDirectoryRequest,
 	     common.DatabaseMarkReadRequest,
@@ -522,6 +523,9 @@ IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryRespon
 	case common.DatabaseOwnDevicesResult:
 		own := r
 		common.DatabaseOwnDevicesResult_deinit(&own)
+	case common.DatabaseRemoveAddedByLostResult:
+		removal := r
+		common.DatabaseRemoveAddedByLostResult_deinit(&removal)
 	case common.DatabaseRoomListResult:
 		for room in r.rooms {
 			delete(room.name)

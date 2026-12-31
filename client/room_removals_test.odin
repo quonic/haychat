@@ -732,7 +732,7 @@ testRoomLogChangesByALaptop :: proc(t: ^testing.T) {
 		state := &net.computers[computer]
 		events := State_findRoomLog(state, SERVER, ROOM).events[:]
 		assert(events[len(events) - 1].action == .Add, "expected the addition last")
-		return State_roomLogRemovedDeviceText(state, SERVER, events[len(events) - 1])
+		return State_roomLogRemovedDeviceText(state, SERVER, ROOM, events[len(events) - 1])
 	}
 	assert(noteOn(&net, .Carol) == "", "expected no line about the laptop")
 	roomNetRemoveLaptop(&net)

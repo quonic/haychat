@@ -1125,6 +1125,10 @@ with the same procedures:
 | `device-status` | This computer: `{"ok":true,"cmd":"device-status","key":"5b37…","isAccountKey":true,"standing":"active","copyQuestion":false,"choosing":false,"olderKeys":0,"encryptionKey":"<hex>","hasPassphrase":false,"isLocked":false,"lockedAt":0,"notice":"None"}`. `standing` is `active`, `removed` or `no_room` (five others were there first), by the account's own lists; `copyQuestion` that it asks whether a copy of its profile is in use; `choosing` that it asks which of five computers is not used any more; `olderKeys` counts the encryption keys that only open what was sent to them; `hasPassphrase` that the account has one, as far as this computer knows, and `lockedAt` since when (Unix seconds); `isLocked` that the account's key is here only behind it; `notice` names what the window would say now (`OwnDeviceNoticeKind`) |
 | `device-add DIRECTORY` | The harness's own: writes the profile that a copy of this one becomes on another computer into a new directory, with keys of its own and this one's for opening, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
 | `device-remove KEY` | Takes a device off the list, by its key or the beginning of it. This one and every other get a new encryption key |
+| `device-lost KEY [SINCE]` | The device was lost or stolen, since then (Unix seconds; without it, nobody knows since when). Takes it off the list as `device-remove` does, if it is still there, and takes back what it said of contacts and names. A later `device-lost` for the same device replaces the time |
+| `device-lost-list` | What there is to say about lost devices on the selected server, without asking it: `{"ok":true,"cmd":"device-lost-list","serverID":1,"lost":[{"key":"5b37…","since":0}],"questions":[{"roomID":12,"userID":7,"device":"5b37…","deeds":["LetIn","MadeManager"],"status":"Open","by":4,"way":"Sign","refusal":"","text":"…"}],"rooms":[{"roomID":12,"note":"…","tell":[9]}],"takenBack":[{"userID":7,"device":"5b37…","mark":true,"key":false}]}`. A question's `userID` is 0 for who may invite people, `deeds` has `LetIn`, `MadeManager`, `TookOut`, `TookManager` and `SetAccess`, `status` is `Open`, `Stays` or `Undo`, and `by` signed the last of it. `way` is how it can be undone: `Sign` (as a manager), `Server` (with the permission to manage members), `Help` (the server does it for a member) or `Manager` (somebody else has to). `refusal` is why the server does not help. `rooms` has those in which this client writes nothing before that, with the members to tell. `takenBack` has the contacts to compare again |
+| `device-undo ROOM_ID USER_ID stay\|undo` | Answers one question of `device-lost-list`, with user 0 for who may invite people. The client undoes it as soon as it can and says nothing more here: ask `device-lost-list` again, or wait for `room_log`. `device-undo stay-all` answers every open question on all servers with `stay` |
+| `device-tell ROOM_ID [TEXT]` | Sends a direct message to every member in `tell`, with the client's own words if there is no text: `{"ok":true,"cmd":"device-tell","roomID":12,"sent":1,"members":1}` |
 | `device-become [KEY]` | Makes this computer a device of its own, in the place of the device with that key if there is one. Its sessions end and sign in again |
 | `device-copy yes\|no` | Answers the question whether a copy of this profile is in use on another computer |
 | `device-name KEY [NAME]` | Gives one of the account's devices a name, by its key or the beginning of it, or takes away the one that was given here. The account's other devices hear of it |
@@ -1210,6 +1214,20 @@ proof builds one. alice gets three devices, bob two and later a third:
    profile has the clear key, and only the removed one an older locked key. What the first computer
    had compared and named is its word on the others by the key that it has since. The server has no
    locked key that it could read.
+19. mona's second computer is stolen. In an encrypted room it lets nora in, makes nora a manager and
+   lets members invite people. It says that nora's numbers were compared, names mona's third computer
+   and joins a call. The first computer removes it with `device-lost`, while the server hides the
+   removal from the room's member log. Both others lose the mark and the name, both ask about nora and
+   about the access (`device-lost-list`), and neither writes in the room. With the answers
+   (`device-undo`) the first one undoes all of it. The messages that waited go out when the log shows
+   the removal as well. nora and the stolen computer have a key for none of them, and the stolen one
+   cannot sign in any more.
+20. omar is a member of a room where members may invite people. His second computer lets piet and
+   quinn in and is lost. Without a day, only a manager can undo that. With a day after piet came the
+   server refuses (`AddedBefore`), with an earlier one it takes piet out. It does not take out quinn,
+   who was let in more than 90 days ago (`AddedTooLongAgo`). omar's computer holds its messages for
+   the room and writes to mona, the manager (`device-tell`). mona takes quinn out, and omar's message
+   goes out once.
 
 No client may print a passphrase or a private key.
 
@@ -2557,7 +2575,14 @@ The notice above the panes, and the same one in the tab, has `device-notice N`, 
 a copy is in use; 2 no; 3 add this computer again; 4 choose which one goes; 5 see your devices; 6 the
 other one no longer exists; 7 it was me; 8 remove it; 9 enter the passphrase; 10 protect this account,
 or choose a key backup when the account's key is missing; 11 not now, or OK when another computer has
-set another passphrase; 12 show the files; 13 try the passphrase.
+set another passphrase; 12 show the files; 13 try the passphrase; 14 show what a lost computer did.
+
+That page (`client/view_lost.odin`), also behind `devices-lost`, has `lost-stay N`, `lost-undo N` and
+`lost-tell N` for the question, counted from 0: first those without an answer, each by server and room.
+`lost-all` is **All of these may stay**, `lost-compare N` and `lost-read N` are for the contacts to
+compare again, `lost-read-all` for all of them, and `lost-back`. The message to a room's members has
+`tell-text`, `tell-send` and `tell-cancel`. The strip above a room that waits has `room-lost N`: 1 may
+stay, 2 undo, 3 show the page, 4 write to the members.
 
 ### Output and Exit Codes
 
@@ -2743,6 +2768,13 @@ left, and its window must say at its next start that it was removed. (The other 
 copy of her profile that the read marker needed.) A last window starts on a copy from before the
 passphrase: it must say that it is a device of its own now, and get the locked key from her other
 computers. Then none of her four profiles may have the account key without the passphrase.
+Last, hana's laptop is stolen. It lets gail into two encrypted rooms, makes her a manager of one, and
+says that her numbers were compared. A headless session of hana's calls it lost (`device-lost`), and
+her window says that it changed who can read two rooms. On the page behind the notice she has gail
+taken out of the room where she is a manager, in the strip above the other one she says the same,
+and because she cannot do it there she writes to alice, who can. She opens the dialog that compares
+gail's numbers again. SQL must find gail gone from the first room and still in the second, and alice
+must have hana's message, encrypted.
 The windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
 with some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads their names from the `screenshot` lines of the GUI scripts

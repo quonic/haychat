@@ -761,6 +761,9 @@ viewRoomChat :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect, banner: ^Conne
 
 	serverID := state.selected_server_id
 	roomID := state.selected_channel_id
+	if view.encrypted {
+		viewRoomLostStrip(state, ctx, &area, serverID, roomID)
+	}
 	viewEditHistoryKeys(state, ctx, view.lines, serverID, .Room, roomID)
 	viewFilePickKeys(state, ctx, view.lines, serverID, .Room, roomID)
 	// #208: while this client is in the room's voice and anyone shares video, the call area

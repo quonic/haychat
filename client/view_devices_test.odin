@@ -23,6 +23,10 @@ DevicesViewTest :: struct {
 	ctx:      ui.Context,
 	state:    State,
 	account:  TestDeviceAccount,
+	// Drawn instead of state, if it is set, and with stripRoomID that room's strip about a lost
+	// computer instead of the notice.
+	other:       ^State,
+	stripRoomID: int,
 }
 
 // An account with one computer and its first list.
@@ -72,12 +76,16 @@ DevicesViewTest_destroy :: proc(test: ^DevicesViewTest) {
 }
 
 DevicesViewTest_frame :: proc(test: ^DevicesViewTest) {
+	state := test.other != nil ? test.other : &test.state
 	ui.beginFrame(&test.ctx)
-	if test.state.settingsOpen {
-		viewDevices(&test.state, &test.ctx, {432, 100, 480, 700})
+	area := ui.Rect{0, 0, 1280, 900}
+	if state.settingsOpen {
+		viewDevices(state, &test.ctx, {432, 100, 480, 700})
+	} else if test.stripRoomID != 0 {
+		serverID := state.selected_server_id
+		viewRoomLostStrip(state, &test.ctx, &area, serverID, test.stripRoomID)
 	} else {
-		area := ui.Rect{0, 0, 1280, 900}
-		viewOwnDeviceNotice(&test.state, &test.ctx, &area)
+		viewOwnDeviceNotice(state, &test.ctx, &area)
 	}
 	ui.endFrame(&test.ctx)
 	ui.Input_reset(&test.ctx.input)

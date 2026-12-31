@@ -1332,7 +1332,8 @@ others. A name that you give on this computer stays as it is here.
   again. In **Verify encryption…** the others say where it comes from: "You compared the numbers on
   Work laptop, on 2026-12-31 or earlier." The same is said of contacts that you had verified before
   you restored a key backup or copied the HayChat folder: they name the computer that the backup or
-  the copy came from. You can still compare the numbers there yourself.
+  the copy came from. If the name of that computer was not given here, the dialog says where it was:
+  "Desk (named on that computer itself)". You can still compare the numbers there yourself.
 - **What does not go to the other computers.** If you accept a contact's *changed* key on one, each of
   the others asks you as well. Settings stay where they are
   ([settings file](#exporting-and-importing-settings)). What you have read is the same everywhere,

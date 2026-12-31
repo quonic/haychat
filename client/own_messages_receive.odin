@@ -220,6 +220,7 @@ State_receiveOwnMessages :: proc(
 		// What was changed here is told to the others, and only what comes now is not.
 		State_retellContacts(state)
 	}
+	State_retellLost(state)
 	outcomes := make([]OwnMessageOutcome, len(payload.messages), context.temp_allocator)
 	keys := State_directOpenKeys(state, serverID)
 	defer DirectOpenKeys_wipe(&keys)
@@ -350,6 +351,7 @@ State_receiveOwnMessage :: proc(
 	if state.ownMessages.contactsMS != 0 {
 		State_retellContacts(state, from.deviceKey)
 	}
+	State_retellLost(state, from.deviceKey)
 	return outcome
 }
 
@@ -426,7 +428,57 @@ State_receiveOwnItem :: proc(state: ^State, from: OwnItemFrom, item: common.OwnI
 	case .LockedAccountKey:
 		OwnMessages_hearLockedKey(own, from, item.content)
 	case .RemovedDeviceAnswers:
-	// Not sent by any version yet (#86, part 6C).
+		if answers, ok := common.decodeLostAnswers(item.content); ok {
+			return State_receiveOwnLost(state, from, answers)
+		}
+	}
+	return true
+}
+
+// The user's word on another computer that one was lost, and what the user answered there about the
+// rooms of a server. The account key signed the word, so it counts whoever passes it on, and
+// nothing here counts without one. Answers are not signed by it: they are the word of the computer
+// that sent them, and are gone with it if that one is lost in its turn (KeyStore_takeBack). The
+// lost computer has no say about itself: once it is off the list its messages are not read, and one
+// that it sent before that the check here drops.
+@(private = "file")
+State_receiveOwnLost :: proc(
+	state: ^State,
+	from: OwnItemFrom,
+	answers: common.LostAnswers,
+) -> bool {
+	answers := answers
+	accountKey, _ := common.identityPublicKeyFromHex(state.config.public_key)
+	if !common.verifyLostDevice(answers.lost, accountKey) {
+		fmt.println("[Warning] A computer was called lost, but not by this account")
+		return true
+	}
+	// This one is in the user's hands. If it were not, it would be off the list and not hear this.
+	known := State_ownDeviceLists(state)
+	lostKey := common.KnownDeviceLists_currentDevice(known, answers.lost.deviceKey)
+	if ownKey, hasKey := Config_deviceKey(state.config); hasKey && lostKey == ownKey {
+		fmt.println("[Warning] Another computer of this account calls this one lost. It is not")
+		return true
+	}
+	if !State_learnLostDevice(state, answers.lost) {
+		return false
+	}
+	e2ee := State_e2eeOfServerKey(state, answers.serverIdentityPublicKey)
+	if e2ee == nil || State_anyIsLost(state, {from.deviceKey}) {
+		return true
+	}
+	for answer in common.LostAnswers_next(&answers) {
+		told := KeyStoreLostAnswer {
+			deviceKey = lostKey,
+			answer    = answer,
+			toldBy    = from.deviceKey,
+			heardAt   = ownNowMS(),
+		}
+		if KeyStore_hearLostAnswer(&e2ee.store, told) {
+			e2ee.toldChanged = true
+			state.ownMessages.knowsLost = false
+			State_roomLostChanged(state)
+		}
 	}
 	return true
 }
@@ -508,10 +560,14 @@ State_receiveOwnContact :: proc(
 	}
 	now := e2eeNowUnix()
 	ownDevice := state.ownMessages.deviceKey
+	// Said by one that has not heard yet that another one was lost, or before it had. Only what the
+	// contact signed counts.
+	isTakenBack := State_anyIsLost(state, contact.via[:contact.viaCount])
 	pin, hasPin := KeyStore_pin(&e2ee.store, contact.userID)
 	if !hasPin {
 		// An accepted change is not passed on: this computer sees by itself whose key it is.
 		if .KeyChanged in contact.flags ||
+		   isTakenBack ||
 		   slice.contains(contact.via[:contact.viaCount], ownDevice) ||
 		   len(e2ee.store.pins) >= OWN_CONTACTS_TOLD_MAX {
 			return
@@ -533,7 +589,11 @@ State_receiveOwnContact :: proc(
 		return // never replaced
 	}
 	answer := KeyPin_takeKeys(pin, e2ee.store.serverPublicKey, nil, lists[:], false)
-	heard := KeyPin_hear(pin, contact, from.deviceKey, ownDevice, from.saidAt, now)
+	heard :=
+		!isTakenBack && KeyPin_hear(pin, contact, from.deviceKey, ownDevice, from.saidAt, now)
+	if heard {
+		KeyStore_settleTakenBack(&e2ee.store)
+	}
 	if answer.changed || heard {
 		e2ee.toldChanged = true
 		if answer.learned {

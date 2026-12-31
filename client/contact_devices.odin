@@ -104,6 +104,17 @@ contactRestoredNote :: proc(
 		return ""
 	}
 	name := common.nameInText(name)
+	store := &state.e2ee[State_e2eeServerIndex(state^, serverID)].store
+	if entry := KeyStore_takenBackOf(store, userID); entry != nil && entry.key {
+		return fmt.aprintf(
+			"This computer has the key of %s only from %s, which was lost. Compare the numbers " +
+			"with %s before you write anything secret.",
+			name,
+			State_deviceTitleInText(state, entry.deviceKey),
+			name,
+			allocator = allocator,
+		)
+	}
 	return fmt.aprintf(
 		"This computer was set up from a backup of %s. If %s has removed a device since, it " +
 		"learns that with the next message from %s.",
@@ -129,29 +140,40 @@ contactVerifiedElsewhere :: proc(
 	if source == nil {
 		return ""
 	}
-	teller := State_deviceTitle(state, source.deviceKey)
+	teller := State_deviceTitleInText(state, source.deviceKey)
 	day := messageDeviceDate(u64(source.verifiedAt))
 	if source.viaCount == 0 {
 		return fmt.aprintf(
 			"You compared the numbers on %s, on %s or earlier",
-			deviceTitleInText(teller),
+			teller,
 			day,
 			allocator = allocator,
 		)
 	}
 	return fmt.aprintf(
 		"You compared the numbers on %s, on %s or earlier. This computer has that from %s",
-		deviceTitleInText(State_deviceTitle(state, source.via[source.viaCount - 1])),
+		State_deviceTitleInText(state, source.via[source.viaCount - 1]),
 		day,
-		deviceTitleInText(teller),
+		teller,
 		allocator = allocator,
 	)
 }
 
-// A device's title within a sentence.
+// A device's title within a sentence, and where it got that name if not from the user here: a
+// stolen computer can call itself like any other. Temporary or static.
 @(private = "file")
-deviceTitleInText :: proc(title: string) -> string {
-	return title == DEVICE_WITHOUT_NAME ? "a computer without a name" : title
+State_deviceTitleInText :: proc(
+	state: ^State,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> string {
+	title := State_deviceTitle(state, deviceKey)
+	if title == DEVICE_WITHOUT_NAME {
+		return "a computer without a name"
+	}
+	if namedOn := State_deviceNamedOn(state, deviceKey); len(namedOn) > 0 {
+		return fmt.tprintf("%s (named on %s)", title, namedOn)
+	}
+	return title
 }
 
 // "3 devices: since 2026-05-12, since 2026-11-30, since 2027-01-03", for the dialog that compares

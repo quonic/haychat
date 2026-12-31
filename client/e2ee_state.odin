@@ -340,6 +340,7 @@ State_e2eeEnsureStore :: proc(
 		deviceKey, hasKey := Config_deviceKey(state.config)
 		changed := KeyStore_sourcesFollow(&e2ee.store, State_ownDeviceLists(state))
 		changed |= hasKey && KeyStore_marksAreOwn(&e2ee.store, deviceKey)
+		changed |= State_takeBackLost(state, e2ee)
 		if changed && e2ee.store.writable {
 			e2ee.saveDue = true
 		}
@@ -1174,6 +1175,7 @@ State_e2eeTrustNewKey :: proc(state: ^State, serverID, userID: int, verified := 
 	user.offered.firstSeen = e2eeNowUnix()
 	user.offered.keyChanged = true
 	KeyStore_setPin(&e2ee.store, user.offered)
+	KeyStore_settleTakenBack(&e2ee.store)
 	user.offered = {}
 	// #285: with a question about the account still open, the offered bundle may be one from
 	// before a reconnect, so its answer comes first.
@@ -1205,6 +1207,7 @@ State_e2eeMarkVerified :: proc(state: ^State, serverID, userID: int) -> bool {
 		pin, _ := KeyStore_pin(&e2ee.store, userID)
 		if !pin.verified {
 			pin.verified = true
+			KeyStore_settleTakenBack(&e2ee.store)
 			State_e2eeSaveStore(state, e2ee)
 		}
 		return true
@@ -1228,6 +1231,9 @@ State_contactHeard :: proc(state: ^State, serverID, userID: int, timestamp: stri
 	pin, pinned := KeyStore_pin(&e2ee.store, userID)
 	if !pinned || pin.restoredFrom == 0 {
 		return
+	}
+	if entry := KeyStore_takenBackOf(&e2ee.store, userID); entry != nil && entry.key {
+		return // whose key it is no message can say
 	}
 	if sentUS, ok := parseServerTimestampUS(timestamp);
 	   ok && sentUS / 1_000_000 > pin.restoredFrom {

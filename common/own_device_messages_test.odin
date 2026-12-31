@@ -60,7 +60,9 @@ ownTestRead :: proc(plaintext: []u8) -> (read: OwnTestRead, err: E2EEError) {
 			_, ok = decodeOwnRoomHead(item.content)
 		case .DeviceName:
 			_, ok = decodeOwnDeviceName(item.content)
-		case .LockedAccountKey, .RemovedDeviceAnswers:
+		case .RemovedDeviceAnswers:
+			_, ok = decodeLostAnswers(item.content)
+		case .LockedAccountKey:
 		}
 		read.valid += ok ? 1 : 0
 	}

@@ -160,8 +160,8 @@ ConfigError_advice :: proc(err: ConfigError) -> string {
 		}
 		if err.name == "device_lists" {
 			return "If you put another account's key into the file yourself, delete the entries " +
-				"\"device_lists\", \"own_devices\", \"told_device_names\" and " +
-				"\"device_private_key\" as well. If not, put a copy of the file back."
+				"\"device_lists\", \"own_devices\", \"told_device_names\", " +
+				"\"lost_devices\" and \"device_private_key\" as well. If not, put a copy of the file back."
 		}
 	}
 	return "It holds your account's keys, so HayChat does not make a new one in its place. " +

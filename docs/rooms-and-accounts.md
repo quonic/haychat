@@ -214,6 +214,14 @@ an encrypted room:
   unsigned Remove into the log. A ban (protocol 32) does the same in every encrypted room the
   account is in, and (protocol 33) also writes the server's removal of the account as a manager
   ([Admin Actions](#admin-actions)).
+- **A member's lost computer** (protocol 60, #86). If a member has removed a computer of their account
+  and said that it was lost or stolen, their client can ask the server to take out whom that computer
+  had let in, although the member is no manager. The server writes an unsigned Remove for that, by its
+  own clock: only for somebody whom that computer added itself, on the day that the member named or
+  later, and at most 90 days before the removal. For everybody else a manager has to do it. The app
+  does not ask yet whether a computer was lost, so only the headless harness sends this today. Nothing
+  about it goes into the moderation log: the room's own log shows it as "the server removed dave"
+  ([protocol.md](protocol.md#a-computer-that-was-lost-protocol-60)).
 - Every verified change shows in the room as an event line ("alice added carol", "the server
   removed dave", "erin (manager) added themselves"), so every addition is visible to every
   member.

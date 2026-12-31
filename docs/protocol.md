@@ -307,6 +307,7 @@ version below therefore needs clients and servers rebuilt together.
 | 57 | An account can have several devices (#86, [below](#several-devices-per-account-protocol-50)): the server takes device lists and second devices, and `ServerAccountDevices` (276) tells an account's own devices which of them are online and when each was last here. `ClientJoinVoice` lost `deviceId`: a re-join is of the same device when its session signed in with the same key. No schema migration |
 | 58 | Stopping someone's video (#230, [below](#stopping-someones-video-protocol-58)): `ClientAdminStopVideo{userId, reason}` (277) ends the camera and screen share of an account and keeps it from sharing for ten minutes, by the rules of a kick; `AdminAction.StopVideo` 15 and `ModerationAction.StopVideo` 15. No schema migration |
 | 59 | [Messages between an account's own computers](#messages-between-an-accounts-own-computers-protocol-59) (#86): `ClientOwnDeviceMessage`, `ServerOwnDeviceMessageResult`, `ClientFetchOwnDeviceMessages`, `ServerOwnDeviceMessages` and `ClientConfirmOwnDeviceMessages` (278 to 282), and the envelope kind `OwnDevice` (5) in version 3. An account with one computer never sends or gets any of them. Schema migration 38 |
+| 60 | [A computer that was lost](#a-computer-that-was-lost-protocol-60) (#86): the user's signed word that a removed computer was lost or stolen goes to the account's other computers (item kind 7), and `ClientRemoveAddedByLost` (283) and `ServerRemoveAddedByLostResult` (284) let a member who is not a manager take somebody out of an encrypted room whom that computer had let in. No schema migration |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -2028,7 +2029,7 @@ no other server can hand it on and nobody can put another sender on it. The plai
 | 4 `RoomHead` | How far the sender has checked a room's member log: version and hash |
 | 5 `DeviceName` | What the user calls one of the account's computers, and since when. The time only puts the names from one sender in order. The receiver takes no name for newer than the moment it came, and a name that a computer gives itself goes before what others call it |
 | 6 `LockedAccountKey` | The account key locked with the passphrase, 176 bytes as in [`account.dat`](client-configuration.md#accountdat). The sender has it in no other form any more. The receiver takes it if the account key has signed it and it is newer than its own, and opens it only when the user has typed the passphrase |
-| 7 | Reserved for the answers about a removed computer |
+| 7 `RemovedDeviceAnswers` | The user's word that a computer was lost, and what the user answered about the people whom it had let into one server's encrypted rooms ([below](#a-computer-that-was-lost-protocol-60)). Since protocol 60 |
 
 Every item stands for itself. A reader may get the items in any order and more than once, and skips
 a kind that it does not know, so a new kind needs no new protocol version. A plaintext that is cut
@@ -2070,7 +2071,7 @@ once more from the beginning: what is still there was not confirmed, and is conf
   others for everything (`SendEverything`).
 - **4 MB for each device,** a quarter of it for each of the up to four senders, so no computer can use
   up the room of another. The last 256 KB of each quarter take only messages with `urgent`: a request
-  for everything, the locked account key, and later the answers about a removed computer. So a flood
+  for everything, the locked account key, and the word about a lost computer with its answers. So a flood
   of news about contacts never keeps those out. The server cannot check the mark and need not: a
   device can only misuse its own quarter with it.
 - **With the account, a list or a computer.** Deleting the account deletes them. The transaction that
@@ -2081,6 +2082,74 @@ once more from the beginning: what is still there was not confirmed, and is conf
 how much, in steps of 256 bytes. The first message after a computer was added shows roughly how much
 its account knows. It does not learn which contact or room a message is about. What a dishonest server
 can do with the messages is in section 12.2 of the plan.
+
+### A computer that was lost (protocol 60)
+
+The last part of package MD6 of #86 (sections 8.1, 11.4 and 12.2 of the
+[plan](plan/2026-12-24-multi-device.md)). A device list says that a computer was removed, but not
+why. When it was lost or stolen, more has to happen: what it had said is taken back, and the user is
+asked about the people whom it had let into encrypted rooms.
+
+**The user's word** (`common/lost_device.odin`, `LostDevice`, 112 bytes) is signed by the account
+key, which is open for the removal anyway. So a thief cannot say it of another computer.
+
+```
+0   32  the computer's device key
+32  8   since: Unix seconds from when on somebody else may have had it, 0 if the user does not know
+40  8   when the user said so: Unix milliseconds
+48  64  Ed25519(account key, "haychat-lost-device-v1" ‖ account key ‖ bytes 0 to 48)
+```
+
+Of two about one computer the later one counts. It is never taken back. **It has no effect as long as
+the account's merged lists do not have the computer as removed:** a server can hand out the word and
+keep the list back. A client drops one that names itself.
+
+**Between the account's computers** it goes as an item of kind 7, in the lane for urgent messages:
+the word, a server's identity key, and answers of 26 bytes each about that server's rooms: room,
+account (0: the room's rule about who may invite), what the lost computer did to that account (let
+in 1, made a manager 2, took out 4, took the manager role 8, changed the rule 16), whether it stays
+so, and when the user said it. Without answers the server's key is zeros. A computer passes on the
+word, and only those answers that were given on itself and that the user has not changed on another
+one since. The word counts whoever sent it. The answers count as the word of the computer that sent
+them, and none is later than when it arrived. If that one is lost too, they are gone.
+
+**The server's help.** Only a manager can sign somebody out of an encrypted room. A member who is
+none sends `ClientRemoveAddedByLost{roomId, userId, lost}`, and the server writes its own unsigned
+`Remove` into the log ([Bans and encrypted rooms](#bans-and-encrypted-rooms-protocol-32)) if all of
+this is so:
+
+- the account that asks has signed the word, it names a day, and the server has a list that removes
+  that computer;
+- the person is a member and not a manager, because of an `Add` that this computer signed for the
+  account that asks;
+- the server received that entry on the named day or later, by its own clock, and at most 90 days
+  before it stored the removal.
+
+`ServerRemoveAddedByLostResult{roomId, userId, result}` comes after the entry went out to the room:
+
+| `result` | What it means |
+| --- | --- |
+| 0 Removed | Done |
+| 1 NotMember | The person is not in the room any more |
+| 2 NotAllowed | The one who asks is not in such a room |
+| 3 RequesterManages | A manager signs the removal without the server |
+| 4 TargetManages | The person is a manager. Only another manager can help |
+| 5 OtherAdded | Somebody else, or another computer, let the person in |
+| 6 DayUnknown | The word names no day |
+| 7 AddedBefore | The person was let in before that day |
+| 8 AddedTooLongAgo | More than 90 days before the removal |
+| 9 DeviceNotRemoved | The server has no list yet that removes the computer. The client asks again later |
+| 10 Invalid | The account did not sign that word |
+| 11 Failed | The log is damaged, the database did not take the entry, or the session asks too often: at most 20 at once, and one more every two seconds. The client asks again later |
+
+The entry itself does not say who asked for it. The server writes that into its own log, a line that
+begins with `[RoomLog]`.
+
+Nobody can check the day that the user names. Without the last rule a member could call an old
+computer of theirs stolen, and throw out everybody whom they ever invited. People whom such a person
+invited in turn stay, and so does somebody whom the account key itself had signed in, before the
+computer got a key of its own with the account's passphrase: the server cannot tell from the entry
+which computer that was. For those the user has to ask a manager.
 
 ## Encrypted direct messages (protocol 17)
 

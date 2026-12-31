@@ -1249,6 +1249,284 @@ testRoomDevicesMigrationKeepsAFilledDatabaseAgainstPostgreSQL :: proc(t: ^testin
 	expect("bob after his rejects", fetch(conn, 72, bob), "3:1152 ")
 }
 
+// Asks for the server's help against target, whom a lost computer of asking let in, and copies the
+// answer.
+askForHelp :: proc(
+	world: World,
+	roomID: int,
+	asking, target: Account,
+	lost: common.LostDevice,
+) -> common.DatabaseRemoveAddedByLostResult {
+	response := databaseExecuteRequest(
+		world.conn,
+		common.DatabaseRemoveAddedByLostRequest {
+			actorUserId = asking.id,
+			roomId = roomID,
+			targetUserId = target.id,
+			lost = lost,
+			serverIdentityPublicKey = world.serverKey,
+		},
+	)
+	defer IPC__database_query_response_deinit(response)
+	result, ok := response.result.(common.DatabaseRemoveAddedByLostResult)
+	assert(response.success && ok, response.message)
+	result.memberUserIDs = slice.clone_to_dynamic(
+		result.memberUserIDs[:],
+		context.temp_allocator,
+	)
+	result.update = copyUpdate(result.update)
+	return result
+}
+
+lostSince :: proc(account: Account, device: Device, daysAgo: int) -> common.LostDevice {
+	now := time.time_to_unix(time.now())
+	since := daysAgo < 0 ? 0 : u64(now - i64(daysAgo) * 86_400)
+	lost, ok := common.signLostDevice(
+		account.key.private,
+		device.key.device,
+		since,
+		u64(now) * 1_000,
+	)
+	assert(ok, "expected the word about the lost computer")
+	return lost
+}
+
+// The server takes somebody out for a member who is no manager only if the member's lost computer
+// let them in after the named day (protocol 60, design 8.1, D40). It must not become a way to throw
+// out other people.
+@(test)
+testServerHelpsAgainstLostDeviceAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	world := deviceTestWorld(t, "lost_device")
+	alice, desk := deviceTestAccount(world, "lost-alice")
+	bob, bobDesk := deviceTestAccount(world, "lost-bob")
+	laptop := deviceTestAdd(world, &bob)
+	mallory, _ := deviceTestAccount(world, "lost-mallory")
+	dave, _ := deviceTestAccount(world, "lost-dave")
+	eve, _ := deviceTestAccount(world, "lost-eve")
+	outside, outsideDesk := deviceTestAccount(world, "lost-outside")
+
+	roomID := createRoom(world, alice, "lost")
+	log := Log {
+		state = common.RoomLogDeviceState_init(roomID, context.temp_allocator),
+	}
+	by :: proc(world: World, log: ^Log, actor: At, spec: Entry) {
+		update := change(world, log.state.roomID, log^, actor, spec)
+		applyLog(world, log, update.entries[:], update.lists[:])
+	}
+	by(world, &log, {alice, desk}, {action = .Create, target = alice, managers = {alice}})
+	by(world, &log, {alice, desk}, {action = .Add, target = bob})
+	by(world, &log, {bob, laptop}, {action = .Add, target = mallory})
+	by(world, &log, {bob, bobDesk}, {action = .Add, target = dave})
+	by(world, &log, {bob, laptop}, {action = .Add, target = eve})
+
+	refuse :: proc(
+		world: World,
+		log: Log,
+		asking, target: Account,
+		lost: common.LostDevice,
+		expected: common.AddedByLostResult,
+		what: string,
+	) {
+		got := askForHelp(world, log.state.roomID, asking, target, lost)
+		assert(
+			got.result == expected,
+			fmt.tprintf("%s: expected %v, got %v", what, expected, got.result),
+		)
+		assert(
+			len(got.update.entries) == 0 && len(got.memberUserIDs) == 0,
+			fmt.tprintf("%s: expected nothing written", what),
+		)
+		after := fetchLog(world, target, log.state.roomID)
+		assert(
+			after.state.version == log.state.version,
+			fmt.tprintf("%s: expected the log as it was", what),
+		)
+	}
+	lost := lostSince(bob, laptop, 10)
+	refuse(world, log, bob, mallory, lost, .DeviceNotRemoved, "before the removal")
+	deviceTestRemove(world, &bob, laptop, stored = false)
+	storeList(world, bob)
+	log = fetchLog(world, bob, roomID)
+
+	// Who asks, and with what word.
+	unknown := askForHelp(world, roomID + 1_000, bob, mallory, lost).result
+	assert(unknown == .NotAllowed, fmt.tprintf("expected no such room, got %v", unknown))
+	got := askForHelp(world, roomID, outside, mallory, lostSince(outside, outsideDesk, 10)).result
+	assert(got == .NotAllowed, fmt.tprintf("expected no help for a stranger, got %v", got))
+	forged := lostSince(outside, laptop, 10)
+	refuse(world, log, bob, mallory, forged, .Invalid, "somebody else's word")
+	changed := lost
+	changed.since -= 5 * 86_400
+	refuse(world, log, bob, mallory, changed, .Invalid, "another day than the signed one")
+	refuse(world, log, bob, mallory, lostSince(bob, laptop, -1), .DayUnknown, "no day")
+	refuse(world, log, alice, bob, lostSince(alice, desk, 10), .RequesterManages, "a manager")
+
+	// Whom it lets go: not one that another computer let in, nor somebody else.
+	refuse(world, log, bob, dave, lost, .OtherAdded, "let in by the desk")
+	refuse(world, log, bob, alice, lost, .TargetManages, "the manager")
+	refuse(world, log, bob, bob, lost, .OtherAdded, "oneself")
+	refuse(world, log, dave, mallory, lostSince(dave, laptop, 10), .OtherAdded, "another member")
+
+	// When, by the server's own clock. The entries' own times (2024) say nothing.
+	addedAgo :: proc(world: World, roomID, version: int, ago: string) {
+		devicesTestExec(
+			world.conn,
+			"UPDATE room_log_entries SET created_at = now() - interval '%s' " +
+			"WHERE room_id = %d AND version = %d",
+			ago,
+			roomID,
+			version,
+		)
+	}
+	addedAgo(world, roomID, 3, "11 days")
+	refuse(world, log, bob, mallory, lost, .AddedBefore, "before the named day")
+	longAgo := lostSince(bob, laptop, 200)
+	addedAgo(world, roomID, 3, "91 days")
+	refuse(world, log, bob, mallory, longAgo, .AddedTooLongAgo, "91 days")
+	// The removal counts, not the question: a list that says it was there 5 days ago.
+	devicesTestExec(
+		world.conn,
+		"UPDATE user_device_lists SET stored_at = now() - interval '5 days' " +
+		"WHERE user_id = %d AND list_hash = decode('%s', 'hex')",
+		bob.id,
+		hexOfHash(bob.list),
+	)
+	addedAgo(world, roomID, 3, "94 days")
+	// A later list that shows the removal too moves nothing.
+	deviceTestAdd(world, &bob, stored = false)
+	storeList(world, bob)
+	log = fetchLog(world, bob, roomID)
+	removal := askForHelp(world, roomID, bob, mallory, longAgo)
+	assert(removal.result == .Removed, fmt.tprintf("expected help, got %v", removal.result))
+	expect(
+		"the server's entry",
+		describe(removal.update),
+		fmt.tprintf("%d Remove %d", log.state.version + 1, mallory.id),
+	)
+	members := []int{alice.id, bob.id, dave.id, eve.id}
+	assert(
+		slice.equal(removal.memberUserIDs[:], members) &&
+		slice.equal(removal.update.memberUserIDs[:], members) &&
+		slice.equal(removal.update.managerUserIDs[:], []int{alice.id}),
+		fmt.tprintf("expected everybody else told, got %v", removal.memberUserIDs),
+	)
+	log = fetchLog(world, bob, roomID)
+	assert(mallory.id not_in log.state.members, "expected mallory gone")
+	entry, err := common.decodeRoomLogDeviceEntry(removal.update.entries[0], nil, nil)
+	assert(err == .None && entry.actorUserID == 0, "expected the server's own entry")
+	again := askForHelp(world, roomID, bob, mallory, longAgo).result
+	assert(again == .NotMember, fmt.tprintf("expected it done, got %v", again))
+
+	// Whoever is let in again by somebody else stays: the newest Add counts.
+	by(world, &log, {alice, desk}, {action = .Add, target = mallory})
+	refuse(world, log, bob, mallory, longAgo, .OtherAdded, "let in again by the manager")
+	// A manager stays too, and is another manager's business.
+	by(world, &log, {alice, desk}, {action = .AddManager, target = eve})
+	refuse(world, log, bob, eve, lost, .TargetManages, "made a manager since")
+	by(world, &log, {alice, desk}, {action = .RemoveManager, target = eve})
+	assert(
+		askForHelp(world, roomID, bob, eve, lost).result == .Removed,
+		"expected help against eve, who came with the laptop",
+	)
+
+	damage(world, roomID, 1_000)
+	damaged := askForHelp(world, roomID, bob, dave, lost).result
+	assert(damaged == .Failed, fmt.tprintf("expected a damaged log said, got %v", damaged))
+	damaged = askForHelp(world, roomID, outside, dave, lostSince(outside, laptop, 10)).result
+	assert(damaged == .NotAllowed, fmt.tprintf("expected no word to a stranger, got %v", damaged))
+}
+
+hexOfHash :: proc(list: []u8) -> string {
+	hash := common.hashDeviceList(list)
+	context.allocator = context.temp_allocator
+	return common.encodeBytesToHex(hash[:])
+}
+
+// A room from before accounts had several computers: its entries name no device, and the lost one
+// is the account key itself, the account's first computer.
+@(test)
+testServerHelpsInOldRoomAgainstPostgreSQL :: proc(t: ^testing.T) {
+	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {
+		return
+	}
+	world := deviceTestWorld(t, "lost_device_old")
+	alice, desk := deviceTestAccount(world, "old-alice")
+	bob, first := deviceTestAccount(world, "old-bob")
+	mallory, _ := deviceTestAccount(world, "old-mallory")
+	roomID := createRoom(world, alice, "old")
+	log := Log {
+		state = common.RoomLogDeviceState_init(roomID, context.temp_allocator),
+	}
+	old :: proc(world: World, log: ^Log, actor: At, spec: Entry) {
+		managers := make([]common.RoomLogManager, len(spec.managers), context.temp_allocator)
+		for manager, index in spec.managers {
+			managers[index] = {manager.id, manager.key.public}
+		}
+		entry := common.RoomLogEntry {
+			roomID = log.state.roomID,
+			version = log.state.version + 1,
+			prevHash = log.state.headHash,
+			action = spec.action,
+			targetUserID = spec.target.id,
+			targetIdentityKey = spec.target.key.public,
+			actorUserID = actor.account.id,
+			actorIdentityKey = actor.account.key.public,
+			createdAt = 1_731_600_000,
+		}
+		if spec.action == .Create {
+			entry.settings = {
+				access            = .MemberInvite,
+				historyVisibility = .FromJoin,
+				creatorJoins      = true,
+				managers          = managers,
+			}
+		}
+		err := common.signRoomLogEntry(&entry, world.serverKey, actor.device.key.private)
+		assert(err == .None, fmt.tprintf("expected the entry to sign, got %v", err))
+		buffer: [common.ROOM_LOG_ENTRY_MAX_BYTES]u8
+		n, encodeErr := common.encodeRoomLogEntry(entry, buffer[:])
+		assert(encodeErr == .None, "expected the entry to encode")
+		// The server takes no such entry any more, but has those that it took before.
+		entries := [][]u8{buffer[:n]}
+		context.allocator = context.temp_allocator
+		devicesTestExec(
+			world.conn,
+			"INSERT INTO room_log_entries (room_id, version, entry) VALUES (%d, %d, " +
+			"decode('%s', 'hex'))",
+			entry.roomID,
+			entry.version,
+			common.encodeBytesToHex(buffer[:n]),
+		)
+		devicesTestExec(
+			world.conn,
+			"UPDATE rooms SET log_version = %d WHERE id = %d",
+			entry.version,
+			entry.roomID,
+		)
+		devicesTestExec(
+			world.conn,
+			"INSERT INTO room_members (room_id, user_id) VALUES (%d, %d) ON CONFLICT DO NOTHING",
+			entry.roomID,
+			entry.targetUserID,
+		)
+		applyLog(world, log, entries, nil)
+	}
+	old(world, &log, {alice, desk}, {action = .Create, target = alice, managers = {alice}})
+	old(world, &log, {alice, desk}, {action = .Add, target = bob})
+	old(world, &log, {bob, first}, {action = .Add, target = mallory})
+
+	deviceTestAdd(world, &bob, stored = false)
+	deviceTestRemove(world, &bob, first, stored = false)
+	storeList(world, bob)
+	result := askForHelp(world, roomID, bob, mallory, lostSince(bob, first, 1))
+	assert(result.result == .Removed, fmt.tprintf("expected help, got %v", result.result))
+	log = fetchLog(world, bob, roomID)
+	assert(mallory.id not_in log.state.members, "expected mallory gone")
+}
+
 sha256Of :: proc(text: string) -> (digest: [32]u8) {
 	hash.hash_string_to_buffer(.SHA256, text, digest[:])
 	return

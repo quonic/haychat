@@ -9,8 +9,8 @@ import "ui"
 //
 // Widget IDs, for the UI script: devices-add, devices-rename and devices-remove with the row's
 // number, devices-name, devices-name-save, devices-name-cancel, devices-remove-confirm,
-// devices-remove-cancel, devices-choose with the row's number, devices-choose-confirm; the
-// notice's buttons are device-notice with a number (OwnDeviceAnswer).
+// devices-remove-cancel, devices-choose with the row's number, devices-choose-confirm,
+// devices-lost; the notice's buttons are device-notice with a number (OwnDeviceAnswer).
 
 DEVICES_INTRO ::
 	"You can use your account on up to five computers. Each one has keys of its own. The names are " +
@@ -29,6 +29,7 @@ DevicesAction :: enum u8 {
 	Back,
 	Notice,
 	Passphrase, // PassphraseListAction
+	Lost,
 }
 
 @(private = "file")
@@ -71,6 +72,14 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		if viewOldKeyFiles(state, ctx, &column) {
 			click.action = .Back
 		}
+	case .Lost:
+		if viewLost(state, ctx, &column) {
+			click.action = .Back
+		}
+	case .Tell:
+		if viewTellMembers(state, ctx, &column) {
+			click.action = .Lost
+		}
 	}
 	contentH := column.y + ui.dp(ctx, SETTINGS_SECTION_GAP) - top
 	ui.scrollEnd(ctx, scrollID, area)
@@ -98,6 +107,8 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		State_devicesAdd(state)
 	case .Back:
 		State_devicesShowPage(state, .List)
+	case .Lost:
+		State_devicesShowPage(state, .Lost)
 	case .Notice:
 		State_answerDeviceNotice(state, notice, click.answer)
 	case .Passphrase:
@@ -174,6 +185,16 @@ viewDevicesList :: proc(
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 	if serverSettingsButton(ctx, &row, ui.idOf("devices-add"), "Add a computer…", .Primary) {
 		click.action = .Add
+	}
+	if State_hasLostToShow(state) &&
+	   serverSettingsButton(
+		   ctx,
+		   &row,
+		   ui.idOf("devices-lost"),
+		   "What a lost computer did…",
+		   .Plain,
+	   ) {
+		click.action = .Lost
 	}
 	_ = ui.cutTop(column, sectionGap)
 	if about := viewPassphraseSection(state, ctx, column); about != .None {
@@ -415,6 +436,11 @@ deviceNoticeButtons :: proc(
 	case .Try:
 		append(&buttons, DeviceNoticeButton{.Try, "Try it…"})
 		append(&buttons, DeviceNoticeButton{.NotNow, "Later"})
+	case .Lost:
+		append(&buttons, DeviceNoticeButton{.ShowLost, "Show it…"})
+	case .LostMarks:
+		append(&buttons, DeviceNoticeButton{.ShowLost, "Show it…"})
+		append(&buttons, DeviceNoticeButton{.NotNow, "OK"})
 	}
 	return
 }

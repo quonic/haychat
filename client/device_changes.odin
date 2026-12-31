@@ -93,6 +93,8 @@ deviceNow :: proc() -> u64 {
 // Saves next, a changed copy of the config, and then uses its devices and keys. next then has the
 // old ones, for Config_deinit. False, and nothing has changed, when it cannot be saved.
 State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
+	Config_takeBackAllNames(next)
+	lostBefore := slice.clone(State_lostDevices(state), context.temp_allocator)
 	if State_keepsProfile(state) && !saveConfig(next^) {
 		return false
 	}
@@ -107,10 +109,16 @@ State_changeDevices :: proc(state: ^State, next: ^Config) -> bool {
 		}
 	}
 	State_ownFactsChanged(state)
-	ClientNetworkWorker_lock(state.networkWorker)
-	defer ClientNetworkWorker_unlock(state.networkWorker)
-	for &transport in state.serverTransports {
-		ClientServerTransport_setDeviceLists(&transport, state.config)
+	State_roomLostChanged(state)
+	{
+		ClientNetworkWorker_lock(state.networkWorker)
+		defer ClientNetworkWorker_unlock(state.networkWorker)
+		for &transport in state.serverTransports {
+			ClientServerTransport_setDeviceLists(&transport, state.config)
+		}
+	}
+	if !slice.equal(State_lostDevices(state), lostBefore) {
+		State_lostDevicesChanged(state)
 	}
 	return true
 }
@@ -826,6 +834,11 @@ OwnDevices :: struct {
 	source:       [dynamic]string,
 	successor:    string,
 	isLoaded:     bool,
+	// The same for those that were lost (State_lostDevices).
+	lost:         [dynamic]common.LostDevice,
+	lostSource:   [dynamic]string,
+	// Goes up with every change of them, of the lists and of the answers (State_roomLost).
+	lostRevision: int,
 	// Is HayChat also running on another computer with a copy of this profile? About a sign-in to
 	// this server, 0 without a question; and the number that No confirms, if that is why.
 	copyServerID: int,
@@ -838,6 +851,7 @@ OwnDevices :: struct {
 }
 
 OwnDevices_forgetLists :: proc(own: ^OwnDevices) {
+	OwnDevices_forgetLost(own) // which of them count goes by the lists
 	common.KnownDeviceLists_deinit(&own.known)
 	for text in own.source {
 		delete(text)

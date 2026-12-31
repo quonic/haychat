@@ -21,6 +21,8 @@ DevicesPage :: enum u8 {
 	Protect, // The account's passphrase, the first one or another (passphrase_window.odin)
 	Passphrase, // It is needed for something
 	OldFiles, // Key backups that open with an older one
+	Lost, // What a lost computer did, and what may stay (lost_window.odin)
+	Tell, // A message to the members of an encrypted room about it
 }
 
 DevicesForm :: struct {
@@ -35,10 +37,14 @@ DevicesForm :: struct {
 	done:        string,
 	contentH:    f32,
 	scrollToTop: bool, // It shows something else now
+	// Tell: the room, and what its members are to read.
+	tellServerID, tellRoomID: int,
+	message:     [dynamic]u8,
 }
 
 DevicesForm_deinit :: proc(form: ^DevicesForm) {
 	delete(form.name)
+	delete(form.message)
 	form^ = {}
 }
 
@@ -73,7 +79,6 @@ State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes)
 // The computer on which the device got the name that is shown, if that is not this one, else "":
 // another computer can be a stolen one, and call itself like any other. So this says the name that
 // the user gave it here, and without one the day on which it was added. Temporary or static.
-@(private = "file")
 State_deviceNamedOn :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
 	_, from := Config_deviceNameFrom(state.config, deviceKey)
 	teller, isTold := from.?
@@ -253,6 +258,8 @@ OwnDeviceNoticeKind :: enum u8 {
 	Elsewhere, // Another computer does not have the passphrase
 	OldFiles, // Key backups still open the account with an older one
 	Try, // Do you still know it?
+	Lost, // A lost computer changed who can read in encrypted rooms (lost_window.odin)
+	LostMarks, // It had marked contacts as verified
 }
 
 // What the user has to know of or answer, one at a time and the most urgent first.
@@ -416,6 +423,9 @@ State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 		)
 		return
 	}
+	if notice = State_lostNotice(state); notice.kind != .None {
+		return
+	}
 	return State_passphraseNotice(state, devices)
 }
 
@@ -434,6 +444,7 @@ OwnDeviceAnswer :: enum u8 {
 	NotNow, // Also Later, and OK for what the user only has to know
 	ShowFiles,
 	Try,
+	ShowLost,
 }
 
 // Does what a button of the notice says.
@@ -481,7 +492,13 @@ State_answerDeviceNotice :: proc(
 	case .Protect:
 		State_askNewPassphrase(state)
 	case .NotNow:
+		if notice.kind == .LostMarks {
+			State_lostMarksRead(state)
+			return
+		}
 		State_passphrasePutOff(state, notice.kind)
+	case .ShowLost:
+		State_openLost(state)
 	case .ShowFiles:
 		State_openDevices(state)
 		State_devicesShowPage(state, .OldFiles)

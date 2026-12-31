@@ -155,6 +155,10 @@ set -euo pipefail
 #      next start. Another copy of alice's profile, from before the passphrase, is started last and
 #      says that it is a device of its own. It gets the locked key from her other computers, and no
 #      profile of hers has the account's key without the passphrase then.
+#      A stolen laptop of hana's lets gail into two encrypted rooms and marks her as verified. hana's
+#      window asks about both. It takes gail out of the room where hana is a manager, and in the
+#      other one it offers to write to the other member, alice, who gets that message. And it
+#      asks hana to compare gail's numbers again.
 #  18. a second start on a profile (#168): a plain window (no script) runs on a fresh profile;
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
@@ -288,6 +292,11 @@ nickname_dave="ui-dave-$run_tag"
 plain_message="ui smoke unencrypted to dave $run_tag"
 encrypted_room="ui-secret-$run_tag"
 encrypted_room_message="ui smoke sealed room message $run_tag"
+# Step 17's rooms of hana's: she is a manager of the first and a member of the second.
+nickname_hana="ui-hana-$run_tag"
+hanas_laptop="Laptop $run_tag"
+lost_own_room="ui-lost-own-$run_tag"
+lost_room="ui-lost-$run_tag"
 gui_role="ui-role-$run_tag"
 nickname_erin="ui-erin-$run_tag"
 # Step 14's files: alice's (8 MiB, so the chip is still uploading for its screenshot), one far
@@ -1622,6 +1631,59 @@ screenshot $screenshot_dir/81e-devices-copied-locked.bmp
 quit
 EOF
 
+# hana's computer at home once her laptop was stolen: that let gail into two rooms, and marked her as
+# verified. hana is no admin.
+lost_script="$work_dir/lost.uis"
+lost_notice="Somebody else may have done that. This computer writes nothing there until you have said"
+lost_notice+=" what may stay."
+cat >"$lost_script" <<EOF
+wait-text "$lost_notice" 20000
+screenshot $screenshot_dir/82g-lost-notice.bmp
+wait 700
+click-id device-notice 14
+wait-text "What a lost computer did" 5000
+wait-id 5000 lost-undo 1
+wait 700
+screenshot $screenshot_dir/82h-lost-page.bmp
+wait-text "Contacts to compare again" 5000
+click-id lost-undo 0
+# hana is a manager there, so her computer signs it, and nothing is left to say about that room.
+wait-gone "All of these may stay" 5000
+wait-gone "HayChat is undoing this." 30000
+wait 300
+screenshot $screenshot_dir/82i-lost-one-undone.bmp
+click-id rail-settings
+wait-text "# $lost_room" 5000
+click "# $lost_room"
+wait-id 5000 room-lost 2
+wait 700
+screenshot $screenshot_dir/82j-lost-strip.bmp
+click-id room-lost 2
+wait-id 10000 room-lost 4
+wait 700
+screenshot $screenshot_dir/82k-lost-strip-undo.bmp
+click-id room-lost 4
+wait-id 5000 tell-send
+wait 300
+screenshot $screenshot_dir/82l-lost-tell.bmp
+click-id tell-send
+wait-text "It is on its way to all of them." 5000
+wait-id 5000 lost-compare 0
+wait 700
+click-id lost-compare 0
+wait-text "Verify encryption with $nickname_gail" 5000
+wait 500
+screenshot $screenshot_dir/82m-lost-compare.bmp
+click "Close"
+wait-gone "Verify encryption with $nickname_gail" 5000
+click-id lost-read 0
+wait-gone "Contacts to compare again" 5000
+screenshot $screenshot_dir/82n-lost-told.bmp
+click-id lost-back
+wait-id 5000 devices-lost
+quit
+EOF
+
 # The smallest window (step 16): bob's camera over his conversation with alice.
 small_script="$work_dir/small.uis"
 cat >"$small_script" <<EOF
@@ -1786,7 +1848,7 @@ while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
 done < <(cat -- "$script" "$small_script" "$restore_script" "$devices_script" "$removed_script" \
-	"$late_script" "$carol_script" "$rename_script")
+	"$late_script" "$lost_script" "$carol_script" "$rename_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 rm -f -- "${expected_shots[@]}"
 
@@ -2167,6 +2229,84 @@ for name in alice restored alicewatch alicelate; do
 	[[ -s "$work_dir/profile-$name/haychat/account.dat" ]] ||
 		fail "[devices] the profile $name of alice's has no locked account key"
 done
+
+echo "==> [ui] hana's laptop is stolen, and her window asks what it did in her rooms (#86)"
+# log_reaches CLIENT ROOM_ID VERSION: until the client has the room's member log up to there.
+log_reaches() {
+	wait_for_match "$1" "^\\{\"event\":\"room_log\",.*\"roomID\":$2,.*\"logVersion\":$3," \
+		>/dev/null || fail "[lost] $1 never got version $3 of the member log of room $2"
+}
+# keys_of CLIENT USER_ID: until the client has fetched that account's keys.
+keys_of() {
+	expect_ok "$1" user-keys "$2"
+	wait_for_match "$1" "^\\{\"event\":\"user_keys\",.*\"userID\":$2,.*\"canEncrypt\":true," \
+		>/dev/null || fail "[lost] $1 got no keys for user $2"
+}
+# make_lost_room MANAGERS NAME: alice's other session makes an encrypted room where members may invite
+# people, and lets hana in. Its ID is in room_id.
+make_lost_room() {
+	local line
+	expect_ok alice-watch room-create "both,member-invite,encrypted,managers=$1" "$2"
+	line=$(wait_for_match alice-watch "^\\{\"event\":\"room_created\",.*\"name\":\"$2\"") ||
+		fail "[lost] $2 was not created"
+	[[ "$line" =~ \"roomID\":([0-9]+), ]] || fail "[lost] no room ID in $line"
+	room_id=${BASH_REMATCH[1]}
+	log_reaches alice-watch "$room_id" 1
+	expect_ok alice-watch room-add "$room_id" "$user_hana"
+	log_reaches hana-laptop "$room_id" 2
+}
+start_client hana-home "$nickname_hana" hana
+hana_line=$(wait_for_line hana-home '{"event":"connected",' 0) || fail "hana could not connect"
+[[ "$hana_line" =~ \"userID\":([0-9]+), ]] || fail "hana's connected event has no userID"
+user_hana=${BASH_REMATCH[1]}
+expect_ok hana-home wait room_list 5000
+expect_ok hana-home device-add "$work_dir/profile-hana-laptop/haychat"
+[[ "$last_result" =~ \"key\":\"([0-9a-f]{64})\" ]] || fail "[lost] no key in $last_result"
+laptop_key=${BASH_REMATCH[1]}
+expect_ok hana-home device-name "$laptop_key" "$hanas_laptop"
+start_client hana-laptop "$nickname_hana" hana-laptop
+expect_connected hana-laptop
+keys_of alice-watch "$user_hana"
+make_lost_room "$user_hana" "$lost_own_room"
+lost_own_id=$room_id
+make_lost_room none "$lost_room"
+keys_of hana-laptop "$user_gail"
+expect_ok hana-laptop room-add "$lost_own_id" "$user_gail"
+log_reaches hana-laptop "$lost_own_id" 3
+expect_ok hana-laptop room-manager "$lost_own_id" "$user_gail" on
+log_reaches hana-laptop "$lost_own_id" 4
+expect_ok hana-laptop room-add "$room_id" "$user_gail"
+log_reaches hana-laptop "$room_id" 3
+expect_ok hana-laptop verify "$user_gail"
+# told_gail PATTERN: until hana's computer at home has that about gail from the laptop.
+told_gail() {
+	local attempt
+	for ((attempt = 0; attempt < 75; attempt++)); do
+		last_result=$(client_command hana-home device-told "$user_gail") || break
+		[[ "$last_result" == *"$1"* ]] && return 0
+		sleep 0.2
+	done
+	fail "[lost] hana's computer does not have $1 about gail: $last_result"
+}
+told_gail '"verified":true'
+stop_client hana-laptop
+expect_ok hana-home device-lost "$laptop_key"
+told_gail '"verified":false'
+stop_client hana-home
+lost_start=$(wc -l <"$work_dir/alice-watch.out")
+computer_window lost "$lost_script" hana
+# hana is a manager of the one room, where her computer took gail out. In the other one alice is.
+written="^\\{\"event\":\"direct_(message|opened)\",.*\"protection\":\"encrypted\","
+written+="\"content\":\"One of my computers was lost, and it was used to let .*$nickname_gail"
+wait_for_match alice-watch "$written" "$lost_start" >/dev/null ||
+	fail "[lost] alice did not get what hana wrote to the room's other members"
+# gail_in ROOM_ID: whether gail is a member.
+gail_in() {
+	run_sql "SELECT count(*) FROM room_members WHERE room_id = $1 AND user_id = $user_gail"
+}
+[[ $(gail_in "$lost_own_id") == 0 && $(gail_in "$room_id") == 1 ]] ||
+	fail "[lost] gail should be in $lost_room and not in $lost_own_room"
+expect_ok alice-watch room-remove "$room_id" "$user_gail"
 
 echo "==> [ui] alice made her room text-only in the room form, bob lists it as text-only"
 expect_ok bob rooms

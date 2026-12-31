@@ -225,6 +225,9 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ClientFetchOwnDeviceMessages, 280},
 	{.ServerOwnDeviceMessages, 281},
 	{.ClientConfirmOwnDeviceMessages, 282},
+	// Protocol 60: whom a lost device let into an encrypted room.
+	{.ClientRemoveAddedByLost, 283},
+	{.ServerRemoveAddedByLostResult, 284},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -816,10 +819,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// deviceId off ClientJoinVoice, and lets an account have several devices; 58 lets who may kick
 	// an account stop its video (#230: ClientAdminStopVideo, AdminAction.StopVideo and
 	// ModerationAction.StopVideo); 59 added messages between an account's own devices (#86, MD6:
-	// own_device_protocol.odin, ClientOwnDeviceMessage to ClientConfirmOwnDeviceMessages).
+	// own_device_protocol.odin, ClientOwnDeviceMessage to ClientConfirmOwnDeviceMessages); 60 added
+	// the server's help against people whom a lost device let into an encrypted room (#86, MD6:
+	// lost_device.odin, ClientRemoveAddedByLost and ServerRemoveAddedByLostResult).
 	assert(
-		protocolVersion == 59,
-		fmt.tprintf("expected protocol version 59 for own devices, got %d", protocolVersion),
+		protocolVersion == 60,
+		fmt.tprintf("expected protocol version 60 for lost devices, got %d", protocolVersion),
 	)
 }
 

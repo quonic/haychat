@@ -76,6 +76,20 @@ set -euo pipefail
 #                with the last passphrase, and not with the first. A passphrase that is set after
 #                that does not reach the removed one. What the first had compared and named is its
 #                word on the others, by the key that it has since (4.2 and 11.4).
+#  19. lost:     a thief has mona's second computer. In an encrypted room where mona is a manager it
+#                lets nora in, makes nora a manager and lets members invite people. It also says that
+#                nora's numbers were compared, gives mona's third computer a name and sits in a call.
+#                mona's first computer removes it as lost while the server hides the removal from
+#                the room's log. The mark and the name are gone on both others, both ask about the
+#                room, and neither writes there. The first has all of it undone. What was waiting
+#                goes out when the log shows the removal too, without a key for nora or for the
+#                stolen computer, which cannot sign in again (12.2, D33).
+#  20. helped:   omar is a member of a room where members may invite people, and no manager. His
+#                second computer lets piet and quinn in and is lost. Without a day the server does
+#                not help him. With one that is after piet came it says so, and with one before it
+#                takes piet out, but not quinn, who was let in more than 90 days ago. omar's computer
+#                writes nothing there, except to mona, the manager. Then mona takes quinn out, and
+#                what was waiting goes out (D40).
 #
 # dev/live-proof.sh --devices (and --all) runs it. Its server is its own, on a fresh database that
 # it creates and drops: it needs a role that may create databases and a free UDP port
@@ -1482,5 +1496,242 @@ for name in k1 k3; do
 	! file=$(has_bytes "$name" "$last_locked") || fail "the second locked key is still in $file"
 done
 not_printed "${passphrases[@]}" "$account_key"
+
+# lost_list CLIENT PATTERN WHAT: until device-lost-list matches. Its answer is in last_result.
+lost_list() {
+	local deadline=$((SECONDS + command_timeout_secs))
+	while ((SECONDS < deadline)); do
+		last_result=$(client_command "$1" device-lost-list) || fail "client $1: no answer"
+		if [[ "$last_result" =~ $2 ]]; then
+			echo "    $1< $last_result" >&2
+			return 0
+		fi
+		sleep 0.2
+	done
+	fail "$3: $last_result"
+}
+
+# room_of CLIENT ACCESS NAME: CLIENT makes an encrypted room, which secret_id is from now on.
+room_of() {
+	local start line
+	start=$(lines "$1")
+	expect_ok "$1" room-create "both,$2,encrypted,managers=none" "$3"
+	line=$(expect_event "$1" "^\\{\"event\":\"room_created\",.*\"name\":\"$3\"" "$start" \
+		"$1 got no room_created")
+	secret_id=$(field "$line" roomID)
+	log_at 1 "$1"
+}
+
+# lets_in CLIENT NAME: CLIENT adds the account of the client NAME to the room.
+lets_in() {
+	local id start
+	id=$(self_id "$2") start=$(lines "$1")
+	expect_ok "$1" user-keys "$id"
+	expect_event "$1" "^\\{\"event\":\"user_keys\",.*\"userID\":$id,.*\"canEncrypt\":true," "$start" \
+		"$1 got no keys for $2" >/dev/null
+	expect_ok "$1" room-add "$secret_id" "$id"
+}
+
+# sent_by CLIENT: how many messages of its account the room has.
+sent_by() {
+	run_sql "SELECT count(*) FROM chat_messages
+		WHERE room_id = $secret_id AND sender_user_id = $(self_id "$1")"
+}
+
+echo "==> [devices] lost: what a stolen computer did is asked about and undone"
+mona="dvm-$run_tag"
+omar="dvo-$run_tag"
+nora="dvn-$run_tag"
+start_device m1 "$mona"
+start_device o1 "$omar"
+start_device n1 "$nora"
+mona_id=$(self_id m1)
+omar_id=$(self_id o1)
+nora_id=$(self_id n1)
+for name in m1 o1; do
+	device_key[$name]=$(status_field "$name" key)
+done
+for name in m2 m3; do
+	add_device m1 "$name"
+	listed "$name"
+	start_device "$name" "$mona"
+done
+expect_ok m1 device-name "${device_key[m3]}" "Desk $run_tag"
+start=$(lines m1)
+proof_psql "$device_db" -v owner="$mona" -f deploy/sql/make-admin.sql >/dev/null ||
+	fail "could not make mona an admin"
+expect_event m1 '^\{"event":"account_updated",.*"isAdmin":true' "$start" \
+	"m1 did not hear that mona is an admin" >/dev/null
+room_of m1 admin-invite "lost-$run_tag"
+lets_in m1 o1
+log_at 2 m1 m2 m3 o1
+say m2 secret "lost one of $run_tag" m1 m3 o1
+# The thief: a reader who gets the manager's role, a rule, a false mark and a false name.
+lets_in m2 n1
+log_at 3 m1 m2 m3 o1 n1
+expect_ok m2 room-manager "$secret_id" "$nora_id" on
+log_at 4 m1 m2 m3 o1 n1
+expect_ok m2 room-access "$secret_id" member-invite
+log_at 5 m1 m2 m3 o1 n1
+expect_ok m2 verify "$nora_id"
+expect_ok m2 device-name "${device_key[m3]}" "Not yours $run_tag"
+all_said m2
+for name in m1 m3; do
+	told "$name" "$nora_id" '"verified":true' "$name does not have the mark that m2 made"
+done
+named m3 "${device_key[m3]}" "Not yours $run_tag"
+say o1 secret "lost two of $run_tag" m1 m2 m3 n1
+at=([m2]=$(lines m2) [o1]=$(lines o1))
+join_call m2
+join_call o1
+voice_key m2 accepted "$omar_id" 5 "${at[m2]}"
+voice_key o1 accepted "$mona_id" 5 "${at[o1]}"
+hears m2 o1
+# From here on the server keeps to itself that the computer is off the list: it says of every new
+# list that this room's member log has it already.
+run_sql "CREATE FUNCTION proof_hide_list() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN
+		INSERT INTO room_log_lists (room_id, list_hash, version) VALUES ($secret_id, NEW.list_hash, 5)
+			ON CONFLICT DO NOTHING;
+		RETURN NULL;
+	END \$\$;
+	CREATE TRIGGER proof_hide_list AFTER INSERT ON user_device_lists
+		FOR EACH ROW EXECUTE FUNCTION proof_hide_list()"
+sleep 1.1
+at=([m2]=$(lines m2) [o1]=$(lines o1))
+stolen=$(ids m2)
+expect_ok m1 device-lost "${device_key[m2]}"
+expect_event m2 '^\{"event":"session_ended",.*"kind":"device_refused",' "${at[m2]}" \
+	"the stolen computer kept its session" >/dev/null
+for name in m1 m3; do
+	knows "$name" "$mona_id" 2 1
+	pattern="\"lost\":\\[\\{\"key\":\"${device_key[m2]}\",\"since\":0\\}\\],"
+	pattern+="\"questions\":\\[\\{\"roomID\":$secret_id,\"userID\":$nora_id,.*"
+	pattern+="\"deeds\":\\[\"LetIn\",\"MadeManager\"\\],\"status\":\"Open\",.*"
+	pattern+="\"userID\":0,.*\"deeds\":\\[\"SetAccess\"\\],\"status\":\"Open\",.*"
+	pattern+="\"takenBack\":\\[\\{\"userID\":$nora_id,\"device\":\"${device_key[m2]}\",\"mark\":true,"
+	lost_list "$name" "$pattern" "$name does not ask what m2 did"
+	told "$name" "$nora_id" '"verified":false' "$name still has the mark that m2 made"
+	named "$name" "${device_key[m3]}" "Desk $run_tag"
+	[[ $(status_field "$name" notice) == Lost ]] || fail "$name does not say that there is a question"
+done
+# Neither writes anything there before that is answered and undone.
+count=$(sent_by m1)
+expect_ok m1 send "$secret_id" "held one of $run_tag"
+expect_ok m3 send "$secret_id" "held two of $run_tag"
+sleep 2
+[[ $(sent_by m1) == "$count" ]] || fail "mona's computers write while nora reads"
+start_nora=$(lines n1)
+expect_ok m1 device-undo "$secret_id" "$nora_id" undo
+expect_ok m1 device-undo "$secret_id" 0 undo
+for name in m1 m3; do
+	lost_list "$name" '"questions":\[\],"rooms":\[\]' "$name still asks something"
+done
+log_at 8 m1 m3 o1
+[[ "$log_line" == *'"access":3,'* ]] || fail "members can still invite: $log_line"
+for text in "$mona removed $nora as a manager" "$mona removed $nora\""; do
+	[[ "$log_line" == *"$text"* ]] || fail "the log does not say: $text"
+done
+# The log does not say yet that the computer is off the list, so nobody gets a key from mona.
+sleep 1
+[[ $(run_sql "SELECT count(*) FROM room_key_envelopes
+	WHERE room_id = $secret_id AND sender_user_id = $mona_id AND epoch >= 5") == 0 &&
+	$(sent_by m1) == "$count" ]] || fail "mona's computers write while the log hides the removal"
+# The server says it after all.
+start=$(lines o1)
+run_sql "DROP TRIGGER proof_hide_list ON user_device_lists; DROP FUNCTION proof_hide_list();
+	DELETE FROM room_log_lists WHERE room_id = $secret_id AND version = 5 AND list IS NULL"
+stop_device_server
+start_device_server
+log_at 9 m1 m3 o1
+for text in "held one" "held two"; do
+	expect_event o1 "\"content\":\"$text of $run_tag\"\\}$" "$start" "o1 does not read what waited" >/dev/null
+done
+say m1 secret "lost three of $run_tag" m3 o1
+[[ $(chain_wraps "$message_id") == $(ids m1 m3 o1) ]] ||
+	fail "m1's chain has wraps for $(chain_wraps "$message_id")"
+say m3 secret "lost four of $run_tag" m1 o1
+say o1 secret "lost five of $run_tag" m1 m3
+[[ $(chain_wraps "$message_id") == $(ids m1 m3 o1) ]] ||
+	fail "o1's chain has wraps for $(chain_wraps "$message_id")"
+at=([m1]=$(lines m1) [o1]=$(lines o1))
+join_call o1
+join_call m1
+voice_key m1 accepted "$omar_id" 9 "${at[m1]}"
+voice_key o1 accepted "$mona_id" 9 "${at[o1]}"
+hears m1 o1
+[[ $(run_sql "SELECT count(*) FROM own_device_message_wraps WHERE device_id = $stolen") == 0 ]] ||
+	fail "something waits for the stolen computer"
+! tail -n "+$((start_nora + 1))" "$work_dir/n1.out" | grep -Eq '(held (one|two)|lost (three|four|five)) of' ||
+	fail "nora reads a room that she was removed from"
+kill "${client_pid[m2]}" 2>/dev/null || true
+wait "${client_pid[m2]}" 2>/dev/null || true
+unset "client_pid[m2]"
+start_client m2b "$mona" m2
+refused_as_removed m2b 0
+for name in m1 o1; do
+	expect_ok "$name" voice-leave
+done
+
+echo "==> [devices] helped: the server takes out whom a member's stolen computer let in"
+piet="dvp-$run_tag"
+quinn="dvq-$run_tag"
+start_device p1 "$piet"
+start_device q1 "$quinn"
+piet_id=$(self_id p1)
+quinn_id=$(self_id q1)
+add_device o1 o2
+listed o2
+start_device o2 "$omar"
+room_of m1 member-invite "helped-$run_tag"
+lets_in m1 o1
+log_at 2 m1 o1 o2
+lets_in o2 p1
+log_at 3 m1 o1 o2
+lets_in o2 q1
+log_at 4 m1 o1 o2 p1 q1
+stop_client o2
+# The server received the one five days ago, and the other a hundred.
+run_sql "UPDATE room_log_entries SET created_at = now() - interval '5 days'
+	WHERE room_id = $secret_id AND version = 3;
+	UPDATE room_log_entries SET created_at = now() - interval '100 days'
+	WHERE room_id = $secret_id AND version = 4"
+sleep 1.1
+expect_ok o1 device-lost "${device_key[o2]}"
+for name in "$piet_id" "$quinn_id"; do
+	expect_ok o1 device-undo "$secret_id" "$name" undo
+done
+# asked USER WAY REFUSAL: what o1 says about undoing the entry that let USER in.
+asked() {
+	local pattern="\"userID\":$1,\"device\":\"${device_key[o2]}\",\"deeds\":\\[\"LetIn\"\\],"
+	pattern+="\"status\":\"Undo\",\"by\":$omar_id,\"way\":\"$2\",\"refusal\":\"$3\","
+	lost_list o1 "$pattern" "o1 should get $2 $3 for user $1"
+}
+asked "$piet_id" Manager ""
+[[ "$last_result" == *"Only a manager can remove"* ]] || fail "o1 does not say who can: $last_result"
+# With a day that is not over yet when piet came, the server says no, and with an earlier one yes.
+expect_ok o1 device-lost "${device_key[o2]}" "$(($(date +%s) - 3 * 86400))"
+asked "$piet_id" Manager AddedBefore
+start=$(lines o1)
+expect_ok o1 device-lost "${device_key[o2]}" "$(($(date +%s) - 200 * 86400))"
+asked "$quinn_id" Manager AddedTooLongAgo
+expect_event o1 "^\\{\"event\":\"room_log\",.*\"roomID\":$secret_id,.*the server removed $piet\"" "$start" \
+	"the server did not take piet out" >/dev/null
+count=$(sent_by o1)
+expect_ok o1 send "$secret_id" "held three of $run_tag"
+start=$(lines m1)
+expect_ok o1 device-tell "$secret_id" "quinn is not my friend, $run_tag"
+[[ "$last_result" == *'"sent":1,"members":1}' ]] || fail "o1 does not write to mona alone"
+expect_event m1 "^\\{\"event\":\"direct_(message|opened)\",.*\"protection\":\"encrypted\",$(
+	)\"content\":\"quinn is not my friend, $run_tag\"\\}$" "$start" "mona did not get omar's message" \
+	>/dev/null
+[[ $(sent_by o1) == "$count" ]] || fail "omar's computer writes while quinn reads"
+expect_ok m1 room-remove "$secret_id" "$quinn_id"
+expect_event m1 "\"content\":\"held three of $run_tag\"\\}$" "$start" \
+	"what waited did not go out once a manager had taken quinn out" >/dev/null
+[[ $(run_sql "SELECT count(*) FROM chat_messages WHERE room_id = $secret_id
+	AND sender_user_id = $omar_id") == 1 ]] || fail "omar's message is not there once"
+for name in m1 m3 o1 n1 p1 q1; do
+	stop_client "$name"
+done
 stop_device_server
 echo "==> [devices] passed"

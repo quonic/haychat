@@ -60,6 +60,7 @@ OWN_KINDS_KNOWN :: bit_set[common.OwnItemKind;u64] {
 	.RoomHead,
 	.DeviceName,
 	.LockedAccountKey,
+	.RemovedDeviceAnswers,
 }
 
 OwnDigest :: distinct [16]u8
@@ -136,6 +137,9 @@ OwnMessages :: struct {
 	// at since the file was read (State_retellLockedKey).
 	lockedKey:  LockedAccountKey,
 	knowsKey:   bool,
+	// The others are told of the lost computers and of the answers about them as they are now. That
+	// is looked at when the file was read, and after each change (State_retellLost).
+	knowsLost:  bool,
 	// Those that came with the messages that are being read (State_takeHeardKeys).
 	heardKeys:  [dynamic; common.OWN_DEVICE_RECIPIENTS_MAX]OwnHeardKey,
 	// The account has a passphrase and this computer no locked key: when it asks the others for it
@@ -345,11 +349,15 @@ OwnMessages_retellEnd :: proc(
 	own.isChanged = true
 	own.nextMS = 0
 	if from, isHeard := heardFrom.?; isHeard {
+		// What is retold together goes the same way.
+		lane := OwnMessageLane.News
+		for kind in retelling.kinds {
+			lane = common.OwnItemKind_isUrgent(kind) ? .Urgent : lane
+		}
 		for &route in own.routes {
-			if route.set == 0 &&
-			   !OwnMessages_lacks(own, route, .News, retelling.number) &&
+			if !OwnMessages_lacks(own, route, lane, retelling.number) &&
 			   State_ownDeviceReaches(state, from, route.deviceKey) {
-				route.told[.News] = own.number
+				route.told[lane] = own.number
 			}
 		}
 	}

@@ -363,6 +363,90 @@ testWhatARestoreAsksAboutTheComputers :: proc(t: ^testing.T) {
 	testing.expect_value(t, form.phase, KeyBackupPhase.Confirming)
 }
 
+// A backup that is written after a computer was stolen says so, and what was answered since, and
+// whom to compare again. Otherwise whoever restores it writes in rooms where somebody reads whom
+// the thief let in. That holds for the stores in memory, and for one of a server that is gone.
+@(test)
+testARestoreKnowsOfAStolenComputer :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_restore_stolen")
+	defer configTestRemovePathIfExists(root)
+	desktop := newComputer(root, "desktop", "Alice")
+	defer Config_deinit(&desktop.config)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	backUp(desktop, &contents)
+	laptop := newComputer(root, "laptop", "Bob")
+	defer Config_deinit(&laptop.config)
+	restore(t, &laptop, &contents)
+	KeyBackupContents_deinit(&contents)
+	stolen := keyOf(laptop.config)
+	lists := Config_deviceListBytes(laptop.config)
+	_, learned := Config_learnDeviceLists(&desktop.config, lists[:], NOW)
+	assert(learned, "expected the laptop's list")
+
+	state := State_initFromConfig(desktop.config)
+	defer State_deinit(&state)
+	delete(state.keyStoreDir)
+	state.keyStoreDir = keyStoreDirForProfile(desktop.dir, desktop.config)
+	e2ee, ok := State_e2eeEnsureStore(&state, desktop.config.servers[0].id)
+	assert(ok && len(e2ee.store.pins) == 1, "expected the contact")
+	ofBob := &e2ee.store.pins[0]
+	saidByLaptop :: proc(pin: ^KeyPin, laptop: common.DevicePublicKeyBytes) {
+		pin.verified = false
+		append(&pin.sources, KeyPinSource{deviceKey = laptop, verifiedAt = NOW})
+	}
+	saidByLaptop(ofBob, stolen)
+	// The server was taken off the list while the laptop's word was in its store.
+	gone := KeyStore {
+		loaded          = true,
+		writable        = true,
+		serverPublicKey = keyBackupTestServerKey("gone"),
+	}
+	defer KeyStore_deinit(&gone)
+	KeyStore_setPin(&gone, KeyPin_clone(ofBob^))
+	fingerprint := common.fingerprintToHex(
+		common.fingerprintIdentityPublicKey(gone.serverPublicKey),
+	)
+	defer delete(fingerprint)
+	gone.path = keyStorePath(state.keyStoreDir, fingerprint)
+	saved, reason := KeyStore_save(&gone)
+	assert(saved, reason)
+
+	assert(State_removeLostDevice(&state, stolen, 0) == .Done, "expected the laptop removed")
+	answer := common.LostAnswer{5, 9, {.LetIn}, false, 1_000}
+	KeyStore_hearLostAnswer(&e2ee.store, {deviceKey = stolen, answer = answer})
+	stores := [1]^KeyStore{&e2ee.store}
+	err, _ := keyBackupTestCollect(&contents, state.config, stores[:], state.keyStoreDir)
+	assert(err == .None, fmt.tprintf("expected a backup, got %v", err))
+	testing.expect_value(t, len(contents.stores), 2)
+	path := keyBackupTestJoin(root, "stolen.hckeys")
+	parameters := KEY_BACKUP_TEST_PARAMETERS
+	err = keyBackupTestWriteFile(&contents, KEY_BACKUP_TEST_PASSPHRASE, parameters, path)
+	assert(err == .None, fmt.tprintf("expected the backup written, got %v", err))
+	KeyBackupContents_deinit(&contents)
+	err = keyBackupReadFile(path, KEY_BACKUP_TEST_PASSPHRASE, &contents)
+	assert(err == .None, fmt.tprintf("expected the backup opened, got %v", err))
+	for &store in contents.stores {
+		testing.expect_value(t, len(store.lostDevices), 1)
+		testing.expect(t, KeyStore_takenBackOf(&store, 2) != nil, "expected bob to be compared")
+	}
+
+	tablet := newComputer(root, "tablet", "Carol")
+	defer Config_deinit(&tablet.config)
+	restore(t, &tablet, &contents)
+	restored := State_initFromConfig(tablet.config)
+	defer State_deinit(&restored)
+	delete(restored.keyStoreDir)
+	restored.keyStoreDir = keyStoreDirForProfile(tablet.dir, tablet.config)
+	word, isLost := State_lostDevice(&restored, stolen)
+	testing.expect(t, isLost && word.deviceKey == stolen, "expected the user's word")
+	e2ee, ok = State_e2eeEnsureStore(&restored, tablet.config.servers[0].id)
+	assert(ok, "expected the store")
+	known, answered := KeyStore_lostAnswer(e2ee.store, stolen, 5, 9)
+	testing.expect(t, answered && !known.stays, "expected the answer")
+	testing.expect_value(t, len(buildLostMarks(&restored)), 1)
+}
+
 // A pin from a backup is as old as that until the contact signs something later.
 @(test)
 testKeyBackupDatesThePins :: proc(t: ^testing.T) {

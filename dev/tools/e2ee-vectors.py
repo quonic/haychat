@@ -1566,6 +1566,29 @@ def own_device_vector():
     show("KAT_OWN_DEVICE_ENVELOPE_HASH", hashlib.sha256(core + b"".join(wraps)).digest())
 
 
+def lost_device_vectors():
+    """The user's word that the laptop was lost, and an item with answers about two rooms."""
+    since = CREATED_AT + 2 * DAY
+    word = ALICE_LAPTOP_PUBLIC + u64(since) + u64((CREATED_AT + 3 * DAY) * 1000 + 7)
+    word += ALICE_PRIVATE.sign(b"haychat-lost-device-v1" + ALICE_PUBLIC + word)
+    assert len(word) == 112
+    show("KAT_LOST_DEVICE", word)
+    answered = (CREATED_AT + 4 * DAY) * 1000
+    answers = [
+        # room, account, deeds (1 let in, 2 made a manager, 4 took out, 8 took away the management,
+        # 16 changed who may invite), 1 if it stays, when
+        (ROOM_ID, 0, 16, 0, answered),
+        (ROOM_ID, BOB_ID, 1, 1, answered + 1),
+        (ROOM_ID, CAROL_ID, 3, 0, answered + 2),
+        (ROOM_ID + 1, BOB_ID, 12, 0, answered + 3),
+    ]
+    item = word + SERVER_PUBLIC
+    for room, user, deeds, stays, at in answers:
+        item += i64(room) + i64(user) + bytes([deeds, stays]) + u64(at)
+    assert len(item) == 144 + 26 * len(answers)
+    show("KAT_LOST_ANSWERS", item)
+
+
 def key_aad_v2_vectors():
     """The additional data of the key envelopes, which name the hash of the room's log and, for a
     chain, the device whose chain it is."""
@@ -1821,6 +1844,7 @@ def main():
     message_cache_vectors(room_message)
     direct_message_devices_vector()
     own_device_vector()
+    lost_device_vectors()
     message_cache_device_vectors()
     handshake_vectors()
     account_lock_vectors()
