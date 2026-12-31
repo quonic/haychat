@@ -175,6 +175,7 @@ State_takeLockedKey :: proc(
 	// What was put off was about another passphrase, and whoever set this one knows it.
 	state.config.passphrase_ask_after = 0
 	state.config.passphrase_files_after = 0
+	state.config.passphrase_seek_after = 0
 	state.config.passphrase_try_after = e2eeNowUnix() + ACCOUNT_PASSPHRASE_TRY_SECONDS
 	state.passphrase.retryMS = 0
 	if !isFromElsewhere {

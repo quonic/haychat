@@ -2415,8 +2415,10 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   have told that computer everything, as far as they know. If it was the first computer's, it is a
   copy that becomes a device (10.3) and is told everything. If not, the account's lists say that the
   account key was replaced. A computer that knows that and still has no locked key after a minute asks
-  the others for everything, once each time it is started (`testAnOldFolderIsLockedAgain`). Until then
-  the others take it for a protected one.
+  the others for everything (`testAnOldFolderIsLockedAgain`), and again after 30 days if nobody had
+  one (`passphrase_seek_after`). That is how long the servers keep the question for a computer that
+  is off, so asking earlier would add nothing. Until the answer the others take it for a protected
+  one.
 
 **What a thief finds**
 
@@ -2484,9 +2486,20 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   earlier one. The user's other computers still say that the user's own computer was added. A key
   backup whose lists name a device that the user does not know restores without an answer
   (`none`), so nothing is taken for the user's computer that is not.
-- **A list from before this rule,** where a copy took the account key's place with the wish of the
-  user, can look the same. Then the line "added a device" is missing at the contacts, and nothing
-  else follows from it.
+- **A list from before this rule** can look the same: rc8 and `main` before this part removed the one
+  and added the other in one second when a copy or a restored computer took the first computer's place
+  among five. Three things follow from that.
+  - The line "added a device" is missing at the contacts.
+  - The removed first computer, started with this version, takes itself for a copy from before a
+    passphrase, as in the next but one point. While five computers are active it asks which of them
+    goes. When a place has become free it gets a key of its own and is active again **without a
+    question**. It says "This computer is now a device of its own.", and the others say "A device was
+    added to your account" with **Remove it…**. It has the clear key, so no list could keep it out
+    in any case. The tester guide says it.
+  - The account's other computers look for a locked key that nobody has. Each of them asks the others
+    for everything a minute after its start, and then not again for 30 days
+    (`testAnAccountWithoutAPassphraseIsNotAskedForItAgain`). Once the account has a passphrase that
+    ends.
 - **The user's own computers are told all the same.** "Desktop got a key of its own, because your
   account has a passphrase now", with **It was me** and **Remove it…**. A thief who has the clear key
   can write the same into a list, so no computer takes a new key as known by itself.

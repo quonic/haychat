@@ -47,6 +47,9 @@ OWN_QUEUED_ONCE_SECONDS :: common.OWN_DEVICE_MESSAGE_DAYS_MAX * 24 * 60 * 60
 OWN_EVERYTHING_INTERVAL_SECONDS :: 60 * 60
 // How long a computer that hears of the account's passphrase waits for the locked key by itself.
 OWN_KEY_PATIENCE_MS :: 60_000
+// How long a computer that asked the others for the locked key does not do so again. The servers
+// keep the question that long for a computer that is off.
+OWN_KEY_ASK_SECONDS :: common.OWN_DEVICE_MESSAGE_DAYS_MAX * 24 * 60 * 60
 
 // The kinds of items that this build understands. One that is new after an update may have been
 // skipped before it, so the others are asked for everything again.
@@ -554,8 +557,12 @@ State_ownMessagesTidy :: proc(state: ^State) {
 			clear(&own.servers)
 			append(&own.servers, ..servers[:])
 			own.kinds = OWN_KINDS_KNOWN
-			own.askedForKey ||= lacksKey
 			own.isChanged = true
+			if lacksKey {
+				own.askedForKey = true
+				state.config.passphrase_seek_after = e2eeNowUnix() + OWN_KEY_ASK_SECONDS
+				State_saveConfig(state)
+			}
 		}
 	}
 	OwnMessages_startDueSets(own)
@@ -564,7 +571,10 @@ State_ownMessagesTidy :: proc(state: ^State) {
 
 // Whether to ask the others for the locked account key now, once in a run. account.dat was lost. Or
 // the lists say that the account has a passphrase, and this computer still has none after a while:
-// its folder was put back from before the passphrase, and the others do not know that.
+// its folder was put back from before the passphrase, and the others do not know that. The lists
+// say the same when another device took the first computer's place before there were passphrases.
+// Then nobody has a locked key, so in that case this waits OWN_KEY_ASK_SECONDS between two
+// questions, also over a restart.
 @(private = "file")
 State_lacksLockedKey :: proc(state: ^State) -> bool {
 	own := &state.ownMessages
@@ -581,7 +591,12 @@ State_lacksLockedKey :: proc(state: ^State) -> bool {
 		// The lists come before the locked key when the passphrase was just set.
 		own.askForKeyMS = nowMS + (isLocked ? 0 : OWN_KEY_PATIENCE_MS)
 	}
-	return !own.askedForKey && nowMS >= own.askForKeyMS
+	if own.askedForKey || nowMS < own.askForKeyMS {
+		return false
+	}
+	// A date that is further away is from a clock that was wrong.
+	wait := state.config.passphrase_seek_after - e2eeNowUnix()
+	return isLocked || wait <= 0 || wait > OWN_KEY_ASK_SECONDS
 }
 
 // This computer went by the account key, and has the key deviceKey in its place since the account

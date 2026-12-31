@@ -553,6 +553,7 @@ keyBackupMakeConfig :: proc(
 		next.passphrase_changed_at = 0
 		next.passphrase_ask_after = 0
 		next.passphrase_files_after = 0
+		next.passphrase_seek_after = 0
 		next.passphrase_try_after = 0
 	}
 	if Config_isNewLockedKey(next, contents.lockedKey) {
