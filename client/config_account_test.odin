@@ -1,6 +1,7 @@
 package client
 
 import "../common"
+import "core:encoding/endian"
 import "core:strings"
 import "core:testing"
 
@@ -258,4 +259,76 @@ testWhichLockedKeyIsNew :: proc(t: ^testing.T) {
 	protection = Config_deviceKeyProtection(config, phone.key)
 	testing.expect_value(t, protection, DeviceKeyProtection.OlderPassphrase)
 	testing.expect_value(t, len(config.locked_key_devices), 1)
+}
+
+// What the lists say about a computer that was removed: whether that was before the account had a
+// passphrase. Where they do not say it, nobody claims it.
+@(test)
+testTheListsTellARemovalBeforeThePassphrase :: proc(t: ^testing.T) {
+	PASSPHRASE :: LOCKED_AT
+	DAY :: 24 * 60 * 60
+	Case :: struct {
+		title:     string,
+		removedAt: u64, // of the lost computer, 0 while it is not removed
+		leftAt:    u64, // when another one got a key in the account key's place, 0 for never
+		lockedAt:  u64, // in the locked key that is here
+		isBefore:  bool,
+	}
+	cases := []Case {
+		{"before", PASSPHRASE - DAY, PASSPHRASE + 2, PASSPHRASE, true},
+		{"in the same second", PASSPHRASE, PASSPHRASE, PASSPHRASE, true},
+		{"after it", PASSPHRASE + 1, PASSPHRASE + 2, PASSPHRASE, false},
+		{"not at all", 0, PASSPHRASE + 2, PASSPHRASE, false},
+		{"the passphrase was changed", PASSPHRASE - DAY, PASSPHRASE, PASSPHRASE + DAY, false},
+		{"between two passphrases", PASSPHRASE + 9, PASSPHRASE, PASSPHRASE + DAY, false},
+		{"the first computer was away", PASSPHRASE - DAY, PASSPHRASE + DAY, PASSPHRASE, false},
+		{"it has not heard of it yet", PASSPHRASE - DAY, 0, PASSPHRASE, false},
+	}
+	account := common.IdentityPublicKeyBytes {
+		0 = 1,
+	}
+	accountDevice := common.DevicePublicKeyBytes(account)
+	lost, successor := accountDevice, accountDevice
+	lost[0], successor[0] = 2, 3
+	config: Config
+	knownOf :: proc(
+		account: common.IdentityPublicKeyBytes,
+		entries: []common.DeviceEntry,
+		successor: common.DevicePublicKeyBytes,
+	) -> common.KnownDeviceLists {
+		known := common.KnownDeviceLists_init(account, context.temp_allocator)
+		append(&known.devices, ..entries)
+		known.successor = successor
+		return known
+	}
+	for test in cases {
+		endian.unchecked_put_u64le(config.lockedKey[16:], test.lockedAt)
+		assert(LockedAccountKey_lockedAt(config.lockedKey) == test.lockedAt, "expected the time")
+		entries := []common.DeviceEntry {
+			{deviceKey = accountDevice, addedAt = 1_000, removedAt = test.leftAt},
+			{deviceKey = lost, addedAt = 2_000, removedAt = test.removedAt},
+			{deviceKey = successor, addedAt = test.leftAt},
+		}
+		if test.leftAt == 0 {
+			entries = entries[:2]
+		}
+		known := knownOf(account, entries, test.leftAt == 0 ? {} : successor)
+		isBefore := Config_removedBeforePassphrase(config, &known, lost)
+		testing.expectf(t, isBefore == test.isBefore, "%s: got %v", test.title, isBefore)
+		// The account key's place was taken: that is the same computer, and it was not removed.
+		isBefore = Config_removedBeforePassphrase(config, &known, accountDevice)
+		testing.expectf(t, !isBefore, "%s: expected nothing said of the first one", test.title)
+	}
+
+	// The first computer itself was removed, while it went by the account key.
+	endian.unchecked_put_u64le(config.lockedKey[16:], PASSPHRASE)
+	for removedAt in ([]u64{PASSPHRASE - DAY, PASSPHRASE + DAY}) {
+		entries := []common.DeviceEntry {
+			{deviceKey = accountDevice, addedAt = 1_000, removedAt = removedAt},
+			{deviceKey = lost, addedAt = 2_000},
+		}
+		known := knownOf(account, entries, {})
+		isBefore := Config_removedBeforePassphrase(config, &known, accountDevice)
+		testing.expect_value(t, isBefore, removedAt < PASSPHRASE)
+	}
 }

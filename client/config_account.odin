@@ -362,3 +362,45 @@ Config_deviceKeyProtection :: proc(
 	}
 	return .Protected
 }
+
+// How long after the account's first passphrase the computer that set it has a key of its own at
+// the latest: at once, or a minute later when the config could not be written
+// (State_accountLockTick).
+@(private = "file")
+ACCOUNT_KEY_LEFT_WITHIN_SECONDS :: 2 * 60
+
+// Whether a computer was surely removed before the account had a passphrase. It has the account key
+// in the clear then, whatever happens to the passphrase later. known has the account's lists.
+//
+// The locked key alone does not say it: its time is that of the last change, and with the first
+// passphrase the computer may have got the key only locked. But a computer that goes by the account
+// key gets one of its own as soon as it hears of a passphrase, and the lists say when. So a locked
+// key from just before then is the account's first one. When that computer was away, or the
+// passphrase was changed since, nobody can tell, and this is false.
+Config_removedBeforePassphrase :: proc(
+	config: Config,
+	known: ^common.KnownDeviceLists,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> bool {
+	lockedAt := LockedAccountKey_lockedAt(config.lockedKey)
+	removedAt: u64
+	for device in known.devices {
+		if device.deviceKey == deviceKey {
+			removedAt = device.removedAt
+		}
+	}
+	// In the same second it cannot have heard of the passphrase either.
+	if removedAt == 0 || removedAt > lockedAt {
+		return false
+	}
+	if deviceKey == common.DevicePublicKeyBytes(known.accountKey) {
+		// It went by the account key itself until it was removed.
+		return !common.accountKeyWasReplaced(known.accountKey, known.devices[:])
+	}
+	_, account, isReplaced := common.KnownDeviceLists_deviceAfterAccountKey(known)
+	return(
+		isReplaced &&
+		account.removedAt >= lockedAt &&
+		account.removedAt - lockedAt <= ACCOUNT_KEY_LEFT_WITHIN_SECONDS \
+	)
+}

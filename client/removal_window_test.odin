@@ -548,6 +548,37 @@ testAClosedPageComesBackForALostComputer :: proc(t: ^testing.T) {
 	}
 }
 
+// The account had no passphrase when the laptop was stolen, and gets one right after. That locks
+// nothing on the laptop, and the page still says so when it is opened again. After a change of the
+// passphrase the same lists could be those of a laptop that had heard of the first one.
+@(test)
+testAPassphraseLocksNothingOnAComputerThatIsGone :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	laptop := initTest(&test, false, hasKeyStore = true)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	State_devicesAskRemove(state, laptop.key)
+	DevicesViewTest_click(t, &test, ui.idOf("remove-lost"))
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
+	testing.expect_value(t, state.devices.page, DevicesPage.LockedOut)
+	expectShown(t, &test, DEVICE_REMOVAL_WARNING)
+	DevicesViewTest_click(t, &test, ui.idOf("contacts-later"))
+	testing.expect_value(t, state.devices.page, DevicesPage.Protect)
+	form := &state.passphrase
+	append(&form.repeat, ..form.fresh[:])
+	DevicesViewTest_click(t, &test, ui.idOf("passphrase-confirm"))
+	finish(t, &test)
+	testing.expect(t, Config_hasPassphrase(state.config), "expected a passphrase")
+	State_showLockedOut(state, laptop.key)
+	expectShown(t, &test, DEVICE_REMOVAL_WARNING)
+
+	lockedAt := LockedAccountKey_lockedAt(state.config.lockedKey)
+	changed := accountTestLock(state.config, lockedAt + 1_000)
+	testing.expect_value(t, State_takeLockedKey(state, changed), LockedKeyTaken.Taken)
+	State_showLockedOut(state, laptop.key)
+	expectShown(t, &test, DEVICE_REMOVAL_UNSURE_WARNING)
+}
+
 // A server that this computer is not signed in to has not heard of it, and the page names it.
 @(test)
 testThePageNamesTheServersThatDoNotKnowYet :: proc(t: ^testing.T) {
