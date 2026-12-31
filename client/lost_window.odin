@@ -16,7 +16,8 @@ DEVICES_LOST_ROOMS_TEXT ::
 	"down that did it, so a day can be wrong."
 DEVICES_LOST_MARKS_TEXT ::
 	"Somebody else may have marked them, to make you trust a false key. Compare the numbers in " +
-	"person or over a call that you trust."
+	"person or over a call that you trust. OK only puts the line away: the contact is not marked as " +
+	"verified before you compare."
 DEVICES_LOST_NOTHING_TEXT :: "There is nothing left to say here."
 DEVICES_TELL_TEXT ::
 	"Each of them gets it from you as a direct message, encrypted. The server can keep a message " +

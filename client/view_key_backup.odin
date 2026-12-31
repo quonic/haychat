@@ -58,9 +58,6 @@ KEY_BACKUP_REPLACE_QUESTION ::
 	"Your account is already on five computers. Which one do you not use any more?"
 KEY_BACKUP_WRITER_GOES_NOTE ::
 	"The computer it came from is removed from your account once its messages are here."
-KEY_BACKUP_WRITER_UNUSED_NOTE ::
-	"It is removed from your account. It keeps what it already has. Before you sell it or give it " +
-	"away, start HayChat on it once more: it then offers to delete everything."
 KEY_BACKUP_DONE_WITH_FILE_NOTE ::
 	"The file has done its work. Keep it as your backup, or delete it."
 KEY_BACKUP_WITHOUT_MESSAGES_NOTE ::
@@ -975,10 +972,14 @@ viewKeyBackupWriterGone :: proc(
 	case .Unanswered:
 		return
 	case .Unused:
-		serverSettingsWrapped(ctx, column, KEY_BACKUP_WRITER_UNUSED_NOTE, ctx.theme.fg)
+		serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_TEXT, ctx.theme.fg)
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+		serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_SELL_TEXT, ctx.theme.fg)
 		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 		return
 	case .Lost:
+		serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_LOST_TEXT, ctx.theme.fg)
+		_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 	}
 	note := ""
 	if since := keyBackupLostSince(confirmation.contents); since != 0 {

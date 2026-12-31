@@ -1308,7 +1308,7 @@ testARestoreAsksOnThePage :: proc(t: ^testing.T) {
 	KeysViewTest_clickID(t, &test, "remove-unused")
 	testing.expect(
 		t,
-		KeysViewTest_shows(&test, KEY_BACKUP_WRITER_UNUSED_NOTE),
+		KeysViewTest_shows(&test, DEVICE_REMOVAL_SELL_TEXT),
 		"expected what comes of it",
 	)
 	replaceShown = KeysViewTest_shows(&test, KEY_BACKUP_REPLACE_QUESTION)

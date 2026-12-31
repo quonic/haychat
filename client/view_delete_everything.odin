@@ -20,7 +20,7 @@ DELETE_EVERYTHING_REST_TEXT ::
 	"Files that you saved from messages stay. The disk may also still have parts of what was " +
 	"deleted, so before this computer goes to somebody else, erase the whole disk."
 DELETE_EVERYTHING_FILES_TEXT ::
-	"These files have your account's key as well, and HayChat does not touch them. Delete them " +
+	"You saved your account's key in these files, and HayChat does not touch them. Delete them " +
 	"yourself:"
 DELETE_EVERYTHING_OLD_CONFIG_TEXT ::
 	"The settings of a very old HayChat are still there. HayChat would start with them again. " +

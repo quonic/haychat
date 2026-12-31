@@ -11,9 +11,10 @@ import "core:strings"
 // view_removal.odin.
 //
 // Whoever has just lost a computer is in a hurry. So one page asks only what changes what happens:
-// was it lost, since when, and the passphrase. What it means comes after the click that locks the
-// computer out. An account without a passphrase sets one after that as well: the thief of this
-// computer has the account's key already, and typing five words first would only cost time.
+// was it lost, since when, and the passphrase. It says before the click what happens at once and
+// what can still be changed, and everything else after it. An account without a passphrase sets one
+// after that as well: the thief of this computer has the account's key already, and typing five
+// words first would only cost time.
 
 RemovalWhy :: enum u8 {
 	Unanswered,
@@ -27,18 +28,40 @@ DeviceRemoval :: struct {
 	why:     RemovalWhy,
 	// It was off the account when the page came, so there is only one thing to say.
 	isLater: bool,
+	// That was said already, and only the day is another one.
+	isAgain: bool,
 	// Since when might somebody else have had it? The user names a day, else they do not know.
 	isDay:   bool,
 	day:     [dynamic]u8, // "YYYY-MM-DD", as typed
 }
 
 DEVICE_REMOVAL_TEXT ::
-	"It can then no longer sign in or read new messages. It keeps what it already has. Before you " +
-	"sell it or give it away, start HayChat on it once more: it then offers to delete everything."
-DEVICE_LOST_DAY_NOTE :: "What was done on it before that day stays as it is."
+	"At once it can no longer sign in or read new messages. That cannot be undone: to use it " +
+	"again, you add it like a new one. If you find out later that it was lost, you can still say so."
+DEVICE_REMOVAL_SELL_TEXT ::
+	"It keeps what it already has. Before you sell it or give it away, start HayChat on it once " +
+	"more: it then offers to delete everything."
+DEVICE_REMOVAL_LOST_TEXT ::
+	"At once it can no longer sign in or read new messages. That cannot be undone: if you find it " +
+	"again, you add it like a new one."
+DEVICE_LOST_DAY_NOTE ::
+	"What was done on it before that day stays as it is. You can change the day later."
+DEVICE_LOST_NO_DAY_NOTE ::
+	"HayChat then asks you about everything that was done on it. You can name a day later."
 DEVICE_LOST_LATER_TEXT ::
-	"It is off your account already. HayChat now also takes back what was said on it about your " +
-	"contacts, and asks what it changed in encrypted rooms."
+	"It is off your account already. At once HayChat takes back what was said on it about your " +
+	"contacts, and asks you what it changed in encrypted rooms. That it was lost cannot be taken " +
+	"back."
+DEVICE_LOST_AGAIN_TEXT ::
+	"HayChat then goes by that day. What you have answered already stays, and so does what was " +
+	"taken back."
+DEVICE_LOST_AGAIN_DONE_TEXT :: "HayChat goes by that day now."
+DEVICE_ONLY_ONE_TEXT ::
+	"This computer is then the only one with your account, and you have no key backup. Make one " +
+	"afterwards under Keys. Without it your account is lost when this computer is."
+DEVICE_ONLY_ONE_NOW_TEXT ::
+	"This computer is now the only one with your account, and you have no key backup. Make one " +
+	"under Keys. Without it your account is lost when this computer is."
 DEVICE_REMOVAL_UNANSWERED_TEXT :: "Say first whether it was lost or stolen."
 DEVICE_DAY_BAD_TEXT :: "Write the day like this: 2027-01-03."
 DEVICE_DAY_FUTURE_TEXT :: "That day has not come yet."
@@ -93,8 +116,11 @@ State_devicesAskRemove :: proc(
 	form.device = deviceKey
 	DeviceRemoval_begin(&form.removal, why)
 	form.removal.isLater = State_ownDeviceIsRemoved(state, deviceKey)
-	if lost, isLost := State_lostDevice(state, deviceKey); isLost && lost.since != 0 {
-		DeviceRemoval_setDay(&form.removal, lost.since)
+	if lost, isLost := State_lostDevice(state, deviceKey); isLost {
+		form.removal.isAgain = form.removal.isLater
+		if lost.since != 0 {
+			DeviceRemoval_setDay(&form.removal, lost.since)
+		}
 	}
 }
 
@@ -104,6 +130,7 @@ DeviceRemoval_begin :: proc(removal: ^DeviceRemoval, why: RemovalWhy) {
 	DeviceRemoval_setDay(removal, u64(e2eeNowUnix()))
 	removal.why = why
 	removal.isLater = false
+	removal.isAgain = false
 	removal.isDay = false
 }
 
@@ -195,6 +222,7 @@ State_removalEnded :: proc(
 ) {
 	form := &state.devices
 	isShown := State_devicesTabShown(state) && form.page == .Remove && form.device == deviceKey
+	isAgain := isShown && form.removal.isAgain
 	if !isShown {
 		if !isLost {
 			return
@@ -205,6 +233,9 @@ State_removalEnded :: proc(
 	switch {
 	case change != .Done:
 		state.passphrase.problem = problem
+	case isAgain:
+		State_devicesAfterLost(state)
+		form.done = DEVICE_LOST_AGAIN_DONE_TEXT
 	case isLost:
 		State_showLockedOut(state, deviceKey)
 	case:
@@ -228,16 +259,38 @@ State_devicesTabShown :: proc(state: ^State) -> bool {
 
 // ── After one was lost ───────────────────────────────────────────
 
-// The servers that have not heard of it yet, because this computer is not signed in there:
-// "Work and Home", or "". Temporary.
-State_serversNotTold :: proc(state: ^State) -> string {
+// What there is to say of the servers that do not hear of a removal, because this computer is not
+// signed in there, or "". Temporary.
+State_serversNotToldText :: proc(state: ^State) -> string {
 	names := make([dynamic]string, context.temp_allocator)
 	for server in state.config.servers {
 		if !State_isServerConnected(state, server.id) {
 			append(&names, server.name)
 		}
 	}
-	return len(names) == 0 ? "" : common.namesInText(names[:])
+	if len(names) == 0 {
+		return ""
+	}
+	servers := common.namesInText(names[:])
+	return fmt.tprintf(
+		"HayChat is not signed in to %s right now. The other computer can still sign in there " +
+		"until this one has done so.",
+		servers,
+	)
+}
+
+// Whether this computer is the last one with the account once the page's one is off it, and HayChat
+// knows of no key backup either.
+State_isOnlyOneAfterwards :: proc(state: ^State) -> bool {
+	own, _ := Config_deviceKey(state.config)
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	others := 0
+	for device in State_activeDevices(state, &buffer) {
+		if device.deviceKey != own && device.deviceKey != state.devices.device {
+			others += 1
+		}
+	}
+	return others == 0 && len(state.config.key_backups) == 0
 }
 
 // Contacts that the user has written with lately: who else would believe the lost computer.

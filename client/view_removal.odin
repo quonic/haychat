@@ -29,8 +29,13 @@ viewDevicesRemoval :: proc(
 	if title == DEVICE_WITHOUT_NAME {
 		title = "this device"
 	}
-	heading := fmt.tprintf(removal.isLater ? "Was %s lost or stolen?" : "Remove %s?", title)
-	removalHeading(ctx, column, heading)
+	heading := "Remove %s?"
+	if removal.isAgain {
+		heading = "Since when was %s lost?"
+	} else if removal.isLater {
+		heading = "Was %s lost or stolen?"
+	}
+	removalHeading(ctx, column, fmt.tprintf(heading, title))
 	rows := removal.isLater ? buildRemovedDeviceRows(state) : buildDeviceRows(state)
 	for row in rows {
 		if row.deviceKey == form.device {
@@ -40,15 +45,13 @@ viewDevicesRemoval :: proc(
 	}
 
 	if removal.isLater {
-		serverSettingsWrapped(ctx, column, DEVICE_LOST_LATER_TEXT, theme.fg)
+		about := removal.isAgain ? DEVICE_LOST_AGAIN_TEXT : DEVICE_LOST_LATER_TEXT
+		serverSettingsWrapped(ctx, column, about, theme.fg)
 	} else {
 		if viewRemovalWhy(ctx, column, removal, "Yes, or I do not know it") {
 			form.problem = ""
 		}
-		if removal.why == .Unused {
-			_ = ui.cutTop(column, labelGap)
-			serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_TEXT, theme.fg)
-		}
+		viewWhatRemovalDoes(state, ctx, column, removal.why)
 	}
 	_ = ui.cutTop(column, sectionGap)
 	entered := false
@@ -77,7 +80,12 @@ viewDevicesRemoval :: proc(
 	if removal.why == .Unanswered || ask.job != nil {
 		style = .Inactive
 	}
-	label := removal.isLater ? "It was lost or stolen" : "Remove it"
+	label := "Remove it"
+	if removal.isAgain {
+		label = "Save"
+	} else if removal.isLater {
+		label = "It was lost or stolen"
+	}
 	// Not with the second half of the click that opened it.
 	ui.beginGuard(ctx, ui.idOf("devices-remove-guard", int(form.device[0])))
 	if serverSettingsButton(ctx, &row, ui.idOf("devices-remove-confirm"), label, style) {
@@ -96,6 +104,37 @@ viewDevicesRemoval :: proc(
 		ui.requestFrame(ctx)
 	}
 	return false
+}
+
+// What happens at the click, and what can still be changed afterwards.
+@(private = "file")
+viewWhatRemovalDoes :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	why: RemovalWhy,
+) {
+	if why == .Unanswered {
+		return
+	}
+	theme := ctx.theme
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
+	_ = ui.cutTop(column, labelGap)
+	about := why == .Lost ? DEVICE_REMOVAL_LOST_TEXT : DEVICE_REMOVAL_TEXT
+	serverSettingsWrapped(ctx, column, about, theme.fg)
+	if servers := State_serversNotToldText(state); len(servers) > 0 {
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, servers, theme.warning)
+	}
+	if why == .Lost {
+		return
+	}
+	_ = ui.cutTop(column, labelGap)
+	serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_SELL_TEXT, theme.fg)
+	if State_isOnlyOneAfterwards(state) {
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, DEVICE_ONLY_ONE_TEXT, theme.warning)
+	}
 }
 
 // Was it lost or stolen? Whether that was answered now. Also asked by a restore
@@ -143,7 +182,7 @@ viewRemovalDay :: proc(
 		removal.isDay = true
 		changed = true
 	}
-	note := unknownNote
+	note := len(unknownNote) > 0 ? unknownNote : DEVICE_LOST_NO_DAY_NOTE
 	if removal.isDay {
 		note = DEVICE_LOST_DAY_NOTE
 		_ = ui.cutTop(column, labelGap)
@@ -151,10 +190,8 @@ viewRemovalDay :: proc(
 		field := ui.cutTop(column, ui.textInputHeight(ctx, id, removal.day[:], column.w))
 		entered = serverSettingsField(ctx, field, id, &removal.day, "2027-01-03", 16)
 	}
-	if len(note) > 0 {
-		_ = ui.cutTop(column, labelGap)
-		serverSettingsWrapped(ctx, column, note, theme.fgMuted)
-	}
+	_ = ui.cutTop(column, labelGap)
+	serverSettingsWrapped(ctx, column, note, theme.fgMuted)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 	return
 }
@@ -192,19 +229,18 @@ viewLockedOut :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 	}
 	removalHeading(ctx, column, fmt.tprintf("%s is locked out.", title))
 	serverSettingsWrapped(ctx, column, DEVICE_LOCKED_OUT_TEXT, theme.fg)
-	if servers := State_serversNotTold(state); len(servers) > 0 {
+	if servers := State_serversNotToldText(state); len(servers) > 0 {
 		_ = ui.cutTop(column, labelGap)
-		text := fmt.tprintf(
-			"HayChat is not signed in to %s right now. It can still sign in there until this " +
-			"computer has done so.",
-			servers,
-		)
-		serverSettingsWrapped(ctx, column, text, theme.warning)
+		serverSettingsWrapped(ctx, column, servers, theme.warning)
 	}
 	_ = ui.cutTop(column, sectionGap)
 	warning := State_deviceRemovalWarning(state, form.device)
 	serverSettingsWrapped(ctx, column, warning, theme.warning)
 	_ = ui.cutTop(column, sectionGap)
+	if State_isOnlyOneAfterwards(state) {
+		serverSettingsWrapped(ctx, column, DEVICE_ONLY_ONE_NOW_TEXT, theme.warning)
+		_ = ui.cutTop(column, sectionGap)
+	}
 
 	contacts := State_contactsToTell(state)
 	if len(contacts) == 0 {
@@ -217,7 +253,8 @@ viewLockedOut :: proc(state: ^State, ctx: ^ui.Context, column: ^ui.Rect) {
 	}
 	serverSettingsLabel(ctx, column, "Tell your contacts now?")
 	who := fmt.tprintf(
-		"%s. Until they have a message from you, a dishonest server could keep it from them.",
+		"At once it goes to %s, as a direct message from you. Until they have one, a dishonest " +
+		"server could keep from them that the computer was removed.",
 		State_contactsInText(state, contacts[:]),
 	)
 	serverSettingsWrapped(ctx, column, who, theme.fg)

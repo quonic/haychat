@@ -18,8 +18,9 @@ DEVICES_INTRO ::
 	"only for you: no server and none of your contacts gets them."
 
 DEVICES_CHOICE_TEXT ::
-	"The one that goes can then no longer sign in or read new messages. If it was lost or stolen, " +
-	"say so afterwards under Removed computers…"
+	"At once the one that goes can no longer sign in or read new messages. That cannot be undone: " +
+	"to use it again, you add it like a new one. If it was lost or stolen, say so afterwards under " +
+	"Removed computers…"
 
 @(private = "file")
 DevicesAction :: enum u8 {

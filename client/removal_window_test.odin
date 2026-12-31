@@ -166,6 +166,62 @@ testAStolenComputerIsLockedOutInThreeClicks :: proc(t: ^testing.T) {
 	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.None)
 }
 
+// Whoever is in a hurry reads before the click what it does at once, and what can still be changed.
+// The last computer that is left is told so, unless there is a key backup.
+@(test)
+testThePageSaysWhatHappensBeforeTheClick :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	laptop := initTest(&test, false)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	State_devicesAskRemove(state, laptop.key)
+	DevicesViewTest_settle(&test)
+	for text in ([]string{DEVICE_REMOVAL_TEXT, DEVICE_REMOVAL_LOST_TEXT}) {
+		testing.expect(t, !DevicesViewTest_shows(&test, text), "expected the question first")
+	}
+	DevicesViewTest_click(t, &test, ui.idOf("remove-lost"))
+	expectShown(t, &test, DEVICE_REMOVAL_LOST_TEXT)
+	expectShown(t, &test, DEVICE_LOST_NO_DAY_NOTE)
+	DevicesViewTest_click(t, &test, ui.idOf("remove-day"))
+	expectShown(t, &test, DEVICE_LOST_DAY_NOTE)
+	// In a hurry that can wait until the click is done.
+	only := DevicesViewTest_shows(&test, DEVICE_ONLY_ONE_TEXT)
+	testing.expect(t, !only, "expected no word of a backup yet")
+
+	DevicesViewTest_click(t, &test, ui.idOf("remove-unused"))
+	expectShown(t, &test, DEVICE_REMOVAL_TEXT)
+	expectShown(t, &test, DEVICE_REMOVAL_SELL_TEXT)
+	expectShown(t, &test, DEVICE_ONLY_ONE_TEXT)
+	backup := ConfigKeyBackup {
+		path = strings.clone("/somewhere/alice.hckeys"),
+	}
+	append(&state.config.key_backups, backup)
+	DevicesViewTest_settle(&test)
+	only = DevicesViewTest_shows(&test, DEVICE_ONLY_ONE_TEXT)
+	testing.expect(t, !only, "expected no word of a backup when there is one")
+	delete(pop(&state.config.key_backups).path)
+
+	DevicesViewTest_click(t, &test, ui.idOf("remove-lost"))
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
+	testing.expect_value(t, state.devices.page, DevicesPage.LockedOut)
+	expectShown(t, &test, DEVICE_ONLY_ONE_NOW_TEXT)
+}
+
+// With a third computer the account does not hang on this one.
+@(test)
+testAThirdComputerKeepsTheAccountToo :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	laptop := initTest(&test, false)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	_ = TestDeviceAccount_add(&test.account, 2_200)
+	DevicesViewTest_learn(&test, 2_300)
+	State_devicesAskRemove(state, laptop.key, .Unused)
+	expectShown(t, &test, DEVICE_REMOVAL_TEXT)
+	only := DevicesViewTest_shows(&test, DEVICE_ONLY_ONE_TEXT)
+	testing.expect(t, !only, "expected no word of a backup")
+}
+
 // The day has to be one that was there already, and it is this place's.
 @(test)
 testTheUserNamesTheDay :: proc(t: ^testing.T) {
@@ -264,6 +320,7 @@ testARemovedComputerIsCalledLostLater :: proc(t: ^testing.T) {
 	expectShown(t, &test, "Laptop")
 	DevicesViewTest_click(t, &test, ui.idOf("removed-lost", 0))
 	expectShown(t, &test, "Was Laptop lost or stolen?")
+	expectShown(t, &test, DEVICE_LOST_LATER_TEXT)
 	testing.expect(t, !hasWidget(&test, "remove-unused"), "expected nothing asked twice")
 	append(&state.passphrase.current, KEY_BACKUP_TEST_PASSPHRASE)
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
@@ -277,12 +334,17 @@ testARemovedComputerIsCalledLostLater :: proc(t: ^testing.T) {
 	State_devicesShowPage(state, .Removed)
 	expectShown(t, &test, "· lost or stolen")
 	DevicesViewTest_click(t, &test, ui.idOf("removed-lost", 0))
+	expectShown(t, &test, "Since when was Laptop lost?")
+	expectShown(t, &test, DEVICE_LOST_AGAIN_TEXT)
 	DevicesViewTest_click(t, &test, ui.idOf("remove-day"))
 	setDay(state, "2026-12-24")
 	append(&state.passphrase.current, KEY_BACKUP_TEST_PASSPHRASE)
 	time.sleep(2 * time.Millisecond) // The later word counts.
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
 	finish(t, &test)
+	// It is locked out since long: nothing new to tell anybody.
+	testing.expect(t, state.devices.page != .LockedOut, "expected the first page not twice")
+	testing.expect_value(t, state.devices.done, DEVICE_LOST_AGAIN_DONE_TEXT)
 	State_devicesShowPage(state, .Removed)
 	expectShown(t, &test, "lost or stolen since 2026-12-24")
 	State_devicesAskRemove(state, laptop.key, .Lost)
@@ -326,7 +388,7 @@ testThePageNamesTheServersThatDoNotKnowYet :: proc(t: ^testing.T) {
 	state := &test.state
 	State_devicesAskRemove(state, laptop.key, .Lost)
 	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
-	testing.expect_value(t, State_serversNotTold(state), "")
+	testing.expect_value(t, State_serversNotToldText(state), "")
 	testing.expect(t, !DevicesViewTest_shows(&test, "is not signed in to"), "expected no word of it")
 	index := State_serverConnectionIndex(state^, SERVER)
 	state.serverConnections[index].status = .Failed
