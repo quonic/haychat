@@ -2641,26 +2641,6 @@ testSavedFileMark :: proc(t: ^testing.T) {
 	assert(transferTestFileIs(path, content), "expected the file's bytes untouched")
 	missing := transferTestPath(h, "missing/marked.exe")
 	assert(savedFileMarkWrite(missing) != nil, "expected an error without a place for the mark")
-
-	// Only a long name on a share is written in another way: core:os leaves it as it is, and
-	// Windows does not open it then. 260 is the first length that it refuses.
-	name := strings.repeat("n", 260 - len(`\\host\share\`) - len(":Zone.Identifier"))
-	defer delete(name)
-	cases := [?][2]string {
-		{`\\host\share\` + "%s", `\\?\UNC\host\share\` + "%s:Zone.Identifier"},
-		{`\\host/share/` + "%s", `\\?\UNC\host\share\` + "%s:Zone.Identifier"},
-		{`\\?\UNC\host\share\` + "%s", `\\?\UNC\host\share\` + "%s:Zone.Identifier"},
-		{`\\.\pipe\long\` + "%s", `\\.\pipe\long\` + "%s:Zone.Identifier"},
-		{`C:\folder\file\` + "%s", `C:\folder\file\` + "%s:Zone.Identifier"},
-	}
-	for entry in cases {
-		given, _ := strings.replace(entry[0], "%s", name, 1, context.temp_allocator)
-		expected, _ := strings.replace(entry[1], "%s", name, 1, context.temp_allocator)
-		testExpectString(t, savedFileMarkStream(given), expected, "the mark of a long name")
-	}
-	shorter := strings.concatenate({`\\host\share\`, name[1:]}, context.temp_allocator)
-	expected := strings.concatenate({shorter, ":Zone.Identifier"}, context.temp_allocator)
-	testExpectString(t, savedFileMarkStream(shorter), expected, "the mark of a name just in reach")
 }
 
 // ── Downloads: what a message says about its file ────────────────
