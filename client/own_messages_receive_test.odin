@@ -856,7 +856,7 @@ testARestoredComputerWaitsForTheOthers :: proc(t: ^testing.T) {
 		State_ownDevicesAwaited(&desktop.state, ids[.A]),
 		"expected the wait to be on until the server has answered",
 	)
-	OwnTestNet_run(&net, 250)
+	OwnTestNet_run(&net, 2 * net.stepMS)
 	assert(
 		!State_ownDevicesAwaited(&desktop.state, ids[.A]) && canWrite(desktop),
 		"expected an account with one computer not to wait",

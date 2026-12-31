@@ -253,8 +253,9 @@ testAComputerInTheMiddlePassesItOn :: proc(t: ^testing.T) {
 	)
 
 	// Now the phone's keys are gone from the server that the desktop is on.
-	desktop.servers, desktop.online = {.A}, {.A}
-	phone.servers, phone.online = {.B}, {.B}
+	OwnTestComputer_disconnect(&net, desktop, .B)
+	OwnTestComputer_disconnect(&net, phone, .A)
+	desktop.servers, phone.servers = {.A}, {.B}
 	OwnTestNet_tellKeys(&net, .A)
 	OwnTestNet_tellKeys(&net, .B)
 	eve := ownTestContact(11)
@@ -357,20 +358,32 @@ testOwnMessagesFollowTheKeys :: proc(t: ^testing.T) {
 	expectPinned("with the new keys", &net, laptop, .A, bob)
 }
 
-// The server has a key for one computer that fails its check, or a stolen one published it. The
-// other one hears what there is all the same, and this one once its key is good.
+// The server has a key for one computer that fails its check. The other one hears what there is all
+// the same, whichever of the two comes first when the desktop looks for whom it can tell. The one
+// without a key hears it once its key is good: at once when it publishes one, which the server
+// announces, and within a minute when the server says nothing.
 @(test)
 testAComputerWithoutAKeyHoldsNobodyUp :: proc(t: ^testing.T) {
 	net: OwnTestNet
 	OwnTestNet_begin(t, &net)
 	defer OwnTestNet_end(&net)
 	desktop := OwnTestNet_add(&net, "desktop", withFiles = true)
-	others := [2]^OwnTestComputer{OwnTestNet_add(&net, "laptop"), OwnTestNet_add(&net, "phone")}
+	laptop := OwnTestNet_add(&net, "laptop")
+	phone := OwnTestNet_add(&net, "phone")
 	OwnTestNet_run(&net, 60_000)
-	// Each of them in turn: one of the two comes first when the desktop looks for whom it can tell.
-	for bad, index in others {
-		good := others[1 - index]
-		contact := ownTestContact(300 + index)
+	inOrder: [2]^OwnTestComputer
+	buffer: [common.DEVICES_ACTIVE_MAX]^KeyPinBundle
+	pin := State_ownPin(&desktop.state, ownTestServerIDs[.A])
+	for bundle in KeyPin_sealingBundles(pin, &buffer) {
+		if bundle.deviceKey != desktop.device.key {
+			index := inOrder[0] == nil ? 0 : 1
+			inOrder[index] = bundle.deviceKey == laptop.device.key ? laptop : phone
+		}
+	}
+	for round in 0 ..< 4 {
+		bad, good := inOrder[round % 2], inOrder[1 - round % 2]
+		isAnnounced := round >= 2
+		contact := ownTestContact(300 + round)
 		// After a start the keys are not in memory.
 		net.spoiled = bad.device.key
 		OwnTestComputer_restart(&net, desktop)
@@ -380,10 +393,15 @@ testAComputerWithoutAKeyHoldsNobodyUp :: proc(t: ^testing.T) {
 		expectPinned("with a good key", &net, good, .A, contact)
 		OwnTestNet_run(&net, 5 * 60_000)
 		assert(OwnTestComputer_pin(&net, bad, .A, contact.userID) == nil, "expected no key")
-		asked := len(desktop.fetches)
+		asked := slice.count(desktop.fetches[:], OWN_TEST_ALICE)
 		testing.expectf(t, asked <= 7, "expected few questions, got %d", asked)
-		net.spoiled = {}
-		OwnTestNet_run(&net, 70_000)
+		if isAnnounced {
+			OwnTestNet_publish(&net, .A, bad)
+			OwnTestNet_run(&net, 2_000)
+		} else {
+			net.spoiled = {}
+			OwnTestNet_run(&net, OWN_MESSAGE_FAILED_PAUSE_MS + 2_000)
+		}
 		expectPinned("once its key is good", &net, bad, .A, contact)
 	}
 }
