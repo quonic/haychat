@@ -232,6 +232,10 @@ working directory. Do not set `SDL_AUDIO_DRIVER` for them, it wins over the driv
 keeps its mark as one from the internet. `desktop --env 'HAYCHAT_TEST_SHARE=\\localhost\NAME'` has
 it also save to a share of the VM's own that `tester` may write to.
 
+How the network worker waits (`client/network_wait_test.odin`, #135) needs neither the network nor
+those libraries' devices: build with `-define:ODIN_TEST_NAMES=` and the names of the seven tests in
+that file, each after `client.` and separated by commas. They have not run on Windows yet.
+
 The fonts for other scripts (`testWindowsFonts` looks in the VM's own fonts for a character of each
 script, and fails naming the ones without) need only the two SDL libraries of the Odin release:
 

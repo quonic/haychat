@@ -402,14 +402,30 @@ Collected from the PRs of F1-F5 and filed as #131-#144 (some issues cover severa
    full-pace transfers become common. F1 measured about 130 MB/s, roughly 3% of the thread per
    session transferring at full pace; the fix is handing the storage worker the session's file
    channel halves, as the voice halves go to the network thread.
+   Measured 2026-12-30 and not built: ten sessions moving 25 MiB each at the default pace do not
+   raise the p95 of a chat message's echo. Server and clients built `-o:speed`, 105 messages 50 ms
+   apart in every cell, four rounds, on a shared machine with a load of 70 to 85 on 48 threads. The
+   shares are of the router's thread during the transfer.
+
+   | Transfers | p95 of the echo, per round (ms) | Mean | `attachment_crypto_ms` | All of the thread's work |
+   | --- | --- | --- | --- | --- |
+   | none | 22.3, 22.2, 21.5, 16.1 | 20.5 | 0 | 0.5 to 0.9 % |
+   | 1 up | 18.2, 15.7, 15.6, 16.2 | 16.4 | 0.4 to 0.5 % | 1.2 to 1.5 % |
+   | 1 down | 23.8, 25.2, 15.5, 17.4 | 20.5 | 0.4 to 0.5 % | 1.3 to 1.5 % |
+   | 4 up | 17.9, 26.5, 22.0, 16.3 | 20.7 | 1.8 to 2.4 % | 3.2 to 3.5 % |
+   | 4 down | 21.6, 16.4, 22.3, 27.3 | 21.9 | 1.9 to 2.5 % | 3.0 to 3.5 % |
+   | 10 up | 21.8, 20.8, 23.4, 27.8 | 23.5 | 5.1 to 6.1 % | 6.8 to 8.0 % |
+   | 10 down | 21.8, 16.5, 21.5, 21.3 | 20.3 | 4.5 to 5.6 % | 7.0 to 7.8 % |
 2. **Startup orphan scan size** (F1, #134): the scan sends every file older than an hour in one
    message and one `Known` lookup; batch both for large blob directories.
 3. **Capacity and usage scans** (F1, F3, #134): the capacity check and the usage statement scan
    every live row; use a running total or an index on `state`.
 4. **Client network worker cadence** (F1, #135): its 5 ms sleep sets the chat latency floor (about
    10 ms) and the download cadence; wake it on transfer activity.
+   Done 2026-12-30: it waits on the servers' sockets and a wake-up (`client/network_wait.odin`).
 5. **Lost session notice** (F1, #135): the transfer worker notices a lost session by polling every
    20 ms; have the network worker notify it.
+   Done 2026-12-30.
 6. **Queued direct messages with files** (F2, F4, #136): a DM with files is not queued while the
    peer's key is being fetched. Done 2026-12-24: it is queued with its files like any other.
 7. **Protocol errors name no message** (F2, #137): one refused sealed message sends all of a room's
