@@ -282,7 +282,11 @@ EncoderSettings :: struct {
 
 // HayChat's voice settings (voice-rooms-design.md section 2.1, Q4 and Q5): 24 kbit/s
 // constrained VBR, complexity 8, in-band FEC tuned for 10% loss, DTX off because the
-// client's own gate stops sending during silence.
+// client's own gate stops sending during silence. With the gate held open DTX was measured (#88,
+// docs/voice-manual-test.md, Opus DTX). Steady noise alone it sends in full. Where it does pause,
+// the listener's jitter buffer takes every pause for lost frames and a new talk spurt, so turning
+// it on also needs a way to tell the listener. In an encrypted room it would save nothing, or show
+// who pauses when.
 VOICE_ENCODER_SETTINGS :: EncoderSettings {
 	bitrate           = 24000,
 	complexity        = 8,
