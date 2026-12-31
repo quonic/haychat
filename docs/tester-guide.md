@@ -16,15 +16,18 @@ What works today:
 
 | Feature                              | State                                                                                                                                                                                                     |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Text rooms                           | Works. Every account is in every room; `#general` is open to everyone on the server. The maintainer (a server admin) can add, rename, and delete rooms; new rooms show up in your list by themselves      |
+| Text rooms                           | Works. Every account is in every public room, such as `#general`; other rooms are for whoever was added or has a role. New rooms show up in your list by themselves. See [Room access](user-guide.md#room-access) |
 | Room history                         | Works. Messages are stored on the server; **Load older messages** at the top of a room fetches earlier ones, also after a restart                                                                         |
 | Direct messages                      | Works. Below the rooms, the sidebar lists **Direct Messages** (recent conversations) and **Members** (everyone on the server, online first, with a green dot when online). Click a person to message them |
 | Several servers                      | Works. The client can connect to more than one server at once                                                                                                                                             |
-| Voice rooms                          | Works. Rooms have voice unless an admin made them text-only: **Join voice** in the room's header. See [Voice](#voice). Needs headphones for now (there is no echo cancellation)                           |
+| Several computers                    | Works, and is new. Your account can be on up to five computers, see [Your computers](user-guide.md#your-computers). A lost or stolen one **cannot be locked out yet** |
+| Voice rooms                          | Works. Rooms have voice unless an admin made them text-only: **Join voice** in the room's header. See [Voice](#voice) |
+| Video                                | Works. Camera and screen sharing for whoever is in a room's voice. See [Video and Screen Sharing](#video-and-screen-sharing) |
 | Server settings                      | Works. The gear in a server's sidebar header: a display name for that server only, its label, and a volume slider and **Mute for me** for each person                                                     |
 | Right-click menus                    | Works. Rooms, people, messages, server buttons and text fields have a menu: mark as read, copy, quote, send a message, join voice, and more                                                               |
 | Editing and deleting messages        | Works. Right-click your own message for **Edit message** and **Delete message…**, or press Up in the empty message box. Edited messages say **(edited)**; rest the pointer on it for the history. See [Editing and deleting messages](user-guide.md#editing-and-deleting-messages) |
-| Creating rooms                       | Only for the maintainer and other admins. Testers do not see the **+ New room** and **Edit room** controls; ask the maintainer for a room                                                                 |
+| Creating rooms                       | Only for admins and people whose role allows it. If you do not see **+ New room**, ask the maintainer for a room |
+| Reporting a message                  | Works. Right-click a message for **Report message…**. It goes to the people who moderate the room or the server. See [Reporting a message](user-guide.md#reporting-a-message) |
 | Files                                | Works. The paperclip left of the message box (or dropping files on the window) attaches up to four files to a message; **Save…** on a file saves it. Pictures are shown in the message and GIFs play. See [Files](user-guide.md#files) and [Pictures](user-guide.md#pictures) |
 | Changing your password               | Not in the client (there are no passwords: see [Your Identity](#your-identity))                                                                                                                            |
 
@@ -54,7 +57,8 @@ newest release for your system:
   on (Windows Security → App & browser control), which runs no unsigned program that Microsoft does
   not know and makes no exceptions. Such a computer cannot run a test build. A console window with
   the client's log opens next to the HayChat window; leave it open, it helps with bug reports.
-  There is none when an invite link started HayChat.
+  There is none when an invite link started HayChat. Pictures in the chat need Windows 10 or 11 in
+  version 22H2 or newer with its updates; on an older one they are files to save.
 - **Linux:** `haychat-client-VERSION-linux-x86_64.tar.gz`. Install the libraries it needs
   first:
 
@@ -66,7 +70,9 @@ newest release for your system:
 
   For camera video and screen sharing also install libvpx and libyuv (`sudo dnf install libvpx
   libyuv`, `sudo apt install libvpx9 libyuv0`, `sudo pacman -S libvpx libyuv`); without them
-  chat and voice work and video says it is unavailable.
+  chat and voice work and video says it is unavailable. For WebP pictures install libwebp (`libwebp7`
+  on Debian and Ubuntu). If text in other scripts shows as boxes, install the Noto fonts; `README.txt`
+  in the archive has the commands.
 
   Then extract the archive and start `./haychat-client` from the extracted folder. Older
   distributions such as Ubuntu 24.04 do not have SDL3 yet; build from source instead, or ask
@@ -108,10 +114,14 @@ The first time the client starts, it shows a setup screen:
    field.
 3. Press **Connect**.
 
-The server **reserves a name for the first computer that uses it**. Once you have connected as
-`alice`, nobody else can use `alice` on that server, and neither can you from a second
-computer: each installation has its own identity. If you want to test on two computers, use
-two names, for example `alice` and `alice-laptop`.
+The server **reserves a name for the first account that uses it**. Once you have connected as
+`alice`, nobody else can use `alice` on that server.
+
+**You have a second computer?** Do not enter your name on its setup screen: that would make
+another account, and the name is taken. Add the computer to your account instead. On the first
+one open Settings → **Devices** → **Add a computer…**, and on the second one choose **Restore from
+a key backup…** on the setup screen. When it asks whether the old computer is still in use, answer
+**Yes, keep both** (see [Your computers](user-guide.md#your-computers)).
 
 To add, edit, or remove a server later, open **Settings** with the gear button at the bottom
 of the narrow server bar on the left.
@@ -135,7 +145,8 @@ That key is what proves to the server that you are you. Do not share the file. I
 it, the client makes a new key, and the server will no longer let you use your old name: pick
 a new one, or ask the maintainer to free the old one. Settings → **Keys** saves the key in a
 file sealed with a passphrase, and restores it here or on another computer (see
-[Backing up your keys](user-guide.md#backing-up-your-keys)).
+[Backing up your keys](user-guide.md#backing-up-your-keys)). Make one now: without a backup or a
+second computer, a lost disk means a lost account.
 
 ### Invite Codes
 
@@ -168,12 +179,14 @@ While the selected server is not connected, a **banner** above the room explains
 | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | "Connecting to …"                                                  | The client is trying to reach the server                                                                                                                                                                         | Wait a few seconds                                                                                                                                        |
 | "Could not connect to …" / "Disconnected from …", with a countdown | The server cannot be reached or the connection dropped. The client tries again after 1, 2, 4, … seconds, up to every 30 seconds                                                                                  | Nothing; it reconnects by itself when the server is back. **Retry now** skips the wait. If it never connects, check the host and port with the maintainer |
-| "The name … is already in use on this server"                      | Someone else, or another of your computers, already has that name                                                                                                                                                | Open **Settings** and choose another name                                                                                                                 |
+| "The name … is already in use on this server"                      | Someone else has that name or one that differs only in capitals, or one of your computers that has an account of its own                                                                                         | Open **Settings** and choose another name                                                                                                                 |
 | "The server's identity key does not match the one pinned for it"   | The server presents a different identity than the first time you connected. That is expected after the maintainer reset or reinstalled the server, but it could also mean someone is pretending to be the server | Ask the maintainer whether the server was reset. Only then press **Trust the new key**                                                                    |
 | "This client and the server speak different protocol versions"     | Your client is older or newer than the server. The client tries again every half minute                                                                                                                          | Download the client version that matches the server                                                                                                       |
 | "Display names must have at least 2 characters …"                  | The name in Settings is too short or too long                                                                                                                                                                    | Change it in **Settings**                                                                                                                                 |
 | "You were removed from this server"                                | You were kicked; the reason, if any, is shown. The client does not reconnect by itself                                                                                                                          | Press **Retry now** when you want to come back                                                                                                            |
 | "This account is banned from this server"                          | Your account was banned; the reason, if any, is shown                                                                                                                                                            | Ask the maintainer; you can connect again once the ban is lifted                                                                                          |
+| "Too many connections from your network; try again later"          | Many computers with your internet address connected in a short time                                                                                                                                              | Wait; the client tries again by itself. If it stays, tell the maintainer                                                                                  |
+| "The server cannot reach its database right now; …"                | The server runs, but its database does not answer                                                                                                                                                                | Nothing; try again in a moment. If it stays, tell the maintainer                                                                                          |
 
 When the server restarts, every client reconnects on its own; you should not need to do
 anything.
@@ -185,7 +198,7 @@ voice**) or voice-only (it has no message box). You can be in one room's voice a
 one server, and keep chatting anywhere while you are.
 
 - **Joining:** open a room and press **Join voice** at the top right. The **voice bar** at the
-  bottom of the room list shows "Joining…", then "Voice connected: #room on Server". Under
+  bottom of the room list shows "Joining voice: …", then "Voice connected: #room on Server". Under
   the room in the list you see everyone in its voice; a green ring around the dot means that
   person is speaking. This list also shows rooms you are not in.
 - **Mute and deafen:** **Mute** in the voice bar stops sending your microphone at once;
@@ -226,7 +239,7 @@ one server, and keep chatting anywhere while you are.
   Ubuntu (it is in the install commands above). Without it the voice bar says "Voice
   unavailable: libopus not found" and chat still works.
 - **Reconnects:** if the connection drops while you are in voice, the voice bar says
-  "Rejoining voice…" and you are back in the same room once the client reconnects.
+  "Rejoining voice: …" and you are back in the same room once the client reconnects.
 - **Two devices:** joining voice on a second device moves you there; the first device leaves
   voice with "joined voice on another device".
 - **One person too loud or too quiet:** right-click them in the room's voice list, or open the
@@ -324,13 +337,16 @@ Known limits of this test build:
 - On **Windows**, screen sharing was tried only in a virtual machine with one display (Windows
   Server 2025), where it works, and no real camera was tried at all. Windows testers: tell us how
   both work for you, above all with several monitors, HDR or a full-screen game.
+- On the Wayland compositor **niri** before version 26.12 HayChat cannot share a screen. 26.12
+  should work and was not tried: tell us.
 - No sound from a shared screen or app; videos you share play only on your computer.
 - Single windows can be shared only through the Wayland portal; on Windows and X11 you share a
   whole monitor.
 - Screens are sent at 15 frames a second by default (Settings → Video, up to 30) and cameras at
   720p and 30 fps, within the limits the server's admin sets.
-- On a network that loses packets, a picture freezes until the next full picture arrives;
-  more on this in [video-manual-test.md](video-manual-test.md#measurements).
+- Lost packets are sent again when there is time for it. On a slow or very lossy network a picture
+  can still lose frames, or freeze for a moment; more on this in
+  [video-manual-test.md](video-manual-test.md#measurements).
 - No pop-out windows yet.
 
 ## What to Test
@@ -340,13 +356,15 @@ Use HayChat as you would use any chat app, and keep an eye on these:
 - **Connecting:** first start, the setup screen, and connecting to the server. Try a wrong
   host or port on purpose, then correct it in Settings.
 - **Chatting in `#general`:** send messages, long messages, emoji, accented letters, and text
-  in other scripts. Check that everyone sees them with the right name and time.
+  in other scripts, also from right to left (Hebrew, Arabic). Check that everyone sees them with
+  the right name and time.
 - **History:** close the client, reopen it, and check that old messages are there. In a busy
   room, press **Load older messages** at the top and check nothing is missing or doubled.
 - **Reconnecting:** put your computer to sleep, switch networks, or ask the maintainer to
   restart the server. The client should reconnect without you doing anything, and no
   messages should be missing or doubled.
-- **Names:** try a name somebody else already uses; you should get a clear message. Change
+- **Names:** try a name somebody else already uses, also one that differs from it only in
+  capitals; you should get a clear message. Change
   your own name in **Settings**; the others should see the new name under **Members** and
   **Direct Messages** without restarting, and your rooms and conversations should still be
   there.
@@ -357,14 +375,33 @@ Use HayChat as you would use any chat app, and keep an eye on these:
 - **Unread counts:** rooms and conversations show a bold name and a count of messages you
   have not read yet. Check that a count is still there after you restart the client, that it
   clears once you open the room or conversation (with the HayChat window focused), and, if
-  you can sign in on two computers with the same identity, that reading on one clears the
-  count on the other. Your own messages should never count.
-- **Voice:** join a room's voice with another tester (with headphones), talk, mute, deafen,
-  and leave. Check that the speaking ring follows whoever talks, that mute and deafen show
+  you use several computers, that reading on one clears the count on the other. Your own messages
+  should never count.
+- **Several computers:** add a second computer to your account (Settings → **Devices** → **Add a
+  computer…**, and answer **Yes, keep both** on the new one). Check that it shows your rooms, your
+  conversations and the older messages, that people can write to both computers and you can write
+  from both, and that a call you join on one leaves the other. If you had a copy of your HayChat
+  folder on another computer, start HayChat once on each of them after the update, and tell us what
+  it said. Remove a computer that you no longer need, and ask somebody what they saw of it. Tell us
+  about every message that one computer shows and another does not, and about every question whose
+  answer was not clear to you.
+- **Key backup:** make one in Settings → **Keys**, try a wrong passphrase, and look whether you
+  would find the file and the passphrase again in a month.
+- **Messages kept on this computer:** restart HayChat and check that encrypted conversations show
+  what they did before. If you like to try more, make a key backup first, because some messages may
+  not come back: then Settings → **Storage** → **Delete messages from this device…**, and tell us
+  what came back and what did not.
+- **Encryption:** compare the numbers in **Verify encryption…** with another tester, in person or in
+  a call.
+- **Settings files:** export your settings in Settings → **General**, and import them on another
+  computer.
+- **Voice:** join a room's voice with another tester (with headphones or speakers), talk, mute,
+  deafen, and leave. Check that the speaking ring follows whoever talks, that mute and deafen show
   for the others, and that voice comes back by itself after a reconnect. Try push-to-talk
   (also while another window, such as a game or browser, has focus),
   a different microphone in **Settings → Voice** while you are in a room, and **Test
-  microphone**. Tell us about delay, choppy sound, echo, or a level meter that does not move.
+  microphone**. Join without a microphone too, and plug one in during the call: it should start
+  muted. Tell us about delay, choppy sound, echo, or a level meter that does not move.
 - **Server settings:** open a server's settings with the gear in its sidebar header. Give
   yourself a different name on that server only, change its label, and set another person's
   voice volume or mute them for yourself while you are both in voice.
@@ -378,7 +415,8 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   saved file do not say that it came from another computer.
 - **Pictures:** send photos, screenshots and GIFs, in a room and in a direct message.
   Check that a photo from a phone is the right way up, that nothing jumps when a picture arrives,
-  and that scrolling through many pictures is smooth. In a public room and in a message from
+  and that scrolling through many pictures is smooth. Click one to see it larger, and use Left,
+  Right and Esc there. In a public room and in a message from
   someone you never wrote to, a picture should wait for **Show picture**. GIFs should play while
   you work in the window, stop when you go to another one, and stop and go on with a click;
   tell us if something stutters or the fan starts, and which graphics card you have. Tell us about a
@@ -392,6 +430,8 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   message…** leaves "Message deleted" for everyone, also in the grey line under the name in
   **Direct Messages**. Tell us if an edit or a delete ever shows on one computer and not on
   another.
+- **Reporting:** report a message of another tester who agreed to it, in a room and in a direct
+  message, and ask the maintainer whether it arrived and what they could read.
 - **Video and screen sharing:** see [Video and Screen Sharing](#video-and-screen-sharing).
 - **Right-click menus:** right-click rooms, people, messages, the server buttons and the message
   box. Try copy, quote, mark as read and send message, and moving through a menu with the arrow
@@ -421,8 +461,9 @@ include:
 5. **The time it happened**, with your time zone, so the maintainer can find it in the
    server's log.
 
-Never attach your `config.json` or a key backup (`.hckeys`): they hold your private identity
-key. The log does not contain it. A settings file (`haychat-settings-….json`) holds no key, but
+Never attach anything from your HayChat folder (`config.json`, `storage.key`, the folders `keys`
+and `cache`) or a key backup (`.hckeys`): they hold your private keys and open your encrypted
+messages. The log contains none of them. A settings file (`haychat-settings-….json`) holds no key, but
 shows which servers you use and whom you muted there.
 
 If you found a way to read, change or forge something you should not be able to, do not open a
