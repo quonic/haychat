@@ -56,7 +56,14 @@ set -euo pipefail
 #                reads what was sent to the first before its key changed, and what comes from now
 #                on (10.3). A copy of a profile that has a key of its own asks, and goes on as
 #                either (10.2).
-#  15. locked:   gina, who has two computers, sets a passphrase on the first (4.2). That gets a key
+#  15. told:     gina compares hugo's key on g1 and gives her computers names. g2 has all of it
+#                without asking anybody, and says whose word it is. g3 is away meanwhile, g1 is
+#                started again and the server too: g3 gets it when it comes, from the server's
+#                table, which has none of it to read and is empty afterwards (11.4).
+#  16. hidden:   hugo removes a computer, and g2 hears of it. The server forgets the removal, and
+#                g1's key backup is from before it. The profile that it is restored into waits for
+#                g2, knows of the removal then, and seals nothing for the removed computer (10.4).
+#  17. locked:   ida, who has two computers, sets a passphrase on the first (4.2). That gets a key
 #                of its own in the account key's place, and the account key is nowhere in its profile
 #                any more. Nobody has new encryption keys because of it, and messages go on both
 #                ways. Removing the second computer needs the passphrase, and the right one. An old
@@ -171,14 +178,14 @@ self_id() {
 }
 
 # peer_of CLIENT: the other account. alice's clients begin with a, bob's with b, erin's with e,
-# frank's with f, gina's with g and hank's with h.
+# frank's with f, ida's with i and june's with j.
 peer_of() {
 	case $1 in
 	b*) echo "$alice_id" ;;
 	e*) echo "$frank_id" ;;
 	f*) echo "$erin_id" ;;
-	g*) echo "$hank_id" ;;
-	h*) echo "$gina_id" ;;
+	i*) echo "$june_id" ;;
+	j*) echo "$ida_id" ;;
 	*) echo "$bob_id" ;;
 	esac
 }
@@ -1019,6 +1026,180 @@ for name in e1b e3 e4 e5b e6b e7 f1; do
 	stop_client "$name"
 done
 
+# told CLIENT USER PATTERN WHAT: until what CLIENT's own other computers said of USER matches.
+# Nothing is asked of the server.
+told() {
+	local client=$1 user=$2 pattern=$3 what=$4 result=""
+	local deadline=$((SECONDS + command_timeout_secs))
+	while ((SECONDS < deadline)); do
+		result=$(client_command "$client" device-told "$user") || fail "client $client: no answer"
+		if [[ "$result" =~ $pattern ]]; then
+			echo "    $client< $result" >&2
+			return 0
+		fi
+		sleep 0.2
+	done
+	fail "$what: $result"
+}
+
+# all_said CLIENT: until the server has everything that CLIENT has to say to its other computers.
+all_said() {
+	local result="" deadline=$((SECONDS + command_timeout_secs))
+	while ((SECONDS < deadline)); do
+		result=$(client_command "$1" own-messages) || fail "client $1: no answer"
+		[[ "$result" == *'"unsent":0,"unread":0,'* ]] && return 0
+		sleep 0.2
+	done
+	fail "client $1 has not said everything: $result"
+}
+
+# named CLIENT KEY NAME: until CLIENT calls the device with that key so.
+named() {
+	local result="" deadline=$((SECONDS + command_timeout_secs))
+	while ((SECONDS < deadline)); do
+		result=$(client_command "$1" device-list) || fail "client $1: no list"
+		[[ "$result" == *"\"key\":\"$2\",\"name\":\"$3\""* ]] && return 0
+		sleep 0.2
+	done
+	fail "client $1 does not know the name $3: $result"
+}
+
+echo "==> [devices] told: what one computer knows the others hear of"
+gina="dvg-$run_tag"
+hugo="dvh-$run_tag"
+start_device g1 "$gina"
+start_device h1 "$hugo"
+gina_id=$(self_id g1)
+hugo_id=$(self_id h1)
+expect_ok g1 user-keys "$hugo_id"
+expect_ok h1 user-keys "$gina_id"
+waiting="SELECT count(DISTINCT w.device_id) FROM own_device_message_wraps w
+	JOIN user_devices d ON d.id = w.device_id WHERE d.user_id = $gina_id"
+expect_ok g1 verify "$hugo_id"
+hugo_key=$(field "$last_result" identityPublicKey)
+# The accounts above have several, and theirs may still wait for a computer that is off.
+[[ $(run_sql "SELECT count(*) FROM own_device_messages m
+	JOIN user_devices d ON d.id = m.sender_device_id
+	WHERE (SELECT count(*) FROM user_devices o WHERE o.user_id = d.user_id) = 1") == 0 ]] ||
+	fail "accounts with one computer sent messages to themselves"
+device_key[g1]=$(status_field g1 key)
+add_device g1 g2
+listed g2
+start_device g2 "$gina"
+pattern="\"verified\":true,\"verifiedHere\":false,\"told\":\\[\{\"device\":\"${device_key[g1]}\""
+told g2 "$hugo_id" "$pattern" "g2 does not have the mark that g1 made"
+start=$(lines g2)
+expect_ok g2 user-keys "$hugo_id"
+line=$(expect_event g2 "^\\{\"event\":\"user_keys\",.*\"userID\":$hugo_id," "$start" \
+	"g2 did not fetch hugo's keys")
+[[ "$line" == *'"keyState":"verified",'*"\"identityPublicKey\":\"$hugo_key\""* ]] ||
+	fail "g2 has another key of hugo's than the server: $line"
+expect_ok g1 device-name "${device_key[g1]}" "Under the desk $run_tag"
+expect_ok g2 device-name "${device_key[g2]}" "Work laptop $run_tag"
+named g2 "${device_key[g1]}" "Under the desk $run_tag"
+named g1 "${device_key[g2]}" "Work laptop $run_tag"
+all_said g1
+all_said g2
+wait_for_sql 0 "computers with messages that they did not confirm" "$waiting"
+
+# g3 is on the list and was never started: everything waits for it.
+add_device g1 g3
+listed g3
+stop_client g2
+start_client g3 "$gina"
+expect_connected g3
+expect_ok g3 wait room_list 8000
+told g3 "$hugo_id" '"verified":true' "g3 does not have the mark"
+all_said g3
+stop_client g3
+expect_ok g1 device-name "${device_key[g1]}" "On the desk $run_tag"
+stop_client g1
+start_device g1b "$gina" g1
+all_said g1b
+wait_for_sql 2 "computers that something waits for" "$waiting"
+[[ $(run_sql "SELECT count(*) FROM own_device_messages m
+	WHERE position('desk'::bytea IN m.envelope) > 0
+		OR position('\\x$hugo_key'::bytea IN m.envelope) > 0") == 0 ]] ||
+	fail "the server can read what the computers tell each other"
+stop_client g1b
+stop_device_server
+start_device_server
+start_device g3b "$gina" g3
+named g3b "${device_key[g1]}" "On the desk $run_tag"
+wait_for_sql 1 "computers that something waits for, without g3" "$waiting"
+start_device g2b "$gina" g2
+named g2b "${device_key[g1]}" "On the desk $run_tag"
+wait_for_sql 0 "computers that something waits for, without g2 too" "$waiting"
+stop_client g3b
+
+echo "==> [devices] hidden: the user's other computer knows what the server hides"
+start_device g1c "$gina" g1
+add_device h1 h2
+listed h2
+start_device h2 "$hugo"
+for name in g1c g2b; do
+	expect_ok "$name" user-keys "$hugo_id"
+	knows "$name" "$hugo_id" 2 0
+done
+key_command g1c key-export "$work_dir/gina.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "g1's export failed"
+stop_client g1c
+run_sql "DROP TABLE IF EXISTS proof_lists, proof_devices, proof_keys;
+	CREATE TABLE proof_lists AS SELECT * FROM user_device_lists WHERE user_id = $hugo_id;
+	CREATE TABLE proof_devices AS SELECT * FROM user_devices WHERE user_id = $hugo_id;
+	CREATE TABLE proof_keys AS SELECT $key_columns FROM user_encryption_keys
+		WHERE user_id = $hugo_id"
+sleep 1.1
+expect_ok h1 device-remove "${device_key[h2]}"
+knows g2b "$hugo_id" 1 1
+all_said g2b
+for name in h1 h2 g2b; do
+	stop_client "$name"
+done
+stop_device_server
+run_sql "BEGIN;
+	DELETE FROM user_device_lists WHERE user_id = $hugo_id;
+	INSERT INTO user_device_lists SELECT * FROM proof_lists;
+	UPDATE user_devices d SET added_at = p.added_at, removed_at = p.removed_at
+		FROM proof_devices p WHERE p.id = d.id;
+	DELETE FROM user_encryption_keys WHERE user_id = $hugo_id;
+	INSERT INTO user_encryption_keys ($key_columns) SELECT $key_columns FROM proof_keys;
+	COMMIT"
+start_device_server
+start_device g2c "$gina" g2
+start_offline_client g4 g4
+key_command g4 key-import "$work_dir/gina.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "the import of g1's backup failed"
+expect_connected g4
+expect_ok g4 dm "$hugo_id" "after the restore $run_tag"
+knows g4 "$hugo_id" 1 1
+wait_awaited() {
+	local result="" deadline=$((SECONDS + command_timeout_secs))
+	while ((SECONDS < deadline)); do
+		result=$(client_command "$1" own-messages) || fail "client $1: no answer"
+		[[ "$result" == *'"awaited":false,'* ]] && return 0
+		sleep 0.2
+	done
+	fail "client $1 still waits for the others: $result"
+}
+wait_awaited g4
+[[ "$(client_command g4 own-messages)" == *"\"whole\":[\"${device_key[g2]}\""* ]] ||
+	fail "g4 did not hear everything from g2"
+# hugo's remaining keys on the server are from before the removal, so the message waits until he
+# signs in and makes new ones.
+start_device h1b "$hugo" h1
+pattern="^\\{\"event\":\"direct_(message|opened)\",.*\"protection\":\"encrypted\",$(
+)\"content\":\"after the restore $run_tag\"\\}$"
+line=$(expect_event h1b "$pattern" 0 "hugo does not read what g4 wrote")
+message_id=$(field "$line" id)
+device_key[h1]=$(status_field h1b key)
+[[ $(wraps "$message_id") != *"$(device_id h2)"* ]] ||
+	fail "g4 sealed its message for the computer that hugo removed"
+
+for name in g2c g4 h1b; do
+	stop_client "$name"
+done
+
 # refused CLIENT COMMAND ARGS... TEXT: the command is refused with TEXT in the reason.
 refused() {
 	local client=$1 text=${*: -1} result
@@ -1027,7 +1208,7 @@ refused() {
 	echo "    $client refuses $2: $text"
 }
 
-# without_account_key PROFILE: no file there has gina's account key in it.
+# without_account_key PROFILE: no file there has ida's account key in it.
 without_account_key() {
 	local found
 	if found=$(grep -rliF -- "$account_key" "$work_dir/profile-$1"); then
@@ -1038,97 +1219,97 @@ without_account_key() {
 }
 
 echo "==> [devices] locked: a passphrase for the account's key"
-gina="dvg-$run_tag"
-hank="dvh-$run_tag"
+ida="dvi-$run_tag"
+june="dvj-$run_tag"
 passphrase="five plain words $run_tag"
 second_passphrase="another long one $run_tag"
-start_device g1 "$gina"
-start_device h1 "$hank"
-gina_id=$(self_id g1)
-hank_id=$(self_id h1)
-expect_ok g1 user-keys "$hank_id"
-expect_ok h1 user-keys "$gina_id"
-say h1 dm "before the passphrase $run_tag" g1
-stop_client g1
-copy_profile g1 g2
-copy_profile g1 gold
-start_device g1b "$gina" g1
-start_device g2 "$gina"
-wait_status g2 isAccountKey false
-for name in g1b g2 h1; do
-	knows "$name" "$gina_id" 2 0
+start_device i1 "$ida"
+start_device j1 "$june"
+ida_id=$(self_id i1)
+june_id=$(self_id j1)
+expect_ok i1 user-keys "$june_id"
+expect_ok j1 user-keys "$ida_id"
+say j1 dm "before the passphrase $run_tag" i1
+stop_client i1
+copy_profile i1 i2
+copy_profile i1 iold
+start_device i1b "$ida" i1
+start_device i2 "$ida"
+wait_status i2 isAccountKey false
+for name in i1b i2 j1; do
+	knows "$name" "$ida_id" 2 0
 done
-account_key=$(tr -d '\n' <"$work_dir/profile-g1/haychat/config.json" |
+account_key=$(tr -d '\n' <"$work_dir/profile-i1/haychat/config.json" |
 	sed -nE 's/.*"private_key":[[:space:]]*"([0-9a-f]{64})".*/\1/p')
-[[ ${#account_key} -eq 64 ]] || fail "gina's profile has no account key"
-for name in g1b g2; do
+[[ ${#account_key} -eq 64 ]] || fail "ida's profile has no account key"
+for name in i1b i2; do
 	old_key[$name]=$(encryption_key "$name")
 done
-protect_account g1b "$passphrase"
-[[ $(status_field g1b isAccountKey) == false ]] || fail "g1 still signs with the account key"
-without_account_key g1
-for name in g1b g2 h1; do
-	knows "$name" "$gina_id" 2 1
+protect_account i1b "$passphrase"
+[[ $(status_field i1b isAccountKey) == false ]] || fail "i1 still signs with the account key"
+without_account_key i1
+for name in i1b i2 j1; do
+	knows "$name" "$ida_id" 2 1
 done
-for name in g1b g2; do
+for name in i1b i2; do
 	[[ $(encryption_key "$name") == "${old_key[$name]}" ]] ||
 		fail "the passphrase gave $name new encryption keys"
 done
-say h1 dm "with the passphrase $run_tag" g1b g2
-say g1b dm "from the locked one $run_tag" g2 h1
+say j1 dm "with the passphrase $run_tag" i1b i2
+say i1b dm "from the locked one $run_tag" i2 j1
 
-second_key=$(status_field g2 key)
-refused g1b device-remove "$second_key" "passphrase"
-secret_command g1b device-passphrase "not the passphrase"
-refused g1b device-remove "$second_key" "not your account's passphrase"
-knows g1b "$gina_id" 2 1
+second_key=$(status_field i2 key)
+refused i1b device-remove "$second_key" "passphrase"
+secret_command i1b device-passphrase "not the passphrase"
+refused i1b device-remove "$second_key" "not your account's passphrase"
+knows i1b "$ida_id" 2 1
 # A device list has whole seconds, and a message from the second of the removal counts as later.
 sleep 1.1
-secret_command g1b device-passphrase "$passphrase"
-expect_ok g1b device-remove "$second_key"
-expect_event g2 '^\{"event":"session_ended",.*"kind":"device_refused",' 0 \
+secret_command i1b device-passphrase "$passphrase"
+expect_ok i1b device-remove "$second_key"
+expect_event i2 '^\{"event":"session_ended",.*"kind":"device_refused",' 0 \
 	"the removed computer kept its session" >/dev/null
-stop_client g2
-for name in g1b h1; do
-	knows "$name" "$gina_id" 1 2
+stop_client i2
+for name in i1b j1; do
+	knows "$name" "$ida_id" 1 2
 done
-[[ $(encryption_key g1b) != "${old_key[g1b]}" ]] || fail "g1 has the encryption key from before"
-without_account_key g1
+[[ $(encryption_key i1b) != "${old_key[i1b]}" ]] || fail "i1 has the encryption key from before"
+without_account_key i1
 
-start_device g3 "$gina" gold
-wait_status g3 isAccountKey false
-for name in g1b g3 h1; do
-	knows "$name" "$gina_id" 2 2
+start_device i3 "$ida" iold
+wait_status i3 isAccountKey false
+for name in i1b i3 j1; do
+	knows "$name" "$ida_id" 2 2
 done
-say h1 dm "with the old copy $run_tag" g1b g3
-reads g3 "before the passphrase $run_tag" "with the old copy $run_tag"
+say j1 dm "with the old copy $run_tag" i1b i3
+reads i3 "before the passphrase $run_tag" "with the old copy $run_tag"
 
-stop_client g1b
-start_device g1c "$gina" g1
-[[ $(status_field g1c isLocked) == true ]] || fail "g1 forgot the passphrase"
-[[ $(status_field g1c copyQuestion) == false ]] || fail "g1 takes itself for a copy"
-secret_command g1c device-passphrase "$passphrase"
-secret_command g1c device-lock "$second_passphrase"
-[[ "$last_result" == '{"ok":true,'* ]] || fail "g1 set no other passphrase"
-third_key=$(status_field g3 key)
-secret_command g1c device-passphrase "$passphrase"
-refused g1c device-remove "$third_key" "not your account's passphrase"
+stop_client i1b
+start_device i1c "$ida" i1
+[[ $(status_field i1c isLocked) == true ]] || fail "i1 forgot the passphrase"
+[[ $(status_field i1c copyQuestion) == false ]] || fail "i1 takes itself for a copy"
+secret_command i1c device-passphrase "$passphrase"
+secret_command i1c device-lock "$second_passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "i1 set no other passphrase"
+third_key=$(status_field i3 key)
+secret_command i1c device-passphrase "$passphrase"
+refused i1c device-remove "$third_key" "not your account's passphrase"
 sleep 1.1
-secret_command g1c device-passphrase "$second_passphrase"
-expect_ok g1c device-remove "$third_key"
-for name in g1c h1; do
-	knows "$name" "$gina_id" 1 3
+secret_command i1c device-passphrase "$second_passphrase"
+expect_ok i1c device-remove "$third_key"
+for name in i1c j1; do
+	knows "$name" "$ida_id" 1 3
 done
-say h1 dm "with another passphrase $run_tag" g1c
-without_account_key g1
+say j1 dm "with another passphrase $run_tag" i1c
+without_account_key i1
 for text in "$passphrase" "$second_passphrase" "$account_key"; do
 	if grep -rqF -- "$text" "$work_dir"/*.out "$work_dir"/*.err "$work_dir/device-server.log"; then
 		fail "a passphrase or the account key was printed"
 	fi
 done
 
-stop_client g3
-stop_client g1c
-stop_client h1
+stop_client i3
+stop_client i1c
+stop_client j1
 stop_device_server
 echo "==> [devices] passed"

@@ -25,6 +25,8 @@ State_receiveAccountDevices :: proc(
 	}
 	clear(&e2ee.accountDevices)
 	append(&e2ee.accountDevices, ..devices)
+	State_ownMessageSession(state, serverID).knowsDevices = true
+	State_ownDevicesCame(state, serverID, devices)
 	if hasCome {
 		State_roomChainsMemberOnline(state, serverID, State_selfUserID(state, serverID))
 	}

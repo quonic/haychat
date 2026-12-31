@@ -349,6 +349,7 @@ State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 		}
 		State_e2eeSendWantedKeys(state, e2ee.serverID)
 	}
+	changed |= State_ownMessagesTick(state)
 	return State_ownDevicesTick(state) || changed
 }
 

@@ -98,6 +98,12 @@ are one account: its rooms, roles, bans, read state and its one voice session be
 and a ban or a kick ends the sessions of all. The user adds and removes devices, with lists that the
 account's key signs; an admin cannot, and has nothing to do for it.
 
+These devices tell each other what they know of the user's contacts, which only they can read
+([protocol.md](protocol.md#messages-between-an-accounts-own-computers-protocol-59)). The server keeps
+such a message in `own_device_messages` until every device it is for has fetched it, for at most 30
+days, and at most 4 MB for one device, so 20 MB for an account with five. There is no setting for
+it. An account with one device has none.
+
 ## Rooms
 
 Membership is stored per account in `room_members`, which the server checks for every send,

@@ -1283,6 +1283,7 @@ State_pollMessageCache :: proc(state: ^State) -> (changed: bool) {
 				state,
 				fmt.tprintf("Could not save encryption pins: %s", event.reason),
 			)
+			State_ownReceivedNotStored(state)
 			changed = true
 		case .SignInStored:
 			State_e2eeSignInStored(state, event.key.serverKey, event.signInNumber)

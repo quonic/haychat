@@ -584,7 +584,8 @@ headlessAttachmentsOnlyFailed :: proc(
 		len(strings.trim_space(text)) == 0 &&
 		len(blobIds) > 0 &&
 		len(state.chat_status_message) > 0 &&
-		state.chat_status_message != DIRECT_SETTING_UP_TEXT \
+		state.chat_status_message != DIRECT_SETTING_UP_TEXT &&
+		state.chat_status_message != DIRECT_ASKING_OWN_TEXT \
 	)
 }
 

@@ -384,9 +384,10 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   conversations and the older messages, that people can write to both computers and you can write
   from both, and that a call you join on one leaves the other. If you had a copy of your HayChat
   folder on another computer, start HayChat once on each of them after the update, and tell us what
-  it said. Remove a computer that you no longer need, and ask somebody what they saw of it. Tell us
-  about every message that one computer shows and another does not, and about every question whose
-  answer was not clear to you.
+  it said. Remove a computer that you no longer need, and ask somebody what they saw of it. Verify a
+  contact on one computer and give your computers names: both should appear on the other one, also if
+  it was off meanwhile. Tell us about every message that one computer shows and another does not, and
+  about every question whose answer was not clear to you.
 - **Key backup:** make one in Settings → **Keys**, try a wrong passphrase, and look whether you
   would find the file and the passphrase again in a month.
 - **Your account's passphrase:** set one in Settings → **Devices** → **Protect this account…**, and tell

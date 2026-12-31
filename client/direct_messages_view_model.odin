@@ -196,14 +196,18 @@ buildDirectComposerView :: proc(
 		common.nameInText(peerLabel),
 		allocator = allocator,
 	)
-	switch directSendMode(info, fallbackOn) {
+	mode := directSendMode(info, fallbackOn)
+	if mode == .Encrypt && State_ownDevicesAwaited(state, serverID) {
+		mode = .Queue
+	}
+	switch mode {
 	case .Encrypt:
 		view.mode = .Encrypted
 		view.encrypted = true
 		return
 	case .Queue:
 		view.mode = .SettingUp
-		view.note = DIRECT_SETTING_UP_TEXT
+		view.note = State_settingUpText(state, serverID)
 		#partial switch info.state {
 		case .AwaitingLists:
 			view.note = fmt.aprintf(

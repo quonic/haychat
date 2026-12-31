@@ -278,6 +278,7 @@ keyBackupCollectInto :: proc(
 @(private = "file")
 keyBackupCollectDevices :: proc(contents: ^KeyBackupContents, config: Config) -> bool {
 	contents.device = Config_deviceKey(config) or_return
+	contents.namesDevice = true
 	contents.olderKeys = make([dynamic]KeyBackupOlderKey, 0, len(config.older_encryption_keys))
 	for key in config.older_encryption_keys {
 		append(&contents.olderKeys, KeyBackupOlderKey{createdAt = key.created_at})
@@ -291,18 +292,14 @@ keyBackupCollectDevices :: proc(contents: ^KeyBackupContents, config: Config) ->
 		append(&contents.deviceLists, slice.clone(list))
 	}
 	for device in config.own_devices {
-		known := KeyBackupDevice {
-			name = strings.clone(device.name),
-		}
-		append(&contents.devices, known)
-		deviceKey := &contents.devices[len(contents.devices) - 1].deviceKey
-		if !common.decodeHexIntoBuffer(device.device_key, deviceKey[:]) {
+		append(&contents.devices, KeyBackupDevice{})
+		known := &contents.devices[len(contents.devices) - 1]
+		if !common.decodeHexIntoBuffer(device.device_key, known.deviceKey[:]) {
 			return false
 		}
-		contents.devices[len(contents.devices) - 1].lockedAt = Config_deviceLockedAt(
-			config,
-			deviceKey^,
-		)
+		// Given here or on another of the account's computers.
+		known.name = strings.clone(Config_deviceName(config, known.deviceKey))
+		known.lockedAt = Config_deviceLockedAt(config, known.deviceKey)
 	}
 	return true
 }
@@ -604,6 +601,7 @@ keyBackupMakeConfig :: proc(
 			host         = strings.clone(entry.host),
 			port         = entry.port,
 			display_name = strings.clone(entry.displayName),
+			own_devices_awaited = true,
 		}
 		if entry.pinned {
 			keyHex := common.identityPublicKeyToHex(entry.pinnedKey)
@@ -689,8 +687,16 @@ keyBackupMakeDevice :: proc(
 	}
 	for device in contents.devices {
 		index := Config_ownDeviceIndex(next^, device.deviceKey)
-		if index < 0 || len(next.own_devices[index].name) == 0 {
+		// The file does not say when it was named. While the computer that wrote the backup is in
+		// use, the name is its word (Config_namesCameFrom).
+		if index >= 0 && len(next.own_devices[index].name) > 0 {
+			continue
+		}
+		Config_knowDevice(next, device.deviceKey)
+		if devices.writerIsGone {
 			Config_nameDevice(next, device.deviceKey, device.name)
+		} else {
+			Config_learnDeviceName(next, device.deviceKey, contents.device, device.name, 0, 0)
 		}
 		if device.lockedAt > Config_deviceLockedAt(next^, device.deviceKey) {
 			Config_lockedKeyDevice(next, device.deviceKey).confirmed_at = device.lockedAt
@@ -810,6 +816,9 @@ keyBackupSettleCacheFiles :: proc(
 	accountKey, _ := common.identityPublicKeyFromHex(next.public_key)
 	for &store in contents.stores {
 		keyBackupDatePins(&store, accountKey, contents.createdAt)
+		if contents.namesDevice {
+			KeyStore_marksCameFrom(&store, contents.device, contents.createdAt)
+		}
 		fingerprint := common.fingerprintToHex(
 			common.fingerprintIdentityPublicKey(store.serverPublicKey),
 		)
@@ -910,7 +919,8 @@ keyBackupKeepLearned :: proc(restored, own: ^KeyStore, madeAt: i64) {
 // does not have, and one that was answered only where the backup comes from is asked here as well.
 //
 // With the same account key the pin also learns what the backup knows of the contact's devices, and
-// keeps the mark "verified" that the backup has. But a pin from after the backup may come from a
+// keeps the mark "verified" that the backup has, as the word of the computer that wrote it. But a
+// pin from after the backup may come from a
 // change: the contact had another key meanwhile and is back at this one. That takes the mark away,
 // like any change (State_e2eeTrustNewKey), so the backup does not bring it back.
 @(private = "file")
@@ -920,8 +930,9 @@ keyBackupKeepPins :: proc(restored, own: ^KeyStore, madeAt: i64) {
 		pin := KeyPin_clone(pin)
 		if other := KeyStore_pinOfAccount(restored, pin.known.accountKey); other != nil {
 			KeyPin_catchUp(&pin, other^)
-			if other.verified && other.userID == pin.userID && pin.firstSeen < madeAt {
-				pin.verified = true
+			if other.userID == pin.userID && pin.firstSeen < madeAt {
+				pin.verified ||= other.verified
+				KeyPin_takeSources(&pin, other^)
 			}
 		}
 		append(&kept, pin)
@@ -934,6 +945,7 @@ keyBackupKeepPins :: proc(restored, own: ^KeyStore, madeAt: i64) {
 		// The same account under another ID: the server's database was made anew in between.
 		if other := KeyStore_pinOfAccount(own, pin.known.accountKey); other != nil {
 			KeyPin_catchUp(&pin, other^)
+			KeyPin_takeSources(&pin, other^)
 		}
 		append(&kept, pin)
 	}

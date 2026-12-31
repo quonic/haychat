@@ -365,6 +365,9 @@ IPC__state_init :: proc() {
 // a sign-up's reason are wiped (#197).
 IPC__database_query_request_deinit :: proc(request: common.DatabaseQueryRequest) {
 	switch r in request {
+	case common.DatabaseOwnDevicesRequest:
+		own := r
+		common.DatabaseOwnDevicesRequest_deinit(&own)
 	case common.DatabaseUserIdentityRequest:
 		delete(r.nickname)
 		lists := r.deviceLists
@@ -516,6 +519,9 @@ IPC__stored_direct_message_deinit :: proc(message: common.StoredDirectMessage) {
 IPC__database_query_response_deinit :: proc(response: common.DatabaseQueryResponse) {
 	delete(response.message)
 	switch r in response.result {
+	case common.DatabaseOwnDevicesResult:
+		own := r
+		common.DatabaseOwnDevicesResult_deinit(&own)
 	case common.DatabaseRoomListResult:
 		for room in r.rooms {
 			delete(room.name)

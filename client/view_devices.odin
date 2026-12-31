@@ -304,7 +304,7 @@ viewDevicesName :: proc(
 		action = .SaveName
 	}
 	_ = ui.cutTop(column, labelGap)
-	note := "Only you see this name. It goes along in a key backup, and nowhere else."
+	note := "Only you see this name, on all of your computers. No server can read it."
 	serverSettingsWrapped(ctx, column, note, ctx.theme.fgMuted)
 	if len(form.problem) > 0 {
 		_ = ui.cutTop(column, labelGap)

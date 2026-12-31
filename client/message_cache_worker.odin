@@ -449,6 +449,18 @@ MessageCacheWorker_waitForKeyStores :: proc(worker: ^MessageCacheWorker) {
 	}
 }
 
+// Whether every key store handed over is on the disk, and none failed that the UI thread has not
+// heard of yet (KeyStoreFailed).
+MessageCacheWorker_keyStoresAreWritten :: proc(worker: ^MessageCacheWorker) -> bool {
+	sync.guard(&worker.mutex)
+	for event in worker.events {
+		if event.kind == .KeyStoreFailed {
+			return false
+		}
+	}
+	return len(worker.keyStoreWrites) == 0 && !worker.keyStoreBusy
+}
+
 // ── A key backup job's side ──────────────────────────────────────
 
 // Waits until everything that was asked for so far is in the files. Not on the UI thread: a file

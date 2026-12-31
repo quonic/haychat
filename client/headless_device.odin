@@ -13,6 +13,7 @@ import "core:strings"
 
 HeadlessDeviceJSON :: struct {
 	key:         string,
+	name:        string `json:"name,omitempty"`, // This account's: given here or on another computer
 	addedAt:     u64,
 	removedAt:   u64, // 0 while active
 	self:        bool, // This computer
@@ -51,6 +52,35 @@ HeadlessDeviceStatusJSON :: struct {
 	notice:        string, // What the window would say now (OwnDeviceNoticeKind)
 }
 
+// One of the account's computers that said something of a contact (KeyPinSource).
+HeadlessDeviceWordJSON :: struct {
+	device:     string,
+	vouchedAt:  i64, // When it arrived here that the pin is right, 0 if that did not come from it
+	verifiedAt: i64, // When it arrived that the numbers were compared, or 0
+	via:        []string, // Whom that computer has it from, the one that saw it itself last
+}
+
+HeadlessDeviceToldJSON :: struct {
+	ok:           bool,
+	cmd:          string,
+	userID:       int,
+	pinned:       bool,
+	verified:     bool,
+	verifiedHere: bool,
+	told:         []HeadlessDeviceWordJSON,
+}
+
+HeadlessOwnMessagesJSON :: struct {
+	ok:      bool,
+	cmd:     string,
+	awaited: bool, // Nothing is encrypted on this server yet (State_ownDevicesAwaited)
+	// Computers that the servers have not everything for yet, room heads aside: these are
+	// looked through only every half a minute.
+	unsent:  int,
+	unread:  int, // Messages that are not confirmed yet
+	whole:   []string, // Computers that have said everything in this run
+}
+
 HEADLESS_DEVICE_STANDING_NAMES := [OwnDeviceStanding]string {
 	.Active  = "active",
 	.Removed = "removed",
@@ -75,6 +105,7 @@ headlessDeviceEntry :: proc(
 	seen := State_deviceSeen(state, device.deviceKey)
 	return {
 		headlessDeviceHex(device.deviceKey),
+		Config_deviceName(state.config, device.deviceKey),
 		device.addedAt,
 		device.removedAt,
 		device.deviceKey == ownKey,
@@ -235,6 +266,9 @@ State_writeCopyAsDevice :: proc(
 	if err := Config_becomeDevice(&copied, deviceNow()); err != .None {
 		return {}, fmt.tprintf("the device cannot be added: %v", err)
 	}
+	if own, ok := Config_deviceKey(state.config); ok {
+		Config_namesCameFrom(&copied, own, ownNowMS())
+	}
 	deviceKey, _ = Config_deviceKey(copied)
 	Config_knowDevice(&copied, deviceKey)
 	if os.make_directory_all(dir) != nil ||
@@ -339,6 +373,92 @@ headlessCommandDeviceCopy :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 		change = .Done
 	}
 	headlessWriteDeviceChange(harness, command, change)
+}
+
+headlessCommandDeviceName :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	state := &harness.state
+	key, errorText := headlessFindDevice(state, command.args[0])
+	if len(errorText) == 0 {
+		errorText = deviceNameProblem(command.args[1])
+	}
+	if len(errorText) == 0 && !State_nameDevice(state, key, command.args[1]) {
+		errorText = DEVICE_CHANGE_NOT_SAVED_TEXT
+	}
+	if len(errorText) > 0 {
+		headlessWriteError(harness, command.name, errorText)
+		return
+	}
+	headlessWriteJSON(
+		harness,
+		HeadlessDeviceChangeJSON{true, command.name, headlessDeviceHex(key), ""},
+	)
+}
+
+headlessCommandDeviceTold :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	state := &harness.state
+	userID, ok := headlessParseNumber(command.args[0])
+	if !ok || userID <= 0 {
+		headlessWriteError(harness, command.name, "usage: device-told USER_ID")
+		return
+	}
+	answer := HeadlessDeviceToldJSON {
+		ok     = true,
+		cmd    = command.name,
+		userID = userID,
+	}
+	words := make([dynamic]HeadlessDeviceWordJSON, context.temp_allocator)
+	if pin := State_contactPin(state, state.selected_server_id, userID); pin != nil {
+		answer.pinned = true
+		answer.verified = KeyPin_isVerified(pin^)
+		answer.verifiedHere = pin.verified
+		for source in pin.sources {
+			via := make([]string, source.viaCount, context.temp_allocator)
+			for &text, index in via {
+				text = headlessDeviceHex(source.via[index])
+			}
+			append(
+				&words,
+				HeadlessDeviceWordJSON {
+					headlessDeviceHex(source.deviceKey),
+					source.vouchedAt,
+					source.verifiedAt,
+					via,
+				},
+			)
+		}
+	}
+	answer.told = words[:]
+	headlessWriteJSON(harness, answer)
+}
+
+headlessCommandOwnMessages :: proc(harness: ^HeadlessHarness, command: ^HeadlessParsedCommand) {
+	state := &harness.state
+	own := &state.ownMessages
+	answer := HeadlessOwnMessagesJSON {
+		ok      = true,
+		cmd     = command.name,
+		awaited = State_ownDevicesAwaited(state, state.selected_server_id),
+	}
+	if State_ownHasOtherDevices(state, state.selected_server_id) {
+		// Just started, or something changed that it has not looked through yet.
+		answer.unsent = int(!own.isLoaded || own.contactsMS != 0 || len(own.routes) == 0)
+	}
+	for route in own.routes {
+		answer.unsent += int(
+			OwnMessages_lacks(own, route, .News) || OwnMessages_lacks(own, route, .Urgent),
+		)
+	}
+	for session in own.sessions {
+		answer.unread += len(session.done)
+	}
+	whole := make([dynamic]string, context.temp_allocator)
+	for read in own.sets {
+		if read.isWhole {
+			append(&whole, headlessDeviceHex(read.deviceKey))
+		}
+	}
+	answer.whole = whole[:]
+	headlessWriteJSON(harness, answer)
 }
 
 // The answer to a command that changed what this computer is.

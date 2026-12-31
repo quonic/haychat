@@ -172,6 +172,8 @@ State :: struct {
 	e2ee:                           [dynamic]ServerE2EEState,
 	// This account's devices, and what the user is asked about them (device_changes.odin).
 	ownDevices:                     OwnDevices,
+	// What they and this one tell each other (own_messages.odin).
+	ownMessages:                    OwnMessages,
 	// Where key stores are written (keystore.odin); empty keeps them in memory, which is what
 	// states built by tests do. init and the headless harness set it.
 	keyStoreDir:                    string,

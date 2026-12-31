@@ -332,8 +332,10 @@ KeyBackupContents :: struct {
 	servers:                [dynamic]KeyBackupServer,
 	// Without room chains, and without cacheFiles when there are no messages.
 	stores:                 [dynamic]KeyStore,
-	// The computer that wrote the file, and what it knew of the account's computers.
+	// The computer that wrote the file, and what it knew of the account's computers. A file from
+	// before protocol 50 does not name it (namesDevice), and device is the account key.
 	device:                 common.DevicePublicKeyBytes,
+	namesDevice:            bool,
 	olderKeys:              [dynamic]KeyBackupOlderKey,
 	deviceLists:            [dynamic][]u8,
 	devices:                [dynamic]KeyBackupDevice,
@@ -959,7 +961,8 @@ keyBackupReadContents :: proc(
 	if !namesOK || !keyBackupKeysAreValid(contents, version) {
 		return .BadContents
 	}
-	if version < 3 {
+	contents.namesDevice = version >= 3
+	if !contents.namesDevice {
 		contents.device = common.DevicePublicKeyBytes(contents.accountKey)
 	}
 	entries: [common.DEVICES_EVER_MAX]common.DeviceEntry

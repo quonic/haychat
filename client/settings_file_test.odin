@@ -1170,6 +1170,7 @@ testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
 	alice.unknown = strings.clone(`"later_key": "abc"`)
 	alice.servers[1].unknown = strings.clone(`"later_server_key": 7`)
 	Config_noteKeyBackup(&alice, "/home/alice/keys.hckeys", 1, 1)
+	Config_learnDeviceName(&alice, {0 = 1}, {0 = 2}, "Laptop", 1, 2)
 	testing.expect(t, !strings.contains(testText(alice), "later"), "expected them not exported")
 	state := State_initFromConfig(alice)
 	defer State_deinit(&state)

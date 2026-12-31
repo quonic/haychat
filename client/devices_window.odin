@@ -10,8 +10,8 @@ import "core:strings"
 // notice above the panes. Drawn by view_devices.odin; what the answers do is in
 // device_changes.odin. Nothing here is asked of a user with one computer.
 //
-// A device has no name of its own yet: what the user calls it stays on this computer, and the
-// others are told apart by their dates.
+// A device has no name of its own. What the user calls it is told to the account's other computers
+// (own_messages.odin) and to nobody else. Those without a name are told apart by their dates.
 
 DevicesPage :: enum u8 {
 	List,
@@ -61,10 +61,8 @@ when ODIN_OS == .Windows {
 
 // What the user calls a device, for a line or a sentence. Temporary or static.
 State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
-	if index := Config_ownDeviceIndex(state.config, deviceKey); index >= 0 {
-		if name := state.config.own_devices[index].name; len(name) > 0 {
-			return common.nameInText(name)
-		}
+	if name := Config_deviceName(state.config, deviceKey); len(name) > 0 {
+		return common.nameInText(name)
 	}
 	// A computer that got another key with the passphrase is still the same one.
 	known := State_ownDeviceLists(state)
@@ -80,6 +78,22 @@ State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes)
 		return THIS_DEVICE_NAME
 	}
 	return DEVICE_WITHOUT_NAME
+}
+
+// The computer on which the device got the name that is shown, if that is not this one, else "":
+// another computer can be a stolen one. Temporary or static.
+@(private = "file")
+State_deviceNamedOn :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
+	_, from := Config_deviceNameFrom(state.config, deviceKey)
+	teller, isTold := from.?
+	if !isTold {
+		return ""
+	}
+	if teller == deviceKey {
+		return "that computer itself"
+	}
+	title := State_deviceTitle(state, teller)
+	return title == DEVICE_WITHOUT_NAME ? "another computer" : title
 }
 
 // The account's computers in the order they are listed: this one, then by when they were added,
@@ -129,7 +143,7 @@ buildDeviceRows :: proc(state: ^State) -> [dynamic]DeviceRowView {
 			title     = State_deviceTitle(state, device.deviceKey),
 			isThis    = device.deviceKey == own,
 		}
-		parts: [dynamic; 4]string
+		parts: [dynamic; 5]string
 		if row.isThis {
 			if row.title != THIS_DEVICE_NAME {
 				append(&parts, "this computer")
@@ -138,6 +152,9 @@ buildDeviceRows :: proc(state: ^State) -> [dynamic]DeviceRowView {
 		}
 		if day := messageDeviceDate(device.addedAt); len(day) > 0 {
 			append(&parts, fmt.tprintf("added on %s", day))
+		}
+		if namedOn := State_deviceNamedOn(state, device.deviceKey); len(namedOn) > 0 {
+			append(&parts, fmt.tprintf("named on %s", namedOn))
 		}
 		if seen := State_deviceSeen(state, device.deviceKey); !row.isThis {
 			// A server can say any day.
@@ -547,9 +564,7 @@ State_devicesAskName :: proc(state: ^State, deviceKey: common.DevicePublicKeyByt
 	form := &state.devices
 	form.device = deviceKey
 	clear(&form.name)
-	if index := Config_ownDeviceIndex(state.config, deviceKey); index >= 0 {
-		append(&form.name, state.config.own_devices[index].name)
-	}
+	append(&form.name, Config_deviceName(state.config, deviceKey))
 }
 
 State_devicesSaveName :: proc(state: ^State) {

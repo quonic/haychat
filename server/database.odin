@@ -1577,6 +1577,8 @@ databaseExecuteRequest :: proc(
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	databaseRefusedSQLState = {}
 	switch r in request {
+	case common.DatabaseOwnDevicesRequest:
+		return databaseExecuteOwnDevices(conn, r)
 	case common.DatabaseUserIdentityRequest:
 		return databaseExecuteUserIdentity(conn, r)
 	case common.DatabaseRoomListRequest:

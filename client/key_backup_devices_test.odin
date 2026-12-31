@@ -101,8 +101,13 @@ testARestoredBackupIsADeviceOfItsOwn :: proc(t: ^testing.T) {
 	testing.expect(t, slice.contains(active[:], keyOf(config)), "expected it on the list")
 	desktopIndex := Config_ownDeviceIndex(config, accountDevice)
 	testing.expect_value(t, len(config.own_devices), 2)
-	testing.expect_value(t, config.own_devices[desktopIndex].name, "Desktop")
+	// The name came with the backup: the desktop is in use, and may still change it.
+	testing.expect_value(t, Config_deviceName(config, accountDevice), "Desktop")
+	testing.expect_value(t, config.own_devices[desktopIndex].name, "")
 	testing.expect(t, !config.own_devices[desktopIndex].gone, "expected the desktop in use")
+	for server in config.servers {
+		testing.expect(t, server.own_devices_awaited, "expected it to wait for the desktop")
+	}
 
 	// From a computer that is not the first one, with a key from before a removal.
 	assert(Config_replaceEncryptionKey(&laptop.config), "expected another key")
@@ -170,6 +175,16 @@ testAnOlderBackupBecomesADeviceToo :: proc(t: ^testing.T) {
 		slice.contains(held[:], Config_encryptionKeyID(desktop.config)),
 		"expected its key",
 	)
+
+	// Such a file does not say which computer wrote it, so nobody's word is made of its marks.
+	state := State_initFromConfig(laptop.config)
+	defer State_deinit(&state)
+	delete(state.keyStoreDir)
+	state.keyStoreDir = keyStoreDirForProfile(laptop.dir, laptop.config)
+	e2ee, ok := State_e2eeEnsureStore(&state, laptop.config.servers[0].id)
+	assert(ok && len(e2ee.store.pins) == 1, "expected the contact")
+	pin := e2ee.store.pins[0]
+	testing.expect(t, pin.verified && len(pin.sources) == 0, "expected the mark as it was")
 }
 
 // Five computers are the most there can be. The one that wrote the file goes at once if it is not
@@ -372,7 +387,16 @@ testKeyBackupDatesThePins :: proc(t: ^testing.T) {
 	assert(ok && len(e2ee.store.pins) == 1, "expected the contact")
 	pin := &e2ee.store.pins[0]
 	testing.expect_value(t, pin.restoredFrom, NOW)
-	testing.expect(t, pin.verified, "expected the mark kept")
+	testing.expect(
+		t,
+		!pin.verified && KeyPin_isVerified(pin^) && len(pin.sources) == 1,
+		"expected the mark kept, and not as made here",
+	)
+	testing.expect_value(
+		t,
+		pin.sources[0],
+		KeyPinSource{deviceKey = contents.device, verifiedAt = NOW},
+	)
 	State_contactHeard(&state, serverID, pin.userID, "2023-11-14 22:13:20.000000")
 	testing.expect_value(t, pin.restoredFrom, NOW)
 	State_contactHeard(&state, serverID, pin.userID, "2023-11-14 22:13:21.000000")
