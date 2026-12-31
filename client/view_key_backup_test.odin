@@ -60,6 +60,8 @@ KeysViewTest_frame :: proc(test: ^KeysViewTest) {
 	ui.beginFrame(&test.ctx)
 	if test.wholeWindow {
 		viewApp(test.state, &test.ctx)
+	} else if test.state.settings.tab == .Devices {
+		viewDevices(test.state, &test.ctx, test.area)
 	} else {
 		viewKeyBackup(test.state, &test.ctx, test.area)
 	}
@@ -1033,4 +1035,91 @@ testKeyBackupHoldsOnlyAddBack :: proc(t: ^testing.T) {
 	test.jobHeld = false
 	KeysViewTest_wait(&test)
 	testing.expect(t, form.added.isDone, "expected it said what was done")
+}
+
+// Settings → Devices → Add a computer…: a file with a passphrase that HayChat suggests and the user
+// types once. Without the messages it says what will be missing, and leaving forgets the words.
+@(test)
+testAddAComputer :: proc(t: ^testing.T) {
+	direct: CacheTestDirect
+	cacheTestDirectInit(t, &direct, "hc86_view_add")
+	defer cacheTestDirectDeinit(&direct)
+	outside := configTestCreateTempDir("hc86_view_add_outside")
+	defer configTestRemovePathIfExists(outside)
+	state := &direct.bob
+	state.keyBackup.parameters = KEY_BACKUP_TEST_PARAMETERS
+	cacheTestDirectSend(&direct, "one")
+	cacheTestDirectPage(&direct, direct.rows[:])
+	cacheTestPump(state)
+	test: KeysViewTest
+	KeysViewTest_init(&test, state)
+	defer KeysViewTest_destroy(&test)
+	test.area = {432, 20, 480, 1200}
+	form := &state.keyBackup
+
+	State_openDevices(state)
+	KeysViewTest_settle(&test)
+	KeysViewTest_clickID(t, &test, "devices-add")
+	cacheTestPump(state)
+	KeysViewTest_settle(&test)
+	words := strings.clone(string(form.exportPassphrase[:]), context.temp_allocator)
+	testing.expect_value(t, strings.count(words, " "), PASSPHRASE_WORDS - 1)
+	testing.expect(t, KeysViewTest_shows(&test, words), "expected the words on screen")
+	_, typesFirst := KeysViewTest_find(&test, "keys-export-passphrase")
+	testing.expect(t, !typesFirst, "expected them typed once")
+	size := attachmentSizeText(u64(State_keyBackupMessageBytes(state)))
+	step := fmt.tprintf("your contacts and your messages (%s)", size)
+	testing.expectf(t, KeysViewTest_shows(&test, step), "expected %q", step)
+
+	KeysViewTest_clickID(t, &test, "keys-other-words")
+	testing.expect(t, string(form.exportPassphrase[:]) != words, "expected other words")
+	append(&form.exportRepeat, words)
+	KeysViewTest_clickID(t, &test, "keys-export")
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, "These are not the five words above"),
+		"expected the other words asked for",
+	)
+
+	KeysViewTest_clickID(t, &test, "keys-export-messages")
+	KeysViewTest_frame(&test)
+	testing.expect(
+		t,
+		KeysViewTest_shows(&test, KEY_BACKUP_WITHOUT_OWN_MESSAGES_NOTE),
+		"expected what is missing then",
+	)
+	KeysViewTest_clickID(t, &test, "keys-export-messages")
+
+	file := keyBackupTestJoin(outside, "bob.hckeys")
+	ui.wipePassword(&form.exportRepeat)
+	append(&form.exportRepeat, ..form.exportPassphrase[:])
+	passphrase := strings.clone(string(form.exportPassphrase[:]), context.temp_allocator)
+	FileDialogQueue_setNextSavePath(State_fileDialogs(state), file)
+	KeysViewTest_clickID(t, &test, "keys-export")
+	KeysViewTest_wait(&test)
+	testing.expect_value(t, form.exportError, "")
+	testing.expect_value(t, form.exportedPath, file)
+	testing.expect(t, KeysViewTest_shows(&test, ADD_COMPUTER_SAVED_NOTE), "expected what comes next")
+	testing.expect(t, !form.suggested && len(form.exportPassphrase) == 0, "expected the words gone")
+	testing.expect_value(t, len(state.config.key_backups), 1)
+	testing.expect_value(t, state.config.key_backups[0].path, file)
+	contents: KeyBackupContents
+	defer KeyBackupContents_deinit(&contents)
+	testing.expect_value(t, keyBackupReadFile(file, passphrase, &contents), KeyBackupError.None)
+	testing.expect(t, contents.messages.present, "expected the messages in the file")
+	KeysViewTest_clickID(t, &test, "keys-add-computer-done")
+	testing.expect_value(t, state.devices.page, DevicesPage.List)
+
+	// The user's own passphrase is typed twice, and leaving the page wipes what is on it.
+	KeysViewTest_clickID(t, &test, "devices-add")
+	KeysViewTest_clickID(t, &test, "keys-own-passphrase")
+	testing.expect(t, !form.suggested && len(form.exportPassphrase) == 0, "expected an empty field")
+	KeysViewTest_frame(&test)
+	_, typesFirst = KeysViewTest_find(&test, "keys-export-passphrase")
+	testing.expect(t, typesFirst, "expected both fields")
+	State_keyBackupSuggest(state)
+	KeysViewTest_frame(&test)
+	KeysViewTest_clickID(t, &test, "keys-done")
+	KeysViewTest_frame(&test)
+	testing.expect(t, !form.suggested && form.exportPassphrase == nil, "expected the words gone")
 }

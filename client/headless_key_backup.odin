@@ -109,6 +109,7 @@ headlessKeyExport :: proc(
 		headlessWriteError(harness, command.name, keyBackupErrorText(err))
 		return
 	}
+	State_noteKeyBackup(state, path)
 	written: Maybe(HeadlessKeyBackupMessagesJSON)
 	if export.conversations + export.skipped > 0 {
 		written = HeadlessKeyBackupMessagesJSON{export.conversations, export.bytes, export.skipped}

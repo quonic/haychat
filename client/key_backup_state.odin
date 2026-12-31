@@ -163,6 +163,8 @@ KeyBackupForm :: struct {
 	confirmation:     KeyBackupConfirmation, // Confirming
 	// How many confirmations there were: each is a question of its own (viewKeyBackupConfirmation).
 	asked:            int,
+	// exportPassphrase has words that HayChat suggested, and they are on screen.
+	suggested:        bool,
 	// Without the messages of this device: the box was unticked.
 	leaveOutMessages: bool,
 	exportedPath:     string, // owned: where the last export went
@@ -411,9 +413,18 @@ State_keyBackupPercent :: proc(state: ^State) -> int {
 // ── Settings → Keys ──────────────────────────────────────────────
 
 // Whether the section is on screen: Settings' Keys tab, or the first run's restore, which is
-// the same tab without the others.
+// the same tab without the others. Add a computer… (Settings → Devices) is its export with other
+// words around it.
 State_keyBackupShown :: proc(state: ^State) -> bool {
-	return state.settingsOpen && state.settings.tab == .Keys
+	return state.settingsOpen && (state.settings.tab == .Keys || State_addingComputer(state))
+}
+
+State_addingComputer :: proc(state: ^State) -> bool {
+	return(
+		state.settingsOpen &&
+		state.settings.tab == .Devices &&
+		state.devices.page == .Add \
+	)
 }
 
 // Shows the section from the first-run screen, which has no tabs, and the way back.
@@ -454,6 +465,7 @@ keyBackupFormHolds :: proc(form: KeyBackupForm) -> bool {
 		cap(form.exportPassphrase) > 0 ||
 		cap(form.exportRepeat) > 0 ||
 		cap(form.importPassphrase) > 0 ||
+		form.suggested ||
 		len(form.importPath) > 0 ||
 		form.phase == .Confirming ||
 		len(form.exportedPath) > 0 ||
@@ -509,6 +521,9 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 		State_storageFilesChanged(state)
 		return true
 	}
+	if job.kind == .Export && job.err == .None {
+		State_noteKeyBackup(state, job.path)
+	}
 	if !shown {
 		return true
 	}
@@ -527,6 +542,7 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 		form.exportedSkipped = job.export.skipped
 		ui.wipePassword(&form.exportPassphrase)
 		ui.wipePassword(&form.exportRepeat)
+		form.suggested = false
 	case .Open:
 		if job.err != .None {
 			setResult(form, &form.importError, keyBackupErrorText(job.err))
@@ -622,6 +638,30 @@ State_collectKeyBackup :: proc(
 	return err, keyBackupErrorText(err)
 }
 
+// Other words: a passphrase that HayChat suggests, for the user to write down and type once.
+State_keyBackupSuggest :: proc(state: ^State) {
+	form := &state.keyBackup
+	if form.phase != .Idle {
+		return
+	}
+	suggestPassphrase(&form.exportPassphrase)
+	ui.wipePassword(&form.exportRepeat)
+	form.suggested = true
+	setResult(form, &form.exportError, "")
+}
+
+// Choose my own: the user types both.
+State_keyBackupOwnPassphrase :: proc(state: ^State) {
+	form := &state.keyBackup
+	if form.phase != .Idle {
+		return
+	}
+	ui.wipePassword(&form.exportPassphrase)
+	ui.wipePassword(&form.exportRepeat)
+	form.suggested = false
+	setResult(form, &form.exportError, "")
+}
+
 // Why the export form is not ready to ask for a file (static), or "".
 State_keyBackupExportProblem :: proc(state: ^State) -> string {
 	form := &state.keyBackup
@@ -629,7 +669,11 @@ State_keyBackupExportProblem :: proc(state: ^State) -> string {
 		return keyBackupErrorText(err)
 	}
 	if string(form.exportPassphrase[:]) != string(form.exportRepeat[:]) {
-		return KEY_BACKUP_PASSPHRASES_DIFFER_MESSAGE
+		return(
+			form.suggested \
+			? "These are not the five words above, with one space between them." \
+			: KEY_BACKUP_PASSPHRASES_DIFFER_MESSAGE \
+		)
 	}
 	return ""
 }
@@ -660,6 +704,12 @@ State_requestKeyBackupExport :: proc(state: ^State, window: ^SDL.Window) {
 		.SaveKeyBackup,
 	)
 	setResult(form, &form.exportError, reason)
+}
+
+// The profile remembers the file (Config.key_backups).
+State_noteKeyBackup :: proc(state: ^State, path: string) {
+	Config_noteKeyBackup(&state.config, path, deviceNow())
+	State_saveConfig(state)
 }
 
 // "haychat-keys-2026-12-24.hckeys", temp-allocated.

@@ -251,6 +251,13 @@ collection. No other GUI library is needed.
   the library. The list of fonts for Windows is tested on Windows only
   (`testWindowsFonts`, see [windows-vm.md](windows-vm.md)).
 
+### The Word List
+
+`client/assets/words/eff-long-wordlist.txt` is the EFF's long word list without its dice numbers
+(CC-BY 4.0; source and licence are in the file next to it). The client embeds it and suggests five
+of its words as a passphrase. Its 7776 words are what the odds in
+[plan/2026-12-24-multi-device.md](plan/2026-12-24-multi-device.md) 1.3 count on.
+
 ### Bundled Fonts
 
 The UI fonts (Inter, under the SIL Open Font License, and Twemoji, under CC-BY 4.0) are embedded

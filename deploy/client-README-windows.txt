@@ -73,3 +73,5 @@ Portions of this software are copyright © 2023 The FreeType Project (www.freety
 All rights reserved.
 
 Emoji: Twemoji by Twitter, Inc. and contributors — CC-BY 4.0 — https://twemoji.twitter.com
+Suggested passphrases: Word list by the Electronic Frontier Foundation — CC-BY 4.0 —
+https://www.eff.org/dice

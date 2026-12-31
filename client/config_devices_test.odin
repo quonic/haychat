@@ -382,3 +382,28 @@ testTheFirstStartOfAnOlderProfile :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(second.own_devices), 1)
 	}
 }
+
+// The profile knows the newest key backups that it wrote, each file once, and a copy of the config
+// has them too.
+@(test)
+testKeyBackupsAreNoted :: proc(t: ^testing.T) {
+	config: Config
+	defer Config_deinit(&config)
+	Config_noteKeyBackup(&config, "a.hckeys", 1)
+	Config_noteKeyBackup(&config, "b.hckeys", 2)
+	Config_noteKeyBackup(&config, "a.hckeys", 3)
+	testing.expect_value(t, len(config.key_backups), 2)
+	testing.expect_value(t, config.key_backups[0].path, "b.hckeys")
+	testing.expect_value(t, config.key_backups[1].made_at, 3)
+	for index in 0 ..< KEY_BACKUPS_NOTED_MAX {
+		Config_noteKeyBackup(&config, fmt.tprintf("%d.hckeys", index), u64(10 + index))
+	}
+	testing.expect_value(t, len(config.key_backups), KEY_BACKUPS_NOTED_MAX)
+	testing.expect_value(t, config.key_backups[0].path, "0.hckeys")
+
+	clone := Config_clone(config)
+	defer Config_deinit(&clone)
+	testing.expect_value(t, len(clone.key_backups), KEY_BACKUPS_NOTED_MAX)
+	testing.expect_value(t, clone.key_backups[1].path, "1.hckeys")
+	testing.expect_value(t, clone.key_backups[1].made_at, 11)
+}

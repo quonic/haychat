@@ -112,6 +112,8 @@ Config :: struct {
 	device_lists:              [dynamic]string `json:"device_lists,omitempty"`,
 	own_devices:               [dynamic]ConfigOwnDevice `json:"own_devices,omitempty"`,
 	older_encryption_keys:     [dynamic]ConfigOlderKey `json:"older_encryption_keys,omitempty"`,
+	// The key backups that this computer wrote, oldest first: files that bring back the account.
+	key_backups:               [dynamic]ConfigKeyBackup `json:"key_backups,omitempty"`,
 	// device_private_key and older_encryption_keys, expanded once (Config_loadDeviceKeys). In
 	// memory only and owned like kem.
 	device:                    ConfigDevice `json:"-"`,

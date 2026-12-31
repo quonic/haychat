@@ -7,8 +7,8 @@ import "ui"
 // Settings → Devices (#86 MD5) and the notice about this account's computers above the panes. What
 // they say and do is in devices_window.odin.
 //
-// Widget IDs, for the UI script: devices-rename and devices-remove with the row's number,
-// devices-name, devices-name-save, devices-name-cancel, devices-remove-confirm,
+// Widget IDs, for the UI script: devices-add, devices-rename and devices-remove with the row's
+// number, devices-name, devices-name-save, devices-name-cancel, devices-remove-confirm,
 // devices-remove-cancel, devices-choose with the row's number, devices-choose-confirm; the
 // notice's buttons are device-notice with a number (OwnDeviceAnswer).
 
@@ -21,6 +21,7 @@ DevicesAction :: enum u8 {
 	None,
 	AskName,
 	AskRemove,
+	Add,
 	Pick,
 	Replace,
 	SaveName,
@@ -56,6 +57,10 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		click.action = viewDevicesName(state, ctx, &column)
 	case .Remove:
 		click.action = viewDevicesRemoval(state, ctx, &column)
+	case .Add:
+		if viewAddComputer(state, ctx, &column, scrollID, area) {
+			click.action = .Back
+		}
 	}
 	contentH := column.y + ui.dp(ctx, SETTINGS_SECTION_GAP) - top
 	ui.scrollEnd(ctx, scrollID, area)
@@ -79,6 +84,8 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		State_devicesSaveName(state)
 	case .Remove:
 		State_devicesRemove(state)
+	case .Add:
+		State_devicesAdd(state)
 	case .Back:
 		State_devicesShowPage(state, .List)
 	case .Notice:
@@ -136,6 +143,11 @@ viewDevicesList :: proc(
 			}
 		}
 		_ = ui.cutTop(column, labelGap * 2)
+	}
+	_ = ui.cutTop(column, labelGap)
+	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+	if serverSettingsButton(ctx, &row, ui.idOf("devices-add"), "Add a computer…", .Primary) {
+		click.action = .Add
 	}
 	return
 }

@@ -1167,6 +1167,7 @@ testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
 	// Entries of a later version (#307).
 	alice.unknown = strings.clone(`"later_key": "abc"`)
 	alice.servers[1].unknown = strings.clone(`"later_server_key": 7`)
+	Config_noteKeyBackup(&alice, "/home/alice/keys.hckeys", 1)
 	testing.expect(t, !strings.contains(testText(alice), "later"), "expected them not exported")
 	state := State_initFromConfig(alice)
 	defer State_deinit(&state)

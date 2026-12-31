@@ -24,6 +24,10 @@ tag of that repository.
 
 > Twemoji by Twitter, Inc. and contributors — CC-BY 4.0 — https://twemoji.twitter.com
 
+**EFF's long word list** (both clients embed it, for the passphrases they suggest):
+
+> Word list by the Electronic Frontier Foundation — CC-BY 4.0 — https://www.eff.org/dice
+
 ## What Each Artifact Contains
 
 "Linked from the system" means the artifact does not contain that library: the binary loads
@@ -61,6 +65,7 @@ the copy installed on the machine, which comes with its own licence from the dis
 | libwebp 1.6.0 (its decoder)           | BSD-3-Clause + patent grant | -              | -              | system, at runtime         | in `haychat-picture-decoder.exe` |
 | Inter fonts                           | SIL OFL 1.1                 | -              | -              | embedded                   | embedded                         |
 | Twemoji-Mozilla font                  | CC BY 4.0                   | -              | -              | embedded                   | embedded                         |
+| EFF's long word list                  | CC BY 4.0                   | -              | -              | embedded                   | embedded                         |
 | Microsoft C runtime                   | Visual Studio licence       | -              | -              | -                          | compiled in                      |
 
 The server image is Fedora (`fedora-minimal:44`); every Fedora package in it, including
@@ -314,6 +319,13 @@ GCC Runtime Library Exception, which asks for no notice.
 - Licence: CC BY 4.0 for the artwork (`licenses/Twemoji-Mozilla-CCBY.txt`)
 - Twemoji artwork copyright Twitter, Inc. and contributors; the font is Mozilla's
   twemoji-colr build.
+- Required: attribution. See [Required Credits](#required-credits).
+
+### EFF's Long Word List (both clients, embedded)
+
+- Licence: CC BY 4.0 (`licenses/eff-long-wordlist-CCBY.txt`), as EFF's copyright policy says of
+  its original material (https://www.eff.org/copyright)
+- By the Electronic Frontier Foundation. The numbers for dice in front of the words were left out.
 - Required: attribution. See [Required Credits](#required-credits).
 
 ### Microsoft C Runtime (Windows client)

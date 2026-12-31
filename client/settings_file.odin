@@ -101,6 +101,7 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"device_lists",
 	"own_devices",
 	"older_encryption_keys",
+	"key_backups",
 	// What the user said of copies of this very profile.
 	"servers.copy_question_after",
 	// Of config.json's format; this file has a version of its own.

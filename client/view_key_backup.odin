@@ -13,7 +13,8 @@ import "ui"
 // Widget IDs, for the UI script: keys-export-passphrase, keys-export-repeat, keys-export,
 // keys-export-messages (its box), keys-choose, keys-import-passphrase, keys-restore, keys-stop,
 // keys-done; keys-add-messages, keys-confirm-export, keys-accept (the box), keys-confirm,
-// keys-confirm-cancel; settings-restore-keys (first run).
+// keys-confirm-cancel; settings-restore-keys (first run). Add a computer… has the export's, and
+// keys-other-words, keys-own-passphrase, keys-add-computer-done.
 
 KEY_BACKUP_EXPORT_INTRO ::
 	"Your account is a set of keys that only this computer has. If they are lost, nobody can " +
@@ -22,6 +23,9 @@ KEY_BACKUP_EXPORT_INTRO ::
 KEY_BACKUP_MESSAGES_NOTE ::
 	"The encrypted messages this computer keeps, so that another one can show them too. Files " +
 	"that were sent with them are not in the backup."
+// When the box is not ticked.
+KEY_BACKUP_WITHOUT_OWN_MESSAGES_NOTE ::
+	"A computer that you set up with this file will not have your encrypted messages."
 KEY_BACKUP_PASSPHRASE_NOTE ::
 	"At least 12 characters; a few unrelated words work well. Nobody can reset it, so keep it " +
 	"somewhere safe."
@@ -114,6 +118,8 @@ KeysAction :: enum u8 {
 	ExportFirst,
 	Accept,
 	Cancel,
+	OtherWords,
+	OwnPassphrase,
 }
 
 viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
@@ -147,8 +153,8 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 	switch action {
 	case .None:
 		return
-	case .Export:
-		State_requestKeyBackupExport(state, ctx.window)
+	case .Export, .ToggleMessages, .Stop, .OtherWords, .OwnPassphrase:
+		State_keyBackupExportAct(state, ctx, action)
 	case .Choose:
 		State_requestKeyBackupFile(state, ctx.window)
 	case .Restore:
@@ -159,10 +165,6 @@ viewKeyBackup :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		} else {
 			State_closeSettings(state)
 		}
-	case .ToggleMessages:
-		form.leaveOutMessages = !form.leaveOutMessages
-	case .Stop:
-		State_keyBackupStop(state)
 	case .AddOnly:
 		State_keyBackupAddOnly(state)
 	case .Accept:
@@ -260,6 +262,194 @@ viewKeyBackupConfirmed :: proc(
 	return
 }
 
+// The passphrase twice, or the suggested words and the same typed once; what goes into the file;
+// and in row the button that asks where to save it.
+@(private = "file")
+viewKeyBackupExport :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	row: ^ui.Rect,
+	buttonText: string,
+) -> (
+	action: KeysAction,
+) {
+	form := &state.keyBackup
+	theme := ctx.theme
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
+	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
+	buttonH := ui.dp(ctx, ROW_HEIGHT + 4)
+	busy := form.phase != .Idle
+	entered := false
+	if form.suggested {
+		keysLabel(ctx, column, "Its passphrase. Write it down.")
+		words := string(form.exportPassphrase[:])
+		height := ui.wrappedTextHeight(ctx, words, column.w, .Bold)
+		ui.wrappedLabel(ctx, ui.cutTop(column, height), words, theme.fg, .Bold)
+		_ = ui.cutTop(column, labelGap * 2)
+		choices := ui.cutTop(column, buttonH)
+		otherID, ownID := ui.idOf("keys-other-words"), ui.idOf("keys-own-passphrase")
+		if serverSettingsButton(ctx, &choices, otherID, "Other words", .Plain) {
+			action = .OtherWords
+		}
+		if serverSettingsButton(ctx, &choices, ownID, "Choose my own", .Plain) {
+			action = .OwnPassphrase
+		}
+	} else {
+		entered = keysPassphrase(
+			ctx,
+			column,
+			ui.idOf("keys-export-passphrase"),
+			"Passphrase",
+			&form.exportPassphrase,
+		)
+		serverSettingsWrapped(ctx, column, KEY_BACKUP_PASSPHRASE_NOTE, theme.fgMuted)
+	}
+	_ = ui.cutTop(column, sectionGap)
+	entered |= keysPassphrase(
+		ctx,
+		column,
+		ui.idOf("keys-export-repeat"),
+		form.suggested ? "Type the five words" : "Passphrase again",
+		&form.exportRepeat,
+	)
+	_ = ui.cutTop(column, labelGap)
+	if bytes := State_keyBackupMessageBytes(state); bytes > 0 {
+		label := fmt.tprintf("Include my messages (%s)", attachmentSizeText(u64(bytes)))
+		boxID := ui.idOf("keys-export-messages")
+		if adminCheckbox(ctx, column, boxID, label, !form.leaveOutMessages, !busy) {
+			action = .ToggleMessages
+		}
+		_ = ui.cutTop(column, labelGap)
+		if form.leaveOutMessages {
+			note :: KEY_BACKUP_WITHOUT_OWN_MESSAGES_NOTE
+			serverSettingsWrapped(ctx, column, note, theme.warning)
+		} else {
+			serverSettingsWrapped(ctx, column, KEY_BACKUP_MESSAGES_NOTE, theme.fgMuted)
+		}
+		_ = ui.cutTop(column, sectionGap)
+	}
+	row^ = ui.cutTop(column, buttonH)
+	style := busy ? ServerSettingsButtonStyle.Plain : .Primary
+	if serverSettingsButton(ctx, row, ui.idOf("keys-export"), buttonText, style) || entered {
+		action = .Export
+	}
+	if form.phase == .Exporting {
+		action = viewKeyBackupProgress(state, ctx, row, "Writing the backup…")
+	}
+	return
+}
+
+// What the export's part of a page was clicked for.
+@(private = "file")
+State_keyBackupExportAct :: proc(state: ^State, ctx: ^ui.Context, action: KeysAction) {
+	#partial switch action {
+	case .Export:
+		State_requestKeyBackupExport(state, ctx.window)
+	case .ToggleMessages:
+		state.keyBackup.leaveOutMessages = !state.keyBackup.leaveOutMessages
+	case .Stop:
+		State_keyBackupStop(state)
+	case .OtherWords:
+		State_keyBackupSuggest(state)
+	case .OwnPassphrase:
+		State_keyBackupOwnPassphrase(state)
+	}
+}
+
+ADD_COMPUTER_FILE_STEP ::
+	"1. HayChat writes a file with your account, your contacts and your messages%s. It is locked " +
+	"with a passphrase."
+ADD_COMPUTER_CARRY_STEP :: "2. Take the file to the other computer, on a USB stick for instance."
+ADD_COMPUTER_RESTORE_STEP ::
+	"3. Start HayChat there and choose \"Restore from a key backup…\". You need the passphrase."
+ADD_COMPUTER_WARNING ::
+	"Whoever has this file and the passphrase has your account. Never give both to anybody, and " +
+	"never send them the same way. Nobody from HayChat will ask for them."
+ADD_COMPUTER_SAVED_NOTE ::
+	"Take it to the other computer, start HayChat there and choose \"Restore from a key " +
+	"backup…\". When it asks whether the old computer is still in use, answer \"Yes, keep " +
+	"both\". Use the file soon: what is written before you do can be missing there."
+
+// Settings → Devices → Add a computer…: the export of a key backup with the words that it needs
+// there (plan 11.1). Returns whether the page is done with.
+viewAddComputer :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	scrollID: ui.ID,
+	area: ui.Rect,
+) -> (
+	back: bool,
+) {
+	form := &state.keyBackup
+	theme := ctx.theme
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
+	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
+	title := ui.cutTop(column, ui.lineHeight(ctx, .Bold))
+	ui.label(ctx, title, "Use your account on another computer", theme.fg, .Bold)
+	_ = ui.cutTop(column, sectionGap)
+	if len(form.exportedPath) > 0 {
+		saved := fmt.tprintf("Saved to %s", form.exportedPath)
+		serverSettingsWrapped(ctx, column, saved, theme.success)
+		viewKeyBackupSkipped(ctx, column, form.exportedSkipped)
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, ADD_COMPUTER_SAVED_NOTE, theme.fg)
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, ADD_COMPUTER_WARNING, theme.warning)
+		_ = ui.cutTop(column, sectionGap)
+		row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+		// It comes by itself when the file is written.
+		ui.beginGuard(ctx, ui.idOf("keys-add-computer-guard"))
+		defer ui.endGuard(ctx)
+		return serverSettingsButton(ctx, &row, ui.idOf("keys-add-computer-done"), "Done", .Primary)
+	}
+	size := ""
+	if bytes := State_keyBackupMessageBytes(state); bytes > 0 && !form.leaveOutMessages {
+		size = fmt.tprintf(" (%s)", attachmentSizeText(u64(bytes)))
+	}
+	fileStep := fmt.tprintf(ADD_COMPUTER_FILE_STEP, size)
+	for step in ([]string{fileStep, ADD_COMPUTER_CARRY_STEP, ADD_COMPUTER_RESTORE_STEP}) {
+		serverSettingsWrapped(ctx, column, step, theme.fg)
+		_ = ui.cutTop(column, labelGap)
+	}
+	serverSettingsWrapped(ctx, column, ADD_COMPUTER_WARNING, theme.warning)
+	_ = ui.cutTop(column, sectionGap)
+	row: ui.Rect
+	action := viewKeyBackupExport(state, ctx, column, &row, "Choose where to save it…")
+	if form.phase != .Exporting {
+		back = serverSettingsButton(ctx, &row, ui.idOf("keys-done"), "Cancel", .Plain)
+	}
+	resultTop := column.y
+	if len(form.exportError) > 0 {
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, form.exportError, theme.danger)
+	} else if form.phase != .Idle && form.phase != .Exporting {
+		_ = ui.cutTop(column, labelGap)
+		busy := "HayChat is still busy with a backup. Look at Settings → Keys."
+		serverSettingsWrapped(ctx, column, busy, theme.warning)
+	}
+	keysShowResult(ctx, form, .Export, scrollID, area, resultTop, column.y)
+	if action != .None {
+		State_keyBackupExportAct(state, ctx, action)
+		ui.requestFrame(ctx)
+	}
+	return
+}
+
+// Conversations that did not read, and are not in the backup.
+@(private = "file")
+viewKeyBackupSkipped :: proc(ctx: ^ui.Context, column: ^ui.Rect, count: int) {
+	if count > 0 {
+		skipped := fmt.tprintf(
+			"The kept messages of %d %s could not be read and are not in it.",
+			count,
+			count == 1 ? "conversation" : "conversations",
+		)
+		serverSettingsWrapped(ctx, column, skipped, ctx.theme.warning)
+	}
+}
+
 @(private = "file")
 viewKeyBackupForms :: proc(
 	state: ^State,
@@ -309,40 +499,9 @@ viewKeyBackupForms :: proc(
 		keysLabel(ctx, column, "Back up your keys")
 		serverSettingsWrapped(ctx, column, KEY_BACKUP_EXPORT_INTRO, theme.fgMuted)
 		_ = ui.cutTop(column, sectionGap)
-		entered := keysPassphrase(
-			ctx,
-			column,
-			ui.idOf("keys-export-passphrase"),
-			"Passphrase",
-			&form.exportPassphrase,
-		)
-		serverSettingsWrapped(ctx, column, KEY_BACKUP_PASSPHRASE_NOTE, theme.fgMuted)
-		_ = ui.cutTop(column, sectionGap)
-		entered |= keysPassphrase(
-			ctx,
-			column,
-			ui.idOf("keys-export-repeat"),
-			"Passphrase again",
-			&form.exportRepeat,
-		)
-		_ = ui.cutTop(column, labelGap)
-		if bytes := State_keyBackupMessageBytes(state); bytes > 0 {
-			label := fmt.tprintf("Include my messages (%s)", attachmentSizeText(u64(bytes)))
-			boxID := ui.idOf("keys-export-messages")
-			if adminCheckbox(ctx, column, boxID, label, !form.leaveOutMessages, !busy) {
-				action = .ToggleMessages
-			}
-			_ = ui.cutTop(column, labelGap)
-			serverSettingsWrapped(ctx, column, KEY_BACKUP_MESSAGES_NOTE, theme.fgMuted)
-			_ = ui.cutTop(column, sectionGap)
-		}
-		row := ui.cutTop(column, buttonH)
-		exportID := ui.idOf("keys-export")
-		if serverSettingsButton(ctx, &row, exportID, "Export…", mainStyle) || entered {
-			action = .Export
-		}
-		if form.phase == .Exporting {
-			action = viewKeyBackupProgress(state, ctx, &row, "Writing the backup…")
+		row: ui.Rect
+		if export := viewKeyBackupExport(state, ctx, column, &row, "Export…"); export != .None {
+			action = export
 		}
 		resultTop := column.y
 		if len(form.exportError) > 0 {
@@ -352,14 +511,7 @@ viewKeyBackupForms :: proc(
 			_ = ui.cutTop(column, labelGap)
 			saved := fmt.tprintf("Saved to %s", form.exportedPath)
 			serverSettingsWrapped(ctx, column, saved, theme.success)
-			if form.exportedSkipped > 0 {
-				skipped := fmt.tprintf(
-					"The kept messages of %d %s could not be read and are not in it.",
-					form.exportedSkipped,
-					form.exportedSkipped == 1 ? "conversation" : "conversations",
-				)
-				serverSettingsWrapped(ctx, column, skipped, theme.warning)
-			}
+			viewKeyBackupSkipped(ctx, column, form.exportedSkipped)
 			serverSettingsWrapped(ctx, column, KEY_BACKUP_EXPORTED_NOTE, theme.fgMuted)
 		}
 		keysShowResult(ctx, form, .Export, scrollID, area, resultTop, column.y)

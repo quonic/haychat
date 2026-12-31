@@ -17,6 +17,7 @@ DevicesPage :: enum u8 {
 	List,
 	Rename,
 	Remove, // The confirmation
+	Add, // A key backup for another computer (view_key_backup.odin)
 }
 
 DevicesForm :: struct {
@@ -372,6 +373,14 @@ State_devicesSaveName :: proc(state: ^State) {
 		return
 	}
 	State_devicesShowPage(state, .List)
+}
+
+// Add a computer…, with a passphrase that nobody can guess.
+State_devicesAdd :: proc(state: ^State) {
+	State_keyBackupForget(state)
+	State_devicesShowPage(state, .Add)
+	State_messageCacheRequestUsage(state)
+	State_keyBackupSuggest(state)
 }
 
 // The chosen computer goes, and this one takes its place.

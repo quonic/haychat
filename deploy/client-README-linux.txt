@@ -117,3 +117,5 @@ from your distribution, with its licences. haychat-picture-decoder is HayChat's 
 contains nothing but the Odin core library.
 
 Emoji: Twemoji by Twitter, Inc. and contributors — CC-BY 4.0 — https://twemoji.twitter.com
+Suggested passphrases: Word list by the Electronic Frontier Foundation — CC-BY 4.0 —
+https://www.eff.org/dice

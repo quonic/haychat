@@ -42,6 +42,16 @@ ConfigOwnDevice :: struct {
 	gone:       bool,
 }
 
+// A key backup that this computer wrote. Whoever has the file and its passphrase has the account,
+// so the user has to be told of them once the account gets another passphrase (#86 MD6).
+ConfigKeyBackup :: struct {
+	path:    string,
+	made_at: u64, // Unix seconds
+}
+
+// Only the newest are kept.
+KEY_BACKUPS_NOTED_MAX :: 50
+
 ConfigOlderKey_deinit :: proc(key: ^ConfigOlderKey) {
 	common.wipeAndDeleteString(&key.private_key)
 	common.wipeAndDeleteString(&key.kem_seed)
@@ -88,6 +98,10 @@ Config_cloneDevices :: proc(clone: ^Config, config: Config) {
 			},
 		)
 	}
+	clone.key_backups = make([dynamic]ConfigKeyBackup, 0, len(config.key_backups))
+	for backup in config.key_backups {
+		append(&clone.key_backups, ConfigKeyBackup{strings.clone(backup.path), backup.made_at})
+	}
 	clone.older_encryption_keys = make(
 		[dynamic]ConfigOlderKey,
 		0,
@@ -127,6 +141,11 @@ Config_deinitDevices :: proc(config: ^Config) {
 	}
 	delete(config.own_devices)
 	config.own_devices = nil
+	for backup in config.key_backups {
+		delete(backup.path)
+	}
+	delete(config.key_backups)
+	config.key_backups = nil
 	for &key in config.older_encryption_keys {
 		ConfigOlderKey_deinit(&key)
 	}
@@ -579,6 +598,22 @@ Config_knowDevice :: proc(config: ^Config, deviceKey: common.DevicePublicKeyByte
 	key := deviceKey
 	append(&config.own_devices, ConfigOwnDevice{device_key = common.encodeBytesToHex(key[:])})
 	return true
+}
+
+// Notes a key backup that was written to path. One that it replaced there is gone.
+Config_noteKeyBackup :: proc(config: ^Config, path: string, now: u64) {
+	backups := &config.key_backups
+	oldest := len(backups) >= KEY_BACKUPS_NOTED_MAX ? 0 : -1
+	for backup, index in backups {
+		if backup.path == path {
+			oldest = index
+		}
+	}
+	if oldest >= 0 {
+		delete(backups[oldest].path)
+		ordered_remove(backups, oldest)
+	}
+	append(backups, ConfigKeyBackup{strings.clone(path), now})
 }
 
 DEVICE_NAME_MAX_BYTES :: 64
