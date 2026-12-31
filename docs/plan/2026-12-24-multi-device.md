@@ -828,6 +828,9 @@ the names of the client's newest lists and the sign-in number there as well. Bot
 observer something: that an account has several devices, when one was added or removed, and how
 often this one signs in. They are exchanged after the sign-in instead, sealed.
 
+> **Since protocol 56** (#290, `docs/plan/2026-12-30-private-sign-in.md`) the device key and all of
+> `ClientAuthRequest` are sealed. Nothing else of this section changed.
+
 What the server answers:
 
 - **Known, active device:** `ServerAuthSuccess`, with the names of the account's newest lists on
@@ -865,7 +868,8 @@ than `ServerDeviceListRequired` or `ServerDeviceRefused`. So whoever watches the
 "this server knows this device" from "it does not, or it refuses it". They can already tell a
 sign-in that succeeded from one that failed, by its length and by what follows. New is only that
 they notice when a computer is new to its account. They do not learn how many devices there are.
-Hiding it needs answers of one size, which belongs to #290's second step.
+Protocol 56 pads every answer, so that only `ServerDeviceRefused` with long lists still stands out
+by its length. What follows the answer still tells whether the sign-in worked.
 
 `HAYCHAT_ADMIN_PUBLIC_KEY` stays an account key. The operator changes nothing.
 
