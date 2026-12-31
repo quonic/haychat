@@ -483,7 +483,9 @@ State_lostAnswerText :: proc(state: ^State, place: RoomLostPlace) -> string {
 	case .AddedBefore:
 		why = " The server helps only with people who were added on the day that you named or later."
 	case .AddedTooLongAgo:
-		why = " The server helps only with people who were added in the last 90 days."
+		why =
+			" The server helps only with people who were added in the 90 days before the computer " +
+			"was removed."
 	case .DayUnknown:
 		why = " The server helps only when it knows since when somebody else had the computer."
 	}

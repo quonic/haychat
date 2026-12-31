@@ -712,13 +712,26 @@ testAMemberAsksTheServer :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the reason, got %q", text),
 	)
 
+	// The 90 days are not from today: they end when the computer was removed.
+	assert(
+		State_removeLostDevice(tower, net.phone.key, 1_650_000_000) == .Done,
+		"expected another day taken",
+	)
+	State_roomLogsTick(tower)
+	says(tower, .AddedTooLongAgo)
+	text = State_lostAnswerText(tower, State_lostPlaces(tower)[0])
+	assert(
+		len(asked) == 3 && strings.contains(text, "90 days before the computer was removed"),
+		fmt.tprintf("expected the reason, got %q", text),
+	)
+
 	// An earlier day, and the server does it.
 	assert(
 		State_removeLostDevice(tower, net.phone.key, 1_600_000_000) == .Done,
 		"expected another day taken",
 	)
 	State_roomLogsTick(tower)
-	assert(len(asked) == 3 && asked[2].since == 1_600_000_000, "expected the server asked again")
+	assert(len(asked) == 4 && asked[3].since == 1_600_000_000, "expected the server asked again")
 	says(tower, .Removed)
 	assert(writes(&net, .Tower, "not yet") == {}, "expected the log to count, not the answer")
 	roomNetAppend(&net, .Remove, net.carol)

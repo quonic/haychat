@@ -1213,7 +1213,8 @@ members would have ended up with different rooms.)
    out" may wait for a manager who does not exist. So both messages in item 4 have the button "**Let
    Mallory stay**", and so has the grey line below on her own computers. With it she can write there
    again. The dialog says it above the answers: "Until everybody you take out is gone, this computer
-   writes nothing in that room. You can change your answer later."
+   writes nothing in that room. You can change your answer later." (As built it says that "May
+   stay" can be changed later, and that "Take out" happens at once where she may do it.)
 
 | The laptop signed | Undo |
 | --- | --- |
@@ -2796,8 +2797,9 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - The server cannot tell which computer signed with the account key before the first one got a key of
   its own (4.2). For whom that one let in before, a manager has to act.
 - Between hearing that a computer was removed and hearing that it was lost, another computer can write
-  in the room. Both go out together in the urgent lane, but by the list alone nobody knows why it was
-  removed.
+  in the room. They come by two ways: the list goes to the server, which hands it on, and the word goes
+  from computer to computer in the urgent lane. By the list alone nobody knows why the computer was
+  removed, and a server can hold the word back.
 
 ## 13. How this fits forward secrecy (#85, PR #279)
 

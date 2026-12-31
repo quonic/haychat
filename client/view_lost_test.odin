@@ -69,6 +69,7 @@ testWhatALostComputerDidIsAskedInTheWindow :: proc(t: ^testing.T) {
 	DevicesViewTest_click(t, &test, ui.idOf("device-notice", int(OwnDeviceAnswer.ShowLost)))
 	testing.expect_value(t, desktop.devices.page, DevicesPage.Lost)
 	expectShown(t, &test, "added User 53 to #secret on ")
+	expectShown(t, &test, DEVICES_LOST_ROOMS_TEXT) // what a click does at once, before the click
 	testing.expect(t, !hasWidget(&test, ui.idOf("lost-all")), "expected no button for one")
 	testing.expect(t, !hasWidget(&test, ui.idOf("lost-tell", 0)), "expected nobody to tell yet")
 	DevicesViewTest_click(t, &test, ui.idOf("lost-undo", 0))
