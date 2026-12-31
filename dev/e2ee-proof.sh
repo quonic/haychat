@@ -216,6 +216,29 @@ field() {
 	printf '%s\n' "${value%\"}"
 }
 
+# hand_out_as FROM TO: the SQL with which a server hands out the account FROM's key, device list and
+# bundle as TO's.
+hand_out_as() {
+	cat <<-SQL
+		CREATE TEMP TABLE swap AS SELECT u.public_key, k.encryption_public_key, k.created_at_unix,
+			k.signature, k.kem_algorithm, k.kem_public_key, k.bundle_version, k.device_lists,
+			d.added_at FROM users u JOIN user_encryption_keys k ON k.user_id = u.id
+			JOIN user_devices d ON d.id = k.device_id WHERE u.id = $1;
+		CREATE TEMP TABLE swap_lists AS SELECT list_hash, list, newest FROM user_device_lists
+			WHERE user_id = $1;
+		UPDATE users SET public_key = NULL WHERE id = $1;
+		UPDATE users SET public_key = (SELECT public_key FROM swap) WHERE id = $2;
+		UPDATE user_devices SET added_at = (SELECT added_at FROM swap) WHERE user_id = $2;
+		INSERT INTO user_device_lists (user_id, list_hash, list, newest)
+			SELECT $2, list_hash, list, newest FROM swap_lists;
+		UPDATE user_encryption_keys k SET encryption_public_key = s.encryption_public_key,
+			created_at_unix = s.created_at_unix, signature = s.signature,
+			kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key,
+			bundle_version = s.bundle_version, device_lists = s.device_lists FROM swap s
+			WHERE k.user_id = $2;
+	SQL
+}
+
 cd "$repo_dir"
 echo "==> [e2ee] building the client"
 odin build client -out:"$client_bin"
@@ -292,16 +315,7 @@ mallory_id=$(user_id a "$mallory")
 mallory_identity=$(config_value m public_key)
 stop_client m
 run_sql "BEGIN;
-CREATE TEMP TABLE swap AS SELECT u.public_key, k.encryption_public_key, k.created_at_unix,
-	k.signature, k.kem_algorithm, k.kem_public_key, k.bundle_version FROM users u
-	JOIN user_encryption_keys k ON k.user_id = u.id WHERE u.id = $mallory_id;
-UPDATE users SET public_key = NULL WHERE id = $mallory_id;
-UPDATE users SET public_key = (SELECT public_key FROM swap) WHERE id = $bob_id;
-UPDATE user_encryption_keys k SET encryption_public_key = s.encryption_public_key,
-	created_at_unix = s.created_at_unix, signature = s.signature,
-	kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key,
-	bundle_version = s.bundle_version FROM swap s
-	WHERE k.user_id = $bob_id;
+$(hand_out_as $mallory_id $bob_id)
 COMMIT;" >/dev/null
 swapped=$(fetch_keys a "$bob_id")
 [[ $(field "$swapped" keyState) == key_changed ]] || fail "alice did not see bob's key change"
@@ -1442,18 +1456,11 @@ for name in kc kd ke kf; do
 	stop_client "$name"
 done
 run_sql "BEGIN;
-CREATE TEMP TABLE swap AS SELECT u.public_key, k.encryption_public_key, k.created_at_unix,
-	k.signature, k.kem_algorithm, k.kem_public_key, k.bundle_version FROM users u
-	JOIN user_encryption_keys k ON k.user_id = u.id WHERE u.id = $kd_id;
-UPDATE users SET public_key = NULL WHERE id = $kd_id;
-UPDATE users SET public_key = (SELECT public_key FROM swap) WHERE id = $kc_id;
-UPDATE user_encryption_keys k SET encryption_public_key = s.encryption_public_key,
-	created_at_unix = s.created_at_unix, signature = s.signature,
-	kem_algorithm = s.kem_algorithm, kem_public_key = s.kem_public_key,
-	bundle_version = s.bundle_version FROM swap s
-	WHERE k.user_id = $kc_id;
+$(hand_out_as $kd_id $kc_id)
+DELETE FROM user_device_lists WHERE user_id IN ($ke_id, $kf_id);
+UPDATE user_devices SET added_at = 0 WHERE user_id IN ($ke_id, $kf_id);
 UPDATE user_encryption_keys SET kem_algorithm = NULL, kem_public_key = NULL,
-	bundle_version = 2
+	bundle_version = 2, device_lists = ''
 	WHERE user_id IN ($ke_id, $kf_id);
 COMMIT;" >/dev/null
 start_client ka3 "$digest_alice" ka

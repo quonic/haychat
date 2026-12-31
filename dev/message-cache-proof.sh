@@ -318,7 +318,7 @@ stats b2 room usable=true damage= messages=5 edits=2 hidden=1 erased=2
 stats b2 dm usable=true damage= messages=3 edits=1 hidden=0 erased=1
 file_id=$(field "$last_stats" fileID)
 key_command b2 key-export-keys "$work_dir/keys.hckeys" "$passphrase"
-[[ "$last_result" == '{"ok":true,'*'"messages":null,'* ]] || fail "bob's export of the keys failed"
+[[ "$last_result" == '{"ok":true,'*'"messages":null'* ]] || fail "bob's export of the keys failed"
 key_command b2 key-export "$work_dir/all.hckeys" "$passphrase"
 [[ "$last_result" == '{"ok":true,'*'"messages":{"conversations":2,'*'"unreadable":0}'* ]] ||
 	fail "the backup does not have bob's two conversations"
