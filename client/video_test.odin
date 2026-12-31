@@ -677,6 +677,49 @@ testVideoSenderLiveBitrateChangeLowersOutput :: proc(t: ^testing.T) {
 	assert(len(decoded.numbers) == 210, "expected every frame still readable")
 }
 
+@(private = "file")
+VIDEO_TEST_DELIVERY_TIME :: 60 * time.Millisecond
+
+@(private = "file")
+videoTestDeliverSlowly :: proc(userdata: rawptr, frame: ^VideoEncodedFrame) {
+	_ = userdata
+	_ = frame
+	time.sleep(VIDEO_TEST_DELIVERY_TIME)
+}
+
+// The encode time is the encoder's: in a call onEncoded waits for the pacer inside the encode
+// call, which is no work of the encoder (#236).
+@(test)
+testVideoSenderEncodeTimeLeavesTheDeliveryOut :: proc(t: ^testing.T) {
+	if !videoTestRequireLibrary(t) {
+		return
+	}
+	source, ok, errorText := videoOpenPatternSource(160, 120, 30, false)
+	assert(ok, fmt.tprintf("pattern source: %s", errorText))
+	sender: VideoSender
+	config := VideoSenderConfig {
+		kind       = .Camera,
+		targetKbps = 200,
+		threads    = 1,
+		onEncoded  = videoTestDeliverSlowly,
+	}
+	assert(VideoSender_open(&sender, config, source), "expected the sender to open")
+	defer VideoSender_close(&sender)
+	FRAMES :: 5
+	started := time.tick_now()
+	for _ in 0 ..< FRAMES {
+		assert(VideoSender_step(&sender) == .Encoded, "expected a frame encoded")
+	}
+	elapsedUS := u64(time.duration_microseconds(time.tick_since(started)))
+	deliveredUS := u64(time.duration_microseconds(FRAMES * VIDEO_TEST_DELIVERY_TIME))
+	stats := VideoSender_stats(&sender)
+	assert(stats.encodeTotalUS > 0 && stats.encodeMaxUS > 0, "expected the encodes counted")
+	assert(
+		stats.encodeTotalUS + deliveredUS <= elapsedUS,
+		fmt.tprintf("%d us of %d us are counted as encoding", stats.encodeTotalUS, elapsedUS),
+	)
+}
+
 // A cap below the source size scales before encoding (keeping the aspect ratio), live too:
 // the new size restarts the encoder with a keyframe.
 @(test)

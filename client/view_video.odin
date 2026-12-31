@@ -229,6 +229,9 @@ viewMonitorPicker :: proc(state: ^State, ctx: ^ui.Context) {
 	if !videoUI.pickerOpen {
 		return
 	}
+	if dueMS := State_videoRefreshMonitorPicker(state, ctx.nowMS); dueMS != 0 {
+		ui.requestFrameAt(ctx, dueMS)
+	}
 	overlayID := ui.idOf("video-monitor-picker")
 	if ui.overlayPressedOutside(ctx, overlayID) {
 		State_videoCloseMonitorPicker(state)
@@ -273,7 +276,8 @@ viewMonitorPicker :: proc(state: ^State, ctx: ^ui.Context) {
 			monitor.primary ? ", primary" : "",
 		)
 		row := ui.cutTop(&content, rowH)
-		if ui.button(ctx, ui.idOf("video-monitor", index), row, text) {
+		if ui.button(ctx, ui.idOf("video-monitor", index), row, text) &&
+		   State_videoPickerSettled(state, ctx.nowMS) {
 			chosen = index
 		}
 		_ = ui.cutTop(&content, gap)

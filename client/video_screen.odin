@@ -33,8 +33,9 @@ VideoScreenBackend :: enum {
 	DXGI,
 }
 
-// One display as SDL reports it. On X11 the bounds are root window pixels; on Windows
-// desktop pixels, and handle is its HMONITOR (nil elsewhere), which screen:dxgi opens by.
+// One display as SDL reports it, or on X11 one monitor as RandR does. On X11 the bounds are root
+// window pixels; on Windows desktop pixels, and handle is its HMONITOR (nil elsewhere), which
+// screen:dxgi opens by.
 VideoScreenMonitor :: struct {
 	index:      int,
 	id:         SDL.DisplayID,
@@ -44,6 +45,9 @@ VideoScreenMonitor :: struct {
 	height:     int,
 	primary:    bool,
 	handle:     rawptr,
+	// X11 with RandR: the output, by which the share finds this monitor again whatever changed
+	// since the list was read; else 0.
+	output:     uint,
 	nameBuffer: [128]u8,
 	nameLength: int,
 }
@@ -90,10 +94,12 @@ videoParseScreenSpec :: proc(rest: string) -> (spec: VideoSourceSpec, ok: bool) 
 	return {kind = kind, fps = fps, display = display}, true
 }
 
-// videoScreenMonitors lists SDL's displays in SDL's order, and names SDL's video driver
-// ("x11", "wayland", ...; borrowed from SDL). It needs SDL's video subsystem: the GUI has it;
-// otherwise it is started for the call and stopped again (the headless harness). ok is false
-// when SDL has no video.
+// videoScreenMonitors lists the monitors, the primary one first, and names SDL's video driver
+// ("x11", "wayland", ...; borrowed from SDL). They are SDL's displays, but on X11 RandR's
+// outputs as they are now (videoScreenX11Monitors), because SDL does not notice every change
+// there. It needs SDL's video subsystem: the GUI has it; otherwise it is started for the call
+// and stopped again (the headless harness). ok is false when SDL has no video, or the monitors
+// could not be read.
 videoScreenMonitors :: proc(
 	allocator := context.allocator,
 ) -> (
@@ -113,6 +119,14 @@ videoScreenMonitors :: proc(
 	}
 	driver = string(SDL.GetCurrentVideoDriver())
 	// The driver's name is a static string in SDL, valid after the subsystem stops.
+	when ODIN_OS == .Linux {
+		if driver == "x11" {
+			known: bool
+			if monitors, known, ok = videoScreenX11Monitors("", allocator); known {
+				return monitors, driver, ok
+			}
+		}
+	}
 	count: i32
 	ids := SDL.GetDisplays(&count)
 	if ids == nil {
@@ -200,7 +214,13 @@ videoOpenScreenSpec :: proc(
 	case .ScreenX11:
 		result: VideoScreenOpenResult
 		source, ok = videoOpenScreenX11(
-			{display = spec.display, fps = spec.fps, paced = paced, drawCursor = true},
+			{
+				display = spec.display,
+				output = spec.output,
+				fps = spec.fps,
+				paced = paced,
+				drawCursor = true,
+			},
 			&result,
 			allocator,
 		)
@@ -295,8 +315,10 @@ VideoScreenPortalOptions :: struct {
 VideoScreenX11Options :: struct {
 	// The X display (empty: $DISPLAY).
 	displayName: string,
-	// The SDL display index (-1: the primary one), used unless rect is set.
+	// The index in videoScreenMonitors (-1: the primary one), used unless output or rect is set.
 	display:     int,
+	// VideoScreenMonitor.output of the monitor to capture, or 0.
+	output:      uint,
 	// Root window pixels to capture (tests; zero takes the monitor's bounds).
 	rect:        VideoScreenRect,
 	fps:         int,

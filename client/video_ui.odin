@@ -7,6 +7,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import SDL "vendor:sdl3"
@@ -77,6 +78,8 @@ VideoUIState :: struct {
 	pickerOpen:          bool,
 	monitors:            [dynamic]VideoScreenMonitor,
 	monitorsDriver:      string, // SDL's static string
+	monitorsReadMS:      u64, // the UI's clock
+	monitorsChangedMS:   u64,
 	// Settings → Video.
 	settingsVisible:     bool,
 	previewWanted:       bool,
@@ -232,7 +235,59 @@ State_videoToggleScreen :: proc(state: ^State) {
 	_ = State_videoStartScreen(state)
 }
 
-// Lists the monitors (SDL's displays: main thread) for the picker.
+// How often the open picker reads the monitors again on X11, where no event tells of every change.
+VIDEO_PICKER_REFRESH_MS :: 1000
+// A click this soon after the list changed was meant for the row that was there before.
+VIDEO_PICKER_SETTLE_MS :: 500
+
+// Reads the monitors again while the picker is open on X11; returns when to do it next, 0 for
+// never. One read takes about a millisecond on a local display. read is another one in tests.
+State_videoRefreshMonitorPicker :: proc(
+	state: ^State,
+	nowMS: u64,
+	read := videoScreenMonitors,
+) -> (
+	dueMS: u64,
+) {
+	ui := &state.videoUI
+	if !ui.pickerOpen || ui.monitorsDriver != "x11" {
+		return 0
+	}
+	if ui.monitorsReadMS == 0 {
+		// Just opened, with a new list.
+		ui.monitorsReadMS = nowMS
+	} else if nowMS >= ui.monitorsReadMS + VIDEO_PICKER_REFRESH_MS {
+		ui.monitorsReadMS = nowMS
+		if monitors, _, ok := read(context.allocator); ok && len(monitors) > 0 {
+			State_videoSetPickerMonitors(state, monitors, nowMS)
+		} else {
+			delete(monitors)
+		}
+	}
+	return ui.monitorsReadMS + VIDEO_PICKER_REFRESH_MS
+}
+
+// Shows monitors (owned from here) in the picker.
+State_videoSetPickerMonitors :: proc(
+	state: ^State,
+	monitors: [dynamic]VideoScreenMonitor,
+	nowMS: u64,
+) {
+	ui := &state.videoUI
+	if !slice.equal(ui.monitors[:], monitors[:]) {
+		ui.monitorsChangedMS = nowMS
+	}
+	delete(ui.monitors)
+	ui.monitors = monitors
+}
+
+// Whether a click on a row is meant for the monitor that is there now.
+State_videoPickerSettled :: proc(state: ^State, nowMS: u64) -> bool {
+	changed := state.videoUI.monitorsChangedMS
+	return changed == 0 || nowMS >= changed + VIDEO_PICKER_SETTLE_MS
+}
+
+// Lists the monitors (it asks SDL: main thread) for the picker.
 State_videoOpenMonitorPicker :: proc(state: ^State) {
 	ui := &state.videoUI
 	delete(ui.monitors)
@@ -246,6 +301,8 @@ State_videoOpenMonitorPicker :: proc(state: ^State) {
 		return
 	}
 	ui.pickerOpen = true
+	ui.monitorsReadMS = 0
+	ui.monitorsChangedMS = 0
 }
 
 State_videoCloseMonitorPicker :: proc(state: ^State) {
@@ -254,10 +311,11 @@ State_videoCloseMonitorPicker :: proc(state: ^State) {
 	state.videoUI.monitors = nil
 }
 
-// The picker's choice: share monitor index (an index into videoScreenMonitors).
+// The picker's choice: share the monitor in row index of the open picker.
 State_videoShareMonitor :: proc(state: ^State, index: int) -> bool {
+	output := state.videoUI.monitors[index].output
 	State_videoCloseMonitorPicker(state)
-	State_videoSetScreenDisplay(state, index)
+	State_videoSetScreenDisplay(state, index, output)
 	return State_videoStartScreen(state)
 }
 
