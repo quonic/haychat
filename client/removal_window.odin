@@ -78,6 +78,13 @@ DEVICE_REMOVAL_WARNING ::
 	"Your account's key is on it without a passphrase, so whoever has it can add it again. If it " +
 	"is in somebody else's hands, this account is no longer safe: make a new one, and ask an admin " +
 	"to ban this one."
+// The account has a passphrase, and nobody said here that the computer has the key only locked. The
+// first key backup of an account cannot say it either: it is written with the passphrase that it
+// sets, just before the open key goes from there (State_accountLockTick).
+DEVICE_REMOVAL_UNSURE_WARNING ::
+	"This computer does not know whether your account's key is locked there. It is if HayChat was " +
+	"signed in there after you set your passphrase. If not, whoever has it can add it again, and " +
+	"this account is no longer safe: make a new one, and ask an admin to ban this one."
 DEVICE_REMOVAL_LOCKED_WARNING ::
 	"Your account's key is on it too, locked with your passphrase. Whoever has the computer can " +
 	"try passphrases for as long as they like. If yours is short or used elsewhere, your account " +
@@ -106,16 +113,17 @@ State_deviceRemovalWarning :: proc(
 	state: ^State,
 	deviceKey: common.DevicePublicKeyBytes,
 ) -> string {
-	if state.config.lockedKey != {} {
-		switch Config_deviceKeyProtection(state.config, deviceKey) {
-		case .Protected:
-			return DEVICE_REMOVAL_LOCKED_WARNING
-		case .OlderPassphrase:
-			return DEVICE_REMOVAL_OLDER_WARNING
-		case .Unprotected:
-		}
+	if state.config.lockedKey == {} {
+		return DEVICE_REMOVAL_WARNING
 	}
-	return DEVICE_REMOVAL_WARNING
+	switch Config_deviceKeyProtection(state.config, deviceKey) {
+	case .Protected:
+		return DEVICE_REMOVAL_LOCKED_WARNING
+	case .OlderPassphrase:
+		return DEVICE_REMOVAL_OLDER_WARNING
+	case .Unprotected:
+	}
+	return DEVICE_REMOVAL_UNSURE_WARNING
 }
 
 // ── The page that asks ───────────────────────────────────────────
@@ -316,14 +324,17 @@ State_serversToConfirmText :: proc(state: ^State) -> string {
 }
 
 // Whether a computer that is off the account cannot come back: every server knows of it, and
-// whoever has it does not have the account's key, or not without a passphrase.
+// whoever has it has the account's key only behind a passphrase, as far as is known here.
 State_deviceIsLockedOut :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> bool {
 	for server in state.config.servers {
 		if !State_serverHasOwnLists(state, server.id) {
 			return false
 		}
 	}
-	return State_deviceRemovalWarning(state, deviceKey) != DEVICE_REMOVAL_WARNING
+	return(
+		state.config.lockedKey != {} &&
+		Config_deviceKeyProtection(state.config, deviceKey) != .Unprotected \
+	)
 }
 
 // Whether every server has said which computers the account has. A restored backup may be older

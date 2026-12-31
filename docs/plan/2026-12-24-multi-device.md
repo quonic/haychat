@@ -2765,6 +2765,9 @@ wrong one. So every page says before the click what happens at once and what can
 - **The page after it says "locked out" only when that is so:** every server has answered that it has the
   new list, and the account key on the computer is behind a passphrase. Otherwise the computer "is
   removed from your account", with the servers that have not answered. The page changes by itself.
+- **It says when it does not know how the key is kept there.** An account's first key backup sets the
+  passphrase, and is written before the open key is gone from the computer: that waits for a server. So
+  the file cannot say that the key is only locked there, and after a restore the page says when it is.
 - **"Tell your contacts now?"** says whom it goes to: everybody with whom there was a direct message
   in the last 90 days, at most 50 on each server. The text can be changed, because any
   message makes a contact's computer hear of the removal. The page opens again from **Removed

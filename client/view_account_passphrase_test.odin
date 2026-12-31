@@ -218,13 +218,17 @@ testComputersWithoutThePassphraseAreNamed :: proc(t: ^testing.T) {
 		warning:     string,
 	}
 	for entry in ([]Case {
-			{0, DEVICE_REMOVAL_WARNING},
+			{0, DEVICE_REMOVAL_UNSURE_WARNING},
 			{lockedAt - 100, DEVICE_REMOVAL_OLDER_WARNING},
 			{lockedAt, DEVICE_REMOVAL_LOCKED_WARNING},
 		}) {
 		Config_lockedKeyDevice(&state.config, laptop.key).confirmed_at = entry.confirmedAt
 		testing.expect_value(t, State_deviceRemovalWarning(state, laptop.key), entry.warning)
 	}
+	locked := state.config.lockedKey
+	state.config.lockedKey = {}
+	testing.expect_value(t, State_deviceRemovalWarning(state, laptop.key), DEVICE_REMOVAL_WARNING)
+	state.config.lockedKey = locked
 	Config_lockedKeyDevice(&state.config, laptop.key).confirmed_at = 0
 	State_closeSettings(state)
 	DevicesViewTest_click(t, &test, button(.NotNow))

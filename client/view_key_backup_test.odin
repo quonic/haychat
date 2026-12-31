@@ -1388,7 +1388,11 @@ testARestoreAfterTheComputerWasStolen :: proc(t: ^testing.T) {
 			added = messageDeviceDate(device.addedAt)
 		}
 	}
-	unnamed := fmt.tprintf("It has no name, added on %s. The file was made on %s.", added, made)
+	unnamed := fmt.tprintf(
+		"It has no name and was added on %s. The file was made on %s.",
+		added,
+		made,
+	)
 	KeysViewTest_frame(&test)
 	testing.expectf(t, KeysViewTest_shows(&test, unnamed), "expected %q", unnamed)
 	delete(inFile.name)
@@ -1420,7 +1424,9 @@ testARestoreAfterTheComputerWasStolen :: proc(t: ^testing.T) {
 	// No server knows of it before the first sign-in.
 	testing.expect(t, KeysViewTest_shows(&test, "is removed from your account."), "expected it said")
 	testing.expect(t, KeysViewTest_shows(&test, "HayChat is not signed in to"), "expected it said")
-	testing.expect(t, KeysViewTest_shows(&test, DEVICE_REMOVAL_WARNING), "expected the warning")
+	// The file cannot say whether that computer has the key only locked since.
+	warned := KeysViewTest_shows(&test, DEVICE_REMOVAL_UNSURE_WARNING)
+	testing.expect(t, warned, "expected the warning")
 	testing.expect(t, KeysViewTest_shows(&test, DEVICES_OTHERS_AWAITED_TEXT), "expected it said")
 	testing.expect(t, !KeysViewTest_shows(&test, DEVICES_OTHERS_TEXT), "expected none yet")
 
