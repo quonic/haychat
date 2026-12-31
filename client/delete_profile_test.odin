@@ -263,6 +263,63 @@ testDeletingAProfileFollowsNoLink :: proc(t: ^testing.T) {
 	}
 }
 
+// Windows finds HayChat's files whatever the case of the letters in their names, and HayChat uses a
+// CONFIG.JSON there. So they go too. On other systems that is a file of somebody else's. A letter
+// that only looks like one of HayChat's is somebody else's everywhere.
+@(test)
+testTheCaseOfNamesCountsAsTheSystemHasIt :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_delete_case")
+	defer configTestRemovePathIfExists(root)
+	KELVIN :: "\u212a"
+	theirs := []string{"keys/letter.txt", "storage." + KELVIN + "ey"}
+	names := []string {
+		"Account.dat",
+		"CACHE.OLD-0123456789ABCDEF" + "0123456789abcdef/" + SERVER + "/D2.HCMSGS",
+		"CONFIG.JSON",
+		"HAYCHAT.lock",
+		"Keys/" + RANDOM + "0123456789ABCDEF" + "0123456789abcdef.JSON",
+		"Storage.Key",
+		"cache/" + SERVER + "/R1.hcmsgs.Unreadable-1",
+	}
+	for ignoresCase in ([]bool{true, false}) {
+		if ODIN_OS == .Windows && !ignoresCase {
+			break // The test cannot make both keys and Keys.
+		}
+		dir := keyBackupTestJoin(root, "profile")
+		for name in names {
+			write(dir, name)
+		}
+		if ODIN_OS != .Windows {
+			write(dir, theirs[0])
+		}
+		write(dir, theirs[1])
+		begin(t, dir)
+		deletion := profileDelete(dir, ignoresCase)
+		defer ProfileDeletion_deinit(&deletion)
+		testing.expectf(t, !deletion.failed, "got %v", deletion.rest)
+		left := profileFiles(dir)
+		if ignoresCase {
+			expected := ODIN_OS == .Windows ? theirs[1:] : theirs
+			testing.expectf(t, slice.equal(left, expected), "got %v", left)
+		} else {
+			testing.expectf(t, len(left) == len(names) + len(theirs), "got %v", left)
+		}
+		configTestRemovePathIfExists(dir)
+	}
+	testing.expect_value(t, ODIN_OS == .Windows, isIgnoredByDefault(root))
+}
+
+// Whether the deletion, as it is called, takes a CONFIG.JSON for HayChat's.
+@(private = "file")
+isIgnoredByDefault :: proc(root: string) -> bool {
+	dir := keyBackupTestJoin(root, "default")
+	write(dir, "CONFIG.JSON")
+	assert(profileDeleteBegin(dir) == nil, "expected the mark")
+	deletion := profileDelete(dir)
+	defer ProfileDeletion_deinit(&deletion)
+	return !os.exists(dir)
+}
+
 @(private = "file", thread_local)
 foldersTried: int
 

@@ -20,12 +20,18 @@ import "core:time"
 // step goes from a directory that is open to a name in it (delete_files_linux.odin,
 // delete_files_windows.odin) and follows no link: a link is deleted itself, and what it leads to is
 // left and named. Only the names that HayChat gives are deleted, in keys and cache as well, where a
-// user may have put a key backup. What somebody else made is left and named too.
+// user may have put a key backup. What somebody else made is left and named too. Windows finds a
+// file whatever the case of the letters in its name, so a CONFIG.JSON is HayChat's config there and
+// goes (NAMES_IGNORE_CASE).
 //
 // The keys go first. Without storage.key the messages and the key stores that are still there
 // cannot be read by anybody, and without config.json and account.dat nobody has the account's key.
 // Nothing is written over before it is deleted: an SSD, and many file systems, put the new bytes
 // somewhere else, so that HayChat could not promise what it seems to do.
+
+// How Windows compares the names of files.
+@(private = "file")
+NAMES_IGNORE_CASE :: ODIN_OS == .Windows
 
 PROFILE_DELETE_MARK_NAME :: "delete-everything"
 // What is in it, so that no other file with this name has a profile deleted.
@@ -61,11 +67,12 @@ ProfileRest :: struct {
 }
 
 ProfileDeletion :: struct {
-	rest:   [dynamic]ProfileRest,
+	rest:        [dynamic]ProfileRest,
 	// Those of rest's kinds that it has no room for (PROFILE_REST_MAX).
-	more:   int,
-	failed: bool, // Something is .NotDeleted
-	waited: time.Duration,
+	more:        int,
+	failed:      bool, // Something is .NotDeleted
+	waited:      time.Duration,
+	ignoresCase: bool, // of the names in the profile
 }
 
 PROFILE_REST_MAX :: 20
@@ -85,9 +92,28 @@ ProfileDeletion_deinit :: proc(deletion: ^ProfileDeletion) {
 	deletion^ = {}
 }
 
+// name as it is compared with those that HayChat gives, which are all in small letters. Only their
+// kind of letters is changed: what else is the same to a file system is not known here, and a name
+// that HayChat would not find is not its own. Temporary, or name itself.
+@(private = "file")
+profileNameToCompare :: proc(name: string, ignoresCase: bool) -> string {
+	if !ignoresCase {
+		return name
+	}
+	small := make([]u8, len(name), context.temp_allocator)
+	for character, index in transmute([]u8)name {
+		small[index] = character
+		if character >= 'A' && character <= 'Z' {
+			small[index] += 'a' - 'A'
+		}
+	}
+	return string(small)
+}
+
 // Of a name in the profile's own directory.
 @(private = "file")
-profileFileKind :: proc(name: string) -> ProfileFileKind {
+profileFileKind :: proc(givenName: string, ignoresCase: bool) -> ProfileFileKind {
+	name := profileNameToCompare(givenName, ignoresCase)
 	switch name {
 	case STORAGE_KEY_FILE_NAME:
 		return .StorageKey
@@ -122,7 +148,13 @@ profileFileKind :: proc(name: string) -> ProfileFileKind {
 // Whether HayChat gives this name to something in one of its directories: at depth 1 right in it,
 // and at depth 2 in a directory in that. Nothing goes deeper.
 @(private = "file")
-profileInsideIsOurs :: proc(kind: ProfileFileKind, name: string, depth: int) -> bool {
+profileInsideIsOurs :: proc(
+	kind: ProfileFileKind,
+	givenName: string,
+	depth: int,
+	ignoresCase: bool,
+) -> bool {
+	name := profileNameToCompare(givenName, ignoresCase)
 	switch {
 	case kind == .KeyStores && depth == 1:
 		fingerprint := strings.trim_suffix(name, ".json")
@@ -168,8 +200,15 @@ profileDeleteIsBegun :: proc(profileDir: string) -> bool {
 // process's lock on the profile is released: HayChat can then be started here like for the first
 // time. Without the mark it deletes nothing (profileDeleteBegin).
 //
-// May take seconds, so it is not for the window's thread. It can be called again.
-profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
+// May take seconds, so it is not for the window's thread. It can be called again. ignoresCase is
+// for tests of what Windows does.
+profileDelete :: proc(
+	profileDir: string,
+	ignoresCase := NAMES_IGNORE_CASE,
+) -> (
+	deletion: ProfileDeletion,
+) {
+	deletion.ignoresCase = ignoresCase
 	directory, openErr := deleteDirectoryOpen(profileDir)
 	if openErr != nil {
 		if openErr != .Not_Exist {
@@ -186,9 +225,13 @@ profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
 	}
 	slice.sort(names[:])
 	// In the directory that is open now, whatever led to it when the mark was written.
-	if !slice.contains(names[:], PROFILE_DELETE_MARK_NAME) {
+	hasMark := false
+	for name in names {
+		hasMark ||= profileNameToCompare(name, ignoresCase) == PROFILE_DELETE_MARK_NAME
+	}
+	if !hasMark {
 		for name in names {
-			if kind := profileFileKind(name); kind != .NotOurs && kind != .Last {
+			if kind := profileFileKind(name, ignoresCase); kind != .NotOurs && kind != .Last {
 				path := joinPath(profileDir, name)
 				defer delete(path)
 				ProfileDeletion_add(&deletion, .NotDeleted, path)
@@ -198,7 +241,7 @@ profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
 	}
 	for kind in ProfileFileKind.StorageKey ..= ProfileFileKind.Messages {
 		for name in names {
-			if profileFileKind(name) == kind {
+			if profileFileKind(name, ignoresCase) == kind {
 				path := joinPath(profileDir, name)
 				defer delete(path)
 				_ = ProfileDeletion_tree(&deletion, &directory, name, path, kind, 0)
@@ -210,7 +253,7 @@ profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
 		}
 	}
 	for name in names {
-		if profileFileKind(name) == .NotOurs {
+		if profileFileKind(name, ignoresCase) == .NotOurs {
 			path := joinPath(profileDir, name)
 			defer delete(path)
 			ProfileDeletion_add(&deletion, .NotOurs, path)
@@ -219,13 +262,15 @@ profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
 	if deletion.failed {
 		return
 	}
-	for name in ([]string{PROFILE_LOCK_FILE_NAME, PROFILE_DELETE_MARK_NAME}) {
-		if slice.contains(names[:], name) {
-			path := joinPath(profileDir, name)
-			defer delete(path)
-			_ = ProfileDeletion_tree(&deletion, &directory, name, path, .Last, 0)
-			if deletion.failed {
-				return
+	for last in ([]string{PROFILE_LOCK_FILE_NAME, PROFILE_DELETE_MARK_NAME}) {
+		for name in names {
+			if profileNameToCompare(name, ignoresCase) == last {
+				path := joinPath(profileDir, name)
+				defer delete(path)
+				_ = ProfileDeletion_tree(&deletion, &directory, name, path, .Last, 0)
+				if deletion.failed {
+					return
+				}
 			}
 		}
 	}
@@ -269,8 +314,8 @@ ProfileDeletion_add :: proc(
 }
 
 // Deletes name in parent, and if it is a directory what HayChat has in it. path is for what is said
-// about it, and kind and depth say where it is (profileInsideIsOurs). Returns whether it is gone. If
-// not, that was named.
+// about it, and kind and depth say where it is (profileInsideIsOurs). Returns whether it is gone.
+// If not, it was named, or what is in it.
 @(private = "file")
 ProfileDeletion_tree :: proc(
 	deletion: ^ProfileDeletion,
@@ -312,7 +357,7 @@ ProfileDeletion_tree :: proc(
 	for inside in names {
 		insidePath := joinPath(path, inside)
 		defer delete(insidePath)
-		if profileInsideIsOurs(kind, inside, depth + 1) {
+		if profileInsideIsOurs(kind, inside, depth + 1, deletion.ignoresCase) {
 			isInsideGone := ProfileDeletion_tree(
 				deletion,
 				&directory,
