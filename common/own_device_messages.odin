@@ -37,8 +37,9 @@ import "core:unicode/utf8"
 //
 //   SetPart          0  8   the set's name, random (u64)
 //                    8  2   which part of it this message is, from 0 (u16)
-//                    10 2   how many it has (u16)
-//   SendEverything   nothing
+//                    10 1   1 for the last part, otherwise 0
+//   SendEverything   0  8   when the sending device asked, Unix milliseconds (u64): the request
+//                             that comes through two servers is one
 //   Contact          0  1   flags: 1 verified, 2 the key replaced another one, 4 not yet confirmed
 //                    1  32  the server's identity key
 //                    33 8   the contact's user ID there (i64)
@@ -75,7 +76,8 @@ OWN_CONTACT_VIA_MAX :: 8
 OWN_CONTACT_FIXED_SIZE :: 1 + AUTH_IDENTITY_PUBLIC_KEY_SIZE + 8 + AUTH_IDENTITY_PUBLIC_KEY_SIZE +
 	1 + 1
 OWN_ROOM_HEAD_SIZE :: AUTH_IDENTITY_PUBLIC_KEY_SIZE + 8 + 8 + 32
-OWN_SET_PART_SIZE :: 8 + 2 + 2
+OWN_SET_PART_SIZE :: 8 + 2 + 1
+OWN_SEND_EVERYTHING_SIZE :: 8
 OWN_DEVICE_NAME_FIXED_SIZE :: AUTH_IDENTITY_PUBLIC_KEY_SIZE + 8
 OWN_DEVICE_NAME_MAX_BYTES :: 64
 
@@ -325,37 +327,51 @@ OwnItems_next :: proc(items: ^OwnItems) -> (item: OwnItem, ok: bool) {
 // The contents. Every encode writes into dst and returns what it wrote, nil if dst is too small or
 // a field cannot be told; every decode takes exactly what encode writes.
 
+// How many parts a set has is not known before the last one: what there is to say can grow while
+// the parts wait for their turn.
 OwnSetPart :: struct {
-	set:   u64,
-	index: int,
-	count: int, // 1..65535
+	set:    u64,
+	index:  int, // 0..65535
+	isLast: bool,
 }
 
 encodeOwnSetPart :: proc(part: OwnSetPart, dst: []u8) -> []u8 {
-	if len(dst) < OWN_SET_PART_SIZE || !OwnSetPart_isValid(part) {
+	if len(dst) < OWN_SET_PART_SIZE || part.index < 0 || part.index > 0xffff {
 		return nil
 	}
 	writer := e2eeWriter(dst)
 	e2eeWriteU64(&writer, part.set)
 	e2eeWriteU16(&writer, u16(part.index))
-	e2eeWriteU16(&writer, u16(part.count))
+	e2eeWriteU8(&writer, u8(part.isLast))
 	return dst[:writer.offset]
 }
 
 decodeOwnSetPart :: proc(content: []u8) -> (part: OwnSetPart, ok: bool) {
-	if len(content) != OWN_SET_PART_SIZE {
+	if len(content) != OWN_SET_PART_SIZE || content[OWN_SET_PART_SIZE - 1] > 1 {
 		return {}, false
 	}
 	reader := e2eeReader(content)
 	part.set = e2eeReadU64(&reader)
 	part.index = int(e2eeReadU8(&reader)) | int(e2eeReadU8(&reader)) << 8
-	part.count = int(e2eeReadU8(&reader)) | int(e2eeReadU8(&reader)) << 8
-	return part, OwnSetPart_isValid(part)
+	part.isLast = e2eeReadU8(&reader) == 1
+	return part, true
 }
 
-@(private = "file")
-OwnSetPart_isValid :: proc(part: OwnSetPart) -> bool {
-	return part.count >= 1 && part.count <= 0xffff && part.index >= 0 && part.index < part.count
+encodeOwnSendEverything :: proc(askedAt: u64, dst: []u8) -> []u8 {
+	if len(dst) < OWN_SEND_EVERYTHING_SIZE {
+		return nil
+	}
+	writer := e2eeWriter(dst)
+	e2eeWriteU64(&writer, askedAt)
+	return dst[:writer.offset]
+}
+
+decodeOwnSendEverything :: proc(content: []u8) -> (askedAt: u64, ok: bool) {
+	if len(content) != OWN_SEND_EVERYTHING_SIZE {
+		return 0, false
+	}
+	reader := e2eeReader(content)
+	return e2eeReadU64(&reader), true
 }
 
 OwnContactFlag :: enum u8 {

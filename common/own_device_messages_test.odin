@@ -13,22 +13,22 @@ KAT_OWN_DEVICE_AAD ::
 	"4152719245d3be9547333ed2c9a39590d000166b65da46dcb3bb49f0105e19d2bed4025096"
 @(private = "file")
 KAT_OWN_DEVICE_PLAINTEXT ::
-	"010568a97f9a010000010c0088776655443322110000020002000003380105bbf324b19315c060c0" +
-	"eeda3cfd001a3c80d529e2dfb89fadc5156a993b996cc609000000000000008239ea235e73ae3ce8" +
-	"5bcdc1916819cfe43516e89d9d2d4f2afb64f4350fb5f3017f121db6e189d07ba115bbbd208ceae5" +
-	"d2cc9ccf9ac98eecde97b87efa42ca7c01cb00018239ea235e73ae3ce85bcdc1916819cfe43516e8" +
-	"9d9d2d4f2afb64f4350fb5f380c2176900000000020071cc16fa643f2626db252e40c780afda5dfa" +
-	"036c6ed6fc2233e2bafc568301dd80c217690000000000000000000000008239ea235e73ae3ce85b" +
-	"cdc1916819cfe43516e89d9d2d4f2afb64f4350fb5f3007116690000000000000000000000006428" +
-	"96951a4d74e7451e29b16a3f81f210bc790547647eddc609f61d114611bcdc6900087c62ccbd5fa5" +
-	"61af4831c1ade56bacc35699dcfdaa7b1e4883c61002045000bbf324b19315c060c0eeda3cfd001a" +
-	"3c80d529e2dfb89fadc5156a993b996cc62a000000000000000300000000000000676a620dae47e5" +
-	"6cfbbc21f2756f54b3a12ecc3797f655c018990d1e685cbe90052e005b371a06b0c9f8eff82e469f" +
-	"49f4b411a66b81d55c3469ac3b305f41527192450068a97f9a0100004bc3bc636865c80700746f20" +
-	"636f6d65"
+	"010568a97f9a010000010b0088776655443322110200010208000468a97f9a01000003380105bbf3" +
+	"24b19315c060c0eeda3cfd001a3c80d529e2dfb89fadc5156a993b996cc609000000000000008239" +
+	"ea235e73ae3ce85bcdc1916819cfe43516e89d9d2d4f2afb64f4350fb5f3017f121db6e189d07ba1" +
+	"15bbbd208ceae5d2cc9ccf9ac98eecde97b87efa42ca7c01cb00018239ea235e73ae3ce85bcdc191" +
+	"6819cfe43516e89d9d2d4f2afb64f4350fb5f380c2176900000000020071cc16fa643f2626db252e" +
+	"40c780afda5dfa036c6ed6fc2233e2bafc568301dd80c217690000000000000000000000008239ea" +
+	"235e73ae3ce85bcdc1916819cfe43516e89d9d2d4f2afb64f4350fb5f30071166900000000000000" +
+	"0000000000642896951a4d74e7451e29b16a3f81f210bc790547647eddc609f61d114611bcdc6900" +
+	"087c62ccbd5fa561af4831c1ade56bacc35699dcfdaa7b1e4883c61002045000bbf324b19315c060" +
+	"c0eeda3cfd001a3c80d529e2dfb89fadc5156a993b996cc62a000000000000000300000000000000" +
+	"676a620dae47e56cfbbc21f2756f54b3a12ecc3797f655c018990d1e685cbe90052e005b371a06b0" +
+	"c9f8eff82e469f49f4b411a66b81d55c3469ac3b305f41527192450068a97f9a0100004bc3bc6368" +
+	"65c80700746f20636f6d65"
 @(private = "file")
 KAT_OWN_DEVICE_ENVELOPE_HASH ::
-	"f5cd76d79c85c2b12d49c36314f46a212230c92253050ae76f8e31f5dac43841"
+	"f7e80076d8ea80f55a7a0f96251c193e55c3747d47f85b165558c1aa19d3e737"
 
 // Everything a reader makes of a plaintext, so that no change of a byte can go unnoticed by the
 // typed decoders: how many items, and how many of them say something valid.
@@ -49,7 +49,7 @@ ownTestRead :: proc(plaintext: []u8) -> (read: OwnTestRead, err: E2EEError) {
 		case .SetPart:
 			_, ok = decodeOwnSetPart(item.content)
 		case .SendEverything:
-			ok = len(item.content) == 0
+			_, ok = decodeOwnSendEverything(item.content)
 		case .Contact:
 			contact: OwnContact
 			contact, ok = decodeOwnContact(item.content)
@@ -138,13 +138,13 @@ ownTestPlaintext :: proc(buffer: []u8) -> []u8 {
 	}
 	named := OwnDeviceName{account.device, DEVICE_TEST_CREATED_AT * 1000, "Küche"}
 
-	part, contactBuffer, headBuffer, nameBuffer: [1024]u8
+	part, asked, contactBuffer, headBuffer, nameBuffer: [1024]u8
 	contactContent, listed := encodeOwnContact(contact, {bobsList}, contactBuffer[:])
 	assert(listed == 1, "expected bob's list in the item")
 	writer := ownItemsWriter(buffer, saidAt)
 	items := [?]OwnItem {
-		{.SetPart, encodeOwnSetPart({0x1122334455667788, 0, 2}, part[:])},
-		{.SendEverything, nil},
+		{.SetPart, encodeOwnSetPart({0x1122334455667788, 2, true}, part[:])},
+		{.SendEverything, encodeOwnSendEverything(DEVICE_TEST_CREATED_AT * 1000 + 4, asked[:])},
 		{.Contact, contactContent},
 		{.RoomHead, encodeOwnRoomHead(head, headBuffer[:])},
 		{.DeviceName, encodeOwnDeviceName(named, nameBuffer[:])},
@@ -241,9 +241,13 @@ testOwnDeviceItemsAreRead :: proc(t: ^testing.T) {
 
 	item, _ := OwnItems_next(&items)
 	part, partOK := decodeOwnSetPart(item.content)
-	assert(partOK && part == {0x1122334455667788, 0, 2}, "expected the first of two parts")
+	assert(partOK && part == {0x1122334455667788, 2, true}, "expected the last of three parts")
 	item, _ = OwnItems_next(&items)
-	assert(item.kind == .SendEverything && len(item.content) == 0, "expected the request")
+	askedAt, asked := decodeOwnSendEverything(item.content)
+	assert(
+		item.kind == .SendEverything && asked && askedAt == DEVICE_TEST_CREATED_AT * 1000 + 4,
+		"expected the request",
+	)
 
 	item, _ = OwnItems_next(&items)
 	contact, contactOK := decodeOwnContact(item.content)
@@ -338,12 +342,13 @@ testOwnDeviceItemsWithAChangedByte :: proc(t: ^testing.T) {
 testOwnDeviceContentsHaveOneEncoding :: proc(t: ^testing.T) {
 	_ = t
 	buffer: [OWN_ITEM_MAX_BYTES]u8
-	for part in ([?]OwnSetPart{{1, 0, 0}, {1, 2, 2}, {1, -1, 2}, {1, 0, 0x10000}}) {
+	for part in ([?]OwnSetPart{{1, -1, false}, {1, 0x10000, true}}) {
 		assert(encodeOwnSetPart(part, buffer[:]) == nil, fmt.tprintf("took %v", part))
 	}
 	raw: [OWN_SET_PART_SIZE]u8
+	raw[OWN_SET_PART_SIZE - 1] = 2
 	_, ok := decodeOwnSetPart(raw[:])
-	assert(!ok, "expected a set without parts to be refused")
+	assert(!ok, "expected only 0 and 1 to say whether it is the last part")
 
 	server := deviceTestKey("server").public
 	for head in ([?]RoomLogHead{{0, {0 = 1}}, {-1, {0 = 1}}, {1, {}}}) {

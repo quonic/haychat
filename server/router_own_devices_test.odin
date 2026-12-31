@@ -28,7 +28,11 @@ sealFor :: proc(
 	buffer := make([]u8, common.OWN_DEVICE_ENVELOPE_MAX_BYTES, context.temp_allocator)
 	plaintext: [64]u8
 	items := common.ownItemsWriter(plaintext[:], 1_800_000_000_000)
-	common.OwnItemsWriter_add(&items, {.SendEverything, nil})
+	content: [common.OWN_SEND_EVERYTHING_SIZE]u8
+	common.OwnItemsWriter_add(
+		&items,
+		{.SendEverything, common.encodeOwnSendEverything(1, content[:])},
+	)
 	recipients := make([]common.EnvelopeRecipient, len(userIDs), context.temp_allocator)
 	for userID, index in userIDs {
 		keys := serverTestKeys()

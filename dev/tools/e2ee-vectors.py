@@ -1522,8 +1522,8 @@ def own_device_vector():
     contact += bytes([1]) + ALICE_LAPTOP_PUBLIC + bytes([1]) + u16(len(BOB_LIST)) + BOB_LIST
     head = SERVER_PUBLIC + i64(ROOM_ID) + i64(3) + label_bytes("haychat-e2ee-test-log-hash")
     items = [
-        (1, u64(0x1122334455667788) + u16(0) + u16(2)),
-        (2, b""),
+        (1, u64(0x1122334455667788) + u16(2) + bytes([1])),
+        (2, u64(CREATED_AT * 1000 + 4)),
         (3, contact),
         (4, head),
         (5, ALICE_PUBLIC + u64(CREATED_AT * 1000) + "K\u00fcche".encode()),
