@@ -223,8 +223,12 @@ State_receiveOwnMessages :: proc(
 	outcomes := make([]OwnMessageOutcome, len(payload.messages), context.temp_allocator)
 	keys := State_directOpenKeys(state, serverID)
 	defer DirectOpenKeys_wipe(&keys)
+	clear(&own.heardKeys)
 	for message, index in payload.messages {
-		outcomes[index] = State_receiveOwnMessage(state, serverID, &keys, message)
+		outcomes[index] = State_receiveOwnMessage(state, serverID, &keys, message, index)
+	}
+	for index in State_takeHeardKeys(state) {
+		outcomes[index] = .NotStored
 	}
 	learned := make([dynamic]int, 0, 1, context.temp_allocator)
 	for e2ee in state.e2ee {
@@ -277,6 +281,7 @@ State_receiveOwnMessage :: proc(
 	serverID: int,
 	keys: ^DirectOpenKeys,
 	message: common.OwnDeviceMessage,
+	index: int, // among those that came with it
 ) -> OwnMessageOutcome {
 	known, isKnown := State_accountDevices(state, serverID, keys.ownUserID).?
 	if !keys.ready || !keys.hasOwnKeyPair || !isKnown {
@@ -335,7 +340,7 @@ State_receiveOwnMessage :: proc(
 		return .NotStored
 	}
 	items, _ := common.readOwnItems(plaintext)
-	from := OwnItemFrom{serverID, device.deviceKey, items.saidAt}
+	from := OwnItemFrom{serverID, device.deviceKey, items.saidAt, index}
 	outcome := OwnMessageOutcome.Done
 	for item in common.OwnItems_next(&items) {
 		if !State_receiveOwnItem(state, from, item) {
@@ -379,6 +384,7 @@ OwnItemFrom :: struct {
 	serverID:  int, // that the message came through
 	deviceKey: common.DevicePublicKeyBytes, // the one that signed it, a device that counts
 	saidAt:    u64, // Unix milliseconds, by its clock
+	message:   int, // which one of those that came together
 }
 
 // Takes in one item from another device of this account. This is the only place that looks at the
@@ -387,8 +393,8 @@ OwnItemFrom :: struct {
 //
 // False when it could not be stored: then its message stays on the server and is read again. What
 // goes into a key store is only marked there (ServerE2EEState.toldChanged), and State_receiveOwn-
-// Messages writes it. An item that does not read, or whose kind this version does not know, is
-// skipped.
+// Messages writes it. The same goes for a locked account key (State_takeHeardKeys). An item that
+// does not read, or whose kind this version does not know, is skipped.
 State_receiveOwnItem :: proc(state: ^State, from: OwnItemFrom, item: common.OwnItem) -> bool {
 	own := &state.ownMessages
 	switch item.kind {
@@ -412,8 +418,10 @@ State_receiveOwnItem :: proc(state: ^State, from: OwnItemFrom, item: common.OwnI
 		if named, ok := common.decodeOwnDeviceName(item.content); ok {
 			return State_receiveOwnDeviceName(state, from, named)
 		}
-	case .LockedAccountKey, .RemovedDeviceAnswers:
-	// Not sent by any version yet (#86, parts 6B and 6C).
+	case .LockedAccountKey:
+		OwnMessages_hearLockedKey(own, from, item.content)
+	case .RemovedDeviceAnswers:
+	// Not sent by any version yet (#86, part 6C).
 	}
 	return true
 }
@@ -486,6 +494,9 @@ State_receiveOwnContact :: proc(
 		fmt.println("[Warning] Another computer of this account named sources that cannot be so")
 		return
 	}
+	// It may have them from before the account got its passphrase. So this computer knows its own
+	// word when that comes back, also if it went by the account key then.
+	contact.viaCount = keyPinFollowVia(State_ownDeviceLists(state), &contact.via, contact.viaCount)
 	lists := make([dynamic][]u8, 0, contact.listCount, context.temp_allocator)
 	for list in common.OwnContact_nextList(&contact) {
 		append(&lists, list)

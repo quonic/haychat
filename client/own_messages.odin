@@ -10,9 +10,9 @@ import "core:time"
 // say and who has it. own_messages_send.odin sends it, own_messages_receive.odin takes in what the
 // others say, and common/own_device_messages.odin has the items.
 //
-// - What there is to say is made from the key stores and the config (own_messages_facts.odin), or
-//   it was queued (State_queueOwnItem). Every entry has a number. A change gives the entry a new,
-//   higher one.
+// - What there is to say is made from the key stores, the config and account.dat
+//   (own_messages_facts.odin), or it was queued (State_queueOwnItem). Every entry has a number. A
+//   change gives the entry a new, higher one.
 // - Of each other device on each server there is a cursor: the server has stored for it everything
 //   up to that number. So what is still to be sent needs no list of its own, nothing is sent before
 //   it is on this computer's disk, and an entry that changed twice while there was no connection
@@ -28,7 +28,8 @@ import "core:time"
 // queued. What was made from the key stores is in there as a hash only. Without the file, or with
 // one that does not read, everything is told again. That does no harm, and so the file is written
 // after what it speaks of, and flushed only while something that was queued is in it. It belongs to
-// one device key: a profile that was copied or restored starts a new one.
+// one computer: a profile that was copied or restored starts a new one, and one whose computer got
+// another key with the account's passphrase goes on with it (OwnMessages_followOwnKey).
 
 OWN_MESSAGES_FILE_NAME :: "own-messages.dat"
 OWN_MESSAGES_SAVE_INTERVAL_MS :: 1_000
@@ -44,6 +45,8 @@ OWN_QUEUED_ONCE_SECONDS :: common.OWN_DEVICE_MESSAGE_DAYS_MAX * 24 * 60 * 60
 
 // A device may ask for everything again this often.
 OWN_EVERYTHING_INTERVAL_SECONDS :: 60 * 60
+// How long a computer that hears of the account's passphrase waits for the locked key by itself.
+OWN_KEY_PATIENCE_MS :: 60_000
 
 // The kinds of items that this build understands. One that is new after an update may have been
 // skipped before it, so the others are asked for everything again.
@@ -53,6 +56,7 @@ OWN_KINDS_KNOWN :: bit_set[common.OwnItemKind;u64] {
 	.Contact,
 	.RoomHead,
 	.DeviceName,
+	.LockedAccountKey,
 }
 
 OwnDigest :: distinct [16]u8
@@ -125,6 +129,16 @@ OwnMessages :: struct {
 	// When the key stores and the config are looked through for something new; 0: nothing changed.
 	contactsMS: i64,
 	headsMS:    i64,
+	// The locked account key that the others are told, zero for none, and whether that was looked
+	// at since the file was read (State_retellLockedKey).
+	lockedKey:  LockedAccountKey,
+	knowsKey:   bool,
+	// Those that came with the messages that are being read (State_takeHeardKeys).
+	heardKeys:  [dynamic; common.OWN_DEVICE_RECIPIENTS_MAX]OwnHeardKey,
+	// The account has a passphrase and this computer no locked key: when it asks the others for it
+	// (0: it lacks none), and whether it did in this run.
+	askForKeyMS: i64,
+	askedForKey: bool,
 	// Room heads that other devices named, by room: what is the same here is not told back.
 	heardHeads: map[OwnDigest]OwnHeardHead,
 	// What came of each device's sets in this run.
@@ -519,7 +533,8 @@ OwnMessages_tellEverything :: proc(own: ^OwnMessages, device: ^OwnPeerDevice) {
 
 // Forgets devices that do not count any more, servers that are not in the profile, and what was
 // said to everybody that it was for. Asks for everything when this computer is on another server
-// than before, or knows new kinds of items: what the others said of them was not kept.
+// than before, or knows new kinds of items: what the others said of them was not kept. The same
+// when it lacks the locked account key, because they all have it (State_lacksLockedKey).
 State_ownMessagesTidy :: proc(state: ^State) {
 	own := &state.ownMessages
 	servers := make([dynamic]common.IdentityPublicKeyBytes, 0, 8, context.temp_allocator)
@@ -532,11 +547,13 @@ State_ownMessagesTidy :: proc(state: ^State) {
 	for server in servers {
 		isNew ||= len(own.servers) > 0 && !slice.contains(own.servers[:], server)
 	}
-	if !slice.equal(own.servers[:], servers[:]) || isNew {
-		if !isNew || State_askForEverything(state) {
+	lacksKey := State_lacksLockedKey(state)
+	if !slice.equal(own.servers[:], servers[:]) || isNew || lacksKey {
+		if (!isNew && !lacksKey) || State_askForEverything(state) {
 			clear(&own.servers)
 			append(&own.servers, ..servers[:])
 			own.kinds = OWN_KINDS_KNOWN
+			own.askedForKey ||= lacksKey
 			own.isChanged = true
 		}
 	}
@@ -544,9 +561,90 @@ State_ownMessagesTidy :: proc(state: ^State) {
 	OwnMessages_tidy(state, servers[:])
 }
 
+// Whether to ask the others for the locked account key now, once in a run. account.dat was lost. Or
+// the lists say that the account has a passphrase, and this computer still has none after a while:
+// its folder was put back from before the passphrase, and the others do not know that.
+@(private = "file")
+State_lacksLockedKey :: proc(state: ^State) -> bool {
+	own := &state.ownMessages
+	known := State_ownDeviceLists(state)
+	account := common.DevicePublicKeyBytes(known.accountKey)
+	isReplaced := common.KnownDeviceLists_currentDevice(known, account) != account
+	isLocked := Config_isLocked(state.config)
+	if state.config.lockedKey != {} || !(isLocked || isReplaced) {
+		own.askForKeyMS = 0
+		return false
+	}
+	nowMS := State_e2eeNowMS(state)
+	if own.askForKeyMS == 0 {
+		// The lists come before the locked key when the passphrase was just set.
+		own.askForKeyMS = nowMS + (isLocked ? 0 : OWN_KEY_PATIENCE_MS)
+	}
+	return !own.askedForKey && nowMS >= own.askForKeyMS
+}
+
+// This computer went by the account key, and has the key deviceKey in its place since the account
+// got its passphrase: it goes on with what it had to say. False when own is another computer's.
+//
+// The routes begin anew. With the account key's entry the servers have deleted what it had sent and
+// nobody had fetched, and which messages those were is not known here. So every other computer is
+// told everything once more, which happens once to an account.
+OwnMessages_followOwnKey :: proc(
+	own: ^OwnMessages,
+	state: ^State,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> bool {
+	known := State_ownDeviceLists(state)
+	if common.KnownDeviceLists_currentDevice(known, own.deviceKey) != deviceKey {
+		return false
+	}
+	own.deviceKey = deviceKey
+	clear(&own.routes)
+	for &session in own.sessions {
+		session.sending = {} // the answer is about what is deleted now
+	}
+	own.isChanged = true
+	own.nextMS = 0
+	return true
+}
+
+// The same for another computer that went by the account key. What it had told is not gone with the
+// key, because it tells everybody everything itself (OwnMessages_followOwnKey). So the others that
+// are left do not have to.
+@(private = "file")
+OwnMessages_followAccountKey :: proc(own: ^OwnMessages, known: ^common.KnownDeviceLists) {
+	account := common.DevicePublicKeyBytes(known.accountKey)
+	current := common.KnownDeviceLists_currentDevice(known, account)
+	if current == account || current == own.deviceKey {
+		return
+	}
+	#reverse for &device, index in own.devices {
+		if device.deviceKey != account {
+			continue
+		}
+		isThere := false
+		for other in own.devices {
+			isThere ||= other.deviceKey == current
+		}
+		if isThere {
+			unordered_remove(&own.devices, index)
+		} else {
+			device.deviceKey = current
+		}
+		own.isChanged = true
+	}
+	for &told in own.told {
+		if index, isFor := slice.linear_search(told.devices[:], account); isFor {
+			told.devices[index] = current
+			own.isChanged = true
+		}
+	}
+}
+
 @(private = "file")
 OwnMessages_tidy :: proc(state: ^State, servers: []common.IdentityPublicKeyBytes) {
 	own := &state.ownMessages
+	OwnMessages_followAccountKey(own, State_ownDeviceLists(state))
 	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
 	active := State_activeDevices(state, &buffer)
 	isActive :: proc(active: []common.DeviceEntry, key: common.DevicePublicKeyBytes) -> bool {

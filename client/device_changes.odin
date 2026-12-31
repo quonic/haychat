@@ -417,7 +417,6 @@ State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
 		changed |= State_copyBecomesDevice(state) || state.ownDevices.choosing
 	}
 	changed |= State_accountLockTick(state)
-	changed |= State_sendLockedKeyTick(state)
 	changed |= State_removeGoneTick(state)
 	return
 }

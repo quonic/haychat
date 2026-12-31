@@ -4,6 +4,7 @@ import "../common"
 import "base:runtime"
 import "core:crypto"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -18,7 +19,7 @@ import "core:thread"
 //   the passphrase (State_askPassphrase) and goes on where it was.
 // - A new locked key comes from here or from another computer of the account, and goes one way from
 //   then on: State_takeLockedKey writes it, State_accountLockTick takes the clear key away, and
-//   State_sendLockedKeyTick gives it to the computers that do not have it.
+//   then the account's other computers are told (State_retellLockedKey).
 
 AccountKeyJob :: struct {
 	accountKey:    common.IdentityPublicKeyBytes,
@@ -131,17 +132,21 @@ LockedKeyTaken :: enum u8 {
 // Takes a locked key in the place of the one that is here, if there is one: it is written, and the
 // old one is gone with that. The clear key in config.json goes by the steps of
 // State_accountLockTick, which begin at once. isFromElsewhere: another computer sent it, so the
-// user hears of a passphrase that is not the one of before.
+// user hears of a passphrase that is not the one of before, and the steps begin with the next tick:
+// the first one can end the sessions, whose messages are being read now.
 State_takeLockedKey :: proc(
 	state: ^State,
 	locked: LockedAccountKey,
 	isFromElsewhere := false,
 ) -> LockedKeyTaken {
 	accountKey, ok := common.identityPublicKeyFromHex(state.config.public_key)
+	if ok && locked != {} && locked == state.config.lockedKey {
+		return .NotNew
+	}
 	if !ok || !lockedAccountKeyIsValid(locked, accountKey) {
 		return .Refused
 	}
-	if !Config_isNewLockedKey(state.config, locked) {
+	if !lockedKeyCountsMore(locked, state.config.lockedKey) {
 		return .NotNew
 	}
 	next := Config_clone(state.config)
@@ -173,7 +178,9 @@ State_takeLockedKey :: proc(
 	state.config.passphrase_files_after = 0
 	state.config.passphrase_try_after = e2eeNowUnix() + ACCOUNT_PASSPHRASE_TRY_SECONDS
 	state.passphrase.retryMS = 0
-	State_accountLockTick(state)
+	if !isFromElsewhere {
+		State_accountLockTick(state)
+	}
 	State_saveConfig(state)
 	return .Taken
 }
@@ -275,67 +282,79 @@ State_lockedKeyIsSafe :: proc(state: ^State) -> bool {
 }
 
 // ── The account's other computers ────────────────────────────────
+//
+// Each of them tells the others the copy that it has, once it has the account key in no other form
+// (State_retellLockedKey). So nothing is noted here of who was sent what: own_messages.odin knows
+// that. What comes from another computer says two things: a locked key, which is taken if it counts
+// for more, and that this computer has just that one (ConfigLockedKeyDevice.confirmed_at).
 
-// Gives the locked key to every other computer of the account that was not sent this copy. Only
-// once this computer has no clear key any more: whoever sends a copy says that too
-// (ConfigLockedKeyDevice.confirmed_at).
-State_sendLockedKeyTick :: proc(state: ^State) -> (changed: bool) {
-	if state.config.lockedKey == {} ||
-	   !Config_isLocked(state.config) ||
-	   State_e2eeNowMS(state) < state.passphrase.retryMS {
-		return false
+// A locked key as another computer of the account sent it. Nothing of it was checked.
+OwnHeardKey :: struct {
+	from:    common.DevicePublicKeyBytes,
+	message: int, // OwnItemFrom.message
+	locked:  LockedAccountKey,
+}
+
+// Notes a locked key from a message, for State_takeHeardKeys.
+//
+// Of all that come together only one of each computer is looked at, the one that says that it
+// counts most: a computer has only one, so the others are out of date, or a stolen computer sends
+// as many as it can.
+OwnMessages_hearLockedKey :: proc(own: ^OwnMessages, from: OwnItemFrom, data: []u8) {
+	if len(data) != LOCKED_ACCOUNT_KEY_SIZE {
+		return
 	}
-	own, _ := Config_deviceKey(state.config)
-	lockedAt := LockedAccountKey_lockedAt(state.config.lockedKey)
-	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
-	next: Config
-	defer Config_deinit(&next)
-	for device in State_activeDevices(state, &buffer) {
-		if device.deviceKey == own ||
-		   !Config_owesLockedKey(state.config, device.deviceKey) ||
-		   !State_queueLockedKey(state, device.deviceKey, state.config.lockedKey) {
-			continue
-		}
-		if !changed {
-			next = Config_clone(state.config)
-			changed = true
-		}
-		Config_lockedKeyDevice(&next, device.deviceKey).sent_at = lockedAt
+	heard := OwnHeardKey {
+		from    = from.deviceKey,
+		message = from.message,
 	}
-	if changed && !State_changeDevices(state, &next) {
-		// It is sent again, which does no harm.
-		state.passphrase.retryMS = State_e2eeNowMS(state) + DEVICE_CHANGE_RETRY_MS
+	copy(heard.locked[:], data)
+	for &other in own.heardKeys {
+		if other.from == heard.from {
+			if lockedKeyCountsMore(heard.locked, other.locked) {
+				other = heard
+			}
+			return
+		}
+	}
+	if len(own.heardKeys) < cap(own.heardKeys) {
+		append(&own.heardKeys, heard)
+	}
+}
+
+// Takes the locked keys that came together (OwnMessages_hearLockedKey), the one that counts most
+// first. So a computer that was away while the passphrase was set and changed writes only the last
+// one. Returns which of the messages have to come again, because the disk was full. In the
+// temporary allocator.
+State_takeHeardKeys :: proc(state: ^State) -> (notStored: [dynamic]int) {
+	heardKeys := state.ownMessages.heardKeys
+	clear(&state.ownMessages.heardKeys)
+	slice.sort_by(heardKeys[:], proc(a, b: OwnHeardKey) -> bool {
+		return lockedKeyCountsMore(a.locked, b.locked)
+	})
+	notStored = make([dynamic]int, 0, len(heardKeys), context.temp_allocator)
+	for heard in heardKeys {
+		if !State_receivedLockedKey(state, heard.from, heard.locked) {
+			append(&notStored, heard.message)
+		}
 	}
 	return
 }
 
-// OWN-DEVICE MESSAGES (#86 part 6A), the sending side: queues the locked key for one of the
-// account's other computers, to be kept until that computer has it. False while it cannot be
-// queued; State_sendLockedKeyTick then asks again. Part 6A puts its procedure here.
-State_queueLockedKey :: proc(
-	state: ^State,
-	to: common.DevicePublicKeyBytes,
-	locked: LockedAccountKey,
-) -> bool {
-	_, _, _ = state, to, locked
-	return false
-}
-
-// OWN-DEVICE MESSAGES (#86 part 6A), the receiving side: a locked key that another computer of the
-// account sent. Part 6A calls it for that kind of item. Whether the item is done with; if not, it
-// has to come again, because the disk was full.
+// A locked key that another computer of the account sent. Whether it is done with; if not, it has
+// to come again, because the disk was full.
+//
+// What it costs whoever sends it: a signature by the sender, and this computer at most one more
+// check of a signature. No key is made from a passphrase, whatever the item says that it takes. The
+// disk is written once for a copy that the account key signed and that counts for more than the one
+// here, and once for the first word of a computer about each copy.
 State_receivedLockedKey :: proc(
 	state: ^State,
 	from: common.DevicePublicKeyBytes,
-	data: []u8,
+	locked: LockedAccountKey,
 ) -> (
 	isDone: bool,
 ) {
-	if len(data) != LOCKED_ACCOUNT_KEY_SIZE {
-		return true
-	}
-	locked: LockedAccountKey
-	copy(locked[:], data)
 	switch State_takeLockedKey(state, locked, isFromElsewhere = true) {
 	case .NotSaved:
 		return false
@@ -358,12 +377,7 @@ State_receivedLockedKey :: proc(
 	}
 	next := Config_clone(state.config)
 	defer Config_deinit(&next)
-	device := Config_lockedKeyDevice(&next, from)
-	device.confirmed_at = lockedAt
-	if lockedAt < LockedAccountKey_lockedAt(next.lockedKey) {
-		// It has an older one than this computer, so what was sent to it has not arrived.
-		device.sent_at = 0
-	}
+	Config_lockedKeyDevice(&next, from).confirmed_at = lockedAt
 	return State_changeDevices(state, &next)
 }
 

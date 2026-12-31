@@ -28,7 +28,8 @@ ACCOUNT_PASSPHRASE_FORGOTTEN_NOTE ::
 	"account with that one, and then you can set a new passphrase here."
 ACCOUNT_KEY_MISSING_NOTE ::
 	"The file account.dat in HayChat's folder is missing or damaged, and your account's key was " +
-	"in it. A key backup has it too. The passphrase that you set here can be the one you have."
+	"in it. If you have another computer, it gives the key back when both are running. A key " +
+	"backup has it too. The passphrase that you set here can be the one you have."
 ACCOUNT_PASSPHRASE_WITHOUT_BACKUP_NOTE ::
 	"Without such a file you can go on using your account on the computers that it is on. It can " +
 	"no longer add or remove any."

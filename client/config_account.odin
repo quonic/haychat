@@ -24,10 +24,8 @@ import "core:strings"
 // What another computer of the account has of the locked account key.
 ConfigLockedKeyDevice :: struct {
 	device_key:   string, // hex
-	// The lockedAt of the copy that was last sent to it, and of the last one that came from it. A
-	// computer sends its copy only once its account key is gone from config.json, so with the
-	// second it is known to have no other. 0 for none.
-	sent_at:      u64 `json:"sent_at,omitempty"`,
+	// The lockedAt of the last copy that came from it, 0 for none. A computer sends its copy only
+	// once its account key is gone from config.json, so with that it is known to have no other.
 	confirmed_at: u64 `json:"confirmed_at,omitempty"`,
 }
 
@@ -98,12 +96,12 @@ lockedKeyCountsMore :: proc(locked, other: LockedAccountKey) -> bool {
 
 // locked takes the place of the copy that the profile has (Config_isNewLockedKey). Of two from the
 // same second the other computers and the key backups may have the one that lost, and the marks go
-// by the time: this one goes to all of them again, and the files are older ones.
+// by the time: until those computers say that they have this one, they have an older one, and the
+// files are older ones too.
 Config_setLockedKey :: proc(config: ^Config, locked: LockedAccountKey) {
 	lockedAt := LockedAccountKey_lockedAt(locked)
 	if lockedAt == LockedAccountKey_lockedAt(config.lockedKey) {
 		for &device in config.locked_key_devices {
-			device.sent_at = min(device.sent_at, lockedAt - 1)
 			device.confirmed_at = min(device.confirmed_at, lockedAt - 1)
 		}
 		for &backup in config.key_backups {
@@ -313,15 +311,6 @@ Config_lockedKeyDeviceIndex :: proc(
 		}
 	}
 	return -1
-}
-
-// Whether the copy that the profile has still has to go to another computer of the account.
-Config_owesLockedKey :: proc(config: Config, deviceKey: common.DevicePublicKeyBytes) -> bool {
-	index := Config_lockedKeyDeviceIndex(config, deviceKey)
-	return(
-		index < 0 ||
-		config.locked_key_devices[index].sent_at < LockedAccountKey_lockedAt(config.lockedKey) \
-	)
 }
 
 // The entry of a device, made if there is none. Valid until the next one is made.

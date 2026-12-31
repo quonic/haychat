@@ -205,8 +205,13 @@ OwnTestNet_add :: proc(
 	delete(state.config.public_key)
 	state.config.private_key = strings.clone(net.privateKey)
 	state.config.public_key = strings.clone(net.publicKey)
-	state.config.device = {true, computer.device.privateKey, computer.device.key}
+	if len(net.computers) > 0 {
+		Config_setDeviceKey(&state.config, computer.device.privateKey, computer.device.key)
+	}
 	testMoveEncryptionKey(&state)
+	for &transport in state.serverTransports {
+		transport.clientDeviceKey = computer.device.key
+	}
 	computer.state = state
 	OwnTestComputer_prepare(net, computer)
 	append(&net.computers, computer)
@@ -270,6 +275,13 @@ OwnTestComputer_disconnect :: proc(
 	ClientTransportRuntimeEvent_deinit(&event)
 	computer.online -= {server}
 	OwnTestNet_tellOnline(net, server)
+}
+
+// As if the computer had told the others everything so many seconds earlier.
+OwnTestNet_age :: proc(net: ^OwnTestNet, computer: ^OwnTestComputer, seconds: i64) {
+	for &device in computer.state.ownMessages.devices {
+		device.everythingAt -= seconds
+	}
 }
 
 // ServerUserKeys of the account, with its newest list, to every computer on the server.
@@ -358,6 +370,11 @@ OwnTestNet_run :: proc(net: ^OwnTestNet, ms: i64) {
 		net.nowMS += net.stepMS
 		for computer in net.computers {
 			computer.state.e2eeNowOverrideMS = net.nowMS
+			// A new key ends the sessions, and that would stop the worker, which has no thread.
+			State_ownDevicesTick(&computer.state)
+			OwnTestNet_followKey(net, computer)
+		}
+		for computer in net.computers {
 			computer.state.networkWorker = &computer.worker
 			State_e2eeTick(&computer.state)
 			computer.state.networkWorker = nil
@@ -371,6 +388,36 @@ OwnTestNet_run :: proc(net: ^OwnTestNet, ms: i64) {
 			}
 			delete(events)
 		}
+	}
+}
+
+// If the computer has another key to sign with than before, the account has got its passphrase: the
+// servers get the list that says so, delete what was by the old key or for it, and let the computer
+// in with the new one.
+@(private = "file")
+OwnTestNet_followKey :: proc(net: ^OwnTestNet, computer: ^OwnTestComputer) {
+	own := computer.state.config.device
+	if !own.isSet || own.publicKey == computer.device.key {
+		return
+	}
+	lists := Config_deviceListBytes(computer.state.config)
+	assert(len(lists) == 1, "expected the one list that the computer made")
+	net.list = slice.clone(lists[0], context.temp_allocator)
+	clear(&net.account.devices)
+	append(&net.account.devices, ..State_ownDeviceLists(&computer.state).devices[:])
+	#reverse for mail, index in net.mail {
+		if mail.from == computer.device.key || mail.to == computer.device.key {
+			delete(mail.envelope)
+			ordered_remove(&net.mail, index)
+		}
+	}
+	computer.device = {own.privateKey, own.publicKey}
+	for &event in computer.events {
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	clear(&computer.events)
+	for server in computer.online {
+		OwnTestComputer_connect(net, computer, server)
 	}
 }
 

@@ -80,7 +80,8 @@ ACCOUNT_PASSPHRASE_RIGHT_TEXT :: "That is your passphrase."
 ACCOUNT_PASSPHRASE_JOINED_TEXT :: "Everything is in order again."
 ACCOUNT_KEY_MISSING_TEXT ::
 	"The file account.dat in HayChat's folder is missing or damaged, and your account's key was " +
-	"in it. A key backup has it too: choose one below."
+	"in it. If you have another computer, it gives the key back when both are running. A key " +
+	"backup has it too: choose one below."
 
 ACCOUNT_PASSPHRASE_NO_PLACE_TEXT ::
 	"No passphrase can be set on this computer. It would need a key of its own for that, and your " +
@@ -412,7 +413,8 @@ State_passphraseNotice :: proc(state: ^State, devices: []common.DeviceEntry) -> 
 			kind = .KeyMissing,
 			title = "Your account's key is missing on this computer.",
 			text = "The file account.dat in HayChat's folder is missing or damaged. Everything " +
-			"works without it, but this computer can add and remove no other ones.",
+			"works without it, but this computer can add and remove no other ones. If you have " +
+			"another computer, it gives the key back when both are running.",
 		}
 	}
 	lockedAt := i64(min(LockedAccountKey_lockedAt(config.lockedKey), u64(max(i64) / 2)))

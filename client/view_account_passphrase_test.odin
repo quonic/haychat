@@ -615,7 +615,7 @@ testAChangedPassphraseIsSaidFirst :: proc(t: ^testing.T) {
 	Config_setDeviceGone(&state.config, laptop.key)
 	expectNotice(t, &test, .Gone)
 	locked := accountTestLock(state.config, u64(e2eeNowUnix()))
-	assert(State_receivedLockedKey(state, laptop.key, locked[:]), "expected it taken")
+	assert(State_receivedLockedKey(state, laptop.key, locked), "expected it taken")
 	expectNotice(t, &test, .Changed)
 	DevicesViewTest_settle(&test)
 	title := "Your account has a new passphrase."
