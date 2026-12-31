@@ -378,6 +378,7 @@ State_deinit :: proc(state: ^State) {
 	// The cache's last reports can still confirm a sign-in, which takes the worker's lock if there
 	// is a worker.
 	state.networkWorker = nil
+	State_e2eeSaveDueStores(state)
 	// While the key stores it reports to are still there.
 	State_messageCacheDeinit(state)
 	KeyBackupForm_deinit(&state.keyBackup)

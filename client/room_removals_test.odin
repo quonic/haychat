@@ -235,6 +235,7 @@ testRoomHistoryForANewcomersDevices :: proc(t: ^testing.T) {
 	chain := roomNetChain(.Laptop, ROOM_NET_LAPTOP_EPOCH)
 	roomNetHold(&net, .Carol, chain)
 	State_roomChainsForwardHistory(&net.computers[.Carol], SERVER, ROOM, BOB, ROOM_NET_EPOCH)
+	roomChainTestEndFrame(&net.computers[.Carol])
 	sent := roomChainTestOfKind(.KeyEnvelope)
 	assert(len(sent) == 1, fmt.tprintf("expected one envelope, got %d", len(sent)))
 	wraps := roomNetWraps(&net, sent[0])

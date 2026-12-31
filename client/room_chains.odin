@@ -104,16 +104,26 @@ import "core:time/datetime"
 //   count. Forwards are never sent, and never accepted.
 // - Full history rooms (the VERIFIED log's historyVisibility decides, never the server's
 //   flag): the member who signs an Add forwards every chain it holds from before the addition
-//   to the newcomer right after the Add verifies (State_roomChainsForwardHistory), one
-//   envelope per chain; and any member answers a key request (the server relays it to every
-//   member) for any chain it holds, when the requester is a current member of its verified log.
-//   An own chain goes as a SenderKey re-seal, anyone else's as a RoomKeyForward (one member's
-//   devices, whose account key must be the identity the log names). The server keeps the first
-//   copy per chain and device. A forward is accepted only in a Full history room, from a forwarder
-//   who was a member at the same time as this account, for a chain whose sender was a member of
-//   its epoch, signed by a device of the forwarder. Messages still verify against their real
-//   senders, so a forwarder can give access but never forge. A chain no online member holds keeps
-//   waiting; the requests go out again when a member of the room comes online.
+//   to the newcomer once the Add verifies, one envelope per chain, the newest first and a few in
+//   each frame (State_roomChainsForwardHistory, #79); and any member answers a key request (the
+//   server relays it to every member) for any chain it holds, when the requester is a current
+//   member of its verified log. An own chain goes as a SenderKey re-seal, anyone else's as a
+//   RoomKeyForward (one member's devices, whose account key must be the identity the log names).
+//   The server keeps the first copy per chain and device. A forward is accepted only in a Full
+//   history room, from a forwarder who was a member at the same time as this account, for a chain
+//   whose sender was a member of its epoch, signed by a device of the forwarder. Messages still
+//   verify against their real senders, so a forwarder can give access but never forge. A chain no
+//   online member holds keeps waiting; the requests go out again when a member of the room comes
+//   online.
+// - Once per frame (#79, State_roomChainsReopenDue and State_roomChainsFinishFrame): a newcomer
+// gets thousands of chains one by one, so
+//   what each of them would repeat is only noted when it comes: looking at the waiting messages
+//   again, which checks a signature for each, and writing the key store, which holds every chain.
+//   A crash before the write loses chains whose keys came from the server, and nothing else: what
+//   they opened is in the message cache, and for the next message without a key the client fetches
+//   the room's envelopes, which the server still has, and checks them anew. The write was never
+//   finished before the message showed: another thread does it. A chain of this client's own is
+//   written at once, before anything goes out with it (State_roomChainsStartChain).
 // - Plaintext is never logged, and wiped from memory when it is freed.
 
 ROOM_WAITING_FOR_KEY_FORMAT :: "Waiting for this message's key from %s"
@@ -325,6 +335,21 @@ ROOM_CHAIN_REANSWER_MS :: 1_500
 // How many key requests of one room wait for a key or the log.
 ROOM_CHAIN_PENDING_ANSWERS_MAX :: 256
 
+// How many forwards all rooms together seal in one frame (about 0.25 ms each), and how soon the
+// window comes back for the next ones when nothing else wakes it.
+ROOM_CHAIN_FORWARDS_PER_FRAME :: 16
+ROOM_CHAIN_FORWARDS_WAIT_MS :: 5
+
+// The chains that this account still has to forward to somebody it added (#79), the next one last.
+// They stay when the connection is lost and go on with the next one. When the client ends they are
+// gone: the newcomer asks the members for every chain that a message needs and that did not come,
+// and asks again whenever a member comes online (State_roomChainsPeerOnline).
+RoomChainForwards :: struct {
+	newcomerUserID: int,
+	sinceMS:        i64,
+	refs:           [dynamic]RoomChainRef,
+}
+
 // How often the server refused a wrap for userID's key in the current chain's distribution.
 // leftOut: the next envelopes have none for it.
 RoomChainKeyRefusal :: struct {
@@ -375,6 +400,11 @@ RoomChainRoom :: struct {
 	// session.
 	pendingAnswers:   [dynamic]RoomChainAnswer,
 	answered:         [dynamic]RoomChainAnswered,
+	// #79: whose turn is next is forwardTurn.
+	forwards:         [dynamic]RoomChainForwards,
+	forwardTurn:      int,
+	// The waiting messages are looked at again at the end of the frame.
+	reopenDue:        bool,
 	// #78: envelopes this session rejected (never opened again), and the chains it retries.
 	rejectedEnvelopes: [dynamic]int,
 	retries:          [dynamic]RoomChainRetry,
@@ -443,6 +473,8 @@ RoomChainRoom_deinit :: proc(room: ^RoomChainRoom) {
 	delete(room.pendingEnvelopes)
 	delete(room.pendingAnswers)
 	delete(room.answered)
+	RoomChainRoom_dropForwards(room)
+	delete(room.forwards)
 	delete(room.rejectedEnvelopes)
 	delete(room.retries)
 	delete(room.sealedTo)
@@ -1446,9 +1478,20 @@ State_roomChainsOpenNew :: proc(state: ^State, serverID, roomID: int) {
 	State_roomChainsFollowUp(state, serverID, roomID)
 }
 
+// Keys, the log or the message cache's file arrived for roomID: what waits is opened again at the
+// end of the frame, once for all that came in it. Until then nothing is asked for
+// (State_roomChainsFollowUp), because it may just have come.
+State_roomChainsReopenLater :: proc(state: ^State, serverID, roomID: int) {
+	State_messageSyncRecheck(state, serverID, .Room, roomID)
+	State_roomChainRoom(state, serverID, roomID).reopenDue = true
+}
+
 // Opens again what waited in roomID (keys or the log arrived). Failures are never reopened.
 State_roomChainsReopenPending :: proc(state: ^State, serverID, roomID: int) {
 	State_messageSyncRecheck(state, serverID, .Room, roomID)
+	if room := State_findRoomChains(state, serverID, roomID); room != nil {
+		room.reopenDue = false
+	}
 	cache := State_roomCache(state, serverID, roomID)
 	if cache == nil {
 		State_roomChainsFollowUp(state, serverID, roomID)
@@ -1567,6 +1610,9 @@ State_roomChainsEditWaits :: proc(
 // whose messages are not loaded.
 @(private = "file")
 State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
+	if room := State_findRoomChains(state, serverID, roomID); room != nil && room.reopenDue {
+		return
+	}
 	cache := State_roomCache(state, serverID, roomID)
 	messages := cache != nil ? cache.messages[:] : nil
 	waitsForLog, waitsForKey := false, false
@@ -1846,7 +1892,7 @@ State_roomChainsKeepChecked :: proc(
 	chain.unchecked = false
 	chain.envelopeID = 0
 	chain.forwarderID = 0
-	State_roomChainSaveStore(state, serverID)
+	State_e2eeSaveLater(state, serverID)
 	State_roomChainNote(
 		state,
 		{
@@ -1903,6 +1949,70 @@ State_roomChainsTick :: proc(state: ^State) {
 	for item in due {
 		State_roomChainsFollowUp(state, item[0], item[1])
 	}
+	State_roomChainsFinishFrame(state)
+}
+
+// Looks again at the waiting messages of the rooms that got something in this frame (#79, the top
+// of this file). Returns whether there were any.
+State_roomChainsReopenDue :: proc(state: ^State) -> (reopened: bool) {
+	// By index: opening a message can add a room.
+	for serverIndex := 0; serverIndex < len(state.roomChains); serverIndex += 1 {
+		for index := 0; index < len(state.roomChains[serverIndex].rooms); index += 1 {
+			room := &state.roomChains[serverIndex].rooms[index]
+			if room.reopenDue {
+				serverID := state.roomChains[serverIndex].serverID
+				State_roomChainsReopenPending(state, serverID, room.roomID)
+				reopened = true
+			}
+		}
+	}
+	return reopened
+}
+
+// The end of a frame (#79): the next forwards go out, and the key stores that changed are written.
+State_roomChainsFinishFrame :: proc(state: ^State) {
+	budget := ROOM_CHAIN_FORWARDS_PER_FRAME
+	for serverIndex := 0; serverIndex < len(state.roomChains); serverIndex += 1 {
+		for index := 0; index < len(state.roomChains[serverIndex].rooms); index += 1 {
+			serverID := state.roomChains[serverIndex].serverID
+			roomID := state.roomChains[serverIndex].rooms[index].roomID
+			State_roomChainsForwardSome(state, serverID, roomID, &budget)
+		}
+	}
+	State_e2eeSaveDueStores(state)
+}
+
+// When the window has to come back although no event wakes it: at once (0) for what this frame
+// noted after its turn, soon for the next forwards, or -1. Newcomers whose keys are missing do not
+// count: their coming is an event.
+State_roomChainsNextWaitMS :: proc(state: ^State) -> int {
+	for e2ee in state.e2ee {
+		if e2ee.saveDue {
+			return 0
+		}
+	}
+	wait := -1
+	for &chains in state.roomChains {
+		for &room in chains.rooms {
+			if room.reopenDue {
+				return 0
+			}
+			if wait >= 0 || !State_roomChainsMayForward(state, chains.serverID, &room) {
+				continue
+			}
+			for forwards in room.forwards {
+				_, waits := State_roomRequesterKeys(
+					state,
+					chains.serverID,
+					forwards.newcomerUserID,
+				)
+				if !waits {
+					wait = ROOM_CHAIN_FORWARDS_WAIT_MS
+				}
+			}
+		}
+	}
+	return wait
 }
 
 // #285: requests of a room that the server refused go out again once their pause passed. A
@@ -2286,9 +2396,9 @@ State_receiveRoomKeys :: proc(state: ^State, event: ^ClientTransportRuntimeEvent
 	State_roomChainsFollowUp(state, serverID, roomID)
 }
 
-// Opens envelopes (borrowed; one that waits for the log is moved out) and follows up: the
-// store is saved once, waiting messages reopen, and an acknowledged distribution of this
-// session's own chain lets its queue go out.
+// Opens envelopes (borrowed; one that waits for the log is moved out) and follows up: at the end of
+// the frame the store is saved and waiting messages reopen, and an acknowledged distribution of
+// this session's own chain lets its queue go out.
 @(private = "file")
 State_roomChainsTakeEnvelopes :: proc(
 	state: ^State,
@@ -2334,10 +2444,10 @@ State_roomChainsTakeEnvelopes :: proc(
 		}
 	}
 	if stored {
-		State_roomChainSaveStore(state, serverID)
+		State_e2eeSaveLater(state, serverID)
 	}
 	for roomID in rooms {
-		State_roomChainsReopenPending(state, serverID, roomID)
+		State_roomChainsReopenLater(state, serverID, roomID)
 		State_roomChainsPump(state, serverID, roomID)
 	}
 }
@@ -2348,7 +2458,7 @@ State_roomChainsLogChanged :: proc(state: ^State, serverID, roomID: int) {
 	// Encrypted voice (protocol 21) follows the same verified log.
 	defer State_voiceE2EELogChanged(state, serverID, roomID)
 	State_roomChainsRetryEnvelopes(state, serverID, roomID)
-	State_roomChainsReopenPending(state, serverID, roomID)
+	State_roomChainsReopenLater(state, serverID, roomID)
 	State_roomChainsAnswerPending(state, serverID, roomID)
 	State_roomChainsPump(state, serverID, roomID)
 }
@@ -2400,9 +2510,10 @@ State_receiveRoomKeyRequest :: proc(
 }
 
 // Full history (design 6.6): this account signed the Add of newcomerUserID, which made
-// joinedEpoch. Every chain this profile holds from before it is sealed to the newcomer, one
-// envelope per chain (its own as SenderKey, the others as RoomKeyForward). Nothing happens in a
-// From join room, or when the newcomer is no longer a member.
+// joinedEpoch. Every chain this profile holds from before it is to be sealed to the newcomer, one
+// envelope per chain (its own as SenderKey, the others as RoomKeyForward), the newest first,
+// because the newcomer looks at the newest messages first. State_roomChainsForwardSome does it.
+// Nothing happens in a From join room, or when the newcomer is no longer a member.
 State_roomChainsForwardHistory :: proc(
 	state: ^State,
 	serverID, roomID, newcomerUserID, joinedEpoch: int,
@@ -2420,31 +2531,138 @@ State_roomChainsForwardHistory :: proc(
 		return
 	}
 	refs := make([dynamic]RoomChainRef, 0, 8)
-	defer delete(refs)
 	for chain in store.roomChains {
 		if chain.roomID == roomID && chain.epoch < joinedEpoch {
 			append(&refs, RoomChainRef{chain.epoch, chain.senderUserID, chain.chainID})
 		}
 	}
-	slice.sort_by(refs[:], proc(a, b: RoomChainRef) -> bool {
-		if a.epoch != b.epoch {
-			return a.epoch < b.epoch
-		}
-		return a.senderUserID < b.senderUserID
+	// Within an epoch the store has them in the order in which they came.
+	slice.stable_sort_by(refs[:], proc(a, b: RoomChainRef) -> bool {
+		return a.epoch < b.epoch
 	})
-	for ref in refs {
-		State_roomChainsAnswer(
-			state,
-			serverID,
-			roomID,
-			RoomChainAnswer {
-				epoch = ref.epoch,
-				senderUserID = ref.senderUserID,
-				chainID = ref.chainID,
-				requesterUserID = newcomerUserID,
-			},
-		)
+	room := State_roomChainRoom(state, serverID, roomID)
+	for &forwards, index in room.forwards {
+		if forwards.newcomerUserID == newcomerUserID {
+			// Removed and added again: the new list has all of the old one.
+			delete(forwards.refs)
+			ordered_remove(&room.forwards, index)
+			break
+		}
 	}
+	if len(refs) == 0 {
+		delete(refs)
+		return
+	}
+	append(
+		&room.forwards,
+		RoomChainForwards{newcomerUserID, State_roomChainsNowMS(state), refs},
+	)
+}
+
+RoomChainRoom_dropForwards :: proc(room: ^RoomChainRoom) {
+	for &forwards in room.forwards {
+		delete(forwards.refs)
+	}
+	clear(&room.forwards)
+}
+
+// Whether roomID's forwards can go on now. Nothing is sealed while the connection is lost, the log
+// is not as far as the server's, or a removed device could still sign something in the room (D34).
+@(private = "file")
+State_roomChainsMayForward :: proc(state: ^State, serverID: int, room: ^RoomChainRoom) -> bool {
+	if len(room.forwards) == 0 || !State_isServerConnected(state, serverID) {
+		return false
+	}
+	log := State_findRoomLog(state, serverID, room.roomID)
+	return(
+		log != nil &&
+		log.status == .Verified &&
+		log.state.version >= log.serverHead &&
+		State_roomLogWaitsForRemoval(state, serverID, room.roomID) == 0 \
+	)
+}
+
+// Seals the next forwards of roomID, at most budget^, one for each newcomer in turn.
+@(private = "file")
+State_roomChainsForwardSome :: proc(state: ^State, serverID, roomID: int, budget: ^int) {
+	room := State_findRoomChains(state, serverID, roomID)
+	if room == nil || len(room.forwards) == 0 {
+		return
+	}
+	if log := State_findRoomLog(state, serverID, roomID); log != nil && log.status == .Failed {
+		RoomChainRoom_dropForwards(room)
+		return
+	}
+	if !State_roomChainsMayForward(state, serverID, room) {
+		return
+	}
+	waiting := 0
+	for budget^ > 0 && waiting < len(room.forwards) {
+		room.forwardTurn %= len(room.forwards)
+		forwards := &room.forwards[room.forwardTurn]
+		newcomerUserID := forwards.newcomerUserID
+		log := State_findRoomLog(state, serverID, roomID)
+		if len(forwards.refs) == 0 ||
+		   !common.RoomLogState_isMember(log.state, newcomerUserID) {
+			delete(forwards.refs)
+			ordered_remove(&room.forwards, room.forwardTurn)
+			waiting = 0
+			continue
+		}
+		room.forwardTurn += 1
+		if _, waits := State_roomRequesterKeys(state, serverID, newcomerUserID); waits {
+			ids := [1]int{newcomerUserID}
+			State_e2eeRequestUserKeys(state, serverID, ids[:])
+			waiting += 1
+			continue
+		}
+		waiting = 0
+		answer := RoomChainAnswer {
+			requesterUserID = newcomerUserID,
+		}
+		ref := pop(&forwards.refs)
+		answer.epoch, answer.senderUserID, answer.chainID = ref.epoch, ref.senderUserID, ref.chainID
+		if State_roomChainsAnsweredSince(state, serverID, room, answer, forwards.sinceMS) {
+			continue
+		}
+		budget^ -= 1
+		State_roomChainsAnswer(state, serverID, roomID, answer)
+		room = State_findRoomChains(state, serverID, roomID)
+	}
+}
+
+// Whether every device of the newcomer asked for answer's chain and got it while it waited to be
+// forwarded.
+@(private = "file")
+State_roomChainsAnsweredSince :: proc(
+	state: ^State,
+	serverID: int,
+	room: ^RoomChainRoom,
+	answer: RoomChainAnswer,
+	sinceMS: i64,
+) -> bool {
+	recipients := State_roomKeyRecipientsFor(
+		state,
+		serverID,
+		room.roomID,
+		answer.requesterUserID,
+		answer.requesterDevice,
+	)
+	for recipient in recipients {
+		wanted := answer
+		wanted.requesterDevice = recipient.deviceKey
+		isAnswered := false
+		for done in room.answered {
+			if done.answer == wanted && !done.refused && done.atMS >= sinceMS {
+				isAnswered = true
+				break
+			}
+		}
+		if !isAnswered {
+			return false
+		}
+	}
+	return len(recipients) > 0
 }
 
 // A member of serverID's encrypted rooms came online (presence): the chains this session still

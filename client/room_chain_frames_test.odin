@@ -1,0 +1,433 @@
+package client
+
+import "../common"
+import "core:fmt"
+import "core:slice"
+import "core:testing"
+
+// What the client does once per frame for the chains of a room, however many come in it (#79): a
+// newcomer to a room with thousands of them gets each in an envelope of its own.
+
+// One of bob's chains with the one message on it.
+@(private = "file")
+Written :: struct {
+	key:     RoomChainTestSent,
+	message: RoomChainTestSent,
+}
+
+@(private = "file")
+SERVER :: ROOM_CHAIN_TEST_SERVER
+@(private = "file")
+ROOM :: ROOM_CHAIN_TEST_ROOM
+
+// bob writes count messages in the trio's room, each on a chain of its own as after a restart, and
+// alice takes the chains. Oldest first.
+@(private = "file")
+writeMany :: proc(trio: ^RoomChainTestTrio, count: int) -> []Written {
+	written := make([]Written, count, context.temp_allocator)
+	for &one, index in written {
+		RoomChainRoom_dropSending(State_roomChainRoom(&trio.bob, SERVER, ROOM))
+		roomChainTestSend(&trio.bob, text(index))
+		one.key = kept(roomChainTestLast(.KeyEnvelope))
+		roomChainTestDeliverEnvelope(&trio.bob, one.key, 100 + index)
+		roomChainTestDeliverEnvelope(&trio.alice, one.key, 100 + index)
+		one.message = kept(roomChainTestLast(.SealedMessage))
+		assert(
+			index == 0 || one.message.request.clientMessageID !=
+				written[index - 1].message.request.clientMessageID,
+			"expected a message on each chain",
+		)
+	}
+	return written
+}
+
+@(private = "file")
+text :: proc(index: int) -> string {
+	return fmt.tprintf("message %d", index)
+}
+
+@(private = "file")
+kept :: proc(sent: RoomChainTestSent) -> RoomChainTestSent {
+	copied := sent
+	copied.request.bytes = slice.clone(sent.request.bytes, context.temp_allocator)
+	return copied
+}
+
+// What alice sends when she hears that carol, whom she added, is in the log.
+@(private = "file")
+aliceAdds :: proc(trio: ^RoomChainTestTrio) {
+	roomChainTestDeliverLog(&trio.alice, 2, 3, trio.log[2])
+}
+
+// The envelopes sent since before, oldest first, copied.
+@(private = "file")
+sentSince :: proc(before: int) -> []RoomChainTestSent {
+	sent := slice.clone(roomChainTestOfKind(.KeyEnvelope)[before:], context.temp_allocator)
+	for &one in sent {
+		one = kept(one)
+	}
+	return sent
+}
+
+@(private = "file")
+disconnect :: proc(state: ^State) {
+	event := ClientTransportRuntimeEvent {
+		kind     = .Disconnected,
+		serverID = SERVER,
+	}
+	roomChainTestApply(state, &event)
+}
+
+@(private = "file")
+expectOpened :: proc(t: ^testing.T, state: ^State, count: int, loc := #caller_location) {
+	for index in 0 ..< count {
+		entry := roomChainTestEntry(state, 500 + index)
+		testing.expectf(
+			t,
+			entry != nil && entry.content == text(index),
+			"expected message %d open, got %v",
+			index,
+			entry == nil ? RoomMessageSecurity{} : entry.security,
+			loc = loc,
+		)
+	}
+}
+
+// How many chains of the room the file on the disk has.
+@(private = "file")
+chainsOnDisk :: proc(state: ^State) -> int {
+	MessageCacheWorker_pump(state.messageCache.worker, true)
+	store := keyStoreLoad(state.e2ee[0].store.path, state.e2ee[0].store.serverPublicKey)
+	defer KeyStore_deinit(&store)
+	return KeyStore_roomChainCount(store, ROOM)
+}
+
+// The key store is written once for all chains of a frame. When the client crashes before that, it
+// has lost chains that the server still has. What they opened is in the message cache, and for one
+// more message the client fetches the chain again.
+@(test)
+testRoomChainsAreSavedOnceAFrame :: proc(t: ^testing.T) {
+	COUNT :: 6
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	root := configTestCreateTempDir("hc79_save_once")
+	defer configTestRemovePathIfExists(root)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	carol := &trio.carol
+	cacheTestStart(carol, root)
+	written := writeMany(&trio, COUNT)
+	// On the last chain, but carol hears of it late.
+	roomChainTestSend(&trio.bob, "one more")
+	late := kept(roomChainTestLast(.SealedMessage))
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	forwards := sentSince(before)
+	roomChainTestCarolJoins(&trio)
+
+	roomChainTestSameFrame = true
+	for forward, index in forwards {
+		roomChainTestDeliverEnvelope(carol, forward, 200 + index)
+	}
+	for one, index in written {
+		roomChainTestDeliverMessage(carol, one.message, 500 + index)
+	}
+	expectOpened(t, carol, COUNT)
+	testing.expect_value(t, chainsOnDisk(carol), 0)
+	testing.expect_value(t, State_roomChainsNextWaitMS(carol), 0)
+	State_roomChainsFinishFrame(carol)
+	testing.expect_value(t, chainsOnDisk(carol), COUNT)
+
+	// A crash before that save: the file is as it was.
+	clear(&carol.e2ee[0].store.roomChains)
+	State_e2eeSaveStore(carol, &carol.e2ee[0])
+	cacheTestStart(carol, root)
+	testing.expect_value(t, len(carol.e2ee[0].store.roomChains), 0)
+	roomChainTestSameFrame = false
+	roomChainTestCarolJoins(&trio)
+	fetches := len(roomChainTestOfKind(.FetchKeys))
+	requests := len(roomChainTestOfKind(.RequestKey))
+	for one, index in written {
+		roomChainTestDeliverMessage(carol, one.message, 500 + index)
+	}
+	cacheTestPump(carol)
+	expectOpened(t, carol, COUNT)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches)
+	roomChainTestDeliverMessage(carol, late, 700)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
+	roomChainTestSameFrame = true
+	for forward, index in forwards {
+		roomChainTestDeliverEnvelope(carol, forward, 200 + index)
+	}
+	roomChainTestDeliverNoKeys(carol)
+	roomChainTestEndFrame(carol)
+	testing.expect_value(t, roomChainTestEntry(carol, 700).content, "one more")
+	// The others wait for a message to prove them (#78).
+	testing.expect_value(t, chainsOnDisk(carol), 1)
+	testing.expect_value(t, State_roomChainsNextWaitMS(carol), -1)
+	// The server had them all: no member was asked.
+	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests)
+}
+
+// A client that ends in the ordinary way writes what is due.
+@(test)
+testRoomChainsAreSavedAtTheEnd :: proc(t: ^testing.T) {
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	root := configTestCreateTempDir("hc79_save_end")
+	defer configTestRemovePathIfExists(root)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	alice, bob := &pair.alice, &pair.bob
+	cacheTestStart(bob, root)
+	roomChainTestListRoom(bob, 2)
+	roomChainTestDeliverLog(bob, 0, 2, ..pair.log)
+	roomChainTestPin(bob, roomChainTestBundle(alice, ROOM_CHAIN_TEST_ALICE))
+	roomChainTestSend(alice, "hello")
+	roomChainTestSameFrame = true
+	distribution := roomChainTestLast(.KeyEnvelope)
+	roomChainTestDeliverEnvelope(alice, distribution, 1)
+	roomChainTestDeliverEnvelope(bob, distribution, 1)
+	roomChainTestDeliverMessage(bob, roomChainTestLast(.SealedMessage), 500)
+	testing.expect_value(t, chainsOnDisk(bob), 0)
+	cacheTestStart(bob, root)
+	testing.expect_value(t, len(bob.e2ee[0].store.roomChains), 1)
+}
+
+// A chain of this client's own is on the disk as soon as its envelope is out, not at the end of the
+// frame.
+@(test)
+testRoomChainsOwnChainIsSavedAtOnce :: proc(t: ^testing.T) {
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	root := configTestCreateTempDir("hc79_save_own")
+	defer configTestRemovePathIfExists(root)
+	pair := roomChainTestPair()
+	defer roomChainTestPairDeinit(&pair)
+	bob := &pair.bob
+	cacheTestStart(bob, root)
+	roomChainTestListRoom(bob, 2)
+	roomChainTestDeliverLog(bob, 0, 2, ..pair.log)
+	roomChainTestPin(bob, roomChainTestBundle(&pair.alice, ROOM_CHAIN_TEST_ALICE))
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	roomChainTestSameFrame = true
+	roomChainTestSend(bob, "hello")
+	testing.expect_value(t, len(roomChainTestOfKind(.KeyEnvelope)), before + 1)
+	testing.expect_value(t, chainsOnDisk(bob), 1)
+}
+
+// Messages that wait are looked at again once, after all chains of the frame, and no chain is asked
+// for that came in it.
+@(test)
+testRoomChainsReopenOnceAFrame :: proc(t: ^testing.T) {
+	COUNT :: 6
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	carol := &trio.carol
+	written := writeMany(&trio, COUNT)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	forwards := sentSince(before)
+	roomChainTestCarolJoins(&trio)
+	for one, index in written {
+		roomChainTestDeliverMessage(carol, one.message, 500 + index)
+	}
+
+	requests := len(roomChainTestOfKind(.RequestKey))
+	roomChainTestSameFrame = true
+	for forward, index in forwards {
+		roomChainTestDeliverEnvelope(carol, forward, 200 + index)
+		for other in 0 ..< COUNT {
+			security := roomChainTestEntry(carol, 500 + other).security
+			testing.expect_value(t, security.protection, RoomMessageProtection.Pending)
+		}
+	}
+	// The end of the server's answer to the fetch, after which the client asks the members.
+	roomChainTestDeliverNoKeys(carol)
+	testing.expect_value(t, State_roomChainsNextWaitMS(carol), 0)
+	testing.expect(t, State_roomChainsReopenDue(carol))
+	expectOpened(t, carol, COUNT)
+	testing.expect(t, !State_roomChainsReopenDue(carol), "expected them looked at once")
+	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests)
+}
+
+// A forged copy and the good one in one frame: the good one is not taken while the forged one is
+// held, so the message opens after the first retry, with the server's envelopes.
+@(test)
+testRoomChainsForgedAndGoodCopyInOneFrame :: proc(t: ^testing.T) {
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	carol := &trio.carol
+	carol.roomChainNowOverrideMS = 1_000_000
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	good := sentSince(before)[0]
+	forged := kept(roomChainTestForgedBeta(&trio, 0x33))
+	roomChainTestCarolJoins(&trio)
+	roomChainTestDeliverMessage(carol, trio.fromBob, 800)
+	roomChainTestDeliverNoKeys(carol)
+	roomChainTestSameFrame = true
+	roomChainTestDeliverEnvelope(carol, forged, 40)
+	roomChainTestDeliverEnvelope(carol, good, 41)
+	roomChainTestEndFrame(carol)
+	testing.expect_value(
+		t,
+		roomChainTestEntry(carol, 800).security.protection,
+		RoomMessageProtection.Pending,
+	)
+
+	fetches := len(roomChainTestOfKind(.FetchKeys))
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_RETRY_DELAYS_MS[0]
+	State_roomChainsTick(carol)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
+	roomChainTestDeliverEnvelope(carol, forged, 40)
+	roomChainTestDeliverEnvelope(carol, good, 41)
+	roomChainTestEndFrame(carol)
+	testing.expect_value(t, roomChainTestEntry(carol, 800).content, "bob before carol")
+}
+
+// The member who adds somebody seals the newest chains first, a few in each frame. What the
+// newcomer asks for meanwhile goes at once, and not a second time.
+@(test)
+testRoomChainsForwardsNewestFirstAFewAFrame :: proc(t: ^testing.T) {
+	COUNT :: 2 * ROOM_CHAIN_FORWARDS_PER_FRAME + 5
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	alice := &trio.alice
+	written := writeMany(&trio, COUNT)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	roomChainTestSameFrame = true
+	aliceAdds(&trio)
+	testing.expect_value(t, len(roomChainTestOfKind(.KeyEnvelope)), before)
+	roomChainTestEndFrame(alice)
+	testing.expect_value(t, State_roomChainsNextWaitMS(alice), ROOM_CHAIN_FORWARDS_WAIT_MS)
+	forwards := sentSince(before)
+	testing.expect_value(t, len(forwards), ROOM_CHAIN_FORWARDS_PER_FRAME)
+	for forward, index in forwards {
+		wanted := written[COUNT - 1 - index].key.request.chainID
+		testing.expectf(t, forward.request.chainID == wanted, "expected the newest first: %d", index)
+	}
+
+	asked := written[0].key.request.chainID
+	roomChainTestAsk(alice, ROOM_CHAIN_TEST_BOB, ROOM_CHAIN_TEST_CAROL, asked)
+	testing.expect_value(t, roomChainTestLast(.KeyEnvelope).request.chainID, asked)
+	for _ in 0 ..< 3 {
+		sent := len(roomChainTestOfKind(.KeyEnvelope))
+		roomChainTestEndFrame(alice)
+		testing.expect(
+			t,
+			len(roomChainTestOfKind(.KeyEnvelope)) <= sent + ROOM_CHAIN_FORWARDS_PER_FRAME,
+		)
+	}
+	// Bob's, alice's own and bob's first one, each once.
+	expectEachOnce(t, sentSince(before), COUNT + 2)
+	testing.expect_value(t, State_roomChainsNextWaitMS(alice), -1)
+}
+
+@(private = "file")
+expectEachOnce :: proc(
+	t: ^testing.T,
+	sent: []RoomChainTestSent,
+	count: int,
+	loc := #caller_location,
+) {
+	seen := make(map[common.ChainID]bool, context.temp_allocator)
+	for one in sent {
+		testing.expect(t, !seen[one.request.chainID], "expected no chain sent twice", loc = loc)
+		seen[one.request.chainID] = true
+	}
+	testing.expect_value(t, len(seen), count, loc = loc)
+}
+
+// The connection of the member who forwards is lost halfway: the rest follows with the next one,
+// once the log is there again.
+@(test)
+testRoomChainsForwardsGoOnAfterReconnecting :: proc(t: ^testing.T) {
+	COUNT :: 2 * ROOM_CHAIN_FORWARDS_PER_FRAME
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	alice := &trio.alice
+	writeMany(&trio, COUNT)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	testing.expect_value(t, len(sentSince(before)), ROOM_CHAIN_FORWARDS_PER_FRAME)
+
+	disconnect(alice)
+	for _ in 0 ..< 3 {
+		roomChainTestEndFrame(alice)
+	}
+	testing.expect_value(t, len(sentSince(before)), ROOM_CHAIN_FORWARDS_PER_FRAME)
+	testing.expect_value(t, State_roomChainsNextWaitMS(alice), -1)
+
+	testApplyConnectedAs(alice, SERVER, ROOM_CHAIN_TEST_ALICE, true)
+	roomChainTestListRoom(alice, 3, .Full)
+	roomChainTestDeliverLog(alice, 3, 3)
+	roomChainTestPin(
+		alice,
+		roomChainTestBundle(&trio.bob, ROOM_CHAIN_TEST_BOB),
+		roomChainTestBundle(&trio.carol, ROOM_CHAIN_TEST_CAROL),
+	)
+	for _ in 0 ..< 3 {
+		roomChainTestEndFrame(alice)
+	}
+	expectEachOnce(t, sentSince(before), COUNT + 2)
+}
+
+// That member closes the client halfway and does not come back: the newcomer asks for the chain of
+// every message that still waits, and another member has it.
+@(test)
+testRoomChainsNewcomerAsksForTheRest :: proc(t: ^testing.T) {
+	COUNT :: ROOM_CHAIN_FORWARDS_PER_FRAME + 4
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	carol, bob := &trio.carol, &trio.bob
+	written := writeMany(&trio, COUNT)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	forwards := sentSince(before)
+	testing.expect_value(t, len(forwards), ROOM_CHAIN_FORWARDS_PER_FRAME)
+	disconnect(&trio.alice)
+
+	roomChainTestCarolJoins(&trio)
+	roomChainTestDeliverLog(bob, 2, 3, trio.log[2])
+	for forward, index in forwards {
+		roomChainTestDeliverEnvelope(carol, forward, 200 + index)
+	}
+	requests := len(roomChainTestOfKind(.RequestKey))
+	for one, index in written {
+		roomChainTestDeliverMessage(carol, one.message, 500 + index)
+	}
+	roomChainTestDeliverNoKeys(carol)
+	missing := COUNT - ROOM_CHAIN_FORWARDS_PER_FRAME
+	asked := slice.clone(roomChainTestOfKind(.RequestKey)[requests:], context.temp_allocator)
+	testing.expect_value(t, len(asked), missing)
+	for request, index in asked {
+		roomChainTestAsk(
+			bob,
+			ROOM_CHAIN_TEST_BOB,
+			ROOM_CHAIN_TEST_CAROL,
+			request.request.chainID,
+		)
+		roomChainTestDeliverEnvelope(carol, kept(roomChainTestLast(.KeyEnvelope)), 300 + index)
+	}
+	expectOpened(t, carol, COUNT)
+
+	// Whoever comes online is asked for what is still missing.
+	RoomChainRoom_dropSending(State_roomChainRoom(bob, SERVER, ROOM))
+	roomChainTestSend(bob, "one more")
+	roomChainTestDeliverEnvelope(bob, roomChainTestLast(.KeyEnvelope), 400)
+	roomChainTestDeliverMessage(carol, kept(roomChainTestLast(.SealedMessage)), 600)
+	requests = len(roomChainTestOfKind(.RequestKey))
+	State_roomChainsPeerOnline(carol, SERVER, ROOM_CHAIN_TEST_ALICE)
+	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests + 1)
+}

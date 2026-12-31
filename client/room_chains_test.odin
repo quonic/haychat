@@ -120,6 +120,7 @@ roomChainTestBegin :: proc(t: ^testing.T) {
 	testHoldLock(t, &roomLogSendBridgeTestMutex)
 	testHoldLock(t, &e2eeSendBridgeTestMutex, roomChainTestEnd)
 	roomChainTestSendFails = false
+	roomChainTestSameFrame = false
 	roomChainSendBridge = roomChainTestBridge
 	roomLogSendBridge = roomChainTestLogBridge
 	e2eeFetchBridge = roomChainTestFetchBridge
@@ -217,7 +218,21 @@ roomChainTestApply :: proc(state: ^State, event: ^ClientTransportRuntimeEvent) {
 	testServerHandsOut(state, event)
 	State_applyRuntimeEvent(state, event)
 	ClientTransportRuntimeEvent_deinit(event)
+	if !roomChainTestSameFrame {
+		roomChainTestEndFrame(state)
+	}
 }
+
+// What a frame does after its events, without the retries whose time has come
+// (State_roomChainsTick).
+roomChainTestEndFrame :: proc(state: ^State) {
+	State_roomChainsReopenDue(state)
+	State_roomChainsFinishFrame(state)
+}
+
+// The next events all come in one frame, whose end the test calls itself (roomChainTestEndFrame).
+// Guarded by roomChainSendBridgeTestMutex.
+roomChainTestSameFrame: bool
 
 roomChainTestPin :: proc(state: ^State, bundles: ..common.UserKeyBundle) {
 	event := ClientTransportRuntimeEvent {
@@ -2227,7 +2242,6 @@ testRoomChainsRefusedEnvelopeFetchGoesOutAgain :: proc(t: ^testing.T) {
 }
 
 // The server's answer to a fetch of the room's envelopes: there are none.
-@(private = "file")
 roomChainTestDeliverNoKeys :: proc(state: ^State) {
 	page := ClientTransportRuntimeEvent {
 		kind     = .RoomKeysReceived,
@@ -2586,7 +2600,6 @@ ROOM_CHAIN_TEST_DAVE :: 54
 // alice, bob and carol, pinned to each other. The log (signed by alice) creates the room with
 // history, adds bob (epoch 2) and carol (epoch 3); alice and bob verified it up to epoch 2 and
 // both hold alice's chain (alpha, "alice before carol") and bob's (beta, "bob before carol").
-@(private = "file")
 RoomChainTestTrio :: struct {
 	serverKey: common.IdentityPublicKeyBytes,
 	history:   common.RoomHistoryVisibility,
@@ -2600,7 +2613,6 @@ RoomChainTestTrio :: struct {
 	fromBob:   RoomChainTestSent,
 }
 
-@(private = "file")
 roomChainTestTrio :: proc(history: common.RoomHistoryVisibility) -> (trio: RoomChainTestTrio) {
 	_, trio.serverKey, _ = common.generateIdentityKeyPair()
 	trio.history = history
@@ -2646,7 +2658,6 @@ roomChainTestTrio :: proc(history: common.RoomHistoryVisibility) -> (trio: RoomC
 	return
 }
 
-@(private = "file")
 roomChainTestTrioDeinit :: proc(trio: ^RoomChainTestTrio) {
 	State_deinit(&trio.alice)
 	State_deinit(&trio.bob)
@@ -2654,7 +2665,6 @@ roomChainTestTrioDeinit :: proc(trio: ^RoomChainTestTrio) {
 }
 
 // carol verifies the whole log, her own addition included.
-@(private = "file")
 roomChainTestCarolJoins :: proc(trio: ^RoomChainTestTrio) {
 	roomChainTestListRoom(&trio.carol, 3, trio.history)
 	roomChainTestDeliverLog(&trio.carol, 0, 3, ..trio.log)
@@ -2798,7 +2808,6 @@ roomChainTestLastNote :: proc(state: ^State, kind: RoomChainNoteKind) -> ^RoomCh
 	return nil
 }
 
-@(private = "file")
 roomChainTestAsk :: proc(
 	state: ^State,
 	senderID, requesterID: int,
@@ -2836,22 +2845,23 @@ testRoomChainsFullHistoryInviterForwardsWhatItHolds :: proc(t: ^testing.T) {
 	roomChainTestDeliverLog(alice, 2, 3, trio.log[2])
 	forwards := roomChainTestOfKind(.KeyEnvelope)[before:]
 	assert(len(forwards) == 2, fmt.tprintf("expected two chains forwarded, got %d", len(forwards)))
-	own, _ := common.checkEnvelopeV3Structure(forwards[0].request.bytes)
-	other, _ := common.checkEnvelopeV3Structure(forwards[1].request.bytes)
+	// The newest chain first (#79), which is bob's.
+	own, _ := common.checkEnvelopeV3Structure(forwards[1].request.bytes)
+	other, _ := common.checkEnvelopeV3Structure(forwards[0].request.bytes)
 	assert(
-		forwards[0].userID == ROOM_CHAIN_TEST_ALICE &&
-		forwards[0].request.senderUserID == 0 &&
-		forwards[0].request.chainID == trio.alpha.request.chainID &&
-		forwards[0].request.epoch == 2 &&
+		forwards[1].userID == ROOM_CHAIN_TEST_ALICE &&
+		forwards[1].request.senderUserID == 0 &&
+		forwards[1].request.chainID == trio.alpha.request.chainID &&
+		forwards[1].request.epoch == 2 &&
 		own.kind == .SenderKey &&
 		own.wrapCount == 1 &&
 		common.SealedEnvelope_recipientUserID(own, 0) == ROOM_CHAIN_TEST_CAROL,
 		"expected alice's own chain re-sealed to carol as a SenderKey envelope",
 	)
 	assert(
-		forwards[1].userID == ROOM_CHAIN_TEST_ALICE &&
-		forwards[1].request.senderUserID == ROOM_CHAIN_TEST_BOB &&
-		forwards[1].request.chainID == trio.beta.request.chainID &&
+		forwards[0].userID == ROOM_CHAIN_TEST_ALICE &&
+		forwards[0].request.senderUserID == ROOM_CHAIN_TEST_BOB &&
+		forwards[0].request.chainID == trio.beta.request.chainID &&
 		other.kind == .RoomKeyForward &&
 		other.wrapCount == 1 &&
 		common.SealedEnvelope_recipientUserID(other, 0) == ROOM_CHAIN_TEST_CAROL,
@@ -2862,9 +2872,9 @@ testRoomChainsFullHistoryInviterForwardsWhatItHolds :: proc(t: ^testing.T) {
 		note != nil &&
 		note.outcome == .Stored &&
 		note.peerID == ROOM_CHAIN_TEST_CAROL &&
-		note.forwarderID == ROOM_CHAIN_TEST_ALICE &&
-		note.ref.senderUserID == ROOM_CHAIN_TEST_BOB,
-		"expected alice's note of the forward",
+		note.forwarderID == 0 &&
+		note.ref.senderUserID == ROOM_CHAIN_TEST_ALICE,
+		"expected alice's note of her own chain",
 	)
 
 	// bob verifies the same Add but did not sign it: he forwards nothing.
@@ -2874,8 +2884,8 @@ testRoomChainsFullHistoryInviterForwardsWhatItHolds :: proc(t: ^testing.T) {
 
 	// carol takes both and reads the older messages, each verified against its real sender.
 	roomChainTestCarolJoins(&trio)
-	roomChainTestDeliverEnvelope(carol, forwards[0], 10)
-	roomChainTestDeliverEnvelope(carol, forwards[1], 11)
+	roomChainTestDeliverEnvelope(carol, forwards[1], 10)
+	roomChainTestDeliverEnvelope(carol, forwards[0], 11)
 	key := roomChainTestLastNote(carol, .Key)
 	assert(
 		key != nil && key.outcome == .Unchecked && key.forwarderID == ROOM_CHAIN_TEST_ALICE,
@@ -3663,7 +3673,6 @@ roomChainTestRejects :: proc(envelopeID := 0) -> int {
 }
 
 // A forward of bob's chain beta to carol, signed by alice, with a wrong chain key.
-@(private = "file")
 roomChainTestForgedBeta :: proc(trio: ^RoomChainTestTrio, fill: u8) -> RoomChainTestSent {
 	wrong: common.ChainKey
 	for index in 0 ..< len(wrong) {
@@ -3693,7 +3702,7 @@ testRoomChainsForgedForwardIsRejectedAndAGoodCopyOpens :: proc(t: ^testing.T) {
 	carol.roomChainNowOverrideMS = 1_000_000
 	before := len(roomChainTestOfKind(.KeyEnvelope))
 	roomChainTestDeliverLog(alice, 2, 3, trio.log[2])
-	good := roomChainTestOfKind(.KeyEnvelope)[before + 1]
+	good := roomChainTestOfKind(.KeyEnvelope)[before]
 	assert(good.request.senderUserID == ROOM_CHAIN_TEST_BOB, "expected alice's forward of beta")
 	roomChainTestCarolJoins(&trio)
 
@@ -4950,7 +4959,7 @@ testRoomChainsRefusedAnswerIsSealedAgain :: proc(t: ^testing.T) {
 	roomChainTestCarolJoins(&trio)
 	roomChainTestDeliverLog(alice, 2, 3, trio.log[2])
 	forwards := roomChainTestOfKind(.KeyEnvelope)
-	beta := forwards[len(forwards) - 1]
+	beta := forwards[len(forwards) - 2]
 	assert(beta.request.senderUserID == ROOM_CHAIN_TEST_BOB, "expected alice's forward of beta")
 	sent := len(forwards)
 	clear(&roomChainTestFetched)
@@ -5087,8 +5096,9 @@ testRoomMessageCommitmentTellsABadKeyFromABadMessage :: proc(t: ^testing.T) {
 	defer roomChainTestTrioDeinit(&trio)
 	alice, bob, carol := &trio.alice, &trio.bob, &trio.carol
 	carol.roomChainNowOverrideMS = 1_000_000
+	before := len(roomChainTestOfKind(.KeyEnvelope))
 	roomChainTestDeliverLog(alice, 2, 3, trio.log[2])
-	good := roomChainTestLast(.KeyEnvelope)
+	good := roomChainTestOfKind(.KeyEnvelope)[before]
 	roomChainTestCarolJoins(&trio)
 	copyOf :: proc(sent: RoomChainTestSent, id: u8) -> RoomChainTestSent {
 		copied := sent

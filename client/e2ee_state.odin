@@ -199,6 +199,8 @@ ServerE2EEState :: struct {
 	renameAsked:        bool,
 	// The user was told that the store is read-only.
 	readOnlyShown:      bool,
+	// The store has something new that can wait for the end of the frame (State_e2eeSaveLater).
+	saveDue:            bool,
 }
 
 ServerE2EEState_deinit :: proc(server: ^ServerE2EEState) {
@@ -246,6 +248,7 @@ State_e2eeServer :: proc(state: ^State, serverID: int) -> ^ServerE2EEState {
 }
 
 State_removeServerE2EE :: proc(state: ^State, serverID: int) {
+	State_e2eeSaveDueStores(state)
 	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
 		ServerE2EEState_deinit(&state.e2ee[index])
 		ordered_remove(&state.e2ee, index)
@@ -297,6 +300,7 @@ State_e2eeEnsureStore :: proc(
 		return e2ee, false
 	}
 	if !e2ee.store.loaded || e2ee.store.serverPublicKey != serverKey {
+		State_e2eeSaveDueStores(state)
 		KeyStore_deinit(&e2ee.store)
 		ServerE2EEState_forgetUsers(e2ee)
 		State_waitForKeyStores(state)
@@ -320,6 +324,7 @@ State_e2eeEnsureStore :: proc(
 // would take too long on this thread (message_cache_worker.odin). The sign-in number that waits for
 // that is confirmed once it is there (State_e2eeSignInStored).
 State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
+	e2ee.saveDue = false
 	store := &e2ee.store
 	signInNumber := State_e2eeSignInToConfirm(state^, store.serverPublicKey)
 	if worker := State_messageCacheWorker(state);
@@ -342,6 +347,25 @@ State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 		return
 	}
 	State_e2eeSignInStored(state, store.serverPublicKey, signInNumber)
+}
+
+// Writes the store at the end of this frame, once for everything that asked for it (#79): encoding
+// it takes as long as it has chains, and one page of messages can prove 50 of them. Only for what
+// the client gets again when it is lost, which is a sender chain that came from the server.
+// Everything that must be on the disk before something goes out is written at once.
+State_e2eeSaveLater :: proc(state: ^State, serverID: int) {
+	if e2ee, ok := State_e2eeEnsureStore(state, serverID); ok && e2ee != nil {
+		e2ee.saveDue = true
+	}
+}
+
+// The end of a frame, and before a store is read from the disk, replaced or closed.
+State_e2eeSaveDueStores :: proc(state: ^State) {
+	for &e2ee in state.e2ee {
+		if e2ee.saveDue {
+			State_e2eeSaveStore(state, &e2ee)
+		}
+	}
 }
 
 // Called on Connected: loads the key store, publishes this profile's bundle once for the
