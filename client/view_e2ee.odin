@@ -147,6 +147,10 @@ viewVerifyDialog :: proc(state: ^State, ctx: ^ui.Context) {
 	rowH := ui.dp(ctx, ROW_HEIGHT)
 	explanationH := ui.wrappedTextHeight(ctx, view.explanation, textW)
 	stateH := ui.wrappedTextHeight(ctx, view.stateText, textW)
+	devicesH: f32
+	if len(view.devicesText) > 0 {
+		devicesH = ui.wrappedTextHeight(ctx, view.devicesText, textW) + ui.dp(ctx, PANEL_PADDING)
+	}
 	numberRows := len(view.safetyNumber) > 0 ? 3 : 1
 	height :=
 		padding * 2 +
@@ -156,6 +160,7 @@ viewVerifyDialog :: proc(state: ^State, ctx: ^ui.Context) {
 		ui.dp(ctx, PANEL_PADDING) +
 		explanationH +
 		ui.dp(ctx, PANEL_PADDING) +
+		devicesH +
 		stateH +
 		ui.dp(ctx, PANEL_PADDING) +
 		rowH
@@ -191,6 +196,9 @@ viewVerifyDialog :: proc(state: ^State, ctx: ^ui.Context) {
 	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))
 	ui.wrappedLabel(ctx, ui.cutTop(&content, explanationH), view.explanation, ctx.theme.fgMuted)
 	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))
+	if devicesH > 0 {
+		ui.wrappedLabel(ctx, ui.cutTop(&content, devicesH), view.devicesText, ctx.theme.fgMuted)
+	}
 	stateColor := view.stateTone == .Warning ? ctx.theme.warning : ctx.theme.fg
 	ui.wrappedLabel(ctx, ui.cutTop(&content, stateH), view.stateText, stateColor)
 	_ = ui.cutTop(&content, ui.dp(ctx, PANEL_PADDING))

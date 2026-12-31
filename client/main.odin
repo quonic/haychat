@@ -188,6 +188,8 @@ State :: struct {
 	// passphrases, the running key derivation and an opened backup that waits for its
 	// confirmation. An import builds State again, except StateProcess.
 	keyBackup:                      KeyBackupForm,
+	// Settings → Devices (devices_window.odin).
+	devices:                        DevicesForm,
 	// Settings → Storage (view_storage.odin).
 	storage:                        StorageForm,
 	// Settings → General's settings file (#68, settings_file_state.odin): an import that waits
@@ -275,10 +277,8 @@ State_serverForTransport :: proc(
 State_initFromConfig :: proc(config: Config) -> (init_state: State) {
 	init_state.config = Config_clone(config)
 	Config_validateServers(&init_state.config)
-	// loadConfig gives every profile a device ID; a config built in code (tests, tools) gets one
-	// for this run only, so every voice join can carry a valid one.
-	ensureDeviceID(&init_state.config)
-	// Likewise an encryption key, when the config has an identity key to sign it with.
+	// loadConfig gives every profile an encryption key; a config built in code (tests, tools) gets
+	// one for this run only, when it has an identity key to sign it with.
 	ensureEncryptionKey(&init_state.config)
 	init_state.serverTransports = ClientTransportCatalog_init(&init_state.config)
 	for index in 0 ..< len(init_state.serverTransports) {
@@ -383,10 +383,12 @@ State_deinit :: proc(state: ^State) {
 	// The cache's last reports can still confirm a sign-in, which takes the worker's lock if there
 	// is a worker.
 	state.networkWorker = nil
+	State_e2eeSaveDueStores(state)
 	// While the key stores it reports to are still there.
 	State_messageCacheDeinit(state)
 	KeyBackupForm_deinit(&state.keyBackup)
 	OwnDevices_deinit(&state.ownDevices)
+	DevicesForm_deinit(&state.devices)
 	StorageForm_deinit(&state.storage)
 	SettingsFileForm_deinit(&state.settingsFile)
 	State_attachmentUIDeinit(state)

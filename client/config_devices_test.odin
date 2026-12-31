@@ -65,12 +65,7 @@ hasKey :: proc(config: Config, id: common.EncryptionKeyID) -> bool {
 testAnAccountGetsItsFirstDeviceList :: proc(t: ^testing.T) {
 	config := testConfigWithServers({})
 	defer Config_deinit(&config)
-	// While the gate is closed there are no lists, and a server would refuse one.
-	testing.expect_value(t, Config_ensureDeviceList(&config, NOW), common.DEVICE_LISTS_ENABLED)
-	if !common.DEVICE_LISTS_ENABLED {
-		testing.expect_value(t, len(config.device_lists), 0)
-		return
-	}
+	testing.expect(t, Config_ensureDeviceList(&config, NOW), "expected a list")
 	devices := devicesOf(config)
 	testing.expect_value(t, len(devices), 1)
 	key, _ := Config_deviceKey(config)
@@ -354,6 +349,7 @@ testTheFirstStartOfAnOlderProfile :: proc(t: ^testing.T) {
 		assert(err.kind == .None, fmt.tprintf("%v: expected it to start, got %v", step, err))
 		saved := string(keyBackupTestReadFile(path))
 		testing.expectf(t, (saved == text) == (step != nil), "%v: got %s", step, saved)
+		testing.expect_value(t, strings.contains(saved, "device_id"), step != nil)
 
 		second, secondErr := configTestTryLoadFrom(dir)
 		defer Config_deinit(&second)
@@ -366,10 +362,7 @@ testTheFirstStartOfAnOlderProfile :: proc(t: ^testing.T) {
 			testing.expect_value(t, len(config.servers), 1)
 			testing.expect_value(t, len(config.older_encryption_keys), 0)
 			testing.expect(t, !config.device.isSet, "expected the account key to go on signing")
-			testing.expect_value(t, len(config.device_lists), common.DEVICE_LISTS_ENABLED ? 1 : 0)
-		}
-		if !common.DEVICE_LISTS_ENABLED {
-			continue
+			testing.expect_value(t, len(config.device_lists), 1)
 		}
 		// The server has the list of the first start.
 		learned := learnt(&second, ..Config_deviceListBytes(first)[:])
@@ -380,4 +373,29 @@ testTheFirstStartOfAnOlderProfile :: proc(t: ^testing.T) {
 		testing.expect(t, devices[0].deviceKey == key, "expected this computer")
 		testing.expect_value(t, len(second.own_devices), 1)
 	}
+}
+
+// The profile knows the newest key backups that it wrote, each file once, and a copy of the config
+// has them too.
+@(test)
+testKeyBackupsAreNoted :: proc(t: ^testing.T) {
+	config: Config
+	defer Config_deinit(&config)
+	Config_noteKeyBackup(&config, "a.hckeys", 1)
+	Config_noteKeyBackup(&config, "b.hckeys", 2)
+	Config_noteKeyBackup(&config, "a.hckeys", 3)
+	testing.expect_value(t, len(config.key_backups), 2)
+	testing.expect_value(t, config.key_backups[0].path, "b.hckeys")
+	testing.expect_value(t, config.key_backups[1].made_at, 3)
+	for index in 0 ..< KEY_BACKUPS_NOTED_MAX {
+		Config_noteKeyBackup(&config, fmt.tprintf("%d.hckeys", index), u64(10 + index))
+	}
+	testing.expect_value(t, len(config.key_backups), KEY_BACKUPS_NOTED_MAX)
+	testing.expect_value(t, config.key_backups[0].path, "0.hckeys")
+
+	clone := Config_clone(config)
+	defer Config_deinit(&clone)
+	testing.expect_value(t, len(clone.key_backups), KEY_BACKUPS_NOTED_MAX)
+	testing.expect_value(t, clone.key_backups[1].path, "1.hckeys")
+	testing.expect_value(t, clone.key_backups[1].made_at, 11)
 }

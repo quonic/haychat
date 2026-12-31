@@ -137,13 +137,20 @@ set -euo pipefail
 #      confirmation: one change, and a server that is not added while its box is empty.
 #      Key backup (#84): in Settings → Keys alice is refused a short passphrase, writes a backup
 #      (`save-path` answers the dialog), and opens it again (`attach-file`): "Only add the
-#      messages this computer lacks" (#85) finds nothing lacking. Then she restores it over her
-#      own profile: the confirmation, whose button is dead until its box is ticked, then the
-#      note, and #general is back. After her window has closed, a second one with an empty
-#      profile restores the same file from its first-run screen, through the same confirmation,
-#      signs in as alice, and opens bob's old encrypted message. No output shows the passphrase.
-#      There Settings → Storage lists what the window keeps of the server (#85), and deletes it,
-#      and "Only add…" brings it back from the backup.
+#      messages this computer lacks" (#85) finds nothing lacking. There is nothing to restore,
+#      since the computer is one of the account's.
+#      Several computers (#86): in Settings → Devices alice names her computer and writes the file
+#      of Add a computer…, after a look at the suggested words, under a passphrase of her own. Her
+#      profile was copied for step 20's other session, so at its next start, in the smallest window
+#      of step 16, it says that it is a device of its own now.
+#      After her window has closed, a second one with an empty profile restores that file from its
+#      first-run screen: it asks whether the old computer is still in use, its button is dead until
+#      that is answered and the box is ticked, and it signs in as alice and opens bob's old
+#      encrypted message. No output shows the passphrase. There Settings → Storage lists what the
+#      window keeps of the server (#85), and deletes it, and "Only add…" brings it back from the
+#      backup, and Settings → Devices lists both computers. bob adds a device too. Then alice's
+#      first computer says that one was added, shows bob's in their conversation and in the dialog
+#      that compares keys, and removes the restored one, which says so at its next start.
 #  18. a second start on a profile (#168): a plain window (no script) runs on a fresh profile;
 #      starting the client on it again exits at once with code 0, and the first window says it
 #      was asked to come to the front. With a headless client on the profile nobody answers:
@@ -333,6 +340,7 @@ settings_export="$work_dir/alice-settings.json"
 settings_import="$work_dir/other-settings.json"
 # Step 17's backup and its passphrase, which no output may show.
 key_backup="$work_dir/alice.hckeys"
+added_backup="$work_dir/alice-computer.hckeys"
 key_passphrase="ui smoke passphrase $run_tag"
 # The registration mode the server had, restored on exit whatever happens (step 13 changes it).
 original_mode=""
@@ -1340,27 +1348,48 @@ wait-text "Use this backup?" 30000
 click-id keys-add-messages
 wait-text "No messages were added. This computer has them already." 30000
 screenshot $screenshot_dir/78b-keys-nothing-added.bmp
+# This computer is one of the account's, so the rest of the file is not for it.
 scroll 700 400 40
 wait 200
 click-id keys-import-passphrase
 type "$key_passphrase"
 click-id keys-restore
 wait-text "Use this backup?" 30000
-screenshot $screenshot_dir/79-keys-confirm.bmp
-scroll 700 400 40
+assert-text "This computer is already a device of this account, so there is nothing to restore."
+screenshot $screenshot_dir/79-keys-active.bmp
+click-id keys-confirm-cancel
+# Settings → Devices (#86): a name for this computer, and the file for another one. The words that
+# HayChat suggests are on the screenshot only: alice takes a passphrase of her own.
+click-id settings-tab 6
+wait-text "Your computers" 5000
+click-id devices-rename 0
+wait-text "What do you call this computer?" 5000
+click-id devices-name
+key Ctrl+A
+type "Desktop"
+screenshot $screenshot_dir/80-devices-name.bmp
+click-id devices-name-save
+wait-text "Desktop" 5000
+screenshot $screenshot_dir/80b-devices.bmp
+click-id devices-add
+wait-text "Use your account on another computer" 5000
+wait-id 5000 keys-other-words
+click-id keys-other-words
 wait 200
-# Without the box the button does nothing.
-click-id keys-confirm
-wait 500
-assert-text "I accept that newer names and servers are forgotten"
-click-id keys-accept
-screenshot $screenshot_dir/79b-keys-accepted.bmp
-click-id keys-confirm
-wait-id 30000 keys-done
-screenshot $screenshot_dir/80-keys-restored.bmp
-click-id keys-done
-wait-text "# general" 15000
-screenshot $screenshot_dir/81-keys-connected.bmp
+screenshot $screenshot_dir/80c-devices-add.bmp
+click-id keys-own-passphrase
+wait-id 5000 keys-export-passphrase
+click-id keys-export-passphrase
+type "$key_passphrase"
+click-id keys-export-repeat
+type "$key_passphrase"
+save-path $added_backup
+click-id keys-export
+wait-text "Saved to $added_backup" 30000
+wait 700
+screenshot $screenshot_dir/80d-devices-saved.bmp
+click-id keys-add-computer-done
+wait-text "Your computers" 5000
 quit
 EOF
 
@@ -1391,21 +1420,35 @@ cat >"$restore_script" <<EOF
 wait-text "Welcome to HayChat" 15000
 click-id settings-restore-keys
 wait-id 5000 keys-choose
-attach-file $key_backup
-wait-text "$key_backup" 5000
+attach-file $added_backup
+wait-text "$added_backup" 5000
 click-id keys-import-passphrase
 type "$key_passphrase"
 screenshot $screenshot_dir/82-first-run-restore.bmp
 key Return
 wait-text "Restore this backup?" 30000
 wait-text "HayChat will connect to:" 1000
+wait-text "Is the computer this backup came from still in use?" 1000
 screenshot $screenshot_dir/82b-first-run-confirm.bmp
 scroll 700 400 40
 wait 200
+# Without the answer the button does nothing, nor without the box.
 click-id keys-accept
 click-id keys-confirm
+wait 500
+assert-text "Restore this backup?"
+click-id keys-writer-in-use
+click-id keys-accept
+click-id keys-confirm
+wait 500
+assert-text "Restore this backup?"
+click-id keys-accept
+screenshot $screenshot_dir/82c-first-run-answered.bmp
+click-id keys-confirm
 wait-gone "Restore this backup?" 30000
+wait-id 30000 keys-done
 screenshot $screenshot_dir/83-first-run-restored.bmp
+wait 700
 click-id keys-done
 wait-text "# general" 15000
 wait-id 15000 dm-conversation 1 $user_bob
@@ -1447,42 +1490,100 @@ wait 1000
 screenshot $screenshot_dir/84f-keys-added.bmp
 click-id settings-tab 5
 wait-id 20000 storage-delete 0
+click-id settings-tab 6
+wait-id 5000 devices-remove 1
+wait-text "Desktop" 1000
+screenshot $screenshot_dir/84g-devices-two.bmp
 click-id rail-settings
 wait-text "$dm_message" 5000
 quit
 EOF
 
+# alice's own computer after that: another one was added, and bob has added one as well.
+devices_script="$work_dir/devices.uis"
+cat >"$devices_script" <<EOF
+wait-text "# general" 15000
+wait-text "A device was added to your account." 15000
+screenshot $screenshot_dir/85a-devices-notice.bmp
+wait 700
+click-id device-notice 7
+wait-gone "A device was added to your account." 5000
+wait-id 15000 dm-conversation 1 $user_bob
+click-id dm-conversation 1 $user_bob
+wait-text "$nickname_bob added a device." 15000
+screenshot $screenshot_dir/85b-devices-contact.bmp
+right-click-id dm-member 1 $user_bob
+click "Verify encryption…"
+wait-text "Verify encryption with $nickname_bob" 5000
+wait 500
+screenshot $screenshot_dir/85c-devices-verify.bmp
+click "Close"
+wait-gone "Verify encryption with $nickname_bob" 5000
+click-id rail-settings
+click-id settings-tab 6
+wait-id 5000 devices-remove 2
+click-id devices-remove 2
+wait-text "It can then no longer sign in or read new messages. It keeps what it already has." 5000
+screenshot $screenshot_dir/85d-devices-remove.bmp
+wait 700
+click-id devices-remove-confirm
+wait-text "It is removed. Your contacts learn of it with your next message to them." 10000
+screenshot $screenshot_dir/85e-devices-removed.bmp
+wait 1000
+quit
+EOF
+
+# And the restored one after it was removed.
+removed_script="$work_dir/removed.uis"
+cat >"$removed_script" <<EOF
+wait-text "This computer was removed from your account." 20000
+screenshot $screenshot_dir/85f-devices-this-removed.bmp
+click-id rail-settings
+click-id settings-tab 6
+wait-text "This computer was removed from your account." 5000
+screenshot $screenshot_dir/85g-devices-this-removed-tab.bmp
+quit
+EOF
+
 # The smallest window (step 16): bob's camera over his conversation with alice.
-# Her profile was restored by then, which gave her server the client-side ID 2.
 small_script="$work_dir/small.uis"
 cat >"$small_script" <<EOF
 # Generated by dev/ui-smoke.sh for run $run_tag.
 wait-text "# general" 15000
+# Another computer signed in with a copy of this profile (alice-watch), so this one has new keys.
+wait-text "This computer is now a device of its own." 15000
+screenshot $screenshot_dir/81-devices-copied.bmp
+wait 700
+click-id device-notice 5
+wait-text "Your computers" 5000
+screenshot $screenshot_dir/81-devices-copied-list.bmp
+click-id rail-settings
+wait-gone "This computer is now a device of its own." 5000
 click "# general"
 # The button waits for the connection.
-wait-id 20000 room-voice 2 1
-click-id room-voice 2 1
-wait-id 60000 video-tile 2 1 $user_bob 0
+wait-id 20000 room-voice 1 1
+click-id room-voice 1 1
+wait-id 60000 video-tile 1 1 $user_bob 0
 wait-gone "Waiting for video" 30000
 # His conversation is the first row that says so, further down than the window shows.
 scroll-until "verified" 180 200 1 20000
-click-id dm-conversation 2 $user_bob
-wait-id 10000 video-pip-stream 2 1 $user_bob 0
+click-id dm-conversation 1 $user_bob
+wait-id 10000 video-pip-stream 1 1 $user_bob 0
 wait 1000
 wait-gone "Waiting for video" 30000
 screenshot $screenshot_dir/81a-video-pip-small.bmp
 hover-id video-pip
 wait-text "Go to #general on $server_address" 5000
 screenshot $screenshot_dir/81b-video-pip-hover.bmp
-right-click-id dm-input 2 $user_bob
+right-click-id dm-input 1 $user_bob
 wait-text "Paste" 5000
 screenshot $screenshot_dir/81c-video-pip-menu.bmp
 key Escape
 wait-gone "Paste" 5000
 click-id video-pip
-wait-id 10000 video-tile 2 1 $user_bob 0
+wait-id 10000 video-tile 1 1 $user_bob 0
 wait-gone "Waiting for video" 30000
-click-id dm-conversation 2 $user_bob
+click-id dm-conversation 1 $user_bob
 click-id video-pip-close
 wait 500
 screenshot $screenshot_dir/81d-video-pip-small-closed.bmp
@@ -1576,7 +1677,8 @@ expected_shots=()
 while IFS= read -r line; do
 	[[ "$line" == "screenshot "* ]] || continue
 	expected_shots+=("${line#screenshot }")
-done < <(cat -- "$script" "$small_script" "$restore_script" "$carol_script" "$rename_script")
+done < <(cat -- "$script" "$small_script" "$restore_script" "$devices_script" "$removed_script" \
+	"$carol_script" "$rename_script")
 [[ ${#expected_shots[@]} -gt 0 ]] || fail "the GUI script takes no screenshots"
 rm -f -- "${expected_shots[@]}"
 
@@ -1889,19 +1991,26 @@ if [[ $small_status -ne 0 ]] ||
 	fail "[video] the smallest window's script exited with status $small_status"
 fi
 
-echo "==> [ui] a new profile's first-run screen restores alice's key backup"
-restore_status=0
-SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
-	SDL_CAMERA_DRIVER=dummy timeout 120 "$client_bin" --ui-script "$restore_script" \
-	--config-dir "$work_dir/profile-restored" --window 1280x800 \
-	>"$work_dir/restored.out" 2>"$work_dir/restored.err" || restore_status=$?
-sed 's/^/    restored< /' "$work_dir/restored.out"
-if [[ $restore_status -ne 0 ]] ||
-	! grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/restored.out"; then
-	cat "$work_dir/restored.err" >&2
-	fail "[keys] the first-run restore exited with status $restore_status"
-fi
-[[ $(stat -c %a "$key_backup") == 600 ]] || fail "[keys] the backup is not mode 600"
+# computer_window NAME SCRIPT PROFILE: a window that runs SCRIPT to its end.
+computer_window() {
+	local name=$1 status=0
+	SDL_VIDEO_DRIVER=${SDL_VIDEO_DRIVER:-offscreen} SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-dummy} \
+		SDL_CAMERA_DRIVER=dummy timeout 120 "$client_bin" --ui-script "$2" \
+		--config-dir "$work_dir/profile-$3" --window 1280x800 \
+		>"$work_dir/$name.out" 2>"$work_dir/$name.err" || status=$?
+	sed "s/^/    $name< /" "$work_dir/$name.out"
+	if [[ $status -ne 0 ]] ||
+		! grep -Fqx '{"event":"ui_script_done","failed":0,"skipped":0}' "$work_dir/$name.out"; then
+		cat "$work_dir/$name.err" >&2
+		fail "[devices] the window $name exited with status $status"
+	fi
+}
+
+echo "==> [ui] a new profile's first-run screen restores the file of Add a computer…"
+computer_window restored "$restore_script" restored
+for file in "$key_backup" "$added_backup"; do
+	[[ $(stat -c %a "$file") == 600 ]] || fail "[keys] $file is not mode 600"
+done
 # profile_key PROFILE: the account's public key in its config.json.
 profile_key() {
 	tr -d ' \n' <"$work_dir/profile-$1/haychat/config.json" |
@@ -1909,6 +2018,12 @@ profile_key() {
 }
 [[ -n "$(profile_key alice)" && "$(profile_key restored)" == "$(profile_key alice)" ]] ||
 	fail "[keys] the restored profile is not alice's account"
+# alice_devices WHERE: how many of her devices the server has with that.
+alice_devices() {
+	run_sql "SELECT count(*) FROM user_devices WHERE user_id = $user_alice AND $1"
+}
+count=$(alice_devices "removed_at = 0")
+[[ "$count" == 3 ]] || fail "[devices] alice has $count devices, not 3"
 if grep -qF -- "$key_passphrase" "$work_dir"/{alice,restored}.{out,err}; then
 	fail "[keys] a window printed the passphrase of the backup"
 fi
@@ -1920,6 +2035,13 @@ if compgen -G "$work_dir/profile-*/haychat/*.import-*" >/dev/null; then
 fi
 compgen -G "$work_dir/profile-alice/haychat/cache/*/*.hcmsgs" >/dev/null ||
 	fail "[storage] alice's window kept no messages"
+
+echo "==> [ui] alice's computer hears of the restored one and of bob's, and removes that (#86)"
+expect_ok bob device-add "$work_dir/profile-bob-laptop/haychat"
+computer_window devices "$devices_script" alice
+[[ $(alice_devices "removed_at > 0") == 1 && $(alice_devices "removed_at = 0") == 2 ]] ||
+	fail "[devices] the restored computer is not removed"
+computer_window removed "$removed_script" restored
 
 echo "==> [ui] alice made her room text-only in the room form, bob lists it as text-only"
 expect_ok bob rooms
@@ -1956,8 +2078,9 @@ encrypted_row=$(run_sql "SELECT r.encrypted || ':' || r.log_version || ':' ||
 		AND g.user_id = $user_alice)
 	FROM rooms r WHERE r.name = '$encrypted_room'")
 # Under --all earlier proofs leave other admins, whom the form names as managers too.
-[[ "$encrypted_row" == "true:1:1:1" ]] ||
-	fail "[e2ee] the encrypted room is not encrypted at version 1 with alice: $encrypted_row"
+# Since then the server wrote in the log that two computers of hers came and one went (#86).
+[[ "$encrypted_row" == "true:4:1:1" ]] ||
+	fail "[e2ee] the encrypted room is not encrypted at version 4 with alice: $encrypted_row"
 sealed_rows=$(run_sql "SELECT count(*) || ':' ||
 	count(*) FILTER (WHERE c.sealed IS NOT NULL AND c.content = '') || ':' ||
 	count(*) FILTER (WHERE position(convert_to('ui smoke sealed', 'UTF8') in c.sealed) > 0)

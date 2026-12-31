@@ -126,11 +126,10 @@ PendingDBRequest :: struct {
 	readMarkerKind:   common.ReadMarkerKind,
 	recipientUserIDs: [dynamic]int,
 	// ClientJoinVoice: the flags the joiner asked for, applied once the membership check passes,
-	// whether it is the client's automatic re-join, and its parsed device ID (protocol 13).
+	// and whether it is the client's automatic re-join (protocol 13).
 	voiceMuted:       bool,
 	voiceDeafened:    bool,
 	voiceRejoin:      bool,
-	voiceDeviceID:    common.VoiceDeviceID,
 	// Room create and edit: the room type asked for (protocol 14), and the access mode, the
 	// history setting and whether the creator joins (protocol 15).
 	roomType:         common.RoomType,
@@ -288,6 +287,8 @@ RouterPeerSession :: struct {
 	// Its ClientFetchDeviceLists, and whether it confirmed its sign-in number: once.
 	deviceListFetches:         RequestBucket,
 	signInConfirmed:           bool,
+	// Protocol 57: the account has other devices, which hear when this one leaves.
+	sharesAccount:             bool,
 	// Protocol 54: the older encryption keys that the device says it still has (ClientHeldKeys).
 	heldKeys:                  [common.HELD_KEYS_MAX]common.EncryptionKeyID,
 	heldKeyCount:              int,
@@ -815,6 +816,7 @@ MainRouterState_protocolViolation :: proc(
 				session.authenticatedUserID,
 				session.clientNickname,
 			)
+			MainRouterState_noteDeviceLeft(pm, state, session)
 		}
 	}
 	MainRouterState_disconnectPeer(pm, peerID)
@@ -865,8 +867,9 @@ MainRouterState_sendAuthSuccess :: proc(
 // (MainRouterState_announceNewAccount), so no directory holds a stub without its restriction,
 // identity key or roles.
 //
-// device (borrowed, protocol 50) is what the sign-in's answer says about the device, and historyID
-// (protocol 53) names the database's history.
+// device (borrowed, protocol 50) is what the sign-in's answer says about the device, historyID
+// (protocol 53) names the database's history, and seen (borrowed, protocol 57) is the account's
+// devices (MainRouterState_tellAccountDevices).
 MainRouterState_completeAuthentication :: proc(
 	pm: ^ProcessManager,
 	state: ^MainRouterState,
@@ -884,6 +887,7 @@ MainRouterState_completeAuthentication :: proc(
 	roleIDs: []int = nil,
 	device := common.SignInDevice{},
 	historyID := common.HistoryID{},
+	seen: [dynamic]common.AccountDevice = nil,
 	sendAuthSuccess: MainRouterAuthSuccessSender = MainRouterState_sendAuthSuccess,
 ) {
 	if session, sessionOK := &state.peerSessions[peerID]; !sessionOK || session.isAuthenticated {
@@ -999,6 +1003,7 @@ MainRouterState_completeAuthentication :: proc(
 			peerID,
 		)
 	}
+	MainRouterState_tellAccountDevices(pm, state, userID, seen)
 }
 
 // Gives every authenticated session of userID the account's new nickname, so the offline
@@ -1186,10 +1191,11 @@ MainRouterState_failPendingDatabaseRequests :: proc(
 		     .AdminUserAction,
 		     .MessageReport,
 		     .Devices:
-			// A confirmed sign-in number is never answered (MainRouterState_handleDevicesResult).
-			isConfirmation := request.devicesAction == .ConfirmSignIn
+			// Two of these are never answered (MainRouterState_handleDevicesResult).
+			isAnswered :=
+				request.devicesAction != .ConfirmSignIn && request.devicesAction != .Left
 			_, live := attachmentSession(state, request.peerID, request.sessionID)
-			if live && !isConfirmation {
+			if live && isAnswered {
 				MainRouterState_sendProtocolError(pm, state, request.peerID, message)
 			}
 		case .SyncMessages:
@@ -1421,11 +1427,6 @@ MainRouterState_handleClientAuthRequest :: proc(
 	if len(identity.nickname) < common.NICKNAME_MIN_BYTES ||
 	   len(identity.nickname) > common.NICKNAME_MAX_BYTES {
 		MainRouterState_protocolViolation(pm, state, peerID, "Invalid nickname length")
-		return
-	}
-	if !common.DEVICE_LISTS_ENABLED &&
-	   session.clientDeviceKey != common.DevicePublicKeyBytes(session.clientIdentityPublicKey) {
-		MainRouterState_refuseDevice(pm, state, peerID, .NotSupported)
 		return
 	}
 	MainRouterState_askForAccount(pm, state, peerID, session.registering)
@@ -2422,6 +2423,7 @@ MainRouterState_handleDatabaseResult :: proc(
 			identity.roleIds[:],
 			identity.device.signIn,
 			identity.device.historyId,
+			identity.device.seen,
 		)
 	case .Devices:
 		MainRouterState_handleDevicesResult(pm, state, request, response)

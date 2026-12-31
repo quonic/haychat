@@ -866,9 +866,6 @@ testAClientThatEndsBetweenPinAndProfile :: proc(t: ^testing.T) {
 // the new key, which can open what the old one could, and what was queued stays.
 @(test)
 testACopyBecomesADeviceByItself :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)
@@ -917,9 +914,6 @@ testACopyBecomesADeviceByItself :: proc(t: ^testing.T) {
 // The other sign of a copy: the original changed its keys, and the server refuses this one's.
 @(test)
 testACopyWithOlderKeysBecomesADevice :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)
@@ -932,12 +926,44 @@ testACopyWithOlderKeysBecomesADevice :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.ownDevices.copyServerID, 0)
 }
 
+// Another device of the account has this one's encryption key: it makes a new one, once in a
+// session, tells every server and goes on opening with the old one.
+@(test)
+testAKeyThatAnotherDeviceHasIsReplaced :: proc(t: ^testing.T) {
+	bridgesBegin(t)
+	state := listedState()
+	defer State_deinit(&state)
+	connectKnown(&state, SERVER_A)
+	connectKnown(&state, SERVER_B)
+	first, firstID := currentKey(&state), Config_encryptionKeyID(state.config)
+	server := TestServer {
+		serverID = SERVER_B,
+		lists    = make([dynamic][]u8, context.temp_allocator),
+	}
+	append(&server.lists, ..Config_deviceListBytes(state.config)[:])
+	TestServer_answer(&server, &state, accountOf(&state), nil, {})
+	TestServer_sendKeys(server, &state, accountOf(&state))
+	clear(&sends)
+	State_setChatStatus(&state, "")
+	refusal :: common.ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE
+	State_transportProtocolError(&state, SERVER_B, refusal)
+	second := currentKey(&state)
+	testing.expect(t, second != first, "expected a new key")
+	testing.expect(t, Config_heldKeys(state.config)[0] == firstID, "expected the old one kept")
+	sent := expectSent("the refusal", SERVER_B, .HeldKeys, .Publish)
+	testing.expect(t, keyOf(sent[1]) == second, "expected the new one published")
+	testing.expect_value(t, state.chat_status_message, "")
+	testing.expect(t, sentTo(SERVER_A)[0].kind == .HeldKeys, "expected the other server told")
+
+	clear(&sends)
+	State_transportProtocolError(&state, SERVER_B, refusal)
+	testing.expect(t, currentKey(&state) == second, "expected no other key")
+	testing.expect_value(t, state.chat_status_message, refusal)
+}
+
 // The two answers to the question about a copy.
 @(test)
 testTheUserSaysWhatACopyIs :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	bridgesBegin(t)
 	state := listedState()
 	defer State_deinit(&state)

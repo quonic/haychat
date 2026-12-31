@@ -95,12 +95,18 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 	title := firstRun ? "Welcome to HayChat" : "Settings"
 	ui.label(ctx, ui.cutTop(&column, ui.lineHeight(ctx, .Bold) * 1.5), title, ctx.theme.fg, .Bold)
 	if !firstRun {
-		// Tabs: General (name and servers), Voice, Video, Keys, Files and Storage. Voice, video
-		// and file settings apply as they change.
+		// Tabs: General (name and servers), Voice, Video, Keys, Files, Storage and Devices. Voice,
+		// video and file settings apply as they change.
 		tabs := ui.cutTop(&column, rowH)
 		tabGap := ui.dp(ctx, 4)
 		tabCount := f32(len(SettingsTab))
-		tabW := min(ui.dp(ctx, 112), (tabs.w - tabGap * (tabCount - 1)) / tabCount)
+		// Each is as wide as its label, and all share what is left of the row.
+		labelW: [SettingsTab]f32
+		spare := min(tabs.w, ui.dp(ctx, 112) * tabCount) - tabGap * (tabCount - 1)
+		for text, tab in SETTINGS_TAB_LABELS {
+			labelW[tab] = ui.textSize(ui.textGet(ctx, 0, .Bold, text)).x
+			spare -= labelW[tab]
+		}
 		clickedTab := form.tab
 		for tab in SettingsTab {
 			text := SETTINGS_TAB_LABELS[tab]
@@ -111,7 +117,8 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 				font     = .Bold,
 			}
 			tabID := ui.idOf("settings-tab", int(tab))
-			if ui.button(ctx, tabID, ui.cutLeft(&tabs, tabW), text, tabOptions) {
+			tabRect := ui.cutLeft(&tabs, labelW[tab] + spare / tabCount)
+			if ui.button(ctx, tabID, tabRect, text, tabOptions) {
 				clickedTab = tab
 			}
 			_ = ui.cutLeft(&tabs, tabGap)
@@ -136,6 +143,10 @@ viewSettings :: proc(state: ^State, ctx: ^ui.Context, r: ui.Rect) {
 		}
 		if form.tab == .Storage {
 			viewStorage(state, ctx, column)
+			return
+		}
+		if form.tab == .Devices {
+			viewDevices(state, ctx, column)
 			return
 		}
 	}

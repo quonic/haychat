@@ -78,6 +78,15 @@ DATABASE_DEVICE_SIGN_IN_SQL ::
 	"ORDER BY l.list_hash) FROM user_device_lists l WHERE l.user_id = d.user_id AND l.newest), " +
 	"''), COALESCE((SELECT encode(history_id, 'hex') FROM server_settings WHERE id = 1), '')"
 
+// Protocol 57: device $2 of account $1 has left.
+DATABASE_DEVICE_LEFT_SQL ::
+	"UPDATE user_devices SET last_seen_on = (now() AT TIME ZONE 'UTC')::date " +
+	"WHERE user_id = $1::bigint AND device_key = decode($2::text, 'hex')"
+
+DATABASE_SEEN_DEVICES_SQL ::
+	"SELECT encode(device_key, 'hex'), COALESCE(last_seen_on - DATE '1970-01-01', 0)::text " +
+	"FROM user_devices WHERE user_id = $1::bigint AND removed_at = 0 ORDER BY device_key"
+
 DATABASE_CONFIRM_SIGN_IN_SQL ::
 	"UPDATE user_devices SET sign_in_confirmed = $3::bigint, " +
 	"sign_in_given = GREATEST(sign_in_given, $3::bigint) " +
@@ -175,6 +184,34 @@ databaseLoadDevices :: proc(
 			return false
 		}
 		append(devices, device)
+	}
+	return true
+}
+
+// When each device of the account was here last. Empty for an account with one, whom nobody has to
+// tell. The caller frees seen, also when this fails.
+@(private = "file")
+databaseLoadSeenDevices :: proc(
+	conn: pg.Conn,
+	userID: int,
+	seen: ^[dynamic]common.AccountDevice,
+) -> bool {
+	result := databaseRoomLogQuery(conn, DATABASE_SEEN_DEVICES_SQL, {fmt.tprintf("%d", userID)})
+	defer pg.clear(result)
+	if pg.result_status(result) != .Tuples_OK {
+		return false
+	}
+	if pg.n_tuples(result) < 2 {
+		return true
+	}
+	for row in 0 ..< pg.n_tuples(result) {
+		device: common.AccountDevice
+		day, dayOK := databaseGetU64(result, row, 1)
+		if !databaseGetHexBytes(result, row, 0, device.deviceKey[:]) || !dayOK {
+			return false
+		}
+		device.lastSeenDay = int(day)
+		append(seen, device)
 	}
 	return true
 }
@@ -652,7 +689,7 @@ databaseCompleteSignIn :: proc(
 		copy(name[:], names[offset:])
 		append(&device.signIn.listNames, name)
 	}
-	return true
+	return databaseLoadSeenDevices(conn, userID, &device.seen)
 }
 
 // ClientRegister with a device: as databaseExecuteUserIdentity. The device was in when the session
@@ -702,7 +739,7 @@ databaseExecuteRegisterDevice :: proc(
 }
 
 // ---------------------------------------------------------------------------------------------
-// ClientStoreDeviceLists, ClientFetchDeviceLists and ClientConfirmSignIn.
+// ClientStoreDeviceLists, ClientFetchDeviceLists, ClientConfirmSignIn, and a device that left.
 
 databaseExecuteDevices :: proc(
 	conn: pg.Conn,
@@ -723,6 +760,18 @@ databaseExecuteDevices :: proc(
 			DATABASE_CONFIRM_SIGN_IN_SQL,
 			{fmt.tprintf("%d", request.requesterUserId), deviceHex, number},
 		)
+	case .Left:
+		deviceKey := request.deviceKey
+		deviceHex := databaseHexParam(deviceKey[:])
+		defer delete(deviceHex)
+		result.userId = request.requesterUserId
+		ok =
+			databaseRoomLogCommand(
+				conn,
+				DATABASE_DEVICE_LEFT_SQL,
+				{fmt.tprintf("%d", request.requesterUserId), deviceHex},
+			) &&
+			databaseLoadSeenDevices(conn, request.requesterUserId, &result.seen)
 	case .Fetch:
 		ok = databaseFetchLists(conn, request, &result)
 	case .Store:

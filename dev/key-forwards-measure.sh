@@ -15,8 +15,7 @@ set -euo pipefail
 #   others:   the same once, while the writers are signed in too
 #   offline:  A adds somebody who signs in only when the server has all forwards. The time starts
 #             when they are signed in, here and for the device
-#   device:   A adds a second device to their own account, which signs in while A is there. It
-#             needs a client and a server built with -define:HAYCHAT_TEST_DEVICE_LISTS=true
+#   device:   A adds a second device to their own account, which signs in while A is there
 #
 # HAYCHAT_FORWARDS_MEASURE_SCENARIOS ("others online offline device") leaves some out, and
 # HAYCHAT_FORWARDS_MEASURE_TIMEOUT (60) is how many seconds each may take.
@@ -195,7 +194,7 @@ since() {
 
 cd "$repo_dir"
 say "building the client (-o:speed)"
-odin build client -o:speed -define:HAYCHAT_TEST_DEVICE_LISTS=true -out:"$client_bin"
+odin build client -o:speed -out:"$client_bin"
 say "load average: $(cut -d' ' -f1-3 /proc/loadavg)"
 
 started=$SECONDS

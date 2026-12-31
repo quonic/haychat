@@ -10,9 +10,6 @@ import "core:testing"
 // only. device-remove takes it off again.
 @(test)
 testHeadlessDeviceAddWritesAnotherComputer :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	dmTestBegin(t)
 	defer free_all(context.temp_allocator)
 	root, dirErr := os.make_directory_temp("", "haychat-device-*", context.temp_allocator)
@@ -35,7 +32,6 @@ testHeadlessDeviceAddWritesAnotherComputer :: proc(t: ^testing.T) {
 	assert(
 		config.private_key == desktop.config.private_key &&
 		len(config.servers) == len(desktop.config.servers) &&
-		config.device_id == "" &&
 		config.device.isSet &&
 		written == key,
 		"expected the account and its servers, and a key of its own",

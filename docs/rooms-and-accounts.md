@@ -30,8 +30,8 @@ account in place: same user ID, same rooms, same direct messages. The rename suc
 other account holds the new name or one that looks the same; otherwise the login is refused and the
 client says the name is already in use. The old name is then free for anyone. Since protocol 50 a
 sign-in says whether it asks (`renameAccount`,
-[protocol.md](protocol.md#several-devices-per-account-protocol-50)), so that later several devices
-of one account cannot rename it back and forth; without it the account keeps its name and the client
+[protocol.md](protocol.md#several-devices-per-account-protocol-50)), so that several devices
+of one account do not rename it back and forth; without it the account keeps its name and the client
 learns which one that is. The client asks only when you have changed the name in its settings since
 its last sign-in on that server, and it keeps asking until a sign-in went through. So a name that an
 admin gave without locking it stays until you change yours. A client that has not signed in on a
@@ -91,10 +91,12 @@ breaks, right-to-left text and its direction marks. Messages are kept and shown 
 
 A display name can only change through the client's own key or an admin's rename. The key is the
 account: a [key backup](user-guide.md#backing-up-your-keys) (#84) brings it to another computer,
-where it is the same account with the same name. An account cannot be given another key, and it has
-one device for now. The server and the client know several (#86): messages since protocol 54, room
-keys and voice since protocol 55. But the server refuses a second one, and every device list, until
-the app can add a computer, show the devices and remove one.
+where it is the same account with the same name. An account cannot be given another key. It can have
+up to five devices at the same time and 64 in its whole life
+([Your Computers](user-guide.md#your-computers), #86), each with keys of its own. To the server they
+are one account: its rooms, roles, bans, read state and its one voice session belong to all of them,
+and a ban or a kick ends the sessions of all. The user adds and removes devices, with lists that the
+account's key signs; an admin cannot, and has nothing to do for it.
 
 ## Rooms
 
@@ -222,7 +224,10 @@ an encrypted room:
 - **Full history in encrypted rooms** (protocol 20): the member who adds someone hands them
   every older room key it holds, and any member online answers the newcomer's requests for the
   rest, so the newcomer reads the room's earlier messages as members' clients come online. A
-  message whose key no online member holds waits until one connects. The server stores these
+  message whose key no online member holds waits until one connects. The keys go out newest first,
+  some in each frame (#79), so with thousands of them the client that added somebody should stay
+  online for some seconds: what it had not sent when it is closed, the newcomer asks others for.
+  The server stores these
   forwarded keys only for Full history rooms, and the clients check every one against the
   member list; forwarded keys give access, but every message is still verified against its
   real sender. From join encrypted rooms never forward anything.

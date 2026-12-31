@@ -90,6 +90,7 @@ MainRouterState_handlePeerDisconnected :: proc(
 	MainRouterState_removePeerSession(state, peerID)
 	if wasAuthenticated {
 		MainRouterState_noteSessionEnded(pm, state, peerID, userID, nickname)
+		MainRouterState_noteDeviceLeft(pm, state, session)
 	}
 }
 

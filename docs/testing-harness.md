@@ -92,7 +92,8 @@ time; `dev/voice-proof.sh` uses it on a client whose SDL capture device is open.
 
 One client process per profile directory: a second one exits with code 3 (above). Two
 sessions of one account need two directories holding the same identity key; copy the profile
-while no client runs on it (`copy_profile FROM TO` in `dev/harness-lib.sh`).
+while no client runs on it (`copy_profile FROM TO` in `dev/harness-lib.sh`). They become two devices
+of the account ([Devices](#devices)).
 
 ## Commands
 
@@ -347,17 +348,16 @@ writes 20 ms of silence for every frame nobody speaks, so the file's time base i
   every speaker still speaking gets a `false` edge.
 - `voice_join_rejected` answers a join the server refused: `not a room member`, `voice room is
   full`, `voice is disabled` (voice is off on the server), `voice is disabled in this room` (a
-  text-only room, protocol 14), `invalid room`, `voice is unavailable, try again`, `invalid
-  voice device ID`, or `voice is active on another device` (an automatic re-join while another
-  device of the account is in voice).
+  text-only room, protocol 14), `invalid room`, `voice is unavailable, try again`, or `voice is
+  active on another device` (an automatic re-join while another device of the account is in
+  voice).
 - `voice_left` means the server took this session out of a room's voice: `removed from the
   room`, `the room was deleted` (it comes before `room_deleted`), `voice is disabled in this
   room` (an admin made the room text-only), `joined another voice room`, or `joined voice on
   another device` (another session of the account joined voice).
 - An account has one voice session (protocol 13). `voice-join` is a join the user asked for, so
   it takes voice over from the account's other session. Two harness clients count as two
-  devices only with different `device_id` values in their profiles' `config.json`: a profile
-  copied for the same identity keeps the original's ID, so change or delete the key in the copy.
+  devices when each signs in with a key of its own (`device-add`, [Devices](#devices)).
 - Voice does not survive a reconnect. The client joins the same room again after `connected`
   (until it leaves, or a rejection or `voice_left` ends voice). That re-join is automatic: it
   replaces only a stale session of the same device and is refused while another device is in
@@ -848,7 +848,8 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   Since protocol 40 `canEncrypt` needs it too: envelopes wrap to the pinned ML-KEM key, so a version
   1 pin, or one whose key is not loaded, reads `canEncrypt` false (a version 1 account gets no wrap,
   PQ1).
-- **When they arrive.** A `user_keys` event follows every account in a `ServerUserKeys` and every
+- **When they arrive.** A `user_keys` event follows every key in a `ServerUserKeys`, so one for each
+  device of an account with several, and every
   `ServerUserKeyChanged` (an account published a key it did not have before). Since protocol 43
   (#259) a new session does not fetch the pinned accounts' bundles, only their digests: it
   prints `user_key_digests`, then `user_keys` for each account in `fetching`. After a restart the
@@ -928,15 +929,17 @@ spaces; the passphrase is the rest of the line, at least 12 characters, and appe
 event or diagnostic. (A script that logs its commands must leave it out itself.)
 
 ```json
-{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":{"conversations":2,"bytes":5120,"unreadable":0},"deviceID":""}
-{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":null,"deviceID":"<hex>"}
+{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":{"conversations":2,"bytes":5120,"unreadable":0}}
+{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":null}
 {"ok":false,"cmd":"key-import","error":"The passphrase is wrong, or the backup file is damaged."}
 ```
 
-`identityPublicKey` is the backup's account, `stores` the servers whose pinned contacts it holds,
-`deviceID` the new one an import gives the profile. Both commands derive the key on the harness's
-own thread, 0.1 to 1.2 seconds depending on the build, before they answer. A refused import
-changes nothing: the profile stays as it was and stays connected.
+`identityPublicKey` is the backup's account and `stores` the servers whose pinned contacts it holds.
+Both commands derive the key on the harness's own thread, 0.1 to 1.2 seconds depending on the build,
+before they answer. A refused import changes nothing: the profile stays as it was and stays
+connected. An import makes this computer a device of its own in the backup's account
+([Devices](#devices)), so a computer that is one of them already is refused ("This computer uses
+this account already."): it can only add the messages.
 
 `messages` (#85) is `null` when the backup has none. `unreadable` counts, for an export, the
 conversations whose files did not open and are not in the backup, and for the other commands the
@@ -975,23 +978,23 @@ wait connected 10000
 admin) and bob verify each other and exchange encrypted messages, in a conversation and in an
 encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
 carol to the room so its log moves on, and quits for good. A new profile refuses the backup
-under a wrong passphrase, unchanged, then restores it: it is the same account with a device ID of
-its own and the server's key already pinned, bob is verified, the room's log verifies at the newer
-version, and the old messages open. bob's client, running all the time, reports alice verified with
-the same key, and messages open both ways. Then the account makes a new encryption key, and the
-backup from before it is restored over the same account: bob's client takes both keys, alice stays
-verified, and messages open both ways again. The backup does not know carol, but alice's client
-verified carol since, and that stays too (#367). No client may print a passphrase or a private key.
+under a wrong passphrase, unchanged, then restores it: it is the same account with the server's key
+already pinned, and a device of its own with new keys. bob is verified, the room's log verifies at
+the newer version, and the old messages open with the key from the file. bob's client, running all
+the time, reports alice verified, with one device more, and messages open both ways. Then the
+account makes a new encryption key there, which bob's client takes. The same backup is refused on
+that computer and makes a third one out of another profile, which removes the second. The second
+takes the backup too and is back as a new device: the file does not undo the removal, and what this
+profile learned since stays, such as carol, whom it verified and the backup does not know (#367).
+bob and carol end with the same three devices of alice's. No client may print a passphrase or a
+private key.
 
-A backup holds only the digests of the contacts' ML-KEM keys, and a restore signs the account's
-bundle again, so the proof also follows the key digests (protocol 43). After the restore bob's
-digest matches (`user_key_digests`) and bob's bundle is not fetched until the restored client's
-first message, in the encrypted room, needs it. carol, who was away and whose client pinned the
-bundle signed by the old computer, fetches the new one once, because the account's digest covers
-when the keys were signed (protocol 50). Carol's first direct message goes out, and carol's next
-sign-in finds the digest to match. The restored profile's first direct message after a restart
-does too. The restored older key has another digest than the one carol pinned in between: carol,
-away for that restore too, fetches it at sign-in and writes to it.
+A backup holds only the digests of the contacts' ML-KEM keys, so the proof also follows the key
+digests (protocol 43). After the restore bob's digest matches (`user_key_digests`) and bob's bundle
+is not fetched until the restored client's first message, in the encrypted room, needs it. carol,
+who was away, fetches alice's keys once, because the account's digest covers all of its devices.
+Carol's first direct message goes out, and carol's next sign-in finds the digest to match. The
+restored profile's first direct message after a restart does too.
 
 ### Message Cache
 
@@ -1075,18 +1078,18 @@ it was fetched:
 4. alice writes on a new chain, SQL deletes bob's copy of its key, and alice goes away. The messages
    wait, and bob's mark stays before them, until alice is there again.
 5. The end of bob's room file is cut off. The cursor goes back, and what is missing comes again.
-6. A copy of bob's profile without key store and messages fetches what the server still has.
-7. A key backup from before two messages is restored over bob's profile, which has nothing to fetch
-   afterwards, and into a new profile, which fetches the two.
+6. A copy of bob's profile without key store and messages fetches what the server still has. One of
+   the two becomes a device of its own (#86), and each has its own marks on the server.
+7. A key backup from before two messages is refused by bob's own profile, which has nothing to fetch
+   afterwards, and restored into a new profile, which fetches the two.
 8. `deploy/sql/new-history-id.sql` runs. bob's next start reads everything once more and has it
    already.
 
 ### Devices
 
 Messages, encrypted rooms and voice between accounts with several devices (protocols 54 and 55,
-#86). Without device lists there is nothing to see: every account has one device. An event about a
-message or an edit has the field `device` only when there is something to say about the device that
-signed it:
+#86). An event about a message or an edit has the field `device` only when there is something to say
+about the device that signed it:
 
 | `device` | Meaning |
 | --- | --- |
@@ -1101,13 +1104,11 @@ with a device list, that the client does not know waits (`protection` `pending`,
 did not have at that epoch is `hidden` (protocol 55).
 
 These commands (`client/headless_device.odin`) do what the window does about the account's devices,
-with the same procedures. No user can add a second device yet, so those that change something are
-refused unless the client was built with `-define:HAYCHAT_TEST_DEVICE_LISTS=true`, and only a server
-built the same way takes device lists:
+with the same procedures:
 
 | Command | Meaning |
 | --- | --- |
-| `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","addedAt":1766534400,"removedAt":0,"self":true}]}` (`removedAt` 0 while it is active, `self` this one). A contact's come with its keys, so run `user-keys` for it first |
+| `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","addedAt":1766534400,"removedAt":0,"self":true,"online":true,"lastSeenDay":20454}]}` (`removedAt` 0 while it is active, `self` this one; `online` and `lastSeenDay`, in days since 1970, are what the servers say, and only of this account's devices when it has several). A contact's come with its keys, so run `user-keys` for it first |
 | `device-status` | This computer: `{"ok":true,"cmd":"device-status","key":"5b37…","isAccountKey":true,"standing":"active","copyQuestion":false,"choosing":false,"olderKeys":0,"encryptionKey":"<hex>"}`. `standing` is `active`, `removed` or `no_room` (five others were there first), by the account's own lists; `copyQuestion` that it asks whether a copy of its profile is in use; `choosing` that it asks which of five computers is not used any more; `olderKeys` counts the encryption keys that only open what was sent to them |
 | `device-add DIRECTORY` | The harness's own: writes the profile that a copy of this one becomes on another computer into a new directory, with keys of its own and this one's for opening, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
 | `device-remove KEY` | Takes a device off the list, by its key or the beginning of it. This one and every other get a new encryption key |
@@ -1115,51 +1116,54 @@ built the same way takes device lists:
 | `device-copy yes\|no` | Answers the question whether a copy of this profile is in use on another computer |
 
 A client that is refused as a removed device when it starts ends with exit code 2, as after every
-other failure that is not retried. The device's key, the lists and the older encryption keys are in `config.json`
-([client-configuration.md](client-configuration.md)), which the harness writes for a change of them
-and for nothing else.
+other failure that is not retried. The device's key, the lists and the older encryption keys are in
+`config.json` ([client-configuration.md](client-configuration.md)), which the harness writes for a
+change of them and for nothing else.
 
-`./dev.sh live --devices` runs `dev/device-proof.sh` (also part of `--all`). It builds that client
-and that server, and runs the server on a fresh database that it creates and drops (UDP port
-`HAYCHAT_DEVICE_PROOF_PORT`, default 12354). alice gets three devices, bob two and later a third:
+**A script that copies a profile directory** gets a second device of the account: when both have
+signed in, the one that comes second notices it and gets keys of its own. A copy without its key
+store cannot notice anything, so there it is the original, at its next sign-in.
 
-1. The live run's own server, a normal build, refuses a device list by name, stores none, and does
-   not let a second device in.
-2. On the proof's server every device signs in as its account, and everybody knows all five.
-3. Direct messages from devices whose keys are not the account's: all five read each one. The
+`./dev.sh live --devices` runs `dev/device-proof.sh` (also part of `--all`). It runs
+its own server on a fresh database that it creates and drops (UDP port `HAYCHAT_DEVICE_PROOF_PORT`,
+default 12354). `dev/live-proof.sh` passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the
+proof builds one. alice gets three devices, bob two and later a third:
+
+1. Every device signs in as its account, and everybody knows all five.
+2. Direct messages from devices whose keys are not the account's: all five read each one. The
    server has the text nowhere, the core once and one wrap for each device.
-4. The same in `#general`, where messages are signed and not encrypted.
-5. Another device of the author edits and deletes, in both places. Every edit is `verified` and
+3. The same in `#general`, where messages are signed and not encrypted.
+4. Another device of the author edits and deletes, in both places. Every edit is `verified` and
    every delete the author's.
-6. An encrypted room that one device of alice's makes and another lets bob into. The member log has
+5. An encrypted room that one device of alice's makes and another lets bob into. The member log has
    every device, everybody reads everybody, and a chain has one wrap for each device.
-7. A call in that room between a device of alice's and one of bob's. alice adds a fourth device: the
+6. A call in that room between a device of alice's and one of bob's. alice adds a fourth device: the
    server writes it into the log, both make new voice keys and still hear each other. The new device
    has no older encryption key. It reads alice's messages from before, because her other devices give
    it the key. It never reads bob's from before (`before_device`), and its sync is done with them. It
    takes the call over.
-8. That fourth device lets carol in, and carol reads along. alice removes it: its session and its
+7. That fourth device lets carol in, and carol reads along. alice removes it: its session and its
    call end, bob's client makes a new voice key at once, everybody sees that carol was added by a
    device that alice has removed since, and alice removes carol. Neither has a wrap for what
    comes next, and alice's other devices all have new encryption keys.
-9. bob adds a third device, which reads what was sent to the one it was copied from. The server
+8. bob adds a third device, which reads what was sent to the one it was copied from. The server
    shows it a member log that differs in one byte from everybody else's. With the first key that it
    gets, it says "This room's member list was changed on the server".
-10. That device's key is missing on the server while alice signs in, and is put back without a word.
+9. That device's key is missing on the server while alice signs in, and is put back without a word.
    Her next message is refused (`seal_refused`) and goes out again by itself, for all of them.
-11. bob removes the third device. Its session ends and it cannot come back, new messages have no
+10. bob removes the third device. Its session ends and it cannot come back, new messages have no
    wrap for it, and what it sent before is `removed` for a device of alice's that sees it only now,
    and for no other. In `#general`, of which no client keeps anything, it is `removed` for everybody
    who starts again.
-12. The server is started again on rows from before the removal. alice's client gives it the list
+11. The server is started again on rows from before the removal. alice's client gives it the list
    again, and the removed device still cannot sign in. bob's keys are from before the removal, so
    her message waits (`keyState` `awaiting_new_key`) until a device of bob's has signed in.
-13. A copy of erin's profile starts beside the first. It becomes a device with keys of its own
+12. A copy of erin's profile starts beside the first. It becomes a device with keys of its own
    without a question, and both read everything.
-14. A backup of the first (`key-import`) becomes a third device. One of the second, which has quit
+13. A backup of the first (`key-import`) becomes a third device. One of the second, which has quit
    for good, becomes a fourth (`key-import-gone`): it reads what was sent to the second meanwhile,
    the second is removed after that, and the others have new encryption keys.
-15. A copy of the first from before all that starts. It becomes a device, reads what was sent to the
+14. A copy of the first from before all that starts. It becomes a device, reads what was sent to the
    first until its key changed, and everything from now on. A copy of that one asks
    (`copyQuestion`), gets a key with `device-copy yes`, and a copy of that one finds five devices and
    takes the place of one (`device-become`).
@@ -1922,8 +1926,8 @@ a free port of 127.0.0.1 that writes every datagram to `CAPTURE.to-server` and
    `ClientIdentityPayload`, nor to him one of `ServerAuthSuccess`.
 2. bob signs in again (`reconnect`), now with the server's key pinned: the same.
 3. A second device of dana's account, whose key is not the account's, signs in: neither key is in
-   the recording. The client is a `HAYCHAT_TEST_DEVICE_LISTS` build ([Devices](#devices)); the
-   server is not, and refuses the device by name, which shows that it has read who it is.
+   the recording. Then dana's first device removes it. Its session ends, its `reconnect` is refused,
+   and neither the keys nor the reason are in the recording.
 4. A ban with a reason, made in SQL, ends bob's session and refuses his `reconnect`. The harness
    prints the reason (`session_ended`, `connect_failed` `Banned`); the recording has neither it
    nor the sentence.
@@ -2472,12 +2476,29 @@ the confirmation, which every restore goes through, `keys-add-messages` (**Only 
 this computer lacks**, only for this account's own backup), `keys-confirm-export` (not on an empty
 profile), the box `keys-accept`, `keys-confirm`, which does nothing until the box is ticked, and
 `keys-confirm-cancel`. The first-run screen shows the restore half behind `settings-restore-keys`,
-where `keys-done` is **Back**. The page is longer than an 800 pixel window: `scroll 700 400 40`
+where `keys-done` is **Back**. For another computer's backup the confirmation asks (#86) whether that
+computer is still in use: `keys-writer-gone` and `keys-writer-in-use`, and with five active devices
+`keys-replace N` for the one that goes. `keys-confirm` does nothing before that is answered either.
+A computer that is one of the account's gets only `keys-add-messages`. The page is longer than an 800 pixel window: `scroll 700 400 40`
 moves to its end. The confirmation opens at its top and is as long as its list of accounts and
 servers, so scroll before you click the box. Exporting and opening a backup run on their own
 thread, so wait for what follows (the text `Saved to PATH`, the confirmation's title, such as
 "Restore this backup?", or `wait-gone` of that title once a restore is over) rather than for a
 time. Passphrase inputs draw dots, so `wait-text` never finds what was typed.
+
+### Devices in the Window
+
+Settings → Devices (#86, `client/view_devices.odin`) is `settings-tab 6`. Its widgets:
+`devices-rename N` and `devices-remove N` for the row, counted from 0 in the order of the list,
+`devices-add` (**Add a computer…**), `devices-name` and `devices-name-save` on the page for the name,
+`devices-remove-confirm` on the one that asks (both with a `-cancel`), and `devices-choose N` with
+`devices-choose-confirm` when one of five has to go. **Add a computer…** has the widgets of the backup (`keys-export-messages`, `keys-export`), and
+`keys-other-words`, `keys-own-passphrase` (then `keys-export-passphrase` and `keys-export-repeat`) and
+`keys-add-computer-done`. The suggested words are drawn as they are, so a screenshot has them.
+
+The notice above the panes, and the same one in the tab, has `device-notice N`, by its answer: 1 yes,
+a copy is in use; 2 no; 3 add this computer again; 4 choose which one goes; 5 see your devices; 6 the
+other one no longer exists; 7 it was me; 8 remove it.
 
 ### Output and Exit Codes
 
@@ -2643,17 +2664,24 @@ Step 17 starts with a settings file (#68,
 no key, and imports another through its confirmation. The change must be in her `config.json` and
 the file's unknown server must not, since its box stays empty. Then comes the key backup (#84,
 [Key Backups in the Window](#key-backups-in-the-window)): in
-Settings → Keys alice is refused a short passphrase, exports a backup with her messages, finds
-with **Only add the messages this computer lacks** that nothing is lacking, and restores it over her
-own profile through the confirmation, whose button does nothing before its box is ticked;
-`#general` must come back. Then a second window with an empty profile restores the same file from
-its first-run screen, through the same confirmation, signs in as alice and opens bob's old
-encrypted message. Settings → Storage of that window (#85) then lists the server with the size of
+Settings → Keys alice is refused a short passphrase, exports a backup with her messages, and finds
+with **Only add the messages this computer lacks** that nothing is lacking; there is nothing to
+restore, since her computer is one of the account's. In Settings → Devices (#86,
+[Devices in the Window](#devices-in-the-window)) she names her computer and writes the file of
+**Add a computer…**. Then a second window with an empty profile restores that file from its first-run
+screen, whose confirmation has a dead button until she has said whether the old computer is still in
+use and ticked the box, signs in as alice and opens bob's old encrypted message. Settings → Storage of that window (#85) then lists the server with the size of
 what was just read; **Delete messages from this device…** is cancelled once and confirmed once, the
 page says that nothing is kept, and the message is still on screen. **Only add…** then brings the
-messages back from the backup, and the profile has cache files again, like alice's own. Neither
-window may print the passphrase, and no import may leave a directory behind.
-The four windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
+messages back from the backup, and the profile has cache files again, like alice's own. Settings →
+Devices there lists her computers. Neither
+window may print the passphrase, and no import may leave a directory behind. Now bob adds a device,
+and a window of alice's first computer says that one was added to her account, shows "bob added a
+device." in their conversation and bob's computers in the dialog that compares keys, and removes the
+restored one. SQL must find that one removed and two left, and its window must say at its next start
+that it was removed. (The other one of the two is the copy of her profile that the read marker
+needed: at the start of the 800x480 window alice's own says that it is a device of its own now.)
+The windows (step 21's opens before step 19's) take screenshots on the way (`01-…` to `99-…`,
 with some in between such as `06b-server-settings.bmp`, `49b-dm-queued.bmp` and
 `58b-history-long.bmp`). The script reads their names from the `screenshot` lines of the GUI scripts
 it generates, deletes any files with those names before the window opens, and at the end prints

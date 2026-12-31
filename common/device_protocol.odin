@@ -13,16 +13,6 @@ import "core:slice"
 //
 //   ServerDeviceListRequired  the device is not known for this account key: send its lists
 //   ServerDeviceRefused       the device cannot sign in, and why; the session ends
-//
-// Until the package that lets an account have a second device (MD5), a server refuses every list
-// and every device key that is not the account key (DEVICE_LISTS_ENABLED).
-
-// The gate, for the server and the client. An account cannot have a second device before every
-// part of HayChat knows devices (MD5), or that device would miss messages. Until then the client
-// makes no list, and the router refuses every list and every device key that is not the account
-// key. check.sh fails if a normal build takes them, and the tests of what comes after the gate run
-// in a build with it open.
-DEVICE_LISTS_ENABLED :: #config(HAYCHAT_TEST_DEVICE_LISTS, false)
 
 // What a signature in ClientAuthRequest covers besides the handshake's own values. accountKey is
 // the account the device signs in to. registering (protocol 25, D12): the client asks to sign up
@@ -96,8 +86,6 @@ DeviceRefusal :: enum u8 {
 	// The account has DEVICES_ACTIVE_MAX active devices that come before this one. lists has the
 	// account's newest lists: only the holder of the account key can get this far.
 	TooManyDevices = 2,
-	// The server does not take lists or other devices yet.
-	NotSupported = 3,
 }
 
 // The sentence for each refusal, so that the server's log and every client say the same.
@@ -109,13 +97,10 @@ deviceRefusalMessage :: proc(refusal: DeviceRefusal) -> string {
 		return "This device was removed from the account"
 	case .TooManyDevices:
 		return "This account already has five devices. Remove one first."
-	case .NotSupported:
-		return DEVICE_LISTS_NOT_SUPPORTED_MESSAGE
 	}
 	return "This device cannot sign in"
 }
 
-DEVICE_LISTS_NOT_SUPPORTED_MESSAGE :: "This server does not support more than one device yet"
 DEVICE_LISTS_INVALID_MESSAGE :: "Invalid device lists"
 DEVICE_LISTS_RATE_MESSAGE :: "Too many device lists. Try again in a minute."
 SIGN_IN_NUMBER_INVALID_MESSAGE :: "Invalid sign-in number"
@@ -190,6 +175,27 @@ ServerDeviceListsPayload :: struct {
 // with its lists.
 ServerUserDevicesChangedPayload :: struct {
 	userId: int,
+}
+
+// One of the account's devices as the server sees it. lastSeenDay is the day it last signed in or
+// left, in days since 1 January 1970 (UTC), 0 if the server never saw it.
+AccountDevice :: struct {
+	deviceKey:   DevicePublicKeyBytes,
+	lastSeenDay: int,
+	isOnline:    bool,
+}
+
+// ServerAccountDevices (protocol 57): the account's devices that were not removed, to those that
+// are signed in, whenever one of them comes or goes. An account with one device gets none. Nobody
+// else hears of it (docs/plan/2026-12-24-multi-device.md, section 9.2). It says nothing about which
+// devices an account has: only its signed lists do. devices is owned once decoded.
+ServerAccountDevicesPayload :: struct {
+	devices: [dynamic]AccountDevice,
+}
+
+ServerAccountDevicesPayload_deinit :: proc(payload: ^ServerAccountDevicesPayload) {
+	delete(payload.devices)
+	payload.devices = nil
 }
 
 // One device list of an account in ServerUserKeys. list is owned once decoded.
@@ -367,6 +373,8 @@ DatabaseSignInDevice :: struct {
 	// Accepted with an account: ServerAuthSuccess.historyId (protocol 53), read here because this
 	// is the one statement that every sign-in runs, a sign-up too.
 	historyId: HistoryID,
+	// Protocol 57: Accepted with an account that has several devices, owned.
+	seen:      [dynamic]AccountDevice,
 }
 
 // An account's devices after a list was stored: all of them, and the newest lists. The router ends
@@ -388,11 +396,13 @@ DatabaseDevicesAction :: enum u8 {
 	Store,
 	Fetch,
 	ConfirmSignIn,
+	Left, // Protocol 57
 }
 
 // Store uses accountKey and lists (owned; the router checked every signature), and with hasBundle
 // bundle, which is deviceKey's and belongs to the requester's own account. Fetch uses userId and
-// names (owned). ConfirmSignIn uses deviceKey, the session's, and number.
+// names (owned). ConfirmSignIn uses deviceKey, the session's, and number. Left uses deviceKey,
+// whose last session ended.
 DatabaseDevicesRequest :: struct {
 	action:          DatabaseDevicesAction,
 	requesterUserId: int,
@@ -408,7 +418,8 @@ DatabaseDevicesRequest :: struct {
 }
 
 // userId, result and lists (owned) are ServerDeviceLists' fields. published is what became of the
-// bundle.
+// bundle. seen (owned) is Left's: the devices of the account that were not removed, if there are
+// several.
 DatabaseDevicesResult :: struct {
 	action:    DatabaseDevicesAction,
 	userId:    int,
@@ -416,6 +427,7 @@ DatabaseDevicesResult :: struct {
 	lists:     [dynamic][]u8,
 	changed:   DatabaseDevicesChange,
 	published: DatabasePublishEncryptionKeyResult,
+	seen:      [dynamic]AccountDevice,
 }
 
 // What a start of the server does, and a new database connection after one was lost (protocol 55,
@@ -449,6 +461,7 @@ DatabaseSignInDevice_deinit :: proc(device: ^DatabaseSignInDevice) {
 	delete(device.signIn.listNames)
 	deviceListsDelete(&device.lists)
 	DatabaseDevicesChange_deinit(&device.changed)
+	delete(device.seen)
 	device^ = {}
 }
 
@@ -468,4 +481,5 @@ DatabaseDevicesRequest_deinit :: proc(request: ^DatabaseDevicesRequest) {
 DatabaseDevicesResult_deinit :: proc(result: ^DatabaseDevicesResult) {
 	deviceListsDelete(&result.lists)
 	DatabaseDevicesChange_deinit(&result.changed)
+	delete(result.seen)
 }

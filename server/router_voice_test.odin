@@ -110,13 +110,7 @@ routerVoiceTestDisconnectAll :: proc(clients: []RouterVoiceTestClient) {
 	}
 }
 
-// Each test peer's own device ID unless a test passes another: 32 lowercase hex digits.
-routerVoiceTestDeviceID :: proc(peerID: u32) -> string {
-	return fmt.tprintf("%032x", peerID)
-}
-
-// Sends ClientJoinVoice and answers the membership check with memberUserIDs. The join carries
-// the peer's own device ID (routerVoiceTestDeviceID) unless deviceID is given.
+// Sends ClientJoinVoice and answers the membership check with memberUserIDs.
 routerVoiceTestJoin :: proc(
 	h: ^RouterTestHarness,
 	client: ^RouterVoiceTestClient,
@@ -125,9 +119,8 @@ routerVoiceTestJoin :: proc(
 	muted := false,
 	deafened := false,
 	rejoin := false,
-	deviceID := "",
 ) {
-	routerVoiceTestSendJoin(h, client, roomID, muted, deafened, rejoin, deviceID)
+	routerVoiceTestSendJoin(h, client, roomID, muted, deafened, rejoin)
 	routerVoiceTestAnswerMemberCheck(h, roomID, memberUserIDs)
 }
 
@@ -138,7 +131,6 @@ routerVoiceTestSendJoin :: proc(
 	muted := false,
 	deafened := false,
 	rejoin := false,
-	deviceID := "",
 ) {
 	routerTestSendSealed(
 		h,
@@ -150,7 +142,6 @@ routerVoiceTestSendJoin :: proc(
 			muted = muted,
 			deafened = deafened,
 			rejoin = rejoin,
-			deviceId = len(deviceID) > 0 ? deviceID : routerVoiceTestDeviceID(client.peerID),
 		},
 	)
 }
@@ -411,7 +402,7 @@ testVoiceRouterRejectsFullRoomsDisabledVoiceAndBadRooms :: proc(t: ^testing.T) {
 		&clients[1].transport,
 		2,
 		.ClientJoinVoice,
-		common.ClientJoinVoicePayload{roomId = 8, deviceId = routerVoiceTestDeviceID(2)},
+		common.ClientJoinVoicePayload{roomId = 8},
 	)
 	query := routerPollDatabaseQuery(&h)
 	IPC__database_query_request_deinit(query.request)

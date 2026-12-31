@@ -58,6 +58,7 @@ VerifyDialogView :: struct {
 	safetyNumberRows: [3]string,
 	safetyNumber:     string,
 	explanation:      string,
+	devicesText:      string, // How many devices they have, and since when; "" when not known
 	stateText:        string,
 	stateTone:        E2EEBannerTone,
 	markEnabled:      bool,
@@ -98,6 +99,7 @@ buildVerifyDialogView :: proc(
 		}
 	}
 
+	view.devicesText = contactDevicesText(state, dialog.serverID, dialog.userID, allocator)
 	view.markLabel = "Mark as verified"
 	switch info.state {
 	case .Verified:

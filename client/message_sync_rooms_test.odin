@@ -223,9 +223,9 @@ testMessageSyncRoomWaitsForItsKey :: proc(t: ^testing.T) {
 	syncTestRun(bob, test.server)
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests + 1)
 	// She came online later: she is asked again.
-	State_roomChainsPeerOnline(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ALICE)
+	State_roomChainsMemberOnline(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ALICE)
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests + 2)
-	State_roomChainsPeerOnline(bob, ROOM_CHAIN_TEST_SERVER, 99)
+	State_roomChainsMemberOnline(bob, ROOM_CHAIN_TEST_SERVER, 99)
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests + 2)
 
 	roomChainTestDeliverEnvelope(bob, test.distribution, 1)
@@ -1219,4 +1219,52 @@ testMessageSyncRoomTakesABackupWhileItWaits :: proc(t: ^testing.T) {
 	testing.expect_value(t, added.result.messages, 1)
 	syncTestRun(bob, test.server)
 	syncTestExpectStored(t, bob, last, last, key = SYNC_TEST_ROOM)
+}
+
+// The sync looks at a few waiting items in each round. Those whose chains came meanwhile are not
+// asked for (#79).
+@(test)
+testMessageSyncRoomAsksForNoChainItHas :: proc(t: ^testing.T) {
+	COUNT :: 2 * MESSAGE_SYNC_RECHECKS_PER_TICK + 5
+	test: SyncTestRoom
+	syncTestRoomInit(t, &test, "hc79_sync_room_held")
+	defer syncTestRoomDeinit(&test)
+	alice, bob := &test.pair.alice, &test.pair.bob
+	keys := make([dynamic]RoomChainTestSent, context.temp_allocator)
+	for index in 0 ..< COUNT {
+		if index > 0 {
+			room := State_roomChainRoom(alice, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ROOM)
+			RoomChainRoom_dropSending(room)
+			roomChainTestSend(alice, "on a new chain")
+			key := syncTestSentClone(roomChainTestLast(.KeyEnvelope))
+			roomChainTestDeliverEnvelope(alice, key, 10 + index)
+			append(&keys, key)
+			sent := syncTestSentClone(roomChainTestLast(.SealedMessage))
+			roomChainTestDeliverMessage(alice, sent, 100 + index)
+			syncTestAdd(
+				test.server,
+				SYNC_TEST_ROOM,
+				{
+					kind = .Message,
+					messageId = 100 + index,
+					senderId = ROOM_CHAIN_TEST_ALICE,
+					clientMessageId = sent.request.clientMessageID,
+					timestamp = CACHE_TEST_TIME,
+					sealed = sent.request.bytes,
+				},
+			)
+			continue
+		}
+		syncTestRoomMessage(&test, "the first")
+		append(&keys, test.distribution)
+	}
+	syncTestRoomSignIn(&test)
+	syncTestRun(bob, test.server)
+	conversation := syncTestConversation(bob, SYNC_TEST_ROOM)
+	testing.expect_value(t, len(conversation.open), COUNT)
+	requests := len(roomChainTestOfKind(.RequestKey))
+	syncTestRoomAnswerKeys(bob, ..keys[:])
+	syncTestRun(bob, test.server)
+	testing.expect_value(t, len(conversation.open), 0)
+	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests)
 }

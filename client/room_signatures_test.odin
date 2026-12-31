@@ -160,6 +160,7 @@ testPlaintextRoomMessagesNeedTheirSendersSignature :: proc(t: ^testing.T) {
 	append(&keys.userKeys, peer.bundle)
 	State_applyRuntimeEvent(&state, &keys)
 	ClientTransportRuntimeEvent_deinit(&keys)
+	roomChainTestEndFrame(&state)
 	opened := roomSignatureTestEntry(&state, 10)
 	assert(
 		opened.security.protection == .Plain && opened.content == "hello",
@@ -248,6 +249,7 @@ testPlaintextRoomMessagesNeedTheirSendersSignature :: proc(t: ^testing.T) {
 	append(&missing.missingUserIDs, ROOM_SIGNATURE_TEST_STRANGER)
 	State_applyRuntimeEvent(&state, &missing)
 	ClientTransportRuntimeEvent_deinit(&missing)
+	roomChainTestEndFrame(&state)
 	settled := roomSignatureTestEntry(&state, 14)
 	assert(
 		settled.security == {protection = .Hidden, failure = .NoKey} && settled.content == "",

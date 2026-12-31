@@ -201,6 +201,8 @@ ServerE2EEState :: struct {
 	// (e2ee_devices.odin).
 	listUploadUserID:   int,
 	listUploadDueMS:    i64,
+	// What the server says of this account's devices (devices_seen.odin).
+	accountDevices:     [dynamic]common.AccountDevice,
 	// This session's sign-in number, until the key store with it is on the disk and it was
 	// confirmed (State_e2eeSignInStored); 0 for none.
 	signInToConfirm:    u64,
@@ -209,11 +211,14 @@ ServerE2EEState :: struct {
 	renameAsked:        bool,
 	// The user was told that the store is read-only.
 	readOnlyShown:      bool,
+	// The store has something new that can wait for the end of the frame (State_e2eeSaveLater).
+	saveDue:            bool,
 }
 
 ServerE2EEState_deinit :: proc(server: ^ServerE2EEState) {
 	KeyStore_deinit(&server.store)
 	ServerE2EEState_forgetUsers(server)
+	delete(server.accountDevices)
 	server^ = {}
 }
 
@@ -256,6 +261,7 @@ State_e2eeServer :: proc(state: ^State, serverID: int) -> ^ServerE2EEState {
 }
 
 State_removeServerE2EE :: proc(state: ^State, serverID: int) {
+	State_e2eeSaveDueStores(state)
 	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
 		ServerE2EEState_deinit(&state.e2ee[index])
 		ordered_remove(&state.e2ee, index)
@@ -307,6 +313,7 @@ State_e2eeEnsureStore :: proc(
 		return e2ee, false
 	}
 	if !e2ee.store.loaded || e2ee.store.serverPublicKey != serverKey {
+		State_e2eeSaveDueStores(state)
 		KeyStore_deinit(&e2ee.store)
 		ServerE2EEState_forgetUsers(e2ee)
 		State_waitForKeyStores(state)
@@ -330,6 +337,7 @@ State_e2eeEnsureStore :: proc(
 // would take too long on this thread (message_cache_worker.odin). The sign-in number that waits for
 // that is confirmed once it is there (State_e2eeSignInStored).
 State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
+	e2ee.saveDue = false
 	store := &e2ee.store
 	signInNumber := State_e2eeSignInToConfirm(state^, store.serverPublicKey)
 	if worker := State_messageCacheWorker(state);
@@ -352,6 +360,25 @@ State_e2eeSaveStore :: proc(state: ^State, e2ee: ^ServerE2EEState) {
 		return
 	}
 	State_e2eeSignInStored(state, store.serverPublicKey, signInNumber)
+}
+
+// Writes the store at the end of this frame, once for everything that asked for it (#79): encoding
+// it takes as long as it has chains, and one page of messages can prove 50 of them. Only for what
+// the client gets again when it is lost, which is a sender chain that came from the server.
+// Everything that must be on the disk before something goes out is written at once.
+State_e2eeSaveLater :: proc(state: ^State, serverID: int) {
+	if e2ee, ok := State_e2eeEnsureStore(state, serverID); ok && e2ee != nil {
+		e2ee.saveDue = true
+	}
+}
+
+// The end of a frame, and before a store is read from the disk, replaced or closed.
+State_e2eeSaveDueStores :: proc(state: ^State) {
+	for &e2ee in state.e2ee {
+		if e2ee.saveDue {
+			State_e2eeSaveStore(state, &e2ee)
+		}
+	}
 }
 
 // Called on Connected: loads the key store, publishes this profile's bundle once for the
@@ -482,11 +509,11 @@ State_e2eePublish :: proc(state: ^State, serverID: int) -> bool {
 }
 
 // ENCRYPTION_KEY_OLDER_MESSAGE (protocol 50, #86): for this device the server has other keys, which
-// are at least as new. This profile is then an older copy than the one that published them, and as
-// long as they stay there, what others seal cannot be opened here. So its keys are signed again as
-// of now and sent again, and the user hears that there is another copy. Once per session: with a
-// clock that is behind they are still older. Returns false in that case, and the user is told what
-// to do (ENCRYPTION_KEY_CLOCK_TEXT).
+// are at least as new, and the user said that there is no other copy of the profile
+// (State_answerCopyQuestion). As long as they stay there, what others seal cannot be opened here.
+// So this one's keys are signed again as of now and sent again. Once per session: with a clock that
+// is behind they are still older. Returns false in that case, and the user is told what to do
+// (ENCRYPTION_KEY_CLOCK_TEXT).
 State_e2eePublishAsNewer :: proc(state: ^State, serverID: int) -> bool {
 	index := State_e2eeServerIndex(state^, serverID)
 	if index < 0 || state.e2ee[index].publishedAgain {
@@ -501,17 +528,14 @@ State_e2eePublishAsNewer :: proc(state: ^State, serverID: int) -> bool {
 	if !State_e2eePublish(state, serverID) {
 		return false
 	}
-	State_setChatStatus(state, ENCRYPTION_KEY_OTHER_COPY_TEXT)
+	State_setChatStatus(state, ENCRYPTION_KEY_AGAIN_TEXT)
 	return true
 }
 
-ENCRYPTION_KEY_OTHER_COPY_TEXT ::
-	"Another copy of this account gave this server a newer encryption key. People now encrypt " +
-	"for this copy again, and the other one cannot open what they send. Use only one of the two."
+ENCRYPTION_KEY_AGAIN_TEXT :: "People encrypt for the keys of this computer again."
 ENCRYPTION_KEY_CLOCK_TEXT ::
-	"This server has a newer encryption key of this account, so people cannot send you encrypted " +
-	"messages here. Check this computer's clock, and that no other copy of the account is in " +
-	"use. Then connect again."
+	"This server has a newer encryption key of this computer, so people cannot send it encrypted " +
+	"messages. Check the clock of this computer, then connect again."
 
 // The server refused an envelope because its wraps name keys of userIDs that are not theirs any
 // more (ServerSealRefused): those pins are not sealed to until their bundles arrived again

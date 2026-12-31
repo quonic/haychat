@@ -44,6 +44,7 @@ CONFIG_VERSION :: 2
 @(private = "file")
 CONFIG_RETIRED_NAMES := [?]string {
 	"friends", // a placeholder from before there were direct messages
+	"device_id", // told copies of a profile apart in voice, before each had a key of its own (#86)
 }
 
 // ── Reading ──────────────────────────────────────────────────────

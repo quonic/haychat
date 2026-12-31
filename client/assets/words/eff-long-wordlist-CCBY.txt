@@ -1,0 +1,20 @@
+EFF's long word list: attribution and licence
+=============================================
+
+The HayChat client embeds `eff-long-wordlist.txt` (with Odin's `#load`) and picks the words from it
+that it suggests as a passphrase for a key backup.
+
+The list is by the **Electronic Frontier Foundation** (Joseph Bonneau, "Deep Dive: EFF's New
+Wordlists for Random Passphrases", 2016), which offers its original material under the Creative
+Commons Attribution 4.0 International licence (CC-BY-4.0, https://www.eff.org/copyright).
+
+  https://creativecommons.org/licenses/by/4.0/
+
+Source: https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt (SHA-256
+addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e). Changed: the numbers for dice in
+front of the words were left out.
+
+Required attribution: "Word list by the Electronic Frontier Foundation, CC-BY 4.0,
+https://www.eff.org/dice".
+
+Every HayChat client binary redistributes the list, so this attribution must ship with the client.

@@ -457,7 +457,6 @@ testVoiceControlPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		muted    = true,
 		deafened = false,
 		rejoin   = true,
-		deviceId = "0123456789abcdef0123456789abcdef",
 	}
 	joinBytes, joinErr := cbor.marshal(join)
 	assert(joinErr == nil, "expected ClientJoinVoicePayload encoding to succeed")
@@ -467,13 +466,11 @@ testVoiceControlPayloadsRoundTripOverCBOR :: proc(t: ^testing.T) {
 		cbor.unmarshal(joinBytes, &decodedJoin) == nil,
 		"expected ClientJoinVoicePayload to decode",
 	)
-	defer ClientJoinVoicePayload_deinit(&decodedJoin)
 	assert(
 		decodedJoin.roomId == join.roomId &&
 		decodedJoin.muted == join.muted &&
 		decodedJoin.deafened == join.deafened &&
-		decodedJoin.rejoin == join.rejoin &&
-		decodedJoin.deviceId == join.deviceId,
+		decodedJoin.rejoin == join.rejoin,
 		fmt.tprintf("expected %v, got %v", join, decodedJoin),
 	)
 

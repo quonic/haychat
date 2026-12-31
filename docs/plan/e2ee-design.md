@@ -51,8 +51,10 @@ click through protects nothing. Sections 3.4 and 7.4 keep both rare and visible.
   key in `config.json` (`private_key`, `public_key`, mode `0600`) and uses the same key for every
   server it connects to.
 - An account *is* its identity key on a server (`users.public_key`, unique). There is no way to
-  move an account to another key or device; a second machine is a copy of the profile directory
-  and so holds the same key.
+  move an account to another key. Since protocol 57 (#86) each of the account's computers signs with
+  a key of its own, which the identity key puts on a list
+  (`docs/plan/2026-12-24-multi-device.md`); before, a second machine was a copy of the profile
+  directory with the same keys.
 - The handshake uses X25519 and HKDF to derive four transport keys; packets are sealed with
   XChaCha20-Poly1305. The client pins the server's identity key on first connect
   (`servers[].pinned_server_public_key`) and shows **Trust the new key** / **Forget key** when it
@@ -1030,8 +1032,9 @@ on 2026-12-24.
   after use, and shorter chains.
 - **Key backup (#84):** done, see 7.4. Not built: an admin moving an account to a new identity key
   for someone who has no backup.
-- **More than one device per account (#86)**, each with its own keys: today a second device is a
-  copy of the profile.
+- **More than one device per account (#86)**, each with its own keys: done, protocols 50 to 57
+  (`docs/plan/2026-12-24-multi-device.md`). Not built: a passphrase for the account key. Until
+  then a stolen computer cannot be locked out (its section 19.3).
 - **MLS (RFC 9420, #268)** for post-compromise security and larger rooms, as a native Odin
   implementation of TreeKEM and the MLS key schedule, not a binding to OpenMLS or mlspp. The server
   would act as the Delivery Service that orders commits, which it already does for the member log;

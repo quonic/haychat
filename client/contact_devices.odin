@@ -1,0 +1,138 @@
+package client
+
+import "../common"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+
+// What a person's contacts see of their devices (#86, docs/plan/2026-12-24-multi-device.md, 5.6): a
+// grey line in the direct conversation when one was added or removed, and when each came in the
+// dialog that compares keys. Nothing here warns or asks: a contact could do nothing about it.
+
+// The times are what the person's own computers said. Texts are temporary.
+ContactDeviceLine :: struct {
+	at:        i64, // Unix seconds
+	lineID:    int, // Negative, the same for the same change as long as the devices are the same
+	text:      string,
+	isRemoval: bool,
+}
+
+// The changes of the peer's devices, oldest first. The account's own first entry is none of them:
+// that computer was there from the start. Without a pin there are none.
+contactDeviceLines :: proc(
+	state: ^State,
+	serverID, userID: int,
+	name: string,
+	allocator := context.temp_allocator,
+) -> [dynamic]ContactDeviceLine {
+	lines := make([dynamic]ContactDeviceLine, allocator)
+	pin := State_contactPin(state, serverID, userID)
+	if pin == nil {
+		return lines
+	}
+	name := common.nameInText(name)
+	accountDevice := common.DevicePublicKeyBytes(pin.known.accountKey)
+	for device, index in pin.known.devices {
+		if device.deviceKey == accountDevice {
+			continue
+		}
+		append(
+			&lines,
+			ContactDeviceLine {
+				at = contactDeviceTime(device.addedAt),
+				lineID = -(2 * index + 1),
+				text = fmt.aprintf("%s added a device.", name, allocator = allocator),
+			},
+		)
+		if device.removedAt != 0 {
+			append(
+				&lines,
+				ContactDeviceLine {
+					at = contactDeviceTime(device.removedAt),
+					lineID = -(2 * index + 2),
+					text = fmt.aprintf("%s removed a device.", name, allocator = allocator),
+					isRemoval = true,
+				},
+			)
+		}
+	}
+	slice.stable_sort_by(lines[:], proc(a, b: ContactDeviceLine) -> bool {
+		return a.at < b.at
+	})
+	return lines
+}
+
+// Any number can be signed as a time.
+@(private = "file")
+contactDeviceTime :: proc(seconds: u64) -> i64 {
+	return i64(min(seconds, u64(max(i64))))
+}
+
+@(private = "file")
+State_contactPin :: proc(state: ^State, serverID, userID: int) -> ^KeyPin {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 || userID <= 0 {
+		return nil
+	}
+	pin, hasPin := KeyStore_pin(&state.e2ee[index].store, userID)
+	return hasPin ? pin : nil
+}
+
+// The line of a transcript about something that nobody wrote.
+transcriptEventLine :: proc(lineID: int, text: string) -> TranscriptLine {
+	return TranscriptLine{messageID = lineID, content = text, placeholder = true, isEvent = true}
+}
+
+// Below every line of a device.
+CONTACT_RESTORED_LINE_ID :: -(2 * common.DEVICES_EVER_MAX + 1)
+
+// What this computer may not know of a contact, because it was set up from a backup and they have
+// not written since (KeyPin.restoredFrom), or "".
+contactRestoredNote :: proc(
+	state: ^State,
+	serverID, userID: int,
+	name: string,
+	allocator := context.temp_allocator,
+) -> string {
+	pin := State_contactPin(state, serverID, userID)
+	if pin == nil || pin.restoredFrom <= 0 {
+		return ""
+	}
+	name := common.nameInText(name)
+	return fmt.aprintf(
+		"This computer was set up from a backup of %s. If %s has removed a device since, it " +
+		"learns that with the next message from %s.",
+		messageDeviceDate(u64(pin.restoredFrom)),
+		name,
+		name,
+		allocator = allocator,
+	)
+}
+
+// "3 devices: since 2026-05-12, since 2026-11-30, since 2027-01-03", for the dialog that compares
+// keys, or "" for an account that has never said which it has.
+contactDevicesText :: proc(
+	state: ^State,
+	serverID, userID: int,
+	allocator := context.temp_allocator,
+) -> string {
+	pin := State_contactPin(state, serverID, userID)
+	if pin == nil || len(pin.known.devices) == 0 {
+		return ""
+	}
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	devices := common.activeDevices(pin.known.accountKey, pin.known.devices[:], &buffer)
+	slice.sort_by(devices, proc(a, b: common.DeviceEntry) -> bool {
+		return a.addedAt < b.addedAt
+	})
+	builder := strings.builder_make(allocator)
+	fmt.sbprintf(&builder, "%d %s", len(devices), len(devices) == 1 ? "device" : "devices")
+	separator := ": "
+	for device in devices {
+		if day := messageDeviceDate(device.addedAt); len(day) > 0 {
+			fmt.sbprintf(&builder, "%ssince %s", separator, day)
+			separator = ", "
+		}
+	}
+	return strings.to_string(builder)
+}

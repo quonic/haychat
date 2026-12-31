@@ -55,9 +55,10 @@ start_client() {
 	client_fd[$client]=$fd
 }
 
-# copy_profile FROM TO: copies profile-FROM to profile-TO, for a second client process with
-# the same identity (and device ID). A client locks its profile directory (#81), so two
-# processes never share one; copy only a profile no client is running on.
+# copy_profile FROM TO: copies profile-FROM to profile-TO, for a second client process of the same
+# account, which becomes a device of its own once both have signed in (#86). A client locks its
+# profile directory (#81), so two processes never share one; copy only a profile no client is
+# running on.
 copy_profile() {
 	[[ ! -e "$work_dir/profile-$2" ]] || fail "profile $2 already exists"
 	cp -r -- "$work_dir/profile-$1" "$work_dir/profile-$2" || fail "could not copy profile $1"

@@ -3,12 +3,12 @@ package server
 import "../common"
 import "core:encoding/cbor"
 import "core:fmt"
+import "core:slice"
 import "core:testing"
 import "core:time"
 
 // Devices in the router (#86, protocol 50, router_devices.odin), with stubbed database results;
-// the statements run in database_devices_test.odin. What needs DEVICE_LISTS_ENABLED does nothing in
-// a normal build: check.sh runs these tests again in one with the gate open.
+// the statements run in database_devices_test.odin.
 
 ROUTER_DEVICES_TEST_USER :: 61
 
@@ -241,55 +241,6 @@ routerDevicesTestNewMinute :: proc(h: ^RouterTestHarness, peerID: u32) {
 	session.deviceListPackets = 0
 }
 
-// A normal build takes no second device and no list, whatever is signed.
-@(test)
-testDeviceGateIsClosed :: proc(t: ^testing.T) {
-	if common.DEVICE_LISTS_ENABLED {
-		return
-	}
-	routerTestLock(t)
-	h := routerTestHarness_init()
-	defer routerTestHarness_deinit(&h)
-	alice, phone := devicesTestKey(), devicesTestKey()
-	accountPrivate, phonePrivate := alice.private, phone.private
-
-	signIn := routerTestSignIn(
-		&h,
-		1,
-		identityKey = &accountPrivate,
-		deviceKey = &phonePrivate,
-		expectRefused = true,
-	)
-	routerTestExpectNoDatabaseQuery(&h, "another device key in a normal build")
-	session := RouterDevicesTestSession{peerID = 1, transport = signIn.transport}
-	defer common.TransportState_deinit(&session.transport)
-	routerDevicesTestExpectRefusal(&h, "another device key", &session, .NotSupported)
-
-	clients := make([dynamic]RouterVoiceTestClient)
-	defer delete(clients)
-	defer routerVoiceTestDisconnectAll(clients[:])
-	routerDevicesTestConnect(&h, &clients, 2, ROUTER_DEVICES_TEST_USER, alice, alice)
-	created := DEVICES_TEST_CREATED
-	routerDevicesTestSendLists(
-		&h,
-		2,
-		&clients[0].transport,
-		devicesTestList(alice, created, {alice.device, created, 0}, {phone.device, created, 0}),
-	)
-	routerTestExpectNoDatabaseQuery(&h, "a device list in a normal build")
-	answer := routerDevicesTestExpect(
-		&h,
-		"a device list",
-		&clients[0].transport,
-		.ServerProtocolError,
-		common.ProtocolErrorResponse,
-	)
-	defer delete(answer.message)
-	assert(
-		answer.message == common.DEVICE_LISTS_NOT_SUPPORTED_MESSAGE,
-		fmt.tprintf("expected the list to be refused, got %q", answer.message),
-	)
-}
 
 // The claims reach the identity statement, and the device's numbers and names the client.
 @(test)
@@ -440,9 +391,6 @@ testConfirmSignIn :: proc(t: ^testing.T) {
 // A device that the server does not know may bring the lists, three times, and only that.
 @(test)
 testSignInBringsDeviceLists :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -637,9 +585,6 @@ testSignInBringsDeviceLists :: proc(t: ^testing.T) {
 // largest lists, and no other session's before it has signed in.
 @(test)
 testDeviceListPacketSizes :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -690,9 +635,6 @@ testDeviceListPacketSizes :: proc(t: ^testing.T) {
 // Sessions that bring lists count like registering ones, and have a minute.
 @(test)
 testBringingDeviceListsIsLimited :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -736,9 +678,6 @@ testBringingDeviceListsIsLimited :: proc(t: ^testing.T) {
 // A removed or a sixth device hears so, with the lists that say it.
 @(test)
 testSignInRefusesDevicesThatDoNotCount :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -767,9 +706,6 @@ testSignInRefusesDevicesThatDoNotCount :: proc(t: ^testing.T) {
 // The lists that a session brought go into the account that it registers.
 @(test)
 testRegistrationKeepsTheDeviceLists :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -893,9 +829,6 @@ testRegistrationKeepsTheDeviceLists :: proc(t: ^testing.T) {
 // ClientStoreDeviceLists and ClientFetchDeviceLists of a signed-in session.
 @(test)
 testStoreAndFetchDeviceLists :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1064,9 +997,6 @@ testStoreAndFetchDeviceLists :: proc(t: ^testing.T) {
 // the database's to say (databasePublishBundle).
 @(test)
 testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1221,9 +1151,6 @@ testStoreDeviceListsWithABundle :: proc(t: ^testing.T) {
 // the server asked for or did not store costs nothing.
 @(test)
 testKeyChangesAreCountedPerDevice :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	h := routerTestHarness_init()
 	defer routerTestHarness_deinit(&h)
@@ -1418,13 +1345,114 @@ testKeyChangesAreCountedPerDevice :: proc(t: ^testing.T) {
 	RouterVoiceTestDrain_deinit(&drain)
 }
 
+// Protocol 57: the devices of an account hear which of them are online and when each was here last,
+// whenever one comes or goes. Nobody else does, and an account with one device costs nothing.
+@(test)
+testAccountDevicesHearOfEachOther :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	clients := [?]RouterVoiceTestClient {
+		{peerID = 1, userID = 42},
+		{peerID = 2, userID = 42},
+		{peerID = 3, userID = 7},
+	}
+	routerVoiceTestConnect(&h, clients[:])
+	defer routerVoiceTestDisconnectAll(clients[:])
+	laptop := h.state.peerSessions[1].clientDeviceKey
+	desk := h.state.peerSessions[2].clientDeviceKey
+	phone := devicesTestKey().device
+	assert(laptop != desk, "expected two devices")
+
+	alone := make([dynamic]common.AccountDevice, context.temp_allocator)
+	append(&alone, common.AccountDevice{deviceKey = laptop, lastSeenDay = 20_000})
+	MainRouterState_tellAccountDevices(&h.pm, &h.state, 42, alone)
+	quiet := routerVoiceTestDrain(&h, clients[:])
+	assert(len(quiet.packets) == 0, "expected nothing for an account with one device")
+	RouterVoiceTestDrain_deinit(&quiet)
+	MainRouterState_noteDeviceLeft(&h.pm, &h.state, h.state.peerSessions[1])
+	routerTestExpectNoDatabaseQuery(&h, "expected no write for an account with one device")
+
+	seen := make([dynamic]common.AccountDevice, context.temp_allocator)
+	append(&seen, common.AccountDevice{deviceKey = laptop, lastSeenDay = 20_000})
+	append(&seen, common.AccountDevice{deviceKey = desk, lastSeenDay = 20_001})
+	append(&seen, common.AccountDevice{deviceKey = phone, lastSeenDay = 19_000})
+	MainRouterState_tellAccountDevices(&h.pm, &h.state, 42, seen)
+	drain := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&drain)
+	assert(len(drain.packets) == 2, "expected both devices of the account told, and nobody else")
+	for peerID in ([]u32{1, 2}) {
+		told := routerAdminTestDecode(
+			&drain,
+			peerID,
+			.ServerAccountDevices,
+			common.ServerAccountDevicesPayload,
+		)
+		defer common.ServerAccountDevicesPayload_deinit(&told)
+		expected := []common.AccountDevice {
+			{laptop, 20_000, true},
+			{desk, 20_001, true},
+			{phone, 19_000, false},
+		}
+		assert(slice.equal(told.devices[:], expected), fmt.tprintf("got %v", told.devices))
+	}
+
+	// One leaves: the database writes down the day, and the other one hears of it.
+	MainRouterState_handlePeerDisconnected(&h.pm, &h.state, 1)
+	query := routerPollDatabaseQuery(&h)
+	request, isDevices := query.request.(common.DatabaseDevicesRequest)
+	assert(
+		isDevices && request.action == .Left && request.requesterUserId == 42 &&
+		request.deviceKey == laptop,
+		fmt.tprintf("expected the device that left, got %v", query.request),
+	)
+	routerDevicesTestAnswer(
+		&h,
+		query,
+		common.DatabaseDevicesResult {
+			action = .Left,
+			userId = 42,
+			seen = slice.clone_to_dynamic(
+				[]common.AccountDevice {
+					{deviceKey = laptop, lastSeenDay = 20_002},
+					{deviceKey = desk},
+				},
+			),
+		},
+	)
+	after := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&after)
+	told := routerAdminTestDecode(
+		&after,
+		2,
+		.ServerAccountDevices,
+		common.ServerAccountDevicesPayload,
+	)
+	defer common.ServerAccountDevicesPayload_deinit(&told)
+	assert(
+		slice.equal(
+			told.devices[:],
+			[]common.AccountDevice{{laptop, 20_002, false}, {desk, 0, true}},
+		),
+		fmt.tprintf("expected the laptop to be gone, got %v", told.devices),
+	)
+
+	// A database that does not answer costs nobody anything.
+	MainRouterState_handlePeerDisconnected(&h.pm, &h.state, 2)
+	lost := routerPollDatabaseQuery(&h)
+	defer IPC__database_query_request_deinit(lost.request)
+	MainRouterState_failPendingDatabaseRequests(&h.pm, &h.state, "database restarting")
+	last := routerVoiceTestDrain(&h, clients[:])
+	defer RouterVoiceTestDrain_deinit(&last)
+	for entry in last.packets {
+		assert(entry.packet.messageType != .ServerProtocolError, "expected no error for anybody")
+	}
+}
+
 // A stored list ends the sessions of the devices that no longer count, tells everybody who may see
 // the account, and does both when the session that brought it is gone.
 @(test)
 testStoredDeviceListEndsSessions :: proc(t: ^testing.T) {
-	if !common.DEVICE_LISTS_ENABLED {
-		return
-	}
 	routerTestLock(t)
 	alice, bob := devicesTestKey(), devicesTestKey()
 	phone, desk := devicesTestKey(), devicesTestKey()

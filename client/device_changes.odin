@@ -317,10 +317,17 @@ State_removeDevice :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes
 // signed in for has not come yet. The servers hand it out after the removal too.
 OWN_DEVICE_GONE_PATIENCE_MS :: 10 * 60 * 1000
 
-// Removes the computers that the user said are gone when they restored a backup (section 10.4),
-// once this one has what was sent to them. So their own messages are here, without a mark, before
-// anybody calls them a removed computer's.
+// Makes a copy that waited for a place a device of its own once there is one. Removes the
+// computers that the user said are gone when they restored a backup (section 10.4), once this one
+// has what was sent to them. So their own messages are here, without a mark, before anybody calls
+// them a removed computer's.
 State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
+	if state.ownDevices.choosing && !Config_isFull(state.config) {
+		// Somebody made room for this copy on another computer.
+		state.ownDevices.choosing = false
+		State_copyBecomesDevice(state)
+		changed = true
+	}
 	gone: Maybe(common.DevicePublicKeyBytes)
 	for device in state.config.own_devices {
 		deviceKey: common.DevicePublicKeyBytes
@@ -332,7 +339,7 @@ State_ownDevicesTick :: proc(state: ^State) -> (changed: bool) {
 	nowMS := State_e2eeNowMS(state)
 	deviceKey, isGone := gone.?
 	if !isGone || nowMS < state.ownDevices.goneDueMS {
-		return false
+		return
 	}
 	isSignedIn, isComplete := false, true
 	for server in state.config.servers {
@@ -408,9 +415,7 @@ State_copyConnected :: proc(
 ) -> (
 	becameDevice: bool,
 ) {
-	if !common.DEVICE_LISTS_ENABLED ||
-	   !State_deviceIsAccountKey(state) ||
-	   !State_sessionIsThisDevice(state, serverID) {
+	if !State_deviceIsAccountKey(state) || !State_sessionIsThisDevice(state, serverID) {
 		return false
 	}
 	e2ee, ok := State_e2eeEnsureStore(state, serverID)
@@ -458,7 +463,7 @@ State_copySignedIn :: proc(
 		device.confirmed,
 		stored,
 	)
-	if !common.DEVICE_LISTS_ENABLED || !State_sessionIsThisDevice(state, serverID) {
+	if !State_sessionIsThisDevice(state, serverID) {
 		return true
 	}
 	if server, ok := State_serverConfig(state, serverID);
@@ -473,9 +478,9 @@ State_copySignedIn :: proc(
 // ENCRYPTION_KEY_OLDER_MESSAGE: the server has a newer encryption key of this very device, which
 // this profile did not make. So there is another copy of it, and this one's keys are out of date.
 // It becomes a device of its own, or asks and sends nothing encrypted until there is an answer.
-// False when nothing of that can be done and the caller goes on as before MD5.
+// False when neither can be done, and the caller goes on (State_e2eePublishAsNewer).
 State_ownKeyIsOlder :: proc(state: ^State, serverID: int) -> bool {
-	if !common.DEVICE_LISTS_ENABLED || !State_sessionIsThisDevice(state, serverID) {
+	if !State_sessionIsThisDevice(state, serverID) {
 		return false
 	}
 	index := State_e2eeServerIndex(state^, serverID)
@@ -487,6 +492,29 @@ State_ownKeyIsOlder :: proc(state: ^State, serverID: int) -> bool {
 	}
 	state.e2ee[index].ownKeyOutdated = true
 	state.ownDevices.copyServerID = serverID
+	return true
+}
+
+// ENCRYPTION_KEY_OTHER_DEVICE_MESSAGE: another active device of the account has this one's
+// encryption key, as after a file of the profile was put back by hand. Each needs its own, so this
+// one makes a new one and keeps the old for opening. Once per session. False when that cannot be
+// done, and the user reads the refusal.
+State_ownKeyIsShared :: proc(state: ^State, serverID: int) -> bool {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 || state.e2ee[index].publishedAgain {
+		return false
+	}
+	state.e2ee[index].publishedAgain = true
+	next := Config_clone(state.config)
+	defer Config_deinit(&next)
+	if !Config_replaceEncryptionKey(&next) || !State_changeDevices(state, &next) {
+		return false
+	}
+	fmt.println("[Info] Another device of the account has this one's key: it has a new one now")
+	State_ownKeyReplaced(state)
+	for &e2ee in state.e2ee {
+		State_e2eeOwnListsChanged(state, e2ee.serverID)
+	}
 	return true
 }
 

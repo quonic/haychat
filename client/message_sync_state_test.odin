@@ -280,6 +280,7 @@ syncTestAnswerOne :: proc(state: ^State, server: ^SyncTestServer) -> bool {
 syncTestRun :: proc(state: ^State, server: ^SyncTestServer) {
 	idle := 0
 	for _ in 0 ..< 5000 {
+		State_roomChainsReopenDue(state)
 		State_messageSyncTick(state)
 		idle = syncTestAnswerOne(state, server) ? 0 : idle + 1
 		cacheTestPump(state)

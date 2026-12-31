@@ -44,7 +44,6 @@ bridge :: proc(transport: ^ClientServerTransport, request: VoiceControlRequest) 
 		return false
 	}
 	copied := request
-	copied.deviceID = ""
 	copied.inCall = nil
 	copied.envelope = slice.clone(request.envelope)
 	append(&allSent, Sent{copied, transport.authenticatedUserID})

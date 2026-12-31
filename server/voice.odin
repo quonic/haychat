@@ -46,7 +46,6 @@ VOICE_REJECT_DISABLED :: "voice is disabled"
 VOICE_REJECT_NOT_MEMBER :: "not a room member"
 VOICE_REJECT_FULL :: "voice room is full"
 VOICE_REJECT_UNAVAILABLE :: "voice is unavailable, try again"
-VOICE_REJECT_INVALID_DEVICE :: "invalid voice device ID"
 VOICE_REJECT_ACTIVE_ON_OTHER_DEVICE :: "voice is active on another device"
 VOICE_LEFT_JOINED_OTHER_ROOM :: "joined another voice room"
 VOICE_LEFT_REMOVED_FROM_ROOM :: "removed from the room"
@@ -62,9 +61,6 @@ VoiceParticipantState :: struct {
 	userID:   int,
 	muted:    bool,
 	deafened: bool,
-	// The device ID the session joined with. Compared only when an automatic re-join of the
-	// same user arrives, never sent to anyone.
-	deviceID: common.VoiceDeviceID,
 	// Protocol 24 (#96): the account lacks SpeakInVoice in the room, so the relay drops this
 	// session's frames. The join is not refused: the session still listens. Set from the join
 	// check and from every ServerListRooms the router sends the account
@@ -489,7 +485,6 @@ MainRouterState_handleClientJoinVoice :: proc(
 	payload: []u8,
 ) {
 	req: common.ClientJoinVoicePayload
-	defer common.ClientJoinVoicePayload_deinit(&req)
 	if !routerDecode(payload, &req) {
 		MainRouterState_sendProtocolError(pm, state, peerID, "Invalid ClientJoinVoice payload")
 		return
@@ -519,19 +514,6 @@ MainRouterState_handleClientJoinVoice :: proc(
 		)
 		return
 	}
-	// A malformed device ID is the client's mistake, not an attack worth a disconnect: refuse
-	// the join and keep the session.
-	deviceID, deviceOK := common.voiceDeviceIDFromHex(req.deviceId)
-	if !deviceOK {
-		MainRouterState_sendVoiceJoinRejected(
-			pm,
-			state,
-			peerID,
-			req.roomId,
-			VOICE_REJECT_INVALID_DEVICE,
-		)
-		return
-	}
 	MainRouterState_enqueueChannelDatabaseRequest(
 		pm,
 		state,
@@ -546,7 +528,6 @@ MainRouterState_handleClientJoinVoice :: proc(
 			voiceMuted = req.muted,
 			voiceDeafened = req.deafened,
 			voiceRejoin = req.rejoin,
-			voiceDeviceID = deviceID,
 		},
 	)
 }
@@ -600,13 +581,9 @@ MainRouterState_handleJoinVoiceMemberCheckResult :: proc(
 		}
 		// An automatic re-join never takes voice from another device; it replaces only a
 		// session of its own device that the server has not seen go yet. Its device is the key it
-		// signed in with (protocol 55), and the one that its profile is told apart by: two copies
-		// of a profile share the key.
+		// signed in with (protocol 57).
 		other, otherOK := MainRouterState_getPeerSession(state, otherPeerID)
-		sameDevice :=
-			otherOK &&
-			other.clientDeviceKey == session.clientDeviceKey &&
-			participant.deviceID == request.voiceDeviceID
+		sameDevice := otherOK && other.clientDeviceKey == session.clientDeviceKey
 		if request.voiceRejoin && !sameDevice {
 			MainRouterState_sendVoiceJoinRejected(
 				pm,
@@ -683,7 +660,6 @@ MainRouterState_handleJoinVoiceMemberCheckResult :: proc(
 		if participant.peerID == peerID {
 			participant.muted = request.voiceMuted
 			participant.deafened = request.voiceDeafened
-			participant.deviceID = request.voiceDeviceID
 			participant.speakDenied = speakDenied
 			participant.permissions = members.permissions
 			found = true
@@ -697,7 +673,6 @@ MainRouterState_handleJoinVoiceMemberCheckResult :: proc(
 				userID = session.authenticatedUserID,
 				muted = request.voiceMuted,
 				deafened = request.voiceDeafened,
-				deviceID = request.voiceDeviceID,
 				speakDenied = speakDenied,
 				permissions = members.permissions,
 			},

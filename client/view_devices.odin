@@ -1,0 +1,449 @@
+package client
+
+import "../common"
+import "core:fmt"
+import "ui"
+
+// Settings → Devices (#86 MD5) and the notice about this account's computers above the panes. What
+// they say and do is in devices_window.odin.
+//
+// Widget IDs, for the UI script: devices-add, devices-rename and devices-remove with the row's
+// number, devices-name, devices-name-save, devices-name-cancel, devices-remove-confirm,
+// devices-remove-cancel, devices-choose with the row's number, devices-choose-confirm; the
+// notice's buttons are device-notice with a number (OwnDeviceAnswer).
+
+DEVICES_INTRO ::
+	"You can use your account on up to five computers. Each one has keys of its own. The names are " +
+	"only for you, and only on this computer."
+
+@(private = "file")
+DevicesAction :: enum u8 {
+	None,
+	AskName,
+	AskRemove,
+	Add,
+	Pick,
+	Replace,
+	SaveName,
+	Remove,
+	Back,
+	Notice,
+}
+
+@(private = "file")
+DevicesClick :: struct {
+	action: DevicesAction,
+	device: common.DevicePublicKeyBytes,
+	answer: OwnDeviceAnswer,
+}
+
+viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
+	form := &state.devices
+	scrollID := ui.idOf("settings-devices")
+	if form.scrollToTop {
+		form.scrollToTop = false
+		ui.scrollToTop(ctx, scrollID)
+	}
+	offset := ui.scrollBegin(ctx, scrollID, area, form.contentH)
+	column := ui.Rect{area.x, area.y - offset, area.w - ui.dp(ctx, 12), max(f32(1e6), area.h)}
+	top := column.y
+	_ = ui.cutTop(&column, ui.dp(ctx, SETTINGS_LABEL_GAP))
+	notice := State_ownDeviceNotice(state)
+	click: DevicesClick
+	switch form.page {
+	case .List:
+		click = viewDevicesList(state, ctx, &column, notice)
+	case .Rename:
+		click.action = viewDevicesName(state, ctx, &column)
+	case .Remove:
+		click.action = viewDevicesRemoval(state, ctx, &column)
+	case .Add:
+		if viewAddComputer(state, ctx, &column, scrollID, area) {
+			click.action = .Back
+		}
+	}
+	contentH := column.y + ui.dp(ctx, SETTINGS_SECTION_GAP) - top
+	ui.scrollEnd(ctx, scrollID, area)
+	if contentH != form.contentH {
+		form.contentH = contentH
+		ui.requestFrame(ctx)
+	}
+
+	switch click.action {
+	case .None:
+		return
+	case .AskName:
+		State_devicesAskName(state, click.device)
+	case .AskRemove:
+		State_devicesAskRemove(state, click.device)
+	case .Pick:
+		form.chosen = click.device
+	case .Replace:
+		State_devicesReplaceChosen(state)
+	case .SaveName:
+		State_devicesSaveName(state)
+	case .Remove:
+		State_devicesRemove(state)
+	case .Add:
+		State_devicesAdd(state)
+	case .Back:
+		State_devicesShowPage(state, .List)
+	case .Notice:
+		State_answerDeviceNotice(state, notice, click.answer)
+	}
+	ui.requestFrame(ctx)
+}
+
+@(private = "file")
+viewDevicesList :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	notice: OwnDeviceNotice,
+) -> (
+	click: DevicesClick,
+) {
+	form := &state.devices
+	theme := ctx.theme
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
+	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
+	if len(form.done) > 0 {
+		serverSettingsWrapped(ctx, column, form.done, theme.success)
+		_ = ui.cutTop(column, sectionGap)
+	}
+	if len(form.problem) > 0 {
+		serverSettingsWrapped(ctx, column, form.problem, theme.danger)
+		_ = ui.cutTop(column, sectionGap)
+	}
+	if notice.kind != .None {
+		if answer := viewDeviceNotice(ctx, column, notice, true); answer != .None {
+			click = {
+				action = .Notice,
+				answer = answer,
+			}
+		}
+		_ = ui.cutTop(column, sectionGap)
+	}
+	if State_devicesAsksWhich(state) {
+		if choice := viewDevicesChoice(state, ctx, column); choice.action != .None {
+			click = choice
+		}
+		return
+	}
+
+	serverSettingsLabel(ctx, column, "Your computers")
+	serverSettingsWrapped(ctx, column, DEVICES_INTRO, theme.fgMuted)
+	_ = ui.cutTop(column, sectionGap)
+	rows := buildDeviceRows(state)
+	// A computer that was removed signs nothing for the account.
+	isRemoved := State_ownDeviceStanding(state) == .Removed
+	canRemove := len(rows) > 1 && !isRemoved
+	for row, index in rows {
+		if action := viewDeviceRow(ctx, column, row, index, canRemove); action != .None {
+			click = {
+				action = action,
+				device = row.deviceKey,
+			}
+		}
+		_ = ui.cutTop(column, labelGap * 2)
+	}
+	if isRemoved {
+		return
+	}
+	_ = ui.cutTop(column, labelGap)
+	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+	if serverSettingsButton(ctx, &row, ui.idOf("devices-add"), "Add a computer…", .Primary) {
+		click.action = .Add
+	}
+	return
+}
+
+// One computer: its name with what is known of it below, and its buttons at the right.
+@(private = "file")
+viewDeviceRow :: proc(
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+	row: DeviceRowView,
+	index: int,
+	canRemove: bool,
+) -> (
+	action: DevicesAction,
+) {
+	theme := ctx.theme
+	lineH := ui.lineHeight(ctx)
+	buttonW := ui.dp(ctx, 88)
+	gap := ui.dp(ctx, PANEL_PADDING)
+	buttonsW := buttonW * 2 + gap
+	textW := column.w - buttonsW - gap
+	aboutH := ui.wrappedTextHeight(ctx, row.about, textW)
+	hintH := len(row.hint) > 0 ? ui.wrappedTextHeight(ctx, row.hint, textW) : 0
+	area := ui.cutTop(column, max(ui.dp(ctx, ROW_HEIGHT), lineH + aboutH + hintH))
+	buttons := ui.cutRight(&area, buttonsW)
+	buttons.h = ui.dp(ctx, ROW_HEIGHT)
+	_ = ui.cutRight(&area, gap)
+	ui.labelFitted(ctx, ui.cutTop(&area, lineH), row.title, theme.fg, .Bold)
+	ui.wrappedLabel(ctx, ui.cutTop(&area, aboutH), row.about, theme.fgMuted)
+	if hintH > 0 {
+		ui.wrappedLabel(ctx, ui.cutTop(&area, hintH), row.hint, theme.warning)
+	}
+	if ui.button(
+		ctx,
+		ui.idOf("devices-rename", index),
+		ui.cutLeft(&buttons, buttonW),
+		"Rename…",
+		{align = .Center, background = theme.hover},
+	) {
+		action = .AskName
+	}
+	_ = ui.cutLeft(&buttons, gap)
+	// This one is removed on another computer.
+	if canRemove && !row.isThis {
+		if ui.button(
+			ctx,
+			ui.idOf("devices-remove", index),
+			ui.cutLeft(&buttons, buttonW),
+			"Remove…",
+			{align = .Center, background = theme.hover, color = theme.danger},
+		) {
+			action = .AskRemove
+		}
+	}
+	return
+}
+
+// Which one do you not use any more? A click picks one, and the button below removes it. It comes
+// by itself, and its button does nothing before one is picked.
+@(private = "file")
+viewDevicesChoice :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+) -> (
+	click: DevicesClick,
+) {
+	chosen, hasChosen := state.devices.chosen.?
+	for row, index in buildDeviceRows(state) {
+		// A copy still has the keys of the computer that it is a copy of. What is on the list is
+		// that other one.
+		title := row.isThis ? "The computer that this one is a copy of" : row.title
+		id := ui.idOf("devices-choose", index)
+		if adminCheckbox(ctx, column, id, title, hasChosen && chosen == row.deviceKey, true) {
+			click = {
+				action = .Pick,
+				device = row.deviceKey,
+			}
+		}
+		if !row.isThis {
+			about := column^
+			_ = ui.cutLeft(&about, adminCheckboxLabelInset(ctx))
+			aboutH := ui.wrappedTextHeight(ctx, row.about, about.w)
+			about.h = aboutH
+			ui.wrappedLabel(ctx, about, row.about, ctx.theme.fgMuted)
+			_ = ui.cutTop(column, aboutH)
+		}
+	}
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_WARNING, ctx.theme.warning)
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+	style := hasChosen ? ServerSettingsButtonStyle.DangerArmed : .Inactive
+	label :: "Remove it and use this computer"
+	if serverSettingsButton(ctx, &row, ui.idOf("devices-choose-confirm"), label, style) &&
+	   hasChosen {
+		click.action = .Replace
+	}
+	return
+}
+
+@(private = "file")
+viewDevicesName :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+) -> (
+	action: DevicesAction,
+) {
+	form := &state.devices
+	labelGap := ui.dp(ctx, SETTINGS_LABEL_GAP)
+	serverSettingsLabel(ctx, column, "What do you call this computer?")
+	fieldID := ui.idOf("devices-name")
+	field := ui.cutTop(column, ui.textInputHeight(ctx, fieldID, form.name[:], column.w))
+	placeholder := "e.g. Laptop"
+	if serverSettingsField(ctx, field, fieldID, &form.name, placeholder, DEVICE_NAME_MAX_BYTES) {
+		action = .SaveName
+	}
+	_ = ui.cutTop(column, labelGap)
+	note := "Only you see this name, and only on this computer."
+	serverSettingsWrapped(ctx, column, note, ctx.theme.fgMuted)
+	if len(form.problem) > 0 {
+		_ = ui.cutTop(column, labelGap)
+		serverSettingsWrapped(ctx, column, form.problem, ctx.theme.danger)
+	}
+	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
+	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+	if serverSettingsButton(ctx, &row, ui.idOf("devices-name-save"), "Save", .Primary) {
+		action = .SaveName
+	}
+	if serverSettingsButton(ctx, &row, ui.idOf("devices-name-cancel"), "Cancel", .Plain) {
+		action = .Back
+	}
+	return
+}
+
+@(private = "file")
+viewDevicesRemoval :: proc(
+	state: ^State,
+	ctx: ^ui.Context,
+	column: ^ui.Rect,
+) -> (
+	action: DevicesAction,
+) {
+	theme := ctx.theme
+	sectionGap := ui.dp(ctx, SETTINGS_SECTION_GAP)
+	title := State_deviceTitle(state, state.devices.device)
+	heading := fmt.tprintf("Remove %s?", title == DEVICE_WITHOUT_NAME ? "this device" : title)
+	ui.labelFitted(ctx, ui.cutTop(column, ui.lineHeight(ctx, .Bold)), heading, theme.fg, .Bold)
+	_ = ui.cutTop(column, sectionGap)
+	for row in buildDeviceRows(state) {
+		if row.deviceKey == state.devices.device {
+			about := fmt.tprintf("%s: %s", row.title, row.about)
+			serverSettingsWrapped(ctx, column, about, theme.fgMuted)
+			_ = ui.cutTop(column, sectionGap)
+		}
+	}
+	serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_TEXT, theme.fg)
+	_ = ui.cutTop(column, sectionGap)
+	serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_WARNING, theme.warning)
+	_ = ui.cutTop(column, sectionGap)
+	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
+	// Not with the second half of the click that opened it.
+	ui.beginGuard(ctx, ui.idOf("devices-remove-guard", int(state.devices.device[0])))
+	if serverSettingsButton(ctx, &row, ui.idOf("devices-remove-confirm"), "Remove", .DangerArmed) {
+		action = .Remove
+	}
+	ui.endGuard(ctx)
+	if serverSettingsButton(ctx, &row, ui.idOf("devices-remove-cancel"), "Cancel", .Plain) {
+		action = .Back
+	}
+	return
+}
+
+// ── The notice ───────────────────────────────────────────────────
+
+@(private = "file")
+DeviceNoticeButton :: struct {
+	answer: OwnDeviceAnswer,
+	text:   string,
+}
+
+// On the page itself the way there has no button.
+@(private = "file")
+deviceNoticeButtons :: proc(
+	kind: OwnDeviceNoticeKind,
+	inSettings: bool,
+) -> (
+	buttons: [dynamic; 2]DeviceNoticeButton,
+) {
+	switch kind {
+	case .None:
+	case .Removed:
+	case .Returnable:
+		append(&buttons, DeviceNoticeButton{.AddAgain, "Add this computer again"})
+	case .WhichGoes:
+		if !inSettings {
+			append(&buttons, DeviceNoticeButton{.Choose, "Choose…"})
+		}
+	case .Copy:
+		append(&buttons, DeviceNoticeButton{.Yes, "Yes, make this one a device of its own"})
+		append(&buttons, DeviceNoticeButton{.No, "No, this is the only one"})
+	case .BecameDevice:
+		append(&buttons, DeviceNoticeButton{.ShowDevices, inSettings ? "OK" : "See your devices"})
+		append(&buttons, DeviceNoticeButton{.OtherIsGone, "The other one no longer exists"})
+	case .Added:
+		append(&buttons, DeviceNoticeButton{.ItWasMe, "It was me"})
+		append(&buttons, DeviceNoticeButton{.RemoveIt, "Remove it…"})
+	}
+	return
+}
+
+// The notice in a box along the top of area, and its answers. It comes by itself, so its buttons
+// wait a moment (ui/guard.odin). Returns what was clicked.
+@(private = "file")
+viewDeviceNotice :: proc(
+	ctx: ^ui.Context,
+	area: ^ui.Rect,
+	notice: OwnDeviceNotice,
+	inSettings: bool,
+) -> (
+	answer: OwnDeviceAnswer,
+) {
+	theme := ctx.theme
+	padding := ui.dp(ctx, COMPOSER_PADDING)
+	gap := ui.dp(ctx, PANEL_PADDING)
+	accentW := ui.dp(ctx, 3)
+	inset := inSettings ? 0 : padding
+	textW := area.w - inset * 2 - padding * 2 - accentW
+	buttons := deviceNoticeButtons(notice.kind, inSettings)
+	widths: [2]f32
+	rows, x: f32 = 0, 0
+	for button, index in buttons {
+		size := ui.textSize(ui.textGet(ctx, 0, .Bold, button.text)).x
+		widths[index] = min(size + ui.dp(ctx, theme.padding * 4), textW)
+		if rows == 0 || x + gap + widths[index] > textW {
+			rows += 1
+			x = widths[index]
+		} else {
+			x += gap + widths[index]
+		}
+	}
+	rowH := ui.dp(ctx, ROW_HEIGHT)
+	titleH := ui.wrappedTextHeight(ctx, notice.title, textW, .Bold)
+	textH := ui.wrappedTextHeight(ctx, notice.text, textW)
+	box := ui.cutTop(area, titleH + textH + rows * (rowH + gap) + padding + inset * 2)
+	box = ui.shrinkXY(box, inset, 0)
+	box.y += inset
+	box.h -= inset * 2
+	ui.fillRoundedRect(ctx, box, ui.dp(ctx, theme.cornerRadius), theme.elevated)
+	isGood := notice.kind == .BecameDevice
+	accent := isGood ? theme.primary : theme.warning
+	ui.fillRect(ctx, ui.Rect{box.x, box.y, accentW, box.h}, accent)
+
+	content := ui.shrinkXY(box, padding, padding / 2)
+	_ = ui.cutLeft(&content, accentW)
+	ui.wrappedLabel(ctx, ui.cutTop(&content, titleH), notice.title, theme.fg, .Bold)
+	ui.wrappedLabel(ctx, ui.cutTop(&content, textH), notice.text, theme.fg)
+	guard := ui.idOf("device-notice-guard", int(notice.kind), int(notice.device[0]))
+	ui.beginGuard(ctx, guard)
+	defer ui.endGuard(ctx)
+	row: ui.Rect
+	for button, index in buttons {
+		if index == 0 || row.w < widths[index] {
+			_ = ui.cutTop(&content, gap)
+			row = ui.cutTop(&content, rowH)
+		}
+		rect := ui.cutLeft(&row, widths[index])
+		_ = ui.cutLeft(&row, gap)
+		options := ui.ButtonOptions {
+			align      = .Center,
+			font       = .Bold,
+			background = theme.hover,
+		}
+		if ui.button(ctx, ui.idOf("device-notice", int(button.answer)), rect, button.text, options) {
+			answer = button.answer
+		}
+	}
+	return
+}
+
+// The notice above the sidebar and the pane, over the whole width: it is about the account, and
+// not about the server that is shown. Settings → Devices has it as well.
+viewOwnDeviceNotice :: proc(state: ^State, ctx: ^ui.Context, area: ^ui.Rect) {
+	notice := State_ownDeviceNotice(state)
+	if notice.kind == .None {
+		return
+	}
+	if answer := viewDeviceNotice(ctx, area, notice, false); answer != .None {
+		State_answerDeviceNotice(state, notice, answer)
+		ui.requestFrame(ctx)
+	}
+}
