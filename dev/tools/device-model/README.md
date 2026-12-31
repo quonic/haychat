@@ -31,8 +31,8 @@ server helps Alice when she is no manager, by its own clock, the day she names a
 **Not modelled:** real signatures and encodings (nothing can be signed without its key, and nothing
 is ever malformed), encryption keys and their renewal, messages between Alice's own devices, a
 changed rule for who may invite (`SetAccess`), Full history rooms, several removals in one room, and
-wrong answers: Alice knows whom she let in. `rooms.py` lets everybody learn a list at the moment they hear of it. The
-time between the two is `lists.py`'s subject.
+wrong answers: Alice knows whom she let in. `rooms.py` lets everybody learn a list at the moment
+they hear of it. The time between the two is `lists.py`'s subject.
 
 **Against the real code.** `common/device_model_test.odin` plays the same random events with
 `common/`'s lists, merge, wrapper and member log in place of the classes here, and it is part of
