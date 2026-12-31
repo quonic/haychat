@@ -142,13 +142,20 @@ ClientServerTransport_dropVoiceUploads :: proc(transport: ^ClientServerTransport
 	}
 }
 
+// Whether a part of an upload may go out now.
+ClientServerTransport_envelopePartIsDue :: proc(transport: ^ClientServerTransport) -> bool {
+	return(
+		len(transport.envelopeUploads) > 0 &&
+		ClientServerTransport_isConnected(transport) &&
+		transport.enetPackets != nil &&
+		transport.enetPackets.envelopeParts < ENVELOPE_PARTS_IN_FLIGHT \
+	)
+}
+
 // Sends what may go out now. The network worker calls it on every pass. False when the connection
 // failed over it.
 ClientServerTransport_sendEnvelopeParts :: proc(transport: ^ClientServerTransport) -> bool {
-	for len(transport.envelopeUploads) > 0 &&
-	    ClientServerTransport_isConnected(transport) &&
-	    transport.enetPackets != nil &&
-	    transport.enetPackets.envelopeParts < ENVELOPE_PARTS_IN_FLIGHT {
+	for ClientServerTransport_envelopePartIsDue(transport) {
 		upload := &transport.envelopeUploads[0]
 		sent := false
 		if !upload.started {

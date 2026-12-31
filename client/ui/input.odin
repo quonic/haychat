@@ -124,7 +124,7 @@ handleEvent :: proc(ctx: ^Context, event: ^SDL.Event) -> bool {
 		}
 	case .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_EXPOSED, .WINDOW_RESIZED:
 	case .WINDOW_MINIMIZED, .WINDOW_RESTORED, .WINDOW_OCCLUDED, .WINDOW_HIDDEN, .WINDOW_SHOWN:
-	// What the frame asks for depends on whether anybody sees it (video, #225).
+	// What the frame asks for depends on whether anybody sees it (video, #413).
 	case .WINDOW_DISPLAY_SCALE_CHANGED:
 		rescale(ctx)
 	case:

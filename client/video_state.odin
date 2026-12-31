@@ -1024,9 +1024,10 @@ State_videoStopWatching :: proc(state: ^State, key: VideoStreamKey) -> bool {
 	return true
 }
 
-// V11: the room the main pane shows (roomID 0: none, such as a DM). While it is not the voice
-// room, subscriptions go out as Paused; voice keeps playing. pip is the stream of the voice room
-// that is shown all the same (#225), or {}. What changes for a stream waits for the debounce.
+// V11: the room the main pane shows (roomID 0: none, such as a DM, or a window nobody sees). While
+// it is not the voice room, subscriptions go out as Paused; voice keeps playing. pip is the stream
+// of the voice room that is shown all the same (#225), or {}. What changes for a stream waits for
+// the debounce.
 State_videoSetViewing :: proc(state: ^State, serverID, roomID: int, pip := VideoStreamKey{}) {
 	video := &state.video
 	sameRoom := video.viewingSet && video.viewingServer == serverID && video.viewingRoom == roomID
