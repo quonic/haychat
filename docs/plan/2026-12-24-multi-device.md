@@ -1101,7 +1101,8 @@ signature per wrap:** it would need more bytes and one signature per device.
   list back at its sign-in, and from then on the honest server hands out no key from before the
   removal (section 10.5). So the message is not sent to anybody until a device of the contact has
   signed in with a new key. Until MD5 it goes back to the draft with "The server is not providing
-  Bob's key"; MD5 has the better text of section 10.5, and lets it wait.
+  Bob's key"; MD5 has the better text of section 10.5, and lets it wait. It waits from the sign-in
+  on, before the server has answered about Bob (#445).
 - **A device without a usable key bundle** gets no wrap. It shows the row with "This message was
   written before this device could receive it".
 - **Messages from before MD3** stay in one piece, with their two wraps. They open with the key that
