@@ -5,9 +5,10 @@
 > server and the sign-in (sections 5.3, 5.5, 5.6, 6 and 10.1, protocol 50), MD3 the messages
 > (sections 5.4, 5.5, 7.2 and 18.4, protocol 54), MD4 rooms and voice (sections 7.1, 8 and 18.2,
 > protocol 55), and MD5 copies, backups, the removal of unused computers and everything the user
-> sees of it (sections 5.6, 10, 11 and 12.1, protocol 57). **MD6 is not started:** the account key
-> has no passphrase yet, so a stolen computer cannot be locked out. **Section 19 says what is there
-> and what is missing.**
+> sees of it (sections 5.6, 10, 11 and 12.1, protocol 57). **Of MD6 the first of three parts is
+> built:** messages between the user's own computers (sections 11.4 and 12.2, protocol 59). The
+> account key has no passphrase yet, so a stolen computer cannot be locked out. **Section 19 says
+> what is there and what is missing.**
 >
 > **No question is open:** the maintainer has answered the last seven, and section 15.3 records the
 > answers. Two things were decided earlier: several devices come before the weekly key change
@@ -1851,7 +1852,9 @@ most 30 days and at most 4 MB per device. It carries
 | Alice's answers about a stolen device (section 8.1) | Does not ask again, if the message's signature names a list in which that device is removed |
 
 A device sends its contacts' part once when it sees a new device of its own account, and afterwards
-only what has changed. So "verified" on one computer appears on the others.
+only what has changed. So "verified" on one computer appears on the others. The last two kinds come
+with the parts 6B and 6C; the others are built, and section 12.2 has what that settled: how the 4 MB
+are divided, what is kept of who said what, and what a dishonest server or a stolen computer can do.
 
 If the user accepts a contact's *changed account key*, that is not passed on. It is rare, and it is
 the one step with which a stolen device could put somebody else in a contact's place. Each computer
@@ -2036,7 +2039,7 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
   A new computer that lacks older room keys of its own account asks a device that has just come, so
   it does not matter whether the other one was online when it signed in.
 - **Names stay on the computer where they were given** until MD6 has messages between the user's own
-  devices. Only a key backup takes them along. The other computers show "A device without a name"
+  devices (since protocol 59 it does, 12.2). Only a key backup takes them along. The other computers show "A device without a name"
   with its dates.
 - **There is one notice at a time,** above the sidebar and the conversation, because it is about the
   whole account, and again in Settings → Devices. The order is: this computer was removed, which of
@@ -2088,6 +2091,171 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
 - **An older encryption key at the server** has two texts now. If this computer signed the newer one
   itself, the clock is the reason, and the text says so. If the server goes on refusing while the
   account's computers get new keys, the sender is told to try again.
+
+### 12.2 What building MD6 settled
+
+MD6 comes in three parts: messages between the account's own computers (6A, protocol 59), the
+passphrase (6B), and removing a lost computer (6C). This section grows with each. What is here now is
+6A.
+
+**The rule everything else follows from**
+
+- **What a computer says can only add something, never take it away.** A contact's device lists are
+  merged and signed by the contact. A pin comes where there is none. "Verified" is added beside a
+  pin with the same account key. There is no message for "not verified any more", because the app has
+  no such action either. So a message that comes twice, late or in another order does no harm, and
+  nothing has to be numbered or remembered on the receiving side.
+- **What came from whom is kept with the pin** (`told_by` in the key store, format 11): the computer
+  that said it, whom that one had it from, when its word came that this is the contact's key, and when
+  its word came that the numbers were compared. The mark made on this computer stays a field of its
+  own. Part 6C needs this to take back what a stolen computer said.
+- **A computer passes on what it heard,** with the names of those it had it from, because two of the
+  account's computers may have no server in common. It does not tell those whom the other one reaches
+  by itself.
+
+**No list of messages, but numbers and cursors**
+
+- 11.4 can be read as a queue of messages for each device. The client keeps another thing: one entry
+  for each fact (a contact, a room's head, a name) with a hash and a number that goes up with each
+  change, and for each other computer on each server the number up to which the server has stored
+  everything. What is still to be sent follows from these. A contact that changes five times while
+  there is no connection is told once, and a new computer is simply one without a cursor.
+- **The file** is `own-messages.dat` beside the key stores. It names this computer's device key, so a
+  copied or restored profile starts a new one. Without it everything is told again.
+- **Everything goes through every server that both computers are on,** since one of them may hold it
+  back. That costs a few kilobytes and saves the question of which server to trust.
+- **`State_queueOwnItem` takes what cannot be made again from the key stores.** It is on the disk,
+  flushed, before it is sent. 6B's locked key and 6C's answers go in there, and
+  `State_receiveOwnItem` is the one place that looks at the kind of what arrives. A kind that is not
+  known is skipped and the message confirmed. A client that learns new kinds with an update asks the
+  others for everything once (`SendEverything`), because it may have skipped some.
+- **Urgent items have messages and cursors of their own:** the request for everything, and later the
+  locked key and the answers. They go first.
+
+**When there is no room (4 MB)**
+
+- The 4 MB for each computer are divided among the up to four that send to it, so none can use up the
+  room of another. The last 256 KB of each quarter take urgent messages only. So news about contacts,
+  however much, never keeps out a locked key or an answer. When there is no room the server says for
+  whom, stores nothing, and the sender goes on with the others and tries again after ten minutes, or
+  when that computer comes online.
+- After 30 days the server drops what nobody came for, and tells the computer when it comes that it
+  missed something. It then asks for everything. Each computer answers that at most once an hour.
+
+**What an account with one computer notices**
+
+- No message, no file, no wait. A test and the live proof hold that. Two things differ: the note under
+  the name in Settings → Devices ("Only you see this name, on all of your computers. No server can
+  read it."), and the key store's format is 11, so an older client uses the file without writing to
+  it, as after every such change.
+
+**What a dishonest server can do with the messages**
+
+It cannot read them, change them or make one up: they are sealed for the devices that the sender's own
+lists name and signed by the sender, and the server's key, the account key and the sender's key are in
+the authenticated data. What is left:
+
+| It can | What comes of it |
+| --- | --- |
+| hold them back, or say that it stored one and throw it away | The other computers know what they would know without MD6: contacts are not verified there, and a removal that the server hides stays hidden until the contact writes. If both computers are on another server too, the message comes through that one. Nobody notices the difference, so nothing in the app promises that everything arrived. |
+| say that no other computer is online, or hold back, after a restore | The restored computer goes on, at once or after a minute, and its contacts stay "not yet confirmed", as before MD6 (10.4) |
+| send one twice, late, or in another order | Nothing changes. A restored pin counts as confirmed only by a message that was written after the backup, so an old one cannot do that. |
+| give one to another device | A device that it was not sealed for cannot open it. The one that it was sealed for can, also after its removal: what was on its way then concerns contacts and names that it could learn before. |
+| say "you missed something" again and again | The computers tell each other everything, once an hour at most |
+| hide a new computer of the account from the others | They do not tell it anything. As soon as the list reaches them another way they do. |
+| see who tells whom, when and how much | Yes. A full set after a computer was added shows roughly how many contacts and rooms the account knows, on all servers together. The sizes are padded to 256 bytes. |
+
+A room's head that another computer names is only a reason to ask the server for the log. A room is
+closed only for what this computer has checked itself. So neither the server nor a stolen computer can
+close one with it. The other side of that: if two computers were shown two different logs and both
+stand at the same version, this computer cannot tell which one is right, and says nothing.
+
+**What a stolen computer can do with them**
+
+*Before it is removed* it is one of the account's computers, and the others believe it:
+
+- It can say that a contact is verified who is not. That counts only for the account key that the other
+  computer has pinned itself. It can give a pin for somebody whom the other one has not met. Together
+  with a dishonest server this puts a false key in a contact's place, marked as verified. This is what
+  11.4 warns of, and until 6C nothing takes it back. The dialog **Verify encryption…** therefore names
+  the computer that a mark comes from and the day it came, and offers to compare here too.
+- It cannot replace a pin, take a mark away, give a name to a computer that has one here, close a room,
+  or make a device list up. A name given here goes first for this reason: a thief who could swap the
+  names of two computers would make the user remove the wrong one.
+- It can fill its own quarter of a mailbox, and add contacts until the other computer has 4,096 on that
+  server.
+- It hears what the others say, like every computer of the account. That includes contacts on servers
+  that it was never signed in to.
+
+*After its removal* the server refuses what it sends and deletes what it had sent and what waits for it.
+A computer that knows of the removal drops a message by it, also one that was written before. Nobody
+seals anything for it any more. A server that hides the removal can go on handing its messages to
+those that have not heard of it, until the list reaches them, for example with a message from another
+of the user's computers. What it had said before stays until 6C.
+
+*A computer that is on the list but should not be,* because somebody has the account's key, is told
+everything as soon as it is on the list, before the user has clicked **It was me**. Waiting for that
+click would protect nothing that matters more: direct messages are sealed for it from the same moment.
+It is the reason for 6B.
+
+**What happens when the client or the server ends after any step**
+
+| It ends after | Then |
+| --- | --- |
+| a contact, room or name was written, before `own-messages.dat` | The next start looks through everything, finds the hash changed, and tells it |
+| an item was queued | It is in the file, flushed. If it could not be written, whoever queued it hears that and nothing is sent. |
+| a message was sent, before the server's answer | It is sent again. The other one takes it twice. |
+| the server's answer, before the file (up to a second later) | The same |
+| what a message said was written to the key store, before it was confirmed | The server sends it again, and it changes nothing |
+| one of two key stores was written | The message is not confirmed, and comes again |
+| the wait after a restore began | It begins again at the next start |
+| the server stored a message | One statement stores the message and its wraps, one confirms, and one drops old ones, with the note that something was missed. A list that removes a computer and the deletion of its messages are one transaction. |
+
+**After a restore (10.4)**
+
+- `servers[].own_devices_awaited` is set by the restore and ends for each server by itself: when every
+  other computer that is online there has said everything, at once when none is, and after a minute at
+  the latest. Computers that are off are not waited for. What they know comes when they do.
+- Meanwhile a message waits in the conversation, which says: "Set up from a backup: asking your other
+  computers for news. Your messages go out within a minute."
+- **"Not yet confirmed" ends in a second way.** Until now only a message from the contact ended it. Now
+  the word of another of the user's computers does too, if that one is not waiting for the same thing
+  itself and said it after the day of the backup.
+- If a contact's removal is known this way and the server only has keys from before it, the message
+  waits until the contact has made new ones (10.5). The rule is older. It is now reached more often,
+  and it is what `./dev.sh live --devices` shows at the end.
+
+**Names**
+
+- A name that was given on a computer goes first there. Of the names that others gave, the newest
+  counts. Each computer tells the names that were given on itself and not those it heard.
+- **Names that came with a copy or a backup** count as said by the computer they came from, as long as
+  that one is on the list, and as given here once it is not. Otherwise a computer that is renamed on
+  the first one would keep its old name on all that were made from it.
+- A name can be taken away only where it was given. A name that was given on a computer that has since
+  been removed reaches a new computer only with a copy or a backup.
+
+**Where the plan was wrong or said too little**
+
+- **"If the user accepts a contact's changed account key, that is not passed on" (11.4)** needs a note
+  at the pin that it came from a change (`key_changed`). Pins from before format 11 do not have it, so a
+  change that was accepted before the update is told like any other pin, to computers that have none.
+- **"The dialog names the marks" (11.4)** needs the names of all that a mark passed through. It keeps up
+  to eight. A mark that came through more is not passed on.
+- **A pin in a backup is not marked as told.** What was verified on the computer that wrote the file
+  counts as verified here, as since #84. If that computer is stolen later, 6C cannot tell such a mark
+  from one that was made here.
+
+**For 6B and 6C**
+
+- 6B: queue the locked key with `subject` nil, so a newer one takes the place of the older one. Whoever
+  receives it checks the account key's signature. Its content will be in `own-messages.dat`, too.
+- 6C, for a computer that was lost on some day: drop its entries in `told_by`, and those whose `via`
+  names it, that arrived from then on. A pin whose last entry with a `vouched_at` goes that way counts
+  as "not yet confirmed" from now on. An entry without `vouched_at` says that the pin was here before.
+  Drop the names in `told_device_names[]` with that `told_by`. Then see that what the *others* still
+  say does not bring it back: their word comes with the lost computer in `via`, and has to be refused
+  for that.
 
 ## 13. How this fits forward secrecy (#85, PR #279)
 
@@ -2630,10 +2798,11 @@ Whoever merges first takes the next one. Today's is 5. F1 takes 6 (PR #279, 4.1 
 packages follow in the order in which they merge, and MD2 takes the next one after them. Each reads
 all earlier formats. No number is reserved here.
 
-## 19. What is there after MD5, and what is missing
+## 19. What is there, and what is missing
 
 Everything below is in the normal program, for every account. With one computer nothing in the app
-asks about devices; Settings → Devices then shows that one computer.
+asks about devices; Settings → Devices then shows that one computer. This is the state after MD5 and
+the first part of MD6 (6A).
 
 ### 19.1 There
 
@@ -2648,7 +2817,8 @@ asks about devices; Settings → Devices then shows that one computer.
 | Voice and video | Keys for every device, taking a call over, a new key after a removal, upload in parts, 64 MB on the server | 7.1, 8.3 |
 | Several computers | A first list for every account; copies become devices or ask; a restored backup becomes a device, in the place of the one that wrote it if that is gone; new encryption keys after a removal and older ones kept for opening (`ClientHeldKeys`); no use of a contact's keys from before a removal; where a new computer's sync begins | 10, 12.1 |
 | What the user sees | **Add a computer…** with five suggested words, Settings → Devices with names, dates and the removal of unused devices, the questions about copies and backups, the notices, the contacts' grey lines and the devices in the key dialog, the chapter in the user guide | 5.6, 11, 12, 12.1 |
-| Tests | `./dev.sh live --devices` for the protocol, `--key-backup` for restored computers, `--message-sync` for copies, `--sign-in` for a removed one, `--ui` for the dialogs | 15.1 |
+| Messages between the user's own computers | "Verified" with the computer it was made on, pins, contacts' newest lists, heads of room logs and names on every computer; everything once for a new one; the wait after a restore; who said what, for 6C. The server keeps the messages for 30 days and 4 MB at most, and cannot read them. | 11.4, 12.2 |
+| Tests | `./dev.sh live --devices` for the protocol and for what the computers tell each other, `--key-backup` for restored computers, `--message-sync` for copies, `--sign-in` for a removed one, `--ui` for the dialogs | 15.1 |
 
 ### 19.2 Not before a date
 
@@ -2668,8 +2838,11 @@ The user guide says so.
   sees the grey line, and a manager can remove the person by hand. The user's own devices do not
   stop writing until that is done, as D33 asks.
 - **The server's help** when the user is no manager (8.1, D40).
-- **Messages between the user's own devices** (11.4): names, answers, "verified" marks, the locked
-  key after a change.
+- **What the user's own computers do not tell each other yet** (11.4): the locked key after a change of
+  the passphrase, and the answers about a stolen computer. The two kinds have their numbers, and
+  12.2 says how to add them.
+- **Taking back what a stolen computer said** (11.4). Where each mark and each pin came from is kept
+  since protocol 59.
 
 ### 19.4 Known limits of what is there
 
@@ -2683,12 +2856,16 @@ The user guide says so.
   what would help are in `docs/e2ee-measurements.md`.
 - A reader whom a stolen device added reads along until something by one of Alice's devices reaches
   a member (section 3).
+- Nobody notices when a server says that it stored a message for the user's other computer and did not,
+  or when its database is put back to an earlier day (12.2).
+- A key store that was deleted by hand is not filled again by the other computers: they have told it
+  everything already.
 - Old messages of a computer that was simply replaced have the warning too, for everybody whose
   computer did not have them before (5.5).
 
 ### 19.5 For whoever goes on
 
-- Read 8.4, 10.5 and 12.1 first.
+- Read 8.4, 10.5, 12.1 and 12.2 first.
 - After a change to a rule for lists or the log, run `common/device_model_test.odin` with
   `HAYCHAT_DEVICE_MODEL_RUNS=4000`, and `./dev.sh live --devices`.
 - MD4 had about 13,500 added lines with its tests and documents, instead of the 7,000 to 8,000 of
