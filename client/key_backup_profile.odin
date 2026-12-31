@@ -75,6 +75,21 @@ joinPath :: proc(dir, name: string) -> string {
 	}
 }
 
+// The account's locked key (account_file.odin) goes with the account too: step 1 writes it as
+// account.import-<random>, and step 3 renames that to account.dat, over the old account's. Without
+// one in the backup step 3 only deletes the old account's. Until then the profile uses it under the
+// name it has (accountFilePath).
+@(private = "file")
+STAGED_ACCOUNT_PREFIX :: "account.import-"
+
+// Where the locked account key of the import that config names is staged, or "" without an import.
+// In the temporary allocator.
+keyBackupStagedAccountPath :: proc(profileDir: string, config: Config) -> string {
+	path := keyBackupImportPath(profileDir, config, STAGED_ACCOUNT_PREFIX)
+	defer delete(path)
+	return strings.clone(path, context.temp_allocator)
+}
+
 // Where the messages of the import importID (newRandomName) are staged. The caller frees it.
 keyBackupStagedCachePath :: proc(profileDir, importID: string) -> string {
 	name := strings.concatenate({KEY_BACKUP_PARTS[.MessageCache].stagingPrefix, importID})
@@ -188,10 +203,11 @@ keyBackupCollectInto :: proc(
 	keyPair, _, keysOK := Config_encryptionKey(config)
 	defer common.EncryptionKeyPair_wipe(&keyPair)
 	if !keysOK ||
-	   !common.decodeHexIntoBuffer(config.private_key, contents.identityPrivateKey[:]) ||
+	   !common.decodeHexIntoBuffer(config.public_key, contents.accountKey[:]) ||
 	   !common.decodeHexIntoBuffer(config.encryption_kem_seed, contents.kemSeed[:]) {
 		return .NoIdentity, ""
 	}
+	contents.lockedKey = config.lockedKey
 	contents.encryptionPrivateKey = keyPair.privateKey
 	contents.encryptionKeyCreatedAt = config.encryption_key_created_at
 	contents.createdAt = time.time_to_unix(time.now())
@@ -283,6 +299,7 @@ keyBackupCollectDevices :: proc(contents: ^KeyBackupContents, config: Config) ->
 		}
 		// Given here or on another of the account's computers.
 		known.name = strings.clone(Config_deviceName(config, known.deviceKey))
+		known.lockedAt = Config_deviceLockedAt(config, known.deviceKey)
 	}
 	return true
 }
@@ -362,10 +379,10 @@ keyBackupExportPathIsAllowed :: proc(path, profileDir: string) -> bool {
 	return len(rest) > 0 && rest[0] != '/' && rest[0] != '\\'
 }
 
-// Seals contents under passphrase and writes the file, 0600 where the file system knows modes,
-// through a temporary file and a rename: a failure leaves an old backup at path as it was. With
-// messages the message cache's files are in it too, and messages says how many. Slow
-// (keyBackupDeriveKey).
+// Seals contents under passphrase, which is the account's (WrongPassphrase), and writes the file,
+// 0600 where the file system knows modes, through a temporary file and a rename: a failure leaves
+// an old backup at path as it was. With messages the message cache's files are in it too, and
+// messages says how many. Slow (passphraseDeriveKey).
 keyBackupWriteFile :: proc(
 	contents: ^KeyBackupContents,
 	passphrase: string,
@@ -374,6 +391,9 @@ keyBackupWriteFile :: proc(
 	messages: ^KeyBackupMessageExport = nil,
 	progress: ^KeyBackupProgress = nil,
 ) -> KeyBackupError {
+	// A file that asks for two passphrases would be found out when it is needed.
+	keyBackupCheckPassphrase(passphrase) or_return
+	keyBackupOpenAccountKey(contents, passphrase) or_return
 	header := keyBackupNewHeader(parameters) or_return
 	messagesKey: KeyBackupMessagesKey
 	defer crypto.zero_explicit(&messagesKey, size_of(messagesKey))
@@ -421,7 +441,7 @@ keyBackupWriteFile :: proc(
 
 // Reads and opens the backup at path into contents, which must be empty (keyBackupOpen), except
 // for its messages: contents.messages says where they are (keyBackupReadMessages). Nothing but
-// the header is read before the sizes in it are checked. Slow (keyBackupDeriveKey).
+// the header is read before the sizes in it are checked. Slow (passphraseDeriveKey).
 keyBackupReadFile :: proc(
 	path, passphrase: string,
 	contents: ^KeyBackupContents,
@@ -471,6 +491,10 @@ keyBackupReadFile :: proc(
 // that the backup and the profile know: the server and the contacts refuse older ones (design 3.4,
 // no rollback). The caller frees next with Config_deinit.
 //
+// When the file or the profile has the account key locked, the profile is locked from the start:
+// the key is used here to sign, and only the later one of the locked copies goes into it. A file
+// from before the account had its passphrase does not bring the clear key back.
+//
 // importID is the random part of the import's directories, "" for a new one. devices is what the
 // user said about the account's computers.
 keyBackupMakeConfig :: proc(
@@ -482,10 +506,11 @@ keyBackupMakeConfig :: proc(
 	next: Config,
 	err: KeyBackupError,
 ) {
-	publicKey, publicOK := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
+	publicKey := contents.accountKey
+	signer, signerOK := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
 	encryptionKeys := common.encryptionKeyPairFromPrivateKey(contents.encryptionPrivateKey)
 	defer common.EncryptionKeyPair_wipe(&encryptionKeys)
-	if !publicOK {
+	if !signerOK || signer != publicKey {
 		return {}, .BadContents
 	}
 	random, randomOK := newRandomName()
@@ -507,6 +532,7 @@ keyBackupMakeConfig :: proc(
 	delete(next.encryption_key_signature)
 	next.private_key = common.encodeBytesToHex(contents.identityPrivateKey[:])
 	next.public_key = common.identityPublicKeyToHex(publicKey)
+	next.account_key_locked = false
 	next.encryption_private_key = common.encodeBytesToHex(contents.encryptionPrivateKey[:])
 	next.encryption_public_key = common.encodeBytesToHex(encryptionKeys.publicKey[:])
 	next.encryption_kem_seed = common.encodeBytesToHex(contents.kemSeed[:])
@@ -524,6 +550,18 @@ keyBackupMakeConfig :: proc(
 	} else {
 		common.wipeAndDeleteString(&next.unknown)
 		Config_deinitDevices(&next)
+		next.passphrase_changed_at = 0
+		next.passphrase_ask_after = 0
+		next.passphrase_files_after = 0
+		next.passphrase_seek_after = 0
+		next.passphrase_try_after = 0
+	}
+	if Config_isNewLockedKey(next, contents.lockedKey) {
+		Config_setLockedKey(&next, contents.lockedKey)
+	}
+	if contents.lockedKey != {} {
+		// Its passphrase has just been typed.
+		next.passphrase_try_after = e2eeNowUnix() + ACCOUNT_PASSPHRASE_TRY_SECONDS
 	}
 	if next.encryption_key_created_at == max(u64) || !ensureEncryptionKey(&next) {
 		Config_deinit(&next)
@@ -533,6 +571,10 @@ keyBackupMakeConfig :: proc(
 	   deviceErr != .None {
 		Config_deinit(&next)
 		return {}, deviceErr
+	}
+	if next.lockedKey != {} && !Config_dropAccountKey(&next, deviceNow()) {
+		Config_deinit(&next)
+		return {}, .BadContents
 	}
 
 	if len(contents.displayName) > 0 {
@@ -635,9 +677,14 @@ keyBackupMakeDevice :: proc(
 		}
 	}
 	now := deviceNow()
+	knewSuccessor := len(next.account_key_successor) > 0
 	if _, ok := Config_learnDeviceLists(next, contents.deviceLists[:], now, replacesKey = true);
 	   !ok {
 		return .BadContents
+	}
+	if !knewSuccessor && !keyBackupKnowsSuccessor(contents, next^) {
+		// The file's newest lists may be from after somebody dated the account key's removal back.
+		Config_forgetAccountKeySuccessor(next)
 	}
 	for device in contents.devices {
 		index := Config_ownDeviceIndex(next^, device.deviceKey)
@@ -652,13 +699,17 @@ keyBackupMakeDevice :: proc(
 		} else {
 			Config_learnDeviceName(next, device.deviceKey, contents.device, device.name, 0, 0)
 		}
+		if device.lockedAt > Config_deviceLockedAt(next^, device.deviceKey) {
+			Config_lockedKeyDevice(next, device.deviceKey).confirmed_at = device.lockedAt
+		}
 	}
 	// The computer that wrote the backup goes at once if there is no room without that.
 	removed: [dynamic; 2]common.DevicePublicKeyBytes
+	writer := Config_currentDevice(next^, contents.device)
 	if deviceKey, ok := devices.removed.?; ok {
 		append(&removed, deviceKey)
 	} else if devices.writerIsGone && Config_isFull(next^) {
-		append(&removed, contents.device)
+		append(&removed, writer)
 	}
 	#partial switch Config_becomeDevice(next, now, removed[:]) {
 	case .None:
@@ -670,10 +721,25 @@ keyBackupMakeDevice :: proc(
 		return .BadContents
 	}
 	Config_knowDevice(next, next.device.publicKey)
-	if devices.writerIsGone && !slice.contains(removed[:], contents.device) {
-		Config_setDeviceGone(next, contents.device)
+	if devices.writerIsGone && !slice.contains(removed[:], writer) {
+		Config_setDeviceGone(next, writer)
 	}
 	return .None
+}
+
+// Whether the user knows the device that goes on in the account key's place by the backup's lists.
+// The computer that wrote it noted one that it had heard of in time as the user's own
+// (Config_leaveAccountKey), or the user said that it is theirs.
+@(private = "file")
+keyBackupKnowsSuccessor :: proc(contents: ^KeyBackupContents, config: Config) -> bool {
+	known, _ := Config_deviceLists(config)
+	defer common.KnownDeviceLists_deinit(&known)
+	for device in contents.devices {
+		if device.deviceKey == known.successor {
+			return true
+		}
+	}
+	return false
 }
 
 // What an import does with the profile's message cache.
@@ -706,6 +772,7 @@ keyBackupStageStores :: proc(
 	replaces := cacheChange == .Empty && profileHasMessageCache(profileDir)
 	if (replaces && makeNewDirectory(cache) != nil) ||
 	   !stageStoresInto(contents, staging) ||
+	   !keyBackupStageAccount(profileDir, config) ||
 	   syncDirectory(profileDir) != nil {
 		fmt.println("[Error] Failed to write the restored key stores")
 		keyBackupTakeBackStaged(profileDir, config, cacheChange)
@@ -724,6 +791,7 @@ keyBackupTakeBackStaged :: proc(
 	staging := committedStagingPath(profileDir, config)
 	defer delete(staging)
 	os.remove_all(staging)
+	os.remove(keyBackupStagedAccountPath(profileDir, config))
 	if cacheChange != .Keep {
 		cache := committedStagingPath(profileDir, config, .MessageCache)
 		defer delete(cache)
@@ -922,6 +990,42 @@ stageStoresInto :: proc(contents: ^KeyBackupContents, staging: string) -> bool {
 	return syncDirectory(staging) == nil
 }
 
+@(private = "file")
+keyBackupStageAccount :: proc(profileDir: string, config: Config) -> bool {
+	data := accountFileEncode(config)
+	if data == nil {
+		return true
+	}
+	staged := keyBackupStagedAccountPath(profileDir, config)
+	return writeFileAtomically(staged, data, {.Flush}) == nil
+}
+
+// Step 3 for account.dat.
+@(private = "file")
+keyBackupFinishAccount :: proc(profileDir: string, config: Config) -> bool {
+	staged := keyBackupStagedAccountPath(profileDir, config)
+	if len(staged) == 0 {
+		return true
+	}
+	target := accountFileJoin(profileDir, ACCOUNT_FILE_NAME)
+	hasStaged := os.exists(staged)
+	if !hasStaged && accountFileCheck(profileDir, config) != .OtherAccount {
+		return true
+	}
+	// The old account's may go only once the config that replaces it is on the disk.
+	err := syncDirectory(profileDir)
+	if err == nil {
+		err = fileWriteStep(.Rename, target)
+	}
+	if err == nil {
+		err = replaceFile(staged, target, .Short) if hasStaged else os.remove(target)
+	}
+	if err != nil {
+		fmt.println("[Warning] The restored account.dat could not be moved in yet:", err)
+	}
+	return err == nil
+}
+
 // Puts contents into the profile in profileDir, whose config is current (steps 1 to 3 above).
 // locked is whether this process holds the profile's lock; without it the old key stores are
 // moved away but not deleted. importID, unless it is "", names a message cache that is staged
@@ -997,6 +1101,9 @@ keyBackupFinishInstall :: proc(profileDir: string, config: ^Config) -> (changed:
 		if !keyBackupFinishPart(profileDir, config^, part) {
 			return false
 		}
+	}
+	if !keyBackupFinishAccount(profileDir, config^) {
+		return false
 	}
 	delete(config.restored_key_stores)
 	config.restored_key_stores = ""
@@ -1080,7 +1187,9 @@ keyBackupDropLeftovers :: proc(profileDir: string, config: Config) {
 			isLeftover ||= len(staged) > 0 && staged != importID
 			isLeftover ||= len(retired) > 0 && os.exists(target)
 		}
-		if entry.type != .Directory || !isLeftover {
+		account := keyBackupImportID(entry.name, STAGED_ACCOUNT_PREFIX)
+		isAccount := entry.type == .Regular && len(account) > 0 && account != importID
+		if !isAccount && (entry.type != .Directory || !isLeftover) {
 			continue
 		}
 		err: os.Error
@@ -1155,6 +1264,5 @@ keyBackupIsSameAccount :: proc(contents: ^KeyBackupContents, config: Config) -> 
 
 // The backup's identity public key.
 keyBackupIdentity :: proc(contents: ^KeyBackupContents) -> common.IdentityPublicKeyBytes {
-	key, _ := common.identityPublicKeyFromPrivateKey(contents.identityPrivateKey)
-	return key
+	return contents.accountKey
 }

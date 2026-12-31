@@ -1028,16 +1028,15 @@ people you mean.
 
 ### Backing Up Your Keys
 
-There is no password on your account: it *is* the keys on your computers. If the only computer you
+Your account *is* the keys on your computers. If the only computer you
 have fails and there is no backup, nobody can give the account back, not even the server's admins.
 Settings → **Keys** writes them to a file you can keep elsewhere, and puts such a file back. With
 such a file you also [add another computer](#your-computers).
 
-- **Make a backup.** Settings → Keys → **Back up your keys**: type a passphrase twice, click
-  **Export…** and choose where the file goes (`haychat-keys-DATE.hckeys`). The passphrase needs
-  at least 12 characters and has no other rule; a few unrelated words are easy to remember and
-  hard to guess. (Settings → Devices → **Add a computer…** writes the same kind of file and
-  suggests five random words, which are harder to guess than words that you pick.) Nobody can reset
+- **Make a backup.** Settings → Keys → **Back up your keys**: type the
+  [passphrase of your account](#the-accounts-passphrase), click **Export…** and choose where the
+  file goes (`haychat-keys-DATE.hckeys`). An account that has no passphrase yet gets one with its
+  first backup: type it twice. It opens this file and every later one. Nobody can reset
   it: a backup whose passphrase is lost is useless. Keep the
   file away from this computer (a USB stick, another machine), and the passphrase somewhere
   else. Whoever has both has your account. If HayChat or the computer stops in the middle of an
@@ -1066,7 +1065,9 @@ such a file you also [add another computer](#your-computers).
   how old the file is when that is more than a day, because messages from the days since can be
   missing. Then it asks **Is the computer this backup came from still in use?**
   - **Yes, keep both:** you have one computer more.
-  - **No, it is gone:** the old one is removed from your account.
+  - **No, it is gone:** the old one is removed from your account, as soon as everything that was
+    sent to it is here. If that needs [your account's passphrase](#the-accounts-passphrase) by then,
+    HayChat says that the old computer is still on your account, until you have typed it.
 
   If the servers and the account are yours, tick **I made this backup myself** and click **Restore
   the backup**. This computer becomes a [device of your account](#your-computers) with keys of its
@@ -1116,6 +1117,11 @@ such a file you also [add another computer](#your-computers).
 - **"The passphrase is wrong, or the backup file is damaged."** The two cannot be told apart.
   Check the keyboard layout and Caps Lock, then try another copy of the file. Nothing changed:
   your current account and settings are as they were.
+- **"One more passphrase."** The file is open, but your account's key in it is locked with another
+  one: the one that your account had then. Files that HayChat makes now have one for both.
+- **An older backup keeps its own passphrase.** When you change the passphrase of your account, the
+  files that you made before still open with the old one, and with them your account. Settings →
+  Devices → **Old files…** lists the ones this computer wrote. Make a new one, and delete them.
 - **"A part of these messages is damaged."** The keys in the backup are fine, and every message that
   can be read is used.
 - **"The backup file has changed since it was checked, and less of it can be read now."** HayChat
@@ -1271,9 +1277,9 @@ others. A name that you give on this computer stays as it is here.
 - **Adding one.** On a computer that has your account: Settings → Devices → **Add a computer…**.
   HayChat writes a file. Take it to the new computer, start HayChat there, choose **Restore from a
   key backup…** and type the passphrase. When it asks whether the old computer is still in use,
-  answer **Yes, keep both**. The passphrase is five random words that HayChat suggests: write them
-  down, and type them once. **Other words** suggests five others, and **Choose my own** takes one
-  that you make up. The file is an ordinary [key backup](#backing-up-your-keys), so an older one
+  answer **Yes, keep both**. The passphrase is the one of
+  [your account](#the-accounts-passphrase). If it has none yet, HayChat suggests five random words:
+  write them down, and type them once. The file is an ordinary [key backup](#backing-up-your-keys), so an older one
   works too.
 - **What the new computer shows.** Everything in unencrypted rooms, everything in encrypted rooms
   with full history, and everything from now on. Other encrypted messages from before are there
@@ -1296,11 +1302,18 @@ others. A name that you give on this computer stays as it is here.
   restore your last backup on a new one and answer **No, it is gone**. Your contacts' computers hear
   of the removal from the server. A dishonest server could keep it from them until your next message
   to them.
-- **A lost or stolen computer cannot be locked out yet.** It has your account's key. Removing it
-  stops it only until somebody uses that key to add it again, and your other computers then tell
-  you. If it is in somebody else's hands, this account is no longer safe: make a new one, ask an
-  admin to ban the old one, and tell your contacts. Encrypting the disk (LUKS, BitLocker) is what
-  protects your keys and your messages from somebody who takes a computer.
+- **A lost or stolen computer.** Remove it on one of the others at once. It can then no longer sign
+  in or read new messages, and your other computers and your contacts' get new keys. What was on it
+  stays readable for whoever has it: your messages, and what is sent until you remove it.
+  - If your account had its [passphrase](#the-accounts-passphrase) before the computer was gone, that
+    is enough. The account's key on it is locked, and nobody can add it again who does not know or
+    guess the passphrase.
+  - If not, it has your account's key. Removing it stops it only until somebody uses that key to add
+    it again, and your other computers then tell you. This account is no longer safe: make a new
+    one, ask an admin to ban the old one, and tell your contacts.
+
+  Encrypting the disk (LUKS, BitLocker) is what protects your messages from somebody who takes a
+  computer.
 - **More than five.** The sixth computer cannot sign in. HayChat asks which one you do not use any
   more, and this one takes its place.
 - **What others see.** Your contacts see a small grey line when you add or remove a computer. In the
@@ -1341,7 +1354,69 @@ others. A name that you give on this computer stays as it is here.
   has a copy of your HayChat folder: answer **Yes**, and read "A lost or stolen computer" above.
 - **"This computer was removed from your account."** It cannot sign in any more, and the messages
   that are on it stay there. To use it again, make a file with **Add a computer…** on one of the
-  others and restore it here.
+  others and restore it here. When nobody else is left on the account's list, HayChat offers **Add
+  this computer again**.
+
+### The Account's Passphrase
+
+Your account is a key that is on each of your computers. Without a passphrase, whoever steals one of
+them has your account for good. With one, that key is only there locked, and a stolen computer that
+you [remove](#your-computers) stays out. That holds for a computer on which HayChat was started and
+connected since you set the passphrase.
+
+- **Setting it.** Settings → Devices → **Protect this account…**. HayChat suggests five random
+  words: write them down, and type them once. **Other words** suggests five others. **Choose my own**
+  takes one that you make up, with at least 12 characters, typed twice. Whoever steals one of your
+  computers can try passphrases for years. Five random words hold, a name with a year does not. Your
+  first [key backup](#backing-up-your-keys) and the first **Add a computer…** set it too.
+- **When HayChat asks for it.** When you add or remove a computer and when you write a key backup.
+  Not when it starts, and not for messages. A wrong one costs you nothing but the time to type it
+  again.
+- **Nobody can reset it.** Not the server's admins, not the people who make HayChat. Without it you
+  can go on using your account on the computers that it is on, but not add or remove any. So write it
+  down, and keep the paper where you keep other important ones. Once a year HayChat asks whether you
+  still know it. Settings → Devices → **Try it…** does so at any time.
+- **You do not have to have one.** HayChat reminds you once a month as soon as your account is on two
+  computers. **Not now** ends that for a month.
+- **Your other computers.** They get the locked key by themselves the next time they are started, and
+  delete the other one. It comes from this computer or another one of yours, encrypted, through a
+  server that both are on. Until this one hears of it, the list says: "As far as this computer knows,
+  your account's key is there without a passphrase. Start HayChat there once." If it has been off for
+  more than a month, start HayChat here as well. If you do not use one any more, remove it. A computer
+  that is on none of this one's servers cannot say whether it has the passphrase, and the list says
+  that too.
+- **Changing it.** Settings → Devices → **Change it…** asks for the one you have, and then for the new
+  one. Your other computers get that too. What was made before stays as it was: a computer that was
+  stolen before, and older key backups, still open with the old one. Settings → Devices →
+  **Old files…** lists the backups that this computer wrote. Delete them, and make a new one.
+- **You do not know it any more?** Settings → Devices → **Change it…** → **I do not know it any
+  more**. A key backup that you made with another passphrase still opens your account with that one,
+  and then you can set a new passphrase. Without such a file nobody can help. To add computers again
+  you then need a new account, so use the old one as long as you can to tell people.
+- **"The key that is still on this computer without one is deleted as soon as HayChat has signed in to
+  a server."** The computer has just got a key of its own, and a server has to know that before
+  the account's key can go. Connect to one of your servers.
+- **"Your account has a new passphrase."** It was set on another of your computers, on the day that
+  HayChat names, and the one before does not count any more. If you set one on two computers at
+  nearly the same time, only one of them counts, and the notice comes on the other computer. If it
+  was not you, somebody else has your account's key, and another passphrase does not take it from
+  them: make a new account and tell your contacts.
+- **"No passphrase can be set on this computer."** Your account has had 64 computers, counting the
+  ones that you removed, and that is as many as it can have. Setting the passphrase would need one
+  place more. Make a new account and tell your contacts.
+- **"Your account needs its passphrase once."** Computers were added or removed on several of your
+  computers before those had heard of each other. HayChat brings that together with the passphrase.
+  Until you have typed it, this computer receives messages but cannot send any.
+- **"Your account's key is missing on this computer."** The file `account.dat` in HayChat's folder is
+  gone or damaged. Everything works without it, but this computer can add and remove no others. If
+  you have another computer, start HayChat there: this one gets the key back from it. You can also
+  take it from a key backup: Settings → Devices → **Choose a key backup…**.
+- **What a thief finds** on a computer of an account with a passphrase: your messages, and keys that
+  read what is sent to this computer until you remove it. Not the account's key, but its locked form,
+  so that they can try passphrases. If the computer had HayChat before you set the passphrase, old
+  bytes of `config.json` with the key can still be on the disk, where special tools find them, and
+  so can a backup of the disk or a snapshot from that time.
+  Encrypting the disk protects from all that.
 
 ## Administration
 

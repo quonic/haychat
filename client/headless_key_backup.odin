@@ -89,6 +89,17 @@ headlessKeyExport :: proc(
 		headlessWriteError(harness, command.name, keyBackupErrorText(.RefusedPath))
 		return
 	}
+	if !Config_hasPassphrase(state.config) {
+		// As in the window: the account's first file gives it its passphrase.
+		problem := keyBackupErrorText(keyBackupCheckPassphrase(passphrase))
+		if len(problem) == 0 {
+			problem = headlessUseAccountKey(harness, .Protect, newPassphrase = passphrase)
+		}
+		if len(problem) > 0 {
+			headlessWriteError(harness, command.name, problem)
+			return
+		}
+	}
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	if _, message := State_collectKeyBackup(state, &contents); len(message) > 0 {
@@ -106,10 +117,10 @@ headlessKeyExport :: proc(
 	messages := &export if export.worker != nil else nil
 	err := keyBackupWriteFile(&contents, passphrase, parameters, path, messages)
 	if err != .None {
-		headlessWriteError(harness, command.name, keyBackupErrorText(err))
+		headlessWriteError(harness, command.name, accountKeyErrorText(err, false))
 		return
 	}
-	State_noteKeyBackup(state, path)
+	State_noteKeyBackup(state, path, contents.lockedKey)
 	written: Maybe(HeadlessKeyBackupMessagesJSON)
 	if export.conversations + export.skipped > 0 {
 		written = HeadlessKeyBackupMessagesJSON{export.conversations, export.bytes, export.skipped}
@@ -117,9 +128,11 @@ headlessKeyExport :: proc(
 	headlessWriteKeyBackup(harness, command, &contents, written)
 }
 
-// Reads the backup at path, and its messages once.
+// Reads the backup at path, and its messages once. device-passphrase has the account's passphrase
+// for a file that has another one.
 @(private = "file")
 headlessReadKeyBackup :: proc(
+	harness: ^HeadlessHarness,
 	command: ^HeadlessParsedCommand,
 	contents: ^KeyBackupContents,
 ) -> (
@@ -127,6 +140,11 @@ headlessReadKeyBackup :: proc(
 	err: KeyBackupError,
 ) {
 	keyBackupReadFile(command.args[0], command.args[1], contents) or_return
+	accountErr := keyBackupOpenAccountKey(contents, harness.accountPassphrase)
+	common.wipeAndDeleteString(&harness.accountPassphrase)
+	if accountErr != .None {
+		return nil, accountErr
+	}
 	if !contents.messages.present {
 		return nil, .None
 	}
@@ -148,7 +166,7 @@ headlessCommandKeyAddMessages :: proc(
 	state := &harness.state
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
-	messages, err := headlessReadKeyBackup(command, &contents)
+	messages, err := headlessReadKeyBackup(harness, command, &contents)
 	if err == .None {
 		confirmation := State_keyBackupConfirmation(state, &contents)
 		defer KeyBackupConfirmation_deinit(&confirmation)
@@ -224,7 +242,7 @@ headlessKeyImport :: proc(
 	state := &harness.state
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
-	messages, err := headlessReadKeyBackup(command, &contents)
+	messages, err := headlessReadKeyBackup(harness, command, &contents)
 	if err == .None {
 		err = State_importKeyBackup(state, &contents, devices)
 	}

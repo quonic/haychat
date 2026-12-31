@@ -119,6 +119,7 @@ sync.seen.peer_user_id
 sync.seen.room_id
 sync.seen.seconds
 sync.signed_in_seconds
+users.account_key_successor
 users.awaited_device_lists.device_key
 users.awaited_device_lists.name
 users.bundles.created_at
@@ -147,7 +148,7 @@ users.verified`
 	keys := make([dynamic]string, 0, 64, context.temp_allocator)
 	collectKeys(KeyStoreFile, "", &keys)
 	slice.sort(keys[:])
-	testing.expect_value(t, KEY_STORE_FORMAT, 11)
+	testing.expect_value(t, KEY_STORE_FORMAT, 12)
 	testing.expect_value(t, strings.join(keys[:], "\n", context.temp_allocator), KEYS)
 }
 
@@ -185,11 +186,11 @@ testKeyStoreFormat6FileKeepsItsCacheFiles :: proc(t: ^testing.T) {
 	data, encoded := keyStoreEncode(store)
 	testing.expect(t, encoded, "expected the store to encode")
 	defer delete(data)
-	testing.expect(t, strings.contains(string(data), `"format": 11`), "expected format 11 written")
+	testing.expect(t, strings.contains(string(data), `"format": 12`), "expected format 12 written")
 	again := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&again)
 	testing.expectf(t, again.writable, "expected a writable store, got %q", again.loadError)
-	expectFormat6(t, &again, "the same as format 10")
+	expectFormat6(t, &again, "the same as format 12")
 }
 
 @(private = "file")
@@ -360,7 +361,7 @@ testKeyStoreFormat8HasTheSync :: proc(t: ^testing.T) {
 	wasThere: bool
 	older, wasThere = strings.replace(
 		older,
-		`"format": 11`,
+		`"format": 12`,
 		`"format": 7`,
 		1,
 		context.temp_allocator,
@@ -439,7 +440,7 @@ testKeyStoreFormat8FileKeepsItsSync :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(string(data), "device_key"), "expected nothing of format 9")
 	text, wasThere := strings.replace(
 		string(data),
-		`"format": 11`,
+		`"format": 12`,
 		`"format": 8`,
 		1,
 		context.temp_allocator,
@@ -472,7 +473,7 @@ testKeyStoreFormat8FileKeepsItsSync :: proc(t: ^testing.T) {
 	)
 	again, againEncoded := keyStoreEncode(parsed)
 	defer delete(again)
-	testing.expect(t, againEncoded && string(again) == string(data), "expected format 11 written")
+	testing.expect(t, againEncoded && string(again) == string(data), "expected format 12 written")
 }
 
 // A pin that came with a key backup says when that was made, until the contact was heard from. A
@@ -500,7 +501,7 @@ testKeyStoreKeepsTheBackupDate :: proc(t: ^testing.T) {
 }
 
 // What the account's other devices said of a contact, and a pin that has nothing else yet. A file
-// of format 10 has neither and is written back as format 11.
+// of format 10 has neither and is written back as the newest one.
 @(test)
 testKeyStoreKeepsWhatOtherDevicesSaid :: proc(t: ^testing.T) {
 	serverKey := common.IdentityPublicKeyBytes{0 = 0x11}

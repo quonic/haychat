@@ -28,6 +28,7 @@ DevicesAction :: enum u8 {
 	Remove,
 	Back,
 	Notice,
+	Passphrase, // PassphraseListAction
 }
 
 @(private = "file")
@@ -35,6 +36,7 @@ DevicesClick :: struct {
 	action: DevicesAction,
 	device: common.DevicePublicKeyBytes,
 	answer: OwnDeviceAnswer,
+	about:  PassphraseListAction,
 }
 
 viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
@@ -59,6 +61,14 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		click.action = viewDevicesRemoval(state, ctx, &column)
 	case .Add:
 		if viewAddComputer(state, ctx, &column, scrollID, area) {
+			click.action = .Back
+		}
+	case .Protect, .Passphrase:
+		if viewAccountPassphrase(state, ctx, &column) {
+			click.action = .Back
+		}
+	case .OldFiles:
+		if viewOldKeyFiles(state, ctx, &column) {
 			click.action = .Back
 		}
 	}
@@ -90,6 +100,16 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		State_devicesShowPage(state, .List)
 	case .Notice:
 		State_answerDeviceNotice(state, notice, click.answer)
+	case .Passphrase:
+		switch click.about {
+		case .None:
+		case .Protect:
+			State_askNewPassphrase(state)
+		case .Try:
+			State_askPassphrase(state, .Try)
+		case .Files:
+			State_devicesShowPage(state, .OldFiles)
+		}
 	}
 	ui.requestFrame(ctx)
 }
@@ -154,6 +174,13 @@ viewDevicesList :: proc(
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 	if serverSettingsButton(ctx, &row, ui.idOf("devices-add"), "Add a computer…", .Primary) {
 		click.action = .Add
+	}
+	_ = ui.cutTop(column, sectionGap)
+	if about := viewPassphraseSection(state, ctx, column); about != .None {
+		click = {
+			action = .Passphrase,
+			about  = about,
+		}
 	}
 	return
 }
@@ -243,7 +270,11 @@ viewDevicesChoice :: proc(
 		}
 	}
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
-	serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_WARNING, ctx.theme.warning)
+	warning := DEVICE_REMOVAL_WARNING
+	if hasChosen {
+		warning = State_deviceRemovalWarning(state, chosen)
+	}
+	serverSettingsWrapped(ctx, column, warning, ctx.theme.warning)
 	_ = ui.cutTop(column, ui.dp(ctx, SETTINGS_SECTION_GAP))
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 	style := hasChosen ? ServerSettingsButtonStyle.DangerArmed : .Inactive
@@ -313,7 +344,8 @@ viewDevicesRemoval :: proc(
 	}
 	serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_TEXT, theme.fg)
 	_ = ui.cutTop(column, sectionGap)
-	serverSettingsWrapped(ctx, column, DEVICE_REMOVAL_WARNING, theme.warning)
+	warning := State_deviceRemovalWarning(state, state.devices.device)
+	serverSettingsWrapped(ctx, column, warning, theme.warning)
 	_ = ui.cutTop(column, sectionGap)
 	row := ui.cutTop(column, ui.dp(ctx, ROW_HEIGHT + 4))
 	// Not with the second half of the click that opened it.
@@ -359,9 +391,30 @@ deviceNoticeButtons :: proc(
 	case .BecameDevice:
 		append(&buttons, DeviceNoticeButton{.ShowDevices, inSettings ? "OK" : "See your devices"})
 		append(&buttons, DeviceNoticeButton{.OtherIsGone, "The other one no longer exists"})
-	case .Added:
+	case .Added, .NewKey:
 		append(&buttons, DeviceNoticeButton{.ItWasMe, "It was me"})
 		append(&buttons, DeviceNoticeButton{.RemoveIt, "Remove it…"})
+	case .PlaceFree, .Join, .Gone:
+		append(&buttons, DeviceNoticeButton{.EnterPassphrase, "Enter the passphrase…"})
+	case .Protect:
+		append(&buttons, DeviceNoticeButton{.Protect, "Set a passphrase…"})
+		append(&buttons, DeviceNoticeButton{.NotNow, "Not now"})
+	case .Changed:
+		append(&buttons, DeviceNoticeButton{.NotNow, "OK"})
+	case .KeyMissing:
+		append(&buttons, DeviceNoticeButton{.Protect, "Choose a key backup…"})
+		append(&buttons, DeviceNoticeButton{.NotNow, "Not now"})
+	case .Elsewhere:
+		if !inSettings {
+			append(&buttons, DeviceNoticeButton{.ShowDevices, "See your devices"})
+		}
+		append(&buttons, DeviceNoticeButton{.NotNow, "Not now"})
+	case .OldFiles:
+		append(&buttons, DeviceNoticeButton{.ShowFiles, "Show them"})
+		append(&buttons, DeviceNoticeButton{.NotNow, "Later"})
+	case .Try:
+		append(&buttons, DeviceNoticeButton{.Try, "Try it…"})
+		append(&buttons, DeviceNoticeButton{.NotNow, "Later"})
 	}
 	return
 }
@@ -404,8 +457,11 @@ viewDeviceNotice :: proc(
 	box.y += inset
 	box.h -= inset * 2
 	ui.fillRoundedRect(ctx, box, ui.dp(ctx, theme.cornerRadius), theme.elevated)
-	isGood := notice.kind == .BecameDevice
-	accent := isGood ? theme.primary : theme.warning
+	accent := theme.warning
+	#partial switch notice.kind {
+	case .BecameDevice, .PlaceFree, .Try:
+		accent = theme.primary
+	}
 	ui.fillRect(ctx, ui.Rect{box.x, box.y, accentW, box.h}, accent)
 
 	content := ui.shrinkXY(box, padding, padding / 2)

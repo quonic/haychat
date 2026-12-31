@@ -1757,7 +1757,8 @@ State_pollFileDialogs :: proc(state: ^State) -> bool {
 		case .OpenSettings, .SaveSettings:
 			State_settingsFileDialogAnswered(state, &answer)
 		case .Open:
-			if target.current && State_keyBackupShown(state) {
+			if target.current &&
+			   (State_keyBackupShown(state) || State_passphraseChoosesBackup(state)) {
 				State_keyBackupDialogAnswered(state, &answer)
 				continue
 			}
@@ -1832,6 +1833,10 @@ State_composerAddFiles :: proc(state: ^State, serverID, roomID, peerUserID: int,
 State_dropFile :: proc(state: ^State, path: string) {
 	if State_keyBackupShown(state) {
 		State_keyBackupChoose(state, path)
+		return
+	}
+	if State_passphraseChoosesBackup(state) {
+		State_passphraseChooseBackup(state, path)
 		return
 	}
 	if State_settingsFileShown(state) {

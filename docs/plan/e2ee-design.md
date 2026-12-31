@@ -919,7 +919,7 @@ next to the existing warning about the identity key.
 
 A key backup (#84, client only) is one file sealed under a passphrase (argon2id, then
 XChaCha20-Poly1305; the layout is at the top of `client/key_backup.odin`). It carries the identity
-key, the X25519 and ML-KEM keys, the server list with its pinned server keys, and every server's
+key (locked with the account's passphrase since file version 4, #86), the X25519 and ML-KEM keys, the server list with its pinned server keys, and every server's
 key store without the chain cache: pins, verified flags, no-downgrade flags and verified room log
 heads. A restore therefore never falls back to trust on first use for anyone the backup knows,
 nor for the server itself. Over the same account it also takes nothing back that the computer has
@@ -1033,8 +1033,8 @@ on 2026-12-24.
 - **Key backup (#84):** done, see 7.4. Not built: an admin moving an account to a new identity key
   for someone who has no backup.
 - **More than one device per account (#86)**, each with its own keys: done, protocols 50 to 57
-  (`docs/plan/2026-12-24-multi-device.md`). Not built: a passphrase for the account key. Until
-  then a stolen computer cannot be locked out (its section 19.3).
+  (`docs/plan/2026-12-24-multi-device.md`). The account key can have a passphrase, so that a
+  stolen computer can be locked out (its sections 4.2 and 12.2).
 - **MLS (RFC 9420, #268)** for post-compromise security and larger rooms, as a native Odin
   implementation of TreeKEM and the MLS key schedule, not a binding to OpenMLS or mlspp. The server
   would act as the Delivery Service that orders commits, which it already does for the member log;

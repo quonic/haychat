@@ -17,7 +17,8 @@ atomically: to a new file `haychat-<random>.tmp` next to it, which is then renam
 one. (A `.tmp` file that a crash left is deleted at the next start.) Never share it or attach it to
 a bug report. Without a [key backup](#key-backups) it is the only copy of those keys: a profile
 that loses it is a new account on every server, and its end-to-end encrypted messages cannot be
-read again (see [Backing up your keys](user-guide.md#backing-up-your-keys)).
+read again (see [Backing up your keys](user-guide.md#backing-up-your-keys)). In an account with a
+passphrase the identity key is not in it but, locked, in [`account.dat`](#accountdat) beside it.
 
 Older Linux clients wrote to a malformed path, `$HOME$XDG_CONFIG_HOME/haychat/config.json`
 (`$HOME$HOME/.config/haychat/config.json` with the default). When there is no config in the right
@@ -38,7 +39,9 @@ file, where in it, and which key is the problem, never its value:
   refused too.
 - **Keys that are not right:** half of a key pair is missing, a key is not hex of the right length,
   the halves of a pair do not belong together, or `encryption_key_signature` does not verify for
-  the identity and encryption keys next to it.
+  the identity and encryption keys next to it. A missing `private_key` is no error when
+  `account_key_locked` says that the account has a passphrase; then `device_private_key` has to be
+  there.
 
 Nor does the client start when it made new keys, for a new profile or one without encryption keys,
 and cannot save them, because the folder is read-only or the disk is full: an account made with keys
@@ -56,7 +59,7 @@ does not verify because you changed one of the keys yourself, delete that entry:
 the keys that are there at the next start.
 
 The client makes new keys only for a profile that has none: an identity key when there is no
-`config.json` or neither `private_key` nor `public_key` is in it, an encryption key when none of the
+`config.json` or neither `private_key` nor `public_key` nor `account_key_locked` is in it, an encryption key when none of the
 `encryption_*` values but the time is in it. These are no errors either: entries this version does
 not know [are kept](#entries-this-version-does-not-know), settings out of their range are corrected
 as the table below says, and a profile of an older version is completed.
@@ -82,7 +85,7 @@ are dropped: they may be keys of the old one. A backup never holds them.
 
 **A profile a newer HayChat has used.** For some changes keeping an entry is not enough, because an
 older client that does not act on it would do harm. So `config_version` says which version of the
-file the client that used the profile last writes, now 2 (since several computers per account, #86). A client that finds a lower one, or none,
+file the client that used the profile last writes, now 3 (since the account's passphrase, #86). A client that finds a lower one, or none,
 writes its own when it starts. When it is higher than the client knows, the client does not start,
 whatever else is in the file, and leaves the file as it is: "this profile was used by a newer
 HayChat" (`ConfigNewer` in place of `ConfigUnreadable` above). Start the newer HayChat, or update
@@ -109,9 +112,14 @@ version has started on a profile, no older one does, so raising it is a breaking
 
 | Key | Purpose |
 | --- | --- |
-| `config_version` | Which version of this file the client that used it last writes (now 2), not a setting. Missing in a file from before there was one; a lower or missing one is replaced at the next start, a negative one is [an error](#a-config-that-cannot-be-read). A client does not start on a higher one than it knows: see [Entries this version does not know](#entries-this-version-does-not-know) |
+| `config_version` | Which version of this file the client that used it last writes (now 3), not a setting. Missing in a file from before there was one; a lower or missing one is replaced at the next start, a negative one is [an error](#a-config-that-cannot-be-read). A client does not start on a higher one than it knows: see [Entries this version does not know](#entries-this-version-does-not-know) |
 | `display_name` | The nickname sent to every server that has no `servers[].display_name` of its own. A server's account belongs to the identity key: a new key gets an account under this name, and a new name renames that key's account. A server takes characters that do not show out of it (see [Display names](rooms-and-accounts.md#display-names)) |
-| `private_key`, `public_key` | The client's Ed25519 identity in hex (64 characters each), generated on first start. A new one is made only when both are missing; one that is not valid is [an error](#a-config-that-cannot-be-read) |
+| `private_key`, `public_key` | The client's Ed25519 identity in hex (64 characters each), generated on first start. A new one is made only when both are missing; one that is not valid is [an error](#a-config-that-cannot-be-read). In an account with a passphrase `private_key` is not there: see `account_key_locked` |
+| `account_key_locked` | `true`: the account has a [passphrase](user-guide.md#the-accounts-passphrase) (#86). `private_key` is not in this file any more but, locked with the passphrase, in [`account.dat`](#accountdat), and this computer signs in with `device_private_key`. Written by HayChat; do not add, change or delete it by hand |
+| `locked_key_devices[]` | What the account's other computers have of the locked key: `device_key` and `confirmed_at`, the last copy that came from it, by the time in it (Unix seconds). A computer sends its copy only once it has the key in no other form, so HayChat says from this which computers have no passphrase yet |
+| `passphrase_changed_at` | The time in the locked key that came from another of the account's computers and took the place of another one here, while the user has not said **OK** to "Your account has a new passphrase." It counts only as long as that copy is the one in `account.dat`. Default 0 |
+| `passphrase_ask_after`, `passphrase_files_after`, `passphrase_try_after` | Until these times (Unix seconds) HayChat does not say again that the account or one of its computers has no passphrase, that there are key backups with an older one, and does not ask whether you still know yours. **Not now** and **Later** set them 30 days ahead; the question comes a year after the passphrase was last typed. Default 0 |
+| `passphrase_seek_after` | Until this time (Unix seconds) this computer does not ask the account's other computers again whether they have the locked key. It asks when the account's lists look as if there was a passphrase and it has none, and then waits 30 days. A computer that has lost its `account.dat` does not wait: it asks after every start. Default 0; back to 0 as soon as it has one |
 | `servers[]` | Configured servers: `id`, `name`, `short_name` (rail label), `host`, `port` |
 | `servers[].pinned_server_public_key`, `servers[].pinned_server_fingerprint` | The server identity pinned on first connect. Cleared when the server's address changes or by **Forget key** in Server settings; replaced by **Trust the new key** |
 | `servers[].display_name` | The display name used on this server only, set in Server settings. Default unset: the global `display_name`. Surrounding spaces are dropped when the config is read; a name of the wrong length is refused by the client like a bad global name ("Choose another name") |
@@ -126,12 +134,13 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `encryption_private_key`, `encryption_public_key` | This profile's X25519 encryption key pair in hex (64 characters each), generated on first start. The private half is a secret like `private_key` and is never printed. One key for every server |
 | `encryption_key_signature`, `encryption_key_created_at` | The identity key's Ed25519 signature (hex, 128 characters) over the encryption key bundle, and the bundle's creation time in Unix seconds. The client publishes the keys to every server it signs in to; since protocol 50 it signs them again for each server at each sign-in (that signature names the server and is not kept here), and this signature only shows that the keys in this file belong together. A key that is not valid, or a signature that does not verify against `public_key`, is [an error](#a-config-that-cannot-be-read), never replaced. To go on with the same encryption key after you replaced the identity key by hand, delete `encryption_key_signature`, `device_private_key`, `device_lists`, `own_devices` and `told_device_names`: the client signs again at the next start. To get a new encryption key, delete every `encryption_*` key; other users' clients take the new one without a word, and messages sealed to the old key do not open any more unless you put it into `older_encryption_keys[]`. When a server refuses the keys because it has newer ones of this computer, there is another copy of the profile. This one then becomes a computer of its own with new keys, or asks if it is one already. Only after **No, this is the only one** does the client sign the same keys again as of now and move `encryption_key_created_at`. For a day after that answer it does so without asking. When a server refuses the keys because another computer of the account has them, the client gets new ones, but not while these are less than a day old. Since protocol 39 the signature covers a version 2 bundle (both keys and the ML-KEM-768 key, see `encryption_kem_seed`): a profile with a version 1 signature keeps its X25519 key and is signed again with a newer `encryption_key_created_at` |
 | `encryption_kem_seed` | This profile's ML-KEM-768 key (protocol 39, post-quantum plan Q2): the 64-byte FIPS 203 seed `d ‖ z` in hex (128 characters), generated once at start for a profile without one, from which the client derives the key pair at every start. A malformed one, or one that `encryption_key_signature` does not cover, is [an error](#a-config-that-cannot-be-read). A secret like `encryption_private_key`, never printed; the derived private key is kept in memory only and wiped on exit, and the public key goes in the bundle. One key for every server. A new seed under the same X25519 key is a new key for others, like a new X25519 key |
-| `device_private_key` | The key this computer signs with, when that is not `private_key` (#86): the 32-byte Ed25519 seed in hex. The account's first computer has none and signs with `private_key`; a copy of a profile and a restored backup get one. A secret like `private_key`. It belongs to this computer alone: a [key backup](#key-backups) does not have it. One that is not a key is [an error](#a-config-that-cannot-be-read). Deleting it by hand makes this computer sign in as the account's first one again. |
+| `device_private_key` | The key this computer signs with, when that is not `private_key` (#86): the 32-byte Ed25519 seed in hex. The account's first computer has none and signs with `private_key` until the account gets a passphrase; a copy of a profile and a restored backup get one. A secret like `private_key`. It belongs to this computer alone: a [key backup](#key-backups) does not have it. One that is not a key is [an error](#a-config-that-cannot-be-read). Deleting it by hand makes this computer sign in as the account's first one again; in an account with a passphrase that is an error. |
 | `device_lists[]` | The account's newest device lists as this computer knows them, in hex: which computers the account has, and which ones it had, signed by `private_key`. The client makes the first one at its first start and gives every server the lists it lacks. A list that is damaged or signed by another account is [an error](#a-config-that-cannot-be-read), because without it a removed computer would be forgotten here |
-| `own_devices[]` | The account's computers that you know of, each with its `device_key` and the `name` you gave it here, or that a [key backup](#key-backups) brought from a computer that is not used any more. `named_at` is when you did (Unix milliseconds), left out when it is not known. For one that is on a list and not here you are asked whether it was you who added it. `gone` is true for a computer that you said is not used any more when you restored a backup; the client removes it from the account once it has your messages. The names go into this computer's key backups and, encrypted, to the account's other computers. No server or contact learns them |
+| `own_devices[]` | The account's computers that you know of, each with its `device_key` and the `name` you gave it here, or that a [key backup](#key-backups) brought from a computer that is not used any more. `named_at` is when you did (Unix milliseconds), left out when it is not known. For one that is on a list and not here you are asked whether it was you who added it. `gone` is true for a computer that you said is not used any more when you restored a backup; the client removes it from the account once it has your messages. In an account with a passphrase `removal` is the list that does so, signed when the backup was restored. The names go into this computer's key backups and, encrypted, to the account's other computers. No server or contact learns them |
 | `told_device_names[]` | The names that you gave to the account's computers on another one of them: `device_key`, the computer that said so (`told_by`), `name`, `named_at` as that computer said it, and `told_at`, when this one heard it (both in Unix milliseconds). Names that came with a key backup or a copy of the profile are here too, as said by the computer they came from. A name that you gave here goes before these. Then comes the one that a computer gave itself, and of the others the newest counts, by the earlier one of the two times |
+| `account_key_successor` | Which of the computers goes on in the place of the account key (#86): when the account got its [passphrase](user-guide.md#the-accounts-passphrase), the computer that used the account key as its own got another one, and it is still the same computer. Its device key in hex, or `none` when you removed that computer or nobody can tell which one it is; left out while a computer still uses the account key. HayChat notes it when it first hears of it, because somebody who has the account key from before can sign a later list that says something else. A device that such a list names is shown as a new one |
 | `older_encryption_keys[]` | The encryption keys this computer had before, oldest first (`private_key`, `kem_seed` and `created_at`, as the `encryption_*` keys above). Secrets, for opening what was sealed to them: nobody seals anything to them any more. The client gets a new encryption key when a computer is removed from the account, when it becomes a computer of its own, and when another computer has the same key. Without this entry the encrypted messages from before cannot be read, unless they are in the [message cache](#message-cache) |
-| `key_backups[]` | The [key backups](#key-backups) that this computer wrote, oldest first and at most 50: `path` and `made_at` (Unix seconds). Whoever has one of the files and its passphrase has the account. HayChat only remembers them; it neither reads nor deletes them |
+| `key_backups[]` | The [key backups](#key-backups) that this computer wrote, oldest first and at most 50: `path`, `made_at` (Unix seconds) and `locked_at`, the time in the locked key that is in the file. By that HayChat knows the files that open with an older passphrase; a file without it was written before there was one for the account. Whoever has one of the files and its passphrase has the account. HayChat only remembers them; it neither reads nor deletes them |
 | `restored_key_stores` | Written only by restoring a [key backup](#key-backups), together with the restored keys: the name of the directory (`keys.import-<random>`) that holds the restored key stores until it has become `keys`. Not a setting. The next save after that leaves it out; do not add, change or delete it by hand |
 | `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default, muted when the microphone goes during a voice session |
 | `voice_listen_only` | `true`: Settings → Voice → **No microphone (listen only)** (#320). HayChat opens no microphone, whatever `voice_input_device` says, and voice is for listening. `false` (default, left unset): voice uses the microphone. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `true` does not start the client with a microphone. `client --voice-loopback`, a diagnostic that is started by hand, reads no settings and opens a microphone all the same. An older HayChat on the same profile does not know the entry and uses the microphone |
@@ -278,8 +287,11 @@ table above under the same names, and has nothing that is not a preference:
   `name` and `short_name` unless they are the automatic ones. An export writes a setting that has
   its default too.
 - **Left out on purpose:** every key, signature and seed (the account belongs in a key backup),
-  the account's computers (`device_lists[]`, `own_devices[]`, `told_device_names[]`, `key_backups[]`), `restored_key_stores`, `servers[].use_invite_code`,
-  `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
+  the account's computers (`device_lists[]`, `own_devices[]`, `told_device_names[]`,
+  `key_backups[]`) and its passphrase (`account_key_locked`, `locked_key_devices[]`,
+  `passphrase_changed_at`, `passphrase_ask_after`, `passphrase_files_after`,
+  `passphrase_seek_after`, `passphrase_try_after`), `restored_key_stores`,
+  `servers[].use_invite_code`, `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
   one computer: `voice_input_device`, `voice_listen_only`, `voice_output_device`,
   `video_camera_device` and `register_url_handler`; and what protects you, so that no file can weaken
   it: `remove_photo_details`, `picture_auto_load`, `picture_play_animations` (someone may need GIFs
@@ -310,13 +322,47 @@ table above under the same names, and has nothing that is not a preference:
   inside the profile's own directory. An import is one write of `config.json`: it takes everything
   the confirmation shows, or nothing.
 
+## account.dat
+
+Beside `config.json`, in an account with a [passphrase](user-guide.md#the-accounts-passphrase)
+(#86): the account's identity key, locked. It is the only place where this computer has that key,
+and with a [key backup](#key-backups) and the account's other computers it is what brings it back.
+Without the passphrase nobody can use it, HayChat included.
+
+- **What is in it:** the account's public key, the locked key (176 bytes: the passphrase goes
+  through argon2id as for a key backup, and the account key signs the whole), and a copy of
+  `device_lists[]`. The layout is at the top of `client/account_file.odin`. The copy of the lists is
+  for a `config.json` that was put back from an old backup: a computer that was removed since then
+  stays removed.
+- **How it is written:** mode `0600`, to a new file which is read back before it is renamed over the
+  old one. So with a new passphrase the copy with the old one is gone at once. A disk may still
+  hold the old bytes until it uses their place again; nothing in HayChat can change that.
+- **The order.** The passphrase is set in steps, and a client that ends between two of them goes on
+  with the next one when it starts, without asking: first `account.dat` is written, from a key that
+  was locked and opened again once; then this computer gets a key of its own, if it signed in with
+  the account's; then a server accepts that key; only then does `private_key` leave `config.json`.
+  Until a server was there, the account's key therefore stays in `config.json`, and Settings →
+  Devices says so.
+- **When it is gone or damaged,** HayChat works as before but can neither add nor remove a computer
+  here. It asks the account's other computers for it at every start, and has it back as soon as one
+  of them answers. Settings → Devices says that it is missing, and takes the key from a key backup
+  too. When HayChat has to write a
+  new one, and the one that is there is of another account or cannot be read, that one is kept: it
+  becomes `account.dat.kept-` and 32 characters.
+- **A restored key backup replaces it.** The new one is `account.import-<random>` until `config.json`
+  names it, like the [key stores](#key-backups), and then takes the place of `account.dat`, whatever
+  account that was of. A backup of version 1 to 3 has none, so over another account `account.dat` is
+  only deleted. The page asks before it that you accept that the old account is lost.
+
 ## Key Backups
 
 Settings → Keys writes a key backup (#84) and restores one; what it is for and how to use it is
 in the [user guide](user-guide.md#backing-up-your-keys). It has no setting: the file's path is
-asked for each time, and the passphrase is never stored.
+asked for each time, and the passphrase is never stored. It is the account's
+passphrase: an account that has none yet gets the one its first backup is made with.
 
-- **The file** (`*.hckeys`) holds the identity key, both encryption keys (X25519 and the ML-KEM
+- **The file** (`*.hckeys`) holds the identity key, itself locked with the passphrase as in
+  [`account.dat`](#accountdat), both encryption keys (X25519 and the ML-KEM
   seed), the global and per-server display names, the server list with each pinned server key, and
   every [key store](#key-store) without its `room_chains`, which the client fetches from the server
   again. That part is sealed with XChaCha20-Poly1305 under a key that argon2id derives from the
@@ -336,17 +382,20 @@ asked for each time, and the passphrase is never stored.
 - **What it says of the account's computers** (#86, version 3): which one wrote it, the account's
   device lists, the names of the computers, and that computer's `older_encryption_keys[]`. A
   computer's own key for signing (`device_private_key`) is never in a backup.
-- **Versions.** Version 2 brought the messages, version 3 the computers. This version writes
-  version 3 and reads all of them. An older client refuses a newer one: "This backup was made by a
+- **Versions.** Version 2 brought the messages, version 3 the computers, version 4 the locked
+  identity key in the place of the open one. This version writes version 4 and reads all of them. A
+  file of version 1 to 3 has the open key: it brings an account without a passphrase, or, on a
+  computer that has the account with one, leaves that as it is. When the locked key in a file opens
+  with another passphrase than the file, HayChat asks for that one too. An older client refuses a newer one: "This backup was made by a
   newer version of HayChat. Update HayChat to import it."
 - **What is checked.** Display names, hosts and ports must be ones Settings would accept, both when
   a backup is written and when it is opened. An export says which one it is and of which server; a
   file with any other is refused as damaged. The
   confirmation shows every server address in the backup before anything is applied or connected,
   and spells out any byte of a host that is not plain ASCII (`\xNN`).
-- **What an import changes.** `private_key`, `public_key`, the `encryption_*` keys,
-  `display_name` (when the backup has one), `servers[]` and the whole key store directory are
-  replaced. The bundle in `encryption_key_signature` is signed again with a newer
+- **What an import changes.** `private_key` and `public_key` (or `account.dat`), the
+  `encryption_*` keys, `display_name` (when the backup has one), `servers[]` and the whole key store
+  directory are replaced. Of two locked keys of the same account the later one stays. The bundle in `encryption_key_signature` is signed again with a newer
   `encryption_key_created_at`, so no contact takes it for an old key served again. The voice, video, picture and link handler keys of this computer stay, and so do
   `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
   profiles pin to the same key. Its `servers[].picture_*` keys, and entries this version does not
@@ -378,7 +427,7 @@ asked for each time, and the passphrase is never stored.
   virus scanner may hold a file open), the client uses the staging directory. On Linux the
   directory itself is synced between these steps, so a power cut keeps their order too.
 - **What is cleaned up.** Only what an import made: directories named exactly `keys.import-` or
-  `keys.old-` and 32 lowercase hex characters. The first belong to an import that never took
+  `keys.old-` and 32 lowercase hex characters, and files named `account.import-` and the same. The first belong to an import that never took
   effect, unless `config.json` names them; the second hold the replaced account's key stores, and
   stay as long as there is no `keys`. The import itself or the next start deletes them, but only
   while it holds the [profile lock](#one-client-per-profile): without the lock they may be another
@@ -437,7 +486,7 @@ headless harness (`--config-dir`), never by tests.
 
 ```json
 {
-  "format": 11,
+  "format": 12,
   "server_public_key": "<the server's identity key, hex>",
   "sign_in_number": 12,
   "signed_in_name": "alice",
@@ -464,6 +513,7 @@ headless harness (`--config-dir`), never by tests.
         }
       ],
       "devices": "<hex, 48 bytes for each device>",
+      "account_key_successor": "<hex>",
       "device_lists": ["<hex, one signed list>"],
       "older_device_lists": "<hex, 16 bytes for each name>",
       "awaited_device_lists": [{"name": "<hex, 16 bytes>", "device_key": "<hex>"}]
@@ -495,7 +545,7 @@ headless harness (`--config-dir`), never by tests.
 
 | Key | Purpose |
 | --- | --- |
-| `format` | The file format, 11 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`, protocol 55 the `device_key` of `room_chains`, #86 `restored_from`, protocol 59 `told_by` and `key_changed`; an older file loads as is and is written back as 11). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
+| `format` | The file format, 12 (protocol 17 added `direct_conversations`, protocol 18 `rooms` entries, protocol 19 `room_chains`, protocol 39 the pins' ML-KEM fields, #85 `cache_files`, protocol 50 `bundles`, the device fields, `sign_in_number` and `signed_in_name`, #85 `sync` and the cursors in `cache_files`, protocol 55 the `device_key` of `room_chains`, #86 `restored_from`, protocol 59 `told_by` and `key_changed`, #86 `account_key_successor`; an older file loads as is and is written back as 12). A client that finds a newer format uses the file read-only and never writes it, so a newer client's data survives |
 | `server_public_key` | The server the file belongs to; a file for another key is not used for writing |
 | `sign_in_number` | The number of this profile's last sign-in on the server (protocol 50), 0 before the first one. The client confirms it to the server once it is written here. If the server has seen a later one, a copy of this profile has signed in since, and the client writes a warning to its log ([protocol.md](protocol.md#several-devices-per-account-protocol-50)) |
 | `signed_in_name` | The display name this profile last signed in with (protocol 50). The client asks the server to rename the account only when your name here is another one ([Display Names](rooms-and-accounts.md#display-names)) |
@@ -505,6 +555,7 @@ headless harness (`--config-dir`), never by tests.
 | `users[].key_changed` | The user accepted this identity key on this computer in place of another one. The account's other computers are told so, and do not take the pin over: each one asks for itself |
 | `users[].bundles[]` | The encryption keys of each of the account's devices, at most one entry for a device. `device_key` is left out for the device whose key is the identity key, which is the only one of an account without a device list. `created_at` is when the keys were signed: other keys of the same device that are not newer are refused. `kem_algorithm` (1, ML-KEM-768) and `kem_public_key_sha256`, the SHA-256 of the ML-KEM public key, are both there or neither: the 1184-byte key itself is not stored (2368 hex characters per pin would make the file about eight times larger) but taken from the server's next bundle whose key hashes to the pin, and kept in memory. An entry without them came from a version 1 bundle and is upgraded by a newer one with the same X25519 key. `device_lists` names the device lists that the entry's signature covers, and is left out when there are none. Up to format 5 the one bundle's fields stood in the user's entry itself |
 | `users[].devices`, `device_lists`, `older_device_lists`, `awaited_device_lists` | What is known of the account's device lists (protocol 50, [plan](plan/2026-12-24-multi-device.md)), left out for an account without any, which is every account until servers take lists. `devices` are the devices of all lists together, with when each was added and removed; a removal is final and is never forgotten. `device_lists` are the newest lists, and those that an entry of `bundles` names, as they were signed, `older_device_lists` the names of the others, and `awaited_device_lists` those that a device (`device_key`) has named and that no server has sent yet: nothing is encrypted to the account until they are here |
+| `users[].account_key_successor` | Which device goes on in the place of the identity key, once that is removed from the account's devices because the account got a passphrase: the same as `account_key_successor` in `config.json`, for a contact. That device came without a line in the conversation, and keeps the date of the one before |
 | `direct_conversations[]` | The accounts (`peer_user_id`) with whom an encrypted direct message was sent or opened on this server (`encrypted` true). Such a conversation is never treated as an ordinary unencrypted one again (no silent downgrade); entries are only ever added |
 | `rooms[]` | One entry per encrypted room whose member log this profile verified: the newest verified entry's version (`log_version`) and SHA-256 (`log_head_hash`). A log the server later serves without that exact entry (a fork) or ending before it (a rollback) is refused with "This room's member list was changed on the server". Heads only move forward and are never removed, even when the room is deleted |
 | `room_chains[]` | The sender chains of encrypted rooms this profile holds (protocol 19): for a room, an epoch (member log version), a sender and a chain ID, the chain key at `start_index` and the sender's device whose chain it is (`device_key`, protocol 55, left out when that is the account's identity key), from which every later message key of that chain is derived. They come from verified key distributions (this profile's own chains included) and are secret like the private keys in `config.json`. This section is a cache: the server keeps every distribution sealed to its recipients, so a lost file is rebuilt by fetching them again, and old room messages open again. The sending side of a chain is never stored: every run of the client starts new chains, so a message index is never used twice |
@@ -531,10 +582,12 @@ one that means harm would not. Back in the newer client everything is as it was,
 was left alone.
 
 **What was told to the account's other computers** is in `own-messages.dat` in the same directory:
-hashes of what there is to say of the key stores and names, requests that are not sent yet, and how
-far each other computer has been told on each server. It is not there with only one computer. Deleting it, or
-damage to it, does no harm: the client tells the others everything once more. It belongs to this
-computer's own key, so a copied or restored profile starts a new one.
+hashes of what there is to say of the key stores, the names and the locked key in
+[`account.dat`](#accountdat), requests that are not sent yet, and how far each other computer has
+been told on each server. It is not there with only one computer. Deleting it, or damage to it, does
+no harm: the client tells the others everything once more. It belongs to this computer's own key, so
+a copied or restored profile starts a new one. The computer that gets a key of its own with the
+account's passphrase goes on with it.
 
 ## Message Cache
 

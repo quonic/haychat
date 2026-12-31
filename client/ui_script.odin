@@ -1436,7 +1436,7 @@ uiScriptPrepareProfile :: proc(runner: ^UIScriptRunner, options: HeadlessOptions
 		)
 		return false
 	}
-	if len(config.private_key) == 0 || len(config.public_key) == 0 {
+	if _, hasKeys := Config_deviceKey(config); !hasKeys || len(config.public_key) == 0 {
 		fmt.eprintln("[Error] Could not load or create the client config and identity key")
 		return false
 	}

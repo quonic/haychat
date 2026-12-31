@@ -68,6 +68,8 @@ testFullConfig :: proc() -> (config: Config) {
 	config.restored_key_stores = strings.clone("keys-restored-0123456789")
 	assert(ensureEncryptionKey(&config), "expected the profile's keys")
 	assert(Config_becomeDevice(&config, 1_800_000_000) == .None, "expected a device of its own")
+	Config_lockedKeyDevice(&config, common.DevicePublicKeyBytes{0 = 1}).confirmed_at = 1_800_000_000
+	config.account_key_successor = strings.clone(ACCOUNT_KEY_SUCCESSOR_NONE)
 	home := &config.servers[0]
 	testPin(home, "home key")
 	home.display_name = strings.clone("Alice at home")
@@ -1167,7 +1169,7 @@ testSettingsImportKeepsTheRest :: proc(t: ^testing.T) {
 	// Entries of a later version (#307).
 	alice.unknown = strings.clone(`"later_key": "abc"`)
 	alice.servers[1].unknown = strings.clone(`"later_server_key": 7`)
-	Config_noteKeyBackup(&alice, "/home/alice/keys.hckeys", 1)
+	Config_noteKeyBackup(&alice, "/home/alice/keys.hckeys", 1, 1)
 	Config_learnDeviceName(&alice, {0 = 1}, {0 = 2}, "Laptop", 1, 2)
 	testing.expect(t, !strings.contains(testText(alice), "later"), "expected them not exported")
 	state := State_initFromConfig(alice)

@@ -35,11 +35,11 @@ KAT_KEY_BACKUP_2_MESSAGES ::
 	"ad13c8bce51c4b294d0fa7202ff8694547b8997eb0dbec8d35bd93cda2d821bd8dd30626a88dd52d" +
 	"deafd7dc2189898f15a08e70199831c2ffdae9"
 @(private = "file")
-KAT_KEY_BACKUP_3_MESSAGES_SHA256 ::
-	"ab1fd44c34a03ce569c74035eef8c730ba973fbcb24cdc87bb47cd6363a5962d"
+KAT_KEY_BACKUP_4_MESSAGES_SHA256 ::
+	"0611f535b8564e9d34f4c38401847d04e7a3b6b20cdc4dbf4ced4b7a9296b9cd"
 @(private = "file")
-KAT_KEY_BACKUP_3_LARGE_SHA256 ::
-	"613cf4575463d62e9cf86d3227a498130da9db8ac588a471e0e4db73149bf4c7"
+KAT_KEY_BACKUP_4_LARGE_SHA256 ::
+	"5ccf5539de444123023ccee422b4ce8944c4c686ee7ab009c119a1266ce5ff86"
 @(private = "file")
 KAT_PASSPHRASE :: "correct horse bättery staple"
 
@@ -216,8 +216,8 @@ testKeyBackupMessagesVector :: proc(t: ^testing.T) {
 		defer delete(digestHex)
 		testing.expect_value(t, digestHex, expected)
 	}
-	expectDigest(t, written, &newest, header, "haychat-key-backup-test-7", pieces[:],
-		KAT_KEY_BACKUP_3_MESSAGES_SHA256)
+	expectDigest(t, written, &newest, header, "haychat-key-backup-test-10", pieces[:],
+		KAT_KEY_BACKUP_4_MESSAGES_SHA256)
 
 	// Several chunks, the first of which has no room for another piece.
 	data := make([dynamic]u8, context.temp_allocator)
@@ -228,8 +228,8 @@ testKeyBackupMessagesVector :: proc(t: ^testing.T) {
 	resize(&data, 150000)
 	room.data = data[:]
 	direct.data = data[:KEY_BACKUP_CHUNK_SIZE - 200]
-	expectDigest(t, written, &newest, header, "haychat-key-backup-test-8", {direct, room},
-		KAT_KEY_BACKUP_3_LARGE_SHA256)
+	expectDigest(t, written, &newest, header, "haychat-key-backup-test-11", {direct, room},
+		KAT_KEY_BACKUP_4_LARGE_SHA256)
 }
 
 // Every size around a chunk's end comes back as it went in, also none at all.
@@ -507,7 +507,7 @@ cacheBackupTestExport :: proc(
 	defer KeyBackupContents_deinit(&contents)
 	export.worker = test.worker
 	export.beforeRead = beforeRead
-	err = keyBackupWriteFile(
+	err = keyBackupTestWriteFile(
 		&contents,
 		KEY_BACKUP_TEST_PASSPHRASE,
 		KEY_BACKUP_TEST_PARAMETERS,

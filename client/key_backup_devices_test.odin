@@ -28,7 +28,7 @@ newComputer :: proc(root, dir, name: string) -> Computer {
 @(private = "file")
 backUp :: proc(computer: Computer, contents: ^KeyBackupContents) {
 	stores := keyBackupTestJoin(computer.dir, KEY_STORE_DIR_NAME)
-	err, _ := keyBackupCollect(contents, computer.config, nil, stores)
+	err, _ := keyBackupTestCollect(contents, computer.config, nil, stores)
 	assert(err == .None, fmt.tprintf("expected a backup, got %v", err))
 }
 
@@ -148,10 +148,14 @@ testAnOlderBackupBecomesADeviceToo :: proc(t: ^testing.T) {
 		delete(device.name)
 	}
 	clear(&made.devices)
+	keyBackupTestLock(&made, KEY_BACKUP_TEST_PASSPHRASE)
 	plaintext: [dynamic]u8
 	defer delete(plaintext)
 	assert(keyBackupEncodeContents(&plaintext, &made) == .None, "expected the plaintext")
-	// Version 2 ends with the byte that says whether there are messages, right after the stores.
+	// Version 2 begins with the account key itself.
+	remove_range(&plaintext, 0, size_of(made.accountKey) + size_of(made.lockedKey))
+	inject_at(&plaintext, 0, ..made.identityPrivateKey[:])
+	// It ends with the byte that says whether there are messages, right after the stores.
 	NOTHING :: 32 + 4 + 1 + 2
 	remove_range(&plaintext, len(plaintext) - 1 - NOTHING, len(plaintext) - 1)
 	assert(keyBackupDecodeContents(plaintext[:], &contents, 2) == .None, "expected version 2 read")

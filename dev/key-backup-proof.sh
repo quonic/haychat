@@ -4,18 +4,20 @@ set -euo pipefail
 # Live proof of the key backup (#84, docs/user-guide.md "Backing up your keys") with headless
 # clients (docs/testing-harness.md, "Key Backups") against a running server:
 #
-#   1. account:  alice (an admin) and bob pin and verify each other, exchange encrypted direct
-#                messages both ways, and send in an encrypted room alice creates.
-#   2. export:   alice writes a backup. A short passphrase and a path inside the profile are
-#                refused and leave no file; the file is mode 600 and holds none of her keys, her
-#                name or the server's address in the clear.
+#   1. account:  alice (an admin) sets her account's passphrase. She and bob pin and verify each
+#                other, exchange encrypted direct messages both ways, and send in an encrypted room
+#                alice creates.
+#   2. export:   alice writes a backup. A short passphrase, one that is not her account's and a path
+#                inside the profile are refused and leave no file; the file is mode 600 and holds
+#                none of her keys, her name or the server's address in the clear.
 #   3. moved on: after the export alice adds carol to the room, so the member log the backup
 #                knows is older than the server's, and it has no pin for carol. Then alice's client
 #                quits for good, and carol's for now.
 #   4. import:   a new, empty profile (--offline) refuses the backup with a wrong passphrase and
 #                stays as it was, then takes it. It signs in as the same account, as a device of its
 #                own (#86): with new keys, the file's encryption key only for opening, and the
-#                server's key pinned before the first connection.
+#                server's key pinned before the first connection. The account's key is there only
+#                behind the passphrase.
 #   5. first:    (protocol 43, #259) a backup has only the digest of bob's ML-KEM key. It matches
 #                at sign-in and bob's bundle is not fetched, until the first thing the restored
 #                client seals, a room message, which bob opens.
@@ -37,8 +39,8 @@ set -euo pipefail
 #                the removal, and what the profile learned since the backup stays, carol whom it
 #                verified (#367) and its messages (#85). Bob and carol have alice verified and with
 #                the same three devices in the end, and everybody reads everybody.
-#  10. secrets:  no client printed or logged a passphrase or a private key, and no plaintext is
-#                left next to the profiles.
+#  10. secrets:  no client printed or logged a passphrase or a private key, no plaintext is left
+#                next to the profiles, and alice's account key is in none of hers.
 #
 # dev/live-proof.sh --key-backup (and --all) runs it against its throwaway server. It needs
 # bash, coreutils and psql (through the HAYCHAT_DATABASE_* variables, for make_admin).
@@ -260,6 +262,9 @@ for client in b c; do
 	expect_connected "$client"
 	expect_ok "$client" wait room_list 5000
 done
+account_key=$(config_value a private_key)
+[[ ${#account_key} -eq 64 ]] || fail "alice's profile has no account key"
+protect_account a "$passphrase"
 alice_id=$(user_id b "$alice")
 bob_id=$(user_id a "$bob")
 carol_id=$(user_id a "$carol")
@@ -290,6 +295,8 @@ room_message a "backup-room-two-$run_tag" "$start"
 echo "==> [key-backup] export: refused passphrase and path, then the file"
 key_command a key-export "$backup" "only eleven"
 expect_key_error "an 11 character passphrase was accepted" "at least 12 characters"
+key_command a key-export "$backup" "not the passphrase"
+expect_key_error "a passphrase that is not the account's was accepted" "account's passphrase"
 key_command a key-export "$work_dir/profile-a/haychat/mine.hckeys" "$passphrase"
 expect_key_error "a backup inside the profile was accepted" "folder"
 [[ ! -e "$backup" && ! -e "$work_dir/profile-a/haychat/mine.hckeys" ]] ||
@@ -303,8 +310,9 @@ key_command a key-export "$backup" "$passphrase"
 mode=$(stat -c %a "$backup")
 [[ "$mode" == 600 ]] || fail "the backup is mode $mode, not 600"
 [[ $(head -c 8 "$backup") == HCKEYBAK ]] || fail "the backup does not start with its magic"
-for key in private_key public_key encryption_private_key encryption_kem_seed display_name; do
-	value=$(config_value a "$key")
+for key in account public_key encryption_private_key encryption_kem_seed display_name; do
+	value=$account_key
+	[[ "$key" == account ]] || value=$(config_value a "$key")
 	[[ -n "$value" ]] || fail "alice's profile has no $key"
 	if grep -qaF -- "$value" "$backup"; then
 		fail "the backup shows $key in the clear"
@@ -344,7 +352,7 @@ key_command n key-import "$backup" "$passphrase"
 [[ "$last_result" == '{"ok":true,'* ]] || fail "the import failed"
 expect_ok n wait connected 10000
 expect_ok n wait room_list 5000
-for key in private_key public_key display_name; do
+for key in public_key display_name; do
 	[[ $(config_value new "$key") == "$(config_value a "$key")" ]] ||
 		fail "the restored profile has another $key"
 done
@@ -411,7 +419,8 @@ b_sees_a=$(fetch_keys b "$alice_id")
 [[ $(field "$b_sees_a" keyState) == verified ]] ||
 	fail "alice is not verified for bob after the restore: $b_sees_a"
 only_verified b "$verified_at"
-devices_of b "$alice_id" 2 0
+# The account key that alice's first computer had before the passphrase is on the list as removed.
+devices_of b "$alice_id" 2 1
 send_direct n b "$bob_id" "backup-dm-three-$run_tag"
 send_direct b n "$alice_id" "backup-dm-four-$run_tag"
 start=$(lines n)
@@ -426,7 +435,7 @@ digest_has "$digests" fetching "$alice_id" ||
 room_log c2 4 0 >/dev/null
 opened_history c2 history "$room_id" room "backup-room-four-$run_tag"
 key_loaded_since c2 "$alice_id" 0 2
-devices_of c2 "$alice_id" 2 0
+devices_of c2 "$alice_id" 2 1
 stop_client c2
 # That was all it cost: the next digest is the pinned one.
 start_client c2again "$carol" c
@@ -484,18 +493,21 @@ key_command t key-import "$backup" "$passphrase"
 expect_ok t wait connected 10000
 expect_ok t wait room_list 5000
 is_device t active false 1
-devices_of b "$alice_id" 3 0
-devices_of t "$alice_id" 3 0
+devices_of b "$alice_id" 3 1
+devices_of t "$alice_id" 3 1
 start=$(lines m)
 send_direct b t "$alice_id" "backup-dm-five-$run_tag"
 expect_event m "$(encrypted_pattern "backup-dm-five-$run_tag")" "$start" \
 	"the second computer did not open bob's message" >/dev/null
 
+last_result=$(client_command t device-remove "$second_key") || fail "no answer to device-remove"
+expect_key_error "a computer was removed without the passphrase" "passphrase"
+secret_command t device-passphrase "$passphrase"
 expect_ok t device-remove "$second_key"
 expect_event m '^\{"event":"session_ended",.*removed from the account' "$start" \
 	"the removed computer's session goes on" >/dev/null
 stop_client m
-devices_of b "$alice_id" 2 1
+devices_of b "$alice_id" 2 2
 start_offline_client r2 new
 is_device r2 removed false 1
 start=$(lines r2)
@@ -517,7 +529,7 @@ r_sees_c=$(fetch_keys r2 "$carol_id")
 nothing_new r2 "$start"
 only_verified b "$verified_at"
 for client in b t r2; do
-	devices_of "$client" "$alice_id" 3 1
+	devices_of "$client" "$alice_id" 3 2
 done
 start=$(lines t)
 send_direct b r2 "$alice_id" "backup-dm-six-$run_tag"
@@ -533,13 +545,19 @@ done
 start_client c4 "$carol" c
 expect_connected c4
 send_direct c4 r2 "$alice_id" "backup-dm-eight-$run_tag"
-devices_of c4 "$alice_id" 3 1
+devices_of c4 "$alice_id" 3 2
 
 echo "==> [key-backup] secrets: no passphrase or private key was printed or left behind"
-secrets=("$passphrase" "only eleven" "not the passphrase")
+secrets=("$passphrase" "only eleven" "not the passphrase" "$account_key")
 for profile in a b c new third; do
-	keys=(private_key encryption_private_key encryption_kem_seed)
-	[[ $profile != new && $profile != third ]] || keys+=(device_private_key)
+	keys=(encryption_private_key encryption_kem_seed)
+	if [[ $profile == b || $profile == c ]]; then
+		keys+=(private_key)
+	else
+		keys+=(device_private_key)
+		[[ -s "$work_dir/profile-$profile/haychat/account.dat" ]] ||
+			fail "profile $profile has no locked account key"
+	fi
 	for key in "${keys[@]}"; do
 		value=$(config_value "$profile" "$key")
 		[[ ${#value} -ge 64 ]] || fail "profile $profile has no $key"
@@ -553,6 +571,9 @@ for value in "${secrets[@]}"; do
 done
 if grep -rqF -- "$passphrase" "$work_dir"/profile-*; then
 	fail "a profile holds the passphrase"
+fi
+if grep -rqiF -- "$account_key" "$work_dir"/profile-{a,new,third}; then
+	fail "a profile of alice's holds her account's key"
 fi
 extra=$(find "$work_dir"/profile-{new,third}/haychat \( -name '*.tmp*' -o -name 'keys.*' \
 	-o -name '*.import-*' -o -name 'cache.*' \) | head -n 3)

@@ -238,6 +238,10 @@ State_senderDevices :: proc(
 
 MESSAGE_NO_IDENTITY_TEXT :: "This profile has no valid identity key"
 MESSAGE_NO_DEVICE_LIST_TEXT :: "This computer is not on your account's device list"
+MESSAGE_LISTS_LOCKED_TEXT ::
+	"Your account needs its passphrase before you can send. See Settings → Devices."
+MESSAGE_LISTS_DIFFER_TEXT ::
+	"The list of your account's computers is being updated. Try again in a moment."
 
 // What this device signs messages on serverID with. The caller wipes it (MessageSigningKey_wipe).
 // errorMessage (static) says why there is none.
@@ -260,7 +264,13 @@ State_messageSigningKey :: proc(
 	key.lists, ok = State_ownListNames(state, serverID)
 	if !ok || (key.lists.count == 0 && common.IdentityPublicKeyBytes(deviceKey) != accountKey) {
 		MessageSigningKey_wipe(&key)
-		return {}, MESSAGE_NO_DEVICE_LIST_TEXT
+		switch {
+		case ok || State_ownDeviceStanding(state) != .Active:
+			return {}, MESSAGE_NO_DEVICE_LIST_TEXT
+		case Config_listsWaitForPassphrase(state.config):
+			return {}, MESSAGE_LISTS_LOCKED_TEXT
+		}
+		return {}, MESSAGE_LISTS_DIFFER_TEXT
 	}
 	return key, ""
 }
