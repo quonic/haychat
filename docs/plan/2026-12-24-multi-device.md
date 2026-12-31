@@ -2459,9 +2459,16 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   key stays where it was and Settings → Devices says so. It can keep the locked key from another
   computer, which is then named as one without the passphrase, or keep back that computer's answer,
   with the same result. It can say that it took the list and
-  forget it: every sign-in gives it again. It cannot make HayChat take an older locked key or one of
-  another account (`testALockedKeyFromAnotherComputer`), and it cannot make it ask for the
-  passphrase, except by the question about copies (10.2), which the user has to answer first.
+  forget it: every sign-in gives it again. It cannot make HayChat replace a copy by an older one, or
+  take one of another account (`testALockedKeyFromAnotherComputer`), and it cannot make it ask for
+  the passphrase, except by the question about copies (10.2), which the user has to answer first.
+- **A computer without a copy takes the first one that comes,** because it has nothing to compare it
+  with. When the passphrase was set and then changed while that computer was off or new, the server can
+  give it the first message and keep back the second for as long as it likes. The computer then opens
+  its key with the passphrase of before the change, and its user hears nothing of the new one. The
+  other computers do not count it as one with the new passphrase. The server cannot make up such a
+  copy or take one from elsewhere: it has to be in a message that a computer of the account wrote for
+  this one. The newer copy takes its place as soon as it comes, on any server that both are on.
 
 **Which computer is which**
 
