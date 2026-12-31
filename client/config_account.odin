@@ -117,9 +117,10 @@ Config_leaveAccountKey :: proc(config: ^Config, now: u64) -> common.DeviceListEr
 		return .BadSigningKey
 	}
 	deviceKey := common.DevicePublicKeyBytes(publicKey)
-	// Not before the account key was added, or the two dates would differ and the new device would
-	// look like another computer (deviceAfterAccountKey).
+	// One second for both, which no other device was added in, and not before the account key was
+	// added: by that the new device is told as the same computer (common.deviceAfterAccountKey).
 	at := max(now, addedAt)
+	at = common.deviceRemovalTime(known.accountKey, known.devices[:], accountDevice, at)
 	Config_listDevice(config, &known, deviceKey, {accountDevice}, at, at) or_return
 	Config_setDeviceKey(config, privateKey, deviceKey)
 	Config_followAccountKey(config, accountDevice, deviceKey)
@@ -192,6 +193,9 @@ Config_takeRemoval :: proc(config: ^Config, removal: string, now: u64) -> common
 	if size > len(buffer) || !common.decodeHexIntoBuffer(removal, buffer[:size]) {
 		return .Truncated
 	}
+	accountKey, _ := common.identityPublicKeyFromHex(config.public_key)
+	entries: [common.DEVICES_EVER_MAX]common.DeviceEntry
+	common.verifyDeviceList(buffer[:size], accountKey, entries[:]) or_return
 	if _, ok := Config_learnDeviceLists(config, {buffer[:size]}, now); !ok {
 		return .BadSigningKey
 	}

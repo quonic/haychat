@@ -161,18 +161,17 @@ keyBackupTestReadFile :: proc(path: string) -> []u8 {
 }
 
 // The profile's backup file, made from the disk alone.
-keyBackupTestExport :: proc(config: Config, dir: string, path: string) {
+keyBackupTestExport :: proc(
+	config: Config,
+	dir, path: string,
+	passphrase := KEY_BACKUP_TEST_PASSPHRASE,
+) {
 	contents: KeyBackupContents
 	defer KeyBackupContents_deinit(&contents)
 	keys := keyBackupTestJoin(dir, KEY_STORE_DIR_NAME)
 	err, _ := keyBackupTestCollect(&contents, config, nil, keys)
 	assert(err == .None, fmt.tprintf("expected the profile collected, got %v", err))
-	err = keyBackupTestWriteFile(
-		&contents,
-		KEY_BACKUP_TEST_PASSPHRASE,
-		KEY_BACKUP_TEST_PARAMETERS,
-		path,
-	)
+	err = keyBackupTestWriteFile(&contents, passphrase, KEY_BACKUP_TEST_PARAMETERS, path)
 	assert(err == .None, fmt.tprintf("expected the backup written, got %v", err))
 }
 
@@ -235,7 +234,7 @@ keyBackupTestRemoved :: proc(state: ^State) {
 		common.addDevice(&account.devices, own, 1_000)
 	}
 	now := u64(time.time_to_unix(time.now())) + 1
-	TestDeviceAccount_add(&account, now)
+	TestDeviceAccount_add(&account, now - 1)
 	TestDeviceAccount_remove(&account, TestDevice{key = own}, now)
 	_, ok := Config_learnDeviceLists(
 		&state.config,

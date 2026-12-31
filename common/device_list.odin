@@ -440,7 +440,9 @@ removeDevice :: proc(
 // The device that took the account key's place when the account got its passphrase (#86 MD6): the
 // computer that used the account key as its own goes on with a new one, and nothing else changes.
 // One list adds the new device and removes the account key, both at the same second, and that is
-// how it is told from a removal by the user. found is false for an account without such a list.
+// how it is told from a removal by the user (accountKeyWasReplaced). found is false for an account
+// without such a list, and when there is more than one device of that second: whoever has the
+// account key can add another one there, and nobody may take that for the user's own computer.
 deviceAfterAccountKey :: proc(
 	accountKey: IdentityPublicKeyBytes,
 	devices: []DeviceEntry,
@@ -456,10 +458,28 @@ deviceAfterAccountKey :: proc(
 	account = devices[position]
 	for entry, index in devices {
 		if index != position && entry.addedAt == account.removedAt {
-			return entry, account, true
+			if found {
+				return {}, {}, false
+			}
+			device, found = entry, true
 		}
 	}
-	return {}, {}, false
+	return device, found ? account : {}, found
+}
+
+// Whether the account key is no computer's any more because the account has a passphrase, and not
+// because the user removed the computer that used it.
+accountKeyWasReplaced :: proc(accountKey: IdentityPublicKeyBytes, devices: []DeviceEntry) -> bool {
+	position, isListed := deviceEntryIndex(devices, DevicePublicKeyBytes(accountKey))
+	if !isListed || devices[position].removedAt == 0 {
+		return false
+	}
+	for entry, index in devices {
+		if index != position && entry.addedAt == devices[position].removedAt {
+			return true
+		}
+	}
+	return false
 }
 
 // Since when the account has the computer that goes by deviceKey now: a computer that got a new key
@@ -477,8 +497,8 @@ deviceKnownSince :: proc(
 	return isListed ? devices[index].addedAt : 0
 }
 
-// When a removal of deviceKey by the user is dated: now, but never in the second in which another
-// device was added when it is the account key, or that one would look like its new key
+// When a removal of deviceKey is dated: now, but never in the second in which another device was
+// added when it is the account key, or that one would look like its new key
 // (deviceAfterAccountKey).
 deviceRemovalTime :: proc(
 	accountKey: IdentityPublicKeyBytes,

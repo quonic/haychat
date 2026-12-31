@@ -585,9 +585,15 @@ Config_becomeDevice :: proc(
 	}
 	deviceKey := common.DevicePublicKeyBytes(publicKey)
 	// In the place of the computer with the account key it is another one, and not that one with a
-	// new key (common.deviceAfterAccountKey).
+	// new key (common.deviceAfterAccountKey). The same for a copy that hears of the account's
+	// passphrase in the second in which it was set.
 	accountDevice := common.DevicePublicKeyBytes(known.accountKey)
 	addedAt := slice.contains(removed, accountDevice) ? now + 1 : now
+	for device in known.devices {
+		if device.deviceKey == accountDevice && device.removedAt == addedAt {
+			addedAt += 1
+		}
+	}
 	Config_listDevice(config, &known, deviceKey, removed, now, addedAt) or_return
 	Config_setDeviceKey(config, privateKey, deviceKey)
 	// Signed with the new key.

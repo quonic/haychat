@@ -446,8 +446,7 @@ State_accountKeyWasLeft :: proc(state: ^State) -> bool {
 		return false
 	}
 	known := State_ownDeviceLists(state)
-	_, _, found := common.deviceAfterAccountKey(known.accountKey, known.devices[:])
-	return found
+	return common.accountKeyWasReplaced(known.accountKey, known.devices[:])
 }
 
 // The user knows of the device, or calls it name from now on. Nothing leaves this computer.

@@ -1091,3 +1091,70 @@ testKnownDeviceListsAdmit :: proc(t: ^testing.T) {
 		.Store,
 	)
 }
+
+// The computer that used the account key goes on with a key of its own when the account gets a
+// passphrase (#86 MD6). That it is the same computer is told by the two times alone, so no removal
+// by a user may be dated like it.
+@(test)
+testTheDeviceAfterTheAccountKey :: proc(t: ^testing.T) {
+	accountKey := IdentityPublicKeyBytes{0 = 9}
+	first := DevicePublicKeyBytes(accountKey)
+	next, phone := DevicePublicKeyBytes{0 = 3}, DevicePublicKeyBytes{0 = 20}
+	devices: [dynamic]DeviceEntry
+	defer delete(devices)
+	expect :: proc(
+		t: ^testing.T,
+		accountKey: IdentityPublicKeyBytes,
+		devices: []DeviceEntry,
+		expected: Maybe(DevicePublicKeyBytes),
+		loc := #caller_location,
+	) {
+		device, account, found := deviceAfterAccountKey(accountKey, devices)
+		key, isExpected := expected.?
+		testing.expect_value(t, found, isExpected, loc = loc)
+		testing.expect(t, device.deviceKey == key, "expected the other device", loc = loc)
+		testing.expect_value(t, account.removedAt, found ? 500 : 0, loc = loc)
+	}
+	expect(t, accountKey, nil, nil)
+	addDevice(&devices, first, 100)
+	addDevice(&devices, phone, 200)
+	expect(t, accountKey, devices[:], nil)
+	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], phone), 200)
+	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], next), 0)
+
+	addDevice(&devices, next, 500)
+	expect(t, accountKey, devices[:], nil)
+	removeDevice(&devices, first, 500)
+	expect(t, accountKey, devices[:], next)
+	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], next), 100)
+	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], phone), 200)
+	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], first), 100)
+
+	testing.expect(t, accountKeyWasReplaced(accountKey, devices[:]), "expected it replaced")
+
+	// Somebody with the account key adds one of their own in the same second: neither is told as
+	// the user's computer, so contacts and the user see both.
+	addDevice(&devices, DevicePublicKeyBytes{0 = 1}, 500)
+	expect(t, accountKey, devices[:], nil)
+	testing.expect_value(t, deviceKnownSince(accountKey, devices[:], next), 500)
+	testing.expect(t, accountKeyWasReplaced(accountKey, devices[:]), "expected it replaced")
+	ordered_remove(&devices, 0)
+
+	// Also when it was removed itself since then.
+	removeDevice(&devices, next, 900)
+	expect(t, accountKey, devices[:], next)
+
+	// A removal by a user is never in a second in which another device was added.
+	clear(&devices)
+	addDevice(&devices, first, 100)
+	addDevice(&devices, phone, 500)
+	addDevice(&devices, next, 501)
+	testing.expect_value(t, deviceRemovalTime(accountKey, devices[:], first, 499), 499)
+	testing.expect_value(t, deviceRemovalTime(accountKey, devices[:], first, 500), 502)
+	testing.expect_value(t, deviceRemovalTime(accountKey, devices[:], first, 501), 502)
+	// Only the account key's says anything.
+	testing.expect_value(t, deviceRemovalTime(accountKey, devices[:], phone, 501), 501)
+	removeDevice(&devices, first, deviceRemovalTime(accountKey, devices[:], first, 500))
+	expect(t, accountKey, devices[:], nil)
+	testing.expect(t, !accountKeyWasReplaced(accountKey, devices[:]), "expected a removal")
+}
