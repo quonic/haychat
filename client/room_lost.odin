@@ -11,7 +11,9 @@ import "core:slice"
 // beginning and keeps what is left of what the lost one did:
 //
 // - Whom it let in and who is still there, whom it made a manager, whom it took out or took the
-//   role from, and whether it changed who may invite people.
+//   role from, and whether it changed who may invite people. The last entry about somebody decides,
+//   whatever there was before: the user can have thrown Mallory out on that computer, and then the
+//   thief let them in again there. The log cannot tell the two apart.
 // - The same for what was done by somebody whom it had let in, or made a manager, unless the user
 //   has said that this one may stay. And so on for those.
 // - Whoever was taken out and let in again since by somebody else, or by another computer of the
@@ -131,52 +133,49 @@ roomLostWalk :: proc(
 			}
 			continue
 		case .Add:
-			isBack := .TookOut in person.deeds
 			person.deeds -= {.LetIn, .TookOut}
-			// The user's own account needs no question. Nor does whoever was there before.
-			if isDoubtful && !isBack && line.targetUserID != selfUserID {
+			// The user's own account needs no question.
+			if isDoubtful && line.targetUserID != selfUserID {
 				person.deeds += {.LetIn}
 				person.member = entry
 			}
 		case .Remove, .Leave:
-			wasLetIn := .LetIn in person.deeds
 			person.deeds -= {.LetIn, .TookOut}
 			// Somebody who leaves does so themselves, whoever let them in.
-			if !wasLetIn && (line.action == .Leave ? isLostOnes : isDoubtful) {
+			if line.action == .Leave ? isLostOnes : isDoubtful {
 				person.deeds += {.TookOut}
 				person.member = entry
 			}
 		case .AddManager:
-			isBack := .TookManager in person.deeds
 			person.deeds -= {.MadeManager, .TookManager}
-			if isDoubtful && !isBack && line.targetUserID != selfUserID {
+			if isDoubtful && line.targetUserID != selfUserID {
 				person.deeds += {.MadeManager}
 				person.manager = entry
 			}
 		case .RemoveManager:
-			wasMade := .MadeManager in person.deeds
 			person.deeds -= {.MadeManager, .TookManager}
-			if !wasMade && isDoubtful {
+			if isDoubtful {
 				person.deeds += {.TookManager}
 				person.manager = entry
 			}
 		case .SetAccess:
 			// Under 0, which is no account.
-			rule := people[0]
 			if !isDoubtful {
-				rule = {}
-			} else {
-				if .SetAccess not_in rule.deeds {
-					accessBefore = access
+				people[0] = {}
+			} else if line.access != access {
+				// Nothing is left of it when it closes again what it had opened. The other way
+				// round there is: who opens it may not be the one who had closed it.
+				isClosedAgain := line.access == .AdminInvite && .SetAccess in people[0].deeds
+				people[0] = {}
+				if !isClosedAgain {
+					people[0] = {
+						deeds   = {.SetAccess},
+						manager = entry,
+					}
 				}
-				rule = {}
-				if line.access != accessBefore {
-					rule.deeds = {.SetAccess}
-					rule.manager = entry
-				}
+				accessBefore = access
 			}
 			access = line.access
-			people[0] = rule
 			continue
 		case .SetDevices:
 			continue

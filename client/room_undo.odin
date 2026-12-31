@@ -424,7 +424,11 @@ State_lostQuestionText :: proc(state: ^State, place: RoomLostPlace) -> string {
 	memberBy, memberOn := State_lostEntryWords(state, place, place.member)
 	managerBy, managerOn := State_lostEntryWords(state, place, place.manager)
 	if place.userID == 0 {
-		text := "%s changed who can invite people to %s%s."
+		// What it was before is what the user can have back.
+		text := "%s changed %s%s: now only admins can invite people."
+		if place.access == .AdminInvite {
+			text = "%s changed %s%s: now every member can invite people."
+		}
 		return fmt.tprintf(text, managerBy, room, managerOn)
 	}
 	if place.userID == State_selfUserID(state, serverID) {

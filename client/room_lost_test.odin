@@ -150,15 +150,34 @@ testWhatIsLeftOfALostComputersDoings :: proc(t: ^testing.T) {
 			},
 		},
 		{
+			// Alice threw Mallory out on her laptop, and the thief lets them in again there.
 			"taken out, and in again by the laptop itself",
 			{
 				create,
-				{.Add, ALICE, D, BOB, true, {}},
-				{.Remove, ALICE, L, BOB, true, {}},
-				{.Add, ALICE, L, BOB, true, {}},
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.Remove, ALICE, L, MALLORY, true, {}},
+				mallory,
 			},
 			{},
+			{letIn},
+		},
+		{
+			"let in, and out again by the laptop itself",
+			{create, mallory, {.Remove, ALICE, L, MALLORY, true, {}}},
 			{},
+			{{MALLORY, {.TookOut}, .Open, ALICE}},
+		},
+		{
+			"no manager any more, and one again by the laptop itself",
+			{
+				create,
+				{.Add, ALICE, D, MALLORY, true, {}},
+				{.AddManager, ALICE, D, MALLORY, true, {}},
+				{.RemoveManager, ALICE, L, MALLORY, true, {}},
+				promoted,
+			},
+			{},
+			{{MALLORY, {.MadeManager}, .Open, ALICE}},
 		},
 		{
 			"taken out",
@@ -207,6 +226,26 @@ testWhatIsLeftOfALostComputersDoings :: proc(t: ^testing.T) {
 			{},
 		},
 		{
+			"who may invite: closed by the laptop, and open again",
+			{
+				{.Create, ALICE, D, ALICE, false, .MemberInvite},
+				{.SetAccess, ALICE, L, 0, true, .AdminInvite},
+				{.SetAccess, ALICE, L, 0, true, .MemberInvite},
+			},
+			{},
+			{{0, {.SetAccess}, .Open, ALICE}},
+		},
+		{
+			"who may invite, said twice",
+			{
+				create,
+				{.SetAccess, ALICE, L, 0, true, .MemberInvite},
+				{.SetAccess, ALICE, L, 0, true, .MemberInvite},
+			},
+			{},
+			{{0, {.SetAccess}, .Open, ALICE}},
+		},
+		{
 			"who may invite, and somebody else said so too",
 			{
 				create,
@@ -253,6 +292,10 @@ testWhatIsLeftOfALostComputersDoings :: proc(t: ^testing.T) {
 			by := question.member.version != 0 ? question.member : question.manager
 			append(&got, Expected{question.userID, question.deeds, question.status, by.byUserID})
 			testing.expect(t, question.deviceKey == L && question.toldAt == 0, test.what)
+			if .SetAccess in question.deeds {
+				// Undoing it never opens the room that is open now.
+				testing.expect_value(t, question.access, common.RoomLogAccess.AdminInvite)
+			}
 		}
 		testing.expectf(
 			t,

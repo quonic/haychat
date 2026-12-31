@@ -335,7 +335,19 @@ KeyStore_hearLostAnswer :: proc(store: ^KeyStore, answer: KeyStoreLostAnswer) ->
 		}
 	}
 	if len(store.lostAnswers) >= LOST_ANSWERS_MAX {
-		return false
+		// What the user says here has room before what another computer says, which can be a
+		// stolen one that nobody has missed yet.
+		told := -1
+		for known, index in store.lostAnswers {
+			if answer.toldBy == {} && known.toldBy != {} {
+				told = index
+				break
+			}
+		}
+		if told < 0 {
+			return false
+		}
+		ordered_remove(&store.lostAnswers, told)
 	}
 	append(&store.lostAnswers, answer)
 	return true

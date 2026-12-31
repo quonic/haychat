@@ -378,6 +378,19 @@ testTheLaterAnswerCounts :: proc(t: ^testing.T) {
 	testing.expect(t, !found, "expected the lost phone's answer gone")
 	_, found = KeyStore_lostAnswer(store, phone.key, 5, 9)
 	testing.expect(t, found, "expected the user's own answer about the phone")
+
+	// The tablet is stolen too, and has filled the list with answers. What the user says here goes
+	// in all the same, and nothing of another computer's.
+	for len(store.lostAnswers) < LOST_ANSWERS_MAX {
+		told := answer(true, 1, laptop.key)
+		told.roomID, told.deviceKey = 100 + len(store.lostAnswers), phone.key
+		append(&store.lostAnswers, told)
+	}
+	testing.expect(t, !hear(&store, laptop, answer(true, 900, phone.key)), "expected no room")
+	testing.expect(t, hear(&store, laptop, answer(false, 900)), "expected the user's own answer")
+	testing.expect_value(t, len(store.lostAnswers), LOST_ANSWERS_MAX)
+	_, found = KeyStore_lostAnswer(store, phone.key, 5, 9)
+	testing.expect(t, found, "expected the user's other answer still there")
 	free_all(context.temp_allocator)
 }
 

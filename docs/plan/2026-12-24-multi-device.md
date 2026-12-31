@@ -2691,6 +2691,12 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
   for what was done by somebody it had let in or made a manager, until the user says that this one may
   stay. The walk needs nothing from the time before, so a computer that was off, one that was restored
   and one that was added later ask the same.
+- **The last entry about somebody decides,** also when the lost computer has only put back what it
+  had changed. The user may have thrown Mallory out on the laptop, and the
+  thief lets them in again there: the log shows the same computer both times. So the user is asked
+  about everybody whose last entry is the lost computer's. That is more to read, and **All of these may
+  stay** answers it with one click. Changing back who may invite people never opens the room: "members
+  may invite" is always asked about, and undone to "admins invite".
 - **They are about all of it, whatever day the user named.** The dates in the log are the lost
   computer's own word.
 - **Entries that the server wrote** only ever take something away, so they answer a question and never
