@@ -52,6 +52,9 @@ import "core:time"
 //   by the user trusting the new key. "No bundle" does not clear it either, whether a fetch, a
 //   digest answer or the user list says so (E2EEUser_markWithoutBundle): it is as unsigned as a
 //   digest, and once it had replaced the warning, a digest naming the pin would read as Matches.
+// - #445: that the server does not provide a pinned account's key is known once it has answered
+//   about the account in this session. The user list is no such answer: it comes first after a
+//   sign-in, and does not say why there is no key, as the device lists in an answer do.
 // - Protocol 43 (#260): an account whose client has not published a version 2 bundle is
 //   Outdated, not "the server is not providing the key". That too is the server's word, so it
 //   counts only where it can be true: a pin that already holds an ML-KEM digest proves the
@@ -428,7 +431,9 @@ State_e2eeConnected :: proc(
 	State_e2eeConnectionReset(state, serverID)
 	State_e2eeSignedIn(state, serverID, device, signedInName)
 	for &user in e2ee.users {
-		if user.status == .Matches {
+		// What the server said in the last session is no answer in this one. A warning stays.
+		#partial switch user.status {
+		case .Matches, .NoBundle, .Outdated:
 			user.status = .Unknown
 		}
 	}
@@ -869,10 +874,12 @@ State_e2eeUserKeyChanged :: proc(state: ^State, serverID: int, bundle: common.Us
 
 // Checks one directory entry (from ServerUserList or ServerUserUpdated, which carry the
 // account's identity key and what the server holds of its bundle) against the pin: another
-// identity key than the pin is a key change and asks for the bundle; no bundle for a pinned user
-// is "the server is not providing the key", and only a version 1 bundle is Outdated. Neither of
-// those two replaces a key change or an invalid key. A current bundle for a pinned user who had
-// none, or an outdated one, is fetched (#285): only the bundle says whether it is the pinned one.
+// identity key than the pin is a key change and asks for the bundle. A current bundle for a pinned
+// user who had none, or an outdated one, is fetched (#285): only the bundle says whether it is the
+// pinned one. So is that of a pinned user whom the entry says to have none, or only a version 1
+// bundle after a version 2 one (#445): until the server answers, whoever writes to them waits.
+// Neither replaces a key change or an invalid key. Where the entry can be true as it is, for a user
+// without a pin and for a version 1 bundle of one who never had another, it counts.
 State_e2eeCheckDirectoryEntry :: proc(state: ^State, serverID: int, user: common.UserSummary) {
 	if State_e2eeDirectoryEntryNeedsBundle(state, serverID, user) {
 		State_e2eeRequestUserKeys(state, serverID, {user.id})
@@ -923,13 +930,20 @@ State_e2eeDirectoryEntryNeedsBundle :: proc(
 		// Only the bundle or its digest says whether it is the pinned one.
 		return entry.status == .NoBundle || entry.status == .Outdated
 	case .Outdated:
-		E2EEUser_markWithoutBundle(entry, .Outdated)
+		if !KeyPin_hasKEM(pin^) {
+			E2EEUser_markWithoutBundle(entry, .Outdated)
+			return false
+		}
+		fallthrough
 	case .None:
 		fallthrough
 	case:
-		E2EEUser_markWithoutBundle(entry, .NoBundle)
+		if entry.status != .Unknown && entry.status != .Matches {
+			return false // The server has said so, or there is a warning
+		}
+		entry.status = .Unknown
+		return !entry.wanted && !entry.digestWanted
 	}
-	return false
 }
 
 // After ServerUserList replaced the directory.
