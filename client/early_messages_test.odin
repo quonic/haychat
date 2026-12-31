@@ -249,6 +249,26 @@ testMessagesAreEarlyUntilTheirTimeIsOver :: proc(t: ^testing.T) {
 	expectOver(t, "hc444_slow", false, EARLY_MESSAGE_MAX_MS - 1, false)
 }
 
+// The removal can come in the first frame after a pause, before State_e2eeTick has dropped what is
+// over.
+@(test)
+testMessagesAreOverWithoutATick :: proc(t: ^testing.T) {
+	test: Test
+	begin(t, &test, "hc444_no_tick")
+	defer cacheTestDirectDeinit(&test.direct)
+	bob := &test.bob
+	cacheTestStart(bob, test.root)
+	bob.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	read(&test)
+	cacheTestPump(bob)
+	bob.e2eeNowOverrideMS += EARLY_MESSAGE_MAX_MS
+	user, _ := ServerE2EEState_findUser(&bob.e2ee[0], ALICE)
+	testing.expect_value(t, len(user.early), 3)
+	remove(&test)
+	hearRemoval(&test)
+	expect(t, &test, {})
+}
+
 // The file of a conversation with early messages stays open for no longer than they are early.
 @(test)
 testFilesOfEarlyMessagesAreClosed :: proc(t: ^testing.T) {
@@ -316,6 +336,19 @@ addComputerOfBob :: proc(bob: ^State) {
 	State_waitForKeyStores(bob)
 }
 
+// The server's answer about bob's mailbox: there is nothing in it.
+@(private = "file")
+readMailbox :: proc(bob: ^State) {
+	event := ClientTransportRuntimeEvent {
+		kind = .OwnMessagesReceived,
+		serverID = SERVER,
+		ownMessages = {isPage = true},
+	}
+	State_applyRuntimeEvent(bob, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+	State_e2eeTick(bob)
+}
+
 // Messages that only the background sync has read have no row. The mark is in the file. It is
 // bob's mailbox that was not read yet: the sync itself waits for the answer about alice's keys.
 @(test)
@@ -374,14 +407,7 @@ expectMailbox :: proc(t: ^testing.T, name: string, isRead: bool) {
 	cacheTestPump(bob)
 	dmTestApplyKeys(bob, nil, {ALICE})
 	if isRead {
-		event := ClientTransportRuntimeEvent {
-			kind = .OwnMessagesReceived,
-			serverID = SERVER,
-			ownMessages = {isPage = true},
-		}
-		State_applyRuntimeEvent(bob, &event)
-		ClientTransportRuntimeEvent_deinit(&event)
-		State_e2eeTick(bob)
+		readMailbox(bob)
 	}
 	remove(&test)
 	hearRemoval(&test)
@@ -578,7 +604,9 @@ expectSyncedDelete :: proc(t: ^testing.T, name: string, outcome: Outcome) {
 	syncTestDelete(&sync, sync.rows[0], deletion.signature, deletion.signer)
 	syncTestRun(bob, sync.server)
 	expectKept(t, bob, hidden = 1, erased = 0)
-	#partial switch outcome {
+	switch outcome {
+	case .Answered:
+		readMailbox(bob)
 	case .Removed:
 		TestDeviceAccount_remove(&account, phone, REMOVED_AT)
 		removal := TestDeviceAccount_list(account, REMOVED_AT)
@@ -596,6 +624,30 @@ expectSyncedDelete :: proc(t: ^testing.T, name: string, outcome: Outcome) {
 @(test)
 testSyncedDeletesByARemovedDeviceEraseNothing :: proc(t: ^testing.T) {
 	expectSyncedDelete(t, "hc444_sync_delete_removed", .Removed)
+}
+
+@(test)
+testSyncedDeletesWaitForTheAnswer :: proc(t: ^testing.T) {
+	expectSyncedDelete(t, "hc444_sync_delete_answered", .Answered)
+}
+
+// A notice about a message that is not loaded is judged once. While the answer is due it only hides
+// the message in the file, and afterwards it erases it.
+@(test)
+testDeletesOfMessagesThatAreNotLoaded :: proc(t: ^testing.T) {
+	test: Test
+	begin(t, &test, "hc444_delete_unloaded")
+	defer cacheTestDirectDeinit(&test.direct)
+	bob := &test.bob
+	read(&test)
+	cacheTestPump(bob)
+	cacheTestStart(bob, test.root)
+	hearDelete(&test, test.rows[1], signDelete(&test.alice, test.serverKey, test.rows[1]))
+	testing.expect(t, dmTestEntry(bob, ALICE, 101) == nil, "expected no row")
+	expectKept(t, bob, hidden = 1, erased = 0)
+	dmTestApplyKeys(bob, nil, {ALICE})
+	hearDelete(&test, test.rows[0], signDelete(&test.alice, test.serverKey, test.rows[0]))
+	expectKept(t, bob, hidden = 1, erased = 1)
 }
 
 @(test)
