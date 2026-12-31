@@ -98,6 +98,18 @@ hearRemoval :: proc(test: ^Test, inKeys := false) {
 	ClientTransportRuntimeEvent_deinit(&event)
 }
 
+// Another server, on which bob knows alice too, names the removal.
+@(private = "file")
+hearElsewhere :: proc(test: ^Test) {
+	bob := &test.bob
+	here, _ := KeyStore_pin(&State_e2eeServer(bob, SERVER).store, ALICE)
+	pin := KeyPin_clone(here^)
+	_, err := common.KnownDeviceLists_learn(&pin.known, test.removal)
+	assert(err == .None, "expected the removal learned")
+	append(&State_e2eeServer(bob, SERVER + 1).store.pins, pin)
+	State_e2eeShareLists(bob, pin.known.accountKey)
+}
+
 @(private = "file")
 expectRows :: proc(
 	t: ^testing.T,
@@ -520,9 +532,16 @@ testDeletesByARemovedDeviceSaySoBeforeTheMailbox :: proc(t: ^testing.T) {
 }
 
 // alice's phone deleted a message that bob's computer has. Until it is known whether the phone was
-// removed, that is the server's word, which erases nothing.
+// removed, that is the server's word, which erases nothing. elsewhere: another server names the
+// removal, and this one has not answered yet.
 @(private = "file")
-expectDelete :: proc(t: ^testing.T, name: string, outcome: Outcome, inPage: bool) {
+expectDelete :: proc(
+	t: ^testing.T,
+	name: string,
+	outcome: Outcome,
+	inPage: bool,
+	elsewhere := false,
+) {
 	test: Test
 	begin(t, &test, name)
 	defer cacheTestDirectDeinit(&test.direct)
@@ -551,8 +570,13 @@ expectDelete :: proc(t: ^testing.T, name: string, outcome: Outcome, inPage: bool
 		dmTestApplyKeys(bob, nil, {ALICE})
 	case .Removed:
 		remove(&test)
-		hearRemoval(&test)
-		dmTestApplyKeys(bob, nil, {ALICE})
+		if elsewhere {
+			hearElsewhere(&test)
+			State_e2eeTick(bob)
+		} else {
+			hearRemoval(&test)
+			dmTestApplyKeys(bob, nil, {ALICE})
+		}
 	case .Silence:
 		bob.e2eeNowOverrideMS += EARLY_MESSAGE_MAX_MS - 1
 		State_e2eeTick(bob)
@@ -575,6 +599,11 @@ testDeletesWaitForTheAnswer :: proc(t: ^testing.T) {
 @(test)
 testDeletesByARemovedDeviceEraseNothing :: proc(t: ^testing.T) {
 	expectDelete(t, "hc444_delete_removed", .Removed, false)
+}
+
+@(test)
+testDeletesByADeviceRemovedElsewhereEraseNothing :: proc(t: ^testing.T) {
+	expectDelete(t, "hc444_delete_elsewhere", .Removed, false, elsewhere = true)
 }
 
 @(test)

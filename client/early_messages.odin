@@ -322,7 +322,8 @@ E2EEUser_dropEarlyOver :: proc(
 }
 
 // The pins of accountKey, on any server, learned lists (State_e2eeShareLists): marks the early
-// messages whose device is removed by now.
+// messages whose device is removed by now, and has the deletes that wait looked at again. Their
+// device may be one that another server has just said is removed.
 State_earlyMessagesHearLists :: proc(state: ^State, accountKey: common.IdentityPublicKeyBytes) {
 	nowMS := State_e2eeNowMS(state)
 	for &e2ee in state.e2ee {
@@ -331,7 +332,13 @@ State_earlyMessagesHearLists :: proc(state: ^State, accountKey: common.IdentityP
 			continue
 		}
 		user, found := ServerE2EEState_findUser(&e2ee, pin.userID)
-		if !found || len(user.early) == 0 {
+		if !found {
+			continue
+		}
+		for _, early in user.earlyDeletes {
+			e2ee.deletesDue ||= !early.isOver
+		}
+		if len(user.early) == 0 {
 			continue
 		}
 		removed := make(map[EarlyMessageRef]MessageDeviceView, context.temp_allocator)
