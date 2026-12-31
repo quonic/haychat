@@ -68,7 +68,6 @@ contactDeviceTime :: proc(seconds: u64) -> i64 {
 	return i64(min(seconds, u64(max(i64))))
 }
 
-@(private = "file")
 State_contactPin :: proc(state: ^State, serverID, userID: int) -> ^KeyPin {
 	index := State_e2eeServerIndex(state^, serverID)
 	if index < 0 || userID <= 0 {
