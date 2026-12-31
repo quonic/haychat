@@ -323,7 +323,13 @@ State_e2eeSendKeyRequests :: proc(
 // something else now.
 State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
 	State_earlyMessagesSettle(state)
-	changed = State_roomLogsTick(state)
+	for index in 0 ..< len(state.e2ee) {
+		if state.e2ee[index].deletesDue {
+			State_directKeysChanged(state, state.e2ee[index].serverID)
+			changed = true
+		}
+	}
+	changed |= State_roomLogsTick(state)
 	State_keySealsTick(state)
 	for &e2ee in state.e2ee {
 		if e2ee.publishRetryMS != 0 &&

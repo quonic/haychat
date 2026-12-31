@@ -19,6 +19,10 @@ import "../common"
 //   (State_earlyMessagesSettle). So it does after EARLY_MESSAGE_MAX_MS: a server that stays silent
 //   must not keep everything that is read early, since a computer that a contact replaces a month
 //   later would mark all of it.
+//
+// A delete waits in the same way, and as long: what a device deleted that was removed is the
+// server's word, and must not erase anything from the message cache. Until the answer is here it
+// counts as that, and then it is looked at again (State_deleteIsEarly).
 
 // How long a message can be early.
 EARLY_MESSAGE_MAX_MS :: 60_000
@@ -35,6 +39,17 @@ EarlyMessage :: struct {
 	sentUS:    i64, // By the server, Unix µs; negative when it is not known
 	isLive:    bool, // It came as it was sent, and not with a page (messageDeviceSettle)
 	checkedMS: i64, // State_e2eeNowMS
+}
+
+EarlyDeleteRef :: struct {
+	kind:           MessageCacheConversationKind,
+	conversationID: int, // The room, or the other account
+	messageID:      int,
+}
+
+EarlyDelete :: struct {
+	checkedMS: i64,
+	isOver:    bool, // Its time is over. It stays here, or it would begin again
 }
 
 @(private = "file")
@@ -114,10 +129,60 @@ State_messageWasChecked :: proc(
 		isLive    = isLive,
 		checkedMS = State_e2eeNowMS(state),
 	}
-	if len(user.early) == 0 {
-		user.earlyUntilMS = message.checkedMS + EARLY_MESSAGE_MAX_MS
-	}
+	E2EEUser_earlyBegins(user, message.checkedMS)
 	user.early[ref] = message
+}
+
+@(private = "file")
+E2EEUser_earlyBegins :: proc(user: ^E2EEUser, nowMS: i64) {
+	untilMS := nowMS + EARLY_MESSAGE_MAX_MS
+	hasOlder := len(user.early) > 0 || len(user.earlyDeletes) > 0
+	user.earlyUntilMS = hasOlder ? min(user.earlyUntilMS, untilMS) : untilMS
+}
+
+// Whether a delete by userID, whose device may delete as far as is known, has to wait for an answer
+// that may say otherwise. This computer's own never does. When one does not any more, it is looked
+// at again (State_directKeysChanged).
+State_deleteIsEarly :: proc(
+	state: ^State,
+	serverID, userID: int,
+	ref: EarlyDeleteRef,
+	signedBy: MessageSignedBy,
+) -> bool {
+	if signedBy.verdict != .Check || signedBy.device.state != .Current {
+		return false
+	}
+	if ownKey, ok := Config_deviceKey(state.config); ok && signedBy.deviceKey == ownKey {
+		return false
+	}
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 || !State_accountAnswerIsDue(state, &state.e2ee[index], userID) {
+		return false
+	}
+	nowMS := State_e2eeNowMS(state)
+	user := ServerE2EEState_user(&state.e2ee[index], userID)
+	if known, found := user.earlyDeletes[ref]; found {
+		return !known.isOver && nowMS - known.checkedMS < EARLY_MESSAGE_MAX_MS
+	}
+	E2EEUser_earlyBegins(user, nowMS)
+	user.earlyDeletes[ref] = {
+		checkedMS = nowMS,
+	}
+	return true
+}
+
+// Whether a delete that was early still waits.
+State_deleteWaits :: proc(state: ^State, serverID, userID: int, ref: EarlyDeleteRef) -> bool {
+	index := State_e2eeServerIndex(state^, serverID)
+	if index < 0 {
+		return false
+	}
+	user, found := ServerE2EEState_findUser(&state.e2ee[index], userID)
+	if !found {
+		return false
+	}
+	early, isKnown := user.earlyDeletes[ref]
+	return isKnown && !early.isOver
 }
 
 // The message cache has the message or the edit. One that it remembers from an earlier run was
@@ -164,28 +229,32 @@ State_earlyConversations :: proc(
 }
 
 // Drops the early messages of accounts about which nothing is due any more, and those whose time is
-// over.
+// over. Deletes that waited for it have to be looked at again then (ServerE2EEState.deletesDue).
 State_earlyMessagesSettle :: proc(state: ^State) {
 	nowMS := State_e2eeNowMS(state)
 	for &e2ee in state.e2ee {
 		// Without a connection nothing was answered: the next session asks again.
 		isConnected := State_isServerConnected(state, e2ee.serverID)
 		for &user in e2ee.users {
-			if len(user.early) == 0 {
+			if len(user.early) == 0 && len(user.earlyDeletes) == 0 {
 				continue
 			}
 			if isConnected && !State_accountAnswerIsDue(state, &e2ee, user.userID) {
+				for _, early in user.earlyDeletes {
+					e2ee.deletesDue ||= !early.isOver
+				}
 				delete(user.early)
-				user.early = nil
+				delete(user.earlyDeletes)
+				user.early, user.earlyDeletes = nil, nil
 			} else if nowMS >= user.earlyUntilMS {
-				E2EEUser_dropEarlyOver(&user, nowMS)
+				e2ee.deletesDue |= E2EEUser_dropEarlyOver(&user, nowMS)
 			}
 		}
 	}
 }
 
 @(private = "file")
-E2EEUser_dropEarlyOver :: proc(user: ^E2EEUser, nowMS: i64) {
+E2EEUser_dropEarlyOver :: proc(user: ^E2EEUser, nowMS: i64) -> (hasDeletes: bool) {
 	over := make([dynamic]EarlyMessageRef, context.temp_allocator)
 	user.earlyUntilMS = max(i64)
 	for ref, message in user.early {
@@ -198,6 +267,18 @@ E2EEUser_dropEarlyOver :: proc(user: ^E2EEUser, nowMS: i64) {
 	for ref in over {
 		delete_key(&user.early, ref)
 	}
+	for _, &early in user.earlyDeletes {
+		if early.isOver {
+			continue
+		}
+		untilMS := early.checkedMS + EARLY_MESSAGE_MAX_MS
+		if nowMS >= untilMS {
+			early.isOver, hasDeletes = true, true
+		} else {
+			user.earlyUntilMS = min(user.earlyUntilMS, untilMS)
+		}
+	}
+	return
 }
 
 // The pins of accountKey, on any server, learned lists (State_e2eeShareLists): marks the early

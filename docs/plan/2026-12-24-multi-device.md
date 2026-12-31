@@ -737,6 +737,11 @@ count only for what was read in the last 60: the messages before that stay witho
 with a removal that was made later. A hostile server gains nothing by it, since it can keep the
 removal back altogether.
 
+A **delete** waits in the same way and for as long. What a removed device deleted is the server's
+word, which hides a message and erases nothing. While the answer is due, a delete by another device
+counts as that, and the row says "Removed by the server". With the answer, or after the 60 seconds,
+it is the author's, and the message is erased.
+
 *What this costs:* people replace computers all the time, and after that the old messages have the
 warning, although nothing is wrong with them:
 

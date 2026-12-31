@@ -370,6 +370,40 @@ testRoomMessagesReadBeforeTheAnswer :: proc(t: ^testing.T) {
 	)
 }
 
+// A delete before the answer is the server's word until then, and afterwards the author's unless
+// the answer names the removal.
+@(test)
+testRoomDeletesBeforeTheAnswer :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	both := testListNames(net.both)
+	expectText :: proc(t: ^testing.T, net: ^RoomNet, id: int, expected: string) {
+		text, _, _ := roomMessageDisplay(&net.bob, SERVER, heard(net, id)^)
+		testing.expect_value(t, text, expected)
+	}
+	for isRemoved, index in ([]bool{false, true}) {
+		id := 40 + index
+		testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+		desktopKey := signingKey(&net, net.account.first, both)
+		hear(&net, said(&net, id, "by the desktop", desktopKey))
+		hearDelete(&net, id, signingKey(&net, net.laptop, both))
+		expectText(t, &net, id, MESSAGE_REMOVED_BY_SERVER_TEXT)
+		if isRemoved {
+			TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
+			removal := TestDeviceAccount_list(net.account, REMOVED_AT)
+			testApplyDeviceLists(&net.bob, SERVER, ALICE, removal)
+		}
+		dmTestApplyKeys(&net.bob, nil, {ALICE})
+		expectText(
+			t,
+			&net,
+			id,
+			isRemoved ? MESSAGE_REMOVED_BY_SERVER_TEXT : MESSAGE_DELETED_TEXT,
+		)
+	}
+}
+
 // A live message arrived afterwards in both orders, whatever date the server gives it. So did one
 // by the account key of an account that is locked by now: in a page that one would have no mark.
 @(private = "file")
@@ -510,6 +544,7 @@ testRoomEditsAndDeletesByDevices :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the edit to wait and the message gone, got %v, %q", view, text),
 	)
 	testApplyDeviceLists(&net.bob, SERVER, ALICE, three)
+	dmTestApplyKeys(&net.bob, nil, {ALICE})
 	text, _, _ = roomMessageDisplay(&net.bob, SERVER, heard(&net, 52)^)
 	assert(
 		heard(&net, 50).edit.shownContent == "with the new list" && text == MESSAGE_DELETED_TEXT,
@@ -528,9 +563,7 @@ testRoomEditsAndDeletesByDevices :: proc(t: ^testing.T) {
 		fmt.tprintf("expected the edit refused, got %v", view),
 	)
 
-	// The server answers, and then the laptop is removed. Its edit is shown with the warning, its
-	// delete is the server's word.
-	dmTestApplyKeys(&net.bob, nil, {ALICE})
+	// The laptop is removed. Its edit is shown with the warning, its delete is the server's word.
 	TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
 	testApplyDeviceLists(&net.bob, SERVER, ALICE, TestDeviceAccount_list(net.account, REMOVED_AT))
 	assert(rowOf(&net, 50).deviceNote == "", "expected the edit read before it unmarked")

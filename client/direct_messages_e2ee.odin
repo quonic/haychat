@@ -637,6 +637,9 @@ State_directKeyMayArrive :: proc(state: ^State, serverID, userID: int) -> bool {
 // the plaintext switch off wherever encryption works again.
 State_directKeysChanged :: proc(state: ^State, serverID: int) {
 	State_earlyMessagesSettle(state)
+	if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
+		state.e2ee[index].deletesDue = false
+	}
 	State_directReopenPending(state, serverID)
 	State_messageSyncKeysChanged(state, serverID)
 	State_directClearQueueStatus(state, serverID)

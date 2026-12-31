@@ -398,6 +398,188 @@ testMessagesAfterTheMailboxStayUnmarked :: proc(t: ^testing.T) {
 	expectMailbox(t, "hc444_mailbox_read", true)
 }
 
+// How the wait of a delete ends.
+@(private = "file")
+Outcome :: enum u8 {
+	Answered, // Nothing was removed
+	Removed,
+	Silence, // For as long as a message is early
+}
+
+// What alice's phone signs a delete of row with, or bob's computer.
+@(private = "file")
+signDelete :: proc(
+	state: ^State,
+	serverKey: common.IdentityPublicKeyBytes,
+	row: CacheTestRow,
+) -> common.MessageDeletion {
+	key, failure := State_messageSigningKey(state, SERVER)
+	assert(failure == "", failure)
+	isBobs := row.senderID == DM_E2EE_TEST_BOB
+	signature, ok := common.signDirectMessageDelete(
+		{
+			serverIdentityPublicKey = serverKey,
+			conversationID = isBobs ? ALICE : DM_E2EE_TEST_BOB,
+			senderUserID = row.senderID,
+			original = row.clientMessageID,
+		},
+		key,
+	)
+	assert(ok, "expected the delete signed")
+	return {signature = signature, signer = common.MessageSigningKey_signer(key)}
+}
+
+@(private = "file")
+hearDelete :: proc(test: ^Test, row: CacheTestRow, deletion: common.MessageDeletion) {
+	event := ClientTransportRuntimeEvent {
+		kind            = .MessageDeleted,
+		serverID        = SERVER,
+		editKind        = .Direct,
+		senderID        = row.senderID,
+		peerUserID      = row.senderID == ALICE ? DM_E2EE_TEST_BOB : ALICE,
+		messageID       = row.id,
+		messageDeletion = deletion,
+	}
+	event.messageDeletion.deletedAt = strings.clone(CACHE_TEST_TIME)
+	State_applyRuntimeEvent(&test.bob, &event)
+	ClientTransportRuntimeEvent_deinit(&event)
+}
+
+@(private = "file")
+expectKept :: proc(
+	t: ^testing.T,
+	bob: ^State,
+	hidden, erased: int,
+	loc := #caller_location,
+) {
+	counts := cacheTestStats(bob, ALICE)
+	testing.expect_value(t, counts.hidden, hidden, loc = loc)
+	testing.expect_value(t, counts.erased, erased, loc = loc)
+}
+
+// alice's phone deleted a message that bob's computer has. Until it is known whether the phone was
+// removed, that is the server's word, which erases nothing.
+@(private = "file")
+expectDelete :: proc(t: ^testing.T, name: string, outcome: Outcome, inPage: bool) {
+	test: Test
+	begin(t, &test, name)
+	defer cacheTestDirectDeinit(&test.direct)
+	bob := &test.bob
+	read(&test)
+	cacheTestPump(bob)
+	cacheTestStart(bob, test.root)
+	bob.e2eeNowOverrideMS = E2EE_RETRY_TEST_START_MS
+	read(&test)
+	cacheTestPump(bob)
+	deletion := signDelete(&test.alice, test.serverKey, test.rows[1])
+	if inPage {
+		row := test.rows[1]
+		row.deleted, row.deletion = true, deletion.signature
+		testNoteSigner(row.clientMessageID, deletion.signer, isDelete = true)
+		cacheTestDirectPage(&test.direct, {test.rows[0], row})
+	} else {
+		hearDelete(&test, test.rows[1], deletion)
+	}
+	status := &dmTestEntry(bob, ALICE, 101).edit.deleteStatus
+	testing.expect_value(t, status^, MessageDeleteStatus.Server)
+	expectKept(t, bob, hidden = 1, erased = 0)
+	switch outcome {
+	case .Answered:
+		dmTestApplyKeys(bob, nil, {ALICE})
+	case .Removed:
+		remove(&test)
+		hearRemoval(&test)
+		dmTestApplyKeys(bob, nil, {ALICE})
+	case .Silence:
+		bob.e2eeNowOverrideMS += EARLY_MESSAGE_MAX_MS - 1
+		State_e2eeTick(bob)
+		testing.expect_value(t, status^, MessageDeleteStatus.Server)
+		bob.e2eeNowOverrideMS += 1
+		State_e2eeTick(bob)
+	}
+	isAuthors := outcome != .Removed
+	testing.expect_value(t, status^, isAuthors ? MessageDeleteStatus.Author : .Server)
+	expectKept(t, bob, hidden = isAuthors ? 0 : 1, erased = isAuthors ? 1 : 0)
+}
+
+@(test)
+testDeletesWaitForTheAnswer :: proc(t: ^testing.T) {
+	expectDelete(t, "hc444_delete_answered", .Answered, false)
+}
+
+@(test)
+testDeletesByARemovedDeviceEraseNothing :: proc(t: ^testing.T) {
+	expectDelete(t, "hc444_delete_removed", .Removed, false)
+}
+
+@(test)
+testDeletesInAPageByARemovedDeviceEraseNothing :: proc(t: ^testing.T) {
+	expectDelete(t, "hc444_delete_page", .Removed, true)
+}
+
+@(test)
+testDeletesDoNotWaitForEver :: proc(t: ^testing.T) {
+	expectDelete(t, "hc444_delete_silence", .Silence, false)
+}
+
+// The same when only the background sync hears of the delete.
+@(private = "file")
+expectSyncedDelete :: proc(t: ^testing.T, name: string, outcome: Outcome) {
+	sync: SyncTest
+	syncTestInit(t, &sync, name)
+	defer syncTestDeinit(&sync)
+	account, phone := cacheTestDirectPhone(&sync.cache)
+	bob := &sync.bob
+	syncTestMessage(&sync, "deleted")
+	addComputerOfBob(bob)
+	syncTestSignIn(&sync)
+	syncTestRun(bob, sync.server)
+	syncTestSignIn(&sync) // With an unread mailbox again
+	deletion := signDelete(&sync.alice, sync.serverKey, sync.rows[0])
+	syncTestDelete(&sync, sync.rows[0], deletion.signature, deletion.signer)
+	syncTestRun(bob, sync.server)
+	expectKept(t, bob, hidden = 1, erased = 0)
+	#partial switch outcome {
+	case .Removed:
+		TestDeviceAccount_remove(&account, phone, REMOVED_AT)
+		removal := TestDeviceAccount_list(account, REMOVED_AT)
+		testApplyDeviceLists(bob, SERVER, ALICE, removal)
+	case .Silence:
+		syncTestAdvance(&sync, EARLY_MESSAGE_MAX_MS)
+		State_e2eeTick(bob)
+	}
+	syncTestRun(bob, sync.server)
+	isAuthors := outcome != .Removed
+	expectKept(t, bob, hidden = isAuthors ? 0 : 1, erased = isAuthors ? 1 : 0)
+	testing.expect_value(t, len(syncTestConversation(bob).open), 0)
+}
+
+@(test)
+testSyncedDeletesByARemovedDeviceEraseNothing :: proc(t: ^testing.T) {
+	expectSyncedDelete(t, "hc444_sync_delete_removed", .Removed)
+}
+
+@(test)
+testSyncedDeletesDoNotWaitForEver :: proc(t: ^testing.T) {
+	expectSyncedDelete(t, "hc444_sync_delete_silence", .Silence)
+}
+
+// This computer is not removed: what it deletes itself is erased at once.
+@(test)
+testOwnDeletesDoNotWait :: proc(t: ^testing.T) {
+	test: Test
+	cacheTestDirectInit(t, &test.direct, "hc444_own_delete")
+	defer cacheTestDirectDeinit(&test.direct)
+	row := cacheTestDirectSend(&test.direct, "by bob", fromBob = true)^
+	addComputerOfBob(&test.bob)
+	cacheTestDirectPage(&test.direct, {row})
+	cacheTestPump(&test.bob)
+	hearDelete(&test, row, signDelete(&test.bob, test.serverKey, row))
+	status := dmTestEntry(&test.bob, ALICE, row.id).edit.deleteStatus
+	testing.expect_value(t, status, MessageDeleteStatus.Author)
+	expectKept(t, &test.bob, hidden = 0, erased = 1)
+}
+
 // An encrypted room, which carol reads: a message by alice's laptop, and its edit.
 @(private = "file")
 expectRoom :: proc(t: ^testing.T, name: string, removalFirst: bool) {

@@ -878,8 +878,11 @@ State_messageSyncReadiness :: proc(
 		}
 	case .Sender, .Device:
 		userID := key.kind == .Direct ? key.id : open.senderUserID
-		// What the server said of them in this session, and of whom it could say nothing.
-		said := [2]u8{u8(State_e2eeServerKeyStatus(state, serverID, userID)), 0}
+		// What the server said of them in this session, of whom it could say nothing, and whether a
+		// delete waits for it.
+		said := [3]u8{u8(State_e2eeServerKeyStatus(state, serverID, userID)), 0, 0}
+		early := EarlyDeleteRef{key.kind, key.id, open.messageID}
+		said[2] = u8(State_deleteWaits(state, serverID, open.senderUserID, early))
 		if index := State_e2eeServerIndex(state^, serverID); index >= 0 {
 			user, found := ServerE2EEState_findUser(&state.e2ee[index], open.senderUserID)
 			said[1] = found ? u8(len(user.unknownSigners)) : 0

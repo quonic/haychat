@@ -723,7 +723,8 @@ messageDeleteKey :: proc(signedBy: MessageSignedBy) -> Maybe(common.VerifyingKey
 }
 
 // messageDeleteCheck, asking the server for the device or the list that is missing here. waits: its
-// answer may still make the delete the author's.
+// answer may still make the delete the author's. While it may also say that the device was removed,
+// the delete is the server's word (early_messages.odin).
 State_messageDeleteVerdict :: proc(
 	state: ^State,
 	serverID: int,
@@ -739,6 +740,17 @@ State_messageDeleteVerdict :: proc(
 	status, signedBy = messageDeleteCheck(check, deletion, isLive)
 	if signedBy.device.state == .Waiting {
 		waits = State_messageSignerWaits(state, serverID, check.senderUserID, deletion.signer)
+	}
+	isRoom := check.kind == .Room
+	ref := EarlyDeleteRef {
+		kind           = isRoom ? .Room : .Direct,
+		conversationID = isRoom \
+		? check.conversationID \
+		: messageChangePeerUserID(state, serverID, check),
+		messageID      = check.messageID,
+	}
+	if State_deleteIsEarly(state, serverID, check.senderUserID, ref, signedBy) {
+		return .Server, nil, true
 	}
 	return status, messageDeleteKey(signedBy), waits
 }

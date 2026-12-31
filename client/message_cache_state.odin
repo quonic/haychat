@@ -930,6 +930,11 @@ State_messageCacheRemoveUnloaded :: proc(
 	if known, ok := State_senderDevices(state, event.serverID, roomID, event.senderID).?; ok {
 		signedBy = messageSignedBy(known, deletion.signer)
 		messageDeviceSettle(&signedBy.device, deletion.deletedAt, isLive = true)
+		// Nobody looks at this notice again: the sync has the delete too, or the next page.
+		ref := EarlyDeleteRef{kind, id, event.messageID}
+		if State_deleteIsEarly(state, event.serverID, event.senderID, ref, signedBy) {
+			signedBy = {}
+		}
 	}
 	remove := MessageCacheRemove {
 		senderUserID = event.senderID,

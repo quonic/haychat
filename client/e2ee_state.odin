@@ -151,7 +151,8 @@ E2EEUser :: struct {
 	// those that were marked afterwards (early_messages.odin). Owned.
 	early:        map[EarlyMessageRef]EarlyMessage,
 	marked:       map[EarlyMessageRef]struct{},
-	earlyUntilMS: i64, // When the oldest of early is over (State_e2eeNowMS)
+	earlyDeletes: map[EarlyDeleteRef]EarlyDelete,
+	earlyUntilMS: i64, // When the oldest of them is over (State_e2eeNowMS)
 }
 
 E2EEUser_deinit :: proc(user: ^E2EEUser) {
@@ -162,6 +163,7 @@ E2EEUser_deinit :: proc(user: ^E2EEUser) {
 	delete(user.unknownSigners)
 	delete(user.early)
 	delete(user.marked)
+	delete(user.earlyDeletes)
 	user^ = {}
 }
 
@@ -204,6 +206,8 @@ ServerE2EEState :: struct {
 	// their way have had no answer (0: none is on its way).
 	keyRetry:           E2EERetry,
 	keysWaitingSinceMS: i64,
+	// Deletes that waited for an answer are to be looked at again (State_earlyMessagesSettle).
+	deletesDue:         bool,
 	// The account whose lists are on their way to the server, and when the next may go
 	// (e2ee_devices.odin).
 	listUploadUserID:   int,
