@@ -19,7 +19,8 @@ import "core:slice"
 
 // Without an answer after this a page is asked for again. The server does not say when it cannot.
 OWN_MESSAGES_FETCH_TIMEOUT_MS :: 60_000
-// When messages that wait for a list, or that could not be stored, are read again.
+// When messages that wait for a list, or that could not be stored, are read again. The same goes
+// for own-messages.dat when it could not be written.
 OWN_MESSAGES_WAIT_MIN_MS :: 10_000
 OWN_MESSAGES_WAIT_MAX_MS :: 10 * 60_000
 // How long a restored computer waits for the others (plan 10.4).
@@ -189,6 +190,9 @@ State_receiveOwnMessages :: proc(
 	if payload.missed {
 		// Said again until it is confirmed, which it is once the question is on the disk.
 		session.missedNoted = State_askForEverything(state)
+		if !session.missedNoted {
+			OwnMessageSession_readAgain(session, State_e2eeNowMS(state))
+		}
 	}
 }
 
@@ -248,8 +252,7 @@ State_receiveOwnMessage :: proc(
 	if err != .None {
 		fmt.println("[Warning] A message from another computer of this account does not open:", err)
 		// The device that sent it counts it as told.
-		State_askForEverything(state)
-		return .Done
+		return State_askForEverything(state) ? .Done : .NotStored
 	}
 	items, _ := common.readOwnItems(plaintext)
 	from := OwnItemFrom{serverID, device.deviceKey, items.saidAt}

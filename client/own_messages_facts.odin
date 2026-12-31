@@ -265,7 +265,8 @@ State_ownMessages :: proc(state: ^State) -> (own: ^OwnMessages, ok: bool) {
 	return own, true
 }
 
-// Writes the file. In memory only it needs none.
+// Writes the file. In memory only it needs none. After a failure the periodic work leaves the disk
+// alone for a while, longer each time.
 State_ownMessagesSave :: proc(state: ^State, options := FileWriteOptions{}) -> bool {
 	own := &state.ownMessages
 	own.savedMS = State_e2eeNowMS(state)
@@ -275,10 +276,17 @@ State_ownMessagesSave :: proc(state: ^State, options := FileWriteOptions{}) -> b
 		defer delete(data)
 		if ok, reason := keyStoreWriteFile(own.path, data, options); !ok {
 			fmt.println("[Warning] Could not note what the other computers were told:", reason)
+			own.saveWaitMS = clamp(
+				2 * own.saveWaitMS,
+				OWN_MESSAGES_WAIT_MIN_MS,
+				OWN_MESSAGES_WAIT_MAX_MS,
+			)
+			own.saveNextMS = own.savedMS + own.saveWaitMS
 			return false
 		}
 	}
 	own.isChanged = false
+	own.saveNextMS, own.saveWaitMS = 0, 0
 	return true
 }
 

@@ -2215,7 +2215,7 @@ It is the reason for 6B.
 | It ends after | Then |
 | --- | --- |
 | a contact, room or name was written, before `own-messages.dat` | The next start looks through everything, finds the hash changed, and tells it |
-| an item was queued | It is in the file, flushed. If it could not be written, whoever queued it hears that and nothing is sent. |
+| an item was queued | It is in the file, flushed. If it could not be written, whoever queued it hears that and nothing is sent. An earlier item of the same subject stays. The client writes the file again after ten seconds, and then less and less often, down to every ten minutes. |
 | a message was sent, before the server's answer | It is sent again. The other one takes it twice. |
 | the server's answer, before the file (up to a second later) | The same |
 | what a message said was written to the key store, before it was confirmed | The server sends it again, and it changes nothing |

@@ -117,6 +117,9 @@ OwnMessages :: struct {
 	// The file does not have all of this yet, and when it was last written.
 	isChanged:  bool,
 	savedMS:    i64,
+	// The disk did not take it: when it is tried again, and the pause before that.
+	saveNextMS: i64,
+	saveWaitMS: i64,
 	// When the key stores and the config are looked through for something new; 0: nothing changed.
 	contactsMS: i64,
 	headsMS:    i64,
@@ -190,6 +193,8 @@ State_queueOwnItem :: proc(
 		}
 		told.devices = others
 	}
+	before: OwnTold
+	place := -1
 	for &other, index in own.told {
 		if other.kind != item.kind || other.subject != told.subject {
 			continue
@@ -198,7 +203,7 @@ State_queueOwnItem :: proc(
 		   slice.equal(other.devices[:], told.devices[:]) {
 			return true
 		}
-		OwnTold_deinit(&other)
+		before, place = other, index
 		ordered_remove(&own.told, index)
 		break
 	}
@@ -206,8 +211,21 @@ State_queueOwnItem :: proc(
 	own.number += 1
 	told.number = own.number
 	append(&own.told, told)
+	wasChanged := own.isChanged
+	if !State_ownMessagesSave(state, {.Flush}) {
+		// What is not on the disk is not sent. What it was to replace is there, and still counts.
+		OwnTold_deinit(&told)
+		pop(&own.told)
+		own.number -= 1
+		if place >= 0 {
+			inject_at(&own.told, place, before)
+		}
+		own.isChanged = wasChanged
+		return false
+	}
+	OwnTold_deinit(&before)
 	own.nextMS = 0
-	return State_ownMessagesSave(state, {.Flush})
+	return true
 }
 
 ownDigest :: proc(kind: common.OwnItemKind, parts: ..[]u8) -> (digest: OwnDigest) {
@@ -508,13 +526,12 @@ State_ownMessagesTidy :: proc(state: ^State) {
 		isNew ||= len(own.servers) > 0 && !slice.contains(own.servers[:], server)
 	}
 	if !slice.equal(own.servers[:], servers[:]) || isNew {
-		if isNew && !State_askForEverything(state) {
-			return // later
+		if !isNew || State_askForEverything(state) {
+			clear(&own.servers)
+			append(&own.servers, ..servers[:])
+			own.kinds = OWN_KINDS_KNOWN
+			own.isChanged = true
 		}
-		clear(&own.servers)
-		append(&own.servers, ..servers[:])
-		own.kinds = OWN_KINDS_KNOWN
-		own.isChanged = true
 	}
 	OwnMessages_startDueSets(own)
 	OwnMessages_tidy(state, servers[:])
@@ -601,8 +618,11 @@ State_ownDeviceReaches :: proc(state: ^State, from, to: common.DevicePublicKeyBy
 }
 
 // Asks the account's other devices for all that they have to say, because this one may lack some
-// of it.
+// of it. False when the question could not be stored, and while the disk is left alone for that.
 State_askForEverything :: proc(state: ^State) -> bool {
+	if State_e2eeNowMS(state) < state.ownMessages.saveNextMS {
+		return false
+	}
 	content: [common.OWN_SEND_EVERYTHING_SIZE]u8
 	return State_queueOwnItem(
 		state,

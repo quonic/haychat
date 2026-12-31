@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 // What this account's computers tell each other when there is more of it than a server takes at
@@ -138,4 +139,125 @@ testRefusedNewsDoNotHoldUpUrgentItems :: proc(t: ^testing.T) {
 	OwnTestNet_run(&net, 10_000)
 	assert(OwnTestComputer_pin(&net, laptop, .A, 302) == nil, "expected no room for news")
 	testing.expect(t, urgentTakesMS(&net, desktop) <= 1_000, "expected room for what is urgent")
+}
+
+// Writing own-messages.dat fails while fails is set. tries counts how often it was begun.
+@(private = "file", thread_local)
+disk: struct {
+	fails: bool,
+	tries: int,
+}
+
+@(private = "file")
+useDisk :: proc() {
+	disk = {}
+	fileWriteTestHook = proc(step: FileWriteStep, path: string) -> bool {
+		if step != .Create || !strings.has_suffix(path, OWN_MESSAGES_FILE_NAME) {
+			return false
+		}
+		disk.tries += 1
+		return disk.fails
+	}
+}
+
+// What could not be written is not sent, and does not take the place of what was. The caller may
+// try again.
+@(test)
+testWhatIsNotOnTheDiskIsNotSent :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop", withFiles = true)
+	laptop := OwnTestNet_add(&net, "laptop", withFiles = true)
+	OwnTestNet_run(&net, 60_000)
+	OwnTestComputer_disconnect(&net, laptop, .A)
+	useDisk()
+	defer fileWriteTestHook = nil
+	state := &desktop.state
+	text :: proc(text: string) -> common.OwnItem {
+		return {.RemovedDeviceAnswers, transmute([]u8)text}
+	}
+	queued :: proc(state: ^State) -> (text: string, number: u64) {
+		for told in state.ownMessages.told {
+			if told.isQueued {
+				assert(len(text) == 0, "expected one queued item")
+				text, number = string(told.content), told.number
+			}
+		}
+		return
+	}
+	disk.fails = true
+	sent := net.sent
+	assert(!State_queueOwnItem(state, text("first"), nil), "expected it refused")
+	OwnTestNet_run(&net, 60_000)
+	left, _ := queued(state)
+	testing.expect_value(t, left, "")
+	testing.expect_value(t, net.sent - sent, 0)
+
+	disk.fails = false
+	assert(State_queueOwnItem(state, text("first"), nil), "expected it queued")
+	_, number := queued(state)
+	disk.fails = true
+	assert(!State_queueOwnItem(state, text("second"), nil), "expected it refused")
+	stays, sameNumber := queued(state)
+	testing.expect_value(t, stays, "first")
+	testing.expect_value(t, sameNumber, number)
+	OwnTestNet_run(&net, 10_000)
+	testing.expect_value(t, net.sent - sent, 1)
+	disk.fails = false
+	assert(State_queueOwnItem(state, text("second"), nil), "expected it queued")
+	OwnTestNet_run(&net, 10_000)
+	testing.expect_value(t, net.sent - sent, 2)
+	OwnTestComputer_restart(&net, desktop)
+	State_ownMessages(&desktop.state)
+	later, _ := queued(&desktop.state)
+	testing.expect_value(t, later, "second")
+}
+
+// The disk is full when this computer has to ask the others for everything, as after an update that
+// knows more kinds of items, or when the server says that it missed something. It tries again after
+// pauses that grow, and everything else goes on meanwhile.
+@(test)
+testAFullDiskIsTriedLessAndLessOften :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop", withFiles = true)
+	laptop := OwnTestNet_add(&net, "laptop")
+	OwnTestNet_run(&net, 60_000)
+	useDisk()
+	defer fileWriteTestHook = nil
+	disk.fails = true
+	desktop.state.ownMessages.kinds = {.SetPart}
+	sent := net.sentBy["desktop"]
+	OwnTestNet_run(&net, 10 * 60_000)
+	testing.expect_value(t, net.sentBy["desktop"] - sent, 0)
+	testing.expectf(t, disk.tries >= 4 && disk.tries <= 8, "expected few tries, got %d", disk.tries)
+	// What was not queued needs no file, and the periodic writing keeps to the same pauses.
+	tries := disk.tries
+	OwnTestComputer_meet(&net, desktop, .A, ownTestContact(300))
+	OwnTestNet_run(&net, 60_000)
+	assert(OwnTestComputer_pin(&net, laptop, .A, 300) != nil, "expected a contact told")
+	testing.expectf(t, disk.tries - tries <= 2, "got %d tries in a minute", disk.tries - tries)
+
+	asked := laptop.state.ownMessages.devices[0].askedAt
+	disk.fails = false
+	OwnTestNet_run(&net, OWN_MESSAGES_WAIT_MAX_MS)
+	testing.expect_value(t, desktop.state.ownMessages.kinds, OWN_KINDS_KNOWN)
+	testing.expect(
+		t,
+		laptop.state.ownMessages.devices[0].askedAt > asked,
+		"expected the question once the disk takes it",
+	)
+
+	// The server's word that something was missed is not confirmed before the question is stored.
+	disk.fails = true
+	net.missed = true
+	OwnTestComputer_disconnect(&net, desktop, .A)
+	OwnTestComputer_connect(&net, desktop, .A)
+	OwnTestNet_run(&net, 60_000)
+	assert(net.missed, "expected nothing confirmed")
+	disk.fails = false
+	OwnTestNet_run(&net, OWN_MESSAGES_WAIT_MAX_MS)
+	assert(!net.missed, "expected it confirmed in the same session")
 }

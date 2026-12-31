@@ -177,7 +177,9 @@ State_ownMessagesTick :: proc(state: ^State) -> (changed: bool) {
 			State_ownMessagesSend(state, server.id)
 		}
 	}
-	if own.isChanged && nowMS - own.savedMS >= OWN_MESSAGES_SAVE_INTERVAL_MS {
+	if own.isChanged &&
+	   nowMS >= own.saveNextMS &&
+	   nowMS - own.savedMS >= OWN_MESSAGES_SAVE_INTERVAL_MS {
 		State_ownMessagesSave(state)
 	}
 	return changed
