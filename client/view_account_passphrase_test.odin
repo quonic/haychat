@@ -525,3 +525,68 @@ testAMissingKeyCanBePutOff :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.devices.page, DevicesPage.Protect)
 	testing.expect(t, form.fromBackup, "expected a key backup asked for before a removal")
 }
+
+// An account that has had all the devices it can have, on the computer that goes by the account
+// key: it cannot get a key of its own, so the account key could not go from it. Everything that
+// would take a passphrase says so before that, and nothing changes.
+@(test)
+testAFullAccountIsRefusedAPassphrase :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	laptop: TestDevice
+	initTest(&test, &laptop)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	form := &state.passphrase
+	expectNotice(t, &test, .Protect)
+	// The page is open while the last ones are added.
+	DevicesViewTest_click(t, &test, button(.Protect))
+	State_passphraseOwn(state)
+	append(&form.fresh, KEY_BACKUP_TEST_PASSPHRASE)
+	append(&form.repeat, KEY_BACKUP_TEST_PASSPHRASE)
+	at := u64(3_000)
+	for len(test.account.devices) < common.DEVICES_EVER_MAX {
+		phone := TestDeviceAccount_add(&test.account, at)
+		TestDeviceAccount_remove(&test.account, phone, at + 1)
+		at += 2
+	}
+	DevicesViewTest_learn(&test, at)
+	DevicesViewTest_click(t, &test, ui.idOf("passphrase-confirm"))
+	testing.expect_value(t, form.problem, ACCOUNT_PASSPHRASE_NO_PLACE_TEXT)
+	testing.expect(t, form.job == nil, "expected no key made")
+
+	State_closeSettings(state)
+	expectNotice(t, &test, .None)
+	State_openDevices(state)
+	DevicesViewTest_settle(&test)
+	DevicesViewTest_click(t, &test, ui.idOf("passphrase-protect"))
+	DevicesViewTest_settle(&test)
+	testing.expect_value(t, state.devices.page, DevicesPage.List)
+	said := DevicesViewTest_shows(&test, "No passphrase can be set on this computer.")
+	testing.expect(t, said, "expected the reason")
+	// The first key backup would set one too.
+	testing.expect_value(t, State_keyBackupExportProblem(state), ACCOUNT_PASSPHRASE_NO_PLACE_TEXT)
+	DevicesViewTest_click(t, &test, ui.idOf("devices-add"))
+	DevicesViewTest_settle(&test)
+	said = DevicesViewTest_shows(&test, "No passphrase can be set on this computer.")
+	testing.expect(t, said, "expected the reason instead of a passphrase to type")
+	testing.expect(t, !hasWidget(&test, ui.idOf("keys-export")), "expected nothing to write")
+	DevicesViewTest_click(t, &test, ui.idOf("keys-done"))
+	harness := new(HeadlessHarness, context.temp_allocator)
+	harness.state = state^
+	refusal := headlessUseAccountKey(harness, .Protect, newPassphrase = KEY_BACKUP_TEST_PASSPHRASE)
+	testing.expect_value(t, refusal, ACCOUNT_PASSPHRASE_NO_PLACE_TEXT)
+	testing.expect(t, !Config_hasPassphrase(state.config), "expected no passphrase")
+	testing.expect(t, Config_canSignLists(state.config), "expected the account key still here")
+
+	// Another computer, which has a key of its own, can set one. This one keeps it, and says what
+	// that does not do.
+	taken := State_takeLockedKey(state, accountTestLock(state.config, u64(e2eeNowUnix())))
+	testing.expect_value(t, taken, LockedKeyTaken.Taken)
+	testApplyConnectedAs(state, SERVER, SELF, false)
+	State_ownDevicesTick(state)
+	testing.expect(t, !Config_isLocked(state.config), "expected no place for a key of its own")
+	State_openDevices(state)
+	DevicesViewTest_settle(&test)
+	said = DevicesViewTest_shows(&test, "its key stays on this computer without one")
+	testing.expect(t, said, "expected the truth about this computer")
+}

@@ -309,6 +309,12 @@ viewKeyBackupExport :: proc(
 		entered = keysPassphrase(ctx, column, id, label, &form.exportPassphrase)
 		serverSettingsWrapped(ctx, column, KEY_BACKUP_PASSPHRASE_NOTE, theme.fgMuted)
 		_ = ui.cutTop(column, sectionGap)
+	} else if refusal := State_newPassphraseRefusal(state); len(refusal) > 0 {
+		// The file would give the account its passphrase, so there is nothing to type here.
+		serverSettingsWrapped(ctx, column, refusal, theme.warning)
+		_ = ui.cutTop(column, sectionGap)
+		row^ = ui.cutTop(column, buttonH)
+		return
 	} else {
 		choice: NewPassphraseChoice
 		choice, entered = viewNewPassphrase(

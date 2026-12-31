@@ -172,6 +172,10 @@ headlessUseAccountKey :: proc(
 	problem: string,
 ) {
 	state := &harness.state
+	if refusal := State_newPassphraseRefusal(state);
+	   len(refusal) > 0 && len(newPassphrase) > 0 {
+		return refusal
+	}
 	if Config_hasPassphrase(state.config) && len(harness.accountPassphrase) == 0 {
 		return deviceChangeText(.Locked)
 	}

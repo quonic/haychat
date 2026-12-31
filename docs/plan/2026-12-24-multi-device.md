@@ -2225,8 +2225,13 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
   becomes a device, as in 10.2, or asks for one of the five places (`testAnOldCopyComesBack`).
 - **A computer that was removed does not lock itself.** It would sign a list that adds it again
   (`testAComputerThatWasRemovedDoesNotLock`).
-- **Locking takes one of the 64 places** that an account ever has. An account that has none left
-  keeps its clear key. It can add no computer either.
+- **Locking takes one of the 64 places** that an account ever has, on the computer that goes by the
+  account key. When none is left, the key could never go from there. So HayChat refuses with the
+  reason before it takes a passphrase: on the page, for the first key backup, which would set one,
+  and in the harness, and it does not remind the user (`testAFullAccountIsRefusedAPassphrase`). Such
+  an account can add no computer either. A computer of the same account that has a key of its own
+  can still set the passphrase and is protected by it. The first one then keeps the locked key next
+  to the clear one, and Settings → Devices says there that the key stays on it.
 
 **The key and the passphrase in the running client**
 

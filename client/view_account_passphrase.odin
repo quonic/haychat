@@ -35,6 +35,12 @@ ACCOUNT_PASSPHRASE_WITHOUT_BACKUP_NOTE ::
 ACCOUNT_PASSPHRASE_PENDING_NOTE ::
 	"Your account has a passphrase. The key that is still on this computer without one is deleted " +
 	"as soon as HayChat has signed in to a server."
+// A passphrase that was set on another computer, and State_newPassphraseRefusal.
+ACCOUNT_PASSPHRASE_STUCK_NOTE ::
+	"Your account has a passphrase, but its key stays on this computer without one. This computer " +
+	"would need a key of its own, and your account has had 64 of them, which is as many as it can " +
+	"have. If you can do without this computer, remove it on another one and delete HayChat's " +
+	"folder here."
 
 @(private = "file")
 PassphraseAction :: enum u8 {
@@ -74,6 +80,9 @@ viewPassphraseSection :: proc(
 		note, color = ACCOUNT_KEY_MISSING_TEXT, theme.warning
 	} else if hasPassphrase && !Config_isLocked(state.config) {
 		note = ACCOUNT_PASSPHRASE_PENDING_NOTE
+		if len(State_newPassphraseRefusal(state)) > 0 {
+			note, color = ACCOUNT_PASSPHRASE_STUCK_NOTE, theme.warning
+		}
 	} else if hasPassphrase {
 		note =
 			"HayChat asks for it when you add or remove a computer, and when you write a key " +

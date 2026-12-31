@@ -82,6 +82,11 @@ ACCOUNT_KEY_MISSING_TEXT ::
 	"The file account.dat in HayChat's folder is missing or damaged, and your account's key was " +
 	"in it. A key backup has it too: choose one below."
 
+ACCOUNT_PASSPHRASE_NO_PLACE_TEXT ::
+	"No passphrase can be set on this computer. It would need a key of its own for that, and your " +
+	"account has had 64 of them, which is as many as it can have. Only a new account can have a " +
+	"passphrase here."
+
 // How long a notice stays away that was put off, and until the user is asked whether they still
 // know the passphrase.
 ACCOUNT_PASSPHRASE_PAUSE_SECONDS :: 30 * 24 * 60 * 60
@@ -112,6 +117,17 @@ State_accountKeyIsMissing :: proc(state: ^State) -> bool {
 	return Config_isLocked(state.config) && state.config.lockedKey == {}
 }
 
+// Why the account cannot have a passphrase that is set on this computer (static), or "". With one
+// this computer needs a key of its own, and each takes one of the places that an account has for
+// good. Without a place the account key would stay here as it is, whatever the user typed.
+State_newPassphraseRefusal :: proc(state: ^State) -> string {
+	if state.config.device.isSet ||
+	   len(State_ownDeviceLists(state).devices) < common.DEVICES_EVER_MAX {
+		return ""
+	}
+	return ACCOUNT_PASSPHRASE_NO_PLACE_TEXT
+}
+
 // ── The pages ────────────────────────────────────────────────────
 
 State_passphraseShown :: proc(state: ^State) -> bool {
@@ -135,6 +151,12 @@ State_passphraseShowPage :: proc(state: ^State, page: DevicesPage, use: AccountK
 
 // Protect this account…, or another passphrase.
 State_askNewPassphrase :: proc(state: ^State) {
+	if refusal := State_newPassphraseRefusal(state); len(refusal) > 0 {
+		State_openDevices(state)
+		State_devicesShowPage(state, .List)
+		state.devices.problem = refusal
+		return
+	}
 	State_passphraseShowPage(state, .Protect, .Protect)
 	state.passphrase.fromBackup = State_accountKeyIsMissing(state)
 	State_passphraseSuggest(state)
@@ -240,6 +262,10 @@ newPassphraseProblem :: proc(fresh, repeat: []u8, suggested: bool) -> string {
 State_passphraseProblem :: proc(state: ^State) -> string {
 	form := &state.passphrase
 	if state.devices.page == .Protect {
+		// The lists can have changed since the page was opened.
+		if refusal := State_newPassphraseRefusal(state); len(refusal) > 0 {
+			return refusal
+		}
 		if form.fromBackup && len(form.backupPath) == 0 {
 			return "Choose the backup file first."
 		}
@@ -355,7 +381,9 @@ State_passphraseNotice :: proc(state: ^State, devices: []common.DeviceEntry) -> 
 	now := e2eeNowUnix()
 	config := &state.config
 	if !Config_hasPassphrase(config^) {
-		if len(devices) < 2 || now < config.passphrase_ask_after {
+		if len(devices) < 2 ||
+		   now < config.passphrase_ask_after ||
+		   len(State_newPassphraseRefusal(state)) > 0 {
 			return {}
 		}
 		return {

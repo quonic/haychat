@@ -742,6 +742,9 @@ State_keyBackupOwnPassphrase :: proc(state: ^State) {
 State_keyBackupExportProblem :: proc(state: ^State) -> string {
 	form := &state.keyBackup
 	if !Config_hasPassphrase(state.config) {
+		if refusal := State_newPassphraseRefusal(state); len(refusal) > 0 {
+			return refusal
+		}
 		fresh, repeat := form.exportPassphrase[:], form.exportRepeat[:]
 		return newPassphraseProblem(fresh, repeat, form.suggested)
 	}
