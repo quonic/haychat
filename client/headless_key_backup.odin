@@ -24,7 +24,6 @@ HeadlessKeyBackupJSON :: struct {
 	stores:            int, // key stores: servers whose contacts the backup keeps
 	// Messages (#85): null without any in the backup.
 	messages:          Maybe(HeadlessKeyBackupMessagesJSON),
-	deviceID:          string, // key-import: the profile's new one
 }
 
 HeadlessKeyBackupMessagesJSON :: struct {
@@ -52,7 +51,6 @@ headlessWriteKeyBackup :: proc(
 	harness: ^HeadlessHarness,
 	command: ^HeadlessParsedCommand,
 	contents: ^KeyBackupContents,
-	deviceID: string,
 	messages: Maybe(HeadlessKeyBackupMessagesJSON),
 ) {
 	identity := common.identityPublicKeyToHex(keyBackupIdentity(contents))
@@ -67,7 +65,6 @@ headlessWriteKeyBackup :: proc(
 			servers = len(contents.servers),
 			stores = len(contents.stores),
 			messages = messages,
-			deviceID = deviceID,
 		},
 	)
 }
@@ -116,7 +113,7 @@ headlessKeyExport :: proc(
 	if export.conversations + export.skipped > 0 {
 		written = HeadlessKeyBackupMessagesJSON{export.conversations, export.bytes, export.skipped}
 	}
-	headlessWriteKeyBackup(harness, command, &contents, "", written)
+	headlessWriteKeyBackup(harness, command, &contents, written)
 }
 
 // Reads the backup at path, and its messages once.
@@ -168,7 +165,7 @@ headlessCommandKeyAddMessages :: proc(
 		headlessWriteError(harness, command.name, keyBackupErrorText(err))
 		return
 	}
-	headlessWriteKeyBackup(harness, command, &contents, "", messages)
+	headlessWriteKeyBackup(harness, command, &contents, messages)
 }
 
 // Goes on with a job that adds messages, and says what became of it.
@@ -239,7 +236,7 @@ headlessKeyImport :: proc(
 	clear(&harness.connectAttempts)
 	clear(&harness.owedDirectMessages)
 	clear(&harness.owedRoomMessages)
-	headlessWriteKeyBackup(harness, command, &contents, state.config.device_id, messages)
+	headlessWriteKeyBackup(harness, command, &contents, messages)
 	if state.networkWorker == nil {
 		State_startNetwork(state) // --offline ends here
 	}

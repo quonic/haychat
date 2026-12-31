@@ -79,12 +79,6 @@ Config :: struct {
 	// Whether a small picture of the call shows over the other rooms and screens (#225,
 	// video_pip.odin); on by default.
 	video_picture_in_picture: Maybe(bool) `json:"video_picture_in_picture,omitempty"`,
-	// This profile's voice device ID (protocol 13, common/voice_device.odin): 32 lowercase hex
-	// characters, random, generated on first use and sent with every voice join so the server
-	// can tell this device's stale voice session from another device's. loadConfig replaces a
-	// missing or malformed value with a new one, so deleting the key resets it. A copied profile
-	// directory keeps the same ID; reset it in the copy so the two count as different devices.
-	device_id:              string `json:"device_id,omitempty"`,
 	// The directory next to keys/ that still holds the key stores a key import restored (#84,
 	// key_backup_profile.odin), from the moment the import's config.json is written until the
 	// directory has become keys/. Only an import sets it. While it is set, the stores in keys/
@@ -264,7 +258,7 @@ loadConfig :: proc() -> (config: Config, err: ConfigError) {
 	if ensureEncryptionKey(&config) {
 		newKeys = true
 	}
-	if ensureDeviceID(&config) || newKeys {
+	if newKeys {
 		shouldPersist = true
 	}
 	if Config_ensureDeviceList(&config, u64(max(time.time_to_unix(time.now()), 1))) {
@@ -469,22 +463,6 @@ ensureIdentityKeys :: proc(config: ^Config) -> bool {
 	delete(config.public_key)
 	config.private_key = common.identityPrivateKeyToHex(privateKeyBytes)
 	config.public_key = common.identityPublicKeyToHex(publicKeyBytes)
-	return true
-}
-
-// Gives the config a voice device ID unless it has a valid one. Returns true when it changed and
-// should be saved. The ID is not a secret, but it identifies the profile, so it is not printed.
-ensureDeviceID :: proc(config: ^Config) -> bool {
-	if common.voiceDeviceIDIsValid(config.device_id) {
-		return false
-	}
-	id, ok := common.generateVoiceDeviceID()
-	if !ok {
-		fmt.println("[Error] Failed to generate a voice device ID")
-		return false
-	}
-	delete(config.device_id)
-	config.device_id = common.voiceDeviceIDToHex(id)
 	return true
 }
 
@@ -1013,7 +991,6 @@ Config_clone :: proc(config: Config) -> Config {
 		video_camera_fps = config.video_camera_fps,
 		video_receive_cameras = config.video_receive_cameras,
 		video_picture_in_picture = config.video_picture_in_picture,
-		device_id = strings.clone(config.device_id),
 		restored_key_stores = strings.clone(config.restored_key_stores),
 		encryption_private_key = strings.clone(config.encryption_private_key),
 		encryption_public_key = strings.clone(config.encryption_public_key),
@@ -1068,7 +1045,6 @@ Config_deinit :: proc(config: ^Config) {
 	delete(config.video_screen_resolution)
 	delete(config.video_camera_device)
 	delete(config.video_camera_resolution)
-	delete(config.device_id)
 	Config_deinitDevices(config)
 	delete(config.restored_key_stores)
 	common.wipeAndDeleteString(&config.encryption_private_key)

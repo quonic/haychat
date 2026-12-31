@@ -354,6 +354,7 @@ testTheFirstStartOfAnOlderProfile :: proc(t: ^testing.T) {
 		assert(err.kind == .None, fmt.tprintf("%v: expected it to start, got %v", step, err))
 		saved := string(keyBackupTestReadFile(path))
 		testing.expectf(t, (saved == text) == (step != nil), "%v: got %s", step, saved)
+		testing.expect_value(t, strings.contains(saved, "device_id"), step != nil)
 
 		second, secondErr := configTestTryLoadFrom(dir)
 		defer Config_deinit(&second)

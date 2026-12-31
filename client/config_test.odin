@@ -495,114 +495,6 @@ configTestTryLoadFrom :: proc(configHome: string) -> (config: Config, err: Confi
 	return
 }
 
-// Rewrites device_id in configHome's config.json; an empty value removes the key.
-@(private = "file")
-configTestSetStoredDeviceID :: proc(configHome: string, deviceID: string) {
-	path := configTestExpectedCurrentLinuxConfigPath(configHome)
-	data, readErr := os.read_entire_file_from_path(path, context.temp_allocator)
-	assert(readErr == nil, "expected the saved config to be readable")
-	stored: Config
-	defer Config_deinit(&stored)
-	assert(json.unmarshal(data, &stored) == nil, "expected the saved config to parse")
-	delete(stored.device_id)
-	stored.device_id = strings.clone(deviceID)
-	encoded, encodeErr := json.marshal(stored, allocator = context.temp_allocator)
-	assert(encodeErr == nil, "expected the edited config to encode")
-	assert(os.write_entire_file_from_bytes(path, encoded) == nil, "expected the config written")
-}
-
-// The voice device ID (protocol 13) is generated once per profile and saved, survives a save
-// and a load, comes back new when it is missing or malformed, and differs between profiles that
-// share an identity key.
-@(test)
-testDeviceIDIsGeneratedOnceAndSurvivesSaveAndLoad :: proc(t: ^testing.T) {
-	when ODIN_OS != .Linux {
-		_ = t
-		return
-	}
-
-	testHoldLock(t, &configTestMutex, proc() {XDG_CONFIG_HOME = ""})
-	snapshot := configTestCaptureEnv()
-	defer configTestRestoreEnv(snapshot)
-	tempDir := configTestCreateTempDir("hc_client_device_id")
-	defer configTestRemovePathIfExists(tempDir)
-	configHome := configTestJoinPath({tempDir, "xdg"})
-	otherHome := configTestJoinPath({tempDir, "other_xdg"})
-	assert(os.make_directory(configHome) == nil, "expected the XDG directory created")
-	assert(os.make_directory(otherHome) == nil, "expected the other XDG directory created")
-	// loadConfig also looks for a legacy profile under HOME; keep that inside the test too.
-	configTestSetEnv("HOME", tempDir)
-
-	first := configTestLoadFrom(configHome)
-	defer Config_deinit(&first)
-	testing.expectf(
-		t,
-		common.voiceDeviceIDIsValid(first.device_id),
-		"expected a new profile to get a valid device ID, got %q",
-		first.device_id,
-	)
-
-	second := configTestLoadFrom(configHome)
-	defer Config_deinit(&second)
-	testing.expect(t, second.device_id == first.device_id, "expected the same ID after a load")
-
-	// Saving and loading again, as every settings change does, keeps it.
-	saveTarget := Config_clone(second)
-	defer Config_deinit(&saveTarget)
-	testing.expect(t, saveTarget.device_id == first.device_id, "expected the clone to keep it")
-	configTestSetEnv("XDG_CONFIG_HOME", configHome)
-	XDG_CONFIG_HOME = configHome
-	saveConfig(saveTarget)
-	XDG_CONFIG_HOME = ""
-	saved := configTestLoadFrom(configHome)
-	defer Config_deinit(&saved)
-	testing.expect(t, saved.device_id == first.device_id, "expected the ID to survive a save")
-
-	// A malformed or missing value is replaced and saved.
-	configTestSetStoredDeviceID(configHome, "NOT-A-DEVICE-ID")
-	repaired := configTestLoadFrom(configHome)
-	defer Config_deinit(&repaired)
-	testing.expectf(
-		t,
-		common.voiceDeviceIDIsValid(repaired.device_id) && repaired.device_id != first.device_id,
-		"expected a malformed ID replaced by a new one, got %q",
-		repaired.device_id,
-	)
-	reloaded := configTestLoadFrom(configHome)
-	defer Config_deinit(&reloaded)
-	testing.expect(t, reloaded.device_id == repaired.device_id, "expected the new ID saved")
-	configTestSetStoredDeviceID(configHome, "")
-	reset := configTestLoadFrom(configHome)
-	defer Config_deinit(&reset)
-	testing.expect(
-		t,
-		common.voiceDeviceIDIsValid(reset.device_id) && reset.device_id != repaired.device_id,
-		"expected deleting the key to reset the ID",
-	)
-
-	// Another profile with the same identity key is another device.
-	otherPath := configTestExpectedCurrentLinuxConfigPath(otherHome)
-	assert(os.make_directory_all(configTestJoinPath({otherHome, "haychat"})) == nil, "mkdir")
-	shared := Config {
-		private_key = reset.private_key,
-		public_key  = reset.public_key,
-	}
-	sharedJSON, sharedErr := json.marshal(shared, allocator = context.temp_allocator)
-	assert(sharedErr == nil, "expected the shared-key profile to encode")
-	assert(os.write_entire_file_from_bytes(otherPath, sharedJSON) == nil, "expected it written")
-	other := configTestLoadFrom(otherHome)
-	defer Config_deinit(&other)
-	testing.expectf(
-		t,
-		other.public_key == reset.public_key &&
-		common.voiceDeviceIDIsValid(other.device_id) &&
-		other.device_id != reset.device_id,
-		"expected the same identity with its own device ID, got %q and %q",
-		other.device_id,
-		reset.device_id,
-	)
-}
-
 // voice_ptt_global defaults to on, is stored only when turned off, and survives a round trip.
 @(test)
 testConfigVoicePushToTalkGlobalDefaultsOnAndRoundTrips :: proc(t: ^testing.T) {
@@ -1502,8 +1394,8 @@ testConfigNeverOverwritten :: proc(t: ^testing.T) {
 		{"UTF-16 the other way round", fmt.tprintf("\xfe\xff\x00%s", utf16), .UTF16, 0, ""},
 		{"UTF-16 without its mark", utf16, .ZeroByte, 1, ""},
 		// To the JSON reader the first is only a name it does not know.
-		{"zeros in a name", replaced(good, `"device_id"`, "\"device\x00\x00\x00\""), .ZeroByte,
-			configTestLineOf(good, "device_id"), ""},
+		{"zeros in a name", replaced(good, `"display_name"`, "\"display\x00\x00\x00\x00\x00\""), .ZeroByte,
+			configTestLineOf(good, "display_name"), ""},
 		{"zeros in a value", replaced(good, `"Alice"`, "\"Al\x00ce\""), .ZeroByte,
 			configTestLineOf(good, "display_name"), ""},
 		{"zeros after the end", fmt.tprintf("%s\n\x00\x00", good), .ZeroByte, lastLine + 1, ""},
@@ -2075,7 +1967,7 @@ testConfigOfANewerVersionIsRefused :: proc(t: ^testing.T) {
 			{"a number in hex", configTestWithValue(good, "config_version", fmt.tprintf("0x%x", CONFIG_VERSION + 1))},
 			{"with an entry of another type", keyless},
 			{"with half of a key pair", configTestWithValue(text, "public_key", "")},
-			{"with an entry twice", fmt.tprintf("%s, \"device_id\": \"\"}",
+			{"with an entry twice", fmt.tprintf("%s, \"display_name\": \"\"}",
 				text[:strings.last_index_byte(text, '}')])},
 			{"cut off", text[:len(text) / 2]},
 		}) {
@@ -2128,8 +2020,8 @@ testConfigOfAnOlderVersionIsSavedAtStart :: proc(t: ^testing.T) {
 	expected, encodeErr := configEncode(complete)
 	defer common.wipeAndDeleteBytes(&expected)
 	assert(encodeErr == nil, "expected the config to encode")
-	text := configTestWithValue(good, "device_id",
-		fmt.tprintf("\"%s\", \"later\": [1, 2]", complete.device_id))
+	text := configTestWithValue(good, "display_name",
+		fmt.tprintf("\"%s\", \"later\": [1, 2]", complete.display_name))
 
 	defer fileWriteTestHook = nil
 	@(thread_local)
@@ -2229,7 +2121,7 @@ testNewKeysThatCannotBeSaved :: proc(t: ^testing.T) {
 	}
 	for entry in ([]Case {
 			{"a whole profile", good, true},
-			{"one without a device ID", configTestWithValue(good, "device_id", ""), true},
+			{"one without a name", configTestWithValue(good, "display_name", ""), true},
 			{"one with an identity key only",
 				configTestWithValue(
 					configTestWithValue(

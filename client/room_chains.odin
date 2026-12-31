@@ -2467,8 +2467,9 @@ State_roomChainsForwardHistory :: proc(
 // A member of serverID's encrypted rooms came online (presence): the chains this session still
 // waits for are asked for again, since that member may hold them: in a Full history room any chain,
 // in others their own.
-State_roomChainsPeerOnline :: proc(state: ^State, serverID, userID: int) {
-	if userID <= 0 || userID == State_selfUserID(state, serverID) {
+// Another device of this account is such a member too (State_receiveAccountDevices).
+State_roomChainsMemberOnline :: proc(state: ^State, serverID, userID: int) {
+	if userID <= 0 {
 		return
 	}
 	rooms := make([dynamic]int, 0, 4)

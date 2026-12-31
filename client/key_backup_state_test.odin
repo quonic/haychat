@@ -123,7 +123,6 @@ testKeyBackupRestoreOnFirstRun :: proc(t: ^testing.T) {
 	defer Config_deinit(&freshConfig)
 	delete(freshConfig.display_name)
 	freshConfig.display_name = ""
-	ensureDeviceID(&freshConfig)
 	fresh := testState(freshConfig, freshDir)
 	defer State_deinit(&fresh)
 	testing.expect(t, State_needsFirstRunSetup(fresh.config), "expected a first run")
@@ -153,7 +152,6 @@ testKeyBackupRestoreOnFirstRun :: proc(t: ^testing.T) {
 	testing.expect(t, State_keyBackupShown(&fresh), "expected Settings to stay on Keys")
 	testing.expect_value(t, fresh.config.private_key, alice.config.private_key)
 	testing.expect_value(t, fresh.config.display_name, "Alice")
-	testing.expect(t, fresh.config.device_id != alice.config.device_id, "expected a new device")
 	testing.expect_value(t, len(fresh.serverTransports), 2)
 	testing.expect_value(t, len(fresh.serverConnections), 2)
 	testing.expect_value(t, fresh.selected_server_id, fresh.config.servers[0].id)
@@ -380,7 +378,6 @@ testKeyBackupApplyFailure :: proc(t: ^testing.T) {
 	testing.expect_value(t, bob.keyBackup.importError, keyBackupErrorText(.ProfileWriteFailed))
 	testing.expect(t, !bob.keyBackup.restored, "expected no success note")
 	testing.expect_value(t, bob.config.private_key, bobConfig.private_key)
-	testing.expect_value(t, bob.config.device_id, bobConfig.device_id)
 	testing.expect_value(t, len(bob.config.servers), 2)
 	e2ee, loaded = State_e2eeEnsureStore(&bob, serverID)
 	testing.expect(t, loaded, "expected Bob's key store")
@@ -609,14 +606,13 @@ testHeadlessKeyBackup :: proc(t: ^testing.T) {
 	assert(os.make_directory(freshDir) == nil, "expected the fresh profile directory")
 	freshConfig := testConfigWithServers({})
 	defer Config_deinit(&freshConfig)
-	ensureDeviceID(&freshConfig)
 	fresh := start(&builder, freshConfig, freshDir)
 	defer HeadlessHarness_deinit(&fresh)
 	fresh.pendingEvents[.Connected] = 1
 	out = run(&fresh, &builder, importLine)
 	testing.expectf(
 		t,
-		strings.contains(out, `"ok":true`) && strings.contains(out, fresh.state.config.device_id),
+		strings.contains(out, `"ok":true`),
 		"expected the import's result, got %s",
 		out,
 	)

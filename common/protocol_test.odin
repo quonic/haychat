@@ -216,6 +216,7 @@ PINNED_MESSAGE_TYPE_VALUES := [?]struct {
 	{.ClientSyncMarks, 273},
 	{.ClientHeldKeys, 274},
 	{.ClientEnvelopeWraps, 275},
+	{.ServerAccountDevices, 276},
 }
 
 // Enums carried as numbers inside payloads (protocol 14). Like MessageType, their values are
@@ -784,10 +785,12 @@ testProtocolVersionIsEighteenForEncryptedRoomLogs :: proc(t: ^testing.T) {
 	// room_log_devices.odin and envelope_parts.odin: ServerRoomLog.lists, logHash, deviceKey and
 	// signer of the key envelopes, ServerRoomKeyRequest.deviceKey, ClientEnvelopeWraps); 56 sealed
 	// who signs in (#290, handshake.odin: ClientIdentityPayload in ClientAuthRequest in place of
-	// ClientHello's name and device key and the claims, no ServerAuthChallenge, padded answers).
+	// ClientHello's name and device key and the claims, no ServerAuthChallenge, padded answers); 57
+	// tells an account's devices which of them are online (#86, MD5: ServerAccountDevices), took
+	// deviceId off ClientJoinVoice, and lets an account have several devices.
 	assert(
-		protocolVersion == 56,
-		fmt.tprintf("expected protocol version 56 for private sign-ins, got %d", protocolVersion),
+		protocolVersion == 57,
+		fmt.tprintf("expected protocol version 57 for several devices, got %d", protocolVersion),
 	)
 }
 
@@ -1552,26 +1555,22 @@ testUserKeysFetchListRules :: proc(t: ^testing.T) {
 	}
 }
 
-// The join's new fields survive CBOR, and an older join without them decodes with rejoin false
-// and no device ID, which the server then refuses.
+// The join survives CBOR, and an older join without rejoin decodes with it false.
 @(test)
-testClientJoinVoiceCarriesRejoinAndDeviceID :: proc(t: ^testing.T) {
+testClientJoinVoiceCarriesRejoin :: proc(t: ^testing.T) {
 	_ = t
 	original := ClientJoinVoicePayload {
-		roomId   = 7,
-		muted    = true,
-		rejoin   = true,
-		deviceId = "00112233445566778899aabbccddeeff",
+		roomId = 7,
+		muted  = true,
+		rejoin = true,
 	}
 	encoded, encodeErr := cbor.marshal(original)
 	assert(encodeErr == nil, fmt.tprintf("expected the join to encode, got %v", encodeErr))
 	defer delete(encoded)
 	decoded: ClientJoinVoicePayload
 	assert(cbor.unmarshal(encoded, &decoded) == nil, "expected the join to decode")
-	defer ClientJoinVoicePayload_deinit(&decoded)
 	assert(
-		decoded.roomId == 7 && decoded.muted && !decoded.deafened && decoded.rejoin &&
-		decoded.deviceId == original.deviceId,
+		decoded == original,
 		fmt.tprintf("expected the join to survive the round trip, got %v", decoded),
 	)
 
@@ -1585,11 +1584,7 @@ testClientJoinVoiceCarriesRejoinAndDeviceID :: proc(t: ^testing.T) {
 	defer delete(oldEncoded)
 	old: ClientJoinVoicePayload
 	assert(cbor.unmarshal(oldEncoded, &old) == nil, "expected the old join to decode")
-	defer ClientJoinVoicePayload_deinit(&old)
-	assert(
-		old.roomId == 3 && !old.rejoin && !voiceDeviceIDIsValid(old.deviceId),
-		fmt.tprintf("expected no rejoin and no valid device ID, got %v", old),
-	)
+	assert(old.roomId == 3 && !old.rejoin, fmt.tprintf("expected no rejoin, got %v", old))
 }
 
 // The retired role placeholders (protocol 23) must stay where they are: removing them would

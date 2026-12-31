@@ -1364,8 +1364,8 @@ After a removal it can be twice as much, if a member hears of it before the log 
   signed in. Such a device asks when it joins (`ClientRequestVoiceKey`, which exists).
 - **The re-join after a lost connection** compares the session's device and `device_id`. Until MD5 a
   copied profile has the same device key as its original, so `device_id` has to stay until then:
-  without it, two copies would take the call from each other at every short interruption. MD5 takes
-  the configuration key away.
+  without it, two copies would take the call from each other at every short interruption. MD5 has
+  taken it away (protocol 57).
 - **Whoever lacks a voice key gets one** (found by the live proof of MD4). After a removal the
   account's other devices sign their key bundles again, one after the other (section 10.5). A
   speaker who makes a new key before that has no wrap for them. So a speaker makes another one as
@@ -1489,7 +1489,7 @@ both, because the identity key is the same everywhere. The common list adds noth
 
 ### 10.1 Finding copies: the sign-in number (D22)
 
-A copied profile has the same keys and even the same `device_id`. So the two have to be told apart by
+A copied profile has the same keys (and until protocol 57 even the same `device_id`). So the two have to be told apart by
 what each has seen. At every sign-in the server gives the device a number, one higher than the last.
 The client stores it in its key store for that server and then confirms it (`ClientConfirmSignIn`).
 `ServerAuthSuccess` carries the new number and the last one that this device key has *confirmed*.

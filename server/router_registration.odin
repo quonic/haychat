@@ -895,6 +895,7 @@ MainRouterState_completeRegistration :: proc(
 	roleIDs: []int,
 	device: common.SignInDevice,
 	historyID: common.HistoryID,
+	seen: [dynamic]common.AccountDevice,
 ) {
 	MainRouterState_setUserRestricted(state, userID, isRestricted)
 	MainRouterState_completeAuthentication(
@@ -912,6 +913,7 @@ MainRouterState_completeRegistration :: proc(
 		roleIDs = roleIDs,
 		device = device,
 		historyID = historyID,
+		seen = seen,
 		sendAuthSuccess = MainRouterState_sendRegisterCreated,
 	)
 	if session, ok := &state.peerSessions[peerID]; ok {
@@ -1027,6 +1029,7 @@ MainRouterState_handleRegisterResult :: proc(
 			registered.roleIds[:],
 			registered.device.signIn,
 			registered.device.historyId,
+			registered.device.seen,
 		)
 	case .Pending, .AlreadyPending:
 		MainRouterState_sendRegisterResponse(
@@ -1111,6 +1114,7 @@ MainRouterState_handleRegisteringIdentityResult :: proc(
 			identity.roleIds[:],
 			identity.device.signIn,
 			identity.device.historyId,
+			identity.device.seen,
 		)
 		return
 	}

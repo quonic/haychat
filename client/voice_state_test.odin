@@ -732,10 +732,9 @@ testVoiceRejectionEndsASessionThatAlreadyCountsAsJoined :: proc(t: ^testing.T) {
 }
 
 // One voice session per user (protocol 13): a join the user asks for goes out with rejoin
-// false, the automatic re-join after a reconnect with rejoin true, and both carry the
-// profile's device ID.
+// false, the automatic re-join after a reconnect with rejoin true.
 @(test)
-testVoiceJoinsCarryTheRejoinFlagAndTheDeviceID :: proc(t: ^testing.T) {
+testVoiceJoinsCarryTheRejoinFlag :: proc(t: ^testing.T) {
 	if !voiceTestOpusAvailable(t) {
 		return
 	}
@@ -744,20 +743,12 @@ testVoiceJoinsCarryTheRejoinFlagAndTheDeviceID :: proc(t: ^testing.T) {
 	testHoldLock(t, &voiceControlSendBridgeTestMutex, testVoiceControlRestore)
 	testVoiceControlUseStub()
 
-	deviceID := state.config.device_id
-	testing.expectf(
-		t,
-		common.voiceDeviceIDIsValid(deviceID),
-		"expected the state to have a valid device ID, got %q",
-		deviceID,
-	)
 	_ = State_joinVoice(&state, 927, 2)
 	manual := testVoiceLastRequest()
 	testing.expectf(
 		t,
-		manual.kind == .Join && manual.roomID == 2 && !manual.rejoin &&
-		manual.deviceID == deviceID,
-		"expected a manual join without rejoin and with the device ID, got %v",
+		manual.kind == .Join && manual.roomID == 2 && !manual.rejoin,
+		"expected a manual join without rejoin, got %v",
 		manual,
 	)
 	testApplyVoiceParticipants(&state, 927, 2, TEST_VOICE_SELF_USER_ID)
@@ -771,9 +762,8 @@ testVoiceJoinsCarryTheRejoinFlagAndTheDeviceID :: proc(t: ^testing.T) {
 		voiceControlTestCount == requestsBefore + 1 &&
 		automatic.kind == .Join &&
 		automatic.roomID == 2 &&
-		automatic.rejoin &&
-		automatic.deviceID == deviceID,
-		"expected the re-join marked automatic with the same device ID, got %v",
+		automatic.rejoin,
+		"expected the re-join marked automatic, got %v",
 		automatic,
 	)
 

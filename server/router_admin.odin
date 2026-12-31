@@ -554,6 +554,11 @@ MainRouterState_endSessions :: proc(
 	}
 	defer delete(nickname)
 	MainRouterState_noteSessionEnded(pm, state, peerIDs[0], userID, nickname)
+	for peerID in peerIDs {
+		if session, sessionOK := MainRouterState_getPeerSession(state, peerID); sessionOK {
+			MainRouterState_noteDeviceLeft(pm, state, session)
+		}
+	}
 }
 
 MainRouterState_handleAdminUserResult :: proc(

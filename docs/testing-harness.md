@@ -347,17 +347,16 @@ writes 20 ms of silence for every frame nobody speaks, so the file's time base i
   every speaker still speaking gets a `false` edge.
 - `voice_join_rejected` answers a join the server refused: `not a room member`, `voice room is
   full`, `voice is disabled` (voice is off on the server), `voice is disabled in this room` (a
-  text-only room, protocol 14), `invalid room`, `voice is unavailable, try again`, `invalid
-  voice device ID`, or `voice is active on another device` (an automatic re-join while another
-  device of the account is in voice).
+  text-only room, protocol 14), `invalid room`, `voice is unavailable, try again`, or `voice is
+  active on another device` (an automatic re-join while another device of the account is in
+  voice).
 - `voice_left` means the server took this session out of a room's voice: `removed from the
   room`, `the room was deleted` (it comes before `room_deleted`), `voice is disabled in this
   room` (an admin made the room text-only), `joined another voice room`, or `joined voice on
   another device` (another session of the account joined voice).
 - An account has one voice session (protocol 13). `voice-join` is a join the user asked for, so
   it takes voice over from the account's other session. Two harness clients count as two
-  devices only with different `device_id` values in their profiles' `config.json`: a profile
-  copied for the same identity keeps the original's ID, so change or delete the key in the copy.
+  devices when each signs in with a key of its own (`device-add`, [Devices](#devices)).
 - Voice does not survive a reconnect. The client joins the same room again after `connected`
   (until it leaves, or a rejection or `voice_left` ends voice). That re-join is automatic: it
   replaces only a stale session of the same device and is refused while another device is in
@@ -927,13 +926,13 @@ spaces; the passphrase is the rest of the line, at least 12 characters, and appe
 event or diagnostic. (A script that logs its commands must leave it out itself.)
 
 ```json
-{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":{"conversations":2,"bytes":5120,"unreadable":0},"deviceID":""}
-{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":null,"deviceID":"<hex>"}
+{"ok":true,"cmd":"key-export","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":{"conversations":2,"bytes":5120,"unreadable":0}}
+{"ok":true,"cmd":"key-import","path":"alice.hckeys","identityPublicKey":"<hex>","servers":1,"stores":1,"messages":null}
 {"ok":false,"cmd":"key-import","error":"The passphrase is wrong, or the backup file is damaged."}
 ```
 
-`identityPublicKey` is the backup's account, `stores` the servers whose pinned contacts it holds,
-`deviceID` the new one an import gives the profile. Both commands derive the key on the harness's
+`identityPublicKey` is the backup's account and `stores` the servers whose pinned contacts it holds.
+Both commands derive the key on the harness's
 own thread, 0.1 to 1.2 seconds depending on the build, before they answer. A refused import
 changes nothing: the profile stays as it was and stays connected.
 
@@ -974,8 +973,8 @@ wait connected 10000
 admin) and bob verify each other and exchange encrypted messages, in a conversation and in an
 encrypted room; alice exports (a short passphrase and a path inside the profile are refused), adds
 carol to the room so its log moves on, and quits for good. A new profile refuses the backup
-under a wrong passphrase, unchanged, then restores it: it is the same account with a device ID of
-its own and the server's key already pinned, bob is verified, the room's log verifies at the newer
+under a wrong passphrase, unchanged, then restores it: it is the same account with the server's key
+already pinned, bob is verified, the room's log verifies at the newer
 version, and the old messages open. bob's client, running all the time, reports alice verified with
 the same key, and messages open both ways. Then the account makes a new encryption key, and the
 backup from before it is restored over the same account: bob's client takes both keys, alice stays
@@ -1106,7 +1105,7 @@ built the same way takes device lists:
 
 | Command | Meaning |
 | --- | --- |
-| `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","addedAt":1766534400,"removedAt":0,"self":true}]}` (`removedAt` 0 while it is active, `self` this one). A contact's come with its keys, so run `user-keys` for it first |
+| `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","addedAt":1766534400,"removedAt":0,"self":true,"online":true,"lastSeenDay":20454}]}` (`removedAt` 0 while it is active, `self` this one; `online` and `lastSeenDay`, in days since 1970, are what the servers say, and only of this account's devices when it has several). A contact's come with its keys, so run `user-keys` for it first |
 | `device-status` | This computer: `{"ok":true,"cmd":"device-status","key":"5b37…","isAccountKey":true,"standing":"active","copyQuestion":false,"choosing":false,"olderKeys":0,"encryptionKey":"<hex>"}`. `standing` is `active`, `removed` or `no_room` (five others were there first), by the account's own lists; `copyQuestion` that it asks whether a copy of its profile is in use; `choosing` that it asks which of five computers is not used any more; `olderKeys` counts the encryption keys that only open what was sent to them |
 | `device-add DIRECTORY` | The harness's own: writes the profile that a copy of this one becomes on another computer into a new directory, with keys of its own and this one's for opening, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
 | `device-remove KEY` | Takes a device off the list, by its key or the beginning of it. This one and every other get a new encryption key |

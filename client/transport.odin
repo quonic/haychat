@@ -98,8 +98,10 @@ ClientTransportRuntimeEventKind :: enum {
 	// Devices (protocol 50, #86, e2ee_devices.odin). DeviceListsReceived is ServerDeviceLists: the
 	// account in peerUserID (0 for Unknown), deviceListsResult and the lists in deviceLists
 	// (owned). UserDevicesChanged is ServerUserDevicesChanged: the account in peerUserID.
+	// AccountDevicesReceived is ServerAccountDevices (protocol 57) in accountDevices (owned).
 	DeviceListsReceived,
 	UserDevicesChanged,
+	AccountDevicesReceived,
 	// Encrypted rooms (protocol 18, room_log.odin). RoomLogReceived is ServerRoomLog: roomID,
 	// the entries after logAfterVersion in logEntries, the device lists they name in logLists
 	// (both owned), the server's head version in logHeadVersion, and hasOlder set when the server
@@ -286,6 +288,7 @@ ClientTransportRuntimeEvent :: struct {
 	// DeviceRefused, #86). deviceLists has the lists that it gave as the reason, not checked yet.
 	deviceRefusal:     common.DeviceRefusal,
 	deviceListsResult: common.DeviceListsResult,
+	accountDevices:    [dynamic]common.AccountDevice,
 	signInDevice:      common.SignInDevice,
 	signedInName:      string,
 	// RoomLogReceived (protocol 18).
@@ -690,6 +693,7 @@ ClientTransportRuntimeEvent_deinit :: proc(event: ^ClientTransportRuntimeEvent) 
 	delete(event.outdatedUserIDs)
 	common.userDeviceListsDelete(&event.userDeviceLists)
 	common.deviceListsDelete(&event.deviceLists)
+	delete(event.accountDevices)
 	delete(event.signInDevice.listNames)
 	delete(event.signedInName)
 	common.deviceListsDelete(&event.logEntries)
@@ -3025,6 +3029,23 @@ ClientServerTransport_translateRuntimeOpenedPacket :: proc(
 				kind = .UserDevicesChanged,
 				serverID = transport.serverID,
 				peerUserID = payload.userId,
+			},
+			true
+
+	case .ServerAccountDevices:
+		payload: common.ServerAccountDevicesPayload
+		if cbor.unmarshal(innerPacket.payload, &payload) != nil {
+			common.ServerAccountDevicesPayload_deinit(&payload)
+			return ClientServerTransport_invalidPayloadEvent(
+					transport,
+					"invalid account devices payload",
+				),
+				true
+		}
+		return ClientTransportRuntimeEvent {
+				kind = .AccountDevicesReceived,
+				serverID = transport.serverID,
+				accountDevices = payload.devices,
 			},
 			true
 

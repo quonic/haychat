@@ -884,6 +884,7 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_connectionFailed(state, event)
 	case .Disconnected:
 		State_connectionLost(state, event)
+		State_forgetOnlineDevices(state, event.serverID)
 	case .DirectMessageReceived:
 		State_receiveDirectMessage(state, event.serverID, event.directMessage)
 	case .DirectHistoryReceived:
@@ -908,9 +909,9 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 	case .UserPresenceChanged:
 		userID, online := event.user.id, event.user.isOnline
 		State_userPresenceChanged(state, event.serverID, &event.user)
-		if online {
+		if online && userID != State_selfUserID(state, event.serverID) {
 			// A member who may hold chains this session waits for (Full history rooms).
-			State_roomChainsPeerOnline(state, event.serverID, userID)
+			State_roomChainsMemberOnline(state, event.serverID, userID)
 		}
 	case .ReadMarkerReceived:
 		State_receiveReadMarker(state, event.serverID, event.readMarker)
@@ -1132,6 +1133,8 @@ State_applyRuntimeEvent :: proc(state: ^State, event: ^ClientTransportRuntimeEve
 		State_e2eeUserDevicesChanged(state, event.serverID, event.peerUserID)
 		State_directFetchOpenPeerKey(state, event.serverID)
 		State_directKeysChanged(state, event.serverID)
+	case .AccountDevicesReceived:
+		State_receiveAccountDevices(state, event.serverID, event.accountDevices[:])
 	case .None:
 	}
 }

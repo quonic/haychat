@@ -249,7 +249,7 @@ clientVoiceOutbound :: proc(userdata: rawptr, frame: VoiceOutboundFrame) {
 // ── Voice control messages (CBOR, control channel) ─────────────────
 
 VoiceControlRequestKind :: enum u8 {
-	Join, // ClientJoinVoice{roomID, muted, deafened, rejoin, deviceID}
+	Join, // ClientJoinVoice{roomID, muted, deafened, rejoin}
 	Leave, // ClientLeaveVoice
 	State, // ClientVoiceState{muted, deafened}
 	// Protocol 21 (voice_e2ee.odin).
@@ -265,10 +265,8 @@ VoiceControlRequest :: struct {
 	muted:    bool,
 	deafened: bool,
 	// Join only (protocol 13): whether this is the automatic re-join after a reconnect, which
-	// the server never lets take voice from another device, and the profile's device ID
-	// (borrowed from State.config).
+	// the server never lets take voice from another device.
 	rejoin:   bool,
-	deviceID: string,
 	// Key and RequestKey only (protocol 21). envelope and inCall, the accounts whose wraps go
 	// first, are borrowed for the call.
 	epoch:          int,
@@ -305,7 +303,6 @@ ClientServerTransport_sendVoiceControl :: proc(
 				muted = request.muted,
 				deafened = request.deafened,
 				rejoin = request.rejoin,
-				deviceId = request.deviceID,
 			},
 		)
 	case .Leave:

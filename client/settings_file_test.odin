@@ -66,7 +66,7 @@ testFullConfig :: proc() -> (config: Config) {
 	config.video_receive_cameras = false
 	config.video_picture_in_picture = false
 	config.restored_key_stores = strings.clone("keys-restored-0123456789")
-	assert(ensureDeviceID(&config) && ensureEncryptionKey(&config), "expected the profile's keys")
+	assert(ensureEncryptionKey(&config), "expected the profile's keys")
 	assert(Config_becomeDevice(&config, 1_800_000_000) == .None, "expected a device of its own")
 	home := &config.servers[0]
 	testPin(home, "home key")
@@ -89,7 +89,7 @@ testOtherConfig :: proc(servers: [dynamic]Server) -> (config: Config) {
 	delete(config.display_name)
 	config.display_name = strings.clone("Bob")
 	config.voice_input_device = strings.clone("Bob's microphone")
-	assert(ensureDeviceID(&config) && ensureEncryptionKey(&config), "expected the profile's keys")
+	assert(ensureEncryptionKey(&config), "expected the profile's keys")
 	return
 }
 
@@ -200,7 +200,6 @@ testSettingsFileHoldsNoSecret :: proc(t: ^testing.T) {
 		config.encryption_public_key,
 		config.encryption_key_signature,
 		config.encryption_kem_seed,
-		config.device_id,
 		config.restored_key_stores,
 		config.voice_input_device,
 		config.voice_output_device,
@@ -269,7 +268,6 @@ testSettingsFileRoundTrip :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, bob.private_key, before.private_key)
 	testing.expect_value(t, bob.encryption_kem_seed, before.encryption_kem_seed)
-	testing.expect_value(t, bob.device_id, before.device_id)
 	testing.expect_value(t, bob.voice_input_device, "Bob's microphone")
 
 	// Nothing is left to do then.

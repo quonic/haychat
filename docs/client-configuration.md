@@ -129,7 +129,6 @@ version has started on a profile, no older one does, so raising it is a breaking
 | `device_lists[]` | The account's newest device lists as this computer knows them, in hex: which computers the account has, and which ones it had, signed by `private_key`. The client makes the first one at its first start and gives every server the lists it lacks. A list that is damaged or signed by another account is [an error](#a-config-that-cannot-be-read), because without it a removed computer would be forgotten here |
 | `own_devices[]` | The account's computers that you know of, each with its `device_key` and the `name` you gave it on this computer. For one that is on a list and not here you are asked whether it was you who added it. `gone` is true for a computer that you said is not used any more when you restored a backup; the client removes it from the account once it has your messages. No name leaves this computer |
 | `older_encryption_keys[]` | The encryption keys this computer had before, oldest first (`private_key`, `kem_seed` and `created_at`, as the `encryption_*` keys above). Secrets, for opening what was sealed to them: nobody seals anything to them any more. The client gets a new encryption key when a computer is removed from the account, and when it becomes a computer of its own. Without this entry the encrypted messages from before cannot be read, unless they are in the [message cache](#message-cache) |
-| `device_id` | This profile's voice device ID: 32 lowercase hex characters, random, generated on first start and sent with every voice join. The server compares it only when the client re-joins voice by itself after a reconnect, to tell this device's stale voice session (replaced) from another device's (left alone). Not a secret, but not logged either. A missing or malformed value is replaced with a new one at start, so deleting the key resets it. A profile directory copied to another machine keeps the same ID, and the two then count as one device for re-joins: delete `device_id` in the copy. Restoring a [key backup](#key-backups) always makes a new one |
 | `restored_key_stores` | Written only by restoring a [key backup](#key-backups), together with the restored keys: the name of the directory (`keys.import-<random>`) that holds the restored key stores until it has become `keys`. Not a setting. The next save after that leaves it out; do not add, change or delete it by hand |
 | `voice_input_device` | Microphone, by SDL device name. Default `""`: the system default. A name that is not connected falls back to the system default, muted when the microphone goes during a voice session |
 | `voice_listen_only` | `true`: Settings → Voice → **No microphone (listen only)** (#320). HayChat opens no microphone, whatever `voice_input_device` says, and voice is for listening. `false` (default, left unset): voice uses the microphone. Any other value is [an error](#a-config-that-cannot-be-read), so a mistyped `true` does not start the client with a microphone. `client --voice-loopback`, a diagnostic that is started by hand, reads no settings and opens a microphone all the same. An older HayChat on the same profile does not know the entry and uses the microphone |
@@ -276,7 +275,7 @@ table above under the same names, and has nothing that is not a preference:
   `name` and `short_name` unless they are the automatic ones. An export writes a setting that has
   its default too.
 - **Left out on purpose:** every key, signature and seed (the account belongs in a key backup),
-  the account's computers (`device_lists[]`, `own_devices[]`), `device_id`, `restored_key_stores`, `servers[].use_invite_code`,
+  the account's computers (`device_lists[]`, `own_devices[]`), `restored_key_stores`, `servers[].use_invite_code`,
   `servers[].video_screen_restore_token`, the server's `id` and fingerprint; and what belongs to
   one computer: `voice_input_device`, `voice_listen_only`, `voice_output_device`,
   `video_camera_device` and `register_url_handler`; and what protects you, so that no file can weaken
@@ -345,8 +344,7 @@ asked for each time, and the passphrase is never stored.
 - **What an import changes.** `private_key`, `public_key`, the `encryption_*` keys,
   `display_name` (when the backup has one), `servers[]` and the whole key store directory are
   replaced. The bundle in `encryption_key_signature` is signed again with a newer
-  `encryption_key_created_at`, so no contact takes it for an old key served again. `device_id` is
-  new. The voice, video, picture and link handler keys of this computer stay, and so do
+  `encryption_key_created_at`, so no contact takes it for an old key served again. The voice, video, picture and link handler keys of this computer stay, and so do
   `servers[].user_voice[]` and `servers[].video_screen_restore_token` of a server that both
   profiles pin to the same key. Its `servers[].picture_*` keys, and entries this version does not
   know, stay only when the backup is of the same account
@@ -417,8 +415,7 @@ The operating system releases the lock when the process ends, a crash or `kill -
 so there is no stale lock to clear and the file holds nothing (deleting it is harmless while
 no client runs). A lock that cannot be taken for another reason, such as a file system without
 locks, only logs a warning and the client starts as before. To run two clients as the same
-user, copy the profile directory while no client runs on it, and give the copy its own
-`device_id` (see the table above).
+user, copy the profile directory while no client runs on it.
 
 ## Key Store
 

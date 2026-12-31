@@ -223,9 +223,9 @@ testMessageSyncRoomWaitsForItsKey :: proc(t: ^testing.T) {
 	syncTestRun(bob, test.server)
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests + 1)
 	// She came online later: she is asked again.
-	State_roomChainsPeerOnline(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ALICE)
+	State_roomChainsMemberOnline(bob, ROOM_CHAIN_TEST_SERVER, ROOM_CHAIN_TEST_ALICE)
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests + 2)
-	State_roomChainsPeerOnline(bob, ROOM_CHAIN_TEST_SERVER, 99)
+	State_roomChainsMemberOnline(bob, ROOM_CHAIN_TEST_SERVER, 99)
 	testing.expect_value(t, len(roomChainTestOfKind(.RequestKey)), requests + 2)
 
 	roomChainTestDeliverEnvelope(bob, test.distribution, 1)

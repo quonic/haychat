@@ -35,7 +35,6 @@ testHeadlessDeviceAddWritesAnotherComputer :: proc(t: ^testing.T) {
 	assert(
 		config.private_key == desktop.config.private_key &&
 		len(config.servers) == len(desktop.config.servers) &&
-		config.device_id == "" &&
 		config.device.isSet &&
 		written == key,
 		"expected the account and its servers, and a key of its own",

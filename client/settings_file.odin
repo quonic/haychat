@@ -105,8 +105,7 @@ SETTINGS_FILE_LEFT_OUT := [?]string {
 	"servers.copy_question_after",
 	// Of config.json's format; this file has a version of its own.
 	"config_version",
-	// This installation: its voice device, and a key restore that is not finished.
-	"device_id",
+	// This installation: a key restore that is not finished.
 	"restored_key_stores",
 	// This computer's devices. Another one has others, perhaps with the same name, and the names
 	// tell what hardware somebody has.

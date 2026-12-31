@@ -288,7 +288,6 @@ for _ in $(seq 1 100); do
 	sleep 0.1
 done
 new_identity=$(config_value new public_key)
-new_device=$(config_value new device_id)
 before=$(sha256sum <"$work_dir/profile-new/haychat/config.json")
 key_command n key-import "$backup" "not the passphrase"
 expect_key_error "a wrong passphrase opened the backup" "wrong"
@@ -310,9 +309,6 @@ fingerprint=$(config_value new pinned_server_fingerprint)
 [[ -n "$fingerprint" && "${stores[0]##*/}" == "$fingerprint.json" &&
 	$(config_value new pinned_server_public_key) =~ ^[0-9a-f]{64}$ ]] ||
 	fail "the restored profile does not pin the server ('$fingerprint')"
-device=$(config_value new device_id)
-[[ "$device" =~ ^[0-9a-f]{32}$ && "$device" != "$(config_value a device_id)" &&
-	"$device" != "$new_device" ]] || fail "the restored profile has no device ID of its own"
 expect_ok b users
 accounts=$(grep -oE "\{\"id\":[0-9]+,\"nickname\":\"$alice\"," <<<"$last_result")
 [[ "$accounts" == "{\"id\":$alice_id,\"nickname\":\"$alice\"," ]] ||

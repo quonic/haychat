@@ -27,10 +27,10 @@ import "core:time"
 //
 // keyBackupFinishInstall does step 3, now and at every start (loadConfig). Only
 // restored_key_stores decides what is finished: nothing but step 2 writes it, so nothing the
-// user may do to the rest of config.json, like resetting device_id, turns a committed import
-// into an abandoned one. When the renames fail (a virus scanner holds a file open), the client
-// uses the staging directory as its key store directory until a later start succeeds
-// (keyStoreDirForProfile), so a restored account never runs with the old stores.
+// user may do to the rest of config.json turns a committed import into an abandoned one. When the
+// renames fail (a virus scanner holds a file open), the client uses the staging directory as its
+// key store directory until a later start succeeds (keyStoreDirForProfile), so a restored account
+// never runs with the old stores.
 //
 // Apart from an import that fails and takes back what it staged, only keyBackupDropLeftovers
 // deletes key stores, and only with the profile lock held: a staging directory config.json does
@@ -467,9 +467,6 @@ keyBackupReadFile :: proc(
 // So it stays, on the same terms, only when contents is of the account the profile has already. One
 // account's keys never end up next to another's.
 //
-// The profile gets a new device_id: two running installs of one account are two devices
-// (decision 3).
-//
 // With the gate open it also becomes a device of its own (keyBackupMakeDevice). Until then the
 // encryption key bundle is signed again with a createdAt of now. The server and the contacts refuse
 // keys that are older than the ones they have (design 3.4, no rollback). A backup made before the
@@ -495,10 +492,9 @@ keyBackupMakeConfig :: proc(
 	if !publicOK {
 		return {}, .BadContents
 	}
-	deviceID, deviceOK := common.generateVoiceDeviceID()
 	random, randomOK := newRandomName()
 	defer delete(random)
-	if !deviceOK || !randomOK {
+	if !randomOK {
 		return {}, .NoRandomness
 	}
 
@@ -544,8 +540,6 @@ keyBackupMakeConfig :: proc(
 		return {}, deviceErr
 	}
 
-	delete(next.device_id)
-	next.device_id = common.voiceDeviceIDToHex(deviceID)
 	if len(contents.displayName) > 0 {
 		delete(next.display_name)
 		next.display_name = strings.clone(contents.displayName)

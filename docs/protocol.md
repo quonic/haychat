@@ -295,6 +295,7 @@ version below therefore needs clients and servers rebuilt together.
 | 54 | [Messages from several devices](#messages-from-several-devices-protocol-54) (#86): `signer` (`MessageSigner`: the signing device's tag and the device lists it knew) beside every signature of a message, an edit, an author's delete and a report, which are now made by the device; `leftOutKeys` on `ClientSealedDirectMessage` and `ClientEditDirectMessage`; `ownWrap` wherever an encrypted direct message or its edit goes to a client, which gets the core and its own wrap; `ClientHeldKeys` (274). `ServerSealRefused` also comes when a device has no wrap (schema migration 34) |
 | 55 | [Rooms and voice with several devices](#rooms-and-voice-with-several-devices-protocol-55) (#86): member log entries of format 2, which a device signs, and the server's `SetDevices`; `lists` in `ServerRoomLog`; `logHash`, `deviceKey`, `signer` and `leafHashes` in `ClientRoomKeyEnvelope`, `logHash`, `signer` and `leafHashes` in `ClientVoiceKey`, the first three or two of them in what the server passes on; `ServerRoomKeyRequest.deviceKey`; `ClientEnvelopeWraps` (275) for large key envelopes; up to 500 wraps (schema migration 35). Stored entries and envelopes stay as they are |
 | 56 | [A sign-in that names nobody](#the-handshake-protocol-56) (#290 step 2, transport v6): `ClientAuthRequest` is only `sealedIdentity`, 528 bytes, with `ClientIdentityPayload{nickname, clientDeviceKey, claims}` and the device's signature inside; `ClientHello` lost `nickname` and `clientDeviceKey`; `ServerAuthChallenge` (16) is retired; new labels and layouts for both signatures and all keys; answers to a sign-in are padded to 2048 bytes or a doubling of it. No schema migration |
+| 57 | An account can have several devices (#86, [below](#several-devices-per-account-protocol-50)): the server takes device lists and second devices, and `ServerAccountDevices` (276) tells an account's own devices which of them are online and when each was last here. `ClientJoinVoice` lost `deviceId`: a re-join is of the same device when its session signed in with the same key. No schema migration |
 
 **Retired message types.** `MessageType` numbers its members itself, so a member that is not
 needed keeps its place and its wire value. About 90 of the early members (`ClientChangeNickname`,
@@ -1646,6 +1647,13 @@ When a list was stored, the sessions of devices that no longer count end (`Serve
 bundles of those devices and of those that do not name every known removal are deleted, and everybody
 who can see the account gets `ServerUserDevicesChanged{userId}` and fetches its keys.
 
+**Which of them are online** (protocol 57). When a device of an account with several signs in or
+its last session ends, every session of that account gets `ServerAccountDevices{devices}`: of each
+device that was not removed `deviceKey`, `lastSeenDay` (days since 1 January 1970 in UTC, 0 if it
+was never here) and `isOnline`. Nobody else gets it. The client shows it in Settings → Devices, and
+asks a device that has just come for the room keys of its own account that it lacks. It takes no
+device from there: which ones there are is what the signed lists say.
+
 With `hasBundle`, the packet also carries the bundle of a device that is active in these lists, for
 the session's own account. The server stores the lists and then the bundle in one transaction. An
 account that gets a new device key, which is what locking it does, thereby has no moment without a
@@ -2547,7 +2555,8 @@ device of every *other* member, so that another one can listen as soon as it tak
   sign their keys again. A question that comes less than 10 seconds after the last answered one is
   answered when they are over.
 - The automatic re-join after a lost connection (`rejoin`) replaces a session of the same device
-  key and the same `deviceId`.
+  key (until protocol 56 it also had to have the same `deviceId`, for copies of a profile that
+  shared the key).
 
 **When a removal is not in the log.** Whoever has heard that a member removed a device, before the
 log shows it, starts new keys at once at the same version. If the log then goes on without showing

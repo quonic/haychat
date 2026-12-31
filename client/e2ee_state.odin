@@ -201,6 +201,8 @@ ServerE2EEState :: struct {
 	// (e2ee_devices.odin).
 	listUploadUserID:   int,
 	listUploadDueMS:    i64,
+	// What the server says of this account's devices (devices_seen.odin).
+	accountDevices:     [dynamic]common.AccountDevice,
 	// This session's sign-in number, until the key store with it is on the disk and it was
 	// confirmed (State_e2eeSignInStored); 0 for none.
 	signInToConfirm:    u64,
@@ -214,6 +216,7 @@ ServerE2EEState :: struct {
 ServerE2EEState_deinit :: proc(server: ^ServerE2EEState) {
 	KeyStore_deinit(&server.store)
 	ServerE2EEState_forgetUsers(server)
+	delete(server.accountDevices)
 	server^ = {}
 }
 

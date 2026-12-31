@@ -1439,6 +1439,8 @@ headlessRenderRuntimeEvent :: proc(
 	case .DeviceListsReceived, .UserDevicesChanged:
 		// Their result shows in the user_keys that follow, when the keys are fetched again.
 		return "", {}, false
+	case .AccountDevicesReceived:
+		return "", {}, false // device-list has it
 	case .UserKeyDigestsReceived:
 		// Printed as user_key_digests after State compared them with the pins.
 		return "", {}, false

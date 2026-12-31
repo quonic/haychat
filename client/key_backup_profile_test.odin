@@ -56,7 +56,6 @@ keyBackupTestProfile :: proc(dir, name, serverKeySeed: string) -> (config: Confi
 	Server_setPins(&config.servers[0], keyHex, fingerprint)
 	delete(config.servers[0].display_name)
 	config.servers[0].display_name = strings.clone(fmt.tprintf("%s at home", name))
-	ensureDeviceID(&config)
 	ensureEncryptionKey(&config)
 	Config_ensureDeviceList(&config, 1_000)
 	path := keyBackupTestJoin(dir, "config.json")
@@ -322,7 +321,6 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	assert(os.make_directory(freshDir) == nil, "expected the fresh profile directory")
 	fresh := testConfigWithServers({})
 	defer Config_deinit(&fresh)
-	ensureDeviceID(&fresh)
 	ensureEncryptionKey(&fresh)
 	delete(fresh.voice_input_device)
 	fresh.voice_input_device = strings.clone("this computer's microphone")
@@ -348,12 +346,6 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, next.display_name, "Alice")
 	testing.expect_value(t, next.voice_input_device, "this computer's microphone")
-	testing.expect(t, common.voiceDeviceIDIsValid(next.device_id), "expected a device ID")
-	testing.expect(
-		t,
-		next.device_id != alice.device_id && next.device_id != fresh.device_id,
-		"expected a new device ID",
-	)
 	if testing.expect_value(t, len(next.servers), 2) {
 		home, other := next.servers[0], next.servers[1]
 		testing.expect_value(t, home.name, "Home")
@@ -392,7 +384,6 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 	loaded := keyBackupTestLoadConfig(t, freshDir)
 	defer Config_deinit(&loaded)
 	testing.expect_value(t, loaded.private_key, alice.private_key)
-	testing.expect_value(t, loaded.device_id, next.device_id)
 	testing.expect_value(t, len(loaded.servers), 2)
 }
 
@@ -590,7 +581,7 @@ testKeyBackupCollectNames :: proc(t: ^testing.T) {
 
 // Every point an import can be cut off at. Up to the config's rename the old profile is
 // whole; from there on the next start finishes the restored one. Never one's keys with the
-// other's stores, also when the user reset the profile's device_id in between.
+// other's stores, also when the user edited the file in between.
 @(test)
 testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 	root := configTestCreateTempDir("hc84_cut_off")
@@ -619,7 +610,7 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 	}
 	for index in 0 ..< 2 * len(Cut) {
 		cut := Cut(index / 2)
-		resetDevice := index % 2 == 1
+		edited := index % 2 == 1
 		// The same server key as Alice's: the old store has the restored one's file name, the
 		// worst case for a mix-up.
 		dir := keyBackupTestJoin(root, fmt.tprintf("bob%d", index))
@@ -663,8 +654,8 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 			err := os.rename(staging, keyBackupTestJoin(dir, KEY_STORE_DIR_NAME))
 			assert(err == nil, "expected the restored stores moved in")
 		}
-		if resetDevice {
-			keyBackupTestResetDeviceID(dir)
+		if edited {
+			keyBackupTestEditConfig(dir)
 		}
 
 		// The next start.
@@ -677,7 +668,7 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 			config := keyBackupTestReadFile(keyBackupTestJoin(dir, "config.json"))
 			testing.expectf(
 				t,
-				resetDevice || slice.equal(config, oldConfig),
+				edited || slice.equal(config, oldConfig),
 				"%v: expected the old config byte for byte",
 				cut,
 			)
@@ -701,13 +692,13 @@ testKeyBackupInstallCutOff :: proc(t: ^testing.T) {
 	}
 }
 
-// Deletes device_id from the profile's config.json, as the documentation tells a user to who
-// copied a profile.
-keyBackupTestResetDeviceID :: proc(dir: string) {
+// Deletes an entry from the profile's config.json, as a user may do by hand.
+@(private = "file")
+keyBackupTestEditConfig :: proc(dir: string) {
 	path := keyBackupTestJoin(dir, "config.json")
 	text := string(keyBackupTestReadFile(path))
-	at := strings.index(text, `"device_id":`)
-	assert(at > 0, "expected a device ID")
+	at := strings.index(text, `"voice_input_device":`)
+	assert(at > 0, "expected a microphone")
 	end := at + strings.index_byte(text[at:], ',') + 1
 	changed := strings.concatenate({text[:at], text[end:]}, context.temp_allocator)
 	assert(os.write_entire_file(path, changed) == nil, "expected the config written")

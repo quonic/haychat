@@ -12,10 +12,12 @@ import "core:strings"
 // so that a proof has several computers without waiting for each to notice that it is a copy.
 
 HeadlessDeviceJSON :: struct {
-	key:       string,
-	addedAt:   u64,
-	removedAt: u64, // 0 while active
-	self:      bool, // This computer
+	key:         string,
+	addedAt:     u64,
+	removedAt:   u64, // 0 while active
+	self:        bool, // This computer
+	online:      bool, // By what the servers say, like lastSeenDay (State_deviceSeen)
+	lastSeenDay: int,
 }
 
 HeadlessDevicesJSON :: struct {
@@ -74,14 +76,18 @@ headlessDeviceHex :: proc(key: common.DevicePublicKeyBytes) -> string {
 
 @(private = "file")
 headlessDeviceEntry :: proc(
+	state: ^State,
 	device: common.DeviceEntry,
 	ownKey: common.DevicePublicKeyBytes,
 ) -> HeadlessDeviceJSON {
+	seen := State_deviceSeen(state, device.deviceKey)
 	return {
 		headlessDeviceHex(device.deviceKey),
 		device.addedAt,
 		device.removedAt,
 		device.deviceKey == ownKey,
+		seen.isOnline,
+		seen.lastSeenDay,
 	}
 }
 
@@ -104,10 +110,11 @@ headlessCommandDeviceList :: proc(harness: ^HeadlessHarness, command: ^HeadlessP
 	ownKey, _ := Config_deviceKey(state.config)
 	devices := make([dynamic]HeadlessDeviceJSON, context.temp_allocator)
 	if len(known.devices) == 0 {
-		append(&devices, headlessDeviceEntry(common.accountKeyDevice(known.accountKey), ownKey))
+		account := common.accountKeyDevice(known.accountKey)
+		append(&devices, headlessDeviceEntry(state, account, ownKey))
 	}
 	for device in known.devices {
-		append(&devices, headlessDeviceEntry(device, ownKey))
+		append(&devices, headlessDeviceEntry(state, device, ownKey))
 	}
 	headlessWriteJSON(
 		harness,
@@ -170,8 +177,6 @@ State_writeCopyAsDevice :: proc(
 	}
 	deviceKey, _ = Config_deviceKey(copied)
 	Config_knowDevice(&copied, deviceKey)
-	delete(copied.device_id)
-	copied.device_id = ""
 	if os.make_directory_all(dir) != nil ||
 	   !writeConfigFile(fmt.tprintf("%s/config.json", dir), copied, {.Flush}) {
 		return {}, "the profile cannot be written"

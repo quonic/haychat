@@ -1976,7 +1976,7 @@ testRoomChainsAnswerARequestOnceTheRequestersKeyLoads :: proc(t: ^testing.T) {
 	)
 }
 
-// Who waits for a key asks as soon as its holder comes online, once (State_roomChainsPeerOnline).
+// Who waits for a key asks as soon as its holder comes online, once (State_roomChainsMemberOnline).
 // The holder's client has then just signed in and has no verified log yet: it answers when it has.
 @(test)
 testRoomChainsAnswerARequestOnceTheLogIsVerified :: proc(t: ^testing.T) {

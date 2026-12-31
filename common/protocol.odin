@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // It must remain shared between the client and server.
 
 ProtocolVersion :: u32
-protocolVersion: ProtocolVersion = 56
+protocolVersion: ProtocolVersion = 57
 GENERAL_ROOM_ID :: int(1)
 // Largest room or direct message the server accepts, in bytes of UTF-8 content.
 CHAT_MESSAGE_MAX_BYTES :: 4000
@@ -561,6 +561,8 @@ MessageType :: enum {
 	ClientHeldKeys, // ClientHeldKeysPayload
 	// Protocol 55 (#86, envelope_parts.odin): the wraps of a large key envelope.
 	ClientEnvelopeWraps, // ClientEnvelopeWrapsPayload
+	// Protocol 57 (#86, device_protocol.odin): which of an account's devices are online.
+	ServerAccountDevices, // ServerAccountDevicesPayload: to the account's own devices
 }
 
 // Whether a member is a retired placeholder (#33): never sent by either side and refused by
@@ -2012,19 +2014,16 @@ ServerUserPresencePayload :: struct {
 // The server checks room membership and answers with ServerVoiceParticipants (which lists the
 // joiner) or ServerVoiceJoinRejected.
 //
-// rejoin and deviceId (protocol 13): rejoin is false for a join the user asked for, which takes
-// voice over from the account's other sessions, and true for the client's automatic re-join
-// after a reconnect, which may replace only a session with the same deviceId (a stale one the
-// server has not timed out yet) and is refused with "voice is active on another device"
-// otherwise. deviceId is the profile's device ID, 32 lowercase hex characters
-// (voice_device.odin); the server refuses a join without a valid one. deviceId is owned once
-// decoded.
+// rejoin (protocol 13) is false for a join the user asked for, which takes voice over from the
+// account's other sessions, and true for the client's automatic re-join after a reconnect, which
+// may replace only a session of the same device (a stale one the server has not timed out yet) and
+// is refused with "voice is active on another device" otherwise. A device is the key that a session
+// signed in with (protocol 57).
 ClientJoinVoicePayload :: struct {
 	roomId:   int,
 	muted:    bool,
 	deafened: bool,
 	rejoin:   bool,
-	deviceId: string,
 }
 
 // ClientLeaveVoice: leave the current voice session. It carries no fields; the server knows
@@ -2088,13 +2087,6 @@ ServerVoiceParticipantsPayload_deinit :: proc(payload: ^ServerVoiceParticipantsP
 	}
 	delete(payload.participants)
 	payload.participants = nil
-}
-
-// Frees the device ID a decoded join owns. CBOR allocates even an empty string, so a decoded
-// join is always deinitialized.
-ClientJoinVoicePayload_deinit :: proc(payload: ^ClientJoinVoicePayload) {
-	delete(payload.deviceId)
-	payload.deviceId = ""
 }
 
 ServerVoiceJoinRejectedPayload_deinit :: proc(payload: ^ServerVoiceJoinRejectedPayload) {

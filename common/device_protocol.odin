@@ -192,6 +192,27 @@ ServerUserDevicesChangedPayload :: struct {
 	userId: int,
 }
 
+// One of the account's devices as the server sees it. lastSeenDay is the day it last signed in or
+// left, in days since 1 January 1970 (UTC), 0 if the server never saw it.
+AccountDevice :: struct {
+	deviceKey:   DevicePublicKeyBytes,
+	lastSeenDay: int,
+	isOnline:    bool,
+}
+
+// ServerAccountDevices (protocol 57): the account's devices that were not removed, to those that
+// are signed in, whenever one of them comes or goes. An account with one device gets none. Nobody
+// else hears of it (docs/plan/2026-12-24-multi-device.md, section 9.2). It says nothing about which
+// devices an account has: only its signed lists do. devices is owned once decoded.
+ServerAccountDevicesPayload :: struct {
+	devices: [dynamic]AccountDevice,
+}
+
+ServerAccountDevicesPayload_deinit :: proc(payload: ^ServerAccountDevicesPayload) {
+	delete(payload.devices)
+	payload.devices = nil
+}
+
 // One device list of an account in ServerUserKeys. list is owned once decoded.
 UserDeviceList :: struct {
 	userId: int,
@@ -367,6 +388,8 @@ DatabaseSignInDevice :: struct {
 	// Accepted with an account: ServerAuthSuccess.historyId (protocol 53), read here because this
 	// is the one statement that every sign-in runs, a sign-up too.
 	historyId: HistoryID,
+	// Protocol 57: Accepted with an account that has several devices, owned.
+	seen:      [dynamic]AccountDevice,
 }
 
 // An account's devices after a list was stored: all of them, and the newest lists. The router ends
@@ -388,11 +411,13 @@ DatabaseDevicesAction :: enum u8 {
 	Store,
 	Fetch,
 	ConfirmSignIn,
+	Left, // Protocol 57
 }
 
 // Store uses accountKey and lists (owned; the router checked every signature), and with hasBundle
 // bundle, which is deviceKey's and belongs to the requester's own account. Fetch uses userId and
-// names (owned). ConfirmSignIn uses deviceKey, the session's, and number.
+// names (owned). ConfirmSignIn uses deviceKey, the session's, and number. Left uses deviceKey,
+// whose last session ended.
 DatabaseDevicesRequest :: struct {
 	action:          DatabaseDevicesAction,
 	requesterUserId: int,
@@ -408,7 +433,8 @@ DatabaseDevicesRequest :: struct {
 }
 
 // userId, result and lists (owned) are ServerDeviceLists' fields. published is what became of the
-// bundle.
+// bundle. seen (owned) is Left's: the devices of the account that were not removed, if there are
+// several.
 DatabaseDevicesResult :: struct {
 	action:    DatabaseDevicesAction,
 	userId:    int,
@@ -416,6 +442,7 @@ DatabaseDevicesResult :: struct {
 	lists:     [dynamic][]u8,
 	changed:   DatabaseDevicesChange,
 	published: DatabasePublishEncryptionKeyResult,
+	seen:      [dynamic]AccountDevice,
 }
 
 // What a start of the server does, and a new database connection after one was lost (protocol 55,
@@ -449,6 +476,7 @@ DatabaseSignInDevice_deinit :: proc(device: ^DatabaseSignInDevice) {
 	delete(device.signIn.listNames)
 	deviceListsDelete(&device.lists)
 	DatabaseDevicesChange_deinit(&device.changed)
+	delete(device.seen)
 	device^ = {}
 }
 
@@ -468,4 +496,5 @@ DatabaseDevicesRequest_deinit :: proc(request: ^DatabaseDevicesRequest) {
 DatabaseDevicesResult_deinit :: proc(result: ^DatabaseDevicesResult) {
 	deviceListsDelete(&result.lists)
 	DatabaseDevicesChange_deinit(&result.changed)
+	delete(result.seen)
 }
