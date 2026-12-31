@@ -57,8 +57,8 @@ MessageCacheEntry :: struct {
 }
 
 // A record of a message or edit that has a newer one: its own did not read when it was wanted, and
-// the message was taken again. Nobody looks at it any more, but it holds the same text, so a delete
-// erases it too. A rewrite leaves it out.
+// the message was taken again, or it was marked (MessageCacheConversation_mark). Nobody looks at it
+// any more, but it holds the same text, so a delete erases it too. A rewrite leaves it out.
 MessageCacheOlderRecord :: struct {
 	ref:        MessageCacheMessageRef,
 	sequence:   u64,

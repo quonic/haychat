@@ -150,6 +150,12 @@ E2EEUser :: struct {
 	// Who signed messages of this account that nobody here knows: asked about, and still unknown
 	// after the server's answer (State_messageSignerWaits). In this session. Owned.
 	askedSigners, unknownSigners: [dynamic]common.DeviceTag,
+	// Messages and edits of this account that were checked while an answer about it was due, and
+	// those that were marked afterwards (early_messages.odin). Owned.
+	early:        map[EarlyMessageRef]EarlyMessage,
+	marked:       map[EarlyMessageRef]struct{},
+	earlyDeletes: map[EarlyDeleteRef]EarlyDelete,
+	earlyUntilMS: i64, // When the oldest of them is over (State_e2eeNowMS)
 }
 
 E2EEUser_deinit :: proc(user: ^E2EEUser) {
@@ -158,6 +164,9 @@ E2EEUser_deinit :: proc(user: ^E2EEUser) {
 	delete(user.servedKeys)
 	delete(user.askedSigners)
 	delete(user.unknownSigners)
+	delete(user.early)
+	delete(user.marked)
+	delete(user.earlyDeletes)
 	user^ = {}
 }
 
@@ -200,6 +209,8 @@ ServerE2EEState :: struct {
 	// their way have had no answer (0: none is on its way).
 	keyRetry:           E2EERetry,
 	keysWaitingSinceMS: i64,
+	// Deletes that waited for an answer are to be looked at again (State_earlyMessagesSettle).
+	deletesDue:         bool,
 	// The account whose lists are on their way to the server, and when the next may go
 	// (e2ee_devices.odin).
 	listUploadUserID:   int,

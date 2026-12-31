@@ -122,12 +122,13 @@ netEnd :: proc(net: ^Net) {
 	free_all(context.temp_allocator)
 }
 
-// The laptop is removed, and the reader hears of it.
+// The laptop is removed, and the reader hears of it. The server has nothing to add about Alice.
 @(private = "file")
 netRemoveLaptop :: proc(net: ^Net) {
 	TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
 	append(&net.lists, TestDeviceAccount_list(net.account, REMOVED_AT))
 	testApplyDeviceLists(&net.reader, SERVER, ALICE, net.lists[1])
+	dmTestApplyKeys(&net.reader, nil, {ALICE})
 }
 
 @(private = "file")

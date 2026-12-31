@@ -322,7 +322,14 @@ State_e2eeSendKeyRequests :: proc(
 // what is wanted goes out once its pause has passed. Returns whether the window may have to say
 // something else now.
 State_e2eeTick :: proc(state: ^State) -> (changed: bool) {
-	changed = State_roomLogsTick(state)
+	State_earlyMessagesSettle(state)
+	for index in 0 ..< len(state.e2ee) {
+		if state.e2ee[index].deletesDue {
+			State_directKeysChanged(state, state.e2ee[index].serverID)
+			changed = true
+		}
+	}
+	changed |= State_roomLogsTick(state)
 	State_keySealsTick(state)
 	for &e2ee in state.e2ee {
 		if e2ee.publishRetryMS != 0 &&

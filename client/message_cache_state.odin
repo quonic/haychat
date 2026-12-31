@@ -265,7 +265,9 @@ MessageCacheAnswer :: struct {
 // neither is one in a format this build does not know. Whether to go by that identity key is the
 // caller's question.
 @(private = "file")
-messageCacheAsk :: proc(
+State_messageCacheAsk :: proc(
+	state: ^State,
+	serverID: int,
 	conversation: ^MessageCacheConversation,
 	ref: MessageCacheMessageRef,
 	messageID: int,
@@ -283,6 +285,15 @@ messageCacheAsk :: proc(
 		position,
 	)
 	defer MessageCacheFound_deinit(&found)
+	if answer.result == .Found {
+		State_earlyMessageFound(
+			state,
+			serverID,
+			ref.senderUserID,
+			{conversation.key.kind, conversation.key.id, ref.clientMessageID, isEdit},
+			&found,
+		)
+	}
 	answer.found = found
 	answer.found.data = nil
 	answer.found.message.evidence = nil
@@ -385,7 +396,7 @@ State_messageCacheRoomEntry :: proc(
 		position = decoded.header
 	}
 	ref := MessageCacheMessageRef{entry.senderId, entry.clientMessageId}
-	answer := messageCacheAsk(conversation, ref, entry.id, false, position)
+	answer := State_messageCacheAsk(state, serverID, conversation, ref, entry.id, false, position)
 	defer messageCachePlaintextFree(&answer.content)
 	entry.cacheSequence = answer.found.sequence
 	#partial switch answer.result {
@@ -394,8 +405,17 @@ State_messageCacheRoomEntry :: proc(
 		if answer.found.hidden {
 			MessageCacheWorker_relist(state.messageCache.worker, conversation, ref)
 		}
+		device := messageDeviceCached(
+			State_senderDevices(state, serverID, roomID, entry.senderId),
+			answer.found.message,
+		)
 		if entry.security.protection == .Encrypted {
-			return true // Opened from the page before the file was read: the same bytes
+			// Opened from the page before the file was read: the same bytes. Whether the device was
+			// removed when they were first seen is for the file to say.
+			if !answer.found.isOfThisRun {
+				entry.security.device = device
+			}
+			return true
 		}
 		wipeString(entry.content)
 		delete(entry.content)
@@ -409,10 +429,7 @@ State_messageCacheRoomEntry :: proc(
 		entry.security = {
 			protection = .Encrypted,
 			header     = answer.header,
-			device     = messageDeviceCached(
-				State_senderDevices(state, serverID, roomID, entry.senderId),
-				answer.found.message,
-			),
+			device     = device,
 		}
 		entry.signedWith = answer.found.message.identityKey
 		return true
@@ -497,7 +514,7 @@ State_messageCacheDirectEntry :: proc(
 		return false
 	}
 	ref := MessageCacheMessageRef{entry.senderId, entry.clientMessageId}
-	answer := messageCacheAsk(conversation, ref, entry.id, false, nil)
+	answer := State_messageCacheAsk(state, serverID, conversation, ref, entry.id, false, nil)
 	defer messageCachePlaintextFree(&answer.content)
 	entry.cacheSequence = answer.found.sequence
 	#partial switch answer.result {
@@ -506,7 +523,14 @@ State_messageCacheDirectEntry :: proc(
 		if answer.found.hidden {
 			MessageCacheWorker_relist(state.messageCache.worker, conversation, ref)
 		}
+		device := messageDeviceCached(
+			State_accountDevices(state, serverID, entry.senderId),
+			answer.found.message,
+		)
 		if entry.security.protection == .Encrypted {
+			if !answer.found.isOfThisRun {
+				entry.security.device = device
+			}
 			return true
 		}
 		wipeString(entry.content)
@@ -520,10 +544,7 @@ State_messageCacheDirectEntry :: proc(
 		)
 		entry.security = {
 			protection = .Encrypted,
-			device     = messageDeviceCached(
-				State_accountDevices(state, serverID, entry.senderId),
-				answer.found.message,
-			),
+			device     = device,
 		}
 		entry.signedWith = answer.found.message.identityKey
 		return true
@@ -634,7 +655,15 @@ State_messageCacheDirectPreview :: proc(
 		return false
 	}
 	ref := MessageCacheMessageRef{entry.lastSenderId, entry.lastClientMessageId}
-	answer := messageCacheAsk(conversation, ref, entry.lastMessageID, false, nil)
+	answer := State_messageCacheAsk(
+		state,
+		serverID,
+		conversation,
+		ref,
+		entry.lastMessageID,
+		false,
+		nil,
+	)
 	defer messageCachePlaintextFree(&answer.content)
 	#partial switch answer.result {
 	case .Found:
@@ -738,10 +767,7 @@ messageCacheEditConversation :: proc(
 	if check.kind == .Room {
 		return State_messageCacheConversation(state, serverID, .Room, check.conversationID, load)
 	}
-	peerUserID := check.senderUserID
-	if peerUserID == State_selfUserID(state, serverID) {
-		peerUserID = check.conversationID
-	}
+	peerUserID := messageChangePeerUserID(state, serverID, check)
 	return State_messageCacheDirect(state, serverID, peerUserID, true, load)
 }
 
@@ -767,7 +793,7 @@ State_messageCacheEdit :: proc(
 		}
 	}
 	ref := MessageCacheMessageRef{check.senderUserID, edit.clientMessageId}
-	answer := messageCacheAsk(conversation, ref, edit.id, true, position)
+	answer := State_messageCacheAsk(state, serverID, conversation, ref, edit.id, true, position)
 	defer messageCachePlaintextFree(&answer.content)
 	#partial switch answer.result {
 	case .Found:
@@ -780,6 +806,28 @@ State_messageCacheEdit :: proc(
 		return {status = .Failed, failure = .Replayed}, true
 	}
 	return {}, false
+}
+
+// What the file remembers of the device that signed an edit, when it has the edit from an earlier
+// run; device stays as it is otherwise.
+State_messageCacheEditDevice :: proc(
+	state: ^State,
+	serverID: int,
+	check: MessageChangeCheck,
+	editID: int,
+	clientMessageID: common.ClientMessageID,
+	device: ^MessageDeviceView,
+) {
+	conversation := messageCacheEditConversation(state, serverID, check, load = false)
+	if conversation == nil {
+		return
+	}
+	ref := MessageCacheMessageRef{check.senderUserID, clientMessageID}
+	answer := State_messageCacheAsk(state, serverID, conversation, ref, editID, true, nil)
+	defer messageCachePlaintextFree(&answer.content)
+	if answer.result == .Found && !answer.found.isOfThisRun {
+		device^ = messageDeviceCached(check.sender, answer.found.message)
+	}
 }
 
 // After an edit was opened from the page: caches a verified one. One that did not open waits for
@@ -882,6 +930,11 @@ State_messageCacheRemoveUnloaded :: proc(
 	if known, ok := State_senderDevices(state, event.serverID, roomID, event.senderID).?; ok {
 		signedBy = messageSignedBy(known, deletion.signer)
 		messageDeviceSettle(&signedBy.device, deletion.deletedAt, isLive = true)
+		// Nobody looks at this notice again: the sync has the delete too, or the next page.
+		ref := EarlyDeleteRef{kind, id, event.messageID}
+		if State_deleteIsEarly(state, event.serverID, event.senderID, ref, signedBy) {
+			signedBy = {}
+		}
 	}
 	remove := MessageCacheRemove {
 		senderUserID = event.senderID,
@@ -1414,6 +1467,9 @@ State_directCompareWithCache :: proc(
 				continue
 			}
 			isFound := State_messageCacheDirectEntry(state, serverID, &entry)
+			if isFound && !entry.deleted && !isNew {
+				State_directEntryEditsRemembered(state, serverID, &entry)
+			}
 			if isFound && !entry.deleted && !wasEncrypted {
 				entry.earlierIdentity = State_messageSentEarlierIdentity(
 					state,

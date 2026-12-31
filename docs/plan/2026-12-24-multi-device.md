@@ -717,6 +717,35 @@ sentences follows, the same in every kind of conversation:
 keeps what was shown before, over a restart too. Of other conversations nothing is kept, so there it
 lasts until the client is closed.
 
+*"Before it heard of the removal"* does not mean the moments after a sign-in in which the answer is
+still on its way. The pages of messages, the server's answers about the accounts and this account's
+mailbox come in any order, and the order decides nothing (#444): what is read while an answer about
+its sender is due, and is not in the message cache from an earlier run, gets the warning when that
+answer names the removal, on the screen and in the cache. An answer is due from every connected
+server that knows the account, and from the mailbox as long as this account has other devices. Once
+everything has been answered without a removal, what was read counts as verified before one that is
+heard of later. So it does 60 seconds after it was read, by a clock of the computer that never
+jumps. Otherwise a server that never answers would keep everything early for as long as the client
+runs, and a computer that the contact replaces honestly a month later would put the warning on all
+of it. A message that came live keeps that: the warning is the same as if the removal had been
+known, "It arrived afterwards."
+
+Four things are not covered. A client that is closed between a message and the answer remembers
+the message without a warning. So does one whose other server is not connected yet. A server that
+answers after more than 60 seconds, because it is slow or because it wants to, has its answer count
+only for what was read in the last 60: the messages before that stay without a warning, as with a
+removal that was made later. A hostile server gains nothing by it, since it can keep the removal
+back altogether. And on Linux that clock stands still while the computer sleeps, so the 60 seconds
+go on when it wakes up.
+
+A **delete** waits in the same way and for as long. What a removed device deleted is the server's
+word, which hides a message and erases nothing. While the answer is due, a delete by another device
+counts as that: the message is hidden, and nothing is erased. The row says "Message deleted" all the
+same, since an answer is due for every contact after every sign-in and nearly always names no
+removal. When it does name one, the row says "Removed by the server". Otherwise, or after the 60
+seconds, the delete is the author's and the message is erased. And a message that is still early does not end "not
+yet confirmed" of a contact from a key backup. It does once it counts as verified.
+
 *What this costs:* people replace computers all the time, and after that the old messages have the
 warning, although nothing is wrong with them:
 

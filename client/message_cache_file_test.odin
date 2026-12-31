@@ -1660,3 +1660,84 @@ testMessageCacheFileNames :: proc(t: ^testing.T) {
 	name := messageCacheFileName(.Direct, 12, context.temp_allocator)
 	testing.expect_value(t, name, "d12.hcmsgs")
 }
+
+// The mark of a removed device goes only to what this run put into the file (#444). A message that
+// the server had stopped listing stays hidden, a delete still erases both of its records, and the
+// file says the same after a start and after it was written again.
+@(test)
+testMessageCacheFileMark :: proc(t: ^testing.T) {
+	test: MessageCacheTest
+	messageCacheTestInit(&test, "hc_cache_mark")
+	defer messageCacheTestDeinit(&test)
+	conversation := &test.conversation
+	put :: proc(test: ^MessageCacheTest, number: int) {
+		message := messageCacheTestMessage(test, number)
+		signer := common.MessageSignerKey {
+			accountKey = test.publicKey,
+			deviceKey  = {0 = 7},
+		}
+		MessageCacheMessage_setSigner(&message, signer, false)
+		err := MessageCacheConversation_put(&test.conversation, message, test.storageKey)
+		assert(err == nil, "expected the message queued")
+		assert(MessageCacheConversation_flush(&test.conversation) == nil, "expected it written")
+	}
+	expect :: proc(
+		t: ^testing.T,
+		test: ^MessageCacheTest,
+		number: int,
+		isMarked: bool,
+		isHidden := false,
+		loc := #caller_location,
+	) {
+		result, found := MessageCacheConversation_lookup(
+			&test.conversation,
+			messageCacheTestRef(number),
+			1000 + number,
+			false,
+			messageCacheTestHeader(test, number),
+		)
+		defer MessageCacheFound_deinit(&found)
+		testing.expect_value(t, result, MessageCacheLookup.Found, loc = loc)
+		testing.expect_value(t, found.message.isMarked, isMarked, loc = loc)
+		testing.expect_value(t, found.hidden, isHidden, loc = loc)
+	}
+	put(&test, 1)
+	messageCacheTestRestart(&test)
+	for number in 2 ..= 5 {
+		put(&test, number)
+	}
+	now := i64(MESSAGE_CACHE_TEST_NOW)
+	hide := messageCacheTestRemove(&test, 3, false)
+	testing.expect_value(t, MessageCacheConversation_remove(conversation, hide, now), nil)
+	refs := [?]MessageCacheMessageRef {
+		messageCacheTestRef(1),
+		messageCacheTestRef(2),
+		messageCacheTestRef(3),
+		messageCacheTestRef(5),
+		messageCacheTestRef(9), // Not there
+	}
+	// In one write, also the hidden one: a crash cannot leave it shown. The second time there is
+	// nothing to do.
+	serial := conversation.serial
+	for _ in 0 ..< 2 {
+		testing.expect_value(t, MessageCacheConversation_mark(conversation, refs[:]), nil)
+		testing.expect_value(t, conversation.serial, serial + 1)
+	}
+	remove := messageCacheTestRemove(&test, 5, true)
+	testing.expect_value(t, MessageCacheConversation_remove(conversation, remove, now), nil)
+	for step in 0 ..< 3 {
+		switch step {
+		case 1:
+			messageCacheTestRestart(&test)
+		case 2:
+			testing.expect(t, MessageCacheConversation_rewrite(conversation, test.storageKey))
+			messageCacheTestRestart(&test)
+		}
+		testing.expect_value(t, conversation.damage, MessageCacheDamage{})
+		expect(t, &test, 1, false)
+		expect(t, &test, 2, true)
+		expect(t, &test, 3, true, isHidden = true)
+		expect(t, &test, 4, false)
+		messageCacheTestExpect(t, &test, 5, 5, .DeletedByAuthor)
+	}
+}
