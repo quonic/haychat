@@ -512,6 +512,11 @@ State_pollKeyBackup :: proc(state: ^State) -> bool {
 	if !shown {
 		return true
 	}
+	// The job looks for Stop only between two pieces, and may have been past the last one, or done:
+	// nothing is in the profile yet, so Stop still holds.
+	if (job.kind == .Open || job.kind == .Stage) && keyBackupIsCancelled(&job.progress) {
+		job.err = .Cancelled
+	}
 	switch job.kind {
 	case .Export:
 		if job.err != .None {

@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 import "ui"
@@ -56,6 +57,16 @@ messagesStateTestWait :: proc(state: ^State) {
 	start := time.tick_now()
 	for state.keyBackup.job != nil {
 		State_pollKeyBackup(state)
+		assert(time.tick_since(start) < 60 * time.Second, "expected the job to finish")
+		time.sleep(time.Millisecond)
+	}
+}
+
+// Waits for the running job's end, and leaves its result to State_pollKeyBackup.
+@(private = "file")
+messagesStateTestJobDone :: proc(state: ^State) {
+	start := time.tick_now()
+	for !sync.atomic_load(&state.keyBackup.job.done) {
 		assert(time.tick_since(start) < 60 * time.Second, "expected the job to finish")
 		time.sleep(time.Millisecond)
 	}
@@ -473,7 +484,8 @@ testKeyBackupRestoreOfMessagesFails :: proc(t: ^testing.T) {
 	defer messagesStateTestDeinit(&test)
 	messagesStateTestExport(t, &test)
 	defer fileWriteTestHook = nil
-	for what in ([]string{"config.json", "closed", "stopped", "quit"}) {
+	// "stopped late": the job has written everything, and nobody has taken its result yet.
+	for what in ([]string{"config.json", "closed", "stopped", "stopped late", "quit"}) {
 		dir := keyBackupTestJoin(test.outside, fmt.tprintf("fresh %s", what))
 		fresh := messagesStateTestFresh(dir)
 		configPath := keyBackupTestJoin(dir, "config.json")
@@ -488,6 +500,9 @@ testKeyBackupRestoreOfMessagesFails :: proc(t: ^testing.T) {
 		switch what {
 		case "closed":
 			State_closeSettings(&fresh)
+		case "stopped late":
+			messagesStateTestJobDone(&fresh)
+			State_keyBackupStop(&fresh)
 		case "stopped":
 			State_keyBackupStop(&fresh)
 		}
@@ -495,7 +510,7 @@ testKeyBackupRestoreOfMessagesFails :: proc(t: ^testing.T) {
 		switch what {
 		case "config.json":
 			expected = .ProfileWriteFailed
-		case "stopped":
+		case "stopped", "stopped late":
 			expected = .Cancelled
 		}
 		if what != "quit" {
@@ -520,6 +535,25 @@ testKeyBackupRestoreOfMessagesFails :: proc(t: ^testing.T) {
 			what,
 		)
 	}
+}
+
+// Stop while a backup is opened holds as well, also after the last look the job took for it: nobody
+// is asked to confirm what they stopped.
+@(test)
+testKeyBackupOpenStoppedLate :: proc(t: ^testing.T) {
+	test: MessagesStateTest
+	messagesStateTestInit(t, &test, "hc85_open_stopped")
+	defer messagesStateTestDeinit(&test)
+	messagesStateTestExport(t, &test)
+	form := &test.bob.keyBackup
+	State_keyBackupChoose(&test.bob, test.path)
+	append(&form.importPassphrase, KEY_BACKUP_TEST_PASSPHRASE)
+	State_keyBackupOpen(&test.bob)
+	messagesStateTestJobDone(&test.bob)
+	State_keyBackupStop(&test.bob)
+	messagesStateTestWait(&test.bob)
+	testing.expect_value(t, form.importError, keyBackupErrorText(.Cancelled))
+	testing.expect_value(t, form.phase, KeyBackupPhase.Idle)
 }
 
 // The harness's commands: what an export and an import say of the messages, and the event when
