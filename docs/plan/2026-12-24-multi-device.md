@@ -210,26 +210,40 @@ it.
 signs with it: Mallory in, Mallory as a manager, Alice's role away, Alice's own `Leave`. Mallory
 lets in others and removes Alice. The server takes part and also shows members different branches of
 the log. Bob, Carol, Alice's third device and two people who read the whole log later hear of the
-removal at different times or never. 60,000 runs of 120 steps; the rules are those of section 8.1.
+removal at different times or never. Bob and Carol also act in good faith: they take out somebody
+whom the laptop let in, let them in again, or make them a manager. So "its reader" is somebody who
+would not be there without the thief's entries. 60,000 runs of 120 steps; the rules are those of
+section 8.1.
 
 | Left out | Encrypted for the stolen laptop by somebody who knew | Encrypted for its reader by somebody who knew, while the laptop could still sign | Encrypted for its reader after Alice wrote in the room | After the server became honest |
 | --- | --- | --- | --- | --- |
 | Nothing | 0 | 0 | 0 | 0 |
-| New chains at once | 32,949 | 0 | 0 | 0 |
-| Waiting for the log | 0 | 38,565 | 0 | 0 |
-| Waiting also after entries by the laptop itself | 0 | 13,808 | 0 | 0 |
-| The wait also ends when Alice is out of the room | 0 | 0 | 0 | **22,746 members wait for ever** |
-| Alice's devices write only after the undo | 0 | 0 | 5,584 | 0 |
-| Alice is asked about *everybody* the laptop let in | 0 | 0 | 637 | 0 |
-| ... and about those whom these people let in | 0 | 0 | 30 | in 2,857 runs a reader stays |
-| Signatures name the log's hash | 0 | 0 | 593 | 0 |
+| New chains at once | 29,831 | 0 | 0 | 0 |
+| Waiting for the log | 0 | 30,980 | 0 | 0 |
+| Waiting also after entries by the laptop itself | 0 | 9,015 | 0 | 0 |
+| The wait also ends when Alice is out of the room | 0 | 0 | 0 | **17,736 members wait for ever** |
+| Alice's devices write only after the undo | 0 | 0 | 7,636 | 0 |
+| Alice is asked about *everybody* the laptop let in | 0 | 0 | 418 | 0 |
+| ... and about those whom these people let in | 0 | 0 | 18 | in 6,215 runs a reader stays |
+| ... and about a role that one of them got in good faith | 0 | 0 | 0 | in 236 runs a reader stays |
+| ... and about what a manager by the laptop's word did, whoever let them in | 0 | 0 | 0 | in 35 runs a reader stays |
+| Signatures name the log's hash | 0 | 0 | 219 | 0 |
 
-The fifth row is a mistake of the previous version of this plan, which the second review found. With
-all rules nobody was left waiting once the server had become honest, no reader was left, and all
-members with the same log encrypted for the same devices, the late readers included.
+The fifth row is a mistake of the previous version of this plan, which the second review found. The
+ninth is one of the first version of the code, which its review found. With all rules nobody was
+left waiting once the server had become honest, no reader was left, and all members with the same
+log encrypted for the same devices, the late readers included. At every version of every branch
+Alice was asked about everybody who was there, or a manager, only because of the thief.
 
-**What no rule prevented:** members encrypted for the laptop's reader 29,424 times before they had
-heard of the removal, 31,266 times after it but before Alice's undo had reached them, and 6,568
+*Not taking out the wrong people* needs rules, too. Without "the last entry about somebody decides"
+Alice's devices took out 614 people whom Bob or Carol had let in again. The server's help for
+somebody who is no manager goes by the newest `Add` (else 641 such people were taken out), never
+against a manager (935), by the server's own clock and not by the date in the entry (else it refused
+6,691 times what it should have done), from the day that Alice names (1,823) and at most 90 days
+before the removal (801).
+
+**What no rule prevented:** members encrypted for the laptop's reader 37,698 times before they had
+heard of the removal, 29,378 times after it but before Alice's undo had reached them, and 9,070
 times while Alice herself was out of the room.
 
 **Finding copies of a profile** by sign-in numbers (section 10.1), 20,000 runs each: a single
@@ -1280,7 +1294,7 @@ devices into the log:** members would then disagree on whom a message is for. **
 by a device that is removed later:** the thief's and Alice's own entries look the same, and a member
 who was added years ago would fall out of the room. **Going on after entries by the removed device
 and waiting only after others,** as the review suggested: in the model members who knew then
-encrypted 13,808 times for the thief's reader while the laptop could still sign. Waiting for both
+encrypted 9,015 times for the thief's reader while the laptop could still sign. Waiting for both
 costs an honest server one round trip. **Waiting until the log shows the removal, whatever else
 happens,** as this plan had it before: a thief alone could then stop a room for good on an honest
 server, by signing Alice's `Leave` before she removes the laptop.

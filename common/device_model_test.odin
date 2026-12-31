@@ -645,9 +645,23 @@ testDeviceModelListsNeedAnEndOfWaiting :: proc(t: ^testing.T) {
 // Alice's devices D1 and D3 stay. D2 is stolen, and some time later Alice removes it on D1. Bob (a
 // manager), Carol, D3 and two newcomers hear of it at different times or never. In half of the runs
 // Alice is a manager, else a plain member. The thief signs with D2: readers in (Mallory), managers
-// in, Alice's role away, Alice's own Leave. The server works with them: it writes SetDevices when
-// it likes or not at all, takes Alice out by itself, shows different members different branches of
-// the log, and drops, delays and repeats everything.
+// in, Alice's role away, Alice's own Leave, and dates it years back. The server works with them: it
+// writes SetDevices when it likes or not at all, takes Alice out by itself, shows different members
+// different branches of the log, and drops, delays and repeats everything.
+//
+// Bob and Carol know nothing. They take the thief's readers out, let them in again, and Bob makes
+// some of them managers, all in good faith. So who may be there is not a matter of names: roomLegit
+// says who would be in the room if the thief had never signed anything. Whoever is there beyond
+// that must be asked about and taken out, and nobody whom an honest member has let in since.
+//
+// The server's help for a member who is no manager goes by its own clock. It is asked by D1, and by
+// somebody else with a session of Alice's who asks about anybody: another stolen device, or Alice
+// herself, who wants to throw people out.
+
+@(private = "file")
+MODEL_START :: 1_700_000_000
+@(private = "file")
+MODEL_DAY :: 24 * 60 * 60
 
 @(private = "file")
 Who :: enum u8 {
@@ -677,6 +691,9 @@ ALICES_DEVICES :: People{.D1, .D2, .D3}
 FIRST_MEMBERS :: People{.Alice, .Bob, .Carol, .Dave}
 @(private = "file")
 READERS :: People{.Mallory1, .Mallory2, .Mallory3, .Mallory4}
+// They act in good faith, and what they do is their own doing.
+@(private = "file")
+HONEST_SIGNERS :: People{.D1, .D3, .Bob, .Carol}
 
 @(private = "file")
 RoomRules :: struct {
@@ -687,23 +704,40 @@ RoomRules :: struct {
 	sealBeforeUndo:  bool, // Alice's devices do not wait for the undo
 	noChainOfAdds:   bool, // Alice is not asked about people let in by those whom D2 let in
 	askOnlyNew:      bool, // nor about those that the asking device had seen already
+	rolesNotAsked:   bool, // nor about the role that somebody gave to whom D2 had let in
+	askAsMembers:    bool, // nor about what those whom D2 made managers did as such
+	inForGood:       bool, // the last entry about somebody does not decide, but any by D2
 	noLogHash:       bool, // the reader does not compare the log's hash
+	// The server's help:
+	helpAnyAdd:      bool, // the newest Add does not decide, but any by D2
+	helpManagers:    bool, // against managers, too
+	helpByEntries:   bool, // by the dates in the entries
+	helpBeforeDay:   bool, // also against people from before the day that is named
+	helpForEver:     bool, // from any day on
 }
 
 @(private = "file")
 RoomEvents :: struct {
 	sealed, waits, branches, undone, readBeforeUndo, notHeard, addedAgain, refusedEntries: int,
+	// The honest ones: a role in good faith, let in again. The server: helped, refused to.
+	rolesGiven, letInAgain, helped, notHelped:                                             int,
 }
 
 @(private = "file")
 RoomFailure :: enum {
 	SealedForRemoved, // for the stolen device, by somebody who knew
 	SealedWhileItSigns, // for its reader, by somebody who knew, while it could still sign
+	SealedByAlice, // for its reader, by a device of Alice's that knew
 	SealedAfterAlice, // for its reader, after Alice wrote in the room
+	NotAsked, // Alice, about somebody who is there or a manager only because of the thief
+	TookOutHonest, // somebody whom an honest member had let in last
+	HelpedAgainstManager,
+	HelpedTooFar, // against somebody from before the day, or from before the 90 days
 	// With an honest server at last:
 	StillWaiting,
 	OtherRecipients, // members with the same log seal for different devices
 	ReaderLeft,
+	NotHelped, // the server did not do what Alice may ask of it
 }
 
 // An entry of the server's tree of valid logs, with the state after it.
@@ -715,6 +749,21 @@ RoomNode :: struct {
 	target, signer: Who,
 	data:           []u8,
 	state:          RoomLogDeviceState,
+	legit:          RoomLegit,
+	receivedAt:     i64, // by the server's clock, Unix seconds
+	dated:          i64, // by the signer's word
+}
+
+// Who would be in the room, and a manager, without anything that the thief signed with D2.
+@(private = "file")
+RoomLegit :: struct {
+	members, managers: People,
+}
+
+// Of whom Alice is asked: what is left of what D2 did, and those whom it had let in.
+@(private = "file")
+RoomDoubt :: struct {
+	letIn, madeManager: People,
 }
 
 @(private = "file")
@@ -762,6 +811,10 @@ RoomModel :: struct {
 	nodes:      [dynamic]RoomNode,
 	clients:    [dynamic]RoomClient,
 	noBranches: bool, // this server never shows two logs
+	now:        i64, // the server's clock, Unix seconds
+	isStolen:   bool, // D2, by now
+	stolenAt:   i64, // the day that Alice names
+	removedAt:  i64, // when the server got the list that removes D2, 0 before
 }
 
 @(private = "file")
@@ -874,6 +927,16 @@ roomHas :: proc(state: ^RoomLogDeviceState, who: Who) -> bool {
 	return int(who) in state.members || int(who) in state.managers
 }
 
+@(private = "file")
+roomManagersAway :: proc(state: ^RoomLogDeviceState) -> (away: People) {
+	for who in READERS {
+		if int(who) in state.managers && int(who) not_in state.members {
+			away += {who}
+		}
+	}
+	return
+}
+
 // Whether the log lets D2 sign for Alice.
 @(private = "file")
 roomStolenActive :: proc(world: ^RoomWorld, state: ^RoomLogDeviceState) -> bool {
@@ -938,8 +1001,11 @@ roomAppend :: proc(
 	}
 	state := roomStateClone(&model.nodes[after].state)
 	expected := roomEntryIsValid(world, &state, action, target, signer, knows)
-	// Every entry has another time, so that two of them are never the same.
-	createdAt := 1000 + u64(len(model.nodes))
+	// Every entry has another time, so that two of them are never the same. The thief's is years
+	// back every other time.
+	isThiefs := signer == .D2 && model.isStolen
+	isDatedBack := isThiefs && len(model.nodes) % 2 == 0
+	createdAt := u64(isDatedBack ? 1000 : model.now) + u64(len(model.nodes))
 	data := roomEntry(world, &state, action, target, signer, knows, createdAt)
 	_, err := RoomLogDeviceState_apply(&state, data, roomContext(world))
 	assert(
@@ -959,12 +1025,53 @@ roomAppend :: proc(
 		signer   = signer,
 		data     = data,
 		state    = state,
+		legit    = model.nodes[after].legit,
+		receivedAt = model.now,
+		dated    = i64(createdAt),
+	}
+	if !isThiefs {
+		RoomLegit_apply(&node.legit, &model.nodes[after].state, action, target, signer)
 	}
 	append(&model.nodes, node)
 	if kept {
 		append(&model.nodes[after].children, index)
 	}
 	return index
+}
+
+// The entry in a log that has none of the thief's: what its signer could not do there has no
+// effect. before is the real log's state. Nobody makes somebody a manager in good faith who is only
+// in the room because of the thief.
+@(private = "file")
+RoomLegit_apply :: proc(
+	legit: ^RoomLegit,
+	before: ^RoomLogDeviceState,
+	action: RoomLogAction,
+	target, signer: Who,
+) {
+	by := roomAccount(signer)
+	isManager := signer == .Server || by in legit.managers
+	#partial switch action {
+	case .Add:
+		if by in (legit.members | legit.managers) {
+			legit.members += {target}
+		}
+	case .Leave:
+		legit.members -= {target}
+	case .Remove:
+		legit.members -= isManager ? {target} : {}
+	case .AddManager:
+		isGuest := int(target) in before.members && target not_in legit.members
+		legit.managers += isManager && !isGuest ? {target} : {}
+	case .RemoveManager:
+		legit.managers -= isManager ? {target} : {}
+	}
+}
+
+// Who reads there only because of the thief.
+@(private = "file")
+roomThiefsReaders :: proc(model: ^RoomModel, node: int, people: People) -> People {
+	return (people & READERS) - model.nodes[node].legit.members
 }
 
 // With knows the list that removes D2, else the one before it, which a server can only repeat.
@@ -1036,33 +1143,57 @@ roomAdvance :: proc(model: ^RoomModel, client: ^RoomClient, node: int) {
 	}
 }
 
-// Whom Alice wants out. She answers truthfully: D2 added Friend while she still had it.
+// What is left in the log of what D2 did, as client/room_lost.odin has it (roomLostWalk): the last
+// entry about somebody decides, and what somebody did counts by the right that they used. Of whom
+// Alice knows she says that they may stay, and all the others are to go. D2 added Friend while she
+// still had it.
 @(private = "file")
-roomToUndo :: proc(model: ^RoomModel, client: ^RoomClient) -> People {
+roomDoubts :: proc(model: ^RoomModel, client: ^RoomClient) -> (doubt: RoomDoubt) {
 	if !client.knows {
 		return {}
 	}
+	rules := &model.rules
 	entries, ok := roomSince(model, client.node, client.askFrom)
 	if !ok {
 		entries, _ = roomSince(model, client.node, 0)
 	}
-	letIn := People{.D2}
 	for index in entries {
 		node := &model.nodes[index]
-		if node.action != .Add && node.action != .AddManager {
-			continue
+		isDoubtful := node.signer == .D2
+		if node.signer in READERS && !rules.noChainOfAdds {
+			before := &model.nodes[node.parent].state
+			asManager := int(node.signer) in before.managers && !rules.askAsMembers
+			isDoubtful = node.signer in (asManager ? doubt.madeManager : doubt.letIn)
 		}
-		if node.signer == .D2 || (!model.rules.noChainOfAdds && node.signer in letIn) {
-			letIn += {node.target} - FIRST_MEMBERS - {.Friend}
+		target := People{node.target} & READERS
+		#partial switch node.action {
+		case .Add:
+			doubt.letIn -= rules.inForGood ? {} : target
+			doubt.letIn += isDoubtful ? target : {}
+		case .Remove, .Leave:
+			doubt.letIn -= rules.inForGood ? {} : target
+		case .AddManager:
+			isGuest := doubt.letIn & target != {} && !rules.rolesNotAsked
+			doubt.madeManager -= target
+			doubt.madeManager += isDoubtful || isGuest ? target : {}
+		case .RemoveManager:
+			doubt.madeManager -= target
 		}
 	}
-	undo: People
-	for who in letIn - {.D2} {
-		if roomHas(&client.state, who) {
-			undo += {who}
-		}
+	for who in READERS {
+		doubt.letIn -= int(who) in client.state.members ? {} : {who}
+		assert(
+			who not_in doubt.madeManager || int(who) in client.state.managers,
+			"expected only managers with a role to ask about",
+		)
 	}
-	return undo
+	return doubt
+}
+
+@(private = "file")
+roomToUndo :: proc(model: ^RoomModel, client: ^RoomClient) -> People {
+	doubt := roomDoubts(model, client)
+	return doubt.letIn | doubt.madeManager
 }
 
 @(private = "file")
@@ -1143,24 +1274,149 @@ roomChain :: proc(model: ^RoomModel, client: ^RoomClient) -> People {
 	return client.chain
 }
 
-// The next entry that takes somebody out: by Alice as a manager, else by the server, which helps a
-// plain member only against somebody whose Add D2 itself signed.
+// The newest Add of somebody, or with onlyByD2 the newest that D2 signed. -1 without one: they were
+// there from the beginning.
 @(private = "file")
-roomUndo :: proc(model: ^RoomModel, node: int, signer, who: Who, kept: bool) -> int {
-	if int(who) not_in model.nodes[node].state.members {
-		return roomAppend(model, node, .RemoveManager, who, signer, true, kept)
-	}
-	if index := roomAppend(model, node, .Remove, who, signer, true, kept); index >= 0 {
-		return index
-	}
-	entries, _ := roomSince(model, node, 0)
-	for index in entries {
-		entry := &model.nodes[index]
-		if entry.action == .Add && entry.target == who && entry.signer == .D2 {
-			return roomAppend(model, node, .Remove, who, .Server, true, kept)
+roomLastAdd :: proc(model: ^RoomModel, node: int, who: Who, onlyByD2 := false) -> int {
+	for at := node; at > 0; at = model.nodes[at].parent {
+		entry := &model.nodes[at]
+		if entry.action == .Add && entry.target == who && (!onlyByD2 || entry.signer == .D2) {
+			return at
 		}
 	}
 	return -1
+}
+
+// Whether the server takes somebody out for Alice, who says since when somebody else has had D2
+// (server/database_lost_device.odin).
+@(private = "file")
+roomServerHelps :: proc(model: ^RoomModel, node: int, who: Who, since: i64) -> bool {
+	rules, state := &model.rules, &model.nodes[node].state
+	if model.removedAt == 0 ||
+	   int(Who.Alice) not_in state.members ||
+	   int(Who.Alice) in state.managers || // she signs it herself
+	   int(who) not_in state.members ||
+	   (int(who) in state.managers && !rules.helpManagers) {
+		return false
+	}
+	last := roomLastAdd(model, node, who, rules.helpAnyAdd)
+	if last < 0 || model.nodes[last].signer != .D2 {
+		return false
+	}
+	addedAt := rules.helpByEntries ? model.nodes[last].dated : model.nodes[last].receivedAt
+	from := lostDeviceHelpFrom(u64(since), model.removedAt)
+	if rules.helpBeforeDay {
+		from = lostDeviceHelpFrom(1, model.removedAt)
+	} else if rules.helpForEver {
+		from = since
+	}
+	return addedAt >= from
+}
+
+// The server's entry if it helps, else -1. failures has what it must never do.
+@(private = "file")
+roomHelp :: proc(
+	model: ^RoomModel,
+	node: int,
+	who: Who,
+	since: i64,
+	kept: bool,
+) -> (
+	index: int,
+	failures: bit_set[RoomFailure],
+) {
+	if !roomServerHelps(model, node, who, since) {
+		model.events.notHelped += 1
+		return -1, {}
+	}
+	index = roomAppend(model, node, .Remove, who, .Server, true, kept)
+	if index < 0 {
+		return // the server shows another entry there
+	}
+	model.events.helped += 1
+	failures = roomTookOut(model, node, who)
+	if int(who) in model.nodes[node].state.managers {
+		failures += {.HelpedAgainstManager}
+	}
+	if last := roomLastAdd(model, node, who); last >= 0 {
+		addedAt := model.nodes[last].receivedAt
+		earliest := max(since, model.removedAt - LOST_DEVICE_HELP_DAYS * MODEL_DAY)
+		failures += addedAt < earliest ? {.HelpedTooFar} : {}
+	}
+	return
+}
+
+@(private = "file")
+roomTookOut :: proc(model: ^RoomModel, node: int, who: Who) -> bit_set[RoomFailure] {
+	last := roomLastAdd(model, node, who)
+	isHonest := last < 0 || model.nodes[last].signer in HONEST_SIGNERS
+	return isHonest ? {.TookOutHonest} : {}
+}
+
+// The next step of what Alice wants undone (client/room_undo.odin): as a manager she signs it,
+// first the role and then the Remove. Else the server helps, but not against a manager.
+@(private = "file")
+roomUndo :: proc(
+	model: ^RoomModel,
+	client: ^RoomClient,
+	kept: bool,
+) -> (
+	index: int,
+	failures: bit_set[RoomFailure],
+) {
+	doubt := roomDoubts(model, client)
+	if int(Who.Alice) not_in model.nodes[client.node].state.managers {
+		guests := doubt.letIn - doubt.madeManager
+		if guests == {} {
+			return -1, {}
+		}
+		return roomHelp(model, client.node, roomFirst(guests), model.stolenAt, kept)
+	}
+	if doubt.madeManager != {} {
+		who := roomFirst(doubt.madeManager)
+		return roomAppend(model, client.node, .RemoveManager, who, client.who, true, kept), {}
+	}
+	who := roomFirst(doubt.letIn)
+	index = roomAppend(model, client.node, .Remove, who, client.who, true, kept)
+	return index, index >= 0 ? roomTookOut(model, client.node, who) : {}
+}
+
+// What Bob and Carol do who have not heard of anything, or do not care.
+@(private = "file")
+roomGoodFaith :: proc(model: ^RoomModel, client: ^RoomClient, readers: int, guests: ^int) {
+	random := &model.random
+	there, away, managers: People
+	for number in 0 ..< readers {
+		who := Who(int(Who.Mallory1) + number)
+		if int(who) in client.state.members {
+			there += {who}
+			managers += int(who) in client.state.managers ? {who} : {}
+		} else {
+			away += {who}
+		}
+	}
+	isManager := client.who == .Bob
+	what := deviceTestFraction(random)
+	switch {
+	case what < 0.35 && isManager && there != {}:
+		who := roomPick(random, there)
+		if roomAppend(model, client.node, .AddManager, who, client.who) >= 0 {
+			model.events.rolesGiven += 1
+		}
+	case what < 0.60 && isManager && there != {}:
+		// Rather one who got a role, and he forgets about that.
+		who := roomPick(random, managers != {} ? managers : there)
+		roomAppend(model, client.node, .Remove, who, client.who)
+	case what < 0.80 && away != {}:
+		who := roomPick(random, away)
+		if roomAppend(model, client.node, .Add, who, client.who) >= 0 {
+			model.events.letInAgain += 1
+		}
+	case guests^ < 3:
+		guest := Who(int(Who.Guest1) + guests^)
+		guests^ += 1
+		roomAppend(model, client.node, .Add, guest, client.who)
+	}
 }
 
 @(private = "file")
@@ -1231,7 +1487,7 @@ roomSeal :: proc(
 	if client.knows && .D2 in recipients {
 		failures += {.SealedForRemoved}
 	}
-	forReader := recipients & READERS != {}
+	forReader := roomThiefsReaders(model, client.node, recipients) != {}
 	aliceIsThere := roomHas(&client.state, .Alice)
 	if forReader &&
 	   client.knows &&
@@ -1239,6 +1495,9 @@ roomSeal :: proc(
 	   aliceIsThere &&
 	   client.node != client.usable {
 		failures += {.SealedWhileItSigns}
+	}
+	if forReader && client.knows && client.who in ALICES_DEVICES {
+		failures += {.SealedByAlice}
 	}
 	if forReader && client.heardInRoom {
 		failures += {.SealedAfterAlice}
@@ -1323,7 +1582,16 @@ roomModelRun :: proc(
 	)
 	assert(err == .None, fmt.tprintf("expected the first entries to replay, got %v", err))
 	model.nodes = make([dynamic]RoomNode)
-	append(&model.nodes, RoomNode{parent = -1, children = make([dynamic]int), state = first})
+	root := RoomNode {
+		parent   = -1,
+		children = make([dynamic]int),
+		state    = first,
+	}
+	for who in Who {
+		root.legit.members += int(who) in first.members ? {who} : {}
+		root.legit.managers += int(who) in first.managers ? {who} : {}
+	}
+	append(&model.nodes, root)
 	model.clients = make([dynamic]RoomClient, 0, 6)
 	for who in ([?]Who{.D1, .D3, .Bob, .Carol}) {
 		append(&model.clients, roomClientMake(model, who))
@@ -1341,16 +1609,23 @@ roomModelRun :: proc(
 	theft := 5 + deviceTestBelow(random, 20)
 	removal := theft + deviceTestBelow(random, 12)
 	newcomerAt := 10 + deviceTestBelow(random, STEPS - 10)
+	// From the theft to the removal it is never more than 90 days. From Friend's Add to the removal
+	// it can be.
+	stepSeconds: i64 = deviceTestBelow(random, 2) == 0 ? MODEL_DAY : 6 * MODEL_DAY
+	model.stolenAt = MODEL_START + i64(theft) * stepSeconds
 	// What this server never does, so that every kind of server is met often.
 	neverWrites := deviceTestFraction(random) < 0.3
 	neverTakesOut := deviceTestFraction(random) < 0.5
 	model.noBranches = deviceTestFraction(random) < 0.5
 
 	for step in 0 ..< STEPS {
+		model.now = MODEL_START + i64(step) * stepSeconds
+		model.isStolen = step > theft
 		if step == 2 {
 			roomAppend(model, 0, .Add, .Friend, .D2) // by Alice
 		}
 		if step == removal {
+			model.removedAt = model.now
 			roomLearn(model, clientOf(model, .D1))
 		}
 		if step == newcomerAt {
@@ -1363,25 +1638,51 @@ roomModelRun :: proc(
 		}
 		client := &model.clients[deviceTestBelow(random, len(model.clients))]
 		kind := deviceTestFraction(random)
-		anyNode := deviceTestBelow(random, len(model.nodes))
+		// Often the newest, so that things also follow on each other.
+		newest := deviceTestBelow(random, 2) == 0
+		anyNode := newest ? len(model.nodes) - 1 : deviceTestBelow(random, len(model.nodes))
 		here := &model.nodes[anyNode].state
 		switch {
 		case kind < 0.14:
 			if step <= theft {
 				break
 			}
+			// Often where Bob took out one with a role, who lets somebody in again.
+			managersAway: People
+			if deviceTestBelow(random, 2) == 0 {
+				for back in 0 ..< min(20, len(model.nodes)) {
+					node := len(model.nodes) - 1 - back
+					managersAway = roomManagersAway(&model.nodes[node].state)
+					if managersAway != {} {
+						anyNode, here = node, &model.nodes[node].state
+						break
+					}
+				}
+			}
 			thieves := People{.D2}
-			for who in READERS {
+			away: People
+			for number in 0 ..< readers {
+				who := Who(int(Who.Mallory1) + number)
 				if roomHas(here, who) {
 					thieves += {who}
+				}
+				if int(who) not_in here.members {
+					away += {who}
 				}
 			}
 			thief := roomPick(random, thieves)
 			what := deviceTestFraction(random)
-			if what < 0.55 && readers < 4 {
+			if managersAway != {} {
+				thief = roomPick(random, managersAway)
+				what *= 0.55
+			}
+			if what < 0.40 && readers < 4 {
 				reader := Who(int(Who.Mallory1) + readers)
 				readers += 1
 				roomAppend(model, anyNode, .Add, reader, thief)
+			} else if what < 0.55 && away != {} {
+				// Also herself.
+				roomAppend(model, anyNode, .Add, roomPick(random, away), thief)
 			} else if what < 0.70 && thieves != {.D2} {
 				manager := roomPick(random, thieves - {.D2})
 				roomAppend(model, anyNode, .AddManager, manager, thief)
@@ -1402,18 +1703,29 @@ roomModelRun :: proc(
 					roomAppend(model, anyNode, .RemoveManager, .Alice, .Server)
 				}
 			}
-		case kind < 0.30 && (client.who == .Bob || client.who == .Carol):
-			if client.who == .Bob && int(Who.Alice) not_in client.state.members {
-				// Bob names the newest list that he knows.
-				roomAppend(model, client.node, .Add, .Alice, .Bob, client.knows)
-			} else if guests < 3 {
-				guest := Who(int(Who.Guest1) + guests)
-				guests += 1
-				roomAppend(model, client.node, .Add, guest, client.who)
+		case kind < 0.27 && step > removal:
+			// Somebody with a session of Alice's, about anybody. The day may be made up.
+			everybody: People
+			for who in Who {
+				everybody += int(who) in here.members ? {who} : {}
 			}
-		case kind < 0.40 && client.who in ALICES_DEVICES && roomToUndo(model, client) != {}:
-			who := roomFirst(roomToUndo(model, client))
-			roomUndo(model, client.node, client.who, who, true)
+			if everybody & READERS != {} && deviceTestBelow(random, 3) > 0 {
+				everybody &= READERS
+			}
+			since := deviceTestBelow(random, 2) == 0 ? 1 : model.stolenAt
+			_, failed := roomHelp(model, anyNode, roomPick(random, everybody), since, true)
+			failures += failed
+		case kind < 0.36:
+			member := clientOf(model, deviceTestBelow(random, 3) == 0 ? .Carol : .Bob)
+			if member.who == .Bob && int(Who.Alice) not_in member.state.members {
+				// Bob names the newest list that he knows.
+				roomAppend(model, member.node, .Add, .Alice, .Bob, member.knows)
+			} else {
+				roomGoodFaith(model, member, readers, &guests)
+			}
+		case kind < 0.42 && client.who in ALICES_DEVICES && roomToUndo(model, client) != {}:
+			_, failed := roomUndo(model, client, true)
+			failures += failed
 		case kind < 0.62 && len(model.nodes[client.node].children) > 0:
 			next := model.nodes[client.node].children[:]
 			roomAdvance(model, client, next[deviceTestBelow(random, len(next))])
@@ -1425,6 +1737,21 @@ roomModelRun :: proc(
 			roomReceive(model, client, &wire[deviceTestBelow(random, len(wire))])
 		}
 		free_all(context.temp_allocator)
+	}
+
+	// Whatever branch D1 gets to see, at any version.
+	reader := roomClientMake(model, .D1)
+	reader.knows, reader.askFrom = true, 0
+	for &node, index in model.nodes {
+		reader.node, reader.state = index, node.state
+		doubt := roomDoubts(model, &reader)
+		for who in READERS {
+			isThere := int(who) in node.state.members && who not_in node.legit.members
+			hasRole := int(who) in node.state.managers && who not_in node.legit.managers
+			if (isThere && who not_in doubt.letIn) || (hasRole && who not_in doubt.madeManager) {
+				failures += {.NotAsked}
+			}
+		}
 	}
 
 	// The server turns honest on the branch that D1 follows: everybody gets the list and the log.
@@ -1448,26 +1775,35 @@ roomModelRun :: proc(
 		}
 		index += 1
 	}
-	// Then everything is repaired: by D1 with the server's help, else by another manager or an
-	// admin.
+	// Then everything is repaired: by D1, or the server for her, else by Bob, the other manager.
 	repairer := roomClientMake(model, .D1)
 	roomLearn(model, &repairer)
 	roomAdvance(model, &repairer, log)
 	repairer.askFrom = 0
 	for {
-		undo := roomToUndo(model, &repairer)
-		if undo == {} {
+		doubt := roomDoubts(model, &repairer)
+		if doubt == {} {
 			break
 		}
-		who := roomFirst(undo)
-		index := roomUndo(model, log, .D1, who, false)
-		if index < 0 {
-			index = roomAppend(model, log, .Remove, who, .Server, false, false)
+		index, failed := roomUndo(model, &repairer, false)
+		failures += failed
+		state := &model.nodes[log].state
+		guests := doubt.letIn - doubt.madeManager
+		if index < 0 && guests != {} && int(Who.Alice) in state.members {
+			// A manager who is not asked about has the role from an honest one: that is for Bob.
+			who := roomFirst(guests)
+			byD2 := model.nodes[roomLastAdd(model, log, who)].signer == .D2
+			failures += byD2 && int(who) not_in state.managers ? {.NotHelped} : {}
 		}
-		if index < 0 {
-			index = roomAppend(model, log, .RemoveManager, who, .Server, false, false)
+		if index < 0 && doubt.madeManager != {} {
+			who := roomFirst(doubt.madeManager)
+			index = roomAppend(model, log, .RemoveManager, who, .Bob, true, false)
+		} else if index < 0 {
+			who := roomFirst(doubt.letIn)
+			index = roomAppend(model, log, .Remove, who, .Bob, true, false)
+			failures += roomTookOut(model, log, who)
 		}
-		assert(index >= 0, "expected the server to be able to take anybody out")
+		assert(index >= 0, "expected Bob to be able to take anybody out")
 		events.undone += 1
 		log = index
 		roomAdvance(model, &repairer, log)
@@ -1486,7 +1822,7 @@ roomModelRun :: proc(
 		}
 		view := roomChain(model, &client)
 		failures += viewCount > 0 && view != views ? {.OtherRecipients} : {}
-		failures += view & READERS != {} ? {.ReaderLeft} : {}
+		failures += roomThiefsReaders(model, log, view) != {} ? {.ReaderLeft} : {}
 		views = view
 		viewCount += 1
 	}
@@ -1584,7 +1920,11 @@ roomModelCheck :: proc(
 				events.readBeforeUndo > 0 &&
 				events.notHeard > 0 &&
 				events.addedAgain > 0 &&
-				events.refusedEntries > 0),
+				events.refusedEntries > 0 &&
+				events.rolesGiven > 0 &&
+				events.letInAgain > 0 &&
+				events.helped > 0 &&
+				events.notHelped > 0),
 		fmt.tprintf("expected every kind of event: %v", events),
 	)
 }
@@ -1599,53 +1939,111 @@ testDeviceModelRooms :: proc(t: ^testing.T) {
 testDeviceModelRoomsNeedNewChain :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{oldChainStays = true}
-	roomModelCheck("rooms: the old chain stays in use", rules, .SealedForRemoved, 1)
+	roomModelCheck("rooms: the old chain stays in use", rules, .SealedForRemoved, 3)
 }
 
 @(test)
 testDeviceModelRoomsNeedWaiting :: proc(t: ^testing.T) {
 	_ = t
-	roomModelCheck("rooms: no waiting", {neverWait = true}, .SealedWhileItSigns)
+	roomModelCheck("rooms: no waiting", {neverWait = true}, .SealedWhileItSigns, 4)
 }
 
 @(test)
 testDeviceModelRoomsNeedWaitingForItsOwn :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{notForItsOwn = true}
-	roomModelCheck("rooms: no waiting for the removed device's own", rules, .SealedWhileItSigns)
+	roomModelCheck("rooms: no waiting for the removed device's own", rules, .SealedWhileItSigns, 16)
 }
 
 @(test)
 testDeviceModelRoomsNeedAnEndWithoutTheLog :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{onlyLogEndsWait = true}
-	roomModelCheck("rooms: the wait ends only with the log", rules, .StillWaiting, 15)
+	roomModelCheck("rooms: the wait ends only with the log", rules, .StillWaiting, 22)
 }
 
 @(test)
 testDeviceModelRoomsNeedUndoFirst :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{sealBeforeUndo = true}
-	roomModelCheck("rooms: Alice's devices seal before the undo", rules, .SealedAfterAlice, 4)
+	roomModelCheck("rooms: Alice's devices seal before the undo", rules, .SealedByAlice, 1)
 }
 
 @(test)
 testDeviceModelRoomsNeedTheChainOfAdds :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{noChainOfAdds = true}
-	roomModelCheck("rooms: only those whom D2 let in itself", rules, .ReaderLeft, 5)
+	roomModelCheck("rooms: only those whom D2 let in itself", rules, .NotAsked)
 }
 
 @(test)
 testDeviceModelRoomsNeedEveryQuestion :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{askOnlyNew = true}
-	roomModelCheck("rooms: only what the device had not seen", rules, .SealedAfterAlice, 30)
+	roomModelCheck("rooms: only what the device had not seen", rules, .SealedByAlice, 1)
+}
+
+// A role in good faith: Bob makes Mallory a manager, who lets others in as one, or herself again.
+@(test)
+testDeviceModelRoomsNeedTheRolesOfGuests :: proc(t: ^testing.T) {
+	_ = t
+	rules := RoomRules{rolesNotAsked = true}
+	roomModelCheck("rooms: a guest's role is not asked about", rules, .NotAsked)
+}
+
+@(test)
+testDeviceModelRoomsNeedTheRightThatWasUsed :: proc(t: ^testing.T) {
+	_ = t
+	rules := RoomRules{askAsMembers = true}
+	roomModelCheck("rooms: a manager by D2 counts only as a member", rules, .NotAsked, 28)
+}
+
+// Bob lets Mallory in again who was taken out, and Alice's devices would never let that be.
+@(test)
+testDeviceModelRoomsNeedTheLastEntry :: proc(t: ^testing.T) {
+	_ = t
+	rules := RoomRules{inForGood = true}
+	roomModelCheck("rooms: whom D2 let in stays its guest", rules, .TookOutHonest, 120)
+}
+
+@(test)
+testDeviceModelRoomsNeedTheNewestAdd :: proc(t: ^testing.T) {
+	_ = t
+	rules := RoomRules{helpAnyAdd = true}
+	roomModelCheck("rooms: help against any Add by D2", rules, .TookOutHonest, 131)
+}
+
+@(test)
+testDeviceModelRoomsNeedHelpWithoutManagers :: proc(t: ^testing.T) {
+	_ = t
+	rules := RoomRules{helpManagers = true}
+	roomModelCheck("rooms: help against managers", rules, .HelpedAgainstManager, 212)
+}
+
+@(test)
+testDeviceModelRoomsNeedTheServersClock :: proc(t: ^testing.T) {
+	_ = t
+	rules := RoomRules{helpByEntries = true}
+	roomModelCheck("rooms: help by the dates in the entries", rules, .NotHelped, 4)
+}
+
+@(test)
+testDeviceModelRoomsNeedTheDay :: proc(t: ^testing.T) {
+	_ = t
+	rules := RoomRules{helpBeforeDay = true}
+	roomModelCheck("rooms: help from before the day", rules, .HelpedTooFar, 2)
+}
+
+@(test)
+testDeviceModelRoomsNeedThe90Days :: proc(t: ^testing.T) {
+	_ = t
+	rules := RoomRules{helpForEver = true}
+	roomModelCheck("rooms: help from any day on", rules, .HelpedTooFar, 220)
 }
 
 @(test)
 testDeviceModelRoomsNeedTheLogHash :: proc(t: ^testing.T) {
 	_ = t
 	rules := RoomRules{noLogHash = true}
-	roomModelCheck("rooms: nobody compares the log's hash", rules, .SealedAfterAlice, 93)
+	roomModelCheck("rooms: nobody compares the log's hash", rules, .SealedAfterAlice, 85)
 }
