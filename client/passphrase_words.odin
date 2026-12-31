@@ -16,7 +16,8 @@ PASSPHRASE_WORDS :: 5
 PASSPHRASE_WORD_COUNT :: 7776
 
 // Fills passphrase, a buffer of ui.passwordInput, with new words between single spaces. Nothing of
-// them is left anywhere else.
+// them is anywhere else. Whoever shows them does it as a ui.TextKind.Secret, so that the UI keeps
+// them only for as long as they are on screen.
 suggestPassphrase :: proc(passphrase: ^[dynamic]u8) {
 	ui.wipePassword(passphrase)
 	// Its full size at once: growing it later would leave a copy.

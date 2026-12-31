@@ -584,12 +584,12 @@ dBFS. `--max-level DB` and `--min-level DB` make it fail above or below a level.
    (usually 8 frames), and may need to wait for no frame of the stall. The stage holds with 16
    busy loops beside it on 4 cores, but not on a machine that freezes for most of a second (40
    of them).
-4. One session per user (protocol 13): G and H share one identity key (H's profile is a copy
-   of G's, with the copy's `device_id` changed in its `config.json`), so both sign in as the
-   same user. G joins room 1, then H joins room 1: G must print `voice_left` "joined voice on
-   another device" and `voice_status` `idle` with `wantRoomID` 0 (no re-join), H a
-   `voice_participants` with `recipientJoined` true and G one with `recipientJoined` false,
-   both naming the user exactly once.
+4. One voice session per user (protocol 13): H's profile is a copy of G's, so both sign in as
+   the same user. A copy becomes a device of its own (#86) when one of the two signs in again,
+   which neither does here. G joins room 1, then H joins room 1: G must print `voice_left`
+   "joined voice on another device" and `voice_status` `idle` with `wantRoomID` 0 (no
+   re-join), H a `voice_participants` with `recipientJoined` true and G one with
+   `recipientJoined` false, both naming the user exactly once.
 5. Encrypted (protocol 21): admin EA creates an encrypted Admin invite room for text and voice
    and adds EB and EC (each verifies the log at version 3); all three join its voice, print
    `voice_status` with `"encrypted":true`, and accept a `voice_key` from both others. EA sends

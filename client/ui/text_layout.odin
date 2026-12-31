@@ -1,6 +1,7 @@
 package ui
 
 import "base:runtime"
+import "core:mem"
 import "core:strings"
 import "core:unicode/utf8"
 import "../bidi"
@@ -105,6 +106,7 @@ LineKey :: struct {
 LineText :: struct {
 	text:          ^ttf.Text,
 	lastUsedFrame: u64,
+	isSecret:      bool, // TextKind.Secret
 }
 
 // Lays out a text: one that is new or was changed (layoutReset), whose lines have another width
@@ -289,6 +291,7 @@ lineText :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece) -> ^ttf.Tex
 	key := LineKey{lineStyle(entry, piece), str}
 	if line, found := &ctx.lineTexts[key]; found {
 		line.lastUsedFrame = ctx.frame
+		line.isSecret = entry.isSecret
 		if line.text.internal.needs_layout_update {
 			levelLine(ctx.engine, entry, key.style, line.text) // One of its fonts got a fallback.
 		}
@@ -299,7 +302,7 @@ lineText :: proc(ctx: ^Context, entry: ^TextEntry, piece: TextPiece) -> ^ttf.Tex
 		return nil
 	}
 	key.str = string(text.text[:len(str)])
-	ctx.lineTexts[key] = {text, ctx.frame}
+	ctx.lineTexts[key] = {text, ctx.frame, entry.isSecret}
 	ctx.lineTextsSize += len(str) + LINE_TEXT_OVERHEAD
 	return text
 }
@@ -309,24 +312,31 @@ evictLineTexts :: proc(ctx: ^Context, maxIdleFrames: u64) {
 	maxIdle := ctx.lineTextsSize > LINE_TEXTS_MAX ? 1 : maxIdleFrames
 	stale := make([dynamic]LineKey, context.temp_allocator)
 	for key, line in ctx.lineTexts {
-		if ctx.frame - line.lastUsedFrame > maxIdle {
+		if ctx.frame - line.lastUsedFrame > (line.isSecret ? 0 : maxIdle) {
 			append(&stale, key)
 		}
 	}
 	for key in stale {
 		ctx.lineTextsSize -= len(key.str) + LINE_TEXT_OVERHEAD
 		_, line := delete_key(&ctx.lineTexts, key)
-		ttf.DestroyText(line.text) // And the key's string
+		destroyLineText(line.text) // And the key's string
 	}
 }
 
 @(private)
 clearLineTexts :: proc(ctx: ^Context) {
 	for _, line in ctx.lineTexts {
-		ttf.DestroyText(line.text)
+		destroyLineText(line.text)
 	}
 	clear(&ctx.lineTexts)
 	ctx.lineTextsSize = 0
+}
+
+// As textFree: SDL3_ttf does not wipe what it frees.
+@(private = "file")
+destroyLineText :: proc(text: ^ttf.Text) {
+	mem.zero_explicit(text.text, len(cstring(text.text)))
+	ttf.DestroyText(text)
 }
 
 // SDL3_ttf's text of str, which is a part of the entry's laidOut. What may be behind it in the text
@@ -587,7 +597,7 @@ shapeRun :: proc(
 	if text == nil {
 		return 0
 	}
-	defer ttf.DestroyText(text)
+	defer destroyLineText(text)
 	height: i32
 	_ = ttf.GetTextSize(text, &width, &height)
 	if entry.bothWays {

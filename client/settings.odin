@@ -273,6 +273,11 @@ State_settingsTabShown :: proc(state: ^State) {
 		State_storageCancelDelete(state)
 		State_messageCacheRequestUsage(state)
 	} else if state.settings.tab == .Keys {
+		if state.devices.page == .Add {
+			// Both show the same form. What was suggested or typed there is not for an export here.
+			State_keyBackupForget(state)
+			State_devicesShowPage(state, .List)
+		}
 		// What an export takes along.
 		State_messageCacheRequestUsage(state)
 	} else if state.settings.tab == .Devices {

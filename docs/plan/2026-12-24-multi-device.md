@@ -1982,7 +1982,15 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
   device by itself. That can happen only once. Every other one asks.
 - **No, this is the only one** takes the server's number as this computer's own and ends the
   question for this server for 30 days. After the second sign (an older encryption key) it signs its
-  own key again as a newer one.
+  own key again as a newer one, and the answer holds for a day: until then it signs again without a
+  question. A server that repeats the sign can so hold up messages once a day at most. It is not 30
+  days, because after a wrong answer both copies would sign over each other without a word, and each
+  time one of them could not open what is sealed for the other.
+- **A server's word alone makes one new encryption key a day at most.** It can say that another
+  device has this one's key (protocol 50), and nothing in that is signed. Each new key stays in the
+  profile, and a key backup holds 4,096 of them. So this one's key must be a day old, by the
+  `encryption_key_created_at` that the profile has anyway. Else the user reads the refusal. A list
+  with a removal needs no such limit: the account signed it, and it can name only 64 devices.
 - **While the question is open** the computer goes on working. Only after the second sign does it
   send nothing encrypted, because its keys are out of date.
 - **With five active devices** a copy cannot become one. It asks which computer is not used any
@@ -2028,7 +2036,8 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
   A new computer that lacks older room keys of its own account asks a device that has just come, so
   it does not matter whether the other one was online when it signed in.
 - **Names stay on the computer where they were given** until MD6 has messages between the user's own
-  devices. The other computers show "A device without a name" with its dates.
+  devices. Only a key backup takes them along. The other computers show "A device without a name"
+  with its dates.
 - **There is one notice at a time,** above the sidebar and the conversation, because it is about the
   whole account, and again in Settings → Devices. The order is: this computer was removed, which of
   the five goes, is there a copy, this computer became a device, another one was added.
@@ -2050,6 +2059,8 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
   them and types them once, so that they were read. **Other words** makes five new ones, and **Choose my own** goes
   to the two boxes of the ordinary backup. Settings → Keys suggests none until MD6 makes it one
   passphrase for the account.
+- **The words are gone when the page is left,** also for the Keys tab, which has the same form. What
+  the client drew them with is wiped with the next frame.
 - **The files that a computer writes are remembered** in `config.json` (`key_backups[]`, path and
   time, at most 50) so that MD6 can say which ones still have the clear account key (4.2, item 6).
   Nothing is shown of it yet. Restoring another account forgets them.
@@ -2073,7 +2084,7 @@ Points that sections 5.6 and 10 to 12 leave open or that turned out differently.
   is known by its device key.
 - **"This encryption key belongs to another device"** is the server's answer when two computers use one
   encryption key, for instance after a profile was copied and one of them lost its list. The client
-  then makes a new key once in each session and publishes that.
+  then makes a new key, once a day at most (above, under copies), and publishes that.
 - **An older encryption key at the server** has two texts now. If this computer signed the newer one
   itself, the clock is the reason, and the text says so. If the server goes on refusing while the
   account's computers get new keys, the sender is told to try again.

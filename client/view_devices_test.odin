@@ -223,6 +223,18 @@ testDevicesListNamesAndRemoves :: proc(t: ^testing.T) {
 	testing.expect(t, DevicesViewTest_shows(&test, "It is removed."), "expected it said")
 	testing.expect_value(t, len(buildDeviceRows(state)), 2)
 	testing.expect_value(t, len(state.config.older_encryption_keys), 1)
+
+	// Another computer removes it while the page is open: that is what the user wanted.
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove", 1))
+	testing.expect(t, state.devices.device == old.key, "expected the page of the old one")
+	DevicesViewTest_follow(&test)
+	TestDeviceAccount_remove(&test.account, old, deviceNow())
+	DevicesViewTest_learn(&test, deviceNow())
+	keys := len(state.config.older_encryption_keys)
+	DevicesViewTest_click(t, &test, ui.idOf("devices-remove-confirm"))
+	testing.expect_value(t, state.devices.done, DEVICES_REMOVED_TEXT)
+	testing.expect_value(t, state.devices.problem, "")
+	testing.expect_value(t, len(state.config.older_encryption_keys), keys)
 }
 
 // A computer that somebody else added is asked about until there is an answer.

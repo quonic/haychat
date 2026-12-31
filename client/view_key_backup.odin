@@ -301,8 +301,8 @@ viewKeyBackupExport :: proc(
 	if form.suggested {
 		keysLabel(ctx, column, "Its passphrase. Write it down.")
 		words := string(form.exportPassphrase[:])
-		height := ui.wrappedTextHeight(ctx, words, column.w, .Bold)
-		ui.wrappedLabel(ctx, ui.cutTop(column, height), words, theme.fg, .Bold)
+		height := ui.wrappedTextHeight(ctx, words, column.w, .Bold, .Secret)
+		ui.wrappedLabel(ctx, ui.cutTop(column, height), words, theme.fg, .Bold, .Secret)
 		_ = ui.cutTop(column, labelGap * 2)
 		choices := ui.cutTop(column, buttonH)
 		otherID, ownID := ui.idOf("keys-other-words"), ui.idOf("keys-own-passphrase")

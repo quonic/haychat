@@ -137,6 +137,24 @@ KeysViewTest_shows :: proc(test: ^KeysViewTest, text: string) -> bool {
 	return false
 }
 
+// Whether what the UI keeps for the next frames has words in it, or some of them as a line: whole
+// ones, since the last line of a file's path may be a letter or two.
+@(private = "file")
+KeysViewTest_keeps :: proc(test: ^KeysViewTest, words: string) -> bool {
+	for _, entry in test.ctx.texts {
+		if strings.contains(entry.str, words) {
+			return true
+		}
+	}
+	spaced := fmt.tprintf(" %s ", words)
+	for key in test.ctx.lineTexts {
+		if strings.contains(spaced, fmt.tprintf(" %s ", strings.trim_space(key.str))) {
+			return true
+		}
+	}
+	return false
+}
+
 // Whether the paragraph with text in it is in view from its first line to its last.
 @(private = "file")
 KeysViewTest_showsWhole :: proc(test: ^KeysViewTest, text: string) -> bool {
@@ -1079,6 +1097,7 @@ testAddAComputer :: proc(t: ^testing.T) {
 	words := strings.clone(string(form.exportPassphrase[:]), context.temp_allocator)
 	testing.expect_value(t, strings.count(words, " "), PASSPHRASE_WORDS - 1)
 	testing.expect(t, KeysViewTest_shows(&test, words), "expected the words on screen")
+	testing.expect(t, KeysViewTest_keeps(&test, words), "expected them kept while they are")
 	_, typesFirst := KeysViewTest_find(&test, "keys-export-passphrase")
 	testing.expect(t, !typesFirst, "expected them typed once")
 	size := attachmentSizeText(u64(State_keyBackupMessageBytes(state)))
@@ -1087,6 +1106,8 @@ testAddAComputer :: proc(t: ^testing.T) {
 
 	KeysViewTest_clickID(t, &test, "keys-other-words")
 	testing.expect(t, string(form.exportPassphrase[:]) != words, "expected other words")
+	KeysViewTest_frame(&test)
+	testing.expect(t, !KeysViewTest_keeps(&test, words), "expected nothing of the first ones")
 	append(&form.exportRepeat, words)
 	KeysViewTest_clickID(t, &test, "keys-export")
 	testing.expect(
@@ -1115,6 +1136,7 @@ testAddAComputer :: proc(t: ^testing.T) {
 	testing.expect_value(t, form.exportedPath, file)
 	testing.expect(t, KeysViewTest_shows(&test, ADD_COMPUTER_SAVED_NOTE), "expected what comes next")
 	testing.expect(t, !form.suggested && len(form.exportPassphrase) == 0, "expected the words gone")
+	testing.expect(t, !KeysViewTest_keeps(&test, passphrase), "expected nothing of them kept")
 	testing.expect_value(t, len(state.config.key_backups), 1)
 	testing.expect_value(t, state.config.key_backups[0].path, file)
 	contents: KeyBackupContents
@@ -1136,6 +1158,28 @@ testAddAComputer :: proc(t: ^testing.T) {
 	KeysViewTest_clickID(t, &test, "keys-done")
 	KeysViewTest_frame(&test)
 	testing.expect(t, !form.suggested && form.exportPassphrase == nil, "expected the words gone")
+
+	// The Keys tab has the same form, and gets nothing of what was on this page.
+	for ownPassphrase in ([?]bool{false, true}) {
+		State_openDevices(state)
+		KeysViewTest_settle(&test)
+		KeysViewTest_clickID(t, &test, "devices-add")
+		KeysViewTest_settle(&test)
+		words = strings.clone(string(form.exportPassphrase[:]), context.temp_allocator)
+		if ownPassphrase {
+			KeysViewTest_clickID(t, &test, "keys-own-passphrase")
+			words = "typed on the other page"
+			append(&form.exportPassphrase, words)
+		}
+		State_selectSettingsTab(state, .Keys)
+		testing.expect(t, !form.suggested && form.exportPassphrase == nil, "expected it forgotten")
+		KeysViewTest_frame(&test)
+		_, typesFirst = KeysViewTest_find(&test, "keys-export-passphrase")
+		testing.expect(t, typesFirst, "expected the tab's own two fields")
+		testing.expect(t, !KeysViewTest_keeps(&test, words), "expected nothing of it kept")
+	}
+	State_selectSettingsTab(state, .Devices)
+	testing.expect_value(t, state.devices.page, DevicesPage.List)
 }
 
 // A restore asks on the page what became of the computer that wrote the file, and which one goes
