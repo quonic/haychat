@@ -67,7 +67,7 @@ heldRouterSent :: proc(test: ^HeldRouterTest) -> string {
 // The files the storage worker was told to delete, in one command or none.
 @(private = "file")
 heldRouterDeleted :: proc(test: ^HeldRouterTest) -> string {
-	msg, err := IPC_Client_poll(test.h.pm.config.storageFd)
+	msg, err := IPC_Client_poll(test.h.pm.config.storageEndpoint)
 	if err != nil {
 		return "nothing"
 	}

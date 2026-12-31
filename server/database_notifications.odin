@@ -258,7 +258,7 @@ databaseListenerPoll :: proc(
 
 // Sends the batch's channels to main as DatabaseChangeNotifications, one per channel that
 // reported anything. false when main no longer takes messages.
-databaseListenerSend :: proc(ipcFd: linux.Fd, batch: ^DatabaseChangeBatch) -> bool {
+databaseListenerSend :: proc(ipcEndpoint: IPC_Endpoint, batch: ^DatabaseChangeBatch) -> bool {
 	for channel in DatabaseChangeChannel {
 		ids := databaseChangeBatchTake(batch, channel)
 		if ids == nil {
@@ -268,7 +268,7 @@ databaseListenerSend :: proc(ipcFd: linux.Fd, batch: ^DatabaseChangeBatch) -> bo
 			channel = channel,
 			ids     = ids,
 		}
-		if IPC_Client_send(ipcFd, msg) != nil {
+		if IPC_Client_send(ipcEndpoint, msg) != nil {
 			IPC__message_deinit(&msg)
 			return false
 		}
@@ -279,11 +279,11 @@ databaseListenerSend :: proc(ipcFd: linux.Fd, batch: ^DatabaseChangeBatch) -> bo
 // The listener thread's state. The database worker owns it (databaseChangeListenerStart and
 // databaseChangeListenerStop); only stop is shared with the thread.
 DatabaseChangeListener :: struct {
-	conninfo: cstring,
-	ipcFd:    linux.Fd,
-	limit:    time.Duration, // for a LISTEN; 0 for none
-	stop:     bool,
-	thread:   ^thread.Thread,
+	conninfo:    cstring,
+	ipcEndpoint: IPC_Endpoint,
+	limit:       time.Duration, // for a LISTEN; 0 for none
+	stop:        bool,
+	thread:      ^thread.Thread,
 }
 
 // Sleeps for duration in DATABASE_LISTENER_POLL_MS steps; false when stop was asked for.
@@ -345,13 +345,13 @@ databaseListenerRun :: proc(listener: ^DatabaseChangeListener) {
 			failing = false
 			// After LISTEN: the router reads every channel's state again, so nothing that changed
 			// while no listener was connected is missed.
-			if IPC_Client_send(listener.ipcFd, DatabaseChangeListening{}) != nil {
+			if IPC_Client_send(listener.ipcEndpoint, DatabaseChangeListening{}) != nil {
 				break
 			}
 		}
 
 		alive := databaseListenerPoll(conn, &batch, DATABASE_LISTENER_POLL_MS)
-		if !databaseListenerSend(listener.ipcFd, &batch) {
+		if !databaseListenerSend(listener.ipcEndpoint, &batch) {
 			break
 		}
 		if !alive {
@@ -365,17 +365,17 @@ databaseListenerRun :: proc(listener: ^DatabaseChangeListener) {
 	}
 }
 
-// Starts the listener thread; it sends to main through ipcFd (the database worker's
+// Starts the listener thread; it sends to main through ipcEndpoint (the database worker's
 // endpoint). The caller stops it with databaseChangeListenerStop. nil when the thread could
 // not start: the server then runs without change notifications, as before #116.
 databaseChangeListenerStart :: proc(
 	conninfo: cstring,
-	ipcFd: linux.Fd,
+	ipcEndpoint: IPC_Endpoint,
 	limit: time.Duration = 0,
 ) -> ^DatabaseChangeListener {
 	listener := new(DatabaseChangeListener)
 	listener.conninfo = conninfo
-	listener.ipcFd = ipcFd
+	listener.ipcEndpoint = ipcEndpoint
 	listener.limit = limit
 	// The caller's context, so allocations the router frees come from the same allocator; the
 	// thread never uses the temporary allocator.

@@ -5,7 +5,6 @@ import "core:fmt"
 
 import "core:net"
 import "core:os"
-import "core:sys/linux"
 import "core:time"
 import "vendor:ENet"
 
@@ -63,7 +62,7 @@ NetworkIPCDrainResult :: struct {
 NetworkLoopState :: struct {
 	peerManager: ^PeerManager,
 	enetHost:    ^ENet.Host,
-	ipcFd:       linux.Fd,
+	ipcEndpoint: IPC_Endpoint,
 	voiceRelay:  ^VoiceRelay,
 	videoRelay:  ^VideoRelay,
 }
@@ -72,13 +71,13 @@ NetworkLoopState :: struct {
 // commands to the handlers. The old loop handled one message per host_service call, so a
 // fan-out to N peers took N loop passes and the queue grew without bound under load.
 networkDrainIPC :: proc(
-	ipcFd: linux.Fd,
+	ipcEndpoint: IPC_Endpoint,
 	handlers: NetworkIPCHandlers,
 	limit := NETWORK_IPC_DRAIN_LIMIT,
 ) -> NetworkIPCDrainResult {
 	result: NetworkIPCDrainResult
 	for result.processed < limit {
-		ipcMsg, ipcErr := IPC_Client_poll(ipcFd)
+		ipcMsg, ipcErr := IPC_Client_poll(ipcEndpoint)
 		if ipcErr != nil {
 			return result
 		}
@@ -214,13 +213,13 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 	fmt.printfln("[Network] ENet host listening on port %d", pm.config.listenPort)
 
 	// Initialize IPC client connection to main process
-	client_fd, ipc_err := IPC_Client_init(&pm.config.networkSocket)
+	networkEndpoint, ipc_err := IPC_Client_init(&pm.config.networkContext)
 	if ipc_err != nil {
 		fmt.eprintfln("[Network] Failed to connect to main process via IPC: %v", ipc_err)
 		return
 	}
-	pm.config.networkFd = client_fd
-	defer IPC_Client_deinit(&pm.config.networkSocket)
+	pm.config.networkEndpoint = networkEndpoint
+	defer IPC_Client_deinit(&pm.config.networkContext)
 
 	fmt.println("[Network] Connected to main process via IPC")
 
@@ -230,7 +229,7 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 	loopState := NetworkLoopState {
 		peerManager = &peerManager,
 		enetHost    = enetHost,
-		ipcFd       = client_fd,
+		ipcEndpoint = networkEndpoint,
 	}
 	// The relay lives on this thread's stack for as long as the loop runs; its deinit wipes
 	// every peer's voice keys when the service stops or restarts.
@@ -282,7 +281,7 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 	for {
 		// Outbound first: queue every pending send, then push them out in one flush rather
 		// than one flush per packet.
-		drain := networkDrainIPC(client_fd, handlers)
+		drain := networkDrainIPC(networkEndpoint, handlers)
 		if drain.transmitted > 0 {
 			ENet.host_flush(enetHost)
 		}
@@ -337,14 +336,14 @@ networkServiceENet :: proc(state: ^NetworkLoopState, timeoutMS: u32) -> bool {
 
 		switch enetEvent.type {
 		case .CONNECT:
-			handlePeerConnect(state.peerManager, enetEvent.peer, int(state.ipcFd))
+			handlePeerConnect(state.peerManager, enetEvent.peer, state.ipcEndpoint)
 		case .RECEIVE:
 			handlePeerData(
 				state.peerManager,
 				enetEvent.peer,
 				enetEvent.packet,
 				enetEvent.channelID,
-				int(state.ipcFd),
+				state.ipcEndpoint,
 				state.voiceRelay,
 				state.videoRelay,
 			)
@@ -352,7 +351,7 @@ networkServiceENet :: proc(state: ^NetworkLoopState, timeoutMS: u32) -> bool {
 			handlePeerDisconnect(
 				state.peerManager,
 				enetEvent.peer,
-				int(state.ipcFd),
+				state.ipcEndpoint,
 				state.voiceRelay,
 				state.videoRelay,
 			)
@@ -476,7 +475,11 @@ networkPacketFlags :: proc(unreliable: bool) -> ENet.PacketFlags {
 }
 
 // handlePeerConnect handles a new incoming peer connection
-handlePeerConnect :: proc(peerManager: ^PeerManager, enetPeer: ^ENet.Peer, ipcFd: int) {
+handlePeerConnect :: proc(
+	peerManager: ^PeerManager,
+	enetPeer: ^ENet.Peer,
+	ipcEndpoint: IPC_Endpoint,
+) {
 	peerId := PeerManager_allocateID(peerManager)
 
 	// Store peer pointer in ENet peer's user data
@@ -500,7 +503,7 @@ handlePeerConnect :: proc(peerManager: ^PeerManager, enetPeer: ^ENet.Peer, ipcFd
 		peerId  = peerId,
 		address = enetPeer.address,
 	}
-	IPC_Client_send(linux.Fd(ipcFd), msg)
+	IPC_Client_send(ipcEndpoint, msg)
 	fmt.printfln("[Network] New peer connected: ID=%d", peerId)
 }
 
@@ -513,7 +516,7 @@ handlePeerData :: proc(
 	enetPeer: ^ENet.Peer,
 	packet: ^ENet.Packet,
 	channelID: u8,
-	ipcFd: int,
+	ipcEndpoint: IPC_Endpoint,
 	voiceRelay: ^VoiceRelay,
 	videoRelay: ^VideoRelay = nil,
 ) {
@@ -547,7 +550,7 @@ handlePeerData :: proc(
 		channel = NetworkChannel(channelID),
 		data    = packetCopy,
 	}
-	if IPC_Client_send(linux.Fd(ipcFd), msg) != nil {
+	if IPC_Client_send(ipcEndpoint, msg) != nil {
 		fmt.eprintfln("[Network] Failed to queue data from peer %d for the router", peerId)
 		delete(packetCopy)
 		return
@@ -568,7 +571,7 @@ handlePeerData :: proc(
 handlePeerDisconnect :: proc(
 	peerManager: ^PeerManager,
 	enetPeer: ^ENet.Peer,
-	ipcFd: int,
+	ipcEndpoint: IPC_Endpoint,
 	voiceRelay: ^VoiceRelay,
 	videoRelay: ^VideoRelay = nil,
 ) {
@@ -590,7 +593,7 @@ handlePeerDisconnect :: proc(
 	msg := NetworkPeerDisconnected {
 		peerId = peerId,
 	}
-	IPC_Client_send(linux.Fd(ipcFd), msg)
+	IPC_Client_send(ipcEndpoint, msg)
 	fmt.printfln("[Network] Peer disconnected: ID=%d", peerId)
 }
 

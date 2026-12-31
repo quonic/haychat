@@ -2,13 +2,10 @@ package server
 
 import "../common"
 import "core:mem"
-import "core:strings"
 import "core:sync"
 import "core:sys/linux"
 import "core:time"
 import "vendor:ENet"
-
-SERVER_SOCKET :: "haychat"
 
 Message :: union {
 	Wake,
@@ -232,7 +229,10 @@ ProcessError :: struct {
 
 Wake :: struct {}
 
-IPC_Endpoint_Kind :: enum {
+// IPC_Endpoint names one end of the server's in-memory queues, and is the handle a thread sends and
+// polls with: there is one endpoint of each kind. The zero value is no endpoint: the
+// configuration holds it for a worker that has not registered yet, and it has no queue.
+IPC_Endpoint :: enum {
 	Unknown,
 	Main,
 	Network,
@@ -241,18 +241,12 @@ IPC_Endpoint_Kind :: enum {
 }
 
 IPC_Server_Context :: struct {
-	socket_name:   string,
-	endpoint_kind: IPC_Endpoint_Kind,
+	endpoint: IPC_Endpoint,
 }
 
 IPC_Queue_Message :: struct {
-	sender: IPC_Endpoint_Kind,
+	sender: IPC_Endpoint,
 	msg:    Message,
-}
-
-IPC_Endpoint :: struct {
-	fd:   linux.Fd,
-	kind: IPC_Endpoint_Kind,
 }
 
 // IPC_Ring is a growable FIFO ring buffer. Push and pop are O(1); a full ring doubles its
@@ -343,29 +337,24 @@ IPC_Ring_pop :: proc(ring: ^IPC_Ring($T)) -> (T, bool) {
 IPC_Message_Queue :: IPC_Ring(IPC_Queue_Message)
 
 IPC_State :: struct {
-	next_fd:        linux.Fd,
 	initialized:    bool,
 	state_mutex:    sync.Mutex,
-	endpoints:      [dynamic]IPC_Endpoint,
 	main_queue:     IPC_Message_Queue,
 	network_queue:  IPC_Message_Queue,
 	database_queue: IPC_Message_Queue,
 	storage_queue:  IPC_Message_Queue,
 	// One condition per queue, signalled on every push, so a consumer can sleep in
 	// IPC_Client_wait instead of polling. All of them pair with state_mutex.
-	queue_ready:    [IPC_Endpoint_Kind]sync.Cond,
+	queue_ready:    [IPC_Endpoint]sync.Cond,
 }
 
-ipcState := IPC_State {
-	next_fd = linux.Fd(10),
-}
+ipcState: IPC_State
 
 IPC__state_init :: proc() {
 	if ipcState.initialized {
 		return
 	}
 	ipcState.initialized = true
-	ipcState.endpoints = make([dynamic]IPC_Endpoint)
 	IPC_Ring_init(&ipcState.main_queue)
 	IPC_Ring_init(&ipcState.network_queue)
 	IPC_Ring_init(&ipcState.database_queue)
@@ -830,7 +819,6 @@ IPC__state_deinit :: proc() {
 		return
 	}
 
-	delete(ipcState.endpoints)
 	IPC__queue_deinit(&ipcState.main_queue)
 	IPC__queue_deinit(&ipcState.network_queue)
 	IPC__queue_deinit(&ipcState.database_queue)
@@ -838,33 +826,8 @@ IPC__state_deinit :: proc() {
 	ipcState.initialized = false
 }
 
-IPC__endpoint_kind_from_socket :: proc(socket_name: string) -> IPC_Endpoint_Kind {
-	if strings.contains(socket_name, "network") {
-		return .Network
-	}
-	if strings.contains(socket_name, "database") {
-		return .Database
-	}
-	if strings.contains(socket_name, "storage") {
-		return .Storage
-	}
-	if strings.contains(socket_name, "main") {
-		return .Main
-	}
-	return .Unknown
-}
-
-IPC__find_endpoint_kind :: proc(fd: linux.Fd) -> IPC_Endpoint_Kind {
-	for endpoint in ipcState.endpoints {
-		if endpoint.fd == fd {
-			return endpoint.kind
-		}
-	}
-	return .Unknown
-}
-
-IPC__queue_for_kind :: proc(kind: IPC_Endpoint_Kind) -> ^IPC_Message_Queue {
-	switch kind {
+IPC__queue_for :: proc(endpoint: IPC_Endpoint) -> ^IPC_Message_Queue {
+	switch endpoint {
 	case .Main:
 		return &ipcState.main_queue
 	case .Network:
@@ -880,7 +843,7 @@ IPC__queue_for_kind :: proc(kind: IPC_Endpoint_Kind) -> ^IPC_Message_Queue {
 	}
 }
 
-IPC__route_to :: proc(sender: IPC_Endpoint_Kind, msg: Message) -> IPC_Endpoint_Kind {
+IPC__route_to :: proc(sender: IPC_Endpoint, msg: Message) -> IPC_Endpoint {
 	switch sender {
 	case .Main:
 		// Switch on the variant the union holds. `type_of(msg)` is `Message` itself, so a
@@ -916,36 +879,29 @@ IPC__route_to :: proc(sender: IPC_Endpoint_Kind, msg: Message) -> IPC_Endpoint_K
 	}
 }
 
-IPC_Server_init :: proc(ctx: ^IPC_Server_Context, socket_name: string) -> linux.Errno {
+IPC_Server_init :: proc(ctx: ^IPC_Server_Context, endpoint: IPC_Endpoint) -> linux.Errno {
 	sync.mutex_lock(&ipcState.state_mutex)
 	defer sync.mutex_unlock(&ipcState.state_mutex)
 
 	IPC__state_init()
-	ctx.socket_name = socket_name
-	ctx.endpoint_kind = IPC__endpoint_kind_from_socket(socket_name)
+	ctx.endpoint = endpoint
 	return nil
 }
 
-IPC_Main_init :: proc() -> linux.Fd {
+IPC_Main_init :: proc() -> IPC_Endpoint {
 	sync.mutex_lock(&ipcState.state_mutex)
 	defer sync.mutex_unlock(&ipcState.state_mutex)
 
 	IPC__state_init()
-	fd := ipcState.next_fd
-	ipcState.next_fd += 1
-	append(&ipcState.endpoints, IPC_Endpoint{fd = fd, kind = .Main})
-	return fd
+	return .Main
 }
 
-IPC_Client_init :: proc(ctx: ^IPC_Server_Context) -> (linux.Fd, linux.Errno) {
+IPC_Client_init :: proc(ctx: ^IPC_Server_Context) -> (IPC_Endpoint, linux.Errno) {
 	sync.mutex_lock(&ipcState.state_mutex)
 	defer sync.mutex_unlock(&ipcState.state_mutex)
 
 	IPC__state_init()
-	fd := ipcState.next_fd
-	ipcState.next_fd += 1
-	append(&ipcState.endpoints, IPC_Endpoint{fd = fd, kind = ctx.endpoint_kind})
-	return fd, nil
+	return ctx.endpoint, nil
 }
 
 IPC_Server_poll :: proc(ctx: ^IPC_Server_Context) {
@@ -953,8 +909,8 @@ IPC_Server_poll :: proc(ctx: ^IPC_Server_Context) {
 }
 
 // IPC__push appends to the destination queue and wakes its consumer. Hold state_mutex.
-IPC__push :: proc(destination: IPC_Endpoint_Kind, entry: IPC_Queue_Message) -> bool {
-	queue := IPC__queue_for_kind(destination)
+IPC__push :: proc(destination: IPC_Endpoint, entry: IPC_Queue_Message) -> bool {
+	queue := IPC__queue_for(destination)
 	if queue == nil {
 		return false
 	}
@@ -963,12 +919,11 @@ IPC__push :: proc(destination: IPC_Endpoint_Kind, entry: IPC_Queue_Message) -> b
 	return true
 }
 
-IPC_Client_poll :: proc(client_fd: linux.Fd) -> (Message, linux.Errno) {
+IPC_Client_poll :: proc(endpoint: IPC_Endpoint) -> (Message, linux.Errno) {
 	sync.mutex_lock(&ipcState.state_mutex)
 	defer sync.mutex_unlock(&ipcState.state_mutex)
 
-	kind := IPC__find_endpoint_kind(client_fd)
-	queue := IPC__queue_for_kind(kind)
+	queue := IPC__queue_for(endpoint)
 	if queue == nil {
 		return Message{}, linux.Errno(-1)
 	}
@@ -983,12 +938,11 @@ IPC_Client_poll :: proc(client_fd: linux.Fd) -> (Message, linux.Errno) {
 // IPC_Client_wait blocks until the endpoint's queue holds a message or the timeout passes,
 // and reports whether a message is waiting. Consumers call it when a poll came back empty,
 // so they sleep instead of spinning and still wake as soon as a producer pushes.
-IPC_Client_wait :: proc(client_fd: linux.Fd, timeout: time.Duration) -> bool {
+IPC_Client_wait :: proc(endpoint: IPC_Endpoint, timeout: time.Duration) -> bool {
 	sync.mutex_lock(&ipcState.state_mutex)
 	defer sync.mutex_unlock(&ipcState.state_mutex)
 
-	kind := IPC__find_endpoint_kind(client_fd)
-	queue := IPC__queue_for_kind(kind)
+	queue := IPC__queue_for(endpoint)
 	if queue == nil {
 		return false
 	}
@@ -997,37 +951,35 @@ IPC_Client_wait :: proc(client_fd: linux.Fd, timeout: time.Duration) -> bool {
 	}
 	if timeout > 0 {
 		// A spurious or early wake-up is fine: callers poll again and wait again.
-		sync.cond_wait_with_timeout(&ipcState.queue_ready[kind], &ipcState.state_mutex, timeout)
+		sync.cond_wait_with_timeout(&ipcState.queue_ready[endpoint], &ipcState.state_mutex, timeout)
 	}
 	return IPC_Ring_len(queue) > 0
 }
 
-IPC_Client_send :: proc(client_fd: linux.Fd, msg: Message) -> linux.Errno {
+IPC_Client_send :: proc(endpoint: IPC_Endpoint, msg: Message) -> linux.Errno {
 	sync.mutex_lock(&ipcState.state_mutex)
 	defer sync.mutex_unlock(&ipcState.state_mutex)
 
-	sender := IPC__find_endpoint_kind(client_fd)
-	destination := IPC__route_to(sender, msg)
+	destination := IPC__route_to(endpoint, msg)
 	if destination == .Unknown {
 		return linux.Errno(-1)
 	}
 
-	if !IPC__push(destination, IPC_Queue_Message{sender = sender, msg = msg}) {
+	if !IPC__push(destination, IPC_Queue_Message{sender = endpoint, msg = msg}) {
 		return linux.Errno(-1)
 	}
 	return nil
 }
 
-IPC_Server_send :: proc(ctx: ^IPC_Server_Context, client_fd: linux.Fd, msg: Message) {
+IPC_Server_send :: proc(ctx: ^IPC_Server_Context, endpoint: IPC_Endpoint, msg: Message) {
 	sync.mutex_lock(&ipcState.state_mutex)
 	defer sync.mutex_unlock(&ipcState.state_mutex)
 
-	destination := IPC__find_endpoint_kind(client_fd)
-	sender := ctx.endpoint_kind
+	sender := ctx.endpoint
 	if sender == .Unknown {
 		sender = .Main
 	}
-	IPC__push(destination, IPC_Queue_Message{sender = sender, msg = msg})
+	IPC__push(endpoint, IPC_Queue_Message{sender = sender, msg = msg})
 }
 
 IPC_Server_deinit :: proc(ctx: ^IPC_Server_Context) -> linux.Errno {

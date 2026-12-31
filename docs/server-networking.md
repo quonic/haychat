@@ -32,10 +32,10 @@ The listen port is `HAYCHAT_LISTEN_PORT` (default `12345`, `common.DEFAULT_SERVE
 
 ## IPC queues
 
-- Each endpoint (main, network, database) has one FIFO queue, an `IPC_Ring`: a
-  growable ring buffer behind the global `ipcState.state_mutex`. Push and pop are O(1). The
-  ring never drops messages; it doubles when full.
-- `IPC_Client_poll` pops one message without blocking. `IPC_Client_wait(fd, timeout)` sleeps
+- Each endpoint (`IPC_Endpoint`: main, network, database, storage) has one FIFO queue, an
+  `IPC_Ring`: a growable ring buffer behind the global `ipcState.state_mutex`. Push and pop are
+  O(1). The ring never drops messages; it doubles when full.
+- `IPC_Client_poll` pops one message without blocking. `IPC_Client_wait(endpoint, timeout)` sleeps
   on the queue's condition variable until a push or the timeout, so idle consumers do not
   spin. The main loop waits up to 5 ms and the database thread up to 100 ms.
 - Payloads (`data`, strings, arrays) are owned allocations that move with the message. The

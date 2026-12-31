@@ -198,7 +198,7 @@ testMainRouterGivesEachSessionItsOwnWrap :: proc(t: ^testing.T) {
 		peers[index] = {peerID, &device.transport}
 		for {
 			// The presence notices of a new account.
-			response, pollErr := IPC_Client_poll(h.networkFd)
+			response, pollErr := IPC_Client_poll(h.networkEndpoint)
 			if pollErr != nil {
 				break
 			}
