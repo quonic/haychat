@@ -14,11 +14,20 @@ import "core:slice"
 //   here, stays on the server, and is read again when the lists have changed.
 // - Every item stands for itself (State_receiveOwnItem).
 // - A message is confirmed only when all that it changed is on the disk. A crash before that brings
-//   it again. One that says nothing here, now or later, is confirmed as well: by a removed device,
-//   with a wrong signature, or that does not open.
+//   it again, and so does a confirmation that the server dropped. One that says nothing here, now
+//   or later, is confirmed as well: by a removed device, with a wrong signature, or that does not
+//   open.
 
 // Without an answer after this a page is asked for again. The server does not say when it cannot.
-OWN_MESSAGES_FETCH_TIMEOUT_MS :: 60_000
+OWN_MESSAGES_FETCH_TIMEOUT_MS :: 20_000
+// Confirmations are collected for this long. The server takes few of them, each with many messages.
+OWN_MESSAGES_CONFIRM_INTERVAL_MS :: 250
+// It does not say either when it dropped one. So this long after the last one the client looks
+// whether something is still there, and twice as long each time that there is.
+OWN_MESSAGES_CHECK_MS :: 30_000
+// Room in the server's limit for requests, whose time runs a little differently.
+@(private = "file")
+OWN_REQUESTS_LEFT :: 4
 // When messages that wait for a list, or that could not be stored, are read again. The same goes
 // for own-messages.dat when it could not be written.
 OWN_MESSAGES_WAIT_MIN_MS :: 10_000
@@ -41,6 +50,13 @@ OwnMessageReading :: struct {
 	waitMS:          i64,
 	// Done with, as soon as the key stores are on the disk.
 	done:            [dynamic]int,
+	requests:        OwnMessagePace,
+	confirmedMS:     i64, // the last confirmation; 0: none in this session
+	// When to look for confirmed messages that are still there (0: not at all), the pause before
+	// that, and whether some were.
+	checkMS:         i64,
+	checkWaitMS:     i64,
+	isCheck:         bool,
 	missedNoted:     bool,
 	// The server has said in this session which devices are online.
 	knowsDevices:    bool,
@@ -76,22 +92,47 @@ State_ownMessagesRead :: proc(state: ^State, serverID: int) {
 	}
 	transport := &state.serverTransports[transportIndex]
 	nowMS := State_e2eeNowMS(state)
-	if session.againMS != 0 && nowMS >= session.againMS && session.isRead {
-		session.againMS, session.readUpTo, session.isRead = 0, 0, false
+	isDue :: proc(atMS, nowMS: i64) -> bool {
+		return atMS != 0 && nowMS >= atMS
+	}
+	if session.isRead && (isDue(session.againMS, nowMS) || isDue(session.checkMS, nowMS)) {
+		session.isCheck = isDue(session.checkMS, nowMS)
+		session.againMS, session.checkMS, session.readUpTo, session.isRead = 0, 0, 0, false
 	}
 	isLost :=
 		session.fetchedMS != 0 && nowMS - session.fetchedMS >= OWN_MESSAGES_FETCH_TIMEOUT_MS
-	if !session.isRead && (session.fetchedMS == 0 || isLost) {
+	if !session.isRead &&
+	   (session.fetchedMS == 0 || isLost) &&
+	   OwnMessageSession_mayAsk(session, nowMS) {
 		session.fetchedMS = nowMS
+		session.requests.spent += 1
 		ownMessagesFetchBridge(transport, session.readUpTo)
 	}
-	if (len(session.done) > 0 || session.missedNoted) && State_ownReceivedIsStored(state) {
+	if (len(session.done) > 0 || session.missedNoted) &&
+	   nowMS - session.confirmedMS >= OWN_MESSAGES_CONFIRM_INTERVAL_MS &&
+	   State_ownReceivedIsStored(state) &&
+	   OwnMessageSession_mayAsk(session, nowMS) {
 		count := min(len(session.done), common.OWN_DEVICE_CONFIRMED_MAX)
 		if ownMessagesConfirmBridge(transport, session.done[:count], session.missedNoted) {
 			remove_range(&session.done, 0, count)
 			session.missedNoted = false
+			session.requests.spent += 1
+			session.confirmedMS = nowMS
+			session.checkMS = nowMS + max(session.checkWaitMS, OWN_MESSAGES_CHECK_MS)
 		}
 	}
+}
+
+// Whether the server takes one more fetch or confirmation now.
+@(private = "file")
+OwnMessageSession_mayAsk :: proc(session: ^OwnMessageSession, nowMS: i64) -> bool {
+	return OwnMessagePace_has(
+		&session.requests,
+		common.OWN_DEVICE_REQUESTS_BURST,
+		common.OWN_DEVICE_REQUESTS_PER_SECOND,
+		nowMS,
+		left = OWN_REQUESTS_LEFT,
+	)
 }
 
 // Whether every key store that was changed is on the disk. Without a message cache it was written
@@ -178,6 +219,14 @@ State_receiveOwnMessages :: proc(
 	}
 	if payload.isPage {
 		session.fetchedMS = 0
+		if session.isCheck {
+			session.isCheck = false
+			doubled := max(2 * session.checkWaitMS, OWN_MESSAGES_CHECK_MS)
+			session.checkWaitMS = min(doubled, OWN_MESSAGES_WAIT_MAX_MS)
+			if len(payload.messages) == 0 {
+				session.checkWaitMS = 0
+			}
+		}
 		if payload.hasMore && len(payload.messages) > 0 {
 			session.readUpTo = payload.messages[len(payload.messages) - 1].id
 		} else {

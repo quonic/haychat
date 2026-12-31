@@ -2,6 +2,7 @@ package client
 
 import "../common"
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -283,12 +284,80 @@ testAFullDiskIsTriedLessAndLessOften :: proc(t: ^testing.T) {
 
 	// The server's word that something was missed is not confirmed before the question is stored.
 	disk.fails = true
-	net.missed = true
+	OwnTestComputer_disconnect(&net, laptop, .A)
 	OwnTestComputer_disconnect(&net, desktop, .A)
+	net.missed = true
 	OwnTestComputer_connect(&net, desktop, .A)
 	OwnTestNet_run(&net, 60_000)
 	assert(net.missed, "expected nothing confirmed")
 	disk.fails = false
 	OwnTestNet_run(&net, OWN_MESSAGES_WAIT_MAX_MS)
 	assert(!net.missed, "expected it confirmed in the same session")
+}
+
+// Puts count messages by the computer from into the laptop's mailbox, as if they had come while it
+// was off.
+@(private = "file")
+fillMailbox :: proc(net: ^OwnTestNet, from, to: ^OwnTestComputer, count: int) {
+	content: [common.OWN_SEND_EVERYTHING_SIZE]u8
+	for index in 0 ..< count {
+		item := common.OwnItem{.SendEverything, common.encodeOwnSendEverything(1, content[:])}
+		letter := OwnTestNet_say(net, from, .A, {item})
+		letter.to = to.device.key
+		letter.envelope = slice.clone(letter.envelope)
+		append(&net.mail, letter)
+	}
+}
+
+// A computer that was off for weeks reads a full mailbox. The server takes few requests a second
+// and drops what is too much without a word. All of it is read and confirmed all the same.
+@(test)
+testAFullMailboxIsReadAndConfirmed :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	laptop := OwnTestNet_add(&net, "laptop")
+	OwnTestNet_run(&net, 60_000)
+	OwnTestComputer_disconnect(&net, laptop, .A)
+	fillMailbox(&net, desktop, laptop, 800)
+	net.stepMS, net.dropped, net.confirms = 20, 0, 0
+	OwnTestComputer_connect(&net, laptop, .A)
+	OwnTestNet_run(&net, 5_000)
+	testing.expectf(t, net.confirms <= 5 * 4, "got %d confirmations in 5 s", net.confirms)
+	OwnTestNet_run(&net, 25_000)
+	testing.expect_value(t, OwnTestNet_waiting(&net, laptop), 0)
+	testing.expect_value(t, net.dropped, 0)
+}
+
+// A confirmation is lost. In the same session the computer sees that the message is still there,
+// and confirms it again. A server that never takes one is asked less and less often.
+@(test)
+testALostConfirmationIsSentAgain :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	desktop := OwnTestNet_add(&net, "desktop")
+	laptop := OwnTestNet_add(&net, "laptop")
+	OwnTestNet_run(&net, 120_000)
+	net.losesNext = 1
+	OwnTestComputer_meet(&net, desktop, .A, ownTestContact(300))
+	OwnTestNet_run(&net, 10_000)
+	assert(net.losesNext == 0 && OwnTestNet_waiting(&net, laptop) == 1, "expected it lost")
+	OwnTestNet_run(&net, OWN_MESSAGES_CHECK_MS)
+	testing.expect_value(t, OwnTestNet_waiting(&net, laptop), 0)
+	OwnTestNet_run(&net, 120_000)
+	fetched := net.fetched
+	OwnTestNet_run(&net, 60 * 60_000)
+	testing.expect_value(t, net.fetched, fetched)
+
+	net.losesNext = max(int)
+	OwnTestComputer_meet(&net, desktop, .A, ownTestContact(301))
+	OwnTestNet_run(&net, 60 * 60_000)
+	testing.expectf(
+		t,
+		net.fetched - fetched >= 5 && net.fetched - fetched <= 12,
+		"expected pauses that grow, got %d fetches in an hour",
+		net.fetched - fetched,
+	)
 }

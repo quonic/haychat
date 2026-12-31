@@ -42,6 +42,7 @@ OwnTestComputer :: struct {
 	fetches:  [dynamic]int, // of whose keys
 	// What its sessions have sent lately, as the servers count it.
 	messages: [OwnTestServerID]OwnTestBucket,
+	requests: [OwnTestServerID]OwnTestBucket,
 	// The key store of a computer with files.
 	dir:      string,
 }
@@ -89,8 +90,13 @@ OwnTestNet :: struct {
 	sent:       int,
 	sentBy:     map[string]int,
 	confirmed:  int,
-	// Messages that came too fast.
+	// Messages that came too fast, and fetches and confirmations, which are dropped then.
 	tooFast:    int,
+	dropped:    int,
+	fetched:    int,
+	confirms:   int,
+	// So many confirmations are lost whenever they come.
+	losesNext:  int,
 	// What a server answers instead of Stored, and for whom it says that there is no room.
 	refusal:    common.OwnDeviceMessageResult,
 	full:       [dynamic]common.DevicePublicKeyBytes,
@@ -240,7 +246,7 @@ OwnTestComputer_connect :: proc(
 	server: OwnTestServerID,
 ) {
 	testApplyConnectedAs(&computer.state, ownTestServerIDs[server], OWN_TEST_ALICE, false)
-	computer.messages[server] = {}
+	computer.messages[server], computer.requests[server] = {}, {}
 	computer.online += {server}
 	OwnTestNet_tellKeys(net, server)
 	OwnTestNet_tellOnline(net, server)
@@ -510,11 +516,27 @@ OwnTestNet_handOut :: proc(
 }
 
 @(private = "file")
+takesRequest :: proc(computer: ^OwnTestComputer, server: OwnTestServerID) -> bool {
+	takes := OwnTestBucket_take(
+		&computer.requests[server],
+		common.OWN_DEVICE_REQUESTS_BURST,
+		common.OWN_DEVICE_REQUESTS_PER_SECOND,
+		theNet.nowMS,
+	)
+	theNet.dropped += int(!takes)
+	return takes
+}
+
+@(private = "file")
 bridgeFetch :: proc(transport: ^ClientServerTransport, afterID: int) -> bool {
 	net := theNet
 	computer, server, online := senderOf(transport)
 	if !online {
 		return false
+	}
+	net.fetched += 1
+	if !takesRequest(computer, server) {
+		return true
 	}
 	page := make([dynamic]OwnTestMail, 0, 8, context.temp_allocator)
 	hasMore := false
@@ -542,6 +564,14 @@ bridgeConfirm :: proc(transport: ^ClientServerTransport, ids: []int, missed: boo
 		return false
 	}
 	assert(len(ids) <= common.OWN_DEVICE_CONFIRMED_MAX && (len(ids) > 0 || missed), "a request")
+	net.confirms += 1
+	if !takesRequest(computer, server) {
+		return true
+	}
+	if net.losesNext > 0 {
+		net.losesNext -= 1
+		return true
+	}
 	#reverse for mail, index in net.mail {
 		if mail.server == server &&
 		   mail.to == computer.device.key &&

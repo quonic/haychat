@@ -2043,7 +2043,9 @@ oldest first, until `hasMore` is false. Each device gets the signed core and onl
 `ClientConfirmOwnDeviceMessages{ids, missed}` it says that it has written down what the messages
 said, or that it will never be able to read them. The server then deletes its wrap, and with the last
 wrap the message. Fetches and confirmations have no answer when they come too fast (8 a second after
-the first 64); the client asks again.
+the first 64). So the client counts along, confirms at most four times a second with up to 64 messages
+each, and asks for a page again after 20 seconds. Half a minute after its last confirmation it fetches
+once more from the beginning: what is still there was not confirmed, and is confirmed again.
 
 **How long and how much.**
 

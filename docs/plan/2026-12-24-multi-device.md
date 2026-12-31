@@ -2218,7 +2218,7 @@ It is the reason for 6B.
 | an item was queued | It is in the file, flushed. If it could not be written, whoever queued it hears that and nothing is sent. An earlier item of the same subject stays. The client writes the file again after ten seconds, and then less and less often, down to every ten minutes. |
 | a message was sent, before the server's answer | It is sent again. The other one takes it twice. |
 | the server's answer, before the file (up to a second later) | The same |
-| what a message said was written to the key store, before it was confirmed | The server sends it again, and it changes nothing |
+| what a message said was written to the key store, before it was confirmed | The server sends it again, and it changes nothing. The same goes for a confirmation that the server dropped, because it takes only so many a second: the client looks again half a minute after its last one. |
 | one of two key stores was written | The message is not confirmed, and comes again |
 | the wait after a restore began | It begins again at the next start |
 | the server stored a message | One statement stores the message and its wraps, one confirms, and one drops old ones, with the note that something was missed. A list that removes a computer and the deletion of its messages are one transaction. |
