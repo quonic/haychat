@@ -1619,7 +1619,20 @@ wait 700
 click-id devices-remove-confirm
 wait-id 30000 contacts-send
 wait-text "Tell your contacts now?" 1000
+# The server has the list, and the key on that computer is behind the passphrase.
+wait-text "The device is locked out." 15000
 screenshot $screenshot_dir/85i-devices-locked-out.bmp
+wait 700
+click-id contacts-later
+wait-id 5000 devices-past
+wait 700
+click-id devices-past
+# The contacts can be told later as well.
+wait-id 5000 removed-tell 0
+wait 700
+screenshot $screenshot_dir/85j-devices-past-lost.bmp
+click-id removed-tell 0
+wait-id 5000 contacts-send
 wait 700
 click-id contacts-later
 wait-id 5000 devices-past
@@ -1713,6 +1726,8 @@ wait 700
 click-id devices-remove-confirm
 wait-id 30000 contacts-send
 wait-text "Tell your contacts now?" 1000
+# Whoever has it can come back with the account's key.
+wait-text "$hanas_laptop is removed from your account." 1000
 wait 700
 screenshot $screenshot_dir/82j-stolen-locked-out.bmp
 click-id contacts-send
@@ -1747,6 +1762,7 @@ click-id rail-settings
 wait-text "# $lost_room" 5000
 click "# $lost_room"
 wait-id 5000 room-lost 2
+wait-text "This computer writes nothing here yet. What you send waits." 5000
 wait 700
 screenshot $screenshot_dir/87d-lost-strip.bmp
 click-id room-lost 2
