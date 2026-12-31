@@ -378,6 +378,52 @@ testRoomMessagesReadBeforeTheAnswer :: proc(t: ^testing.T) {
 	testing.expect_value(t, pin.restoredFrom, 0)
 }
 
+// An edit that is shown and settled stays so when the list of edits brings it again while another
+// answer is due: only what is new in the list is early. The same IDs with another text are new.
+@(test)
+testRoomEditsStaySettledInTheList :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	both := testListNames(net.both)
+	laptopKey := signingKey(&net, net.laptop, both)
+	EDITED :: "edited on the laptop"
+	hearList :: proc(net: ^RoomNet, edits: ..common.MessageEdit) {
+		event := ClientTransportRuntimeEvent {
+			kind      = .MessageEditsReceived,
+			serverID  = SERVER,
+			editKind  = .Room,
+			roomID    = ROOM,
+			messageID = 34,
+		}
+		append(&event.messageEdits, ..edits)
+		State_applyRuntimeEvent(&net.bob, &event)
+		ClientTransportRuntimeEvent_deinit(&event)
+	}
+	testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+	desktopKey := signingKey(&net, net.account.first, both)
+	hear(&net, said(&net, 34, "by the desktop", desktopKey), BEFORE_REMOVAL)
+	hearEdit(&net, 34, 2, EDITED, laptopKey)
+	dmTestApplyKeys(&net.bob, nil, {ALICE})
+
+	testApplyConnectedAs(&net.bob, SERVER, BOB, false)
+	first := signedEdit(&net, 34, 1, "the first edit", laptopKey)
+	hearList(&net, first, signedEdit(&net, 34, 2, EDITED, laptopKey))
+	TestDeviceAccount_remove(&net.account, net.laptop, REMOVED_AT)
+	testApplyDeviceLists(&net.bob, SERVER, ALICE, TestDeviceAccount_list(net.account, REMOVED_AT))
+	view := heard(&net, 34).edit
+	testing.expect_value(t, view.shownDevice, MessageDeviceView{})
+	testing.expect_value(t, view.editDevices[0].state, MessageDeviceState.Removed)
+	testing.expect_value(t, view.editDevices[1], MessageDeviceView{})
+	testing.expect_value(t, rowOf(&net, 34).deviceNote, "")
+
+	hearList(&net, signedEdit(&net, 34, 2, "another text", laptopKey))
+	view = heard(&net, 34).edit
+	testing.expect_value(t, view.editStatuses[0], MessageEditStatus.Verified)
+	testing.expect_value(t, view.editDevices[0].state, MessageDeviceState.Removed)
+	testing.expect_value(t, view.shownContent, EDITED)
+}
+
 // A delete before the answer reads as the author's, and as the server's word once the answer names
 // the removal. The harness says the same.
 @(test)

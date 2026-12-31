@@ -430,13 +430,16 @@ State_messageEditVerdict :: proc(
 	serverID: int,
 	check: MessageChangeCheck,
 	edit: common.MessageEdit,
+	shown: ^MessageEditView = nil,
 ) -> (
 	verdict: MessageEditVerdict,
 ) {
 	if !check.sealed {
 		verdict = messageEditCheckPlain(check, edit)
 		State_messageEditSignerSettle(state, serverID, check, edit, &verdict)
-		State_messageEditWasChecked(state, serverID, check, edit, verdict)
+		if !messageEditTakeShown(shown, edit, &verdict) {
+			State_messageEditWasChecked(state, serverID, check, edit, verdict)
+		}
 		return
 	}
 	if cached, ok := State_messageCacheEdit(state, serverID, check, edit); ok {
@@ -454,9 +457,31 @@ State_messageEditVerdict :: proc(
 		verdict = messageEditOpenDirect(check, keys, edit, &opened)
 	}
 	State_messageEditSignerSettle(state, serverID, check, edit, &verdict)
+	isShown := messageEditTakeShown(shown, edit, &verdict)
 	State_messageCacheEditOpened(state, serverID, check, edit, opened, &verdict)
-	State_messageEditWasChecked(state, serverID, check, edit, verdict)
+	if !isShown {
+		State_messageEditWasChecked(state, serverID, check, edit, verdict)
+	}
 	return
+}
+
+// An edit that shown (nil for none) already shows was checked when it came, and what is said of its
+// device was settled then. The server may give another text the same IDs: that is another edit.
+@(private = "file")
+messageEditTakeShown :: proc(
+	shown: ^MessageEditView,
+	edit: common.MessageEdit,
+	verdict: ^MessageEditVerdict,
+) -> bool {
+	if shown == nil ||
+	   verdict.status != .Verified ||
+	   shown.shownEditID != edit.id ||
+	   shown.shownEditClientID != edit.clientMessageId ||
+	   shown.shownContent != verdict.content {
+		return false
+	}
+	verdict.device = shown.shownDevice
+	return true
 }
 
 // The other account of a direct message, whose sender and recipient check has.
@@ -624,7 +649,7 @@ State_messageEditListCheck :: proc(
 		if status == .Verified || status == .Failed {
 			continue
 		}
-		verdict := State_messageEditVerdict(state, serverID, check, edit)
+		verdict := State_messageEditVerdict(state, serverID, check, edit, shown = view)
 		defer MessageEditVerdict_wipe(&verdict)
 		if verdict.status == .Verified &&
 		   (messageEditRepeats(edit, headers[index], view.edits[:index], headers[:index]) ||
