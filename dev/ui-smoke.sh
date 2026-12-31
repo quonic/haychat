@@ -1645,7 +1645,7 @@ wait-text "What a lost computer did" 5000
 wait-id 5000 lost-undo 1
 wait 700
 screenshot $screenshot_dir/82h-lost-page.bmp
-wait-id 5000 lost-compare 0
+wait-text "Contacts to compare again" 5000
 click-id lost-undo 0
 # hana is a manager there, so her computer signs it, and nothing is left to say about that room.
 wait-gone "All of these may stay" 5000
