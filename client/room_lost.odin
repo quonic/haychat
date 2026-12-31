@@ -29,8 +29,9 @@ import "core:slice"
 // Without a word that a computer was lost there is nothing of this.
 
 // What keeps this computer from writing: somebody reads, or can let others read, whom the lost
-// computer let in. Whom it took out reads less than before. The user is asked about that too, but
-// can write meanwhile.
+// computer let in. Whom it took out reads less than before, and so does a room that it closed to
+// invitations by members. The user is asked about that too, but can write meanwhile
+// (RoomLostQuestion_holds).
 ROOM_LOST_HOLDS :: common.LostDeeds{.LetIn, .MadeManager, .SetAccess}
 
 RoomLostStatus :: enum u8 {
@@ -56,7 +57,8 @@ RoomLostQuestion :: struct {
 	// manager or not, or that changed who may invite. Version 0 without one.
 	member:    RoomLostEntry,
 	manager:   RoomLostEntry,
-	// Who could invite people before, for SetAccess.
+	// Who could invite people before, for SetAccess. With MemberInvite the lost computer closed the
+	// room, and otherwise it opened it.
 	access:    common.RoomLogAccess,
 	// Of the answer: when it came from another computer (Unix seconds), 0 when it was given here.
 	toldAt:    i64,
@@ -319,7 +321,11 @@ State_roomLostEntryStays :: proc(state: ^State, serverID, roomID, version: int) 
 }
 
 RoomLostQuestion_holds :: proc(question: RoomLostQuestion) -> bool {
-	return question.status != .Stays && question.deeds & ROOM_LOST_HOLDS != {}
+	held := question.deeds & ROOM_LOST_HOLDS
+	if question.access == .MemberInvite {
+		held -= {.SetAccess} // only admins could invite people since, and not before
+	}
+	return question.status != .Stays && held != {}
 }
 
 // Whether this client writes nothing in the room and gives out no keys there: a removed device

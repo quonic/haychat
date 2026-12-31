@@ -602,6 +602,41 @@ testAnAnswerCanBeChanged :: proc(t: ^testing.T) {
 	assert(len(roomChainTestOfKind(.SealedMessage)) == 1, "expected the desktop to write again")
 }
 
+// The stolen laptop only made the rule tighter: nobody reads who did not before. The user is asked
+// whether it stays so, and writes meanwhile. "Leave it so" and "Change it back" are both there.
+@(test)
+testATighterRuleHoldsNothing :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	desktop := &net.computers[.Desktop]
+	roomNetChange(&net, .Desktop, .SetAccess, access = .MemberInvite)
+	roomNetChange(&net, .Laptop, .SetAccess, access = .AdminInvite)
+	roomNetLose(&net, .Desktop, net.laptop)
+	State_roomLogsTick(desktop)
+	places := State_lostPlaces(desktop)
+	assert(
+		len(places) == 1 && places[0].deeds == {.SetAccess} && places[0].status == .Open,
+		fmt.tprintf("expected one question, got %v", places),
+	)
+	note := State_roomLostNote(desktop, SERVER, ROOM)
+	assert(note == "", note)
+	assert(writes(&net, .Desktop, "goes on") != {}, "expected the desktop to write")
+
+	roomNetAnswer(desktop, net.laptop, 0, false)
+	assert(!State_roomWaits(desktop, SERVER, ROOM), "expected it to write until it is undone")
+	roomNetForget(&net)
+	State_roomLogsTick(desktop)
+	action, _ := lastChange()
+	assert(action == .SetAccess, fmt.tprintf("expected the rule changed back, got %v", action))
+	roomNetChanged(&net)
+	assert(
+		State_roomLogVerified(desktop, SERVER, ROOM).access == .MemberInvite &&
+		len(State_lostPlaces(desktop)) == 0,
+		"expected the rule as it was",
+	)
+}
+
 // Guarded by roomLogSendBridgeTestMutex.
 @(private = "file")
 asked: [dynamic; 8]struct {

@@ -2706,8 +2706,8 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 - **Entries that the server wrote** only ever take something away, so they answer a question and never
   raise one. Whoever left by themselves is not asked about.
 - **Taking somebody out does not stop the room.** Only what lets people read holds the messages back:
-  let in, made a manager, changed who may invite. The user is asked about people who were taken out,
-  too, and can write meanwhile.
+  let in, made a manager, let every member invite. The user is asked about people who were taken out,
+  and about a rule that the lost computer made tighter, too, and can write meanwhile.
 - "May stay" is about what was asked. If the lost computer is found to have done something else to the
   same person, that is a new question. "Take out" also holds for what is found later.
 - **Rooms without encryption are not asked about.** They have no signed list of members, so nobody can
