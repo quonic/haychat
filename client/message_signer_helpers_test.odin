@@ -167,7 +167,6 @@ testOwnVerifyingKey :: proc(
 }
 
 // Takes a whole envelope that a device signed apart: the core, and the wrap for state's key.
-@(private = "file")
 testFillWrap :: proc(
 	state: ^State,
 	serverID: int,

@@ -384,12 +384,15 @@ OwnMessages_decode :: proc(own: ^OwnMessages, data: []u8) -> bool {
 	copy(own.deviceKey[:], take(&reader, len(own.deviceKey)))
 	own.kinds = transmute(bit_set[common.OwnItemKind;u64])get(&reader)
 	own.number = get(&reader)
-	for _ in 0 ..< count(&reader) {
+	// Read before each loop: a loop would read its end again every time.
+	servers := count(&reader)
+	for _ in 0 ..< servers {
 		server: common.IdentityPublicKeyBytes
 		copy(server[:], take(&reader, len(server)))
 		append(&own.servers, server)
 	}
-	for _ in 0 ..< count(&reader) {
+	devices := count(&reader)
+	for _ in 0 ..< devices {
 		device: OwnPeerDevice
 		copy(device.deviceKey[:], take(&reader, len(device.deviceKey)))
 		device.askedAt = get(&reader)
@@ -397,7 +400,8 @@ OwnMessages_decode :: proc(own: ^OwnMessages, data: []u8) -> bool {
 		device.isDue = get(&reader, 1) != 0
 		append(&own.devices, device)
 	}
-	for _ in 0 ..< count(&reader) {
+	routes := count(&reader)
+	for _ in 0 ..< routes {
 		route: OwnRoute
 		copy(route.serverKey[:], take(&reader, len(route.serverKey)))
 		copy(route.deviceKey[:], take(&reader, len(route.deviceKey)))
@@ -407,7 +411,8 @@ OwnMessages_decode :: proc(own: ^OwnMessages, data: []u8) -> bool {
 		route.nextPart = int(get(&reader, 4))
 		append(&own.routes, route)
 	}
-	for _ in 0 ..< count(&reader) {
+	entries := count(&reader)
+	for _ in 0 ..< entries {
 		told := OwnTold {
 			kind = common.OwnItemKind(get(&reader, 1)),
 		}
@@ -418,7 +423,8 @@ OwnMessages_decode :: proc(own: ^OwnMessages, data: []u8) -> bool {
 		told.number = get(&reader)
 		if told.isQueued {
 			told.queuedAt = i64(get(&reader))
-			for _ in 0 ..< count(&reader, common.OWN_DEVICE_RECIPIENTS_MAX) {
+			isFor := count(&reader, common.OWN_DEVICE_RECIPIENTS_MAX)
+			for _ in 0 ..< isFor {
 				deviceKey: common.DevicePublicKeyBytes
 				copy(deviceKey[:], take(&reader, len(deviceKey)))
 				append(&told.devices, deviceKey)

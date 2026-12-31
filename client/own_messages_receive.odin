@@ -461,9 +461,7 @@ State_receiveOwnRoomHead :: proc(
 		return
 	}
 	own.heardHeads[subject] = heard
-	if head.head == known {
-		State_ownHeadHeard(state, subject, content)
-	} else if head.head.version > known.version {
+	if head.head.version > known.version {
 		State_roomLogHeardOf(state, e2ee.serverID, head.roomID, head.head.version)
 	}
 }
