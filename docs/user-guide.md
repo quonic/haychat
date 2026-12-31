@@ -1382,7 +1382,7 @@ others. A name that you give on this computer stays as it is here.
      random words hold. Another passphrase now does not help, because the key on that computer still
      opens with the old one.
 4. **Tell your contacts.** The same page has a message for the people whom you have written with in the
-   last 90 days, up to 50 on each server. Change it as you like and click **Send it…**. Until they have
+   last 90 days, up to 50 on each server. Change it as you like and click **Send it**. Until they have
    it, a dishonest server could keep from them that the computer was removed.
 5. **Set a passphrase** if your account has none. HayChat asks for it now, and there is no **Not now**: the
    next computer that you lose shall not be worth as much.
