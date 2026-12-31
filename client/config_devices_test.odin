@@ -250,6 +250,43 @@ testManyListsAreJoined :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(config.older_encryption_keys), 1)
 }
 
+// Names of the account's computers: the one that was given here goes first, else the newest that
+// another computer gave. A copy of a profile takes them along as the word of the first computer, as
+// long as that one is in use.
+@(test)
+testWhoNamedTheComputers :: proc(t: ^testing.T) {
+	config := listedConfig()
+	defer Config_deinit(&config)
+	first, _ := Config_deviceKey(config)
+	phone, tablet := testDevice().key, testDevice().key
+	testing.expect_value(t, Config_deviceName(config, phone), "")
+	testing.expect(t, Config_learnDeviceName(&config, phone, tablet, "Old", 5), "a first name")
+	testing.expect(t, !Config_learnDeviceName(&config, phone, tablet, "Older", 5), "no newer one")
+	testing.expect(t, Config_learnDeviceName(&config, phone, first, "New", 9), "by another one")
+	testing.expect_value(t, Config_deviceName(config, phone), "New")
+	testing.expect(t, Config_learnDeviceName(&config, phone, tablet, "Newest", 10), "a later one")
+	testing.expect_value(t, Config_deviceName(config, phone), "Newest")
+	testing.expect(t, !Config_learnDeviceName(&config, phone, tablet, "", 11), "no empty name")
+	testing.expect(t, !Config_learnDeviceName(&config, phone, tablet, "a\nb", 11), "no line break")
+	testing.expect(t, Config_nameDevice(&config, phone, "Mine", 3), "a name given here")
+	testing.expect_value(t, Config_deviceName(config, phone), "Mine")
+
+	assert(Config_becomeDevice(&config, NOW) == .None, "expected a device")
+	copied := Config_clone(config)
+	defer Config_deinit(&copied)
+	Config_namesCameFrom(&copied, first)
+	testing.expect_value(t, len(copied.own_devices[0].name), 0)
+	testing.expect(t, Config_learnDeviceName(&copied, phone, first, "Renamed", 11), "renamed there")
+	testing.expect_value(t, Config_deviceName(copied, phone), "Renamed")
+
+	// The first computer is gone: whoever has its names tells them on.
+	account := accountOf(config)
+	TestDeviceAccount_remove(&account, account.first, NOW + 5)
+	learnt(&config, TestDeviceAccount_list(account, NOW + 5))
+	Config_namesCameFrom(&config, first)
+	testing.expect_value(t, config.own_devices[0].name, "Mine")
+}
+
 // A file with something in it that is not a key or not this account's is refused: a client without
 // it would be another computer, or forget a removed one.
 @(test)

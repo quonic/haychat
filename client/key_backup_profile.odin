@@ -275,14 +275,13 @@ keyBackupCollectDevices :: proc(contents: ^KeyBackupContents, config: Config) ->
 		append(&contents.deviceLists, slice.clone(list))
 	}
 	for device in config.own_devices {
-		known := KeyBackupDevice {
-			name = strings.clone(device.name),
-		}
-		append(&contents.devices, known)
-		deviceKey := &contents.devices[len(contents.devices) - 1].deviceKey
-		if !common.decodeHexIntoBuffer(device.device_key, deviceKey[:]) {
+		append(&contents.devices, KeyBackupDevice{})
+		known := &contents.devices[len(contents.devices) - 1]
+		if !common.decodeHexIntoBuffer(device.device_key, known.deviceKey[:]) {
 			return false
 		}
+		// Given here or on another of the account's computers.
+		known.name = strings.clone(Config_deviceName(config, known.deviceKey))
 	}
 	return true
 }
@@ -641,9 +640,16 @@ keyBackupMakeDevice :: proc(
 	}
 	for device in contents.devices {
 		index := Config_ownDeviceIndex(next^, device.deviceKey)
-		// The file does not say when it was named.
-		if index < 0 || len(next.own_devices[index].name) == 0 {
+		// The file does not say when it was named. While the computer that wrote the backup is in
+		// use, the name is its word (Config_namesCameFrom).
+		if index >= 0 && len(next.own_devices[index].name) > 0 {
+			continue
+		}
+		Config_knowDevice(next, device.deviceKey)
+		if devices.writerIsGone {
 			Config_nameDevice(next, device.deviceKey, device.name)
+		} else {
+			Config_learnDeviceName(next, device.deviceKey, contents.device, device.name, 0)
 		}
 	}
 	// The computer that wrote the backup goes at once if there is no room without that.

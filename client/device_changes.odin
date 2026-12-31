@@ -278,6 +278,9 @@ State_becomeDevice :: proc(
 		fmt.println("[Warning] This computer cannot become a device of its own:", err)
 		return deviceChangeOf(err)
 	}
+	if before, ok := Config_deviceKey(state.config); ok {
+		Config_namesCameFrom(&next, before)
+	}
 	if !byItself {
 		Config_knowDevice(&next, next.device.publicKey)
 	}

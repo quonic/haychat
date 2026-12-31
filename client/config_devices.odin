@@ -714,6 +714,29 @@ Config_learnDeviceName :: proc(
 	return true
 }
 
+// This profile was a copy of from's, whose names came with it. While that computer is on the list
+// they are its word: it may change them, and tells the others itself. Once it is gone they count as
+// given here.
+Config_namesCameFrom :: proc(config: ^Config, from: common.DevicePublicKeyBytes) {
+	known, _ := Config_deviceLists(config^)
+	defer common.KnownDeviceLists_deinit(&known)
+	isActive := false
+	for device in known.devices {
+		isActive ||= device.deviceKey == from && device.removedAt == 0
+	}
+	if !isActive {
+		return
+	}
+	for &device in config.own_devices {
+		deviceKey: common.DevicePublicKeyBytes
+		if len(device.name) > 0 && common.decodeHexIntoBuffer(device.device_key, deviceKey[:]) {
+			Config_learnDeviceName(config, deviceKey, from, device.name, device.named_at)
+			delete(device.name)
+			device.name, device.named_at = "", 0
+		}
+	}
+}
+
 @(private = "file")
 configIsDevice :: proc(text: string, deviceKey: common.DevicePublicKeyBytes) -> bool {
 	known: common.DevicePublicKeyBytes

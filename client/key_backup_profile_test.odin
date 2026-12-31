@@ -1699,6 +1699,56 @@ testKeyBackupKeepsPinnedContacts :: proc(t: ^testing.T) {
 	}
 }
 
+// Which of the account's computers said that a contact is verified comes back with the backup, and
+// this computer keeps what it was told since. A mark for a key that was changed meanwhile does not
+// come back in this way either.
+@(test)
+testKeyBackupKeepsWhoCompared :: proc(t: ^testing.T) {
+	root := configTestCreateTempDir("hc86_sources")
+	defer configTestRemovePathIfExists(root)
+	serverKey := keyBackupTestServerKey("home server")
+	backup, here := keyBackupTestStore(), keyBackupTestStore()
+	defer KeyStore_deinit(&backup)
+	defer KeyStore_deinit(&here)
+	phone := KeyPinSource {
+		deviceKey  = testDevice().key,
+		vouchedAt  = 1_500,
+		verifiedAt = 1_550,
+	}
+	tablet := KeyPinSource {
+		deviceKey = testDevice().key,
+		vouchedAt = 1_700,
+		viaCount  = 1,
+	}
+	tablet.via[0] = phone.deviceKey
+	// 2 is only in the backup, 3 was here before it, 4 is here again since.
+	for userID in 2 ..= 4 {
+		account := testDeviceAccount(userID)
+		bundles := []common.UserKeyBundle{testBundleOf(account, account.first, serverKey, 1_600)}
+		pin := keyBackupTestPin(&backup, account, bundles, firstSeen = KEY_BACKUP_TEST_BEFORE)
+		append(&pin.sources, phone)
+		if userID > 2 {
+			seen := i64(userID == 4 ? KEY_BACKUP_TEST_AFTER : KEY_BACKUP_TEST_BEFORE)
+			pin = keyBackupTestPin(&here, account, bundles, firstSeen = seen)
+			append(&pin.sources, tablet)
+		}
+	}
+	restored, config := keyBackupTestRestoreOver(root, "sources", &backup, &here, false)
+	defer KeyStore_deinit(&restored)
+	defer Config_deinit(&config)
+	expected := [?][]KeyPinSource{{phone}, {tablet, phone}, {tablet}}
+	for sources, index in expected {
+		pin, _ := KeyStore_pin(&restored, index + 2)
+		testing.expectf(
+			t,
+			slice.equal(pin.sources[:], sources),
+			"contact %d: got %v",
+			index + 2,
+			pin.sources[:],
+		)
+	}
+}
+
 // A restore answers no question about a changed key (#367), whether it was open here when the
 // backup was restored, or answered only on the computer that the backup comes from: the server's
 // key is still another one than the pinned one, and the user is asked.

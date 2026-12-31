@@ -101,8 +101,13 @@ testARestoredBackupIsADeviceOfItsOwn :: proc(t: ^testing.T) {
 	testing.expect(t, slice.contains(active[:], keyOf(config)), "expected it on the list")
 	desktopIndex := Config_ownDeviceIndex(config, accountDevice)
 	testing.expect_value(t, len(config.own_devices), 2)
-	testing.expect_value(t, config.own_devices[desktopIndex].name, "Desktop")
+	// The name came with the backup: the desktop is in use, and may still change it.
+	testing.expect_value(t, Config_deviceName(config, accountDevice), "Desktop")
+	testing.expect_value(t, config.own_devices[desktopIndex].name, "")
 	testing.expect(t, !config.own_devices[desktopIndex].gone, "expected the desktop in use")
+	for server in config.servers {
+		testing.expect(t, server.own_devices_awaited, "expected it to wait for the desktop")
+	}
 
 	// From a computer that is not the first one, with a key from before a removal.
 	assert(Config_replaceEncryptionKey(&laptop.config), "expected another key")
