@@ -5,8 +5,9 @@ set -euo pipefail
 # protocols 54 and 55, docs/plan/2026-12-24-multi-device.md) with headless clients
 # (docs/testing-harness.md, "Devices").
 # No user can add a device yet, so the client and the proof's own server are built with
-# -define:HAYCHAT_TEST_DEVICE_LISTS=true: a server that takes device lists, and a client with
-# device-add, device-remove and device-list.
+# -define:HAYCHAT_TEST_DEVICE_LISTS=true: a server that takes device lists, and a client that makes
+# them. A new device is what a copy of another one's profile becomes (device-add), which includes
+# the other one's encryption key for opening what was sent to it.
 #
 #   1. closed:   the running server, a normal build, refuses a device list by name, stores none,
 #                and does not let the second device in.
@@ -22,14 +23,16 @@ set -euo pipefail
 #                device, everybody reads everybody, and a chain has one wrap per device. Every
 #                device's message sync is done with all of it.
 #   7. call:     a2 and b2 hear each other in that room. alice adds a4 meanwhile: the server writes
-#                it into the log, both change their voice keys and go on. a4 reads alice's messages
-#                from before, and bob's only from then on: its sync waits for the one that it has
-#                no key for. It takes the call over from a2.
+#                it into the log, both change their voice keys and go on. a4 has no older
+#                encryption key. It reads alice's messages from before, which her other devices
+#                give it the key for, and bob's only from then on: its sync passes the one that
+#                nobody will ever give it a key for. It takes the call over from a2.
 #   8. stolen:   a4 lets carol in, and carol reads along. alice removes a4: its session and its
 #                part of the call end, bob's client makes a new key without it, everybody's log
 #                says that carol was added by a removed device, and alice removes carol. Neither
-#                has a wrap for what comes next.
-#   9. later:    bob adds a third device. It reads nothing from before it was added. The server
+#                has a wrap for what comes next, and alice's other devices all have new encryption
+#                keys (design 10.5).
+#   9. later:    bob adds a third device from b1. It reads what was sent to b1 before. The server
 #                shows it a member log that differs in one byte from everybody else's: with the
 #                first key that somebody gives out, it says that the list was changed.
 #  10. missing:  that device's key is missing on the server while alice signs in, and comes back
@@ -42,8 +45,20 @@ set -euo pipefail
 #  12. restored: the server is started again on a database from before the removal, with none of
 #                bob's devices there. Alice's client gives it the list with the removal again, and
 #                the removed device still cannot come in. Bob's keys on the server are older than
-#                the removal and count for nothing (design 10.5), so her message is not sent, until
-#                a device of bob's signs in: then it goes out, without the removed one.
+#                the removal and count for nothing (design 10.5), so her message waits until a
+#                device of bob's signs in: then it goes out by itself, without the removed one.
+#
+#  13. copied:   erin's profile is copied to another computer, and both are used. The second one to
+#                sign in notices it by itself, becomes a device with keys of its own, and reads
+#                what was sent before and after. The first one goes on as it was (design 10.2).
+#  14. carried:  a key backup of the first is restored into a new profile, which is a third device
+#                then. Another one, of the second, is restored after the second is gone for good:
+#                the new device reads what was sent to the second meanwhile, and only then the
+#                second is removed (10.4), whereupon all others have new encryption keys.
+#  15. late:     a copy of the first from before all that starts only now. It becomes a device too,
+#                reads what was sent to the first before its key changed, and what comes from now
+#                on (10.3). A copy of a profile that has a key of its own asks, and goes on as
+#                either (10.2).
 #
 # dev/live-proof.sh --devices (and --all) runs it against its throwaway server, on which only step 1
 # happens. The proof's own server is on a fresh database that it creates and drops: it needs a role
@@ -154,9 +169,15 @@ self_id() {
 	field "$line" userID
 }
 
-# peer_of CLIENT: the other account. alice's clients begin with a and bob's with b.
+# peer_of CLIENT: the other account. alice's clients begin with a, bob's with b, erin's with e and
+# frank's with f.
 peer_of() {
-	[[ "$1" == b* ]] && echo "$alice_id" || echo "$bob_id"
+	case $1 in
+	b*) echo "$alice_id" ;;
+	e*) echo "$frank_id" ;;
+	f*) echo "$erin_id" ;;
+	*) echo "$bob_id" ;;
+	esac
 }
 
 # add_device CLIENT NEW: CLIENT adds a device whose profile is profile-NEW. Its key is in
@@ -165,6 +186,21 @@ declare -A device_key=()
 add_device() {
 	expect_ok "$1" device-add "$work_dir/profile-$2/haychat"
 	device_key[$2]=$(field "$last_result" key)
+}
+
+# forget_older_keys NAME: that profile has no encryption key but its own, like one from a backup that
+# is older than its writer's last key.
+forget_older_keys() {
+	local file="$work_dir/profile-$1/haychat/config.json" text
+	text=$(tr -d '\n' <"$file" | sed -E 's/"older_encryption_keys":\s*\[[^]]*\],?//')
+	! grep -q older_encryption_keys <<<"$text" || fail "profile $1 still has older keys"
+	printf '%s\n' "$text" >"$file"
+}
+
+# encryption_key CLIENT: the public part of its key.
+encryption_key() {
+	expect_ok "$1" device-status >&2
+	field "$last_result" encryptionKey
 }
 
 # wait_for_sql COUNT WHAT SQL: waits until the count that SQL asks for is COUNT.
@@ -447,11 +483,10 @@ carol="dvc-$run_tag"
 echo "==> [devices] closed: a normal server takes no device list and no second device"
 start_client gate "dvg-$run_tag"
 expect_connected gate
-start=$(lines gate)
-add_device gate gate2
 expect_event gate \
 	'^\{"event":"protocol_error",.*This server does not support more than one device yet' \
-	"$start" "the server did not refuse the list" >/dev/null
+	0 "the server did not refuse the account's first list" >/dev/null
+add_device gate gate2
 start_client gate2 "dvg-$run_tag"
 refused=$(expect_event gate2 '^\{"event":"(connect_failed|session_ended)",' 0 \
 	"the second device was not refused")
@@ -594,6 +629,7 @@ hears a2 b2
 at=([a2]=$(lines a2) [b2]=$(lines b2))
 add_device a1 a4
 listed a4
+forget_older_keys a4
 log_at 3 "${everyone[@]}"
 voice_key a2 accepted "$bob_id" 3 "${at[a2]}"
 voice_key b2 accepted "$alice_id" 3 "${at[b2]}"
@@ -608,11 +644,13 @@ start=$(lines a4)
 history a4 secret
 entry=$(shown "${secret[two]}")
 [[ "$entry" == *'"content":""}' ]] || fail "a4 reads what bob wrote before it was added: $entry"
+[[ "$entry" == *'"decryptError":"before_device"'* ]] ||
+	fail "a4 waits for a key that never comes: $entry"
 # Its sync asks for the keys too, so the edit may be there from the start.
 pattern="^\\{\"event\":\"room_(history|opened)\",.*\"content\":\"secret one( edited)? of $run_tag\""
 expect_event a4 "$pattern" "$start" "a4 did not get alice's older key from her other devices" \
 	>/dev/null
-synced a4 1
+synced a4 0
 at=([a2]=$(lines a2) [b2]=$(lines b2) [a4]=$(lines a4))
 join_call a4
 expect_event a2 '^\{"event":"voice_left",.*"reason":"joined voice on another device"' "${at[a2]}" \
@@ -633,6 +671,10 @@ log_at 4 "${everyone[@]}" a4 c1
 say b2 secret "secret four of $run_tag" "${everyone[@]}" a4 c1
 sleep 1.1
 at=([a4]=$(lines a4) [b2]=$(lines b2))
+declare -A old_key=()
+for name in a1 a2 a3 b1; do
+	old_key[$name]=$(encryption_key "$name")
+done
 expect_ok a1 device-remove "${device_key[a4]}"
 expect_event a4 '^\{"event":"session_ended",.*"kind":"device_refused",' "${at[a4]}" \
 	"the removed device kept its session" >/dev/null
@@ -645,6 +687,11 @@ for name in "${everyone[@]}" c1; do
 	)$carol was added by a device that $owner ha(s|ve) removed since\\." 0 \
 		"client $name does not say that a removed device added carol" >/dev/null
 done
+for name in a1 a2 a3; do
+	[[ $(encryption_key "$name") != "${old_key[$name]}" ]] ||
+		fail "$name still has the encryption key from before the removal"
+done
+[[ $(encryption_key b1) == "${old_key[b1]}" ]] || fail "b1 has a new key for alice's removal"
 join_call a2
 voice_key b2 accepted "$alice_id" 5 "${at[b2]}"
 hears a2 b2
@@ -666,7 +713,7 @@ kill "${client_pid[a4]}" 2>/dev/null || true
 wait "${client_pid[a4]}" 2>/dev/null || true
 unset "client_pid[a4]"
 
-echo "==> [devices] later: a device reads nothing from before it was added"
+echo "==> [devices] later: a device reads what was sent to the one it was copied from"
 stop_client a1
 stop_client a2
 add_device b1 b3
@@ -691,10 +738,10 @@ expect_event b3 "^\\{\"event\":\"room_log\",.*\"roomID\":$secret_id,\"status\":\
 ! tail -n "+$((start + 1))" "$work_dir/b3.out" | grep -q "secret seven of" ||
 	fail "b3 shows a message in a room with another log"
 history b3 dm
-for number in two three four; do
+for number in three four; do
 	entry=$(shown "${direct[$number]}")
-	[[ "$entry" == *'"decryptError":"NoWrapForRecipient",'*'"content":""}' ]] ||
-		fail "b3 should not read direct message $number: $entry"
+	[[ "$entry" == *"\"content\":\"direct $number of $run_tag\"}" ]] ||
+		fail "b3 should read direct message $number, which b1 could: $entry"
 done
 [[ $(shown "${direct[one]}") == *'"deleted":true,"removedByServer":false,'* ]] ||
 	fail "b3 does not see the deleted message as deleted by its author"
@@ -813,20 +860,169 @@ start_client b3c "$bob" b3
 refused_as_removed b3c 0
 wait "${client_pid[b3c]}" 2>/dev/null || true
 unset "client_pid[b3c]"
-result=$(client_command a1b dm "$bob_id" "direct nine of $run_tag") || fail "no answer to dm"
-echo "    a1b< $result"
-[[ "$result" == '{"ok":false,'*"The server is not providing"* ]] ||
-	fail "alice's client sealed a message for a contact without a usable key: $result"
+nine="direct nine of $run_tag"
+expect_ok a1b dm "$bob_id" "$nine"
+[[ "$last_result" == *'"queued":true'* ]] ||
+	fail "alice's client sealed a message for a contact without a usable key: $last_result"
+start=$(lines a3)
+sleep 1
+! tail -n "+$((start + 1))" "$work_dir/a3.out" | grep -q "$nine" ||
+	fail "alice's message went out before bob had a new key"
 start_device b1b "$bob" b1
-start=$(lines a1b)
-expect_ok a1b user-keys "$bob_id"
-expect_event a1b "^\\{\"event\":\"user_keys\",.*\"userID\":$bob_id,.*\"canEncrypt\":true," \
-	"$start" "alice did not get bob's new key bundle" >/dev/null
-say a1b dm "direct nine of $run_tag" a3 b1b
+for name in a1b a3 b1b; do
+	pattern="^\\{\"event\":\"direct_(message|opened)\",.*\"protection\":\"encrypted\",$(
+	)\"content\":\"$nine\"\\}$"
+	line=$(expect_event "$name" "$pattern" 0 "$name does not read \"$nine\"")
+done
+message_id=$(field "$line" id)
 [[ $(wraps "$message_id") == $(ids a1 a2 a3 b1) ]] ||
 	fail "direct message nine has wraps for $(wraps "$message_id")"
 
 for name in a1b a3 b1b; do
+	stop_client "$name"
+done
+
+# status_field CLIENT NAME: a field of its device-status.
+status_field() {
+	expect_ok "$1" device-status >&2
+	field "$last_result" "$2"
+}
+
+# wait_status CLIENT NAME VALUE: until its device-status says so.
+wait_status() {
+	local deadline=$((SECONDS + command_timeout_secs)) found=""
+	while ((SECONDS < deadline)); do
+		found=$(status_field "$1" "$2" 2>/dev/null)
+		[[ "$found" == "$3" ]] && return 0
+		sleep 0.2
+	done
+	fail "client $1's $2 is $found, expected $3"
+}
+
+# reads CLIENT TEXT...: the newest page of its direct messages has them all, opened.
+reads() {
+	local client=$1 text
+	shift
+	history "$client" dm
+	for text in "$@"; do
+		grep -Eq "\"protection\":\"encrypted\",\"content\":\"$text\"" <<<"$last_page" ||
+			fail "$client does not read \"$text\": $last_page"
+	done
+}
+
+echo "==> [devices] copied: a copy of a profile becomes a device of its own by itself"
+erin="dve-$run_tag"
+frank="dvf-$run_tag"
+start_device e1 "$erin"
+start_device f1 "$frank"
+erin_id=$(self_id e1)
+frank_id=$(self_id f1)
+expect_ok e1 user-keys "$frank_id"
+expect_ok f1 user-keys "$erin_id"
+say f1 dm "before the copy $run_tag" e1
+stop_client e1
+copy_profile e1 e2
+copy_profile e1 late
+start_device e1b "$erin" e1
+start_device e2 "$erin"
+wait_status e2 isAccountKey false
+[[ $(status_field e1b isAccountKey) == true ]] || fail "the first computer has another key"
+[[ $(status_field e1b olderKeys) == 0 ]] || fail "the first computer has another encryption key"
+[[ $(status_field e2 olderKeys) == 1 ]] || fail "the copy did not keep the key that it had"
+for name in e1b e2 f1; do
+	knows "$name" "$erin_id" 2 0
+done
+say f1 dm "after the copy $run_tag" e1b e2
+say e2 dm "from the copy $run_tag" e1b f1
+reads e2 "before the copy $run_tag" "after the copy $run_tag" "from the copy $run_tag"
+
+echo "==> [devices] carried: key backups become devices, one of them in another's place"
+passphrase="correct horse battery $run_tag"
+key_command e1b key-export "$work_dir/erin1.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "e1's export failed"
+start_offline_client e3 e3
+key_command e3 key-import "$work_dir/erin1.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "the import of e1's backup failed"
+expect_connected e3
+expect_ok e3 wait room_list 8000
+for name in e1b e2 e3 f1; do
+	knows "$name" "$erin_id" 3 0
+done
+[[ $(status_field e3 isAccountKey) == false ]] || fail "the restored profile has e1's key"
+say f1 dm "with the backup $run_tag" e1b e2 e3
+say e3 dm "from the backup $run_tag" e1b e2 f1
+reads e3 "before the copy $run_tag" "after the copy $run_tag" "from the copy $run_tag"
+key_command e2 key-export "$work_dir/erin2.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "e2's export failed"
+stop_client e2
+say f1 dm "to the gone one $run_tag" e1b e3
+old_key[e1b]=$(encryption_key e1b)
+old_key[e3]=$(encryption_key e3)
+# A device list has whole seconds, and a message from the second of the removal counts as later.
+sleep 1.1
+start_offline_client e4 e4
+key_command e4 key-import-gone "$work_dir/erin2.hckeys" "$passphrase"
+[[ "$last_result" == '{"ok":true,'* ]] || fail "the import of e2's backup failed"
+expect_connected e4
+expect_ok e4 wait room_list 8000
+for name in e1b e3 e4 f1; do
+	knows "$name" "$erin_id" 3 1
+done
+reads e4 "before the copy $run_tag" "from the copy $run_tag" "to the gone one $run_tag"
+[[ "$last_page" != *'"device":'* ]] || fail "e4 marks what the gone one sent: $last_page"
+for name in e1b e3; do
+	[[ $(encryption_key "$name") != "${old_key[$name]}" ]] ||
+		fail "$name still has the encryption key from before the removal"
+done
+say f1 dm "after the removal $run_tag" e1b e3 e4
+start_client e2b "$erin" e2
+refused_as_removed e2b 0
+wait "${client_pid[e2b]}" 2>/dev/null || true
+unset "client_pid[e2b]"
+
+echo "==> [devices] late: old copies start only now"
+start_device e5 "$erin" late
+wait_status e5 isAccountKey false
+for name in e1b e3 e4 e5 f1; do
+	knows "$name" "$erin_id" 4 1
+done
+say f1 dm "with the late one $run_tag" e1b e3 e4 e5
+reads e5 "before the copy $run_tag" "to the gone one $run_tag" "with the late one $run_tag"
+entry=$(grep -oE "\\{\"id\":[0-9]+,[^{}]*\\}" <<<"$last_page" | tail -n 2 | head -n 1)
+[[ "$entry" == *'"decryptError":"NoWrapForRecipient",'* ]] ||
+	fail "e5 should not read what was sent after e1 got another key: $entry"
+stop_client e5
+copy_profile late late2
+start_device e5b "$erin" late
+[[ $(status_field e5b copyQuestion) == false ]] || fail "e5 asks for no reason"
+start_device e6 "$erin" late2
+wait_status e6 copyQuestion true
+say f1 dm "while it asks $run_tag" e1b e3 e4 e5b e6
+expect_ok e6 device-copy yes
+wait_status e6 copyQuestion false
+for name in e1b e3 e4 e5b e6 f1; do
+	knows "$name" "$erin_id" 5 1
+done
+expect_ok e6 wait room_list 8000
+say f1 dm "with five $run_tag" e1b e3 e4 e5b e6
+stop_client e6
+copy_profile late2 late3
+start_device e6b "$erin" late2
+start_device e7 "$erin" late3
+wait_status e7 copyQuestion true
+result=$(client_command e7 device-copy yes) || fail "no answer to device-copy"
+[[ "$result" == *"Your account is already on five computers."* ]] ||
+	fail "a sixth device was not refused by name: $result"
+[[ $(status_field e7 choosing) == true ]] || fail "e7 does not ask which one to replace"
+expect_ok e7 device-become "$(status_field e5b key)"
+wait_status e7 choosing false
+for name in e1b e7 f1; do
+	knows "$name" "$erin_id" 5 2
+done
+expect_event e5b '^\{"event":"session_ended",.*"kind":"device_refused",' 0 \
+	"the replaced device kept its session" >/dev/null
+
+for name in e1b e3 e4 e5b e6b e7 f1; do
 	stop_client "$name"
 done
 stop_device_server

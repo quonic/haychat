@@ -764,7 +764,7 @@ HeadlessMessageEventJSON :: struct {
 
 // Protocol 19: encrypted is whether the message is sealed, protection what the client
 // concluded (plain, pending, encrypted, failed, hidden), decryptError why it failed, is hidden
-// or waits ("log", "no_key", "sender_key"), epoch its chain's epoch (0 for plaintext); content
+// or waits ("log", "no_key", "sender_key"; "before_device" waits for nothing), epoch its chain's epoch (0 for plaintext); content
 // the opened or verified text, empty otherwise. Protocol 22 (#90): plain means the sender's
 // signature verified; a hidden message (no valid signature) is one the window does not show.
 //
@@ -2328,9 +2328,30 @@ HEADLESS_COMMANDS := [?]HeadlessCommand {
 		"replaces this profile's account and contacts with a key backup's and connects again; " +
 		"asks for no confirmation; over the same account the backup's messages are then added " +
 		"(key_messages event)", headlessCommandKeyImport},
+	{"key-import-gone", 1, 0, .Required, "key-import-gone PATH PASSPHRASE",
+		"key-import, and the computer that wrote the backup is removed from the account once this " +
+		"one has what was sent to it", headlessCommandKeyImportGone},
 	{"key-add-messages", 1, 0, .Required, "key-add-messages PATH PASSPHRASE",
 		"adds the messages of this account's key backup that this profile lacks, and changes " +
 		"nothing else; a key_messages event says when it is done", headlessCommandKeyAddMessages},
+	{"device-list", 0, 1, .None, "device-list [USER_ID]",
+		"the devices of this account, or of another one, that this profile knows",
+		headlessCommandDeviceList},
+	{"device-status", 0, 0, .None, "device-status",
+		"this computer's key, whether its account still has it, and what it asks the user",
+		headlessCommandDeviceStatus},
+	{"device-add", 0, 0, .Required, "device-add DIRECTORY",
+		"writes what a copy of this profile becomes on another computer into a new directory, " +
+		"and puts its key on the account's device list", headlessCommandDeviceAdd},
+	{"device-remove", 1, 0, .None, "device-remove KEY",
+		"takes a device off the account's list, by its key or the start of it",
+		headlessCommandDeviceRemove},
+	{"device-become", 0, 1, .None, "device-become [KEY]",
+		"makes this computer a device of its own, in the place of the one with that key",
+		headlessCommandDeviceBecome},
+	{"device-copy", 1, 0, .None, "device-copy yes|no",
+		"answers whether a copy of this profile is in use on another computer",
+		headlessCommandDeviceCopy},
 	{"settings-export", 1, 0, .None, "settings-export PATH",
 		"writes a settings file: voice, video and server settings, with no key in it",
 		headlessCommandSettingsExport},
@@ -3238,6 +3259,7 @@ headlessInitState :: proc(harness: ^HeadlessHarness, config: Config) {
 	// keeps its pins.
 	if len(harness.keyStoreDir) > 0 {
 		state.keyStoreDir = strings.clone(harness.keyStoreDir)
+		state.persistDevices = true
 	}
 	if len(harness.messageCacheDir) > 0 {
 		state.messageCacheDir = strings.clone(harness.messageCacheDir)
@@ -4608,7 +4630,7 @@ headlessMain :: proc(args: []string) -> int {
 	defer delete(messageCacheDir)
 	harness := HeadlessHarness {
 		out         = os.to_writer(jsonOut),
-		commands    = headlessCommandTable(),
+		commands    = HEADLESS_COMMANDS[:],
 		running     = true,
 		keyStoreDir = keyStoreDir,
 		messageCacheDir = messageCacheDir,

@@ -136,12 +136,13 @@ users.identity_public_key
 users.kem_algorithm
 users.kem_public_key_sha256
 users.older_device_lists
+users.restored_from
 users.user_id
 users.verified`
 	keys := make([dynamic]string, 0, 64, context.temp_allocator)
 	collectKeys(KeyStoreFile, "", &keys)
 	slice.sort(keys[:])
-	testing.expect_value(t, KEY_STORE_FORMAT, 9)
+	testing.expect_value(t, KEY_STORE_FORMAT, 10)
 	testing.expect_value(t, strings.join(keys[:], "\n", context.temp_allocator), KEYS)
 }
 
@@ -179,11 +180,11 @@ testKeyStoreFormat6FileKeepsItsCacheFiles :: proc(t: ^testing.T) {
 	data, encoded := keyStoreEncode(store)
 	testing.expect(t, encoded, "expected the store to encode")
 	defer delete(data)
-	testing.expect(t, strings.contains(string(data), `"format": 9`), "expected format 9 written")
+	testing.expect(t, strings.contains(string(data), `"format": 10`), "expected format 10 written")
 	again := keyStoreParse(data, serverKey)
 	defer KeyStore_deinit(&again)
 	testing.expectf(t, again.writable, "expected a writable store, got %q", again.loadError)
-	expectFormat6(t, &again, "the same as format 9")
+	expectFormat6(t, &again, "the same as format 10")
 }
 
 @(private = "file")
@@ -354,7 +355,7 @@ testKeyStoreFormat8HasTheSync :: proc(t: ^testing.T) {
 	wasThere: bool
 	older, wasThere = strings.replace(
 		older,
-		`"format": 9`,
+		`"format": 10`,
 		`"format": 7`,
 		1,
 		context.temp_allocator,
@@ -433,7 +434,7 @@ testKeyStoreFormat8FileKeepsItsSync :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(string(data), "device_key"), "expected nothing of format 9")
 	text, wasThere := strings.replace(
 		string(data),
-		`"format": 9`,
+		`"format": 10`,
 		`"format": 8`,
 		1,
 		context.temp_allocator,
@@ -466,5 +467,29 @@ testKeyStoreFormat8FileKeepsItsSync :: proc(t: ^testing.T) {
 	)
 	again, againEncoded := keyStoreEncode(parsed)
 	defer delete(again)
-	testing.expect(t, againEncoded && string(again) == string(data), "expected format 9 written")
+	testing.expect(t, againEncoded && string(again) == string(data), "expected format 10 written")
+}
+
+// A pin that came with a key backup says when that was made, until the contact was heard from. A
+// file from before has no such date, and a pin without one writes none.
+@(test)
+testKeyStoreKeepsTheBackupDate :: proc(t: ^testing.T) {
+	older := FORMAT_6_FILE
+	serverKey, _ := keyStoreFileServerKey(transmute([]u8)older)
+	store := keyStoreParse(transmute([]u8)older, serverKey)
+	defer KeyStore_deinit(&store)
+	if !testing.expect(t, len(store.pins) > 0, "expected a pin") {
+		return
+	}
+	testing.expect_value(t, store.pins[0].restoredFrom, 0)
+	without, _ := keyStoreEncode(store)
+	defer delete(without)
+	testing.expect(t, !strings.contains(string(without), "restored_from"), "expected no date")
+
+	store.pins[0].restoredFrom = 1_766_534_400
+	data, _ := keyStoreEncode(store)
+	defer delete(data)
+	again := keyStoreParse(data, serverKey)
+	defer KeyStore_deinit(&again)
+	testing.expect_value(t, again.pins[0].restoredFrom, 1_766_534_400)
 }

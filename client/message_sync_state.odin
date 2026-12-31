@@ -679,6 +679,10 @@ State_messageSyncOpen :: proc(
 			State_directMarkEncrypted(state, serverID, conversation.id)
 		}
 	}
+	if finding == .KeyMissing &&
+	   State_roomKeyNeverComes(state, serverID, roomID, item.senderId, open.header.epoch) {
+		finding = .NeverOpens
+	}
 	keyOwnerID := roomID > 0 ? item.senderId : conversation.id
 	pinConfirmed := State_e2eeServerKeyStatus(state, serverID, keyOwnerID) == .Matches
 	verdict := messageSyncJudge(finding, pinConfirmed)
@@ -834,6 +838,10 @@ State_messageSyncSignersKnown :: proc(
 	return sum
 }
 
+// What a waiting item for whose chain no key can come depends on.
+@(private = "file")
+NEVER_COMES :: max(u64) - 1
+
 // What decides whether a waiting item opens, as a number that is another one when it changed.
 @(private = "file")
 State_messageSyncReadiness :: proc(
@@ -856,7 +864,17 @@ State_messageSyncReadiness :: proc(
 				open.senderUserID,
 				open.header.chainID,
 			)
-			return found ? 1 + u64(chain.startIndex) : 0
+			if found {
+				return 1 + u64(chain.startIndex)
+			}
+			neverComes := State_roomKeyNeverComes(
+				state,
+				serverID,
+				key.id,
+				open.senderUserID,
+				open.header.epoch,
+			)
+			return neverComes ? NEVER_COMES : 0
 		}
 	case .Sender, .Device:
 		userID := key.kind == .Direct ? key.id : open.senderUserID

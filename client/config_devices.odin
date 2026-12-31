@@ -1,0 +1,613 @@
+package client
+
+import "../common"
+import "core:crypto"
+import "core:crypto/mlkem"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+import "core:unicode/utf8"
+
+// What config.json has of the account's devices (#86, docs/plan/2026-12-24-multi-device.md,
+// sections 5.4 and 10): this computer's own key, the account's newest device lists, and the
+// encryption keys that this computer had before.
+//
+// They are in one file with the keys in use because they change together, and a file is written as
+// a whole or not at all: a profile that was cut off in the middle has either all of the step or
+// none of it. No procedure here writes anything. The caller works on a clone, saves that, and only
+// then uses it (State_changeDevices). After an error the clone may have changed.
+//
+// - Every account has a list from its first start with MD5 on (Config_ensureDeviceList).
+// - The encryption key in use was made after every removal that device_lists has (section 10.5).
+//   Whatever takes in a list with a new removal replaces the key in the same step
+//   (Config_learnDeviceLists). So no bundle that names a removal can have a key from before it.
+// - An encryption key that was in use once is kept, for opening only (older_encryption_keys).
+//   Nothing deletes one before the weekly key change (#85 F4) can say when it is not needed.
+
+// A key that this computer had before. The seed is as in Config.encryption_kem_seed. Both secret.
+ConfigOlderKey :: struct {
+	private_key: string,
+	kem_seed:    string,
+	created_at:  u64,
+}
+
+// A device of this account that the user knows of. One that is on the account's list and not here
+// was added by somebody else, and the user is told.
+ConfigOwnDevice :: struct {
+	device_key: string, // hex
+	// What the user calls it, on this computer only. "" without a name.
+	name:       string `json:"name,omitempty"`,
+	// The user does not use it any more. It is removed from the account once this computer has what
+	// was sent to it (State_ownDevicesTick).
+	gone:       bool,
+}
+
+ConfigOlderKey_deinit :: proc(key: ^ConfigOlderKey) {
+	common.wipeAndDeleteString(&key.private_key)
+	common.wipeAndDeleteString(&key.kem_seed)
+	key^ = {}
+}
+
+// The parts of the config that are about devices. next's go into config, and config's old ones into
+// next, whose Config_deinit frees them. Nothing else of config changes, so what points into the
+// rest of it stays valid.
+Config_swapDevices :: proc(config, next: ^Config) {
+	swap :: proc(a, b: ^$T) {
+		a^, b^ = b^, a^
+	}
+	swap(&config.device_private_key, &next.device_private_key)
+	swap(&config.device, &next.device)
+	swap(&config.device_lists, &next.device_lists)
+	swap(&config.own_devices, &next.own_devices)
+	swap(&config.older_encryption_keys, &next.older_encryption_keys)
+	swap(&config.openingKeys, &next.openingKeys)
+	swap(&config.encryption_private_key, &next.encryption_private_key)
+	swap(&config.encryption_public_key, &next.encryption_public_key)
+	swap(&config.encryption_key_signature, &next.encryption_key_signature)
+	swap(&config.encryption_key_created_at, &next.encryption_key_created_at)
+	swap(&config.encryption_kem_seed, &next.encryption_kem_seed)
+	swap(&config.kem, &next.kem)
+}
+
+// Copies them into clone, which has none of them. For Config_clone.
+Config_cloneDevices :: proc(clone: ^Config, config: Config) {
+	clone.device_private_key = strings.clone(config.device_private_key)
+	clone.device = config.device
+	clone.device_lists = make([dynamic]string, 0, len(config.device_lists))
+	for list in config.device_lists {
+		append(&clone.device_lists, strings.clone(list))
+	}
+	clone.own_devices = make([dynamic]ConfigOwnDevice, 0, len(config.own_devices))
+	for device in config.own_devices {
+		append(
+			&clone.own_devices,
+			ConfigOwnDevice {
+				strings.clone(device.device_key),
+				strings.clone(device.name),
+				device.gone,
+			},
+		)
+	}
+	clone.older_encryption_keys = make(
+		[dynamic]ConfigOlderKey,
+		0,
+		len(config.older_encryption_keys),
+	)
+	for key in config.older_encryption_keys {
+		append(
+			&clone.older_encryption_keys,
+			ConfigOlderKey {
+				private_key = strings.clone(key.private_key),
+				kem_seed = strings.clone(key.kem_seed),
+				created_at = key.created_at,
+			},
+		)
+	}
+	clone.openingKeys = make([dynamic]common.OpeningKey, 0, len(config.openingKeys))
+	for key in config.openingKeys {
+		copied := key
+		copied.kemKey = new(mlkem.Decapsulation_Key)
+		copied.kemKey^ = key.kemKey^
+		append(&clone.openingKeys, copied)
+	}
+}
+
+// Wipes and frees them. For Config_deinit, and for a config that gets another account.
+Config_deinitDevices :: proc(config: ^Config) {
+	common.wipeAndDeleteString(&config.device_private_key)
+	ConfigDevice_wipe(&config.device)
+	for list in config.device_lists {
+		delete(list)
+	}
+	delete(config.device_lists)
+	config.device_lists = nil
+	for device in config.own_devices {
+		delete(device.device_key)
+		delete(device.name)
+	}
+	delete(config.own_devices)
+	config.own_devices = nil
+	for &key in config.older_encryption_keys {
+		ConfigOlderKey_deinit(&key)
+	}
+	delete(config.older_encryption_keys)
+	config.older_encryption_keys = nil
+	configOpeningKeysFree(&config.openingKeys)
+}
+
+@(private = "file")
+configOpeningKeysFree :: proc(keys: ^[dynamic]common.OpeningKey) {
+	for &key in keys {
+		configDecapsulationKeyFree(key.kemKey)
+		common.OpeningKey_wipe(&key)
+	}
+	delete(keys^)
+	keys^ = nil
+}
+
+@(private = "file")
+configDecapsulationKeyFree :: proc(key: ^mlkem.Decapsulation_Key) {
+	crypto.zero_explicit(key, size_of(mlkem.Decapsulation_Key))
+	free(key)
+}
+
+// ── The keys in memory ───────────────────────────────────────────
+
+// Fills the parts of the config that are only in memory: this device's key and the older keys,
+// expanded once. The name of the entry that is not a key, "" when all are. For configCheckKeys, so
+// a client never starts without a key that its file has.
+Config_loadDeviceKeys :: proc(config: ^Config) -> (invalid: string) {
+	if len(config.device_private_key) > 0 {
+		privateKey, ok := common.identityPrivateKeyFromHex(config.device_private_key)
+		defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+		publicKey: common.IdentityPublicKeyBytes
+		if ok {
+			publicKey, ok = common.identityPublicKeyFromPrivateKey(privateKey)
+		}
+		if !ok {
+			return "device_private_key"
+		}
+		config.device = {true, privateKey, common.DevicePublicKeyBytes(publicKey)}
+	}
+	configOpeningKeysFree(&config.openingKeys)
+	for key in config.older_encryption_keys {
+		opening, ok := ConfigOlderKey_expand(key)
+		if !ok {
+			return "older_encryption_keys"
+		}
+		append(&config.openingKeys, opening)
+	}
+	return ""
+}
+
+// The caller frees kemKey and wipes the result.
+@(private = "file")
+ConfigOlderKey_expand :: proc(key: ConfigOlderKey) -> (opening: common.OpeningKey, ok: bool) {
+	privateKey: common.EncryptionPrivateKeyBytes
+	seed: common.KEMSeedBytes
+	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	defer crypto.zero_explicit(&seed, size_of(seed))
+	if !common.decodeHexIntoBuffer(key.private_key, privateKey[:]) ||
+	   !common.decodeHexIntoBuffer(key.kem_seed, seed[:]) {
+		return {}, false
+	}
+	kemKey := new(mlkem.Decapsulation_Key)
+	if _, expanded := common.kemKeyPairFromSeed(seed, kemKey); !expanded {
+		free(kemKey)
+		return {}, false
+	}
+	keyPair := common.encryptionKeyPairFromPrivateKey(privateKey)
+	defer common.EncryptionKeyPair_wipe(&keyPair)
+	return common.makeOpeningKey(keyPair, kemKey), true
+}
+
+// The names of the older keys, newest first and at most HELD_KEYS_MAX: what the server is told, so
+// that it hands out the wraps that are for them. In the temporary allocator.
+Config_heldKeys :: proc(config: Config) -> [dynamic]common.EncryptionKeyID {
+	names := make([dynamic]common.EncryptionKeyID, context.temp_allocator)
+	#reverse for key in config.openingKeys {
+		if len(names) == common.HELD_KEYS_MAX {
+			break
+		}
+		append(&names, key.id)
+	}
+	return names
+}
+
+// ── Older encryption keys ────────────────────────────────────────
+
+// Adds a key for opening only, unless it is there or is the one in use. The strings are cloned.
+// False when it is not a key.
+Config_keepOlderKey :: proc(config: ^Config, key: ConfigOlderKey) -> bool {
+	opening, ok := ConfigOlderKey_expand(key)
+	defer common.OpeningKey_wipe(&opening)
+	if !ok {
+		return false
+	}
+	known := opening.id == Config_encryptionKeyID(config^)
+	for other in config.openingKeys {
+		known ||= other.id == opening.id
+	}
+	if known {
+		configDecapsulationKeyFree(opening.kemKey)
+		return true
+	}
+	append(&config.openingKeys, opening)
+	append(
+		&config.older_encryption_keys,
+		ConfigOlderKey {
+			private_key = strings.clone(key.private_key),
+			kem_seed = strings.clone(key.kem_seed),
+			created_at = key.created_at,
+		},
+	)
+	return true
+}
+
+// Gives the profile a new encryption key, newer than the one it has, and keeps that one for
+// opening. False when no key can be made. As with everything below, the config may have changed
+// after an error: work on a clone.
+Config_replaceEncryptionKey :: proc(config: ^Config) -> bool {
+	previous := ConfigOlderKey {
+		private_key = config.encryption_private_key,
+		kem_seed    = config.encryption_kem_seed,
+		created_at  = config.encryption_key_created_at,
+	}
+	defer ConfigOlderKey_deinit(&previous)
+	config.encryption_private_key = ""
+	config.encryption_kem_seed = ""
+	delete(config.encryption_public_key)
+	config.encryption_public_key = ""
+	delete(config.encryption_key_signature)
+	config.encryption_key_signature = ""
+	if len(previous.private_key) > 0 && !Config_keepOlderKey(config, previous) {
+		return false
+	}
+	return ensureEncryptionKey(config)
+}
+
+// ── Device lists ─────────────────────────────────────────────────
+
+// The account's lists that the config has, for changing them. known is owned (allocator). ok is
+// false when one is not a list that this account's key signed; that says nothing about the others,
+// which known has.
+Config_deviceLists :: proc(
+	config: Config,
+	allocator := context.allocator,
+) -> (
+	known: common.KnownDeviceLists,
+	ok: bool,
+) {
+	accountKey, keyOK := common.identityPublicKeyFromHex(config.public_key)
+	known = common.KnownDeviceLists_init(accountKey, allocator)
+	ok = keyOK
+	buffer: [common.DEVICE_LIST_MAX_BYTES]u8
+	for text in config.device_lists {
+		size := len(text) / 2
+		if size > len(buffer) || !common.decodeHexIntoBuffer(text, buffer[:size]) {
+			ok = false
+			continue
+		}
+		if _, err := common.KnownDeviceLists_learn(&known, buffer[:size]); err != .None {
+			ok = false
+		}
+	}
+	return known, ok
+}
+
+// The lists as they travel, in the temporary allocator.
+Config_deviceListBytes :: proc(config: Config) -> [dynamic][]u8 {
+	lists := make([dynamic][]u8, 0, len(config.device_lists), context.temp_allocator)
+	for text in config.device_lists {
+		list := make([]u8, len(text) / 2, context.temp_allocator)
+		if common.decodeHexIntoBuffer(text, list) {
+			append(&lists, list)
+		}
+	}
+	return lists
+}
+
+// Whether each of lists is just one that the profile has.
+Config_hasDeviceLists :: proc(config: Config, lists: [][]u8) -> bool {
+	own := Config_deviceListBytes(config)
+	for list in lists {
+		found := false
+		for other in own {
+			found ||= slice.equal(list, other)
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// Whether the account is on as many computers as it can be, so that one has to go before another
+// can be added.
+Config_isFull :: proc(config: Config) -> bool {
+	known, _ := Config_deviceLists(config)
+	defer common.KnownDeviceLists_deinit(&known)
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	active := common.activeDevices(known.accountKey, known.devices[:], &buffer)
+	return len(active) >= common.DEVICES_ACTIVE_MAX
+}
+
+@(private = "file")
+devicesHaveRemoval :: proc(
+	devices: []common.DeviceEntry,
+	deviceKey: common.DevicePublicKeyBytes,
+) -> bool {
+	for device in devices {
+		if device.deviceKey == deviceKey {
+			return device.removedAt != 0
+		}
+	}
+	return false
+}
+
+// Puts the newest of known's lists into the config. If a signature could not name them all, a new
+// list joins them first. changed is false when the config had just these.
+@(private = "file")
+Config_setDeviceLists :: proc(
+	config: ^Config,
+	known: ^common.KnownDeviceLists,
+	now: u64,
+) -> (
+	changed: bool,
+	err: common.DeviceListError,
+) {
+	if _, namesFit := common.KnownDeviceLists_names(known); !namesFit {
+		Config_signDeviceList(config^, known, now) or_return
+	}
+	lists := make([dynamic]string, 0, len(config.device_lists))
+	for list in known.lists {
+		if !list.isNewest {
+			continue
+		}
+		text := common.encodeBytesToHex(list.data)
+		changed ||= !slice.contains(config.device_lists[:], text)
+		append(&lists, text)
+	}
+	changed ||= len(lists) != len(config.device_lists)
+	for list in config.device_lists {
+		delete(list)
+	}
+	delete(config.device_lists)
+	config.device_lists = lists
+	return changed, .None
+}
+
+// Signs known's devices as the account's next list and takes it in. It says all that the others
+// say, so it is the only newest one.
+@(private = "file")
+Config_signDeviceList :: proc(
+	config: Config,
+	known: ^common.KnownDeviceLists,
+	now: u64,
+) -> common.DeviceListError {
+	accountKey, ok := common.identityPrivateKeyFromHex(config.private_key)
+	defer crypto.zero_explicit(&accountKey, size_of(accountKey))
+	if !ok {
+		return .BadSigningKey
+	}
+	buffer: [common.DEVICE_LIST_MAX_BYTES]u8
+	size := common.signDeviceList(accountKey, now, known.devices[:], buffer[:]) or_return
+	_, err := common.KnownDeviceLists_learn(known, buffer[:size])
+	return err
+}
+
+// Gives an account without a device list its first one (section 5.4), and puts this device on the
+// lists if they do not have it. Returns whether the config changed and should be saved. While the
+// gate is closed there are no lists.
+//
+// This is the date from which an account without a list is one that has not been used since MD5.
+// Nothing asks for a list yet: the first protocol version that is released at least 90 days after
+// MD5 may (D31).
+Config_ensureDeviceList :: proc(config: ^Config, now: u64) -> bool {
+	if !common.DEVICE_LISTS_ENABLED {
+		return false
+	}
+	deviceKey, keyOK := Config_deviceKey(config^)
+	known, _ := Config_deviceLists(config^)
+	defer common.KnownDeviceLists_deinit(&known)
+	if !keyOK {
+		return false
+	}
+	isListed := false
+	for device in known.devices {
+		isListed ||= device.deviceKey == deviceKey
+	}
+	if isListed {
+		return false
+	}
+	if err := Config_listDevice(config, &known, deviceKey, nil, now); err != .None {
+		fmt.println("[Error] The account's device list cannot be signed:", err)
+		return false
+	}
+	Config_knowDevice(config, deviceKey)
+	return true
+}
+
+// Signs a list that has deviceKey, and has removed as removed. An account's first list has the
+// account key too, which the user knows of.
+@(private = "file")
+Config_listDevice :: proc(
+	config: ^Config,
+	known: ^common.KnownDeviceLists,
+	deviceKey: common.DevicePublicKeyBytes,
+	removed: []common.DevicePublicKeyBytes,
+	now: u64,
+) -> common.DeviceListError {
+	accountDevice := common.DevicePublicKeyBytes(known.accountKey)
+	if len(known.devices) == 0 {
+		common.addDevice(&known.devices, accountDevice, now) or_return
+		Config_knowDevice(config, accountDevice)
+	}
+	// The last active device cannot be removed, and a sixth cannot be added.
+	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
+	active := common.activeDevices(known.accountKey, known.devices[:], &buffer)
+	addsFirst := len(active) < common.DEVICES_ACTIVE_MAX && deviceKey != accountDevice
+	if addsFirst {
+		common.addDevice(&known.devices, deviceKey, now) or_return
+	}
+	for gone in removed {
+		err := common.removeDevice(&known.devices, gone, now)
+		if err != .None && err != .AlreadyRemoved {
+			return err
+		}
+	}
+	if !addsFirst && deviceKey != accountDevice {
+		common.addDevice(&known.devices, deviceKey, now) or_return
+	}
+	Config_signDeviceList(config^, known, now) or_return
+	Config_setDeviceLists(config, known, now) or_return
+	return .None
+}
+
+// What a list that came from a server, a contact or a file has changed.
+DeviceListsLearned :: struct {
+	changed: bool, // the config, which has to be saved
+	newKey:  bool, // a device was removed, so this one has a new encryption key
+}
+
+// Takes in lists of this account. After a removal that the profile did not know, of any device but
+// the account key's own, this device gets a new encryption key in the same step, unless the caller
+// replaces it anyway (replacesKey). Lists that the account key did not sign are left out. ok is
+// false when the key or a list cannot be made.
+Config_learnDeviceLists :: proc(
+	config: ^Config,
+	lists: [][]u8,
+	now: u64,
+	replacesKey := false,
+) -> (
+	learned: DeviceListsLearned,
+	ok: bool,
+) {
+	known, _ := Config_deviceLists(config^)
+	defer common.KnownDeviceLists_deinit(&known)
+	previous := slice.clone(known.devices[:], context.temp_allocator)
+	for list in lists {
+		common.KnownDeviceLists_learn(&known, list)
+	}
+	ownDevice, _ := Config_deviceKey(config^)
+	for device in known.devices {
+		learned.newKey ||=
+			!replacesKey &&
+			device.removedAt != 0 &&
+			device.deviceKey != ownDevice &&
+			device.deviceKey != common.DevicePublicKeyBytes(known.accountKey) &&
+			!devicesHaveRemoval(previous, device.deviceKey)
+	}
+	if learned.newKey && !Config_replaceEncryptionKey(config) {
+		return {}, false
+	}
+	changed, err := Config_setDeviceLists(config, &known, now)
+	learned.changed = changed || learned.newKey
+	return learned, err == .None
+}
+
+// Makes this computer a device of its own: a new key to sign with, a new encryption key, and a
+// list with it. What it had before stays for opening. removed are devices that the user said are
+// no longer in use; they make room. The servers still know the old key, so the caller connects
+// again. Whether the user knows of it is the caller's to say (Config_knowDevice).
+Config_becomeDevice :: proc(
+	config: ^Config,
+	now: u64,
+	removed: []common.DevicePublicKeyBytes = nil,
+) -> common.DeviceListError {
+	known, _ := Config_deviceLists(config^)
+	defer common.KnownDeviceLists_deinit(&known)
+	privateKey, publicKey, keyOK := common.generateIdentityKeyPair()
+	defer crypto.zero_explicit(&privateKey, size_of(privateKey))
+	if !keyOK || !Config_replaceEncryptionKey(config) {
+		return .BadSigningKey
+	}
+	deviceKey := common.DevicePublicKeyBytes(publicKey)
+	Config_listDevice(config, &known, deviceKey, removed, now) or_return
+	common.wipeAndDeleteString(&config.device_private_key)
+	config.device_private_key = common.identityPrivateKeyToHex(privateKey)
+	config.device = {true, privateKey, deviceKey}
+	return .None
+}
+
+// Takes a device off the account's list. This one gets a new encryption key with it, as after
+// every removal.
+Config_removeDevice :: proc(
+	config: ^Config,
+	deviceKey: common.DevicePublicKeyBytes,
+	now: u64,
+) -> common.DeviceListError {
+	known, _ := Config_deviceLists(config^)
+	defer common.KnownDeviceLists_deinit(&known)
+	common.removeDevice(&known.devices, deviceKey, now) or_return
+	if !Config_replaceEncryptionKey(config) {
+		return .BadSigningKey
+	}
+	Config_signDeviceList(config^, &known, now) or_return
+	Config_setDeviceLists(config, &known, now) or_return
+	return .None
+}
+
+// ── What the user knows of them ──────────────────────────────────
+
+// Where the device is in own_devices, or -1.
+Config_ownDeviceIndex :: proc(config: Config, deviceKey: common.DevicePublicKeyBytes) -> int {
+	for device, index in config.own_devices {
+		known: common.DevicePublicKeyBytes
+		if common.decodeHexIntoBuffer(device.device_key, known[:]) && known == deviceKey {
+			return index
+		}
+	}
+	return -1
+}
+
+// The user does not use the device any more: it is to be removed, or has been.
+Config_setDeviceGone :: proc(
+	config: ^Config,
+	deviceKey: common.DevicePublicKeyBytes,
+	isGone := true,
+) {
+	Config_knowDevice(config, deviceKey)
+	config.own_devices[Config_ownDeviceIndex(config^, deviceKey)].gone = isGone
+}
+
+// Notes that the user knows of the device. Returns whether that is new.
+Config_knowDevice :: proc(config: ^Config, deviceKey: common.DevicePublicKeyBytes) -> bool {
+	if Config_ownDeviceIndex(config^, deviceKey) >= 0 {
+		return false
+	}
+	key := deviceKey
+	append(&config.own_devices, ConfigOwnDevice{device_key = common.encodeBytesToHex(key[:])})
+	return true
+}
+
+DEVICE_NAME_MAX_BYTES :: 64
+
+// Why text cannot be the name of a computer, for the user (static), or "".
+deviceNameProblem :: proc(text: string) -> string {
+	if len(text) > DEVICE_NAME_MAX_BYTES {
+		return "This name is too long."
+	}
+	for character in text {
+		if character < 0x20 || character == 0x7f || character == utf8.RUNE_ERROR {
+			return "This name has characters that a name cannot have."
+		}
+	}
+	return ""
+}
+
+// Gives the device a name on this computer, or none. Returns whether anything changed.
+Config_nameDevice :: proc(
+	config: ^Config,
+	deviceKey: common.DevicePublicKeyBytes,
+	name: string,
+) -> bool {
+	isNew := Config_knowDevice(config, deviceKey)
+	device := &config.own_devices[Config_ownDeviceIndex(config^, deviceKey)]
+	if device.name == name {
+		return isNew
+	}
+	delete(device.name)
+	device.name = strings.clone(name)
+	return true
+}

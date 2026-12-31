@@ -153,6 +153,7 @@ to upload, passphrases) is taken as it is, quotes included.
 | `key-export PATH PASSPHRASE` | Writes a key backup of this profile to PATH, with the cached messages, sealed with the rest of the line. See [Key Backups](#key-backups). |
 | `key-export-keys PATH PASSPHRASE` | The same without the messages. |
 | `key-import PATH PASSPHRASE` | Replaces this profile's account with the backup's, without asking, and connects to its servers. See [Key Backups](#key-backups). |
+| `key-import-gone PATH PASSPHRASE` | The same, and the computer that wrote the backup is not used any more: it is removed from the account once this one has what was sent to it. See [Devices](#devices). |
 | `key-add-messages PATH PASSPHRASE` | Adds the messages of this account's backup that the profile lacks, and changes nothing else. A `key_messages` event follows. See [Key Backups](#key-backups). |
 | `cache-stats room\|dm ID` | What the message cache's file of encrypted room ID, or of the direct conversation with account ID, holds (#85). `ok` means it was asked; the answer is a `message_cache` event with `action` `stats`, once everything cached before is on the disk. See [Message Cache](#message-cache). |
 | `sync-status` | How far this client has fetched the encrypted messages of the selected server (#85). See [Message Sync](#message-sync). |
@@ -201,7 +202,7 @@ and U+2069 around a name with a letter from right to left, as in the window.
 | `connect_failed` | `{"event":"connect_failed","serverID":1,"message":"timed out connecting to the server","detail":"timed out connecting to the server","failure":"Unreachable","retryable":true,"retryInMS":2000}` |
 | `room_list` | `{"event":"room_list","serverID":1,"rooms":[{"id":1,"name":"general","description":"...","lastReadMessageId":12,"unreadCount":0,"roomType":3,...,"myPermissions":["send","speak"]}]}` (`roomType`: 1 text, 2 voice, 3 both; `myPermissions` (protocol 24) this account's permissions in each room; the server sends a fresh list when they change) |
 | `room_chat` | `{"event":"room_chat","serverID":1,"roomID":1,"messageID":12,"senderID":3,"senderNickname":"alice","timestamp":"...","encrypted":false,"decryptError":"","epoch":0,"protection":"plain","content":"hi"}` (printed after the client opened it: `protection` `plain` once the sender's signature verified against its pin (protocol 22); in an encrypted room `encrypted` true, `epoch` the chain's, `protection` `encrypted` with the opened `content`, or `failed` with `decryptError` such as `not_member`, `replayed` when the signature verified; `hidden` with empty `content` for a message the window does not show (no valid signature: `decryptError` `unsigned`, `bad_signature`, `no_sender_key`, `not_sealed`, `BadSignature`, …); a live message that waits for its sender's key, its chain key or the log is printed once it opens) |
-| `room_history` | `{"event":"room_history","serverID":1,"roomID":1,"hasOlder":false,"messages":[{"id":12,"senderID":3,"senderNickname":"alice","timestamp":"...","encrypted":false,"decryptError":"","epoch":0,"protection":"plain","content":"hi"}]}` (messages as for `room_chat`; one that waits shows `protection` `pending`, empty `content`, and `decryptError` `sender_key` (its sender's key is being fetched), `no_key` or `log`, and is printed again as `room_opened`) |
+| `room_history` | `{"event":"room_history","serverID":1,"roomID":1,"hasOlder":false,"messages":[{"id":12,"senderID":3,"senderNickname":"alice","timestamp":"...","encrypted":false,"decryptError":"","epoch":0,"protection":"plain","content":"hi"}]}` (messages as for `room_chat`; one that waits shows `protection` `pending`, empty `content`, and `decryptError` `sender_key` (its sender's key is being fetched), `no_key` or `log`, and is printed again as `room_opened`; `before_device` is a message of a From join room from before this device was on its account, which nobody will send it the key of) |
 | `room_opened` | Same shape as `room_chat`: a message from a history page that waited for its sender's key, its chain key or the member log and is now opened or settled |
 | `room_key` | `{"event":"room_key","serverID":1,"roomID":5,"epoch":2,"senderID":3,"chainID":"<hex>","requesterID":0,"outcome":"stored","error":""}` (a key envelope this client handled: `stored`, `duplicate`, `not_for_me` (no wrap for this account), `pending` (waits for the log), `not_member` (the sender was not a member of that epoch), `failed` with `error`; protocol 34 (#78): `unchecked` for another member's chain kept until a message of it opens, then `stored` when one did, or `rejected` when its key did not open the message and the copy was rejected; protocol 49: `unknown_key` for a wrap that names an encryption key this profile does not have, which is asked for again and not rejected) |
 | `room_key_request` | Same shape as `room_key`: another member asked for this account's chain (`requesterID`); `outcome` `stored` when it was re-sealed for them, `refused` when they were not a member of that epoch in the verified log |
@@ -830,7 +831,8 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   it now), `invalid_key` (the server sent a key whose signature does not verify, or one older
   than the pin; the pin stays; neither this nor `key_changed` is replaced by the server saying it
   has no key), `awaiting_device_list` (protocol 50: a device of the account named a device list
-  that the server has not sent; `canEncrypt` false until it is here), `outdated` (protocol 43,
+  that the server has not sent; `canEncrypt` false until it is here), `awaiting_new_key` (the
+  account removed a device, and none of its others has published a key since), `outdated` (protocol 43,
   #260: the server has only a version 1 bundle, for an account without a pin or with a version 1
   pin; one whose pin has an ML-KEM key reads `not_provided`).
 - **`user_keys` fields.** `identityPublicKey` and `encryptionPublicKey` are the **pinned** keys
@@ -914,7 +916,8 @@ SQL finds its text. No client may print its encryption private key or log a mess
 The lists are the lines the window's confirmation shows. `newServers` and `names` are listed
 always, but servers are added (and connected to) only with `add-servers`, and names taken (which
 reconnects) only with `take-names`. Like the harness's other settings, an import holds for this run:
-the harness does not write `config.json` back.
+the harness writes `config.json` only when it changes the account's devices or their keys
+([Devices](#devices)).
 
 ### Key Backups
 
@@ -1096,18 +1099,24 @@ with a device list, that the client does not know waits (`protection` `pending`,
 `decryptError` `NoWrapForRecipient`. In an encrypted room a message by a device that the member log
 did not have at that epoch is `hidden` (protocol 55).
 
-No user can add a second device yet, so these commands exist only in a client built with
-`-define:HAYCHAT_TEST_DEVICE_LISTS=true` (`client/test_device.odin`; `check.sh` fails if a normal
-build has them), and only a server built the same way takes device lists:
+These commands (`client/headless_device.odin`) do what the window does about the account's devices,
+with the same procedures. No user can add a second device yet, so those that change something are
+refused unless the client was built with `-define:HAYCHAT_TEST_DEVICE_LISTS=true`, and only a server
+built the same way takes device lists:
 
 | Command | Meaning |
 | --- | --- |
 | `device-list [USER_ID]` | The devices of this account, or of another one, that this profile knows: `{"ok":true,"cmd":"device-list","serverID":1,"userID":4,"devices":[{"key":"5b37…","addedAt":1766534400,"removedAt":0,"self":true}]}` (`removedAt` 0 while it is active, `self` this one). A contact's come with its keys, so run `user-keys` for it first |
-| `device-add DIRECTORY` | Writes a profile for another device of this account into a new directory, with keys of its own, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
-| `device-remove KEY` | Takes a device off the list, by its key or the beginning of it |
+| `device-status` | This computer: `{"ok":true,"cmd":"device-status","key":"5b37…","isAccountKey":true,"standing":"active","copyQuestion":false,"choosing":false,"olderKeys":0,"encryptionKey":"<hex>"}`. `standing` is `active`, `removed` or `no_room` (five others were there first), by the account's own lists; `copyQuestion` that it asks whether a copy of its profile is in use; `choosing` that it asks which of five computers is not used any more; `olderKeys` counts the encryption keys that only open what was sent to them |
+| `device-add DIRECTORY` | The harness's own: writes the profile that a copy of this one becomes on another computer into a new directory, with keys of its own and this one's for opening, and puts it on the account's list, which goes to the server at once. The answer has its `key` |
+| `device-remove KEY` | Takes a device off the list, by its key or the beginning of it. This one and every other get a new encryption key |
+| `device-become [KEY]` | Makes this computer a device of its own, in the place of the device with that key if there is one. Its sessions end and sign in again |
+| `device-copy yes\|no` | Answers the question whether a copy of this profile is in use on another computer |
 
-The device's key and the lists are in `test-device.json` next to `config.json`, never in
-`config.json` itself.
+A client that is refused as a removed device when it starts ends with exit code 2, as after every
+other failure that is not retried. The device's key, the lists and the older encryption keys are in `config.json`
+([client-configuration.md](client-configuration.md)), which the harness writes for a change of them
+and for nothing else.
 
 `./dev.sh live --devices` runs `dev/device-proof.sh` (also part of `--all`). It builds that client
 and that server, and runs the server on a fresh database that it creates and drops (UDP port
@@ -1125,14 +1134,16 @@ and that server, and runs the server on a fresh database that it creates and dro
    every device, everybody reads everybody, and a chain has one wrap for each device.
 7. A call in that room between a device of alice's and one of bob's. alice adds a fourth device: the
    server writes it into the log, both make new voice keys and still hear each other. The new device
-   reads alice's messages from before, bob's only from then on, and takes the call over.
+   has no older encryption key. It reads alice's messages from before, because her other devices give
+   it the key. It never reads bob's from before (`before_device`), and its sync is done with them. It
+   takes the call over.
 8. That fourth device lets carol in, and carol reads along. alice removes it: its session and its
    call end, bob's client makes a new voice key at once, everybody sees that carol was added by a
    device that alice has removed since, and alice removes carol. Neither has a wrap for what
-   comes next.
-9. bob adds a third device. It cannot open the direct messages from before. The server shows it a
-   member log that differs in one byte from everybody else's. With the first key that it gets, it
-   says "This room's member list was changed on the server".
+   comes next, and alice's other devices all have new encryption keys.
+9. bob adds a third device, which reads what was sent to the one it was copied from. The server
+   shows it a member log that differs in one byte from everybody else's. With the first key that it
+   gets, it says "This room's member list was changed on the server".
 10. That device's key is missing on the server while alice signs in, and is put back without a word.
    Her next message is refused (`seal_refused`) and goes out again by itself, for all of them.
 11. bob removes the third device. Its session ends and it cannot come back, new messages have no
@@ -1140,8 +1151,17 @@ and that server, and runs the server on a fresh database that it creates and dro
    and for no other. In `#general`, of which no client keeps anything, it is `removed` for everybody
    who starts again.
 12. The server is started again on rows from before the removal. alice's client gives it the list
-   again, the removed device still cannot sign in, and her message is not sent for keys from before
-   the removal, until a device of bob's has signed in.
+   again, and the removed device still cannot sign in. bob's keys are from before the removal, so
+   her message waits (`keyState` `awaiting_new_key`) until a device of bob's has signed in.
+13. A copy of erin's profile starts beside the first. It becomes a device with keys of its own
+   without a question, and both read everything.
+14. A backup of the first (`key-import`) becomes a third device. One of the second, which has quit
+   for good, becomes a fourth (`key-import-gone`): it reads what was sent to the second meanwhile,
+   the second is removed after that, and the others have new encryption keys.
+15. A copy of the first from before all that starts. It becomes a device, reads what was sent to the
+   first until its key changed, and everything from now on. A copy of that one asks
+   (`copyQuestion`), gets a key with `device-copy yes`, and a copy of that one finds five devices and
+   takes the place of one (`device-become`).
 
 ## Encrypted Rooms
 

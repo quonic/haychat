@@ -325,7 +325,12 @@ State_connectionEstablished :: proc(state: ^State, event: ^ClientTransportRuntim
 
 	State_keepNewPin(state, event)
 
+	if State_copyConnected(state, event.serverID, event.signInDevice) {
+		return
+	}
 	State_resetPendingRequests(state, event.serverID, true)
+	State_e2eeServer(state, event.serverID).heldKeysDue = true
+	State_sendHeldKeys(state, event.serverID)
 	State_requestRoomList(state, event.serverID)
 	State_refreshRoomEditorGrants(state, event.serverID)
 	if state.roomEditor.serverID == event.serverID {
@@ -401,8 +406,11 @@ State_connectionFailed :: proc(state: ^State, event: ^ClientTransportRuntimeEven
 	State_resetPendingRequests(state, event.serverID, false)
 	State_messageCacheSessionEnded(state, event.serverID)
 	State_voiceConnectionLost(state, event.serverID)
-	if event.failureKind == .NameUnavailable {
+	#partial switch event.failureKind {
+	case .NameUnavailable:
 		State_displayNameRefused(state, event.serverID)
+	case .DeviceRefused:
+		State_deviceRefused(state, event)
 	}
 	// A kick or ban is not undone by Retry's reconnect, and neither is the voice it ended.
 	// A declined sign-up is shown like a ban (D16).

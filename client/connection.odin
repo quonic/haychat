@@ -555,7 +555,12 @@ ClientServerTransport_serviceHandshake :: proc(
 			ClientServerTransport_reportNewPin(transport, &event)
 			return event, true
 		}
-		if transport.transport.phase == .Established {
+		if result.bringsLists {
+			// The server checks and stores them before it answers (#86).
+			transport.connection.deadline = time.tick_add(now, HANDSHAKE_TIMEOUT)
+			return {}, false
+		}
+		if transport.transport.phase == .Established && !transport.bringsLists {
 			return ClientServerTransport_connected(transport), true
 		}
 		return {}, false
@@ -671,6 +676,11 @@ ClientServerTransport_connectFailed :: proc(
 		event.failureKind = .Other
 	}
 	event.retryable = connectFailureIsRetryable(event.failureKind)
+	if event.failureKind == .DeviceRefused {
+		event.deviceRefusal = transport.refusal.refusal
+		event.deviceLists = transport.refusal.lists
+		transport.refusal = {}
+	}
 	if event.failureKind == .ServerKeyChanged && transport.hasRejectedServerKey {
 		event.serverPublicKey = common.identityPublicKeyToHex(transport.rejectedServerPublicKey)
 		event.serverFingerprint = common.fingerprintToHex(
@@ -717,18 +727,20 @@ ClientServerTransport_sessionEnded :: proc(
 
 // ServerDeviceRefused in a session (protocol 50, #86): this device cannot stay signed in, for
 // instance because it was just removed from the account. It ends like a kick and is not retried.
+// refused is owned; the event has its lists.
 ClientServerTransport_deviceRefused :: proc(
 	transport: ^ClientServerTransport,
 	now: time.Tick,
-	refusal: common.DeviceRefusal,
+	refused: common.ServerDeviceRefusedPayload,
 ) -> (
 	ClientTransportRuntimeEvent,
 	bool,
 ) {
+	ClientServerTransport_keepRefusal(transport, refused)
 	event, _ := ClientServerTransport_connectFailed(
 		transport,
 		now,
-		common.deviceRefusalMessage(refusal),
+		common.deviceRefusalMessage(refused.refusal),
 	)
 	event.kind = .SessionEnded
 	return event, true

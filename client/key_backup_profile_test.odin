@@ -58,6 +58,7 @@ keyBackupTestProfile :: proc(dir, name, serverKeySeed: string) -> (config: Confi
 	config.servers[0].display_name = strings.clone(fmt.tprintf("%s at home", name))
 	ensureDeviceID(&config)
 	ensureEncryptionKey(&config)
+	Config_ensureDeviceList(&config, 1_000)
 	path := keyBackupTestJoin(dir, "config.json")
 	assert(writeConfigFile(path, config), "expected the config saved")
 
@@ -175,6 +176,34 @@ keyBackupTestRestoreElsewhere :: proc(state: ^State, dir: string) -> (restored: 
 	return
 }
 
+// Says that the computer which wrote the backup is still in use, where that is asked (#86).
+keyBackupTestAnswer :: proc(state: ^State) {
+	if state.keyBackup.confirmation.asksWriter {
+		State_keyBackupAnswerWriter(state, .InUse)
+	}
+}
+
+// Another computer removed this one: only then does a backup of its own account go over it (#86).
+keyBackupTestRemoved :: proc(state: ^State) {
+	if !common.DEVICE_LISTS_ENABLED {
+		return
+	}
+	account := testDeviceAccountOf(state, 0)
+	now := u64(time.time_to_unix(time.now()))
+	TestDeviceAccount_add(&account, now)
+	TestDeviceAccount_remove(&account, account.first, now)
+	_, ok := Config_learnDeviceLists(
+		&state.config,
+		{TestDeviceAccount_list(account, now)},
+		now,
+		replacesKey = false,
+	)
+	assert(
+		ok && State_ownDeviceStanding(state) == .Removed,
+		fmt.tprintf("expected it removed, got %v", State_ownDeviceStanding(state)),
+	)
+}
+
 // The contact pinned in dir's only key store, and whether the store has room chains.
 keyBackupTestStoredPin :: proc(
 	t: ^testing.T,
@@ -206,6 +235,8 @@ keyBackupTestPinIn :: proc(
 	if !testing.expect_value(t, len(store.pins), 1, loc) {
 		return
 	}
+	// That it came with a backup is what testKeyBackupDatesThePins is about.
+	store.pins[0].restoredFrom = 0
 	return testKeyPinText(&store.pins[0]), len(store.roomChains)
 }
 
@@ -308,9 +339,13 @@ testKeyBackupProfileRoundTrip :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, next.private_key, alice.private_key)
 	testing.expect_value(t, next.public_key, alice.public_key)
-	testing.expect_value(t, next.encryption_private_key, alice.encryption_private_key)
-	testing.expect_value(t, next.encryption_public_key, alice.encryption_public_key)
-	testing.expect_value(t, next.encryption_kem_seed, alice.encryption_kem_seed)
+	if common.DEVICE_LISTS_ENABLED {
+		testing.expect(t, next.device.isSet, "expected a device of its own")
+	} else {
+		testing.expect_value(t, next.encryption_private_key, alice.encryption_private_key)
+		testing.expect_value(t, next.encryption_public_key, alice.encryption_public_key)
+		testing.expect_value(t, next.encryption_kem_seed, alice.encryption_kem_seed)
+	}
 	testing.expect_value(t, next.display_name, "Alice")
 	testing.expect_value(t, next.voice_input_device, "this computer's microphone")
 	testing.expect(t, common.voiceDeviceIDIsValid(next.device_id), "expected a device ID")
@@ -1645,6 +1680,14 @@ testKeyBackupKeepsPinnedContacts :: proc(t: ^testing.T) {
 		defer Config_deinit(&config)
 		for contact, index in contacts {
 			pin, isPinned := KeyStore_pin(&restored, index + 2)
+			if isPinned {
+				isFromBackup := overAnother || contact.from == .Backup
+				assert(
+					(pin.restoredFrom != 0) == (common.DEVICE_LISTS_ENABLED && isFromBackup),
+					fmt.tprintf("%s: got a pin from %d", contact.what, pin.restoredFrom),
+				)
+				pin.restoredFrom = 0
+			}
 			if overAnother {
 				assert(
 					isPinned == (.Backup in contact.pinned) &&
@@ -2344,6 +2387,9 @@ testKeyBackupReadFileBounds :: proc(t: ^testing.T) {
 // the same key is the pinned one signed again, and an older one counts as a newer key.
 @(test)
 testKeyBackupOldEncryptionKey :: proc(t: ^testing.T) {
+	if common.DEVICE_LISTS_ENABLED {
+		return // Every restore gets a new key then (key_backup_devices_test.odin).
+	}
 	made := testConfigWithServers({})
 	defer Config_deinit(&made)
 	ensureEncryptionKey(&made)

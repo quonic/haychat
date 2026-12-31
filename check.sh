@@ -232,13 +232,10 @@ fault_tests+=,client.testVideoFaultsKnowRepairsByTheirFlag
 odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_FAULTS=true \
 	-define:ODIN_TEST_NAMES="$fault_tests"
 
-# A second computer for an account (#86) exists only in a HAYCHAT_TEST_DEVICE_LISTS build until its
-# last package (client/test_device.odin), for dev/device-proof.sh.
-echo "==> odin test client (HAYCHAT_TEST_DEVICE_LISTS, the test device only)"
-device_tests=client.testDeviceFileIsAbsentFromNormalBuilds
-device_tests+=,client.testDeviceAddWritesAnotherComputer
-odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_DEVICE_LISTS=true \
-	-define:ODIN_TEST_NAMES="$device_tests"
+# An account has several computers (#86) only in a HAYCHAT_TEST_DEVICE_LISTS build until its last
+# package. What a client does then differs in many places, so all of its tests run that way too.
+echo "==> odin test client (HAYCHAT_TEST_DEVICE_LISTS)"
+odin test client "${test_flags[@]}" -define:HAYCHAT_TEST_DEVICE_LISTS=true
 
 echo "==> odin test client/ui"
 odin test client/ui "${test_flags[@]}"
@@ -375,7 +372,7 @@ odin check dev/tools/picture-lockdown-trial/decoder -target:windows_amd64 -vet -
 echo "==> odin test server"
 odin test server "${test_flags[@]}" -define:ODIN_TEST_THREADS=1
 
-# Device lists (#86, DEVICE_LISTS_ENABLED in server/database_devices.odin) are refused by a normal
+# Device lists (#86, DEVICE_LISTS_ENABLED in common/device_protocol.odin) are refused by a normal
 # build until an account can have a second device: testDeviceGateIsClosed fails in the run above if
 # they are not. The router's tests of them do something only in this build, so the suite runs again.
 echo "==> odin test server (HAYCHAT_TEST_DEVICE_LISTS)"
