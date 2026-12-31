@@ -520,7 +520,7 @@ testAccountChangesInTheDatabaseReachSessionsAgainstPostgreSQL :: proc(t: ^testin
 	testing.cleanup(t, databaseNotifyTestCleanup, holder)
 	holder.listener = databaseChangeListenerStart(
 		databaseListenerConninfo(databaseSQLTestConfig()),
-		h.databaseFd,
+		h.databaseEndpoint,
 	)
 	assert(holder.listener != nil, "expected the listener thread to start")
 	// Before the harness's IPC state goes: the thread sends through it.

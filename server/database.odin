@@ -1752,20 +1752,23 @@ DATABASE_IDLE_WAIT :: 100 * time.Millisecond
 // (database_connection.odin), one at a time and in order.
 databaseServerLoop :: proc(pm: ^ProcessManager) {
 	fmt.printfln("[Database] Database server loop started (PID: %d)", os.get_pid())
-	databaseFd, ipcInitErr := IPC_Client_init(&pm.config.databaseSocket)
+	databaseEndpoint, ipcInitErr := IPC_Client_init(&pm.config.databaseContext)
 	if ipcInitErr != nil {
 		fmt.eprintfln("[Database] Failed to initialize coordinator endpoint: %s", ipcInitErr)
 		return
 	}
-	pm.config.databaseFd = databaseFd
-	defer IPC_Client_deinit(&pm.config.databaseSocket)
+	pm.config.databaseEndpoint = databaseEndpoint
+	defer IPC_Client_deinit(&pm.config.databaseContext)
 
 	// A failed start, a taken server lock or a refused migration included, becomes a [Startup]
 	// error in main.
-	worker := DatabaseWorker_init(pm.config, databaseFd)
+	worker := DatabaseWorker_init(pm.config, databaseEndpoint)
 	defer DatabaseWorker_deinit(&worker)
 	if startupErr := databaseWorkerStart(&worker, &pm.shouldShutdown); len(startupErr) > 0 {
-		sendErr := IPC_Client_send(pm.config.databaseFd, DatabaseStartupFailed{error = startupErr})
+		sendErr := IPC_Client_send(
+			pm.config.databaseEndpoint,
+			DatabaseStartupFailed{error = startupErr},
+		)
 		if sendErr != nil {
 			fmt.eprintfln("[Database] %s", startupErr)
 			delete(startupErr)
@@ -1773,7 +1776,7 @@ databaseServerLoop :: proc(pm: ^ProcessManager) {
 		return
 	}
 
-	readyErr := IPC_Client_send(pm.config.databaseFd, DatabaseStartupReady{})
+	readyErr := IPC_Client_send(pm.config.databaseEndpoint, DatabaseStartupReady{})
 	if readyErr != nil {
 		fmt.eprintfln("[Database] Failed to report startup readiness")
 		return
@@ -1784,19 +1787,19 @@ databaseServerLoop :: proc(pm: ^ProcessManager) {
 	// created the triggers; stopped before this worker returns, so a restart starts a new one.
 	changeListener := databaseChangeListenerStart(
 		databaseListenerConninfo(pm.config^),
-		pm.config.databaseFd,
+		pm.config.databaseEndpoint,
 		pm.config.databaseStatementLimit,
 	)
 	defer databaseChangeListenerStop(changeListener)
 
 	running := true
 	for running {
-		message, err := IPC_Client_poll(pm.config.databaseFd)
+		message, err := IPC_Client_poll(pm.config.databaseEndpoint)
 		if err != nil {
 			// Notices a connection that went away while nobody asked for anything (#276).
 			databaseWorkerTick(&worker)
 			// Shutdown and restart arrive as messages, so a long wait is safe.
-			IPC_Client_wait(pm.config.databaseFd, DATABASE_IDLE_WAIT)
+			IPC_Client_wait(pm.config.databaseEndpoint, DATABASE_IDLE_WAIT)
 			continue
 		}
 
@@ -1804,7 +1807,7 @@ databaseServerLoop :: proc(pm: ^ProcessManager) {
 		case DatabaseQuery:
 			response := databaseWorkerAnswer(&worker, msg.request)
 			IPC_Client_send(
-				pm.config.databaseFd,
+				pm.config.databaseEndpoint,
 				DatabaseQueryResult{request_id = msg.request_id, response = response},
 			)
 		case ProcessShutdown:

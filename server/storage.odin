@@ -12,7 +12,7 @@ import "core:time"
 // The storage worker (protocol 26, attachments plan D4, D5): a service thread that does every
 // attachment file operation and the running SHA-256 of each upload. It never talks to
 // PostgreSQL; the router asks the database worker what is allowed and this worker what is on
-// disk. Its queue is the IPC ring for IPC_Endpoint_Kind.Storage, and every command it answers
+// disk. Its queue is the IPC ring for IPC_Endpoint.Storage, and every command it answers
 // comes back to the router as a StorageResponse with the command's request ID.
 //
 // Layout under HAYCHAT_ATTACHMENT_DIR (made by attachmentDirectoryPreflightError at startup):
@@ -661,22 +661,22 @@ storageRemoveStray :: proc(info: os.File_Info) {
 // Storage service entry point (ProcessType.Storage).
 storageServerLoop :: proc(pm: ^ProcessManager) {
 	fmt.printfln("[Storage] Storage worker started on %s", pm.config.attachmentDir)
-	storageFd, ipcErr := IPC_Client_init(&pm.config.storageSocket)
+	storageEndpoint, ipcErr := IPC_Client_init(&pm.config.storageContext)
 	if ipcErr != nil {
 		fmt.eprintfln("[Storage] Failed to initialize coordinator endpoint: %v", ipcErr)
 		return
 	}
-	sync.atomic_store(&pm.config.storageFd, storageFd)
-	defer IPC_Client_deinit(&pm.config.storageSocket)
+	sync.atomic_store(&pm.config.storageEndpoint, storageEndpoint)
+	defer IPC_Client_deinit(&pm.config.storageContext)
 
 	worker := StorageWorker_init(pm.config.attachmentDir)
 	defer StorageWorker_deinit(&worker)
 
 	running := true
 	for running {
-		message, err := IPC_Client_poll(storageFd)
+		message, err := IPC_Client_poll(storageEndpoint)
 		if err != nil {
-			IPC_Client_wait(storageFd, STORAGE_IDLE_WAIT)
+			IPC_Client_wait(storageEndpoint, STORAGE_IDLE_WAIT)
 			continue
 		}
 		#partial switch msg in message {
@@ -688,7 +688,7 @@ storageServerLoop :: proc(pm: ^ProcessManager) {
 					requestId = msg.requestId,
 					result    = result,
 				}
-				if IPC_Client_send(storageFd, response) != nil {
+				if IPC_Client_send(storageEndpoint, response) != nil {
 					StorageResult_deinit(result)
 				}
 			} else {

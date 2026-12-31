@@ -58,7 +58,7 @@ reportRouterFree :: proc(messages: ^[dynamic]ReportRouterMessage) {
 reportRouterDrain :: proc(test: ^ReportRouterTest) -> [dynamic]ReportRouterMessage {
 	messages := make([dynamic]ReportRouterMessage)
 	for {
-		msg, err := IPC_Client_poll(test.h.networkFd)
+		msg, err := IPC_Client_poll(test.h.networkEndpoint)
 		if err != nil {
 			break
 		}

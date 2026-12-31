@@ -207,7 +207,7 @@ connectionTestStart :: proc(
 	test := new(ConnectionTest)
 	test.h = routerTestHarness_init()
 	test.config = config
-	test.worker = DatabaseWorker_init(&test.config, test.h.databaseFd)
+	test.worker = DatabaseWorker_init(&test.config, test.h.databaseEndpoint)
 	testing.cleanup(t, proc(data: rawptr) {
 			test := (^ConnectionTest)(data)
 			DatabaseWorker_deinit(&test.worker)
@@ -222,7 +222,7 @@ connectionTestStart :: proc(
 @(private = "file")
 connectionTestMessages :: proc(test: ^ConnectionTest) -> (changes: [dynamic]bool, failure: string) {
 	for {
-		msg, err := IPC_Client_poll(test.h.pm.config.mainFd)
+		msg, err := IPC_Client_poll(test.h.pm.config.mainEndpoint)
 		if err != nil {
 			return changes, failure
 		}
@@ -1585,7 +1585,7 @@ connectionTestStartAgain :: proc(
 ) -> string {
 	test := database.test
 	DatabaseWorker_deinit(&test.worker)
-	test.worker = DatabaseWorker_init(&test.config, test.h.databaseFd)
+	test.worker = DatabaseWorker_init(&test.config, test.h.databaseEndpoint)
 	test.worker.migrations = migrations
 	return databaseWorkerStart(&test.worker, stop)
 }
@@ -1606,7 +1606,7 @@ connectionTestMigrationsAnd :: proc(name, sql: string) -> []DatabaseMigration {
 // The next message of a worker's start to main; ok is false when there is none.
 @(private = "file")
 connectionTestStartMessage :: proc(test: ^ConnectionTest) -> (msg: Message, ok: bool) {
-	received, err := IPC_Client_poll(test.h.pm.config.mainFd)
+	received, err := IPC_Client_poll(test.h.pm.config.mainEndpoint)
 	return received, err == nil
 }
 

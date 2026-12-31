@@ -166,6 +166,8 @@ dependency optional lib:libXext.so.6 "screen sharing on X11 (MIT-SHM)" \
 	libXext libxext6 libxext client
 dependency optional lib:libXfixes.so.3 "screen sharing on X11 (cursor)" \
 	libXfixes libxfixes3 libxfixes client
+dependency optional lib:libXrandr.so.2 "screen sharing on X11 (mode changes)" \
+	libXrandr libxrandr2 libxrandr client
 dependency optional lib:libdbus-1.so.3 "push-to-talk and screen sharing on Wayland (portals)" \
 	dbus-libs libdbus-1-3 dbus client
 dependency required tool:lld-link "linking the Windows client" \

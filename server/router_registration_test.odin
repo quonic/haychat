@@ -785,7 +785,7 @@ testRegistrationAnswerIgnoresTheSameKeyOnAReusedPeerID :: proc(t: ^testing.T) {
 @(private = "file")
 routerRegistrationTestDrainNetwork :: proc(h: ^RouterTestHarness, peers: []RouterTestPeer) {
 	for {
-		msg, err := IPC_Client_poll(h.networkFd)
+		msg, err := IPC_Client_poll(h.networkEndpoint)
 		if err != nil {
 			return
 		}
@@ -1423,7 +1423,7 @@ testRoomMadePublicRefreshesRestrictedUserLists :: proc(t: ^testing.T) {
 		)
 		routerRegistrationTestDrainNetwork(&h, peers[:])
 		for {
-			msg, err := IPC_Client_poll(h.databaseFd)
+			msg, err := IPC_Client_poll(h.databaseEndpoint)
 			if err != nil {
 				break
 			}
@@ -1493,7 +1493,7 @@ testRoomMadePublicRefreshesRestrictedUserLists :: proc(t: ^testing.T) {
 	listed: map[u32]int
 	defer delete(listed)
 	for {
-		msg, err := IPC_Client_poll(h.databaseFd)
+		msg, err := IPC_Client_poll(h.databaseEndpoint)
 		if err != nil {
 			break
 		}
@@ -1624,7 +1624,7 @@ testRoomChangeRefreshesInviteLists :: proc(t: ^testing.T) {
 		routerRegistrationTestDrainNetwork(h, peers)
 		lists: map[u32]u64
 		for {
-			msg, err := IPC_Client_poll(h.databaseFd)
+			msg, err := IPC_Client_poll(h.databaseEndpoint)
 			if err != nil {
 				break
 			}
