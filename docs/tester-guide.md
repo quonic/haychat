@@ -16,15 +16,17 @@ What works today:
 
 | Feature                              | State                                                                                                                                                                                                     |
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Text rooms                           | Works. Every account is in every room; `#general` is open to everyone on the server. The maintainer (a server admin) can add, rename, and delete rooms; new rooms show up in your list by themselves      |
+| Text rooms                           | Works. Every account is in every public room, such as `#general`; other rooms are for whoever was added or has a role. New rooms show up in your list by themselves. See [Room access](user-guide.md#room-access) |
 | Room history                         | Works. Messages are stored on the server; **Load older messages** at the top of a room fetches earlier ones, also after a restart                                                                         |
 | Direct messages                      | Works. Below the rooms, the sidebar lists **Direct Messages** (recent conversations) and **Members** (everyone on the server, online first, with a green dot when online). Click a person to message them |
 | Several servers                      | Works. The client can connect to more than one server at once                                                                                                                                             |
-| Voice rooms                          | Works. Rooms have voice unless an admin made them text-only: **Join voice** in the room's header. See [Voice](#voice). Needs headphones for now (there is no echo cancellation)                           |
+| Voice rooms                          | Works. Rooms have voice unless an admin made them text-only: **Join voice** in the room's header. See [Voice](#voice) |
+| Video                                | Works. Camera and screen sharing for whoever is in a room's voice. See [Video and Screen Sharing](#video-and-screen-sharing) |
 | Server settings                      | Works. The gear in a server's sidebar header: a display name for that server only, its label, and a volume slider and **Mute for me** for each person                                                     |
 | Right-click menus                    | Works. Rooms, people, messages, server buttons and text fields have a menu: mark as read, copy, quote, send a message, join voice, and more                                                               |
 | Editing and deleting messages        | Works. Right-click your own message for **Edit message** and **Delete message…**, or press Up in the empty message box. Edited messages say **(edited)**; rest the pointer on it for the history. See [Editing and deleting messages](user-guide.md#editing-and-deleting-messages) |
-| Creating rooms                       | Only for the maintainer and other admins. Testers do not see the **+ New room** and **Edit room** controls; ask the maintainer for a room                                                                 |
+| Creating rooms                       | Only for admins and people whose role allows it. If you do not see **+ New room**, ask the maintainer for a room |
+| Reporting a message                  | Works. Right-click a message for **Report message…**. It goes to the people who moderate the room or the server. See [Reporting a message](user-guide.md#reporting-a-message) |
 | Files                                | Works. The paperclip left of the message box (or dropping files on the window) attaches up to four files to a message; **Save…** on a file saves it. Pictures are shown in the message and GIFs play. See [Files](user-guide.md#files) and [Pictures](user-guide.md#pictures) |
 | Changing your password               | Not in the client (there are no passwords: see [Your Identity](#your-identity))                                                                                                                            |
 
@@ -326,8 +328,9 @@ Known limits of this test build:
   whole monitor.
 - Screens are sent at 15 frames a second by default (Settings → Video, up to 30) and cameras at
   720p and 30 fps, within the limits the server's admin sets.
-- On a network that loses packets, a picture freezes until the next full picture arrives;
-  more on this in [video-manual-test.md](video-manual-test.md#measurements).
+- Lost packets are sent again when there is time for it. On a slow or very lossy network a picture
+  can still lose frames, or freeze for a moment; more on this in
+  [video-manual-test.md](video-manual-test.md#measurements).
 - No pop-out windows yet.
 
 ## What to Test
@@ -356,8 +359,8 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   clears once you open the room or conversation (with the HayChat window focused), and, if
   you can sign in on two computers with the same identity, that reading on one clears the
   count on the other. Your own messages should never count.
-- **Voice:** join a room's voice with another tester (with headphones), talk, mute, deafen,
-  and leave. Check that the speaking ring follows whoever talks, that mute and deafen show
+- **Voice:** join a room's voice with another tester (with headphones or speakers), talk, mute,
+  deafen, and leave. Check that the speaking ring follows whoever talks, that mute and deafen show
   for the others, and that voice comes back by itself after a reconnect. Try push-to-talk
   (also while another window, such as a game or browser, has focus),
   a different microphone in **Settings → Voice** while you are in a room, and **Test
@@ -389,6 +392,8 @@ Use HayChat as you would use any chat app, and keep an eye on these:
   message…** leaves "Message deleted" for everyone, also in the grey line under the name in
   **Direct Messages**. Tell us if an edit or a delete ever shows on one computer and not on
   another.
+- **Reporting:** report a message of another tester who agreed to it, in a room and in a direct
+  message, and ask the maintainer whether it arrived and what they could read.
 - **Video and screen sharing:** see [Video and Screen Sharing](#video-and-screen-sharing).
 - **Right-click menus:** right-click rooms, people, messages, the server buttons and the message
   box. Try copy, quote, mark as read and send message, and moving through a menu with the arrow
