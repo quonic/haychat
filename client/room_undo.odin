@@ -19,17 +19,19 @@ import "core:strings"
 //   of it. No refusal is an error of the user's, so none is shown as one.
 // - The computer on which the user answered begins at once. The others wait a while, so that they
 //   do not all sign the same: they are there in case that one went off.
-// - A minute later the room says that it is not done, and the user can write to the members
-//   (State_tellRoomMembers) or say that the person may stay after all.
+// - When a minute has passed without a step, the room says that it is not done, and the user can
+//   write to the members (State_tellRoomMembers) or say that the person may stay after all.
 
 // How long the other computers leave it to the one that the user answered on.
 ROOM_UNDO_OTHERS_SECONDS :: 30
-// When the room says that the server does not do it.
+// When the room says that the server does not do it: that long after the last step that the log
+// shows. The server's limits let a client change only so much at once.
 ROOM_UNDO_NOTE_MS :: 60_000
 
 RoomUndo :: struct {
 	retry:    E2EERetry,
-	sinceMS:  i64, // Since when something is to be undone (State_e2eeNowMS), 0: nothing is
+	sinceMS:  i64, // Since when nothing was undone (State_e2eeNowMS), 0: there is nothing to undo
+	left:     int, // How much there is to undo
 	isLate:   bool, // ROOM_UNDO_NOTE_MS have passed
 	refusals: [dynamic]RoomHelpRefusal, // in memory only: a restart asks once more
 }
@@ -188,18 +190,21 @@ State_roomUndoTick :: proc(
 	changed: bool,
 ) {
 	undo := &lost.undo
-	isWanted := false
+	left := 0
 	for question in lost.questions {
-		isWanted ||= question.status == .Undo
+		left += question.status == .Undo ? card(question.deeds) : 0
 	}
-	if !isWanted {
+	isStep := left < undo.left
+	undo.left = left
+	if left == 0 {
 		changed = undo.isLate
 		undo.sinceMS, undo.isLate, undo.retry = 0, false, {}
 		return changed
 	}
 	nowMS := State_e2eeNowMS(state)
-	if undo.sinceMS == 0 {
-		undo.sinceMS = max(nowMS, 1)
+	if undo.sinceMS == 0 || isStep {
+		changed = undo.isLate
+		undo.sinceMS, undo.isLate = max(nowMS, 1), false
 	}
 	if !undo.isLate && nowMS - undo.sinceMS >= ROOM_UNDO_NOTE_MS {
 		undo.isLate = true

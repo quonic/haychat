@@ -804,12 +804,18 @@ testAMemberAsksTheServer :: proc(t: ^testing.T) {
 	)
 	State_roomLogsTick(tower)
 	assert(len(asked) == 1 && asked[0].userID == CAROL && asked[0].since == 1_700_000_000, "asked")
-	says(tower, .DeviceNotRemoved)
-	State_roomLogsTick(tower)
-	assert(len(asked) == 1, "expected a pause before the next question")
-	tower.e2eeNowOverrideMS += 10_000
-	State_roomLogsTick(tower)
-	assert(len(asked) == 2, "expected the server asked again")
+	// Neither answer says anything about the person: the server is asked once more, after a pause.
+	for result, index in ([2]common.AddedByLostResult{.DeviceNotRemoved, .Failed}) {
+		says(tower, result)
+		State_roomLogsTick(tower)
+		assert(len(asked) == 1 + index, "expected a pause before the next question")
+		note = State_roomLostNote(tower, SERVER, ROOM)
+		assert(strings.has_prefix(note, "HayChat is about to remove User 53"), note)
+		tower.e2eeNowOverrideMS += 10_000
+		State_roomLogsTick(tower)
+		assert(len(asked) == 2 + index, "expected the server asked again")
+	}
+	ordered_remove(&asked, 0)
 	says(tower, .AddedBefore)
 	tower.e2eeNowOverrideMS += 100_000
 	State_roomLogsTick(tower)
@@ -849,6 +855,43 @@ testAMemberAsksTheServer :: proc(t: ^testing.T) {
 		len(keys) == 1 && roomNetWraps(&net, keys[0]) == {.Desktop, .Laptop, .Tower},
 		"expected bob to write again, without carol",
 	)
+}
+
+// The server lets this client change only so much at once, and there is much to undo. As long as a
+// step shows in the log now and then, the room does not say that the server does not do it.
+@(test)
+testTheMinuteBeginsAgainWithEachStep :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	desktop := &net.computers[.Desktop]
+	roomNetChange(&net, .Desktop, .Remove, CAROL)
+	roomNetChange(&net, .Desktop, .SetAccess, access = .AdminInvite)
+	roomNetChange(&net, .Laptop, .Add, CAROL)
+	roomNetChange(&net, .Laptop, .AddManager, CAROL)
+	roomNetChange(&net, .Laptop, .SetAccess, access = .MemberInvite)
+	roomNetLose(&net, .Desktop, net.laptop)
+	State_roomLogsTick(desktop)
+	roomNetAnswer(desktop, net.laptop, CAROL, false)
+	roomNetAnswer(desktop, net.laptop, 0, false)
+	isLate :: proc(desktop: ^State) -> bool {
+		State_roomLogsTick(desktop)
+		note := State_roomLostNote(desktop, SERVER, ROOM)
+		return strings.has_prefix(note, "The server does not ")
+	}
+	State_roomLogsTick(desktop)
+	for _ in 0 ..< 2 {
+		desktop.e2eeNowOverrideMS += ROOM_UNDO_NOTE_MS - 1
+		assert(!isLate(desktop), "expected it to go on")
+		roomNetChanged(&net)
+		assert(!isLate(desktop), "expected it to go on")
+	}
+	// Nothing more comes, and then the last step after all.
+	desktop.e2eeNowOverrideMS += ROOM_UNDO_NOTE_MS
+	assert(isLate(desktop), "expected the room to say it")
+	roomNetChanged(&net)
+	State_roomLogsTick(desktop)
+	assert(State_roomLostNote(desktop, SERVER, ROOM) == "", "expected the note gone")
 }
 
 // The answer came from another computer: this one leaves the change of the log to that one for a

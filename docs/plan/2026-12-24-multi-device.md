@@ -2852,7 +2852,7 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
 | It can | What comes of it |
 | --- | --- |
 | keep the removal out of the log | The messages wait, as D34 has it, although everything else is undone. The live proof holds that. |
-| not write the undo, or refuse to help | After a minute the room says so and offers to write to the members. The computer keeps trying and writes nothing. |
+| not write the undo, or refuse to help | A minute after the last step that the log shows the room says so and offers to write to the members. The computer keeps trying and writes nothing. |
 | hold back the word or the answers | The other computers ask the user themselves when they hear of the word, on any server. Until then they know at most that the computer was removed, and go on as for one that was not lost. |
 | write a `Remove` by itself | It always could, in every room |
 | say "removed" though it did not do it | The log counts and not the answer |
