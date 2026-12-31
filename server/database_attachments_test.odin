@@ -1707,7 +1707,9 @@ testAttachmentTombstoneFilesAreDoneOnceAgainstPostgreSQL :: proc(t: ^testing.T) 
 }
 
 // The sums of the capacity and of an admin's storage use, and the tombstone pass, can run on their
-// indexes (#134). The planner would not use them for so few rows, so the test forbids it the rest.
+// indexes (#134). It shows that the planner can use them, not that it does: the test forbids it the
+// rest, because it would not use them for so few rows. Before a VACUUM it may read a large table
+// whole too.
 @(test)
 testAttachmentSumsUseTheirIndexesAgainstPostgreSQL :: proc(t: ^testing.T) {
 	if os.get_env(DATABASE_SQL_TEST_ENV, context.temp_allocator) != "1" {

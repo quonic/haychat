@@ -381,7 +381,9 @@ The documents in `docs/` describe what was built. These departures changed a dec
 - **A direct message with files is not queued** while the peer's key is fetched (F2, kept in
   F4): it stays in the draft with "Setting up encryption…".
 - **The hourly tombstone pass** (F3) deletes the files of the newest 1000 bound tombstones again,
-  which is how a removal made in SQL (`deploy/sql/remove-attachment.sql`) leaves the disk.
+  which is how a removal made in SQL (`deploy/sql/remove-attachment.sql`) leaves the disk. Since
+  #134 it goes through all of them in pages of 1000 and notes in each row that its file is gone
+  (`file_deleted_at`), so that it looks at a row only once.
 - **Admin → Storage is a subsection** of Server settings after the Admin section (F4), not a page.
 - **D9 in practice** (F5): the server lets the owner resume an Uploading blob from any session,
   but the client keeps transfer state only in memory, so only an upload its own process started

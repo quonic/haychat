@@ -279,7 +279,8 @@ message is gone (a deleted room, for example), and cancelled uploads, but never 
 than an hour or a file being transferred. It deletes the rows first and then the files, and
 logs `[Attachments] Swept N attachment rows`. At startup the server also deletes every file in
 the blob directory that is older than an hour and has no row (or whose row is a removed file),
-logging each one and `[Attachments] Deleted N orphan attachment files`; this is why a restore
+logging each one and `[Attachments] Deleted N orphan attachment files` (for the removed ones
+`[Attachments] Deleted N files of removed attachments`); this is why a restore
 must load the database before the blob directory ([deploy/README.md
 "Restoring"](../deploy/README.md#restoring)). Two guards keep a wrong restore order from
 deleting a backup's files (#131); either keeps **every** such file, deletes nothing, and logs a
@@ -303,9 +304,11 @@ Hourly and at startup the server also goes through the removed files that are st
 deletes each from the disk and notes in its row that it is gone (`attachments.file_deleted_at`,
 migration 36), so that no later pass looks at it again. This is how a removal made with
 `deploy/sql/remove-attachment.sql` leaves the disk. The first passes after the upgrade to
-migration 36 look at every earlier removal once, 1000 at a time. An upload whose client process ended is
-never resumed (the client uploads the file again as a new blob), so its part file goes with the
-stalled uploads. The sweeper and this pass delete only by rows, so the guards do not apply to
+migration 36 look at every earlier removal, 1000 at a time. A file that is not there is noted as
+gone only while the blob directory looks intact: `blobs/` can be read and is not empty, and the
+file's own `blobs/<2 hex>` exists. Otherwise the file may be on a volume that did not mount, and
+the pass looks at the row again every hour. An upload whose client process ended is never resumed
+(the client uploads the file again as a new blob), so its part file goes with the stalled uploads. The sweeper and this pass delete only by rows, so the guards do not apply to
 them.
 
 The removal log keeps who removed which file, when and why. With
@@ -533,8 +536,9 @@ thread logs one line of space-separated `key=value` pairs, for example:
   progress; `attachment_bytes_in` and `attachment_bytes_out` the file bytes received and sent
   since startup; `attachment_crypto_ms` the main thread's time sealing and opening channel 5
   packets; `attachment_blobs_swept` and `attachment_orphans` what the sweeper and the startup
-  scan removed, and `attachment_orphans_kept` the files without a row the startup scan's guards
-  kept ([Attachments](#attachments)).
+  scan removed (the scan's files of removed attachments not among them), and
+  `attachment_orphans_kept` the files without a row the startup scan's guards kept
+  ([Attachments](#attachments)).
 
 The frame counters start over when the network service restarts. In the dev pod, read the latest
 line with `./dev.sh logs | grep -F '[Status]' | tail -n 1`; in production, see [deploy/README.md

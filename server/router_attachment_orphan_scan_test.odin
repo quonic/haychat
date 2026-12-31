@@ -88,7 +88,8 @@ OrphanScanCase :: struct {
 
 OrphanScanOutcome :: struct {
 	deleteSent: bool, // the router sent StorageDeleteOrphans
-	deleted:    int, // files that request deleted
+	deleted:    int, // orphans that request deleted
+	removed:    int, // files of removed attachments that it deleted
 	left:       int, // blob files left on disk
 	kept:       u64, // AttachmentRouterStats.orphansKept
 	found:      u64, // AttachmentRouterStats.orphansFound
@@ -274,6 +275,7 @@ orphanTestRun :: proc(c: OrphanScanCase) -> OrphanScanOutcome {
 		outcome.deleteSent = true
 		result := orphanTestRunStorage(&h, &worker, command)
 		outcome.deleted = result.(StorageOrphansDeleted).deleted
+		outcome.removed = result.(StorageOrphansDeleted).removed
 		MainRouterState_handleStorageResponse(
 			&h.pm,
 			&h.state,
@@ -501,16 +503,62 @@ testRouterOrphanScanDeletesRemovedFilesDespiteTheGuards :: proc(t: ^testing.T) {
 	routerTestLock(t)
 	alone := orphanTestRun({files = 30, rows = 10, removed = 20})
 	assert(
-		alone.deleted == 20 && alone.left == 10 && alone.kept == 0 && alone.found == 20,
+		alone.removed == 20 && alone.deleted == 0 && alone.left == 10 && alone.kept == 0 &&
+		alone.found == 0,
 		fmt.tprintf("expected the 20 removed files deleted, got %v", alone),
 	)
 	// Beside a wrong restore only they go.
 	restore := orphanTestRun({files = 40, rows = 10, removed = 15})
 	assert(
-		restore.deleted == 15 && restore.left == 25 && restore.kept == 15 && restore.found == 15,
+		restore.removed == 15 && restore.deleted == 0 && restore.left == 25 &&
+		restore.kept == 15 && restore.found == 0,
 		fmt.tprintf("expected only the removed files deleted, got %v", restore),
 	)
+	// Beside orphans that go too, each counts as what it is.
+	both := orphanTestRun({files = 40, rows = 30, removed = 7})
+	assert(
+		both.removed == 7 && both.deleted == 3 && both.left == 30 && both.found == 3,
+		fmt.tprintf("expected 7 removed files and 3 orphans deleted, got %v", both),
+	)
 }
+
+// The answer to a lookup: no file has a row, or the only one asked about has.
+@(private = "file")
+orphanTestKnown :: proc(tableEmpty := false, row := -1) -> common.DatabaseQueryResponse {
+	blobs: [dynamic]common.DatabaseAttachmentBlob
+	if row >= 0 {
+		append(&blobs, common.DatabaseAttachmentBlob{blobId = orphanTestBlob(row), state = .Ready})
+	}
+	return {
+		success = true,
+		result = common.DatabaseAttachmentResult {
+			action = .Known,
+			outcome = .Applied,
+			blobs = blobs,
+			tableEmpty = tableEmpty,
+		},
+	}
+}
+
+// The router's next storage command is the step of a scan after this directory.
+@(private = "file")
+orphanTestExpectScan :: proc(
+	h: ^RouterTestHarness,
+	after: string,
+	loc := #caller_location,
+) -> StorageCommand {
+	command, sent := orphanTestPollStorage(h)
+	step, isScan := command.request.(StorageScan)
+	assert(
+		sent && isScan && string(step.after[:]) == after,
+		fmt.tprintf("expected a scan after %q, got %v", after, command.request),
+		loc,
+	)
+	return command
+}
+
+@(private = "file")
+ORPHAN_TEST_FIRST :: "\x00\x00"
 
 // A step of the scan with one file, which the router then looks up. Answers the lookup.
 @(private = "file")
@@ -555,33 +603,13 @@ testRouterOrphanScanRemembersAcrossSteps :: proc(t: ^testing.T) {
 	start := time.tick_now()
 	attachments.nextSweep = time.tick_add(start, time.Hour)
 	attachments.nextTombstonePass = attachments.nextSweep
-	answer :: proc(tableEmpty: bool) -> common.DatabaseQueryResponse {
-		return {
-			success = true,
-			result = common.DatabaseAttachmentResult {
-				action = .Known,
-				outcome = .Applied,
-				tableEmpty = tableEmpty,
-			},
-		}
-	}
-	scan :: proc(h: ^RouterTestHarness, after: string, loc := #caller_location) -> StorageCommand {
-		command, sent := orphanTestPollStorage(h)
-		step, isScan := command.request.(StorageScan)
-		assert(
-			sent && isScan && string(step.after[:]) == after,
-			fmt.tprintf("expected a scan after %q, got %v", after, command.request),
-			loc,
-		)
-		return command
-	}
-	FIRST :: "\x00\x00"
 
 	// The first step finds an empty table. Somebody uploads before the second one, whose single
 	// file without a row would go: the files are still a restore's.
 	MainRouterState_attachmentsTick(&h.pm, &h.state, start)
-	orphanTestStep(&h, scan(&h, FIRST), 1, true, answer(true))
-	orphanTestStep(&h, scan(&h, "00"), 2, false, answer(false))
+	first := orphanTestExpectScan(&h, ORPHAN_TEST_FIRST)
+	orphanTestStep(&h, first, 1, true, orphanTestKnown(tableEmpty = true))
+	orphanTestStep(&h, orphanTestExpectScan(&h, "00"), 2, false, orphanTestKnown())
 	_, sent := orphanTestPollStorage(&h)
 	assert(
 		!sent && attachments.stats.orphansKept == 2 && !attachments.scanPending,
@@ -591,15 +619,17 @@ testRouterOrphanScanRemembersAcrossSteps :: proc(t: ^testing.T) {
 	// The second lookup fails. The scan starts again once the database is back.
 	attachments.scanStarted = false
 	MainRouterState_attachmentsTick(&h.pm, &h.state, start)
-	orphanTestStep(&h, scan(&h, FIRST), 1, true, answer(true))
+	first = orphanTestExpectScan(&h, ORPHAN_TEST_FIRST)
+	orphanTestStep(&h, first, 1, true, orphanTestKnown(tableEmpty = true))
 	failed := databaseErrorResponse(strings.clone(DATABASE_UNAVAILABLE_MESSAGE))
-	orphanTestStep(&h, scan(&h, "00"), 2, false, failed)
+	orphanTestStep(&h, orphanTestExpectScan(&h, "00"), 2, false, failed)
 	assert(!attachments.scanPending && attachments.cleanupFailed, "expected the scan given up")
 	MainRouterState_attachmentsDatabaseBack(&h.state, start)
 	attachments.nextSweep = time.tick_add(start, time.Hour)
 	attachments.nextTombstonePass = attachments.nextSweep
 	MainRouterState_attachmentsTick(&h.pm, &h.state, start)
-	orphanTestStep(&h, scan(&h, FIRST), 3, false, answer(false))
+	first = orphanTestExpectScan(&h, ORPHAN_TEST_FIRST)
+	orphanTestStep(&h, first, 3, false, orphanTestKnown())
 	command, orphansSent := orphanTestPollStorage(&h)
 	defer StorageRequest_deinit(command.request)
 	request, isDelete := command.request.(StorageDeleteOrphans)
@@ -608,4 +638,61 @@ testRouterOrphanScanRemembersAcrossSteps :: proc(t: ^testing.T) {
 		request.files[0].blobId == orphanTestBlob(3),
 		fmt.tprintf("expected only the new scan's orphan deleted, got %v", command.request),
 	)
+}
+
+// #276, #134: a sweep's rows went, F's among them, but its answer was lost with the connection. The
+// connection is back while a scan is under way that has already found F's row, so that scan keeps F
+// and another one follows it. Not beside it: the two would share their files.
+@(test)
+testRouterOrphanScanRunsAgainAfterAPendingOne :: proc(t: ^testing.T) {
+	routerTestLock(t)
+	h := routerTestHarness_init()
+	defer routerTestHarness_deinit(&h)
+	h.pm.config.attachmentsEnabled = true
+	attachments := &h.state.attachments
+	start := time.tick_now()
+	attachments.nextTombstonePass = time.tick_add(start, time.Hour)
+	F, OTHER :: 1, 2
+
+	MainRouterState_attachmentsTick(&h.pm, &h.state, start)
+	first := orphanTestExpectScan(&h, ORPHAN_TEST_FIRST)
+	sweep := routerPollDatabaseQuery(&h)
+	assert(
+		sweep.request.(common.DatabaseAttachmentRequest).action == .Sweep,
+		fmt.tprintf("expected the sweep, got %v", sweep.request),
+	)
+	IPC__database_query_request_deinit(sweep.request)
+	orphanTestStep(&h, first, F, true, orphanTestKnown(row = F))
+	second := orphanTestExpectScan(&h, "00")
+	MainRouterState_handleDatabaseResult(
+		&h.pm,
+		&h.state,
+		sweep.request_id,
+		databaseErrorResponse(strings.clone(DATABASE_UNAVAILABLE_MESSAGE)),
+	)
+	assert(attachments.scanPending && attachments.cleanupFailed, "expected only the sweep failed")
+
+	MainRouterState_attachmentsDatabaseBack(&h.state, start)
+	attachments.nextSweep = time.tick_add(start, time.Hour)
+	attachments.nextTombstonePass = attachments.nextSweep
+	MainRouterState_attachmentsTick(&h.pm, &h.state, start)
+	command, sent := orphanTestPollStorage(&h)
+	assert(!sent, fmt.tprintf("expected no scan beside the pending one, got %v", command.request))
+
+	orphanTestStep(&h, second, OTHER, false, orphanTestKnown(row = OTHER))
+	assert(!attachments.scanPending, "expected the pending scan over")
+	MainRouterState_attachmentsTick(&h.pm, &h.state, start)
+	again := orphanTestExpectScan(&h, ORPHAN_TEST_FIRST)
+	orphanTestStep(&h, again, F, false, orphanTestKnown())
+	command, sent = orphanTestPollStorage(&h)
+	defer StorageRequest_deinit(command.request)
+	request, isDelete := command.request.(StorageDeleteOrphans)
+	assert(
+		sent && isDelete && len(request.files) == 1 && request.files[0].blobId == orphanTestBlob(F),
+		fmt.tprintf("expected F's file deleted, got %v", command.request),
+	)
+
+	MainRouterState_attachmentsTick(&h.pm, &h.state, start)
+	_, sent = orphanTestPollStorage(&h)
+	assert(!sent && !attachments.scanPending, "expected no third scan")
 }

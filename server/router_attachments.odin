@@ -160,6 +160,9 @@ RouterAttachmentState :: struct {
 	// (MainRouterState_attachmentsDatabaseBack).
 	cleanupFailed: bool,
 	scanStarted:   bool,
+	// #134: the connection came back while a scan was pending, which may already have passed the
+	// files whose rows went with it: another one follows (attachmentEndScan).
+	scanAgain:     bool,
 	// The files of the startup scan's current step (#134), and how many of them the database has
 	// been asked about: ATTACHMENT_KNOWN_BATCH at a time. Owned.
 	scanFiles:     [dynamic]StorageFile,
@@ -1358,7 +1361,8 @@ attachmentOrphanGuardWarning :: proc(
 	return ""
 }
 
-// The scan is over (answered, or a lookup failed): forget its files and swept blobs.
+// The scan is over (answered, or a lookup failed): forget its files and swept blobs. The next tick
+// starts another if one is wanted.
 @(private = "file")
 attachmentEndScan :: proc(attachments: ^RouterAttachmentState) {
 	clear(&attachments.scanFiles)
@@ -1371,6 +1375,10 @@ attachmentEndScan :: proc(attachments: ^RouterAttachmentState) {
 	attachments.scanCounted = 0
 	attachments.scanTableEmpty = false
 	attachments.scanPending = false
+	if attachments.scanAgain {
+		attachments.scanAgain = false
+		attachments.scanStarted = false
+	}
 }
 
 // The files of the scan's step that the database is asked about next, or was asked about.
@@ -1442,7 +1450,9 @@ attachmentScanAnswered :: proc(
 		}
 		rowState, hasRow := states[file.blobId]
 		if hasRow && rowState == .Removed && !held[file.blobId] {
-			append(&attachments.scanRemoved, file)
+			removed := file
+			removed.isRemoved = true
+			append(&attachments.scanRemoved, removed)
 			continue
 		}
 		attachments.scanCounted += 1
@@ -1476,6 +1486,7 @@ attachmentDeleteOrphans :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
 		delete(warning)
 	} else {
 		append(&files, ..attachments.scanOrphans[:])
+		attachments.stats.orphansFound += u64(orphans)
 		if attachmentOrphanGuard(scanned, orphans, tableEmpty, false) != .Delete {
 			fmt.printfln(
 				"[Attachments] %s is set: deleting %d orphan files of %d past the guards; " +
@@ -1490,7 +1501,6 @@ attachmentDeleteOrphans :: proc(pm: ^ProcessManager, state: ^MainRouterState) {
 		delete(files)
 		return
 	}
-	attachments.stats.orphansFound += u64(len(files))
 	attachmentStorageSend(
 		pm,
 		state,
@@ -1616,7 +1626,10 @@ MainRouterState_attachmentsDatabaseBack :: proc(state: ^MainRouterState, now: ti
 	attachments.nextSweep = now
 	attachments.nextTombstonePass = now
 	attachments.tombstonePassBefore = 0
-	if !attachments.scanPending {
+	// One scan at a time: they share their state.
+	if attachments.scanPending {
+		attachments.scanAgain = true
+	} else {
 		attachments.scanStarted = false
 	}
 }
@@ -1911,6 +1924,9 @@ MainRouterState_handleStorageResponse :: proc(
 	case StorageOrphansDeleted:
 		if r.deleted > 0 {
 			fmt.printfln("[Attachments] Deleted %d orphan attachment files", r.deleted)
+		}
+		if r.removed > 0 {
+			fmt.printfln("[Attachments] Deleted %d files of removed attachments", r.removed)
 		}
 	case StorageFreeSpaceResult:
 		MainRouterState_attachmentSendUsage(pm, state, &pending, u64(r.freeBytes), r.ok)

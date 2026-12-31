@@ -80,11 +80,14 @@ StorageScan :: struct {
 STORAGE_SCAN_STEP_FILES :: 1000
 
 StorageFile :: struct {
-	blobId: common.AttachmentBlobID,
-	isPart: bool,
+	blobId:    common.AttachmentBlobID,
+	isPart:    bool,
+	// Only in StorageDeleteOrphans: its row says that somebody removed it, so it is no orphan.
+	isRemoved: bool,
 }
 
-// Deletes and logs these files (orphans: no row, or a row in a state that has no such file).
+// Deletes and logs these files: orphans (no row, or a row in a state that has no such file), and
+// removed ones, which are counted apart.
 StorageDeleteOrphans :: struct {
 	files: [dynamic]StorageFile, // owned
 }
@@ -153,7 +156,8 @@ StorageScanResult :: struct {
 }
 
 StorageOrphansDeleted :: struct {
-	deleted: int,
+	deleted: int, // orphans
+	removed: int, // files of removed attachments
 }
 
 StorageFreeSpaceResult :: struct {
@@ -373,7 +377,7 @@ StorageWorker_handle :: proc(
 		freeBytes, ok := worker.freeBytes(worker.dir)
 		return StorageFreeSpaceResult{freeBytes = ok ? max(freeBytes, 0) : 0, ok = ok}, true
 	case StorageDeleteOrphans:
-		deleted := 0
+		done: StorageOrphansDeleted
 		for file in r.files {
 			if _, open := worker.uploads[file.blobId]; open && file.isPart {
 				continue
@@ -385,12 +389,17 @@ StorageWorker_handle :: proc(
 				path = storageBlobPath(worker, file.blobId)
 			}
 			if os.remove(path) == nil {
-				deleted += 1
-				fmt.printfln("[Storage] Deleted orphan attachment file %s", path)
+				if file.isRemoved {
+					done.removed += 1
+					fmt.printfln("[Storage] Deleted the file of a removed attachment %s", path)
+				} else {
+					done.deleted += 1
+					fmt.printfln("[Storage] Deleted orphan attachment file %s", path)
+				}
 			}
 			delete(path)
 		}
-		return StorageOrphansDeleted{deleted = deleted}, true
+		return done, true
 	case nil:
 	}
 	return nil, false
