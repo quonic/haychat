@@ -3,7 +3,8 @@ package screencast
 
 // X11 capture on a private Xvfb display: a known pattern drawn on the root window is read
 // back through MIT-SHM, for a monitor-sized rectangle and the whole root, with the cursor
-// drawn in through XFixes. Without Xvfb the tests skip, unless
+// drawn in through XFixes, and followed through mode changes that monitormock makes on that
+// display. Without Xvfb the tests skip, unless
 // HAYCHAT_REQUIRE_SCREENCAST_TESTS=1 makes that a failure.
 
 import "core:c"
@@ -15,6 +16,7 @@ import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
+import "monitormock"
 
 @(private = "file")
 XDrawSymbols :: struct {
@@ -294,6 +296,197 @@ testX11ReportsAMissingDisplay :: proc(t: ^testing.T) {
 	)
 }
 
+// A capture of a monitor whose Xvfb display monitormock changes.
+@(private = "file")
+startFollowed :: proc(
+	t: ^testing.T,
+	test: ^TestDisplay,
+	monitor: ^monitormock.Monitor,
+	capture: ^X11Capture,
+	rect: X11Rect,
+) -> bool {
+	if !startXvfb(t, test) {
+		return false
+	}
+	if !screencastTestPrerequisite(t, monitormock.start(monitor, test.name), "libXrandr") {
+		stopXvfb(test)
+		return false
+	}
+	monitormock.setMode(monitor, 1280, 480, {rect.x, rect.y, rect.width, rect.height})
+	message: [256]u8
+	length, ok := x11Open(capture, test.name, rect, false, message[:])
+	assert(ok, fmt.tprintf("x11Open failed: %s", string(message[:length])))
+	assert(x11FollowsMonitor(capture), "the monitor with that rectangle is followed")
+	return true
+}
+
+@(private = "file")
+stopFollowed :: proc(
+	test: ^TestDisplay,
+	monitor: ^monitormock.Monitor,
+	capture: ^X11Capture,
+) {
+	x11Close(capture)
+	monitormock.stop(monitor)
+	stopXvfb(test)
+}
+
+@(test)
+testX11FollowsAMonitorThroughModeChanges :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {0, 0, 1280, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	fill(&test, RED, 0, 0, 1280, 480)
+	frame: X11Frame
+	assert(x11Grab(&capture, &frame) == .Frame && frame.width == 1280, "the first mode")
+
+	// Smaller, larger than that again, and one that only its height tells apart.
+	for size in ([?][2]int{{640, 300}, {1000, 400}, {1000, 440}, {1280, 480}}) {
+		monitormock.setMode(&monitor, size.x, size.y, {0, 0, size.x, size.y})
+		fill(&test, BLUE, 0, 0, size.x, size.y)
+		fill(&test, GREEN, size.x - 8, size.y - 8, 8, 8)
+		result := x11Grab(&capture, &frame)
+		assert(result == .Frame, fmt.tprintf("%v: want a frame, got %v", size, result))
+		assert(
+			frame.width == size.x && frame.height == size.y && frame.stride >= size.x * 4,
+			fmt.tprintf("want %v, got %dx%d", size, frame.width, frame.height),
+		)
+		assert(x11UsesShm(&capture), "shared memory of the new size")
+		assert(
+			pixelAt(frame, 0, 0) == BLUE && pixelAt(frame, size.x - 1, size.y - 1) == GREEN,
+			fmt.tprintf("%v: the new mode's first and last pixel", size),
+		)
+	}
+}
+
+// Monitors that are rearranged move on a root window that keeps its size.
+@(test)
+testX11FollowsAMonitorThatMoves :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {0, 0, 640, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	fill(&test, RED, 0, 0, 640, 480)
+	frame: X11Frame
+	assert(x11Grab(&capture, &frame) == .Frame && pixelAt(frame, 0, 0) == RED, "on the left")
+	monitormock.setMode(&monitor, 1280, 480, {640, 0, 640, 480})
+	// Xvfb clears the root window at a change.
+	fill(&test, RED, 0, 0, 640, 480)
+	fill(&test, BLUE, 640, 0, 640, 480)
+	assert(x11Grab(&capture, &frame) == .Frame, "a frame after the move")
+	assert(
+		pixelAt(frame, 0, 0) == BLUE && pixelAt(frame, 639, 479) == BLUE,
+		fmt.tprintf("want the right side, got %06x", pixelAt(frame, 0, 0)),
+	)
+	assert(x11Rect(&capture) == X11Rect{640, 0, 640, 480}, "the rectangle moved too")
+}
+
+@(test)
+testX11ReportsAMonitorThatIsGoneAndFindsItAgain :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {640, 0, 640, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	frame: X11Frame
+	assert(x11Grab(&capture, &frame) == .Frame, "the monitor is there")
+	monitormock.turnOff(&monitor)
+	for _ in 0 ..< 3 {
+		result := x11Grab(&capture, &frame)
+		assert(result == .MonitorGone, fmt.tprintf("off: want MonitorGone, got %v", result))
+	}
+	monitormock.setMode(&monitor, 800, 480, {0, 0, 800, 480})
+	assert(
+		x11Grab(&capture, &frame) == .Frame && frame.width == 800,
+		"the monitor is back, with another mode and place",
+	)
+}
+
+// Without RandR the rectangle stays, and a root window that became too small ends the capture.
+@(test)
+testX11WithoutAFollowedMonitorReportsTheMove :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {640, 0, 640, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	capture.output = 0
+	assert(!x11FollowsMonitor(&capture), "as when libXrandr is missing")
+	frame: X11Frame
+	monitormock.setMode(&monitor, 640, 480, {0, 0, 640, 480})
+	assert(x11Grab(&capture, &frame) == .Moved, "the rectangle is outside of the root window")
+
+	// A rectangle that is no monitor's is not followed.
+	message: [256]u8
+	part: X11Capture
+	_, ok := x11Open(&part, test.name, {10, 10, 100, 100}, false, message[:])
+	defer x11Close(&part)
+	assert(ok && !x11FollowsMonitor(&part), "a part of a monitor")
+}
+
+@(private = "file")
+ModeChangesRun :: struct {
+	monitor: ^monitormock.Monitor,
+	done:    bool,
+}
+
+@(private = "file")
+changeModes :: proc(data: rawptr) {
+	run := (^ModeChangesRun)(data)
+	for index in 0 ..< 60 {
+		width := 1280 if index % 2 == 1 else 400
+		monitormock.setMode(run.monitor, width, 480, {width - 400, 0, 400, 480})
+	}
+	sync.atomic_store(&run.done, true)
+}
+
+// The root window shrinks and grows between any two requests of a capture that never stops. No
+// grab may end the process, and once the changes end the picture is there.
+@(test)
+testX11GrabsWhileTheModeChanges :: proc(t: ^testing.T) {
+	test: TestDisplay
+	monitor: monitormock.Monitor
+	capture: X11Capture
+	if !startFollowed(t, &test, &monitor, &capture, {880, 0, 400, 480}) {
+		return
+	}
+	defer stopFollowed(&test, &monitor, &capture)
+	run := ModeChangesRun {
+		monitor = &monitor,
+	}
+	worker := thread.create_and_start_with_data(&run, changeModes, context)
+	frame: X11Frame
+	wrongSizes, moved := 0, 0
+	for !sync.atomic_load(&run.done) {
+		#partial switch x11Grab(&capture, &frame) {
+		case .Frame:
+			if frame.width != 400 || frame.height != 480 {
+				wrongSizes += 1
+			}
+		case .Moved:
+			moved += 1
+		}
+	}
+	thread.join(worker)
+	thread.destroy(worker)
+	assert(wrongSizes == 0 && moved == 0, fmt.tprintf("%d wrong, %d moved", wrongSizes, moved))
+	fill(&test, GREEN, 880, 0, 400, 480)
+	result := x11Grab(&capture, &frame)
+	assert(result == .Frame, fmt.tprintf("after the changes: want a frame, got %v", result))
+	assert(pixelAt(frame, 399, 479) == GREEN, "the monitor's last place")
+}
+
 // Captures that open while others close, each on a thread of its own (x11ExtensionLock).
 @(private = "file")
 OpenAndCloseRun :: struct {
@@ -324,8 +517,8 @@ testX11CapturesOpenAndCloseOnSeveralThreads :: proc(t: ^testing.T) {
 	run := OpenAndCloseRun {
 		displayName = test.name,
 	}
-	// Three, because x11ErrorState has room for eight captures in the whole process, and the
-	// tests beside this one have up to five open.
+	// Three, because x11ErrorState has room for 16 captures in the whole process, and the tests
+	// beside this one have up to eleven open.
 	workers: [3]^thread.Thread
 	started := 0
 	for &worker in workers {

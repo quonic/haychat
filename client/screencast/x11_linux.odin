@@ -5,7 +5,9 @@ package screencast
 // bounds), read with MIT-SHM's XShmGetImage into a shared memory segment, or with XGetImage
 // when the X server is not local. libX11 and libXext are loaded at runtime, so a Wayland-only
 // system never needs them; XFixes (libXfixes, optional) gives the cursor's image, which is
-// drawn into the picture. The capture opens its own display connection and is used by one
+// drawn into the picture. RandR (libXrandr, optional) tells when a monitor's mode or place
+// changes: the capture then reads the rectangle of its monitor again and goes on, with
+// pictures of the new size. The capture opens its own display connection and is used by one
 // thread at a time; several may run on threads of their own (x11ExtensionLock). Pictures are
 // 32-bit BGRx (or RGBx, by the visual's masks).
 
@@ -21,6 +23,14 @@ X11_LIBRARY :: "libX11.so.6"
 XEXT_LIBRARY :: "libXext.so.6"
 @(private)
 XFIXES_LIBRARY :: "libXfixes.so.3"
+@(private)
+XRANDR_LIBRARY :: "libXrandr.so.2"
+// RRScreenChangeNotify is RandR's first event; the server sends it for every change of a CRTC
+// (mode, place, rotation), also when the root window keeps its size.
+@(private)
+X11_RR_SCREEN_CHANGE_NOTIFY :: 0
+@(private)
+X11_RR_SCREEN_CHANGE_NOTIFY_MASK :: 1 << 0
 @(private)
 X11_ZPIXMAP :: 2
 @(private)
@@ -86,6 +96,37 @@ XFixesCursorImage :: struct {
 	name:          cstring,
 }
 
+// XEvent is a union of every event, padded to 24 longs; only the type is read.
+@(private)
+XEvent :: struct #raw_union {
+	type: c.int,
+	pad:  [24]c.long,
+}
+
+// Layout of XRRScreenResources, up to the last field that is read.
+@(private)
+XRRScreenResources :: struct {
+	timestamp:       c.ulong,
+	configTimestamp: c.ulong,
+	ncrtc:           c.int,
+	crtcs:           [^]c.ulong,
+}
+
+// Layout of XRRCrtcInfo, up to the last field that is read. The rectangle is the one on the
+// root window, already turned by the rotation. A CRTC that is off has no mode.
+@(private)
+XRRCrtcInfo :: struct {
+	timestamp: c.ulong,
+	x:         c.int,
+	y:         c.int,
+	width:     c.uint,
+	height:    c.uint,
+	mode:      c.ulong,
+	rotation:  c.ushort,
+	noutput:   c.int,
+	outputs:   [^]c.ulong,
+}
+
 @(private)
 XErrorHandler :: #type proc "c" (display: rawptr, event: rawptr) -> c.int
 
@@ -115,6 +156,8 @@ X11CaptureSymbols :: struct {
 		format: c.int,
 	) -> ^XImage,
 	Sync:            proc "c" (display: rawptr, discard: b32) -> c.int,
+	Pending:         proc "c" (display: rawptr) -> c.int,
+	NextEvent:       proc "c" (display: rawptr, event: ^XEvent) -> c.int,
 	Free:            proc "c" (data: rawptr) -> c.int,
 	SetErrorHandler: proc "c" (handler: XErrorHandler) -> XErrorHandler,
 	__handle:        dynlib.Library,
@@ -151,10 +194,30 @@ XFixesSymbols :: struct {
 	__handle:             dynlib.Library,
 }
 
+@(private)
+XRandRSymbols :: struct {
+	RRQueryExtension:            proc "c" (display: rawptr, eventBase, errorBase: ^c.int) -> b32,
+	RRQueryVersion:              proc "c" (display: rawptr, major, minor: ^c.int) -> c.int,
+	RRSelectInput:               proc "c" (display: rawptr, window: c.ulong, mask: c.int),
+	RRGetScreenResourcesCurrent: proc "c" (
+		display: rawptr,
+		window: c.ulong,
+	) -> ^XRRScreenResources,
+	RRFreeScreenResources:       proc "c" (resources: ^XRRScreenResources),
+	RRGetCrtcInfo:               proc "c" (
+		display: rawptr,
+		resources: ^XRRScreenResources,
+		crtc: c.ulong,
+	) -> ^XRRCrtcInfo,
+	RRFreeCrtcInfo:              proc "c" (info: ^XRRCrtcInfo),
+	__handle:                    dynlib.Library,
+}
+
 X11Capture :: struct {
 	x11:            X11CaptureSymbols,
 	xshm:           XShmSymbols,
 	xfixes:         XFixesSymbols,
+	xrandr:         XRandRSymbols,
 	display:        rawptr,
 	root:           c.ulong,
 	visual:         rawptr,
@@ -164,6 +227,11 @@ X11Capture :: struct {
 	usesShm:        bool,
 	hasCursor:      bool,
 	drawCursor:     bool,
+	// The RandR output (the monitor) that is followed; 0 when none is.
+	output:         c.ulong,
+	randrEvents:    c.int,
+	// The monitor's rectangle may be another one now: read it before the next grab.
+	rectStale:      bool,
 	shmImage:       ^XImage,
 	shmInfo:        XShmSegmentInfo,
 	shmAttached:    bool,
@@ -196,8 +264,8 @@ x11ExtensionLock: sync.Mutex
 @(private)
 x11ErrorState: struct {
 	mutex:    sync.Mutex,
-	displays: [8]rawptr,
-	errors:   [8]int,
+	displays: [16]rawptr,
+	errors:   [16]int,
 	previous: XErrorHandler,
 	users:    int,
 }
@@ -311,7 +379,8 @@ x11Available :: proc() -> bool {
 }
 
 // x11Open opens displayName (empty: $DISPLAY) and prepares to capture rect of its root window
-// (a zero rect is the whole root). drawCursor draws the pointer in when XFixes is there.
+// (a zero rect is the whole root, whatever monitors it has). A rect that is a monitor's follows
+// that monitor (x11FollowsMonitor). drawCursor draws the pointer in when XFixes is there.
 // message gets the reason on failure.
 x11Open :: proc(
 	capture: ^X11Capture,
@@ -395,7 +464,114 @@ x11Open :: proc(
 			capture.xfixes = {}
 		}
 	}
+	if rect.width > 0 && rect.height > 0 {
+		x11FollowMonitor(capture)
+	}
 	return 0, true
+}
+
+// Finds the RandR output that shows the capture's rectangle and asks for its changes. Without
+// libXrandr or RandR 1.3, or for a rectangle that is no monitor's, nothing is followed.
+@(private)
+x11FollowMonitor :: proc(capture: ^X11Capture) {
+	_, loaded := dynlib.initialize_symbols(&capture.xrandr, XRANDR_LIBRARY, "X")
+	if !loaded || !x11SymbolsComplete(&capture.xrandr, size_of(capture.xrandr)) {
+		if capture.xrandr.__handle != nil {
+			_ = dynlib.unload_library(capture.xrandr.__handle)
+		}
+		capture.xrandr = {}
+		return
+	}
+	// The library stays until x11Close: closing a display that RandR was used on calls into it.
+	defer _ = x11TakeErrors(capture)
+	errorBase, major, minor: c.int
+	// libXrandr keeps a list of displays too, made at the first call.
+	sync.mutex_lock(&x11ExtensionLock)
+	present := capture.xrandr.RRQueryExtension(capture.display, &capture.randrEvents, &errorBase)
+	sync.mutex_unlock(&x11ExtensionLock)
+	if !present ||
+	   capture.xrandr.RRQueryVersion(capture.display, &major, &minor) == 0 ||
+	   major < 1 ||
+	   (major == 1 && minor < 3) {
+		return
+	}
+	// Asked for before the look, so that no change falls between the two.
+	capture.xrandr.RRSelectInput(capture.display, capture.root, X11_RR_SCREEN_CHANGE_NOTIFY_MASK)
+	output, _, found := x11FindMonitor(capture, 0, capture.rect)
+	if found {
+		capture.output = output
+	}
+}
+
+// The monitor that is output, or for output 0 the first one with exactly this rectangle
+// (monitors that mirror each other have the same). found is false when no CRTC shows it: it is
+// off or unplugged, or another client is in the middle of a change.
+@(private)
+x11FindMonitor :: proc(
+	capture: ^X11Capture,
+	wanted: c.ulong,
+	wantedRect: X11Rect,
+) -> (
+	output: c.ulong,
+	rect: X11Rect,
+	found: bool,
+) {
+	// A CRTC that goes away between the two requests is an X error, not a reason to end.
+	defer _ = x11TakeErrors(capture)
+	resources := capture.xrandr.RRGetScreenResourcesCurrent(capture.display, capture.root)
+	if resources == nil {
+		return 0, {}, false
+	}
+	defer capture.xrandr.RRFreeScreenResources(resources)
+	for crtc in resources.crtcs[:resources.ncrtc] {
+		info := capture.xrandr.RRGetCrtcInfo(capture.display, resources, crtc)
+		if info == nil {
+			continue
+		}
+		defer capture.xrandr.RRFreeCrtcInfo(info)
+		if info.mode == 0 {
+			continue
+		}
+		shown := X11Rect{int(info.x), int(info.y), int(info.width), int(info.height)}
+		for candidate in info.outputs[:info.noutput] {
+			if candidate == wanted || (wanted == 0 && shown == wantedRect) {
+				return candidate, shown, true
+			}
+		}
+	}
+	return 0, {}, false
+}
+
+// Takes the events that came for the capture's display; a change of a monitor marks the
+// rectangle as stale.
+@(private)
+x11TakeEvents :: proc(capture: ^X11Capture) {
+	for capture.x11.Pending(capture.display) > 0 {
+		event: XEvent
+		_ = capture.x11.NextEvent(capture.display, &event)
+		if event.type == capture.randrEvents + X11_RR_SCREEN_CHANGE_NOTIFY {
+			capture.rectStale = true
+		}
+	}
+}
+
+// Reads the followed monitor's rectangle again, and makes the shared memory image again when
+// the size is another one. False while the monitor is not on the screen.
+@(private)
+x11ReadMonitorAgain :: proc(capture: ^X11Capture) -> bool {
+	_, rect, found := x11FindMonitor(capture, capture.output, {})
+	if !found {
+		return false
+	}
+	capture.rectStale = false
+	resized := rect.width != capture.rect.width || rect.height != capture.rect.height
+	capture.rect = rect
+	if resized && capture.shmImage != nil {
+		x11DestroyShmImage(capture)
+		// Without shared memory of the new size the slower XGetImage goes on.
+		capture.usesShm = x11CreateShmImage(capture)
+	}
+	return true
 }
 
 @(private)
@@ -495,22 +671,75 @@ x11ImageFormat :: proc(image: ^XImage) -> PixelFormat {
 	return .None
 }
 
+@(private)
+x11DestroyShmImage :: proc(capture: ^X11Capture) {
+	if capture.shmAttached {
+		_ = capture.xshm.ShmDetach(capture.display, &capture.shmInfo)
+		_ = capture.x11.Sync(capture.display, false)
+		capture.shmAttached = false
+	}
+	if capture.shmImage != nil {
+		capture.shmImage.data = nil
+		_ = capture.shmImage.f.destroy_image(capture.shmImage)
+		capture.shmImage = nil
+	}
+	if capture.shmInfo.shmaddr != nil {
+		_ = posix.shmdt(capture.shmInfo.shmaddr)
+	}
+	capture.shmInfo = {}
+}
+
 X11GrabResult :: enum {
 	Frame,
-	// The monitor no longer fits the X screen (a mode change): reopen with new bounds.
+	// The rectangle no longer fits the X screen (a mode change) and no monitor is followed:
+	// reopen with new bounds.
 	Moved,
+	// The followed monitor is not on the screen now. It may be back at a later grab: programs
+	// that set modes turn a monitor off first.
+	MonitorGone,
+	// While a monitor is followed (x11FollowsMonitor) this can be a mode change that came
+	// between the look at the rectangle and the grab; the next grab reads the rectangle again.
 	Error,
 }
 
-// x11Grab captures the rectangle now. The frame borrows the capture's image.
+// x11Grab captures the rectangle now: the followed monitor's as it is now, so the frame's size
+// can change from one grab to the next. The frame borrows the capture's image.
 x11Grab :: proc(capture: ^X11Capture, frame: ^X11Frame) -> X11GrabResult {
 	rootWidth, rootHeight, geometryOK := x11RootSize(capture)
 	if !geometryOK {
 		return .Error
 	}
-	if !x11RectInside(capture.rect, rootWidth, rootHeight) {
-		return .Moved
+	if capture.output != 0 {
+		// After the root's size: a change before that answer has its event in the queue now.
+		x11TakeEvents(capture)
+		if capture.rectStale {
+			if !x11ReadMonitorAgain(capture) {
+				return .MonitorGone
+			}
+			rootWidth, rootHeight, geometryOK = x11RootSize(capture)
+			if !geometryOK {
+				return .Error
+			}
+		}
 	}
+	if !x11RectInside(capture.rect, rootWidth, rootHeight) {
+		if capture.output == 0 {
+			return .Moved
+		}
+		capture.rectStale = true
+		return .MonitorGone
+	}
+	result := x11GrabRect(capture, frame)
+	if result == .Error {
+		capture.rectStale = true
+	}
+	return result
+}
+
+// Captures the rectangle, which is inside the root window as far as the capture knows. The
+// server refuses one that is not (BadMatch), so nothing outside of the root is read.
+@(private)
+x11GrabRect :: proc(capture: ^X11Capture, frame: ^X11Frame) -> X11GrabResult {
 	image: ^XImage
 	if capture.usesShm {
 		image = capture.shmImage
@@ -628,6 +857,11 @@ x11DrawsCursor :: proc(capture: ^X11Capture) -> bool {
 	return capture.hasCursor
 }
 
+// Whether the capture follows its monitor through mode changes and moves.
+x11FollowsMonitor :: proc(capture: ^X11Capture) -> bool {
+	return capture.output != 0
+}
+
 // The rectangle being captured.
 x11Rect :: proc(capture: ^X11Capture) -> X11Rect {
 	return capture.rect
@@ -635,17 +869,7 @@ x11Rect :: proc(capture: ^X11Capture) -> X11Rect {
 
 x11Close :: proc(capture: ^X11Capture) {
 	if capture.display != nil {
-		if capture.shmAttached {
-			_ = capture.xshm.ShmDetach(capture.display, &capture.shmInfo)
-			_ = capture.x11.Sync(capture.display, false)
-		}
-		if capture.shmImage != nil {
-			capture.shmImage.data = nil
-			_ = capture.shmImage.f.destroy_image(capture.shmImage)
-		}
-		if capture.shmInfo.shmaddr != nil {
-			_ = posix.shmdt(capture.shmInfo.shmaddr)
-		}
+		x11DestroyShmImage(capture)
 		if capture.plainImage != nil {
 			_ = capture.plainImage.f.destroy_image(capture.plainImage)
 		}
@@ -653,6 +877,9 @@ x11Close :: proc(capture: ^X11Capture) {
 		sync.mutex_lock(&x11ExtensionLock)
 		_ = capture.x11.CloseDisplay(capture.display)
 		sync.mutex_unlock(&x11ExtensionLock)
+	}
+	if capture.xrandr.__handle != nil {
+		_ = dynlib.unload_library(capture.xrandr.__handle)
 	}
 	if capture.xfixes.__handle != nil {
 		_ = dynlib.unload_library(capture.xfixes.__handle)
