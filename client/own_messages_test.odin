@@ -200,6 +200,34 @@ testEverythingGoesThroughEveryServer :: proc(t: ^testing.T) {
 	assert(net.sent == sent, "expected nothing said about it")
 }
 
+// A start with one of two servers is no reason to tell or to ask for anything again, and neither is
+// the second server when it comes.
+@(test)
+testAStartWithoutOneServerTellsNothing :: proc(t: ^testing.T) {
+	net: OwnTestNet
+	OwnTestNet_begin(t, &net)
+	defer OwnTestNet_end(&net)
+	both := bit_set[OwnTestServerID]{.A, .B}
+	desktop := OwnTestNet_add(&net, "desktop", both, withFiles = true)
+	laptop := OwnTestNet_add(&net, "laptop", both, withFiles = true)
+	bob, carol := ownTestContact(OWN_TEST_BOB), ownTestContact(202)
+	OwnTestComputer_meet(&net, desktop, .A, bob)
+	OwnTestComputer_meet(&net, desktop, .B, carol)
+	OwnTestNet_run(&net, 60_000)
+	expectPinned("before", &net, laptop, .A, bob)
+	expectPinned("before", &net, laptop, .B, carol)
+	for missing in OwnTestServerID {
+		sent := net.sent
+		OwnTestComputer_disconnect(&net, desktop, missing)
+		OwnTestComputer_restart(&net, desktop)
+		OwnTestNet_run(&net, 60_000)
+		assert(net.sent == sent, fmt.tprintf("without %v: got %v", missing, net.sentBy))
+		OwnTestComputer_connect(&net, desktop, missing)
+		OwnTestNet_run(&net, 60_000)
+		assert(net.sent == sent, fmt.tprintf("with %v again: got %v", missing, net.sentBy))
+	}
+}
+
 // The desktop and the phone do not share a server. The laptop is on both, and passes on what the
 // one says to the other, with whose word it was. Two that share a server are not told again.
 @(test)
