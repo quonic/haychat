@@ -310,7 +310,9 @@ viewDevicesChoice :: proc(
 		// that other one.
 		title := row.isThis ? "The computer that this one is a copy of" : row.title
 		id := ui.idOf("devices-choose", index)
-		if adminCheckbox(ctx, column, id, title, hasChosen && chosen == row.deviceKey, true) {
+		isChosen := hasChosen && chosen == row.deviceKey
+		// The whole name: two may differ only in the last letters, and no page asks again.
+		if adminCheckbox(ctx, column, id, title, isChosen, true, isWhole = true) {
 			click = {
 				action = .Pick,
 				device = row.deviceKey,

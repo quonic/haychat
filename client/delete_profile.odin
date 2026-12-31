@@ -377,13 +377,13 @@ ProfileRest_text :: proc(rest: ProfileRest) -> string {
 	path, target := common.nameInText(rest.path), common.nameInText(rest.target)
 	switch rest.kind {
 	case .NotDeleted:
-		return fmt.tprintf("%s: %s", path, profileDeleteErrorText(rest.cause))
+		return fmt.tprintf("%s (%s)", path, profileDeleteErrorText(rest.cause))
 	case .NotOurs:
-		return fmt.tprintf("%s: HayChat did not make it", path)
+		return fmt.tprintf("%s (HayChat did not make it)", path)
 	case .Linked:
-		return fmt.tprintf("%s: %s was only a link to it. HayChat's files are in it", target, path)
+		return fmt.tprintf("%s (HayChat's files are in it, and %s was only a link to it)", target, path)
 	case .EmptyDirectory:
-		return fmt.tprintf("%s: an empty folder. HayChat could not delete it", path)
+		return fmt.tprintf("%s (an empty folder that HayChat could not delete)", path)
 	}
 	return ""
 }

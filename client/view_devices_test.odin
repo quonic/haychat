@@ -331,13 +331,18 @@ testTheUserPicksTheComputerThatGoes :: proc(t: ^testing.T) {
 		Config_knowDevice(&state.config, device.key)
 	}
 	DevicesViewTest_learn(&test, 2_010)
-	assert(State_nameDevice(state, others[2].key, "Old laptop"), "expected a name")
+	name :: "MY OLD LAPTOP FROM THE OFFICE, THE BLACK ONE WITH A STICKER, 2"
+	assert(State_nameDevice(state, others[2].key, name), "expected a name")
 
 	state.ownDevices.copyServerID = SERVER
 	DevicesViewTest_click(t, &test, noticeButton(.Yes))
 	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.WhichGoes)
 	DevicesViewTest_settle(&test)
-	testing.expect(t, DevicesViewTest_shows(&test, "Old laptop"), "expected the computers")
+	testing.expect(t, DevicesViewTest_shows(&test, name), "expected the computers")
+	// All of the name is there to read, in a second line.
+	short, _ := ui.Automation_findWidget(test.ctx.automation, ui.idOf("devices-choose", 2))
+	long, _ := ui.Automation_findWidget(test.ctx.automation, ui.idOf("devices-choose", 3))
+	testing.expect_value(t, long.h, short.h + ui.lineHeight(&test.ctx))
 	DevicesViewTest_click(t, &test, ui.idOf("devices-choose-confirm"))
 	testing.expect(t, !state.config.device.isSet, "expected nothing before one is picked")
 	DevicesViewTest_click(t, &test, ui.idOf("devices-choose", 3))
