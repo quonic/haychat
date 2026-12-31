@@ -501,6 +501,28 @@ testAnswersOfTheUsersOwnHaveRoom :: proc(t: ^testing.T) {
 	free_all(context.temp_allocator)
 }
 
+// The tablet is stolen, nobody has missed it, and it sends more answers than there are people. The
+// phone's still go in, and the tablet can change those that it gave.
+@(test)
+testOneComputerDoesNotTakeAllThePlaces :: proc(t: ^testing.T) {
+	phone, tablet := common.DevicePublicKeyBytes{0 = 6}, common.DevicePublicKeyBytes{0 = 7}
+	laptop := common.DevicePublicKeyBytes{0 = 8}
+	store: KeyStore
+	defer KeyStore_deinit(&store)
+	for index in 0 ..= LOST_ANSWERS_OF_ONE_MAX {
+		answer := common.LostAnswer{100 + index, 9, {.LetIn}, true, 1}
+		isNew := KeyStore_hearLostAnswer(&store, {laptop, answer, tablet, 400})
+		testing.expect_value(t, isNew, index < LOST_ANSWERS_OF_ONE_MAX)
+	}
+	changed := KeyStoreLostAnswer{laptop, {100, 9, {.LetIn}, false, 2}, tablet, 500}
+	testing.expect(t, KeyStore_hearLostAnswer(&store, changed), "expected its own changed")
+	honest := KeyStoreLostAnswer{laptop, {5, 9, {.LetIn}, false, 300}, phone, 500}
+	testing.expect(t, KeyStore_hearLostAnswer(&store, honest), "expected room for the phone's")
+	_, found := KeyStore_lostAnswer(store, laptop, 5, 9)
+	testing.expect(t, found, "expected the phone's answer there")
+	free_all(context.temp_allocator)
+}
+
 // What was changed on another computer since is told by that one, and a store that came with a file
 // has the answers as the word of whoever wrote it, never from later than now.
 @(test)

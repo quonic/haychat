@@ -16,6 +16,9 @@ import "core:slice"
 // The most answers that a store keeps. More than there are people in the rooms of a server whom one
 // computer let in, and another stolen one cannot fill the disk with them.
 LOST_ANSWERS_MAX :: 16_384
+// The most of them from one other computer, or a stolen one that nobody has missed yet could take
+// the place of all the others. An encrypted room has 100 people, so that is 40 full rooms.
+LOST_ANSWERS_OF_ONE_MAX :: LOST_ANSWERS_MAX / 4
 
 KeyStoreTakenBack :: struct {
 	userID:    int,
@@ -413,8 +416,13 @@ KeyStore_hearLostAnswer :: proc(store: ^KeyStore, answer: KeyStoreLostAnswer) ->
 	if !common.LostAnswer_isValid(answer.answer) {
 		return false
 	}
+	ofThatOne := 0
 	for &known in store.lostAnswers {
-		if known.toldBy != answer.toldBy || !lostAnswerIsTo(known, answer) {
+		if known.toldBy != answer.toldBy {
+			continue
+		}
+		ofThatOne += 1
+		if !lostAnswerIsTo(known, answer) {
 			continue
 		}
 		if answer.answeredAt < known.answeredAt ||
@@ -423,6 +431,9 @@ KeyStore_hearLostAnswer :: proc(store: ^KeyStore, answer: KeyStoreLostAnswer) ->
 		}
 		known = answer
 		return true
+	}
+	if answer.toldBy != {} && ofThatOne >= LOST_ANSWERS_OF_ONE_MAX {
+		return false
 	}
 	if len(store.lostAnswers) >= LOST_ANSWERS_MAX {
 		// What the user says here has room before what another computer says, which can be a

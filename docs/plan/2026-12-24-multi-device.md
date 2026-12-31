@@ -2812,7 +2812,9 @@ about rooms, the answers and the server's help. The dialog that asks "Was it los
   gets a time just after it, so that the first one takes it for later, too.
 - **Every computer keeps the last answer of each of the others,** and asks which one counts when it
   needs it. So an old message that the server hands out again changes nothing, and what a stolen
-  computer answered takes no honest answer with it when it goes.
+  computer answered takes no honest answer with it when it goes. A store keeps 16,384 of them, and at
+  most a quarter from one other computer, so that a stolen one that nobody has missed yet cannot take
+  the place of all the others.
 - **The computer that was answered on undoes it, and the others only after 30 seconds,** in case that
   one was switched off. Otherwise all of them would sign the same entry at once, and all but one would
   be refused.
