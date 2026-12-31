@@ -799,3 +799,67 @@ testRoomChainsOwnChainFromTheServerIsSaved :: proc(t: ^testing.T) {
 	roomChainTestDeliverEnvelope(bob, roomChainTestLast(.KeyEnvelope), 1)
 	testing.expect_value(t, chainsOnDisk(bob), 1)
 }
+
+// What starts anew: with a connection the wait and the fetch, and the fetch when a copy was bad,
+// whose good one may be on a page that was here.
+@(test)
+testRoomChainsFetchStartsOver :: proc(t: ^testing.T) {
+	COUNT :: 6
+	roomChainTestBegin(t)
+	defer free_all(context.temp_allocator)
+	trio := roomChainTestTrio(.Full)
+	defer roomChainTestTrioDeinit(&trio)
+	carol := &trio.carol
+	carol.roomChainNowOverrideMS = 1_000_000
+	written := writeMany(&trio, COUNT)
+	before := len(roomChainTestOfKind(.KeyEnvelope))
+	aliceAdds(&trio)
+	forwards := sentSince(before)
+	forged := kept(roomChainTestForgedBeta(&trio, 0x33))
+	signIn :: proc(trio: ^RoomChainTestTrio) {
+		roomChainTestPin(
+			&trio.carol,
+			roomChainTestBundle(&trio.alice, ROOM_CHAIN_TEST_ALICE),
+			roomChainTestBundle(&trio.bob, ROOM_CHAIN_TEST_BOB),
+		)
+		roomChainTestCarolJoins(trio)
+	}
+
+	// The first chain is here before the log is, and counts all the same.
+	deliver(carol, forwards[0], 200, false)
+	signIn(&trio)
+	fetches := len(roomChainTestOfKind(.FetchKeys))
+	roomChainTestDeliverMessage(carol, written[0].message, 500)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches)
+
+	// The wait is over, and the fetch stopped and went on.
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
+	State_roomChainsTick(carol)
+	deliver(carol, forwards[1], 201, false)
+	deliver(carol, forwards[0], 200, true)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_WAIT_MAX_MS
+
+	disconnect(carol)
+	testApplyConnectedAs(carol, SERVER, ROOM_CHAIN_TEST_CAROL, false)
+	signIn(&trio)
+	deliver(carol, forwards[2], 202, false)
+	fetches = len(roomChainTestOfKind(.FetchKeys))
+	roomChainTestDeliverMessage(carol, written[1].message, 501)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches)
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_HISTORY_QUIET_MS
+	State_roomChainsTick(carol)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 1)
+	testing.expect_value(t, roomChainTestLast(.FetchKeys).request.afterID, 0)
+
+	// It stops once more, and then a forged copy is thrown away.
+	deliver(carol, forwards[3], 203, false)
+	deliver(carol, forwards[0], 200, true)
+	roomChainTestDeliverMessage(carol, trio.fromBob, 800)
+	deliver(carol, forged, 300, false)
+	testing.expect(t, roomChainTestRejects(300) == 1, "expected the forged copy rejected")
+	carol.roomChainNowOverrideMS += ROOM_CHAIN_RETRY_DELAYS_MS[0]
+	State_roomChainsTick(carol)
+	testing.expect_value(t, len(roomChainTestOfKind(.FetchKeys)), fetches + 2)
+	testing.expect_value(t, roomChainTestLast(.FetchKeys).request.afterID, 0)
+}

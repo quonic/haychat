@@ -3668,7 +3668,6 @@ testRoomChainsFullHistoryNewcomerOpensAnEditThroughAForward :: proc(t: ^testing.
 // ── Checking keys (protocol 34, #78) ─────────────────────────────
 
 // The reject requests sent so far for envelope (0: any).
-@(private = "file")
 roomChainTestRejects :: proc(envelopeID := 0) -> int {
 	count := 0
 	for sent in roomChainTestOfKind(.RejectEnvelope) {
