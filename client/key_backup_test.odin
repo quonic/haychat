@@ -271,7 +271,8 @@ testKeyBackupKeyVector :: proc(t: ^testing.T) {
 	salt := testLabelBytes("haychat-key-backup-test-1-salt")
 	copy(header.salt[:], salt[:])
 	key: [KEY_BACKUP_KEY_SIZE]u8
-	testing.expect_value(t, keyBackupDeriveKey(KAT_PASSPHRASE, header, &key), KeyBackupError.None)
+	err := passphraseDeriveKey(KAT_PASSPHRASE, header.parameters, header.salt, &key)
+	testing.expect_value(t, err, KeyBackupError.None)
 	expected := decodeKAT(KAT_KEY_BACKUP_KEY)
 	defer delete(expected)
 	testing.expect(t, slice.equal(key[:], expected), "expected the vector's key")
@@ -694,7 +695,7 @@ testKeyBackupParameterBounds :: proc(t: ^testing.T) {
 		key: [KEY_BACKUP_KEY_SIZE]u8
 		testing.expect_value(
 			t,
-			keyBackupDeriveKey(TEST_PASSPHRASE, {parameters = entry.parameters}, &key),
+			passphraseDeriveKey(TEST_PASSPHRASE, entry.parameters, {}, &key),
 			KeyBackupError.BadParameters,
 		)
 	}

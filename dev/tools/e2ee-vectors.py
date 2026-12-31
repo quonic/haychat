@@ -1690,6 +1690,28 @@ def handshake_vectors():
     show("KAT_HANDSHAKE_SESSION_KEYS", keys)
 
 
+def account_lock_vectors():
+    """client/account_lock.odin: the account key locked with a passphrase, 176 bytes."""
+    seed = label_bytes("haychat-account-lock-test-identity")
+    private, public = ed25519_key(seed)
+    salt = label_bytes("haychat-account-lock-test-salt", 16)
+    nonce = label_bytes("haychat-account-lock-test-nonce", 24)
+    passphrase = "copper lantern orbit velvet mang\u00f6".encode()
+    for name, memory_kib, passes, lanes in (
+        ("KAT_LOCKED_ACCOUNT_KEY", 64 * 1024, 3, 1),
+        ("KAT_LOCKED_ACCOUNT_KEY_SMALL", 64, 2, 2),
+    ):
+        data = bytes([1, 1, 0, 0]) + u32(memory_kib) + u32(passes) + u32(lanes)
+        data += u64(CREATED_AT) + salt + nonce
+        assert len(data) == 64
+        key = argon2id(passphrase, salt, memory_kib, passes, lanes)
+        data += xchacha_seal(key, nonce, seed, b"haychat-account-lock-v1" + public + data)
+        data += private.sign(b"haychat-account-lock-sig-v1" + public + data)
+        assert len(data) == 176
+        show(name, data)
+    show("KAT_LOCKED_ACCOUNT_PUBLIC", public)
+
+
 def main():
     check_hchacha20()
     check_argon2id()
@@ -1732,6 +1754,7 @@ def main():
     direct_message_devices_vector()
     message_cache_device_vectors()
     handshake_vectors()
+    account_lock_vectors()
 
 
 if __name__ == "__main__":

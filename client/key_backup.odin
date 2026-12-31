@@ -2,7 +2,6 @@ package client
 
 import "../common"
 import "core:crypto"
-import "core:crypto/argon2id"
 import "core:crypto/chacha20poly1305"
 import "core:encoding/endian"
 import "core:fmt"
@@ -93,10 +92,10 @@ KEY_BACKUP_MAGIC :: "HCKEYBAK"
 // A new secret in config.json that makes the account raises this and CONFIG_VERSION
 // (config_unknown.odin): a backup does not carry entries its client does not know.
 KEY_BACKUP_VERSION :: 3
-KEY_BACKUP_SALT_SIZE :: 16
+KEY_BACKUP_SALT_SIZE :: PASSPHRASE_SALT_SIZE
 KEY_BACKUP_NONCE_SIZE :: chacha20poly1305.XIV_SIZE
 KEY_BACKUP_TAG_SIZE :: chacha20poly1305.TAG_SIZE
-KEY_BACKUP_KEY_SIZE :: chacha20poly1305.KEY_SIZE
+KEY_BACKUP_KEY_SIZE :: PASSPHRASE_KEY_SIZE
 KEY_BACKUP_HEADER_SIZE :: KEY_BACKUP_HEADER_SIZE_V1 + 4
 KEY_BACKUP_HEADER_SIZE_V1 :: 24 + KEY_BACKUP_SALT_SIZE + KEY_BACKUP_NONCE_SIZE
 
@@ -454,29 +453,6 @@ keyBackupReadHeader :: proc(
 	return header, .None
 }
 
-// The file key. Takes parameters.memoryKiB of memory, which argon2id wipes, and with
-// KEY_BACKUP_ARGON2ID 0.12 s in a release build, 0.4 s in odin build's default one and 1.1 s
-// with -debug: never call it on the UI thread. The caller wipes key.
-keyBackupDeriveKey :: proc(
-	passphrase: string,
-	header: KeyBackupHeader,
-	key: ^[KEY_BACKUP_KEY_SIZE]u8,
-) -> KeyBackupError {
-	if !keyBackupParametersAreValid(header.parameters) {
-		return .BadParameters
-	}
-	parameters := argon2id.Parameters {
-		memory_size = header.parameters.memoryKiB,
-		passes      = header.parameters.passes,
-		parallelism = header.parameters.parallelism,
-	}
-	salt := header.salt
-	if argon2id.derive(&parameters, transmute([]u8)passphrase, salt[:], key[:]) != nil {
-		return .OutOfMemory
-	}
-	return .None
-}
-
 // The beginning of the backup file for contents, header and block, sealed under passphrase with
 // header's parameters, salt and nonce. Use a fresh random salt and nonce for every file
 // (keyBackupNewHeader). With messagesKey the block says that messages follow, and messagesKey is
@@ -505,7 +481,7 @@ keyBackupSeal :: proc(
 	}
 	key: [KEY_BACKUP_KEY_SIZE]u8
 	defer crypto.zero_explicit(&key, size_of(key))
-	keyBackupDeriveKey(passphrase, header, &key) or_return
+	passphraseDeriveKey(passphrase, header.parameters, header.salt, &key) or_return
 	if messagesKey != nil {
 		messagesKey^ = keyBackupMessagesKey(key)
 	}
@@ -566,7 +542,7 @@ keyBackupOpen :: proc(
 	}
 	key: [KEY_BACKUP_KEY_SIZE]u8
 	defer crypto.zero_explicit(&key, size_of(key))
-	keyBackupDeriveKey(passphrase, header, &key) or_return
+	passphraseDeriveKey(passphrase, header.parameters, header.salt, &key) or_return
 
 	sealed := block[:len(block) - KEY_BACKUP_TAG_SIZE]
 	plaintext := make([]u8, len(sealed))

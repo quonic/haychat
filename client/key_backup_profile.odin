@@ -365,7 +365,7 @@ keyBackupExportPathIsAllowed :: proc(path, profileDir: string) -> bool {
 // Seals contents under passphrase and writes the file, 0600 where the file system knows modes,
 // through a temporary file and a rename: a failure leaves an old backup at path as it was. With
 // messages the message cache's files are in it too, and messages says how many. Slow
-// (keyBackupDeriveKey).
+// (passphraseDeriveKey).
 keyBackupWriteFile :: proc(
 	contents: ^KeyBackupContents,
 	passphrase: string,
@@ -421,7 +421,7 @@ keyBackupWriteFile :: proc(
 
 // Reads and opens the backup at path into contents, which must be empty (keyBackupOpen), except
 // for its messages: contents.messages says where they are (keyBackupReadMessages). Nothing but
-// the header is read before the sizes in it are checked. Slow (keyBackupDeriveKey).
+// the header is read before the sizes in it are checked. Slow (passphraseDeriveKey).
 keyBackupReadFile :: proc(
 	path, passphrase: string,
 	contents: ^KeyBackupContents,
