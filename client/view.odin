@@ -20,6 +20,10 @@ COMPOSER_PADDING :: 12
 PANEL_PADDING :: 8
 
 viewApp :: proc(state: ^State, ctx: ^ui.Context) {
+	if State_isDeleted(state) {
+		viewDeleted(state, ctx, ctx.windowRect)
+		return
+	}
 	// Last, on top of whichever screen is drawn, after it recorded its right-clicks.
 	defer viewContextMenu(state, ctx)
 	// The Screen button's monitor picker (#208), under the context menu.

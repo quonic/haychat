@@ -159,7 +159,6 @@ viewRemovalDay :: proc(
 	return
 }
 
-@(private = "file")
 removalHeading :: proc(ctx: ^ui.Context, column: ^ui.Rect, text: string) {
 	height := ui.wrappedTextHeight(ctx, text, column.w, .Bold)
 	ui.wrappedLabel(ctx, ui.cutTop(column, height), text, ctx.theme.fg, .Bold)

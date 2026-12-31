@@ -1415,7 +1415,6 @@ State_applyKeyBackup :: proc(
 
 // Stops the network and ends every session, as if each server had gone. Each is due to connect
 // again at once when the network starts.
-@(private = "file")
 State_disconnectAll :: proc(state: ^State) {
 	State_stopNetwork(state)
 	for &transport in state.serverTransports {
@@ -1439,7 +1438,6 @@ State_disconnectAll :: proc(state: ^State) {
 // dialogs that may still be open, the link hand-off, whether messages are cached, and what the
 // harness set up. Everything else goes with State_deinit, so a field added to State is dropped
 // unless it is named here. The network must be stopped. Takes keyStoreDir.
-@(private = "file")
 State_replaceProfile :: proc(state: ^State, config: Config, keyStoreDir: string) {
 	// Both write through the frame store, which stays.
 	State_voiceShutdown(state)

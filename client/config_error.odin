@@ -35,6 +35,8 @@ ConfigErrorKind :: enum u8 {
 	KeyMissing, // a key without the one it goes with: name is there, other is not
 	KeyInvalid, // name is not a key
 	KeyMismatch, // name does not belong to other, or, when that is "", to the file's other keys
+	Deleted, // the user had everything deleted here, and it is done now (delete_profile.odin)
+	NotDeleted, // the same, but path cannot be deleted (cause)
 }
 
 // The section of docs/client-configuration.md about these errors.
@@ -79,10 +81,23 @@ ConfigError_text :: proc(err: ConfigError, allocator := context.temp_allocator) 
 			err.path,
 			allocator = allocator,
 		)
+	case .Deleted:
+		return strings.clone(
+			"HayChat has finished deleting everything that it had on this computer",
+			allocator,
+		)
+	case .NotDeleted:
+		return fmt.aprintf(
+			"HayChat did not start: it is deleting everything that it has on this computer, and " +
+			"cannot delete %s (%s)",
+			err.path,
+			profileDeleteErrorText(err.cause),
+			allocator = allocator,
+		)
 	}
 	what: string
 	switch err.kind {
-	case .None, .NoDirectory, .NotSaved, .Newer:
+	case .None, .NoDirectory, .NotSaved, .Newer, .Deleted, .NotDeleted:
 	case .ReadFailed:
 		what = os.error_string(err.cause)
 	case .Empty:
@@ -148,6 +163,12 @@ ConfigError_advice :: proc(err: ConfigError) -> string {
 	case .Newer:
 		return "Start the newer HayChat, or update this one. Do not delete the file: it holds " +
 			"your account's keys."
+	case .Deleted:
+		return "You asked for that before HayChat was closed. When you start it again, it is new " +
+			"here and has no account."
+	case .NotDeleted:
+		return "Close every other program that may have it open, or delete it yourself. Then " +
+			"start HayChat again."
 	case .ReadFailed:
 		return "Check that the disk is there and that you may read the file, then start again."
 	case .UTF16:
@@ -183,8 +204,12 @@ ConfigError_dialogText :: proc(err: ConfigError) -> string {
 			CONFIG_ERROR_DOCS_SECTION,
 		),
 	}
+	shown := paragraphs[:]
+	if ConfigError_isDeletion(err) {
+		shown = paragraphs[:2]
+	}
 	builder := strings.builder_make(context.temp_allocator)
-	for paragraph, index in paragraphs {
+	for paragraph, index in shown {
 		if index > 0 {
 			strings.write_string(&builder, "\n\n")
 		}
@@ -202,6 +227,11 @@ ConfigError_dialogText :: proc(err: ConfigError) -> string {
 	return strings.to_string(builder)
 }
 
+// Whether the profile is being deleted and there is nothing wrong with the file.
+ConfigError_isDeletion :: proc(err: ConfigError) -> bool {
+	return err.kind == .Deleted || err.kind == .NotDeleted
+}
+
 // The harness's startup_failed failure.
 ConfigError_failure :: proc(err: ConfigError) -> string {
 	#partial switch err.kind {
@@ -209,6 +239,10 @@ ConfigError_failure :: proc(err: ConfigError) -> string {
 		return "ConfigNotSaved"
 	case .Newer:
 		return "ConfigNewer"
+	case .Deleted:
+		return "ProfileDeleted"
+	case .NotDeleted:
+		return "ProfileNotDeleted"
 	}
 	return "ConfigUnreadable"
 }

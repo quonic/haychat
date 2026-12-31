@@ -116,7 +116,8 @@ appShowProfileLockedError :: proc() {
 @(private = "file")
 appShowConfigError :: proc(err: ConfigError) {
 	message := strings.clone_to_cstring(ConfigError_dialogText(err), context.temp_allocator)
-	_ = SDL.ShowSimpleMessageBox({.ERROR}, "HayChat", message, nil)
+	flags: SDL.MessageBoxFlags = {.INFORMATION} if err.kind == .Deleted else {.ERROR}
+	_ = SDL.ShowSimpleMessageBox(flags, "HayChat", message, nil)
 }
 
 AppOptions :: struct {
@@ -441,6 +442,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 		if State_pollAccountPassphrase(&state) {
 			redraw = true
 		}
+		if State_pollDeleteEverything(&state) {
+			redraw = true
+		}
 		// A link another process passed on shows its confirmation, in front of the browser it was
 		// opened in. A scripted window stays where it is.
 		if State_pollLinkHandoff(&state) {
@@ -527,6 +531,9 @@ runApp :: proc(options: AppOptions = {}) -> bool {
 					time.tick_now(),
 				)
 			}
+		}
+		if state.everything.closes {
+			break
 		}
 		// What the frame drew becomes the quality each stream is asked for (design 9.2).
 		videoWantedWait = State_videoUpdateWanted(&state, u64(SDL.GetTicks()))

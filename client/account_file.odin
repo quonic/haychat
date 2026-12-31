@@ -43,7 +43,6 @@ ACCOUNT_FILE_MAX_BYTES ::
 	ACCOUNT_FILE_LISTS_OFFSET + 1 + 255 * (2 + common.DEVICE_LIST_MAX_BYTES)
 
 // One of another account, or one that cannot be read, is moved out of the way and not replaced.
-@(private = "file")
 ACCOUNT_FILE_KEPT_PREFIX :: "account.dat.kept-"
 
 // An opened account.dat. Everything borrowed from the bytes that were read.

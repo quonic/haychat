@@ -93,6 +93,10 @@ viewDevices :: proc(state: ^State, ctx: ^ui.Context, area: ui.Rect) {
 		if viewTellMembers(state, ctx, &column) {
 			click.action = .Lost
 		}
+	case .Delete:
+		if viewDeleteEverything(state, ctx, &column) {
+			click.action = .Back
+		}
 	}
 	contentH := column.y + ui.dp(ctx, SETTINGS_SECTION_GAP) - top
 	ui.scrollEnd(ctx, scrollID, area)
@@ -378,6 +382,7 @@ deviceNoticeButtons :: proc(
 	switch notice.kind {
 	case .None:
 	case .Removed:
+		append(&buttons, DeviceNoticeButton{.DeleteAll, "Delete everything on this computer…"})
 	case .Returnable:
 		append(&buttons, DeviceNoticeButton{.AddAgain, "Add this computer again"})
 	case .WhichGoes:

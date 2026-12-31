@@ -1,0 +1,364 @@
+package client
+
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:time"
+
+// Deletes everything that HayChat keeps on this computer (#86 MD6, docs/plan/
+// 2026-12-24-multi-device.md, 12.2): what the user asks for on a computer that was removed from
+// the account (delete_everything.odin). Here are only the files.
+//
+// A deletion that is cut off, by a crash or a power cut, must not leave a profile that a later
+// start takes for a new one, with a new account beside the old messages. So first of all a mark is
+// written to the disk (PROFILE_DELETE_MARK_NAME), and it goes last. loadConfig, which every start
+// goes through, finishes what a mark says and loads nothing.
+//
+// Nothing outside the profile is ever touched. Each step goes from a directory that is open to a
+// name in it (delete_files_linux.odin, delete_files_windows.odin) and follows no link: a link is
+// deleted itself, and what it leads to is left and named. In the profile's own directory only the
+// names that HayChat gives are deleted. A file that somebody else put there is left and named too.
+//
+// The keys go first. Without storage.key the messages and the key stores that are still there
+// cannot be read by anybody, and without config.json and account.dat nobody has the account's key.
+// Nothing is written over before it is deleted: an SSD, and many file systems, put the new bytes
+// somewhere else, so that HayChat could not promise what it seems to do.
+
+PROFILE_DELETE_MARK_NAME :: "delete-everything"
+
+// The order in which they go.
+@(private = "file")
+ProfileFileKind :: enum u8 {
+	StorageKey,
+	Account,
+	Temporary,
+	KeyStores,
+	Messages,
+	Last, // the mark, and then the lock
+	NotOurs,
+}
+
+ProfileRestKind :: enum u8 {
+	NotDeleted, // cause says why. HayChat goes on with it at the next start
+	NotOurs, // HayChat did not make it
+	Linked, // path was a link, which is gone, to target, which is not
+	EmptyDirectory, // Somebody has it open, say
+}
+
+// Something that a deletion left behind.
+ProfileRest :: struct {
+	kind:   ProfileRestKind,
+	path:   string, // Owned
+	target: string, // Owned
+	cause:  os.Error,
+}
+
+ProfileDeletion :: struct {
+	rest:   [dynamic]ProfileRest,
+	// Those of rest's kinds that it has no room for (PROFILE_REST_MAX).
+	more:   int,
+	failed: bool, // Something is .NotDeleted
+	waited: time.Duration,
+}
+
+PROFILE_REST_MAX :: 20
+// How deep directories may be in one another. HayChat's own go down to three.
+@(private = "file")
+PROFILE_DELETE_DEPTH_MAX :: 32
+// Windows does not delete a file that somebody has open, and a virus scanner often has one for a
+// moment. How long one deletion waits for that in all.
+@(private = "file")
+PROFILE_DELETE_WAIT_MAX :: 3 * time.Second
+@(private = "file")
+PROFILE_DELETE_WAIT_STEP :: 50 * time.Millisecond
+
+ProfileDeletion_deinit :: proc(deletion: ^ProfileDeletion) {
+	for rest in deletion.rest {
+		delete(rest.path)
+		delete(rest.target)
+	}
+	delete(deletion.rest)
+	deletion^ = {}
+}
+
+@(private = "file")
+profileFileKind :: proc(name: string) -> ProfileFileKind {
+	switch name {
+	case STORAGE_KEY_FILE_NAME:
+		return .StorageKey
+	case "config.json", ACCOUNT_FILE_NAME:
+		return .Account
+	case LINK_HANDOFF_FILE, LINK_INSTANCE_FILE:
+		return .Temporary
+	case PROFILE_DELETE_MARK_NAME, PROFILE_LOCK_FILE_NAME:
+		return .Last
+	}
+	isOurs :: proc(name, prefix: string) -> bool {
+		return len(keyBackupImportID(name, prefix)) > 0
+	}
+	switch {
+	case isOurs(name, STORAGE_KEY_FILE_NAME + STORAGE_KEY_DAMAGED_SUFFIX):
+		return .StorageKey
+	case isOurs(name, ACCOUNT_FILE_KEPT_PREFIX), isOurs(name, STAGED_ACCOUNT_PREFIX):
+		return .Account
+	case leftoverNameIsOurs(name), windowRaiseNameIsOurs(name):
+		return .Temporary
+	}
+	for names, part in KEY_BACKUP_PARTS {
+		if name == names.directory ||
+		   isOurs(name, names.stagingPrefix) ||
+		   isOurs(name, names.retiredPrefix) {
+			return part == .KeyStores ? .KeyStores : .Messages
+		}
+	}
+	return .NotOurs
+}
+
+// Writes the mark. Only when it is on the disk may anything be deleted: after an error nothing is,
+// and the profile is as it was.
+profileDeleteBegin :: proc(profileDir: string) -> os.Error {
+	path := joinPath(profileDir, PROFILE_DELETE_MARK_NAME)
+	defer delete(path)
+	writeFileAtomically(path, nil, {.Flush}) or_return
+	if err := syncDirectory(profileDir); err != nil {
+		os.remove(path)
+		return err
+	}
+	return nil
+}
+
+// Whether a deletion of this profile was begun and has not come to its end.
+profileDeleteIsBegun :: proc(profileDir: string) -> bool {
+	path := joinPath(profileDir, PROFILE_DELETE_MARK_NAME)
+	defer delete(path)
+	info, err := os.lstat(path, context.temp_allocator)
+	return err == nil && info.type == .Regular
+}
+
+// Deletes what HayChat has in profileDir, as far as it can, and says what is left. Nothing in it
+// may be open. When everything is gone the mark, the lock and the directory go too, and this process's
+// lock on the profile is released: HayChat can then be started here like for the first time.
+//
+// May take seconds, so it is not for the window's thread. It can be called again.
+profileDelete :: proc(profileDir: string) -> (deletion: ProfileDeletion) {
+	directory, openErr := deleteDirectoryOpen(profileDir)
+	if openErr != nil {
+		if openErr != .Not_Exist {
+			ProfileDeletion_add(&deletion, .NotDeleted, profileDir, cause = openErr)
+		}
+		return
+	}
+	defer deleteDirectoryClose(&directory)
+	names, readErr := deleteDirectoryNames(&directory)
+	defer profileDeleteNames(&names)
+	if readErr != nil {
+		ProfileDeletion_add(&deletion, .NotDeleted, profileDir, cause = readErr)
+		return
+	}
+	slice.sort(names[:])
+	for kind in ProfileFileKind.StorageKey ..= ProfileFileKind.Messages {
+		for name in names {
+			if profileFileKind(name) == kind {
+				path := joinPath(profileDir, name)
+				defer delete(path)
+				ProfileDeletion_tree(&deletion, &directory, name, path, 0)
+			}
+		}
+		// So that a power cut does not bring the keys back while the rest goes.
+		if err := syncDirectory(profileDir); err != nil {
+			fmt.println("[Warning] The profile's folder could not be written to the disk:", err)
+		}
+	}
+	for name in names {
+		if profileFileKind(name) == .NotOurs {
+			path := joinPath(profileDir, name)
+			defer delete(path)
+			ProfileDeletion_add(&deletion, .NotOurs, path)
+		}
+	}
+	if deletion.failed {
+		return
+	}
+	for name in ([]string{PROFILE_DELETE_MARK_NAME, PROFILE_LOCK_FILE_NAME}) {
+		if slice.contains(names[:], name) {
+			path := joinPath(profileDir, name)
+			defer delete(path)
+			ProfileDeletion_tree(&deletion, &directory, name, path, 0)
+			if deletion.failed {
+				return
+			}
+		}
+	}
+	profileLockReleaseForProcess()
+	// The directory, when nothing else is in it. It stays when it is a link of the user's.
+	deleteDirectoryClose(&directory)
+	_ = deleteEmptyDirectory(profileDir)
+	return
+}
+
+@(private = "file")
+profileDeleteNames :: proc(names: ^[dynamic]string) {
+	for name in names {
+		delete(name)
+	}
+	delete(names^)
+}
+
+@(private = "file")
+ProfileDeletion_add :: proc(
+	deletion: ^ProfileDeletion,
+	kind: ProfileRestKind,
+	path: string,
+	target := "",
+	cause: os.Error = nil,
+) {
+	deletion.failed ||= kind == .NotDeleted
+	if len(deletion.rest) >= PROFILE_REST_MAX {
+		deletion.more += 1
+		return
+	}
+	append(
+		&deletion.rest,
+		ProfileRest {
+			kind = kind,
+			path = strings.clone(path),
+			target = strings.clone(target),
+			cause = cause,
+		},
+	)
+}
+
+// Deletes name in parent, and if it is a directory everything in it. path is for what is said
+// about it.
+@(private = "file")
+ProfileDeletion_tree :: proc(
+	deletion: ^ProfileDeletion,
+	parent: ^DeleteDirectory,
+	name, path: string,
+	depth: int,
+) {
+	directory, isDirectory, openErr := deleteDirectoryInside(parent, name)
+	if openErr != nil {
+		if openErr != .Not_Exist {
+			ProfileDeletion_add(deletion, .NotDeleted, path, cause = openErr)
+		}
+		return
+	}
+	if !isDirectory {
+		target, _ := os.read_link(path, context.allocator)
+		defer delete(target)
+		if err := ProfileDeletion_entry(deletion, parent, name, path, false); err != nil {
+			ProfileDeletion_add(deletion, .NotDeleted, path, cause = err)
+		} else if len(target) > 0 {
+			ProfileDeletion_add(deletion, .Linked, path, target)
+		}
+		return
+	}
+	defer deleteDirectoryClose(&directory)
+	names, readErr := deleteDirectoryNames(&directory)
+	defer profileDeleteNames(&names)
+	if readErr != nil || depth >= PROFILE_DELETE_DEPTH_MAX {
+		ProfileDeletion_add(deletion, .NotDeleted, path, cause = readErr)
+		return
+	}
+	before := len(deletion.rest) + deletion.more
+	for inside in names {
+		insidePath := joinPath(path, inside)
+		defer delete(insidePath)
+		ProfileDeletion_tree(deletion, &directory, inside, insidePath, depth + 1)
+	}
+	deleteDirectoryClose(&directory)
+	err := ProfileDeletion_entry(deletion, parent, name, path, true)
+	// Otherwise what is in it was named.
+	if err != nil && len(deletion.rest) + deletion.more == before {
+		ProfileDeletion_add(deletion, .EmptyDirectory, path, cause = err)
+	}
+}
+
+// Deletes one entry, and on Windows waits for whoever has it open.
+@(private = "file")
+ProfileDeletion_entry :: proc(
+	deletion: ^ProfileDeletion,
+	parent: ^DeleteDirectory,
+	name, path: string,
+	isDirectory: bool,
+) -> os.Error {
+	for {
+		fileWriteStep(.Delete, path) or_return
+		err, again := deleteDirectoryEntry(parent, name, isDirectory)
+		if err == nil || err == .Not_Exist {
+			return nil
+		}
+		if !again || deletion.waited >= PROFILE_DELETE_WAIT_MAX {
+			return err
+		}
+		time.sleep(PROFILE_DELETE_WAIT_STEP)
+		deletion.waited += PROFILE_DELETE_WAIT_STEP
+	}
+}
+
+// ── At a start ───────────────────────────────────────────────────
+
+// Goes on with a deletion that did not come to its end. kind is .None when there is none, and
+// otherwise the client must not start on what is left of the profile.
+profileDeleteFinish :: proc(profileDir: string) -> (err: ConfigError) {
+	if !profileDeleteIsBegun(profileDir) {
+		return
+	}
+	fmt.println("[Info] Going on with deleting everything in", profileDir)
+	deletion := profileDelete(profileDir)
+	defer ProfileDeletion_deinit(&deletion)
+	for rest in deletion.rest {
+		fmt.println("[Warning]", ProfileRest_text(rest))
+		if rest.kind == .NotDeleted && err.kind == .None {
+			err = {
+				kind  = .NotDeleted,
+				path  = strings.clone(rest.path),
+				cause = rest.cause,
+			}
+		}
+	}
+	if err.kind == .None {
+		err = {
+			kind = .Deleted,
+			path = strings.clone(profileDir),
+		}
+	}
+	return
+}
+
+// What is left and why, for the user: one line without a full stop. In the temporary allocator.
+ProfileRest_text :: proc(rest: ProfileRest) -> string {
+	switch rest.kind {
+	case .NotDeleted:
+		return fmt.tprintf("%s: %s", rest.path, profileDeleteErrorText(rest.cause))
+	case .NotOurs:
+		return fmt.tprintf("%s: HayChat did not make it", rest.path)
+	case .Linked:
+		return fmt.tprintf("%s: %s was only a link to it", rest.target, rest.path)
+	case .EmptyDirectory:
+		return fmt.tprintf("%s: an empty folder that could not be deleted", rest.path)
+	}
+	return ""
+}
+
+profileDeleteErrorText :: proc(cause: os.Error) -> string {
+	PERMISSION :: "HayChat may not delete it"
+	#partial switch code in cause {
+	case nil:
+		return "there are too many folders in one another"
+	case os.Platform_Error:
+		when ODIN_OS == .Windows {
+			if fileErrorIsBlocked(cause) {
+				return "another program has it open, or HayChat may not delete it"
+			}
+		} else {
+			EPERM, EACCES :: 1, 13
+			if i32(code) == EPERM || i32(code) == EACCES {
+				return PERMISSION
+			}
+		}
+	}
+	return os.error_string(cause)
+}

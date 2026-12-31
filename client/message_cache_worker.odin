@@ -940,7 +940,6 @@ messageCacheWriteKeyStores :: proc(worker: ^MessageCacheWorker) {
 
 // ── storage.key ──────────────────────────────────────────────────
 
-@(private = "file")
 STORAGE_KEY_DAMAGED_SUFFIX :: ".damaged-"
 
 // The client writes it 0600. A copied profile, or an archive that was unpacked, may have made it

@@ -26,8 +26,8 @@ testAtomicFileFailures :: proc(t: ^testing.T) {
 	assert(os.write_entire_file(path, "old") == nil, "expected the old file")
 	defer fileWriteTestHook = nil
 	for step in FileWriteStep {
-		if step == .SyncDirectory {
-			continue // the caller's
+		if step == .SyncDirectory || step == .Delete {
+			continue // the caller's, and no part of a write
 		}
 		failingStep = step
 		fileWriteTestHook = failAtStep

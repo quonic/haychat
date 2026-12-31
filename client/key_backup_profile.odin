@@ -53,20 +53,18 @@ KeyBackupPart :: enum u8 {
 	MessageCache,
 }
 
-@(private = "file")
 KeyBackupPartNames :: struct {
 	directory:     string,
 	stagingPrefix: string,
 	retiredPrefix: string,
 }
 
-@(private = "file", rodata)
+@(rodata)
 KEY_BACKUP_PARTS := [KeyBackupPart]KeyBackupPartNames {
 	.KeyStores    = {KEY_STORE_DIR_NAME, KEY_BACKUP_STAGING_PREFIX, KEY_BACKUP_RETIRED_PREFIX},
 	.MessageCache = {MESSAGE_CACHE_DIR_NAME, "cache.import-", "cache.old-"},
 }
 
-@(private = "file")
 joinPath :: proc(dir, name: string) -> string {
 	when ODIN_OS == .Windows {
 		return strings.concatenate({dir, "\\", name})
@@ -79,7 +77,6 @@ joinPath :: proc(dir, name: string) -> string {
 // account.import-<random>, and step 3 renames that to account.dat, over the old account's. Without
 // one in the backup step 3 only deletes the old account's. Until then the profile uses it under the
 // name it has (accountFilePath).
-@(private = "file")
 STAGED_ACCOUNT_PREFIX :: "account.import-"
 
 // Where the locked account key of the import that config names is staged, or "" without an import.
@@ -99,7 +96,6 @@ keyBackupStagedCachePath :: proc(profileDir, importID: string) -> string {
 
 // The random part (borrowed) of the name an import gave a directory: exactly prefix and what
 // newRandomName makes. "" for any other name.
-@(private = "file")
 keyBackupImportID :: proc(name, prefix: string) -> string {
 	id := strings.trim_prefix(name, prefix)
 	return id if len(id) < len(name) && randomNameIsValid(id) else ""

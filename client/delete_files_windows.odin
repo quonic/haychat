@@ -1,0 +1,192 @@
+package client
+
+import "core:os"
+import "core:strings"
+import win "core:sys/windows"
+
+// The Windows half of delete_profile.odin. Windows has no call that takes a directory and a name in
+// it. But a directory that is open without FILE_SHARE_DELETE can be neither renamed nor deleted, so
+// as long as it is, its path leads to it and to nothing else. A link or a junction is told by its
+// own attributes (a reparse point), before it is opened and again on what was opened.
+
+DeleteDirectory :: struct {
+	handle: win.HANDLE,
+	path:   string, // Owned, verbatim (windows_path.odin)
+}
+
+// The profile itself may be a link: where it is was the user's choice.
+deleteDirectoryOpen :: proc(path: string) -> (directory: DeleteDirectory, err: os.Error) {
+	absolute := os.get_absolute_path(path, context.allocator) or_return
+	defer delete(absolute)
+	verbatim := windowsVerbatimPath(absolute)
+	handle := deleteOpenHandle(verbatim, 0)
+	if handle == win.INVALID_HANDLE_VALUE {
+		err = deleteLastError()
+		delete(verbatim)
+		return
+	}
+	return {handle, verbatim}, nil
+}
+
+// name in parent, opened when it is a directory. Anything else, a link to one too, is none.
+deleteDirectoryInside :: proc(
+	parent: ^DeleteDirectory,
+	name: string,
+) -> (
+	directory: DeleteDirectory,
+	isDirectory: bool,
+	err: os.Error,
+) {
+	path := strings.concatenate({parent.path, "\\", name})
+	attributes := win.GetFileAttributesW(deleteWide(path))
+	if attributes == win.INVALID_FILE_ATTRIBUTES {
+		err = deleteLastError()
+		delete(path)
+		return
+	}
+	if !deleteIsPlainDirectory(attributes) {
+		delete(path)
+		return
+	}
+	handle := deleteOpenHandle(path, win.FILE_FLAG_OPEN_REPARSE_POINT)
+	if handle == win.INVALID_HANDLE_VALUE {
+		err = deleteLastError()
+		delete(path)
+		return
+	}
+	information: win.BY_HANDLE_FILE_INFORMATION
+	if !win.GetFileInformationByHandle(handle, &information) {
+		err = deleteLastError()
+	}
+	if err != nil || !deleteIsPlainDirectory(information.dwFileAttributes) {
+		win.CloseHandle(handle)
+		delete(path)
+		return
+	}
+	return {handle, path}, true, nil
+}
+
+// Also after an error, so far as they were read. The caller frees them.
+deleteDirectoryNames :: proc(
+	directory: ^DeleteDirectory,
+) -> (
+	names: [dynamic]string,
+	err: os.Error,
+) {
+	pattern := strings.concatenate({directory.path, "\\*"})
+	defer delete(pattern)
+	found: win.WIN32_FIND_DATAW
+	search := win.FindFirstFileW(deleteWide(pattern), &found)
+	if search == win.INVALID_HANDLE_VALUE {
+		return names, deleteLastError()
+	}
+	defer win.FindClose(search)
+	for {
+		name, nameErr := win.wstring_to_utf8(
+			cstring16(&found.cFileName[0]),
+			-1,
+			context.allocator,
+		)
+		if nameErr != nil || name == "." || name == ".." {
+			delete(name)
+		} else {
+			append(&names, name)
+		}
+		if !win.FindNextFileW(search, &found) {
+			code := win.GetLastError()
+			return names, nil if code == win.ERROR_NO_MORE_FILES else os.Platform_Error(code)
+		}
+	}
+}
+
+// again: another try may go better.
+deleteDirectoryEntry :: proc(
+	parent: ^DeleteDirectory,
+	name: string,
+	isDirectory: bool,
+) -> (
+	err: os.Error,
+	again: bool,
+) {
+	path := strings.concatenate({parent.path, "\\", name})
+	defer delete(path)
+	wide := deleteWide(path)
+	attributes := win.GetFileAttributesW(wide)
+	if attributes == win.INVALID_FILE_ATTRIBUTES {
+		return deleteLastError(), false
+	}
+	if attributes & win.FILE_ATTRIBUTE_READONLY != 0 {
+		// Of the link itself, if it is one.
+		win.SetFileAttributesW(wide, attributes &~ win.FILE_ATTRIBUTE_READONLY)
+	}
+	// A link or a junction to a directory is deleted like an empty one, and what it leads to stays.
+	deleted :=
+		attributes & win.FILE_ATTRIBUTE_DIRECTORY != 0 \
+		? win.RemoveDirectoryW(wide) \
+		: win.DeleteFileW(wide)
+	if deleted {
+		return nil, false
+	}
+	err = deleteLastError()
+	// A directory is not empty as long as somebody has a deleted file in it open.
+	DIR_NOT_EMPTY, DELETE_PENDING :: os.Platform_Error(145), os.Platform_Error(303)
+	return err, fileErrorIsBlocked(err) || err == DIR_NOT_EMPTY || err == DELETE_PENDING
+}
+
+// Not through a link: one that is the profile stays, like the directory that it leads to.
+deleteEmptyDirectory :: proc(path: string) -> os.Error {
+	absolute := os.get_absolute_path(path, context.allocator) or_return
+	defer delete(absolute)
+	verbatim := windowsVerbatimPath(absolute)
+	defer delete(verbatim)
+	wide := deleteWide(verbatim)
+	if !deleteIsPlainDirectory(win.GetFileAttributesW(wide)) || win.RemoveDirectoryW(wide) {
+		return nil
+	}
+	return deleteLastError()
+}
+
+deleteDirectoryClose :: proc(directory: ^DeleteDirectory) {
+	if len(directory.path) > 0 {
+		win.CloseHandle(directory.handle)
+		delete(directory.path)
+	}
+	directory^ = {}
+}
+
+@(private = "file")
+deleteIsPlainDirectory :: proc(attributes: win.DWORD) -> bool {
+	return(
+		attributes != win.INVALID_FILE_ATTRIBUTES &&
+		attributes & win.FILE_ATTRIBUTE_DIRECTORY != 0 &&
+		attributes & win.FILE_ATTRIBUTE_REPARSE_POINT == 0 \
+	)
+}
+
+@(private = "file")
+deleteOpenHandle :: proc(path: string, flags: win.DWORD) -> win.HANDLE {
+	return win.CreateFileW(
+		deleteWide(path),
+		win.FILE_LIST_DIRECTORY | win.FILE_READ_ATTRIBUTES,
+		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE,
+		nil,
+		win.OPEN_EXISTING,
+		win.FILE_FLAG_BACKUP_SEMANTICS | flags,
+		nil,
+	)
+}
+
+@(private = "file")
+deleteWide :: proc(path: string) -> win.LPCWSTR {
+	return win.utf8_to_wstring(path, context.temp_allocator)
+}
+
+@(private = "file")
+deleteLastError :: proc() -> os.Error {
+	code := win.GetLastError()
+	switch code {
+	case win.ERROR_FILE_NOT_FOUND, win.ERROR_PATH_NOT_FOUND:
+		return .Not_Exist
+	}
+	return os.Platform_Error(code)
+}

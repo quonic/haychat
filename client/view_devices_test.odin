@@ -79,7 +79,9 @@ DevicesViewTest_frame :: proc(test: ^DevicesViewTest) {
 	state := test.other != nil ? test.other : &test.state
 	ui.beginFrame(&test.ctx)
 	area := ui.Rect{0, 0, 1280, 900}
-	if state.settingsOpen {
+	if State_isDeleted(state) {
+		viewDeleted(state, &test.ctx, area)
+	} else if state.settingsOpen {
 		viewDevices(state, &test.ctx, {432, 100, 480, 700})
 	} else if test.stripRoomID != 0 {
 		serverID := state.selected_server_id

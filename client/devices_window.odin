@@ -25,6 +25,7 @@ DevicesPage :: enum u8 {
 	OldFiles, // Key backups that open with an older one
 	Lost, // What a lost computer did, and what may stay (lost_window.odin)
 	Tell, // A message to the members of an encrypted room about it
+	Delete, // Everything on this computer, which was removed (view_delete_everything.odin)
 }
 
 DevicesForm :: struct {
@@ -269,8 +270,7 @@ State_placeIsFree :: proc(state: ^State) -> bool {
 State_ownDeviceNotice :: proc(state: ^State) -> (notice: OwnDeviceNotice) {
 	buffer: [common.DEVICES_ACTIVE_MAX]common.DeviceEntry
 	devices := State_activeDevices(state, &buffer)
-	// The account key's own entry is removed when the account gets its passphrase. An old copy that
-	// still goes by it is not a computer that somebody removed.
+	// Not a computer that somebody removed (State_wasRemoved).
 	isLeft := state.ownDevices.choosing && State_accountKeyWasLeft(state)
 	if State_ownDeviceStanding(state) == .Removed && !isLeft {
 		notice.title = "This computer was removed from your account."
@@ -419,6 +419,7 @@ OwnDeviceAnswer :: enum u8 {
 	ShowFiles,
 	Try,
 	ShowLost,
+	DeleteAll, // Delete everything on this computer
 }
 
 // Does what a button of the notice says.
@@ -499,6 +500,8 @@ State_answerDeviceNotice :: proc(
 		// It is on the account, and it was not the user.
 		State_openDevices(state)
 		State_devicesAskRemove(state, notice.device, .Lost)
+	case .DeleteAll:
+		State_askDeleteEverything(state)
 	}
 	if text := deviceChangeText(change); len(text) > 0 {
 		if !state.settingsOpen {
