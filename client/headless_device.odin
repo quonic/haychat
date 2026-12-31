@@ -87,7 +87,6 @@ HEADLESS_DEVICE_STANDING_NAMES := [OwnDeviceStanding]string {
 	.NoRoom  = "no_room",
 }
 
-@(private = "file")
 headlessDeviceHex :: proc(key: common.DevicePublicKeyBytes) -> string {
 	builder := strings.builder_make(context.temp_allocator)
 	for value in key {
@@ -199,6 +198,7 @@ headlessUseAccountKey :: proc(
 	use: AccountKeyUse,
 	device := common.DevicePublicKeyBytes{},
 	newPassphrase := "",
+	since: u64 = 0,
 ) -> (
 	problem: string,
 ) {
@@ -213,7 +213,7 @@ headlessUseAccountKey :: proc(
 	job := State_newAccountKeyJob(state, harness.accountPassphrase, newPassphrase)
 	defer accountKeyJobFree(job)
 	common.wipeAndDeleteString(&harness.accountPassphrase)
-	job.use, job.device = use, device
+	job.use, job.device, job.since = use, device, since
 	accountKeyJobWork(job)
 	_, problem = State_finishAccountKeyJob(state, job)
 	return problem
@@ -284,25 +284,26 @@ State_writeCopyAsDevice :: proc(
 	return deviceKey, ""
 }
 
-// The active device whose key starts with prefix.
-@(private = "file")
+// The active device whose key starts with prefix, or with removedToo any.
 headlessFindDevice :: proc(
 	state: ^State,
 	prefix: string,
+	removedToo := false,
 ) -> (
 	deviceKey: common.DevicePublicKeyBytes,
 	errorText: string,
 ) {
 	count := 0
 	for device in State_ownDeviceLists(state).devices {
-		if device.removedAt == 0 &&
+		if (device.removedAt == 0 || removedToo) &&
 		   strings.has_prefix(headlessDeviceHex(device.deviceKey), prefix) {
 			deviceKey = device.deviceKey
 			count += 1
 		}
 	}
 	if count != 1 {
-		return {}, fmt.tprintf("%d active devices have a key that starts so", count)
+		what := removedToo ? "devices" : "active devices"
+		return {}, fmt.tprintf("%d %s have a key that starts so", count, what)
 	}
 	return deviceKey, ""
 }

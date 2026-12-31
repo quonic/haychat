@@ -2199,9 +2199,6 @@ State_roomChainsRetrySetup :: proc(state: ^State) {
 // What a room's composer says while messages wait for encryption and a few tries failed (#285),
 // or "".
 State_roomKeyRetryText :: proc(state: ^State, serverID, roomID: int) -> string {
-	if note := State_roomLostNote(state, serverID, roomID); len(note) > 0 {
-		return note // before the user writes something that waits
-	}
 	room := State_findRoomChains(state, serverID, roomID)
 	if room == nil || len(room.queued) == 0 {
 		return ""

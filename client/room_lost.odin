@@ -302,6 +302,18 @@ State_roomLostHolds :: proc(state: ^State, serverID, roomID: int) -> bool {
 	return false
 }
 
+// Whether the user said of whom this entry of the log let in that they may stay.
+State_roomLostEntryStays :: proc(state: ^State, serverID, roomID, version: int) -> bool {
+	if lost := State_roomLost(state, serverID, roomID); lost != nil {
+		for question in lost.questions {
+			if question.member.version == version {
+				return question.status == .Stays
+			}
+		}
+	}
+	return false
+}
+
 RoomLostQuestion_holds :: proc(question: RoomLostQuestion) -> bool {
 	return question.status != .Stays && question.deeds & ROOM_LOST_HOLDS != {}
 }

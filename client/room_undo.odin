@@ -446,18 +446,18 @@ State_lostQuestionText :: proc(state: ^State, place: RoomLostPlace) -> string {
 	whom := common.nameInText(State_roomLogUserName(state, serverID, place.userID))
 	parts: [dynamic; 2]string
 	if .LetIn in place.deeds {
-		append(&parts, fmt.tprintf("%s added %s to %s%s", memberBy, whom, room, memberOn))
+		append(&parts, fmt.tprintf("%s added %s to %s%s.", memberBy, whom, room, memberOn))
 	} else if .TookOut in place.deeds {
-		append(&parts, fmt.tprintf("%s took %s out of %s%s", memberBy, whom, room, memberOn))
+		append(&parts, fmt.tprintf("%s took %s out of %s%s.", memberBy, whom, room, memberOn))
 	}
 	if .MadeManager in place.deeds {
-		text := "%s made %s a manager of %s%s"
+		text := "%s made %s a manager of %s%s."
 		append(&parts, fmt.tprintf(text, managerBy, whom, room, managerOn))
 	} else if .TookManager in place.deeds {
-		text := "%s took the manager role from %s in %s%s"
+		text := "%s took the manager role from %s in %s%s."
 		append(&parts, fmt.tprintf(text, managerBy, whom, room, managerOn))
 	}
-	return fmt.tprintf("%s.", strings.join(parts[:], ", and ", context.temp_allocator))
+	return strings.join(parts[:], " ", context.temp_allocator)
 }
 
 // What becomes of the user's answer, for a line below the question, or "". Static or temporary.

@@ -35,7 +35,8 @@ AccountKeyJob :: struct {
 	parameters:    KeyBackupParameters,
 	// What the user asked for, to be done with the key.
 	use:           AccountKeyUse,
-	device:        common.DevicePublicKeyBytes, // Remove
+	device:        common.DevicePublicKeyBytes, // Remove and RemoveLost
+	since:         u64, // RemoveLost
 	// What became of it: privateKey is the account key, and newLocked has it.
 	err:           KeyBackupError,
 	newLocked:     LockedAccountKey,
@@ -389,6 +390,7 @@ State_useAccountKey :: proc(
 	privateKey: ^common.IdentityPrivateKeyBytes,
 	use: AccountKeyUse,
 	device := common.DevicePublicKeyBytes{},
+	since: u64 = 0,
 ) -> DeviceChange {
 	Config_openAccountKey(&state.config, privateKey)
 	crypto.zero_explicit(privateKey, size_of(privateKey^))
@@ -401,6 +403,8 @@ State_useAccountKey :: proc(
 		State_saveConfig(state)
 	case .Remove:
 		return State_removeDevice(state, device)
+	case .RemoveLost:
+		return State_removeLostDevice(state, device, since)
 	case .Replace:
 		return State_replaceChosenDevice(state)
 	case .BecomeDevice:
@@ -490,6 +494,6 @@ State_finishAccountKeyJob :: proc(
 			return .NotPossible, ACCOUNT_PASSPHRASE_OTHER_TEXT
 		}
 	}
-	change = State_useAccountKey(state, &job.privateKey, job.use, job.device)
+	change = State_useAccountKey(state, &job.privateKey, job.use, job.device, job.since)
 	return change, deviceChangeText(change)
 }

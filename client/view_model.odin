@@ -120,7 +120,12 @@ buildRoomView :: proc(state: ^State, allocator := context.temp_allocator) -> (vi
 					continue
 				}
 				// Protocol 55: a removed device let this person in.
-				note := State_roomLogRemovedDeviceText(state, serverID, line)
+				note := State_roomLogRemovedDeviceText(
+					state,
+					serverID,
+					state.selected_channel_id,
+					line,
+				)
 				if len(note) > 0 {
 					text = fmt.tprintf("%s\n%s", text, note)
 				}

@@ -408,7 +408,7 @@ testAManagerUndoesWhatAStolenLaptopDid :: proc(t: ^testing.T) {
 	)
 	State_roomLogsTick(desktop)
 	assert(writes(&net, .Desktop, "held") == {}, "expected nothing written while it is open")
-	note := State_roomKeyRetryText(desktop, SERVER, ROOM)
+	note := State_roomLostNote(desktop, SERVER, ROOM)
 	assert(strings.contains(note, "did 2 things in this room"), note)
 	assert(writes(&net, .Tower, "bob") != {}, "expected bob not to wait")
 
@@ -437,7 +437,7 @@ testAManagerUndoesWhatAStolenLaptopDid :: proc(t: ^testing.T) {
 		len(keys) == 1 && roomNetWraps(&net, keys[0]) == {.Desktop, .Tower, .Phone},
 		"expected what waited to go out, without a key for carol and the laptop",
 	)
-	assert(State_roomKeyRetryText(desktop, SERVER, ROOM) == "", "expected the note gone")
+	assert(State_roomLostNote(desktop, SERVER, ROOM) == "", "expected the note gone")
 	assert(
 		State_roomLogVerified(desktop, SERVER, ROOM).access == .AdminInvite,
 		"expected the rule as it was",
@@ -466,15 +466,27 @@ testAnAnswerCanBeChanged :: proc(t: ^testing.T) {
 	)
 	roomNetPost(&net, keys[0], .Desktop)
 	assert(len(roomChainTestOfKind(.SealedMessage)) == 1, "expected the message sent")
+	added := State_findRoomLog(desktop, SERVER, ROOM).events
+	line := added[len(added) - 2] // the last one is the removal of the laptop
+	assert(
+		State_roomLogRemovedDeviceText(desktop, SERVER, ROOM, line) ==
+		"User 53 was added by a computer that you lost. You said that this may stay.",
+		State_roomLogRemovedDeviceText(desktop, SERVER, ROOM, line),
+	)
 
 	roomNetAnswer(desktop, net.laptop, CAROL, false)
 	roomNetForget(&net)
 	State_roomLogsTick(desktop)
 	assert(len(roomChainTestAppended) == 1, "expected her taken out after all")
 	assert(
-		State_roomKeyRetryText(desktop, SERVER, ROOM) ==
+		State_roomLogRemovedDeviceText(desktop, SERVER, ROOM, line) ==
+		"User 53 was added by a computer that you lost.",
+		State_roomLogRemovedDeviceText(desktop, SERVER, ROOM, line),
+	)
+	assert(
+		State_roomLostNote(desktop, SERVER, ROOM) ==
 		"HayChat is about to remove User 53 from #secret. Your messages wait until that is done.",
-		State_roomKeyRetryText(desktop, SERVER, ROOM),
+		State_roomLostNote(desktop, SERVER, ROOM),
 	)
 	State_clearChatStatus(desktop)
 	refused := ClientTransportRuntimeEvent {
@@ -492,7 +504,7 @@ testAnAnswerCanBeChanged :: proc(t: ^testing.T) {
 	// The server never writes it.
 	desktop.e2eeNowOverrideMS += ROOM_UNDO_NOTE_MS
 	assert(State_roomLogsTick(desktop), "expected something new to say")
-	note := State_roomKeyRetryText(desktop, SERVER, ROOM)
+	note := State_roomLostNote(desktop, SERVER, ROOM)
 	assert(strings.has_prefix(note, "The server does not remove User 53 from #secret."), note)
 	assert(
 		slice.equal(State_roomMembersToTell(desktop, SERVER, ROOM)[:], []int{BOB}),
@@ -501,7 +513,7 @@ testAnAnswerCanBeChanged :: proc(t: ^testing.T) {
 	// Let Carol stay.
 	roomNetAnswer(desktop, net.laptop, CAROL, true)
 	State_roomLogsTick(desktop)
-	assert(State_roomKeyRetryText(desktop, SERVER, ROOM) == "", "expected the note gone")
+	assert(State_roomLostNote(desktop, SERVER, ROOM) == "", "expected the note gone")
 	roomNetForget(&net)
 	roomNetWrite(&net, .Desktop, "goes on")
 	assert(len(roomChainTestOfKind(.SealedMessage)) == 1, "expected the desktop to write again")
@@ -552,7 +564,7 @@ testAMemberAsksTheServer :: proc(t: ^testing.T) {
 	roomNetLose(&net, .Tower, net.phone)
 	roomNetAnswer(tower, net.phone, CAROL, false)
 	State_roomLogsTick(tower)
-	note := State_roomKeyRetryText(tower, SERVER, ROOM)
+	note := State_roomLostNote(tower, SERVER, ROOM)
 	assert(
 		len(asked) == 0 &&
 		note == "Only a manager can remove User 53 from #secret. You are not writing there until one does.",

@@ -77,6 +77,9 @@ ROOM_LOG_DEVICES_USED_UP_TEXT ::
 ROOM_LOG_DEVICE_NOT_LISTED_TEXT ::
 	"This device cannot take part in this room. The server has not added it to the member list."
 #assert(common.DEVICES_EVER_MAX == 64)
+ROOM_LOG_LOST_DEVICE_ADDED_FORMAT :: "%s was added by a computer that you lost."
+ROOM_LOG_LOST_DEVICE_STAYS_FORMAT ::
+	"%s was added by a computer that you lost. You said that this may stay."
 
 RoomLogStatus :: enum u8 {
 	Unknown, // Never fetched in this session
@@ -2416,14 +2419,23 @@ roomLogRights :: proc(state: ^State, serverID, roomID: int) -> (rights: RoomLogR
 // The grey line below an event line (temp), or "": the device that let somebody in has been removed
 // by its owner since, so perhaps it was somebody else who did it (D33). The account key is not one
 // of these devices: before an account had others it signed everything, and locking it says nothing
-// about that.
+// about that. The account's own computers know more when it was lost (room_lost.odin).
 State_roomLogRemovedDeviceText :: proc(
 	state: ^State,
-	serverID: int,
+	serverID, roomID: int,
 	line: RoomLogEventLine,
 ) -> string {
 	if line.action != .Add || line.actorUserID == 0 {
 		return ""
+	}
+	if line.actorUserID == State_selfUserID(state, serverID) {
+		if _, isLost := State_lostDevice(state, line.actorDeviceKey); isLost {
+			target := common.nameInText(State_roomLogUserName(state, serverID, line.targetUserID))
+			if State_roomLostEntryStays(state, serverID, roomID, line.version) {
+				return fmt.tprintf(ROOM_LOG_LOST_DEVICE_STAYS_FORMAT, target)
+			}
+			return fmt.tprintf(ROOM_LOG_LOST_DEVICE_ADDED_FORMAT, target)
+		}
 	}
 	known, ok := State_accountDevices(state, serverID, line.actorUserID).?
 	if !ok || common.IdentityPublicKeyBytes(line.actorDeviceKey) == known.accountKey {

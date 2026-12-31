@@ -461,8 +461,20 @@ testTheDialogNamesTheComputerThatCompared :: proc(t: ^testing.T) {
 		view.markLabel == "Mark as verified here too",
 		fmt.tprintf("expected both named, got %q", view.stateText),
 	)
-	State_nameDevice(state, phone.device.key, "Phone")
 	hand(&net, laptop, OwnTestNet_say(&net, phone, .A, {ownTestContactItem(marked)}))
+	// A name that it gave itself is not taken for one that the user gave it here.
+	key := phone.device.key
+	assert(Config_learnDeviceName(&state.config, key, key, "Desk", 5, 5), "expected the name")
+	view = buildVerifyDialogView(state)
+	assert(
+		view.stateText ==
+		fmt.tprintf(
+			"You compared the numbers on Desk (named on that computer itself), on %s or earlier.",
+			day,
+		),
+		fmt.tprintf("expected to read who gave the name, got %q", view.stateText),
+	)
+	State_nameDevice(state, phone.device.key, "Phone")
 	view = buildVerifyDialogView(state)
 	assert(
 		view.stateText ==

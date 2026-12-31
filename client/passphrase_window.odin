@@ -19,6 +19,7 @@ AccountKeyUse :: enum u8 {
 	Protect, // The account's first passphrase, or another one
 	Try, // Do you still know it?
 	Remove, // device
+	RemoveLost, // The same, because it was lost or stolen (lost_devices.odin)
 	Replace, // The computer that was chosen goes, and this one takes its place
 	BecomeDevice, // Yes, there is a copy of this profile
 	AddAgain, // This computer was removed, or there is a place for it now
@@ -28,7 +29,8 @@ AccountKeyUse :: enum u8 {
 
 AccountPassphrase :: struct {
 	use:        AccountKeyUse, // Of the page on screen
-	device:     common.DevicePublicKeyBytes, // Remove
+	device:     common.DevicePublicKeyBytes, // Remove and RemoveLost
+	since:      u64, // RemoveLost: from when on somebody else may have had it, or 0
 	// The passphrase of now, or that of the key backup at backupPath; the new one, twice. All
 	// three are ui.passwordInput's buffers.
 	current:    [dynamic]u8,
@@ -297,7 +299,7 @@ State_passphraseConfirm :: proc(state: ^State) {
 		state.devices.page == .Protect ? string(form.fresh[:]) : "",
 		form.fromBackup ? form.backupPath : "",
 	)
-	job.use, job.device = form.use, form.device
+	job.use, job.device, job.since = form.use, form.device, form.since
 	State_startAccountKeyJob(state, job)
 }
 
@@ -346,7 +348,7 @@ accountKeyDoneText :: proc(use: AccountKeyUse) -> string {
 		return ACCOUNT_PASSPHRASE_SET_TEXT
 	case .Try:
 		return ACCOUNT_PASSPHRASE_RIGHT_TEXT
-	case .Remove:
+	case .Remove, .RemoveLost:
 		return DEVICES_REMOVED_TEXT
 	case .RemoveGone:
 		return DEVICES_GONE_TEXT
