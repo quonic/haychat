@@ -2774,7 +2774,7 @@ wrong one. So every page says before the click what happens at once and what can
 - **The keys go before the messages,** so nobody can read what a crash left. Nothing is overwritten
   first, because an SSD would not do it, and the page says that the disk may still have parts.
 - **Nothing outside the profile is touched.** Each step goes from an open directory to a name in it and
-  follows no link. A link goes, and what it leads to stays. The profile's own path may be a link: then
+  follows no link: of one that has a name of HayChat's only the link goes. The profile's own path may be a link: then
   HayChat's files behind it go. Only names that HayChat gives are deleted. The page names what stays,
   and the key backups that were made here, which HayChat does not delete.
 - **Reading needs no server.** The reader takes the message cache, so it has the encrypted rooms and

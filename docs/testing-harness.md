@@ -1234,8 +1234,8 @@ proof builds one. alice gets three devices, bob two and later a third:
 21. rosa's only computer is stolen. She restores her key backup on a new one with `key-import-lost`:
    the old one's session ends at once, and it cannot sign in any more. When it turns up again,
    `kept-messages` has everything from before that, with the names, and nothing from after it.
-   `delete-everything` leaves only a file of rosa's in the folder and what a link in it leads to, and
-   names both and the key backup, which is unchanged.
+   `delete-everything` leaves only a file and a link that rosa made in the folder, and names both and
+   the key backup. That one and what the link leads to are unchanged.
 
 No client may print a passphrase or a private key.
 

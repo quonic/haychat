@@ -451,7 +451,7 @@ directory and has a name that HayChat gives.
   files that a crash left, `keys`, `cache`, `haychat.lock` and the mark. So from the first moment on
   nobody can read the messages that are still there.
 - **What stays.** Every file with another name, also in `keys` and `cache`, and with it its folder.
-  A link is deleted, and what it leads to is not. When the profile directory is itself a link, what
+  Of a link that has one of HayChat's names only the link goes, and not what it leads to. When the profile directory is itself a link, what
   HayChat has in the folder behind it is deleted. HayChat lists what stays, up to 20 of them.
 - **What it does not look for:** key backups and other files outside the directory. It names the key
   backups that were made on this computer (`key_backups[]`), and on Linux the config of a very old
