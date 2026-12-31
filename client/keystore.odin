@@ -684,9 +684,7 @@ KeyStore_setCacheFile :: proc(store: ^KeyStore, file: KeyStoreCacheFile) -> bool
 		}
 		if saysNothing {
 			ordered_remove(&store.cacheFiles, index)
-			if file.kind == .Room {
-				KeyStore_dropName(store, .Room, file.id)
-			}
+			KeyStore_dropUnusedNames(store)
 			return true
 		}
 		store.cacheFiles[index] = file

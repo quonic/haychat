@@ -232,6 +232,48 @@ testKeyStoreKeepsNamesWithTheMessages :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(store.names), 0)
 }
 
+// Whose messages are gone has no name here any more. While a room is left the people keep theirs,
+// as nobody knows who wrote in it.
+@(test)
+testNamesGoWithTheLastMessages :: proc(t: ^testing.T) {
+	store: KeyStore
+	defer KeyStore_deinit(&store)
+	Name :: struct {
+		kind: MessageCacheConversationKind,
+		id:   int,
+		name: string,
+	}
+	// Carol wrote in the garden only.
+	names := [?]Name{{.Direct, 7, "Bob"}, {.Room, 5, "Garden"}, {.Direct, 9, "Carol"}, {.Room, 6, "Kitchen"}}
+	for entry in names {
+		KeyStore_setName(&store, entry.kind, entry.id, entry.name)
+		if entry.id != 9 {
+			file := KeyStoreCacheFile {
+				kind   = entry.kind,
+				id     = entry.id,
+				fileID = MessageCacheFileID{0 = 1},
+			}
+			KeyStore_setCacheFile(&store, file)
+		}
+	}
+	steps := [?]struct {
+		kind: MessageCacheConversationKind,
+		id:   int,
+		left: []string,
+	} {
+		{.Room, 6, {"Bob", "Garden", "Carol"}},
+		{.Direct, 7, {"Bob", "Garden", "Carol"}},
+		{.Room, 5, {}},
+	}
+	for step in steps {
+		KeyStore_setCacheFile(&store, KeyStoreCacheFile{kind = step.kind, id = step.id})
+		testing.expect_value(t, len(store.names), len(step.left))
+		for name, index in step.left {
+			testing.expect_value(t, store.names[index].name, name)
+		}
+	}
+}
+
 // Whoever never opens a conversation again has the names from the server's lists: its file may be
 // older than the names in the key store, and people and rooms get other names.
 @(test)

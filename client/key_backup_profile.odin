@@ -873,6 +873,7 @@ keyBackupSettleCacheFiles :: proc(
 					ordered_remove(&store.cacheFiles, index)
 				}
 			}
+			KeyStore_dropUnusedNames(&store)
 		case .Keep:
 			clear(&store.cacheFiles)
 			path := keyStorePath(keys, fingerprint)

@@ -5,7 +5,8 @@ import "core:strings"
 // The names of the people and the rooms whose encrypted messages are kept on this computer (#86
 // package MD6, key store format 14). The rest of the client has them from the server. But a
 // computer that was removed from the account cannot sign in any more, and its messages can still be
-// read there (kept_messages.odin). They are as the server gave them last, and go with the messages.
+// read there (kept_messages.odin). They are as the server gave them last, and go with the messages
+// (KeyStore_dropUnusedNames).
 
 KeyStoreName :: struct {
 	kind: MessageCacheConversationKind, // .Direct for a person
@@ -54,12 +55,20 @@ KeyStore_setName :: proc(
 	return true
 }
 
-KeyStore_dropName :: proc(store: ^KeyStore, kind: MessageCacheConversationKind, id: int) {
-	for entry, index in store.names {
-		if entry.kind == kind && entry.id == id {
+// Drops the names that no kept messages need any more: of a room without a file, and of a person
+// without one. But people write in rooms, and nothing here says who is in which file. So as long as
+// there is a room's file, the names of all people stay.
+KeyStore_dropUnusedNames :: proc(store: ^KeyStore) {
+	hasRoom := false
+	for file in store.cacheFiles {
+		hasRoom ||= file.kind == .Room
+	}
+	for index := len(store.names) - 1; index >= 0; index -= 1 {
+		entry := store.names[index]
+		_, isKept := KeyStore_cacheFile(store, entry.kind, entry.id)
+		if !isKept && (entry.kind == .Room || !hasRoom) {
 			delete(entry.name)
 			ordered_remove(&store.names, index)
-			return
 		}
 	}
 }

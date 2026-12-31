@@ -2785,7 +2785,9 @@ wrong one. So every page says before the click what happens at once and what can
 - **The names of rooms and people are in the key store since then** (`names`, format 14). Before, the
   client had them from the server alone, and this computer cannot ask one any more. They are written
   when a conversation is opened, when the server's lists arrive, and when messages come from a backup,
-  and go with the messages. They are not encrypted, like the pins beside them.
+  and go with the messages: a room's name with the room's, and a person's when neither a conversation
+  with them nor any room is left. They are not encrypted, like the pins beside them, and SECURITY.md
+  says so.
 
 **The user's word**
 

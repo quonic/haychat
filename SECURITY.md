@@ -112,6 +112,10 @@ described here is one.
   passphrase was set: until then the file still has the account's key, and so have older copies of
   it, such as a backup of the disk. With the key, as without a passphrase, the account is theirs for
   good.
+- **Not everything on your computer is encrypted.** The messages that HayChat keeps there are, but
+  the key to them, `storage.key`, is in the same folder. The names of the encrypted rooms and of the
+  people you wrote with there are not, and neither is whom you verified. Whoever can read HayChat's
+  folder can read all of it.
 - **Members can let others in.** The people who may add members to an encrypted room can add
   whomever they like. Every addition shows in the room. If they remove one of their own computers and
   say that it was lost, they can have the server take out whom that computer had let in within 90 days
