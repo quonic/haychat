@@ -175,6 +175,15 @@ answer was outside the counters and packet 0 was the first packet after it.
 `ServerRegistrationRequired` is a protocol error, and so is a sealed answer that does not open;
 both end the attempt, which is then retried.
 
+**Time.** From the connection on a peer has `HAYCHAT_SIGN_IN_SECONDS` (15) to sign in (#419). After
+that the server refuses it with `ServerAuthFailure` "Sign-in took too long", sealed if the session
+has keys, and disconnects. Another `ClientHello` does not start the time again. HayChat's client
+waits 10 seconds for the answer to its hello, so it has given up by then. A session that signs up has
+its [own time](#registration-protocol-25), and so has one that brings its device lists. A peer past
+the server's [limits for connections that are not signed
+in](server-configuration.md#connections-that-are-not-signed-in) gets no answer to its connection
+request at all.
+
 **Unencrypted refusals.** A `ServerAuthFailure` or `ServerProtocolError` can still arrive
 unencrypted, because a server without keys has no other way to refuse. Nothing vouches for such a
 packet: anybody who can send datagrams to the client under the server's address can make one. The
@@ -1331,8 +1340,8 @@ D7-D19). The rules in user terms are in
   second handshake), `Pending` 1 (a request
   waits; the session stays registering and gets `Created` or `Declined` when an approver
   decides), `Refused` 2 (`message` says why; the session stays registering), `Declined` 3 (an
-  approver declined; the session is disconnected). A session gets 5 answers and 10 minutes
-  before it is ended with `Refused` ("Too many sign-up attempts" or "Sign-up took too long");
+  approver declined; the session is disconnected). A session gets 5 answers and a time (10
+  minutes unless the operator says otherwise, `HAYCHAT_SIGN_UP_SECONDS`) before it is ended with `Refused` ("Too many sign-up attempts" or "Sign-up took too long");
   at most 64 sessions register at once, more get `ServerAuthFailure` "Too many sign-ups are in
   progress; try again later". Per-address limits (#105, no protocol change) answer in the same
   shapes: past an address's share of those sessions or its attempts, the session gets

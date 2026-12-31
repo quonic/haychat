@@ -149,3 +149,12 @@ Per-packet lines (each send, broadcast, and receive) print only with
 `HAYCHAT_MAX_NETWORK_THREADS` (default `4`) no longer starts threads: the worker pool it sized
 only logged packets and spun on `thread.yield()`, so it was removed. The key still sets the
 ENet peer capacity, 16 peers per unit (64 by default).
+
+A peer has one of these places from its first datagram on. Which peers that are not signed in may
+take one is decided on the network thread (`server/network_places.odin`, #419), in ENet's
+`intercept` callback: it sees each datagram before ENet does, passes on everything but a connection
+request, and for one of those counts the places once. Once a second the loop also frees the places
+of peers that do not finish connecting or leaving. How long a peer may take to sign in is the
+router's to say, in the pass that it makes once a second anyway
+(`MainRouterState_expireSignIns`). The limits are in
+[server-configuration.md](server-configuration.md#connections-that-are-not-signed-in).

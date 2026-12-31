@@ -1280,7 +1280,7 @@ or start it with `--register` (or on a closed server, with nothing) and send `re
 
 | Command | Meaning |
 | --- | --- |
-| `register CODE\|-\|form [REASON...]` | While registering: one `ClientRegister` with the code (dashes, spaces and case do not matter; `-` for none, Open servers only; `form` for the code an invite link put in the sign-up form after `link-confirm`) and the rest of the line as the reason (sent only in Invite + approval mode). The client checks the code's shape and the reason's length first (`ok:false` without sending). One at a time: a second before the answer is refused. `ok` means it went out; the answer is `registration_result`, or `registration_result` `created` and then `connected`. |
+| `register CODE\|-\|form [REASON...]` | While registering, or after the session ended (`signUp` `ended`; it connects again first): one `ClientRegister` with the code (dashes, spaces and case do not matter; `-` for none, Open servers only; `form` for the code an invite link put in the sign-up form after `link-confirm`) and the rest of the line as the reason (sent only in Invite + approval mode). The client checks the code's shape and the reason's length first (`ok:false` without sending). One at a time: a second before the answer is refused. `ok` means it went out; the answer is `registration_result`, or `registration_result` `created` and then `connected`. |
 | `invite-create OPTIONS [NOTE...]` | Create invites: makes a code. `OPTIONS` is `-` (one day, one use) or a comma list of `expires=SECONDS` (0 never, admins only; non-admins at most 604800), `uses=N` (0 no limit, at most 1000), `roles=ID+ID`, `room=ID` (an unencrypted invite room; its accounts are restricted to it) and `skip-approval`; the last three are for admins. The answer is `invite_created`, the only time the code is shown, or a `protocol_error`. |
 | `invite-list` | Create invites: the codes from the cache (`loaded`, `invites`), and asks for them again; the answer is `invite_list` (admins see every code, others their own). |
 | `invite-revoke INVITE_ID` | Revokes a code (admins any, others their own). Answered by `admin_result` `invite-revoke` with `inviteID`. |
@@ -1871,9 +1871,21 @@ the encryption proof) with headless clients, through the [Registration](#registr
    `HAYCHAT_HANDSHAKE_IP_PER_MINUTE=6` (#258): boss connects, his `reconnect` gets
    `connect_failed` "Too many connections from your network; try again later" with
    `"retryable":true`, and `connected` follows without another command.
+10. The second server again with `HAYCHAT_SIGN_IN_SECONDS=5` (#419).
+    `dev/tools/many-peers silent 127.0.0.2 64 SERVER_IP:PORT` asks for all 64 places from one address
+    and says nothing. It gets 32, zed connects from another address, and the server's log says that
+    it left connections unanswered and that others took too long to sign in.
+11. Three more addresses join in, 64 connections each: silent, `hello` (a `ClientHello` and nothing
+    after it) and `half-open` (connections never finished). The log says that too many in all are
+    not signed in, and zed, who signed in before, `reconnect`s with his first attempt.
+12. With the default limits, `many-peers member 127.0.0.6 64` signs 64 accounts in from one address,
+    a full server. The server restarts, and all of them are back by themselves.
+13. With `HAYCHAT_SIGN_UP_SECONDS=10`, amy's code is refused and her session ends: `status` says
+    `"signUp":"ended"`. SQL gives the code another use, and `register form` alone connects again,
+    sends what the form still holds and signs her up.
 
 The proof restores the running server's registration mode when it ends, also after a failure,
-so the proofs after it find the server as it was. Steps 8 and 9 need a database role that may
+so the proofs after it find the server as it was. Steps 8 to 13 need a database role that may
 create databases, as the throwaway PostgreSQL of `./dev.sh` and CI provide. `dev/live-proof.sh`
 passes its server binary in `HAYCHAT_SERVER_BIN`; run alone, the proof builds one.
 

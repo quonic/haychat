@@ -31,6 +31,9 @@ PRE_AUTH_PACKET_MAX_BYTES :: 4096
 // (#258, server/router_registration_limits.odin), followed by a disconnect. Clients treat it
 // like any failure they do not know: they retry on their own with their usual back-off.
 HANDSHAKE_ADDRESS_RATE_MESSAGE :: "Too many connections from your network; try again later"
+// The last words to a connection that did not sign in in time (#419), readable when it has no keys.
+// HayChat's client never waits that long (HANDSHAKE_TIMEOUT in client/connection.odin).
+SIGN_IN_TIMED_OUT_MESSAGE :: "Sign-in took too long"
 // ServerAuthFailure's sentence when the server's database refused the statement that looks the
 // account up (its own error is in the server's log). Clients do not retry it on their own.
 ACCOUNT_CHECK_FAILED_MESSAGE ::

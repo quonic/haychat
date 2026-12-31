@@ -254,7 +254,7 @@ VENDOR_RULES := [?]struct {
 } {
 	{
 		"vendor:ENet",
-		{"client", "common/enetdatagram", "server"},
+		{"client", "common/enetdatagram", "dev/tools/many-peers", "server"},
 		"nothing else links ENet; common is also in programs without a network",
 	},
 }
