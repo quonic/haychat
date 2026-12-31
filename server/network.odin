@@ -65,6 +65,7 @@ NetworkLoopState :: struct {
 	ipcEndpoint: IPC_Endpoint,
 	voiceRelay:  ^VoiceRelay,
 	videoRelay:  ^VideoRelay,
+	places:      ^NetworkPlaces, // who may take a place at the host (network_places.odin)
 }
 
 // networkDrainIPC pops every pending message for the network endpoint, up to limit, and hands
@@ -260,6 +261,16 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 	)
 	defer VideoRelay_deinit(&videoRelay)
 	loopState.videoRelay = &videoRelay
+	// #419: before the first datagram is read.
+	places: NetworkPlaces
+	NetworkPlaces_init(
+		&places,
+		enetHost,
+		pm.config.signInIPPercent,
+		pm.config.signInPercent,
+	)
+	defer NetworkPlaces_deinit(&places)
+	loopState.places = &places
 	// Counters start over with the service; publish the zeros so /status does not keep
 	// showing the previous run's numbers.
 	VoiceRelayStats_publish(&voiceRelayPublishedStats, voiceRelay.stats)
@@ -297,6 +308,7 @@ networkServerLoop :: proc(pm: ^ProcessManager) {
 		voiceSentBefore := voiceRelay.stats.datagramsOut
 		videoSentBefore := videoRelay.stats.datagramsOut
 		serviceOK := networkServiceENet(&loopState, timeout)
+		NetworkPlaces_sweep(&loopState, time.tick_now())
 		// Relayed voice and video are queued in ENet during the pass; push them out in one flush.
 		if voiceRelay.stats.datagramsOut != voiceSentBefore ||
 		   videoRelay.stats.datagramsOut != videoSentBefore {
@@ -355,6 +367,9 @@ networkServiceENet :: proc(state: ^NetworkLoopState, timeoutMS: u32) -> bool {
 				state.voiceRelay,
 				state.videoRelay,
 			)
+			if state.places != nil {
+				NetworkPlaces_freed(state.places, enetEvent.peer)
+			}
 		case .NONE:
 		}
 	}
@@ -380,6 +395,10 @@ networkLoop__disconnectPeer :: proc(userData: rawptr, msg: NetworkDisconnectPeer
 	if state.videoRelay != nil {
 		VideoRelay_removePeer(state.videoRelay, msg.peerId)
 	}
+	if peer, ok := PeerManager_getPeer(state.peerManager, msg.peerId);
+	   ok && peer.enetPeer != nil && state.places != nil {
+		NetworkPlaces_leaving(state.places, peer.enetPeer, time.tick_now())
+	}
 	handleNetworkDisconnectPeer(state.peerManager, msg)
 }
 
@@ -388,8 +407,13 @@ networkLoop__voiceSessionOpen :: proc(userData: rawptr, msg: ^NetworkVoiceSessio
 	// The peer may have disconnected while the message was queued. Its disconnect already went
 	// through the relay, so installing the keys now would keep them until the service stops;
 	// leave them in the message, which the drain wipes.
-	if _, connected := PeerManager_getPeer(state.peerManager, msg.peerId); !connected {
+	peer, connected := PeerManager_getPeer(state.peerManager, msg.peerId)
+	if !connected {
 		return
+	}
+	// The router sends this for every session that it signs in, and for no other.
+	if state.places != nil && peer.enetPeer != nil {
+		NetworkPlaces_signedIn(state.places, peer.enetPeer, time.tick_now())
 	}
 	VoiceRelay_openSession(state.voiceRelay, msg)
 }
@@ -689,7 +713,8 @@ handleNetworkBroadcast :: proc(peerManager: ^PeerManager, msg: NetworkBroadcast)
 // drain just before this, so the peer disconnects only once ENet has delivered them
 // (peer_disconnect_later); peer_disconnect_now would drop them unsent. The peer stays in the
 // manager until ENet reports the disconnect, and handlePeerDisconnect then removes it and tells
-// the router, like any other disconnect. A peer that never answers is timed out by ENet.
+// the router, like any other disconnect. A peer that never answers is timed out by ENet, or, when
+// it was not signed in, by NetworkPlaces_sweep.
 handleNetworkDisconnectPeer :: proc(peerManager: ^PeerManager, msg: NetworkDisconnectPeer) {
 	peer, ok := PeerManager_getPeer(peerManager, msg.peerId)
 	if !ok {

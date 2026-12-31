@@ -18,8 +18,8 @@ import "core:unicode/utf8"
 // encrypted packets the server accepts are ClientRegister and Ping (a keepalive it never
 // answers, #106).
 // The invite code therefore never travels in plaintext. A registering session gets
-// REGISTER_ATTEMPTS_MAX ClientRegister answers and REGISTER_SESSION_SECONDS before the server
-// disconnects it, and at most REGISTERING_SESSIONS_MAX sessions may be registering at once.
+// REGISTER_ATTEMPTS_MAX ClientRegister answers and a time (REGISTER_SESSION_SECONDS) before the
+// server disconnects it, and at most REGISTERING_SESSIONS_MAX sessions may be registering at once.
 
 // The server's registration mode (D7), server_settings.registration_mode. Pinned.
 RegistrationMode :: enum u8 {
@@ -77,7 +77,8 @@ INVITE_LIST_MAX :: 200
 REGISTRATION_REQUESTS_LIST_MAX :: 100
 // An applicant's reason and an approver's decision reason, in characters (D14).
 REGISTRATION_REASON_MAX_CHARS :: 500
-// D13: answers per registering session, and how long it may stay registering.
+// D13: answers per registering session, and how long it may stay registering unless the server's
+// operator says otherwise (HAYCHAT_SIGN_UP_SECONDS).
 REGISTER_ATTEMPTS_MAX :: 5
 REGISTER_SESSION_SECONDS :: 10 * 60
 // How many sessions may be registering at once; more are refused with
