@@ -338,13 +338,13 @@ start_tap dana
 client_bin=$device_client_bin start_client_at dana "$nickname_dana" "${tap_address[dana]}"
 expect_connected dana
 keys_of dana
-start=$(lines dana)
+# The list that a client signs at its first start.
+expect_event dana '^\{"event":"protocol_error",' 0 "the server did not refuse the list"
 expect_ok dana device-add "$work_dir/profile-dana2/haychat"
 [[ "$last_result" =~ \"key\":\"([0-9a-f]{64})\" ]] || fail "device-add printed no key"
 account_key[dana2]=${account_key[dana]}
 device_key[dana2]=${BASH_REMATCH[1]}
 [[ "${device_key[dana2]}" != "${account_key[dana2]}" ]] || fail "the second device has no key"
-expect_event dana '^\{"event":"protocol_error",' "$start" "the server did not refuse the list"
 start_tap dana2
 client_bin=$device_client_bin start_client_at dana2 "$nickname_dana" "${tap_address[dana2]}"
 expect_event dana2 '^\{"event":"(connect_failed|session_ended)",.*more than one device' 0 \
