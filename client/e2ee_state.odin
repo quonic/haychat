@@ -73,6 +73,9 @@ E2EEKeyState :: enum u8 {
 	// Protocol 50 (#86): pinned, and one of the account's devices named a device list that nobody
 	// has sent yet. It may say that a device was removed, so nothing is sealed until it is here.
 	AwaitingLists,
+	// Pinned, and the account removed a device, but none of the others has made a new key since:
+	// they are switched off. What the server says it has does not matter then.
+	AwaitingNewKey,
 }
 
 // Why encryption to a peer is not possible now (design 4.6, plus Pending and InvalidKey).
@@ -87,6 +90,7 @@ E2EEBlockReason :: enum u8 {
 	InvalidKey,
 	Outdated,
 	AwaitingLists, // Asked for as long as something waits for it (State_e2eeSendDeviceLists)
+	AwaitingNewKey, // The server tells everybody of the new key when it comes
 }
 
 // The server's side of a peer's key, from this session's answers.
@@ -901,13 +905,21 @@ State_e2eeDirectoryReceived :: proc(state: ^State, serverID: int) {
 
 // pinHasKEM: the pin was made from a version 2 bundle. The account's client published one then,
 // and the server never goes back to version 1, so an answer that says otherwise is a withheld
-// key and keeps its warning (#260). awaitsLists: KeyPin.awaited is not empty.
+// key and keeps its warning (#260). awaitsLists: KeyPin.awaited is not empty. awaitsNewKey:
+// KeyPin_awaitsNewKey.
 e2eeKeyStateFor :: proc(
 	hasPin, pinHasKEM, verified: bool,
 	status: E2EEServerKeyStatus,
 	awaitsLists := false,
+	awaitsNewKey := false,
 ) -> E2EEKeyState {
 	if hasPin {
+		if awaitsNewKey && !awaitsLists {
+			#partial switch status {
+			case .Matches, .NoBundle, .Outdated:
+				return .AwaitingNewKey
+			}
+		}
 		switch status {
 		case .Unknown, .Matches:
 			if awaitsLists {
@@ -953,6 +965,8 @@ e2eeBlockReasonFor :: proc(keyState: E2EEKeyState) -> E2EEBlockReason {
 		return .Outdated
 	case .AwaitingLists:
 		return .AwaitingLists
+	case .AwaitingNewKey:
+		return .AwaitingNewKey
 	}
 	return .Pending
 }
@@ -961,7 +975,7 @@ e2eeBlockReasonFor :: proc(keyState: E2EEKeyState) -> E2EEBlockReason {
 // entry point). Pure: never fetches; a Pending peer needs State_e2eeRequestUserKeys.
 State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2EEPeerKeyInfo) {
 	status := E2EEServerKeyStatus.Unknown
-	pinHasKEM, awaitsLists := false, false
+	pinHasKEM, awaitsLists, awaitsNewKey := false, false, false
 	index := State_e2eeServerIndex(state^, serverID)
 	if index >= 0 {
 		e2ee := &state.e2ee[index]
@@ -971,6 +985,7 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 			info.verified = pin.verified
 			pinHasKEM = KeyPin_hasKEM(pin^)
 			awaitsLists = len(pin.awaited) > 0
+			awaitsNewKey = KeyPin_awaitsNewKey(pin)
 			if sealing := KeyPin_sealingBundle(pin); sealing != nil {
 				info.encryptionPublicKey = sealing.encryptionPublicKey
 				info.createdAt = sealing.createdAt
@@ -986,7 +1001,14 @@ State_e2eePeerKeyInfo :: proc(state: ^State, serverID, userID: int) -> (info: E2
 			}
 		}
 	}
-	info.state = e2eeKeyStateFor(info.hasPin, pinHasKEM, info.verified, status, awaitsLists)
+	info.state = e2eeKeyStateFor(
+		info.hasPin,
+		pinHasKEM,
+		info.verified,
+		status,
+		awaitsLists,
+		awaitsNewKey,
+	)
 	info.blockReason = e2eeBlockReasonFor(info.state)
 	// Protocol 40 (#247, PQ1): envelopes wrap to the pin's ML-KEM key, so a pin without one, or
 	// whose key is not in memory yet, cannot be encrypted to: a fetch loads or adds it (Pending).
@@ -1032,6 +1054,8 @@ e2eeKeyStateText :: proc(
 		)
 	case .AwaitingLists:
 		return fmt.aprintf("Waiting for %s's device list", name, allocator = allocator)
+	case .AwaitingNewKey:
+		return fmt.aprintf("%s has to start HayChat once", name, allocator = allocator)
 	case .Unverified, .Verified:
 	}
 	return ""
@@ -1058,6 +1082,8 @@ e2eeKeyStateName :: proc(keyState: E2EEKeyState) -> string {
 		return "outdated"
 	case .AwaitingLists:
 		return "awaiting_device_list"
+	case .AwaitingNewKey:
+		return "awaiting_new_key"
 	}
 	return "unknown"
 }
@@ -1117,7 +1143,8 @@ State_e2eeMarkVerified :: proc(state: ^State, serverID, userID: int) -> bool {
 			State_e2eeSaveStore(state, e2ee)
 		}
 		return true
-	case .Unknown, .NotSetUp, .NotProvided, .InvalidKey, .Outdated, .AwaitingLists:
+	case .Unknown, .NotSetUp, .NotProvided, .InvalidKey, .Outdated, .AwaitingLists,
+	     .AwaitingNewKey:
 	}
 	return false
 }

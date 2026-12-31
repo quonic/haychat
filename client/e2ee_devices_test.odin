@@ -549,7 +549,7 @@ testDeviceListsReachEveryServer :: proc(t: ^testing.T) {
 	// Server B has not heard of the removal. It gets the list, and then the first device signs
 	// again.
 	receiveKeys(&state, SERVER_B, BOB_ON_B, {onB, phoneOnB}, both)
-	expectState("server B's old answer", &state, SERVER_B, BOB_ON_B, .NotProvided, false)
+	expectState("server B's old answer", &state, SERVER_B, BOB_ON_B, .AwaitingNewKey, false)
 	uploaded := expectSends("server B's old answer", SERVER_B, .StoreLists, 1)
 	assert(
 		uploaded[0].count == 1 && uploaded[0].names[0] == testListName(removal),
@@ -728,7 +728,7 @@ testStoresOfOtherServersAreLoadedAtTheFirstConnection :: proc(t: ^testing.T) {
 		"expected server B's removal applied to server A's pin",
 	)
 	receiveKeys(&state, SERVER_A, BOB_ON_A, {onA, phoneOnA}, both)
-	expectState("server A's old answer", &state, SERVER_A, BOB_ON_A, .NotProvided, false)
+	expectState("server A's old answer", &state, SERVER_A, BOB_ON_A, .AwaitingNewKey, false)
 	expectSends("server A lacks the removal", SERVER_A, .StoreLists, 1)
 
 	// And it is in server A's file for the next start.

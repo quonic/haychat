@@ -168,6 +168,19 @@ KeyPin_usableBundle :: proc(
 	return bundle
 }
 
+// Whether the account removed a device and none of the others has published a key since (#86,
+// section 10.5): whoever removed it did not write with this account's keys, or the server hides
+// them. The account key's own entry does not count, as in KeyPin_covers.
+KeyPin_awaitsNewKey :: proc(pin: ^KeyPin) -> bool {
+	removed := false
+	for device in pin.known.devices {
+		removed ||=
+			device.removedAt != 0 &&
+			device.deviceKey != common.DevicePublicKeyBytes(pin.known.accountKey)
+	}
+	return removed && KeyPin_sealingBundle(pin) == nil
+}
+
 // The bundle that stands for the account where one is enough, or nil if there is none that may be
 // used: whether anything can be sealed to the account, and what is shown of its keys. Of several
 // the first device's, those whose ML-KEM key is in memory before the others. What is sealed goes to

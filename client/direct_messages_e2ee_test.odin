@@ -953,6 +953,75 @@ dmTestExpectOpens :: proc(
 	)
 }
 
+// #86, section 10.5: bob removed his laptop on another computer, and his only computer left has not
+// been started since. Whatever the server still has of it, its key is one that the laptop may have.
+// Messages to him wait, and nothing offers to send them without encryption, until it has a new one.
+@(test)
+testDirectMessagesWaitForANewKey :: proc(t: ^testing.T) {
+	dmTestBegin(t)
+	defer free_all(context.temp_allocator)
+	alice, bob, serverKey := dmTestPair()
+	defer State_deinit(&alice)
+	defer State_deinit(&bob)
+	keys := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	dmTestApplyBundle(&alice, keys)
+	account := testDeviceAccountOf(&bob, DM_E2EE_TEST_BOB)
+	laptop := TestDeviceAccount_add(&account, 2_000)
+	both := TestDeviceAccount_list(account, 2_000)
+	old := testBundleOfKeys(account, account.first, serverKey, keys, keys.createdAt + 1, both)
+	testApplyDeviceLists(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, both)
+	dmTestApplyBundle(&alice, old)
+	info := State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(info.canEncrypt, fmt.tprintf("expected bob's key usable, got %v", info))
+
+	TestDeviceAccount_remove(&account, laptop, 3_000)
+	removal := TestDeviceAccount_list(account, 3_000)
+	testApplyDeviceLists(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, removal)
+	_, _, _ = dmTestSend(&alice, DM_E2EE_TEST_BOB, "are you there")
+	// An honest server has no key of his any more, and another one shows the old one.
+	missing := [1]int{DM_E2EE_TEST_BOB}
+	for isHonest in ([]bool{false, true}) {
+		if isHonest {
+			dmTestApplyKeys(&alice, nil, missing[:])
+		} else {
+			dmTestApplyBundle(&alice, old)
+		}
+		info = State_e2eePeerKeyInfo(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+		assert(
+			info.state == .AwaitingNewKey &&
+			!info.canEncrypt &&
+			!directFallbackAvailable(info) &&
+			directSendMode(info, true) == .Queue,
+			fmt.tprintf("expected the wait for a new key, got %v", info),
+		)
+		view := buildDirectComposerView(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB, "bob")
+		assert(
+			view.mode == .SettingUp &&
+			!view.showSwitch &&
+			len(view.queued) == 1 &&
+			view.note == "bob has to start HayChat once. Your messages wait.",
+			fmt.tprintf("expected the composer to say so, got %v", view),
+		)
+		assert(directMessageSendBridgeTestCount == 0, "expected nothing sent")
+	}
+
+	testMoveEncryptionKey(&bob)
+	moved := dmTestBundle(&bob, DM_E2EE_TEST_BOB)
+	moved.createdAt = keys.createdAt + 2
+	dmTestApplyBundle(
+		&alice,
+		testBundleOfKeys(account, account.first, serverKey, moved, moved.createdAt, removal),
+	)
+	conversation := testDirectCache(&alice, DM_E2EE_TEST_SERVER, DM_E2EE_TEST_BOB)
+	assert(
+		directMessageSendBridgeTestCount == 1 &&
+		len(conversation.queued) == 0 &&
+		testEnvelopeKeyIDFor(dmTestLastEnvelope(), DM_E2EE_TEST_BOB) ==
+			testOwnEncryptionKeyID(&bob),
+		"expected the message sent, sealed to the new key",
+	)
+}
+
 // Protocol 50 (#86): bob's bundle names a device list that alice does not have. It may say that a
 // device was removed, so her messages wait in the queue until the list is here, and nothing offers
 // to send them without encryption. With the list and his keys they go out sealed to the same key.

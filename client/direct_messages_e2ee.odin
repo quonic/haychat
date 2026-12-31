@@ -674,9 +674,13 @@ DirectSendMode :: enum u8 {
 }
 
 // Whether a message waits in the queue: for the peer's key, or (protocol 50, #86) for a device list
-// that says whether one of the peer's devices was removed.
+// that says whether one of the peer's devices was removed, or after a removal for a new key.
 directWaitsForPeer :: proc(info: E2EEPeerKeyInfo) -> bool {
-	return info.blockReason == .Pending || info.blockReason == .AwaitingLists
+	#partial switch info.blockReason {
+	case .Pending, .AwaitingLists, .AwaitingNewKey:
+		return true
+	}
+	return false
 }
 
 directSendMode :: proc(info: E2EEPeerKeyInfo, fallbackOn: bool) -> DirectSendMode {

@@ -830,7 +830,8 @@ Protocol 16 gives every profile an encryption key and lets clients pin each othe
   it now), `invalid_key` (the server sent a key whose signature does not verify, or one older
   than the pin; the pin stays; neither this nor `key_changed` is replaced by the server saying it
   has no key), `awaiting_device_list` (protocol 50: a device of the account named a device list
-  that the server has not sent; `canEncrypt` false until it is here), `outdated` (protocol 43,
+  that the server has not sent; `canEncrypt` false until it is here), `awaiting_new_key` (the
+  account removed a device, and none of its others has published a key since), `outdated` (protocol 43,
   #260: the server has only a version 1 bundle, for an account without a pin or with a version 1
   pin; one whose pin has an ML-KEM key reads `not_provided`).
 - **`user_keys` fields.** `identityPublicKey` and `encryptionPublicKey` are the **pinned** keys
