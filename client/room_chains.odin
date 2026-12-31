@@ -1675,8 +1675,8 @@ State_roomChainsFollowUp :: proc(state: ^State, serverID, roomID: int) {
 		return
 	}
 	if !waitsOnScreen && State_roomChainsHoldsAll(state, serverID, roomID, editChains[:]) {
-		// They are here (#79), and the message sync has not looked at its items again yet: it does so
-		// a few at a time.
+		// They are here (#79), and the message sync has not looked at its items again yet: it does
+		// so a few at a time.
 		return
 	}
 	if RoomChainRoom_historyComes(room, State_roomChainsNowMS(state)) {
