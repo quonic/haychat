@@ -82,6 +82,12 @@ State_deviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes)
 	return DEVICE_WITHOUT_NAME
 }
 
+// What another computer of the account is called in a sentence. Temporary or static.
+State_otherDeviceTitle :: proc(state: ^State, deviceKey: common.DevicePublicKeyBytes) -> string {
+	title := State_deviceTitle(state, deviceKey)
+	return title == DEVICE_WITHOUT_NAME ? "another of your computers" : title
+}
+
 // The computer on which the device got the name that is shown, if that is not this one, else "":
 // another computer can be a stolen one, and call itself like any other. So this says the name that
 // the user gave it here, and without one the day on which it was added. Temporary or static.

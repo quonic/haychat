@@ -62,7 +62,8 @@ RoomLostQuestion :: struct {
 	// Who could invite people before, for SetAccess. With MemberInvite the lost computer closed the
 	// room, and otherwise it opened it.
 	access:    common.RoomLogAccess,
-	// Of the answer: when it came from another computer (Unix seconds), 0 when it was given here.
+	// Of the answer, if it came from another computer: which one, and when (Unix seconds).
+	toldBy:    common.DevicePublicKeyBytes,
 	toldAt:    i64,
 }
 
@@ -222,7 +223,9 @@ roomLostWalk :: proc(
 			} else if !answer.stays && answer.deeds & person.deeds != {} {
 				question.status = .Undo
 			}
-			question.toldAt = answer.toldBy == {} ? 0 : i64(answer.heardAt / 1_000)
+			if answer.toldBy != {} {
+				question.toldBy, question.toldAt = answer.toldBy, i64(answer.heardAt / 1_000)
+			}
 		}
 		append(questions, question)
 	}
@@ -316,16 +319,23 @@ State_roomLostHolds :: proc(state: ^State, serverID, roomID: int) -> bool {
 	return false
 }
 
-// Whether the user said of whom this entry of the log let in that they may stay.
-State_roomLostEntryStays :: proc(state: ^State, serverID, roomID, version: int) -> bool {
+// Whether the user said of whom this entry of the log let in that they may stay, and on which
+// computer if it was not this one.
+State_roomLostEntryStays :: proc(
+	state: ^State,
+	serverID, roomID, version: int,
+) -> (
+	stays: bool,
+	toldBy: common.DevicePublicKeyBytes,
+) {
 	if lost := State_roomLost(state, serverID, roomID); lost != nil {
 		for question in lost.questions {
 			if question.member.version == version {
-				return question.status == .Stays
+				return question.status == .Stays, question.toldBy
 			}
 		}
 	}
-	return false
+	return
 }
 
 RoomLostQuestion_holds :: proc(question: RoomLostQuestion) -> bool {

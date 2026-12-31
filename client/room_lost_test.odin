@@ -894,6 +894,54 @@ testTheMinuteBeginsAgainWithEachStep :: proc(t: ^testing.T) {
 	assert(State_roomLostNote(desktop, SERVER, ROOM) == "", "expected the note gone")
 }
 
+// The answer came from another computer: the page and the room say so, and from which one if it has
+// a name, because perhaps it was not the user who gave it.
+@(test)
+testThePageSaysOnWhichComputerItWasSaid :: proc(t: ^testing.T) {
+	net: RoomNet
+	roomNetBegin(t, &net)
+	defer roomNetEnd(&net)
+	desktop := &net.computers[.Desktop]
+	roomNetChange(&net, .Desktop, .Remove, CAROL)
+	roomNetChange(&net, .Laptop, .Add, CAROL)
+	roomNetLose(&net, .Desktop, net.laptop)
+	tablet := common.DevicePublicKeyBytes{0 = 77}
+	store := &State_e2eeOfServerKey(desktop, net.serverKey).store
+	KeyStore_hearLostAnswer(store, {net.laptop.key, {ROOM, CAROL, {.LetIn}, true, 5}, tablet, 6})
+	State_roomLostChanged(desktop)
+	events := State_findRoomLog(desktop, SERVER, ROOM).events[:]
+	line := events[len(events) - 2] // the last one is the removal of the laptop
+	expect :: proc(desktop: ^State, line: RoomLogEventLine, page, room: string) {
+		text := State_lostAnswerText(desktop, State_lostPlaces(desktop)[0])
+		assert(text == page, text)
+		text = State_roomLogRemovedDeviceText(desktop, SERVER, ROOM, line)
+		assert(text == room, text)
+	}
+	expect(
+		desktop,
+		line,
+		"It was said on another of your computers that this may stay. If that was not you, change " +
+		"it here.",
+		"User 53 was added by a computer that you lost. It was said on another of your computers " +
+		"that this may stay.",
+	)
+	Config_knowDevice(&desktop.config, tablet)
+	assert(State_nameDevice(desktop, tablet, "Tablet"), "expected a name")
+	expect(
+		desktop,
+		line,
+		"It was said on Tablet that this may stay. If that was not you, change it here.",
+		"User 53 was added by a computer that you lost. It was said on Tablet that this may stay.",
+	)
+	roomNetAnswer(desktop, net.laptop, CAROL, true)
+	expect(
+		desktop,
+		line,
+		"You said that this may stay.",
+		"User 53 was added by a computer that you lost. You said that this may stay.",
+	)
+}
+
 // The answer came from another computer: this one leaves the change of the log to that one for a
 // while, and then does it itself. It writes nothing all the time.
 @(test)

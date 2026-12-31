@@ -476,6 +476,13 @@ State_lostAnswerText :: proc(state: ^State, place: RoomLostPlace) -> string {
 	case .Open:
 		return ""
 	case .Stays:
+		if place.toldBy != {} {
+			// Perhaps it was not the user who said it.
+			return fmt.tprintf(
+				"It was said on %s that this may stay. If that was not you, change it here.",
+				State_otherDeviceTitle(state, place.toldBy),
+			)
+		}
 		return "You said that this may stay."
 	case .Undo:
 	}

@@ -80,6 +80,8 @@ ROOM_LOG_DEVICE_NOT_LISTED_TEXT ::
 ROOM_LOG_LOST_DEVICE_ADDED_FORMAT :: "%s was added by a computer that you lost."
 ROOM_LOG_LOST_DEVICE_STAYS_FORMAT ::
 	"%s was added by a computer that you lost. You said that this may stay."
+ROOM_LOG_LOST_DEVICE_STAYS_ELSEWHERE_FORMAT ::
+	"%s was added by a computer that you lost. It was said on %s that this may stay."
 
 RoomLogStatus :: enum u8 {
 	Unknown, // Never fetched in this session
@@ -2431,7 +2433,15 @@ State_roomLogRemovedDeviceText :: proc(
 	if line.actorUserID == State_selfUserID(state, serverID) {
 		if _, isLost := State_lostDevice(state, line.actorDeviceKey); isLost {
 			target := common.nameInText(State_roomLogUserName(state, serverID, line.targetUserID))
-			if State_roomLostEntryStays(state, serverID, roomID, line.version) {
+			stays, toldBy := State_roomLostEntryStays(state, serverID, roomID, line.version)
+			switch {
+			case stays && toldBy != {}:
+				return fmt.tprintf(
+					ROOM_LOG_LOST_DEVICE_STAYS_ELSEWHERE_FORMAT,
+					target,
+					State_otherDeviceTitle(state, toldBy),
+				)
+			case stays:
 				return fmt.tprintf(ROOM_LOG_LOST_DEVICE_STAYS_FORMAT, target)
 			}
 			return fmt.tprintf(ROOM_LOG_LOST_DEVICE_ADDED_FORMAT, target)
