@@ -17,6 +17,7 @@ testWindowsShareName :: proc(t: ^testing.T) {
 		{`\/host\share/a/%s`, `\\?\UNC\host\share\a\%s`},
 		{`\\host\share\%s:Zone.Identifier`, `\\?\UNC\host\share\%s:Zone.Identifier`},
 		// What Windows would take out of the name.
+		{`\\host\\share\%s`, `\\?\UNC\host\share\%s`},
 		{`\\host\share\\a\.\/%s`, `\\?\UNC\host\share\a\%s`},
 		{`\\host\share\.hidden\a..b\%s.part`, `\\?\UNC\host\share\.hidden\a..b\%s.part`},
 		// Left to Windows, which then refuses them.
@@ -25,6 +26,9 @@ testWindowsShareName :: proc(t: ^testing.T) {
 		{`\\host\share\a.\%s`, `\\host\share\a.\%s`},
 		{`\\host\share\a \%s`, `\\host\share\a \%s`},
 		{`\\host\share\%s.`, `\\host\share\%s.`},
+		{`\\host\share\%s.:Zone.Identifier`, `\\host\share\%s.:Zone.Identifier`},
+		{`\\host\share\%s :Zone.Identifier`, `\\host\share\%s :Zone.Identifier`},
+		{`\\host\.\share\%s`, `\\host\.\share\%s`},
 		// Not on a share, or in the long form already.
 		{`\\?\UNC\host\share\%s`, `\\?\UNC\host\share\%s`},
 		{`\\?\C:\folder\%s`, `\\?\C:\folder\%s`},
