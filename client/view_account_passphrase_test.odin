@@ -487,3 +487,41 @@ testAComputerThatIsGoneAsksForThePassphrase :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(buildDeviceRows(state)), 1)
 	expectNotice(t, &test, .None)
 }
+
+// account.dat is lost. The notice leads to a key backup, can be put off, and whatever needs the
+// passphrase leads to the same page, because there is nothing that the passphrase could open.
+@(test)
+testAMissingKeyCanBePutOff :: proc(t: ^testing.T) {
+	test: DevicesViewTest
+	laptop: TestDevice
+	initTest(&test, &laptop)
+	defer DevicesViewTest_destroy(&test)
+	state := &test.state
+	form := &state.passphrase
+	lock(&test)
+	state.config.lockedKey = {}
+	expectNotice(t, &test, .KeyMissing)
+	DevicesViewTest_settle(&test)
+	testing.expect(t, DevicesViewTest_shows(&test, "Choose a key backup…"), "expected what it does")
+	DevicesViewTest_click(t, &test, button(.Protect))
+	DevicesViewTest_settle(&test)
+	testing.expect_value(t, state.devices.page, DevicesPage.Protect)
+	testing.expect(t, form.fromBackup, "expected a key backup asked for")
+	title := "Take your account's key from a key backup"
+	testing.expect(t, DevicesViewTest_shows(&test, title), "expected the page for it")
+
+	State_closeSettings(state)
+	DevicesViewTest_click(t, &test, button(.NotNow))
+	expectNotice(t, &test, .None)
+	State_openDevices(state)
+	DevicesViewTest_settle(&test)
+	testing.expect(t, DevicesViewTest_shows(&test, "account.dat"), "expected it said in the tab")
+	State_closeSettings(state)
+	state.config.passphrase_ask_after = e2eeNowUnix() - 1
+	expectNotice(t, &test, .KeyMissing)
+
+	State_devicesAskRemove(state, laptop.key)
+	State_devicesRemove(state)
+	testing.expect_value(t, state.devices.page, DevicesPage.Protect)
+	testing.expect(t, form.fromBackup, "expected a key backup asked for before a removal")
+}

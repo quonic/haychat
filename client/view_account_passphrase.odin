@@ -26,6 +26,9 @@ ACCOUNT_PASSPHRASE_CHANGE_NOTE ::
 ACCOUNT_PASSPHRASE_FORGOTTEN_NOTE ::
 	"Nobody can reset it. But a key backup that you made with another passphrase still opens your " +
 	"account with that one, and then you can set a new passphrase here."
+ACCOUNT_KEY_MISSING_NOTE ::
+	"The file account.dat in HayChat's folder is missing or damaged, and your account's key was " +
+	"in it. A key backup has it too. The passphrase that you set here can be the one you have."
 ACCOUNT_PASSPHRASE_WITHOUT_BACKUP_NOTE ::
 	"Without such a file you can go on using your account on the computers that it is on. It can " +
 	"no longer add or remove any."
@@ -225,6 +228,9 @@ passphrasePageText :: proc(state: ^State) -> (title, about: string) {
 	case .Protect:
 		if !Config_hasPassphrase(state.config) {
 			return "Protect this account", ACCOUNT_PASSPHRASE_INTRO
+		}
+		if State_accountKeyIsMissing(state) {
+			return "Take your account's key from a key backup", ACCOUNT_KEY_MISSING_NOTE
 		}
 		if form.fromBackup {
 			return "Set a new passphrase", ACCOUNT_PASSPHRASE_FORGOTTEN_NOTE

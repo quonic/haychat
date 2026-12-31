@@ -479,7 +479,7 @@ testALostLockedKeyComesBackFromABackup :: proc(t: ^testing.T) {
 	state := &test.state
 	testing.expect(t, State_accountKeyIsMissing(state), "expected it missed")
 	PassphraseTest_connect(&test)
-	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.Protect)
+	testing.expect_value(t, State_ownDeviceNotice(state).kind, OwnDeviceNoticeKind.KeyMissing)
 	State_askNewPassphrase(state)
 	form := &state.passphrase
 	testing.expect(t, form.fromBackup, "expected a backup asked for")

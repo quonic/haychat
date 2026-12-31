@@ -227,6 +227,7 @@ OwnDeviceNoticeKind :: enum u8 {
 	Join, // Nothing can be signed before the account key joins the lists
 	Gone, // A computer that the user said is gone cannot be removed without the passphrase
 	Protect, // There are two computers and no passphrase
+	KeyMissing, // account.dat is lost, and the account key was in it
 	Elsewhere, // Another computer does not have the passphrase
 	OldFiles, // Key backups still open the account with an older one
 	Try, // Do you still know it?

@@ -2144,9 +2144,11 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 - **A file in the way is never overwritten.** An `account.dat` of another account, or one that does
   not read, is renamed to `account.dat.kept-<random>`. One beside a missing `config.json` stays: a
   new account starts, and the first locking renames the old file.
-- **When `account.dat` is lost,** everything goes on but the account key. A notice says so, and the
-  key comes back from a key backup (`testALostLockedKeyComesBackFromABackup`). The other computers
-  have it as well.
+- **When `account.dat` is lost,** everything goes on but the account key. A notice says so, with the
+  way to a key backup (`testALostLockedKeyComesBackFromABackup`). The other computers have it as
+  well. **Not now** puts the notice off for 30 days, and Settings → Devices goes on saying it.
+  Whatever asks for the passphrase leads to the same page then, because there is nothing that the
+  passphrase could open (`testAMissingKeyCanBePutOff`).
 
 **What a thief finds**
 
@@ -2289,8 +2291,8 @@ Points that sections 4.2, 4.4, 10.3 and 10.4 leave open or that turned out diffe
 
 - **The order of the notices goes on after the ones of 12.1:** a place is free for this copy, lists
   have to be joined, a computer that is gone is still on the account, another computer has a new key,
-  then the reminder to set a passphrase, computers without it, old key backups, and the yearly
-  question. One is shown at a time.
+  then the reminder to set a passphrase or that the key is missing here, computers without the
+  passphrase, old key backups, and the yearly question. One is shown at a time.
 - **The reminder** comes from the second computer on. **Not now** ends it for 30 days. It never stops
   anything else (`testAPassphraseIsAskedForButNeverForced`).
 - **Computers without the passphrase** are in the list at once and in a notice after a day. Most get

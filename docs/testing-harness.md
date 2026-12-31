@@ -2533,8 +2533,9 @@ its own, so wait for the text that follows.
 
 The notice above the panes, and the same one in the tab, has `device-notice N`, by its answer: 1 yes,
 a copy is in use; 2 no; 3 add this computer again; 4 choose which one goes; 5 see your devices; 6 the
-other one no longer exists; 7 it was me; 8 remove it; 9 enter the passphrase; 10 protect this account;
-11 not now; 12 show the files; 13 try the passphrase.
+other one no longer exists; 7 it was me; 8 remove it; 9 enter the passphrase; 10 protect this account,
+or choose a key backup when the account's key is missing; 11 not now; 12 show the files; 13 try the
+passphrase.
 
 ### Output and Exit Codes
 

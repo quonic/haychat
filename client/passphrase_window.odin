@@ -140,12 +140,17 @@ State_askNewPassphrase :: proc(state: ^State) {
 	State_passphraseSuggest(state)
 }
 
-// What the user wants needs the account key, and that is locked: the passphrase comes first.
+// What the user wants needs the account key, and that is locked: the passphrase comes first. When
+// there is nothing here that it could open, a key backup comes before that.
 State_askPassphrase :: proc(
 	state: ^State,
 	use: AccountKeyUse,
 	device := common.DevicePublicKeyBytes{},
 ) {
+	if State_accountKeyIsMissing(state) {
+		State_askNewPassphrase(state)
+		return
+	}
 	State_passphraseShowPage(state, .Passphrase, use)
 	state.passphrase.device = device
 }
@@ -334,7 +339,7 @@ accountKeyDoneText :: proc(use: AccountKeyUse) -> string {
 State_passphrasePutOff :: proc(state: ^State, kind: OwnDeviceNoticeKind) {
 	until := e2eeNowUnix() + ACCOUNT_PASSPHRASE_PAUSE_SECONDS
 	#partial switch kind {
-	case .Protect, .Elsewhere:
+	case .Protect, .KeyMissing, .Elsewhere:
 		state.config.passphrase_ask_after = until
 	case .OldFiles:
 		state.config.passphrase_files_after = until
@@ -361,8 +366,12 @@ State_passphraseNotice :: proc(state: ^State, devices: []common.DeviceEntry) -> 
 		}
 	}
 	if config.lockedKey == {} {
+		// Settings → Devices goes on saying it.
+		if now < config.passphrase_ask_after {
+			return {}
+		}
 		return {
-			kind = .Protect,
+			kind = .KeyMissing,
 			title = "Your account's key is missing on this computer.",
 			text = "The file account.dat in HayChat's folder is missing or damaged. Everything " +
 			"works without it, but this computer can add and remove no other ones.",
