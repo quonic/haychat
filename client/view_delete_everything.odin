@@ -85,7 +85,8 @@ deleteEverythingAccountText :: proc(state: ^State) -> string {
 	}
 	switch {
 	case len(names) == len(devices):
-		return fmt.tprintf("Your account stays on %s.", namesInShortText(names[:]))
+		others := namesInShortText(names[:])
+		return fmt.tprintf("Your account stays on %s.", others)
 	case len(devices) == 1:
 		return "Your account stays on your other computer."
 	}

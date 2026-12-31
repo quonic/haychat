@@ -1,5 +1,6 @@
 package client
 
+import "../common"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -331,15 +332,16 @@ profileDeleteFinish :: proc(profileDir: string) -> (err: ConfigError) {
 
 // What is left and why, for the user: one line without a full stop. In the temporary allocator.
 ProfileRest_text :: proc(rest: ProfileRest) -> string {
+	path, target := common.nameInText(rest.path), common.nameInText(rest.target)
 	switch rest.kind {
 	case .NotDeleted:
-		return fmt.tprintf("%s: %s", rest.path, profileDeleteErrorText(rest.cause))
+		return fmt.tprintf("%s: %s", path, profileDeleteErrorText(rest.cause))
 	case .NotOurs:
-		return fmt.tprintf("%s: HayChat did not make it", rest.path)
+		return fmt.tprintf("%s: HayChat did not make it", path)
 	case .Linked:
-		return fmt.tprintf("%s: %s was only a link to it", rest.target, rest.path)
+		return fmt.tprintf("%s: %s was only a link to it", target, path)
 	case .EmptyDirectory:
-		return fmt.tprintf("%s: an empty folder that could not be deleted", rest.path)
+		return fmt.tprintf("%s: an empty folder that could not be deleted", path)
 	}
 	return ""
 }
