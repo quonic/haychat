@@ -166,6 +166,7 @@ State_deviceIsRemoved :: proc(
 // From join room its sender alone gives it out, and only to devices that the member log had at the
 // chain's epoch (State_roomChainsMayAnswer). This device came later, and the server had no wrap of
 // the chain for any of its keys. The account's own chains may still come from its other devices.
+// Nothing is said of a device that the log does not have at all: the server may still write it.
 State_roomKeyNeverComes :: proc(
 	state: ^State,
 	serverID, roomID, senderUserID, epoch: int,
@@ -189,7 +190,11 @@ State_roomKeyNeverComes :: proc(
 		}
 	}
 	ownDevice := Config_deviceKey(state.config) or_return
-	return !common.RoomLogDeviceState_mayWriteAt(&log.state, selfUserID, ownDevice, epoch)
+	mayWriteAt := common.RoomLogDeviceState_mayWriteAt
+	return(
+		mayWriteAt(&log.state, selfUserID, ownDevice, log.state.version) &&
+		!mayWriteAt(&log.state, selfUserID, ownDevice, epoch) \
+	)
 }
 
 // This device, with config.json's keys whatever the server has for it.

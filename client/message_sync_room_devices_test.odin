@@ -572,6 +572,18 @@ testMessageSyncRoomIsDoneWithWhatIsBeforeThisDevice :: proc(t: ^testing.T) {
 	testing.expect_value(t, before.text, ROOM_BEFORE_DEVICE_TEXT)
 	testing.expect_value(t, before.inHarness, "before_device")
 
+	// As long as the log does not have this device at all, nothing is said for good: the server
+	// may not have written it there yet.
+	neverComes :: proc(state: ^State) -> bool {
+		return State_roomKeyNeverComes(state, SERVER, ROOM, ALICE, ROOM_NET_EPOCH - 1)
+	}
+	device := &test.tower.config.device
+	testing.expect(t, neverComes(test.tower), "expected no key from before the phone")
+	inLog := device.publicKey
+	device.publicKey = testDevice().key
+	testing.expect(t, !neverComes(test.tower), "expected a device that is not in the log to wait")
+	device.publicKey = inLog
+
 	roomNetHold(&test.net, .Phone, before.byTower)
 	State_messageSyncRecheck(test.tower, SERVER, .Room, ROOM)
 	syncTestRun(test.tower, test.server)
