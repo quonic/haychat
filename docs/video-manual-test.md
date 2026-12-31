@@ -407,10 +407,11 @@ How to read the numbers:
 - **Latency** runs from the moment the source drew the picture to the moment the viewer's
   decoder put it out: p50 / p95 / max over the window. It leaves out a real camera's exposure
   and transfer, the GUI's redraw (up to one frame at the stream's rate) and the display.
-- **Encode** is the wall-clock time of one encode call, libvpx's threads working inside it.
+- **Encode** is the encoder's own wall-clock time per frame, libvpx's threads working inside it.
   **Pacing** is how long the encode thread then waited per frame while it spread the frame's
-  fragments over half the frame interval. Runs before #236 have no pacing column, and their encode
-  times include it.
+  fragments over half the frame interval. Sealing and sending the fragments and waiting for the
+  network worker's lock, on the same thread, are in neither. Runs before #236 have no pacing
+  column, and their encode times are of the whole encode call, with all of this in it.
 
 ### 2026-11-30, `video-measure` branch (main 7fa6c1a plus #212)
 
@@ -920,14 +921,19 @@ Are libvpx's four threads the reason that an encode call takes 15 to 24 ms in a 
 loop? No: the sender's callback runs inside the encode call and spreads the frame's fragments over
 half the frame interval there, and the old encode column included that. `encodeTotalUS` no longer
 does, and the report has a pacing column. `./dev.sh live --measure`, stages 1 and 2, the same
-machine as above, one run with 20 s windows, other work on it (load average 13 before, 84 after):
+machine as above, two runs with 20 s windows:
 
-| Stream | Encode | Pacing |
+| Stream | Encode: run 1, run 2 | Pacing: run 1, run 2 |
 | --- | --- | --- |
-| Camera 1280x720@30, 1 viewer | 8.2 ms | 13.3 ms |
-| Camera 1280x720@30, 3 viewers | 9.0 ms | 13.2 ms |
-| Screen 1920x1080@15, 1 viewer | 11.0 ms | 21.2 ms |
-| Screen 1920x1080@30, 1 viewer | 9.9 ms | 5.9 ms |
+| Camera 1280x720@30, 1 viewer | 8.2, 8.5 ms | 13.3, 13.4 ms |
+| Camera 1280x720@30, 3 viewers | 9.0, 7.4 ms | 13.2, 13.2 ms |
+| Screen 1920x1080@15, 1 viewer | 11.0, 4.2 ms | 21.2, 21.8 ms |
+| Screen 1920x1080@30, 1 viewer | 9.9, 9.5 ms | 5.9, 6.1 ms |
+
+The machine was busy with other work (load average 13 to 84 in the first run, 33 to 72 in the
+second). That is why most of these encode times are 2 to 4 times those of the sweep below, which ran
+in quiet moments; only the screen at 15 fps in the second run is the same as there. The pacing does
+not depend on the load.
 
 The encoder's own time by thread count (`testVideoSweepThreads` in `client/video_sweep_test.odin`,
 run as the cpu-used sweep above): four seconds of each synthetic source at its own rate, the encode
