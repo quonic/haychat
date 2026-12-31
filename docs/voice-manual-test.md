@@ -512,12 +512,66 @@ clip), background sent beyond the hangover (0 ms in every run).
 - **The tone phase fails with both on, by design of the suppressor:** WebRTC's noise
   suppression treats a steady tone from the first frame as noise and takes 19 dB off it for
   the whole 6 s (the unit and live proofs saw 9 dB for the first 1.5 s). Speech is not steady,
-  so the speech phases pass. Run the tone phase with noise suppression off, or RNNoise. Whether
-  a user's first words after joining are quieter is a follow-up (#180).
+  so the speech phases pass. Run the tone phase with noise suppression off, or RNNoise. A user's
+  first words after joining are below.
 - **AEC3 alone** costs nothing measurable: the gate behaves as without processing (7 of 20 taps,
   as the level gate does), and the delay is the plain client's.
 - `bursts` heard only 2 of 10 with noise suppression on (either backend), as before; it needs
   noise suppression off.
+
+### The First Words After Joining (#180)
+
+WebRTC's suppressor learns the background from the first frames after a join. Measured on 2026-12-30
+on the same host, both on, `HAYCHAT_VOICE_MANUAL_PHASES=speech` and
+`HAYCHAT_VOICE_MANUAL_LEVELS="-6 -6"`, so that speech is the first thing A hears and the same six
+sentences come again when the suppressor knows the background. The speech phase now prints what
+happened to the level of each sentence and of its first half second. Three runs each:
+
+| First half second of the first sentence, B against A's microphone | Right after joining | The same sentence again |
+| --- | --- | --- |
+| 0.5 s of −60 dBFS background before it (the kit's material) | −0.8, −0.5, −0.6 dB | −0.7, −0.6, −0.7 dB |
+| Nothing before it but digital silence (that half second cut off) | −2.2, −2.2, −2.3 dB | −0.8, −0.9, −0.8 dB |
+
+The same sentence through the capture stage alone, right after a reset and after 13 s of background
+and other speech: how much quieter its first half second is, the mean and the worst of 16 (eight
+espeak-ng sentences, eight recorded voices from alsa-utils):
+
+| Background before the first word | Over −60 dBFS noise | Over −40 dBFS noise |
+| --- | --- | --- |
+| None | 5.2, 14.8 dB | 3.1, 6.8 dB |
+| 0.1 s | 1.3, 3.0 dB | 2.3, 5.0 dB |
+| 0.3 s | 0.3, 0.4 dB | 1.7, 2.6 dB |
+| 0.5 s | 0.1, 0.2 dB | 0.8, 1.4 dB |
+| 2 s | 0.0, 0.0 dB | 0.1, 0.3 dB |
+
+"None" is not the second row of the live runs: there the suppressor had heard digital silence since
+the join, here it has heard nothing at all.
+
+So a user who joins and then speaks is not quieter (under 1.5 dB even over −40 dBFS noise). The
+microphone is open from the join on, also while muted or with push-to-talk, so the suppressor knows
+the background long before most first words. Two cases are quieter, for about half a second:
+
+- somebody who is already talking in the first tenths of a second, while voice comes back after a
+  reconnect, on another device, or when echo cancellation is turned on;
+- by 1.4 dB, somebody whose microphone gives digital silence until they speak, such as one with a
+  mute switch of its own.
+
+Tried against that, and left out:
+
+- **The Moderate level** instead of High: 4.3 dB instead of 5.2 with nothing before the first word.
+- **RNNoise for the first second:** part of the loss moves to the words after it, and all of it stays
+  when that second was digital silence. RNNoise behind AEC3 also takes speech away in double talk.
+- **Half a second of −60 dBFS white noise through the suppressor after each reset:** no loss at all
+  (0.0 dB at −60 dBFS), and double talk 1 dB better in its first two seconds. But an echo that is
+  there from the first frame is then no longer learned as background. With speech as the echo and no
+  noise at the microphone, −65 dBFS of it was left in the second second instead of −75, with −60 dBFS
+  of noise −67 instead of −69. In
+  `testVoiceCaptureStageCancelsADelayedEcho`, where the echo is noise, 27 dB of it were removed
+  instead of 45, no more than by AEC3 alone. What is left is hard to hear, but the gain is half a
+  second in a rare case, and the echo must not get worse for that.
+
+Not tried: keeping what the suppressor learned when echo cancellation is turned off and on again.
+It does not run in between, so it would start from the background of before the pause.
 
 ## Listening Yourself
 
